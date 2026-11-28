@@ -2555,6 +2555,9 @@ export function passingCheckRuns(runs: readonly SessionRun[], checks: readonly s
     .map((run) => ({ command: run.command, startedAt: new Date(run.startedAt!).toISOString() }));
 }
 
+/** Largest file-timestamp lag behind the wall clock that comparisons with recorded times tolerate. */
+const FS_TIME_GRANULARITY_MS = 2_000;
+
 /**
  * 검토 파일의 가장 늦은 변경 시각: mtime과 ctime 중 늦은 것. ctime은 cp -p·touch로 되돌릴 수 없어, 옛 mtime을 지닌 채 덮인 내용도 덮인 시각으로 본다.
  * 지운 파일은 남아 있는 가장 가까운 상위 디렉터리의 시각(지운 시점 이후)으로 본다.
@@ -3517,8 +3520,10 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     const roundIndex = chain.findIndex((round) => round.findings.some((f) => f.id === id));
     const original = path && roundIndex >= 0 ? reviewedBlobs(chain.slice(0, roundIndex + 1)).get(path) : undefined;
     const observedAt = Date.parse(chain[roundIndex]?.ts ?? "");
+    // File times come from the kernel's coarse clock (and 1-2 s units on some filesystems), so an edit made right after the
+    // finding was recorded can carry an mtime/ctime slightly before it. The changed blob already proves the content moved.
     if (!path || path === "unknown" || !original || original === blobs.get(path) || !acceptanceRun ||
-      !(latestChange(root, [path]) >= observedAt && Date.parse(acceptanceRun.startedAt) > observedAt))
+      !(latestChange(root, [path]) + FS_TIME_GRANULARITY_MS >= observedAt && Date.parse(acceptanceRun.startedAt) > observedAt))
       return "a blocking fix requires a changed blob on the identified finding path and a declared check of that state after the finding";
   };
   const chainIds = new Set(chain.map((record) => record.reviewId));
