@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { watch } from "node:fs";
+import { realpathSync, watch } from "node:fs";
 import { access, chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1863,7 +1863,7 @@ async function reviewAndResolve(work: string, ledger: string, files: string[]) {
     snapshotRoot: join(dirname(ledger), "snapshots"),
     complete: async () => ({ model: "openai-codex/gpt-6-astra", text: "{\"findings\":[]}" }),
   };
-  const review = await runReview({ files, acceptance: "must not delete", authors: ["main"] }, deps, new AbortController().signal);
+  const review = await runReview({ files, acceptance: "must not delete", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), dirs: [realpathSync(work)] }] }, deps, new AbortController().signal);
   return runResolve({ reviewId: review.reviewId, resolutions: [] }, deps);
 }
 

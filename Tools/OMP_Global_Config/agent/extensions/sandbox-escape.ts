@@ -34,7 +34,7 @@ export async function approveSandboxEscape(command: string, reason: string, ctx:
 
 export default function sandboxEscape(pi: ExtensionAPI): void {
   pi.registerTool({
-    name: "sandbox_escape", label: "Sandbox escape", loadMode: "essential", approval: "exec",
+    name: "sandbox_escape", label: "Sandbox escape", loadMode: "discoverable", approval: "exec",
     description: "Main-only sandbox escape; user interactively approves exact command+reason. Makers report to Main. No auto/headless approval except standing deploy/weekly runner.",
     parameters: pi.zod.object({ command: pi.zod.string().min(1), reason: pi.zod.string().min(1) }) as never,
     async execute(_id, params, signal, _onUpdate, ctx) {

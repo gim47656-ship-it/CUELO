@@ -1,5 +1,5 @@
 ---
-description: Before accepting Maker work, multi-owner contracts or efficiency comparisons.
+description: Accepting Maker work, shared contracts, efficiency comparisons.
 ---
 
 # 착수 계약과 최종 판정

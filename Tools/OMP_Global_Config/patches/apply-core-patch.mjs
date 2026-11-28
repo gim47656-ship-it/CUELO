@@ -8716,103 +8716,6 @@ function operationFromNative(op: string): Operation | undefined {
 	},
 	...TODO_DEPENDENCY_EDITS,
 	{
-		file: "src/session/session-manager.ts",
-		marker: "beginCueloTodoNudgeRequest(): void",
-		anchor: "\tgetSessionId(): string {\n\t\treturn this.#sessionId;\n\t}",
-		patched: `	getSessionId(): string {
-		return this.#sessionId;
-	}
-
-	// CUELO: this budget belongs to direct user input, not a prompt cycle or todo mutation.
-	#cueloTodoNudgeRequest?: {
-		sessionId: string;
-		claimed: boolean;
-		fifthReminder?: { content: string; atStop: boolean };
-	};
-
-	beginCueloTodoNudgeRequest(): void {
-		this.#cueloTodoNudgeRequest = { sessionId: this.#sessionId, claimed: false };
-	}
-
-	getCueloTodoNudgeRequest() {
-		const request = this.#cueloTodoNudgeRequest;
-		return request?.sessionId === this.#sessionId ? request : undefined;
-	}`,
-	},
-	{
-		file: "src/extensibility/extensions/runner.ts",
-		marker: '// CUELO: core also consumes direct input for the todo reminder budget.',
-		anchor: "\thasHandlers(eventType: string): boolean {\n\t\tfor (const ext of this.extensions) {",
-		patched: `	hasHandlers(eventType: string): boolean {
-		// CUELO: core also consumes direct input for the todo reminder budget.
-		if (eventType === "input") return true;
-		for (const ext of this.extensions) {`,
-	},
-	{
-		file: "src/extensibility/extensions/runner.ts",
-		marker: "this.sessionManager.beginCueloTodoNudgeRequest();",
-		anchor: `	): Promise<InputEventResult> {
-		if (!this.hasHandlers("input")) return {};
-		const ctx = this.createContext();
-		let currentText = text;
-		let currentImages = images;
-
-		for (const ext of this.extensions) {
-			for (const handler of ext.handlers.get("input") ?? []) {
-				const event: InputEvent = { type: "input", text: currentText, images: currentImages, source };
-				const result = (await this.#runHandlerWithTimeout(handler, event, ctx, ext, extensionHandlerTimeoutMs)) as`,
-		patched: `	): Promise<InputEventResult> {
-		if (source === "interactive" || source === "rpc") this.sessionManager.beginCueloTodoNudgeRequest();
-		let ctx: ExtensionContext | undefined;
-		let currentText = text;
-		let currentImages = images;
-
-		for (const ext of this.extensions) {
-			for (const handler of ext.handlers.get("input") ?? []) {
-				const event: InputEvent = { type: "input", text: currentText, images: currentImages, source };
-				ctx ??= this.createContext();
-				const result = (await this.#runHandlerWithTimeout(handler, event, ctx, ext, extensionHandlerTimeoutMs)) as`,
-	},
-	{
-		file: "src/session/todo-tracker.ts",
-		marker: "if (request?.claimed) return null;",
-		anchor: "\ttakeMidRunNudge(): AgentMessage | null {\n\t\tconst mode = cfgTodoMidRunNudges.get(this.#host.settings);",
-		patched: `	takeMidRunNudge(): AgentMessage | null {
-		const request = this.#host.sessionManager.getCueloTodoNudgeRequest();
-		if (request?.claimed) return null;
-		const mode = cfgTodoMidRunNudges.get(this.#host.settings);`,
-	},
-	{
-		file: "src/session/todo-tracker.ts",
-		marker: "if (request) request.claimed = true;",
-		// Claim only after the existing eligibility checks and prompt rendering succeed.
-		anchor: '\t\treturn {\n\t\t\trole: "custom",\n\t\t\tcustomType: MID_RUN_NUDGE_MESSAGE_TYPE,',
-		patched: `		if (request) request.claimed = true;
-		return {
-			role: "custom",
-			customType: MID_RUN_NUDGE_MESSAGE_TYPE,`,
-	},
-	{
-		file: "src/session/agent-session.ts",
-		marker: "request.fifthReminder = undefined;",
-		anchor: "\t\t\tthunks.push(() => this.#todo.takeMidRunNudge());",
-		patched: `			thunks.push(() => this.#todo.takeMidRunNudge());
-			thunks.push(() => {
-				const request = this.sessionManager.getCueloTodoNudgeRequest();
-				const reminder = request?.fifthReminder;
-				if (!request || !reminder || (boundary === "stop" && !reminder.atStop && !hasDelivery)) return null;
-				request.fifthReminder = undefined;
-				return {
-					role: "custom",
-					customType: "todo-nudge",
-					content: reminder.content,
-					display: false,
-					attribution: "agent",
-					timestamp: Date.now(),
-				};
-			});`,
-	},
-	{
 		// 2026-09-27 edit 거절 조사: 7일 거절 174건 중 68건이 직전 edit 응답의 새 태그를 기준으로 했다. edit 가
 		// 성공하면 새 스냅샷은 응답에 보인 몇 줄만 '본 줄' 로 갖고, 전에 읽은 바뀌지 않은 줄은 잃었다(1~43줄 read →
 		// 5줄 edit → 30줄 edit 거절로 재현). 이전 태그의 본 줄을 두 스냅샷 사이 줄 대응으로 옮겨 새 태그에 더한다.
@@ -26871,6 +26774,28 @@ _install_builtins(_STATE.user_ns)
 						.error(!scriptError)`);
 }
 
+// Keep native tools and their approval wrappers; change only their default presentation.
+{
+	const add = (file, anchor, patched) => EDITS.push({ file, anchor, patched, marker: patched });
+	for (const [file, suffix, nextLine] of [
+		["glob", "", '\treadonly label = "Glob";'],
+		["learn", " as const", '\treadonly summary = "Capture a reusable lesson'],
+		["manage-skill", " as const", '\treadonly summary = "Create, update, or delete an isolated managed skill";'],
+	]) {
+		add(`src/tools/${file}.ts`, `\treadonly loadMode = "essential"${suffix};\n${nextLine}`,
+			`\treadonly loadMode = "discoverable"${suffix};\n${nextLine}`);
+	}
+	add("src/tools/essential-tools.ts", "\tglob: true,\n\tfind: true,\n\teval: true,\n\ttask: true,\n\twait: true,\n\tlearn: true,\n\tmanage_skill: true,\n\tcontext_notes: true,",
+		"\tfind: true,\n\teval: true,\n\ttask: true,\n\twait: true,\n\tcontext_notes: true,");
+	// The embedded shell already reserves find/grep. Leave the agent tools in the registry for explicit selection.
+	add("src/sdk.ts",
+		'const requestedActiveToolNames = normalizedRequested.filter(name => name !== "goal");',
+		`const requestedActiveToolNames = normalizedRequested.filter(name =>
+			name !== "goal" &&
+			(options.toolNames !== undefined || !toolSession.toolCommands || (name !== "find" && name !== "grep")),
+		);`);
+}
+
 // CUELO web hosts own inbox requests after the tool returns. A pending question is not a running job.
 {
 	const ask = "src/tools/ask.ts";
@@ -26907,6 +26832,309 @@ _install_builtins(_STATE.user_ns)
 		const anchor = "export interface ExtensionUIDialogOptions {";
 		add(file, anchor, `${anchor}\n${indent}askToolCallId?: string;\n${indent}askInterrupted?: () => boolean;`, "askInterrupted?: () => boolean;");
 	}
+}
+
+// CUELO answer route (2026-11-28 user decision, config `answerModel`): a human Main turn the judge labels as a
+// self-contained answer-type question runs on the configured model for that turn. The label rides the auto-thinking
+// judge request when that classifies the turn; otherwise one standalone judge call asks only the label. While the
+// routed model is live the session refuses every model fallback, and a model that cannot take the turn is a visible
+// preflight error. The next prompt gives the turn back to the replaced model. No prompt, notice, or tool text is added.
+// Check: patches/core-answer-route-test.ts.
+{
+	const tabs = text => text.replace(/^(?: {4})+/gmu, indent => "\t".repeat(indent.length / 4));
+	const add = (file, anchor, patched, marker) => EDITS.push({ file, anchor: tabs(anchor), patched: tabs(patched), marker: tabs(marker) });
+	const classifier = "src/auto-thinking/classifier.ts";
+	const controls = "src/session/model-controls.ts";
+	const session = "src/session/agent-session.ts";
+	const depsTail = "    telemetry?: AgentTelemetryConfig;\n}\n\n/**\n * Highest effort this turn's classification";
+	add(classifier, depsTail, `    telemetry?: AgentTelemetryConfig;
+    /** CUELO answer route: asked in the same judge request as the effort question. */
+    answerQuestion?: ChoiceQuestion;
+    onAnswer?: (answer: AnswerTurnChoice) => void;
+}
+
+/** CUELO answer route: the judge's answer-or-work label for one human Main turn. */
+export interface AnswerTurnChoice {
+    choice: string;
+    probability: number | null;
+}
+
+function answerChoice(answers: Record<string, unknown>): AnswerTurnChoice | undefined {
+    const answer = answers.answer as { choice?: unknown; probabilities?: Record<string, number> | null } | undefined;
+    if (typeof answer?.choice !== "string") return undefined;
+    const probability = answer.probabilities?.answer;
+    return { choice: answer.choice, probability: typeof probability === "number" && Number.isFinite(probability) ? probability : null };
+}
+
+function judgeState(input: DifficultyInput): Record<string, unknown> {
+    const solutionSpace = input.solutionSpace?.trim();
+    const state: Record<string, unknown> = solutionSpace
+        ? { solution_space: preprocessTinyMessage(solutionSpace) }
+        : { request: preprocessTinyMessage(input.request) };
+    if (!solutionSpace && input.context) {
+        const context = Object.fromEntries(Object.entries(input.context)
+            .map(([key, text]) => [key, preprocessTinyMessage(text).slice(0, 400)])
+            .filter(([, text]) => text.length > 0));
+        if (Object.keys(context).length) state.context = context;
+    }
+    return state;
+}
+
+/**
+ * Highest effort this turn's classification`, "    answerQuestion?: ChoiceQuestion;\n");
+	// Anchors must exist in the pristine core: the engine resolves every entry against the pre-write snapshot, so
+	// text an earlier entry adds (the context block, `Record<string, unknown>`, `#autoLoad`) is anchor-lost there.
+	const questionsLine = "    const questions = solutionSpace ? SOLUTION_SPACE_QUESTIONS : REQUEST_QUESTIONS;\n";
+	add(classifier, questionsLine, `    const answerQuestions = deps.answerQuestion && !solutionSpace ? { answer: deps.answerQuestion } : {};
+    const reportAnswer = (answers: Record<string, unknown>) => {
+        const answer = answerChoice(answers);
+        if (answer) deps.onAnswer?.(answer);
+    };
+${questionsLine}`, "    const answerQuestions = deps.answerQuestion && !solutionSpace");
+	add(classifier, "            const { answers } = await candidate.judge({ state, questions: { bucket: questions.bucket } }, options);\n",
+		"            const { answers } = await candidate.judge({ state, questions: { bucket: questions.bucket, ...answerQuestions } }, options);\n            reportAnswer(answers);\n",
+		"questions: { bucket: questions.bucket, ...answerQuestions } }");
+	add(classifier, "        const { answers } = await candidate.judge({ state, questions: { level: level.question } }, options);\n",
+		"        const { answers } = await candidate.judge({ state, questions: { level: level.question, ...answerQuestions } }, options);\n        reportAnswer(answers);\n",
+		"questions: { level: level.question, ...answerQuestions } }");
+	const classifyTail = "    return clampAutoThinkingEffort(deps.model, classified.effort, classified.ceiling);\n}\n";
+	add(classifier, classifyTail, `${classifyTail}
+/** CUELO answer route: ask only the answer label when auto-thinking did not classify this human turn. */
+export async function classifyAnswerTurn(
+    input: DifficultyInput,
+    question: ChoiceQuestion,
+    deps: ClassifyDifficultyDeps,
+): Promise<AnswerTurnChoice> {
+    const judge = resolveJudge({
+        settings: deps.settings,
+        registry: deps.registry,
+        sessionModel: deps.model,
+        sessionId: deps.sessionId,
+        metadataResolver: deps.metadataResolver,
+        purpose: "answer-route",
+        onUsage: deps.onUsage,
+        telemetry: deps.telemetry,
+        cache: sharedJudgmentCache(),
+    });
+    const options = { signal: deps.signal };
+    return judge.withCandidate(async candidate => {
+        const { answers } = await candidate.judge({ state: judgeState(input), questions: { answer: question } }, options);
+        const answer = answerChoice(answers);
+        if (!answer) throw new Error("answer-route: the judge returned no label");
+        return answer;
+    }, options);
+}
+`, "export async function classifyAnswerTurn(");
+	add(controls, 'import { classifyDifficulty } from "../auto-thinking/classifier";',
+		'import { type AnswerTurnChoice, classifyAnswerTurn, classifyDifficulty } from "../auto-thinking/classifier";',
+		"import { type AnswerTurnChoice, classifyAnswerTurn, classifyDifficulty }");
+	// Fields sit after the pristine timeout constant, outside the earlier #autoLoad entry whose marker is its whole body.
+	const timeout = "    static readonly #AUTO_THINKING_TIMEOUT_MS = 4000;\n";
+	add(controls, timeout, `${timeout}    // CUELO answer route: this generation's batched judge label, and the model a routed turn replaced.
+    #answerChoice: (AnswerTurnChoice & { generation: number }) | undefined;
+    #answerRoute: { previous: Model; previousLevel: ThinkingLevel | undefined; target: Model } | undefined;
+`, "    #answerRoute: { previous: Model;");
+	const depsEnd = "                        telemetry: this.#host.agent.telemetry,\n                    },\n                );\n            } catch (error) {\n                logger.debug(\"auto-thinking: classification failed; using fallback level\"";
+	add(controls, depsEnd, `                        telemetry: this.#host.agent.telemetry,
+                        ...(beginTurn && !options?.child && !options?.agentOrigin && makerEffort === undefined && !solutionSpace?.trim()
+                            ? this.#answerJudgeDeps(model, promptText, generation)
+                            : {}),
+                    },
+                );
+            } catch (error) {
+                logger.debug("auto-thinking: classification failed; using fallback level"`, "this.#answerJudgeDeps(model, promptText, generation)");
+	const settleDoc = "    /**\n     * Settle auto on the level a starting run thinks at when no classification\n";
+	add(controls, settleDoc, `    /** CUELO answer route: the configured route for a human Main turn on the session's default-role model. */
+    #answerRouteFor(model: Model, request: string): { model: string; question: Parameters<typeof classifyAnswerTurn>[1] } | undefined {
+        try {
+            const policy = Reflect.get(globalThis, Symbol.for("cuelo.answerRoute"));
+            if (typeof policy !== "function") return undefined;
+            const route = policy({ provider: model.provider, modelId: model.id, request });
+            if (!route || typeof route.model !== "string" || route.question?.type !== "choice") return undefined;
+            // A model the user switched this session to is theirs; only the default-role model is routed.
+            const defaultModel = this.resolveRoleModel("default");
+            return defaultModel && modelsAreEqual(defaultModel, model) ? route : undefined;
+        } catch (error) {
+            logger.debug("answer-route: ignoring failed route policy", { error: error instanceof Error ? error.message : String(error) });
+            return undefined;
+        }
+    }
+
+    #answerJudgeDeps(model: Model, request: string, generation: number): { answerQuestion?: Parameters<typeof classifyAnswerTurn>[1]; onAnswer?: (answer: AnswerTurnChoice) => void } {
+        const route = this.#answerRouteFor(model, request);
+        return route ? { answerQuestion: route.question, onAnswer: answer => { this.#answerChoice = { ...answer, generation }; } } : {};
+    }
+
+    /** CUELO answer route: true while a routed turn's model is live; the session then refuses model fallback. */
+    get answerRouteActive(): boolean {
+        return this.#answerRoute !== undefined && modelsAreEqual(this.#model, this.#answerRoute.target);
+    }
+
+    /** CUELO answer route: every assistant message the routed run appended must carry the routed model's identity. */
+    answerRouteIdentityFailure(messages: readonly { role: string; provider?: string; model?: string }[], prior: ReadonlySet<object>): string | undefined {
+        const route = this.#answerRoute;
+        if (!route) return undefined;
+        const target = route.target.provider + "/" + route.target.id;
+        for (const message of messages) {
+            if (message.role !== "assistant" || prior.has(message)) continue;
+            const answered = message.provider + "/" + message.model;
+            if (answered !== target) return "Answer route: " + target + " had to answer this question, but " + answered + " answered. Treat that answer as unverified.";
+        }
+        return undefined;
+    }
+
+    /**
+     * CUELO answer route: move a human Main turn the judge labels \`answer\` to the configured model. Uses the label
+     * batched into this turn's auto-thinking request; a pinned-effort session asks one standalone judge question. An
+     * auto session whose classification gave no label is not routed. Returns a
+     * user-visible error when the configured model cannot take the turn; it never answers on another model.
+     */
+    async routeAnswerTurn(promptText: string, generation: number, signal?: AbortSignal): Promise<string | undefined> {
+        const batched = this.#answerChoice?.generation === generation ? this.#answerChoice : undefined;
+        this.#answerChoice = undefined;
+        const model = this.#model;
+        const route = model ? this.#answerRouteFor(model, promptText) : undefined;
+        if (!model || !route) return undefined;
+        let answer: AnswerTurnChoice | undefined = batched;
+        if (!answer && !this.#autoThinking) {
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            signal?.addEventListener("abort", abort, { once: true });
+            const timer = setTimeout(abort, ModelControls.#AUTO_THINKING_TIMEOUT_MS);
+            const usageOwner = { sessionId: this.#host.sessionManager.getSessionId(), parentId: this.#host.sessionManager.getLeafId() };
+            try {
+                answer = await classifyAnswerTurn({ request: promptText, context: this.#autoThinkingContext() }, route.question, {
+                    settings: this.#host.settings,
+                    registry: this.#host.modelRegistry,
+                    model,
+                    sessionId: this.#host.sessionId(),
+                    signal: controller.signal,
+                    metadataResolver: provider => this.#host.agent.metadataForProvider(provider),
+                    onUsage: usage => {
+                        const entryId = this.#host.sessionManager.appendModelUsage(usage, usageOwner);
+                        if (entryId) usageOwner.parentId = entryId;
+                    },
+                    telemetry: this.#host.agent.telemetry,
+                });
+            } catch (error) {
+                logger.debug("answer-route: classification failed; the turn stays on the session model", {
+                    error: error instanceof Error ? error.message : String(error),
+                });
+            } finally {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", abort);
+            }
+        }
+        if (this.#host.promptGeneration() !== generation || !modelsAreEqual(this.#model, model) || answer?.choice !== "answer") return undefined;
+        const failure = (reason: string) =>
+            "Answer route: " + route.model + " must answer this question, but " + reason + ". The question was not sent to another model.";
+        const slash = route.model.indexOf("/");
+        const target = this.#host.modelRegistry.find(route.model.slice(0, slash), route.model.slice(slash + 1));
+        if (!target) return failure("it is not in the model registry");
+        const auto = this.#autoThinking;
+        const previousLevel = auto ? undefined : this.#thinkingLevel;
+        const classified = this.#autoUncappedLevel ?? this.#autoResolvedLevel;
+        try {
+            await this.setModelTemporary(target, undefined, { ephemeral: true }, "automatic");
+        } catch (error) {
+            return failure(error instanceof Error ? error.message : String(error));
+        }
+        if (!modelsAreEqual(this.#model, target)) return failure("the model switch did not land");
+        this.#answerRoute = { previous: model, previousLevel, target };
+        if (auto && target.reasoning && getSupportedEfforts(target).length > 0) {
+            // Keep this turn's classification and apply the routed model's own floor and cap.
+            const levels: readonly string[] = [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh];
+            let floor: Effort | undefined;
+            let ceiling: Effort | undefined;
+            try {
+                const policy = Reflect.get(globalThis, Symbol.for("cuelo.autoThinkingPolicy"));
+                const decision = typeof policy === "function"
+                    ? policy({ provider: target.provider, modelId: target.id, supportedEfforts: getSupportedEfforts(target), request: promptText, raiseOnly: false, child: false, agentOrigin: false })
+                    : undefined;
+                if (levels.includes(decision?.floor)) floor = decision.floor;
+                if (levels.includes(decision?.ceiling)) ceiling = decision.ceiling;
+            } catch (error) {
+                logger.debug("answer-route: effort policy failed", { error: error instanceof Error ? error.message : String(error) });
+            }
+            const effort = clampThinkingLevelToCeiling(
+                target,
+                clampThinkingLevelToCeiling(target, raiseToAutoThinkingFloor(
+                    target,
+                    classified === undefined ? resolveProvisionalAutoLevel(target) : clampAutoThinkingEffort(target, classified),
+                    this.#host.settings,
+                    floor,
+                ), ceiling),
+                this.#thinkingLevelCeiling,
+            );
+            if (effort !== undefined) {
+                this.#autoUncappedLevel = effort;
+                this.#resolveAutoThinkingLevel(effort);
+            }
+        }
+        try {
+            this.#host.sessionManager.appendCustomEntry("answer-route", {
+                from: model.provider + "/" + model.id,
+                model: route.model,
+                path: batched ? "batched" : "standalone",
+                probability: answer.probability,
+                thinkingLevel: this.#thinkingLevel ?? null,
+            });
+        } catch (error) {
+            logger.warn("answer-route: record failed", { error: error instanceof Error ? error.message : String(error) });
+        }
+        return undefined;
+    }
+
+    /** CUELO answer route: give the next prompt back to the model a routed turn replaced. */
+    async restoreAnswerRoute(): Promise<void> {
+        const route = this.#answerRoute;
+        this.#answerChoice = undefined;
+        if (!route) return;
+        // Keep the record until the switch lands, so a failed restore is retried by the next prompt.
+        if (modelsAreEqual(this.#model, route.target)) {
+            await this.setModelTemporary(route.previous, route.previousLevel, { ephemeral: true }, "automatic");
+        }
+        this.#answerRoute = undefined;
+    }
+
+${settleDoc}`, "    async restoreAnswerRoute(): Promise<void> {");
+	add(session, "            await this.#recovery.maybeRestoreRetryFallbackPrimary();\n            // Auto-prewalk: return from", `            await this.#recovery.maybeRestoreRetryFallbackPrimary();
+            await this.#models.restoreAnswerRoute();
+            // Auto-prewalk: return from`, "            await this.#models.restoreAnswerRoute();\n");
+	add(session, `                if (this.#promptGeneration !== generation) {
+                    return false;
+                }
+            }
+
+            // Only the tool command mount notice can carry substantial inline docs (up to`, `                if (this.#promptGeneration !== generation) {
+                    return false;
+                }
+            }
+            // CUELO answer route: see ModelControls.routeAnswerTurn. Makers, agent deliveries and subagent tasks never route.
+            if (isUserTurn && !("attribution" in message && message.attribution === "agent") && !options?.solutionSpace?.trim() &&
+                this.#agentRegistry?.get(this.#agentId ?? "")?.kind !== "sub") {
+                const routeFailure = await this.#models.routeAnswerTurn(expandedText, generation, setupAbort.signal);
+                if (this.#promptGeneration !== generation) return false;
+                if (routeFailure) throw new PromptPreflightError(routeFailure);
+            }
+
+            // Only the tool command mount notice can carry substantial inline docs (up to`, "const routeFailure = await this.#models.routeAnswerTurn(");
+	for (const before of [
+		"            thinkingLevelCeiling: () => this.#models.thinkingLevelCeiling,\n            modelFallbackDisabled: () => this.#disableModelFallback,\n",
+		"            isDisposed: () => this.#isDisposed,\n            modelFallbackDisabled: () => this.#disableModelFallback,\n            isStreaming: () => this.isStreaming,\n",
+	]) {
+		const after = before.replace("() => this.#disableModelFallback,", "() => this.#disableModelFallback || this.#models.answerRouteActive,");
+		add(session, before, after, after);
+	}
+	const runStart = "            try {\n                const run = this.#recovery.promptAgentWithIdleRetry(messages, agentPromptOptions, () => {\n";
+	add(session, runStart, `            const answerRoutePrior = this.#models.answerRouteActive ? new Set<object>(this.agent.state.messages) : undefined;
+${runStart}`, "            const answerRoutePrior = this.#models.answerRouteActive ? new Set<object>(this.agent.state.messages) : undefined;\n");
+	const runEnd = "                await run;\n            } finally {\n                this.#stats.setPendingSnapshot(undefined);\n            }\n";
+	add(session, runEnd, `${runEnd}            if (answerRoutePrior !== undefined) {
+                const identityFailure = this.#models.answerRouteIdentityFailure(this.agent.state.messages, answerRoutePrior);
+                if (identityFailure) throw new Error(identityFailure);
+            }
+`, "const identityFailure = this.#models.answerRouteIdentityFailure(");
 }
 
 /** All possible targets, including files reached only by a version alternate. */

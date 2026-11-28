@@ -1,5 +1,5 @@
 ---
-description: Main before dispatch, not Makers; rule, not skill.
+description: Main before dispatch.
 ---
 
 # Task Guard

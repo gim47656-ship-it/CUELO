@@ -1,5 +1,5 @@
 ---
-description: Before generating or syncing agent definitions.
+description: Generating or syncing agent definitions.
 globs: ["Tools/OMP_Global_Config/**"]
 ---
 

@@ -5,7 +5,9 @@
 // Browser AEC handles the room. Fast interpretation also supplies the exact output mix, so a
 // delayed copy that survives AEC can be subtracted without closing the mic during double-talk.
 // Where a loud or slow speaker defeats that, `{ guard }` closes the mic while the mix plays and
-// for `GUARD_HOLD` after it, like the Codex echo guard (`lib/interpreter-echo-gate.ts`).
+// for `GUARD_HOLD` after it, like the Codex echo guard (`lib/interpreter-echo-gate.ts`), until the
+// subtraction locks. After that it opens for blocks whose residual outweighs the echo estimate
+// (someone speaking over the interpretation) and keeps bare echo residue and the hold tail closed.
 const REFERENCE_RING = 8192;
 const REFERENCE_MASK = REFERENCE_RING - 1;
 const MAX_DELAY = 5760; // 240 ms at 24 kHz
@@ -13,6 +15,7 @@ const FIT_WINDOW = 512;
 const FIT_MASK = FIT_WINDOW - 1;
 const MATCH_SCORE = 0.81;
 const GUARD_HOLD = 12000; // 500 ms at 24 kHz, `ECHO_HOLD_MS`
+const DOUBLE_TALK = 1; // residual energy over echo-estimate energy that opens the guard once locked
 
 class PlaybackReference {
   constructor() {
@@ -75,6 +78,18 @@ class PlaybackReference {
   subtract(input, at) {
     return input - this.gain * this.ring[(at - this.delay) & REFERENCE_MASK];
   }
+
+  /** Whether echo is expected in this block and its residual outweighs that estimate by `DOUBLE_TALK`. */
+  speaksOver(input, at, frames) {
+    let echo = 0;
+    let residual = 0;
+    for (let i = 0; i < frames; i++) {
+      const estimate = this.gain * this.ring[(at + i - this.delay) & REFERENCE_MASK];
+      echo += estimate * estimate;
+      residual += (input[i] - estimate) ** 2;
+    }
+    return echo > 0 && residual > DOUBLE_TALK * echo;
+  }
 }
 
 class InterpreterDraftCapture extends AudioWorkletProcessor {
@@ -100,12 +115,15 @@ class InterpreterDraftCapture extends AudioWorkletProcessor {
     const frames = input ? input.length : 128;
     const reference = inputs[1]?.[0];
     this.sincePlayback = reference?.some((sample) => sample !== 0) ? 0 : this.sincePlayback + frames;
-    const mic = this.muted || (this.guard && this.sincePlayback < GUARD_HOLD) ? null : input;
+    const mic = this.muted ? null : input;
+    // The fit hears the microphone even while the guard holds, so it can lock during playback.
     const start = this.playback?.push(mic, reference, frames) ?? 0;
     const cancel = mic && this.playback?.gain ? this.playback : null;
+    const held = this.guard && this.sincePlayback < GUARD_HOLD;
+    const sent = held && !cancel?.speaksOver(mic, start, frames) ? null : mic;
     for (let i = 0; i < frames; i += 1) {
-      const raw = mic?.[i] ?? 0;
-      const sample = Math.max(-1, Math.min(1, cancel ? cancel.subtract(raw, start + i) : raw));
+      const raw = sent?.[i] ?? 0;
+      const sample = Math.max(-1, Math.min(1, sent && cancel ? cancel.subtract(raw, start + i) : raw));
       this.chunk[this.filled] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
       this.filled += 1;
       if (this.filled === this.size) {

@@ -11,7 +11,7 @@ export default function argonPreflight(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "lab_preflight",
     label: "사전 점검",
-    loadMode: "essential",
+    loadMode: "discoverable",
     description: "Optional Main-only plan check for high-risk or large cross-boundary design changes. Send the full plan and optional question; one model from the opposite-family preflight slot returns advice. Content goes to that provider: no secrets. Advisory only, never approval or a review gate.",
     parameters: z.object({
       plan: z.string().describe("Full plan/brief"),

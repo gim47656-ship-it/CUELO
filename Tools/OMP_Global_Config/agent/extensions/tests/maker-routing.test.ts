@@ -7,7 +7,7 @@ const sol = "openai-codex/test-sol";
 const registryModel = { thinking: { efforts: ["medium", "high", "xhigh"] } };
 
 function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }) {
-  const routing = registerMakerRouting({} as never, {
+  const routing = registerMakerRouting({
     settings: async () => ({ getModelRoles: () => ({ implSonnet: `${sonnet}:high`, implSol: `${sol}:auto` }) }),
     owners: () => [],
   });

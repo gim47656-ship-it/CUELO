@@ -1,5 +1,5 @@
 ---
-description: Before UI design, layout, styling or design reviews.
+description: UI design, layout, styling, design reviews.
 ---
 
 # 프론트엔드 디자인

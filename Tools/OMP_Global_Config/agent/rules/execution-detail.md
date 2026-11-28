@@ -1,5 +1,5 @@
 ---
-description: Matching section only, for existing Office files, deletion/cleanup, approvals, measurement comparisons or library docs.
+description: Office files, deletion/cleanup, approvals, measurement comparisons, library docs.
 ---
 
 # Global Rules

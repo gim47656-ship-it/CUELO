@@ -24,7 +24,6 @@ import { defaultExec as egoBrowserExec, isNativeLinux, linuxHostPath } from "../
 import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, type WranglerPathUse } from "./matcher";
 import { interopHint, windowsOutputCommand } from "./interop-hint";
 import { hostSystemChangeHint } from "./host-change-hint";
-import { checkOutputHint } from "./check-output-hint";
 import { matchPowerShellSyntax } from "./powershell-syntax";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
@@ -48,7 +47,6 @@ import {
   matchRelayBrowserOpen,
   matchUserEgoAppCdp,
   noteUserRedirect,
-  noteUserRequestText,
   noteCancelRequested,
   readCancelledChildIds,
   readSettledTaskIds,
@@ -923,7 +921,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     bindSession(ctx);
     ownershipGeneration += 1;
     resetTaskGuardState(taskGuard);
-    noteUserRequestText(taskGuard, event.text ?? "");
     resetOwnershipState(ownership);
     summonCalls.clear();
     // 다른 input handler가 이미 확인해 routing prompt로 바꾼 문장은 그 지시를 그대로 쓴다.
@@ -993,7 +990,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     const intent = parseCharacterIntent(messageText);
     void decideSummons(messageText, ctx, intent?.kind === "summon" ? intent.aliases : []);
     noteUserRedirect(taskGuard);
-    noteUserRequestText(taskGuard, messageText);
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -1038,9 +1034,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
 
       const decision = reserveTaskCall(taskGuard, event.toolCallId, guardedInput);
       if (!decision.ok) return { block: true, reason: decision.reason };
-      if (decision.notices?.length) {
-        pi.sendMessage({ customType: "task-guard-advisory", content: decision.notices.join("\n"), display: true }, { triggerTurn: false });
-      }
       const makers = reservedMakers(taskGuard, event.toolCallId);
       if (claimedAliases.length > 0) {
         pendingSummons = pendingSummons.filter((alias) => !claimedAliases.includes(alias));
@@ -1201,7 +1194,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       if (outcome === "refused" || outcome === "scriptError") return;
       const command = typeof event.input.command === "string" ? event.input.command : "";
       const output = event.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-      const hints = [interopHint(command, output, { managedPython: managedPythonPath() }), hostSystemChangeHint(command), checkOutputHint(command)].filter(
+      const hints = [interopHint(command, output, { managedPython: managedPythonPath() }), hostSystemChangeHint(command)].filter(
         (hint): hint is string => hint !== undefined,
       );
       return hints.length > 0 ? { content: [...event.content, { type: "text", text: hints.join("\n") }] } : undefined;

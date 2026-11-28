@@ -261,7 +261,7 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
 export default function draft(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
-    name: "draft", label: "Draft", loadMode: "essential", approval: "write",
+    name: "draft", label: "Draft", loadMode: "discoverable", approval: "write",
     description: "Draft prose with configured role; output extension sets format. paths text goes to provider. Overwrite needs overwrite:true. Open/review result. Use edit/write for code/config/rules/exact-line edits.",
     parameters: z.object({
       instruction: z.string().describe("Purpose, audience, structure, length, language, facts"),

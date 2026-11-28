@@ -1,6 +1,4 @@
-// Required observation of a long Main-owned background job (rule://subagent 「병렬과 대기」; runtime contract in lib/job-observation.ts).
-// Actual AgentSession, bash async job, WaitTool, proc:// read and async delivery with jev-runtime loaded as an
-// inline extension. Only the observation clock is virtual; the provider is a local scripted SSE server.
+// Real SDK and local provider: an overdue Bash job no longer interrupts or blocks wait.
 // OMP_CORE_PATCH_TARGET=<isolated patched core> bun run patches/core-job-observation-test.ts
 import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentSession, AgentSessionEvent } from "@oh-my-pi/pi-coding-agent";
 import { createJevRuntime } from "../agent/extensions/jev-runtime";
-import { JOB_OBSERVATION_INTERVALS_MS } from "../agent/extensions/lib/job-observation";
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required; never test the live core");
@@ -48,25 +45,6 @@ async function within<T>(promise: Promise<T>, label: string): Promise<T> {
 function field(value: unknown, key: string): unknown {
   return value && typeof value === "object" && key in value ? Reflect.get(value, key) : undefined;
 }
-class Clock {
-  time = Date.now();
-  jobs = new Map<object, { at: number; run: () => void }>();
-  now = () => this.time;
-  schedule = (run: () => void, delay: number) => {
-    const key = {}; this.jobs.set(key, { at: this.time + delay, run });
-    return () => { this.jobs.delete(key); };
-  };
-  advance(ms: number) {
-    this.time += ms;
-    for (;;) {
-      const next = [...this.jobs].filter(([, job]) => job.at <= this.time).sort((a, b) => a[1].at - b[1].at)[0];
-      if (!next) return;
-      this.jobs.delete(next[0]); next[1].run();
-    }
-  }
-}
-
-const MIN = 60_000;
 const encoder = new TextEncoder();
 type ToolUse = { id: string; name: string; input: Record<string, unknown> };
 function sse(call: ToolUse | undefined): Response {
@@ -82,12 +60,11 @@ function sse(call: ToolUse | undefined): Response {
   } }), { headers: { "content-type": "text/event-stream" } });
 }
 
-await check("actual SDK: due observation returns the wait, re-wait is refused until proc read, the job keeps running and delivers once", async () => {
+await check("an overdue Bash job settles once through the existing wait/async delivery path", async () => {
   AgentRegistry.resetGlobalForTests(); IrcBus.resetGlobalForTests();
   const root = mkdtempSync(join(fixtureRoot, "scenario-")), profile = join(root, "profile");
   mkdirSync(profile);
   const gate = join(root, "gate").replace(/\\/g, "/");
-  const clock = new Clock();
   const requests: string[] = [];
   let session: AgentSession | undefined;
   let jobId = "";
@@ -95,12 +72,11 @@ await check("actual SDK: due observation returns the wait, re-wait is refused un
   const script: Array<() => ToolUse | undefined> = [
     () => ({ id: "start-job", name: "bash", input: { command: `printf 'observation-step-1\\n'; while [ ! -f '${gate}' ]; do sleep 0.05; done; printf 'observation-step-2\\n'`, async: true } }),
     () => {
-      jobId = session!.asyncJobManager!.getRunningJobs({ ownerId: "Main" }).find(job => job.type === "bash")!.id;
-      return { id: "wait-1", name: "wait", input: {} };
+      const job = session!.asyncJobManager!.getRunningJobs({ ownerId: "Main" }).find(job => job.type === "bash")!;
+      jobId = job.id;
+      Object.assign(session!.asyncJobManager!.getJob(jobId)!, { startTime: Date.now() - 60 * 60_000 });
+      return { id: "wait", name: "wait", input: {} };
     },
-    () => ({ id: "wait-2", name: "wait", input: {} }),
-    () => ({ id: "inspect", name: "read", input: { path: `proc://${jobId}` } }),
-    () => ({ id: "wait-3", name: "wait", input: {} }),
     () => undefined,
   ];
   const server = Bun.serve({ port: 0, async fetch(request) {
@@ -114,12 +90,10 @@ await check("actual SDK: due observation returns the wait, re-wait is refused un
       getApiKey: async () => "example", cwd: root, agentDir: profile, agentId: "Main", thinkingLevel: "off",
       settings: Settings.isolated({ "async.enabled": true, "launch.enabled": false }),
       disableExtensionDiscovery: true, enableLsp: false, enableMCP: false, skipPythonPreflight: true,
-      toolNames: ["bash", "wait", "read"], requireYieldTool: false,
+      toolNames: ["bash", "wait"], requireYieldTool: false,
       extensions: [createJevRuntime({
         ledgerPath: join(root, "routing-ledger.jsonl"),
         findScopedSettings: () => undefined,
-        resolveJudge: () => { throw new Error("no judge in this fixture"); },
-        jobObservationClock: clock,
       })],
     });
     session = active;
@@ -131,60 +105,36 @@ await check("actual SDK: due observation returns the wait, re-wait is refused un
       reportRuntimeError: (error: unknown) => { extensionErrors.push(error); },
     });
     const results = new Map<string, { isError: boolean; refused: unknown; text: string }>();
-    let waitStarts = 0;
-    let inspectedStatus: unknown;
+    const waitStarted = Promise.withResolvers<void>();
     active.subscribe((event: AgentSessionEvent) => {
-      if (event.type === "tool_execution_start" && event.toolName === "wait") waitStarts++;
+      if (event.type === "tool_execution_start" && event.toolName === "wait") waitStarted.resolve();
       if (event.type !== "tool_execution_end") return;
       const content = field(event.result, "content");
       const text = Array.isArray(content) ? content.map(block => String(field(block, "text") ?? "")).join("") : "";
       results.set(event.toolCallId, { isError: event.isError ?? false, refused: field(field(event.result, "details"), "refused"), text });
-      if (event.toolCallId === "inspect" && !event.isError) {
-        inspectedStatus = field(field(field(field(event.result, "details"), "proc"), "job"), "status");
-        // The genuine observation saw the job; only now let it finish.
-        writeFileSync(gate, "");
-      }
     });
     const turn = active.prompt("OBSERVATION_FIXTURE");
-    await within((async () => { while (!(waitStarts === 1 && clock.jobs.size === 1)) await Bun.sleep(5); })(), "first wait armed its observation timer");
-    await Bun.sleep(300);
-    assert.equal(results.has("wait-1"), false, "the wait keeps blocking before the due time");
-    // core stamps job.startTime with the real clock; the one armed due must be exactly start + the first interval.
-    const [armed] = [...clock.jobs.values()];
-    assert.equal(armed!.at, active.asyncJobManager!.getJob(jobId)!.startTime + JOB_OBSERVATION_INTERVALS_MS[0]!, "first due is the first observation interval from job start");
-    clock.advance(armed!.at - clock.time - 1);
-    await Bun.sleep(300);
-    assert.equal(results.has("wait-1"), false, "one millisecond before the due the wait is still running");
-    clock.advance(1);
+    await within(waitStarted.promise, "overdue Bash job did not block entry to wait");
+    assert.ok(!results.has("wait"), "wait did not end due to an observation notice");
+    writeFileSync(gate, "");
     await within(turn, "scripted turn completes");
     await active.agent.waitForIdle();
 
-    assert.equal(results.get("wait-1")?.text, "Wait interrupted by message.", "the due observation returned the wait");
-    assert.ok(requests[2]!.includes("[JevRuntime:wait-observation-due]"), "the next model request carries the observation notice");
-    assert.equal(results.get("wait-2")?.isError, false);
-    // This test registers JEV as an inline SDK extension, whose source ID is <inline-0>.
-    assert.deepEqual(results.get("wait-2")?.refused, { by: "<inline-0>" }, "re-wait before inspection is refused");
-    assert.ok(results.get("wait-2")?.text.startsWith("[refused by <inline-0>] Not executed.\n"));
-    assert.ok(results.get("wait-2")!.text.includes("[JevRuntime:pre-wait-observation]"), results.get("wait-2")!.text);
-    assert.equal(inspectedStatus, "running", "the proc read saw the job still running after the wake");
-    assert.equal(results.get("wait-3")?.isError, false);
-    const waitDelivered = results.get("wait-3")!.text.includes(jobId) && results.get("wait-3")!.text.includes("observation-step-2");
+    const waitResult = results.get("wait");
+    assert.ok(waitResult && !waitResult.isError && !waitResult.refused);
+    assert.ok(!requests.some(text => /JevRuntime:(?:pre-wait-observation|wait-observation-due)/.test(text)));
+    const waitDelivered = waitResult.text.includes(jobId) && waitResult.text.includes("observation-step-2");
     const job = active.asyncJobManager!.getJob(jobId)!;
     assert.equal(job.status, "completed");
     assert.equal(active.asyncJobManager!.isJobResultConsumed(jobId), true);
     const asyncDeliveries = active.messages.filter((message: unknown) => field(message, "customType") === "async-result" && JSON.stringify(message).includes(jobId));
-    // The job may finish between the proc read and wait-3. Either the wait or the normal async
-    // delivery owns the result; requiring the wait to win makes a valid earlier delivery fail.
+    // Either the wait or normal automatic delivery can own the completion.
     assert.equal(Number(waitDelivered) + asyncDeliveries.length, 1, "the terminal result is delivered exactly once, by wait or async delivery");
     if (asyncDeliveries.length) {
       assert.ok(JSON.stringify(asyncDeliveries[0]).includes("observation-step-2"), "the async delivery carries the completed job output");
     }
-    const count = requests.length;
-    clock.advance(60 * MIN); await Bun.sleep(300);
-    assert.equal(requests.length, count, "no late observation wake after completion");
-    assert.equal(clock.jobs.size, 0);
     assert.deepEqual(extensionErrors, [], "the extension sends and handlers raised no error");
-    console.log(`SDK observation: ${jobId} wait woke at virtual +${JOB_OBSERVATION_INTERVALS_MS[0]! / MIN}min, re-wait refused, proc read saw running, completion delivered once via ${waitDelivered ? "wait" : "async-result"} (${requests.length} requests)`);
+    console.log(`SDK wait: overdue ${jobId} entered wait without an observation notice and delivered completion once via ${waitDelivered ? "wait" : "async-result"}`);
   } finally {
     // Let the fixture job end even when an assertion failed, so settling never waits on its deadline.
     writeFileSync(gate, "");

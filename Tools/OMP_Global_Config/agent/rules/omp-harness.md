@@ -1,5 +1,5 @@
 ---
-description: Before OMP updates or profile sync.
+description: OMP updates, profile sync.
 globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 ---
 

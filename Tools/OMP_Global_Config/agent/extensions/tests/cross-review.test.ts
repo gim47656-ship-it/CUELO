@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AuthStorage, ModelRegistry, SessionManager, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { findScopedSettings, Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createExtensionModelQuery } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/model-api";
@@ -10,6 +10,7 @@ import * as zod from "@oh-my-pi/omptype/zod";
 
 import {
   authorFamily,
+  blocksPass,
   buildReviewPrompt,
   codeReviewLanes,
   collectChanges,
@@ -32,6 +33,9 @@ import {
   ReviewerCallError,
   runGate,
   runResolve,
+  acceptedChecks,
+  commandDirs,
+  passingCheckRuns,
   readReferenceFile,
   type ReferenceRead,
   runReview,
@@ -44,7 +48,7 @@ import {
   type GateOutcome,
 } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords, type CrossReviewLedgerRecord } from "../lib/routing-ledger";
-import crossReview, { executeCrossReview, type CrossReviewParams } from "../cross-review";
+import crossReview, { collectSessionRuns, executeCrossReview, RUN_DIRS_ENTRY, type CrossReviewParams } from "../cross-review";
 
 const OPUS = "anthropic/claude-opus-5-5";
 const ASTRA = "openai-codex/gpt-6-astra";
@@ -73,6 +77,7 @@ function repo(): RepoEnv {
   roots.push(dir);
   const work = join(dir, "work");
   mkdirSync(work);
+  currentWork = realpathSync(work);
   sh(work, "init", "-q", "--initial-branch=main");
   sh(work, "config", "user.name", "t");
   sh(work, "config", "user.email", "t@example.invalid");
@@ -172,7 +177,7 @@ describe("reviewer 답 해석", () => {
       expect(parsed.ok).toBe(true);
       if (parsed.ok) {
         expect(parsed.findings).toHaveLength(2);
-        expect(parsed.findings[0]).toEqual({ severity: "blocker", file: "a.ts", line: 3, claim: "c", why: "w" });
+        expect(parsed.findings[0]).toEqual({ severity: "blocker", kind: "defect", file: "a.ts", line: 3, claim: "c", why: "w" });
         expect(parsed.findings[1].severity).toBe("major");
       }
     }
@@ -232,8 +237,18 @@ function deps(env: RepoEnv, answers: Partial<Record<Lane, string | Error>>, call
   };
 }
 let idCounter = 0;
-const finding = (claim: string, severity = "major") => JSON.stringify({ findings: [{ severity, file: "a.ts", line: 1, claim, why: "because" }], summary: "s" });
-const input = (over: Partial<Parameters<typeof runReview>[0]> = {}) => ({ files: ["a.ts"], acceptance: "Never delete user files.", authors: ["main"], ...over });
+const finding = (claim: string, severity = "major", file = "a.ts") => JSON.stringify({ findings: [{ severity, file, line: 1, claim, why: "because" }], summary: "s" });
+// 기본 검토는 정답 기준 check 하나를 선언하고, 그 check가 모든 수정 뒤(먼 미래 시각)에 exit 0으로 돈 세션 실행을 싣는다.
+// 실행 디렉터리(dirs)는 하네스가 실행할 때 잡은 실제 경로다: 마지막으로 만든 저장소에서 돈 것으로 둔다.
+let currentWork = "";
+const ACCEPTANCE_RUN = { tool: "bash" as const, command: "./acceptance-check", exitCode: 0, isError: false, output: "ok", startedAt: Date.UTC(2100, 0), get dirs() { return [currentWork]; } };
+// 같은 실행을 세션 기록 모양으로 담은 도구 ctx(Main이 resolve 전에 check를 다시 돌린 세션).
+const CHECKED_SESSION = { sessionManager: { getBranch: () => [
+  { type: "message", timestamp: "2100-01-01T00:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id: "chk", name: "bash", arguments: { command: "./acceptance-check" } }] } },
+  { type: "custom", customType: RUN_DIRS_ENTRY, data: { toolCallId: "chk", dirs: [currentWork] } },
+  { type: "message", message: { role: "toolResult", toolCallId: "chk", content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
+] } } as never;
+const input = (over: Partial<Parameters<typeof runReview>[0]> = {}) => ({ files: ["a.ts"], acceptance: "Never delete user files.", authors: ["main"], checks: ["./acceptance-check"], sessionRuns: [ACCEPTANCE_RUN], ...over });
 
 describe("runReview", () => {
   test("Anthropic 저자의 변경은 필수 OpenAI reviewer 하나에게 가고 diff·acceptance·체크리스트만 담는다", async () => {
@@ -290,7 +305,7 @@ describe("runReview", () => {
   test("이어지는 라운드에서도 앞 라운드가 심사한 문서가 files로 되돌아오지 않고, 바뀐 코드가 없으면 문서를 그대로 심사한다", async () => {
     const env = repo();
     writeFileSync(join(env.work, "README.md"), "# v1\n");
-    const d = scripted(deps(env, {}), [finding("initial defect", "blocker")]);
+    const d = scripted(deps(env, {}), [finding("initial defect", "blocker", "README.md")]);
     const first = await runReview(input({ files: ["README.md"] }), d, signal);
     writeFileSync(join(env.work, "README.md"), "# v2\n");
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
@@ -313,7 +328,7 @@ describe("runReview", () => {
   test("앞 라운드가 files로 심사한 문서를 이번에 inputs로 주면 files로 되돌아오지 않고, 참고로 옮기지 못한 문서는 옮겼다고 알리지 않는다", async () => {
     const env = repo();
     writeFileSync(join(env.work, "README.md"), "# v1\n");
-    const d = scripted(deps(env, {}), [finding("initial defect", "blocker")]);
+    const d = scripted(deps(env, {}), [finding("initial defect", "blocker", "README.md")]);
     const first = await runReview(input({ files: ["README.md"] }), d, signal);
     writeFileSync(join(env.work, "README.md"), "# v2\n");
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
@@ -616,7 +631,7 @@ describe("runReview", () => {
     expect(calls).toHaveLength(1);
     const rd = { exec: spawnExec(), readAll: d.readAll, append: d.append };
     expect(await runResolve({ reviewId: first.reviewId, resolutions }, rd)).toMatchObject({ pass: false, unreviewedBlocking: ["a.ts"] });
-    expect(await runResolve({ reviewId: first.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "a.ts", evidence: "focused test exit 0" }] }, rd)).toMatchObject({
+    expect(await runResolve({ reviewId: first.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "a.ts", evidence: "focused test exit 0" }], sessionRuns: [ACCEPTANCE_RUN] }, rd)).toMatchObject({
       pass: true, acknowledgedUnreviewed: [{ path: "a.ts", blob: blobOf(fixed), evidence: "focused test exit 0" }],
     });
     expect((await runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })).decision?.uncovered).toEqual([]);
@@ -981,9 +996,13 @@ describe("probe 라운드", () => {
     expect(plain).toContain("you will not judge any run");
   });
 
-  test("initial review asks for exact before/after evidence for every reported symptom, including ones outside acceptance", () => {
-    const prompt = buildReviewPrompt({ acceptance: "A", round: 1, parts: [{ path: "a.ts", kind: "diff", text: "@@" }] });
-    expect(prompt).toMatch(/reported symptom.*enumerate every concrete symptom.*USER REQUEST.*before.*after.*major.*probe/i);
+  test("initial review lists the declared acceptance checks and asks for one defect when no check exercises a criterion, not for missing-proof findings", () => {
+    const parts = [{ path: "a.ts", kind: "diff" as const, text: "@@" }];
+    const prompt = buildReviewPrompt({ acceptance: "A", checks: ["bun test tol.test.ts"], codeGate: true, round: 1, parts });
+    expect(prompt).toContain("ACCEPTANCE CHECKS\n- bun test tol.test.ts");
+    expect(prompt).toMatch(/8\. Acceptance checks:.*exits 0 after the last edit.*one defect finding.*Do not report missing run output/);
+    expect(prompt).not.toMatch(/emit a major finding about the missing proof/);
+    expect(buildReviewPrompt({ acceptance: "A", codeGate: true, round: 1, parts })).toContain("ACCEPTANCE CHECKS\n(none declared)");
   });
 
   // ── 재현 방법·증명 수준(2026-11-03): 지적마다 저자가 돌릴 재현 방법과 증명 수준을 받는다 ──
@@ -1046,7 +1065,7 @@ describe("probe 라운드", () => {
     const rd = { exec: spawnExec(), readAll: base.readAll, append: base.append };
     const evidence = `${run.command} -> exit ${run.exitCode}: ${run.output}`;
     const partial = await runResolve({ reviewId: probed.reviewId, resolutions: [{ id: "R1-OAI-2", status: "refuted", evidence }, { id: "R1-OAI-1", status: "fixed", evidence: "" }] }, rd);
-    expect(partial).toMatchObject({ pass: false, open: ["R1-OAI-1", "R1-OAI-3"] });
+    expect(partial).toMatchObject({ pass: false, open: ["R1-OAI-1"], advisoryOpen: ["R1-OAI-3"] });
     const closed = await runResolve({ reviewId: probed.reviewId, resolutions: [{ id: "R1-OAI-1", status: "limit", evidence: "documented" }, { id: "R1-OAI-3", status: "refuted", evidence: "three is exported and imported by b.ts" }] }, rd);
     expect(closed).toMatchObject({ pass: true, open: [] });
   });
@@ -1055,7 +1074,7 @@ describe("probe 라운드", () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const long = "x".repeat(MAX_PROBE_TEXT_CHARS * 3);
-    const many = JSON.stringify({ findings: Array.from({ length: 60 }, (_, index) => ({ severity: "minor", file: "a.ts", claim: `claim ${index}`, why: "w", proof: "needs-run", probe: { steps: long, expectIfReal: long, expectIfNot: long } })), summary: "s" });
+    const many = JSON.stringify({ findings: Array.from({ length: 60 }, (_, index) => ({ severity: "major", file: "a.ts", claim: `claim ${index}`, why: "w", proof: "needs-run", probe: { steps: long, expectIfReal: long, expectIfNot: long } })), summary: "s" });
     expect(many.length).toBeGreaterThan(1_000_000);
     const base = deps(env, {});
     const first = await runReview(input(), scripted(base, [many]), signal);
@@ -1098,7 +1117,7 @@ describe("runResolve", () => {
   });
 
   test("판정은 나눠 보내도 되고 모두 닫히면 통과하며 통과 뒤 내용이 바뀌면 지문은 이전 blob을 덮는다", async () => {
-    const answers = { openai: JSON.stringify({ findings: [{ severity: "major", claim: "a" }, { severity: "minor", claim: "b" }] }) };
+    const answers = { openai: JSON.stringify({ findings: [{ severity: "major", claim: "a" }, { severity: "major", claim: "b" }] }) };
     const { env, review, rd } = await reviewed(answers);
     const [one, two] = review.findings.map((item) => item.id);
     expect((await runResolve({ reviewId: review.reviewId, resolutions: [{ id: one, status: "fixed", evidence: "commit abc" }] }, rd)).open).toEqual([two]);
@@ -2065,8 +2084,8 @@ describe.skipIf(process.platform !== "linux")("의존 입력(inputs)", () => {
 
   test("cross_review 도구에 inputs를 주면 Main 세션에서도 묶이고, resolve 뒤 입력이 바뀌면 게이트가 다시 거절한다", async () => {
     const env = withInputs();
-    const main = {} as never;
-    const review = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Never delete user files.", authors: [OPUS], inputs: ["spec.md"] }, main, signal, () => deps(env, {})) as { reviewId: string; inputs: { path: string }[] };
+    const main = CHECKED_SESSION;
+    const review = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Never delete user files.", authors: [OPUS], inputs: ["spec.md"], checks: ["./acceptance-check"] }, main, signal, () => deps(env, {})) as { reviewId: string; inputs: { path: string }[] };
     expect(review.inputs.map((item) => item.path)).toEqual(["spec.md"]);
     await executeCrossReview({ action: "resolve", reviewId: review.reviewId, resolutions: [] }, main, signal, () => deps(env, {}));
     expect(await gateMessage(env)).toBe("");
@@ -2104,7 +2123,8 @@ describe("마지막 라운드 뒤의 수정(unreviewedChanges)", () => {
     const review = await runReview(input({ files: ["a.ts", "notes.md", "a.test.ts"] }), d, signal);
     writeFileSync(join(env.work, "notes.md"), "# v2\n");
     writeFileSync(join(env.work, "a.test.ts"), "export const t = 2;\n");
-    const resolved = await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d));
+    // 테스트가 check 실행 뒤에 바뀌었으므로 resolve 세션이 check를 다시 돌린다.
+    const resolved = await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [ACCEPTANCE_RUN] }, rd(d));
     expect(resolved.pass).toBe(true);
     expect(resolved.unreviewedChanges).toEqual([{ path: "a.test.ts", state: "changed" }]);
     expect(resolved).not.toHaveProperty("unreviewedBlocking");
@@ -2157,7 +2177,7 @@ describe("라운드를 다 쓴 체인의 미검토 코드 수정(unreviewedAckno
     const resolutions = [{ id: "R1-OAI-1", status: "fixed", evidence: "tested in final delta" }];
     const blocked = await runResolve({ reviewId: review.reviewId, resolutions }, rd(d));
     expect(blocked).toMatchObject({ pass: false, unreviewedChanges: [{ path: "a.ts", state: "changed" }] });
-    const passed = await runResolve({ reviewId: review.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "a.ts", evidence: "  bun test a.test.ts 5/5 exit 0  " }] }, rd(d));
+    const passed = await runResolve({ reviewId: review.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "a.ts", evidence: "  bun test a.test.ts 5/5 exit 0  " }], sessionRuns: [ACCEPTANCE_RUN] }, rd(d));
     expect(passed).toMatchObject({ pass: true, rejectedAcknowledgements: [], acknowledgedUnreviewed: [{ path: "a.ts", blob: blobOf(a(5)), evidence: "bun test a.test.ts 5/5 exit 0" }] });
     const record = d.readAll().filter((item) => item.type === "cross-review-resolve").at(-1) as unknown as { pass: boolean; unreviewedAcknowledgements: unknown };
     expect(record).toMatchObject({ pass: true, unreviewedAcknowledgements: [{ path: "a.ts", blob: blobOf(a(5)), evidence: "bun test a.test.ts 5/5 exit 0" }] });
@@ -2183,7 +2203,7 @@ describe("라운드를 다 쓴 체인의 미검토 코드 수정(unreviewedAckno
     expect(second.skipped.map((item) => item.path)).toEqual(["bin.ts"]);
     const resolutions = [{ id: "R1-OAI-1", status: "fixed", evidence: "tested in delta" }];
     expect(await runResolve({ reviewId: second.reviewId, resolutions }, rd(d))).toMatchObject({ pass: false, unreviewedBlocking: ["bin.ts"] });
-    const passed = await runResolve({ reviewId: second.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "bin.ts", evidence: "generated binary, hashed by build" }] }, rd(d));
+    const passed = await runResolve({ reviewId: second.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "bin.ts", evidence: "generated binary, hashed by build" }], sessionRuns: [ACCEPTANCE_RUN] }, rd(d));
     expect(passed).toMatchObject({ pass: true, acknowledgedUnreviewed: [{ path: "bin.ts" }] });
   });
 });
@@ -2628,14 +2648,18 @@ describe("Maker(subagent) 세션", () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
     const maker = as(env, "maker-1", { openai: finding("bad") });
-    const review = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Never delete user files.", authors: [OPUS] }, sub, signal, maker) as Reviewed;
+    const review = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Never delete user files.", authors: [OPUS], checks: ["./acceptance-check"] }, sub, signal, maker) as Reviewed;
     expect(readCrossReviewRecords(env.ledger)).toMatchObject([{ type: "cross-review", reviewId: review.reviewId, sessionId: "maker-1" }]);
     const resolutions = [{ id: review.findings[0].id, status: "refuted", evidence: "rmSync target is a temp dir the caller created" }];
     await expect(executeCrossReview({ action: "resolve", reviewId: review.reviewId, resolutions }, sub, signal, maker)).rejects.toThrow("resolve is Main-only");
     expect(readCrossReviewRecords(env.ledger).filter((record) => record.type === "cross-review-resolve")).toHaveLength(0);
     await expect(runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })).rejects.toThrow(CrossReviewRefusal);
-    const resolved = await executeCrossReview({ action: "resolve", reviewId: review.reviewId, resolutions }, main, signal, as(env, "main-1"));
-    expect(resolved).toMatchObject({ pass: true, open: [], files: [{ path: "a.ts", blob: blobOf(MARKER_BASE) }] });
+    // Maker 세션의 실행은 Main의 resolve에 보이지 않는다: check를 돌리지 않은 Main 세션은 그 명령을 이름으로 안내받고 통과하지 못한다.
+    const refused = await executeCrossReview({ action: "resolve", reviewId: review.reviewId, resolutions }, main, signal, as(env, "main-1")) as { pass: boolean; acceptanceMissing?: string };
+    expect(refused.pass).toBe(false);
+    expect(refused.acceptanceMissing).toContain("Run `./acceptance-check`");
+    const resolved = await executeCrossReview({ action: "resolve", reviewId: review.reviewId, resolutions }, CHECKED_SESSION, signal, as(env, "main-1"));
+    expect(resolved).toMatchObject({ pass: true, open: [], files: [{ path: "a.ts", blob: blobOf(MARKER_BASE) }], acceptanceRun: { command: "./acceptance-check", from: "resolve-session" } });
     expect(await runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })).toMatchObject({ checked: true, decision: { uncovered: [] } });
   });
 
@@ -3160,7 +3184,7 @@ describe("숨김 단서(C1)", () => {
     sh(env.work, "commit", "-q", "-m", "lint fixture");
     writeFileSync(join(env.work, "eslint.config.js"), 'export default {\n  rules: {\n    eqeqeq: "warn",\n  },\n};\n');
     const calls: { family: Lane; prompt: string }[] = [];
-    const d = scripted(deps(env, {}), [finding("initial defect", "blocker")], calls);
+    const d = scripted(deps(env, {}), [finding("initial defect", "blocker", "eslint.config.js")], calls);
     const first = await runReview(input({ files: ["eslint.config.js"] }), d, signal);
     expect(first.hidingLeads).toMatchObject([{ kind: "threshold-lowered", path: "eslint.config.js", line: 3 }]);
     expect(calls[0].prompt).toContain("[threshold-lowered] eslint.config.js:3:");
@@ -3192,7 +3216,7 @@ describe("숨김 단서(C1)", () => {
     sh(env.work, "commit", "-q", "-m", "tests");
     rmSync(join(env.work, "a.test.ts"));
     const calls: { family: Lane; prompt: string }[] = [];
-    const d = scripted(deps(env, {}), [finding("initial defect", "blocker")], calls);
+    const d = scripted(deps(env, {}), [finding("initial defect", "blocker", "a.test.ts")], calls);
     const first = await runReview(input({ files: ["a.test.ts", "b.ts"] }), d, signal);
     expect(first.hidingLeads).toMatchObject([{ kind: "test-file-deleted", path: "a.test.ts" }]);
     expect(calls[0].prompt).toMatch(/<hiding-leads[^>]*>\n\[test-file-deleted\] a\.test\.ts/);
@@ -3520,5 +3544,260 @@ describe("세션 실행 증거와 acceptance가 부른 변경(2026-11-25)", () =
     const calls: { family: Lane; prompt: string }[] = [];
     await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "A", authors: [OPUS] }, ctx, signal, () => deps(env, {}, calls));
     expect(calls[0].prompt).toMatch(/<observed-run tool="bash" exitCode="0" when="after-latest-change">\ncommand: bun test a\.test\.ts\noutput:\n7 pass/);
+  });
+});
+
+// 2026-11-28 사용자 요청 「정답 기준(테스트, 허용 오차, 실행 결과)을 직접 실행했는가를 검수 통과 조건에 코드로 넣는다」와 「형식·문체 지적 위주의 반복 라운드는 줄인다」.
+describe("정답 기준 실행과 막지 않는 지적", () => {
+  const rd = (d: ReviewDeps) => ({ exec: spawnExec(), readAll: d.readAll, append: d.append });
+
+  test("선언한 check가 마지막 수정 뒤 exit 0으로 돈 실행이 없으면 통과하지 못하고, 그 명령을 이름으로 알린다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const d = deps(env, {});
+    const stale = { ...ACCEPTANCE_RUN, startedAt: 0 };
+    const failed = { ...ACCEPTANCE_RUN, exitCode: 1 };
+    const masked = { ...ACCEPTANCE_RUN, command: "./acceptance-check || true" };
+    const prefixed = { ...ACCEPTANCE_RUN, command: "exit 0 && ./acceptance-check" };
+    const elsewhere = { ...ACCEPTANCE_RUN, dirs: [currentWork, env.dir] };
+    const review = await runReview(input({ sessionRuns: [stale, failed, masked, prefixed, elsewhere] }), d, signal);
+    expect(review.acceptanceRuns).toBeUndefined();
+    const refused = await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [stale, failed, masked, prefixed, elsewhere] }, rd(d));
+    expect(refused).toMatchObject({ pass: false, open: [] });
+    expect(refused.acceptanceMissing).toContain("Run `./acceptance-check`");
+    expect(d.readAll().filter((record) => record.type === "cross-review-resolve")).toMatchObject([{ pass: false }]);
+    await expect(runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger, highRisk: ["a.ts"] })).rejects.toBeInstanceOf(CrossReviewRefusal);
+    // 하네스가 실행할 때 잡은 디렉터리가 없으면 실행 위치를 확인할 수 없어 증거가 아니다.
+    expect((await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [{ ...ACCEPTANCE_RUN, dirs: undefined }] }, rd(d))).pass).toBe(false);
+    const passed = await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [stale, ACCEPTANCE_RUN] }, rd(d));
+    expect(passed).toMatchObject({ pass: true, acceptanceRun: { command: "./acceptance-check", from: "resolve-session" } });
+    expect(passed).not.toHaveProperty("acceptanceMissing");
+  });
+
+  test("지운 코드 파일은 지우기 전에 돈 실행으로 통과하지 못한다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "gone.ts"), PLAIN_BASE);
+    sh(env.work, "add", "gone.ts");
+    sh(env.work, "commit", "-q", "-m", "gone");
+    const beforeDeletion = { ...ACCEPTANCE_RUN, startedAt: Date.now() - 60_000 };
+    rmSync(join(env.work, "gone.ts"));
+    const d = deps(env, {});
+    const review = await runReview(input({ files: ["gone.ts"], sessionRuns: [beforeDeletion] }), d, signal);
+    expect(review.acceptanceRuns).toBeUndefined();
+    expect((await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [beforeDeletion] }, rd(d))).pass).toBe(false);
+    expect((await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [ACCEPTANCE_RUN] }, rd(d))).pass).toBe(true);
+  });
+
+  test("검토 라운드가 기록한 통과 실행은 내용이 그대로인 동안만 통과 근거가 되고, check를 선언하지 않은 코드 체인은 통과할 수 없다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const d = deps(env, {});
+    const review = await runReview(input(), d, signal);
+    expect(review.acceptanceRuns).toMatchObject([{ command: "./acceptance-check" }]);
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d))).toMatchObject({ pass: true, acceptanceRun: { from: review.reviewId } });
+    const bare = await runReview(input({ files: ["b.ts"], checks: undefined, sessionRuns: undefined }), (writeFileSync(join(env.work, "b.ts"), PLAIN_BASE), d), signal);
+    expect(bare.checks).toBeUndefined();
+    const undeclared = await runResolve({ reviewId: bare.reviewId, resolutions: [], sessionRuns: [ACCEPTANCE_RUN] }, rd(d));
+    expect(undeclared.pass).toBe(false);
+    expect(undeclared.acceptanceMissing).toContain("no review round declared an acceptance check");
+    await expect(runResolve({ reviewId: bare.reviewId, resolutions: [], checks: ["./acceptance-check"], sessionRuns: [ACCEPTANCE_RUN] }, rd(d))).rejects.toThrow("No review round of this chain declared a check");
+  });
+
+  test("문서뿐인 체인은 check 없이 전처럼 통과한다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "notes.md"), "# v1\n");
+    const d = deps(env, {});
+    const review = await runReview(input({ files: ["notes.md"], checks: undefined, sessionRuns: undefined }), d, signal);
+    const resolved = await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d));
+    expect(resolved).toMatchObject({ pass: true });
+    expect(resolved).not.toHaveProperty("acceptanceMissing");
+  });
+
+  test("형식·문체, 증거 요구, minor, 검토 밖 파일 지적은 통과를 막지 않고 probe·delta 라운드나 resolve를 요구하지 않는다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const recipe = { steps: "bun test a.test.ts", expectIfReal: "FAIL" };
+    const answer = JSON.stringify({ findings: [
+      { severity: "blocker", kind: "style", file: "a.ts", claim: "rename add to sum", why: "naming", proof: "needs-run", probe: recipe },
+      { severity: "major", kind: "evidence", file: "a.ts", claim: "no benchmark output for the whole project", why: "missing", proof: "needs-run", probe: recipe },
+      { severity: "minor", file: "a.ts", claim: "tiny", why: "w", proof: "reasoned", probe: recipe },
+      { severity: "blocker", file: "other/unrelated.ts", claim: "outside the delta", why: "w", proof: "needs-run", probe: recipe },
+    ], summary: "s" });
+    const d = deps(env, { openai: answer });
+    const review = await runReview(input(), d, signal);
+    expect(review.findings).toHaveLength(4);
+    expect(review.advisoryFindings).toEqual(["R1-OAI-1", "R1-OAI-2", "R1-OAI-3", "R1-OAI-4"]);
+    expect(review.nextStep).toContain("No findings.");
+    expect(review.nextStep).not.toContain("need a run");
+    writeFileSync(join(env.work, "a.ts"), `${PLAIN_BASE}export const more = 1;\n`);
+    await expect(runReview(input({ previousReviewId: review.reviewId }), d, signal)).rejects.toThrow("Round 1 had no blocker");
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d))).toMatchObject({ pass: true, open: [], advisoryOpen: ["R1-OAI-1", "R1-OAI-2", "R1-OAI-3", "R1-OAI-4"] });
+  });
+
+  test("통과를 막는 지적은 검토 파일의 blocker·major defect와 파일을 모르는 지적이다(모르는 kind는 defect)", () => {
+    const reviewed = new Set(["src/a.ts"]);
+    const base = { id: "R1-OAI-1", claim: "c", why: "w", reviewer: "m" };
+    expect([
+      blocksPass({ ...base, severity: "major", file: "src/a.ts" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "major", file: "./a.ts" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "major", file: "src/./a.ts" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "blocker", file: "" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "major", file: "src/a.ts", kind: "other" as never }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "major", file: "b.ts" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "major", file: "archive/src/a.ts" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "major", file: "src/a.ts", kind: "style" }, reviewed, "/repo"),
+      blocksPass({ ...base, severity: "minor", file: "src/a.ts" }, reviewed, "/repo"),
+    ]).toEqual([true, true, true, true, true, false, false, false, false]);
+    expect(parseReviewerOutput('{"findings":[{"severity":"major","kind":"weird","claim":"c"}]}')).toMatchObject({ ok: true, findings: [{ kind: "defect" }] });
+    expect(acceptedChecks([" make && ./c ", "make && ./c", ""])).toEqual(["make && ./c"]);
+    for (const masked of ["./c || true", "./c | tail", "exit 0; ./c", "./c &", "a\n./c"]) expect(() => acceptedChecks([masked])).toThrow(CrossReviewRefusal);
+    // 공개 미러의 .publicdeny가 키 모양 리터럴을 막으므로 가짜 키를 실행 시 조립한다.
+    const secret = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123456789"].join("-");
+    expect(() => acceptedChecks([`API_KEY=${secret} ./c`])).toThrow("secret-looking");
+    // 거절 문구는 비밀 값을 되풀이하지 않고, 체인이 이어받은 check도 같은 기준으로 거른다.
+    const refusal = (() => { try { acceptedChecks([`KEY=${secret} ./c | cat`]); } catch (error) { return String(error); } })();
+    expect(refusal).toContain("secret-looking");
+    expect(refusal).not.toContain(secret);
+    expect(acceptedChecks(["./c"], ["false || true", "./old"])).toEqual(["./old", "./c"]);
+    expect(blocksPass({ ...base, severity: "major", file: "C:/repo/src/a.ts" }, reviewed, "C:\\repo")).toBe(true);
+    // 실행 디렉터리: 저장소 안의 `..build`와 아직 없는 경로는 받고, 저장소 밖이나 글자로 정할 수 없는 cd는 받지 않는다.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "xr-cwd-")));
+    roots.push(root);
+    mkdirSync(join(root, "..build"));
+    expect(commandDirs("cd ..build && bun test && git -C missing status", root)).toEqual([root, join(root, "..build"), join(root, "..build", "missing")]);
+    expect(commandDirs("bun --cwd=.. test", root)).toEqual([root, dirname(root)]);
+    for (const unknown of ["cd ~/x && t", "cd \"a b\" && t", "cd - && t", "popd && t", "cd"]) expect(commandDirs(unknown, root)).toBeUndefined();
+    const run = { ...ACCEPTANCE_RUN, command: "./c" };
+    expect(passingCheckRuns([{ ...run, dirs: [join(root, "..build")] }, { ...run, dirs: [root, dirname(root)] }, { ...run, dirs: [] }], ["./c"], 0, root)).toHaveLength(1);
+  });
+});
+
+// 교차검토 xr-20261128093809-e745e6 1라운드 지적(R1-OAI-1..9) 회귀.
+describe("정답 기준 관문 1라운드 지적 회귀", () => {
+  const rd = (d: ReviewDeps) => ({ exec: spawnExec(), readAll: d.readAll, append: d.append });
+  const at = (env: RepoEnv) => realpathSync(env.work);
+
+  test("R1-OAI-1 resolve는 검토 라운드가 선언하지 않은 check를 더해 통과시키지 못한다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const d = deps(env, {});
+    const review = await runReview(input({ sessionRuns: [] }), d, signal);
+    const weaker = { ...ACCEPTANCE_RUN, command: "bun --version", dirs: [at(env)] };
+    await expect(runResolve({ reviewId: review.reviewId, resolutions: [], checks: ["bun --version"], sessionRuns: [weaker] }, rd(d))).rejects.toThrow(/\.\/acceptance-check/);
+    expect(d.readAll().filter((record) => record.type === "cross-review-resolve")).toHaveLength(0);
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [], checks: ["./acceptance-check"], sessionRuns: [ACCEPTANCE_RUN] }, rd(d))).toMatchObject({ pass: true, acceptanceRun: { from: "resolve-session" } });
+  });
+
+  test("R1-OAI-2 저장소 밖으로 cd하는 check는 선언에서 거절하고, 저장소 안의 && 체인은 받는다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    mkdirSync(join(env.work, "sub"));
+    const d = deps(env, {});
+    for (const escaping of ["cd ../.. && ./acceptance-check", "cd sub && cd ../.. && ./acceptance-check", `cd ${env.dir} && ./acceptance-check`, "git -C .. status && ./acceptance-check", "cd $HOME && ./acceptance-check", "cd && ./acceptance-check"]) {
+      await expect(runReview(input({ checks: [escaping] }), d, signal)).rejects.toBeInstanceOf(CrossReviewRefusal);
+    }
+    const inside = await runReview(input({ checks: ["cd sub && cd .. && ./acceptance-check"], sessionRuns: [] }), d, signal);
+    expect(inside.checks).toEqual(["cd sub && cd .. && ./acceptance-check"]);
+  });
+
+  test("R1-OAI-3 실행 디렉터리는 실행할 때 잡은 실제 경로로 판정한다(나중에 바꾼 링크는 판정을 바꾸지 못한다)", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    mkdirSync(join(env.work, "inside"));
+    const outside = join(env.dir, "outside");
+    mkdirSync(outside);
+    const link = join(env.work, "link");
+    symlinkSync(outside, link);
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const entries: unknown[] = [];
+    crossReview({ zod, registerTool: () => {}, on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { handlers[name] = handler; }, appendEntry: (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); }, events: { on: () => {} } } as unknown as ExtensionAPI);
+    const call = (id: string) => [
+      { type: "message", timestamp: "2100-01-01T00:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command: "./acceptance-check", cwd: "link" } }] } },
+      ...entries.splice(0),
+      { type: "message", message: { role: "toolResult", toolCallId: id, content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
+    ];
+    await handlers.tool_call!({ toolName: "bash", toolCallId: "out", input: { command: "./acceptance-check", cwd: "link" } }, { cwd: env.work });
+    const ranOutside = call("out");
+    rmSync(link);
+    symlinkSync(join(env.work, "inside"), link);
+    await handlers.tool_call!({ toolName: "bash", toolCallId: "in", input: { command: "./acceptance-check", cwd: "link" } }, { cwd: env.work });
+    const ranInside = call("in");
+    rmSync(link);
+    symlinkSync(outside, link);
+    const d = deps(env, {});
+    expect((await runReview(input({ sessionRuns: collectSessionRuns(ranOutside) }), d, signal)).acceptanceRuns).toBeUndefined();
+    expect((await runReview(input({ files: ["a.ts"], sessionRuns: collectSessionRuns(ranInside) }), d, signal)).acceptanceRuns).toMatchObject([{ command: "./acceptance-check" }]);
+  });
+
+  test("R1-OAI-4 마지막 변경과 같은 시각에 시작한 실행과, 옛 mtime으로 덮인 파일보다 먼저 돈 실행은 증거가 아니다", async () => {
+    const env = repo();
+    const file = join(env.work, "a.ts");
+    writeFileSync(file, PLAIN_BASE);
+    const d = deps(env, {});
+    const { mtimeMs, ctimeMs } = statSync(file);
+    const sameInstant = await runReview(input({ sessionRuns: [{ ...ACCEPTANCE_RUN, startedAt: Math.max(mtimeMs, ctimeMs) }] }), d, signal);
+    expect(sameInstant.acceptanceRuns).toBeUndefined();
+    // cp -p처럼 내용을 바꾸면서 mtime을 한 시간 전으로 되돌린 파일: 그 사이(1분 전)에 돈 실행은 지금 내용을 보지 않았다.
+    const ranBefore = Date.now() - 60_000;
+    const old = (Date.now() - 3_600_000) / 1000;
+    writeFileSync(file, `${PLAIN_BASE}export const x = 1;\n`);
+    utimesSync(file, old, old);
+    const copied = await runReview(input({ sessionRuns: [{ ...ACCEPTANCE_RUN, startedAt: ranBefore }] }), d, signal);
+    expect(copied.acceptanceRuns).toBeUndefined();
+  });
+
+  test("R1-OAI-5 줄바꿈이 든 check는 다듬기 전에 거절하고, 실행 명령은 다듬지 않고 그대로 맞춘다", async () => {
+    for (const raw of ["./c\n", "\r\n./c", "./c\r"]) expect(() => acceptedChecks([raw])).toThrow(CrossReviewRefusal);
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const d = deps(env, {});
+    const review = await runReview(input({ sessionRuns: [{ ...ACCEPTANCE_RUN, command: "./acceptance-check\n" }, { ...ACCEPTANCE_RUN, command: "  ./acceptance-check" }] }), d, signal);
+    expect(review.acceptanceRuns).toBeUndefined();
+  });
+
+  test("R1-OAI-6 파일을 모르는 지적은 kind·severity와 관계없이 막는다", () => {
+    const base = { id: "R1-OAI-1", claim: "c", why: "w", reviewer: "m" };
+    expect(blocksPass({ ...base, severity: "major", kind: "evidence", file: "" }, new Set(["a.ts"]), "/repo")).toBe(true);
+    expect(blocksPass({ ...base, severity: "minor", kind: "style", file: "  " }, new Set(["a.ts"]), "/repo")).toBe(true);
+  });
+
+  test("R1-OAI-7 경로는 저장소 기준으로 정확히 맞추고, 이름만 쓴 경로는 하나로 정해질 때만 그 파일이다", () => {
+    const base = { id: "R1-OAI-1", claim: "c", why: "w", reviewer: "m", severity: "major" as const };
+    const reviewed = new Set(["vendor/pkg/a.ts", "src/b.ts", "x/c.ts", "y/c.ts"]);
+    const blocks = (file: string, root = "/repo") => blocksPass({ ...base, file }, reviewed, root);
+    expect([
+      blocks("pkg/a.ts"), blocks("/other/checkout/vendor/pkg/a.ts"), blocks("../repo/vendor/pkg/a.ts"),
+      blocks("vendor/pkg/a.ts"), blocks("/repo/vendor/pkg/a.ts"), blocks("b.ts"), blocks("./src/b.ts"), blocks("C:\\repo\\src\\b.ts", "C:\\repo"),
+      blocks("c.ts"),
+    ]).toEqual([false, false, false, true, true, true, true, true, true]);
+  });
+
+  test("R1-OAI-8 테스트뿐인 체인은 전처럼 모든 지적을 닫아야 하고 체크리스트 문구도 그대로다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.test.ts"), PLAIN_BASE);
+    const calls: { family: Lane; prompt: string }[] = [];
+    const answer = JSON.stringify({ findings: [{ severity: "major", kind: "style", file: "a.test.ts", line: 1, claim: "rename", why: "naming" }], summary: "s" });
+    const d = deps(env, { openai: answer }, calls);
+    const review = await runReview(input({ files: ["a.test.ts"], checks: undefined, sessionRuns: undefined }), d, signal);
+    expect(calls[0].prompt).toContain("8. Reported symptom (initial review)");
+    expect(calls[0].prompt).not.toContain("ACCEPTANCE CHECKS");
+    expect(review.advisoryFindings).toBeUndefined();
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d))).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
+  });
+
+  test("R1-OAI-9 막지 않는 지적의 probe 결과는 reviewer를 부르기 전에 거절한다", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const recipe = { steps: "bun test a.test.ts", expectIfReal: "FAIL", expectIfNot: "pass" };
+    const answer = JSON.stringify({ findings: [
+      { severity: "blocker", kind: "style", file: "a.ts", line: 1, claim: "rename", why: "naming", proof: "needs-run", probe: recipe },
+      { severity: "blocker", file: "a.ts", line: 1, claim: "deletes files", why: "w", proof: "needs-run", probe: recipe },
+    ], summary: "s" });
+    const calls: { family: Lane; prompt: string }[] = [];
+    const d = deps(env, { openai: answer }, calls);
+    const review = await runReview(input(), d, signal);
+    await expect(runReview(input({ previousReviewId: review.reviewId, probeResults: [{ findingId: "R1-OAI-1", command: "bun test a.test.ts", exitCode: 0, output: "pass" }] }), d, signal)).rejects.toThrow(/R1-OAI-1/);
+    expect(calls).toHaveLength(1);
   });
 });

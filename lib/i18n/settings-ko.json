@@ -20,7 +20,6 @@
 		"Sampling": "샘플링",
 		"Prompt": "프롬프트",
 		"Retry & Fallback": "재시도 및 폴백",
-		"Advisor": "어드바이저",
 		"Prewalk": "Prewalk",
 		"Vision": "비전",
 		"Input": "입력",
@@ -218,21 +217,9 @@
 			"label": "확정 모델 배지 표시",
 			"description": "task 위젯 상태줄에 각 subagent가 실제로 사용한 모델 ID를 표시한다"
 		},
-		"advisor.enabled": {
-			"label": "Advisor 활성화",
-			"description": "'advisor' 역할에 배정된 두 번째 모델을 함께 두어 각 턴을 수동적으로 검토하고 메모를 주입한다."
-		},
 		"prewalk.enabled": {
 			"label": "Prewalk 활성화",
 			"description": "활성 모델로 시작한 뒤, plan nudge의 todo 목록이 생성된 이후 첫 edit/write 시점에 빠르고 저렴한 모델(기본값은 'smol' 역할)로 전환한다 — 강한 모델이 계획하고 todo를 확정하며 구현을 시작한 후 인계한다. 세션별로 --prewalk / --no-prewalk로 재정의할 수 있다."
-		},
-		"advisor.syncBacklog": {
-			"label": "Advisor 동기화 백로그",
-			"description": "advisor가 이 턴 수만큼 뒤처지면 메인 에이전트를 최대 30초 동안 멈춘다. Off로 두면 따라잡기 지연을 비활성화한다."
-		},
-		"advisor.immuneTurns": {
-			"label": "Advisor 면역 턴",
-			"description": "advisor의 concern 또는 blocker가 한 번 인터럽트한 뒤에는, 이 primary 턴 수 동안 이후 concern/blocker를 인터럽트 없이 전달한다."
 		},
 		"modelRoleStorage": {
 			"label": "모델 역할 저장소",
@@ -329,10 +316,6 @@
 		"tier.subagent": {
 			"label": "서비스 티어 — 서브에이전트",
 			"description": "생성된 task/eval 서브에이전트의 서비스 티어. Inherit = 메인 에이전트의 실시간 계열별 티어를 따른다(/fast를 추적한다). 값을 지정하면 서브에이전트 모델이 속한 계열에 그 값을 적용한다."
-		},
-		"tier.advisor": {
-			"label": "서비스 티어 — Advisor",
-			"description": "advisor 모델의 서비스 티어. None = 표준 처리, Inherit = 메인 에이전트의 실시간 계열별 티어를 따른다. 값을 지정하면 advisor 모델의 계열에 그 값을 적용한다."
 		},
 		"retry.maxRetries": {
 			"label": "재시도 횟수",

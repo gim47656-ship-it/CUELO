@@ -1,5 +1,5 @@
 ---
-description: Before Linux VM, browser, network, CUELO runtime update/troubleshooting or mounted-disk work.
+description: VM, browser, network, runtime updates or troubleshooting, mounted disks.
 ---
 
 # Runtime: native Linux CUELO

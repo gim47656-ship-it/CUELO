@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { defaultPrimaryDeliverable, extractGuardBlock, isPathOwned, isPhoneOperatorCall, isSummonCall, normalizeWorkClass, parseOwnedPaths, readGuardField, taskGuardLockOf, WORK_CLASSES } from "../command-guard/task-guard";
 import { parseCharacterSummonMarker } from "../character-voice";
 import { assignmentsByName, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type RoutingLedger } from "./routing-ledger";
@@ -163,7 +163,7 @@ const MAKER_EFFORT = Symbol.for("cuelo.makerEffort");
 const effortRangeOf = (profile: RoutingPolicy["modelSelection"]["profiles"][string]): MakerEffortRange =>
   ({ start: profile.startEffort, max: profile.maxEffort });
 
-export function registerMakerRouting(pi: ExtensionAPI, deps: RoutingDeps) {
+export function registerMakerRouting(deps: RoutingDeps) {
   // 검사를 통과한 발주의 이력 초안. spawn 성공(noteSpawned) 때만 identity와 함께 ledger에 남긴다.
   // 새 초안은 항상 소유 계약을 싣는다. 원장의 과거 row만 ownership이 없을 수 있다.
   type DispatchDraft = Omit<DispatchRecord, "ts" | "ownership" | keyof AttemptIdentity> & { ownership: DispatchOwnership };
@@ -191,7 +191,6 @@ export function registerMakerRouting(pi: ExtensionAPI, deps: RoutingDeps) {
   };
   async function beforeTask(input: Record<string, unknown>, ctx: ExtensionContext, callId: string) {
     const tasks = (Array.isArray(input.tasks) ? input.tasks : [input]) as Record<string, unknown>[];
-    const notices: string[] = [];
     const normalizedItems = new Map<number, Record<string, unknown>>();
     const ranges: [index: number, range: MakerEffortRange][] = [];
     const atGeneration = generation;
@@ -273,7 +272,6 @@ export function registerMakerRouting(pi: ExtensionAPI, deps: RoutingDeps) {
       if (requested !== canonicalModel || item.effort !== undefined) {
         const { effort: _effort, ...normalized } = item;
         normalizedItems.set(itemIndex, { ...normalized, model: canonicalModel });
-        notices.push(`[MakerRoute] model '${requested}' → '${canonicalModel}'${item.effort !== undefined ? "; effort 제거" : ""}.`);
       }
       ranges.push([itemIndex, effortRangeOf(selected.profile)]);
       drafts.push([itemIndex, {
@@ -339,10 +337,6 @@ export function registerMakerRouting(pi: ExtensionAPI, deps: RoutingDeps) {
       : normalizedItems.get(0)!;
     // Only attach the effort range once the entire batch passes admission.
     for (const [index, range] of ranges) Reflect.set(normalizedItems.get(index) ?? tasks[index]!, MAKER_EFFORT, range);
-    if (notices.length > 0) {
-      pi.sendMessage?.({ customType: "maker-route-advisory", content: notices.join("\n"), display: true }, { triggerTurn: false });
-      return { ...(canonicalInput === input ? {} : { input: canonicalInput }), notices };
-    }
     return canonicalInput === input ? undefined : { input: canonicalInput };
   }
 

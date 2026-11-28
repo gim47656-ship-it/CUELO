@@ -67,8 +67,7 @@ export function applyMainOnly(body: string, maker: boolean): string {
 
 const SKILLS_OPEN = "<skills>\n";
 const SKILLS_CLOSE = "\n</skills>";
-export const SKILL_CATALOG_POINTER =
-  "Read matching skills before use. Listed: global + project triggers. Omitted skills remain available: read `skill://__catalog__` for all names, then `skill://<name>`.";
+export const SKILL_CATALOG_POINTER = "Unlisted skills: `skill://__catalog__`.";
 
 type SkillTriggers = Record<string, string>;
 interface SkillCatalog {

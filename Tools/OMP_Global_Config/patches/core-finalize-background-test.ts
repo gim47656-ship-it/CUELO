@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createTurnPublication } from '../agent/extensions/lib/turn-publication';
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 assert.ok(target, 'An explicit isolated core target is required');
@@ -66,14 +65,12 @@ if (process.argv[2] !== '--worker') {
     assert.equal(inline.details.commitSha, git('--git-dir', remote, 'rev-parse', 'refs/heads/main'));
     console.log(`API absent: returned completed push after ${Math.round(performance.now() - syncStart)} ms; no job receipt`);
     writeFileSync(path, 'between baselines'); git('add', file); git('commit', '-m', 'reset fixture input'); git('push');
-    const pub = createTurnPublication();
     async function launch(mode: string) {
       writeFileSync(path, mode);
       const input = { files: [file], message: mode };
       const before = performance.now(), res = await call('git_finalize', input), elapsed = performance.now() - before;
       assert.equal(res.details?.stage, 'pending', JSON.stringify(res));
       const id = res.details.jobId; assert.equal(typeof id, 'string'); assert.ok(elapsed < 5000, `foreground took ${elapsed}ms`);
-      pub.observe({ toolName: 'git_finalize', input, details: res.details }, work);
       const job = manager.getJob(id); assert.equal(job.status, 'running'); assert.equal(job.ownerId, session.getAgentId());
       assert.ok(job.label.includes('git_finalize') && job.label.includes(work) && job.label.includes(mode));
       console.log(`${mode}: ${id} in ${Math.round(elapsed)} ms`); return job;
@@ -104,9 +101,7 @@ if (process.argv[2] !== '--worker') {
     const details = await receipt.promise; stop();
     const elapsed = performance.now() - before;
     assert.ok(elapsed < 5000, `SDK call took ${elapsed}ms`); console.log(`success: ${details.jobId} in ${Math.round(elapsed)} ms including the SDK turn`);
-    pub.observe({ toolName: 'git_finalize', input, details }, work);
     const success = manager.getJob(details.jobId); assert.equal(success.status, 'running');
-    assert.match(pub.note(work, (options: { recentLimit: number }) => session.getAsyncJobSnapshot(options))!, /still running/);
     assert.ok(JSON.stringify((await call('read', { path: `proc://${success.id}` })).content).includes(success.id));
     const overlap = await call('git_finalize', { files: [file], message: 'overlap' });
     assert.equal(overlap.isError, false); assert.deepEqual(overlap.details.refused, { by: 'lock' });
@@ -117,7 +112,7 @@ if (process.argv[2] !== '--worker') {
     assert.equal(success.status, 'running', 'assistant reply precedes completion');
     const ok = await delivered(success); assert.equal(success.status, 'completed');
     assert.match(success.resultText, /^Committed and pushed /); assert.ok(ok.content.includes(success.resultText.split('\n')[0]));
-    assert.equal(ok.details.jobs[0].toolResultDetails.commitSha, git('rev-parse', 'HEAD')); pub.settle(ok.details); assert.equal(pub.note(work), undefined);
+    assert.equal(ok.details.jobs[0].toolResultDetails.commitSha, git('rev-parse', 'HEAD'));
     const head = git('rev-parse', 'HEAD'); assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/main'), head);
     const index = git('ls-files', '--stage');
     const failure = await launch('failure'), refused = await delivered(failure);
@@ -129,8 +124,6 @@ if (process.argv[2] !== '--worker') {
     assert.equal(git('rev-parse', 'HEAD'), head);
     assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/main'), head);
     assert.equal(git('ls-files', '--stage'), index);
-    pub.settle(refused.details);
-    assert.match(pub.note(work)!, /refused by finalize-checks/);
     const stale = await launch('stale'); writeFileSync(path, 'changed after receipt'); await delivered(stale);
     assert.equal(stale.status, 'completed'); assert.match(stale.resultText, /^\[refused by cross-review\] Not executed\.\ngit_finalize failed at cross-review-verify:.*changed/); assert.equal(git('rev-parse', 'HEAD'), head);
     const branch = await launch('branch'); await checkStarted('branch');
@@ -141,18 +134,16 @@ if (process.argv[2] !== '--worker') {
     const killed = await launch('cancel'); await checkStarted('cancel');
     const kill = await call('write', { path: `proc://${killed.id}/kill`, content: '' }); assert.ok(!kill.isError, JSON.stringify(kill)); await killed.promise; assert.equal(killed.status, 'cancelled');
     assert.equal(git('rev-parse', 'HEAD'), head); assert.equal(git('status', '--porcelain').trimEnd(), `M ${file}`); assert.equal(readFileSync(path, 'utf8'), 'cancel');
-    assert.match(pub.note(work, (o: { recentLimit: number }) => session.getAsyncJobSnapshot(o))!, /cancelled/); assert.equal(pub.note(work), undefined);
     const waited = await launch('wait'); const wait = await call('wait', {}); const row = wait.details.jobs.find((j: { id: string }) => j.id === waited.id); assert.equal(row.status, 'completed'); assert.match(row.resultText, /^Committed and pushed /);
-    pub.observe({ toolName: 'wait', details: wait.details }, work); assert.equal(pub.note(work), undefined); assert.ok(manager.isJobResultConsumed(waited.id));
+    assert.ok(manager.isJobResultConsumed(waited.id));
     assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/main'), git('rev-parse', 'HEAD'));
     const hook = join(work, '.git/hooks/pre-commit');
     writeFileSync(hook, `#!/bin/sh\nprintf committing > '${started}'\nsleep 2\n`, { mode: 0o755 });
     const protectedJob = await launch('protected'); await checkStarted('committing');
     await assert.rejects(call('write', { path: `proc://${protectedJob.id}/kill`, content: '' }), /is committing\/pushing; cannot cancel/);
     assert.equal(protectedJob.status, 'running'); const pushed = await delivered(protectedJob); assert.equal(protectedJob.status, 'completed');
-    pub.settle(pushed.details); assert.equal(pub.note(work), undefined);
     assert.equal(pushed.details.jobs[0].toolResultDetails.commitSha, git('--git-dir', remote, 'rev-parse', 'refs/heads/main'));
     assert.deepEqual(errors, []);
-    console.log('Real SDK custom loader, exclusive tools, proc read/kill, human reply, auto delivery, stale bytes, failure, wait and terminal publication settlement passed.');
+    console.log('Real SDK custom loader, exclusive tools, proc read/kill, human reply, auto delivery, stale bytes, failure, wait and protected commit passed.');
   } finally { await session.dispose(); session.modelRegistry.authStorage.close(); }
 }

@@ -39,7 +39,6 @@ const ROLE_DESCRIPTIONS: Record<string, string> = {
   commit: "Model that writes commit messages and changelogs.",
   tiny: "Smallest model, used for classification and routing.",
   task: "Model subagents spawn with by default.",
-  advisor: "Second model that reviews every turn inline.",
 };
 
 export function describeModelRole(role: string): string | undefined {
@@ -128,7 +127,8 @@ export function listModelRoles(
   registry: Parameters<typeof roleCandidatePool>[2],
 ): ModelRoleAssignment[] {
   const builtinIds = new Set<string>(MODEL_ROLE_IDS);
-  const known = getKnownRoleIds(settings);
+  // The advisor role is not offered: the core advisor stays off (2026-11-28 user decision).
+  const known = getKnownRoleIds(settings).filter((role) => role !== "advisor");
   const listed = new Set(known);
   const roleIds = [...known, ...HARNESS_ROLES.filter((role) => !listed.has(role))];
   return roleIds.map((role) => {

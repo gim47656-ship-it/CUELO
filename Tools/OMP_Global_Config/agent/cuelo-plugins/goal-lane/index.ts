@@ -400,7 +400,7 @@ export default function goalLane(pi: ExtensionAPI, options: { resolveJudge?: Res
   pi.registerTool({
     name: "lab_goal",
     label: "Goal lane",
-    loadMode: "essential",
+    loadMode: "discoverable",
     // Bookkeeping only: the core runs this call even when user steering arrived mid-response (apply-core-patch steeringSafe).
     steeringSafe: true,
     description:

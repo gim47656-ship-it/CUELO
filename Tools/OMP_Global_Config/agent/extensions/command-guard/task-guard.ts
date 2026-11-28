@@ -27,7 +27,6 @@ type Usage = {
 
 type Lock = {
   workClass: WorkClass;
-  deliverableKey: string;
   deliverable: string;
 };
 
@@ -73,10 +72,6 @@ export type MakerSpawn = {
 export type TaskGuardState = {
   usage: Usage;
   lock?: Lock;
-  /** USER_REQUEST 인용으로 이 요청에 더 받아들인 WORK_CLASS·PRIMARY_DELIVERABLE. */
-  admitted: Lock[];
-  /** 이번 요청의 사용자 입력 원문(첫 입력과 끼어든 steering). 모델이 위조할 수 없어 USER_REQUEST 인용의 기준이다. */
-  requestTexts: string[];
   /** toolCallId → 예약. 취소 환불과 뒤늦은 결과 판정에 쓰므로 요청이 끝날 때까지 남긴다. */
   reservations: Map<string, Reservation>;
   /** 이번 요청에서 이미 되돌린 child 슬롯 수. */
@@ -101,7 +96,7 @@ type RawGuardMetadata = {
   purpose?: Purpose;
   blocksPrimary?: boolean;
   primaryDeliverable?: string;
-  /** USER_REQUEST: 이 완료물을 요구한 사용자 문장의 글자 그대로 인용. 다른 완료물을 같은 요청에 받아들이는 근거다. */
+  /** Verbatim user quotation retained when normalizing a brief. */
   userRequest?: string;
   ownedPaths: string[];
   findingId?: string;
@@ -125,7 +120,7 @@ export type TaskCallInput = Record<string, unknown>;
 export type EvalCallInput = Record<string, unknown>;
 
 export type TaskGuardDecision =
-  | { ok: true; input?: TaskCallInput; notices?: string[] }
+  | { ok: true; input?: TaskCallInput }
   | { ok: false; reason: string };
 
 /** 위임 정의는 maker 하나이며 같은 소유권·budget 계약을 사용한다. */
@@ -160,8 +155,6 @@ function zeroUsage(): Usage {
 export function createTaskGuardState(): TaskGuardState {
   return {
     usage: zeroUsage(),
-    admitted: [],
-    requestTexts: [],
     reservations: new Map(),
     refunded: 0,
   };
@@ -170,15 +163,8 @@ export function createTaskGuardState(): TaskGuardState {
 export function resetTaskGuardState(state: TaskGuardState): void {
   state.usage = zeroUsage();
   state.lock = undefined;
-  state.admitted = [];
-  state.requestTexts = [];
   state.reservations.clear();
   state.refunded = 0;
-}
-
-/** SideQuestGuard와 task 발주가 PRIMARY_DELIVERABLE을 비교하는 정규형. */
-export function normalizeDeliverable(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
 }
 
 /** Only unique enum prefixes are corrected; unrelated values remain invalid. */
@@ -191,38 +177,6 @@ export function normalizeWorkClass(value: string): WorkClass | undefined {
 
 export function defaultPrimaryDeliverable(task: string, name: string): string {
   return /^[ \t]*TASK_TITLE:[ \t]*(.+)$/m.exec(task)?.[1]?.trim() || name.trim();
-}
-
-/** 이번 요청의 사용자 입력 원문을 USER_REQUEST 인용 기준에 더한다. 첫 입력은 reset 뒤에, steering은 그대로 더한다. */
-export function noteUserRequestText(state: TaskGuardState, text: string): void {
-  if (text.trim()) state.requestTexts.push(text);
-}
-
-/** USER_REQUEST 인용 비교형: 대소문자·공백 차이와 인용부호를 지운다. */
-function normalizeQuote(value: string): string {
-  return value
-    .replace(/["'`“”‘’「」『』«»]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLocaleLowerCase("en-US");
-}
-
-/** 인용으로 인정하는 최소 길이(공백 제외 글자 수). "해줘"처럼 어느 요청에나 들어 있는 조각을 막는다. */
-const MIN_USER_REQUEST_CHARS = 6;
-
-/**
- * USER_REQUEST 인용이 이번 요청의 사용자 입력 원문(첫 입력 또는 steering) 어느 하나에 그대로 들어 있는지. 기준 글은 모델이
- * 쓸 수 없는 사용자 입력뿐이라 인용이 맞으면 사용자가 이 요청에서 그 완료물을 직접 요구한 것이다.
- */
-function quotesUserRequest(state: TaskGuardState, quote: string | undefined): boolean {
-  if (!quote || quote.replace(/\s/g, "").length < MIN_USER_REQUEST_CHARS) return false;
-  const needle = normalizeQuote(quote);
-  if (needle.replace(/\s/g, "").length < MIN_USER_REQUEST_CHARS) return false;
-  return state.requestTexts.some((text) => normalizeQuote(text).includes(needle));
-}
-
-function sameLock(lock: Lock, workClass: string, deliverable: string): boolean {
-  return lock.workClass === workClass && lock.deliverableKey === normalizeDeliverable(deliverable);
 }
 
 
@@ -531,8 +485,6 @@ export function reserveTaskCall(
   // 파생이 일어난 항목만 정규 블록으로 교체한다. 나머지 항목은 원본 문자열을 그대로 쓴다.
   const rewritten = new Map<number, string>();
   const agentFilled = new Set<number>();
-  const admitted = [...state.admitted];
-  const notices: string[] = [];
 
   for (const [index, item] of normalized.entries()) {
     // 폰 앱 조작 child(phone-operator)는 파일을 쓰지 않는다.
@@ -554,25 +506,8 @@ export function reserveTaskCall(
     // 같은 호출의 첫 항목이 확립한 lock을 2번째 이후 항목이 상속한다.
     candidateLock ??= {
       workClass: metadata.workClass,
-      deliverableKey: normalizeDeliverable(metadata.primaryDeliverable),
       deliverable: metadata.primaryDeliverable,
     };
-    // Additional deliverables share the request budget; the first lock remains the inheritance default.
-    // A deliverable the user's own words already ask for needs no advisory.
-    if (
-      isMakerAgent(item.agent) &&
-      ![candidateLock, ...admitted].some((lock) => sameLock(lock, metadata.workClass, metadata.primaryDeliverable))
-    ) {
-      if (!quotesUserRequest(state, raw.userRequest)) {
-        notices.push(`[SideQuestGuard] 추가 완료물 허용: locked=${candidateLock.workClass}:${candidateLock.deliverable}, new=${metadata.workClass}:${metadata.primaryDeliverable}. 누적 budget은 유지됩니다.`);
-      }
-      admitted.push({
-        workClass: metadata.workClass,
-        deliverableKey: normalizeDeliverable(metadata.primaryDeliverable),
-        deliverable: metadata.primaryDeliverable,
-      });
-    }
-
     const itemDelta = validateItem(item, metadata);
     if (typeof itemDelta === "string") return { ok: false, reason: itemDelta };
     addDelta(delta, itemDelta);
@@ -600,12 +535,10 @@ export function reserveTaskCall(
   if (overBudget) return { ok: false, reason: overBudget };
 
   if (!state.lock) state.lock = candidateLock;
-  state.admitted = admitted;
   addDelta(state.usage, delta);
   state.reservations.set(toolCallId, { children, makers, reservedAt: Date.now(), executed: false });
-  const advisory = notices.length > 0 ? { notices } : {};
-  if (rewritten.size === 0 && agentFilled.size === 0) return { ok: true, ...advisory };
-  return { ok: true, input: replaceTaskBodies(input, rewritten, agentFilled), ...advisory };
+  if (rewritten.size === 0 && agentFilled.size === 0) return { ok: true };
+  return { ok: true, input: replaceTaskBodies(input, rewritten, agentFilled) };
 }
 
 /**
@@ -778,10 +711,9 @@ export function noteUserRedirect(state: TaskGuardState): boolean {
   return true;
 }
 
-/** deliverable lock과 USER_REQUEST로 받아들인 추가 완료물을 함께 푼다. */
+/** Release the inheritance lock without resetting the request budget. */
 function releaseLocks(state: TaskGuardState): void {
   state.lock = undefined;
-  state.admitted = [];
 }
 
 /**

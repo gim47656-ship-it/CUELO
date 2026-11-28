@@ -619,7 +619,7 @@ export function createFactory(exec: Exec, host: EgoHost = "windows"): CustomTool
     return {
       name: "ego_browser",
       label: "ego Browser",
-      loadMode: "essential",
+      loadMode: "discoverable",
       description: toolDescription(host),
       parameters: pi.zod.object({
         script: pi.zod.string(),

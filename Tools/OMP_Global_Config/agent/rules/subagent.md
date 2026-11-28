@@ -1,5 +1,5 @@
 ---
-description: Before delegation, child review or Git handoff.
+description: Delegation, child review, Git handoff.
 ---
 
 # SubAgent 오케스트레이션
@@ -110,7 +110,6 @@ provider 안전 확인·실제 의미 선택·외부 대기·판정 불가는 �
 | 정리 전 자기 job 점유 차단, Windows 셸 경계와 테스트 재시도 안내 | `extensions/jev-runtime.ts` |
 | 끼어든 말에 실제 답했는지 안내 | `extensions/steering-reply-gate.ts` (2026-09-27 사용자 요청) |
 | todo 없는 도구 호출 횟수 안내 | `extensions/todo-nudge.ts` (2026-10-08 사용자 결정: JEV 제거, 결정론 횟수만 유지) |
-| 이미지 직접 읽기 전 질문 전환 | `extensions/image-question-router.ts` (2026-09-28 사용자 결정) |
 
 2026-10-08 사용자 결정: 미루기 신호가 없는 TODO 없는 턴 끝에는 JEV를 부르지 않는다. 미답 질문과 겹치면 한 번에 묶는다.
 2026-10-04 사용자 결정: 이미지는 해당 경로에 질문한 뒤에만 직접 읽는다. 전사는 `?ocr=`, 형태 판단은 `?q=`다.

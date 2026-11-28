@@ -1,5 +1,5 @@
 ---
-description: Before UI, HTML, slides, Office/PDF creation or template reuse.
+description: UI, HTML, slides, Office/PDF creation, template reuse.
 ---
 
 # 웹·발표·문서 제작 도구 선택

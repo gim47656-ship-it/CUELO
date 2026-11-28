@@ -1,5 +1,5 @@
 ---
-description: Before delegation, job monitoring, character routing or reporting delegated work.
+description: Delegation, job monitoring, character routing, reports.
 ---
 
 # Global Agent Instructions

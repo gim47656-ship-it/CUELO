@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { checkOutputHint } from "./check-output-hint";
+import { hasMaskedCheckExit } from "./check-output-hint";
 
-describe("checkOutputHint", () => {
-  test("a filter that can leave its own status after a check still gets the hint", () => {
+describe("hasMaskedCheckExit", () => {
+  test("recognizes filters that can mask the check's exit status", () => {
     for (const command of [
       "bun test lib/upkeep | tail -20",
       "bun run typecheck 2>&1 | grep -c error",
@@ -22,11 +22,11 @@ describe("checkOutputHint", () => {
       "bun test | tail -3; bash -c 'echo ${PIPESTATUS[0]}'",
       "set -o pipefail | cat; bun test | tail -3",
     ]) {
-      expect(checkOutputHint(command), command).toContain("[검사 종료 코드]");
+      expect(hasMaskedCheckExit(command), command).toBe(true);
     }
   });
 
-  test("commands that already captured the check's status or never filter after it stay quiet", () => {
+  test("returns false when the check status was captured or not filtered", () => {
     // 2026-11-14 야간 세션의 실제 명령: 종료 코드를 PIPESTATUS나 바로 뒤 $?로 남겼는데도 안내가 붙었다(8번 중 8번).
     for (const command of [
       'bun test lib/upkeep/handoff.test.mjs 2>&1 | tail -15; echo "exit=${PIPESTATUS[0]}"',
@@ -41,7 +41,7 @@ describe("checkOutputHint", () => {
       "bun test command-guard",
       "bun install | tail -3",
     ]) {
-      expect(checkOutputHint(command), command).toBeUndefined();
+      expect(hasMaskedCheckExit(command), command).toBe(false);
     }
   });
 });

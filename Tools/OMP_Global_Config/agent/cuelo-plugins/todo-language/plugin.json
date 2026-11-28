@@ -1,5 +1,6 @@
 {
   "id": "todo-language",
+  "defaultEnabled": false,
   "name": "todo 언어",
   "description": "새 todo 표시 문구의 일본어 가나 산문과, 한국어로 말하는 사용자에게 보이는 한글 없는 영어 문장을 도구 실행 전에 차단합니다. 사용자가 그 언어의 할 일을 직접 요청한 경우는 예외입니다.",
   "createdAt": "2026-11-10T02:01:37+09:00",

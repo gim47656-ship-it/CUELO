@@ -124,6 +124,7 @@ type Manifest = {
   name: string;
   description: string;
   createdAt: string;
+  defaultEnabled?: boolean;
   extension?: string;
   tools: string[];
   panel?: string;
@@ -177,6 +178,10 @@ function parseManifest(raw: unknown, id: string): Manifest {
   // ISO 8601 date-time only; Date.parse alone also takes free-form dates such as "March 1, 2026".
   if (!ISO_DATE_TIME.test(createdAt) || Number.isNaN(Date.parse(createdAt))) fail('plugin.json "createdAt" must be an ISO date string');
   const manifest: Manifest = { id, name, description, createdAt, tools: [] };
+  if (value.defaultEnabled !== undefined) {
+    if (typeof value.defaultEnabled !== "boolean") fail('plugin.json "defaultEnabled" must be a boolean');
+    manifest.defaultEnabled = value.defaultEnabled;
+  }
   if (Array.isArray(value.enhancements)) {
     const enhancements = value.enhancements
       .map(parseEnhancement)
@@ -212,23 +217,26 @@ async function readJson(path: string, limit: number): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-type LabState = { disabled: string[]; problem?: string };
+type LabState = { disabled: string[]; enabled: string[]; problem?: string };
 
 /**
- * A missing state file means nothing is disabled. A state file that exists but cannot be read
- * fails closed: `scanAll` keeps every plugin off rather than re-enabling what the user disabled.
+ * A missing state file means manifest defaults apply. A state file that exists but cannot
+ * be read fails closed: `scanAll` keeps every plugin off rather than discarding user choices.
  */
 async function readLabState(agentDir: string): Promise<LabState> {
   let raw: unknown;
   try {
     raw = await readJson(statePath(agentDir), MANIFEST_LIMIT_BYTES);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { disabled: [] };
-    return { disabled: [], problem: `plugin-lab/state.json is unreadable (${(error as Error).message})` };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { disabled: [], enabled: [] };
+    return { disabled: [], enabled: [], problem: `plugin-lab/state.json is unreadable (${(error as Error).message})` };
   }
-  const disabled = (raw as { disabled?: unknown } | null)?.disabled;
-  if (!Array.isArray(disabled)) return { disabled: [], problem: 'plugin-lab/state.json has no "disabled" list' };
-  return { disabled: [...new Set(disabled.filter(isLabPluginId))] };
+  const { disabled, enabled } = (raw ?? {}) as { disabled?: unknown; enabled?: unknown };
+  if (!Array.isArray(disabled)) return { disabled: [], enabled: [], problem: 'plugin-lab/state.json has no "disabled" list' };
+  if (enabled !== undefined && !Array.isArray(enabled)) {
+    return { disabled: [], enabled: [], problem: 'plugin-lab/state.json has an invalid "enabled" list' };
+  }
+  return { disabled: disabled.filter(isLabPluginId), enabled: (enabled ?? []).filter(isLabPluginId) };
 }
 
 async function readLoadProblems(agentDir: string): Promise<Record<string, string>> {
@@ -314,8 +322,10 @@ async function scanAll(agentDir: string): Promise<ScannedPlugin[]> {
     readLoadProblems(agentDir),
   ]);
   const disabled = new Set(state.disabled);
-  for (const { plugin } of scanned) {
-    plugin.enabled = plugin.problem === undefined && state.problem === undefined && !disabled.has(plugin.id);
+  const enabled = new Set(state.enabled);
+  for (const { plugin, manifest } of scanned) {
+    plugin.enabled = plugin.problem === undefined && state.problem === undefined && !disabled.has(plugin.id)
+      && (enabled.has(plugin.id) || manifest?.defaultEnabled !== false);
     if (plugin.problem === undefined && state.problem !== undefined) plugin.problem = `${state.problem}; every plugin stays off until it is fixed`;
     if (plugin.problem === undefined && loadProblems[plugin.id]) plugin.problem = loadProblems[plugin.id];
   }
@@ -344,15 +354,21 @@ export async function setLabPluginEnabled(id: string, enabled: boolean, agentDir
   const write = stateWrites.then(async () => {
     if (!isLabPluginId(id) || !(await activePlugin(id, agentDir))) return undefined;
     const state = await readLabState(agentDir);
-    // Rewriting an unreadable file would silently re-enable everything it disabled.
+    // Rewriting an unreadable file could silently discard a user choice.
     if (state.problem) throw new Error(`${state.problem}; fix or remove it before changing plugins`);
     const disabled = new Set(state.disabled);
-    if (enabled) disabled.delete(id);
-    else disabled.add(id);
+    const explicitlyEnabled = new Set(state.enabled);
+    if (enabled) {
+      disabled.delete(id);
+      explicitlyEnabled.add(id);
+    } else {
+      disabled.add(id);
+      explicitlyEnabled.delete(id);
+    }
     await mkdir(labStateRoot(agentDir), { recursive: true });
     const file = statePath(agentDir);
     const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify({ disabled: [...disabled].sort() }, null, 2)}\n`, "utf8");
+    await writeFile(temp, `${JSON.stringify({ disabled: [...disabled].sort(), enabled: [...explicitlyEnabled].sort() }, null, 2)}\n`, "utf8");
     await rename(temp, file);
     return (await activePlugin(id, agentDir))?.plugin;
   });

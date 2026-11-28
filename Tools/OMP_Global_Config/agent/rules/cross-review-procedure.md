@@ -1,5 +1,5 @@
 ---
-description: Before any cross_review call.
+description: Before cross_review.
 ---
 
 계열 교차검증. review는 Main과 Maker가 부를 수 있고 resolve는 Main 전용이다(Maker는 자기 코드의 필수 검토를 돌린 뒤 reviewId 체인과 finding별 제안 status와 근거를 보고하고, Main이 확인해 resolve한다). action=review: files(cwd 기준 상대 경로)의 변경을 필수 reviewer가 acceptance 기준으로 적대적으로 읽고 reviewId, reviewer 모델, round, triggers, findings를 돌려준다. Anthropic과 DeepSeek 저자는 OpenAI 슬롯 `crossReviewOpenAI`, OpenAI와 그 밖의 저자는 Anthropic 슬롯 `crossReviewAnthropic`으로 보낸다(2026-11-08 사용자 결정으로 DeepSeek 작성분도 GPT가 검토한다).
@@ -16,11 +16,11 @@ Main이나 Maker는 재현 방법을 실행한 뒤 `previousReviewId`와 `probeR
 
 첫 라운드에는 세션 기록에서 하네스가 고른 bash·eval 실행도 `OBSERVED RUNS`로 싣는다. 검수 대상 파일의 경로나 이름을 부르거나 검사 명령인 실행 가운데 최신 10건, 24KiB까지이며, 마지막 수정 전후 표시와 종료 코드를 붙인다. 이미 돌린 실행의 출력은 acceptance에 다시 붙이지 않아도 된다. acceptance가 경로로 부른 미커밋 변경이 `files`·`inputs`·`references`에 없으면 그 diff를 맥락으로만 싣고, 통과는 그 파일을 덮지 않는다. BOM·CRLF·UTF-8 아닌 바이트가 있는 파일에는 바이트 사실 한 줄을 붙인다(2026-11-25, doc/history/2026/11/25-xr-evidence).
 
-신고 증상 재현(2026-11-23 사용자 결정: 「과제에 신고된 증상이 있으면 검수자가 그 증상을 직접 재현해 보는 단계를 넣는다」): 저자는 구체적으로 신고된 증상을 수정 전후에 같은 조건으로 재현하고, 사용한 명령과 출력을 `acceptance` 또는 통과에 묶이는 `inputs`에 넣는다(세션에서 돌린 실행은 `OBSERVED RUNS`로 실리므로 명령만 적어도 된다). 첫 라운드의 reviewer는 출력이 수정 전에는 바로 그 증상이 나왔고 수정 후에는 사라졌음을 보여 주는지 확인한다. 증거가 없거나 실행한 시나리오가 다르면 `major` finding으로 증명되지 않은 점을 적고, 신고 증상을 정확히 재현하는 `probe`를 직접 설계한다. 저자가 그 방법을 그대로 실행해 `previousReviewId`와 `probeResults`로 제출하면 reviewer가 `confirmed|withdrawn|unresolved` 중 하나로 판정한다. 저자가 먼저 제출한 수정 전후 로그와 reviewer가 설계한 재현 방법 및 그 실행 결과는 별개 근거다.
+신고 증상 재현(2026-11-23 사용자 결정: 「과제에 신고된 증상이 있으면 검수자가 그 증상을 직접 재현해 보는 단계를 넣는다」)은 그 증상을 재현하는 명령을 `checks`에 넣어 한다.
 
 2026-11-23 사용자 결정(「두개의장점을 합쳐야할거아니야」): 「위험 표시가 있거나, 변경이 일정 크기 이상(여러 파일 또는 수십 줄)이면 검수」. 2026-11-22 결정(a1)의 발동 범위를 넓힌다. 1/10 결정론 표본 검토는 되살리지 않고 코드 라운드 상한은 유지한다.
 
-코드 검토는 기본 한 번이다. 첫 코드 검토에서 blocker가 나온 체인만 두 번째 코드 검토를 할 수 있다. probe는 코드 검토 횟수에 넣지 않으므로 실행 순서에 따라 결과의 `round` 번호는 다를 수 있다. 첫 검토 뒤 새로 나온 지적은 심각도와 probe verdict에 관계없이 `roundCap.limitCandidates`로 안내하며, `resolve`에서 지적 id와 사유를 근거로 적어 `limit`로 닫는다. 자발적으로 고쳤다면 그 사실과 검사 근거도 적는다. 첫 검토의 지적에는 여전히 각각 `fixed|refuted|limit`와 근거가 필요하다.
+코드 검토는 기본 한 번이다. 첫 코드 검토에서 막는 blocker가 나온 체인만 두 번째 코드 검토를 할 수 있다. probe는 코드 검토 횟수에 넣지 않으므로 실행 순서에 따라 결과의 `round` 번호는 다를 수 있다. 첫 검토 뒤 새로 나온 막는 지적은 probe verdict에 관계없이 `roundCap.limitCandidates`로 안내하며, `resolve`에서 지적 id와 사유를 근거로 적어 `limit`로 닫는다. 자발적으로 고쳤다면 그 사실과 검사 근거도 적는다.
 
 Main과 Maker는 변경 줄의 marker, 해당 위험 범주의 high-risk 선언, 변경 크기 기준 중 하나에 해당하면 완료를 보고하기 전에 1라운드를 돌린다. 초기 크기 기준은 게이트 대상 코드 파일 3개 이상 또는 게이트 대상 코드에서 추가와 삭제를 합쳐 50줄 이상이다. 크기 기준을 넘으면 그 변경의 게이트 대상 코드 파일 전체를 검토한다. 원격이 없거나 커밋 요청이 없다는 이유로 검토를 미루지 않는다(2026-11-22 약한 모델 `shop-service-b`에서 Haiku와 Sonnet이 조기 안내를 받고도 커밋하지 않는다며 건너뜀).
 
@@ -30,15 +30,13 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 파일 내용은 필수 reviewer 슬롯이 가리키는 provider(OpenAI 또는 Anthropic)로 전송된다. 비밀을 담는 파일(.env*, 키와 인증서 형식, id_*, agent.db, .npmrc, .netrc, .pypirc, .git-credentials, ~/.omp/agent 아래)과 개인키 블록이 든 파일, 바이너리, 큰 입력은 제외한다. 제외한 파일은 정책상 심사할 수 없다는 이유와 다음 단계(이름 또는 위치 바꾸기, 커밋에서 빼기, 사용자 명시 지시의 waiver)를 결과 skipped와 nextStep에 바로 알리며, 같은 파일에 라운드를 더 돌려도 통과는 나오지 않고 git_finalize의 거절 메시지도 같은 이유를 말한다. credential, secret, password, api-key를 품은 이름이나 단독 auth 또는 token 이름처럼 이름만 걸린 파일은 제외하지 않고 비밀로 보이는 값을 [REDACTED]로 가려(결과 redacted에 횟수) 심사한다. 이미 시작된 심사에서 바뀐 줄이 테스트 파일 삭제, 테스트 호출 순감소, skip 추가, 억제 주석 추가, 빈 catch 추가 모양이면 결과의 hidingLeads와 reviewer 프롬프트에 판정이 아닌 단서로만 붙으며 trigger와 게이트 판정은 바뀌지 않는다.
 
-`action=resolve`는 Main 전용이며 다른 세션이 시작한 체인도 닫을 수 있다. 체인의 모든 finding에 `{id, status, evidence}`가 있어야 하며, 통과 지문은 resolve 시점의 git blob으로 기록한다. 마지막으로 코드 검토를 받은 내용과 다른 파일은 `unreviewedChanges`로 알린다. 문서, 테스트, 생성물만 다르면 안내에 그친다. 코드가 바뀌었고 두 번째 코드 검토를 할 수 있으면 `previousReviewId`로 delta를 검토한 뒤 resolve한다. 첫 검토에 blocker가 없거나 두 번째 코드 검토를 마친 경우에는 `unreviewedAcknowledgements[{path, evidence}]`에 달라진 코드 파일마다 그 내용에 실행한 검사를 적는다. 이 근거가 없으면 `unreviewedBlocking`에 남고 통과하지 않는다. 안전 필터 때문에 다음 검토에서도 보일 수 없는 파일은 기존 예외를 적용한다. 받아들인 확인 응답은 경로, blob, 근거를 남긴다.
+`action=resolve`는 Main 전용이며 다른 세션이 시작한 체인도 닫을 수 있다. 코드 파일이 있는 체인은 통과를 막는 finding(검토한 파일의 blocker·major `defect`, 파일을 모르는 지적)마다 `{id, status, evidence}`가 있어야 하고, minor·`evidence`·`style`·검토 밖 파일 지적은 `advisoryOpen`으로만 남는다. 문서나 테스트뿐인 체인은 모든 finding을 닫아야 한다. 코드 파일이 있는 체인은 검토 라운드가 선언한 `checks` 중 하나가 마지막 수정 뒤 bash에서 exit 0으로 돈 실행(검토 라운드가 기록하고 내용이 그대로인 것 또는 resolve 세션의 것)이 있어야 통과하며, 없으면 `acceptanceMissing`이 돌릴 명령을 알린다. resolve는 새 check를 더할 수 없다. 통과 지문은 resolve 시점의 git blob으로 기록한다. 마지막으로 코드 검토를 받은 내용과 다른 파일은 `unreviewedChanges`로 알린다. 문서, 테스트, 생성물만 다르면 안내에 그친다. 코드가 바뀌었고 두 번째 코드 검토를 할 수 있으면 `previousReviewId`로 delta를 검토한 뒤 resolve한다. 첫 검토에 blocker가 없거나 두 번째 코드 검토를 마친 경우에는 `unreviewedAcknowledgements[{path, evidence}]`에 달라진 코드 파일마다 그 내용에 실행한 검사를 적는다. 이 근거가 없으면 `unreviewedBlocking`에 남고 통과하지 않는다. 안전 필터 때문에 다음 검토에서도 보일 수 없는 파일은 기존 예외를 적용한다. 받아들인 확인 응답은 경로, blob, 근거를 남긴다.
 
 `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과 기록을 요구한다. 이번 커밋의 `files` 목록 안에서 크기 기준에 이르면 그 목록의 변경된 게이트 대상 코드 파일 전부에 통과 기록을 요구한다. 경로 이름만으로는 marker가 되지 않는다. `crossReviewHighRisk`, `cross_review`의 `highRisk`와 브리프의 high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 테스트, 문서, 생성물, git이 바이너리로 보는 미디어나 오피스 파일 및 글꼴, TypeScript 파서로 주석만 바뀐 것이 증명된 TS/JS 수정, 버전 문자열만 바뀐 수정은 게이트와 크기 집계에서 빠진다. 통과한 내용에서 주석이나 버전 문자열만 바뀌었다면 기존 통과가 그대로 덮는다. reviewer의 PASS 표현은 근거가 아니다.
 
 2026-10-29 문서 처리: files에 섞인 문서와 작업 기록 데이터는 코드와 함께 심사할 때 references로 옮기고 게이트 통과가 덮지 않는다.
 결과의 docsMovedToReferences와 nextStep이 이를 알리며 reviewer는 문서에 지적을 내지 않는다. 문서뿐인 요청은 그대로 심사하고 기존 inputs/references는 유지한다.
-참조 한도를 넘으면 skippedReferences로 알린다. marker의 블록 주석 처리와 early notice의 세부는 `extensions/lib/cross-review.ts`가 정본이다.
-조기 알림과 턴 끝 안내는 게이트가 아니다. 변경 크기는 편집한 저장소의 미커밋 변경 전체를 기준으로 보므로, `git_finalize`의 `files` 목록보다 넓을 수 있다. 조기 알림은 아직 통과가 덮지 않는 파일당 세션에서 한 번 보내며, 한 번의 조회에서 새로 걸린 파일은 트리거별로 묶어 한 통에 싣는다. 턴 끝에는 아직 통과가 없는 파일을 안내한다. 파일이 정착되면 관련 코드를 함께 검토한다.
-`bash`, `eval`, 적용된 `ast_edit`처럼 편집 경로를 직접 받지 않는 도구의 성공 결과도 저장소 전체를 크기 기준으로 확인한다. 짧은 간격으로 끝난 호출은 조회를 합친다. 도구 결과는 조회를 최대 1초 기다린다. 조회가 더 오래 걸리면 나중에 조기 알림과 미통과 목록을 갱신하며, 그전에 턴이 끝났다면 해당 턴 안내에는 마지막 변경이 빠질 수 있다.
+참조 한도를 넘으면 skippedReferences로 알린다. marker의 블록 주석 처리 세부는 `extensions/lib/cross-review.ts`가 정본이다.
 
 믿기 어려운 작은 diff(되돌리기 어려운 상태 변경, 여러 호출자가 기대는 계약, 실행 순서·시점에 기대는 수정)는 저자가 cross_review 전에 `blast-radius` 스킬로 사전 점검한다: 그 변경이 안전한 근거가 되는 사실 하나를 찾아 실제 코드에 돌리는 스크립트로 증명하고, 증명이 멈춘 단계와 남은 위험·확인한 항목을 작업 기록에 남긴다. 그 스크립트와 출력은 acceptance·resolve 근거로 쓸 수 있지만 review·resolve를 대신하지 않는다.
 

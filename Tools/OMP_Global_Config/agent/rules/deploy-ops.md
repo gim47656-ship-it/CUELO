@@ -1,5 +1,5 @@
 ---
-description: After publication; before CI, deploy, restart or Windows sync.
+description: After publication: CI, deploy, restart, Windows sync.
 ---
 
 # 배포·CI 감시·Windows 사본 반영

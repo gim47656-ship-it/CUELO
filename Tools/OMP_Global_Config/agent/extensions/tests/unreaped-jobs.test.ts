@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { createTurnEndGuard } from "../turn-end-guard";
+import turnEndNotices from "../turn-end-guard";
 import unreapedJobs from "../../cuelo-plugins/unreaped-jobs";
 
 function harness(enabled = true) {
@@ -19,28 +19,24 @@ function harness(enabled = true) {
     on: (name: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { (handlers[name] ??= []).push(handler); },
     sendMessage: (message: { content: string }, options: unknown) => { sent.push(message); deliveries.push(options); },
   };
-  createTurnEndGuard(undefined, undefined, async () => ({ answered: [], solo: "unknown" }))(pi as never);
+  turnEndNotices(pi as never);
   if (enabled) unreapedJobs(pi as never);
   const emit = async (name: string, event: Record<string, unknown>) => {
     for (const handler of handlers[name] ?? []) await handler(event, ctx);
   };
-  const todo = (statuses: string[]) => emit("tool_result", { toolName: "todo", isError: false,
-    details: { phases: [{ tasks: statuses.map((status, index) => ({ content: `work-${index}`, status })) }] } });
   const end = (text: string, extra: Record<string, unknown> = {}) => emit("agent_end", {
     messages: [{ role: "assistant", content: [{ type: "text", text }] }], ...extra,
   });
-  return { emit, todo, end, sent, deliveries, ctx };
+  return { emit, end, sent, deliveries, ctx };
 }
 
-test("disabled unreaped plugin leaves the TODO nudge but removes only the jobs fragment", async () => {
+test("without the opt-in plugin, a live job does not generate a turn-end message", async () => {
   for (const enabled of [true, false]) {
     const h = harness(enabled);
     Object.assign(h.ctx, { getAsyncJobSnapshot: () => ({ running: [{ id: "bg_toggle", type: "bash", status: "running", startTime: 1 }] }) });
-    await h.todo(["pending"]);
     await h.end("원인은 확인했습니다.");
-    expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.content).toContain("pending");
-    expect(h.sent[0]!.content.includes("bg_toggle")).toBe(enabled);
+    expect(h.sent).toHaveLength(enabled ? 1 : 0);
+    if (enabled) expect(h.sent[0]!.content).toContain("bg_toggle");
   }
 });
 
@@ -89,12 +85,8 @@ test("SDK plugin loading and single-disable isolation for all four features", as
     expect(JSON.stringify(recovery ?? {}).includes("[다시 하는 법]")).toBe(disabled !== "tool-recovery-hint");
     expect(sent.some(message => message.content.includes("bg_sdk"))).toBe(disabled !== "unreaped-jobs");
     const turnMessages = sent.filter(message => message.customType === "turn-end-guard");
-    expect(turnMessages).toHaveLength(1);
-    expect(turnMessages[0]!.content).toContain("pending");
-    if (disabled !== "unreaped-jobs") {
-      expect(turnMessages[0]!.content.split("bg_sdk")).toHaveLength(2);
-      expect(turnMessages[0]!.content.indexOf("pending")).toBeLessThan(turnMessages[0]!.content.indexOf("bg_sdk"));
-    }
+    expect(turnMessages).toHaveLength(disabled === "unreaped-jobs" ? 0 : 1);
+    if (disabled !== "unreaped-jobs") expect(turnMessages[0]!.content.split("bg_sdk")).toHaveLength(2);
     console.log(`SDK toggle ${disabled ?? "all-enabled"}: isolated behavior observed`);
     await runner.emit({ type: "session_shutdown" });
   }
@@ -168,19 +160,4 @@ describe("turn-end unreaped jobs", () => {
     expect(texts(h)[0]).not.toContain("dev-c");
   });
 
-  test("the job notice joins the TODO nudge in the same single aside", async () => {
-    const plain = withJobs([]);
-    await plain.emit("input", { source: "rpc", text: "고쳐 줘" });
-    await plain.todo(["in_progress"]);
-    await plain.end("원인은 확인했습니다.");
-    const h = withJobs([job("bg_7")]);
-    await h.emit("input", { source: "rpc", text: "고쳐 줘" });
-    await h.todo(["in_progress"]);
-    await h.end("원인은 확인했습니다.");
-    expect(texts(h)).toHaveLength(1);
-    expect(texts(h)[0].startsWith(texts(plain)[0])).toBe(true);
-    expect(texts(h)[0]).toContain("bg_7");
-    expect(texts(h)[0]!.split("bg_7")).toHaveLength(2);
-    expect(h.deliveries).toEqual([{ deliverAs: "aside" }]);
-  });
 });

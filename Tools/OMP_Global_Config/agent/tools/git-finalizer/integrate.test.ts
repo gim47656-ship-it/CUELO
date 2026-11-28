@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -537,7 +537,7 @@ describe("git_integrate", () => {
       snapshotRoot: join(ledgers, "snapshots"),
       complete: async () => ({ model: "openai-codex/gpt-6-astra", text: "{\"findings\":[]}" }),
     };
-    const review = await runReview({ files: ["wipe.ts"], acceptance: "keeps both wipes", authors: ["main"] }, deps, new AbortController().signal);
+    const review = await runReview({ files: ["wipe.ts"], acceptance: "keeps both wipes", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), dirs: [realpathSync(f.tree)] }] }, deps, new AbortController().signal);
     expect((await runResolve({ reviewId: review.reviewId, resolutions: [] }, deps)).pass).toBe(true);
 
     if (process.platform !== "win32") {

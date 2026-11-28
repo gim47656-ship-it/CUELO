@@ -403,7 +403,7 @@
         "mainAcceptanceReceipt": "only-a-successful-main-session-exact-todo-done-tool-result-for-the-same-current-incarnation-whose-resulting-canonical-snapshot-completes-that-exact-string-counts-as-main-acceptance",
         "neverAcceptance": ["child-completed-or-yielded", "subagent-lifecycle", "natural-language-done-claim", "fuzzy-label-or-description-match", "terminal-state-without-item-evidence", "late-child-result-after-todo-deletion-plan-init-or-reopen", "abandoned-todo"],
         "terminalBinding": "capture-each-exact-TODO_TASKS-incarnation-at-maker-spawn-and-at-that-maker-settled-pre-review-boundary-require-the-same-current-incarnation-plus-the-same-key-in-data.validation-state-met-a-raw-evidence-locator-and-a-frozen-revision-before-marking-it-ready-for-main-acceptance",
-        "advisoryFlow": "jev-reports-structural-counts-to-the-judge-keeps-exact-todo-text-local-and-advises-main-to-apply-the-existing-todo-tool-before-new-work-never-auto-mutates-never-readds-or-reopens-a-user-removed-or-replaced-item-and-never-adds-a-permanent-gate-or-a-separate-llm",
+        "advisoryFlow": "pre-review-exposes-structural-counts-without-todo-nudge-lines-or-judge-calls-never-mutates-todo-state",
         "validationRelease": "an-explicit-current-main-to-owner-focused-command-release-supersedes-an-initial-hold-for-that-owner-and-a-terminal-permission-wait-after-release-is-an-actionable-conflict-not-a-reason-to-wait-again",
         "dedupe": "evaluate-one-owner-terminal-revision-once-and-never-on-every-read-poll-or-progress-update"
       },
@@ -430,28 +430,9 @@
       "backendConfigPath": "modelRoles.judge",
       "evidence": "existing-session-trace-eval-judge-tool-evidence",
       "input": "minimal-structured-facts-skill-locator-risk-failure-proposed-action-never-raw-prompts-source-diff-secrets-or-tool-output",
-      "batching": "batch-questions-when-a-remaining-placement-needs-judgment-retry-review-and-task-admission-use-local-evidence",
+      "batching": "batch-questions-when-needed-review-and-task-admission-use-local-evidence",
       "booleanActionThreshold": "true-when-probability-is-greater-than-or-equal-to-0.5-false-otherwise",
       "placements": {
-        "pre-retry": {
-          "owner": "the-owner-about-to-retry",
-          "when": "after-the-first-unexpected-failure-before-the-next-attempt-or-before-changing-validation-method-or-environment-when-applicable-skill-guidance-is-uncertain",
-          "questions": [
-            "authentication-or-provider-problem-versus-code-problem",
-            "validation-environment-problem-rather-than-source-defect"
-          ],
-          "decisionMapping": [
-            "the-owner-never-infers-same-underlying-cause-or-new-evidence-from-a-changed-input-or-intervening-tool-calls-and-stops-the-identical-retry-when-the-cause-is-actually-the-same-and-no-new-evidence-or-condition-exists",
-            "otherwise-change-the-next-action-from-the-new-evidence-and-use-authentication-or-provider-true-for-that-diagnostic-path-or-false-for-the-code-diagnostic-path",
-            "deterministic-exit-status-and-the-actual-error-override-the-authentication-provider-versus-code-result",
-            "validation-environment-true-first-repair-or-probe-the-identified-path-dependency-or-runtime-boundary-with-a-focused-command-before-repeating-the-heavy-check-never-edit-product-code-without-causal-evidence",
-            "validation-weakening-or-skill-conflict-or-skill-application-blocked-true-hold-only-the-affected-action-and-send-main-one-existing-blocker-or-steering-notification-with-error-and-skill-locators-proposed-action-and-preserved-acceptance-conditions",
-            "main-decides-retarget-or-approve-from-source-and-raw-evidence-independent-work-continues-judge-never-authorizes-skipping-a-required-check",
-            "changing-or-disabling-a-required-validator-needs-main-prior-decision-even-if-judge-says-safe-or-is-unavailable",
-            "a-windows-shell-boundary-failure-powershell-dollar-variable-loss-backslash-path-loss-cmd-quoting-or-a-missing-cmd-builtin-is-classified-locally-before-auth-and-the-owner-rewrites-the-command-as-a-ps1-file-run-by-slash-absolute-path-instead-of-retrying-it-unchanged",
-            "a-test-or-ci-failure-is-classified-locally-without-a-judge-call-test-timeout-or-module-environment-means-check-load-and-environment-then-rerun-isolated-never-a-reason-to-change-the-timeout-source-manifest-mismatch-means-regenerate-the-manifest-then-verify-source-assertion-failure-means-fix-code-or-expectation-instead-of-retrying-explicit-network-signals-keep-the-network-category"
-          ]
-        },
         "pre-review": {
           "owner": "main",
           "when": "after-the-maker-report-arrives-and-before-main-review",
@@ -471,76 +452,6 @@
             "validation-permission-conflict-true-main-confirms-the-current-release-and-the-owner-runs-the-authorized-exact-command-instead-of-waiting-again"
           ]
         },
-        "turn-end-confirmation": {
-          "owner": "main",
-          "when": "an-agent_end-with-observed-actionable-TODO-and-an-apparent-confirmation-question-at-most-once-per-genuine-input-not-every-tool-or-turn",
-          "questions": [
-            "assistant-stop-is-routine-local-confirmation-user-approval-user-choice-external-wait-finished-or-unknown"
-          ],
-          "decisionMapping": [
-            "input-is-only-the-bounded-assistant-stop-summary-with-paths-urls-and-inline-literals-removed-never-full-conversation-user-prompt-TODO-body-code-or-authorization-material",
-            "clearly-routine-local-confirmation-may-trigger-the-existing-continuation-message-without-granting-any-permission",
-            "consequential-actions-provider-safety-approval-user-choice-external-wait-unknown-and-judge-failure-never-receive-automatic-approval-or-continuation",
-            "genuine-new-input-session-change-or-TODO-change-cancels-the-pending-classification-and-discards-late-results",
-            "existing-user-authorization-and-point-of-risk-confirmation-boundaries-remain-authoritative-regardless-of-model-family"
-          ]
-        },
-        "turn-end-unanswered-question": {
-          "owner": "main",
-          "when": "an-agent_end-after-a-genuine-user-input-or-running-steering-that-contained-questions-including-korean-questions-without-a-question-mark-at-most-once-per-genuine-input",
-          "questions": [
-            "each-bounded-user-question-was-actually-answered-by-later-assistant-body-text"
-          ],
-          "decisionMapping": [
-            "input-is-at-most-five-user-questions-of-300-characters-and-a-bounded-later-assistant-excerpt-with-paths-urls-literals-and-code-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-            "an-unanswered-question-adds-one-aside-asking-main-to-answer-in-body-text-first-merged-with-any-todo-continuation-message-never-an-approval-or-tool-block",
-            "judge-failure-unknown-or-a-new-input-or-session-change-produces-no-notice-and-discards-late-results"
-          ]
-        },
-        "turn-end-solo-stop": {
-          "owner": "main",
-          "when": "an-agent_end-of-a-genuine-interactive-or-rpc-input-with-no-actionable-TODO-whose-final-assistant-body-tail-contains-a-deterministic-defer-or-continuation-promise-expression-at-most-once-per-input-child-sessions-without-direct-input-are-excluded",
-          "questions": [
-            "the-final-assistant-body-left-work-it-could-do-now-with-tools-without-approval-continue-now-needs-user-done-or-unknown"
-          ],
-          "decisionMapping": [
-            "the-solo-judgment-runs-only-when-the-last-500-characters-of-the-final-assistant-body-match-the-local-defer-or-continuation-promise-pattern-otherwise-only-a-pending-unanswered-question-judgment-may-run",
-            "input-is-a-bounded-final-assistant-excerpt-with-paths-urls-and-code-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-            "when-an-unanswered-question-is-also-pending-both-are-judged-in-one-call-and-only-the-unanswered-question-aside-is-sent",
-            "continue-now-with-no-unanswered-question-sends-the-existing-continuation-aside-once-never-an-approval",
-            "consequential-actions-user-choice-external-wait-needs-user-done-unknown-and-judge-failure-never-receive-continuation",
-            "a-new-input-session-change-or-TODO-change-discards-late-results"
-          ]
-        },
-        "steering-reply-answered": {
-          "owner": "main",
-          "when": "the-first-tool-call-after-a-genuine-user-steering-message-when-restorable-assistant-body-text-preceded-it-at-most-once-per-input",
-          "questions": [
-            "the-assistant-body-before-the-tool-actually-gave-the-result-explanation-or-conclusion-the-steering-asked-for-answered-unanswered-or-unknown"
-          ],
-          "decisionMapping": [
-            "input-is-a-bounded-steering-excerpt-and-assistant-excerpt-with-paths-urls-and-code-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-            "unanswered-adds-one-aside-asking-main-to-answer-the-interjection-in-body-text-first-and-continue-in-the-same-response-never-a-tool-block",
-            "the-tool-call-handler-returns-immediately-and-the-judgment-runs-in-the-background-so-the-tool-is-never-held",
-            "no-body-text-keeps-the-existing-deterministic-reply-reminder-a-progress-update-counts-as-a-reply-only-through-its-body-text-copy-never-by-signature",
-            "answered-unknown-judge-failure-or-a-new-input-produces-no-notice-and-discards-late-results"
-          ]
-        },
-        "pre-turn-memory-application": {
-          "owner": "the-session-receiving-the-recall",
-          "when": "before_agent_start-after-core-staged-the-recalled-memories-block-and-before-the-first-model-call-of-that-prompt-only-when-memory-rows-with-ids-are-present-at-most-once-per-identical-judged-input-never-on-tool-calls",
-          "questions": [
-            "each-recalled-memory-applies-is-excepted-conflicts-with-the-current-request-is-unrelated-or-unknown-from-bounded-excerpts"
-          ],
-          "decisionMapping": [
-            "input-is-at-most-eight-recalled-rows-of-500-characters-with-id-scope-and-revision-and-a-1200-character-request-excerpt-with-code-literals-urls-and-paths-removed-secret-pattern-rows-are-withheld-and-a-secret-pattern-request-or-no-sendable-row-makes-no-call",
-            "a-truncated-or-redacted-memory-or-request-excerpt-never-asserts-applies-excepted-or-conflicts-and-is-lowered-to-unconfirmed",
-            "conflicts-means-only-between-the-current-request-and-the-memory-excerpt-the-judge-never-claims-a-conflict-with-unseen-repository-canon-and-the-agent-checks-canon-and-approval-itself",
-            "applies-excepted-or-conflicts-adds-one-same-turn-message-before-the-first-model-call-listing-those-and-any-unconfirmed-ids-alongside-current-user-instructions-canon-and-approval-take-precedence-and-it-never-approves-blocks-or-edits-memory-unconfirmed-or-withheld-ids-alone-send-nothing-because-the-recalled-rows-are-already-in-context-2026-10-28-audit-133-of-142-messages-carried-only-those",
-            "all-unrelated-or-unknown-judge-failure-missing-credentials-or-the-eight-second-bounded-advisory-latency-timeout-sends-nothing-and-the-prompt-proceeds",
-            "a-genuine-interactive-or-rpc-input-session-change-or-shutdown-aborts-the-pending-judgment-and-discards-late-results-only-completed-judgments-are-deduped-by-the-full-judged-input-so-an-aborted-or-timed-out-identical-input-is-retried"
-          ]
-        },
         "character-summon-intent": {
           "owner": "the-session-receiving-the-input",
           "when": "a-genuine-interactive-or-rpc-input-or-genuine-user-steering-message-whose-text-the-deterministic-character-intent-parser-already-matched-as-a-summon-or-switch-at-most-once-per-identical-text-shared-by-character-voice-and-command-guard-never-without-a-parser-match",
@@ -555,31 +466,15 @@
             "exact-character-summon-directives-and-markers-stay-deterministic-and-the-judgment-never-adds-a-summon-the-parser-did-not-find",
             "the-judgment-is-memoised-in-process-for-60-seconds-by-text-and-never-written-to-disk-or-logs"
           ]
-        },
-        "report-chart-applicability": {
-          "owner": "main",
-          "when": "a-main-assistant-message_end-that-the-deterministic-report-chart-candidate-already-selected-for-a-reminder-or-an-ask-hold-at-most-once-per-user-input",
-          "questions": [
-            "do-three-or-more-recorded-same-kind-values-in-the-reply-get-compared-broken-down-or-trended-chart-needed-not-needed-or-unknown"
-          ],
-          "decisionMapping": [
-            "input-is-a-1500-character-reply-excerpt-with-code-fences-literals-urls-and-paths-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-            "only-not-needed-chosen-at-probability-0.5-or-more-sends-no-reminder-and-releases-the-held-ask-and-every-other-answer-keeps-the-existing-reminder-or-ask-hold",
-            "unknown-judge-failure-missing-credentials-or-the-1.5-second-timeout-keeps-the-existing-reminder-or-ask-hold",
-            "the-message_end-handler-never-waits-for-the-judgment-only-the-held-ask-tool_call-awaits-it-within-the-timeout-and-a-new-user-input-or-session-start-discards-a-late-reminder-or-held-ask-result",
-            "the-judgment-only-removes-reminders-the-deterministic-candidate-raised-and-never-changes-the-2026-10-19-chart-rule-text"
-          ]
         }
       },
       "observation": {
-        "autoBoundaries": "jev-runtime-observes-pre-retry-pre-review-successful-spawn-and-missing-verdict-reminders-dedupes-by-job-and-session-assignment-attempt-across-reloads-see-runtimeSource",
-        "emission": "observed-structural-flags-only-no-source-quotes-document-bodies-raw-paths-secrets-output-or-prompts-never-preapproval-blocking-exceptions-remain-pre-cleanup-own-live-job-protection-lib/job-observation.ts-overdue-main-wait-and-image-question-router-before-path-question",
+        "autoBoundaries": "jev-runtime-observes-pre-review-and-successful-spawn-for-routing-verdict",
+        "emission": "observed-structural-flags-only-cleanup-of-paths-held-by-own-live-jobs-remains-a-tool-block",
         "manualBoundary": "main-chooses-a-maker-candidate-and-sends-the-full-guarded-brief-in-one-task-call",
         "readAndSupplement": "read-advisory-add-only-unobservable-skill-guidance-approval-same-cause-new-evidence-validation-risk-and-acceptance-never-reask-observed-flags-approval-still-before-action",
-        "retrySignals": "concrete-next-action-only-for-local-windows-shell-timeout-module-environment-manifest-assertion-or-cancel-without-exit-other-failures-silent-recover-result-or-change-one-variable-silence-low-cpu-and-time-alone-never-prove-stall",
         "taskProgressSignals": "local-metadata-match-incarnation-evidence-and-permission-counts-only-unknown-distinct-from-zero-never-TASK_TITLE-TODO_TASKS-or-original-request-excerpts-to-judge-main-reads-locators",
-        "localStructuralPlacements": "task-admission-pre-review-pre-retry-and-pre-cleanup-use-local-evidence-without-a-judge-call",
-        "ownerMessageAdvisory": "missing-verdict-reminder-only-once-per-exact-completed-attempt-held-rework-accepted-all-recorded-never-infer-rework-from-wording",
+        "localStructuralPlacements": "task-admission-pre-review-and-live-job-cleanup-use-local-evidence-without-a-judge-call",
         "runtimeSource": "agent/extensions/jev-runtime.ts"
       },
       "applicability": "use-a-result-only-when-it-does-not-contradict-deterministic-evidence",

@@ -547,7 +547,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
 export default function skim(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
-    name: "skim", label: "Skim", loadMode: "essential", approval: "read",
+    name: "skim", label: "Skim", loadMode: "discoverable", approval: "read",
     description: "Survey filtered text files/directories/globs with skim; sent to model provider. paths: cwd-relative, absolute or ~/, not cwd itself; directory/glob scans skip node_modules/dist, named files do not. Read exact lines before editing.",
     parameters: z.object({ paths: z.array(z.string()), question: z.string() }) as never,
     async execute(_id, params, signal, _onUpdate, ctx) {

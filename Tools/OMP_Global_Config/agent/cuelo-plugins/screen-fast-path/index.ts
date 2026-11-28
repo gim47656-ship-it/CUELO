@@ -109,7 +109,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     pi.registerTool({
       name: "lab_screen_find",
       label: "Screen find (local OCR)",
-      loadMode: "essential",
+      loadMode: "discoverable",
       description:
         "Local Korean/English OCR for pixel-only windows; optional XTEST click brings target forward and restores mouse. window: title regex (largest match; default screen); png: existing image, no click. find/click: case-insensitive substring, spaces ignored; nth: 1-based match. Returns x y score text (screen coordinates, image pixels for png). Narrow find/click to avoid private text. First use installs OCR dependencies/model under ~/.omp. X11 required except png.",
       parameters: z.object({

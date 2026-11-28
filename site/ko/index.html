@@ -140,7 +140,7 @@
           <p class="where">공개 규칙 · <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/agent">Tools/OMP_Global_Config/agent</a></p>
           <ul>
             <li>CUELO가 쓰는 작업 방식입니다. Main은 요구·검수·최종 판정을, Maker는 위임받은 조각의 구현과 검증을 맡습니다.</li>
-            <li>발주·검수 계약, task guard, 판단 라우팅(Jev), 명령 가드를 규칙·SOP·확장으로 제공합니다.</li>
+            <li>발주와 검수 계약, task guard, 라우팅 판정기(Jev), 명령 가드를 규칙, SOP, 확장으로 제공합니다. 기본으로 도구 12개만 올리고, 드물게 쓰는 도구는 <code>bash</code> 도구 안에서 명령으로 실행합니다(<code>&lt;도구&gt; --help</code>로 사용법 확인). 선택 안내는 꺼진 채 시작하며 플러그인 화면에서 켭니다.</li>
             <li>omp core용 <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/patches">패치</a>.</li>
             <li><code>node install.mjs setup</code>이 자기 <code>~/.omp/agent</code>에 없는 파일만 복사합니다. 역할별 모델(<code>modelRoles</code>)은 자기 <code>config.yml</code>에 지정합니다. 웹 앱은 하네스 없이도 동작합니다.</li>
           </ul>

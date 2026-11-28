@@ -297,21 +297,6 @@ const requiredPolicyMembers = [
     "high-risk-classification",
     "final-verdict",
   ]],
-  ["routing.typedJudgmentRouting.placements.pre-retry.questions", [
-    "authentication-or-provider-problem-versus-code-problem",
-    "validation-environment-problem-rather-than-source-defect",
-  ]],
-  ["routing.typedJudgmentRouting.placements.pre-retry.decisionMapping", [
-    "the-owner-never-infers-same-underlying-cause-or-new-evidence-from-a-changed-input-or-intervening-tool-calls-and-stops-the-identical-retry-when-the-cause-is-actually-the-same-and-no-new-evidence-or-condition-exists",
-    "otherwise-change-the-next-action-from-the-new-evidence-and-use-authentication-or-provider-true-for-that-diagnostic-path-or-false-for-the-code-diagnostic-path",
-    "deterministic-exit-status-and-the-actual-error-override-the-authentication-provider-versus-code-result",
-    "validation-environment-true-first-repair-or-probe-the-identified-path-dependency-or-runtime-boundary-with-a-focused-command-before-repeating-the-heavy-check-never-edit-product-code-without-causal-evidence",
-    "validation-weakening-or-skill-conflict-or-skill-application-blocked-true-hold-only-the-affected-action-and-send-main-one-existing-blocker-or-steering-notification-with-error-and-skill-locators-proposed-action-and-preserved-acceptance-conditions",
-    "main-decides-retarget-or-approve-from-source-and-raw-evidence-independent-work-continues-judge-never-authorizes-skipping-a-required-check",
-    "changing-or-disabling-a-required-validator-needs-main-prior-decision-even-if-judge-says-safe-or-is-unavailable",
-    "a-windows-shell-boundary-failure-powershell-dollar-variable-loss-backslash-path-loss-cmd-quoting-or-a-missing-cmd-builtin-is-classified-locally-before-auth-and-the-owner-rewrites-the-command-as-a-ps1-file-run-by-slash-absolute-path-instead-of-retrying-it-unchanged",
-    "a-test-or-ci-failure-is-classified-locally-without-a-judge-call-test-timeout-or-module-environment-means-check-load-and-environment-then-rerun-isolated-never-a-reason-to-change-the-timeout-source-manifest-mismatch-means-regenerate-the-manifest-then-verify-source-assertion-failure-means-fix-code-or-expectation-instead-of-retrying-explicit-network-signals-keep-the-network-category",
-  ]],
   ["routing.typedJudgmentRouting.placements.pre-review.questions", [
     "requirements-and-evidence-are-aligned",
     "acceptance-condition-remains-unverified",
@@ -327,58 +312,6 @@ const requiredPolicyMembers = [
     "todo-progress-gap-true-main-distinguishes-the-spawn-bound-incarnation-from-current-TodoTracker-state-and-when-the-same-current-item-is-ready-uses-the-existing-exact-todo-done-operation-before-new-work-never-child-lifecycle-auto-completion-and-never-readds-or-reopens-a-user-removed-replaced-or-reopened-item",
     "validation-permission-conflict-true-main-confirms-the-current-release-and-the-owner-runs-the-authorized-exact-command-instead-of-waiting-again",
   ]],
-  ["routing.typedJudgmentRouting.placements.turn-end-confirmation.questions", [
-    "assistant-stop-is-routine-local-confirmation-user-approval-user-choice-external-wait-finished-or-unknown",
-  ]],
-  ["routing.typedJudgmentRouting.placements.turn-end-confirmation.decisionMapping", [
-    "input-is-only-the-bounded-assistant-stop-summary-with-paths-urls-and-inline-literals-removed-never-full-conversation-user-prompt-TODO-body-code-or-authorization-material",
-    "clearly-routine-local-confirmation-may-trigger-the-existing-continuation-message-without-granting-any-permission",
-    "consequential-actions-provider-safety-approval-user-choice-external-wait-unknown-and-judge-failure-never-receive-automatic-approval-or-continuation",
-    "genuine-new-input-session-change-or-TODO-change-cancels-the-pending-classification-and-discards-late-results",
-    "existing-user-authorization-and-point-of-risk-confirmation-boundaries-remain-authoritative-regardless-of-model-family",
-  ]],
-  ["routing.typedJudgmentRouting.placements.turn-end-unanswered-question.questions", [
-    "each-bounded-user-question-was-actually-answered-by-later-assistant-body-text",
-  ]],
-  ["routing.typedJudgmentRouting.placements.turn-end-unanswered-question.decisionMapping", [
-    "input-is-at-most-five-user-questions-of-300-characters-and-a-bounded-later-assistant-excerpt-with-paths-urls-literals-and-code-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-    "an-unanswered-question-adds-one-aside-asking-main-to-answer-in-body-text-first-merged-with-any-todo-continuation-message-never-an-approval-or-tool-block",
-    "judge-failure-unknown-or-a-new-input-or-session-change-produces-no-notice-and-discards-late-results",
-  ]],
-  ["routing.typedJudgmentRouting.placements.turn-end-solo-stop.questions", [
-    "the-final-assistant-body-left-work-it-could-do-now-with-tools-without-approval-continue-now-needs-user-done-or-unknown",
-  ]],
-  ["routing.typedJudgmentRouting.placements.turn-end-solo-stop.decisionMapping", [
-    "the-solo-judgment-runs-only-when-the-last-500-characters-of-the-final-assistant-body-match-the-local-defer-or-continuation-promise-pattern-otherwise-only-a-pending-unanswered-question-judgment-may-run",
-    "input-is-a-bounded-final-assistant-excerpt-with-paths-urls-and-code-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-    "when-an-unanswered-question-is-also-pending-both-are-judged-in-one-call-and-only-the-unanswered-question-aside-is-sent",
-    "continue-now-with-no-unanswered-question-sends-the-existing-continuation-aside-once-never-an-approval",
-    "consequential-actions-user-choice-external-wait-needs-user-done-unknown-and-judge-failure-never-receive-continuation",
-    "a-new-input-session-change-or-TODO-change-discards-late-results",
-  ]],
-  ["routing.typedJudgmentRouting.placements.steering-reply-answered.questions", [
-    "the-assistant-body-before-the-tool-actually-gave-the-result-explanation-or-conclusion-the-steering-asked-for-answered-unanswered-or-unknown",
-  ]],
-  ["routing.typedJudgmentRouting.placements.steering-reply-answered.decisionMapping", [
-    "input-is-a-bounded-steering-excerpt-and-assistant-excerpt-with-paths-urls-and-code-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-    "unanswered-adds-one-aside-asking-main-to-answer-the-interjection-in-body-text-first-and-continue-in-the-same-response-never-a-tool-block",
-    "the-tool-call-handler-returns-immediately-and-the-judgment-runs-in-the-background-so-the-tool-is-never-held",
-    "no-body-text-keeps-the-existing-deterministic-reply-reminder-a-progress-update-counts-as-a-reply-only-through-its-body-text-copy-never-by-signature",
-    "answered-unknown-judge-failure-or-a-new-input-produces-no-notice-and-discards-late-results",
-  ]],
-  ["routing.typedJudgmentRouting.placements.pre-turn-memory-application.questions", [
-    "each-recalled-memory-applies-is-excepted-conflicts-with-the-current-request-is-unrelated-or-unknown-from-bounded-excerpts",
-  ]],
-  ["routing.typedJudgmentRouting.placements.pre-turn-memory-application.decisionMapping", [
-    "input-is-at-most-eight-recalled-rows-of-500-characters-with-id-scope-and-revision-and-a-1200-character-request-excerpt-with-code-literals-urls-and-paths-removed-secret-pattern-rows-are-withheld-and-a-secret-pattern-request-or-no-sendable-row-makes-no-call",
-    "a-truncated-or-redacted-memory-or-request-excerpt-never-asserts-applies-excepted-or-conflicts-and-is-lowered-to-unconfirmed",
-    "conflicts-means-only-between-the-current-request-and-the-memory-excerpt-the-judge-never-claims-a-conflict-with-unseen-repository-canon-and-the-agent-checks-canon-and-approval-itself",
-    "applies-excepted-or-conflicts-adds-one-same-turn-message-before-the-first-model-call-listing-those-and-any-unconfirmed-ids-alongside-current-user-instructions-canon-and-approval-take-precedence-and-it-never-approves-blocks-or-edits-memory-unconfirmed-or-withheld-ids-alone-send-nothing-because-the-recalled-rows-are-already-in-context-2026-10-28-audit-133-of-142-messages-carried-only-those",
-    "all-unrelated-or-unknown-judge-failure-missing-credentials-or-the-eight-second-bounded-advisory-latency-timeout-sends-nothing-and-the-prompt-proceeds",
-    "a-genuine-interactive-or-rpc-input-session-change-or-shutdown-aborts-the-pending-judgment-and-discards-late-results-only-completed-judgments-are-deduped-by-the-full-judged-input-so-an-aborted-or-timed-out-identical-input-is-retried",
-  ]],
-  // 2026-10-31 사용자 지시("판단이 필요한 부분은 JEV를 적극적으로"): 정규식 후보를 JEV로 확인하는 세 자리.
-  // 판정 실패는 지금 동작이고 일반 모델로 넘기지 않는다는 문구가 빠지면 판정기 장애가 호출·알림 동작을 바꾼다.
   ["routing.typedJudgmentRouting.placements.character-summon-intent.questions", [
     "is-the-user-asking-right-now-to-summon-or-switch-to-the-named-character-summon-now-or-switch-now-about-character-pasted-transcript-or-unknown",
   ]],
@@ -389,16 +322,6 @@ const requiredPolicyMembers = [
     "core-does-not-await-steering-message_start-listeners-so-command-guard-awaits-the-pending-judgment-at-the-next-tool_call-before-reading-pending-summons-and-a-newer-input-or-steering-message-discards-a-late-result",
     "exact-character-summon-directives-and-markers-stay-deterministic-and-the-judgment-never-adds-a-summon-the-parser-did-not-find",
     "the-judgment-is-memoised-in-process-for-60-seconds-by-text-and-never-written-to-disk-or-logs",
-  ]],
-  ["routing.typedJudgmentRouting.placements.report-chart-applicability.questions", [
-    "do-three-or-more-recorded-same-kind-values-in-the-reply-get-compared-broken-down-or-trended-chart-needed-not-needed-or-unknown",
-  ]],
-  ["routing.typedJudgmentRouting.placements.report-chart-applicability.decisionMapping", [
-    "input-is-a-1500-character-reply-excerpt-with-code-fences-literals-urls-and-paths-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-    "only-not-needed-chosen-at-probability-0.5-or-more-sends-no-reminder-and-releases-the-held-ask-and-every-other-answer-keeps-the-existing-reminder-or-ask-hold",
-    "unknown-judge-failure-missing-credentials-or-the-1.5-second-timeout-keeps-the-existing-reminder-or-ask-hold",
-    "the-message_end-handler-never-waits-for-the-judgment-only-the-held-ask-tool_call-awaits-it-within-the-timeout-and-a-new-user-input-or-session-start-discards-a-late-reminder-or-held-ask-result",
-    "the-judgment-only-removes-reminders-the-deterministic-candidate-raised-and-never-changes-the-2026-10-19-chart-rule-text",
   ]],
   // 실장비 인계 한 통에 들어가야 하는 것. 이 항목이 줄면 "무엇을 켜고 무엇이 정상이며 언제 멈추는가"가
   // 빠진 인계가 되어, 사용자가 장비 앞에서 판단할 근거를 잃는다.
@@ -518,18 +441,10 @@ const requiredPolicyShapes = [
   ["routing.typedJudgmentRouting.neverEveryToolCall", "string"],
   ["routing.typedJudgmentRouting.skillSelection", "string"],
   ["routing.typedJudgmentRouting.authority", "string"],
-  ["routing.typedJudgmentRouting.placements.pre-retry.owner", "string"],
-  ["routing.typedJudgmentRouting.placements.pre-retry.when", "string"],
-  ["routing.typedJudgmentRouting.placements.pre-retry.questions", "list"],
-  ["routing.typedJudgmentRouting.placements.pre-retry.decisionMapping", "list"],
   ["routing.typedJudgmentRouting.placements.pre-review.owner", "string"],
   ["routing.typedJudgmentRouting.placements.pre-review.when", "string"],
   ["routing.typedJudgmentRouting.placements.pre-review.questions", "list"],
   ["routing.typedJudgmentRouting.placements.pre-review.decisionMapping", "list"],
-  ["routing.typedJudgmentRouting.placements.turn-end-confirmation.owner", "string"],
-  ["routing.typedJudgmentRouting.placements.turn-end-confirmation.when", "string"],
-  ["routing.typedJudgmentRouting.placements.turn-end-confirmation.questions", "list"],
-  ["routing.typedJudgmentRouting.placements.turn-end-confirmation.decisionMapping", "list"],
   // 런타임이 스스로 관측하는 경계와 그 밖에 남는 수동 경계. 이 구분이 사라지면 훅이 이미
   // 답한 질문을 지침이 다시 시키거나, 반대로 관측 불가 판단까지 자동으로 넘긴다.
   ["routing.typedJudgmentRouting.observation.autoBoundaries", "string"],
@@ -537,7 +452,6 @@ const requiredPolicyShapes = [
   ["routing.typedJudgmentRouting.observation.manualBoundary", "string"],
   ["routing.typedJudgmentRouting.observation.readAndSupplement", "string"],
   ["routing.typedJudgmentRouting.observation.runtimeSource", "string"],
-  ["routing.typedJudgmentRouting.observation.retrySignals", "string"],
   ["routing.typedJudgmentRouting.observation.taskProgressSignals", "string"],
   ["routing.high-risk.materialRiskDefinition.codeNatureAuthority", "string"],
   ["routing.high-risk.materialRiskDefinition.fixtureOrMockNeverReduces", "string"],
@@ -614,7 +528,6 @@ const requiredPolicyShapes = [
   ["implementationOwnership.writerValidation.staleEnvironment", "string"],
   // 관측 경계의 새 두 문장. 비면 구조 판정이 다시 외부 judge나 차단으로 흐른다.
   ["routing.typedJudgmentRouting.observation.localStructuralPlacements", "string"],
-  ["routing.typedJudgmentRouting.observation.ownerMessageAdvisory", "string"],
 ];
 
 // 확인된 delta 전달 계약의 자식 키 집합. 이 자리는 누가·언제·어떤 채널로 무엇을 보내고 무엇을
@@ -697,7 +610,7 @@ const typedJudgmentRoutingKeys = [
   "skillSelection",
   "authority",
 ];
-const typedJudgmentPlacementKeys = ["pre-retry", "pre-review", "turn-end-confirmation", "turn-end-unanswered-question", "turn-end-solo-stop", "steering-reply-answered", "pre-turn-memory-application", "character-summon-intent", "report-chart-applicability"];
+const typedJudgmentPlacementKeys = ["pre-review", "character-summon-intent"];
 const typedJudgmentPlacementContractKeys = ["owner", "when", "questions", "decisionMapping"];
 
 // 작성자 검증 계약의 자식 키 집합. 이 자리는 "검증을 어디까지 agent가 하고 무엇을 사람에게 넘기는가"를
@@ -1229,15 +1142,8 @@ if (policy !== null) {
     }
   }
   check(
-      typedJudgmentPlacements["pre-retry"]?.owner === "the-owner-about-to-retry" &&
       typedJudgmentPlacements["pre-review"]?.owner === "main" &&
-      typedJudgmentPlacements["turn-end-confirmation"]?.owner === "main" &&
-      typedJudgmentPlacements["turn-end-unanswered-question"]?.owner === "main" &&
-      typedJudgmentPlacements["turn-end-solo-stop"]?.owner === "main" &&
-      typedJudgmentPlacements["steering-reply-answered"]?.owner === "main" &&
-      typedJudgmentPlacements["pre-turn-memory-application"]?.owner === "the-session-receiving-the-recall" &&
-      typedJudgmentPlacements["character-summon-intent"]?.owner === "the-session-receiving-the-input" &&
-      typedJudgmentPlacements["report-chart-applicability"]?.owner === "main",
+      typedJudgmentPlacements["character-summon-intent"]?.owner === "the-session-receiving-the-input",
     "typed judgment placement의 실행 주체가 다르다.",
   );
   check(

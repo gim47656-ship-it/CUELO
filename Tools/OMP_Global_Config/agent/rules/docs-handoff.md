@@ -1,5 +1,5 @@
 ---
-description: Before HANDOFF, README, maps or work records.
+description: HANDOFF, README, maps, work records.
 ---
 
 # 프로젝트 문서 지도와 기록

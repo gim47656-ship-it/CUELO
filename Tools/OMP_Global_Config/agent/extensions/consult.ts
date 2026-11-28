@@ -118,7 +118,7 @@ export async function consultModel(input: ConsultInput, ctx: ExtensionContext, s
 export default function consult(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
-    name: "consult", label: "Consult", loadMode: "essential", approval: "read",
+    name: "consult", label: "Consult", loadMode: "discoverable", approval: "read",
     description: "Tool-free advice from one exact provider/id; no aliases, effort suffixes or fallback. question+context <=32KiB, no secrets; sent to that provider. Advice never approves implementation/review or satisfies gates.",
     parameters: z.object({
       model: z.string(),

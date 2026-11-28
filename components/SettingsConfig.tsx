@@ -81,10 +81,11 @@ function SettingsIcon({ kind }: { kind: string }) {
 }
 
 function conditionVisible(field: SettingsField, values: Map<string, SettingsValue>): boolean {
+  // The core advisor stays at its default (off); 2026-11-28 user decision removed its web controls.
+  if (field.path.startsWith("advisor.") || field.path === "tier.advisor" || field.path === "display.advisorCollapsedLines") return false;
   switch (field.condition) {
     case undefined: return true;
     case "hasImageProtocol": return false;
-    case "advisorEnabled": return values.get("advisor.enabled") === true;
     case "hindsightActive": return values.get("memory.backend") === "hindsight";
     case "mnemopiActive": return values.get("memory.backend") === "mnemopi";
     case "autolearnActive": return values.get("autolearn.enabled") === true;

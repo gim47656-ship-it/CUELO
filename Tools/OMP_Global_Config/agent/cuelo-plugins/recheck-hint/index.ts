@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { checkOutputHint } from "../../extensions/command-guard/check-output-hint";
+import { hasMaskedCheckExit } from "../../extensions/command-guard/check-output-hint";
 import { invokedCommandLines } from "../../extensions/command-guard/matcher";
 import { onSessionLifecycle } from "../../extensions/lib/session-identity";
 import { didNotSucceed } from "../../extensions/lib/tool-outcome";
@@ -257,8 +257,7 @@ export function createRecheckHint(options: RecheckHintOptions = {}) {
           checks.delete(key);
           return;
         }
-        // 검사 뒤에 출력 가공 명령이 붙어 종료 코드가 가공 명령의 것일 수 있으면 통과로 믿지 않는다(check-output-hint와 같은 판정).
-        if (checkOutputHint(command)) return;
+        if (hasMaskedCheckExit(command)) return;
         if (previous && announcedItems.has(itemKey(previous))) {
           record("rerun-after-reminder", { command: excerpt(squeeze(command), 120), request });
         }

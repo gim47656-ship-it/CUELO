@@ -1,5 +1,5 @@
 ---
-description: Before legacy edits.
+description: Legacy edits.
 globs: ["**/*.vb", "**/*.frm", "**/*.bas", "**/*.cfg", "**/*.csv", "**/*.resx"]
 ---
 

@@ -49,14 +49,14 @@ function pipefailSetting(name: string, args: string[]): boolean | undefined {
 }
 
 /**
- * Advisory only: an output filter that runs after a check can leave its own status as the shell's, so verify whose status
- * was recorded. A filter in the check's pipeline is quiet only when a lone `set -o pipefail` ran earlier in that script or
- * the segment right after the pipeline expands `PIPESTATUS`; a nested check (`bash -c '…' | tail`) is judged the same way on
- * the outermost pipeline around it; a filter run later is quiet when the segment right after the check's pipeline (or the
- * outermost one around it) expands `$?` or `PIPESTATUS` in the same shell. Heuristic: it reads the command text, not what
- * ran, and cannot tell a single-quoted `'$?'` from an expansion.
+ * Detect checks whose status may be masked by an output filter. A pipeline is safe only when
+ * `set -o pipefail` ran earlier in that script or the following segment expands `PIPESTATUS`.
+ * Nested checks (`bash -c '…' | tail`) are judged the same way on the outermost pipeline.
+ *
+ * A later filter is safe when the segment right after the check captures `$?` or
+ * `PIPESTATUS` in the same shell. This inspects command text, not executed commands.
  */
-export function checkOutputHint(command: string): string | undefined {
+export function hasMaskedCheckExit(command: string): boolean {
   const lines = invokedCommandLines(command);
   const pipelineSize = new Map<string, number>();
   for (const line of lines) pipelineSize.set(line.pipeline, (pipelineSize.get(line.pipeline) ?? 0) + 1);
@@ -85,7 +85,7 @@ export function checkOutputHint(command: string): string | undefined {
   // A child shell in the next segment (`bash -c 'echo $?'`) reads its own status, not this shell's.
   const reads = (after: readonly string[], pattern: RegExp): boolean =>
     !Object.hasOwn(SHELLS, after[0]?.split("/").at(-1) ?? "") && after.some((value) => pattern.test(value));
-  const masked = calls.some((call, index) => call.check && calls.slice(index + 1).some((later) => {
+  return calls.some((call, index) => call.check && calls.slice(index + 1).some((later) => {
     if (!later.filter) return false;
     if (later.pipeline === call.pipeline) return !call.pipefail && !reads(call.after, PIPE_STATUS);
     if (script(later.pipeline) !== script(call.pipeline) && later.outer.pipeline === call.outer.pipeline) {
@@ -93,6 +93,4 @@ export function checkOutputHint(command: string): string | undefined {
     }
     return !reads(call.after, STATUS) && !reads(call.outer.after, STATUS);
   }));
-  if (!masked) return undefined;
-  return "[검사 종료 코드] 검사와 출력 가공 명령을 함께 실행했다. 셸 종료 코드가 출력 가공 명령의 결과일 수 있으므로 검사 자체의 종료 코드가 보존됐는지 확인한다. 이미 보존된 결과가 있으면 재실행하지 않는다. 결과를 확정할 근거가 없을 때만 검사 명령을 직접 실행하고 긴 출력은 artifact로 읽는다. 이 안내는 실패 판정이 아니며 명령과 결과를 바꾸지 않는다.";
 }
