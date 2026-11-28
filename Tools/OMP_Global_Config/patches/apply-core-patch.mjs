@@ -26440,16 +26440,20 @@ ${mcpLap}`,
 		[inspect, "inspection = editInspect(this.mode, JSON.stringify(this.#normalizeGapArgs(args) ?? {}));"],
 	]) EDITS.push({ file, anchor, patched, marker: patched });
 	const wrapper = "src/extensibility/extensions/wrapper.ts";
-	const wrapperAnchor = "\tasync execute(\n\t\ttoolCallId: string,";
-	EDITS.push({
-		file: wrapper, anchor: wrapperAnchor, marker: "CUELO: forward mode-specific edit normalization",
-		patched: `	// CUELO: forward mode-specific edit normalization
+	const execute = "\tasync execute(\n\t\ttoolCallId: string,\n";
+	const wrapperAnchor = execute + "\t\tparams: Static<TParameters>,";
+	const adapterAnchor = execute + "\t\tparams: any,";
+	const forwardInput = `	// CUELO: forward mode-specific edit normalization
 	resolveEventInput(input: string): string {
 		return (this.tool as { resolveEventInput?(input: string): string }).resolveEventInput?.(input) ?? input;
 	}
 
-${wrapperAnchor}`,
-	});
+`;
+	const wrapperPatched = forwardInput + wrapperAnchor;
+	EDITS.push({ file: wrapper, anchor: wrapperAnchor, marker: wrapperPatched, patched: wrapperPatched });
+	// (ADAPT 2026-11-29) 예전 짧은 앵커는 ExtensionToolWrapper 보다 앞의 RegisteredToolAdapter 에 먼저 걸렸다.
+	// 그 배포본(legacyPatched)은 다음 적용 때 걷어 내고, 원본 adapter 는 그대로 둔다.
+	EDITS.push({ file: wrapper, anchor: adapterAnchor, marker: adapterAnchor, patched: adapterAnchor, legacyPatched: forwardInput + adapterAnchor });
 }
 
 {
@@ -27137,6 +27141,35 @@ ${runStart}`, "            const answerRoutePrior = this.#models.answerRouteActi
 `, "const identityFailure = this.#models.answerRouteIdentityFailure(");
 }
 
+// Discovery updates the registry even when a host has committed an explicit picker
+// selection. Only selected names may be activated as a side effect of registration.
+{
+	const add = (file, anchor, patched) => EDITS.push({ file, anchor, patched, marker: patched });
+	const session = "src/session/agent-session.ts";
+	const tools = "src/session/session-tools.ts";
+	const restricted = "readonly restrictToolNames: boolean;";
+	// The SDK can re-use one AgentSession for another transcript or roll a failed
+	// switch back. Consult the current identity rather than clearing on a tentative switch.
+	add(session, `\t${restricted}`, `\t${restricted}
+	#pickerSelection?: { id: string; names: ReadonlySet<string> };
+	get explicitToolSelection(): ReadonlySet<string> | undefined {
+		const selection = this.#pickerSelection;
+		return selection && selection.id === this.sessionId ? selection.names : undefined;
+	}
+	set explicitToolSelection(names: ReadonlySet<string> | undefined) {
+		this.#pickerSelection = names && { id: this.sessionId, names };
+	}`);
+	add("dist/types/session/agent-session.d.ts", `    ${restricted}`, `    ${restricted}\n    explicitToolSelection?: ReadonlySet<string>;`);
+	const host = "export interface SessionToolsHost {";
+	add(tools, host, `${host}\n\tallowsDiscoveredTool(name: string): boolean;`);
+	const hostInit = "const sessionToolsHost: SessionToolsHost = {";
+	add(session, hostInit, `${hostInit}\n\t\t\tallowsDiscoveredTool: name => this.explicitToolSelection?.has(name) ?? true,`);
+	const newManagerTool = "!vibeActive && this.#mcpManagerToolNames.has(name) && !previousMcpTools.has(name)";
+	add(tools, newManagerTool, `${newManagerTool} && this.#host.allowsDiscoveredTool(name)`);
+	const inactive = "if (existingTool && !alreadyEnabled) return;";
+	add("src/sdk.ts", inactive, "if (!alreadyEnabled && (existingTool || session.explicitToolSelection?.has(name) === false)) return;");
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];
@@ -27155,18 +27188,23 @@ export function corePatchTargetFiles() {
  * `excludes` 는 문자열 하나 또는 목록이며, 목록이면 그중 하나라도 있으면 후보가 아니다(18.11.3: 18.5.0 과 18.11.3 이
  * 같은 model 전달 줄을 서로 다른 모양으로 upstream 에 넣었다).
  */
-function resolveEdit(entry, target) {
+function resolveEdit(entry, target, preflightText = new Map()) {
 	const candidates = [entry, ...(entry.alternates ?? [])];
 	const present = candidates.filter(candidate => existsSync(join(target, candidate.file)));
 	if (present.length === 0) return { ...entry, path: join(target, entry.file), status: "missing-file" };
 	const live = present
 		.map(candidate => {
-			const text = readFileSync(join(target, candidate.file), "utf8");
+			const path = join(target, candidate.file);
+			let text = preflightText.get(path);
+			if (text === undefined) {
+				text = readFileSync(path, "utf8");
+				preflightText.set(path, text);
+			}
 			if (candidate.requires !== undefined && !text.includes(candidate.requires)) return undefined;
 			if (candidate.excludes !== undefined && [candidate.excludes].flat().some(excluded => text.includes(excluded))) return undefined;
-			if (candidate.legacyPatched && text.includes(candidate.legacyPatched)) return { ...candidate, path: join(target, candidate.file), text, status: "legacy" };
-			if (text.includes(candidate.marker)) return { ...candidate, path: join(target, candidate.file), text, status: "applied" };
-			if (text.includes(candidate.anchor)) return { ...candidate, path: join(target, candidate.file), text, status: "appliable" };
+			if (candidate.legacyPatched && text.includes(candidate.legacyPatched)) return { ...candidate, path, status: "legacy" };
+			if (text.includes(candidate.marker)) return { ...candidate, path, status: "applied" };
+			if (text.includes(candidate.anchor)) return { ...candidate, path, status: "appliable" };
 			return undefined;
 		})
 		.filter(candidate => candidate !== undefined);
@@ -27208,7 +27246,9 @@ function main() {
 	}
 	console.log(`  대상 ${TARGET}`);
 
-	const state = EDITS.map(entry => resolveEdit(entry, TARGET));
+	// preflight 는 손대지 않은 트리를 파일당 한 번만 읽는다. 쓰기·복원 루프는 여전히 현재 내용을 다시 읽는다.
+	const preflightText = new Map();
+	const state = EDITS.map(entry => resolveEdit(entry, TARGET, preflightText));
 
 	for (const s of state) console.log(`  ${s.status.padEnd(12)} ${s.file}`);
 
@@ -27278,6 +27318,12 @@ function main() {
 		console.log("SKIP  이미 적용돼 있다.");
 		return;
 	}
+	// 파일당 한 번 읽은 preflight 스냅샷이 그사이 디스크와 달라졌으면(다른 프로세스가 고쳤다) 아무것도 쓰기 전에 멈춘다.
+	// 항목마다 다시 읽던 예전 preflight 보다 넓게, 스냅샷 전체가 쓰기 직전까지 그대로인지 확인한다.
+	for (const [path, text] of preflightText) {
+		if (readFileSync(path, "utf8") !== text) throw new Error(`앵커 확인 뒤 파일이 바뀌었다: ${path} — 다시 실행해야 한다.`);
+	}
+	preflightText.clear();
 
 	for (const s of state) {
 		// 백업은 원본 상태일 때만 뜬다. 이미 적용된 파일을 백업하면 패치본이 백업이 된다.

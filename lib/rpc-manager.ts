@@ -654,6 +654,8 @@ export async function restoreRpcSessionTools(
       if (!declared.has(name) && (mounted.has(name) || !session.hasBuiltInTool(name))) active.push(name);
     }
   }
+  if (selection) session.explicitToolSelection = new Set(restrictTools === undefined
+    ? active : active.filter((name) => restrictTools.includes(name)));
   const applySelection = () => session.setActiveToolsByName(active.filter((name) =>
     session.getToolByName(name) !== undefined && (restrictTools === undefined || restrictTools.includes(name)),
   ));
@@ -2178,7 +2180,7 @@ export class AgentSessionWrapper {
         const toolNames = command.toolNames as string[];
         const ceiling = this.restrictTools;
         const session = this.inner as AgentSessionLike & Pick<
-          AgentSession, "getMountedToolCommandNames" | "runToolRegistryMutation" | "setActiveToolPresentation"
+          AgentSession, "getMountedToolCommandNames" | "runToolRegistryMutation" | "setActiveToolPresentation" | "explicitToolSelection"
         >;
         await session.runToolRegistryMutation(async () => {
           const selected = ceiling === undefined
@@ -2192,10 +2194,12 @@ export class AgentSessionWrapper {
             await session.setActiveToolsByName(ceiling === undefined ? this.goalMode.reconcileToolNames(selected) : selected);
             applied = true;
             const manager = session.sessionManager;
+            const committed = selected.filter((name) => session.getToolByName(name) !== undefined);
             await manager.appendEntriesAtomically(() => manager.appendCustomEntry(TOOL_SELECTION_ENTRY_TYPE, {
-              toolNames: selected.filter((name) => session.getToolByName(name) !== undefined),
+              toolNames: committed,
               allOff,
             }));
+            session.explicitToolSelection = new Set(committed);
           } catch (error) {
             // Do not publish a live selection the session file could not commit.
             if (ceiling === undefined) this.goalMode.reconcileToolNames(previousTools);

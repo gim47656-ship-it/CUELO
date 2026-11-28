@@ -2,17 +2,15 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuthStorage } from "@oh-my-pi/pi-ai";
-import { ModelRegistry, Settings } from "@oh-my-pi/pi-coding-agent";
-import { __resetDirsFromEnvForTests, getAgentDir, refreshDirsFromEnv } from "@oh-my-pi/pi-utils";
-import { startNewRpcSession, startRpcSession, type AgentSessionWrapper } from "./rpc-manager";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
+import type { AgentSessionWrapper } from "./rpc-manager";
 
 async function toolNames(session: AgentSessionWrapper, activeOnly = true): Promise<string[]> {
   const tools = await session.send({ type: "get_tools" }) as { name: string; active: boolean }[];
   return tools.filter((tool) => !activeOnly || tool.active).map((tool) => tool.name).sort();
 }
 
-async function installTool(agentDir: string, name: string, atStartup = false): Promise<void> {
+async function installTool(agentDir: string, name: string, event?: "session_start" | "session_clear"): Promise<void> {
   const id = name.replaceAll("_", "-");
   const plugin = join(agentDir, "cuelo-plugins", id);
   await mkdir(plugin, { recursive: true });
@@ -23,7 +21,7 @@ async function installTool(agentDir: string, name: string, atStartup = false): P
   const register = `pi.registerTool({ name: ${JSON.stringify(name)}, label: "Fixture", description: "Selection fixture",
     parameters: { type: "object", properties: {} }, execute: async () => ({ content: [] }) });`;
   await writeFile(join(plugin, "index.ts"), `export default function(pi) {
-    ${atStartup ? `pi.on("session_start", () => { ${register} });` : register}
+    ${event ? `pi.on(${JSON.stringify(event)}, () => { ${register} });` : register}
   }`);
 }
 
@@ -38,24 +36,45 @@ const models = [
 ] as const;
 
 test.each(models)("cold resume preserves %s explicit tool selection", async (api, provider, modelId) => {
-  const root = await mkdtemp(join(tmpdir(), "cuelo-tool-selection-"));
-  const cwd = join(root, "project");
-  const agentDir = join(root, "agent");
+  // Bun and the SDK cache home/plugin paths at import. Never replace process-wide
+  // environment, resolver or runtime state in the app test runner.
+  if (!process.env.CUELO_TOOL_SELECTION_CHILD) {
+    const home = await mkdtemp(join(tmpdir(), "cuelo-tool-selection-"));
+    try {
+      const child = Bun.spawn([process.execPath, "test", "-t", api, import.meta.path], {
+        env: {
+          PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+          HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".omp", "agent"),
+          CUELO_EXTERNAL_UPDATE_ROOT: home, CUELO_TOOL_SELECTION_CHILD: "1",
+          // Unlike cache warming, the SDK's startup HEAD is unconditional for the official origin.
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+        },
+        stdout: "pipe", stderr: "pipe",
+      });
+      const [status, stdout, stderr] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ]);
+      expect(status, stdout + stderr).toBe(0);
+      expect(stderr).toContain("1 pass");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+    return;
+  }
+  const { AuthStorage } = await import("@oh-my-pi/pi-ai");
+  const { ModelRegistry, Settings } = await import("@oh-my-pi/pi-coding-agent");
+  const { getAgentDir, getPluginsDir } = await import("@oh-my-pi/pi-utils");
+  const { startNewRpcSession, startRpcSession } = await import("./rpc-manager");
+  const home = process.env.HOME!;
+  const agentDir = process.env.PI_CODING_AGENT_DIR!;
+  const cwd = join(home, "project");
   await mkdir(cwd);
-  await mkdir(agentDir);
-  const previousDir = process.env.PI_CODING_AGENT_DIR;
-  const previousUpdateRoot = process.env.CUELO_EXTERNAL_UPDATE_ROOT;
-  const previousHome = process.env.HOME;
-  const previousRuntime = globalThis.__ompRuntimePromise;
+  await mkdir(agentDir, { recursive: true });
   const authStorage = await AuthStorage.create(join(agentDir, "agent.db"));
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  process.env.CUELO_EXTERNAL_UPDATE_ROOT = root;
-  // The user's ~/.omp/plugins (e.g. an installed Cloudflare plugin's MCP server) must not add tools here.
-  process.env.HOME = root;
-  refreshDirsFromEnv();
   const settings = Settings.isolated({
     "tools.commands": false, "memory.backend": "off", "goal.enabled": true,
     "skills.enabled": false, "includeWorkspaceTree": false,
+    "mcp.shared": false, "lsp.shared": false, "providers.cacheWarming": "off", "providers.openaiWebsockets": "off",
   });
   const modelRegistry = new ModelRegistry(authStorage, join(agentDir, "models.yml"));
   authStorage.keys.setRuntime(provider, "fixture-key-no-network");
@@ -63,6 +82,7 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
   let session: AgentSessionWrapper | undefined;
   try {
     expect(getAgentDir()).toBe(agentDir);
+    expect(getPluginsDir()).toBe(join(home, ".omp", "plugins"));
     await installTool(agentDir, "selected_fixture");
     const started = await startNewRpcSession(undefined, cwd, { initialModel: { provider, modelId } });
     const { realSessionId } = started;
@@ -102,7 +122,8 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
     expect(await toolNames(session, false)).toContain("late_fixture");
     expect(await toolNames(session)).toEqual(selected);
 
-    await installTool(agentDir, "startup_fixture", true);
+    await installTool(agentDir, "startup_fixture", "session_start");
+    await installTool(agentDir, "event_fixture", "session_clear");
     await reopen(["read", "bash", "edit", "write"]);
     expect(await toolNames(session, false)).toContain("startup_fixture");
     expect(await toolNames(session)).toEqual(selected);
@@ -118,11 +139,46 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
     await reopen();
     expect(await toolNames(session)).toEqual(selected);
 
+    // Publish the same catalog snapshot deferred MCP discovery publishes, after
+    // session_start has settled. No server, model request or tool execution.
+    const mcp = (name: string) => ({
+      name: `mcp__fixture_${name}`, label: name, description: "Catalog fixture", mcpServerName: "fixture",
+      mcpToolName: name, parameters: { type: "object" as const, properties: {} },
+      execute: async () => ({ content: [], details: null }),
+    });
+    const kept = mcp("kept"), unchosen = mcp("unchosen");
+    const sdk = () => session!.inner as unknown as AgentSession;
+    const modelTools = () => sdk().agent.state.tools.map((tool) => tool.name).sort();
+    const activeSchemas = async () => (await sdk().agent.buildSideRequestContext([])).tools!.map((tool) => tool.name).sort();
+    // A reload drains initial MCP discovery; its empty snapshot must not race
+    // the catalog delivered by this fixture.
+    await sdk().reloadMCPServers();
+    await sdk().refreshMCPTools([kept]);
+    expect(await toolNames(session, false)).toContain(kept.name);
+    expect(modelTools()).toEqual(selected);
+    await session.send({ type: "set_tools", toolNames: ["read"] });
+    const withKept = modelTools();
+    expect(withKept).toContain(kept.name);
+    await reopen();
+    expect(modelTools()).not.toContain(kept.name);
+    await sdk().reloadMCPServers();
+    await sdk().refreshMCPTools([kept, unchosen]);
+    await sdk().extensionRunner!.emit({ type: "session_clear" });
+    expect(await toolNames(session, false)).toEqual(expect.arrayContaining([kept.name, unchosen.name, "event_fixture"]));
+    expect(sdk().getEnabledToolNames().sort()).toEqual(withKept);
+    expect(modelTools()).toEqual(withKept);
+    expect(await activeSchemas()).toEqual(withKept);
+
     await session.send({ type: "set_tools", toolNames: [] });
     expect(await toolNames(session)).toEqual([]);
     await reopen();
     expect(await toolNames(session)).toEqual([]);
     expect(session.inner.agent.state?.systemPrompt).toEqual([]);
+    await sdk().reloadMCPServers();
+    await sdk().refreshMCPTools([unchosen]);
+    expect(await toolNames(session, false)).toContain(unchosen.name);
+    expect(modelTools()).toEqual([]);
+    expect(await activeSchemas()).toEqual([]);
 
     await session.send({ type: "goal", args: "fixture objective" });
     await session.send({ type: "set_tools", toolNames: [] });
@@ -131,6 +187,13 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
     await reopen();
     expect(await toolNames(session)).toEqual(goalTools);
     expect(session.inner.getGoalModeState?.()?.goal.status).toBe("paused");
+
+    // The SDK can keep the agent object while changing the transcript identity.
+    await session.send({ type: "set_tools", toolNames: ["read"] });
+    expect(await sdk().newSession()).toBe(true);
+    const fresh = mcp("fresh");
+    await sdk().refreshMCPTools([fresh]);
+    expect(await activeSchemas()).toContain(fresh.name);
 
     await stop(session);
     const restrictTools = ["read", "bash"];
@@ -144,17 +207,11 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
     ({ session } = await startRpcSession(draft.realSessionId, draftFile, undefined, { restrictTools }));
     expect(await toolNames(session)).toEqual(["read"]);
     expect(await toolNames(session, false)).toEqual(["bash", "read"]);
+    expect(modelTools()).toEqual(["read"]);
+    expect(await activeSchemas()).toEqual(["read"]);
   } finally {
     if (session) await stop(session);
-    globalThis.__ompRuntimePromise = previousRuntime;
-    if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousDir;
-    if (previousUpdateRoot === undefined) delete process.env.CUELO_EXTERNAL_UPDATE_ROOT;
-    else process.env.CUELO_EXTERNAL_UPDATE_ROOT = previousUpdateRoot;
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    __resetDirsFromEnvForTests();
+    delete globalThis.__ompRuntimePromise;
     authStorage.close();
-    await rm(root, { recursive: true, force: true });
   }
 }, { timeout: 15_000 });

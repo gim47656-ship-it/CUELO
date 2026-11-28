@@ -3,45 +3,143 @@
 // 동적 import 예외: 정적 import는 `@oh-my-pi/pi-coding-agent`를 bun 전역 캐시의
 // 미패치 사본으로 해석한다. 이 테스트는 omp-web이 실제로 적재하는 사본만 검증해야
 // 하므로 디스크 경로를 고정한다(모듈 로딩 경계 테스트).
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import steeringReplyGate from "../agent/extensions/steering-reply-gate";
 import { createSettingsTestScope, mnemopiParentState, settingsLike } from "./core-test-settings";
 
-// SQLite/model cache의 Windows 핸들은 세션 dispose 뒤에도 프로세스가 살아 있는 동안
-// 잠길 수 있다. 자식 종료 후 부모가 자기 fixture 전체를 지워 잔류물을 남기지 않는다.
-if (!process.env.OMP_CORE_PATCH_FIXTURE_ROOT) {
+// The child closes session/SQLite handles on exit. Its SDK daemons, however, intentionally
+// outlive clients. Keep their private endpoints until shutdown and process exit are observed.
+if (process.argv[2] !== "--fixture-worker") {
+	const CORE = resolveCore();
 	const root = mkdtempSync(join(tmpdir(), "omp-core-patch-fixture-"));
 	const home = join(root, "home");
 	const temp = join(root, "temp");
-	mkdirSync(home);
-	mkdirSync(temp);
+	const daemons = join(root, "daemons");
+	const mainDir = join(daemons, "main");
+	const grouped = process.platform !== "win32";
+	let child: ReturnType<typeof Bun.spawn> | undefined;
+	let main: ReturnType<typeof Bun.spawn> | undefined;
+	let interrupted = 0;
+	const stop = (signal: "SIGHUP" | "SIGINT" | "SIGQUIT" | "SIGTERM") => {
+		interrupted ||= { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 }[signal];
+		if (child && child.exitCode === null && child.signalCode === null) {
+			try {
+				// Report the caller's signal, but don't make Bun dump core on SIGQUIT.
+				if (grouped) process.kill(-child.pid, "SIGTERM");
+				else child.kill("SIGTERM");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+			}
+		}
+	};
+	process.on("SIGINT", () => stop("SIGINT"));
+	process.on("SIGTERM", () => stop("SIGTERM"));
+	if (grouped) {
+		process.on("SIGHUP", () => stop("SIGHUP"));
+		process.on("SIGQUIT", () => stop("SIGQUIT"));
+	}
+	let safeToRemove = true;
 	let exitCode = 1;
 	try {
-		const child = Bun.spawnSync([process.execPath, import.meta.path], {
-			cwd: process.cwd(),
-			env: {
-				...process.env,
-				HOME: home,
-				CUELO_REAL_HOME: homedir(),
-				USERPROFILE: home,
-				TEMP: temp,
-				TMP: temp,
-				TMPDIR: temp,
-				PI_CODING_AGENT_DIR: join(home, ".omp", "agent"),
-				OMP_PROFILE: "",
-				PI_PROFILE: "",
-				OMP_CORE_PATCH_FIXTURE_ROOT: root,
-			},
-			stdout: "inherit",
-			stderr: "inherit",
+		mkdirSync(home);
+		mkdirSync(temp);
+		mkdirSync(mainDir, { recursive: true });
+		Object.assign(process.env, {
+			HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp,
+			XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_STATE_HOME: "", XDG_CACHE_HOME: "",
+			PI_CODING_AGENT_DIR: join(home, ".omp", "agent"), PI_CONFIG_DIR: ".omp", OMP_PROFILE: "", PI_PROFILE: "",
+			OMP_CORE_PATCH_TARGET: join(CORE, ".."), OMP_CORE_PATCH_FIXTURE_ROOT: root,
+			OMP_DAEMON_DIR: mainDir, OMP_DAEMON_TCP: "", OMP_DAEMON_IDLE_EXIT_GRACE_MS: "120000",
 		});
-		exitCode = child.exitCode ?? 1;
+		const clientPath = `${CORE}/daemon/client.ts`;
+		const sdk = existsSync(clientPath) ? await import(clientPath) : undefined;
+		const probe = async (dir: string, deadline: number) => {
+			process.env.OMP_DAEMON_DIR = dir;
+			for (;;) {
+				const client = await sdk.probeDaemon(); // Never starts, upgrades or reconnects.
+				if (client || Date.now() >= deadline) return client;
+				await Bun.sleep(25);
+			}
+		};
+		let mainClient;
+		try {
+			if (sdk && !interrupted) {
+				safeToRemove = false;
+				main = Bun.spawn([process.execPath, `${CORE}/cli.ts`, "__omp_worker_daemon"], {
+					cwd: mainDir, env: process.env, detached: grouped, stdin: "ignore", stdout: "ignore", stderr: "inherit",
+				});
+				const candidate = await probe(mainDir, Date.now() + 10_000);
+				if (candidate?.welcome.daemon.pid !== main.pid) {
+					candidate?.close();
+					throw new Error("Fixture daemon did not start");
+				}
+				mainClient = candidate;
+			}
+			if (!interrupted) {
+				safeToRemove = false;
+				child = Bun.spawn([process.execPath, import.meta.path, "--fixture-worker"], {
+					env: process.env, detached: grouped, stdin: "ignore", stdout: "inherit", stderr: "inherit",
+				});
+				exitCode = await child.exited;
+			}
+		} finally {
+			try {
+				if (sdk) {
+					const { onProcessExit } = await import(`${CORE}/../../pi-utils/src/procmgr.ts`);
+					const errors = [];
+					for (const entry of readdirSync(daemons, { withFileTypes: true })) {
+						if (!entry.isDirectory() || entry.name === "main") continue;
+						const dir = join(daemons, entry.name);
+						if (!existsSync(join(dir, "token"))) continue; // SDK publishes it before spawn.
+						try {
+							const client = await probe(dir, Date.now() + 10_000);
+							if (!client) {
+								// The token outlives the server (and can precede spawn). After the SDK
+								// startup window, check its lifetime lock instead of guessing a PID.
+								const { FileLock } = await import(Bun.resolveSync("@oh-my-pi/pi-natives", CORE));
+								const lock = FileLock.tryAcquire(join(dir, "daemon.lock"));
+								if (!lock.acquired) throw new Error(`Fixture broker did not answer: ${dir}`);
+								lock.release();
+								continue;
+							}
+							const pid = client.welcome.daemon.pid;
+							try {
+								await client.request({ op: "shutdown" }, AbortSignal.timeout(10_000));
+							} finally {
+								client.close();
+							}
+							if (!await onProcessExit(pid, AbortSignal.timeout(10_000))) throw new Error(`Fixture broker still running: ${dir}`);
+						} catch (error) {
+							errors.push(error);
+						}
+					}
+					if (errors.length) throw new AggregateError(errors, "Could not release fixture brokers");
+				}
+			} finally {
+				const deadline = main && setTimeout(() => main!.kill("SIGKILL"), 10_000);
+				try {
+					if (mainClient) await mainClient.request({ op: "shutdown" }, AbortSignal.timeout(10_000));
+					else main?.kill();
+					if (mainClient && main && await main.exited !== 0) throw new Error("Fixture daemon did not exit cleanly");
+				} finally {
+					mainClient?.close();
+					if (main && main.exitCode === null && main.signalCode === null) main.kill("SIGKILL");
+					if (main) await main.exited;
+					clearTimeout(deadline);
+				}
+			}
+			safeToRemove = true;
+		}
+	} catch (error) {
+		console.error(`Fixture cleanup/verification failed: ${root}`, error);
+		exitCode = 1;
+		interrupted = 0;
 	} finally {
-		rmSync(root, { recursive: true, force: true });
+		if (safeToRemove) rmSync(root, { recursive: true, force: true });
 	}
-	process.exit(exitCode);
+	process.exit(interrupted || exitCode);
 }
 
 /** 전역 npm 위치는 PC마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다. */
@@ -1559,6 +1657,8 @@ const csSessionOptions = (provider: string) => ({
 	rules: [],
 	contextFiles: [],
 	disableExtensionDiscovery: true,
+	enableMCP: false, // These model, bash and registry fixtures do not own an operator MCP connection.
+	cacheWarming: "off",
 	model: csCreateMockModel({
 		id: "stamp-mock",
 		provider,
@@ -2332,7 +2432,7 @@ process.exit(0);`;
 				...operatorEnv,
 				HOME: serviceHome,
 				USERPROFILE: serviceHome,
-				OMP_DAEMON_DIR: join(serviceHome, "daemon", basename(cwd)),
+				OMP_DAEMON_DIR: join(fixtureRoot, "daemons", basename(cwd)),
 				HANSE_PROBE_PTY: JSON.stringify(pty),
 				HANSE_PROBE_SERVICE_ENV: JSON.stringify(serviceEnv),
 				...env,
@@ -2378,7 +2478,7 @@ process.exit(0);`;
 			...operatorEnv,
 			HOME: serviceHome,
 			USERPROFILE: serviceHome,
-			OMP_DAEMON_DIR: join(serviceHome, "daemon", basename(plainCwd)),
+			OMP_DAEMON_DIR: join(fixtureRoot, "daemons", basename(plainCwd)),
 			HANSE_PROBE_PTY: "[false]",
 			HANSE_PROBE_SERVICE_ENV: JSON.stringify({ EXPLICIT: "1" }),
 			HANSE_PROBE_HOLD: holdFile,
@@ -2411,13 +2511,6 @@ process.exit(0);`;
 			? plainDaemonPid !== undefined && reuse.daemonPid === plainDaemonPid && reuse.lines[0] === cleanLine
 			: reuse.lines[0] === plainLine,
 		`plain pid=${plainDaemonPid} reuse pid=${reuse.daemonPid} line=${reuse.lines[0]}`);
-	for (const dir of [cueloCwd, baselineCwd, plainCwd, serviceHome]) {
-		try {
-			rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 });
-		} catch {
-			// 유휴 대기 중인 broker 가 runtime 파일을 잠시 쥐고 있을 수 있다. fixture root 정리가 뒤를 맡는다.
-		}
-	}
 }
 
 // 18.4.3 task speculative launch: 사용자 steering 이 큐에 들어간 뒤에는 아직 시작 안 한 조기 launch 를
@@ -2840,7 +2933,7 @@ console.log("\n[25a] learn topic — 같은 bank/topic 갱신과 revision, 일�
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 	const dbPath = csJoin(fixtureRoot, "learn-topic.db");
-	const memory = new Mnemopi({ dbPath, bank: "test-bank", sessionId: "test-bank", reconcile: false });
+	const memory = new Mnemopi({ dbPath, bank: "test-bank", sessionId: "test-bank", embeddings: false, llm: false, reconcile: false });
 	const target = { bank: "test-bank", memory };
 	const state = {
 		sessionId: "topic-session",
@@ -2879,7 +2972,7 @@ console.log("\n[25a-p] learn topic 정정 — 최초 출처(session/cwd/context/
 {
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
-	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "learn-provenance.db"), bank: "prov-bank", sessionId: "prov-bank", reconcile: false });
+	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "learn-provenance.db"), bank: "prov-bank", sessionId: "prov-bank", embeddings: false, llm: false, reconcile: false });
 	const target = { bank: "prov-bank", memory };
 	const toolFor = (sessionId: string, cwd: string) => new LearnTool({
 		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
@@ -2961,7 +3054,7 @@ console.log("\n[25a-e] learn topic 갱신 — 실효 embedding 입력이 같을 
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 	const { redactRememberWrite } = await import(`${CORE}/memory-backend/redact.ts`);
-	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "learn-embedding.db"), bank: "emb-bank", sessionId: "emb-bank", reconcile: false });
+	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "learn-embedding.db"), bank: "emb-bank", sessionId: "emb-bank", embeddings: false, llm: false, reconcile: false });
 	const target = { bank: "emb-bank", memory };
 	const tool = new LearnTool({
 		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
@@ -3142,10 +3235,13 @@ console.log("\n[25a-1] autolearn capture — 성공한 저장만 교훈 첫 문�
 // Intentional forget and automatic capacity trimming must not look alike to the peer.
 {
 	const { BeamMemory } = await import(`${CORE}/../../pi-mnemopi/src/core/beam/index.ts`);
+	const { withMnemopiRuntimeOptions } = await import(`${CORE}/../../pi-mnemopi/src/core/runtime-options.ts`);
 	const beam = new BeamMemory({ dbPath: ":memory:", sessionId: "default", config: { workingMemoryLimit: 1 } });
 	try {
-		const trimmed = beam.remember("scratch", { timestamp: new Date(Date.now() - 60000).toISOString() });
-		const id = beam.remember("explicit forget", { metadata: { cuelo_sync_winning_id: "origin-id" } });
+		const [trimmed, id] = withMnemopiRuntimeOptions({ embeddings: { disabled: true }, llm: { enabled: false } }, () => [
+			beam.remember("scratch", { timestamp: new Date(Date.now() - 60000).toISOString() }),
+			beam.remember("explicit forget", { metadata: { cuelo_sync_winning_id: "origin-id" } }),
+		]);
 		beam.db.run("CREATE TRIGGER hold BEFORE DELETE ON working_memory BEGIN SELECT RAISE(ABORT,'hold'); END");
 		let aborted = false;
 		try { beam.forgetWorking(id); } catch { aborted = true; }
@@ -3176,7 +3272,7 @@ console.log("\n[25b] mnemopi — 중단된 임베딩 재구축은 16건 묶음�
 			return texts.map(() => [1, 0, 0]);
 		},
 	});
-	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "rebuild-batches.db"), bank: "rebuild-bank", sessionId: "rebuild-bank", reconcile: false });
+	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "rebuild-batches.db"), bank: "rebuild-bank", sessionId: "rebuild-bank", llm: false, reconcile: false });
 	try {
 		for (let i = 0; i < 40; i++) memory.remember(`rebuild lesson ${i}: distinct content number ${i * 7919}`);
 		await memory.beam.flushExtractions();
