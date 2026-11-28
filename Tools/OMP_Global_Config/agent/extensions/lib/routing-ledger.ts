@@ -396,6 +396,8 @@ export interface CrossReviewReviewer {
   /** reviewer 답 전문 파일(사본 디렉터리의 raw-<계열>.txt). */
   rawFile?: string;
   error?: string;
+  /** Required call failed the host's provider-limit classification; absence is not evidence of a limit. */
+  providerLimit?: true;
   /** 2026-10-29 전 기록의 자문 자리만 true. 읽기 전용이며 새 라운드는 쓰지 않는다. 그 finding은 resolve에서 똑같이 닫아야 한다. */
   advisory?: true;
 }

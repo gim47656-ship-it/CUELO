@@ -69,6 +69,82 @@ describe("steering reply gate", () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  test("분류에 필요한 token count·토큰 수 문맥을 그대로 전달한다", async () => {
+    const seen: unknown[] = [];
+    const h = harness(async (summary) => { seen.push(summary); return "unanswered"; });
+    await h.steer("What was the token count?");
+    await h.answer(text("토큰 수를 확인하겠습니다."));
+    await h.tool();
+    expect(seen).toEqual([{ steering: "What was the token count?", assistant: "토큰 수를 확인하겠습니다." }]);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  test.each(["steering", "assistant"] as const)("경계가 명확한 %s 값을 두 발췌에서 모두 가리고 분류한다", async (field) => {
+    const nonsecret = "synthetic-fixture-only";
+    const seen: { steering: string; assistant: string }[] = [];
+    const h = harness(async (summary) => { seen.push(summary); return "unanswered"; });
+    await h.steer(field === "steering" ? `What was the count? password: "${nonsecret}"` : `What was the count for ${nonsecret}?`);
+    await h.answer(text(field === "assistant" ? `I'll check. password: "${nonsecret}"` : `I'll check ${nonsecret}.`));
+    await h.tool();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.steering).toContain("What was the count");
+    expect(seen[0]!.assistant).toContain("I'll check");
+    expect(Object.values(seen[0]!).every((excerpt) => excerpt.includes("[redacted]") && !excerpt.includes(nonsecret))).toBe(true);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  test("선언된 두 값이 겹치면 긴 값의 뒷부분도 보내지 않는다", async () => {
+    const seen: { steering: string; assistant: string }[] = [];
+    const h = harness(async (summary) => { seen.push(summary); return "answered"; });
+    await h.steer('What count for fixtureplot? password: "fixture"');
+    await h.answer(text('The count is 8. password: "fixtureplot"'));
+    await h.tool();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.steering).toBe("What count for [redacted]? password: [redacted]");
+  });
+
+  test.each([
+    "password:\n  synthetic-fixture-only",
+    "password: \"synthetic\\\"fixture-only\"",
+    "password: \"synthetic\nfixture-only\"",
+    "password: synthetic\nfixture-only",
+    "ｐａｓｓｗｏｒｄ：\n  synthetic-fixture-only",
+    "pass\u200Bword:\n  synthetic-fixture-only",
+    "pa\u0301ssword:\n  synthetic-fixture-only",
+    "pаssword:\n  synthetic-fixture-only",
+    "access_token =\n  synthetic-fixture-only",
+  ])("경계가 불명확한 값이 있으면 어느 쪽도 분류에 넘기지 않는다 (%#)", async (field) => {
+    let calls = 0;
+    const h = harness(async () => { calls++; return "unknown"; });
+    await h.steer(`What was the count?\n${field}`);
+    await h.answer(text("I'll check synthetic-fixture-only."));
+    await h.tool();
+    expect(calls).toBe(0);
+    expect(h.sent).toHaveLength(0);
+  });
+
+  test.each([
+    "I'll check synthetic-\nfixture-only.",
+    "I'll check synthetic-fixture.",
+    "I'll check synthetic-\n> fixture-only.",
+  ])("다른 발췌에 값을 나눠 쓰거나 일부만 다시 쓰면 판정하지 않는다 (%#)", async (reply) => {
+    let calls = 0;
+    const h = harness(async () => { calls++; return "unknown"; });
+    await h.steer("What was the count? password: \"synthetic-fixture-only\"");
+    await h.answer(text(reply));
+    await h.tool();
+    expect(calls).toBe(0);
+  });
+
+  test("자격 증명만 있는 발췌는 가린 뒤에도 판정하지 않는다", async () => {
+    let calls = 0;
+    const h = harness(async () => { calls++; return "unknown"; });
+    await h.steer("password: \"synthetic-fixture-only\"");
+    await h.answer(text("I'll check."));
+    await h.tool();
+    expect(calls).toBe(0);
+  });
+
   test("판정 실패에는 기존 본문 있음 결정을 유지한다", async () => {
     const h = harness(async () => { throw new Error("no credentials"); });
     await h.steer("결과는 줘야지");

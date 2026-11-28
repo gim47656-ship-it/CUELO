@@ -437,7 +437,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
 - **계열 교차검증과 Maker의 보고 전 검토는 `rule://cross-review-procedure`가 정본이다.**
   Main은 Maker 소유 코드에 직접 `cross_review`를 돌리지 않고 owner에게 지적과 다음 라운드를 넘긴 뒤 근거를 확인해 resolve한다.
   owner를 다시 깨울 수 없을 때만 Main이 대신한다. 검토 횟수 상한은 같은 정본을 따른다.
-  면제는 사용자 명시 지시만 허용하며 2026-11-09 공급자 한도 상시 예외도 같은 정본을 따른다.
+  예외를 기록하는 방법과 사용자 확인은 같은 정본을 따른다. Maker는 공급자 한도 기록을 게시 승인으로 사용하지 않는다.
 - Main은 각 finding을 `ACCEPTED`·`REJECTED_WITH_EVIDENCE`·`ESCALATED`로 판정한다. 재작업 주문에는
   사용자 관측·재현 결과 또는 실제 diff와 요구 계약의 모순 및 정확한 locator가 필요하다.
   근거가 부족하면 Maker에게 빠진 조사나 증거만 요청하고 구현 변경을 추측으로 지시하지 않는다.

@@ -229,8 +229,8 @@ describe("A7 보조 자문 제거 뒤에도 옛 원장의 자문 기록 줄을 �
     } as never);
     const rd = { exec: spawnExec(), readAll: d.readAll, append: d.append };
     expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd)).toMatchObject({ pass: false, open: ["R1-ADV-1"] });
-    expect(await runResolve({ reviewId: review.reviewId, resolutions: [{ id: "R1-ADV-1", status: "refuted", evidence: "a is a constant" }] }, rd)).toMatchObject({ pass: true, open: [] });
-    expect(((await runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })) as GateOutcome).decision?.uncovered).toEqual([]);
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [{ id: "R1-ADV-1", status: "refuted", evidence: "a is a constant" }] }, rd)).toMatchObject({ pass: false, open: ["R1-ADV-1"] });
+    await expect(runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })).rejects.toThrow("cross-family review required");
   });
 });
 

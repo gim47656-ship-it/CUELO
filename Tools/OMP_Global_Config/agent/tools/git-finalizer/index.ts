@@ -13,6 +13,7 @@ import { integrateTool, reattachRetiredBranch } from "./integrate";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { syncBehindUpstream } from "./sync-upstream";
 import { hasPosixGitdirWorktree, isWindowsDrivePath, selectGitExecutor, usesWindowsDriveRepo, windowsPathToPosix } from "./wsl-git";
+import { confirmWaiver, type AuthorizeWaiver } from "./waiver-origin";
 
 export { hasPosixGitdirWorktree };
 /** 도구 로더가 넘기는 API. 한 factory가 git_finalize와 git_integrate를 함께 등록한다. */
@@ -425,7 +426,7 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
   description:
     "Returns a background job id after gates; checks can be cancelled before the commit/push transaction. Its result arrives later. Without background-job support the final result is returned synchronously. An overlapping finalize/integrate for this checkout in this process is refused with the running job id; transactions on the same upstream ref still share the repository lock. " +
     "Main-only commit/push. Before calling: give exact cwd-relative files in one repo (no globs/directories) and message; crossReviewHighRisk uses paths from files. Resolve cross_review for gated code and slop_check for gated visible files at current content. Include the matching source manifest where required; stale hashes are regenerated and committed when possible. Fix known .finalize-checks.json failures; matching checks run after review/slop before publication." +
-    " crossReviewWaiver: explicit user instruction OR standing exception when required review failed only on provider rate or usage limits (decision, reviewId, raw errors). slopGateWaiver and finalizeChecksWaiver: explicit user instruction only. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
+    " crossReviewWaiver, slopGateWaiver and finalizeChecksWaiver request interactive confirmation for this call; request text and unsigned provider errors do not authorize a waiver. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
   parameters: pi.zod.object({
     files: pi.zod.array(pi.zod.string()),
     message: pi.zod.string(),
@@ -477,12 +478,30 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         },
       };
     };
+    let approvedTarget: FinalizerResult["target"];
+    let approvedHead: string | undefined;
+    const authorizeWaiver: AuthorizeWaiver = async scope => {
+      if (!pi.hasUI || !ctx?.sessionManager?.getSessionId?.()) return false;
+      const dir = await mkdtemp(join(tmpdir(), "omp-waiver-target-"));
+      try {
+        const preflight = await (await prepareFinalizer(dir, requested, Boolean(regeneratedManifest))).checkPaths(true);
+        if (!preflight.target || pathKey(resolve(preflight.root)) !== pathKey(resolve(scope.root))) return false;
+        const head = await exec((await selectGitExecutor(scope.root)).command, ["rev-parse", "--verify", "HEAD"], { cwd: scope.root });
+        if (head.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head.stdout.trim())) return false;
+        const target = preflight.target;
+        if (approvedTarget && (approvedTarget.branch !== target.branch || approvedTarget.remote !== target.remote ||
+          approvedTarget.commonDir !== target.commonDir || approvedTarget.upstreamRef !== target.upstreamRef || approvedHead !== head.stdout.trim())) return false;
+        const confirmed = await confirmWaiver(pi, ctx.sessionManager.getSessionId(), _toolCallId, "git_finalize", { ...target, head: head.stdout.trim() }, signal)(scope);
+        if (confirmed) { approvedTarget = target; approvedHead = head.stdout.trim(); }
+        return confirmed;
+      } finally { await rm(dir, { recursive: true, force: true }); }
+    };
     const preconditionError = async (error: unknown, stage?: "cross-review" | "slop-gate", generatedManifest = false) => {
       const primary = (stage ? `git_finalize failed at ${stage}: ` : "") + (error instanceof Error ? error.message : String(error));
       let pathNote = "";
       let failedDiagnostic = false;
       let slopNote = "";
-      let slopUnknown = !params.slopGateWaiver?.trim() && stage !== "slop-gate";
+      let slopUnknown = stage !== "slop-gate";
       let dir: string | undefined;
       try {
         // Diagnose paths only on rejection. This stops before fetch, staging, or project commands.
@@ -570,7 +589,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     let gateBlobs: Record<string, string> | undefined;
     try {
       gateBlobs = (await runGate({
-        cwd: pi.cwd, files: requested, highRisk: params.crossReviewHighRisk, waiver: params.crossReviewWaiver,
+        cwd: pi.cwd, files: requested, highRisk: params.crossReviewHighRisk, waiver: params.crossReviewWaiver, authorizeWaiver,
         ledgerPath: ledgerPath(), exec: spawnExec(signal), gitFor: async (root) => (await selectGitExecutor(root)).command,
       })).gateBlobs;
     } catch (error) {
@@ -582,7 +601,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     let rawDataNote = "";
     try {
       const slop = await runSlopGate({
-        cwd: pi.cwd, files: requested, waiver: params.slopGateWaiver, ledgerPath: slopLedgerPath(),
+        cwd: pi.cwd, files: requested, waiver: params.slopGateWaiver, authorizeWaiver, ledgerPath: slopLedgerPath(),
         exec: spawnExec(signal), gitFor: async (root) => (await selectGitExecutor(root)).command,
       });
       gateBlobs = mergeGateBlobs(gateBlobs, slop);
@@ -612,7 +631,8 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const { requestPath, request, windows, shell, args, options } = prepared;
       let finalizeChecks: FinalizeChecksResult | undefined;
       const run = spawnExec(signal);
-      const startJob = (pi as ToolApi & { startBackgroundJob?: StartBackgroundJob }).startBackgroundJob;
+      // Interactive waiver decisions must stay in the invocation that requested them.
+      const startJob = params.finalizeChecksWaiver?.trim() ? undefined : (pi as ToolApi & { startBackgroundJob?: StartBackgroundJob }).startBackgroundJob;
       let pathPreflight: { root: string; paths: string[]; target?: FinalizerResult["target"] } | undefined;
       const verifyPaths = async () => pathPreflight ??= await prepared.checkPaths(Boolean(startJob));
       const portableFiles = files.map((file) => file.replaceAll("\\", "/"));
@@ -635,7 +655,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const finish = async (tailSignal: AbortSignal | undefined, update: typeof onUpdate, protect?: ProtectPublication) => {
       try {
         finalizeChecks = await runFinalizeChecks({
-          root, files: paths, git, exec: spawnExec(tailSignal), signal: tailSignal, waiver: params.finalizeChecksWaiver,
+          root, files: paths, git, exec: spawnExec(tailSignal), signal: tailSignal, waiver: params.finalizeChecksWaiver, authorizeWaiver,
           sessionManager: ctx?.sessionManager, publicationCandidate: true,
           authorize: async () => {
             // Project commands may only run after the finalizer approves the same target/paths.
@@ -656,8 +676,9 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         details: { phase: "preflight", files },
       });
       // Gate blobs and HEAD bind the checked publication to the commit transaction under the lock.
+      if (approvedHead && finalizeChecks?.publicationHead && approvedHead !== finalizeChecks.publicationHead) throw new Error("HEAD changed after waiver confirmation. Call git_finalize again.");
       await writeFile(requestPath, JSON.stringify({
-        ...request, target: pathPreflight?.target, finalizeChecksHead: finalizeChecks?.publicationHead, finalizeChecksTree: finalizeChecks?.candidateTree,
+        ...request, target: approvedTarget ?? pathPreflight?.target, finalizeChecksHead: approvedHead ?? finalizeChecks?.publicationHead, finalizeChecksTree: finalizeChecks?.candidateTree,
         gateBlobs: gateBlobs && Object.keys(gateBlobs).length ? gateBlobs : undefined,
       }), "utf8");
       await protect?.("git_finalize is committing/pushing; cannot cancel. The result will be delivered.");

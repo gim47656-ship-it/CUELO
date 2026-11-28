@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { runResolve, runReview, spawnExec } from "../../extensions/lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../../extensions/lib/routing-ledger";
 import factory, { finalizeTool } from "./index";
-import { integrateTool, reattachRetiredBranch } from "./integrate";
+import { integrateTool, needsIntegrationCheck, reattachRetiredBranch } from "./integrate";
 
 // 검증 범위: 실제 git(bare 원격 + main clone + linked worktree + 다른 세션 clone)과 실제 pwsh 잠금 보유자로 git_integrate의
 // 게시·충돌·되돌림·검사·대상 이동·manifest 재생성·거절과 git_finalize와 같은 잠금을 본다. 가짜 경계: 도구 API(pi)와 교차검증 reviewer 응답.
@@ -33,6 +33,17 @@ afterAll(async () => {
 });
 afterEach(async () => {
   await Promise.all(tempRoots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
+
+test("integration check obligation uses changed paths and distinguishes approvals from checks", () => {
+  expect(needsIntegrationCheck(["README.md", "notes.txt", "manual.pdf"], 0, [])).toBe(false);
+  for (const file of ["src/a.ts", "tests/a.test.ts", "config.yml", "docs/tool.ts", "CMakeLists.txt", "requirements-test.txt"]) {
+    expect(needsIntegrationCheck([file], 0, [])).toBe(true);
+    expect(needsIntegrationCheck([file], 1, [])).toBe(false);
+    expect(needsIntegrationCheck([file], 0, ["echo checked"])).toBe(true);
+    expect(needsIntegrationCheck([file], 0, ["bun test --help"])).toBe(true);
+    expect(needsIntegrationCheck([file], 0, ["bun test src/a.test.ts"])).toBe(false);
+  }
 });
 
 function git(cwd: string, args: string[], expectedCode = 0): string {
@@ -489,6 +500,7 @@ describe("git_integrate", () => {
     ].join("\n");
     const manifest = "Tools/CUELO_Setup/files/source-integrity.json";
     const f = await fixture({
+      "manifest.test.js": `const assert = require("node:assert/strict"); const manifest = require("./${manifest}"); assert.ok(manifest.files["x.txt"] && manifest.files["y.txt"]);`,
       "Tools/CUELO_Setup/files/source-build-helper.js": `${helper}\n`,
       "Tools/CUELO_Setup/files/runtime-integrity.json": "{\"version\":\"1.0.0\"}\n",
       [manifest]: "{\"by\":\"base\"}\n",
@@ -497,7 +509,7 @@ describe("git_integrate", () => {
     await pushOther(f, { "y.txt": "target-y\n", [manifest]: "{\"by\":\"target\"}\n" }, "fix: target y");
     await writeFile(join(f.tree, "scratch.txt"), "untracked\n");
 
-    const { output, error } = await integrate(f.tree, { checks: [] });
+    const { output, error } = await integrate(f.tree, { checks: ["node --test manifest.test.js"] });
     expect(error).toBeUndefined();
     expect(output?.details).toMatchObject({ ok: true, stage: "complete" });
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -515,7 +527,7 @@ describe("git_integrate", () => {
     const f = await fixture({ "wipe.ts": "export const wipe = (_path: string) => undefined;\n" });
     await commitIn(f.tree, { "wipe.ts": wipe(1) }, "feat: session wipe");
     const targetSha = await pushOther(f, { "wipe.ts": wipe(2) }, "fix: target wipe");
-    expect((await integrate(f.tree, { checks: [] })).output?.details.stage).toBe("conflict");
+    expect((await integrate(f.tree, { checks: ["bun build --target=node wipe.ts"] })).output?.details.stage).toBe("conflict");
     await writeFile(join(f.tree, "wipe.ts"), wipe(3));
     // 세션(편집기)이 먼저 stage해 충돌 목록과 작업 트리 변경에서 사라져도 게이트를 지나지 못한다.
     git(f.tree, ["add", "wipe.ts"]);

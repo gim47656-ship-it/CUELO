@@ -23,6 +23,8 @@ import type { ToolApi } from "./index";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { isWindowsDrivePath } from "./wsl-git";
 import { syncBehindUpstream } from "./sync-upstream";
+import { confirmWaiver, type AuthorizeWaiver } from "./waiver-origin";
+import { isCheckCommand } from "../../cuelo-plugins/recheck-hint";
 
 const lockScriptPath = fileURLToPath(new URL("./integrate-lock.ps1", import.meta.url));
 const syncCheckoutPath = fileURLToPath(new URL("./sync-checkout.ts", import.meta.url));
@@ -671,7 +673,15 @@ async function ensureCleanTracked(repo: Repo, stage: string): Promise<void> {
   throw new IntegrateFailure(stage, detail);
 }
 
-type ConfiguredChecksOptions = { sessionManager?: CustomToolContext["sessionManager"]; waiver?: string };
+type ConfiguredChecksOptions = { sessionManager?: CustomToolContext["sessionManager"]; waiver?: string; reviewWaiver?: string;
+  forTarget: (state: State, head: string) => AuthorizeWaiver };
+
+export function needsIntegrationCheck(paths: readonly string[], configuredCount: number, commands: readonly string[]): boolean {
+  if (configuredCount > 0 || !paths.some(path => !/\.(?:md|markdown|rst|adoc|txt|pdf|docx?|odt|rtf)$/i.test(path) ||
+    /(?:^|\/)(?:CMakeLists|requirements(?:-[^/]+)?|constraints(?:-[^/]+)?)\.txt$/i.test(path))) return false;
+  // Only a directly invoked check can discharge the requirement; arbitrary shell scripts belong in the repository's configured checks.
+  return !commands.some(command => /^[\w./:@=+ -]+$/.test(command) && isCheckCommand(command));
+}
 
 async function restoreAfterConfiguredFailure(repo: Repo, state: State, tested: string, untrackedBefore?: string): Promise<{ restored: boolean; note: string }> {
   // Finish rollback even when cancellation stopped the checks.
@@ -714,17 +724,26 @@ async function restoreAfterConfiguredFailure(repo: Repo, state: State, tested: s
 async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredChecksOptions, canRefuse: boolean) {
   for (;;) {
     const tested = await gitOk(repo, "checks", ["rev-parse", "HEAD"]);
+    const authorizeWaiver = configured.forTarget(state, tested);
     let finalizeChecks: FinalizeChecksResult | undefined;
     let untrackedBefore: string | undefined;
+    let stage = "cross-review";
     try {
+      const changed = (await gitOk(repo, "checks", ["diff", "--name-only", "-z", "--no-renames", state.onto, tested])).split("\0").filter(Boolean);
+      await runGate({ cwd: repo.root, files: [], committedRange: { baseSha: state.onto, headSha: tested },
+        ledgerPath: ledgerPath(), exec: spawnExec(repo.signal), waiver: configured.reviewWaiver, authorizeWaiver });
+      stage = "finalize-checks";
       finalizeChecks = await runFinalizeChecks({
-        root: repo.root, signal: repo.signal, ...configured,
-        files: async () => (await gitOk(repo, "finalize-checks", ["diff", "--name-only", "-z", "--no-renames", state.onto, tested])).split("\0").filter(Boolean),
+        root: repo.root, signal: repo.signal, sessionManager: configured.sessionManager, waiver: configured.waiver, authorizeWaiver,
+        configBase: state.onto, configHead: tested, files: changed,
         authorize: async () => {
           await ensureCleanTracked(repo, "finalize-checks");
           untrackedBefore = await gitOk(repo, "finalize-checks", ["ls-files", "--others", "--exclude-standard", "-z"]);
         },
       });
+      if (needsIntegrationCheck(changed, finalizeChecks?.checks.length ?? 0, state.checks)) {
+        throw new FinalizeChecksRefusal("The integrated range includes code or configuration. Supply a direct test, lint, build or typecheck command, or an applicable repository-configured check.");
+      }
       if (finalizeChecks && !finalizeChecks.waiver) {
         if ((await gitOk(repo, "finalize-checks", ["rev-parse", "HEAD"])) !== tested) throw new Error(`the checks moved HEAD from ${tested}`);
         await ensureCleanTracked(repo, "finalize-checks");
@@ -733,8 +752,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       const recovery = await restoreAfterConfiguredFailure(repo, state, tested, untrackedBefore);
       await clearState(repo);
       const detail = `${error instanceof Error ? error.message : String(error)}\nNothing was pushed. ${recovery.note}`;
-      if (canRefuse && recovery.restored && !repo.signal?.aborted && error instanceof FinalizeChecksRefusal) throw new IntegrateRefusal("finalize-checks", detail);
-      throw new IntegrateFailure("finalize-checks", detail);
+      if (canRefuse && recovery.restored && !repo.signal?.aborted && (error instanceof FinalizeChecksRefusal || error instanceof CrossReviewRefusal)) throw new IntegrateRefusal(stage, detail);
+      throw new IntegrateFailure(stage, detail);
     }
     let ran: { command: string; seconds: number }[];
     try {
@@ -890,10 +909,11 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
   await saveState(repo, state);
   // 푼 내용은 사람이 새로 쓴 코드다. git_finalize와 같은 게이트를 푼 경로에 건다(HEAD = 새 기준 + 앞서 얹은 커밋과의 차이).
   if (resolved.length > 0) {
+    const authorizeWaiver = configured.forTarget(state, await gitOk(repo, "cross-review", ["rev-parse", "HEAD"]));
     let gateBlobs: Record<string, string> | undefined;
     try {
       gateBlobs = (await runGate({
-        cwd: repo.root, files: resolved, highRisk: params.crossReviewHighRisk, waiver: params.crossReviewWaiver,
+        cwd: repo.root, files: resolved, highRisk: params.crossReviewHighRisk, waiver: params.crossReviewWaiver, authorizeWaiver,
         ledgerPath: ledgerPath(), exec: spawnExec(repo.signal),
       })).gateBlobs;
     } catch (error) {
@@ -901,7 +921,7 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
       throw new IntegrateFailure("cross-review", error instanceof Error ? error.message : String(error));
     }
     try {
-      gateBlobs = mergeGateBlobs(gateBlobs, await runSlopGate({ cwd: repo.root, files: resolved, waiver: params.slopGateWaiver, ledgerPath: slopLedgerPath(), exec: spawnExec(repo.signal) }));
+      gateBlobs = mergeGateBlobs(gateBlobs, await runSlopGate({ cwd: repo.root, files: resolved, waiver: params.slopGateWaiver, authorizeWaiver, ledgerPath: slopLedgerPath(), exec: spawnExec(repo.signal) }));
     } catch (error) {
       if (error instanceof SlopGateRefusal) throw new IntegrateRefusal("slop-gate", error.message);
       throw new IntegrateFailure("slop-gate", error instanceof Error ? error.message : String(error));
@@ -954,8 +974,8 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
   name: "git_integrate",
   label: "Git Integrate",
   description:
-    "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks` (required: shell commands such as typecheck and tests, [] only when none apply), then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. crossReviewWaiver: explicit user instruction OR standing exception when required review failed only on provider rate or usage limits (decision, reviewId, raw errors). Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. Tools/CUELO_Setup/files/source-integrity.json conflicts are regenerated from the merged tracked content automatically. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
-    + " Matching .finalize-checks.json checks run before pushing the rebased tree. finalizeChecksWaiver: explicit user instruction only, for this call.",
+    "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. Tools/CUELO_Setup/files/source-integrity.json conflicts are regenerated from the merged tracked content automatically. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
+    + " Code or configuration changes need a direct test, lint, build or typecheck command or a matching .finalize-checks.json check. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
   parameters: pi.zod.object({
     action: pi.zod.enum(["start", "continue", "abort"]).optional(),
     target: pi.zod.string().optional(),
@@ -973,7 +993,9 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
       const repo = await openRepo(pi.cwd, signal);
       onUpdate?.({ content: [{ type: "text", text: `git_integrate ${action}: ${repo.root}` }], details: { phase: action } });
       if (action === "abort") return await abort(repo);
-      const configured = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver };
+      const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
+        forTarget: (state, head) => confirmWaiver(pi, ctx?.sessionManager?.getSessionId?.(), _toolCallId, "git_integrate",
+          { action, branch: state.branch, remote: state.remote, target: state.target, base: state.onto, head }, signal) };
       return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured));
     } catch (error) {
       if (signal?.aborted && error instanceof PublicationRefusal) signal.throwIfAborted();

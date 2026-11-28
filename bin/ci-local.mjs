@@ -152,11 +152,11 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal) 
   }
 }
 
-async function prepareHarness(env, signal) {
+async function prepareHarness(env, signal, coreDir) {
   await run(["bash", "-ec", "command -v bash; command -v pwsh"], harness, env, signal);
   const { dependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const version = dependencies[corePackage];
-  const explicitDir = env.CUELO_CI_CORE_DIR && resolve(root, env.CUELO_CI_CORE_DIR);
+  const explicitDir = coreDir && resolve(root, coreDir);
   const cache = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "cuelo-ci-local");
   const scratch = makeCoreRunDir(explicitDir || join(cache, "runs"));
   let prepared = false;
@@ -199,7 +199,7 @@ async function coreTest(file, log, env, signal) {
 async function runCore(env, signal) {
   const files = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
   files.push("patches/apply-core-patch-cli-test.ts");
-  const parallel = Number(execFileSync("nproc", { encoding: "utf8" }));
+  const parallel = Number(execFileSync("nproc", { encoding: "utf8", env }));
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
   let next = 0;
@@ -245,7 +245,12 @@ async function main(args) {
     console.log(usage);
     return;
   }
-  const env = { NEXT_TELEMETRY_DISABLED: "1", ...process.env };
+  // Consume CI controls here, but do not expose the invoking harness profile to project commands.
+  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache } = process.env;
+  // Same namespace boundary as the standalone finalize-checks extension, including OpenMP ICVs.
+  const openMP = /^OMP_(?:AFFINITY_FORMAT|ALLOCATOR|AVAILABLE_DEVICES|CANCELLATION|DEBUG|DEFAULT_DEVICE|DISPLAY_AFFINITY|DISPLAY_ENV|DYNAMIC|MAX_ACTIVE_LEVELS|MAX_TASK_PRIORITY|NESTED|NUM_TEAMS|NUM_THREADS|PLACES|PROC_BIND|SCHEDULE|STACKSIZE|TARGET_OFFLOAD|TEAMS_THREAD_LIMIT|THREAD_LIMIT|THREADS_RESERVE|TOOL|TOOL_LIBRARIES|TOOL_VERBOSE_INIT|WAIT_POLICY)(?:_ALL|_DEV(?:_\d+)?)?$/i;
+  const env = { NEXT_TELEMETRY_DISABLED: "1", ...Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:OMP|PI|CUELO|MNEMOPI|EGO_LITE|EGO_BROWSER|PLUGIN_LAB)_/i.test(name) || openMP.test(name))) };
   const controller = new AbortController();
   const { signal } = controller;
   setMaxListeners(Infinity, signal);
@@ -264,7 +269,7 @@ async function main(args) {
         if (!sourcePrepared) {
           // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
           // cache, so this install may use the cache git_finalize keeps between candidates.
-          const installEnv = env.OMP_FINALIZE_BUN_CACHE ? { ...env, BUN_INSTALL_CACHE_DIR: env.OMP_FINALIZE_BUN_CACHE } : env;
+          const installEnv = installCache ? { ...env, BUN_INSTALL_CACHE_DIR: installCache } : env;
           await run(["bun", "install", "--frozen-lockfile", "--backend=copyfile"], root, installEnv, signal);
           await run(["bun", "run", "prepare:source"], root, env, signal);
           sourcePrepared = true;
@@ -274,7 +279,7 @@ async function main(args) {
           if (harnessPreparationError) throw harnessPreparationError;
           if (!preparedHarness) {
             try {
-              preparedHarness = await prepareHarness(env, signal);
+              preparedHarness = await prepareHarness(env, signal, coreDir);
             } catch (error) {
               harnessPreparationError = error;
               throw error;

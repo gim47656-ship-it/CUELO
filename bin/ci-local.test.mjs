@@ -34,6 +34,26 @@ test("CLI rejects missing or invalid suites before it prepares anything", () => 
   }
 });
 
+test("clean check environment reaches the CI runner's first child", { skip: process.platform === "win32" }, (t) => {
+  const dir = fixture(t);
+  const probe = join(dir, "bun");
+  const keys = ["oMp_CheckFixture", "cuELo_CheckFixture", "Pi_CheckFixture", "mNeMoPi_CheckFixture", "eGo_LiTe_CheckFixture", "pLuGiN_LaB_CheckFixture"];
+  const env = { HOME: dir, PATH: dir, OMP_NUM_THREADS: "1", OMP_FINALIZE_BUN_CACHE: join(dir, "generated-cache"), CUELO_CI_CORE_DIR: join(dir, "core") };
+  for (const key of keys) env[key] = "fixture";
+  // Stop at the first child without ever invoking a package manager or preparing a source tree.
+  const node = process.execPath;
+  const absent = [...keys, "OMP_FINALIZE_BUN_CACHE", "CUELO_CI_CORE_DIR"];
+  writeFileSync(probe, `#!${node}
+    const e = process.env;
+    require("fs").writeFileSync(${JSON.stringify(join(dir, "report"))}, JSON.stringify([
+      e.PATH, e.BUN_INSTALL_CACHE_DIR, e.OMP_NUM_THREADS, ...${JSON.stringify(absent)}.map(k => Object.hasOwn(e,k))]));
+    process.exit(21);`, { mode: 0o755 });
+  const result = spawnSync(node, [runner, "app"], { env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /exit 21/);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "report"), "utf8")), [dir, env.OMP_FINALIZE_BUN_CACHE, "1", ...absent.map(() => false)]);
+});
+
 test("pristine cache key follows the exact core pin and platform", () => {
   const initial = coreCacheKey("19.0.1", "linux", "x64");
   assert.notEqual(initial, coreCacheKey("19.0.2", "linux", "x64"));

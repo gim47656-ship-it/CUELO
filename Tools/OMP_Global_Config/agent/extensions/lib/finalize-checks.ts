@@ -9,6 +9,7 @@ import { Process } from "@oh-my-pi/pi-natives";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { spawnExec, type Exec } from "./cross-review";
 import { windowsPathToPosix } from "../../tools/git-finalizer/wsl-git";
+import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
 
 export const FINALIZE_CHECKS_CONFIG = ".finalize-checks.json";
 export class FinalizeChecksRefusal extends Error {}
@@ -34,10 +35,15 @@ type Options = {
   ledgerDir?: string;
   waiver?: string;
   authorize?: () => Promise<void>;
+  authorizeWaiver?: AuthorizeWaiver;
   signal?: AbortSignal;
   git?: string;
   exec?: Exec;
   publicationCandidate?: boolean;
+  /** Integration target commit used for the caller's path diff. Finalize uses its pinned HEAD. */
+  configBase?: string;
+  /** Integrated commit the host will publish by object ID. */
+  configHead?: string;
 };
 
 function objectWithKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -411,14 +417,16 @@ async function gitOutput(git: ReadGit, args: string[]): Promise<string> {
   return result.stdout;
 }
 
-async function verifyPublicationConfig(git: ReadGit, head: string, source: string | undefined) {
+async function committedConfig(git: ReadGit, head: string): Promise<string | undefined> {
   const entry = (await gitOutput(git, ["ls-tree", head, "--", FINALIZE_CHECKS_CONFIG])).trim();
+  if (!entry) return undefined;
   const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(entry)?.[1];
-  const committed = blob === undefined ? undefined : await gitOutput(git, ["cat-file", "blob", blob]);
-  // Git can store LF for a CRLF checkout. The actual checkout bytes still bind the receipt.
-  if ((entry && !blob) || committed?.replaceAll("\r\n", "\n") !== source?.replaceAll("\r\n", "\n")) {
-    throw new Error(`${FINALIZE_CHECKS_CONFIG} differs from the publication candidate. Include it in the publication or restore its committed version.`);
-  }
+  if (!blob) throw new Error(`${head}:${FINALIZE_CHECKS_CONFIG}: expected a regular file`);
+  return gitOutput(git, ["cat-file", "blob", blob]);
+}
+
+function sameConfig(a: string | undefined, b: string | undefined): boolean {
+  return a === b || a?.replaceAll("\r\n", "\n") === b?.replaceAll("\r\n", "\n");
 }
 
 async function excludedPaths(git: ReadGit, files: readonly string[], checkIndexFlags = false): Promise<string[]> {
@@ -435,7 +443,8 @@ async function excludedPaths(git: ReadGit, files: readonly string[], checkIndexF
 
 async function withCandidate<T>(
   options: Options, root: string, head: string, files: readonly string[], git: ReadGit,
-  run: (cwd: string, git: ReadGit, tree: string, cache: string) => Promise<T>,
+  run: (cwd: string, git: ReadGit, tree: string, cache: string, stageTree: () => Promise<string>) => Promise<T>,
+  checkout = true,
 ): Promise<T> {
   const parent = await realpath(tmpdir());
   const fromRepo = relative(root, parent);
@@ -468,7 +477,7 @@ async function withCandidate<T>(
     await gitOutput(worktreeGit, ["worktree", "add", "--detach", "--no-checkout", cwd, head]);
     registered = true;
     options.signal?.throwIfAborted();
-    await gitOutput(candidateGit, ["read-tree", head]);
+    let stage: () => Promise<string>;
     if (wslWindowsGit) {
       // Stage with the same Git that will publish (including Windows filter/EOL config).
       // Pass its private gitdir directly: the temporary checkout's .git file uses POSIX paths.
@@ -478,14 +487,19 @@ async function withCandidate<T>(
         if (converted.code !== 0 || !converted.stdout.trim()) throw new Error(`Could not convert ${path}: ${converted.stderr || converted.stdout}`);
         return converted.stdout.trim();
       }));
-      await gitOutput(git, [`--git-dir=${paths[0]}`, `--work-tree=${paths[1]}`, "-c", "core.fsmonitor=false",
+      stage = () => gitOutput(git, [`--git-dir=${paths[0]}`, `--work-tree=${paths[1]}`, "-c", "core.fsmonitor=false",
         "-c", "core.sparseCheckout=false", "--literal-pathspecs", "add", "-A", "--", ...files]);
     } else {
-      await gitOutput(candidateGit, [`--work-tree=${root}`, "--literal-pathspecs", "add", "-A", "--", ...files]);
+      stage = () => gitOutput(candidateGit, [`--work-tree=${root}`, "--literal-pathspecs", "add", "-A", "--", ...files]);
     }
-    const tree = (await gitOutput(candidateGit, ["write-tree"])).trim();
-    await gitOutput(candidateGit, ["checkout-index", "--all", "--index"]);
-    return await run(cwd, candidateGit, tree, join(temp, "bun-cache"));
+    const stageTree = async () => {
+      await gitOutput(candidateGit, ["read-tree", head]);
+      await stage();
+      return (await gitOutput(candidateGit, ["write-tree"])).trim();
+    };
+    const tree = await stageTree();
+    if (checkout) await gitOutput(candidateGit, ["checkout-index", "--all", "--index"]);
+    return await run(cwd, candidateGit, tree, join(temp, "bun-cache"), stageTree);
   } catch (error) {
     failure = error;
     throw error;
@@ -510,6 +524,32 @@ async function withCandidate<T>(
   }
 }
 
+async function confirmConfiguredWaiver(authorize: AuthorizeWaiver, root: string, reason: string, paths: readonly string[],
+  selected: readonly Check[], git: ReadGit, tree: string, source: string | undefined, signal?: AbortSignal) {
+  if (!sameConfig(await committedConfig(git, tree), source)) {
+    throw new FinalizeChecksRefusal("The configured checks differ from the candidate. Request confirmation again.");
+  }
+  const entries = await gitOutput(git, ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", ...paths]);
+  const fingerprints = new Map<string, string>();
+  for (const entry of entries.split("\0")) {
+    if (!entry) continue;
+    const tab = entry.indexOf("\t");
+    if (tab < 0) throw new Error("Cannot identify the publication candidate paths.");
+    fingerprints.set(entry.slice(tab + 1), entry.slice(0, tab));
+  }
+  signal?.throwIfAborted();
+  let confirmed: boolean;
+  try {
+    confirmed = await authorize({ gate: "finalize-checks", root, reason,
+      files: paths.map(path => ({ path, fingerprint: fingerprints.get(path) ?? "deleted" })),
+      checks: selected.map(check => JSON.stringify(check)) });
+  } catch (cause) {
+    throw new FinalizeChecksRefusal("Could not confirm the configured-check waiver.", { cause });
+  }
+  signal?.throwIfAborted();
+  if (confirmed !== true) throw new FinalizeChecksRefusal("The configured-check waiver was not confirmed.");
+}
+
 export async function runFinalizeChecks(options: Options): Promise<FinalizeChecksResult | undefined> {
   options.signal?.throwIfAborted();
   const configPath = join(options.root, FINALIZE_CHECKS_CONFIG);
@@ -517,29 +557,57 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   const git: ReadGit = (args) => exec(options.git ?? "git", args, { cwd: options.root });
   const publicationHead = options.publicationCandidate ? (await gitOutput(git, ["rev-parse", "--verify", "HEAD"])).trim() : undefined;
   const source = await readConfigSource(configPath);
-  const files = options.files;
-  const publicationFiles = publicationHead ? (typeof files === "function" ? await files() : files) : undefined;
-  if (publicationHead && publicationFiles && !matches(publicationFiles, FINALIZE_CHECKS_CONFIG)) {
-    await verifyPublicationConfig(git, publicationHead, source);
+  const base = publicationHead ?? options.configBase;
+  const committed = base === undefined ? undefined : await committedConfig(git, base);
+  // Integration runs on a checked-out commit, never on an untracked local config.
+  if (options.configBase && !publicationHead && (!options.configHead || !sameConfig(await committedConfig(git, options.configHead), source))) {
+    throw new Error(`${configPath} differs from the publication candidate. Restore its committed version.`);
   }
   const noChecks = publicationHead ? { checks: [], publicationHead } : undefined;
-  if (source === undefined) return noChecks;
-  const checks = parseConfig(configPath, source);
-  if (!checks.length) return noChecks;
-  const paths = publicationFiles ?? (typeof files === "function" ? await files() : files);
-  const selected = checks.filter((check) => paths.some((file) => matches(check.paths, file)));
+  if (source === undefined && committed === undefined) return noChecks;
+  const paths = typeof options.files === "function" ? await options.files() : options.files;
+  const changed = !sameConfig(committed, source);
+  if (base && changed && !matches(paths, FINALIZE_CHECKS_CONFIG)) {
+    throw new Error(`${FINALIZE_CHECKS_CONFIG} differs from the publication candidate. Include it in the publication or restore its committed version.`);
+  }
+  const prior = changed && committed !== undefined ? parseConfig(`${base}:${FINALIZE_CHECKS_CONFIG}`, committed) : [];
+  const checks = source === undefined ? [] : parseConfig(configPath, source);
+  const known = new Set(prior.map(check => JSON.stringify(check)));
+  const selected = [...prior, ...checks.filter(check => !known.has(JSON.stringify(check)))]
+    .filter(check => paths.some(file => matches(check.paths, file)));
   if (!selected.length) return noChecks;
   const waiver = options.waiver?.trim();
-  if (waiver) return { checks: [], waiver, publicationHead };
   const trust = options.sessionManager && Reflect.get(options.sessionManager, Symbol.for("cuelo.finalizeChecksProjectTrust"));
   const inCuelo = Reflect.get(globalThis, Symbol.for("cuelo.finalizeChecksBrowser")) === true;
   if ((inCuelo || trust !== undefined) && (typeof trust !== "function" || trust(options.root) !== true)) {
-    throw new FinalizeChecksRefusal(`The project is untrusted, so ${configPath} was not executed. Trust the project in CUELO, or use finalizeChecksWaiver only if the user explicitly requests a waiver.`);
+    throw new FinalizeChecksRefusal(`The project is untrusted, so ${configPath} was not executed. Trust the project in CUELO before running or waiving its configured checks.`);
   }
+  if (waiver && !options.authorizeWaiver) throw new FinalizeChecksRefusal("The configured-check waiver requires interactive confirmation.");
   await options.authorize?.();
 
   options.signal?.throwIfAborted();
   const root = await realpath(options.root);
+  if (waiver) {
+    const confirm = options.authorizeWaiver!;
+    if (publicationHead) {
+      return withCandidate(options, root, publicationHead, paths, git, async (_cwd, candidateGit, tree, _cache, stageTree) => {
+        await confirmConfiguredWaiver(confirm, root, waiver, paths, selected, candidateGit, tree, source, options.signal);
+        if (await stageTree() !== tree || (await gitOutput(git, ["rev-parse", "--verify", "HEAD"])).trim() !== publicationHead) {
+          throw new FinalizeChecksRefusal("The candidate changed during waiver confirmation.");
+        }
+        return { checks: [], waiver, publicationHead, candidateTree: tree };
+      }, false);
+    }
+    const head = options.configHead;
+    if (!options.configBase || !head || (await gitOutput(git, ["rev-parse", "--verify", "HEAD"])).trim() !== head) {
+      throw new FinalizeChecksRefusal("No pinned integration candidate for waiver confirmation.");
+    }
+    await confirmConfiguredWaiver(confirm, root, waiver, paths, selected, git, head, source, options.signal);
+    if ((await gitOutput(git, ["rev-parse", "--verify", "HEAD"])).trim() !== head || await readConfigSource(configPath) !== source) {
+      throw new FinalizeChecksRefusal("The candidate changed during waiver confirmation.");
+    }
+    return { checks: [], waiver };
+  }
   if (!publicationHead) return runSelectedChecks(options, root, paths, source, selected, root, git);
   const excluded = await excludedPaths(git, paths, true);
   const context = excluded.length
@@ -554,7 +622,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   const original = await fingerprint(root, paths, [], git, options.signal);
   return withCandidate(options, root, publicationHead, paths, git, async (cwd, candidateGit, candidateTree, bunCache) => {
     const candidateSource = await readConfigSource(join(cwd, FINALIZE_CHECKS_CONFIG));
-    if (candidateSource === undefined || candidateSource.replaceAll("\r\n", "\n") !== source.replaceAll("\r\n", "\n")) {
+    if (!sameConfig(candidateSource, source)) {
       throw new Error(`${configPath} differs from the materialized publication candidate. Include it in the publication or restore its committed version.`);
     }
     let result: FinalizeChecksResult;
@@ -569,7 +637,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
       }
       throw error;
     }
-    if (await readFile(configPath, "utf8").catch(() => undefined) !== source) {
+    if (await readConfigSource(configPath) !== source) {
       throw new Error(`${configPath} changed during the checks; call the publication tool again.`);
     }
     return { ...result, publicationHead, candidateTree };
@@ -577,25 +645,33 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
 }
 
 async function runSelectedChecks(
-  options: Options, root: string, files: readonly string[], source: string, selected: readonly Check[],
+  options: Options, root: string, files: readonly string[], source: string | undefined, selected: readonly Check[],
   cwd: string, git: ReadGit, candidateContext?: string, candidateTree?: string, bunCache?: string,
 ): Promise<FinalizeChecksResult> {
   const agentDir = getAgentDir();
   const ledgerDir = resolve(options.ledgerDir ?? (process.env.OMP_FINALIZE_CHECKS_LEDGER || join(agentDir, "finalize-checks-ledger")));
-  const env = { ...process.env };
-  const envKey = createHash("sha256").update(JSON.stringify(Object.entries(env).sort())).digest("hex");
+  // OMP_ also names ordinary OpenMP settings (specification 6.0, chapter 4; NESTED in 5.2).
+  const openMP = /^OMP_(?:AFFINITY_FORMAT|ALLOCATOR|AVAILABLE_DEVICES|CANCELLATION|DEBUG|DEFAULT_DEVICE|DISPLAY_AFFINITY|DISPLAY_ENV|DYNAMIC|MAX_ACTIVE_LEVELS|MAX_TASK_PRIORITY|NESTED|NUM_TEAMS|NUM_THREADS|PLACES|PROC_BIND|SCHEDULE|STACKSIZE|TARGET_OFFLOAD|TEAMS_THREAD_LIMIT|THREAD_LIMIT|THREADS_RESERVE|TOOL|TOOL_LIBRARIES|TOOL_VERBOSE_INIT|WAIT_POLICY)(?:_ALL|_DEV(?:_\d+)?)?$/i;
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:OMP|PI|CUELO|MNEMOPI|EGO_LITE|EGO_BROWSER|PLUGIN_LAB)_/i.test(name) || openMP.test(name)));
   // No ignored paths are transferred. CUELO installs and prepares SDK/native
   // dependencies in cwd; a private Bun cache cannot hardlink back into the source.
   // A check that installs by copying may opt into OMP_FINALIZE_BUN_CACHE, which outlives the
   // candidate (a fresh cache re-downloaded 1,107 packages in 450s on 11-26). Checks that ignore it,
   // including older revisions that patch hardlinked files, keep the disposable cache.
   if (bunCache) {
+    delete env.BUN_INSTALL_CACHE_DIR;
+    delete env.PWD;
+    env.OMP_FINALIZE_BUN_CACHE = join(agentDir, "finalize-checks-bun-cache");
+  }
+  const envKey = createHash("sha256").update(JSON.stringify(Object.entries(env).sort())).digest("hex");
+  if (bunCache) {
     env.BUN_INSTALL_CACHE_DIR = bunCache;
     env.PWD = cwd;
-    env.OMP_FINALIZE_BUN_CACHE = join(agentDir, "finalize-checks-bun-cache");
   }
   const runtimeFingerprint = runtimeFingerprints(cwd, env, options.signal);
   const results: CheckResult[] = [];
+  const seenNames = new Set<string>();
   const verified: { check: Check; fingerprint: string }[] = [];
   let ranAfterVerification = false;
   let logDir: string | undefined;
@@ -606,10 +682,12 @@ async function runSelectedChecks(
       runtimeFingerprint(check.command[0]),
     ]);
     options.signal?.throwIfAborted();
-    const slot = createHash("sha256").update(JSON.stringify([root, check.name])).digest("hex");
+    // One named slot, plus one when the other config defines a different check with that name.
+    const slot = createHash("sha256").update(JSON.stringify(seenNames.has(check.name) ? [root, check.name, 2] : [root, check.name])).digest("hex");
+    seenNames.add(check.name);
     const ledgerFile = join(ledgerDir, slot);
     const key = prior?.receiptHash && runtime && !env.NODE_PATH ? createHash("sha256")
-      .update(JSON.stringify([4, envKey, runtime, check, !!options.publicationCandidate, candidateTree ?? null, prior.receiptHash])).digest("hex") : undefined;
+      .update(JSON.stringify([5, envKey, runtime, check, !!options.publicationCandidate, candidateTree ?? null, prior.receiptHash])).digest("hex") : undefined;
     if (key && await readFile(ledgerFile, "utf8").catch(() => undefined) === key) {
       results.push({ name: check.name, seconds: 0, reused: true });
       verified.push({ check, fingerprint: prior!.hash });
@@ -680,7 +758,7 @@ async function runSelectedChecks(
   }
   options.signal?.throwIfAborted();
   const configPath = join(cwd, FINALIZE_CHECKS_CONFIG);
-  if (await readFile(configPath, "utf8").catch(() => undefined) !== source) {
+  if (await readConfigSource(configPath) !== source) {
     throw new Error(`${configPath} changed during the checks; call the publication tool again.`);
   }
   return { checks: results, candidateContext };

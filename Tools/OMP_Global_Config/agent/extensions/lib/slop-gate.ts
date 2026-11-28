@@ -3,6 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { collectChanges, currentBlobs, hashBytes, resolveRepoTargets, spawnExec, type CrossReviewRefusal, type Exec } from "./cross-review";
+import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
 
 /**
  * 밖에 보이는 산출물의 AI 슬롭 게이트(사용자 결정 2026-10-26: "소스코드 안에 내장된 내부 말고 바깥에 보이는 모든 것은
@@ -256,6 +257,7 @@ export interface SlopGateOptions {
   /** git_finalize에 넘긴 cwd 기준 파일 목록. */
   files: string[];
   waiver?: string;
+  authorizeWaiver?: AuthorizeWaiver;
   ledgerPath: string;
   exec?: Exec;
   gitFor?: (root: string) => Promise<string>;
@@ -351,6 +353,17 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
         "A waiver (slopGateWaiver) is allowed only on the user's explicit instruction and is recorded in the slop-gate ledger.",
       ].join("\n"));
     }
+    const scope = {
+      gate: "slop-gate" as const, root: resolved.root, reason,
+      files: artifacts.map(({ path, sha256 }) => ({ path, fingerprint: sha256 })),
+    };
+    let authorized: boolean | undefined;
+    try {
+      authorized = await options.authorizeWaiver?.(scope);
+    } catch {
+      throw new SlopGateRefusal("Slop waiver confirmation failed. Nothing was waived.");
+    }
+    if (authorized !== true) throw new SlopGateRefusal("The slop waiver requires explicit user confirmation for these artifact bytes.");
     try {
       appendSlopRecord(options.ledgerPath, {
         type: "slop-waiver", ts: (options.now?.() ?? new Date()).toISOString(), root: resolved.root, reason,

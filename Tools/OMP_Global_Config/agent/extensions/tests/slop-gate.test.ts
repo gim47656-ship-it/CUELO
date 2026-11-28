@@ -1067,6 +1067,24 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
     expect(passed.artifacts.map((artifact) => artifact.path).sort()).toEqual(["PC-SETUP.md", "README.md", "private/guide.docx", "private/new.md", "private/public.md"]);
   });
 
+  test("slop waiver requires a fresh decision on the artifact bytes before recording", async () => {
+    const cwd = scratch();
+    git(cwd, "init", "-q");
+    put(cwd, "guide.html", KO_PLAIN);
+    const scopeSeen: unknown[] = [];
+    const options = {
+      cwd, files: ["guide.html"], waiver: "review exception requested",
+      // The parent is a regular file: even the unfixed implementation cannot append a receipt here.
+      ledgerPath: join(cwd, "guide.html", "unwritable"),
+      authorizeWaiver: async (scope: unknown) => { scopeSeen.push(scope); return false; },
+    };
+    await expect(runSlopGate(options)).rejects.toBeInstanceOf(SlopGateRefusal);
+    expect(scopeSeen).toEqual([{ gate: "slop-gate", root: realpathSync(cwd), reason: options.waiver,
+      files: [{ path: "guide.html", fingerprint: sha256(KO_PLAIN) }] }]);
+    await expect(runSlopGate({ ...options, authorizeWaiver: undefined })).rejects.toBeInstanceOf(SlopGateRefusal);
+    await expect(runSlopGate({ ...options, authorizeWaiver: async () => { throw new Error("confirmation unavailable"); } })).rejects.toBeInstanceOf(SlopGateRefusal);
+  });
+
   test(".publicignore도 선언도 없는 저장소의 문서도 게이트가 막는다", async () => {
     const cwd = scratch();
     git(cwd, "init", "-q");

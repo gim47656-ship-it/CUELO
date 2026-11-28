@@ -40,7 +40,7 @@ async function fixture() {
   return {
     scratch, root, configPath, sessionManager, git,
     config: (checks: unknown[]) => writeFile(configPath, JSON.stringify({ version: 1, checks })),
-    run: (options: Partial<Pick<Parameters<typeof runFinalizeChecks>[0], "files" | "waiver" | "publicationCandidate" | "signal" | "git" | "exec">> = {}) =>
+    run: (options: Partial<Pick<Parameters<typeof runFinalizeChecks>[0], "files" | "waiver" | "authorizeWaiver" | "publicationCandidate" | "configBase" | "configHead" | "signal" | "git" | "exec">> = {}) =>
       runFinalizeChecks({ root, ledgerDir, files: ["src/main.txt"], ...options, sessionManager: sessionManager as never }),
   };
 }
@@ -183,6 +183,107 @@ test("rejects an unrequested config change, including deletion or an empty check
   await expect(f.run(options)).rejects.toThrow(expected);
   await rm(f.configPath);
   await expect(f.run(options)).rejects.toThrow(expected);
+});
+
+test.each(["modified", "removed", "renamed", "integration"])("baseline obligations: %s config", async (change) => {
+  const f = await fixture();
+  const runs = join(f.scratch, "markers");
+  const report = (label: string, name = "check", paths = ["src/"]) => ({ name, paths, command: bun(
+    `const fs = require("fs"); fs.appendFileSync(process.argv[1], JSON.stringify([process.argv[2], process.cwd(), fs.readFileSync("src/main.txt","utf8")])+"\\n")`, runs, label) });
+  const unchanged = report("common", "common");
+  const unmatched = report("unmatched", "unmatched", ["src"]);
+  await f.config([report("old"), unchanged, unmatched]);
+  f.git("add", FINALIZE_CHECKS_CONFIG);
+  f.git("commit", "-qm", "baseline reporters");
+  const base = f.git("rev-parse", "HEAD");
+  const files = [FINALIZE_CHECKS_CONFIG, "src/main.txt"];
+  if (change === "removed") await rm(f.configPath);
+  else if (change === "renamed") {
+    const newPath = "archived-checks.json";
+    await writeFile(join(f.root, newPath), await readFile(f.configPath));
+    await rm(f.configPath);
+    files.push(newPath);
+  } else await f.config([report("new"), unchanged, unmatched]);
+  await writeFile(join(f.root, "src/main.txt"), "candidate\n");
+  if (change === "integration") {
+    f.git("add", ...files);
+    f.git("commit", "-qm", "candidate reporters");
+  } else await writeFile(join(f.root, "peer.txt"), "unrelated change");
+  const options = change === "integration" ? { configBase: base, configHead: f.git("rev-parse", "HEAD"), files } : { publicationCandidate: true, files };
+  const labels = change === "removed" || change === "renamed" ? ["old", "common"] : ["old", "common", "new"];
+  const result = await f.run(options);
+  expect(result?.checks.length).toBe(labels.length);
+  const rows = (await readFile(runs, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  expect(rows.map(([label]) => label)).toEqual(labels);
+  expect(new Set(rows.map(([, cwd]) => cwd)).size).toBe(1);
+  expect(rows[0][1] === f.root).toBe(change === "integration");
+  expect(rows.every(([, , text]) => text === "candidate\n")).toBe(true);
+  expect((await f.run(options))?.checks.map(c => c.reused)).toEqual(labels.map(() => true));
+});
+
+test("baseline obligations: invalid committed or candidate config is diagnosed before checks", async () => {
+  const f = await fixture();
+  await writeFile(f.configPath, "{");
+  f.git("add", FINALIZE_CHECKS_CONFIG);
+  f.git("commit", "-qm", "malformed fixture");
+  await f.config([]);
+  const options = { publicationCandidate: true, files: [FINALIZE_CHECKS_CONFIG] };
+  await expect(f.run(options)).rejects.toThrow(FINALIZE_CHECKS_CONFIG);
+  f.git("add", FINALIZE_CHECKS_CONFIG);
+  f.git("commit", "-qm", "valid fixture");
+  await writeFile(f.configPath, "{");
+  await expect(f.run(options)).rejects.toThrow(FINALIZE_CHECKS_CONFIG);
+});
+
+test("baseline obligations: integration verifies the committed candidate config", async () => {
+  const f = await fixture();
+  const base = f.git("rev-parse", "HEAD");
+  await f.config([]);
+  await expect(f.run({ configBase: base, configHead: base, files: ["src/main.txt"] })).rejects.toThrow("differs from the publication candidate");
+});
+
+test.each([false, true])("clean check environment for execution, version probes and reuse (isolated=%s)", async (isolated) => {
+  const f = await fixture();
+  const keys = ["oMp_CheckFixture", "cuELo_CheckFixture", "Pi_CheckFixture", "mNeMoPi_CheckFixture", "eGo_LiTe_CheckFixture", "pLuGiN_LaB_CheckFixture"];
+  const report = join(f.scratch, "environment");
+  const readProbe = `const {basename} = require("path"), e = process.env;
+    require("fs").writeFileSync(process.argv[1], JSON.stringify([
+      !!e.PATH, e.OMP_NUM_THREADS === "1", basename(e.OMP_FINALIZE_BUN_CACHE ?? "") === "finalize-checks-bun-cache",
+      e.OMP_FINALIZE_BUN_CACHE === "inherited fixture", basename(e.BUN_INSTALL_CACHE_DIR ?? "") === "bun-cache" && e.PWD === process.cwd(),
+      ...process.argv.slice(2).map(k => Object.hasOwn(e,k))]))`;
+  await f.config([{ name: "environment", paths: ["src/"], command: bun(readProbe, report, ...keys) }]);
+  const options = isolated ? { publicationCandidate: true, files: [FINALIZE_CHECKS_CONFIG, "src/main.txt"] } : {};
+  if (isolated) await writeFile(join(f.root, "peer.txt"), "excluded");
+  const oldThreads = process.env.OMP_NUM_THREADS;
+  const oldCache = process.env.OMP_FINALIZE_BUN_CACHE;
+  const path = process.env.PATH;
+  if (process.platform !== "win32") {
+    await writeFile(join(f.scratch, "node"), `#!/bin/sh\n[ -z "$oMp_CheckFixture" ] && printf 'v1.2.3\\n'\n`, { mode: 0o755 });
+    process.env.PATH = `${f.scratch}${delimiter}${path}`;
+  }
+  try {
+    process.env.OMP_NUM_THREADS = "1";
+    process.env.OMP_FINALIZE_BUN_CACHE = "inherited fixture";
+    for (const key of keys) process.env[key] = "fixture";
+    await f.run(options);
+    expect(JSON.parse(await readFile(report, "utf8"))).toEqual([true, true, isolated, false, isolated, ...keys.map(() => false)]);
+    process.env[keys[0]] = "another fixture";
+    expect((await f.run(options))?.checks[0].reused).toBe(true);
+  } finally {
+    for (const key of keys) delete process.env[key];
+    if (oldThreads === undefined) delete process.env.OMP_NUM_THREADS; else process.env.OMP_NUM_THREADS = oldThreads;
+    if (oldCache === undefined) delete process.env.OMP_FINALIZE_BUN_CACHE; else process.env.OMP_FINALIZE_BUN_CACHE = oldCache;
+    if (path === undefined) delete process.env.PATH; else process.env.PATH = path;
+  }
+});
+
+test("baseline obligations: a revised configuration replaces its named receipt slot", async () => {
+  const f = await fixture();
+  for (const timeoutSeconds of [60, 90]) {
+    await f.config([{ name: "report", paths: ["src/"], command: bun("console.log('fixture')"), timeoutSeconds }]);
+    expect((await f.run())?.checks[0].reused).toBe(false);
+  }
+  expect(await readdir(join(f.scratch, "ledger"))).toHaveLength(1);
 });
 
 test("reuses an identical pass and reruns for covered untracked or tracked content changes", async () => {
@@ -390,7 +491,7 @@ test.skipIf(process.platform === "win32")("a check ignoring SIGTERM is killed af
   expect(performance.now() - started).toBeGreaterThanOrEqual(10_000);
 }, 16_000);
 
-test("blocks matching untrusted commands before spawn but allows non-matches, explicit waiver, and trusted execution", async () => {
+test("waiver confirmation does not replace project trust; matching trusted execution still runs", async () => {
   const f = await fixture();
   const marker = join(f.scratch, "ran.txt");
   let trusted = false;
@@ -407,12 +508,37 @@ test("blocks matching untrusted commands before spawn but allows non-matches, ex
   await expect(f.run()).rejects.toThrow(/project is untrusted.*was not executed/);
   expect(await Bun.file(marker).exists()).toBe(false);
   expect(await f.run({ files: ["peer.txt"] })).toBeUndefined();
-  const waived = await f.run({ waiver: "User requested skipping checks this time" });
-  expect(finalizeChecksNote(waived)).toContain("waived by explicit user instruction: User requested skipping checks this time");
+  await expect(f.run({ waiver: "fixture", authorizeWaiver: async () => { throw new Error("must not ask"); } })).rejects.toThrow(/project is untrusted/);
   expect(await Bun.file(marker).exists()).toBe(false);
   trusted = true;
   expect((await f.run())?.checks[0]).toMatchObject({ name: "protected", reused: false });
   expect(await readFile(marker, "utf8")).toBe("ran");
+});
+
+test.each(["publication", "integration"])("waiver confirmation: %s denial binds candidate files and both definitions", async (kind) => {
+  const f = await fixture();
+  const marker = join(f.scratch, "ran");
+  const check = (label: string) => ({ name: "report", paths: ["src/"], command: bun("require('fs').writeFileSync(process.argv[1],process.argv[2])", marker, label) });
+  await f.config([check("baseline")]);
+  f.git("add", FINALIZE_CHECKS_CONFIG);
+  f.git("commit", "-qm", "baseline");
+  const base = f.git("rev-parse", "HEAD");
+  await f.config([check("candidate")]);
+  const files = [FINALIZE_CHECKS_CONFIG, "src/main.txt"];
+  if (kind === "integration") {
+    f.git("add", FINALIZE_CHECKS_CONFIG);
+    f.git("commit", "-qm", "candidate");
+  }
+  const options = { files, waiver: "fixture scope", ...(kind === "publication" ? { publicationCandidate: true }
+    : { configBase: base, configHead: f.git("rev-parse", "HEAD") }) };
+  await expect(f.run(options)).rejects.toThrow(/requires interactive confirmation/);
+  const scopes: unknown[] = [];
+  await expect(f.run({ ...options, authorizeWaiver: async (scope) => { scopes.push(scope); return false; } })).rejects.toThrow(/was not confirmed/);
+  expect(scopes).toEqual([{ gate: "finalize-checks", root: f.root, reason: "fixture scope",
+    files: files.map(path => ({ path, fingerprint: `100644 blob ${f.git("hash-object", path)}` })),
+    checks: ["baseline", "candidate"].map(label => JSON.stringify({ ...check(label), timeoutSeconds: 1200 })) }]);
+  await expect(f.run({ ...options, authorizeWaiver: async () => { throw new Error("fixture UI stopped"); } })).rejects.toThrow(/Could not confirm/);
+  expect(existsSync(marker)).toBe(false);
 });
 
 test("absent config does not ask for publication files or touch the session artifact store", async () => {

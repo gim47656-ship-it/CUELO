@@ -20,7 +20,7 @@ Main이나 Maker는 재현 방법을 실행한 뒤 `previousReviewId`와 `probeR
 
 2026-11-23 사용자 결정(「두개의장점을 합쳐야할거아니야」): 「위험 표시가 있거나, 변경이 일정 크기 이상(여러 파일 또는 수십 줄)이면 검수」. 2026-11-22 결정(a1)의 발동 범위를 넓힌다. 1/10 결정론 표본 검토는 되살리지 않고 코드 라운드 상한은 유지한다.
 
-코드 검토는 기본 한 번이다. 첫 코드 검토에서 막는 blocker가 나온 체인만 두 번째 코드 검토를 할 수 있다. probe는 코드 검토 횟수에 넣지 않으므로 실행 순서에 따라 결과의 `round` 번호는 다를 수 있다. 첫 검토 뒤 새로 나온 막는 지적은 probe verdict에 관계없이 `roundCap.limitCandidates`로 안내하며, `resolve`에서 지적 id와 사유를 근거로 적어 `limit`로 닫는다. 자발적으로 고쳤다면 그 사실과 검사 근거도 적는다.
+코드 검토는 기본 한 번이다. 첫 코드 검토에서 막는 blocker가 나온 체인만 두 번째 코드 검토를 할 수 있다. probe는 코드 검토 횟수에 넣지 않는다. 라운드 상한은 호출을 제한할 뿐 결함을 해결하지 않는다. 나중 라운드에서 새로 나온 차단 결함은 `limit`로 닫지 않는다. 수정·실행 근거나 현재 대상과 입력에 묶인 독립 반박이 없으면 보류한다.
 
 Main과 Maker는 변경 줄의 marker, 해당 위험 범주의 high-risk 선언, 변경 크기 기준 중 하나에 해당하면 완료를 보고하기 전에 1라운드를 돌린다. 초기 크기 기준은 게이트 대상 코드 파일 3개 이상 또는 게이트 대상 코드에서 추가와 삭제를 합쳐 50줄 이상이다. 크기 기준을 넘으면 그 변경의 게이트 대상 코드 파일 전체를 검토한다. 원격이 없거나 커밋 요청이 없다는 이유로 검토를 미루지 않는다(2026-11-22 약한 모델 `shop-service-b`에서 Haiku와 Sonnet이 조기 안내를 받고도 커밋하지 않는다며 건너뜀).
 
@@ -28,7 +28,7 @@ Main과 Maker는 변경 줄의 marker, 해당 위험 범주의 high-risk 선언,
 
 references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또는 신규 파일(예: 작업 기록, 계약 파일)의 현재 내용을 변경 뒤에 읽기 전용으로 싣는다. 명시한 경로만이며 통과 지문을 덮지 않고 references만으로는 심사하지 않는다. 정책상 제외 경로(비밀을 담는 파일), gitignore, 심볼릭 링크, 바이너리, 파일당 200KiB 초과, inputs와 함께 쓰는 맥락 예산(합계 200KiB, inputs를 먼저 싣고 references는 남은 예산을 쓴다) 초과, 읽는 동안 열린 파일의 실제 경로가 고정한 저장소 루트 아래 요청 경로와 달라진 경우는 빠지고 skippedReferences에 이유가 나온다. 이 경로 확인은 Linux(WSL 포함)의 /proc/self/fd에 의존하므로 native Windows/macOS에서는 references를 읽지 않고 skippedReferences에 unsupported 이유를 남긴다(변경 파일 심사는 그대로). inputs(선택, 최대 10개)는 변경이 일관돼야 하는 명세, 계약, 스키마, 호출자 파일이며, references와 같은 읽기, 필터, 제한으로(맥락 예산은 inputs가 먼저 쓴다) 별도 블록에 싣고(심사 대상 아님, 빠진 것은 skippedInputs) files와 겹치면 거절한다. references와 달리 통과에 묶여서, resolve 뒤 입력이 바뀌거나 지워지면 git_finalize가 그 통과를 덮지 않는 것으로 보고 다시 검토를 요구한다(inputs 없는 검토는 그대로). 이어지는 라운드는 앞 라운드의 입력을 이어받고 더할 수 있으며, 이어받은 입력을 더 읽을 수 없으면 거절하므로 빼려면 previousReviewId 없이 새로 시작한다.
 
-파일 내용은 필수 reviewer 슬롯이 가리키는 provider(OpenAI 또는 Anthropic)로 전송된다. 비밀을 담는 파일(.env*, 키와 인증서 형식, id_*, agent.db, .npmrc, .netrc, .pypirc, .git-credentials, ~/.omp/agent 아래)과 개인키 블록이 든 파일, 바이너리, 큰 입력은 제외한다. 제외한 파일은 정책상 심사할 수 없다는 이유와 다음 단계(이름 또는 위치 바꾸기, 커밋에서 빼기, 사용자 명시 지시의 waiver)를 결과 skipped와 nextStep에 바로 알리며, 같은 파일에 라운드를 더 돌려도 통과는 나오지 않고 git_finalize의 거절 메시지도 같은 이유를 말한다. credential, secret, password, api-key를 품은 이름이나 단독 auth 또는 token 이름처럼 이름만 걸린 파일은 제외하지 않고 비밀로 보이는 값을 [REDACTED]로 가려(결과 redacted에 횟수) 심사한다. 이미 시작된 심사에서 바뀐 줄이 테스트 파일 삭제, 테스트 호출 순감소, skip 추가, 억제 주석 추가, 빈 catch 추가 모양이면 결과의 hidingLeads와 reviewer 프롬프트에 판정이 아닌 단서로만 붙으며 trigger와 게이트 판정은 바뀌지 않는다.
+파일 내용은 필수 reviewer 슬롯이 가리키는 provider(OpenAI 또는 Anthropic)로 전송된다. 비밀을 담는 파일(.env*, 키와 인증서 형식, id_*, agent.db, .npmrc, .netrc, .pypirc, .git-credentials, ~/.omp/agent 아래)과 개인키 블록이 든 파일, 바이너리, 큰 입력은 제외한다. 제외한 파일은 정책상 심사할 수 없다는 이유와 다음 단계(이름 또는 위치 바꾸기, 커밋에서 빼기, 사용자 직접 확인)를 결과 skipped와 nextStep에 알린다. credential, secret, password, api-key를 품은 이름이나 단독 auth 또는 token 이름처럼 이름만 걸린 파일은 제외하지 않고 비밀로 보이는 값을 [REDACTED]로 가려 심사한다. `detectHidingLeads`가 식별한 품질 저하 신호가 있으면 그 파일은 크기와 관계없이 검토한다. 신호는 검토 사유이지 결함 확정이 아니다.
 
 `action=resolve`는 Main 전용이며 다른 세션이 시작한 체인도 닫을 수 있다. 코드 파일이 있는 체인은 통과를 막는 finding(검토한 파일의 blocker·major `defect`, 파일을 모르는 지적)마다 `{id, status, evidence}`가 있어야 하고, minor·`evidence`·`style`·검토 밖 파일 지적은 `advisoryOpen`으로만 남는다. 문서나 테스트뿐인 체인은 모든 finding을 닫아야 한다. 코드 파일이 있는 체인은 검토 라운드가 선언한 `checks` 중 하나가 마지막 수정 뒤 bash에서 exit 0으로 돈 실행(검토 라운드가 기록하고 내용이 그대로인 것 또는 resolve 세션의 것)이 있어야 통과하며, 없으면 `acceptanceMissing`이 돌릴 명령을 알린다. resolve는 새 check를 더할 수 없다. 통과 지문은 resolve 시점의 git blob으로 기록한다. 마지막으로 코드 검토를 받은 내용과 다른 파일은 `unreviewedChanges`로 알린다. 문서, 테스트, 생성물만 다르면 안내에 그친다. 코드가 바뀌었고 두 번째 코드 검토를 할 수 있으면 `previousReviewId`로 delta를 검토한 뒤 resolve한다. 첫 검토에 blocker가 없거나 두 번째 코드 검토를 마친 경우에는 `unreviewedAcknowledgements[{path, evidence}]`에 달라진 코드 파일마다 그 내용에 실행한 검사를 적는다. 이 근거가 없으면 `unreviewedBlocking`에 남고 통과하지 않는다. 안전 필터 때문에 다음 검토에서도 보일 수 없는 파일은 기존 예외를 적용한다. 받아들인 확인 응답은 경로, blob, 근거를 남긴다.
 
@@ -40,7 +40,7 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 믿기 어려운 작은 diff(되돌리기 어려운 상태 변경, 여러 호출자가 기대는 계약, 실행 순서·시점에 기대는 수정)는 저자가 cross_review 전에 `blast-radius` 스킬로 사전 점검한다: 그 변경이 안전한 근거가 되는 사실 하나를 찾아 실제 코드에 돌리는 스크립트로 증명하고, 증명이 멈춘 단계와 남은 위험·확인한 항목을 작업 기록에 남긴다. 그 스크립트와 출력은 acceptance·resolve 근거로 쓸 수 있지만 review·resolve를 대신하지 않는다.
 
-필수 검토가 공급자 사용량이나 속도 한도(429, `rate_limit`, usage limit 등)로만 실패하면 재호출이나 대체 없이 2026-11-09 공급자 한도 예외를 안내한다. Main은 `git_finalize` 또는 `git_integrate`의 `crossReviewWaiver`에 사용자 결정, reviewId와 원문 오류를 적고, 작업 기록과 보고에 필수 검토를 완료하지 못했다고 밝힌다. Maker는 같은 근거를 Main에 보고한다. 한도 외 실패가 하나라도 있으면 이 예외에 들어가지 않으며 면제하려면 별도 사용자 명시 지시가 필요하다.
+필수 검토가 공급자 사용량이나 속도 한도로 실패하면 재호출·모델 대체 없이 원인과 reviewId를 알린다. 한도 오류나 서명되지 않은 원장 행만으로는 게시할 수 없다. 사용자 예외는 게시 도구가 현재 호출·대상·내용을 제시하고 사용자가 직접 확인한 경우에만 적용한다. 확인할 수 없거나 거절되면 게시하지 않는다.
 
 ## Maker의 보고 전 검토
 

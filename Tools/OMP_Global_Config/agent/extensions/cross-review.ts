@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
@@ -123,6 +123,46 @@ function collectReviewRequest(ctx: ExtensionContext, maker: boolean) {
   return { messages, explicit };
 }
 
+/** A dispatch, a tool request, or a rejected edit is not authorship. Join the actual assistant turn
+ * to the host's successful file result; never parse the human-readable output or patch body. */
+function observedAuthors(ctx: ExtensionContext, wanted: ReadonlySet<string>): string[] {
+  const pending = new Map<string, { tool: string; author: string }>();
+  const authors = new Set<string>();
+  const canonical = new Map<string, string | null>();
+  const real = (path: string) => {
+    if (!canonical.has(path)) {
+      try { canonical.set(path, realpathSync.native(path)); } catch { canonical.set(path, null); }
+    }
+    return canonical.get(path) ?? null;
+  };
+  const identities = new Set([...wanted].map(real));
+  const matches = (path?: string) => {
+    if (typeof path !== "string" || !path) return false;
+    const absolute = resolve(ctx.cwd, path);
+    if (wanted.has(absolute)) return true;
+    const current = real(absolute);
+    // A missing path or a historical alias with a different current referent cannot rule out authorship.
+    return !current || identities.has(null) || identities.has(current) || current !== absolute;
+  };
+  for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+    if (entry.type !== "message") continue;
+    const msg = entry.message;
+    if (msg.role === "assistant" && msg.provider && msg.model) {
+      for (const part of msg.content) if (part.type === "toolCall" && (part.name === "edit" || part.name === "write"))
+        pending.set(part.id, { tool: part.name, author: `${msg.provider}/${msg.model}` });
+    } else if (msg.role === "toolResult") {
+      const call = pending.get(msg.toolCallId);
+      pending.delete(msg.toolCallId);
+      if (!call || call.tool !== msg.toolName || msg.isError !== false || !msg.details) continue;
+      type FileResult = { path?: string; sourcePath?: string; diff?: string; isError?: boolean; op?: string };
+      const details = msg.details as FileResult & { perFileResults?: FileResult[]; resolvedPath?: string; touchesNoFiles?: boolean };
+      if (call.tool === "write" ? !details.touchesNoFiles && matches(details.resolvedPath)
+        : (details.perFileResults ?? [details]).some((file) => !file.isError && (file.diff || file.op === "create" || file.op === "delete" || file.sourcePath) && (matches(file.path) || matches(file.sourcePath)))) authors.add(call.author);
+    }
+  }
+  return [...authors];
+}
+
 // 세션 실행은 최근 것만 본다. lib가 다시 관련된 것만 골라 개수·바이트를 묶는다.
 const MAX_SESSION_RUNS = 60;
 /** bash 실행이 도는 실제 디렉터리(시작 cwd와 cd·-C 대상)를 실행할 때 잡아 두는 세션 항목. 나중에 바뀐 링크가 판정을 바꾸지 못한다. */
@@ -226,7 +266,7 @@ export async function executeCrossReview(
       userRequest: params.previousReviewId ? undefined : collectReviewRequest(ctx, sub),
       sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []), checks: params.checks,
     };
-    return runReview(input, deps, signal);
+    return runReview(input, { ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths) }, signal);
   }
   if (params.action === "resolve") {
     if (!params.reviewId) throw new Error("resolve requires reviewId.");
