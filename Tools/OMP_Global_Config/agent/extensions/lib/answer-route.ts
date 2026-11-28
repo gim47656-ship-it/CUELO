@@ -18,15 +18,16 @@ export interface AnswerRoute {
 /** Judge-only text: never part of the agent's system prompt. */
 const QUESTION: AnswerRoute["question"] = {
   type: "choice",
-  instructions: "The state is a user's message to a coding agent; optional context is the previous visible exchange. " +
-    "Choose answer only when the message is a self-contained question with one definite, checkable answer that needs " +
-    "reasoning but no tools: mathematics, physics, chemistry, biology, logic puzzles, trivia, or exam-style multiple choice. " +
-    "Choose work for anything that asks to read, write, change, run, test, build, deploy, browse, search, or remember " +
-    "something; anything about this project, its files, code, tools, or the conversation itself; requests for opinions, " +
-    "plans, documents, or code; and ordinary chat. If unsure, choose work.",
+  instructions: "Classify the deliverable requested in the current message, in any language. Prior exchange only resolves references. " +
+    "Choose answer for a self-contained problem whose result can be checked from its premises: a calculation, proof, " +
+    "algorithm analysis, code tracing, scientific deduction, or several related subquestions. " +
+    "Quoted code, an answer format, and optional scratch computation do not make it work. " +
+    "Choose work if the user asks to inspect a real project, use a tool as a required step, implement or provide code, " +
+    "change anything, or produce another work artifact; a mixed reasoning-and-work request is work. " +
+    "Project advice, open-ended requests, and chat are work. If unsure, choose work.",
   criteria: {
-    answer: "A standalone question with a single correct answer, solvable by reasoning alone.",
-    work: "A repository, tool, workflow, writing, coding, or conversational request, or anything uncertain.",
+    answer: "Solve a self-contained, checkable problem; a proof or several results can be the answer.",
+    work: "Perform an action, deliver an implementation or work artifact, or respond to a project-specific or open-ended request.",
   },
 };
 

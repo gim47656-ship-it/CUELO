@@ -1165,6 +1165,87 @@ describe("게이트", () => {
     return runResolve({ reviewId: review.reviewId, resolutions: [] }, { exec: spawnExec(), readAll: d.readAll, append: d.append });
   }
 
+  test("split publishes accumulate until the newest passing content on the path", async () => {
+    const env = repo();
+    const base = sh(env.work, "rev-parse", "HEAD");
+    sh(env.work, "update-ref", "refs/remotes/origin/main", base);
+    sh(env.work, "update-ref", "refs/remotes/origin/default", base);
+    sh(env.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/default");
+    sh(env.work, "checkout", "-qb", "topic");
+    const put = (n: number) => writeFileSync(join(env.work, "a.ts"), Array.from({ length: n }, (_, i) => `export const v${i} = ${i};\n`).join(""));
+    const commit = (name: string) => { sh(env.work, "add", "a.ts"); sh(env.work, "commit", "-qm", name); };
+    put(40);
+    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    commit("first split");
+    put(80);
+    await expect(runGate(gateOptions(env))).rejects.toThrow(`size: 1 code file, 80 changed lines cumulative since ${base.slice(0, 12)}`);
+    expect((await passReview(env, ["a.ts"])).pass).toBe(true);
+    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    commit("second split with passing review");
+    put(120);
+    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    commit("third split");
+    put(121);
+    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+
+    // At the default-branch tip the exact old per-call threshold still serves as the control.
+    sh(env.work, "update-ref", "refs/remotes/origin/default", "HEAD");
+    put(170);
+    const atDefault = await runGate(gateOptions(env)).catch((error: unknown) => error);
+    expect(atDefault).toBeInstanceOf(CrossReviewRefusal);
+    expect((atDefault as Error).message).toContain("- a.ts: size: 1 code file, 50 changed lines");
+    expect((atDefault as Error).message).not.toContain("cumulative");
+  });
+
+  test("published paths count from HEAD; only selected paths get a cumulative size obligation", async () => {
+    const env = repo();
+    sh(env.work, "update-ref", "refs/remotes/origin/master", "HEAD");
+    sh(env.work, "checkout", "-qb", "topic");
+    for (const path of ["a.ts", "b.ts", "notes.md", "sample.test.ts", "bun.lock"]) {
+      writeFileSync(join(env.work, path), PLAIN_BASE);
+      sh(env.work, "add", path);
+      sh(env.work, "commit", "-qm", path);
+    }
+    writeFileSync(join(env.work, "a.ts"), Array.from({ length: 60 }, (_, i) => `export const unrelated${i} = ${i};\n`).join(""));
+    writeFileSync(join(env.work, "c.ts"), "export const c = 3;\n");
+    const caught = await runGate(gateOptions(env, { files: ["c.ts"] })).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(CrossReviewRefusal);
+    expect((caught as Error).message).toContain("- c.ts: size: 3 code files, 3 changed lines cumulative");
+    expect((caught as Error).message).not.toContain("- a.ts:");
+    expect((caught as Error).message).not.toContain("- b.ts:");
+  });
+
+  test("cumulative inventory excludes historical comment, version and binary-asset deltas and counts net reverts as zero", async () => {
+    const env = repo();
+    const code = "const n = 1;\n";
+    for (const path of ["a.ts", "b.ts"]) writeFileSync(join(env.work, path), code);
+    writeFileSync(join(env.work, "version.js"), 'export const version = "1.0.0";\n');
+    sh(env.work, "add", "a.ts", "b.ts", "version.js");
+    sh(env.work, "commit", "-qm", "base source");
+    sh(env.work, "update-ref", "refs/remotes/origin/main", "HEAD");
+    sh(env.work, "checkout", "-qb", "topic");
+    writeFileSync(join(env.work, "a.ts"), `// comment only\n${code}`);
+    writeFileSync(join(env.work, "b.ts"), "const n = 7;\n");
+    writeFileSync(join(env.work, "version.js"), 'export const version = "1.0.1";\n');
+    writeFileSync(join(env.work, "pixel.png"), Buffer.from([0, 1, 2]));
+    sh(env.work, "add", ".");
+    sh(env.work, "commit", "-qm", "mixed changes");
+    writeFileSync(join(env.work, "b.ts"), code);
+    writeFileSync(join(env.work, "c.ts"), "export const c = 3;\n");
+    expect((await runGate(gateOptions(env, { files: ["b.ts", "c.ts"] }))).decision?.required).toEqual([]);
+  });
+
+  test("a Git failure during cumulative scope refuses instead of using the local count", async () => {
+    const env = repo();
+    sh(env.work, "update-ref", "refs/remotes/origin/main", "HEAD");
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const git = spawnExec();
+    const exec: typeof git = (command, args, options) => args.includes("merge-base")
+      ? Promise.resolve({ code: 128, stdout: "", stderr: "fixture merge-base failure" })
+      : git(command, args, options);
+    await expect(runGate(gateOptions(env, { exec }))).rejects.toThrow("Cannot verify cumulative review scope: git merge-base failed (128): fixture merge-base failure");
+  });
+
   test("documents do not require code review", async () => {
     const env = repo();
     writeFileSync(join(env.work, "notes.md"), "# markdown with rm -rf and password\n");
@@ -3112,6 +3193,55 @@ describe("independent review obligation", () => {
     await expect(plan()).rejects.toThrow("fixture: stopped at plan");
     expect(lanes).toEqual(["anthropic"]);
   });
+  test("shared journal attributes nested Maker and root shell edits to the model at write time", async () => {
+    const env = repo();
+    const artifacts = join(env.dir, "session");
+    const nested = join(artifacts, "Maker");
+    mkdirSync(nested, { recursive: true });
+    const path = join(env.work, "a.ts");
+    writeFileSync(path, PLAIN_BASE);
+    const at = Date.UTC(2026, 0);
+    const assistant = (selector: string, ts: number) => {
+      const [provider, model] = selector.split("/");
+      return JSON.stringify({ type: "message", timestamp: new Date(ts).toISOString(), message: { role: "assistant", provider, model } });
+    };
+    writeFileSync(join(nested, "Child.jsonl"), [assistant(ASTRA, at - 1), assistant(SONNET, at + 1)].join("\n") + "\n");
+    writeFileSync(`${artifacts}.jsonl`, assistant(FABLE, at) + "\n");
+    const ctx = { cwd: env.work, sessionManager: { getBranch: () => [], getArtifactsDir: () => artifacts } } as never;
+    const d = deps(env, {});
+    const review = () => executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Inspect the addition.", authors: [OPUS], checks: ["./acceptance-check"] }, ctx, signal, () => d);
+    expect((await review() as Awaited<ReturnType<typeof runReview>>).reviewers.map(({ family }) => family)).toEqual(["openai"]);
+    const journal = join(artifacts, "changes.jsonl");
+    for (const [agent, tool] of [["Child", "bash"], ["Main#3", "eval"]]) {
+      appendFileSync(journal, JSON.stringify({ type: "change", path, agent, tool, at }) + "\n");
+    }
+    const result = await review() as Awaited<ReturnType<typeof runReview>>;
+    expect(result.reviewers.map(({ family }) => family)).toEqual(["anthropic", "openai"]);
+    const record = d.readAll().find((entry) => entry.type === "cross-review" && entry.reviewId === result.reviewId);
+    expect(record).toMatchObject({ authors: [OPUS, ASTRA, FABLE] });
+  });
+
+  test.each(["missing transcript", "no earlier assistant", "malformed row"])("journal %s forces both lanes and refuses a narrower chain", async (variant) => {
+    const env = repo();
+    const artifacts = join(env.dir, "session");
+    mkdirSync(artifacts);
+    const path = join(env.work, "a.ts");
+    writeFileSync(path, PLAIN_BASE);
+    const ctx = { cwd: env.work, sessionManager: { getBranch: () => [], getArtifactsDir: () => artifacts } } as never;
+    const d = deps(env, { openai: finding("blocker", "blocker") });
+    const review = (previousReviewId?: string) => executeCrossReview({ action: "review", previousReviewId, files: ["a.ts"], acceptance: "Inspect the addition.", authors: [OPUS], checks: ["./acceptance-check"] }, ctx, signal, () => d) as Promise<Awaited<ReturnType<typeof runReview>>>;
+    const first = await review();
+    expect(first.reviewers.map(({ family }) => family)).toEqual(["openai"]);
+    if (variant === "no earlier assistant") writeFileSync(join(artifacts, "Maker.jsonl"), '{"type":"message","timestamp":"2100-01-01T00:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude"}}\n');
+    const row = JSON.stringify({ type: "change", path, agent: "Maker", tool: "write", at: 1 });
+    writeFileSync(join(artifacts, "changes.jsonl"), (variant === "malformed row" ? row.slice(0, -1) : row) + "\n");
+    writeFileSync(path, `${PLAIN_BASE}export const next = 2;\n`);
+    await expect(review(first.reviewId)).rejects.toThrow("An observed editor needs a reviewer outside this chain");
+    const fresh = await review();
+    expect(fresh.reviewers.map(({ family }) => family)).toEqual(["anthropic", "openai"]);
+    expect(d.readAll().filter((entry) => entry.type === "cross-review").map((entry) => entry.authors)).toEqual([[OPUS], [OPUS]]);
+  });
+
   const change = (path: string, text: string, deleted = false): ChangedFile => ({
     path, status: deleted ? "deleted" : "modified", text, changedLines: parseChangedLines(text),
     blob: deleted ? "deleted" : blobOf(text), content: deleted ? null : Buffer.from(text), binary: false,

@@ -46,9 +46,10 @@ if (process.argv[2] !== "--fixture-worker") {
 		mkdirSync(home);
 		mkdirSync(temp);
 		mkdirSync(mainDir, { recursive: true });
+		// Unset rather than "": Bun reads an empty XDG_CACHE_HOME as the cwd and left bun/@t@ in the repo. HOME is the temp home.
+		for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) delete process.env[name];
 		Object.assign(process.env, {
 			HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp,
-			XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_STATE_HOME: "", XDG_CACHE_HOME: "",
 			PI_CODING_AGENT_DIR: join(home, ".omp", "agent"), PI_CONFIG_DIR: ".omp", OMP_PROFILE: "", PI_PROFILE: "",
 			OMP_CORE_PATCH_TARGET: join(CORE, ".."), OMP_CORE_PATCH_FIXTURE_ROOT: root,
 			OMP_DAEMON_DIR: mainDir, OMP_DAEMON_TCP: "", OMP_DAEMON_IDLE_EXIT_GRACE_MS: "120000",

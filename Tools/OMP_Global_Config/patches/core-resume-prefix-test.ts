@@ -13,7 +13,8 @@ if (!process.env.OMP_RESUME_TEST_ROOT) {
   const home = join(root, "home");
   mkdirSync(home);
   try {
-    const child = spawnSync(process.execPath, ["test", import.meta.path], {
+    // ci-local runs up to 12 core test files at once; this file took 27.8 s there versus 3.1 s alone, so Bun's 5 s per-test default timed out.
+    const child = spawnSync(process.execPath, ["test", "--timeout", "20000", import.meta.path], {
       env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".omp/agent"), OMP_RESUME_TEST_ROOT: root },
       stdio: "inherit",
     });

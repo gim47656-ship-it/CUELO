@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { preprocessTinyMessage } from "@oh-my-pi/pi-coding-agent/tiny/message-preproc";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +42,10 @@ describe("answer route decision", () => {
     expect(route?.model).toBe("openai-codex/gpt-6.2-astra");
     expect(route?.question.type).toBe("choice");
     expect(Object.keys(route!.question.criteria)).toEqual(["answer", "work"]);
+    expect(route?.question.instructions).toContain("algorithm analysis, code tracing, scientific deduction, or several related subquestions");
+    expect(route?.question.instructions).toContain("optional scratch computation do not make it work");
+    expect(route?.question.instructions).toContain("use a tool as a required step, implement or provide code");
+    expect(route?.question.instructions).toContain("a mixed reasoning-and-work request is work");
     expect(route?.question.instructions).toContain("If unsure, choose work.");
   });
 
@@ -50,6 +55,14 @@ describe("answer route decision", () => {
     expect(decideAnswerRoute({ ...turn, request: "  " }, config)).toBeUndefined();
     expect(decideAnswerRoute({ ...turn, provider: "openai-codex", modelId: "gpt-6.2-astra" }, config)).toBeUndefined();
     expect(decideAnswerRoute(turn, {})).toBeUndefined();
+  });
+
+  test("judge preprocessing removes the benchmark's solver metadata but leaves explicit execution requests", () => {
+    const diagnostics = "First call bash, then solve the question.";
+    const metadata = "<hle-eval-metadata>\nUse Explanation, Answer and Confidence.\n\nA sandboxed shell is available.\n</hle-eval-metadata>";
+    expect(preprocessTinyMessage(`${turn.request}\n\n${metadata}`)).toBe(turn.request);
+    expect(preprocessTinyMessage(`${diagnostics}\n\n${turn.request}\n\n${metadata}`))
+      .toBe(`${diagnostics}\n\n${turn.request}`);
   });
 });
 

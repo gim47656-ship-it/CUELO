@@ -6538,36 +6538,13 @@ import { $env, $envExact, getAgentDir, logger } from "@oh-my-pi/pi-utils";
 		}
 		if (accountPolicyDenial && currentModel) {`,
 	},
-	// 2026-10-17 RETIRE(사용자 결정: Vercel 판정 모드 제거): `providers.judgmentProvider: vercel` 고정 모드를 받치던 CUELO 전용 항목 전부를
-	// no-op 후보로 둔다(이 세 항목 + 아래 judgment/index.ts·model-settings.ts·settings.ts 항목).
-	// 회귀 시험은 core-jev-judgment-test.ts 가 맡는다.
+	// Vercel 판정 모드의 두 no-op 항목은 18.12.2 ADAPT 블록에서 새 앵커를 덧붙인다.
+	// 설정 마이그레이션 회귀 시험은 core-jev-judgment-test.ts 가 맡는다.
 	{
 		file: "src/judgment/index.ts",
 		marker: "\ttype AssistantMessage,\n\tchatTextBackend,\n",
 		anchor: "\ttype AssistantMessage,\n\tchatTextBackend,\n",
 		patched: "\ttype AssistantMessage,\n\tchatTextBackend,\n",
-	},
-	{
-		file: "src/judgment/index.ts",
-		marker: "\ttype Questions,\n\ttype TextBackend,\n",
-		anchor: "\ttype Questions,\n\ttype TextBackend,\n",
-		patched: "\ttype Questions,\n\ttype TextBackend,\n",
-	},
-	{
-		file: "src/judgment/index.ts",
-		marker: "\tonUsage?: (usage: JudgmentUsage) => void;\n\t/** Host telemetry",
-		anchor: "\tonUsage?: (usage: JudgmentUsage) => void;\n\t/** Host telemetry",
-		patched: "\tonUsage?: (usage: JudgmentUsage) => void;\n\t/** Host telemetry",
-	},
-	// RETIRE (2026-09-21, 18.2.7): `JudgeKind` 에 `"vercel"` 을 더하던 항목은 없앴다(그 뒤 Vercel 판정 모드 전체도 2026-10-17 에 retire).
-	{
-		// 2026-10-17 RETIRE(사용자 결정: Vercel 판정 모드 제거): 정적 Vercel adapter 블록(VERCEL_JUDGMENT_* 상수·VercelJudge·응답 parser·
-		// usageReportingVercelJudge)을 `LocalTextBackend` 선언 앞에 심던 항목이다.
-		// Vercel 판정 요청은 `ai-gateway.vercel.sh` 로 가던 유료 경로였다.
-		file: "src/judgment/index.ts",
-		marker: "/** Keyword completions through the shared on-device tiny-model worker. */\nclass LocalTextBackend implements TextBackend {",
-		anchor: "/** Keyword completions through the shared on-device tiny-model worker. */\nclass LocalTextBackend implements TextBackend {",
-		patched: "/** Keyword completions through the shared on-device tiny-model worker. */\nclass LocalTextBackend implements TextBackend {",
 	},
 	{
 		// 2026-10-17 RETIRE(Vercel 판정 모드 제거): `#withCandidate` 의 명시 Vercel 분기(18.11.2+ 의 images 배열 인자 판). 후보 loop 는
@@ -6578,30 +6555,6 @@ import { $env, $envExact, getAgentDir, logger } from "@oh-my-pi/pi-utils";
 		patched: "\t\tconst requiresImages = images.length > 0;\n\t\tconst signal = options.signal;\n",
 	},
 	{
-		// 2026-10-17 RETIRE(Vercel 판정 모드 제거): 위 분기가 읽던 typed handle import.
-		file: "src/judgment/index.ts",
-		marker: 'import type { Settings } from "../config/settings";',
-		anchor: 'import type { Settings } from "../config/settings";',
-		patched: 'import type { Settings } from "../config/settings";',
-	},
-	// 2026-10-17 RETIRE(사용자 결정: Experiential 탈퇴): typesafe 경로를 Experiential Labs gateway 로 보내던 설정을 지웠으므로
-	// 그 gateway decoder 의 32문항 한도(MAX_DECISION_QUESTIONS) 때문에 judge chain 이 typesafe 요청을 32개씩 나누던
-	// 2026-10-09 항목 두 개(18.9.1 typesafe.ts·18.9.2 이후 judgment/index.ts import·#createJudge)를 없앤다. judge 는 이제
-	// upstream createNativeJudge(catalog 상한) 그대로다.
-	// 회귀 시험 core-typesafe-split-test.ts 도 지웠다.
-	{
-		file: "src/judgment/index.ts",
-		marker: 'import * as AIError from "@oh-my-pi/pi-ai/error";\n',
-		anchor: 'import * as AIError from "@oh-my-pi/pi-ai/error";\n',
-		patched: 'import * as AIError from "@oh-my-pi/pi-ai/error";\n',
-	},
-	{
-		file: "src/judgment/index.ts",
-		marker: "\t\t\tconst judge = createNativeJudge(model, { apiKey, headers });\n",
-		anchor: "\t\t\tconst judge = createNativeJudge(model, { apiKey, headers });\n",
-		patched: "\t\t\tconst judge = createNativeJudge(model, { apiKey, headers });\n",
-	},
-	{
 		// 2026-10-19 사용자 결정(「1분만해」): 계정 거절(401·402·403) 뒤 judge 후보를 건너뛰는 시간을 5분에서 1분으로 줄인다.
 		// 키 한도를 올리거나 키를 바꾼 뒤 판정이 5분 동안 「rejected the account recently」로 막혀 있던 것을 줄인다.
 		// 같은 죽은 키로 판정마다 다시 요청하지 않는 목적은 그대로다(core-jev-judgment-test.ts).
@@ -6609,34 +6562,6 @@ import { $env, $envExact, getAgentDir, logger } from "@oh-my-pi/pi-utils";
 		marker: "const CANDIDATE_REJECTION_COOLDOWN_MS = 60 * 1000;\n",
 		anchor: "const CANDIDATE_REJECTION_COOLDOWN_MS = 5 * 60 * 1000;\n",
 		patched: "const CANDIDATE_REJECTION_COOLDOWN_MS = 60 * 1000;\n",
-	},
-	{
-		// 2026-10-17 RETIRE(Vercel 판정 모드 제거): model-settings.ts 의 `providers.judgmentProvider` enum(auto·vercel) 등록. 이 값은 이제
-		// upstream 18.11.3 의 legacy 설정 키로만 남는다. `vercel` 을 남긴 사용자 설정은 upstream migration 이 받는다(core-jev-judgment-test.ts).
-		file: "src/config/model-settings.ts",
-		marker: 'export const cfgModelRoles = register({ id: "modelRoles", type: "record", default: EMPTY_STRING_RECORD });',
-		anchor: 'export const cfgModelRoles = register({ id: "modelRoles", type: "record", default: EMPTY_STRING_RECORD });',
-		patched: 'export const cfgModelRoles = register({ id: "modelRoles", type: "record", default: EMPTY_STRING_RECORD });',
-	},
-	{
-		// 2026-10-17 RETIRE(Vercel 판정 모드 제거): legacy `judgmentProvider: vercel` 을 로컬 설정으로 살리던 migration 예외 셋(아래 세 항목).
-		// 되돌리면 upstream 처럼 `vercel` 도 비-auto legacy 선택자로 읽혀 judge role chain 으로 옮겨지고 키는 지워진다.
-		file: "src/config/settings.ts",
-		marker: '\t\t\tconst legacyJudgmentProvider = legacy(providerSettings, "judgmentProvider", "providers.judgmentProvider");',
-		anchor: '\t\t\tconst legacyJudgmentProvider = legacy(providerSettings, "judgmentProvider", "providers.judgmentProvider");',
-		patched: '\t\t\tconst legacyJudgmentProvider = legacy(providerSettings, "judgmentProvider", "providers.judgmentProvider");',
-	},
-	{
-		file: "src/config/settings.ts",
-		marker: '\t\t\tconst nonDefaultJudge =\n\t\t\t\t(typeof legacyJudgmentProvider === "string" && legacyJudgmentProvider !== "auto") ||',
-		anchor: '\t\t\tconst nonDefaultJudge =\n\t\t\t\t(typeof legacyJudgmentProvider === "string" && legacyJudgmentProvider !== "auto") ||',
-		patched: '\t\t\tconst nonDefaultJudge =\n\t\t\t\t(typeof legacyJudgmentProvider === "string" && legacyJudgmentProvider !== "auto") ||',
-	},
-	{
-		file: "src/config/settings.ts",
-		marker: "\t\t\t\tremoveLegacy(providerSettings, key, `providers.${key}`);",
-		anchor: "\t\t\t\tremoveLegacy(providerSettings, key, `providers.${key}`);",
-		patched: "\t\t\t\tremoveLegacy(providerSettings, key, `providers.${key}`);",
 	},
 	// --- usage 보고의 저장 행 귀속 (localCredentialId) ---
 	// API 키 계정(opencode-go 등)의 usage 보고에는 email·accountId가 없어 localCredentialId가
@@ -27168,6 +27093,158 @@ ${runStart}`, "            const answerRoutePrior = this.#models.answerRouteActi
 	add(tools, newManagerTool, `${newManagerTool} && this.#host.allowsDiscoveredTool(name)`);
 	const inactive = "if (existingTool && !alreadyEnabled) return;";
 	add("src/sdk.ts", inactive, "if (!alreadyEnabled && (existingTool || session.explicitToolSelection?.has(name) === false)) return;");
+}
+
+// Use the admitted task item, not an environment variable, to bind a worker.
+{
+	const add = (file, anchor, patched, marker = patched) => EDITS.push({ file, anchor, patched, marker });
+	const inject = (file, anchor, lines) => add(file, anchor, lines + "\n" + anchor, lines);
+	const setting = 'export const cfgScopeWorkerEnabled = register({ id: "scopeWorker.enabled", type: "boolean", default: false });';
+	inject("src/exec/settings.ts", "const EMPTY_STRING_ARRAY: string[] = [];", `${setting}
+export async function scopeFor(session: import("../tools").ToolSession) {
+	if (process.platform !== "linux" || !session.scopeMaker || !cfgScopeWorkerEnabled.get(session.settings.grantAuthority())) return;
+	const runtime = await import(session.settings.getAgentDir() + "/sandbox/scope-runtime.mjs");
+	const scope = await runtime.resumeScope(session.getSessionId?.());
+	if (!scope) throw new Error("Scope worker: no trusted grant for this subagent session");
+	return scope;
+}`);
+	const task = "src/task/structured-subagent.ts";
+	inject(task, "function buildExecutorOptions(", `import { cfgScopeWorkerEnabled } from "../exec/settings";`);
+	inject(task, "\t\tassignment: request.assignment.trim(),", `		...(process.platform === "linux" && cfgScopeWorkerEnabled.get(session.settings.grantAuthority()) && policy.effectiveAgent.name === "maker" ? {
+			scopeGrant: Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/grant"))(session.getSessionId?.(), request.parentToolCallId, request.index ?? 0,id,session.cwd),
+		} : {}),`);
+	const executor = "src/task/executor.ts";
+	inject(executor, "\t/** Exact provider credential resolver inherited from the parent session. */", `	scopeGrant?: { owned: string[]; parent:{address:string;key:string}; extensionProfile: string };`);
+	inject(executor, "\t\tconst sessionAbortController = new AbortController();", `		let disposeScope: (() => Promise<void>) | undefined;`);
+	inject(executor, "\t\t\tsessionOpenedAt = performance.now();", `			if (options.scopeGrant) {
+				const profile = subagentSettings.getAgentDir();
+				const runtime = await import(profile + "/sandbox/scope-runtime.mjs");
+				const { daemonDir } = await import("../daemon/paths");
+				const record = await runtime.bindScope(sessionManager.getSessionId(), {
+					...options.scopeGrant, cwd: effectiveCwd, profile, artifacts: sessionManager.getArtifactsDir(), daemonDir: daemonDir(),
+				}, abortSignal);
+				disposeScope = record.finish;
+			}`);
+	inject(executor, "\t\t\tconst cleanupDeadlineAt = Date.now() + cleanupGraceMs;", `			try {
+				await disposeScope?.();
+			} catch (cause) {
+				const detail = "Scope worker drain failed: " + (cause instanceof Error ? cause.message : String(cause));
+				const primary = error ?? abortReasonText ?? (abortSignal.aborted ? monitor.resolveAbortReasonText() : undefined);
+				error = primary ? primary + "\\n" + detail : detail;
+				exitCode = 1;
+				logger.error("Subagent scope cleanup failed", { id, error });
+			}`);
+	const ti = "src/task/index.ts";
+	inject(ti, 'import { subprocessToolRegistry } from "./subprocess-tool-registry";', 'import { cfgScopeWorkerEnabled } from "../exec/settings";');
+	inject(ti, "\t\tif (spawn.tools?.length && this.session.getPlanModeState?.()?.enabled === true) return undefined;", `		if (process.platform === "linux" && cfgScopeWorkerEnabled.get(this.session.settings.grantAuthority())) return undefined; // wait for task admission`);
+	const bash = "src/tools/bash.ts", be = "src/exec/bash-executor.ts";
+	inject(bash, 'import { type BashInteractiveResult, runInteractiveBashPty } from "./bash-interactive";', 'import { scopeFor } from "../exec/settings";');
+	inject(be, "export interface BashExecutorOptions {", 'import { scopeFor } from "./settings";');
+	add(be, "export interface BashExecutorOptions {\n\tcwd?: string;", 'export interface BashExecutorOptions {\n\tscopeSession?: import("../tools").ToolSession;\n\tcwd?: string;');
+	for (const [anchor,session] of [["const result = await executeBash(dump, {","this.session"],["const result = await executeBash(options.command, {","this.session"],["await executeBash(command, {","this.session"]]) {
+		add(bash, anchor, anchor + "\n\t\t\t\t\tscopeSession: " + session + ",");
+	}
+	const bridge = "src/eval/shell-bridge.ts";
+	add(bridge, "const result = await executeBash(command, {", "const result = await executeBash(command, {\n\t\tscopeSession: session,");
+	inject(be, "\tconst baseShellConfig = settings.getShellConfig();", `	const scope = options?.scopeSession ? await scopeFor(options.scopeSession) : undefined;`);
+	add(be, "bashShell ? getOrCreateSnapshot(shell, shellEnv) : null,", "bashShell && !scope ? getOrCreateSnapshot(shell, shellEnv) : null,");
+	add(be, "applyDirenvPreflight(command, commandCwd ?? process.cwd(), {", 'scope ? {command:prefix ? prefix + " " + command : command, env:options?.env} : applyDirenvPreflight(command, commandCwd ?? process.cwd(), {');
+	add(be, "const runPromise = executionShell.run(", `const runPromise: Promise<ShellRunResult> = scope ? scope.runShell(import.meta.resolve("@oh-my-pi/pi-natives"), {
+				key: options?.sessionKey, seed: options?.seedSessionKey, ephemeral: options?.sessionKey?.includes(":async:"), command: finalCommand,
+				cwd: commandCwd, env: commandEnv, timeoutMs: nativeTimeoutMs, options: shellOptions,
+				flags: {fs: !!options?.filesystem, changes: !!options?.filesystem?.onFileChange, commands: options?.commands?.names, speech: !!options?.speech, streams: !!options?.streams, trace: !!options?.onTrace},
+			}, {...options,signal:runAbortController.signal}, (_err: unknown, chunk: string) => enqueueChunk(chunk)) : executionShell.run(`);
+	inject(be, "\t\tif (winner.kind === \"timeout\" || winner.kind === \"abort\") {", `		if (scope && winner.kind !== "result") runAbortController.abort();`);
+	add(bash, "const bridgeTerminalAvailable = Boolean(", "const bridgeTerminalAvailable = !(await scopeFor(this.session)) && Boolean(");
+	const services = "src/launch/services.ts";
+	inject(services, "const SERVICE_KIND = \"proc\";", `import { scopeFor } from "../exec/settings";`);
+	inject(services, "\tconst persist = cfgLaunchPersist.get(session.settings);", `	const scoped = await scopeFor(session);
+	if (scoped) {
+		const child=shellProcessCommand({command:(params.seed??"")+"\\n"+(shell.prefix ? shell.prefix+" " : "")+params.command,cwd:urlCwd});
+		const launch = await (await scoped.get()).launch([child.application, ...child.args], proc.cwd, {...shell.env,...proc.env}, true);
+		[proc.application, ...proc.args] = launch.cmd; proc.cwd = launch.cwd; proc.env = launch.env;
+	}`);
+	const js = "src/eval/js/context-manager.ts";
+	inject(js, "function spawnJsProcess(sessionId?: string): JsEvalWorkerHandle {", 'import { scopeFor } from "../../exec/settings";');
+	add(js, "function spawnJsProcess(sessionId?: string): JsEvalWorkerHandle {", `function spawnJsProcess(sessionId?: string, scoped?: {cmd: string[]; cwd: string; env: Record<string,string>}): JsEvalWorkerHandle {`);
+	add(js, "spawnCommand: resolveWorkerSpawnCmd(JS_EVAL_PROCESS_ARG, { sameBuild: true }),\n\t\tenv: workerEnvFromParent(),", "spawnCommand: scoped ?? resolveWorkerSpawnCmd(JS_EVAL_PROCESS_ARG, { sameBuild: true }),\n\t\tenv: scoped?.env ?? workerEnvFromParent(),");
+	add(js, "const worker = spawnJsWorker(toolSession.getSessionId?.() ?? undefined);", `const scope = await scopeFor(toolSession);
+		const cmd = scope && resolveWorkerSpawnCmd(JS_EVAL_PROCESS_ARG, { sameBuild:true });
+		const worker = scope ? spawnJsProcess(toolSession.getSessionId?.() ?? undefined,
+			await (await scope.get()).launch(cmd!.cmd,cmd!.cwd ?? snapshot.cwd,workerEnvFromParent())) : spawnJsWorker(toolSession.getSessionId?.() ?? undefined);`);
+	add(js, 'if (failed.mode === "worker") {', 'if (scope || failed.mode === "worker") {');
+	const py = "src/eval/py/kernel.ts", pe = "src/eval/py/executor.ts";
+	inject(py, "export interface PythonKernelStartOptions extends KernelStartOptions {", `import type { ToolSession } from "../../tools";\nimport { scopeFor } from "../../exec/settings";`);
+	add(py, "export interface PythonKernelStartOptions extends KernelStartOptions {\n", "export interface PythonKernelStartOptions extends KernelStartOptions {\n\ttoolSession?: ToolSession;\n");
+	add(pe, "\t\tsessionId: options.toolSession?.getSessionId?.() ?? undefined,", "\t\ttoolSession: options.toolSession,\n\t\tsessionId: options.toolSession?.getSessionId?.() ?? undefined,");
+	add(py, 'const proc = Bun.spawn([runtime.pythonPath, "-u", scriptPath], {\n\t\t\tcwd: options.cwd,', `const scope = options.toolSession ? await scopeFor(options.toolSession) : undefined;
+		const launch = scope ? await (await scope.get()).launch([runtime.pythonPath, "-u", "-c", "import sys;__file__=sys.argv[1];source=sys.argv[2];sys.argv=[__file__];exec(compile(source,__file__,'exec'))", scriptPath, RUNNER_SCRIPT], options.cwd, spawnEnv) : undefined;
+		const proc = Bun.spawn(launch?.cmd ?? [runtime.pythonPath, "-u", scriptPath], {
+			cwd: launch?.cwd ?? options.cwd,`);
+	add(py, "\t\t\tenv: spawnEnv,\n\t\t\tstdin:", "\t\t\tenv: launch?.env ?? spawnEnv,\n\t\t\tstdin:");
+	// An interpreter selected from a project's virtualenv is executable code even
+	// for `python -c <version probe>`. Carry the same scope into every probe.
+	const probe = "src/eval/probe.ts", pi = "src/eval/py/index.ts";
+	add(probe, "export interface BackendProbeOptions {", 'export interface BackendProbeOptions {\n\tscopeSession?: import("../tools").ToolSession;');
+	add(probe, "{ cwd, signal, timeoutMs }: BackendProbeOptions & { cwd: string },", "{ cwd, signal, timeoutMs, scopeSession }: BackendProbeOptions & { cwd: string },");
+	add(probe, "const probe = await runBoundedProbe(candidate.command, {", `const scope = scopeSession ? await (await import("../exec/settings")).scopeFor(scopeSession) : undefined;
+			const wrapped = scope ? await (await scope.get()).launch(candidate.command,cwd,candidate.env) : undefined;
+			const probe = await runBoundedProbe(wrapped?.cmd ?? candidate.command, {`);
+	add(probe, "\t\t\t\tenv: candidate.env,", "\t\t\t\tenv: wrapped?.env ?? candidate.env,");
+	add(pi, "checkPythonKernelAvailability(session.cwd, readInterpreterSetting(session), opts)", "checkPythonKernelAvailability(session.cwd, readInterpreterSetting(session), {...opts,scopeSession:session})");
+	add(pe, "checkPythonKernelAvailability(cwd, options.interpreter),", "checkPythonKernelAvailability(cwd, options.interpreter, {scopeSession:options.toolSession}),");
+	add(py, "\t\t\toptions.interpreter,\n\t\t);", "\t\t\toptions.interpreter,\n\t\t\t{scopeSession:options.toolSession},\n\t\t);");
+	add(py, "{ cwd, signal: probeOpts?.signal, timeoutMs: probeOpts?.timeoutMs },", "{ cwd, signal: probeOpts?.signal, timeoutMs: probeOpts?.timeoutMs, scopeSession:probeOpts?.scopeSession },");
+	add(executor, "\t\t\t\t\tskipPythonPreflight,\n\t\t\t\t\tenableMCP,", "\t\t\t\t\tskipPythonPreflight: options.scopeGrant !== undefined || skipPythonPreflight,\n\t\t\t\t\tenableMCP,");
+	// A PTY is a separate launch path; never hand an agent command to an outer host shell.
+	add(bash, 'const script = run.mounts + seed.script;', 'const script = run.mounts + seed.script;\n\t\tconst scopedPty = await scopeFor(this.session);');
+	add(bash, '...shellProcessCommand({ command: run.command, source, cwd: run.urlCwd }),\n\t\t\t\tcwd: run.hostCwd,\n\t\t\t\tenv: { ...seed.env, ...run.sessionEnv },', `...(scopedPty ? await (async () => {
+					const child=shellProcessCommand({command:script+"\\n"+run.command,cwd:run.urlCwd});
+					const launch=await (await scopedPty.get()).launch([child.application,...child.args],run.hostCwd,{...seed.env,...run.sessionEnv});
+					return {application:launch.cmd[0],args:launch.cmd.slice(1),cwd:launch.cwd,env:launch.env};
+				})() : {...shellProcessCommand({ command: run.command, source, cwd: run.urlCwd }),cwd:run.hostCwd,env:{...seed.env,...run.sessionEnv}}),`);
+	add("src/tools/index.ts","getAgentId?: () => string | null;","scopeMaker?: boolean;\n\tgetAgentId?: () => string | null;");
+	add("src/sdk.ts","taskDepth: options.taskDepth ?? 0,","scopeMaker: options.agentName === \"maker\" && (options.taskDepth ?? 0)>0,\n\t\t\ttaskDepth: options.taskDepth ?? 0,");
+	const key = "getEvalSessionId: () => session?.getEvalSessionId() ?? defaultEvalSessionId(toolSession),";
+	add("src/sdk.ts",key,`getEvalSessionId: () => {
+				if (process.platform==="linux" && toolSession.scopeMaker && cfgScopeWorkerEnabled.get(settings.grantAuthority())) {
+					const id=sessionManager.getSessionId();
+					return "scope:"+id+":"+(Reflect.get(globalThis,Symbol.for("@cuelo/scope-worker/eval-key"))?.(id) ?? "unbound");
+				}
+				return session?.getEvalSessionId() ?? defaultEvalSessionId(toolSession);
+			},`);
+	inject("src/sdk.ts", 'import { defaultEvalSessionId } from "./eval/session-id";', 'import { cfgScopeWorkerEnabled } from "./exec/settings";');
+	const agentSession = "src/session/agent-session.ts";
+	// Refuse an overlapping dormant Maker before its model or tools run. Do not
+	// resolve a grant for Main or for a session whose profile has no scope runtime.
+	const resume = 'const admitScope=Reflect.get(globalThis,Symbol.for("@cuelo/scope-worker/resume")); if(admitScope)await admitScope(this.sessionManager.getSessionId());';
+	inject(agentSession, "\t\tconst alreadyDisposing = this.#isDisposed && origin === \"direct\";", "\t\t/* scope: direct wake */ "+resume);
+	inject(agentSession, '\t\t\tconst isAutomaticRetry = request.options.source === "automatic-retry";', "\t\t\t/* scope: continued wake */ "+resume);
+	// Read the shell snapshot from the namespace where the command created it;
+	// host tmp has no mapping to a confined task's private tmp.
+	inject(bash, '\t\tconst scriptPath = `${dumpPath}.sh`;', '\t\tconst seedScope = await scopeFor(this.session);');
+	add(bash, "const [dumped, script] = await Promise.all([Bun.file(dumpPath).text(), Bun.file(scriptPath).text()]);", `const readSeed = async (p:string) => {
+				if(!seedScope || seedScope.policy.mode!=="directories")return Bun.file(p).text();
+				const run=await (await seedScope.get()).launch(["/bin/cat",p],"/",{PATH:"/usr/bin:/bin"});
+				const child=Bun.spawn({...run,stdin:"ignore",stdout:"pipe",stderr:"ignore"});
+				const [text,rc]=await Promise.all([new Response(child.stdout).text(),child.exited]);
+				if(rc!==0)throw Error("Cannot read scoped shell seed");return text;
+			};
+			const [dumped,script]=await Promise.all([readSeed(dumpPath),readSeed(scriptPath)]);`);
+	add(bash, "await Promise.all([fs.promises.rm(dumpPath, { force: true }), fs.promises.rm(scriptPath, { force: true })]);", `if(seedScope?.policy.mode==="directories"){
+				const run=await (await seedScope.get()).launch(["/bin/rm","-f","--",dumpPath,scriptPath],"/",{PATH:"/usr/bin:/bin"});
+				await Bun.spawn({...run,stdin:"ignore",stdout:"ignore",stderr:"ignore"}).exited;
+			}else await Promise.all([fs.promises.rm(dumpPath, { force: true }), fs.promises.rm(scriptPath, { force: true })]);`);
+	const ap = "src/internal-urls/agent-protocol.ts";
+	inject(ap, '\t\tif (segments.length === 1 && (field === "model" || field === "effort")) {', `		if (field === "scope" && segments.length === 1) {
+			if (remote || (session.taskDepth ?? 0) !== 0 || url.search || named==="all" || named==="peers") throw Error("Scope revision requires Main and a local child");
+			const to=resolveRecipient(registry,senderId,named);
+			controlTarget(session,registry,senderId,to);
+			const revise=Reflect.get(globalThis,Symbol.for("@cuelo/scope-worker/revise"));
+			if(!revise)throw Error("Scope worker: parent admission unavailable");
+			await revise(session.getSessionId?.(),to,content);
+			return {content:[{type:"text",text:"Scope updated for "+to+"; the next call must acquire a fresh epoch."}]};
+		}`);
 }
 
 /** All possible targets, including files reached only by a version alternate. */

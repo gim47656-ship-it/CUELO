@@ -1,5 +1,7 @@
-import { chmodSync, mkdirSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
+import { open, readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 import {
@@ -123,9 +125,107 @@ function collectReviewRequest(ctx: ExtensionContext, maker: boolean) {
   return { messages, explicit };
 }
 
+async function* jsonLines(path: string): AsyncGenerator<string> {
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (!(await file.stat()).isFile()) throw new Error("Not a regular JSONL file");
+    const stream = file.createReadStream({ autoClose: false });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      yield* lines;
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+/** Find session files once per review, only below the shared artifacts directory. */
+async function childTranscripts(dir: string, agents: ReadonlySet<string>, maxDepth = 4): Promise<Map<string, string | null>> {
+  const found = new Map<string, string | null>();
+  const walk = async (folder: string, depth: number) => {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+        const agent = entry.name.slice(0, -6);
+        if (!agents.has(agent)) continue;
+        // Prefer the ordinary direct layout; nested duplicates have no unambiguous writer.
+        if (depth === 0) found.set(agent, path);
+        else if (!found.has(agent)) found.set(agent, path);
+        else if (found.get(agent) !== join(dir, entry.name)) found.set(agent, null);
+      } else if (depth < maxDepth && entry.isDirectory() && entry.name !== "blobs") {
+        await walk(path, depth + 1);
+      }
+    }
+  };
+  await walk(dir, 0);
+  return found;
+}
+
+async function journalAuthors(dir: string, matches: (path?: string) => boolean, authors: Set<string>): Promise<boolean> {
+  const changes = new Map<string, number[]>();
+  let unresolved = false;
+  try {
+    for await (const line of jsonLines(join(dir, "changes.jsonl"))) {
+      if (!line.trim()) continue;
+      let entry: { type?: unknown; path?: unknown; agent?: unknown; at?: unknown } | null;
+      try { entry = JSON.parse(line); } catch {
+        const quotedPath = /"path"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(line)?.[1];
+        let path: string | undefined;
+        try { if (quotedPath) path = JSON.parse(quotedPath); } catch { /* no reliable path */ }
+        if (!path || matches(path)) unresolved = true;
+        continue;
+      }
+      if (entry?.type !== "change") continue;
+      if (typeof entry.path !== "string" || !entry.path) { unresolved = true; continue; }
+      if (!matches(entry.path)) continue;
+      if (typeof entry.agent !== "string" || !entry.agent || typeof entry.at !== "number" || !Number.isFinite(entry.at)) {
+        unresolved = true;
+        continue;
+      }
+      const agent = /^Main(?:#\d+)?$/.test(entry.agent) ? "" : entry.agent;
+      const times = changes.get(agent);
+      if (times) times.push(entry.at); else changes.set(agent, [entry.at]);
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT" || changes.size !== 0 || unresolved;
+  }
+  if (changes.size === 0) return unresolved;
+  const children = new Set([...changes.keys()].filter(Boolean));
+  let transcripts = new Map<string, string | null>();
+  try { if (children.size) transcripts = await childTranscripts(dir, children); } catch { unresolved = true; }
+  for (const [agent, times] of changes) {
+    const path = agent ? transcripts.get(agent) : `${dir}.jsonl`;
+    if (!path) { unresolved = true; continue; }
+    const models: { at: number; author: string }[] = [];
+    try {
+      for await (const line of jsonLines(path)) {
+        if (!/"role"\s*:\s*"assistant"/.test(line)) continue;
+        const entry = JSON.parse(line) as { type?: string; timestamp?: string; message?: { role?: string; provider?: string; model?: string } } | null;
+        const message = entry?.message;
+        if (entry?.type !== "message" || message?.role !== "assistant" || !message.provider || !message.model) continue;
+        const at = Date.parse(entry.timestamp ?? "");
+        if (Number.isFinite(at)) models.push({ at, author: `${message.provider}/${message.model}` });
+        else unresolved = true;
+      }
+    } catch { unresolved = true; }
+    models.sort((a, b) => a.at - b.at);
+    times.sort((a, b) => a - b);
+    let index = 0;
+    for (const at of times) {
+      while (index < models.length && models[index]!.at <= at) index++;
+      if (index) authors.add(models[index - 1]!.author);
+      else unresolved = true;
+    }
+  }
+  return unresolved;
+}
+
 /** A dispatch, a tool request, or a rejected edit is not authorship. Join the actual assistant turn
  * to the host's successful file result; never parse the human-readable output or patch body. */
-function observedAuthors(ctx: ExtensionContext, wanted: ReadonlySet<string>): string[] {
+async function observedAuthors(ctx: ExtensionContext, wanted: ReadonlySet<string>): Promise<{ authors: string[]; unresolved: boolean }> {
   const pending = new Map<string, { tool: string; author: string }>();
   const authors = new Set<string>();
   const canonical = new Map<string, string | null>();
@@ -160,7 +260,9 @@ function observedAuthors(ctx: ExtensionContext, wanted: ReadonlySet<string>): st
         : (details.perFileResults ?? [details]).some((file) => !file.isError && (file.diff || file.op === "create" || file.op === "delete" || file.sourcePath) && (matches(file.path) || matches(file.sourcePath)))) authors.add(call.author);
     }
   }
-  return [...authors];
+  const dir = ctx.sessionManager?.getArtifactsDir?.();
+  const unresolved = dir ? await journalAuthors(dir, matches, authors) : false;
+  return { authors: [...authors], unresolved };
 }
 
 // 세션 실행은 최근 것만 본다. lib가 다시 관련된 것만 골라 개수·바이트를 묶는다.

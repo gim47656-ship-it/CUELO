@@ -1281,12 +1281,14 @@ export function trivialSincePass(path: string, before: string, after: string, pa
   return undefined;
 }
 
-function reviewRequirements(changes: readonly ChangedFile[], highRisk: Iterable<string>, sizeScope?: ReadonlySet<string>): RequiredFile[] {
-  const targets = changes.filter((change) => isGateTarget(change) && (!sizeScope || sizeScope.has(change.path)));
-  const lines = targets.reduce((sum, change) => sum + (change.changedLineCount ?? change.changedLines.length), 0);
-  const fileCount = targets.length;
+interface CumulativeSize { files: number; lines: number; base: string }
+
+function reviewRequirements(changes: readonly ChangedFile[], highRisk: Iterable<string>, sizeScope?: ReadonlySet<string>, cumulative?: CumulativeSize): RequiredFile[] {
+  const targets = cumulative ? [] : changes.filter((change) => isGateTarget(change) && (!sizeScope || sizeScope.has(change.path)));
+  const lines = cumulative?.lines ?? targets.reduce((sum, change) => sum + (change.changedLineCount ?? change.changedLines.length), 0);
+  const fileCount = cumulative?.files ?? targets.length;
   const size = fileCount >= REVIEW_SIZE_FILES || lines >= REVIEW_SIZE_LINES
-    ? `size: ${fileCount} code file${fileCount === 1 ? "" : "s"}, ${lines} changed lines`
+    ? `size: ${fileCount} code file${fileCount === 1 ? "" : "s"}, ${lines} changed lines${cumulative ? ` cumulative since ${cumulative.base} / last passing review per file` : ""}`
     : undefined;
   const declared = new Set(highRisk);
   const signals = new Map<string, Set<HidingLeadKind>>();
@@ -1498,6 +1500,124 @@ async function committedGate(options: GateOptions, exec: Exec, range: BaseRange)
   throw new CrossReviewRefusal(`Committed review required for base ${baseSha}: ${decision.uncovered.map((file) => `${file.path}: ${file.reasons.join("; ")}`).join("\n")}`);
 }
 
+const SIZE_HISTORY_LIMIT = 200;
+
+/** Size the would-be commit, without letting unrelated worktree edits change historical paths. */
+async function cumulativeSize(exec: Exec, git: string, root: string, selected: readonly ChangedFile[], records: readonly CrossReviewLedgerRecord[]): Promise<CumulativeSize | undefined> {
+  if (!selected.some(isGateTarget)) return undefined;
+  const run = (args: string[]) => exec(git, ["--literal-pathspecs", ...args], { cwd: root });
+  const refuse = (detail: string): never => { throw new CrossReviewRefusal(`Cannot verify cumulative review scope: ${detail}`); };
+  const read = async (args: string[], missing?: number) => {
+    const result = await run(args);
+    if (result.code === missing && !result.stderr?.trim()) return "";
+    if (result.code !== 0 || (args[0] === "for-each-ref" && result.stderr?.trim())) {
+      return refuse(`git ${args[0]} failed (${result.code}): ${(result.stderr || result.stdout).trim()}`);
+    }
+    return result.stdout;
+  };
+  const symbolic = (await read(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], 1)).trim();
+  const defaults = [...new Set([symbolic, "refs/remotes/origin/main", "refs/remotes/origin/master"].filter(Boolean))];
+  const refs = new Map((await read(["for-each-ref", "--format=%(refname)%09%(objectname)", ...defaults]))
+    .trim().split("\n").filter(Boolean).map((line) => line.split("\t") as [string, string]));
+  const upstream = defaults.map((ref) => refs.get(ref)).find(Boolean);
+  if (!upstream) return undefined;
+  const head = (await read(["rev-parse", "--verify", "-q", "HEAD"], 1)).trim();
+  if (!head) return undefined; // Unborn branch.
+  const base = (await read(["merge-base", head, upstream])).trim();
+  if (base === head) return undefined;
+
+  const diff = ["diff", "--no-color", "--no-renames", "--no-textconv", "--no-ext-diff", "--ignore-submodules=none"];
+  const raw = (await read([...diff, "--raw", "-z", "--no-abbrev", base, head, "--"])).split("\0");
+  if (raw.pop() !== "" || raw.length % 2) refuse("incomplete branch change inventory.");
+  const history = new Map<string, { before: string; head: string; oldMode: string; newMode: string }>();
+  for (let i = 0; i < raw.length; i += 2) {
+    const path = raw[i + 1]!;
+    const meta = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) [AMDT]$/.exec(raw[i]!);
+    if (!path || path.includes("\uFFFD") || !meta) return refuse("unrecognised path or delta in branch change inventory.");
+    if (!isCodeFile(path)) continue;
+    const [, oldMode, newMode, before, next] = meta;
+    history.set(path, { before: /^0+$/.test(before!) ? DELETED_BLOB : before!, head: /^0+$/.test(next!) ? DELETED_BLOB : next!, oldMode: oldMode!, newMode: newMode! });
+  }
+
+  const current = new Map(selected.map((change) => [change.path, change]));
+  const paths = new Set([...history.keys(), ...selected.filter(isGateTarget).map(({ path }) => path)]);
+  const covered = coveredBlobs(records, root);
+  const inputBlobs = new Map<string, string>();
+  const at = async (commit: string, path: string) => {
+    const row = await read(["ls-tree", "--full-tree", "-z", commit, "--", path]);
+    if (!row) return DELETED_BLOB;
+    const match = /^\d{6} (blob|commit|tree) ([a-f0-9]+)\t/.exec(row);
+    if (!match || row.slice(match[0].length) !== `${path}\0`) return refuse("unrecognised entry in reviewed content history.");
+    return match[1] === "tree" ? DELETED_BLOB : match[2]!;
+  };
+  const contents = async (blob: string) => blob === DELETED_BLOB ? null : read(["cat-file", "blob", blob]);
+  const textLines = (text: string) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
+  const result: CumulativeSize = { files: 0, lines: 0, base: base.slice(0, 12) };
+  for (const path of paths) {
+    const delta = history.get(path);
+    const change = current.get(path);
+    const passes = covered.get(path);
+    const now = change?.blob ?? delta!.head;
+    for (const pass of passes?.get(now) ?? []) {
+      const missing = pass.inputs.map(({ path: input }) => input).filter((input) => !inputBlobs.has(input));
+      for (const [input, blob] of await currentInputBlobs(exec, git, root, missing)) inputBlobs.set(input, blob);
+    }
+    if (passes?.get(now)?.some((pass) => changedInputs(pass.inputs, inputBlobs).length === 0)) continue;
+    let from = delta?.before;
+    if (passes?.size) {
+      const commits = (await read(["log", "--first-parent", "--full-history", `--max-count=${SIZE_HISTORY_LIMIT + 1}`, "--format=%H", `${base}..${head}`, "--", path]))
+        .trim().split("\n").filter(Boolean);
+      if (commits.length <= SIZE_HISTORY_LIMIT) {
+        for (const commit of commits) {
+          const blob = commit === head && delta ? delta.head : await at(commit, path);
+          if (blob !== now && passes.has(blob)) { from = blob; break; }
+        }
+      }
+    }
+
+    if (!delta && from === undefined) {
+      // Path has the same content at the branch point and HEAD; use the already collected diff.
+      const lines = change!.binary ? 0 : (change!.changedLineCount ?? change!.changedLines.length);
+      if (lines || change!.binary || change!.status === "deleted") result.files++;
+      result.lines += lines;
+      continue;
+    }
+    const patch = delta ? await read([...diff, "-U0", base, head, "--", path]) : "";
+    const historicalBinary = /^Binary files /m.test(patch);
+    const regular = !delta || [delta.oldMode, delta.newMode].every((mode) => /^(000000|100644|100755|120000)$/.test(mode));
+    const historicalLines = parseChangedLines(patch);
+    const trivial = (before: string | null, after: string | null) => before !== null && after !== null
+      && !before.includes("\uFFFD") && !after.includes("\uFFFD") && trivialSincePass(path, before, after) !== undefined;
+    let baseText: string | null | undefined;
+    let headText: string | null | undefined;
+    if (delta && (!change || !isGateTarget(change))) {
+      if (!isGateTarget({ path, binary: historicalBinary })) continue;
+      if (regular && !historicalBinary && delta.oldMode === delta.newMode) {
+        [baseText, headText] = await Promise.all([contents(delta.before), contents(delta.head)]);
+        if (trivial(baseText, headText)) continue;
+      }
+    }
+    if (from === now) continue;
+    const binary = historicalBinary || change?.binary === true;
+    let lines = 0;
+    if (!binary) {
+      if (!regular) {
+        // Gitlinks have mode/commit IDs, not blobs. Their patch supplies the count.
+        lines = historicalLines.length + (change?.changedLines.length ?? 0);
+      } else {
+        const before = from === delta?.before && baseText !== undefined ? baseText : await contents(from!);
+        const after = change ? change.content?.toString("utf8") ?? null : headText !== undefined ? headText : await contents(now);
+        if (trivial(before, after)) continue;
+        lines = before === null ? textLines(after ?? "") : after === null ? textLines(before)
+          : !change && from === delta?.before ? historicalLines.length : changedLinesBetween(before, after).length;
+      }
+    }
+    if (lines || binary || now === DELETED_BLOB) result.files++;
+    result.lines += lines;
+  }
+  return result;
+}
+
 async function applyGateWaiver(options: GateOptions, root: string, decision: GateDecision, gateBlobs?: Record<string, string>): Promise<GateOutcome> {
   const reason = options.waiver!.trim();
   const files = decision.uncovered.map(({ path, blob, reasons }) => ({ path, blob, reasons }));
@@ -1545,8 +1665,10 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
   }
   if (changed.length === 0) return { checked: true, decision: { required: [], uncovered: [] }, gateBlobs };
 
-  const required = reviewRequirements(changed, highRiskPaths);
-  const decision = await decideCurrentCoverage(exec, git, resolved.root, changed, required, readCrossReviewRecords(options.ledgerPath));
+  const records = readCrossReviewRecords(options.ledgerPath);
+  const cumulative = await cumulativeSize(exec, git, resolved.root, changed, records);
+  const required = reviewRequirements(changed, highRiskPaths, undefined, cumulative);
+  const decision = await decideCurrentCoverage(exec, git, resolved.root, changed, required, records);
   if (decision.uncovered.length === 0) return { checked: true, decision, gateBlobs };
 
   if (options.waiver?.trim()) return applyGateWaiver(options, resolved.root, decision, gateBlobs);
@@ -1563,6 +1685,8 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
   throw new CrossReviewRefusal([
     `cross-family review required before this commit (ordinary tests and documentation are excluded; changed tests with review signals and the root check configuration require review). ${decision.uncovered.length} file(s) have no passed review for their current content:`,
     ...list,
+    ...(cumulative && decision.uncovered.some((file) => file.reasons.some((reason) => reason.startsWith("size: ")))
+      ? ["The size threshold counts net changes since the branch point or the last passing review per file. A pass resets the count for the reviewed content."] : []),
     ...(() => {
       const records = decision.uncovered.filter((file) => RECORD_PATH.test(file.path));
       // 2026-11-12 사용자 결정 「세개는고쳐줘라」: 기록으로만 남긴 검증 스크립트는 검토하지 말고 `.txt`로 보존한다(rule://docs-handoff).
@@ -2213,7 +2337,7 @@ export interface ReviewDeps {
   sessionId: string;
   /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
   mainModel?: string;
-  observedAuthors?: (absolutePaths: ReadonlySet<string>) => string[];
+  observedAuthors?: (absolutePaths: ReadonlySet<string>) => Promise<{ authors: string[]; unresolved: boolean }>;
   exec: Exec;
   gitFor?: (root: string) => Promise<string>;
   readAll(): CrossReviewLedgerRecord[];
@@ -3076,11 +3200,12 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
   }
   const checks = acceptedChecks(input.checks, inheritedChecks, { root, cwd: deps.cwd });
   const allPaths = new Set([...chainPaths(chain), ...reviewedFiles.map((file) => file.path)]);
-  const observed = deps.observedAuthors?.(new Set([...allPaths].map((path) => resolve(root, path)))) ?? [];
-  const authors = [...new Set([...input.authors, ...observed])];
-  if (observed.length) {
-    if (!previous) families = codeReviewLanes(authors, deps.mainModel);
-    else if (codeReviewLanes(observed, deps.mainModel).some((lane) => !families.includes(lane)))
+  const observed = await deps.observedAuthors?.(new Set([...allPaths].map((path) => resolve(root, path))));
+  const authors = [...new Set([...input.authors, ...(observed?.authors ?? [])])];
+  if (observed?.unresolved || observed?.authors.length) {
+    const needed: Lane[] = observed.unresolved ? ["anthropic", "openai"] : codeReviewLanes(observed.authors, deps.mainModel);
+    if (!previous) families = [...new Set([...families, ...needed])].sort();
+    else if (needed.some((lane) => !families.includes(lane)))
       throw new CrossReviewRefusal("An observed editor needs a reviewer outside this chain. Start a new review for the current files.");
   }
   const codeGate = [...allPaths].some(isCodeFile);

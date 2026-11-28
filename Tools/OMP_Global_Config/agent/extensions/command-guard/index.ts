@@ -767,7 +767,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const ownerWriteBlockReason = (
     toolName: string,
     input: unknown,
-    ctx: { cwd?: string; agent?: { kind?: string; id?: string; name?: string; parentId?: string } },
+    ctx: { cwd?: string; sessionManager?: { getSessionId?: () => string }; agent?: { kind?: string; id?: string; name?: string; parentId?: string } },
   ): string | undefined => {
     const agent = ctx.agent;
     if (!agent) pi.logger?.debug("command-guard: OwnerWriteGuard 판정 생략(ctx.agent 없음)");
@@ -777,6 +777,29 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       return undefined;
     }
     if (agent.name !== "maker") return undefined;
+    const sessionId=ctx.sessionManager?.getSessionId?.() ?? boundSessionId;
+    const policy = Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/policy"))?.(sessionId);
+    if (!policy && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/directory-session"))?.(sessionId))
+      return "[OwnerWriteGuard] Confined Maker grant unavailable; write refused until a fresh epoch is admitted.";
+    if (policy) {
+      for (const path of writeTargets(input)) {
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) continue; // Internal URLs have their own handlers.
+        const originalCwd=eventSessionCwd(ctx);
+        const logical=resolveToCwd(path,originalCwd);
+        const local=relative(originalCwd,logical);
+        const absolute=local!==".." && !local.startsWith(".."+sep) && !isAbsolute(local) ? resolve(realpathSync(originalCwd),local) : logical;
+        let cursor = absolute;
+        while (lstatSync(cursor, { throwIfNoEntry: false }) === undefined && cursor !== dirname(cursor)) cursor = dirname(cursor);
+        let physical: string;
+        try { physical = resolve(realpathSync(cursor), relative(cursor, absolute)); }
+        catch { return `[OwnerWriteGuard] Unresolvable write target: ${path}`; }
+        const inRoot = (target: string, root: string) => target === root || target.startsWith(root + sep);
+        if (policy.protected.some((root: string) => inRoot(physical, root)) ||
+            (policy.mode === "directories" && !policy.grants.some((root: string) => inRoot(absolute, root) && inRoot(physical, root)))) {
+          return `[OwnerWriteGuard] ${toolName} target is outside the writable grant: ${path}`;
+        }
+      }
+    }
     const skip = (why: string, detail?: Record<string, unknown>): undefined => {
       pi.logger?.debug(`command-guard: OwnerWriteGuard 판정 생략(${why})`, { agentId: agent.id, ...detail });
       return undefined;
@@ -992,7 +1015,15 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     noteUserRedirect(taskGuard);
   });
 
+  pi.on("agent_end", async (_event, ctx) => {
+    await Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/end-turn"))?.(ctx.sessionManager?.getSessionId?.());
+  });
   pi.on("tool_call", async (event, ctx) => {
+    try {
+      const admit=ctx.agent?.name==="maker" && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/resume"));
+      if(admit)await admit(ctx.sessionManager?.getSessionId?.());
+    }
+    catch(error) { return {block:true, reason:String(error)}; }
     // 기다리는 동안 새 steering이 판정을 바꿔 걸 수 있으므로, 마지막으로 건 판정까지 끝난 뒤에 pendingSummons를 읽는다.
     for (let decision = summonDecision; decision; decision = summonDecision === decision ? undefined : summonDecision) {
       await decision;

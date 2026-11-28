@@ -1,4 +1,5 @@
 import { isUnavailable, type Exec } from "../../tools/ego-browser/index";
+import { ScopeAdmission } from "./scope-admission";
 
 /**
  * 한 사용자 요청의 누적 spawn cap. `task.maxConcurrency=8`의 동시 실행 슬롯과는 별개이며,
@@ -809,6 +810,24 @@ const boundSessions: Map<string, BoundSession> = (() => {
   return created;
 })();
 
+// Core reads the admitted item on the dispatching thread and carries it with
+// the task to its home thread. Names, tool env and the eventual cwd are not keys.
+const admissions = new Map<string, ScopeAdmission>();
+Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/grant"), (sessionId: string, callId: string, index: number, id: string, cwd: string) => {
+  const bound = boundSessions.get(sessionId);
+  const maker = bound && reservedMakers(bound.state, callId)?.find(item => item.index === index);
+  if (!maker) throw new Error("Scope worker: missing admitted Maker grant");
+  let parent = admissions.get(sessionId);
+  if (!parent) admissions.set(sessionId, parent = new ScopeAdmission());
+  return { owned: maker.ownedPaths, parent: parent.register(id,cwd,maker.ownedPaths), extensionProfile: `${import.meta.dir}/../..` };
+});
+Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/revise"), async (sessionId:string,id:string,raw:string) => {
+  const owned=parseOwnedPaths(raw);
+  const admission=admissions.get(sessionId);
+  if (!admission || !owned.length || owned.some(isEscapingOwnedPath)) throw Error("Scope worker: invalid parent grant revision");
+  await admission.revise(id,owned);
+});
+
 export function bindTaskGuardSession(sessionId: string, state: TaskGuardState, summons: SummonView = NO_SUMMONS): void {
   const key = sessionId.trim();
   if (key) boundSessions.set(key, { state, summons });
@@ -817,7 +836,10 @@ export function bindTaskGuardSession(sessionId: string, state: TaskGuardState, s
 /** 자기 state일 때만 푼다. reload로 새 state가 같은 id를 이어받은 뒤 옛 인스턴스의 늦은 정리가 새 연결을 지우지 않는다. */
 export function unbindTaskGuardSession(sessionId: string, state: TaskGuardState): void {
   const key = sessionId.trim();
-  if (key && boundSessions.get(key)?.state === state) boundSessions.delete(key);
+  if (key && boundSessions.get(key)?.state === state) {
+    boundSessions.delete(key);
+    admissions.get(key)?.close(); admissions.delete(key);
+  }
 }
 
 /** 연결된 session이 없으면 undefined(호출자가 자기 사본으로 대체), 연결됐지만 lock이 없으면 null. */
