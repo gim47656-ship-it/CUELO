@@ -1,5 +1,6 @@
 // Run against OMP_CORE_PATCH_TARGET: managed extension loading and a local TODO turn.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,9 +11,14 @@ import { labExtensionEntries } from "../../../lib/plugin-lab";
 
 const core = process.env.OMP_CORE_PATCH_TARGET;
 assert.ok(core, "OMP_CORE_PATCH_TARGET is required");
+const managed = resolve(import.meta.dir, "../agent");
+// config.yml is private and absent from the public mirror; this test checks the managed profile it defines.
+if (!existsSync(join(managed, "config.yml"))) {
+  console.log("Managed profile defaults: skipped (no private config.yml in the public mirror)");
+  process.exit(0);
+}
 const root = await mkdtemp(join(tmpdir(), "cuelo-todo-nudge-"));
 const agentDir = join(root, "agent");
-const managed = resolve(import.meta.dir, "../agent");
 try {
   // Resolve the explicitly selected SDK rather than the checkout's default import target.
   const coreUrl = (file: string) => pathToFileURL(resolve(core, "src", file)).href;
