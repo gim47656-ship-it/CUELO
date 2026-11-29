@@ -27066,8 +27066,10 @@ ${runStart}`, "            const answerRoutePrior = this.#models.answerRouteActi
 `, "const identityFailure = this.#models.answerRouteIdentityFailure(");
 }
 
-// Start local step inference at turn end. Dispatch waits only for a matching
-// operation and only inside the 300 ms grace window.
+// Local v7 picks effort per message on every reasoning route with selectable
+// effort, replacing Jev's level question. Only official GPT-6 Responses routes
+// with configuration_update also re-judge after each tool batch; dispatch waits
+// only for a matching operation and only inside the 300 ms grace window.
 {
 	const add = (file, anchor, patched, marker = patched) => EDITS.push({ file, anchor, patched, marker });
 	const controls = "src/session/model-controls.ts";
@@ -27100,16 +27102,17 @@ function loadLocalEffort(): LocalEffortRuntime | undefined {
 	return localEffortRuntime;
 }
 
-function localEffortRoute(model: Model): "responses" | "anthropic" | undefined {
-	if (!model.reasoning || !takesPerMessageEffort(model)) return undefined;
+function localEffortRoute(model: Model): "responses" | "anthropic" | "message" | undefined {
+	if (!model.reasoning || getSupportedEfforts(model).length === 0) return undefined;
+	if (!takesPerMessageEffort(model)) return "message";
 	if (model.api === "anthropic-messages" && model.provider === "anthropic" &&
 		/^https:\\/\\/api\\.anthropic\\.com(?:\\/|$)/i.test(model.baseUrl) && model.compat.supportsPerMessageEffort) return "anthropic";
-	if (model.reasoningMode === "pro" || !/^gpt-6(?:[.\\-]|$)/i.test(model.id)) return undefined;
+	if (model.reasoningMode === "pro" || !/^gpt-6(?:[.\\-]|$)/i.test(model.id)) return "message";
 	if ((model.api === "openai-codex-responses" && model.provider === "openai-codex" && /^https:\\/\\/chatgpt\\.com(?:\\/|$)/i.test(model.baseUrl)) ||
 		(model.api === "openai-responses" && model.provider === "openai" && /^https:\\/\\/api\\.openai\\.com(?:\\/|$)/i.test(model.baseUrl))) {
-		return model.compat.supportsConfigurationUpdate ? "responses" : undefined;
+		return model.compat.supportsConfigurationUpdate ? "responses" : "message";
 	}
-	return undefined;
+	return "message";
 }
 
 type LocalEffortStep = {
@@ -27140,14 +27143,14 @@ ${firstControls}`, "this.#host.promptGeneration(), undefined, true)) loadLocalEf
 	#localEffortPolicy(model: Model, request: string, generation: number, input?: {
 		added?: string; solutionSpace?: string; child?: boolean; raiseOnly?: boolean; agentOrigin?: boolean;
 	}, preload = false): LocalEffortPolicy | undefined {
-		if (!localEffortRoute(model) || (!preload && (!this.#host.agent.sessionId || !this.#host.agent.providerSessionState ||
-			generation !== this.#host.promptGeneration()))) return undefined;
+		// Message verdicts need no provider state; the step path and wire journal check it themselves.
+		if (!localEffortRoute(model) || (!preload && generation !== this.#host.promptGeneration())) return undefined;
 		const policy = Reflect.get(globalThis, Symbol.for("cuelo.autoThinkingPolicy"));
 		if (typeof policy !== "function") return undefined;
 		const makerEffort = Reflect.get(this.#host.settings, Symbol.for("cuelo.makerEffort"));
 		try {
 			const decision = policy({ provider: model.provider, modelId: model.id, supportedEfforts: getSupportedEfforts(model),
-				request, ...input, cacheSafeRoute: true, child: input?.child || makerEffort !== undefined,
+				request, ...input, localRoute: true, child: input?.child || makerEffort !== undefined,
 				makerEffort, current: this.#autoResolvedLevel, raiseOnly: input?.raiseOnly === true });
 			return decision?.localJudge === true ? decision : undefined;
 		} catch { return undefined; }
@@ -27449,7 +27452,7 @@ ${firstControls}`, "this.#host.promptGeneration(), undefined, true)) loadLocalEf
 	}
 
 	#localWireJournal(model: Model) {
-		if (!this.#localEffortPolicy(model, "", this.#host.promptGeneration())) return undefined;
+		if (localEffortRoute(model) !== "responses" || !this.#localEffortPolicy(model, "", this.#host.promptGeneration())) return undefined;
 		const manager = this.#host.sessionManager;
 		const key = this.#localEffortKey(model);
 		return {
@@ -27516,7 +27519,7 @@ ${restoreDoc}`, "\t#effortRevision = 0;");
 		answer.patched.slice(to + "\n\t\t}".length))
 		.replace("if (auto && target.reasoning &&", "if (auto && (!usedLocalEffort || localEffortRoute(target)) && target.reasoning &&")
 		.replace("supportedEfforts: getSupportedEfforts(target), request: promptText,",
-			"supportedEfforts: getSupportedEfforts(target), cacheSafeRoute: localEffortRoute(target) !== undefined, request: promptText,")
+			"supportedEfforts: getSupportedEfforts(target), localRoute: localEffortRoute(target) !== undefined, request: promptText,")
 		.replace("\t/** CUELO answer route: give the next prompt", `	async #judgeAnswerOnly(model: Model, promptText: string, question: Parameters<typeof classifyAnswerTurn>[1], signal?: AbortSignal): Promise<AnswerTurnChoice | undefined> {
 ${standalone}
 		return undefined;

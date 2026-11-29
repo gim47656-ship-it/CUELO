@@ -511,9 +511,9 @@
     "effortSelection": {
       "owner": "user-decision-2026-11-19-main-selects-model-the-maker-profile-sets-start-and-max-and-child-auto-adjusts-within-them",
       "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-normalizes-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
-      "range": "cache-safe-main-low-through-xhigh-with-medium-default-maker-start-is-its-minimum-and-max-is-its-ceiling-all-clamped-to-model-support",
-      "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-only-on-cache-safe-routes-legacy-floors-and-caps-elsewhere-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
-      "decidedAt": "local-turn-for-human-messages-local-step-starts-after-a-continuing-tool-batch-waits-up-to-300-ms-only-for-its-in-flight-verdict-anthropic-tool-only-steps-skipped-maker-first-request-starts-at-profile-floor-agent-deliveries-hold",
+      "range": "main-low-through-xhigh-with-medium-default-maker-start-is-its-minimum-and-max-is-its-ceiling-all-clamped-to-model-support",
+      "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-every-reasoning-route-with-selectable-effort-jev-never-judges-effort-legacy-floors-and-caps-only-when-localJudge-is-off-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
+      "decidedAt": "local-turn-for-human-messages-on-every-local-route-local-step-only-on-official-responses-routes-with-configuration-update-starts-after-a-continuing-tool-batch-waits-up-to-300-ms-only-for-its-in-flight-verdict-maker-first-request-starts-at-profile-floor-agent-deliveries-hold",
       "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-jev-answer-routing-never-receives-tool-content",
       "riskIsOrthogonal": "main-intervention-follows-code-nature-integration-risk-and-evidence-never-model-grade-or-effort",
       "failure": "keep-current-effort-when-local-judge-is-unavailable-or-late-never-reinfer-recorded-steps-disable-local-switching-on-provider-rejection",

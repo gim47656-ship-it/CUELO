@@ -211,7 +211,7 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
   try {
     await session.prompt(opts.text ?? request);
     await session.waitForRunEnd();
-    if (name === 'mixed' || name === 'anthropic') {
+    if (name === 'mixed' || name === 'anthropic' || name === 'proxy') {
       await session.prompt('Raise the reasoning effort while checking the parser.');
       await session.waitForRunEnd();
     }
@@ -225,6 +225,7 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
     }
     const decisions: Decision[] = session.sessionManager.getBranch().filter((item: { type: string; customType?: string }) => item.type === 'custom' && item.customType === 'auto-thinking-decision')
       .map((entry: { data: Decision }) => entry.data);
+    const journal = session.providerSessionState ? Reflect.get(session.providerSessionState, Symbol.for('cuelo.localEffortJournal'))?.(selected) : undefined;
     await session.sessionManager.flush();
     const file = session.sessionManager.getSessionFile() as string;
     const branch = session.sessionManager.getBranch() as Array<{ id: string; type: string; message?: { role?: string } }>;
@@ -233,7 +234,7 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
       fork = session.sessionManager.createBranchedSession(branch.at(-1)!.id);
       await session.sessionManager.flush();
     }
-    return { payloads, dispatchWithJudgePending, decisions, file, fork, branch, toolToDispatchMs,
+    return { payloads, dispatchWithJudgePending, decisions, file, fork, branch, toolToDispatchMs, journal,
       graceEntered, invalidated, timers: [...deadlineTimers], calls: [...controller.calls] };
   } finally { await session.dispose(); }
 }
@@ -295,6 +296,7 @@ try {
   const ready = await open('ready', true, 'ready');
   assert.deepEqual(wireEfforts(ready.payloads), [['low'], ['low', 'xhigh'], ['low', 'xhigh']]);
   assert.equal(ready.payloads[1]!.input.at(-1)?.type, 'configuration_update');
+  assert.ok(ready.journal, 'the Responses step route exposes its wire journal');
   assert.equal(ready.calls.length, 3);
   assert.equal(ready.calls.filter(call => 'step' in call).length, 1, 'the cold provider replay did not infer the recorded step');
   const step = ready.calls[1]!;
@@ -357,8 +359,8 @@ try {
   assert.ok(!JSON.stringify(questions).includes(toolResult));
   Reflect.deleteProperty(globalThis, answerKey);
   const noState = await open('no-state', true, 'ready');
-  assert.equal(noState.calls.length, 0);
-  assert.deepEqual(wireEfforts(noState.payloads), [['medium'], ['high']], 'without provider state the legacy load policy stays in force');
+  assert.deepEqual(noState.calls.map(call => 'step' in call), [false], 'without provider state only the message verdict runs');
+  assert.deepEqual(wireEfforts(noState.payloads), [['low'], ['low']], 'without provider state Jev never takes the effort question');
 
   const platform = await open('platform', true, 'ready', { model: getBundledModel('openai', 'gpt-6.2-sol') });
   assert.deepEqual(wireEfforts(platform.payloads), [['low'], ['low', 'xhigh']]);
@@ -367,6 +369,21 @@ try {
   assert.equal(anthropic.payloads[0]?.output_config?.effort, 'low');
   assert.ok(anthropic.payloads.at(-1)?.messages?.some(message => message.output_config?.effort === 'high'));
   console.log('official Responses and Anthropic serializers exercised; Jev received only answer routing; no state skips local');
+
+  // Routes outside the official step routes still take a per-message local verdict; Jev never gets the level question.
+  const judged0 = questions.length;
+  const proxy = await open('proxy', true, 'ready', { model: { ...getBundledModel('anthropic', 'claude-opus-5-5'), baseUrl: 'https://proxy.example.test/v1' } });
+  assert.equal(proxy.journal, undefined, 'a message-only route exposes no Responses wire journal');
+  assert.deepEqual(proxy.calls.map(call => 'step' in call), [false, false]);
+  assert.equal(proxy.payloads[0]?.output_config?.effort, 'low');
+  assert.ok(proxy.payloads.at(-1)?.messages?.some(message => message.output_config?.effort === 'high'));
+  const noUpdate = await open('no-update', true, 'ready', { model: { ...model, compat: { ...model.compat, supportsConfigurationUpdate: false } } });
+  assert.deepEqual(noUpdate.calls.map(call => 'step' in call), [false]);
+  assert.equal(noUpdate.journal, undefined);
+  assert.deepEqual(wireEfforts(noUpdate.payloads), [['low'], ['low']]);
+  assert.ok(noUpdate.decisions.some(entry => entry.phase === 'local-turn' && entry.applied === 'low'));
+  assert.ok(!questions.slice(judged0).some(spec => 'level' in spec.questions), 'Jev was asked a level question');
+  console.log('proxy Anthropic and Responses without configuration_update: per-message local verdict, no tool-step judge, no Jev level');
 
   const missing = await open('missing', true, 'missing');
   assert.deepEqual(wireEfforts(missing.payloads), [['medium'], ['medium']]);

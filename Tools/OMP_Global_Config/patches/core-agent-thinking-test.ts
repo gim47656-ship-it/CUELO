@@ -287,7 +287,8 @@ const previousPolicy = Reflect.get(globalThis, policyKey);
 try {
 	setFloor("medium");
 	let policyCalls = 0;
-	Reflect.set(globalThis, policyKey, () => { policyCalls++; return { floor: "high" }; });
+	// Local-route probes (preload and per-turn) carry localRoute; count the legacy classification seam only.
+	Reflect.set(globalThis, policyKey, (input: { localRoute?: boolean }) => { if (!input.localRoute) policyCalls++; return { floor: "high" }; });
 	const high = controls(full);
 	for (const answer of ["low", "medium", "high", "xhigh"] as const) {
 		assert.equal(await high.turn(answer), answer === "xhigh" ? "xhigh" : "high");

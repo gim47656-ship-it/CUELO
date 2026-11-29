@@ -14,7 +14,8 @@ export interface AutoEffortInput {
   child?: boolean;
   makerEffort?: MakerEffortRange;
   agentOrigin?: boolean;
-  cacheSafeRoute?: boolean;
+  /** The core judges this route with local v7: any reasoning model with selectable effort. */
+  localRoute?: boolean;
 }
 
 export interface AutoEffortConfig {
@@ -94,7 +95,7 @@ export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfi
     const escaped = pattern.split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
     return new RegExp(`^${escaped}$`, "isu").test(selector);
   };
-  const localJudge = config.localJudge === true && input.cacheSafeRoute === true;
+  const localJudge = config.localJudge === true && input.localRoute === true;
   const range = input.child ? input.makerEffort : undefined;
   const floor = range?.start ?? (localJudge ? "low" : config.tiers.find(tier => tier.models.some(matches))?.floor);
   const ceiling = range?.max ?? (localJudge ? "xhigh" : config.capHigh?.some(matches) ? "high" : undefined);
