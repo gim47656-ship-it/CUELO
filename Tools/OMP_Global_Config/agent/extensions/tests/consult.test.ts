@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,10 @@ import { createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { AuthStorage, createAgentSession, type ExtensionContext, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
 import { CONSULT_BYTES, consultModel } from "../consult";
 
+// Every case starts a real SDK session against a local provider. Under host load (load avg ~11, 2026-11-29) single-call
+// cases hit the Bun default 5 s at 5-9 s while taking <1 s even under 12 busy loops. Use the file's existing 30 s cap
+// (the rejection batch already had it) as a failure cap; no latency is asserted by these limits.
+setDefaultTimeout(30_000);
 // 실제 SDK 경로: 부모 모델(fake stream)이 consult를 부르면 확장 loader가 읽은 consult.ts의 handler가 로컬 OpenAI 호환
 // 서버로 한 번 호출한다. 무과금 fake 서버가 받은 요청 본문으로 도구 정의·대체 호출 유무를 본다.
 

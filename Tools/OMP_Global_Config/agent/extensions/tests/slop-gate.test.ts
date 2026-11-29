@@ -129,6 +129,9 @@ describe("one cross-family judge through registered slop_check", () => {
       server.stop(true);
     }
   }
+  // Each case drives a local provider and an agent database end to end; under host load (load avg ~11, 2026-11-29)
+  // the Bun default 5 s fired at 5.5 s although the case takes <1 s alone. 30 s is a failure cap, not a latency assertion.
+  const SESSION_CAP_MS = 30_000;
 
   // 2026-11-19 user decision: Opus never judges text an Anthropic model wrote; the OpenAI slot does. Other authors keep Opus.
   test.each([[OPUS, ASTRA], [SOL, OPUS]])("author %s uses only %s for language and review", async (author, judge) => {
@@ -140,14 +143,14 @@ describe("one cross-family judge through registered slop_check", () => {
     expect(result.reviewers).toMatchObject([{ model: judge, status: "ok" }]);
     expect(records.find((record) => record.type === "slop-pass")?.model).toBe(judge);
     expect(records.find((record) => record.type === "slop-review")).toMatchObject({ model: judge, reviewers: [{ model: judge, status: "ok" }] });
-  });
+  }, SESSION_CAP_MS);
   test.each(["opus-error", "opus-finding"] as const)("the required judge alone controls the pass: %s", async (scenario) => {
     const { hits, result, records, toolError } = await run(SOL, scenario);
     expect(hits).toEqual([`language:${OPUS}`, `review:${OPUS}`]);
     expect(toolError).toBe(scenario === "opus-error");
     expect(result.files[0]).toMatchObject({ status: scenario === "opus-error" ? "error" : "findings" });
     expect(records.some((record) => record.type === "slop-pass")).toBe(false);
-  });
+  }, SESSION_CAP_MS);
 });
 
 describe("classify: 보이는 산출물과 내부·코드", () => {
