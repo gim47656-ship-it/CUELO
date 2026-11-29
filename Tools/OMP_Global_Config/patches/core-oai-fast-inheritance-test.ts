@@ -52,7 +52,8 @@ const { setAgentDir } = await import(`${PACKAGES}/pi-utils/src/dirs.ts`);
 setAgentDir(join(fixtureRoot, "home", ".omp", "agent"));
 const { runSubprocess, createSubagentSettings } = await import(`${CORE}/task/executor.ts`);
 const { Settings } = await import(`${CORE}/config/settings.ts`);
-const { cfgTierOpenai, cfgTierAnthropic, cfgTierGoogle } = await import(`${CORE}/session/settings.ts`);
+const { cfgTiers, cfgTierOpenai, cfgTierAnthropic, cfgTierGoogle } = await import(`${CORE}/session/settings.ts`);
+const familyOverlay = (await Bun.file(join(CORE, "task/executor.ts")).text()).includes("return cfgTiers.get(baseSettings);");
 const { buildServiceTierByFamily, validateAgentServiceTierOverrides } = await import(`${CORE}/config/service-tier.ts`);
 const { resolveModelServiceTier } = await import(`${PACKAGES}/pi-ai/src/types.ts`);
 const { buildTransformedCodexRequestBody } = await import(`${PACKAGES}/pi-ai/src/providers/openai-codex-responses.ts`);
@@ -180,7 +181,9 @@ console.log("[6] 명시 설정은 그대로 적용된다");
 console.log("[7] priority 를 광고하지 않는 Codex 모델은 상속돼도 wire 에 보내지 않는다");
 {
 	const child = createSubagentSettings(Settings.isolated({ "tier.subagent": "inherit" }), undefined, { openai: "priority" });
-	const tiers = buildServiceTierByFamily(cfgTierOpenai.get(child), cfgTierAnthropic.get(child), cfgTierGoogle.get(child));
+	const tiers = familyOverlay
+		? cfgTiers.get(child)
+		: buildServiceTierByFamily(cfgTierOpenai.get(child), cfgTierAnthropic.get(child), cfgTierGoogle.get(child));
 	// 18.7.0 번들에서 openai-codex/gpt-5.5 가 빠졌다. 두 판에 모두 있는 같은 계열 Codex 모델을 쓴다.
 	const base = getBundledModel("openai-codex", "gpt-5.6-sol");
 	const context = { messages: [{ role: "user", content: "probe", timestamp: Date.now() }] };

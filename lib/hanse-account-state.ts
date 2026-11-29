@@ -133,6 +133,7 @@ export async function getSessionAccountState(
         modes: { "5h": "unset", weekly: "unset" }, minBlockedMinutes: Math.max(0, cfg.minBlockedMinutes),
         keepCredits: Math.max(0, Math.trunc(cfg.keepCredits)),
         salvageHorizonMs: Math.max(0, cfg.salvageHorizonHours) * 3_600_000,
+        expirySalvage: cfg.expirySalvage,
       },
       identity: active.length === 1 ? active[0] : undefined,
       // core planner는 metadata.resetCreditCredentialId로 계정을 식별한다. usage-server는 이 필드를

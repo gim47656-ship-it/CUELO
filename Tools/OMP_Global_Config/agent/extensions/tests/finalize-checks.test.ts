@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, watch } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -8,6 +8,9 @@ import { Process } from "@oh-my-pi/pi-natives";
 import { FINALIZE_CHECKS_CONFIG, finalizeChecksNote, runFinalizeChecks } from "../lib/finalize-checks";
 import { spawnExec } from "../lib/cross-review";
 
+// Most cases take ~0.1 s alone, but spawn many git processes; under parallel ci-local load one `git add` took 5 s and bun's
+// default 5 s limit killed it. Cases with their own limit below keep it.
+setDefaultTimeout(30_000);
 const roots: string[] = [];
 const appTrust = Symbol.for("cuelo.finalizeChecksProjectTrust");
 const bun = (script: string, ...args: string[]) => [process.execPath, "-e", script, ...args];

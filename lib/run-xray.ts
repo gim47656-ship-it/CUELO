@@ -447,11 +447,13 @@ const SHELL_ERROR_MARKERS = [
 // bash.ts(node_modules/@oh-my-pi/pi-coding-agent/src/tools/bash.ts)가 만드는 위치에만 맞춘다. 명령 출력이
 // 같은 문구를 찍어도 흉내 내지 못하게 한다.
 // - 종료 줄: `#buildCompletedResult`(727행)가 출력 뒤 `"", "Command exited with code N"`을 마지막 줄로 붙인다.
-// - `[Command cancelled]`: 로컬 실행기가 출력 맨 앞에 붙인다(681-685행, 1600-1606행). 뒤에 capture notice가 붙을 수 있다.
-// - `[Command aborted]`: 앞 표지가 없을 때 출력 뒤 `"\n\n[Command aborted]"`로 붙이고(685행), 출력이 없으면 `Command aborted`
-//   한 줄이다. 둘 다 뒤에 `\n\n[capture notice]`가 올 수 있다.
+// - 취소 표지: 로컬 실행기가 출력 맨 앞에 붙인다. 코어 19.3.0부터 `[cancelled]`, 그 전에는 `[Command cancelled]`다.
+//   뒤에 capture notice가 붙을 수 있다.
+// - 중단 표지: 앞 표지가 없을 때 출력 뒤 `"\n\n[aborted]"`로 붙이고, 출력이 없으면 `[aborted]` 한 줄이다(19.3.0).
+//   그 전에는 `"\n\n[Command aborted]"`와 `Command aborted` 한 줄이었다. 둘 다 뒤에 `\n\n[capture notice]`가 올 수 있다.
 const EXIT_CODE_LINE = /(?:^|\n)Command exited with code (\d+)\s*$/;
-const ABORTED_TAIL = /(?:^Command aborted|\n\n\[Command aborted\])(?:\n\n\[[^\n]*\])?\s*$/;
+const CANCELLED_HEAD = /^\[(?:Command )?cancelled\]/;
+const ABORTED_TAIL = /(?:^Command aborted|^\[aborted\]|\n\n\[(?:Command )?aborted\])(?:\n\n\[[^\n]*\])?\s*$/;
 
 /** `cd`는 실패하면 `No such file or directory` 같은 표지를 남기므로, 그 뒤 `&&`의 검사가 돌았는지 출력으로 가릴 수 있다. */
 const CD_COMMAND = /^cd(?:\s|$)/;
@@ -480,7 +482,7 @@ export function classifyToolError(toolName: string, command: string | null, text
   if (toolName !== "bash") return "failed";
   // 실제 중단·취소 결과에는 종료 줄이 없다. 종료 줄이 있으면 명령이 표지를 흉내 낸 것이다.
   const exit = EXIT_CODE_LINE.exec(text);
-  if (!exit && (text.startsWith("[Command cancelled]") || ABORTED_TAIL.test(text))) return "cancelled";
+  if (!exit && (CANCELLED_HEAD.test(text) || ABORTED_TAIL.test(text))) return "cancelled";
   if (!command || exit?.[1] !== "1") return "failed";
   if (SHELL_ERROR_MARKERS.some((marker) => text.includes(marker))) return "failed";
   const segments = splitSimpleCommands(command);

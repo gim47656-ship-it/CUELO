@@ -3958,16 +3958,19 @@ console.log("\n[34] live.voice — Codex v3 목소리(haetsal·hanul 등)를 받
 {
 	const { cfgLiveVoice } = await import(`${CORE}/live/settings.ts`);
 	const { DEFAULT_LIVE_VOICE, LIVE_VOICE_OPTIONS } = await import(`${CORE}/live/voices.ts`);
-	// 18.22.1: live.voice became a free string (custom live endpoints take other names); the option list stays as suggestions.
-	const freeVoice = !(await Bun.file(`${CORE}/live/voices.ts`).text()).includes("LIVE_VOICE_VALUES");
+	// 18.22.1: live.voice became a free string; the list is still offered as suggestions.
+	const voicesSource = await Bun.file(`${CORE}/live/voices.ts`).text();
+	const freeVoice = !voicesSource.includes("LIVE_VOICE_VALUES");
+	const upstreamV3 = voicesSource.includes('{ value: "marin", label: "Marin" }');
 	const values = LIVE_VOICE_OPTIONS.map(({ value }: { value: string }) => value);
 	const v1 = ["arbor", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale"];
 	const v3Only = ["aube", "bubbie", "haetsal", "hanul", "himari", "leher", "miko", "neer", "porto", "rindo", "rio", "rivage", "selva", "sonna", "tinta", "viola"];
-	check(
-		"기존 아홉 목소리 순서와 기본값 sol 은 그대로이고 v3 열여섯 개가 뒤에 붙는다",
-		DEFAULT_LIVE_VOICE === "sol" && JSON.stringify(values) === JSON.stringify([...v1, ...v3Only]),
-		JSON.stringify(values),
-	);
+	const expected = upstreamV3 ? [...v1, ...v3Only, "marin"].sort() : [...v1, ...v3Only];
+	check("버전별 목소리 목록과 기본값 sol 을 유지한다",
+		DEFAULT_LIVE_VOICE === "sol" && JSON.stringify(values) === JSON.stringify(expected), JSON.stringify(values));
+	check("haetsal·hanul 의 한국어 표기를 유지한다",
+		LIVE_VOICE_OPTIONS.find(({ value }: { value: string }) => value === "haetsal")?.label === "Haetsal (햇살)" &&
+		LIVE_VOICE_OPTIONS.find(({ value }: { value: string }) => value === "hanul")?.label === "Hanul (하늘)");
 	check("live.voice 는 haetsal·hanul 을 포함한 v3 값을 모두 받는다", [...v1, ...v3Only].every(value => cfgLiveVoice.accepts(value)));
 	check("live.voice 는 haetsal 을 텍스트로도 받는다", cfgLiveVoice.parse("haetsal") === "haetsal");
 	if (!freeVoice) {

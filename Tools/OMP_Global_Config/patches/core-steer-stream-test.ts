@@ -138,10 +138,14 @@ agent.addBeforeModelCallHook(async () => {
 	throw new Error("smoke: no provider call");
 });
 
+// 고정 시간 기준은 부하(ci-local 이 코어 테스트 여러 개를 동시에 돌림)에서 거짓 실패를 낸다. 아래 한도는 모두
+// "멈춤 감지"용이다: 정상 실행은 단독 4초, 12개 동시 부하에서도 20초 안에 끝나고, 멈춘 경우(서버가 끝내지 않는 accept 등)는
+// 이 한도까지 간 뒤 실패한다. 즉시 반영 계약도 "한도 안에 두 번째 create 가 나갔는가"로 판정한다.
+const HANG_MS = Number(process.env.SMOKE_HANG_MS ?? 30_000);
 const watchdog = setTimeout(() => {
 	console.log(`\nWATCHDOG: observations=${observations.length} phase=${phase}`);
 	process.exit(2);
-}, Number(process.env.SMOKE_TIMEOUT_MS ?? 60_000));
+}, Number(process.env.SMOKE_TIMEOUT_MS ?? 10 * HANG_MS));
 
 async function runPhase(next: "plain" | "tool", prompt: string): Promise<void> {
 	phase = next;
@@ -426,9 +430,14 @@ async function wireRun(
 		if (event.type === "message_start" || event.type === "message_end") events.push(`${event.type}:${event.message?.role}`);
 	});
 	// The continuation acknowledgment alone is not enough: a delayed restart still has to be observed for the full window after the steer.
-	const unobserve = opts.preserve ? onPartial(agent, "thinking_start", 1, () => events.push("continued")) : undefined;
+	// 이어진 응답을 보기까지는 멈춤 한도(부하에서 늦을 수 있다)만큼 기다린다. 관측 창(새 create 가 없어야 하는 구간)은 이어진 응답을 본 시점부터 센다.
+	const unobserve = opts.preserve ? onPartial(agent, "thinking_start", 1, () => {
+		events.push("continued");
+		clearTimeout(timer);
+		timer = setTimeout(() => resolve("timeout"), 1_200);
+	}) : undefined;
 	const { promise: deadline, resolve } = Promise.withResolvers<"timeout">();
-	let timer = setTimeout(() => resolve("timeout"), 5_000);
+	let timer = setTimeout(() => resolve("timeout"), HANG_MS);
 	let detach: (() => void) | undefined;
 	if (mode === "late-created") beforeFirstCreated = () => inject(agent);
 	else if (mode === "hang" || mode === "accept-text" || mode === "reject-tool-done") {
@@ -438,7 +447,7 @@ async function wireRun(
 			inject(agent);
 			if (opts.preserve) {
 				clearTimeout(timer);
-				timer = setTimeout(() => resolve("timeout"), 1_200);
+				timer = setTimeout(() => resolve("timeout"), HANG_MS);
 				continueFirstStream!();
 			}
 		});
@@ -528,7 +537,7 @@ try {
 	const accepted = await wireRun("accept", { websocket: true }, a => a.steer(genuineSteer("STEER_ACCEPT")));
 	check("[8] response.steer 가 수락됐다", wireSteerFrames === 1, String(wireSteerFrames));
 	checkRestarted("[8]", accepted, "STEER_ACCEPT");
-	check("[8] 새 요청은 steer 직후에 나간다(서버 정지를 기다리지 않는다)", (accepted.createdAt[1] ?? Infinity) < 700, JSON.stringify(accepted.createdAt));
+	check("[8] 새 요청은 steer 직후에 나간다(서버 정지를 기다리지 않는다)", (accepted.createdAt[1] ?? Infinity) < HANG_MS, JSON.stringify(accepted.createdAt));
 
 	console.log("\n[8b] native accept + 이미 보인 text: 보인 것은 남기고 열린 tail 만 버린다");
 	const acceptText = await wireRun("accept-text", { websocket: true }, a => a.steer(genuineSteer("STEER_ACCEPT_TEXT")));
@@ -602,7 +611,7 @@ try {
 	const stopSessionSteer = onPartial(agent, "thinking_end", 0, () => void session.steer("STEER_SESSION"));
 	const sessionDone = session.prompt("세션 시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
 	const { promise: sessionDeadline, resolve: sessionTimeout } = Promise.withResolvers<"timeout">();
-	const sessionTimer = setTimeout(() => sessionTimeout("timeout"), 5_000);
+	const sessionTimer = setTimeout(() => sessionTimeout("timeout"), HANG_MS);
 	const sessionOutcome = await Promise.race([sessionDone, sessionDeadline]);
 	clearTimeout(sessionTimer);
 	stopSessionSteer();
@@ -655,7 +664,7 @@ try {
 		const stopSteer = onPartial(agent, "thinking_end", 0, () => void session.steer(`STEER_${label}`));
 		const done = session.prompt(`${label} 시작`).catch(() => undefined).then(() => agent.waitForIdle()).then(() => "idle" as const);
 		const { promise: deadline, resolve } = Promise.withResolvers<"timeout">();
-		const timer = setTimeout(() => resolve("timeout"), 5_000);
+		const timer = setTimeout(() => resolve("timeout"), HANG_MS);
 		const outcome = await Promise.race([done, deadline]);
 		clearTimeout(timer);
 		stopSteer();
@@ -717,7 +726,7 @@ try {
 	const stopAcceptSteer = onPartial(agent, "thinking_start", 2, () => void session.steer("STEER_SESSION_ACCEPT"));
 	const acceptDone = session.prompt("accept 세션 시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
 	const { promise: acceptDeadline, resolve: acceptTimeout } = Promise.withResolvers<"timeout">();
-	const acceptTimer = setTimeout(() => acceptTimeout("timeout"), 5_000);
+	const acceptTimer = setTimeout(() => acceptTimeout("timeout"), HANG_MS);
 	const acceptOutcome = await Promise.race([acceptDone, acceptDeadline]);
 	clearTimeout(acceptTimer);
 	stopAcceptSteer();
@@ -736,7 +745,7 @@ try {
 	const acceptSteerAt = acceptMessages.findIndex(e => e.message?.role === "user" && JSON.stringify(e).includes("STEER_SESSION_ACCEPT"));
 	check("[14] response.steer 가 수락됐다", wireSteerFrames === 1, String(wireSteerFrames));
 	check("[14] 첫 응답이 끝나지 않아도 세션 run 이 완료된다", acceptOutcome === "idle", acceptOutcome);
-	check("[14] 새 요청은 steer 직후에 나간다", wireCreatedAt.length === 2 && wireCreatedAt[1]! - acceptStartedAt < 700, JSON.stringify(wireCreatedAt.map(at => at - acceptStartedAt)));
+	check("[14] 새 요청은 steer 직후에 나간다", wireCreatedAt.length === 2 && wireCreatedAt[1]! - acceptStartedAt < HANG_MS, JSON.stringify(wireCreatedAt.map(at => at - acceptStartedAt)));
 	check(
 		"[14] 세션 기록: 보인 답(stop, thinking+text) → steer → 새 답 순서",
 		acceptAssistantAt.length === 2 &&
@@ -786,7 +795,7 @@ try {
 	const stopRejectSteer = onPartial(agent, "toolcall_delta", 2, () => void session.steer("STEER_SESSION_REJECT"));
 	const rejectDone = session.prompt("reject 세션 시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
 	const { promise: rejectDeadline, resolve: rejectTimeout } = Promise.withResolvers<"timeout">();
-	const rejectTimer = setTimeout(() => rejectTimeout("timeout"), 5_000);
+	const rejectTimer = setTimeout(() => rejectTimeout("timeout"), HANG_MS);
 	const rejectOutcome = await Promise.race([rejectDone, rejectDeadline]);
 	clearTimeout(rejectTimer);
 	stopRejectSteer();

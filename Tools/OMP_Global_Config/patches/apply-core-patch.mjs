@@ -27840,6 +27840,740 @@ export async function scopeFor(session: import("../tools").ToolSession) {
 	});
 }
 
+// 2026-11-29: repair both deployed Anthropic selector bodies without dropping older upgrades.
+{
+	const repair = (entry, from, to) => {
+		const deployed = entry.patched;
+		if (deployed.split(from).length !== 2) throw new Error(`selector fix anchor: ${from}`);
+		const patched = deployed.replace(from, to);
+		for (const candidate of [entry, ...(entry.alternates ?? [])]) {
+			if (candidate.patched !== deployed) throw new Error(`selector variant: ${entry.marker}`);
+			candidate.patched = patched;
+			candidate.excludes = [...[candidate.excludes ?? []].flat(), deployed];
+		}
+		(entry.alternates ??= []).push({
+			file: entry.file, anchor: entry.anchor, marker: entry.marker,
+			requires: deployed, legacyPatched: deployed, patched,
+		});
+	};
+	repair(EDITS.find(entry => entry.patched === ANTHROPIC_LOWEST_WEEKLY_SELECTION),
+		"nowMs + OAUTH_REFRESH_SKEW_MS", "nowMs + oauthRefreshSkewMs(provider)");
+	repair(CUELO_RATIO_ENTRIES.weekly, "credentialBlockScopesForRequest(\n\t\t\tprovider,\n",
+		"credentialBlockScopesForRequest(\n");
+}
+
+// 19.3.0: port against the new upstream text without changing the 19.2.1 candidates.
+{
+	const entryFor = (file, marker) => {
+		const entries = EDITS.filter(entry => entry.file === file && entry.marker.startsWith(marker));
+		if (entries.length !== 1) throw new Error(`19.3.0 candidate: ${file} ${marker} (${entries.length})`);
+		return entries[0];
+	};
+	const swap = (text, from, to) => {
+		if (text.split(from).length !== 2) throw new Error(`19.3.0 anchor: ${JSON.stringify(from)}`);
+		return text.replace(from, () => to);
+	};
+	const alternate = (entry, discriminator, anchor, patched = anchor, marker = patched, file = entry.file) => {
+		for (const old of [entry, ...(entry.alternates ?? [])]) {
+			if (old.file === file) old.excludes = [...[old.excludes ?? []].flat(), discriminator];
+		}
+		(entry.alternates ??= []).push({ file, requires: discriminator, anchor, patched, marker });
+	};
+	const change = (file, oldMarker, discriminator, anchor, patched = anchor, marker = patched, newFile = file) =>
+		alternate(entryFor(file, oldMarker), discriminator, anchor, patched, marker, newFile);
+	const port = (file, oldMarker, discriminator, rewrite, marker) => {
+		const entry = entryFor(file, oldMarker);
+		const old = entry.alternates?.at(-1) ?? entry;
+		alternate(entry, discriminator, rewrite(old.anchor), rewrite(old.patched), marker ?? old.marker, old.file);
+	};
+	const addFor = (file, discriminator, oldAnchor, anchor, patched, marker = patched, legacyPatched) => {
+		EDITS.push({
+			file, requires: discriminator, anchor, patched, marker, legacyPatched,
+			alternates: [{ file, excludes: discriminator, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }],
+		});
+	};
+
+	const loop = "../pi-agent-core/src/agent-loop.ts";
+	const unresolved = "let unresolvedToolCallIds: string[] | undefined;";
+	port(loop, "18.3.0 keeps the run-loop tool result branch inline", unresolved, text =>
+		swap(text, "\t\t\t\tconst additionalMessages: AgentMessage[] = [];", `\t\t\t\tconst additionalMessages: AgentMessage[] = [];\n\t\t\t\t${unresolved}`));
+	const ownChecks = "Tasks NEVER run full builds or whole test suites mid-flight; you run those once at the join. A check scoped to the task's own files that finishes in seconds is fine.";
+	const taskEntry = entryFor("src/prompts/tools/task.md", " Validation ownership:");
+	alternate(taskEntry, "{{#if tools.length}} (tools:", ownChecks, taskEntry.alternates.at(-1).patched);
+
+	const affinity = "../pi-ai/src/auth/affinity.ts";
+	const generation = "readonly pinGeneration?: string;";
+	const affinityPort = (marker, from, to) => port(affinity, marker, generation, text => swap(text, from, to));
+	affinityPort("/** Validated character-summon label.", "\texplicit?: true;",
+		"\texplicit?: true;\n\t/** Identifies one explicit pin: a new pin mints it, re-recording the pinned credential keeps it. */\n\treadonly pinGeneration?: string;");
+	port(affinity, "...(keptExactLabel ? { exactLabel: keptExactLabel } : {}),", generation, text => {
+		// Insert after the shared signature line; generation and label are independent identities.
+		text = swap(text, "const isExplicit = explicit || (sameCredential && previous?.explicit === true);",
+			"const isExplicit = explicit || (sameCredential && previous?.explicit === true);\n\t\tconst pinGeneration = explicit ? crypto.randomUUID() : isExplicit ? previous?.pinGeneration : undefined;");
+		return swap(text, "...(isExplicit ? { explicit: true as const } : {}),",
+			"...(isExplicit ? { explicit: true as const } : {}),\n\t\t\t...(pinGeneration === undefined ? {} : { pinGeneration }),");
+	});
+	affinityPort('typeof val.exactLabel === "string"', "...(val.explicit === true ? { explicit: true } : {}),",
+		"...(val.explicit === true ? { explicit: true } : {}),\n\t\t\t\t\t...(val.pinGeneration === undefined ? {} : { pinGeneration: val.pinGeneration }),");
+	affinityPort("a label-only change must rewrite the row", "\tlastUsedAtMs: number;", "\tpinGeneration?: string;\n\tlastUsedAtMs: number;");
+	port(affinity, "\t\t\tpersisted.exactLabel === keptExactLabel &&\n", generation, text =>
+		swap(swap(text, "persisted.explicit === isExplicit &&", "persisted.explicit === isExplicit &&\n\t\t\tpersisted.pinGeneration === pinGeneration &&"),
+			"explicit: isExplicit,", "explicit: isExplicit,\n\t\t\t\tpinGeneration,"));
+	affinityPort("\t\t\t\t\t\texactLabel: sessionVal.exactLabel,", "explicit: val.explicit === true,", "explicit: val.explicit === true,\n\t\t\t\t\t\tpinGeneration: val.pinGeneration,");
+
+	// Preserve effective state over settings while retaining the upstream subagent ceiling.
+	const memoryPrompt = "src/prompts/system/mnemopi-instructions.md";
+	const memoryConditional = "{{#if autoRetain}}\n- Automatic retention of completed turns is enabled for this session.\n{{else}}\n- Turns are not retained automatically: a memory is kept only when it is stored on purpose, as with `retain`.\n{{/if}}";
+	const memoryEntry = entryFor("src/mnemopi/backend.ts", "function staticInstructions(autoRetain");
+	const memoryGuide = "{{#if autoRetain}}Durable facts retained automatically.{{else}}NO automatic turn storage; only explicit retain/learn.{{/if}}";
+	memoryEntry.alternates.push({ file: memoryPrompt, marker: memoryGuide, anchor: memoryConditional, patched: memoryGuide });
+	const memoryBackend = "src/mnemopi/backend.ts";
+	const memoryRender = "const parts = [renderMnemopiInstructions(settings, subagent)];";
+	change(memoryBackend, "staticInstructions(primary?.config.autoRetain", "const subagent = (taskDepth ?? 0) > 0",
+		memoryRender, "const parts = [renderMnemopiInstructions(settings, subagent, primary?.config.autoRetain)];");
+	const memoryStateFile = "src/mnemopi/state.ts";
+	const memoryState = "const instructions = renderMnemopiInstructions(this.session.settings, this.aliasOf !== undefined);";
+	const renderer = "export function renderMnemopiInstructions(settings: Settings, subagent: boolean): string {";
+	change(memoryBackend, "const instructions = staticInstructions(", "renderMnemopiInstructions(this.session.settings,", memoryState,
+		"const instructions = renderMnemopiInstructions(this.session.settings, this.aliasOf !== undefined, this.config.autoRetain);",
+		undefined, memoryStateFile);
+	addFor(memoryStateFile, "function renderMnemopiInstructions(", "export class MnemopiSessionState",
+		`${renderer}\n\treturn prompt.render(mnemopiInstructions, { autoRetain: !subagent && cfgMnemopiAutoRetain.get(settings) });`,
+		"export function renderMnemopiInstructions(settings: Settings, subagent: boolean, autoRetain?: boolean): string {\n\treturn prompt.render(mnemopiInstructions, { autoRetain: !subagent && (autoRetain ?? cfgMnemopiAutoRetain.get(settings)) });",
+		"function renderMnemopiInstructions(settings: Settings, subagent: boolean, autoRetain?");
+
+	const daemon = "src/daemon/client.ts";
+	const breakaway = "spawnBreakaway({ application, args, env, cwd });";
+	const daemonEnv = "\tconst env = workerEnvFromParent();\n\tif (process.platform === \"win32\") {";
+	change("src/launch/broker.ts", "brokerDroppedHostEnv.add(name);", breakaway, daemonEnv,
+		swap(daemonEnv, "\n\tif", "\n\tfor (const name of hostNextServerEnvUnsets(env, {})) delete env[name];\n\tif"),
+		"for (const name of hostNextServerEnvUnsets(env, {})) delete env[name];", daemon);
+	const edit = "src/edit/index.ts";
+	const editCall = "const call: EditCall = {";
+	port(edit, "\t\t// HANSE: seen-line probe store", editCall, text => swap(text,
+		"\t\tconst native = new EditSession(\n",
+		"\t\tconst call: EditCall = {\n\t\t\tresolveContext,\n\t\t\targsJson: () => \"{}\",\n\t\t\targsVersion: 0,\n\t\t\tapplying: false,\n\t\t\tfetched: new Map(),\n\t\t\tdeferred: new Set(),\n\t\t};\n\t\tconst native = new EditSession(\n"));
+	port(edit, "// HANSE: carry seen lines across the edit", editCall, text =>
+		swap(text, "aggregateDetails(outcome.files, this.mode);", "aggregateDetails(outcome.files, this.mode, checkoutNotices);"));
+	const cascade = "src/tools/jfind/cascade.ts";
+	const findRun = entryFor(cascade, "// HANSE: lexRanked keeps the capped-out tail for the hierarchical directory pass");
+	const findTail = "\t\tthis.stats.fileBytes += sketchSentBytes;\n";
+	const oldReadCount = "\t\tthis.stats.filesRead += files.length - results.size;\n";
+	alternate(findRun, "this.stats.filesRead = files.length;",
+		swap(findRun.alternates.at(-1).anchor, oldReadCount, findTail),
+		swap(findRun.alternates.at(-1).patched, oldReadCount, findTail), findRun.marker);
+
+	const readyNotice = '\t\t} else if (ready !== undefined) {\n\t\t\tpendingNotices.push("[ready ignored: needs name]");';
+	change("src/tools/bash.ts", "// HANSE: env without a service name", 'pendingNotices.push("[ready ignored: needs log or port]");', readyNotice,
+		swap(readyNotice, "[ready ignored: needs name]", "Ignored ready: service-only, and no service name was given."));
+	const todo = "src/tools/todo.ts";
+	const continuations = "const [firstLine, ...continuations] = task.content.split";
+	port(todo, "const afterNote = ", continuations, text => swap(text, "${task.content}", "${firstLine}"), "const afterNote = ");
+	const todoRead = entryFor(todo, "// CUELO: todo dependency metadata comments are order-independent");
+	const oldTodoRead = todoRead.alternates.at(-1);
+	const contentLine = '\t\tconst contentLines = [taskMatch[2] ?? ""];';
+	const parsedMetadata = oldTodoRead.patched
+		.slice(oldTodoRead.patched.indexOf("// CUELO:"), oldTodoRead.patched.indexOf("\t\t\tconst parsedTask:"))
+		.replaceAll("\n\t\t\t", "\n\t\t")
+		.replace("Line ${lineNum + 1}", "Line ${taskLine}")
+		.replace("rawContent = metadata[1].trim();", "rawContent = metadata[1];");
+	alternate(todoRead, "TODO_CONTINUATION_INDENT", contentLine,
+		`\t\tlet rawContent = taskMatch[2] ?? "";\n\t\t${parsedMetadata}\tconst contentLines = [rawContent];`,
+		"// CUELO: todo dependency metadata comments are order-independent");
+	const contentPush = "\t\tcurrentPhase.tasks.push({ content, status });";
+	EDITS.push({
+		file: todo, requires: "TODO_CONTINUATION_INDENT", anchor: contentPush,
+		marker: "currentPhase.tasks.push({ content, status, ...(dependsOn ? { dependsOn } : {}) });",
+		patched: "\t\tcurrentPhase.tasks.push({ content, status, ...(dependsOn ? { dependsOn } : {}) });",
+		alternates: [{ file: todo, excludes: "TODO_CONTINUATION_INDENT", marker: "const phases: TodoPhase[] = [];", anchor: "const phases: TodoPhase[] = [];", patched: "const phases: TodoPhase[] = [];" }],
+	});
+
+	const modelControls = "src/session/model-controls.ts";
+	port(modelControls, "function raiseToAutoThinkingFloor(", "cfgTiers", text => {
+		const oldTiers = "\tcfgTierAnthropic,\n\tcfgTierGoogle,\n\tcfgTierOpenai,";
+		if (text.includes("cfgProvidersAutoThinkingMaxEffort,")) return swap(text, oldTiers, "\tcfgTiers,");
+		return swap(text, `import {\n\tcfgDefaultThinkingLevel,\n\tcfgProvidersFireworksTier,\n${oldTiers}\n} from "./settings";`,
+			'import { cfgDefaultThinkingLevel, cfgProvidersFireworksTier, cfgTiers } from "./settings";');
+	}, "function raiseToAutoThinkingFloor(");
+
+	const catalog = "../pi-catalog/src/compat/rules.json";
+	const catalogOld = entryFor(catalog, '{"source":"classes/anthropic.kdl:61"').alternates.at(-1).anchor;
+	const catalogNew = swap(catalogOld, 'classes/anthropic.kdl:248', 'classes/anthropic.kdl:252');
+	change(catalog, '{"source":"classes/anthropic.kdl:61"', catalogNew, catalogNew);
+	const builtCli = "dist/cli.js";
+	const advisors = 'if(!c.endsWith(".jsonl")||a.includes(".bak")||!r.includeAdvisors&&ate(c))continue';
+	change(builtCli, 'if(!o.endsWith(".jsonl")||o.includes(".bak")||o==="__advisor.jsonl"', advisors, advisors);
+
+	// Snapshot options still flow through the new async job access object; cancellation stays native.
+	const runner = "src/extensibility/extensions/runner.ts";
+	const asyncAccess = "#asyncJobs?: ExtensionAsyncJobAccess;";
+	change(runner, "import type { AsyncJobSnapshot, AsyncJobSnapshotOptions }", asyncAccess,
+		'import type { SendUserMessageOptions } from "../../session/agent-session";');
+	change(runner, "\t#getAsyncJobSnapshotFn: (options?", asyncAccess, asyncAccess);
+	change(runner, "\t\tgetAsyncJobSnapshot?: (options?", asyncAccess, "asyncJobs?: ExtensionAsyncJobAccess,");
+	const getSnapshot = "\t\t\tgetAsyncJobSnapshot: () => this.#asyncJobs?.getSnapshot() ?? null,";
+	change(runner, "\t\t\tgetAsyncJobSnapshot: options", asyncAccess, getSnapshot,
+		swap(getSnapshot, "() => this.#asyncJobs?.getSnapshot()", "options => this.#asyncJobs?.getSnapshot(options)"));
+	const sdk = "src/sdk.ts";
+	const snapshotCallback = "\t\t\t\tgetSnapshot: () => (hasSession ? session.getAsyncJobSnapshot() : null),";
+	change(sdk, "\t\t\toptions => (hasSession ? session.getAsyncJobSnapshot", "\t\t\t\tcancel: id => hasSession && session.cancelAsyncJob(id),",
+		snapshotCallback, swap(snapshotCallback, "() => (hasSession ? session.getAsyncJobSnapshot()", "options => (hasSession ? session.getAsyncJobSnapshot(options)"));
+	const extensionTypes = "src/extensibility/extensions/types.ts";
+	const snapshotAccess = "\tgetSnapshot(): AsyncJobSnapshot | null;";
+	const snapshotAccessPatched = "\tgetSnapshot(options?: AsyncJobSnapshotOptions): AsyncJobSnapshot | null;";
+	EDITS.push({
+		file: extensionTypes, anchor: snapshotAccess, patched: snapshotAccessPatched, marker: snapshotAccessPatched,
+		alternates: [{ file: extensionTypes, excludes: "export interface ExtensionAsyncJobAccess", anchor: "export interface ExtensionContext {",
+			patched: "export interface ExtensionContext {", marker: "export interface ExtensionContext {" }],
+	});
+
+	const voices = "src/live/voices.ts";
+	const koreanVoices = '\t{ value: "haetsal", label: "Haetsal" },\n\t{ value: "hanul", label: "Hanul" },';
+	const labels = text => swap(swap(text, '"Haetsal"', '"Haetsal (햇살)"'), '"Hanul"', '"Hanul (하늘)"');
+	change(voices, "\t// CUELO: Codex realtime v3 voices", '{ value: "aube", label: "Aube" },\n\t{ value: "breeze"', koreanVoices, labels(koreanVoices));
+	const builtVoices = '{value:"haetsal",label:"Haetsal"},{value:"hanul",label:"Hanul"}';
+	change(builtCli, '{value:"haetsal",label:"Haetsal (햇살)"}', '{value:"aube",label:"Aube"},{value:"breeze"', builtVoices, labels(builtVoices));
+
+	const bashDetails = "src/tools/details/bash.ts";
+	const exitNotice = "return `Command exited with code ${exitCode}`;";
+	const newExitNotice = "return `[exit code ${exitCode}]`;";
+	addFor(bashDetails, "function formatExitCodeNotice(", exitNotice, newExitNotice,
+		`/* CUELO answer-status footer */ ${exitNotice}`, "/* CUELO answer-status footer */");
+	// Both releases have the same helper signature. Differentiate their equivalent patched/old text.
+	const exitEntry = EDITS.at(-1);
+	delete exitEntry.requires;
+	exitEntry.alternates[0].excludes = exitEntry.marker;
+	const exitBash = entryFor("src/tools/bash.ts", "Model-visible exit status for every observed exit code");
+	const oldExit = exitBash.alternates.at(-1);
+	alternate(exitBash, 'bashSessionTag } from "../exec/session-processes";', oldExit.anchor,
+		swap(oldExit.patched, ' && !shaped?.text?.startsWith("[exit code ")', ""), oldExit.marker);
+
+	const tools = "src/tools/index.ts";
+	const registry = "src/tools/registry.ts";
+	for (const marker of ["\tconnectMCPServerForEval?", "\t/** Names currently authorized", "scopeMaker?: boolean;"]) {
+		const entry = entryFor(tools, marker);
+		const old = entry.alternates?.at(-1) ?? entry;
+		alternate(entry, "getAdvertisedEvalToolNames?:", old.anchor, old.patched, old.marker, registry);
+	}
+	const bash = "src/tools/bash.ts";
+	const bashImport = 'import { BASH_SESSION_ENV, bashSessionTag } from "../exec/session-processes";';
+	change(bash, "// CUELO: sandbox runtime imports", bashImport,
+		'import { applyDirenvPreflight, type BashResult, executeBash, sessionShellEnv } from "../exec/bash-executor";',
+		entryFor(bash, "// CUELO: sandbox runtime imports").alternates.at(-1).patched, "// CUELO: sandbox runtime imports");
+
+	// Retain explicit cwd in all Bash modes. An in-command cd is relative to that
+	// cwd; only hoist a leading cd when there is no explicit base directory.
+	const bash1930 = bashImport;
+	for (const name of ["Base", "WithAsync", "WithService", "WithAsyncAndService"]) {
+		const header = `const bashSchema${name} = type({`;
+		addFor(bash, bash1930, header, header, `${header}\n\t"cwd?": "string",`);
+	}
+	for (const [anchor, patched] of [
+		["export interface BashToolInput {\n\tcommand: string;", "export interface BashToolInput {\n\tcommand: string;\n\tcwd?: string;"],
+		["\t\t\tcommand: rawCommand,\n\t\t\ttimeout: rawTimeout,", "\t\t\tcommand: rawCommand,\n\t\t\tcwd: rawCwd,\n\t\t\ttimeout: rawTimeout,"],
+		["let cwd: string | undefined;\n\t\tconst cd = extractLeadingCdTarget(command);",
+			"let cwd = blankToUndefined(rawCwd);\n\t\tconst cd = cwd === undefined ? extractLeadingCdTarget(command) : null;"],
+	]) addFor(bash, bash1930, "export interface BashToolInput {", anchor, patched);
+
+	const shellBridge = "src/eval/shell-bridge.ts";
+	const bridge1930 = 'import { extractLeadingCdTarget } from "../tools/shell-tokenize";';
+	const bridgeOld = 'export const EVAL_SHELL_BRIDGE_NAME = "__shell__";';
+	for (const [anchor, patched] of [
+		[bridge1930, `${bridge1930}\nimport { resolveToCwd } from "../tools/path-utils";`],
+		["const { command, timeout } = args;", 'const { command, cwd, timeout } = args;\n\tif (cwd !== undefined && typeof cwd !== "string") throw new ToolError("sh() cwd must be a string");'],
+		["\t\tcwd: session.cwd,", "\t\tcwd: cwd ? resolveToCwd(cwd, session.cwd) : session.cwd,"],
+	]) addFor(shellBridge, bridge1930, bridgeOld, anchor, patched);
+	const jsPrelude = "src/eval/js/shared/prelude.txt";
+	const jsSh = 'args = { ...optionsArg("sh", rest[0], rest.slice(1), ["timeout"], "{ timeout }"), command };';
+	const jsCwd = swap(swap(jsSh, '["timeout"]', '["cwd", "timeout"]'), '"{ timeout }"', '"{ cwd, timeout }"');
+	// In the preludes the removed signature is the only discriminator, so the
+	// new marker is distinct from the old (equivalent) cwd implementation.
+	EDITS.push({
+		file: jsPrelude, anchor: jsSh, patched: `/* CUELO explicit sh cwd */ ${jsCwd}`, marker: "/* CUELO explicit sh cwd */",
+		alternates: [{ file: jsPrelude, excludes: "/* CUELO explicit sh cwd */", anchor: jsCwd, patched: jsCwd, marker: jsCwd }],
+	});
+	const pyPrelude = "src/eval/py/prelude.py";
+	const pySh = "def sh(command: str, timeout: float | None = None) -> str:";
+	const pyCwdOld = "def sh(command: str, cwd: str | Path | None = None, timeout: float | None = None) -> str:";
+	const pyCwd = "def sh(command: str, timeout: float | None = None, *, cwd: str | Path | None = None) -> str:";
+	const pyArgs = '        args = {"command": command}\n        if timeout is not None:';
+	const pyCwdArgs = '        args = {"command": command}\n        if cwd is not None:\n            args["cwd"] = str(cwd)\n        if timeout is not None:';
+	const pyMarker = "# CUELO explicit sh cwd";
+	EDITS.push({
+		file: pyPrelude, anchor: pySh, patched: `${pyCwd}  ${pyMarker}`, marker: `${pyCwd}  ${pyMarker}`,
+		legacyPatched: `${pyCwdOld}  ${pyMarker}`,
+		alternates: [{ file: pyPrelude, excludes: pyMarker, anchor: pyCwdOld, patched: pyCwdOld, marker: pyCwdOld }],
+	}, {
+		file: pyPrelude, anchor: pyArgs, patched: `${pyCwdArgs.replace('if cwd is not None:', `if cwd is not None:  ${pyMarker} args`)}`,
+		marker: `${pyMarker} args`,
+		alternates: [{ file: pyPrelude, excludes: `${pyMarker} args`, anchor: pyCwdArgs, patched: pyCwdArgs, marker: pyCwdArgs }],
+	});
+
+	const manager = "src/mcp/manager.ts";
+	const startupMcp = "options?.startup,\n\t\t);";
+	const startupConnect = "const result = await this.connectServers(\n\t\t\tconfigs,\n\t\t\tsources,\n\t\t\toptions?.onStatus,\n\t\t\toptions?.startupTimeoutMs,\n\t\t\toptions?.startup,\n\t\t);";
+	const deferringConnect = swap(startupConnect, "this.connectServers(", "this.#connectOrDefer(");
+	change(manager, "\t\tconst result = await this.#connectOrDefer", startupMcp, startupConnect, deferringConnect, deferringConnect);
+	const deferHelper = entryFor(manager, "\t * are ignored. An already-aborted signal");
+	const mcpPrior = deferHelper.alternates.at(-1);
+	const deferBody = swap(mcpPrior.patched, "\t\tstartupTimeoutMs?: number,", "\t\tstartupTimeoutMs?: number,\n\t\tstartup?: boolean,");
+	alternate(deferHelper, startupMcp, mcpPrior.anchor,
+		swap(deferBody, "this.connectServers(configs, sources, onStatus, startupTimeoutMs)", "this.connectServers(configs, sources, onStatus, startupTimeoutMs, startup)"), mcpPrior.marker);
+	const mcpSetup = "const deferMCPDiscoveryForUI = enableMCP && !mcpManager && options.hasUI === true;";
+	const discovery = "\t\tconst mcpDiscoverOptions = {";
+	const setup133 = entryFor(sdk, "\t\t// Per-request selection (opt-in)");
+	alternate(setup133, mcpSetup, discovery, setup133.patched.slice(setup133.patched.indexOf("\t\t//")), setup133.marker);
+	const deferredAuth = "\t\t\t\tdeferredMCPManager.setAuthStorage(authStorage);";
+	change(sdk, "\t\t\t\tmcpManager.setDeferConnect", mcpSetup, deferredAuth,
+		`${deferredAuth}\n\t\t\t\tdeferredMCPManager.setDeferConnect(mcpSelectionPerRequest);`,
+		"deferredMCPManager.setDeferConnect(mcpSelectionPerRequest);");
+
+	const credentialStore = "../pi-ai/src/auth/sqlite-credential-store.ts";
+	const revive = entryFor(credentialStore, "\t\t\t// CUELO: an auth-failed account");
+	const insertRow = "\t\t\tif (targetId === null) this.#insertRow(providerName, serialized);";
+	alternate(revive, "#insertRow(provider: string, serialized:", insertRow,
+		revive.patched.slice(revive.patched.indexOf("\t\t\t// CUELO:"), revive.patched.indexOf("\t\t\tif (targetId === null) {"))
+			.replace(
+				/const revived = this\.#db[\s\S]*?\.run\(serialized\.credentialType, serialized\.data, serialized\.identityKey, row\.id\) as \{ changes: number \};/,
+				'this.#updateRow(row.id, serialized);\n\t\t\t\t\tconst revived = this.#db.query("UPDATE auth_credentials SET disabled_cause = NULL WHERE id = ? AND disabled_cause IS NOT NULL").run(row.id);',
+			) + insertRow, revive.marker);
+
+	const image = "src/utils/image-question.ts";
+	const activeRouting = 'if (cfgImagesQuestionRouting.get(session.settings) === "active") {';
+	const imageEntry = entryFor(image, "export const OCR_QUESTION_MARK");
+	const oldImage = imageEntry.alternates.at(-1);
+	const imageDoc = swap(oldImage.anchor, "keeps every candidate on the active model's provider.",
+		"keeps every candidate on the active model's provider;\n * `images.questionRouting: active` allows only the active model.");
+	alternate(imageEntry, activeRouting, imageDoc,
+		swap(oldImage.patched, "keeps every candidate on the active model's provider.",
+			"keeps every candidate on the active model's provider; `images.questionRouting: active` allows only the active model."),
+		imageEntry.marker);
+	port(image, "import { cfgRetryFallbackChains }", activeRouting, text =>
+		swap(text, "import { cfgImagesQuestionTimeoutMs }", "import { cfgImagesQuestionRouting, cfgImagesQuestionTimeoutMs }"));
+	const pinnedOcr = entryFor(image, "const pinnedOcrFallback =");
+	const resolvedRegistry = "\tlet model: Model<Api> | undefined;\n\tlet selectedPattern: string | undefined;";
+	const oldPinnedBody = pinnedOcr.alternates?.at(-1)?.patched ?? pinnedOcr.patched;
+	alternate(pinnedOcr, activeRouting, resolvedRegistry,
+		oldPinnedBody.slice(0, oldPinnedBody.indexOf("\tconst activeModelPattern =")) + resolvedRegistry, pinnedOcr.marker);
+
+	const evalPrompt = "src/prompts/tools/eval.md";
+	const bothJudges = "{{#ifAll py js}}`judge_batch` (Py) / `judgeBatch` (JS){{else}}{{#if py}}`judge_batch`{{else}}`judgeBatch`{{/if}}{{/ifAll}}";
+	const evalEntry = entryFor(evalPrompt, "/completion: xd://eval/judge");
+	const evalPrior = evalEntry.alternates.at(-1);
+	const judges = "`{{#if py}}judge_batch{{else}}judgeBatch{{/if}}`";
+	const evalAnchor = swap(evalPrior.anchor, judges, bothJudges);
+	alternate(evalEntry, bothJudges, evalAnchor, swap(evalPrior.patched, judges.slice(1, -1), bothJudges));
+	const eval1930 = bothJudges;
+	for (const [anchor, patched, legacy] of [
+		["sh(command, timeout?); JS: await sh", "sh(command, timeout?, *, cwd?); JS: await sh", "sh(command, cwd?, timeout?); JS: await sh"],
+		["sh(command, timeout?) — embedded", "sh(command, timeout?, *, cwd?) — embedded", "sh(command, cwd?, timeout?) — embedded"],
+		["await sh(command, { timeout? })", "await sh(command, { cwd?, timeout? })"],
+	]) addFor(evalPrompt, eval1930, "embedded bash engine", anchor, patched, patched, legacy);
+	// Select on immutable header, not the optional branches in the body being replaced.
+	const bashPrompt = "src/prompts/tools/bash.md";
+	const promptNoCwd = "Each call starts in the session cwd with `set -e` off{{#if hasPty}}";
+	const promptCwd = "Each call starts in the session cwd with `set -e` off; use `cwd`, not `cd`{{#if hasPty}}";
+	const bashPromptEntry = entryFor(bashPrompt, "Persistent bash 5.3; explicit cwd");
+	alternate(bashPromptEntry, "{{#if approvalPatternsActive}}", promptNoCwd, promptCwd, promptCwd);
+	const wait = "src/prompts/tools/wait.md";
+	const waitLine = "- A wait returned with nothing new and nothing else is left? Call `wait` right away with no other tool call: it then blocks up to {{longest}} on your jobs/services.";
+	change(wait, "- Empty result, still blocked:", "{{else if untilNews}}", waitLine,
+		"- Empty result, still blocked: wait alone now (up to {{longest}} on your own jobs/services).");
+	const commandList = "src/prompts/system/tool-command-catalog.md";
+	const commandTip = "Run `<tool-name> --help` before first use.";
+	const commandSummary = '- `{{this.name}}` — {{this.summary}}\n';
+	change("src/tools/xdev.ts", "if (!listedElsewhere?.has(name))", commandTip, commandSummary,
+		'- `{{this.name}}`\n', '- `{{this.name}}`\n', commandList);
+	const jsManager = "src/eval/js/context-manager.ts";
+	const kernelEnv = "jsKernelEnv(workerEnvFromParent())";
+	port(jsManager, "spawnCommand: scoped ??", 'import { BUN_STUB_MESSAGE, jsKernelEnv }', text => swap(text, "workerEnvFromParent()", kernelEnv),
+		"env: scoped?.env ?? jsKernelEnv(workerEnvFromParent()),");
+
+	// All four schema variants and both eval preludes are embedded in the npm bin.
+	const bundledBash = "z2a=G({command:G(\"string\"),";
+	const cliPatch = (anchor, patched, legacy) =>
+		addFor(builtCli, bundledBash, 'getAllToolNames(){return this.#d.getAllToolNames()}', anchor, patched, patched, legacy);
+	for (const schema of [bundledBash, ...["K2a", "v9u", "T9u"].map(name => `${name}=G({command:"string",`)]) {
+		cliPatch(schema, `${schema}"cwd?":"string",`);
+	}
+	const bundledCommand = "{command:t,timeout:n,name:r,ready:o,async:i,notify:s,pty:a},l,c,d,u){";
+	cliPatch(bundledCommand, swap(bundledCommand, "timeout:n,", "timeout:n,cwd:__cueloCwd,"));
+	const bundledCd = "m=this.#i(e),h,g=B8e(p),";
+	cliPatch(bundledCd, "m=this.#i(e),h=KQe(__cueloCwd),g=h===void 0?B8e(p):null,");
+	const bundledSh = "let{command:n,timeout:r}=e;if(r!==void 0";
+	cliPatch(bundledSh,
+		'let{command:n,timeout:r,cwd:__cueloCwd}=e;if(__cueloCwd!==void 0&&typeof __cueloCwd!=="string")throw new H("sh() cwd must be a string");if(r!==void 0');
+	cliPatch("await G0(n,{cwd:o.cwd,env:RH(", "await G0(n,{cwd:__cueloCwd?nr(__cueloCwd,o.cwd):o.cwd,env:RH(");
+	const bundledJsSh = 'optionsArg("sh", rest[0], rest.slice(1), ["timeout"], "{ timeout }")';
+	cliPatch(bundledJsSh, swap(swap(bundledJsSh, '["timeout"]', '["cwd", "timeout"]'), '"{ timeout }"', '"{ cwd, timeout }"'));
+	cliPatch(pySh, pyCwd, pyCwdOld);
+	cliPatch(pyArgs, pyCwdArgs);
+	cliPatch(promptNoCwd, promptCwd);
+	for (const [from, to, legacy] of [
+		["sh(command, timeout?); JS: await sh", "sh(command, timeout?, *, cwd?); JS: await sh", "sh(command, cwd?, timeout?); JS: await sh"],
+		["sh(command, timeout?) \\u2014 embedded", "sh(command, timeout?, *, cwd?) \\u2014 embedded", "sh(command, cwd?, timeout?) \\u2014 embedded"],
+		["await sh(command, { timeout? })", "await sh(command, { cwd?, timeout? })"],
+	]) cliPatch(from, to, legacy);
+	cliPatch('function XG(e){return`[exit code ${e}]`}', 'function XG(e){return`Command exited with code ${e}`}');
+	cliPatch('if(o&&!i?.text?.startsWith("[exit code "))s.push("",XG(r));', 'if(o)s.push("",XG(r));');
+}
+
+// Keep explicit SDK/CLI selections separate from transient mode changes and tool mounts.
+// The web picker keeps its existing entry and remains authoritative on the web.
+{
+	const add = (file, anchor, patched, legacyPatched) => EDITS.push({ file, anchor, patched, marker: patched, legacyPatched });
+	const addVariants = ([first, ...alternates]) => EDITS.push({ ...first, alternates });
+	const upgradeStartup = (candidate, patched) => {
+		const previous = candidate.patched;
+		return [
+			{ ...candidate, patched, marker: patched, excludes: previous },
+			{ ...candidate, patched, marker: patched, requires: previous, legacyPatched: previous },
+		];
+	};
+	const manager = "src/session/session-manager.ts";
+	const appendCustom = "\tappendCustomEntry(customType: string, data?: unknown): string {";
+	add(manager, appendCustom, `	getCueloToolSelection(): string[] | undefined {
+		const latest = this.getEntriesView().findLast(entry => entry.type === "custom" && entry.customType === "cuelo-core-tool-selection");
+		if (latest?.type !== "custom") return undefined;
+		const names: unknown = latest.data;
+		return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+	}
+
+	async setCueloToolSelection(names: readonly string[]): Promise<void> {
+		const previous = this.getCueloToolSelection();
+		if (previous?.length === names.length && previous.every((name, i) => name === names[i])) return;
+		await this.appendEntriesAtomically(() => this.appendCustomEntry("cuelo-core-tool-selection", [...names]));
+	}
+
+${appendCustom}`);
+	const sdk = "src/sdk.ts";
+	const initialOrder = "\t\tinitialToolNames = presentationOrder(initialToolNames, builtInRegistryToolNames);";
+	const startupSelection = `${initialOrder}
+		const requestedSelection = !isSubagentSession && !restrictToolNames &&
+			options.toolNames !== undefined && options.mountedToolNames === undefined
+			? normalizeToolNames(options.toolNames)
+			: undefined;
+		const selectAtStartup = requestedSelection !== undefined && requestedSelection.every(name => toolRegistry.has(name));
+		const savedToolSelection = isSubagentSession ? undefined : sessionManager.getCueloToolSelection();
+		const startupToolBaseline = initialToolNames;
+		let coreToolSelection: ReadonlySet<string> | undefined;
+		if (selectAtStartup) {
+			if (requestedSelection.length === 0) initialToolNames = [];
+			coreToolSelection = new Set(initialToolNames.filter(name => requestedSelection.includes(name)));
+		} else if (savedToolSelection !== undefined) {
+			const ceiling = restrictToolNames || options.toolNames !== undefined ? new Set(initialToolNames) : undefined;
+			coreToolSelection = new Set(ceiling ? savedToolSelection.filter(name => ceiling.has(name)) : savedToolSelection);
+			initialToolNames = initialToolNames.filter(name => coreToolSelection!.has(name));
+		}`;
+	const previousStartup = startupSelection
+		.replace("const startupToolBaseline = initialToolNames;", `const startupToolBaseline = initialToolNames;
+		const ceiling = restrictToolNames || options.toolNames !== undefined ? new Set(startupToolBaseline) : undefined;`)
+		.replace("\t\t\tconst ceiling = restrictToolNames || options.toolNames !== undefined ? new Set(initialToolNames) : undefined;\n", "");
+	addVariants(upgradeStartup({ file: sdk, anchor: initialOrder, patched: previousStartup, legacyPatched: startupSelection },
+		previousStartup
+			.replace("options.mountedToolNames === undefined", "!options.mountedToolNames?.length")
+			.replace("restrictToolNames || options.toolNames !== undefined ? new Set(startupToolBaseline) : undefined", "new Set(startupToolBaseline)")
+			.replace("ceiling ? savedToolSelection.filter(name => ceiling.has(name)) : savedToolSelection", "savedToolSelection.filter(name => ceiling.has(name))")));
+	const constructed = "\t\thasSession = true;";
+	const initialized = `${constructed}
+		session.initializeCueloToolSelection(startupToolBaseline, coreToolSelection);
+		if (selectAtStartup && coreToolSelection) {
+			await sessionManager.setCueloToolSelection([...coreToolSelection]);
+		}`;
+	add(sdk, constructed, initialized.replace("startupToolBaseline, coreToolSelection", "startupToolBaseline, coreToolSelection, ceiling"), initialized);
+	const activate = "added.push({ name, builtIn: true, activate });";
+	add(sdk, activate, "added.push({ name, builtIn: true, activate: activate && session.explicitToolSelection?.has(name) !== false });");
+	const activateCustom = "added.push({ name: entry.name, builtIn: false, activate: entry.hidden !== true });";
+	add(sdk, activateCustom, "added.push({ name: entry.name, builtIn: false, activate: entry.hidden !== true && session.explicitToolSelection?.has(entry.name) !== false });");
+	const settingsDelta = "return { added, removed, toolCommands: toolSession.toolCommands };";
+	const settingsDeltaWithCeiling = "return { added, removed, toolCommands: toolSession.toolCommands, cueloToolCeiling: ceiling };";
+	add(sdk, settingsDelta, settingsDeltaWithCeiling.replace("cueloToolCeiling: ceiling", "cueloToolBaseline: startupToolBaseline, cueloToolCeiling: ceiling"), settingsDeltaWithCeiling);
+
+	const sessionTools = "src/session/session-tools.ts";
+	const deltaDeclaration = "export interface SettingsGatedToolDelta {";
+	const deltaWithCeiling = `${deltaDeclaration}
+	readonly cueloToolCeiling?: Set<string>;`;
+	add(sessionTools, deltaDeclaration, `${deltaDeclaration}
+	readonly cueloToolBaseline?: string[];
+	readonly cueloToolCeiling?: Set<string>;`, deltaWithCeiling);
+	const applySettingsDelta = "\t\t\tawait this.#applyActiveToolsByName([...enabled], refreshPrompt);";
+	const appliedWithCeiling = `${applySettingsDelta}
+			const ceiling = delta.cueloToolCeiling;
+			if (ceiling) {
+				for (const { name, activate } of delta.added) {
+					if (activate && this.#enabledToolNames.has(name)) ceiling.add(name);
+				}
+			}`;
+	add(sessionTools, applySettingsDelta, `${applySettingsDelta}
+			const baseline = delta.cueloToolBaseline;
+			const ceiling = delta.cueloToolCeiling;
+			if (baseline && ceiling) {
+				for (const name of delta.removed) {
+					ceiling.delete(name);
+					const index = baseline.indexOf(name);
+					if (index !== -1) baseline.splice(index, 1);
+				}
+				for (const { name, activate } of delta.added) {
+					if (activate && this.#enabledToolNames.has(name)) {
+						ceiling.add(name);
+						if (!baseline.includes(name)) baseline.push(name);
+					}
+				}
+			}`, appliedWithCeiling);
+	const selectTools = `	setActiveToolsByName(toolNames: string[]): Promise<void> {
+		return this.runToolRegistryMutation(async () => {
+			await this.#applyToolPresentation(
+				normalizeToolNames(toolNames),`;
+	add(sessionTools, selectTools, `	setActiveToolsByName(toolNames: string[], ceiling?: ReadonlySet<string>): Promise<void> {
+		return this.runToolRegistryMutation(async () => {
+			const names = normalizeToolNames(toolNames);
+			await this.#applyToolPresentation(
+				ceiling ? names.filter(name => ceiling.has(name)) : names,`);
+
+	const session = "src/session/agent-session.ts";
+	const setTools = `	setActiveToolsByName(toolNames: string[]): Promise<void> {
+		return this.#tools.setActiveToolsByName(toolNames);
+	}`;
+	const toolSelection = `	#cueloToolBaseline: string[] = [];
+
+	initializeCueloToolSelection(baseline: string[], selection: ReadonlySet<string> | undefined): void {
+		this.#cueloToolBaseline = baseline;
+		this.explicitToolSelection = selection;
+	}
+
+	setActiveToolsByName(toolNames: string[], options?: { persist?: boolean }): Promise<void> {
+		if (!options?.persist || this.restrictToolNames || this.#agentKind !== "main") {
+			return this.#tools.setActiveToolsByName(toolNames);
+		}
+		return this.runToolRegistryMutation(async () => {
+			const previousTools = this.getEnabledToolNames();
+			const previousMounts = this.getMountedToolCommandNames();
+			await this.#tools.setActiveToolsByName(toolNames);
+			const names = this.getEnabledToolNames();
+			try {
+				await this.sessionManager.setCueloToolSelection(names);
+			} catch (error) {
+				await this.#tools.setActiveToolPresentation(previousTools, previousMounts);
+				throw error;
+			}
+			this.explicitToolSelection = new Set(names);
+		});
+	}`;
+	const selectionWithCeiling = toolSelection
+		.replace("#cueloToolBaseline: string[] = [];", `#cueloToolBaseline: string[] = [];
+	#cueloToolCeiling?: ReadonlySet<string>;`)
+		.replace("selection: ReadonlySet<string> | undefined): void", "selection: ReadonlySet<string> | undefined, ceiling: ReadonlySet<string> | undefined): void")
+		.replace("this.#cueloToolBaseline = baseline;", "this.#cueloToolBaseline = baseline;\n\t\tthis.#cueloToolCeiling = ceiling;");
+	addVariants(upgradeStartup({ file: session, anchor: setTools, patched: selectionWithCeiling, legacyPatched: toolSelection },
+		selectionWithCeiling
+			.replace("return this.#tools.setActiveToolsByName(toolNames);",
+				"return this.#tools.setActiveToolsByName(toolNames, options?.persist ? this.#cueloToolCeiling : undefined);")
+			.replace("await this.#tools.setActiveToolsByName(toolNames);",
+				"await this.#tools.setActiveToolsByName(toolNames, this.#cueloToolCeiling);")));
+	const declaration = "\tsetActiveToolsByName(toolNames: string[]): Promise<void>;";
+	const declarationFile = "dist/types/session/agent-session.d.ts";
+	const indent = declaration.replace("\t", "    ");
+	add(declarationFile, indent, indent.replace("toolNames: string[]", "toolNames: string[], options?: { persist?: boolean }"));
+
+	// Hot resume reuses the session's startup ceiling rather than admitting every
+	// registered tool. A narrowed selection is not written back to the transcript.
+	const previousState = "\t\tconst previousSessionState = this.sessionManager.captureState();";
+	add(session, previousState, `${previousState}
+		const previousCueloSelection = this.sessionManager.getCueloToolSelection();`);
+	const committed = "\t\t\tthis.#bash.finishSessionTransition(bashTransition, true);\n\t\t\t// Keep the old reservations during rollback;";
+	const hotResume = `			const nextCueloSelection = this.sessionManager.getCueloToolSelection();
+			if (this.#agentKind === "main" && (nextCueloSelection !== undefined || previousCueloSelection !== undefined)) {
+				const allowed = (nextCueloSelection ?? this.#cueloToolBaseline).filter(name => this.getToolByName(name) !== undefined);
+				await this.#tools.setActiveToolsByName(allowed);
+				this.explicitToolSelection = nextCueloSelection === undefined ? undefined : new Set(allowed);
+			}
+${committed}`;
+	add(session, committed, hotResume.replace("name => this.getToolByName(name) !== undefined",
+		"name => this.#cueloToolCeiling?.has(name) !== false && this.getToolByName(name) !== undefined"), hotResume);
+
+	// npm's `omp` bin executes the shipped bundle, not src/main.ts.
+	const cli = "dist/cli.js";
+	add(cli, "appendCustomEntry(e,t){", `getCueloToolSelection(){let e=this.getEntriesView().findLast(e=>e.type==="custom"&&e.customType==="cuelo-core-tool-selection");return e===void 0?void 0:Array.isArray(e.data)?e.data.filter(e=>typeof e==="string"):[]}
+async setCueloToolSelection(e){let t=this.getCueloToolSelection();if(t?.length===e.length&&t.every((t,n)=>t===e[n]))return;await this.appendEntriesAtomically(()=>this.appendCustomEntry("cuelo-core-tool-selection",e))}
+appendCustomEntry(e,t){`);
+	const configuredTools = [
+		{ order: "Mv=dit(Mv,jk);", active: "Mv", manager: "Ee", kind: "Se", session: "dt", ready: "cn=!0", bash: "me", normalize: "dg", registry: "li" },
+		{ order: "gv=hrt(gv,wA);", active: "gv", manager: "Re", kind: "ye", session: "ot", ready: "Sa=!0", bash: "pe", normalize: "lg", registry: "Rn" },
+	];
+	const bundleAlternate = (replacement, anchor, patched, legacyPatched) => ({
+		file: cli, requires: replacement.order, anchor, patched, marker: patched, legacyPatched,
+	});
+	const bundleVariants = fn => addVariants(configuredTools.flatMap(fn));
+	// En is e.restrictToolNames === true in both pristine bundles.
+	bundleVariants(v => {
+		const startup = `${v.order}
+let __cueloToolBaseline=${v.active},__cueloSavedTools=${v.kind}==="main"?${v.manager}.getCueloToolSelection():void 0,__cueloRequestedTools=${v.kind}==="main"&&!En&&e.toolNames!==void 0&&e.mountedToolNames===void 0?${v.normalize}(e.toolNames):void 0,__cueloChooseTools=__cueloRequestedTools!==void 0&&__cueloRequestedTools.every(e=>${v.registry}.has(e)),__cueloSelectedTools;
+if(__cueloChooseTools){if(__cueloRequestedTools.length===0)${v.active}=[];__cueloSelectedTools=${v.active}.filter(e=>__cueloRequestedTools.includes(e))}else if(__cueloSavedTools!==void 0){let e=new Set(__cueloSavedTools);${v.active}=${v.active}.filter(t=>e.has(t));__cueloSelectedTools=${v.active}}
+`;
+		const previous = startup.replace(",__cueloSavedTools=",
+			",__cueloToolCeiling=En||e.toolNames!==void 0?new Set(__cueloToolBaseline):void 0,__cueloSavedTools=");
+		return upgradeStartup(bundleAlternate(v, v.order, previous, startup), previous
+			.replace("En||e.toolNames!==void 0?new Set(__cueloToolBaseline):void 0", "new Set(__cueloToolBaseline)")
+			.replace("e.mountedToolNames===void 0", "!e.mountedToolNames?.length"));
+	});
+	bundleVariants(v => {
+		const anchor = `}),${v.ready},e.deferHintCompression!==!0)${v.session}.startHintCompression();`;
+		const initialized = `}),${v.ready},e.deferHintCompression!==!0)${v.session}.startHintCompression();
+${v.session}.cueloToolBaseline=__cueloToolBaseline;
+if(__cueloChooseTools)await ${v.manager}.setCueloToolSelection(__cueloSelectedTools);
+`;
+		return bundleAlternate(v, anchor, initialized.replace(`${v.session}.cueloToolBaseline=__cueloToolBaseline;`,
+			`${v.session}.cueloToolBaseline=__cueloToolBaseline;${v.session}.cueloToolCeiling=__cueloToolCeiling;`), initialized);
+	});
+	bundleVariants(v => {
+		const anchor = `let a=this.sessionManager.captureState(),l=this.#${v.bash}.beginSessionTransition()`;
+		return bundleAlternate(v, anchor,
+			`let __cueloPreviousTools=this.sessionManager.getCueloToolSelection();${anchor}`);
+	});
+	bundleVariants(v => {
+		const anchor = `if(this.#${v.bash}.finishSessionTransition(l,!0),`;
+		const hotResume = `{
+let e=this.sessionManager.getCueloToolSelection();
+if(e!==void 0||__cueloPreviousTools!==void 0)await this.setActiveToolsByName((e??this.cueloToolBaseline??[]).filter(e=>this.getToolByName(e)!==void 0));
+}
+${anchor}`;
+		return bundleAlternate(v, anchor, hotResume.replace("e=>this.getToolByName(e)!==void 0",
+			"e=>this.cueloToolCeiling?.has(e)!==!1&&this.getToolByName(e)!==void 0"), hotResume);
+	});
+	// The bundle has only the transient setter. Keep its default roster and
+	// ceiling in sync after settings reconciliation without changing that setter.
+	const commitSettingsDelta = "await this.#Te([...n],e)})}refreshBaseSystemPrompt(e){";
+	bundleVariants(v => {
+		const current = v.session === "dt";
+		const delta = current ? "{added:br,removed:Rn,toolCommands:Gr.toolCommands}" : "{added:Mr,removed:Cn,toolCommands:lr.toolCommands}";
+		const deltaWithCeiling = delta.replace("}", ",cueloToolCeiling:__cueloToolCeiling}");
+		return [bundleAlternate(v, delta,
+			deltaWithCeiling.replace("cueloToolCeiling:", "cueloToolBaseline:__cueloToolBaseline,cueloToolCeiling:"), deltaWithCeiling)];
+	});
+	bundleVariants(v => {
+		const enabled = v.session === "dt" ? "L" : "F";
+		const appliedWithCeiling = commitSettingsDelta.replace("e)})",
+			`e);if(r.cueloToolCeiling)for(let{name:i,activate:s}of r.added)if(s&&this.#${enabled}.has(i))r.cueloToolCeiling.add(i)})`);
+		return [bundleAlternate(v, commitSettingsDelta, commitSettingsDelta.replace("e)})",
+			`e);let b=r.cueloToolBaseline,c=r.cueloToolCeiling;if(b&&c){for(let i of r.removed){c.delete(i);let j=b.indexOf(i);if(j!==-1)b.splice(j,1)}for(let{name:i,activate:s}of r.added)if(s&&this.#${enabled}.has(i)){c.add(i);if(!b.includes(i))b.push(i)}}})`),
+			appliedWithCeiling)];
+	});
+}
+
+// The installed 19.2.1 copy also carries three older local-effort bodies and
+// the retired todo-nudge/Antigravity edits. Recognize their exact bytes before
+// checking the shared markers; an empty-HOME rollback must not need backups.
+{
+	const swap = (body, from, to) => {
+		if (body.split(from).length !== 2) throw new Error(`live 19.2.1 anchor: ${JSON.stringify(from)}`);
+		return body.replace(from, () => to);
+	};
+	const controls = "src/session/model-controls.ts";
+	const upgrade = (marker, legacyBody) => {
+		const entry = EDITS.find(edit => edit.file === controls && edit.marker === marker);
+		const exact = legacyBody(entry.patched);
+		for (const candidate of [entry, ...(entry.alternates ?? [])]) {
+			candidate.excludes = [...[candidate.excludes ?? []].flat(), exact];
+		}
+		(entry.alternates ??= []).push({
+			file: controls, anchor: entry.anchor, patched: entry.patched, marker,
+			requires: exact, legacyPatched: exact,
+		});
+	};
+	upgrade("async #judgeAnswerOnly(", text => swap(text,
+		"localRoute: localEffortRoute(target) !== undefined, request: promptText,",
+		"cacheSafeRoute: localEffortRoute(target) !== undefined, request: promptText,"));
+	upgrade("let localEffortRuntime: LocalEffortRuntime | undefined;", text => {
+		const oldRoutes = swap(text, 'model: Model): "responses" | "anthropic" | "message" | undefined {',
+			'model: Model): "responses" | "anthropic" | undefined {');
+		const oldGuard = swap(oldRoutes,
+			'if (!model.reasoning || getSupportedEfforts(model).length === 0) return undefined;\n\tif (!takesPerMessageEffort(model)) return "message";',
+			"if (!model.reasoning || !takesPerMessageEffort(model)) return undefined;");
+		if (oldGuard.split('"message"').length !== 4) throw new Error("live 19.2.1 route count");
+		return oldGuard.replaceAll('"message"', "undefined");
+	});
+	upgrade("\t#effortRevision = 0;", text => {
+		text = swap(text,
+			"\t\t// Message verdicts need no provider state; the step path and wire journal check it themselves.\n\t\tif (!localEffortRoute(model) || (!preload && generation !== this.#host.promptGeneration())) return undefined;",
+			"\t\tif (!localEffortRoute(model) || (!preload && (!this.#host.agent.sessionId || !this.#host.agent.providerSessionState ||\n\t\t\tgeneration !== this.#host.promptGeneration()))) return undefined;");
+		text = swap(text, "request, ...input, localRoute: true,", "request, ...input, cacheSafeRoute: true,");
+		return swap(text, 'if (localEffortRoute(model) !== "responses" || !this.#localEffortPolicy(model, "", this.#host.promptGeneration()))',
+			'if (!this.#localEffortPolicy(model, "", this.#host.promptGeneration()))');
+	});
+
+	const retire = (file, anchor, legacyPatched) => EDITS.push({ file, anchor, patched: anchor, marker: anchor, legacyPatched });
+	const sessionId = "\tgetSessionId(): string {\n\t\treturn this.#sessionId;\n\t}";
+	retire("src/session/session-manager.ts", sessionId, `${sessionId}
+
+	// CUELO: this budget belongs to direct user input, not a prompt cycle or todo mutation.
+	#cueloTodoNudgeRequest?: {
+		sessionId: string;
+		claimed: boolean;
+		fifthReminder?: { content: string; atStop: boolean };
+	};
+
+	beginCueloTodoNudgeRequest(): void {
+		this.#cueloTodoNudgeRequest = { sessionId: this.#sessionId, claimed: false };
+	}
+
+	getCueloTodoNudgeRequest() {
+		const request = this.#cueloTodoNudgeRequest;
+		return request?.sessionId === this.#sessionId ? request : undefined;
+	}`);
+	const runner = "src/extensibility/extensions/runner.ts";
+	const handlers = "\thasHandlers(eventType: string): boolean {\n\t\tfor (const ext of this.extensions) {";
+	retire(runner, handlers, swap(handlers, "\n\t\tfor (", `
+		// CUELO: core also consumes direct input for the todo reminder budget.
+		if (eventType === "input") return true;
+		for (`));
+	const input = `	): Promise<InputEventResult> {
+		if (!this.hasHandlers("input")) return {};
+		const ctx = this.createContext();
+		let currentText = text;
+		let currentImages = images;
+
+		for (const ext of this.extensions) {
+			for (const handler of ext.handlers.get("input") ?? []) {
+				const event: InputEvent = { type: "input", text: currentText, images: currentImages, source };
+				const result = (await this.#runHandlerWithTimeout(handler, event, ctx, ext, extensionHandlerTimeoutMs)) as`;
+	retire(runner, input, swap(swap(input,
+		'\t\tif (!this.hasHandlers("input")) return {};\n\t\tconst ctx = this.createContext();',
+		'\t\tif (source === "interactive" || source === "rpc") this.sessionManager.beginCueloTodoNudgeRequest();\n\t\tlet ctx: ExtensionContext | undefined;'),
+		"\t\t\t\tconst result =", "\t\t\t\tctx ??= this.createContext();\n\t\t\t\tconst result ="));
+	const tracker = "src/session/todo-tracker.ts";
+	const nudge = "\ttakeMidRunNudge(): AgentMessage | null {";
+	const nudgeMode = "\t\tconst mode = cfgTodoMidRunNudges.get(this.#host.settings);";
+	retire(tracker, `${nudge}\n${nudgeMode}`, `${nudge}
+		const request = this.#host.sessionManager.getCueloTodoNudgeRequest();
+		if (request?.claimed) return null;
+${nudgeMode}`);
+	const nudgeMessage = '\t\treturn {\n\t\t\trole: "custom",\n\t\t\tcustomType: MID_RUN_NUDGE_MESSAGE_TYPE,';
+	retire(tracker, nudgeMessage, `\t\tif (request) request.claimed = true;\n${nudgeMessage}`);
+	const nudgeSource = "\t\t\tthunks.push(() => this.#todo.takeMidRunNudge());";
+	retire("src/session/agent-session.ts", nudgeSource, `${nudgeSource}
+			thunks.push(() => {
+				const request = this.sessionManager.getCueloTodoNudgeRequest();
+				const reminder = request?.fifthReminder;
+				if (!request || !reminder || (boundary === "stop" && !reminder.atStop && !hasDelivery)) return null;
+				request.fifthReminder = undefined;
+				return {
+					role: "custom",
+					customType: "todo-nudge",
+					content: reminder.content,
+					display: false,
+					attribution: "agent",
+					timestamp: Date.now(),
+				};
+			});`);
+	const systemMeta = `function systemMeta(system: string): Record<string, unknown> {
+	return { antigravity: { systemPrompt: { append: system } } };
+}`;
+	retire("../pi-ai/src/providers/antigravity-cli/host.ts", systemMeta,
+		"/** Google rejects every agy turn with 429 RESOURCE_EXHAUSTED while the appended system prompt carries omp's identity line. */\n" +
+		"const AGY_REJECTED_IDENTITY_LINE = /^You are omp's trusted coding assistant\\.\\n*/;\n\n" +
+		swap(systemMeta, "append: system", 'append: system.replace(AGY_REJECTED_IDENTITY_LINE, "")'));
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

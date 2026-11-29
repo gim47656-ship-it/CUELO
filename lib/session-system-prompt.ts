@@ -5,8 +5,8 @@ import { discoverTitleSystemPromptFile, resolvePromptInput } from "@oh-my-pi/pi-
  * `SYSTEM.md` / `APPEND_SYSTEM.md` / `TITLE_SYSTEM.md` resolution for CUELO sessions.
  *
  * The `omp` CLI resolves these files before it creates a session — project-local
- * first (`.omp/`, `.claude/`, `.codex/`, `.gemini/`), then user-level
- * (`~/.omp/agent/`, …) — and hands the text to `createAgentSession` as
+ * `.omp/` first, then user-level `~/.omp/agent/` (since core 19.3.0 omp no longer
+ * reads Claude, Codex or Gemini roots) — and hands the text to `createAgentSession` as
  * `customSystemPrompt` / `appendSystemPrompt` / `titleSystemPrompt`. CUELO builds its own session
  * options in `lib/rpc-manager.ts`, so a browser session used to silently drop
  * every prompt file the same user gets in the terminal (issue #28).

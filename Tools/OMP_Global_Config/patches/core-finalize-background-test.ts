@@ -25,6 +25,8 @@ if (process.argv[2] !== '--worker') {
   const { initializeExtensions } = await import(`${core}/modes/runtime-init.ts`);
   const { resolveToolConcurrency } = await import(`${core}/../../pi-agent-core/src/agent-loop.ts`);
   const { loadCustomTools } = await import(`${core}/extensibility/custom-tools/loader.ts`);
+  // A foreground call that waited for the check would block until its 60 s fixture release timeout; staying under this limit still proves it returned a receipt first.
+  const FOREGROUND_LIMIT_MS = 30_000;
   const work = join(root, 'work'), remote = join(root, 'remote.git'), profile = join(root, 'profile');
   mkdirSync(work); mkdirSync(profile, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -41,7 +43,8 @@ if (process.argv[2] !== '--worker') {
     if (['success', 'branch', 'cancel', 'wait', 'committing'].includes(mode)) {
       const dir = ${JSON.stringify(gates)}, released = join(dir, mode + '.release');
       const watcher = fs.watch(dir, () => { if (fs.existsSync(released)) watcher.close(); });
-      setTimeout(() => { console.error('fixture release missing: ' + mode); process.exit(1); }, 5000).unref();
+      // Only a hang detector: under parallel load the first line of this script can take far longer than 5 s to start.
+      setTimeout(() => { console.error('fixture release missing: ' + mode); process.exit(1); }, 60000).unref();
       fs.writeFileSync(join(dir, mode + '.ready'), '');
       if (fs.existsSync(released)) watcher.close();
     }
@@ -84,7 +87,7 @@ if (process.argv[2] !== '--worker') {
       const input = { files: [file], message: mode };
       const before = performance.now(), res = await call('git_finalize', input), elapsed = performance.now() - before;
       assert.equal(res.details?.stage, 'pending', JSON.stringify(res));
-      const id = res.details.jobId; assert.equal(typeof id, 'string'); assert.ok(elapsed < 5000, `foreground took ${elapsed}ms`);
+      const id = res.details.jobId; assert.equal(typeof id, 'string'); assert.ok(elapsed < FOREGROUND_LIMIT_MS, `foreground took ${elapsed}ms`);
       const job = manager.getJob(id); assert.equal(job.status, 'running'); assert.equal(job.ownerId, session.getAgentId());
       assert.ok(job.label.includes('git_finalize') && job.label.includes(work) && job.label.includes(mode));
       console.log(`${mode}: ${id} in ${Math.round(elapsed)} ms`); return job;
@@ -99,7 +102,7 @@ if (process.argv[2] !== '--worker') {
       const ready = Promise.withResolvers<void>();
       const watcher = watch(gates, () => { if (existsSync(marker)) ready.resolve(); });
       watcher.on('error', ready.reject);
-      const timer = setTimeout(() => ready.reject(new Error(`check did not start: ${mode}`)), 5000);
+      const timer = setTimeout(() => ready.reject(new Error(`check did not start: ${mode}`)), 30_000);
       try { if (!existsSync(marker)) await ready.promise; }
       finally { clearTimeout(timer); watcher.close(); }
     }
@@ -118,7 +121,7 @@ if (process.argv[2] !== '--worker') {
     const turn = session.prompt('Publish the fixture.'); turn.catch(receipt.reject);
     const details = await receipt.promise; stop();
     const elapsed = performance.now() - before;
-    assert.ok(elapsed < 5000, `SDK call took ${elapsed}ms`); console.log(`success: ${details.jobId} in ${Math.round(elapsed)} ms including the SDK turn`);
+    assert.ok(elapsed < FOREGROUND_LIMIT_MS, `SDK call took ${elapsed}ms`); console.log(`success: ${details.jobId} in ${Math.round(elapsed)} ms including the SDK turn`);
     const success = manager.getJob(details.jobId); assert.equal(success.status, 'running');
     await checkStarted('success');
     assert.ok(JSON.stringify((await call('read', { path: `proc://${success.id}` })).content).includes(success.id));
@@ -156,7 +159,11 @@ if (process.argv[2] !== '--worker') {
     assert.equal(git('rev-parse', 'HEAD'), head); assert.equal(git('status', '--porcelain').trimEnd(), `M ${file}`); assert.equal(readFileSync(path, 'utf8'), 'cancel');
     const waited = await launch('wait'); await checkStarted('wait');
     const waiting = call('wait', {}); release('wait');
-    const wait = await waiting; const row = wait.details.jobs.find((j: { id: string }) => j.id === waited.id); assert.equal(row.status, 'completed'); assert.match(row.resultText, /^Committed and pushed /);
+    // The wait tool's first window is a fixed 5 s; a loaded machine can need longer for the commit and push, so ask again until the job settles.
+    const rowOf = (result: { details: { jobs: { id: string; status: string; resultText: string }[] } }) => result.details.jobs.find(j => j.id === waited.id);
+    let row = rowOf(await waiting);
+    for (let again = 0; row?.status === 'running' && again < 12; again++) row = rowOf(await call('wait', {})) ?? row;
+    assert.equal(row?.status, 'completed'); assert.match(row!.resultText, /^Committed and pushed /);
     assert.ok(manager.isJobResultConsumed(waited.id));
     assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/main'), git('rev-parse', 'HEAD'));
     const hook = join(work, '.git/hooks/pre-commit');

@@ -68,8 +68,13 @@ test("SDK plugin loading and single-disable isolation for all four features", as
     expect(loaded.errors).toEqual([]);
     const sent: { customType?: string; content: string }[] = [];
     const session = SessionManager.inMemory(process.cwd());
+    // Core 19.3.0 takes the session's async jobs as an access object instead of a snapshot function.
+    const asyncJobs = {
+      getSnapshot: () => ({ running: [{ id: "bg_sdk", type: "bash", status: "running", startTime: 1 }], recent: [], delivery: [] }) as never,
+      cancel: () => false,
+    };
     const runner = new ExtensionRunner(loaded.extensions, loaded.runtime, process.cwd(), session, {} as never,
-      undefined, undefined, undefined, () => ({ running: [{ id: "bg_sdk", type: "bash", status: "running", startTime: 1 }], recent: [], delivery: [] }) as never);
+      undefined, undefined, undefined, asyncJobs);
     runner.onError(error => { throw new Error(error.error); });
     loaded.runtime.sendMessage = (message) => { sent.push(message as { customType?: string; content: string }); };
     await runner.emit({ type: "session_start" });

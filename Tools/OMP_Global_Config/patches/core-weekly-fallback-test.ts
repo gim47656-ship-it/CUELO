@@ -311,6 +311,25 @@ writeKeySource(undefined);
 	s.auth.close();
 }
 {
+	const tag = "model-scoped-weekly";
+	const modelId = "claude-fable-5";
+	const s = await scenario(tag, { rin: seat(0.2, 1), mio: seat(0.1, 1), key: "file" });
+	try {
+		const accounts = s.auth.oauth.accounts("anthropic");
+		for (const { credentialId } of accounts) {
+			await s.auth.limits.markReached("anthropic", s.sessionId, { credentialId, modelId, retryAfterMs: HOUR });
+		}
+		const fallback = s.auth.keys.cueloWeeklyApiKeyFallback?.bind(s.auth.keys);
+		const sameModel = await fallback?.("anthropic", s.sessionId, { modelId });
+		const otherModel = await fallback?.("anthropic", s.sessionId, { modelId: MODEL });
+		check("Fable-scoped seat blocks authorize fallback for Fable only",
+			sameModel?.apiKey === FILE_KEY && otherModel === undefined,
+			`same model=${show(sameModel)} other model=${show(otherModel)} reports=${s.hooks.weeklyReports}`);
+	} finally {
+		s.auth.close();
+	}
+}
+{
 	const tag = "e";
 	const s = await scenario(tag, { rin: seat(0.2, 1, 2), mio: seat(0.1, 1, 2), key: "file" });
 	const before = await s.get();

@@ -233,6 +233,7 @@ async function selected(tag: string, opts: {
 	blockAccount?: number;
 	authFailure?: boolean;
 	rinReservePct?: number;
+	noRefreshForMio?: "fresh" | "expired";
 	/** auth.accountPolicies priority per fixture account (reservePct 0, as in the profile config). */
 	priority?: Partial<Record<"rin" | "mio" | "third", number>>;
 	pinBlock?: boolean;
@@ -288,8 +289,8 @@ async function selected(tag: string, opts: {
 		for (const identity of ["rin", "mio", ...(opts.third ? ["third"] : [])]) await auth.credentials.upsert(provider, {
 			type: "oauth",
 			access: `${identity}-${tag}`,
-			refresh: `refresh-${identity}-${tag}`,
-			expires: Date.now() + 86_400_000,
+			refresh: identity === "mio" && opts.noRefreshForMio ? "" : `refresh-${identity}-${tag}`,
+			expires: Date.now() + (identity === "mio" && opts.noRefreshForMio === "expired" ? -60_000 : 86_400_000),
 			accountId: `${identity}-${tag}`,
 		});
 		const accounts = auth.oauth.accounts(provider);
@@ -366,6 +367,15 @@ for (let index = 0; index < cases.length; index++) {
 	const [label, expected, options] = cases[index]!;
 	const actual = await selected(`case-${index}`, options);
 	check(label, actual === `${expected}-case-${index}`, `expected=${expected}-case-${index} actual=${actual}`);
+}
+for (const [freshness, expected] of [["fresh", "mio"], ["expired", "rin"]] as const) {
+	const tag = `empty-refresh-${freshness}`;
+	try {
+		const actual = await selected(tag, { noRefreshForMio: freshness });
+		check(`${freshness} Anthropic token without a refresh token`, actual === `${expected}-${tag}`, `actual=${actual}`);
+	} catch (error) {
+		check(`${freshness} Anthropic token without a refresh token`, false, String(error));
+	}
 }
 
 console.log("[Recovery] One auth store: lowest weekly serves, block switches by weekly, recovery only affects new sessions.");

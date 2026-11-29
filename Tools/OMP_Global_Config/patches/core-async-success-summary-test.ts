@@ -176,11 +176,12 @@ if (process.argv[2] !== "--worker") {
   assert.equal(foreground.isError, false);
   assert.equal(foreground.details?.exitCode, 7);
   assert.match(JSON.stringify(foreground.content), /Command exited with code 7/);
+  const conciseTimeout = (await Bun.file(join(core, "tools/details/bash.ts")).text()).includes("export function formatTimeoutNotice(");
 
   for (const [id, args, expected] of [
    ["missing-cwd", { command: "true", cwd: join(fixture, "missing") }, /Working directory does not exist/],
    ["intercept", { command: "cat missing" }, /Use the `read` tool instead of cat/],
-   ["foreground-timeout", { command: "sleep 3", timeout: 1 }, /Command timed out/],
+   ["foreground-timeout", { command: "sleep 3", timeout: 1 }, conciseTimeout ? /\[timed out after 1s\]/ : /Command timed out/],
   ] as const) {
    pendingCall = { type: "toolCall", id, name: "bash", arguments: args };
    await session.prompt(`Run the local ${id} fixture.`);

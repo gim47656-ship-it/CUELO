@@ -93,7 +93,9 @@ Bun.plugin({
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));
 const { AuthStorage } = await import(toUrl(join(aiRoot, "auth-storage.ts")));
-const { formatUsageBreakdown } = await import(toUrl(join(core, "src/cli/usage-cli.ts")));
+const usagePath = join(core, "src/cli/usage-cli.ts");
+const { actionableDisables, formatUsageBreakdown } = await import(toUrl(usagePath));
+const prefiltersDisabled = readFileSync(usagePath, "utf8").includes("export function actionableDisables(");
 const { matchSessionPinAccounts, toSessionPinAccounts } = await import(toUrl(join(core, "src/slash-commands/helpers/session-pin.ts")));
 
 const provider = "anthropic";
@@ -183,12 +185,17 @@ try {
 	auth.close();
 }
 
-// [표시] omp usage의 tombstone 판정(formatUsageBreakdown → isActionableDisable).
+// 19.3.0 filters disabled credentials before rendering; older formatters do both.
 const active = (who: string) => ({ provider, type: "oauth" as const, email: `${who}@example.test`, accountId: `acct-${who}`, orgId: ORG });
 const tombstone = { id: 9, provider, type: "oauth" as const, cause: EXPIRED, email: "cld1@example.test", accountId: "acct-cld1", orgId: ORG };
-const otherMember = formatUsageBreakdown([], [active("cld2")], Date.now(), undefined, [tombstone]);
+const renderUsage = (who: string) => {
+	const accounts = [active(who)];
+	const disabled = prefiltersDisabled ? actionableDisables([tombstone], accounts) : [tombstone];
+	return formatUsageBreakdown([], accounts, Date.now(), undefined, disabled);
+};
+const otherMember = renderUsage("cld2");
 check("같은 org 다른 email의 인증 실패는 omp usage에 보인다", otherMember.includes("cld1@example.test"), otherMember);
-const sameIdentity = formatUsageBreakdown([], [active("cld1")], Date.now(), undefined, [tombstone]);
+const sameIdentity = renderUsage("cld1");
 check("같은 identity가 다시 활성이면 tombstone은 숨긴다", !sameIdentity.includes("Refresh token expired"), sameIdentity);
 
 console.log(`\n결과: ${passes} pass, ${failures} fail`);

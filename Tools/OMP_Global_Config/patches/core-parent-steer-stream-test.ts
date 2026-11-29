@@ -35,7 +35,9 @@ async function check(name: string, run: () => Promise<void>) {
   try { await run(); console.log(`PASS ${name}`); }
   catch (error) { failures++; console.error(`FAIL ${name}`, error); }
 }
-async function within<T>(promise: Promise<T>, label: string, milliseconds = 3_000): Promise<T> {
+// The deadline only detects a hung phase; healthy runs take ~1 s alone and under 20 s with a dozen core tests in parallel
+// (ci-local), so a fixed 3 s limit failed spuriously under load. A hang still fails, just later.
+async function within<T>(promise: Promise<T>, label: string, milliseconds = 30_000): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([promise, new Promise<never>((_, reject) => {

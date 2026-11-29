@@ -53,7 +53,7 @@ const main={cwd,settings,taskDepth:0,getSessionId:()=>'main-fixture',getSessionF
 const daemon=Bun.spawn([process.execPath,join(source,'cli.ts'),'__omp_worker_daemon'],{cwd:daemonDir,env:process.env,stdin:'ignore',stdout:'ignore',stderr:'inherit'});
 let session:Awaited<ReturnType<typeof createAgentSession>>['session'],client,sleeper,sibling;
 try {
-  const deadline=Date.now()+4500;
+  const deadline=Date.now()+20000; // Daemon startup under a full ci-local run exceeded 4.5 s (2026-11-29); this bounds a hang, not speed.
   do{client=await probeDaemon();if(client)break;await Bun.sleep(25)}while(Date.now()<deadline);
   assert.equal(client?.welcome.daemon.pid,daemon.pid,'must use our private daemon');
   sleeper=Bun.spawn(['/bin/sleep','30'],{stdin:'ignore',stdout:'ignore',stderr:'ignore'});

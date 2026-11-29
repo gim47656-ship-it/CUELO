@@ -428,8 +428,13 @@ export function argumentShape(tool: string, args: unknown): string {
 
 /**
  * 사용자 중단·보조 건너뜀·취소처럼 의도된 비결함 오류. 대소문자 표기가 흔들려도 같은 뜻이므로 가리지 않는다.
+ * 요청 중단 문구(`Operation aborted`, `Request was aborted`)는 종료 줄 `Command exited with code N`으로 끝나는 결과에서는
+ * 받지 않는다. 끝까지 돈 명령이 출력한 문구일 뿐이기 때문이다.
+ * 옛 bash 중단 표지 `Command aborted`는 하네스가 붙이는 자리(결과 전체이거나 출력 뒤 빈 줄 다음의 마지막 표지,
+ * 뒤에 붙는 안내 한 줄까지)에서만 받는다. 명령 출력이 인용한 표지나 종료 줄이 뒤따르는 결과는 여기서 빼지 않는다.
+ * 19.3.0의 `[aborted]`·`[cancelled]`는 두 사용처가 이어서 부르는 `classifyToolError`가 같은 위치 규칙으로 가른다.
  */
-const INTENDED_ERROR = /^실행하지 않음: 이 호출이 실행되기 전에 사용자 메시지|^Skipped due to|Operation aborted|Request was aborted|Command aborted/i;
+const INTENDED_ERROR = /^실행하지 않음: 이 호출이 실행되기 전에 사용자 메시지|^Skipped due to|^(?![\s\S]*\n\nCommand exited with code -?\d+\s*$)[\s\S]*?(?:Operation aborted|Request was aborted)|(?:^Command aborted|\n\n\[Command aborted\])(?:\n\n\[[^\n]*\])?\s*$/i;
 
 /**
  * 하네스가 호출을 일부러 막거나 안내하고 돌려준 결과. 에이전트가 고쳐 다시 부르면 되는 정상 차단이라 도구 실패로 세지 않는다

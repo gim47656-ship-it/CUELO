@@ -12,7 +12,7 @@ CUELO는 브라우저 세션에서 omp를 실행합니다. 프로젝트를 열 �
 | Hooks | 위 설정 루트들의 `hooks/` 디렉터리 |
 | Custom tools | 위 설정 루트들의 `tools/` 디렉터리 |
 | MCP 설정 | `.mcp.json`, `.omp/.mcp.json`, `.omp/mcp.json`, `.claude/.mcp.json`, `.claude/mcp.json`, `.cursor/mcp.json` |
-| 설정의 extension 루트 | `.omp/config.yml`, `.omp/settings.json`, `.claude/settings.json` 등 omp가 병합하는 프로젝트 설정 파일의 `extensions` 경로(프로젝트 내부 및 외부 경로 모두 포함) |
+| 설정의 extension 루트 | `.omp/config.yml`, `.omp/settings.json` 등 omp가 병합하는 프로젝트 설정 파일의 `extensions` 경로(프로젝트 내부 및 외부 경로 모두 포함). 코어 19.3.0부터 `.claude/settings.json`은 읽지 않습니다 |
 | 설정의 비활성화 목록 | 프로젝트 설정의 `disabledExtensions`가 사용자 수준 비활성화 목록과 다른 경우 |
 
 Skills, rules, prompts, `AGENTS.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `TITLE_SYSTEM.md`는 이 신뢰 확인으로 실행을 차단하는 대상이 아닙니다. 일부는 prompt 입력으로 처리되므로, 이 문서는 prompt injection을 막는다고 보장하지 않습니다. 신뢰할 수 없는 프로젝트의 지시문도 검토 없이 따라서는 안 됩니다.

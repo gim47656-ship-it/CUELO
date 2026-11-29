@@ -116,7 +116,7 @@ function existingExtensionPaths(entries: readonly unknown[], cwd: string): strin
  * omp resolves them and limited to paths that exist.
  *
  * omp merges every project settings provider (`.omp/config.yml`,
- * `.omp/settings.json`, `.claude/settings.json`, …) into one project layer and
+ * `.omp/settings.json`, …; core 19.3.0 dropped `.claude/settings.json`) into one project layer and
  * reports through `extensionsSourceLevel()` whether that layer supplies the
  * effective `extensions` array; arrays replace rather than merge, so every
  * entry then comes from the project. Reading omp's own provenance keeps this in

@@ -35,6 +35,8 @@ const puppeteerRoot = join(createRequire(join(CORE, "package.json")).resolve("pu
 // 시험 대상 코어(OMP_CORE_PATCH_TARGET)가 쓰는 puppeteer-core 를 실행 때 찾으므로 정적 import 로 쓸 수 없다.
 const { Page } = await import(pathToFileURL(join(puppeteerRoot, "lib/puppeteer/api/Page.js")).href);
 const { HTTPRequest } = await import(pathToFileURL(join(puppeteerRoot, "lib/puppeteer/api/HTTPRequest.js")).href);
+// Puppeteer 25.18.1 tracks pending request IDs through shared Page listeners.
+const sharedCompletionListeners = readFileSync(join(puppeteerRoot, "lib/puppeteer/api/Page.js"), "utf8").includes("Pending requests by id");
 
 let pass = 0;
 let fail = 0;
@@ -112,12 +114,21 @@ async function scenario(label: string, createRunPageScope: ScopeFactory): Promis
 		observed = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 	} finally {
 		run2.detach();
-		page.emit("close");
 	}
 
-	check(`${label}: 요청 시작 시 Puppeteer 완료 구독이 붙는다`, pending.every((n, i) => n === baseline[i] + 1), JSON.stringify({ baseline, pending }));
+	const completed = listenerCounts(page);
+	page.emit("close");
+	const addedPerRequest = sharedCompletionListeners ? 0 : 1;
+	check(`${label}: Puppeteer 완료 구독 수는 설치 버전의 요청 추적 방식과 맞는다`, pending.every((n, i) => n === baseline[i] + addedPerRequest), JSON.stringify({ baseline, pending }));
 	check(`${label}: 앞 run 에서 시작한 요청이 끝나면 다음 run 이 idle 로 끝난다`, observed === "idle", observed);
-	check(`${label}: 완료 뒤 Puppeteer 구독이 스스로 풀린다`, listenerCounts(page).every((n, i) => n === baseline[i]), JSON.stringify(listenerCounts(page)));
+	if (sharedCompletionListeners) {
+		check(`${label}: 공유 완료 구독은 요청 완료 후 남고 페이지를 닫으면 해제된다`,
+			completed.every((n, i) => n === baseline[i] && n > 0) && listenerCounts(page).every(n => n === 0),
+			JSON.stringify({ baseline, completed, closed: listenerCounts(page) }));
+	} else {
+		check(`${label}: 완료 뒤 Puppeteer 구독이 스스로 풀린다`,
+			listenerCounts(page).every((n, i) => n === baseline[i]), JSON.stringify(listenerCounts(page)));
+	}
 	check(`${label}: run 이 단 on·once handler 는 detach 로 떨어진다`, userCalls === 0 && onceCalls === 0, JSON.stringify({ userCalls, onceCalls }));
 	check(`${label}: run handler 가 전달 중 붙인 listener 도 detach 로 떨어진다`, nestedCalls === 0, JSON.stringify({ nestedCalls }));
 }

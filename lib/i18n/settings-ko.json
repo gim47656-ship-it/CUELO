@@ -189,9 +189,9 @@
 			"label": "부드러운 스트리밍",
 			"description": "청크가 도착하는 동안 어시스턴트 텍스트와 스트리밍되는 도구 입력을 부드럽게 표시한다"
 		},
-		"display.hideToolActivity": {
-			"label": "도구 활동 숨김",
-			"description": "모델이 시작한 도구 호출과 결과를 대화 기록에서 숨긴다"
+		"display.toolActivity": {
+			"label": "도구 활동 표시",
+			"description": "모델이 시작한 도구 호출을 대화 기록에 어떻게 보일지 정한다(concise는 호출마다 상태 한 줄만 그리고, 도구 출력 토글로 전체 카드를 연다)"
 		},
 		"display.showTokenUsage": {
 			"label": "토큰 사용량 표시",
@@ -943,7 +943,7 @@
 		},
 		"generate_image.enabled": {
 			"label": "이미지 생성",
-			"description": "generate_image 도구(텍스트-이미지 생성 및 편집)를 활성화한다. tools.xdev가 켜져 있으면 xd:// 장치로 노출된다."
+			"description": "generate_image 도구(텍스트-이미지 생성 및 편집)를 활성화한다. tools.commands가 켜져 있으면 도구 명령으로 붙는다."
 		},
 		"inspect_image.mode": {
 			"label": "이미지 분석",
@@ -1037,13 +1037,17 @@
 			"label": "비동기 실행",
 			"description": "비동기 bash 명령과 백그라운드 작업 실행을 활성화한다"
 		},
-		"tools.xdev": {
-			"label": "xd:// 도구",
-			"description": "드물게 쓰이는(탐색 가능한) 도구의 스키마를 매 요청마다 보내는 대신 read/write로 구동되는 xd:// 디바이스 URL 아래에 마운트한다. write 도구가 허용되지 않은 세션은 마운트를 건너뛰고 모든 도구를 최상위로 노출한다. 비활성화하면 활성화된 모든 도구를 최상위로 노출한다."
+		"tools.commands": {
+			"label": "도구 명령",
+			"description": "드물게 쓰이는(탐색 가능한) 도구의 스키마를 매 요청마다 보내는 대신, 스키마에서 만든 `--help`를 갖춘 bash 명령으로 붙인다. 도구 명령을 쓰려면 bash 도구가 필요하다. 세션에 bash가 없거나 이 설정을 끄면 활성화된 모든 도구를 최상위에 노출한다."
 		},
-		"tools.xdevDocs": {
-			"label": "xd:// 프롬프트 문서",
-			"description": "시스템 프롬프트에 인라인으로 포함할 마운트된 디바이스 문서와 스키마를 선택한다. Built-ins는 핵심 도구를 인라인으로 유지하고 MCP 및 확장 도구는 on-demand로 남긴다."
+		"tools.commandDocs": {
+			"label": "명령 도움말 포함 범위",
+			"description": "붙인 명령 가운데 `--help` 문서를 시스템 프롬프트에 넣을 범위를 고른다. Built-ins는 핵심 도구만 넣고 MCP와 확장 도구는 필요할 때 읽는다. Catalog는 명령 목록만 넣는다."
+		},
+		"tools.commandNotices": {
+			"label": "도구 명령 연결 알림",
+			"description": "MCP나 확장 도구가 명령으로 붙거나 떨어질 때 알림을 보인다. 끄더라도 모델은 다음 요청에서 바뀐 내용을 안다."
 		},
 		"mcp.selection": {
 			"label": "MCP 연결 선택",
@@ -1161,17 +1165,9 @@
 			"label": "스킬 명령",
 			"description": "스킬을 /skill:name 명령으로 등록한다"
 		},
-		"commands.enableClaudeUser": {
-			"label": "Claude 사용자 명령",
-			"description": "~/.claude/commands/에서 명령을 로드한다"
-		},
 		"commands.enableClaudeProject": {
 			"label": "Claude 프로젝트 명령",
 			"description": ".claude/commands/에서 명령을 로드한다"
-		},
-		"commands.enableOpencodeUser": {
-			"label": "OpenCode 사용자 명령",
-			"description": "~/.config/opencode/commands/에서 명령을 로드한다"
 		},
 		"commands.enableOpencodeProject": {
 			"label": "OpenCode 프로젝트 명령",

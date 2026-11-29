@@ -2461,7 +2461,8 @@ export class AgentSessionWrapper {
       presented = true;
       if (options?.overlay && options.onHandle) {
         try {
-          options.onHandle({ get closed() { return hidden; }, close: hide });
+          // The web modal holds focus for as long as it is shown.
+          options.onHandle({ get closed() { return hidden; }, close: hide, isFocused: () => !hidden });
         } catch (error) {
           onError(error);
         }
