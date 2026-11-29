@@ -391,6 +391,10 @@ interface StreamingFastTurn extends FastTurn {
   outputAt: number;
   echo: boolean;
   shown: boolean;
+  /** `output` is the text-translation fallback, not the model's: late model text replaces it. */
+  filled?: boolean;
+  /** `untranslated` was already raised for this turn; a reopened turn never asks twice. */
+  asked?: boolean;
 }
 
 // PCM is a separate stream: it can start seconds before the first translated word and outlast the last.
@@ -424,14 +428,33 @@ export class FastTranslationTurns {
   private streams = new Map<string, FastStream>();
   private nextId = 0;
   private voice: boolean;
+  /** Heard turns handed to `untranslated`, waiting for `fill`. `stop` and `clear` drop them. */
+  private fallbacks = new Map<number, StreamingFastTurn>();
+  private stopped = false;
 
   constructor(private pair: DraftPair, private events: {
     update(turn: FastTurn): void;
     remove(id: number): void;
     play(pcm: Int16Array, id: number): void;
     cancel(id?: number): void;
+    /**
+     * A heard turn settled without any translated text. gpt-realtime-translate sometimes never translates a
+     * sentence (one of five ja-mixed runs on 2026-11-17 gave only 「맵지 않게,」); the caller translates the
+     * input as text and passes it to `fill`.
+     */
+    untranslated(turn: FastTurn): void;
   }, voice: boolean) {
     this.voice = voice;
+  }
+
+  /** The text translation for an `untranslated` turn; empty `text` gives up. Model text that already arrived wins. */
+  fill(id: number, text: string, now: number) {
+    const turn = this.fallbacks.get(id);
+    this.fallbacks.delete(id);
+    if (!turn || turn.echo || turn.output.trim() || !text.trim()) return;
+    turn.output = text;
+    turn.filled = true;
+    this.update(turn, now);
   }
 
   private stream(target: TranslatorLanguage) {
@@ -515,7 +538,12 @@ export class FastTranslationTurns {
         stream.turns.add(turn);
       } else turn = this.newTurn(stream, target, now);
     }
-    turn.output += delta;
+    // Model text replaces a text-translation fallback; whitespace alone keeps it.
+    if (turn.filled && delta.trim()) {
+      turn.output = "";
+      turn.filled = false;
+    }
+    if (!turn.filled) turn.output += delta;
     turn.outputAt = now;
     stream.output = turn;
     this.update(turn, now);
@@ -588,8 +616,16 @@ export class FastTranslationTurns {
       // (2026-11-26 ko→ja: 「안녕하세요」 grew みなさん and こんにちは bubbles). It showed live; drop it now.
       if (turn.shown && !turn.echo) this.events.remove(turn.id);
     } else if (!turn.echo) {
-      if (!turn.output.trim()) stream.awaiting = turn;
-      else if (!turn.source && turn.shown) stream.unattributed = turn;
+      // A text-translation fallback still waits for the model's own translation.
+      if (!turn.output.trim() || turn.filled) {
+        stream.awaiting = turn;
+        if (turn.source && turn.source.code !== turn.target.code && !turn.asked && !this.stopped) {
+          turn.asked = true;
+          this.fallbacks.set(turn.id, turn);
+          this.events.untranslated({ id: turn.id, startedAt: turn.startedAt, target: turn.target, source: turn.source,
+            input: turn.input, output: "", final: true });
+        }
+      } else if (!turn.source && turn.shown) stream.unattributed = turn;
     }
     if (stream.nextAudioInput === turn) stream.nextAudioInput = undefined;
     if (stream.input === turn) stream.input = undefined;
@@ -598,6 +634,9 @@ export class FastTranslationTurns {
   }
 
   stop(now: number) {
+    // A stopped call asks for no text translation and drops pending ones: the user may clear the transcript next.
+    this.stopped = true;
+    this.fallbacks.clear();
     for (const stream of this.streams.values()) {
       stream.audio = undefined;
       for (const turn of stream.turns) this.finalize(stream, turn, now);
@@ -606,6 +645,7 @@ export class FastTranslationTurns {
 
   clear() {
     this.streams.clear();
+    this.fallbacks.clear();
     this.events.cancel();
   }
 

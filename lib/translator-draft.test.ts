@@ -10,14 +10,120 @@ function call(pair = { mine, theirs }) {
   const turns = new Map<number, FastTurn>();
   const audio: number[] = [];
   const packets: number[] = [];
+  const missed: FastTurn[] = [];
   const engine = new FastTranslationTurns(pair, {
     update: (turn) => { turns.set(turn.id, turn); },
     remove: (id) => { turns.delete(id); },
     play: (samples, id) => { audio.push(id); packets.push(samples[0]); },
     cancel: () => {},
+    untranslated: (turn) => { missed.push(turn); },
   }, true);
-  return { engine, turns, audio, packets };
+  return { engine, turns, audio, packets, missed };
 }
+
+test("a heard sentence the model never translates gets the text translation once", () => {
+  // 2026-11-17 ja-mixed round 3: the Japanese order got no translated text at all.
+  const { engine, turns, missed } = call();
+  engine.input(mine, " この店の焼きそばを二つください。", 0);
+  engine.tick(3000);
+  expect(missed.map((turn) => turn.input)).toEqual([" この店の焼きそばを二つください。"]);
+  engine.tick(3500);
+  expect(missed).toHaveLength(1);
+  engine.fill(missed[0].id, "이 가게 야키소바 두 개 주세요.", 3600);
+  expect([...turns.values()]).toMatchObject([{ input: " この店の焼きそばを二つください。", output: "이 가게 야키소바 두 개 주세요.", final: true }]);
+});
+
+test("late model text replaces the text translation, and a fallback after model text is ignored", () => {
+  const { engine, turns, missed } = call();
+  engine.input(mine, " こんにちは", 0);
+  engine.tick(3000);
+  engine.fill(missed[0].id, "안녕하세요(글)", 3200);
+  engine.output(mine, "안녕하세요", 4700);
+  engine.tick(8000);
+  expect([...turns.values()]).toMatchObject([{ output: "안녕하세요", final: true }]);
+
+  const second = call();
+  second.engine.input(mine, " ありがとう", 0);
+  second.engine.tick(3000);
+  second.engine.output(mine, "고마워요", 4000);
+  second.engine.fill(second.missed[0].id, "감사합니다(글)", 4100);
+  second.engine.tick(8000);
+  expect([...second.turns.values()]).toMatchObject([{ output: "고마워요" }]);
+});
+
+test("an echo of the session's own output language asks for no text translation", () => {
+  const { engine, missed } = call();
+  engine.input(theirs, " こんにちは", 0);
+  engine.tick(3000);
+  expect(missed).toEqual([]);
+});
+
+test("a turn reopened by a whitespace-only late output never asks for a second text translation", () => {
+  const { engine, missed } = call();
+  engine.input(mine, " こんにちは", 0);
+  engine.tick(3000);
+  engine.fill(missed[0].id, "", 3200);
+  engine.output(mine, " ", 4000);
+  engine.tick(8000);
+  expect(missed.map((turn) => turn.id)).toEqual([0]);
+});
+
+test("whitespace-only model output keeps a filled text translation", () => {
+  const { engine, turns, missed } = call();
+  engine.input(mine, " こんにちは", 0);
+  engine.tick(3000);
+  engine.fill(missed[0].id, "안녕하세요", 3200);
+  engine.output(mine, " ", 4000);
+  engine.tick(8000);
+  expect([...turns.values()].map((turn) => turn.output.trim())).toEqual(["안녕하세요"]);
+});
+
+test("a filled turn settled twice by whitespace still takes the model's late translation", () => {
+  const { engine, turns, missed } = call();
+  engine.input(mine, " こんにちは", 0);
+  engine.tick(3000);
+  engine.fill(missed[0].id, "대체", 3000);
+  engine.output(mine, " ", 3001);
+  engine.tick(5800);
+  engine.output(mine, "번역", 5801);
+  engine.tick(9000);
+  expect([...turns.values()].map((turn) => [turn.id, turn.output])).toEqual([[0, "번역"]]);
+});
+
+test("model text after a fill in the same output run replaces the fill instead of appending", () => {
+  const { engine, turns, missed } = call();
+  engine.input(mine, " こんにちは", 0);
+  engine.tick(3000);
+  engine.output(mine, " ", 4000);
+  engine.fill(missed[0].id, "안녕(글)", 4010);
+  engine.output(mine, "안녕하세요", 4020);
+  expect([...turns.values()].map((turn) => turn.output)).toEqual(["안녕하세요"]);
+});
+
+test("a fill that arrives after clear() changes nothing", () => {
+  const { engine, turns, missed } = call();
+  engine.input(mine, " こんにちは", 0);
+  engine.tick(3000);
+  turns.clear();
+  engine.clear();
+  engine.fill(missed[0].id, "안녕하세요", 3200);
+  expect(turns.size).toBe(0);
+});
+
+test("stop() asks for no text translation and drops a pending one", () => {
+  const pending = call();
+  pending.engine.input(mine, " こんにちは", 0);
+  pending.engine.tick(3000);
+  pending.engine.stop(3100);
+  pending.turns.clear();
+  pending.engine.fill(pending.missed[0].id, "안녕하세요", 3200);
+  expect(pending.turns.size).toBe(0);
+
+  const stopped = call();
+  stopped.engine.input(mine, " ありがとう", 0);
+  stopped.engine.stop(500);
+  expect(stopped.missed).toEqual([]);
+});
 
 test("output-first text appears live, then disappears when no input claims it, without playing audio", () => {
   const { engine, turns, audio } = call();

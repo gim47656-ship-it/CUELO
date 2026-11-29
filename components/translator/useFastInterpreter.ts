@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FastTranslationTurns, type DraftPair, type FastTurn } from "@/lib/translator-draft";
 import type { LiveState } from "@/lib/live-types";
+import { INTERPRETER_TEXT_MAX_CHARS, type InterpreterProfile } from "@/lib/translator-context";
 import { openDraftSession, type DraftSession } from "./draft-session";
+import { readInterpreterTextEvents } from "./read-text-stream";
 
 type Failure = "auth" | "upstream" | "mic-denied" | "mic-unavailable";
 
@@ -32,6 +34,42 @@ function release(call: FastCall) {
   call.stream?.getTracks().forEach((track) => track.stop());
 }
 
+/**
+ * The text translation of a heard sentence the model left untranslated, through the voice engine's text path.
+ * Empty when it fails or when the sentence is longer than the text path takes: a prefix would pass for the whole.
+ */
+export async function translateMissed(pair: DraftPair, turn: FastTurn, profile: InterpreterProfile): Promise<string> {
+  const input = turn.input.trim();
+  if (!turn.source || input.length > INTERPRETER_TEXT_MAX_CHARS) return "";
+  try {
+    const response = await fetch("/api/live/interpret/text", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mine: pair.mine.code, theirs: pair.theirs.code, source: turn.source.code, mode: "voice", profile, text: input }),
+    });
+    if (!response.ok || !response.body) return "";
+    for await (const event of readInterpreterTextEvents(response.body)) {
+      if (event.type === "translation" || event.type === "done") return event.text;
+      if (event.type === "error") return "";
+    }
+  } catch {
+    // The bubble keeps showing what was heard; a failed fallback only means no translation for it.
+  }
+  return "";
+}
+
+type FastTurnEvents = Omit<ConstructorParameters<typeof FastTranslationTurns>[1], "untranslated">;
+
+/** The turn engine of one fast call: a sentence the model leaves untranslated gets the text translation. */
+export function createFastTurns(pair: DraftPair, events: FastTurnEvents, voice: boolean, profile: () => InterpreterProfile) {
+  const turns: FastTranslationTurns = new FastTranslationTurns(pair, {
+    ...events,
+    untranslated: (turn) => {
+      void translateMissed(pair, turn, profile()).then((text) => turns.fill(turn.id, text, performance.now()));
+    },
+  }, voice);
+  return turns;
+}
+
 // These browser API capabilities are constant for the lifetime of a mounted page.
 const subscribeCapabilities = () => () => {};
 const hasFastAudio = () => typeof WebSocket === "function" && typeof AudioContext === "function"
@@ -43,6 +81,8 @@ export function useFastInterpreter(options: {
   echoGuard: boolean;
   onTurn(turn: FastTurn, connection: string, clockBase: number, pair: DraftPair): void;
   onRemove(utterance: string): void;
+  /** Speaker profile for the text translation of sentences the model never translated. */
+  profile: InterpreterProfile;
 }) {
   const latest = useRef(options);
   const current = useRef<FastCall | null>(null);
@@ -77,12 +117,12 @@ export function useFastInterpreter(options: {
     const connection = `fast-${crypto.randomUUID()}`;
     const clockBase = Date.now() - performance.now();
     const call: FastCall = {
-      turns: new FastTranslationTurns(pair, {
+      turns: createFastTurns(pair, {
         update: (turn) => latest.current.onTurn(turn, connection, clockBase, pair),
         remove: (id) => latest.current.onRemove(`${connection}:${id}`),
         play: (pcm, id) => { if (latest.current.playVoice) call.session?.play(pcm, id); },
         cancel: (id) => call.session?.cancelPlayback(id),
-      }, latest.current.playVoice),
+      }, latest.current.playVoice, () => latest.current.profile),
     };
     current.current = call;
     call.session = openDraftSession({
