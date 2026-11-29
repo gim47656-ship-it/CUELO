@@ -1,0 +1,66 @@
+Mixdog, Copyright (c) 2026 tribgames. Apache License 2.0.
+Source: https://github.com/tribgames/mixdog/tree/v1.5.0/native/core/crates/mixdog-services/src/effort_judge
+Source notices: https://github.com/tribgames/mixdog/blob/v1.5.0/NOTICE.md
+CUELO changes: ported the v7 input windows, BPE encoder, calibrated inference
+and expected-cost ladder to Bun/TypeScript; added caller bounds, a local-only
+child process, deadlines, and a versioned, SHA-256-verified installer.
+The fixture turn and step come from Mixdog v1.5.0's benchmark harness.
+The three model assets are downloaded without modification, not included here.
+License text: LICENSE-Apache-2.0.txt (from the v7 release).
+
+Model derivation and training data notices from
+https://github.com/tribgames/mixdog/releases/tag/effort-judge-v7:
+
+The model is derived from EmbeddingGemma 2 (Copyright (c) Google,
+<https://huggingface.co/google/embeddinggemma-2>), licensed under the Apache
+License 2.0 (`LICENSE-Apache-2.0.txt`). Changes: only the text encoder is kept,
+reduced to 18 of its layers; a four-level classification head is added and the
+model is fine-tuned to rate the reasoning effort a request or an agent step
+needs; the weights are exported to ONNX and quantized to 4 bits.
+
+Its training data includes requests and agent steps from SWE-chat
+(<https://huggingface.co/datasets/SALT-NLP/SWE-chat>, Open Data Commons
+Attribution License 1.0); OpenAssistant oasst2
+(<https://huggingface.co/datasets/OpenAssistant/oasst2>, Apache License 2.0);
+DataClaw exports published under the MIT License
+(<https://huggingface.co/datasets/di-zhang-fdu/ShareDataClaw>); DevGPT by Tao
+Xiao, Christoph Treude, Hideaki Hata and Kenichi Matsumoto
+(<https://doi.org/10.5281/zenodo.16392320>, CC BY 4.0); issue texts from the
+SWE-bench training split (<https://github.com/SWE-bench/SWE-bench>, MIT
+License); and agent steps from NVIDIA's SWE-Hero OpenHands trajectories
+(<https://huggingface.co/datasets/nvidia/SWE-Hero-openhands-trajectories>,
+CC BY 4.0).
+
+Contains information from WildChat-4.8M
+(<https://huggingface.co/datasets/allenai/WildChat-4.8M>) which is made
+available under the ODC Attribution License
+(<https://opendatacommons.org/licenses/by/1-0/>).
+
+New in v7, it also includes questions from Stack Exchange sites (via
+<https://huggingface.co/datasets/HuggingFaceTB/stackexchange_2025_md>; each
+post is licensed CC BY-SA 2.5, 3.0 or 4.0 by its author, and its URL and author
+are kept with the training item); GitHub issues and pull requests of
+permissively licensed repositories (via
+<https://huggingface.co/datasets/common-pile/github_archive>, with each item's
+repository, URL, license and authors kept); issues and pull requests from
+Nebius SWE-rebench-V2 (<https://huggingface.co/datasets/nebius/SWE-rebench-V2>,
+<https://huggingface.co/datasets/nebius/SWE-rebench-V2-PRs>, CC BY 4.0,
+permissively licensed repositories only); and agent steps from Nebius
+SWE-agent trajectories
+(<https://huggingface.co/datasets/nebius/SWE-agent-trajectories>, CC BY 4.0),
+Nebius SWE-rebench OpenHands trajectories
+(<https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories>,
+CC BY 4.0), Kwai-Klear SWE-smith mini-swe-agent-plus trajectories
+(<https://huggingface.co/datasets/Kwai-Klear/SWE-smith-mini_swe_agent_plus-trajectories-66k>,
+MIT License), SWE-Factory DeepSWE-Agent Kimi-K2 trajectories
+(<https://huggingface.co/datasets/SWE-Factory/DeepSWE-Agent-Kimi-K2-Trajectories-2.8K>,
+MIT License), SWE-Gym OpenHands SFT trajectories
+(<https://huggingface.co/datasets/SWE-Gym/OpenHands-SFT-Trajectories>, MIT
+License), SWE-ZERO-12M trajectories
+(<https://huggingface.co/datasets/AlienKevin/SWE-ZERO-12M-trajectories>, Apache
+License 2.0), SWE-Lego real and synthetic data
+(<https://huggingface.co/datasets/Lego-X/SWE-Lego-Real-Data>,
+<https://huggingface.co/datasets/Lego-X/SWE-Lego-Synthetic-Data>, Apache
+License 2.0) and TIGER-Lab SWE-Next SFT trajectories
+(<https://huggingface.co/datasets/TIGER-Lab/SWE-Next-SFT-Trajectories>, MIT
+License).
