@@ -1,7 +1,7 @@
 // OMP_CORE_PATCH_TARGET=<isolated patched core> bun run patches/core-finalize-background-test.ts
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -29,10 +29,24 @@ if (process.argv[2] !== '--worker') {
   mkdirSync(work); mkdirSync(profile, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '--bare', remote); git('init', '-b', 'main'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
-  const file = 'candidate.txt', path = join(work, file), started = join(root, 'checking');
+  const file = 'candidate.txt', path = join(work, file), gates = join(root, 'gates');
+  mkdirSync(gates);
   writeFileSync(path, 'baseline');
-  // The marker is outside the checkout so instrumentation cannot change the publication candidate.
-  writeFileSync(join(work, '.finalize-checks.json'), JSON.stringify({ version: 1, checks: [{ name: 'sleep', paths: [file], command: ['node', '-e', `const fs=require('node:fs');const mode=fs.readFileSync('${file}','utf8');fs.writeFileSync(${JSON.stringify(started)},mode);setTimeout(()=>process.exit(mode==='failure'?7:0),mode==='success'?3200:1200)`] }] }));
+  // Keep markers out of the candidate. Subscribe before announcing readiness so a fast release is never lost.
+  const checkScript = join(root, 'check.cjs');
+  writeFileSync(checkScript, `
+    const fs = require('node:fs'), {join} = require('node:path');
+    const mode = process.argv[2] || fs.readFileSync(${JSON.stringify(file)}, 'utf8');
+    if (mode === 'failure') process.exit(7);
+    if (['success', 'branch', 'cancel', 'wait', 'committing'].includes(mode)) {
+      const dir = ${JSON.stringify(gates)}, released = join(dir, mode + '.release');
+      const watcher = fs.watch(dir, () => { if (fs.existsSync(released)) watcher.close(); });
+      setTimeout(() => { console.error('fixture release missing: ' + mode); process.exit(1); }, 5000).unref();
+      fs.writeFileSync(join(dir, mode + '.ready'), '');
+      if (fs.existsSync(released)) watcher.close();
+    }
+  `);
+  writeFileSync(join(work, '.finalize-checks.json'), JSON.stringify({ version: 1, checks: [{ name: 'fixture', paths: [file], command: ['node', checkScript] }] }));
   git('add', '.'); git('commit', '-m', 'fixture'); git('remote', 'add', 'origin', remote); git('push', '-u', 'origin', 'main');
   const model = getBundledModel('openai', 'gpt-4o-mini');
   const toolPath = resolve(import.meta.dir, '../agent/tools/git-finalizer/index.ts');
@@ -58,7 +72,7 @@ if (process.argv[2] !== '--worker') {
     // The legacy loader invocation has no session job registrar. It must finish the real transaction inline.
     const legacy = await loadCustomTools([{ path: toolPath }], work, []);
     const legacyTool = legacy.tools.find((entry: { tool: { name: string } }) => entry.tool.name === 'git_finalize').tool;
-    writeFileSync(path, 'success');
+    writeFileSync(path, 'inline');
     const syncStart = performance.now();
     const inline = await legacyTool.execute('fallback', { files: [file], message: 'fallback' }, undefined, {});
     assert.equal(inline.details.stage, 'complete'); assert.match(inline.content[0].text, /^Committed and pushed /);
@@ -81,11 +95,15 @@ if (process.argv[2] !== '--worker') {
       assert.equal(messages.length, 1, `owner delivery for ${job.id}`); return messages[0];
     }
     async function checkStarted(mode: string) {
-      const deadline = performance.now() + 5000;
-      while (!(existsSync(started) && readFileSync(started, 'utf8') === mode)) {
-        assert.ok(performance.now() < deadline, `check did not start: ${mode}`); await Bun.sleep(10);
-      }
+      const marker = join(gates, `${mode}.ready`);
+      const ready = Promise.withResolvers<void>();
+      const watcher = watch(gates, () => { if (existsSync(marker)) ready.resolve(); });
+      watcher.on('error', ready.reject);
+      const timer = setTimeout(() => ready.reject(new Error(`check did not start: ${mode}`)), 5000);
+      try { if (!existsSync(marker)) await ready.promise; }
+      finally { clearTimeout(timer); watcher.close(); }
     }
+    const release = (mode: string) => writeFileSync(join(gates, `${mode}.release`), '');
     writeFileSync(path, 'success');
     const input = { files: [file], message: 'success' };
     const receipt = Promise.withResolvers<{ stage: string; jobId: string }>();
@@ -102,6 +120,7 @@ if (process.argv[2] !== '--worker') {
     const elapsed = performance.now() - before;
     assert.ok(elapsed < 5000, `SDK call took ${elapsed}ms`); console.log(`success: ${details.jobId} in ${Math.round(elapsed)} ms including the SDK turn`);
     const success = manager.getJob(details.jobId); assert.equal(success.status, 'running');
+    await checkStarted('success');
     assert.ok(JSON.stringify((await call('read', { path: `proc://${success.id}` })).content).includes(success.id));
     const overlap = await call('git_finalize', { files: [file], message: 'overlap' });
     assert.equal(overlap.isError, false); assert.deepEqual(overlap.details.refused, { by: 'lock' });
@@ -110,6 +129,7 @@ if (process.argv[2] !== '--worker') {
     reply = 'I can answer now.'; await session.prompt('status while checking?', { streamingBehavior: 'steer' }); await session.agent.waitForIdle(); await turn;
     assert.ok(seenUser && session.messages.some((m: { role: string; content: unknown }) => m.role === 'assistant' && JSON.stringify(m.content).includes(reply)));
     assert.equal(success.status, 'running', 'assistant reply precedes completion');
+    release('success');
     const ok = await delivered(success); assert.equal(success.status, 'completed');
     assert.match(success.resultText, /^Committed and pushed /); assert.ok(ok.content.includes(success.resultText.split('\n')[0]));
     assert.equal(ok.details.jobs[0].toolResultDetails.commitSha, git('rev-parse', 'HEAD'));
@@ -119,7 +139,7 @@ if (process.argv[2] !== '--worker') {
     assert.equal(failure.status, 'completed');
     assert.equal(refused.details.jobs[0].status, 'completed');
     assert.deepEqual(refused.details.jobs[0].toolResultDetails, { ok: false, stage: 'finalize-checks', refused: { by: 'finalize-checks' } });
-    assert.match(failure.resultText, /^\[refused by finalize-checks\] Not executed\.\ngit_finalize failed at finalize-checks: sleep exited 7/);
+    assert.match(failure.resultText, /^\[refused by finalize-checks\] Not executed\.\ngit_finalize failed at finalize-checks: fixture exited 7/);
     assert.ok(refused.content.includes(failure.resultText.split('\n')[0]));
     assert.equal(git('rev-parse', 'HEAD'), head);
     assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/main'), head);
@@ -127,21 +147,24 @@ if (process.argv[2] !== '--worker') {
     const stale = await launch('stale'); writeFileSync(path, 'changed after receipt'); await delivered(stale);
     assert.equal(stale.status, 'completed'); assert.match(stale.resultText, /^\[refused by cross-review\] Not executed\.\ngit_finalize failed at cross-review-verify:.*changed/); assert.equal(git('rev-parse', 'HEAD'), head);
     const branch = await launch('branch'); await checkStarted('branch');
-    git('switch', '-c', 'wrong-ref'); await delivered(branch);
+    git('switch', '-c', 'wrong-ref'); release('branch'); await delivered(branch);
     assert.equal(branch.status, 'failed');
     assert.match(branch.errorText, /publication candidate inputs changed during the check/);
     assert.equal(git('rev-parse', 'HEAD'), head); assert.equal(git('ls-remote', remote, 'refs/heads/wrong-ref'), ''); git('switch', 'main');
     const killed = await launch('cancel'); await checkStarted('cancel');
     const kill = await call('write', { path: `proc://${killed.id}/kill`, content: '' }); assert.ok(!kill.isError, JSON.stringify(kill)); await killed.promise; assert.equal(killed.status, 'cancelled');
     assert.equal(git('rev-parse', 'HEAD'), head); assert.equal(git('status', '--porcelain').trimEnd(), `M ${file}`); assert.equal(readFileSync(path, 'utf8'), 'cancel');
-    const waited = await launch('wait'); const wait = await call('wait', {}); const row = wait.details.jobs.find((j: { id: string }) => j.id === waited.id); assert.equal(row.status, 'completed'); assert.match(row.resultText, /^Committed and pushed /);
+    const waited = await launch('wait'); await checkStarted('wait');
+    const waiting = call('wait', {}); release('wait');
+    const wait = await waiting; const row = wait.details.jobs.find((j: { id: string }) => j.id === waited.id); assert.equal(row.status, 'completed'); assert.match(row.resultText, /^Committed and pushed /);
     assert.ok(manager.isJobResultConsumed(waited.id));
     assert.equal(git('--git-dir', remote, 'rev-parse', 'refs/heads/main'), git('rev-parse', 'HEAD'));
     const hook = join(work, '.git/hooks/pre-commit');
-    writeFileSync(hook, `#!/bin/sh\nprintf committing > '${started}'\nsleep 2\n`, { mode: 0o755 });
+    writeFileSync(hook, `#!/bin/sh\nexec node '${checkScript.replaceAll("'", "'\\''")}' committing\n`, { mode: 0o755 });
     const protectedJob = await launch('protected'); await checkStarted('committing');
     await assert.rejects(call('write', { path: `proc://${protectedJob.id}/kill`, content: '' }), /is committing\/pushing; cannot cancel/);
-    assert.equal(protectedJob.status, 'running'); const pushed = await delivered(protectedJob); assert.equal(protectedJob.status, 'completed');
+    assert.equal(protectedJob.status, 'running'); release('committing');
+    const pushed = await delivered(protectedJob); assert.equal(protectedJob.status, 'completed');
     assert.equal(pushed.details.jobs[0].toolResultDetails.commitSha, git('--git-dir', remote, 'rev-parse', 'refs/heads/main'));
     assert.deepEqual(errors, []);
     console.log('Real SDK custom loader, exclusive tools, proc read/kill, human reply, auto delivery, stale bytes, failure, wait and protected commit passed.');

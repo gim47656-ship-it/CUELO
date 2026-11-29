@@ -199,7 +199,10 @@ async function coreTest(file, log, env, signal) {
 async function runCore(env, signal) {
   const files = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
   files.push("patches/apply-core-patch-cli-test.ts");
-  const parallel = Number(execFileSync("nproc", { encoding: "utf8", env }));
+  // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
+  // (2026-11-29: a 1.1 s test took 6.9 s). GitHub runners keep every core.
+  const cores = Number(execFileSync("nproc", { encoding: "utf8", env }));
+  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : Math.max(1, Math.floor(cores / 2));
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
   let next = 0;

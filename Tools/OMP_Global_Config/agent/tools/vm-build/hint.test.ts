@@ -79,7 +79,9 @@ describe("vmCopyHint", () => {
 
   test("매핑된 체크아웃 HEAD가 게시한 커밋이 아니면 그 사실을 같이 적는다", async () => {
     const { root, first, second } = await repo();
-    const line = await vmCopyHint([root], first, { run: vmReply({ head: first.replace(/./, "0") }), readConfig: config(root) });
+    // Flip the first hex digit; replacing it with a fixed "0" left a sha that already began with 0 unchanged.
+    const other = first.replace(/./, (digit) => (digit === "0" ? "1" : "0"));
+    const line = await vmCopyHint([root], first, { run: vmReply({ head: other }), readConfig: config(root) });
     expect(line).toContain(`${root}의 HEAD가 ${second}`);
   });
 

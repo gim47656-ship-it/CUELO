@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { realpathSync, watch } from "node:fs";
+import { realpathSync, watch, writeFileSync } from "node:fs";
 import { access, chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -134,11 +134,13 @@ async function startTool(
   extra: Record<string, unknown> = {},
   artifactsDir?: string,
   signal?: AbortSignal,
+  /** Runs before each exec, e.g. to change the repository between the pinned preflight and the commit run. */
+  beforeExec?: (command: string, args: string[]) => void,
 ): Promise<ToolOutcome> {
   const pi = {
     cwd: work,
     zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, boolean: () => schemaNode },
-    exec: async (command: string, args: string[], options: { cwd: string }) => run(command, args, options.cwd),
+    exec: async (command: string, args: string[], options: { cwd: string }) => { beforeExec?.(command, args); return run(command, args, options.cwd); },
   };
   const tool = factory(pi as never);
   try {
@@ -382,6 +384,71 @@ describe("git finalizer", () => {
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(commit);
     expect(git(work, ["show", "--format=", "--name-only", "HEAD"])).toBe("a.txt");
     expect(await readFile(join(work, "b.txt"), "utf8")).toBe("other session WIP\n");
+  }, TEST_TIMEOUT_MS);
+
+  test("a wt/ session branch pushed to its own name defers checks to git_integrate; pushed to main it is checked", async () => {
+    const { root, remote, work } = await createRepository(homedir());
+    const artifactsDir = join(root, "artifacts");
+    await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
+      version: 1, checks: [{ name: "always fails", paths: ["a.txt"], command: [process.execPath, "-e", "process.exit(1)"] }],
+    }));
+    git(work, ["add", "--", ".finalize-checks.json"]);
+    git(work, ["commit", "-m", "configure checks"]);
+    git(work, ["push"]);
+    const main = git(work, ["rev-parse", "HEAD"]);
+    git(work, ["switch", "-c", "wt/topic"]);
+    git(work, ["push", "-u", "origin", "wt/topic"]);
+    await writeFile(join(work, "a.txt"), "session work\n");
+    const deferred = await startTool(work, ["a.txt"], {}, artifactsDir);
+    expect(deferred.error).toBeUndefined();
+    expect(deferred.output).toMatchObject({
+      details: { stage: "complete" },
+      content: [{ text: expect.stringContaining("Finalize checks deferred") }],
+    });
+    const sessionHead = git(work, ["rev-parse", "HEAD"]);
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/wt/topic"])).toBe(sessionHead);
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(main);
+
+    // Retargeted at the published branch, the deferred a.txt commit rides along with an unrelated file: its check runs.
+    git(work, ["branch", "--set-upstream-to=origin/main"]);
+    await writeFile(join(work, "b.txt"), "unrelated\n");
+    const refused = await startTool(work, ["b.txt"], {}, artifactsDir);
+    expect(refusalText(refused, "finalize-checks")).toContain("always fails exited 1");
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(sessionHead);
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(main);
+  }, TEST_TIMEOUT_MS);
+
+  test("a deferred session commit is bound to its pinned target and gated bytes under the lock", async () => {
+    const { root, remote, work } = await createRepository(homedir());
+    const artifactsDir = join(root, "artifacts");
+    await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
+      version: 1, checks: [{ name: "always fails", paths: ["a.txt"], command: [process.execPath, "-e", "process.exit(1)"] }],
+    }));
+    git(work, ["add", "--", ".finalize-checks.json"]);
+    git(work, ["commit", "-m", "configure checks"]);
+    git(work, ["push"]);
+    const main = git(work, ["rev-parse", "HEAD"]);
+    git(work, ["switch", "-c", "wt/topic"]);
+    git(work, ["push", "-u", "origin", "wt/topic"]);
+    const commitRun = (args: string[]) => args.some((arg) => arg.endsWith("finalizer.ps1")) && !args.includes("-PreflightOnly");
+
+    // Retargeted after the deferral decision: the finalizer refuses instead of pushing unchecked bytes to main.
+    await writeFile(join(work, "a.txt"), "raced\n");
+    const raced = await startTool(work, ["a.txt"], {}, artifactsDir, undefined, (_command, args) => {
+      if (commitRun(args)) git(work, ["branch", "--set-upstream-to=origin/main"]);
+    });
+    expect(raced.error?.message ?? JSON.stringify(raced.output)).toMatch(/Publication target changed/);
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(main);
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(main);
+
+    // Bytes rewritten after authorization are refused, not committed under the deferral.
+    git(work, ["branch", "--set-upstream-to=origin/wt/topic"]);
+    const rewritten = await startTool(work, ["a.txt"], {}, artifactsDir, undefined, (_command, args) => {
+      if (commitRun(args)) writeFileSync(join(work, "a.txt"), "swapped\n");
+    });
+    expect(rewritten.error?.message ?? JSON.stringify(rewritten.output)).toMatch(/changed/);
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(main);
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/wt/topic"])).toBe(main);
   }, TEST_TIMEOUT_MS);
 
   test("commits only declared files and preserves unrelated dirty files", async () => {

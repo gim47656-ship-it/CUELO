@@ -1,5 +1,5 @@
 ---
-description: UI design, layout, styling, design reviews.
+description: Designing/restyling UI, design reviews.
 ---
 
 # 프론트엔드 디자인

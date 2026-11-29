@@ -44,6 +44,29 @@ interface FinalizerResult {
   target?: { branch: string; remote: string; upstreamRef: string; commonDir: string };
 }
 
+/**
+ * A session branch (`wt/<topic>`) pushed to its own remote name is not published: git_integrate runs the
+ * repository checks on the rebased range before anything reaches the target branch (2026-11-29 user decision,
+ * to stop running the same heavy checks twice per change on the PC). Any other target keeps the checks here.
+ */
+export function checksDeferredToIntegrate(target: FinalizerResult["target"]): boolean {
+  return Boolean(target && target.branch.startsWith("wt/") && target.upstreamRef === `refs/heads/${target.branch}`);
+}
+
+/**
+ * Paths the push carries in already-committed history: the tree difference from the target's remote-tracking ref,
+ * or every tracked path when the target has none yet. Deferred session commits are therefore checked by whichever
+ * later git_finalize publishes them, not only by the files of that last call.
+ */
+async function unpublishedPaths(exec: Exec, git: string, root: string, target: NonNullable<FinalizerResult["target"]>): Promise<string[]> {
+  const tracking = `refs/remotes/${target.remote}/${target.upstreamRef.slice("refs/heads/".length)}`;
+  const known = (await exec(git, ["rev-parse", "--verify", "-q", `${tracking}^{commit}`], { cwd: root })).code === 0;
+  const args = known ? ["diff", "--name-only", "-z", "--no-renames", tracking, "HEAD", "--"] : ["ls-files", "-z"];
+  const result = await exec(git, args, { cwd: root });
+  if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr?.trim() || `exit ${result.code}`}`);
+  return result.stdout.split("\0").filter(Boolean);
+}
+
 class ManifestRefusal extends Error {}
 
 const scriptPath = fileURLToPath(new URL("./finalizer.ps1", import.meta.url));
@@ -634,7 +657,8 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       // Interactive waiver decisions must stay in the invocation that requested them.
       const startJob = params.finalizeChecksWaiver?.trim() ? undefined : (pi as ToolApi & { startBackgroundJob?: StartBackgroundJob }).startBackgroundJob;
       let pathPreflight: { root: string; paths: string[]; target?: FinalizerResult["target"] } | undefined;
-      const verifyPaths = async () => pathPreflight ??= await prepared.checkPaths(Boolean(startJob));
+      // Pinned: the deferral decision below and the commit transaction must see the same branch and upstream.
+      const verifyPaths = async () => pathPreflight ??= await prepared.checkPaths(true);
       const portableFiles = files.map((file) => file.replaceAll("\\", "/"));
       const targets = repo && !("failure" in repo) && files.length === repo.targets.length && portableFiles.every((file, index) => file === repo.targets[index].input)
         ? repo : await resolveRepoTargets(pi.cwd, portableFiles, run);
@@ -653,10 +677,15 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         if (missing.length) gateBlobs = { ...Object.fromEntries(await currentBlobs(run, git, root, missing)), ...gateBlobs };
       };
       const finish = async (tailSignal: AbortSignal | undefined, update: typeof onUpdate, protect?: ProtectPublication) => {
+      const { target } = await verifyPaths();
+      const deferred = checksDeferredToIntegrate(target);
       try {
-        finalizeChecks = await runFinalizeChecks({
+        if (deferred) {
+          if (!startJob) await authorize(); // Gate blobs still bind the committed bytes.
+        } else finalizeChecks = await runFinalizeChecks({
           root, files: paths, git, exec: spawnExec(tailSignal), signal: tailSignal, waiver: params.finalizeChecksWaiver, authorizeWaiver,
           sessionManager: ctx?.sessionManager, publicationCandidate: true,
+          selectionPaths: target ? await unpublishedPaths(spawnExec(tailSignal), git, root, target) : undefined,
           authorize: async () => {
             // Project commands may only run after the finalizer approves the same target/paths.
             if (!startJob) await authorize(); // The background path authorized and bound these bytes before registration.
@@ -718,7 +747,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
           if (!windows) vmHint = await vmCopyHint([repo.root], parsed.commitSha, { signal: tailSignal });
         }
       }
-      const checksNote = finalizeChecksNote(finalizeChecks);
+      const checksNote = deferred ? "Finalize checks deferred: this session branch is not published; git_integrate runs them before the target branch." : finalizeChecksNote(finalizeChecks);
       return {
         content: [
           {

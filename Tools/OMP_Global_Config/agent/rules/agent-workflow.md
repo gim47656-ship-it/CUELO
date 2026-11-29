@@ -1,5 +1,5 @@
 ---
-description: Delegation, job monitoring, character routing, reports.
+description: Delegation, jobs, character routing, reports.
 ---
 
 # Global Agent Instructions

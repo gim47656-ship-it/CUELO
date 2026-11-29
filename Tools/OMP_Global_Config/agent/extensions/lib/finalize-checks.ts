@@ -44,6 +44,8 @@ type Options = {
   configBase?: string;
   /** Integrated commit the host will publish by object ID. */
   configHead?: string;
+  /** Committed paths the push carries beyond `files`. They select checks only; the candidate is built from `files`. */
+  selectionPaths?: readonly string[];
 };
 
 function objectWithKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -573,8 +575,9 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   const prior = changed && committed !== undefined ? parseConfig(`${base}:${FINALIZE_CHECKS_CONFIG}`, committed) : [];
   const checks = source === undefined ? [] : parseConfig(configPath, source);
   const known = new Set(prior.map(check => JSON.stringify(check)));
+  const selectBy = options.selectionPaths?.length ? [...paths, ...options.selectionPaths] : paths;
   const selected = [...prior, ...checks.filter(check => !known.has(JSON.stringify(check)))]
-    .filter(check => paths.some(file => matches(check.paths, file)));
+    .filter(check => selectBy.some(file => matches(check.paths, file)));
   if (!selected.length) return noChecks;
   const waiver = options.waiver?.trim();
   const trust = options.sessionManager && Reflect.get(options.sessionManager, Symbol.for("cuelo.finalizeChecksProjectTrust"));

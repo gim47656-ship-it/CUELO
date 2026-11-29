@@ -27254,6 +27254,38 @@ export async function scopeFor(session: import("../tools").ToolSession) {
 		}`);
 }
 
+// 2026-11-29 사용자 선택(믹스독 비교 ① 경량 경로, ③ 재읽기 참조화). 근거: doc/history/2026/11/29-mixdog-import/light-path/.
+// ① element-web 세션의 Main이 위임·UI·문서가 없는 5파일 수정에서 첫 도구 묶음부터 rule 10개·skill 3개(~103K자)를 읽었다.
+//    "Read relevant skills and rules first."가 읽기를 편집 전 단계로 앞당긴다. 범위에 들어선 단계에서만 읽게 바꾼다.
+//    Main Verify의 smoke 줄은 cross_review gate(3파일/50줄, high-risk 표시) 아래의 위임·가시 산출물 없는 변경에서
+//    집중 시험 1회를 증명으로 둔다. gate 위와 Maker 갈래는 그대로다. 배포된 옛 본문은 legacyPatched 로 올라온다.
+// ③ extensions/read-dedupe.ts 가 같은 경로의 바이트 동일 재읽기를 짧은 참조로 바꾸고 details.readReference 를 단다.
+//    supersede prune(compaction.supersedeReads, 기본 켜짐)은 같은 키의 더 새 성공 결과가 옛 결과를 지우므로, 참조가 자기
+//    대상을 지우지 않게 참조 결과를 supersede 판정에서 뺀다. 다른 pruner가 대상을 지우면 확장의 context 훅이 참조를 본문으로
+//    되돌린다. 검증: patches/core-read-dedupe-test.ts.
+{
+	const system = "src/prompts/system/system-prompt.md";
+	EDITS.push({
+		file: system,
+		marker: "only in scope, not up front.",
+		anchor: "- Read relevant {{#if skills.length}}skills{{#if rules.length}} and rules{{/if}}{{else}}rules{{/if}} first.",
+		patched: "- Read {{#if skills.length}}skills{{#if rules.length}}/rules{{/if}}{{else}}rules{{/if}} only in scope, not up front.",
+	});
+	const verify = EDITS.find(entry => entry.file === system && entry.marker === "Scoped proof of your own change is yours:");
+	const live = verify?.alternates?.at(-1);
+	const smoke = "{{else}}\n# 2. Verify\nNon-trivial work: NEVER yield without a smoke run: run the thing, exercise the changed path, observe the result. Tests alone are not proof.";
+	if (!live || live.legacyPatched !== undefined || live.patched.split(smoke).length !== 2) throw new Error("light path: Verify 후보를 만들 수 없다");
+	live.legacyPatched = live.patched;
+	live.patched = live.patched.replace(smoke, () =>
+		"{{else}}\n# 2. Verify\nUnder 3 files/50 lines, no high-risk/delegation/visible artifact: one focused test is proof. " + smoke.slice("{{else}}\n# 2. Verify\n".length));
+	EDITS.push({
+		file: "../pi-agent-core/src/compaction/pruning.ts",
+		marker: "it never counts as the newer read of its key",
+		anchor: "\t\tconst newer = sameKey ?? { success: false, complete: false };\n\t\tif (!message.isError && !newer.success) {\n\t\t\tnewer.success = true;\n\t\t\tnewer.complete = supersedeComplete?.(message) ?? true;\n\t\t}\n\t\tnewerByKey.set(key, newer);\n\t\tif (!superseded) continue;",
+		patched: "\t\t// CUELO read-dedupe: a reference result repeats an earlier identical read. A newer read supersedes it like any result,\n\t\t// but it never counts as the newer read of its key, so it cannot supersede the body it points to.\n\t\tif ((message.details as { readReference?: unknown } | undefined)?.readReference === undefined) {\n\t\t\tconst newer = sameKey ?? { success: false, complete: false };\n\t\t\tif (!message.isError && !newer.success) {\n\t\t\t\tnewer.success = true;\n\t\t\t\tnewer.complete = supersedeComplete?.(message) ?? true;\n\t\t\t}\n\t\t\tnewerByKey.set(key, newer);\n\t\t}\n\t\tif (!superseded) continue;",
+	});
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

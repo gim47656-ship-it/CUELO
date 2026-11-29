@@ -1,5 +1,5 @@
 ---
-description: Accepting Maker work, shared contracts, efficiency comparisons.
+description: Briefing/accepting Makers, efficiency comparisons.
 ---
 
 # 착수 계약과 최종 판정
