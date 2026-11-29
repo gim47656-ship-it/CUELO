@@ -97,7 +97,7 @@ export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfi
   };
   const localJudge = config.localJudge === true && input.localRoute === true;
   const range = input.child ? input.makerEffort : undefined;
-  const floor = range?.start ?? (localJudge ? "low" : config.tiers.find(tier => tier.models.some(matches))?.floor);
+  const floor = localJudge ? "low" : range?.start ?? config.tiers.find(tier => tier.models.some(matches))?.floor;
   const ceiling = range?.max ?? (localJudge ? "xhigh" : config.capHigh?.some(matches) ? "high" : undefined);
   const xhighAsMax = config.xhighAsMax?.some(matches) === true;
   const promoteMax = xhighAsMax && input.supportedEfforts.includes("max") && !input.supportedEfforts.includes("xhigh");

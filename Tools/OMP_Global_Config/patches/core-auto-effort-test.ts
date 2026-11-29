@@ -17,6 +17,7 @@ assert.ok(target, 'Set OMP_CORE_PATCH_TARGET to the isolated patched SDK');
 const src = join(resolve(target), 'src');
 const piAi = join(resolve(target, '..'), 'pi-ai', 'src');
 const { createAgentSession } = await import(join(src, 'sdk.ts'));
+const { Settings } = await import(join(src, 'config/settings.ts'));
 const { Agent } = await import(join(resolve(target, '..'), 'pi-agent-core', 'src/agent.ts'));
 const { SessionManager } = await import(join(src, 'session/session-manager.ts'));
 const { ChainJudge } = await import(join(src, 'judgment/index.ts'));
@@ -127,13 +128,22 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
   const agentDir = join(root, name, 'agent');
   mkdirSync(agentDir, { recursive: true });
   const selected = opts.model ?? model;
-  writeFileSync(join(agentDir, 'config.yml'), `modelRoles:\n  default: ${selected.provider}/${selected.id}\nretry:\n  enabled: false\nproviders:\n  cacheWarming: off\nfeatures:\n  unexpectedStopDetection: none\nmagicKeywords:\n  ultrathink: true\n  chillax: true\n`);
+  const legacyFloor = name === 'main-low' || name === 'maker-local' || name === 'maker-unavailable' ? '  autoThinkingMinEffort: high\n' : '';
+  writeFileSync(join(agentDir, 'config.yml'), `modelRoles:\n  default: ${selected.provider}/${selected.id}\nretry:\n  enabled: false\nproviders:\n  cacheWarming: off\n${legacyFloor}features:\n  unexpectedStopDetection: none\nmagicKeywords:\n  ultrathink: true\n  chillax: true\n`);
+  const maker = name === 'maker-local' || name === 'maker-unavailable';
+  // SDK defaults share a workspace settings object; task metadata belongs only to the child overlay.
+  const makerSettings = maker ? Settings.isolated({
+    'providers.autoThinkingMinEffort': 'high', 'providers.cacheWarming': 'off', 'retry.enabled': false,
+  }) : undefined;
+  if (makerSettings) Reflect.set(makerSettings, Symbol.for('cuelo.makerEffort'), { start: 'high', max: 'xhigh' });
+  let queued = false;
   let requests = 0;
   let toolFinishedAt: number | undefined;
   const toolToDispatchMs: number[] = [];
   let dispatchWithJudgePending = false;
   const { session } = await createAgentSession({
     cwd: root, agentDir, model: selected, thinkingLevel: auto ? 'auto' : 'low',
+    ...(makerSettings ? { settings: makerSettings } : {}),
     sessionManager: opts.saved ? await SessionManager.open(opts.saved) : SessionManager.create(root, join(root, name, 'sessions')),
     disableExtensionDiscovery: true, enableMCP: false, enableLsp: false, skipPythonPreflight: true,
     skills: [], rules: [], contextFiles: [],
@@ -151,9 +161,15 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
     customTools: [{ name: 'parser_probe', label: 'Parser probe', description: 'Check the parser fixture',
       parameters: { type: 'object', properties: {} }, execute: async () => {
         toolFinishedAt = performance.now();
+        if (!queued && (name === 'follow-up-down' || name === 'steer-down')) {
+          queued = true;
+          await session.prompt('Keep the parser fixture unchanged.', { streamingBehavior: name === 'steer-down' ? 'steer' : 'followUp' });
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
         return { content: [{ type: 'text', text: toolResult }], details: null };
       } }],
   });
+  if (maker) assert.equal(session.thinkingLevel, 'high', 'profile effort is provisional before the first judgment');
   session.modelRegistry.getApiKey = async () => 'fixture-key';
   if (name === 'both-judges') session.modelRegistry.getAvailable = () => [selected];
   if (name === 'no-state') session.agent.providerSessionState = undefined;
@@ -209,8 +225,17 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
     return stream;
   };
   try {
-    await session.prompt(opts.text ?? request);
+    await session.prompt(opts.text ?? request, maker ? { attribution: 'agent', solutionSpace: 'Use the existing parser fixtures.' } : undefined);
     await session.waitForRunEnd();
+    if (maker) {
+      await session.prompt('Parent runtime delivery that must not be classified.', { attribution: 'agent' });
+      await session.waitForRunEnd();
+    }
+    if (name === 'weights-removed') {
+      controller.mode = 'missing';
+      await session.prompt('Check after the judge weights were removed.');
+      await session.waitForRunEnd();
+    }
     if (name === 'mixed' || name === 'anthropic' || name === 'proxy') {
       await session.prompt('Raise the reasoning effort while checking the parser.');
       await session.waitForRunEnd();
@@ -289,8 +314,54 @@ const startup = process.env.MIXDOG_LIVE_MEASURE === '1' ? traceJudgeStartup() : 
 // Scripted sessions must not start a real child or leave it in retry backoff
 // before the live probe restores the actual runtime methods.
 const warmup = spyOn(runtime, 'warmup').mockResolvedValue(false);
+const hasWeights = spyOn(runtime, 'hasWeights').mockReturnValue(true);
 try {
   Reflect.set(globalThis, policyKey, (input: Parameters<typeof decideAutoEffort>[0]) => decideAutoEffort(input, policy));
+  const regressions = [
+    ['Main low ignores the legacy high floor', async () => {
+      const run = await open('main-low', true, 'ready');
+      assert.equal(wireEfforts(run.payloads)[0]?.[0], 'low');
+      assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.raw === 'low' && d.applied === 'low'));
+    }],
+    ['Maker first task applies low; later injected parent delivery holds', async () => {
+      const run = await open('maker-local', true, 'ready');
+      assert.deepEqual(run.calls.filter(call => !('step' in call)).map(call => call.request), [request]);
+      assert.equal(wireEfforts(run.payloads)[0]?.[0], 'low');
+      assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.raw === 'low' && d.applied === 'low'));
+      assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.skipped === 'agent' && d.raw === null));
+    }],
+    ['Local in-turn follow-up can lower a high judgment', async () => {
+      const run = await open('follow-up-down', true, 'ready', { text: 'Raise the effort for the first request.' });
+      assert.equal(wireEfforts(run.payloads)[0]?.[0], 'high');
+      assert.ok(run.calls.some(call => call.request === 'Keep the parser fixture unchanged.'), 'queued follow-up is judged');
+      assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.raw === 'low' && d.applied === 'low'), JSON.stringify(run.decisions));
+    }],
+    ['Local in-turn steer can lower a high judgment', async () => {
+      const run = await open('steer-down', true, 'ready', { text: 'Raise the effort for the first request.' });
+      assert.equal(wireEfforts(run.payloads)[0]?.[0], 'high');
+      assert.ok(run.calls.some(call => call.request === 'Keep the parser fixture unchanged.'), 'queued steer is judged');
+      assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.raw === 'low' && d.applied === 'low'), JSON.stringify(run.decisions));
+    }],
+    ['Unavailable Maker judge uses medium, not the high profile start', async () => {
+      const run = await open('maker-unavailable', true, 'missing');
+      assert.equal(wireEfforts(run.payloads)[0]?.[0], 'medium');
+      assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.skipped === 'unavailable' && d.applied === 'medium'));
+    }],
+    ['Missing weights use medium instead of an earlier high judgment', async () => {
+      hasWeights.mockReturnValue(false);
+      try {
+        const run = await open('weights-removed', true, 'ready', { text: 'Raise the effort for the first request.' });
+        assert.equal(wireEfforts(run.payloads)[0]?.[0], 'high');
+        assert.ok(run.decisions.some(d => d.phase === 'local-turn' && d.skipped === 'unavailable' && d.applied === 'medium'));
+      } finally { hasWeights.mockReturnValue(true); }
+    }],
+  ] as const;
+  const failed: unknown[] = [];
+  for (const [name, run] of regressions) {
+    try { await run(); console.log(`PASS ${name}`); }
+    catch (error) { console.error(`FAIL ${name}: ${error}`); failed.push(error); }
+  }
+  assert.equal(failed.length, 0, 'local effort policy regressions');
   const baseline = await open('baseline', false, 'ready');
   assert.equal(baseline.calls.length, 0, 'manual effort never calls the local judge');
   const ready = await open('ready', true, 'ready');
@@ -451,6 +522,7 @@ try {
     }));
   }
 } finally {
+  hasWeights.mockRestore();
   ask.mockRestore();
   warmup.mockRestore();
   askStep.mockRestore();

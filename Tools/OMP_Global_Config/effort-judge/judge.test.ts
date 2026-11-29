@@ -204,6 +204,9 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
     const stale = j.startStep(() => { staleBuilt = true; return step; }, full, new AbortController().signal);
     caller.abort();
     const newest = j.startStep(() => step, full, new AbortController().signal);
+    // Stateless reviewer judgments use judge(), not the newest-wins step queue.
+    expect(await j.judge({ request: 'Reviewer while session step is queued' }, full)).toBeNull();
+    expect(host.sent).toHaveLength(1);
     expect(await stale).toBeNull();
     expect(host.killed).toBe(false);
     host.emit('message', [0, 0, 1, 0]);

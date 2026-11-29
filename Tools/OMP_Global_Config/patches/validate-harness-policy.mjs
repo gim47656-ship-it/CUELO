@@ -1088,7 +1088,10 @@ if (policy !== null) {
     'roles.main.thinkingConfigPath는 "defaultThinkingLevel"이어야 한다.',
   );
   check(valueAt(policy, "roles.main.thinkingMode") === "auto", 'roles.main.thinkingMode는 "auto"여야 한다.');
-  check(valueAt(policy, "roles.main.autoThinkingFloor") === "medium", "roles.main.autoThinkingFloor는 medium이어야 한다.");
+  check(valueAt(policy, "roles.main.autoThinkingFloor") === "low", "roles.main.autoThinkingFloor는 레거시 경로의 low여야 한다.");
+  check(valueAt(policy, "roles.main.cacheSafeAutoThinkingDefault") === "medium", "로컬 Auto의 판정 실패 기본값은 medium이어야 한다.");
+  check(JSON.stringify(valueAt(policy, "roles.main.cacheSafeAutoThinkingRange")) === '["low","medium","high","xhigh"]',
+    "로컬 Auto는 모델이 지원하는 low~xhigh 범위를 써야 한다.");
   // 2026-10-08 사용자 결정: Maker는 발주 selector의 `:auto`로 그 모델의 전체 단계를 오간다.
   check(valueAt(policy, "roles.maker.thinkingMode") === "auto", 'roles.maker.thinkingMode는 "auto"여야 한다.');
   check(
@@ -1097,8 +1100,8 @@ if (policy !== null) {
     "Maker의 기본 추론은 auto여야 한다.",
   );
   check(
-    valueAt(policy, "roles.maker.effortLevels") === "per-profile-child-auto-start-and-ceiling-within-model-supported-levels",
-    "Maker 추론은 프로필의 시작/최대 강도와 모델이 선언한 단계를 따라야 한다.",
+    valueAt(policy, "roles.maker.effortLevels") === "local-v7-no-floor-low-through-xhigh-within-model-supported-levels-and-profile-ceiling",
+    "Maker의 로컬 추론은 프로필 하한 없이 모델 지원 단계와 프로필 상한 안에서 골라야 한다.",
   );
 
   const routing = isPlainObject(policy.routing) ? policy.routing : {};
@@ -1446,7 +1449,7 @@ if (policy !== null) {
       );
       check(["NORMAL", "HARD"].includes(entry?.workClass), `${where}.workClass는 NORMAL 또는 HARD여야 한다.`);
       check(["medium", "high"].includes(entry?.startEffort) && entry?.maxEffort === "xhigh",
-        `${where}는 medium 또는 high에서 시작하고 xhigh를 최대 강도로 써야 한다.`);
+        `${where}는 레거시·임시 시작값으로 medium 또는 high를, 상한으로 xhigh를 써야 한다.`);
     }
   }
 
@@ -1627,7 +1630,7 @@ if (rawConfig === "") {
     }
     check(
       readYamlScalarAtPath(rawConfig, valueAt(policy, "roles.main.autoThinkingFloorConfigPath")) === valueAt(policy, "roles.main.autoThinkingFloor"),
-      "Main Auto 하한 설정은 roles.main.autoThinkingFloor와 일치해야 한다.",
+      "레거시 Main Auto 하한 설정은 roles.main.autoThinkingFloor와 일치해야 한다.",
     );
     // 위임 역할의 모델 정본은 config.yml 이다. 위 `*ConfigPath` 해석 검사가 그것을 덮는다.
   }

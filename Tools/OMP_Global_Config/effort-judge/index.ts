@@ -108,5 +108,5 @@ export function createJudge(root = cache) {
     });
   }
 
-  return { warmup, judge, startStep, dispose() { closed = true; queued?.abort(); stop(false); } };
+  return { warmup, judge, startStep, hasWeights: installed, dispose() { closed = true; queued?.abort(); stop(false); } };
 }

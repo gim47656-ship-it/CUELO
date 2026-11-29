@@ -209,7 +209,7 @@ test("a routed Maker uses its own bounds without changing Astra Main's high cap"
   expect(decideAutoEffort({ ...astra, child: true }, config)).toEqual({ floor: "high", ceiling: "xhigh", escalateTools: 100, escalateErrors: 15 });
 });
 
-test("local v7 uses the full Main range only on a local route; notices and Maker bounds still hold", () => {
+test("local v7 ignores Main and Maker floors; holds and the ceiling stay in effect", () => {
   const config = parseAutoEffortConfig('autoEffort:\n  localJudge: true\n  floorHigh: "*gpt-6.2-sol*"\n  capHigh: "*gpt-6.2-astra*"\n');
   const sol = input({ provider: "openai-codex", modelId: "gpt-6.2-sol", request: "yes" });
   expect(decideAutoEffort(sol, config)).toEqual({ floor: "high", hold: true, ...mainLoad });
@@ -217,5 +217,7 @@ test("local v7 uses the full Main range only on a local route; notices and Maker
   expect(decideAutoEffort(eligible, config)).toEqual({ localJudge: true, floor: "low", ceiling: "xhigh", ...mainLoad });
   expect(decideAutoEffort({ ...eligible, added: "[하네스 통지] status" }, config).holdSource).toBe("notice");
   expect(decideAutoEffort({ ...eligible, agentOrigin: true }, config).holdSource).toBe("agent");
-  expect(decideAutoEffort({ ...eligible, child: true, makerEffort: { start: "high", max: "xhigh" } }, config).floor).toBe("high");
+  const maker = { ...eligible, child: true, makerEffort: { start: "high", max: "xhigh" } } as const;
+  expect(decideAutoEffort(maker, config)).toEqual({ localJudge: true, floor: "low", ceiling: "xhigh", escalateTools: 100, escalateErrors: 15 });
+  expect(decideAutoEffort({ ...maker, localRoute: false }, config).floor).toBe("high");
 });

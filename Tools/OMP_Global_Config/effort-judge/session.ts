@@ -2,7 +2,7 @@ import { createJudge, type Bounds, type Input } from './index';
 import type { Effort } from './ladder';
 
 const host = createJudge();
-export const { judge, warmup, startStep } = host;
+export const { judge, warmup, startStep, hasWeights } = host;
 
 // Input to the local judge is bounded before any transcript joins or argument serialization.
 type Block = { type: string; text?: string };

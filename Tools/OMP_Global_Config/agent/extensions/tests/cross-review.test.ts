@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Effort } from "@oh-my-pi/pi-ai";
 import { AuthStorage, ModelRegistry, SessionManager, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { findScopedSettings, Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createExtensionModelQuery } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/model-api";
@@ -267,6 +268,8 @@ describe("runReview", () => {
     expect(existsSync(join(result.snapshotDir, "manifest.json"))).toBe(true);
     const [record] = readCrossReviewRecords(env.ledger);
     expect(record).toMatchObject({ type: "cross-review", reviewId: result.reviewId, files: [{ path: "a.ts", blob: blobOf(MARKER_BASE) }] });
+    expect(record).toMatchObject({ reviewers: [{ family: "openai", status: "ok" }] });
+    expect((record as CrossReviewLedgerRecord & { reviewers: object[] }).reviewers[0]).not.toHaveProperty("usage");
   });
 
   test("files에 섞인 문서(md·HANDOFF·doc 기록)는 심사 대상에서 빠져 참고로만 가고 결과가 그렇게 알린다", async () => {
@@ -464,6 +467,20 @@ describe("runReview", () => {
     expect(result).toMatchObject({ batches: 2, passable: false });
     expect(result.nextStep).not.toContain("crossReviewWaiver");
     expect(result.reviewers[0]?.error).toContain(failure === "denial" ? "Your account must be verified" : "expected JSON");
+  });
+
+  test("the ledger sums final response usage and records efforts in batch order without affecting the gate", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), "export const x = 1;\n".repeat(Math.ceil(MAX_INPUT_BYTES / 20)));
+    const usage = { input: 100, output: 20, cacheRead: 30, cacheWrite: 5, totalTokens: 155, cost: 0.125 };
+    let part = 0;
+    const d = { ...deps(env, {}), complete: async () => ({ model: ASTRA, text: '{"findings":[]}', usage, effort: part++ === 0 ? Effort.Low : Effort.Medium }) };
+    const result = await runReview(input(), d, signal);
+    expect(result).toMatchObject({ batches: 2, passable: true });
+    expect(result.reviewers[0]).not.toHaveProperty("usage");
+    expect(readCrossReviewRecords(env.ledger)).toMatchObject([{
+      passable: true, reviewers: [{ family: "openai", status: "ok", effort: ["low", "medium"], usage: { input: 200, output: 40, cacheRead: 60, cacheWrite: 10, totalTokens: 310, cost: 0.25 } }],
+    }]);
   });
 
   test("해석할 수 없는 긴 답은 결과에는 전부, 원장에는 앞 20 KB만 남긴다", async () => {
@@ -1668,7 +1685,7 @@ describe("2회차 심사 보강", () => {
       return result;
     } };
     const calls: { family: Lane; prompt: string }[] = [];
-    const result = await runReview(input(), { ...racing, complete: (family, prompt, attempt) => { calls.push({ family, prompt }); return base.complete(family, prompt, attempt); } }, signal);
+    const result = await runReview(input(), { ...racing, complete: (family, prompt, attempt, effort) => { calls.push({ family, prompt }); return base.complete(family, prompt, attempt, effort); } }, signal);
     expect(calls[0].prompt).toContain("seen by the reviewer");
     expect(calls[0].prompt).not.toContain("flipped meanwhile");
     expect(readFileSync(join(result.snapshotDir, "f0"), "utf8")).toBe(seen);

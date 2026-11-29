@@ -58,9 +58,11 @@ description: Delegation, child review, Git handoff.
   `modelRoles`가 정하며 GLM은 Maker 후보가 아니다. 모르는 난이도·사용량이나 Anthropic 하루 몫은
   후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
 - `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
-  쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필의 시작 강도와 상한을 적용한다.
-  예를 들어 `HARD_CODE_SOL`은 `medium`에서 시작해 `xhigh`까지 쓴다. hook은 해석된 모델을
-  `:auto`로 보정하고 coarse `effort`를 제거한다. 강도 정본은 `routing.effortSelection`이다.
+  쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
+  보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이
+  모델이 지원하는 `low`~`xhigh`에서 고른다. 프로필의 시작값은 로컬 하한이 아니며 상한은 유지한다.
+  가중치가 없으면 `medium`, 다른 사유로 판정을 못 하면 마지막 적용값이 있을 때 유지한다. 그 밖의
+  에이전트 주입과 명시 강도는 건드리지 않는다. 강도 정본은 `routing.effortSelection`이다.
   재작업도 auto다. `solutionSpace`에는 원인·설계 중 열려 있는 판단과 주어진 제약을 구분해 적고
   모델·등급·강도·형제 조정은 넣지 않는다.
 - 첫 모델 요청이 공급자 거절로 끝났고 도구 호출·파일 변경이 없으면 같은 child가

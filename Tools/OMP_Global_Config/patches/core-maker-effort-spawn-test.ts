@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { spyOn } from "bun:test";
 import type { AgentSession as Session, CreateAgentSessionResult, ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { CustomEntry, FileEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import type { Context, Model } from "@oh-my-pi/pi-ai";
 import { decideAutoEffort, parseAutoEffortConfig } from "../agent/extensions/lib/auto-effort-policy";
+import * as localJudge from "../effort-judge/session";
 
 const core = process.env.OMP_CORE_PATCH_TARGET;
 assert.ok(core, "an isolated core target is required");
@@ -38,7 +40,12 @@ const rangeKey = Symbol.for("cuelo.makerEffort");
 // The controller test covers the production thresholds. Use four here to
 // cross a milestone with actual executor events split over a cold revival.
 const effortConfig = parseAutoEffortConfig("autoEffort:\n  escalateChildTools: 4\n");
-Reflect.set(globalThis, policyKey, (input: Parameters<typeof decideAutoEffort>[0]) => decideAutoEffort(input, effortConfig));
+const localConfig = parseAutoEffortConfig("autoEffort:\n  localJudge: true\n");
+const local = "gpt-6.2-sol-local";
+Reflect.set(globalThis, policyKey, (input: Parameters<typeof decideAutoEffort>[0]) =>
+  decideAutoEffort(input, input.modelId === local ? localConfig : effortConfig));
+const warmup = spyOn(localJudge, "warmup").mockResolvedValue(false);
+const judge = spyOn(localJudge, "judge").mockResolvedValue({ effort: "low", raw: "low", level: 0, probabilities: [1, 0, 0, 0] });
 const customData = (entries: readonly FileEntry[], type: string) =>
   entries.findLast((entry): entry is CustomEntry => entry.type === "custom" && entry.customType === type)?.data;
 
@@ -78,7 +85,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   });
 } });
 const fixtureUrl = `http://127.0.0.1:${server.port}`;
-writeFileSync(join(profile, "models.yml"), `providers:\n  openai:\n    baseUrl: ${fixtureUrl}\n    api: anthropic-messages\n    apiKey: example\n    models:\n${[SOL, ASTRA].map(id => `      - id: ${id}\n        reasoning: true\n        thinking: { mode: effort, efforts: [low, medium, high, xhigh, max], defaultLevel: medium }`).join("\n")}\n`);
+writeFileSync(join(profile, "models.yml"), `providers:\n  openai:\n    baseUrl: ${fixtureUrl}\n    api: anthropic-messages\n    apiKey: example\n    models:\n${[SOL, ASTRA, local].map(id => `      - id: ${id}\n        reasoning: true\n        thinking: { mode: effort, efforts: [low, medium, high, xhigh, max], defaultLevel: medium }`).join("\n")}\n`);
 const settings = Settings.isolated({
   defaultThinkingLevel: "auto", modelRoles: { implSonnet: `openai/${SOL}:auto` },
   "async.enabled": false, "task.batch": true, "task.structured": false, "task.maxEffort": "xhigh",
@@ -92,6 +99,7 @@ const task = {
     { name: "HardSol", agent: "maker", task: "Implement fixture HARD Sol", model: "NORMAL_SOL", solutionSpace: "fixed contract" },
     { name: "BoundedSol", agent: "maker", task: "Implement fixture bounded Sol", model: `openai/${SOL}:auto`, solutionSpace: "bounded choice" },
     { name: "Astra", agent: "maker", task: "Implement fixture Astra", model: `openai/${ASTRA}:auto`, solutionSpace: "open design" },
+    { name: "LocalSol", agent: "maker", task: "Implement fixture local Sol", model: `openai/${local}:auto`, solutionSpace: "fixed contract" },
   ],
 };
 let routedTask = "";
@@ -149,7 +157,7 @@ try {
     return stream;
   }) as typeof session.agent.streamFn;
   await initializeExtensions(session, { reportSendError: (_action: string, error: unknown) => runtimeErrors.push(error), reportRuntimeError: (error: unknown) => runtimeErrors.push(error) });
-  await session.prompt("Dispatch the three fixture Makers.");
+  await session.prompt("Dispatch the four fixture Makers.");
   assert.deepEqual(runtimeErrors, []);
   const taskCall = session.messages.flatMap(m => m.role === "assistant" ? m.content : []).find(block => block.type === "toolCall" && block.id === "task-routed-makers");
   assert.ok(taskCall && taskCall.type === "toolCall");
@@ -159,7 +167,7 @@ try {
   assert.doesNotMatch(parentHeads[0]!, /cuelo[.-]maker[.-]?effort|startEffort|maxEffort/i);
   const result = session.messages.find(m => m.role === "toolResult" && m.toolCallId === "task-routed-makers");
   assert.ok(result && result.role === "toolResult" && !result.isError, JSON.stringify(result));
-  assert.equal(requests.length, 4, "three children start; HardSol makes one follow-up after reading");
+  assert.equal(requests.length, 5, "four children start; HardSol makes one follow-up after reading");
   const registry = AgentRegistry.global();
   const lifecycle = AgentLifecycleManager.global();
   for (const [index, item] of task.tasks.entries()) {
@@ -176,8 +184,12 @@ try {
       console.log(`HardSol persisted read tools: ${starts.length} tool_execution_start entries; ${results.length} successful toolResult messages`);
     }
     assert.deepEqual(customData(entries, "cuelo-maker-effort"), expected);
-    const decision = customData(entries, "auto-thinking-decision") as { applied?: string } | undefined;
-    assert.equal(decision?.applied, expected.start);
+    const localRoute = item.name === "LocalSol";
+    const initial = localRoute ? entries.find((entry): entry is CustomEntry =>
+      entry.type === "custom" && entry.customType === "auto-thinking-decision")?.data : customData(entries, "auto-thinking-decision");
+    const decision = initial as { applied?: string; classifier?: string } | undefined;
+    assert.equal(decision?.applied, localRoute ? "low" : expected.start);
+    if (localRoute) assert.equal(decision?.classifier, "low");
     const tiers = ref.session.serviceTierByFamily;
     assert.equal(tiers?.openai, "priority");
     // GPT-6.2 is discovered online, not bundled. The offline row represents
@@ -185,7 +197,7 @@ try {
     const codex = { ...getBundledModel("openai-codex", "gpt-5.6-sol"), id: item.model.includes(ASTRA) ? ASTRA : SOL, serviceTiers: undefined };
     const body = await buildTransformedCodexRequestBody(codex, { messages: [{ role: "user", content: "tier check", timestamp: 0 }] }, { serviceTier: resolveModelServiceTier(tiers, codex) });
     assert.equal(body.service_tier, "priority", item.name);
-    console.log(`${item.name}: started ${expected.start}, max ${expected.max}, Codex wire tier ${body.service_tier}`);
+    console.log(`${item.name}: first applied ${decision?.applied}, max ${expected.max}, Codex wire tier ${body.service_tier}`);
     await lifecycle.park(ref.id);
     const parked = registry.get(ref.id)!;
     assert.equal(parked.session, null);
@@ -202,28 +214,36 @@ try {
       await revived.prompt("Continue this shared assignment.", { attribution: "agent" });
       const resumed: FileEntry[] = revived.sessionManager.getEntries();
       const latest = customData(resumed, "auto-thinking-decision") as {
-        floor?: string; ceiling?: string; counters?: { tools: number; errors: number };
+        floor?: string; ceiling?: string; skipped?: string; counters?: { tools: number; errors: number };
       } | undefined;
-      assert.equal(latest?.floor, expected.start);
-      assert.equal(latest?.ceiling, expected.max);
-      if (index === 0) {
-        assert.deepEqual(latest?.counters, { tools: 4, errors: 0 });
-        assert.equal(revived.thinkingLevel, "high");
-        console.log("HardSol cold revive crossed the fixture milestone on its fourth real read");
+      if (localRoute) {
+        assert.equal(latest?.skipped, "agent");
+        assert.equal(revived.thinkingLevel, "low");
       } else {
-        assert.equal(revived.thinkingLevel, expected.start);
+        assert.equal(latest?.floor, expected.start);
+        assert.equal(latest?.ceiling, expected.max);
+        if (index === 0) {
+          assert.deepEqual(latest?.counters, { tools: 4, errors: 0 });
+          assert.equal(revived.thinkingLevel, "high");
+          console.log("HardSol cold revive crossed the fixture milestone on its fourth real read");
+        } else {
+          assert.equal(revived.thinkingLevel, expected.start);
+        }
       }
       assert.equal(revived.serviceTierByFamily.openai, "priority");
-      console.log(`${item.name}: cold revive restored Auto ${latest?.floor}/${latest?.ceiling} and Fast`);
+      console.log(`${item.name}: cold revive restored Auto ${revived.thinkingLevel} and Fast`);
     } finally { await revived.dispose(); }
   }
-  assert.equal(requests.length, 8, "all revived sessions requested; HardSol also continued after its fourth read");
+  assert.equal(requests.length, 10, "all revived sessions requested; HardSol also continued after its fourth read");
+  assert.equal(judge.mock.calls.length, 1, "the first local Maker assignment, not its later parent delivery, was judged");
   for (const request of requests) assert.doesNotMatch(JSON.stringify(request), /cuelo[.-]maker[.-]?effort|startEffort|maxEffort/i);
   console.log("Admission, parallel child startup, persisted revival, Fast, and request-head isolation verified.");
 } finally {
   if (parent) await parent.session.dispose();
   server.stop(true);
   Reflect.deleteProperty(globalThis, policyKey);
+  warmup.mockRestore();
+  judge.mockRestore();
   rmSync(root, { recursive: true, force: true });
 }
 process.exit(0);

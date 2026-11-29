@@ -1,9 +1,9 @@
 // 실행 중 사용자 steering·follow-up 이 auto 강도를 다시 판정하는지 실제 AgentSession 으로 본다.
 //   bun run patches/core-steer-auto-thinking-test.ts (OMP_CORE_PATCH_TARGET 지정 시 그 사본)
 //
-// 2026-10-04 사용자 결정: auto 는 새 사용자 턴에서만 분류했기 때문에, 실행 중에 목표를 더해도 강도가 그대로였다.
-// 이제 사용자가 보낸 steer·follow-up 은 이번 턴 요청에 이어 붙여 다시 판정하고, 같은 턴 안에서는 올리기만 한다.
-// agent 가 넣은 메시지·synthetic 메시지·auto 가 아닌 세션은 그대로다.
+// The legacy classifier still raises only on queued human steering/follow-up; the local-route
+// bidirectional regression is in core-auto-effort-test.ts. Agent/synthetic and fixed-effort
+// inputs still do not initiate a rejudgment.
 //
 // 분류기(judge)는 부르지 않는다. 입력에 ultrathink 가 있으면 auto 는 분류 없이 모델 최대 강도로 가므로, 그 값이
 // 실제로 반영되는지로 "이 입력이 재판정을 일으켰는가"를 본다. 매 단계는 고정 low 로 턴을 시작해 턴 시작 분류도

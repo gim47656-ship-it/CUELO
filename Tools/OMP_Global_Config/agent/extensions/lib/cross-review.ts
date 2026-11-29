@@ -4,6 +4,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, 
 import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import type { Effort } from "@oh-my-pi/pi-ai";
 import {
   DEFAULT_LEDGER_PATH,
   readCrossReviewRecords,
@@ -19,6 +20,7 @@ import {
   type CrossReviewResolution,
   type CrossReviewResolveRecord,
   type CrossReviewReviewer,
+  type CrossReviewUsage,
   type CrossReviewWaiverRecord,
   type AnyLedgerRecord,
 } from "./routing-ledger";
@@ -2319,10 +2321,10 @@ async function collectNamedChanges(exec: Exec, git: string, root: string, cwd: s
   return out;
 }
 
-export interface ReviewerCompletion { model: string; text: string }
+export interface ReviewerCompletion { model: string; text: string; usage?: CrossReviewUsage; effort?: Effort }
 export class ReviewerCallError extends Error {
   /** A partial response is kept as evidence, never treated as a usable review. */
-  constructor(message: string, readonly model: string, readonly partial?: string, options?: ErrorOptions) {
+  constructor(message: string, readonly model: string, readonly partial?: string, options?: ErrorOptions, readonly usage?: CrossReviewUsage, readonly effort?: Effort) {
     super(message, options);
   }
 }
@@ -2344,7 +2346,9 @@ export interface ReviewDeps {
   append(record: AnyLedgerRecord): boolean;
   snapshotRoot: string;
   /** reviewer 한 명을 부른다. 실패는 ReviewerCallError(model 포함)로 던진다. */
-  complete(lane: Lane, prompt: string, signal: AbortSignal): Promise<ReviewerCompletion>;
+  complete(lane: Lane, prompt: string, signal: AbortSignal, effort?: Effort): Promise<ReviewerCompletion>;
+  /** Once per round, before any lanes or batches start. Undefined preserves legacy effort. */
+  chooseEffort?(request: string): Promise<Effort | undefined>;
   /** reviewer 호출 시작·reviewer마다의 끝(답·실패·취소)을 알린다. 결과를 돌려준 뒤에는 부르지 않는다. */
   onProgress?: (progress: ReviewProgress) => void;
   now?: () => Date;
@@ -3271,16 +3275,17 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
   const progress: ReviewProgress["reviewers"] = families.map((family) => ({ family, state: "waiting" }));
   const report = () => deps.onProgress?.({ round, reviewers: progress.map((item) => ({ ...item })), text: describeProgress(round, progress) });
   report();
+  const roundEffort = !signal.aborted ? await deps.chooseEffort?.(acceptance) : undefined;
   type LaneCompletion = ReviewerCompletion & { batches?: string[] };
-  const askLane = async (family: Lane): Promise<LaneCompletion> => {
-    if (prompts.length === 1) return beforeModelAbort(signal, () => deps.complete(family, prompts[0]!, signal));
+  const askLane = async (complete: (prompt: string, signal: AbortSignal, part: number) => Promise<ReviewerCompletion>): Promise<LaneCompletion> => {
+    if (prompts.length === 1) return beforeModelAbort(signal, () => complete(prompts[0]!, signal, 0));
     const lane = new AbortController();
     const attempt = AbortSignal.any([signal, lane.signal]);
     // A limit alone must not cancel a sibling batch that could reveal a denial or another failure.
     // A non-limit failure makes the waiver inapplicable and can cancel the remaining calls.
-    const results = await Promise.all(prompts.map(async (prompt) => {
+    const results = await Promise.all(prompts.map(async (prompt, part) => {
       try {
-        return { answer: await beforeModelAbort(attempt, () => deps.complete(family, prompt, attempt)) } as const;
+        return { answer: await beforeModelAbort(attempt, () => complete(prompt, attempt, part)) } as const;
       } catch (error) {
         if (await isReviewerLimit(error)) return { limit: error } as const;
         lane.abort(error);
@@ -3298,16 +3303,46 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
     const texts = answers.map((answer) => answer.text);
     return { model: answers[0]!.model, text: texts.map((text, index) => `===== part ${index + 1}/${texts.length} =====\n${text}`).join("\n\n"), batches: texts };
   };
-  const runs = families.map(async (family, index): Promise<ReviewerOutcome> => {
+  const runs = families.map(async (family, index) => {
     const started = Date.now();
+    let usage: CrossReviewUsage | undefined;
+    let usageBatches = 0;
+    const efforts = new Array<Effort | null>(prompts.length).fill(null);
+    const addUsage = (batch: CrossReviewUsage | undefined) => {
+      if (!batch) return;
+      usageBatches++;
+      if (!usage) {
+        usage = { ...batch };
+        return;
+      }
+      usage.input += batch.input;
+      usage.output += batch.output;
+      usage.cacheRead += batch.cacheRead;
+      usage.cacheWrite += batch.cacheWrite;
+      usage.totalTokens += batch.totalTokens;
+      usage.cost += batch.cost;
+    };
     const finish = (state: ReviewerProgressState) => {
       progress[index] = { ...progress[index]!, state, elapsedSec: Math.round((Date.now() - started) / 1000) };
       report();
     };
     let outcome: ReviewerOutcome;
     try {
-      const completion = await askLane(family);
-      outcome = { family, ...completion, elapsedMs: Date.now() - started };
+      const completion = await askLane(async (prompt, attempt, part) => {
+        try {
+          const answer = await deps.complete(family, prompt, attempt, roundEffort);
+          addUsage(answer.usage);
+          efforts[part] = answer.effort ?? null;
+          return answer;
+        } catch (error) {
+          if (error instanceof ReviewerCallError) {
+            addUsage(error.usage);
+            efforts[part] = error.effort ?? null;
+          }
+          throw error;
+        }
+      });
+      outcome = { family, model: completion.model, text: completion.text, batches: completion.batches, elapsedMs: Date.now() - started };
     } catch (error) {
       const called = error instanceof ReviewerCallError ? error : undefined;
       outcome = { family, model: called?.model ?? `@${SLOT[family]}`, text: called?.partial ?? "", elapsedMs: Date.now() - started, error: error instanceof Error ? error.message : String(error) };
@@ -3315,7 +3350,8 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
     }
     // review가 취소됐으면 취소로 알린다. 600 s 제한 초과는 오류 문구로만 구분된다.
     finish(outcome.error === undefined ? "answered" : signal.aborted ? "cancelled" : "failed");
-    return outcome;
+    const effort = efforts.length === 1 ? efforts[0] ?? undefined : efforts.some(Boolean) ? efforts : undefined;
+    return { outcome, effort, ...(usageBatches === prompts.length ? { usage } : {}) };
   });
   const settled = await Promise.all(runs);
 
@@ -3323,8 +3359,10 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
   const parsedByFamily = new Map<Lane, ParsedVerdict[]>();
   const findings: CrossReviewFinding[] = [];
   const rawChars: Partial<Record<Lane, number>> = {};
-  for (const item of settled) {
+  for (const { outcome: item, usage, effort } of settled) {
     const read = readReviewerOutcome(item, round, snapshotDir);
+    if (usage) read.reviewer.usage = usage;
+    if (effort !== undefined) read.reviewer.effort = effort;
     if (item.providerLimit && !signal.aborted && read.reviewer.status === "error") read.reviewer.providerLimit = true;
     reviewers.push(read.reviewer);
     findings.push(...read.findings);
@@ -3375,7 +3413,7 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
   const excerpt = (text: string) => text.length > 300 ? `${text.slice(0, 300)}…` : text;
   for (const [index, reviewer] of reviewers.entries()) {
     if (reviewer.status === "ok") continue;
-    if (settled[index]?.providerLimit && !signal.aborted) {
+    if (settled[index]?.outcome.providerLimit && !signal.aborted) {
       limitFailures.push(`Required reviewer ${reviewer.model} hit a provider rate or usage limit (${excerpt(reviewer.error!)})`);
     } else {
       uncoveredFailures.push(`${reviewer.family} (${reviewer.status}${reviewer.error ? `: ${reviewer.error.slice(0, 120)}` : ""})`);

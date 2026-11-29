@@ -1,13 +1,16 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AssistantMessage, createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import { type AssistantMessage, Effort, createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { registerCustomApi, unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { type ExtensionAPI, type ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { completeReviewer } from "../cross-review";
+import * as localJudge from "../../../effort-judge/session";
+import { completeReviewer, executeCrossReview } from "../cross-review";
+import { MAX_INPUT_BYTES } from "../lib/cross-review";
+import { readCrossReviewRecords } from "../lib/routing-ledger";
 import { consultModel } from "../consult";
 import { interpret } from "../lib/interpreter";
 import { createPreflightCheck } from "../lib/preflight-check";
@@ -19,19 +22,22 @@ import { callModel, ROLE_PRIMARY } from "../skim";
 const SOURCE = "helper-usage-test";
 const API = "helper-usage-fake-api";
 const directories: string[] = [];
-let plan: Array<"stall" | "answer"> = [];
+let plan: Array<"stall" | "answer" | "no-usage" | "review"> = [];
 let routedModel: string | undefined;
+let sentEffort: string | undefined;
 
 const usage = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
-registerCustomApi(API, ((model: { provider: string; id: string }) => {
+registerCustomApi(API, ((model: { provider: string; id: string }, _context: unknown, options: { reasoning?: string }) => {
+  sentEffort = options.reasoning;
   const stream = createAssistantMessageEventStream();
   const step = plan.shift() ?? "answer";
   const message: AssistantMessage = step === "stall"
     ? { role: "assistant", api: API, provider: model.provider, model: model.id, timestamp: Date.now(), usage: usage(100), content: [],
       stopReason: "error", errorMessage: "thinking loop", errorId: AIError.create(AIError.Flag.ThinkingLoop) }
-    : { role: "assistant", api: API, provider: model.provider, model: routedModel ?? model.id, timestamp: Date.now(), usage: usage(200),
-      content: [{ type: "text", text: "final answer" }], stopReason: "stop" };
+    : { role: "assistant", api: API, provider: model.provider, model: routedModel ?? model.id, timestamp: Date.now(),
+      usage: step === "no-usage" ? usage(0) : { input: 200, output: 5, cacheRead: 17, cacheWrite: 3, totalTokens: 225, cost: { ...usage(0).cost, total: 0.125 } },
+      content: [{ type: "text", text: step === "review" ? '{"findings":[]}' : "final answer" }], stopReason: "stop" };
   queueMicrotask(() => {
     if (step === "stall") stream.push({ type: "error", reason: "error", error: message });
     else stream.push({ type: "done", reason: "stop", message });
@@ -45,11 +51,12 @@ afterAll(() => {
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture(provider: string) {
+function fixture(provider: string, efforts?: readonly string[], reasoning = Boolean(efforts)) {
   const cwd = mkdtempSync(join(tmpdir(), "helper-usage-"));
   directories.push(cwd);
-  const model = { id: "fake-m", name: "fake", api: API, provider, baseUrl: "http://127.0.0.1:1", reasoning: false, input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 512 };
+  const model = { id: "fake-m", name: "fake", api: API, provider, baseUrl: "http://127.0.0.1:1", reasoning, input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 512,
+    ...(efforts ? { thinking: { mode: "effort", efforts, defaultLevel: "medium" } } : {}) };
   const sessionManager = SessionManager.inMemory(cwd);
   sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "request" }], timestamp: Date.now() });
   const ctx = {
@@ -100,7 +107,81 @@ describe("helper per-attempt usage ledger", () => {
     const { ctx, ledger, leaf } = fixture("anthropic");
     const reviewed = await roles({ crossReviewAnthropic: "anthropic/fake-m" })(() => completeReviewer("anthropic", "diff", ctx, signal));
     expect(reviewed.text).toBe("final answer");
+    expect(reviewed.usage).toEqual({ input: 200, output: 5, cacheRead: 17, cacheWrite: 3, totalTokens: 225, cost: 0.125 });
     expectTwoAttempts(ledger(), "cross-review", leaf);
+  });
+
+  test("cross_review does not report the SDK's empty usage counters", async () => {
+    plan = ["no-usage"];
+    const { ctx } = fixture("anthropic");
+    const reviewed = await roles({ crossReviewAnthropic: "anthropic/fake-m" })(() => completeReviewer("anthropic", "diff", ctx, signal));
+    expect(reviewed).toEqual({ model: "anthropic/fake-m", text: "final answer" });
+  });
+
+  test("reviewer projects a round verdict to its supported ladder; slop_check retains high", async () => {
+    const { ctx } = fixture("anthropic", ["medium", "high", "max"]);
+    const call = (options?: Parameters<typeof completeReviewer>[4], reviewCtx = ctx) => roles({ crossReviewAnthropic: "anthropic/fake-m" })(
+      () => completeReviewer("anthropic", "full review prompt", reviewCtx, signal, options));
+    expect((await call({ effort: Effort.Low })).effort).toBe(Effort.Medium);
+    expect(sentEffort).toBe("medium");
+    await call({ system: "slop fixture", purpose: "slop-gate", effort: Effort.Medium });
+    expect(sentEffort).toBe("high");
+    expect((await call(undefined, fixture("anthropic", undefined, true).ctx)).effort).toBe(Effort.High);
+    expect(sentEffort).toBe("high");
+  });
+
+  test("one local effort for a split round and both real reviewer lanes; ledger records the sent value", async () => {
+    const { ctx } = fixture("anthropic", ["low", "medium", "high", "xhigh", "max"]);
+    const openai = { ...ctx.model!, provider: "openai" };
+    const anthropic = ctx.model!;
+    const reviewCtx = { ...ctx, models: { ...ctx.models, resolve: (slot: string) => slot === "@crossReviewOpenAI" ? openai : anthropic } } as ExtensionContext;
+    const runGit = (...args: string[]) => {
+      const run = Bun.spawnSync(["git", ...args], { cwd: ctx.cwd, stderr: "pipe", stdout: "pipe" });
+      expect(run.exitCode).toBe(0);
+    };
+    runGit("init", "-q", "--initial-branch=main");
+    runGit("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base");
+    writeFileSync(join(ctx.cwd, "round.ts"), "export const x = 1;\n".repeat(Math.ceil(MAX_INPUT_BYTES / 20)));
+    const ledgerPath = join(ctx.cwd, "review-ledger.jsonl");
+    const snapshotPath = join(ctx.cwd, "snapshots");
+    const oldLedger = process.env.OMP_CROSS_REVIEW_LEDGER, oldDir = process.env.OMP_CROSS_REVIEW_DIR;
+    process.env.OMP_CROSS_REVIEW_LEDGER = ledgerPath;
+    process.env.OMP_CROSS_REVIEW_DIR = snapshotPath;
+    const policyKey = Symbol.for("cuelo.autoThinkingPolicy");
+    const oldPolicy = Reflect.get(globalThis, policyKey);
+    Reflect.set(globalThis, policyKey, () => ({ localJudge: true }));
+    const warmup = spyOn(localJudge, "warmup").mockResolvedValue(false);
+    const judge = spyOn(localJudge, "judge");
+    const ask = roles({ crossReviewAnthropic: "anthropic/fake-m", crossReviewOpenAI: "openai/fake-m" });
+    try {
+      let batches = 2;
+      for (const [effort, mode] of [[Effort.High, "local"], [Effort.Medium, "local"], [Effort.Low, "local"], [Effort.High, "off"], [Effort.High, "absent"]] as const) {
+        if (mode === "off") Reflect.set(globalThis, policyKey, () => ({}));
+        else if (mode === "absent") Reflect.deleteProperty(globalThis, policyKey);
+        plan = Array.from({ length: 2 * batches }, () => "review");
+        const before = judge.mock.calls.length;
+        judge.mockResolvedValue(effort === "medium" ? null : { raw: effort, effort, probabilities: [1, 0, 0, 0], level: 0 });
+        const result = await ask(() => executeCrossReview({
+          action: "review", files: ["round.ts"], acceptance: "Exercise the real split reviewer round.", authors: ["openai/main", "anthropic/main"],
+        }, reviewCtx, signal));
+        expect(result).toMatchObject(batches === 2 ? { batches: 2, passable: true } : { passable: true });
+        const saved = readCrossReviewRecords(ledgerPath).findLast(row => row.type === "cross-review");
+        expect(saved?.reviewers.map(row => row.effort)).toEqual(batches === 2 ? [[effort, effort], [effort, effort]] : [effort, effort]);
+        expect(sentEffort).toBe(effort);
+        expect(judge.mock.calls.length - before).toBe(mode === "local" ? 1 : 0);
+        if (mode === "local") expect(judge).toHaveBeenLastCalledWith(
+          { request: "Exercise the real split reviewer round." }, { floor: "low", cap: "xhigh" });
+        if (batches === 2) {
+          batches = 1;
+          writeFileSync(join(ctx.cwd, "round.ts"), "export const x = 1;\n");
+        }
+      }
+    } finally {
+      if (oldLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER; else process.env.OMP_CROSS_REVIEW_LEDGER = oldLedger;
+      if (oldDir === undefined) delete process.env.OMP_CROSS_REVIEW_DIR; else process.env.OMP_CROSS_REVIEW_DIR = oldDir;
+      if (oldPolicy === undefined) Reflect.deleteProperty(globalThis, policyKey); else Reflect.set(globalThis, policyKey, oldPolicy);
+      judge.mockRestore(); warmup.mockRestore();
+    }
   });
 
   test("interpreter records both attempts once", async () => {

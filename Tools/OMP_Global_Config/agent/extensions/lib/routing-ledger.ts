@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { Effort } from "@oh-my-pi/pi-ai";
 import type { DispatchRequiredSkills } from "./skill-evidence";
 
 /**
@@ -379,6 +380,15 @@ export interface CrossReviewVerdict {
 /** 원장에 남기는 probe 결과 요약. 출력 발췌 전문은 사본 디렉터리의 probe-results.json에 있다. */
 export interface CrossReviewProbeResultMeta { findingId: string; command: string; exitCode: number; outputBytes: number; truncated: boolean }
 
+export interface CrossReviewUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: number;
+}
+
 export interface CrossReviewReviewer {
   /** New rounds use openai and anthropic. The other lanes are read-only for historical records. */
   family: "openai" | "anthropic" | "advisory" | "google";
@@ -391,6 +401,10 @@ export interface CrossReviewReviewer {
   /** ok만 통과 후보다. unparsable은 원문(raw)을 남기고 어떤 경우에도 통과할 수 없다. pending은 2026-10-29 전 기록에서 필수 reviewer가 끝났을 때 아직 답하지 않은 자문 자리다. */
   status: "ok" | "unparsable" | "error" | "pending";
   elapsedMs: number;
+  /** Final model responses across all batches, only when every batch reported usage. Metrics only. */
+  usage?: CrossReviewUsage;
+  /** Requested effort, or one entry per batch in prompt order when the review was split. */
+  effort?: Effort | (Effort | null)[];
   /** 앞 20 KB 발췌. 전문은 rawFile에 있다. */
   raw?: string;
   /** reviewer 답 전문 파일(사본 디렉터리의 raw-<계열>.txt). */

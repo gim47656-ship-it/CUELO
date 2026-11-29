@@ -9038,9 +9038,7 @@ export function forgetWorking(beam: BeamMemoryState, memoryId: string): boolean 
 `,
 	},
 	{
-		// Main auto 추론 하한(2026-09-26 사용자 결정: Main 최소 medium, 상한 xhigh 유지).
-		// 기존 ceiling 설정 옆에 typed 하한을 둔다. 기본 low 는 upstream 과 같다(classifier·provisional
-		// 모두 이미 low 아래로 내려가지 않는다). Main 설정 값은 mirror config 가 정한다.
+		// Legacy non-local Auto floor; local Mixdog selection bypasses it. The default low matches upstream.
 		file: "src/session/settings.ts",
 		marker: 'id: "providers.autoThinkingMinEffort"',
 		anchor: `			{ value: "max", label: "max", description: "Classifier may resolve max where the model supports it" },
@@ -9185,11 +9183,8 @@ function raiseToAutoThinkingFloor(model: Model, level: Effort | undefined, setti
 		);`,
 	},
 	{
-		// Maker auto 범위(2026-11-08 사용자 결정): child 의 auto 는 high~xhigh 안에서 고른다. Main 은 medium~xhigh 를 그대로 둔다.
-		// 일반 작업은 high 에서 끝나고 정말 추론이 필요한 경우만 xhigh 까지 가며, low·medium·Opus max 는 auto 가 고르지 않는다.
-		// 모델이 선언하지 않은 단계는 만들지 않는다: 분류기 ceiling(지원 effort 확인)과 clamp 가 떨어뜨리고, high~xhigh 사이에
-		// 선언된 단계가 없는 사다리는 resolve 단계에서 그대로 둔다(max 로 올리지 않는다).
-		// concrete effort 로 띄운 child 는 auto 가 아니라 영향이 없다. per-spawn overrides 가 뒤에 펼쳐지므로 여전히 이긴다.
+		// The legacy non-local child overlay retains high..xhigh. Local Mixdog bypasses its floor.
+		// Concrete per-spawn effort still wins; no unsupported effort is introduced.
 		// 검증: core-agent-thinking-test.ts [child-range].
 		file: "src/task/executor.ts",
 		marker: "\t\t\"providers.autoThinkingMinEffort\": \"high\",\n",
@@ -28499,6 +28494,93 @@ ${anchor}`;
 		text = swap(text, "request, ...input, localRoute: true,", "request, ...input, cacheSafeRoute: true,");
 		return swap(text, 'if (localEffortRoute(model) !== "responses" || !this.#localEffortPolicy(model, "", this.#host.promptGeneration()))',
 			'if (!this.#localEffortPolicy(model, "", this.#host.promptGeneration()))');
+	});
+
+	// 2026-11-30: local Auto has no policy floor and can lower on human steering.
+	// Preserve exact bodies for patched installations as well as pristine apply/revert.
+	const reviseLocal = (marker, change) => {
+		const entry = EDITS.find(edit => edit.file === controls && edit.marker === marker);
+		if (!entry) throw new Error(`Missing local effort patch: ${marker}`);
+		entry.legacyPatched = entry.patched;
+		for (const candidate of [entry, ...(entry.alternates ?? [])]) candidate.patched = change(candidate.patched);
+		return entry;
+	};
+	reviseLocal("this.#host.promptGeneration(), undefined, true)) loadLocalEffort();", text => swap(text,
+		`		if (this.#autoThinking && model && this.#localEffortPolicy(model, "", this.#host.promptGeneration(), undefined, true)) loadLocalEffort();`,
+		`		if (this.#autoThinking && model && this.#localEffortPolicy(model, "", this.#host.promptGeneration(), undefined, true)) {
+			const makerEffort = Reflect.get(this.#host.settings, Symbol.for("cuelo.makerEffort")) as
+				{ start: Effort.Medium | Effort.High; max: Effort.XHigh } | undefined;
+			// Before the first verdict, expose the profile's initial value without settling Auto.
+			if (makerEffort) this.#thinkingLevel = clampThinkingLevelToCeiling(
+				model, clampAutoThinkingEffort(model, makerEffort.start), this.#thinkingLevelCeiling,
+			) ?? this.#thinkingLevel;
+			loadLocalEffort();
+		}`)).marker = "// Before the first verdict, expose the profile's initial value without settling Auto.";
+	reviseLocal("let localEffortRuntime: LocalEffortRuntime | undefined;", text => {
+		text = swap(text, "localJudge: true; floor: Effort; ceiling: Effort;", "localJudge: true; ceiling: Effort;");
+		text = swap(text, "warmup(): Promise<boolean>;", "warmup(): Promise<boolean>;\n\thasWeights(): boolean;");
+		return swap(text, "function localEffortRoute(", `/** Share the installed local judge with the stateless code reviewer. */
+export async function judgeLocalReviewerEffort(model: Model, request: string): Promise<Effort | undefined> {
+	if (!model.reasoning) return undefined;
+	const supported = getSupportedEfforts(model).filter(level =>
+		level === Effort.Low || level === Effort.Medium || level === Effort.High || level === Effort.XHigh);
+	const fallback = supported.includes(Effort.Medium) ? Effort.Medium : supported[0];
+	if (!fallback || supported.length === 1) return fallback;
+	loadLocalEffort();
+	await loadingLocalEffort;
+	try {
+		return (await localEffortRuntime?.judge({ request }, { floor: Effort.Low, cap: Effort.XHigh, supported }))?.effort ?? fallback;
+	} catch {
+		return fallback;
+	}
+}
+
+function localEffortRoute(`);
+	});
+	// Preserve the already shipped per-call reviewer body as an upgrade/rollback candidate.
+	const localRuntimeMarker = "let localEffortRuntime: LocalEffortRuntime | undefined;";
+	upgrade(localRuntimeMarker, text => text);
+	const localRuntime = EDITS.find(edit => edit.file === controls && edit.marker === localRuntimeMarker);
+	for (const candidate of [localRuntime, ...(localRuntime.alternates ?? [])]) {
+		const from = candidate.patched.indexOf("export async function judgeLocalReviewerEffort(");
+		const end = candidate.patched.indexOf("\nfunction localEffortRoute(", from);
+		if (from < 0 || end < 0) throw new Error("Missing per-call local reviewer effort body");
+		candidate.patched = candidate.patched.slice(0, from) + `export async function judgeLocalReviewerEffort(request: string): Promise<Effort> {
+	loadLocalEffort();
+	await loadingLocalEffort;
+	try {
+		// judge() is opportunistic, unlike startStep(): it never replaces a session waiter.
+		return (await localEffortRuntime?.judge({ request }, { floor: Effort.Low, cap: Effort.XHigh }))?.effort ?? Effort.Medium;
+	} catch {
+		return Effort.Medium;
+	}
+}
+` + candidate.patched.slice(end);
+	}
+	reviseLocal("\t#effortRevision = 0;", text => {
+		text = swap(text, "\t\tconst floor = policy.floor ?? Effort.Low;\n\t\treturn { floor, cap, supported };",
+			"\t\treturn { floor: Effort.Low, cap, supported };");
+		text = swap(text, "policy: LocalEffortPolicy, raiseOnly: boolean, agentOrigin:", "policy: LocalEffortPolicy, steering: boolean, agentOrigin:");
+		text = swap(text, `		const maker = Reflect.has(this.#host.settings, Symbol.for("cuelo.makerEffort"));
+		if (makerTask) this.#makerTask = { generation, request: request.slice(0, 600) };
+		const preferred = maker ? bounds.floor : Effort.Medium;
+		const capped = bounds.supported.filter(level => THINKING_EFFORTS.indexOf(level) <= THINKING_EFFORTS.indexOf(bounds.cap));
+		const start = capped.find(level => THINKING_EFFORTS.indexOf(level) >= THINKING_EFFORTS.indexOf(preferred)) ?? capped.at(-1);
+		const current = wasResolved ?? this.#savedLocalEffort(model) ?? (start === undefined ? toReasoningEffort(this.#thinkingLevel) : this.#localWireEffort(model, start));`, `		if (makerTask) this.#makerTask = { generation, request: request.slice(0, 600) };
+		const capped = bounds.supported.filter(level => THINKING_EFFORTS.indexOf(level) <= THINKING_EFFORTS.indexOf(bounds.cap));
+		const start = capped.includes(Effort.Medium) ? Effort.Medium : capped[0];
+		const fallback = start === undefined ? toReasoningEffort(this.#thinkingLevel) : this.#localWireEffort(model, start);
+		const previous = wasResolved ?? this.#savedLocalEffort(model);
+		const current = previous ?? fallback;`);
+		text = swap(text, `policy.hold ? policy.holdSource ?? "hold" : maker && wasResolved === undefined ? "profile-start" : undefined;
+		if (!raiseOnly`, `policy.hold ? policy.holdSource ?? "hold" : undefined;
+		if (!steering`);
+		text = swap(text, `		let effort = verdict ? this.#localWireEffort(model, verdict.effort) : current;
+		if (raiseOnly && current && effort && THINKING_EFFORTS.indexOf(effort) < THINKING_EFFORTS.indexOf(current)) effort = current;
+		if (effort !== undefined && (!skip || skip === "profile-start" || wasResolved === undefined)) {`, `		const effort = verdict ? this.#localWireEffort(model, verdict.effort) :
+			(!skip && previous !== undefined && runtime?.hasWeights() === false) ? fallback : current;
+		if (effort !== undefined && (!skip || wasResolved === undefined)) {`);
+		return swap(text, "false, raiseOnly, agentOrigin,", "false, steering, agentOrigin,");
 	});
 
 	const retire = (file, anchor, legacyPatched) => EDITS.push({ file, anchor, patched: anchor, marker: anchor, legacyPatched });

@@ -10,7 +10,7 @@
       "modelConfigPath": "modelRoles.default",
       "thinkingConfigPath": "defaultThinkingLevel",
       "thinkingMode": "auto",
-      "autoThinkingFloor": "medium",
+      "autoThinkingFloor": "low",
       "autoThinkingFloorConfigPath": "providers.autoThinkingMinEffort",
       "cacheSafeAutoThinkingRange": ["low", "medium", "high", "xhigh"],
       "cacheSafeAutoThinkingDefault": "medium",
@@ -24,7 +24,7 @@
       "definition": "agent/agents/maker.md",
       "dispatchBy": "agent-maker-with-per-item-model-selector-with-the-auto-suffix-without-coarse-task-effort",
       "effortConfigPath": "task.enableEffort",
-      "effortLevels": "per-profile-child-auto-start-and-ceiling-within-model-supported-levels"
+      "effortLevels": "local-v7-no-floor-low-through-xhigh-within-model-supported-levels-and-profile-ceiling"
     },
     "childExceptions": {
       "phone-operator": {
@@ -509,14 +509,14 @@
       "concurrencyIsSeparate": true
     },
     "effortSelection": {
-      "owner": "user-decision-2026-11-19-main-selects-model-the-maker-profile-sets-start-and-max-and-child-auto-adjusts-within-them",
+      "owner": "2026-11-30 사용자 결정: 「그거 최소하한은 지금부터 다없애주는 패치가들어가야할것같은데」 「믹스독하고 똑같이구현해주지?」 「교차 검토 리뷰어도 마찬가지.」",
       "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-normalizes-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
-      "range": "main-low-through-xhigh-with-medium-default-maker-start-is-its-minimum-and-max-is-its-ceiling-all-clamped-to-model-support",
-      "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-every-reasoning-route-with-selectable-effort-jev-never-judges-effort-legacy-floors-and-caps-only-when-localJudge-is-off-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
-      "decidedAt": "local-turn-for-human-messages-on-every-local-route-local-step-only-on-official-responses-routes-with-configuration-update-starts-after-a-continuing-tool-batch-waits-up-to-300-ms-only-for-its-in-flight-verdict-maker-first-request-starts-at-profile-floor-agent-deliveries-hold",
-      "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-jev-answer-routing-never-receives-tool-content",
+      "range": "main-maker-and-code-cross-reviewers-local-low-through-xhigh-with-no-policy-floor-clamped-to-model-support-maker-start-is-provisional-or-legacy-only-maker-max-remains-its-ceiling",
+      "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-reasoning-session-and-code-reviewer-routes-with-selectable-effort-jev-never-judges-effort-legacy-session-floors-and-caps-and-reviewer-high-only-outside-local-v7-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
+      "decidedAt": "local-turn-on-human-messages-and-first-maker-task-local-rejudgment-can-raise-or-lower-holds-other-agent-deliveries-local-step-only-on-official-responses-with-configuration-update-waits-up-to-300-ms-for-in-flight-verdict-code-review-judges-once-per-round-before-lanes-and-batches-without-displacing-session-judgments",
+      "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-code-review-acceptance-jev-answer-routing-never-receives-tool-content",
       "riskIsOrthogonal": "main-intervention-follows-code-nature-integration-risk-and-evidence-never-model-grade-or-effort",
-      "failure": "keep-current-effort-when-local-judge-is-unavailable-or-late-never-reinfer-recorded-steps-disable-local-switching-on-provider-rejection",
+      "failure": "missing-weights-or-no-previous-verdict-use-medium-within-model-support-other-failures-hold-last-applied-effort-if-any-reviewers-default-medium-never-reinfer-recorded-steps-disable-local-switching-on-provider-rejection",
       "retry": "failure-alone-never-triggers-respawn-new-evidence-and-a-changed-plan-are-required",
       "rework": "rework-keeps-auto-and-states-the-observed-signal-same-check-failed-again-for-the-same-cause-missed-cause-or-acceptance-added-scope-or-maker-reported-stuck-in-the-rework-solutionSpace-and-verdict-reason-never-a-concrete-level-raise",
       "parallelism": "slice-count-follows-genuine-independence-never-split-to-fill-slots",

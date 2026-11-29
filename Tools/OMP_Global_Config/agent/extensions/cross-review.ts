@@ -3,6 +3,7 @@ import { open, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { Effort, Model } from "@oh-my-pi/pi-ai";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 import {
   authorFamily,
@@ -18,6 +19,7 @@ import {
   snapshotRoot,
   spawnExec,
   type Lane,
+  type ReviewerCompletion,
   type ReviewDeps,
   type ReviewInput,
   type ReviewProgress,
@@ -40,12 +42,45 @@ import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledge
  */
 
 const OPENAI_PROVIDERS: Record<string, true> = { "openai-codex": true, openai: true };
+const LEGACY_REVIEWER_EFFORT = "high" as Effort;
 
-/** slot이 가리키는 모델을 해석해 한 번 부른다(reasoning high, 10분 제한). 응답이 돌아온 시도는 비용 장부에 남긴다. */
-/** system and purpose let slop_check reuse the role resolution, call, and usage ledger. */
+const REVIEW_EFFORTS = ["low", "medium", "high", "xhigh"] as const satisfies readonly `${Effort}`[];
+
+async function chooseReviewEffort(request: string): Promise<Effort | undefined> {
+  const policy = Reflect.get(globalThis, Symbol.for("cuelo.autoThinkingPolicy"));
+  if (typeof policy !== "function") return undefined;
+  try {
+    if (policy({ provider: "", modelId: "", supportedEfforts: REVIEW_EFFORTS, request: "", raiseOnly: false, localRoute: true })?.localJudge !== true) return undefined;
+  } catch { return undefined; }
+  try {
+    // Upstream standalone builds do not carry the CUELO source patch.
+    const core = await import("@oh-my-pi/pi-coding-agent/session/model-controls");
+    const judge: unknown = Reflect.get(core, "judgeLocalReviewerEffort");
+    if (typeof judge === "function") return await judge(request);
+  } catch { /* A missing or unavailable local judge must not prevent review. */ }
+  return "medium" as Effort;
+}
+
+function reviewerEffort(model: Model, picked: Effort | undefined): Effort | undefined {
+  if (!model.reasoning) return undefined;
+  const supported = model.thinking?.efforts;
+  if (picked === undefined || !supported?.length) return LEGACY_REVIEWER_EFFORT;
+  const index = REVIEW_EFFORTS.indexOf(picked as typeof REVIEW_EFFORTS[number]);
+  let lowest: Effort | undefined;
+  for (let i = REVIEW_EFFORTS.length - 1; i >= 0; i--) {
+    const effort = REVIEW_EFFORTS[i] as Effort;
+    if (!supported.includes(effort)) continue;
+    if (i <= index) return effort;
+    lowest = effort;
+  }
+  return lowest;
+}
+
+/** slop_check shares the reviewer slots and usage recorder, but keeps its fixed effort. */
 export async function completeReviewer(
-  lane: Lane, prompt: string, ctx: ExtensionContext, signal: AbortSignal, options: { system?: string; purpose?: string } = {},
-): Promise<{ model: string; text: string; usage: { input: number; output: number; cacheRead: number; cost: number } }> {
+  lane: Lane, prompt: string, ctx: ExtensionContext, signal: AbortSignal,
+  options: { system?: string; purpose?: string; effort?: Effort } = {},
+): Promise<ReviewerCompletion> {
   const slot = SLOT[lane];
   const [{ findScopedSettings }, { completeSimple }] = await Promise.all([
     import("@oh-my-pi/pi-coding-agent/config/settings"), import("@oh-my-pi/pi-ai"),
@@ -60,32 +95,39 @@ export async function completeReviewer(
   const sessionId = ctx.sessionManager.getSessionId();
   const attempt = AbortSignal.any([signal, AbortSignal.timeout(REVIEW_TIMEOUT_MS)]);
   const usage = helperAttemptRecorder(ctx, { purpose: options.purpose ?? "cross-review", role: slot, model });
+  let effort: Effort | undefined;
   let response;
   try {
     response = await beforeModelAbort(attempt, async () => {
       if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal: attempt }))) throw new ReviewerCallError(`No credentials for ${name}.`, name);
+      effort = options.purpose === "slop-gate" ? LEGACY_REVIEWER_EFFORT : reviewerEffort(model, options.effort);
       attempt.throwIfAborted();
       return completeSimple(model, {
         systemPrompt: [options.system ?? REVIEW_SYSTEM],
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, {
         apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined,
-        reasoning: "high" as never,
+        reasoning: effort,
         ...(model.provider === "anthropic" ? { cacheRetention: "none" as const } : {}),
         signal: attempt, onAttempt: usage.onAttempt,
       });
     });
   } catch (error) {
     if (error instanceof ReviewerCallError) throw error;
-    throw new ReviewerCallError(error instanceof Error ? error.message : String(error), name, undefined, { cause: error });
+    throw new ReviewerCallError(error instanceof Error ? error.message : String(error), name, undefined, { cause: error }, undefined, effort);
   }
   // 응답이 돌아온 시도는 오류·빈 답도 청구되므로 시도마다 onAttempt가 장부에 남겼다. 저장 실패는 여기서 알린다.
   usage.assertSaved();
   const text = response.content.filter((part) => part.type === "text").map((part) => part.text).join("").trim();
+  const reported = response.usage;
+  // The SDK initializes counters to zero even when the provider has not sent usage.
+  const completionUsage = reported?.cost && (reported.totalTokens || reported.input || reported.output || reported.cacheRead || reported.cacheWrite)
+    ? { input: reported.input, output: reported.output, cacheRead: reported.cacheRead, cacheWrite: reported.cacheWrite, totalTokens: reported.totalTokens, cost: reported.cost.total }
+    : undefined;
   // Preserve partial output for diagnosis without treating it as a usable review.
-  if (response.stopReason !== "stop") throw new ReviewerCallError(response.errorMessage ?? `Model stopped: ${response.stopReason}`, name, text || undefined, { cause: response });
-  if (!text) throw new ReviewerCallError(`${name} returned an empty answer.`, name);
-  return { model: name, text, usage: { input: response.usage.input, output: response.usage.output, cacheRead: response.usage.cacheRead, cost: response.usage.cost?.total ?? 0 } };
+  if (response.stopReason !== "stop") throw new ReviewerCallError(response.errorMessage ?? `Model stopped: ${response.stopReason}`, name, text || undefined, { cause: response }, completionUsage, effort);
+  if (!text) throw new ReviewerCallError(`${name} returned an empty answer.`, name, undefined, undefined, completionUsage, effort);
+  return { model: name, text, ...(completionUsage ? { usage: completionUsage } : {}), ...(effort !== undefined ? { effort } : {}) };
 }
 
 function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): ReviewDeps {
@@ -98,7 +140,8 @@ function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): ReviewDeps {
     cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), mainModel: current ? `${current.provider}/${current.id}` : undefined,
     exec: spawnExec(signal), readAll: () => readCrossReviewRecords(path), append: (record) => ledger.append(record),
     snapshotRoot: snapshotRoot(),
-    complete: (family, prompt, attempt) => completeReviewer(family, prompt, ctx, attempt),
+    chooseEffort: chooseReviewEffort,
+    complete: (family, prompt, attempt, effort) => completeReviewer(family, prompt, ctx, attempt, { effort }),
   };
 }
 
