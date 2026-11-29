@@ -693,6 +693,8 @@ describe("git finalizer", () => {
       'const fs = require("fs"); const crypto = require("crypto");',
       'const [command, root, , , out] = process.argv.slice(2);',
       'if (command === "verify-source") process.exit(0);',
+      'const listAt = process.argv.indexOf("--publication-files");',
+      'if (listAt > 0) fs.writeFileSync(root + "/.git/publication-list", fs.readFileSync(process.argv[listAt + 1]));',
       'const files = {};',
       'for (const name of ["a.txt", "b.txt", "package.json", "Tools/runtime/entry.js"]) {',
       '  files[name] = crypto.createHash("sha256").update(fs.readFileSync(root + "/" + name, "utf8").replace(/\\r\\n/g, "\\n")).digest("hex");',
@@ -714,6 +716,8 @@ describe("git finalizer", () => {
     const first = await startTool(work, ["a.txt"]);
     expect(first.error).toBeUndefined();
     expect(JSON.stringify(first.output)).toContain("다시 만들어 이번 커밋에 포함했다");
+    // The helper receives the commit's own files as repository-relative paths.
+    expect(await readFile(join(work, ".git", "publication-list"), "utf8")).toBe("a.txt");
     const sha = git(work, ["rev-parse", "HEAD"]);
     expect(git(work, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha]).split(/\r?\n/).sort()).toEqual(["Tools/CUELO_Setup/files/source-integrity.json", "a.txt"]);
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(sha);
@@ -740,6 +744,7 @@ describe("git finalizer", () => {
     const nested = await startTool(join(work, "Tools", "runtime"), ["entry.js"]);
     expect(nested.error).toBeUndefined();
     const nestedSha = git(work, ["rev-parse", "HEAD"]);
+    expect(await readFile(join(work, ".git", "publication-list"), "utf8")).toBe("Tools/runtime/entry.js");
     expect(git(work, ["diff-tree", "--no-commit-id", "--name-only", "-r", nestedSha]).split(/\r?\n/).sort()).toEqual([manifest, "Tools/runtime/entry.js"]);
     expect(root).toBeTruthy();
   }, TEST_TIMEOUT_MS);
@@ -785,12 +790,12 @@ describe("git finalizer", () => {
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(before);
   }, TEST_TIMEOUT_MS);
 
-  test("restores the previous manifest and reports both helper streams when verify-source fails after create-manifest rewrote it", async () => {
+  test("restores the previous manifest and reports the helper output when the regenerated manifest still misses the requested file", async () => {
     const { work } = await createManifestRepository();
     await installRegeneratingHelper(work, [
-      'const fs = require("fs"); const [command, , , , out] = process.argv.slice(2);',
-      'if (command === "verify-source") { console.log("bad entry"); console.error("verification failed"); process.exit(3); }',
-      'fs.writeFileSync(out, "REPLACED");',
+      'const fs = require("fs"); const [, , , , out] = process.argv.slice(2);',
+      'console.log("bad entry"); console.error("verification failed");',
+      'fs.writeFileSync(out, JSON.stringify({ files: {} }));',
       '',
     ].join("\n"));
     const manifestFile = join(work, "Tools", "CUELO_Setup", "files", "source-integrity.json");
@@ -799,10 +804,12 @@ describe("git finalizer", () => {
     const edited = await readFile(manifestFile, "utf8");
     await writeFile(join(work, "a.txt"), "changed-a\n");
 
-    const { error } = await startTool(work, ["a.txt"]);
-    expect(error?.message).toContain("source manifest is stale for a.txt");
-    expect(error?.message).toContain("verification failed");
-    expect(error?.message).toContain("bad entry");
+    const { error, output } = await startTool(work, ["a.txt"]);
+    const text = error?.message ?? JSON.stringify(output);
+    expect(text).toContain("source manifest is stale for a.txt");
+    expect(text).toContain("still does not match");
+    expect(text).toContain("verification failed");
+    expect(text).toContain("bad entry");
     expect(await readFile(manifestFile, "utf8")).toBe(edited);
   }, TEST_TIMEOUT_MS);
 

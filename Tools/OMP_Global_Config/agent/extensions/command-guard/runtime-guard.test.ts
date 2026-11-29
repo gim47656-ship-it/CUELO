@@ -1066,7 +1066,7 @@ describe("async ownership snapshots", () => {
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // Real git child: host I/O stalls exceeded 5 s (2026-11-29, 0.27 s alone).
 
   test("Git 관측 오류는 성공이나 빈 스냅샷 대신 unobserved로 기록하고 대화에는 줄을 내지 않는다", async () => {
     const directory = await mkdtemp(join(tmpdir(), "omp-ownership-nongit-"));

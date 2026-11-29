@@ -1,5 +1,5 @@
 // 2026-10-28 사용자 결정으로 줄인 교차검토·슬롭 게이트의 회귀 테스트. 사례는 doc/history/2026/10/28-guard-audit 감사에서 실제로 거절·오류가 난 호출이다.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -15,6 +15,8 @@ const ASTRA = "openai-codex/gpt-6-astra";
 const roots: string[] = [];
 const signal = new AbortController().signal;
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+// Every case spawns real git; host I/O stalls exceeded 5 s (2026-11-29, 0.1 s alone).
+setDefaultTimeout(30_000);
 
 const scratch = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "review-gate-trim-"));

@@ -288,12 +288,19 @@ async function checkSourceManifest(cwd: string, files: string[], exec: ManifestE
         return `restoring the previous manifest FAILED (${restoreError instanceof Error ? restoreError.message : String(restoreError)}); inspect ${manifestPath}`;
       }
     };
-    const steps = [
-      ["files/source-build-helper.js", "create-manifest", "../..", "files/runtime-integrity.json", "--output", "files/source-integrity.json"],
-      ["files/source-build-helper.js", "verify-source", "../..", "files/source-integrity.json", "files/runtime-integrity.json"],
-    ];
+    // Only the requested files enter this commit; the helper hashes every other changed path at its HEAD content,
+    // so uncommitted edits elsewhere in the checkout cannot end up in the committed manifest. A whole-tree
+    // verify-source would compare against those edits, so the requested-file recheck below is the verification.
+    const listDir = await mkdtemp(join(tmpdir(), "omp-manifest-files-"));
+    const listFile = join(listDir, "files");
     const earlierOutputs: string[] = [];
-    for (const args of steps) {
+    try {
+      const published = files.map((file) => relative(error.root, resolve(cwd, file)).split(sep).join("/"));
+      // A path outside the repository would match nothing in the helper and silently keep its HEAD bytes.
+      const outside = published.filter((path) => path === ".." || path.startsWith("../") || isAbsolute(path));
+      if (outside.length) throw new Error(`${error.message}\nNot regenerated: ${outside.join(", ")} is outside ${error.root}.`);
+      await writeFile(listFile, published.join("\0"));
+      const args = ["files/source-build-helper.js", "create-manifest", "../..", "files/runtime-integrity.json", "--output", "files/source-integrity.json", "--publication-files", listFile];
       let failure: string | undefined;
       let text = "";
       try {
@@ -307,9 +314,11 @@ async function checkSourceManifest(cwd: string, files: string[], exec: ManifestE
       }
       if (failure) {
         const restored = await restore();
-        throw new Error(`${error.message}\nAutomatic regeneration failed at \`node ${args.slice(0, 2).join(" ")}\` (${failure}); ${restored}.${earlierOutputs.length ? `\nEarlier helper output: ${earlierOutputs.join(" | ")}` : ""}`);
+        throw new Error(`${error.message}\nAutomatic regeneration failed at \`node ${args.slice(0, 2).join(" ")}\` (${failure}); ${restored}.`);
       }
       if (text) earlierOutputs.push(text);
+    } finally {
+      await rm(listDir, { recursive: true, force: true });
     }
     // 다시 만든 매니페스트로 한 번 더 대조한다. 그래도 어긋나면 되돌리고 원래 오류와 헬퍼 출력을 함께 보인다.
     try {
