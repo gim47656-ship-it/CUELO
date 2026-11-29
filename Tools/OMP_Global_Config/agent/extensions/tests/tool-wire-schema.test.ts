@@ -90,22 +90,36 @@ function keywordProblems(value: unknown, path: string, out: string[]): string[] 
 // Windows 전용 도구는 네이티브 Linux에서 등록하지 않는다(팩토리 호출 때 판정). 이 테스트는 어느 호스트에서든
 // 그 스키마를 검사해야 하므로 두 도구의 팩토리를 부르는 동안만 WSL 호스트로 보이게 한다.
 const WINDOWS_TOOL_SOURCES: Record<string, true> = { "tools/windows-build/index.ts": true, "tools/windows-control/index.ts": true };
-for (const file of entryFiles()) {
-  const source = file.slice(agentDir.length).replaceAll("\\", "/");
-  // 확장·도구 목록은 디렉터리에서 발견하므로 정적 import로 쓸 수 없다.
-  const mod: Record<string, unknown> = await import(file);
-  const entry = mod.default;
-  if (typeof entry !== "function") continue;
-  const savedWslDistro = process.env.WSL_DISTRO_NAME;
-  if (WINDOWS_TOOL_SOURCES[source]) process.env.WSL_DISTRO_NAME ||= "tool-wire-schema-test";
-  let result: unknown;
-  try {
-    result = await entry(fakeApi(source));
-  } finally {
-    if (savedWslDistro === undefined) delete process.env.WSL_DISTRO_NAME;
-    else process.env.WSL_DISTRO_NAME = savedWslDistro;
+// 팩토리는 CUELO 프로세스 슬롯(`Symbol.for("cuelo.*")`)도 심는다. answer-route와 auto-effort의 슬롯은 라이브 config.yml을 읽는
+// 정책이다. 이 테스트는 schema만 보므로 같은 bun 프로세스의 뒤 파일이 그 슬롯을 물려받지 않게 부르기 전 값으로 되돌린다
+// (11-29 Oracle에서 DeepSeek main 세션 테스트가 라이브 answerModel 경로를 타 실패했다). 처음 불러온 모듈이 심은 다른 전역은
+// 모듈 캐시가 다시 심지 않으므로 건드리지 않는다.
+const cueloSlots = () => Object.getOwnPropertySymbols(globalThis).filter((key) => Symbol.keyFor(key)?.startsWith("cuelo."));
+const globalsBefore = new Map(cueloSlots().map((key) => [key, Reflect.getOwnPropertyDescriptor(globalThis, key)]));
+try {
+  for (const file of entryFiles()) {
+    const source = file.slice(agentDir.length).replaceAll("\\", "/");
+    // 확장·도구 목록은 디렉터리에서 발견하므로 정적 import로 쓸 수 없다.
+    const mod: Record<string, unknown> = await import(file);
+    const entry = mod.default;
+    if (typeof entry !== "function") continue;
+    const savedWslDistro = process.env.WSL_DISTRO_NAME;
+    if (WINDOWS_TOOL_SOURCES[source]) process.env.WSL_DISTRO_NAME ||= "tool-wire-schema-test";
+    let result: unknown;
+    try {
+      result = await entry(fakeApi(source));
+    } finally {
+      if (savedWslDistro === undefined) delete process.env.WSL_DISTRO_NAME;
+      else process.env.WSL_DISTRO_NAME = savedWslDistro;
+    }
+    for (const tool of Array.isArray(result) ? result : [result]) if (isWireTool(tool)) registered.push({ source, tool });
   }
-  for (const tool of Array.isArray(result) ? result : [result]) if (isWireTool(tool)) registered.push({ source, tool });
+} finally {
+  for (const key of new Set([...globalsBefore.keys(), ...cueloSlots()])) {
+    const before = globalsBefore.get(key);
+    if (before) Reflect.defineProperty(globalThis, key, before);
+    else Reflect.deleteProperty(globalThis, key);
+  }
 }
 
 describe("custom tool wire schemas", () => {

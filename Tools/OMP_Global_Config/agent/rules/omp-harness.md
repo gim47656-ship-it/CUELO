@@ -143,6 +143,8 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
   고정값은 `node Tools/CUELO_Setup/files/core-bump-pins.mjs <old> <new> --web <x.y.z>`, 검증은 선언 검사로 그대로 쓰는
   `bun Tools/OMP_Global_Config/patches/core-bump-verify.ts --old <old> --new <new>` 한 줄이다(세 대상 왕복, 코어 매트릭스의
   기존·새 실패 구분, SDK fixture, ci-local harness-extensions·app, 정책·setup·공개 스캔).
+  손실 앵커는 먼저 `bun Tools/OMP_Global_Config/patches/core-bump-autoport.ts --old <old> --new <new> --survey <survey.json> --out <out.mjs> --json <report>`로
+  3-way 자동 이식하고(실제 변경을 그대로 재현할 때만 받는다; 19.3.0 재연 4/42), 남은 manual 항목만 Maker에게 넘긴다.
 
 - **범위 분리.** 이식 커밋에는 손실 앵커의 alternate, 버전 고정값, upstream 계약 변경에 따른 호출부·시험·설정 적응만 넣는다.
   같은 기회에 발견한 CUELO 결함 수정이나 새 동작은 별도 커밋과 별도 `cross_review`로 낸다. 19.3.0에서는 둘을 묶어

@@ -221,12 +221,15 @@ describe("reviewer 답 해석", () => {
   });
 });
 
+// 파일 시각은 커널의 거친 시계로 찍혀 바로 앞의 Date.now()보다 한 틱(Oracle arm64 실측 최대 1.6ms) 이를 수 있다.
+// 테스트는 라운드 직후 같은 밀리초에 수정을 쓰므로, 라운드 시각을 그 틱보다 넉넉히 앞에 둬 「검토 뒤 수정」 순서를 결정적으로 만든다.
+const FS_CLOCK_SLACK_MS = 50;
 function deps(env: RepoEnv, answers: Partial<Record<Lane, string | Error>>, calls: { family: Lane; prompt: string }[] = []): ReviewDeps {
   const ledger = createRoutingLedger(env.ledger);
   return {
     cwd: env.work, sessionId: "s1", mainModel: OPUS, exec: spawnExec(), snapshotRoot: env.snapshots,
     readAll: () => readCrossReviewRecords(env.ledger), append: (record) => ledger.append(record),
-    newId: () => `xr-test-${++idCounter}`,
+    newId: () => `xr-test-${++idCounter}`, now: () => new Date(Date.now() - FS_CLOCK_SLACK_MS),
     complete: async (family, prompt) => {
       calls.push({ family, prompt });
       const answer = answers[family];

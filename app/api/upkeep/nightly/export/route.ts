@@ -3,7 +3,7 @@ import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
 import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { collectUpkeep } from "@/lib/upkeep/collect";
-import { buildNightlyExport, exportContextLoad, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
+import { buildNightlyExport, exportContextLoad, exportFinalizeTrust, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
 import { collectPluginEvents } from "@/lib/upkeep/plugin-events";
 import { scanSessions } from "@/lib/upkeep/sessions";
 import { collectSkillCandidates, observedCandidates } from "@/lib/upkeep/skill-candidates";
@@ -49,6 +49,7 @@ export async function GET(req: Request) {
       modelErrors: scan.modelErrors,
       pluginEvents,
       prefixBreaks: scan.prefixBreaks,
+      finalizeTrust: exportFinalizeTrust(scan),
     });
     const observed = bundle.skillCandidates.filter((c) => c.kind === "observed").length;
     console.log(`[upkeep/nightly/export] ${bundle.source}: ${bundle.problems.length} problem(s), ${bundle.skillCandidates.length} candidate(s) (${observed} observed), ${bundle.toolFailures.length} failure group(s), ${bundle.skillUsage.rows.length} skill(s) opened`);

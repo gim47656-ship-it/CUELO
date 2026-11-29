@@ -23,7 +23,7 @@ import { isPluginEventKind, PLUGIN_EVENT_DAYS, PLUGIN_FILE_LIMIT, PLUGIN_KIND_LI
 import { ISSUE_LIMIT, type IssueLookup, type OpenIssue } from "./nightly-issues";
 import { formatUpkeepValue, kstDate, kstDateTime } from "./prompt";
 import { OBSERVED_LIMIT, OBSERVED_MIN_SESSIONS, type SkillCandidate } from "./skill-candidates";
-import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type ScanResult } from "./sessions";
+import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type FinalizeTrust, type ScanResult } from "./sessions";
 import { emptySkillWindow, skillAssociationStatus, type SkillUsageReport, type SkillUsageRow, type SkillWindowUsage, type UnusedSkill } from "./skill-usage";
 import type { UpkeepDueItem, UpkeepReport, UpkeepStatus } from "./types";
 
@@ -111,6 +111,8 @@ export interface NightlyBundle {
   prefixBreaks?: PrefixBreakExport;
   /** Optional v2 field; bundles without it leave the row status checks of HANDOFF items unmeasured. */
   rowStatuses?: BundleRowStatus[];
+  /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
+  finalizeTrust?: FinalizeTrustExport;
 }
 
 /**
@@ -139,6 +141,15 @@ export function exportContextLoad(scan: Pick<ScanResult, "contextLoad" | "window
   const rest = { kinds: others.length, ...others.reduce<ContextLoadRow>(addRows, { count: 0, size: 0, repeats: 0, repeatSize: 0 }) };
   const injected = sorted.slice(0, CONTEXT_KIND_LIMIT).map(({ kind, count, size, repeats, repeatSize }) => ({ kind, count, size, repeats, repeatSize }));
   return { turns: scan.windows[0].turns, partial: scan.warnings.length > 0, injected, rest, reads: { ...scan.contextLoad.reads } };
+}
+
+/** 최근 7일 게시(git_finalize·git_integrate) 결과나 거부를 받은 세션과, 그중 미신뢰 프로젝트 거부가 도착한 세션 수. `partial`은 세션 파일 일부를 읽지 못한 경우다. */
+export type FinalizeTrustExport = FinalizeTrust & { partial: boolean };
+
+/** 세션 디렉터리부터 읽지 못했으면 0세션이 아니라 집계 없음(미측정)으로 보낸다. */
+export function exportFinalizeTrust(scan: Pick<ScanResult, "finalizeTrust" | "scannedFiles" | "warnings">): FinalizeTrustExport | undefined {
+  if (scan.scannedFiles === 0 && scan.warnings.length) return undefined;
+  return { ...scan.finalizeTrust, partial: scan.warnings.length > 0 };
 }
 
 /** 파일 이름·프롬프트 절 이름으로 쓸 출처 이름: 소문자·숫자·하이픈만. 쓸 수 있는 글자가 없으면 null. */
@@ -225,6 +236,7 @@ export function buildNightlyExport(input: {
   modelErrors?: ModelErrorExport;
   pluginEvents?: PluginEventExport;
   prefixBreaks?: PrefixBreakExport;
+  finalizeTrust?: FinalizeTrustExport;
 }): NightlyBundle {
   const toolFailures = rankToolFailures(input.errorsBySignature);
   // 관찰 후보의 실패 묶음을 먼저 싣는다(순위 20개 밖이거나 직전 7일 실패여도 후보 근거가 빠지지 않게). 같은 묶음은 한 번만.
@@ -247,6 +259,7 @@ export function buildNightlyExport(input: {
     modelErrors: input.modelErrors,
     pluginEvents: input.pluginEvents,
     prefixBreaks: input.prefixBreaks,
+    finalizeTrust: input.finalizeTrust,
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
       const excerpts = input.failureExcerpts?.[signature];
       const split = signature.indexOf(": ");
@@ -436,6 +449,15 @@ function parsePrefixBreaks(value: unknown, generatedAt: number | null): PrefixBr
   return { from: raw.from as string, to: raw.to as string, partial: raw.partial, days };
 }
 
+const TRUST_FIELDS = ["partial", "sessions", "untrustedSessions"].join();
+
+/** 키 집합이나 건수 모양이 틀리거나 거부 세션이 게시 세션보다 많으면(거부 세션은 부분집합) 고쳐 읽지 않고 null을 돌려준다. 묶음은 그 필드를 빼서 0이 아니라 미측정으로 보인다. */
+function parseFinalizeTrust(value: unknown): FinalizeTrustExport | null {
+  const raw = rows([value])[0];
+  if (!raw || Object.keys(raw).sort().join() !== TRUST_FIELDS || typeof raw.partial !== "boolean" || !isCount(raw.sessions) || !isCount(raw.untrustedSessions) || raw.untrustedSessions > raw.sessions) return null;
+  return { sessions: raw.sessions, untrustedSessions: raw.untrustedSessions, partial: raw.partial };
+}
+
 const PLUGIN_EXPORT_FIELDS = ["from", "partial", "plugins", "to"].join();
 const PLUGIN_FILE_FIELDS = ["first", "kinds", "last", "plugin", "unreadable"].join();
 const PLUGIN_KIND_FIELDS = ["kind", "recent", "total"].join();
@@ -493,6 +515,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
   const modelErrors = raw.version === 2 ? parseModelErrors(raw.modelErrors, isoInstant(raw.generatedAt)) : null;
   const pluginEvents = raw.version === 2 ? parsePluginEvents(raw.pluginEvents, isoInstant(raw.generatedAt)) : null;
   const prefixBreaks = raw.version === 2 ? parsePrefixBreaks(raw.prefixBreaks, isoInstant(raw.generatedAt)) : null;
+  const finalizeTrust = raw.version === 2 ? parseFinalizeTrust(raw.finalizeTrust) : null;
   const rowStatuses = raw.version === 2 ? parseRowStatuses(raw.rowStatuses) : null;
   return {
     version: raw.version,
@@ -517,6 +540,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(modelErrors ? { modelErrors } : {}),
     ...(pluginEvents ? { pluginEvents } : {}),
     ...(prefixBreaks ? { prefixBreaks } : {}),
+    ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(rowStatuses ? { rowStatuses } : {}),
   };
 }
@@ -997,6 +1021,20 @@ function prefixBreakBlock(source: string, breaks: PrefixBreakExport | undefined)
   ].join("\n");
 }
 
+/** 출처의 신뢰 표시 관찰. 묶음에 없으면 0세션으로 보이지 않게 미측정이라고 적는다. */
+function finalizeTrustBlock(source: string, trust: FinalizeTrustExport | undefined): string {
+  const head = [
+    "## 게시 신뢰 거부 집계",
+    "",
+    `\`${source}\`의 최근 7일 세션(하위 세션 포함)에서 게시(git_finalize·git_integrate) 결과나 거부를 받은 세션 수와, 그중 미신뢰 프로젝트라 설정 검사를 거부한 문구(\`The project is untrusted, so …\`)가 도착한 세션 수입니다. HANDOFF의 신뢰 표시 항목을 판정할 때 씁니다.`,
+  ];
+  if (!trust) return [...head, "- 이 묶음에는 신뢰 거부 집계가 없습니다(집계를 싣기 전 판, 모양이 틀린 집계, 또는 PC가 세션 기록을 읽지 못함). 미측정으로 둡니다."].join("\n");
+  return [
+    ...head,
+    `- 게시 결과나 거부를 받은 세션 ${group(trust.sessions)}곳, 그중 미신뢰 거부가 도착한 세션 ${group(trust.untrustedSessions)}곳${trust.partial ? ". 세션 파일 일부를 읽지 못해 실제보다 작을 수 있습니다" : ""}`,
+  ].join("\n");
+}
+
 const utcMinute = (iso: string) => `${iso.slice(5, 10)} ${iso.slice(11, 16)}`;
 
 /**
@@ -1179,6 +1217,7 @@ export function planInboxRun(
     block.push("", contextLoadBlock(bundle.source, bundle.contextLoad));
     block.push("", modelErrorBlock(bundle.source, bundle.modelErrors));
     block.push("", prefixBreakBlock(bundle.source, bundle.prefixBreaks));
+    block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts));
     if (bundle.skillUsage.rows.length || bundle.skillUsage.unused.length) block.push("", skillHealthBlock(bundle.source, bundle.skillUsage));

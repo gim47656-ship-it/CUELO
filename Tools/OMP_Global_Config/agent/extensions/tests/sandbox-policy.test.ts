@@ -37,12 +37,26 @@ test("network stays open; root read-only, cwd/common-dir writable; user manager 
   const args = buildSandboxArgs({ home, cwd, uid: 1234, gitCommonDir: join(root, "git") });
   expect(args.slice(0, 9)).toEqual(["--die-with-parent", "--unshare-pid", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc"]);
   expect(args).not.toContain("--unshare-net");
-  expect(args.join(" ")).toContain(`--tmpfs /run/user/1234`);
+  expect(args.join(" ")).toContain(`--tmpfs /run/user --perms 0700 --dir /run/user/1234`);
+  expect(args.join(" ")).toContain(`--setenv XDG_RUNTIME_DIR /run/user/1234`);
   expect(args.join(" ")).toContain(`--bind ${cwd} ${cwd}`);
   expect(args.join(" ")).toContain(`--bind ${root}/git ${root}/git`);
   expect(args).not.toContain(join(agent, "hive-api-key"));
   expect(args.join(" ")).toContain(`--tmpfs ${agent}`);
   expect(args.join(" ")).toContain(`--remount-ro ${agent}`);
+});
+
+test("the runtime root is masked whole, so a host user dir present or created later never shows through", () => {
+  const { root, home, cwd } = fixture();
+  const runtimeRoot = join(root, "run-user");
+  expect(() => buildSandboxArgs({ home, cwd, uid: 1234, runtimeRoot })).toThrow(`no ${runtimeRoot}`);
+  for (const present of [false, true]) {
+    mkdirSync(join(runtimeRoot, ...(present ? ["1234"] : [])), { recursive: true });
+    const args = buildSandboxArgs({ home, cwd, uid: 1234, runtimeRoot }).join(" ");
+    expect(args).toContain(`--tmpfs ${runtimeRoot} --perms 0700 --dir ${runtimeRoot}/1234`);
+    expect(args).not.toContain(`--tmpfs ${runtimeRoot}/1234`);
+    expect(args).toContain(`--setenv XDG_RUNTIME_DIR ${runtimeRoot}/1234`);
+  }
 });
 
 test("credentials and backups are hidden, ordinary profile data remains readable", () => {

@@ -61,6 +61,8 @@ export interface SandboxPolicy {
   /** A Python runner staged by core under host /tmp, rebound read-only after private /tmp. */
   runnerFile?: string;
   commandFile?: string;
+  /** Host parent of per-user runtime dirs; tests point it at a fixture. */
+  runtimeRoot?: string;
 }
 
 export function buildSandboxArgs(policy: SandboxPolicy): string[] {
@@ -69,7 +71,13 @@ export function buildSandboxArgs(policy: SandboxPolicy): string[] {
   if (within(home, cwd) || within(join(home, ".omp"), cwd) || within(cwd, join(home, ".omp"))) {
     throw new Error(`${SANDBOX_HINT} Refusing an unsafe workspace root: ${cwd}`);
   }
-  const args = ["--die-with-parent", "--unshare-pid", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", `/run/user/${policy.uid}`];
+  // A tmpfs over the whole runtime root hides the user manager and D-Bus sockets, including a runtime dir a login
+  // creates after these arguments are built; a service account without a login session (Oracle's `cuelo`) has no
+  // `/run/user/<uid>` and bwrap cannot create one under the read-only root, so the private one is made inside the tmpfs.
+  const runtimeRoot = policy.runtimeRoot ?? "/run/user";
+  if (!existsSync(runtimeRoot)) throw new Error(`${SANDBOX_HINT} The host has no ${runtimeRoot} to hide behind a private runtime dir.`);
+  const runtimeDir = join(runtimeRoot, String(policy.uid));
+  const args = ["--die-with-parent", "--unshare-pid", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", runtimeRoot, "--perms", "0700", "--dir", runtimeDir];
   // Keep HOME read-only even for isolated test profiles under host /tmp.
   args.push("--ro-bind", home, home);
   // Bind workspace after private /tmp, so a /tmp workspace is usable.
@@ -150,7 +158,7 @@ export function buildSandboxArgs(policy: SandboxPolicy): string[] {
     if (!lstatSync(file).isFile() || !/^\/tmp\/(?:[^/]+\/)*cuelo-command-[^/]+\/command\.sh$/.test(file)) throw new Error("CUELO sandbox: unexpected command file");
     args.push("--ro-bind", file, file);
   }
-  args.push("--setenv", "XDG_RUNTIME_DIR", `/run/user/${policy.uid}`, "--chdir", policy.commandCwd ?? cwd);
+  args.push("--setenv", "XDG_RUNTIME_DIR", runtimeDir, "--chdir", policy.commandCwd ?? cwd);
   return args;
 }
 

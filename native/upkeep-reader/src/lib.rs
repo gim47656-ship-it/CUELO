@@ -437,7 +437,7 @@ impl<'de> Visitor<'de> for WriteToolCommands<'_, '_> {
             // RawValue has already validated the JSON. A numeric token starts with a digit or minus.
             if !command.exit_code.0.is_some_and(|v| matches!(v.get().as_bytes()[0], b'-' | b'0'..=b'9'))
                 || !command.mode.is("execute")
-                || !(command.tool.is("recall") || command.tool.is("git_finalize"))
+                || !(command.tool.is("recall") || command.tool.is("git_finalize") || command.tool.is("git_integrate"))
             {
                 continue;
             }
@@ -715,6 +715,7 @@ mod tests {
                 {"tool":"recall","mode":"help","exitCode":0},
                 {"tool":"git_finalize","mode":"execute","exitCode":"0"},
                 ["git_finalize","execute",0],
+                {"tool":"git_integrate","mode":"execute","exitCode":1,"args":{"target":"main"}},
                 {"tool":"read","mode":"execute","exitCode":0},
                 {"tool":"git\u005ffinalize","mode":"execute","exitCode":0,"inner":{"stage":"complete"}},
                 {"tool":"git_finalize","mode":"execute","exitCode":0,"inner":{"stage":"pending","jobId":"bg_nested","extra":true}}
@@ -726,6 +727,7 @@ mod tests {
             json!({"type":"message","message":{"role":"toolResult","toolName":"bash",
                 "details":{"exitCode":1,"toolCommands":[
                     {"tool":"recall","mode":"execute","exitCode":1},
+                    {"tool":"git_integrate","mode":"execute","exitCode":1},
                     {"tool":"git_finalize","mode":"execute","exitCode":0},
                     {"tool":"git_finalize","mode":"execute","exitCode":0,"inner":{"stage":"pending","jobId":"bg_nested"}}
                 ]}
