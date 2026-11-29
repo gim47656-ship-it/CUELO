@@ -1646,6 +1646,38 @@ if (rawConfig === "") {
       errors.push(`${configPath}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+
+  // 2026-11-29 사용자 결정: 경량화(11-28)로 꺼졌다가 되살린 todo 안내·한국어 답변 가드와, 재읽기 참조 확장은
+  // 켜진 채로 둔다(할 일 목록 누락과 번역되지 않은 영어 답변이 다시 나오지 않게).
+  // Read the whole block up to the next top-level key: comments, blank lines, quotes, trailing comments,
+  // column-0 items and a flow list must not hide an entry.
+  const unquote = (value) => value.trim().replace(/^(["'])(.*)\1$/, "$2");
+  const stripComment = (line) => line.replace(/(^|\s)#.*$/, "").trimEnd();
+  const disabled = [];
+  let inDisabled = false;
+  for (const raw of rawConfig.split(/\r?\n/)) {
+    const line = stripComment(raw);
+    const key = /^disabledExtensions:\s*(.*)$/.exec(line);
+    if (key) {
+      inDisabled = true;
+      const flow = /^\[(.*)\]$/.exec(key[1].trim());
+      if (flow) disabled.push(...flow[1].split(",").map(unquote).filter(Boolean));
+      continue;
+    }
+    if (!inDisabled || line.trim() === "") continue;
+    const item = /^\s*-\s+(.+)$/.exec(line);
+    if (item) { disabled.push(unquote(item[1])); continue; }
+    if (/^\S/.test(line)) inDisabled = false;
+  }
+  for (const id of ["read-dedupe", "todo-nudge", "korean-reply-guard"]) {
+    check(!disabled.includes(`extension-module:${id}`), `${configPath}의 disabledExtensions에 ${id}가 들어 있다(켜 둬야 하는 확장).`);
+  }
+  try {
+    check(readYamlScalarAtPath(rawConfig, "todo.reminders") !== false, `${configPath}의 todo.reminders는 false가 아니어야 한다.`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.endsWith("를 찾지 못했다.")) errors.push(`${configPath}: ${message}`);
+  }
 }
 
 // 역할 권한은 생성물 머리말이 실제로 주는 힘이다. 문구가 아니라 도구 목록을 본다.

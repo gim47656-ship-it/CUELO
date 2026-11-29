@@ -64,14 +64,3 @@ describe("read dedupe", () => {
     expect(restoreOrphanedReferences([{ ...ref, prunedAt: 1 }])).toBeUndefined();
   });
 });
-
-// The shipped profile loads this extension, and the two guards the user restored on 2026-11-29 after the
-// 11-28 slimming disabled them (missing todos, untranslated English) stay enabled.
-test("managed config keeps read-dedupe, todo-nudge and korean-reply-guard enabled with todo reminders on", async () => {
-  const config = Bun.YAML.parse(await Bun.file(new URL("../../config.yml", import.meta.url)).text()) as {
-    disabledExtensions?: string[]; todo?: { reminders?: boolean };
-  };
-  const disabled = config.disabledExtensions ?? [];
-  for (const id of ["read-dedupe", "todo-nudge", "korean-reply-guard"]) expect(disabled).not.toContain(`extension-module:${id}`);
-  expect(config.todo?.reminders).not.toBe(false);
-});
