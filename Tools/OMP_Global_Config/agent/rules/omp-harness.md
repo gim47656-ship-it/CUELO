@@ -138,6 +138,12 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
 패치 결과 트리, 코어 시험 통과 집합 동일, 앱·CI·배포 뒤 확인 통과)은 효율보다 먼저다. 측정은
 `patches/core-bump-metrics.ts`로 하며 리뷰어 usage가 없는 라운드는 추정하지 않고 unknown으로 둔다.
 
+- **도구(2026-11-30).** 조사는 `bun Tools/OMP_Global_Config/patches/core-bump-survey.ts fetch <old> <new>`와 `run --old <old> --new <new> --json <out>`로
+  한다(손실 앵커별 upstream hunk, 설정·export 영향, CHANGELOG 구간; 모델 토큰 0). 이식 Maker에는 이 JSON의 손실 항목만 넘긴다.
+  고정값은 `node Tools/CUELO_Setup/files/core-bump-pins.mjs <old> <new> --web <x.y.z>`, 검증은 선언 검사로 그대로 쓰는
+  `bun Tools/OMP_Global_Config/patches/core-bump-verify.ts --old <old> --new <new>` 한 줄이다(세 대상 왕복, 코어 매트릭스의
+  기존·새 실패 구분, SDK fixture, ci-local harness-extensions·app, 정책·setup·공개 스캔).
+
 - **범위 분리.** 이식 커밋에는 손실 앵커의 alternate, 버전 고정값, upstream 계약 변경에 따른 호출부·시험·설정 적응만 넣는다.
   같은 기회에 발견한 CUELO 결함 수정이나 새 동작은 별도 커밋과 별도 `cross_review`로 낸다. 19.3.0에서는 둘을 묶어
   검토 체인 4개, 지적 30건, 66분이 들었고 지적 대부분이 묶인 기능 수정에서 나왔다.
