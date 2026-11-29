@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { setMaxListeners } from "node:events";
-import { constants, closeSync, cpSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, closeSync, cpSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -100,6 +100,12 @@ export function makeCoreRunDir(parent) {
   return mkdtempSync(join(parent, `run-${process.pid}-`));
 }
 
+/** Same layout as an installed CUELO package: the patched core finds the harness at <package>/Tools/OMP_Global_Config. */
+export function linkHarness(checkout, target = harness) {
+  mkdirSync(join(checkout, "Tools"), { recursive: true });
+  symlinkSync(target, join(checkout, "Tools", "OMP_Global_Config"), "junction");
+}
+
 async function installCore(directory, version, env, signal) {
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "ci-core", private: true }), { flag: "wx" });
@@ -164,6 +170,7 @@ async function prepareHarness(env, signal, coreDir) {
     const checkout = join(scratch, "core");
     if (explicitDir) await installCore(checkout, version, env, signal);
     else await copyPristineCore(cache, scratch, checkout, version, env, signal);
+    linkHarness(checkout);
     const target = coreTarget(checkout);
     const testEnv = { ...env, OMP_CORE_PATCH_TARGET: target };
     const patchEnv = { ...testEnv, HOME: scratch, USERPROFILE: scratch };
@@ -210,7 +217,8 @@ async function runCore(env, signal) {
     console.log(`Running ${runs.length} core test files (bun run, up to ${parallel} at once)`);
     await Promise.all(Array.from({ length: Math.min(parallel, runs.length) }, async () => {
       while (!signal.aborted && next < runs.length) {
-        const test = runs[next++];
+        // The long CLI test is last in report order; start it first, then run the sorted core files.
+        const test = runs.at(next++ - 1);
         const started = performance.now();
         test.failure = await coreTest(test.file, test.log, env, signal);
         test.seconds = ((performance.now() - started) / 1000).toFixed(1);

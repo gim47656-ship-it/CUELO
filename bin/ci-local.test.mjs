@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { coreCacheKey, makeCoreRunDir, obsoleteCorePins, parseSuites, reusableCore } from "./ci-local.mjs";
+import { coreCacheKey, linkHarness, makeCoreRunDir, obsoleteCorePins, parseSuites, reusableCore } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -108,6 +108,21 @@ test("sweeps only scratch runs owned by a dead PID", (t) => {
   assert.equal(existsSync(live), true);
   assert.equal(existsSync(unrelated), true);
   assert.equal(existsSync(scratch), true);
+});
+
+test("scratch core links the harness like an installed package, and cleanup leaves the harness intact", (t) => {
+  const dir = fixture(t);
+  const harness = join(dir, "harness");
+  const checkout = join(dir, "run", "core");
+  mkdirSync(harness);
+  writeFileSync(join(harness, "keep.txt"), "x");
+  mkdirSync(checkout, { recursive: true });
+  linkHarness(checkout, harness);
+  const link = join(checkout, "Tools", "OMP_Global_Config");
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(realpathSync(link), realpathSync(harness));
+  rmSync(join(dir, "run"), { recursive: true, force: true });
+  assert.equal(readFileSync(join(harness, "keep.txt"), "utf8"), "x");
 });
 
 test("finalize config selects only affected suites, or all suites for shared CI inputs", () => {

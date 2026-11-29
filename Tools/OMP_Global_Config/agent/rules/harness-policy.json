@@ -12,6 +12,8 @@
       "thinkingMode": "auto",
       "autoThinkingFloor": "medium",
       "autoThinkingFloorConfigPath": "providers.autoThinkingMinEffort",
+      "cacheSafeAutoThinkingRange": ["low", "medium", "high", "xhigh"],
+      "cacheSafeAutoThinkingDefault": "medium",
       "frontier": "user-decision-2026-11-10-the-frontier-configured-in-modelRoles.default-thinks-prepares-and-accepts-work-an-explicit-session-model-or-alias-choice-is-never-overridden-and-a-running-main-or-child-is-never-switched"
     },
     "maker": {
@@ -509,12 +511,12 @@
     "effortSelection": {
       "owner": "user-decision-2026-11-19-main-selects-model-the-maker-profile-sets-start-and-max-and-child-auto-adjusts-within-them",
       "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-normalizes-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
-      "range": "routed-maker-start-is-its-minimum-and-max-is-its-ceiling-using-declared-effort-levels-main-keeps-existing-floors-and-ceilings",
-      "modelBase": "main-config.yml-autoEffort-lists-are-canonical-floorMedium-medium-floorHigh-high-capHigh-never-auto-above-high-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
-      "decidedAt": "maker-first-request-starts-at-profile-floor-later-agent-messages-hold-human-prompts-still-classified-maker-load-raises-on-successive-100-tool-or-15-error-milestones-main-keeps-one-raise-per-human-turn-at-80-tools-or-4-errors",
-      "gradingInput": "solutionSpace-states-given-approach-versus-open-multiple-designs-or-unknown-causes-settled-local-details-are-given-constraints-never-model-grade-effort-sibling-coordination-or-work-volume-as-difficulty-lever",
+      "range": "cache-safe-main-low-through-xhigh-with-medium-default-maker-start-is-its-minimum-and-max-is-its-ceiling-all-clamped-to-model-support",
+      "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-only-on-cache-safe-routes-legacy-floors-and-caps-elsewhere-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
+      "decidedAt": "local-turn-for-human-messages-local-step-starts-after-a-continuing-tool-batch-waits-up-to-300-ms-only-for-its-in-flight-verdict-anthropic-tool-only-steps-skipped-maker-first-request-starts-at-profile-floor-agent-deliveries-hold",
+      "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-jev-answer-routing-never-receives-tool-content",
       "riskIsOrthogonal": "main-intervention-follows-code-nature-integration-risk-and-evidence-never-model-grade-or-effort",
-      "failure": "classifier-failure-or-timeout-keeps-the-child-s-last-classified-level-or-the-provisional-level-before-the-first-resolution-and-the-harness-never-substitutes-a-concrete-effort",
+      "failure": "keep-current-effort-when-local-judge-is-unavailable-or-late-never-reinfer-recorded-steps-disable-local-switching-on-provider-rejection",
       "retry": "failure-alone-never-triggers-respawn-new-evidence-and-a-changed-plan-are-required",
       "rework": "rework-keeps-auto-and-states-the-observed-signal-same-check-failed-again-for-the-same-cause-missed-cause-or-acceptance-added-scope-or-maker-reported-stuck-in-the-rework-solutionSpace-and-verdict-reason-never-a-concrete-level-raise",
       "parallelism": "slice-count-follows-genuine-independence-never-split-to-fill-slots",

@@ -14,6 +14,7 @@ export interface AutoEffortInput {
   child?: boolean;
   makerEffort?: MakerEffortRange;
   agentOrigin?: boolean;
+  cacheSafeRoute?: boolean;
 }
 
 export interface AutoEffortConfig {
@@ -22,6 +23,7 @@ export interface AutoEffortConfig {
   tiers: { floor: AutoEffortFloor; models: string[] }[];
   xhighAsMax?: string[];
   capHigh?: string[];
+  localJudge?: boolean;
   raiseAt?: number;
   holdPrefixes?: string[];
   escalateMainTools?: number;
@@ -34,6 +36,7 @@ export interface AutoEffortDecision {
   floor?: AutoEffortFloor;
   ceiling?: AutoEffortFloor;
   hold?: boolean;
+  localJudge?: true;
   xhighAsMax?: true;
   raiseAt?: number;
   escalateTools?: number;
@@ -55,9 +58,10 @@ export function parseAutoEffortConfig(raw: unknown): AutoEffortConfig {
   for (let i = start + 1; i < lines.length; i++) {
     const line = lines[i]!;
     if (!/^\s/u.test(line) && line.trim() !== "" && !line.startsWith("#")) break;
-    const match = /^ {2}(holdMaxChars|floorMedium|floorHigh|xhighAsMax|capHigh|raiseAt|holdPrefixes|escalateMainTools|escalateMainErrors|escalateChildTools|escalateChildErrors):\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^#"'\r\n]*?))\s*(?:#.*)?$/u.exec(line);
+    const match = /^ {2}(localJudge|holdMaxChars|floorMedium|floorHigh|xhighAsMax|capHigh|raiseAt|holdPrefixes|escalateMainTools|escalateMainErrors|escalateChildTools|escalateChildErrors):\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^#"'\r\n]*?))\s*(?:#.*)?$/u.exec(line);
     if (match) fields[match[1]!] = (match[2] ?? match[3] ?? match[4] ?? "").trim();
   }
+  if (fields.localJudge === "true") config.localJudge = true;
   const chars = fields.holdMaxChars;
   if (chars !== undefined && /^\d+$/u.test(chars)) {
     const value = Number(chars);
@@ -90,9 +94,10 @@ export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfi
     const escaped = pattern.split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
     return new RegExp(`^${escaped}$`, "isu").test(selector);
   };
+  const localJudge = config.localJudge === true && input.cacheSafeRoute === true;
   const range = input.child ? input.makerEffort : undefined;
-  const floor = range?.start ?? config.tiers.find(tier => tier.models.some(matches))?.floor;
-  const ceiling = range?.max ?? (config.capHigh?.some(matches) ? "high" : undefined);
+  const floor = range?.start ?? (localJudge ? "low" : config.tiers.find(tier => tier.models.some(matches))?.floor);
+  const ceiling = range?.max ?? (localJudge ? "xhigh" : config.capHigh?.some(matches) ? "high" : undefined);
   const xhighAsMax = config.xhighAsMax?.some(matches) === true;
   const promoteMax = xhighAsMax && input.supportedEfforts.includes("max") && !input.supportedEfforts.includes("xhigh");
   const fromSolution = input.added === undefined && Boolean(input.solutionSpace?.trim());
@@ -102,11 +107,13 @@ export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfi
   const onlyOneLevel = (floor !== undefined || ceiling !== undefined) && input.supportedEfforts.filter(level =>
     (FLOORS.includes(level) && FLOORS.indexOf(level) >= floorIndex && FLOORS.indexOf(level) <= ceilingIndex) ||
     (promoteMax && level === "max" && (ceiling === undefined || ceiling === "xhigh"))).length === 1;
+  const notice = config.noticePrefixes.some(prefix => evidence.startsWith(prefix));
   const holdSource = input.agentOrigin ? "agent" : !fromSolution && config.holdPrefixes?.some(prefix => evidence.startsWith(prefix)) ? "prefix" :
-    !fromSolution && config.noticePrefixes.some(prefix => evidence.startsWith(prefix)) ? "notice" : undefined;
-  const hold = holdSource !== undefined || onlyOneLevel || config.noticePrefixes.some(prefix => evidence.startsWith(prefix)) ||
-    (!fromSolution && [...evidence].length <= config.holdMaxChars);
+    notice && (!fromSolution || localJudge) ? "notice" : undefined;
+  const hold = holdSource !== undefined || onlyOneLevel || notice ||
+    (!localJudge && !fromSolution && [...evidence].length <= config.holdMaxChars);
   return {
+    ...(localJudge ? { localJudge: true } : {}),
     ...(floor === undefined ? {} : { floor }), ...(ceiling === undefined ? {} : { ceiling }),
     ...(hold ? { hold: true } : {}), ...(holdSource === undefined ? {} : { holdSource }),
     ...(xhighAsMax ? { xhighAsMax: true } : {}),

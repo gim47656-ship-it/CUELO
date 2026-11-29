@@ -55,6 +55,7 @@ interface WireCase {
   requestAt?: number;
   streamAt?: number;
   finishFirst: () => void;
+  continued: PromiseWithResolvers<void>;
 }
 let current: WireCase;
 function send(controller: ReadableStreamDefaultController<Uint8Array>, frame: { type: string; [key: string]: unknown }) {
@@ -131,7 +132,7 @@ async function scenario(mode: WireCase["mode"], run: (context: ScenarioContext) 
   const parent = `ParentStreamParent${sequence}`;
   const workdir = mkdtempSync(join(fixtureRoot, "cwd-"));
   const agentDir = mkdtempSync(join(fixtureRoot, "profile-"));
-  current = { mode, requests: [], cancelled: 0, finishFirst: () => { throw new Error("First response not ready"); } };
+  current = { mode, requests: [], cancelled: 0, continued: Promise.withResolvers<void>(), finishFirst: () => { throw new Error("First response not ready"); } };
   const state = current;
   writeFileSync(join(agentDir, "models.yml"), `providers:\n  parent-stream-fixture:\n    baseUrl: http://127.0.0.1:${server.port}\n    api: anthropic-messages\n    apiKey: example\n    models:\n      - id: claude-opus-5-5\n        reasoning: true\n        thinking:\n          mode: adaptive\n          efforts: [low, medium, high, xhigh, max]\n          defaultLevel: low\n`);
   writeFileSync(join(agentDir, "config.yml"), "modelRoles:\n  default: parent-stream-fixture/claude-opus-5-5\n");
@@ -171,6 +172,11 @@ async function scenario(mode: WireCase["mode"], run: (context: ScenarioContext) 
   const unsubscribe = agent.subscribe(event => {
     eventCounts[event.type] = (eventCounts[event.type] ?? 0) + 1;
     if (event.type === "message_update" && event.message.role === "assistant" && event.message.content.some(block => block.type === "thinking" || block.type === "toolCall")) ready.resolve();
+    if (event.type === "message_update") {
+      const update = event.assistantMessageEvent;
+      if ((update.type === "toolcall_delta" && update.delta === " ") ||
+          (update.type === "thinking_delta" && update.delta === "AFTER_STEER")) state.continued.resolve();
+    }
     if (event.type === "agent_end") agentEnds++;
     if (event.type === "message_end" && event.message?.role === "assistant") assistantEnds++;
   });
@@ -230,8 +236,8 @@ try {
     await c.deliver(c.parent, "PARENT_WAKE_RELAY", true);
     c.agent.steer({ role: "user", content: "UNMARKED_AGENT", attribution: "agent", timestamp: Date.now(), steering: true });
     c.agent.steer({ role: "user", content: "SYNTHETIC_USER", attribution: "user", synthetic: true, timestamp: Date.now(), steering: true });
-    // A deterministic event-loop barrier, not a product timeout policy.
-    await Bun.sleep(30);
+    send(c.state.controller!, { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "AFTER_STEER" } });
+    await within(c.state.continued.promise, "original reasoning received after steering");
     assert.equal(c.state.requests.length, 1);
     assert.equal(c.agent.state.isStreaming, true);
     c.state.finishFirst();
@@ -243,7 +249,8 @@ try {
   }));
   await check("parent steering does not abort streamed or executing tools and tool executes once", () => scenario("tool", async (c) => {
     await c.deliver(c.parent, "PARENT_DURING_TOOL_STREAM");
-    await Bun.sleep(30);
+    send(c.state.controller!, { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: " " } });
+    await within(c.state.continued.promise, "original tool delta received after steering");
     assert.equal(c.state.requests.length, 1);
     c.state.finishFirst();
     await within(c.toolEntered.promise, "tool entered");

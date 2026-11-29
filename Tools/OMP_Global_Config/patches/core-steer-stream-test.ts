@@ -143,12 +143,6 @@ const watchdog = setTimeout(() => {
 	process.exit(2);
 }, Number(process.env.SMOKE_TIMEOUT_MS ?? 60_000));
 
-async function settle(ms = 1_200): Promise<void> {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	setTimeout(resolve, ms);
-	await promise;
-}
-
 async function runPhase(next: "plain" | "tool", prompt: string): Promise<void> {
 	phase = next;
 	try {
@@ -156,7 +150,7 @@ async function runPhase(next: "plain" | "tool", prompt: string): Promise<void> {
 	} catch {
 		// 모델 없는 turn 은 실패로 끝난다. 관측값은 훅 안에서 이미 기록했다.
 	}
-	await settle();
+	await session.waitForRunEnd();
 }
 
 console.log("\n[1] 스트리밍 중 genuine steer");
@@ -221,6 +215,8 @@ let wireMode: WireMode = "hang";
 let wireCreates: string[] = [];
 let wireCreatedAt: number[] = [];
 let wireSteerFrames = 0;
+let beforeFirstCreated: (() => void) | undefined;
+let continueFirstStream: (() => void) | undefined;
 // Section [9] proves ordering, not a machine-speed margin: the first completion
 // cannot be sent until the restarted request reaches this local server.
 let wireFirstCompletionGate: {
@@ -234,49 +230,47 @@ const wireCompleted = (id: string, output: unknown[] = []) => ({
 	response: { id, status: "completed", output, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
 });
 type WireFrame = { type: string; [key: string]: unknown };
-/** 요청 하나가 보낼 frame 과 보낼 시각(ms). 같은 run 의 첫 요청만 모드를 따르고, 나머지는 짧은 답을 하고 끝난다. */
-function wireFrames(id: string, first: boolean): Array<[number, WireFrame]> {
+function wireFrames(id: string, first: boolean): WireFrame[] {
 	if (!first) {
 		// 빈 응답이면 세션의 빈-응답 복구가 끼어든다.
 		const msg = { type: "message", id: `msg_${id}`, role: "assistant", content: [] };
 		return [
-			[0, { type: "response.created", response: { id } }],
-			[5, { type: "response.output_item.added", output_index: 0, item: msg }],
-			[6, { type: "response.content_part.added", output_index: 0, item_id: msg.id, content_index: 0, part: { type: "output_text", text: "" } }],
-			[10, { type: "response.output_text.delta", output_index: 0, item_id: msg.id, content_index: 0, delta: "OK" }],
-			[20, wireCompleted(id, [{ ...msg, content: [{ type: "output_text", text: "OK" }] }])],
+			{ type: "response.created", response: { id } },
+			{ type: "response.output_item.added", output_index: 0, item: msg },
+			{ type: "response.content_part.added", output_index: 0, item_id: msg.id, content_index: 0, part: { type: "output_text", text: "" } },
+			{ type: "response.output_text.delta", output_index: 0, item_id: msg.id, content_index: 0, delta: "OK" },
+			wireCompleted(id, [{ ...msg, content: [{ type: "output_text", text: "OK" }] }]),
 		];
 	}
-	const created = wireMode === "late-created" ? 150 : 0;
-	const frames: Array<[number, WireFrame]> = [[created, { type: "response.created", response: { id } }]];
+	const frames: WireFrame[] = [{ type: "response.created", response: { id } }];
 	// accept: 서버가 steer 를 받고도 incomplete(steered)·completed 를 보내지 않는다(2026-10-01 관측).
 	if (wireMode === "accept") return frames;
 	const kept = wireMode === "visible-text" || wireMode === "accept-text" || wireMode === "reject-tool" || wireMode === "reject-tool-done";
 	const reasoning = { type: "reasoning", id: `rs_${id}`, summary: [], encrypted_content: `${kept ? "KEPT_SIG" : "DISCARDED_SIG"}_${id}` };
-	frames.push([created + 20, { type: "response.output_item.added", output_index: 0, item: { ...reasoning, encrypted_content: undefined } }]);
-	frames.push([created + 40, { type: "response.output_item.done", output_index: 0, item: reasoning }]);
+	frames.push({ type: "response.output_item.added", output_index: 0, item: { ...reasoning, encrypted_content: undefined } });
+	frames.push({ type: "response.output_item.done", output_index: 0, item: reasoning });
 	if (kept) {
 		const msg = { type: "message", id: `msg_${id}`, role: "assistant", content: [] };
-		frames.push([60, { type: "response.output_item.added", output_index: 1, item: msg }]);
-		frames.push([61, { type: "response.content_part.added", output_index: 1, item_id: msg.id, content_index: 0, part: { type: "output_text", text: "" } }]);
-		frames.push([70, { type: "response.output_text.delta", output_index: 1, item_id: msg.id, content_index: 0, delta: "VISIBLE_ANSWER" }]);
+		frames.push({ type: "response.output_item.added", output_index: 1, item: msg });
+		frames.push({ type: "response.content_part.added", output_index: 1, item_id: msg.id, content_index: 0, part: { type: "output_text", text: "" } });
+		frames.push({ type: "response.output_text.delta", output_index: 1, item_id: msg.id, content_index: 0, delta: "VISIBLE_ANSWER" });
 		if (wireMode === "accept-text") {
 			// 아직 끝나지 않은 두 번째 reasoning: 열린 tail 이라 기록·replay 에 남으면 안 된다.
-			frames.push([120, { type: "response.output_item.added", output_index: 2, item: { type: "reasoning", id: `rs2_${id}`, summary: [] } }]);
+			frames.push({ type: "response.output_item.added", output_index: 2, item: { type: "reasoning", id: `rs2_${id}`, summary: [] } });
 			return frames;
 		}
 		if (wireMode === "reject-tool" || wireMode === "reject-tool-done") {
 			const call = { type: "function_call", id: `fc_${id}`, call_id: `call_${id}`, name: "steering_probe", arguments: "" };
-			frames.push([100, { type: "response.output_item.done", output_index: 1, item: { ...msg, content: [{ type: "output_text", text: "VISIBLE_ANSWER" }] } }]);
-			frames.push([120, { type: "response.output_item.added", output_index: 2, item: call }]);
-			frames.push([130, { type: "response.function_call_arguments.delta", output_index: 2, item_id: call.id, delta: "{" }]);
+			frames.push({ type: "response.output_item.done", output_index: 1, item: { ...msg, content: [{ type: "output_text", text: "VISIBLE_ANSWER" }] } });
+			frames.push({ type: "response.output_item.added", output_index: 2, item: call });
+			frames.push({ type: "response.function_call_arguments.delta", output_index: 2, item_id: call.id, delta: "{" });
 			if (wireMode === "reject-tool-done") {
-				frames.push([140, { type: "response.function_call_arguments.delta", output_index: 2, item_id: call.id, delta: "}" }]);
-				frames.push([150, { type: "response.output_item.done", output_index: 2, item: { ...call, arguments: "{}" } }]);
+				frames.push({ type: "response.function_call_arguments.delta", output_index: 2, item_id: call.id, delta: "}" });
+				frames.push({ type: "response.output_item.done", output_index: 2, item: { ...call, arguments: "{}" } });
 			}
 			return frames;
 		}
-		frames.push([900, wireCompleted(id, [reasoning, { ...msg, content: [{ type: "output_text", text: "VISIBLE_ANSWER" }] }])]);
+		frames.push(wireCompleted(id, [reasoning, { ...msg, content: [{ type: "output_text", text: "VISIBLE_ANSWER" }] }]));
 	}
 	return frames; // hang·late-created·accept-text·reject-tool*: 끝나지 않는다
 }
@@ -297,19 +291,18 @@ const wireServer = Bun.serve({
 		const encoder = new TextEncoder();
 		const stream = new ReadableStream({
 			async start(controller) {
-				let at = 0;
-				for (const [delay, frame] of frames) {
-					await Bun.sleep(delay - at);
-					at = delay;
+				const send = (frame: WireFrame) => controller.enqueue(encoder.encode(`event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`));
+				if (first) continueFirstStream = () => send({ type: "response.output_item.added", output_index: 1, item: { type: "reasoning", id: "rs_continued", summary: [] } });
+				for (const frame of frames) {
 					if (first && frame.type === "response.completed") await completionGate?.promise;
 					try {
-						controller.enqueue(encoder.encode(`event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`));
+						send(frame);
 						if (first && frame.type === "response.completed" && completionGate) completionGate.completed = true;
 					} catch {
 						return; // 클라이언트가 요청을 끊었다
 					}
 				}
-				if (frames.at(-1)?.[1].type === "response.completed") controller.close();
+				if (frames.at(-1)?.type === "response.completed") controller.close();
 			},
 		});
 		return new Response(stream, { headers: { "content-type": "text/event-stream" } });
@@ -320,8 +313,12 @@ const wireServer = Bun.serve({
 			if (frame.type === "response.create") {
 				wireCreates.push(String(raw));
 				wireCreatedAt.push(Date.now());
-				for (const [delay, out] of wireFrames(`resp_${wireCreates.length}`, wireCreates.length === 1)) {
-					setTimeout(() => ws.readyState === 1 && ws.send(JSON.stringify(out)), delay);
+				const first = wireCreates.length === 1;
+				if (first) beforeFirstCreated?.();
+				for (const out of wireFrames(`resp_${wireCreates.length}`, first)) {
+					// [10] leaves the request open while the text frame and steering race at the client.
+					if (first && out.type === "response.completed") break;
+					ws.send(JSON.stringify(out));
 				}
 			} else if (frame.type === "response.steer") {
 				wireSteerFrames++;
@@ -357,10 +354,21 @@ const genuineSteer = (text: string, extra: Record<string, unknown> = {}) => ({
 	...extra,
 });
 
+// Subscribe before prompting. The phase is acknowledged by the SDK, not by the server sending bytes.
+function onPartial(a: InstanceType<typeof Agent>, type: string, index: number, action: () => void) {
+	const stop = a.subscribe((event: { type: string; assistantMessageEvent?: { type: string; contentIndex: number } }) => {
+		if (event.type === "message_update" && event.assistantMessageEvent?.type === type && event.assistantMessageEvent.contentIndex === index) {
+			stop();
+			action();
+		}
+	});
+	return stop;
+}
+
 type WireResult = { outcome: "idle" | "timeout"; events: string[]; agent: InstanceType<typeof Agent>; creates: string[]; createdAt: number[]; restartedBeforeCompletion?: boolean };
 async function wireRun(
 	mode: WireMode,
-	opts: { websocket: boolean; supportsSteering?: boolean; at?: number; deadlineMs?: number; tools?: unknown[]; afterVisibleText?: boolean },
+	opts: { websocket: boolean; supportsSteering?: boolean; preserve?: boolean; tools?: unknown[]; afterVisibleText?: boolean },
 	inject: (agent: InstanceType<typeof Agent>) => void,
 ): Promise<WireResult> {
 	wireMode = mode;
@@ -383,6 +391,7 @@ async function wireRun(
 	};
 	const pool = new Map<string, unknown>();
 	const events: string[] = [];
+	let rawReceived = false;
 	const agent = new Agent({
 		initialState: { model, systemPrompt: "", tools: opts.tools ?? [], messages: [] },
 		sessionId: `p55-${mode}-${opts.websocket ? "ws" : "sse"}-${Date.now()}`,
@@ -390,7 +399,16 @@ async function wireRun(
 		transformContext: async (messages: unknown[]) => wrapSteeringForModel(messages),
 		streamFn: (m: unknown, context: unknown, options: Record<string, unknown>) => {
 			events.push("request_start");
-			return streamOpenAICodexResponses(m, context, { ...options, apiKey: wireJwt(), providerSessionState: pool });
+			return streamOpenAICodexResponses(m, context, { ...options, apiKey: wireJwt(), providerSessionState: pool,
+				onSseEvent: ({ data }: { data: string }) => {
+					if (rawReceived || (mode !== "accept" && !(mode === "visible-text" && opts.websocket))) return;
+					const frame = JSON.parse(data);
+					if (frame.type !== (mode === "accept" ? "response.created" : "response.output_text.delta")) return;
+					rawReceived = true;
+					// [8] allow the provider to attach its pump; [10] race delivery against decoding the text.
+					if (mode === "accept") setImmediate(() => inject(agent)); else inject(agent);
+				},
+			});
 		},
 	});
 	let textSeen = false;
@@ -407,14 +425,30 @@ async function wireRun(
 		}
 		if (event.type === "message_start" || event.type === "message_end") events.push(`${event.type}:${event.message?.role}`);
 	});
-	const done = agent.prompt("시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
-	const injectionTimer = opts.afterVisibleText ? undefined : setTimeout(() => inject(agent), opts.at ?? 200);
+	// The continuation acknowledgment alone is not enough: a delayed restart still has to be observed for the full window after the steer.
+	const unobserve = opts.preserve ? onPartial(agent, "thinking_start", 1, () => events.push("continued")) : undefined;
 	const { promise: deadline, resolve } = Promise.withResolvers<"timeout">();
-	const timer = setTimeout(() => resolve("timeout"), opts.deadlineMs ?? 5_000);
+	let timer = setTimeout(() => resolve("timeout"), 5_000);
+	let detach: (() => void) | undefined;
+	if (mode === "late-created") beforeFirstCreated = () => inject(agent);
+	else if (mode === "hang" || mode === "accept-text" || mode === "reject-tool-done") {
+		const [type, index] = mode === "hang" ? ["thinking_end", 0] as const :
+			mode === "accept-text" ? ["thinking_start", 2] as const : ["toolcall_end", 2] as const;
+		detach = onPartial(agent, type, index, () => {
+			inject(agent);
+			if (opts.preserve) {
+				clearTimeout(timer);
+				timer = setTimeout(() => resolve("timeout"), 1_200);
+				continueFirstStream!();
+			}
+		});
+	}
+	const done = agent.prompt("시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
 	const outcome = await Promise.race([done, deadline]);
 	clearTimeout(timer);
-	clearTimeout(injectionTimer);
-	if (outcome === "timeout") {
+	detach?.(); unobserve?.();
+	beforeFirstCreated = undefined; continueFirstStream = undefined;
+	if (outcome !== "idle") {
 		agent.abort();
 		await agent.waitForIdle();
 	}
@@ -467,12 +501,15 @@ try {
 	checkRestarted("[5]", await wireRun("hang", { websocket: true, supportsSteering: false }, a => a.steer(genuineSteer("STEER_NOLIVE"))), "STEER_NOLIVE");
 
 	console.log("\n[6] response.created 이전 steer");
-	checkRestarted("[6]", await wireRun("late-created", { websocket: true, at: 100 }, a => a.steer(genuineSteer("STEER_EARLY"))), "STEER_EARLY");
+	checkRestarted("[6]", await wireRun("late-created", { websocket: true }, a => a.steer(genuineSteer("STEER_EARLY"))), "STEER_EARLY");
 
 	console.log("\n[7] genuine steer 두 개가 연달아 온다");
 	const two = await wireRun("hang", { websocket: false }, a => {
+		const detach = a.addBeforeQueuedMessageDequeueHook(() => {
+			detach();
+			a.steer(genuineSteer("STEER_TWO"));
+		});
 		a.steer(genuineSteer("STEER_ONE"));
-		setTimeout(() => a.steer(genuineSteer("STEER_TWO")), 5);
 	});
 	check("[7] run 이 완료된다", two.outcome === "idle", two.outcome);
 	check(
@@ -532,7 +569,7 @@ try {
 	);
 
 	console.log("\n[10] text chunk 와 steer 가 같은 순간에 온다");
-	const race = await wireRun("visible-text", { websocket: true, at: 70 }, a => a.steer(genuineSteer("STEER_RACE")));
+	const race = await wireRun("visible-text", { websocket: true }, a => a.steer(genuineSteer("STEER_RACE")));
 	const raceTextCommitted = assistantsOf(race).some(a => JSON.stringify(a).includes("VISIBLE_ANSWER"));
 	check(
 		"[10] 보인 text 는 지워지지 않는다(보였으면 기록되고, 버렸으면 보인 적이 없다)",
@@ -541,10 +578,10 @@ try {
 	);
 
 	console.log("\n[11] 내부 agent steer 와 follow-up 은 진행 중 요청을 끊지 않는다");
-	const internal = await wireRun("hang", { websocket: false, deadlineMs: 1_200 }, a => a.steer(genuineSteer("AGENT_STEER", { attribution: "agent" })));
-	check("[11] agent steer: 요청이 그대로 남는다(새 create 없음)", internal.outcome === "timeout" && internal.creates.length === 1, `${internal.outcome} creates=${internal.creates.length}`);
-	const followUp = await wireRun("hang", { websocket: false, deadlineMs: 1_200 }, a => a.followUp(genuineSteer("FOLLOW_UP", { steering: undefined })));
-	check("[11] follow-up: 요청이 그대로 남는다(새 create 없음)", followUp.outcome === "timeout" && followUp.creates.length === 1, `${followUp.outcome} creates=${followUp.creates.length}`);
+	const internal = await wireRun("hang", { websocket: false, preserve: true }, a => a.steer(genuineSteer("AGENT_STEER", { attribution: "agent" })));
+	check("[11] agent steer: 요청이 그대로 남는다(새 create 없음)", internal.outcome === "timeout" && internal.events.includes("continued") && internal.creates.length === 1, `${internal.outcome} creates=${internal.creates.length}`);
+	const followUp = await wireRun("hang", { websocket: false, preserve: true }, a => a.followUp(genuineSteer("FOLLOW_UP", { steering: undefined })));
+	check("[11] follow-up: 요청이 그대로 남는다(새 create 없음)", followUp.outcome === "timeout" && followUp.events.includes("continued") && followUp.creates.length === 1, `${followUp.outcome} creates=${followUp.creates.length}`);
 
 	console.log("\n[12] 실제 AgentSession: 버린 partial 은 세션 기록·agent_end 에 남지 않는다");
 	// 위 실제 세션의 provider 호출만 같은 가짜 Codex(SSE)로 돌린다. persist 는 AgentSession 의 message_end 경로다.
@@ -562,12 +599,13 @@ try {
 	});
 	phase = "wire";
 	const entriesBefore = session.sessionManager.getEntries().length;
+	const stopSessionSteer = onPartial(agent, "thinking_end", 0, () => void session.steer("STEER_SESSION"));
 	const sessionDone = session.prompt("세션 시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
-	setTimeout(() => void session.steer("STEER_SESSION"), 200);
 	const { promise: sessionDeadline, resolve: sessionTimeout } = Promise.withResolvers<"timeout">();
 	const sessionTimer = setTimeout(() => sessionTimeout("timeout"), 5_000);
 	const sessionOutcome = await Promise.race([sessionDone, sessionDeadline]);
 	clearTimeout(sessionTimer);
+	stopSessionSteer();
 	if (sessionOutcome === "timeout") {
 		agent.abort();
 		await agent.waitForIdle();
@@ -614,12 +652,13 @@ try {
 		const disarm = arm();
 		phase = "wire";
 		const before = session.sessionManager.getEntries().length;
+		const stopSteer = onPartial(agent, "thinking_end", 0, () => void session.steer(`STEER_${label}`));
 		const done = session.prompt(`${label} 시작`).catch(() => undefined).then(() => agent.waitForIdle()).then(() => "idle" as const);
-		setTimeout(() => void session.steer(`STEER_${label}`), 200);
 		const { promise: deadline, resolve } = Promise.withResolvers<"timeout">();
 		const timer = setTimeout(() => resolve("timeout"), 5_000);
 		const outcome = await Promise.race([done, deadline]);
 		clearTimeout(timer);
+		stopSteer();
 		if (outcome === "timeout") {
 			agent.abort();
 			await agent.waitForIdle();
@@ -675,12 +714,13 @@ try {
 	phase = "wire";
 	const acceptEntriesBefore = session.sessionManager.getEntries().length;
 	const acceptStartedAt = Date.now();
+	const stopAcceptSteer = onPartial(agent, "thinking_start", 2, () => void session.steer("STEER_SESSION_ACCEPT"));
 	const acceptDone = session.prompt("accept 세션 시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
-	setTimeout(() => void session.steer("STEER_SESSION_ACCEPT"), 200);
 	const { promise: acceptDeadline, resolve: acceptTimeout } = Promise.withResolvers<"timeout">();
 	const acceptTimer = setTimeout(() => acceptTimeout("timeout"), 5_000);
 	const acceptOutcome = await Promise.race([acceptDone, acceptDeadline]);
 	clearTimeout(acceptTimer);
+	stopAcceptSteer();
 	if (acceptOutcome === "timeout") {
 		agent.abort();
 		await agent.waitForIdle();
@@ -743,12 +783,13 @@ try {
 	});
 	phase = "wire";
 	const rejectEntriesBefore = session.sessionManager.getEntries().length;
+	const stopRejectSteer = onPartial(agent, "toolcall_delta", 2, () => void session.steer("STEER_SESSION_REJECT"));
 	const rejectDone = session.prompt("reject 세션 시작").then(() => agent.waitForIdle()).then(() => "idle" as const);
-	setTimeout(() => void session.steer("STEER_SESSION_REJECT"), 200);
 	const { promise: rejectDeadline, resolve: rejectTimeout } = Promise.withResolvers<"timeout">();
 	const rejectTimer = setTimeout(() => rejectTimeout("timeout"), 5_000);
 	const rejectOutcome = await Promise.race([rejectDone, rejectDeadline]);
 	clearTimeout(rejectTimer);
+	stopRejectSteer();
 	if (rejectOutcome === "timeout") {
 		agent.abort();
 		await agent.waitForIdle();
