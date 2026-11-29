@@ -27136,7 +27136,14 @@ export async function scopeFor(session: import("../tools").ToolSession) {
 			}`);
 	const ti = "src/task/index.ts";
 	inject(ti, 'import { subprocessToolRegistry } from "./subprocess-tool-registry";', 'import { cfgScopeWorkerEnabled } from "../exec/settings";');
-	inject(ti, "\t\tif (spawn.tools?.length && this.session.getPlanModeState?.()?.enabled === true) return undefined;", `		if (process.platform === "linux" && cfgScopeWorkerEnabled.get(this.session.settings.grantAuthority())) return undefined; // wait for task admission`);
+	// Only Maker grants wait for task admission; other agents keep speculative start.
+	// Retire the first form, which disabled speculation for every agent.
+	const planGate = "\t\tif (spawn.tools?.length && this.session.getPlanModeState?.()?.enabled === true) return undefined;";
+	EDITS.push({ file: ti, anchor: planGate, patched: planGate, marker: planGate,
+		legacyPatched: `		if (process.platform === "linux" && cfgScopeWorkerEnabled.get(this.session.settings.grantAuthority())) return undefined; // wait for task admission\n` + planGate });
+	add(ti, "\t\t\tblocking = (await this.#resolveSpawnPreflight(spawn)).effectiveAgent.blocking === true;", `			const preflight = await this.#resolveSpawnPreflight(spawn);
+			if (process.platform === "linux" && preflight.effectiveAgent.name === "maker" && cfgScopeWorkerEnabled.get(this.session.settings.grantAuthority())) return undefined;
+			blocking = preflight.effectiveAgent.blocking === true;`);
 	const bash = "src/tools/bash.ts", be = "src/exec/bash-executor.ts";
 	inject(bash, 'import { type BashInteractiveResult, runInteractiveBashPty } from "./bash-interactive";', 'import { scopeFor } from "../exec/settings";');
 	inject(be, "export interface BashExecutorOptions {", 'import { scopeFor } from "./settings";');
