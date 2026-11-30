@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { CrossReviewRefusal, currentBlobs, ledgerPath, resolveRepoTargets, runGate, spawnExec } from "../../extensions/lib/cross-review";
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
-import { SlopGateRefusal, mergeGateBlobs, missingSlopPasses, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
+import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import { vmCopyHint } from "../vm-build/hint";
 import { integrateTool, reattachRetiredBranch } from "./integrate";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
@@ -532,8 +532,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const primary = (stage ? `git_finalize failed at ${stage}: ` : "") + (error instanceof Error ? error.message : String(error));
       let pathNote = "";
       let failedDiagnostic = false;
-      let slopNote = "";
-      let slopUnknown = stage !== "slop-gate";
       let dir: string | undefined;
       try {
         // Diagnose paths only on rejection. This stops before fetch, staging, or project commands.
@@ -556,21 +554,12 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
           });
         }
       }
-      if (stage === "cross-review" && slopUnknown && !pathNote && !signal?.aborted && error instanceof CrossReviewRefusal && error.worktree) {
-        try {
-          const missing = missingSlopPasses(error.worktree, slopLedgerPath());
-          slopUnknown = false;
-          if (missing.length > 0) {
-            slopNote = `\nAlso blocked at slop-gate: ${missing.length} visible artifact(s) have no pass for their current content.\nNext: run slop_check {files:${JSON.stringify(missing)}, authors:[<author model selectors or "main">]} before retrying git_finalize.`;
-          }
-        } catch { /* The original refusal still applies; keep the generic prerequisite if the ledger cannot be read. */ }
-      }
       const next = [
         !stage && "a current cross_review pass for gated code",
-        slopUnknown && "a current slop_check pass for gated visible files",
+        stage !== "slop-gate" && "no added middle dot (U+00B7) in changed visible artifacts (slop_check is advisory)",
         "passing matching .finalize-checks.json checks (git_finalize runs them after preflight)",
       ].filter(Boolean).join("; ");
-      const detail = `${primary}${pathNote}${slopNote}\nAfter fixing the above, this call also requires, where applicable: ${next}.`;
+      const detail = `${primary}${pathNote}\nAfter fixing the above, this call also requires, where applicable: ${next}.`;
       if (failedDiagnostic || signal?.aborted) return new Error(detail);
       if (error instanceof CrossReviewRefusal) return new PublicationRefusal("cross-review", detail);
       if (error instanceof SlopGateRefusal) return new PublicationRefusal("slop-gate", detail);
@@ -628,7 +617,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       // 게이트가 판정하지 못한 오류(git 실패 등)도 열어 두지 않는다: 확인하지 못한 채 커밋하지 않는다.
       throw await preconditionError(error, "cross-review", Boolean(regeneratedManifest));
     }
-    // AI 슬롭 게이트: 보이는 산출물(문서·html·Office·pdf·보고 csv·UI 문구, .slop-gate.json이 더한 것)은 현재 내용의 slop_check 통과가 있어야 한다.
+    // AI 슬롭 게이트(2026-11-30 경고 전용): 모델 통과는 요구하지 않고, 보이는 산출물(문서·html·Office·pdf·보고 csv·UI 문구, .slop-gate.json이 더한 것)의 추가 줄이 결정론 규칙(가운뎃점)을 어길 때만 막는다.
     // 게이트가 맞춘 바이트의 blob을 gateBlobs에 합쳐, 게이트 뒤에 파일이 바뀌면 finalizer가 잠금 안에서 거절한다.
     let rawDataNote = "";
     try {

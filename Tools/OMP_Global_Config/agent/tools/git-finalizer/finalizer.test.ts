@@ -2043,59 +2043,48 @@ describe("AI-slop gate", () => {
     return repository;
   }
 
-  test("refuses a visible artifact without a pass, commits it after the pass, and refuses again once a byte changes", async () => {
+  test("commits a visible artifact without a slop pass, and refuses only added middle-dot lines", async () => {
     const { root, work, remote } = await publicRepository();
     const ledger = join(root, "slop.jsonl");
     process.env.OMP_SLOP_GATE_LEDGER = ledger;
-    const before = git(work, ["rev-parse", "HEAD"]);
 
     await writeFile(join(work, "page.html"), readme);
-    const refused = await startTool(work, ["page.html"]);
-    const text = refusalText(refused, "slop-gate");
-    expect(text).toContain("git_finalize failed at slop-gate");
-    expect(text).toContain("- page.html");
-    expect(text).toContain("slop_check");
-    expect(git(work, ["rev-parse", "HEAD"])).toBe(before);
-    expect(git(work, ["diff", "--cached", "--name-only"])).toBe("");
-    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(before);
-
-    passFor(ledger, join(work, "page.html"), readme);
     const passed = await startTool(work, ["page.html"]);
     expect(passed.error).toBeUndefined();
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(git(work, ["rev-parse", "HEAD"]));
+    expect(readSlopRecords(ledger)).toEqual([]);
 
-    await writeFile(join(work, "page.html"), `${readme}한 줄을 더했다.\n`);
-    const stale = await startTool(work, ["page.html"]);
-    const staleText = refusalText(stale, "slop-gate");
-    expect(staleText).toContain("failed at slop-gate");
-    expect(staleText).toContain("older version");
+    const before = git(work, ["rev-parse", "HEAD"]);
+    await writeFile(join(work, "page.html"), `${readme}저장·보관 방법을 더했다.\n`);
+    const refused = await startTool(work, ["page.html"]);
+    const text = refusalText(refused, "slop-gate");
+    expect(text).toContain("git_finalize failed at slop-gate");
+    expect(text).toContain("gate: middle-dot (U+00B7)");
+    expect(text).toContain("- page.html");
+    expect(text).toContain("저장·보관");
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(before);
+    expect(git(work, ["diff", "--cached", "--name-only"])).toBe("");
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(before);
   }, TEST_TIMEOUT_MS);
 
-  test("the cross-review refusal also names exact slop blockers despite an unconfirmed request", async () => {
+  test("the cross-review refusal does not demand slop passes for visible artifacts", async () => {
     const { root, work, remote } = await publicRepository();
     const ledger = join(root, "slop.jsonl");
     process.env.OMP_SLOP_GATE_LEDGER = ledger;
     const before = git(work, ["rev-parse", "HEAD"]);
     await writeFile(join(work, "wipe.ts"), wipe);
     await writeFile(join(work, "page.html"), readme);
-    await writeFile(join(work, "passed.html"), `${readme}\nother`);
-    passFor(ledger, join(work, "passed.html"), `${readme}\nother`);
-    const files = ["wipe.ts", "page.html", "passed.html"];
-    const refused = await startTool(work, files);
+    const refused = await startTool(work, ["wipe.ts", "page.html"]);
     const text = refusalText(refused, "cross-review");
     expect(text).toContain("failed at cross-review");
-    expect(text).toContain('slop_check {files:["page.html"]');
-    const waived = await startTool(work, files, { slopGateWaiver: "user's explicit instruction" });
-    const waivedText = refusalText(waived, "cross-review");
-    expect(waivedText).toContain("failed at cross-review");
-    expect(waivedText).toContain('slop_check {files:["page.html"]');
-    expect(readSlopRecords(ledger).map((record) => record.type)).toEqual(["slop-pass"]);
+    expect(text).not.toContain("slop_check {files:");
+    expect(readSlopRecords(ledger)).toEqual([]);
     expect(git(work, ["rev-parse", "HEAD"])).toBe(before);
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(before);
     expect(git(work, ["diff", "--cached", "--name-only"])).toBe("");
   }, TEST_TIMEOUT_MS);
 
-  test("the cross-review refusal lists a binary Office artifact without a pass", async () => {
+  test("the cross-review refusal does not demand a slop_check pass for a binary Office artifact", async () => {
     const { root, work } = await publicRepository();
     process.env.OMP_SLOP_GATE_LEDGER = join(root, "slop.jsonl");
     await writeFile(join(work, "wipe.ts"), wipe);
@@ -2103,7 +2092,7 @@ describe("AI-slop gate", () => {
     const refused = await startTool(work, ["wipe.ts", "report.docx"]);
     const text = refusalText(refused, "cross-review");
     expect(text).toContain("failed at cross-review");
-    expect(text).toContain('slop_check {files:["report.docx"]');
+    expect(text).not.toContain("slop_check {files:");
     expect(git(work, ["diff", "--cached", "--name-only"])).toBe("");
   }, TEST_TIMEOUT_MS);
 
@@ -2152,13 +2141,13 @@ describe("AI-slop gate", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  test("a waiver reason without confirmation cannot waive the visible files", async () => {
+  test("a waiver reason without confirmation cannot waive a middle-dot refusal", async () => {
     const { root, work } = await publicRepository();
     const ledger = join(root, "slop.jsonl");
     process.env.OMP_SLOP_GATE_LEDGER = ledger;
-    await writeFile(join(work, "page.html"), readme);
+    await writeFile(join(work, "page.html"), `${readme}저장·보관\n`);
     const waived = await startTool(work, ["page.html"], { slopGateWaiver: "user approved skipping the slop check" });
-    expect(refusalText(waived, "slop-gate")).toContain("slop");
+    expect(refusalText(waived, "slop-gate")).toContain("slop waiver requires explicit user confirmation");
     expect(readSlopRecords(ledger)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 

@@ -8,13 +8,11 @@ import { reviewFiles, resolveFindings, SlopCheckRefusal, type Lang, type SlopDep
 
 /**
  * 밖에 보이는 산출물 AI 슬롭 게이트의 세션 쪽. (1) `slop_check` 도구: 보이는 산출물만 모델로 심사하고 sha256 통과를 원장에 남긴다.
- * (2) 턴 끝 게이트: 이번 입력에서 write·edit·draft·bash·eval이 쓴 산출물 중 git 밖(저장소 밖 문서 폴더 등)이고 현재 내용의 통과가 없는
- * 것이 있으면 끝내지 않고 이어 가게 한다(같은 파일 묶음에 최대 두 번, 그 뒤엔 보이는 경고).
- * 저장소 안 산출물은 git_finalize의 slop-gate가 맡는다. 무엇이 대상인지는 lib/slop-gate.ts의 classify가 정한다(공개 선언은 필요 없다).
+ * (2) 턴 끝 경고: 이번 입력에서 write·edit·draft·bash·eval이 쓴 산출물 중 git 밖(저장소 밖 문서 폴더 등)이고 현재 내용의 통과가 없는
+ * 것이 있으면 같은 파일 묶음에 보이는 경고를 한 번만 남긴다(2026-11-30 사용자 결정: 이어 가기·차단 없음, 경고 전용).
+ * 저장소 안 산출물은 git_finalize의 slop-gate가 맡는다(가운뎃점 정규식 규칙만 커밋을 막는다). 무엇이 대상인지는 lib/slop-gate.ts의 classify가 정한다(공개 선언은 필요 없다).
  */
 
-const MAX_CONTINUATIONS = 2;
-export const CONTINUATION_TYPE = "slop-gate";
 export const WARNING_TYPE = "slop-gate-warning";
 
 /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
@@ -82,27 +80,22 @@ async function checkSlop(params: SlopCheckParams, ctx: Pick<ExtensionContext, "a
 
 const list = (pending: readonly PendingArtifact[]) => pending.map((item) => `- ${item.path} (${item.reason})`).join("\n");
 
-export function continuationText(pending: readonly PendingArtifact[]): string {
-  return `이번 요청에서 밖에 보이는 산출물을 썼는데 현재 내용의 AI 슬롭 검사 통과가 없다:\n${list(pending)}\n끝내지 말고 지금 slop_check {files:[…위 경로…], authors:[글을 쓴 모델 selector 또는 "main"]}를 돌려라. finding이 있으면 파일을 고친 뒤 다시 slop_check를 돌리고(고친 파일은 새 내용으로 다시 심사해야 통과한다), 오탐이면 근거를 적어 Main이 resolve로 반박하게 한다. 통과 기록은 파일 내용(sha256)에 묶이므로 통과 뒤에는 그 파일을 고치지 마라.`;
-}
-
 export function warningText(pending: readonly PendingArtifact[]): string {
-  return `AI 슬롭 검사를 통과하지 못한 산출물이 남은 채 턴이 끝났다. 내용을 확인하고 slop_check를 직접 돌리세요:\n${list(pending)}`;
+  return `밖에 보이는 산출물에 AI 슬롭 검사 통과가 없다(경고만 하며 막지 않는다). 필요하면 slop_check를 직접 돌리세요:\n${list(pending)}`;
 }
 
 export default function slopGate(pi: ExtensionAPI): void {
   let since = Date.now();
   let files = new Set<string>();
   let dirs = new Set<string>();
-  let attempts = new Map<string, number>();
   let warned = new Set<string>();
   let noticed = new Set<string>();
-  const reset = () => { since = Date.now(); files = new Set(); dirs = new Set(); attempts = new Map(); warned = new Set(); noticed = new Set(); };
+  const reset = () => { since = Date.now(); files = new Set(); dirs = new Set(); warned = new Set(); noticed = new Set(); };
 
   const z = pi.zod;
   pi.registerTool({
     name: "slop_check", label: "Slop Check", loadMode: "discoverable", approval: "read",
-    description: "Review visible artifacts, not source/internal files or undeclared Markdown (.slop-gate.json visible adds targets). files + authors; text goes to one judge selected by author family (Anthropic author → OpenAI slot, else Anthropic slot). Only detected Korean/English gets style passes. Re-review changed bytes. Main-only resolve: reviewId + resolutions[{id,status:\"refuted\",evidence}]. Exact-content passes gate publication/turn completion; never bypass errors.",
+    description: "Review visible artifacts, not source/internal files or undeclared Markdown (.slop-gate.json visible adds targets). files + authors; text goes to one judge selected by author family (Anthropic author → OpenAI slot, else Anthropic slot). Only detected Korean/English gets style passes. Re-review changed bytes. Main-only resolve: reviewId + resolutions[{id,status:\"refuted\",evidence}]. Advisory on-demand review: it never blocks commit or turn end (only the deterministic middle-dot rule blocks git_finalize); never bypass errors.",
     parameters: z.object({
       action: z.string().optional().describe("review(default) or resolve"),
       files: z.array(z.string()).optional().describe("cwd or home,/mnt/<drive>; excludes /tmp,~/.omp,~/.cache,node_modules,.git"),
@@ -151,15 +144,8 @@ export default function slopGate(pi: ExtensionAPI): void {
     if (aborted) return;
     const pending = pendingArtifacts({ files, dirs }, ctx.cwd, since, readSlopRecords(slopLedgerPath()));
     if (pending.length === 0) return;
-    // slop_check가 이 세션의 도구가 아니면 이어 가도 부를 수 없다. 이어 가기 대신 보이는 경고만 남긴다.
-    const canCheck = pi.getActiveTools?.().includes("slop_check") ?? true;
+    // 2026-11-30: 모델 심사는 경고만 한다. 이어 가기 없이 같은 파일 묶음에 보이는 경고를 한 번 남긴다.
     const key = pending.map((item) => item.path).join("\n");
-    const count = attempts.get(key) ?? 0;
-    if (canCheck && count < MAX_CONTINUATIONS) {
-      attempts.set(key, count + 1);
-      pi.sendMessage({ customType: CONTINUATION_TYPE, content: continuationText(pending), display: false, attribution: "agent" }, { deliverAs: "aside" });
-      return;
-    }
     if (warned.has(key)) return;
     warned.add(key);
     pi.sendMessage({ customType: WARNING_TYPE, content: warningText(pending), display: true, attribution: "agent" });

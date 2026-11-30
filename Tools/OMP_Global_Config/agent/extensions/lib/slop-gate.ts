@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { collectChanges, currentBlobs, hashBytes, resolveRepoTargets, spawnExec, type CrossReviewRefusal, type Exec } from "./cross-review";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { collectChanges, currentBlobs, hashBytes, resolveRepoTargets, spawnExec, type Exec } from "./cross-review";
+import { addedIndexes, headExtracted } from "../slop-gate/delta";
+import { extractVisible, type Extracted } from "../slop-gate/extract";
 import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
 
 /**
@@ -262,6 +264,8 @@ export interface SlopGateOptions {
   exec?: Exec;
   gitFor?: (root: string) => Promise<string>;
   now?: () => Date;
+  /** Visible-text extractor; tests inject one to prove the rule reads the captured bytes, not the live path. */
+  extract?: (path: string) => Promise<Extracted>;
 }
 
 export interface SlopGateOutcome {
@@ -275,24 +279,22 @@ export interface SlopGateOutcome {
   gateBlobs?: Record<string, string>;
 }
 
-/** The preceding cross-review gate already collected these exact working-tree bytes.
- * Report coexisting slop misses without another Git scan, clean filter or ledger write. */
-export function missingSlopPasses(worktree: NonNullable<CrossReviewRefusal["worktree"]>, ledgerPath: string): string[] {
-  const config = loadSlopConfig(worktree.root);
-  let records: SlopRecord[] | undefined;
-  const missing: string[] = [];
-  for (const { path, status, content } of worktree.changes) {
-    if (status === "deleted" || !content || !classify(path, config).visible || rawDataReason(path, content.length)) continue;
-    records ??= readSlopRecords(ledgerPath);
-    if (!passFor(records, sha256(content))) missing.push(worktree.inputs.get(path) ?? path);
-  }
-  return missing;
+/**
+ * 결정론 규칙(2026-11-30 사용자 결정: 모델 심사는 경고만 하고 정규식 규칙만 커밋을 막는다). 새 글에서 가운뎃점(U+00B7)으로 낱말을 잇지 않는다
+ * (2026-11-07 결정, 모델 기준 MIDDLE_DOT_CRITERION과 같은 규칙). HEAD에 이미 있던 줄은 새 줄이 아니다.
+ */
+export const MIDDLE_DOT_RULE = "gate: middle-dot (U+00B7)";
+const MIDDLE_DOT = /\u00b7/;
+
+export function middleDotLines(current: readonly string[], head: readonly string[]): string[] {
+  const added = addedIndexes(current, head);
+  return [...added].sort((a, b) => a - b).map((index) => current[index]!).filter((line) => MIDDLE_DOT.test(line));
 }
 
 /**
  * git_finalize가 cross-review 다음에 부르는 게이트. 새로 커밋할 변경이 없는 파일(resume-push)과 삭제는 대상이 아니고, 보이는 산출물(classify)이
- * 아닌 파일은 바이트를 읽지 않는다. 보이는 산출물에 통과 기록이 없으면 SlopGateRefusal. waiver는 기록을 남기고 통과시킨다.
- * 입력 모양이 잘못된 경우(절대 경로 등)만 finalizer.ps1의 판정에 맡기고, 저장소 상태를 읽지 못하면 열어 두지 않는다.
+ * 아닌 파일은 바이트를 읽지 않는다. 보이는 산출물의 추가 줄이 결정론 규칙(가운뎃점)을 어기면 SlopGateRefusal이고, 모델 통과 기록은 요구하지 않는다.
+ * waiver는 기록을 남기고 통과시킨다. 입력 모양이 잘못된 경우(절대 경로 등)만 finalizer.ps1의 판정에 맡기고, 저장소 상태를 읽지 못하면 열어 두지 않는다.
  */
 export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOutcome> {
   const exec = options.exec ?? spawnExec();
@@ -309,30 +311,42 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
 
   const inputOf = new Map(resolved.targets.map((target) => [target.path, target.input]));
 
-  const records = readSlopRecords(options.ledgerPath);
   const artifacts: { path: string; sha256: string }[] = [];
   const rawData: { path: string; reason: string }[] = [];
   const blobs: Record<string, string> = {};
-  const uncovered: { input: string; sha256: string; note?: string }[] = [];
+  const hits: { input: string; lines: string[] }[] = [];
   for (const change of gated) {
     const abs = join(resolved.root, ...change.path.split("/"));
+    const input = inputOf.get(change.path) ?? change.path;
     let bytes: Buffer;
     try {
       // 원자료 csv는 바이트를 읽지 않는다(크기만 본다). 그 blob은 collectChanges가 본 값으로 gateBlobs에 남는다.
       const data = rawDataReason(change.path, statSync(abs).size);
-      if (data) { rawData.push({ path: inputOf.get(change.path) ?? change.path, reason: data }); continue; }
+      if (data) { rawData.push({ path: input, reason: data }); continue; }
       bytes = readFileSync(abs);
     } catch (error) {
-      throw new Error(`could not read ${inputOf.get(change.path) ?? change.path} to check its slop-gate pass: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`could not read ${input} to check the slop-gate rules: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const hash = sha256(bytes);
-    artifacts.push({ path: change.path, sha256: hash });
+    artifacts.push({ path: change.path, sha256: sha256(bytes) });
     blobs[change.path] = await hashBytes(exec, git, resolved.root, change.path, bytes);
-    if (!passFor(records, hash)) {
-      const stale = records.some((record) => record.type === "slop-pass" && record.path === abs);
-      uncovered.push({ input: inputOf.get(change.path) ?? change.path, sha256: hash, note: stale ? "a pass exists for an older version of this file; the content changed after the pass" : undefined });
-    }
+    // The rule reads the same bytes the blob approves: extract from a private copy, not from the live path.
+    // A failed copy write is an error (the bytes were never checked). A format whose text cannot be extracted
+    // (broken office/pdf, unreadable HEAD) is skipped: the gate is advisory apart from this rule.
+    let lines: string[];
+    const scratch = mkdtempSync(join(tmpdir(), "slop-gate-"));
+    try {
+      const copy = join(scratch, basename(abs));
+      writeFileSync(copy, bytes);
+      try {
+        const current = await (options.extract ?? extractVisible)(copy);
+        // undefined means a new or untracked file (empty baseline). A read error throws instead of faking an empty baseline.
+        const head = await headExtracted(abs);
+        lines = middleDotLines(current.text.split("\n"), head ? head.text.split("\n") : []);
+      } catch { continue; }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+    if (lines.length > 0) hits.push({ input, lines });
   }
+  const uncovered = hits;
   const dataNote = rawData.length > 0 ? { rawData } : {};
   // 요청한 모든 경로의 기준 blob. 바뀐 파일은 게이트가 본 blob, 바뀌지 않은 파일은 지금 blob이다.
   const clean = await currentBlobs(exec, git, resolved.root, unchanged);
@@ -344,12 +358,11 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
   if (uncovered.length > 0) {
     const reason = options.waiver?.trim();
     if (!reason) {
-      const names = JSON.stringify(uncovered.map((file) => file.input));
       throw new SlopGateRefusal([
-        `slop-gate: ${uncovered.length} visible artifact(s) have no AI-slop check pass for their current content:`,
-        ...uncovered.map((file) => `- ${file.input}${file.note ? ` [${file.note}]` : ""}`),
+        `slop-gate: ${hits.length} visible artifact(s) add text that breaks the deterministic rule "${MIDDLE_DOT_RULE}" (do not join words with the middle dot \u00b7, U+00B7; use a comma, a conjunction, or split the sentence):`,
+        ...hits.flatMap((file) => [`- ${file.input}`, ...file.lines.slice(0, 5).map((line) => `    + ${line.trim().slice(0, 160)}`)]),
         ...rawData.map((file) => `(not gated) ${file.path}: ${file.reason}`),
-        `Next: run slop_check {files:${names}, authors:[<the model selectors that wrote the text, or "main">]} (only text changed since HEAD is reviewed for tracked files). Fix or refute every required finding. Advisory findings do not block. A clean required review records the pass; use slop_check {action:"resolve"} to close refuted required findings. Then call git_finalize again with the same files. Do not edit these files after the pass: it is tied to their exact content (sha256).`,
+        "Next: rewrite the added lines without \u00b7 and call git_finalize again with the same files. The model review (slop_check) is advisory and never blocks a commit.",
         "A waiver (slopGateWaiver) is allowed only on the user's explicit instruction and is recorded in the slop-gate ledger.",
       ].join("\n"));
     }

@@ -623,12 +623,12 @@ describe("git_integrate", () => {
     expect(remoteRef(f)).toBe(tip);
   }, TIMEOUT);
 
-  test("a resolved visible artifact remains blocked without its slop pass", async () => {
+  test("a resolved visible artifact with an added middle dot remains blocked", async () => {
     const f = await fixture({ "report.html": "<p>base</p>\n" });
     await commitIn(f.tree, { "report.html": "<p>session</p>\n" }, "session artifact");
     const tip = await pushOther(f, { "report.html": "<p>target</p>\n" }, "target artifact");
     expect((await integrate(f.tree, { checks: [] })).output?.details.stage).toBe("conflict");
-    await writeFile(join(f.tree, "report.html"), "<p>resolved</p>\n");
+    await writeFile(join(f.tree, "report.html"), "<p>저장·보관</p>\n");
     git(f.tree, ["add", "report.html"]);
     const index = git(f.tree, ["ls-files", "--stage"]);
     const head = git(f.tree, ["rev-parse", "HEAD"]);

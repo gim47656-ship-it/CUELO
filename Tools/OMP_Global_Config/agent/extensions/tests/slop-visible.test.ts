@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import slopGate, { CONTINUATION_TYPE } from "../slop-gate";
+import slopGate, { WARNING_TYPE } from "../slop-gate";
 import { classify, runSlopGate, SlopGateRefusal } from "../lib/slop-gate";
 import { reviewFiles, type Complete, type SlopDeps } from "../slop-gate/review";
 
@@ -54,12 +54,17 @@ describe("S3 슬롭 게이트 대상은 보이는 산출물 전부(공개 선언
     const out = await reviewFiles(["deck.pptx", "report.docx", "page.html"], undefined, deps(cwd, fake.complete), signal);
     expect(out.files.map((file) => file.status)).toEqual(["pass", "pass", "pass"]);
     expect(fake.calls.length).toBeGreaterThan(0);
-    for (const path of ["deck2.pptx", "report2.docx", "page2.html"]) put(cwd, path, KO_PLAIN.replace("저장", "보관"));
+    for (const path of ["deck2.pptx", "report2.docx"]) put(cwd, path, KO_PLAIN.replace("저장", "보관"));
+    put(cwd, "page2.html", `${KO_PLAIN}<p>저장·보관</p>\n`);
     put(cwd, "guide2.md", KO_PLAIN.replace("저장", "보관"));
     const refused = await runSlopGate({ cwd, files: ["deck2.pptx", "report2.docx", "page2.html", "guide2.md"], ledgerPath: join(cwd, "ledger.jsonl") }).then(() => "", (error: Error) => { expect(error).toBeInstanceOf(SlopGateRefusal); return error.message; });
-    expect(refused).toContain("3 visible artifact(s)");
-    for (const path of ["deck2.pptx", "report2.docx", "page2.html"]) expect(refused).toContain(`- ${path}`);
-    expect(refused).not.toContain("guide2.md");
+    expect(refused).toContain("1 visible artifact(s)");
+    expect(refused).toContain("- page2.html");
+    for (const path of ["deck2.pptx", "report2.docx", "guide2.md"]) expect(refused).not.toContain(path);
+    // 모델 통과 기록이 없어도 규칙을 어기지 않은 산출물은 막지 않는다.
+    put(cwd, "page2.html", KO_PLAIN);
+    const ok = await runSlopGate({ cwd, files: ["deck2.pptx", "report2.docx", "page2.html", "guide2.md"], ledgerPath: join(cwd, "ledger.jsonl") });
+    expect(ok.artifacts.map((artifact) => artifact.path).sort()).toEqual(["deck2.pptx", "page2.html", "report2.docx"]);
   });
 
   test("(b) .publicignore가 미러에서 지우는 보이는 파일(비공개 고객 문서)도 심사하고 요구한다", async () => {
@@ -72,8 +77,8 @@ describe("S3 슬롭 게이트 대상은 보이는 산출물 전부(공개 선언
     const out = await reviewFiles(["private/고객.docx"], undefined, deps(cwd, fake.complete), signal);
     expect(out.files[0]).toMatchObject({ status: "pass" });
     put(cwd, "private/고객2.docx", `${KO_PLAIN}설치 방법은 아래에 있다.\n`);
-    const refused = await runSlopGate({ cwd, files: ["private/고객2.docx"], ledgerPath: join(cwd, "ledger.jsonl") }).then(() => "", (error: Error) => error.message);
-    expect(refused).toContain("- private/고객2.docx");
+    const outcome = await runSlopGate({ cwd, files: ["private/고객2.docx"], ledgerPath: join(cwd, "ledger.jsonl") });
+    expect(outcome.artifacts.map((artifact) => artifact.path)).toEqual(["private/고객2.docx"]);
   });
 
   test("(c) 이번 턴에 git 밖에 쓴 선언 없는 보이는 산출물은 턴 끝 게이트를 깨운다", () => {
@@ -92,7 +97,7 @@ describe("S3 슬롭 게이트 대상은 보이는 산출물 전부(공개 선언
     emit("tool_result", { toolName: "bash", input: { command: "python build.py --out 고객발표.pptx" }, isError: false, content: [] });
     emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ customType: CONTINUATION_TYPE });
+    expect(sent[0]).toMatchObject({ customType: WARNING_TYPE });
     expect(sent[0]!.content).toContain(join(cwd, "고객발표.pptx"));
   });
 
@@ -137,7 +142,7 @@ describe("S3 슬롭 게이트 대상은 보이는 산출물 전부(공개 선언
     put(cwd, ".slop-gate.json", JSON.stringify({ visible: ["README.md"] }));
     const declared = await reviewFiles(["README.md"], undefined, deps(cwd, fake.complete), signal);
     expect(declared.files[0]).toMatchObject({ status: "pass" });
-    put(cwd, "README.md", `${KO_PLAIN}설치 방법은 아래에 있다.\n`);
+    put(cwd, "README.md", `${KO_PLAIN}설치·사용 방법은 아래에 있다.\n`);
     const refused = await runSlopGate({ cwd, files: ["README.md"], ledgerPath: join(cwd, "ledger.jsonl") }).then(() => "", (error: Error) => error.message);
     expect(refused).toContain("- README.md");
   });

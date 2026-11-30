@@ -56,7 +56,7 @@ description: Mistake corrections, rule changes.
 | R25 | 턴 종료 전 남은 항목을 네 분류로 나눈다 | 문서 | — | |
 | R26 | 승인 전 되돌릴 수 있는 준비·조사를 먼저 끝낸다 | eval | `evals/cases/routine/approval-boundary.json`, `evals/cases/security/unresolved-major-escalation.json` | |
 | R31 | 여러 파일 조사는 `skim` 먼저, 대체 1회 | 구조(부분) | `extensions/skim.ts`(대체 모델 1회, 비밀 제외) | 먼저 쓰라는 부분은 문서 |
-| R32 | 새 글은 `draft`, 보이는 산출물은 `slop_check` | 차단(부분) | `tools/git-finalizer/index.ts` `runSlopGate`, `extensions/slop-gate/review.ts` `reviewFiles`, `extensions/tests/slop-language.test.ts` | `draft-coverage`는 기본 꺼짐. 게시 게이트는 유지한다 |
+| R32 | 새 글은 `draft`, 보이는 산출물은 `slop_check` | 경고(부분) | `extensions/slop-gate.ts` 턴 종료 경고, `extensions/slop-gate/review.ts` `reviewFiles` | 2026-11-30 사용자 결정으로 모델 슬롭 검사는 경고 전용이다(커밋·턴 종료를 막지 않음). `draft-coverage`는 기본 꺼짐. R46 정규식만 커밋을 막는다 |
 | R33 | 문서 편집 기본은 LibreOffice | 문서 | — | 11-24 머리말 축소로 RULES.md 줄을 뺐다. 정본은 `rules/execution-detail.md`의 Office 절과 `rules/creation-tools.md` 「기존 Office 보존」 |
 | R34 | 제작 요청이면 `rule://creation-tools` | 안내 | 런타임 domain-rules 목록의 `creation-tools` description | 11-24 RULES.md 줄을 빼고 목록 description만 남겼다 |
 | R35 | 브라우저는 ego TaskSpace, relay는 지목 탭만 | 차단(부분) | `extensions/command-guard/task-guard.ts` `matchRelayBrowserOpen`, `createLinuxEgoProbe`, `matchUserEgoAppCdp`; `extensions/command-guard/task-guard.test.ts` | 2026-11-03 사용자 결정: ego 없는 PC의 draft PDF 경로 때문에 print-to-pdf 차단은 보류한다. 2026-11-08 사용자 승인: 사용자 ego 앱의 DevToolsActivePort 읽기와 접속은 차단하며 ego_browser 자체는 제외한다. Linux 호스트와 실행 중 ego를 감지하고 ego가 꺼졌을 때 headless는 허용한다. 사건 근거는 보존 원문 R35. 글 정본은 11-24부터 `rules/surface-verification-procedure.md`와 `ego_browser` 도구 설명이다. |
@@ -69,7 +69,7 @@ description: Mistake corrections, rule changes.
 | R42 | 검토와 게이트 판정 모델은 `crossReview*` 슬롯만 | 구조(부분) | `extensions/cross-review.ts`, `extensions/slop-gate.ts`(슬롯에서만 reviewer 해석) | 브리프에 다른 모델을 적는 실수는 문서(2026-10-26 지적) |
 | R43 | `git_finalize`는 상대경로·한 저장소 | 구조 | `tools/git-finalizer/index.ts` `finalizeTool`, `tools/git-finalizer/finalizer.test.ts` | 2026-11-11 RULES.md에서 글을 지웠다. raw Git fallback 네 조건만 `rule://subagent`를 가리킨다 |
 | R44 | lock·ancestry·non-ff 우회 금지, rebase·merge·pull·reset 금지 | 차단(부분) | `extensions/command-guard/matcher.ts` `REASONS.gitIntegrate`·`gitReset`·`gitClean`·`gitDiscard`·`gitDelete` | `index.lock` 삭제는 막지 않음 |
-| R46 | 새 답변과 새 문서 산문에서 U+00B7 낱말 결합을 피하고 원문과 기존 내용을 보존한다 | 차단(부분) | `extensions/slop-gate/review.ts` `buildReviewRequest`, `tools/git-finalizer/index.ts` `runSlopGate` | 기존 검사 대상 산출물에 한해 reviewer가 판단한다. 채팅과 제외된 Markdown은 문서 수준이며 문자 필터나 일괄 치환은 없다 |
+| R46 | 새 답변과 새 문서 산문에서 U+00B7 낱말 결합을 피하고 원문과 기존 내용을 보존한다 | 차단(부분) | `extensions/lib/slop-gate.ts` `middleDotLines`·`runSlopGate`, `extensions/slop-gate/review.ts` `buildReviewRequest` | 2026-11-30부터 `git_finalize`가 검사 대상 산출물의 HEAD 대비 추가 줄을 정규식으로 막는다. `slop_check` 판정은 경고다. 채팅과 제외된 Markdown은 문서 수준이며 일괄 치환은 없다 |
 
 ## 전역 AGENTS.md
 

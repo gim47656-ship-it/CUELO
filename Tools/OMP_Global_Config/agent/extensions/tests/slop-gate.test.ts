@@ -9,7 +9,7 @@ import { AuthStorage, ModelRegistry, type ExtensionAPI } from "@oh-my-pi/pi-codi
 import { findScopedSettings, Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createExtensionModelQuery } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/model-api";
 import type { ReviewOutcome } from "../slop-gate/review";
-import slopGate, { CONTINUATION_TYPE, executeSlopCheck, WARNING_TYPE } from "../slop-gate";
+import slopGate, { executeSlopCheck, WARNING_TYPE } from "../slop-gate";
 import { appendSlopRecord, candidatesOf, classify, loadSlopConfig, mergeGateBlobs, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { htmlText, jsonStrings, literalStrings, pythonPath, extractVisible } from "../slop-gate/extract";
 import { headExtracted } from "../slop-gate/delta";
@@ -589,7 +589,7 @@ describe("턴 끝 게이트: 저장소 밖 산출물", () => {
     return cwd;
   };
 
-  test("bash가 만든 저장소 밖 .pptx에 통과가 없으면 끝내지 않고 이어 가게 하고, 두 번 뒤에는 보이는 경고만 남긴다", () => {
+  test("bash가 만든 저장소 밖 .pptx에 통과가 없으면 이어 가지 않고 보이는 경고를 한 번만 남긴다", () => {
     const cwd = setup();
     const s = session(cwd);
     s.input();
@@ -597,16 +597,12 @@ describe("턴 끝 게이트: 저장소 밖 산출물", () => {
     s.tool("bash", { command: "python build_deck.py --out deck.pptx" });
     s.end();
     expect(s.sent).toHaveLength(1);
-    expect(s.sent[0]).toMatchObject({ customType: CONTINUATION_TYPE, display: false });
+    expect(s.sent[0]).toMatchObject({ customType: WARNING_TYPE, display: true });
     expect(s.sent[0]!.content).toContain(join(cwd, "deck.pptx"));
     expect(s.sent[0]!.content).toContain("slop_check");
-    expect(s.deliveries[0]).toEqual({ deliverAs: "aside" });
+    expect(s.deliveries[0]).toBeUndefined();
     s.end();
-    expect(s.sent).toHaveLength(2);
-    s.end();
-    expect(s.sent[2]).toMatchObject({ customType: WARNING_TYPE, display: true });
-    s.end();
-    expect(s.sent).toHaveLength(3);
+    expect(s.sent).toHaveLength(1);
   });
 
   test("현재 내용에 통과가 있으면 이어 가지 않고, 통과 뒤에 바이트가 바뀌면 다시 이어 간다", () => {
@@ -1057,23 +1053,37 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
     expect(passes(cwd)).toHaveLength(0);
   });
 
-  test("커밋 게이트는 .publicignore와 상관없이 보이는 산출물을 모두 막고, 내부 기록은 보지 않는다", async () => {
+  test("커밋 게이트는 .publicignore와 상관없이 가운뎃점이 든 보이는 산출물만 막고, 내부 기록은 보지 않으며 모델 통과는 요구하지 않는다", async () => {
     const cwd = mirror();
     const files = ["README.md", "private/public.md", "PC-SETUP.md", "doc/README.md", "private/guide.docx", "private/new.md"];
     const ledgerPath = join(cwd, "ledger.jsonl");
+    put(cwd, "README.md", `${KO_PLAIN}설치·사용 방법은 아래에 있다.\n`);
+    put(cwd, "private/new.md", `${KO_PLAIN}저장·보관 방법은 아래에 있다.\n`);
+    put(cwd, "doc/README.md", `${KO_PLAIN}내부·기록\n`);
     const refused = await runSlopGate({ cwd, files, ledgerPath }).then(() => "", (error: Error) => { expect(error).toBeInstanceOf(SlopGateRefusal); return error.message; });
-    expect(refused).toContain("5 visible artifact(s)");
-    for (const path of ["README.md", "private/public.md", "PC-SETUP.md", "private/guide.docx", "private/new.md"]) expect(refused).toContain(`- ${path}`);
+    expect(refused).toContain("2 visible artifact(s)");
+    for (const path of ["README.md", "private/new.md"]) expect(refused).toContain(`- ${path}`);
     expect(refused).not.toContain("- doc/README.md");
-    appendSlopRecord(ledgerPath, { type: "slop-pass", path: join(cwd, "README.md"), sha256: sha256(KO_PLAIN), reviewedAt: "t", model: "m", reviewId: "r", findings: [] });
+    put(cwd, "README.md", KO_PLAIN);
+    put(cwd, "private/new.md", KO_PLAIN);
     const passed = await runSlopGate({ cwd, files, ledgerPath });
     expect(passed.artifacts.map((artifact) => artifact.path).sort()).toEqual(["PC-SETUP.md", "README.md", "private/guide.docx", "private/new.md", "private/public.md"]);
+  });
+
+  test("the middle-dot rule reads the bytes the gate approves, not a live file replaced during extraction", async () => {
+    const cwd = scratch();
+    git(cwd, "init", "-q");
+    put(cwd, "page.html", `${KO_PLAIN}<p>저장·보관</p>\n`);
+    // Replace the live file with clean text before extracting: a live-path read would see no middle dot.
+    const extract = async (path: string) => { put(cwd, "page.html", KO_PLAIN); return extractVisible(path); };
+    await expect(runSlopGate({ cwd, files: ["page.html"], ledgerPath: join(cwd, "ledger.jsonl"), extract })).rejects.toBeInstanceOf(SlopGateRefusal);
   });
 
   test("slop waiver requires a fresh decision on the artifact bytes before recording", async () => {
     const cwd = scratch();
     git(cwd, "init", "-q");
-    put(cwd, "guide.html", KO_PLAIN);
+    const body = `${KO_PLAIN}<p>저장·보관</p>\n`;
+    put(cwd, "guide.html", body);
     const scopeSeen: unknown[] = [];
     const options = {
       cwd, files: ["guide.html"], waiver: "review exception requested",
@@ -1083,17 +1093,24 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
     };
     await expect(runSlopGate(options)).rejects.toBeInstanceOf(SlopGateRefusal);
     expect(scopeSeen).toEqual([{ gate: "slop-gate", root: realpathSync(cwd), reason: options.waiver,
-      files: [{ path: "guide.html", fingerprint: sha256(KO_PLAIN) }] }]);
+      files: [{ path: "guide.html", fingerprint: sha256(body) }] }]);
     await expect(runSlopGate({ ...options, authorizeWaiver: undefined })).rejects.toBeInstanceOf(SlopGateRefusal);
     await expect(runSlopGate({ ...options, authorizeWaiver: async () => { throw new Error("confirmation unavailable"); } })).rejects.toBeInstanceOf(SlopGateRefusal);
   });
 
-  test(".publicignore도 선언도 없는 저장소의 문서도 게이트가 막는다", async () => {
+  test("통과 기록이 없어도 규칙을 어기지 않은 문서는 막지 않고, 가운뎃점이 든 추가 줄은 막는다", async () => {
     const cwd = scratch();
     git(cwd, "init", "-q");
     put(cwd, ".gitignore", "ledger.jsonl\n");
+    put(cwd, ".slop-gate.json", JSON.stringify({ visible: ["README.md"] }));
     put(cwd, "README.md", KO_PLAIN);
-    await expect(runSlopGate({ cwd, files: ["README.md"], ledgerPath: join(cwd, "ledger.jsonl") })).rejects.toBeInstanceOf(SlopGateRefusal);
+    const ledgerPath = join(cwd, "ledger.jsonl");
+    expect((await runSlopGate({ cwd, files: ["README.md"], ledgerPath })).artifacts.map((artifact) => artifact.path)).toEqual(["README.md"]);
+    put(cwd, "README.md", `${KO_PLAIN}설치·사용 방법은 아래에 있다.\n`);
+    const refused = await runSlopGate({ cwd, files: ["README.md"], ledgerPath }).then(() => "", (error: Error) => error.message);
+    expect(refused).toContain("gate: middle-dot (U+00B7)");
+    expect(refused).toContain("- README.md");
+    expect(refused).toContain("설치·사용");
   });
 
   test("저장소 밖: 선언 없는 문서도 slop_check가 심사한다", async () => {
@@ -1149,7 +1166,7 @@ describe("턴 끝 게이트: 저장소 밖 보이는 산출물(공개 선언 불
     writeFileSync(artifact, "<p>New draft</p>");
     await s.tool("write", { path: artifact }, { refused });
     await s.end();
-    expect(s.sent).toEqual([expect.objectContaining({ customType: CONTINUATION_TYPE, content: expect.stringContaining(artifact) })]);
+    expect(s.sent).toEqual([expect.objectContaining({ customType: WARNING_TYPE, content: expect.stringContaining(artifact) })]);
   });
 
   test("an eval script error does not add the artifact named in unreachable code", async () => {

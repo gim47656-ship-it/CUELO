@@ -39,7 +39,7 @@ description: Office files, deletion/cleanup, approvals, measurement comparisons,
 - 영향 symbol, 필요한 구간, 기존 artifact, runtime 증거부터 조사하고 근거 없이 context proxy, 영구 gate, 임계값을 바꾸지 않는다. 압축이나 재개 뒤에는 결정, 계약, 미결 작업, 검사 결과, artifact 위치를 이어받고 결론에 중요한 과거 지시가 불명확할 때만 좁게 회수한다. 토큰 수만으로 작업을 끊지 않는다.
 - 알려진 공식 문서 URL은 직접 읽는다. 라이브러리, 버전, API 문서를 찾아야 하면 Context7 CLI를 쓸 수 있다: 명령마다 `CTX7_TELEMETRY_DISABLED=1`을 붙이고, 비밀과 내부 소스가 없는 질문으로 `ctx7 library <name> "<질문>"` 다음 반환된 정확한 ID로 `ctx7 docs <id> "<질문>"`을 부른다. `ctx7 setup`, MCP, Skill은 더하지 않는다.
 - 여러 파일, 문서, 저장소 구조 조사는 `skim`부터 쓰고, 고칠 정확한 줄은 `read`로 확인한다. 비밀 자료는 대상으로 삼지 않는다.
-- 새 글과 문단 재작성의 `draft`, `slop_check` 대상과 제외는 `rule://writing-review-procedure`를 따른다. 검사 대상 산출물의 `slop_check` 면제는 사용자 명시 지시가 필요하고, 실패한 검토를 통과로 바꾸지 않는다.
+- 새 글과 문단 재작성의 `draft`, `slop_check` 대상과 제외는 `rule://writing-review-procedure`를 따른다. `slop_check`는 2026-11-30부터 경고 전용이라 통과를 요구하지 않고, 커밋을 막는 것은 `git_finalize`의 가운뎃점 정규식 규칙뿐이다. 그 규칙의 면제는 사용자 명시 지시가 필요하고, 실패한 검토를 통과로 바꾸지 않는다.
 - 사용자에게 보이는 새 답변과 새 문서 산문에서는 낱말을 가운뎃점(U+00B7)으로 잇지 않고 쉼표나 접속어를 쓴다. 인용, 원본 오류, 경로, 코드, 데이터, 기존 문장은 그대로 두며 이 규칙만으로 기존 글을 일괄 수정하지 않는다.
 - 기존 Office 편집은 LibreOffice가 기본이다(사용자 결정, 2026-10-15). 원본 보존과 검증 조건은 `rule://creation-tools` 「기존 Office 보존」을 따른다.
 - 웹 UI, HTML 보고 슬라이드, PPT, Word, PDF를 만들거나 템플릿을 재사용하면 도구 이름을 기다리지 말고 `rule://creation-tools`를 먼저 읽는다(사용자 결정, 2026-10-28). 기존 디자인 시스템, 원본, 편집 가능성을 보존하며, 이것은 무요청 제작이나 설치, 비용, 외부 게시의 승인이 아니다.

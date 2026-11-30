@@ -349,15 +349,15 @@ describe("400000바이트를 넘는 csv는 원자료로 보고 슬롭 검사를 
     expect(pending.map((item) => item.path)).toEqual([join(dir, "small.csv")]);
   });
 
-  test("커밋 게이트: 큰 csv는 통과 없이 지나가되 결과와 거절 문구에 이유와 함께 남는다", async () => {
+  test("커밋 게이트: 큰 csv는 검사 없이 지나가되 결과와 거절 문구에 이유와 함께 남는다", async () => {
     const env = repo();
     put(env.work, "reports/log.csv", rows(MAX_REPORT_CSV_BYTES + 1));
-    put(env.work, "page.html", KO);
+    put(env.work, "page.html", `${KO}<p>저장·보관</p>\n`);
     const ledgerPath = join(env.work, "..", "slop.jsonl");
     const refused = await runSlopGate({ cwd: env.work, files: ["reports/log.csv", "page.html"], ledgerPath }).then(() => "", (error: Error) => { expect(error).toBeInstanceOf(SlopGateRefusal); return error.message; });
     expect(refused).toContain("1 visible artifact(s)");
     expect(refused).toContain("(not gated) reports/log.csv: raw data file");
-    appendSlopRecord(ledgerPath, { type: "slop-pass", path: join(env.work, "page.html"), sha256: sha256(KO), reviewedAt: "t", model: "m", reviewId: "r", findings: [] });
+    put(env.work, "page.html", KO);
     const outcome = await runSlopGate({ cwd: env.work, files: ["reports/log.csv", "page.html"], ledgerPath });
     expect(outcome.artifacts.map((item) => item.path)).toEqual(["page.html"]);
     expect(outcome.rawData).toEqual([{ path: "reports/log.csv", reason: expect.stringContaining("raw data file") }]);
