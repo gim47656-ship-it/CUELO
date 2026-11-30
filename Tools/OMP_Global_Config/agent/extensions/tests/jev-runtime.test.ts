@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1757,6 +1757,28 @@ describe("Jev live-resource cleanup guard", () => {
       input: { path: "proc://" }, details: { proc: { daemons: [{ key: "my-dev", state: "exited" }] } },
     });
     expect(await harness.emit("tool_call", removal)).toBeUndefined();
+  });
+
+  test("스스로 끝나 proc:// 관측이 없는 서비스는 pid가 사라졌으면 정리를 막지 않는다", async () => {
+    const gone = 2_000_000_001;
+    const kill = spyOn(process, "kill").mockImplementation(((pid: number) => {
+      if (pid === gone) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      return true;
+    }) as typeof process.kill);
+    try {
+      const harness = createHarness();
+      const start = async (id: string, name: string, pid: number, command: string) => {
+        await harness.emit("tool_call", { ...bashCall(id, command), input: { command, name } });
+        await harness.emit("tool_result", { toolCallId: id, toolName: "bash", isError: false, details: { service: { name, state: "running", pid } } });
+      };
+      await start("login", "codex-login", gone, "omp login --shim /tmp/codex-login-shim");
+      await start("dev", "my-dev", 2_000_000_002, "bun run dev --dir /tmp/build-assets");
+      expect(await harness.emit("tool_call", bashCall("del-shim", "rm -rf /tmp/codex-login-shim"))).toBeUndefined();
+      expect(await harness.emit("tool_call", bashCall("del-assets", "rm -rf /tmp/build-assets")))
+        .toMatchObject({ block: true, reason: expect.stringContaining("proc://my-dev/kill") });
+    } finally {
+      kill.mockRestore();
+    }
   });
 });
 

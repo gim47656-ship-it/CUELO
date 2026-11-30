@@ -315,7 +315,10 @@ for (const [writer, reader, escaped] of [["node", process.execPath, false], [pro
 		]) {
 			const file = join(crossTarget, rel);
 			const text = readFileSync(file, "utf8");
-			const start = text.indexOf(startMarker), end = text.indexOf(endMarker, start);
+			const boundary = rel === "src/tools/learn.ts" && text.includes("const skillField = {")
+				? "\nconst learnSchemaBase = type({ ...lessonFields, ...skillField,"
+				: endMarker;
+			const start = text.indexOf(startMarker), end = text.indexOf(boundary, start);
 			if (start < 0 || end <= start) throw new Error(`legacy fixture boundary missing: ${rel}`);
 			const body = text.slice(start, end);
 			const encoded = body.replace(/[^\x00-\x7f]/g, ch => "\\u" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));

@@ -320,6 +320,8 @@ let createdCount = 0;
 function makeFakePage(id: string, url: string, title: string, visible: boolean) {
 	const target = {
 		type: () => "page",
+		url: () => url,
+		_getTargetInfo: () => ({ title }),
 		page: async () => page,
 		// 여기까지 온 페이지가 워커에 넘겨질 페이지다. id 만 남기고 멈춘다.
 		createCDPSession: async () => {

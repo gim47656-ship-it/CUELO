@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { type FormSpan, parseHtmlForm, spansText } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
+import { type FormBlock, type FormSpan, type HtmlForm, parseHtmlForm, spansText } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 
 // Match explicit decision topics, not incidental words such as "model", "cost" or "account" alone.
 // Words that also name ordinary code concepts (비용·계정·권한·공개·account·permission) count only next to an action.
@@ -34,36 +34,62 @@ function record(value: unknown): value is Record<string, unknown> {
 // 18.18.3: `ask` takes one HTML form. The decision text is what the user sees in it (section titles, context blocks,
 // field labels, option labels, placeholders, and the text a text input or textarea starts with), taken from upstream's
 // own form parser; control names and choice values are identifiers, not wording, and stay out like the old question
-// ids did.
-function formDecisionText(html: string): string {
+// ids did. A block kind this guard does not know makes the form need a blocking ask: a future core block could carry
+// the decision wording, and skipping it would let automatic submission through. `never` turns a new kind into a type error.
+function formDecisionText(form: HtmlForm): { text: string; unknownBlock: boolean } {
   const parts: string[] = [];
+  let unknownBlock = false;
   const add = (spans: readonly FormSpan[]): void => {
     const text = spansText(spans);
     if (text) parts.push(text);
   };
-  for (const section of parseHtmlForm(html).sections) {
-    add(section.title);
-    for (const block of section.blocks) {
-      if (block.kind === "text") add(block.spans);
-      else if (block.kind === "list") block.items.forEach(add);
-      else if (block.kind === "pre") parts.push(block.text);
-      else if (block.kind === "table") for (const row of block.rows) row.forEach(add);
-      else if (block.kind === "image" || block.kind === "svg") parts.push(block.alt);
-      else {
-        add(block.field.label);
-        if (block.field.kind === "choice") for (const option of block.field.options) add(option.label);
-        else parts.push(block.field.placeholder, block.field.value);
+  const addBlock = (block: FormBlock): void => {
+    if (block.kind === "text") add(block.spans);
+    else if (block.kind === "list") block.items.forEach(add);
+    else if (block.kind === "pre") parts.push(block.text);
+    else if (block.kind === "table") for (const row of block.rows) row.forEach(add);
+    else if (block.kind === "image" || block.kind === "svg") parts.push(block.alt);
+    else if (block.kind === "mermaid") parts.push(block.source);
+    else if (block.kind === "field") {
+      // Tell the kind apart before reading any field property: an unknown field may not carry a label at all.
+      const field = block.field;
+      if (field.kind === "choice") {
+        add(field.label);
+        for (const option of field.options) add(option.label);
+      } else if (field.kind === "text") {
+        add(field.label);
+        parts.push(field.placeholder, field.value);
+      } else {
+        const unhandled: never = field;
+        void unhandled;
+        unknownBlock = true;
       }
+    } else {
+      const unhandled: never = block;
+      void unhandled;
+      unknownBlock = true;
     }
+  };
+  for (const section of form.sections) {
+    add(section.title);
+    for (const block of section.blocks) addBlock(block);
   }
-  return parts.join(" ");
+  for (const card of form.cards ?? []) {
+    parts.push(card.yes, card.no);
+    for (const block of card.blocks) addBlock(block);
+  }
+  return { text: parts.join(" "), unknownBlock };
 }
 
 /** Both automatic submission and the web inbox must leave these decisions to a blocking ask. */
-export function requiresBlockingAsk(html: string): boolean {
-  const text = formDecisionText(html);
-  return HIGH_IMPACT.test(text) || USER_DECISION.test(text) || MODEL_CHOICE.test(text) ||
+export function formRequiresBlockingAsk(form: HtmlForm): boolean {
+  const { text, unknownBlock } = formDecisionText(form);
+  return unknownBlock || HIGH_IMPACT.test(text) || USER_DECISION.test(text) || MODEL_CHOICE.test(text) ||
     PROVIDER_CHOICE.test(text) || namesBothSides(text) || (PROVIDER.test(text) && FALLBACK.test(text));
+}
+
+export function requiresBlockingAsk(html: string): boolean {
+  return formRequiresBlockingAsk(parseHtmlForm(html));
 }
 
 export default function askAutoSelectGuard(pi: ExtensionAPI): void {
@@ -72,8 +98,7 @@ export default function askAutoSelectGuard(pi: ExtensionAPI): void {
     const inbox = event.input.background === true;
     if (!inbox && event.input.autoSelectRecommended !== true) return;
     if (typeof event.input.html !== "string") {
-      if (inbox) return { block: true, reason: "Inbox questions require an HTML form." };
-      return;
+      return { block: true, reason: inbox ? "Inbox questions require an HTML form." : "Auto-selected questions require an HTML form." };
     }
     if (requiresBlockingAsk(event.input.html)) {
       return {

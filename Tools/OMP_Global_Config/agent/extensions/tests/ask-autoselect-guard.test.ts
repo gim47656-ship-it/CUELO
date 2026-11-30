@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import askAutoSelectGuard from "../ask-autoselect-guard";
+import askAutoSelectGuard, { formRequiresBlockingAsk } from "../ask-autoselect-guard";
+import { parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 
 type AskInput = { html: string; autoSelectRecommended?: boolean };
 type Result = { block: boolean; reason: string } | undefined;
@@ -120,12 +121,33 @@ describe("ask auto-select guard", () => {
     ["a context list item", { context: "<ul><li>영향 없음</li><li>기존 데이터 보존</li></ul>" }],
     ["a context table cell", { context: "<table><tr><th>항목</th><th>영향</th></tr><tr><td>데이터</td><td>기존 데이터 보존</td></tr></table>" }],
     ["a context code block", { context: "<pre>기존 데이터 보존</pre>" }],
+    ["Mermaid source text", { context: '<pre class="mermaid">graph TD; A[기존 데이터 보존]</pre>' }],
     ["an image alt", { context: '<img src="data:image/png;base64,AAAA" alt="기존 데이터 보존">' }],
     ["a text field placeholder", { context: '<label>메모 <input type="text" name="note" placeholder="기존 데이터 보존"></label>' }],
     ["a textarea's initial text", { context: '<label>메모 <textarea name="note">기존 데이터 보존</textarea></label>' }],
     ["a text field's initial value", { context: '<label>메모 <input type="text" name="note" value="기존 데이터 보존"></label>' }],
   ] as [string, Parameters<typeof form>[1]][])("inspects the visible text of %s", (_name, options) => {
     expect(harness()(ask("어느 쪽으로 할까?", true, options))?.block).toBe(true);
+  });
+
+  test.each([
+    '<card name="x"><p>Approve deployment?</p></card>',
+    '<card name="x" yes="Approve deployment" no="Wait"><p>Which example?</p></card>',
+  ])("blocks a decision in a swipe card: %s", card => {
+    const html = `<form><booldeck>${card}</booldeck></form>`;
+    expect(harness()({ html, autoSelectRecommended: true })?.block).toBe(true);
+    expect(harness()({ html, background: true })?.block).toBe(true);
+  });
+
+  test("requires a blocking ask when a form holds a block or field kind the guard does not know", () => {
+    type Block = ReturnType<typeof parseHtmlForm>["sections"][number]["blocks"][number];
+    const parsed = parseHtmlForm(form("함수를 나눌까?"));
+    expect(formRequiresBlockingAsk(parsed)).toBe(false);
+    parsed.sections[0]!.blocks.push({ kind: "future-block", text: "기존 데이터 삭제 승인" } as unknown as Block);
+    expect(formRequiresBlockingAsk(parsed)).toBe(true);
+    const withField = parseHtmlForm(form("함수를 나눌까?"));
+    withField.sections[0]!.blocks.push({ kind: "field", field: { kind: "future-field", toggle: "기존 데이터 삭제 승인" } } as unknown as Block);
+    expect(formRequiresBlockingAsk(withField)).toBe(true);
   });
 
   test("inspects every question of a multi-question form", () => {
@@ -167,10 +189,11 @@ describe("ask auto-select guard", () => {
     expect(harness()(ask("배포할까?"), "other_tool")).toBeUndefined();
   });
 
-  test("ignores an ask call without an html string", () => {
+  test("refuses inbox or auto-selected input without an html string, ignores the rest", () => {
     const call = harness();
-    expect(call({ autoSelectRecommended: true })).toBeUndefined();
-    expect(call({ html: 42, autoSelectRecommended: true })).toBeUndefined();
+    expect(call({ autoSelectRecommended: true })?.block).toBe(true);
+    expect(call({ html: 42, autoSelectRecommended: true })?.block).toBe(true);
+    expect(call({ html: 42 })).toBeUndefined();
     expect(call(undefined)).toBeUndefined();
   });
 });

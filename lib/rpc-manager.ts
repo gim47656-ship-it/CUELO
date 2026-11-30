@@ -86,6 +86,7 @@ import {
   type PreparedAskForm,
   prepareAskForm,
   timedOutAskFormData,
+  UnsupportedBooldeckError,
   validateAskFormSubmission,
 } from "./ask-form/server";
 import { ASK_FORM_ACTIVITY_PREFIX } from "./ask-form/types";
@@ -2672,7 +2673,8 @@ export class AgentSessionWrapper {
         let prepared: PreparedAskForm;
         try {
           prepared = await prepareAskForm(html, { cwd: this.cwd, signal: opts?.signal });
-        } catch {
+        } catch (error) {
+          if (error instanceof UnsupportedBooldeckError) throw error;
           return undefined;
         }
         if (opts?.signal?.aborted) return undefined;

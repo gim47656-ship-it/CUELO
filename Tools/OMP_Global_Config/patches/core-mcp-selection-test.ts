@@ -48,6 +48,8 @@ if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required; never test the 
 const CORE = resolve(target, "src").replace(/\\/g, "/");
 if (!existsSync(join(CORE, "mcp/manager.ts"))) throw new Error(`core 사본을 찾지 못했다: ${CORE}`);
 const hostedMcp = existsSync(join(CORE, "mcp/host/contract.ts"));
+const liveMountNotices = readFileSync(join(CORE, "session/session-tools.ts"), "utf8")
+	.includes("const MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE");
 const PACKAGES = resolve(dirname(CORE), "..").replace(/\\/g, "/");
 const fixtureRoot = process.env.OMP_MCP_SELECTION_FIXTURE_ROOT!;
 const agentDir = join(fixtureRoot, "home", ".omp", "agent");
@@ -239,11 +241,15 @@ const coreJudgment = async () => ({
 });
 
 // 프로세스 Settings 싱글턴 대신 세션마다 격리 설정을 넘긴다(같은 프로세스에서 all/per-request를 비교).
-async function open(options: { selection: "all" | "per-request"; judge?: JudgeFactory; native?: boolean; hasUI?: boolean; mcpManager?: unknown }) {
+async function open(options: { selection: "all" | "per-request"; judge?: JudgeFactory; native?: boolean; hasUI?: boolean; mcpManager?: unknown; launch?: boolean }) {
 	return createAgentSession({
 		cwd: work,
 		agentDir,
-		settings: Settings.isolated({ "mcp.selection": options.selection, ...(hostedMcp && { "tools.commands": true, "mcp.shared": false }) }),
+		settings: Settings.isolated({
+			"mcp.selection": options.selection,
+			...(hostedMcp && { "tools.commands": true, "mcp.shared": false }),
+			...(options.launch && { "launch.enabled": true }),
+		}),
 		model,
 		getApiKey: () => "example",
 		hasUI: options.hasUI ?? false,
@@ -267,8 +273,32 @@ async function turn(session: { agent: { streamFn: unknown }; prompt(text: string
 
 const mcpNames = (context: ProviderContext | undefined) => {
 	if (!context) return [];
-	const text = `${JSON.stringify(context.systemPrompt)}\n${JSON.stringify(context.tools ?? [])}`;
-	return [...new Set(text.match(/mcp__[A-Za-z0-9_-]+/g) ?? [])].sort();
+	const pattern = /mcp__[A-Za-z0-9_-]+/g;
+	// A notice can supersede a catalog line in the prompt, never a schema the request still sends.
+	const schemas = new Set(JSON.stringify(context.tools ?? []).match(pattern) ?? []);
+	const names = new Set(JSON.stringify(context.systemPrompt).match(pattern) ?? []);
+	if (liveMountNotices) {
+		// 19.4 keeps the prefix and applies its mounted-command deltas in transcript order.
+		for (const message of context.messages) {
+			if (!message || typeof message !== "object" || !("role" in message) || message.role !== "developer" ||
+				!("content" in message) || !Array.isArray(message.content)) continue;
+			for (const block of message.content) {
+				if (block?.type !== "text" || typeof block.text !== "string" ||
+					!block.text.startsWith("<system-notice>\nTool command inventory changed.\n")) continue;
+				let available = true;
+				for (const line of block.text.split("\n")) {
+					if (line.startsWith("Available tools.")) available = true;
+					else if (line === "Unavailable; invocations fail:") available = false;
+					const command = /^- `(mcp__[A-Za-z0-9_-]+)`/.exec(line)?.[1];
+					if (command) {
+						if (available) names.add(command);
+						else names.delete(command);
+					}
+				}
+			}
+		}
+	}
+	return [...new Set([...names, ...schemas])].sort();
 };
 const promptBytes = (context: ProviderContext) =>
 	Buffer.byteLength(JSON.stringify(context.systemPrompt)) + Buffer.byteLength(JSON.stringify(context.tools ?? []));
@@ -313,6 +343,25 @@ const evidence: Record<string, unknown> = {};
 writeFileSync(spawnLog, "");
 
 // [1-7] per-request, 비UI 경로(loader).
+if (liveMountNotices) {
+	const controls = await open({ selection: "per-request", judge: judgeBy(byRequest), launch: true });
+	try {
+		assert.ok(controls.mcpManager, "the session has MCP, so upstream would register o2ctl mcp");
+		const bash = controls.session.getToolByName("bash");
+		const run = async (id: string, command: string) => {
+			const result = await bash.execute(id, { command, cwd: work });
+			return result.content.map(block => block.type === "text" ? block.text : "").join("\n");
+		};
+		const services = await run("services-help", "o2ctl services --help");
+		check("[0a] o2ctl services remains callable", /o2ctl services (?:ls|list)/.test(services), services);
+		const mcp = await run("mcp-list", "o2ctl mcp list");
+		check("[0b] Bash does not register the o2ctl MCP namespace", /unknown namespace `mcp`/.test(mcp), mcp);
+	} finally {
+		await controls.session.dispose();
+		await controls.mcpManager?.disconnectAll();
+	}
+}
+
 const a = await open({ selection: "per-request", judge: judgeBy(byRequest) });
 check("[1] 시작 직후 per-request는 MCP 프로세스를 하나도 띄우지 않는다", spawned().length === 0, spawned());
 const [unrelated] = await turn(a.session, "README 오타만 고쳐줘");

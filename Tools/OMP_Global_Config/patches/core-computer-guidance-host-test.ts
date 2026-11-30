@@ -53,8 +53,13 @@ const session = {
 	getEvalKernelOwnerId: () => "computer-guidance-host",
 };
 const prelude = createComputerPrelude(session, () => ({ close: async () => {} }));
-if (full.includes("{{#if ompTakeover}}")) {
-	assert.doesNotMatch(prelude.guidance, /omp decides from the user's setting|\{\{[#/]/, "fallback renders only the model-driven guidance");
+// The template's takeover branch in either syntax (Jinja whitespace control included), so a reformatted tag cannot skip the checks,
+// and a rendered prompt must hold no template control tag of either syntax.
+const takeoverBranch = /\{%-?\s*if\s+ompTakeover\s*-?%\}|\{\{#if ompTakeover\}\}/;
+const leftoverTag = /\{\{[#/]|\{%-?\s*(?:if|elif|else|endif|for|endfor)\b/;
+if (takeoverBranch.test(full)) {
+	assert.doesNotMatch(prelude.guidance, /omp decides from the user's setting/, "fallback renders only the model-driven guidance");
+	assert.doesNotMatch(prelude.guidance, leftoverTag, "fallback guidance holds no template control tag");
 	assert.match(prelude.guidance, /fallback permits per-call takeover:true/);
 	assert.match(prelude.documentation, /Pass `takeover` only in the one case below/);
 	for (const mode of ["foreground", "always"]) {
@@ -62,7 +67,9 @@ if (full.includes("{{#if ompTakeover}}")) {
 		settings.revision++;
 		assert.match(prelude.guidance, /omp decides from the user's setting/, `${mode}: the prelude picks up the changed setting`);
 		assert.match(prelude.documentation, /input helpers take no `takeover` option/, `${mode}: the guide leaves the route to omp`);
-		assert.doesNotMatch(prelude.documentation, /Pass `takeover` only in the one case below|\{\{[#/]/);
+		assert.doesNotMatch(prelude.documentation, /Pass `takeover` only in the one case below/);
+		assert.doesNotMatch(prelude.documentation, leftoverTag, `${mode}: the guide holds no template control tag`);
+		assert.doesNotMatch(prelude.guidance, leftoverTag, `${mode}: the guidance holds no template control tag`);
 	}
 	if (process.platform === "linux" && !process.env.WSL_DISTRO_NAME && !process.env.CUELO_WINDOWS_COMPUTER_HOST?.trim()) {
 		assert.ok(!prelude.guidance.includes(mac) && !prelude.guidance.includes(win), "rendered guidance still omits both host-only bullets on native Linux");

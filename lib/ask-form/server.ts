@@ -24,6 +24,12 @@ export interface PreparedAskForm {
   model: AskFormModel;
 }
 
+export class UnsupportedBooldeckError extends Error {
+  constructor() {
+    super("Web ask forms do not support <booldeck>. Use standard radio or checkbox fields instead.");
+  }
+}
+
 function dataUri(media: FormMedia): string {
   return `data:${media.mime};base64,${Buffer.from(media.bytes).toString("base64")}`;
 }
@@ -38,6 +44,7 @@ export async function prepareAskForm(
   options: { cwd: string; signal?: AbortSignal; omitMedia?: boolean },
 ): Promise<PreparedAskForm> {
   const form = parseHtmlForm(html);
+  if (form.cards?.length) throw new UnsupportedBooldeckError();
   const fields = form.fields.filter((field) => field.name);
   const indexOf = new Map<FormField, number>(fields.map((field, index) => [field, index]));
   let pictureBytes = 0;
@@ -75,6 +82,9 @@ export async function prepareAskForm(
           if (options.omitMedia) break;
           blocks.push({ kind: "image", alt: block.alt, src: await resolvePicture(() => svgMedia(block.markup)) });
           break;
+        case "mermaid":
+          blocks.push({ kind: "pre", text: block.source });
+          break;
         default:
           blocks.push(block);
       }
@@ -86,7 +96,8 @@ export async function prepareAskForm(
 
 /** Core defaults: hidden pairs, preselected options and prefilled text. */
 export function defaultAskFormData(prepared: PreparedAskForm): AskFormData {
-  return coreDefaultFormData(prepared.form);
+  // Core defaults come from ordinary fields and hidden inputs, never swipe answers.
+  return coreDefaultFormData(prepared.form) as AskFormData;
 }
 
 /**
@@ -123,7 +134,8 @@ function normalizeValue(field: FormField, raw: unknown): AskFormValue | undefine
   if (raw === undefined) return undefined;
   if (field.kind === "text") {
     if (typeof raw !== "string" && typeof raw !== "number") return INVALID;
-    return coreTextValue(field, String(raw));
+    const value = coreTextValue(field, String(raw));
+    return typeof value === "string" || typeof value === "number" ? value : INVALID;
   }
   const allowed = new Set(field.options.flatMap((option) => (option.disabled ? [] : [option.value])));
   const accepts = (value: unknown): value is string =>

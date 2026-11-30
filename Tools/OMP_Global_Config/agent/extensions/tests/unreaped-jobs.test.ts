@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensi
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import turnEndNotices from "../turn-end-guard";
 import unreapedJobs from "../../cuelo-plugins/unreaped-jobs";
+import { LiveServices } from "../lib/turn-jobs";
 
 function harness(enabled = true) {
   const handlers: Record<string, ((event: Record<string, unknown>, ctx: unknown) => unknown)[]> = {};
@@ -165,4 +166,72 @@ describe("turn-end unreaped jobs", () => {
     expect(texts(h)[0]).not.toContain("dev-c");
   });
 
+  test("a service whose process already exited without a proc:// read is not announced", async () => {
+    const gone = 2_000_000_001;
+    const kill = spyOn(process, "kill").mockImplementation(((pid: number) => {
+      if (pid === gone) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      return true;
+    }) as typeof process.kill);
+    try {
+      const service = (name: string, pid: number) => ({ toolName: "bash", isError: false, input: { command: "omp login" }, details: { service: { name, state: "running", pid } } });
+      const h = withJobs([]);
+      await h.emit("input", { source: "rpc", text: "로그인 띄워 줘" });
+      await h.emit("tool_result", service("login-done", gone));
+      await h.emit("tool_result", service("dev-live", 2_000_000_002));
+      await h.end("띄웠습니다.");
+      expect(texts(h)).toHaveLength(1);
+      expect(texts(h)[0]).toContain("dev-live");
+      expect(texts(h)[0]).not.toContain("login-done");
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+});
+
+test("the cleanup guard's service list drops a service only when its known pid is gone", () => {
+  const alive = new Set([101]);
+  const services = new LiveServices((pid) => alive.has(pid));
+  const started = (name: string, pid?: number) => ({ toolName: "bash", isError: false, details: { service: { name, state: "running", ...(pid ? { pid } : {}) } } });
+  services.observe(started("codex-login", 100), "omp login --shim /tmp/codex-login-shim");
+  services.observe(started("dev", 101), "next dev");
+  services.observe(started("no-pid"), "serve /tmp/site");
+  expect(services.entries().map(([name]) => name)).toEqual(["dev", "no-pid"]);
+  alive.delete(101);
+  expect(services.names()).toEqual(["no-pid"]);
+});
+
+test("a detached relaunch seen through proc:// keeps the service under its new pid", () => {
+  const alive = new Set([201]);
+  const services = new LiveServices((pid) => alive.has(pid));
+  services.observe({ toolName: "bash", isError: false, details: { service: { name: "dev", state: "running", pid: 200 } } }, "next dev --dir /tmp/site");
+  services.observe({ toolName: "write", isError: false, input: { path: "proc://dev/mode" }, details: { proc: { action: "mode", daemon: { key: "dev", state: "running", pids: [201] } } } });
+  expect(services.names()).toEqual(["dev"]);
+  services.observe({ toolName: "read", isError: false, input: { path: "proc://" }, details: { proc: { daemons: [{ key: "dev", state: "starting", pids: [] }] } } });
+  alive.clear();
+  expect(services.names()).toEqual(["dev"]);
+});
+
+test("a list read between the old pid's exit and a late relaunch result does not lose the service", () => {
+  const alive = new Set<number>();
+  const services = new LiveServices((pid) => alive.has(pid));
+  services.observe({ toolName: "bash", isError: false, details: { service: { name: "dev", state: "running", pid: 200 } } }, "next dev --dir /tmp/site");
+  expect(services.names()).toEqual([]);
+  alive.add(201);
+  services.observe({ toolName: "write", isError: false, input: { path: "proc://dev/mode" }, details: { proc: { action: "mode", daemon: { key: "dev", state: "running", pids: [201] } } } });
+  expect(services.entries()).toEqual([["dev", "next dev --dir /tmp/site"]]);
+});
+
+test("a pid the extension may not signal (EPERM) still counts as a live service", () => {
+  const kill = spyOn(process, "kill").mockImplementation((() => {
+    throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+  }) as typeof process.kill);
+  try {
+    const services = new LiveServices();
+    services.observe({ toolName: "bash", isError: false, details: { service: { name: "root-dev", state: "running", pid: 1 } } }, "serve /tmp/site");
+    expect(services.entries()).toEqual([["root-dev", "serve /tmp/site"]]);
+    expect(services.names()).toEqual(["root-dev"]);
+  } finally {
+    kill.mockRestore();
+  }
 });

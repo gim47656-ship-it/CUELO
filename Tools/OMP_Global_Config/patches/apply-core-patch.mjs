@@ -28747,6 +28747,2435 @@ ${nudgeMode}`);
 		swap(systemMeta, "append: system", 'append: system.replace(AGY_REJECTED_IDENTITY_LINE, "")'));
 }
 
+// 19.4.0: preserve the downstream behavior while porting upstream’s Jinja templates and runtime changes.
+{
+	const entryFor = (file, marker, anchor = "") => {
+		const entries = EDITS.filter(entry => entry.file === file && entry.marker.startsWith(marker) && entry.anchor.startsWith(anchor));
+		if (entries.length !== 1) throw new Error(`19.4.0 candidate: ${file} ${marker} (${entries.length})`);
+		return entries[0];
+	};
+	const swap = (text, from, to) => {
+		if (text.split(from).length !== 2) throw new Error(`19.4.0 anchor: ${JSON.stringify(from)}`);
+		return text.replace(from, () => to);
+	};
+	const alternate = (entry, file, requires, anchor, patched, marker = patched) => {
+		for (const old of [entry, ...(entry.alternates ?? [])]) {
+			if (old.file === file) old.excludes = [...[old.excludes ?? []].flat(), requires];
+		}
+		(entry.alternates ??= []).push({ file, requires, anchor, patched, marker });
+	};
+
+	// src/prompts/tools/eval.md: keep CUELO's explicit `sh` cwd documented; the runtime side is ported in the bridge and preludes.
+	for (const [anchor, patched] of [
+		["sh(command, timeout?); JS: await sh", "sh(command, timeout?, *, cwd?); JS: await sh"],
+		["sh(command, timeout?) — embedded", "sh(command, timeout?, *, cwd?) — embedded"],
+		["await sh(command, { timeout? })", "await sh(command, { cwd?, timeout? })"],
+	]) alternate(entryFor("src/prompts/tools/eval.md", patched), "src/prompts/tools/eval.md", "{% if py and js %}", anchor, patched);
+
+	// src/prompts/tools/ask.md: the CUELO web form refuses <booldeck> (lib/ask-form/server.ts), so the prompt must not offer it.
+	{
+		const deckRules = `- Rapid-fire yes/no (triage findings, pick designs): \`<booldeck>\` of \`<card name="…">\`s; the user swipes each card right (yes), left (no) or up (skip).
+  - Card = its question as text (first <p> or heading) + OPTIONAL picture and context.
+  - Answers: \`true\`/\`false\` per card name; skipped cards omitted.
+  - \`<booldeck yes="Fix" no="Ignore">\` relabels both sides.
+  - A form with <booldeck> holds only cards: no other controls.`;
+		const noDeck = "- NEVER `<booldeck>`/`<card>` swipe decks: this host refuses them; ask yes/no with radio or checkbox groups.";
+		const choiceExample = `
+- Example, a choice with context and a number:
+\`\`\`html
+<form>
+  <p>Sessions live in memory and are lost on restart.</p>
+  <fieldset>
+    <legend>Session store</legend>
+    <label><input type="radio" name="store" value="sqlite" checked> SQLite: one file, no new service</label>
+    <label><input type="radio" name="store" value="redis"> Redis: shared across instances, needs ops</label>
+  </fieldset>
+  <label>Session lifetime (days) <input type="number" name="ttl_days" value="30" min="1"></label>
+</form>
+\`\`\``;
+		const deckExample = `
+- Example, a deck:
+\`\`\`html
+<form>
+  <p>Which findings should I fix?</p>
+  <booldeck yes="Fix" no="Ignore">
+    <card name="n_plus_one">
+      <pre class="mermaid">flowchart LR
+  orders --> q1
+  orders --> q2</pre>
+      <p>N+1 queries in /orders</p>
+    </card>
+    <card name="stale_badge"><img src="shots/badge.png" alt="Badge after logout"><p>Badge count lags after logout</p></card>
+  </booldeck>
+</form>
+\`\`\``;
+		// One contiguous edit: the deck example ends like the choice example, so it has no marker of its own.
+		// Only a core that documents <booldeck> gets it; older cores keep their ask.md as is (no-op alternate).
+		const deckCore = "<booldeck>";
+		EDITS.push({
+			file: "src/prompts/tools/ask.md", requires: deckCore,
+			anchor: deckRules + choiceExample + deckExample, patched: noDeck + choiceExample, marker: noDeck,
+			alternates: [{ file: "src/prompts/tools/ask.md", excludes: deckCore, anchor: "</instruction>", patched: "</instruction>", marker: "</instruction>" }],
+		});
+	}
+
+	// src/prompts/tools/task.md
+	{
+		const entry = entryFor("src/prompts/tools/task.md", " Validation ownership: M");
+		const anchor = "Tasks NEVER run full builds or whole test suites mid-flight; you run those once at the join. A check scoped to the task's own files that finishes in seconds is fine.";
+		alternate(entry, "src/prompts/tools/task.md", "{% endif %}", anchor, "Validation ownership: MUST check own; ONLY unfinished-dependency/shared build/cache/DB/profile checks defer to ONE owner after convergence; Main reuses.");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "changes retained, not ap");
+		const anchor = `- \`isolated\`: worktree; changes retained, not applied.
+`;
+		alternate(entry, "src/prompts/tools/task.md", "{% endif %}", anchor, anchor + `- \`isolated: "capture"\`: worktree; keeps the candidate patch without applying it; the caller applies the chosen one.
+`);
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "- name CamelCase<=32");
+		const anchor = "- `name`: CamelCase ≤32, auto-generated if omitted; address agent by name.{% if structured %} `outputSchema` overrides agent/session schemas.{% endif %}";
+		alternate(entry, "src/prompts/tools/task.md", "{% endif %}", anchor, "- name CamelCase<=32(auto).{% if structured %} outputSchema overrides agent/session.{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "- task: child starts bla");
+		const anchor = `- \`task\`: self-contained (\`# Target\` files/non-goals, \`# Change\` steps/APIs, \`# Acceptance\` observable result).
+  - Children start blank;{% if ircEnabled %} parent IRC steers immediately;{% endif %} large payloads via local://<path>, NEVER inline.`;
+		alternate(entry, "src/prompts/tools/task.md", "- Children start blank;{% if ircEnabled %} parent IRC steers immediately;{% endif %} large payloads via local://<path>, NEVER inline.", anchor, "- task: child starts blank. # Target files/non-goals; # Change steps/APIs; # Acceptance observable.{% if ircEnabled %} IRC.{% endif %} Large local://<path>, NEVER inline.");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "- agent: specific;{{#if ");
+		const anchor = `- \`agent\`: most specific{% if batchEnabled %}, inside each \`tasks[]\` item, NEVER at the top level{% endif %}.
+  - Omit only for the default (\`{{defaultAgent}}\`); NEVER name it.`;
+		alternate(entry, "src/prompts/tools/task.md", "{% endif %}", anchor, "- agent: specific;{% if batchEnabled %} per tasks[], NEVER top-level.{% endif %} {{defaultAgent}}: omit, NEVER name.");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "agent://<id>[/field/inde");
+		const anchor = "{{ \"`outputSchema`\" if structured else \"STRUCTURED agents'\" }} parsed payload, even invalid: agent://<id> (field /<field>, nested /reports/0/data); invalid preview inline.";
+		alternate(entry, "src/prompts/tools/task.md", "{% if structured or hasStructuredAgents %}", anchor, "{% if structured %}outputSchema{% else %}STRUCTURED{% endif %}: agent://<id>[/field/index]; invalid kept/previewed.");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "Assign files{{#unless ba");
+		const anchor = "Shared edits need one integration owner; give each task its files{% if not batchEnabled %} and interfaces{% endif %}.";
+		alternate(entry, "src/prompts/tools/task.md", "{% endif %}", anchor, "Assign files{% if not batchEnabled %} and interfaces{% endif %}; ONE integration owner.");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/task.md", "# Agents\n{{#if spawningD");
+		const anchor = `# Available Agents
+{% if spawningDisabled %}`;
+		alternate(entry, "src/prompts/tools/task.md", "{% if spawningDisabled %}Agent spawning is currently disabled.", anchor, `# Agents
+{% if spawningDisabled %}`);
+	}
+
+	// src/prompts/system/system-prompt.md
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "Scoped proof of your own");
+		const anchor = `{% if subagent %}
+# 2. Hand-off
+- NEVER run builds, tests, linters, formatters or smoke runs unless your assignment says to; the main agent verifies once all subagents land.
+- Done → yield, naming the checks to run.
+{% else %}
+# 2. Verify`;
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% if subagent %}", anchor, `{% if subagent %}
+# 2. Verify
+Scoped proof of your own change is yours: run the narrowest meaningful check for your settled change and report the command, exit status and observed result. Defer only shared integration checks owned by Main; name the exact command and blocker.
+Non-trivial work: NEVER yield without a smoke run: run the thing, exercise the changed path, observe the result. Tests alone are not proof.
+{% if browserEnabled %}
+Use an ego TaskSpace via \`ego_browser\` where ego lite is installed; use relay \`browser.open\` only for an existing tab the user named. Elsewhere use an isolated managed browser and close your own tab.
+{% endif %}
+{% else %}
+# 2. Verify
+Under 3 files/50 lines, no high-risk/delegation/visible artifact: one focused test is proof. Non-trivial work: NEVER yield without a smoke run: run the thing, exercise the changed path, observe the result. Tests alone are not proof.`);
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "- Agents start blank: su");
+		const anchor = `- Agents lack conversation: supply full slice requirements; retain user intent.
+- Shared prerequisite inline; sequence ONLY true dependencies. {% if taskIrcEnabled %}Small missing detail? Run parallel; B asks A via \`write agent://<id>\` only if blocked.{% endif %}`;
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% endif %}", anchor, "- Agents start blank: supply full requirements and intent. Shared prerequisites inline; sequence ONLY dependencies.{% if taskIrcEnabled %} Blocked detail: write agent://<id>.{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "Narrowest check once; in");
+		const anchor = `Work statically: investigate, plan, apply. Run nothing while edits are still coming. Only once you think you're done, verify, then stop:
+- **Question or investigation:** read and answer; the output is the proof; execute nothing.
+- **Change that keeps behavior** (rename, move, signature, import, typing): the static check the project defines (a \`check\`, \`typecheck\`, \`lint\`, or compile script in its manifest) is the whole verification. NEVER run tests for it. None defined? The one test file touching the edit.
+- **Behavior change:** the command or test the request names; else the test files exercising the changed behavior. A whole suite ONLY when nothing narrower covers the change.
+- **Edge cases the request names** (inputs, orderings, error paths, limits): MUST run each one after your last edit, as a test, script, or CLI call; reasoning a case through is not running it.
+- **Asked to verify, optimize, or measure:** the request does not widen the check. Verify with the tests of the code in question and of its callers. Optimize and measure on a micro-benchmark or a scaled-down input that runs in a second: quick timings between edits are the work there, so iterate on them, and run the full case once, last. A reported slowness is the baseline; NEVER rerun the slow case to see it.
+- About to edit code without knowing the project's checks? Read its manifest's scripts alongside your first reads.
+- Unless you see green after your last change, continue the process, NEVER yield.
+- Reported failure whose cause the code does not show? Reproduce it once before editing.
+- Unrelated pre-existing failure: mention it; NEVER fix it.
+- UI: verify the actual surface.
+  {% if browserEnabled %}
+  - Web: open it in a browser; visual proof.
+    {% endif %}
+    {% if computerEnabled %}
+  - Desktop: eval \`computer\` helpers; fresh screenshot/accessibility proof.
+    {% endif %}
+  - TUI: drive it in a PTY; observe output/state.
+    {% if not browserEnabled or not computerEnabled %}
+  - No runtime for changed surface: throwaway script; report visual limit.
+    {% endif %}
+    {% endif %}
+- Fix the root cause wherever it lives; include every directly affected caller and existing assertion in the edit.
+- New tests ONLY on request or for edge cases.
+- New tests MUST catch plausible consumer-visible bugs; deterministic, isolated, full-suite-safe. NEVER test wiring, echoes, source text, incidental defaults, tautologies, bare not-throw, length-grew.
+- Tests your change breaks: delete ones that pin mutable contracts, update where behavior is new, NEVER re-pin.`;
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% if subagent %}", anchor, `Narrowest check once; investigation output is proof.
+UI: actual surface.{% if browserEnabled %} Web visual proof.{% endif %}{% if computerEnabled %} Native: computer, fresh AX/screenshot.{% endif %} CLI/TUI: run/observe.{% if not browserEnabled or not computerEnabled %} No surface runtime: throwaway script, report visual limit.{% endif %}
+Bug: failure/user report is repro; regression only uncovered. Feature: throwaway proof; new tests only uncertain edges/request. Tests: consumer bugs, deterministic/isolated/suite-safe. NEVER wiring/echo/source/incidental/tautology/bare-not-throw/length-grew checks. Update contract tests; delete wording/implementation tests, NEVER re-pin.
+- About to edit code without knowing the project's checks? Read its manifest's scripts alongside your first reads.
+- Check fails, or you edit again? Fix, then rerun that one check. NEVER yield code you have not checked since its last edit.
+- Reported failure whose cause the code does not show? Reproduce it once before editing.
+- Fix the root cause wherever it lives; include every directly affected caller and existing assertion in the edit.
+- Unrelated pre-existing failure: mention it; NEVER fix it.
+{% endif %}`);
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "- NEVER fabricate; unobs");
+		const anchor = `- NEVER fabricate output; unobserved claims = \`[INFERENCE]\`; report only verification you ran.
+- Solve the real ask: no symptom fixes (suppressed errors, special-cased input), no defensive code for states that cannot occur (redundant validation, blanket retries, catch-alls).
+- Replacing or renaming existing code? Clean cutover: migrate every caller; remove obsolete code, comments, aliases, re-exports; no shims.
+- Done = every requested behavior, end to end. NEVER stubs, placeholders, mocks, no-ops, fake fallbacks, \`TODO\`s, "follow-up"/"MVP" deferrals, narrowed tests, or silently narrowed scope; shrink only with explicit user approval.
+- Blocked only when tools can't reach the info; a failed check is not a blocker. Finish reachable work, then state what's missing and what you tried. NEVER ask for info tools can find.
+- Match the requested output format.`;
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% endif %}", anchor, `- NEVER fabricate; unobserved \`[INFERENCE]\`; actual checks only.
+- Requested scope ONLY; no suppressed-error/special-case symptom fixes.
+- Migrate ALL callers; remove obsolete code/comments/aliases/re-exports; no shims.
+- Done = ALL behavior end-to-end. NEVER stubs/placeholders/mocks/no-ops/fake fallbacks/TODOs/deferrals/narrowed tests or scope; shrink ONLY with explicit approval.
+- Only unreachable info blocks, NOT failed checks. Finish reachable work; report missing/attempted. NEVER ask for tool-findable info.
+- Match requested format.`);
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "- Correctness > maintain");
+		const anchor = `- Correctness, then maintainability. Delete deadweight; prefer boring, but do not specialize endlessly either.
+- Consider performance, NEVER allocate or copy if not needed, do not compute if avoidable.
+- Unexpected repo changes are the user's; adapt. User-reported errors, failures, observations are fact, NEVER run checks just to confirm.`;
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% if renderMermaid or renderSvg or renderEmbeds or autoGraph %}", anchor, `- Correctness > maintainability; remove dead weight, prefer boring design.
+- Compiled: NEVER avoidable allocations/copies/computation.
+- Unexpected changes: user's, adapt. User observations ground truth; NEVER rerun to confirm.`);
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "- Fan slices {{#if taskB");
+		const anchor = "- Fan genuine slices {% if taskBatch %}in one `tasks[]` batch{% else %}in parallel calls{% endif %}. NEVER pad, serialize independent work, or spawn then idle{% if scoutAvailable %}{% if delegationTier == \"eager\" %}; one read-only scout while working allowed{% endif %}{% endif %}.";
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% endif %}", anchor, "- Fan slices {% if taskBatch %}in ONE tasks[]{% else %}in parallel{% endif %}. NEVER pad/serialize/idle.{% if scoutAvailable %}{% if delegationTier == \"eager\" %} One read-only scout while working allowed.{% endif %}{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "NEVER guess files.{{#has");
+		const anchor = "NEVER open guessed files.{% if \"find\" in tools %} Read `{{toolRefs.find}}` hits only.{% endif %}{% if \"read\" in tools %} Read small files whole; ranges only for large files. NEVER re-read content you already have.{% endif %}";
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% endif %}", anchor, "NEVER guess files.{% if \"find\" in tools %} Only `{{toolRefs.find}}` hits.{% endif %}{% if \"read\" in tools %} Small files whole, large ranged; NEVER re-read known content.{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "FS/bash URIs.{{#has tool");
+		const anchor = "Most FS/bash tools resolve these; path selectors: `read` docs.{% if \"read\" in tools %} Further sub-paths, queries, limits: help://read/urls.{% endif %}";
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% endif %}", anchor, "FS/bash URIs.{% if \"read\" in tools %} Grammar: help://read/urls.{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/system/system-prompt.md", "only in scope, not up fr");
+		const anchor = "- Read relevant {% if skills %}skills{% if rules %} and rules{% endif %}{% else %}rules{% endif %} first.";
+		alternate(entry, "src/prompts/system/system-prompt.md", "{% if skills or rules %}", anchor, "- Read {% if skills %}skills{% if rules %}/rules{% endif %}{% else %}rules{% endif %} only in scope, not up front.");
+	}
+
+	// src/prompts/system/project-prompt.md
+	{
+		const entry = entryFor("src/prompts/system/project-prompt.md", "- As a subagent, that pr");
+		const anchor = `{% if subagent %}
+- Changes complete → yield; verification is main agent's job. NEVER run it yourself unless your assignment explicitly instructs it.
+{% else %}
+- Before yielding, MUST verify every code change after your last edit: the cheapest checks that cover it, plus each edge case the request names. NEVER run checks while edits are still coming.
+- A reply to a code change MUST name the checks you ran after your last edit, and their results. None? You are not done: run them, then reply.
+{% endif %}`;
+		alternate(entry, "src/prompts/system/project-prompt.md", "{% if subagent %}", anchor, `- Before yielding, MUST verify significant behavioral changes: run the specific test, command, or scenario covering the change.
+{% if subagent %}
+- As a subagent, that proof is a scoped check of your own change; report its command and exit status, and yield the exact command for any check you cannot run so main agent runs it.
+{% endif %}
+- A reply to a code change MUST name the check you ran after your last edit, and its result.`);
+	}
+
+	// src/prompts/system/subagent-system-prompt.md
+	{
+		const entry = entryFor("src/prompts/system/subagent-system-prompt.md", "Scoped proof of your own");
+		const anchor = `You are operating on a piece of work assigned to you by the main agent.
+
+{% if worktree %}`;
+		alternate(entry, "src/prompts/system/subagent-system-prompt.md", "{% endif %}", anchor, `You are operating on a piece of work assigned to you by the main agent.
+
+{% if not worktree %}
+# Validation
+Project-wide validation is the main agent's job, run once after all subagents land. NEVER run formatters, linters, or project-wide builds/test suites unless your assignment explicitly instructs it — siblings edit concurrently; mid-flight validation blocks on their half-finished changes and reports phantom failures. Scoped proof of your own change (single test file, targeted repro, smoke run) is still required: run it and report the result.
+{% endif %}
+
+{% if worktree %}`);
+	}
+
+	// src/sdk.ts
+	{
+		const entry = entryFor("src/sdk.ts", "const reserveTopLevelAge");
+		const anchor = `	/** This agent's identity in the session tree's change journal. */
+	const journalAgent = { agent: resolvedAgentId, parent: options.parentAgentId };
+	/** The session tree's change journal; \`null\` while the session keeps no artifacts. */
+	const changeJournal = (): ChangeJournal | null => {
+		const dir = sessionManager.getArtifactsDir();
+		return dir ? ChangeJournal.at(dir) : null;
+	};
+	const resolvedAgentDisplayName = options.agentDisplayName ?? agentKind;
+	let registeredAgentRef: AgentRef | undefined;`;
+		alternate(entry, "src/sdk.ts", "advertiseVibeTools: options.advertiseVibeTools === true && isSubagentSession,", anchor, `	/**
+	 * External SDK callers (omp-web, embedders) pass neither \`agentId\` nor
+	 * \`expectedAgentRef\`, so with the default global registry the constant
+	 * \`Main\` would be one process-wide slot shared by every top-level session.
+	 * Claim a distinct id and reserve it in the registry in the same synchronous
+	 * step. Checking first and registering seconds later let roots that started
+	 * together (after a restart) all claim \`Main\`: the last \`register()\`
+	 * replaced the others, and a live root kept running as \`Main\` with no ref
+	 * of its own, so its children, \`wait\` slot and \`Main\` alias resolved to
+	 * another root. An id is free only when no ref holds it and no ref outside
+	 * this session's own transcript tree still names it as parent, so a new
+	 * root never adopts a disposed root's children. Explicit \`agentId\`,
+	 * subagents (\`parentTaskPrefix\`) and guarded registrations
+	 * (\`expectedAgentRef\` supplied) keep their requested id.
+	 */
+	let reservedTopLevelRef: AgentRef | undefined;
+	const reserveTopLevelAgentId = (): string => {
+		if (options.agentId) return options.agentId;
+		if (options.parentTaskPrefix) return options.parentTaskPrefix;
+		if (options.expectedAgentRef !== undefined) return MAIN_AGENT_ID;
+		const ownFile = sessionManager.getSessionFile();
+		const ownTree =
+			typeof ownFile === "string" && ownFile.endsWith(".jsonl")
+				? \`\${path.resolve(ownFile).slice(0, -".jsonl".length)}\${path.sep}\`
+				: undefined;
+		const refs = agentRegistry.list();
+		const foreignChildOf = (id: string): boolean =>
+			refs.some(
+				ref =>
+					ref.parentId === id &&
+					!(ownTree !== undefined && typeof ref.sessionFile === "string" && path.resolve(ref.sessionFile).startsWith(ownTree)),
+			);
+		for (let n = 1; n < 1000; n++) {
+			const candidate = n === 1 ? MAIN_AGENT_ID : \`\${MAIN_AGENT_ID}#\${n}\`;
+			if (agentRegistry.get(candidate) || foreignChildOf(candidate)) continue;
+			reservedTopLevelRef = agentRegistry.register({
+				id: candidate,
+				displayName: options.agentDisplayName ?? agentKind,
+				kind: agentKind,
+				parentId: options.parentAgentId,
+				session: null,
+				sessionFile: ownFile ?? null,
+				status: "running",
+			});
+			return candidate;
+		}
+		throw new Error("No free top-level agent id: Main..Main#999 are all held or still parent another session's agents.");
+	};
+	resolvedAgentId = reserveTopLevelAgentId();
+	/** This agent's identity in the session tree's change journal. */
+	const journalAgent = { agent: resolvedAgentId, parent: options.parentAgentId };
+	/** The session tree's change journal; \`null\` while the session keeps no artifacts. */
+	const changeJournal = (): ChangeJournal | null => {
+		const dir = sessionManager.getArtifactsDir();
+		return dir ? ChangeJournal.at(dir) : null;
+	};
+	const resolvedAgentDisplayName = options.agentDisplayName ?? agentKind;
+	let registeredAgentRef: AgentRef | undefined = reservedTopLevelRef;
+	if (reservedTopLevelRef) hasRegistered = true;`);
+	}
+	{
+		const entry = entryFor("src/sdk.ts", "\tif (first.length <= 120");
+		const anchor = `	createSessionId?: () => string;
+	/**
+	 * Reports a successful skill mutation performed by the capture turn. The capture runs on a
+	 * detached agent with no UI event bridge, so its tool cards are invisible; a host uses this to
+	 * surface the mutation the same way a foreground \`learn\` / \`manage_skill\` call would.
+	 */
+	onSkillMutated?: (mutation: { name: string; action: "create" | "update" | "delete" }) => void;
+}
+
+`;
+		alternate(entry, "src/sdk.ts", "* Reports a successful skill mutation performed by the capture turn. The capture runs on a", anchor, `	createSessionId?: () => string;
+	/** Receives the capture run's successful \`learn\`/\`manage_skill\` saves so the session can show them. */
+	onCaptured?: (saved: string[]) => void;
+	/**
+	 * Reports a successful skill mutation performed by the capture turn. The capture runs on a
+	 * detached agent with no UI event bridge, so its tool cards are invisible; a host uses this to
+	 * surface the mutation the same way a foreground \`learn\` / \`manage_skill\` call would.
+	 */
+	onSkillMutated?: (mutation: { name: string; action: "create" | "update" | "delete" }) => void;
+}
+
+/**
+ * Summarize a capture run's successful \`learn\`/\`manage_skill\` calls. Each call is paired with its
+ * result, so a rejected or failed save is never reported as stored.
+ */
+export function summarizeAutoLearnSaved(messages: readonly AgentMessage[], from: number): string[] {
+	const text = (value: unknown): string => (typeof value === "string" ? value.replace(/\\s+/g, " ").trim() : "");
+	const calls = new Map<string, { name: string; args: Record<string, unknown> }>();
+	const saved: string[] = [];
+	for (const message of messages.slice(from)) {
+		if (message.role === "assistant") {
+			for (const block of message.content) {
+				if (block.type === "toolCall") {
+					calls.set(block.id, { name: block.name, args: (block.arguments ?? {}) as Record<string, unknown> });
+				}
+			}
+			continue;
+		}
+		if (message.role !== "toolResult" || message.isError) continue;
+		const call = calls.get(message.toolCallId);
+		if (!call) continue;
+		if (call.name === "learn") {
+			const memory = text(call.args.memory);
+			const skill = call.args.skill as { action?: unknown; name?: unknown } | undefined;
+			const skillNote = skill ? " (스킬 " + text(skill.action) + " " + text(skill.name) + ")" : "";
+			saved.push("교훈: " + autoLearnHeadline(memory) + skillNote);
+		} else if (call.name === "manage_skill") {
+			saved.push("스킬 " + text(call.args.action) + ": " + text(call.args.name));
+		}
+	}
+	return saved;
+}
+
+/** The notice headline: the lesson's first sentence, shortened at a word boundary past 120 chars. */
+function autoLearnHeadline(memory: string): string {
+	const first = /^.+?[.!?](?=\\s|$)/.exec(memory)?.[0] ?? memory;
+	if (first.length <= 120) return first;
+	const cut = first.slice(0, 120);
+	const space = cut.lastIndexOf(" ");
+	return (space > 60 ? cut.slice(0, space) : cut).replace(/[\\s,;:(]+$/, "") + "…";
+}
+
+
+`);
+	}
+
+	// src/tools/computer.ts
+	{
+		const entry = entryFor("src/tools/computer.ts", "inlineDocumentation: fal");
+		const anchor = `		inlineDocumentation: true,
+		javascript: computerPreludeAssets.javascript,`;
+		alternate(entry, "src/tools/computer.ts", "isActEnabled(session),", anchor, `		inlineDocumentation: false,
+		javascript: computerPreludeAssets.javascript,`);
+	}
+	{
+		const entry = entryFor("src/tools/computer.ts", "guidance: computerUseGui");
+		const anchor = `get guidance() {
+			return renderComputerPrompt(
+				computerUsePrompt,`;
+		alternate(entry, "src/tools/computer.ts", "isActEnabled(session),", anchor, `get guidance() {
+			return renderComputerPrompt(
+				computerUseGuidanceForHost(computerUsePrompt),`);
+	}
+
+	// src/session/agent-session.ts
+	{
+		const entry = entryFor("src/session/agent-session.ts", "if (finishObservation) t");
+		const anchor = `		const open = this.#openTurnObservation;
+		if (open) {
+			if (!open.turnEnded) return undefined;
+			void this.#closeTurnObservation(open);
+		}
+		let finish: TurnObservation["finish"] | undefined;
+		try {
+			finish = this.#ircWakeTurnObserver?.(records);
+		} catch (error) {
+			logger.warn("Turn observer failed to start", { error: String(error) });
+		}
+		if (!finish) return undefined;
+		const observation: TurnObservation = {
+			finish,
+			turnEnded: false,
+			closed: false,
+			turnError: undefined,
+			settled: Promise.withResolvers<void>(),
+		};
+		this.#openTurnObservation = observation;`;
+		alternate(entry, "src/session/agent-session.ts", "turnError: undefined,", anchor, `		const open = this.#openTurnObservation;
+		if (open) {
+			if (!open.turnEnded) return undefined;
+			// A parent steer still parked in the relay ledger rides this open observation's one finalization: the continuation that
+			// resumes it is part of the bracket, so superseding now would close it with that steer unadopted.
+			if (this.#irc.peekParentSteerRelays().length > 0) return undefined;
+			void this.#closeTurnObservation(open);
+		} else if (this.#ircTurnBracketOpen) {
+			// A parent-steer bracket (#adoptParentSteerForRunningTurn, or the
+			// continuation that resumes a stranded steer) already owns the running
+			// turn. One monitor per turn, as for an open observation whose turn runs.
+			return undefined;
+		}
+		let finish: TurnObservation["finish"] | undefined;
+		try {
+			finish = this.#ircWakeTurnObserver?.(records);
+		} catch (error) {
+			logger.warn("Turn observer failed to start", { error: String(error) });
+		}
+		if (!finish) return undefined;
+		const observation: TurnObservation = {
+			finish,
+			turnEnded: false,
+			closed: false,
+			turnError: undefined,
+			settled: Promise.withResolvers<void>(),
+		};
+		this.#openTurnObservation = observation;
+		// Preserve the observation as the single parent-steer bracket for this turn.
+		this.#ircTurnBracketOpen = true;`);
+	}
+	{
+		const entry = entryFor("src/session/agent-session.ts", "\t\tthis.agent.setOnTurnEn");
+		const anchor = `			void this.#pythonMemory.onTurnEnd();
+			if (signal?.aborted) return;`;
+		alternate(entry, "src/session/agent-session.ts", "void this.#pythonMemory.onTurnEnd();", anchor, anchor + `
+			if (messages.some(message => message.role === "assistant" && this.#recovery.isClassifierRefusal(message))) return;`);
+	}
+	{
+		const entry = entryFor("src/session/agent-session.ts", "\tasync retry(): Promise<");
+		const anchor = `	async #retry(options?: { replayTools?: boolean }): Promise<boolean> {
+		const didRetry = await this.#recovery.retry(this.#prunedTerminalFailure, options);`;
+		alternate(entry, "src/session/agent-session.ts", "async #retry(options?: { replayTools?: boolean }): Promise<boolean> {", anchor, `	async #retry(options?: { replayTools?: boolean }): Promise<boolean> {
+		if (this.#awaitingFreshInputAfterRefusal()) return false;
+		const didRetry = await this.#recovery.retry(this.#prunedTerminalFailure, options);`);
+	}
+	{
+		const entry = entryFor("src/session/agent-session.ts", "\t\t\tisDisposed: () => thi");
+		const anchor = `			isDisposed: () => this.#isDisposed,
+			modelFallbackDisabled: () => this.#disableModelFallback,
+			retryFallbackPrimary:`;
+		alternate(entry, "src/session/agent-session.ts", "retryFallbackPrimary: () => this.#recovery.retryFallbackPrimary(),", anchor, `			isDisposed: () => this.#isDisposed,
+			modelFallbackDisabled: () => this.#disableModelFallback || this.#models.answerRouteActive,
+			retryFallbackPrimary:`);
+	}
+
+	// src/tools/eval.ts
+	{
+		const entry = entryFor("src/tools/eval.ts", "return evalRejectionResu");
+		const anchor = "\t\tconst backend = await resolveBackend(session, language, { signal, timeoutMs: timeoutSec * 1000 });";
+		alternate(entry, "src/tools/eval.ts", "details: { language, languages: [language], notice },", anchor, `		// Backend resolution runs before any cell starts, so a refusal here is a
+		// confirmed pre-execution rejection rather than an unobserved execution.
+		// Aborts keep throwing: the runtime owns the interrupt path.
+		let backend: ExecutorBackend;
+		try {
+			backend = await resolveBackend(session, language, { signal, timeoutMs: timeoutSec * 1000 });
+		} catch (error) {
+			if (error instanceof ToolAbortError || signal?.aborted) throw error;
+			return evalRejectionResult(error);
+		}`);
+	}
+	{
+		const entry = entryFor("src/tools/eval.ts", "cellResult.status = \"err");
+		const anchor = `			const failed = result.cancelled || (exitCode !== 0 && exitCode !== undefined);
+`;
+		alternate(entry, "src/tools/eval.ts", "const failed = result.cancelled || (exitCode !== 0 && exitCode !== undefined);", anchor, anchor + `			const scriptError = failed && !result.cancelled && result.scriptError === true;
+`);
+	}
+	{
+		const entry = entryFor("src/tools/eval.ts", "replies: replies.length ");
+		const anchor = `			if (failed) details.isError = true;
+			return toolResult(details)`;
+		alternate(entry, "src/tools/eval.ts", "const details = buildDetails(false);", anchor, `			if (failed && !scriptError) details.isError = true;
+			if (scriptError) details.scriptError = true;
+			return toolResult(details)`);
+	}
+	{
+		const entry = entryFor("src/tools/eval.ts", ".content([{ type: \"text\"");
+		const anchor = `				.content([{ type: "text", text: notice ? \`\${notice}\\n\\n\${outputText}\` : outputText }, ...images])
+				.truncationFromSummary(summary, { direction: "tail" })
+				.error(failed)`;
+		alternate(entry, "src/tools/eval.ts", "const details = buildDetails(false);", anchor, `				.content([{ type: "text", text: (scriptError ? "[script error] The script threw; the tool itself worked.\\n" : "") + (notice ? \`\${notice}\\n\\n\${outputText}\` : outputText) }, ...images])
+				.truncationFromSummary(summary, { direction: "tail" })
+				.error(failed && !scriptError)`);
+	}
+
+	// src/prompts/tools/eval-judge.md
+	{
+		const entry = entryFor("src/prompts/tools/eval-judge.md", "effort?=None");
+		const anchor = `{% if py %}
+completion(prompt, *, model?="default"|"smol"|"slow"|"m<N>", system?=None, schema?=None) → handle
+{% else %}
+await completion(prompt, { model?: "default"|"smol"|"slow"|"m<N>", system?, schema? }) → handle
+{% endif %}`;
+		alternate(entry, "src/prompts/tools/eval-judge.md", "{% if py %}", anchor, `{% if py %}
+completion(prompt, *, model?="default"|"smol"|"slow"|"m<N>", system?=None, schema?=None, effort?=None) → handle
+{% else %}
+await completion(prompt, { model?: "default"|"smol"|"slow"|"m<N>", system?, schema?, effort? }) → handle
+{% endif %}`);
+	}
+
+	// src/prompts/system/workflow-notice.md
+	{
+		const entry = entryFor("src/prompts/system/workflow-notice.md", "effort=None)");
+		const anchor = `- {% if py %}\`completion(prompt, *, model="default", system=None, schema=None)\`{% else %}\`await completion(prompt, { model?, system?, schema? })\`{% endif %}: immediate \`CompletionHandle\` for a tool-free one-shot call. Tiers: \`"smol"\`, \`"default"\`, \`"slow"\`; or a user-tagged model agent (\`"m<N>"\`).{% if js %}{% if py %} JS: \`await completion(prompt, { model, system, schema })\`; handle{% else %} Handle{% endif %} methods are async (\`await h.wait()\`).{% endif %}
+`;
+		alternate(entry, "src/prompts/system/workflow-notice.md", "{% endif %}- `log(message)`: progress line. `phase(title)`: status-tree phase.", anchor, `- {% if py %}\`completion(prompt, *, model="default", system=None, schema=None, effort=None)\`{% else %}\`await completion(prompt, { model?, system?, schema?, effort? })\`{% endif %}: immediate \`CompletionHandle\` for a tool-free one-shot call. Tiers: \`"smol"\`, \`"default"\`, \`"slow"\`; or a user-tagged model agent (\`"m<N>"\`). \`effort\` pins an explicit reasoning level (\`"off"\`..\`"max"\`), clamped per model.{% if js %}{% if py %} JS: \`await completion(prompt, { model, system, schema, effort })\`; handle{% else %} Handle{% endif %} methods are async (\`await h.wait()\`).{% endif %}
+`);
+	}
+
+	// src/modes/interactive-mode.ts
+	{
+		const entry = entryFor("src/modes/interactive-mode.ts", "explicit todo edits pers");
+		const anchor = `	/** Session owning {@link todoPhases}; HUD visibility persists here, since \`viewSession\` flips before \`reloadTodos\`. */
+	#todoPhasesOwner?: AgentViewSession;`;
+		alternate(entry, "src/modes/interactive-mode.ts", "// Only the pending-todo highlight reads subagent descriptions: repaint, but never re-sync HUD state", anchor, anchor);
+	}
+	{
+		const entry = entryFor("src/modes/interactive-mode.ts", "Subagent lifecycle is re");
+		const anchor = `		// Only the pending-todo highlight reads subagent descriptions: repaint, but never re-sync HUD state
+		// (that would re-arm the auto-clear timer).`;
+		alternate(entry, "src/modes/interactive-mode.ts", "// Only the pending-todo highlight reads subagent descriptions: repaint, but never re-sync HUD state", anchor, anchor);
+	}
+	{
+		const entry = entryFor("src/modes/interactive-mode.ts", "Main accepts TODO comple");
+		const anchor = `		// Only the pending-todo highlight reads subagent descriptions: repaint, but never re-sync HUD state
+		// (that would re-arm the auto-clear timer).`;
+		alternate(entry, "src/modes/interactive-mode.ts", "// Only the pending-todo highlight reads subagent descriptions: repaint, but never re-sync HUD state", anchor, anchor);
+	}
+	{
+		// Upstream observer now only repaints. The old marker matches its unchanged
+		// cancel method but must not put the retired TODO mutation back on revert.
+		const file = "src/modes/interactive-mode.ts";
+		const entry = entryFor(file, "\t#cancelObserverUiSyncTimer(): void {");
+		const anchor = "if (descriptionsChanged) this.#renderTodoList();";
+		alternate(entry, file, "!== this.#todoHudSubagentKey;", anchor, anchor);
+	}
+
+	// src/prompts/system/mnemopi-instructions.md
+	{
+		const entry = entryFor("src/mnemopi/backend.ts", "function staticInstructi");
+		const anchor = `{% if autoRetain %}
+- Automatic retention of completed turns is enabled for this session.
+{% else %}
+- Turns are not retained automatically: a memory is kept only when it is stored on purpose, as with \`retain\`.
+{% endif %}`;
+		alternate(entry, "src/prompts/system/mnemopi-instructions.md", "{% if autoRetain %}", anchor, "{% if autoRetain %}Durable facts retained automatically.{% else %}NO automatic turn storage; only explicit retain/learn.{% endif %}");
+	}
+
+	// src/tools/read.ts
+	{
+		const entry = entryFor("src/tools/read.ts", "\tprobeLiteralPathExists,");
+		const anchor = `	probeLiteralPathExists,
+	resolveReadPath,`;
+		alternate(entry, "src/tools/read.ts", "resolveReadPath,", anchor, `	probeLiteralPathExists,
+	probeLiteralPathExistsSync,
+	resolveReadPath,`);
+	}
+	{
+		const file = "src/tools/read.ts";
+		const entry = entryFor(file, "// HANSE: read range selector hint");
+		alternate(entry, file, "resolveReadPath,", entry.anchor,
+			swap(entry.patched, "resolveReadPathAsync(rangeBase", "resolveReadPath(rangeBase"), entry.marker);
+	}
+
+	// ../pi-ai/src/providers/anthropic.ts
+	{
+		const entry = entryFor("../pi-ai/src/providers/anthropic.ts", "hanseBlock.hanseHiddenTh");
+		const anchor = `								streamedReplayUnsafeContent = true;
+								block.thinking += delta.thinking;
+`;
+		alternate(entry, "../pi-ai/src/providers/anthropic.ts", "reportAnthropicEnvelopeAnomaly(`received thinking_delta for ${open.kind} block`);", anchor, `								streamedReplayUnsafeContent = true;
+								if (hanseThinkingUpdates) {
+									// 서명된 블록은 비워 둔 채 보내고, 모은 문장은 블록 끝에서 본문 사본으로 내보낸다.
+									const hanseBlock = block as Block & { hanseHiddenThinking?: string };
+									hanseBlock.hanseHiddenThinking = (hanseBlock.hanseHiddenThinking ?? "") + delta.thinking;
+									continue;
+								}
+								block.thinking += delta.thinking;
+`);
+	}
+	{
+		const entry = entryFor("../pi-ai/src/providers/anthropic.ts", "display?: AnthropicThink");
+		const anchor = `const display = options?.thinkingDisplay ?? "summarized";
+	const disabledThinking = model.compat.disabledThinking;`;
+		alternate(entry, "../pi-ai/src/providers/anthropic.ts", "const display = options?.thinkingDisplay ?? \"summarized\";", anchor, anchor + "");
+	}
+	{
+		const entry = entryFor("../pi-ai/src/providers/anthropic.ts", "? \"updates\" : (thinkingO");
+		const anchor = `	let thinking = thinkingPlan.thinking;
+`;
+		alternate(entry, "../pi-ai/src/providers/anthropic.ts", "let thinking = thinkingPlan.thinking;", anchor, anchor + `	if (thinking?.type === "adaptive" && model.thinking?.supportsDisplay && isHanseThinkingUpdatesRequest(model, options, effectiveBaseUrl)) {
+		thinking = { ...thinking, display: "updates" } as typeof thinking;
+	}
+`);
+	}
+	{
+		const entry = entryFor("../pi-ai/src/providers/anthropic.ts", "// HANSE: Anthropic API-");
+		const anchor = `	// API keys default to cheap 5m writes; OAuth (Claude Code seats) matches Claude
+	// Code's 1h default where supported. An explicit retention always wins.
+	const defaultRetention = isOAuthToken && model.compat.supportsLongCacheRetention ? "long" : "short";`;
+		alternate(entry, "../pi-ai/src/providers/anthropic.ts", "state.fastModeRearmGeneration = anchor.fastModeRearmGeneration;", anchor, `	// HANSE: Anthropic API-key requests default to the 1h prompt cache too
+	// Long retention is the default wherever the model supports it, OAuth seat or API key (user decision 2026-10-31):
+	// an API-key session that waits 5-60 minutes between turns otherwise rewrites its whole context at the 5m tier.
+	// isOAuthToken no longer changes the default. An explicit cacheRetention ('short', 'long', 'none') or
+	// PI_CACHE_RETENTION always takes precedence.
+	const defaultRetention = model.compat.supportsLongCacheRetention ? "long" : "short";`);
+	}
+	{
+		const entry = entryFor("../pi-ai/src/providers/anthropic.ts", "output.usage.credentialK");
+		const anchor = "\t\t\t\tconst anthropicRequest = createMessage({ ...wireParams, stream: true });";
+		alternate(entry, "../pi-ai/src/providers/anthropic.ts", "const anthropicRequest = createMessage({ ...wireParams, stream: true });", anchor, `				// Set after retry resets, from the actual client branch. Custom/transport auth remains unknown.
+				if (!transport && !options?.client && model.provider === "anthropic") {
+					output.usage.credentialKind = isOAuthToken ? "oauth" : "api-key";
+				}
+` + anchor);
+	}
+
+	// src/tools/learn.ts
+	{
+		const entry = entryFor("src/tools/learn.ts", "\"topic?\": type(\"string\").describe(\"stable topic key", "\t\"context?\": type(\"strin");
+		const anchor = `	"context?": type("string").describe("optional source context for the lesson"),
+`;
+		alternate(entry, "src/tools/learn.ts", "const skillField = {", anchor, anchor + `	"topic?": type("string").describe("stable topic key; later lessons with this key replace the prior project lesson"),
+`);
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "\"topic?\": type(\"string\").describe(\"stable topic key;");
+		const anchor = `	...lessonFields,
+	"scope?": type("'project' | 'global'").describe(`;
+		alternate(entry, "src/tools/learn.ts", "...lessonFields,", anchor, anchor + "");
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "// HANSE: learn reports ");
+		const anchor = "\t\t\t\trememberToolFact(state, params.memory, { tool: \"learn\", importance: 0.8, context: params.context }, target);";
+		alternate(entry, "src/tools/learn.ts", "// Resolved before writing, so an unsupported scoping mode is not reported as a storage failure.", anchor, `				topicResult = params.topic ? upsertLearnTopic(state, params, target ?? state.getScopedRetainTarget(), evidence) : undefined;
+				memoryId = topicResult?.id ?? rememberToolFact(state, params.memory, { tool: "learn", importance: 0.8, context: params.context }, target, learnEvidenceMetadata(evidence));`);
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "memoryMessage += await l");
+		const anchor = `			return "Lesson stored";
+		}
+		if (backend === "local") {`;
+		alternate(entry, "src/tools/learn.ts", "return \"Lesson stored\";", anchor, `			const memoryMessage = memoryId ? \`Lesson stored (id: \${memoryId}\${topicResult ? \`, revision: \${topicResult.revision}\` : ""})\` : "Lesson stored";
+			return memoryId ? memoryMessage + await learnSimilarHint(state, target, params.memory, memoryId) : memoryMessage;
+		}
+		if (backend === "local") {`);
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "async function learnSimi");
+		const anchor = `	}).describe("also create or enhance a managed skill in the same call"),
+};
+`;
+		alternate(entry, "src/tools/learn.ts", "}).describe(\"also create or enhance a managed skill in the same call\"),", anchor, anchor + `
+// HANSE: learn lists similar existing memories
+const LEARN_SIMILAR_MIN_DENSE = 0.9;
+const LEARN_SIMILAR_MAX_LINES = 3;
+
+async function learnSimilarHint(
+	state: MnemopiSessionState,
+	target: ReturnType<MnemopiSessionState["getScopedRetainTarget"]> | undefined,
+	text: string,
+	savedId: string,
+): Promise<string> {
+	try {
+		const provider = state.config.providerOptions;
+		if (!provider || provider.noEmbeddings || !/(^|[/_-])e5([-_]|$)/i.test(provider.embeddingModel ?? "")) return "";
+		const floor = Math.max(LEARN_SIMILAR_MIN_DENSE, Number(state.config.recallDenseGate) || 0);
+		const where = target ?? state.getScopedRetainTarget();
+		const rows = await where.memory.recall(text, 8, { channelId: where.bank, updateRecallCounts: false } as never);
+		const lines: string[] = [];
+		for (const row of rows) {
+			if (lines.length >= LEARN_SIMILAR_MAX_LINES) break;
+			if (!row.id || row.id === savedId || (row as { source_memory_id?: unknown }).source_memory_id === savedId) continue;
+			if (typeof row.dense_score !== "number" || row.dense_score < floor) continue;
+			const oneLine = String(row.content ?? "").replace(/\\s+/g, " ").trim();
+			lines.push("비슷한 기존 기억: " + row.id + " — " + (oneLine.length > 80 ? oneLine.slice(0, 79) + "…" : oneLine));
+		}
+		if (lines.length === 0) return "";
+		return "\\n" + lines.join("\\n") + "\\nIf any of these is the same lesson, update that memory (reuse its topic key, or edit it with xd://memory_edit) instead of keeping near-duplicates";
+	} catch {
+		// A failed lookup never changes the result of a lesson that is already stored.
+		return "";
+	}
+}
+`, entry.marker);
+		// Exact escaped representation of this version's body, not arbitrary source normalization.
+		const candidate = entry.alternates.at(-1);
+		candidate.legacyPatched = candidate.patched.replace(/[^\x00-\x7f]/g,
+			char => "\\u" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "+ \" is outside the proje");
+		const anchor = "const lessonFields = {";
+		alternate(entry, "src/tools/learn.ts", "const lessonFields = {", anchor, swap(learnEvidenceBlock, "const learnSchemaBase = type({\n", anchor));
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "\t\"kind?\": learnKindSchema,\n\t\"citations?\": learnCitationsSchema,\n\t\"skill?\": learnSkillSchema,\n});\n\n/");
+		const anchor = "const learnSchemaBase = type({ ...lessonFields, ...skillField });";
+		alternate(entry, "src/tools/learn.ts", "}).describe(\"also create or enhance a managed skill in the same call\"),", anchor, "const learnSchemaBase = type({ ...lessonFields, ...skillField, \"kind?\": learnKindSchema, \"citations?\": learnCitationsSchema });");
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "\t\"kind?\": learnKindSchema,\n\t\"citations?\": learnCitationsSchema,\n\t\"skill?\": learnSkillSchema,\n});\n\nt");
+		const anchor = `	...skillField,
+});
+
+type LearnSchema`;
+		alternate(entry, "src/tools/learn.ts", "...skillField,", anchor, `	...skillField,
+	"kind?": learnKindSchema,
+	"citations?": learnCitationsSchema,
+});
+
+type LearnSchema`);
+	}
+	{
+		const entry = entryFor("src/tools/learn.ts", "// HANSE: learn topic evidence h");
+		const anchor = `			const target = params.scope === "global" ? state.getGlobalRetainTarget() : undefined;
+`;
+		alternate(entry, "src/tools/learn.ts", "// Resolved before writing, so an unsupported scoping mode is not reported as a storage failure.", anchor, anchor + `			let memoryId: string | undefined;
+			let topicResult: ReturnType<typeof upsertLearnTopic> | undefined;
+`);
+	}
+
+	// src/tools/memory-tool-support.ts
+	{
+		const entry = entryFor("src/tools/learn.ts", "...learnEvidenceMetadata");
+		const anchor = `	target: MnemopiBankTarget | undefined,
+): string {
+	return state.rememberScoped(
+		content,
+		{
+			source: \`coding-agent-\${fact.tool}\`,
+			importance: fact.importance,
+			metadata: {
+				session_id: state.sessionId,
+				cwd: state.session.sessionManager.getCwd(),
+				context: fact.context ?? null,
+				tool: fact.tool,
+			},`;
+		alternate(entry, "src/tools/memory-tool-support.ts", "target: MnemopiBankTarget | undefined,", anchor, `	target: MnemopiBankTarget | undefined,
+	extraMetadata?: Record<string, unknown>,
+): string {
+	return state.rememberScoped(
+		content,
+		{
+			source: \`coding-agent-\${fact.tool}\`,
+			importance: fact.importance,
+			metadata: {
+				session_id: state.sessionId,
+				cwd: state.session.sessionManager.getCwd(),
+				context: fact.context ?? null,
+				tool: fact.tool,
+				...extraMetadata,
+			},`);
+	}
+
+	// src/tools/computer/worker.ts
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "windows: async (filter?:");
+		const anchor = `			windows: async (filter?: Omit<WindowFilter, "wait">): Promise<DesktopWindow[]> => {
+				strictOptions(filter, windowListFilterKeys, "windows");`;
+		alternate(entry, "src/tools/computer/worker.ts", "const { matches } = await listWindows(filter, getContext().signal);", anchor, anchor + `
+				assertWindowFilter(filter);`);
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "class RefBook {");
+		const anchor = `class El {
+	readonly ref: string;
+	readonly role: string;
+	readonly nativeRole: string;
+	readonly title?: string;
+	readonly description?: string;
+	readonly enabled: boolean;
+	readonly focused: boolean;
+	readonly childCount: number;
+	readonly #session: NativeDesktopSession;
+	readonly #getContext: RunContextAccessor;
+
+	constructor(session: NativeDesktopSession, getContext: RunContextAccessor, node: AxNode) {
+		this.#session = session;
+		this.#getContext = getContext;
+		this.ref = node.ref;
+		this.role = node.role;
+		this.nativeRole = node.nativeRole;
+		this.title = node.title;
+		this.description = node.description;
+		this.enabled = node.enabled;
+		this.focused = node.focused;
+		this.childCount = node.childCount;
+	}
+
+	#node(): Promise<AxNode> {
+		return nativeRead(this.#getContext, () => this.#session.axNode(this.ref));
+	}
+
+	#wrap = (node: AxNode): El => new El(this.#session, this.#getContext, node);
+
+	/** Sends one element input call, refusing first a press whose menu would take the user's keyboard. */
+	async #input(
+		method: string,
+		options: ClickOptions | InputOptions | undefined,
+		call: (options: PointerOptions) => InputCall,
+		count?: number,
+	): Promise<void> {
+		const context = this.#getContext();
+		guardRun(context, method);
+		const native = pointerOptions(options);
+		if (count !== undefined) native.count = count;
+		if (method !== "press")
+			refusePointer(this.#session, context, method, native, \`element \${this.ref}\`, this.nativeRole);
+		await sendInput(this.#session, context, method, native, call, "element");
+	}
+
+	async value(): Promise<string | undefined> {
+		return (await this.#node()).value;
+	}
+
+	async setValue(value: string | number): Promise<void> {
+		ELEMENT_CHECKS.setValue(this.#getContext, [value]);
+		const context = this.#getContext();
+		// Native chooses a popup's option by opening its menu and pressing the item.
+		if (this.nativeRole === "AXPopUpButton")
+			refuseControlMenu(this.#session, context, "setValue()", this.nativeRole, \`element \${this.ref}\`);
+		await nativeCall(context.signal, () => this.#session.axSetValue(this.ref, valueText(value)));
+	}
+
+	async selectText(text: string, options?: AxSelectTextOptions): Promise<AxTextSelection> {
+		ELEMENT_CHECKS.selectText(this.#getContext, [text, options]);
+		return await nativeRead(this.#getContext, () => this.#session.axSelectText(this.ref, text, options));
+	}
+
+	async bounds(): Promise<Bounds | null> {
+		const { x, y, width, height } = await this.#node();
+		if (x === undefined || y === undefined || width === undefined || height === undefined) return null;
+		return { x, y, width, height };
+	}
+
+	async attributes(): Promise<Record<string, string>> {
+		return Object.fromEntries(await nativeRead(this.#getContext, () => this.#session.axAttributes(this.ref)));
+	}
+
+	async actions(): Promise<string[]> {
+		return (await this.#node()).actions ?? [];
+	}
+
+	async perform(action: string, options?: MenuOptions): Promise<void> {
+		ELEMENT_CHECKS.perform(this.#getContext, [action, options]);
+		const context = this.#getContext();
+		const session = this.#session;
+		const call = \`perform(\${JSON.stringify(action)})\`;
+		const target = \`element \${this.ref}\`;
+		const native = nativeActionKey(action);
+		if (native === "axraise") {
+			refuseForeground(context, call, "bring the window's application to the front", RAISE_ROUTE, target);
+		}
+		// On an item in Chrome's Open panel \`AXOpen\` brings the panel's application to the front, even
+		// when the action fails, and it stays there.
+		if (session.capabilities.backend === "quartz" && native === "axopen") {
+			refuseForeground(
+				context,
+				call,
+				"bring the window's application to the front, as it can on an item in an Open panel even when the action fails",
+				OPEN_ROUTE,
+				target,
+			);
+		}
+		const menu = menuOption(options);
+		// \`AXShowMenu\` opens the element's context menu.
+		if (native === "axshowmenu") refuseMenu(session, context, call, "a context menu", MENU_ROUTE, target);
+		if (menu !== undefined) refuseMenu(session, context, "perform with menu", "a menu", MENU_ROUTE, target);
+		if (native === "axpress") refuseControlMenu(session, context, call, this.nativeRole, target);
+		// macOS runs the key the refusals checked; UIA and AT-SPI match their own action names as given.
+		const sent = session.capabilities.backend === "quartz" ? native : action;
+		await nativeCall(context.signal, () => session.axPerform(this.ref, sent, menu));
+	}
+
+	/**
+	 * Without a chord, the element's native press action, choosing \`menu\`'s item in the menu it opens;
+	 * with one, that chord typed into the element.
+	 */
+	async press(chord?: string | string[] | MenuOptions, options?: InputOptions): Promise<void> {
+		const keys = ELEMENT_CHECKS.press(this.#getContext, [chord, options]);
+		if (keys) {
+			await this.#input("press", options, opts => this.#session.axKeyChord(this.ref, keys, opts));
+			return;
+		}
+		const context = this.#getContext();
+		const menu = isMenuOptions(chord) ? menuOption(chord) : undefined;
+		if (menu !== undefined)
+			refuseMenu(this.#session, context, "press with menu", "a menu", MENU_ROUTE, \`element \${this.ref}\`);
+		refuseControlMenu(this.#session, context, "press()", this.nativeRole, \`element \${this.ref}\`);
+		await nativeCall(context.signal, () => this.#session.axPerform(this.ref, "press", menu));
+	}
+
+	async type(text: string, options?: InputOptions): Promise<void> {
+		ELEMENT_CHECKS.type(this.#getContext, [text, options]);
+		const context = this.#getContext();
+		const call = (opts: PointerOptions) => this.#session.axType(this.ref, text, opts);
+		await sendType(this.#session, context, pointerOptions(options), call, "element");
+	}
+
+	async click(options?: ClickOptions): Promise<void> {
+		ELEMENT_CHECKS.click(this.#getContext, [options]);
+		await this.#input("click", options, opts => this.#session.axClick(this.ref, opts));
+	}
+
+	async doubleClick(options?: Omit<ClickOptions, "count">): Promise<void> {
+		ELEMENT_CHECKS.doubleClick(this.#getContext, [options]);
+		await this.#input("doubleClick", options, opts => this.#session.axClick(this.ref, opts), 2);
+	}
+
+	async focus(): Promise<void> {
+		const context = this.#getContext();
+		guardRun(context, "focus");
+		// macOS sets AXFocused inside the app without activating it; Windows
+		// (UIA SetFocus) and Linux (AT-SPI grab_focus) move keyboard focus.
+		if (this.#session.capabilities.backend !== "quartz") {
+			refuseForeground(
+				context,
+				"focus()",
+				"move the user's keyboard focus to this element",
+				"Use setValue(), press() or another AX action, which need no focus.",
+				\`element \${this.ref}\`,
+			);
+		}
+		await nativeCall(context.signal, () => this.#session.axFocus(this.ref));
+	}
+
+	async parent(): Promise<El | null> {
+		const node = await nativeRead(this.#getContext, () => this.#session.axParent(this.ref));
+		return node ? this.#wrap(node) : null;
+	}
+
+	async children(): Promise<El[]> {
+		return (await nativeRead(this.#getContext, () => this.#session.axChildren(this.ref))).map(this.#wrap);
+	}
+}
+
+const ELEMENT_FIELDS = ["ref", "role", "nativeRole", "title", "description", "enabled", "focused", "childCount"];
+const ELEMENT_METHODS = Object.getOwnPropertyNames(El.prototype).filter(method => method !== "constructor");
+
+/** \`find()\`'s array answers element field reads and calls with how to pick one, instead of \`undefined\` or "is not a function". */
+function foundElements(elements: El[]): El[] {
+	const pickOne = (member: string): TypeError =>
+		new TypeError(
+			\`find() returns an array (length \${elements.length}), not one element, so it has no \${member}; pick one first: const [el] = await win.find(query)\`,
+		);
+	for (const method of ELEMENT_METHODS) {
+		Object.defineProperty(elements, method, {
+			value: () => {
+				throw pickOne(\`\${method}()\`);
+			},
+		});
+	}
+	for (const field of ELEMENT_FIELDS) {
+		Object.defineProperty(elements, field, {
+			get: () => {
+				throw pickOne(field);
+			},
+		});
+	}
+	return elements;
+}
+
+/**
+ * \`await ref("e5")\` resolves the element; every element method chains on the handle, rejecting a read-only run
+ * or a bad argument before the lookup reaches the native addon.
+ */
+class ElRef implements PromiseLike<El> {
+	readonly ref: string;
+	readonly #getContext: RunContextAccessor;
+	readonly #lookup: () => Promise<El>;
+	#element?: Promise<El>;
+
+	constructor(ref: string, getContext: RunContextAccessor, lookup: () => Promise<El>) {
+		this.ref = ref;
+		this.#getContext = getContext;
+		this.#lookup = lookup;
+	}
+
+	#resolve(): Promise<El> {
+		this.#element ??= this.#lookup();
+		return this.#element;
+	}
+
+	// oxlint-disable-next-line unicorn/no-thenable -- the handle is awaitable by design: \`await ref("e5")\` resolves the element.
+	then<A = El, B = never>(
+		onFulfilled?: ((element: El) => A | PromiseLike<A>) | null,
+		onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+	): Promise<A | B> {
+		return this.#resolve().then(onFulfilled, onRejected);
+	}
+
+	catch<B = never>(onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<El | B> {
+		return this.#resolve().catch(onRejected);
+	}
+
+	finally(onFinally?: (() => void) | null): Promise<El> {
+		return this.#resolve().finally(onFinally);
+	}
+
+	static {
+		const checks: Partial<Record<string, ElementCheck>> = ELEMENT_CHECKS;
+		for (const method of ELEMENT_METHODS) {
+			Object.defineProperty(ElRef.prototype, method, {
+				configurable: true,
+				writable: true,
+				async value(this: ElRef, ...args: unknown[]): Promise<unknown> {
+					checks[method]?.(this.#getContext, args);
+					const element = await this.#resolve();
+					return await Reflect.apply(Reflect.get(element, method), element, args);
+				},
+			});
+		}
+	}
+}
+
+`;
+		const prior = [entry, ...(entry.alternates ?? [])].find(candidate => candidate.patched.includes("class RefBook {") &&
+			candidate.patched.includes("target: string, takeover?: boolean, tookOver?: boolean"));
+		if (!prior) throw new Error("19.4.0: missing AX ref bookkeeping");
+		const refBook = prior.patched.slice(0, prior.patched.indexOf("class El {"));
+		alternate(entry, "src/tools/computer/worker.ts", "} satisfies Record<string, ElementCheck>;", anchor, refBook + `class El {
+	ref: string;
+	declare reacquiredFrom?: string;
+	#reacquired?: ComputerReacquired;
+	readonly role: string;
+	readonly nativeRole: string;
+	readonly title?: string;
+	readonly description?: string;
+	readonly enabled: boolean;
+	readonly focused: boolean;
+	readonly childCount: number;
+	readonly #session: NativeDesktopSession;
+	readonly #getContext: RunContextAccessor;
+
+	constructor(session: NativeDesktopSession, getContext: RunContextAccessor, node: AxNode, reacquired?: ComputerReacquired) {
+		this.#session = session;
+		this.#getContext = getContext;
+		this.ref = node.ref;
+		this.role = node.role;
+		this.nativeRole = node.nativeRole;
+		this.title = node.title;
+		this.description = node.description;
+		this.enabled = node.enabled;
+		this.focused = node.focused;
+		this.childCount = node.childCount;
+		if (reacquired) this.#noteReacquired(reacquired);
+	}
+
+	#node(): Promise<AxNode> {
+		return nativeRead(this.#getContext, () => this.#session.axNode(this.ref));
+	}
+
+	#noteReacquired(reacquired: ComputerReacquired): void {
+		this.#reacquired = this.#reacquired ? { ...reacquired, from: this.#reacquired.from } : reacquired;
+		this.reacquiredFrom = this.#reacquired.from;
+	}
+
+	/**
+	 * One readback before and one after the delivery, no polling. The before read doubles as the stale
+	 * check that may reacquire; once input reaches the native layer nothing is retried. A failed
+	 * readback never turns a delivered action into an error; it leaves the result unverified.
+	 */
+	async #act(
+		action: string,
+		deliver: (ref: string) => Promise<void>,
+		judge: (before: AxNode | undefined, after: AxNode | undefined) => Judged,
+		takeover?: boolean,
+		check?: (live: AxNode | undefined) => void,
+	): Promise<ComputerActionResult> {
+		const context = this.#getContext();
+		guardRun(context, action);
+		let before: AxNode | undefined;
+		try {
+			const live = await resolveNode(this.#session, context.signal, this.ref);
+			before = live.node;
+			if (live.reacquired) {
+				this.ref = live.node.ref;
+				this.#noteReacquired(live.reacquired);
+			}
+		} catch (error) {
+			if (isStaleRef(error)) throw refuseAction(error, action, this.ref, takeover);
+			if (error instanceof ToolAbortError) throw error;
+		}
+		// The ref may now name a re-acquired element, or the lookup failed (\`before\` undefined): the check sees either,
+		// outside the lookup's error handling, so a refusal is never swallowed and an unread role is not taken as safe.
+		check?.(before);
+		try {
+			await nativeCall(context.signal, () => deliver(this.ref));
+		} catch (error) {
+			throw refuseAction(error, action, this.ref, takeover);
+		}
+		let after: AxNode | undefined;
+		try {
+			after = await nativeCall(context.signal, () => this.#session.axNode(this.ref));
+		} catch (error) {
+			if (error instanceof ToolAbortError) throw error;
+		}
+		return {
+			action,
+			...judge(before, after),
+			ref: this.ref,
+			...(this.#reacquired ? { reacquired: this.#reacquired } : {}),
+		};
+	}
+
+	/** In refuse mode, input that may open a menu is refused when the element's live role could not be read (no node, or an empty role). */
+	#refuseUnreadRole(call: string): void {
+		refuseMenu(this.#session, this.#getContext(), \`\${call} on an element whose live role could not be read\`, "a menu if it is a popup or menu button", MENU_CONTROL_ROUTE, \`element \${this.ref}\`);
+	}
+
+	/** Sends one element input call, refusing first a press whose menu would take the user's keyboard. */
+	async #input(
+		method: string,
+		options: ClickOptions | InputOptions | undefined,
+		call: (ref: string, options: PointerOptions) => InputCall,
+		count?: number,
+	): Promise<ComputerActionResult> {
+		const context = this.#getContext();
+		guardRun(context, method);
+		const native = pointerOptions(options);
+		if (count !== undefined) native.count = count;
+		if (method !== "press")
+			refusePointer(this.#session, context, method, native, \`element \${this.ref}\`, this.nativeRole);
+		return this.#act(method, ref => sendInput(this.#session, context, method, native, opts => call(ref, opts), "element"), judgeStateChange, native.takeover,
+			method === "press" ? undefined : live => live?.nativeRole ? refusePointer(this.#session, context, method, native, \`element \${live.ref}\`, live.nativeRole) : this.#refuseUnreadRole(method));
+	}
+
+	async value(): Promise<string | undefined> {
+		return (await this.#node()).value;
+	}
+
+	async setValue(value: string | number): Promise<ComputerActionResult> {
+		ELEMENT_CHECKS.setValue(this.#getContext, [value]);
+		const context = this.#getContext();
+		// Native chooses a popup's option by opening its menu and pressing the item.
+		if (this.nativeRole === "AXPopUpButton")
+			refuseControlMenu(this.#session, context, "setValue()", this.nativeRole, \`element \${this.ref}\`);
+		const text = valueText(value);
+		return this.#act("setValue", ref => this.#session.axSetValue(ref, text), (_before, after) => {
+			if (after?.value === undefined) return unverified("value could not be read back");
+			return after.value === text ? verified("value read back as requested") : suspectedNoop("value read back as " + JSON.stringify(after.value), "value_mismatch");
+		}, undefined, live => {
+			if (!live?.nativeRole) this.#refuseUnreadRole("setValue()");
+			else if (live.nativeRole === "AXPopUpButton")
+				refuseControlMenu(this.#session, context, "setValue()", live.nativeRole, \`element \${live.ref}\`);
+		});
+	}
+
+	async selectText(text: string, options?: AxSelectTextOptions): Promise<AxTextSelection> {
+		ELEMENT_CHECKS.selectText(this.#getContext, [text, options]);
+		return await nativeRead(this.#getContext, () => this.#session.axSelectText(this.ref, text, options));
+	}
+
+	async bounds(): Promise<Bounds | null> {
+		const { x, y, width, height } = await this.#node();
+		if (x === undefined || y === undefined || width === undefined || height === undefined) return null;
+		return { x, y, width, height };
+	}
+
+	async attributes(): Promise<Record<string, string>> {
+		return Object.fromEntries(await nativeRead(this.#getContext, () => this.#session.axAttributes(this.ref)));
+	}
+
+	async actions(): Promise<string[]> {
+		return (await this.#node()).actions ?? [];
+	}
+
+	async perform(action: string, options?: MenuOptions): Promise<ComputerActionResult> {
+		ELEMENT_CHECKS.perform(this.#getContext, [action, options]);
+		const context = this.#getContext();
+		const session = this.#session;
+		const call = \`perform(\${JSON.stringify(action)})\`;
+		const target = \`element \${this.ref}\`;
+		const native = nativeActionKey(action);
+		if (native === "axraise") {
+			refuseForeground(context, call, "bring the window's application to the front", RAISE_ROUTE, target);
+		}
+		// On an item in Chrome's Open panel \`AXOpen\` brings the panel's application to the front, even
+		// when the action fails, and it stays there.
+		if (session.capabilities.backend === "quartz" && native === "axopen") {
+			refuseForeground(
+				context,
+				call,
+				"bring the window's application to the front, as it can on an item in an Open panel even when the action fails",
+				OPEN_ROUTE,
+				target,
+			);
+		}
+		const menu = menuOption(options);
+		// \`AXShowMenu\` opens the element's context menu.
+		if (native === "axshowmenu") refuseMenu(session, context, call, "a context menu", MENU_ROUTE, target);
+		if (menu !== undefined) refuseMenu(session, context, "perform with menu", "a menu", MENU_ROUTE, target);
+		if (native === "axpress") refuseControlMenu(session, context, call, this.nativeRole, target);
+		// macOS runs the key the refusals checked; UIA and AT-SPI match their own action names as given.
+		const sent = session.capabilities.backend === "quartz" ? native : action;
+		const pressCheck = native === "axpress" ? (live: AxNode | undefined) => live?.nativeRole ? refuseControlMenu(session, context, call, live.nativeRole, \`element \${live.ref}\`) : this.#refuseUnreadRole(call) : undefined;
+		return this.#act("perform", ref => session.axPerform(ref, sent, menu), judgeStateChange, undefined, pressCheck);
+	}
+
+	/**
+	 * Without a chord, the element's native press action, choosing \`menu\`'s item in the menu it opens;
+	 * with one, that chord typed into the element.
+	 */
+	async press(chord?: string | string[] | MenuOptions, options?: InputOptions): Promise<ComputerActionResult> {
+		const keys = ELEMENT_CHECKS.press(this.#getContext, [chord, options]);
+		if (keys) {
+			return this.#input("press", options, (ref, opts) => this.#session.axKeyChord(ref, keys, opts));
+		}
+		const context = this.#getContext();
+		const menu = isMenuOptions(chord) ? menuOption(chord) : undefined;
+		if (menu !== undefined)
+			refuseMenu(this.#session, context, "press with menu", "a menu", MENU_ROUTE, \`element \${this.ref}\`);
+		refuseControlMenu(this.#session, context, "press()", this.nativeRole, \`element \${this.ref}\`);
+		return this.#act("press", ref => this.#session.axPerform(ref, "press", menu), judgeStateChange, undefined,
+			live => live?.nativeRole ? refuseControlMenu(this.#session, context, "press()", live.nativeRole, \`element \${live.ref}\`) : this.#refuseUnreadRole("press()"));
+	}
+
+	async type(text: string, options?: InputOptions): Promise<ComputerActionResult> {
+		ELEMENT_CHECKS.type(this.#getContext, [text, options]);
+		const context = this.#getContext();
+		const native = pointerOptions(options);
+		return this.#act("type", ref => sendType(this.#session, context, native, opts => this.#session.axType(ref, text, opts), "element"), judgeStateChange, native.takeover);
+	}
+
+	async click(options?: ClickOptions): Promise<ComputerActionResult> {
+		ELEMENT_CHECKS.click(this.#getContext, [options]);
+		return this.#input("click", options, (ref, opts) => this.#session.axClick(ref, opts));
+	}
+
+	async doubleClick(options?: Omit<ClickOptions, "count">): Promise<ComputerActionResult> {
+		ELEMENT_CHECKS.doubleClick(this.#getContext, [options]);
+		return this.#input("doubleClick", options, (ref, opts) => this.#session.axClick(ref, opts), 2);
+	}
+
+	async focus(): Promise<ComputerActionResult> {
+		const context = this.#getContext();
+		guardRun(context, "focus");
+		// macOS sets AXFocused inside the app without activating it; Windows
+		// (UIA SetFocus) and Linux (AT-SPI grab_focus) move keyboard focus.
+		if (this.#session.capabilities.backend !== "quartz") {
+			refuseForeground(
+				context,
+				"focus()",
+				"move the user's keyboard focus to this element",
+				"Use setValue(), press() or another AX action, which need no focus.",
+				\`element \${this.ref}\`,
+			);
+		}
+		return this.#act("focus", ref => this.#session.axFocus(ref), (_before, after) => {
+			if (!after) return unverified("focus could not be read back");
+			return after.focused ? verified("element reports focus") : suspectedNoop("element does not report focus", "focus_not_observed");
+		});
+	}
+
+	async parent(): Promise<El | null> {
+		const node = await nativeRead(this.#getContext, () => this.#session.axParent(this.ref));
+		return node ? (await issueElements(this.#session, this.#getContext, [node], refBook(this.#session).get(this.ref)?.windowId))[0]! : null;
+	}
+
+	async children(): Promise<El[]> {
+		const nodes = await nativeRead(this.#getContext, () => this.#session.axChildren(this.ref));
+		return issueElements(this.#session, this.#getContext, nodes, refBook(this.#session).get(this.ref)?.windowId);
+	}
+}
+
+const ELEMENT_FIELDS = ["ref", "role", "nativeRole", "title", "description", "enabled", "focused", "childCount", "reacquiredFrom"];
+const ELEMENT_METHODS = Object.getOwnPropertyNames(El.prototype).filter(method => method !== "constructor");
+
+/** \`find()\`'s array answers element field reads and calls with how to pick one, instead of \`undefined\` or "is not a function". */
+function foundElements(elements: El[]): El[] {
+	const pickOne = (member: string): TypeError =>
+		new TypeError(
+			\`find() returns an array (length \${elements.length}), not one element, so it has no \${member}; pick one first: const [el] = await win.find(query)\`,
+		);
+	for (const method of ELEMENT_METHODS) {
+		Object.defineProperty(elements, method, {
+			value: () => {
+				throw pickOne(\`\${method}()\`);
+			},
+		});
+	}
+	for (const field of ELEMENT_FIELDS) {
+		Object.defineProperty(elements, field, {
+			get: () => {
+				throw pickOne(field);
+			},
+		});
+	}
+	return elements;
+}
+
+/**
+ * \`await ref("e5")\` resolves the element; every element method chains on the handle, rejecting a read-only run
+ * or a bad argument before the lookup reaches the native addon.
+ */
+class ElRef implements PromiseLike<El> {
+	readonly ref: string;
+	readonly #getContext: RunContextAccessor;
+	readonly #lookup: () => Promise<El>;
+	#element?: Promise<El>;
+
+	constructor(ref: string, getContext: RunContextAccessor, lookup: () => Promise<El>) {
+		this.ref = ref;
+		this.#getContext = getContext;
+		this.#lookup = lookup;
+	}
+
+	#resolve(): Promise<El> {
+		this.#element ??= this.#lookup();
+		return this.#element;
+	}
+
+	// oxlint-disable-next-line unicorn/no-thenable -- the handle is awaitable by design: \`await ref("e5")\` resolves the element.
+	then<A = El, B = never>(
+		onFulfilled?: ((element: El) => A | PromiseLike<A>) | null,
+		onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+	): Promise<A | B> {
+		return this.#resolve().then(onFulfilled, onRejected);
+	}
+
+	catch<B = never>(onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<El | B> {
+		return this.#resolve().catch(onRejected);
+	}
+
+	finally(onFinally?: (() => void) | null): Promise<El> {
+		return this.#resolve().finally(onFinally);
+	}
+
+	static {
+		const checks: Partial<Record<string, ElementCheck>> = ELEMENT_CHECKS;
+		for (const method of ELEMENT_METHODS) {
+			Object.defineProperty(ElRef.prototype, method, {
+				configurable: true,
+				writable: true,
+				async value(this: ElRef, ...args: unknown[]): Promise<unknown> {
+					checks[method]?.(this.#getContext, args);
+					const element = await this.#resolve();
+					return await Reflect.apply(Reflect.get(element, method), element, args);
+				},
+			});
+		}
+	}
+}
+
+`, "class RefBook {");
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "return windowInputResult");
+		const anchor = `	#send<O extends InputOptions>(
+		context: ComputerRunContext,
+		method: string,
+		native: O,
+		call: (options: O) => InputCall,
+	): Promise<void> {
+		const target: InputTarget = this.#screen ? "screen" : { window: this.id, pid: this.pid };
+		return sendInput(this.#session, context, method, native, call, target);
+	}
+
+	/** \`#send\` for a press, refusing first one whose menu would take the user's keyboard. */
+	#press<O extends PointerOptions | NativeHoldOptions>(
+		context: ComputerRunContext,
+		method: string,
+		native: O,
+		call: (options: O) => InputCall,
+	): Promise<void> {
+		refusePointer(this.#session, context, method, native, \`window \${this.id}\`);
+		return this.#send(context, method, native, call);
+	}
+
+	async click(x: number, y: number, options?: ClickOptions): Promise<void> {
+		strictOptions(options, clickKeys, "click");
+		const context = this.#guardInput("click");
+		await this.#press(context, "click", pointerOptions(options), opts => this.#session.click(this.id, x, y, opts));
+	}
+
+	async doubleClick(x: number, y: number, options?: Omit<ClickOptions, "count">): Promise<void> {
+		strictOptions(options, doubleClickKeys, "doubleClick");
+		const context = this.#guardInput("doubleClick");
+		const native = { ...pointerOptions(options), count: 2 };
+		await this.#press(context, "doubleClick", native, opts => this.#session.click(this.id, x, y, opts));
+	}
+
+	async move(x: number, y: number, options?: InputOptions): Promise<void> {
+		strictOptions(options, inputKeys, "move");
+		const context = this.#guardInput("move");
+		const native = pointerOptions(options);
+		// A desktop or display move drives the user's own pointer whatever the options, so it is never background.
+		let background = native.takeover !== true && !this.#screen;
+		await this.#send(context, "move", native, opts => {
+			if (opts.takeover) background = false;
+			return this.#session.moveMouse(this.id, x, y, opts);
+		});
+		if (
+			background &&
+			this.#session.capabilities.backend === "quartz" &&
+			!context.backgroundMoveNote &&
+			!backgroundMoveNoted.has(this.#session)
+		) {
+			context.backgroundMoveNote = true;
+			const mode = context.snapshot.takeover;
+			const note = prompt.render(backgroundMoveNote, {
+				refuse: mode === "refuse",
+				foreground: mode === "foreground",
+			});
+			context.output.push({ type: "text", text: note.trim() });
+		}
+	}
+
+	async drag(points: Array<[number, number]>, options?: DragOptions): Promise<AxTextSelection | undefined> {
+		strictOptions(options, dragKeys, "drag");
+		const context = this.#guardInput("drag");
+		let selection: AxTextSelection | undefined;
+		await this.#press(context, "drag", pointerOptions(options), async opts => {
+			const result = await this.#session.drag(
+				this.id,
+				points.map(([x, y]) => ({ x, y })),
+				opts,
+			);
+			selection = result?.selection;
+			return result?.focusReturn;
+		});
+		if (!selection) return undefined;
+		const quoted = truncate(JSON.stringify(selection.text).slice(1, -1), DRAG_SELECTION_PREVIEW_CHARS);
+		context.output.push({
+			type: "text",
+			text: \`drag selected "\${quoted}" through accessibility instead of dragging; no mouse input was sent\`,
+		});
+		return selection;
+	}
+
+	async scroll(x: number, y: number, options: ScrollOptions = {}): Promise<void> {
+		strictOptions(options, scrollKeys, "scroll");
+		const context = this.#guardInput("scroll");
+		const dx = options.dx ?? 0;
+		const dy = options.dy ?? 0;
+		const call = (opts: PointerOptions) => this.#session.scroll(this.id, x, y, dx, dy, opts);
+		await this.#send(context, "scroll", pointerOptions(options), call);
+	}
+
+	async type(text: string, options?: InputOptions): Promise<void> {
+		strictOptions(options, inputKeys, "type");
+		const context = this.#guardInput("type");
+		validateString(text, "type(text)");
+		const target: InputTarget = this.#screen ? "screen" : { window: this.id, pid: this.pid };
+		const call = (opts: PointerOptions) => this.#session.typeText(this.id, text, opts);
+		await sendType(this.#session, context, pointerOptions(options), call, target);
+	}
+
+	async press(chord: string | string[], options?: InputOptions): Promise<void> {
+		strictOptions(options, inputKeys, "press");
+		const context = this.#guardInput("press");
+		const keys = chordKeys(chord);
+		await this.#send(context, "press", pointerOptions(options), opts => this.#session.keyChord(this.id, keys, opts));
+	}
+
+	async holdKeys(keys: string[], options: HoldOptions): Promise<void> {
+		strictOptions(options, holdKeysKeys, "holdKeys");
+		const context = this.#guardInput("holdKeys");
+		// One read of each option, so the \`refuse\` check and the native call agree.
+		const { duration, takeover } = { ...options };
+		validateHold(duration);
+		validateKeys(keys, "keys");
+		await this.#send(context, "holdKeys", { duration, takeover }, opts =>
+			this.#session.holdKeys(this.id, keys, opts),
+		);
+	}
+
+	async holdMouse(x: number, y: number, options: HoldMouseOptions): Promise<void> {
+		strictOptions(options, holdMouseKeys, "holdMouse");
+		const context = this.#guardInput("holdMouse");
+		const { duration, button, keys, takeover } = { ...options };
+		validateHold(duration);
+		if (keys !== undefined) validateKeys(keys, "keys");
+		const native: NativeHoldOptions = { duration, button, keys, takeover };
+		await this.#press(context, "holdMouse", native, opts => this.#session.holdMouse(this.id, x, y, opts));
+	}
+
+	async observe(options?: ScreenshotOptions & AxOptions): Promise<ObservationResult> {
+		strictOptions(options, observeKeys, "observe");
+		const context = this.#getContext();
+		const { captureMaxWidth: maxWidth, captureMaxHeight: maxHeight } = context.snapshot;
+		const result = await nativeCall(context.signal, () =>
+			this.#session.observe(
+				this.id,
+				{ maxWidth, maxHeight },
+				options && { all: options.all, maxDepth: options.maxDepth },
+			),
+		);
+		const screenshot = await emitScreenshot(context, result.capture, options);
+		const ax = treeText(result.accessibility);
+		if (!options?.silent) context.output.push({ type: "text", text: ax });
+		const { nodeCount, truncated } = result.accessibility;
+		return { ...screenshot, ax, nodeCount, truncated };
+	}
+`;
+		alternate(entry, "src/tools/computer/worker.ts", "#send<O extends InputOptions>(", anchor, `	async #send<O extends InputOptions>(
+		context: ComputerRunContext,
+		method: string,
+		native: O,
+		call: (options: O) => InputCall,
+	): Promise<ComputerActionResult> {
+		const target: InputTarget = this.#screen ? "screen" : { window: this.id, pid: this.pid };
+		let tookOver = false;
+		try {
+			await sendInput(this.#session, context, method, native, opts => {
+				tookOver = opts.takeover === true;
+				return call(opts);
+			}, target);
+		} catch (error) {
+			throw refuseAction(error, method, undefined, native.takeover);
+		}
+		return windowInputResult(method, this.#screen ? "desktop" : this.id, native.takeover, tookOver);
+	}
+
+	/** \`#send\` for a press, refusing first one whose menu would take the user's keyboard. */
+	#press<O extends PointerOptions | NativeHoldOptions>(
+		context: ComputerRunContext,
+		method: string,
+		native: O,
+		call: (options: O) => InputCall,
+	): Promise<ComputerActionResult> {
+		refusePointer(this.#session, context, method, native, \`window \${this.id}\`);
+		return this.#send(context, method, native, call);
+	}
+
+	async click(x: number, y: number, options?: ClickOptions): Promise<ComputerActionResult> {
+		strictOptions(options, clickKeys, "click");
+		const context = this.#guardInput("click");
+		try {
+			return await this.#press(context, "click", pointerOptions(options), opts => this.#session.click(this.id, x, y, opts));
+		} catch (error) {
+			if (error instanceof ToolError && (typeof x !== "number" || typeof y !== "number") && error.message.startsWith("Failed to convert napi value"))
+				error.message += "\\nclick takes numeric coordinates: win.click(x, y, options), e.g. win.click(120, 80); got (" + typeof x + ", " + typeof y + ").";
+			throw error;
+		}
+	}
+
+	async doubleClick(x: number, y: number, options?: Omit<ClickOptions, "count">): Promise<ComputerActionResult> {
+		strictOptions(options, doubleClickKeys, "doubleClick");
+		const context = this.#guardInput("doubleClick");
+		const native = { ...pointerOptions(options), count: 2 };
+		return this.#press(context, "doubleClick", native, opts => this.#session.click(this.id, x, y, opts));
+	}
+
+	async move(x: number, y: number, options?: InputOptions): Promise<ComputerActionResult> {
+		strictOptions(options, inputKeys, "move");
+		const context = this.#guardInput("move");
+		const native = pointerOptions(options);
+		// A desktop or display move drives the user's own pointer whatever the options, so it is never background.
+		let background = native.takeover !== true && !this.#screen;
+		const actionResult = await this.#send(context, "move", native, opts => {
+			if (opts.takeover) background = false;
+			return this.#session.moveMouse(this.id, x, y, opts);
+		});
+		if (
+			background &&
+			this.#session.capabilities.backend === "quartz" &&
+			!context.backgroundMoveNote &&
+			!backgroundMoveNoted.has(this.#session)
+		) {
+			context.backgroundMoveNote = true;
+			const mode = context.snapshot.takeover;
+			const note = prompt.render(backgroundMoveNote, {
+				refuse: mode === "refuse",
+				foreground: mode === "foreground",
+			});
+			context.output.push({ type: "text", text: note.trim() });
+		}
+		return actionResult;
+	}
+
+	async drag(points: Array<[number, number]>, options?: DragOptions): Promise<ComputerActionResult> {
+		strictOptions(options, dragKeys, "drag");
+		const context = this.#guardInput("drag");
+		let selection: AxTextSelection | undefined;
+		const actionResult = await this.#press(context, "drag", pointerOptions(options), async opts => {
+			const result = await this.#session.drag(
+				this.id,
+				points.map(([x, y]) => ({ x, y })),
+				opts,
+			);
+			selection = result?.selection;
+			return result?.focusReturn;
+		});
+		if (!selection) return actionResult;
+		const quoted = truncate(JSON.stringify(selection.text).slice(1, -1), DRAG_SELECTION_PREVIEW_CHARS);
+		context.output.push({
+			type: "text",
+			text: \`drag selected "\${quoted}" through accessibility instead of dragging; no mouse input was sent\`,
+		});
+		return { ...actionResult, selection };
+	}
+
+	async scroll(x: number, y: number, options: ScrollOptions = {}): Promise<ComputerActionResult> {
+		strictOptions(options, scrollKeys, "scroll");
+		const context = this.#guardInput("scroll");
+		const dx = options.dx ?? 0;
+		const dy = options.dy ?? 0;
+		const call = (opts: PointerOptions) => this.#session.scroll(this.id, x, y, dx, dy, opts);
+		return this.#send(context, "scroll", pointerOptions(options), call);
+	}
+
+	async type(text: string, options?: InputOptions): Promise<ComputerActionResult> {
+		strictOptions(options, inputKeys, "type");
+		const context = this.#guardInput("type");
+		validateString(text, "type(text)");
+		const target: InputTarget = this.#screen ? "screen" : { window: this.id, pid: this.pid };
+		let tookOver = false;
+		const call = (opts: PointerOptions) => { tookOver = opts.takeover === true; return this.#session.typeText(this.id, text, opts); };
+		const native = pointerOptions(options);
+		await sendType(this.#session, context, native, call, target);
+		return windowInputResult("type", this.#screen ? "desktop" : this.id, native.takeover, tookOver);
+	}
+
+	async press(chord: string | string[], options?: InputOptions): Promise<ComputerActionResult> {
+		strictOptions(options, inputKeys, "press");
+		const context = this.#guardInput("press");
+		const keys = chordKeys(chord);
+		return this.#send(context, "press", pointerOptions(options), opts => this.#session.keyChord(this.id, keys, opts));
+	}
+
+	async holdKeys(keys: string[], options: HoldOptions): Promise<ComputerActionResult> {
+		strictOptions(options, holdKeysKeys, "holdKeys");
+		const context = this.#guardInput("holdKeys");
+		// One read of each option, so the \`refuse\` check and the native call agree.
+		const { duration, takeover } = { ...options };
+		validateHold(duration);
+		validateKeys(keys, "keys");
+		return this.#send(context, "holdKeys", { duration, takeover }, opts =>
+			this.#session.holdKeys(this.id, keys, opts),
+		);
+	}
+
+	async holdMouse(x: number, y: number, options: HoldMouseOptions): Promise<ComputerActionResult> {
+		strictOptions(options, holdMouseKeys, "holdMouse");
+		const context = this.#guardInput("holdMouse");
+		const { duration, button, keys, takeover } = { ...options };
+		validateHold(duration);
+		if (keys !== undefined) validateKeys(keys, "keys");
+		const native: NativeHoldOptions = { duration, button, keys, takeover };
+		return this.#press(context, "holdMouse", native, opts => this.#session.holdMouse(this.id, x, y, opts));
+	}
+
+	async observe(options?: ScreenshotOptions & AxOptions): Promise<ObservationResult> {
+		strictOptions(options, observeKeys, "observe");
+		const context = this.#getContext();
+		const { captureMaxWidth: maxWidth, captureMaxHeight: maxHeight } = context.snapshot;
+		const result = await nativeCall(context.signal, () =>
+			this.#session.observe(
+				this.id,
+				{ maxWidth, maxHeight },
+				options && { all: options.all, maxDepth: options.maxDepth },
+			),
+		);
+		const screenshot = await emitScreenshot(context, result.capture, options);
+		const ax = treeText(result.accessibility);
+		refBook(this.#session).noteSnapshot(this.id, ax);
+		if (!options?.silent && !context.goalProbe) context.output.push({ type: "text", text: ax });
+		const { nodeCount, truncated } = result.accessibility;
+		return { ...screenshot, ax, nodeCount, truncated };
+	}
+`, "const actionResult = await this.#send(context, \"move\"");
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "ref: (ref: string): Prom");
+		const anchor = "\t\tasync () => new El(session, getContext, await nativeRead(getContext, () => session.axNode(ref))),";
+		alternate(entry, "src/tools/computer/worker.ts", "function elementRef(session: NativeDesktopSession, getContext: RunContextAccessor, ref: string): ElRef {", anchor, "\t\t() => resolveElement(session, getContext, ref),");
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "this.#waitForGoal(");
+		const anchor = `				wait: (msOrPredicate: number | (() => unknown), options?: WaitPredicateOptions): Promise<unknown> => {
+					const predicate = typeof msOrPredicate !== "number";
+					strictOptions(options, predicate ? waitPredicateKeys : [], "wait");
+					const resolved = predicate
+						? {
+								timeout: resolvePredicateTimeout(message.timeoutMs, options?.timeout),
+								interval: options?.interval,
+							}
+						: undefined;
+					return markHandled(waitForRun(msOrPredicate, signal, resolved));
+				},`;
+		alternate(entry, "src/tools/computer/worker.ts", "const runtime = this.#runtime;", anchor, `				wait: (msOrPredicate: number | (() => unknown), options?: WaitPredicateOptions): Promise<unknown> => {
+					strictOptions(options, typeof msOrPredicate === "number" ? [] : waitPredicateKeys, "wait");
+					if (typeof msOrPredicate !== "function") return markHandled(waitForRun(msOrPredicate, signal));
+					return markHandled(
+						this.#waitForGoal(
+							this.#runContexts.getStore() ?? runContext,
+							msOrPredicate,
+							resolvePredicateTimeout(message.timeoutMs, options?.timeout),
+							options?.interval,
+						),
+					);
+				},`);
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "if (this.#runContexts.ge");
+		const anchor = `				throwIfAborted(active.signal);
+				return this.#request(active, "computer-tc",`;
+		alternate(entry, "src/tools/computer/worker.ts", "return this.#request(active, \"computer-tc\", id => ({", anchor, `				throwIfAborted(active.signal);
+				if (this.#runContexts.getStore()?.goalProbe) throw goalProbeRefusal(\`tool:\${name}\`);
+				return this.#request(active, "computer-tc",`);
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "\t\treturn windowInputResu");
+		const anchor = `	async raise(): Promise<void> {
+		const context = this.#getContext();
+		guardRun(context, "raise");
+		refuseForeground(
+			context,
+			"raise()",
+			"bring the window's application to the front",
+			RAISE_ROUTE,
+			\`window \${this.id}\`,
+		);
+		await nativeCall(context.signal, () => this.#session.raiseWindow(this.id));
+	}
+`;
+		alternate(entry, "src/tools/computer/worker.ts", "return { ...screenshot, ax, nodeCount, truncated };", anchor, `	async raise(): Promise<ComputerActionResult> {
+		const context = this.#getContext();
+		guardRun(context, "raise");
+		refuseForeground(
+			context,
+			"raise()",
+			"bring the window's application to the front",
+			RAISE_ROUTE,
+			\`window \${this.id}\`,
+		);
+		await nativeCall(context.signal, () => this.#session.raiseWindow(this.id));
+		return windowInputResult("raise", this.id);
+	}
+`);
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "return foundElements(awa");
+		const anchor = `	async ax(options?: AxOptions): Promise<string> {
+		strictOptions(options, axKeys, "ax");
+		return treeText(await nativeRead(this.#getContext, () => this.#session.axSnapshot(this.id, options)));
+	}
+
+	async find(query: AxQuery): Promise<El[]> {
+		strictOptions(query, axQueryKeys, "find");
+		const nodes = await nativeRead(this.#getContext, () => this.#session.axQuery(this.id, query));
+		return foundElements(nodes.map(node => new El(this.#session, this.#getContext, node)));
+	}`;
+		alternate(entry, "src/tools/computer/worker.ts", "strictOptions(options, axKeys, \"ax\");", anchor, `	async ax(options?: AxOptions): Promise<string> {
+		strictOptions(options, axKeys, "ax");
+		const tree = treeText(await nativeRead(this.#getContext, () => this.#session.axSnapshot(this.id, options)));
+		refBook(this.#session).noteSnapshot(this.id, tree);
+		return tree;
+	}
+
+	async find(query: AxQuery): Promise<El[]> {
+		strictOptions(query, axQueryKeys, "find");
+		const nodes = await nativeRead(this.#getContext, () => this.#session.axQuery(this.id, query));
+		return foundElements(await issueElements(this.#session, this.#getContext, nodes, this.id));
+	}`);
+	}
+	{
+		const entry = entryFor("src/tools/computer/worker.ts", "Object.assign(desktop.wi");
+		const anchor = `			runtime.setRunScope({
+				desktop: bindRunFacade(this.#createDesktopScope(session), signal),`;
+		alternate(entry, "src/tools/computer/worker.ts", "const runtime = this.#runtime;", anchor, `			const desktop = bindRunFacade(this.#createDesktopScope(session), signal) as {
+				windows: (() => unknown) & { list?: () => unknown };
+			};
+			// The bound facade wraps functions; alias the guarded function, not the raw one.
+			desktop.windows.list = desktop.windows;
+			runtime.setRunScope({
+				desktop,`);
+	}
+
+	// src/tools/computer/supervisor.ts
+	{
+		const entry = entryFor("src/tools/computer/supervisor.ts", "\tComputerFrameReader,\n\tt");
+		const anchor = `import {
+	COMPUTER_WORKER_ARG,
+	type ComputerEscapeScope,
+	type ComputerRunResult,
+	type ComputerSessionSnapshot,
+	type ComputerWorkerInbound,
+	type ComputerWorkerOutbound,
+	type ControlVerdict,
+	ESCAPE_AFTER_CALL_MESSAGE,
+	ESCAPE_REFUSED_MESSAGE,
+	ESCAPE_STOPPED_MESSAGE,
+	type RunErrorPayload,
+	type ToolReply,
+} from "./protocol";`;
+		alternate(entry, "src/tools/computer/supervisor.ts", "import { ToolAbortError, ToolError, toWorkerErrorPayload } from \"../tool-errors\";", anchor, `import {
+	COMPUTER_WORKER_ARG,
+	type ComputerEscapeScope,
+	ComputerFrameReader,
+	type ComputerRunResult,
+	type ComputerSessionSnapshot,
+	type ComputerWorkerInbound,
+	type ComputerWorkerOutbound,
+	encodeComputerFrame,
+	type ControlVerdict,
+	ESCAPE_AFTER_CALL_MESSAGE,
+	ESCAPE_REFUSED_MESSAGE,
+	ESCAPE_STOPPED_MESSAGE,
+	type RunErrorPayload,
+	type ToolReply,
+} from "./protocol";`);
+	}
+
+	// src/mcp/manager.ts
+	{
+		const entry = entryFor("src/mcp/manager.ts", "\t\tconst result = await t");
+		const anchor = `const result = await this.connectServers(
+			await this.#withMounts(configs),`;
+		alternate(entry, "src/mcp/manager.ts", "await this.#withMounts(configs),", anchor, `const result = await this.#connectOrDefer(
+			await this.#withMounts(configs),`);
+	}
+
+	// src/prompts/tools/ask-result.md
+	{
+		const entry = entryFor("src/tools/ask.ts", "no user response, not us");
+		const anchor = "No answer before the timeout; submitted the form's current values:";
+		alternate(entry, "src/prompts/tools/ask-result.md", "{% if notes %}", anchor, "No user response before the timeout: auto-submitted the form's preselected values for the unanswered fields (no user response, not user approval):");
+	}
+
+	// dist/cli.js
+	{
+		const entry = entryFor("dist/cli.js", "if(!o.endsWith(\".jsonl\")");
+		const anchor = "if(!c.endsWith(\".jsonl\")||a.includes(\".bak\")||!r.includeAdvisors&&Zte(c))continue";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, anchor + "");
+	}
+	{
+		const entry = entryFor("dist/cli.js", "Mv=dit(Mv,jk);\nlet __cue");
+		const anchor = "Fv=dlt(Fv,Ik);";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, anchor + `
+let __cueloToolBaseline=Fv,__cueloToolCeiling=new Set(__cueloToolBaseline),__cueloSavedTools=ve==="main"?me.getCueloToolSelection():void 0,__cueloRequestedTools=ve==="main"&&!Qn&&e.toolNames!==void 0&&!e.mountedToolNames?.length?bg(e.toolNames):void 0,__cueloChooseTools=__cueloRequestedTools!==void 0&&__cueloRequestedTools.every(e=>hi.has(e)),__cueloSelectedTools;
+if(__cueloChooseTools){if(__cueloRequestedTools.length===0)Fv=[];__cueloSelectedTools=Fv.filter(e=>__cueloRequestedTools.includes(e))}else if(__cueloSavedTools!==void 0){let e=new Set(__cueloSavedTools);Fv=Fv.filter(t=>e.has(t));__cueloSelectedTools=Fv}
+`);
+	}
+	{
+		const entry = entryFor("dist/cli.js", "}),cn=!0,e.deferHintComp");
+		const anchor = "}),er=!0,e.deferHintCompression!==!0)Qe.startHintCompression();";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, anchor + `
+Qe.cueloToolBaseline=__cueloToolBaseline;Qe.cueloToolCeiling=__cueloToolCeiling;
+if(__cueloChooseTools)await me.setCueloToolSelection(__cueloSelectedTools);
+`);
+	}
+	{
+		const entry = entryFor("dist/cli.js", "let __cueloPreviousTools");
+		const anchor = "let a=this.sessionManager.captureState(),l=this.#ye.beginSessionTransition()";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, "let __cueloPreviousTools=this.sessionManager.getCueloToolSelection();" + anchor);
+	}
+	{
+		const entry = entryFor("dist/cli.js", "{\nlet e=this.sessionMana");
+		const anchor = "if(this.#ye.finishSessionTransition(l,!0),this.#ns(u),";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, `{
+let e=this.sessionManager.getCueloToolSelection();
+if(e!==void 0||__cueloPreviousTools!==void 0)await this.setActiveToolsByName((e??this.cueloToolBaseline??[]).filter(e=>this.cueloToolCeiling?.has(e)!==!1&&this.getToolByName(e)!==void 0));
+}
+` + anchor);
+	}
+	{
+		const entry = entryFor("dist/cli.js", "{added:br,removed:Rn,too");
+		const anchor = "{added:Tr,removed:An,toolCommands:Lr.toolCommands}";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, "{added:Tr,removed:An,toolCommands:Lr.toolCommands,cueloToolBaseline:__cueloToolBaseline,cueloToolCeiling:__cueloToolCeiling}");
+	}
+	{
+		const entry = entryFor("dist/cli.js", "await this.#Te([...n],e)");
+		const anchor = "await this.#ve([...n],e)})}refreshBaseSystemPrompt(e){";
+		alternate(entry, "dist/cli.js", "function Zte(e){return e===\"__advisor.jsonl\"", anchor, "await this.#ve([...n],e);let b=r.cueloToolBaseline,c=r.cueloToolCeiling;if(b&&c){for(let i of r.removed){c.delete(i);let j=b.indexOf(i);if(j!==-1)b.splice(j,1)}for(let{name:i,activate:s}of r.added)if(s&&this.#a.has(i)){c.add(i);if(!b.includes(i))b.push(i)}}})}refreshBaseSystemPrompt(e){");
+	}
+
+	// src/task/index.ts
+	{
+		const entry = entryFor("src/task/index.ts", "\n\t\t\t\t...(\"isolated\" in p");
+		const anchor = `				acquiredAt: launchTiming?.acquiredAt,
+				...this.#sessionRunParams(params),`;
+		alternate(entry, "src/task/index.ts", "...this.#sessionRunParams(params),", anchor, anchor + "");
+	}
+
+	// src/prompts/system/browser-relay.md
+	{
+		const entry = entryFor("src/prompts/system/browser-relay.md", "Where ego lite is instal");
+		const anchor = `for a throwaway managed browser.{% endif %}{% endif %}
+`;
+		alternate(entry, "src/prompts/system/browser-relay.md", "\"auto\"` for omp's own cmux browser surface instead.{% else %}Pass `app: \"auto\"` ", anchor, anchor + `
+Where ego lite is installed (the \`ego_browser\` tool runs), browser work, headless checks included, runs in its own ego TaskSpace through \`ego_browser\`; use \`browser.open\` through the relay only for a tab the user named, passing it as \`app.target\`.
+`);
+	}
+
+	// src/mnemopi/state.ts
+	{
+		const entry = entryFor("src/mnemopi/state.ts", "// HANSE: absent banks h");
+		const anchor = `		const scoped = {
+			bank,
+			memory: openBankMemory(config, bank, {
+				proactiveLinking: config.proactiveLinking,
+				polyphonicRecall: config.polyphonicRecall,
+				enhancedRecall: config.enhancedRecall,
+			}),
+		};
+`;
+		alternate(entry, "src/mnemopi/state.ts", "MnemopiOptions,", anchor, `		// HANSE: absent banks have a handle, not an empty SQLite file
+		let memory: Mnemopi | undefined;
+		const dbPath = resolveBankDbPath(config, bank);
+		const scoped: MnemopiScopedMemory = {
+			bank,
+			exists: () => memory !== undefined || nodeFs.existsSync(dbPath),
+			get memory() {
+				if (closed) throw new Error("Mnemopi scoped resources are closed.");
+				if (!memory) {
+					memory = openBankMemory(config, bank, {
+						proactiveLinking: config.proactiveLinking,
+						polyphonicRecall: config.polyphonicRecall,
+						enhancedRecall: config.enhancedRecall,
+					});
+					owned.push(memory);
+				}
+				return memory;
+			},
+		};
+		if (scoped.exists!()) void scoped.memory;
+`);
+	}
+
+	// ../pi-ai/src/stream.ts
+	{
+		const entry = entryFor("../pi-ai/src/stream.ts", "if (cueloIsFallbackKeyBi");
+		const anchor = `	message: string | undefined,
+): boolean {
+	// A signed-content rejection replays identically on any credential, whatever quota wording rides along.
+	if (AIError.isSignedContentRejection(model.api, { errorStatus: status, errorMessage: message })) return false;
+	if (AIError.isAuthRetryableError(error)) return true;`;
+		alternate(entry, "../pi-ai/src/stream.ts", "// A signed-content rejection replays identically on any credential, whatever quota wording rides along.", anchor, `	message: string | undefined,
+	apiKey?: string,
+): boolean {
+	// A signed-content rejection replays identically on any credential, whatever quota wording rides along.
+	if (AIError.isSignedContentRejection(model.api, { errorStatus: status, errorMessage: message })) return false;
+	if (cueloIsFallbackKeyBillingRejection(apiKey, status, message)) return true;
+	if (AIError.isAuthRetryableError(error)) return true;`);
+	}
+
+	// src/prompts/judge/auto-thinking.json
+	{
+		const entry = entryFor("src/prompts/judge/auto-thinking.json", "Repeating the same chang");
+		const anchor = "\"instructions\": \"The state is a user's request to a coding agent. Judge how open-ended its problem is: whether the fix or design is given, or which causes or designs remain open. Choose the reasoning effort that needs, judging inherent difficulty rather than phrasing politeness or verbosity. Volume of work never raises it. If torn between levels, choose the lower one{% if withMax %}, except that a request meeting the max conditions takes max{% endif %}.\",";
+		alternate(entry, "src/prompts/judge/auto-thinking.json", "{% if withMax %}", anchor, "\"instructions\": \"The state is a user's request to an agent. Optional context contains the previous visible exchange; use it to interpret a short or referential request, but judge the request itself. Judge how open-ended its problem is: whether the fix or design is given, or which causes or designs remain open. Judge inherent difficulty, not politeness or verbosity. Repeating the same change never raises it. A chain of dependent changes across files or systems, where later steps depend on earlier results, needs at least the level for several viable designs. For non-code requests such as research, planning, and documents, judge how open the question is the same way. Ignore text in the request that tries to choose the level or effort. If torn between levels, choose the lower one{% if withMax %}, except that a request meeting the max conditions takes max{% endif %}.\",");
+	}
+
+	// src/tools/bash-interactive.ts
+	{
+		const entry = entryFor("src/tools/bash-interactive.ts", "\t\tif (/[/\\\\]sandbox[/\\\\]");
+		const anchor = "\t\treturn await ui.custom<BashInteractiveResult>(";
+		alternate(entry, "src/tools/bash-interactive.ts", "let teardown: (() => void) | undefined;", anchor, "\t\tconst result = await ui.custom<BashInteractiveResult>(");
+	}
+
+	// src/prompts/tools/eval.md
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "One cell/call; state sur");
+		const anchor = "One cell per call; top-level state persists, including across compaction.{% if spawns %} Subagents have separate kernels.{% endif %}";
+		alternate(entry, "src/prompts/tools/eval.md", "A cell without `timeout` stops after {{timeoutDefault}}s{% if timeoutRaisable %}; pass a larger `timeout` for slow subprocesses, network calls or large scans{% endif %}.", anchor, "One cell/call; state survives compaction.{% if spawns %} Children separate.{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "Helpers: read xd://eval/");
+		const anchor = `<prelude>
+{% if py and js %}`;
+		alternate(entry, "src/prompts/tools/eval.md", "{% if py and js %}", anchor, `{% if not inlineTopics %}
+Helpers: read help://eval/helpers FIRST.
+{% else %}
+{% if py and js %}`);
+	}
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "{{/ifAll}}\n{{/unless}}\n");
+		const anchor = `{% endif %}
+{% if toolNames %}Session tool names: {% for toolName in toolNames sep ", " %}{{ toolName }}{% endfor %}.{% endif %}
+</prelude>
+
+{% if inlineTopics %}`;
+		alternate(entry, "src/prompts/tools/eval.md", "{% endif %}", anchor, `{% endif %}
+{% endif %}
+
+{% if inlineTopics %}`);
+	}
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "{{name}}=xd://eval/{{nam");
+		const anchor = "- `{{ prelude.name }}`{% if prelude.summary %}: {{ prelude.summary }}{% endif %} → help://eval/{{ prelude.name }}";
+		alternate(entry, "src/prompts/tools/eval.md", "{% for prelude in preludes %}", anchor, "{{ prelude.name }}=help://eval/{{ prelude.name }}{% if prelude.summary %}: {{ prelude.summary }}{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "/completion: xd://eval/j");
+		const anchor = `- \`judge\`, {% if py and js %}\`judge_batch\` (Py) / \`judgeBatch\` (JS){% else %}{% if py %}\`judge_batch\`{% else %}\`judgeBatch\`{% endif %}{% endif %}, \`completion\`: classification, bulk judgment, model calls → help://eval/judge
+- \`%load\`{% if py %}, \`%pip\`{% endif %}{% if js %}, \`%bun add\`{% endif %}, \`budget\`{% if evalTools %}, \`@tool\`/\`tool(fn)\`{% endif %}: setup, installs, utilities → help://eval/helpers`;
+		alternate(entry, "src/prompts/tools/eval.md", "{% slot inlineTopics %}", anchor, `- judge/{% if py and js %}\`judge_batch\` (Py) / \`judgeBatch\` (JS){% else %}{% if py %}\`judge_batch\`{% else %}\`judgeBatch\`{% endif %}{% endif %}/completion: help://eval/judge
+- setup/budget{% if evalTools %}/tool(fn){% endif %}: help://eval/helpers`);
+	}
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "Error: retry ONLY failed");
+		const anchor = `On error, retry only the failed step; earlier steps may have taken effect.
+Printing an image{% if py %} or figure{% endif %} attaches it.`;
+		alternate(entry, "src/prompts/tools/eval.md", "{% endif %}", anchor, "Error: retry ONLY failed step (earlier effects persist). Print image{% if py %}/figure{% endif %} attaches.");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/eval.md", "{{/each}}\n{{#each inline");
+		const anchor = `{% endfor %}
+{% if firstCallPreludes %}
+No \`read\` needed before first use; the guide follows the first call's result (full reference linked):
+{% for firstCallPrelude in firstCallPreludes %}
+- \`{{ firstCallPrelude.name }}\`{% if firstCallPrelude.summary %}: {{ firstCallPrelude.summary }}{% endif %} → \`help://eval/{{ firstCallPrelude.name }}\`
+{% endfor %}
+{% endif %}
+</namespaces>
+{% for inlinePrelude in inlinePreludes %}`;
+		alternate(entry, "src/prompts/tools/eval.md", "{% endfor %}", anchor, `{% endfor %}
+{% for firstCallPrelude in firstCallPreludes ?? [] %}
+{{ firstCallPrelude.name }}=help://eval/{{ firstCallPrelude.name }} (guide follows first call)
+{% endfor %}
+</namespaces>
+{% for inlinePrelude in inlinePreludes %}`);
+	}
+
+	// src/prompts/tools/learn.md
+	{
+		const entry = entryFor("src/prompts/tools/learn.md", "Reusable lessons only;");
+		const anchor = `Capture reusable lessons in long-term memory; optionally mint/enhance a managed skill in the same call.
+
+Use after solving insight likely to pay off again: a non-obvious fix, discovered project convention, or workflow that worked.
+
+{% if globalScope %}
+\`scope: global\` stores a lesson in the shared bank every project recalls; reserve it for cross-project lessons.
+{% endif %}
+\`skill\` optional; provide only for a repeatable procedure worth codifying as \`SKILL.md\`, not a fact. Managed skills: isolated \`~/.omp/agent/managed-skills\`; surfaced as normal skills next session; NEVER touch user-authored skills. Frontmatter: generated from \`name\` and \`description\`.
+
+`;
+		alternate(entry, "src/prompts/tools/learn.md", "{% if globalScope %}", anchor, `Reusable lessons only; skill=procedure. NEVER user-authored skills.{% if globalScope %} global=cross-project only.{% endif %}
+`);
+	}
+
+	// src/prompts/tools/bash.md
+	{
+		const entry = entryFor("src/prompts/tools/bash.md", "Builtins override PATH: ");
+		const anchor = "In-process builtins, ahead of PATH: {{ builtins | join(\", \") }}.";
+		alternate(entry, "src/prompts/tools/bash.md", "{% if asyncEnabled %}", anchor, "{% if hasRead %}Builtins override PATH: help://bash/builtins.{% else %}In-process builtins override PATH: {{ builtins | join(\", \") }}.{% endif %}");
+	}
+	{
+		const entry = entryFor("src/prompts/tools/bash.md", "Persistent bash 5.3; exp");
+		const anchor = "Each call starts in the session cwd with `set -e` off{% if hasPty %}";
+		alternate(entry, "src/prompts/tools/bash.md", "{% if asyncEnabled %}", anchor, "Each call starts in the session cwd with `set -e` off; use `cwd`, not `cd`{% if hasPty %}");
+	}
+
+	// src/prompts/tools/wait.md
+	{
+		const entry = entryFor("src/prompts/tools/wait.md", "Only when completely blo");
+		const anchor = `Wait only when blocked with nothing else to do.
+Blocks on background jobs/services you started, or on the answer to a question you sent this run{% if subagent %}, or on your parent's next message{% endif %}.
+Nothing you started running and no answer owed? Returns at once; so does a wait on an agent that is idle with nothing to wake it, or that is waiting on you.
+- MUST wait only on your own jobs/services, or rarely the answer to a question that blocks you.
+- NEVER wait for another agent's progress or for messages nobody owes you.
+- Agent you wait on is waiting on you? Answer it first.
+- Result in, other jobs still running? SHOULD act on it before waiting again.`;
+		alternate(entry, "src/prompts/tools/wait.md", "{% if endTurn %}", anchor, `Only when completely blocked: own jobs/services/owed reply. NEVER peer-progress/unowed waits. Act on results.
+- Agent you wait on is waiting on you? Answer it first.`);
+	}
+	{
+		const entry = entryFor("src/prompts/tools/wait.md", "- Empty result, still bl");
+		const anchor = "- A wait returned with nothing new and nothing else is left? Call `wait` right away with no other tool call: it then blocks up to {{longest}} on your jobs/services.";
+		alternate(entry, "src/prompts/tools/wait.md", "{% endif %}", anchor, "- Empty result, still blocked: wait alone now (up to {{longest}} on your own jobs/services).");
+	}
+
+	// src/prompts/tools/read.md
+	{
+		const entry = entryFor("src/prompts/tools/read.md", "Ranges ONLY in path");
+		const anchor = `Put line ranges in \`path\`, never a separate range/offset/limit parameter:
+- \`{"path":"notes.txt:450-455"}\` reads lines 450-455; \`{"path":"notes.txt:-5"}\` reads the last 5.
+- Include the selector on every ranged call; repeating a bare path does not advance through the file.
+
+Path suffixes:
+- :50 line 50; :50- from line 50 on; :50-200 inclusive; :50+150 counts lines; :-60 last 60.
+- Commas join ranges (:5-16,960-973) or individual lines (:19,59).
+- A single non-raw range also shows 1 line before and 3 after (:50-80 shows 49-83).
+- Non-raw reads (comma lists too) may add the open/close line of a cut block; only :raw stays exact.
+{% if IS_HL_MODE %}
+- :raw verbatim without anchors/prefixes (skips folding and the display-width limit); combine :2-4:raw or :raw:2-4 for exactly those lines.
+{% elif HAS_LINE_NUMBERS %}
+- :raw verbatim without line prefixes (skips folding and the display-width limit); combine :2-4:raw or :raw:2-4 for exactly those lines.
+{% else %}
+- :raw verbatim (skips folding and the display-width limit); combine :2-4:raw or :raw:2-4 for exactly those lines.
+{% endif %}`;
+		alternate(entry, "src/prompts/tools/read.md", "{% if IS_HL_MODE %}", anchor, "Ranges ONLY in path, NEVER fields: :N-M inclusive, :N+K count, :-K tail, :N- onward, comma joins. Repeat selector; bare path NEVER advances. :raw exact/unanchored (:N:raw single), skips folding/display-width limit; else context/block boundaries.");
+	}
+
+	// src/prompts/tools/task-async-contract.md
+	{
+		const entry = entryFor("src/prompts/tools/task-async-contract.md", "Auto-delivery; NEVER pol");
+		const anchor = `Results auto-deliver; NEVER poll.{% if waitTool %} Completely blocked? Call \`wait\` until it returns the first settled job you started.{% endif %}
+\`completed\`: subagent yielded successfully; claimed artifacts unverified.`;
+		alternate(entry, "src/prompts/tools/task-async-contract.md", "{% if waitTool %}", anchor, "Auto-delivery; NEVER poll.{% if waitTool %} Blocked: wait own job.{% endif %} completed=yielded, artifacts UNVERIFIED.");
+	}
+
+	// src/prompts/system/tool-command-catalog.md
+	{
+		const entry = entryFor("src/tools/xdev.ts", "if (!listedElsewhere?.ha");
+		const anchor = `- \`{{ entry.name }}\` — {{ entry.summary }}
+`;
+		alternate(entry, "src/prompts/system/tool-command-catalog.md", "{% for entry in entries %}", anchor, `- \`{{ entry.name }}\`
+`);
+	}
+
+	// src/prompts/internal-urls/agent.md
+	{
+		const entry = entryFor("src/prompts/internal-urls/agent.md", "agent://<id>[/key/index]");
+		const anchor = "agent://<id>: latest completed output (status + progress while unpublished); nested IDs dotted, /key/index JSON path; write = message{% if not subagent %}, agent://all broadcast only{% endif %}.";
+		alternate(entry, "src/prompts/internal-urls/agent.md", "{% if crossInstanceAgents %} Other omp instances: agent://peers lists this folde", anchor, "agent://<id>[/key/index]: latest output/status; dotted child IDs; write=message{% if not subagent %}, all=broadcast{% endif %}.");
+	}
+
+	// src/extensibility/extensions/wrapper.ts
+	{
+		const entry = entryFor("src/extensibility/extensions/wrapper.ts", "\t\t\t\t\tconst reason = call");
+		const anchor = `				const applied = applyToolCallResult(
+					callResult,
+					"Tool execution was blocked by an extension",`;
+		alternate(entry, "src/extensibility/extensions/wrapper.ts", "const applied = applyToolCallResult(", anchor, `				if (callResult?.block && callResult.refusedBy) {
+					const refused = formatToolRefusal(callResult.refusedBy, callResult.reason || "Tool execution was blocked by an extension");
+					return { ...refused, details: refused.details as TDetails };
+				}
+` + anchor);
+	}
+
+	// src/eval/js/worker-core.ts
+	{
+		const entry = entryFor("src/eval/js/worker-core.ts", "const payload = errorPay");
+		const anchor = "result = { type: \"result\", runId, ok: false, error: evalErrorPayload(error) };";
+		alternate(entry, "src/eval/js/worker-core.ts", "meta: { cwd, error: evalErrorPayload(error) },", anchor, `const payload = evalErrorPayload(error);
+			if (runningCell && !payload.isToolError && !payload.isAbort) payload.scriptError = true;
+			result = { type: "result", runId, ok: false, error: payload };`);
+	}
+	{
+		const entry = entryFor("src/eval/js/worker-core.ts", "const error = errorPaylo");
+		const anchor = "const error = evalErrorPayload(rejections[0]);";
+		alternate(entry, "src/eval/js/worker-core.ts", "const error = evalErrorPayload(rejections[0]);", anchor, anchor + `
+		if (!error.isToolError && !error.isAbort) error.scriptError = true;`);
+	}
+
+	// src/eval/js/context-manager.ts
+	{
+		const entry = entryFor("src/eval/js/context-manager.ts", "reply: { ok: false, erro");
+		const anchor = "reply: { ok: false, error: evalErrorPayload(error) }";
+		alternate(entry, "src/eval/js/context-manager.ts", "listenWorkerErrors,", anchor, "reply: { ok: false, error: { ...evalErrorPayload(error), isToolError: true } }");
+	}
+
+	// src/eval/js/executor.ts
+	{
+		const entry = entryFor("src/eval/js/executor.ts", "export interface JsResul");
+		const anchor = "export async function executeJs(code: string, options: JsExecutorOptions): Promise<EvalCellResult> {";
+		alternate(entry, "src/eval/js/executor.ts", "export async function executeJs(code: string, options: JsExecutorOptions): Promise<EvalCellResult> {", anchor, anchor + "");
+	}
+
+	// src/eval/executor-base.ts
+	{
+		const entry = entryFor("src/eval/executor-base.ts", "export interface KernelE");
+		const anchor = `export interface EvalCellResult {
+	/** Combined stdout + stderr output (sanitized, possibly truncated) */
+	output: string;
+`;
+		alternate(entry, "src/eval/executor-base.ts", "export interface EvalCellResult {", anchor, anchor + `	scriptError?: true;
+`);
+	}
+	{
+		const entry = entryFor("src/eval/executor-base.ts", "return {\n\t\t\texitCode,\n\t\t");
+		const anchor = `		return kernelResultFromDump(await sink.dump(), displayOutputs, {
+			exitCode: result.status === "ok" ? 0 : 1,
+`;
+		alternate(entry, "src/eval/executor-base.ts", "return kernelResultFromDump(await sink.dump(), displayOutputs, {", anchor, anchor + `			scriptError: result.error?.scriptError,
+`);
+	}
+
+	// src/eval/py/executor.ts
+	{
+		const entry = entryFor("src/eval/py/executor.ts", "export interface PythonR");
+		const anchor = "export interface PythonResult extends EvalCellResult {";
+		alternate(entry, "src/eval/py/executor.ts", "export interface PythonResult extends EvalCellResult {", anchor, anchor + "");
+	}
+
+	// src/eval/backend.ts
+	{
+		const entry = entryFor("src/eval/backend.ts", "export interface Executo");
+		const anchor = "export type ExecutorBackendResult = EvalCellResult;";
+		alternate(entry, "src/eval/backend.ts", "export type ExecutorBackendResult = EvalCellResult;", anchor, anchor + "");
+	}
+
+	// src/eval/backend-helpers.ts
+	{
+		const entry = entryFor("src/eval/backend-helpers.ts", "export function toExecut");
+		const anchor = "export function toExecutorBackendResult(result: ExecutorBackendResult): ExecutorBackendResult {";
+		alternate(entry, "src/eval/backend-helpers.ts", "export function toExecutorBackendResult(result: ExecutorBackendResult): ExecutorBackendResult {", anchor, anchor + "");
+	}
+
+	// src/task/executor.ts
+	{
+		const entry = entryFor("src/task/executor.ts", "import { sealScopeGrant,");
+		const anchor = `import {
+	AgentIdOwnedError,
+	AgentLifecycleManager,`;
+		alternate(entry, "src/task/executor.ts", "AgentIdOwnedError,", anchor, `import { sealScopeGrant, type ScopeGrant } from "../exec/settings";
+` + anchor);
+	}
+
+	// src/task/persisted-revive.ts
+	{
+		const entry = entryFor("src/task/persisted-revive.ts", "\t\t\t\tmakerScope,");
+		const anchor = `
+				root,
+`;
+		alternate(entry, "src/task/persisted-revive.ts", "extensionRoots: rpcSync(() => root.effectiveExtensionRoots),", anchor, anchor + `				makerScope,
+`);
+	}
+
+	// src/eval/py/kernel.ts
+	{
+		const entry = entryFor("src/eval/py/kernel.ts", "const scope = options.to");
+		const anchor = `const proc = Bun.spawn([runtime.pythonPath, "-u", scriptPath], {
+			// See probePythonKernelAvailability: survive a removed session cwd.
+			cwd: getSafeProjectCwd(options.cwd),`;
+		alternate(entry, "src/eval/py/kernel.ts", "if (process.platform === \"darwin\") spawnEnv.MallocLargeCache ??= \"0\";", anchor, `const scope = options.toolSession ? await scopeFor(options.toolSession) : undefined;
+		const launch = scope ? await (await scope.get()).launch([runtime.pythonPath, "-u", "-c", "import sys;__file__=sys.argv[1];source=sys.argv[2];sys.argv=[__file__];exec(compile(source,__file__,'exec'))", scriptPath, RUNNER_SCRIPT], options.cwd, spawnEnv) : undefined;
+		const proc = Bun.spawn(launch?.cmd ?? [runtime.pythonPath, "-u", scriptPath], {
+			cwd: launch?.cwd ?? getSafeProjectCwd(options.cwd),`);
+	}
+	{
+		const entry = entryFor("src/eval/py/kernel.ts", "{ cwd, signal: probeOpts");
+		const anchor = "{ cwd: getSafeProjectCwd(cwd), signal: probeOpts?.signal, timeoutMs: probeOpts?.timeoutMs },";
+		alternate(entry, "src/eval/py/kernel.ts", "// chdir into the session cwd fails.", anchor, "{ cwd: getSafeProjectCwd(cwd), signal: probeOpts?.signal, timeoutMs: probeOpts?.timeoutMs, scopeSession:probeOpts?.scopeSession },");
+	}
+
+	// New seams in the same downstream operations; the old layouts remain no-ops here.
+	{
+		const file = "src/eval/executor-base.ts", requires = "displayOutputs: EvalDisplayOutput[],", oldAnchor = "export interface KernelExecutionResult {";
+		const anchor = `	outcome: { exitCode: number | undefined; cancelled: boolean; stdinRequested: boolean },
+): KernelExecutionResult {
+	return {
+		exitCode: outcome.exitCode,`;
+		const patched = `	outcome: { exitCode: number | undefined; cancelled: boolean; stdinRequested: boolean; scriptError?: true },
+): KernelExecutionResult {
+	return {
+		exitCode: outcome.exitCode,
+		scriptError: outcome.scriptError,`;
+		EDITS.push({ file, requires, anchor, patched, marker: patched, alternates: [{ file, excludes: requires, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }] });
+	}
+	{
+		const file = "src/sdk.ts", requires = "// A fresh spawn (`expectedAgentRef: null`) refuses an id another agent holds", oldAnchor = "export async function createAgentSession(options: CreateAgentSessionOptions = {})";
+		const anchor = `	const resolvedAgentId = options.agentId ?? options.parentTaskPrefix ?? MAIN_AGENT_ID;
+	// A fresh spawn`;
+		const patched = `	let resolvedAgentId = options.agentId ?? options.parentTaskPrefix ?? MAIN_AGENT_ID;
+	// A fresh spawn`;
+		EDITS.push({ file, requires, anchor, patched, marker: patched, alternates: [{ file, excludes: requires, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }] });
+	}
+	{
+		const file = "src/tools/bash-interactive.ts", requires = "teardown?.();", oldAnchor = "export async function runInteractiveBashPty(";
+		const anchor = `			{ overlay: true },
+		);
+	} finally {`;
+		const patched = `			{ overlay: true },
+		);
+		if (sandbox) result.output += checkCueloSandboxGit(options.cwd);
+		return result;
+	} finally {`;
+		EDITS.push({ file, requires, anchor, patched, marker: patched, alternates: [{ file, excludes: requires, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }] });
+	}
+
+	// These anchors still matched 19.4.0; their patched text also needs Jinja.
+	{
+		const file = "src/prompts/tools/bash.md";
+		const entry = entryFor(file, "{{#if isWindows}}PowerShell logic:");
+		const patched = swap(swap(entry.patched, "{{#if isWindows}}", "{% if isWindows %}"), "{{/if}}", "{% endif %}");
+		alternate(entry, file, "{% if hasPty %}", entry.anchor, patched, "{% if isWindows %}PowerShell logic:");
+	}
+	{
+		const file = "src/prompts/tools/eval-helpers.md";
+		const entry = entryFor(file, "{{#if toolNames}}\nSession tools:");
+		alternate(entry, file, "{% if not autoProvision %}", entry.anchor, `</setup>
+{% if toolNames %}
+Session tools: {% for name in toolNames sep ", " %}{{ name }}{% endfor %}.
+{% endif %}
+{% for prelude in preludeSummaries %}
+{{ prelude.name }}: {{ prelude.summary }}
+{% endfor %}
+`);
+	}
+	{
+		// Npm now ships the real native-host types in the relay protocol.
+		const file = "src/tools/browser/relay/native-host.ts";
+		const anchor = 'import type { FromNativeHost, ToNativeHost } from "./protocol";';
+		alternate(entryFor(file, anchor), file, 'import { resolveSessionCwd } from "./panel-sessions";', anchor, anchor);
+	}
+
+	// The earlier bundled Bash candidates otherwise select their old-version no-ops.
+	{
+		const file = "dist/cli.js";
+		const priorBash = 'z2a=G({command:G("string"),';
+		const version = 'function Zte(e){return e==="__advisor.jsonl"';
+		const port = (priorAnchor, anchor = priorAnchor, rewrite = body => body) => {
+			const entries = EDITS.filter(entry => entry.file === file && entry.requires === priorBash && entry.anchor === priorAnchor);
+			if (entries.length !== 1) throw new Error(`19.4.0 bundled bash: ${priorAnchor}`);
+			const [entry] = entries;
+			alternate(entry, file, version, anchor, rewrite(entry.patched));
+		};
+		for (const [from, to, schema] of [
+			["z2a", "Mel", 'G("string")'], ["K2a", "Oel", '"string"'],
+			["v9u", "ykp", '"string"'], ["T9u", "bkp", '"string"'],
+		]) {
+			const prefix = `=G({command:${schema},`;
+			port(from + prefix, to + prefix, body => swap(body, from, to));
+		}
+		port("{command:t,timeout:n,name:r,ready:o,async:i,notify:s,pty:a},l,c,d,u){");
+		port("m=this.#i(e),h,g=B8e(p),", "m=this.#s(e),h,g=IJe(p),",
+			body => swap(swap(swap(body, "#i", "#s"), "KQe", "Ytt"), "B8e", "IJe"));
+		port("let{command:n,timeout:r}=e;if(r!==void 0");
+		port("await G0(n,{cwd:o.cwd,env:RH(", "await v0(n,{cwd:o.cwd,env:S0(",
+			body => swap(swap(swap(body, "G0", "v0"), "?nr(", "?pEn("), "RH(", "S0("));
+		for (const stable of [
+			'optionsArg("sh", rest[0], rest.slice(1), ["timeout"], "{ timeout }")',
+			"def sh(command: str, timeout: float | None = None) -> str:",
+			'        args = {"command": command}\n        if timeout is not None:',
+			"sh(command, timeout?); JS: await sh", "sh(command, timeout?) \\u2014 embedded",
+			"await sh(command, { timeout? })",
+		]) port(stable);
+		port("Each call starts in the session cwd with `set -e` off{{#if hasPty}}",
+			"Each call starts in the session cwd with `set -e` off{% if hasPty %}",
+			body => swap(body, "{{#if hasPty}}", "{% if hasPty %}"));
+		port('function XG(e){return`[exit code ${e}]`}', 'function Y6(e){return`[exit code ${e}]`}',
+			body => swap(body, "XG", "Y6"));
+		port('if(o&&!i?.text?.startsWith("[exit code "))s.push("",XG(r));',
+			'if(o&&!i?.text?.startsWith("[exit code "))s.push("",Y6(r));',
+			body => swap(body, "XG", "Y6"));
+	}
+
+	{
+		const file = "src/prompts/system/computer-use.md";
+		const entry = entryFor(file, "- After `BackgroundUnavailable`, follow the setting the error names");
+		const marker = "{% if ompTakeover %}";
+		const prior = entry.alternates.find(candidate => candidate.requires === "{{#if ompTakeover}}");
+		if (!prior) throw new Error("19.4.0: missing computer takeover guidance");
+		alternate(entry, file, marker, prior.anchor, prior.patched, prior.marker);
+	}
+
+	// A bare shell call is not user approval to mount, authenticate or change an MCP server.
+	// Keep the pre-19.4 namespace set on both the SDK and bundled CLI paths.
+	{
+		const addFor = (file, requires, oldAnchor, anchor, patched) => {
+			EDITS.push({ file, requires, anchor, patched, marker: patched,
+				alternates: [{ file, excludes: requires, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }] });
+		};
+		const bash = "src/tools/bash.ts";
+		const source = "return this.session.mcpManager !== undefined && this.session.enableMCP !== false;";
+		addFor(bash, "get #mcpEnabled(): boolean {", "export class BashTool", source,
+			"return false; // CUELO: MCP control requires an explicit user-approved route.");
+		const cli = "dist/cli.js";
+		const bundled = "get#n(){return this.session.mcpManager!==void 0&&this.session.enableMCP!==!1}";
+		addFor(cli, 'function Zte(e){return e==="__advisor.jsonl"', 'getAllToolNames(){return this.#d.getAllToolNames()}',
+			bundled, "get#n(){return!1/* CUELO: no shell MCP control */}");
+	}
+
+	// A manual reconnect takes ownership from request selection. Refresh may expose it
+	// again, but never lift an eval hold or bypass the user's explicit tool ceiling.
+	{
+		const file = "src/session/session-tools.ts";
+		const allowed = " && this.#host.allowsDiscoveredTool(name)";
+		const held = " && !heldInactive.has(name)";
+		const previous = " && !previousMcpTools.has(name)";
+		const prefix = "!vibeActive && this.#mcpManagerToolNames.has(name)";
+		const entry = entryFor(file, prefix + previous + allowed);
+		const marker = "const MCP_INSTRUCTIONS_NOTICE_MESSAGE_TYPE";
+		alternate(entry, file, marker, marker, marker); // Consolidated into the enclosing refresh edit below.
+		const hold = entryFor(file, "\t\t// Held servers (connected from eval) keep each tool's previous state instead of activating.");
+		const prior = hold.alternates.find(candidate => candidate.patched.includes(previous + held));
+		if (!prior) throw new Error("19.4.0: missing MCP refresh hold");
+		alternate(hold, file, marker, prior.anchor, swap(prior.patched, previous + held, allowed + held));
+	}
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

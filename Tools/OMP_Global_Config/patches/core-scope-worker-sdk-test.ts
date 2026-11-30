@@ -37,7 +37,9 @@ const {SessionManager}=await import(join(source,'session/session-manager.ts'));
 const {createAgentSession}=await import(join(source,'sdk.ts'));
 const {getBundledModel}=await import(join(packages,'pi-catalog/src/models.ts'));
 const {probeDaemon,closeDaemonClient}=await import(join(source,'daemon/client.ts'));
-const {runO2ctlCommand}=await import(join(source,'launch/o2ctl-command.ts'));
+// 19.4.0 moved the command router into its own o2ctl module.
+const o2ctlSource = existsSync(join(source, 'o2ctl/index.ts')) ? 'o2ctl/index.ts' : 'launch/o2ctl-command.ts';
+const {runO2ctlCommand}=await import(join(source,o2ctlSource));
 const {startService,listServices}=await import(join(source,'launch/services.ts'));
 const {executeBash}=await import(join(source,'exec/bash-executor.ts'));
 const {ScopeAdmission}=await import('../agent/extensions/command-guard/scope-admission');
@@ -57,7 +59,7 @@ try {
   do{client=await probeDaemon();if(client)break;await Bun.sleep(25)}while(Date.now()<deadline);
   assert.equal(client?.welcome.daemon.pid,daemon.pid,'must use our private daemon');
   sleeper=Bun.spawn(['/bin/sleep','30'],{stdin:'ignore',stdout:'ignore',stderr:'ignore'});
-  const ctl=(argv:string[])=>runO2ctlCommand(main,{name:'o2ctl',argv,cwd,stdin:''});
+  const ctl=(argv:string[])=>runO2ctlCommand(main,{name:'o2ctl',argv,cwd,stdin:''},...(o2ctlSource.startsWith('o2ctl/')?[{services:true,mcp:false}]:[]));
   for(const args of [['services','add','fixtureAdopt',String(sleeper.pid)],['services','ls']])assert.match((await ctl(args)).stdout,new RegExp(`pid ${sleeper.pid}\\b`));
   await ctl(['services','stop','fixtureAdopt']); await sleeper.exited;
   console.log('Main adopted, listed and stopped the original fixture PID');
