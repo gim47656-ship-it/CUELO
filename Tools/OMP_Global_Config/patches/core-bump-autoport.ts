@@ -392,8 +392,15 @@ function main() {
   const protectedPaths = [input, defaultPatch, resolve(survey)];
   checkDestination(destination, [...protectedPaths, ...(jsonPath ? [jsonPath] : [])]);
   if (jsonPath) checkDestination(jsonPath, [...protectedPaths, destination]);
-  const report = JSON.parse(readFileSync(survey, "utf8")) as Survey;
-  if (report.old !== old || report.new !== next || !Array.isArray(report.anchors?.issues)) throw new Error("Survey versions or issue list do not match the CLI arguments");
+  const report: Survey = JSON.parse(readFileSync(survey, "utf8"));
+  if (report?.old !== old || report.new !== next || !Array.isArray(report.anchors?.issues)) throw new Error("Survey versions or issue list do not match the CLI arguments");
+  for (const [i, issue] of report.anchors.issues.entries()) {
+    const field = !Number.isSafeInteger(issue?.index) || issue.index < 0 ? "index"
+      : !unresolved.has(issue.status) ? "status"
+      : (["file", "oldFile", "identity"] as const).find(key => typeof issue[key] !== "string")
+        ?? (!Array.isArray(issue.hunks) || issue.hunks.some(h => typeof h?.text !== "string") ? "hunks" : undefined);
+    if (field) throw new Error(`Invalid survey anchors.issues[${i}].${field}; rerun the survey`);
+  }
   const bytes = readFileSync(input);
   const source = bytes.toString("utf8");
   if (!Buffer.from(source, "utf8").equals(bytes)) throw new Error("Input patch must be UTF-8");

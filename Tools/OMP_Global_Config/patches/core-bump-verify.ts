@@ -513,8 +513,20 @@ class Verification {
 		}
 		const seconds = secondsSince(started);
 		console.log(`Total: ${seconds.toFixed(1)}s; ${failures.length} new failure(s)`);
+		const failed = [...new Set(failures.map(f => f.stage))];
+		const scope = this.options.selected.length === stages.length ? "full" : "partial";
+		const verdict = failed.length ? "failed" : scope === "full" ? "full-pass" : "partial-pass";
+		const nextCommand = verdict === "full-pass" ? null : [
+			"bun", `${harnessPath}/patches/core-bump-verify.ts`, "--old", this.options.old, "--new", this.options.next,
+			"--cache", this.options.cache, "--jobs", String(this.options.jobs),
+			...(failed.length ? ["--stages", failed.join(",")] : []),
+			...(this.options.liveCopy && (!failed.length || failed.includes("roundtrip")) ? ["--live-copy"] : []),
+			...(failed.length && this.options.testFile ? ["--test-file", this.options.testFile] : []),
+		];
+		console.log(`Verification: ${verdict} (${this.options.selected.join(", ")})`);
+		if (nextCommand) console.log(`${failed.length ? "After fixing the failure, retry" : "For full verification"}: ${nextCommand.map(arg => /^[\w./,+:-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(" ")}`);
 		if (json) this.writeJson(json, { old: this.options.old, new: this.options.next,
-			logs: this.logs, seconds, stages: this.results, newFailures: failures.length });
+			logs: this.logs, seconds, stages: this.results, newFailures: failures.length, scope, verdict, nextCommand });
 		return failures.length ? 1 : 0;
 	}
 }
