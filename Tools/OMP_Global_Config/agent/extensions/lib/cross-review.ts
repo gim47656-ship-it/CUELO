@@ -152,9 +152,9 @@ export function isDocFile(path: string): boolean {
 // git이 바이너리로 본 이 확장자의 파일은 사람이 읽는 실행 코드가 아니다(이미지·미디어·오피스·글꼴). 실행 파일·라이브러리는 그대로 코드다.
 const BINARY_ASSET = /\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|psd|pdf|docx|xlsx|pptx|hwpx|odt|ods|odp|mp3|wav|ogg|flac|mp4|webm|mov|avi|woff2?|ttf|otf|eot)$/i;
 
-/** 게이트가 보는 대상인가: 경로가 코드이고, 주석만 바뀐 TS/JS나 버전 문자열만 바뀐 수정으로 증명되지 않았고, 바이너리 자산이 아니다. */
-export function isGateTarget(change: Pick<ChangedFile, "path" | "binary" | "commentOnly" | "versionOnly">): boolean {
-  if (!isCodeFile(change.path) || change.commentOnly || change.versionOnly) return false;
+/** 게이트가 보는 대상인가: 경로가 코드이고, 주석만 바뀐 TS/JS·버전 문자열만 바뀐 수정·커밋된 파일의 바이트 그대로인 사본으로 증명되지 않았고, 바이너리 자산이 아니다. */
+export function isGateTarget(change: Pick<ChangedFile, "path" | "binary" | "commentOnly" | "versionOnly" | "copyOnly">): boolean {
+  if (!isCodeFile(change.path) || change.commentOnly || change.versionOnly || change.copyOnly) return false;
   return !(change.binary && BINARY_ASSET.test(change.path.replaceAll("\\", "/")));
 }
 
@@ -292,6 +292,24 @@ const VB_COMMENT_LINE = /^\s*(?:'|rem(?:\s|$))/i;
 // 그래서 이 파일들의 device-io는 단어가 아니라 실제 연결을 여는 호출 모양만 센다(2026-10-27 사용자 지적). 서버 코드가 섞이는 .cshtml 등은 그대로다.
 const BROWSER_MARKUP_FILE = /\.(?:html?|xhtml)$/i;
 const DEVICE_IO_CALL = new RegExp(DEVICE_IO_CALL_SOURCE);
+// credentials-auth도 화면 이름만으로는 인증 처리가 아니다(2026-11-30 사용자 지적: 목업 HTML의 `.password-note` 선택자, WinForms 디자이너의
+// `"PassWord 입력"` 라벨이 걸렸다). 브라우저 HTML에서는 앞 속성들이 모두 제 모양으로 끝난 태그 안의 UI 속성 값(여러 줄 태그는 `>`로 끝나는 속성만의 줄),
+// 그리고 `{`와 CSS 선언으로 이어지는 하이픈 붙은 CSS 선택자를, 디자이너 파일에서는 문자열 문구를 빼고 다시 맞춘다. 이벤트 속성 값 안의 스크립트,
+// 스크립트의 속성 접근(`form.password`)과 `querySelector(".password-input")` 같은 호출은 그대로 센다.
+const DESIGNER_FILE = /\.designer\.(?:vb|cs)$/i;
+const HTML_ATTR = String.raw`[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?`;
+const UI_ATTR = String.raw`(?:class|id|for|name|type|autocomplete|placeholder|title|aria-[\w-]+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+)`;
+const UI_ATTRIBUTE = new RegExp(String.raw`(?<=<[A-Za-z][\w-]*(?:\s+${HTML_ATTR})*\s+)${UI_ATTR}`, "gi");
+const TAG_TAIL = new RegExp(String.raw`^\s*(?:${HTML_ATTR}\s+)*${HTML_ATTR}\s*\/?>`);
+const TAG_TAIL_UI = new RegExp(String.raw`(?<![\w:-])${UI_ATTR}`, "gi");
+const CSS_HYPHEN_NAME = /[.#]\w*(?:-\w+)+(?=(?:[^"'(){};?:=]|:{1,2}[\w-]+)*\{\s*(?:[\w-]+\s*:|\}|$))/g;
+
+function credentialText(path: string, text: string, vb: boolean): string {
+  if (DESIGNER_FILE.test(path)) return stripStringLiterals(text, vb);
+  if (!BROWSER_MARKUP_FILE.test(path)) return text;
+  const tail = TAG_TAIL.exec(text)?.[0] ?? "";
+  return (tail.replace(TAG_TAIL_UI, "") + text.slice(tail.length)).replace(UI_ATTRIBUTE, "").replace(CSS_HYPHEN_NAME, "");
+}
 
 // 보간 문자열(Python f-string, C#·VB `$"`)의 `{…}` 안은 문자열이 아니라 실행식이다(공개 이슈 #53). 접두사는 따옴표 바로 앞에서 읽는다.
 const PY_FSTRING_PREFIX = /(?<![\w$])(?:[fF][rR]?|[rR][fF])$/;
@@ -444,6 +462,7 @@ export function detectMarkers(path: string, lines: readonly ChangedLine[]): Mark
     for (const marker of MARKERS) {
       if (!marker.line.test(text)) continue;
       if (marker.id === "device-io" && !(BROWSER_MARKUP_FILE.test(normalized) ? DEVICE_IO_CALL : marker.line).test(stripStringLiterals(text, vb))) continue;
+      if (marker.id === "credentials-auth" && !marker.line.test(credentialText(normalized, text, vb))) continue;
       hits.push({ trigger: marker.id, line, removed, text: text.trim().slice(0, 100) });
     }
   }
@@ -932,6 +951,10 @@ export interface ChangedFile {
   commentOnly?: true;
   /** HEAD 대비 semver 문자열만 바뀐 수정일 때만 true(versionOnlyChange). 게이트 대상이 아니다. */
   versionOnly?: true;
+  /** HEAD(심사 기준 커밋)에 있는 파일과 바이트가 같은 사본이거나, 이 변경에서 새 경로로 옮긴 원본일 때만 true(copyOrigin·markMoves). 게이트 대상이 아니다. */
+  copyOnly?: true;
+  /** 커밋된 파일을 복사해 고친 새 파일의 원본 경로. changedLines는 이 원본과 달라진 줄이다. */
+  copiedFrom?: string;
   /** marker 판정에 쓰는 바뀐 줄. 새 파일은 전체, 수정은 추가·삭제 줄, 파일 삭제는 HEAD 내용이 삭제 줄이다. */
   changedLines: ChangedLine[];
   /** Advisory inventory can count a file without materializing its marker lines. */
@@ -946,6 +969,105 @@ function numbered(content: string): string {
   return content.replace(/\r\n/g, "\n").split("\n").map((line, index) => `${index + 1}: ${line}`).join("\n");
 }
 
+// ── 복사한 파일 ──────────────────────────────────────────────────────────────
+// 2026-11-30 사용자 지적: 레거시 프로젝트 폴더를 복사해 새 버전 폴더를 만들면(G45 압입기, 코드 162파일 61,966줄) 실제로 고친 2파일 대신 복사본 전체가
+// 새로 쓴 코드로 잡혀, 원래 있던 줄의 marker와 크기 기준으로 검토를 요구했다. 그래서 새 파일이 커밋된 파일의 사본이면 원본과 다른 줄만 변경으로 센다.
+// 같은 바이트면 경로와 무관하게 사본이다. 고친 사본은 같은 파일 이름의 후보 중 원본과 다른 줄이 가장 적고, 새로 쓴 줄이 새 파일 줄의 절반 이하인 것이다.
+// 바이트가 다르면 바뀐 줄이 없어 보여도(BOM·줄 끝만 다름) 게이트 대상으로 남는다.
+
+interface TreeIndex { byBlob: Map<string, string>; byPath: Map<string, string>; byName: Map<string, { path: string; blob: string }[]> }
+const MAX_COPY_CANDIDATES = 20;
+
+async function treeIndex(exec: Exec, git: string, root: string, revision: string): Promise<TreeIndex> {
+  const listed = await exec(git, ["ls-tree", "-r", "-z", "--full-tree", revision], { cwd: root });
+  if (listed.code !== 0) throw new Error(`git ls-tree ${revision} failed: ${(listed.stderr || listed.stdout).trim()}`);
+  const index: TreeIndex = { byBlob: new Map(), byPath: new Map(), byName: new Map() };
+  for (const entry of listed.stdout.split("\0")) {
+    const match = /^(?:100644|100755) blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
+    if (!match) continue;
+    const blob = match[1]!;
+    const path = match[2]!;
+    if (!index.byBlob.has(blob)) index.byBlob.set(blob, path);
+    index.byPath.set(path, blob);
+    const name = path.split("/").at(-1)!;
+    const same = index.byName.get(name);
+    if (same) same.push({ path, blob }); else index.byName.set(name, [{ path, blob }]);
+  }
+  return index;
+}
+
+interface CopyOrigin { from: string; exact: boolean; changedLines: ChangedLine[] }
+
+/** 두 경로가 앞쪽 폴더와 뒤쪽 폴더(파일 이름 제외)에서 겹치는 마디 수. 같은 이름 후보가 수백 개인 아카이브에서 형제 폴더의 원본을 먼저 본다. */
+function pathCloseness(path: string, other: string): number {
+  const a = path.split("/");
+  const b = other.split("/");
+  const limit = Math.min(a.length, b.length) - 1;
+  let head = 0;
+  while (head < limit && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < limit - head && a[a.length - 2 - tail] === b[b.length - 2 - tail]) tail++;
+  return head + tail;
+}
+
+/**
+ * 새 파일(BOM을 뗀 text; 바이너리는 null)이 index 트리에 있던 파일의 사본이면 그 원본과, 원본과 달라진 줄. exactBlob은 바이트가 그대로임을
+ * 부르는 쪽이 확인한 blob이다(커밋된 객체, 또는 필터를 끈 해시가 같은 작업 트리 내용). 없으면 같은 바이트 판정을 하지 않는다.
+ */
+async function copyOrigin(exec: Exec, git: string, root: string, index: TreeIndex, path: string, exactBlob: string | undefined, text: string | null): Promise<CopyOrigin | undefined> {
+  const same = exactBlob === undefined ? undefined : index.byBlob.get(exactBlob);
+  if (same !== undefined && same !== path) return { from: same, exact: true, changedLines: [] };
+  if (text === null) return undefined;
+  const seen = new Set<string>();
+  const candidates = (index.byName.get(path.split("/").at(-1)!) ?? [])
+    .filter((item) => item.path !== path)
+    .map((item) => ({ ...item, score: pathCloseness(path, item.path) }))
+    .sort((left, right) => right.score - left.score)
+    .filter((item) => !seen.has(item.blob) && seen.add(item.blob))
+    .slice(0, MAX_COPY_CANDIDATES);
+  const lineCount = text.split("\n").length - Number(text.endsWith("\n"));
+  let best: CopyOrigin | undefined;
+  for (const candidate of candidates) {
+    const shown = await exec(git, ["cat-file", "blob", candidate.blob], { cwd: root });
+    if (shown.code !== 0) continue;
+    const before = shown.stdout.replace(/^\uFEFF/, "");
+    const lines = changedLinesBetween(before, text);
+    if (lines.filter((line) => !line.removed).length * 2 > lineCount || (best && lines.length >= best.changedLines.length)) continue;
+    best = { from: candidate.path, exact: false, changedLines: markBlockComments(path, lines, text, before) };
+  }
+  return best;
+}
+
+/**
+ * 이 변경에서 옮긴 파일: 새 파일이 지운 원본을 원본으로 삼았거나(copiedFrom), 바이트 그대로인 새 파일(또는 심사에서 빠지는 경로에 더해진 커밋 blob,
+ * extraAdded)이 지운 원본의 blob을 이어받았으면 지운 쪽은 사본으로 본다. 새 파일 하나는 지운 파일 하나만 이어받는다. 고친 내용은 새 파일 쪽에 남는다.
+ */
+function markMoves(changes: ChangedFile[], deletedBlob: (path: string) => string | undefined, extraAdded: readonly string[] = []): void {
+  const deleted = new Map(changes.filter((change) => change.status === "deleted").map((change) => [change.path, change] as const));
+  if (deleted.size === 0) return;
+  const claim = (change: ChangedFile) => {
+    deleted.delete(change.path);
+    change.copyOnly = true;
+    change.changedLines = [];
+    change.changedLineCount = 0;
+  };
+  const pool = new Map<string, number>();
+  const offer = (blob: string) => pool.set(blob, (pool.get(blob) ?? 0) + 1);
+  for (const change of changes) {
+    if (change.status !== "added" || !change.copiedFrom) continue;
+    const source = deleted.get(change.copiedFrom);
+    if (source) claim(source); else if (change.copyOnly) offer(change.blob);
+  }
+  for (const blob of extraAdded) offer(blob);
+  for (const change of [...deleted.values()]) {
+    const blob = deletedBlob(change.path);
+    const left = blob === undefined ? 0 : pool.get(blob) ?? 0;
+    if (left === 0) continue;
+    pool.set(blob!, left - 1);
+    claim(change);
+  }
+}
+
 /**
  * 지정 파일 중 HEAD 대비 바뀐 것을 모은다. 안 바뀐 파일은 unchanged로 따로 돌려준다(이미 커밋된 파일을 다시 보내는
  * resume-push 경로가 게이트에 걸리지 않게 하는 근거다). 경로는 literal로 다룬다.
@@ -957,6 +1079,8 @@ export async function collectChanges(exec: Exec, git: string, root: string, path
   const states = new Map<string, string>();
   for (const entry of status.stdout.split("\0")) if (entry.length > 3) states.set(entry.slice(3), entry.slice(0, 2));
   const hasHead = (await exec(git, ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root })).code === 0;
+  let headTree: TreeIndex | undefined;
+  const headIndex = async () => headTree ??= await treeIndex(exec, git, root, "HEAD");
 
   const unchanged: string[] = [];
   const pending: { path: string; kind: ChangedFile["status"] }[] = [];
@@ -1010,7 +1134,12 @@ export async function collectChanges(exec: Exec, git: string, root: string, path
         if (text.endsWith("\n")) lines.pop();
         changedLines = markBlockComments(path, lines.map((line, index) => ({ line: index + 1, text: line })), text, null);
       }
-      changed.push({ path, status: kind, blob, binary, changedLines, changedLineCount: changedLines.length, text: binary ? "" : numbered(text), content });
+      // 같은 바이트 판정은 필터(줄 끝 정규화·clean)를 끈 해시가 blob과 같을 때만 한다: 필터가 지운 차이가 있으면 작업 트리 바이트는 원본과 다르다.
+      const index = hasHead ? await headIndex() : undefined;
+      const raw = index?.byBlob.has(blob) ? await exec(git, ["hash-object", "--no-filters", "--stdin"], { cwd: root, stdin: content }) : undefined;
+      const origin = index ? await copyOrigin(exec, git, root, index, path, raw?.code === 0 && raw.stdout.trim() === blob ? blob : undefined, binary ? null : text) : undefined;
+      if (origin) changedLines = origin.changedLines;
+      changed.push({ path, status: kind, blob, binary, ...(origin?.exact ? { copyOnly: true as const } : {}), ...(origin ? { copiedFrom: origin.from } : {}), changedLines, changedLineCount: changedLines.length, text: binary ? "" : numbered(text), content });
       continue;
     }
     const diff = await run(["diff", "HEAD", "--full-index", ...diffOptions, "-U12", "--", path]);
@@ -1036,6 +1165,10 @@ export async function collectChanges(exec: Exec, git: string, root: string, path
       versionOnly = head.code === 0 && !commentOnly && versionCandidate && versionOnlyChange(head.stdout, now);
     }
     changed.push({ path, status: kind, blob, binary: isBinary, ...(commentOnly ? { commentOnly: true as const } : {}), ...(versionOnly ? { versionOnly: true as const } : {}), changedLines, changedLineCount: lines.length, text: diff.stdout, content });
+  }
+  if (hasHead && changed.some((change) => change.status === "deleted") && changed.some((change) => change.status === "added")) {
+    const index = await headIndex();
+    markMoves(changed, (path) => index.byPath.get(path));
   }
   return { changed, unchanged };
 }
@@ -1180,8 +1313,9 @@ export function coveredBlobs(records: readonly CrossReviewLedgerRecord[], root: 
 }
 
 /**
- * 같은 저장소에서 통과한 resolve 기록이 덮은 blob → 그 blob을 덮은 (경로, 통과) 목록. 경로가 달라도 같은 바이트면 그 통과가 덮은 것으로 본다
- * (사용자 결정 2026-11-19: 통과 기록이 있는 같은 바이트만, HEAD에 있다는 것만으로는 아님). 저장소 구분은 passedResolvesInRoot를 따른다.
+ * 같은 저장소에서 통과한 resolve 기록이 덮은 blob → 그 blob을 덮은 (경로, 통과) 목록. 경로가 달라도 같은 바이트면 그 통과가 덮은 것으로 본다.
+ * 저장소 구분은 passedResolvesInRoot를 따른다. 커밋된 파일의 사본은 통과 기록과 무관하게 copyOrigin이 게이트에서 뺀다(2026-11-30 사용자 결정이
+ * 2026-11-19의 「통과 기록이 있는 같은 바이트만, HEAD에 있다는 것만으로는 아님」을 대체했다).
  */
 export function passedBlobsInRoot(records: readonly CrossReviewLedgerRecord[], root: string): Map<string, { path: string; pass: CoveringPass }[]> {
   const byBlob = new Map<string, { path: string; pass: CoveringPass }[]>();
@@ -1307,7 +1441,7 @@ export function reviewRequirements(changes: readonly ChangedFile[], highRisk: It
     : undefined;
   const declared = new Set(highRisk);
   const signals = new Map<string, Set<HidingLeadKind>>();
-  for (const lead of detectHidingLeads(changes.filter((change) => !isDocFile(change.path) && !change.binary)
+  for (const lead of detectHidingLeads(changes.filter((change) => !isDocFile(change.path) && !change.binary && !change.copyOnly)
     .map(({ path, status, changedLines, text }) => ({ path, status, changedLines, diff: status === "modified" ? text : undefined })))) {
     const kinds = signals.get(lead.path);
     if (kinds) kinds.add(lead.kind); else signals.set(lead.path, new Set([lead.kind]));
@@ -1481,11 +1615,17 @@ async function committedGate(options: GateOptions, exec: Exec, range: BaseRange)
   const entries = (await read([...diff, "--raw", "-z", "--no-abbrev", baseSha, headSha, "--"])).split("\0");
   if (entries.pop() !== "" || entries.length % 2) throw new CrossReviewRefusal("Incomplete committed change inventory.");
   const changes: ChangedFile[] = [];
+  const deletedBlobs = new Map<string, string>();
+  const excludedAdded: string[] = [];
+  let baseTree: TreeIndex | undefined;
   for (let i = 0; i < entries.length; i += 2) {
     const path = entries[i + 1]!;
     const meta = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) ([AMDT])$/.exec(entries[i]!);
     if (!path || path.includes("\uFFFD") || !meta) throw new CrossReviewRefusal("Unrecognised path or delta in committed change inventory.");
-    if (isDocFile(path) || GENERATED_FILE.test(path)) continue;
+    if (isDocFile(path) || GENERATED_FILE.test(path)) {
+      if (meta[5] === "A") excludedAdded.push(meta[4]!);
+      continue;
+    }
     if (hardSecretPath(path)) throw new CrossReviewRefusal("A committed change is excluded from review by the sensitive-path policy.");
     const [, oldMode, newMode, old, next, kind] = meta;
     const patch = await read([...diff, "-U12", baseSha, headSha, "--", path]);
@@ -1494,12 +1634,18 @@ async function committedGate(options: GateOptions, exec: Exec, range: BaseRange)
     const regular = ["000000", "100644", "100755"].includes(oldMode!) && ["000000", "100644", "100755"].includes(newMode!);
     const text = async (id: string) => !regular || binary || /^0+$/.test(id) ? null : read(["cat-file", "blob", id]);
     const [before, after] = await Promise.all([text(old!), text(next!)]);
-    const changedLines = markBlockComments(path, parseChangedLines(patch), after, before);
+    const origin = status === "added" && regular
+      ? await copyOrigin(exec, git, root, baseTree ??= await treeIndex(exec, git, root, baseSha), path, next!, binary || after === null ? null : after.replace(/^\uFEFF/, ""))
+      : undefined;
+    if (status === "deleted") deletedBlobs.set(path, old!);
+    const changedLines = origin ? origin.changedLines : markBlockComments(path, parseChangedLines(patch), after, before);
     const trivial = oldMode === newMode && before !== null && after !== null && !before.includes("\uFFFD") && !after.includes("\uFFFD");
     changes.push({ path, status, blob: status === "deleted" ? DELETED_BLOB : next!, binary, changedLines, text: patch, content: null,
+      ...(origin?.exact ? { copyOnly: true as const } : {}), ...(origin ? { copiedFrom: origin.from } : {}),
       ...(trivial && versionOnlyChange(before!, after!) ? { versionOnly: true } : {}),
       ...(trivial && /\.[cm]?[jt]sx?$/i.test(path) && commentOnlyEdit(path, before!, after!, changedLines) ? { commentOnly: true } : {}) });
   }
+  markMoves(changes, (path) => deletedBlobs.get(path), excludedAdded);
   const records = readCrossReviewRecords(options.ledgerPath);
   const inputs = new Map<string, string>();
   for (const path of boundInputPaths(changes, records, false, root)) {
@@ -1568,6 +1714,27 @@ async function cumulativeSize(exec: Exec, git: string, root: string, selected: r
   const contents = async (blob: string) => blob === DELETED_BLOB ? null : read(["cat-file", "blob", blob]);
   const textLines = (text: string) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
   const result: CumulativeSize = { files: 0, lines: 0, base: base.slice(0, 12) };
+  // 갈래에서 새로 생긴 코드 파일의 시작점 원본. 같은 바이트는 커밋된 blob(작업 트리에서 다시 바뀌었으면 collectChanges가 바이트로 확인한 사본)만 믿는다.
+  // 갈래에서 지운 파일은 새로 생긴 파일이 그것을 원본으로 삼았을 때만 옮김이다(같은 내용이 다른 곳에 남아 있다는 것만으로는 아니다).
+  const origins = new Map<string, CopyOrigin>();
+  let baseTree: TreeIndex | undefined;
+  for (const [path, delta] of history) {
+    if (delta.before !== DELETED_BLOB || delta.head === DELETED_BLOB || !/^(?:100644|100755)$/.test(delta.newMode)) continue;
+    const change = current.get(path);
+    if (change?.status === "deleted") continue;
+    // 작업 트리 내용은 필터를 끈 해시가 blob과 같을 때만 시작점 파일과 바이트가 같다고 본다(collectChanges와 같은 기준).
+    const tree = baseTree ??= await treeIndex(exec, git, root, base);
+    let exact = change ? undefined : delta.head;
+    if (change?.content && tree.byBlob.has(change.blob)) {
+      const raw = await exec(git, ["hash-object", "--no-filters", "--stdin"], { cwd: root, stdin: change.content });
+      if (raw.code === 0 && raw.stdout.trim() === change.blob) exact = change.blob;
+    }
+    const binary = change ? change.binary : (await read([...diff, "--numstat", base, head, "--", path])).startsWith("-\t-\t");
+    const text = binary ? null : change ? change.content?.toString("utf8") ?? null : await contents(delta.head);
+    const origin = await copyOrigin(exec, git, root, baseTree ??= await treeIndex(exec, git, root, base), path, exact, text === null ? null : text.replace(/^\uFEFF/, ""));
+    if (origin) origins.set(path, origin);
+  }
+  const movedFrom = new Set([...origins.values()].map((origin) => origin.from));
   for (const path of paths) {
     const delta = history.get(path);
     const change = current.get(path);
@@ -1593,7 +1760,7 @@ async function cumulativeSize(exec: Exec, git: string, root: string, selected: r
     if (!delta && from === undefined) {
       // Path has the same content at the branch point and HEAD; use the already collected diff.
       const lines = change!.binary ? 0 : (change!.changedLineCount ?? change!.changedLines.length);
-      if (lines || change!.binary || change!.status === "deleted") result.files++;
+      if (lines || change!.binary || change!.status === "deleted" || change!.copiedFrom) result.files++;
       result.lines += lines;
       continue;
     }
@@ -1613,12 +1780,16 @@ async function cumulativeSize(exec: Exec, git: string, root: string, selected: r
       }
     }
     if (from === now) continue;
+    const origin = from === DELETED_BLOB ? origins.get(path) : undefined;
+    if (origin?.exact || (now === DELETED_BLOB && !change && movedFrom.has(path))) continue;
     const binary = historicalBinary || change?.binary === true;
     let lines = 0;
     if (!binary) {
       if (!regular) {
         // Gitlinks have mode/commit IDs, not blobs. Their patch supplies the count.
         lines = historicalLines.length + (change?.changedLines.length ?? 0);
+      } else if (origin) {
+        lines = origin.changedLines.length;
       } else {
         const before = from === delta?.before && baseText !== undefined ? baseText : await contents(from!);
         const after = change ? change.content?.toString("utf8") ?? null : headText !== undefined ? headText : await contents(now);
@@ -1627,7 +1798,7 @@ async function cumulativeSize(exec: Exec, git: string, root: string, selected: r
           : !change && from === delta?.before ? historicalLines.length : changedLinesBetween(before, after).length;
       }
     }
-    if (lines || binary || now === DELETED_BLOB) result.files++;
+    if (lines || binary || now === DELETED_BLOB || origin) result.files++;
     result.lines += lines;
   }
   return result;

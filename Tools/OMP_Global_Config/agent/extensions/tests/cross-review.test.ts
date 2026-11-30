@@ -160,6 +160,21 @@ describe("marker", () => {
     expect(hit("export const add = (a: number, b: number) => a + b;")).toEqual([]);
   });
 
+  test("화면 이름의 password는 credentials-auth가 아니고, 스크립트·VB 코드의 접근은 그대로 잡는다", () => {
+    expect(hit(".settings-actions .password-note{padding:0;font-size:22px}", "mock/a.html")).toEqual([]);
+    expect(hit("<input type=\"password\" class=\"login-password\" placeholder=\"Password\">", "mock/a.html")).toEqual([]);
+    expect(hit("const pw = form.password.value;", "mock/a.html")).toContain("credentials-auth");
+    expect(hit("Me.labCapPassInput.Text = \"PassWord 입력\"", "App/FrmSetUpLogIn.designer.vb")).toEqual([]);
+    expect(hit("_config.Password = _new.Text", "App/Dialogs.vb")).toContain("credentials-auth");
+    expect(hit("<input type=password>", "mock/a.html")).toEqual([]);
+    expect(hit("input.password-note { color: red }", "mock/a.html")).toEqual([]);
+    expect(hit("<script>const delta = form .password-offset;</script>", "mock/a.html")).toContain("credentials-auth");
+    expect(hit("const pw = document.querySelector(\".password-input\").value;", "mock/a.html")).toContain("credentials-auth");
+    expect(hit("<button onclick=\"id=password\">", "mock/a.html")).toContain("credentials-auth");
+    expect(hit("const args = [form.password-offset,", "mock/a.html")).toContain("credentials-auth");
+    expect(hit("  type=password>", "mock/a.html")).toEqual([]);
+  });
+
   test("diff에서는 추가·삭제 줄을 모두 보고 줄 번호는 각각 새·이전 파일 기준이다", () => {
     const diff = ["diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1,3 +1,3 @@", " keep", "-fs.rmSync(old)", "+const x = 1;", " tail"].join("\n");
     const lines = parseChangedLines(diff);
@@ -1272,6 +1287,170 @@ describe("게이트", () => {
     expect((await runGate(gateOptions(env, { files: ["notes.md"] }))).decision?.required).toEqual([]);
   });
 
+  test("copied legacy folders count only lines that differ from the committed source", async () => {
+    const env = repo();
+    const body = (tag: string) => Array.from({ length: 30 }, (_, i) => `    Dim ${tag}${i} As Integer = ${i}\n`).join("");
+    mkdirSync(join(env.work, "v1"));
+    writeFileSync(join(env.work, "v1", "Setup.vb"), `Module Setup\n    Sub Wipe(p As String)\n        File.Delete(p)\n        Dim t = File.ReadAllLines(p, Encoding.Default)\n    End Sub\n${body("s")}End Module\n`);
+    for (const name of ["A.vb", "B.vb", "Main.vb"]) writeFileSync(join(env.work, "v1", name), `Module M\n${body(name[0]!)}End Module\n`);
+    sh(env.work, "add", "v1");
+    sh(env.work, "commit", "-qm", "v1");
+    cpSync(join(env.work, "v1"), join(env.work, "v2"), { recursive: true });
+    const main = join(env.work, "v2", "Main.vb");
+    writeFileSync(main, readFileSync(main, "utf8").replace("M5 As Integer = 5", "M5 As Integer = 55"));
+    const files = ["Setup.vb", "A.vb", "B.vb", "Main.vb"].map((name) => `v2/${name}`);
+    expect((await runGate(gateOptions(env, { files }))).decision?.required).toEqual([]);
+    // 고친 파일만 크기 집계에 든다: Main(1줄 바꿈)·A·B(각 1줄 바꿈)는 3파일 6줄이고, 바이트 그대로인 Setup.vb는 빠진다.
+    for (const name of ["A", "B"]) {
+      const path = join(env.work, "v2", `${name}.vb`);
+      writeFileSync(path, readFileSync(path, "utf8").replace(`${name}1 As Integer = 1`, `${name}1 As Integer = 11`));
+    }
+    const sized = await runGate(gateOptions(env, { files })).catch((error: unknown) => error);
+    expect((sized as Error).message).toContain("- v2/A.vb: size: 3 code files, 6 changed lines");
+    expect((sized as Error).message).not.toContain("v2/Setup.vb");
+    for (const name of ["A", "B"]) cpSync(join(env.work, "v1", `${name}.vb`), join(env.work, "v2", `${name}.vb`));
+
+    writeFileSync(main, readFileSync(main, "utf8").replace("End Module", "    Sub X(p As String)\n        File.Delete(p)\n    End Sub\nEnd Module"));
+    const caught = await runGate(gateOptions(env, { files })).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(CrossReviewRefusal);
+    expect((caught as Error).message).toContain("- v2/Main.vb: marker deletion");
+    expect((caught as Error).message).not.toContain("v2/Setup.vb");
+
+    // 같은 사본을 커밋한 범위도 게시 게이트(committedRange)에서 사본으로 본다.
+    rmSync(main);
+    cpSync(join(env.work, "v1", "Main.vb"), main);
+    const base = sh(env.work, "rev-parse", "HEAD");
+    sh(env.work, "add", "v2");
+    sh(env.work, "commit", "-qm", "v2 copy");
+    const committed = await runGate({ cwd: env.work, files: [], ledgerPath: env.ledger, committedRange: { baseSha: base, headSha: sh(env.work, "rev-parse", "HEAD") } });
+    expect(committed.decision?.uncovered).toEqual([]);
+  });
+
+  test("moving a file is not a deletion plus new code", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "tool.ts"), MARKER_BASE);
+    sh(env.work, "add", "tool.ts");
+    sh(env.work, "commit", "-qm", "tool");
+    mkdirSync(join(env.work, "lib"));
+    renameSync(join(env.work, "tool.ts"), join(env.work, "lib", "tool.ts"));
+    expect((await runGate(gateOptions(env, { files: ["tool.ts", "lib/tool.ts"] }))).decision?.required).toEqual([]);
+  });
+
+  test("a copied file is compared with the closest same-name source even when many decoys sort first", async () => {
+    const env = repo();
+    // 60줄이라 원본을 못 찾으면 새 파일 전체가 크기 기준(50줄)에 걸린다.
+    const source = Array.from({ length: 60 }, (_, i) => `    Dim real${i} As Integer = ${i}\n`).join("");
+    for (let i = 0; i < 25; i++) {
+      mkdirSync(join(env.work, "a-old", `p${i}`), { recursive: true });
+      writeFileSync(join(env.work, "a-old", `p${i}`, "Main.vb"), `Module M\n${Array.from({ length: 40 }, (_, j) => `    Dim decoy${i}_${j} = ${j}\n`).join("")}End Module\n`);
+    }
+    mkdirSync(join(env.work, "z-line", "v1", "App"), { recursive: true });
+    writeFileSync(join(env.work, "z-line", "v1", "App", "Main.vb"), `Module M\n${source}End Module\n`);
+    sh(env.work, "add", ".");
+    sh(env.work, "commit", "-qm", "archive");
+    mkdirSync(join(env.work, "z-line", "v2", "App"), { recursive: true });
+    writeFileSync(join(env.work, "z-line", "v2", "App", "Main.vb"), `Module M\n${source.replace("real3 As Integer = 3", "real3 As Integer = 33")}End Module\n`);
+    expect((await runGate(gateOptions(env, { files: ["z-line/v2/App/Main.vb"] }))).decision?.required).toEqual([]);
+  });
+
+  test("a copy is byte-exact only when the unfiltered bytes match: an EOL-normalized copy stays new code", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, ".gitattributes"), "*.ts text\n");
+    mkdirSync(join(env.work, "old"));
+    writeFileSync(join(env.work, "old", "a.ts"), MARKER_BASE);
+    sh(env.work, "add", ".");
+    sh(env.work, "commit", "-qm", "lf source");
+    mkdirSync(join(env.work, "new"));
+    writeFileSync(join(env.work, "new", "a.ts"), MARKER_BASE.replaceAll("\n", "\r\n"));
+    await expect(runGate(gateOptions(env, { files: ["new/a.ts"] }))).rejects.toThrow("- new/a.ts: marker deletion");
+  });
+
+  test("a source qualifies only when at most half of the copy's lines are new, counting a trailing newline once", async () => {
+    const env = repo();
+    mkdirSync(join(env.work, "old"));
+    writeFileSync(join(env.work, "old", "a.vb"), "File.Delete(p)\n");
+    sh(env.work, "add", ".");
+    sh(env.work, "commit", "-qm", "source");
+    mkdirSync(join(env.work, "new"));
+    writeFileSync(join(env.work, "new", "a.vb"), "File.Delete(p)\nDim x = 1\nDim y = 2\n");
+    await expect(runGate(gateOptions(env, { files: ["new/a.vb"] }))).rejects.toThrow("- new/a.vb: marker deletion");
+  });
+
+  describe("cumulative size with copies and moves", () => {
+    const neutral = (tag: string, n = 60) => Array.from({ length: n }, (_, i) => `Dim ${tag}${i} = ${i}\n`).join("");
+    /** Base files committed on main, a topic branch commit applied by `change`, then working-tree edits (`worktree` returns extra files) plus one neutral file to finalize. */
+    async function cumulativeGate(base: Record<string, string | Buffer>, change: (work: string) => void, worktree: (work: string) => string[] = () => []) {
+      const env = repo();
+      for (const [path, content] of Object.entries(base)) {
+        mkdirSync(dirname(join(env.work, path)), { recursive: true });
+        writeFileSync(join(env.work, path), content);
+      }
+      sh(env.work, "add", ".");
+      sh(env.work, "commit", "-qm", "base");
+      sh(env.work, "update-ref", "refs/remotes/origin/main", "HEAD");
+      sh(env.work, "checkout", "-qb", "topic");
+      change(env.work);
+      sh(env.work, "add", "-A");
+      sh(env.work, "commit", "-qm", "topic");
+      const extra = worktree(env.work);
+      writeFileSync(join(env.work, "c.vb"), "Dim c = 3\n");
+      return runGate(gateOptions(env, { files: ["c.vb", ...extra] })).then((outcome) => outcome.decision?.required.map((file) => file.reasons.join("; ")), (error: Error) => error.message);
+    }
+    const put = (work: string, path: string, content: string | Buffer) => { mkdirSync(dirname(join(work, path)), { recursive: true }); writeFileSync(join(work, path), content); };
+
+    test("a moved file with one edited line counts only that line, not the deleted side", async () => {
+      const source = `Module M\n${neutral("m")}End Module\n`;
+      expect(await cumulativeGate({ "old/Main.vb": source }, (work) => {
+        rmSync(join(work, "old", "Main.vb"));
+        put(work, "new/Main.vb", source.replace("m3 = 3", "m3 = 33"));
+      })).toEqual([]);
+    });
+
+    test("deleting one of two identical files is still a deletion", async () => {
+      const result = await cumulativeGate({ "a/One.vb": neutral("d"), "b/One.vb": neutral("d") }, (work) => rmSync(join(work, "b", "One.vb")));
+      expect(result).toContain("size: 2 code files, 61 changed lines cumulative");
+    });
+
+    test("byte-exact binary copies do not count, byte-different zero-line copies do", async () => {
+      const dll = Buffer.from([0x4d, 0x5a, 0, 1, 2, 3]);
+      expect(await cumulativeGate({ "lib/x.dll": dll }, (work) => { for (const dir of ["p", "q", "r"]) put(work, `${dir}/x.dll`, dll); })).toEqual([]);
+      const sources = { "v1/A.vb": neutral("a", 5), "v1/B.vb": neutral("b", 5) };
+      const result = await cumulativeGate(sources, (work) => { for (const [path, text] of Object.entries(sources)) put(work, path.replace("v1", "v2"), `\uFEFF${text}`); });
+      expect(result).toContain("size: 3 code files, 1 changed lines cumulative");
+    });
+
+    test("a branch-added file restored to base bytes in the working tree is a copy", async () => {
+      const dll = Buffer.from([0x4d, 0x5a, 0, 1, 2, 3]);
+      const copies = ["p", "q", "r"].map((dir) => `${dir}/x.dll`);
+      expect(await cumulativeGate({ "lib/x.dll": dll }, (work) => { for (const path of copies) put(work, path, Buffer.concat([dll, Buffer.from([9])])); }, (work) => {
+        for (const path of copies) put(work, path, dll);
+        return copies;
+      })).toEqual([]);
+    });
+  });
+
+  test("the committed gate treats a move into an excluded path as one move, not a deleted test", async () => {
+    const env = repo();
+    mkdirSync(join(env.work, "tests"));
+    const body = "test(\"x\", () => expect(1).toBe(1));\n";
+    writeFileSync(join(env.work, "tests", "a.test.ts"), body);
+    writeFileSync(join(env.work, "tests", "b.test.ts"), body);
+    sh(env.work, "add", ".");
+    sh(env.work, "commit", "-qm", "test");
+    const base = sh(env.work, "rev-parse", "HEAD");
+    mkdirSync(join(env.work, "docs", "archive"), { recursive: true });
+    renameSync(join(env.work, "tests", "a.test.ts"), join(env.work, "docs", "archive", "a.test.ts"));
+    sh(env.work, "add", "-A");
+    sh(env.work, "commit", "-qm", "archive test");
+    const range = (from: string) => ({ cwd: env.work, files: [], ledgerPath: env.ledger, committedRange: { baseSha: from, headSha: sh(env.work, "rev-parse", "HEAD") } });
+    expect((await runGate(range(base))).decision?.required).toEqual([]);
+    // 한 곳으로 옮긴 사본은 지운 파일 하나만 이어받는다: 같은 내용의 b까지 지우면 그 삭제는 그대로 단서다.
+    rmSync(join(env.work, "tests", "b.test.ts"));
+    sh(env.work, "add", "-A");
+    sh(env.work, "commit", "-qm", "drop b");
+    await expect(runGate(range(base))).rejects.toThrow("test-file-deleted");
+  });
+
   test("테스트 파일은 marker가 있어도 제외한다", async () => {
     const env = repo();
     mkdirSync(join(env.work, "tests"));
@@ -1394,15 +1573,6 @@ describe("게이트", () => {
     expect(outcome.decision?.required).toHaveLength(1);
     expect(outcome.decision?.uncovered).toEqual([]);
     expect(outcome.decision).toMatchObject({ reused: [{ path: "copy.ts", blob: blobOf(MARKER_BASE), fromPath: "a.ts", reviewId: resolved.reviewId }] });
-  });
-
-  test("통과 기록 없이 HEAD에만 있는 같은 바이트는 다른 경로에서 덮이지 않는다", async () => {
-    const env = repo();
-    writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
-    sh(env.work, "add", "a.ts");
-    sh(env.work, "commit", "-q", "-m", "unreviewed");
-    writeFileSync(join(env.work, "copy.ts"), MARKER_BASE);
-    await expect(runGate(gateOptions(env, { files: ["copy.ts"] }))).rejects.toThrow("- copy.ts: marker");
   });
 
   test("통과한 바이트와 다른 내용이면 다른 경로에서도 다시 요구한다", async () => {

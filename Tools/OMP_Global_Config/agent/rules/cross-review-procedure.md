@@ -34,6 +34,8 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과 기록을 요구한다. 이번 커밋의 `files` 목록 안에서 크기 기준에 이르면 그 목록의 변경된 게이트 대상 코드 파일 전부에 통과 기록을 요구한다. 경로 이름만으로는 marker가 되지 않는다. `crossReviewHighRisk`, `cross_review`의 `highRisk`와 브리프의 high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 테스트, 문서, 생성물, git이 바이너리로 보는 미디어나 오피스 파일 및 글꼴, TypeScript 파서로 주석만 바뀐 것이 증명된 TS/JS 수정, 버전 문자열만 바뀐 수정은 게이트와 크기 집계에서 빠진다. 통과한 내용에서 주석이나 버전 문자열만 바뀌었다면 기존 통과가 그대로 덮는다. reviewer의 PASS 표현은 근거가 아니다.
 
+2026-11-30 사용자 결정(2026-11-19 reviewed_blob 결정을 대체): 새 파일이 커밋된 파일의 사본이면 원본과 달라진 줄만 marker와 크기 기준에 넣는다. 바이트가 같은 사본과, 지운 원본의 내용을 새 경로가 이어받은 이동은 게이트와 크기 집계에서 빠진다. 고친 사본은 같은 파일 이름의 원본 중 달라진 줄이 가장 적고 새로 쓴 줄이 절반 이하인 것과 비교한다(G45 압입기 폴더 복사가 코드 162파일 61,966줄로 잡혔다). credentials-auth는 브라우저 HTML의 하이픈 붙은 CSS 선택자와 UI 속성 값(class, id, type, name, placeholder 등), WinForms `*.Designer.vb`·`*.Designer.cs`의 문자열 문구에서는 세지 않는다.
+
 2026-10-29 문서 처리: files에 섞인 문서와 작업 기록 데이터는 코드와 함께 심사할 때 references로 옮기고 게이트 통과가 덮지 않는다.
 결과의 docsMovedToReferences와 nextStep이 이를 알리며 reviewer는 문서에 지적을 내지 않는다. 문서뿐인 요청은 그대로 심사하고 기존 inputs/references는 유지한다.
 참조 한도를 넘으면 skippedReferences로 알린다. marker의 블록 주석 처리 세부는 `extensions/lib/cross-review.ts`가 정본이다.
