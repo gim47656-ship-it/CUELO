@@ -1,12 +1,13 @@
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { dlopen, FFIType } from "bun:ffi";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildOnVm, clampCpu, type BuildAction, type BuildEngine, type VmBuildOptions, type VmBuildRun } from "./build";
 import { cancellable, Cancelled, runProcess, type Runner } from "./remote";
-import { Blocked, blocked, findMapping, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig } from "./sync";
+import { appendVmBuildRecord, vmBuildLedgerPath, type VmBuildRecord } from "./ledger";
+import { Blocked, blocked, findMapping, linuxGit, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig } from "./sync";
 
 /**
  * Linux 정본 저장소를 SSH로 연결된 Windows VM 사본에 한 방향으로 반영하고, 원하면 그 사본에서 빌드·테스트한다.
@@ -21,16 +22,22 @@ import { Blocked, blocked, findMapping, resolveLinuxRoot, syncToVm, type SyncMod
 export interface VmBuildParams extends Partial<Omit<VmBuildOptions, "project">> {
   repo?: string;
   mode?: SyncMode;
+  /** 이 저장소의 ref에서 닿는 커밋을 HEAD 대신 VM에 detached로 올린다(commit 모드만). */
+  revision?: string;
   project?: string;
   timeoutSeconds?: number;
 }
 
 export interface VmBuildResult {
   ok: boolean;
-  status: "synced" | "already-current" | "built" | "build-failed" | "blocked" | "cancelled";
+  /** built-unrecorded: 빌드는 exit 0이었지만 git_integrate가 읽는 통과 기록을 남기지 못했다(ok false). */
+  status: "synced" | "already-current" | "built" | "built-unrecorded" | "build-failed" | "blocked" | "cancelled";
   reason?: string;
   sync?: SyncResult;
   build?: Omit<VmBuildRun, "logText"> & { localLogPath: string };
+  /** 통과한 빌드를 git_integrate가 읽는 기록에 남긴 내용. 남기지 못했으면 evidenceError. */
+  evidence?: VmBuildRecord;
+  evidenceError?: string;
 }
 
 const DEFAULT_TIMEOUT_SECONDS = 900;
@@ -88,8 +95,24 @@ export interface RunDeps {
   signal?: AbortSignal;
   now: () => number;
   lockDir: string;
+  ledgerPath: string;
   readConfig: () => Promise<VmBuildConfig>;
   saveLog: (name: string, text: string) => Promise<string>;
+}
+
+/** 빌드 직전 VM 사본이 깨끗하게 동기화한 커밋 그대로였을 때만 통과를 커밋·트리와 함께 남긴다. */
+async function recordPass(run: Runner, root: string, host: string, sync: SyncResult, build: VmBuildRun, params: VmBuildParams, ledger: string, now: number): Promise<VmBuildRecord> {
+  if (build.source.head !== sync.vmHead || build.source.status) blocked(`빌드 직전 VM 사본이 동기화한 ${sync.vmHead}와 다르거나 변경이 있어 통과 기록을 남기지 않는다`);
+  const tree = await linuxGit(run, root, ["rev-parse", "--verify", `${sync.vmHead}^{tree}`], "빌드한 트리 확인");
+  const commonDir = await realpath(await linuxGit(run, root, ["rev-parse", "--path-format=absolute", "--git-common-dir"], "git common dir 확인"));
+  const record: VmBuildRecord = {
+    version: 1, at: new Date(now).toISOString(), commonDir, repo: root, host, vmPath: sync.vmPath, commit: sync.vmHead, tree,
+    project: params.project ?? build.project, action: build.action, engine: build.engine, exitCode: 0,
+    ...(params.configuration ? { configuration: params.configuration } : {}), ...(params.platform ? { platform: params.platform } : {}),
+    ...(params.target ? { target: params.target } : {}),
+  };
+  await appendVmBuildRecord(ledger, record);
+  return record;
 }
 
 export async function runVmBuild(params: VmBuildParams, deps: RunDeps): Promise<VmBuildResult> {
@@ -100,18 +123,28 @@ export async function runVmBuild(params: VmBuildParams, deps: RunDeps): Promise<
     if (mode !== "commit" && mode !== "snapshot") blocked(`mode는 commit 또는 snapshot이다: ${mode}`);
     const config = await deps.readConfig();
     const root = await resolveLinuxRoot(run, resolve(deps.cwd, params.repo ?? "."));
-    const mapping = await findMapping(config, root);
+    const mapping = await findMapping(config, root, run);
     return await withLock(deps.lockDir, async () => {
-      sync = await syncToVm({ run, host: config.host, now: deps.now }, root, mapping, mode);
+      sync = await syncToVm({ run, host: config.host, now: deps.now }, root, mapping, mode, params.revision?.trim());
       if (!params.project) return { ok: true, status: sync.status, sync };
       const timeoutSeconds = Math.max(30, Math.min(MAX_TIMEOUT_SECONDS, Math.trunc(params.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS)));
       const maxErrors = Math.max(1, Math.min(200, Math.trunc(params.maxErrors ?? DEFAULT_MAX_ERRORS)));
-      const { repo: _repo, mode: _mode, timeoutSeconds: _timeout, ...rest } = params;
+      const { repo: _repo, mode: _mode, revision: _revision, timeoutSeconds: _timeout, ...rest } = params;
       const build = await buildOnVm({ run, host: config.host, now: deps.now }, mapping.vm, sync.vmHead,
         { ...rest, project: params.project, maxCpuCount: clampCpu(params.maxCpuCount) }, timeoutSeconds, maxErrors);
       const { logText, ...summary } = build;
       const localLogPath = await deps.saveLog(`${build.logPath.split("\\").at(-1) ?? "build.log"}`, logText);
-      return { ok: build.ok, status: build.ok ? "built" : "build-failed", sync, build: { ...summary, localLogPath } };
+      const result: VmBuildResult = { ok: build.ok, status: build.ok ? "built" : "build-failed", sync, build: { ...summary, localLogPath } };
+      if (!build.ok || build.exitCode !== 0) return result;
+      try {
+        result.evidence = await recordPass(run, root, config.host, sync, build, params, deps.ledgerPath, deps.now());
+      } catch (error) {
+        if (error instanceof Cancelled) throw error;
+        result.evidenceError = error instanceof Error ? error.message : String(error);
+        result.ok = false;
+        result.status = "built-unrecorded";
+      }
+      return result;
     });
   } catch (error) {
     if (error instanceof Blocked) return { ok: false, status: "blocked", reason: error.message };
@@ -139,7 +172,8 @@ export function formatVmBuildResult(result: VmBuildResult): string {
     out.push(sync.status === "already-current"
       ? `동기화: VM 사본이 이미 ${target}이다`
       : `동기화: ${sync.previous || "(없음)"} → ${target} (pack ${sync.packBytes} B)`);
-    out.push(`저장소: ${sync.repo} → VM ${sync.vmPath} [${sync.branch}, ${sync.mode}]`);
+    out.push(`저장소: ${sync.repo} → VM ${sync.vmPath} [${sync.branch || "detached"}, ${sync.mode}]`);
+    if (sync.detached) out.push(`VM 브랜치는 바꾸지 않고 ${sync.vmHead}를 detached로 올렸다. VM 사본의 브랜치로 되돌리려면 그 브랜치의 체크아웃에서 commit 모드로 동기화한다`);
     if (sync.mode === "commit" && sync.linuxChanges.length) {
       out.push(`Linux 미커밋 변경 ${sync.linuxChanges.length}개는 보내지 않았다(snapshot 모드로 보낼 수 있다)`);
     } else if (sync.mode === "snapshot" && sync.linuxChanges.length && sync.snapshot) {
@@ -165,6 +199,8 @@ export function formatVmBuildResult(result: VmBuildResult): string {
     }
     out.push(`로그(VM): ${build.logPath}`, `로그 사본(Linux): ${build.localLogPath}`);
   }
+  if (result.evidence) out.push(`통과 기록: 커밋 ${result.evidence.commit} · 트리 ${result.evidence.tree} (git_integrate가 같은 트리를 합칠 때 통합 검사로 받는다)`);
+  if (result.evidenceError) out.push(`통과 기록을 남기지 못했다: ${result.evidenceError}`);
   return out.join("\n");
 }
 
@@ -174,6 +210,7 @@ const defaultDeps = (cwd: string, run: Runner, signal?: AbortSignal): RunDeps =>
   signal,
   now: () => Date.now(),
   lockDir: STATE_DIR,
+  ledgerPath: vmBuildLedgerPath(),
   readConfig: async () => {
     const path = configPath();
     const text = await readFile(path, "utf8").catch(() => blocked(`설정 파일이 없다: ${path}`));
@@ -196,14 +233,17 @@ const factory: CustomToolFactory = (pi) => ({
   description:
     "Push the Linux source of truth one way to its Windows VM copy over SSH (mapping in ~/.omp/agent/vm-build.json, e.g. `ssh winboat`), then optionally build or test it there. "
     + "mode commit fast-forwards the VM branch to the Linux branch HEAD; mode snapshot also sends uncommitted Linux changes as a detached snapshot commit (Linux index, refs and files stay untouched). "
+    + "A linked worktree uses its main checkout's mapping. When the Linux branch differs from the VM's branch or the VM lacks it (session wt/<topic> branches), or `revision` names a commit, the commit is checked out detached in the VM; no VM branch is switched, created or moved, and a later commit-mode sync from the VM branch's checkout returns to it. "
+    + "A passing build (exit 0) on a clean synced copy is recorded with its commit and git tree in ~/.omp/vm-build/builds.jsonl; git_integrate accepts that record as the integration check when the integrated tree is identical. "
     + "Transfers only missing objects (thin pack via scp + git index-pack); never resets, cleans, force-checks-out or mirrors, so ignored build outputs in the VM copy stay. "
-    + "Stops without changing anything when the VM copy is dirty, on another branch, detached outside its own snapshot, or holds commits Linux lacks. "
+    + "Stops without changing anything when the VM copy is dirty, detached outside its own snapshot, or (same branch) holds commits Linux lacks. "
     + "With `project` (repo-relative .sln/*proj) it runs MSBuild (default) or `dotnet build|test` in the VM at BelowNormal priority with -m:1 by default, and returns exit code, errors, test summary, the VM HEAD it built and log paths; outputs stay in the VM. "
     + "Build only: Run/Deploy/Publish/Install targets and Pre/PostBuildEvent properties are rejected. Not for CUELO's own server deploy. One run at a time per PC. "
     + "A cancel starts no further command and returns status cancelled, saying whether the VM copy may already have changed.",
   parameters: pi.zod.object({
     repo: pi.zod.string().optional().describe("Linux repository (any path inside it); default session cwd"),
     mode: pi.zod.enum(["commit", "snapshot"]).optional().describe("commit (default): branch HEAD only. snapshot: include uncommitted working-tree changes"),
+    revision: pi.zod.string().optional().describe("Commit to build instead of HEAD (commit mode only), e.g. the rebased commit git_integrate names; must be reachable from a ref of this repository"),
     project: pi.zod.string().optional().describe("Repo-relative .sln/.slnx/*proj to build or test after syncing; omit to sync only"),
     action: pi.zod.enum(["build", "test"]).optional().describe("build (default) or test (dotnet test)"),
     engine: pi.zod.enum(["msbuild", "dotnet"]).optional().describe("msbuild (default for build) or dotnet (needed for net10 and for test)"),
@@ -226,7 +266,7 @@ const factory: CustomToolFactory = (pi) => ({
 
 export default factory;
 
-const USAGE = "usage: index.ts [--repo <path>] [--mode commit|snapshot] [--project <rel>] [--action build|test] [--engine msbuild|dotnet] "
+const USAGE = "usage: index.ts [--repo <path>] [--mode commit|snapshot] [--revision <commit>] [--project <rel>] [--action build|test] [--engine msbuild|dotnet] "
   + "[--configuration <c>] [--platform <p>] [--target <t>] [--property Name=Value]... [--restore] [--max-cpu <n>] [--timeout <s>] [--json]";
 
 export function parseCliArgs(argv: string[]): { params: VmBuildParams; json: boolean } {
@@ -241,6 +281,7 @@ export function parseCliArgs(argv: string[]): { params: VmBuildParams; json: boo
     switch (key) {
       case "--repo": params.repo = value; break;
       case "--mode": params.mode = value as SyncMode; break;
+      case "--revision": params.revision = value; break;
       case "--project": params.project = value; break;
       case "--action": params.action = value as BuildAction; break;
       case "--engine": params.engine = value as BuildEngine; break;

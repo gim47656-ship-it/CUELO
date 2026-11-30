@@ -1,24 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCommandArgs, buildOnVm, quoteWindowsArg, resolveVmProject, summarizeTests } from "./build";
 import { parseCliArgs, parseConfig, runVmBuild, withLock } from "./index";
+import { readVmBuildRecords } from "./ledger";
 import { encodeRemoteScript, parseRemoteResult, RESULT_MARKER, runProcess, type RunOptions, type RunResult, type Runner } from "./remote";
-import { Blocked, decideSync, scpRemotePath, type VmState } from "./sync";
+import { Blocked, decideSync, findMapping, scpRemotePath, type VmState } from "./sync";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const S = "5".repeat(40);
 
 function vm(overrides: Partial<VmState> = {}): VmState {
-  return { head: A, branch: "main", branchTip: A, snapshotRef: "", status: "", statusCode: 0, has: [], temp: "C:\\T", localAppData: "C:\\L", ...overrides };
+  return { head: A, branch: "main", branchTip: A, snapshotRef: "", returnBranch: "", status: "", statusCode: 0, has: [], temp: "C:\\T", localAppData: "C:\\L", ...overrides };
 }
 
 describe("decideSync", () => {
   test("clean VM behind Linux fast-forwards and asks for a pack only when the tip is missing", () => {
     expect(decideSync({ branch: "main", commit: B, vm: vm(), ancestry: "ancestor" }))
-      .toEqual({ kind: "apply", leaveSnapshot: false, clearSnapshotRef: false, needPack: true });
+      .toEqual({ kind: "apply", detach: false, leaveSnapshot: false, clearSnapshotRef: false, needPack: true });
     expect(decideSync({ branch: "main", commit: B, vm: vm({ has: [B] }), ancestry: "ancestor" }))
       .toMatchObject({ kind: "apply", needPack: false });
   });
@@ -29,12 +30,53 @@ describe("decideSync", () => {
       .toEqual({ kind: "current" });
   });
 
-  test("dirty VM, failed status, other branch, missing branch and foreign detached HEAD all block", () => {
+  test("dirty VM, failed status and foreign detached HEAD all block", () => {
     expect(decideSync({ branch: "main", commit: B, vm: vm({ status: "?? out.txt" }), ancestry: "ancestor" })).toMatchObject({ kind: "blocked", reason: expect.stringContaining("out.txt") });
     expect(decideSync({ branch: "main", commit: B, vm: vm({ statusCode: 128, status: "fatal" }), ancestry: "ancestor" }).kind).toBe("blocked");
-    expect(decideSync({ branch: "main", commit: B, vm: vm({ branch: "dev" }), ancestry: "ancestor" })).toMatchObject({ kind: "blocked", reason: expect.stringContaining("dev") });
-    expect(decideSync({ branch: "main", commit: B, vm: vm({ branchTip: "" }) }).kind).toBe("blocked");
-    expect(decideSync({ branch: "main", commit: B, vm: vm({ branch: "", head: B, snapshotRef: S }), ancestry: "ancestor" }))
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ branch: "", head: B, snapshotRef: S, branchTip: "" }) }))
+      .toMatchObject({ kind: "blocked", reason: expect.stringContaining("detached") });
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ status: " M a.vb", branchTip: "" }) }).kind).toBe("blocked");
+  });
+
+  test("another Linux branch, a branch the VM lacks, or a revision goes detached without moving any VM branch", () => {
+    const detached = { kind: "apply" as const, detach: true, leaveSnapshot: false, clearSnapshotRef: false, needPack: true };
+    expect(decideSync({ branch: "main", commit: B, vm: vm({ branch: "dev" }), ancestry: "ancestor" })).toEqual(detached);
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ branchTip: "" }) })).toEqual(detached);
+    expect(decideSync({ branch: "main", commit: B, vm: vm(), ancestry: "diverged", detach: true })).toEqual(detached);
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ branch: "", head: S, snapshotRef: S, branchTip: "", has: [B] }) }))
+      .toEqual({ ...detached, needPack: false });
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ branch: "", head: B, snapshotRef: B, branchTip: "" }) })).toEqual({ kind: "current" });
+  });
+
+  test("a detached copy returns only to the branch it left; a repeat session sync stays detached even if the VM has that branch", () => {
+    const leftMain = vm({ branch: "", head: S, snapshotRef: S, returnBranch: "main", branchTip: A, has: [B] });
+    expect(decideSync({ branch: "wt/x", commit: B, vm: leftMain, ancestry: "ancestor" }))
+      .toEqual({ kind: "apply", detach: true, leaveSnapshot: false, clearSnapshotRef: false, needPack: false });
+    expect(decideSync({ branch: "wt/x", commit: S, vm: leftMain, ancestry: "ancestor" })).toEqual({ kind: "current" });
+    expect(decideSync({ branch: "main", commit: B, vm: leftMain, ancestry: "ancestor" }))
+      .toEqual({ kind: "apply", detach: false, leaveSnapshot: true, clearSnapshotRef: true, needPack: false });
+  });
+
+  test("without a readable marker a detached copy only returns to the branch named by its own legacy snapshot", () => {
+    const unmarked = vm({ branch: "", head: S, snapshotRef: S, returnBranch: "", branchTip: A, has: [B] });
+    const detached = { kind: "apply" as const, detach: true, leaveSnapshot: false, clearSnapshotRef: false, needPack: false };
+    expect(decideSync({ branch: "wt/x", commit: B, vm: unmarked, ancestry: "ancestor" })).toEqual(detached);
+    expect(decideSync({ branch: "wt/x", commit: B, vm: unmarked, ancestry: "ancestor", legacyReturnBranch: "main" })).toEqual(detached);
+    expect(decideSync({ branch: "main", commit: B, vm: unmarked, ancestry: "ancestor", legacyReturnBranch: "main" }))
+      .toEqual({ kind: "apply", detach: false, leaveSnapshot: true, clearSnapshotRef: true, needPack: false });
+  });
+
+  test("leaving an attached VM branch whose tip Linux lacks is blocked", () => {
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ branchTip: "" }), vmHeadKnown: false }))
+      .toMatchObject({ kind: "blocked", reason: expect.stringContaining("Linux에 없는 커밋") });
+    expect(decideSync({ branch: "wt/x", commit: B, vm: vm({ branchTip: "" }), vmHeadKnown: true })).toMatchObject({ kind: "apply", detach: true });
+  });
+
+  test("a HEAD left at the previous tool snapshot (ref moved, checkout interrupted) is still the tool's own", () => {
+    const interrupted = vm({ branch: "", head: S, snapshotRef: B, snapshotPrev: S, returnBranch: "main", branchTip: A, has: [B] });
+    expect(decideSync({ branch: "main", commit: B, vm: interrupted, ancestry: "ancestor" }))
+      .toEqual({ kind: "apply", detach: false, leaveSnapshot: true, clearSnapshotRef: true, needPack: false });
+    expect(decideSync({ branch: "main", commit: B, vm: vm({ branch: "", head: S, snapshotRef: B, snapshotPrev: A }), ancestry: "ancestor" }))
       .toMatchObject({ kind: "blocked", reason: expect.stringContaining("detached") });
   });
 
@@ -44,11 +86,187 @@ describe("decideSync", () => {
   });
 
   test("leaving the tool's own snapshot returns to the branch and clears the ref in commit mode", () => {
-    const fromSnapshot = vm({ branch: "", head: S, snapshotRef: S, has: [B] });
+    const fromSnapshot = vm({ branch: "", head: S, snapshotRef: S, returnBranch: "main", has: [B] });
     expect(decideSync({ branch: "main", commit: B, vm: fromSnapshot, ancestry: "ancestor" }))
-      .toEqual({ kind: "apply", leaveSnapshot: true, clearSnapshotRef: true, needPack: false });
+      .toEqual({ kind: "apply", detach: false, leaveSnapshot: true, clearSnapshotRef: true, needPack: false });
     expect(decideSync({ branch: "main", commit: A, snapshot: S, vm: vm(), ancestry: "equal" }))
-      .toEqual({ kind: "apply", leaveSnapshot: false, clearSnapshotRef: false, needPack: true });
+      .toEqual({ kind: "apply", detach: false, leaveSnapshot: false, clearSnapshotRef: false, needPack: true });
+  });
+});
+
+describe("worktree mapping, revision and pass record (real git, fake VM)", () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const out = Bun.spawnSync({ cmd: ["git", ...args], cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x.invalid" } });
+    if (out.exitCode !== 0) throw new Error(out.stderr.toString());
+    return out.stdout.toString().trim();
+  };
+  function repoWithWorktree() {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "vm-build-wt-")));
+    const main = join(dir, "repo");
+    mkdirSync(main);
+    git(main, "init", "-q", "--initial-branch=main");
+    writeFileSync(join(main, "App.vb"), "Module A\nEnd Module\n");
+    git(main, "add", "-A");
+    git(main, "commit", "-q", "-m", "base");
+    const tree = join(dir, "repo-worktrees", "wt-x");
+    git(main, "worktree", "add", "-q", "-b", "wt/x", tree);
+    writeFileSync(join(tree, "App.vb"), "Module A\n  Sub B()\n  End Sub\nEnd Module\n");
+    git(tree, "commit", "-q", "-am", "session");
+    return { dir, main, tree };
+  }
+
+  test("a linked worktree resolves its main checkout's mapping; exact matches win and unmapped repos still block", async () => {
+    const { dir, main, tree } = repoWithWorktree();
+    try {
+      const config = { host: "vm", repos: [{ linux: main, vm: "D:\\main" }] };
+      expect(await findMapping(config, tree, runProcess)).toEqual({ linux: main, vm: "D:\\main" });
+      expect(await findMapping({ host: "vm", repos: [...config.repos, { linux: tree, vm: "D:\\wt" }] }, tree, runProcess)).toEqual({ linux: tree, vm: "D:\\wt" });
+      await expect(findMapping(config, tree)).rejects.toThrow("VM 사본 매핑이 없는 저장소다");
+      await expect(findMapping({ host: "vm", repos: [{ linux: join(dir, "elsewhere"), vm: "D:\\x" }] }, tree, runProcess)).rejects.toThrow("VM 사본 매핑이 없는 저장소다");
+      const separate = join(dir, "separate");
+      mkdirSync(separate);
+      git(separate, "init", "-q", "--initial-branch=main", `--separate-git-dir=${join(separate, "gitdata")}`);
+      git(separate, "commit", "-q", "--allow-empty", "-m", "base");
+      const separateTree = join(dir, "separate-wt");
+      git(separate, "worktree", "add", "-q", "-b", "wt/y", separateTree);
+      expect(await findMapping({ host: "vm", repos: [{ linux: separate, vm: "D:\\s" }] }, separateTree, runProcess)).toEqual({ linux: separate, vm: "D:\\s" });
+      const both = { host: "vm", repos: [{ linux: join(separate, "gitdata"), vm: "D:\\wrong" }, { linux: separate, vm: "D:\\s" }] };
+      expect(await findMapping(both, separateTree, runProcess)).toEqual({ linux: separate, vm: "D:\\s" });
+      // An unrelated repository whose git dir lives under a mapped checkout must not inherit that checkout's VM copy.
+      const other = join(dir, "other");
+      mkdirSync(other);
+      git(other, "init", "-q", "--initial-branch=main", `--separate-git-dir=${join(main, "other.git")}`);
+      git(other, "commit", "-q", "--allow-empty", "-m", "other");
+      const otherTree = join(dir, "other-wt");
+      git(other, "worktree", "add", "-q", "-b", "wt/z", otherTree);
+      await expect(findMapping({ host: "vm", repos: [{ linux: main, vm: "D:\\main" }] }, otherTree, runProcess)).rejects.toThrow("VM 사본 매핑이 없는 저장소다");
+      // Its own checkout's mapping is found even though that checkout is neither the git dir's parent nor listed by git.
+      expect(await findMapping({ host: "vm", repos: [{ linux: main, vm: "D:\\main" }, { linux: other, vm: "D:\\other" }] }, otherTree, runProcess))
+        .toEqual({ linux: other, vm: "D:\\other" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the return-branch marker commands the VM applies keep the branch and are removable", () => {
+    const { dir, main } = repoWithWorktree();
+    try {
+      // APPLY reads the full HEAD ref before detaching, so a same-named tag cannot shorten it to heads/main.
+      git(main, "tag", "main");
+      const left = git(main, "symbolic-ref", "-q", "HEAD");
+      expect(left).toBe("refs/heads/main");
+      git(main, "symbolic-ref", "-m", "cuelo vm_build return branch", "refs/cuelo-vm/branch", left);
+      git(main, "checkout", "-q", "--detach");
+      expect(git(main, "symbolic-ref", "-q", "refs/cuelo-vm/branch").replace(/^refs\/heads\//, "")).toBe("main");
+      const tip = git(main, "rev-parse", "refs/heads/main");
+      git(main, "update-ref", "-d", "--no-deref", "refs/cuelo-vm/branch");
+      expect(git(main, "rev-parse", "refs/heads/main")).toBe(tip);
+      expect(Bun.spawnSync({ cmd: ["git", "symbolic-ref", "-q", "refs/cuelo-vm/branch"], cwd: main }).exitCode).not.toBe(0);
+      // The snapshot ref is written with --no-deref, so a symbolic snapshot ref cannot move a branch; the reflog keeps the previous value.
+      git(main, "branch", "spare", tip);
+      git(main, "symbolic-ref", "refs/cuelo-vm/snapshot", "refs/heads/spare");
+      const session = git(main, "rev-parse", "wt/x");
+      git(main, "update-ref", "--no-deref", "--create-reflog", "-m", "cuelo vm_build snapshot", "refs/cuelo-vm/snapshot", session);
+      expect(git(main, "rev-parse", "refs/heads/spare")).toBe(tip);
+      expect(git(main, "rev-parse", "refs/cuelo-vm/snapshot")).toBe(session);
+      git(main, "update-ref", "--no-deref", "--create-reflog", "-m", "cuelo vm_build snapshot", "refs/cuelo-vm/snapshot", tip);
+      expect(git(main, "rev-parse", "--verify", "-q", "refs/cuelo-vm/snapshot@{1}")).toBe(session);
+      git(main, "update-ref", "-d", "--no-deref", "refs/cuelo-vm/snapshot");
+      expect(git(main, "rev-parse", "refs/heads/spare")).toBe(tip);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function runFromWorktree(params: { revision?: string }, vmBranch = "main", unwritableLedger = false) {
+    const remote: string[] = [];
+    const { dir, main, tree } = repoWithWorktree();
+    const applied: unknown[] = [];
+    const mainHead = git(main, "rev-parse", "HEAD");
+    const run: Runner = async (command, args, options) => {
+      if (command !== "ssh") return runProcess(command, args, options);
+      remote.push(command);
+      const script = Buffer.from(String(args.at(-1)).split(" ").at(-1) ?? "", "base64").toString("utf16le");
+      const body = script.includes("$r = @{ temp") ? vm({ head: mainHead, branch: vmBranch, branchTip: vmBranch === "main" ? mainHead : "", has: [git(tree, "rev-parse", "HEAD")] })
+        : script.includes("$steps = @()") ? (applied.push(script), { head: params.revision ? git(tree, "rev-parse", params.revision) : git(tree, "rev-parse", "HEAD"), branch: "", status: "", steps: ["checkout --detach"] })
+        : { exitCode: 0, killed: false, tool: "fake", version: "1", durationMs: 1, source: { head: params.revision ? git(tree, "rev-parse", params.revision) : git(tree, "rev-parse", "HEAD"), branch: "", status: "" },
+          statusAfter: "", logPath: "C:\\L\\b.log", log: "", stdout: "", stderr: "" };
+      return { code: 0, stdout: `${RESULT_MARKER}${Buffer.from(JSON.stringify(body), "utf8").toString("base64")}\n`, stderr: "", killed: false };
+    };
+    const ledger = join(dir, "builds.jsonl");
+    const result = await runVmBuild({ ...params, project: "App.vbproj" }, {
+      run, cwd: tree, now: () => 0, lockDir: join(dir, ".lock"), ledgerPath: unwritableLedger ? dir : ledger,
+      readConfig: async () => ({ host: "vm", repos: [{ linux: main, vm: "D:\\r" }] }),
+      saveLog: async () => join(dir, "b.log"),
+    });
+    return { dir, main, tree, result, ledger, applied, remote };
+  }
+
+  test("a session branch is built detached in the main checkout's VM copy and the pass is recorded with its tree", async () => {
+    const { dir, main, tree, result, ledger } = await runFromWorktree({});
+    try {
+      const head = git(tree, "rev-parse", "HEAD");
+      expect(result).toMatchObject({ ok: true, status: "built", sync: { status: "synced", detached: true, vmHead: head, branch: "wt/x", vmPath: "D:\\r" } });
+      expect(result.evidence).toMatchObject({ commit: head, tree: git(tree, "rev-parse", "HEAD^{tree}"), commonDir: realpathSync(join(main, ".git")), project: "App.vbproj", exitCode: 0 });
+      expect(await readVmBuildRecords(ledger, join(main, ".git"))).toEqual([result.evidence!]);
+      expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a passing build whose record cannot be written is reported as not ok", async () => {
+    const { dir, result } = await runFromWorktree({}, "main", true);
+    try {
+      expect(result).toMatchObject({ ok: false, status: "built-unrecorded", build: { ok: true, exitCode: 0 } });
+      expect(result.evidence).toBeUndefined();
+      expect(result.evidenceError).toBeTruthy();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("revision builds a reachable commit detached; unknown, blank or unreachable commits are refused before the VM is touched", async () => {
+    const ok = await runFromWorktree({ revision: "wt/x" });
+    try {
+      expect(ok.result).toMatchObject({ ok: true, status: "built", sync: { status: "synced", detached: true, vmHead: git(ok.tree, "rev-parse", "wt/x") } });
+      expect(ok.applied).toHaveLength(1);
+    } finally {
+      rmSync(ok.dir, { recursive: true, force: true });
+    }
+    // VM이 이미 그 커밋에 붙어 있으면 내용이 같으므로 브랜치에 둔 채 빌드하고 detached로 보고하지 않는다.
+    const same = await runFromWorktree({ revision: "main" });
+    try {
+      expect(same.result).toMatchObject({ ok: true, status: "built", sync: { status: "already-current", detached: false, vmHead: git(same.main, "rev-parse", "main") } });
+      expect(same.applied).toEqual([]);
+    } finally {
+      rmSync(same.dir, { recursive: true, force: true });
+    }
+    const blank = await runFromWorktree({ revision: "   " });
+    try {
+      expect(blank.result).toMatchObject({ ok: false, status: "blocked", reason: expect.stringContaining("revision 형식") });
+      expect(blank.remote).toEqual([]);
+    } finally {
+      rmSync(blank.dir, { recursive: true, force: true });
+    }
+    const unknown = await runFromWorktree({ revision: "c".repeat(40) });
+    try {
+      expect(unknown.result).toMatchObject({ ok: false, status: "blocked", reason: expect.stringContaining("없는 revision") });
+      expect(unknown.applied).toEqual([]);
+    } finally {
+      rmSync(unknown.dir, { recursive: true, force: true });
+    }
+    const { dir, tree } = repoWithWorktree();
+    try {
+      const dangling = git(tree, "commit-tree", "HEAD^{tree}", "-m", "dangling");
+      const result = await runVmBuild({ revision: dangling }, {
+        run: runProcess, cwd: tree, now: () => 0, lockDir: join(dir, ".lock"), ledgerPath: join(dir, "b.jsonl"),
+        readConfig: async () => ({ host: "vm", repos: [{ linux: join(dir, "repo"), vm: "D:\\r" }] }), saveLog: async () => "",
+      });
+      expect(result).toMatchObject({ ok: false, status: "blocked", reason: expect.stringContaining("어떤 ref에서도 닿지 않는다") });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -275,6 +493,8 @@ describe("cancellation (#82)", () => {
       calls.push({ label, signal: options?.signal });
       const replaced = onCall(label, controller, options);
       if (replaced) return replaced;
+      // The pass record needs a real git common dir path; everything else in this fake repo answers B.
+      if (tool === "git" && rest.includes("--git-common-dir")) return ok(root);
       switch (label) {
         case "git toplevel": return ok(root);
         case "git symbolic-ref": return ok("main");
@@ -290,7 +510,7 @@ describe("cancellation (#82)", () => {
     };
     try {
       const result = await runVmBuild({ project: "App.sln" }, {
-        run, cwd: root, signal: controller.signal, now: () => 0, lockDir: join(root, ".lock"),
+        run, cwd: root, signal: controller.signal, now: () => 0, lockDir: join(root, ".lock"), ledgerPath: join(root, "builds.jsonl"),
         readConfig: async () => ({ host: "vm", repos: [{ linux: root, vm: "D:\\r" }] }),
         saveLog: async () => join(root, "b.log"),
       });

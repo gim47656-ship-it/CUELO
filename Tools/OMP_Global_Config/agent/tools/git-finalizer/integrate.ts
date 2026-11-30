@@ -14,6 +14,7 @@ import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { vmCopyHint } from "../vm-build/hint";
+import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
 import { matchBlockedCommand } from "../../extensions/command-guard/matcher";
 import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec } from "../../extensions/lib/cross-review";
@@ -683,6 +684,52 @@ export function needsIntegrationCheck(paths: readonly string[], configuredCount:
   return !commands.some(command => /^[\w./:@=+ -]+$/.test(command) && isCheckCommand(command));
 }
 
+/**
+ * Linux에서 빌드할 수 없는 프로젝트는 vm_build가 남긴 통과 기록으로 통합 검사를 대신한다. 같은 저장소(git common dir)에서
+ * 검사할 커밋과 git 트리가 똑같은 내용을 빌드한 기록만 받는다. 없으면 무엇을 다시 빌드할지 담은 거절 문구를 만든다.
+ */
+async function vmBuildEvidence(repo: Repo, state: State, tested: string): Promise<{ record: VmBuildRecord } | { refusal: string }> {
+  const tree = await gitOk(repo, "finalize-checks", ["rev-parse", "--verify", `${tested}^{tree}`]);
+  const records = await readVmBuildRecords(vmBuildLedgerPath(), repo.commonDir);
+  const record = records.findLast((item) => item.tree === tree);
+  if (record) return { record };
+  const startTree = await gitOk(repo, "finalize-checks", ["rev-parse", "--verify", `${state.origHead}^{tree}`]);
+  const builtStart = records.some((item) => item.tree === startTree);
+  const project = records.at(-1)?.project ?? "<repo-relative .sln/.vbproj>";
+  const where = `vm_build with revision ${tested} and project ${JSON.stringify(project)} from this worktree`
+    + (tested === state.origHead
+      ? ` (the current commit of ${state.branch}; the rebase onto ${state.target} changed nothing)`
+      : ` (the rebased commit of ${state.branch}; it stays saved at refs/cuelo/integrate-failed/${state.branch}/${tested})`);
+  return {
+    refusal: "The integrated range includes code or configuration. Supply a direct test, lint, build or typecheck command, an applicable repository-configured check, "
+      + `or a passing vm_build of the integrated tree ${tree}.`
+      + (builtStart ? ` The recorded vm_build passed for ${state.branch} at ${state.origHead}, but rebasing onto ${state.target} (${state.onto}) changed the tree.` : "")
+      + ` Run ${where}, then call git_integrate again.`,
+  };
+}
+
+/** 통합 검사 의무를 건너뛰는 요청은 finalize-checks 설정 검사 waiver와 같은 확인 창을 거친다. 확인되지 않으면 거절한다. */
+async function confirmIntegrationWaiver(repo: Repo, authorize: AuthorizeWaiver, reason: string, paths: readonly string[], tested: string): Promise<void> {
+  const entries = await gitOk(repo, "finalize-checks", ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tested, "--", ...paths]);
+  const fingerprints = new Map<string, string>();
+  for (const entry of entries.split("\0")) {
+    const tab = entry.indexOf("\t");
+    if (tab >= 0) fingerprints.set(entry.slice(tab + 1), entry.slice(0, tab));
+  }
+  repo.signal?.throwIfAborted();
+  let confirmed: boolean;
+  try {
+    confirmed = await authorize({ gate: "finalize-checks", root: repo.root, reason,
+      files: paths.map((path) => ({ path, fingerprint: fingerprints.get(path) ?? "deleted" })),
+      checks: ["integration check: no direct check, configured check or vm_build record for this tree"] });
+  } catch (cause) {
+    throw new FinalizeChecksRefusal("Could not confirm the integration-check waiver.", { cause });
+  }
+  repo.signal?.throwIfAborted();
+  if (confirmed !== true) throw new FinalizeChecksRefusal("The integration-check waiver was not confirmed.");
+  if ((await gitOk(repo, "finalize-checks", ["rev-parse", "HEAD"])) !== tested) throw new FinalizeChecksRefusal("The candidate changed during waiver confirmation.");
+}
+
 async function restoreAfterConfiguredFailure(repo: Repo, state: State, tested: string, untrackedBefore?: string): Promise<{ restored: boolean; note: string }> {
   // Finish rollback even when cancellation stopped the checks.
   const rollback = { ...repo, signal: undefined };
@@ -726,10 +773,15 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
     const tested = await gitOk(repo, "checks", ["rev-parse", "HEAD"]);
     const authorizeWaiver = configured.forTarget(state, tested);
     let finalizeChecks: FinalizeChecksResult | undefined;
+    let vmBuild: VmBuildRecord | undefined;
+    let integrationWaiver: string | undefined;
     let untrackedBefore: string | undefined;
     let stage = "cross-review";
     try {
-      const changed = (await gitOk(repo, "checks", ["diff", "--name-only", "-z", "--no-renames", state.onto, tested])).split("\0").filter(Boolean);
+      // gitOk는 출력을 trim하므로 공백으로 시작하는 첫 경로가 깎인다. NUL 구분 목록은 그대로 읽는다.
+      const listed = await git(repo, ["diff", "--name-only", "-z", "--no-renames", state.onto, tested]);
+      if (listed.code !== 0) throw new IntegrateFailure("checks", `git diff --name-only exited ${listed.code}: ${(listed.stderr || listed.stdout).trim()}`);
+      const changed = listed.stdout.split("\0").filter(Boolean);
       await runGate({ cwd: repo.root, files: [], committedRange: { baseSha: state.onto, headSha: tested },
         ledgerPath: ledgerPath(), exec: spawnExec(repo.signal), waiver: configured.reviewWaiver, authorizeWaiver });
       stage = "finalize-checks";
@@ -741,8 +793,14 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
           untrackedBefore = await gitOk(repo, "finalize-checks", ["ls-files", "--others", "--exclude-standard", "-z"]);
         },
       });
-      if (needsIntegrationCheck(changed, finalizeChecks?.checks.length ?? 0, state.checks)) {
-        throw new FinalizeChecksRefusal("The integrated range includes code or configuration. Supply a direct test, lint, build or typecheck command, or an applicable repository-configured check.");
+      if (!finalizeChecks?.waiver && needsIntegrationCheck(changed, finalizeChecks?.checks.length ?? 0, state.checks)) {
+        const evidence = await vmBuildEvidence(repo, state, tested);
+        if ("record" in evidence) vmBuild = evidence.record;
+        else if (!configured.waiver?.trim()) throw new FinalizeChecksRefusal(evidence.refusal);
+        else {
+          integrationWaiver = configured.waiver.trim();
+          await confirmIntegrationWaiver(repo, authorizeWaiver, integrationWaiver, changed, tested);
+        }
       }
       if (finalizeChecks && !finalizeChecks.waiver) {
         if ((await gitOk(repo, "finalize-checks", ["rev-parse", "HEAD"])) !== tested) throw new Error(`the checks moved HEAD from ${tested}`);
@@ -813,12 +871,17 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
         text: `Integrated ${state.branch} and pushed ${outcome.pushed} to ${state.remote} ${upstreamRef}.`
           + (state.moves > 0 ? ` The target moved ${state.moves} time(s) before the push; the branch was rebased and checked again.` : "")
           + ` Session branch: ${branchNote}.` + ` Local branch: ${localNote}.` + ` Main checkout: ${mainNote}.`
-          + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "") + syncHint + (vmHint ? `\n${vmHint}` : ""),
+          + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "")
+          + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
+          + (integrationWaiver ? `\nIntegration check waived after user confirmation: ${integrationWaiver}` : "")
+          + syncHint + (vmHint ? `\n${vmHint}` : ""),
       }],
       details: {
         ok: true, stage: "complete", commitSha: outcome.pushed, remote: state.remote, upstreamRef, branch: state.branch,
         previousTarget: state.previousTarget, moves: state.moves, checks: ran, branchSync: branchNote, localBranch: localNote, mainCheckout: mainNote,
         ...(finalizeChecks ? { finalizeChecks } : {}),
+        ...(vmBuild ? { vmBuild } : {}),
+        ...(integrationWaiver ? { integrationWaiver } : {}),
         ...(files.length <= 1000 ? { files } : { filesTruncated: true }),
       },
     };
@@ -975,7 +1038,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
   label: "Git Integrate",
   description:
     "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. Tools/CUELO_Setup/files/source-integrity.json conflicts are regenerated from the merged tracked content automatically. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
-    + " Code or configuration changes need a direct test, lint, build or typecheck command or a matching .finalize-checks.json check. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
+    + " Code or configuration changes need a direct test, lint, build or typecheck command, a matching .finalize-checks.json check, or a passing vm_build record (~/.omp/vm-build/builds.jsonl) whose git tree equals the rebased commit's tree; the refusal names the exact `vm_build` revision to build when the rebase changed the tree. finalizeChecksWaiver also covers this requirement after the user confirms it. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
   parameters: pi.zod.object({
     action: pi.zod.enum(["start", "continue", "abort"]).optional(),
     target: pi.zod.string().optional(),

@@ -1,7 +1,9 @@
 /**
  * Linux 정본 저장소 → Windows VM 사본 단방향 소스 동기화.
  *
- * - commit: Linux 브랜치 HEAD 커밋을 VM 사본의 같은 브랜치에 fast-forward로 올린다.
+ * - commit: Linux 브랜치 HEAD 커밋을 VM 사본의 같은 브랜치에 fast-forward로 올린다. VM이 다른 브랜치에 있거나 Linux 브랜치가
+ *   VM에 없으면(세션 worktree의 wt/<topic> 등), 또는 `revision`으로 커밋을 지정하면 VM 브랜치를 바꾸거나 만들지 않고 그 커밋을
+ *   detached로 checkout한다(아래 스냅샷과 같은 표시 ref를 쓰므로 다음 같은-브랜치 commit 동기화가 브랜치로 되돌린다).
  * - snapshot: Linux 작업 트리(미커밋·무시되지 않는 untracked 포함)를 임시 커밋 객체로 만들어 VM에서 detached checkout한다.
  *   Linux의 index·ref·작업 트리는 바꾸지 않는다(인덱스 사본을 쓰고 객체만 더한다). VM에는 `refs/cuelo-vm/snapshot`을 남겨
  *   다음 동기화가 이 도구가 만든 detached 상태인지 알아본다.
@@ -33,6 +35,10 @@ export interface VmState {
   branch: string;
   branchTip: string;
   snapshotRef: string;
+  /** `refs/cuelo-vm/snapshot`의 직전 값(reflog). ref를 옮긴 뒤 checkout 전에 끊겼어도 그 HEAD를 이 도구 것으로 알아본다. */
+  snapshotPrev?: string;
+  /** detached로 떠날 때 있던 VM 브랜치(`refs/cuelo-vm/branch`). 그 브랜치의 commit 동기화만 돌아간다. 옛 스냅샷은 비어 있다. */
+  returnBranch: string;
   status: string;
   statusCode: number;
   has: string[];
@@ -46,7 +52,7 @@ export type Ancestry = "equal" | "ancestor" | "unknown-commit" | "diverged";
 export type SyncDecision =
   | { kind: "blocked"; reason: string }
   | { kind: "current" }
-  | { kind: "apply"; leaveSnapshot: boolean; clearSnapshotRef: boolean; needPack: boolean };
+  | { kind: "apply"; detach: boolean; leaveSnapshot: boolean; clearSnapshotRef: boolean; needPack: boolean };
 
 /** VM 상태와 Linux 쪽 사실로 무엇을 할지 정한다. 아무것도 바꾸지 않는 순수 판정이다. */
 export function decideSync(input: {
@@ -55,28 +61,40 @@ export function decideSync(input: {
   snapshot?: string;
   vm: VmState;
   ancestry?: Ancestry;
+  /** 브랜치와 상관없이 커밋을 detached로 올린다(`revision` 지정). */
+  detach?: boolean;
+  /** 표시(`refs/cuelo-vm/branch`)가 없는 옛 스냅샷이면, Linux가 아는 그 스냅샷 커밋 제목에서 읽은 원래 브랜치. */
+  legacyReturnBranch?: string;
+  /** 붙어 있는 VM 브랜치의 끝 커밋을 Linux가 아는지. false면 VM에만 있는 커밋이 있다. */
+  vmHeadKnown?: boolean;
 }): SyncDecision {
   const { branch, commit, snapshot, vm } = input;
   if (vm.statusCode !== 0) return { kind: "blocked", reason: `VM 사본의 git status가 실패했다(exit ${vm.statusCode}): ${vm.status}` };
   if (vm.status) return { kind: "blocked", reason: `VM 사본에 Linux에 없는 변경이 있어 건드리지 않는다:\n${vm.status}` };
-  if (!vm.branch) {
-    if (!vm.snapshotRef || vm.head !== vm.snapshotRef) {
-      return { kind: "blocked", reason: `VM 사본이 detached HEAD(${vm.head || "없음"})이고 이 도구가 만든 스냅샷이 아니다` };
-    }
-  } else if (vm.branch !== branch) {
-    return { kind: "blocked", reason: `브랜치가 다르다: Linux ${branch} / VM ${vm.branch}` };
+  if (!vm.branch && (!vm.snapshotRef || (vm.head !== vm.snapshotRef && vm.head !== vm.snapshotPrev))) {
+    return { kind: "blocked", reason: `VM 사본이 detached HEAD(${vm.head || "없음"})이고 이 도구가 만든 스냅샷이 아니다` };
   }
-  if (!vm.branchTip) return { kind: "blocked", reason: `VM 사본에 ${branch} 브랜치가 없다` };
+  const tip = snapshot ?? commit;
+  // detached 사본은 떠나 온 브랜치로만 돌아간다. 그 브랜치를 알 수 없으면 돌아가지 않고 detached로 둔다.
+  const leftBranch = vm.returnBranch || input.legacyReturnBranch || "";
+  const returnsHere = !vm.branch && Boolean(vm.branchTip) && leftBranch === branch;
+  // 다른 브랜치의 커밋은 VM 브랜치를 옮기거나 만들지 않고 detached로만 올린다. VM 브랜치와 그 커밋은 그대로 남는다.
+  if (input.detach || (vm.branch ? vm.branch !== branch : !returnsHere)) {
+    if (vm.head === tip) return { kind: "current" };
+    if (vm.branch && input.vmHeadKnown === false) {
+      return { kind: "blocked", reason: `VM ${vm.branch}(${vm.head})에 Linux에 없는 커밋이 있다. 그 브랜치를 떠나지 않는다` };
+    }
+    return { kind: "apply", detach: true, leaveSnapshot: false, clearSnapshotRef: false, needPack: !vm.has.includes(tip) };
+  }
   if (input.ancestry === "unknown-commit") {
     return { kind: "blocked", reason: `VM ${branch}(${vm.branchTip})에 Linux에 없는 커밋이 있다(이력 분기). 건드리지 않는다` };
   }
   if (input.ancestry === "diverged") {
     return { kind: "blocked", reason: `VM ${branch}(${vm.branchTip})가 Linux HEAD(${commit})의 조상이 아니다(앞섰거나 갈라짐). 건드리지 않는다` };
   }
-  const tip = snapshot ?? commit;
   const onTarget = snapshot ? !vm.branch && vm.head === snapshot : vm.branch === branch && vm.head === commit;
   if (onTarget) return { kind: "current" };
-  return { kind: "apply", leaveSnapshot: !vm.branch, clearSnapshotRef: !snapshot && Boolean(vm.snapshotRef), needPack: !vm.has.includes(tip) };
+  return { kind: "apply", detach: false, leaveSnapshot: !vm.branch, clearSnapshotRef: !snapshot && Boolean(vm.snapshotRef), needPack: !vm.has.includes(tip) };
 }
 
 export interface SyncDeps {
@@ -91,10 +109,13 @@ export interface SyncResult {
   mode: SyncMode;
   repo: string;
   vmPath: string;
+  /** Linux 브랜치. `revision`으로 detached 체크아웃에서 부르면 빈 문자열일 수 있다. */
   branch: string;
   commit: string;
   /** snapshot 모드에서 Linux 작업 트리에 변경이 있을 때만 있다. */
   snapshot?: string;
+  /** VM 브랜치를 그대로 두고 detached로 올렸다(다른 브랜치·없는 브랜치·`revision`). */
+  detached: boolean;
   /** VM에 반영된 HEAD. */
   vmHead: string;
   previous: string;
@@ -130,9 +151,11 @@ const INSPECT = String.raw`
 if (-not (Test-Path -LiteralPath (Join-Path $P.repo '.git'))) { Emit @{ fatal = "VM path is not a git repository: $($P.repo)" } }
 $r = @{ temp = $env:TEMP; localAppData = $env:LOCALAPPDATA; has = @() }
 $r.head = (G @('rev-parse','--verify','-q','HEAD')).out
-$b = G @('symbolic-ref','--short','-q','HEAD'); $r.branch = if ($b.code -eq 0) { $b.out } else { '' }
+$b = G @('symbolic-ref','-q','HEAD'); $r.branch = if ($b.code -eq 0) { $b.out -replace '^refs/heads/','' } else { '' }
 $t = G @('rev-parse','--verify','-q',"refs/heads/$($P.branch)"); $r.branchTip = if ($t.code -eq 0) { $t.out } else { '' }
 $s = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot'); $r.snapshotRef = if ($s.code -eq 0) { $s.out } else { '' }
+$sp = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot@{1}'); $r.snapshotPrev = if ($sp.code -eq 0) { $sp.out } else { '' }
+$rb = G @('symbolic-ref','-q','refs/cuelo-vm/branch'); $r.returnBranch = if ($rb.code -eq 0) { $rb.out -replace '^refs/heads/','' } else { '' }
 $st = G @('status','--porcelain','--untracked-files=normal'); $r.statusCode = $st.code; $r.status = $st.out
 foreach ($c in @($P.want)) { if ($c -and (G @('cat-file','-e',"$c^{commit}")).code -eq 0) { $r.has += $c } }
 Emit $r
@@ -140,10 +163,11 @@ Emit $r
 
 const APPLY = String.raw`
 $h = G @('rev-parse','--verify','-q','HEAD'); $st = G @('status','--porcelain','--untracked-files=normal')
-$hb = G @('symbolic-ref','--short','-q','HEAD'); $nowBranch = if ($hb.code -eq 0) { $hb.out } else { '' }
+$hb = G @('symbolic-ref','-q','HEAD'); $nowBranch = if ($hb.code -eq 0) { $hb.out -replace '^refs/heads/','' } else { '' }
 $hs = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot'); $nowSnap = if ($hs.code -eq 0) { $hs.out } else { '' }
+$hr = G @('symbolic-ref','-q','refs/cuelo-vm/branch'); $nowReturn = if ($hr.code -eq 0) { $hr.out -replace '^refs/heads/','' } else { '' }
 # -cne: PowerShell -ne ignores case, and a branch renamed main -> MAIN is a different branch.
-$changed = $h.out -cne $P.expectHead -or $st.code -ne 0 -or $st.out -or $nowBranch -cne $P.expectBranch -or $nowSnap -cne $P.expectSnapshotRef
+$changed = $h.out -cne $P.expectHead -or $st.code -ne 0 -or $st.out -or $nowBranch -cne $P.expectBranch -or $nowSnap -cne $P.expectSnapshotRef -or $nowReturn -cne $P.expectReturnBranch
 if ($changed) {
   if ($P.pack) { Remove-Item -LiteralPath $P.pack -Force -ErrorAction SilentlyContinue }
   Emit @{ blocked = "VM copy changed after inspection; nothing applied (HEAD $($h.out), branch '$nowBranch')"; head = $h.out; status = $st.out }
@@ -158,29 +182,46 @@ if ($P.pack) {
   $steps += 'index-pack'
 }
 foreach ($c in @($P.commit, $P.snapshot)) { if ($c -and (G @('cat-file','-e',"$c^{commit}")).code -ne 0) { Emit @{ failed = "commit $c is still missing in the VM after transfer"; steps = $steps } } }
-if ($P.leaveSnapshot) {
-  $x = G @('checkout','-q','--no-overwrite-ignore',$P.branch)
-  if ($x.code -ne 0) { Emit @{ failed = "could not return from the snapshot to $($P.branch): $($x.out)"; steps = $steps } }
-  $steps += "checkout $($P.branch)"
-}
-if ((G @('rev-parse','HEAD')).out -cne $P.commit) {
-  $x = G @('merge','-q','--ff-only','--no-overwrite-ignore',$P.commit)
-  if ($x.code -ne 0) { Emit @{ failed = "fast-forward failed: $($x.out)"; steps = $steps } }
-  $steps += "merge --ff-only $($P.commit)"
+if (-not $P.detach) {
+  if ($P.leaveSnapshot) {
+    $x = G @('checkout','-q','--no-overwrite-ignore',$P.branch)
+    if ($x.code -ne 0) { Emit @{ failed = "could not return from the snapshot to $($P.branch): $($x.out)"; steps = $steps } }
+    $steps += "checkout $($P.branch)"
+  }
+  if ((G @('rev-parse','HEAD')).out -cne $P.commit) {
+    $x = G @('merge','-q','--ff-only','--no-overwrite-ignore',$P.commit)
+    if ($x.code -ne 0) { Emit @{ failed = "fast-forward failed: $($x.out)"; steps = $steps } }
+    $steps += "merge --ff-only $($P.commit)"
+  }
 }
 if ($P.snapshot) {
+  # Record the branch being left (full ref name) and the snapshot ref before detaching; undo the snapshot ref if the checkout fails.
+  $cur = G @('symbolic-ref','-q','HEAD')
+  if ($cur.code -eq 0) {
+    $x = G @('symbolic-ref','-m','cuelo vm_build return branch','refs/cuelo-vm/branch',$cur.out)
+    if ($x.code -ne 0) { Emit @{ failed = "could not record refs/cuelo-vm/branch before detaching: $($x.out)"; steps = $steps } }
+  }
+  $before = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot')
+  # --no-deref: never write through a symbolic ref into a branch. --create-reflog keeps the previous value as refs/cuelo-vm/snapshot@{1}.
+  $x = G @('update-ref','--no-deref','--create-reflog','-m','cuelo vm_build snapshot','refs/cuelo-vm/snapshot',$P.snapshot)
+  if ($x.code -ne 0) { Emit @{ failed = "could not record refs/cuelo-vm/snapshot before detaching: $($x.out)"; steps = $steps } }
   $x = G @('checkout','-q','--no-overwrite-ignore','--detach',$P.snapshot)
-  if ($x.code -ne 0) { Emit @{ failed = "snapshot checkout failed: $($x.out)"; steps = $steps } }
-  $x = G @('update-ref','-m','cuelo vm_build snapshot','refs/cuelo-vm/snapshot',$P.snapshot)
-  if ($x.code -ne 0) { Emit @{ failed = "checked out the snapshot but could not record refs/cuelo-vm/snapshot: $($x.out)"; steps = $steps } }
+  if ($x.code -ne 0) {
+    $u = if ($before.code -eq 0) { G @('update-ref','--no-deref','refs/cuelo-vm/snapshot',$before.out) } else { G @('update-ref','-d','--no-deref','refs/cuelo-vm/snapshot') }
+    Emit @{ failed = "snapshot checkout failed: $($x.out)" + $(if ($u.code -ne 0) { " (restoring refs/cuelo-vm/snapshot also failed: $($u.out))" } else { '' }); steps = $steps }
+  }
   $steps += "checkout --detach $($P.snapshot)"
 } elseif ($P.clearSnapshotRef) {
-  $x = G @('update-ref','-d','refs/cuelo-vm/snapshot')
+  $x = G @('update-ref','-d','--no-deref','refs/cuelo-vm/snapshot')
   if ($x.code -ne 0) { Emit @{ failed = "could not delete refs/cuelo-vm/snapshot: $($x.out)"; steps = $steps } }
   $steps += 'update-ref -d refs/cuelo-vm/snapshot'
+  if ((G @('symbolic-ref','-q','refs/cuelo-vm/branch')).code -eq 0) {
+    $x = G @('update-ref','-d','--no-deref','refs/cuelo-vm/branch')
+    if ($x.code -ne 0) { Emit @{ failed = "could not delete refs/cuelo-vm/branch: $($x.out)"; steps = $steps } }
+  }
 }
-$b = G @('symbolic-ref','--short','-q','HEAD')
-Emit @{ head = (G @('rev-parse','HEAD')).out; branch = $(if ($b.code -eq 0) { $b.out } else { '' }); status = (G @('status','--porcelain','--untracked-files=normal')).out; steps = $steps }
+$b = G @('symbolic-ref','-q','HEAD')
+Emit @{ head = (G @('rev-parse','HEAD')).out; branch = $(if ($b.code -eq 0) { $b.out -replace '^refs/heads/','' } else { '' }); status = (G @('status','--porcelain','--untracked-files=normal')).out; steps = $steps }
 `;
 
 interface ApplyResult { head?: string; branch?: string; status?: string; steps?: string[]; blocked?: string; failed?: string; fatal?: string }
@@ -197,7 +238,8 @@ async function createSnapshot(run: Runner, root: string, head: string, branch: s
     const tree = await linuxGit(run, root, ["write-tree"], "스냅샷 트리 작성", { env });
     if (tree === await linuxGit(run, root, ["rev-parse", "HEAD^{tree}"], "HEAD 트리 확인")) return undefined;
     const stamp = `${Math.floor(now / 1000)} +0000`;
-    return await linuxGit(run, root, ["commit-tree", tree, "-p", head, "-m", `CUELO vm_build snapshot of ${branch}@${head}`], "스냅샷 커밋 작성", {
+    // 새 스냅샷은 "(marked)"를 붙여, 표시 ref가 없을 때 쓰는 옛 스냅샷 제목 해석에 걸리지 않게 한다.
+    return await linuxGit(run, root, ["commit-tree", tree, "-p", head, "-m", `CUELO vm_build snapshot (marked) of ${branch}@${head}`], "스냅샷 커밋 작성", {
       env: {
         GIT_AUTHOR_NAME: "CUELO vm_build", GIT_AUTHOR_EMAIL: "vm-build@cuelo.invalid", GIT_AUTHOR_DATE: stamp,
         GIT_COMMITTER_NAME: "CUELO vm_build", GIT_COMMITTER_EMAIL: "vm-build@cuelo.invalid", GIT_COMMITTER_DATE: stamp,
@@ -222,22 +264,45 @@ export async function resolveLinuxRoot(run: Runner, repo: string): Promise<strin
   return realpath(top);
 }
 
-export async function findMapping(config: VmBuildConfig, root: string): Promise<RepoMapping> {
-  for (const item of config.repos) {
-    if (await realpath(item.linux).catch(() => undefined) === root) return item;
+/**
+ * 설정 repos에서 Linux 루트의 매핑을 찾는다. 루트가 정확히 맞는 항목이 먼저다. 없으면 linked worktree로 보고, 같은 git common
+ * dir을 쓰는(같은 저장소인) 매핑을 쓴다. 그런 매핑이 여럿이면 main 체크아웃(git dir이 common dir인 것)을 고른다.
+ */
+export async function findMapping(config: VmBuildConfig, root: string, run?: Runner): Promise<RepoMapping> {
+  const roots = await Promise.all(config.repos.map((item) => realpath(item.linux).catch(() => "")));
+  const exact = config.repos.find((_item, index) => roots[index] === root);
+  if (exact) return exact;
+  if (run) {
+    const dirOf = async (cwd: string, flag: string[]) => {
+      const out = await linuxGit(run, cwd, ["rev-parse", ...flag], "git 저장소 확인").catch(() => "");
+      return out ? await realpath(out).catch(() => "") : "";
+    };
+    const common = await dirOf(root, ["--path-format=absolute", "--git-common-dir"]);
+    const same: { item: RepoMapping; main: boolean }[] = [];
+    for (const [index, item] of config.repos.entries()) {
+      if (!common || !roots[index]) continue;
+      // 매핑은 작업 트리 루트여야 한다(git dir 자체나 하위 폴더는 체크아웃이 아니다).
+      if (await dirOf(roots[index], ["--show-toplevel"]) !== roots[index]) continue;
+      if (await dirOf(roots[index], ["--path-format=absolute", "--git-common-dir"]) !== common) continue;
+      same.push({ item, main: await dirOf(roots[index], ["--absolute-git-dir"]) === common });
+    }
+    const found = same.find((entry) => entry.main) ?? same[0];
+    if (found) return found.item;
   }
   return blocked(`VM 사본 매핑이 없는 저장소다: ${root}. 설정 파일 repos에 {linux, vm}을 더해야 한다`);
 }
 
 /** Linux 정본을 VM 사본에 한 방향으로 반영한다. 막히면 Blocked를 던진다. */
-export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMapping, mode: SyncMode): Promise<SyncResult> {
+export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMapping, mode: SyncMode, revision?: string): Promise<SyncResult> {
   const { run, host } = deps;
-  const branch = await linuxGit(run, root, ["symbolic-ref", "--short", "-q", "HEAD"], "Linux 브랜치 확인").catch((error) => {
-    if (error instanceof Blocked) blocked("Linux 저장소가 detached HEAD다");
-    throw error;
+  if (revision !== undefined && mode !== "commit") blocked("revision은 commit 모드에서만 쓴다");
+  // `--short`는 같은 이름의 태그가 있으면 heads/<이름>으로 바뀐다. 전체 ref에서 refs/heads/만 떼어 VM 쪽과 같은 방식으로 맞춘다.
+  const branch = await linuxGit(run, root, ["symbolic-ref", "-q", "HEAD"], "Linux 브랜치 확인").then((ref) => ref.replace(/^refs\/heads\//, "")).catch((error) => {
+    if (!(error instanceof Blocked)) throw error;
+    return revision !== undefined ? "" : blocked("Linux 저장소가 detached HEAD다");
   });
-  const commit = await linuxGit(run, root, ["rev-parse", "HEAD"], "Linux HEAD 확인");
-  const statusText = await linuxGit(run, root, ["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=normal"], "Linux 상태 확인", { low: true });
+  const commit = revision !== undefined ? await resolveRevision(run, root, revision) : await linuxGit(run, root, ["rev-parse", "HEAD"], "Linux HEAD 확인");
+  const statusText = revision !== undefined ? "" : await linuxGit(run, root, ["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=normal"], "Linux 상태 확인", { low: true });
   const linuxChanges = statusText.split("\n").filter((line) => line.trim());
   const snapshot = mode === "snapshot" && linuxChanges.length > 0 ? await createSnapshot(run, root, commit, branch, deps.now()) : undefined;
 
@@ -245,11 +310,18 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
   const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { ...base, branch, want: [commit, snapshot].filter(Boolean) }, 5 * 60 * 1000);
   if (vm.fatal) blocked(`VM 상태 확인 실패: ${vm.fatal}`);
   vm.has = Array.isArray(vm.has) ? vm.has : vm.has ? [String(vm.has)] : [];
-  const ancestry = vm.branchTip ? await ancestryOf(run, root, vm.branchTip, commit) : undefined;
-  const decision = decideSync({ branch, commit, snapshot, vm, ancestry });
+  const detachOnly = revision !== undefined;
+  const ancestry = vm.branchTip && !detachOnly ? await ancestryOf(run, root, vm.branchTip, commit) : undefined;
+  const knows = async (sha: string) => (await run("git", ["cat-file", "-e", `${sha}^{commit}`], { cwd: root, env: { ...process.env, ...GIT_ENV } })).code === 0;
+  const vmHeadKnown = vm.branch && vm.head ? await knows(vm.head) : undefined;
+  const legacyReturnBranch = !vm.branch && !vm.returnBranch && vm.snapshotRef && await knows(vm.snapshotRef)
+    ? /^CUELO vm_build snapshot of (.+)@[0-9a-f]{40,64}$/.exec(await linuxGit(run, root, ["log", "-1", "--format=%s", vm.snapshotRef], "옛 스냅샷 출처 확인").catch(() => ""))?.[1]
+    : undefined;
+  const decision = decideSync({ branch, commit, snapshot, vm, ancestry, detach: detachOnly, vmHeadKnown, legacyReturnBranch });
   const common = { mode, repo: root, vmPath: mapping.vm, branch, commit, ...(snapshot ? { snapshot } : {}), previous: vm.head, linuxChanges, localAppData: vm.localAppData };
   if (decision.kind === "blocked") blocked(decision.reason);
-  if (decision.kind === "current") return { status: "already-current", ...common, vmHead: vm.head, packBytes: 0, steps: [] };
+  if (decision.kind === "current") return { status: "already-current", ...common, detached: !vm.branch, vmHead: vm.head, packBytes: 0, steps: [] };
+  const target = snapshot ?? commit;
 
   let packBytes = 0;
   let remotePack: string | undefined;
@@ -257,7 +329,12 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
     const dir = await mkdtemp(join(tmpdir(), "cuelo-vm-pack-"));
     try {
       const local = join(dir, "sync.pack");
-      const revs = `${snapshot ?? commit}\n^${vm.branchTip}\n`;
+      // VM이 이미 가진 커밋 가운데 Linux도 아는 것만 경계로 쓴다(thin pack의 기준 객체).
+      const known: string[] = [];
+      for (const have of new Set([vm.branchTip, vm.head].filter(Boolean))) {
+        if ((await run("git", ["cat-file", "-e", `${have}^{commit}`], { cwd: root, env: { ...process.env, ...GIT_ENV } })).code === 0) known.push(have);
+      }
+      const revs = `${target}\n${known.map((have) => `^${have}\n`).join("")}`;
       await linuxGit(run, root, ["pack-objects", "--revs", "--thin", "--stdout", "-q"], "pack 작성", { low: true, input: revs, stdoutFile: local });
       packBytes = (await stat(local)).size;
       const name = `cuelo-vm-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.pack`;
@@ -271,8 +348,11 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
   }
 
   const applied = await runRemote<ApplyResult>(run, host, APPLY, {
-    ...base, branch, expectHead: vm.head, expectBranch: vm.branch, expectSnapshotRef: vm.snapshotRef, commit, snapshot: snapshot ?? "", pack: remotePack ?? "",
-    leaveSnapshot: decision.leaveSnapshot, clearSnapshotRef: decision.clearSnapshotRef,
+    ...base, branch, expectHead: vm.head, expectBranch: vm.branch, expectSnapshotRef: vm.snapshotRef, commit,
+    snapshot: decision.detach ? target : snapshot ?? "", pack: remotePack ?? "",
+    // APPLY가 detached로 떠날 때 그 브랜치를 `refs/cuelo-vm/branch`에 남긴다. 검사 뒤 그 표시가 바뀌었으면 멈춘다.
+    expectReturnBranch: vm.returnBranch ?? "",
+    detach: decision.detach, leaveSnapshot: decision.leaveSnapshot, clearSnapshotRef: decision.clearSnapshotRef,
   }, 30 * 60 * 1000).catch((error) => {
     if (error instanceof Cancelled && error.started) throw new Cancelled(true, true);
     throw error;
@@ -281,10 +361,19 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
   if (applied.fatal || applied.failed || applied.blocked) {
     blocked(`VM 반영 중단: ${applied.blocked ?? applied.failed ?? applied.fatal}${steps.length ? ` (끝낸 단계: ${steps.join(", ")})` : ""}`);
   }
-  const expected = snapshot ?? commit;
-  if (applied.head !== expected) blocked(`반영 후 VM HEAD(${applied.head})가 기대값(${expected})과 다르다`);
-  const expectedBranch = snapshot ? "" : branch;
+  if (applied.head !== target) blocked(`반영 후 VM HEAD(${applied.head})가 기대값(${target})과 다르다`);
+  const expectedBranch = snapshot || decision.detach ? "" : branch;
   if ((applied.branch ?? "") !== expectedBranch) blocked(`반영 후 VM 브랜치('${applied.branch ?? ""}')가 기대값('${expectedBranch}')과 다르다`);
   if (applied.status) blocked(`반영 후 VM 사본이 깨끗하지 않다:\n${applied.status}`);
-  return { status: "synced", ...common, vmHead: applied.head, packBytes, steps };
+  return { status: "synced", ...common, detached: decision.detach, vmHead: applied.head, packBytes, steps };
+}
+
+/** `revision`을 이 저장소(같은 git common dir)의 ref에서 닿는 커밋으로만 받는다. 모르는 sha나 어떤 ref에서도 닿지 않는 커밋은 거부한다. */
+async function resolveRevision(run: Runner, root: string, revision: string): Promise<string> {
+  if (!/^[\w./@{}^~-]+$/.test(revision) || revision.startsWith("-")) blocked(`revision 형식이 올바르지 않다: ${revision}`);
+  const commit = await linuxGit(run, root, ["rev-parse", "--verify", "-q", `${revision}^{commit}`], `revision ${revision} 확인`)
+    .catch((error) => error instanceof Blocked ? blocked(`이 저장소에 없는 revision이다: ${revision}`) : Promise.reject(error));
+  const holder = await linuxGit(run, root, ["for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)"], `revision ${revision} 도달 확인`);
+  if (!holder) blocked(`revision ${commit}은 이 저장소의 어떤 ref에서도 닿지 않는다`);
+  return commit;
 }

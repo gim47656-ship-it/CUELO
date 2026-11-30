@@ -104,11 +104,13 @@ const stateFile = (f: Fixture) => resolve(f.tree, git(f.tree, ["rev-parse", "--g
 const schemaNode: object = new Proxy(function node() {}, { get: () => schemaNode, apply: () => schemaNode });
 interface Outcome { error?: Error; output?: { content: { text: string }[]; details: Record<string, any> } }
 
-async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string): Promise<Outcome> {
-  const pi = { cwd, zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, enum: () => schemaNode } };
+async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string, confirm?: (title: string, body: string) => Promise<boolean>): Promise<Outcome> {
+  const pi = { cwd, zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, enum: () => schemaNode },
+    ...(confirm ? { hasUI: true, ui: { confirm } } : {}) };
   const tool = integrateTool(pi as never);
   try {
-    const ctx = artifactsDir ? { sessionManager: { getArtifactManager: () => ({ dir: artifactsDir }) } } : {};
+    const sessionManager = { ...(artifactsDir ? { getArtifactManager: () => ({ dir: artifactsDir }) } : {}), ...(confirm ? { getSessionId: () => "session-1" } : {}) };
+    const ctx = artifactsDir || confirm ? { sessionManager } : {};
     return { output: await tool.execute("fixture", params, undefined, ctx as never, new AbortController().signal) };
   } catch (error) {
     return { error: error as Error };
@@ -760,6 +762,100 @@ describe("git_integrate", () => {
     expect(refusedText(await integrate(f.tree, { checks: [] }), "repository")).toContain("HEAD is detached");
     expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
   }, TIMEOUT);
+
+  describe("Linux-unbuildable code with vm_build evidence", () => {
+    const savedLedger = process.env.CUELO_VM_BUILD_LEDGER;
+    afterAll(() => {
+      if (savedLedger === undefined) delete process.env.CUELO_VM_BUILD_LEDGER; else process.env.CUELO_VM_BUILD_LEDGER = savedLedger;
+    });
+    async function vbFixture() {
+      const f = await fixture({ "App/Main.vb": "Module Main\nEnd Module\n" });
+      const session = await commitIn(f.tree, { "App/Main.vb": "Module Main\n  Sub Run()\n  End Sub\nEnd Module\n" }, "feat: vb change");
+      process.env.CUELO_VM_BUILD_LEDGER = join(f.root, "builds.jsonl");
+      return { f, session };
+    }
+    async function record(f: Fixture, commit: string, commonDir = realpathSync(join(f.work, ".git"))) {
+      const row = { version: 1, at: "2026-11-30T00:00:00.000Z", commonDir, repo: f.tree, host: "vm", vmPath: "D:\\r",
+        commit, tree: git(f.tree, ["rev-parse", `${commit}^{tree}`]), project: "App/App.vbproj", action: "build", engine: "msbuild", exitCode: 0 };
+      await writeFile(process.env.CUELO_VM_BUILD_LEDGER!, `${JSON.stringify(row)}\n`, { flag: "a" });
+    }
+
+    test("without a check or a matching record it refuses and names the vm_build to run", async () => {
+      const { f, session } = await vbFixture();
+      const text = refusedText(await integrate(f.tree, { checks: [] }), "finalize-checks");
+      expect(text).toContain(`a passing vm_build of the integrated tree ${git(f.tree, ["rev-parse", `${session}^{tree}`])}`);
+      expect(text).toContain(`vm_build with revision ${session} and project`);
+      expect(text).toContain("(the current commit of wt/x; the rebase onto main changed nothing)");
+      expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
+    }, TIMEOUT);
+
+    test("with only a source-check script, a same-tree record from another repository and a declined waiver both refuse; this repository's record publishes", async () => {
+      const { f, session } = await vbFixture();
+      const script = join(f.root, "source-check.py");
+      await writeFile(script, "print('source ok')\n");
+      const checks = [`python3 ${script}`];
+      const other = join(f.root, "other-repo");
+      await mkdir(other);
+      git(other, ["init", "-q"]);
+      await record(f, session, realpathSync(join(other, ".git")));
+      const text = refusedText(await integrate(f.tree, { checks }), "finalize-checks");
+      expect(text).toContain(`vm_build with revision ${session}`);
+      const declined = await integrate(f.tree, { checks, finalizeChecksWaiver: "VM build verified by hand" }, undefined, async () => false);
+      expect(refusedText(declined, "finalize-checks")).toContain("integration-check waiver was not confirmed");
+      expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
+      await record(f, session);
+      const { output, error } = await integrate(f.tree, { checks });
+      expect(error).toBeUndefined();
+      expect(output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: session, vmBuild: { commit: session }, checks: [{ command: checks[0] }] });
+      expect(remoteRef(f)).toBe(session);
+    }, TIMEOUT);
+
+    test("a passing vm_build of the identical tree discharges the integration check and publishes", async () => {
+      const { f, session } = await vbFixture();
+      await record(f, session);
+      const { output, error } = await integrate(f.tree, { checks: [] });
+      expect(error).toBeUndefined();
+      expect(output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: session, vmBuild: { commit: session, project: "App/App.vbproj" } });
+      expect(output?.content[0].text).toContain("Integration check: vm_build passed for the identical tree");
+      expect(remoteRef(f)).toBe(session);
+    }, TIMEOUT);
+
+    test("when the rebase changes the tree it refuses with the rebased revision to build, and that build is accepted on retry", async () => {
+      const { f, session } = await vbFixture();
+      await record(f, session);
+      await pushOther(f, { "a.txt": "target-a\n" }, "fix: target a");
+      const text = refusedText(await integrate(f.tree, { checks: [] }), "finalize-checks");
+      expect(text).toContain(`The recorded vm_build passed for wt/x at ${session}, but rebasing onto main`);
+      const rebased = /vm_build with revision ([0-9a-f]{40})/.exec(text)?.[1];
+      expect(rebased).toBeDefined();
+      expect(git(f.tree, ["rev-parse", `refs/cuelo/integrate-failed/wt/x/${rebased}`])).toBe(rebased!);
+      expect(git(f.tree, ["rev-parse", "HEAD"])).toBe(session);
+      await record(f, rebased!);
+      const { output, error } = await integrate(f.tree, { checks: [] });
+      expect(error).toBeUndefined();
+      expect(output?.details).toMatchObject({ ok: true, stage: "complete", vmBuild: { commit: rebased } });
+      expect(git(f.root, ["--git-dir", f.remote, "rev-parse", `${remoteRef(f)}^{tree}`])).toBe(git(f.tree, ["rev-parse", `${rebased}^{tree}`]));
+    }, TIMEOUT);
+
+    test("finalizeChecksWaiver asks the user; no UI or a declined prompt refuses, a confirmed one publishes", async () => {
+      const { f } = await vbFixture();
+      // A changed path that starts with a space must reach the prompt intact, with its blob rather than "deleted".
+      const session = await commitIn(f.tree, { " lead.vb": "Module Lead\nEnd Module\n" }, "feat: leading-space file");
+      const leadBlob = git(f.tree, ["rev-parse", `${session}: lead.vb`]);
+      expect(refusedText(await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" }), "finalize-checks"))
+        .toContain("integration-check waiver was not confirmed");
+      const prompts: string[] = [];
+      const declined = await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" }, undefined, async (_title, body) => { prompts.push(body); return false; });
+      expect(refusedText(declined, "finalize-checks")).toContain("integration-check waiver was not confirmed");
+      expect(prompts[0]).toContain('"gate": "finalize-checks"');
+      expect(prompts[0]).toContain('"path": "App/Main.vb"');
+      expect(prompts[0]).toContain(`"path": " lead.vb",\n      "fingerprint": "100644 blob ${leadBlob}"`);
+      expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
+      const confirmed = await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" }, undefined, async () => true);
+      expect(confirmed.error).toBeUndefined();
+      expect(confirmed.output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: session, integrationWaiver: "VM build verified by hand" });
+    }, TIMEOUT);
+  });
 });
 
 describe("integrate lock", () => {
