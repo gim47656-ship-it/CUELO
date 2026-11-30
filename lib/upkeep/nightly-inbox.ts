@@ -125,6 +125,7 @@ export interface ContextLoadExport {
   injected: (ContextLoadRow & { kind: string })[];
   rest: ContextLoadRow & { kinds: number };
   reads: ContextLoadRow;
+  consecutiveReads?: number;
 }
 
 function addRows(a: ContextLoadRow, b: ContextLoadRow): ContextLoadRow {
@@ -140,7 +141,7 @@ export function exportContextLoad(scan: Pick<ScanResult, "contextLoad" | "window
   const others = sorted.slice(CONTEXT_KIND_LIMIT);
   const rest = { kinds: others.length, ...others.reduce<ContextLoadRow>(addRows, { count: 0, size: 0, repeats: 0, repeatSize: 0 }) };
   const injected = sorted.slice(0, CONTEXT_KIND_LIMIT).map(({ kind, count, size, repeats, repeatSize }) => ({ kind, count, size, repeats, repeatSize }));
-  return { turns: scan.windows[0].turns, partial: scan.warnings.length > 0, injected, rest, reads: { ...scan.contextLoad.reads } };
+  return { turns: scan.windows[0].turns, partial: scan.warnings.length > 0, injected, rest, reads: { ...scan.contextLoad.reads }, consecutiveReads: scan.contextLoad.consecutiveReads };
 }
 
 /** 최근 7일 게시(git_finalize·git_integrate) 결과나 거부를 받은 세션과, 그중 미신뢰 프로젝트 거부가 도착한 세션 수. `partial`은 세션 파일 일부를 읽지 못한 경우다. */
@@ -380,6 +381,8 @@ function parseContextLoad(value: unknown): ContextLoadExport | null {
   const restKinds = rows([raw.rest])[0]?.kinds;
   // 남은 종류마다 적어도 1건이 있다. 종류가 0이면 합계도 0이다. 저장된 JSON 값은 1바이트 이상이라 read는 반복분과 나머지 모두 크기가 건수 이상이다.
   if (!reads || reads.size - reads.repeatSize < reads.count - reads.repeats || reads.repeatSize < reads.repeats || !restRow || !isCount(restKinds) || restRow.count < restKinds || (restKinds === 0 && restRow.count > 0)) return null;
+  const consecutiveReads = raw.consecutiveReads;
+  if (consecutiveReads !== undefined && (!isCount(consecutiveReads) || consecutiveReads > reads.repeats)) return null;
   const injected: ContextLoadExport["injected"] = [];
   const kinds = new Set<string>();
   for (const item of raw.injected) {
@@ -389,7 +392,7 @@ function parseContextLoad(value: unknown): ContextLoadExport | null {
     kinds.add(kind);
     injected.push({ kind, ...row });
   }
-  return { turns: raw.turns, partial: raw.partial, injected, rest: { kinds: restKinds, ...restRow }, reads };
+  return { turns: raw.turns, partial: raw.partial, injected, rest: { kinds: restKinds, ...restRow }, reads, ...(isCount(consecutiveReads) ? { consecutiveReads } : {}) };
 }
 
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
@@ -963,6 +966,7 @@ function contextLoadBlock(source: string, load: ContextLoadExport | undefined): 
     ...head,
     `- 같은 기간 사용자 요청 ${group(load.turns)}건${load.partial ? ". 세션 파일 일부를 읽지 못해 아래 값은 실제보다 작을 수 있습니다" : ""}`,
     loadLine("read 결과", load.reads, load.turns, "바이트"),
+    `- 같은 경로·범위와 같은 결과의 연속 read: ${load.consecutiveReads === undefined ? "미측정" : `${group(load.consecutiveReads)}건`}`,
     ...load.injected.slice(0, CONTEXT_KIND_SHOWN).map((row) => loadLine(`주입 \`${row.kind}\``, row, load.turns, "자")),
     ...(hiddenKinds ? [loadLine(`그 밖의 주입 ${group(hiddenKinds)}종 합계`, hidden.reduce<ContextLoadRow>(addRows, load.rest), load.turns, "자")] : []),
     ...(load.injected.length || hiddenKinds ? [] : ["- 주입 메시지 없음"]),

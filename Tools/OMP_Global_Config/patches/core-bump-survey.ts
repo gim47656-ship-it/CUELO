@@ -15,9 +15,10 @@ const profile = "Tools/OMP_Global_Config/agent";
 const locale = "lib/i18n/settings-ko.json";
 const usage = `Usage:
   bun core-bump-survey.ts fetch <version>...
+  bun core-bump-survey.ts survey --old <version> --new <version> [--patch <trusted patch.mjs>] [--json <report.json>]
   bun core-bump-survey.ts run --old <version> --new <version> [--patch <trusted patch.mjs>] [--json <report.json>]
 
-Run is offline; fetch both versions first. Cache: CUELO_CORE_CACHE (default /tmp/cuelo-core-cache).
+Survey fetches missing or incomplete versions before running. Run is offline; fetch both versions first. Cache: CUELO_CORE_CACHE (default /tmp/cuelo-core-cache).
 Patch blockers are report data, not a CLI failure. Use --json for full evidence.`;
 
 function version(value: string) {
@@ -617,9 +618,6 @@ function settingImpacts(delta: ReturnType<typeof diffSettings>, after: Setting[]
 function run(cache: string, old: string, next: string, patch: string) {
   const oldRoot = pristineDir(cache, old);
   const newRoot = pristineDir(cache, next);
-  for (const [v, root] of [[old, oldRoot], [next, newRoot]]) {
-    if (!complete(root, v)) throw new Error(`Pristine cache missing or incomplete: ${root}; run fetch ${v}`);
-  }
   const work = mkdtempSync(join(tmpdir(), "core-bump-survey-"));
   try {
     const anchors = patchTrial(oldRoot, newRoot, patch, work);
@@ -672,23 +670,32 @@ function summary(report: ReturnType<typeof run>, output?: string) {
   console.log(lines.join("\n"));
 }
 
+async function fetchVersions(cache: string, versions: string[]) {
+  const results = await Promise.allSettled([...new Set(versions)].map(v => fetchVersion(cache, v)));
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+    console.log(result.value);
+  }
+}
+
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
   if (!mode || mode === "--help" || mode === "-h") { console.log(usage); return; }
   const cache = resolve(process.env.CUELO_CORE_CACHE || "/tmp/cuelo-core-cache");
   if (mode === "fetch" && args.length) {
-    const versions = [...new Set(args.map(version))];
-    const results = await Promise.allSettled(versions.map(v => fetchVersion(cache, v)));
-    for (const result of results) {
-      if (result.status === "rejected") throw result.reason;
-      console.log(result.value);
-    }
+    await fetchVersions(cache, args.map(version));
     return;
   }
-  if (mode !== "run") throw new Error(usage);
+  if (mode !== "run" && mode !== "survey") throw new Error(usage);
   const { values } = parseArgs({ args, options: { old: { type: "string" }, new: { type: "string" }, patch: { type: "string" }, json: { type: "string" } } });
   if (!values.old || !values.new) throw new Error(usage);
-  const report = run(cache, version(values.old), version(values.new), resolve(values.patch ?? join(import.meta.dir, "apply-core-patch.mjs")));
+  const old = version(values.old), next = version(values.new);
+  if (mode === "survey") await fetchVersions(cache, [old, next]);
+  else for (const v of new Set([old, next])) {
+    const root = pristineDir(cache, v);
+    if (!complete(root, v)) throw new Error(`Pristine cache missing or incomplete: ${root}; offline run does not fetch packages. Use survey with the same options to fetch and continue.`);
+  }
+  const report = run(cache, old, next, resolve(values.patch ?? join(import.meta.dir, "apply-core-patch.mjs")));
   if (values.json) writeFileSync(values.json, JSON.stringify(report, null, 2) + "\n");
   summary(report, values.json);
 }

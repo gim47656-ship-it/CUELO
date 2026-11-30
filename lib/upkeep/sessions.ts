@@ -199,7 +199,7 @@ export type ContextLoadRow = { count: number; size: number; repeats: number; rep
  * 컨텍스트 낭비 후보 집계(비식별 건수와 크기만). `injected`는 `custom_message` 종류별, `reads`는 성공한 read 결과다.
  * read 반복은 같은 세션, 같은 `path` 인자(선택자 포함)에서 직전 압축 뒤 바이트까지 같은 결과를 다시 받은 것이다.
  */
-export type ContextLoad = { injected: Record<string, ContextLoadRow>; reads: ContextLoadRow };
+export type ContextLoad = { injected: Record<string, ContextLoadRow>; reads: ContextLoadRow; consecutiveReads: number };
 
 /**
  * 세션 수만 센다. `untrustedSessions`는 `sessions`의 부분집합이다. 백그라운드 게시의 거부는 호출 결과가 아니라 뒤에 오는
@@ -789,7 +789,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const failureExcerpts: Record<string, FailureExcerpt[]> = {};
   const recoveries: Recovery[] = [];
   // 종류 이름이 `constructor`·`__proto__`여도 상속 값이 아니라 자기 행이 되도록 프로토타입 없는 객체를 쓴다.
-  const contextLoad: ContextLoad = { injected: Object.create(null) as Record<string, ContextLoadRow>, reads: emptyLoadRow() };
+  const contextLoad: ContextLoad = { injected: Object.create(null) as Record<string, ContextLoadRow>, reads: emptyLoadRow(), consecutiveReads: 0 };
   // 모델 오류 집계의 분모: 오늘을 포함한 UTC 14일 안 날짜별 assistant 응답과 그중 Codex 응답(fork 사본 제외, 하위 세션 포함).
   const assistantDays: AssistantDays = {};
   const modelFrom = modelErrorFrom(now);
@@ -825,6 +825,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     const injectedSeen = new Set<string>();
     const readSeen = new Map<string, Set<string>>();
     const readPaths = new Map<string, string>();
+    let pendingRead: string | undefined;
+    let previousRead: { path: string; print: string } | undefined;
     const pendingFinalizes = new Set<string>();
     let finalizeSeen = false, untrustedSeen = false;
     const rememberPendingFinalize = (details: FinalizeDetails | undefined): void => {
@@ -903,7 +905,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           abortedGap = null;
         }
         // 새 입력을 기다린 시간과 자동 압축 시간은 하네스 지연이 아니다. 압축은 「컨텍스트 압축」 행이 따로 센다(2026-11-07 사용자 결정).
-        if (isNewInput(entry) || entry.type === "compaction") lastResultAt = null;
+        if (isNewInput(entry) || entry.type === "compaction") {
+          lastResultAt = null;
+          previousRead = pendingRead = undefined;
+        }
         // 사용자 요청이 새 턴을 연다. 지난 턴에 연 스킬은 이 요청의 지적 표현 판정에 쓴다(복사된 entry도 턴 경계로는 본다).
         if (entry.type === "message" && entry.message?.role === "user") {
           previousTurnSkills = [...openedThisTurn];
@@ -946,14 +951,24 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           }
         }
         if (lm?.role === "assistant" && Array.isArray(lm.content)) {
+          let callsInMessage = 0;
           for (const block of lm.content as ContentBlock[]) {
-            if (block?.type === "toolCall" && block.name === "read" && block.id && typeof block.arguments?.path === "string") readPaths.set(block.id, block.arguments.path);
+            if (block?.type !== "toolCall") continue;
+            callsInMessage++;
+            if (pendingRead || callsInMessage > 1 || block.name !== "read") previousRead = undefined;
+            pendingRead = callsInMessage === 1 && block.name === "read" ? block.id : undefined;
+            if (block.name === "read" && block.id && typeof block.arguments?.path === "string") readPaths.set(block.id, block.arguments.path);
           }
         }
         // 결과가 오면(성공이든 실패든) 그 호출의 경로는 더 필요 없다. 끝난 호출을 쥐지 않아 기억하는 양이 진행 중 호출 수로 묶인다.
         const resultId = lm?.role === "toolResult" ? lm.toolCallId : undefined;
         const resultPath = resultId ? readPaths.get(resultId) : undefined;
         if (resultId) readPaths.delete(resultId);
+        const serialRead = !!resultId && resultId === pendingRead && resultPath !== undefined && lm?.toolName === "read";
+        if (lm?.role === "toolResult") {
+          pendingRead = undefined;
+          if (!serialRead || toolNonSuccess(lm)) previousRead = undefined;
+        }
         if (lm?.role === "toolResult" && lm.toolName === "read" && !toolNonSuccess(lm)) {
           // 네이티브 리더는 본문 대신 저장 JSON 값의 바이트 수와 지문을 준다. 줄을 통째로 넘긴 경우(투영 실패)만 본문이 있어
           // 다시 직렬화한 값으로 잰다(이 경우 바이트 수는 근삿값이고 네이티브 지문과는 맞대지 못한다). 둘 다 없으면 세지 않는다.
@@ -967,8 +982,12 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               repeat = seen.has(print);
               seen.add(print);
             }
-            if (counted && time >= now - 7 * DAY_MS) addLoad(contextLoad.reads, raw === null ? Number(lm.contentBytes) || 0 : Buffer.byteLength(raw), repeat);
+            if (recentEntry) {
+              addLoad(contextLoad.reads, raw === null ? Number(lm.contentBytes) || 0 : Buffer.byteLength(raw), repeat);
+              if (repeat && serialRead && previousRead && previousRead.path === resultPath && previousRead.print === print) contextLoad.consecutiveReads++;
+            }
           }
+          if (serialRead && resultPath !== undefined) previousRead = print === null ? undefined : { path: resultPath, print };
         }
         if (!counted) continue;
         if (cwd) cwdActivity[cwd] = Math.max(cwdActivity[cwd] ?? 0, time);

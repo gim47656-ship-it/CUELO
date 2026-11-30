@@ -138,8 +138,8 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
 패치 결과 트리, 코어 시험 통과 집합 동일, 앱·CI·배포 뒤 확인 통과)은 효율보다 먼저다. 측정은
 `patches/core-bump-metrics.ts`로 하며 리뷰어 usage가 없는 라운드는 추정하지 않고 unknown으로 둔다.
 
-- **도구(2026-11-30).** 조사는 `bun Tools/OMP_Global_Config/patches/core-bump-survey.ts fetch <old> <new>`와 `run --old <old> --new <new> --json <out>`로
-  한다(손실 앵커별 upstream hunk, 설정·export 영향, CHANGELOG 구간; 모델 토큰 0). 이식 Maker에는 이 JSON의 손실 항목만 넘긴다.
+- **도구(2026-11-30).** 조사는 `bun Tools/OMP_Global_Config/patches/core-bump-survey.ts survey --old <old> --new <new> --json <out>` 한 번으로 실행한다.
+  검증된 버전은 캐시에서 읽고 없거나 불완전한 버전만 받는다. 오프라인 조사는 기존 `run`을 쓴다. 이식 Maker에는 JSON의 손실 앵커와 해당 upstream hunk만 넘긴다.
   고정값은 `node Tools/CUELO_Setup/files/core-bump-pins.mjs <old> <new> --web <x.y.z>`, 검증은 선언 검사로 그대로 쓰는
   `bun Tools/OMP_Global_Config/patches/core-bump-verify.ts --old <old> --new <new>` 한 줄이다(세 대상 왕복, 코어 매트릭스의
   기존·새 실패 구분, SDK fixture, ci-local harness-extensions·app, 정책·setup·공개 스캔).
