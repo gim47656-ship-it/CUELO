@@ -1,5 +1,8 @@
 import { isUnavailable, type Exec } from "../../tools/ego-browser/index";
 import { ScopeAdmission } from "./scope-admission";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 /**
  * 한 사용자 요청의 누적 spawn cap. `task.maxConcurrency=8`의 동시 실행 슬롯과는 별개이며,
@@ -810,22 +813,61 @@ const boundSessions: Map<string, BoundSession> = (() => {
   return created;
 })();
 
-// Core reads the admitted item on the dispatching thread and carries it with
-// the task to its home thread. Names, tool env and the eventual cwd are not keys.
-const admissions = new Map<string, ScopeAdmission>();
-Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/grant"), (sessionId: string, callId: string, index: number, id: string, cwd: string) => {
+// The transcript is only an identity locator. The grant itself is written by the
+// parent's admission broker after the admitted worker acquires its first lease.
+const admissionsKey = Symbol.for("@cuelo/scope-worker/admissions");
+const admissions: Map<string, ScopeAdmission> = Reflect.get(globalThis, admissionsKey) ?? new Map();
+Reflect.set(globalThis, admissionsKey, admissions);
+
+export function scopeGrantDirectory(profile: string): string {
+  return join(profile, "maker-scope-grants");
+}
+
+type GrantIdentity = { parentSessionId: string; sessionId: string; file: string; id: string; cwd: string };
+function grantPath(profile: string, sessionId: string): string {
+  return join(scopeGrantDirectory(profile), createHash("sha256").update(sessionId).digest("hex") + ".json");
+}
+function grantWriter(profile: string, parentSessionId: string, id: string, cwd: string) {
+  return (binding: { sessionId: string; file: string }, owned: string[]) => {
+    mkdirSync(scopeGrantDirectory(profile), { recursive: true, mode: 0o700 });
+    const path = grantPath(profile, binding.sessionId);
+    const temporary = path + "." + randomUUID();
+    writeFileSync(temporary, JSON.stringify({ ...binding, parentSessionId, id, cwd, owned }), { flag: "wx", mode: 0o600 });
+    try { renameSync(temporary, path); }
+    finally { rmSync(temporary, { force: true }); }
+  };
+}
+function admissionFor(sessionId: string): ScopeAdmission {
+  let admission = admissions.get(sessionId);
+  if (!admission) admissions.set(sessionId, admission = new ScopeAdmission());
+  return admission;
+}
+const extensionProfile = `${import.meta.dir}/../..`;
+Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/grant"), (sessionId: string, callId: string, index: number, id: string, cwd: string, profile?: string) => {
   const bound = boundSessions.get(sessionId);
   const maker = bound && reservedMakers(bound.state, callId)?.find(item => item.index === index);
   if (!maker) throw new Error("Scope worker: missing admitted Maker grant");
-  let parent = admissions.get(sessionId);
-  if (!parent) admissions.set(sessionId, parent = new ScopeAdmission());
-  return { owned: maker.ownedPaths, parent: parent.register(id,cwd,maker.ownedPaths), extensionProfile: `${import.meta.dir}/../..` };
+  const persist = profile ? grantWriter(profile, sessionId, id, cwd) : undefined;
+  return { owned: maker.ownedPaths, parent: admissionFor(sessionId).register(id,cwd,maker.ownedPaths,persist), extensionProfile, persist: !!persist };
 });
-Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/revise"), async (sessionId:string,id:string,raw:string) => {
+Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/restore"), (profile: string, identity: GrantIdentity) => {
+  const { parentSessionId, sessionId, file, id, cwd } = identity;
+  if (!boundSessions.has(parentSessionId)) return;
+  let receipt: GrantIdentity & { owned: string[] };
+  try { receipt = JSON.parse(readFileSync(grantPath(profile, sessionId), "utf8")); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  if (!receipt || receipt.parentSessionId !== parentSessionId || receipt.sessionId !== sessionId
+      || receipt.file !== file || receipt.id !== id || receipt.cwd !== cwd || !Array.isArray(receipt.owned)
+      || !receipt.owned.length || receipt.owned.some(p => typeof p !== "string" || !p || isEscapingOwnedPath(p))) return;
+  const { owned } = receipt;
+  const parent = admissionFor(parentSessionId).register(id,cwd,owned,grantWriter(profile,parentSessionId,id,cwd),{sessionId,file});
+  return { owned, parent, extensionProfile };
+});
+Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/revise"), async (sessionId:string,id:string,raw:string,childSessionId?:string) => {
   const owned=parseOwnedPaths(raw);
   const admission=admissions.get(sessionId);
   if (!admission || !owned.length || owned.some(isEscapingOwnedPath)) throw Error("Scope worker: invalid parent grant revision");
-  await admission.revise(id,owned);
+  await admission.revise(id,owned,childSessionId);
 });
 
 export function bindTaskGuardSession(sessionId: string, state: TaskGuardState, summons: SummonView = NO_SUMMONS): void {

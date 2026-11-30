@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { isToolCallEventType, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { resolveToCwd } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
+import { getAgentDir } from "@oh-my-pi/pi-utils";
 import {
   characterTarget,
   confirmCharacterIntent,
@@ -59,6 +60,7 @@ import {
   reserveTaskCall,
   reservedMakers,
   resetOwnershipState,
+  scopeGrantDirectory,
   resetTaskGuardState,
   resetWriterClaimState,
   settleSharedWriters,
@@ -776,30 +778,41 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       noteOwnershipWrites(ownership, OWNERSHIP_MAIN_WRITER, relativeWriteTargets(input, cwd, cwd));
       return undefined;
     }
-    if (agent.name !== "maker") return undefined;
+    const profile = getAgentDir();
+    const lexicalReceiptRoot = scopeGrantDirectory(resolve(profile));
+    let receiptRoot = lexicalReceiptRoot;
+    try { receiptRoot = scopeGrantDirectory(realpathSync(profile)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        return "[OwnerWriteGuard] Cannot resolve the Maker grant store.";
+    }
     const sessionId=ctx.sessionManager?.getSessionId?.() ?? boundSessionId;
-    const policy = Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/policy"))?.(sessionId);
+    const policy = agent.name === "maker" && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/policy"))?.(sessionId);
     if (!policy && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/directory-session"))?.(sessionId))
       return "[OwnerWriteGuard] Confined Maker grant unavailable; write refused until a fresh epoch is admitted.";
-    if (policy) {
-      for (const path of writeTargets(input)) {
-        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) continue; // Internal URLs have their own handlers.
-        const originalCwd=eventSessionCwd(ctx);
-        const logical=resolveToCwd(path,originalCwd);
-        const local=relative(originalCwd,logical);
-        const absolute=local!==".." && !local.startsWith(".."+sep) && !isAbsolute(local) ? resolve(realpathSync(originalCwd),local) : logical;
-        let cursor = absolute;
-        while (lstatSync(cursor, { throwIfNoEntry: false }) === undefined && cursor !== dirname(cursor)) cursor = dirname(cursor);
-        let physical: string;
-        try { physical = resolve(realpathSync(cursor), relative(cursor, absolute)); }
-        catch { return `[OwnerWriteGuard] Unresolvable write target: ${path}`; }
-        const inRoot = (target: string, root: string) => target === root || target.startsWith(root + sep);
-        if (policy.protected.some((root: string) => inRoot(physical, root)) ||
-            (policy.mode === "directories" && !policy.grants.some((root: string) => inRoot(absolute, root) && inRoot(physical, root)))) {
-          return `[OwnerWriteGuard] ${toolName} target is outside the writable grant: ${path}`;
-        }
+    const inRoot = (target: string, root: string) => target === root || target.startsWith(root + sep);
+    for (const path of writeTargets(input)) {
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) continue; // Internal URLs have their own handlers.
+      const originalCwd=eventSessionCwd(ctx);
+      const logical=resolveToCwd(path,originalCwd);
+      const local=relative(originalCwd,logical);
+      const absolute=policy && local!==".." && !local.startsWith(".."+sep) && !isAbsolute(local) ? resolve(realpathSync(originalCwd),local) : logical;
+      if (inRoot(absolute, lexicalReceiptRoot))
+        return `[OwnerWriteGuard] ${toolName} target is outside the writable grant: ${path}`;
+      let cursor = absolute;
+      while (lstatSync(cursor, { throwIfNoEntry: false }) === undefined && cursor !== dirname(cursor)) cursor = dirname(cursor);
+      let physical: string;
+      try { physical = resolve(realpathSync(cursor), relative(cursor, absolute)); }
+      catch {
+        if (!policy) continue; // The file tool reports invalid targets in unconfined sessions.
+        return `[OwnerWriteGuard] Unresolvable write target: ${path}`;
+      }
+      if (inRoot(physical, receiptRoot) || (policy && (policy.protected.some((root: string) => inRoot(physical, root)) ||
+          (policy.mode === "directories" && !policy.grants.some((root: string) => inRoot(absolute, root) && inRoot(physical, root)))))) {
+        return `[OwnerWriteGuard] ${toolName} target is outside the writable grant: ${path}`;
       }
     }
+    if (agent.name !== "maker") return undefined;
     const skip = (why: string, detail?: Record<string, unknown>): undefined => {
       pi.logger?.debug(`command-guard: OwnerWriteGuard 판정 생략(${why})`, { agentId: agent.id, ...detail });
       return undefined;

@@ -44,6 +44,8 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 ## Maker의 보고 전 검토
 
+기본값은 꺼짐이다. `/thin-main on`을 켠 세션에서는 기준에 닿은 뒤 Main의 다음 쓰기 호출을 막는다. 그때부터 `TASK_GUARD`를 써서 Maker에 맡긴다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다. `/thin-main off`로 이 세션에서 끈다.
+이 모드의 Maker는 자기 소유 변경에 필요한 검토 원장이 현재 내용과 맞아야 성공을 보고할 수 있다. 크기 아래라도 위험 작업이면 Main은 발주 본문에 `HIGH_RISK: yes`를 한 줄로 적는다.
 Maker는 지시서의 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker, 변경 크기 기준 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review한다.
 Main은 Maker 소유 코드를 직접 review하지 않고 지적과 다음 라운드를 owner에게 전달한 뒤 증거를 확인해 resolve한다.
 owner를 다시 깨울 수 없을 때만 Main이 대신한다. authors는 Maker 자신의 selector이고 Main-only resolve는 호출하지 않는다.

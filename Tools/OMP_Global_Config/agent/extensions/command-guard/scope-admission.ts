@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
 import { resolve, sep } from 'node:path';
 
-type Entry = {id:string; cwd:string; owned:string[]; lease?:string; idle?:boolean; pending?:Set<string>; cancelled?:Set<string>; draining?:()=>void; fence?:Promise<void>};
+type ChildBinding = { sessionId: string; file: string };
+type PersistGrant = (binding: ChildBinding, owned: string[]) => void;
+type Entry = {id:string; cwd:string; owned:string[]; persist?:PersistGrant; binding?:ChildBinding; lease?:string; idle?:boolean; pending?:Set<string>; cancelled?:Set<string>; draining?:()=>void; fence?:Promise<void>};
 
 // Workers can run on other Bun threads. This process-local channel is never an
 // on-disk grant, nor is any authority read from a task's environment or command.
@@ -10,10 +12,24 @@ export class ScopeAdmission {
   readonly address = `cuelo-scope:${randomUUID()}`;
   readonly #channel = new BroadcastChannel(this.address);
   readonly #assignments = new Map<string, Entry>();
+  readonly #children = new Map<string, string>();
   constructor() {
     this.#channel.unref();
     this.#channel.onmessage = ({data}) => {
       if (data?.op==='acquire') { void this.#acquire(data); return; }
+      if (data?.op==='seal') {
+        try {
+          const entry=this.#assignments.get(data.key);
+          const binding=data.binding as ChildBinding | undefined;
+          if (!entry?.persist || !entry.lease || entry.binding || !binding?.sessionId || !binding.file
+              || this.#children.has(binding.sessionId)) throw Error('Scope worker: invalid grant binding');
+          entry.persist(binding,entry.owned);
+          entry.binding=binding;
+          this.#children.set(binding.sessionId,data.key);
+          this.#reply(data.request,{});
+        } catch (error) { this.#reply(data.request,{error:String(error)}); }
+        return;
+      }
       if (data?.op!=='release' && data?.op!=='idle' && data?.op!=='busy') return;
       const entry=this.#assignments.get(data.key);
       if (!entry) return this.#reply(data.request,{error:'Error: Scope worker: unknown parent assignment'});
@@ -73,17 +89,28 @@ export class ScopeAdmission {
       this.#channel.postMessage({op:'fence',key,lease:entry.lease});
     }).finally(()=>{clearTimeout(timer);entry.draining=undefined;entry.fence=undefined});
   }
-  register(id:string,cwd:string,owned:string[]) {
-    const key=randomUUID();this.#assignments.set(key,{id,cwd,owned:[...owned]});
+  register(id:string,cwd:string,owned:string[],persist?:PersistGrant,binding?:ChildBinding) {
+    const existing=binding && this.#children.get(binding.sessionId);
+    if(existing) {
+      const entry=this.#assignments.get(existing)!;
+      if(entry.id!==id || entry.cwd!==cwd || entry.binding?.file!==binding?.file)
+        throw Error('Scope worker: conflicting child grant binding');
+      return {address:this.address,key:existing};
+    }
+    const key=randomUUID();
+    this.#assignments.set(key,{id,cwd,owned:[...owned],persist,binding});
+    if(binding)this.#children.set(binding.sessionId,key);
     return {address:this.address,key};
   }
-  async revise(id:string,owned:string[]) {
-    const found=[...this.#assignments].find(([,e])=>e.id===id);
-    if(!found)throw Error(`Scope worker: no parent grant for ${id}`);
-    const [key,entry]=found;
+  async revise(id:string,owned:string[],childSessionId?:string) {
+    const key=childSessionId && this.#children.get(childSessionId);
+    const entry=key ? this.#assignments.get(key) : [...this.#assignments.values()].find(e=>e.id===id && !e.binding);
+    if(!entry || entry.id!==id)throw Error(`Scope worker: no parent grant for ${id}`);
     if(entry.draining)throw Error(`Scope worker: ${id} already draining`);
-    await this.#fence(key,entry);
+    const entryKey=key || [...this.#assignments].find(([,e])=>e===entry)![0];
+    await this.#fence(entryKey,entry);
+    if(entry.binding)entry.persist?.(entry.binding,owned);
     entry.owned=[...owned]; // Next acquisition validates against all then-active siblings.
   }
-  close(){this.#channel.close();this.#assignments.clear()}
+  close(){this.#channel.close();this.#assignments.clear();this.#children.clear()}
 }

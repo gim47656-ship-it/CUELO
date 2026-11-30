@@ -1285,11 +1285,24 @@ export function trivialSincePass(path: string, before: string, after: string, pa
 
 interface CumulativeSize { files: number; lines: number; base: string }
 
-function reviewRequirements(changes: readonly ChangedFile[], highRisk: Iterable<string>, sizeScope?: ReadonlySet<string>, cumulative?: CumulativeSize): RequiredFile[] {
-  const targets = cumulative ? [] : changes.filter((change) => isGateTarget(change) && (!sizeScope || sizeScope.has(change.path)));
-  const lines = cumulative?.lines ?? targets.reduce((sum, change) => sum + (change.changedLineCount ?? change.changedLines.length), 0);
-  const fileCount = cumulative?.files ?? targets.length;
-  const size = fileCount >= REVIEW_SIZE_FILES || lines >= REVIEW_SIZE_LINES
+export function reviewSize(changes: readonly ChangedFile[], scope?: ReadonlySet<string>) {
+  let files = 0;
+  let lines = 0;
+  for (const change of changes) {
+    if (!isGateTarget(change) || (scope && !scope.has(change.path))) continue;
+    files++;
+    lines += change.changedLineCount ?? change.changedLines.length;
+  }
+  return { files, lines };
+}
+
+export function sizeRequiresReview({ files, lines }: { files: number; lines: number }): boolean {
+  return files >= REVIEW_SIZE_FILES || lines >= REVIEW_SIZE_LINES;
+}
+
+export function reviewRequirements(changes: readonly ChangedFile[], highRisk: Iterable<string>, sizeScope?: ReadonlySet<string>, cumulative?: CumulativeSize): RequiredFile[] {
+  const { files: fileCount, lines } = cumulative ?? reviewSize(changes, sizeScope);
+  const size = sizeRequiresReview({ files: fileCount, lines })
     ? `size: ${fileCount} code file${fileCount === 1 ? "" : "s"}, ${lines} changed lines${cumulative ? ` cumulative since ${cumulative.base} / last passing review per file` : ""}`
     : undefined;
   const declared = new Set(highRisk);

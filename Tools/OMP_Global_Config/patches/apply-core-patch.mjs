@@ -27657,13 +27657,45 @@ export async function scopeFor(session: import("../tools").ToolSession) {
 	if (!scope) throw new Error("Scope worker: no trusted grant for this subagent session");
 	return scope;
 }`);
+	inject("src/exec/settings.ts", "const EMPTY_STRING_ARRAY: string[] = [];", `export interface ScopeGrant {
+	owned: string[];
+	parent: { address: string; key: string };
+	extensionProfile: string;
+	persist?: boolean;
+}
+export async function sealScopeGrant(parent: ScopeGrant["parent"], sessionId: string, file: string) {
+	const { BroadcastChannel } = await import("node:worker_threads");
+	const channel = new BroadcastChannel(parent.address);
+	const request = crypto.randomUUID();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await new Promise<void>((resolve, reject) => {
+			timer = setTimeout(() => reject(new Error("Scope worker: grant binding timed out")), 5000);
+			channel.onmessage = ({ data }) => {
+				if (data?.reply !== request) return;
+				if (data.error) reject(new Error(data.error));
+				else resolve();
+			};
+			channel.postMessage({ op: "seal", key: parent.key, request, binding: { sessionId, file } });
+		});
+	} finally {
+		clearTimeout(timer);
+		channel.close();
+	}
+}`);
 	const task = "src/task/structured-subagent.ts";
 	inject(task, "function buildExecutorOptions(", `import { cfgScopeWorkerEnabled } from "../exec/settings";`);
-	inject(task, "\t\tassignment: request.assignment.trim(),", `		...(process.platform === "linux" && cfgScopeWorkerEnabled.get(session.settings.grantAuthority()) && policy.effectiveAgent.name === "maker" ? {
-			scopeGrant: Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/grant"))(session.getSessionId?.(), request.parentToolCallId, request.index ?? 0,id,session.cwd),
-		} : {}),`);
+	const assignment = "\t\tassignment: request.assignment.trim(),";
+	const scopeOption = `		...(process.platform === "linux" && cfgScopeWorkerEnabled.get(session.settings.grantAuthority()) && policy.effectiveAgent.name === "maker" ? {
+			scopeGrant: Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/grant"))(session.getSessionId?.(), request.parentToolCallId, request.index ?? 0,id,session.cwd,session.settings.getAgentDir()),
+		} : {}),\n` + assignment;
+	EDITS.push({file:task,anchor:assignment,patched:scopeOption,marker:scopeOption,
+		legacyPatched:scopeOption.replace(",session.cwd,session.settings.getAgentDir()),", ",session.cwd),")});
 	const executor = "src/task/executor.ts";
-	inject(executor, "\t/** Exact provider credential resolver inherited from the parent session. */", `	scopeGrant?: { owned: string[]; parent:{address:string;key:string}; extensionProfile: string };`);
+	inject(executor, 'import { AgentLifecycleManager, type AgentReviver } from "../registry/agent-lifecycle";', 'import { sealScopeGrant, type ScopeGrant } from "../exec/settings";');
+	const scopeGrantOption = "\t/** Exact provider credential resolver inherited from the parent session. */";
+	EDITS.push({file:executor,anchor:scopeGrantOption,patched:`	scopeGrant?: ScopeGrant;\n`+scopeGrantOption,marker:"scopeGrant?: ScopeGrant;",
+		legacyPatched:`	scopeGrant?: { owned: string[]; parent:{address:string;key:string}; extensionProfile: string };\n`+scopeGrantOption});
 	inject(executor, "\t\tconst sessionAbortController = new AbortController();", `		let disposeScope: (() => Promise<void>) | undefined;`);
 	inject(executor, "\t\t\tsessionOpenedAt = performance.now();", `			if (options.scopeGrant) {
 				const profile = subagentSettings.getAgentDir();
@@ -27683,6 +27715,62 @@ export async function scopeFor(session: import("../tools").ToolSession) {
 				exitCode = 1;
 				logger.error("Subagent scope cleanup failed", { id, error });
 			}`);
+	inject(executor, "\t\t\tsessionOpenedAt = performance.now();", `			if (options.scopeGrant?.persist && sessionFile && worktree === undefined) {
+				await sealScopeGrant(options.scopeGrant.parent, sessionManager.getSessionId(), sessionFile);
+			}`);
+	const manager = "src/session/session-manager.ts";
+	add(manager, "\t\tcwd: string;\n\t\tinit: PersistedSessionInit | null;", "\t\tid: string;\n\t\tcwd: string;\n\t\tinit: PersistedSessionInit | null;");
+	add(manager, "\t\t\tcwd: header.cwd ?? getProjectDir(),\n\t\t\tinit: extractSessionInit(initEntries),",
+		"\t\t\tid: header.id,\n\t\t\tcwd: header.cwd ?? getProjectDir(),\n\t\t\tinit: extractSessionInit(initEntries),");
+	const persisted = "src/task/persisted-revive.ts";
+	inject(persisted, 'import { revivePersistedPlaced } from "../thread/executor-routing";',
+		'import { cfgScopeWorkerEnabled, type ScopeGrant } from "../exec/settings";\nimport { sessionFileBelongsToRoot } from "../registry/persisted-agents";');
+	inject(persisted, "\treadonly sessionFile: string;", "\treadonly makerScope?: { grant: ScopeGrant; sessionId: string; cwd: string };");
+	inject(persisted, "\t\t\tconst spec: PersistedReviveSpec = {", `			let makerScope: PersistedReviveSpec["makerScope"];
+			if (process.platform === "linux" && persistedAgentName(ref.displayName, peek.init!) === "maker"
+				&& cfgScopeWorkerEnabled.get(ctx.settings.grantAuthority())) {
+				const parent = ref.parentId === (ctx.session.getAgentId?.() ?? MAIN_AGENT_ID)
+					? ctx.session : registry.get(ref.parentId ?? "")?.session;
+				const parentFile = parent?.sessionManager.getSessionFile();
+				const cwd = ctx.session.sessionManager.getCwd();
+				const restore = Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/restore"));
+				const grant = parentFile && sessionFile !== parentFile && sessionFileBelongsToRoot(sessionFile, parentFile)
+					&& peek.cwd === cwd && parent?.sessionManager.getCwd() === cwd
+					? restore?.(ctx.settings.getAgentDir(), {
+						parentSessionId: parent.sessionManager.getSessionId(), sessionId: peek.id, file: sessionFile, id: ref.id, cwd,
+					}) : undefined;
+				if (!grant) throw new Error("Scope worker: no trusted grant for this subagent session");
+				makerScope = { grant, sessionId: peek.id, cwd };
+			}`);
+	inject(persisted, "\t\t\t\troot: ctx.session,", "\t\t\t\tmakerScope,");
+	inject(persisted, "\tconst artifactManager = spec.artifactManager;", `	const makerScope = spec.makerScope;
+	if (process.platform === "linux" && persistedAgentName(ref.displayName, init) === "maker"
+		&& cfgScopeWorkerEnabled.get(spec.settings.grantAuthority())
+		&& (!makerScope || makerScope.sessionId !== reopened.getSessionId() || makerScope.cwd !== reopened.getCwd()
+			|| makerScope.cwd !== spec.root.sessionManager.getCwd() || init.isolated)) {
+		await reopened.close();
+		throw new Error("Scope worker: no trusted grant for this subagent session");
+	}`);
+	inject(persisted, "\tmcpFollower?.bind(session);", `	if (makerScope) {
+		try {
+			const profile = subagentSettings.getAgentDir();
+			const runtime = await import(profile + "/sandbox/scope-runtime.mjs");
+			const { daemonDir } = await import("../daemon/paths");
+			await runtime.findScope(makerScope.sessionId)?.finish();
+			const record = await runtime.bindScope(makerScope.sessionId, {
+				...makerScope.grant, cwd: makerScope.cwd, profile, artifacts: reopened.getArtifactsDir(), daemonDir: daemonDir(),
+			});
+			session.finishRevivedScope = record.finish;
+			await record.rest();
+		} catch (error) {
+			mcpFollower?.dispose();
+			await session.dispose();
+			throw error;
+		}
+	}`);
+	inject("src/session/agent-session.ts", "\t#disposers: Array<() => void> = [];", "\tfinishRevivedScope?: () => Promise<void>;");
+	inject("src/session/agent-session.ts", "\t\tawait this.sessionManager.close();\n\n\t\t// Release retained conversation memory.", `		try { await this.finishRevivedScope?.(); }
+		catch (error) { logger.warn("Revived scope disposal failed", { error: String(error) }); }`);
 	const ti = "src/task/index.ts";
 	inject(ti, 'import { subprocessToolRegistry } from "./subprocess-tool-registry";', 'import { cfgScopeWorkerEnabled } from "../exec/settings";');
 	// Only Maker grants wait for task admission; other agents keep speculative start.
@@ -27792,15 +27880,18 @@ export async function scopeFor(session: import("../tools").ToolSession) {
 				await Bun.spawn({...run,stdin:"ignore",stdout:"ignore",stderr:"ignore"}).exited;
 			}else await Promise.all([fs.promises.rm(dumpPath, { force: true }), fs.promises.rm(scriptPath, { force: true })]);`);
 	const ap = "src/internal-urls/agent-protocol.ts";
-	inject(ap, '\t\tif (segments.length === 1 && (field === "model" || field === "effort")) {', `		if (field === "scope" && segments.length === 1) {
+	const agentControl = '\t\tif (segments.length === 1 && (field === "model" || field === "effort")) {';
+	const scopeControl = `		if (field === "scope" && segments.length === 1) {
 			if (remote || (session.taskDepth ?? 0) !== 0 || url.search || named==="all" || named==="peers") throw Error("Scope revision requires Main and a local child");
 			const to=resolveRecipient(registry,senderId,named);
-			controlTarget(session,registry,senderId,to);
+			const target=controlTarget(session,registry,senderId,to);
 			const revise=Reflect.get(globalThis,Symbol.for("@cuelo/scope-worker/revise"));
 			if(!revise)throw Error("Scope worker: parent admission unavailable");
-			await revise(session.getSessionId?.(),to,content);
+			await revise(session.getSessionId?.(),to,content,target.sessionManager.getSessionId());
 			return {content:[{type:"text",text:"Scope updated for "+to+"; the next call must acquire a fresh epoch."}]};
-		}`);
+		}\n` + agentControl;
+	EDITS.push({file:ap,anchor:agentControl,patched:scopeControl,marker:scopeControl,
+		legacyPatched:scopeControl.replace("const target=controlTarget", "controlTarget").replace(",content,target.sessionManager.getSessionId());",",content);")});
 }
 
 // 2026-11-29 사용자 선택(믹스독 비교 ① 경량 경로, ③ 재읽기 참조화). 근거: doc/history/2026/11/29-mixdog-import/light-path/.

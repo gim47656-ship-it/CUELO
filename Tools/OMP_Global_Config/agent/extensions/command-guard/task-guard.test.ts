@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BroadcastChannel } from "node:worker_threads";
 
 import {
   bindSpawnAliases,
+  bindTaskGuardSession,
   buildOwnershipReport,
   CANCEL_REFUND_LIMIT,
   claimSharedWriters,
@@ -42,6 +47,7 @@ import {
   type TaskGuardState,
   type TreeSnapshot,
   type WriterClaimState,
+  unbindTaskGuardSession,
   unreportedOwnedChildIds,
 } from "./task-guard";
 
@@ -1515,5 +1521,61 @@ describe("폰 앱 조작 child 면제(2026-11-15)", () => {
       expect(getTaskGuardUsage(state)).toEqual({ primaryMaker: 0, reworkMaker: 0, total: 0 });
     }
   });
+});
+
+test("only a sealed, same-parent Maker admission can restore a saved grant", async () => {
+  const profile = mkdtempSync(join(tmpdir(), "cuelo-scope-admission-"));
+  const parentSessionId = crypto.randomUUID();
+  const state = createTaskGuardState(), reopened = createTaskGuardState(), foreign = createTaskGuardState();
+  const mint = Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/grant"));
+  const restore = Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/restore"));
+  const revise = Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/revise"));
+  const identity = { parentSessionId, sessionId: crypto.randomUUID(), cwd: "/fixture", id: "MakerA", file: "/fixture/parent/MakerA.jsonl" };
+  const request = (parent: { address: string; key: string }, op: string, extra = {}) => {
+    const channel = new BroadcastChannel(parent.address);
+    const request = crypto.randomUUID();
+    let timer: ReturnType<typeof setTimeout>;
+    return new Promise<{ lease?: string; owned?: string[] }>((resolve, reject) => {
+      timer = setTimeout(() => reject(Error(`Scope broker timed out: ${op}`)), 1500);
+      channel.onmessage = ({ data }) => {
+        if (data.reply !== request) return;
+        if (data.error) reject(Error(data.error));
+        else resolve(data);
+      };
+      channel.postMessage({ op, key: parent.key, request, ...extra });
+    }).finally(() => { clearTimeout(timer); channel.close(); });
+  };
+  bindTaskGuardSession(parentSessionId, state);
+  try {
+    expect(() => mint(parentSessionId, "unknown", 0, identity.id, identity.cwd, profile)).toThrow(/missing admitted/);
+    expect(reserveTaskCall(state, "allowed", { agent: "maker", name: identity.id, task: brief({ OWNED_PATHS: "own/" }) }).ok).toBe(true);
+    const { parent } = mint(parentSessionId, "allowed", 0, identity.id, identity.cwd, profile);
+    expect(restore(profile, identity)).toBeUndefined();
+    const binding = { sessionId: identity.sessionId, file: identity.file };
+    await expect(request(parent, "seal", { binding })).rejects.toThrow(/invalid grant binding/);
+    const { lease } = await request(parent, "acquire");
+    await request(parent, "seal", { binding });
+    expect(restore(profile, identity).parent).toEqual(parent);
+    await request(parent, "release", { lease });
+    const usage = getTaskGuardUsage(state);
+    await revise(parentSessionId, identity.id, "peer/", identity.sessionId);
+    expect(getTaskGuardUsage(state)).toEqual(usage);
+    unbindTaskGuardSession(parentSessionId, state); // Drop the entire in-memory broker.
+    expect(restore(profile, identity)).toBeUndefined();
+    bindTaskGuardSession(parentSessionId, reopened);
+    bindTaskGuardSession("foreign", foreign);
+    for (const changed of [{ parentSessionId: "foreign" }, { sessionId: "unknown" }, { id: "MakerB" }, { cwd: "/elsewhere" }, { file: "/copied.jsonl" }]) {
+      expect(restore(profile, { ...identity, ...changed })).toBeUndefined();
+    }
+    const recovered = restore(profile, identity);
+    expect(recovered.parent.address).not.toBe(parent.address);
+    expect((await request(recovered.parent, "acquire")).owned).toEqual(["peer/"]);
+    expect(getTaskGuardUsage(reopened).total).toBe(0);
+  } finally {
+    unbindTaskGuardSession(parentSessionId, state);
+    unbindTaskGuardSession(parentSessionId, reopened);
+    unbindTaskGuardSession("foreign", foreign);
+    rmSync(profile, { recursive: true, force: true });
+  }
 });
 
