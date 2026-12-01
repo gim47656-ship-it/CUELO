@@ -190,10 +190,13 @@ export function bundleRowStatuses(report: UpkeepReport): BundleRowStatus[] {
   })));
 }
 
-const ROW_STATUS_LIMIT = 400;
+// 스킬 약 100개 + 용도·모델 행 + 고정 행이 300행 안팎이고 스킬이 늘면 커지므로, 한도를 넘어 필드 전체가 빠지지 않게 여유를 둔다.
+const ROW_STATUS_LIMIT = 1000;
 const ROW_STATUSES: Record<UpkeepStatus, true> = { ok: true, watch: true, problem: true, unknown: true };
-// `구역/항목` 꼴만 받는다(collect.ts의 id는 모두 소문자와 하이픈). 다른 글이 이 칸으로 새지 않게 한다.
-const ROW_ID = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+// `구역/항목` 꼴만 받는다. 구역은 소문자와 하이픈, 항목 id는 collect.ts가 만드는 `purpose:<용도>`, `skill:<이름>`, `model:<모델>`처럼
+// 콜론을 가지며(콜론 뒤 조각은 비어 있을 수 없다) 용도·스킬·모델 이름은 대문자, 점, 슬래시, @ 도 가질 수 있다. 0.10.382~0.10.411은 콜론을 거절해 행 하나 때문에
+// 필드 전체가 빠졌다. 공백과 자유 문장은 여전히 거절해 다른 글이 이 칸으로 새지 않게 한다.
+const ROW_ID = /^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._/@+-]*(?::[A-Za-z0-9][A-Za-z0-9._/@+-]*)*$/;
 const finiteOrNull = (value: unknown): value is number | null => value === null || (typeof value === "number" && Number.isFinite(value));
 
 /** 행 하나라도 모양이 틀리면 고쳐 읽지 않고 전체를 없는 것(null)으로 읽어 미측정으로 남긴다. 빈 배열은 행 없음으로 읽는다. */

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createScreenFastPath } from "../../cuelo-plugins/screen-fast-path/index";
-import { allowingFailure, asksCoordinates, displayProblem } from "../../cuelo-plugins/screen-fast-path/policy";
+import { allowingFailure, asksCoordinates, displayProblem, SYSTEM_BLOCK } from "../../cuelo-plugins/screen-fast-path/policy";
 import { ensureReady, MODEL_FILES, type Ready, type Run, type SetupDeps } from "../../cuelo-plugins/screen-fast-path/setup";
 
 const scratch: string[] = [];
@@ -62,6 +62,12 @@ function harness(options: { env?: Record<string, string | undefined>; finds?: Ru
     registerTool: (definition: ToolDef) => { tool = definition; },
   } as unknown as ExtensionAPI);
   const ctx = { sessionManager: { getSessionId: () => "s1" } };
+  // branch는 뿌리부터 잎까지의 세션 기록이다. 훅은 잎에서 parentId를 따라 올라간다.
+  const branchContext = (branch: Record<string, unknown>[]) => {
+    const entries = branch.map((entry, i) => ({ ...entry, id: `e${i}`, parentId: i ? `e${i - 1}` : null }));
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    return { sessionManager: { getSessionId: () => "s1", getLeafEntry: () => entries.at(-1), getEntry: (id: string) => byId.get(id) } };
+  };
   return {
     logs,
     calls,
@@ -69,13 +75,10 @@ function harness(options: { env?: Record<string, string | undefined>; finds?: Ru
     read: (path: string, session: unknown = ctx) => handlers.get("tool_call")!({ toolName: "read", input: { path } }, session),
     find: async (params: Record<string, unknown>, session: unknown = ctx) =>
       (await tool!.execute("c1", params, undefined, undefined, session)).content[0].text,
-    // branch는 뿌리부터 잎까지의 세션 기록이다. 훅은 잎에서 parentId를 따라 올라간다.
-    beforeStart: (reason: string, prompt: string, branch: Record<string, unknown>[] = []) => {
-      const entries = branch.map((entry, i) => ({ ...entry, id: `e${i}`, parentId: i ? `e${i - 1}` : null }));
-      const byId = new Map(entries.map((entry) => [entry.id, entry]));
-      const sessionManager = { getSessionId: () => "s1", getLeafEntry: () => entries.at(-1), getEntry: (id: string) => byId.get(id) };
-      return handlers.get("before_agent_start")!({ reason, prompt, systemPrompt: ["base"] }, { sessionManager });
-    },
+    beforeStart: (reason: string, prompt: string, branch: Record<string, unknown>[] = []) =>
+      handlers.get("before_agent_start")!({ reason, prompt, systemPrompt: ["base"] }, branchContext(branch)),
+    toolResult: (toolName: string, input: Record<string, unknown>, branch: Record<string, unknown>[] = []) =>
+      handlers.get("tool_result")!({ toolName, input }, branchContext(branch)),
   };
 }
 
@@ -165,6 +168,21 @@ describe("screen-fast-path read guard", () => {
     expect(h.beforeStart("prompt", "Click the OK button in AnyDesk.", [sent, user])).toBeUndefined();
     expect(h.beforeStart("prompt", "Click the OK button in AnyDesk.", [sent, { type: "compaction" }, user])).toEqual(first);
     expect(h.beforeStart("prompt", "Click the OK button in AnyDesk.", [sent, { type: "reset_boundary" }, user])).toEqual(first);
+  });
+
+  test("screen tool results reuse either guide across requests and on a fresh plugin instance", () => {
+    const h = harness();
+    const promptGuide = { type: "custom_message", customType: "screen-fast-path-guide", content: SYSTEM_BLOCK };
+    const toolGuide = { type: "message", message: { role: "developer", content: [{ type: "text", text: `another notice\n\n${SYSTEM_BLOCK}` }] } };
+    const user = { type: "message", message: { role: "user", content: "Continue." } };
+    const image = { path: "fixture.png?ocr=OK" };
+    expect(h.toolResult("read", image)).toEqual({ additionalContext: SYSTEM_BLOCK });
+    expect(h.toolResult("read", { path: "unrelated.txt" })).toBeUndefined();
+    expect(h.toolResult("read", image, [promptGuide, user])).toBeUndefined();
+    expect(harness().toolResult("read", image, [toolGuide, user])).toBeUndefined();
+    expect(h.beforeStart("prompt", "Open the AnyDesk window.", [toolGuide, user])).toBeUndefined();
+    expect(h.toolResult("read", image, [toolGuide, { type: "compaction" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
+    expect(h.toolResult("read", image, [promptGuide, { type: "reset_boundary" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
   });
 });
 
