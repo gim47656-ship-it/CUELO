@@ -9,6 +9,7 @@ import { CrossReviewRefusal, currentBlobs, ledgerPath, resolveRepoTargets, runGa
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import { vmCopyHint } from "../vm-build/hint";
+import { vmHandoffNote } from "./vm-handoff-note";
 import { integrateTool, reattachRetiredBranch } from "./integrate";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { syncBehindUpstream } from "./sync-upstream";
@@ -731,6 +732,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       let syncHint = "";
       let publication: string | undefined;
       let vmHint: string | undefined;
+      let vmWorkNote: string | undefined;
       if (parsed.commitSha) {
         const postExec: Exec = (command, args, options) => pi.exec(command, args, { ...options, signal: tailSignal });
         const repo = await resolveRepoTargets(pi.cwd, requested, postExec).catch(() => undefined);
@@ -742,7 +744,11 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
               + ` --target ${shellArg("<대응 Windows 사본의 /mnt 경로>")} --revision ${parsed.commitSha}`;
           }
           // 이 PC의 vm-build.json에 매핑된 저장소면 실제 VM 사본 위치·리비전·vm_build 명령을 적는다. 못 읽으면 줄만 빠진다.
-          if (!windows) vmHint = await vmCopyHint([repo.root], parsed.commitSha, { signal: tailSignal });
+          if (!windows) [vmHint, vmWorkNote] = await Promise.all([
+            vmCopyHint([repo.root], parsed.commitSha, { signal: tailSignal }),
+            vmHandoffNote(repo.root, parsed.commitSha, repo.targets.map((target) => target.path),
+              (args, signal) => pi.exec("git", ["-C", repo.root, ...args], { signal }), { signal: tailSignal }).catch(() => undefined),
+          ]);
         }
       }
       const checksNote = deferred ? "Finalize checks deferred: this session branch is not published; git_integrate runs them before the target branch." : finalizeChecksNote(finalizeChecks);
@@ -766,6 +772,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
               + (publication ? `\n${publication}` : "")
               + syncHint
               + (vmHint ? `\n${vmHint}` : "")
+              + (vmWorkNote ? `\n${vmWorkNote}` : "")
           },
         ],
         details: checksNote ? { ...parsed, finalizeChecks } : parsed,

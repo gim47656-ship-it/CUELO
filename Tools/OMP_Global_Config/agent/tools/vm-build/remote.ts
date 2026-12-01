@@ -156,6 +156,13 @@ export function sshArgs(host: string, encoded: string): string[] {
   ];
 }
 
+/** WinBoat hints use the direct Docker proxy; the profile's sg wrapper can fail in a restricted session. */
+export function vmHintRunner(run: Runner, host: string): Runner {
+  if (host !== "winboat") return run;
+  return (command, args, options) => run(command,
+    command === "ssh" ? ["-o", "ProxyCommand=docker exec -i WinBoat nc %h %p", ...args] : args, options);
+}
+
 /** `run`은 취소 신호가 붙은 runner다(`cancellable`). */
 export async function runRemote<T>(run: Runner, host: string, body: string, params: unknown, timeoutMs: number): Promise<T> {
   const encoded = encodeRemoteScript(body, params);

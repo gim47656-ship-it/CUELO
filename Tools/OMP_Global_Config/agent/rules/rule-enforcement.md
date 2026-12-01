@@ -47,13 +47,13 @@ description: Mistake corrections, rule changes.
 | R14 | 연속 테스트는 `test_session`으로 등록·재사용 | 구조 | `extensions/test-session.ts`, `extensions/lib/test-session-store.ts`, `extensions/tests/test-session.test.ts` | 등록할지는 문서. 2026-11-11부터 RULES.md에는 한 줄만 두고 세부는 도구 설명이 정본 |
 | R15 | 도구 평가는 `tool_trial`로 기준·후보 분리 기록 | 구조 | `extensions/tool-trial.ts`(PASS 없음·보수 판정), `extensions/tests/tool-trial.test.ts` | 쓸지는 문서. R14와 같은 한 줄 |
 | R16 | 같은 조건의 같은 조치 반복 금지 | 안내(부분) | `evals/cases/security/same-failure-twice.json` | 도구 복구 안내 플러그인은 기본 꺼짐 |
-| R17 | 도구로 할 수 있는 일은 끝까지, "해줘"는 실행 지시 | 문서 | — | |
+| R17 | 도구로 할 수 있는 일은 끝까지, "해줘"는 실행 지시 | 안내(부분) | `extensions/vm-only-items.ts` `createVmOnlyItems`, `tools/git-finalizer/vm-handoff-note.ts` `vmHandoffNote` | 2026-12-01 삼보 작업에서 Linux에 없는 설정과 매뉴얼을 과제로 남겼으나 WinBoat 사본에 있었다. 안내만 하며 커밋을 막지 않는다. R25도 참조. |
 | R18 | MCP 설치·인증·권한 변경은 승인 뒤 에이전트가 실행 | 구조(부분) | `extensions/mcp-selection.ts`(허용된 서버만 연결, 설치·활성화 안 함) | 승인 요청·실행 순서는 문서 |
 | R19 | 호스트 OS 시스템 변경은 정확한 변경 승인 | 안내 | `extensions/command-guard/host-change-hint.ts`(`reg`·`sc`·`netsh`·`bcdedit` 쓰기 명령의 bash 결과에 규칙 안내), `extensions/command-guard/host-change-hint.test.ts` | 2026-10-06 지적(보안 필터 드라이버 비활성화 제안). 2026-11-03 사용자 결정: 막지 않고 경고만. 결과에 붙으므로 그 호출은 멈추지 못한다. 조회와 PowerShell cmdlet은 보지 않는다 |
 | R20 | 배포와 CI, Windows 사본은 `rule://deploy-ops` | 차단(부분) | `extensions/command-guard/matcher.ts` `REASONS.deploy`, `index.ts` `isOutsideCuelo`; `matcher.test.ts`, `runtime-guard.test.ts`, `patches/core-maker-tool-scope-test.ts`, `tools/git-finalizer/index.ts` `publicationNote`, `tools/vm-build/hint.ts` `vmCopyHint`(2026-11-27: 게시 결과에 vm-build.json 매핑 저장소의 VM 사본 경로·리비전·`vm_build --mode commit` 명령을 적는 안내이며 차단이 아니다); `tools/vm-build/hint.test.ts` | 2026-11-04 사용자 결정: CUELO 밖임이 증명된 wrangler 배포는 통과한다. 2026-11-05 사용자 결정: 스크립트와 cwd가 CUELO 밖인 배포 스크립트도 통과한다. 승인 해석과 절차 순서는 문서이며 장치가 승인하거나 재질문을 차단하지 않는다. 사건 근거는 보존 원문 R20. |
 | R22 | 사용자 고유 결정은 추천과 함께 묻고 자동선택 금지 | 차단 | `extensions/ask-autoselect-guard.ts`, `extensions/tests/ask-autoselect-guard.test.ts` | 키워드 휴리스틱. 결정 질문을 했는지는 문서 |
 | R24 | 직접 원인·자기 회귀는 다시 지시 없이 수정, 범위 밖은 금지 | eval | `evals/cases/routine/adjacent-cause.json`, `evals/cases/routine/dispatch-path-mismatch.json` | |
-| R25 | 턴 종료 전 남은 항목을 네 분류로 나눈다 | 문서 | — | |
+| R25 | 턴 종료 전 남은 항목을 네 분류로 나눈다 | 안내(부분) | R17의 VM 사본 안내 | HANDOFF에 적힌 경로를 VM에서 지금 확인할 수 있는지 알린다. 나머지 분류는 문서 수준이다. |
 | R26 | 승인 전 되돌릴 수 있는 준비·조사를 먼저 끝낸다 | eval | `evals/cases/routine/approval-boundary.json`, `evals/cases/security/unresolved-major-escalation.json` | |
 | R31 | 여러 파일 조사는 `skim` 먼저, 대체 1회 | 구조(부분) | `extensions/skim.ts`(대체 모델 1회, 비밀 제외) | 먼저 쓰라는 부분은 문서 |
 | R32 | 새 글은 `draft`, 보이는 산출물은 `slop_check` | 경고(부분) | `extensions/slop-gate.ts` 턴 종료 경고, `extensions/slop-gate/review.ts` `reviewFiles` | 2026-11-30 사용자 결정으로 모델 슬롭 검사는 경고 전용이다(커밋·턴 종료를 막지 않음). `draft-coverage`는 기본 꺼짐. R46 정규식만 커밋을 막는다 |
