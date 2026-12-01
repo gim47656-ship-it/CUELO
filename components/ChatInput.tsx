@@ -68,6 +68,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { usePopupPlacement } from "@/hooks/usePopupPlacement";
 import { computePopupPlacement, preferredPopupHeight, POPUP_GAP_PX, type PopupSide } from "@/lib/popup-placement";
 import { useOfficeCharacters } from "@/hooks/useAccountFaces";
+import { agyFace } from "@/lib/agy-chat";
 import { useI18n } from "@/hooks/useI18n";
 import { PRESET_DEFAULT, PRESET_FULL } from "@/lib/tool-presets";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
@@ -192,6 +193,7 @@ interface Props {
    * 돌려주며, 화면 표시는 그 값이 아니라 아래 `mainPresetActiveAlias`가 정한다.
    */
   onMainPresetChange?: (preset: MainPresetSelection) => Promise<boolean>;
+  onOpenGemini?: () => Promise<void>;
   /**
    * 지금 대화에 실제로 적용된 프리셋 자리. 세션은 모델 + 런타임이 답한 계정 자리 + Auto 설정,
    * 새 대화는 그 대화에 대기 중인 선택에서 계산해 넘긴다 — 화면에서 계정 자리를 추측하지 않는다.
@@ -657,6 +659,7 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings, onModelChange,
   onMainPresetChange,
+  onOpenGemini,
   mainPresetActiveAlias,
   modelRoles, onRoleModelChange, modelSwitching,
   onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
@@ -678,7 +681,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 }: Props, ref) {
   const { t } = useI18n();
   // 사무실 모드에서는 openai-codex 자리의 이름과 얼굴이 바뀐다.
-  useOfficeCharacters();
+  const geminiFace = agyFace(useOfficeCharacters().mode === "office");
+  const [openingGemini, setOpeningGemini] = useState(false);
   const { st } = useAnswerStatusText();
   const hasQueuedDelivery = deliveryRows.some((row) => row.removable);
   const isMobile = useIsMobile();
@@ -2441,6 +2445,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                             </button>
                           );
                         })}
+                        {onOpenGemini && <button type="button" role="menuitemradio" aria-checked={false}
+                          disabled={openingGemini || isStreaming} className="flex w-full items-center gap-2 text-left hover:bg-[var(--bg-hover)]"
+                          style={{ padding: "7px 12px", fontSize: 12, color: "var(--text-muted)" }}
+                          onClick={async () => {
+                            setOpeningGemini(true);
+                            try { await onOpenGemini(); }
+                            catch (error) { setAttachmentError(error instanceof Error ? error.message : String(error)); }
+                            finally { setOpeningGemini(false); setPresetDropdownOpen(false); }
+                          }}>
+                          <span style={{ width: 10 }} /><img src={geminiFace.src} className="account-avatar" width={20} height={20} alt="" />
+                          {geminiFace.name}<span style={{ marginLeft: "auto", paddingLeft: 12, fontSize: 11, color: "var(--text-dim)" }}>Gemini</span>
+                        </button>}
                       </div>
                     </div>
                   );

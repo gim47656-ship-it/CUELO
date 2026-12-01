@@ -1,6 +1,6 @@
-import { useContext, useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { findExactLiveSnapshot, type MakerPresentation } from "@/lib/answer-status/dispatch";
-import { buildFlowGraph, replayBeats, type GraphMaker, type ReplayBeat } from "@/lib/answer-status/flow-graph";
+import { buildFlowGraph, makerGraphTimings, replayBeats, type GraphMaker, type ReplayBeat } from "@/lib/answer-status/flow-graph";
 import type { FinishedTurnSummary, MakerTiming } from "@/lib/answer-status/turn-summary";
 import { isCompoundFailure, WORK_STAGES, type StageView, type WorkFlow, type WorkStage } from "@/lib/answer-status/work-flow";
 import { TurnWrittenFiles } from "../TurnWrittenFiles";
@@ -16,6 +16,14 @@ type NodeKey = `stage:${WorkStage}` | `maker:${string}` | "files" | "docs";
 
 /** 재생에서 한 자리를 밝히는 시간. 일곱 단계와 갈래·귀환·결과까지 열 남짓 차례라 한 번 재생이 10초 안쪽이다. */
 const REPLAY_BEAT_MS = 800;
+
+const clockSecond = () => Math.floor(Date.now() / 1000) * 1000;
+const zeroClock = () => 0;
+const idleClock = () => () => {};
+function subscribeClock(update: () => void) {
+  const timer = setInterval(update, 1000);
+  return () => clearInterval(timer);
+}
 
 /** 막대 자리(0~1 비율)를 CSS 길이로. */
 function percent(value: number): string {
@@ -120,7 +128,10 @@ export function FlowGraph({ summary, makers, timings, live = false, onOpenFile }
   const { st } = useAnswerStatusText();
   const detailId = useId();
   const { flow } = summary;
-  const graph = useMemo(() => buildFlowGraph(makers, timings, summary.span, summary.files), [makers, timings, summary.span, summary.files]);
+  // Read a fresh second on subscription, including the first frame of a revived run.
+  const ticking = makers.some(m => m.runSource === "live" && (m.run === "running" || m.run === "pending"));
+  const now = useSyncExternalStore(ticking ? subscribeClock : idleClock, ticking ? clockSecond : zeroClock, zeroClock);
+  const graph = useMemo(() => buildFlowGraph(makers, makerGraphTimings(makers, timings, now), summary.span, summary.files), [makers, timings, now, summary.span, summary.files]);
   const [chosen, setChosen] = useState<NodeKey | null | undefined>(undefined);
   const paused = useFlowMotionPaused();
   const fileCount = summary.files.length;

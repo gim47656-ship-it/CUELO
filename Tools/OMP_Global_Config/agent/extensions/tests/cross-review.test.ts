@@ -4130,6 +4130,29 @@ describe("정답 기준 관문 1라운드 지적 회귀", () => {
   const rd = (d: ReviewDeps) => ({ exec: spawnExec(), readAll: d.readAll, append: d.append });
   const at = (env: RepoEnv) => realpathSync(env.work);
 
+  test("wrapped gate receipts count only for the declared check in the resolving session and root", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    const d = deps(env, {});
+    const review = await runReview(input({ sessionRuns: [] }), d, signal);
+    const now = Date.now();
+    const data = { sessionId: d.sessionId, toolCallId: "check-1", command: "./acceptance-check", cwd: at(env),
+      startedAt: now, endedAt: now, cancelled: false, exitCode: 0 };
+    const resolveWith = (patch: Record<string, unknown>, type = "cuelo-agy-gate/check-result-v1", gateSessionId: string | undefined = d.sessionId) =>
+      executeCrossReview({ action: "resolve", reviewId: review.reviewId }, {
+        cwd: at(env), sessionManager: { getBranch: () => [{ type: "custom", customType: type, timestamp: new Date(now).toISOString(), data: { ...data, ...patch } }] },
+      } as never, signal, () => d, undefined, gateSessionId);
+    for (const patch of [{ command: "different" }, { exitCode: 1 }, { cancelled: true }, { cwd: env.dir },
+      { startedAt: 0 }, { sessionId: "other" }, { endedAt: now + 1 }, { toolCallId: "" }]) {
+      expect(await resolveWith(patch)).toMatchObject({ pass: false });
+    }
+    expect(await resolveWith({}, "bashExecution")).toMatchObject({ pass: false });
+    expect(await resolveWith({}, undefined, "different-gate")).toMatchObject({ pass: false });
+    const ordinary = { cwd: at(env), sessionManager: { getBranch: () => [{ type: "custom", customType: "cuelo-agy-gate/check-result-v1", timestamp: new Date(now).toISOString(), data }] } };
+    expect(await executeCrossReview({ action: "resolve", reviewId: review.reviewId }, ordinary as never, signal, () => d)).toMatchObject({ pass: false });
+    expect(await resolveWith({})).toMatchObject({ pass: true, acceptanceRun: { from: "resolve-session" } });
+  });
+
   test("R1-OAI-1 resolve는 검토 라운드가 선언하지 않은 check를 더해 통과시키지 못한다", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);

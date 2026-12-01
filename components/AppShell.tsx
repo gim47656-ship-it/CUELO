@@ -99,6 +99,8 @@ import {
   type LogLineMetrics,
 } from "@/lib/panel-layout";
 import type { BlockingExtensionUiRequest, ExtensionWidgetItem, SessionInfo, SessionTreeNode, SubagentSnapshot } from "@/lib/types";
+import { AgyChat } from "./AgyChat";
+import { isAgyId } from "@/lib/agy-chat";
 import type { ProjectTrustState } from "@/lib/api-types";
 import { ComposerStartPlace, type ChatInputHandle, type StartPlaceProject } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/omp-types";
@@ -1659,7 +1661,7 @@ export function AppShell({
     sessionPreloadAbortRef.current?.abort();
 
     // Initial restore/welcome transitions have no outgoing transcript to keep.
-    if (isRestore || !selectedSession) {
+    if (isRestore || !selectedSession || isAgyId(session.id)) {
       sessionPreloadAbortRef.current = null;
       setPendingSession(null);
       commitSessionSelection(session, isRestore, null);
@@ -2040,9 +2042,10 @@ export function AppShell({
   ) : undefined;
   // Pinned: the inspector shows while open, or while a panel view was asked for. Stacked: a panel view
   // or 이번 턴 on request takes the conversation's place; on the phone it is the bottom sheet instead.
-  const showAuxiliaryDeck = inspectorPinned
+  const geminiSelected = !!selectedSessionId && isAgyId(selectedSessionId);
+  const showAuxiliaryDeck = !geminiSelected && (inspectorPinned
     ? inspectorOpen || workspaceLayout.activeView !== "chat"
-    : workspaceLayout.activeView !== "chat" || turnStackOpen;
+    : workspaceLayout.activeView !== "chat" || turnStackOpen);
   const deckAsSheet = isMobile && showAuxiliaryDeck;
   const inspectorView: AuxiliaryDeckView = workspaceLayout.activeView === "chat"
     ? "turn"
@@ -2466,6 +2469,7 @@ export function AppShell({
       onFocusCapture={promoteFromEvent}
     >
       {renderPaneHead(besidePaneTitle, closeBesidePane)}
+      {isAgyId(besideSession.id) ? <AgyChat key={besideSession.id} session={besideSession} /> : (
       <ChatWindow
         session={besideSession}
         newSessionCwd={null}
@@ -2481,6 +2485,7 @@ export function AppShell({
         turnInspectorFolded={isMobile}
         shellConnected={false}
       />
+      )}
     </div>
   ) : null;
 
@@ -2725,12 +2730,12 @@ export function AppShell({
               </div>
               <strong className="workspace-session-title">{boundedSessionTitle}</strong>
             </div>
-            <span className="workspace-session-status" aria-live="polite">{mainStatusSummary}</span>
+            <span className="workspace-session-status" aria-live="polite">{geminiSelected ? "Gemini" : mainStatusSummary}</span>
             {/* Title generation reports through the menu label; keep one live region mounted. */}
             <span className="sr-only" role="status">
               {autoNameStatus.kind === "error" ? autoNameStatus.message : ""}
             </span>
-            {showChat && projectTrust?.requiresTrust && !projectTrust.trusted && (
+            {showChat && !geminiSelected && projectTrust?.requiresTrust && !projectTrust.trusted && (
               <ActionButton
                 className="workspace-header-action"
                 variant="ghost"
@@ -2756,10 +2761,10 @@ export function AppShell({
                 {!isCompactWorkspace && <span>{translate("trust.resourcesNotLoaded")}</span>}
               </ActionButton>
             )}
-            {showChat && selectedSessionId && (
+            {showChat && selectedSessionId && !geminiSelected && (
               <ComputerTakeoverControl sessionId={selectedSessionId} refreshKey={String(sessionBusy)} compact={isCompactWorkspace} />
             )}
-            {showChat && wideShell && inspectorPinned && (
+            {showChat && !geminiSelected && wideShell && inspectorPinned && (
               <div className="workspace-layout-presets" role="group" aria-label={translate("layout.presets")}>
                 {LAYOUT_PRESETS.map((preset) => (
                   <button
@@ -2791,7 +2796,7 @@ export function AppShell({
                 {!headerNarrow && <span className="workspace-wide-toggle-label">{translate("layout.wide")}</span>}
               </ActionButton>
             )}
-            {showChat && (
+            {showChat && !geminiSelected && (
               <ActionButton
                 className="workspace-panel-toggle"
                 variant="ghost"
@@ -2843,13 +2848,14 @@ export function AppShell({
                       <Menu.Item onClick={() => setUnansweredOpen(true)}>
                         <Menu.ItemBody><Menu.ItemLabel>{translate("unanswered.title")}</Menu.ItemLabel></Menu.ItemBody>
                       </Menu.Item>
-                      {showChat && (
+                      {showChat && !geminiSelected && (
                         <Menu.Item onClick={toggleAuxiliaryPanel}>
                           <Menu.ItemBody>
                             <Menu.ItemLabel>{showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}</Menu.ItemLabel>
                           </Menu.ItemBody>
                         </Menu.Item>
                       )}
+                      {!geminiSelected && <>
                       <Menu.Item onClick={openSessionStatsPanel}>
                         <Menu.ItemBody><Menu.ItemLabel>{translate("session.title")}</Menu.ItemLabel></Menu.ItemBody>
                       </Menu.Item>
@@ -2881,6 +2887,7 @@ export function AppShell({
                       <Menu.Item onClick={() => toggleTopPanel("system")}>
                         <Menu.ItemBody><Menu.ItemLabel>{translate("system.label")}</Menu.ItemLabel></Menu.ItemBody>
                       </Menu.Item>
+                      </>}
                     </Menu.Group>
                     <Menu.Group>
                       <Menu.GroupLabel>{locale === "ko" ? "환경" : "Environment"}</Menu.GroupLabel>
@@ -3155,6 +3162,7 @@ export function AppShell({
               {orderPanes(mainPaneFirst, besidePane, (
                 <div key={`pane-${sessionKey}`} className="chat-pane is-active">
                   {splitShown && renderPaneHead(sessionTitle, closeMainPane)}
+            {selectedSession && isAgyId(selectedSession.id) ? <AgyChat key={selectedSession.id} session={selectedSession} /> : (
             <ChatWindow
               session={selectedSession}
               usageSnapshot={usage}
@@ -3205,6 +3213,7 @@ export function AppShell({
               onShowTurnInspector={showTurnInspector}
               turnInspectorFolded={isMobile}
             />
+            )}
                 </div>
               ))}
             </div>

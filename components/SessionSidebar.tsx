@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
+import { isAgyId } from "@/lib/agy-chat";
 import {
   PRIORITY_REFRESH_MS,
   buildPrioritySessionGroups,
@@ -642,7 +643,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     const skippedRunning: string[] = [];
     const failed: string[] = [];
     for (const session of targets) {
-      if (session.transient) continue;
+      if (session.transient || isAgyId(session.id)) continue;
       try {
         const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}?skipRunning=1`, { method: "DELETE" });
         if (response.status === 409) {
@@ -1475,7 +1476,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
       : priorityGroups.flatMap((group) => group.sessions);
     const seen = new Set<string>();
     return source.filter((session) => {
-      if (session.transient || seen.has(session.id)) return false;
+      if (session.transient || isAgyId(session.id) || seen.has(session.id)) return false;
       seen.add(session.id);
       return true;
     });
@@ -1484,7 +1485,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   const countClearableSessions = (sessions: readonly SessionInfo[]) => {
     const seen = new Set<string>();
     for (const session of sessions) {
-      if (session.transient || runningSessionIds.has(session.id) || seen.has(session.id)) continue;
+      if (session.transient || isAgyId(session.id) || runningSessionIds.has(session.id) || seen.has(session.id)) continue;
       seen.add(session.id);
     }
     return seen.size;
@@ -3446,7 +3447,7 @@ function SessionItem({
 
   const beginRename = useCallback(() => {
     // Transient sessions have no file yet, so renaming would fail.
-    if (session.transient) return;
+    if (session.transient || isAgyId(session.id)) return;
     setRenameValue(session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12));
     setRenaming(true);
   }, [session.name, session.transient, displayFirstMessage, session.id]);
@@ -3552,7 +3553,7 @@ function SessionItem({
     if (canOfferBeside && beside) {
       rowMenuItems.push({ id: "beside", label: t("sidebar.openBeside"), disabledReason: beside.blockedReason, onSelect: () => beside.openBeside(session) });
     }
-    rowMenuItems.push({ id: "rename", label: t("sidebar.rename"), onSelect: beginRename });
+    if (!isAgyId(session.id)) rowMenuItems.push({ id: "rename", label: t("sidebar.rename"), onSelect: beginRename });
     if (onTogglePin) {
       rowMenuItems.push({ id: "pin", label: isPinned ? t("sidebar.unpin") : t("sidebar.pin"), onSelect: onTogglePin });
     }
@@ -3787,6 +3788,7 @@ function SessionItem({
               >
                 <PinIcon filled={isPinned} />
               </button>
+              {!isAgyId(session.id) && <>
               <button
                 className="navigator-session-action"
                 onClick={startRename}
@@ -3873,6 +3875,7 @@ function SessionItem({
                   <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
                 </svg>
               </button>
+              </>}
             </div>
           )}
         </>

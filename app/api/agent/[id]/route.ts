@@ -3,6 +3,7 @@ import { resolveSessionPath } from "@/lib/session-reader";
 import { startRpcSession, getRpcSession } from "@/lib/rpc-manager";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock, type UpdateMutationBlock, UpdateTurnAdmissionError } from "@/lib/update-maintenance";
+import { isAgyId } from "@/lib/agy-chat";
 
 function updateDrainingResponse(maintenance: UpdateMutationBlock) {
   return NextResponse.json({
@@ -29,6 +30,7 @@ export async function POST(
 
   const requestStarted = performance.now();
   const { id } = await params;
+  if (isAgyId(id)) return NextResponse.json({ error: "Gemini does not accept omp commands", accepted: false }, { status: 409 });
   let commandType: string | undefined;
   let promptAccepted = false;
 
@@ -84,6 +86,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  if (isAgyId(id)) return NextResponse.json({ error: "Not an omp session" }, { status: 409 });
 
   try {
     const session = getRpcSession(id);

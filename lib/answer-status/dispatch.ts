@@ -99,8 +99,7 @@ export interface DispatchLedger {
   /** 발주 key별 spawn 결과가 기록된 시각(ms). 비동기 Maker 작업은 이 결과와 함께 시작된다. */
   spawnedAt: ReadonlyMap<string, number>;
   /**
-   * 발주 key별 끝난 실행의 기록된 소요(ms): `wait` 결과와 `async-result` 전달이 싣는 작업 기록의 `durationMs`.
-   * 그 key의 첫 종료 기록만 쓴다 — spawn 시각에서 시작한 실행이 그것이다.
+   * 발주 안에서 끝난 서로 다른 작업의 누적 실행 시간. 같은 작업의 wait 결과와 완료 통지는 한 번만 센다.
    */
   durations: ReadonlyMap<string, number>;
   /** 같은 wait 스냅샷에서 동시에 running으로 관측된 발주 쌍. 종료 뒤에도 관측 사실은 남는다. */
@@ -125,7 +124,7 @@ export const EMPTY_DISPATCH_LEDGER: DispatchLedger = {
 /** 기록에 실린 task 입력·결과·판정·wait 결과의 모양. 쓰는 필드만 `typeof`로 확인해 읽는다. */
 interface TaskEntryShape { index?: unknown; id?: unknown; name?: unknown; agent?: unknown; task?: unknown; steps?: unknown }
 interface VerdictRecordShape { verdict?: unknown; assignmentId?: unknown; attempt?: unknown; reason?: unknown }
-interface WaitJobShape { type?: unknown; id?: unknown; jobId?: unknown; status?: unknown; durationMs?: unknown }
+interface WaitJobShape { type?: unknown; id?: unknown; jobId?: unknown; agentId?: unknown; agentUrlId?: unknown; status?: unknown; durationMs?: unknown }
 
 /** 배열이면 그 안의 객체 항목만, 아니면 빈 배열. 기록 필드는 런타임에 모양이 보장되지 않는다. */
 function objectEntries<T>(value: unknown): T[] {
@@ -305,7 +304,7 @@ export function reduceDispatchRecord(message: AgentMessage): AgentMessage | null
       if (message.toolName === "wait") {
         const jobs = objectEntries<WaitJobShape>((message.details as { jobs?: unknown } | undefined)?.jobs)
           .filter((job) => job.type === "task")
-          .map((job) => ({ type: job.type, id: job.id, status: job.status, ...(job.durationMs === undefined ? {} : { durationMs: job.durationMs }) }));
+          .map((job) => ({ type: job.type, id: job.id, ...(job.agentUrlId ? { agentUrlId: job.agentUrlId } : {}), status: job.status, ...(job.durationMs === undefined ? {} : { durationMs: job.durationMs }) }));
         return jobs.length > 0 ? { ...base, details: { jobs } } : null;
       }
       return null;
@@ -313,8 +312,11 @@ export function reduceDispatchRecord(message: AgentMessage): AgentMessage | null
     case "custom": {
       if (message.customType !== "async-result") return null;
       const tags = [...contentText(message.content).matchAll(TASK_RESULT_TAG)].map((match) => match[0]);
-      return tags.length > 0
-        ? { role: "custom", customType: "async-result", display: false, content: tags.join("\n"), timestamp: message.timestamp }
+      const jobs = objectEntries<WaitJobShape>((message.details as { jobs?: unknown } | undefined)?.jobs)
+        .filter(job => job.type === "task")
+        .map(({ jobId, agentId, type, status, durationMs }) => ({ jobId, agentId, type, status, durationMs }));
+      return tags.length > 0 || jobs.length > 0
+        ? { role: "custom", customType: "async-result", display: false, content: tags.join("\n"), ...(jobs.length ? { details: { jobs } } : {}), timestamp: message.timestamp }
         : null;
     }
     default:
@@ -348,15 +350,20 @@ export function buildDispatchLedger(
     runs.set(key, { status, order });
   };
   // 실행 중 작업의 durationMs는 그 시점까지의 경과라 소요가 아니다. 끝난 기록만 받는다.
-  // 소요는 그 key의 첫 종료 기록에서만 읽는다. 그 기록에 소요가 없으면 뒤 기록(같은 Maker를 다시 깨운 실행 등)으로 채우지 않는다.
-  const terminalSeen = new Set<string>();
+  const terminalSeen = new Map<string, Set<string>>();
+  const missingDuration = new Set<string>();
   const observeDuration = (job: WaitJobShape, agentId: string | null) => {
     const key = agentId ? latestByAgent.get(agentId) : undefined;
     const status = normalizeStatus(job.status);
-    if (!key || terminalSeen.has(key) || (status !== "completed" && status !== "failed" && status !== "aborted")) return;
-    terminalSeen.add(key);
+    const jobId = readString(job.jobId) ?? readString(job.id);
+    if (!key || !jobId || missingDuration.has(key) || (status !== "completed" && status !== "failed" && status !== "aborted")) return;
+    let seen = terminalSeen.get(key);
+    if (!seen) terminalSeen.set(key, seen = new Set());
+    if (seen.has(jobId)) return;
+    seen.add(jobId);
     const duration = jobDuration(job);
-    if (duration !== null) durations.set(key, duration);
+    if (duration === null) { missingDuration.add(key); durations.delete(key); }
+    else durations.set(key, (durations.get(key) ?? 0) + duration);
   };
   // 실행 중 작업의 경과는 그 실행의 시작을 알려 준다. 끝난 작업의 소요는 결과 시각과 끝난 시각이 달라 시작을 알려 주지 않는다.
   const observeRunStart = (job: WaitJobShape, agentId: string | null, at: number | undefined) => {
@@ -392,7 +399,7 @@ export function buildDispatchLedger(
         const running = new Set<string>();
         for (const job of objectEntries<WaitJobShape>((message.details as { jobs?: unknown } | undefined)?.jobs)) {
           if (job.type !== "task") continue;
-          const agentId = readString(job.id);
+          const agentId = readString(job.agentUrlId) ?? readString(job.agentId) ?? readString(job.id);
           if (agentId) observe(agentId, normalizeStatus(job.status), order);
           observeDuration(job, agentId);
           observeRunStart(job, agentId, message.timestamp);
@@ -418,7 +425,10 @@ export function buildDispatchLedger(
         if (attributes.id) observe(attributes.id, normalizeStatus(attributes.status), order);
       }
       for (const job of objectEntries<WaitJobShape>((message.details as { jobs?: unknown } | undefined)?.jobs)) {
-        if (job.type === "task") observeDuration(job, readString(job.jobId));
+        if (job.type !== "task") continue;
+        const agentId = readString(job.agentId) ?? readString(job.jobId);
+        if (agentId) observe(agentId, normalizeStatus(job.status), order);
+        observeDuration(job, agentId);
       }
     }
   });

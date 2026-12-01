@@ -36,6 +36,16 @@ export interface FlowGraphModel {
 
 const DOC_FILE = /\.(?:md|mdx|markdown|txt)$/i;
 
+/** Running labels and bars share one clock; never reuse a previous job's terminal duration. */
+export function makerGraphTimings(makers: readonly MakerPresentation[], timings: readonly MakerTiming[], now: number) {
+  return timings.map((timing, index) => {
+    const maker = makers[index];
+    if (maker?.run !== "running" && maker?.run !== "pending") return timing;
+    const durationMs = maker.runSource === "live" && timing.startedAt !== null ? Math.max(0, now - timing.startedAt) : null;
+    return { startedAt: timing.startedAt, durationMs };
+  });
+}
+
 export function buildFlowGraph(
   makers: readonly MakerPresentation[],
   timings: readonly MakerTiming[],

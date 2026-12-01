@@ -318,6 +318,25 @@ export const RUN_DIRS_ENTRY = "cross-review-run-dirs";
  * 1라운드에 넘긴다. 시작 시각은 tool_execution_start 기록, 없으면 호출을 담은 assistant 항목이 끝난 시각(도구는 그 뒤에 시작한다)이다.
  * 실행 디렉터리는 실행을 시작할 때 잡은 RUN_DIRS_ENTRY 기록에서만 읽는다(지금 경로를 다시 풀면 그 사이 바뀐 링크가 판정을 바꾼다).
  */
+export const GATE_CHECK_RECEIPT = "cuelo-agy-gate/check-result-v1";
+
+function gateRuns(entries: readonly unknown[], sessionId: string, root: string): SessionRun[] {
+  const runs: SessionRun[] = [];
+  for (const value of entries) {
+    const entry = value as { type?: string; customType?: string; data?: Record<string, unknown>; timestamp?: string };
+    if (entry?.type !== "custom" || entry.customType !== GATE_CHECK_RECEIPT) continue;
+    const d = entry.data;
+    if (!d || !sessionId || d.sessionId !== sessionId || d.cwd !== root || typeof d.toolCallId !== "string" || !d.toolCallId ||
+        typeof d.command !== "string" || d.cancelled !== false || d.exitCode !== 0 ||
+        typeof d.startedAt !== "number" || typeof d.endedAt !== "number" || !Number.isSafeInteger(d.startedAt) ||
+        !Number.isSafeInteger(d.endedAt) || d.startedAt > d.endedAt || !(d.endedAt <= Date.parse(entry.timestamp ?? ""))) continue;
+    const dirs = commandDirs(d.command, root);
+    if (!dirs || dirs.some(dir => dir !== root)) continue;
+    runs.push({ tool: "bash", command: d.command, output: "", isError: false, exitCode: 0, startedAt: d.startedAt, dirs });
+  }
+  return runs;
+}
+
 export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
   const calls = new Map<string, { tool: SessionRun["tool"]; command: string; at?: number }>();
   const started = new Map<string, number>();
@@ -384,6 +403,7 @@ export async function executeCrossReview(
   params: CrossReviewParams, ctx: ExtensionContext, signal: AbortSignal,
   makeDeps: (ctx: ExtensionContext, signal: AbortSignal) => ReviewDeps | Promise<ReviewDeps> = reviewDeps,
   onUpdate?: CrossReviewUpdate,
+  gateSessionId?: string,
 ): Promise<ReviewResult | ResolveResult> {
   const sub = ctx.agent?.kind === "sub";
   if (sub && params.action === "resolve") throw new CrossReviewRefusal("cross_review resolve is Main-only: the pass git_finalize trusts is recorded only by Main. Report the reviewId chain with a proposed status (fixed|refuted|limit) and evidence for every finding; Main checks it and resolves the chain.");
@@ -416,9 +436,13 @@ export async function executeCrossReview(
   }
   if (params.action === "resolve") {
     if (!params.reviewId) throw new Error("resolve requires reviewId.");
+    const branch = ctx.sessionManager?.getBranch?.() ?? [];
+    const review = gateSessionId && gateSessionId === deps.sessionId
+      ? deps.readAll().find(record => record.type === "cross-review" && record.reviewId === params.reviewId) : undefined;
     const input: ResolveInput = {
       reviewId: params.reviewId, resolutions: params.resolutions ?? [], unreviewedAcknowledgements: params.unreviewedAcknowledgements,
-      checks: params.checks, sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []),
+      checks: params.checks, sessionRuns: [...collectSessionRuns(branch), ...(review?.type === "cross-review" && review.root === ctx.cwd
+        ? gateRuns(branch, deps.sessionId, review.root) : [])],
     };
     return runResolve(input, deps);
   }
@@ -429,6 +453,15 @@ export async function executeCrossReview(
 }
 
 export default function crossReview(pi: ExtensionAPI): void {
+  registerCrossReview(pi);
+}
+
+/** Supplied by the embedding host when it creates its gate session, never read from the transcript. */
+export function gateReviewExtension(sessionId: string) {
+  return (pi: ExtensionAPI) => registerCrossReview(pi, sessionId);
+}
+
+function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   // check 실행의 증거가 될 수 있도록 bash 실행마다 실제 실행 디렉터리를 시작할 때 세션에 남긴다. 남기지 못한 실행은 증거가 되지 않을 뿐이다.
   pi.on("tool_call", (event, ctx) => {
     if (event.toolName !== "bash") return;
@@ -463,7 +496,7 @@ export default function crossReview(pi: ExtensionAPI): void {
       const abort = signal ?? new AbortController().signal;
       try {
         abort.throwIfAborted();
-        const result = await executeCrossReview(params as CrossReviewParams, ctx, abort, reviewDeps, onUpdate as CrossReviewUpdate | undefined);
+        const result = await executeCrossReview(params as CrossReviewParams, ctx, abort, reviewDeps, onUpdate as CrossReviewUpdate | undefined, gateSessionId);
         const text = JSON.stringify(result, null, 2);
         if ("passable" in result ? !result.passable : !!result.unusable) {
           return { content: [{ type: "text", text }], details: result, isError: true as const };

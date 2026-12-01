@@ -103,6 +103,7 @@ import {
   type CueTag,
 } from "@/lib/completion-audio";
 import { CueBubble } from "./CueBubble";
+import { agyAction } from "./AgyChat";
 
 interface Props {
   session: SessionInfo | null;
@@ -1265,6 +1266,9 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         modelScopeWarnings={modelScopeWarnings}
         onModelChange={handleModelChange}
         onMainPresetChange={session || isNew ? handleMainPresetChange : undefined}
+        onOpenGemini={onSessionCreated && (newSessionCwd || session?.cwd) ? async () => {
+          onSessionCreated(await agyAction({ action: "create", cwd: newSessionCwd || session?.cwd }));
+        } : undefined}
         mainPresetActiveAlias={mainPresetActiveAlias}
         modelRoles={modelRoles}
         onRoleModelChange={handleRoleModelChange}
