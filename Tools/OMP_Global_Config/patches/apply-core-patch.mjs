@@ -617,6 +617,76 @@ function attachRecallOrigins(memory: { conn: { query(sql: string): { get(...para
 
 `;
 
+const recallSummaryOriginWalk = String.raw`	const inheritSummaryOrigins = (result: RecallWithOrigin, links: string, meta: Record<string, unknown> | null): void => {
+		let common: RecallKind | null | undefined;
+		let hypothesis = knownRecallKind(meta?.kind) === "hypothesis";
+		let inherited: Map<string, RecallOriginCitation> | undefined;
+		const collect = (source: Record<string, unknown> | null) => {
+			if (!Array.isArray(source?.citations)) return;
+			const cwd = typeof source.updated_cwd === "string" ? source.updated_cwd : typeof source.cwd === "string" ? source.cwd : undefined;
+			for (const entry of source.citations) {
+				const text = recallCitationText(entry);
+				if (text === undefined) continue;
+				const { path, anchor: rawAnchor } = entry as { path: string; anchor?: unknown };
+				const anchor = typeof rawAnchor === "string" && rawAnchor !== "" ? rawAnchor : undefined;
+				const key = JSON.stringify([cwd, path, anchor]);
+				const citations = (inherited ??= new Map());
+				if (!citations.has(key)) citations.set(key, { text, path, anchor, cwd });
+			}
+		};
+		collect(meta);
+		const pending = links.split(",");
+		const seen = new Set<string>();
+		while (pending.length > 0) {
+			const id = pending.pop()!.trim();
+			if (seen.has(id)) continue;
+			seen.add(id);
+			const origin = id ? find(id) : null;
+			const source = origin ? recallMetadata(origin) : null;
+			const kind = knownRecallKind(source?.kind);
+			collect(source);
+			if (kind === "hypothesis") hypothesis = true;
+			// A summary's claimed kind cannot override its sources' uncertainty.
+			if (origin?.summary_of) {
+				for (const link of origin.summary_of.split(",")) pending.push(link);
+				continue;
+			}
+			common = common === undefined || common === kind ? kind : null;
+		}
+		result.originKind = hypothesis ? "hypothesis" : common ?? null;
+		if (inherited) result.originCitations = [...inherited.values()];
+	};
+	for (const result of results) {
+		if (result.tier === "episodic") {
+			const links = result.summary_of ?? find(result.id)?.summary_of;
+			if (links) inheritSummaryOrigins(result, links, recallMetadata(result));
+			continue;
+		}
+		if (result.tier !== "fact") continue;
+		const id = recallFactSource(result);
+		const row = id ? find(id) : null;
+		const meta = row ? recallMetadata(row) : null;
+		if (row?.summary_of) {
+			inheritSummaryOrigins(result, row.summary_of, meta);
+			continue;
+		}
+		result.originKind = knownRecallKind(meta?.kind);
+		if (result.originKind === null && !Array.isArray(meta?.citations)) continue;
+		const metadata: NonNullable<RecallResult["metadata"]> = { ...result.metadata };
+		if (result.originKind !== null) metadata.kind = result.originKind;
+		if (Array.isArray(meta?.citations) && meta.citations.length > 0) {
+			metadata.citations = meta.citations;
+			delete metadata.cwd;
+			delete metadata.updated_cwd;
+			if (typeof meta.cwd === "string") metadata.cwd = meta.cwd;
+			if (typeof meta.updated_cwd === "string") metadata.updated_cwd = meta.updated_cwd;
+		}
+		result.metadata = metadata;
+	}
+}
+
+`;
+
 /**
  * 2026-10-17 근거형 learn(이슈 #32 배포본). kind 와 citations 를 받아 저장 전에 검증하고 metadata 에 남긴다. 존재(경로·앵커)만 보며
  * 글이 교훈을 뒷받침하는지는 판정하지 않는다. 주석·문자열에 백틱과 달러 중괄호를 쓰지 않는다(이 파일의 String.raw 안이다).
@@ -23046,22 +23116,56 @@ function planSpawns(
 `);
 	const factStart = rendered.indexOf("/**\n * A fact extracted from an evidence lesson");
 	if (helpersEnd < 0 || factStart < 0) throw new Error("18.20.3 recall provenance boundaries not found");
-	const helpers = rendered.slice(0, factStart) + recallKindHelpers;
+	const legacyHelpers = rendered.slice(0, factStart) + recallKindHelpers;
+	const walkStart = legacyHelpers.indexOf("\tconst summaryKind = ");
+	if (walkStart < 0) throw new Error("recall origin walk boundary not found");
+	let helpers = legacyHelpers.slice(0, walkStart) + recallSummaryOriginWalk;
+	helpers = swap(helpers, "type RecallWithOrigin = RecallResult & {", String.raw`type RecallOriginCitation = { text: string; path: string; anchor?: string; cwd?: string; gone?: boolean };
+type RecallWithOrigin = RecallResult & { originCitations?: RecallOriginCitation[];`);
+	helpers = swap(helpers, "\tfor (const entry of cited) {\n\t\tconst text = recallCitationText(entry);", String.raw`	const inherited = (result as RecallWithOrigin).originCitations;
+	if (inherited) {
+		const present = new Set<string>();
+		const missing = new Set<string>();
+		for (const { text, gone: isGone } of inherited) (isGone ? missing : present).add(text);
+		for (const text of present) citations.push(text.length > 120 ? text.slice(0, 119) + "\u2026" : text);
+		for (const text of missing) gone.push(text.length > 120 ? text.slice(0, 119) + "\u2026" : text);
+	} else for (const entry of cited) {
+		const text = recallCitationText(entry);`);
+	helpers = swap(helpers, "\t\tif (cited.length === 0) continue;", String.raw`		const inherited = (result as RecallWithOrigin).originCitations;
+		if (!inherited && cited.length === 0) continue;`);
+	helpers = swap(helpers, String.raw`		const root = cwd ? citationRootOf(cwd) : undefined;
+		if (!root) continue;
+		const gone: string[] = [];
+		for (const entry of cited) {
+			const text = recallCitationText(entry);
+			if (text === undefined) continue;`, String.raw`		const directRoot = !inherited && cwd ? citationRootOf(cwd) : undefined;
+		const gone: string[] = [];
+		for (const entry of inherited ?? cited) {
+			const origin = inherited ? entry as RecallOriginCitation : undefined;
+			const root = origin?.cwd ? citationRootOf(origin.cwd) : directRoot;
+			if (!root) continue;
+			const text = origin?.text ?? recallCitationText(entry);
+			if (text === undefined) continue;`);
+	helpers = swap(helpers, "\t\t\tif (missing) gone.push(text);", String.raw`			if (missing) {
+				if (origin) origin.gone = true;
+				else gone.push(text);
+			}`);
 	const formatHead = previous.slice(helpersEnd);
 	const patched = helpers + formatHead;
 	const escapeHelpers = text => text.replace(/[^\x00-\x7f]/g,
 		char => "\\u" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")) + formatHead;
-	const escapedBodies = [escapeHelpers(previous.slice(0, helpersEnd)), escapeHelpers(helpers)];
-	const provenanceMarker = "function recallKindPrefix(";
+	const legacyBodies = [...new Set([legacyHelpers + formatHead, escapeHelpers(previous.slice(0, helpersEnd)), escapeHelpers(legacyHelpers), escapeHelpers(helpers)])]
+		.filter(body => body !== patched);
+	const provenanceMarker = "if (inherited) result.originCitations = [...inherited.values()];";
 	const provenanceAnchor = format(provenanceOld.anchor);
 	alternate(provenance, {
 		marker: provenanceMarker, anchor: provenanceAnchor, patched,
-		legacyPatched: previous, excludes: escapedBodies,
+		legacyPatched: previous, excludes: legacyBodies,
 	}, recall);
-	for (const escaped of escapedBodies) {
+	for (const legacyPatched of legacyBodies) {
 		provenance.alternates.push({
 			file: provenance.file, marker: provenanceMarker, anchor: provenanceAnchor, patched,
-			legacyPatched: escaped, requires: escaped,
+			legacyPatched, requires: legacyPatched,
 		});
 	}
 	const manual = byMarker("${source}${date}${recallProvenanceNote(result)}${confidence}");

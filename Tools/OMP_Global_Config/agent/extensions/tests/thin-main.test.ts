@@ -10,7 +10,7 @@ import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
 import { createTaskGuardState, reserveTaskCall } from "../command-guard/task-guard";
 import { executeCrossReview, type CrossReviewParams } from "../cross-review";
 import thinMain from "../thin-main";
-import { runReview, spawnExec } from "../lib/cross-review";
+import { runResolve, runReview, spawnExec } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -301,11 +301,116 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
     expect(proof.findings).toMatchObject([{ severity: "blocker", file: "owned.ts" }]);
     expect(await maker.call("yield", { data: {} })).toBeUndefined();
     writeFileSync(owned, lines(50, 1));
-    expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+    expect((await maker.call("yield", { data: {} }))?.reason).toContain('Run cross_review with action:"review"');
   } finally {
     if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
     else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["a: unchanged reviewed blob", {}],
+  ["b: changed blob without resolve", {}],
+  ["c: passing resolve acknowledges the changed blob", {}],
+  ["d: file changes again after resolve", {}],
+  ["e: only one of two changed paths is acknowledged", { partial: true }],
+  ["f: resolve has no passing acceptance check", { noCheck: true }],
+  ["g: HIGH_RISK brief lacks a highRisk round", { highRisk: true }],
+  ["h: resolve belongs to another Maker", { foreignMaker: true }],
+  ["h: resolve belongs to another root", { foreignRoot: true }],
+  ["i: a bound input changes after resolve", { boundInput: true }],
+  ["j: a passing resolve's round has an unusable successor", { supersededTip: true }],
+  ["k: a passing resolve is on one of two tips", { forkedTip: true }],
+] as const)("Maker resolve coverage %s", async (scenario, options) => {
+  const { partial, noCheck, highRisk, foreignMaker, foreignRoot, boundInput, supersededTip, forkedTip } = options as {
+    partial?: boolean; noCheck?: boolean; highRisk?: boolean; foreignMaker?: boolean; foreignRoot?: boolean; boundInput?: boolean; supersededTip?: boolean; forkedTip?: boolean;
+  };
+  const dir = realpathSync(testAgentDir);
+  const cwd = join(dir, "work"), parentFile = join(dir, "main.jsonl");
+  const reviewCwd = foreignRoot ? join(dir, "other-work") : cwd;
+  const ledger = join(dir, "ledger.jsonl");
+  const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+  process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  try {
+    for (const root of new Set([cwd, reviewCwd])) {
+      mkdirSync(root);
+      git(root, "init", "-q");
+      git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+    }
+    const files = partial ? ["owned.ts", "second.ts"] : ["owned.ts"];
+    const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: cwd });
+    await harness(cwd, parent).command("strict");
+    await parent.ensureOnDisk();
+    const child = await SessionManager.open(join(dir, "maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
+    child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${files.join(",")}${highRisk ? "\n\nHIGH_RISK: yes" : ""}`, attribution: "agent", timestamp: Date.now() });
+    const maker = harness(cwd, child, true);
+    expect(await maker.call("read")).toBeUndefined();
+    const writeVersion = (offset: number) => {
+      for (const root of new Set([cwd, reviewCwd])) {
+        files.forEach((file, index) => writeFileSync(join(root, file), lines(50, offset + index * 100)));
+      }
+    };
+    writeVersion(0);
+    if (boundInput) writeFileSync(join(cwd, "contract.md"), "Reviewed contract\n");
+    const writer = createRoutingLedger(ledger);
+    const deps = { exec: spawnExec(), readAll: () => readCrossReviewRecords(ledger), append: writer.append };
+    const check = "bun test owned.test.ts";
+    const other = foreignMaker ? await SessionManager.open(join(dir, "other-maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile }) : undefined;
+    const review = await runReview({
+      files, acceptance: "Scope is correct", authors: ["anthropic/claude-sonnet-test"], maker: true, checks: [check],
+      ...(boundInput ? { inputs: ["contract.md"] } : {}),
+    }, {
+      ...deps, cwd: reviewCwd, sessionId: (other ?? child).getSessionId(), snapshotRoot: join(dir, "review"),
+      complete: async () => ({ model: "openai-codex/reviewer-fixture", text: '{"findings":[]}' }),
+    }, new AbortController().signal);
+    expect(review.passable).toBe(true);
+    expect(review.findings).toEqual([]);
+    if (!scenario.startsWith("a:")) writeVersion(1);
+    if (!/^[ab]:/.test(scenario)) {
+      let resolveId = review.reviewId;
+      if (forkedTip) {
+        const first = deps.readAll().find((record) => record.type === "cross-review" && record.reviewId === review.reviewId);
+        if (first?.type !== "cross-review") throw new Error("Missing initial review round");
+        resolveId = `${review.reviewId}-left`;
+        for (const reviewId of [resolveId, `${review.reviewId}-right`]) {
+          expect(writer.append({ ...first, previousReviewId: first.reviewId, reviewId, round: 2 })).toBe(true);
+        }
+      }
+      // Simulate Main's captured check receipt after the edits, as in the finalizer fixtures.
+      const startedAt = Date.UTC(2100, 0);
+      const result = await runResolve({
+        reviewId: resolveId, resolutions: [],
+        unreviewedAcknowledgements: [{ path: "owned.ts", evidence: `Focused check: ${check}` }],
+        sessionRuns: noCheck ? [] : [{ tool: "bash", command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [reviewCwd] }],
+      }, deps);
+      expect(result.pass).toBe(!partial && !noCheck);
+      expect(result.acknowledgedUnreviewed).toEqual([{ ...result.files.find(({ path }) => path === "owned.ts"), evidence: `Focused check: ${check}` }]);
+      if (partial) expect(result.unreviewedBlocking).toEqual(["second.ts"]);
+      if (noCheck) expect(result.acceptanceMissing).toContain("No passing run");
+      if (boundInput) {
+        expect(result.inputs?.map(({ path }) => path)).toEqual(["contract.md"]);
+        writeFileSync(join(cwd, "contract.md"), "Changed contract\n");
+      }
+      if (scenario.startsWith("d:")) writeVersion(2);
+      if (supersededTip) {
+        const round = deps.readAll().find((record) => record.type === "cross-review" && record.reviewId === review.reviewId);
+        if (round?.type !== "cross-review") throw new Error("Missing initial review round");
+        expect(writer.append({ ...round, previousReviewId: round.reviewId, reviewId: `${round.reviewId}-successor`, round: 2, passable: false })).toBe(true);
+      }
+    }
+    const yielded = await maker.call("yield", { data: {} });
+    if (/^[ac]:/.test(scenario)) expect(yielded).toBeUndefined();
+    else if (/^[bdef]:/.test(scenario)) {
+      expect(yielded?.reason).toContain(`No further code review can run in ${review.reviewId}`);
+      expect(yielded?.reason).toContain(`each changed path ${JSON.stringify(files)}`);
+      expect(yielded?.reason).toContain("resolve with unreviewedAcknowledgements. Yield again after Main records a pass.");
+    } else {
+      expect(yielded?.reason).toContain(`Completion requires a cross_review chain for the current content. Run cross_review with action:"review", files:${JSON.stringify(files)}`);
+    }
+  } finally {
+    if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
   }
 });
 
@@ -530,6 +635,29 @@ test("default SMALL: Main edits docs and tiny code directly; larger, gated and s
     const fresh = harness(cwd, await SessionManager.open(join(dir, "fresh.jsonl"), dir, undefined, { initialCwd: cwd }));
     expect(await fresh.call("write", { path: "c.ts", content: lines(90) })).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL ignores hashline patch wrappers without changing target or line checks", async () => {
+  const cwd = join(testAgentDir, "work");
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  const main = harness(cwd, await SessionManager.open(join(testAgentDir, "main.jsonl"), testAgentDir, undefined, { initialCwd: cwd }));
+  const edit = (input: string) => main.call("edit", { input });
+  const wrap = (body: string) => `*** Begin Patch\n${body}\n*** End Patch`;
+  const readme = "[README.md#ABCD]\nPUT 1.=1:\n+Hello";
+  const code = (count: number) => `[a.ts#ABCD]\nPUT >1:\n${lines(count).trimEnd().replace(/^/gm, "+")}`;
+  writeFileSync(join(cwd, "a.ts"), "// existing\n");
+  git(cwd, "add", "a.ts");
+  git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base");
+
+  expect(await edit(wrap(readme))).toBeUndefined();
+  expect(await edit(wrap(code(30)))).toBeUndefined();
+  expect((await edit(wrap(code(31))))?.reason).toContain("limit 2 files, 30 lines");
+  expect((await edit(wrap("[a.ts#ABCD]\nPUT >1:\n+const k = process.kill(1);")))?.reason).toContain("gate marker");
+  expect((await edit(wrap(`*** Begin Patch unexpected\n${readme}`)))?.reason).toContain("The edit target path could not be determined");
+  expect(await edit(readme)).toBeUndefined();
+  expect(await edit(code(30))).toBeUndefined();
+  expect((await edit(code(31)))?.reason).toContain("limit 2 files, 30 lines");
 });
 
 test("SMALL outside a Git worktree allows docs but refuses code writes", async () => {

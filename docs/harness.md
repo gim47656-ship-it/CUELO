@@ -168,7 +168,7 @@ OMP 18.8.9부터 `modelThresholds`의 숫자는 고정 압축 시점이 아니�
 
 `routine`은 Main이 한 흐름으로 끝내는 작업, `large`는 독립적으로 완료 가능한 조각을 분리하는 작업, `high-risk`는 결과나 코드 성질상 편집 전 Main 개입과 이후 drift 검수가 필요한 작업입니다. 규모와 위험은 서로 다른 축입니다. 상세 기준은 [subagent 규칙](../Tools/OMP_Global_Config/agent/rules/subagent.md) 및 기계 판독 가능한 [harness-policy.json](../Tools/OMP_Global_Config/agent/rules/harness-policy.json)에 있습니다.
 
-작업 위치와 접근 방식이 명확하고 전문성, 병렬 처리나 문맥 분리의 이득이 없는 작은 작업은 Main이 직접 처리합니다.
+작업 위치와 접근 방식이 명확하고 전문성, 병렬 처리나 문맥 분리의 이득이 없는 작은 작업은 Main이 직접 처리합니다. small 단계는 `*** Begin Patch`와 `*** End Patch` 줄로 감싼 수정도 같은 직접 처리 한도 안에서 거절하지 않습니다.
 
 항상 읽는 기본 안내는 규칙의 적용 조건과 사용자 승인·검토·완료 경계를 유지하고, 문서 작성·브라우저 검증·교차검토의 세부 절차는 해당 작업을 시작하기 직전에 지정된 참고 규칙에서 읽습니다. 특정 앱 전용 구조 설명과 개별 환경 전용 절차는 일반 공개 규칙과 섞지 않습니다.
 
@@ -451,7 +451,7 @@ cross_review 리뷰어는 코드를 직접 실행할 수 없으므로, 모든 �
 
 교차검토가 필요한 변경을 맡은 Maker는 완료 보고 **전에** 자기 변경분으로 `cross_review` `review`를 실행합니다. 브리프에 고위험으로 선언됐거나 위험 범위 안에서 수용 조건에 교차검토가 명시됐거나, 바뀐 줄에 게이트 표식이 있는 코드만 검토합니다. `authors`에는 자기 모델 selector를 줍니다. subagent 세션에서 `"main"`은 Main이 아니라 자식 모델로 풀리므로 도구가 거절합니다. 첫 라운드의 `authors`에 세션 자신의 모델과 같은 계열이 하나도 없으면 역시 거절합니다. Maker는 필요하면 probe로 판정을 받고 reviewId 체인과 지적별 처리 상태(`fixed`, `refuted`, `limit`)의 제안 및 근거를 보고합니다. 코드가 바뀌고 두 번째 검토가 허용될 때만 같은 Maker가 변경분 검토를 돌립니다. Maker를 다시 깨울 수 없을 때만 Main이 대신합니다. `resolve`는 Main 전용입니다. Main은 같은 코드를 다시 검토하지 않고 Maker의 체인을 확인해 닫습니다. 통과 지문은 `resolve` 시점의 파일 blob입니다. 정책 정본은 `mainLane.workerReview.crossFamilyReview.makerReview`입니다.
 
-코드를 더 검토할 수 없어도 Maker는 첫 검토의 지적을 수정, 반박 또는 `limit`으로 마무리하고, 그 뒤 새로 나온 지적은 ID와 사유를 적어 `limit`으로 보고합니다. 수용 조건에 맞는 검사를 마친 뒤 마지막 코드 검토 이후 바뀐 파일마다 최종 내용에 실행한 검사와 근거를 Main에 넘깁니다. Main은 `unreviewedAcknowledgements`에 이를 기록해 체인을 닫습니다. Maker용 다음 단계 안내(`nextStep`)는 `resolve` 대신 Main에게 보고하라고 안내합니다.
+코드를 더 검토할 수 없어도 Maker는 첫 검토의 지적을 수정, 반박 또는 `limit`으로 마무리하고, 그 뒤 새로 나온 지적은 ID와 사유를 적어 `limit`으로 보고합니다. 수용 조건에 맞는 검사를 마친 뒤 마지막 코드 검토 이후 바뀐 파일마다 최종 내용에 실행한 검사와 근거를 Main에 넘깁니다. Main은 `unreviewedAcknowledgements`에 이를 기록해 체인을 닫습니다. Maker용 다음 단계 안내(`nextStep`)는 `resolve` 대신 Main에게 보고하라고 안내합니다. Main이 이렇게 확인을 남겨 검토를 닫았으면 Maker의 성공 보고를 종료 가드가 받아들이고, 거절할 때는 다음에 할 행동을 문구로 알려 줍니다.
 
 같은 문제가 이미 한 번 실패했고, 원인이나 설계가 둘 이상 남았는데 관찰만으로는 가릴 수 없고, 올바른 동작을 실행 가능한 테스트로 쓸 수 있을 때(비동기·취소·상태 전이·파서 등)는 Main이 경쟁 후보 실행을 쓸 수 있습니다. 세 조건이 모두 맞아야 하고 Main이 각 조건의 관측 증거를 발주 브리프에 적어 판단하며, 난이도 점수만으로는 발동하지 않고 자동 감지기나 영구 gate도 없습니다. 같은 브리프로 후보 Maker 2명을 한 task 배치에 `isolated: "capture"`로 냅니다. `"capture"`는 격리 worktree에서 실행해 변경을 patch(branch 모드면 branch)로 보존하되 부모 checkout에는 적용하지 않는 값이라, 부모 결과에 patch 경로가 나오고 전역 `task.isolation.apply` 기본값은 그대로입니다(내장 코어 패치 제공). 후보끼리는 서로 보지 못하고, 가능하면 서로 다른 모델 계열 둘을 쓰며, 각자 패치와 직접 쓴 경계 테스트를 보고합니다. Main은 저장소 밖 scratch worktree에 두 패치를 각각 적용해 모든 후보의 테스트와 기존 focused check를 교차로 돌립니다. 결과가 갈리면 그 테스트가 사용자 요구에 맞는지 먼저 판단해 한 구현의 선택을 못 박은 테스트는 버리고, 요구에서 도출한 판별 테스트를 더하며, 요구 자체가 모호하면 사용자에게 묻습니다. 요구에 맞는 테스트를 모두 통과하는 패치 하나를 고르고 동률이면 diff가 작은 쪽입니다. 테스트 개수의 다수결로 고르지 않습니다. 고른 패치는 `git apply`로 적용한 뒤 평소의 수용 검사와 계열 교차검토를 거치고, 행렬·버린 테스트와 이유·선택은 작업 기록에 남기며, 둘 다 실패하면 셋째 후보 없이 진단으로 돌아갑니다. 사용할 때마다 발동 증거·소요 시간·결과·이후 회귀를 기록해 이 방식이 값을 하는지 판단합니다. 후보 둘은 primary Maker 둘로 세며 정책 정본은 `routing.competingCandidates`입니다.
 
@@ -660,6 +660,8 @@ Main이 실행 중인 Maker를 취소하면 그 작업의 상태는 곧바로 `c
 취소 요청의 소유권 정산은 같은 작업 ID·시작 시각의 `cancelled` 상태와 종료 시각을 함께 확인합니다. 종료 기록이 남아 있는 동안 로컬 snapshot을 다시 확인하지만, 관측 전에 기록이 사라지면 종료를 추정해 잠금을 풀지 않습니다.
 
 `bash` 도구의 내장 셸은 PowerShell이 아니므로, 명령 위치의 cmdlet(`Test-Path`, `Set-Content` 등), 따옴표 밖의 `$env:NAME`, `$x = ...` 대입, `if (...) { }` 블록, `$`가 든 `powershell -Command` 인자는 실행 전에 막고 `write`로 만든 `.ps1`을 PowerShell 7(`pwsh -NoProfile -ExecutionPolicy Bypass -File`, WSL에서는 Windows `pwsh.exe`)로 실행하라고 안내합니다. 7이 없을 때만 `powershell.exe`(5.1)를 씁니다. 따옴표 안의 값과 heredoc 본문은 데이터로 보고 검사하지 않습니다.
+
+라이브 CUELO를 재시작하는 `bash` 명령은 Main 세션에서 사용자 입력마다 한 번 막습니다(`[RestartNoticeGuard]`). 대상은 `Tools/CUELO_Setup/wsl/update.sh` 실행(직접, `bash`·`sh`, `systemd-run` 경유 모두)과 `systemctl --user restart|try-restart|reload-or-restart|try-reload-or-restart|stop cuelo-30141`입니다(`try-restart`도 실행 중인 유닛을 재시작하므로 대상입니다). 막힌 호출의 안내는 같은 응답에서 사용자에게 라이브 CUELO(유닛 `cuelo-30141`)가 재시작되거나 멈추고 실행 중인 세션이 끊긴다고 먼저 알린 뒤 같은 호출을 다시 하라고 말하고, 다시 한 호출은 실행됩니다. 새 사용자 입력이 오면 다시 한 번 막으며 상태는 세션 메모리에만 둡니다. 파일 읽기·검색·편집·테스트, 실행하지 않는 구문 검사(`bash -n`, `bash -o noexec`), `systemctl --user status`, `cloud/update.sh`, 따옴표·heredoc 안의 언급과 Maker 세션은 대상이 아닙니다.
 
 명령 가드는 해석 가능한 명령의 실수를 막는 장치이며, 임의 스크립트·동적 코드·다른 실행 도구를 격리하는 보안 sandbox가 아닙니다. 검사에서 잡히지 않은 명령도 사용자 승인과 Git 마감 규칙을 따라야 합니다. 모델이 쓰는 텍스트나 경과 시간만으로 승인·실행 종료를 추정하지 않습니다.
 

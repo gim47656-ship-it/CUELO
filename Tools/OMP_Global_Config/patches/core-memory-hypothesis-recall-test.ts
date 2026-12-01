@@ -1,4 +1,5 @@
 // Run against an isolated patched core: OMP_CORE_PATCH_TARGET=<copy> bun run patches/core-memory-hypothesis-recall-test.ts
+// The default run also checks fresh Node application and a Bun upgrade from the pre-V2 patch.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,12 +9,12 @@ import { corePatchTargetFiles } from "./apply-core-patch.mjs";
 import { settingsLike } from "./core-test-settings";
 
 if (process.argv[2] === "--roundtrip") {
-	roundtrip(process.argv[3] ?? "HEAD");
+	roundtrip(process.argv[3] ?? "HEAD", process.argv[4] === "--recall-only");
 	process.exit(0);
 }
 
 // Same isolated HOME and previous Git patch blob as core-upgrade-path-test.ts.
-function roundtrip(base: string): void {
+function roundtrip(base: string, recallOnly: boolean): void {
 	const repo = resolve(import.meta.dirname, "../../..");
 	const patch = join(import.meta.dirname, "apply-core-patch.mjs");
 	const modules = join(repo, "node_modules");
@@ -53,20 +54,26 @@ function roundtrip(base: string): void {
 		assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
 		copy(fresh, upgrade);
 		assert.match(run(upgrade, "node", [previous]), /^적용 완료/m);
-		assert.match(run(upgrade, process.execPath, [import.meta.path, "--write-transcript", legacyTranscript]), /^PASS wrote unlabeled recall/m);
+		if (recallOnly) console.log(run(upgrade, process.execPath, [import.meta.path, "--write-citation-transcript", legacyTranscript]).trimEnd());
+		else assert.match(run(upgrade, process.execPath, [import.meta.path, "--write-transcript", legacyTranscript]), /^PASS wrote unlabeled recall/m);
 		for (const [label, packages] of [["fresh", fresh], ["upgrade", upgrade]]) {
-			assert.match(run(packages, "node", [patch]), /^적용 완료/m);
-			assert.match(run(packages, "node", [patch, "--check"]), /^APPLIED/m);
+			const patchRuntime = label === "fresh" ? "node" : process.execPath;
+			assert.match(run(packages, patchRuntime, [patch]), /^적용 완료/m);
+			assert.match(run(packages, patchRuntime, [patch, "--check"]), /^APPLIED/m);
 			const before = bytes(packages);
-			assert.match(run(packages, "node", [patch]), /^SKIP/m);
+			assert.match(run(packages, patchRuntime, [patch]), /^SKIP/m);
 			assert.deepEqual(bytes(packages), before, `${label} re-apply retains identical module bytes`);
-			assert.match(run(packages, "node", [patch, "--check"]), /^APPLIED/m);
-			console.log(`PASS ${label}: apply, --check, SKIP re-apply, unchanged bytes`);
-			console.log(run(packages, process.execPath, [import.meta.path]).trimEnd());
-			if (label === "upgrade") console.log(run(packages, process.execPath, [import.meta.path, "--read-transcript", legacyTranscript]).trimEnd());
+			assert.match(run(packages, patchRuntime, [patch, "--check"]), /^APPLIED/m);
+			console.log(`PASS ${label} (${label === "fresh" ? "Node" : "Bun"}): apply, --check APPLIED, SKIP re-apply, unchanged bytes`);
+			console.log(run(packages, process.execPath, [import.meta.path, "--recall-only"]).trimEnd());
+			if (label === "upgrade") {
+				console.log(run(packages, process.execPath, [import.meta.path,
+					recallOnly ? "--read-citation-transcript" : "--read-transcript", legacyTranscript]).trimEnd());
+			}
 		}
 		assert.deepEqual(bytes(upgrade), bytes(fresh), "all fresh and upgraded patch target bytes match");
 		console.log("PASS all fresh and upgraded patch target bytes match");
+		if (recallOnly) return;
 		for (const file of readdirSync(import.meta.dirname)) {
 			if (!/^core-memory-.*-test\.ts$/.test(file) || file === "core-memory-hypothesis-recall-test.ts") continue;
 			run(fresh, process.execPath, [join(import.meta.dirname, file)]);
@@ -117,6 +124,62 @@ const check = (name: string, ok: boolean, detail = "") => {
 	console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${detail}`}`);
 	if (!ok) failures.push(name);
 };
+const resultLine = (text: string, query: string) => text.split("\n").find(line => line.startsWith("- ") && line.includes(query)) ?? "";
+const manual = async (query: string) => String((await recall.execute("test-recall", { query })).content[0]?.text);
+const auto = async (query: string): Promise<string> => (await mnemopiBackend.beforeAgentStartPrompt(session, query))?.context ?? "";
+if (transcriptPath && ["--write-citation-transcript", "--read-citation-transcript"].includes(process.argv[2] ?? "")) {
+	try {
+		const sourceQuery = "Prechangedirectquartz";
+		const summaryQuery = "Prechangesummaryquartz";
+		const citation = "근거 후보: record.md";
+		const directLines = async () => [
+			resultLine(await auto(sourceQuery), sourceQuery),
+			resultLine(await manual(sourceQuery), sourceQuery),
+		];
+		if (process.argv[2] === "--write-citation-transcript") {
+			writeFileSync(join(root, "record.md"), "# Pre-change timing evidence\n");
+			const learned = await learn.execute("pre-change-citation", {
+				memory: `${sourceQuery} valve timing`, kind: "evidence", citations: [{ path: "record.md" }],
+			});
+			const sourceId = /id: ([^,)]+)/.exec(learned.content[0]?.text ?? "")?.[1];
+			assert.ok(sourceId, learned.content[0]?.text);
+			const direct = await directLines();
+			assert.ok(direct.every(line => line.includes(citation)), JSON.stringify(direct));
+			state.memory.beam.consolidateToEpisodic(`${summaryQuery} valve timing`, [sourceId]);
+			const staged = await mnemopiBackend.beforeAgentStartPrompt(session, summaryQuery);
+			const line = resultLine(staged?.context ?? "", summaryQuery);
+			assert.ok(line && !line.includes(citation) && staged?.commit(), line);
+			entries.push({ type: "message", message: { role: "user", content: summaryQuery } });
+			writeFileSync(transcriptPath, JSON.stringify({ entries, context: staged.context, direct }));
+			console.log("PASS pre-V2 delivered the cited summary without a citation and captured both direct lines");
+		} else {
+			const saved: { entries: unknown[]; context: string; direct: string[] } = JSON.parse(readFileSync(transcriptPath, "utf8"));
+			assert.deepEqual(await directLines(), saved.direct, "direct recall line bytes match pre-V2 for both surfaces");
+			console.log("PASS direct auto and manual recall lines are byte-identical across the V2 upgrade");
+			entries.push(...saved.entries);
+			const resumed = await mnemopiBackend.beforeAgentStartPrompt(session, "Different query after citation upgrade");
+			assert.equal(resumed?.context, saved.context);
+			assert.equal(resumed?.notice, undefined);
+			console.log("PASS pre-V2 delivered summary recall is byte-identical after resume");
+			const freshState = new stateMod.MnemopiSessionState({ sessionId: session.sessionId, config, session });
+			const wasDelivered = entries.splice(0);
+			try {
+				stateMod.setMnemopiSessionState(session, freshState);
+				for (const render of [auto, manual]) {
+					const line = resultLine(await render(summaryQuery), summaryQuery);
+					assert.ok(line.includes(citation), line);
+				}
+				console.log("PASS fresh auto and manual recall of the same summary show record.md after upgrade");
+			} finally {
+				entries.push(...wasDelivered);
+				await freshState.dispose({ consolidate: false });
+			}
+		}
+	} finally {
+		await state.dispose({ consolidate: false });
+	}
+	process.exit(0);
+}
 if (transcriptPath && ["--write-transcript", "--read-transcript"].includes(process.argv[2] ?? "")) {
 	try {
 		const query = "Preupgradequartz";
@@ -158,8 +221,6 @@ try {
 	const summaryId = state.memory.beam.consolidateToEpisodic("Cobaltsettled valve timing drift", [id]);
 	insertFact.run("fact-summary", state.memory.beam.sessionId, "valve", "timing", "Denimderived timing drift", now, summaryId, 0.9, now);
 
-	const auto = async (query: string): Promise<string> => (await mnemopiBackend.beforeAgentStartPrompt(session, query))?.context ?? "";
-	const manual = async (query: string) => String((await recall.execute("test-recall", { query })).content[0]?.text);
 	const compact = async (query: string): Promise<string> => await mnemopiBackend.preCompactionContext([{ role: "user", content: query }], settings, session) ?? "";
 	const unverified = "[unverified hypothesis] ";
 	const unknown = "[kind unknown] ";
@@ -194,6 +255,128 @@ try {
 		check(`${surface}: nested fact retains the original hypothesis and immediate origin`,
 			nestedFact.includes(`- ${unverified}Outerjasper`) && nestedFact.includes(`memory://${outerId}`), nestedFact);
 	}
+
+	// Use real recorded citations; summaries and extracted facts match their own queries, not the originals'.
+	writeFileSync(join(root, "record.md"), "# Timing evidence\n");
+	writeFileSync(join(root, "second.md"), "# Second record\n");
+	const cited = async (memory: string, paths: string[]) => {
+		const result = await learn.execute("citation-learn", { memory, kind: "evidence", citations: paths.map(path => ({ path })) });
+		const learnedId = /id: ([^,)]+)/.exec(result.content[0]?.text ?? "")?.[1];
+		assert.ok(learnedId, result.content[0]?.text);
+		return learnedId;
+	};
+	const first = await cited("Evidquartz valve timing", ["record.md"]);
+	const second = await cited("Rubyquartz valve timing", ["second.md", "record.md"]);
+	const hasCitation = (line: string, cites: string) => line.includes(`; 근거 후보: ${cites}}`);
+	const directBefore = [resultLine(await auto("Evidquartz"), "Evidquartz"), resultLine(await manual("Evidquartz"), "Evidquartz")];
+	const consolidate = (query: string, sources: string[]) => state.memory.beam.consolidateToEpisodic(`${query} valve timing`, sources);
+	const citedSummary = consolidate("Sapphirequartz", [first]);
+	insertFact.run("fact-cited-summary", state.memory.beam.sessionId, "valve", "timing", "Diamondquartz timing drift", now, citedSummary, 0.9, now);
+	consolidate("Onyxquartz", [citedSummary]);
+	consolidate("Topazquartz", [first, second]);
+	consolidate("Amberquartz", [first, id]);
+	const cycleId = consolidate("Cyclingquartz", []);
+	const cyclePeer = consolidate("Loopingquartz", [cycleId]);
+	state.memory.conn.query("UPDATE episodic_memory SET summary_of = ? WHERE id = ?").run(cyclePeer, cycleId);
+	consolidate("Missingquartz", ["no-such-origin"]);
+
+	const otherRoot = join(root, "other-project");
+	mkdirSync(otherRoot);
+	writeFileSync(join(otherRoot, "second.md"), "# Other timing evidence\n");
+	const other = state.rememberScoped("Otherrootquartz valve timing", {
+		source: "coding-agent-learn", scope: "bank",
+		metadata: { kind: "evidence", cwd: root, updated_cwd: otherRoot, citations: [{ path: "record.md" }, { path: "second.md", anchor: "Second record" }] },
+	});
+	const unknownRoot = state.rememberScoped("Unknownrootquartz valve timing", {
+		source: "coding-agent-learn", scope: "bank",
+		metadata: { kind: "evidence", cwd: join(root, "missing-project"), citations: [{ path: "unknown.md" }] },
+	});
+	assert.ok(other && unknownRoot);
+	const mixedRoots = consolidate("Rootmixquartz", [first, other, unknownRoot]);
+	insertFact.run("fact-root-mix", state.memory.beam.sessionId, "valve", "timing", "Rootfactquartz timing drift", now, mixedRoots, 0.9, now);
+	const storedMetadata = () => state.memory.conn.query("SELECT metadata_json FROM episodic_memory WHERE id = ?").get(mixedRoots).metadata_json;
+	const beforeRecall = storedMetadata();
+
+	// The tool and auto-injection put the ID in different places; only the tool adds confidence.
+	const sharedLine = (line: string) => line.replace(/ \(id: [^)]+\)/g, "").replace(/ c:\d+\.\d$/, "");
+	for (const [test, query] of [["a", "Sapphirequartz"], ["b", "Diamondquartz"], ["c", "Onyxquartz"]] as const) {
+		const autoLine = resultLine(await auto(query), query);
+		const manualLine = resultLine(await manual(query), query);
+		check(`${test} auto: ${query} carries record.md`, hasCitation(autoLine, "record.md"), autoLine);
+		check(`${test} manual: ${query} carries record.md`, hasCitation(manualLine, "record.md"), manualLine);
+		if (test !== "c") check(`i: ${query} recall surfaces show the same text`, !!autoLine && sharedLine(autoLine) === sharedLine(manualLine), `${autoLine}\n${manualLine}`);
+	}
+	const allCitations = (line: string) => /; 근거 후보: ([^}]+)}/.exec(line)?.[1];
+	const combinedAuto = resultLine(await auto("Topazquartz"), "Topazquartz");
+	const combinedManual = resultLine(await manual("Topazquartz"), "Topazquartz");
+	const combined = allCitations(combinedAuto);
+	check("d: both distinct citations appear once in the same order across surfaces",
+		combined === "second.md, record.md" && combined === allCitations(combinedManual),
+		`${combinedAuto}\n${combinedManual}`);
+	for (const [surface, render] of [["auto", auto], ["manual", manual]] as const) {
+		for (const [test, query] of [["e", "Cobaltsettled"], ["f cycle", "Cyclingquartz"], ["f missing source", "Missingquartz"]] as const) {
+			const text = await render(query);
+			const line = resultLine(text, query);
+			check(`${test} ${surface}: ${query} recalls without a citation label`, !!line && !/근거 (?:후보|사라짐):/.test(line), line || text);
+		}
+		const mixed = resultLine(await render("Amberquartz"), "Amberquartz");
+		check(`g ${surface}: a hypothesis source keeps its label alongside the citation`,
+			mixed.startsWith(`- ${unverified}Amberquartz`) && hasCitation(mixed, "record.md"), mixed);
+		const direct = resultLine(await render("Evidquartz"), "Evidquartz");
+		check(`h ${surface}: the direct cited memory line is unchanged`,
+			direct === directBefore[surface === "auto" ? 0 : 1] && hasCitation(direct, "record.md"), direct);
+		const otherLine = resultLine(await render("Otherrootquartz"), "Otherrootquartz");
+		const unknownLine = resultLine(await render("Unknownrootquartz"), "Unknownrootquartz");
+		const gone = "근거 사라짐: record.md, second.md#Second record";
+		check(`${surface}: direct recall distinguishes missing evidence and the unresolved root`,
+			otherLine.includes(gone) && hasCitation(unknownLine, "unknown.md"), `${otherLine}\n${unknownLine}`);
+		for (const query of ["Rootmixquartz", "Rootfactquartz"]) {
+			const line = resultLine(await render(query), query);
+			const candidates = /근거 후보: ([^;}]+)/.exec(line)?.[1].split(", ").sort();
+			check(`${surface}: ${query} checks inherited citations in each origin's project`,
+				line.includes(gone) && candidates?.join(", ") === "record.md, unknown.md", line);
+		}
+	}
+	check("citation enrichment does not modify stored summary metadata", storedMetadata() === beforeRecall);
+
+	const noRootId = state.rememberScoped("Directrootquartz valve timing", {
+		source: "coding-agent-learn", scope: "bank",
+		metadata: { kind: "evidence", citations: [{ path: "unknown.md" }] },
+	});
+	assert.ok(noRootId);
+	insertFact.run("fact-direct-root", state.memory.beam.sessionId, "valve", "timing", "Directfactquartz timing drift", now, noRootId, 0.9, now);
+	// The pinned BEAM adapter supplies no fact metadata. Exercise a fact that already has unrelated root metadata.
+	const originalRecall = state.memory.recallEnhanced;
+	state.memory.recallEnhanced = async (...args: Parameters<typeof originalRecall>) => {
+		const results = await originalRecall.apply(state.memory, args);
+		for (const result of results) if (result.id === "fact-direct-root") result.metadata = { cwd: root, updated_cwd: otherRoot };
+		return results;
+	};
+	try {
+		const directFact = resultLine(await manual("Directfactquartz"), "Directfactquartz");
+		check("R1-OAI-1: direct fact with an unknown source root ignores the fact's own cwd",
+			hasCitation(directFact, "unknown.md") && !directFact.includes("근거 사라짐"), directFact);
+	} finally {
+		state.memory.recallEnhanced = originalRecall;
+	}
+
+	const capSources = [0, 1].map(group => {
+		const citations = Array.from({ length: 5 }, (_, index) => {
+			const path = `cap-record-${group}-${index}.md`;
+			if (index < 3) writeFileSync(join(root, path), "# Cap evidence\n");
+			return { path };
+		});
+		return state.rememberScoped(`Capsourcequartz ${group}`, {
+			source: "coding-agent-learn", scope: "bank", metadata: { kind: "evidence", cwd: root, citations },
+		});
+	});
+	assert.ok(capSources.every(Boolean));
+	consolidate("Capquartz", capSources);
+	const capLine = resultLine(await manual("Capquartz"), "Capquartz");
+	const displayedCount = (label: string) => new RegExp(`${label}: ([^;}]+)`).exec(capLine)?.[1].split(", ").length;
+	check("R1-ANT-2: inherited citations use the existing cap of three per freshness status",
+		displayedCount("근거 후보") === 3 && displayedCount("근거 사라짐") === 3 && capLine.includes(" 외 3건") && capLine.includes(" 외 1건"), capLine);
+
 	console.log(`Recall fixture characters: ${JSON.stringify(widths)}`);
 
 	const query = "Zephyrcurrent";
@@ -232,3 +415,4 @@ try {
 	rmSync(root, { recursive: true, force: true });
 }
 assert.deepEqual(failures, []);
+if (process.argv[2] === undefined) roundtrip("2fd7fbf3f788799c984bcc2281c60c90304bd2f2", true);

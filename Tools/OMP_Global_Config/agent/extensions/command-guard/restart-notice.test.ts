@@ -1,0 +1,140 @@
+import { describe, expect, mock, test } from "bun:test";
+
+import { createRestartNoticeGate, liveRestartTarget } from "./restart-notice";
+
+// Same loader boundary as runtime-guard.test.ts: the mirror has no OMP runtime package.
+mock.module("@oh-my-pi/pi-coding-agent", () => ({
+  isToolCallEventType: (toolName: string, event: { toolName?: string }) => event.toolName === toolName,
+}));
+const { createCommandGuard } = await import("./index");
+
+type Handler = (event: unknown, ctx: unknown) => unknown;
+
+function wired(agent: Record<string, unknown>) {
+  const handlers: Record<string, Handler[]> = {};
+  const pi = { on: (name: string, handler: Handler) => void (handlers[name] ??= []).push(handler), sendMessage: () => undefined };
+  createCommandGuard({ buildReservationStore: { reserve: () => undefined } })(pi as never);
+  const ctx = { cwd: process.cwd(), agent, sessionManager: { getSessionId: () => "wired" } };
+  const emit = async (name: string, event: unknown) => {
+    let result: unknown;
+    for (const handler of handlers[name] ?? []) result = (await handler(event, ctx)) ?? result;
+    return result;
+  };
+  return { bash: (command: string) => emit("tool_call", { toolName: "bash", toolCallId: "restart-notice", input: { command } }), emit };
+}
+
+
+const SYSTEMD_RUN =
+  'systemd-run --user --unit=cuelo-update-$(date +%s) --collect --setenv=PATH="$PATH" bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc123 "$PI_SESSION_ID"';
+
+describe("restart notice gate", () => {
+  test("(1) the documented systemd-run command is blocked once, then runs", () => {
+    const gate = createRestartNoticeGate();
+    const reason = gate.check("s", SYSTEMD_RUN);
+    expect(reason).toContain("will restart");
+    expect(reason).toContain("cuelo-30141");
+    expect(reason).toContain("same call again");
+    expect(gate.check("s", SYSTEMD_RUN)).toBeUndefined();
+  });
+
+  test("(2) direct bash and direct execution are triggers", () => {
+    expect(liveRestartTarget("bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBeDefined();
+    expect(liveRestartTarget("sh -x /home/user/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBeDefined();
+    expect(liveRestartTarget("~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBeDefined();
+  });
+
+  test("(3) reading, searching and testing the paths are not triggers", () => {
+    expect(liveRestartTarget("cat Tools/CUELO_Setup/wsl/update.sh")).toBeUndefined();
+    expect(liveRestartTarget("rg update.sh")).toBeUndefined();
+    expect(liveRestartTarget("bun test wsl/update.test.mjs")).toBeUndefined();
+    expect(liveRestartTarget("bash -n Tools/CUELO_Setup/wsl/update.test.sh")).toBeUndefined();
+  });
+
+  test("review fixes: syntax-only runs, option values, spelled-out paths, multi-unit and look-alike directories", () => {
+    const script = "Tools/CUELO_Setup/wsl/update.sh";
+    expect(liveRestartTarget(`bash -n ${script}`)).toBeUndefined();
+    expect(liveRestartTarget(`bash -O extglob ${script}`)).toBeDefined();
+    expect(liveRestartTarget(`bash -o pipefail -- ${script}`)).toBeDefined();
+    expect(liveRestartTarget("sh Tools/CUELO_Setup/wsl/./update.sh")).toBeDefined();
+    expect(liveRestartTarget("bash Tools//CUELO_Setup/cloud/../wsl/update.sh")).toBeDefined();
+    expect(liveRestartTarget("systemctl --user restart worker.service cuelo-30141.service")).toBeDefined();
+    expect(liveRestartTarget("sh /tmp/fixtures/CUELO_Setup/wsl/update.sh")).toBeUndefined();
+    const gate = createRestartNoticeGate();
+    expect(gate.check("s", `bash -n ${script}`)).toBeUndefined();
+    expect(gate.check("s", `bash ${script}`)).toBeDefined();
+  });
+
+  test("verifier V1: no-exec shell forms never trigger or consume the allowance", () => {
+    const script = "Tools/CUELO_Setup/wsl/update.sh";
+    expect(liveRestartTarget(`bash -o noexec ${script}`)).toBeUndefined();
+    expect(liveRestartTarget(`bash -nc 'bash ${script} r'`)).toBeUndefined();
+    expect(liveRestartTarget(`bash -cn 'bash ${script} r'`)).toBeUndefined();
+    expect(liveRestartTarget(`bash -c 'bash ${script} r'`)).toBeDefined();
+    const gate = createRestartNoticeGate();
+    expect(gate.check("s", `bash -o noexec ${script}`)).toBeUndefined();
+    expect(gate.check("s", `bash -nc 'bash ${script} r'`)).toBeUndefined();
+    expect(gate.check("s", `bash ${script}`)).toBeDefined();
+  });
+
+  test("verifier V2: try-restart of the live unit is deliberately a trigger (it restarts a running unit)", () => {
+    expect(liveRestartTarget("systemctl --user try-restart cuelo-30141")).toContain("try-restart cuelo-30141");
+  });
+
+  test("verifier V3: the notice is true for stop as well as restart", () => {
+    const reason = createRestartNoticeGate().check("s", "systemctl --user stop cuelo-30141");
+    expect(reason).toContain("will restart or stop");
+    expect(reason).toContain("running sessions will be interrupted");
+  });
+
+  test("(4) systemctl restart/stop of the live unit is a trigger, status is not", () => {
+    expect(liveRestartTarget("systemctl --user restart cuelo-30141")).toContain("restart cuelo-30141");
+    expect(liveRestartTarget("systemctl --user stop cuelo-30141.service")).toBeDefined();
+    expect(liveRestartTarget("systemctl --user status cuelo-30141")).toBeUndefined();
+    expect(liveRestartTarget("systemctl --user restart other-unit")).toBeUndefined();
+    expect(liveRestartTarget("systemctl restart cuelo-30141")).toBeUndefined();
+  });
+
+  test("(5) a command inside a compound line is a trigger", () => {
+    expect(liveRestartTarget("cd x && bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh r")).toBeDefined();
+    expect(liveRestartTarget("echo hi; bash -c 'bash Tools/CUELO_Setup/wsl/update.sh r'")).toBeDefined();
+  });
+
+  test("(7) a new user input re-arms the block, per session", () => {
+    const gate = createRestartNoticeGate();
+    expect(gate.check("a", SYSTEMD_RUN)).toBeDefined();
+    expect(gate.check("a", SYSTEMD_RUN)).toBeUndefined();
+    expect(gate.check("b", SYSTEMD_RUN)).toBeDefined();
+    gate.noteUserInput("a");
+    expect(gate.check("a", SYSTEMD_RUN)).toBeDefined();
+    expect(gate.check("a", SYSTEMD_RUN)).toBeUndefined();
+  });
+
+  test("(8) another update.sh directory is not a trigger", () => {
+    expect(liveRestartTarget("bash Tools/CUELO_Setup/cloud/update.sh")).toBeUndefined();
+    expect(liveRestartTarget("Tools/CUELO_Setup/cloud/update.sh")).toBeUndefined();
+  });
+
+  test("(9) mentions inside quotes or heredoc text are not triggers", () => {
+    expect(liveRestartTarget('echo "bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc"')).toBeUndefined();
+    expect(liveRestartTarget("echo 'systemctl --user restart cuelo-30141'")).toBeUndefined();
+    expect(liveRestartTarget("cat <<'EOF'\nbash Tools/CUELO_Setup/wsl/update.sh r\nsystemctl --user restart cuelo-30141\nEOF")).toBeUndefined();
+  });
+
+  test("a non-triggering command leaves the block armed", () => {
+    const gate = createRestartNoticeGate();
+    expect(gate.check("s", "ls")).toBeUndefined();
+    expect(gate.check("s", SYSTEMD_RUN)).toBeDefined();
+  });
+
+  test("(6) wired into command-guard: Main is blocked once, a Maker never, and a user input re-arms", async () => {
+    const main = wired({ kind: "main", id: "Main", name: "main", depth: 0 });
+    expect(await main.bash(SYSTEMD_RUN)).toMatchObject({ block: true, reason: expect.stringContaining("[RestartNoticeGuard]") });
+    expect(await main.bash(SYSTEMD_RUN)).toBeUndefined();
+    await main.emit("input", { source: "rpc", text: "go ahead" });
+    expect(await main.bash("systemctl --user restart cuelo-30141")).toMatchObject({ block: true });
+    expect(await main.bash("systemctl --user status cuelo-30141")).toBeUndefined();
+    const maker = wired({ kind: "sub", id: "Maker-1", name: "maker", depth: 1 });
+    expect(await maker.bash(SYSTEMD_RUN)).toBeUndefined();
+    expect(await maker.bash(SYSTEMD_RUN)).toBeUndefined();
+  });
+});

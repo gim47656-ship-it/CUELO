@@ -26,6 +26,7 @@ import { defaultExec as egoBrowserExec, isNativeLinux, linuxHostPath } from "../
 
 import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, type WranglerPathUse } from "./matcher";
 import { interopHint, windowsOutputCommand } from "./interop-hint";
+import { createRestartNoticeGate } from "./restart-notice";
 import { hostSystemChangeHint } from "./host-change-hint";
 import { matchPowerShellSyntax } from "./powershell-syntax";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
@@ -680,6 +681,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const ownership = createOwnershipState();
   const buildReservations = deps.buildReservationStore ?? createBuildReservationStore();
   const summonCalls = new Map<string, CharacterAlias[]>();
+  const restartNotice = createRestartNoticeGate();
   // IDs of eval calls and of every call dispatched under one (eval -> bash -> git_integrate still runs under the cell
   // deadline). Kept past the call's end, because a backgrounded cell keeps dispatching under its ID; bounded.
   const evalCallIds = new Set<string>();
@@ -959,6 +961,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   // 연속이므로 reset하지 않는다. CUELO은 RPC 입력이므로 interactive와 rpc를 모두 포함한다.
   pi.on("input", async (event, ctx) => {
     if (event.source !== "interactive" && event.source !== "rpc") return;
+    restartNotice.noteUserInput(ctx.sessionManager?.getSessionId?.());
     bindSession(ctx);
     ownershipGeneration += 1;
     resetTaskGuardState(taskGuard);
@@ -1030,6 +1033,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         : "";
     const intent = parseCharacterIntent(messageText);
     void decideSummons(messageText, ctx, intent?.kind === "summon" ? intent.aliases : []);
+    restartNotice.noteUserInput(ctx.sessionManager?.getSessionId?.());
     noteUserRedirect(taskGuard);
   });
 
@@ -1210,6 +1214,11 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       cwd, sessionId: ctx.sessionManager.getSessionId(), store: buildReservations,
     });
     if (buildReason) return { block: true, reason: buildReason };
+    // 라이브 CUELO 재시작은 사용자 입력마다 Main에게 한 번 막아 예고를 먼저 하게 한다(Maker·다른 agent는 대상이 아니다).
+    if (ctx.agent?.kind === "main") {
+      const noticeReason = restartNotice.check(ctx.sessionManager?.getSessionId?.(), event.input.command);
+      if (noticeReason) return { block: true, reason: noticeReason };
+    }
     // 통과한 명령 중 Windows 실행 파일을 부르는 것은 출력이 UTF-8로 오도록 감싸 실행한다(interop-hint.ts).
     const pty = (event.input as { pty?: unknown }).pty === true;
     const command = windowsOutputCommand(event.input.command, { wsl: WSL_INTEROP, pty });

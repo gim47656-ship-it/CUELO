@@ -5,8 +5,8 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { chainOf, collectChanges, currentInputBlobs, detectMarkers, isCodeFile, isDocFile, isGateTarget, ledgerPath, reviewRequirements, reviewSize, sizeRequiresReview, type Exec } from "./lib/cross-review";
-import { readCrossReviewRecords } from "./lib/routing-ledger";
+import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, detectMarkers, isCodeFile, isDocFile, isGateTarget, ledgerPath, passedResolvesInRoot, reviewRequirements, reviewSize, sizeRequiresReview, type Exec } from "./lib/cross-review";
+import { readCrossReviewRecords, type CrossReviewFile } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
@@ -153,7 +153,8 @@ function editTargets({ toolName, input }: Call): Target[] | undefined {
   for (const line of args.input.split(/\r?\n/)) {
     const header = /^\[(.+?)#[0-9A-Fa-f]{4}\]/.exec(line);
     if (header) { current = header[1]!; continue; }
-    if (!line.trim()) continue;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed === "*** Begin Patch" || trimmed === "*** End Patch") continue;
     if (!current) return undefined;
     text.set(current, [...(text.get(current) ?? []), line]);
   }
@@ -426,24 +427,61 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
   const prior = new Map(baseline.files);
   const changes = tree.changes.filter(({ path, blob }) => prior.get(path) !== blob);
   const required = reviewRequirements(changes, highRisk ? changes.filter(isGateTarget).map(({ path }) => path) : []);
-  if (required.length === 0) return [];
+  if (required.length === 0) return;
   const records = readCrossReviewRecords(ledgerPath());
-  for (const record of records) {
-    if (record.type !== "cross-review" || record.sessionId !== sessionId || !record.passable || record.probeResults?.length ||
-        resolve(record.root) !== resolve(tree.root)) continue;
+  const rounds = records.filter((record) => record.type === "cross-review");
+  const successors = new Map<string, number>();
+  for (const { previousReviewId } of rounds) {
+    if (previousReviewId) successors.set(previousReviewId, (successors.get(previousReviewId) ?? 0) + 1);
+  }
+  const sameRoot = (root: string) => resolve(root) === resolve(tree.root);
+  const currentInputs = new Map<string, string>();
+  async function inputsMatch(inputs: readonly CrossReviewFile[] = []) {
+    const unread = inputs.filter(({ path }) => !currentInputs.has(path));
+    if (unread.length > 0) {
+      for (const [path, blob] of await currentInputBlobs(tree.exec, tree.git, tree.root, unread.map(({ path }) => path))) {
+        currentInputs.set(path, blob);
+      }
+    }
+    return inputs.every(({ path, blob }) => currentInputs.get(path) === blob);
+  }
+  const eligible = [];
+  for (const record of rounds) {
+    if (record.sessionId !== sessionId || !record.passable || !sameRoot(record.root)) continue;
     const chain = chainOf(records, record.reviewId);
-    if (!chain?.every((round) => round.passable && resolve(round.root) === resolve(tree.root))) continue;
+    if (!chain?.every((round) => round.passable && sameRoot(round.root))) continue;
     if (highRisk && !chain.some((round) => round.highRisk)) continue;
     const files = new Map(chain.flatMap((round) => round.probeResults?.length ? [] : round.files.map(({ path, blob }) => [path, blob] as const)));
-    if (!required.every(({ path, blob }) => files.get(path) === blob)) continue;
-    const inputs = record.inputs ?? [];
-    if (inputs.length) {
-      const current = await currentInputBlobs(tree.exec, tree.git, tree.root, inputs.map(({ path }) => path));
-      if (!inputs.every(({ path, blob }) => current.get(path) === blob)) continue;
+    if (!record.probeResults?.length && required.every(({ path, blob }) => files.get(path) === blob) &&
+        await inputsMatch(record.inputs)) return;
+    if (!successors.has(record.reviewId) &&
+        chain.every((round) => round.sessionId === sessionId && (successors.get(round.reviewId) ?? 0) <= 1)) {
+      eligible.push({ record, chain, files });
     }
-    return [];
   }
-  return required.map(({ path }) => path);
+  const passes = passedResolvesInRoot(records, tree.root);
+  const covered = new Set<string>();
+  let acknowledgement: { reviewId: string; paths: string[] } | undefined;
+  let deltaAvailable = false;
+  for (const { record, chain, files } of eligible) {
+    if (!await inputsMatch(record.inputs)) continue;
+    for (const pass of passes) {
+      if (pass.reviewId !== record.reviewId || pass.chain.length !== chain.length ||
+          !chain.every(({ reviewId }, index) => pass.chain[index] === reviewId) || !await inputsMatch(pass.inputs)) continue;
+      const resolved = new Map(pass.files.map(({ path, blob }) => [path, blob] as const));
+      const acknowledged = new Map(pass.unreviewedAcknowledgements?.map(({ path, blob }) => [path, blob] as const));
+      for (const { path, blob } of required) {
+        if (resolved.get(path) === blob && (files.get(path) === blob || acknowledged.get(path) === blob)) covered.add(path);
+      }
+      if (covered.size === required.length) return;
+    }
+    if (!required.every(({ path }) => files.has(path))) continue;
+    const changed = required.filter(({ path, blob }) => files.get(path) !== blob);
+    if (!changed.length || !changed.every(({ path }) => isCodeFile(path))) continue;
+    if (!deltaBlockReason(chain)) deltaAvailable = true;
+    else acknowledgement ??= { reviewId: record.reviewId, paths: changed.map(({ path }) => path) };
+  }
+  return { paths: required.map(({ path }) => path), acknowledgement: deltaAvailable ? undefined : acknowledgement };
 }
 
 export default function thinMain(pi: ExtensionAPI): void {
@@ -550,8 +588,12 @@ export default function thinMain(pi: ExtensionAPI): void {
       // Main reviews the integrated tree once; a pass bound to this worktree root cannot be resolved or counted.
       if (brief.isolated && await isolatedFromParent(manager, tree)) return;
       const missing = await missingReview(tree, prior, ctx.sessionManager.getSessionId(), brief.highRisk);
-      if (!missing.length) return;
-      const files = missing.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/"));
+      if (!missing) return;
+      if (missing.acknowledgement) {
+        const { reviewId, paths } = missing.acknowledgement;
+        return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements. Yield again after Main records a pass.`);
+      }
+      const files = missing.paths.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/"));
       return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. Run cross_review with action:"review", files:${JSON.stringify(files)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}; use previousReviewId for an eligible delta. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
     } catch (error) {
       return refuse(event, `[Thin Main] Unable to check the current worktree or session state: ${error instanceof Error ? error.message : String(error)}`);

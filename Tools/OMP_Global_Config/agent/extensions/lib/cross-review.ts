@@ -1288,20 +1288,22 @@ function reviewRoots(records: readonly CrossReviewLedgerRecord[]): Map<string, s
   return rootOf;
 }
 
+type ResolvePass = CrossReviewResolveRecord & { unreviewedAcknowledgements?: UnreviewedAcknowledgement[] };
+
 /**
  * root 저장소에서 통과한 resolve 기록. 저장소는 resolve 기록이 가리키는 라운드 기록의 root로 가르며, 그 라운드 기록이 없거나 root가 없거나 다르면
  * (한 reviewId가 서로 다른 root로 기록된 경우 포함) 어느 저장소의 통과인지 정할 수 없으므로 포함하지 않는다. 통과하지 못한 resolve도 포함하지 않는다.
  * 저장소 루트는 git이 돌려준 실제 경로 그대로 비교한다(철자만 다른 root는 같은 저장소로 합치지 않아 덮지 않는다: fail-closed).
  */
-function passedResolvesInRoot(
+export function passedResolvesInRoot(
   records: readonly CrossReviewLedgerRecord[],
   root: string,
   rootOf = reviewRoots(records),
   failures = recordedFailuresInRoot(records, rootOf, pathKey(root)),
-): CrossReviewResolveRecord[] {
+): ResolvePass[] {
   const wanted = pathKey(root);
   const legacyRevoked = new Map<string, Set<string>>();
-  const passes: CrossReviewResolveRecord[] = [];
+  const passes: ResolvePass[] = [];
   // Only invalidation rows without failure evidence still depend on ledger order.
   for (let index = records.length - 1; index >= 0; index--) {
     const row = records[index]!;
@@ -2938,7 +2940,7 @@ function latestChange(root: string, paths: Iterable<string>): number {
 }
 
 /** The initial review is always code. Unlike historical probes, verdict-only probes have no reviewed files. */
-function deltaBlockReason(chain: readonly CrossReviewRecord[]): string | undefined {
+export function deltaBlockReason(chain: readonly CrossReviewRecord[]): string | undefined {
   if (chain.some((record, index) => index > 0 && (!record.probeResults?.length || record.files.length > 0))) return "This chain already used its second code-review round.";
   const first = chain[0];
   const blocks = first ? blockerOf(chainPaths([first]), first.root) : () => false;
