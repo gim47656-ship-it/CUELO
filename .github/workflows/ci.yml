@@ -11,7 +11,8 @@ name: CI
 # .github/scripts/ci-scope.mjs). Pull requests, manual runs, anything unknown and any
 # classifier problem run everything. `harness-linux` always runs. `upkeep-reader` builds,
 # loads and reads with native/upkeep-reader on the Linux and macOS targets the release
-# ships, under the same scope as the app jobs.
+# ships, under the same scope as the app jobs; on pushes the macOS legs run only when reader
+# sources changed (`reader` output of ci-scope).
 #
 # CUELO-private is billed per minute. Its `private` job runs on Linux for every
 # `main` push except one that touches only files that job cannot read (`paths-ignore`
@@ -65,6 +66,7 @@ jobs:
       actions: read
     outputs:
       app: ${{ steps.scope.outputs.app }}
+      reader: ${{ steps.scope.outputs.reader }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -116,17 +118,16 @@ jobs:
   upkeep-reader:
     name: Upkeep reader (${{ matrix.target }})
     needs: scope
+    # The two darwin legs (slow macOS runners) are left out of the matrix only when the scope job
+    # says no reader source changed; a missing output (non-push, scope problem) keeps all four.
     if: >-
       !cancelled() && github.repository == 'gim47656-ship-it/CUELO' &&
-      (github.event_name != 'push' || needs.scope.result != 'success' || needs.scope.outputs.app != 'false')
+      (github.event_name != 'push' || needs.scope.result != 'success' || needs.scope.outputs.app != 'false' || needs.scope.outputs.reader != 'false')
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: linux-x64, os: ubuntu-22.04 }
-          - { target: linux-arm64, os: ubuntu-22.04-arm }
-          - { target: darwin-x64, os: macos-15-intel }
-          - { target: darwin-arm64, os: macos-latest }
+      # A reader change (reader != 'false') must build every target, Linux included, even when the app
+      # jobs are skipped; with reader == 'false' only the Linux legs run (and only when app != 'false').
+      matrix: ${{ fromJSON(needs.scope.result == 'success' && needs.scope.outputs.reader == 'false' && '{"include":[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]}' || '{"include":[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-x64","os":"macos-15-intel"},{"target":"darwin-arm64","os":"macos-latest"}]}') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

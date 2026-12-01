@@ -167,7 +167,7 @@ export async function publicationNote(root: string, commitSha: string, resumedPu
   const origin = await git(["remote", "get-url", "--push", "origin"]);
   const slug = origin.code === 0 ? /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/.exec(origin.stdout)?.[1] : undefined;
   const repoFlag = slug ? `-R ${slug} ` : "";
-  const watchOrder = `먼저 비공개 저장소의 'Publish public mirror' 실행을 이 커밋으로 찾아 끝까지 기다린다(\`gh run list ${repoFlag}-w "Publish public mirror" --commit ${commitSha} --json databaseId,status,conclusion\`, 이어서 \`gh run watch <id> ${repoFlag}--exit-status\`). 실패하면 공개 CI를 기다리지 말고 즉시 \`gh run view <id> ${repoFlag}--log-failed\`로 원인을 보고한다. 성공한 뒤에만 공개 미러 CI를 run id로 찾아 그것만 기다리고, 웹 릴리스는 기다리지 않는다. 게시 실행이 생기지 않으면(경로 필터) deploy-ops 규칙의 「CI 없음」 판정을 따른다.`;
+  const watchOrder = `먼저 비공개 저장소의 'Publish public mirror' 실행을 이 커밋으로 찾아 끝까지 기다린다(\`gh run list ${repoFlag}-w "Publish public mirror" --commit ${commitSha} --json databaseId,status,conclusion\`, 이어서 \`gh run watch <id> ${repoFlag}--exit-status\`). 실패하면 공개 CI를 기다리지 말고 즉시 \`gh run view <id> ${repoFlag}--log-failed\`로 원인을 보고한다. 성공한 뒤에만 공개 미러 CI를 run id로 찾아 그 Linux 잡만 기다리고(run 전체 완료를 기다리지 않는다), 웹 릴리스는 기다리지 않는다. 배포 판단은 비공개 CI와 공개 CI의 Linux 잡만 본다. macOS(darwin) 잡이 대기·취소·생략돼도 Linux 배포를 막지 않고, 실행된 뒤 실패한 darwin 잡은 보고한다. 게시 실행이 생기지 않으면(경로 필터) deploy-ops 규칙의 「CI 없음」 판정을 따른다.`;
   if (resumedPush) return `공개 미러: 미전송 커밋을 함께 보내 이 커밋만으로는 판정하지 않았다. 공개 파일이 포함됐을 수 있으니 ${watchOrder}`;
   const changed = await git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", commitSha]);
   if (changed.code !== 0) return undefined;

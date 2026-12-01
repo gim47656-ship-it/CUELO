@@ -68,6 +68,12 @@ describe("publicationNote", () => {
     expect(note).toContain("gh run view <id> --log-failed");
     expect(note).not.toContain("게시 실행(Publish public mirror)과 웹 릴리스는 기다리지 않는다");
     expect(note.indexOf("Publish public mirror")).toBeLessThan(note.indexOf("공개 미러 CI를 run id로"));
+    // 2026-12-01 사용자 결정: 배포 준비는 Linux 잡만 본다(macOS 대기가 배포를 막지 않는다).
+    expect(note).toContain("Linux 잡만");
+    expect(note).toContain("darwin");
+    expect(note).toContain("대기·취소·생략");
+    expect(note).toContain("Linux 배포를 막지 않고");
+    expect(note).toContain("실패한 darwin 잡은 보고한다");
     expect(note.indexOf("즉시")).toBeLessThan(note.indexOf("성공한 뒤에만"));
   });
 
