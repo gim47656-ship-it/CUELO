@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
@@ -211,6 +212,114 @@ async function shellDecision(call: Call, cwd: string): Promise<string | undefine
   return writes({ toolName: "bash", input: { command } }) ? "Main may not use shell/eval to change the repository." : undefined;
 }
 
+// Throwaway files: absolute targets under a temp root (os.tmpdir(), /tmp, the session artifact dir) that resolve, symlinks included,
+// outside every Git worktree. Such rm/rmdir/touch/mkdir pieces and redirect/tee sinks are neutralised before Main's write classifier runs.
+const TEMP_UNSAFE = /['"\\$`(){}]/;
+const TEMP_SINK = /(?<![<>=])(?:&|\d*)>>?\|?[ \t]*(?![ \t>&=])([^ \t\r\n;&|]+)|(?:^|[;&|\n])\s*tee\b([^;&|\n]*)/g;
+
+async function inGitWorktree(dir: string): Promise<boolean> {
+  let current = dir;
+  while (!lstatExists(current)) { const up = dirname(current); if (up === current) return true; current = up; }
+  const git = await selectGitExecutor(current);
+  const result = await gitExec(AbortSignal.timeout(10_000))(git.command, ["rev-parse", "--show-toplevel"], { cwd: current });
+  return !(result.code !== 0 && /not a git repository/i.test(result.stderr ?? ""));
+}
+
+function lstatExists(path: string): boolean {
+  try { lstatSync(path); return true; } catch { return false; }
+}
+
+// Where an operation on `path` really lands: follows a final symlink chain (dangling ones included), then resolves the ancestors.
+// A link text holding `..` cannot be resolved lexically, so it lands nowhere safe ("/").
+function landing(path: string): string {
+  for (let hops = 0; hops < 40; hops++) {
+    try {
+      if (!lstatSync(path).isSymbolicLink()) break;
+      const text = readlinkSync(path);
+      if (/(?:^|\/)\.\.(?:\/|$)/.test(text)) return "/";
+      path = resolve(realish(dirname(path)), text);
+    } catch { break; }
+  }
+  return realish(path);
+}
+
+// A recursive delete is safe only when the whole subtree was examined and holds no repository. Anything unexamined counts as one.
+function holdsRepository(dir: string): boolean {
+  let budget = 20000;
+  const walk = (path: string): boolean => {
+    let entries: import("node:fs").Dirent[];
+    try { entries = readdirSync(path, { withFileTypes: true }); } catch { return true; }
+    for (const entry of entries) {
+      if (entry.name === ".git" || entry.name.includes("\uFFFD") || --budget < 0) return true;
+      if (entry.isDirectory() && walk(join(path, entry.name))) return true;
+    }
+    return false;
+  };
+  try { return lstatSync(dir).isDirectory() ? walk(dir) : false; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+}
+
+const RM_FLAGS = new Map<string, RegExp>([["rm", /^-[fFrRvd]+$|^--(?:force|recursive|verbose)$/], ["rmdir", /^-v$/], ["mkdir", /^-[pv]+$|^--(?:parents|verbose)$/], ["touch", /^$/]]);
+
+async function tempExempt(call: Call, ctx: ExtensionContext): Promise<Call> {
+  const original = ((call.input ?? {}) as { command?: string }).command ?? "";
+  if (call.toolName !== "bash" || TEMP_UNSAFE.test(original) || /\bshopt\b|\bset\s+[-+]O|GLOBIGNORE/.test(original) || !/\/|\btee\b/.test(original)) return call;
+  const roots = [tmpdir(), "/tmp", (ctx.sessionManager as { getArtifactsDir?: () => string | null | undefined }).getArtifactsDir?.()]
+    .filter((root): root is string => !!root).map(realish);
+  // One concrete path: strictly inside a temp root both by its own location and by where it lands, outside every worktree.
+  const safe = async (target: string, writing: boolean): Promise<boolean> => {
+    if (!isAbsolute(target) || /(?:^|\/)\.\.(?:\/|$)/.test(target) || /[*?[\]{}<>]/.test(target)) return false;
+    const spots = [realish(dirname(target)), landing(target)];
+    if (!roots.some((root) => inside(root, spots[0]!) && inside(root, spots[1]!) && spots[1] !== root)) return false;
+    if (writing) try { if (lstatSync(spots[1]!).isFile() && lstatSync(spots[1]!).nlink > 1) return false; } catch { /* new file */ }
+    for (const spot of spots) {
+      let isDir = false;
+      try { isDir = lstatSync(spot).isDirectory(); } catch { /* missing: judge its parent */ }
+      if (await inGitWorktree(isDir ? spot : dirname(spot))) return false;
+    }
+    return true;
+  };
+  // A basename glob is expanded here, so every entry the shell would pick is checked itself; no match leaves the literal name.
+  const expand = (path: string): string[] | undefined => {
+    if (!/[*?[\]]/.test(path)) return [path];
+    if (/[*?[\]{}]/.test(dirname(path)) || /[[\]{}]/.test(basename(path)) || /(?:^|\/)\.\.(?:\/|$)/.test(path)) return undefined;
+    // dot:true makes the match set a superset of what Bash picks with or without dotglob; no match fails closed.
+    try { const found = [...new Bun.Glob(basename(path)).scanSync({ cwd: dirname(path), onlyFiles: false, dot: true })].map((name) => join(dirname(path), name)); return found.length && !found.some((name) => name.includes("\uFFFD")) ? found : undefined; } catch { return undefined; }
+  };
+  const pieces = original.split(/(;|&&|\n)/);
+  for (let index = 0; index < pieces.length; index += 2) {
+    const piece = pieces[index]!;
+    const tokens = piece.trim().split(/\s+/);
+    const name = tokens[0] ?? "";
+    const allowed = RM_FLAGS.get(name);
+    if (allowed && !/[|&<>]/.test(piece)) {
+      const operands: string[] = [];
+      const flags: string[] = [];
+      let ended = false;
+      for (const token of tokens.slice(1)) {
+        if (!ended && token === "--") ended = true;
+        else if (!ended && token.startsWith("-")) { if (operands.length) flags.push("-!"); else flags.push(token); }
+        else operands.push(token);
+      }
+      const recursive = flags.some((flag) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(flag));
+      let ok = operands.length > 0 && flags.every((flag) => allowed.test(flag));
+      for (const operand of operands) {
+        const paths = ok ? expand(operand) : undefined;
+        if (!paths) { ok = false; break; }
+        for (const path of paths) if (ok) ok = await safe(path, name === "touch") && !(recursive && holdsRepository(landing(path)));
+      }
+      if (ok) pieces[index] = "true";
+      continue;
+    }
+    let next = piece;
+    for (const sink of piece.matchAll(TEMP_SINK)) {
+      const targets = sink[1] ? [sink[1]] : (sink[2] ?? "").trim().split(/\s+/).filter((item) => item && !item.startsWith("-"));
+      for (const target of targets) if (target !== "/dev/null" && await safe(target, true)) next = next.replace(new RegExp(`(?<![^ \\t>|])${target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=[ \\t;&|]|$)`, "g"), "/dev/null");
+    }
+    pieces[index] = next;
+  }
+  return { ...call, input: { ...(call.input as object), command: pieces.join("") } };
+}
+
 async function smallDecision(call: Call, cwd: string): Promise<string | undefined> {
   if (call.toolName === "write" && /^local:\/\//i.test((call.input as { path?: string } | undefined)?.path ?? "")) return;
   if (call.toolName === "bash") return shellDecision(call, cwd);
@@ -377,11 +486,12 @@ export default function thinMain(pi: ExtensionAPI): void {
       if (main) {
         const level = mainLevel(manager);
         if (level === "off") return;
+        const call = level === "on" ? event : await tempExempt(event, ctx);
         if (level === "small") {
-          const why = await smallDecision(event, ctx.cwd);
+          const why = await smallDecision(call, ctx.cwd);
           return why ? { block: true, reason: `[Thin Main SMALL] ${why} ${GUIDANCE}` } : undefined;
         }
-        if (!writes(event, level === "strict")) return;
+        if (!writes(call, level === "strict")) return;
         if (level === "strict") return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         const tree = await worktree(ctx.cwd);
         if (!tree) return;

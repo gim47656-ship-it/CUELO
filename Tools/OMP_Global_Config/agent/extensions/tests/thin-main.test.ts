@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolResultMessage } from "@oh-my-pi/pi-ai";
@@ -582,4 +582,74 @@ test("SMALL refuses a Main edit of .finalize-checks.json (R1-ANT-2) and charges 
     // A same-size rewrite that stays within the limit is allowed.
     expect(await main.call("write", { path: "d.ts", content: lines(5, 100) })).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test.each(["strict", "small"])("%s: Main may clear throwaway files in a temp root outside any worktree, but not repo files or links into one", async (level) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-temp-")));
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "thin-scratch-")));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q");
+    writeFileSync(join(repo, "keep.txt"), "x");
+    writeFileSync(join(scratch, "probe.out"), "x");
+    symlinkSync(repo, join(scratch, "link"));
+    symlinkSync(join(repo, "keep.txt"), join(scratch, "lnk"));
+    symlinkSync(join(repo, "not-created"), join(scratch, "dangling"));
+    linkSync(join(repo, "keep.txt"), join(scratch, "alias"));
+    writeFileSync(join(repo, "-keep"), "x");
+    mkdirSync(join(scratch, "deep/1/2/3/4/5/6/7/r"), { recursive: true });
+    git(join(scratch, "deep/1/2/3/4/5/6/7/r"), "init", "-q");
+    symlinkSync(join(scratch, "probe.out"), join(repo, "tracked-link"));
+    const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: repo });
+    const main = harness(repo, manager);
+    await main.command(level);
+    const blocked = (command: string) => main.call("bash", { command });
+    expect(await blocked(`rm -f ${scratch}/probe*`)).toBeUndefined();
+    expect(await blocked(`rm ${scratch}/probe.out`)).toBeUndefined();
+    expect(await blocked(`touch ${scratch}/new.txt && rm ${scratch}/new.txt`)).toBeUndefined();
+    expect(await blocked(`printf x > ${scratch}/note.txt`)).toBeUndefined();
+    expect(await blocked(`printf x | tee ${scratch}/note.txt`)).toBeUndefined();
+    expect(await blocked(`rm -f ${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
+    expect(await blocked(`printf x > ${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
+    expect(await blocked(`rm ${scratch}/link/keep.txt`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -f ${scratch}/link`)).toMatchObject({ block: true });
+    expect(await blocked(`printf x > ${scratch}/link/keep.txt`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -rf ${dir}`)).toMatchObject({ block: true });
+    expect(await blocked(`rm ${scratch}/probe.out; rm ${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
+    // SMALL already lets any sink outside the worktree path through; only STRICT judges where it lands.
+    if (level === "strict") expect(await blocked(`printf x > ${scratch}/ln*`)).toMatchObject({ block: true });
+    // SMALL already lets any sink outside the worktree path through; only STRICT judges where it lands.
+    if (level === "strict") expect(await blocked(`printf x | tee ${scratch}/ln*`)).toMatchObject({ block: true });
+    expect(await blocked(`touch ${scratch}/dangling`)).toMatchObject({ block: true });
+    // SMALL already lets any sink outside the worktree path through; only STRICT judges where it lands.
+    if (level === "strict") expect(await blocked(`printf x > ${scratch}/alias`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -rf ${dir}/rep*`)).toMatchObject({ block: true });
+    if (level === "strict") expect(await blocked(`printf x >${scratch}/n.txt>${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
+    mkdirSync(join(scratch, "emptydir"));
+    expect(await blocked(`mkdir ${scratch}/newdir`)).toBeUndefined();
+    expect(await blocked(`rmdir ${scratch}/emptydir`)).toBeUndefined();
+    expect(await blocked(`shopt -s nocaseglob; rm -rf ${scratch}/probe*`)).toMatchObject({ block: true });
+    expect(await blocked(`touch ${scratch}/alias`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -rf ${scratch}/[[:alnum:]]*`)).toMatchObject({ block: true });
+    expect(await blocked(`rm ${scratch}/probe.out -v`)).toMatchObject({ block: true });
+    expect(await blocked(`toString ${scratch}/probe.out`)).toBeUndefined();
+    const direct = join(tmpdir(), `thin-direct-${process.pid}.txt`);
+    expect(await blocked(`rm -f ${direct}`)).toBeUndefined();
+    expect(await blocked(`printf x > ${direct}; rm -f ${direct}`)).toBeUndefined();
+    mkdirSync(join(scratch, "bad"));
+    writeFileSync(Buffer.concat([Buffer.from(`${scratch}/bad/`), Buffer.from([0xff])]), "x");
+    expect(await blocked(`rm -rf ${scratch}/bad`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -rf ${scratch}/bad/*`)).toMatchObject({ block: true });
+    expect(await blocked(`sh''opt -s nocaseglob; rm -rf ${scratch}/probe*`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -rf ${scratch}/deep`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -- ${scratch}/probe.out -keep`)).toMatchObject({ block: true });
+    expect(await blocked(`rmdir -p ${scratch}/deep`)).toMatchObject({ block: true });
+    expect(await blocked(`rm ${join(repo, "tracked-link")}`)).toMatchObject({ block: true });
+    expect(await blocked("rm -rf /tmp")).toMatchObject({ block: true });
+    expect(await blocked("rm relative.txt")).toMatchObject({ block: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
