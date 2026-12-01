@@ -1,0 +1,149 @@
+/**
+ * 야간 묶음에 싣는 routing-ledger 집계(최근 7일, 비식별 정수만). 클라우드 야간이 PC 원장을 읽지 못해 못 내던
+ * 판정 누락·판정 분포·검토 자리 응답 시간·무효화된 검토 묶음 수를 PC가 직접 센다. 자유 문장(reason, evidence 등)은 읽지도 싣지도 않는다.
+ * 원장에 제한으로 인한 Maker 모델 전환을 가리키는 필드가 없어 그 집계는 `limitSwitches: null`(미측정)로 둔다.
+ */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const DAY_MS = 86_400_000;
+/** 검토자 응답 시간의 상한(24시간). 넘거나 유한하지 않은 값은 버린다. */
+export const MAX_REVIEW_MS = DAY_MS;
+export const LEDGER_WINDOW_DAYS = 7;
+
+export interface LedgerReviewSlot {
+  /** 검토자 모델 계열(anthropic, openai ...) */
+  slot: string;
+  /** 응답 시간을 잰 검토자 수 */
+  count: number;
+  medianMs: number;
+  p90Ms: number;
+}
+
+export interface LedgerAggregateExport {
+  from: string;
+  to: string;
+  /** 읽지 못한 줄 수(0이 아니면 실제보다 작을 수 있다) */
+  malformed: number;
+  /** 기간 안에 끝난(completed) Maker 시도 수와 그중 판정이 없는 수 */
+  completedAttempts: number;
+  withoutVerdict: number;
+  /** 시도마다 마지막 판정의 값별 건수. 값 이름은 영문 소문자 한 단어만 싣고 그 밖은 `other` */
+  verdicts: Record<string, number>;
+  /** 제한으로 인한 Maker 모델 전환. 원장에 기록이 없어 항상 null(미측정) */
+  limitSwitches: null;
+  reviewSlots: LedgerReviewSlot[];
+  /** 기간 안 검토 묶음 행이 supersedes로 무효화한 검토 수 */
+  supersededChains: number;
+}
+
+type Row = Record<string, unknown>;
+/** 싣는 이름은 이 목록의 것뿐이다. 그 밖의 값(사용자 이름이나 사유가 들어갈 수 있는 값)은 `other`로 합친다. */
+export const LEDGER_VERDICTS = ["accepted", "rework", "held"] as const;
+export const LEDGER_SLOTS = ["anthropic", "openai"] as const;
+export const OTHER = "other";
+const known = (list: readonly string[], value: unknown): string => (typeof value === "string" && list.includes(value) ? value : OTHER);
+
+const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)]!;
+
+/** 원장을 못 읽으면 null(미측정). 빈 원장은 모두 0인 집계다. */
+export async function collectLedgerAggregate(agentDir: string, now: number): Promise<LedgerAggregateExport | null> {
+  let text: string;
+  try {
+    text = await readFile(join(agentDir, "routing-ledger.jsonl"), "utf8");
+  } catch {
+    return null;
+  }
+  const from = now - LEDGER_WINDOW_DAYS * DAY_MS;
+  const inWindow = (ts: unknown) => {
+    const t = typeof ts === "string" ? Date.parse(ts) : NaN;
+    return Number.isFinite(t) && t >= from && t <= now ? t : null;
+  };
+  let malformed = 0;
+  type C = { keys: string[]; attemptId: string; agent: string; session: string; seq: number };
+  const completed: C[] = [];
+  let seq = 0;
+  type V = { keys: string[]; attemptId: string; time: number; verdict: string; seq: number };
+  const verdicts_: V[] = []; // 시도가 식별되는 판정(시도마다 마지막 것만 센다)
+  const legacy: (V & { session: string; agent: string })[] = []; // 시도 번호가 없는 예전 판정: 세션과 에이전트 이름으로만 이어진다
+  const same = (a: { keys: string[]; attemptId: string }, b: { keys: string[]; attemptId: string }) => !(a.attemptId && b.attemptId && a.attemptId !== b.attemptId) && a.keys.some((k) => b.keys.includes(k));
+  const seenReviews = new Set<string>(); // 같은 검토 행이 두 번 실려도 한 번만 센다
+  const times = new Map<string, number[]>();
+  let superseded = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let r: Row;
+    try {
+      r = JSON.parse(line) as Row;
+    } catch {
+      malformed++;
+      continue;
+    }
+    if (!r || typeof r !== "object" || Array.isArray(r)) {
+      malformed++;
+      continue;
+    }
+    const time = inWindow(r.ts);
+    if (time === null) {
+      if (typeof r.ts !== "string" || !Number.isFinite(Date.parse(r.ts))) malformed++; // 읽을 수 없는 시각은 기간 밖이 아니라 읽지 못한 줄이다
+      continue;
+    }
+    const agent = typeof r.agentId === "string" ? r.agentId : "";
+    const session = typeof r.sessionId === "string" ? r.sessionId : "";
+    // 시도 식별: 비어 있지 않은 attemptId·assignmentId와, 세션·에이전트·시도 번호 묶음(번호 없는 결과는 1번). 행마다 가진 식별을 모두 쓴다.
+    // 같은 배정(assignmentId) 아래 attemptId가 다른 두 결과는 두 시도다. 서로 다른 attemptId를 가진 두 행은 다른 키를 공유해도 같은 시도가 아니다.
+    const attemptId = typeof r.attemptId === "string" ? r.attemptId : "";
+    const assignment = typeof r.assignmentId === "string" ? r.assignmentId : "";
+    const keys: string[] = [];
+    if (attemptId) keys.push(`id:${attemptId}`);
+    if (assignment && !attemptId) keys.push(`as:${JSON.stringify([assignment, typeof r.attempt === "number" ? r.attempt : 1])}`);
+    if (agent && (typeof r.attempt === "number" || (r.type === "outcome" && !keys.length))) keys.push(`n:${JSON.stringify([session, agent, typeof r.attempt === "number" ? r.attempt : 1])}`);
+    seq++;
+    if (r.type === "outcome" && r.status === "completed" && keys.length) {
+      if (!completed.some((c) => same(c, { keys, attemptId }))) completed.push({ keys, attemptId, agent, session, seq });
+    } else if (r.type === "verdict" && typeof r.verdict === "string") {
+      const v = { keys, attemptId, time, verdict: r.verdict, seq };
+      if (keys.length) {
+        const older = verdicts_.filter((o) => same(o, v));
+        if (older.some((o) => o.time > time)) continue;
+        for (const o of older) verdicts_.splice(verdicts_.indexOf(o), 1);
+        verdicts_.push(v);
+      } else legacy.push({ ...v, session, agent });
+    } else if (r.type === "cross-review") {
+      if (typeof r.reviewId === "string" && r.reviewId) {
+        if (seenReviews.has(r.reviewId)) continue;
+        seenReviews.add(r.reviewId);
+      }
+      for (const rv of Array.isArray(r.reviewers) ? r.reviewers : []) {
+        const slot = (rv as Row | null)?.family;
+        const ms = (rv as Row | null)?.elapsedMs;
+        if (typeof slot !== "string" || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || ms > MAX_REVIEW_MS) continue; // 하루를 넘는 응답 시간은 측정값으로 보지 않고 버린다(다른 건수는 유지)
+        const name = known(LEDGER_SLOTS, slot);
+        (times.get(name) ?? times.set(name, []).get(name)!).push(Math.round(ms));
+      }
+      if (Array.isArray(r.supersedes)) superseded += r.supersedes.length;
+    }
+  }
+  // 판정 행에 시도 번호가 없는 예전 기록만 같은 세션의 같은 이름 판정으로 이어 본다. 시도 번호가 있는 판정은 그 시도에만 속한다.
+  // 판정 행에 시도 식별이 없는 예전 기록 하나는 같은 세션·에이전트에서 그 앞에 끝난 시도 중 판정이 없는 가장 늦은 하나만 덮는다.
+  const open = completed.filter((c) => !verdicts_.some((v) => same(c, v)));
+  const covered = new Set<C>();
+  for (const l of legacy.slice().sort((a, b) => a.seq - b.seq)) {
+    const target = open.filter((c) => !covered.has(c) && c.session === l.session && c.agent === l.agent && c.seq < l.seq).sort((a, b) => b.seq - a.seq)[0];
+    if (target) covered.add(target);
+  }
+  const withoutVerdict = open.length - covered.size;
+  const verdicts: Record<string, number> = {};
+  for (const { verdict } of [...verdicts_, ...legacy]) {
+    const key = known(LEDGER_VERDICTS, verdict);
+    verdicts[key] = (verdicts[key] ?? 0) + 1;
+  }
+  const reviewSlots = [...times.entries()]
+    .map(([slot, ms]) => {
+      const sorted = ms.sort((a, b) => a - b);
+      const mid = sorted.length >> 1;
+      return { slot, count: sorted.length, medianMs: sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2), p90Ms: quantile(sorted, 0.9) };
+    })
+    .sort((a, b) => a.slot.localeCompare(b.slot));
+  return { from: new Date(from).toISOString(), to: new Date(now).toISOString(), malformed, completedAttempts: completed.length, withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: superseded };
+}

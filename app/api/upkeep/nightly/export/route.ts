@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { collectUpkeep } from "@/lib/upkeep/collect";
 import { buildNightlyExport, exportContextLoad, exportFinalizeTrust, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
+import { collectLedgerAggregate } from "@/lib/upkeep/ledger-aggregate";
 import { collectPluginEvents } from "@/lib/upkeep/plugin-events";
 import { scanSessions } from "@/lib/upkeep/sessions";
 import { collectSkillCandidates, observedCandidates } from "@/lib/upkeep/skill-candidates";
@@ -28,12 +29,13 @@ export async function GET(req: Request) {
     const since = now.getTime() - 14 * DAY_MS;
     const agentDir = getAgentDir();
     const sessionsDir = getSessionsDir(agentDir);
-    const [report, learned, scan, installed, pluginEvents] = await Promise.all([
+    const [report, learned, scan, installed, pluginEvents, ledgerAggregate] = await Promise.all([
       collectUpkeep(true),
       collectSkillCandidates(sessionsDir, since, now.getTime()),
       scanSessions(sessionsDir, now.getTime(), [], [], true),
       installedSkills(agentDir),
       collectPluginEvents(agentDir, now),
+      collectLedgerAggregate(agentDir, now.getTime()),
     ]);
     const bundle = buildNightlyExport({
       source: nightlySourceName(process.env, hostname()),
@@ -49,6 +51,7 @@ export async function GET(req: Request) {
       modelErrors: scan.modelErrors,
       pluginEvents,
       prefixBreaks: scan.prefixBreaks,
+      ledgerAggregate,
       finalizeTrust: exportFinalizeTrust(scan),
     });
     const observed = bundle.skillCandidates.filter((c) => c.kind === "observed").length;

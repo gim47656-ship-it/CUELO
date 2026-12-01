@@ -136,6 +136,49 @@ function upsertLearnTopic(
 
 export class LearnTool implements AgentTool<LearnSchema> {`;
 
+// Both learn and recall need the same interpretation of SQLite's zone-less timestamps.
+const topicTimestampParser = String.raw`function topicTimestampMs(value: unknown): number {
+	if (typeof value !== "string") return Number.NaN;
+	const text = value.trim();
+	return Date.parse(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(text)
+		? text.replace(" ", "T") + "Z" : text);
+}
+
+`;
+
+const learnTopicHistoryBlock = learnTopicUpsertBlock
+	.replace("function upsertLearnTopic(", topicTimestampParser + "function upsertLearnTopic(")
+	.replace("\tconst existing = db.query(", "\t// HANSE: learn keeps bounded topic kind history\n\tconst updated = db.transaction(() => {\n\t\tconst existing = db.query(")
+	.replace('\n\t\t"SELECT id, timestamp, metadata_json', '\n\t\t\t"SELECT id, timestamp, metadata_json')
+	.replace('\n\t).get(topic)', '\n\t\t).get(topic)')
+	.replace(
+		'\n\t// HANSE: learn topic evidence is stored with the topic row\n\t// 근거(kind·citations)는 본문·임베딩과 같은 쓰기 단위로 저장한다. 갱신은 아래 transaction 한 번, 새로 만들 때는 한 번의 INSERT 다.\n\tconst revision = existing ? (Number(JSON.parse(existing.metadata_json).revision) || 1) + 1 : 1;\n\tif (existing) return db.transaction(() => {',
+		'\n\t\tif (!existing) return undefined;\n\t\t// HANSE: learn topic evidence is stored with the topic row',
+	)
+	.replace("\t\tdelete stored.kind;", `		const revision = (Number(stored.revision) || 1) + 1;
+		const wallTime = Date.now();
+		const cutoff = wallTime + 24 * 60 * 60 * 1000;
+		const cutoffIso = new Date(cutoff).toISOString();
+		const usable = (value: number) => Number.isFinite(value) && value <= cutoff ? value : -Infinity;
+		const since = Number.isFinite(usable(topicTimestampMs(stored.kind_since))) ? stored.kind_since : null;
+		// Filter each candidate before MAX so a corrupt outlier cannot hide a valid dependent.
+		const dependent = db.query(
+			"SELECT ROUND((MAX(day) - 2440587.5) * 86400000) AS ms FROM (" +
+			"SELECT MAX(julianday(timestamp)) AS day FROM facts WHERE source_msg_id = ? AND julianday(timestamp) <= julianday(?) " +
+			"UNION ALL SELECT MAX(julianday(timestamp)) FROM episodic_memory WHERE julianday(timestamp) <= julianday(?) " +
+			"AND instr(',' || summary_of || ',', ',' || ? || ',') > 0)",
+		).get(existing.id, cutoffIso, cutoffIso, existing.id) as { ms: number | null };
+		const now = new Date(Math.max(wallTime, usable(topicTimestampMs(existing.timestamp)) + 1, usable(dependent.ms ?? NaN) + 1)).toISOString();
+		if ((stored.kind ?? null) !== (evidence.kind ?? null)) {
+			const history = Array.isArray(stored.kind_history) ? stored.kind_history.slice(-7) : [];
+			stored.kind_history = [...history, { kind: stored.kind ?? null, start: since, end: now, changed_at: new Date(wallTime).toISOString() }];
+			stored.kind_since = now;
+		}
+		delete stored.kind;`)
+	.replace('\t\tdelete stored.citations;\n\t\tconst now = new Date().toISOString();', '\t\tdelete stored.citations;')
+	.replace("\t}).immediate();\n\tconst id", "\t}).immediate();\n\tif (updated) return updated;\n\tconst revision = 1;\n\tconst id")
+	.replace('tool: "learn", topic_key: topic, revision, ...learnEvidenceMetadata(evidence)', 'tool: "learn", topic_key: topic, revision, kind_since: new Date().toISOString(), ...learnEvidenceMetadata(evidence)');
+
 /**
  * 회상 줄의 범위(global/project)·정정 표시 보조. 순수 표시이며 DB 와 RecallResult 원본은 바꾸지 않는다.
  * 범위는 collectScopedRecallResults 가 고른 결과의 실제 bank 로 붙인 일시 필드(recallScope)에서만 읽는다.
@@ -8557,10 +8600,19 @@ function operationFromNative(op: string): Operation | undefined {
 		// 출처 구분: 갱신해도 최초 session/cwd 는 남고 updated_* 가 최신 정정자다. 실효 embedding 입력이 같으면 벡터를 둔다(#30).
 		// 이슈 #32: topic 근거(kind·citations)는 이 함수가 본문·임베딩과 같은 쓰기 단위로 저장한다.
 		file: "src/tools/learn.ts",
-		marker: "// HANSE: learn topic evidence is stored with the topic row",
+		marker: "// HANSE: learn keeps bounded topic kind history",
 		anchor: "export class LearnTool implements AgentTool<LearnSchema> {",
 		excludes: learnTopicUpsertLegacyBlock,
-		patched: learnTopicUpsertBlock,
+		patched: learnTopicHistoryBlock,
+		legacyPatched: learnTopicUpsertBlock,
+		alternates: [{
+			file: "src/tools/learn.ts",
+			marker: "// HANSE: learn keeps bounded topic kind history",
+			anchor: "export class LearnTool implements AgentTool<LearnSchema> {",
+			patched: learnTopicHistoryBlock,
+			legacyPatched: learnTopicUpsertLegacyBlock,
+			requires: learnTopicUpsertLegacyBlock,
+		}],
 	},
 	{
 		// learn 은 rememberScoped 가 돌려준 기억 id 를 버리고 "Lesson stored." 만 알렸다. 교훈을 뒤에서
@@ -23150,13 +23202,68 @@ type RecallWithOrigin = RecallResult & { originCitations?: RecallOriginCitation[
 				if (origin) origin.gone = true;
 				else gone.push(text);
 			}`);
+	const previousHelpers = helpers;
+	helpers = swap(helpers, "metadata_json: string | null; summary_of: string", "metadata_json: string | null; summary_of: string; timestamp: string | null");
+	helpers = swap(helpers,
+		`"SELECT metadata_json, '' AS summary_of FROM working_memory WHERE id = ? UNION ALL " +\n\t\t\t\t"SELECT metadata_json, summary_of FROM episodic_memory WHERE id = ? LIMIT 1"`,
+		`"SELECT metadata_json, '' AS summary_of, timestamp FROM working_memory WHERE id = ? UNION ALL " +\n\t\t\t\t"SELECT metadata_json, summary_of, timestamp FROM episodic_memory WHERE id = ? LIMIT 1"`);
+	helpers = swap(helpers, "function recallKindPrefix(", topicTimestampParser + String.raw`function kindAtDerivation(meta: Record<string, unknown> | null, at: number): RecallKind | null {
+	const history = meta?.kind_history;
+	if (Array.isArray(history) && Number.isFinite(at)) {
+		const min = Math.max(0, history.length - 8);
+		let valid = 0;
+		let earliest = Infinity;
+		let ordered: RecallKind | null | undefined;
+		let nextKind = knownRecallKind(meta?.kind);
+		for (let i = history.length - 1; i >= min; i--) {
+			const period = history[i];
+			if (!period) continue;
+			const kind = knownRecallKind(period.kind);
+			if (kind === null && period.kind !== null) continue;
+			const start = period.start === null ? -Infinity : topicTimestampMs(period.start);
+			const end = topicTimestampMs(period.end);
+			if (!Number.isFinite(end) || !(start < end)) continue;
+			const changed = topicTimestampMs(period.changed_at);
+			if ((kind === "hypothesis" || nextKind === "hypothesis") &&
+				at >= Math.min(changed, end) && at < Math.max(changed, end)) return "hypothesis";
+			if (ordered === undefined && at >= start && at < end) ordered = kind;
+			nextKind = kind;
+			earliest = Math.min(earliest, start);
+			valid++;
+		}
+		if (ordered !== undefined) return ordered;
+		// An evicted period cannot establish that its derivation was verified.
+		if (valid === 8 && at < earliest) return "hypothesis";
+	}
+	return knownRecallKind(meta?.kind);
+}
+
+function recallKindPrefix(`);
+	helpers = swap(helpers, "links: string, meta: Record<string, unknown> | null): void =>", "links: string, meta: Record<string, unknown> | null, timestamp: string | null | undefined): void =>");
+	helpers = swap(helpers, String.raw`		const pending = links.split(",");
+		const seen = new Set<string>();`, String.raw`		const at = topicTimestampMs(timestamp);
+		const pending = links.split(",").map(id => ({ id, at }));
+		const expanded = new Set<string>();`);
+	helpers = swap(helpers, String.raw`			const id = pending.pop()!.trim();
+			if (seen.has(id)) continue;
+			seen.add(id);`, String.raw`			const edge = pending.pop()!;
+			const id = edge.id.trim();`);
+	helpers = swap(helpers, "const kind = knownRecallKind(source?.kind);", "const kind = kindAtDerivation(source, edge.at);");
+	helpers = swap(helpers, 'for (const link of origin.summary_of.split(",")) pending.push(link);', String.raw`if (!expanded.has(id)) {
+					expanded.add(id);
+					const at = topicTimestampMs(origin.timestamp);
+					for (const id of origin.summary_of.split(",")) pending.push({ id, at });
+				}`);
+	helpers = swap(helpers, "inheritSummaryOrigins(result, links, recallMetadata(result))", "inheritSummaryOrigins(result, links, recallMetadata(result), result.timestamp)");
+	helpers = swap(helpers, "inheritSummaryOrigins(result, row.summary_of, meta)", "inheritSummaryOrigins(result, row.summary_of, meta, row.timestamp)");
+	helpers = swap(helpers, "result.originKind = knownRecallKind(meta?.kind);", "result.originKind = kindAtDerivation(meta, topicTimestampMs(result.timestamp));");
 	const formatHead = previous.slice(helpersEnd);
 	const patched = helpers + formatHead;
 	const escapeHelpers = text => text.replace(/[^\x00-\x7f]/g,
 		char => "\\u" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")) + formatHead;
-	const legacyBodies = [...new Set([legacyHelpers + formatHead, escapeHelpers(previous.slice(0, helpersEnd)), escapeHelpers(legacyHelpers), escapeHelpers(helpers)])]
+	const legacyBodies = [...new Set([legacyHelpers + formatHead, escapeHelpers(previous.slice(0, helpersEnd)), escapeHelpers(legacyHelpers), previousHelpers + formatHead, escapeHelpers(previousHelpers), escapeHelpers(helpers)])]
 		.filter(body => body !== patched);
-	const provenanceMarker = "if (inherited) result.originCitations = [...inherited.values()];";
+	const provenanceMarker = "function kindAtDerivation(";
 	const provenanceAnchor = format(provenanceOld.anchor);
 	alternate(provenance, {
 		marker: provenanceMarker, anchor: provenanceAnchor, patched,

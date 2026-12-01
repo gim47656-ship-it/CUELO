@@ -4283,17 +4283,17 @@ describe("정답 기준 관문 1라운드 지적 회귀", () => {
     ]).toEqual([false, false, false, true, true, true, true, true, true]);
   });
 
-  test("R1-OAI-8 테스트뿐인 체인은 전처럼 모든 지적을 닫아야 하고 체크리스트 문구도 그대로다", async () => {
+  test("테스트뿐인 체인도 지적 종류를 분류하고 검토 대상의 문체 지적은 통과를 막지 않는다", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.test.ts"), PLAIN_BASE);
     const calls: { family: Lane; prompt: string }[] = [];
     const answer = JSON.stringify({ findings: [{ severity: "major", kind: "style", file: "a.test.ts", line: 1, claim: "rename", why: "naming" }], summary: "s" });
     const d = deps(env, { openai: answer }, calls);
     const review = await runReview(input({ files: ["a.test.ts"], checks: undefined, sessionRuns: undefined }), d, signal);
-    expect(calls[0].prompt).toContain("8. Reported symptom (initial review)");
-    expect(calls[0].prompt).not.toContain("ACCEPTANCE CHECKS");
-    expect(review.advisoryFindings).toBeUndefined();
-    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d))).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
+    expect(calls[0].prompt).toContain("ACCEPTANCE CHECKS\n(none declared)");
+    expect(calls[0].prompt).toContain('"kind":"defect|evidence|style"');
+    expect(review.advisoryFindings).toEqual(["R1-OAI-1"]);
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d))).toMatchObject({ pass: true, open: [], advisoryOpen: ["R1-OAI-1"] });
   });
 
   test("R1-OAI-9 막지 않는 지적의 probe 결과는 reviewer를 부르기 전에 거절한다", async () => {

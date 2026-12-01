@@ -20,12 +20,18 @@ const tempRoots: string[] = [];
 const saved = { cross: process.env.OMP_CROSS_REVIEW_LEDGER, slop: process.env.OMP_SLOP_GATE_LEDGER };
 let ledgers = "";
 
+const inheritedGitEnv = new Map<string, string>();
 beforeAll(async () => {
+  for (const [key, value] of Object.entries(process.env)) if (/^GIT_/i.test(key) && value !== undefined) {
+    inheritedGitEnv.set(key, value);
+    delete process.env[key];
+  }
   ledgers = await mkdtemp(join(tmpdir(), "omp-integrate-ledgers-"));
   process.env.OMP_CROSS_REVIEW_LEDGER = join(ledgers, "cross.jsonl");
   process.env.OMP_SLOP_GATE_LEDGER = join(ledgers, "slop.jsonl");
 });
 afterAll(async () => {
+  for (const [key, value] of inheritedGitEnv) process.env[key] = value;
   for (const [key, value] of [["OMP_CROSS_REVIEW_LEDGER", saved.cross], ["OMP_SLOP_GATE_LEDGER", saved.slop]] as const) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
@@ -47,7 +53,7 @@ test("integration check obligation uses changed paths and distinguishes approval
 });
 
 function git(cwd: string, args: string[], expectedCode = 0): string {
-  const result = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync({ cmd: ["git", ...args], cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
   const stderr = result.stderr.toString().trim();
   expect(result.exitCode, stderr || result.stdout.toString()).toBe(expectedCode);
   return result.stdout.toString().trim();
@@ -555,6 +561,44 @@ describe("git_integrate", () => {
     const published = await integrate(f.tree, { checks: [command] }, undefined, undefined, branch);
     expect(published.output?.details).toMatchObject({ ok: true, stage: "complete" });
     expect(remoteFile(f, "wipe.ts")).toBe(wipe.trim());
+  }, TIMEOUT);
+
+  test("committed range rejects a later failed resolve of the same blob with no failed check", async () => {
+    const f = await fixture();
+    const source = (retries: number) => `import { rmSync } from 'node:fs';\nexport const wipe = (path: string) => rmSync(path, { recursive: true, maxRetries: ${retries} });\n`;
+    const file = "wipe.ts";
+    await writeFile(join(f.tree, file), source(1));
+    const second = join(f.tree, "b.ts");
+    const before = "export const b = 1;\n";
+    await writeFile(second, before);
+    const ledger = process.env.OMP_CROSS_REVIEW_LEDGER!;
+    const deps = {
+      cwd: f.tree, exec: spawnExec(), sessionId: "committed-range-resolve-411", snapshotRoot: join(ledgers, "snapshots"),
+      readAll: () => readCrossReviewRecords(ledger), append: createRoutingLedger(ledger).append,
+      complete: async () => ({ model: "openai-codex/gpt-6-astra", text: '{"findings":[]}' }),
+    };
+    const command = `test -s ${file}`;
+    const { reviewId } = await runReview({ files: [file, "b.ts"], acceptance: "Keep the reviewed source", authors: ["anthropic/claude-opus-5-5"], checks: [command] }, deps, new AbortController().signal);
+    await commitIn(f.tree, { [file]: source(2) }, "feat: current wipe");
+    const check = Bun.spawnSync(["bash", "-c", command], { cwd: f.tree, env: process.env });
+    expect(check.exitCode).toBe(0);
+    const startedAt = Date.now() + 1_000;
+    const pass = await runResolve({
+      reviewId, resolutions: [], unreviewedAcknowledgements: [{ path: file, evidence: command }],
+      sessionRuns: [{ tool: "bash", command, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [realpathSync(f.tree)] }],
+    }, deps);
+    expect(pass.pass).toBe(true);
+    expect((await runResolve({ reviewId, resolutions: [] }, deps)).pass).toBe(true);
+    await writeFile(second, "export const b = 2;\n");
+    const fail = await runResolve({ reviewId, resolutions: [] }, deps);
+    expect(fail).toMatchObject({ pass: false, unreviewedBlocking: ["b.ts"] });
+    expect(fail.files.find(row => row.path === file)).toEqual(pass.files.find(row => row.path === file));
+    await writeFile(second, before);
+    const target = remoteRef(f);
+    const refused = await integrate(f.tree, { checks: [command] });
+    expect(refused.output?.details).toMatchObject({ ok: false, stage: "cross-review" });
+    expect(refused.output?.content[0]?.text).toContain("Committed review required");
+    expect(remoteRef(f)).toBe(target);
   }, TIMEOUT);
 
   test("a resolved code conflict must pass the git_finalize review gate before the rebase continues", async () => {

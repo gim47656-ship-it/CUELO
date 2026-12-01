@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { realpathSync, watch, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
 import { access, chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runResolve, runReview, spawnExec } from "../../extensions/lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../../extensions/lib/routing-ledger";
@@ -19,6 +19,9 @@ const tempRoots: string[] = [];
 // 각 테스트는 PowerShell 5.1 기동과 bare remote push를 실제로 한다. GitHub Windows 러너에서 평소 2~7초지만
 // 느린 순간 20초까지 걸려 15초 제한을 넘긴 적이 있다(run 36151513593).
 const TEST_TIMEOUT_MS = 60_000;
+// finalize-checks creates its run directory under the session artifact dir (default: the real, possibly read-only profile); give every call a temp one.
+const defaultArtifactsDir = realpathSync(mkdtempSync(join(tmpdir(), "finalizer-artifacts-")));
+afterAll(() => rmSync(defaultArtifactsDir, { recursive: true, force: true }));
 
 interface CommandResult {
   code: number;
@@ -57,6 +60,20 @@ function git(cwd: string, args: string[], expectedCode = 0): string {
   const result = run("git", args, cwd);
   expect(result.code, result.stderr || result.stdout).toBe(expectedCode);
   return result.stdout;
+}
+
+/** A writable parent that is neither the temp dir nor inside the checkout: the home dir, unless it is read-only, under /tmp, or the checkout itself (then /var/tmp). */
+function nonTmpBase(): string {
+  const checkout = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+  for (const base of [homedir(), "/var/tmp"]) {
+    try {
+      if (base.startsWith("/tmp/") || base === "/tmp" || base.startsWith(`${realpathSync(tmpdir())}/`)) continue;
+      if (relative(checkout, base) === "" || !relative(checkout, base).startsWith("..")) continue;
+      accessSync(base, constants.W_OK);
+      return base;
+    } catch { /* next candidate */ }
+  }
+  throw new Error("no writable non-temp base directory for finalizer fixtures");
 }
 
 async function createRepository(tempParent = tmpdir()): Promise<{ root: string; remote: string; work: string }> {
@@ -132,7 +149,7 @@ async function startTool(
   work: string,
   files: string[],
   extra: Record<string, unknown> = {},
-  artifactsDir?: string,
+  artifactsDir: string = defaultArtifactsDir,
   signal?: AbortSignal,
   /** Runs before each exec, e.g. to change the repository between the pinned preflight and the commit run. */
   beforeExec?: (command: string, args: string[]) => void,
@@ -342,7 +359,7 @@ test("refused staging preserves an existing intent-to-add entry", async () => {
 
 describe("git finalizer", () => {
   test("rejects an unrequested dependency before commit and publishes its self-contained control", async () => {
-    const { root, remote, work } = await createRepository(homedir());
+    const { root, remote, work } = await createRepository(nonTmpBase());
     const artifacts = join(root, "artifacts");
     await writeFile(join(work, "app.mjs"), "export {};\n");
     await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
@@ -375,7 +392,7 @@ describe("git finalizer", () => {
   }, TEST_TIMEOUT_MS);
 
   test("configured publication check refuses false before commit and pushes after true", async () => {
-    const { root, remote, work } = await createRepository(homedir());
+    const { root, remote, work } = await createRepository(nonTmpBase());
     const artifactsDir = join(root, "artifacts");
     const command = 'const fs = require("node:fs"); if (fs.readFileSync("a.txt", "utf8").trim() !== "to publish" || fs.readFileSync("b.txt", "utf8").trim() !== "base-b") process.exit(1)';
     await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
@@ -414,7 +431,7 @@ describe("git finalizer", () => {
   }, TEST_TIMEOUT_MS);
 
   test("a wt/ session branch pushed to its own name defers checks to git_integrate; pushed to main it is checked", async () => {
-    const { root, remote, work } = await createRepository(homedir());
+    const { root, remote, work } = await createRepository(nonTmpBase());
     const artifactsDir = join(root, "artifacts");
     await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
       version: 1, checks: [{ name: "always fails", paths: ["a.txt"], command: [process.execPath, "-e", "process.exit(1)"] }],
@@ -446,7 +463,7 @@ describe("git finalizer", () => {
   }, TEST_TIMEOUT_MS);
 
   test("a deferred session commit is bound to its pinned target and gated bytes under the lock", async () => {
-    const { root, remote, work } = await createRepository(homedir());
+    const { root, remote, work } = await createRepository(nonTmpBase());
     const artifactsDir = join(root, "artifacts");
     await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
       version: 1, checks: [{ name: "always fails", paths: ["a.txt"], command: [process.execPath, "-e", "process.exit(1)"] }],

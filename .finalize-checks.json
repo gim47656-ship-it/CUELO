@@ -110,6 +110,62 @@
         "tsconfig.typecheck.json"
       ],
       "command": ["node", "bin/ci-local.mjs", "app"]
+    },
+    {
+      "name": "public-scan",
+      "paths": [
+        ".publicignore",
+        ".publicdeny",
+        ".dockerignore",
+        ".finalize-checks.json",
+        ".gitattributes",
+        ".github/",
+        ".gitignore",
+        "CHANGELOG.md",
+        "Dockerfile",
+        "LICENSE",
+        "README.md",
+        "Tools/",
+        "UPSTREAM.json",
+        "app/",
+        "bin/",
+        "bun.lock",
+        "components/",
+        "docker-compose.yml",
+        "docs/",
+        "eslint-suppressions.json",
+        "eslint.config.mjs",
+        "hooks/",
+        "install.mjs",
+        "install.test.mjs",
+        "instrumentation.ts",
+        "lib/",
+        "native/",
+        "next.config.ts",
+        "package.json",
+        "postcss.config.mjs",
+        "proxy.ts",
+        "public/",
+        "site/",
+        "tailwind.config.ts",
+        "tsconfig.json",
+        "tsconfig.typecheck.json"
+      ],
+      "command": ["node", "bin/ci-local.mjs", "public-scan"]
+    },
+    {
+      "name": "private-files",
+      "paths": [
+        ".finalize-checks.json",
+        "bin/ci-local.mjs",
+        ".github/workflows/ci.yml",
+        ".github/scripts/",
+        "Tools/OMP_Global_Config/evals/",
+        "Tools/OMP_Global_Config/patches/",
+        ".publicignore",
+        "Tools/OMP_Global_Config/agent/"
+      ],
+      "command": ["node", "bin/ci-local.mjs", "private-files"]
     }
   ]
 }

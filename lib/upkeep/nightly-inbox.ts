@@ -18,6 +18,7 @@ import {
 } from "./nightly";
 import { type CoreUpdateLookup, nightlyCoreUpdateBlock } from "./nightly-core";
 import { MODEL_ERROR_DAYS, modelErrorFrom, utcDay, type ModelErrorDay, type ModelErrorExport } from "./model-errors";
+import { LEDGER_SLOTS, LEDGER_VERDICTS, LEDGER_WINDOW_DAYS, OTHER, type LedgerAggregateExport, type LedgerReviewSlot } from "./ledger-aggregate";
 import type { PrefixBreakDay, PrefixBreakExport } from "./prefix-breaks";
 import { isPluginEventKind, PLUGIN_EVENT_DAYS, PLUGIN_FILE_LIMIT, PLUGIN_KIND_LIMIT, type PluginEventExport, type PluginEventFile } from "./plugin-events";
 import { ISSUE_LIMIT, type IssueLookup, type OpenIssue } from "./nightly-issues";
@@ -109,6 +110,8 @@ export interface NightlyBundle {
   pluginEvents?: PluginEventExport;
   /** Optional v2 field; bundles without it leave the cache ledger break counts unmeasured. */
   prefixBreaks?: PrefixBreakExport;
+  /** Optional v2 field; bundles without it leave the routing-ledger aggregates (verdicts, review latency) unmeasured. */
+  ledgerAggregate?: LedgerAggregateExport;
   /** Optional v2 field; bundles without it leave the row status checks of HANDOFF items unmeasured. */
   rowStatuses?: BundleRowStatus[];
   /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
@@ -237,6 +240,7 @@ export function buildNightlyExport(input: {
   modelErrors?: ModelErrorExport;
   pluginEvents?: PluginEventExport;
   prefixBreaks?: PrefixBreakExport;
+  ledgerAggregate?: LedgerAggregateExport | null;
   finalizeTrust?: FinalizeTrustExport;
 }): NightlyBundle {
   const toolFailures = rankToolFailures(input.errorsBySignature);
@@ -260,6 +264,7 @@ export function buildNightlyExport(input: {
     modelErrors: input.modelErrors,
     pluginEvents: input.pluginEvents,
     prefixBreaks: input.prefixBreaks,
+    ledgerAggregate: input.ledgerAggregate ?? undefined,
     finalizeTrust: input.finalizeTrust,
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
       const excerpts = input.failureExcerpts?.[signature];
@@ -452,6 +457,47 @@ function parsePrefixBreaks(value: unknown, generatedAt: number | null): PrefixBr
   return { from: raw.from as string, to: raw.to as string, partial: raw.partial, days };
 }
 
+const LEDGER_FIELDS = ["completedAttempts", "from", "limitSwitches", "malformed", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
+const LEDGER_SLOT_FIELDS = ["count", "medianMs", "p90Ms", "slot"].join();
+
+/** routing-ledger 집계. 키 집합, 7일 기간, 건수 관계(판정 없는 수 <= 끝난 시도 수 등)가 PC 집계로 나올 수 없는 모양이면 전체를 미측정(null)으로 읽는다. */
+function parseLedgerAggregate(value: unknown, generatedAt: number | null): LedgerAggregateExport | null {
+  const raw = rows([value])[0];
+  if (generatedAt === null || !raw || Object.keys(raw).sort().join() !== LEDGER_FIELDS || raw.limitSwitches !== null) return null;
+  const from = isoInstant(raw.from), to = isoInstant(raw.to);
+  if (from === null || to === null || to > generatedAt || generatedAt - to > MODEL_ERRORS_LAG_MS || to - from !== LEDGER_WINDOW_DAYS * DAY_MS) return null;
+  if (!isCount(raw.malformed) || !isCount(raw.completedAttempts) || !isCount(raw.withoutVerdict) || !isCount(raw.supersededChains) || raw.withoutVerdict > raw.completedAttempts) return null;
+  const verdictRaw = rows([raw.verdicts])[0];
+  if (!verdictRaw || !Array.isArray(raw.reviewSlots)) return null;
+  const verdicts: Record<string, number> = {};
+  for (const [key, n] of Object.entries(verdictRaw)) {
+    if (!isCount(n) || n === 0) return null;
+    const name = (LEDGER_VERDICTS as readonly string[]).includes(key) ? key : OTHER; // 모르는 이름은 버리지 않고 other로 합친다
+    const sum = (verdicts[name] ?? 0) + n;
+    if (!Number.isSafeInteger(sum)) return null; // 합이 안전한 정수 범위를 넘으면 부정확한 수를 싣지 않고 집계를 미측정으로 읽는다
+    verdicts[name] = sum;
+  }
+  const reviewSlots: LedgerReviewSlot[] = [];
+  const rawSlots = new Set<string>();
+  for (const item of raw.reviewSlots) {
+    const slot = rows([item])[0];
+    if (!slot || Object.keys(slot).sort().join() !== LEDGER_SLOT_FIELDS || typeof slot.slot !== "string") return null;
+    if (!isCount(slot.count) || slot.count === 0 || !isCount(slot.medianMs) || !isCount(slot.p90Ms) || slot.medianMs > slot.p90Ms) return null;
+    if (rawSlots.has(slot.slot)) return null;
+    rawSlots.add(slot.slot);
+    const name = (LEDGER_SLOTS as readonly string[]).includes(slot.slot) ? slot.slot : OTHER;
+    const same = reviewSlots.findIndex((x) => x.slot === name);
+    if (same < 0) reviewSlots.push({ slot: name, count: slot.count, medianMs: slot.medianMs, p90Ms: slot.p90Ms });
+    else {
+      // 모르는 이름은 other로 합친다. 건수는 합치고, 분포는 합칠 수 없어 표본이 많은 쪽 중앙값과 두 90백분위 중 큰 값을 쓴다(근사).
+      const prev = reviewSlots[same]!;
+      if (!Number.isSafeInteger(prev.count + slot.count)) return null;
+      reviewSlots[same] = { slot: name, count: prev.count + slot.count, medianMs: prev.count >= slot.count ? prev.medianMs : slot.medianMs, p90Ms: Math.max(prev.p90Ms, slot.p90Ms) };
+    }
+  }
+  return { from: raw.from as string, to: raw.to as string, malformed: raw.malformed, completedAttempts: raw.completedAttempts, withoutVerdict: raw.withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: raw.supersededChains };
+}
+
 const TRUST_FIELDS = ["partial", "sessions", "untrustedSessions"].join();
 
 /** 키 집합이나 건수 모양이 틀리거나 거부 세션이 게시 세션보다 많으면(거부 세션은 부분집합) 고쳐 읽지 않고 null을 돌려준다. 묶음은 그 필드를 빼서 0이 아니라 미측정으로 보인다. */
@@ -518,6 +564,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
   const modelErrors = raw.version === 2 ? parseModelErrors(raw.modelErrors, isoInstant(raw.generatedAt)) : null;
   const pluginEvents = raw.version === 2 ? parsePluginEvents(raw.pluginEvents, isoInstant(raw.generatedAt)) : null;
   const prefixBreaks = raw.version === 2 ? parsePrefixBreaks(raw.prefixBreaks, isoInstant(raw.generatedAt)) : null;
+  const ledgerAggregate = raw.version === 2 ? parseLedgerAggregate(raw.ledgerAggregate, isoInstant(raw.generatedAt)) : null;
   const finalizeTrust = raw.version === 2 ? parseFinalizeTrust(raw.finalizeTrust) : null;
   const rowStatuses = raw.version === 2 ? parseRowStatuses(raw.rowStatuses) : null;
   return {
@@ -543,6 +590,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(modelErrors ? { modelErrors } : {}),
     ...(pluginEvents ? { pluginEvents } : {}),
     ...(prefixBreaks ? { prefixBreaks } : {}),
+    ...(ledgerAggregate ? { ledgerAggregate } : {}),
     ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(rowStatuses ? { rowStatuses } : {}),
   };
@@ -1025,6 +1073,29 @@ function prefixBreakBlock(source: string, breaks: PrefixBreakExport | undefined)
   ].join("\n");
 }
 
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
+
+/** 출처의 routing-ledger 7일 집계. 묶음에 없으면 미측정이라고 적는다. 제한으로 인한 모델 전환은 원장에 기록이 없어 늘 미측정이다. */
+function ledgerAggregateBlock(source: string, ledger: LedgerAggregateExport | undefined): string {
+  const head = [
+    "## 라우팅 원장 집계",
+    "",
+    `\`${source}\`의 routing-ledger에서 최근 7일(UTC)을 센 정수와 시간입니다. 끝난 Maker 시도 중 판정이 없는 수, 시도마다 마지막 판정의 값별 건수, 검토 자리(모델 계열)별 응답 시간, 무효화된 검토 묶음 수입니다. HANDOFF의 「판정 누락 알림」과 「Maker 수용 조건 증거 지도 강화 효과」 항목을 판정할 때 씁니다. 건수일 뿐이며 판정은 따로 합니다.`,
+  ];
+  if (!ledger) return [...head, "- 이 묶음에는 원장 집계가 없습니다(집계를 싣기 전 판, 원장을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다."].join("\n");
+  const verdicts = Object.entries(ledger.verdicts).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${group(n)}`).join(", ");
+  return [
+    ...head,
+    `- 기간: ${ledger.from.slice(0, 10)} ~ ${ledger.to.slice(0, 10)} (UTC, 마지막 날은 ${ledger.to.slice(11, 16)}까지)${ledger.malformed ? `. 읽지 못한 줄 ${group(ledger.malformed)}개가 있어 실제보다 작을 수 있습니다(일부만 측정)` : ""}`,
+    `- 끝난(completed) Maker 시도 ${group(ledger.completedAttempts)}건 중 판정 없음 ${group(ledger.withoutVerdict)}건`,
+    `- 판정 값별 건수: ${verdicts || "판정 없음"}`,
+    "- 제한으로 인한 Maker 모델 전환: 원장에 기록이 없어 미측정",
+    "- 검토 자리별 응답 시간:",
+    ...(ledger.reviewSlots.length ? ledger.reviewSlots.map((s) => `  - ${s.slot}: ${group(s.count)}회, 중앙값 ${seconds(s.medianMs)}, 90백분위 ${seconds(s.p90Ms)}`) : ["  - 검토 기록 없음"]),
+    `- 무효화(supersedes)된 검토 묶음 ${group(ledger.supersededChains)}건`,
+  ].join("\n");
+}
+
 /** 출처의 신뢰 표시 관찰. 묶음에 없으면 0세션으로 보이지 않게 미측정이라고 적는다. */
 function finalizeTrustBlock(source: string, trust: FinalizeTrustExport | undefined): string {
   const head = [
@@ -1221,6 +1292,7 @@ export function planInboxRun(
     block.push("", contextLoadBlock(bundle.source, bundle.contextLoad));
     block.push("", modelErrorBlock(bundle.source, bundle.modelErrors));
     block.push("", prefixBreakBlock(bundle.source, bundle.prefixBreaks));
+    block.push("", ledgerAggregateBlock(bundle.source, bundle.ledgerAggregate));
     block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts));

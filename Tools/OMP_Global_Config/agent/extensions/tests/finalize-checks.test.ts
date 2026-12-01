@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Process } from "@oh-my-pi/pi-natives";
-import { FINALIZE_CHECKS_CONFIG, finalizeChecksNote, runFinalizeChecks } from "../lib/finalize-checks";
+import { FINALIZE_CHECKS_CONFIG, finalizeChecksNote, matches, runFinalizeChecks } from "../lib/finalize-checks";
 import { spawnExec } from "../lib/cross-review";
 
 // Most cases take ~0.1 s alone, but spawn many git processes; under parallel ci-local load one `git add` took 5 s and bun's
@@ -67,6 +67,46 @@ test("matches only exact files and directory prefixes, keeps order, and passes l
     [f.root, "a | b && c; <d>", true], [f.root, "second", true],
   ]);
   expect(finalizeChecksNote(result)).toMatch(/exact ran \(.+s\); directory ran \(.+s\)/);
+});
+
+test('"." selects every file, nested and dotfiles included; other entries keep their exact/prefix meaning', () => {
+  for (const file of ["a", "src/deep/main.txt", ".github/x.yml", ".finalize-checks.json", "doc/history/x.md"]) expect(matches(["."], file)).toBe(true);
+  expect(matches(["src/"], "src/a")).toBe(true);
+  expect(matches(["src/"], "srcx/a")).toBe(false);
+  expect(matches(["src/main.txt"], "src/main.txt")).toBe(true);
+  expect(matches(["src/main.txt"], "src/main.txt2")).toBe(false);
+  expect(matches(["src"], "src/main.txt")).toBe(false);
+});
+
+test('a check whose paths are ["."] runs for any changed file', async () => {
+  const f = await fixture();
+  const marker = join(f.scratch, "runs.txt");
+  await f.config([{ name: "everything", paths: ["."], command: bun(`require('node:fs').appendFileSync(process.argv[1], 'run\\n');`, marker) }]);
+  expect((await f.run())?.checks).toEqual([{ name: "everything", reused: false, seconds: expect.any(Number) }]);
+  expect((await f.run())?.checks[0].reused).toBe(true);
+  await writeFile(join(f.root, "peer.txt"), "changed input\n");
+  expect((await f.run())?.checks[0].reused).toBe(false);
+  await writeFile(join(f.root, "src", "new-untracked.txt"), "untracked input\n");
+  expect((await f.run())?.checks[0].reused).toBe(false);
+  expect(await readFile(marker, "utf8")).toBe("run\n".repeat(3));
+});
+
+test('end to end: a check selected by "." refuses a pushed offending file with its reason, passes once fixed; a path-scoped check ignores unrelated files', async () => {
+  // Generic runner behavior. The concrete regressions (personal path, bun:test in evals, history reads) are tested in
+  // .github/scripts/pre-push-scan.test.mjs and public-scan-suite.test.mjs.
+  const f = await fixture();
+  const scan = `const fs = require('node:fs'); const text = fs.readFileSync('src/main.txt', 'utf8'); if (text.includes('OFFENDING')) { console.error('src/main.txt:1: offending content'); process.exit(3); }`;
+  await f.config([
+    { name: "scan-everything", paths: ["."], command: bun(scan) },
+    { name: "scoped", paths: ["evals/"], command: bun("process.exit(9)") },
+  ]);
+  await writeFile(join(f.root, "src", "main.txt"), "OFFENDING\n");
+  const message = await f.run().then(() => "", (error: Error) => error.message);
+  expect(message).toContain("scan-everything exited 3");
+  expect(message).toContain("src/main.txt:1: offending content");
+  expect(message).not.toContain("scoped");
+  await writeFile(join(f.root, "src", "main.txt"), "fixed\n");
+  expect((await f.run())?.checks).toEqual([{ name: "scan-everything", reused: false, seconds: expect.any(Number) }]);
 });
 
 test("uses the checkout in place with only requested changes", async () => {
@@ -558,7 +598,7 @@ test("invalid syntax, version, shape and arguments identify the config and canno
   const check = { name: "check", paths: ["src/"], command: [process.execPath] };
   const bad = [
     "{", JSON.stringify({ version: 2, checks: [check] }), JSON.stringify({ version: 1, checks: {}, extra: true }),
-    ...[{ name: "" }, { paths: ["../x"] }, { paths: ["C:/x"] }, { paths: ["/x"] }, { paths: ["src//"] }, { command: [""] }, { command: "true" }, { timeoutSeconds: 2.5 }, { timeoutSeconds: 0 }, { unknown: "field" }]
+    ...[{ name: "" }, { paths: ["../x"] }, { paths: [".."] }, { paths: ["./x"] }, { paths: ["./"] }, { paths: [""] }, { paths: ["/"] }, { paths: [] }, { paths: ["C:/x"] }, { paths: ["/x"] }, { paths: ["src//"] }, { command: [""] }, { command: "true" }, { timeoutSeconds: 2.5 }, { timeoutSeconds: 0 }, { unknown: "field" }]
       .map((change) => JSON.stringify({ version: 1, checks: [{ ...check, ...change }] })),
     JSON.stringify({ version: 1, checks: [check, check] }),
   ];

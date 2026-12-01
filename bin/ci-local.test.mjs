@@ -125,26 +125,27 @@ test("scratch core links the harness like an installed package, and cleanup leav
   assert.equal(readFileSync(join(harness, "keep.txt"), "utf8"), "x");
 });
 
-test("finalize config selects only affected suites, or all suites for shared CI inputs", () => {
+test("finalize config selects the public scan for every published path, other suites only for affected paths, or all for shared CI inputs", () => {
   const { version, checks } = JSON.parse(readFileSync(new URL("../.finalize-checks.json", import.meta.url), "utf8"));
   assert.equal(version, 1);
+  // Same rule as the previous finalize runner's `matches` (a .ts module that needs Bun, so it is replicated here); "." is not used in the committed config until 0.10.411 is installed everywhere.
   const selected = (...paths) => checks.filter((check) => paths.some((file) => check.paths.some((pattern) =>
     pattern.endsWith("/") ? file.startsWith(pattern) : file === pattern))).map((check) => check.name);
-  const all = ["harness-extensions", "harness-core", "public-notes", "app"];
+  const all = ["harness-extensions", "harness-core", "public-notes", "app", "public-scan", "private-files"];
   assert.deepEqual(checks.map((check) => check.command), all.map((suite) => ["node", "bin/ci-local.mjs", suite]));
-  assert.deepEqual(selected("doc/history/x.md", "HANDOFF.md", "docs/harness.md"), []);
-  assert.deepEqual(selected("README.md"), ["public-notes"]);
+  assert.deepEqual(selected("doc/history/x.md", "HANDOFF.md"), []);
+  assert.deepEqual(selected("docs/harness.md"), ["public-scan"]);
+  assert.deepEqual(selected("README.md"), ["public-notes", "public-scan"]);
   assert.ok(selected("Tools/CUELO_Setup/files/x.js").includes("harness-extensions"));
-  assert.deepEqual(selected("CHANGELOG.md"), ["public-notes"]);
-  assert.deepEqual(selected(".github/scripts/public-notes-scan.py"), ["public-notes", "app"]);
-  assert.deepEqual(selected("Tools/OMP_Global_Config/agent/extensions/x.ts"), ["harness-extensions"]);
-  assert.deepEqual(selected("Tools/OMP_Global_Config/patches/core-example-test.ts"), ["harness-extensions", "harness-core"]);
+  assert.deepEqual(selected("CHANGELOG.md"), ["public-notes", "public-scan"]);
+  assert.deepEqual(selected(".github/scripts/public-notes-scan.py"), ["public-notes", "app", "public-scan", "private-files"]);
+  assert.deepEqual(selected("Tools/OMP_Global_Config/agent/extensions/x.ts"), ["harness-extensions", "public-scan", "private-files"]);
+  assert.deepEqual(selected("Tools/OMP_Global_Config/patches/core-example-test.ts"), ["harness-extensions", "harness-core", "public-scan", "private-files"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/patches/apply-core-patch.mjs"), all);
-  assert.deepEqual(selected("lib/x.ts"), ["app"]);
-  assert.deepEqual(selected("tsconfig.typecheck.json"), ["app"]);
-  for (const path of [".finalize-checks.json", "bin/ci-local.mjs", ".github/workflows/ci.yml", "package.json", "bun.lock"]) {
-    assert.deepEqual(selected(path), all, path);
-  }
+  assert.deepEqual(selected("lib/x.ts"), ["app", "public-scan"]);
+  assert.deepEqual(selected("tsconfig.typecheck.json"), ["app", "public-scan"]);
+  for (const path of [".finalize-checks.json", "bin/ci-local.mjs", ".github/workflows/ci.yml"]) assert.deepEqual(selected(path), all, path);
+  for (const path of ["package.json", "bun.lock"]) assert.deepEqual(selected(path), all.filter((name) => name !== "private-files"), path);
 });
 
 test("harness-extensions runs the CI policy and helper steps behind a public-mirror skip guard and referenced files exist", () => {
@@ -184,4 +185,32 @@ test("harness-extensions runs the CI policy and helper steps behind a public-mir
   // thin-main.test.ts lives under this root, so it runs before every push.
   assert.ok(referenced.includes("./agent/extensions/tests"));
   need(harness, "agent/extensions/tests/thin-main.test.ts");
+});
+
+test("public-scan, run for real in a scratch repository, refuses a staged personal path and names the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ci-local-public-scan-"));
+  try {
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...args) => spawnSync("git", args, { cwd: dir, env, encoding: "utf8" });
+    for (const rel of ["bin/ci-local.mjs", ".github/scripts/public-content-scan.py"]) {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      writeFileSync(join(dir, rel), readFileSync(new URL(`../${rel}`, import.meta.url)));
+    }
+    writeFileSync(join(dir, ".publicignore"), "/doc/\n");
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(join(dir, ".github/workflows/publish-public.yml"), "");
+    mkdirSync(join(dir, "lib"));
+    // Assembled at run time so this published test file passes the scanner itself.
+    const bad = `const p = '${["", "home", "u", "x"].join("/")}';\n`;
+    git("init", "-q");
+    writeFileSync(join(dir, "lib/a.txt"), bad);
+    git("add", "-A");
+    const scan = () => spawnSync(process.execPath, ["bin/ci-local.mjs", "public-scan"], { cwd: dir, env, encoding: "utf8" });
+    const refused = scan();
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout + refused.stderr, /lib\/a\.txt:1: user folder in a path/);
+    writeFileSync(join(dir, "lib/a.txt"), "clean\n");
+    git("add", "-A");
+    assert.equal(scan().status, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

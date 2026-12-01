@@ -2,6 +2,7 @@
 // The default run checks fresh Node application and, when available, a Bun upgrade from the pre-V2 patch.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { Database } from "bun:sqlite";
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -16,6 +17,7 @@ if (process.argv[2] === "--roundtrip") {
 function readBaseline(repo: string, base: string): string | undefined {
 	const file = "Tools/OMP_Global_Config/patches/apply-core-patch.mjs";
 	try {
+		// mirror-safe: If the baseline commit is absent, skip the upgrade roundtrip and still check fresh application.
 		return execFileSync("git", ["show", `${base}:${file}`], {
 			cwd: repo, env: { ...process.env, LC_ALL: "C" },
 			encoding: "utf8", maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
@@ -285,6 +287,221 @@ try {
 			nestedFact.includes(`- ${unverified}Outerjasper`) && nestedFact.includes(`memory://${outerId}`), nestedFact);
 	}
 
+	// Pin the first derivation before the transition, without waiting on wall-clock timing.
+	const historyTopic = "recall-historic-kind";
+	const topicText = "Topazchronicle valve timing";
+	const saveTopic = (kind: "hypothesis" | "procedure") =>
+		learn.execute("history-learn", { memory: topicText, topic: historyTopic, kind });
+	const historyId = /id: ([^,)]+)/.exec((await saveTopic("hypothesis")).content[0]?.text ?? "")?.[1];
+	assert.ok(historyId);
+	const topicRow = () => state.memory.conn.query("SELECT timestamp, metadata_json FROM working_memory WHERE id = ?").get(historyId);
+	const oldAt = topicRow().timestamp;
+	const initialKindStart = JSON.parse(topicRow().metadata_json).kind_since;
+	check("new topic records its initial kind period before derivation", typeof initialKindStart === "string" && Date.parse(initialKindStart) <= Date.parse(oldAt));
+	// Simulate an existing topic created before kind tracking, then refresh it without changing its kind.
+	state.memory.conn.query("UPDATE working_memory SET metadata_json = json_remove(metadata_json, '$.kind_since') WHERE id = ?").run(historyId);
+	const addHistoryFact = (name: string, label: string, at: string | null, source = historyId) =>
+		insertFact.run(name, state.memory.beam.sessionId, "valve", "timing", label + " metric", at, source, 0.9, oldAt);
+	addHistoryFact("history-old", "Historicjasper", oldAt);
+	addHistoryFact("history-legacy-early", "Earlyopal", new Date(Date.parse(oldAt) - 3600_000).toISOString());
+	const historicalSnapshot = () => JSON.stringify(state.memory.conn.query("SELECT * FROM facts WHERE fact_id = 'history-old'").get());
+	const originalFact = historicalSnapshot();
+	const expectHistory = async (cases: ReadonlyArray<readonly [string, string]>) => {
+		for (const [surface, render] of [["auto", auto], ["manual", manual]] as const) {
+			for (const [query, label] of cases) {
+				const text = await render(query);
+				const line = resultLine(text, query);
+				check(`${surface}: ${query} keeps the derivation-time label`, line.startsWith(`- ${label}${query}`), line || text);
+			}
+		}
+	};
+	const changeKindAfter = async (kind: "hypothesis" | "procedure", boundary: string) => {
+		const deadline = Date.parse(boundary);
+		const wait = deadline - Date.now() + 2;
+		if (wait > 0) await Bun.sleep(wait);
+		assert.match((await saveTopic(kind)).content[0]?.text ?? "", new RegExp(`id: ${historyId}`));
+		assert.ok(Date.parse(topicRow().timestamp) > deadline);
+	};
+	await expectHistory([["Historicjasper", unverified], ["Topazchronicle", unverified]]);
+	await changeKindAfter("hypothesis", oldAt);
+	const firstSummary = state.memory.beam.consolidateToEpisodic("Garnetage valve timing", [historyId]);
+	// Put the inner derivation at the known old boundary; the outer summary is made after the change.
+	state.memory.conn.query("UPDATE episodic_memory SET timestamp = ? WHERE id = ?").run(oldAt, firstSummary);
+	await changeKindAfter("procedure", topicRow().timestamp);
+	const changedAt = topicRow().timestamp;
+	assert.ok(Date.parse(changedAt) > Date.parse(oldAt));
+	const afterAt = new Date(Date.parse(changedAt) + 1).toISOString();
+	addHistoryFact("history-new", "Modernjasper", afterAt);
+	addHistoryFact("history-boundary", "Boundaryjasper", changedAt);
+	const withoutZone = (iso: string) => iso.replace("T", " ").slice(0, -1);
+	addHistoryFact("history-zone-boundary", "Utcjasper", withoutZone(changedAt));
+	addHistoryFact("history-invalid", "Invalidjasper", "not-a-timestamp");
+	addHistoryFact("history-missing", "Missingjasper", null);
+	const outerHistoryId = state.memory.beam.consolidateToEpisodic("Sardonyxage valve timing", [firstSummary]);
+	addHistoryFact("history-nested", "Nestedjasper", afterAt, outerHistoryId);
+	const nonHypothesisId = /id: ([^,)]+)/.exec((await learn.execute("plain-learn", {
+		memory: "Onyxchronicle valve timing", topic: "recall-ordinary-kind", kind: "procedure",
+	})).content[0]?.text ?? "")?.[1];
+	assert.ok(nonHypothesisId);
+	addHistoryFact("history-plain", "Plainjasper", afterAt, nonHypothesisId);
+	const rows = () => JSON.stringify([
+		topicRow(), state.memory.conn.query("SELECT * FROM facts WHERE fact_id LIKE 'history-%' ORDER BY fact_id").all(),
+		state.memory.conn.query("SELECT id, timestamp, summary_of, metadata_json FROM episodic_memory WHERE id IN (?, ?) ORDER BY id").all(firstSummary, outerHistoryId),
+	]);
+	const beforeHistoryRecall = rows();
+	const priorTZ = process.env.TZ;
+	try {
+		process.env.TZ = "Asia/Seoul";
+		await expectHistory([
+			["Historicjasper", unverified], ["Earlyopal", unverified], ["Topazchronicle", ""], ["Modernjasper", ""],
+			["Boundaryjasper", ""], ["Utcjasper", ""], ["Invalidjasper", ""], ["Missingjasper", ""],
+			["Sardonyxage", unverified], ["Nestedjasper", unverified], ["Plainjasper", ""],
+		]);
+	} finally {
+		if (priorTZ === undefined) delete process.env.TZ;
+		else process.env.TZ = priorTZ;
+	}
+	check("history recall leaves source, fact and summary provenance bytes unchanged", rows() === beforeHistoryRecall);
+	check("kind change does not rewrite the original derived fact", historicalSnapshot() === originalFact);
+	const { kind_history: historyBeforeSameKind, kind_since: currentStart } = JSON.parse(topicRow().metadata_json);
+	await changeKindAfter("procedure", afterAt);
+	const { kind_history: historyAfterSameKind, kind_since: updatedStart } = JSON.parse(topicRow().metadata_json);
+	check("same-kind upsert preserves the current period start and previous periods",
+		currentStart === changedAt && updatedStart === currentStart && JSON.stringify(historyAfterSameKind) === JSON.stringify(historyBeforeSameKind));
+
+	// The public source filter excludes the sync implementation, not just its stored data.
+	const syncModule = join(import.meta.dirname, "../memory-sync/sync.ts");
+	if (!existsSync(syncModule)) {
+		console.log("SKIP history sync: private sync implementation is not present");
+	} else if (process.argv[2] === undefined) {
+		const { sync } = await import(syncModule) as typeof import("../memory-sync/sync");
+		const makePeer = (name: string) => {
+			const repo = join(root, name);
+			const home = join(repo, "home");
+			const bank = name + "-" + Bun.hash(repo).toString(36);
+			const db = join(home, ".omp/agent/memories/mnemopi/banks", bank, "mnemopi.db");
+			const transport = join(repo, "Tools/OMP_Global_Config/memory-sync/memories.jsonl");
+			mkdirSync(dirname(db), { recursive: true });
+			execFileSync("git", ["init", "-q", repo]);
+			execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/example/mirror-fixture.git"]);
+			return { repo, home, db, transport };
+		};
+		const sender = makePeer("send");
+		const receiver = makePeer("receive");
+		state.memory.conn.query("VACUUM INTO ?").run(sender.db);
+		{
+			using db = new Database(sender.db);
+			db.query("UPDATE working_memory SET metadata_json = json_set(metadata_json, '$.cwd', ?) WHERE id = ?").run(sender.repo, historyId);
+		}
+		assert.equal(sync("export", sender.repo, sender.home).added, 1);
+		mkdirSync(dirname(receiver.transport), { recursive: true });
+		cpSync(sender.transport, receiver.transport);
+		assert.equal(sync("import", receiver.repo, receiver.home).added, 1);
+		using db = new Database(receiver.db, { readonly: true });
+		const received = db.query<{ metadata_json: string }, [string]>("SELECT metadata_json FROM working_memory WHERE id = ?").get(historyId);
+		assert.ok(received);
+		const { kind_history: transferred, kind_since: transferredStart } = JSON.parse(received.metadata_json);
+		assert.deepEqual(transferred, historyAfterSameKind);
+		assert.equal(transferredStart, updatedStart);
+		assert.ok(Number.isFinite(Date.parse(transferred[0]?.changed_at)), "private sync must carry the wall-clock transition time");
+		check("private sync transfers ordering and wall-clock transition times", true);
+	}
+
+	// Recreate an ahead-of-local-clock sync import, then a newer fact and a newer direct summary.
+	const peerTopic = "recall-skewed-peer";
+	const savePeer = (kind: "hypothesis" | "procedure", memory = "Skewamber corrected valve") =>
+		learn.execute("history-skew-learn", { memory, topic: peerTopic, kind });
+	const peerId = /id: ([^,)]+)/.exec((await savePeer("procedure", "Skewamber original valve")).content[0]?.text ?? "")?.[1];
+	assert.ok(peerId);
+	const peerRow = () => state.memory.conn.query("SELECT content, timestamp, metadata_json FROM working_memory WHERE id = ?").get(peerId);
+	const peerKindStart = JSON.parse(peerRow().metadata_json).kind_since;
+	const ahead = Date.now() + 600_000;
+	const at = (offset: number) => new Date(ahead + offset).toISOString();
+	state.memory.conn.query("UPDATE working_memory SET timestamp = ?, metadata_json = json_set(metadata_json, '$.updated_at', ?) WHERE id = ?")
+		.run(withoutZone(at(0)), at(0), peerId);
+	await savePeer("procedure");
+	check("ahead-of-clock peer topic accepts a same-kind content correction at its next timestamp",
+		peerRow().content === "Skewamber corrected valve" && peerRow().timestamp === at(1) && JSON.parse(peerRow().metadata_json).kind_since === peerKindStart);
+	const unrelated = () => Promise.all([auto("Plainjasper"), manual("Plainjasper")])
+		.then(texts => texts.map(text => resultLine(text, "Plainjasper")));
+	const unrelatedBefore = await unrelated();
+	const peerSummary = state.memory.beam.consolidateToEpisodic("Skewopal valve", [peerId]);
+	state.memory.conn.query("UPDATE episodic_memory SET timestamp = ? WHERE id = ?").run(withoutZone(at(30)), peerSummary);
+	await savePeer("procedure");
+	check("same-kind refresh advances past the latest direct summary without resetting the period",
+		peerRow().timestamp === at(31) && JSON.parse(peerRow().metadata_json).kind_since === peerKindStart);
+	addHistoryFact("history-skew", "Rollbackjasper", withoutZone(at(60)), peerId);
+	addHistoryFact("history-corrupt-dependent", "Distantamber", "9999-12-31T23:59:59.999Z", peerId);
+	await savePeer("hypothesis");
+	const peerMeta = JSON.parse(peerRow().metadata_json);
+	const peerPeriod = peerMeta.kind_history[0];
+	check("kind change ignores the year-9999 dependent and advances past the newest usable fact",
+		peerRow().timestamp === at(61) && peerMeta.updated_at === at(61) && peerMeta.kind_since === at(61) &&
+		peerPeriod.kind === "procedure" && peerPeriod.start === peerKindStart && peerPeriod.end === at(61) &&
+		Date.parse(peerPeriod.changed_at) < Date.parse(peerPeriod.end));
+	state.memory.beam.consolidateToEpisodic("PeerRubySummary valve", [peerId]);
+	addHistoryFact("history-skew-real", "PeerRubyFact", new Date().toISOString(), peerId);
+	addHistoryFact("history-skew-boundary", "Skewlimit", withoutZone(at(61)), peerId);
+	await expectHistory([["Rollbackjasper", unverified], ["Skewopal", unverified], ["Skewlimit", unverified],
+		["Skewamber", unverified], ["PeerRubySummary", unverified], ["PeerRubyFact", unverified]]);
+	const setPeerMeta = state.memory.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?");
+	const { changed_at: _changed, ...olderPeriod } = peerPeriod;
+	setPeerMeta.run(JSON.stringify({ ...peerMeta, kind_history: [olderPeriod] }), peerId);
+	await expectHistory([["Rollbackjasper", ""], ["Skewopal", ""], ["Skewlimit", unverified]]);
+	setPeerMeta.run(JSON.stringify(peerMeta), peerId);
+	check("history entries without wall time retain their original ordering-only labels", true);
+
+	const reverseTopic = "recall-skewed-reverse";
+	const saveReverse = (kind: "hypothesis" | "procedure") => learn.execute("reverse-learn", { memory: "Reversejade valve", topic: reverseTopic, kind });
+	const reverseId = /id: ([^,)]+)/.exec((await saveReverse("hypothesis")).content[0]?.text ?? "")?.[1];
+	assert.ok(reverseId);
+	const setTimestamp = state.memory.conn.query("UPDATE working_memory SET timestamp = ? WHERE id = ?");
+	setTimestamp.run(at(100), reverseId);
+	await saveReverse("procedure");
+	state.memory.beam.consolidateToEpisodic("Reverseopal valve", [reverseId]);
+	addHistoryFact("history-skew-reverse", "Reversequartz", new Date().toISOString(), reverseId);
+	await expectHistory([["Reversejade", ""], ["Reverseopal", unverified], ["Reversequartz", unverified]]);
+
+	setTimestamp.run("+275760-09-13T00:00:00.000Z", reverseId);
+	await learn.execute("repair-learn", { memory: "Reversejade corrected valve", topic: reverseTopic, kind: "procedure" });
+	const repaired = state.memory.conn.query("SELECT content, timestamp FROM working_memory WHERE id = ?").get(reverseId);
+	check("Date maximum row accepts a correction and writes a normal ISO timestamp",
+		repaired.content === "Reversejade corrected valve" && /^\d{4}-\d{2}-\d{2}T/.test(repaired.timestamp) &&
+		Math.abs(Date.parse(repaired.timestamp) - Date.now()) < 10_000);
+	const afterAmbiguousRecall = rows();
+	await expectHistory([["PeerRubySummary", unverified], ["PeerRubyFact", unverified], ["Reversequartz", unverified]]);
+	check("ambiguous recall leaves stored provenance bytes unchanged", rows() === afterAmbiguousRecall && peerRow().metadata_json === JSON.stringify(peerMeta));
+	check("unrelated recall lines remain byte-identical after skewed topic updates", JSON.stringify(await unrelated()) === JSON.stringify(unrelatedBefore));
+
+	await changeKindAfter("hypothesis", topicRow().timestamp);
+	await expectHistory([["Historicjasper", unverified], ["Modernjasper", ""], ["Boundaryjasper", ""], ["Topazchronicle", unverified],
+		["Invalidjasper", unverified], ["Missingjasper", unverified]]);
+
+	const closed: Array<{ kind: "hypothesis" | "procedure"; start: string; end: string }> = [];
+	let currentKind: "hypothesis" | "procedure" = "hypothesis";
+	for (let i = 0; i < 9; i++) {
+		const start = topicRow().timestamp;
+		const nextKind: "hypothesis" | "procedure" = currentKind === "hypothesis" ? "procedure" : "hypothesis";
+		await changeKindAfter(nextKind, start);
+		closed.push({ kind: currentKind, start, end: topicRow().timestamp });
+		currentKind = nextKind;
+	}
+	const retained = JSON.parse(topicRow().metadata_json).kind_history;
+	check("ninth transition retains only the newest eight closed periods",
+		JSON.stringify(retained.map(({ changed_at: _, ...period }: { changed_at: string }) => period)) === JSON.stringify(closed.slice(-8)));
+	await expectHistory([["Historicjasper", unverified], ["Earlyopal", unverified], ["Missingjasper", ""], ["Invalidjasper", ""]]);
+
+	state.memory.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?").run(JSON.stringify({
+		kind: "hypothesis", kind_history: [{ start: oldAt, end: changedAt }, { kind: {}, start: oldAt, end: changedAt }],
+	}), historyId);
+	await expectHistory([["Historicjasper", unverified]]);
+
+	const legacyHistoryMeta = { kind: "procedure", topic_key: historyTopic, revision: 4 };
+	for (const metadata of [legacyHistoryMeta, { ...legacyHistoryMeta, kind_history: [null, { kind: "hypothesis", start: [], end: "invalid" }] }]) {
+		state.memory.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?").run(JSON.stringify(metadata), historyId);
+		await expectHistory([["Historicjasper", ""]]);
+	}
+
 	// Use real recorded citations; summaries and extracted facts match their own queries, not the originals'.
 	writeFileSync(join(root, "record.md"), "# Timing evidence\n");
 	writeFileSync(join(root, "second.md"), "# Second record\n");
@@ -430,8 +647,12 @@ try {
 		.run(new Date(Date.now() - 48 * 3600_000).toISOString(), agedId);
 	const consolidation = state.memory.beam.sleep();
 	assert.ok(consolidation.consolidated_ids.includes(agedId));
-	const summary = state.memory.conn.query("SELECT id FROM episodic_memory WHERE summary_of = ? AND source = 'sleep_consolidation'").get(agedId);
+	const summary = state.memory.conn.query("SELECT id, timestamp FROM episodic_memory WHERE summary_of = ? AND source = 'sleep_consolidation'").get(agedId);
 	assert.ok(summary);
+	const derived = state.memory.conn.query("SELECT timestamp FROM facts WHERE source_msg_id = ? AND object = '23seconds'").get(summary.id);
+	const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+	check("production summary and extracted fact timestamps use ISO UTC",
+		isoUtc.test(summary.timestamp ?? "") && isoUtc.test(derived?.timestamp ?? ""), JSON.stringify([summary.timestamp, derived?.timestamp]));
 	assert.ok(state.rememberScoped("Trigger ordinary working-memory trim", { scope: "bank" }));
 	check("real sleep plus TTL trim retains the consolidated origin",
 		!!state.memory.conn.query("SELECT 1 FROM working_memory WHERE id = ? AND consolidated_at IS NOT NULL").get(agedId));

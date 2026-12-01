@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolResultMessage } from "@oh-my-pi/pi-ai";
-import { AuthStorage, ModelRegistry, SessionManager, Settings, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { AuthStorage, createAgentSession, ModelRegistry, SessionManager, Settings, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { runSubagentRunRequest, subagentRunRequest } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
@@ -15,11 +16,13 @@ import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledg
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 const previousThinMain = process.env.OMP_THIN_MAIN;
+const previousVerifierPolicy = process.env.OMP_VERIFIER_POLICY;
 let testAgentDir: string;
 beforeEach(() => {
   testAgentDir = mkdtempSync(join(tmpdir(), "thin-main-agent-"));
   process.env.PI_CODING_AGENT_DIR = testAgentDir;
   delete process.env.OMP_THIN_MAIN;
+  delete process.env.OMP_VERIFIER_POLICY;
   refreshDirsFromEnv();
 });
 afterEach(() => {
@@ -27,6 +30,8 @@ afterEach(() => {
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   if (previousThinMain === undefined) delete process.env.OMP_THIN_MAIN;
   else process.env.OMP_THIN_MAIN = previousThinMain;
+  if (previousVerifierPolicy === undefined) delete process.env.OMP_VERIFIER_POLICY;
+  else process.env.OMP_VERIFIER_POLICY = previousVerifierPolicy;
   refreshDirsFromEnv();
   rmSync(testAgentDir, { recursive: true, force: true });
 });
@@ -37,7 +42,7 @@ function git(cwd: string, ...args: string[]) {
 }
 
 function harness(cwd: string, manager: SessionManager, maker = false) {
-  let command!: (args: string, ctx: ExtensionContext) => Promise<void>;
+  const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
   let hook!: (event: unknown, ctx: ExtensionContext) => Promise<{ block?: boolean; reason?: string; input?: Record<string, unknown> } | undefined>;
   let resultHook!: (event: unknown, ctx: ExtensionContext) => { content: { text: string }[]; isError: boolean } | undefined;
   let inputHook!: (event: unknown, ctx: ExtensionContext) => Promise<{ action: string } | undefined>;
@@ -48,7 +53,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
     ui: { notify: (message: string) => notices.push(message) },
   } as unknown as ExtensionContext;
   thinMain({
-    registerCommand: (_name: string, value: { handler: typeof command }) => { command = value.handler; },
+    registerCommand: (name: string, value: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => { commands.set(name, value.handler); },
     on: (name: string, callback: never) => {
       if (name === "tool_call") hook = callback;
       if (name === "tool_result") resultHook = callback;
@@ -58,11 +63,11 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
     appendEntry: (type: string, data: unknown) => { manager.appendCustomEntry(type, data); },
   } as unknown as ExtensionAPI);
   return {
-    notices, command: (args: string) => command(args, ctx),
+    notices, command: (args: string, name = "thin-main") => commands.get(name)?.(args, ctx),
     input: (text: string, source = "rpc") => inputHook({ text, source }, ctx),
     start: () => startHook({ systemPrompt: ["base"] }, ctx)?.systemPrompt.at(-1),
-    async call(toolName: string, input: unknown = {}) {
-      const event = { toolName, toolCallId: "mock-call", input };
+    async call(toolName: string, input: unknown = {}, parentToolCallId?: string) {
+      const event = { toolName, toolCallId: parentToolCallId ? "nested-call" : "mock-call", parentToolCallId, input };
       const result = await hook(event, ctx);
       if (!result?.input) return result;
       expect(result.input).toEqual({ thinMainRejected: true });
@@ -192,6 +197,40 @@ test("environment strict opts in and injects bounded guidance only into strict M
     else process.env.OMP_THIN_MAIN = prior;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Verifier selector overrides Main guidance only, persists, and rejects unknown commands", async () => {
+  const file = join(testAgentDir, "verifier-main.jsonl");
+  const manager = await SessionManager.open(file, testAgentDir);
+  const main = harness(testAgentDir, manager);
+  const gated = main.start()!;
+  const hash = (note: string) => createHash("sha256").update(note).digest("hex");
+  // Frozen from the pre-selector commit; the public mirror need not have that history.
+  expect(hash(gated)).toBe("90b630092cf8136d17ea23630777aea7e765aa4a62fcb06c32dafe5796074cc4");
+  await main.command("strict");
+  expect(hash(main.start()!)).toBe("2e2c63fd9e43f14660822d67526cdee77587e5014b2523de94af0332625b87fb");
+  await main.command("on");
+  expect(hash(main.start()!)).toBe("e00b54e3f2a49d7b1634a33e23b2700073a73b3e5ac47de1a95cce1a775e22f0");
+  await main.command("small");
+  expect(gated).toContain("Also dispatch a separate Verifier:");
+  process.env.OMP_VERIFIER_POLICY = "conditional";
+  const conditional = main.start()!;
+  for (const word of ["unverified acceptance condition", "integration risk", "HIGH_RISK: yes", "trust-boundary", "external side effect", "compatibility-breaking"]) {
+    expect(conditional).toContain(word);
+  }
+  expect(harness(testAgentDir, manager, true).start()).toBeUndefined();
+  expect(await harness(testAgentDir, manager, true).input("/verifier-policy gated")).toBeUndefined();
+  expect(await main.input("/verifier-policy gated", "extension")).toBeUndefined();
+  expect(await main.input("/verifier-policy gated")).toEqual({ action: "handled" });
+  expect(main.start()).toBe(gated);
+  await main.command("unknown", "verifier-policy");
+  expect(main.notices.at(-1)).toContain("Usage:");
+  expect(main.start()).toBe(gated);
+  const reopened = await SessionManager.open(file, testAgentDir, undefined, { throwIfMissing: true });
+  expect(harness(testAgentDir, reopened).start()).toBe(gated);
+  await main.command("on");
+  await main.command("conditional", "verifier-policy");
+  expect(main.start()).toContain("unverified acceptance condition");
 });
 
 test.each(["0", "off"])("environment %s opts an unconfigured Main out of strict", async (mode) => {
@@ -324,9 +363,22 @@ test.each([
   ["k: a passing resolve is on one of two tips", { forkedTip: true }],
   ["l: major-only delta is available", { majorDelta: "available" }],
   ["m: major-only delta is exhausted", { majorDelta: "exhausted" }],
+  ["n: a changed bound test is acknowledged on the passing resolve", { changedInput: "ack-test" }],
+  ["o: an acknowledged bound test changes again after resolve", { changedInput: "re-edit-test" }],
+  ["p: a changed bound non-test cannot be acknowledged", { changedInput: "non-test" }],
+  ["q: a changed bound test needs the explicit acknowledgement", { changedInput: "unacknowledged-test" }],
+  ["r: a later failed resolve at the same blob revokes coverage", { revokedResolve: true }],
+  ["s: a changed test alone cannot continue a code delta", { majorDelta: "available", changedInput: "unacknowledged-test" }],
+  ["t: an exact reviewed blob cannot bypass a later failed resolve", { revokedResolve: true }],
+  ["u: a code delta with a stale test does not request a duplicate review", { majorDelta: "available", changedInput: "unacknowledged-test" }],
+  ["v: a delta may need a file restored to the baseline", { majorDelta: "available", changedInput: "unacknowledged-test" }],
+  ["w: an already covered file still supplies the delta", { majorDelta: "available", changedInput: "unacknowledged-test" }],
+  ["x: a failed resolve revokes an inherited blob", { majorDelta: "available", changedInput: "unacknowledged-test" }],
 ] as const)("Maker resolve coverage %s", async (scenario, options) => {
-  const { partial, noCheck, highRisk, foreignMaker, foreignRoot, boundInput, supersededTip, forkedTip, majorDelta } = options as {
+  const { partial, noCheck, highRisk, foreignMaker, foreignRoot, boundInput, supersededTip, forkedTip, majorDelta, changedInput, revokedResolve } = options as {
     partial?: boolean; noCheck?: boolean; highRisk?: boolean; foreignMaker?: boolean; foreignRoot?: boolean; boundInput?: boolean; supersededTip?: boolean; forkedTip?: boolean; majorDelta?: "available" | "exhausted";
+    changedInput?: "ack-test" | "re-edit-test" | "non-test" | "unacknowledged-test";
+    revokedResolve?: boolean;
   };
   const dir = realpathSync(testAgentDir);
   const cwd = join(dir, "work"), parentFile = join(dir, "main.jsonl");
@@ -340,12 +392,13 @@ test.each([
       git(root, "init", "-q");
       git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
     }
-    const files = partial ? ["owned.ts", "second.ts"] : ["owned.ts"];
+    const files = partial || /^[u-x]:/.test(scenario) ? ["owned.ts", "second.ts"] : ["owned.ts"];
     const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: cwd });
     await harness(cwd, parent).command("strict");
     await parent.ensureOnDisk();
     const child = await SessionManager.open(join(dir, "maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
     child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${files.join(",")}${highRisk ? "\n\nHIGH_RISK: yes" : ""}`, attribution: "agent", timestamp: Date.now() });
+    if (scenario.startsWith("v:")) writeFileSync(join(cwd, "owned.ts"), lines(50, 1));
     const maker = harness(cwd, child, true);
     expect(await maker.call("read")).toBeUndefined();
     const writeVersion = (offset: number) => {
@@ -354,7 +407,8 @@ test.each([
       }
     };
     writeVersion(0);
-    if (boundInput) writeFileSync(join(cwd, "contract.md"), "Reviewed contract\n");
+    const inputPath = boundInput || changedInput === "non-test" ? "contract.md" : changedInput ? "owned.test.ts" : undefined;
+    if (inputPath) writeFileSync(join(cwd, inputPath), inputPath.endsWith(".md") ? "Reviewed contract\n" : "export const proof = true;\n");
     const writer = createRoutingLedger(ledger);
     const deps = { exec: spawnExec(), readAll: () => readCrossReviewRecords(ledger), append: writer.append };
     const check = "bun test owned.test.ts";
@@ -368,11 +422,58 @@ test.each([
     };
     const review = await runReview({
       files, acceptance: "Scope is correct", authors: ["anthropic/claude-sonnet-test"], maker: true, checks: [check],
-      ...(boundInput ? { inputs: ["contract.md"] } : {}),
+      ...(inputPath ? { inputs: [inputPath] } : {}),
     }, reviewDeps, new AbortController().signal);
     expect(review.passable).toBe(true);
     expect(review.findings).toEqual(majorDelta ? [expect.objectContaining({ severity: "major", file: "owned.ts" })] : []);
-    if (!scenario.startsWith("a:")) writeVersion(1);
+    if (scenario.startsWith("s:")) {
+      writeFileSync(join(cwd, inputPath!), "export const proof = false;\n");
+      await expect(runReview({
+        files, acceptance: "", authors: ["anthropic/claude-sonnet-test"], maker: true, previousReviewId: review.reviewId,
+      }, reviewDeps, new AbortController().signal)).rejects.toThrow("nothing changed since round 1 in the listed files");
+      const refusal = await maker.call("yield", { data: {} });
+      expect(refusal?.reason).toContain('Run cross_review with action:"review", files:["owned.ts"]');
+      expect(refusal?.reason).not.toContain(review.reviewId);
+      return;
+    }
+    if (/^[u-x]:/.test(scenario)) {
+      if (scenario.startsWith("x:")) {
+        const round = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === review.reviewId);
+        if (round?.type !== "cross-review") throw new Error("Missing signed first round");
+        expect(writer.append({ type: "cross-review-resolve", ts: round.ts, reviewId: round.reviewId, chain: [round.reviewId], resolutions: [], open: [], pass: false, files: round.files.filter(({ path }) => path === "second.ts") })).toBe(true);
+      }
+      writeFileSync(join(cwd, "owned.ts"), lines(50, 1));
+      writeFileSync(join(cwd, inputPath!), "export const proof = false;\n");
+      const startedAt = Date.UTC(2100, 0);
+      const sessionRuns = [{ tool: "bash" as const, command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [cwd] }];
+      const cleanReview = { ...reviewDeps, complete: async () => ({ model: "openai-codex/reviewer-fixture", text: '{"findings":[]}' }) };
+      if (scenario.startsWith("w:")) {
+        const sibling = await runReview({
+          files: ["owned.ts"], acceptance: "Current owned.ts", authors: ["anthropic/claude-sonnet-test"], maker: true, checks: [check],
+          supersedes: [{ reviewId: review.reviewId, reason: "Fixture establishes separately resolved coverage" }],
+        }, cleanReview, new AbortController().signal);
+        expect((await runResolve({ reviewId: sibling.reviewId, resolutions: [], sessionRuns }, deps)).pass).toBe(true);
+      }
+      const refusal = await maker.call("yield", { data: {} });
+      const actual = refusal?.reason?.match(/previousReviewId:"[^"]+", files:(\[[^\]]*\])/);
+      expect(actual?.[0]).toContain(review.reviewId);
+      expect(JSON.parse(actual![1]!).sort()).toEqual(["owned.ts", "second.ts"]);
+      expect(refusal?.reason).not.toContain('Run cross_review with action:"review", files:');
+      const delta = await runReview({
+        files: scenario.startsWith("x:") ? ["owned.ts"] : JSON.parse(actual![1]!), acceptance: "",
+        authors: ["anthropic/claude-sonnet-test"], maker: true, previousReviewId: review.reviewId,
+      }, cleanReview, new AbortController().signal);
+      expect(delta.passable).toBe(true);
+      if (scenario.startsWith("x:")) {
+        // The review implementation carries the unchanged sibling into the ledger
+        // even though the successor sends a diff for only owned.ts.
+        const recorded = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === delta.reviewId);
+        expect(recorded?.type === "cross-review" && recorded.files.map(({ path }) => path)).toEqual(["owned.ts", "second.ts"]);
+        expect((await maker.call("yield", { data: {} }))?.reason).toContain(`Send Main reviewId ${delta.reviewId} for resolve`);
+      }
+      return;
+    }
+    if (!/^[at]:/.test(scenario)) writeVersion(1);
     if (majorDelta === "available") {
       const yielded = await maker.call("yield", { data: {} });
       expect(yielded?.reason).toContain("use previousReviewId for an eligible delta");
@@ -399,15 +500,34 @@ test.each([
           expect(writer.append({ ...first, previousReviewId: first.reviewId, reviewId, round: 2 })).toBe(true);
         }
       }
+      if (changedInput && inputPath) writeFileSync(join(cwd, inputPath), "Changed acceptance input\n");
+      if (changedInput === "ack-test") {
+        const refusal = await maker.call("yield", { data: {} });
+        expect(refusal?.reason).toContain(`No further code review can run in ${review.reviewId}. Send Main this reviewId, each changed path ["owned.ts","owned.test.ts"]`);
+      }
       // Simulate Main's captured check receipt after the edits, as in the finalizer fixtures.
       const startedAt = Date.UTC(2100, 0);
       const result = await runResolve({
         reviewId: resolveId, resolutions: [],
-        unreviewedAcknowledgements: [{ path: "owned.ts", evidence: `Focused check: ${check}` }],
+        unreviewedAcknowledgements: [
+          ...(!scenario.startsWith("t:") ? [{ path: "owned.ts", evidence: `Focused check: ${check}` }] : []),
+          ...(changedInput && changedInput !== "unacknowledged-test" && inputPath ? [{ path: inputPath, evidence: `Changed input checked: ${check}` }] : []),
+        ],
         sessionRuns: noCheck ? [] : [{ tool: "bash", command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [reviewCwd] }],
       }, deps);
-      expect(result.pass).toBe(!partial && !noCheck);
-      expect(result.acknowledgedUnreviewed).toEqual([{ ...result.files.find(({ path }) => path === "owned.ts"), evidence: `Focused check: ${check}` }]);
+      const acceptsChangedTest = changedInput === "ack-test" || changedInput === "re-edit-test";
+      expect(result.pass).toBe(!partial && !noCheck && (!changedInput || acceptsChangedTest));
+      expect(result.acknowledgedUnreviewed ?? []).toEqual([
+        ...(!scenario.startsWith("t:") ? [{ ...result.files.find(({ path }) => path === "owned.ts"), evidence: `Focused check: ${check}` }] : []),
+        ...(acceptsChangedTest ? [{ ...result.inputs?.find(({ path }) => path === inputPath), evidence: `Changed input checked: ${check}` }] : []),
+      ]);
+      if (changedInput === "re-edit-test") writeFileSync(join(cwd, inputPath!), "Changed after resolve\n");
+      if (revokedResolve) {
+        expect(await maker.call("yield", { data: {} })).toBeUndefined();
+        const pass = deps.readAll().findLast((row) => row.type === "cross-review-resolve" && row.reviewId === resolveId && row.pass);
+        if (pass?.type !== "cross-review-resolve") throw new Error("Missing signed passing resolve");
+        expect(writer.append({ type: "cross-review-resolve", ts: pass.ts, reviewId: resolveId, chain: pass.chain, resolutions: [], open: [], pass: false, files: pass.files })).toBe(true);
+      }
       if (partial) expect(result.unreviewedBlocking).toEqual(["second.ts"]);
       if (noCheck) expect(result.acceptanceMissing).toContain("No passing run");
       if (boundInput) {
@@ -422,17 +542,78 @@ test.each([
       }
     }
     const yielded = await maker.call("yield", { data: {} });
-    if (/^[ac]:/.test(scenario)) expect(yielded).toBeUndefined();
-    else if (/^[bdef]:/.test(scenario)) {
+    if (/^[acn]:/.test(scenario)) expect(yielded).toBeUndefined();
+    else if (/^[bdefr]:/.test(scenario)) {
       expect(yielded?.reason).toContain(`No further code review can run in ${review.reviewId}`);
       expect(yielded?.reason).toContain(`each changed path ${JSON.stringify(files)}`);
       expect(yielded?.reason).toContain("resolve with unreviewedAcknowledgements. Yield again after Main records a pass.");
+    } else if (scenario.startsWith("t:")) {
+      expect(yielded?.reason).toContain(`Send Main reviewId ${review.reviewId} for resolve`);
+    } else if (changedInput === "re-edit-test" || changedInput === "unacknowledged-test") {
+      expect(yielded?.reason).toContain(`No further code review can run in ${review.reviewId}. Send Main this reviewId, each changed path ["owned.ts","owned.test.ts"]`);
     } else {
       expect(yielded?.reason).toContain(`Completion requires a cross_review chain for the current content. Run cross_review with action:"review", files:${JSON.stringify(files)}`);
     }
   } finally {
     if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
     else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
+  }
+});
+
+test.each(["exhausted", "both exhausted", "deltas", "never reviewed", "already resolved"])("Maker split-chain refusal names the next action: %s", async (scenario) => {
+  const cwd = join(testAgentDir, "split-review");
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  const parentFile = join(testAgentDir, "parent.jsonl");
+  const parent = await SessionManager.open(parentFile, testAgentDir, undefined, { initialCwd: cwd });
+  await parent.ensureOnDisk();
+  const child = await SessionManager.open(join(testAgentDir, "child.jsonl"), testAgentDir, undefined, { initialCwd: cwd, parentSession: parentFile });
+  const files = scenario === "never reviewed" ? ["first.ts", "second.ts", "third.ts"] : ["first.ts", "second.ts"];
+  child.appendMessage({ role: "user", attribution: "agent", timestamp: Date.now(), content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Split change\nOWNED_PATHS: ${files.join(",")}\n\nHIGH_RISK: yes` });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("read")).toBeUndefined();
+  const ledger = join(testAgentDir, "split-ledger.jsonl");
+  const previous = process.env.OMP_CROSS_REVIEW_LEDGER;
+  process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  try {
+    const writer = createRoutingLedger(ledger);
+    const deps = { cwd, sessionId: child.getSessionId(), exec: spawnExec(), snapshotRoot: join(testAgentDir, "review"), readAll: () => readCrossReviewRecords(ledger), append: writer.append };
+    const check = "bun test owned.test.ts";
+    const review = async (file: string, delta: boolean) => {
+      writeFileSync(join(cwd, file), lines(2));
+      const result = await runReview({ files: [file], acceptance: "Focus", authors: ["anthropic/claude-sonnet-test"], maker: true, checks: [check], highRisk: true }, {
+        ...deps, complete: async () => ({ model: "openai-codex/reviewer-fixture", text: JSON.stringify({ findings: delta ? [{ severity: "major", file, line: 1, claim: "A defect", why: "Fixture opens a delta" }] : [] }) }),
+      }, new AbortController().signal);
+      expect(result.passable).toBe(true);
+      writeFileSync(join(cwd, file), lines(2, 1));
+      return result.reviewId;
+    };
+    const first = await review("first.ts", scenario === "deltas");
+    const second = await review("second.ts", scenario !== "already resolved" && scenario !== "both exhausted");
+    if (scenario === "never reviewed") writeFileSync(join(cwd, "third.ts"), lines(2));
+    if (scenario === "already resolved") {
+      const startedAt = Date.UTC(2100, 0);
+      const result = await runResolve({ reviewId: first, resolutions: [], unreviewedAcknowledgements: [{ path: "first.ts", evidence: `Focused check: ${check}` }],
+        sessionRuns: [{ tool: "bash", command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [cwd] }] }, deps);
+      expect(result.pass).toBe(true);
+    }
+    const reason = (await maker.call("yield", { data: {} }))?.reason;
+    if (scenario === "deltas") {
+      expect(reason).toContain(`previousReviewId:${JSON.stringify(first)}, files:["first.ts"]`);
+      expect(reason).not.toContain("unreviewedAcknowledgements");
+    } else if (scenario === "already resolved") {
+      expect(reason).not.toContain("first.ts");
+      expect(reason).toContain(`No further code review can run in ${second}. Send Main this reviewId, each changed path ["second.ts"]`);
+    } else {
+      expect(reason).toContain(`No further code review can run in ${first}. Send Main this reviewId, each changed path ["first.ts"]`);
+    }
+    if (scenario === "both exhausted") expect(reason).toContain(`No further code review can run in ${second}. Send Main this reviewId, each changed path ["second.ts"]`);
+    else if (scenario !== "already resolved") expect(reason).toContain(`previousReviewId:${JSON.stringify(second)}, files:["second.ts"]`);
+    if (scenario === "never reviewed") expect(reason).toContain(`Run cross_review with action:"review", files:["third.ts"]`);
+  } finally {
+    if (previous === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previous;
   }
 });
 
@@ -706,19 +887,145 @@ test("SMALL outside a Git worktree allows docs but refuses code writes", async (
 });
 
 test("SMALL refuses shell sinks inside the worktree (R1-ANT-1, R1-OAI-1) and keeps outside sinks and read-only commands", async () => {
+  const quote = (path: string) => JSON.stringify(path.split("\\").join("/"));
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-sink-")));
   try {
     const cwd = join(dir, "work");
     mkdirSync(cwd);
     git(cwd, "init", "-q");
     const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
-    for (const command of ["echo x > out.log", "printf x | tee verification.log", "echo x >> notes.txt", "echo x >| a.log", `echo x > ${cwd}/abs.log`, "echo x > ../work/back.log", "echo x > $HOME/x", "touch a.ts"]) {
+    const external = quote(join(dir, "outside.log"));
+    for (const command of ["echo x > out.log", "printf x | tee verification.log", "echo x >> notes.txt", "echo x >| a.log", `echo x > ${quote(join(cwd, "abs.log"))}`, "echo x > ../work/back.log", "echo x > $HOME/x", "touch a.ts", `bun test x | tee ${external}`]) {
       expect(await main.call("bash", { command })).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
     }
-    for (const command of [`echo x > ${dir}/outside.log`, "echo x > /tmp/thin-small-sink.txt", "git status 2>&1 >/dev/null", "bun test x | tee /tmp/thin.log", "git diff --stat"]) {
+    const posix = process.platform === "win32" ? [] : ["echo x > /tmp/thin-small-sink.txt"];
+    for (const command of [`echo x > ${external}`, ...posix, "git status 2>&1 >/dev/null", "bun test x", "git diff --stat"]) {
       expect(await main.call("bash", { command })).toBeUndefined();
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test("SMALL accepts only literal temp evidence destinations in shell and eval", async () => {
+  const root = realpathSync(testAgentDir);
+  const cwd = `${root.replaceAll("\\", "/")}/repo`, scratch = `${root.replaceAll("\\", "/")}/vo-probe`;
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  mkdirSync(scratch);
+  symlinkSync(cwd, join(scratch, "repo-link"), "junction");
+  const main = harness(cwd, await SessionManager.open(join(root, "main.jsonl"), root, undefined, { initialCwd: cwd }));
+  const x = `${scratch}/sessions/proj`, a = `${x}/sample.jsonl`, b = `${x}/copy.jsonl`;
+  const q = (path: string) => JSON.stringify(path);
+  const tempHint = process.platform === "win32" ? "literal drive-absolute path" : "literal /tmp path";
+  const report = `mkdir -p ${q(x)} && truncate -s 300M ${q(a)} && touch -d '2026-12-01 12:00 UTC' ${q(a)} && printf '%s\\n' '{"type":"message","value":"a>b;c"}' > ${q(a)} && : > ${q(`${scratch}/ledger.jsonl`)}; ls -lh ${q(a)}; which strace`;
+  const copyFrom = `${scratch}/from.jsonl`, copyTo = `${scratch}/to.jsonl`;
+  writeFileSync(copyFrom, "first");
+  for (const command of [
+    report,
+    `mkdir -p ${q(`${scratch}/literal`)} && truncate --size=32 ${q(`${scratch}/literal/data`)} && touch --date='yesterday' ${q(`${scratch}/literal/data`)}`,
+    `cp ${q(copyFrom)} ${q(copyTo)} && mv ${q(copyTo)} ${q(copyFrom)} && rm -f ${q(copyFrom)}`,
+    `cat /home/user/read-only.jsonl > ${q(`${scratch}/quoted file`)}`,
+    `printf '%s' x | tee -a -- ${q(a)} ${q(b)}`,
+  ]) expect(await main.call("bash", { command })).toBeUndefined();
+  for (const path of [x, a, b, copyTo, `${scratch}/ledger.jsonl`, `${scratch}/quoted file`, `${scratch}/literal`]) {
+    expect(existsSync(path)).toBe(false);
+  }
+  expect(readFileSync(copyFrom, "utf8")).toBe("first");
+  for (const command of [
+    'D=$(mktemp -d /tmp/vo-probe.XXXXXX); mkdir -p "$D/proj" && : > "$D/ledger.jsonl"',
+    'truncate -s 300M "$S/proj/probe.jsonl"', ": > /tmp/../home/user/repo/x",
+    `${report}; : > ${cwd}/repo-write.txt`, `cp ${a} ${cwd}/repo-write.txt`, `mv ${cwd}/repo-write.txt ${a}`,
+    `: > ${scratch}/repo-link/escape`, `printf x | tee ${scratch}/repo-link/escape`,
+    `: > ${scratch}/n.txt>${cwd}/repo-write.txt`, `: > ${scratch}/*`,
+    `ls ${scratch} | xargs rm > ${a}`, `find ${scratch} -delete`, `unknown-writer ${cwd} > ${a}`,
+    `rm /dev/null`, `: <> ${cwd}/repo-write.txt`, `: >& ${cwd}/repo-write.txt`, ": >&12-not-a-fd",
+    `bun test --update-snapshots | tee ${a}`, `: > ${a}; bun test evidence.test.ts; : > ${b}`,
+    `truncate -s * ${a}`, `touch -d ? ${a}`, `mkdir ${scratch}/newdir && mv ${scratch}/newdir ${scratch}/moved`,
+    `rm ${copyFrom} && mkdir -p ${copyFrom}/child && mv ${copyFrom} ${copyTo}`,
+    `printf '%n' 'PATH' > ${a}`,
+  ]) expect(await main.call("bash", { command })).toMatchObject({ block: true, reason: expect.stringContaining(tempHint) });
+  const alias = `${root.replaceAll("\\", "/")}/literal-temp-alias`;
+  symlinkSync(scratch, alias, "junction");
+  const tempKeys = ["TMPDIR", "TMP", "TEMP"];
+  const saved = tempKeys.map((key) => process.env[key]);
+  try {
+    for (const key of tempKeys) process.env[key] = alias;
+    expect(await main.call("bash", { command: `: > ${q(`${alias}/proof.txt`)}` })).toBeUndefined();
+    expect(await main.call("bash", { command: `rm ${q(copyFrom)} && mkdir -p ${q(`${alias}/from.jsonl/child`)} && mv ${q(copyFrom)} ${q(copyTo)}` })).toMatchObject({ block: true });
+    if (process.platform === "win32") {
+      expect(await main.call("bash", { command: `: > ${q(`${alias.replace("literal-temp-alias", "LITERAL-TEMP-ALIAS")}/proof.txt`)}` })).toMatchObject({ block: true });
+    }
+  } finally {
+    for (const [index, key] of tempKeys.entries()) {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    }
+  }
+  for (const [language, code] of [
+    ["js", `await Bun.write(${JSON.stringify(a)}, "literal")`],
+    ["js", `await write(${JSON.stringify(a)}, "literal")`],
+    ["js", `await tool.write({path: ${JSON.stringify(a)}, content: "literal"})`],
+    ["py", `Path(${JSON.stringify(a)}).write_text("literal")`],
+  ]) expect(await main.call("eval", { language, code })).toBeUndefined();
+  for (const code of ['await Bun.write(destination, "literal")', `await Bun.write("${scratch}/repo-link/escape", "literal")`,
+    `await Bun.write("${a}", "literal"); await Bun.write("${cwd}/write", "bad")`, 'write(destination, "literal")']) {
+    expect(await main.call("eval", { language: "js", code })).toMatchObject({ block: true, reason: expect.stringContaining(tempHint) });
+  }
+  await main.command("strict");
+  expect(await main.call("bash", { command: report })).toMatchObject({ block: true });
+  expect(await main.call("eval", { language: "js", code: `await Bun.write("${a}", "literal")` })).toMatchObject({ block: true });
+});
+
+test.each([
+  ["keeps directory creation separate from file transfers", true],
+  ["rejects a transfer from an absent source", false],
+] as const)("SMALL %s", async (_title, createsDirectory) => {
+  const root = realpathSync(testAgentDir);
+  const main = harness(root, await SessionManager.open(join(root, "main.jsonl"), root, undefined, { initialCwd: root }));
+  const q = (name: string) => JSON.stringify(join(root, name).replaceAll("\\", "/"));
+  const transfer = `cp ${q("source.txt")} ${q("copy.txt")}`;
+  if (createsDirectory) writeFileSync(join(root, "source.txt"), "evidence");
+  const command = createsDirectory ? `mkdir ${q("new-dir")} && ${transfer}` : transfer;
+  expect(await main.call("bash", { command })).toMatchObject({ block: true });
+  if (createsDirectory) expect(await main.call("bash", { command: transfer })).toBeUndefined();
+});
+
+test("SMALL rechecks a bridged write after its temp target changes", async () => {
+  const root = realpathSync(testAgentDir);
+  const main = harness(root, await SessionManager.open(join(root, "main.jsonl"), root, undefined, { initialCwd: root }));
+  const scratch = join(root, "scratch"), other = join(root, "other");
+  mkdirSync(scratch);
+  mkdirSync(other);
+  const path = join(scratch, "evidence.ts").replaceAll("\\", "/");
+  const input = { path, content: "evidence" };
+  expect(await main.call("eval", { language: "js", code: `await tool.write({path: ${JSON.stringify(path)}, content: "evidence"})` })).toBeUndefined();
+  expect(await main.call("write", input, "mock-call")).toBeUndefined();
+  symlinkSync(other, path, "junction");
+  expect(await main.call("write", input, "mock-call")).toMatchObject({ block: true });
+});
+
+test("SMALL runs a literal temp write through a real SDK eval bridge", async () => {
+  const cwd = join(testAgentDir, "eval-work");
+  const path = join(testAgentDir, "eval-evidence.txt");
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  const authStorage = await AuthStorage.create(join(testAgentDir, "auth.db"));
+  try {
+    const { session } = await createAgentSession({
+      cwd, agentDir: testAgentDir, authStorage, sessionManager: SessionManager.inMemory(cwd),
+      settings: Settings.isolated({ "models.offline": true, "tools.commands": false, "tools.approvalMode": "yolo", "memory.backend": "off", "skills.enabled": false }),
+      enableMCP: false, enableLsp: false, enableIrc: false, disableExtensionDiscovery: true,
+      preloadedCustomToolPaths: [], rules: [], skills: [], contextFiles: [], promptTemplates: [], slashCommands: [],
+      preloadedPreparedExtensions: [{ path: "<thin-main>", resolvedPath: "<thin-main>", factory: thinMain, error: null }],
+      skipPythonPreflight: true, cacheWarming: "off", deferHintCompression: true,
+    });
+    try {
+      const evalTool = session.getToolByName("eval")!;
+      const output = await evalTool.execute("eval-evidence", { language: "js", code: `await tool.write({path: ${JSON.stringify(path.replaceAll("\\", "/"))}, content: "evidence"})` });
+      expect(output.isError).not.toBe(true);
+      expect(readFileSync(path, "utf8")).toBe("evidence");
+    } finally { await session.dispose(); }
+  } finally { authStorage.close(); }
 });
 
 test("SMALL doc allowance needs a realpath inside the worktree (R1-OAI-3)", async () => {
@@ -778,7 +1085,8 @@ test.each(["strict", "small"])("%s: Main may clear throwaway files in a temp roo
     const main = harness(repo, manager);
     await main.command(level);
     const blocked = (command: string) => main.call("bash", { command });
-    expect(await blocked(`rm -f ${scratch}/probe*`)).toBeUndefined();
+    if (level === "strict") expect(await blocked(`rm -f ${scratch}/probe*`)).toBeUndefined();
+    else expect(await blocked(`rm -f ${scratch}/probe*`)).toMatchObject({ block: true });
     expect(await blocked(`rm ${scratch}/probe.out`)).toBeUndefined();
     expect(await blocked(`touch ${scratch}/new.txt && rm ${scratch}/new.txt`)).toBeUndefined();
     expect(await blocked(`printf x > ${scratch}/note.txt`)).toBeUndefined();
@@ -790,15 +1098,12 @@ test.each(["strict", "small"])("%s: Main may clear throwaway files in a temp roo
     expect(await blocked(`printf x > ${scratch}/link/keep.txt`)).toMatchObject({ block: true });
     expect(await blocked(`rm -rf ${dir}`)).toMatchObject({ block: true });
     expect(await blocked(`rm ${scratch}/probe.out; rm ${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
-    // SMALL already lets any sink outside the worktree path through; only STRICT judges where it lands.
-    if (level === "strict") expect(await blocked(`printf x > ${scratch}/ln*`)).toMatchObject({ block: true });
-    // SMALL already lets any sink outside the worktree path through; only STRICT judges where it lands.
-    if (level === "strict") expect(await blocked(`printf x | tee ${scratch}/ln*`)).toMatchObject({ block: true });
+    expect(await blocked(`printf x > ${scratch}/ln*`)).toMatchObject({ block: true });
+    expect(await blocked(`printf x | tee ${scratch}/ln*`)).toMatchObject({ block: true });
     expect(await blocked(`touch ${scratch}/dangling`)).toMatchObject({ block: true });
-    // SMALL already lets any sink outside the worktree path through; only STRICT judges where it lands.
-    if (level === "strict") expect(await blocked(`printf x > ${scratch}/alias`)).toMatchObject({ block: true });
+    expect(await blocked(`printf x > ${scratch}/alias`)).toMatchObject({ block: true });
     expect(await blocked(`rm -rf ${dir}/rep*`)).toMatchObject({ block: true });
-    if (level === "strict") expect(await blocked(`printf x >${scratch}/n.txt>${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
+    expect(await blocked(`printf x >${scratch}/n.txt>${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
     mkdirSync(join(scratch, "emptydir"));
     expect(await blocked(`mkdir ${scratch}/newdir`)).toBeUndefined();
     expect(await blocked(`rmdir ${scratch}/emptydir`)).toBeUndefined();

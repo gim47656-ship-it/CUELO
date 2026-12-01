@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
-import { isNotRepositoryDiagnostic, matchBlockedCommand, type GuardContext, type WranglerPathUse } from "./matcher";
+import { invokedCommandLines, isNotRepositoryDiagnostic, matchBlockedCommand, type GuardContext, type WranglerPathUse } from "./matcher";
 
 function expectBlocked(command: string): void {
   const reason = matchBlockedCommand(command);
@@ -1210,5 +1210,23 @@ describe("2026-10-28 감사 사례: 오탐은 통과, 실제 포착은 차단", 
     ).toBe(true);
     expect(isNotRepositoryDiagnostic("fatal: detected dubious ownership in repository at '/tmp/not a git repository'\n")).toBe(false);
     expect(isNotRepositoryDiagnostic("warning: x\nfatal: not a git repository (or any of the parent directories): .git\n")).toBe(false);
+  });
+});
+
+describe("invokedCommandLines depth", () => {
+  const depths = (command: string) => invokedCommandLines(command).map((line) => [line.word, line.depth]);
+  test("flat commands are depth 0", () => {
+    expect(depths("cd /tmp && ls; ./a.sh")).toEqual([["cd", 0], ["ls", 0], ["./a.sh", 0]]);
+  });
+  test("parenthesized groups add one level per nesting and close again", () => {
+    expect(depths("(cd /x; (ls)); ./a.sh")).toEqual([["cd", 1], ["ls", 2], ["./a.sh", 0]]);
+  });
+  test("a script nested in bash -c counts depth inside its own text", () => {
+    expect(depths("bash -c '(cd /x)'")).toEqual([["cd", 1], ["bash", 0]]);
+    // The enclosing place keeps the outer segment's own depth.
+    const nested = invokedCommandLines("bash -c '(cd /x)'").find((line) => line.word === "cd")!;
+    expect([nested.depth, nested.outer.depth]).toEqual([1, 0]);
+    const grouped = invokedCommandLines("(bash -c 'cd /x')").find((line) => line.word === "cd")!;
+    expect(grouped.outer.depth).toBe(1);
   });
 });

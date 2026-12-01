@@ -1,17 +1,30 @@
 // 2026-10-28 사용자 결정으로 줄인 교차검토·슬롭 게이트의 회귀 테스트. 사례는 doc/history/2026/10/28-guard-audit 감사에서 실제로 거절·오류가 난 호출이다.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 
 import { CrossReviewRefusal, detectMarkers, MAX_INPUT_BYTES, ReviewerCallError, runGate, runResolve, runReview, spawnExec, type Lane, type ReviewDeps } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
-import { appendSlopRecord, MAX_REPORT_CSV_BYTES, pendingArtifacts, rawDataReason, readSlopRecords, runSlopGate, sha256, SlopGateRefusal } from "../lib/slop-gate";
+import { appendSlopRecord, MAX_REPORT_CSV_BYTES, pendingArtifacts, rawDataReason, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { buildReviewRequest, commaOnlyRule, reviewFiles, type Complete, type SlopDeps } from "../slop-gate/review";
 
 const OPUS = "anthropic/claude-opus-5-5";
 const ASTRA = "openai-codex/gpt-6-astra";
+// Scratch dirs that must count as "outside cwd, not scratch": the home dir, unless the sandbox puts it under /tmp, makes it read-only or runs from it (then /var/tmp).
+const outsideBase = (): string => {
+  for (const base of [homedir(), "/var/tmp"]) {
+    try {
+      const rel = relative(join(import.meta.dir, "..", "..", "..", "..", ".."), base);
+      if (!rel.startsWith("..") || isAbsolute(rel)) continue; // inside the checkout would not be "outside"
+      if (!trackable(join(base, "x.md"), "/nowhere")) continue; // home under /tmp is scratch to the gate
+      accessSync(base, constants.W_OK);
+      return base;
+    } catch { /* next candidate */ }
+  }
+  throw new Error("no writable directory outside cwd that the slop gate treats as a deliverable location");
+};
 const roots: string[] = [];
 const signal = new AbortController().signal;
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -326,7 +339,7 @@ describe("400000바이트를 넘는 csv는 원자료로 보고 슬롭 검사를 
 
   // 감사 사례는 cwd 밖 절대 경로(/mnt/c/tmp/SensorLogger/…)의 csv라 "csv deliverable"로 보이는 산출물이었다. 같은 모양을 홈 아래 cwd 밖 폴더로 만든다.
   const outside = () => {
-    const dir = mkdtempSync(join(homedir(), ".review-gate-trim-"));
+    const dir = mkdtempSync(join(outsideBase(), ".review-gate-trim-"));
     roots.push(dir);
     return dir;
   };

@@ -598,6 +598,13 @@
       },
       "verifier": {
         "when": "the-change-meets-the-cross-review-gate-3-plus-gated-code-files-or-50-plus-changed-gated-lines-or-a-gate-marker-or-HIGH_RISK-yes",
+        "defaultPolicy": "gated",
+        "selector": { "sessionCommand": "/verifier-policy", "environment": "OMP_VERIFIER_POLICY", "evalEnvironment": "OE_CUELO_VERIFIER_POLICY" },
+        "conditional": {
+          "purpose": "comparison-measurement-only-not-the-default",
+          "skipOnlyWhen": "the-author-review-and-focused-checks-cover-every-acceptance-condition-with-execution-evidence-and-no-integration-risk-remains",
+          "alwaysRequire": ["HIGH_RISK: yes", "trust-boundary", "external-side-effect", "compatibility-break"]
+        },
         "family": "opposite-to-the-author-family-a-verifier-for-an-author-on-a-sonnet-opus-or-light-tier-profile-is-NORMAL_ASTRA-and-for-an-author-on-a-sol-or-astra-profile-is-NORMAL_OPUS",
         "role": "additive-read-only-maker-with-its-own-verification-report-file-in-OWNED_PATHS-runs-the-declared-acceptance-checks-on-the-frozen-revision-and-reports-findings",
         "recordOwner": "the-authoring-maker-still-owns-the-required-cross_review-record-main-resolves-and-finalizes"

@@ -1,4 +1,5 @@
 import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
+import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -807,7 +808,7 @@ function thresholdLeads(path: string, diff: string, changedLines: readonly Chang
   return leads;
 }
 
-function isTestFile(path: string): boolean {
+export function isTestFile(path: string): boolean {
   const normalized = path.replaceAll("\\", "/");
   return TEST_FILE.test(normalized) || normalized.split("/").slice(0, -1).some((segment) => Object.hasOwn(TEST_DIR, segment));
 }
@@ -893,7 +894,7 @@ export function spawnExec(signal?: AbortSignal): Exec {
   const decode = async (stream: ReadableStream<Uint8Array>) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Response(stream).arrayBuffer());
   return async (command, args, options) => {
     try {
-      const child = Bun.spawn([command, ...args], { cwd: options.cwd, stdout: "pipe", stderr: "pipe", stdin: options.stdin ?? "ignore", signal });
+      const child = Bun.spawn([command, ...args], { cwd: options.cwd, env: process.env, stdout: "pipe", stderr: "pipe", stdin: options.stdin ?? "ignore", signal });
       const [stdout, stderr, code] = await Promise.all([decode(child.stdout), decode(child.stderr), child.exited]);
       return { code, stdout, stderr };
     } catch (error) {
@@ -1290,43 +1291,73 @@ function reviewRoots(records: readonly CrossReviewLedgerRecord[]): Map<string, s
 
 type ResolvePass = CrossReviewResolveRecord & { unreviewedAcknowledgements?: UnreviewedAcknowledgement[] };
 
-/**
- * root 저장소에서 통과한 resolve 기록. 저장소는 resolve 기록이 가리키는 라운드 기록의 root로 가르며, 그 라운드 기록이 없거나 root가 없거나 다르면
- * (한 reviewId가 서로 다른 root로 기록된 경우 포함) 어느 저장소의 통과인지 정할 수 없으므로 포함하지 않는다. 통과하지 못한 resolve도 포함하지 않는다.
- * 저장소 루트는 git이 돌려준 실제 경로 그대로 비교한다(철자만 다른 root는 같은 저장소로 합치지 않아 덮지 않는다: fail-closed).
- */
-export function passedResolvesInRoot(
+// Live check failures mask a pass for this gate call; unlike a ledger resolve, they do not revoke earlier rows.
+const maskedPass = Symbol("maskedPass");
+type ResolveCoverage = { record: ResolvePass; files: CrossReviewFile[]; evidence?: ReturnType<typeof acceptedCheckEvidence> };
+
+/** 같은 저장소의 원장을 역순으로 읽고, 같은 체인의 뒤쪽 실패가 기록한 경로와 blob만 앞쪽 통과에서 뺀다. */
+function* resolveCoverageInRoot(
   records: readonly CrossReviewLedgerRecord[],
   root: string,
   rootOf = reviewRoots(records),
   failures = recordedFailuresInRoot(records, rootOf, pathKey(root)),
-): ResolvePass[] {
+): Generator<ResolveCoverage> {
   const wanted = pathKey(root);
   const legacyRevoked = new Map<string, Set<string>>();
-  const passes: ResolvePass[] = [];
-  // Only invalidation rows without failure evidence still depend on ledger order.
+  const revoked = new Map<string, Set<string>>();
+  const inputEditCutoffs = new Map<string, Map<string, number>>();
+  const fileKey = ({ path, blob }: CrossReviewFile) => `${blob}:${path}`;
   for (let index = records.length - 1; index >= 0; index--) {
     const row = records[index]!;
     if (row.type !== "cross-review-resolve" || rootOf.get(row.reviewId) !== wanted) continue;
-    const record = row as CheckedResolveRecord;
+    const record = row as CheckedResolveRecord & { [maskedPass]?: true };
+    const chain = record.chain?.[0] ?? record.reviewId;
     if (record.invalidatedAcceptance && !recordedCheckOutcomes(record)?.some(run => !run.passed)) {
       const binding = acceptanceBinding(record);
       const chains = legacyRevoked.get(binding) ?? new Set<string>();
-      chains.add(record.chain[0] ?? record.reviewId);
+      chains.add(chain);
       legacyRevoked.set(binding, chains);
     }
+    if (record.pass === true && record.testInputEditAfter !== undefined) {
+      const binding = acceptanceBinding(record);
+      const cutoffs = inputEditCutoffs.get(chain) ?? new Map<string, number>();
+      cutoffs.set(binding, Math.max(record.testInputEditAfter, cutoffs.get(binding) ?? -Infinity));
+      inputEditCutoffs.set(chain, cutoffs);
+    }
+    if (record[maskedPass]) continue;
+    const revokedFiles = revoked.get(chain);
+    if (record.pass === false) {
+      const files = revokedFiles ?? new Set<string>();
+      for (const file of record.files) files.add(fileKey(file));
+      if (!revokedFiles) revoked.set(chain, files);
+      continue;
+    }
     if (record.pass !== true || record.invalidatedAcceptance) continue;
-    const binding = failures.size || legacyRevoked.size ? acceptanceBinding(record) : "";
-    if (legacyRevoked.get(binding)?.has(record.chain[0] ?? record.reviewId)) continue;
+    const cutoffs = inputEditCutoffs.get(chain);
+    const binding = failures.size || legacyRevoked.size || cutoffs ? acceptanceBinding(record) : "";
+    if (legacyRevoked.get(binding)?.has(chain)) continue;
     const recorded = failures.get(binding);
-    if (recorded && record.files.some(({ path }) => isCodeFile(path))) {
-      const { accepted, legacy } = acceptedCheckEvidence(record);
-      if (accepted.length || legacy.length) {
+    let evidence: ResolveCoverage["evidence"];
+    // A documentation-only pass may report a check, but its coverage does not depend on it.
+    if (record.testInputEditAfter !== undefined || record.files.some(({ path }) => isCodeFile(path))) {
+      evidence = acceptedCheckEvidence(record, root, cutoffs?.get(binding));
+      const { accepted, legacy, hasEvidence } = evidence;
+      if (hasEvidence && !accepted.length && !legacy.length) continue;
+      if (recorded && hasEvidence) {
         const surviving = survivingChecks(accepted, legacy, recorded);
         if (!surviving.outcomes.length && !surviving.legacy.length) continue;
       }
     }
-    passes.push(record);
+    const files = revokedFiles ? record.files.filter(file => !revokedFiles.has(fileKey(file))) : record.files;
+    if (files.length) yield { record, files, evidence };
+  }
+}
+
+/** 같은 저장소에서 현재 유효한 통과와 각 통과가 여전히 덮는 파일. 반환 순서는 원장 순서다. */
+export function passedResolvesInRoot(records: readonly CrossReviewLedgerRecord[], root: string): ResolvePass[] {
+  const passes: ResolvePass[] = [];
+  for (const { record, files } of resolveCoverageInRoot(records, root)) {
+    passes.push(files === record.files ? record : { ...record, files });
   }
   return passes.reverse();
 }
@@ -1398,7 +1429,8 @@ export async function currentInputBlobs(exec: Exec, git: string, root: string, p
     try {
       fd = openSync(join(root, ...path.split("/")), fsConstants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
       const opened = fstatSync(fd);
-      if (!opened.isFile()) out.set(path, NOT_REGULAR_BLOB);
+      const expected = resolve(root, ...path.split("/"));
+      if (!opened.isFile() || (process.platform === "linux" && readlinkSync(`/proc/self/fd/${fd}`) !== expected)) out.set(path, NOT_REGULAR_BLOB);
       else if (opened.size > MAX_REFERENCE_FILE_BYTES) out.set(path, "oversize");
       else bytes = readFileSync(fd);
     } catch (error) {
@@ -1407,7 +1439,9 @@ export async function currentInputBlobs(exec: Exec, git: string, root: string, p
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
-    if (bytes) out.set(path, bytes.length > MAX_REFERENCE_FILE_BYTES ? "oversize" : await hashBytes(exec, git, root, path, bytes));
+    if (bytes) out.set(path, bytes.length > MAX_REFERENCE_FILE_BYTES ? "oversize"
+      : bytes.includes(0) || (isTestFile(path) && !isUtf8(bytes)) || PRIVATE_KEY_BLOCK.test(bytes.toString("utf8")) ? NOT_REGULAR_BLOB
+      : await hashBytes(exec, git, root, path, bytes));
   }
   return out;
 }
@@ -1968,7 +2002,7 @@ const MAX_HIDING_LEADS_SHOWN = 20;
 
 const ROUND_CAP_RULE = "FINAL CODE REVIEW: verify the round-1 fixes. Refer to any still-open round-1 finding by id instead of duplicating it. Report new defects: the round cap does not authorize publication with an unresolved blocker.";
 
-/** codeGate: 코드 파일을 검토하는 체인. 정답 기준 check 항목·kind·자문 규칙을 싣고, 아니면(문서·테스트뿐) 전의 문구를 그대로 쓴다. */
+/** codeGate: 코드가 있거나 테스트뿐인 체인은 선언 검사와 지적의 kind를 reviewer에게 알린다. */
 export function buildReviewPrompt(input: { acceptance: string; checks?: readonly string[]; codeGate?: boolean; userRequest?: string; userRequestIncomplete?: boolean; round: number; previousCodeRound?: number; parts: ReviewPart[]; previousFindings?: CrossReviewFinding[]; inputs?: { path: string; text: string }[]; references?: { path: string; text: string }[]; probeResults?: PreparedProbeResult[]; probeAvailable?: boolean; hidingLeads?: readonly HidingLead[]; batch?: { index: number; count: number }; observedRuns?: readonly ObservedRun[]; namedChanges?: readonly NamedChange[] }): string {
   const blocks = input.parts.map((part) => `<${part.kind} path="${part.path}"${part.part ? ` part="${part.part}"` : ""}${part.facts ? ` facts="${part.facts}"` : ""}>\n${part.text}\n</${part.kind}>`);
   const references = input.references ?? [];
@@ -2070,7 +2104,7 @@ export function buildReviewPrompt(input: { acceptance: string; checks?: readonly
       ...CHECKLIST, input.codeGate ? CHECKS_ITEM : SYMPTOM_ITEM,
       "",
       input.codeGate
-        ? "Severity: blocker = the change can do real harm or breaks a hard requirement; major = an acceptance criterion is not met or a realistic failure is unhandled; minor = low-impact. Kind: defect = the reviewed code is wrong; evidence = proof is missing but no defect is shown; style = naming, format or wording. Only blocker/major defects in the reviewed files block a pass; the rest are advisory. No style comments."
+        ? "Severity: blocker = the change can do real harm or breaks a hard requirement; major = an acceptance criterion is not met or a realistic failure is unhandled; minor = low-impact. Kind: defect = the reviewed code is wrong; evidence = proof is missing but no defect is shown; style = naming, format or wording. Blocker/major defects in the reviewed files block a pass, as do findings with no identifiable file. The rest are advisory. No style comments."
         : "Severity: blocker = the change can do real harm or breaks a hard requirement; major = an acceptance criterion is not met or a realistic failure is unhandled; minor = low-impact. No style comments.",
       "",
       RECIPE_RULE,
@@ -2649,8 +2683,14 @@ export type ReviewFinding = CrossReviewFinding & { kind?: FindingKind };
 /** 선언한 check와 맞고 exit 0이며 검토 파일의 마지막 수정 뒤에 시작한 bash 실행. */
 export interface AcceptanceRun { command: string; startedAt: string }
 interface CheckOutcome extends AcceptanceRun { endedAt?: number; dirs: string[]; passed: boolean; evidenceAfter: number }
-type CheckedRecord = CrossReviewRecord & { checks?: string[]; acceptanceRuns?: AcceptanceRun[]; checkOutcomes?: CheckOutcome[] };
+/** Repo-relative cwd at the first declaration of a check; old rows have no reverse-cd provenance. */
+type CheckCwds = Readonly<Record<string, string>>;
+type CheckedRecord = CrossReviewRecord & { checks?: string[]; checkCwds?: CheckCwds; acceptanceRuns?: AcceptanceRun[]; checkOutcomes?: CheckOutcome[] };
 type CheckedResolveRecord = CrossReviewResolveRecord & {
+  checkCwds?: CheckCwds;
+  /** Exact inputs a failed check exercised when the resolver could not accept the replacement binding. */
+  checkInputs?: CrossReviewFile[];
+  testInputEditAfter?: number;
   checkOutcomes?: CheckOutcome[];
   failedOutcomes?: CheckOutcome[];
   acceptanceRun?: AcceptanceRun & { from: string };
@@ -2663,8 +2703,8 @@ function fileBinding(files: readonly CrossReviewFile[]): string {
   return JSON.stringify(files.map(({ path, blob }) => [path, blob]).sort(([a], [b]) => a! < b! ? -1 : a! > b! ? 1 : 0));
 }
 
-function acceptanceBinding(record: Pick<CrossReviewResolveRecord, "files" | "inputs">): string {
-  return JSON.stringify([fileBinding(record.files), fileBinding(record.inputs ?? [])]);
+function acceptanceBinding(record: Pick<CheckedResolveRecord, "files" | "inputs" | "checkInputs">): string {
+  return JSON.stringify([fileBinding(record.files), fileBinding(record.checkInputs ?? record.inputs ?? [])]);
 }
 
 function recordedCheckOutcomes(row: CheckedRecord | CheckedResolveRecord): readonly CheckOutcome[] | undefined {
@@ -2689,7 +2729,7 @@ function recordedFailuresInRoot(
     const binding = acceptanceBinding(row);
     if (onlyBinding !== undefined && binding !== onlyBinding) continue;
     const scope = failures.get(binding) ?? emptyCheckFailures();
-    for (const run of runs) if (!run.passed) noteCheckFailure(scope, run);
+    for (const run of runs) if (!run.passed && matchesDeclaredOrigin(run.command, run.dirs, root)) noteCheckFailure(scope, run);
     failures.set(binding, scope);
   }
   return failures;
@@ -2735,10 +2775,17 @@ export function blocksPass(finding: ReviewFinding, reviewed: ReadonlySet<string>
   return path !== undefined;
 }
 
-/** 체인의 지적 중 해결이 필요한 것을 고른다. 코드 파일을 검토한 체인만 자문을 가르고, 문서·테스트뿐인 체인은 전처럼 모든 지적을 닫아야 한다. */
+function classifiesFindings(paths: ReadonlySet<string>): boolean {
+  let testsOnly = paths.size > 0;
+  for (const path of paths) {
+    if (isCodeFile(path)) return true;
+    if (!isTestFile(path) || isDocFile(path)) testsOnly = false;
+  }
+  return testsOnly;
+}
+
 function blockerOf(paths: ReadonlySet<string>, root: string): (finding: ReviewFinding) => boolean {
-  if (![...paths].some(isCodeFile)) return () => true;
-  return (finding) => blocksPass(finding, paths, root);
+  return classifiesFindings(paths) ? (finding) => blocksPass(finding, paths, root) : () => true;
 }
 
 function chainPaths(chain: readonly CrossReviewRecord[]): Set<string> {
@@ -2818,8 +2865,36 @@ export function acceptedChecks(given: readonly string[] | undefined, inherited: 
   return [...new Set([...inherited.filter((check) => !checkProblem(check)), ...kept])];
 }
 
+/** Split only one literal leading cd. The remaining command is compared byte for byte. */
+function leadingCd(command: string, root: string): { dir: string; command: string } | undefined {
+  const match = /^cd (\S+) && (.+)$/.exec(command);
+  if (!match || !PLAIN_PATH.test(match[1]!) || match[1]!.startsWith("-") ||
+      /(?:^|&&)[ \t]*(?:cd|pushd|popd)(?:[ \t]|$)/.test(match[2]!)) return;
+  const path = resolve(root, match[1]!);
+  // Use the same physical directory as commandDirs, even when rejecting an out-of-root target.
+  return { dir: realOf(path) ?? path, command: match[2]! };
+}
+
+function matchesDeclaredOrigin(command: string, dirs: readonly string[], root: string): boolean {
+  const prefix = leadingCd(command, root);
+  return !prefix || (within(root, prefix.dir) && pathKey(dirs[0] ?? "") === pathKey(root) && pathKey(dirs[1] ?? "") === pathKey(prefix.dir));
+}
+
+/** Return the run directories in the declared command's spelling, without re-resolving the recorded cwd. */
+function matchingCheckDirs(check: string, run: SessionRun, dirs: string[], root: string, declarationCwd?: string): string[] | undefined {
+  if (check === run.command) return matchesDeclaredOrigin(check, dirs, root) ? dirs : undefined;
+  const declared = leadingCd(check, root);
+  if (declared) {
+    if (within(root, declared.dir) && declared.command === run.command && pathKey(dirs[0]!) === pathKey(declared.dir)) return [root, ...dirs];
+  } else if (declarationCwd !== undefined && pathKey(dirs[0]!) === pathKey(root) && dirs.length > 1) {
+    const executed = leadingCd(run.command, root);
+    if (executed?.command === check && within(root, executed.dir) && pathKey(executed.dir) === pathKey(resolve(root, declarationCwd)) &&
+        pathKey(dirs[1]!) === pathKey(executed.dir)) return dirs.slice(1);
+  }
+}
+
 /** Only a completed bash execution with known provenance can prove a declared check. */
-function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], after: number, root: string, failureAfter = after): CheckOutcome[] {
+function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], after: number, root: string, failureAfter = after, checkCwds?: CheckCwds): CheckOutcome[] {
   const top = realOf(root);
   if (top === undefined) return [];
   const outcomes: CheckOutcome[] = [];
@@ -2827,11 +2902,14 @@ function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], a
     const { startedAt, endedAt, dirs } = run;
     const passed = run.exitCode === 0 && !run.isError;
     const evidenceAfter = passed ? after : failureAfter;
-    if (run.tool !== "bash" || run.cancelled || !Number.isInteger(run.exitCode) || !checks.includes(run.command)
+    if (run.tool !== "bash" || run.cancelled || !Number.isInteger(run.exitCode)
       || !dirs?.length || !dirs.every((dir) => isAbsolute(dir) && within(top, dir))
       || startedAt === undefined || !Number.isSafeInteger(startedAt) || startedAt <= evidenceAfter
       || (endedAt !== undefined && (!Number.isSafeInteger(endedAt) || endedAt < startedAt))) continue;
-    outcomes.push({ command: run.command, startedAt: new Date(startedAt).toISOString(), endedAt, dirs, passed, evidenceAfter });
+    for (const command of checks) {
+      const scopeDirs = matchingCheckDirs(command, run, dirs, top, checkCwds && Object.hasOwn(checkCwds, command) ? checkCwds[command] : undefined);
+      if (scopeDirs) outcomes.push({ command, startedAt: new Date(startedAt).toISOString(), endedAt, dirs: scopeDirs, passed, evidenceAfter });
+    }
   }
   return outcomes;
 }
@@ -2873,10 +2951,14 @@ function survivingChecks<T extends CheckOutcome>(
   };
 }
 
-function acceptedCheckEvidence(row: CheckedResolveRecord) {
-  const accepted = row.acceptedOutcomes ?? [];
-  const legacy = row.acceptedLegacy ?? (accepted.length === 0 && row.acceptanceRun ? [row.acceptanceRun] : []);
-  return { accepted, legacy };
+function acceptedCheckEvidence(row: CheckedResolveRecord, root: string, testInputEditAfter = row.testInputEditAfter ?? -Infinity) {
+  const recorded = row.acceptedOutcomes ?? [];
+  const old = row.acceptedLegacy ?? (recorded.length === 0 && row.acceptanceRun ? [row.acceptanceRun] : []);
+  return {
+    hasEvidence: recorded.length > 0 || old.length > 0,
+    accepted: recorded.filter(run => Date.parse(run.startedAt) > testInputEditAfter && matchesDeclaredOrigin(run.command, run.dirs, root)),
+    legacy: old.filter(run => Date.parse(run.startedAt) > testInputEditAfter && !leadingCd(run.command, root)),
+  };
 }
 
 // Once a matching blob set has evidence, later timestamp-only writes cannot erase a failure on it.
@@ -2899,14 +2981,14 @@ function gateCheckEvidence(records: CrossReviewLedgerRecord[], runs: readonly Se
   const affected = new Map(changes.map(({ path, blob }) => [path, blob]));
   const rootOf = reviewRoots(records);
   const recorded = recordedFailuresInRoot(records, rootOf, pathKey(root));
-  for (const record of passedResolvesInRoot(records, root, rootOf, recorded)) {
-    const files = record.files.filter(({ path, blob }) => affected.get(path) === blob);
-    if (files.length === 0 || !record.files.some(({ path }) => isCodeFile(path))) continue;
-    const { accepted, legacy } = acceptedCheckEvidence(record as CheckedResolveRecord);
+  for (const { record, files: covered, evidence } of resolveCoverageInRoot(records, root, rootOf, recorded)) {
+    if (!evidence?.hasEvidence) continue;
+    const files = covered.filter(({ path, blob }) => affected.get(path) === blob);
+    if (!files.length) continue;
+    const { accepted, legacy } = evidence;
     const checks = [...new Set([...accepted, ...legacy].map(({ command }) => command))];
-    if (!checks.some(check => failed.some(run => run.command === check))) continue;
     const after = latestChange(root, [...record.files, ...(record.inputs ?? [])].map(({ path }) => path));
-    const failures = checkOutcomes(failed, checks, after, root, matchingFailureCutoff(after, accepted, legacy)).filter(run => !run.passed);
+    const failures = checkOutcomes(failed, checks, after, root, matchingFailureCutoff(after, accepted, legacy), (record as CheckedResolveRecord).checkCwds).filter(run => !run.passed);
     if (failures.length === 0) continue;
     const surviving = survivingChecks([...accepted, ...failures], legacy, recorded.get(acceptanceBinding(record)));
     if (surviving.outcomes.length || surviving.legacy.length) continue;
@@ -2917,7 +2999,7 @@ function gateCheckEvidence(records: CrossReviewLedgerRecord[], runs: readonly Se
   if (revoked.size === 0) return { records };
   return {
     // Drop coverage without discarding failures this row recorded for other passes.
-    records: records.map(record => record.type === "cross-review-resolve" && revoked.has(record) ? { ...record, pass: false } : record),
+    records: records.map(record => record.type === "cross-review-resolve" && revoked.has(record) ? { ...record, [maskedPass]: true } : record),
     retry: { paths, message: `A declared cross-review check failed after the previous success. Rerun ${[...commands].map(command => `\`${command}\``).join(" or ")} in bash (exit 0), then resolve the existing cross_review chain again before publishing.` },
   };
 }
@@ -3099,7 +3181,7 @@ const LIMIT_WAIVER_DECISION = "the user's standing decision (2026-11-09 provider
 const RESOLVE_HINT = "call cross_review {action:\"resolve\", reviewId, resolutions:[{id, status:fixed|refuted|limit, evidence}]} covering every finding of the whole chain";
 // 10-30 UpkeepCollector는 non-probe 라운드를 다 쓴 체인에 finding이 남자 Main 전용 resolve 안내만 받고 남은 일을 둔 채 partial로 끝났다.
 const MAKER_REPORT = "report the reviewId chain (newest last) to Main with a proposed status fixed|refuted|limit and evidence for every finding of the whole chain (resolve is Main-only)";
-const AFTER_CODE_LIMIT = "For any code changed since the last code review, finish the focused checks and record each path and its evidence for unreviewedAcknowledgements.";
+const AFTER_CODE_LIMIT = "For code or a bound test input changed since the last review, finish the focused checks and record each path and its evidence for unreviewedAcknowledgements.";
 
 function describeNext(state: NextState): string {
   if (!state.passable && state.limitFailures.length > 0 && state.uncoveredFailures.length > 0) {
@@ -3143,6 +3225,26 @@ function describeNext(state: NextState): string {
 function withInputWarning(next: string, skippedInputs: readonly { path: string; reason: string }[]): string {
   if (skippedInputs.length === 0) return next;
   return `${next} WARNING: ${skippedInputs.length} declared input(s) were NOT bound to this review (${skippedInputs.map((item) => item.path).join(", ")}; see skippedInputs): later changes to them will not re-open the pass.`;
+}
+
+/** Notice only explicit path words; a warning is not evidence about what a script reads. */
+function inputsUsedByChecks(inputs: readonly CrossReviewFile[], checks: readonly string[], root: string, cwd: string): string[] {
+  if (!inputs.length) return [];
+  const names = new Set<string>();
+  for (const check of checks) {
+    let start = cwd;
+    for (const step of check.split("&&")) {
+      const dirs = commandDirs(step, start) ?? [start];
+      const words = step.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? [];
+      for (const word of words) {
+        const value = word.replace(/^--[\w-]+=/, "").replace(/^(["'])(.*)\1$/, "$2");
+        if (!value) continue;
+        names.add(resolve(dirs.at(-1)!, value));
+      }
+      if ((words[0] === "cd" || words[0] === "pushd") && dirs[1]) start = dirs[1];
+    }
+  }
+  return inputs.filter(({ path }) => isTestFile(path) || names.has(resolve(root, path))).map(({ path }) => path);
 }
 
 /**
@@ -3685,6 +3787,10 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     throw new CrossReviewRefusal("A probe round cannot declare new checks: the reviewer judges checks only on a code review round. Declare them on a new review.");
   }
   const checks = acceptedChecks(input.checks, inheritedChecks, { root, cwd: deps.cwd });
+  const checkCwds: CheckCwds = Object.assign(Object.create(null),
+    (chain.at(-1) as CheckedRecord | undefined)?.checkCwds,
+    Object.fromEntries(checks.filter(check => !inheritedChecks.includes(check))
+      .map(check => [check, relative(root, realOf(deps.cwd) ?? deps.cwd)])));
   const allPaths = new Set([...chainPaths(chain), ...reviewedFiles.map((file) => file.path)]);
   const observed = await deps.observedAuthors?.(new Set([...allPaths].map((path) => resolve(root, path))));
   const authors = [...new Set([...input.authors, ...(observed?.authors ?? [])])];
@@ -3694,9 +3800,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     else if (needed.some((lane) => !families.includes(lane)))
       throw new CrossReviewRefusal("An observed editor needs a reviewer outside this chain. Start a new review for the current files.");
   }
-  const codeGate = [...allPaths].some(isCodeFile);
+  const codeGate = classifiesFindings(allPaths);
   const outcomes = !probeRound && checks.length > 0 && input.sessionRuns?.length
-    ? checkOutcomes(input.sessionRuns, checks, latestChange(root, [...allPaths, ...inputEntries.map(({ path }) => path)]), root)
+    ? checkOutcomes(input.sessionRuns, checks, latestChange(root, [...allPaths, ...inputEntries.map(({ path }) => path)]), root, undefined, checkCwds)
     : [];
   const acceptanceRuns = survivingChecks(outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
   const mtimeOf = (path: string): number | undefined => { try { return statSync(join(root, ...path.split("/"))).mtimeMs; } catch { return undefined; } };
@@ -3883,7 +3989,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     authors, ...(deps.mainModel && authors.some((author) => author.trim().toLowerCase() === "main") ? { mainModel: deps.mainModel } : {}),
     highRisk: input.highRisk === true, triggers: [...triggers].sort(),
     files: reviewedFiles, ...(boundInputs?.length ? { inputs: boundInputs } : {}), skipped, ...(redacted.length > 0 ? { redacted } : {}), reviewers, findings, ...(probeRound ? { probeResults: probeMeta, verdicts } : {}), snapshotDir, passable,
-    ...(checks.length > 0 ? { checks } : {}), ...(outcomes.length > 0 ? { checkOutcomes: outcomes } : {}), ...(supersedes ? { supersedes } : {}),
+    ...(checks.length > 0 ? { checks, checkCwds } : {}), ...(outcomes.length > 0 ? { checkOutcomes: outcomes } : {}), ...(supersedes ? { supersedes } : {}),
   };
   if (!deps.append(record)) throw new Error(`The review ran but could not be recorded in the routing ledger (${reviewId}); it cannot be resolved. Re-run it.`);
   // 2026-10-29 전 자문이 앞 라운드에 늦게 붙은 옛 체인의 자문 finding. 이번 라운드 프롬프트의 앞 지적에도 들어갔고, resolve에서 다른 finding처럼 닫아야 한다.
@@ -3901,6 +4007,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       uncoveredFailures.push(`${reviewer.family} (${reviewer.status}${reviewer.error ? `: ${reviewer.error.slice(0, 120)}` : ""})`);
     }
   }
+  const mutableInputs = inputsUsedByChecks(boundInputs ?? [], checks, root, deps.cwd);
   return {
     reviewId, round, reviewers: reviewers.map((reviewer) => ({
       family: reviewer.family, model: reviewer.model, status: reviewer.status, elapsedSec: Math.round(reviewer.elapsedMs / 1000),
@@ -3923,7 +4030,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       uncoveredFailures,
       heldFindings: roundCap?.heldFindings ?? [],
       chainFindings: chainBlocking.length,
-    }), skippedInputs), ...(earlierAdvisoryFindings.length > 0 ? [`NOTE: earlier rounds of this chain also carry late advisory finding(s) ${earlierAdvisoryFindings.map((item) => item.id).join(", ")} recorded before the advisory reviewer was removed (see earlierAdvisoryFindings); resolve must close them like any other finding.`] : []), ...(sentDocs.length > 0 ? [`NOTE: doc file(s) ${sentDocs.map((target) => target.path).join(", ")} are not gate targets (docs and records are never covered by a pass), so they were taken out of files and sent as reference context only (docsMovedToReferences). Reviewers report no findings on them.`] : []), ...(policyExcluded.length > 0 ? [`WARNING: ${policyGuidance(policyExcluded)}`] : []), ...(policyReferences.length > 0 ? [`NOTE: reference(s) excluded by policy and never sent: ${policyReferences.join(", ")}.`] : [])].join(" "),
+    }), skippedInputs), ...(mutableInputs.length > 0 ? [`WARNING: bound inputs (${mutableInputs.join(", ")}) normally cannot be edited after review. Put tests and other files you may change for a declared check in files instead.`] : []), ...(earlierAdvisoryFindings.length > 0 ? [`NOTE: earlier rounds of this chain also carry late advisory finding(s) ${earlierAdvisoryFindings.map((item) => item.id).join(", ")} recorded before the advisory reviewer was removed (see earlierAdvisoryFindings); resolve must close them like any other finding.`] : []), ...(sentDocs.length > 0 ? [`NOTE: doc file(s) ${sentDocs.map((target) => target.path).join(", ")} are not gate targets (docs and records are never covered by a pass), so they were taken out of files and sent as reference context only (docsMovedToReferences). Reviewers report no findings on them.`] : []), ...(policyExcluded.length > 0 ? [`WARNING: ${policyGuidance(policyExcluded)}`] : []), ...(policyReferences.length > 0 ? [`NOTE: reference(s) excluded by policy and never sent: ${policyReferences.join(", ")}.`] : [])].join(" "),
   };
 }
 
@@ -3933,7 +4040,7 @@ export interface UnreviewedAcknowledgement { path: string; blob: string; evidenc
 export interface ResolveInput {
   reviewId: string;
   resolutions: { id: string; status: string; evidence: string }[];
-  /** 더 돌릴 non-probe 라운드가 없는 체인에서만 받는다: 마지막 라운드 뒤에 바뀐 코드 파일마다 그 내용에 대해 한 검사를 근거로 적는다. */
+  /** 마지막 라운드 뒤에 바뀐 코드나 묶인 테스트 입력마다 현재 내용에 실행한 검사를 적는다. 더 돌릴 non-probe 라운드가 없을 때 받는다. */
   unreviewedAcknowledgements?: { path: string; evidence: string }[];
   /** 검토 라운드가 선언한 check만 통과 근거가 된다. 여기에는 그중 하나만 줄 수 있고 새 check는 거절한다(reviewer가 그 check를 판단한 적이 없다). */
   checks?: string[];
@@ -3980,8 +4087,8 @@ const STATUSES = new Set<CrossReviewResolution["status"]>(["fixed", "refuted", "
 const UNSHOWABLE_SKIP = /^(?:binary file|private key block excluded|secret-looking path excluded|cannot be reviewed by policy)/;
 
 /**
- * 체인(1회차~reviewId)의 모든 finding에 근거 있는 판정이 있어야 통과다. 판정은 여러 번에 나눠 보낼 수 있고 같은 id는 나중 것이
- * 이긴다. 통과 지문은 resolve 시점 파일 내용의 git blob이며, 통과하지 못한 resolve도 기록하되 아무것도 덮지 않는다.
+ * 차단 지적의 판정은 여러 번에 나눠 보낼 수 있고 같은 id는 나중 것이 이긴다. 실패한 resolve는 같은 경로와 blob을 기록한
+ * 이 체인의 이전 통과를 거둔다. 통과는 resolve 시점의 git blob과 확인한 입력에 묶인다.
  */
 export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promise<ResolveResult> {
   const records = deps.readAll();
@@ -4005,17 +4112,56 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   // 코드 체인은 검토 라운드가 선언한 check가 현재 내용에 exit 0으로 돈 실행이 있어야 통과한다: 검토 라운드가 기록한 실행(그 뒤 내용이 그대로일 때)이나 이 세션의 실행.
   // resolve는 check를 더하지 못한다: reviewer가 판단하지 않은 더 약한 명령으로 바꿔 통과시키는 것을 막는다.
   const checks = acceptedChecks(undefined, chain.filter((item) => !item.probeResults?.length).flatMap((item) => (item as CheckedRecord).checks ?? []));
+  const checkCwds = (head as CheckedRecord).checkCwds;
   if ((input.checks ?? []).some((check) => !checks.includes(check.replace(/^[ \t]+|[ \t]+$/g, "")))) {
     throw new CrossReviewRefusal(`resolve cannot add acceptance checks: only checks declared on a review round of this chain count, because the reviewer judged them. ${checks.length > 0 ? `Reviewed checks: ${checks.map((check) => `\`${check}\``).join(", ")}. Run one of them after the last edit and resolve without new checks.` : "No review round of this chain declared a check: declare it on a new review."}`);
   }
   const boundInputs = head.inputs ?? [];
-  const inputBinding = fileBinding(boundInputs);
   const inputPaths = boundInputs.map(({ path }) => path);
-  const staleInputs = inputPaths.length > 0 && changedInputs(boundInputs, await currentInputBlobs(deps.exec, git, root, inputPaths)).length > 0;
+  const currentInputs = inputPaths.length ? await currentInputBlobs(deps.exec, git, root, inputPaths) : new Map<string, string>();
+  const testInputChanges = new Map<string, string>();
+  for (const { path, blob } of boundInputs) {
+    const current = currentInputs.get(path);
+    if (current !== blob && current && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(current) && isTestFile(path)) testInputChanges.set(path, current);
+  }
+
+  const unreviewedChanges = files.filter(({ path, blob }) => lastSeen.get(path) !== blob)
+    .map(({ path, blob }) => ({ path, state: blob === DELETED_BLOB ? "deleted" as const : "changed" as const }));
+  const unusable = chain.every(({ passable }) => passable) ? undefined : "A required reviewer answer in this chain was unparsable or failed; the chain can never pass. Start a new review.";
+  const roundLeft = !unusable && deltaBlockReason(chain) === undefined;
+  const codeHead = chain.findLast((record) => record.files.length > 0) ?? head;
+  const unshowable = new Set(codeHead.skipped.filter((item) => UNSHOWABLE_SKIP.test(item.reason)).map((item) => item.path));
+  const codeUnreviewed = unreviewedChanges.filter(({ path }) => isCodeFile(path)).map(({ path }) => path);
+  const candidates = new Map([...testInputChanges, ...codeUnreviewed.map(path => [path, blobs.get(path)!] as const)]);
+  const acknowledgements = new Map<string, UnreviewedAcknowledgement>();
+  const chainIds = new Set(chain.map(record => record.reviewId));
+  const canAcknowledge = (path: string) => !roundLeft || unshowable.has(path);
+  for (const row of records) {
+    if (row.type !== "cross-review-resolve" || !chainIds.has(row.reviewId)) continue;
+    for (const ack of (row as ResolvePass).unreviewedAcknowledgements ?? []) {
+      if (ack.evidence && canAcknowledge(ack.path) && candidates.get(ack.path) === ack.blob) acknowledgements.set(ack.path, ack);
+    }
+  }
+  const rejectedAcknowledgements: { path: string; reason: string }[] = [];
+  for (const item of input.unreviewedAcknowledgements ?? []) {
+    const path = item.path?.trim() ?? "";
+    const evidence = item.evidence?.trim() ?? "";
+    const blob = candidates.get(path);
+    if (!blob) rejectedAcknowledgements.push({ path, reason: "not a changed code file the reviewer never saw or a changed regular bound test input" });
+    else if (!evidence) rejectedAcknowledgements.push({ path, reason: "evidence is required and must not be empty" });
+    else if (!canAcknowledge(path)) rejectedAcknowledgements.push({ path, reason: `round(s) are left in this chain: run cross_review review with previousReviewId=${head.reviewId} so the reviewer sees this change; an acknowledgement is allowed only when no further non-probe round can be run` });
+    else acknowledgements.set(path, { path, blob, evidence });
+  }
+  const candidateInputs = boundInputs.map(input =>
+    testInputChanges.has(input.path) && acknowledgements.has(input.path) ? { path: input.path, blob: acknowledgements.get(input.path)!.blob } : input);
+  const reboundInputs = candidateInputs.filter((input, index) => input !== boundInputs[index]);
+  const testInputPaths = inputPaths.filter(isTestFile);
+  const newestInputEdit = testInputPaths.length ? latestChange(root, testInputPaths) : -Infinity;
+  const inputBinding = fileBinding(candidateInputs);
+  const staleInputs = changedInputs(candidateInputs, currentInputs).length > 0;
   let own: CheckOutcome[] = [];
   const outcomes: ScopedOutcome[] = [];
   const legacy: AcceptedOutcome[] = [];
-  const chainIds = new Set(chain.map(record => record.reviewId));
   if (checks.length && !staleInputs) {
     const binding = fileBinding(files);
     const seen = new Map<string, string>();
@@ -4027,28 +4173,31 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       // Cumulative review coverage does not establish all of those blobs were present during a failed round.
       const sameFailureBinding = runs.some(run => !run.passed) && fileBinding(item.files) === binding;
       for (const run of runs) {
-        if ((run.passed || sameFailureBinding) && checks.includes(run.command)) outcomes.push({ ...run, from: item.reviewId });
+        if ((run.passed || sameFailureBinding) && checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) outcomes.push({ ...run, from: item.reviewId });
       }
-      for (const run of item.acceptanceRuns ?? []) if (checks.includes(run.command)) legacy.push({ ...run, from: item.reviewId });
+      for (const run of item.acceptanceRuns ?? []) if (checks.includes(run.command) && !leadingCd(run.command, root)) legacy.push({ ...run, from: item.reviewId });
     }
     for (const item of records) {
-      if (item.type !== "cross-review-resolve" || !chainIds.has(item.reviewId)
-        || fileBinding(item.inputs ?? []) !== inputBinding || fileBinding(item.files) !== binding) continue;
+      if (item.type !== "cross-review-resolve" || !chainIds.has(item.reviewId) || fileBinding(item.files) !== binding) continue;
       const row = item as CheckedResolveRecord;
-      if (!row.checkOutcomes && !row.acceptedOutcomes && !row.acceptedLegacy && row.pass === true && row.acceptanceRun && checks.includes(row.acceptanceRun.command)) legacy.push(row.acceptanceRun);
-      for (const run of row.checkOutcomes ?? []) if (checks.includes(run.command)) outcomes.push({ ...run, from: "resolve-session" });
+      if (fileBinding(row.checkInputs ?? row.inputs ?? []) !== inputBinding) continue;
+      if (!row.checkOutcomes && !row.acceptedOutcomes && !row.acceptedLegacy && row.pass === true && row.acceptanceRun
+          && checks.includes(row.acceptanceRun.command) && !leadingCd(row.acceptanceRun.command, root)) legacy.push(row.acceptanceRun);
+      for (const run of row.checkOutcomes ?? []) if (checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) outcomes.push({ ...run, from: "resolve-session" });
     }
     const after = latestChange(root, [...paths, ...inputPaths]);
-    own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy));
+    own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy), checkCwds);
     for (const run of own) outcomes.push({ ...run, from: "resolve-session" });
   }
   const localSurviving = survivingChecks(outcomes, legacy);
-  const binding = acceptanceBinding({ files, inputs: boundInputs });
+  const binding = acceptanceBinding({ files, inputs: candidateInputs });
   const recorded = localSurviving.outcomes.length || localSurviving.legacy.length
     ? recordedFailuresInRoot(records, reviewRoots(records), pathKey(root), binding).get(binding)
     : undefined;
   const surviving = recorded ? survivingChecks(localSurviving.outcomes, localSurviving.legacy, recorded) : localSurviving;
-  const acceptanceRun = [...surviving.legacy, ...surviving.outcomes].reduce<AcceptedOutcome | undefined>(
+  const freshOutcomes = surviving.outcomes.filter(run => Date.parse(run.startedAt) > newestInputEdit);
+  const freshLegacy = surviving.legacy.filter(run => Date.parse(run.startedAt) > newestInputEdit);
+  const acceptanceRun = [...freshLegacy, ...freshOutcomes].reduce<AcceptedOutcome | undefined>(
     (best, { command, startedAt, from }) => !best || Date.parse(startedAt) > Date.parse(best.startedAt) ? { command, startedAt, from } : best, undefined);
   const withdrawn = new Set<string>();
   for (const [index, probe] of chain.entries()) {
@@ -4105,35 +4254,13 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const unresolved = findings.filter((finding) => !state.has(finding.id));
   const open = unresolved.filter(blocks).map((finding) => finding.id);
   const advisoryOpen = unresolved.filter((finding) => !open.includes(finding.id)).map((finding) => finding.id);
-  const unusable = chain.every((record) => record.passable) ? undefined : "A required reviewer answer in this chain was unparsable or failed; the chain can never pass. Start a new review.";
-
-  // 통과 지문은 resolve 시점 내용이므로, reviewer가 그 경로에서 마지막으로 본 내용과 다른 파일은 reviewer가 보지 못한 수정을 덮는다.
-  // 마지막으로 본 내용은 체인에서 그 경로를 가장 늦게 기록한 라운드의 blob이다. 이어지는 라운드는 계속 없는 경로(이미 검토한 삭제)나 필터로 빠진 경로를 files에서 빼므로 head.files만 보면 검토한 삭제가 새 삭제로 보인다.
-  const unreviewedChanges = files.filter((file) => lastSeen.get(file.path) !== file.blob).map((file) => ({ path: file.path, state: file.blob === DELETED_BLOB ? "deleted" as const : "changed" as const }));
-
-  // 코드 파일(게이트와 같은 isCodeFile)의 미검토 수정은 통과를 막는다. 문서·테스트·생성물은 안내만 한다.
-  // 막힌 것은 다음 라운드로 reviewer에게 보이면 풀린다. 더 돌릴 non-probe 라운드가 없거나 head 라운드가 그 경로를 안전 필터로 건너뛴(다음 라운드도 못 보는) 경우에만 경로별 근거 있는 확인 응답으로 통과한다.
-  const roundLeft = !unusable && deltaBlockReason(chain) === undefined;
-  const codeHead = chain.findLast((record) => record.files.length > 0) ?? head;
-  const unshowable = new Set(codeHead.skipped.filter((item) => UNSHOWABLE_SKIP.test(item.reason)).map((item) => item.path));
-  const codeUnreviewed = new Map(unreviewedChanges.filter((change) => isCodeFile(change.path)).map((change) => [change.path, change] as const));
-  const acknowledgements = new Map<string, UnreviewedAcknowledgement>();
-  const rejectedAcknowledgements: { path: string; reason: string }[] = [];
-  for (const item of input.unreviewedAcknowledgements ?? []) {
-    const path = item.path?.trim() ?? "";
-    const evidence = item.evidence?.trim() ?? "";
-    if (!codeUnreviewed.has(path)) rejectedAcknowledgements.push({ path, reason: "not a code file whose current content the reviewer never saw (see unreviewedChanges)" });
-    else if (!evidence) rejectedAcknowledgements.push({ path, reason: "evidence is required and must not be empty" });
-    else if (roundLeft && !unshowable.has(path)) rejectedAcknowledgements.push({ path, reason: `round(s) are left in this chain: run cross_review review with previousReviewId=${head.reviewId} so the reviewer sees this change; an acknowledgement is allowed only when no further non-probe round can be run` });
-    else acknowledgements.set(path, { path, blob: files.find((file) => file.path === path)!.blob, evidence });
-  }
-  const blocking = [...codeUnreviewed.keys()].filter((path) => !acknowledgements.has(path));
-  const acknowledged = [...acknowledgements.values()];
-  const acceptanceMissing = !paths.some(isCodeFile) || acceptanceRun ? undefined
-    : staleInputs ? "A bound input changed after the review, so no acceptance run covers the reviewed input and current content. Review the current inputs and run a declared check again."
-    : checks.length > 0
+  const blocking = codeUnreviewed.filter((path) => !acknowledgements.has(path));
+  const acknowledged = [...acknowledgements.values()].filter(({ path }) => acceptanceRun || !testInputChanges.has(path));
+  const requiresCheck = paths.some(isCodeFile) || reboundInputs.length > 0;
+  const acceptanceMissing = staleInputs ? "A bound input changed after the review, so no acceptance run covers the reviewed input and current content. Review the current inputs and run a declared check again, or acknowledge a changed regular test input if no further round can be run."
+    : !requiresCheck || acceptanceRun ? undefined : checks.length > 0
       ? `No passing run of a declared check covers the current content of the reviewed files: no pass is recorded. Run \`${checks[0]}\`${checks.length > 1 ? ` (or another declared check: ${checks.slice(1).map((check) => `\`${check}\``).join(", ")})` : ""} in this session after the last edit; it must exit 0. Then resolve again.`
-      : "This chain reviews code but no review round declared an acceptance check, so it can never pass. Start a new review with checks:[\"<the command that proves the acceptance criteria: test, tolerance check or execution>\"], run that command after the last edit, then resolve.";
+      : "This chain requires acceptance evidence but no review round declared an acceptance check, so it can never pass. Start a new review with checks:[\"<the command that proves the acceptance criteria: test, tolerance check or execution>\"], run that command after the last edit, then resolve.";
   const pass = !unusable && open.length === 0 && blocking.length === 0 && !acceptanceMissing;
   const failedOutcomes = outcomes.flatMap(({ from: _from, ...run }) => run.passed ? [] : [run]);
   const invalidatedAcceptance = acceptanceMissing && failedOutcomes.length > 0
@@ -4143,15 +4270,17 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const record: CheckedResolveRecord & { unreviewedAcknowledgements?: UnreviewedAcknowledgement[]; checks?: string[] } = {
     type: "cross-review-resolve", ts: (deps.now?.() ?? new Date()).toISOString(), reviewId: input.reviewId,
     chain: chain.map((item) => item.reviewId), resolutions: accepted, open, pass, files,
-    // 입력은 체인 마지막 라운드가 reviewer에게 보인 blob 그대로 옮긴다(앞 라운드의 입력은 이어받아 다시 읽은 것이다). resolve 시점 내용으로 바꾸지 않는다.
-    ...(head.inputs?.length ? { inputs: head.inputs.map(({ path, blob }) => ({ path, blob })) } : {}),
+    // 묶인 경로는 그대로 두고, 확인 응답을 받은 테스트 입력만 실제 검사한 blob을 기록한다.
+    ...(boundInputs.length ? { inputs: acceptanceRun ? candidateInputs : boundInputs } : {}),
+    ...(!acceptanceRun && !staleInputs && reboundInputs.length && (own.length || failedOutcomes.length) ? { checkInputs: candidateInputs } : {}),
     ...(acknowledged.length > 0 ? { unreviewedAcknowledgements: acknowledged } : {}),
-    ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRun ? { acceptanceRun } : {}),
+    ...(checks.length > 0 ? { checks, checkCwds } : {}), ...(acceptanceRun ? { acceptanceRun } : {}),
     ...(own.length > 0 ? { checkOutcomes: own } : {}),
     ...(failedOutcomes.length > 0 ? { failedOutcomes } : {}),
     ...(invalidatedAcceptance ? { invalidatedAcceptance: true } : {}),
-    ...(pass && surviving.outcomes.length ? { acceptedOutcomes: surviving.outcomes.map(({ from: _from, ...run }) => run) } : {}),
-    ...(pass && surviving.legacy.length ? { acceptedLegacy: surviving.legacy } : {}),
+    ...(pass && requiresCheck && acceptanceRun && testInputPaths.length ? { testInputEditAfter: newestInputEdit } : {}),
+    ...(pass && freshOutcomes.length ? { acceptedOutcomes: freshOutcomes.map(({ from: _from, ...run }) => run) } : {}),
+    ...(pass && freshLegacy.length ? { acceptedLegacy: freshLegacy } : {}),
   };
   if (!deps.append(record)) throw new Error("The resolution could not be recorded in the routing ledger; nothing was saved. Retry.");
   const lateByReview = lateAdvisories(records);
@@ -4160,7 +4289,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     ? (roundLeft
       ? `${blocking.length} code file(s) changed after the last reviewed round (${codeHead.reviewId}) and the reviewer never saw them (${blocking.join(", ")}): no pass is recorded. Run cross_review review with previousReviewId=${head.reviewId} so the reviewer sees the change, then resolve the new round.`
       : `${blocking.length} code file(s) changed after the last reviewed round (${codeHead.reviewId}) and no further code review can be run (${blocking.join(", ")}): no pass is recorded. Resolve again with unreviewedAcknowledgements:[{path, evidence}] for each path, naming the check you ran on that exact content.`)
-    : `${unreviewedChanges.length} file(s) changed after the last reviewed round (${codeHead.reviewId}); the pass records their current content although the reviewer never saw it${acknowledged.length > 0 ? ` (code files acknowledged with evidence: ${acknowledged.map((item) => item.path).join(", ")})` : " (documents/tests/generated files only)"}.`;
+    : `${unreviewedChanges.length} file(s) changed after the last reviewed round (${codeHead.reviewId}); the resolve records their current content although the reviewer never saw it${acknowledged.length > 0 ? ` (acknowledged with evidence: ${acknowledged.map((item) => item.path).join(", ")})` : " (documents/tests/generated files only)"}.`;
   return {
     reviewId: input.reviewId, pass, open, rejected, ...(unusable ? { unusable } : {}), files, ...(record.inputs ? { inputs: record.inputs } : {}), ...(verdicts.length > 0 ? { verdicts } : {}),
     ...(unreviewedChanges.length > 0 ? { unreviewedChanges, unreviewedNote } : {}),

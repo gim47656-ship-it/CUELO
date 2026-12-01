@@ -12,7 +12,7 @@ const corePackage = "@oh-my-pi/pi-coding-agent";
 const patchCommand = [process.execPath, "patches/apply-core-patch.mjs"];
 const coreVersionPattern = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?";
 const coreVersion = new RegExp(`^${coreVersionPattern}$`);
-const suites = ["harness-extensions", "harness-core", "public-notes", "app"];
+const suites = ["harness-extensions", "harness-core", "public-notes", "public-scan", "private-files", "app"];
 const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
 // Keep small runners serial. On larger hosts, overlapping many disk-backed SDK and git
 // fixtures can exhaust the five-second test budget even with no other suite running.
@@ -270,6 +270,159 @@ async function runApp(env, signal) {
     "./Tools/CUELO_Setup/files/subagent-server.test.mjs", "./Tools/CUELO_Setup/files/usage-server.test.js"], root, env, signal);
 }
 
+// prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
+// cache, so this install may use the cache git_finalize keeps between candidates.
+async function installDependencies(env, signal, installCache) {
+  const installEnv = installCache ? { ...env, BUN_INSTALL_CACHE_DIR: installCache } : env;
+  await run(["bun", "install", "--frozen-lockfile", "--backend=copyfile"], root, installEnv, signal);
+}
+
+/** `tar -t --quoting-style=escape` output as raw (latin1) names: C escapes and octal bytes decoded, one name per line. */
+export function archiveNames(listing) {
+  const letters = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, '"': 34 };
+  return listing.split("\n").filter(Boolean).map((line) =>
+    line.replace(/\\(?:([0-7]{3})|([abfnrtv\\"]))/g, (_, octal, letter) => String.fromCharCode(octal === undefined ? letters[letter] : Number.parseInt(octal, 8))));
+}
+
+/** Published names (raw latin1) that git archive omits because they, or a directory above them, carry export-ignore in the tree. */
+function exportIgnored(names, tree, git) {
+  if (!names.length) return new Set();
+  const asked = new Set();
+  for (const name of names) {
+    const parts = name.split("/");
+    for (let i = 1; i <= parts.length; i += 1) asked.add(parts.slice(0, i).join("/"));
+  }
+  const output = git("check-attr", "-z", "--stdin", `--source=${tree}`, "export-ignore", { input: Buffer.from([...asked].join("\0") + "\0", "latin1") });
+  const fields = output.toString("latin1").split("\0");
+  const set = new Set();
+  for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i + 2] === "set") set.add(fields[i]);
+  const ignored = new Set();
+  for (const name of names) {
+    const parts = name.split("/");
+    if (parts.some((_, i) => set.has(parts.slice(0, i + 1).join("/")))) ignored.add(name);
+  }
+  return ignored;
+}
+
+// publish-public.yml "Build public tree" + "Refuse personal-looking strings": the same file selection,
+// scanned on the staged blobs (git archive of the index tree, as the workflow archives HEAD) with the staged .publicignore.
+// The mirror has no .publicignore in its index and already is the published tree.
+async function runPublicScan(env, signal) {
+  try {
+    await scanPublished(env, signal);
+  } catch (error) {
+    if (signal.aborted || /^(?:public content scan|public-scan tool error|\.publicignore is missing)/.test(error.message)) throw error;
+    throw new Error(`public-scan tool error: ${error.message.split("\n")[0]}`);
+  }
+}
+
+async function scanPublished(env, signal) {
+  // Names stay bytes: git archive keeps non-UTF-8 file names as they are.
+  const git = (...args) => {
+    const options = typeof args.at(-1) === "object" && !Array.isArray(args.at(-1)) ? args.pop() : {};
+    return execFileSync("git", args, { cwd: root, env, maxBuffer: 256 * 1024 * 1024, ...options });
+  };
+  const split = (buffer) => buffer.toString("latin1").split("\0").filter(Boolean);
+  if (!split(git("ls-files", "-z", "--", ".publicignore")).length) {
+    // A mirror has neither file anywhere; a private checkout that lost .publicignore still has one of them in the index or in HEAD.
+    const indexed = split(git("ls-files", "-z", "--", ".github/workflows/publish-public.yml")).length > 0;
+    let committed = false;
+    try { committed = split(git("ls-tree", "-z", "--name-only", "HEAD", "--", ".publicignore", ".github/workflows/publish-public.yml")).length > 0; } catch { /* no HEAD yet */ }
+    if (indexed || committed) throw new Error(".publicignore is missing from the index: the mirror file selection is unknown");
+    console.log("skipped: .publicignore absent (public mirror)");
+    return;
+  }
+  const indexTree = git("write-tree").toString("utf8").trim();
+  const scratch = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-public-scan-"));
+  const ignoreFile = join(scratch, "publicignore");
+  writeFileSync(ignoreFile, git("show", ":.publicignore"));
+  const hidden = new Set(split(git("ls-files", "-z", "-ci", `--exclude-from=${ignoreFile}`)));
+  // `<mode> <type> <sha>\t<path>`; gitlinks (160000) are submodule pointers, which the mirror receives as an empty directory at most.
+  const published = split(git("ls-tree", "-r", "-z", indexTree)).filter((entry) => !entry.startsWith("160000 "))
+    .map((entry) => entry.slice(entry.indexOf("\t") + 1)).filter((path) => !hidden.has(path));
+  try {
+    // Scan exactly what git archive ships: export-ignore attributes drop paths from the archive, as in the publish workflow.
+    const archive = join(scratch, "index.tar");
+    const exported = join(scratch, "tree");
+    mkdirSync(exported);
+    const tool = async (program, args, options = {}) => {
+      const failure = await runChild(program, args, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"], ...options }, signal);
+      signal.throwIfAborted();
+      if (failure) throw new Error(`public-scan tool error: ${program} ${args[0]}: ${failure}`);
+    };
+    const out = openSync(archive, "w");
+    try {
+      await tool("git", ["archive", "--format=tar", indexTree], { stdio: ["ignore", out, "inherit"] });
+    } finally { closeSync(out); }
+    const inArchive = new Set(archiveNames(execFileSync("tar", ["-tf", archive, "--quoting-style=escape"], { env, maxBuffer: 256 * 1024 * 1024 }).toString("latin1")));
+    const missing = published.filter((path) => !inArchive.has(path));
+    // Only export-ignore may drop a published file from the archive; anything else would be skipped silently.
+    const ignored = exportIgnored(missing, indexTree, git);
+    const lost = missing.filter((path) => !ignored.has(path));
+    if (lost.length) throw new Error(`public-scan tool error: ${lost.length} published file(s) are absent from the archive without export-ignore, e.g. ${JSON.stringify(Buffer.from(lost[0], "latin1").toString("utf8"))}`);
+    const extracted = published.filter((path) => inArchive.has(path));
+    const list = join(scratch, "names");
+    writeFileSync(list, Buffer.from(extracted.join("\0") + "\0", "latin1"));
+    await tool("tar", ["-xf", archive, "-C", exported, "--null", "--verbatim-files-from", "-T", list]);
+    // The mirror runs `git add -A` on the extracted tree, so the published .gitignore files drop their matches too. Only the
+    // tree's own ignore files count: no user/global ignore file, core.excludesFile, info/exclude or template is read.
+    const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:GIT_|XDG_CONFIG_HOME$)/i.test(name)));
+    Object.assign(clean, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+    execFileSync("git", ["init", "-q", "--template="], { cwd: exported, env: clean });
+    const kept = new Set(split(execFileSync("git", ["ls-files", "-z", "--others", "--exclude-per-directory=.gitignore"], { cwd: exported, env: clean, maxBuffer: 256 * 1024 * 1024 })));
+    const scanned = extracted.filter((path) => kept.has(path));
+    // NUL-separated end to end: names with newlines, spaces, dashes or non-ASCII bytes stay intact.
+    const names = Buffer.from(scanned.join("\0") + "\0", "latin1");
+    console.log(`$ python3 .github/scripts/public-content-scan.py <index tree> (${scanned.length} of ${published.length} published files; ${missing.length} export-ignored, ${extracted.length - scanned.length} gitignored)`);
+    // The scanner exits 1 both for findings and for a crash (a Python traceback); findings are told apart by their report header.
+    const result = await new Promise((done) => {
+      const child = spawn("python3", [join(root, ".github/scripts/public-content-scan.py"), exported], { cwd: exported, env, stdio: ["pipe", "pipe", "pipe"] });
+      const chunks = { out: [], err: [] };
+      child.stdout.on("data", (chunk) => chunks.out.push(chunk));
+      child.stderr.on("data", (chunk) => chunks.err.push(chunk));
+      child.on("error", (error) => done({ status: error.message, out: "", err: "" }));
+      child.on("close", (code) => done({ status: code, out: Buffer.concat(chunks.out).toString("utf8"), err: Buffer.concat(chunks.err).toString("utf8") }));
+      child.stdin.on("error", () => {});
+      child.stdin.end(names);
+    });
+    signal.throwIfAborted();
+    process.stdout.write(result.out);
+    process.stderr.write(result.err);
+    if (result.status === 0) return;
+    if (result.status === 1 && result.out.includes("Refusing to publish: personal-looking strings")) throw new Error("public content scan: personal-looking strings found (listed above)");
+    throw new Error(`public-scan tool error: python3 scan exited ${result.status}: ${result.err.trim().split("\n").at(-1) ?? ""}`);
+  } catch (error) {
+    // Everything that is not a content finding is a tool failure, never a finding.
+    if (error.message.startsWith("public content scan:") || error.message.startsWith("public-scan tool error:") || signal.aborted) throw error;
+    throw new Error(`public-scan tool error: ${error.message.split("\n")[0]}`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** An empty list must never reach `node --test`, which would then discover unrelated tests. */
+export function evalsPlan(files, privateCheckout) {
+  if (files.length) return { action: "run", files };
+  return privateCheckout
+    ? { action: "fail", message: "no evals/*.test.mjs found in a private checkout" }
+    : { action: "skip", message: "skipped: no evals/*.test.mjs (public mirror)" };
+}
+
+// ci.yml private-file job steps that have no other local counterpart (all under a minute).
+async function runPrivateFiles(env, signal, installCache) {
+  await run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal);
+  const plan = evalsPlan(globSync("evals/*.test.mjs", { cwd: harness }).sort(), existsSync(join(root, ".publicignore")));
+  if (plan.action === "fail") throw new Error(plan.message);
+  if (plan.action === "skip") console.log(plan.message);
+  else await run([process.execPath, "--test", ...plan.files], harness, env, signal);
+  await run([process.execPath, "--test", ".github/scripts/ci-eval-scope.test.mjs", ".github/scripts/ci-scope.test.mjs", ".github/scripts/pre-push-scan.test.mjs", ".github/scripts/public-scan-suite.test.mjs"], root, env, signal);
+  if (existsSync(join(root, ".publicignore"))) {
+    // finalize-selection.test.ts imports the finalize runner, which needs installed dependencies (a publication candidate has none).
+    await installDependencies(env, signal, installCache);
+    await run(["bun", "test", "./.github/scripts/ci-paths.test.mjs", "./.github/scripts/paths-filter.test.ts", "./.github/scripts/finalize-selection.test.ts"], root, env, signal);
+  } else console.log("skipped: .publicignore absent (public mirror): push path filter tests");
+}
+
 async function main(args) {
   const selected = parseSuites(args);
   if (!selected.length) {
@@ -303,11 +456,15 @@ async function main(args) {
           console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
           continue;
         }
+        if (suite === "public-scan" || suite === "private-files") {
+          await (suite === "public-scan" ? runPublicScan(env, signal) : runPrivateFiles(env, signal, installCache));
+          console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
+          continue;
+        }
+        // Mirror condition (public CI has one commit): fail fast, before the install, on a core test that needs private history.
+        if (suite === "harness-core") await run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal);
         if (!sourcePrepared) {
-          // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
-          // cache, so this install may use the cache git_finalize keeps between candidates.
-          const installEnv = installCache ? { ...env, BUN_INSTALL_CACHE_DIR: installCache } : env;
-          await run(["bun", "install", "--frozen-lockfile", "--backend=copyfile"], root, installEnv, signal);
+          await installDependencies(env, signal, installCache);
           await run(["bun", "run", "prepare:source"], root, env, signal);
           sourcePrepared = true;
         }
@@ -329,7 +486,7 @@ async function main(args) {
       } catch (error) {
         process.exitCode = signal.aborted ? 128 + osConstants.signals[signal.reason.signal] : 1;
         console.error(`=== ${suite}: failed (${((performance.now() - start) / 1000).toFixed(1)}s): ${error.message} ===`);
-        if ((!sourcePrepared && suite !== "public-notes") || signal.aborted) break;
+        if ((!sourcePrepared && !["public-notes", "public-scan", "private-files"].includes(suite)) || signal.aborted) break;
       }
     }
   } finally {

@@ -137,4 +137,41 @@ describe("restart notice gate", () => {
     expect(await maker.bash(SYSTEMD_RUN)).toBeUndefined();
     expect(await maker.bash(SYSTEMD_RUN)).toBeUndefined();
   });
+
+  test("relative script paths resolve against earlier literal cd/pushd; unknown cd fails toward announcing", () => {
+    const live = "Tools/CUELO_Setup/wsl/update.sh";
+    expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup/wsl && ./update.sh r")).toBe(live);
+    expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup && bash wsl/update.sh r")).toBe(live);
+    expect(liveRestartTarget("pushd /home/user/cuelo-run/Tools/CUELO_Setup/wsl && ./update.sh r")).toBe(live);
+    expect(liveRestartTarget("cd /home/user/cuelo-run && cd Tools/CUELO_Setup/wsl && ./update.sh")).toBe(live);
+    expect(liveRestartTarget('cd "$X" && ./update.sh')).toBe(live);
+    expect(liveRestartTarget("cd wsl && ./update.sh r")).toBe(live);
+    expect(liveRestartTarget('cd "$X" && bash wsl/./update.sh r')).toBe(live);
+    expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup/wsl && bash -c 'cd /tmp' && ./update.sh r")).toBe(live);
+    expect(liveRestartTarget("cd Tools && bash CUELO_Setup/wsl/update.sh")).toBe(live);
+    expect(liveRestartTarget("cd /tmp && bash -c 'cd /repo/Tools/CUELO_Setup/wsl && ./update.sh'")).toBe(live);
+    // A parenthesized cd does not leak out, in either direction.
+    expect(liveRestartTarget("cd /tmp; (cd /example/Tools/CUELO_Setup/wsl); ./update.sh")).toBeUndefined();
+    expect(liveRestartTarget("cd /example/Tools/CUELO_Setup/wsl; (cd /tmp); ./update.sh")).toBe(live);
+    expect(liveRestartTarget("cd /example/Tools/CUELO_Setup/wsl; (cd /tmp && ./update.sh)")).toBeUndefined();
+    expect(liveRestartTarget("(cd /example/Tools/CUELO_Setup/wsl && ./update.sh)")).toBe(live);
+    expect(liveRestartTarget("cd /example/Tools/CUELO_Setup/wsl && (./update.sh)")).toBe(live);
+    expect(liveRestartTarget("cd /tmp && ./update.sh")).toBeUndefined();
+    expect(liveRestartTarget("cd /tmp && bash wsl/update.sh")).toBeUndefined();
+    expect(liveRestartTarget("./update.sh")).toBeUndefined();
+  });
+
+  test("the reason demands a same-response sentence and the block re-arms after 10 minutes", () => {
+    let clock = 0;
+    const gate = createRestartNoticeGate(() => clock);
+    const command = "bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh r";
+    const reason = gate.check("s", command) ?? "";
+    expect(reason).toContain("cuelo-30141");
+    expect(reason).toContain("running sessions will be interrupted");
+    expect(reason).toContain("Do not claim an earlier announcement");
+    clock = 9 * 60 * 1000;
+    expect(gate.check("s", command)).toBeUndefined();
+    clock = 11 * 60 * 1000;
+    expect(gate.check("s", command)).not.toContain("once per user input");
+  });
 });

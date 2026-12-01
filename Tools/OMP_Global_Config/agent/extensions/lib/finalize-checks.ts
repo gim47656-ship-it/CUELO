@@ -53,8 +53,9 @@ function objectWithKeys(value: unknown, keys: string[]): value is Record<string,
     && Object.keys(value).every((key) => keys.includes(key));
 }
 
+/** "." alone selects every file; any other value is a repository-relative file path or a directory prefix ending in "/". */
 function validPath(value: unknown): value is string {
-  return typeof value === "string" && !/[\\\0\r\n]/.test(value) && !/^[A-Za-z]:/.test(value)
+  return value === "." || typeof value === "string" && !/[\\\0\r\n]/.test(value) && !/^[A-Za-z]:/.test(value)
     && value.replace(/\/$/, "").split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
@@ -85,7 +86,7 @@ function parseConfig(path: string, source: string): Check[] {
       if (typeof name !== "string" || name.trim() !== name || !name || /[\x00-\x1f\x7f]/.test(name) || names.has(name)) {
         throw new Error(`checks[${index}].name must be a unique, non-empty name`);
       }
-      if (!Array.isArray(paths) || paths.length === 0 || !paths.every(validPath)) throw new Error(`check ${name}: paths must contain repository-relative file paths or directory prefixes ending in /`);
+      if (!Array.isArray(paths) || paths.length === 0 || !paths.every(validPath)) throw new Error(`check ${name}: paths must contain "." (every file), repository-relative file paths or directory prefixes ending in /`);
       if (!Array.isArray(command) || command.length === 0 || !command.every((arg) => typeof arg === "string" && !arg.includes("\0")) || !command[0].trim()) {
         throw new Error(`check ${name}: command must be a non-empty argv array with an executable`);
       }
@@ -100,9 +101,10 @@ function parseConfig(path: string, source: string): Check[] {
   }
 }
 
-function matches(paths: readonly string[], file: string): boolean {
+export function matches(paths: readonly string[], file: string): boolean {
   if (process.platform === "win32") file = file.toLowerCase();
   return paths.some((path) => {
+    if (path === ".") return true;
     if (process.platform === "win32") path = path.toLowerCase();
     return path.endsWith("/") ? file.startsWith(path) : file === path;
   });

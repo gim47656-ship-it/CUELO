@@ -2451,7 +2451,8 @@ function nestedScripts(
 
 /** 호출이 놓인 자리. `pipeline`은 `<스크립트 번호>.<파이프라인 번호>`이고 `|`로 이어진 호출끼리만 같다. `after`는 그 파이프라인이 끝난
  * 바로 다음 세그먼트(같은 스크립트 안, `rc=$?`처럼 호출이 없는 세그먼트 포함)의 낱말이며, 없으면 빈 배열이다. */
-type InvocationPlace = { pipeline: string; after: readonly string[] };
+/** `depth`: 그 호출이 속한 세그먼트의 괄호 subshell 깊이(자기 스크립트 안에서, 맨 바깥은 0). */
+type InvocationPlace = { pipeline: string; after: readonly string[]; depth: number };
 
 /**
  * 명령이 실제로 부르는 호출마다 부르는 낱말(따옴표를 벗긴 첫 낱말)·해석한 이름·인자를 넘긴다. 따옴표 안 언급·주석·heredoc 본문의
@@ -2481,7 +2482,7 @@ function walkInvocations(
       }
       let next = index + 1;
       while (tokenized.segments[next]?.separatorBefore === "|") next += 1;
-      const place = { pipeline: `${visitId}.${group}`, after: tokenized.segments[next]?.tokens.map((token) => token.value) ?? [] };
+      const place = { pipeline: `${visitId}.${group}`, after: tokenized.segments[next]?.tokens.map((token) => token.value) ?? [], depth: segment.depth };
       const invocation = resolveInvocation(segment.tokens);
       nestedScripts(segment, invocation, tokenized.segments[index - 1]).forEach((script) => descend(script, outer ?? place));
       if (!invocation) return;
@@ -2510,7 +2511,7 @@ export function invokedCommands(command: string): string[] {
   return invoked;
 }
 
-type CommandLine = { word: string; args: string[]; pipeline: string; after: readonly string[]; outer: InvocationPlace };
+type CommandLine = { word: string; args: string[]; pipeline: string; after: readonly string[]; depth: number; outer: InvocationPlace };
 
 /**
  * 명령이 실제로 부르는 호출마다 부르는 낱말과 인자, 실행 순서대로. 부르는 낱말이 `"$R"`처럼 변수면, 같은 명령에서 앞서 대입한 값마다
@@ -2520,8 +2521,8 @@ type CommandLine = { word: string; args: string[]; pipeline: string; after: read
 export function invokedCommandLines(command: string): CommandLine[] {
   const lines: CommandLine[] = [];
   walkInvocations(command, (word, _name, args, assigned, place, outer) => {
-    lines.push({ word, args, pipeline: place.pipeline, after: place.after, outer });
-    if (word.startsWith("$")) lines.push(...assigned.map((value) => ({ word: value, args, pipeline: place.pipeline, after: place.after, outer })));
+    lines.push({ word, args, pipeline: place.pipeline, after: place.after, depth: place.depth, outer });
+    if (word.startsWith("$")) lines.push(...assigned.map((value) => ({ word: value, args, pipeline: place.pipeline, after: place.after, depth: place.depth, outer })));
   });
   return lines;
 }

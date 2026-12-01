@@ -143,8 +143,9 @@
   is your own model selector (the provider/model you run as - `"main"` is refused in a subagent session, and a first
   round whose authors list no model of your own session's family is refused); pass relevant
   unchanged callers, specs or contracts as `inputs` (bound to the pass) or `references` (context
-  only) instead of adding them as targets. For each first-round finding, fix it and re-run the
-  affected check, refute it with evidence, or document a limit.
+  only). Put tests you may edit to satisfy a declared check in `files`, not `inputs`. Test-only
+  chains use the same blocking-finding rule as code. For each first-round finding, fix it and
+  re-run the affected check, refute it with evidence, or document a limit.
   Order your expensive checks around the review: run the final check set (full run-all suites,
   mutant runs, navigation or launch sweeps) and any N-times stability repeat once, after the
   review chain has converged with no open findings, on the final build with diagnostic
@@ -158,9 +159,9 @@
   blocks a pass and you changed reviewed code. Propose `limit` with evidence for every finding first raised
   after round 1, noting any voluntary fix. Never call `action:"resolve"`; it is Main-only.
   Report the reviewId chain (newest last) and a proposed status and evidence locator for every
-  finding. If code changed and no delta round is available, finish the acceptance work and give
-  Main focused-check evidence for each changed code file's final content to record in
-  `unreviewedAcknowledgements`. Reuse checks with unchanged inputs.
+  finding. If code or a bound test input changed and no delta round is available, finish the
+  acceptance work and give Main focused-check evidence for each changed path's final content
+  to record in `unreviewedAcknowledgements`. Reuse checks only with unchanged inputs.
   `rule://cross-review-procedure` is authoritative. Any model that reviews,
   verifies, or decides a gate in a feature or brief you write comes only from `config.yml`
   `modelRoles` `crossReviewOpenAI` and `crossReviewAnthropic`.

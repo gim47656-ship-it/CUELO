@@ -5,10 +5,11 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, detectMarkers, isCodeFile, isDocFile, isGateTarget, ledgerPath, passedResolvesInRoot, reviewRequirements, reviewSize, sizeRequiresReview, type Exec } from "./lib/cross-review";
+import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, detectMarkers, isCodeFile, isDocFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, reviewRequirements, reviewSize, sizeRequiresReview, type Exec } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
+const VERIFIER_POLICY = "thin-main-verifier-policy";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
 const SWARM_BODY = `Parallelize only independent slices.
@@ -22,6 +23,12 @@ const SMALL_LINES = 30;
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
 const SMALL_GUIDANCE = `Thin Main is SMALL: do small work yourself; dispatch a Maker for the rest. Direct: docs, CHANGELOG, HANDOFF, config values and version bumps, or uncommitted code within ${SMALL_FILES} files and ${SMALL_LINES} changed lines that needs no cross-review (no gate marker, not high-risk). Shell-based repo writes, a 3rd file, the 31st line and gated files go to a Maker (ordered steps; parallelize only independent slices).
 ${SWARM_BODY.split("\n").slice(1).join("\n")}`;
+type VerifierPolicy = "gated" | "conditional";
+const CONDITIONAL_VERIFIER = "Experimental conditional Verifier policy: always dispatch a separate Verifier for HIGH_RISK: yes, trust-boundary changes, external side effects or compatibility-breaking changes. For other gated changes, skip it only if the author's review and focused checks provide execution evidence for every acceptance condition and no integration risk remains. An unverified acceptance condition or remaining integration risk requires a Verifier.";
+const conditionalGuidance = (guidance: string) => guidance.replace(
+  "Also dispatch a separate Verifier: ",
+  `${CONDITIONAL_VERIFIER} Verifier profiles: `,
+);
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string; files: [string, string][] };
 type Call = { toolName: string; input: unknown };
@@ -29,6 +36,10 @@ type Call = { toolName: string; input: unknown };
 function entryData(manager: Manager, type: string): unknown {
   const entry = manager.getBranch().findLast((item) => item.type === "custom" && item.customType === type);
   return entry?.type === "custom" ? entry.data : undefined;
+}
+
+function verifierPolicy(manager: Manager): VerifierPolicy {
+  return (entryData(manager, VERIFIER_POLICY) ?? process.env.OMP_VERIFIER_POLICY) === "conditional" ? "conditional" : "gated";
 }
 
 // An unset or unrecognized OMP_THIN_MAIN returns undefined: Main then uses the default small level and
@@ -198,22 +209,10 @@ function inside(root: string, path: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-// Output sinks of a shell command: redirections and tee operands. Sinks that resolve outside the worktree are neutralised to /dev/null
-// so the ordinary write classifier judges the rest; a sink inside it, or one that cannot be resolved, is a repository write.
-async function shellDecision(call: Call, cwd: string): Promise<string | undefined> {
-  let command = ((call.input ?? {}) as { command?: string }).command ?? "";
-  const sinks = [...command.matchAll(/(?<![<>=])(?:&|\d*)>>?\|?[ \t]*(?![ \t>&=])["']?([^ \t\r\n;&|"']+)|(?:^|[;&|\n])\s*tee\b([^;&|\n]*)/g)];
-  if (sinks.length) {
-    const root = (await worktree(cwd))?.root ?? cwd;
-    const targets = sinks.flatMap((sink) => sink[1] ? [sink[1]] : (sink[2] ?? "").trim().split(/\s+/).filter((item) => item && !item.startsWith("-")));
-    for (const target of targets) {
-      if (target === "/dev/null") continue;
-      if (/^[~$]/.test(target) || inside(root, resolve(cwd, target))) return `Main may not write ${target} from the shell; it resolves inside the repository or cannot be resolved.`;
-      command = command.replaceAll(target, "/dev/null");
-    }
-  }
-  return writes({ toolName: "bash", input: { command } }) ? "Main may not use shell/eval to change the repository." : undefined;
-}
+const LITERAL_TEMP_HINT = process.platform === "win32"
+  ? "For throwaway evidence, use a literal drive-absolute path under the system temp directory, with forward slashes."
+  : "For throwaway evidence, use a literal /tmp path (or an absolute path under the system temp directory), not a relative or computed target.";
+const SMALL_TEMP_REFUSAL = `Main may not use shell/eval to change the repository. ${LITERAL_TEMP_HINT}`;
 
 // Throwaway files: absolute targets under a temp root (os.tmpdir(), /tmp, the session artifact dir) that resolve, symlinks included,
 // outside every Git worktree. Such rm/rmdir/touch/mkdir pieces and redirect/tee sinks are neutralised before Main's write classifier runs.
@@ -323,10 +322,161 @@ async function tempExempt(call: Call, ctx: ExtensionContext): Promise<Call> {
   return { ...call, input: { ...(call.input as object), command: pieces.join("") } };
 }
 
+// SMALL accepts a narrow literal grammar, never expanded shell input. In
+// particular, an earlier segment cannot create a symlink for a later target.
+const SMALL_WORD = /(?:[^\s'"\\$`();&|<>#*?\[\]{}]+|'[^']*'|"(?:[^"\\$`]|\\[^\r\n])*")+/y;
+const SMALL_OPERATOR = /(?:[0-9]+>&[0-9]+|(?:&|[0-9]*)>>?\|?|<>|>&|&&|\|\||[;|\n])/y;
+const READ_COMMANDS = new Set(["cat", "ls", "which", "pwd", "stat", "wc", "head", "tail", "true", "false", ":"]);
+const SMALL_FLAGS = new Map([...RM_FLAGS,
+  ["touch", /^-(?:[acm]+|d|t)$|^--(?:no-create|date(?:=.*)?|time=(?:access|atime|use|modify|mtime))$/],
+  ["truncate", /^-[cos]$|^--(?:no-create|io-blocks|size(?:=.*)?)$/],
+  ["cp", /^-[fnv]+$|^--(?:force|no-clobber|verbose)$/],
+  ["mv", /^-[fnv]+$|^--(?:force|no-clobber|verbose)$/],
+  ["tee", /^-[ai]+$|^--(?:append|ignore-interrupts)$/],
+]);
+type TempTarget = { path: string; recursive?: boolean; directory?: boolean; regular?: boolean; existingFile?: boolean; transferName?: string; sink?: boolean };
+
+function shellTempTargets(command: string): TempTarget[] | undefined {
+  const targets: TempTarget[] = [];
+  let words: string[] = [];
+  const literal = (word: string) => word.replace(/'([^']*)'|"([^"]*)"/g, (_m, single, double) => single ?? double);
+  function finish(): boolean {
+    const [name = "", first = ""] = words;
+    const flags = SMALL_FLAGS.get(name);
+    if (!flags) return !name || READ_COMMANDS.has(name) ||
+      name === "echo" ||
+      (name === "printf" && (() => {
+        const format = literal(first === "--" ? words[2] ?? "" : first);
+        return !format.startsWith("-") && !/%[#0+ '.\d*-]*n/.test(format);
+      })());
+    const operands: string[] = [];
+    let ended = false, recursive = false;
+    for (let index = 1; index < words.length; index++) {
+      const word = literal(words[index]!);
+      if (!ended && word === "--") { ended = true; continue; }
+      if (!ended && word.startsWith("-")) {
+        if (operands.length || !flags.test(word)) return false;
+        if (name === "rm" && /^-[a-zA-Z]*[rR]|^--recursive$/.test(word)) recursive = true;
+        if ((name === "touch" && ["-d", "-t", "--date"].includes(word)) ||
+            (name === "truncate" && ["-s", "--size"].includes(word))) {
+          if (++index >= words.length) return false;
+        }
+      } else operands.push(word);
+    }
+    if (name === "cp" || name === "mv") {
+      if (operands.length !== 2) return false;
+      targets.push({ path: operands[0]!, existingFile: true }, { path: operands[1]!, transferName: basename(operands[0]!) });
+    } else {
+      if (!operands.length && name !== "tee") return false;
+      targets.push(...operands.map((path) => ({ path, recursive, directory: name === "mkdir", sink: name === "tee" })));
+    }
+    return true;
+  }
+  let redirect = false;
+  for (let index = 0; index < command.length;) {
+    if (command[index] === " " || command[index] === "\t") { index++; continue; }
+    SMALL_OPERATOR.lastIndex = SMALL_WORD.lastIndex = index;
+    const operator = SMALL_OPERATOR.exec(command)?.[0];
+    const word = operator ? undefined : SMALL_WORD.exec(command)?.[0];
+    if (operator) {
+      if (redirect) return;
+      if (/^[;&|\n]/.test(operator) && !operator.startsWith("&>")) {
+        if (!finish()) return;
+        words = [];
+      } else if (!/^\d+>&\d+$/.test(operator)) redirect = true;
+    } else if (word) {
+      if (redirect) { targets.push({ path: literal(word), sink: true }); redirect = false; }
+      else words.push(word);
+    } else return;
+    index += (operator ?? word)!.length;
+  }
+  if (!redirect && finish()) return targets;
+}
+
+// For SMALL, refuse links below the canonical temp root, special files, and
+// hard links: lexical siblings can change between segments of a command.
+async function smallTempTargets(targets: readonly TempTarget[]): Promise<boolean> {
+  // A directory creation can change a later source's type through a second
+  // spelling of the same location. Require it in a separate recipe.
+  if (targets.some((target) => target.existingFile) && targets.some((target) => target.directory)) return false;
+  const windows = process.platform === "win32";
+  const roots = (windows ? [tmpdir()] : [...new Set([tmpdir(), "/tmp"])]).flatMap((root) => {
+    const real = resolve(realish(root));
+    if (dirname(real) === real) return [];
+    const base = resolve(root);
+    return base === real ? [{ prefix: `${real}${sep}`, real }] : [{ prefix: `${base}${sep}`, real }, { prefix: `${real}${sep}`, real }];
+  });
+  const transferredFiles = new Set<string>();
+  for (const { path, recursive, regular, existingFile, transferName, sink } of targets) {
+    if (path === "/dev/null" && sink) continue;
+    if (!isAbsolute(path) || /(?:^|[\\/])\.\.?(?:[\\/]|$)|[*?[\]{}<>$`\\\0\r\n]/.test(path)) return false;
+    // Git Bash's /tmp is not necessarily the drive's /tmp. Require an unambiguous native path on Windows.
+    if (windows && (!/^[a-z]:\//i.test(path) || path.slice(2).includes(":"))) return false;
+    // Normalize separators but keep root case exact. A case-sensitive NTFS
+    // directory may have a distinct sibling that win32.relative aliases.
+    const normalized = resolve(path);
+    const root = roots.find(({ prefix }) => normalized.startsWith(prefix));
+    if (!root) return false;
+    const parts = normalized.slice(root.prefix.length).split(sep);
+    if (windows && parts.some((part) => /[ .]$|^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part))) return false;
+    let current = root.real, isDir = true;
+    for (const [index, part] of parts.entries()) {
+      current = join(current, part);
+      try {
+        const stat = lstatSync(current);
+        isDir = stat.isDirectory();
+        if (!isDir && (index < parts.length - 1 || !stat.isFile() || stat.nlink !== 1)) return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+        if (existingFile && (index < parts.length - 1 || !transferredFiles.has(current))) return false;
+        isDir = false;
+      }
+    }
+    if (((regular || existingFile) && isDir) || await inGitWorktree(isDir ? current : dirname(current))) return false;
+    if (recursive && holdsRepository(current)) return false;
+    if (transferName) {
+      const destination = isDir ? join(current, transferName) : current;
+      if (isDir && !await smallTempTargets([{ path: destination.split(sep).join("/"), regular: true }])) return false;
+      // No admitted operation creates links or can turn this destination into a directory.
+      transferredFiles.add(destination);
+    }
+  }
+  return true;
+}
+
+const EVAL_STRING = String.raw`(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*')`;
+const EVAL_PATH = String.raw`(?:"([^"\\\r\n]*)"|'([^'\\\r\n]*)')`;
+const EVAL_BRIDGED_WRITE = new RegExp(String.raw`^\s*(?:await\s+)?tool\.write\(\s*\{\s*path:\s*${EVAL_PATH}\s*,\s*content:\s*${EVAL_STRING}\s*,?\s*\}\s*\)\s*;?\s*$`);
+const EVAL_LITERAL_WRITES = [
+  new RegExp(String.raw`^\s*(?:await\s+)?(?:Bun\.)?write\(\s*${EVAL_PATH}\s*,\s*${EVAL_STRING}\s*\)\s*;?\s*$`),
+  EVAL_BRIDGED_WRITE,
+  new RegExp(String.raw`^\s*Path\(\s*${EVAL_PATH}\s*\)\.write_text\(\s*${EVAL_STRING}\s*\)\s*$`),
+];
+
+function literalEvalPath(expression: RegExp, input: unknown) {
+  const match = expression.exec((input as { code?: string } | undefined)?.code ?? "");
+  return match?.[1] ?? match?.[2];
+}
+
+async function smallShellDecision(call: Call): Promise<string | undefined> {
+  const { command = "", code = "" } = (call.input ?? {}) as { command?: string; code?: string };
+  if (call.toolName === "bash") {
+    const opaque = /(?:^|[;&|(\n])\s*(?:(?:command|sudo)\s+)?(?:mktemp|xargs|eval)(?=\s|$)|\bfind\b[^;&|\n]*\s-(?:exec|execdir|ok|okdir)\b/;
+    if (!writes(call, true) && !opaque.test(command) && !/<>|>&(?![ \t]*(?:\d+|-)(?=[ \t\n;&|<>]|$))/.test(command)) return;
+    const targets = shellTempTargets(command);
+    return targets?.length && await smallTempTargets(targets) ? undefined : SMALL_TEMP_REFUSAL;
+  }
+  if (!writes(call, true) && !/\bwrite\s*\(|\bsh\s*\(/.test(code)) return;
+  for (const expression of EVAL_LITERAL_WRITES) {
+    const path = literalEvalPath(expression, call.input);
+    if (path && await smallTempTargets([{ path, regular: true }])) return;
+  }
+  return SMALL_TEMP_REFUSAL;
+}
+
 // Prose drafts are required for docs; SMALL allows (the shell form `draft ...` reaches this check as a draft tool call when it runs) them only where it already lets Main write the doc directly.
 async function draftDecision(output: string | undefined, cwd: string): Promise<string | undefined> {
   if (!output) return "The draft output path could not be determined.";
-  // The draft writer trims the path before resolving it; refuse padded paths so the guard cannot judge another destination.
   if (output !== output.trim()) return "The draft output path has leading or trailing whitespace.";
   // Only the worktree root matters here; do not read every uncommitted entry.
   const git = await selectGitExecutor(cwd);
@@ -348,9 +498,9 @@ async function draftDecision(output: string | undefined, cwd: string): Promise<s
 async function smallDecision(call: Call, cwd: string): Promise<string | undefined> {
   if (call.toolName === "write" && /^local:\/\//i.test((call.input as { path?: string } | undefined)?.path ?? "")) return;
   if (call.toolName === "draft") return draftDecision((call.input as { output?: string } | undefined)?.output, cwd);
-  if (call.toolName === "bash") return shellDecision(call, cwd);
+  if (call.toolName === "bash" || call.toolName === "eval") return smallShellDecision(call);
   if (!writes(call, call.toolName === "draft" || call.toolName === "lsp")) return;
-  if (call.toolName !== "edit" && call.toolName !== "write") return `Main may not use ${call.toolName === "eval" ? "shell/eval" : call.toolName} to change the repository.`;
+  if (call.toolName !== "edit" && call.toolName !== "write") return `Main may not use ${call.toolName} to change the repository.`;
   const targets = editTargets(call);
   if (!targets) return "The edit target path could not be determined.";
   const tree = await worktree(cwd, undefined, true);
@@ -435,6 +585,7 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
     if (previousReviewId) successors.set(previousReviewId, (successors.get(previousReviewId) ?? 0) + 1);
   }
   const sameRoot = (root: string) => resolve(root) === resolve(tree.root);
+  const passes = passedResolvesInRoot(records, tree.root);
   const currentInputs = new Map<string, string>();
   async function inputsMatch(inputs: readonly CrossReviewFile[] = []) {
     const unread = inputs.filter(({ path }) => !currentInputs.has(path));
@@ -452,42 +603,97 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
     if (!chain?.every((round) => round.passable && sameRoot(round.root))) continue;
     if (highRisk && !chain.some((round) => round.highRisk)) continue;
     const files = new Map(chain.flatMap((round) => round.probeResults?.length ? [] : round.files.map(({ path, blob }) => [path, blob] as const)));
-    if (!record.probeResults?.length && required.every(({ path, blob }) => files.get(path) === blob) &&
-        await inputsMatch(record.inputs)) return;
+    if (!record.probeResults?.length && required.every(({ path, blob }) => files.get(path) === blob) && await inputsMatch(record.inputs)) {
+      const chainId = chain[0]!.reviewId;
+      // Later rounds can carry unchanged blobs without showing them again. Only
+      // a surviving resolve can restore a blob a resolve already revoked.
+      const revoked = records.some((row) => row.type === "cross-review-resolve" && row.pass === false &&
+        (row.chain[0] ?? row.reviewId) === chainId &&
+        required.some(({ path, blob }) => row.files.some((file) => file.path === path && file.blob === blob)));
+      if (!revoked) return;
+    }
     if (!successors.has(record.reviewId) &&
         chain.every((round) => round.sessionId === sessionId && (successors.get(round.reviewId) ?? 0) <= 1)) {
       eligible.push({ record, chain, files });
     }
   }
-  const passes = passedResolvesInRoot(records, tree.root);
   const covered = new Set<string>();
-  let acknowledgement: { reviewId: string; paths: string[] } | undefined;
-  let deltaAvailable = false;
+  const pending = new Map<string, { reviewId: string; action: "resolve" | "delta" | "ack" }>();
+  const testAcks = new Map<string, string[]>();
+  const deltaPaths = new Map<string, string[]>();
+  const currentCode = new Map(tree.changes.map(({ path, blob, binary }) => [path, binary ? undefined : blob]));
+  const priority = { resolve: 0, delta: 1, ack: 2 };
   for (const { record, chain, files } of eligible) {
-    if (!await inputsMatch(record.inputs)) continue;
+    const reviewedInputsMatch = await inputsMatch(record.inputs);
     for (const pass of passes) {
       if (pass.reviewId !== record.reviewId || pass.chain.length !== chain.length ||
           !chain.every(({ reviewId }, index) => pass.chain[index] === reviewId) || !await inputsMatch(pass.inputs)) continue;
       const resolved = new Map(pass.files.map(({ path, blob }) => [path, blob] as const));
       const acknowledged = new Map(pass.unreviewedAcknowledgements?.map(({ path, blob }) => [path, blob] as const));
+      const originalInputs = record.inputs ?? [];
+      const resolvedInputs = pass.inputs ?? [];
+      // A resolve may bind a changed test at the exact blob it checked and acknowledged; no other input can change.
+      if (resolvedInputs.length !== originalInputs.length || !originalInputs.every(({ path, blob }) =>
+        resolvedInputs.some((input) => input.path === path && (input.blob === blob || (isTestFile(path) && acknowledged.get(path) === input.blob))))) continue;
       for (const { path, blob } of required) {
         if (resolved.get(path) === blob && (files.get(path) === blob || acknowledged.get(path) === blob)) covered.add(path);
       }
       if (covered.size === required.length) return;
     }
-    if (!required.every(({ path }) => files.has(path))) continue;
-    const changed = required.filter(({ path, blob }) => files.get(path) !== blob);
-    if (!changed.length || !changed.every(({ path }) => isCodeFile(path))) continue;
-    if (!deltaBlockReason(chain)) deltaAvailable = true;
-    else acknowledgement ??= { reviewId: record.reviewId, paths: changed.map(({ path }) => path) };
+    const canDelta = !deltaBlockReason(chain);
+    if (!reviewedInputsMatch) {
+      const stale = (record.inputs ?? []).filter(({ path, blob }) => currentInputs.get(path) !== blob);
+      if (!stale.every(({ path }) => isTestFile(path) && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(currentInputs.get(path) ?? ""))) continue;
+      if (!canDelta) testAcks.set(record.reviewId, stale.map(({ path }) => path));
+    }
+    if (canDelta && !reviewedInputsMatch) {
+      // A delta needs an actual file change, even if that file was restored to the
+      // Maker baseline or a different chain already covers the current blob.
+      const unread = [...files.keys()].filter((path) => !currentCode.has(path));
+      for (const [path, blob] of await currentInputBlobs(tree.exec, tree.git, tree.root, unread)) currentCode.set(path, blob);
+      const changed = [...files].filter(([path, blob]) => {
+        const current = currentCode.get(path);
+        return current !== blob && (current === "deleted" || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(current ?? ""));
+      }).map(([path]) => path);
+      if (!changed.length) continue;
+      deltaPaths.set(record.reviewId, changed);
+    }
+    for (const { path, blob } of required) {
+      const reviewed = files.get(path);
+      if (reviewed === undefined || (reviewed !== blob && !canDelta && !isCodeFile(path))) continue;
+      const action = canDelta && (reviewed !== blob || !reviewedInputsMatch) ? "delta" : reviewed === blob ? "resolve" : "ack";
+      const existing = pending.get(path);
+      if (!existing || priority[action] < priority[existing.action]) pending.set(path, { reviewId: record.reviewId, action });
+    }
   }
-  return { paths: required.map(({ path }) => path), acknowledgement: deltaAvailable ? undefined : acknowledgement };
+  const groups = new Map<string, { reviewId: string; action: "resolve" | "delta" | "ack"; paths: string[] }>();
+  const paths: string[] = [];
+  for (const { path } of required) {
+    if (covered.has(path)) continue;
+    const next = pending.get(path);
+    if (!next) { paths.push(path); continue; }
+    const needsTestAck = testAcks.has(next.reviewId);
+    const action = needsTestAck && next.action === "resolve" ? "ack" : next.action;
+    const key = `${next.reviewId}:${action}`;
+    const group = groups.get(key) ?? { reviewId: next.reviewId, action, paths: [] };
+    if (!needsTestAck || next.action !== "resolve") group.paths.push(path);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    if (group.action === "ack") group.paths.push(...(testAcks.get(group.reviewId) ?? []));
+    if (group.action === "delta") {
+      for (const path of deltaPaths.get(group.reviewId) ?? []) if (!group.paths.includes(path)) group.paths.push(path);
+    }
+  }
+  return { paths, groups: [...groups.values()] };
 }
 
 export default function thinMain(pi: ExtensionAPI): void {
   const makerModes = new WeakMap<Manager, Promise<boolean>>();
   const baselines = new WeakMap<Manager, Promise<void>>();
   const rejectedYields = new Map<string, string>();
+  // tool.write inside an eval cell traverses the write tool's guard again.
+  const evalWrites = new Map<string, { manager: Manager; path: string }>();
   function refuse(call: Call & { toolCallId: string }, reason: string) {
     if (call.toolName !== "yield") return { block: true, reason };
     // The core treats a blocked yield as a non-error terminal result. Instead, let
@@ -497,13 +703,14 @@ export default function thinMain(pi: ExtensionAPI): void {
   }
 
   pi.on("tool_result", (event) => {
+    if (event.toolName === "eval") evalWrites.delete(event.toolCallId);
     if (event.toolName !== "yield") return;
     const reason = rejectedYields.get(event.toolCallId);
     rejectedYields.delete(event.toolCallId);
     // Keep a refused call non-terminal even if native yield returns success in a future core.
     if (reason) return { content: [{ type: "text", text: reason }], details: {}, isError: true };
   });
-  pi.on("agent_end", () => { rejectedYields.clear(); });
+  pi.on("agent_end", () => { rejectedYields.clear(); evalWrites.clear(); });
 
   async function toggle(args: string, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;
@@ -521,13 +728,29 @@ export default function thinMain(pi: ExtensionAPI): void {
     description: "Set Thin Main for this session: /thin-main small|on|off|strict|status",
     handler: toggle,
   });
+  async function selectVerifier(args: string, ctx: ExtensionContext) {
+    if (ctx.agent.kind !== "main") return;
+    const value = args.trim();
+    if (value === "gated" || value === "conditional") {
+      pi.appendEntry(VERIFIER_POLICY, value);
+      await ctx.sessionManager.ensureOnDisk();
+    } else if (value !== "status" && value !== "") {
+      ctx.ui.notify("Usage: /verifier-policy gated|conditional|status", "warning");
+      return;
+    }
+    ctx.ui.notify(`Verifier policy is ${verifierPolicy(ctx.sessionManager)} for this session.`, "info");
+  }
+  pi.registerCommand("verifier-policy", {
+    description: "Set the Verifier policy for this session: /verifier-policy gated|conditional|status",
+    handler: selectVerifier,
+  });
   // The web prompt path emits genuine RPC input even when its builtin slash dispatcher
   // does not handle an extension command. Do not act on injected or agent messages.
   pi.on("input", async (event, ctx) => {
     if (ctx.agent.kind !== "main" || event.source !== "rpc") return;
-    const match = /^\/thin-main(?:[ \t]+([^\r\n]*))?$/.exec(event.text.trim());
+    const match = /^\/(thin-main|verifier-policy)(?:[ \t]+([^\r\n]*))?$/.exec(event.text.trim());
     if (!match) return;
-    await toggle(match[1] ?? "", ctx);
+    await (match[1] === "thin-main" ? toggle : selectVerifier)(match[2] ?? "", ctx);
     return { action: "handled" };
   });
 
@@ -537,7 +760,9 @@ export default function thinMain(pi: ExtensionAPI): void {
     if (level === "off") return;
     if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level === "strict" || level === "small" ? level : true);
     const guidance = level === "strict" ? STRICT_GUIDANCE : level === "small" ? SMALL_GUIDANCE : `Thin Main is ON. ${GUIDANCE} Put HIGH_RISK: yes in the Maker brief for declared material risk. Direct writes stop once the current uncommitted code reaches the existing cross-review size threshold.`;
-    return { systemPrompt: [...event.systemPrompt, guidance] };
+    const policy = verifierPolicy(ctx.sessionManager);
+    return { systemPrompt: [...event.systemPrompt, policy === "gated" ? guidance
+      : level === "on" ? `${guidance}\n${CONDITIONAL_VERIFIER} Dispatch NORMAL_ASTRA for Anthropic/DeepSeek authors and NORMAL_OPUS for OpenAI authors, with the same read-only brief and frozen-revision checks as the gated policy.` : conditionalGuidance(guidance)] };
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -549,11 +774,18 @@ export default function thinMain(pi: ExtensionAPI): void {
       if (main) {
         const level = mainLevel(manager);
         if (level === "off") return;
-        const call = level === "on" ? event : await tempExempt(event, ctx);
         if (level === "small") {
-          const why = await smallDecision(call, ctx.cwd);
+          const parent = event.parentToolCallId ? evalWrites.get(event.parentToolCallId) : undefined;
+          if (event.toolName === "write" && parent?.manager === manager &&
+              editTargets(event)?.[0]?.path === parent.path && await smallTempTargets([{ path: parent.path, regular: true }])) return;
+          const why = await smallDecision(event, ctx.cwd);
+          if (!why && event.toolName === "eval") {
+            const path = literalEvalPath(EVAL_BRIDGED_WRITE, event.input);
+            if (path) evalWrites.set(event.toolCallId, { manager, path });
+          }
           return why ? { block: true, reason: `[Thin Main SMALL] ${why} ${GUIDANCE}` } : undefined;
         }
+        const call = level === "strict" ? await tempExempt(event, ctx) : event;
         if (!writes(call, level === "strict")) return;
         if (level === "strict") return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         const tree = await worktree(ctx.cwd);
@@ -589,12 +821,14 @@ export default function thinMain(pi: ExtensionAPI): void {
       if (brief.isolated && await isolatedFromParent(manager, tree)) return;
       const missing = await missingReview(tree, prior, ctx.sessionManager.getSessionId(), brief.highRisk);
       if (!missing) return;
-      if (missing.acknowledgement) {
-        const { reviewId, paths } = missing.acknowledgement;
-        return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements. Yield again after Main records a pass.`);
-      }
-      const files = missing.paths.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/"));
-      return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. Run cross_review with action:"review", files:${JSON.stringify(files)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}; use previousReviewId for an eligible delta. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
+      const localPaths = (paths: string[]) => JSON.stringify(paths.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/")));
+      const instructions = missing.groups.map(({ reviewId, action, paths }) => {
+        if (action === "ack") return `No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements. Yield again after Main records a pass.`;
+        if (action === "resolve") return `Send Main reviewId ${reviewId} for resolve on the already reviewed paths ${JSON.stringify(paths)} (repository-relative), with the focused check and finding evidence.`;
+        return `Run cross_review with action:"review", previousReviewId:${JSON.stringify(reviewId)}, files:${localPaths(paths)}; use previousReviewId for an eligible delta and report the resulting reviewId and finding evidence to Main.`;
+      });
+      if (missing.paths.length) instructions.push(`Run cross_review with action:"review", files:${localPaths(missing.paths)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
+      return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. ${instructions.join(" ")}`);
     } catch (error) {
       return refuse(event, `[Thin Main] Unable to check the current worktree or session state: ${error instanceof Error ? error.message : String(error)}`);
     }

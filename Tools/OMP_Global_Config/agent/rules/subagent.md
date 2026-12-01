@@ -70,6 +70,10 @@ description: Delegation, child review, Git handoff.
   고정된 revision에서 브리프의 수용 검사를 실행해 지적과 증거를 보고한다. Verifier는 보강이며 저자의 `cross_review`
   기록을 대신하지 않는다. resolve와 `git_finalize`는 Main이 한다(정본 `extensions/thin-main.ts`의 안내와 `routing.swarmDefault`).
   기준 아래의 변경에는 Verifier를 붙이지 않는다.
+- 비교 측정에서만 Main 세션의 `/verifier-policy conditional` 또는 시작 환경의 `OMP_VERIFIER_POLICY=conditional`을 쓴다.
+  기본값은 `gated`이며 세션 선택이 환경보다 우선한다. 조건부 정책은 저자 검토와 집중 검사가 모든 수용 조건을
+  실행 증거로 확인하고 통합 위험이 남지 않은 경우에만 Verifier를 생략한다. `HIGH_RISK: yes`, 신뢰 경계 변경,
+  외부 부작용, 호환 파괴는 항상 별도 Verifier를 발주한다. 저자 검토 기준과 Maker의 의무는 바뀌지 않는다.
 - `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
   보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이

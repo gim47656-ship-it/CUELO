@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import * as zod from "@oh-my-pi/omptype/zod";
 import { AuthStorage, ModelRegistry, type ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { findScopedSettings, Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -18,6 +18,19 @@ import { ReviewerCallError } from "../lib/cross-review";
 
 // 모델은 가짜다(결정론). 심사 흐름·원장·추적은 실제 코드가 실제 파일로 돈다.
 
+// Scratch dirs that must count as "outside cwd, not scratch": the home dir, unless the sandbox puts it under /tmp, makes it read-only or runs from it (then /var/tmp).
+const outsideBase = (): string => {
+  for (const base of [homedir(), "/var/tmp"]) {
+    try {
+      const rel = relative(join(import.meta.dir, "..", "..", "..", "..", ".."), base);
+      if (!rel.startsWith("..") || isAbsolute(rel)) continue; // inside the checkout would not be "outside"
+      if (!trackable(join(base, "x.md"), "/nowhere")) continue; // home under /tmp is scratch to the gate
+      accessSync(base, constants.W_OK);
+      return base;
+    } catch { /* next candidate */ }
+  }
+  throw new Error("no writable directory outside cwd that the slop gate treats as a deliverable location");
+};
 const roots: string[] = [];
 // 마크다운은 선언이 없으면 대상이 아니다(2026-10-29). 이 파일의 흐름 검사는 md 본문을 심사 대상으로 쓰므로 scratch마다 md를 visible로 선언한다. 기본 제외는 slop-visible.test.ts가 본다.
 const DECLARE_MD = JSON.stringify({ visible: ["*.md", "**/*.md"] });
@@ -182,19 +195,19 @@ describe("classify: 보이는 산출물과 내부·코드", () => {
   test("점검 대상 경로: cwd 안, 또는 cwd 밖이어도 시스템 영역이 아닌 절대 경로. 시스템·임시·내부·캐시·의존성은 아니다", () => {
     const cwd = "/home/user/work";
     const home = homedir();
-    for (const path of [`${cwd}/a.md`, `${home}/Documents/보고서.docx`, "/mnt/c/Users/user/Desktop/a.pptx", "/mnt/d/보고/월간.xlsx", "/srv/deliverables/report.pdf", "/media/shared/report.pdf", "/data/customer/report.pdf", "/opt/customer/report.pdf", "/var/www/a.md", "/usr/share/nginx/html/index.html", "/var/tmp/customer-report.pdf"]) expect(trackable(path, cwd)).toBe(true);
+    for (const path of [`${cwd}/a.md`, "/home/user/Documents/보고서.docx", "/mnt/c/Users/user/Desktop/a.pptx", "/mnt/d/보고/월간.xlsx", "/srv/deliverables/report.pdf", "/media/shared/report.pdf", "/data/customer/report.pdf", "/opt/customer/report.pdf", "/var/www/a.md", "/usr/share/nginx/html/index.html", "/var/tmp/customer-report.pdf"]) expect(trackable(path, cwd)).toBe(true);
     for (const path of ["/tmp/a.md", `${home}/.omp/agent/a.md`, `${home}/.cache/x/a.md`, `${home}/proj/node_modules/x/a.md`, `${home}/proj/.git/a.md`, "/etc/a.md", "/usr/lib/a.md", "/var/log/a.md", "/proc/1/a.md"]) expect(trackable(path, cwd)).toBe(false);
   });
 
   test("slop_check 대상 해석은 같은 규칙이다: 홈 아래 cwd 밖 파일은 받고 /tmp 밖 파일은 거절한다", () => {
-    const dir = mkdtempSync(join(homedir(), ".slop-gate-test-"));
+    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
     roots.push(dir);
     writeFileSync(join(dir, "out.md"), KO_PLAIN);
     const cwd = scratch();
-    expect(resolveFiles([join(dir, "out.md")], join(homedir(), "nowhere-cwd")).ok).toHaveLength(1);
+    expect(resolveFiles([join(dir, "out.md")], join(outsideBase(), "nowhere-cwd")).ok).toHaveLength(1);
     const outsideTmp = join(scratch(), "x.md");
     writeFileSync(outsideTmp, KO_PLAIN);
-    const refused = resolveFiles([outsideTmp], join(homedir(), "nowhere-cwd"));
+    const refused = resolveFiles([outsideTmp], join(outsideBase(), "nowhere-cwd"));
     expect(refused.ok).toHaveLength(0);
     expect(refused.errors[0]!.error).toContain("outside the session cwd");
     expect(cwd).toBeTruthy();
@@ -1114,7 +1127,7 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
   });
 
   test("저장소 밖: 선언 없는 문서도 slop_check가 심사한다", async () => {
-    const dir = mkdtempSync(join(homedir(), ".slop-gate-test-"));
+    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
     roots.push(dir);
     const out = join(dir, "보고서.md");
     writeFileSync(out, KO_PLAIN);
@@ -1143,7 +1156,7 @@ describe("턴 끝 게이트: 저장소 밖 보이는 산출물(공개 선언 불
       end: () => emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }),
     };
   }
-  const home = () => { const dir = mkdtempSync(join(homedir(), ".slop-gate-test-")); roots.push(dir); return dir; };
+  const home = () => { const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-")); roots.push(dir); return dir; };
 
   test("a refused write does not add its existing target to the turn-end gate", async () => {
     const cwd = scratch();
@@ -1231,7 +1244,7 @@ describe("턴 끝 게이트: 저장소 밖 보이는 산출물(공개 선언 불
     process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
     const repo = scratch();
     spawnSync("git", ["init", "-q"], { cwd: repo });
-    const dir = mkdtempSync(join(homedir(), ".slop-gate-test-"));
+    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
     roots.push(dir);
     const alias = join(dir, "alias.md");
     symlinkSync(join(repo, "private.md"), alias);
@@ -1246,7 +1259,7 @@ describe("턴 끝 게이트: 저장소 밖 보이는 산출물(공개 선언 불
   test("[R2-1] git 밖 별칭 이름이 산출물처럼 보여도 실제 대상(테스트 fixture)으로 분류해 해시·깨움이 없다", () => {
     const cwd = scratch();
     process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const dir = mkdtempSync(join(homedir(), ".slop-gate-test-"));
+    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
     roots.push(dir);
     mkdirSync(join(dir, "tests/fixtures"), { recursive: true });
     const alias = join(dir, "guide.md");
@@ -1351,7 +1364,7 @@ describe("[R1] 분류 거부권", () => {
   });
 
   test("[R1-2] 저장소 밖 절대 경로도 내부·테스트 폴더는 대상이 아니다", async () => {
-    const dir = mkdtempSync(join(homedir(), ".slop-gate-test-"));
+    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
     roots.push(dir);
     for (const [path, text] of Object.entries(internal)) { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); }
     expect(classify(join(dir, "tests/fixtures/page.html")).visible).toBe(false);

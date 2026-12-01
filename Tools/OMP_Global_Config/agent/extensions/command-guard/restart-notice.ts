@@ -12,6 +12,7 @@ import { invokedCommandLines } from "./matcher";
 
 const LIVE_UNIT = "cuelo-30141";
 const UPDATE_TARGET = "Tools/CUELO_Setup/wsl/update.sh";
+const RENOTICE_MS = 10 * 60 * 1000;
 const SHELLS = new Set(["bash", "sh", "dash", "zsh"]);
 const STOPPING_VERBS = new Set(["restart", "stop", "try-restart", "reload-or-restart", "try-reload-or-restart"]);
 // 값을 하나 받는 셸 옵션. 값이 스크립트로 읽히지 않도록 건너뛴다(`bash -O extglob script`).
@@ -20,6 +21,31 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(["-O", "+O", "-o", "+o", "--rcfile", "-
 const baseName = (word: string): string => word.replace(/\\/g, "/").split("/").pop() ?? "";
 /** `./`·`//`·`..`로 달리 쓴 같은 경로를 하나로 맞춘 뒤 라이브 update 스크립트인지 본다. */
 const isUpdateScript = (path: string): boolean => /(?:^|\/)Tools\/CUELO_Setup\/wsl\/update\.sh$/.test(posix.normalize(path.replace(/\\/g, "/")));
+
+const UNKNOWN_DIR = Symbol("unknown-dir");
+const LITERAL = /^[A-Za-z0-9_.~\/+@:,=-]+$/;
+
+/** `cd`·`pushd` 인자가 가리키는 위치. 변수·치환·`-`·인자 없음은 알 수 없는 위치다. */
+function nextDirectory(current: string | typeof UNKNOWN_DIR | undefined, args: string[]): string | typeof UNKNOWN_DIR {
+  const target = args.filter((arg) => arg !== "--" && !/^-[LPe@]+$/.test(arg))[0];
+  if (target === undefined || target === "-" || !LITERAL.test(target)) return UNKNOWN_DIR;
+  if (target.startsWith("/") || target.startsWith("~")) return target;
+  if (current === undefined) return posix.normalize(target); // 시작 위치를 모르는 상대 위치: 끝부분만 안다
+  return current === UNKNOWN_DIR ? UNKNOWN_DIR : posix.join(current, target);
+}
+
+/** 스크립트 경로를 앞선 `cd` 위치로 풀어 라이브 update 스크립트인지 본다. 위치를 모르면 `./update.sh`·`wsl/update.sh` 꼴을 알린다. */
+function isUpdateScriptFrom(script: string, cwd: string | typeof UNKNOWN_DIR | undefined): boolean {
+  if (isUpdateScript(script)) return true;
+  if (script.startsWith("/") || script.startsWith("~") || cwd === undefined) return false;
+  if (cwd !== UNKNOWN_DIR && !cwd.startsWith("/") && !cwd.startsWith("~")) {
+    // 시작 위치를 모르는 상대 위치: 합친 경로가 라이브 스크립트 경로의 끝부분이면 그 위치에서 시작했을 수 있다.
+    const joined = posix.join(cwd, script.replace(/\\/g, "/")).replace(/^(?:\.\.\/)+/, "");
+    return `/${UPDATE_TARGET}`.endsWith(`/${joined}`);
+  }
+  if (cwd === UNKNOWN_DIR) return /^(?:\.\.\/)*(?:wsl\/)?update\.sh$/.test(posix.normalize(script.replace(/\\/g, "/")));
+  return isUpdateScript(posix.join(cwd, script));
+}
 
 /** 셸 인자에서 실제로 읽는 스크립트, 실행하지 않는 형태(`-n`·`-o noexec`)인지, `-c` 명령 문자열을 받는지. */
 function shellScript(args: string[]): { script: string | undefined; noExec: boolean; inline: boolean } {
@@ -50,13 +76,31 @@ export function liveRestartTarget(command: string): string | undefined {
       return noExec && inline ? [pipeline] : [];
     }),
   );
-  for (const { word, args, outer } of lines) {
+  // 같은 명령줄 앞쪽의 `cd`·`pushd`가 가리킨 위치: 문자 그대로 알면 경로, 변수 등이라 모르면 UNKNOWN_DIR, 없으면 undefined.
+  // 괄호 subshell마다 한 칸씩 쌓인다: 안쪽 `cd`는 닫히면 사라지고, 바깥 위치는 안쪽으로 이어진다.
+  const cwds: (string | typeof UNKNOWN_DIR | undefined)[] = [undefined];
+  let level = 0;
+  // 품은 셸(`bash -c '…'`, 하위 셸)은 바깥 위치에서 시작하되 안에서의 이동은 밖에 영향을 주지 않는다.
+  const nested = new Map<string, string | typeof UNKNOWN_DIR | undefined>();
+  for (const { word, args, pipeline, depth, outer } of lines) {
     if (dormant.has(outer.pipeline)) continue;
+    if (pipeline === outer.pipeline) {
+      for (let at = level + 1; at <= depth; at += 1) cwds[at] = cwds[at - 1];
+      cwds.length = depth + 1;
+      level = depth;
+    }
+    const cwd = cwds[level];
     const name = baseName(word);
-    if (name === "update.sh" && isUpdateScript(word)) return UPDATE_TARGET;
+    const here = pipeline === outer.pipeline ? cwd : nested.has(outer.pipeline) ? nested.get(outer.pipeline) : cwd;
+    if (name === "cd" || name === "pushd") {
+      if (pipeline === outer.pipeline) cwds[level] = nextDirectory(cwd, args);
+      else nested.set(outer.pipeline, nextDirectory(nested.has(outer.pipeline) ? nested.get(outer.pipeline) : cwd, args));
+      continue;
+    }
+    if (name === "update.sh" && isUpdateScriptFrom(word, here)) return UPDATE_TARGET;
     if (SHELLS.has(name)) {
       const { script, noExec } = shellScript(args);
-      if (!noExec && script !== undefined && isUpdateScript(script)) return UPDATE_TARGET;
+      if (!noExec && script !== undefined && isUpdateScriptFrom(script, here)) return UPDATE_TARGET;
     }
     if (name === "systemctl" && args.includes("--user")) {
       const [verb, ...units] = args.filter((arg) => !arg.startsWith("-"));
@@ -71,26 +115,29 @@ export function liveRestartTarget(command: string): string | undefined {
 export function restartNoticeReason(target: string): string {
   return (
     `[RestartNoticeGuard] \`${target}\` restarts or stops live CUELO (unit ${LIVE_UNIT}). ` +
-    `Before running it, tell the user in this same response that live CUELO (unit ${LIVE_UNIT}) will restart or stop and running sessions will be interrupted. ` +
-    "Then issue the same call again; it will run. This notice appears once per user input."
+    `Before reissuing this call, write one sentence in this response that names the unit (${LIVE_UNIT}), says live CUELO will restart or stop and running sessions will be interrupted. ` +
+    "Do not claim an earlier announcement that is not in this response: an announcement from an earlier turn does not count. " +
+    `Then issue the same call again; it will run if it comes within ${RENOTICE_MS / 60000} minutes. The notice repeats after that, and for each new user input.`
   );
 }
 
-/** 세션별로 이번 사용자 입력에서 예고를 이미 막았는지 기억한다. */
-export function createRestartNoticeGate(): {
+/** 세션별로 이번 사용자 입력에서 예고를 이미 막았는지 기억한다. 막은 지 10분이 지나 다시 부르면 다시 막는다. */
+export function createRestartNoticeGate(now: () => number = Date.now): {
   noteUserInput(sessionId: string | undefined): void;
   check(sessionId: string | undefined, command: string): string | undefined;
 } {
-  const announced = new Set<string>();
+  const blockedAt = new Map<string, number>();
   const key = (sessionId: string | undefined): string => sessionId ?? "";
   return {
     noteUserInput: (sessionId) => {
-      announced.delete(key(sessionId));
+      blockedAt.delete(key(sessionId));
     },
     check: (sessionId, command) => {
       const target = liveRestartTarget(command);
-      if (target === undefined || announced.has(key(sessionId))) return undefined;
-      announced.add(key(sessionId));
+      if (target === undefined) return undefined;
+      const at = blockedAt.get(key(sessionId));
+      if (at !== undefined && now() - at <= RENOTICE_MS) return undefined;
+      blockedAt.set(key(sessionId), now());
       return restartNoticeReason(target);
     },
   };
