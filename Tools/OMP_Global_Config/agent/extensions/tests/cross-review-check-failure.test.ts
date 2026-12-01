@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectSessionRuns } from "../cross-review";
-import { coveredBlobs, runGate, runResolve, runReview, spawnExec, type SessionRun } from "../lib/cross-review";
+import { commandDirs, coveredBlobs, runGate, runResolve, runReview, spawnExec, type SessionRun } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const check = "bash check.sh && git diff --check";
@@ -31,7 +31,8 @@ function repo(sharedLedger?: string) {
     return [ctimeMs, mtimeMs];
   }))) + 60_000;
   const run = (code: number, start: number, end = start + 1, command = check, executionDir = cwd) => {
-    put("check.sh", `exit ${code}\n`);
+    const target = command.startsWith("cd work && ") ? join(cwd, "work") : executionDir;
+    writeFileSync(join(target, "check.sh"), `exit ${code}\n`);
     const result = Bun.spawnSync(["bash", "-c", command], { cwd: executionDir, stdout: "pipe", stderr: "pipe" });
     expect(result.exitCode).toBe(code);
     const id = `run-${start}-${end}-${code}`;
@@ -39,7 +40,7 @@ function repo(sharedLedger?: string) {
     return collectSessionRuns([
       { type: "message", timestamp: time(start), message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command } }] } },
       { type: "custom", customType: "tool_execution_start", data: { toolCallId: id, startedAt: time(start) } },
-      { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: id, dirs: [executionDir] } },
+      { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: id, dirs: commandDirs(command, executionDir) } },
       // Session entries may flush in invocation order, independently of result completion timestamps.
       { type: "message", timestamp: time(100), message: { role: "toolResult", timestamp: origin + end, toolCallId: id, details: { exitCode: result.exitCode }, isError: result.exitCode !== 0 } },
     ])[0]!;
@@ -50,8 +51,8 @@ function repo(sharedLedger?: string) {
     readAll: () => readCrossReviewRecords(ledger), append: createRoutingLedger(ledger).append,
     complete: async () => ({ model: "openai-codex/gpt-6-astra", text: '{"findings":[],"summary":"Fixture accepts"}' }),
   };
-  const review = (sessionRuns: SessionRun[] = [], checks = [check], inputs?: string[], files = ["a.ts"], sessionId = deps.sessionId) =>
-    runReview({ files, acceptance: "Exercise declared checks", authors: ["anthropic/claude-opus-5-5"], checks, inputs, sessionRuns }, { ...deps, sessionId }, signal);
+  const review = (sessionRuns: SessionRun[] = [], checks = [check], inputs?: string[], files = ["a.ts"], sessionId = deps.sessionId, declarationCwd = cwd) =>
+    runReview({ files, acceptance: "Exercise declared checks", authors: ["anthropic/claude-opus-5-5"], checks, inputs, sessionRuns }, { ...deps, cwd: declarationCwd, sessionId }, signal);
   const resolve = (reviewId: string, sessionRuns: SessionRun[] = []) => runResolve({ reviewId, resolutions: [], sessionRuns }, deps);
   const gate = (sessionRuns?: SessionRun[]) => runGate({ cwd, files: ["a.ts"], ledgerPath: ledger, highRisk: ["a.ts"], sessionRuns });
   return { cwd, put, run, review, resolve, gate, ledger };
@@ -180,6 +181,46 @@ test.each([false, true])("a recorded failure revokes both chains in a fresh gate
     expect(await r.resolve(a.reviewId, [r.run(0, 40)])).toMatchObject({ pass: true });
     expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
   }
+});
+
+test.each(["root", "subdirectory"] as const)("equivalent check failure from %s revokes both spellings until a newer success", async (failureFrom) => {
+  const r = repo();
+  const work = join(r.cwd, "work");
+  mkdirSync(work);
+  const bare = "bash check.sh";
+  const prefixed = `cd work && ${bare}`;
+  const inputs = ["contract.txt"];
+  const a = await r.review([r.run(0, 10, 30, prefixed)], [prefixed], inputs);
+  const b = await r.review([r.run(0, 12, 13, bare, work)], [bare], ["../contract.txt"], ["../a.ts"], "second reviewer", work);
+  for (const chain of [a, b]) expect(await r.resolve(chain.reviewId)).toMatchObject({ pass: true });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+
+  const [failing, other] = failureFrom === "root" ? [a, b] : [b, a];
+  const fail = failureFrom === "root" ? r.run(1, 20, 30, prefixed) : r.run(1, 20, 30, bare, work);
+  await expect(r.gate([fail])).rejects.toThrow("then resolve the existing cross_review chain again");
+  expect(await r.resolve(failing.reviewId, [fail])).toMatchObject({ pass: false });
+  await expect(r.gate()).rejects.toThrow("no passed review");
+  expect(await r.resolve(other.reviewId)).toMatchObject({ pass: false });
+
+  const retry = failureFrom === "root" ? r.run(0, 40, 41, bare, work) : r.run(0, 40, 41, prefixed);
+  expect(await r.resolve(other.reviewId, [retry])).toMatchObject({ pass: true });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test.each(["command args", "execution directory", "bound input"] as const)("equivalent spelling does not collapse a different %s", async (difference) => {
+  const r = repo();
+  const work = join(r.cwd, "work");
+  mkdirSync(work);
+  const bare = "bash check.sh";
+  const prefixed = `cd work && ${bare}`;
+  const a = await r.review([r.run(0, 10, 11, prefixed)], [prefixed], ["contract.txt"]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const command = difference === "command args" ? `${bare} --different` : bare;
+  const dir = difference === "execution directory" ? r.cwd : work;
+  const prefix = dir === work ? "../" : "";
+  const b = await r.review([], [command], difference === "bound input" ? undefined : [`${prefix}contract.txt`], [`${prefix}a.ts`], "second reviewer", dir);
+  expect(await r.resolve(b.reviewId, [r.run(1, 20, 21, command, dir)])).toMatchObject({ pass: false });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
 });
 
 test("an unresolved chain's review-round failure already revokes a matching pass", async () => {
@@ -425,4 +466,28 @@ test.each([false, true])("legacy acceptance with no directory compares completio
   const recorded = readCrossReviewRecords(r.ledger).at(-1)!;
   const withLegacy = [rows[0]!, legacy, recorded];
   expect(coveredBlobs(withLegacy, r.cwd).size).toBe(sameCommand ? 0 : 1);
+});
+
+test("a verified leading-cd failure revokes a legacy bare success without a recorded directory", async () => {
+  const r = repo();
+  const work = join(r.cwd, "work");
+  mkdirSync(work);
+  const bare = "bash check.sh";
+  const prefixed = `cd work && ${bare}`;
+  const a = await r.review([], [bare], undefined, ["../a.ts"], "legacy reviewer", work);
+  const round = readCrossReviewRecords(r.ledger).at(-1)!;
+  if (round.type !== "cross-review") throw new Error("Missing legacy review fixture");
+  const success = r.run(0, 10, 11, bare, work);
+  const ledger = createRoutingLedger(r.ledger);
+  const legacyId = `${a.reviewId}-legacy`;
+  expect(ledger.append({
+    ...round,
+    reviewId: legacyId,
+    acceptanceRuns: [{ command: bare, startedAt: new Date(success.startedAt!).toISOString() }],
+  })).toBe(true);
+  expect(await r.resolve(legacyId)).toMatchObject({ pass: true });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+  await r.review([r.run(1, 20, 21, prefixed)], [prefixed]);
+  await expect(r.gate()).rejects.toThrow("no passed review");
+  expect(await r.resolve(legacyId)).toMatchObject({ pass: false });
 });

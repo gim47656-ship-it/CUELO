@@ -1344,7 +1344,7 @@ function* resolveCoverageInRoot(
       const { accepted, legacy, hasEvidence } = evidence;
       if (hasEvidence && !accepted.length && !legacy.length) continue;
       if (recorded && hasEvidence) {
-        const surviving = survivingChecks(accepted, legacy, recorded);
+        const surviving = survivingChecks(root, accepted, legacy, recorded);
         if (!surviving.outcomes.length && !surviving.legacy.length) continue;
       }
     }
@@ -2729,7 +2729,7 @@ function recordedFailuresInRoot(
     const binding = acceptanceBinding(row);
     if (onlyBinding !== undefined && binding !== onlyBinding) continue;
     const scope = failures.get(binding) ?? emptyCheckFailures();
-    for (const run of runs) if (!run.passed && matchesDeclaredOrigin(run.command, run.dirs, root)) noteCheckFailure(scope, run);
+    for (const run of runs) if (!run.passed && matchesDeclaredOrigin(run.command, run.dirs, root)) noteCheckFailure(scope, run, root);
     failures.set(binding, scope);
   }
   return failures;
@@ -2875,9 +2875,13 @@ function leadingCd(command: string, root: string): { dir: string; command: strin
   return { dir: realOf(path) ?? path, command: match[2]! };
 }
 
+function matchesLeadingCdOrigin(dir: string, dirs: readonly string[], root: string): boolean {
+  return within(root, dir) && pathKey(dirs[0] ?? "") === pathKey(root) && pathKey(dirs[1] ?? "") === pathKey(dir);
+}
+
 function matchesDeclaredOrigin(command: string, dirs: readonly string[], root: string): boolean {
   const prefix = leadingCd(command, root);
-  return !prefix || (within(root, prefix.dir) && pathKey(dirs[0] ?? "") === pathKey(root) && pathKey(dirs[1] ?? "") === pathKey(prefix.dir));
+  return !prefix || matchesLeadingCdOrigin(prefix.dir, dirs, root);
 }
 
 /** Return the run directories in the declared command's spelling, without re-resolving the recorded cwd. */
@@ -2918,25 +2922,37 @@ type ScopedOutcome = CheckOutcome & { from: string };
 type AcceptedOutcome = AcceptanceRun & { from: string };
 
 type CheckFailures = { byScope: Map<string, number>; byCommand: Map<string, number> };
-const checkScope = ({ command, dirs }: CheckOutcome) => JSON.stringify([command, ...dirs.map(pathKey)]);
+function verifiedCdSuffix({ command, dirs }: CheckOutcome, root: string): string | undefined {
+  const prefix = leadingCd(command, root);
+  if (prefix && matchesLeadingCdOrigin(prefix.dir, dirs, root)) return prefix.command;
+}
+
+function checkScope({ command, dirs }: CheckOutcome, suffix: string | undefined): string {
+  return JSON.stringify([suffix ?? command, ...(suffix === undefined ? dirs : dirs.slice(1)).map(pathKey)]);
+}
 
 function emptyCheckFailures(): CheckFailures {
   return { byScope: new Map(), byCommand: new Map() };
 }
 
-function noteCheckFailure({ byScope, byCommand }: CheckFailures, run: CheckOutcome) {
-  const scope = checkScope(run);
-  byScope.set(scope, Math.max(byScope.get(scope) ?? -Infinity, run.endedAt ?? Infinity));
-  byCommand.set(run.command, Math.max(byCommand.get(run.command) ?? -Infinity, run.endedAt ?? Infinity));
+function noteCheckFailure({ byScope, byCommand }: CheckFailures, run: CheckOutcome, root: string) {
+  const suffix = verifiedCdSuffix(run, root);
+  const scope = checkScope(run, suffix);
+  const endedAt = run.endedAt ?? Infinity;
+  byScope.set(scope, Math.max(byScope.get(scope) ?? -Infinity, endedAt));
+  byCommand.set(run.command, Math.max(byCommand.get(run.command) ?? -Infinity, endedAt));
+  // A dirless legacy pass cannot prove it ran somewhere other than this verified cd target.
+  if (suffix !== undefined) byCommand.set(suffix, Math.max(byCommand.get(suffix) ?? -Infinity, endedAt));
 }
 
 function survivingChecks<T extends CheckOutcome>(
+  root: string,
   outcomes: readonly T[],
   legacy: readonly AcceptedOutcome[] = [],
   recorded?: CheckFailures,
 ) {
   let local: CheckFailures | undefined;
-  for (const outcome of outcomes) if (!outcome.passed) noteCheckFailure(local ??= emptyCheckFailures(), outcome);
+  for (const outcome of outcomes) if (!outcome.passed) noteCheckFailure(local ??= emptyCheckFailures(), outcome, root);
   // Equal completion times do not prove which result won. Legacy rows only establish that
   // a failure ending strictly before their start was older; any other same-command failure is ambiguous.
   return {
@@ -2944,7 +2960,7 @@ function survivingChecks<T extends CheckOutcome>(
       local?.byCommand.get(run.command) ?? -Infinity, recorded?.byCommand.get(run.command) ?? -Infinity)),
     outcomes: outcomes.filter(run => {
       if (!run.passed) return false;
-      const scope = checkScope(run);
+      const scope = checkScope(run, verifiedCdSuffix(run, root));
       return (run.endedAt ?? Date.parse(run.startedAt)) > Math.max(
         local?.byScope.get(scope) ?? -Infinity, recorded?.byScope.get(scope) ?? -Infinity);
     }),
@@ -2968,7 +2984,7 @@ function matchingFailureCutoff(after: number, outcomes: readonly CheckOutcome[],
 }
 
 export function passingCheckRuns(runs: readonly SessionRun[], checks: readonly string[], after: number, root: string): AcceptanceRun[] {
-  return survivingChecks(checkOutcomes(runs, checks, after, root)).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
+  return survivingChecks(root, checkOutcomes(runs, checks, after, root)).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
 }
 
 function gateCheckEvidence(records: CrossReviewLedgerRecord[], runs: readonly SessionRun[] | undefined, root: string, changes: readonly ChangedFile[]) {
@@ -2990,7 +3006,7 @@ function gateCheckEvidence(records: CrossReviewLedgerRecord[], runs: readonly Se
     const after = latestChange(root, [...record.files, ...(record.inputs ?? [])].map(({ path }) => path));
     const failures = checkOutcomes(failed, checks, after, root, matchingFailureCutoff(after, accepted, legacy), (record as CheckedResolveRecord).checkCwds).filter(run => !run.passed);
     if (failures.length === 0) continue;
-    const surviving = survivingChecks([...accepted, ...failures], legacy, recorded.get(acceptanceBinding(record)));
+    const surviving = survivingChecks(root, [...accepted, ...failures], legacy, recorded.get(acceptanceBinding(record)));
     if (surviving.outcomes.length || surviving.legacy.length) continue;
     revoked.add(record);
     for (const file of files) paths.add(file.path);
@@ -3804,7 +3820,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const outcomes = !probeRound && checks.length > 0 && input.sessionRuns?.length
     ? checkOutcomes(input.sessionRuns, checks, latestChange(root, [...allPaths, ...inputEntries.map(({ path }) => path)]), root, undefined, checkCwds)
     : [];
-  const acceptanceRuns = survivingChecks(outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
+  const acceptanceRuns = survivingChecks(root, outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
   const mtimeOf = (path: string): number | undefined => { try { return statSync(join(root, ...path.split("/"))).mtimeMs; } catch { return undefined; } };
   const observedRuns = firstRound && input.sessionRuns?.length
     ? selectObservedRuns(input.sessionRuns, reviewedFiles.map(({ path }) => ({ path, mtimeMs: mtimeOf(path) })), root, deps.cwd)
@@ -4189,12 +4205,12 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy), checkCwds);
     for (const run of own) outcomes.push({ ...run, from: "resolve-session" });
   }
-  const localSurviving = survivingChecks(outcomes, legacy);
+  const localSurviving = survivingChecks(root, outcomes, legacy);
   const binding = acceptanceBinding({ files, inputs: candidateInputs });
   const recorded = localSurviving.outcomes.length || localSurviving.legacy.length
     ? recordedFailuresInRoot(records, reviewRoots(records), pathKey(root), binding).get(binding)
     : undefined;
-  const surviving = recorded ? survivingChecks(localSurviving.outcomes, localSurviving.legacy, recorded) : localSurviving;
+  const surviving = recorded ? survivingChecks(root, localSurviving.outcomes, localSurviving.legacy, recorded) : localSurviving;
   const freshOutcomes = surviving.outcomes.filter(run => Date.parse(run.startedAt) > newestInputEdit);
   const freshLegacy = surviving.legacy.filter(run => Date.parse(run.startedAt) > newestInputEdit);
   const acceptanceRun = [...freshLegacy, ...freshOutcomes].reduce<AcceptedOutcome | undefined>(
