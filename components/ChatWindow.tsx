@@ -196,6 +196,8 @@ function phaseLabel(phase: AgentPhase, t: (key: string, params?: Record<string, 
   return null;
 }
 
+// Flip to true to show the agy preset in the Main picker again (discarded-hidden 2026-12-01).
+const AGY_PRESET_VISIBLE = false;
 const CHAT_COLUMN_PADDING = 16;
 
 /** 큐를 부른 순간 — 어느 세션의 몇 번째 턴이었나. 소리·표시 직전에 아직 그대로인지 본다. */
@@ -1266,7 +1268,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         modelScopeWarnings={modelScopeWarnings}
         onModelChange={handleModelChange}
         onMainPresetChange={session || isNew ? handleMainPresetChange : undefined}
-        onOpenGemini={onSessionCreated && (newSessionCwd || session?.cwd) ? async () => {
+        onOpenGemini={AGY_PRESET_VISIBLE && onSessionCreated && (newSessionCwd || session?.cwd) ? async () => {
           onSessionCreated(await agyAction({ action: "create", cwd: newSessionCwd || session?.cwd }));
         } : undefined}
         mainPresetActiveAlias={mainPresetActiveAlias}
