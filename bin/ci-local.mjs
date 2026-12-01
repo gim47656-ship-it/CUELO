@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { setMaxListeners } from "node:events";
-import { constants, closeSync, cpSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -195,10 +195,18 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
 async function runExtensions(env, signal) {
   await run([process.execPath, "patches/check-extension-duplicates.mjs"], harness, env, signal);
   // CI step "Policy and generated agents": a policy or agent-source slip must fail before push, not after.
-  await run([process.execPath, "patches/validate-harness-policy.mjs"], harness, env, signal);
-  await run([process.execPath, "patches/build-agents.mjs", "--check"], harness, env, signal);
-  // CI step "Setup helper tests" (sub-second).
-  await run([process.execPath, "--test", "files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"], join(root, "Tools/CUELO_Setup"), env, signal);
+  // agent/config.yml is publicignored, so the public mirror has neither the policy inputs nor those two scripts' data.
+  if (existsSync(join(harness, "agent/config.yml"))) {
+    await run([process.execPath, "patches/validate-harness-policy.mjs"], harness, env, signal);
+    await run([process.execPath, "patches/build-agents.mjs", "--check"], harness, env, signal);
+  } else {
+    console.log("skipped: private inputs absent (public mirror): policy and generated agents checks");
+  }
+  // CI step "Setup helper tests" (sub-second). All three are publicignored.
+  const setupDir = join(root, "Tools/CUELO_Setup");
+  const helperTests = ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
+  if (helperTests.length < 3) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
+  if (helperTests.length) await run([process.execPath, "--test", ...helperTests], setupDir, env, signal);
   await run(["bun", "test", ...(largeRunner ? ["--parallel=2"] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",

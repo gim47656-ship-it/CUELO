@@ -147,26 +147,41 @@ test("finalize config selects only affected suites, or all suites for shared CI 
   }
 });
 
-test("harness-extensions runs the CI policy and helper steps and every referenced file exists", () => {
+test("harness-extensions runs the CI policy and helper steps behind a public-mirror skip guard and referenced files exist", () => {
   // Comments are stripped so a commented-out command cannot satisfy the assertions.
   const source = readFileSync(runner, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const body = /async function runExtensions\([^)]*\) \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? "";
   const root = fileURLToPath(new URL("../", import.meta.url));
   const harness = join(root, "Tools/OMP_Global_Config");
   const setup = join(root, "Tools/CUELO_Setup");
-  assert.match(body, /"patches\/validate-harness-policy\.mjs"\], harness/);
-  assert.match(body, /"patches\/build-agents\.mjs", "--check"\], harness/);
-  const helper = /"--test", ((?:"files\/[^"]+", ?)*"files\/[^"]+")\], join\(root, "Tools\/CUELO_Setup"\)/.exec(body);
-  assert.ok(helper, "setup helper test invocation");
-  const helperFiles = [...helper[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  // The policy and agent steps sit inside an existence guard on agent/config.yml and print the skip line otherwise.
+  assert.match(body, /if \(existsSync\(join\(harness, "agent\/config\.yml"\)\)\) \{\s*await run\(\[process\.execPath, "patches\/validate-harness-policy\.mjs"\], harness, env, signal\);\s*await run\(\[process\.execPath, "patches\/build-agents\.mjs", "--check"\], harness, env, signal\);\s*\} else \{\s*console\.log\("skipped: private inputs absent \(public mirror\)/);
+  assert.match(body, /\.filter\(\(file\) => existsSync\(join\(setupDir, file\)\)\)/);
+  assert.match(body, /if \(helperTests\.length < 3\) console\.log\("skipped: private inputs absent \(public mirror\)/);
+  assert.match(body, /if \(helperTests\.length\) await run\(\[process\.execPath, "--test", \.\.\.helperTests\], setupDir/);
+  const helperFiles = /const helperTests = \[([^\]]*)\]/.exec(body)?.[1].match(/"([^"]+)"/g)?.map((item) => item.slice(1, -1)) ?? [];
   assert.deepEqual(helperFiles, ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"]);
-  for (const file of ["patches/check-extension-duplicates.mjs", "patches/validate-harness-policy.mjs", "patches/build-agents.mjs"]) assert.ok(existsSync(join(harness, file)), file);
-  for (const file of helperFiles) assert.ok(existsSync(join(setup, file)), file);
-  // Every path-like argument runExtensions passes to a runner must exist (relative to the harness dir unless it is a setup helper file).
+  // The public mirror lacks .publicignore. Where it is present, a file may be absent only if it is publicignored; where it is not, only
+  // the files this guard names as private may be absent.
+  const ignoreFile = join(root, ".publicignore");
+  const ignored = existsSync(ignoreFile)
+    ? new Set(spawnSync("git", ["ls-files", "-z", "-ci", "--exclude-from=.publicignore"], { cwd: root, encoding: "utf8" }).stdout.split("\0").filter(Boolean))
+    : undefined;
+  const guarded = new Set(["Tools/OMP_Global_Config/agent/config.yml", "Tools/CUELO_Setup/files/source-build-helper.test.js", "Tools/CUELO_Setup/files/native-runtime-patch.test.js", "Tools/CUELO_Setup/files/set-release-version.test.js"]);
+  const mayBeAbsent = (rel) => ignored ? ignored.has(rel) : guarded.has(rel);
+  if (ignored) for (const rel of guarded) assert.ok(ignored.has(rel), `${rel} guarded but not publicignored`);
+  const need = (dir, file) => {
+    const rel = join(dir, file).slice(root.length).replaceAll("\\", "/");
+    assert.ok(existsSync(join(dir, file)) || mayBeAbsent(rel), rel);
+  };
+  need(harness, "agent/config.yml");
+  for (const file of ["patches/check-extension-duplicates.mjs", "patches/validate-harness-policy.mjs", "patches/build-agents.mjs"]) need(harness, file);
+  for (const file of helperFiles) need(setup, file);
+  // Every path-like argument runExtensions passes to a runner must exist (relative to the harness dir).
   const referenced = [...body.matchAll(/"((?:\.\/)?(?:patches|agent|skill-cost)\/[^"]*|\.\/skill-cost)"/g)].map((match) => match[1]);
   assert.ok(referenced.includes("agent/skills/kill-ai-slop/scripts/scan.test.mjs"));
-  for (const file of referenced) assert.ok(existsSync(join(harness, file)), file);
+  for (const file of referenced) need(harness, file.replace(/^\.\//, ""));
   // thin-main.test.ts lives under this root, so it runs before every push.
   assert.ok(referenced.includes("./agent/extensions/tests"));
-  assert.ok(existsSync(join(harness, "agent/extensions/tests/thin-main.test.ts")));
+  need(harness, "agent/extensions/tests/thin-main.test.ts");
 });
