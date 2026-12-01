@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolResultMessage } from "@oh-my-pi/pi-ai";
@@ -479,7 +479,30 @@ test("default SMALL: Main edits docs and tiny code directly; larger, gated and s
     }
     expect(await main.call("edit", { input: "PUT 1.=1:\n+x" })).toMatchObject({ block: true });
     expect((await main.call("lsp", { action: "rename_file" }))?.block).toBe(true);
-    expect((await main.call("draft", { output: "r.md" }))?.block).toBe(true);
+    expect(await main.call("draft", { output: "r.md" })).toBeUndefined();
+    expect(await main.call("draft", { output: "doc/history/x.draft.md" })).toBeUndefined();
+    expect((await main.call("draft", { output: "b.ts" }))?.block).toBe(true);
+    mkdirSync(join(cwd, "srcdir"), { recursive: true });
+    mkdirSync(join(cwd, "doc"), { recursive: true });
+    symlinkSync(join(cwd, "srcdir"), join(cwd, "doc", "link"), "dir");
+    expect((await main.call("draft", { output: "doc/link/new.ts" }))?.block).toBe(true);
+    symlinkSync(join(cwd, "absent-in-tree-or-out"), join(cwd, "report.md"));
+    expect((await main.call("draft", { output: "report.md" }))?.reason).toContain("dangling symbolic link");
+    symlinkSync(join(cwd, "absent-dir"), join(cwd, "missing-link"), "dir");
+    expect((await main.call("draft", { output: "missing-link/../r.md" }))?.block).toBe(true);
+    const away = realpathSync(mkdtempSync(join(tmpdir(), "thin-draft-away-")));
+    symlinkSync(away, join(cwd, "away"), "dir");
+    expect((await main.call("draft", { output: "away/r.md" }))?.reason).toContain("outside the repository worktree");
+    expect((await main.call("draft", { output: "missing-link/r.md" }))?.reason).toContain("dangling symbolic link");
+    rmSync(away, { recursive: true, force: true });
+    rmSync(join(cwd, "away"));
+    for (const padded of [` ${join(cwd, "doc", "x.md")}`, "r.md ", " doc/x.md"]) {
+      expect((await main.call("draft", { output: padded }))?.reason).toContain("whitespace");
+    }
+    expect(await main.call("draft", { output: "r.md" })).toBeUndefined(); // an unrelated dangling entry must not block a valid doc draft
+    rmSync(join(cwd, "missing-link"));
+    rmSync(join(cwd, "report.md"));
+    expect((await main.call("draft", { output: "../outside.md" }))?.block).toBe(true);
     expect((await main.call("edit", { input: "[a.ts#ABCD]\nCUT 1.=200" }))?.reason).toContain("limit 2 files, 30 lines");
     expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(undefined);
     const a16 = lines(16);
@@ -652,4 +675,48 @@ test.each(["strict", "small"])("%s: Main may clear throwaway files in a temp roo
     rmSync(dir, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test("an unrecognized OMP_THIN_MAIN keeps the default small level instead of off", async () => {
+  process.env.OMP_THIN_MAIN = "smal";
+  const manager = await SessionManager.open(join(testAgentDir, "unknown.jsonl"), testAgentDir);
+  const main = harness(testAgentDir, manager);
+  await main.command("status");
+  expect(main.notices.at(-1)).toContain("SMALL");
+});
+
+test("routing rules keep small work with Main and do not send it to a Maker", () => {
+  const rules = join(import.meta.dir, "..", "..", "rules");
+  const workflow = readFileSync(join(rules, "agent-workflow.md"), "utf8");
+  const guard = readFileSync(join(rules, "task-guard.md"), "utf8");
+  for (const text of [workflow, guard]) expect(text).not.toContain("작은 일도 Maker에게 맡긴다");
+  expect(workflow).toContain("Main 직접 처리 기준을 넘는 일은 Maker에게 맡긴다");
+  expect(guard).toContain("Main 직접 처리 기준 안의 작은 작업은 Main이 직접 하고");
+  expect(guard).not.toContain("- Maker 수는 Main이 판단해 정한다. 한도는 천장이지 목표가 아니고 남은 자리는 발주 근거가 아니다. 작은 작업과");
+});
+
+test("SMALL refuses draft outside a Git worktree", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-draft-nogit-")));
+  try {
+    const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: dir });
+    const main = harness(dir, manager);
+    await main.command("small");
+    expect((await main.call("draft", { output: "report.md" }))?.block).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL draft judges a worktree whose directory name ends in a space", async () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "thin-draft-space-")));
+  const repo = join(parent, "repo ");
+  const sibling = join(parent, "repo");
+  try {
+    try { mkdirSync(repo); } catch { return; } // filesystem refuses trailing-space names
+    mkdirSync(sibling);
+    git(repo, "init", "-q");
+    const manager = await SessionManager.open(join(parent, "main.jsonl"), repo, undefined, { initialCwd: repo });
+    const main = harness(repo, manager);
+    await main.command("small");
+    expect(await main.call("draft", { output: join(repo, "r.md") })).toBeUndefined();
+    expect((await main.call("draft", { output: join(sibling, "r.md") }))?.reason).toContain("outside the repository worktree");
+  } finally { rmSync(parent, { recursive: true, force: true }); }
 });

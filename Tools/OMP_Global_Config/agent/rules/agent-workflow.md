@@ -26,7 +26,7 @@ description: Delegation, jobs, character routing, reports.
 
 Main은 **조율자**다: 사용자 대화, 작업 분할과 브리프, 편집 전 승인, 최종 수용, `cross_review` resolve, `git_finalize`·`git_integrate`, 배포, 보고를 맡고 작은 일만 직접 쓴다(아래 「Main 직접 처리 기준」). Maker는 원인 조사, 범위 안 설계, 구현, 자기 검증, 그 조각의 `doc/history`·`HANDOFF.md` 기록까지 맡는다. 발주와 모델 선택은 `rule://subagent`를 따른다. 사용자 선택 모델이나 실행 중 모델을 지시 없이 바꾸거나 폐지한 역할을 되살리지 않는다.
 
-**Main 직접 처리 기준(정본, 2026-12-01 사용자 결정):** swarm 기본값 「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」(2026-12-01)에 이어 「지금 작은일도 너무 Main 이안하고 위임하고있으니까 좀문제가되는거같음」(2026-12-01)이라는 지적에 따라 기본 단계는 `/thin-main small`이다(`extensions/thin-main.ts`: 세션 항목과 환경변수가 없으면 small, `OMP_THIN_MAIN=0`·`off`는 끔, `strict`는 전부 막음). small에서 Main이 도구로 직접 쓰는 것은 (1) 문서·CHANGELOG·HANDOFF(md·txt·`doc/`·작업 기록 데이터), (2) 커밋 안 된 코드 변경이 2파일·30줄 이하이고 `cross_review` 대상(3파일째 이상, marker, 고위험, 루트 검사 설정)이 아닌 설정 값·버전·코드 수정이다. 3파일째·31줄째·게이트/고위험 파일·셸이나 eval로 하는 저장소 쓰기는 도구가 막고 Maker 발주를 안내한다. 이보다 큰 일은 Maker 1명(`steps`)이 맡고, resolve·`git_finalize`는 항상 Main이 한다. `/thin-main off`는 세션에서만 전부 푼다.
+**Main 직접 처리 기준(정본, 2026-12-01 사용자 결정):** swarm 기본값 「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」(2026-12-01)에 이어 「지금 작은일도 너무 Main 이안하고 위임하고있으니까 좀문제가되는거같음」(2026-12-01)이라는 지적에 따라 기본 단계는 `/thin-main small`이다(`extensions/thin-main.ts`: 세션 항목과 환경변수가 없으면 small, `OMP_THIN_MAIN=0`·`off`는 끔, `strict`는 전부 막음). 단계 구분: `small`(기본)은 아래 기준 안의 직접 쓰기만 허용하고 임시 파일 예외가 있다. `on`(`OMP_THIN_MAIN=1`)은 Maker 위임 지침을 주되 커밋 안 된 코드가 기존 `cross_review` 크기 기준에 닿기 전까지 직접 쓰기를 막지 않고 임시 파일 예외와 small의 문서·2파일·30줄 판정은 쓰지 않는다. `strict`는 Main의 파일시스템 변경을 모두 막는다. `off`(`0`·`off`)는 아무것도 막지 않는다. 세션 항목(`/thin-main`)이 환경변수보다 우선하고, 환경변수가 알 수 없는 값이면 무시되어 기본 `small`이 되며 조용히 `off`가 되지 않는다(평가 실행기는 알 수 없는 값을 거부한다). small에서 Main이 도구로 직접 쓰는 것은 (1) 문서·CHANGELOG·HANDOFF(md·txt·`doc/`·작업 기록 데이터), (2) 커밋 안 된 코드 변경이 2파일·30줄 이하이고 `cross_review` 대상(3파일째 이상, marker, 고위험, 루트 검사 설정)이 아닌 설정 값·버전·코드 수정이다. 3파일째·31줄째·게이트/고위험 파일·셸이나 eval로 하는 저장소 쓰기는 도구가 막고 Maker 발주를 안내한다. 이보다 큰 일은 Maker 1명(`steps`)이 맡고, resolve·`git_finalize`는 항상 Main이 한다. `/thin-main off`는 세션에서만 전부 푼다.
 
 임시 파일 예외(2026-12-01 사용자 결정 「임시파일 지워주고 터미널쪽도 걷어줘 규칙도수정해줘」): strict·small 모두에서 Main은 `os.tmpdir()`·`/tmp`·세션 local 산출물 폴더 아래 절대경로의 일회용 파일을 `rm`·`rmdir`·`touch`·`mkdir`·`>`·`tee`로 만들고 지울 수 있다. realpath로 푼 위치가 어느 Git 워크트리 밖일 때만이며(저장소를 가리키는 심볼릭 링크, 저장소를 품은 폴더의 재귀 삭제, 상대경로는 그대로 막힘) 그 밖의 동작은 바뀌지 않는다.
 
@@ -34,13 +34,13 @@ small 판정의 알려진 한계(보수적으로 막는 쪽이 아니면 모두 
 
 | 모드 | 적용 기준 | 실행과 검수 |
 |---|---|---|
-| **routine** | owner 하나로 끝나는 집중 작업 | Maker 1명이 `steps`로 조사부터 검증까지 맡고 Main은 보고만 수용한다. |
-| **large** | 컨텍스트 오염, 진짜 독립 조각 2개 이상, 전문 판단 | 조각마다 Maker가 조사부터 검증까지 맡는다. |
+| **routine** | Main 직접 처리 기준을 넘고 owner 하나로 끝나는 집중 작업 | Maker 1명이 `steps`로 조사부터 검증까지 맡고 Main은 보고만 수용한다. |
+| **large** | (직접 처리 기준을 넘는 일 중) 컨텍스트 오염, 진짜 독립 조각 2개 이상, 전문 판단 | 조각마다 Maker가 조사부터 검증까지 맡는다. |
 | **high-risk** | 되돌릴 수 없는 결과나 시스템 밖 영향, 코드 성질 트리거, 프로젝트 material-risk, 레거시 인코딩 | 트리거 코드는 편집 전 Main 승인, owner 수렴 뒤 Main의 직렬 drift 검수. |
 
 크기와 fixture, mock, 평가 코드 여부에 관계없이 겹치면 `high-risk`가 우선한다. `large`는 크기, 위험은 결과다. 수정 코드의 성질은 `harness-policy.json` `routing.high-risk.materialRiskDefinition`으로 분류한다: 비가역 상태 손실과 migration, 외부 영향, 제품 의미를 정하는 계산과 판정, 임계값, 보정, 순서, 상태 전환, 신뢰 경계(감시만, 단독 승격 아님), 호환 파괴, 산출물 표현(인코딩, BOM, 바이너리, 직렬화).
 
-작은 일도 Maker에게 맡긴다. 한 Maker로 충분하면 `steps`를 나눈 하나만 쓰고(다중 에이전트는 토큰이 약 15배, CUELO 측정 5.9배라 `doc/history/2026/12/01-main-orchestrator-survey/` 근거), 독립적이고 큰 조각들만 한 배치로 병렬 발주한다. 자기 일을 재확인할 child는 만들지 않는다. 발주 전 `rule://task-guard`와 `rule://subagent`에서 TASK_GUARD, TASK_TITLE, TODO_TASKS, 사용자 원문과 Main 해석 분리, Skill 인계 계약을 읽는다. 수용은 `rule://verdict`도 따른다. 가벼운 상담은 `consult`로 하되 수용 증거로 쓰지 않는다.
+Main 직접 처리 기준을 넘는 일은 Maker에게 맡긴다(기준 안의 작은 일은 Main이 직접 한다). 한 Maker로 충분하면 `steps`를 나눈 하나만 쓰고(다중 에이전트는 토큰이 약 15배, CUELO 측정 5.9배라 `doc/history/2026/12/01-main-orchestrator-survey/` 근거), 독립적이고 큰 조각들만 한 배치로 병렬 발주한다. 자기 일을 재확인할 child는 만들지 않는다. 발주 전 `rule://task-guard`와 `rule://subagent`에서 TASK_GUARD, TASK_TITLE, TODO_TASKS, 사용자 원문과 Main 해석 분리, Skill 인계 계약을 읽는다. 수용은 `rule://verdict`도 따른다. 가벼운 상담은 `consult`로 하되 수용 증거로 쓰지 않는다.
 
 일반 조각은 owner 검증과 Main의 최종 수용만 거친다. 중간 개입은 high-risk 트리거, 공유 계약 변경, Maker가 보고한 브리프 모순에 한한다. 크기·marker·`HIGH_RISK: yes` 기준에 닿은 변경은 저자 Maker의 `cross_review`에 더해 반대 계열 Verifier를 따로 발주한다(`rule://subagent` 「swarm 모델 등급과 Verifier」). Main은 공통 환경 결정과 통합 검사 지시를 맡고 실행은 Maker에게 시키며 Maker의 집중 검사를 반복하지 않는다.
 

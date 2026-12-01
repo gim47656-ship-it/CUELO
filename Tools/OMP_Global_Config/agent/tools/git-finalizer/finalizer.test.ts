@@ -136,6 +136,7 @@ async function startTool(
   signal?: AbortSignal,
   /** Runs before each exec, e.g. to change the repository between the pinned preflight and the commit run. */
   beforeExec?: (command: string, args: string[]) => void,
+  branch?: readonly unknown[],
 ): Promise<ToolOutcome> {
   const pi = {
     cwd: work,
@@ -144,7 +145,8 @@ async function startTool(
   };
   const tool = factory(pi as never);
   try {
-    const ctx = artifactsDir ? { sessionManager: { getArtifactManager: () => ({ dir: artifactsDir }) } } : {};
+    const sessionManager = { ...(artifactsDir ? { getArtifactManager: () => ({ dir: artifactsDir }) } : {}), ...(branch ? { getBranch: () => branch } : {}) };
+    const ctx = artifactsDir || branch ? { sessionManager } : {};
     return { output: await tool.execute("fixture", { files, message: "manifest case", ...extra }, undefined, ctx as never, signal) };
   } catch (error) {
     return { error: error as Error };
@@ -1978,7 +1980,8 @@ async function reviewAndResolve(work: string, ledger: string, files: string[]) {
     snapshotRoot: join(dirname(ledger), "snapshots"),
     complete: async () => ({ model: "openai-codex/gpt-6-astra", text: "{\"findings\":[]}" }),
   };
-  const review = await runReview({ files, acceptance: "must not delete", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), dirs: [realpathSync(work)] }] }, deps, new AbortController().signal);
+  const startedAt = Date.UTC(2100, 0);
+  const review = await runReview({ files, acceptance: "must not delete", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [realpathSync(work)] }] }, deps, new AbortController().signal);
   return runResolve({ reviewId: review.reviewId, resolutions: [] }, deps);
 }
 
@@ -2006,7 +2009,22 @@ describe("cross-family review gate", () => {
 
     const resolved = await reviewAndResolve(work, ledger, ["wipe.ts"]);
     expect(resolved.pass).toBe(true);
-    const passed = await startTool(work, ["wipe.ts"]);
+    const afterPass = Date.UTC(2100, 0) + 1_000;
+    const branch = [
+      { type: "message", timestamp: new Date(afterPass).toISOString(), message: { role: "assistant", content: [{ type: "toolCall", id: "failed", name: "bash", arguments: { command: "./check" } }] } },
+      { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: "failed", dirs: [realpathSync(work)] } },
+      { type: "message", message: { role: "toolResult", toolCallId: "failed", timestamp: afterPass + 1, details: { exitCode: 1 }, isError: true } },
+    ];
+    const failure = await startTool(work, ["wipe.ts"], {}, undefined, undefined, undefined, branch);
+    expect(refusalText(failure, "cross-review")).toContain("Rerun `./check`");
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(before);
+    const store = createRoutingLedger(ledger);
+    const rerun = { tool: "bash" as const, command: "./check", exitCode: 0, isError: false, output: "",
+      startedAt: afterPass + 2, endedAt: afterPass + 3, dirs: [realpathSync(work)] };
+    expect(await runResolve({ reviewId: resolved.reviewId, resolutions: [], sessionRuns: [rerun] }, {
+      exec: spawnExec(), readAll: () => readCrossReviewRecords(ledger), append: store.append,
+    })).toMatchObject({ pass: true });
+    const passed = await startTool(work, ["wipe.ts"], {}, undefined, undefined, undefined, branch);
     expect(passed.error).toBeUndefined();
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(git(work, ["rev-parse", "HEAD"]));
 

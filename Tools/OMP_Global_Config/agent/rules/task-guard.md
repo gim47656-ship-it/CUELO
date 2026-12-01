@@ -42,7 +42,7 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
 - child는 현재 `PRIMARY_DELIVERABLE`을 직접 진전시키거나 완료를 막는 일에만 쓴다. 아니면 `BLOCKS_PRIMARY:no`로 기록하고 backlog로 넘기며 spawn하지 않는다.
 - 첫 lock은 생략 값의 기본이며 사용자 steering으로 풀려도 누적 budget은 유지된다. 발주와 사용자 요구의 정합은 Main이 판단한다.
 - runtime hard budget은 사용자 입력당 `primary Maker 16`, `rework Maker 8`, `총 child 24`이다. `task.maxConcurrency:8`의 동시 실행 슬롯과 다른 누적 cap이다. 한도가 남았다는 이유로 불필요한 child를 만들거나 역할 별칭·side quest로 우회하지 않는다.
-- Maker 수는 Main이 판단해 정한다. 한도는 천장이지 목표가 아니고 남은 자리는 발주 근거가 아니다. 작은 작업과 조사부터 구현까지 한 흐름인 작업은 모두 Maker 1명(`steps`로 순서를 나눈다. Main이 직접 하는 작은 일의 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」), 서로 기다릴 필요가 없는 충분히 큰 조각이 여러 개면 동시 실행 상한까지 Maker를 병렬로 돌린다. 2명으로 좁히지 않는다. `task.maxConcurrency` = 8은 Maker 합산 child 슬롯 수이고 Main 레인은 여기에 포함되지 않는다. 같은 요청에서 두 번째 이후 primary Maker를 발주할 때는 각 child의 소유 경로가 겹치지 않는지, 서로의 산출물을 기다리지 않는지, 따로 실행해야 하는 이유가 무엇인지를 Main이 확인해 브리프에 적는다. `프론트/백엔드`처럼 범주가 다르다는 것만으로는 분리 근거가 아니다.
+- Maker 수는 Main이 판단해 정한다. 한도는 천장이지 목표가 아니고 남은 자리는 발주 근거가 아니다. Main 직접 처리 기준 안의 작은 작업은 Main이 직접 하고, 그 기준을 넘는 작은 작업과 조사부터 구현까지 한 흐름인 작업은 모두 Maker 1명(`steps`로 순서를 나눈다. Main이 직접 하는 작은 일의 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」), 서로 기다릴 필요가 없는 충분히 큰 조각이 여러 개면 동시 실행 상한까지 Maker를 병렬로 돌린다. 2명으로 좁히지 않는다. `task.maxConcurrency` = 8은 Maker 합산 child 슬롯 수이고 Main 레인은 여기에 포함되지 않는다. 같은 요청에서 두 번째 이후 primary Maker를 발주할 때는 각 child의 소유 경로가 겹치지 않는지, 서로의 산출물을 기다리지 않는지, 따로 실행해야 하는 이유가 무엇인지를 Main이 확인해 브리프에 적는다. `프론트/백엔드`처럼 범주가 다르다는 것만으로는 분리 근거가 아니다.
 - 새 발주와 재발주는 `task` 한 번으로 한다. Main은 `solutionSpace`와 `tasks[].model`을 명시한다.
   후보 역할·모델 또는 정확한 프로필 ID를 받아 `:auto`로 보정하고 coarse `effort`를 제거한다(`rule://subagent`).
 - 활성 owner, 같은 배치, 대기 중인 예약과 소유 경로가 겹치면 공유 작업공간 발주를 거절한다.

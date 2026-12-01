@@ -531,6 +531,92 @@ const recallProvenanceBlock = (() => {
 	return text;
 })();
 
+const recallKindHelpers = String.raw`type RecallKind = "evidence" | "preference" | "procedure" | "hypothesis";
+type RecallOriginRow = { metadata_json: string | null; summary_of: string };
+type RecallWithOrigin = RecallResult & { source_memory_id?: string | null; originKind?: RecallKind | null };
+
+function knownRecallKind(kind: unknown): RecallKind | null {
+	return kind === "evidence" || kind === "preference" || kind === "procedure" || kind === "hypothesis" ? kind : null;
+}
+
+function recallKindPrefix(result: RecallWithOrigin): string {
+	const kind = result.originKind === undefined ? knownRecallKind(recallMetadata(result)?.kind) : result.originKind;
+	return kind === "hypothesis" ? "[unverified hypothesis] " : kind === null ? "[kind unknown] " : "";
+}
+
+function recallFactSource(result: RecallWithOrigin): string | undefined {
+	const id = result.source_memory_id;
+	return result.tier === "fact" && typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id) ? id : undefined;
+}
+
+/** Enrich only the in-flight results, in their own bank, before any formatter sees them. */
+function attachRecallOrigins(memory: { conn: { query(sql: string): { get(...params: string[]): unknown } } }, results: RecallWithOrigin[]): void {
+	let origins: Map<string, RecallOriginRow | null> | undefined;
+	const find = (id: string): RecallOriginRow | null => {
+		const cache = (origins ??= new Map());
+		const cached = cache.get(id);
+		if (cached !== undefined) return cached;
+		let row: RecallOriginRow | null = null;
+		try {
+			row = memory.conn.query(
+				"SELECT metadata_json, '' AS summary_of FROM working_memory WHERE id = ? UNION ALL " +
+				"SELECT metadata_json, summary_of FROM episodic_memory WHERE id = ? LIMIT 1",
+			).get(id, id) as RecallOriginRow | null;
+		} catch {
+			// No readable origin is not evidence of a known kind.
+		}
+		cache.set(id, row);
+		return row;
+	};
+	const summaryKind = (links: string): RecallKind | null => {
+		let common: RecallKind | null | undefined;
+		const pending = links.split(",");
+		const seen = new Set<string>();
+		while (pending.length > 0) {
+			const id = pending.pop()!.trim();
+			if (seen.has(id)) continue;
+			seen.add(id);
+			const origin = id ? find(id) : null;
+			const kind = origin ? knownRecallKind(recallMetadata(origin)?.kind) : null;
+			if (kind === "hypothesis") return kind;
+			// A summary's claimed kind cannot override its sources' uncertainty.
+			if (origin?.summary_of) {
+				for (const link of origin.summary_of.split(",")) pending.push(link);
+				continue;
+			}
+			common = common === undefined || common === kind ? kind : null;
+		}
+		return common ?? null;
+	};
+	for (const result of results) {
+		if (result.tier === "episodic") {
+			const links = result.summary_of ?? find(result.id)?.summary_of;
+			if (links) {
+				const kind = knownRecallKind(recallMetadata(result)?.kind);
+				result.originKind = kind === "hypothesis" ? kind : summaryKind(links);
+			}
+			continue;
+		}
+		if (result.tier !== "fact") continue;
+		const id = recallFactSource(result);
+		const row = id ? find(id) : null;
+		const meta = row ? recallMetadata(row) : null;
+		const kind = knownRecallKind(meta?.kind);
+		result.originKind = kind === "hypothesis" || !row?.summary_of ? kind : summaryKind(row.summary_of);
+		if (result.originKind === null && !Array.isArray(meta?.citations)) continue;
+		const metadata: NonNullable<RecallResult["metadata"]> = { ...result.metadata };
+		if (result.originKind !== null) metadata.kind = result.originKind;
+		if (Array.isArray(meta?.citations) && meta.citations.length > 0) {
+			metadata.citations = meta.citations;
+			if (typeof meta.cwd === "string") metadata.cwd = meta.cwd;
+			if (typeof meta.updated_cwd === "string") metadata.updated_cwd = meta.updated_cwd;
+		}
+		result.metadata = metadata;
+	}
+}
+
+`;
+
 /**
  * 2026-10-17 근거형 learn(이슈 #32 배포본). kind 와 citations 를 받아 저장 전에 검증하고 metadata 에 남긴다. 존재(경로·앵커)만 보며
  * 글이 교훈을 뒷받침하는지는 판정하지 않는다. 주석·문자열에 백틱과 달러 중괄호를 쓰지 않는다(이 파일의 String.raw 안이다).
@@ -22937,22 +23023,79 @@ function planSpawns(
 	const ids = byMarker("// HANSE: recall line carries memory id");
 	const idsOld = latest(ids);
 	const cut = text => swap(text, "${recalledText(result.content)}", '${recalledText(result.content)}${result.cut ? "…" : ""}');
-	alternate(ids, { marker: ids.marker, anchor: cut(idsOld.anchor), patched: cut(idsOld.patched) }, recall);
+	// The offset must follow the label: both truncation and transcript tracking use it as the start of content.
+	const contentOffset = "\t\ttext += \"- \";\n\t\toffsets.push(text.length);\n";
+	const idsPatched = contentOffset + cut(idsOld.patched);
+	alternate(ids, {
+		marker: 'text += "- " + recallKindPrefix(result);',
+		anchor: contentOffset + cut(idsOld.anchor),
+		patched: swap(idsPatched, 'text += "- ";', 'text += "- " + recallKindPrefix(result);'),
+		legacyPatched: idsPatched,
+	}, recall);
 	const provenance = byMarker("// HANSE: recall fact citation metadata is typed");
 	const provenanceOld = latest(provenance);
 	const format = text => swap(swap(text,
 		'starts in it. */', 'starts in it; a cut result ends in "…". */'),
 		"function formatRecallBlock(results: RecallResult[])", "function formatRecallBlock(results: readonly RecallCandidate[])");
-	const provenancePatched = format(provenanceOld.patched);
-	const provenanceHelpers = provenancePatched.slice(0, provenancePatched.indexOf("/** Renders a recall block"));
-	// This candidate is newer than the shared representation registration above.
-	// Only the exact helper prefix was emitted escaped; retain the cooked upstream doc/signature.
-	const escapedProvenance = provenanceHelpers.replace(/[^\x00-\x7f]/g,
-		char => "\\u" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
+	const previous = format(provenanceOld.patched);
+	const helpersEnd = previous.indexOf("/** Renders a recall block");
+	const metadataReader = swap(previous, "function recallMetadata(result: RecallResult)", "function recallMetadata(result: { metadata?: unknown; metadata_json?: string | null })");
+	const rendered = swap(metadataReader, "\tif (info.scope) parts.push(info.scope);\n", String.raw`	if (info.scope) parts.push(info.scope);
+	const origin = recallFactSource(result);
+	if (origin) parts.push("from memory://" + origin);
+`);
+	const factStart = rendered.indexOf("/**\n * A fact extracted from an evidence lesson");
+	if (helpersEnd < 0 || factStart < 0) throw new Error("18.20.3 recall provenance boundaries not found");
+	const helpers = rendered.slice(0, factStart) + recallKindHelpers;
+	const formatHead = previous.slice(helpersEnd);
+	const patched = helpers + formatHead;
+	const escapeHelpers = text => text.replace(/[^\x00-\x7f]/g,
+		char => "\\u" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")) + formatHead;
+	const escapedBodies = [escapeHelpers(previous.slice(0, helpersEnd)), escapeHelpers(helpers)];
+	const provenanceMarker = "function recallKindPrefix(";
+	const provenanceAnchor = format(provenanceOld.anchor);
 	alternate(provenance, {
-		marker: provenance.marker, anchor: format(provenanceOld.anchor), patched: provenancePatched,
-		legacyPatched: swap(provenancePatched, provenanceHelpers, escapedProvenance),
+		marker: provenanceMarker, anchor: provenanceAnchor, patched,
+		legacyPatched: previous, excludes: escapedBodies,
 	}, recall);
+	for (const escaped of escapedBodies) {
+		provenance.alternates.push({
+			file: provenance.file, marker: provenanceMarker, anchor: provenanceAnchor, patched,
+			legacyPatched: escaped, requires: escaped,
+		});
+	}
+	const manual = byMarker("${source}${date}${recallProvenanceNote(result)}${confidence}");
+	const manualOld = latest(manual);
+	alternate(manual, {
+		marker: "- ${recallKindPrefix(result)}${result.content}",
+		anchor: manualOld.anchor,
+		patched: swap(manualOld.patched, "- ${result.content}", "- ${recallKindPrefix(result)}${result.content}"),
+		legacyPatched: manualOld.patched,
+	}, recall);
+	const facts = byMarker("// HANSE: facts carry the citations of the memory they were taken from");
+	alternate(facts, {
+		marker: "attachRecallOrigins(target.memory, results);",
+		anchor: facts.anchor,
+		patched: "targetSucceeded = true;\n\t\t\t\t\tattachRecallOrigins(target.memory, results);\n",
+		legacyPatched: facts.patched,
+	}, recall);
+	// Keep reflect's existing sections, score, date and content clipping.
+	const context = byMarker("const target = this.scoped.recall.find");
+	const contextOld = latest(context);
+	alternate(context, {
+		marker: "const cueloRecallKindPrefix = recallKindPrefix(result);",
+		anchor: contextOld.anchor,
+		patched: swap(contextOld.patched, "return target?.memory.beam.formatContext(results, format);", String.raw`return target?.memory.beam.formatContext(results.map(result => {
+				const cueloRecallKindPrefix = recallKindPrefix(result);
+				return cueloRecallKindPrefix ? { ...result, cueloRecallKindPrefix } : result;
+			}), format);`),
+		legacyPatched: contextOld.patched,
+	}, recall);
+	{
+		const anchor = 'return `${content} (${ts}, ${source}, c:${score.toFixed(1)})`;';
+		const patched = 'return `${typeof result.cueloRecallKindPrefix === "string" ? result.cueloRecallKindPrefix : ""}${content} (${ts}, ${source}, c:${score.toFixed(1)})`;';
+		EDITS.push({ file: "../pi-mnemopi/src/core/beam/recall.ts", anchor, patched, marker: patched });
+	}
 
 	// Retain the existing local dense gate without replacing the new budget or
 	// opt-in relevance path. Explicit recall still bypasses the automatic gate.

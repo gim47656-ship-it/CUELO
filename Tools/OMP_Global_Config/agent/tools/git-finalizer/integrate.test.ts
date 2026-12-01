@@ -104,13 +104,13 @@ const stateFile = (f: Fixture) => resolve(f.tree, git(f.tree, ["rev-parse", "--g
 const schemaNode: object = new Proxy(function node() {}, { get: () => schemaNode, apply: () => schemaNode });
 interface Outcome { error?: Error; output?: { content: { text: string }[]; details: Record<string, any> } }
 
-async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string, confirm?: (title: string, body: string) => Promise<boolean>): Promise<Outcome> {
+async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string, confirm?: (title: string, body: string) => Promise<boolean>, branch?: readonly unknown[]): Promise<Outcome> {
   const pi = { cwd, zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, enum: () => schemaNode },
     ...(confirm ? { hasUI: true, ui: { confirm } } : {}) };
   const tool = integrateTool(pi as never);
   try {
-    const sessionManager = { ...(artifactsDir ? { getArtifactManager: () => ({ dir: artifactsDir }) } : {}), ...(confirm ? { getSessionId: () => "session-1" } : {}) };
-    const ctx = artifactsDir || confirm ? { sessionManager } : {};
+    const sessionManager = { ...(artifactsDir ? { getArtifactManager: () => ({ dir: artifactsDir }) } : {}), ...(confirm ? { getSessionId: () => "session-1" } : {}), ...(branch ? { getBranch: () => branch } : {}) };
+    const ctx = artifactsDir || confirm || branch ? { sessionManager } : {};
     return { output: await tool.execute("fixture", params, undefined, ctx as never, new AbortController().signal) };
   } catch (error) {
     return { error: error as Error };
@@ -523,6 +523,40 @@ describe("git_integrate", () => {
     expect(git(f.tree, ["status", "--porcelain"])).toBe("?? scratch.txt");
   }, TIMEOUT);
 
+  test("committed range rejects a later declared check failure before publishing", async () => {
+    const f = await fixture();
+    const wipe = "import { rmSync } from 'node:fs';\nexport const wipe = (path: string) => rmSync(path, { recursive: true });\n";
+    await writeFile(join(f.tree, "wipe.ts"), wipe);
+    const ledger = process.env.OMP_CROSS_REVIEW_LEDGER!;
+    const deps = {
+      cwd: f.tree, exec: spawnExec(), sessionId: "committed-range-test", snapshotRoot: join(ledgers, "snapshots"),
+      readAll: () => readCrossReviewRecords(ledger), append: createRoutingLedger(ledger).append,
+      complete: async () => ({ model: "openai-codex/gpt-6-astra", text: '{"findings":[]}' }),
+    };
+    const command = "bun build --target=node wipe.ts";
+    const startedAt = Date.now() + 60_000;
+    const success = { tool: "bash" as const, command, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [realpathSync(f.tree)] };
+    const review = await runReview({ files: ["wipe.ts"], acceptance: "keep the reviewed source", authors: ["anthropic/claude-opus-5-5"], checks: [command], sessionRuns: [success] }, deps, new AbortController().signal);
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, deps)).toMatchObject({ pass: true });
+    await commitIn(f.tree, { "wipe.ts": wipe }, "feat: reviewed wipe");
+    const target = await pushOther(f, { "a.txt": "changed upstream\n" }, "advance target");
+    const failedAt = startedAt + 10;
+    const branch = [
+      { type: "message", timestamp: new Date(failedAt).toISOString(), message: { role: "assistant", content: [{ type: "toolCall", id: "failed", name: "bash", arguments: { command } }] } },
+      { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: "failed", dirs: success.dirs } },
+      { type: "message", message: { role: "toolResult", toolCallId: "failed", timestamp: failedAt + 1, details: { exitCode: 1 }, isError: true } },
+    ];
+    const refused = await integrate(f.tree, { checks: [command] }, undefined, undefined, branch);
+    expect(refused.output?.details).toMatchObject({ ok: false, stage: "cross-review" });
+    expect(refused.output?.content[0]?.text).toContain(`Rerun \`${command}\``);
+    expect(remoteRef(f)).toBe(target);
+    const rerun = { ...success, startedAt: failedAt + 2, endedAt: failedAt + 3 };
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [rerun] }, deps)).toMatchObject({ pass: true });
+    const published = await integrate(f.tree, { checks: [command] }, undefined, undefined, branch);
+    expect(published.output?.details).toMatchObject({ ok: true, stage: "complete" });
+    expect(remoteFile(f, "wipe.ts")).toBe(wipe.trim());
+  }, TIMEOUT);
+
   test("a resolved code conflict must pass the git_finalize review gate before the rebase continues", async () => {
     // 푼 내용이 주석만 다르면 게이트가 검토를 요구하지 않으므로 세 판의 코드 자체를 다르게 둔다.
     const wipe = (retries: number) => `import { rmSync } from "node:fs";\nexport const wipe = (path: string) => rmSync(path, { recursive: true, maxRetries: ${retries} });\n`;
@@ -551,7 +585,8 @@ describe("git_integrate", () => {
       snapshotRoot: join(ledgers, "snapshots"),
       complete: async () => ({ model: "openai-codex/gpt-6-astra", text: "{\"findings\":[]}" }),
     };
-    const review = await runReview({ files: ["wipe.ts"], acceptance: "keeps both wipes", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), dirs: [realpathSync(f.tree)] }] }, deps, new AbortController().signal);
+    const startedAt = Date.UTC(2100, 0);
+    const review = await runReview({ files: ["wipe.ts"], acceptance: "keeps both wipes", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [realpathSync(f.tree)] }] }, deps, new AbortController().signal);
     expect((await runResolve({ reviewId: review.reviewId, resolutions: [] }, deps)).pass).toBe(true);
 
     if (process.platform !== "win32") {

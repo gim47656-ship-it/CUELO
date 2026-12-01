@@ -31,6 +31,8 @@ function entryData(manager: Manager, type: string): unknown {
   return entry?.type === "custom" ? entry.data : undefined;
 }
 
+// An unset or unrecognized OMP_THIN_MAIN returns undefined: Main then uses the default small level and
+// non-Main sessions stay off. Unknown values are never treated as off; the eval runner rejects them instead.
 function envLevel(): Level | undefined {
   switch (process.env.OMP_THIN_MAIN) {
     case "0":
@@ -101,7 +103,7 @@ async function worktree(cwd: string, owned?: readonly string[], nonDoc = false) 
     if (/not a git repository/i.test(rootResult.stderr ?? "")) return undefined;
     throw new Error(rootResult.stderr?.trim() || "Cannot resolve the Git worktree.");
   }
-  const root = git.toPosix(rootResult.stdout.trimEnd());
+  const root = git.toPosix(rootResult.stdout.replace(/\r?\n$/, ""));
   const status = await exec(git.command, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root });
   if (status.code !== 0) throw new Error(status.stderr?.trim() || "Cannot read Git status.");
   const paths = status.stdout.split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3)).filter((path) => {
@@ -320,8 +322,31 @@ async function tempExempt(call: Call, ctx: ExtensionContext): Promise<Call> {
   return { ...call, input: { ...(call.input as object), command: pieces.join("") } };
 }
 
+// Prose drafts are required for docs; SMALL allows (the shell form `draft ...` reaches this check as a draft tool call when it runs) them only where it already lets Main write the doc directly.
+async function draftDecision(output: string | undefined, cwd: string): Promise<string | undefined> {
+  if (!output) return "The draft output path could not be determined.";
+  // The draft writer trims the path before resolving it; refuse padded paths so the guard cannot judge another destination.
+  if (output !== output.trim()) return "The draft output path has leading or trailing whitespace.";
+  // Only the worktree root matters here; do not read every uncommitted entry.
+  const git = await selectGitExecutor(cwd);
+  const top = await gitExec(AbortSignal.timeout(10_000))(git.command, ["rev-parse", "--show-toplevel"], { cwd });
+  if (top.code !== 0) return "The draft output is outside a readable Git worktree.";
+  const tree = { root: git.toPosix(top.stdout.replace(/\r?\n$/, "")) };
+  if (output.split(/[\\/]/).includes("..")) return `${output} must not contain ".." segments.`;
+  // A dangling link (final or intermediate) would let a write create its target elsewhere: refuse.
+  for (let current = resolve(cwd, output); dirname(current) !== current; current = dirname(current)) {
+    let link = false;
+    try { link = lstatSync(current).isSymbolicLink(); } catch { continue; }
+    if (link) { try { realpathSync(current); } catch { return `${output} passes through a dangling symbolic link.`; } }
+  }
+  const abs = realish(resolve(cwd, output)); // judge the real destination, not a link's spelling
+  if (!inside(tree.root, abs)) return `${output} resolves outside the repository worktree.`;
+  return isDocFile(relative(realish(tree.root), abs).split(sep).join("/")) ? undefined : "Main may not use draft to change the repository outside docs.";
+}
+
 async function smallDecision(call: Call, cwd: string): Promise<string | undefined> {
   if (call.toolName === "write" && /^local:\/\//i.test((call.input as { path?: string } | undefined)?.path ?? "")) return;
+  if (call.toolName === "draft") return draftDecision((call.input as { output?: string } | undefined)?.output, cwd);
   if (call.toolName === "bash") return shellDecision(call, cwd);
   if (!writes(call, call.toolName === "draft" || call.toolName === "lsp")) return;
   if (call.toolName !== "edit" && call.toolName !== "write") return `Main may not use ${call.toolName === "eval" ? "shell/eval" : call.toolName} to change the repository.`;

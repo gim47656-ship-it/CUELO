@@ -48,7 +48,7 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 ## Maker의 보고 전 검토
 
-기본값은 strict다(2026-12-01 사용자 결정, `extensions/thin-main.ts`). Main은 처음부터 저장소 파일 쓰기가 막히고 `TASK_GUARD`를 써서 Maker에 맡긴다. `/thin-main on`은 기준에 닿은 뒤에야 다음 쓰기를 막는 약한 수준이다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다. `/thin-main off`로 이 세션에서 끈다. 기준에 닿은 변경은 저자 Maker의 review에 더해 반대 계열 Verifier를 따로 발주한다(`rule://subagent` 「swarm 모델 등급과 Verifier」). Verifier는 보강이며 review 기록을 대신하지 않는다.
+기본값은 small이다(2026-12-01 사용자 결정, `extensions/thin-main.ts`, 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」). Main은 그 기준 안의 작은 일만 직접 쓰고 그보다 큰 일은 `TASK_GUARD`를 써서 Maker에 맡긴다. `/thin-main strict`는 처음부터 저장소 파일 쓰기를 막고, `/thin-main on`은 기준에 닿은 뒤에야 다음 쓰기를 막는 약한 수준이다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다. `/thin-main off`로 이 세션에서 끈다. 기준에 닿은 변경은 저자 Maker의 review에 더해 반대 계열 Verifier를 따로 발주한다(`rule://subagent` 「swarm 모델 등급과 Verifier」). Verifier는 보강이며 review 기록을 대신하지 않는다.
 이 모드의 Maker는 자기 소유 변경에 필요한 검토 원장이 현재 내용과 맞아야 성공을 보고할 수 있다. 크기 아래라도 위험 작업이면 Main은 발주 본문에 `HIGH_RISK: yes`를 한 줄로 적는다.
 Maker는 지시서의 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker, 변경 크기 기준 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review한다.
 Main은 Maker 소유 코드를 직접 review하지 않고 지적과 다음 라운드를 owner에게 전달한 뒤 증거를 확인해 resolve한다.

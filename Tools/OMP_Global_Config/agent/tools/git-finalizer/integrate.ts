@@ -16,8 +16,9 @@ import { dirname, join, resolve } from "node:path";
 import { vmCopyHint } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
+import { collectSessionRuns } from "../../extensions/cross-review";
 import { matchBlockedCommand } from "../../extensions/command-guard/matcher";
-import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec } from "../../extensions/lib/cross-review";
+import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec, type SessionRun } from "../../extensions/lib/cross-review";
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import type { ToolApi } from "./index";
@@ -674,7 +675,7 @@ async function ensureCleanTracked(repo: Repo, stage: string): Promise<void> {
   throw new IntegrateFailure(stage, detail);
 }
 
-type ConfiguredChecksOptions = { sessionManager?: CustomToolContext["sessionManager"]; waiver?: string; reviewWaiver?: string;
+type ConfiguredChecksOptions = { sessionManager?: CustomToolContext["sessionManager"]; sessionRuns: readonly SessionRun[]; waiver?: string; reviewWaiver?: string;
   forTarget: (state: State, head: string) => AuthorizeWaiver };
 
 export function needsIntegrationCheck(paths: readonly string[], configuredCount: number, commands: readonly string[]): boolean {
@@ -783,7 +784,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       if (listed.code !== 0) throw new IntegrateFailure("checks", `git diff --name-only exited ${listed.code}: ${(listed.stderr || listed.stdout).trim()}`);
       const changed = listed.stdout.split("\0").filter(Boolean);
       await runGate({ cwd: repo.root, files: [], committedRange: { baseSha: state.onto, headSha: tested },
-        ledgerPath: ledgerPath(), exec: spawnExec(repo.signal), waiver: configured.reviewWaiver, authorizeWaiver });
+        ledgerPath: ledgerPath(), exec: spawnExec(repo.signal), waiver: configured.reviewWaiver, authorizeWaiver,
+        sessionRuns: configured.sessionRuns });
       stage = "finalize-checks";
       finalizeChecks = await runFinalizeChecks({
         root: repo.root, signal: repo.signal, sessionManager: configured.sessionManager, waiver: configured.waiver, authorizeWaiver,
@@ -978,6 +980,7 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
       gateBlobs = (await runGate({
         cwd: repo.root, files: resolved, highRisk: params.crossReviewHighRisk, waiver: params.crossReviewWaiver, authorizeWaiver,
         ledgerPath: ledgerPath(), exec: spawnExec(repo.signal),
+        sessionRuns: configured.sessionRuns,
       })).gateBlobs;
     } catch (error) {
       if (error instanceof CrossReviewRefusal) throw new IntegrateRefusal("cross-review", error.message);
@@ -1057,6 +1060,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
       onUpdate?.({ content: [{ type: "text", text: `git_integrate ${action}: ${repo.root}` }], details: { phase: action } });
       if (action === "abort") return await abort(repo);
       const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
+        sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
         forTarget: (state, head) => confirmWaiver(pi, ctx?.sessionManager?.getSessionId?.(), _toolCallId, "git_integrate",
           { action, branch: state.branch, remote: state.remote, target: state.target, base: state.onto, head }, signal) };
       return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured));

@@ -263,12 +263,12 @@ const finding = (claim: string, severity = "major", file = "a.ts") => JSON.strin
 // 기본 검토는 정답 기준 check 하나를 선언하고, 그 check가 모든 수정 뒤(먼 미래 시각)에 exit 0으로 돈 세션 실행을 싣는다.
 // 실행 디렉터리(dirs)는 하네스가 실행할 때 잡은 실제 경로다: 마지막으로 만든 저장소에서 돈 것으로 둔다.
 let currentWork = "";
-const ACCEPTANCE_RUN = { tool: "bash" as const, command: "./acceptance-check", exitCode: 0, isError: false, output: "ok", startedAt: Date.UTC(2100, 0), get dirs() { return [currentWork]; } };
+const ACCEPTANCE_RUN = { tool: "bash" as const, command: "./acceptance-check", exitCode: 0, isError: false, output: "ok", startedAt: Date.UTC(2100, 0), endedAt: Date.UTC(2100, 0, 1, 0, 0, 1), get dirs() { return [currentWork]; } };
 // 같은 실행을 세션 기록 모양으로 담은 도구 ctx(Main이 resolve 전에 check를 다시 돌린 세션).
 const CHECKED_SESSION = { sessionManager: { getBranch: () => [
   { type: "message", timestamp: "2100-01-01T00:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id: "chk", name: "bash", arguments: { command: "./acceptance-check" } }] } },
   { type: "custom", customType: RUN_DIRS_ENTRY, data: { toolCallId: "chk", dirs: [currentWork] } },
-  { type: "message", message: { role: "toolResult", toolCallId: "chk", content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
+  { type: "message", message: { role: "toolResult", timestamp: ACCEPTANCE_RUN.endedAt, toolCallId: "chk", content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
 ] } } as never;
 const input = (over: Partial<Parameters<typeof runReview>[0]> = {}) => ({ files: ["a.ts"], acceptance: "Never delete user files.", authors: ["main"], checks: ["./acceptance-check"], sessionRuns: [ACCEPTANCE_RUN], ...over });
 
@@ -3318,9 +3318,10 @@ describe("independent review obligation", () => {
     writeFileSync(join(env.work, "check-fixture.ts"), "import { strictEqual } from 'node:assert'; import { value } from './a'; strictEqual(value, 1);\n");
     const command = "bun check-fixture.ts";
     const check = () => {
-      const startedAt = Date.now();
+      const { ctimeMs, mtimeMs } = statSync(join(env.work, "a.ts"));
+      const startedAt = Math.max(Date.now(), Math.floor(Math.max(ctimeMs, mtimeMs)) + 1);
       const run = Bun.spawnSync(command.split(" "), { cwd: env.work, stdout: "pipe", stderr: "pipe" });
-      return { tool: "bash" as const, command, startedAt, exitCode: run.exitCode, isError: run.exitCode !== 0, dirs: [env.work], output: run.stderr.toString() };
+      return { tool: "bash" as const, command, startedAt, endedAt: Math.max(startedAt, Date.now()), exitCode: run.exitCode, isError: run.exitCode !== 0, dirs: [env.work], output: run.stderr.toString() };
     };
     expect(check().exitCode).toBe(1);
     const d = deps(env, { openai: JSON.stringify({ findings: [{ file: "a.ts", claim: "expected one" }, { claim: "unidentified path" }].map((f) => ({ ...f, severity: "blocker", why: f.claim })) }) });
@@ -4008,7 +4009,7 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
     const d = deps(env, {});
     const stale = { ...ACCEPTANCE_RUN, startedAt: 0 };
-    const failed = { ...ACCEPTANCE_RUN, exitCode: 1 };
+    const failed = { ...ACCEPTANCE_RUN, startedAt: ACCEPTANCE_RUN.startedAt - 2_000, endedAt: ACCEPTANCE_RUN.startedAt - 1_000, exitCode: 1 };
     const masked = { ...ACCEPTANCE_RUN, command: "./acceptance-check || true" };
     const prefixed = { ...ACCEPTANCE_RUN, command: "exit 0 && ./acceptance-check" };
     const elsewhere = { ...ACCEPTANCE_RUN, dirs: [currentWork, env.dir] };
@@ -4135,14 +4136,14 @@ describe("정답 기준 관문 1라운드 지적 회귀", () => {
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
     const d = deps(env, {});
     const review = await runReview(input({ sessionRuns: [] }), d, signal);
-    const now = Date.now();
+    const now = Date.now() + 60_000;
     const data = { sessionId: d.sessionId, toolCallId: "check-1", command: "./acceptance-check", cwd: at(env),
       startedAt: now, endedAt: now, cancelled: false, exitCode: 0 };
     const resolveWith = (patch: Record<string, unknown>, type = "cuelo-agy-gate/check-result-v1", gateSessionId: string | undefined = d.sessionId) =>
       executeCrossReview({ action: "resolve", reviewId: review.reviewId }, {
         cwd: at(env), sessionManager: { getBranch: () => [{ type: "custom", customType: type, timestamp: new Date(now).toISOString(), data: { ...data, ...patch } }] },
       } as never, signal, () => d, undefined, gateSessionId);
-    for (const patch of [{ command: "different" }, { exitCode: 1 }, { cancelled: true }, { cwd: env.dir },
+    for (const patch of [{ command: "different" }, { cancelled: true }, { cwd: env.dir },
       { startedAt: 0 }, { sessionId: "other" }, { endedAt: now + 1 }, { toolCallId: "" }]) {
       expect(await resolveWith(patch)).toMatchObject({ pass: false });
     }
@@ -4151,6 +4152,7 @@ describe("정답 기준 관문 1라운드 지적 회귀", () => {
     const ordinary = { cwd: at(env), sessionManager: { getBranch: () => [{ type: "custom", customType: "cuelo-agy-gate/check-result-v1", timestamp: new Date(now).toISOString(), data }] } };
     expect(await executeCrossReview({ action: "resolve", reviewId: review.reviewId }, ordinary as never, signal, () => d)).toMatchObject({ pass: false });
     expect(await resolveWith({})).toMatchObject({ pass: true, acceptanceRun: { from: "resolve-session" } });
+    expect(await resolveWith({ toolCallId: "check-2", startedAt: now - 1, endedAt: now, exitCode: 1 })).toMatchObject({ pass: false });
   });
 
   test("R1-OAI-1 resolve는 검토 라운드가 선언하지 않은 check를 더해 통과시키지 못한다", async () => {
@@ -4190,7 +4192,7 @@ describe("정답 기준 관문 1라운드 지적 회귀", () => {
     const call = (id: string) => [
       { type: "message", timestamp: "2100-01-01T00:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command: "./acceptance-check", cwd: "link" } }] } },
       ...entries.splice(0),
-      { type: "message", message: { role: "toolResult", toolCallId: id, content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
+      { type: "message", message: { role: "toolResult", timestamp: ACCEPTANCE_RUN.endedAt, toolCallId: id, content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
     ];
     await handlers.tool_call!({ toolName: "bash", toolCallId: "out", input: { command: "./acceptance-check", cwd: "link" } }, { cwd: env.work });
     const ranOutside = call("out");

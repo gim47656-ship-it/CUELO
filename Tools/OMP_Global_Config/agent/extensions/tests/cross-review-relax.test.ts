@@ -172,7 +172,7 @@ describe("A4 버전 문자열만 바뀐 diff는 대상이 아니다", () => {
     const reviewed = `${base}import { rmSync } from "node:fs";\nexport const wipe = (p: string) => rmSync(p);\n`;
     writeFileSync(join(env.work, "a.ts"), reviewed);
     const d = deps(env, {});
-    const review = await runReview({ files: ["a.ts"], acceptance: "A", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), dirs: [realpathSync(env.work)] }] }, d, signal);
+    const review = await runReview({ files: ["a.ts"], acceptance: "A", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), endedAt: Date.UTC(2100, 0, 1, 0, 0, 1), dirs: [realpathSync(env.work)] }] }, d, signal);
     expect((await runResolve({ reviewId: review.reviewId, resolutions: [] }, { exec: spawnExec(), readAll: d.readAll, append: d.append })).pass).toBe(true);
     writeFileSync(join(env.work, "a.ts"), reviewed.replace("0.10.83", "0.10.84"));
     const outcome = await runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger });
@@ -220,7 +220,7 @@ describe("A7 보조 자문 제거 뒤에도 옛 원장의 자문 기록 줄을 �
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), "import { rmSync } from \"node:fs\";\nrmSync(\"x\");\n");
     const d = deps(env, {});
-    const review = await runReview({ files: ["a.ts"], acceptance: "A", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), dirs: [realpathSync(env.work)] }] }, d, signal);
+    const review = await runReview({ files: ["a.ts"], acceptance: "A", authors: ["main"], checks: ["./check"], sessionRuns: [{ tool: "bash", command: "./check", exitCode: 0, isError: false, output: "", startedAt: Date.UTC(2100, 0), endedAt: Date.UTC(2100, 0, 1, 0, 0, 1), dirs: [realpathSync(env.work)] }] }, d, signal);
     expect(review.reviewers).toMatchObject([{ family: "openai", status: "ok" }]);
     d.append({
       type: "cross-review-advisory", ts: new Date().toISOString(), reviewId: review.reviewId, round: 1,

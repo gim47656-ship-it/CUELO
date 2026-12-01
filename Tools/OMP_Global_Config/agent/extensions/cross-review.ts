@@ -308,8 +308,6 @@ async function observedAuthors(ctx: ExtensionContext, wanted: ReadonlySet<string
   return { authors: [...authors], unresolved };
 }
 
-// 세션 실행은 최근 것만 본다. lib가 다시 관련된 것만 골라 개수·바이트를 묶는다.
-const MAX_SESSION_RUNS = 60;
 /** bash 실행이 도는 실제 디렉터리(시작 cwd와 cd·-C 대상)를 실행할 때 잡아 두는 세션 항목. 나중에 바뀐 링크가 판정을 바꾸지 못한다. */
 export const RUN_DIRS_ENTRY = "cross-review-run-dirs";
 
@@ -327,12 +325,12 @@ function gateRuns(entries: readonly unknown[], sessionId: string, root: string):
     if (entry?.type !== "custom" || entry.customType !== GATE_CHECK_RECEIPT) continue;
     const d = entry.data;
     if (!d || !sessionId || d.sessionId !== sessionId || d.cwd !== root || typeof d.toolCallId !== "string" || !d.toolCallId ||
-        typeof d.command !== "string" || d.cancelled !== false || d.exitCode !== 0 ||
+        typeof d.command !== "string" || d.cancelled !== false || typeof d.exitCode !== "number" || !Number.isInteger(d.exitCode) ||
         typeof d.startedAt !== "number" || typeof d.endedAt !== "number" || !Number.isSafeInteger(d.startedAt) ||
         !Number.isSafeInteger(d.endedAt) || d.startedAt > d.endedAt || !(d.endedAt <= Date.parse(entry.timestamp ?? ""))) continue;
     const dirs = commandDirs(d.command, root);
     if (!dirs || dirs.some(dir => dir !== root)) continue;
-    runs.push({ tool: "bash", command: d.command, output: "", isError: false, exitCode: 0, startedAt: d.startedAt, dirs });
+    runs.push({ tool: "bash", command: d.command, output: "", isError: d.exitCode !== 0, exitCode: d.exitCode, startedAt: d.startedAt, endedAt: d.endedAt, dirs });
   }
   return runs;
 }
@@ -342,9 +340,8 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
   const started = new Map<string, number>();
   const dirsOf = new Map<string, string[]>();
   const runs: SessionRun[] = [];
-  // 두 시각 모두 ISO 문자열로 기록된다.
   for (const raw of entries) {
-    const entry = raw as { type?: string; customType?: string; data?: { toolCallId?: unknown; startedAt?: unknown; dirs?: unknown }; timestamp?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; isError?: boolean; details?: { exitCode?: unknown } } };
+    const entry = raw as { type?: string; customType?: string; data?: { toolCallId?: unknown; startedAt?: unknown; dirs?: unknown }; timestamp?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; timestamp?: unknown; isError?: boolean; details?: { exitCode?: unknown; cancelled?: unknown; jobId?: unknown } } };
     if (entry.type === "custom" && entry.customType === "tool_execution_start" && typeof entry.data?.toolCallId === "string") {
       const at = Date.parse(String(entry.data.startedAt));
       if (Number.isFinite(at)) started.set(entry.data.toolCallId, at);
@@ -368,14 +365,18 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
       if (!call) continue;
       const exitCode = message.details?.exitCode;
       const startedAt = started.get(message.toolCallId) ?? call.at;
+      // The core timestamps completion before flushing result messages in invocation order.
+      const endedAt = typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp) ? message.timestamp : undefined;
       const dirs = call.tool === "bash" ? dirsOf.get(message.toolCallId) : undefined;
       runs.push({
         tool: call.tool, command: call.command, isError: message.isError === true, output: messageText(message as Parameters<typeof messageText>[0]),
-        ...(typeof exitCode === "number" ? { exitCode } : {}), ...(startedAt !== undefined ? { startedAt } : {}), ...(dirs ? { dirs } : {}),
+        ...(typeof exitCode === "number" && !message.details?.jobId && endedAt !== undefined ? { exitCode } : {}),
+        ...(startedAt !== undefined ? { startedAt } : {}), ...(endedAt !== undefined ? { endedAt } : {}),
+        ...(message.details?.cancelled === true ? { cancelled: true } : {}), ...(dirs ? { dirs } : {}),
       });
     }
   }
-  return runs.slice(-MAX_SESSION_RUNS);
+  return runs;
 }
 
 export interface CrossReviewParams {
