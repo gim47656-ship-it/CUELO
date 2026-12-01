@@ -122,6 +122,10 @@
   never re-explained at the end.
   `mainLane.workerReview.steeringCheckpoint` (with `composition` and `finalScope`) and
   `routing.high-risk.mainIntervention.preEditContract` are authoritative.
+- An isolated run skips `cross_review`: when the brief says `ISOLATED: yes` (a task worktree Main
+  merges or captures), its pass would bind to your worktree root, so Main could neither resolve it nor
+  count it at `git_finalize` and would review the integrated tree again (12-01 core port: two Maker
+  chains were thrown away this way). Report your checks and why review is due; Main reviews once.
 - Run `cross_review` `action:"review"` yourself after your focused checks and before reporting when
   the gate scope meets the size rule (at least 3 changed gate-target code files or 50 added plus
   removed lines in those files), a changed line hits a `git_finalize` marker, or `harness-policy`

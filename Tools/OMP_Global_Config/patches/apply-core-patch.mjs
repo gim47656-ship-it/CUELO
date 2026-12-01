@@ -28217,12 +28217,27 @@ export async function sealScopeGrant(parent: ScopeGrant["parent"], sessionId: st
 	const credentialStore = "../pi-ai/src/auth/sqlite-credential-store.ts";
 	const revive = entryFor(credentialStore, "\t\t\t// CUELO: an auth-failed account");
 	const insertRow = "\t\t\tif (targetId === null) this.#insertRow(providerName, serialized);";
-	alternate(revive, "#insertRow(provider: string, serialized:", insertRow,
+	const sealedRows = "#insertRow(provider: string, serialized:";
+	alternate(revive, sealedRows, insertRow,
 		revive.patched.slice(revive.patched.indexOf("\t\t\t// CUELO:"), revive.patched.indexOf("\t\t\tif (targetId === null) {"))
 			.replace(
 				/const revived = this\.#db[\s\S]*?\.run\(serialized\.credentialType, serialized\.data, serialized\.identityKey, row\.id\) as \{ changes: number \};/,
 				'this.#updateRow(row.id, serialized);\n\t\t\t\t\tconst revived = this.#db.query("UPDATE auth_credentials SET disabled_cause = NULL WHERE id = ? AND disabled_cause IS NOT NULL").run(row.id);',
 			) + insertRow, revive.marker);
+	// Keep the shipped raw-row bodies as exact legacy matches for in-place updates.
+	const sealedRevive = revive.alternates.at(-1);
+	sealedRevive.legacyPatched = sealedRevive.patched;
+	sealedRevive.marker = "\t\t\t\tfor (const row of this.#disabledRows(providerName)) {\n\t\t\t\t\tif (!holdsOAuthSeat(row)) continue;";
+	sealedRevive.patched = swap(sealedRevive.legacyPatched,
+		"this.#listDisabledByProviderStmt.all(providerName) as AuthRow[]", "this.#disabledRows(providerName)");
+
+	const seats = entryFor(credentialStore, "\tlistOAuthSeatHolderIds(provider: string): number[] {");
+	const sealedSeats = swap(swap(seats.patched,
+		"this.#listActiveByProviderStmt.all(provider) as AuthRow[]", "this.#activeRows(provider)"),
+		"this.#listDisabledByProviderStmt.all(provider) as AuthRow[]", "this.#disabledRows(provider)");
+	alternate(seats, sealedRows, seats.anchor, sealedSeats,
+		"\t\tfor (const row of this.#disabledRows(provider)) {\n\t\t\tif (!holdsOAuthSeat(row)) continue;");
+	seats.alternates.at(-1).legacyPatched = seats.patched;
 
 	const image = "src/utils/image-question.ts";
 	const activeRouting = 'if (cfgImagesQuestionRouting.get(session.settings) === "active") {';
