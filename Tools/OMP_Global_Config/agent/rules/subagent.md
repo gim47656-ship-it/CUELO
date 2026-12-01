@@ -12,7 +12,7 @@ description: Delegation, child review, Git handoff.
 
 | 역할 | 권한 | 소유 범위 |
 | --- | --- | --- |
-| **Main** | 전체 | 사용자 요구·방향·작업 배분, 공유 계약·승인, 최종 수용과 사용자 보고. 위임하지 않은 작업은 직접 실행·검증. |
+| **Main** | 조율, 저장소 쓰기 없음 | 사용자 요구·방향·작업 분할·브리프, 공유 계약·승인, 최종 수용, resolve·마감·배포와 사용자 보고. 구현·검증·기록 작성은 Maker에게 맡긴다. `/thin-main off`로 푼 세션에서만 직접 실행·검증한다(2026-12-01 swarm 기본값). |
 | `maker` | 브리프 경계 안 쓰기 | 조각 하나의 원인 조사, 범위 안 설계, 구현·재작업, 검증·실제 표면 확인. |
 | `phone-operator` | 폰 앱 조작 | 폰 프로필에만 있는 앱 조작 child. 폰 도구와 읽기만 쓰고 파일을 쓰지 않으며 Sonnet 슬롯으로 돈다. `model`·격리 지정 없이 부를 때만 `TASK_GUARD` 없이 `총 child` 한 자리를 쓴다(정본 rule://task-guard). |
 
@@ -40,23 +40,37 @@ description: Delegation, child review, Git handoff.
 
 ## 발주 시점 추론 선택
 
-- Main이 수행 주체와 후보 모델을 직접 고른다. 명확한 작은 작업은 직접 끝내고, 기존 owner의 국소
-  수정은 같은 담당자에게 잇는다. 새 발주는 독립 조각이나 근거를 갖춘 인계에만 쓴다.
-- Main이 판단할 때 쓰는 모델 선택표다. NORMAL은 기존 계약 안에서 해결할 수 있는 작업이고,
-  HARD는 충돌하는 계약이나 비국소 설계 판단이 남은 작업이다. 파일 수, 위험, 조사 필요만으로 올리지 않는다.
+- Main이 수행 주체와 후보 모델을 직접 고른다. swarm 기본값(2026-12-01)에서는 작은 일도 Maker에게
+  맡기고, 기존 owner의 국소 수정은 같은 담당자에게 잇는다. 새 발주는 독립 조각이나 근거를 갖춘 인계에만 쓴다.
+  한 Maker로 충분하면 `steps`로 순서를 나눈 하나만 쓰고, 병렬은 진짜 독립 조각에만 쓴다.
+  근거: 다중 에이전트는 토큰을 약 15배, CUELO 측정은 5.9배 쓴다
+  (`doc/history/2026/12/01-main-orchestrator-survey/`).
 
-| 상황 (위에서부터 우선) | NORMAL | HARD |
+### swarm 모델 등급과 Verifier
+
+- 2026-12-01 사용자 결정(「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」, 「아니다 딥시크도넣자.」)으로
+  Main이 아래 등급표로 `tasks[].model`을 정한다. 실제 모델은 `config.yml`의 `modelRoles`가 정한다.
+  NORMAL은 기존 계약 안에서 해결할 수 있는 작업, HARD는 충돌하는 계약이나 비국소 설계 판단이 남은 작업이다.
+  파일 수, 위험, 조사 필요만으로 올리지 않는다.
+
+| 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|
-| 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_ASTRA` | `HARD_ASTRA` |
-| 큰 시각·상호작용 설계가 남은 UI | `NORMAL_OPUS` | `HARD_UI_OPUS` |
-| 기존 계약 안의 설계 또는 근거가 있는 한정 재작업 | `NORMAL_SOL` | `HARD_BOUNDED_SOL` |
-| 기존 패턴과 명세가 정한 UI | `NORMAL_SONNET` | `HARD_UI_SONNET` |
-| 일반 구현 | `NORMAL_SONNET` | `HARD_CODE_SOL` |
+| redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_ASTRA` |
+| 큰 시각 UI | 큰 시각·상호작용 설계가 남은 UI | `NORMAL_OPUS` / `HARD_UI_OPUS` |
+| heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_CODE_SOL` / `NORMAL_SOL` |
+| medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `NORMAL_SONNET` |
+| light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_DEEPSEEK` |
 
-- `HARD_CODE_OPUS`, `HARD_CODE_SONNET`, `NORMAL_DEEPSEEK`, `HARD_CODE_DEEPSEEK`,
-  `NORMAL_ASTRA`, `NORMAL_FABLE`, `HARD_FABLE`는 명시 선택 전용이다. 실제 모델은 `config.yml`의
-  `modelRoles`가 정하며 GLM은 Maker 후보가 아니다. 모르는 난이도·사용량이나 Anthropic 하루 몫은
-  후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
+- `HARD_CODE_OPUS`, `HARD_CODE_SONNET`, `HARD_CODE_DEEPSEEK`, `HARD_BOUNDED_SOL`, `HARD_UI_SONNET`,
+  `NORMAL_FABLE`, `HARD_FABLE`는 명시 선택 전용이고 `NORMAL_ASTRA`는 Verifier 전용이다. GLM은 Maker 후보가 아니다.
+  모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
+- **gated Verifier.** 변경이 `cross_review` 기준(게이트 대상 코드 3파일 이상, 추가·삭제 50줄 이상, gate marker,
+  `HIGH_RISK: yes`)에 닿으면 저자 Maker가 평소처럼 `cross_review`를 돌려 그 기록을 소유한다. 그에 더해 Main이
+  저자 반대 계열의 Verifier Maker를 따로 발주한다: 저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_OPUS`.
+  Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지).
+  고정된 revision에서 브리프의 수용 검사를 실행해 지적과 증거를 보고한다. Verifier는 보강이며 저자의 `cross_review`
+  기록을 대신하지 않는다. resolve와 `git_finalize`는 Main이 한다(정본 `extensions/thin-main.ts`의 안내와 `routing.swarmDefault`).
+  기준 아래의 변경에는 Verifier를 붙이지 않는다.
 - `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
   보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이
@@ -229,14 +243,14 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
     checkout에는 적용하지 않으며, 부모 결과에 root patch 경로(또는 branch)가 나온다. OWNED_PATHS가 같아도
     별도 작업공간이므로 한 배치의 공유 작업공간 겹침 거절 대상이 아니다. 후보는 격리 run이라 끝나면 재개·메시지
     대상이 아니다.
-  - **선택.** Main이 저장소 밖 scratch worktree에 후보 패치를 각각 적용하고, 각 후보의 테스트와 기존 focused
+  - **선택.** Main이 지시한 별도 Maker(후보 작성자가 아님)가 저장소 밖 scratch worktree에 후보 패치를 각각 적용하고, 각 후보의 테스트와 기존 focused
     check를 두 패치 모두에 돌려 교차 행렬을 만든다. 결과가 갈리는 테스트는 먼저 그 테스트가 사용자 요구·수용
     조건에 맞는지 Main이 판단하고, 한 구현의 선택을 못 박은 테스트는 이유와 함께 버린다. Main이 요구에서
     도출한 판별 테스트를 더한다(어느 구현에서도 따오지 않는다). 요구 자체가 모호하면 사용자에게 묻는다
     (`autoSelectRecommended` 금지). 요구에 맞는 테스트를 모두 통과하는 패치 하나를 고르고, 동률이면 diff가
     작은 쪽이다. 테스트 개수의 다수결로 고르지 않는다. 다른 후보의 요구 유효 테스트는 고른 패치에 함께 남길 수
     있다.
-  - **마무리.** Main이 고른 패치를 `git apply`로 부모 checkout에 적용하고 평소 수용 검사와 `cross_review`를
+  - **마무리.** Main이 고른 패치를 그 선택 Maker가 `git apply`로 부모 checkout에 적용하고 평소 수용 검사와 `cross_review`를
     돌린다. 행렬·버린 테스트와 이유·선택을 `doc/history`에 남기고 scratch worktree를 정리한다. 둘 다 실패하면
     셋째 후보 없이 진단으로 돌아간다.
   - **관측.** 사용할 때마다 발동 증거·소요 시간·(관측되면) 토큰·결과·이후 회귀를 기록해, 사용자가 이 방식이
@@ -287,7 +301,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   격리 위치를 써야 한다. headless라도 프로필 경로 오류는 초기화 중 사용자 데스크톱에 네이티브 창을 띄울 수 있다.
 - Main은 위임한 조각의 구현·검증을 대신 실행하지 않고, 이미 받은 보고나 Maker가 한 조사를
   다시 읽지 않는다. 대기 시간을 채우려고 검수·검증을 생략하지도 않는다. 아래 「검증 환경이
-  막혔을 때 Main의 개입」의 회수로 넘겨받은 부분은 Main이 직접 끝낸다.
+  막혔을 때 Main의 개입」의 회수로 남은 부분은 새 Maker에게 재배정한다.
 
 ### 검증 환경이 막혔을 때 Main의 개입
 
@@ -297,15 +311,15 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   원인을 확인한 뒤 아래 회수 조건으로 판단한다.
 - 후자가 관측되면 Maker는 현재 명령·cwd·관련 환경·원문 오류·마지막 유효 증거·남은 확인을
   blocker로 전달한다. Main은 사용자 독촉을 기다리거나 같은 상태 질문만 반복하지 않고,
-  원문에 근거해 지원 실행 경로를 결정하거나 Maker와 겹치지 않는 환경 진단을 직접 맡는다.
+  원문에 근거해 지원 실행 경로를 결정하거나 Maker와 겹치지 않는 환경 진단을 별도 Maker에게 맡긴다.
   환경 원인을 알아내는 것과 위임한 구현·검증을 중복 실행하는 것은 다르다.
-- **예상 시간을 넘긴 조각은 Main이 회수한다(2026-10-18 사용자 결정).** 원인을 확인했는데 조각이
+- **예상 시간을 넘긴 조각은 Main이 회수해 재배정한다(2026-10-18 사용자 결정, 2026-12-01 swarm 기본값으로 개정).** 원인을 확인했는데 조각이
   예상 시간을 넘기고 같은 막힘이 이어지면 환경을 되살리며 기다리기를 반복하지 않는다. 여러 Maker가
   함께 쓰는 개발 서버·브라우저처럼 공유 검증 환경이 원인이면 첫 복구 뒤 같은 막힘이 다시 보일 때가
   회수 시점이다. owner에게 추가 실행을 멈추고 수정본·유효 증거·미관측 확인을 지금 보고하게 한 뒤,
-  남은 확인·통합을 Main이 직접 끝낸다. 진행 중 명령은 보존하고, 같은 작업을 다시 발주하거나
-  통과한 검사를 처음부터 반복하지 않는다. 원인을 모르는 상태의 회수, 경과 시간만 근거로 한 회수는
-  하지 않는다. 사용자가 Main 직접 인수를 지시한 경우도 같은 절차이며 이 절이 정본이다.
+  남은 확인·통합을 새 Maker에게 인계한다. 진행 중 명령은 보존하고, 같은 작업을 처음부터 다시 발주하거나
+  통과한 검사를 반복하지 않는다. 원인을 모르는 상태의 회수, 경과 시간만 근거로 한 회수는
+  하지 않는다. 사용자가 Main 직접 인수를 지시하면 `/thin-main off`로 푼 세션에서만 Main이 같은 절차로 직접 끝낸다.
 - 정상 barrier에서 미완료 대상을 다시 기다리는 것은 허용한다. 새 증거 없는 `read proc://`·상태
   문의를 끼워 넣어 모델 호출을 늘리지 않는다. 완료 통지나 새 blocker가 오면 다음 결정을 한다.
 
@@ -319,8 +333,8 @@ Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되�
 
 - 실행은 그 변경 범위의 owner가, 판정은 Main이 한다. 위임한 조각의 Maker는 자기 조각의 집중
   검사(build·test·lint·type-check)와 실제 표면 확인을 별도 환경 구축 없이 가능한 최소 범위로
-  끝내고 재작업 뒤 다시 실행한다. 공통 격리 환경과 필요한 전체 빌드·통합·수용 검사는 Main이
-  소유·실행하고 그 revision을 검사 중에 수정하지 않는다. 어느 슬라이스도 검사 없이 닫지 않는다.
+  끝내고 재작업 뒤 다시 실행한다. 공통 격리 환경과 필요한 전체 빌드·통합·수용 검사는 Main이 필요 여부와 실행할
+  Maker를 정하고 그 Maker가 실행하며 그 revision을 검사 중에 수정하지 않는다. 어느 슬라이스도 검사 없이 닫지 않는다.
   브리프의 명령 금지가 우선할 때는 나중에 실행할 exact command를 남긴다.
 - 검사 범위는 이번 delta로 깨질 수 있는 동작으로 정한다. 문서·주석·비동작 설명은 diff/형식 확인으로
   닫고, 화면 문구는 배치·접근성 영향 여부를 먼저 가르며, 국소 로직은 focused behavior 검사부터
@@ -335,8 +349,8 @@ Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되�
   반복은 통신·저장·판정·상태 같은 제품 로직이 바뀔 때만 다시 한다. 2026-11-04 Maker가 최종 묶음을
   검토 전에 여섯 번 시작하고 10회 반복을 두 번 처음부터 다시 돌렸다. Main은 이런 slice의 브리프에 이
   순서를 적는다. 정본은 `implementationOwnership.writerValidation.finalSuiteOrder`다.
-- **Main이 공통 격리 환경과 무거운 산출물을 소유한다.** 공통 환경·빌드가 필요하면 브리프에
-  이미 있는 것과 만들 것을 적는다. Maker는 같은 산출물을 다시 만들지 않는다.
+- **Main이 공통 격리 환경과 무거운 산출물의 owner를 정한다.** 공통 환경·빌드가 필요하면 브리프에
+  이미 있는 것, 만들 것, 만들 Maker를 적는다. 다른 Maker는 같은 산출물을 다시 만들지 않는다.
   정본은 `implementationOwnership.writerValidation.heavyArtifactOwner`다.
 - 브라우저 경로와 사용자 화면 보호는 `rule://surface-verification-procedure`를 따른다(2026-10-31 사용자 결정).
   owner가 임의로 사용자 브라우저를 열어 판단을 요구하지 않는다.
@@ -438,17 +452,18 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   `routing.high-risk.mainIntervention`이다.
 - **계열 교차검증과 Maker의 보고 전 검토는 `rule://cross-review-procedure`가 정본이다.**
   Main은 Maker 소유 코드에 직접 `cross_review`를 돌리지 않고 owner에게 지적과 다음 라운드를 넘긴 뒤 근거를 확인해 resolve한다.
-  owner를 다시 깨울 수 없을 때만 Main이 대신한다. 검토 횟수 상한은 같은 정본을 따른다.
+  owner를 다시 깨울 수 없으면 새 Maker에게 재배정한다. 검토 횟수 상한은 같은 정본을 따른다.
   예외를 기록하는 방법과 사용자 확인은 같은 정본을 따른다. Maker는 공급자 한도 기록을 게시 승인으로 사용하지 않는다.
 - Main은 각 finding을 `ACCEPTED`·`REJECTED_WITH_EVIDENCE`·`ESCALATED`로 판정한다. 재작업 주문에는
   사용자 관측·재현 결과 또는 실제 diff와 요구 계약의 모순 및 정확한 locator가 필요하다.
   근거가 부족하면 Maker에게 빠진 조사나 증거만 요청하고 구현 변경을 추측으로 지시하지 않는다.
-  작고 방향이 확정된 수정과 문서 문구·상태·링크 정정은 기존 writer를 정지하고 frozen 변경본·진행
-  job·유효 증거를 넘겨받아 소유권을 명시한 뒤 Main이 직접 마감한다. 인수 대상은 원인·수정이 확정되고
-  계약이 바뀌지 않으며 추가 조사가 거의 필요 없는 잔여 delta뿐이고, 원인 미확정·넓은 범위·핵심 로직·
+  작고 방향이 확정된 수정과 문서 문구·상태·링크 정정도 swarm 기본값에서는 기존 owner에게 잇거나 새 Maker에게 재배정한다.
+  Main이 직접 마감하는 인수(`implementationOwnership.reworkRouting.mainTakeover`)는 `/thin-main off`로 푼 세션에서만 쓴다. 그 경우 기존 writer를
+  정지하고 frozen 변경본·진행 job·유효 증거를 넘겨받아 소유권을 명시한 뒤 Main이 직접 마감한다. 인수 대상은
+  원인·수정이 확정되고 계약이 바뀌지 않으며 추가 조사가 거의 필요 없는 잔여 delta뿐이고, 원인 미확정·넓은 범위·핵심 로직·
   상태 전이·데이터 의미·권한·high-risk는 제외다. 인수 뒤에는 그 delta가 무효화한 검사만 새 revision
   에서 다시 하고, 과거 증거가 바뀐 delta까지 통과했다고 하지 않으며 자기 delta를 독립 검수로
-  표시하지 않는다(`implementationOwnership.reworkRouting.mainTakeover`).
+  표시하지 않는다.
   기존 조사 맥락이 필요한 큰 delta는 원래 owner에게 묶어서 보낸다. 재개 불가능한 owner 대신
   새 담당자를 쓰는 경우에도 원인·기존 Diff 또는 artifact locator·미해결 finding ID와 수용 조건·
   현재 검증 상태만 넘기고 완료된 작업을 다시 시키지 않는다. Maker에게 보낼 때 다음 metadata를 붙인다:
@@ -465,9 +480,9 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
 - 같은 frozen revision은 변경·영향 계약·증거를 한정된 범위에서 먼저 다 본 뒤 재작업 finding을
   묶어서 보낸다. Main이 파일을 순차로 읽다가 지적을 한 개씩 추가해 revision을 늘리지 않는다.
   실제 안전 위험은 즉시 중단 통지하고 이후 나머지를 묶는다. R번호가 아니라 새 증거, Main의
-  늦은 발견, 같은 finding에 대한 owner 반복 오류를 구분한다. Main 인수는 반복 실패가 전제가
+  늦은 발견, 같은 finding에 대한 owner 반복 오류를 구분한다. 소유권 이전(재배정, `/thin-main off`에서는 Main 인수)은 반복 실패가 전제가
   아니다. writer 정지와 frozen diff·진행 job·유효 증거 인계를 먼저 끝내고 소유권을 명시적으로
-  이전한다. 인수 후 Main이 단독 수정·검증하고 기존 유효 증거는 재사용한다.
+  이전한다. 이전 뒤에는 새 owner가 단독 수정·검증하고 기존 유효 증거는 재사용한다.
 - 최종 판정은 미검수 delta와 최종 drift를 본다. 새 의심이 없는 이미 검수한 delta는 재사용하고,
   편집 전 승인 범위를 최종 보고에서 재설명하게 하지 않는다.
 - **최종 판정 직전 상담은 선택이다.** Main은 조각들을 모아 판정하기 직전에 `eval`의 stateless

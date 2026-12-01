@@ -351,10 +351,10 @@ const requiredPolicyMembers = [
 const criticalRoleIdentities = [
   ["projectValidation.executionOwner", "maker"],
   ["projectValidation.decisionOwner", "main"],
-  ["projectValidation.routineOwner", "main"],
+  ["projectValidation.routineOwner", "maker"],
   ["routing.actualSurfaceValidation.executionOwner", "maker"],
   ["routing.actualSurfaceValidation.decisionOwner", "main"],
-  ["routing.actualSurfaceValidation.routineOwner", "main"],
+  ["routing.actualSurfaceValidation.routineOwner", "maker"],
   ["routing.actualSurfaceValidation.codeAndPolicyReviewOwner", "main"],
   ["routing.large.implementation", "maker"],
   ["routing.large.reviewRouting.integrationRisk.reviewer", "main"],
@@ -363,7 +363,7 @@ const criticalRoleIdentities = [
   ["routing.high-risk.reviewer", "main"],
   ["routing.high-risk.finalDecisionOwner", "main"],
   ["routing.routine.finalDecisionOwner", "main"],
-  ["routing.routine.implementation", "main"],
+  ["routing.routine.implementation", "maker"],
   ["implementationOwnership.ordinaryOwner", "maker"],
   ["implementationOwnership.reviewOwner", "main"],
   ["implementationOwnership.integrationOwner.role", "maker"],
@@ -1226,7 +1226,7 @@ if (policy !== null) {
     );
   }
 
-  // routine: Main end-to-end 소유. 어떤 child 역할도 붙지 않는 것이 기본값이다.
+  // routine: swarm 기본값에서 Maker가 구현하고 Main은 조율·수용만 한다. child 위임 계약이 비면 안 된다.
   check(routing.routine?.default === true, "routing.routine.default는 true여야 한다.");
   check(
     isNonEmptyString(routing.routine?.childDispatch),

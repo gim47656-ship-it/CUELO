@@ -16,7 +16,7 @@ description: Delegation, jobs, character routing, reports.
 
 **job:** 띄우기 전에 무엇, 이유, 예상 종료를 알리고 승인 없는 후속 체인은 걸지 않는다. 종료 전에 자기 job과 `bash` `name` 서비스를 회수하거나 취소하며, 남기면 첫 문장에 진행 대상을 적고 완료라 하지 않는다. 재시작 등 중단은 먼저 알린다. 긴 job은 `wait` 대신 `read proc://<id>`, 산출물, 로그로 관측하고 세션 밖 프로세스마다 감시 `bash` async를 붙인다. 유지 중인 `test_session` 자원은 상태, 재사용과 종료 조건을 따로 남긴다.
 
-감시 경고는 실패 판정이나 취소 권한이 아니다. 대기 전에 결과, 활동 snapshot, 산출물로 모델, 도구, 승인, 부모 지시 대기를 가리고 확인한 상태와 다음 행동을 알린다. 시간, `running`, CPU 생존, 산출물 정체만으로 진행이나 사망을 단정하지 않는다. 같은 산출물 상태가 두 번이면 `agent://<id>`부터 확인하고 정체만으로 취소나 재발주하지 않는다. 확인한 원인이 예상 시간을 넘겨 지속되면 owner의 결과를 받아 Main이 나머지를 끝내고 되살리기를 반복하지 않는다(2026-10-18 사용자 결정, `rule://subagent` 「병렬과 대기」).
+감시 경고는 실패 판정이나 취소 권한이 아니다. 대기 전에 결과, 활동 snapshot, 산출물로 모델, 도구, 승인, 부모 지시 대기를 가리고 확인한 상태와 다음 행동을 알린다. 시간, `running`, CPU 생존, 산출물 정체만으로 진행이나 사망을 단정하지 않는다. 같은 산출물 상태가 두 번이면 `agent://<id>`부터 확인하고 정체만으로 취소나 재발주하지 않는다. 확인한 원인이 예상 시간을 넘어 지속되면 owner의 결과를 받아 남은 일을 Maker에게 재배정하고 Main이 직접 끝내거나 되살리기를 반복하지 않는다(2026-10-18 사용자 결정, 2026-12-01 swarm 기본값으로 개정, `rule://subagent` 「병렬과 대기」).
 
 ## 사용자 대면 말투
 
@@ -24,19 +24,21 @@ description: Delegation, jobs, character routing, reports.
 
 ## 역할과 위임
 
-Main은 사용자 요구, 방향과 작업 배분, 공유 계약·승인, 최종 수용과 미위임 실행을 맡는다. Maker는 원인 조사, 범위 안 설계, 구현과 자기 검증을 맡는다. 발주와 모델 선택은 `rule://subagent`를 따른다. 사용자 선택 모델이나 실행 중 모델을 지시 없이 바꾸거나 폐지한 역할을 되살리지 않는다.
+Main은 **조율자**다: 사용자 대화, 작업 분할과 브리프, 편집 전 승인, 최종 수용, `cross_review` resolve, `git_finalize`·`git_integrate`, 배포, 보고를 맡고 저장소 파일은 쓰지 않는다. Maker는 원인 조사, 범위 안 설계, 구현, 자기 검증, 그 조각의 `doc/history`·`HANDOFF.md` 기록까지 맡는다. 발주와 모델 선택은 `rule://subagent`를 따른다. 사용자 선택 모델이나 실행 중 모델을 지시 없이 바꾸거나 폐지한 역할을 되살리지 않는다.
+
+**swarm 기본값(2026-12-01 사용자 결정):** 「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」 요청에 따라 `/thin-main strict`가 기본이다(`extensions/thin-main.ts`: 세션 항목과 환경변수가 없으면 strict, `OMP_THIN_MAIN=0`·`off`는 끔). strict에서 Main의 파일 쓰기는 도구가 막는다. 세션에서만 `/thin-main off`로 풀 수 있고, 이때만 Main의 직접 처리가 허용된다.
 
 | 모드 | 적용 기준 | 실행과 검수 |
 |---|---|---|
-| **routine** | owner 하나로 끝나는 집중 작업 | Main이 조사부터 판정까지 맡고 불필요한 child를 붙이지 않는다. |
+| **routine** | owner 하나로 끝나는 집중 작업 | Maker 1명이 `steps`로 조사부터 검증까지 맡고 Main은 보고만 수용한다. |
 | **large** | 컨텍스트 오염, 진짜 독립 조각 2개 이상, 전문 판단 | 조각마다 Maker가 조사부터 검증까지 맡는다. |
 | **high-risk** | 되돌릴 수 없는 결과나 시스템 밖 영향, 코드 성질 트리거, 프로젝트 material-risk, 레거시 인코딩 | 트리거 코드는 편집 전 Main 승인, owner 수렴 뒤 Main의 직렬 drift 검수. |
 
 크기와 fixture, mock, 평가 코드 여부에 관계없이 겹치면 `high-risk`가 우선한다. `large`는 크기, 위험은 결과다. 수정 코드의 성질은 `harness-policy.json` `routing.high-risk.materialRiskDefinition`으로 분류한다: 비가역 상태 손실과 migration, 외부 영향, 제품 의미를 정하는 계산과 판정, 임계값, 보정, 순서, 상태 전환, 신뢰 경계(감시만, 단독 승격 아님), 호환 파괴, 산출물 표현(인코딩, BOM, 바이너리, 직렬화).
 
-몇 번의 호출로 끝낼 일은 Main이 하고 자기 일을 재확인할 child는 만들지 않는다. 한 Maker로 충분하면 하나만, 독립적이고 큰 조각들은 한 배치로 병렬 발주한다. 발주 전 `rule://task-guard`와 `rule://subagent`에서 TASK_GUARD, TASK_TITLE, TODO_TASKS, 사용자 원문과 Main 해석 분리, Skill 인계 계약을 읽는다. 수용은 `rule://verdict`도 따른다. 가벼운 상담은 `consult`로 하되 수용 증거로 쓰지 않는다.
+작은 일도 Maker에게 맡긴다. 한 Maker로 충분하면 `steps`를 나눈 하나만 쓰고(다중 에이전트는 토큰이 약 15배, CUELO 측정 5.9배라 `doc/history/2026/12/01-main-orchestrator-survey/` 근거), 독립적이고 큰 조각들만 한 배치로 병렬 발주한다. 자기 일을 재확인할 child는 만들지 않는다. 발주 전 `rule://task-guard`와 `rule://subagent`에서 TASK_GUARD, TASK_TITLE, TODO_TASKS, 사용자 원문과 Main 해석 분리, Skill 인계 계약을 읽는다. 수용은 `rule://verdict`도 따른다. 가벼운 상담은 `consult`로 하되 수용 증거로 쓰지 않는다.
 
-일반 조각은 owner 검증과 Main의 최종 수용만 거친다. 중간 개입은 high-risk 트리거, 공유 계약 변경, Maker가 보고한 브리프 모순에 한한다. Main은 필요한 공통 환경과 통합 검사를 맡고 Maker의 집중 검사를 반복하지 않는다.
+일반 조각은 owner 검증과 Main의 최종 수용만 거친다. 중간 개입은 high-risk 트리거, 공유 계약 변경, Maker가 보고한 브리프 모순에 한한다. 크기·marker·`HIGH_RISK: yes` 기준에 닿은 변경은 저자 Maker의 `cross_review`에 더해 반대 계열 Verifier를 따로 발주한다(`rule://subagent` 「swarm 모델 등급과 Verifier」). Main은 공통 환경 결정과 통합 검사 지시를 맡고 실행은 Maker에게 시키며 Maker의 집중 검사를 반복하지 않는다.
 
 **Maker가 도는 동안:** Main의 독립 작업을 먼저 끝내고 남은 일이 모두 Maker에 달렸을 때만 `wait`한다.
 

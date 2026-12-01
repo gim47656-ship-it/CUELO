@@ -23,15 +23,20 @@ function entryData(manager: Manager, type: string): unknown {
   return entry?.type === "custom" ? entry.data : undefined;
 }
 
-function envLevel(): Level {
-  return process.env.OMP_THIN_MAIN === "strict" ? "strict" : process.env.OMP_THIN_MAIN === "1" ? "on" : "off";
+function envLevel(): Level | undefined {
+  switch (process.env.OMP_THIN_MAIN) {
+    case "0":
+    case "off": return "off";
+    case "1": return "on";
+    case "strict": return "strict";
+  }
 }
 
 function mainLevel(manager: Manager): Level {
   const entry = entryData(manager, MODE);
   if (entry === "strict") return "strict";
   if (entry === true) return "on";
-  return entry == null ? envLevel() : "off";
+  return entry == null ? envLevel() ?? "strict" : "off";
 }
 
 async function makerEnabled(manager: Manager): Promise<boolean> {
@@ -39,7 +44,7 @@ async function makerEnabled(manager: Manager): Promise<boolean> {
   // The task executor sets parentSession to the parent transcript on child creation and revive.
   // Never infer this from a model message, the cwd, or another open Main session.
   const parentFile = manager.getHeader()?.parentSession;
-  if (!parentFile || !isAbsolute(parentFile)) return envLevel() !== "off";
+  if (!parentFile || !isAbsolute(parentFile)) return (envLevel() ?? "off") !== "off";
   const { SessionManager } = await import("@oh-my-pi/pi-coding-agent");
   try {
     const parent = await SessionManager.open(parentFile, undefined, undefined, { throwIfMissing: true });
@@ -47,7 +52,7 @@ async function makerEnabled(manager: Manager): Promise<boolean> {
   } catch {
     // An unavailable parent does not opt an ordinary Maker in. A Maker that
     // already captured its Thin Main baseline above does not rely on the parent.
-    return envLevel() !== "off";
+    return (envLevel() ?? "off") !== "off";
   }
 }
 
@@ -86,7 +91,7 @@ function writes({ toolName, input }: Call, strict = false): boolean {
   if (toolName === "write" && /^(?:agent:\/\/|proc:\/\/)/i.test(args.path ?? "")) return false;
   if (strict && toolName === "write" && /^local:\/\//i.test(args.path ?? "")) return false;
   if (["write", "edit", "ast_edit", "resolve"].includes(toolName)) return true;
-  if (strict && (toolName === "draft" || toolName === "git_integrate" ||
+  if (strict && (toolName === "draft" ||
       (toolName === "lsp" && ((["rename", "rename_file"].includes(args.action ?? "") && args.apply !== false) ||
         (args.action === "code_actions" && args.apply === true))))) return true;
   if (toolName === "bash") {

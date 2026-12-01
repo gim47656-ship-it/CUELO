@@ -14,15 +14,19 @@ import { runReview, spawnExec } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+const previousThinMain = process.env.OMP_THIN_MAIN;
 let testAgentDir: string;
 beforeEach(() => {
   testAgentDir = mkdtempSync(join(tmpdir(), "thin-main-agent-"));
   process.env.PI_CODING_AGENT_DIR = testAgentDir;
+  delete process.env.OMP_THIN_MAIN;
   refreshDirsFromEnv();
 });
 afterEach(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  if (previousThinMain === undefined) delete process.env.OMP_THIN_MAIN;
+  else process.env.OMP_THIN_MAIN = previousThinMain;
   refreshDirsFromEnv();
   rmSync(testAgentDir, { recursive: true, force: true });
 });
@@ -82,6 +86,7 @@ test("Main OFF is unchanged; ON uses the current diff and persists across disk r
     const transcript = join(dir, "main.jsonl");
     const manager = await SessionManager.open(transcript, dir, undefined, { initialCwd: cwd });
     const main = harness(cwd, manager);
+    await main.command("off");
     writeFileSync(path, lines(50));
     expect(await main.call("edit", { path: "demo.ts" })).toBeUndefined();
     expect(await main.input("/thin-main on", "extension")).toBeUndefined();
@@ -112,18 +117,21 @@ test("Main OFF is unchanged; ON uses the current diff and persists across disk r
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("strict denies the first filesystem write without a Git worktree and preserves coordinator tools", async () => {
+test("default strict denies the first filesystem write without a Git worktree and preserves coordinator tools", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-strict-")));
   try {
     const transcript = join(dir, "main.jsonl");
     const manager = await SessionManager.open(transcript, dir, undefined, { initialCwd: dir });
     const main = harness(dir, manager);
     expect(await main.input("/thin-main strict", "extension")).toBeUndefined();
+    await main.command("status");
+    expect(main.notices.at(-1)).toBe("Thin Main is STRICT for this session.");
+    expect(await main.call("write", { path: "first.ts" })).toMatchObject({ block: true });
     expect(await main.input("/thin-main strict")).toEqual({ action: "handled" });
     expect(main.notices.at(-1)).toContain("STRICT");
     for (const [toolName, input] of [
       ["write", { path: "first.ts" }], ["edit", {}], ["ast_edit", {}], ["resolve", {}],
-      ["draft", { output: "report.md" }], ["git_integrate", {}], ["lsp", { action: "rename_file" }],
+      ["draft", { output: "report.md" }], ["lsp", { action: "rename_file" }],
       ["bash", { command: "printf x > first.ts" }], ["bash", { command: "touch first.ts" }],
       ["bash", { command: "printf x | tee log" }], ["bash", { command: 'printf x > "test.log"' }],
       ["bash", { command: "printf x >| test.log" }], ["bash", { command: "git add first.ts" }],
@@ -135,7 +143,7 @@ test("strict denies the first filesystem write without a Git worktree and preser
     ] as const) {
       expect(await main.call(toolName, input)).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
     }
-    for (const toolName of ["read", "grep", "glob", "task", "ask", "todo", "git_finalize", "routing_verdict"]) {
+    for (const toolName of ["read", "grep", "glob", "task", "ask", "todo", "git_finalize", "git_integrate", "routing_verdict"]) {
       expect(await main.call(toolName)).toBeUndefined();
     }
     for (const path of ["agent://maker", "proc://maker/kill", "local://artifact.md"]) {
@@ -149,6 +157,7 @@ test("strict denies the first filesystem write without a Git worktree and preser
     }
     const reopened = await SessionManager.open(transcript, dir, undefined, { throwIfMissing: true });
     const reloaded = harness(dir, reopened);
+    process.env.OMP_THIN_MAIN = "off";
     await reloaded.command("status");
     expect(reloaded.notices.at(-1)).toBe("Thin Main is STRICT for this session.");
     expect((await reloaded.call("write", { path: "first.ts" }))?.block).toBe(true);
@@ -185,6 +194,16 @@ test("environment strict opts in and injects bounded guidance only into strict M
   }
 });
 
+test.each(["0", "off"])("environment %s opts an unconfigured Main out of strict", async (mode) => {
+  process.env.OMP_THIN_MAIN = mode;
+  const manager = await SessionManager.open(join(testAgentDir, "main.jsonl"), testAgentDir);
+  const main = harness(testAgentDir, manager);
+  await main.command("status");
+  expect(main.notices.at(-1)).toBe("Thin Main is OFF for this session.");
+  expect(main.start()).toBeUndefined();
+  expect(await main.call("write", { path: "first.ts" })).toBeUndefined();
+});
+
 test("Task Guard accepts a Verifier with only its verification report as ownership", () => {
   const result = reserveTaskCall(createTaskGuardState(), "verifier", {
     agent: "maker",
@@ -193,13 +212,22 @@ test("Task Guard accepts a Verifier with only its verification report as ownersh
   expect(result).toMatchObject({ ok: true });
 });
 
+test("Maker inherits default strict from a readable parent without a mode entry", async () => {
+  const parentFile = join(testAgentDir, "main.jsonl");
+  const parent = await SessionManager.open(parentFile, testAgentDir);
+  await parent.ensureOnDisk();
+  const child = await SessionManager.open(join(testAgentDir, "child.jsonl"), testAgentDir, undefined, { parentSession: parentFile });
+  const maker = harness(testAgentDir, child, true);
+  expect((await maker.call("write", { path: "unowned.ts" }))?.reason).toContain("No Maker OWNED_PATHS");
+});
+
 test("an unreadable parent transcript does not enable Thin Main by default", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-parent-")));
   try {
     const child = await SessionManager.open(join(dir, "child.jsonl"), dir, undefined, { initialCwd: dir, parentSession: dir });
     const maker = harness(dir, child, true);
     expect(await maker.call("read")).toBeUndefined();
-    expect(await maker.call("read")).toBeUndefined();
+    expect(await maker.call("write", { path: "unowned.ts" })).toBeUndefined();
     expect(await maker.call("yield", { error: "could not finish" })).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -126,6 +126,9 @@
   merges or captures), its pass would bind to your worktree root, so Main could neither resolve it nor
   count it at `git_finalize` and would review the integrated tree again (12-01 core port: two Maker
   chains were thrown away this way). Report your checks and why review is due; Main reviews once.
+- A brief that makes you a Verifier (read-only, `OWNED_PATHS` is only one verification report file) never edits implementation
+  paths. Run the declared acceptance checks on the frozen revision and report findings with raw evidence in that
+  report file. Your report is additive and does not replace the authoring Maker's `cross_review` record.
 - Run `cross_review` `action:"review"` yourself after your focused checks and before reporting when
   the gate scope meets the size rule (at least 3 changed gate-target code files or 50 added plus
   removed lines in those files), a changed line hits a `git_finalize` marker, or `harness-policy`
@@ -190,9 +193,9 @@
   lookup key, not the report — the body still carries the judgement, evidence, and open boundaries.
   If a project has another documented root, follow that project's map instead of inventing
   a new one. Main puts that record and its `evidence/` path inside `OWNED_PATHS` at dispatch, so write
-  only your own file — never Main's `main.md`, never another Maker's record, and never the shared
-  `doc/README.md` map unless Main explicitly assigns it to you. Main or one designated owner updates
-  that shared map; report only the necessary link target (path, topic, revision). Put long diffs and logs in that work folder's
+  only your own file — never another Maker's record. Main writes no repo files by default (swarm
+  default, 2026-12-01), so when the brief names `HANDOFF.md`, Main's `main.md` or the shared `doc/README.md`
+  map in `OWNED_PATHS`, write it from the facts Main gives you; otherwise leave them alone. Report the necessary link target (path, topic, revision). Put long diffs and logs in that work folder's
   `evidence/` and link them instead of pasting them, and keep secrets, raw conversation text, and auth
   databases out.
   When you need prior context, look it up in the fixed order — `HANDOFF.md`, then the `doc/README.md`

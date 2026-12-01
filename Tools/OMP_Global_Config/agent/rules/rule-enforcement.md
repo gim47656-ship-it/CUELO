@@ -83,7 +83,7 @@ description: Mistake corrections, rule changes.
 | A7 | 유지 중인 `test_session` 자원은 일반 job과 구분 | 구조 | `extensions/test-session.ts` | |
 | A9 | 할 일이 남았으면 혼자 턴을 닫지 않는다 | 문서 | — | |
 | A10 | 같은 산출물 상태가 두 번이면 결과부터 확인 | 문서 | — | |
-| A11 | 원인 확인 뒤 예상 초과·같은 막힘이면 Main이 회수 | 문서 | — | 2026-10-18 사용자 결정 |
+| A11 | 원인 확인 뒤 예상 초과·같은 막힘이면 Main이 회수해 새 Maker에게 재배정 | 문서 | — | 2026-10-18 사용자 결정, 2026-12-01 swarm 기본값으로 직접 마감을 재배정으로 개정 |
 | A12 | 역할은 Main·`maker` 둘 | 차단 | `extensions/command-guard/task-guard.ts`(허용 child `maker`, 예외는 폰 프로필의 앱 조작 child `phone-operator`), `patches/build-agents.mjs --check`, `patches/validate-harness-policy.mjs` | `phone-operator`는 `model`·격리 지정이 없을 때만 면제되고 도구 범위는 폰 프로필의 정의 파일이 정한다(2026-11-15 사용자 결정). 과거 세션은 transcript 직접 읽기와 기존 세션 검색을 쓴다 |
 | A13 | 작업 모드·high-risk 우선·코드 성질 7분류 | 검사 | `patches/validate-harness-policy.mjs`, `evals/cases/industrial/*.json` | 실제 분류는 Main 판단 |
 | A15 | `consult`는 상담 전용, 대체·게이트 증거 없음 | 구조 | `extensions/consult.ts` | |
