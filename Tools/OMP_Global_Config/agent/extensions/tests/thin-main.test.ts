@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,10 +6,26 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Context,
 import { AuthStorage, ModelRegistry, SessionManager, Settings, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { runSubagentRunRequest, subagentRunRequest } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
+import { createTaskGuardState, reserveTaskCall } from "../command-guard/task-guard";
 import { executeCrossReview, type CrossReviewParams } from "../cross-review";
 import thinMain from "../thin-main";
 import { runReview, spawnExec } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
+
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+let testAgentDir: string;
+beforeEach(() => {
+  testAgentDir = mkdtempSync(join(tmpdir(), "thin-main-agent-"));
+  process.env.PI_CODING_AGENT_DIR = testAgentDir;
+  refreshDirsFromEnv();
+});
+afterEach(() => {
+  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  refreshDirsFromEnv();
+  rmSync(testAgentDir, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]) {
   const result = Bun.spawnSync(["git", ...args], { cwd });
@@ -21,6 +37,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
   let hook!: (event: unknown, ctx: ExtensionContext) => Promise<{ block?: boolean; reason?: string; input?: Record<string, unknown> } | undefined>;
   let resultHook!: (event: unknown, ctx: ExtensionContext) => { content: { text: string }[]; isError: boolean } | undefined;
   let inputHook!: (event: unknown, ctx: ExtensionContext) => Promise<{ action: string } | undefined>;
+  let startHook!: (event: { systemPrompt: string[] }, ctx: ExtensionContext) => { systemPrompt: string[] } | undefined;
   const notices: string[] = [];
   const ctx = {
     cwd, sessionManager: manager, agent: maker ? { kind: "sub", name: "maker", parentId: "Main" } : { kind: "main", name: "main" },
@@ -32,12 +49,14 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
       if (name === "tool_call") hook = callback;
       if (name === "tool_result") resultHook = callback;
       if (name === "input") inputHook = callback;
+      if (name === "before_agent_start") startHook = callback;
     },
     appendEntry: (type: string, data: unknown) => { manager.appendCustomEntry(type, data); },
   } as unknown as ExtensionAPI);
   return {
     notices, command: (args: string) => command(args, ctx),
     input: (text: string, source = "rpc") => inputHook({ text, source }, ctx),
+    start: () => startHook({ systemPrompt: ["base"] }, ctx)?.systemPrompt.at(-1),
     async call(toolName: string, input: unknown = {}) {
       const event = { toolName, toolCallId: "mock-call", input };
       const result = await hook(event, ctx);
@@ -93,6 +112,87 @@ test("Main OFF is unchanged; ON uses the current diff and persists across disk r
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("strict denies the first filesystem write without a Git worktree and preserves coordinator tools", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-strict-")));
+  try {
+    const transcript = join(dir, "main.jsonl");
+    const manager = await SessionManager.open(transcript, dir, undefined, { initialCwd: dir });
+    const main = harness(dir, manager);
+    expect(await main.input("/thin-main strict", "extension")).toBeUndefined();
+    expect(await main.input("/thin-main strict")).toEqual({ action: "handled" });
+    expect(main.notices.at(-1)).toContain("STRICT");
+    for (const [toolName, input] of [
+      ["write", { path: "first.ts" }], ["edit", {}], ["ast_edit", {}], ["resolve", {}],
+      ["draft", { output: "report.md" }], ["git_integrate", {}], ["lsp", { action: "rename_file" }],
+      ["bash", { command: "printf x > first.ts" }], ["bash", { command: "touch first.ts" }],
+      ["bash", { command: "printf x | tee log" }], ["bash", { command: 'printf x > "test.log"' }],
+      ["bash", { command: "printf x >| test.log" }], ["bash", { command: "git add first.ts" }],
+      ...["git pull", "ls | xargs rm", "find . -delete", "ln -s a b", "tar -xf a.tgz", "nohup rm f"]
+        .map((command) => ["bash", { command }] as const),
+      ["eval", { code: 'Path("first.ts").write_text("x")' }],
+      ...['fs.rmSync("x")', 'os.remove("x")', 'shutil.rmtree("x")', 'copyFile("a", "b")', 'cpSync("a", "b")',
+        'subprocess.run(["rm", "x"])', 'tool.bash({command: "rm x"})'].map((code) => ["eval", { code }] as const),
+    ] as const) {
+      expect(await main.call(toolName, input)).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
+    }
+    for (const toolName of ["read", "grep", "glob", "task", "ask", "todo", "git_finalize", "routing_verdict"]) {
+      expect(await main.call(toolName)).toBeUndefined();
+    }
+    for (const path of ["agent://maker", "proc://maker/kill", "local://artifact.md"]) {
+      expect(await main.call("write", { path })).toBeUndefined();
+    }
+    expect(await main.call("cross_review", { action: "resolve" })).toBeUndefined();
+    expect(await main.call("lsp", { action: "rename", apply: false })).toBeUndefined();
+    expect(await main.call("eval", { code: 'Path("first.ts").read_text()' })).toBeUndefined();
+    for (const command of ["gh run view", "git status", "git status 2>&1 >/dev/null", "awk '$1 > 2' sample"]) {
+      expect(await main.call("bash", { command })).toBeUndefined();
+    }
+    const reopened = await SessionManager.open(transcript, dir, undefined, { throwIfMissing: true });
+    const reloaded = harness(dir, reopened);
+    await reloaded.command("status");
+    expect(reloaded.notices.at(-1)).toBe("Thin Main is STRICT for this session.");
+    expect((await reloaded.call("write", { path: "first.ts" }))?.block).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("environment strict opts in and injects bounded guidance only into strict Main", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-strict-env-")));
+  const prior = process.env.OMP_THIN_MAIN;
+  try {
+    process.env.OMP_THIN_MAIN = "strict";
+    const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: dir });
+    const main = harness(dir, manager);
+    expect((await main.call("edit"))?.block).toBe(true);
+    const note = main.start() ?? "";
+    expect(note.length).toBeLessThan(1500);
+    for (const term of ["STRICT", "ordered steps", "NORMAL_DEEPSEEK", "NORMAL_SONNET", "HARD_CODE_SOL", "NORMAL_SOL", "HARD_ASTRA", "NORMAL_ASTRA", "NORMAL_OPUS", "OWNED_PATHS", "authoring Maker"]) {
+      expect(note).toContain(term);
+    }
+    expect(harness(dir, manager, true).start()).toBeUndefined();
+    await main.command("on");
+    expect(main.start()).toContain("Thin Main is ON.");
+    expect(main.start()).not.toContain("NORMAL_ASTRA");
+    await main.command("off");
+    expect(main.start()).toBeUndefined();
+    expect(await main.call("edit")).toBeUndefined();
+    process.env.OMP_THIN_MAIN = "1";
+    const legacy = await SessionManager.open(join(dir, "legacy.jsonl"), dir, undefined, { initialCwd: dir });
+    expect(harness(dir, legacy).start()).toContain("Thin Main is ON.");
+  } finally {
+    if (prior === undefined) delete process.env.OMP_THIN_MAIN;
+    else process.env.OMP_THIN_MAIN = prior;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Task Guard accepts a Verifier with only its verification report as ownership", () => {
+  const result = reserveTaskCall(createTaskGuardState(), "verifier", {
+    agent: "maker",
+    steps: ["TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Verify the frozen change\nOWNED_PATHS: docs/verify-frozen-change.md\n\nRun acceptance checks without editing the implementation."],
+  });
+  expect(result).toMatchObject({ ok: true });
+});
+
 test("an unreadable parent transcript does not enable Thin Main by default", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-parent-")));
   try {
@@ -134,7 +234,7 @@ test("Maker marker and declared high-risk activate the same gate below the size 
   }
 });
 
-test("Maker gates its own current bytes, inherits parent mode, and accepts an actual review record", async () => {
+test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own bytes against an actual review record", async (level) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-maker-")));
   const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
   try {
@@ -143,7 +243,7 @@ test("Maker gates its own current bytes, inherits parent mode, and accepts an ac
     git(cwd, "init", "-q");
     git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
     const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: cwd });
-    await harness(cwd, parent).command("on");
+    await harness(cwd, parent).command(level);
     await parent.ensureOnDisk();
     const child = await SessionManager.open(childFile, dir, undefined, { initialCwd: cwd, parentSession: parentFile });
     child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts,preexisting.ts", attribution: "agent", timestamp: Date.now() });
@@ -152,6 +252,7 @@ test("Maker gates its own current bytes, inherits parent mode, and accepts an ac
     writeFileSync(join(cwd, "preexisting.ts"), lines(55));
     const maker = harness(cwd, child, true);
     expect(await maker.call("read")).toBeUndefined();
+    expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
     writeFileSync(join(cwd, "sibling.ts"), lines(60));
     expect(await maker.call("yield", { data: {} })).toBeUndefined();
     const owned = join(cwd, "owned.ts");
@@ -180,7 +281,7 @@ test("Maker gates its own current bytes, inherits parent mode, and accepts an ac
   }
 });
 
-test("a refused terminal yield reaches the Maker, which reviews and then yields through core", async () => {
+test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, which reviews and then yields through core", async (mode) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "thin-yield-")));
   const agentDir = join(cwd, ".git", "fixture-agent");
   const ledger = join(agentDir, "ledger.jsonl");
@@ -193,7 +294,7 @@ test("a refused terminal yield reaches the Maker, which reviews and then yields 
     mkdirSync(agentDir);
     auth = await AuthStorage.create(join(agentDir, "agent.db"));
     const registry = new ModelRegistry(auth, join(agentDir, "models.yml"));
-    process.env.OMP_THIN_MAIN = "1";
+    process.env.OMP_THIN_MAIN = mode;
     process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
     const modelId = "claude-thin-yield-fixture";
     const finalData = { outcome: "reviewed" };

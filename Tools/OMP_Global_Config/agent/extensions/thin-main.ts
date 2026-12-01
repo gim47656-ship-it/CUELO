@@ -9,6 +9,11 @@ import { readCrossReviewRecords } from "./lib/routing-ledger";
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
+const SWARM_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. Parallelize only independent slices.
+Profiles: light NORMAL_DEEPSEEK; medium NORMAL_SONNET; heavy HARD_CODE_SOL / NORMAL_SOL; redesign HARD_ASTRA; explorer DeepSeek Flash (NORMAL_DEEPSEEK).
+For 3+ gated code files, 50+ changed gated lines, a gate marker, or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Also dispatch a separate Verifier: NORMAL_ASTRA for Anthropic/DeepSeek authors, NORMAL_OPUS for OpenAI authors. Give it a read-only TASK_GUARD brief with a unique cwd-relative verification report file in OWNED_PATHS, never the implementation paths. Have it run the declared acceptance checks on the frozen revision and report findings and evidence. Main resolves and finalizes.
+Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
+type Level = "off" | "on" | "strict";
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string; files: [string, string][] };
 type Call = { toolName: string; input: unknown };
@@ -18,8 +23,15 @@ function entryData(manager: Manager, type: string): unknown {
   return entry?.type === "custom" ? entry.data : undefined;
 }
 
-function mainEnabled(manager: Manager): boolean {
-  return (entryData(manager, MODE) ?? (process.env.OMP_THIN_MAIN === "1")) === true;
+function envLevel(): Level {
+  return process.env.OMP_THIN_MAIN === "strict" ? "strict" : process.env.OMP_THIN_MAIN === "1" ? "on" : "off";
+}
+
+function mainLevel(manager: Manager): Level {
+  const entry = entryData(manager, MODE);
+  if (entry === "strict") return "strict";
+  if (entry === true) return "on";
+  return entry == null ? envLevel() : "off";
 }
 
 async function makerEnabled(manager: Manager): Promise<boolean> {
@@ -27,15 +39,15 @@ async function makerEnabled(manager: Manager): Promise<boolean> {
   // The task executor sets parentSession to the parent transcript on child creation and revive.
   // Never infer this from a model message, the cwd, or another open Main session.
   const parentFile = manager.getHeader()?.parentSession;
-  if (!parentFile || !isAbsolute(parentFile)) return process.env.OMP_THIN_MAIN === "1";
+  if (!parentFile || !isAbsolute(parentFile)) return envLevel() !== "off";
   const { SessionManager } = await import("@oh-my-pi/pi-coding-agent");
   try {
     const parent = await SessionManager.open(parentFile, undefined, undefined, { throwIfMissing: true });
-    return mainEnabled(parent);
+    return mainLevel(parent) !== "off";
   } catch {
     // An unavailable parent does not opt an ordinary Maker in. A Maker that
     // already captured its Thin Main baseline above does not rely on the parent.
-    return process.env.OMP_THIN_MAIN === "1";
+    return envLevel() !== "off";
   }
 }
 
@@ -69,29 +81,43 @@ async function worktree(cwd: string, owned?: readonly string[]) {
 
 type Worktree = NonNullable<Awaited<ReturnType<typeof worktree>>>;
 
-function writes({ toolName, input }: Call): boolean {
-  const args = (input ?? {}) as { path?: string; command?: string; code?: string };
+function writes({ toolName, input }: Call, strict = false): boolean {
+  const args = (input ?? {}) as { path?: string; command?: string; code?: string; action?: string; apply?: boolean };
   if (toolName === "write" && /^(?:agent:\/\/|proc:\/\/)/i.test(args.path ?? "")) return false;
+  if (strict && toolName === "write" && /^local:\/\//i.test(args.path ?? "")) return false;
   if (["write", "edit", "ast_edit", "resolve"].includes(toolName)) return true;
+  if (strict && (toolName === "draft" || toolName === "git_integrate" ||
+      (toolName === "lsp" && ((["rename", "rename_file"].includes(args.action ?? "") && args.apply !== false) ||
+        (args.action === "code_actions" && args.apply === true))))) return true;
   if (toolName === "bash") {
     // Ignore operators inside strings and escaped operators. Keep literal sink
-    // paths so verification may discard output or capture it in a log.
+    // paths so verification may discard output (ON also allows logs).
     const command = (args.command ?? "").replace(/\\[^\r\n]|'[^']*'|"(?:\\.|[^"\\])*"/g, (value) => {
       const literal = value.slice(1, -1);
       return /^(?:\/dev\/null|[\w./-]+\.log)$/.test(literal) ? literal : "_quoted_";
     });
     const mutations = /(?:^|[;&|\n]\s*|\b(?:sudo|command)\s+)\s*(?:touch|mkdir|rmdir|rm|mv|cp|install|truncate|patch|dd)\b|\b(?:sed|perl)\b[^;&|\n]*\s-i\b|\bgit\s+(?:apply|restore|checkout)\b/m;
     if (mutations.test(command)) return true;
-    for (const write of command.matchAll(/(?<![<>=])(?:&|\d*)>>?[ \t]*(?![ \t>&=])([^ \t\r\n;&|]+)|(?:^|[;&|\n])\s*tee\b([^;&|\n]*)/g)) {
+    if (strict && (
+      /\bgit\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|am|apply|checkout|cherry-pick|clean|commit|init|merge|mv|pull|rebase|reset|restore|revert|rm|stash|switch)\b/.test(command) ||
+      /(?:^|[;&|(\n])\s*(?:(?:nohup|xargs)\s+(?:-\S+\s+)*)?(?:touch|mkdir|rmdir|rm|mv|cp|install|truncate|patch|dd|ln|unlink)\b/m.test(command) ||
+      /\bfind\b[^;&|\n]*\s-delete\b|\btar\s+(?:--extract\b|-?[a-z]*x[a-z]*(?=\s|$))/.test(command)
+    )) return true;
+    const redirects = strict ? command.replaceAll(">|", ">") : command;
+    for (const write of redirects.matchAll(/(?<![<>=])(?:&|\d*)>>?[ \t]*(?![ \t>&=])([^ \t\r\n;&|]+)|(?:^|[;&|\n])\s*tee\b([^;&|\n]*)/g)) {
       if (write[1]) {
-        if (write[1] !== "/dev/null" && !write[1].endsWith(".log")) return true;
-      } else if ((write[2] ?? "").trim().split(/\s+/).some((target) => target && target !== "--" && target !== "-a" && target !== "/dev/null" && target !== "log" && !target.endsWith(".log"))) {
+        if (write[1] !== "/dev/null" && (strict || !write[1].endsWith(".log"))) return true;
+      } else if ((write[2] ?? "").trim().split(/\s+/).some((target) => target && target !== "--" && target !== "-a" && target !== "/dev/null" && (strict || (target !== "log" && !target.endsWith(".log"))))) {
         return true;
       }
     }
     return false;
   }
-  return toolName === "eval" && /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|write_text|write_bytes|unlink(?:Sync)?|rename(?:Sync)?|makedirs|mkdir(?:Sync)?)\s*\(|\b(?:Bun\.write|tool\.(?:write|edit|ast_edit))\s*\(|\bopen\s*\([^\n,]+,\s*['"][wax]/.test(args.code ?? "");
+  if (toolName !== "eval") return false;
+  const code = args.code ?? "";
+  if (/\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|write_text|write_bytes|unlink(?:Sync)?|rename(?:Sync)?|makedirs|mkdir(?:Sync)?)\s*\(|\b(?:Bun\.write|tool\.(?:write|edit|ast_edit))\s*\(|\bopen\s*\([^\n,]+,\s*['"][wax]/.test(code)) return true;
+  // Shell dispatch through eval is opaque to this classifier. Run read-only commands with bash directly.
+  return strict && /\b(?:rm(?:Sync)?|rmdir(?:Sync)?|rmtree|remove|copyFile(?:Sync)?|cp(?:Sync)?|(?:os\.(?:system|popen)|subprocess\.(?:run|Popen|call|check_call|check_output))|Bun\.spawn(?:Sync)?|tool\.bash)\s*\(/.test(code);
 }
 
 function terminalSuccess({ toolName, input }: Call): boolean {
@@ -149,17 +175,17 @@ export default function thinMain(pi: ExtensionAPI): void {
   async function toggle(args: string, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;
     const value = args.trim();
-    if (value === "on" || value === "off") {
-      pi.appendEntry(MODE, value === "on");
+    if (value === "on" || value === "off" || value === "strict") {
+      pi.appendEntry(MODE, value === "strict" ? value : value === "on");
       await ctx.sessionManager.ensureOnDisk();
     } else if (value !== "status" && value !== "") {
-      ctx.ui.notify("Usage: /thin-main on|off|status", "warning");
+      ctx.ui.notify("Usage: /thin-main on|off|strict|status", "warning");
       return;
     }
-    ctx.ui.notify(`Thin Main is ${mainEnabled(ctx.sessionManager) ? "ON" : "OFF"} for this session.`, "info");
+    ctx.ui.notify(`Thin Main is ${mainLevel(ctx.sessionManager).toUpperCase()} for this session.`, "info");
   }
   pi.registerCommand("thin-main", {
-    description: "Set Thin Main for this session: /thin-main on|off|status",
+    description: "Set Thin Main for this session: /thin-main on|off|strict|status",
     handler: toggle,
   });
   // The web prompt path emits genuine RPC input even when its builtin slash dispatcher
@@ -173,25 +199,31 @@ export default function thinMain(pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", (event, ctx) => {
-    if (ctx.agent.kind !== "main" || !mainEnabled(ctx.sessionManager)) return;
-    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, true);
-    return { systemPrompt: [...event.systemPrompt, `Thin Main is ON. ${GUIDANCE} Put HIGH_RISK: yes in the Maker brief for declared material risk. Direct writes stop once the current uncommitted code reaches the existing cross-review size threshold.`] };
+    if (ctx.agent.kind !== "main") return;
+    const level = mainLevel(ctx.sessionManager);
+    if (level === "off") return;
+    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level === "strict" ? level : true);
+    const guidance = level === "strict" ? SWARM_GUIDANCE : `Thin Main is ON. ${GUIDANCE} Put HIGH_RISK: yes in the Maker brief for declared material risk. Direct writes stop once the current uncommitted code reaches the existing cross-review size threshold.`;
+    return { systemPrompt: [...event.systemPrompt, guidance] };
   });
 
   pi.on("tool_call", async (event, ctx) => {
     const main = ctx.agent.kind === "main";
     const finishing = terminalSuccess(event);
-    if (main ? !writes(event) : ctx.agent.name !== "maker" || (event.toolName === "yield" && !finishing)) return;
+    if (!main && (ctx.agent.name !== "maker" || (event.toolName === "yield" && !finishing))) return;
     try {
       const manager = ctx.sessionManager;
-      if (main ? !mainEnabled(manager) : !(await childMode(manager))) return;
       if (main) {
+        const level = mainLevel(manager);
+        if (level === "off" || !writes(event, level === "strict")) return;
+        if (level === "strict") return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         const tree = await worktree(ctx.cwd);
         if (!tree) return;
         const size = reviewSize(tree.changes);
         if (sizeRequiresReview(size)) return { block: true, reason: `[Thin Main] The current uncommitted diff has ${size.files} gated code file(s) and ${size.lines} changed lines. ${GUIDANCE}` };
         return;
       }
+      if (!(await childMode(manager))) return;
       const prior = entryData(manager, BASELINE) as Baseline | undefined;
       if (prior && !finishing) return;
       const brief = ownBrief(ctx);
