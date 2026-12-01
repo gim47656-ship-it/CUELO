@@ -66,9 +66,9 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
     notices, command: (args: string, name = "thin-main") => commands.get(name)?.(args, ctx),
     input: (text: string, source = "rpc") => inputHook({ text, source }, ctx),
     start: () => startHook({ systemPrompt: ["base"] }, ctx)?.systemPrompt.at(-1),
-    async call(toolName: string, input: unknown = {}, parentToolCallId?: string) {
+    async call(toolName: string, input: unknown = {}, parentToolCallId?: string, sessionManager = manager) {
       const event = { toolName, toolCallId: parentToolCallId ? "nested-call" : "mock-call", parentToolCallId, input };
-      const result = await hook(event, ctx);
+      const result = await hook(event, sessionManager === manager ? ctx : { ...ctx, sessionManager });
       if (!result?.input) return result;
       expect(result.input).toEqual({ thinMainRejected: true });
       // A refused call must never expose success details, even if native yield returns them.
@@ -504,6 +504,7 @@ test.each([
       if (changedInput === "ack-test") {
         const refusal = await maker.call("yield", { data: {} });
         expect(refusal?.reason).toContain(`No further code review can run in ${review.reviewId}. Send Main this reviewId, each changed path ["owned.ts","owned.test.ts"]`);
+        expect((await maker.call("yield", { data: {} }))?.reason).toContain("wait for Main's reply (agent message)");
       }
       // Simulate Main's captured check receipt after the edits, as in the finalizer fixtures.
       const startedAt = Date.UTC(2100, 0);
@@ -611,10 +612,52 @@ test.each(["exhausted", "both exhausted", "deltas", "never reviewed", "already r
     if (scenario === "both exhausted") expect(reason).toContain(`No further code review can run in ${second}. Send Main this reviewId, each changed path ["second.ts"]`);
     else if (scenario !== "already resolved") expect(reason).toContain(`previousReviewId:${JSON.stringify(second)}, files:["second.ts"]`);
     if (scenario === "never reviewed") expect(reason).toContain(`Run cross_review with action:"review", files:["third.ts"]`);
+    if (scenario === "exhausted") {
+      const yieldReason = async () => (await maker.call("yield", { data: {} }))?.reason;
+      expect(await yieldReason()).toContain("wait for Main's reply (agent message)");
+      const result = await runResolve({ reviewId: first, resolutions: [], sessionRuns: [] }, deps);
+      expect(result.pass).toBe(false);
+      expect(await yieldReason()).toBe(reason);
+      expect(await yieldReason()).toContain("Nothing changed since the previous refusal");
+      const round = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === first);
+      if (round?.type !== "cross-review") throw new Error("Missing initial review round");
+      expect(writer.append({ ...round, reviewId: `${first}-failed-round`, passable: false })).toBe(true);
+      expect(await yieldReason()).toBe(reason);
+    }
   } finally {
     if (previous === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
     else process.env.OMP_CROSS_REVIEW_LEDGER = previous;
   }
+});
+
+test("Maker repeated yield notice resets after an owned edit and is isolated by session manager", async () => {
+  const cwd = join(testAgentDir, "repeat-review");
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  const parentFile = join(testAgentDir, "parent.jsonl");
+  const parent = await SessionManager.open(parentFile, testAgentDir, undefined, { initialCwd: cwd });
+  await parent.ensureOnDisk();
+  const openMaker = async (file: string) => {
+    const child = await SessionManager.open(join(testAgentDir, file), testAgentDir, undefined, { initialCwd: cwd, parentSession: parentFile });
+    child.appendMessage({ role: "user", attribution: "agent", timestamp: Date.now(), content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts" });
+    return child;
+  };
+  const first = await openMaker("first.jsonl");
+  const second = await openMaker("second.jsonl");
+  const maker = harness(cwd, first, true);
+  expect(await maker.call("read")).toBeUndefined();
+  expect(await harness(cwd, second, true).call("read")).toBeUndefined();
+  const owned = join(cwd, "owned.ts");
+  writeFileSync(owned, lines(50));
+  const yieldReason = async (manager: SessionManager) => (await maker.call("yield", { data: {} }, undefined, manager))?.reason;
+  const initial = await yieldReason(first);
+  expect(initial).toStartWith("[Thin Main] Completion requires a cross_review chain for the current content. Run cross_review");
+  expect(await yieldReason(second)).toBe(initial);
+  expect(await yieldReason(first)).toContain("Nothing changed since the previous refusal");
+  writeFileSync(owned, lines(50, 1));
+  expect(await yieldReason(first)).toBe(initial);
+  expect(await yieldReason(second)).toBe(initial);
 });
 
 test("isolated worktree Maker skips the review requirement; shared checkout and forged ISOLATED briefs do not", async () => {
@@ -670,6 +713,7 @@ test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, 
     const finalData = { outcome: "reviewed" };
     const calls = [
       ["write", { path: "owned.ts", content: lines(50) }],
+      ["yield", { data: { outcome: "premature" } }],
       ["yield", { data: { outcome: "premature" } }],
       ["cross_review", { action: "review", files: ["owned.ts"], authors: [`anthropic/${modelId}`], acceptance: "Own change" }],
       ["yield", { data: finalData }],
@@ -731,13 +775,21 @@ test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, 
         path: `<thin-yield-${i}>`, resolvedPath: `<thin-yield-${i}>`, factory, error: null,
       })),
     }));
-    expect({ turns: turn, exitCode: result.exitCode, stderr: result.stderr }).toMatchObject({ turns: 4, exitCode: 0 });
-    expect(seen.get("call-2")).toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining('[Thin Main] Completion requires a cross_review chain for the current content. Run cross_review with action:"review", files:["owned.ts"]') }],
-    });
-    expect(seen.get("call-2")?.content[0]).not.toMatchObject({ text: expect.stringContaining("unsupported root field") });
-    expect(seen.get("call-3")).toMatchObject({ content: [{ type: "text", text: expect.stringContaining('"passable":true') }] });
+    expect({ turns: turn, exitCode: result.exitCode, stderr: result.stderr }).toMatchObject({ turns: 5, exitCode: 0 });
+    const firstYield = seen.get("call-2");
+    const repeatYield = seen.get("call-3");
+    expect(firstYield?.isError).toBe(true);
+    expect(repeatYield?.isError).toBe(true);
+    const firstText = firstYield?.content[0];
+    const repeatText = repeatYield?.content[0];
+    const prefix = "[Thin Main] Completion requires a cross_review chain for the current content.";
+    const action = 'Run cross_review with action:"review", files:["owned.ts"]';
+    expect(firstText?.type === "text" && firstText.text).toStartWith(`${prefix} ${action}`);
+    expect(firstText?.type === "text" && firstText.text).not.toContain("Nothing changed since the previous refusal");
+    expect(repeatText?.type === "text" && repeatText.text).toStartWith(`${prefix} ${action}`);
+    expect(repeatText?.type === "text" && repeatText.text).toContain("Nothing changed since the previous refusal, so yielding again cannot pass");
+    expect(repeatText?.type === "text" && repeatText.text).not.toContain("wait for Main's reply");
+    expect(seen.get("call-4")).toMatchObject({ content: [{ type: "text", text: expect.stringContaining('"passable":true') }] });
     expect(result.structuredOutput).toMatchObject({ status: "valid", data: finalData });
   } finally {
     if (previousMode === undefined) delete process.env.OMP_THIN_MAIN;

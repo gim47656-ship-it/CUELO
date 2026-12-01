@@ -685,12 +685,28 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
       for (const path of deltaPaths.get(group.reviewId) ?? []) if (!group.paths.includes(path)) group.paths.push(path);
     }
   }
-  return { paths, groups: [...groups.values()] };
+  // Track append-only ledger activity for this Maker's own review chains.
+  const ownRounds = new Set<string>();
+  for (const record of rounds) {
+    if (record.sessionId === sessionId && typeof record.root === "string" && sameRoot(record.root)) ownRounds.add(record.reviewId);
+  }
+  let resolveCount = 0;
+  for (const record of records) {
+    if (record.type === "cross-review-resolve" &&
+        (ownRounds.has(record.reviewId) || (Array.isArray(record.chain) && record.chain.some((id) => ownRounds.has(id))))) resolveCount++;
+  }
+  const missingGroups = [...groups.values()];
+  const state = JSON.stringify([
+    tree.changes.map(({ path, blob }) => [path, blob]).sort(), [...currentInputs].sort(), [...ownRounds], resolveCount,
+    [...paths].sort(), missingGroups.map(({ reviewId, action, paths }) => [reviewId, action, [...paths].sort()]).sort(),
+  ]);
+  return { paths, groups: missingGroups, state };
 }
 
 export default function thinMain(pi: ExtensionAPI): void {
   const makerModes = new WeakMap<Manager, Promise<boolean>>();
   const baselines = new WeakMap<Manager, Promise<void>>();
+  const lastReviewRefusal = new WeakMap<Manager, string>();
   const rejectedYields = new Map<string, string>();
   // tool.write inside an eval cell traverses the write tool's guard again.
   const evalWrites = new Map<string, { manager: Manager; path: string }>();
@@ -820,7 +836,10 @@ export default function thinMain(pi: ExtensionAPI): void {
       // Main reviews the integrated tree once; a pass bound to this worktree root cannot be resolved or counted.
       if (brief.isolated && await isolatedFromParent(manager, tree)) return;
       const missing = await missingReview(tree, prior, ctx.sessionManager.getSessionId(), brief.highRisk);
-      if (!missing) return;
+      if (!missing) {
+        lastReviewRefusal.delete(manager);
+        return;
+      }
       const localPaths = (paths: string[]) => JSON.stringify(paths.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/")));
       const instructions = missing.groups.map(({ reviewId, action, paths }) => {
         if (action === "ack") return `No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements. Yield again after Main records a pass.`;
@@ -828,7 +847,13 @@ export default function thinMain(pi: ExtensionAPI): void {
         return `Run cross_review with action:"review", previousReviewId:${JSON.stringify(reviewId)}, files:${localPaths(paths)}; use previousReviewId for an eligible delta and report the resulting reviewId and finding evidence to Main.`;
       });
       if (missing.paths.length) instructions.push(`Run cross_review with action:"review", files:${localPaths(missing.paths)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
-      return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. ${instructions.join(" ")}`);
+      const repeated = lastReviewRefusal.get(manager) === missing.state;
+      lastReviewRefusal.set(manager, missing.state);
+      const waitForMain = missing.groups.some(({ action }) => action === "resolve" || action === "ack");
+      const retryNotice = repeated
+        ? ` Nothing changed since the previous refusal, so yielding again cannot pass; follow the listed steps${waitForMain ? " and wait for Main's reply (agent message)" : ""} before yielding again.`
+        : "";
+      return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. ${instructions.join(" ")}${retryNotice}`);
     } catch (error) {
       return refuse(event, `[Thin Main] Unable to check the current worktree or session state: ${error instanceof Error ? error.message : String(error)}`);
     }
