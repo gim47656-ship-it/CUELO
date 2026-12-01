@@ -4,6 +4,7 @@ import { defaultPrimaryDeliverable, extractGuardBlock, isPathOwned, isPhoneOpera
 import { parseCharacterSummonMarker } from "../character-voice";
 import { assignmentsByName, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type RoutingLedger } from "./routing-ledger";
 import type { MakerEffortRange } from "./auto-effort-policy";
+import { readSpawnBrief } from "./spawn-brief.mjs";
 
 export interface Owner {
   name: string | null;
@@ -197,7 +198,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
     let candidateLock = lockFor(sessionIdOf(ctx));
     const locksBefore: (DispatchContractLock | undefined)[] = [];
     const contracts = tasks.map((item) => {
-      const task = typeof item.task === "string" ? item.task : "";
+      const task = readSpawnBrief(item) ?? "";
       locksBefore.push(candidateLock);
       // 파일을 쓰지 않는 폰 앱 조작 child는 발주 계약과 lock을 세우지 않는다.
       if (isPhoneOperatorCall(item, input)) return null;
@@ -210,7 +211,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
     const ready: { itemIndex: number; item: Record<string, unknown>; contract: DispatchContract }[] = [];
     for (const [itemIndex, item] of tasks.entries()) {
       const requested = typeof item.model === "string" ? item.model : "";
-      const task = typeof item.task === "string" ? item.task : "";
+      const task = readSpawnBrief(item) ?? "";
       if (isRetired(requested) || /\[character-summon[^\]]*model="devin\//.test(task)) return { block: true, reason: "SWE-2 사용은 중단되었습니다. 인증·기록·캐릭터 identity를 바꾸지 않으며 다른 모델로 몰래 대체하지 않습니다." };
       // character-summon child는 일반 구현 발주가 아니다. 정확한 marker가 있거나, 이 session의 사용자가 요청한 캐릭터 호출이
       // 아직 task child로 쓰이지 않았으면(command-guard가 정본을 소유; 단일 alias는 평문 brief를 guard가 marker brief로 다시 쓴다)
@@ -246,7 +247,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
     const refreshed = new Set<string>();
     for (const { itemIndex, item, contract } of ready) {
       const name = String(item.name ?? "").trim();
-      const task = typeof item.task === "string" ? item.task : "";
+      const task = readSpawnBrief(item) ?? "";
       const requested = typeof item.model === "string" ? item.model : "";
       const cut = requested.lastIndexOf(":");
       const base = cut > 0 ? requested.slice(0, cut) : requested;
@@ -363,13 +364,13 @@ export function registerMakerRouting(deps: RoutingDeps) {
     const dispatched = new Map<number, { identity: AttemptIdentity; ownership: DispatchOwnership }>();
     // FINDING_ID가 있는 배치만 전체 세션 이력을 한 번 읽고, 배치 앞 항목의 발주를 메모리에서도 잇는다.
     const hasRework = tasks.some((item) => readGuardField(
-      extractGuardBlock(typeof item.task === "string" ? item.task : "")?.block ?? "", "FINDING_ID",
+      extractGuardBlock(readSpawnBrief(item) ?? "")?.block ?? "", "FINDING_ID",
     ) !== undefined);
     let known: Map<string, { assignmentId: string; lastAttempt: number }> | undefined;
     let candidateLock = lockFor(sessionId.trim());
     const reserved = reservations.get(callId) ?? [];
     for (const [index, item] of tasks.entries()) {
-      const task = typeof item.task === "string" ? item.task : "";
+      const task = readSpawnBrief(item) ?? "";
       const contract = dispatchContract(task, candidateLock, String(item.name ?? ""));
       if (!contract) continue;
       candidateLock ??= { workClass: contract.workClass, primaryDeliverable: contract.primaryDeliverable };

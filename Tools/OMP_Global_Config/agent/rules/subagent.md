@@ -126,8 +126,8 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
 
 ## 위임 브리프
 
-- Main은 `TASK_GUARD`로 시작하는 브리프 전체를 `task` 한 번에 전달한다. SubAgent는 대화 이력과
-  저장소 `AGENTS.md`를 받지 않는다. 사용자 요구 원문, 목표, 관측된 증상·근거, 보존 동작,
+- Main은 `task` 한 번으로 발주하며, 각 항목의 `steps[0]`을 `TASK_GUARD`로 시작한다. SubAgent는
+  대화 이력과 저장소 `AGENTS.md`를 받지 않는다. 첫 단계에 사용자 요구 원문, 목표, 관측된 증상·근거, 보존 동작,
   허용 범위(`OWNED_PATHS`), 수용 조건을 적는다. 공유 계약, 승인 경계, 필수 Skill과 필요한 검사
   환경만 덧붙이고, 원인 조사부터 범위 안 설계·구현·검증까지 Maker에게 맡긴다.
 - 문서·코드는 이번 조각의 작업 프로젝트와 실제 의존 프로젝트에서만 고른다. 같은 저장소의 다른
@@ -174,7 +174,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   파일명·API명·원본 오류 메시지, 인용한 사용자 문장은 원문을 유지하고, 같은 브리프를 두 언어로 병기하는 bilingual fallback은 두지 않는다.
   정본은 `harness-policy.json` `briefContextRelay.taskBriefLanguage`·`childVisibleLanguage`·
   `languageVerbatimCarveOut`·`bilingualFallback`이다.
-- 발주 본문 첫 블록은 `rule://task-guard`의 정본 template을 따른다. `TASK_GUARD` 필드 밖의 공유
+- `steps[0]`의 첫 블록은 `rule://task-guard`의 정본 template을 따른다. `TASK_GUARD` 필드 밖의 공유
   메타 `TASK_TITLE`(조각별 한 줄 한국어 업무)과 `TODO_TASKS`(현재 Main TODO의 exact 문자열 배열)를
   함께 적으며, 그 둘을 `TASK_GUARD` 필드나 `task` API 인자로 만들지 않는다. subagent 카드 제목은
   `TASK_TITLE`이고 진행 단계는 별도 표시다. 정본은 `routing.reviewPacket.taskProgress`다.

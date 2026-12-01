@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { isPhoneOperatorCall } from "../../extensions/command-guard/task-guard";
 import { createQuietDelivery } from "../../extensions/lib/quiet-delivery";
 import { onSessionLifecycle } from "../../extensions/lib/session-identity";
+import { readSpawnBrief } from "../../extensions/lib/spawn-brief.mjs";
 import { carriesUserWords, compactionAdvice, forLog, handoffAdvice, messageText, stripGuardLines, unsupportedApprovalClaims } from "./requirement-carry";
 
 // 2026-11 요구 보존 검사. 압축 요약이 사용자 원문에 없는 승인을 쓰는지(arXiv 2611.06545), Main의 발주 브리프에
@@ -129,9 +130,10 @@ export function createRequirementCarry(options: { log?: Log } = {}) {
       const items: unknown[] = Array.isArray(input.tasks) ? input.tasks : [input];
       const names: string[] = [];
       items.forEach((item, index) => {
-        if (!isRecord(item) || typeof item.task !== "string" || isPhoneOperatorCall(item, input)) return;
+        if (!isRecord(item) || isPhoneOperatorCall(item, input)) return;
         if (item.agent !== undefined && String(item.agent).trim().toLowerCase() !== "maker") return;
-        if (carriesUserWords(`${context}\n${stripGuardLines(item.task)}`, current)) return;
+        const task = readSpawnBrief(item, "all");
+        if (task === undefined || carriesUserWords(`${context}\n${stripGuardLines(task)}`, current)) return;
         names.push(typeof item.name === "string" && item.name.trim() ? item.name.trim() : `task ${index + 1}`);
       });
       if (names.length === 0) return;

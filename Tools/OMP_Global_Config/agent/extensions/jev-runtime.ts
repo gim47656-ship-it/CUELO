@@ -5,6 +5,7 @@ import { registerMakerRouting, workspaceOf, type Owner } from "./lib/maker-routi
 import { createQuietDelivery } from "./lib/quiet-delivery";
 import { registerStartRejectFallback } from "./lib/start-reject-fallback";
 import { onSessionLifecycle } from "./lib/session-identity";
+import { readSpawnBrief, readSpawnSteps } from "./lib/spawn-brief.mjs";
 import { LiveServices } from "./lib/turn-jobs";
 import { didNotSucceed } from "./lib/tool-outcome";
 import { assignTaskResultBlocks, createRoutingLedger, DEFAULT_LEDGER_PATH, deriveRevisionRelation, openHeldVerdicts, pickReportRevision, revisionRelationDiagnostic, scopedAttempts, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type OutcomeRecord, type RevisionRelation, type VerdictRecord } from "./lib/routing-ledger";
@@ -104,17 +105,13 @@ function extractSpawnedTasks(
   input: Record<string, unknown>,
   currentTodos: readonly BoundTodoSnapshotItem[],
 ): SpawnedTaskMeta[] {
-  const items: unknown[] = Array.isArray(input.tasks)
-    ? input.tasks
-    : typeof input.task === "string"
-      ? [input]
-      : [];
+  const items: unknown[] = Array.isArray(input.tasks) ? input.tasks : [input];
   const tasks: SpawnedTaskMeta[] = [];
   for (const [index, raw] of items.entries()) {
-    if (!raw || typeof raw !== "object") continue;
+    const task = readSpawnBrief(raw);
+    if (task === undefined) continue;
     const item = raw as Record<string, unknown>;
-    const taskText = typeof item.task === "string" ? item.task : "";
-    const guard = extractTaskGuardMeta(taskText);
+    const guard = extractTaskGuardMeta(task);
     tasks.push({
       index,
       ...(typeof item.name === "string" && item.name.trim() ? { name: item.name.trim() } : {}),
@@ -1601,7 +1598,11 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         }
         const spawned = extractSpawnedTasks(event.input, todoProgressState.currentTodos);
         for (const task of spawned) {
-          if (reviewOrigin) task.reviewOrigin = { ...reviewOrigin, briefSource: `${reviewOrigin.briefSource}/${Array.isArray(event.input.tasks) ? `tasks/${task.index}` : "task"}` };
+          if (reviewOrigin) {
+            const input = event.input;
+            const itemPath = Array.isArray(input.tasks) ? `tasks/${task.index}` : readSpawnSteps(input) ? "steps" : "task";
+            task.reviewOrigin = { ...reviewOrigin, briefSource: `${reviewOrigin.briefSource}/${itemPath}` };
+          }
         }
         // 실제 wire: 각 spawn의 jobId는 ctx snapshot의 exact agentId 대응에서만 얻는다(없으면 미관측).
         const snapshot = ctx.getAsyncJobSnapshot?.();

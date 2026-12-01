@@ -1,4 +1,5 @@
 import type { AgentMessage, AssistantMessage, SubagentSnapshot } from "./types";
+import { readSpawnBrief } from "../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
 
 /**
  * 대화창에 자기 목소리로 끼어드는 발화 하나.
@@ -168,22 +169,14 @@ export function collectCharacterSummons(
   for (const block of message.content ?? []) {
     if (block.type !== "toolCall" || block.toolName !== "task") continue;
     const input = block.input;
-    const batchSize = (input.task === undefined ? 0 : 1)
-      + (Array.isArray(input.tasks) ? input.tasks.length : 0);
-    requests.push(...parseCharacterSummonTask(
-      block.toolCallId,
-      typeof input.name === "string" ? input.name : undefined,
-      input.task,
-      batchSize,
-    ));
-    if (!Array.isArray(input.tasks)) continue;
-    for (const item of input.tasks) {
+    const items = Array.isArray(input.tasks) ? input.tasks : [input];
+    for (const item of items) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       requests.push(...parseCharacterSummonTask(
         block.toolCallId,
         "name" in item && typeof item.name === "string" ? item.name : undefined,
-        "task" in item ? item.task : undefined,
-        batchSize,
+        readSpawnBrief(item),
+        items.length,
       ));
     }
   }

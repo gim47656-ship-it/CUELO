@@ -67,6 +67,19 @@ if (Bun.semver.order(version, "19.4.0") >= 0) {
 		assert.equal(settings.getProvenance(cfgActEnabled), "global", "act.enabled must come from the mirror, not the schema default");
 		assert.equal(cfgActEnabled.get(settings), "auto");
 	});
+	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP mirror config enables task.steps, crossInstance, reapBackground and shared MCP: ${mirrorConfig} is absent (public mirror)`);
+	else await test("mirror config enables task.steps, crossInstance, reapBackground and shared MCP", async () => {
+		const { Settings } = await import(`${core}/config/settings.ts`);
+		const { cfgTaskSteps, cfgTaskCrossInstance } = await import(`${core}/task/settings.ts`);
+		const { cfgBashReapBackground } = await import(`${core}/exec/settings.ts`);
+		const { cfgMcpShared } = await import(`${core}/mcp/settings.ts`);
+		const settings = await Settings.loadReadOnly({ agentDir: resolve(import.meta.dir, "../agent"), cwd: tmpdir() });
+		assert.equal(settings.getProvenance(cfgTaskSteps), "global", "task.steps must come from the mirror, not the schema default");
+		assert.deepEqual(
+			[cfgTaskSteps, cfgTaskCrossInstance, cfgBashReapBackground, cfgMcpShared].map(setting => setting.get(settings)),
+			[true, true, true, true],
+		);
+	});
 	await test("ask prompt offers <booldeck> decks and no longer forbids them", async () => {
 		const prompt = await Bun.file(resolve(core, "prompts/tools/ask.md")).text();
 		// The upstream guidance that offers decks, not just any mention of the tag (the old CUELO line also named it).

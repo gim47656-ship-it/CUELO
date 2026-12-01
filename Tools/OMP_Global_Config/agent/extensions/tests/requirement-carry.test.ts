@@ -220,7 +220,7 @@ describe("requirement-carry handoff check", () => {
   test("task dispatch: a brief without user words gets an advisory naming it; a brief with a verbatim fragment does not", () => {
     const h = harness();
     h.say(USER);
-    const flagged = h.dispatch("task", { context: "ctx", tasks: [{ name: "A-plugin", task: paraphrase }, { name: "B-plugin", task: withQuote }] });
+    const flagged = h.dispatch("task", { context: "ctx", tasks: [{ name: "A-plugin", task: paraphrase }, { name: "B-plugin", steps: [paraphrase, `User's words: ${USER}`] }] });
     expect(flagged).toHaveLength(2);
     expect(flagged[1]).toStartWith("[requirement-carry]");
     expect(flagged[1]).toContain("A-plugin");

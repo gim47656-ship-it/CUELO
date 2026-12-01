@@ -4,7 +4,8 @@ description: Writing task briefs.
 
 # Task Guard
 
-각 `task` 항목은 브리프 전체를 보내며 첫 블록에 `TASK_GUARD`와 아래 공유 메타데이터를 적는다.
+각 발주 항목의 `steps[0]`을 `TASK_GUARD`로 시작하고 아래 공유 메타데이터와 첫 단계에 필요한 맥락을 이어 쓴다.
+한 단계면 `steps`에 이 브리프 하나만 넣고, 작업을 나눌 때는 후속 지시를 `steps[1]`부터 순서대로 넣는다.
 
 ```text
 TASK_GUARD:
@@ -22,7 +23,7 @@ DONE_WHEN: <이 조각이 끝났다고 볼 조건 한 줄 — 권장>
 REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선택>
 ```
 
-- `TASK_GUARD:` 뒤 정본 필드는 연속으로 적고, `TASK_TITLE`과 `TODO_TASKS` 등 공유 메타데이터는 마지막 guard 필드 뒤에 둔다.
+- `TASK_GUARD:` 뒤 정본 필드는 연속으로 적고, `TASK_TITLE`과 `TODO_TASKS` 등 공유 메타데이터는 `steps[0]`의 마지막 guard 필드 뒤에 둔다.
   이들은 guard 필드나 새 task API 인자가 아니다.
 - `TASK_TITLE`은 **조각마다 다른 그 조각의 stable 업무 정체성**이다. 앞뒤 공백 없는 한 줄 한국어여야 하고 본문에 정확히 한 번만 나와야 한다. subagent 카드 제목이 이 값이고, follow-up `write agent://<id>` 메시지의 진행 단계(마지막 의도·현재 도구)가 이 값을 덮지 않는다. 없으면 카드는 업무 미확인으로 표시된다.
 - `TODO_TASKS`는 **현재 Main TODO 항목의 exact 문자열** JSON 배열이다. 비어 있지 않은 고유 문자열이어야 하고 trim·유사도 정규화 없이 그대로 비교되므로 Main이 실제로 가진 문자열을 그대로 쓴다. 두 메타 중 하나라도 있으면 런타임이 TODO 진행 관측을 시작한다.

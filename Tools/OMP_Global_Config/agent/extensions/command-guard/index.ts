@@ -10,6 +10,7 @@ import { getAgentDir } from "@oh-my-pi/pi-utils";
 import {
   characterTarget,
   confirmCharacterIntent,
+  containsCharacterSummonMarker,
   malformedSummonMarkerReason,
   parseCharacterSummonMarker,
   parseCharacterIntent,
@@ -18,6 +19,7 @@ import {
   type CharacterAlias,
 } from "../character-voice";
 import { onSessionLifecycle } from "../lib/session-identity";
+import { readSpawnBrief, readSpawnSteps } from "../lib/spawn-brief.mjs";
 import { didNotSucceed, toolNonSuccess } from "../lib/tool-outcome";
 import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/wsl-git";
 import { defaultExec as egoBrowserExec, isNativeLinux, linuxHostPath } from "../../tools/ego-browser/index";
@@ -1052,11 +1054,15 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     if (evalGateReason) return { block: true, reason: evalGateReason };
     if (isToolCallEventType<"task", TaskCallInput>("task", event)) {
       const canonicalInput = event.input;
-      // summon 입력 인식 여부와 무관하게, marker를 쓴 task는 exact target이어야 한다.
-      const taskTexts = Array.isArray(canonicalInput.tasks)
-        ? canonicalInput.tasks.map((item) => (item && typeof item.task === "string" ? item.task : ""))
-        : [typeof canonicalInput.task === "string" ? canonicalInput.task : ""];
-      for (const text of taskTexts) {
+      // Summon authorization is read from the first instruction, including in a mixed batch.
+      const items = Array.isArray(canonicalInput.tasks) ? canonicalInput.tasks : [canonicalInput];
+      for (const item of items) {
+        // The child checks every delivered prompt, so later steps cannot introduce another marker.
+        const steps = readSpawnSteps(item);
+        if (steps?.some((step, index) => index > 0 && containsCharacterSummonMarker(step))) {
+          return { block: true, reason: "[CharacterSummonGuard] character-summon marker는 steps[0]에만 쓸 수 있습니다." };
+        }
+        const text = readSpawnBrief(item) ?? "";
         const malformed = malformedSummonMarkerReason(text);
         if (malformed) return { block: true, reason: malformed };
         // Only a character requested by the user may use the summon exception.

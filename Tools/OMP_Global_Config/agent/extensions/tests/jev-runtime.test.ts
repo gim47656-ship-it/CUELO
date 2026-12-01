@@ -233,13 +233,13 @@ function taskCall(id: string, task: string, extra: Record<string, unknown> = {})
 async function registerLiveMaker(
   harness: { emit(name: string, event: unknown): Promise<unknown> },
   name = "Existing",
-  task = GUARDED_TASK,
+  task: string | string[] = GUARDED_TASK,
 ) {
   await harness.emit("tool_result", {
     type: "tool_result",
     toolCallId: `spawn-${name}`,
     toolName: "task",
-    input: { agent: "maker", name, task },
+    input: { agent: "maker", name, ...(Array.isArray(task) ? { steps: task } : { task }) },
     content: [{ type: "text", text: "spawned" }],
     isError: false,
     details: { async: { jobId: `job-${name}` }, progress: [{ index: 0, id: `agent-${name}`, status: "running" }] },
@@ -1973,7 +1973,7 @@ describe("jev-runtime pre-review", () => {
         { content: "focused 검증", status: "in_progress" },
       ],
     ));
-    await registerLiveMaker(lifecycleOnly, "ProgressVisibility", PROGRESS_TASK);
+    await registerLiveMaker(lifecycleOnly, "ProgressVisibility", [PROGRESS_TASK, 'TODO_TASKS: ["does not bind"]\nVerify the first stage.']);
     await lifecycleOnly.emit("tool_result", todoResult(
       { op: "view" },
       [
@@ -2017,7 +2017,7 @@ describe("jev-runtime pre-review", () => {
       { content: "focused 검증", status: "pending" },
     ];
     await harness.emit("tool_result", todoResult({ op: "init" }, tasks));
-    await registerLiveMaker(harness, "ProgressVisibility", PROGRESS_TASK);
+    await registerLiveMaker(harness, "ProgressVisibility", [PROGRESS_TASK, 'TODO_TASKS: ["does not bind"]\nVerify the first stage.']);
     await harness.emit("tool_result", todoResult({ op: "init" }, tasks));
     await harness.emit("message_start", asyncResult("job-ProgressVisibility", {
       schema: {

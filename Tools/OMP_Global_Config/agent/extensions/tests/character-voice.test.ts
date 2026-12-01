@@ -417,7 +417,7 @@ describe("character voice identity", () => {
     const rewritten = rewriteTaskInputForCharacterSummon(
       {
         tasks: [
-          { agent: "maker", task: `${mioMarker}\n미오 인사` },
+          { agent: "maker", steps: [`${mioMarker}\n미오 인사`, "  Give the second sentence.\r\n"] },
           { agent: "maker", task: `${yukiMarker}\n유키 인사` },
         ],
       },
@@ -426,9 +426,11 @@ describe("character voice identity", () => {
     expect(rewritten.ok).toBe(true);
     if (!rewritten.ok) return;
     expect(rewritten.claimed).toEqual(["MIO(미오)", "YUKI(유키)"]);
-    const tasks = rewritten.input.tasks as Array<{ task: string }>;
-    expect(tasks[0]?.task).toContain('alias="MIO(미오)"');
-    expect(tasks[0]?.task).toContain("미오 인사");
+    const tasks = rewritten.input.tasks as Array<{ task?: string; steps?: string[] }>;
+    expect(tasks[0]).not.toHaveProperty("task");
+    expect(tasks[0]?.steps?.[0]).toContain('alias="MIO(미오)"');
+    expect(tasks[0]?.steps?.[0]).toContain("미오 인사");
+    expect(tasks[0]?.steps?.[1]).toBe("  Give the second sentence.\r\n");
     expect(tasks[1]?.task).toContain('alias="YUKI(유키)"');
     expect(tasks[1]?.task).toContain("유키 인사");
   });

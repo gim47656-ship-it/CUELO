@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { toolNonSuccess, type ToolNonSuccess } from "./tool-outcome";
+import { readSpawnBrief } from "../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
 import {
   EXPERIMENT_DEFAULT_SESSIONS,
   EXPERIMENT_MAX_SESSIONS,
@@ -300,7 +301,7 @@ function extractPurpose(taskText: string): RunRolePurpose | null {
 
 /**
  * 부모 JSONL 라인에서 `task` 도구 호출을 찾아 `tasks[].name` →
- * `{agent, purpose}` 맵을 만든다. `purpose`는 `tasks[].task` 문자열의
+ * `{agent, purpose}` 맵을 만든다. `purpose`는 `steps[0]` 또는 옛 `task`의
  * `PURPOSE:` 줄에서 `primary|rework|review`만 인정하고 그 외/부재는 `null`이다.
  * 같은 이름이 여러 번 나오면 마지막 호출이 이긴다.
  */
@@ -322,16 +323,16 @@ export function parseTaskRoleMap(
       if (!block || typeof block !== "object") continue;
       const call = block as { type?: unknown; name?: unknown; arguments?: unknown };
       if (call.type !== "toolCall" || call.name !== "task") continue;
-      const tasks = (call.arguments as { tasks?: unknown } | null)?.tasks;
-      if (!Array.isArray(tasks)) continue;
-      for (const item of tasks) {
+      const args = call.arguments as { tasks?: unknown } | null;
+      for (const item of Array.isArray(args?.tasks) ? args.tasks : [args]) {
         if (!item || typeof item !== "object") continue;
-        const entry = item as { name?: unknown; agent?: unknown; task?: unknown };
+        const entry = item as { name?: unknown; agent?: unknown };
         if (typeof entry.name !== "string" || !entry.name) continue;
         const name = entry.name.endsWith(".jsonl") ? entry.name.slice(0, -".jsonl".length) : entry.name;
+        const brief = readSpawnBrief(item);
         map.set(name, {
           agent: typeof entry.agent === "string" ? entry.agent : "",
-          purpose: typeof entry.task === "string" ? extractPurpose(entry.task) : null,
+          purpose: brief === undefined ? null : extractPurpose(brief),
         });
       }
     }

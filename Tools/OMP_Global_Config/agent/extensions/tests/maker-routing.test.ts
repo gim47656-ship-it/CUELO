@@ -22,11 +22,14 @@ function item(name: string, path: string, model = `${sonnet}:auto`) {
 describe("task candidate and reservation admission", () => {
   test("exact profile IDs preserve the selected effort range for slots sharing one model", async () => {
     const h = harness();
-    const hard = { ...item("Hard", "hard.ts", "HARD_CODE_SOL"), effort: "high" };
+    const { task, ...spec } = item("Hard", "hard.ts", "HARD_CODE_SOL");
+    const steps = [task, " \r\nVerify without changing ownership.  "];
+    const hard = { ...spec, steps, effort: "high" };
     const normal = item("Normal", "normal.ts", "NORMAL_SOL");
     const set = await h.beforeTask({ tasks: [hard, normal] }, "profiles");
     const tasks = set?.input?.tasks as Record<string, unknown>[];
-    expect(tasks[0]).toMatchObject({ model: `${sol}:auto` });
+    expect(tasks[0]).toMatchObject({ model: `${sol}:auto`, steps });
+    expect(tasks[0]).not.toHaveProperty("task");
     expect(tasks[0]).not.toHaveProperty("effort");
     expect(Reflect.get(tasks[0]!, effortRange)).toEqual({ start: "medium", max: "xhigh" });
     expect(tasks[1]).toMatchObject({ model: `${sol}:auto` });

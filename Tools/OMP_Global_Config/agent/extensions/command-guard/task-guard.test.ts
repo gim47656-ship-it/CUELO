@@ -106,13 +106,35 @@ function lockedState(): TaskGuardState {
 }
 
 describe("ordered task steps", () => {
-  test("steps cannot bypass the task-string contract or consume budget", () => {
-    for (const item of [{ steps: [brief(), "verify"] }, { task: brief(), steps: ["verify"] }]) {
+  test("canonicalizes first-step and legacy briefs in place within a mixed batch", () => {
+    const start = "TASK_GUARD:\nWORK_CLASS: maint\nOWNED_PATHS: a.ts\nTASK_TITLE: 발주 시험\n\nInspect first.";
+    const followup = "  Run the check.\r\nReport results.  ";
+    const legacy = "TASK_GUARD:\nOWNED_PATHS: b.ts\n\nFix the docs.";
+    const state = createTaskGuardState();
+    const input = { context: "shared", tasks: [{ name: "Stepped", steps: [start, followup] }, { name: "Legacy", task: legacy }] };
+    const result = reserveTaskCall(state, "mixed", input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const tasks = result.input?.tasks as Record<string, unknown>[];
+    expect(tasks[0]).toMatchObject({ name: "Stepped", agent: "maker", steps: [expect.stringContaining("WORK_CLASS: maintenance"), followup] });
+    expect(tasks[0]).not.toHaveProperty("task");
+    expect(tasks[1]).toMatchObject({ name: "Legacy", agent: "maker", task: expect.stringContaining("PRIMARY_DELIVERABLE: 발주 시험") });
+    expect(tasks[1]).not.toHaveProperty("steps");
+    expect(input.tasks[0]?.steps).toEqual([start, followup]);
+    expect(getTaskGuardUsage(state).total).toBe(2);
+    expect(reserveTaskCall(createTaskGuardState(), "single", { steps: [brief()] }).ok).toBe(true);
+  });
+
+  test("step two cannot supply ownership, and malformed shapes consume no budget", () => {
+    const state = createTaskGuardState();
+    const noGuard = reserveTaskCall(state, "late", { name: "LateGuard", steps: ["Inspect first", brief()] });
+    expect(noGuard).toMatchObject({ ok: false, reason: expect.stringContaining("OWNED_PATHS") });
+    for (const item of [{ steps: [] }, { steps: [brief(), " "] }, { steps: [brief(), 7] }, { task: brief(), steps: ["verify"] }]) {
       for (const input of [item, { tasks: [item] }, { ...item, tasks: [{ task: brief() }] }]) {
         const state = createTaskGuardState();
         const decision = reserveTaskCall(state, "steps", input);
         expect(decision.ok).toBe(false);
-        if (!decision.ok) expect(decision.reason).toMatch(/task\.steps: false.*TASK_GUARD/);
+        if (!decision.ok) expect(decision.reason).toContain("steps");
         expect(getTaskGuardUsage(state)).toEqual({ primaryMaker: 0, reworkMaker: 0, total: 0 });
       }
     }

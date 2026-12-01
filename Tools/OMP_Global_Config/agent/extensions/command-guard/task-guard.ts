@@ -3,6 +3,7 @@ import { ScopeAdmission } from "./scope-admission";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readSpawnBrief, rewriteSpawnBrief } from "../lib/spawn-brief.mjs";
 
 /**
  * 한 사용자 요청의 누적 spawn cap. `task.maxConcurrency=8`의 동시 실행 슬롯과는 별개이며,
@@ -346,9 +347,8 @@ function isolationRequested(value: unknown): boolean {
 }
 
 function normalizeSpawnItems(input: TaskCallInput): SpawnItem[] | string {
-  const items = Array.isArray(input.tasks) ? [input, ...input.tasks] : [input];
-  if (items.some((item) => item && typeof item === "object" && "steps" in item)) {
-    return "[SpawnGuard] 이 프로필은 task.steps: false입니다. TASK_GUARD와 발주 본문은 steps가 아니라 task 문자열에 넣으세요.";
+  if (Array.isArray(input.tasks) && input.steps !== undefined) {
+    return "[SpawnGuard] 배치 발주는 상위 steps 대신 각 tasks[] 항목에 steps 또는 task를 넣으세요.";
   }
   if (Array.isArray(input.tasks)) {
     if (input.tasks.length === 0) return "[SpawnGuard] tasks[]가 비어 있습니다.";
@@ -358,12 +358,13 @@ function normalizeSpawnItems(input: TaskCallInput): SpawnItem[] | string {
         return "[SpawnGuard] tasks[] 항목 형식이 올바르지 않습니다.";
       }
       const item = rawItem as Record<string, unknown>;
-      if (typeof item.task !== "string" || (item.agent !== undefined && typeof item.agent !== "string")) {
-        return "[SpawnGuard] 모든 task 항목은 task 문자열을 가져야 하고 agent는 생략하거나 문자열이어야 합니다.";
+      const task = readSpawnBrief(item);
+      if (task === undefined || (item.agent !== undefined && typeof item.agent !== "string")) {
+        return "[SpawnGuard] 각 tasks[] 항목에는 비어 있지 않은 steps 배열 또는 옛 task 문자열 중 하나만 넣고, agent는 생략하거나 문자열로 쓰세요.";
       }
       items.push({
         agent: item.agent === undefined ? "maker" : item.agent.trim(),
-        task: item.task,
+        task,
         ...(item.agent === undefined ? { agentOmitted: true as const } : {}),
         ...(typeof item.name === "string" && item.name.trim()
           ? { name: item.name.trim() }
@@ -377,13 +378,14 @@ function normalizeSpawnItems(input: TaskCallInput): SpawnItem[] | string {
     return items;
   }
 
-  if (typeof input.task !== "string" || (input.agent !== undefined && typeof input.agent !== "string")) {
-    return "[SpawnGuard] task 호출은 task 문자열을 가져야 하고 agent는 생략하거나 문자열이어야 합니다.";
+  const task = readSpawnBrief(input);
+  if (task === undefined || (input.agent !== undefined && typeof input.agent !== "string")) {
+    return "[SpawnGuard] 단일 발주에는 비어 있지 않은 steps 배열 또는 옛 task 문자열 중 하나만 넣고, agent는 생략하거나 문자열로 쓰세요.";
   }
   return [
     {
       agent: input.agent === undefined ? "maker" : input.agent.trim(),
-      task: input.task,
+      task,
       ...(input.agent === undefined ? { agentOmitted: true as const } : {}),
       ...(typeof input.name === "string" && input.name.trim()
         ? { name: input.name.trim() }
@@ -554,25 +556,17 @@ function replaceTaskBodies(
   rewritten: Map<number, string>,
   agentFilled: Set<number>,
 ): TaskCallInput {
-  if (!Array.isArray(input.tasks)) {
-    return {
-      ...input,
-      ...(rewritten.has(0) ? { task: rewritten.get(0) } : {}),
-      ...(agentFilled.has(0) ? { agent: "maker" } : {}),
-    };
-  }
-  return {
-    ...input,
-    tasks: input.tasks.map((item, index) => {
-      const task = rewritten.get(index);
-      if (task === undefined && !agentFilled.has(index)) return item;
-      return {
-        ...(item as Record<string, unknown>),
-        ...(task === undefined ? {} : { task }),
-        ...(agentFilled.has(index) ? { agent: "maker" } : {}),
-      };
-    }),
+  const replace = (item: TaskCallInput, index: number): TaskCallInput => {
+    const task = rewritten.get(index);
+    const fillAgent = agentFilled.has(index);
+    if (task === undefined && !fillAgent) return item;
+    const next = task === undefined ? { ...item } : rewriteSpawnBrief(item, task);
+    if (fillAgent) next.agent = "maker";
+    return next;
   };
+  return Array.isArray(input.tasks)
+    ? { ...input, tasks: input.tasks.map(replace) }
+    : replace(input, 0);
 }
 
 /** handler ctx의 async job registry(running+recent)에서 읽은 task job 하나. */

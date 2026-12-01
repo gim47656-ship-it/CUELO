@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { defaultLoadCore, JUDGE_STOPPED, type NativeJudge, resolveNativeJudge, stoppedBy } from "./lib/native-judge";
+import { readSpawnBrief, rewriteSpawnBrief } from "./lib/spawn-brief.mjs";
 
 export type BuiltinCharacterAlias =
   | "YUKI(유키)"
@@ -791,7 +792,7 @@ export function renderCharacterSummonRouting(aliases: CharacterAlias | readonly 
     `먼저 사용자에게 자연스러운 한국어와 ${alias}의 성격·표현으로 ${target.model}을(를) 호출한다고 짧고 자연스럽게 답한다.`,
     "그 다음 첫 관련 행동은 반드시 task child 호출이어야 한다. Main이 대신 답하거나 다른 도구로 우회하지 않는다.",
     "task brief와 후속 지시의 산문은 영어로 쓰고, child가 사용자 화면에 표시하는 진행·최종 산문은 모두 한국어다. 선택된 character voice를 그대로 따르며, `TASK_GUARD`와 필드명, 필요한 heading, 모델 ID, 코드, 명령, 경로, API, 원본 오류는 원문 그대로 둔다.",
-    "command guard가 task brief에 선택된 모델과 아래 voice 계약을 넣는다. child는 첫 provider request 전에 그 모델로 세션 한정 전환하고, 이전 voice block을 제거한 뒤 이 block을 effective system prompt에 정확히 한 번 설치한다.",
+    "command guard가 steps[0]에 선택된 모델과 아래 voice 계약을 넣는다. child는 첫 provider request 전에 그 모델로 세션 한정 전환하고, 이전 voice block을 제거한 뒤 이 block을 effective system prompt에 정확히 한 번 설치한다.",
     renderCharacterVoice(alias),
     "호출된 캐릭터 child의 terminal 발화는 이미 사용자 화면에 표시되는 정본이다. Main은 그 본문을 다시 인용·요약·재집계하지 않고, child가 실패하거나 미완료일 때만 자기 말로 그 상태를 알린다.",
   ].join("\n\n");
@@ -811,7 +812,7 @@ function renderMultiCharacterSummonRouting(aliases: readonly CharacterAlias[]): 
     `[CharacterSummon] 사용자가 ${aliases.join(", ")}을(를) 인라인으로 함께 호출했다.`,
     "먼저 사용자에게 자연스러운 한국어로 각 캐릭터를 지정 모델로 호출한다고 짧게 답한다.",
     "그 다음 첫 관련 행동은 반드시 task child 호출이어야 한다. Main이 대신 답하거나 다른 도구로 우회하지 않는다.",
-    "한 번의 task 호출의 tasks[]에 캐릭터마다 task 하나씩을 언급 순서대로 넣는다. 각 task 본문에는 아래 exact marker를 그대로 쓴다. marker가 없거나 pending과 다른 alias이면 command guard가 차단한다. 일반 task를 같은 호출에 섞지 않는다.",
+    "한 번의 task 호출의 tasks[]에 캐릭터마다 항목 하나씩을 언급 순서대로 넣는다. 각 항목의 steps[0]에 아래 exact marker를 그대로 쓴다. marker가 없거나 pending과 다른 alias이면 command guard가 차단한다. 일반 task를 같은 호출에 섞지 않는다.",
     ...aliases.map((alias) => `- ${alias}: \`${summonMarkerFor(alias)}\``),
     "task brief와 후속 지시의 산문은 영어로 쓰고, child가 사용자 화면에 표시하는 진행·최종 산문은 모두 한국어다. `TASK_GUARD`와 필드명, 필요한 heading, 모델 ID, 코드, 명령, 경로, API, 원본 오류는 원문 그대로 둔다.",
     "호출된 캐릭터 child의 terminal 발화는 이미 사용자 화면에 표시되는 정본이다. Main은 그 본문을 다시 인용·요약·재집계하지 않고, child가 실패하거나 미완료일 때만 자기 말로 그 상태를 알린다.",
@@ -835,7 +836,7 @@ export function rewriteTaskInputForCharacterSummon(
     }
     if (pendingAliases.length !== 1) {
       return (
-        "[CharacterSummonGuard] 여러 캐릭터 호출은 각 task 본문에 " +
+        "[CharacterSummonGuard] 여러 캐릭터 호출은 각 항목의 steps[0]에 " +
         '`[character-summon alias="…" model="…"( oauth-position="…")]` exact marker가 필요합니다.'
       );
     }
@@ -846,22 +847,17 @@ export function rewriteTaskInputForCharacterSummon(
   if (Array.isArray(tasks)) {
     const nextTasks: unknown[] = [];
     for (const item of tasks) {
-      if (
-        !item ||
-        typeof item !== "object" ||
-        Array.isArray(item) ||
-        !("task" in item) ||
-        typeof item.task !== "string"
-      ) {
-        return { ok: false, reason: "[CharacterSummonGuard] tasks[]의 각 항목은 task 문자열을 가진 객체여야 합니다." };
+      const task = readSpawnBrief(item);
+      if (task === undefined) {
+        return { ok: false, reason: "[CharacterSummonGuard] 각 tasks[] 항목에 steps 또는 옛 task 문자열 중 하나만 넣으세요." };
       }
-      const claim = claimItem(item.task);
+      const claim = claimItem(task);
       if (typeof claim === "string") return { ok: false, reason: claim };
       if (claimed.has(claim.alias)) {
         return { ok: false, reason: `[CharacterSummonGuard] ${claim.alias}이(가) 중복 발주됐습니다.` };
       }
       claimed.add(claim.alias);
-      nextTasks.push({ ...item, task: buildCharacterSummonBrief(claim.task, claim.alias) });
+      nextTasks.push(rewriteSpawnBrief(item as object, buildCharacterSummonBrief(claim.task, claim.alias)));
     }
     const missing = pendingAliases.filter((alias) => !claimed.has(alias));
     if (missing.length > 0) {
@@ -873,10 +869,11 @@ export function rewriteTaskInputForCharacterSummon(
     return { ok: true, input: { ...input, tasks: nextTasks }, claimed: [...claimed] };
   }
 
-  if (typeof input.task !== "string") {
-    return { ok: false, reason: "[CharacterSummonGuard] task에 완전한 과제를 넣어 다시 호출하세요." };
+  const task = readSpawnBrief(input);
+  if (task === undefined) {
+    return { ok: false, reason: "[CharacterSummonGuard] steps 또는 옛 task 문자열에 완전한 과제를 넣어 다시 호출하세요." };
   }
-  const claim = claimItem(input.task);
+  const claim = claimItem(task);
   if (typeof claim === "string") return { ok: false, reason: claim };
   const missing = pendingAliases.filter((alias) => alias !== claim.alias);
   if (missing.length > 0) {
@@ -885,7 +882,7 @@ export function rewriteTaskInputForCharacterSummon(
       reason: `[CharacterSummonGuard] 요청된 캐릭터 ${missing.join(", ")}의 task가 없습니다.`,
     };
   }
-  return { ok: true, input: { ...input, task: buildCharacterSummonBrief(claim.task, claim.alias) }, claimed: [claim.alias] };
+  return { ok: true, input: rewriteSpawnBrief(input, buildCharacterSummonBrief(claim.task, claim.alias)), claimed: [claim.alias] };
 }
 
 export function buildCharacterSummonBrief(brief: string, alias: CharacterAlias): string {
@@ -919,12 +916,16 @@ export function parseCharacterSummonMarker(prompt: string): CharacterAlias | und
   return target.oauthPosition === position ? alias : undefined;
 }
 
+export function containsCharacterSummonMarker(prompt: string): boolean {
+  return SUMMON_MARKER_PREFIX.test(prompt);
+}
+
 /**
  * marker처럼 보이지만 exact target과 맞지 않는 task를 찾는다. 틀린 marker는 캐릭터 모델로
  * 전환되지 않고 maker 기본 모델로 조용히 실행되므로, summon 입력이 인식되지 않은 요청에서도 막는다.
  */
 export function malformedSummonMarkerReason(task: string): string | undefined {
-  if (!SUMMON_MARKER_PREFIX.test(task) || parseCharacterSummonMarker(task) !== undefined) return undefined;
+  if (!containsCharacterSummonMarker(task) || parseCharacterSummonMarker(task) !== undefined) return undefined;
   const state = officeState();
   const expected = (Object.keys(CHARACTER_TARGETS) as BuiltinCharacterAlias[])
     .map((seat) => state.bySeat.get(seat)?.alias ?? seat)

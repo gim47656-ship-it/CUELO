@@ -819,6 +819,18 @@ describe("command guard runtime gates", () => {
     expect(task.match(/^TASK_GUARD:$/gm)).toHaveLength(1);
   });
 
+  test("a later step cannot activate an unrequested character at the child prompt boundary", async () => {
+    const harness = createGuardHarness();
+    const marker = '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
+    const first = "TASK_GUARD:\nOWNED_PATHS: src/\nTASK_TITLE: 발주 확인";
+    for (const [id, latter] of [marker, `${marker}\n${marker}`, '[character-summon alias="unknown"]'].entries()) {
+      expect(await harness.emit("tool_call", {
+        type: "tool_call", toolName: "task", toolCallId: `late-summon-${id}`,
+        input: { agent: "maker", steps: [first, latter] },
+      })).toMatchObject({ block: true, reason: expect.stringContaining("steps[0]") });
+    }
+  });
+
   test("ordinary eval keeps stateless completion available for final-verdict consult", async () => {
     const harness = createGuardHarness();
     await harness.emit("input", { type: "input", text: "최종 판정 상담해", source: "rpc" });

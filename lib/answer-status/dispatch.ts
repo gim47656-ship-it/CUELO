@@ -8,6 +8,7 @@ import {
 } from "../hanse-subagent-client";
 import { isGroupAnchor, type ConversationRenderItem } from "../transcript-plan";
 import { toolNonSuccess } from "../tool-outcome";
+import { readSpawnBrief, readSpawnSteps } from "../../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
 import type {
   AgentMessage,
   AssistantMessage,
@@ -55,8 +56,10 @@ export interface DispatchMember {
   index: number;
   agentId: string;
   agent: string | null;
-  /** 발주 원문. TASK_TITLE을 여기서만 읽는다. */
+  /** 발주 원문. 여러 단계면 모두 포함한다. */
   task: string;
+  /** 단계별 발주의 제목은 첫 단계에서만 읽는다. 없으면 null, 옛 문자열 발주에는 이 키가 없다. */
+  stepTitle?: string | null;
   /** 발주 원문 TASK_GUARD의 WORK_CLASS. 원문에 없으면 null — 제목이나 산문에서 짐작하지 않는다. */
   workClass: WorkClass | null;
   /** 이 호출의 spawn 결과가 왔는가. 없으면 아직 발주 중이다. */
@@ -120,13 +123,18 @@ export const EMPTY_DISPATCH_LEDGER: DispatchLedger = {
 };
 
 /** 기록에 실린 task 입력·결과·판정·wait 결과의 모양. 쓰는 필드만 `typeof`로 확인해 읽는다. */
-interface TaskEntryShape { index?: unknown; id?: unknown; name?: unknown; agent?: unknown; task?: unknown }
+interface TaskEntryShape { index?: unknown; id?: unknown; name?: unknown; agent?: unknown; task?: unknown; steps?: unknown }
 interface VerdictRecordShape { verdict?: unknown; assignmentId?: unknown; attempt?: unknown; reason?: unknown }
 interface WaitJobShape { type?: unknown; id?: unknown; jobId?: unknown; status?: unknown; durationMs?: unknown }
 
 /** 배열이면 그 안의 객체 항목만, 아니면 빈 배열. 기록 필드는 런타임에 모양이 보장되지 않는다. */
 function objectEntries<T>(value: unknown): T[] {
   return Array.isArray(value) ? value.filter((entry): entry is T => typeof entry === "object" && entry !== null) : [];
+}
+
+function dispatchInputItems(input: ToolCallContent["input"] | null | undefined): TaskEntryShape[] {
+  if (Array.isArray(input?.tasks)) return objectEntries<TaskEntryShape>(input.tasks);
+  return input && readSpawnSteps(input) ? [input] : [];
 }
 
 function readString(value: unknown): string | null {
@@ -171,23 +179,27 @@ function contentText(content: ToolResultMessage["content"] | CustomMessage["cont
  */
 export function readDispatchMembers(call: ToolCallContent, result: ToolResultMessage | undefined): DispatchMember[] | null {
   if (toolNonSuccess(result)) return null;
-  const inputTasks = objectEntries<TaskEntryShape>(call.input.tasks);
+  const inputTasks = dispatchInputItems(call.input);
   const progress = objectEntries<TaskEntryShape>((result?.details as { progress?: unknown } | undefined)?.progress);
   const count = Math.max(inputTasks.length, progress.length);
   const members: DispatchMember[] = [];
   for (let index = 0; index < count; index++) {
-    const spawn = progress.find((entry) => entry.index === index) ?? progress[index];
+    const positional = progress[index];
+    const spawn = progress.find((entry) => entry.index === index)
+      ?? (positional?.index === undefined ? positional : undefined);
     const input = inputTasks[index];
     const agentId = readString(spawn?.id) ?? readString(input?.name);
     if (!agentId) continue;
+    const steps = readSpawnSteps(input);
     members.push({
       key: `${call.toolCallId}#${index}`,
       toolCallId: call.toolCallId,
       index,
       agentId,
       agent: readString(spawn?.agent) ?? readString(input?.agent),
-      task: readString(spawn?.task) ?? readString(input?.task) ?? "",
-      workClass: readWorkClass(input?.task) ?? readWorkClass(spawn?.task),
+      task: steps?.join("\n\n") ?? readString(spawn?.task) ?? readString(input?.task) ?? "",
+      ...(steps ? { stepTitle: readExplicitTaskTitle(steps[0]) } : {}),
+      workClass: steps ? readWorkClass(steps[0]) : readWorkClass(input?.task) ?? readWorkClass(spawn?.task),
       spawned: Boolean(result),
     });
   }
@@ -263,11 +275,14 @@ export function reduceDispatchRecord(message: AgentMessage): AgentMessage | null
           toolCallId: call.toolCallId,
           toolName: "task",
           input: {
-            tasks: objectEntries<TaskEntryShape>(call.input?.tasks).map((task) => ({
-              name: task.name,
-              agent: task.agent,
-              task: titleLine(task.task),
-            })),
+            tasks: dispatchInputItems(call.input).map((item) => {
+              const title = titleLine(readSpawnBrief(item));
+              return {
+                name: item.name,
+                agent: item.agent,
+                ...(readSpawnSteps(item) ? { steps: [title || "TASK_GUARD:"] } : { task: title }),
+              };
+            }),
           },
         }));
       if (calls.length === 0) return null;
@@ -507,8 +522,8 @@ export function presentMaker(
   const earlier = latestAt !== null && runStart !== null && runStart > latestAt;
   return {
     member,
-    title: presentation.title,
-    explicitTitle: presentation.explicitTitle,
+    title: member.stepTitle === undefined ? presentation.title : member.stepTitle ?? "담당 업무 미확인",
+    explicitTitle: member.stepTitle === undefined ? presentation.explicitTitle : member.stepTitle !== null,
     stage: live ? presentation.stage : null,
     model: live ? resolveSubagentModelMeta(record) : null,
     run,
