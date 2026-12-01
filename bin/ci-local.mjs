@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { setMaxListeners } from "node:events";
 import { constants, closeSync, cpSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -158,7 +158,7 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal) 
   }
 }
 
-async function prepareHarness(env, signal, coreDir) {
+async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   await run(["bash", "-ec", "command -v bash; command -v pwsh"], harness, env, signal);
   const { dependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const version = dependencies[corePackage];
@@ -173,6 +173,13 @@ async function prepareHarness(env, signal, coreDir) {
     linkHarness(checkout);
     const target = coreTarget(checkout);
     const testEnv = { ...env, OMP_CORE_PATCH_TARGET: target };
+    if (needsCoreTests) {
+      // A private snapshot survives cache eviction and includes files touched only by older patches.
+      const pristineScope = join(scratch, "pristine");
+      cpSync(dirname(target), pristineScope, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+      testEnv.CUELO_CI_CORE_PRISTINE = join(pristineScope, basename(target));
+      testEnv.CUELO_CI_LOCAL = "true";
+    }
     const patchEnv = { ...testEnv, HOME: scratch, USERPROFILE: scratch };
     const start = performance.now();
     await run(patchCommand, harness, patchEnv, signal);
@@ -290,7 +297,7 @@ async function main(args) {
           if (harnessPreparationError) throw harnessPreparationError;
           if (!preparedHarness) {
             try {
-              preparedHarness = await prepareHarness(env, signal, coreDir);
+              preparedHarness = await prepareHarness(env, signal, coreDir, selected.includes("harness-core"));
             } catch (error) {
               harnessPreparationError = error;
               throw error;

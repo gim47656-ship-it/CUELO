@@ -2807,6 +2807,8 @@ export interface OpenSessionChain {
   ids: string[];
   overlap: string[];
   checks: string[];
+  /** Blocking finding ids of the chain, so closing it does not start with a ledger read. */
+  findings: string[];
 }
 
 /**
@@ -2839,13 +2841,14 @@ export function openSessionChains(records: readonly CrossReviewLedgerRecord[], s
       && overlap.every((path) => record.files.some((file) => pathKey(file.path) === pathKey(path))));
     if (coveredLater) continue;
     const checks = acceptedChecks(undefined, chain.flatMap((record) => (record as CheckedRecord).checks ?? []));
-    out.push({ tip: tip.reviewId, ids, overlap, checks });
+    const findings = chainFindingsOf(records, chain).filter(blockerOf(chainPaths(chain), root)).map((finding) => finding.id);
+    out.push({ tip: tip.reviewId, ids, overlap, checks, findings });
   }
   return out;
 }
 
 function openChainRefusal(open: readonly OpenSessionChain[]): string {
-  const lines = open.map((chain) => `- ${chain.tip} over ${chain.overlap.slice(0, 4).join(", ")}${chain.overlap.length > 4 ? ` and ${chain.overlap.length - 4} more` : ""}`);
+  const lines = open.map((chain) => `- ${chain.tip} over ${chain.overlap.slice(0, 4).join(", ")}${chain.overlap.length > 4 ? ` and ${chain.overlap.length - 4} more` : ""}; ${chain.findings.length > 0 ? `blocking findings ${chain.findings.join(", ")}` : "no blocking findings"}`);
   const checks = [...new Set(open.flatMap((chain) => chain.checks))];
   return [
     `This session already has an open review chain over these files:`,
@@ -2898,9 +2901,9 @@ async function deltaDiff(exec: Exec, root: string, path: string, snapshotFile: s
 
 interface NextState {
   passable: boolean;
-  /** 이 라운드가 새로 낸 finding 수, 그중 실행으로만 가려지는 것(needsRun)과 재현 방법(probe)이 붙은 것의 수. */
+  /** 이 라운드가 새로 낸 finding 수, 그중 실행으로만 가려지는 것(needsRun)의 id와 재현 방법(probe)이 붙은 것의 수. */
   findings: number;
-  runFindings: number;
+  runFindings: readonly string[];
   recipeFindings: number;
   probeRound: boolean;
   canProbe: boolean;
@@ -2951,8 +2954,8 @@ function describeNext(state: NextState): string {
   } else {
     parts.push("Close any remaining round-1 findings with evidence.");
   }
-  if (state.runFindings > 0 && state.canProbe) {
-    parts.push(`${state.runFindings} finding(s) need a run to settle: run each recipe and submit the verdict-only probe before editing those findings' files (every reviewed file, for a finding that names none) or any bound input. Use previousReviewId with probeResults:[{findingId, command, exitCode, output}] (one round; excerpts up to ${MAX_PROBE_OUTPUT_BYTES} bytes each and ${MAX_PROBE_TOTAL_BYTES} total). If you already edited them, keep the command and output as resolution evidence instead.`);
+  if (state.runFindings.length > 0 && state.canProbe) {
+    parts.push(`${state.runFindings.length} finding(s) need a run to settle: ${state.runFindings.join(", ")}. Run each recipe and submit the verdict-only probe before editing those findings' files (every reviewed file, for a finding that names none) or any bound input. Use previousReviewId with probeResults:[{findingId, command, exitCode, output}] for these ids only; advisory findings take no probe (one round; excerpts up to ${MAX_PROBE_OUTPUT_BYTES} bytes each and ${MAX_PROBE_TOTAL_BYTES} total). If you already edited them, keep the command and output as resolution evidence instead.`);
   }
   if (state.heldFindings.length > 0) {
     parts.push(`Hold publication for ${state.heldFindings.join(", ")}. The cap does not add a round or close a blocker. Record a checked correction or obtain an independent withdrawal.`);
@@ -3739,7 +3742,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRuns.length > 0 ? { acceptanceRuns } : {}),
     ...(findings.length > blocking.length ? { advisoryFindings: findings.filter((finding) => !blocking.includes(finding)).map((finding) => finding.id) } : {}),
     nextStep: [withInputWarning(describeNext({
-      passable, findings: blocking.length, runFindings: round === 1 ? blocking.filter(needsRun).length : 0, recipeFindings: round === 1 ? blocking.filter((finding) => finding.probe).length : 0, probeRound, verdicts,
+      passable, findings: blocking.length, runFindings: round === 1 ? blocking.filter(needsRun).map((finding) => finding.id) : [], recipeFindings: round === 1 ? blocking.filter((finding) => finding.probe).length : 0, probeRound, verdicts,
       canProbe, deltaBlocked: deltaBlockReason([...chain, record]), maker: input.maker === true,
       limitFailures,
       uncoveredFailures,

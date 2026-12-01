@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
+import { fingerprint, printState, type BumpState, type Next } from "./core-bump-state";
 
 const usage = "Usage: bun core-bump-autoport.ts --old <v> --new <v> --survey <survey.json> [--patch <input.mjs>] --out <output.mjs> [--json <report.json>]";
 const defaultPatch = join(import.meta.dir, "apply-core-patch.mjs");
@@ -13,11 +14,12 @@ const versionBlockEnd = "/** All possible targets, including files reached only 
 const scopeDir = (root: string) => join(root, "node_modules", "@oh-my-pi");
 const targetDir = (root: string) => join(scopeDir(root), "pi-coding-agent");
 const unresolved = new Set(["anchor-lost", "ambiguous", "missing-file"]);
+const issueStatus = (state: State) => state.status === "applied" && state.anchor !== state.patched ? "marker-in-pristine" : unresolved.has(state.status) ? state.status : undefined;
 
 type Candidate = { file: string; marker: string; anchor: string; patched: string; requires?: string };
 type State = Candidate & { status: string; selection: number };
 type Issue = { index: number; file: string; oldFile: string; status: string; identity: string; hunks: { text: string }[] };
-type Survey = { old: string; new: string; anchors: { issues: Issue[] } };
+type Survey = { old: string; new: string; state?: BumpState; inputs?: { patch: string; versions: string[] }; anchors: { issues: Issue[] } };
 type Snapshot = { entries: Candidate[]; files: string[]; state: State[] };
 type Proposal = { candidate: Candidate; discriminator: string; method: "merge" | "catalog-source-line-move" | "minified-advisor-identifier" | "template-syntax" };
 type Result = Issue & ({ status: "manual"; reason: string; detail: string } | { status: "auto" } & Proposal);
@@ -158,18 +160,25 @@ function recurringNoop(entry: State, oldText: string, next: string): { text: str
   }
 }
 
-function translateConditionals(text: string) {
+function translateTemplate(text: string, acceptHelper: (expression: string) => boolean) {
   let unsupported = false;
   const path = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
   const translated = text.replace(/\{\{\{[\s\S]*?\}\}\}|\{\{([\s\S]*?)\}\}|\{\{/g, (tag: string, body: string | undefined, offset: number) => {
     const expression = body?.trim();
     if (expression && text[offset - 1] !== "\\" && text[offset - 1] !== "{") {
-      if (expression === "/if" || expression === "/unless") return "{% endif %}";
+      if (["/if", "/unless", "/ifAll", "/has"].includes(expression)) return "{% endif %}";
       if (expression === "else") return "{% else %}";
       const condition = /^(#if|#unless|else[ \t]+if)[ \t]+(.+)$/.exec(expression);
       if (condition && path.test(condition[2])) {
         const keyword = condition[1] === "#if" ? "if" : condition[1] === "#unless" ? "if not" : "elif";
         return `{% ${keyword} ${condition[2]} %}`;
+      }
+      const all = /^#ifAll[ \t]+(.+)$/.exec(expression)?.[1].split(/[ \t]+/);
+      if (all && all.length >= 2 && all.every(arg => path.test(arg)) && acceptHelper(expression)) return `{% if ${all.join(" and ")} %}`;
+      const literalCall = /^(#has|join)[ \t]+(\S+)[ \t]+("[^"\\{}\r\n]*")$/.exec(expression);
+      if (literalCall && path.test(literalCall[2]) && acceptHelper(expression)) {
+        const [, helper, value, literal] = literalCall;
+        return helper === "#has" ? `{% if ${literal} in ${value} %}` : `{{ ${value} | join(${literal}) }}`;
       }
       if (path.test(expression)) return tag;
     }
@@ -221,10 +230,13 @@ function propose(issue: Issue, entry: State, base: string, oldApplied: string, n
       if (!entry.file.startsWith("src/prompts/") || !entry.file.endsWith(".md") || entry.file.split("/").includes("..")) {
         return manual("conflict", "Three-way merge conflicts in the isolated entry");
       }
-      const translatedAnchor = translateConditionals(entry.anchor);
-      const translatedPatch = translateConditionals(entry.patched);
-      if (translatedAnchor === undefined || translatedPatch === undefined) return manual("unsupported template syntax", "Old anchor or patch contains an unsupported Handlebars tag");
-      if (translatedAnchor === entry.anchor) return manual("conflict", "No supported conditional tags changed in the old anchor");
+      // Reuse only helpers already migrated in the exact upstream anchor: the two
+      // template engines differ on inputs such as empty arrays and missing values.
+      const helpers = new Set<string>();
+      const translatedAnchor = translateTemplate(entry.anchor, expression => { helpers.add(expression); return true; });
+      const translatedPatch = translateTemplate(entry.patched, expression => helpers.has(expression));
+      if (translatedAnchor === undefined || translatedPatch === undefined) return manual("unsupported template syntax", "Unsupported Handlebars tag or a helper not witnessed in the old anchor");
+      if (translatedAnchor === entry.anchor) return manual("conflict", "No supported template tags changed in the old anchor");
       if (!next.includes(translatedAnchor)) return manual("translated anchor missing", "The new prompt does not contain the exact translated anchor");
       if (!once(next, translatedAnchor)) return manual("not unique", "The translated template anchor occurs more than once");
       if (next.includes(translatedPatch)) return manual("engine rejected", "The translated patched text is already present");
@@ -246,7 +258,7 @@ function propose(issue: Issue, entry: State, base: string, oldApplied: string, n
     }
   }
   const discriminator = pickDiscriminator(next, base, oldApplied, merged, anchor, noop && entry.anchor) ??
-    (method === "template-syntax" ? anchor.match(/\{% (?:if |elif )[^%{}]+ %\}/g)?.find(tag =>
+    (method === "template-syntax" ? anchor.match(/\{% (?:if |elif )[^%{}]+ %\}|\{\{ [^{}]+ \| join\("[^"\\{}]*"\) \}\}/g)?.find(tag =>
       once(next, tag) && !base.includes(tag) && !oldApplied.includes(tag) && once(merged, tag)) : undefined);
   if (!discriminator) return manual("no discriminator", "No stable new-only discriminator occurs exactly once before and after the edit");
   return { ...issue, status: "auto", discriminator, method, candidate: { file: entry.file, marker: patched, anchor, patched } };
@@ -326,16 +338,13 @@ function validate(output: string, ports: Auto[], oldRoot: string, newRoot: strin
 }
 
 function generate(source: string, report: Survey, oldRoot: string, newRoot: string, work: string) {
-  for (const root of [oldRoot, newRoot]) {
-    if (!existsSync(pathIn(root, "src/registry/agent-registry.ts"))) throw new Error(`Missing pristine coding-agent tree: ${root}`);
-  }
   const old = snapshot(source, oldRoot, work), next = snapshot(source, newRoot, work);
   if (old.state.some(s => unresolved.has(s.status))) throw new Error(`Input patch does not resolve on the old pristine tree: ${oldRoot}`);
   const issues = [...report.anchors.issues].sort((a, b) => a.index - b.index);
-  const blockers = next.state.flatMap((s, i) => unresolved.has(s.status) ? [i] : []);
+  const blockers = next.state.flatMap((s, i) => issueStatus(s) ? [i] : []);
   if (issues.length !== blockers.length || issues.some((row, i) => row.index !== blockers[i] ||
       row.identity !== next.entries[row.index]?.marker || row.file !== next.entries[row.index]?.file ||
-      row.status !== next.state[row.index]?.status || row.oldFile !== old.state[row.index]?.file ||
+      row.status !== issueStatus(next.state[row.index]) || row.oldFile !== old.state[row.index]?.file ||
       !Array.isArray(row.hunks) || row.hunks.some(hunk => typeof hunk?.text !== "string"))) {
     throw new Error("Survey does not match these pristine trees and the input patch; rerun the survey");
   }
@@ -346,6 +355,7 @@ function generate(source: string, report: Survey, oldRoot: string, newRoot: stri
   writeFileSync(script, source);
   runEngine(script, oldApplied, join(work, "old-home"));
   const results = issues.map((row): Result => {
+    if (row.status === "marker-in-pristine") return { ...row, status: "manual", reason: row.status, detail: "The resolver says applied on pristine source for a non-noop candidate; inspect before porting or reverting" };
     const entry = old.state[row.index];
     const before = pathIn(oldRoot, entry.file), after = pathIn(newRoot, entry.file);
     if (!existsSync(before) || !existsSync(after)) return { ...row, status: "manual", reason: "conflict", detail: "Target file moved or disappeared" };
@@ -431,10 +441,38 @@ function main() {
   checkDestination(destination, [...protectedPaths, ...(jsonPath ? [jsonPath] : [])]);
   if (jsonPath) checkDestination(jsonPath, [...protectedPaths, destination]);
   const report: Survey = JSON.parse(readFileSync(survey, "utf8"));
-  if (report?.old !== old || report.new !== next || !Array.isArray(report.anchors?.issues)) throw new Error("Survey versions or issue list do not match the CLI arguments");
+  const inputs = { patch: fingerprint(input), versions: [old, next] };
+  const cachePath = resolve(process.env.CUELO_CORE_CACHE || "/tmp/cuelo-core-cache");
+  const versionArgs = ["--old", old, "--new", next];
+  const stop = (state: "STALE" | "BLOCKED", action: Next) => {
+    if (jsonPath) publish([{ path: jsonPath, content: JSON.stringify({ old, new: next, state, next: action, inputs }, null, 2) + "\n" }], [...protectedPaths, destination]);
+    console.error(`core-bump-autoport: ${action.reason}`);
+    printState(state, action);
+    process.exitCode = 1;
+  };
+  if (report?.old !== old || report.new !== next || report.inputs?.patch !== inputs.patch ||
+      !Array.isArray(report.inputs.versions) || report.inputs.versions.length !== 2 ||
+      report.inputs.versions[0] !== old || report.inputs.versions[1] !== next) {
+    // Use a different report path so a survey rerun cannot overwrite the consumed report.
+    const refreshed = join(mkdtempSync(join(tmpdir(), "core-bump-next-")), "survey.json");
+    stop("STALE", { reason: "Survey patch fingerprint or versions changed; regenerate the survey", command: [
+      "env", `CUELO_CORE_CACHE=${cachePath}`, "bun", join(import.meta.dir, "core-bump-survey.ts"), "survey", ...versionArgs, "--patch", input, "--json", refreshed,
+    ] });
+    return;
+  }
+  const cache = existsSync(cachePath) ? realpathSync(cachePath) : cachePath;
+  const root = (version: string) => join(cache, version, "pristine");
+  for (const version of [old, next]) {
+    const pristine = root(version);
+    if (!existsSync(pathIn(pristine, "src/registry/agent-registry.ts"))) {
+      stop("BLOCKED", { reason: `Missing pristine coding-agent tree: ${pristine}; fetch both versions with core-bump-survey.ts fetch`, command: null });
+      return;
+    }
+  }
+  if (!Array.isArray(report.anchors?.issues)) throw new Error("Survey issue list is missing; rerun the survey");
   for (const [i, issue] of report.anchors.issues.entries()) {
     const field = !Number.isSafeInteger(issue?.index) || issue.index < 0 ? "index"
-      : !unresolved.has(issue.status) ? "status"
+      : !unresolved.has(issue.status) && issue.status !== "marker-in-pristine" ? "status"
       : (["file", "oldFile", "identity"] as const).find(key => typeof issue[key] !== "string")
         ?? (!Array.isArray(issue.hunks) || issue.hunks.some(h => typeof h?.text !== "string") ? "hunks" : undefined);
     if (field) throw new Error(`Invalid survey anchors.issues[${i}].${field}; rerun the survey`);
@@ -442,12 +480,16 @@ function main() {
   const bytes = readFileSync(input);
   const source = bytes.toString("utf8");
   if (!Buffer.from(source, "utf8").equals(bytes)) throw new Error("Input patch must be UTF-8");
-  const cache = realpathSync(resolve(process.env.CUELO_CORE_CACHE || "/tmp/cuelo-core-cache"));
-  const root = (version: string) => join(cache, version, "pristine");
   const work = mkdtempSync(join(tmpdir(), "core-bump-autoport-"));
   try {
     const { output, results } = generate(source, report, root(old), root(next), work);
     const manual = results.filter(r => r.status === "manual");
+    const state: BumpState = manual.length ? "MANUAL" : "PASS";
+    const action: Next = {
+      reason: `${manual.length ? "Resolve manual entries and review" : "Review"} the generated patch at ${destination}. Then integrate it into ${defaultPatch} before running verify (which checks the canonical patch).`,
+      command: ["bun", join(import.meta.dir, "core-bump-verify.ts"), ...versionArgs, "--cache", cache],
+      ...(manual.length ? { manual: manual.map(({ index, file, reason }) => ({ index, file, reason })) } : {}),
+    };
     const entries = results.map(r => {
       if (r.status === "manual") return r;
       const shared = manual.filter(m => m.oldFile === r.candidate.file || m.file === r.candidate.file);
@@ -457,12 +499,13 @@ function main() {
     const artifacts = [];
     if (jsonPath) {
       const patchSha256 = createHash("sha256").update(output).digest("hex");
-      artifacts.push({ path: jsonPath, content: JSON.stringify({ old, new: next, auto: results.length - manual.length, manual: manual.length, patchSha256, entries }, null, 2) + "\n" });
+      artifacts.push({ path: jsonPath, content: JSON.stringify({ old, new: next, auto: results.length - manual.length, manual: manual.length, patchSha256, entries, state, next: action, inputs }, null, 2) + "\n" });
     }
     artifacts.push({ path: destination, content: output });
     publish(artifacts, protectedPaths);
     console.log(`auto ${results.length - manual.length} / manual ${manual.length}`);
     for (const r of manual) console.log(`manual ${r.index} ${r.file}: ${r.reason} — ${r.detail.replace(/\s+/g, " ")}`);
+    printState(state, action);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

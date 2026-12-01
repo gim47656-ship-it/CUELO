@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
+import { fingerprint, printState, type BumpState, type Next } from "./core-bump-state";
 
 const scope = "@oh-my-pi";
 const codingAgent = `${scope}/pi-coding-agent`;
@@ -197,8 +198,8 @@ function anchorSpans(source: string, anchor: string): Span[] {
   return spans;
 }
 
-type Candidate = { file: string; marker: string; anchor: string };
-type PatchState = Candidate & { status: string };
+type Candidate = { file: string; marker: string; anchor: string; patched: string };
+type PatchState = Candidate & { status: string; engineStatus?: string };
 type Trial = { rows: { index: number; current: PatchState; old: PatchState; original: Candidate }[]; files: string[] };
 
 function patchTrial(oldRoot: string, newRoot: string, patch: string, work: string) {
@@ -217,9 +218,12 @@ function patchTrial(oldRoot: string, newRoot: string, patch: string, work: strin
   const oldText = new Map();
   const statuses = ["anchor-lost", "ambiguous", "missing-file", "applied", "appliable", "legacy"];
   if (state.some(s => !statuses.includes(s.status))) throw new Error("Unknown patch resolver state");
-  const rows = state.flatMap((s, index) => ["anchor-lost", "ambiguous", "missing-file"].includes(s.status)
-    ? [{ index, current: survey(s), original: survey(EDITS[index]), old: survey(resolveEdit(EDITS[index], process.env.SURVEY_OLD, oldText)) }]
-    : []);
+  const rows = state.flatMap((s, index) => {
+    const collision = s.status === "applied" && s.anchor !== s.patched;
+    return collision || ["anchor-lost", "ambiguous", "missing-file"].includes(s.status)
+      ? [{ index, current: collision ? { ...survey(s), status: "marker-in-pristine", engineStatus: s.status } : survey(s), original: survey(EDITS[index]), old: survey(resolveEdit(EDITS[index], process.env.SURVEY_OLD, oldText)) }]
+      : [];
+  });
   const files = [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];
   writeFileSync(process.env.SURVEY_DIAGNOSTIC, JSON.stringify({ rows, files }));`));
   const output = command(["node", scratchPatch, "--check"], {
@@ -248,7 +252,7 @@ function patchTrial(oldRoot: string, newRoot: string, patch: string, work: strin
     const hunks = selectHunks(delta.hunks, spans);
     const knownType = file.endsWith("pi-catalog/src/compat/rules.json") && /anthropic\.kdl:\d+/.test(old.anchor)
       ? "catalog-source-line-move" : file === "dist/cli.js" && old.anchor.includes('.includes(".bak")||') ? "minified-advisor-identifier" : undefined;
-    return { index, status: current.status, file: current.file, oldFile: file, identity: original.marker, firstAnchorLine: old.anchor.trim().split("\n", 1)[0], oldAnchorExcerpt: old.anchor.slice(0, 1400), oldStatus: old.status, spans, knownType, hunks };
+    return { index, status: current.status, engineStatus: current.engineStatus, file: current.file, oldFile: file, identity: original.marker, firstAnchorLine: old.anchor.trim().split("\n", 1)[0], oldAnchorExcerpt: old.anchor.slice(0, 1400), oldStatus: old.status, spans, knownType, hunks };
   });
   return { issues, missingFiles };
 }
@@ -637,7 +641,7 @@ function run(cache: string, old: string, next: string, patch: string) {
 function summary(report: ReturnType<typeof run>, output?: string) {
   const { anchors, settings, exports, changelog } = report;
   const count = (status: string) => anchors.issues.filter(row => row.status === status).length;
-  const lines = [`OMP core ${report.old} → ${report.new}: ${count("anchor-lost")} lost / ${count("ambiguous")} ambiguous / ${count("missing-file")} missing-file entries`,
+  const lines = [`OMP core ${report.old} → ${report.new}: ${count("anchor-lost")} lost / ${count("ambiguous")} ambiguous / ${count("missing-file")} missing-file entries / ${count("marker-in-pristine")} pristine marker collisions`,
     `Settings: ${settings.added.length} added, ${settings.removed.length} removed, ${settings.defaults.length} defaults changed, ${settings.impact.lines.length} reference lines (${settings.impact.stale.length} stale)`];
   for (const row of settings.renamed.slice(0, 6)) lines.push(`  ${row.from} → ${row.to}${row.historical ? " (before old version)" : ""}`);
   if (settings.removed.length) lines.push(`  Removed: ${settings.removed.slice(0, 8).map(row => row.id).join(", ")}${settings.removed.length > 8 ? ", …" : ""}`);
@@ -678,26 +682,72 @@ async function fetchVersions(cache: string, versions: string[]) {
   }
 }
 
+function blocked(error: unknown, report?: { old: string; new: string; patch: string; inputs: { patch: string; versions: string[] } }, output?: string) {
+  const reason = error instanceof Error ? error.message : String(error);
+  const next: Next = { reason, command: null };
+  if (output && report) writeFileSync(output, JSON.stringify({ ...report, state: "BLOCKED", next }, null, 2) + "\n");
+  console.error(`core-bump-survey: ${reason}`);
+  printState("BLOCKED", next);
+  process.exitCode = 1;
+}
+
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
   if (!mode || mode === "--help" || mode === "-h") { console.log(usage); return; }
   const cache = resolve(process.env.CUELO_CORE_CACHE || "/tmp/cuelo-core-cache");
   if (mode === "fetch" && args.length) {
-    await fetchVersions(cache, args.map(version));
+    try { await fetchVersions(cache, args.map(version)); } catch (error) { blocked(error); }
     return;
   }
   if (mode !== "run" && mode !== "survey") throw new Error(usage);
   const { values } = parseArgs({ args, options: { old: { type: "string" }, new: { type: "string" }, patch: { type: "string" }, json: { type: "string" } } });
   if (!values.old || !values.new) throw new Error(usage);
   const old = version(values.old), next = version(values.new);
-  if (mode === "survey") await fetchVersions(cache, [old, next]);
-  else for (const v of new Set([old, next])) {
-    const root = pristineDir(cache, v);
-    if (!complete(root, v)) throw new Error(`Pristine cache missing or incomplete: ${root}; offline run does not fetch packages. Use survey with the same options to fetch and continue.`);
+  const patch = resolve(values.patch ?? join(import.meta.dir, "apply-core-patch.mjs"));
+  if (values.json && existsSync(values.json)) {
+    const output = statSync(values.json);
+    for (const path of [patch, join(import.meta.dir, "apply-core-patch.mjs")]) {
+      if (!existsSync(path)) continue;
+      const input = statSync(path);
+      if (input.dev === output.dev && input.ino === output.ino) throw new Error(`Survey --json aliases a patch file: ${values.json}`);
+    }
   }
-  const report = run(cache, old, next, resolve(values.patch ?? join(import.meta.dir, "apply-core-patch.mjs")));
-  if (values.json) writeFileSync(values.json, JSON.stringify(report, null, 2) + "\n");
-  summary(report, values.json);
+  // A missing patch is reported by the run below; a fetch failure must still surface as BLOCKED first.
+  const inputs = { patch: existsSync(patch) ? fingerprint(patch) : null, versions: [old, next] };
+  try {
+    if (mode === "survey") await fetchVersions(cache, [old, next]);
+    else for (const v of new Set([old, next])) {
+      const root = pristineDir(cache, v);
+      if (!complete(root, v)) throw new Error(`Pristine cache missing or incomplete: ${root}; offline run does not fetch packages. Use survey with the same options to fetch and continue.`);
+    }
+  } catch (error) {
+    blocked(error, { old, new: next, patch, inputs }, values.json);
+    return;
+  }
+  const report = run(cache, old, next, patch);
+  const collisions = report.anchors.issues.filter(row => row.status === "marker-in-pristine");
+  let state: BumpState;
+  let action: Next;
+  let output = values.json;
+  if (report.anchors.issues.length > collisions.length) {
+    const scratch = mkdtempSync(join(tmpdir(), "core-bump-next-"));
+    output ??= join(scratch, "survey.json");
+    state = "READY";
+    action = { reason: "Unresolved anchors need autoport", command: [
+      "env", `CUELO_CORE_CACHE=${cache}`, "bun", join(import.meta.dir, "core-bump-autoport.ts"), "--old", old, "--new", next,
+      "--patch", patch, "--survey", resolve(output), "--out", join(scratch, "ported.mjs"), "--json", join(scratch, "autoport.json"),
+    ] };
+  } else if (collisions.length) {
+    state = "MANUAL";
+    const manual = collisions.map(({ index, file, status }) => ({ index, file, reason: status }));
+    action = { reason: "Review marker collisions in pristine source before changing pins", command: null, manual };
+  } else {
+    state = "PASS";
+    action = { reason: "No unresolved patch entries; update pins after review", command: ["node", join(repo, "Tools/CUELO_Setup/files/core-bump-pins.mjs"), old, next] };
+  }
+  if (output) writeFileSync(output, JSON.stringify({ ...report, state, next: action, inputs }, null, 2) + "\n");
+  summary(report, output);
+  printState(state, action);
 }
 
 if (import.meta.main) {

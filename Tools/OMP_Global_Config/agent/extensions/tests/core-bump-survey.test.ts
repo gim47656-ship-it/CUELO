@@ -176,11 +176,19 @@ if (process.argv[2] === "pack") {
     const pristine = join(cache, version, "pristine");
     const offline = invoke(["run", "--old", version, "--new", version]);
     expect(offline.exitCode).toBe(1);
+    expect(offline.stdout.toString()).toContain("STATE BLOCKED:");
+    expect(offline.stdout.toString().trim().split("\n").at(-1)).toBe("NEXT none");
     expect(offline.stderr.toString()).toContain("Pristine cache missing or incomplete");
     expect(existsSync(pristine)).toBe(false);
     const rejected = invoke(survey, `@oh-my-pi/pi-coding-agent@${version}`);
     expect(rejected.exitCode).toBe(1);
     expect(rejected.stderr.toString()).toContain("npm dist.integrity mismatch for @oh-my-pi/pi-coding-agent");
+    expect(rejected.stdout.toString()).toContain("STATE BLOCKED:");
+    expect(JSON.parse(readFileSync(join(root, "report.json"), "utf8"))).toMatchObject({
+      // The fixture's patch file does not exist, so there is no content to fingerprint; autoport then reports STALE.
+      state: "BLOCKED", next: { command: null }, inputs: { versions: [version, version], patch: null },
+    });
+    rmSync(join(root, "report.json"));
     expect(existsSync(pristine)).toBe(false);
     expect(fetch().stdout.toString()).toContain("fetched and verified (12 packages)");
     expect(fetch().stdout.toString()).toContain("cached (12 packages)");

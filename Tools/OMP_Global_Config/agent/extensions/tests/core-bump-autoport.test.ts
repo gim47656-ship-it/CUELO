@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fingerprint } from "../../../patches/core-bump-state";
 
 const cli = fileURLToPath(new URL("../../../patches/core-bump-autoport.ts", import.meta.url));
 const engine = readFileSync(new URL("../../../patches/apply-core-patch.mjs", import.meta.url), "utf8");
@@ -11,14 +12,13 @@ const tail = engine.slice(engine.indexOf("/** All possible targets"));
 const old = "1.0.0", next = "1.1.0";
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 
-type FixtureReport = { auto: number; manual: number; entries: { reason?: string; method?: string }[] };
-type FixtureOptions = { file?: string; prepare?: (paths: { output: string; json: string; oldTarget: string }) => void; beforeSnapshot?: string;
-  extra?: { file: string; marker: string; anchor: string; patched: string } };
-function fixture(base: string, anchor: string, patched: string, theirs: string, check: (run: (expected?: number) => string, report: () => FixtureReport) => void, { file = "src/fixture.ts", prepare, beforeSnapshot, extra }: FixtureOptions = {}) {
+type FixtureReport = { auto: number; manual: number; entries: { reason?: string; method?: string }[]; state: string; next: { command: string[] | null; manual?: { index: number; reason: string }[] } };
+type FixtureOptions = { file?: string; prepare?: (paths: { output: string; json: string; survey: string; oldTarget: string }) => void; beforeSnapshot?: string;
+  extra?: { file: string; marker: string; anchor: string; patched: string }; cacheAlias?: boolean; marker?: string };
+function fixture(base: string, anchor: string, patched: string, theirs: string, check: (run: (expected?: number) => string, report: () => FixtureReport) => void, { file = "src/fixture.ts", prepare, beforeSnapshot, extra, cacheAlias, marker = patched }: FixtureOptions = {}) {
   const work = mkdtempSync(join(tmpdir(), "autoport-test-"));
   try {
     const input = join(work, "input.mjs"), output = join(work, "output.mjs"), json = join(work, "out.json"), survey = join(work, "survey.json");
-    const marker = patched;
     const patch = `import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -34,10 +34,17 @@ ${tail}`;
       if (extra && extra.file !== file) put(join(dir, extra.file), extra.marker);
       put(join(dir, "src/registry/agent-registry.ts"), "");
     }
-    put(survey, JSON.stringify({ old, new: next, anchors: { issues: theirs.includes(anchor) ? [] : [{ index: 0, identity: marker, oldFile: file, file, status: "anchor-lost", hunks: [{ text: "upstream changed" }] }] } }));
-    prepare?.({ output, json, oldTarget: join(work, old, "pristine/node_modules/@oh-my-pi/pi-coding-agent", file) });
+    const status = anchor !== patched && theirs.includes(marker) ? "marker-in-pristine" : !theirs.includes(anchor) ? "anchor-lost" : undefined;
+    const issues = status ? [{ index: 0, identity: marker, oldFile: file, file, status, hunks: [{ text: "upstream changed" }] }] : [];
+    if (extra && extra.anchor !== extra.patched && (extra.file !== file || theirs.includes(extra.marker))) {
+      issues.push({ index: 1, identity: extra.marker, oldFile: extra.file, file: extra.file, status: "marker-in-pristine", hunks: [] });
+    }
+    put(survey, JSON.stringify({ old, new: next, inputs: { patch: fingerprint(input), versions: [old, next] }, anchors: { issues } }));
+    prepare?.({ output, json, survey, oldTarget: join(work, old, "pristine/node_modules/@oh-my-pi/pi-coding-agent", file) });
+    const cache = cacheAlias ? join(work, "cache-link") : work;
+    if (cacheAlias) symlinkSync(work, cache, "dir");
     check((expected = 0) => {
-      const p = spawnSync(process.execPath, [cli, "--old", old, "--new", next, "--survey", survey, "--patch", input, "--out", output, "--json", json], { encoding: "utf8", env: { ...process.env, CUELO_CORE_CACHE: work, FIXTURE_INPUT: input, FIXTURE_OUTPUT: output, FIXTURE_JSON: json } });
+      const p = spawnSync(process.execPath, [cli, "--old", old, "--new", next, "--survey", survey, "--patch", input, "--out", output, "--json", json], { encoding: "utf8", env: { ...process.env, CUELO_CORE_CACHE: cache, FIXTURE_INPUT: input, FIXTURE_OUTPUT: output, FIXTURE_JSON: json } });
       expect(p.status).toBe(expected);
       expect(readFileSync(input, "utf8")).toBe(patch);
       if (expected) return p.stderr;
@@ -99,6 +106,16 @@ test("ports exact conditional syntax drift without touching interpolation", () =
   }, prompt);
 });
 
+test("ports exact ifAll, membership and join syntax drift", () => {
+  const oldTemplate = '{{#ifAll py js}}{{#has tools "run"}}old {{join args ", "}}{{/has}}{{/ifAll}}';
+  const newTemplate = '{% if py and js %}{% if "run" in tools %}old {{ args | join(", ") }}{% endif %}{% endif %}';
+  fixture(oldTemplate, oldTemplate, oldTemplate.replace("old", "new"), newTemplate, (run, report) => {
+    run();
+    expect(report()).toMatchObject({ auto: 1, manual: 0, entries: [{ method: "template-syntax",
+      candidate: { anchor: newTemplate, patched: newTemplate.replace("old", "new") } }] });
+  }, prompt);
+});
+
 test("an unsupported helper introduced by the old patch remains manual", () => {
   for (const helper of ["{{format value}}", '{{format "{"}}']) {
     fixture(handlebars, handlebars, handlebars.replace("old {{value}}", helper), jinja, (run, report) => {
@@ -106,6 +123,13 @@ test("an unsupported helper introduced by the old patch remains manual", () => {
       expect(report()).toMatchObject({ auto: 0, manual: 1, entries: [{ reason: "unsupported template syntax" }] });
     }, prompt);
   }
+});
+
+test("a helper absent from the upstream anchor remains manual even when its syntax is supported", () => {
+  fixture(handlebars, handlebars, handlebars.replace("old {{value}}", '{{join list ", "}}'), jinja, (run, report) => {
+    expect(run()).not.toContain("autoport (generated");
+    expect(report()).toMatchObject({ auto: 0, manual: 1, entries: [{ reason: "unsupported template syntax" }] });
+  }, prompt);
 });
 
 test("a repeated translated anchor remains manual", () => {
@@ -141,8 +165,8 @@ test("only a failed round-trip on a touched file rejects the proposal", () => {
     const context = auto ? "" : marker;
     fixture(handlebars + context, handlebars, handlebars.replace("old", "new"), jinja + context, (run, report) => {
       run();
-      expect(report()).toMatchObject({ auto, manual: 1 - auto,
-        entries: [auto ? { method: "template-syntax" } : { reason: "engine rejected" }] });
+      expect(report()).toMatchObject({ auto, manual: 2 - auto,
+        entries: [auto ? { method: "template-syntax" } : { reason: "engine rejected" }, { reason: "marker-in-pristine" }] });
     }, { ...prompt, extra: { ...extra, file } });
   }
 });
@@ -183,6 +207,51 @@ test("rejects a dangling report link that points to the patch output", () => {
   fixture(before, before, after, before, run => {
     expect(run(1)).toContain("Output is a symbolic link");
   }, { prepare: ({ output, json }) => symlinkSync(output, json) });
+});
+
+test("mismatched survey fingerprint returns STALE without generating a patch", () => {
+  let output = "";
+  fixture(before, before, after, before, (run, report) => {
+    expect(run(1)).toContain("fingerprint or versions changed");
+    expect(report()).toMatchObject({ state: "STALE", next: { command: expect.arrayContaining(["survey", "--patch", "--json"]) } });
+    expect(existsSync(output)).toBe(false);
+  }, { prepare: paths => {
+    output = paths.output;
+    const report = JSON.parse(readFileSync(paths.survey, "utf8"));
+    report.inputs.patch = "0000000000000000";
+    put(paths.survey, JSON.stringify(report));
+  } });
+});
+
+test("a non-noop engine marker in pristine is reported MANUAL, not ported", () => {
+  const marker = "// marker retained by upstream\n";
+  fixture(before, before, marker + after, marker + before, (run, report) => {
+    expect(run()).not.toContain("autoport (generated");
+    expect(report()).toMatchObject({
+      state: "MANUAL", auto: 0, manual: 1,
+      entries: [{ reason: "marker-in-pristine" }],
+      next: { manual: [{ index: 0, reason: "marker-in-pristine" }] },
+    });
+  }, { marker });
+});
+
+test("a fresh survey with a missing pristine tree reports BLOCKED without generating a patch", () => {
+  let output = "";
+  fixture(before, before, after, before, (run, report) => {
+    expect(run(1)).toContain("Missing pristine coding-agent tree");
+    expect(report()).toMatchObject({ state: "BLOCKED", next: { command: null } });
+    expect(existsSync(output)).toBe(false);
+  }, { prepare: paths => {
+    output = paths.output;
+    rmSync(join(dirname(output), next, "pristine"), { recursive: true });
+  } });
+});
+
+test("accepts a symlinked pristine cache root", () => {
+  fixture(before, before, after, before, (run, report) => {
+    run();
+    expect(report()).toMatchObject({ state: "PASS", next: { command: expect.arrayContaining(["--cache"]) } });
+  }, { cacheAlias: true });
 });
 
 test("an empty survey cannot hide a missing old target", () => {

@@ -206,6 +206,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          # Same-core upgrade tests replay the patch blobs from earlier mirror releases.
+          fetch-depth: ${{ matrix.suite == 'core' && '0' || '1' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

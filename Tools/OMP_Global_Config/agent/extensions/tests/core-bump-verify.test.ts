@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { classifyFailure, failureSignatures, runPool, summarizeStage } from "../../../patches/core-bump-verify";
 
 function exit(code: number | null, signal: string | null = null, error?: string) {
@@ -93,3 +96,114 @@ test("known failures stay in the short passing summary; new failures fail the st
 	expect(summarizeStage({ ...matrix, failures: [], commands: [] })).toBe("PASS core-matrix: 1/2 passed, 1 known (1.2s)");
 	expect(summarizeStage({ ...matrix, counts: "1/2 passed, 1 new", failures: [{ name: "regression" }], commands: [] })).toBe("FAIL core-matrix: 1/2 passed, 1 new (1.2s)");
 });
+
+const verifyPath = "Tools/OMP_Global_Config/patches/core-bump-verify.ts";
+const packageNames = ["pi-coding-agent", "pi-ai", "pi-tui", "pi-utils", "pi-agent-core", "omptype", "pi-wire", "omp-stats", "pi-catalog", "pi-mnemopi", "pi-natives", "snapcompact"];
+const old = "19.3.0";
+const next = "19.4.0";
+
+function fixture() {
+	const root = mkdtempSync(join(tmpdir(), "verify-state-test-"));
+	const patches = dirname(verifyPath);
+	const put = (file: string, text: string) => {
+		const path = join(root, file);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, text);
+	};
+	put("package.json", JSON.stringify({ name: "verify-fixture", version: "1.0.0" }));
+	for (const file of [verifyPath, `${patches}/core-bump-state.ts`]) {
+		mkdirSync(join(root, dirname(file)), { recursive: true });
+		copyFileSync(resolve(import.meta.dir, "../../../../../", file), join(root, file));
+	}
+	for (const version of [old, next]) {
+		for (const pkg of packageNames) put(`cache/${version}/pristine/node_modules/@oh-my-pi/${pkg}/package.json`, JSON.stringify({ version }));
+		put(`cache/${version}/pristine/node_modules/@oh-my-pi/pi-coding-agent/src/sdk.ts`, "// sdk");
+		put(`cache/${version}/pristine/node_modules/@oh-my-pi/pi-coding-agent/src/memories/index.ts`, "// memories");
+	}
+	put("node_modules/@oh-my-pi/pi-coding-agent/package.json", JSON.stringify({ version: next }));
+	put(`${patches}/apply-core-patch.mjs`, 'console.log("  applied   fixture");');
+	put(`${patches}/apply-core-patch-cli-test.ts`, "");
+	put(`${patches}/core-patch-test.ts`, 'console.log("PASS  사용자 셸 PTY");');
+	put(`${patches}/validate-harness-policy.mjs`, "");
+	put(`${patches}/build-agents.mjs`, "");
+	put("bin/ci-local.mjs", "");
+	put(".github/scripts/public-notes-scan.py", "");
+	for (const file of ["native-runtime-patch.js", "native-runtime-behavior-test.ts", ...["source-build-helper", "native-runtime-patch", "set-release-version"].map(name => `${name}.test.js`)]) {
+		put(`Tools/CUELO_Setup/files/${file}`, "");
+	}
+	const start = (name: string, stages: string, ...args: string[]) => Bun.spawn(
+		[process.execPath, verifyPath, "--old", old, "--new", next, "--stages", stages, "--cache", "cache", "--json", name, ...args],
+		{ cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" },
+	);
+	const report = (name: string) => JSON.parse(readFileSync(join(root, name), "utf8"));
+	const collect = async (proc: ReturnType<typeof start>) => {
+		const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+		return { code, stdout, stderr };
+	};
+	const run = async (name: string, stages: string, ...args: string[]) => {
+		const result = await collect(start(name, stages, ...args));
+		return { ...result, report: report(name) };
+	};
+	return { root, put, start, collect, run, report, close: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("partial and full verification emit different next actions and never overwrite a report", async () => {
+	const f = fixture();
+	try {
+		const one = await f.run("one.json", "roundtrip,sdk");
+		expect(one.code).toBe(0);
+		expect(one.report.verdict).toBe("partial-pass");
+		expect(one.report.state).toBe("READY");
+		expect(one.stdout).toMatch(/STATE READY: remaining stages: core-matrix, app\nNEXT .*--stages core-matrix,app\n$/);
+		expect(one.report.next.command).toEqual(one.report.nextCommand);
+		const blocked = await f.collect(f.start("one.json", "roundtrip"));
+		expect(blocked.code).toBe(1);
+		expect(blocked.stdout).toMatch(/STATE BLOCKED:.*\nNEXT none\n$/);
+		expect(f.report("one.json")).toEqual(one.report);
+
+		const full = await f.run("full.json", "roundtrip,core-matrix,sdk,app");
+		expect(full.code).toBe(0);
+		expect(full.report).toMatchObject({ verdict: "full-pass", scope: "full", state: "PASS", nextCommand: null });
+		expect(full.stdout).toMatch(/STATE PASS: all four stages passed\nNEXT none\n$/);
+	} finally { f.close(); }
+}, 15_000);
+
+test("SIGINT writes finished stages and retries only failed or unfinished selections", async () => {
+	const f = fixture();
+	try {
+		const behavior = "Tools/CUELO_Setup/files/native-runtime-behavior-test.ts";
+		const marker = join(f.root, "sdk-started");
+		f.put(behavior, `await Bun.write(${JSON.stringify(marker)}, ""); await Bun.sleep(30000);`);
+		const running = f.start("interrupted.json", "roundtrip,sdk,app");
+		try {
+			const deadline = Date.now() + 8_000;
+			while (!existsSync(marker) && running.exitCode === null && Date.now() < deadline) await Bun.sleep(10);
+			expect(existsSync(marker)).toBe(true);
+			expect(existsSync(join(f.root, "interrupted.json"))).toBe(false);
+		} finally { if (running.exitCode === null) running.kill("SIGINT"); }
+		const stopped = await f.collect(running);
+		expect(stopped.code).toBe(130);
+		expect(stopped.stdout).toMatch(/STATE RETRY: interrupted; rerun: sdk, app\nNEXT .*--stages sdk,app\n$/);
+		const interrupted = f.report("interrupted.json");
+		expect(interrupted).toMatchObject({ state: "RETRY", verdict: "failed" });
+		expect(interrupted.stages.map((row: { stage: string }) => row.stage)).toEqual(["roundtrip"]);
+		expect(interrupted.next.command).toEqual(interrupted.nextCommand);
+		expect(interrupted.next.command.slice(-2)).toEqual(["--stages", "sdk,app"]);
+
+		f.put(behavior, "process.exit(1);");
+		const failed = await f.run("failed.json", "roundtrip,sdk");
+		expect(failed.code).toBe(1);
+		expect(failed.stdout).toMatch(/STATE RETRY: fix failures, then retry: sdk\nNEXT .*--stages sdk\n$/);
+		expect(failed.report).toMatchObject({ state: "RETRY", newFailures: 1 });
+
+		f.put("node_modules/@oh-my-pi/pi-coding-agent/package.json", JSON.stringify({ version: old }));
+		const blocked = await f.run("blocked.json", "sdk");
+		expect(blocked.code).toBe(1);
+		expect(blocked.report).toMatchObject({ state: "BLOCKED", nextCommand: null, next: { command: null } });
+		expect(blocked.stdout).toMatch(/STATE BLOCKED: Installed core is 19\.3\.0, expected 19\.4\.0.*\nNEXT none\n$/);
+		const missing = await f.run("missing.json", "roundtrip", "--live-copy");
+		expect(missing.code).toBe(1);
+		expect(missing.report).toMatchObject({ state: "BLOCKED", nextCommand: null });
+		expect(missing.stdout).toMatch(/STATE BLOCKED: Live core is missing;.*\nNEXT none\n$/);
+	} finally { f.close(); }
+}, 15_000);

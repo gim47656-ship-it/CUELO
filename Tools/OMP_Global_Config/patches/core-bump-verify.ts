@@ -4,6 +4,7 @@ import { setMaxListeners } from "node:events";
 import { constants, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { printState, type BumpState, type Next } from "./core-bump-state";
 
 const root = resolve(import.meta.dir, "../../..");
 const harnessPath = "Tools/OMP_Global_Config";
@@ -175,6 +176,8 @@ function command(log: string, argv: string[], cwd: string, env: Env, signal: Abo
 	});
 }
 
+class PreconditionError extends Error {}
+
 class StageError extends Error {
 	constructor(readonly failure: Failure) { super(failure.name); }
 }
@@ -224,7 +227,7 @@ class Verification {
 		const missing = packages.filter(pkg => this.packageVersion(join(path, pkg)) !== version);
 		if (missing.length) {
 			const cache = this.options.cache === "/tmp/cuelo-core-cache" ? "" : `CUELO_CORE_CACHE='${this.options.cache.replaceAll("'", "'\\''")}' `;
-			throw new Error(`Missing or mismatched pristine packages for ${version} at ${path}: ${missing.join(", ")}. Run: ${cache}bun ${harnessPath}/patches/core-bump-survey.ts fetch ${version}`);
+			throw new PreconditionError(`Missing or mismatched pristine packages for ${version} at ${path}: ${missing.join(", ")}. Run: ${cache}bun ${harnessPath}/patches/core-bump-survey.ts fetch ${version}`);
 		}
 		return path;
 	}
@@ -232,7 +235,7 @@ class Verification {
 	private refuseLiveWrite(path: string) {
 		const live = join(this.userHome, "cuelo-run");
 		const liveRoot = existsSync(live) ? realpathSync(live) : live;
-		if (isWithin(liveRoot, path) || isWithin(live, path)) throw new Error(`Refusing to write through the live checkout: ${path}`);
+		if (isWithin(liveRoot, path) || isWithin(live, path)) throw new PreconditionError(`Refusing to write through the live checkout: ${path}`);
 	}
 
 	private assertCheckoutWritable() {
@@ -244,7 +247,7 @@ class Verification {
 	private checkInstalledVersion() {
 		this.assertCheckoutWritable();
 		const actual = this.packageVersion(installedCore);
-		if (actual !== this.options.next) throw new Error(`Installed core is ${actual ?? "missing"}, expected ${this.options.next} at ${installedCore}. Install the pinned dependencies and run bun run --shell=bun prepare:source.`);
+		if (actual !== this.options.next) throw new PreconditionError(`Installed core is ${actual ?? "missing"}, expected ${this.options.next} at ${installedCore}. Install the pinned dependencies and run bun run --shell=bun prepare:source.`);
 	}
 
 	private async patchRun(label: string, target: string, operation: string, home: string, allowLegacy = false): Promise<void> {
@@ -283,7 +286,7 @@ class Verification {
 		if (this.options.liveCopy) {
 			const original = join(this.userHome, "cuelo-run", scopePath);
 			const version = this.packageVersion(join(original, codingAgent));
-			if (version !== this.options.old && version !== this.options.next) throw new Error(`Live core is ${version ?? "missing"}; expected ${this.options.old} or ${this.options.next} for rollback comparison`);
+			if (version !== this.options.old && version !== this.options.next) throw new PreconditionError(`Live core is ${version ?? "missing"}; expected ${this.options.old} or ${this.options.next} for rollback comparison`);
 			targets.push({ label: "live", original, version });
 		}
 		let clean = 0;
@@ -459,12 +462,12 @@ class Verification {
 	}
 
 	private record(error: unknown, name: string) {
+		if (error instanceof PreconditionError) throw error;
 		this.current.failures.push(error instanceof StageError ? error.failure : { name, detail: error instanceof Error ? error.message : String(error) });
 	}
 
 	private writeJson(path: string, report: object) {
-		// Re-open and validate the directory at publication, then use its descriptor so replacing
-		// the pathname with a link cannot redirect the write.
+		// Pin the destination directory and keep the exclusive create contract.
 		const directory = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
 		try {
 			const pinned = `/proc/self/fd/${directory}`;
@@ -475,7 +478,8 @@ class Verification {
 
 	async verify(): Promise<number> {
 		const started = performance.now();
-		const json = this.options.json && join(realpathSync(dirname(resolve(this.options.json))), basename(this.options.json));
+		const opts = this.options;
+		const json = opts.json && join(realpathSync(dirname(resolve(opts.json))), basename(opts.json));
 		if (json) this.refuseLiveWrite(json);
 		mkdirSync(this.scratch, { mode: 0o700 });
 		setMaxListeners(0, this.stop.signal);
@@ -483,51 +487,58 @@ class Verification {
 		const methods = { roundtrip: () => this.roundtrip(), "core-matrix": () => this.matrix(), sdk: () => this.sdk(), app: () => this.app() };
 		const signals = { SIGHUP: 129, SIGINT: 130, SIGQUIT: 131, SIGTERM: 143 } as const;
 		const handlers = Object.entries(signals).map(([name, exitCode]) => ({
-			name: name as keyof typeof signals,
-			stop: () => this.stop.abort(exitCode),
+			name: name as keyof typeof signals, stop: () => this.stop.abort(exitCode),
 		}));
+		let blocked: string | undefined;
 		for (const { name, stop } of handlers) process.on(name, stop);
 		try {
-			for (const stage of this.options.selected) {
+			for (const stage of opts.selected) {
 				if (this.stop.signal.aborted) break;
 				const start = performance.now();
 				this.current = { stage, seconds: 0, counts: "incomplete", failures: [], commands: [] };
-				this.results.push(this.current);
 				try { await methods[stage](); }
 				catch (error) { this.record(error, stage); }
+				if (this.stop.signal.aborted) break;
 				this.current.seconds = secondsSince(start);
+				this.results.push(this.current);
 				console.log(summarizeStage(this.current));
 			}
+		} catch (error) {
+			if (!(error instanceof PreconditionError)) throw error;
+			blocked = error.message;
+			console.error(blocked);
 		} finally {
 			rmSync(this.scratch, { recursive: true, force: true });
 			for (const { name, stop } of handlers) process.removeListener(name, stop);
 		}
-		if (this.stop.signal.aborted) {
-			console.error(`Interrupted after ${secondsSince(started).toFixed(1)}s; logs: ${this.logs}`);
-			return this.stop.signal.reason;
-		}
+
 		const failures = this.results.flatMap(result => result.failures.map(failure => ({ ...failure, stage: result.stage })));
 		for (const { stage, name, outcome, detail } of failures) {
 			console.error(`NEW ${stage}/${name}${outcome ? ` (exit ${outcome.error ?? outcome.signal ?? outcome.code}; ${outcome.log})` : ""}${detail ? `: ${detail}` : ""}`);
 			if (outcome) console.error(logText(outcome).trimEnd().split("\n").slice(-15).join("\n"));
 		}
 		const seconds = secondsSince(started);
-		console.log(`Total: ${seconds.toFixed(1)}s; ${failures.length} new failure(s)`);
-		const failed = [...new Set(failures.map(f => f.stage))];
-		const scope = this.options.selected.length === stages.length ? "full" : "partial";
-		const verdict = failed.length ? "failed" : scope === "full" ? "full-pass" : "partial-pass";
-		const nextCommand = verdict === "full-pass" ? null : [
-			"bun", `${harnessPath}/patches/core-bump-verify.ts`, "--old", this.options.old, "--new", this.options.next,
-			"--cache", this.options.cache, "--jobs", String(this.options.jobs),
-			...(failed.length ? ["--stages", failed.join(",")] : []),
-			...(this.options.liveCopy && (!failed.length || failed.includes("roundtrip")) ? ["--live-copy"] : []),
-			...(failed.length && this.options.testFile ? ["--test-file", this.options.testFile] : []),
+		const interrupted = this.stop.signal.aborted;
+		const scope = opts.selected.length === stages.length ? "full" : "partial";
+		const verdict = blocked || interrupted || failures.length ? "failed" : scope === "full" ? "full-pass" : "partial-pass";
+		const state: BumpState = blocked ? "BLOCKED" : verdict === "failed" ? "RETRY" : verdict === "full-pass" ? "PASS" : "READY";
+		const remaining = state === "RETRY" ? opts.selected.filter(stage => !this.results.some(row => row.stage === stage && !row.failures.length)) :
+			stages.filter(stage => !opts.selected.includes(stage) || (stage === "core-matrix" && opts.testFile));
+		const nextCommand = state === "BLOCKED" || state === "PASS" ? null : [
+			"bun", `${harnessPath}/patches/core-bump-verify.ts`, "--old", opts.old, "--new", opts.next,
+			"--cache", opts.cache, "--jobs", String(opts.jobs), "--stages", remaining.join(","),
+			...(opts.liveCopy && remaining.includes("roundtrip") ? ["--live-copy"] : []),
+			...(state === "RETRY" && opts.testFile ? ["--test-file", opts.testFile] : []),
 		];
-		console.log(`Verification: ${verdict} (${this.options.selected.join(", ")})`);
-		if (nextCommand) console.log(`${failed.length ? "After fixing the failure, retry" : "For full verification"}: ${nextCommand.map(arg => /^[\w./,+:-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(" ")}`);
-		if (json) this.writeJson(json, { old: this.options.old, new: this.options.next,
-			logs: this.logs, seconds, stages: this.results, newFailures: failures.length, scope, verdict, nextCommand });
-		return failures.length ? 1 : 0;
+		const next: Next = { command: nextCommand, reason: blocked?.split("\n")[0] ?? (state === "PASS" ? "all four stages passed" :
+			state === "READY" ? `remaining stages: ${remaining.join(", ")}` :
+			`${interrupted ? "interrupted; rerun" : "fix failures, then retry"}: ${remaining.join(", ")}`) };
+		if (interrupted) console.error(`Interrupted after ${seconds.toFixed(1)}s; logs: ${this.logs}`);
+		console.log(`Total: ${seconds.toFixed(1)}s; ${failures.length} new failure(s)\nVerification: ${verdict} (${opts.selected.join(", ")})`);
+		if (json) this.writeJson(json, { old: opts.old, new: opts.next, logs: this.logs, seconds, stages: this.results,
+			newFailures: failures.length, scope, verdict, nextCommand, state, next });
+		printState(state, next);
+		return interrupted ? this.stop.signal.reason : verdict === "failed" ? 1 : 0;
 	}
 }
 
@@ -537,6 +548,7 @@ if (import.meta.main) {
 		try { process.exitCode = await new Verification(parseArgs(process.argv.slice(2))).verify(); }
 		catch (error) {
 			console.error(error instanceof Error ? error.message : error);
+			printState("BLOCKED", { reason: String(error instanceof Error ? error.message : error).split("\n")[0]!, command: null });
 			process.exitCode = 1;
 		}
 	}

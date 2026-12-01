@@ -1070,7 +1070,9 @@ describe("probe 라운드", () => {
     ]);
     const [record] = readCrossReviewRecords(env.ledger) as { findings: { proof?: string; probe?: { steps: string } }[] }[];
     expect(record.findings.map((item) => item.proof)).toEqual(["cited-line", "needs-run", "reasoned"]);
-    expect(first.nextStep).toContain("1 finding(s) need a run to settle");
+    // The guidance names the probe-eligible id itself, so an advisory id (R1-OAI-3, minor) is never submitted by guess.
+    expect(first.nextStep).toContain("1 finding(s) need a run to settle: R1-OAI-2.");
+    expect(first.nextStep).toContain("for these ids only; advisory findings take no probe");
     expect(first.nextStep).toContain("probeResults");
     expect(first.nextStep).toContain("text alone is not a refutation");
     expect(calls[0].prompt).toContain('Give EVERY finding a "probe" (its reproduction recipe) and a "proof" level');
@@ -1082,7 +1084,7 @@ describe("probe 라운드", () => {
     const [record] = readCrossReviewRecords(env.ledger) as { findings: { proof?: unknown }[] }[];
     expect(record.findings[0]).not.toHaveProperty("proof");
     expect(first.findings[0].probe).toBeDefined();
-    expect(first.nextStep).toContain("1 finding(s) need a run to settle");
+    expect(first.nextStep).toContain("1 finding(s) need a run to settle: R1-OAI-1.");
     expect([needsRun({ probe: recipe("x") }), needsRun({}), needsRun({ proof: "cited-line", probe: recipe("x") }), needsRun({ proof: "needs-run" })]).toEqual([true, false, false, true]);
     const rd = { exec: spawnExec(), readAll: base.readAll, append: base.append };
     expect(await runResolve({ reviewId: first.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: "bun test race.test.ts: 20/20 passed" }] }, rd)).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
@@ -4263,6 +4265,8 @@ describe("열린 체인을 버리는 새 review", () => {
     const refused = runReview(input(), d, signal);
     await expect(refused).rejects.toThrow(/already has an open review chain/);
     await expect(runReview(input(), d, signal)).rejects.toThrow(new RegExp(`${first.reviewId}[\\s\\S]*\\./acceptance-check`));
+    // The refusal names the findings to close, so the author does not reconstruct them from the ledger (12-01 port: three reads).
+    await expect(runReview(input(), d, signal)).rejects.toThrow(`${first.reviewId} over a.ts; blocking findings ${first.findings[0]!.id}`);
     await expect(runReview(input({ supersedes: [{ reviewId: first.reviewId, reason: "short" }] }), d, signal)).rejects.toThrow(/at least 10 characters/);
     await expect(runReview(input({ supersedes: [{ reviewId: first.reviewId, reason: "observed editor needs another reviewer" }, { reviewId: "xr-none", reason: "not a chain of this session" }] }), d, signal)).rejects.toThrow(/xr-none, which is not an open chain/);
     const second = await runReview(input({ supersedes: [{ reviewId: first.reviewId, reason: "observed editor needs another reviewer" }] }), d, signal);
