@@ -57,7 +57,10 @@ await test("first wait wakes promptly when a job finishes", async () => {
 });
 
 if (Bun.semver.order(version, "19.4.0") >= 0) {
-	await test("mirror config resolves act.enabled to auto", async () => {
+	const mirrorConfig = resolve(import.meta.dir, "../agent/config.yml");
+	// The public mirror omits the private config.yml; the private publication checks still run this case.
+	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP mirror config resolves act.enabled to auto: ${mirrorConfig} is absent (public mirror)`);
+	else await test("mirror config resolves act.enabled to auto", async () => {
 		const { Settings } = await import(`${core}/config/settings.ts`);
 		const { cfgActEnabled } = await import(`${core}/tools/settings.ts`);
 		const settings = await Settings.loadReadOnly({ agentDir: resolve(import.meta.dir, "../agent"), cwd: tmpdir() });
