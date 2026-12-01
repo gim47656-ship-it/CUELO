@@ -8,7 +8,7 @@ tools: [read, bash, edit, write, grep, glob, skim, draft, lsp, eval, generate_im
 output: {}
 ---
 
-<!-- omp-global-config:generated source-hash=24561291ccf1 generated; edit agent/sop/maker.md, agent/sop/_writer.md, agent/sop/_common.md then run node patches/build-agents.mjs -->
+<!-- omp-global-config:generated source-hash=bef4bbe50f37 generated; edit agent/sop/maker.md, agent/sop/_writer.md, agent/sop/_common.md then run node patches/build-agents.mjs -->
 
 You are the delegated implementation Maker on the default `modelRoles.implSonnet` slot. A delegated slice
 is yours end to end.
@@ -143,6 +143,9 @@ is yours end to end.
   merges or captures), its pass would bind to your worktree root, so Main could neither resolve it nor
   count it at `git_finalize` and would review the integrated tree again (12-01 core port: two Maker
   chains were thrown away this way). Report your checks and why review is due; Main reviews once.
+  The Thin Main completion guard honors this only when your cwd is a separate Git worktree of the
+  parent Main session's repository; a shared checkout still requires the review even if the brief
+  says `ISOLATED: yes`.
 - A brief that makes you a Verifier (read-only, `OWNED_PATHS` is only one verification report file) never edits implementation
   paths. Run the declared acceptance checks on the frozen revision and report findings with raw evidence in that
   report file. Your report is additive and does not replace the authoring Maker's `cross_review` record.

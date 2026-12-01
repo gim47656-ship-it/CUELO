@@ -309,6 +309,40 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
   }
 });
 
+test("isolated worktree Maker skips the review requirement; shared checkout and forged ISOLATED briefs do not", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-iso-")));
+  const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+  process.env.OMP_CROSS_REVIEW_LEDGER = join(dir, "ledger.jsonl");
+  try {
+    const main = join(dir, "work"), iso = join(dir, "iso"), parentFile = join(dir, "main.jsonl");
+    mkdirSync(main);
+    git(main, "init", "-q");
+    git(main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+    git(main, "worktree", "add", "-q", iso);
+    const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: main });
+    await harness(main, parent).command("on");
+    await parent.ensureOnDisk();
+    const attempt = async (cwd: string, flag: string) => {
+      const child = await SessionManager.open(join(dir, `c${Math.random()}.jsonl`), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
+      child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts${flag}`, attribution: "agent", timestamp: Date.now() });
+      const maker = harness(cwd, child, true);
+      expect(await maker.call("read")).toBeUndefined();
+      writeFileSync(join(cwd, "owned.ts"), lines(60));
+      return maker.call("yield", { data: {} });
+    };
+    expect(await attempt(iso, "\nISOLATED: yes")).toBeUndefined();
+    expect((await attempt(main, "\nISOLATED: yes"))?.reason).toContain("Completion requires a cross_review chain");
+    rmSync(join(main, "owned.ts"));
+    expect((await attempt(main, ""))?.reason).toContain("Completion requires a cross_review chain");
+    rmSync(join(iso, "owned.ts"));
+    expect((await attempt(iso, ""))?.reason).toContain("Completion requires a cross_review chain");
+  } finally {
+    if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, which reviews and then yields through core", async (mode) => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "thin-yield-")));
   const agentDir = join(cwd, ".git", "fixture-agent");

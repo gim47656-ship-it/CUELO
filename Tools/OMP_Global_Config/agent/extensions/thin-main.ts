@@ -60,7 +60,7 @@ function ownBrief(ctx: ExtensionContext) {
   const first = ctx.sessionManager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user" && !entry.message.synthetic && !entry.message.steering);
   const text = first?.type === "message" ? messageText(first.message) : "";
   const block = extractGuardBlock(text)?.block ?? "";
-  return { owned: parseOwnedPaths(readGuardField(block, "OWNED_PATHS")), highRisk: /^HIGH_RISK:[\t ]*(?:yes|true)[\t ]*$/im.test(text) };
+  return { owned: parseOwnedPaths(readGuardField(block, "OWNED_PATHS")), isolated: /^ISOLATED:[\t ]*(?:yes|true)[\t ]*$/im.test(text), highRisk: /^HIGH_RISK:[\t ]*(?:yes|true)[\t ]*$/im.test(text) };
 }
 
 async function worktree(cwd: string, owned?: readonly string[]) {
@@ -82,6 +82,28 @@ async function worktree(cwd: string, owned?: readonly string[]) {
   });
   const changes = paths.length ? (await collectChanges(exec, git.command, root, paths)).changed : [];
   return { root, git: git.command, exec, changes };
+}
+
+// Brief text alone is forgeable. An isolated Maker is a different Git worktree of the same repository
+// than the parent Main session; a shared-checkout Maker resolves to the parent's root and never qualifies.
+async function isolatedFromParent(manager: Manager, tree: Worktree): Promise<boolean> {
+  const parentFile = manager.getHeader()?.parentSession;
+  if (!parentFile || !isAbsolute(parentFile)) return false;
+  try {
+    const { SessionManager } = await import("@oh-my-pi/pi-coding-agent");
+    const parentCwd = (await SessionManager.open(parentFile, undefined, undefined, { throwIfMissing: true })).getHeader()?.cwd;
+    if (!parentCwd || !isAbsolute(parentCwd)) return false;
+    const gitOut = async (cwd: string, ...args: string[]) => {
+      const result = await tree.exec(tree.git, args, { cwd });
+      return result.code === 0 ? resolve(result.stdout.trim()) : undefined;
+    };
+    const [parentRoot, parentCommon, common] = await Promise.all([
+      gitOut(parentCwd, "rev-parse", "--path-format=absolute", "--show-toplevel"),
+      gitOut(parentCwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+      gitOut(tree.root, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+    ]);
+    return !!parentRoot && !!parentCommon && parentCommon === common && parentRoot !== resolve(tree.root);
+  } catch { return false; }
 }
 
 type Worktree = NonNullable<Awaited<ReturnType<typeof worktree>>>;
@@ -251,6 +273,8 @@ export default function thinMain(pi: ExtensionAPI): void {
       const tree = await worktree(ctx.cwd, brief.owned);
       if (!tree) throw new Error("Maker worktree is no longer available.");
       if (prior.root !== tree.root) throw new Error("Maker worktree changed after its review baseline was recorded.");
+      // Main reviews the integrated tree once; a pass bound to this worktree root cannot be resolved or counted.
+      if (brief.isolated && await isolatedFromParent(manager, tree)) return;
       const missing = await missingReview(tree, prior, ctx.sessionManager.getSessionId(), brief.highRisk);
       if (!missing.length) return;
       const files = missing.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/"));
