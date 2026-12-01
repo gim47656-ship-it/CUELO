@@ -28772,6 +28772,52 @@ ${nudgeMode}`);
 		["await sh(command, { timeout? })", "await sh(command, { cwd?, timeout? })"],
 	]) alternate(entryFor("src/prompts/tools/eval.md", patched), "src/prompts/tools/eval.md", "{% if py and js %}", anchor, patched);
 
+	// 0.10.402 opened <booldeck>. Retire the 0.10.401 ask.md edit so installs that carry it get the upstream deck guidance back.
+	{
+		const deckRules = `- Rapid-fire yes/no (triage findings, pick designs): \`<booldeck>\` of \`<card name="…">\`s; the user swipes each card right (yes), left (no) or up (skip).
+  - Card = its question as text (first <p> or heading) + OPTIONAL picture and context.
+  - Answers: \`true\`/\`false\` per card name; skipped cards omitted.
+  - \`<booldeck yes="Fix" no="Ignore">\` relabels both sides.
+  - A form with <booldeck> holds only cards: no other controls.`;
+		const noDeck = "- NEVER `<booldeck>`/`<card>` swipe decks: this host refuses them; ask yes/no with radio or checkbox groups.";
+		const choiceExample = `
+- Example, a choice with context and a number:
+\`\`\`html
+<form>
+  <p>Sessions live in memory and are lost on restart.</p>
+  <fieldset>
+    <legend>Session store</legend>
+    <label><input type="radio" name="store" value="sqlite" checked> SQLite: one file, no new service</label>
+    <label><input type="radio" name="store" value="redis"> Redis: shared across instances, needs ops</label>
+  </fieldset>
+  <label>Session lifetime (days) <input type="number" name="ttl_days" value="30" min="1"></label>
+</form>
+\`\`\``;
+		const deckExample = `
+- Example, a deck:
+\`\`\`html
+<form>
+  <p>Which findings should I fix?</p>
+  <booldeck yes="Fix" no="Ignore">
+    <card name="n_plus_one">
+      <pre class="mermaid">flowchart LR
+  orders --> q1
+  orders --> q2</pre>
+      <p>N+1 queries in /orders</p>
+    </card>
+    <card name="stale_badge"><img src="shots/badge.png" alt="Badge after logout"><p>Badge count lags after logout</p></card>
+  </booldeck>
+</form>
+\`\`\``;
+		const deckCore = "<booldeck>";
+		const upstream = deckRules + choiceExample + deckExample;
+		EDITS.push({
+			file: "src/prompts/tools/ask.md", requires: deckCore,
+			anchor: upstream, patched: upstream, marker: upstream, legacyPatched: noDeck + choiceExample,
+			alternates: [{ file: "src/prompts/tools/ask.md", excludes: deckCore, anchor: "</instruction>", patched: "</instruction>", marker: "</instruction>" }],
+		});
+	}
+
 	// src/prompts/tools/task.md
 	{
 		const entry = entryFor("src/prompts/tools/task.md", " Validation ownership: M");
@@ -28884,6 +28930,10 @@ Bug: failure/user report is repro; regression only uncovered. Feature: throwaway
 - Fix the root cause wherever it lives; include every directly affected caller and existing assertion in the edit.
 - Unrelated pre-existing failure: mention it; NEVER fix it.
 {% endif %}`);
+		// 0.10.401 installs carry this body without the edge-case line 0.10.402 adopted; upgrade them in place.
+		const current = entry.alternates.at(-1);
+		current.legacyPatched = current.patched.replace("- Edge cases the request names (inputs, orderings, error paths, limits): run EACH after your last edit as a test, script or CLI call; reasoning a case through is not running it.\n", "");
+		if (current.legacyPatched === current.patched) throw new Error("19.4.0: missing edge-case verify line");
 	}
 	{
 		const entry = entryFor("src/prompts/system/system-prompt.md", "- NEVER fabricate; unobs");
@@ -31093,6 +31143,20 @@ Session tools: {% for name in toolNames sep ", " %}{{ name }}{% endfor %}.
 		const prior = entry.alternates.find(candidate => candidate.requires === "{{#if ompTakeover}}");
 		if (!prior) throw new Error("19.4.0: missing computer takeover guidance");
 		alternate(entry, file, marker, prior.anchor, prior.patched, prior.marker);
+	}
+
+	// 0.10.402 opened shell MCP control. Retire the 0.10.401 getter edits so installs that carry them return to upstream.
+	{
+		const retire = (file, requires, oldAnchor, upstream, deployed) => {
+			EDITS.push({ file, requires, anchor: upstream, patched: upstream, marker: upstream, legacyPatched: deployed,
+				alternates: [{ file, excludes: requires, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }] });
+		};
+		retire("src/tools/bash.ts", "get #mcpEnabled(): boolean {", "export class BashTool",
+			"return this.session.mcpManager !== undefined && this.session.enableMCP !== false;",
+			"return false; // CUELO: MCP control requires an explicit user-approved route.");
+		retire("dist/cli.js", 'function Zte(e){return e==="__advisor.jsonl"', 'getAllToolNames(){return this.#d.getAllToolNames()}',
+			"get#n(){return this.session.mcpManager!==void 0&&this.session.enableMCP!==!1}",
+			"get#n(){return!1/* CUELO: no shell MCP control */}");
 	}
 
 	// A manual reconnect takes ownership from request selection. Refresh may expose it
