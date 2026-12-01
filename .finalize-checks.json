@@ -12,6 +12,7 @@
         "bun.lock",
         "native/upkeep-reader/",
         "package.json",
+        "Tools/CUELO_Setup/files/",
         "Tools/CUELO_Setup/linux/install-sandbox.mjs",
         "Tools/CUELO_Setup/linux/sandbox-run.mjs",
         "Tools/CUELO_Setup/linux/sandbox/",

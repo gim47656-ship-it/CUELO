@@ -134,6 +134,7 @@ test("finalize config selects only affected suites, or all suites for shared CI 
   assert.deepEqual(checks.map((check) => check.command), all.map((suite) => ["node", "bin/ci-local.mjs", suite]));
   assert.deepEqual(selected("doc/history/x.md", "HANDOFF.md", "docs/harness.md"), []);
   assert.deepEqual(selected("README.md"), ["public-notes"]);
+  assert.ok(selected("Tools/CUELO_Setup/files/x.js").includes("harness-extensions"));
   assert.deepEqual(selected("CHANGELOG.md"), ["public-notes"]);
   assert.deepEqual(selected(".github/scripts/public-notes-scan.py"), ["public-notes", "app"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/agent/extensions/x.ts"), ["harness-extensions"]);
@@ -144,4 +145,28 @@ test("finalize config selects only affected suites, or all suites for shared CI 
   for (const path of [".finalize-checks.json", "bin/ci-local.mjs", ".github/workflows/ci.yml", "package.json", "bun.lock"]) {
     assert.deepEqual(selected(path), all, path);
   }
+});
+
+test("harness-extensions runs the CI policy and helper steps and every referenced file exists", () => {
+  // Comments are stripped so a commented-out command cannot satisfy the assertions.
+  const source = readFileSync(runner, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const body = /async function runExtensions\([^)]*\) \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? "";
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const harness = join(root, "Tools/OMP_Global_Config");
+  const setup = join(root, "Tools/CUELO_Setup");
+  assert.match(body, /"patches\/validate-harness-policy\.mjs"\], harness/);
+  assert.match(body, /"patches\/build-agents\.mjs", "--check"\], harness/);
+  const helper = /"--test", ((?:"files\/[^"]+", ?)*"files\/[^"]+")\], join\(root, "Tools\/CUELO_Setup"\)/.exec(body);
+  assert.ok(helper, "setup helper test invocation");
+  const helperFiles = [...helper[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(helperFiles, ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"]);
+  for (const file of ["patches/check-extension-duplicates.mjs", "patches/validate-harness-policy.mjs", "patches/build-agents.mjs"]) assert.ok(existsSync(join(harness, file)), file);
+  for (const file of helperFiles) assert.ok(existsSync(join(setup, file)), file);
+  // Every path-like argument runExtensions passes to a runner must exist (relative to the harness dir unless it is a setup helper file).
+  const referenced = [...body.matchAll(/"((?:\.\/)?(?:patches|agent|skill-cost)\/[^"]*|\.\/skill-cost)"/g)].map((match) => match[1]);
+  assert.ok(referenced.includes("agent/skills/kill-ai-slop/scripts/scan.test.mjs"));
+  for (const file of referenced) assert.ok(existsSync(join(harness, file)), file);
+  // thin-main.test.ts lives under this root, so it runs before every push.
+  assert.ok(referenced.includes("./agent/extensions/tests"));
+  assert.ok(existsSync(join(harness, "agent/extensions/tests/thin-main.test.ts")));
 });

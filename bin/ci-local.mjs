@@ -194,6 +194,11 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
 
 async function runExtensions(env, signal) {
   await run([process.execPath, "patches/check-extension-duplicates.mjs"], harness, env, signal);
+  // CI step "Policy and generated agents": a policy or agent-source slip must fail before push, not after.
+  await run([process.execPath, "patches/validate-harness-policy.mjs"], harness, env, signal);
+  await run([process.execPath, "patches/build-agents.mjs", "--check"], harness, env, signal);
+  // CI step "Setup helper tests" (sub-second).
+  await run([process.execPath, "--test", "files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"], join(root, "Tools/CUELO_Setup"), env, signal);
   await run(["bun", "test", ...(largeRunner ? ["--parallel=2"] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
