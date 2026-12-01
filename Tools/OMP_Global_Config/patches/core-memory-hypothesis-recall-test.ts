@@ -1,5 +1,5 @@
 // Run against an isolated patched core: OMP_CORE_PATCH_TARGET=<copy> bun run patches/core-memory-hypothesis-recall-test.ts
-// The default run also checks fresh Node application and a Bun upgrade from the pre-V2 patch.
+// The default run checks fresh Node application and, when available, a Bun upgrade from the pre-V2 patch.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -11,6 +11,26 @@ import { settingsLike } from "./core-test-settings";
 if (process.argv[2] === "--roundtrip") {
 	roundtrip(process.argv[3] ?? "HEAD", process.argv[4] === "--recall-only");
 	process.exit(0);
+}
+
+function readBaseline(repo: string, base: string): string | undefined {
+	const file = "Tools/OMP_Global_Config/patches/apply-core-patch.mjs";
+	try {
+		return execFileSync("git", ["show", `${base}:${file}`], {
+			cwd: repo, env: { ...process.env, LC_ALL: "C" },
+			encoding: "utf8", maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+		});
+	} catch (error) {
+		const { status, stderr } = error as { status?: number; stderr?: string };
+		const message = stderr?.trim() ?? "";
+		if (status === 128 && (
+			message === "fatal: not a git repository (or any of the parent directories): .git" ||
+			message === `fatal: invalid object name '${base}'.` ||
+			message === `fatal: path '${file}' does not exist in '${base}'` ||
+			message === `fatal: path '${file}' exists on disk, but not in '${base}'`
+		)) return undefined;
+		throw error;
+	}
 }
 
 // Same isolated HOME and previous Git patch blob as core-upgrade-path-test.ts.
@@ -49,14 +69,21 @@ function roundtrip(base: string, recallOnly: boolean): void {
 		for (const entry of readdirSync(modules).filter(name => name !== "@oh-my-pi" && !name.startsWith("."))) {
 			symlinkSync(join(modules, entry), join(scratch, "node_modules", entry));
 		}
-		writeFileSync(previous, run(fresh, "git", ["show", `${base}:Tools/OMP_Global_Config/patches/apply-core-patch.mjs`]));
+		const baseline = readBaseline(repo, base);
 		copy(scope, fresh);
 		assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
-		copy(fresh, upgrade);
-		assert.match(run(upgrade, "node", [previous]), /^적용 완료/m);
-		if (recallOnly) console.log(run(upgrade, process.execPath, [import.meta.path, "--write-citation-transcript", legacyTranscript]).trimEnd());
-		else assert.match(run(upgrade, process.execPath, [import.meta.path, "--write-transcript", legacyTranscript]), /^PASS wrote unlabeled recall/m);
-		for (const [label, packages] of [["fresh", fresh], ["upgrade", upgrade]]) {
+		const paths = [["fresh", fresh]];
+		if (baseline === undefined) {
+			console.log(`SKIP upgrade roundtrip: baseline ${base.slice(0, 8)} is unavailable in this checkout`);
+		} else {
+			writeFileSync(previous, baseline);
+			copy(fresh, upgrade);
+			assert.match(run(upgrade, "node", [previous]), /^적용 완료/m);
+			if (recallOnly) console.log(run(upgrade, process.execPath, [import.meta.path, "--write-citation-transcript", legacyTranscript]).trimEnd());
+			else assert.match(run(upgrade, process.execPath, [import.meta.path, "--write-transcript", legacyTranscript]), /^PASS wrote unlabeled recall/m);
+			paths.push(["upgrade", upgrade]);
+		}
+		for (const [label, packages] of paths) {
 			const patchRuntime = label === "fresh" ? "node" : process.execPath;
 			assert.match(run(packages, patchRuntime, [patch]), /^적용 완료/m);
 			assert.match(run(packages, patchRuntime, [patch, "--check"]), /^APPLIED/m);
@@ -71,8 +98,10 @@ function roundtrip(base: string, recallOnly: boolean): void {
 					recallOnly ? "--read-citation-transcript" : "--read-transcript", legacyTranscript]).trimEnd());
 			}
 		}
-		assert.deepEqual(bytes(upgrade), bytes(fresh), "all fresh and upgraded patch target bytes match");
-		console.log("PASS all fresh and upgraded patch target bytes match");
+		if (baseline !== undefined) {
+			assert.deepEqual(bytes(upgrade), bytes(fresh), "all fresh and upgraded patch target bytes match");
+			console.log("PASS all fresh and upgraded patch target bytes match");
+		}
 		if (recallOnly) return;
 		for (const file of readdirSync(import.meta.dirname)) {
 			if (!/^core-memory-.*-test\.ts$/.test(file) || file === "core-memory-hypothesis-recall-test.ts") continue;

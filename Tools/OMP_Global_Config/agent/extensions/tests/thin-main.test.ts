@@ -322,9 +322,11 @@ test.each([
   ["i: a bound input changes after resolve", { boundInput: true }],
   ["j: a passing resolve's round has an unusable successor", { supersededTip: true }],
   ["k: a passing resolve is on one of two tips", { forkedTip: true }],
+  ["l: major-only delta is available", { majorDelta: "available" }],
+  ["m: major-only delta is exhausted", { majorDelta: "exhausted" }],
 ] as const)("Maker resolve coverage %s", async (scenario, options) => {
-  const { partial, noCheck, highRisk, foreignMaker, foreignRoot, boundInput, supersededTip, forkedTip } = options as {
-    partial?: boolean; noCheck?: boolean; highRisk?: boolean; foreignMaker?: boolean; foreignRoot?: boolean; boundInput?: boolean; supersededTip?: boolean; forkedTip?: boolean;
+  const { partial, noCheck, highRisk, foreignMaker, foreignRoot, boundInput, supersededTip, forkedTip, majorDelta } = options as {
+    partial?: boolean; noCheck?: boolean; highRisk?: boolean; foreignMaker?: boolean; foreignRoot?: boolean; boundInput?: boolean; supersededTip?: boolean; forkedTip?: boolean; majorDelta?: "available" | "exhausted";
   };
   const dir = realpathSync(testAgentDir);
   const cwd = join(dir, "work"), parentFile = join(dir, "main.jsonl");
@@ -357,16 +359,36 @@ test.each([
     const deps = { exec: spawnExec(), readAll: () => readCrossReviewRecords(ledger), append: writer.append };
     const check = "bun test owned.test.ts";
     const other = foreignMaker ? await SessionManager.open(join(dir, "other-maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile }) : undefined;
+    const reviewDeps = {
+      ...deps, cwd: reviewCwd, sessionId: (other ?? child).getSessionId(), snapshotRoot: join(dir, "review"),
+      complete: async () => ({
+        model: "openai-codex/reviewer-fixture",
+        text: majorDelta ? '{"findings":[{"severity":"major","file":"owned.ts","line":1,"claim":"A defect","why":"Fixture exercises an open finding"}]}' : '{"findings":[]}',
+      }),
+    };
     const review = await runReview({
       files, acceptance: "Scope is correct", authors: ["anthropic/claude-sonnet-test"], maker: true, checks: [check],
       ...(boundInput ? { inputs: ["contract.md"] } : {}),
-    }, {
-      ...deps, cwd: reviewCwd, sessionId: (other ?? child).getSessionId(), snapshotRoot: join(dir, "review"),
-      complete: async () => ({ model: "openai-codex/reviewer-fixture", text: '{"findings":[]}' }),
-    }, new AbortController().signal);
+    }, reviewDeps, new AbortController().signal);
     expect(review.passable).toBe(true);
-    expect(review.findings).toEqual([]);
+    expect(review.findings).toEqual(majorDelta ? [expect.objectContaining({ severity: "major", file: "owned.ts" })] : []);
     if (!scenario.startsWith("a:")) writeVersion(1);
+    if (majorDelta === "available") {
+      const yielded = await maker.call("yield", { data: {} });
+      expect(yielded?.reason).toContain("use previousReviewId for an eligible delta");
+      expect(yielded?.reason).not.toContain("Send Main this reviewId, each changed path");
+      return;
+    }
+    if (majorDelta === "exhausted") {
+      const delta = await runReview({
+        files: [], acceptance: "", authors: ["anthropic/claude-sonnet-test"], maker: true, previousReviewId: review.reviewId,
+      }, { ...reviewDeps, complete: async () => ({ model: "openai-codex/reviewer-fixture", text: '{"findings":[]}' }) }, new AbortController().signal);
+      writeVersion(2);
+      const yielded = await maker.call("yield", { data: {} });
+      expect(yielded?.reason).toContain(`No further code review can run in ${delta.reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(files)}`);
+      expect(yielded?.reason).toContain("the check you ran on that exact content");
+      return;
+    }
     if (!/^[ab]:/.test(scenario)) {
       let resolveId = review.reviewId;
       if (forkedTip) {

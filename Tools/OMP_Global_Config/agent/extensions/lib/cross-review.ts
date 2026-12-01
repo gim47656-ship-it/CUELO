@@ -2943,8 +2943,7 @@ function latestChange(root: string, paths: Iterable<string>): number {
 export function deltaBlockReason(chain: readonly CrossReviewRecord[]): string | undefined {
   if (chain.some((record, index) => index > 0 && (!record.probeResults?.length || record.files.length > 0))) return "This chain already used its second code-review round.";
   const first = chain[0];
-  const blocks = first ? blockerOf(chainPaths([first]), first.root) : () => false;
-  if (!first?.findings.some((finding) => finding.severity === "blocker" && blocks(finding))) return "Round 1 had no blocker.";
+  if (!first || !first.findings.some(blockerOf(chainPaths([first]), first.root))) return "Round 1 had no blocking finding.";
 }
 
 function reviewedBlobs(chain: readonly CrossReviewRecord[]): Map<string, string> {
@@ -3026,7 +3025,7 @@ function openChainRefusal(open: readonly OpenSessionChain[]): string {
   return [
     `This session already has an open review chain over these files:`,
     ...lines,
-    `A fresh review re-reads every file and raises new findings instead of closing the old ones. Close the chain: fix blocking findings on their paths, run a declared check in bash after your last edit${checks.length > 0 ? ` (${checks.map((check) => `\`${check}\``).join(", ")})` : ""}, then cross_review resolve with reviewId ${open[0]!.tip}; an R1 blocker allows one delta round with previousReviewId.`,
+    `A fresh review re-reads every file and raises new findings instead of closing the old ones. Close the chain: fix blocking findings on their paths, run a declared check in bash after your last edit${checks.length > 0 ? ` (${checks.map((check) => `\`${check}\``).join(", ")})` : ""}, then cross_review resolve with reviewId ${open[0]!.tip}; if reviewed content changed, round 1 had a blocking finding, and the second code round is unused, review the delta with previousReviewId before resolving.`,
     `Only when it cannot close (an observed editor needs a reviewer outside the chain, or a blocking finding you can neither fix nor refute any more) start the new review with supersedes:[{reviewId, reason}] naming each chain above.`,
   ].join("\n");
 }

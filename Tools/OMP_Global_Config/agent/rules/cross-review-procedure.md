@@ -20,7 +20,9 @@ Main이나 Maker는 재현 방법을 실행한 뒤 `previousReviewId`와 `probeR
 
 2026-11-23 사용자 결정(「두개의장점을 합쳐야할거아니야」): 「위험 표시가 있거나, 변경이 일정 크기 이상(여러 파일 또는 수십 줄)이면 검수」. 2026-11-22 결정(a1)의 발동 범위를 넓힌다. 1/10 결정론 표본 검토는 되살리지 않고 코드 라운드 상한은 유지한다.
 
-코드 검토는 기본 한 번이다. 첫 코드 검토에서 막는 blocker가 나온 체인만 두 번째 코드 검토를 할 수 있다. probe는 코드 검토 횟수에 넣지 않는다. 라운드 상한은 호출을 제한할 뿐 결함을 해결하지 않는다. 나중 라운드에서 새로 나온 차단 결함은 `limit`로 닫지 않는다. 수정·실행 근거나 현재 대상과 입력에 묶인 독립 반박이 없으면 보류한다.
+2026-12-02 사용자 결정(「통과를 막는 지적(blocker 또는 major)이 있으면 두 번째 검토 1회를 허용하도록 고친다 (라운드 상한 2는 유지)」)으로 2026-11-22 a1 결정의 `blocker` 한정 조건을 바꾼다.
+
+코드 검토는 기본 한 번이다. 첫 라운드에 아래 resolve 기준으로 통과를 막는 지적이 있고 검토한 코드가 바뀌었을 때만 두 번째 코드 검토를 연다. probe는 코드 검토 횟수에 넣지 않는다. 라운드 상한은 호출을 제한할 뿐 결함을 해결하지 않는다. 나중 라운드에서 새로 나온 차단 결함은 `limit`로 닫지 않는다. 수정·실행 근거나 현재 대상과 입력에 묶인 독립 반박이 없으면 보류한다.
 
 2026-12-01 사용자 지시(「코어업데이트 왜 그렇게됬는지 정밀분석해서 수정」): 거절된 체인은 버리지 않고 닫는다. 12-01 코어 이식은 체인 5개, 검토 8라운드를 썼다. 격리 Maker가 자기 작업 트리에서 연 체인 2개는 Main이 패치를 붙인 트리와 루트가 달라 닫을 수 없었고, Main이 그 뒤 연 체인 3개 가운데 둘은 거절 뒤 새로 연 것이었다. 새 체인마다 파일 20개 이상을 다시 읽혀 새 지적을 만들었고, 둘 중 하나(`3e3ecf`)는 수정 뒤 선언 검사를 다시 돌리기만 하면 닫혔다. 그래서 같은 세션의 열린 체인(resolve 통과 없음, 쓸 수 없는 reviewer 답 없음, 그 뒤 같은 루트에서 같은 파일을 덮은 통과 없음)과 파일이 겹치는 새 1회차 review는 거절되고, 거절문이 그 체인과 돌릴 선언 검사를 알린다. 같은 세션에서 같은 파일의 1회차가 아직 돌고 있어도 거절한다. 체인을 닫을 수 없을 때(관측된 편집자가 체인 밖 reviewer를 요구하거나, 막는 지적을 고칠 수도 반박할 수도 없게 된 때)만 `supersedes[{reviewId, reason}]`로 그 체인을 이름 붙여 새 체인을 열고, 이유는 원장에 남는다. resolve가 수정을 거절하면 파일이 그대로인지, 수정 뒤 선언 검사가 없는지를 나눠 알리고 뒤의 경우 돌릴 명령을 적는다. 「이 기준을 검사하는 선언 검사가 없다」는 지적은 그 코드 파일을 바꾸지 않으면 fixed로 닫히지 않는다. 새 시험을 만들고 그 출력을 probe로 내 철회를 받는다. probe는 확인하는 지적의 파일을 고치기 전에 낸다.
 
@@ -32,7 +34,7 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 파일 내용은 필수 reviewer 슬롯이 가리키는 provider(OpenAI 또는 Anthropic)로 전송된다. 비밀을 담는 파일(.env*, 키와 인증서 형식, id_*, agent.db, .npmrc, .netrc, .pypirc, .git-credentials, ~/.omp/agent 아래)과 개인키 블록이 든 파일, 바이너리, 큰 입력은 제외한다. 제외한 파일은 정책상 심사할 수 없다는 이유와 다음 단계(이름 또는 위치 바꾸기, 커밋에서 빼기, 사용자 직접 확인)를 결과 skipped와 nextStep에 알린다. credential, secret, password, api-key를 품은 이름이나 단독 auth 또는 token 이름처럼 이름만 걸린 파일은 제외하지 않고 비밀로 보이는 값을 [REDACTED]로 가려 심사한다. `detectHidingLeads`가 식별한 품질 저하 신호가 있으면 그 파일은 크기와 관계없이 검토한다. 신호는 검토 사유이지 결함 확정이 아니다.
 
-`action=resolve`는 Main 전용이며 다른 세션이 시작한 체인도 닫을 수 있다. 코드 파일이 있는 체인은 통과를 막는 finding(검토한 파일의 blocker·major `defect`, 파일을 모르는 지적)마다 `{id, status, evidence}`가 있어야 하고, minor·`evidence`·`style`·검토 밖 파일 지적은 `advisoryOpen`으로만 남는다. 문서나 테스트뿐인 체인은 모든 finding을 닫아야 한다. 코드 파일이 있는 체인은 검토 라운드가 선언한 `checks` 중 하나가 마지막 수정 뒤 bash에서 exit 0으로 돈 실행(검토 라운드가 기록하고 내용이 그대로인 것 또는 resolve 세션의 것)이 있어야 통과하며, 없으면 `acceptanceMissing`이 돌릴 명령을 알린다. resolve는 새 check를 더할 수 없다. 통과 지문은 resolve 시점의 git blob으로 기록한다. 마지막으로 코드 검토를 받은 내용과 다른 파일은 `unreviewedChanges`로 알린다. 문서, 테스트, 생성물만 다르면 안내에 그친다. 코드가 바뀌었고 두 번째 코드 검토를 할 수 있으면 `previousReviewId`로 delta를 검토한 뒤 resolve한다. 첫 검토에 blocker가 없거나 두 번째 코드 검토를 마친 경우에는 `unreviewedAcknowledgements[{path, evidence}]`에 달라진 코드 파일마다 그 내용에 실행한 검사를 적는다. 이 근거가 없으면 `unreviewedBlocking`에 남고 통과하지 않는다. 안전 필터 때문에 다음 검토에서도 보일 수 없는 파일은 기존 예외를 적용한다. 받아들인 확인 응답은 경로, blob, 근거를 남긴다.
+`action=resolve`는 Main 전용이며 다른 세션이 시작한 체인도 닫을 수 있다. 코드 파일이 있는 체인은 통과를 막는 finding(검토한 파일의 blocker·major `defect`, 파일을 모르는 지적)마다 `{id, status, evidence}`가 있어야 하고, minor·`evidence`·`style`·검토 밖 파일 지적은 `advisoryOpen`으로만 남는다. 문서나 테스트뿐인 체인은 모든 finding을 닫아야 한다. 코드 파일이 있는 체인은 검토 라운드가 선언한 `checks` 중 하나가 마지막 수정 뒤 bash에서 exit 0으로 돈 실행(검토 라운드가 기록하고 내용이 그대로인 것 또는 resolve 세션의 것)이 있어야 통과하며, 없으면 `acceptanceMissing`이 돌릴 명령을 알린다. resolve는 새 check를 더할 수 없다. 통과 지문은 resolve 시점의 git blob으로 기록한다. 마지막으로 코드 검토를 받은 내용과 다른 파일은 `unreviewedChanges`로 알린다. 문서, 테스트, 생성물만 다르면 안내에 그친다. 코드가 바뀌었고 두 번째 코드 검토를 할 수 있으면 `previousReviewId`로 delta를 검토한 뒤 resolve한다. 첫 검토에 통과를 막는 지적이 없거나 두 번째 코드 검토를 마친 경우에는 `unreviewedAcknowledgements[{path, evidence}]`에 달라진 코드 파일마다 그 내용에 실행한 검사를 적는다. 이 근거가 없으면 `unreviewedBlocking`에 남고 통과하지 않는다. 안전 필터 때문에 다음 검토에서도 보일 수 없는 파일은 기존 예외를 적용한다. 받아들인 확인 응답은 경로, blob, 근거를 남긴다.
 
 `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과 기록을 요구한다. 이번 커밋의 `files` 목록 안에서 크기 기준에 이르면 그 목록의 변경된 게이트 대상 코드 파일 전부에 통과 기록을 요구한다. 경로 이름만으로는 marker가 되지 않는다. `crossReviewHighRisk`, `cross_review`의 `highRisk`와 브리프의 high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 테스트, 문서, 생성물, git이 바이너리로 보는 미디어나 오피스 파일 및 글꼴, TypeScript 파서로 주석만 바뀐 것이 증명된 TS/JS 수정, 버전 문자열만 바뀐 수정은 게이트와 크기 집계에서 빠진다. 통과한 내용에서 주석이나 버전 문자열만 바뀌었다면 기존 통과가 그대로 덮는다. reviewer의 PASS 표현은 근거가 아니다.
 
@@ -54,7 +56,7 @@ Maker는 지시서의 high-risk 선언, 그 위험에 대한 `# Acceptance`의 �
 Main은 Maker 소유 코드를 직접 review하지 않고 지적과 다음 라운드를 owner에게 전달한 뒤 증거를 확인해 resolve한다.
 owner를 다시 깨울 수 없으면 새 Maker에게 재배정한다. authors는 Maker 자신의 selector이고 Main-only resolve는 호출하지 않는다.
 격리 Maker(`isolated`, Main이 merge하거나 capture하는 task worktree)는 보고 전 검토를 하지 않는다. 그 통과는 Maker worktree 루트에 묶여 Main이 닫을 수 없고 `git_finalize`도 Main 트리에서 세지 않아, 12-01 코어 이식에서 Maker 체인 2개가 버려졌다. Main은 격리 발주 브리프에 `ISOLATED: yes`를 적고, 통합한 트리에서 한 번 검토한다.
-Maker는 finding별 제안 status와 근거, reviewId 체인을 보고한다. 마지막 코드 검토 뒤 코드를 바꿨다면 두 번째 코드 검토가 허용되는 경우에만 delta로 다시 보인다. 새 라운드를 열 수 없으면 바뀐 파일마다 실행한 검사를 Main에 넘겨 `unreviewedAcknowledgements`에 남긴다.
+Maker는 finding별 제안 status와 근거, reviewId 체인을 보고한다. 첫 검토에 통과를 막는 지적이 있고 검토 뒤 코드를 바꿨다면 남은 두 번째 코드 검토에서 변경분을 다시 보인다. 새 라운드를 열 수 없으면 바뀐 파일마다 실행한 검사를 Main에 넘겨 `unreviewedAcknowledgements`에 남긴다.
 검토 범위와 제외는 위 gate 계약을 따르고 바뀌지 않은 caller와 계약은 inputs/references로 보낸다.
 2026-10-28 사용자 결정의 주석/semver 면제 및 입력 승계는 위 계약을 따른다.
 참고 파일 상한은 파일당 200 KiB, inputs 우선 합계 200 KiB다. 옛 64kb 표기는 적용하지 않는다.

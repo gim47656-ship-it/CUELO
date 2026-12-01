@@ -624,21 +624,27 @@ describe("runReview", () => {
     expect(calls[0]?.prompt).toContain('<new-file path="nested folder/app/a.ts">');
   });
 
-  test("a1 smoke: an R1 blocker allows one delta review, then R3 is rejected", async () => {
+  test.each(["blocker", "major"])("an R1 %s allows one delta-only review, then R3 is rejected", async (severity) => {
     const env = repo();
     const far = Array.from({ length: 40 }, (_, index) => `export const filler${index} = ${index};\n`).join("");
     writeFileSync(join(env.work, "a.ts"), `export const two = 2;\n${far}export const three = 3;\n`);
-    const d = deps(env, { openai: finding("two is wrong", "blocker") });
-    const first = await runReview(input(), d, signal);
+    const d = deps(env, { openai: finding("two is wrong", severity) });
+    const untouched = "export const untouched = true;\n";
+    writeFileSync(join(env.work, "untouched.ts"), untouched);
+    const first = await runReview(input({ files: ["a.ts", "untouched.ts"] }), d, signal);
+    expect(first.findings).toMatchObject([{ severity, file: "a.ts" }]);
+    expect(first.findings).toHaveLength(1);
     writeFileSync(join(env.work, "a.ts"), `export const two = 22;\n${far}export const three = 3;\n`);
     const calls: { family: Lane; prompt: string }[] = [];
-    const second = await runReview(input({ previousReviewId: first.reviewId }), { ...d, complete: async (family, prompt) => { calls.push({ family, prompt }); return { model: ASTRA, text: '{"findings":[]}' }; } }, signal);
+    const second = await runReview(input({ files: [], previousReviewId: first.reviewId }), { ...d, complete: async (family, prompt) => { calls.push({ family, prompt }); return { model: ASTRA, text: '{"findings":[]}' }; } }, signal);
     expect(second.round).toBe(2);
+    expect(calls).toHaveLength(1);
     expect(calls[0].prompt).toContain("<delta path=\"a.ts\">");
     expect(calls[0].prompt).toContain("-export const two = 2;");
     expect(calls[0].prompt).toContain("+export const two = 22;");
     expect(calls[0].prompt).not.toContain("export const three");
     expect(calls[0].prompt).not.toContain("filler30");
+    expect(calls[0].prompt).not.toContain(untouched.trim());
     expect(calls[0].prompt).toContain("two is wrong"); // 1회차 지적이 reviewer에게 전달된다
     writeFileSync(join(env.work, "a.ts"), `export const two = 222;\n${far}export const three = 3;\n`);
     await expect(runReview(input({ previousReviewId: second.reviewId }), d, signal)).rejects.toThrow("already used its second code-review round");
@@ -656,24 +662,29 @@ describe("runReview", () => {
     await expect(runReview(input({ previousReviewId: first.reviewId }), d, signal)).rejects.toThrow("nothing changed since round 1");
   });
 
-  test("a1 smoke: no R1 blocker means resolve the tested fix without R2", async () => {
+  test("a legacy major-only pass with an acknowledgement still covers its exact final blob", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
-    const calls: { family: Lane; prompt: string }[] = [];
-    const d = deps(env, { openai: finding("fix me", "major") }, calls);
+    const d = deps(env, { openai: finding("fix me", "major") });
     const first = await runReview(input(), d, signal);
-    expect(first.nextStep).toContain("Round 1 had no blocker");
     const fixed = `${MARKER_BASE}export const fixed = true;\n`;
     writeFileSync(join(env.work, "a.ts"), fixed);
-    const resolutions = [{ id: "R1-OAI-1", status: "fixed", evidence: "tested the fix" }];
-    await expect(runReview(input({ previousReviewId: first.reviewId }), d, signal)).rejects.toThrow("Round 1 had no blocker");
-    expect(calls).toHaveLength(1);
-    const rd = { exec: spawnExec(), readAll: d.readAll, append: d.append };
-    expect(await runResolve({ reviewId: first.reviewId, resolutions }, rd)).toMatchObject({ pass: false, unreviewedBlocking: ["a.ts"] });
-    expect(await runResolve({ reviewId: first.reviewId, resolutions, unreviewedAcknowledgements: [{ path: "a.ts", evidence: "focused test exit 0" }], sessionRuns: [ACCEPTANCE_RUN] }, rd)).toMatchObject({
-      pass: true, acknowledgedUnreviewed: [{ path: "a.ts", blob: blobOf(fixed), evidence: "focused test exit 0" }],
-    });
+    // Replay a pass recorded when major-only R1 chains could acknowledge without a delta.
+    const reviewId = first.reviewId;
+    const files = [{ path: "a.ts", blob: blobOf(fixed) }];
+    const legacyPass = {
+      type: "cross-review-resolve" as const, ts: "2100-01-01T00:00:02.000Z",
+      reviewId, chain: [reviewId], resolutions: [{ id: "R1-OAI-1", status: "fixed" as const, evidence: "tested the fix" }],
+      pass: true, open: [], files,
+      unreviewedAcknowledgements: [{ ...files[0], evidence: "focused test exit 0" }],
+      checks: [ACCEPTANCE_RUN.command],
+      acceptanceRun: { command: ACCEPTANCE_RUN.command, startedAt: new Date(ACCEPTANCE_RUN.startedAt).toISOString(), from: "resolve-session" },
+    };
+    expect(d.append(legacyPass)).toBe(true);
+    expect(d.readAll().at(-1)).toMatchObject(legacyPass);
     expect((await runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })).decision?.uncovered).toEqual([]);
+    writeFileSync(join(env.work, "a.ts"), `${fixed}export const later = true;\n`);
+    await expect(runGate({ cwd: env.work, files: ["a.ts"], ledgerPath: env.ledger })).rejects.toThrow("a passed review exists for an older version of this file");
   });
 
   test("round ceiling holds new defects without a new code round", async () => {
@@ -791,7 +802,7 @@ describe("probe 라운드", () => {
 
   test("empty probe results do not turn a delta into a probe", async () => {
     const { base, first } = await firstWithProbe();
-    await expect(runReview(input({ previousReviewId: first.reviewId, probeResults: [] }), base, signal)).rejects.toThrow("Round 1 had no blocker");
+    await expect(runReview(input({ previousReviewId: first.reviewId, probeResults: [] }), base, signal)).rejects.toThrow("nothing changed since round 1");
   });
 
   test("체인에 없는 findingId·중복 결과·previousReviewId 없는 probeResults는 거절하고 기록을 남기지 않는다", async () => {
@@ -811,8 +822,8 @@ describe("probe 라운드", () => {
     await expect(runReview(input({ previousReviewId: second.reviewId, probeResults: probeOutput() }), base, signal)).rejects.toThrow("already used its one probe round");
   });
 
-  test("an unchanged probe preserves eligibility earned by an R1 blocker and the R1 code baseline", async () => {
-    const { env, base, first } = await firstWithProbe(["main"], "blocker");
+  test.each(["blocker", "major"])("an unchanged probe preserves eligibility earned by an R1 %s and the R1 code baseline", async (severity) => {
+    const { env, base, first } = await firstWithProbe(["main"], severity);
     const second = await runReview(input({ previousReviewId: first.reviewId, probeResults: probeOutput() }), scripted(base, [verdictAnswer([{ id: "R1-OAI-1", verdict: "confirmed", why: "failed" }])]), signal);
     writeFileSync(join(env.work, "a.ts"), versionOf(22));
     const calls: { family: Lane; prompt: string }[] = [];
@@ -847,20 +858,28 @@ describe("probe 라운드", () => {
     expect(readCrossReviewRecords(env.ledger)).toHaveLength(1);
   });
 
-  test("a blocker first reported by a verdict-only probe does not earn a delta or a new code snapshot", async () => {
+  test("a blocker first reported by a verdict-only probe creates no code snapshot and stays held", async () => {
     const { env, base, first } = await firstWithProbe();
     const answer = verdictAnswer([{ id: "R1-OAI-1", verdict: "confirmed" }], [{ severity: "blocker", claim: "new race" }]);
     const second = await runReview(input({ previousReviewId: first.reviewId, probeResults: probeOutput() }), scripted(base, [answer]), signal);
     expect(second.roundCap).toEqual({ heldFindings: ["R2-OAI-1"] });
-    expect(second.nextStep).toContain("Round 1 had no blocker");
+    expect(second.nextStep).toContain("run the final delta review with previousReviewId");
     expect(readCrossReviewRecords(env.ledger).at(-1)).toMatchObject({ files: [] });
     writeFileSync(join(env.work, "a.ts"), versionOf(22));
-    await expect(runReview(input({ previousReviewId: second.reviewId }), base, signal)).rejects.toThrow("Round 1 had no blocker");
     const resolutions = [{ id: "R1-OAI-1", status: "fixed", evidence: "tested" }, { id: "R2-OAI-1", status: "limit", evidence: "probe finding" }];
     const rd = { exec: spawnExec(), readAll: base.readAll, append: base.append };
     const result = await runResolve({ reviewId: second.reviewId, resolutions }, rd);
     expect(result).toMatchObject({ pass: false, unreviewedBlocking: ["a.ts"] });
     expect(result.unreviewedNote).toContain(first.reviewId);
+    // A persisted probe finding alone must not qualify the chain for a delta.
+    const withoutBlockingR1 = base.readAll().map((record) => record.type === "cross-review" && record.reviewId === first.reviewId
+      ? { ...record, findings: [] } : record);
+    await expect(runReview(input({ previousReviewId: second.reviewId }), { ...base, readAll: () => withoutBlockingR1 }, signal))
+      .rejects.toThrow("Round 1 had no blocking finding");
+    const delta = await runReview(input({ previousReviewId: second.reviewId }), base, signal);
+    expect(delta.round).toBe(3);
+    expect(delta.roundCap).toEqual({ heldFindings: ["R2-OAI-1"] });
+    await expect(runReview(input({ previousReviewId: delta.reviewId }), base, signal)).rejects.toThrow("already used its second code-review round");
   });
 
   test("a probe after the permitted delta does not reopen the code-review budget", async () => {
@@ -2432,9 +2451,9 @@ describe("라운드를 다 쓴 체인의 미검토 코드 수정(unreviewedAckno
   const a = (n: number) => `${MARKER_BASE}export const a = ${n};\n`;
 
   /** Both code-review rounds have run and a.ts has changed again. */
-  async function exhausted() {
+  async function exhausted(severity = "blocker") {
     const env = repo();
-    const d = scripted(deps(env, {}), [finding("initial defect", "blocker")]);
+    const d = scripted(deps(env, {}), [finding("initial defect", severity)]);
     writeFileSync(join(env.work, "a.ts"), a(1));
     const first = await runReview(input(), d, signal);
     writeFileSync(join(env.work, "a.ts"), a(2));
@@ -2443,19 +2462,26 @@ describe("라운드를 다 쓴 체인의 미검토 코드 수정(unreviewedAckno
     return { env, d, review };
   }
 
-  test("라운드가 남았으면 근거를 붙여도 확인 응답은 거절되고 통과하지 못한다", async () => {
+  test("an open legacy major-only round rejects a major acknowledgement while a delta remains", async () => {
     const env = repo();
-    const d = deps(env, { openai: finding("initial defect", "blocker") });
+    const d = deps(env, { openai: finding("initial defect", "major") });
     writeFileSync(join(env.work, "a.ts"), a(1));
     const first = await runReview(input(), d, signal);
+    const persisted = readCrossReviewRecords(env.ledger);
+    expect(persisted).toMatchObject([{ type: "cross-review", round: 1, findings: [{ severity: "major", file: "a.ts" }] }]);
     writeFileSync(join(env.work, "a.ts"), a(2));
-    const resolved = await runResolve({ reviewId: first.reviewId, resolutions: [], unreviewedAcknowledgements: [{ path: "a.ts", evidence: "bun test 3/3 passed" }] }, rd(d));
-    expect(resolved).toMatchObject({ pass: false, rejectedAcknowledgements: [{ path: "a.ts" }] });
-    expect(resolved.rejectedAcknowledgements![0].reason).toContain("round");
+    const resolved = await runResolve({
+      reviewId: first.reviewId, resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: "tested the fix" }],
+      unreviewedAcknowledgements: [{ path: "a.ts", evidence: "focused test exit 0" }], sessionRuns: [ACCEPTANCE_RUN],
+    }, rd(d));
+    expect(resolved).toMatchObject({
+      pass: false, unreviewedBlocking: ["a.ts"],
+      rejectedAcknowledgements: [{ path: "a.ts", reason: expect.stringContaining("round(s) are left") }],
+    });
   });
 
-  test("라운드를 다 썼으면 경로별 근거가 있는 확인 응답으로 통과하고 resolve 기록에 남는다", async () => {
-    const { d, review } = await exhausted();
+  test.each(["blocker", "major"])("after two code rounds, %s acknowledgement covers the checked blob", async (severity) => {
+    const { d, review } = await exhausted(severity);
     const resolutions = [{ id: "R1-OAI-1", status: "fixed", evidence: "tested in final delta" }];
     const blocked = await runResolve({ reviewId: review.reviewId, resolutions }, rd(d));
     expect(blocked).toMatchObject({ pass: false, unreviewedChanges: [{ path: "a.ts", state: "changed" }] });
@@ -4066,7 +4092,7 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     expect(resolved).not.toHaveProperty("acceptanceMissing");
   });
 
-  test("형식·문체, 증거 요구, minor, 검토 밖 파일 지적은 통과를 막지 않고 probe·delta 라운드나 resolve를 요구하지 않는다", async () => {
+  test("advisory findings do not block a pass or allow a delta or probe", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
     const recipe = { steps: "bun test a.test.ts", expectIfReal: "FAIL" };
@@ -4074,7 +4100,7 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
       { severity: "blocker", kind: "style", file: "a.ts", claim: "rename add to sum", why: "naming", proof: "needs-run", probe: recipe },
       { severity: "major", kind: "evidence", file: "a.ts", claim: "no benchmark output for the whole project", why: "missing", proof: "needs-run", probe: recipe },
       { severity: "minor", file: "a.ts", claim: "tiny", why: "w", proof: "reasoned", probe: recipe },
-      { severity: "blocker", file: "other/unrelated.ts", claim: "outside the delta", why: "w", proof: "needs-run", probe: recipe },
+      { severity: "major", file: "other/unrelated.ts", claim: "outside the delta", why: "w", proof: "needs-run", probe: recipe },
     ], summary: "s" });
     const d = deps(env, { openai: answer });
     const review = await runReview(input(), d, signal);
@@ -4082,10 +4108,17 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     expect(review.advisoryFindings).toEqual(["R1-OAI-1", "R1-OAI-2", "R1-OAI-3", "R1-OAI-4"]);
     expect(review.nextStep).toContain("No findings.");
     expect(review.nextStep).not.toContain("need a run");
-    writeFileSync(join(env.work, "a.ts"), `${PLAIN_BASE}export const more = 1;\n`);
-    await expect(runReview(input({ previousReviewId: review.reviewId }), d, signal)).rejects.toThrow("Round 1 had no blocker");
-    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
-    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, rd(d))).toMatchObject({ pass: true, open: [], advisoryOpen: ["R1-OAI-1", "R1-OAI-2", "R1-OAI-3", "R1-OAI-4"] });
+    const changed = `${PLAIN_BASE}export const more = 1;\n`;
+    writeFileSync(join(env.work, "a.ts"), changed);
+    await expect(runReview(input({ previousReviewId: review.reviewId }), d, signal)).rejects.toThrow("Round 1 had no blocking finding");
+    const evidence = "focused test exit 0";
+    expect(await runResolve({
+      reviewId: review.reviewId, resolutions: [], unreviewedAcknowledgements: [{ path: "a.ts", evidence }],
+      sessionRuns: [ACCEPTANCE_RUN],
+    }, rd(d))).toMatchObject({
+      pass: true, open: [], advisoryOpen: ["R1-OAI-1", "R1-OAI-2", "R1-OAI-3", "R1-OAI-4"],
+      acknowledgedUnreviewed: [{ path: "a.ts", blob: blobOf(changed), evidence }],
+    });
   });
 
   test("통과를 막는 지적은 검토 파일의 blocker·major defect와 파일을 모르는 지적이다(모르는 kind는 defect)", () => {
@@ -4289,6 +4322,7 @@ describe("열린 체인을 버리는 새 review", () => {
     writeFileSync(join(env.work, "a.ts"), `${MARKER_BASE}export const fixed = true;\n`);
     const refused = runReview(input(), d, signal);
     await expect(refused).rejects.toThrow(/already has an open review chain/);
+    await expect(refused).rejects.toThrow("if reviewed content changed, round 1 had a blocking finding, and the second code round is unused");
     await expect(runReview(input(), d, signal)).rejects.toThrow(new RegExp(`${first.reviewId}[\\s\\S]*\\./acceptance-check`));
     // The refusal names the findings to close, so the author does not reconstruct them from the ledger (12-01 port: three reads).
     await expect(runReview(input(), d, signal)).rejects.toThrow(`${first.reviewId} over a.ts; blocking findings ${first.findings[0]!.id}`);
