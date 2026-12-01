@@ -1278,26 +1278,53 @@ export interface CoveringPass { reviewId: string; inputs: readonly CrossReviewFi
 /** 의존 입력이 일반 파일이 아닌 상태(링크·디렉터리·읽을 수 없음)를 나타내는 값. git blob이 아니므로 어떤 기록과도 같을 수 없다. */
 export const NOT_REGULAR_BLOB = "not-a-regular-file";
 
-/**
- * root 저장소에서 통과한 resolve 기록. 저장소는 resolve 기록이 가리키는 라운드 기록의 root로 가르며, 그 라운드 기록이 없거나 root가 없거나 다르면
- * (한 reviewId가 서로 다른 root로 기록된 경우 포함) 어느 저장소의 통과인지 정할 수 없으므로 포함하지 않는다. 통과하지 못한 resolve도 포함하지 않는다.
- * 저장소 루트는 git이 돌려준 실제 경로 그대로 비교한다(철자만 다른 root는 같은 저장소로 합치지 않아 덮지 않는다: fail-closed).
- */
-function passedResolvesInRoot(records: readonly CrossReviewLedgerRecord[], root: string): CrossReviewResolveRecord[] {
+function reviewRoots(records: readonly CrossReviewLedgerRecord[]): Map<string, string | null> {
   const rootOf = new Map<string, string | null>();
   for (const record of records) {
     if (record.type !== "cross-review") continue;
     const next = typeof record.root === "string" && record.root ? pathKey(record.root) : null;
     rootOf.set(record.reviewId, rootOf.has(record.reviewId) && rootOf.get(record.reviewId) !== next ? null : next);
   }
+  return rootOf;
+}
+
+/**
+ * root 저장소에서 통과한 resolve 기록. 저장소는 resolve 기록이 가리키는 라운드 기록의 root로 가르며, 그 라운드 기록이 없거나 root가 없거나 다르면
+ * (한 reviewId가 서로 다른 root로 기록된 경우 포함) 어느 저장소의 통과인지 정할 수 없으므로 포함하지 않는다. 통과하지 못한 resolve도 포함하지 않는다.
+ * 저장소 루트는 git이 돌려준 실제 경로 그대로 비교한다(철자만 다른 root는 같은 저장소로 합치지 않아 덮지 않는다: fail-closed).
+ */
+function passedResolvesInRoot(
+  records: readonly CrossReviewLedgerRecord[],
+  root: string,
+  rootOf = reviewRoots(records),
+  failures = recordedFailuresInRoot(records, rootOf, pathKey(root)),
+): CrossReviewResolveRecord[] {
   const wanted = pathKey(root);
-  const revoked = new Set<string>();
+  const legacyRevoked = new Map<string, Set<string>>();
   const passes: CrossReviewResolveRecord[] = [];
+  // Only invalidation rows without failure evidence still depend on ledger order.
   for (let index = records.length - 1; index >= 0; index--) {
-    const record = records[index]!;
-    if (record.type !== "cross-review-resolve" || rootOf.get(record.reviewId) !== wanted) continue;
-    if ((record as CheckedResolveRecord).invalidatedAcceptance === true) revoked.add(acceptanceBinding(record));
-    else if (record.pass === true && (revoked.size === 0 || !revoked.has(acceptanceBinding(record)))) passes.push(record);
+    const row = records[index]!;
+    if (row.type !== "cross-review-resolve" || rootOf.get(row.reviewId) !== wanted) continue;
+    const record = row as CheckedResolveRecord;
+    if (record.invalidatedAcceptance && !recordedCheckOutcomes(record)?.some(run => !run.passed)) {
+      const binding = acceptanceBinding(record);
+      const chains = legacyRevoked.get(binding) ?? new Set<string>();
+      chains.add(record.chain[0] ?? record.reviewId);
+      legacyRevoked.set(binding, chains);
+    }
+    if (record.pass !== true || record.invalidatedAcceptance) continue;
+    const binding = failures.size || legacyRevoked.size ? acceptanceBinding(record) : "";
+    if (legacyRevoked.get(binding)?.has(record.chain[0] ?? record.reviewId)) continue;
+    const recorded = failures.get(binding);
+    if (recorded && record.files.some(({ path }) => isCodeFile(path))) {
+      const { accepted, legacy } = acceptedCheckEvidence(record);
+      if (accepted.length || legacy.length) {
+        const surviving = survivingChecks(accepted, legacy, recorded);
+        if (!surviving.outcomes.length && !surviving.legacy.length) continue;
+      }
+    }
+    passes.push(record);
   }
   return passes.reverse();
 }
@@ -2623,6 +2650,7 @@ interface CheckOutcome extends AcceptanceRun { endedAt?: number; dirs: string[];
 type CheckedRecord = CrossReviewRecord & { checks?: string[]; acceptanceRuns?: AcceptanceRun[]; checkOutcomes?: CheckOutcome[] };
 type CheckedResolveRecord = CrossReviewResolveRecord & {
   checkOutcomes?: CheckOutcome[];
+  failedOutcomes?: CheckOutcome[];
   acceptanceRun?: AcceptanceRun & { from: string };
   acceptedOutcomes?: CheckOutcome[];
   acceptedLegacy?: AcceptedOutcome[];
@@ -2630,11 +2658,39 @@ type CheckedResolveRecord = CrossReviewResolveRecord & {
 };
 
 function fileBinding(files: readonly CrossReviewFile[]): string {
-  return JSON.stringify(files.map(({ path, blob }) => [path, blob]).sort(([a], [b]) => a!.localeCompare(b!)));
+  return JSON.stringify(files.map(({ path, blob }) => [path, blob]).sort(([a], [b]) => a! < b! ? -1 : a! > b! ? 1 : 0));
 }
 
-function acceptanceBinding(record: CrossReviewResolveRecord): string {
-  return JSON.stringify([record.chain[0] ?? record.reviewId, fileBinding(record.files), fileBinding(record.inputs ?? [])]);
+function acceptanceBinding(record: Pick<CrossReviewResolveRecord, "files" | "inputs">): string {
+  return JSON.stringify([fileBinding(record.files), fileBinding(record.inputs ?? [])]);
+}
+
+function recordedCheckOutcomes(row: CheckedRecord | CheckedResolveRecord): readonly CheckOutcome[] | undefined {
+  return row.type === "cross-review-resolve" && row.failedOutcomes?.length ? row.failedOutcomes : row.checkOutcomes;
+}
+
+function recordedFailuresInRoot(
+  records: readonly CrossReviewLedgerRecord[],
+  rootOf: ReadonlyMap<string, string | null>,
+  root: string,
+  onlyBinding?: string,
+): Map<string, CheckFailures> {
+  const failures = new Map<string, CheckFailures>();
+  for (const row of records) {
+    if (row.type !== "cross-review" && row.type !== "cross-review-resolve") continue;
+    const rowRoot = row.type === "cross-review"
+      ? (typeof row.root === "string" && row.root ? pathKey(row.root) : null)
+      : rootOf.get(row.reviewId);
+    if (rowRoot !== root) continue;
+    const runs = recordedCheckOutcomes(row);
+    if (!runs?.some(run => !run.passed)) continue;
+    const binding = acceptanceBinding(row);
+    if (onlyBinding !== undefined && binding !== onlyBinding) continue;
+    const scope = failures.get(binding) ?? emptyCheckFailures();
+    for (const run of runs) if (!run.passed) noteCheckFailure(scope, run);
+    failures.set(binding, scope);
+  }
+  return failures;
 }
 
 /**
@@ -2781,22 +2837,44 @@ function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], a
 type ScopedOutcome = CheckOutcome & { from: string };
 type AcceptedOutcome = AcceptanceRun & { from: string };
 
-function survivingChecks<T extends CheckOutcome>(outcomes: readonly T[], legacy: readonly AcceptedOutcome[] = []) {
-  const failures = new Map<string, number>();
-  const failuresByCommand = new Map<string, number>();
-  const scope = ({ command, dirs }: CheckOutcome) => JSON.stringify([command, ...dirs.map(pathKey)]);
-  for (const outcome of outcomes) {
-    if (outcome.passed) continue;
-    const key = scope(outcome);
-    failures.set(key, Math.max(failures.get(key) ?? -Infinity, outcome.endedAt ?? Infinity));
-    failuresByCommand.set(outcome.command, Math.max(failuresByCommand.get(outcome.command) ?? -Infinity, outcome.endedAt ?? Infinity));
-  }
+type CheckFailures = { byScope: Map<string, number>; byCommand: Map<string, number> };
+const checkScope = ({ command, dirs }: CheckOutcome) => JSON.stringify([command, ...dirs.map(pathKey)]);
+
+function emptyCheckFailures(): CheckFailures {
+  return { byScope: new Map(), byCommand: new Map() };
+}
+
+function noteCheckFailure({ byScope, byCommand }: CheckFailures, run: CheckOutcome) {
+  const scope = checkScope(run);
+  byScope.set(scope, Math.max(byScope.get(scope) ?? -Infinity, run.endedAt ?? Infinity));
+  byCommand.set(run.command, Math.max(byCommand.get(run.command) ?? -Infinity, run.endedAt ?? Infinity));
+}
+
+function survivingChecks<T extends CheckOutcome>(
+  outcomes: readonly T[],
+  legacy: readonly AcceptedOutcome[] = [],
+  recorded?: CheckFailures,
+) {
+  let local: CheckFailures | undefined;
+  for (const outcome of outcomes) if (!outcome.passed) noteCheckFailure(local ??= emptyCheckFailures(), outcome);
   // Equal completion times do not prove which result won. Legacy rows only establish that
   // a failure ending strictly before their start was older; any other same-command failure is ambiguous.
   return {
-    legacy: legacy.filter(run => Date.parse(run.startedAt) > (failuresByCommand.get(run.command) ?? -Infinity)),
-    outcomes: outcomes.filter(run => run.passed && (run.endedAt ?? Date.parse(run.startedAt)) > (failures.get(scope(run)) ?? -Infinity)),
+    legacy: legacy.filter(run => Date.parse(run.startedAt) > Math.max(
+      local?.byCommand.get(run.command) ?? -Infinity, recorded?.byCommand.get(run.command) ?? -Infinity)),
+    outcomes: outcomes.filter(run => {
+      if (!run.passed) return false;
+      const scope = checkScope(run);
+      return (run.endedAt ?? Date.parse(run.startedAt)) > Math.max(
+        local?.byScope.get(scope) ?? -Infinity, recorded?.byScope.get(scope) ?? -Infinity);
+    }),
   };
+}
+
+function acceptedCheckEvidence(row: CheckedResolveRecord) {
+  const accepted = row.acceptedOutcomes ?? [];
+  const legacy = row.acceptedLegacy ?? (accepted.length === 0 && row.acceptanceRun ? [row.acceptanceRun] : []);
+  return { accepted, legacy };
 }
 
 // Once a matching blob set has evidence, later timestamp-only writes cannot erase a failure on it.
@@ -2817,18 +2895,18 @@ function gateCheckEvidence(records: CrossReviewLedgerRecord[], runs: readonly Se
   const paths = new Set<string>();
   const commands = new Set<string>();
   const affected = new Map(changes.map(({ path, blob }) => [path, blob]));
-  for (const record of passedResolvesInRoot(records, root)) {
+  const rootOf = reviewRoots(records);
+  const recorded = recordedFailuresInRoot(records, rootOf, pathKey(root));
+  for (const record of passedResolvesInRoot(records, root, rootOf, recorded)) {
     const files = record.files.filter(({ path, blob }) => affected.get(path) === blob);
     if (files.length === 0 || !record.files.some(({ path }) => isCodeFile(path))) continue;
-    const row = record as CheckedResolveRecord;
-    const accepted = row.acceptedOutcomes ?? [];
-    const legacy = row.acceptedLegacy ?? (accepted.length === 0 && row.acceptanceRun ? [row.acceptanceRun] : []);
+    const { accepted, legacy } = acceptedCheckEvidence(record as CheckedResolveRecord);
     const checks = [...new Set([...accepted, ...legacy].map(({ command }) => command))];
     if (!checks.some(check => failed.some(run => run.command === check))) continue;
     const after = latestChange(root, [...record.files, ...(record.inputs ?? [])].map(({ path }) => path));
     const failures = checkOutcomes(failed, checks, after, root, matchingFailureCutoff(after, accepted, legacy)).filter(run => !run.passed);
     if (failures.length === 0) continue;
-    const surviving = survivingChecks([...accepted, ...failures], legacy);
+    const surviving = survivingChecks([...accepted, ...failures], legacy, recorded.get(acceptanceBinding(record)));
     if (surviving.outcomes.length || surviving.legacy.length) continue;
     revoked.add(record);
     for (const file of files) paths.add(file.path);
@@ -2836,7 +2914,8 @@ function gateCheckEvidence(records: CrossReviewLedgerRecord[], runs: readonly Se
   }
   if (revoked.size === 0) return { records };
   return {
-    records: records.filter(record => !revoked.has(record as CrossReviewResolveRecord)),
+    // Drop coverage without discarding failures this row recorded for other passes.
+    records: records.map(record => record.type === "cross-review-resolve" && revoked.has(record) ? { ...record, pass: false } : record),
     retry: { paths, message: `A declared cross-review check failed after the previous success. Rerun ${[...commands].map(command => `\`${command}\``).join(" or ")} in bash (exit 0), then resolve the existing cross_review chain again before publishing.` },
   };
 }
@@ -3937,27 +4016,37 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const legacy: AcceptedOutcome[] = [];
   const chainIds = new Set(chain.map(record => record.reviewId));
   if (checks.length && !staleInputs) {
+    const binding = fileBinding(files);
     const seen = new Map<string, string>();
     for (const item of chain as CheckedRecord[]) {
       for (const file of item.files) seen.set(file.path, file.blob);
       if (pathKey(item.root) !== pathKey(root) || fileBinding(item.inputs ?? []) !== inputBinding
         || !files.every(file => seen.get(file.path) === file.blob)) continue;
-      for (const run of item.checkOutcomes ?? []) if (checks.includes(run.command)) outcomes.push({ ...run, from: item.reviewId });
+      const runs = item.checkOutcomes ?? [];
+      // Cumulative review coverage does not establish all of those blobs were present during a failed round.
+      const sameFailureBinding = runs.some(run => !run.passed) && fileBinding(item.files) === binding;
+      for (const run of runs) {
+        if ((run.passed || sameFailureBinding) && checks.includes(run.command)) outcomes.push({ ...run, from: item.reviewId });
+      }
       for (const run of item.acceptanceRuns ?? []) if (checks.includes(run.command)) legacy.push({ ...run, from: item.reviewId });
     }
-    const binding = fileBinding(files);
     for (const item of records) {
       if (item.type !== "cross-review-resolve" || !chainIds.has(item.reviewId)
         || fileBinding(item.inputs ?? []) !== inputBinding || fileBinding(item.files) !== binding) continue;
       const row = item as CheckedResolveRecord;
-      if (!row.checkOutcomes && !row.acceptedOutcomes && !row.acceptedLegacy && row.pass && row.acceptanceRun && checks.includes(row.acceptanceRun.command)) legacy.push(row.acceptanceRun);
+      if (!row.checkOutcomes && !row.acceptedOutcomes && !row.acceptedLegacy && row.pass === true && row.acceptanceRun && checks.includes(row.acceptanceRun.command)) legacy.push(row.acceptanceRun);
       for (const run of row.checkOutcomes ?? []) if (checks.includes(run.command)) outcomes.push({ ...run, from: "resolve-session" });
     }
     const after = latestChange(root, [...paths, ...inputPaths]);
     own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy));
     for (const run of own) outcomes.push({ ...run, from: "resolve-session" });
   }
-  const surviving = survivingChecks(outcomes, legacy);
+  const localSurviving = survivingChecks(outcomes, legacy);
+  const binding = acceptanceBinding({ files, inputs: boundInputs });
+  const recorded = localSurviving.outcomes.length || localSurviving.legacy.length
+    ? recordedFailuresInRoot(records, reviewRoots(records), pathKey(root), binding).get(binding)
+    : undefined;
+  const surviving = recorded ? survivingChecks(localSurviving.outcomes, localSurviving.legacy, recorded) : localSurviving;
   const acceptanceRun = [...surviving.legacy, ...surviving.outcomes].reduce<AcceptedOutcome | undefined>(
     (best, { command, startedAt, from }) => !best || Date.parse(startedAt) > Date.parse(best.startedAt) ? { command, startedAt, from } : best, undefined);
   const withdrawn = new Set<string>();
@@ -4045,7 +4134,9 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       ? `No passing run of a declared check covers the current content of the reviewed files: no pass is recorded. Run \`${checks[0]}\`${checks.length > 1 ? ` (or another declared check: ${checks.slice(1).map((check) => `\`${check}\``).join(", ")})` : ""} in this session after the last edit; it must exit 0. Then resolve again.`
       : "This chain reviews code but no review round declared an acceptance check, so it can never pass. Start a new review with checks:[\"<the command that proves the acceptance criteria: test, tolerance check or execution>\"], run that command after the last edit, then resolve.";
   const pass = !unusable && open.length === 0 && blocking.length === 0 && !acceptanceMissing;
-  const invalidatedAcceptance = acceptanceMissing && outcomes.some(run => !run.passed)
+  const failedOutcomes = outcomes.flatMap(({ from: _from, ...run }) => run.passed ? [] : [run]);
+  const invalidatedAcceptance = acceptanceMissing && failedOutcomes.length > 0
+    && !localSurviving.outcomes.length && !localSurviving.legacy.length
     && (legacy.length > 0 || outcomes.some(run => run.passed));
 
   const record: CheckedResolveRecord & { unreviewedAcknowledgements?: UnreviewedAcknowledgement[]; checks?: string[] } = {
@@ -4055,7 +4146,9 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     ...(head.inputs?.length ? { inputs: head.inputs.map(({ path, blob }) => ({ path, blob })) } : {}),
     ...(acknowledged.length > 0 ? { unreviewedAcknowledgements: acknowledged } : {}),
     ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRun ? { acceptanceRun } : {}),
-    ...(own.length > 0 ? { checkOutcomes: own } : {}), ...(invalidatedAcceptance ? { invalidatedAcceptance: true } : {}),
+    ...(own.length > 0 ? { checkOutcomes: own } : {}),
+    ...(failedOutcomes.length > 0 ? { failedOutcomes } : {}),
+    ...(invalidatedAcceptance ? { invalidatedAcceptance: true } : {}),
     ...(pass && surviving.outcomes.length ? { acceptedOutcomes: surviving.outcomes.map(({ from: _from, ...run }) => run) } : {}),
     ...(pass && surviving.legacy.length ? { acceptedLegacy: surviving.legacy } : {}),
   };

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectSessionRuns } from "../cross-review";
-import { runGate, runResolve, runReview, spawnExec, type SessionRun } from "../lib/cross-review";
+import { coveredBlobs, runGate, runResolve, runReview, spawnExec, type SessionRun } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const check = "bash check.sh && git diff --check";
@@ -12,7 +12,7 @@ const roots: string[] = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const signal = new AbortController().signal;
 
-function repo() {
+function repo(sharedLedger?: string) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "check-failure-")));
   roots.push(dir);
   const cwd = join(dir, "repo");
@@ -44,14 +44,14 @@ function repo() {
       { type: "message", timestamp: time(100), message: { role: "toolResult", timestamp: origin + end, toolCallId: id, details: { exitCode: result.exitCode }, isError: result.exitCode !== 0 } },
     ])[0]!;
   };
-  const ledger = join(dir, "ledger.jsonl");
+  const ledger = sharedLedger ?? join(dir, "ledger.jsonl");
   const deps = {
     cwd, exec: spawnExec(), sessionId: "reviewer", snapshotRoot: join(dir, "snapshots"),
     readAll: () => readCrossReviewRecords(ledger), append: createRoutingLedger(ledger).append,
     complete: async () => ({ model: "openai-codex/gpt-6-astra", text: '{"findings":[],"summary":"Fixture accepts"}' }),
   };
-  const review = (sessionRuns: SessionRun[] = [], checks = [check], inputs?: string[]) =>
-    runReview({ files: ["a.ts"], acceptance: "Exercise declared checks", authors: ["anthropic/claude-opus-5-5"], checks, inputs, sessionRuns }, deps, signal);
+  const review = (sessionRuns: SessionRun[] = [], checks = [check], inputs?: string[], files = ["a.ts"], sessionId = deps.sessionId) =>
+    runReview({ files, acceptance: "Exercise declared checks", authors: ["anthropic/claude-opus-5-5"], checks, inputs, sessionRuns }, { ...deps, sessionId }, signal);
   const resolve = (reviewId: string, sessionRuns: SessionRun[] = []) => runResolve({ reviewId, resolutions: [], sessionRuns }, deps);
   const gate = (sessionRuns?: SessionRun[]) => runGate({ cwd, files: ["a.ts"], ledgerPath: ledger, highRisk: ["a.ts"], sessionRuns });
   return { cwd, put, run, review, resolve, gate, ledger };
@@ -164,4 +164,265 @@ test("a recorded failure revokes prior finalize coverage until another resolve p
   await expect(r.gate()).rejects.toThrow("no passed review");
   expect(await r.resolve(reviewId, [retry])).toMatchObject({ pass: true });
   expect(await r.gate([failed, retry])).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test.each([false, true])("a recorded failure revokes both chains in a fresh gate (retry: %s)", async (retry) => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10, 30)], [check], ["contract.txt"]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const b = await r.review([r.run(0, 12)], [check], ["contract.txt"]);
+  expect(await r.resolve(b.reviewId)).toMatchObject({ pass: true });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+
+  expect(await r.resolve(b.reviewId, [r.run(1, 20, 30)])).toMatchObject({ pass: false });
+  await expect(r.gate()).rejects.toThrow("no passed review");
+  if (retry) {
+    expect(await r.resolve(a.reviewId, [r.run(0, 40)])).toMatchObject({ pass: true });
+    expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+  }
+});
+
+test("an unresolved chain's review-round failure already revokes a matching pass", async () => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const c = await r.review([r.run(1, 20)]);
+  await expect(r.gate()).rejects.toThrow("no passed review");
+  expect(await r.resolve(c.reviewId)).toMatchObject({ pass: false });
+  expect(readCrossReviewRecords(r.ledger).at(-1)).toMatchObject({
+    reviewId: c.reviewId,
+    failedOutcomes: [{ command: check, dirs: [r.cwd], passed: false }],
+  });
+  await expect(r.gate()).rejects.toThrow("no passed review");
+});
+
+test.each([11, 21])("a late resolve cannot reuse a check that completed before or at the failure (%d)", async (end) => {
+  const r = repo();
+  const older = r.run(0, 10, end);
+  const a = await r.review([older]);
+  const b = await r.review([r.run(0, 12)], [check], undefined, ["a.ts"], "second reviewer");
+  expect(await r.resolve(b.reviewId)).toMatchObject({ pass: true });
+  expect(await r.resolve(b.reviewId, [r.run(1, 20)])).toMatchObject({ pass: false });
+  const stale = await r.resolve(a.reviewId);
+  expect(stale.pass).toBe(false);
+
+  // Reproduce a stale pass that a previous version already wrote after the failure.
+  const recordedPass = {
+    type: "cross-review-resolve" as const, ts: new Date().toISOString(), reviewId: a.reviewId,
+    chain: [a.reviewId], resolutions: [], open: [], pass: true, files: stale.files,
+    acceptedOutcomes: [{
+      command: older.command, startedAt: new Date(older.startedAt!).toISOString(),
+      endedAt: older.endedAt, dirs: older.dirs, passed: true, evidenceAfter: 0,
+    }],
+  };
+  expect(createRoutingLedger(r.ledger).append(recordedPass)).toBe(true);
+  await expect(r.gate()).rejects.toThrow("no passed review");
+  expect(await r.resolve(a.reviewId, [r.run(0, 30)])).toMatchObject({ pass: true });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test("a partial round failure cannot invalidate a pass on the full resolve binding", async () => {
+  const r = repo();
+  const files = ["a.ts", "b.ts"];
+  r.put("b.ts", "export const b = 1;\n");
+  const b = await r.review([], [check], undefined, files);
+  r.put("a.ts", "export const a = 2;\n");
+  const a = await r.review([r.run(0, 10)], [check], undefined, files, "parallel reviewer");
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  r.put("b.ts", "export const b = 2;\n");
+  const partial = await r.review([r.run(1, 19, 20)], [check], undefined, ["a.ts"], "partial reviewer");
+  const row = readCrossReviewRecords(r.ledger).at(-1)!;
+  if (row.type !== "cross-review") throw new Error("Missing partial review record");
+  // Fixture for a follow-up round with only the changed path in its recorded binding.
+  const followUp = { ...row, reviewId: `${partial.reviewId}-follow-up`, previousReviewId: b.reviewId, round: 2 };
+  expect(createRoutingLedger(r.ledger).append(followUp)).toBe(true);
+  r.put("b.ts", "export const b = 1;\n");
+  expect(await r.resolve(followUp.reviewId)).toMatchObject({ pass: false });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+  expect(readCrossReviewRecords(r.ledger).at(-1)).not.toHaveProperty("failedOutcomes");
+});
+
+test("a conflicting foreign review id cannot hide an explicit local review failure", async () => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  await r.review([r.run(1, 19, 20)]);
+  await expect(r.gate()).rejects.toThrow("no passed review");
+  const local = readCrossReviewRecords(r.ledger).at(-1)!;
+  if (local.type !== "cross-review") throw new Error("Missing failed review record");
+  const foreign = { ...local, root: repo().cwd, checkOutcomes: [] };
+  expect(createRoutingLedger(r.ledger).append(foreign)).toBe(true);
+  await expect(r.gate()).rejects.toThrow("no passed review");
+});
+
+test.each([19, 20, 30])("successful run without a completion time uses start as a lower bound (%d)", async (start) => {
+  const r = repo();
+  const a = await r.review([{ ...r.run(0, start), endedAt: undefined }]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  await r.review([r.run(1, 18, 20)]);
+  if (start <= 20) await expect(r.gate()).rejects.toThrow("no passed review");
+  else expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test("a failure appended later but completed earlier leaves coverage intact", async () => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10, 40)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  await r.review([r.run(1, 20, 21)]);
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test("a recorded check failure does not remove coverage for a docs-only pass", async () => {
+  const r = repo();
+  r.put("README.md", "# Fixture\n");
+  const a = await r.review([r.run(0, 10)], [check], undefined, ["README.md"]);
+  const accepted = await r.resolve(a.reviewId);
+  expect(accepted.pass).toBe(true);
+  expect(accepted.acceptanceRun).toBeDefined();
+  await r.review([r.run(1, 20)], [check], undefined, ["README.md"]);
+  expect(coveredBlobs(readCrossReviewRecords(r.ledger), r.cwd).get("README.md")?.size).toBe(1);
+});
+
+test("recorded and live failures together revoke a pass if no check survives", async () => {
+  const r = repo();
+  const second = "bash ./check.sh && git diff --check";
+  const a = await r.review([r.run(0, 10), r.run(0, 12, 13, second)], [check, second]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  await r.review([r.run(1, 20)]);
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+  await expect(r.gate([r.run(1, 30, 31, second)])).rejects.toThrow("then resolve the existing cross_review chain again");
+});
+
+test("a live-revoked pass still supplies its recorded failures against other passes", async () => {
+  const r = repo();
+  const second = "bash ./check.sh && git diff --check";
+  const a = await r.review([r.run(0, 10)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const b = await r.review([], [check, second]);
+  expect(await r.resolve(b.reviewId, [r.run(1, 20), r.run(0, 22, 23, second)])).toMatchObject({ pass: true });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+  await expect(r.gate([r.run(1, 30, 31, second)])).rejects.toThrow("then resolve the existing cross_review chain again");
+});
+
+test("a malformed string pass cannot give a failed row coverage", async () => {
+  const r = repo();
+  const a = await r.review([r.run(1, 20)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: false });
+  const row = readCrossReviewRecords(r.ledger).at(-1)!;
+  appendFileSync(r.ledger, `${JSON.stringify({ ...row, pass: "false" })}\n`);
+  await expect(r.gate()).rejects.toThrow("no passed review");
+});
+
+test("a malformed historical pass cannot supply acceptance evidence to resolve", async () => {
+  const r = repo();
+  const a = await r.review();
+  const result = await r.resolve(a.reviewId);
+  expect(result.pass).toBe(false);
+  const row = readCrossReviewRecords(r.ledger).at(-1)!;
+  const acceptanceRun = { command: check, startedAt: new Date().toISOString(), from: "resolve-session" };
+  appendFileSync(r.ledger, `${JSON.stringify({ ...row, pass: "false", acceptanceRun })}\n`);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: false, acceptanceMissing: expect.any(String) });
+  await expect(r.gate()).rejects.toThrow("no passed review");
+});
+
+test("identical file bindings match regardless of the order of distinct collating paths", async () => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10)]);
+  const result = await r.resolve(a.reviewId);
+  const c = await r.review([r.run(1, 20)]);
+  const records = readCrossReviewRecords(r.ledger);
+  const files = ["é.ts", "e\u0301.ts"].map(path => ({ path, blob: result.files[0]!.blob }));
+  const reversed = [...files].reverse();
+  const withBindings = records.map(row => row.type === "cross-review" || row.type === "cross-review-resolve"
+    ? { ...row, files: row.reviewId === c.reviewId ? reversed : files } : row);
+  expect(coveredBlobs(withBindings.filter(row => row.type !== "cross-review" || row.reviewId !== c.reviewId), r.cwd).size).toBe(2);
+  expect(coveredBlobs(withBindings, r.cwd).size).toBe(0);
+});
+
+test.each(["command", "execution directory", "inputs", "reviewed files"] as const)("another chain's failure with different %s leaves coverage intact", async (difference) => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const command = difference === "command" ? "bash ./check.sh && git diff --check" : check;
+  const dir = difference === "execution directory" ? join(r.cwd, "sub") : r.cwd;
+  if (dir !== r.cwd) mkdirSync(dir);
+  const run = (code: number, start: number) => {
+    if (dir !== r.cwd) r.put("sub/check.sh", `exit ${code}\n`);
+    return r.run(code, start, start + 1, command, dir);
+  };
+  const files = ["a.ts"];
+  if (difference === "reviewed files") {
+    r.put("b.ts", "export const b = 2;\n");
+    files.push("b.ts");
+  }
+  const b = await r.review([run(0, 20)], [command], difference === "inputs" ? ["contract.txt"] : undefined, files);
+  expect(await r.resolve(b.reviewId)).toMatchObject({ pass: true });
+  expect(await r.resolve(b.reviewId, [run(1, 30)])).toMatchObject({ pass: false });
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+});
+
+function appendLegacyInvalidation(r: ReturnType<typeof repo>, result: Awaited<ReturnType<typeof runResolve>>, run?: SessionRun, failedOutcomes?: []) {
+  const row = {
+    type: "cross-review-resolve" as const, ts: new Date().toISOString(), reviewId: result.reviewId,
+    chain: [result.reviewId], resolutions: [], open: [], pass: false, files: result.files,
+    invalidatedAcceptance: true,
+    ...(failedOutcomes ? { failedOutcomes } : {}),
+    ...(run ? { checkOutcomes: [{
+      command: run.command, startedAt: new Date(run.startedAt!).toISOString(), endedAt: run.endedAt,
+      dirs: run.dirs, passed: false, evidenceAfter: 0,
+    }] } : {}),
+  };
+  expect(createRoutingLedger(r.ledger).append(row)).toBe(true);
+}
+
+test.each(["none", "historical", "empty failedOutcomes"] as const)("legacy invalidation rows use persisted failures only when present (%s)", async (shape) => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10)]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const b = await r.review([r.run(0, 20)]);
+  const result = await r.resolve(b.reviewId);
+  expect(result.pass).toBe(true);
+  const withFailure = shape !== "none";
+  appendLegacyInvalidation(r, result, withFailure ? r.run(1, 30) : undefined, shape === "empty failedOutcomes" ? [] : undefined);
+
+  if (withFailure) {
+    await expect(r.gate()).rejects.toThrow("no passed review");
+  } else {
+    expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+    const coverage = coveredBlobs(readCrossReviewRecords(r.ledger), r.cwd);
+    expect(coverage.get("a.ts")?.get(result.files[0]!.blob)?.map(pass => pass.reviewId)).toEqual([a.reviewId]);
+  }
+});
+
+test("a legacy invalidation from a different repository cannot revoke coverage", async () => {
+  const r = repo();
+  const a = await r.review([r.run(0, 10)]);
+  const accepted = await r.resolve(a.reviewId);
+  expect(accepted.pass).toBe(true);
+  const other = repo(r.ledger);
+  const b = await other.review([other.run(0, 20)]);
+  const result = await other.resolve(b.reviewId);
+  expect(result.pass).toBe(true);
+  expect(result.files).toEqual(accepted.files);
+  // Give the foreign historical row the same check scope to isolate the root guard.
+  appendLegacyInvalidation(other, result, r.run(1, 30));
+  expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test.each([false, true])("legacy acceptance with no directory compares completion by command (%s)", async (sameCommand) => {
+  const r = repo();
+  const older = r.run(0, 10);
+  const a = await r.review([older]);
+  expect(await r.resolve(a.reviewId)).toMatchObject({ pass: true });
+  const rows = readCrossReviewRecords(r.ledger);
+  const accepted = rows.at(-1)!;
+  const legacy = { ...accepted, acceptedOutcomes: undefined };
+  const dir = join(r.cwd, "sub");
+  mkdirSync(dir);
+  r.put("sub/check.sh", "exit 1\n");
+  const command = sameCommand ? check : "bash ./check.sh && git diff --check";
+  await r.review([r.run(1, 20, 21, command, dir)], [command]);
+  const recorded = readCrossReviewRecords(r.ledger).at(-1)!;
+  const withLegacy = [rows[0]!, legacy, recorded];
+  expect(coveredBlobs(withLegacy, r.cwd).size).toBe(sameCommand ? 0 : 1);
 });
