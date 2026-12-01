@@ -678,6 +678,9 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const ownership = createOwnershipState();
   const buildReservations = deps.buildReservationStore ?? createBuildReservationStore();
   const summonCalls = new Map<string, CharacterAlias[]>();
+  // IDs of eval calls and of every call dispatched under one (eval -> bash -> git_integrate still runs under the cell
+  // deadline). Kept past the call's end, because a backgrounded cell keeps dispatching under its ID; bounded.
+  const evalCallIds = new Set<string>();
   let pendingSummons: CharacterAlias[] = [];
   let ownershipGeneration = 0;
   // 사용자 문장의 호출 의도는 정규식 후보를 JEV로 확인한다(character-voice confirmCharacterIntent; 같은 문장은 한 번만 판정).
@@ -1041,7 +1044,11 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     for (let decision = summonDecision; decision; decision = summonDecision === decision ? undefined : summonDecision) {
       await decision;
     }
-    const evalGateReason = matchBlockedEvalGateOrigin(event);
+    if (event.toolName === "eval" || (event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId))) {
+      evalCallIds.add(event.toolCallId);
+      if (evalCallIds.size > 1000) evalCallIds.delete(evalCallIds.values().next().value!);
+    }
+    const evalGateReason = matchBlockedEvalGateOrigin(event, evalCallIds);
     if (evalGateReason) return { block: true, reason: evalGateReason };
     if (isToolCallEventType<"task", TaskCallInput>("task", event)) {
       const canonicalInput = event.input;

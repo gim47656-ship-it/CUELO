@@ -125,8 +125,12 @@ export function fieldValue(field: FormField, state: AskFieldState): AskFormValue
   return choiceValue(field, new Set(state.checked), state.otherOn ? state.other : undefined);
 }
 
-/** Form data for the given field states: hidden pairs first, then each named field that has a value. */
-export function formDataFromState(model: AskFormModel, states: readonly AskFieldState[]): AskFormData {
+/** Hidden pairs, answered fields, and explicit yes/no verdicts. Skipped or unseen cards add nothing. */
+export function formDataFromState(
+  model: AskFormModel,
+  states: readonly AskFieldState[],
+  verdicts?: readonly (boolean | undefined)[],
+): AskFormData {
   const data: AskFormData = {};
   for (const [name, value] of model.hidden) setOwn(data, name, value);
   model.fields.forEach((field, index) => {
@@ -134,6 +138,10 @@ export function formDataFromState(model: AskFormModel, states: readonly AskField
     if (!field.name || !state) return;
     const value = fieldValue(field, state);
     if (value !== undefined) setOwn(data, field.name, value);
+  });
+  if (verdicts) model.cards?.forEach(({ name }, index) => {
+    const value = verdicts[index];
+    if (value !== undefined) setOwn(data, name, value);
   });
   return data;
 }
@@ -171,7 +179,7 @@ function oneLine(text: string): string {
 /**
  * The question the first field answers, for a notification title: its own label, else the text block
  * right before it, else its section title, else a lone option's label, else its name. Mirrors the core's
- * `fieldQuestions` for one field; empty when the form has no named field.
+ * `fieldQuestions` for one field; for a deck, use the first card's question instead.
  */
 export function firstAskFormQuestion(model: AskFormModel): string {
   for (const section of model.sections) {
@@ -186,6 +194,12 @@ export function firstAskFormQuestion(model: AskFormModel): string {
       }
       caption = block.kind === "text" ? spansText(block.spans) : "";
     }
+  }
+  const card = model.cards?.[0];
+  if (card) {
+    const question = card.blocks.find((block) => block.kind === "text");
+    const picture = card.blocks.find((block) => block.kind === "image");
+    return oneLine((question && spansText(question.spans)) || picture?.alt || "");
   }
   return "";
 }

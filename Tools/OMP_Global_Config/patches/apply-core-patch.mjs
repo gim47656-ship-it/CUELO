@@ -28772,53 +28772,6 @@ ${nudgeMode}`);
 		["await sh(command, { timeout? })", "await sh(command, { cwd?, timeout? })"],
 	]) alternate(entryFor("src/prompts/tools/eval.md", patched), "src/prompts/tools/eval.md", "{% if py and js %}", anchor, patched);
 
-	// src/prompts/tools/ask.md: the CUELO web form refuses <booldeck> (lib/ask-form/server.ts), so the prompt must not offer it.
-	{
-		const deckRules = `- Rapid-fire yes/no (triage findings, pick designs): \`<booldeck>\` of \`<card name="…">\`s; the user swipes each card right (yes), left (no) or up (skip).
-  - Card = its question as text (first <p> or heading) + OPTIONAL picture and context.
-  - Answers: \`true\`/\`false\` per card name; skipped cards omitted.
-  - \`<booldeck yes="Fix" no="Ignore">\` relabels both sides.
-  - A form with <booldeck> holds only cards: no other controls.`;
-		const noDeck = "- NEVER `<booldeck>`/`<card>` swipe decks: this host refuses them; ask yes/no with radio or checkbox groups.";
-		const choiceExample = `
-- Example, a choice with context and a number:
-\`\`\`html
-<form>
-  <p>Sessions live in memory and are lost on restart.</p>
-  <fieldset>
-    <legend>Session store</legend>
-    <label><input type="radio" name="store" value="sqlite" checked> SQLite: one file, no new service</label>
-    <label><input type="radio" name="store" value="redis"> Redis: shared across instances, needs ops</label>
-  </fieldset>
-  <label>Session lifetime (days) <input type="number" name="ttl_days" value="30" min="1"></label>
-</form>
-\`\`\``;
-		const deckExample = `
-- Example, a deck:
-\`\`\`html
-<form>
-  <p>Which findings should I fix?</p>
-  <booldeck yes="Fix" no="Ignore">
-    <card name="n_plus_one">
-      <pre class="mermaid">flowchart LR
-  orders --> q1
-  orders --> q2</pre>
-      <p>N+1 queries in /orders</p>
-    </card>
-    <card name="stale_badge"><img src="shots/badge.png" alt="Badge after logout"><p>Badge count lags after logout</p></card>
-  </booldeck>
-</form>
-\`\`\``;
-		// One contiguous edit: the deck example ends like the choice example, so it has no marker of its own.
-		// Only a core that documents <booldeck> gets it; older cores keep their ask.md as is (no-op alternate).
-		const deckCore = "<booldeck>";
-		EDITS.push({
-			file: "src/prompts/tools/ask.md", requires: deckCore,
-			anchor: deckRules + choiceExample + deckExample, patched: noDeck + choiceExample, marker: noDeck,
-			alternates: [{ file: "src/prompts/tools/ask.md", excludes: deckCore, anchor: "</instruction>", patched: "</instruction>", marker: "</instruction>" }],
-		});
-	}
-
 	// src/prompts/tools/task.md
 	{
 		const entry = entryFor("src/prompts/tools/task.md", " Validation ownership: M");
@@ -28926,6 +28879,7 @@ UI: actual surface.{% if browserEnabled %} Web visual proof.{% endif %}{% if com
 Bug: failure/user report is repro; regression only uncovered. Feature: throwaway proof; new tests only uncertain edges/request. Tests: consumer bugs, deterministic/isolated/suite-safe. NEVER wiring/echo/source/incidental/tautology/bare-not-throw/length-grew checks. Update contract tests; delete wording/implementation tests, NEVER re-pin.
 - About to edit code without knowing the project's checks? Read its manifest's scripts alongside your first reads.
 - Check fails, or you edit again? Fix, then rerun that one check. NEVER yield code you have not checked since its last edit.
+- Edge cases the request names (inputs, orderings, error paths, limits): run EACH after your last edit as a test, script or CLI call; reasoning a case through is not running it.
 - Reported failure whose cause the code does not show? Reproduce it once before editing.
 - Fix the root cause wherever it lives; include every directly affected caller and existing assertion in the edit.
 - Unrelated pre-existing failure: mention it; NEVER fix it.
@@ -31141,23 +31095,6 @@ Session tools: {% for name in toolNames sep ", " %}{{ name }}{% endfor %}.
 		alternate(entry, file, marker, prior.anchor, prior.patched, prior.marker);
 	}
 
-	// A bare shell call is not user approval to mount, authenticate or change an MCP server.
-	// Keep the pre-19.4 namespace set on both the SDK and bundled CLI paths.
-	{
-		const addFor = (file, requires, oldAnchor, anchor, patched) => {
-			EDITS.push({ file, requires, anchor, patched, marker: patched,
-				alternates: [{ file, excludes: requires, anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }] });
-		};
-		const bash = "src/tools/bash.ts";
-		const source = "return this.session.mcpManager !== undefined && this.session.enableMCP !== false;";
-		addFor(bash, "get #mcpEnabled(): boolean {", "export class BashTool", source,
-			"return false; // CUELO: MCP control requires an explicit user-approved route.");
-		const cli = "dist/cli.js";
-		const bundled = "get#n(){return this.session.mcpManager!==void 0&&this.session.enableMCP!==!1}";
-		addFor(cli, 'function Zte(e){return e==="__advisor.jsonl"', 'getAllToolNames(){return this.#d.getAllToolNames()}',
-			bundled, "get#n(){return!1/* CUELO: no shell MCP control */}");
-	}
-
 	// A manual reconnect takes ownership from request selection. Refresh may expose it
 	// again, but never lift an eval hold or bypass the user's explicit tool ceiling.
 	{
@@ -31175,6 +31112,23 @@ Session tools: {% for name in toolNames sep ", " %}{{ name }}{% endfor %}.
 		alternate(hold, file, marker, prior.anchor, swap(prior.patched, previous + held, allowed + held));
 	}
 }
+
+// `wait` starts at its top window. The prompt calls it only when blocked, and a job, service, message or steer wakes it
+// at once, so the 5 s first rung only bought an empty result and a second turn: 19 of 41 Main waits in the 12-01 core
+// port, each re-reading a ~300K-token context. Both supported cores hold the same SDK line; the bundle differs by name.
+EDITS.push({
+	file: "src/tools/wait.ts",
+	anchor: "const rung = streak || (this.#endTurn && jobCount > 0) ? WAIT_TOP_RUNG : 0;",
+	patched: "const rung = WAIT_TOP_RUNG; // CUELO: no 5 s floor; any news wakes the wait.",
+	marker: "const rung = WAIT_TOP_RUNG; // CUELO",
+});
+EDITS.push({
+	file: "dist/cli.js",
+	anchor: "let o=t||this.#t&&n>0?c8n:0,i=a9u(",
+	patched: "let o=c8n/*CUELO wait top*/,i=a9u(",
+	marker: "let o=c8n/*CUELO wait top*/",
+	alternates: [{ file: "dist/cli.js", anchor: "let o=t||this.#t&&n>0?LGn:0,i=XPu(", patched: "let o=LGn/*CUELO wait top*/,i=XPu(", marker: "let o=LGn/*CUELO wait top*/" }],
+});
 
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {

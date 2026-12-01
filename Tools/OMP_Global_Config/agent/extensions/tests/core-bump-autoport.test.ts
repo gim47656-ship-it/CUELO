@@ -12,8 +12,9 @@ const old = "1.0.0", next = "1.1.0";
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 
 type FixtureReport = { auto: number; manual: number; entries: { reason?: string; method?: string }[] };
-type FixtureOptions = { file?: string; prepare?: (paths: { output: string; json: string; oldTarget: string }) => void; beforeSnapshot?: string };
-function fixture(base: string, anchor: string, patched: string, theirs: string, check: (run: (expected?: number) => string, report: () => FixtureReport) => void, { file = "src/fixture.ts", prepare, beforeSnapshot }: FixtureOptions = {}) {
+type FixtureOptions = { file?: string; prepare?: (paths: { output: string; json: string; oldTarget: string }) => void; beforeSnapshot?: string;
+  extra?: { file: string; marker: string; anchor: string; patched: string } };
+function fixture(base: string, anchor: string, patched: string, theirs: string, check: (run: (expected?: number) => string, report: () => FixtureReport) => void, { file = "src/fixture.ts", prepare, beforeSnapshot, extra }: FixtureOptions = {}) {
   const work = mkdtempSync(join(tmpdir(), "autoport-test-"));
   try {
     const input = join(work, "input.mjs"), output = join(work, "output.mjs"), json = join(work, "out.json"), survey = join(work, "survey.json");
@@ -24,12 +25,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const resolveTarget = () => process.env.OMP_CORE_PATCH_TARGET;
 ${beforeSnapshot ?? ""}
-const EDITS = ${JSON.stringify([{ file, marker, anchor, patched }])};
+const EDITS = ${JSON.stringify([{ file, marker, anchor, patched }, ...(extra ? [extra] : [])])};
 ${tail}`;
     put(input, patch);
     for (const [version, text] of [[old, base], [next, theirs]]) {
       const dir = join(work, version, "pristine/node_modules/@oh-my-pi/pi-coding-agent");
       put(join(dir, file), text);
+      if (extra && extra.file !== file) put(join(dir, extra.file), extra.marker);
       put(join(dir, "src/registry/agent-registry.ts"), "");
     }
     put(survey, JSON.stringify({ old, new: next, anchors: { issues: theirs.includes(anchor) ? [] : [{ index: 0, identity: marker, oldFile: file, file, status: "anchor-lost", hunks: [{ text: "upstream changed" }] }] } }));
@@ -83,6 +85,66 @@ test("a repeated new anchor remains manual", () => {
 
 test("a clean merge without a stable discriminator remains manual", () => {
   expectManual(joinWithEdit("// b\n"), "no discriminator", "// a\n");
+});
+
+const prompt = { file: "src/prompts/tools/fixture.md" };
+const handlebars = "{{#if hasPty}}old {{value}}{{else if ready}}ready{{else}}idle{{/if}}{{#unless hidden}}visible{{/unless}}\n";
+const jinja = "{% if hasPty %}old {{value}}{% elif ready %}ready{% else %}idle{% endif %}{% if not hidden %}visible{% endif %}\n";
+
+test("ports exact conditional syntax drift without touching interpolation", () => {
+  fixture(handlebars, handlebars, handlebars.replace("old", "new"), jinja, (run, report) => {
+    run();
+    expect(report()).toMatchObject({ auto: 1, manual: 0, entries: [{ method: "template-syntax",
+      candidate: { anchor: jinja, patched: jinja.replace("old", "new") } }] });
+  }, prompt);
+});
+
+test("an unsupported helper introduced by the old patch remains manual", () => {
+  for (const helper of ["{{format value}}", '{{format "{"}}']) {
+    fixture(handlebars, handlebars, handlebars.replace("old {{value}}", helper), jinja, (run, report) => {
+      expect(run()).not.toContain("autoport (generated");
+      expect(report()).toMatchObject({ auto: 0, manual: 1, entries: [{ reason: "unsupported template syntax" }] });
+    }, prompt);
+  }
+});
+
+test("a repeated translated anchor remains manual", () => {
+  fixture(handlebars, handlebars, handlebars.replace("old", "new"), jinja + jinja, (run, report) => {
+    expect(run()).not.toContain("autoport (generated");
+    expect(report()).toMatchObject({ auto: 0, manual: 1, entries: [{ reason: "not unique" }] });
+  }, prompt);
+});
+
+test("upstream prose drift and a pre-existing translated patch remain manual", () => {
+  for (const [target, reason] of [
+    [jinja.replace("old", "upstream"), "translated anchor missing"],
+    [jinja + jinja.replace("old", "new"), "engine rejected"],
+  ]) {
+    fixture(handlebars, handlebars, handlebars.replace("old", "new"), target, (run, report) => {
+      expect(run()).not.toContain("autoport (generated");
+      expect(report()).toMatchObject({ auto: 0, manual: 1, entries: [{ reason }] });
+    }, prompt);
+  }
+});
+
+test("a relative path that escapes src/prompts does not get template proposals", () => {
+  fixture(handlebars, handlebars, handlebars.replace("old", "new"), jinja, (run, report) => {
+    expect(run()).not.toContain("autoport (generated");
+    expect(report()).toMatchObject({ auto: 0, manual: 1, entries: [{ reason: "conflict" }] });
+  }, { file: "src/prompts/../other/fixture.md" });
+});
+
+test("only a failed round-trip on a touched file rejects the proposal", () => {
+  const marker = "marker from an unchanged but non-revertible entry\n";
+  const extra = { marker, anchor: "old extra edit", patched: "full extra edit body" };
+  for (const [file, auto] of [["src/other.ts", 1], [prompt.file, 0]] as const) {
+    const context = auto ? "" : marker;
+    fixture(handlebars + context, handlebars, handlebars.replace("old", "new"), jinja + context, (run, report) => {
+      run();
+      expect(report()).toMatchObject({ auto, manual: 1 - auto,
+        entries: [auto ? { method: "template-syntax" } : { reason: "engine rejected" }] });
+    }, { ...prompt, extra: { ...extra, file } });
+  }
 });
 
 test("accepts a catalog no-op only when the source line number changes", () => {

@@ -81,12 +81,12 @@ import { createHeadlessCustomUi, CUSTOM_UI_THEME, type HeadlessCustomUi } from "
 import { requiresBlockingAsk } from "../Tools/OMP_Global_Config/agent/extensions/ask-autoselect-guard";
 import { archiveFormHtml, finishArchivedQuestion, updateUnansweredQuestions, type UnansweredReason } from "./unanswered-questions";
 import {
+  InvalidAskDeckError,
   parseAskFormActivity,
   parseAskFormSnapshot,
   type PreparedAskForm,
   prepareAskForm,
   timedOutAskFormData,
-  UnsupportedBooldeckError,
   validateAskFormSubmission,
 } from "./ask-form/server";
 import { ASK_FORM_ACTIVITY_PREFIX } from "./ask-form/types";
@@ -2674,7 +2674,7 @@ export class AgentSessionWrapper {
         try {
           prepared = await prepareAskForm(html, { cwd: this.cwd, signal: opts?.signal });
         } catch (error) {
-          if (error instanceof UnsupportedBooldeckError) throw error;
+          if (error instanceof InvalidAskDeckError) throw error;
           return undefined;
         }
         if (opts?.signal?.aborted) return undefined;

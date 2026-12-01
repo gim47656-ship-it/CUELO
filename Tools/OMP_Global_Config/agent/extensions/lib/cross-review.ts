@@ -2331,7 +2331,7 @@ export interface ProbeResultInput { findingId: string; command: string; exitCode
  * sessionRuns: 호출 세션 branch에 하네스가 남긴 bash·eval 실행 기록. 1라운드는 OBSERVED RUNS로 싣고, 모든 코드 라운드는 checks와 맞는 통과 실행을 기록한다. 저자가 타이핑한 결과가 아니다.
  * checks: 저자가 선언한 정답 기준 명령. 코드 파일을 검토한 체인은 그중 하나가 마지막 수정 뒤 exit 0으로 실행돼야 통과한다.
  */
-export interface ReviewInput { files: string[]; acceptance: string; authors: string[]; highRisk?: boolean; previousReviewId?: string; base?: string; inputs?: string[]; references?: string[]; probeResults?: ProbeResultInput[]; maker?: boolean; userRequest?: ReviewUserRequest; sessionRuns?: readonly SessionRun[]; checks?: string[] }
+export interface ReviewInput { files: string[]; acceptance: string; authors: string[]; highRisk?: boolean; previousReviewId?: string; base?: string; inputs?: string[]; references?: string[]; probeResults?: ProbeResultInput[]; maker?: boolean; userRequest?: ReviewUserRequest; sessionRuns?: readonly SessionRun[]; checks?: string[]; supersedes?: { reviewId: string; reason: string }[] }
 
 interface ReviewUserRequest { messages: readonly string[]; explicit?: readonly string[] }
 
@@ -2634,6 +2634,12 @@ function findingPath(file: string | undefined, reviewed: ReadonlySet<string>, ro
   return named.length === 1 ? named[0] : named.length > 1 ? "unknown" : undefined;
 }
 
+/** The reviewed files a probe verdict binds to: its finding's own file, or every file when the finding names none it can pin. */
+function probeBinding(file: string | undefined, reviewed: ReadonlySet<string>, root: string, all: readonly string[]): string[] {
+  const path = findingPath(file, reviewed, root);
+  return path && path !== "unknown" ? [path] : [...all];
+}
+
 /**
  * 통과를 막는 지적인가. 어느 파일인지 모르는 지적(빈 file, 같은 이름의 검토 경로가 여럿)은 종류·심각도와 관계없이 막는다.
  * 그 밖에는 검토한 파일(체인이 본 경로, root 기준)을 가리키는 blocker·major defect만 막는다. 형식·문체 지적, 증거만 요구하는 지적,
@@ -2793,6 +2799,62 @@ export function chainOf(records: readonly CrossReviewLedgerRecord[], reviewId: s
   return undefined;
 }
 
+/** A still-open review chain this session started over some of the files a new review names. */
+export interface OpenSessionChain {
+  /** The chain's latest round: the id to continue (previousReviewId) or resolve. */
+  tip: string;
+  /** Every round id of the chain; `supersedes` may name any of them. */
+  ids: string[];
+  overlap: string[];
+  checks: string[];
+}
+
+/**
+ * Chains this session opened in `root` that are not closed and reviewed any of `paths`. A chain is closed when its tip
+ * resolved to a pass, its tip can never pass (an unusable reviewer answer), a later review superseded it, or a later
+ * passing resolve of this session covered every overlapping file. 12-01: one core port opened five chains because
+ * each refusal was answered with a fresh review, and every fresh review re-read 20+ files and raised new findings.
+ */
+export function openSessionChains(records: readonly CrossReviewLedgerRecord[], sessionId: string, root: string, paths: ReadonlySet<string>): OpenSessionChain[] {
+  const reviews = records.filter((record): record is CrossReviewRecord => record.type === "cross-review");
+  const superseded = new Set(reviews.flatMap((record) => record.supersedes?.map((item) => item.reviewId) ?? []));
+  const passes = records.filter((record): record is CrossReviewResolveRecord => record.type === "cross-review-resolve" && record.pass);
+  // A later pass counts only from this session's reviews in the same root: a pass in another worktree says nothing about this one.
+  const sameRoot = new Set(reviews.filter((record) => record.sessionId === sessionId && pathKey(record.root) === pathKey(root)).map((record) => record.reviewId));
+  const wanted = new Set([...paths].map(pathKey));
+  const out: OpenSessionChain[] = [];
+  // Every leaf (a round nothing continues) ends one chain, so a round with two continuations yields two chains: an
+  // unusable branch must not hide an open sibling.
+  const continued = new Set(reviews.flatMap((record) => record.previousReviewId ? [record.previousReviewId] : []));
+  for (const leaf of reviews) {
+    if (continued.has(leaf.reviewId) || pathKey(leaf.root) !== pathKey(root)) continue;
+    const chain = chainOf(records, leaf.reviewId);
+    if (!chain || chain[0]!.sessionId !== sessionId) continue;
+    const tip = leaf;
+    const ids = chain.map((record) => record.reviewId);
+    if (!tip.passable || ids.some((id) => superseded.has(id)) || passes.some((record) => record.reviewId === tip.reviewId)) continue;
+    const overlap = [...chainPaths(chain)].filter((path) => wanted.has(pathKey(path)));
+    if (overlap.length === 0) continue;
+    const coveredLater = passes.some((record) => Date.parse(record.ts) > Date.parse(tip.ts) && sameRoot.has(record.reviewId)
+      && overlap.every((path) => record.files.some((file) => pathKey(file.path) === pathKey(path))));
+    if (coveredLater) continue;
+    const checks = acceptedChecks(undefined, chain.flatMap((record) => (record as CheckedRecord).checks ?? []));
+    out.push({ tip: tip.reviewId, ids, overlap, checks });
+  }
+  return out;
+}
+
+function openChainRefusal(open: readonly OpenSessionChain[]): string {
+  const lines = open.map((chain) => `- ${chain.tip} over ${chain.overlap.slice(0, 4).join(", ")}${chain.overlap.length > 4 ? ` and ${chain.overlap.length - 4} more` : ""}`);
+  const checks = [...new Set(open.flatMap((chain) => chain.checks))];
+  return [
+    `This session already has an open review chain over these files:`,
+    ...lines,
+    `A fresh review re-reads every file and raises new findings instead of closing the old ones. Close the chain: fix blocking findings on their paths, run a declared check in bash after your last edit${checks.length > 0 ? ` (${checks.map((check) => `\`${check}\``).join(", ")})` : ""}, then cross_review resolve with reviewId ${open[0]!.tip}; an R1 blocker allows one delta round with previousReviewId.`,
+    `Only when it cannot close (an observed editor needs a reviewer outside the chain, or a blocking finding you can neither fix nor refute any more) start the new review with supersedes:[{reviewId, reason}] naming each chain above.`,
+  ].join("\n");
+}
+
 /** reviewId마다 처음 기록된 늦은 자문 결과(2026-10-29 전 원장에만 있다. 새 기록은 쓰지 않고 읽기만 한다). */
 function lateAdvisories(records: readonly CrossReviewLedgerRecord[]): Map<string, CrossReviewAdvisoryRecord> {
   const out = new Map<string, CrossReviewAdvisoryRecord>();
@@ -2890,7 +2952,7 @@ function describeNext(state: NextState): string {
     parts.push("Close any remaining round-1 findings with evidence.");
   }
   if (state.runFindings > 0 && state.canProbe) {
-    parts.push(`${state.runFindings} finding(s) need a run to settle: run each recipe and submit the verdict-only probe before editing any reviewed file or bound input. Use previousReviewId with probeResults:[{findingId, command, exitCode, output}] (one round; excerpts up to ${MAX_PROBE_OUTPUT_BYTES} bytes each and ${MAX_PROBE_TOTAL_BYTES} total). If you already edited, keep the command and output as resolution evidence instead.`);
+    parts.push(`${state.runFindings} finding(s) need a run to settle: run each recipe and submit the verdict-only probe before editing those findings' files (every reviewed file, for a finding that names none) or any bound input. Use previousReviewId with probeResults:[{findingId, command, exitCode, output}] (one round; excerpts up to ${MAX_PROBE_OUTPUT_BYTES} bytes each and ${MAX_PROBE_TOTAL_BYTES} total). If you already edited them, keep the command and output as resolution evidence instead.`);
   }
   if (state.heldFindings.length > 0) {
     parts.push(`Hold publication for ${state.heldFindings.join(", ")}. The cap does not add a round or close a blocker. Record a checked correction or obtain an independent withdrawal.`);
@@ -3124,7 +3186,24 @@ function readReviewerOutcome(item: ReviewerOutcome, round: number, snapshotDir: 
 /** 라운드 사본 디렉터리에 남기는 그 라운드의 acceptance. 이어지는 라운드가 acceptance를 생략하면 바로 앞 라운드의 것만 이어받는다(원장에는 싣지 않는다). */
 const ACCEPTANCE_FILE = "acceptance.txt";
 
+/**
+ * Round-1 reviews still running in this process, by session and root. The ledger gets a round only after its reviewers
+ * answer, so two concurrent first rounds would both see the same snapshot and both pass the open-chain check.
+ */
+const runningFirstRounds = new Map<string, Set<string>[]>();
+/** Chains whose next round is running in this process: two continuations of one round would fork the chain. */
+const runningContinuations = new Set<string>();
+
 export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: AbortSignal): Promise<ReviewResult> {
+  const admission: { release?: () => void } = {};
+  try {
+    return await reviewRound(input, deps, signal, admission);
+  } finally {
+    admission.release?.();
+  }
+}
+
+async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSignal, admission: { release?: () => void }): Promise<ReviewResult> {
   const now = deps.now ?? (() => new Date());
   const given = [...new Set(input.files.map((file) => file.trim()).filter(Boolean))];
   if (!input.previousReviewId) {
@@ -3154,7 +3233,12 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
     previous = chain.at(-1)!;
     const usedProbe = chain.find((record) => record.probeResults?.length);
     if (!previous.passable) throw new CrossReviewRefusal(`${previous.reviewId} has an unusable reviewer answer and can never pass. Start a new review without previousReviewId.`);
-    if (records.some((record) => record.type === "cross-review" && record.previousReviewId === previous!.reviewId)) throw new CrossReviewRefusal(`${previous.reviewId} already has a round ${previous.round + 1}.`);
+    // Re-read: a continuation that finished since the read above has already released its in-process hold.
+    if (deps.readAll().some((record) => record.type === "cross-review" && record.previousReviewId === previous!.reviewId)) throw new CrossReviewRefusal(`${previous.reviewId} already has a round ${previous.round + 1}.`);
+    if (runningContinuations.has(previous.reviewId)) throw new CrossReviewRefusal(`Round ${previous.round + 1} of ${previous.reviewId} is still running. Wait for its result instead of continuing the chain twice.`);
+    const continuing = previous.reviewId;
+    runningContinuations.add(continuing);
+    admission.release = () => runningContinuations.delete(continuing);
     if (probeRound) {
       if (usedProbe) throw new CrossReviewRefusal(`Round limit: this chain already used its one probe round (${usedProbe.reviewId}).`);
       if (chain.length >= MAX_RECORDED_ROUNDS) throw new CrossReviewRefusal("Round limit: this historical chain is full; close it with cross_review resolve.");
@@ -3229,6 +3313,39 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
     try { pinnedRoot = realpathSync(root); } catch (error) { throw new Error(`references/inputs: repository root ${root} could not be resolved: ${error instanceof Error ? error.message : String(error)}`); }
   }
   if (previous && pathKey(previous.root) !== pathKey(root)) throw new Error(`${previous.reviewId} reviewed ${previous.root}, not ${root}; later rounds must stay in the same repository.`);
+  // 새 체인은 이 세션의 열린 체인을 버리지 못한다: 닫는 길을 알려 주고, 닫을 수 없을 때만 이유와 함께 supersedes로 넘긴다.
+  let supersedes: { reviewId: string; reason: string }[] | undefined;
+  if (!previous) {
+    const named = (input.supersedes ?? []).map((item) => ({ reviewId: item.reviewId?.trim() ?? "", reason: item.reason?.trim() ?? "" }));
+    if (named.some((item) => !item.reviewId || item.reason.length < 10)) throw new CrossReviewRefusal("supersedes needs a reviewId and a reason of at least 10 characters for each chain.");
+    const paths = new Set(targets.targets.map((target) => target.path));
+    const runningKey = `${deps.sessionId}\0${pathKey(root)}`;
+    const keys = new Set([...paths].map(pathKey));
+    const running = runningFirstRounds.get(runningKey) ?? [];
+    if (running.some((held) => [...held].some((path) => keys.has(path)))) {
+      throw new CrossReviewRefusal("Another round-1 review of these files is still running in this session. Wait for its result, then continue or close that chain instead of starting another.");
+    }
+    const open = openSessionChains(deps.readAll(), deps.sessionId, root, paths);
+    // Each entry must identify one open chain: a round shared by two open branches would let one entry drop both while
+    // the ledger records only one of them.
+    const chainsOf = (item: { reviewId: string }) => open.filter((chain) => chain.ids.includes(item.reviewId));
+    const ambiguous = named.filter((item) => chainsOf(item).length > 1);
+    if (ambiguous.length > 0) throw new CrossReviewRefusal(ambiguous.map((item) => `supersedes names ${item.reviewId}, which is shared by open branches ${chainsOf(item).map((chain) => chain.tip).join(", ")}: name each branch tip instead.`).join(" "));
+    const unnamed = open.filter((chain) => !named.some((item) => chain.ids.includes(item.reviewId)));
+    if (unnamed.length > 0) throw new CrossReviewRefusal(openChainRefusal(unnamed));
+    const stray = named.filter((item) => chainsOf(item).length === 0);
+    if (stray.length > 0) throw new CrossReviewRefusal(`supersedes names ${stray.map((item) => item.reviewId).join(", ")}, which is not an open chain of this session over these files. Drop it.`);
+    if (named.length > 0) supersedes = named.map((item) => ({ reviewId: chainsOf(item)[0]!.tip, reason: item.reason }));
+    running.push(keys);
+    runningFirstRounds.set(runningKey, running);
+    admission.release = () => {
+      const left = (runningFirstRounds.get(runningKey) ?? []).filter((held) => held !== keys);
+      if (left.length > 0) runningFirstRounds.set(runningKey, left);
+      else runningFirstRounds.delete(runningKey);
+    };
+  } else if (input.supersedes?.length) {
+    throw new Error("supersedes applies to a new review only, not to a later round of a chain.");
+  }
   const git = (await deps.gitFor?.(root)) ?? "git";
   const skipped: { path: string; reason: string }[] = [];
   let paths = targets.targets.map((target) => target.path);
@@ -3300,9 +3417,12 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
     const filesNow = await currentBlobs(deps.exec, git, root, [...seen.keys()]);
     const inputs = previous.inputs ?? [];
     const inputsNow = await currentInputBlobs(deps.exec, git, root, inputs.map(({ path }) => path));
-    const changed = [...seen].filter(([path, blob]) => filesNow.get(path) !== blob).map(([path]) => path);
+    // Only the probed findings' own files must be unchanged (each verdict binds to its finding's file at resolve): fixing a
+    // different finding first no longer forfeits the probe. Bound inputs stay whole.
+    const probed = new Set(preparedProbes.flatMap((result) => probeBinding(result.finding.file, chainPaths(chain), root, [...seen.keys()])));
+    const changed = [...seen].filter(([path, blob]) => probed.has(path) && filesNow.get(path) !== blob).map(([path]) => path);
     for (const { path } of changedInputs(inputs, inputsNow)) changed.push(path);
-    if (changed.length > 0) throw new CrossReviewRefusal(`A probe round requires unchanged reviewed files and inputs: ${changed.join(", ")}. Use the probe output as resolution evidence instead.`);
+    if (changed.length > 0) throw new CrossReviewRefusal(`A probe round requires the probed findings' files and the bound inputs unchanged: ${changed.join(", ")}. Use the probe output as resolution evidence instead.`);
   } else {
     const before = readSnapshot(codePrevious!.snapshotDir);
     const take = async (path: string): Promise<void> => {
@@ -3585,7 +3705,7 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
     authors, ...(deps.mainModel && authors.some((author) => author.trim().toLowerCase() === "main") ? { mainModel: deps.mainModel } : {}),
     highRisk: input.highRisk === true, triggers: [...triggers].sort(),
     files: reviewedFiles, ...(boundInputs?.length ? { inputs: boundInputs } : {}), skipped, ...(redacted.length > 0 ? { redacted } : {}), reviewers, findings, ...(probeRound ? { probeResults: probeMeta, verdicts } : {}), snapshotDir, passable,
-    ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRuns.length > 0 ? { acceptanceRuns } : {}),
+    ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRuns.length > 0 ? { acceptanceRuns } : {}), ...(supersedes ? { supersedes } : {}),
   };
   if (!deps.append(record)) throw new Error(`The review ran but could not be recorded in the routing ledger (${reviewId}); it cannot be resolved. Re-run it.`);
   // 2026-10-29 전 자문이 앞 라운드에 늦게 붙은 옛 체인의 자문 finding. 이번 라운드 프롬프트의 앞 지적에도 들어갔고, resolve에서 다른 finding처럼 닫아야 한다.
@@ -3725,9 +3845,12 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   for (const [index, probe] of chain.entries()) {
     if (!probe.probeResults?.length || !probe.passable || probe.files.length || !probe.verdicts?.some((v) => v.verdict === "withdrawn")) continue;
     const seen = reviewedBlobs(chain.slice(0, index));
-    if (files.some((file) => seen.get(file.path) !== file.blob)) continue;
     if (probe.inputs?.length && changedInputs(probe.inputs, await currentInputBlobs(deps.exec, git, root, probe.inputs.map((input) => input.path))).length) continue;
     for (const verdict of probe.verdicts) {
+      // A withdrawal binds to its finding's file (all files when the finding names none), so fixing another finding in the
+      // same chain does not void it. 12-01: a refuted pin finding could not close once other files were fixed.
+      const bound = probeBinding(known.get(verdict.id)?.file, reviewedPaths, root, files.map((file) => file.path));
+      if (bound.some((path) => seen.get(path) !== blobs.get(path))) continue;
       if (verdict.verdict === "withdrawn" && probe.probeResults.some((result) => result.findingId === verdict.id)
         && probe.reviewers.some((r) => r.status === "ok" && r.family === findingLane(verdict.id) && r.model === verdict.reviewer))
         withdrawn.add(verdict.id);
@@ -3744,9 +3867,11 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     const observedAt = Date.parse(chain[roundIndex]?.ts ?? "");
     // File times come from the kernel's coarse clock (and 1-2 s units on some filesystems), so an edit made right after the
     // finding was recorded can carry an mtime/ctime slightly before it. The changed blob already proves the content moved.
-    if (!path || path === "unknown" || !original || original === blobs.get(path) || !acceptanceRun ||
-      !(latestChange(root, [path]) + FS_TIME_GRANULARITY_MS >= observedAt && Date.parse(acceptanceRun.startedAt) > observedAt))
-      return "a blocking fix requires a changed blob on the identified finding path and a declared check of that state after the finding";
+    if (!path || path === "unknown" || !original || original === blobs.get(path) || !(latestChange(root, [path]) + FS_TIME_GRANULARITY_MS >= observedAt))
+      return `a blocking fix requires a changed blob on the identified finding path${path && path !== "unknown" && original === blobs.get(path) ? ` (${path} is unchanged since the finding)` : ""}`;
+    // 12-01: a chain was abandoned for a new one when only this step was missing.
+    if (!acceptanceRun || !(Date.parse(acceptanceRun.startedAt) > observedAt))
+      return `${path} changed, but no declared check passed on the current content after the finding: run ${checks.length > 0 ? checks.map((check) => `\`${check}\``).join(" or ") : "a declared check"} in bash (exit 0, after your last edit), then resolve this chain again`;
   };
   const chainIds = new Set(chain.map((record) => record.reviewId));
   const state = new Map<string, CrossReviewResolution>();

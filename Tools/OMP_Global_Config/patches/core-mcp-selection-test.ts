@@ -346,7 +346,7 @@ writeFileSync(spawnLog, "");
 if (liveMountNotices) {
 	const controls = await open({ selection: "per-request", judge: judgeBy(byRequest), launch: true });
 	try {
-		assert.ok(controls.mcpManager, "the session has MCP, so upstream would register o2ctl mcp");
+		assert.ok(controls.mcpManager, "the session has MCP, so o2ctl mcp is registered");
 		const bash = controls.session.getToolByName("bash");
 		const run = async (id: string, command: string) => {
 			const result = await bash.execute(id, { command, cwd: work });
@@ -354,8 +354,11 @@ if (liveMountNotices) {
 		};
 		const services = await run("services-help", "o2ctl services --help");
 		check("[0a] o2ctl services remains callable", /o2ctl services (?:ls|list)/.test(services), services);
+		const help = await run("o2ctl-help", "o2ctl --help");
+		check("[0b] Bash registers the o2ctl MCP namespace (opened 12-01)", /o2ctl mcp mount/.test(help), help);
 		const mcp = await run("mcp-list", "o2ctl mcp list");
-		check("[0b] Bash does not register the o2ctl MCP namespace", /unknown namespace `mcp`/.test(mcp), mcp);
+		// A served list names the configured fixture servers; an error, an empty reply or an unknown namespace does not.
+		check("[0c] o2ctl mcp list is served and lists the configured servers", /docs-stub/.test(mcp) && /user-stub/.test(mcp) && !/unknown namespace `mcp`/.test(mcp), mcp);
 	} finally {
 		await controls.session.dispose();
 		await controls.mcpManager?.disconnectAll();

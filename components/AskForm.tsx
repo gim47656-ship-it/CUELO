@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { AskFormDeck } from "./AskFormDeck";
+import { MermaidBlock } from "./MermaidBlock";
 import { type ActivityThrottle, createActivityThrottle } from "@/lib/ask-form/activity-throttle";
 import {
   type AskFieldState,
@@ -175,6 +177,13 @@ function ContextBlock({ block, id }: { block: Exclude<AskFormBlock, { kind: "fie
       );
     case "image":
       return <FormImage src={block.src} alt={block.alt} />;
+    case "mermaid":
+      return (
+        <div className="ask-form-mermaid">
+          <MermaidBlock code={block.source} />
+          <pre className="ask-form-mermaid-fallback" tabIndex={0}>{block.source}</pre>
+        </div>
+      );
   }
 }
 
@@ -411,6 +420,9 @@ export function AskForm({
   const model: AskFormModel = request.form;
   const [states, setStates] = useState<AskFieldState[]>(() => initialFormState(model));
   const statesRef = useRef(states);
+  const cards = model.cards;
+  const [verdicts, setVerdicts] = useState<(boolean | undefined)[]>([]);
+  const verdictsRef = useRef(verdicts);
   const [showErrors, setShowErrors] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const onActivityRef = useRef(onActivity);
@@ -428,7 +440,7 @@ export function AskForm({
     throttleRef.current = createActivityThrottle(() => {
       const current = requestRef.current;
       seq += 1;
-      onActivityRef.current?.(current, formatAskFormActivity(editor, seq, formDataFromState(current.form, statesRef.current)));
+      onActivityRef.current?.(current, formatAskFormActivity(editor, seq, formDataFromState(current.form, statesRef.current, verdictsRef.current)));
     }, ACTIVITY_INTERVAL_MS);
   }
   useEffect(() => () => throttleRef.current?.cancel(), []);
@@ -441,13 +453,21 @@ export function AskForm({
     if (requestRef.current.timeout && onActivityRef.current) throttleRef.current?.notify();
   }, []);
 
-  const data = formDataFromState(model, states);
+  const updateVerdict = (index: number, verdict: boolean | undefined) => {
+    const copy = verdictsRef.current.slice();
+    copy[index] = verdict;
+    verdictsRef.current = copy;
+    setVerdicts(copy);
+    if (requestRef.current.timeout && onActivityRef.current) throttleRef.current?.notify();
+  };
+
+  const data = formDataFromState(model, states, verdicts);
   const errors = showErrors ? formErrors(model, data) : {};
   const hasErrors = Object.keys(errors).length > 0;
 
   const submit = () => {
     if (sending) return;
-    const submitted = formDataFromState(model, statesRef.current);
+    const submitted = formDataFromState(model, statesRef.current, verdictsRef.current);
     const found = formErrors(model, submitted);
     if (Object.keys(found).length > 0) {
       setShowErrors(true);
@@ -525,6 +545,15 @@ export function AskForm({
               </section>
             );
           })}
+          {!!cards?.length && (
+            <AskFormDeck
+              cards={cards}
+              verdicts={verdicts}
+              disabled={sending}
+              onVerdict={updateVerdict}
+              renderBlock={(block, index) => block.kind === "field" ? null : <ContextBlock key={index} block={block} id={`${uid}-deck-${index}`} />}
+            />
+          )}
         </div>
       </div>
 

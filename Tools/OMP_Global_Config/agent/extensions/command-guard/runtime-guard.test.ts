@@ -106,18 +106,35 @@ function createGuardHarness(
   };
 }
 
-test("the eval tool origin blocks publication and review tools without blocking direct Bash commands", async () => {
+test("an eval parent blocks publication and review tools; a Bash parent (19.4.0 tool commands) and a direct call do not", async () => {
   const harness = createGuardHarness();
+  await harness.emit("tool_call", { toolName: "eval", toolCallId: "eval-cell", input: { language: "js", code: "1" } });
   for (const toolName of ["git_finalize", "git_integrate", "cross_review", "slop_check", "deploy_verify"]) {
     const call = { toolName, toolCallId: "shell:cmd:0", input: {} };
     expect(await harness.emit("tool_call", { ...call, parentToolCallId: "eval-cell" })).toMatchObject({
       block: true, reason: expect.stringContaining("[EvalGateGuard]"),
     });
+    // 19.4.0 bash.ts passes its own call ID to tool commands typed in Bash.
+    expect(await harness.emit("tool_call", { ...call, parentToolCallId: "bash-call" })).toBeUndefined();
     expect(await harness.emit("tool_call", call)).toBeUndefined();
   }
   expect(await harness.emit("tool_call", {
     toolName: "artifact_search", toolCallId: "shell:cmd:1", parentToolCallId: "eval-cell", input: {},
   })).toBeUndefined();
+});
+
+test("an eval ID survives the call's end, a call dispatched under eval passes the origin on, and the set drops the oldest past 1000", async () => {
+  const harness = createGuardHarness();
+  const gate = (parentToolCallId: string) => harness.emit("tool_call", { toolName: "git_integrate", toolCallId: `g-${parentToolCallId}`, parentToolCallId, input: {} });
+  await harness.emit("tool_call", { toolName: "eval", toolCallId: "e0", input: { language: "js", code: "1" } });
+  await harness.emit("tool_execution_end", { toolName: "eval", toolCallId: "e0", isError: false, result: { content: [] } });
+  expect(await gate("e0")).toMatchObject({ block: true });
+  // eval -> bash -> git_integrate: the bash call carries the eval origin.
+  await harness.emit("tool_call", { toolName: "bash", toolCallId: "b0", parentToolCallId: "e0", input: { command: "true" } });
+  expect(await gate("b0")).toMatchObject({ block: true });
+  for (let index = 1; index <= 1000; index++) await harness.emit("tool_call", { toolName: "eval", toolCallId: `e${index}`, input: { language: "js", code: "1" } });
+  expect(await gate("e0")).toBeUndefined();
+  expect(await gate("e1000")).toMatchObject({ block: true });
 });
 
 test("the retired check-output hint does not append text to a Bash failure", async () => {

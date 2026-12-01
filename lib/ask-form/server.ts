@@ -12,7 +12,7 @@ import {
   isArrayChoice as coreIsArrayChoice,
   textValue as coreTextValue,
 } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
-import { type FormField, type HtmlForm, parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
+import { type FormBlock, type FormField, type HtmlForm, parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 import { loadMedia as loadFormImage, MAX_MEDIA_BYTES as MAX_FORM_IMAGE_BYTES, svgMedia, type Media as FormMedia } from "./media";
 import { ASK_FORM_ORDERED_ACTIVITY_TAG, type AskFormBlock, type AskFormData, type AskFormModel, type AskFormValue } from "./types";
 
@@ -24,11 +24,7 @@ export interface PreparedAskForm {
   model: AskFormModel;
 }
 
-export class UnsupportedBooldeckError extends Error {
-  constructor() {
-    super("Web ask forms do not support <booldeck>. Use standard radio or checkbox fields instead.");
-  }
-}
+export class InvalidAskDeckError extends Error {}
 
 function dataUri(media: FormMedia): string {
   return `data:${media.mime};base64,${Buffer.from(media.bytes).toString("base64")}`;
@@ -44,7 +40,12 @@ export async function prepareAskForm(
   options: { cwd: string; signal?: AbortSignal; omitMedia?: boolean },
 ): Promise<PreparedAskForm> {
   const form = parseHtmlForm(html);
-  if (form.cards?.length) throw new UnsupportedBooldeckError();
+  if (form.cards.length) {
+    const names = new Set(form.cards.map(({ name }) => name));
+    if (names.has("") || names.size !== form.cards.length || form.hidden.length || form.fields.some(({ name }) => name)) {
+      throw new InvalidAskDeckError("A <booldeck> needs uniquely named cards and cannot contain other named fields.");
+    }
+  }
   const fields = form.fields.filter((field) => field.name);
   const indexOf = new Map<FormField, number>(fields.map((field, index) => [field, index]));
   let pictureBytes = 0;
@@ -60,10 +61,9 @@ export async function prepareAskForm(
     }
   };
 
-  const sections: AskFormModel["sections"] = [];
-  for (const section of form.sections) {
+  const prepareBlocks = async (input: FormBlock[]): Promise<AskFormBlock[]> => {
     const blocks: AskFormBlock[] = [];
-    for (const block of section.blocks) {
+    for (const block of input) {
       switch (block.kind) {
         case "field": {
           const index = indexOf.get(block.field);
@@ -82,22 +82,24 @@ export async function prepareAskForm(
           if (options.omitMedia) break;
           blocks.push({ kind: "image", alt: block.alt, src: await resolvePicture(() => svgMedia(block.markup)) });
           break;
-        case "mermaid":
-          blocks.push({ kind: "pre", text: block.source });
-          break;
         default:
           blocks.push(block);
       }
     }
-    sections.push({ title: section.title, blocks });
-  }
-  return { form, model: { sections, fields, hidden: form.hidden } };
+    return blocks;
+  };
+
+  const sections: AskFormModel["sections"] = [];
+  for (const { title, blocks } of form.sections) sections.push({ title, blocks: await prepareBlocks(blocks) });
+  const cards: NonNullable<AskFormModel["cards"]> = [];
+  for (const card of form.cards) cards.push({ ...card, blocks: await prepareBlocks(card.blocks) });
+  return { form, model: { sections, cards, fields, hidden: form.hidden } };
 }
 
 /** Core defaults: hidden pairs, preselected options and prefilled text. */
 export function defaultAskFormData(prepared: PreparedAskForm): AskFormData {
   // Core defaults come from ordinary fields and hidden inputs, never swipe answers.
-  return coreDefaultFormData(prepared.form) as AskFormData;
+  return coreDefaultFormData(prepared.form);
 }
 
 /**
@@ -124,6 +126,11 @@ export function validateAskFormSubmission(
     const error = coreFieldError(field, value);
     if (error) problems.push(`${field.name}: ${error}`);
     if (value !== undefined) setOwn(data, field.name, value);
+  }
+  for (const { name } of prepared.form.cards) {
+    const value = getOwn(submitted, name);
+    if (typeof value === "boolean") setOwn(data, name, value);
+    else if (value !== undefined) problems.push(`${name}: wrong value`);
   }
   return problems.length > 0 ? { error: `Invalid answers (${problems.join("; ")})` } : { data };
 }

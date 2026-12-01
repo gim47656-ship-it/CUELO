@@ -746,6 +746,92 @@ pre, code {
   margin-top: 3px;
 }
 
+.ask-form-deck {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.ask-form-deck-progress {
+  color: var(--text);
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 600;
+  margin: 0;
+}
+.ask-form-deck-hint {
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  margin: 0;
+}
+.ask-form-deck-card-viewport {
+  overflow-x: clip;
+}
+.ask-form-deck-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  touch-action: pan-y pinch-zoom;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ask-form-deck-card {
+    translate: var(--ask-deck-drag, none);
+  }
+}
+.ask-form-deck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ask-form-deck-actions > button,
+.ask-form-deck-previous {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.ask-form-deck-actions > button {
+  background: var(--seed-color-bg-neutral-weak);
+  font-weight: 600;
+}
+.ask-form-deck-actions > button[data-skip],
+.ask-form-deck-previous {
+  background: transparent;
+  font-weight: 400;
+}
+.ask-form-deck-previous {
+  justify-self: start;
+}
+.ask-form-deck-actions > button:enabled:hover,
+.ask-form-deck-previous:enabled:hover {
+  background: var(--bg-hover);
+}
+.ask-form-deck-actions > button:enabled:active,
+.ask-form-deck-previous:enabled:active,
+.ask-form-deck-actions > button[aria-pressed="true"] {
+  background: var(--seed-color-bg-neutral-weak-pressed);
+}
+.ask-form-deck-actions > button:disabled,
+.ask-form-deck-previous:disabled {
+  color: var(--seed-color-fg-disabled);
+  cursor: not-allowed;
+}
+.ask-form-mermaid-fallback {
+  display: none;
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--seed-font-size-t3-static);
+  color: var(--text);
+}
+.ask-form-mermaid:has(.mermaid-block-error) .ask-form-mermaid-fallback {
+  display: block;
+}
+
 /* Code block: one filled surface; the header is a darker fill step, no seam. */
 .markdown-code-block {
   position: relative;

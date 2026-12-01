@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 import { defaultFormData, formAnswers } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
 import { archiveFormHtml, finishArchivedQuestion, updateUnansweredQuestions, type UnansweredQuestion } from "./unanswered-questions";
+import { prepareAskForm, validateAskFormSubmission } from "./ask-form/server";
 
 const form = `<form><img src="data:image/png;base64,AAAAAAAA"><svg><text>private-art</text></svg><input type=hidden name=token value=hidden-secret><fieldset><legend>Which sample?</legend><label><input type=radio name=choice value=private-id checked>North</label><label><input type=radio name=choice value=south>South</label></fieldset><label>Note<input type=password name=secret value=private-default></label></form>`;
 test("archives only visible questions/options; a late reply starts blank and returns the option label", () => {
@@ -17,6 +18,44 @@ test("archives only visible questions/options; a late reply starts blank and ret
   expect(defaultFormData(stored).q1).toBeUndefined();
   expect(formAnswers(stored, { q1: "1", q2: "later" })).toEqual([
     { name: "q1", question: "Which sample?", answer: "South" }, { name: "q2", question: "Note", answer: "later" },
+  ]);
+});
+
+test("a reopened swipe deck retains its cards, wording, and safe context, without defaults or picture sources", async () => {
+  const html = archiveFormHtml(parseHtmlForm(`<form>
+    <p>Review the diagrams</p><input type="hidden" name="token" value="hidden-secret">
+    <booldeck yes="Keep" no="Drop">
+      <card name="a" yes="Keep &quot;A&quot;">
+        <h3>Use <strong>flow A</strong>?</h3><ol><li>First</li></ol>
+        <table><tr><th>Mode</th></tr><tr><td>Fast</td></tr></table>
+        <pre class="mermaid">flowchart TD; A["File: keep both versions?"]</pre>
+        <pre class="mermaid">flowchart TD
+          A@{ img: "https://example.org/private-diagram.png", label: "A" }</pre>
+        <pre class="mermaid">flowchart TD; A["&lt;img src='assets/private-local.png'&gt;"]</pre>
+        <pre class="mermaid">flowchart TD; A["&lt;img src='data:image/png;base64,AAAA'&gt;"]</pre>
+        <img src="data:image/png;base64,AAAA"><svg><text>private-art</text></svg>
+      </card>
+      <card name="__proto__"><img src="/private.jpg" alt="Use the sample?"></card>
+    </booldeck></form>`));
+  expect(html).not.toMatch(/data:|AAAA|private-|private\.jpg|hidden-secret|<img|<svg/);
+  const prepared = await prepareAskForm(html, { cwd: process.cwd(), omitMedia: true });
+  const cards = prepared.model.cards;
+  if (!cards) throw new Error("Expected a reopened deck");
+  expect(cards.map(({ name, yes, no, blocks }) => [name, yes, no, blocks.map(({ kind }) => kind)])).toEqual([
+    ["a", 'Keep "A"', "Drop", ["text", "list", "table", "mermaid", "pre", "pre", "pre"]],
+    ["__proto__", "Keep", "Drop", ["text"]],
+  ]);
+  expect(cards[0].blocks[0]).toEqual({
+    kind: "text", heading: true, spans: [{ text: "Use " }, { text: "flow A", style: "strong" }, { text: "?" }],
+  });
+  expect(cards[0].blocks[3]).toEqual({ kind: "mermaid", source: 'flowchart TD; A["File: keep both versions?"]' });
+  expect(cards[0].blocks.slice(4)).toEqual(Array.from({ length: 3 }, () => ({ kind: "pre", text: "[media]" })));
+  expect(Object.keys(defaultFormData(prepared.form))).toEqual([]);
+  const answer = validateAskFormSubmission(prepared, { a: false });
+  if ("error" in answer) throw new Error(answer.error);
+  expect(formAnswers(prepared.form, answer.data)).toEqual([
+    { name: "a", question: "Use flow A?", answer: "Drop" },
+    { name: "__proto__", question: "Use the sample?", answer: "" },
   ]);
 });
 

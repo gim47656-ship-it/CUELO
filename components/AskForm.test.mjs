@@ -98,3 +98,44 @@ test("the auto-submit hint appears only when the request has a timeout", async (
   assert.equal((await render(HTML)).includes("currently in the form"), false);
   assert.match(await render(HTML, { timeout: 120_000, expiresAt: Date.now() + 120_000 }), /If you do not respond in 120s, the values currently in the form are submitted/);
 });
+
+test("the first card offers the supplied directions, skip, and a Mermaid preview", async () => {
+  const html = await render(`<form><booldeck yes="Keep" no="Drop">
+    <card name="a"><p>First example</p><pre class="mermaid">flowchart TD; A--&gt;B</pre></card>
+    <card name="b">Second example</card>
+  </booldeck></form>`);
+  assert.match(html, /role="status"[^>]*>Card 1 of 2</);
+  assert.match(html, /First example/);
+  assert.doesNotMatch(html, /Second example/);
+  assert.match(html, /aria-pressed="false"[^>]*><span aria-hidden="true">← <\/span>Drop</);
+  assert.match(html, /aria-pressed="false"[^>]*>Keep<span aria-hidden="true"> →/);
+  assert.match(html, /data-skip=""[^>]*>Skip</);
+  assert.match(html, /class="mermaid-block mermaid-block-loading"/);
+  assert.match(html, /class="ask-form-mermaid-fallback"[^>]*>flowchart TD; A--&gt;B<\/pre>/);
+  assert.match(html, /Submit answer/);
+});
+
+test("empty deck cards do not display their internal answer names as questions", async () => {
+  const html = await render('<form><booldeck><card name="Approve deployment?"></card></booldeck></form>');
+  assert.match(html, /Card 1 of 1/);
+  assert.doesNotMatch(html, /Approve deployment/);
+});
+
+// 덱 답의 경로: 터치 스와이프 판정과, 카드별 판정이 제출 데이터가 되는 변환. 방향을 뒤집거나 건너뜀을 답으로 만들면 여기서 걸린다.
+const { swipeVerdict } = await jiti.import("./AskFormDeck.tsx");
+const { formDataFromState, initialFormState } = await jiti.import("../lib/ask-form/answers.ts");
+
+test("a touch swipe answers right as yes, left as no, and a short or vertical drag answers nothing", () => {
+  assert.equal(swipeVerdict(80, 5), true);
+  assert.equal(swipeVerdict(-80, 5), false);
+  assert.equal(swipeVerdict(30, 0), undefined);
+  assert.equal(swipeVerdict(60, 90), undefined);
+});
+
+test("deck verdicts submit as named booleans and a skipped card is omitted", async () => {
+  const { model } = await prepareAskForm(`<form><booldeck>
+    <card name="a"><p>First</p></card><card name="b"><p>Second</p></card><card name="c"><p>Third</p></card>
+  </booldeck></form>`, { cwd: process.cwd() });
+  const verdicts = [swipeVerdict(80, 0), swipeVerdict(-80, 0), swipeVerdict(10, 0)];
+  assert.deepEqual(formDataFromState(model, initialFormState(model), verdicts), { a: true, b: false });
+});

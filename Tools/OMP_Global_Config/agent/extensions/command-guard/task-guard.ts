@@ -924,9 +924,12 @@ const EVAL_GATE_REASON =
   "eval 셀 데드라인(30~300s)이 먼저 끝나면 셀이 실패 처리되어 도구 반환값(커밋 SHA·reviewId)을 잃습니다. " +
   "eval 밖에서 직접 호출하세요. 명령으로 제공되는 도구는 bash에서 실행하세요.";
 
-/** OMP carries the enclosing eval or kernel-tool ID through nested tool dispatch. */
-export function matchBlockedEvalGateOrigin(event: { toolName: string; parentToolCallId?: string }): string | undefined {
-  return event.parentToolCallId !== undefined && EVAL_GATE_TOOL_NAME.test(event.toolName) ? EVAL_GATE_REASON : undefined;
+/**
+ * OMP carries the enclosing tool's call ID through nested tool dispatch. Since 19.4.0 a Bash tool command (`git_integrate`
+ * typed in bash) also carries its bash call ID, so only a parent that is an eval call counts: Bash has no cell deadline.
+ */
+export function matchBlockedEvalGateOrigin(event: { toolName: string; parentToolCallId?: string }, evalCallIds: ReadonlySet<string>): string | undefined {
+  return event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId) && EVAL_GATE_TOOL_NAME.test(event.toolName) ? EVAL_GATE_REASON : undefined;
 }
 const GATE_MEMBER = `(?:\\.\\s*|\\[\\s*["'\`])(?:${EVAL_GATE_TOOL_NAMES})(?![\\w$])(?:["'\`]\\s*\\])?`;
 const EVAL_GATE_TOOL_PATTERNS = [

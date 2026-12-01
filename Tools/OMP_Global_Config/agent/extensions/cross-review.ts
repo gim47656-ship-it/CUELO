@@ -374,6 +374,7 @@ export interface CrossReviewParams {
   resolutions?: { id: string; status: string; evidence: string }[];
   unreviewedAcknowledgements?: { path: string; evidence: string }[];
   checks?: string[];
+  supersedes?: { reviewId: string; reason: string }[];
 }
 
 /** 진행 알림을 받는 도구 update 콜백(core의 onUpdate와 같은 모양). review는 reviewer 상태를 보낸다. */
@@ -409,7 +410,7 @@ export async function executeCrossReview(
       files: params.files ?? [], acceptance: params.acceptance ?? "", authors: params.authors ?? [],
       highRisk: params.highRisk, previousReviewId: params.previousReviewId, base: params.base, inputs: params.inputs, references: params.references, probeResults: params.probeResults, maker: sub,
       userRequest: params.previousReviewId ? undefined : collectReviewRequest(ctx, sub),
-      sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []), checks: params.checks,
+      sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []), checks: params.checks, supersedes: params.supersedes,
     };
     return runReview(input, { ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths) }, signal);
   }
@@ -440,7 +441,7 @@ export default function crossReview(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
-    description: "Read rule://cross-review-procedure first. action: review|resolve. Review files are relative to the session cwd, not the Git root: from a subfolder omit its prefix. Review marker, high-risk, or size-triggered changes; acceptance, checks (acceptance check commands, declared on review) and authors (model selectors; subagents own family, not main). A code chain passes only after a reviewed check ran in bash with exit 0 after the last edit. Delta: previousReviewId only for an R1 blocker. One verdict-only probe before changing reviewed files or bound inputs: previousReviewId + probeResults. base: first committed round. inputs bind pass; references=context. Sends code to reviewer providers. Main-only resolve: reviewId + resolutions[{id,status:fixed|refuted|limit,evidence}] for blocking findings.",
+    description: "Read rule://cross-review-procedure first. action: review|resolve. Review files are relative to the session cwd, not the Git root: from a subfolder omit its prefix. Review marker, high-risk, or size-triggered changes; acceptance, checks (acceptance check commands, declared on review) and authors (model selectors; subagents own family, not main). A code chain passes only after a reviewed check ran in bash with exit 0 after the last edit. Delta: previousReviewId only for an R1 blocker. One verdict-only probe before changing the probed findings' files (all reviewed files for a finding naming none) or bound inputs: previousReviewId + probeResults. base: first committed round. inputs bind pass; references=context. Sends code to reviewer providers. Main-only resolve: reviewId + resolutions[{id,status:fixed|refuted|limit,evidence}] for blocking findings. Close your open chain instead of starting another over the same files; supersedes[{reviewId,reason}] only when it cannot close.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),
@@ -456,6 +457,7 @@ export default function crossReview(pi: ExtensionAPI): void {
       resolutions: z.array(z.object({ id: z.string(), status: z.string(), evidence: z.string() })).optional(),
       unreviewedAcknowledgements: z.array(z.object({ path: z.string(), evidence: z.string() })).optional(),
       checks: z.array(z.string()).optional(),
+      supersedes: z.array(z.object({ reviewId: z.string(), reason: z.string() })).optional(),
     }) as never,
     async execute(_id, params, signal, onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;

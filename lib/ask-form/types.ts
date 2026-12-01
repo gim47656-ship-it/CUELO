@@ -1,9 +1,10 @@
 import type { FormField, FormSpan } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
+import type { HtmlFormValue } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
 
 export type { ChoiceField, FormField, FormSpan, TextField } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 
 /** Submitted value of one control, as the core's `HtmlFormValue` defines it. */
-export type AskFormValue = string | number | string[];
+export type AskFormValue = HtmlFormValue;
 
 /** Answers by control `name` (the core's `HtmlFormData`). */
 export type AskFormData = Record<string, AskFormValue>;
@@ -17,6 +18,7 @@ export type AskFormBlock =
   | { kind: "text"; spans: FormSpan[]; heading: boolean }
   | { kind: "list"; items: FormSpan[][]; ordered: boolean }
   | { kind: "pre"; text: string }
+  | { kind: "mermaid"; source: string }
   | { kind: "table"; rows: FormSpan[][][]; headerRows: number }
   | { kind: "image"; src: string | null; alt: string }
   | { kind: "field"; index: number };
@@ -26,12 +28,21 @@ export interface AskFormSection {
   blocks: AskFormBlock[];
 }
 
+export interface AskFormCard {
+  name: string;
+  yes: string;
+  no: string;
+  blocks: AskFormBlock[];
+}
+
 /**
- * JSON form model the server sends to the browser: the parsed `<form>` with named fields only.
+ * JSON form model the server sends to the browser: the parsed `<form>` with named controls and cards.
  * It carries text spans and values, never markup, so nothing the model wrote reaches the DOM as HTML.
  */
 export interface AskFormModel {
   sections: AskFormSection[];
+  /** Present on deck requests. Older form payloads have only sections and fields. */
+  cards?: AskFormCard[];
   /** Named fields in document order; `AskFormBlock` `field` blocks point here. */
   fields: FormField[];
   hidden: [name: string, value: string][];

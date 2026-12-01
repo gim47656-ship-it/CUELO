@@ -159,6 +159,8 @@ describe("helper per-attempt usage ledger", () => {
         if (mode === "off") Reflect.set(globalThis, policyKey, () => ({}));
         else if (mode === "absent") Reflect.deleteProperty(globalThis, policyKey);
         plan = Array.from({ length: 2 * batches }, () => "review");
+        // Each pass is an independent first round in one session; an earlier pass's chain would be an open chain over round.ts.
+        rmSync(ledgerPath, { force: true });
         const before = judge.mock.calls.length;
         judge.mockResolvedValue(effort === "medium" ? null : { raw: effort, effort, probabilities: [1, 0, 0, 0], level: 0 });
         const result = await ask(() => executeCrossReview({

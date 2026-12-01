@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
-import { fieldContexts, fieldQuestions } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
-import { spansText, type HtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
+import { cardQuestion, fieldContexts, fieldQuestions } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
+import { spansText, type FormBlock, type FormSpan, type HtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { maskSecrets } from "./upkeep/sessions";
 
@@ -14,9 +14,71 @@ const lifetime = 30 * 86_400_000;
 // Disk failure must not strand a dialog or make an admitted answer retryable. Flush on next access.
 const pendingCleanup = new Map<string, Map<string, UnansweredReason | "answered">>();
 
+const archiveText = (text: string) => /\bdata:[^,\s]*,/i.test(text) ? "[media]" : maskSecrets(text);
+const escapeArchiveText = (text: string) => Bun.escapeHTML(archiveText(text));
+
+const DIAGRAM_MEDIA = [
+  /\bdata:[^,\s]*,|(?:https?|file):\/|\/\//i,
+  /@\{[^}]*\b(?:img|image)["']?\s*:|\burl\s*\(/i,
+  /(?:<|&lt;|#60;)\s*(?:img|image|picture|source|video|audio|embed|object|iframe)\b/i,
+];
+
+function archiveSpans(spans: FormSpan[]): string {
+  const plain = spansText(spans);
+  const masked = archiveText(plain);
+  if (masked !== plain) return Bun.escapeHTML(masked);
+  return spans.map(({ text, style }) => {
+    const inner = Bun.escapeHTML(text).replace(/\n/g, "<br>");
+    return style ? `<${style}>${inner}</${style}>` : inner;
+  }).join("");
+}
+
+function archiveBlock(block: FormBlock): string {
+  switch (block.kind) {
+    case "text":
+      return block.heading ? `<h3>${archiveSpans(block.spans)}</h3>` : `<p>${archiveSpans(block.spans)}</p>`;
+    case "pre": return `<pre>${escapeArchiveText(block.text)}</pre>`;
+    case "mermaid":
+      // Diagram source can reference media as well as describe an ordinary chart.
+      return DIAGRAM_MEDIA.some(pattern => pattern.test(block.source))
+        ? "<pre>[media]</pre>"
+        : `<pre class="mermaid">${escapeArchiveText(block.source)}</pre>`;
+    case "list": {
+      const tag = block.ordered ? "ol" : "ul";
+      return `<${tag}>${block.items.map(spans => `<li>${archiveSpans(spans)}</li>`).join("")}</${tag}>`;
+    }
+    case "table":
+      return `<table>${block.rows.map((row, index) => {
+        const tag = index < block.headerRows ? "th" : "td";
+        return `<tr>${row.map(spans => `<${tag}>${archiveSpans(spans)}</${tag}>`).join("")}</tr>`;
+      }).join("")}</table>`;
+    default: return "";
+  }
+}
+
+function archiveDeck(form: HtmlForm): string {
+  const intro = form.sections.map(({ title, blocks }) =>
+    (title.length ? `<h3>${archiveSpans(title)}</h3>` : "") + blocks.map(archiveBlock).join(""),
+  ).join("");
+  const usedNames = new Set(form.cards.map(card => card.name));
+  let alias = 0;
+  const cards = form.cards.map(card => {
+    let name = card.name;
+    if (archiveText(name) !== name) {
+      do { name = `q${++alias}`; } while (usedNames.has(name));
+    }
+    // Media isn't archived, but an image-only question still needs its visible caption.
+    const question = card.blocks.some(block => block.kind === "text") ? "" : cardQuestion(card);
+    const caption = question && question !== card.name ? `<p>${escapeArchiveText(question)}</p>` : "";
+    return `<card name="${Bun.escapeHTML(name)}" yes="${escapeArchiveText(card.yes)}" no="${escapeArchiveText(card.no)}">${caption}${card.blocks.map(archiveBlock).join("")}</card>`;
+  }).join("");
+  return `<form>${intro}<booldeck>${cards}</booldeck></form>`;
+}
+
 // Rebuild from the visible form, never its source attributes, URLs, hidden fields, defaults or answers.
 export function archiveFormHtml(form: HtmlForm): string {
-  const text = (s: string) => Bun.escapeHTML(/\bdata:[^,\s]*,/i.test(s) ? "[media]" : maskSecrets(s));
+  if (form.cards.length) return archiveDeck(form);
+  const text = escapeArchiveText;
   const questions = fieldQuestions(form);
   const contexts = fieldContexts(form);
   const rows: string[] = [];

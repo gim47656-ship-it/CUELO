@@ -454,6 +454,8 @@ export interface CrossReviewRecord {
   passable: boolean;
   /** Read-only advisory outcome from the old record format. */
   advisory?: CrossReviewAdvisoryOutcome;
+  /** A new chain started while this session's earlier chains over the same files were still open: their tips and why they could not close. */
+  supersedes?: { reviewId: string; reason: string }[];
 }
 
 export interface CrossReviewResolution {

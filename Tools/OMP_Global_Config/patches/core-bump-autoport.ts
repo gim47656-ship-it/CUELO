@@ -19,7 +19,7 @@ type State = Candidate & { status: string; selection: number };
 type Issue = { index: number; file: string; oldFile: string; status: string; identity: string; hunks: { text: string }[] };
 type Survey = { old: string; new: string; anchors: { issues: Issue[] } };
 type Snapshot = { entries: Candidate[]; files: string[]; state: State[] };
-type Proposal = { candidate: Candidate; discriminator: string; method: "merge" | "catalog-source-line-move" | "minified-advisor-identifier" };
+type Proposal = { candidate: Candidate; discriminator: string; method: "merge" | "catalog-source-line-move" | "minified-advisor-identifier" | "template-syntax" };
 type Result = Issue & ({ status: "manual"; reason: string; detail: string } | { status: "auto" } & Proposal);
 
 function command(args: string[], env?: NodeJS.ProcessEnv, ok = [0]) {
@@ -158,6 +158,27 @@ function recurringNoop(entry: State, oldText: string, next: string): { text: str
   }
 }
 
+function translateConditionals(text: string) {
+  let unsupported = false;
+  const path = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+  const translated = text.replace(/\{\{\{[\s\S]*?\}\}\}|\{\{([\s\S]*?)\}\}|\{\{/g, (tag: string, body: string | undefined, offset: number) => {
+    const expression = body?.trim();
+    if (expression && text[offset - 1] !== "\\" && text[offset - 1] !== "{") {
+      if (expression === "/if" || expression === "/unless") return "{% endif %}";
+      if (expression === "else") return "{% else %}";
+      const condition = /^(#if|#unless|else[ \t]+if)[ \t]+(.+)$/.exec(expression);
+      if (condition && path.test(condition[2])) {
+        const keyword = condition[1] === "#if" ? "if" : condition[1] === "#unless" ? "if not" : "elif";
+        return `{% ${keyword} ${condition[2]} %}`;
+      }
+      if (path.test(expression)) return tag;
+    }
+    unsupported = true;
+    return tag;
+  });
+  return unsupported ? undefined : translated;
+}
+
 function pickDiscriminator(text: string, old: string, oldApplied: string, merged: string, anchor: string, oldNoop?: string) {
   const acceptable = (line: string) => line.length >= 8 && line.length <= 160 && once(text, line) &&
     !old.includes(line) && !oldApplied.includes(line) && once(merged, line);
@@ -182,6 +203,7 @@ function propose(issue: Issue, entry: State, base: string, oldApplied: string, n
   const manual = (reason: string, detail: string): Result => ({ ...issue, status: "manual", reason, detail });
   if (!once(base, entry.anchor) || !once(oldApplied, entry.patched)) return manual("not unique", "Old anchor or old applied region does not occur exactly once");
   const noop = recurringNoop(entry, base, next);
+  let method: Proposal["method"] = noop?.method ?? "merge";
   let anchor: string, patched: string, merged: string;
   if (noop) {
     anchor = patched = noop.text;
@@ -195,21 +217,39 @@ function propose(issue: Issue, entry: State, base: string, oldApplied: string, n
     const paths = ["ours", "base", "theirs"].map(name => join(work, name));
     [ours, base, next].forEach((text, i) => writeFileSync(paths[i], text));
     const merge = command(["git", "merge-file", "-p", "--", ...paths], undefined, Array.from({ length: 128 }, (_, i) => i));
-    if (merge.status) return manual("conflict", "Three-way merge conflicts in the isolated entry");
-    merged = merge.output;
-    const change = delta(entry.anchor, entry.patched);
-    // Re-identify the verbatim delta with bounded context in the old anchor; never
-    // infer a new replacement from a clean merge alone (e.g. an absorbed sub-edit).
-    const start = Math.max(0, change.start - 40), end = Math.min(entry.anchor.length, change.end + 40);
-    anchor = entry.anchor.slice(start, end);
-    patched = entry.anchor.slice(start, change.start) + change.added + entry.anchor.slice(change.end, end);
-    if (!once(next, anchor) || !once(merged, patched)) return manual("not unique", "Verbatim old delta with context or its merged result does not occur exactly once");
-    if (next.replace(anchor, () => patched) !== merged || merged === next) return manual("conflict", "Merged result is not exactly the uniquely located old byte delta");
-    if (next.includes(patched)) return manual("engine rejected", "The engine's applied marker is already present outside the intended edit");
+    if (merge.status) {
+      if (!entry.file.startsWith("src/prompts/") || !entry.file.endsWith(".md") || entry.file.split("/").includes("..")) {
+        return manual("conflict", "Three-way merge conflicts in the isolated entry");
+      }
+      const translatedAnchor = translateConditionals(entry.anchor);
+      const translatedPatch = translateConditionals(entry.patched);
+      if (translatedAnchor === undefined || translatedPatch === undefined) return manual("unsupported template syntax", "Old anchor or patch contains an unsupported Handlebars tag");
+      if (translatedAnchor === entry.anchor) return manual("conflict", "No supported conditional tags changed in the old anchor");
+      if (!next.includes(translatedAnchor)) return manual("translated anchor missing", "The new prompt does not contain the exact translated anchor");
+      if (!once(next, translatedAnchor)) return manual("not unique", "The translated template anchor occurs more than once");
+      if (next.includes(translatedPatch)) return manual("engine rejected", "The translated patched text is already present");
+      anchor = translatedAnchor;
+      patched = translatedPatch;
+      merged = next.replace(anchor, () => patched);
+      method = "template-syntax";
+    } else {
+      merged = merge.output;
+      const change = delta(entry.anchor, entry.patched);
+      // Re-identify the verbatim delta with bounded context in the old anchor; never
+      // infer a new replacement from a clean merge alone (e.g. an absorbed sub-edit).
+      const start = Math.max(0, change.start - 40), end = Math.min(entry.anchor.length, change.end + 40);
+      anchor = entry.anchor.slice(start, end);
+      patched = entry.anchor.slice(start, change.start) + change.added + entry.anchor.slice(change.end, end);
+      if (!once(next, anchor) || !once(merged, patched)) return manual("not unique", "Verbatim old delta with context or its merged result does not occur exactly once");
+      if (next.replace(anchor, () => patched) !== merged || merged === next) return manual("conflict", "Merged result is not exactly the uniquely located old byte delta");
+      if (next.includes(patched)) return manual("engine rejected", "The engine's applied marker is already present outside the intended edit");
+    }
   }
-  const discriminator = pickDiscriminator(next, base, oldApplied, merged, anchor, noop && entry.anchor);
+  const discriminator = pickDiscriminator(next, base, oldApplied, merged, anchor, noop && entry.anchor) ??
+    (method === "template-syntax" ? anchor.match(/\{% (?:if |elif )[^%{}]+ %\}/g)?.find(tag =>
+      once(next, tag) && !base.includes(tag) && !oldApplied.includes(tag) && once(merged, tag)) : undefined);
   if (!discriminator) return manual("no discriminator", "No stable new-only discriminator occurs exactly once before and after the edit");
-  return { ...issue, status: "auto", discriminator, method: noop?.method ?? "merge", candidate: { file: entry.file, marker: patched, anchor, patched } };
+  return { ...issue, status: "auto", discriminator, method, candidate: { file: entry.file, marker: patched, anchor, patched } };
 }
 
 type Auto = Extract<Result, { status: "auto" }>;
@@ -258,21 +298,19 @@ function validate(output: string, ports: Auto[], oldRoot: string, newRoot: strin
       }
     } else if (JSON.stringify(state) !== JSON.stringify(next.state[index])) throw new Error(`Unrelated candidate selection changed: ${index}`);
   }
-  const probeFile = "src/registry/agent-registry.ts";
-  const files = [...new Set([...old.files, ...next.files, probeFile])];
+  const files = [...new Set(ports.map(port => relative(targetDir(newRoot), resolve(targetDir(newRoot), port.candidate.file))))];
   const trial = mkdtempSync(join(work, "roundtrip-"));
   try {
     const script = join(trial, "trial.mjs");
-    writeFileSync(script, output);
     for (const [tag, root, state] of [["old", oldRoot, oldCheck.state], ["new", newRoot, newCheck.state]] as const) {
       const target = join(trial, tag);
-      copyTargets(root, target, files);
-      const skip = state.flatMap((s, i) => unresolved.has(s.status) ? [i] : []);
-      if (tag === "new" && skip.length) {
-        // The engine intentionally refuses partial apply. Remove just the unresolved
-        // entries after constructing every candidate in this disposable trial script.
-        writeFileSync(script, instrument(output, `for (const i of ${JSON.stringify(skip.reverse())}) EDITS.splice(i, 1);\n${directRun}`));
-      }
+      const scope = targetDir(root);
+      const touched = new Set(files.map(file => resolve(scope, file)));
+      copyTargets(root, target, [...files, "src/registry/agent-registry.ts"]);
+      const selected = state.flatMap((s, i) => touched.has(resolve(scope, s.file)) && !unresolved.has(s.status) ? [i] : []);
+      // Replay all resolved edits sharing the proposed files, not just the new alternates.
+      // Unrelated pre-existing round-trip failures must not veto those proposals.
+      writeFileSync(script, instrument(output, `const selected = ${JSON.stringify(selected)}.map(i => EDITS[i]);\nEDITS.splice(0, EDITS.length, ...selected);\n${directRun}`));
       runEngine(script, target, join(trial, `home-${tag}`));
       runEngine(script, target, join(trial, `home-${tag}`), "--check");
       if (tag === "old" && !sameTargets(oldApplied, target, files)) throw new Error("Old patched bytes changed");
