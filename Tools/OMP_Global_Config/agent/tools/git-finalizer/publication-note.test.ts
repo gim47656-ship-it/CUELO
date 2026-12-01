@@ -55,7 +55,7 @@ describe("publicationNote", () => {
     expect(await publicationNote(root, sha, false, exec)).toContain("비공개 파일만 바꿨다");
   });
 
-  test("공개 파일이 바뀐 커밋은 공개 미러 CI 하나만 기다리라고 알린다", async () => {
+  test("공개 파일이 바뀐 커밋은 게시 실행을 먼저, 실패하면 즉시 보고한 뒤 성공해야 공개 미러 CI를 기다리라고 알린다", async () => {
     const root = await mirroredRepository();
     await put(root, "src/app.ts", "export const x = 1;\n");
     await put(root, "doc/record.md", "# record 2\n");
@@ -63,6 +63,23 @@ describe("publicationNote", () => {
     const note = await publicationNote(root, sha, false, exec);
     expect(note).toContain("공개 파일 1개");
     expect(note).toContain("공개 미러 CI");
+    // 2026-12-01 게시 실행이 실패했는데 공개 CI만 기다려 놓친 사고를 고정한다.
+    expect(note).toContain(`gh run list -w "Publish public mirror" --commit ${sha} --json databaseId`);
+    expect(note).toContain("gh run view <id> --log-failed");
+    expect(note).not.toContain("게시 실행(Publish public mirror)과 웹 릴리스는 기다리지 않는다");
+    expect(note.indexOf("Publish public mirror")).toBeLessThan(note.indexOf("공개 미러 CI를 run id로"));
+    expect(note.indexOf("즉시")).toBeLessThan(note.indexOf("성공한 뒤에만"));
+  });
+
+  test("origin이 GitHub이면 조회 명령에 비공개 저장소를 -R로 적는다", async () => {
+    const root = await mirroredRepository();
+    git(root, ["remote", "add", "origin", "https://github.com/owner/public-repo.git"]);
+    git(root, ["remote", "set-url", "--push", "origin", "https://github.com/owner/private-repo.git"]);
+    await put(root, "src/app.ts", "export const x = 2;\n");
+    const sha = await commit(root, "public change");
+    const note = await publicationNote(root, sha, false, exec);
+    expect(note).toContain(`gh run list -R owner/private-repo -w "Publish public mirror" --commit ${sha}`);
+    expect(note).toContain("gh run view <id> -R owner/private-repo --log-failed");
   });
 
   test("비공개 파일을 지운 커밋은 비공개로, 게시 기준 파일을 바꾼 커밋은 공개로 본다", async () => {
@@ -97,7 +114,11 @@ describe("publicationNote", () => {
     const root = await mirroredRepository();
     await put(root, "HANDOFF.md", "# handoff 3\n");
     const sha = await commit(root, "private");
-    expect(await publicationNote(root, sha, true, exec)).toContain("판정하지 않았다");
+    const note = await publicationNote(root, sha, true, exec);
+    expect(note).toContain("판정하지 않았다");
+    expect(note).toContain(`--commit ${sha}`);
+    expect(note).toContain("gh run view <id> --log-failed");
+    expect(note).not.toContain("게시 실행(Publish public mirror)과 웹 릴리스는 기다리지 않는다");
   });
 
   test("공개 미러가 없는 저장소에는 안내를 붙이지 않는다", async () => {
@@ -109,5 +130,25 @@ describe("publicationNote", () => {
     await put(root, "a.txt", "a\n");
     const sha = await commit(root, "plain");
     expect(await publicationNote(root, sha, false, exec)).toBeUndefined();
+  });
+
+  test(".finalize-checks.json의 public-notes 검사는 CHANGELOG·README를 고르고 금지어를 거절한다", async () => {
+    const repoRoot = join(import.meta.dir, "../../../../..");
+    const config = JSON.parse(await Bun.file(join(repoRoot, ".finalize-checks.json")).text());
+    const check = config.checks.find((entry: { name: string }) => entry.name === "public-notes");
+    expect(check.command).toEqual(["node", "bin/ci-local.mjs", "public-notes"]);
+    expect(check.paths).toEqual(expect.arrayContaining(["CHANGELOG.md", "README.md", ".github/scripts/public-notes-scan.py"]));
+    // git_finalize는 이 명령을 후보 트리 루트에서 돌린다. 같은 명령을 임시 트리에서 그대로 돌려 통과와 거절을 본다.
+    const tree = await mkdtemp(join(tmpdir(), "omp-public-notes-"));
+    roots.push(tree);
+    await put(tree, "bin/ci-local.mjs", await Bun.file(join(repoRoot, "bin/ci-local.mjs")).text());
+    await put(tree, ".github/scripts/public-notes-scan.py", await Bun.file(join(repoRoot, ".github/scripts/public-notes-scan.py")).text());
+    const run = () => Bun.spawnSync({ cmd: check.command, cwd: tree, stdout: "pipe", stderr: "pipe" });
+    await put(tree, "CHANGELOG.md", "# Changelog\n\n새 기능을 추가했다.\n");
+    expect(run().exitCode).toBe(0);
+    await put(tree, "CHANGELOG.md", "# Changelog\n\nGemini 연동을 추가했다.\n");
+    const refused = run();
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout.toString()).toContain("CHANGELOG.md:3: model name");
   });
 });

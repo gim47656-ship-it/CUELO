@@ -51,6 +51,21 @@
       "command": ["node", "bin/ci-local.mjs", "harness-core"]
     },
     {
+      "name": "public-notes",
+      "paths": [
+        ".finalize-checks.json",
+        ".github/scripts/public-notes-scan.py",
+        ".github/workflows/ci.yml",
+        "bin/ci-local.mjs",
+        "bun.lock",
+        "CHANGELOG.md",
+        "package.json",
+        "README.md",
+        "Tools/OMP_Global_Config/patches/apply-core-patch.mjs"
+      ],
+      "command": ["node", "bin/ci-local.mjs", "public-notes"]
+    },
+    {
       "name": "app",
       "paths": [
         ".finalize-checks.json",

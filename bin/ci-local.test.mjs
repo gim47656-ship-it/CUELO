@@ -130,9 +130,12 @@ test("finalize config selects only affected suites, or all suites for shared CI 
   assert.equal(version, 1);
   const selected = (...paths) => checks.filter((check) => paths.some((file) => check.paths.some((pattern) =>
     pattern.endsWith("/") ? file.startsWith(pattern) : file === pattern))).map((check) => check.name);
-  const all = ["harness-extensions", "harness-core", "app"];
+  const all = ["harness-extensions", "harness-core", "public-notes", "app"];
   assert.deepEqual(checks.map((check) => check.command), all.map((suite) => ["node", "bin/ci-local.mjs", suite]));
-  assert.deepEqual(selected("doc/history/x.md", "HANDOFF.md", "README.md", "CHANGELOG.md", "docs/harness.md"), []);
+  assert.deepEqual(selected("doc/history/x.md", "HANDOFF.md", "docs/harness.md"), []);
+  assert.deepEqual(selected("README.md"), ["public-notes"]);
+  assert.deepEqual(selected("CHANGELOG.md"), ["public-notes"]);
+  assert.deepEqual(selected(".github/scripts/public-notes-scan.py"), ["public-notes", "app"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/agent/extensions/x.ts"), ["harness-extensions"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/patches/core-example-test.ts"), ["harness-extensions", "harness-core"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/patches/apply-core-patch.mjs"), all);

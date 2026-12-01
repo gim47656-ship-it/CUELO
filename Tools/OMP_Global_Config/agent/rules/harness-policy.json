@@ -6,7 +6,7 @@
     "meaning": "two-role-types-never-a-mandatory-two-agent-dispatch",
     "autoThinkingCeilingConfigPath": "providers.autoThinkingMaxEffort",
     "main": {
-      "kind": "coordinator-only-no-repo-file-writes-under-the-swarm-default-owner-of-undelegated-work-only-when-thin-main-is-off",
+      "kind": "coordinator-writes-directly-only-small-work-per-agent-workflow-small-criterion-owner-of-larger-undelegated-work-only-when-thin-main-is-off",
       "modelConfigPath": "modelRoles.default",
       "thinkingConfigPath": "defaultThinkingLevel",
       "thinkingMode": "auto",
@@ -73,7 +73,7 @@
     "overlappingWritableResources": "merge-the-slices-under-one-owner-or-main-orders-the-execution",
     "highRiskException": "routing.high-risk-serial-order-overrides-any-overlap",
     "cheapValidation": "cheap-deterministic-isolated-checks-may-overlap-main-review",
-    "routineScope": "in-routine-one-maker-investigates-edits-validates-and-repairs-with-ordered-steps-and-main-judges-the-evidence-main-writes-no-repo-file-unless-thin-main-is-off",
+    "routineScope": "in-routine-one-maker-investigates-edits-validates-and-repairs-with-ordered-steps-and-main-judges-the-evidence-main-writes-only-small-work-within-the-direct-criterion-unless-thin-main-is-off",
     "convergedIntegrationChecks": "when-several-makers-converge-on-one-execution-path-main-names-one-of-those-owners-to-run-the-combined-check-never-a-new-role",
     "strategySelection": {
       "choose": "choose-the-cheapest-uncertainty-reducing-check-order-from-current-evidence-see-rule://subagent"
@@ -86,10 +86,10 @@
   },
   "maxConcurrencyConfigPath": "task.maxConcurrency",
   "mainLane": {
-    "ownershipScope": "coordinates-delegated-slices-and-writes-no-repo-file-by-default-a-path-or-check-main-holds-exists-only-under-the-thin-main-off-escape-see-implementationOwnership.reworkRouting.mainTakeover",
-    "dispatchBehavior": "main-orchestrates-briefs-approves-adjudicates-resolves-finalizes-and-reports-and-routes-all-implementation-and-record-writing-to-makers-see-implementationOwnership.noOverlap",
-    "directImplementation": "not-allowed-by-default-thin-main-strict-blocks-repo-writes-only-the-per-session-thin-main-off-escape-allows-it-see-implementationOwnership.mainDirectImplementation-and-noOverlap",
-    "routineExecution": "routine-work-also-goes-to-one-maker-with-ordered-steps-main-judges-the-reported-evidence-without-rereading-the-work",
+    "ownershipScope": "coordinates-delegated-slices-and-writes-directly-only-small-work-per-agent-workflow-direct-criterion-a-larger-path-or-check-main-holds-exists-only-under-the-thin-main-off-escape-see-implementationOwnership.reworkRouting.mainTakeover",
+    "dispatchBehavior": "main-orchestrates-briefs-approves-adjudicates-resolves-finalizes-and-reports-and-does-small-work-itself-per-agent-workflow-direct-criterion-routing-larger-implementation-and-record-writing-to-makers-see-implementationOwnership.noOverlap",
+    "directImplementation": "small-work-only-thin-main-small-blocks-larger-gated-and-shell-repo-writes-the-per-session-thin-main-off-escape-allows-everything-see-implementationOwnership.mainDirectImplementation-and-noOverlap",
+    "routineExecution": "small-work-within-the-agent-workflow-direct-criterion-is-done-by-main-other-routine-work-goes-to-one-maker-with-ordered-steps-main-judges-the-reported-evidence-without-rereading-the-work",
     "delegatedImplementation": "never-duplicate",
     "concurrencyScope": "subagent-slots-exclude-main-lane",
     "resultDelivery": "auto-delivered-no-polling",
@@ -584,10 +584,10 @@
       }
     },
     "swarmDefault": {
-      "decision": "2026-12-01-user-decision-main-is-a-light-orchestrator-inside-the-agent-concept-default-switched-to-thin-main-strict-per-session-escape-thin-main-off",
-      "source": "agent/extensions/thin-main.ts-default-level-strict-when-no-session-entry-and-no-env-OMP_THIN_MAIN-0-or-off-forces-off",
+      "decision": "2026-12-01-user-decision-main-is-a-light-orchestrator-inside-the-agent-concept-default-switched-to-thin-main-strict-then-2026-12-01-small-work-direct-default-thin-main-small-per-session-escape-thin-main-off",
+      "source": "agent/extensions/thin-main.ts-default-level-small-when-no-session-entry-and-no-env-OMP_THIN_MAIN-0-or-off-forces-off-strict-blocks-all",
       "mainMay": ["user-dialogue", "split-and-brief", "approve-pre-edit-checkpoints", "accept", "cross_review-resolve", "git_finalize", "git_integrate", "deploy-and-update-commands-that-write-no-repo-file", "routing_verdict", "report", "read-only-lookup"],
-      "mainNever": "write-any-repo-file-including-HANDOFF.md-and-doc-history-records-those-go-to-the-maker-that-did-the-work-or-a-record-maker",
+      "mainNever": "write-outside-the-small-direct-criterion-larger-gated-high-risk-or-shell-written-changes-and-a-makers-own-doc-history-record-go-to-a-maker",
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
         "explorerAndLight": "NORMAL_DEEPSEEK",
@@ -606,12 +606,12 @@
     },
     "routine": {
       "default": true,
-      "implementation": "maker",
+      "implementation": "maker-except-small-work-within-the-agent-workflow-direct-criterion-which-main-does-itself",
       "mainPass": "one-maker-investigates-edits-runs-focused-validation-and-repairs-with-ordered-steps-and-main-issues-the-verdict",
       "boundedResearch": "the-slice-maker-or-an-explorer-maker-on-the-light-tier-never-a-separate-mandatory-research-hop",
-      "mainDirectImplementation": "not-allowed-by-default-only-under-the-thin-main-off-escape",
+      "mainDirectImplementation": "small-work-only-see-rule-agent-workflow-direct-criterion-everything-under-the-thin-main-off-escape",
       "mainDirectReadOnlyLookup": "allowed-reads-and-searches-only",
-      "childDispatch": "one-maker-with-ordered-steps-by-default-more-than-one-only-for-genuinely-independent-slices-main-never-does-the-work-itself-unless-thin-main-is-off",
+      "childDispatch": "one-maker-with-ordered-steps-by-default-more-than-one-only-for-genuinely-independent-slices-main-does-only-small-work-itself-within-the-direct-criterion-or-everything-when-thin-main-is-off",
       "noOverlap": "see-implementationOwnership.noOverlap-one-owner-per-path-and-check",
       "escalationBeforeDelegation": "two-or-more-genuinely-independent-owners-or-any-large-or-high-risk-trigger-means-reclassify-to-large-or-high-risk-and-split-before-dispatch-never-a-mid-path-handoff",
       "reviewer": "none-below-the-cross-review-gate-the-gated-opposite-family-verifier-applies-see-routing.swarmDefault",
@@ -633,7 +633,7 @@
         "oversized-assignment"
       ],
       "paddingAllowed": false,
-      "mainMayImplementASlice": "no-by-default-only-under-the-thin-main-off-escape-and-dispatching-no-child-for-that-path",
+      "mainMayImplementASlice": "only-small-work-within-the-direct-criterion-or-under-the-thin-main-off-escape-and-dispatching-no-child-for-that-path",
       "reviewRouting": {
         "independentOnly": {
           "reviewer": "none",

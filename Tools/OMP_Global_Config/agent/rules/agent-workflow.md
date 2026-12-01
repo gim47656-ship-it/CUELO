@@ -24,9 +24,11 @@ description: Delegation, jobs, character routing, reports.
 
 ## 역할과 위임
 
-Main은 **조율자**다: 사용자 대화, 작업 분할과 브리프, 편집 전 승인, 최종 수용, `cross_review` resolve, `git_finalize`·`git_integrate`, 배포, 보고를 맡고 저장소 파일은 쓰지 않는다. Maker는 원인 조사, 범위 안 설계, 구현, 자기 검증, 그 조각의 `doc/history`·`HANDOFF.md` 기록까지 맡는다. 발주와 모델 선택은 `rule://subagent`를 따른다. 사용자 선택 모델이나 실행 중 모델을 지시 없이 바꾸거나 폐지한 역할을 되살리지 않는다.
+Main은 **조율자**다: 사용자 대화, 작업 분할과 브리프, 편집 전 승인, 최종 수용, `cross_review` resolve, `git_finalize`·`git_integrate`, 배포, 보고를 맡고 작은 일만 직접 쓴다(아래 「Main 직접 처리 기준」). Maker는 원인 조사, 범위 안 설계, 구현, 자기 검증, 그 조각의 `doc/history`·`HANDOFF.md` 기록까지 맡는다. 발주와 모델 선택은 `rule://subagent`를 따른다. 사용자 선택 모델이나 실행 중 모델을 지시 없이 바꾸거나 폐지한 역할을 되살리지 않는다.
 
-**swarm 기본값(2026-12-01 사용자 결정):** 「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」 요청에 따라 `/thin-main strict`가 기본이다(`extensions/thin-main.ts`: 세션 항목과 환경변수가 없으면 strict, `OMP_THIN_MAIN=0`·`off`는 끔). strict에서 Main의 파일 쓰기는 도구가 막는다. 세션에서만 `/thin-main off`로 풀 수 있고, 이때만 Main의 직접 처리가 허용된다.
+**Main 직접 처리 기준(정본, 2026-12-01 사용자 결정):** swarm 기본값 「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」(2026-12-01)에 이어 「지금 작은일도 너무 Main 이안하고 위임하고있으니까 좀문제가되는거같음」(2026-12-01)이라는 지적에 따라 기본 단계는 `/thin-main small`이다(`extensions/thin-main.ts`: 세션 항목과 환경변수가 없으면 small, `OMP_THIN_MAIN=0`·`off`는 끔, `strict`는 전부 막음). small에서 Main이 도구로 직접 쓰는 것은 (1) 문서·CHANGELOG·HANDOFF(md·txt·`doc/`·작업 기록 데이터), (2) 커밋 안 된 코드 변경이 2파일·30줄 이하이고 `cross_review` 대상(3파일째 이상, marker, 고위험, 루트 검사 설정)이 아닌 설정 값·버전·코드 수정이다. 3파일째·31줄째·게이트/고위험 파일·셸이나 eval로 하는 저장소 쓰기는 도구가 막고 Maker 발주를 안내한다. 이보다 큰 일은 Maker 1명(`steps`)이 맡고, resolve·`git_finalize`는 항상 Main이 한다. `/thin-main off`는 세션에서만 전부 푼다.
+
+small 판정의 알려진 한계(보수적으로 막는 쪽이 아니면 모두 수용한 한계): 커밋 안 된 파일을 다시 쓰면 기존 diff와 새 diff를 둘 다 세어 과다 계산한다(막는 쪽). 줄 순서만 바꾼 write는 0줄로 센다. edit 본문의 빈 줄은 세지 않는다. 동시에 나가는 호출은 직렬화하지 않아 같은 예산을 함께 볼 수 있다. edit의 삭제 줄 수는 `N.=M` 범위 형태만 센다. 예산은 워크트리 전체의 커밋 안 된 비문서 변경을 센다.
 
 | 모드 | 적용 기준 | 실행과 검수 |
 |---|---|---|

@@ -12,7 +12,7 @@ const corePackage = "@oh-my-pi/pi-coding-agent";
 const patchCommand = [process.execPath, "patches/apply-core-patch.mjs"];
 const coreVersionPattern = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?";
 const coreVersion = new RegExp(`^${coreVersionPattern}$`);
-const suites = ["harness-extensions", "harness-core", "app"];
+const suites = ["harness-extensions", "harness-core", "public-notes", "app"];
 const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
 // Keep small runners serial. On larger hosts, overlapping many disk-backed SDK and git
 // fixtures can exhaust the five-second test budget even with no other suite running.
@@ -284,6 +284,12 @@ async function main(args) {
       const start = performance.now();
       console.log(`\n=== CI local: ${suite} ===`);
       try {
+        // The public release-notes scan needs no dependency install, so it runs before the install step.
+        if (suite === "public-notes") {
+          await run(["python3", ".github/scripts/public-notes-scan.py", root], root, env, signal);
+          console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
+          continue;
+        }
         if (!sourcePrepared) {
           // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
           // cache, so this install may use the cache git_finalize keeps between candidates.
@@ -310,7 +316,7 @@ async function main(args) {
       } catch (error) {
         process.exitCode = signal.aborted ? 128 + osConstants.signals[signal.reason.signal] : 1;
         console.error(`=== ${suite}: failed (${((performance.now() - start) / 1000).toFixed(1)}s): ${error.message} ===`);
-        if (!sourcePrepared || signal.aborted) break;
+        if ((!sourcePrepared && suite !== "public-notes") || signal.aborted) break;
       }
     }
   } finally {

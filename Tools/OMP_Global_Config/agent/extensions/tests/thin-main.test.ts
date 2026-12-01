@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolResultMessage } from "@oh-my-pi/pi-ai";
@@ -124,7 +124,7 @@ test("default strict denies the first filesystem write without a Git worktree an
     const manager = await SessionManager.open(transcript, dir, undefined, { initialCwd: dir });
     const main = harness(dir, manager);
     expect(await main.input("/thin-main strict", "extension")).toBeUndefined();
-    await main.command("status");
+    await main.command("strict");
     expect(main.notices.at(-1)).toBe("Thin Main is STRICT for this session.");
     expect(await main.call("write", { path: "first.ts" })).toMatchObject({ block: true });
     expect(await main.input("/thin-main strict")).toEqual({ action: "handled" });
@@ -439,4 +439,147 @@ test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, 
     auth?.close();
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("default SMALL: Main edits docs and tiny code directly; larger, gated and shell writes go to a Maker; off and strict still work", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-")));
+  try {
+    const cwd = join(dir, "work");
+    mkdirSync(cwd);
+    git(cwd, "init", "-q");
+    const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd });
+    const main = harness(cwd, manager);
+    await main.command("status");
+    expect(main.notices.at(-1)).toBe("Thin Main is SMALL for this session.");
+    expect(main.start()).toContain("Thin Main is SMALL");
+    const edit = (path: string, body = "PUT 1.=1:\n+x") => main.call("edit", { input: `[${path}#ABCD]\n${body}` });
+    // (a) docs, CHANGELOG, HANDOFF and version bumps without any size limit
+    for (const path of ["CHANGELOG.md", "HANDOFF.md", "doc/history/x.json"]) {
+      expect(await main.call("write", { path, content: lines(80) })).toBeUndefined();
+    }
+    expect(await edit("README.md", lines(80))).toBeUndefined();
+    writeFileSync(join(cwd, "package.json"), '{ "version": "1.0.0" }\n');
+    git(cwd, "add", "package.json");
+    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+    writeFileSync(join(cwd, "package.json"), '{ "version": "1.0.1" }\n');
+    expect(await main.call("write", { path: "package.json", content: '{ "version": "1.0.2" }\n' })).toBeUndefined();
+    git(cwd, "add", "package.json");
+    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "bump");
+    // (b) small non-gated code
+    writeFileSync(join(cwd, "a.ts"), lines(10));
+    expect(await main.call("write", { path: "a.ts", content: lines(10) })).toBeUndefined();
+    writeFileSync(join(cwd, "b.ts"), lines(5));
+    expect(await main.call("write", { path: "b.ts", content: lines(5) })).toBeUndefined();
+    // (c) 3rd file, 31st line, gate marker, shell and apply-style writes are refused with Maker guidance
+    expect(await main.call("write", { path: "c.ts", content: lines(1) })).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
+    expect((await main.call("write", { path: "a.ts", content: lines(30) }))?.reason).toContain("limit 2 files, 30 lines");
+    expect((await main.call("write", { path: "a.ts", content: "const k = process.kill(1);\n" }))?.reason).toContain("gate marker");
+    for (const [tool, input] of [["bash", { command: "printf x > a.ts" }], ["eval", { code: 'Path("a.ts").write_text("x")' }], ["ast_edit", {}], ["resolve", {}]] as const) {
+      expect(await main.call(tool, input)).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
+    }
+    expect(await main.call("edit", { input: "PUT 1.=1:\n+x" })).toMatchObject({ block: true });
+    expect((await main.call("lsp", { action: "rename_file" }))?.block).toBe(true);
+    expect((await main.call("draft", { output: "r.md" }))?.block).toBe(true);
+    expect((await main.call("edit", { input: "[a.ts#ABCD]\nCUT 1.=200" }))?.reason).toContain("limit 2 files, 30 lines");
+    expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(undefined);
+    const a16 = lines(16);
+    writeFileSync(join(cwd, "a.ts"), a16);
+    git(cwd, "add", "a.ts");
+    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a16");
+    expect(await main.call("write", { path: "a.ts", content: a16.replace("v0 = 0", "v0 = 9") })).toBeUndefined();
+    writeFileSync(join(cwd, "m.ts"), "const k = process.kill(1);\nconst z = 1;\n");
+    git(cwd, "add", "m.ts");
+    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "m");
+    expect((await main.call("edit", { input: "[m.ts#ABCD]\nCUT 1.=1" }))?.reason).toContain("gate marker");
+    expect(await main.call("git_finalize")).toBeUndefined();
+    expect(await main.call("write", { path: "local://note.md" })).toBeUndefined();
+    // already-gated uncommitted code stops further code edits
+    writeFileSync(join(cwd, "a.ts"), lines(60));
+    expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(true);
+    // (d) strict and off keep their meaning
+    await main.command("strict");
+    expect((await main.call("write", { path: "README.md", content: "x" }))?.block).toBe(true);
+    await main.command("off");
+    expect(await main.call("write", { path: "c.ts", content: lines(90) })).toBeUndefined();
+    await main.command("small");
+    expect(main.notices.at(-1)).toBe("Thin Main is SMALL for this session.");
+    process.env.OMP_THIN_MAIN = "off";
+    const fresh = harness(cwd, await SessionManager.open(join(dir, "fresh.jsonl"), dir, undefined, { initialCwd: cwd }));
+    expect(await fresh.call("write", { path: "c.ts", content: lines(90) })).toBeUndefined();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL outside a Git worktree allows docs but refuses code writes", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-nogit-")));
+  try {
+    const main = harness(dir, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: dir }));
+    expect(await main.call("write", { path: "note.md", content: "x" })).toBeUndefined();
+    expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(true);
+    // A publication candidate exports GIT_DIR; the probes must still locate the repository from cwd only.
+    // The candidate run also uses a Korean git locale, whose "not a git repository" text the guard must not depend on.
+    const prior = process.env.GIT_DIR;
+    const locale = { LC_ALL: process.env.LC_ALL, LANGUAGE: process.env.LANGUAGE };
+    process.env.GIT_DIR = ".git";
+    process.env.LC_ALL = "ko_KR.UTF-8";
+    process.env.LANGUAGE = "ko";
+    try {
+      expect(await main.call("write", { path: "note.md", content: "x" })).toBeUndefined();
+      expect((await main.call("write", { path: "a.ts", content: "x" }))?.reason).toContain("outside a readable Git worktree");
+    } finally {
+      if (prior === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = prior;
+      for (const [name, value] of Object.entries(locale)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL refuses shell sinks inside the worktree (R1-ANT-1, R1-OAI-1) and keeps outside sinks and read-only commands", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-sink-")));
+  try {
+    const cwd = join(dir, "work");
+    mkdirSync(cwd);
+    git(cwd, "init", "-q");
+    const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
+    for (const command of ["echo x > out.log", "printf x | tee verification.log", "echo x >> notes.txt", "echo x >| a.log", `echo x > ${cwd}/abs.log`, "echo x > ../work/back.log", "echo x > $HOME/x", "touch a.ts"]) {
+      expect(await main.call("bash", { command })).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
+    }
+    for (const command of [`echo x > ${dir}/outside.log`, "echo x > /tmp/thin-small-sink.txt", "git status 2>&1 >/dev/null", "bun test x | tee /tmp/thin.log", "git diff --stat"]) {
+      expect(await main.call("bash", { command })).toBeUndefined();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL doc allowance needs a realpath inside the worktree (R1-OAI-3)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-doc-")));
+  try {
+    const cwd = join(dir, "work");
+    const other = join(dir, "other");
+    mkdirSync(cwd);
+    mkdirSync(other);
+    git(cwd, "init", "-q");
+    symlinkSync(other, join(cwd, "notes"));
+    appendFileSync(join(cwd, ".git", "info", "exclude"), "notes\n");
+    const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
+    expect(await main.call("write", { path: "HANDOFF.md", content: "x" })).toBeUndefined();
+    for (const path of ["notes/HANDOFF.md", "../other/README.md", join(other, "README.md"), "/tmp/thin-small-outside.md"]) {
+      expect(await main.call("write", { path, content: "x" })).toMatchObject({ block: true, reason: expect.stringContaining("outside the repository worktree") });
+    }
+    expect(await main.call("edit", { input: "[../other/README.md#ABCD]\nPUT 1.=1:\n+x" })).toMatchObject({ block: true });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL refuses a Main edit of .finalize-checks.json (R1-ANT-2) and charges a rewrite of a dirty file conservatively (R1-OAI-2)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-gate-")));
+  try {
+    const cwd = join(dir, "work");
+    mkdirSync(cwd);
+    git(cwd, "init", "-q");
+    const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
+    expect(await main.call("write", { path: ".finalize-checks.json", content: "{}\n" })).toMatchObject({ block: true, reason: expect.stringContaining("root check configuration") });
+    expect(await main.call("edit", { input: "[.finalize-checks.json#ABCD]\nPUT 1.=1:\n+{}" })).toMatchObject({ block: true });
+    // 12 dirty lines rewritten with 12 different ones: dirty diff 12 + removed 12 + added 12 = 36 > 30, refused (fail-closed over-charge).
+    writeFileSync(join(cwd, "d.ts"), lines(12));
+    expect((await main.call("write", { path: "d.ts", content: lines(12, 100) }))?.reason).toContain("limit 2 files, 30 lines");
+    // A same-size rewrite that stays within the limit is allowed.
+    expect(await main.call("write", { path: "d.ts", content: lines(5, 100) })).toBeUndefined();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

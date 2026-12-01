@@ -1,19 +1,26 @@
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { chainOf, collectChanges, currentInputBlobs, isCodeFile, isGateTarget, ledgerPath, reviewRequirements, reviewSize, sizeRequiresReview, spawnExec } from "./lib/cross-review";
+import { chainOf, collectChanges, currentInputBlobs, detectMarkers, isCodeFile, isDocFile, isGateTarget, ledgerPath, reviewRequirements, reviewSize, sizeRequiresReview, type Exec } from "./lib/cross-review";
 import { readCrossReviewRecords } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
-const SWARM_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. Parallelize only independent slices.
+const SWARM_BODY = `Parallelize only independent slices.
 Profiles: light NORMAL_DEEPSEEK; medium NORMAL_SONNET; heavy HARD_CODE_SOL / NORMAL_SOL; redesign HARD_ASTRA; explorer DeepSeek Flash (NORMAL_DEEPSEEK).
 For 3+ gated code files, 50+ changed gated lines, a gate marker, or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Also dispatch a separate Verifier: NORMAL_ASTRA for Anthropic/DeepSeek authors, NORMAL_OPUS for OpenAI authors. Give it a read-only TASK_GUARD brief with a unique cwd-relative verification report file in OWNED_PATHS, never the implementation paths. Have it run the declared acceptance checks on the frozen revision and report findings and evidence. Main resolves and finalizes.
 Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
-type Level = "off" | "on" | "strict";
+type Level = "off" | "on" | "small" | "strict";
+// 2026-12-01 user decision: Main does small work directly (docs, CHANGELOG, HANDOFF, config values, version bumps, or code within 2 files and 30 changed lines that needs no cross-review); anything bigger goes to a Maker.
+const SMALL_FILES = 2;
+const SMALL_LINES = 30;
+const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
+const SMALL_GUIDANCE = `Thin Main is SMALL: do small work yourself; dispatch a Maker for the rest. Direct: docs, CHANGELOG, HANDOFF, config values and version bumps, or uncommitted code within ${SMALL_FILES} files and ${SMALL_LINES} changed lines that needs no cross-review (no gate marker, not high-risk). Shell-based repo writes, a 3rd file, the 31st line and gated files go to a Maker (ordered steps; parallelize only independent slices).
+${SWARM_BODY.split("\n").slice(1).join("\n")}`;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string; files: [string, string][] };
 type Call = { toolName: string; input: unknown };
@@ -28,6 +35,7 @@ function envLevel(): Level | undefined {
     case "0":
     case "off": return "off";
     case "1": return "on";
+    case "small": return "small";
     case "strict": return "strict";
   }
 }
@@ -35,8 +43,9 @@ function envLevel(): Level | undefined {
 function mainLevel(manager: Manager): Level {
   const entry = entryData(manager, MODE);
   if (entry === "strict") return "strict";
+  if (entry === "small") return "small";
   if (entry === true) return "on";
-  return entry == null ? envLevel() ?? "strict" : "off";
+  return entry == null ? envLevel() ?? "small" : "off";
 }
 
 async function makerEnabled(manager: Manager): Promise<boolean> {
@@ -63,9 +72,29 @@ function ownBrief(ctx: ExtensionContext) {
   return { owned: parseOwnedPaths(readGuardField(block, "OWNED_PATHS")), isolated: /^ISOLATED:[\t ]*(?:yes|true)[\t ]*$/im.test(text), highRisk: /^HIGH_RISK:[\t ]*(?:yes|true)[\t ]*$/im.test(text) };
 }
 
-async function worktree(cwd: string, owned?: readonly string[]) {
+// A publication candidate or hook may export GIT_DIR and friends; the probes locate the repository from cwd only.
+const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"];
+function gitExec(signal: AbortSignal): Exec {
+  const decode = async (stream: ReadableStream<Uint8Array>) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Response(stream).arrayBuffer());
+  return async (command, args, options) => {
+    const env = { ...process.env };
+    for (const name of GIT_LOCATION_ENV) delete env[name];
+    // The guard reads git stderr ("not a git repository"); force the C locale so a translated message cannot turn it into an error.
+    for (const name of ["LC_ALL", "LANGUAGE"]) delete env[name];
+    env.LC_ALL = "C";
+    try {
+      const child = Bun.spawn([command, ...args], { cwd: options.cwd, env, stdout: "pipe", stderr: "pipe", stdin: options.stdin ?? "ignore", signal });
+      const [stdout, stderr, code] = await Promise.all([decode(child.stdout), decode(child.stderr), child.exited]);
+      return { code, stdout, stderr };
+    } catch (error) {
+      return { code: -1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
+    }
+  };
+}
+
+async function worktree(cwd: string, owned?: readonly string[], nonDoc = false) {
   const git = await selectGitExecutor(cwd);
-  const exec = spawnExec(AbortSignal.timeout(10_000));
+  const exec = gitExec(AbortSignal.timeout(10_000));
   const rootResult = await exec(git.command, ["rev-parse", "--show-toplevel"], { cwd });
   if (rootResult.code !== 0) {
     if (/not a git repository/i.test(rootResult.stderr ?? "")) return undefined;
@@ -75,7 +104,7 @@ async function worktree(cwd: string, owned?: readonly string[]) {
   const status = await exec(git.command, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root });
   if (status.code !== 0) throw new Error(status.stderr?.trim() || "Cannot read Git status.");
   const paths = status.stdout.split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3)).filter((path) => {
-    if (!isCodeFile(path) && path !== ".finalize-checks.json") return false;
+    if (!isCodeFile(path) && path !== ".finalize-checks.json" && !(nonDoc && !isDocFile(path))) return false;
     if (!owned) return true;
     const local = relative(cwd, join(root, path)).split(sep).join("/");
     return local !== ".." && !local.startsWith("../") && !isAbsolute(local) && isPathOwned(owned, local);
@@ -108,6 +137,111 @@ async function isolatedFromParent(manager: Manager, tree: Worktree): Promise<boo
 
 type Worktree = NonNullable<Awaited<ReturnType<typeof worktree>>>;
 
+type Target = { path: string; text: string };
+
+// Paths and added text of an edit/write call; an edit body line before any `[path#TAG]` header has no owner.
+function editTargets({ toolName, input }: Call): Target[] | undefined {
+  const args = (input ?? {}) as { path?: unknown; content?: unknown; input?: unknown };
+  const direct = typeof args.path === "string" ? args.path : undefined;
+  if (toolName === "write") return direct && typeof args.content === "string" ? [{ path: direct, text: args.content }] : undefined;
+  if (toolName !== "edit" || typeof args.input !== "string") return undefined;
+  const text = new Map<string, string[]>();
+  let current = direct;
+  for (const line of args.input.split(/\r?\n/)) {
+    const header = /^\[(.+?)#[0-9A-Fa-f]{4}\]/.exec(line);
+    if (header) { current = header[1]!; continue; }
+    if (!line.trim()) continue;
+    if (!current) return undefined;
+    text.set(current, [...(text.get(current) ?? []), line]);
+  }
+  const targets = [...text].map(([path, lines]) => ({ path, text: lines.join("\n") }));
+  return targets.length ? targets : undefined;
+}
+
+// The lines a call adds and removes: a write is diffed against the file on disk; an edit adds its non-operator body lines and removes the lines of each range it names.
+function churn(call: Call, target: Target & { rel: string }, root: string) {
+  let old: string[] = [];
+  try { old = readFileSync(join(root, target.rel), "utf8").replace(/\r?\n$/, "").split(/\r?\n/); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  if (call.toolName === "write") {
+    const next = target.text.replace(/\r?\n$/, "").split(/\r?\n/);
+    const left = new Map<string, number>();
+    for (const line of old) left.set(line, (left.get(line) ?? 0) + 1);
+    const added = next.filter((line) => { const n = left.get(line) ?? 0; if (n) left.set(line, n - 1); return !n; });
+    const removed = [...left].flatMap(([line, n]) => Array<string>(n).fill(line));
+    return { added, removed };
+  }
+  const added = target.text.split("\n").filter((line) => !/^\s*(?:PUT|CUT|REM|MV)\b/.test(line)).map((line) => line.replace(/^\+/, ""));
+  const removed: string[] = [];
+  for (const range of target.text.matchAll(/^\s*\w+\s+\S*?(\d+)\.=(\d+)/gm)) {
+    const from = Number(range[1]);
+    const to = Number(range[2]);
+    removed.push(...Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => old[from - 1 + i] ?? ""));
+  }
+  return { added, removed };
+}
+
+// Real location of a path that may not exist yet: realpath of its nearest existing ancestor plus the missing tail.
+function realish(path: string): string {
+  const tail: string[] = [];
+  for (let current = path; ; current = dirname(current)) {
+    try { return join(realpathSync(current), ...tail.reverse()); } catch { tail.push(basename(current)); }
+    if (dirname(current) === current) return path;
+  }
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(realish(root), realish(path));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+// Output sinks of a shell command: redirections and tee operands. Sinks that resolve outside the worktree are neutralised to /dev/null
+// so the ordinary write classifier judges the rest; a sink inside it, or one that cannot be resolved, is a repository write.
+async function shellDecision(call: Call, cwd: string): Promise<string | undefined> {
+  let command = ((call.input ?? {}) as { command?: string }).command ?? "";
+  const sinks = [...command.matchAll(/(?<![<>=])(?:&|\d*)>>?\|?[ \t]*(?![ \t>&=])["']?([^ \t\r\n;&|"']+)|(?:^|[;&|\n])\s*tee\b([^;&|\n]*)/g)];
+  if (sinks.length) {
+    const root = (await worktree(cwd))?.root ?? cwd;
+    const targets = sinks.flatMap((sink) => sink[1] ? [sink[1]] : (sink[2] ?? "").trim().split(/\s+/).filter((item) => item && !item.startsWith("-")));
+    for (const target of targets) {
+      if (target === "/dev/null") continue;
+      if (/^[~$]/.test(target) || inside(root, resolve(cwd, target))) return `Main may not write ${target} from the shell; it resolves inside the repository or cannot be resolved.`;
+      command = command.replaceAll(target, "/dev/null");
+    }
+  }
+  return writes({ toolName: "bash", input: { command } }) ? "Main may not use shell/eval to change the repository." : undefined;
+}
+
+async function smallDecision(call: Call, cwd: string): Promise<string | undefined> {
+  if (call.toolName === "write" && /^local:\/\//i.test((call.input as { path?: string } | undefined)?.path ?? "")) return;
+  if (call.toolName === "bash") return shellDecision(call, cwd);
+  if (!writes(call, call.toolName === "draft" || call.toolName === "lsp")) return;
+  if (call.toolName !== "edit" && call.toolName !== "write") return `Main may not use ${call.toolName === "eval" ? "shell/eval" : call.toolName} to change the repository.`;
+  const targets = editTargets(call);
+  if (!targets) return "The edit target path could not be determined.";
+  const tree = await worktree(cwd, undefined, true);
+  const root = tree?.root ?? cwd;
+  const owned = targets.map((target) => {
+    const abs = resolve(cwd, target.path);
+    return { ...target, rel: relative(root, abs).split(sep).join("/"), outside: !inside(root, abs) };
+  });
+  if (owned.some((target) => target.outside)) return `${owned.find((target) => target.outside)!.path} resolves outside the repository worktree.`;
+  const code = owned.filter((target) => !isDocFile(target.rel));
+  if (!code.length) return;
+  if (!tree) return "This edit is outside a readable Git worktree, so its size cannot be checked.";
+  const gated = reviewRequirements(tree.changes, []);
+  if (gated.length) return `Uncommitted file(s) already need cross-review: ${gated.map((item) => item.path).join(", ")}.`;
+  const changes = code.map((target) => ({ target, ...churn(call, target, tree.root) }));
+  for (const { target, added, removed } of changes) {
+    if (target.rel === ".finalize-checks.json") return "The root check configuration is gated.";
+    const lines = [...added.map((text) => ({ text, removed: false })), ...removed.map((text) => ({ text, removed: true }))].map((item, index) => ({ line: index + 1, comment: false, ...item }));
+    const hits = detectMarkers(target.rel, lines as never);
+    if (hits.length) return `${target.rel} would hit gate marker ${hits[0]!.trigger}.`;
+  }
+  const counted = tree.changes.filter((change) => !change.versionOnly && !change.copyOnly);
+  const files = new Set([...counted.map((change) => change.path), ...code.map((target) => target.rel)]);
+  const lines = counted.reduce((sum, change) => sum + (change.changedLineCount ?? change.changedLines.length), 0) + changes.reduce((sum, item) => sum + item.added.length + item.removed.length, 0);
+  if (files.size > SMALL_FILES || lines > SMALL_LINES) return `This would reach ${files.size} files and about ${lines} changed lines (limit ${SMALL_FILES} files, ${SMALL_LINES} lines).`;
+}
 function writes({ toolName, input }: Call, strict = false): boolean {
   const args = (input ?? {}) as { path?: string; command?: string; code?: string; action?: string; apply?: boolean };
   if (toolName === "write" && /^(?:agent:\/\/|proc:\/\/)/i.test(args.path ?? "")) return false;
@@ -202,17 +336,17 @@ export default function thinMain(pi: ExtensionAPI): void {
   async function toggle(args: string, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;
     const value = args.trim();
-    if (value === "on" || value === "off" || value === "strict") {
-      pi.appendEntry(MODE, value === "strict" ? value : value === "on");
+    if (value === "on" || value === "off" || value === "strict" || value === "small") {
+      pi.appendEntry(MODE, value === "strict" || value === "small" ? value : value === "on");
       await ctx.sessionManager.ensureOnDisk();
     } else if (value !== "status" && value !== "") {
-      ctx.ui.notify("Usage: /thin-main on|off|strict|status", "warning");
+      ctx.ui.notify("Usage: /thin-main small|on|off|strict|status", "warning");
       return;
     }
     ctx.ui.notify(`Thin Main is ${mainLevel(ctx.sessionManager).toUpperCase()} for this session.`, "info");
   }
   pi.registerCommand("thin-main", {
-    description: "Set Thin Main for this session: /thin-main on|off|strict|status",
+    description: "Set Thin Main for this session: /thin-main small|on|off|strict|status",
     handler: toggle,
   });
   // The web prompt path emits genuine RPC input even when its builtin slash dispatcher
@@ -229,8 +363,8 @@ export default function thinMain(pi: ExtensionAPI): void {
     if (ctx.agent.kind !== "main") return;
     const level = mainLevel(ctx.sessionManager);
     if (level === "off") return;
-    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level === "strict" ? level : true);
-    const guidance = level === "strict" ? SWARM_GUIDANCE : `Thin Main is ON. ${GUIDANCE} Put HIGH_RISK: yes in the Maker brief for declared material risk. Direct writes stop once the current uncommitted code reaches the existing cross-review size threshold.`;
+    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level === "strict" || level === "small" ? level : true);
+    const guidance = level === "strict" ? STRICT_GUIDANCE : level === "small" ? SMALL_GUIDANCE : `Thin Main is ON. ${GUIDANCE} Put HIGH_RISK: yes in the Maker brief for declared material risk. Direct writes stop once the current uncommitted code reaches the existing cross-review size threshold.`;
     return { systemPrompt: [...event.systemPrompt, guidance] };
   });
 
@@ -242,7 +376,12 @@ export default function thinMain(pi: ExtensionAPI): void {
       const manager = ctx.sessionManager;
       if (main) {
         const level = mainLevel(manager);
-        if (level === "off" || !writes(event, level === "strict")) return;
+        if (level === "off") return;
+        if (level === "small") {
+          const why = await smallDecision(event, ctx.cwd);
+          return why ? { block: true, reason: `[Thin Main SMALL] ${why} ${GUIDANCE}` } : undefined;
+        }
+        if (!writes(event, level === "strict")) return;
         if (level === "strict") return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         const tree = await worktree(ctx.cwd);
         if (!tree) return;

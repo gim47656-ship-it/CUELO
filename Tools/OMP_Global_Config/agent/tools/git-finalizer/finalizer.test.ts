@@ -281,6 +281,31 @@ test.each([[0, false], [7, false], [0, true]] as const)("candidate check rewriti
   expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(head);
 }, TEST_TIMEOUT_MS);
 
+test("public-notes check from .finalize-checks.json refuses a banned model name in CHANGELOG.md before publishing", async () => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../../..");
+  const config = JSON.parse(await readFile(join(repoRoot, ".finalize-checks.json"), "utf8"));
+  const entry = config.checks.find((check: { name: string }) => check.name === "public-notes");
+  expect(entry).toBeDefined();
+  const { root, work, remote } = await createRepository();
+  await mkdir(join(work, ".github", "scripts"), { recursive: true });
+  await mkdir(join(work, "bin"), { recursive: true });
+  await writeFile(join(work, "bin", "ci-local.mjs"), await readFile(join(repoRoot, "bin", "ci-local.mjs"), "utf8"));
+  await writeFile(join(work, ".github", "scripts", "public-notes-scan.py"), await readFile(join(repoRoot, ".github", "scripts", "public-notes-scan.py"), "utf8"));
+  await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({ version: 1, checks: [entry] }));
+  await writeFile(join(work, "CHANGELOG.md"), "# Changelog\n\n새 기능을 추가했다.\n");
+  git(work, ["add", ".finalize-checks.json", ".github/scripts/public-notes-scan.py", "bin/ci-local.mjs", "CHANGELOG.md"]);
+  git(work, ["commit", "-m", "configure public-notes"]);
+  git(work, ["push"]);
+  const head = git(work, ["rev-parse", "HEAD"]);
+  await writeFile(join(work, "CHANGELOG.md"), "# Changelog\n\nGemini 연동을 추가했다.\n");
+  const outcome = await startTool(work, ["CHANGELOG.md"], {}, join(root, "artifacts"));
+  const text = outcome.error?.message ?? outcome.output?.content[0]?.text ?? "";
+  expect(text).toContain("public-notes");
+  expect(text).toContain("CHANGELOG.md:3: model name");
+  expect(git(work, ["rev-parse", "HEAD"])).toBe(head);
+  expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(head);
+}, TEST_TIMEOUT_MS);
+
 test.skipIf(process.platform === "win32")("failed staging rollback cannot return a normal refusal", async () => {
   const { root, work, remote } = await createRepository();
   const head = git(work, ["rev-parse", "HEAD"]);

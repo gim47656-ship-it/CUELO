@@ -162,8 +162,13 @@ export async function publicationNote(root: string, commitSha: string, resumedPu
   if ((await git(["cat-file", "-e", `${commitSha}:.github/workflows/publish-public.yml`])).code !== 0) return undefined;
   const rules = await git(["show", `${commitSha}:.publicignore`]);
   if (rules.code !== 0) return undefined;
-  const waitPublicCi = "게시 실행(Publish public mirror)과 웹 릴리스는 기다리지 않는다";
-  if (resumedPush) return `공개 미러: 미전송 커밋을 함께 보내 이 커밋만으로는 판정하지 않았다. 공개 미러 CI를 run id로 찾아 그것만 기다리고, ${waitPublicCi}.`;
+  // 2026-12-01 사용자: 게시 실행이 CHANGELOG의 모델명으로 실패했는데(`CHANGELOG.md:5: model name`) 안내가 게시 실행을 기다리지 말라고 해서
+  // 공개 CI만 기다리다 실패를 놓쳤다(「실패했는디?」 「또감지를 못하네」). 공개 CI는 게시가 성공해야 생기므로 비공개 게시 실행을 먼저 본다.
+  const origin = await git(["remote", "get-url", "--push", "origin"]);
+  const slug = origin.code === 0 ? /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/.exec(origin.stdout)?.[1] : undefined;
+  const repoFlag = slug ? `-R ${slug} ` : "";
+  const watchOrder = `먼저 비공개 저장소의 'Publish public mirror' 실행을 이 커밋으로 찾아 끝까지 기다린다(\`gh run list ${repoFlag}-w "Publish public mirror" --commit ${commitSha} --json databaseId,status,conclusion\`, 이어서 \`gh run watch <id> ${repoFlag}--exit-status\`). 실패하면 공개 CI를 기다리지 말고 즉시 \`gh run view <id> ${repoFlag}--log-failed\`로 원인을 보고한다. 성공한 뒤에만 공개 미러 CI를 run id로 찾아 그것만 기다리고, 웹 릴리스는 기다리지 않는다. 게시 실행이 생기지 않으면(경로 필터) deploy-ops 규칙의 「CI 없음」 판정을 따른다.`;
+  if (resumedPush) return `공개 미러: 미전송 커밋을 함께 보내 이 커밋만으로는 판정하지 않았다. 공개 파일이 포함됐을 수 있으니 ${watchOrder}`;
   const changed = await git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", commitSha]);
   if (changed.code !== 0) return undefined;
   const files = changed.stdout.split("\0").filter(Boolean);
@@ -187,7 +192,7 @@ export async function publicationNote(root: string, commitSha: string, resumedPu
     if (publicFiles.length === 0) {
       return "공개 미러: 이 커밋은 비공개 파일만 바꿨다. 게시·공개 CI 실행이 생기지 않으니 기다리지 않는다(배포가 필요하면 앞 커밋의 공개 CI 결과를 그대로 쓴다).";
     }
-    return `공개 미러: 공개 파일 ${publicFiles.length}개가 바뀌어 게시 뒤 공개 미러 CI가 돈다. 그 CI 하나만 run id로 찾아 기다리고, ${waitPublicCi}.`;
+    return `공개 미러: 공개 파일 ${publicFiles.length}개가 바뀌어 게시 실행이 돌고, 성공하면 공개 미러 CI가 돈다. ${watchOrder}`;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
