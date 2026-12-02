@@ -601,7 +601,8 @@ export const linuxExec: Exec = createLinuxExec();
 function toolDescription(host: EgoHost): string {
   if (host === "linux") {
     const guide = join(dirname(linuxHostPath()), "..", "..", "skills", "ego-browser", "SKILL.md");
-    return "Isolated ego TaskSpace; never user's Space/tabs/PWA or substitute browser after failure. "
+    return "Isolated ego TaskSpace; never user's Space/PWA, unshared user tabs, or a substitute browser after failure. "
+      + "Exception: tabs the user shared (tab menu 「에이전트와 공유」, ego 1.3.24+): find with listSharedUserTabs(), drive in place with task.useSharedUserTab(targetId); never close or move them, and stop when sharing ends. "
       + `Read \`${guide}\` first; recipes: skill://ego-browser-verify-recipes. `
       + 'script: Node async body with await (use `await import("node:fs")`, not static imports); task/page bound; global cdp(), not page.cdp; no Page.printToPDF. '
       + "Use task.newPage()/pages()/tabs() for managed Pages; list with await task.pages() before looking up a saved label. page and task.page('p1') use the selected tab. Space persists, variables do not. "
