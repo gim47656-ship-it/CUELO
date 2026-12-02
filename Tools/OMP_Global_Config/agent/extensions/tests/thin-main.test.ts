@@ -11,7 +11,7 @@ import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
 import { createTaskGuardState, reserveTaskCall } from "../command-guard/task-guard";
 import { executeCrossReview, type CrossReviewParams } from "../cross-review";
 import thinMain from "../thin-main";
-import { runResolve, runReview, spawnExec } from "../lib/cross-review";
+import { ReviewerCallError, runResolve, runReview, spawnExec, type ReviewDeps } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -205,8 +205,8 @@ test("Verifier selector overrides Main guidance only, persists, and rejects unkn
   const main = harness(testAgentDir, manager);
   const gated = main.start()!;
   const hash = (note: string) => createHash("sha256").update(note).digest("hex");
-  // Frozen from the pre-selector commit; the public mirror need not have that history.
-  expect(hash(gated)).toBe("90b630092cf8136d17ea23630777aea7e765aa4a62fcb06c32dafe5796074cc4");
+  // SMALL follows the 2026-12-02 decision; STRICT and ON retain their frozen guidance.
+  expect(hash(gated)).toBe("902cd1bfa70cc4149f1eee78ab253f6a4e3d03fc2e289dd5b1b4bef2f177d858");
   await main.command("strict");
   expect(hash(main.start()!)).toBe("2e2c63fd9e43f14660822d67526cdee77587e5014b2523de94af0332625b87fb");
   await main.command("on");
@@ -561,6 +561,130 @@ test.each([
   }
 });
 
+test.each(["verified retry", "plain delta", "wrong plan", "missing plan", "wrong parent", "passable attempt",
+  "foreign attempt", "forked tip", "foreign successor", "foreign successor with sibling", "earlier delta in same session", "earlier delta in third session"])(
+  "Maker mixed-session coverage requires a passing resolve of a verified retry: %s", async (scenario) => {
+    const dir = realpathSync(testAgentDir);
+    const cwd = join(dir, "repo"), ledger = join(dir, "retry-ledger.jsonl"), parentFile = join(dir, "main.jsonl");
+    const previous = process.env.OMP_CROSS_REVIEW_LEDGER;
+    process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+    try {
+      mkdirSync(cwd);
+      git(cwd, "init", "-q");
+      const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: cwd });
+      await harness(cwd, parent).command("strict");
+      await parent.ensureOnDisk();
+      const child = await SessionManager.open(join(dir, "retry-maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
+      child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Retry review\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
+      const maker = harness(cwd, child, true);
+      expect(await maker.call("read")).toBeUndefined();
+      writeFileSync(join(cwd, "owned.ts"), lines(50));
+      writeFileSync(join(cwd, "contract.md"), "Original contract\n");
+      const writer = createRoutingLedger(ledger);
+      const deps = { exec: spawnExec(), readAll: () => readCrossReviewRecords(ledger), append: writer.append };
+      const check = "test -s owned.ts";
+      let answer = "clean";
+      const reviewDeps: ReviewDeps = {
+        ...deps, cwd, sessionId: scenario.startsWith("foreign successor") ? child.getSessionId() : "original-maker",
+        snapshotRoot: join(dir, "review"), reviewLedgerPath: ledger,
+        complete: async () => { throw new Error("Expected a prepared fixture reviewer"); },
+        chooseEffort: async () => "high",
+        prepareReviewer: async () => ({
+          model: "openai-codex/fixture", effort: "high", fingerprint: "fixture-model",
+          complete: async () => {
+            if (answer === "fail") throw new ReviewerCallError("timeout", "openai-codex/fixture");
+            const findings = answer === "defect"
+              ? [{ file: "owned.ts", line: 1, severity: "major", claim: "Wrong value", why: "Fixture expects a correction" }]
+              : [];
+            return { model: "openai-codex/fixture", text: JSON.stringify({ findings }) };
+          },
+        }),
+      };
+      const signal = new AbortController().signal;
+      answer = scenario === "verified retry" ? "defect" : "clean";
+      const review = await runReview({
+        files: ["owned.ts"], acceptance: "Retry fixture", authors: ["anthropic/fixture"], maker: true, inputs: ["contract.md"], checks: [check],
+      }, reviewDeps, signal);
+      const first = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === review.reviewId);
+      if (first?.type !== "cross-review") throw new Error("Missing first review record");
+      let resolveId: string;
+      let resolutions: Parameters<typeof runResolve>[0]["resolutions"] = [];
+      if (scenario === "verified retry") {
+        writeFileSync(join(cwd, "owned.ts"), lines(50, 1));
+        answer = "fail";
+        const next = { files: [], acceptance: "", authors: [], maker: true, previousReviewId: review.reviewId };
+        const failed = await runReview(next, reviewDeps, signal);
+        expect(failed.passable).toBe(false);
+        answer = "clean";
+        const resumed = await runReview(next, { ...reviewDeps, sessionId: child.getSessionId() }, signal);
+        expect(resumed).toMatchObject({ round: 2, passable: true, retryOf: failed.reviewId });
+        const failedRecord = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === failed.reviewId);
+        const resumedRecord = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === resumed.reviewId);
+        expect(failedRecord).toMatchObject({ passable: false, attempt: { parent: first.reviewId }, planFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+        expect(resumedRecord).toMatchObject({ retryOf: failed.reviewId, planFingerprint: (failedRecord as { planFingerprint: string }).planFingerprint });
+        resolveId = resumed.reviewId;
+        resolutions = [{ id: review.findings[0]!.id, status: "fixed", evidence: "Value corrected and checked" }];
+      } else {
+        const earlierDelta = scenario.startsWith("earlier delta");
+        const previousReviewId = earlierDelta ? `${first.reviewId}-ordinary-delta` : first.reviewId;
+        if (earlierDelta) expect(writer.append({
+          ...first, reviewId: previousReviewId, previousReviewId: first.reviewId, round: 2,
+          sessionId: scenario === "earlier delta in same session" ? child.getSessionId() : "intermediate-maker",
+        })).toBe(true);
+        const failed = {
+          ...first, reviewId: `${first.reviewId}-failed`, round: earlierDelta ? 3 : 2, passable: scenario === "passable attempt",
+          root: scenario === "foreign attempt" ? dir : first.root,
+          attempt: { parent: scenario === "wrong parent" ? "other-review" : previousReviewId, cwd, files: ["owned.ts"], inputs: ["contract.md"], references: [] },
+          planFingerprint: scenario === "missing plan" ? undefined : "matching-review-plan",
+        };
+        const tip = {
+          ...first, reviewId: `${first.reviewId}-retry`, previousReviewId, round: earlierDelta ? 3 : 2,
+          sessionId: scenario.startsWith("foreign successor") ? "foreign-maker" : child.getSessionId(),
+          retryOf: scenario === "plain delta" ? undefined : failed.reviewId,
+          planFingerprint: scenario === "wrong plan" ? "wrong-plan" : failed.planFingerprint,
+        };
+        expect(writer.append(failed)).toBe(true);
+        expect(writer.append(tip)).toBe(true);
+        if (scenario.startsWith("foreign successor")) {
+          if (scenario.endsWith("with sibling")) expect(writer.append({
+            ...tip, reviewId: `${first.reviewId}-original-sibling`, sessionId: child.getSessionId(), files: [],
+          })).toBe(true);
+          expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+          return;
+        }
+        resolveId = tip.reviewId;
+      }
+      expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+      writeFileSync(join(cwd, "owned.ts"), lines(50, 2));
+      // Use the same stable post-edit receipt time as the other resolve fixtures.
+      const startedAt = Date.UTC(2100, 0);
+      const output = Bun.spawnSync(["bash", "-c", check], { cwd, env: { PATH: process.env.PATH } });
+      expect(output.exitCode).toBe(0);
+      const pass = await runResolve({
+        reviewId: resolveId, resolutions,
+        unreviewedAcknowledgements: [{ path: "owned.ts", evidence: `Focused check: ${check}` }],
+        sessionRuns: [{ tool: "bash", command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [cwd] }],
+      }, deps);
+      expect(pass.pass, JSON.stringify(pass)).toBe(true);
+      if (scenario === "forked tip") {
+        const tip = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === resolveId);
+        if (tip?.type !== "cross-review") throw new Error("Missing final review record");
+        expect(writer.append({ ...tip, reviewId: `${first.reviewId}-fork` })).toBe(true);
+      }
+      const yielded = await maker.call("yield", { data: {} });
+      if (scenario !== "verified retry") expect(yielded?.reason).toContain("Completion requires a cross_review chain");
+      else {
+        expect(yielded).toBeUndefined();
+        writeFileSync(join(cwd, "contract.md"), "Stale contract\n");
+        expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+      }
+    } finally {
+      if (previous === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+      else process.env.OMP_CROSS_REVIEW_LEDGER = previous;
+    }
+  },
+);
+
 test.each(["exhausted", "both exhausted", "deltas", "never reviewed", "already resolved"])("Maker split-chain refusal names the next action: %s", async (scenario) => {
   const cwd = join(testAgentDir, "split-review");
   mkdirSync(cwd);
@@ -812,6 +936,7 @@ test("default SMALL: Main edits docs and tiny code directly; larger, gated and s
     await main.command("status");
     expect(main.notices.at(-1)).toBe("Thin Main is SMALL for this session.");
     expect(main.start()).toContain("Thin Main is SMALL");
+    expect(main.start()).toContain("fewer than 3 gated files and fewer than 50 changed gated lines");
     const edit = (path: string, body = "PUT 1.=1:\n+x") => main.call("edit", { input: `[${path}#ABCD]\n${body}` });
     // (a) docs, CHANGELOG, HANDOFF and version bumps without any size limit
     for (const path of ["CHANGELOG.md", "HANDOFF.md", "doc/history/x.json"]) {
@@ -830,9 +955,12 @@ test("default SMALL: Main edits docs and tiny code directly; larger, gated and s
     expect(await main.call("write", { path: "a.ts", content: lines(10) })).toBeUndefined();
     writeFileSync(join(cwd, "b.ts"), lines(5));
     expect(await main.call("write", { path: "b.ts", content: lines(5) })).toBeUndefined();
-    // (c) 3rd file, 31st line, gate marker, shell and apply-style writes are refused with Maker guidance
-    expect(await main.call("write", { path: "c.ts", content: lines(1) })).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
-    expect((await main.call("write", { path: "a.ts", content: lines(30) }))?.reason).toContain("limit 2 files, 30 lines");
+    // The third gated file and the 50th gated line require review; tests do not count.
+    expect(await main.call("write", { path: "c.test.ts", content: lines(80) })).toBeUndefined();
+    writeFileSync(join(cwd, "c.test.ts"), lines(80));
+    expect(await main.call("write", { path: "a.ts", content: lines(44) })).toBeUndefined();
+    expect((await main.call("write", { path: "a.ts", content: lines(45) }))?.reason).toContain("50 changed gated lines");
+    expect((await main.call("write", { path: "c.ts", content: lines(1) }))?.reason).toContain("3 gated files");
     expect((await main.call("write", { path: "a.ts", content: "const k = process.kill(1);\n" }))?.reason).toContain("gate marker");
     for (const [tool, input] of [["bash", { command: "printf x > a.ts" }], ["eval", { code: 'Path("a.ts").write_text("x")' }], ["ast_edit", {}], ["resolve", {}]] as const) {
       expect(await main.call(tool, input)).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
@@ -863,7 +991,7 @@ test("default SMALL: Main edits docs and tiny code directly; larger, gated and s
     rmSync(join(cwd, "missing-link"));
     rmSync(join(cwd, "report.md"));
     expect((await main.call("draft", { output: "../outside.md" }))?.block).toBe(true);
-    expect((await main.call("edit", { input: "[a.ts#ABCD]\nCUT 1.=200" }))?.reason).toContain("limit 2 files, 30 lines");
+    expect((await main.call("edit", { input: "[a.ts#ABCD]\nCUT 1.=200" }))?.reason).toContain("cross-review size threshold");
     expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(undefined);
     const a16 = lines(16);
     writeFileSync(join(cwd, "a.ts"), a16);
@@ -906,13 +1034,13 @@ test("SMALL ignores hashline patch wrappers without changing target or line chec
   git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base");
 
   expect(await edit(wrap(readme))).toBeUndefined();
-  expect(await edit(wrap(code(30)))).toBeUndefined();
-  expect((await edit(wrap(code(31))))?.reason).toContain("limit 2 files, 30 lines");
+  expect(await edit(wrap(code(49)))).toBeUndefined();
+  expect((await edit(wrap(code(50))))?.reason).toContain("50 changed gated lines");
   expect((await edit(wrap("[a.ts#ABCD]\nPUT >1:\n+const k = process.kill(1);")))?.reason).toContain("gate marker");
   expect((await edit(wrap(`*** Begin Patch unexpected\n${readme}`)))?.reason).toContain("The edit target path could not be determined");
   expect(await edit(readme)).toBeUndefined();
-  expect(await edit(code(30))).toBeUndefined();
-  expect((await edit(code(31)))?.reason).toContain("limit 2 files, 30 lines");
+  expect(await edit(code(49))).toBeUndefined();
+  expect((await edit(code(50)))?.reason).toContain("50 changed gated lines");
 });
 
 test("SMALL outside a Git worktree allows docs but refuses code writes", async () => {
@@ -955,6 +1083,83 @@ test("SMALL refuses shell sinks inside the worktree (R1-ANT-1, R1-OAI-1) and kee
       expect(await main.call("bash", { command })).toBeUndefined();
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SMALL admits worktree-neutral Git in a literal temp recipe", async () => {
+  const cwd = join(testAgentDir, "repo");
+  mkdirSync(cwd);
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_ALLOW_PROTOCOL: "file" };
+  for (const key of Object.keys(env)) {
+    if (key === "BASH_ENV" || key === "ENV" || key.startsWith("BASH_FUNC_") || (key.startsWith("GIT_") && key !== "GIT_ALLOW_PROTOCOL")) delete env[key];
+  }
+  const fixtureGit = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, env });
+  expect(fixtureGit("init", "-q").exitCode).toBe(0);
+  expect(fixtureGit("remote", "add", "origin", cwd).exitCode).toBe(0);
+  mkdirSync(join(cwd, "mirror.git"));
+  expect(fixtureGit("init", "--bare", "-q", "mirror.git").exitCode).toBe(0);
+  expect(fixtureGit("config", "remote.mirror.git.fetch", "+refs/heads/*:refs/remotes/mirror/*").exitCode).toBe(0);
+  const main = harness(cwd, await SessionManager.open(join(testAgentDir, "main.jsonl"), testAgentDir, undefined, { initialCwd: cwd }));
+  const run = (command: string) => main.call("bash", { command });
+  const temp = JSON.stringify(join(testAgentDir, "egoclean.ts").replaceAll("\\", "/"));
+  const recipe = `cat <<'EOF' > ${temp}\nconst value = "$quoted";\nEOF\ncat ${temp} | head -n 1 && git fetch -q origin`;
+  expect(await run(recipe)).toBeUndefined();
+  const redirectFirst = (path: string, redirect = ">") => `cat ${redirect} ${path} <<'EOF'\nconst value = "$quoted";\nEOF`;
+  for (const path of [temp, ...(process.platform === "win32" ? [] : ["/tmp/egoclean.ts"])]) {
+    expect(await run(redirectFirst(path))).toBeUndefined();
+    expect(await run(`${redirectFirst(path)}\ngit fetch -q origin`)).toBeUndefined();
+    expect(await run(redirectFirst(path, ">>"))).toBeUndefined();
+  }
+  expect(await run(redirectFirst("repo-write.ts"))).toMatchObject({ block: true });
+  expect(await run(redirectFirst(temp).replace("'EOF'", "EOF"))).toMatchObject({ block: true });
+  expect(await run(redirectFirst(temp).replace(" <<", " > repo-write.ts <<"))).toMatchObject({ block: true });
+  expect(await run(`cat > ${temp} <<'EOF'\nEOF\r\nplain data\nEOF`)).toBeUndefined();
+  for (const command of ["bun test x && git status", "git log --oneline | grep fix", "git log --author=me", "cd sub && git log"]) {
+    expect(await run(command)).toBeUndefined();
+  }
+  for (const command of [
+    "git fetch -q origin", "git ls-remote --heads origin", "git log -1 --oneline", "git status --short",
+    "git show --stat HEAD", "git diff --stat", "git -C . rev-parse --show-toplevel",
+    "git --no-pager log -3", "git -C . --no-pager log", "git --no-pager -C . log",
+    "git fetch https://example.test/org/repo.git --quiet main", "git fetch ssh://git@example.test:2222/repo --tags",
+    "git fetch git@example.test:org/repo.git --no-tags", "git fetch origin --prune main",
+    "git fetch 'git@[2001:db8::1]:org/repo.git' --quiet",
+  ]) {
+    expect(await run(command)).toBeUndefined();
+    expect(await run(`printf x | tee ${temp} && ${command}`)).toBeUndefined();
+  }
+  for (const command of [
+    "git commit -m x", "git checkout main", "git reset --hard", "git stash",
+    "git branch -a", "git grep fix", "git blame x",
+    "git status && env git branch -D x", "command git branch -a", "nice git branch -a", "time git branch -a",
+    "GIT_OPTIONAL_LOCKS=0 git branch -a", "/usr/bin/git branch -a", "g'i't branch -a",
+    "git -c alias.x=status x", "git --git-dir=.git status", "git --work-tree=. status", "git --exec-path=/tmp status",
+    "git fetch --upload-pack=bad origin", "git fetch -u origin", "git fetch --update-head-ok origin",
+    "git fetch --recurse-submodules origin", "git fetch origin HEAD:refs/heads/main", "git ls-remote --upload-pack=bad origin",
+    "git fetch https://example.test/repo HEAD:main", "git fetch origin git@example.test:branch",
+    "git fetch ext::sh", "git fetch fd::1", "git fetch file:///tmp/repo", "git fetch ./repo",
+    "git fetch user@host::repo", "git fetch https://example.test/repo --upload-pack=bad", "git fetch main:main",
+    "git fetch mirror.git", "git fetch origin tag v1", "git -C mirror.git fetch origin",
+    "git -C mirror.git/.. fetch origin", "cd mirror.git && git fetch origin",
+    "builtin cd mirror.git && git fetch origin", "command cd mirror.git && git fetch origin",
+    "git log --output=out", "git show -o out", "git diff --ext-diff", "git diff --textconv", "git diff --no-index a b",
+  ]) {
+    expect(await run(command)).toMatchObject({ block: true });
+    expect(await run(`printf x | tee ${temp} && ${command}`)).toMatchObject({ block: true });
+  }
+  expect(await main.call("bash", { cwd: join(cwd, "mirror.git"), command: "git fetch origin" })).toMatchObject({ block: true });
+  if (process.platform !== "win32") {
+    expect(fixtureGit("-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "base").exitCode).toBe(0);
+    appendFileSync(join(cwd, ".git", "info", "exclude"), "\n/mirror.git/\n");
+    const localRecipe = `${redirectFirst(temp)}\ncat ${temp} | head -n 1 && git fetch origin -q`;
+    expect(await run(localRecipe)).toBeUndefined();
+    expect(Bun.spawnSync(["bash", "-c", localRecipe], { cwd, env }).exitCode).toBe(0);
+    expect(readFileSync(JSON.parse(temp), "utf8")).toBe('const value = "$quoted";\n');
+    const status = fixtureGit("status", "--porcelain");
+    expect(status.exitCode).toBe(0);
+    expect(status.stdout.toString()).toBe("");
+  }
+  expect(await run(recipe.replace(temp, "repo-write.ts"))).toMatchObject({ block: true });
+  expect(await run(recipe.replace("'EOF'", "EOF"))).toMatchObject({ block: true });
 });
 
 
@@ -1072,6 +1277,10 @@ test("SMALL runs a literal temp write through a real SDK eval bridge", async () 
       skipPythonPreflight: true, cacheWarming: "off", deferHintCompression: true,
     });
     try {
+      const writeTool = session.getToolByName("write")!;
+      const direct = await writeTool.execute("direct-evidence", { path: path.replaceAll("\\", "/"), content: "direct" });
+      expect(direct.isError).not.toBe(true);
+      expect(readFileSync(path, "utf8")).toBe("direct");
       const evalTool = session.getToolByName("eval")!;
       const output = await evalTool.execute("eval-evidence", { language: "js", code: `await tool.write({path: ${JSON.stringify(path.replaceAll("\\", "/"))}, content: "evidence"})` });
       expect(output.isError).not.toBe(true);
@@ -1088,14 +1297,30 @@ test("SMALL doc allowance needs a realpath inside the worktree (R1-OAI-3)", asyn
     mkdirSync(cwd);
     mkdirSync(other);
     git(cwd, "init", "-q");
+    git(other, "init", "-q");
     symlinkSync(other, join(cwd, "notes"));
     appendFileSync(join(cwd, ".git", "info", "exclude"), "notes\n");
     const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
     expect(await main.call("write", { path: "HANDOFF.md", content: "x" })).toBeUndefined();
-    for (const path of ["notes/HANDOFF.md", "../other/README.md", join(other, "README.md"), "/tmp/thin-small-outside.md"]) {
+    const aliased = join(dir, "repo-alias");
+    symlinkSync(cwd, aliased, "junction");
+    const aliasMain = harness(aliased, await SessionManager.open(join(dir, "alias.jsonl"), dir, undefined, { initialCwd: aliased }));
+    expect(await aliasMain.call("write", { path: "HANDOFF.md", content: "x" })).toBeUndefined();
+    for (const path of ["notes/HANDOFF.md", "../other/README.md"]) {
       expect(await main.call("write", { path, content: "x" })).toMatchObject({ block: true, reason: expect.stringContaining("outside the repository worktree") });
     }
     expect(await main.call("edit", { input: "[../other/README.md#ABCD]\nPUT 1.=1:\n+x" })).toMatchObject({ block: true });
+    const scratch = join(dir, "egoclean.ts").replaceAll("\\", "/");
+    expect(await main.call("write", { path: scratch, content: lines(80) })).toBeUndefined();
+    writeFileSync(scratch, "x");
+    expect(await main.call("edit", { input: `[${scratch}#ABCD]\nPUT 1.=1:\n+y` })).toBeUndefined();
+    expect(await main.call("edit", { input: `[${scratch}#ABCD]\nMV ${join(cwd, "escaped.ts")}` })).toMatchObject({ block: true });
+    symlinkSync(scratch, join(dir, "link"));
+    linkSync(scratch, join(dir, "hardlink"));
+    for (const path of [join(dir, "link"), join(dir, "hardlink"), scratch, dir, join(other, "README.md")]) {
+      expect(await main.call("write", { path, content: "x" })).toMatchObject({ block: true });
+      expect(await main.call("edit", { input: `[${path}#ABCD]\nPUT 1.=1:\n+x` })).toMatchObject({ block: true });
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1108,9 +1333,9 @@ test("SMALL refuses a Main edit of .finalize-checks.json (R1-ANT-2) and charges 
     const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
     expect(await main.call("write", { path: ".finalize-checks.json", content: "{}\n" })).toMatchObject({ block: true, reason: expect.stringContaining("root check configuration") });
     expect(await main.call("edit", { input: "[.finalize-checks.json#ABCD]\nPUT 1.=1:\n+{}" })).toMatchObject({ block: true });
-    // 12 dirty lines rewritten with 12 different ones: dirty diff 12 + removed 12 + added 12 = 36 > 30, refused (fail-closed over-charge).
-    writeFileSync(join(cwd, "d.ts"), lines(12));
-    expect((await main.call("write", { path: "d.ts", content: lines(12, 100) }))?.reason).toContain("limit 2 files, 30 lines");
+    // 17 dirty lines rewritten with 17 different ones: dirty diff 17 + removed 17 + added 17 = 51.
+    writeFileSync(join(cwd, "d.ts"), lines(17));
+    expect((await main.call("write", { path: "d.ts", content: lines(17, 100) }))?.reason).toContain("51 changed gated lines");
     // A same-size rewrite that stays within the limit is allowed.
     expect(await main.call("write", { path: "d.ts", content: lines(5, 100) })).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }

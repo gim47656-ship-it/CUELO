@@ -17,6 +17,7 @@ import {
   VERIFIED_CATALOG,
 } from "./lib/mcp-selection";
 import { type CoreJudgmentModules, defaultLoadCore, JUDGE_STOPPED, type NativeJudge, resolveNativeJudge, stoppedBy } from "./lib/native-judge";
+import { koreanAliasTokens } from "./lib/mcp-ko-aliases";
 import { onSessionLifecycle } from "./lib/session-identity";
 
 export type { CoreJudgmentModules, NativeJudge } from "./lib/native-judge";
@@ -243,6 +244,7 @@ export function createMcpSelection(deps: McpSelectionDeps = {}) {
         relevanceText = relevanceText.replace(new RegExp(`(^|[^a-z0-9_-])${escaped}(?=$|[^a-z0-9_-])`, "gi"), "$1 ");
       }
       const cueTokens = meaningfulTokens(extractRequestCue(relevanceText));
+      for (const alias of koreanAliasTokens(cueTokens)) cueTokens.add(alias);
       const relevant = new Set([...event.deferred, ...event.connected.filter(server => server.selected)].filter(server =>
         [...meaningfulTokens([server.name, ...server.tools.flatMap(tool => [tool.name, tool.description ?? ""])].join(" "))]
           .some(token => cueTokens.has(token)),

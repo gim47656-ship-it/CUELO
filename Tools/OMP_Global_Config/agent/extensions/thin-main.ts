@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, detectMarkers, isCodeFile, isDocFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, reviewRequirements, reviewSize, sizeRequiresReview, type Exec } from "./lib/cross-review";
+import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, detectMarkers, isCodeFile, isDocFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, reviewRequirements, reviewSize, sizeRequiresReview, trivialSincePass, type Exec } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
@@ -17,11 +17,9 @@ Profiles: light NORMAL_DEEPSEEK; medium NORMAL_SONNET; heavy HARD_CODE_SOL / NOR
 For 3+ gated code files, 50+ changed gated lines, a gate marker, or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Also dispatch a separate Verifier: NORMAL_ASTRA for Anthropic/DeepSeek authors, NORMAL_OPUS for OpenAI authors. Give it a read-only TASK_GUARD brief with a unique cwd-relative verification report file in OWNED_PATHS, never the implementation paths. Have it run the declared acceptance checks on the frozen revision and report findings and evidence. Main resolves and finalizes.
 Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
 type Level = "off" | "on" | "small" | "strict";
-// 2026-12-01 user decision: Main does small work directly (docs, CHANGELOG, HANDOFF, config values, version bumps, or code within 2 files and 30 changed lines that needs no cross-review); anything bigger goes to a Maker.
-const SMALL_FILES = 2;
-const SMALL_LINES = 30;
+// 2026-12-02 user decision: Main's direct-work ceiling is the existing cross-review gate, not a separate small-work limit.
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
-const SMALL_GUIDANCE = `Thin Main is SMALL: do small work yourself; dispatch a Maker for the rest. Direct: docs, CHANGELOG, HANDOFF, config values and version bumps, or uncommitted code within ${SMALL_FILES} files and ${SMALL_LINES} changed lines that needs no cross-review (no gate marker, not high-risk). Shell-based repo writes, a 3rd file, the 31st line and gated files go to a Maker (ordered steps; parallelize only independent slices).
+const SMALL_GUIDANCE = `Thin Main is SMALL: do small work yourself; dispatch a Maker for the rest. Direct: docs, CHANGELOG, HANDOFF, config values and version bumps, or uncommitted code below the existing cross-review size threshold (fewer than 3 gated files and fewer than 50 changed gated lines, no gate marker, not high-risk). Main can write or edit throwaway files at literal absolute temp paths outside every Git worktree and run worktree-neutral Git commands (fetch, ls-remote, log, status, show, diff, rev-parse). Shell-based repo writes still go to a Maker.
 ${SWARM_BODY.split("\n").slice(1).join("\n")}`;
 type VerifierPolicy = "gated" | "conditional";
 const CONDITIONAL_VERIFIER = "Experimental conditional Verifier policy: always dispatch a separate Verifier for HIGH_RISK: yes, trust-boundary changes, external side effects or compatibility-breaking changes. For other gated changes, skip it only if the author's review and focused checks provide execution evidence for every acceptance condition and no integration risk remains. An unverified acceptance condition or remaining integration risk requires a Verifier.";
@@ -336,12 +334,95 @@ const SMALL_FLAGS = new Map([...RM_FLAGS,
 ]);
 type TempTarget = { path: string; recursive?: boolean; directory?: boolean; regular?: boolean; existingFile?: boolean; transferName?: string; sink?: boolean };
 
-function shellTempTargets(command: string): TempTarget[] | undefined {
+const GIT_QUERY_FLAGS = /^(?:--(?:stat|shortstat|numstat|name-only|name-status|summary|oneline|decorate(?:=(?:short|full|no))?|graph|no-patch|patch|quiet|cached|staged|no-ext-diff|no-textconv|(?:format|author|committer|since|until|after|before|grep)=.*|pretty(?:=.*)?|max-count=\d+|unified=\d+)|-[pnq]|-\d+)$/;
+const GIT_WRAPPERS = new Set(["command", "env", "exec", "nice", "nohup", "sudo", "time", "timeout", "!"]);
+
+function neutralGit(words: readonly string[], cwd: string, remotes: { cwd: string; name: string }[]): boolean {
+  let index = 1, noPager = false, changedDir = false;
+  while (true) {
+    if (words[index] === "--no-pager" && !noPager) {
+      noPager = true;
+      index++;
+    } else if (words[index] === "-C" && !changedDir) {
+      const dir = words[index + 1];
+      if (!dir || /^[-~]/.test(dir) || dir.split(/[\\/]/).includes("..")) return false;
+      cwd = resolve(cwd, dir);
+      changedDir = true;
+      index += 2;
+    } else break;
+  }
+  const command = words[index++];
+  const args = words.slice(index);
+  if (command === "status" || command === "rev-parse") return true;
+  if (command === "fetch" || command === "ls-remote") {
+    const flags = command === "fetch"
+      ? /^(?:-[qv]|--(?:quiet|prune|tags|all|dry-run|no-tags))$/
+      : /^(?:-q|--(?:heads|tags|refs))$/;
+    let operands = false;
+    for (const arg of args) {
+      if ((command === "fetch" || !operands) && flags.test(arg)) continue;
+      if (!arg || arg.startsWith("-")) return false;
+      if (command === "fetch" && !operands) {
+        const named = /^[\w][\w.-]*$/.test(arg);
+        const url = /^(?:https|ssh):\/\/[^/\s:][^\s]*$/.test(arg);
+        const scp = /^[\w][\w.-]*@(?:[\w][\w.-]*|\[[0-9a-f:.]+\]):[^:\s][^\s]*$/i.test(arg);
+        if (!named && !url && !scp) return false;
+        if (named) remotes.push({ cwd, name: arg });
+      } else if (arg.includes(":") || (command === "fetch" && arg === "tag")) return false;
+      operands = true;
+    }
+    return true;
+  }
+  if (command !== "log" && command !== "show" && command !== "diff") return false;
+  for (const arg of args) {
+    if (arg === "--") return true;
+    if (arg.startsWith("-") && !GIT_QUERY_FLAGS.test(arg)) return false;
+  }
+  return true;
+}
+
+// Treat one literal cat heredoc body as data; leave its output redirect for the shell target checker.
+function literalHeredoc(command: string): string | undefined {
+  if (!command.includes("<<")) return command;
+  const first = command.indexOf("\n");
+  if (first < 0) return command;
+  const opener = command.slice(0, first);
+  const cat = /^[ \t]*cat[ \t]+/.exec(opener);
+  if (!cat) return command;
+  let index = cat[0].length;
+  const redirect = /^>>?[ \t]*/.exec(opener.slice(index));
+  if (redirect) {
+    SMALL_WORD.lastIndex = index + redirect[0].length;
+    if (!SMALL_WORD.exec(opener)) return command;
+    index = SMALL_WORD.lastIndex;
+    while (opener[index] === " " || opener[index] === "\t") index++;
+  }
+  const marker = /^<<[ \t]*(?:'(\w+)'|"(\w+)"|(\w+))(?=[ \t>&|;]|$)/.exec(opener.slice(index));
+  if (!marker) return command;
+  const bodyAndTail = command.slice(first + 1);
+  const end = new RegExp(`(?:^|\\n)${marker[1] ?? marker[2] ?? marker[3]}(?=\\n|$)`).exec(bodyAndTail);
+  if (!end || (marker[3] && /[$`\\]/.test(bodyAndTail.slice(0, end.index)))) return;
+  return `${opener.slice(0, index)}${opener.slice(index + marker[0].length)}${bodyAndTail.slice(end.index + end[0].length)}`;
+}
+
+function shellTempTargets(command: string, strictRecipe: boolean, cwd: string) {
   const targets: TempTarget[] = [];
+  const remotes: { cwd: string; name: string }[] = [];
+  let changesDir = false;
   let words: string[] = [];
   const literal = (word: string) => word.replace(/'([^']*)'|"([^"]*)"/g, (_m, single, double) => single ?? double);
   function finish(): boolean {
     const [name = "", first = ""] = words;
+    const program = literal(name);
+    if (program === "git") return neutralGit(words.map(literal), cwd, remotes);
+    const directoryCommand = /^(?:cd|pushd|popd)$/;
+    if (directoryCommand.test(program) || ((program === "builtin" || program === "command") &&
+        words.slice(1).some((word) => directoryCommand.test(literal(word))))) changesDir = true;
+    if (basename(program) === "git") return false;
+    // Do not let wrappers hide a Git command from the subcommand checks.
+    if ((GIT_WRAPPERS.has(basename(program)) || /^[A-Za-z_]\w*=/.test(program)) &&
+        words.slice(1).some((word) => basename(literal(word)) === "git")) return false;
+    if (!strictRecipe) return true;
     const flags = SMALL_FLAGS.get(name);
     if (!flags) return !name || READ_COMMANDS.has(name) ||
       name === "echo" ||
@@ -390,7 +471,7 @@ function shellTempTargets(command: string): TempTarget[] | undefined {
     } else return;
     index += (operator ?? word)!.length;
   }
-  if (!redirect && finish()) return targets;
+  if (!redirect && finish() && (!changesDir || !remotes.length)) return { targets, remotes };
 }
 
 // For SMALL, refuse links below the canonical temp root, special files, and
@@ -458,13 +539,25 @@ function literalEvalPath(expression: RegExp, input: unknown) {
   return match?.[1] ?? match?.[2];
 }
 
-async function smallShellDecision(call: Call): Promise<string | undefined> {
-  const { command = "", code = "" } = (call.input ?? {}) as { command?: string; code?: string };
+async function smallShellDecision(call: Call, cwd: string): Promise<string | undefined> {
+  const { command = "", code = "", cwd: shellCwd } = (call.input ?? {}) as { command?: string; code?: string; cwd?: string };
   if (call.toolName === "bash") {
     const opaque = /(?:^|[;&|(\n])\s*(?:(?:command|sudo)\s+)?(?:mktemp|xargs|eval)(?=\s|$)|\bfind\b[^;&|\n]*\s-(?:exec|execdir|ok|okdir)\b/;
-    if (!writes(call, true) && !opaque.test(command) && !/<>|>&(?![ \t]*(?:\d+|-)(?=[ \t\n;&|<>]|$))/.test(command)) return;
-    const targets = shellTempTargets(command);
-    return targets?.length && await smallTempTargets(targets) ? undefined : SMALL_TEMP_REFUSAL;
+    const needsTemp = writes(call, true) || opaque.test(command) || /<>|>&(?![ \t]*(?:\d+|-)(?=[ \t\n;&|<>]|$))/.test(command);
+    const gitRecipe = /(?:^|[\s/;&|])git(?=[\s;&|<>]|$)/.test(command.replace(/['"]/g, ""));
+    if (!needsTemp && !gitRecipe) return;
+    const recipe = literalHeredoc(command);
+    const parsed = recipe === undefined ? undefined : shellTempTargets(recipe, needsTemp, resolve(cwd, shellCwd ?? "."));
+    if (!parsed || (needsTemp && !parsed.targets.length) || !await smallTempTargets(parsed.targets)) return SMALL_TEMP_REFUSAL;
+    // Git falls back to a local path when the name has no URL. Ask for the
+    // config key only, and require a nonempty URL without reading its value.
+    for (const remote of parsed.remotes) {
+      const git = await selectGitExecutor(remote.cwd);
+      const key = `^remote\\.${remote.name.replaceAll(".", "\\.")}\\.url$`;
+      const result = await gitExec(AbortSignal.timeout(10_000))(git.command, ["config", "--name-only", "--get-regexp", key, "."], { cwd: remote.cwd });
+      if (result.code !== 0 || !result.stdout.trim()) return SMALL_TEMP_REFUSAL;
+    }
+    return;
   }
   if (!writes(call, true) && !/\bwrite\s*\(|\bsh\s*\(/.test(code)) return;
   for (const expression of EVAL_LITERAL_WRITES) {
@@ -498,21 +591,32 @@ async function draftDecision(output: string | undefined, cwd: string): Promise<s
 async function smallDecision(call: Call, cwd: string): Promise<string | undefined> {
   if (call.toolName === "write" && /^local:\/\//i.test((call.input as { path?: string } | undefined)?.path ?? "")) return;
   if (call.toolName === "draft") return draftDecision((call.input as { output?: string } | undefined)?.output, cwd);
-  if (call.toolName === "bash" || call.toolName === "eval") return smallShellDecision(call);
+  if (call.toolName === "bash" || call.toolName === "eval") return smallShellDecision(call, cwd);
   if (!writes(call, call.toolName === "draft" || call.toolName === "lsp")) return;
   if (call.toolName !== "edit" && call.toolName !== "write") return `Main may not use ${call.toolName} to change the repository.`;
   const targets = editTargets(call);
   if (!targets) return "The edit target path could not be determined.";
+  // Absolute temp paths use the same checks as shell/eval. Do not normalize away traversal or links.
+  const repoTargets: Target[] = [];
+  for (const target of targets) {
+    const path = target.path.split(sep).join("/");
+    // Move has a second destination that is not a hashline header.
+    if (call.toolName === "edit" && /^\s*MV\b/m.test(target.text)) return "Main may not move files with edit.";
+    if (!await smallTempTargets([{ path, regular: true }])) repoTargets.push(target);
+  }
+  if (!repoTargets.length) return;
   const tree = await worktree(cwd, undefined, true);
-  const root = tree?.root ?? cwd;
-  const owned = targets.map((target) => {
+  const root = realish(tree?.root ?? cwd);
+  const owned = repoTargets.map((target) => {
     const abs = resolve(cwd, target.path);
-    return { ...target, rel: relative(root, abs).split(sep).join("/"), outside: !inside(root, abs) };
+    const real = realish(abs);
+    return { ...target, rel: relative(root, real).split(sep).join("/"), outside: !inside(root, real) };
   });
   if (owned.some((target) => target.outside)) return `${owned.find((target) => target.outside)!.path} resolves outside the repository worktree.`;
   const code = owned.filter((target) => !isDocFile(target.rel));
   if (!code.length) return;
   if (!tree) return "This edit is outside a readable Git worktree, so its size cannot be checked.";
+  if (call.toolName === "edit" && code.some(({ text }) => /^\s*REM\s*$/m.test(text))) return "Main may not remove code files with edit.";
   const gated = reviewRequirements(tree.changes, []);
   if (gated.length) return `Uncommitted file(s) already need cross-review: ${gated.map((item) => item.path).join(", ")}.`;
   const changes = code.map((target) => ({ target, ...churn(call, target, tree.root) }));
@@ -522,10 +626,19 @@ async function smallDecision(call: Call, cwd: string): Promise<string | undefine
     const hits = detectMarkers(target.rel, lines as never);
     if (hits.length) return `${target.rel} would hit gate marker ${hits[0]!.trigger}.`;
   }
-  const counted = tree.changes.filter((change) => !change.versionOnly && !change.copyOnly);
-  const files = new Set([...counted.map((change) => change.path), ...code.map((target) => target.rel)]);
-  const lines = counted.reduce((sum, change) => sum + (change.changedLineCount ?? change.changedLines.length), 0) + changes.reduce((sum, item) => sum + item.added.length + item.removed.length, 0);
-  if (files.size > SMALL_FILES || lines > SMALL_LINES) return `This would reach ${files.size} files and about ${lines} changed lines (limit ${SMALL_FILES} files, ${SMALL_LINES} lines).`;
+  const size = reviewSize(tree.changes);
+  const dirty = new Set(tree.changes.filter(isGateTarget).map(({ path }) => path));
+  for (const { target, added, removed } of changes) {
+    if (!isGateTarget({ path: target.rel, binary: false }) || (!added.length && !removed.length)) continue;
+    if (call.toolName === "write" && !dirty.has(target.rel)) {
+      let old: string | undefined;
+      try { old = readFileSync(join(tree.root, target.rel), "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      if (old !== undefined && trivialSincePass(target.rel, old, target.text)) continue;
+    }
+    if (!dirty.has(target.rel)) { size.files++; dirty.add(target.rel); }
+    size.lines += added.length + removed.length;
+  }
+  if (sizeRequiresReview(size)) return `This would reach the cross-review size threshold (${size.files} gated files, about ${size.lines} changed gated lines).`;
 }
 function writes({ toolName, input }: Call, strict = false): boolean {
   const args = (input ?? {}) as { path?: string; command?: string; code?: string; action?: string; apply?: boolean };
@@ -584,7 +697,16 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
   for (const { previousReviewId } of rounds) {
     if (previousReviewId) successors.set(previousReviewId, (successors.get(previousReviewId) ?? 0) + 1);
   }
-  const sameRoot = (root: string) => resolve(root) === resolve(tree.root);
+  const byReviewId = new Map(rounds.map((round) => [round.reviewId, round]));
+  const mixedAncestors = new Set<string>();
+  for (const round of rounds) {
+    const parent = round.previousReviewId ? byReviewId.get(round.previousReviewId) : undefined;
+    if (parent && parent.sessionId !== round.sessionId) {
+      for (const ancestor of chainOf(records, parent.reviewId) ?? []) mixedAncestors.add(ancestor.reviewId);
+    }
+  }
+  const root = realish(tree.root);
+  const sameRoot = (candidate: string) => !!candidate && isAbsolute(candidate) && realish(candidate) === root;
   const passes = passedResolvesInRoot(records, tree.root);
   const currentInputs = new Map<string, string>();
   async function inputsMatch(inputs: readonly CrossReviewFile[] = []) {
@@ -601,9 +723,24 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
     if (record.sessionId !== sessionId || !record.passable || !sameRoot(record.root)) continue;
     const chain = chainOf(records, record.reviewId);
     if (!chain?.every((round) => round.passable && sameRoot(round.root))) continue;
+    const mixedSession = chain.some((round) => round.sessionId !== sessionId);
+    if (mixedSession) {
+      // Only a verified retry may hand a chain to a new Maker, and only a
+      // surviving Main resolve can cover that Maker's current blobs.
+      const tip = record as typeof record & { retryOf?: string; planFingerprint?: string };
+      const failed = tip.retryOf ? byReviewId.get(tip.retryOf) : undefined;
+      const attempt = failed as (typeof failed & { attempt?: { parent?: string }; planFingerprint?: string });
+      const originalSession = chain[0]!.sessionId;
+      if (!originalSession || originalSession === sessionId || chain.slice(0, -1).some((round) => round.sessionId !== originalSession)) continue;
+      if (record.probeResults?.length || !record.previousReviewId || !attempt?.attempt ||
+          attempt.passable || attempt.previousReviewId || attempt.attempt.parent !== record.previousReviewId ||
+          !tip.planFingerprint || attempt.planFingerprint !== tip.planFingerprint || !sameRoot(attempt.root) ||
+          successors.has(record.reviewId) || chain.some((round) => (successors.get(round.reviewId) ?? 0) > 1)) continue;
+    }
     if (highRisk && !chain.some((round) => round.highRisk)) continue;
     const files = new Map(chain.flatMap((round) => round.probeResults?.length ? [] : round.files.map(({ path, blob }) => [path, blob] as const)));
-    if (!record.probeResults?.length && required.every(({ path, blob }) => files.get(path) === blob) && await inputsMatch(record.inputs)) {
+    if (!mixedSession && !chain.some((round) => mixedAncestors.has(round.reviewId)) && !record.probeResults?.length &&
+        required.every(({ path, blob }) => files.get(path) === blob) && await inputsMatch(record.inputs)) {
       const chainId = chain[0]!.reviewId;
       // Later rounds can carry unchanged blobs without showing them again. Only
       // a surviving resolve can restore a blob a resolve already revoked.
@@ -613,8 +750,8 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
       if (!revoked) return;
     }
     if (!successors.has(record.reviewId) &&
-        chain.every((round) => round.sessionId === sessionId && (successors.get(round.reviewId) ?? 0) <= 1)) {
-      eligible.push({ record, chain, files });
+        chain.every((round) => (successors.get(round.reviewId) ?? 0) <= 1)) {
+      eligible.push({ record, chain, files, mixedSession });
     }
   }
   const covered = new Set<string>();
@@ -623,8 +760,7 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
   const deltaPaths = new Map<string, string[]>();
   const currentCode = new Map(tree.changes.map(({ path, blob, binary }) => [path, binary ? undefined : blob]));
   const priority = { resolve: 0, delta: 1, ack: 2 };
-  for (const { record, chain, files } of eligible) {
-    const reviewedInputsMatch = await inputsMatch(record.inputs);
+  for (const { record, chain, files, mixedSession } of eligible) {
     for (const pass of passes) {
       if (pass.reviewId !== record.reviewId || pass.chain.length !== chain.length ||
           !chain.every(({ reviewId }, index) => pass.chain[index] === reviewId) || !await inputsMatch(pass.inputs)) continue;
@@ -640,6 +776,8 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
       }
       if (covered.size === required.length) return;
     }
+    if (mixedSession) continue;
+    const reviewedInputsMatch = await inputsMatch(record.inputs);
     const canDelta = !deltaBlockReason(chain);
     if (!reviewedInputsMatch) {
       const stale = (record.inputs ?? []).filter(({ path, blob }) => currentInputs.get(path) !== blob);

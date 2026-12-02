@@ -1,8 +1,8 @@
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export type EgoProfile = "user" | "verify";
 /** windows: Windows ego lite의 `ego-browser nodejs`. linux: Electron ego 앱의 Agent Space에 붙는 SDK(앱이 꺼져 있으면 띄운다, 앱 런처가 없는 PC만 ego Chromium 격리 창). */
@@ -134,6 +134,11 @@ const task = {
   newPage: async () => __egoAddWait(await (await __egoBindManaged()).newPage()),
   pages: async () => (await __egoBindManaged()).pages(),
   tabs: async () => (await __egoBindManaged()).tabs(),
+  useSharedUserTab: async (targetId, ...rest) => {
+    const managed = await __egoBindManaged();
+    if (typeof managed.useSharedUserTab !== "function") throw new Error("task.useSharedUserTab requires an ego app SDK with shared-tab support (ego 1.3.24+); the selected host lacks it.");
+    return __egoAddWait(await managed.useSharedUserTab(targetId, ...rest));
+  },
   handOff: () => taskSpaces.handOff(__egoSpace.id),
   takeOver: async () => {
     const resumed = await taskSpaces.takeOver(__egoSpace.id);
@@ -474,9 +479,56 @@ export function isNativeLinux(): boolean {
   }
 }
 
-/** 오픈소스 ego-browser SDK의 Linux 호스트 모듈. `EGO_LITE_HOST`로 바꿀 수 있다. */
-export function linuxHostPath(): string {
-  return process.env.EGO_LITE_HOST || join(homedir(), "Applications", "ego-lite-linux-source", "platform", "linux", "ego-browser.mjs");
+/**
+ * 오픈소스 ego-browser SDK의 Linux 호스트 모듈. 우선순위: `EGO_LITE_HOST` > 떠 있는 ego 앱에 묶인 호스트(브리지 pid의 실행 파일 옆
+ * resources/ego-lite/linux) > 소스 트리. 소스 트리는 앱보다 오래돼 listSharedUserTabs/useSharedUserTab이 없을 수 있다.
+ */
+export function linuxHostPath(appRunning = true, pid: number | null = readBridge(join(linuxAppProfileRoot(), "chromium-profile"))?.pid ?? null): string {
+  if (process.env.EGO_LITE_HOST) return process.env.EGO_LITE_HOST;
+  const source = process.env.EGO_LITE_SOURCE_DIR || join(homedir(), "Applications", "ego-lite-linux-source");
+  return (appRunning && pid ? hostForPid(pid) : undefined) ?? join(source, "platform", "linux", "ego-browser.mjs");
+}
+
+interface Bridge {
+  raw: Buffer;
+  /** JSON 숫자인 양의 안전한 정수일 때만 pid. 그 밖(없음, true, 문자열 등)은 null. */
+  pid: number | null;
+}
+
+/** 브리지 파일 원문과 pid. 파일이 없거나 읽을 수 없거나 JSON이 아니면 undefined. */
+function readBridge(profileDir: string): Bridge | undefined {
+  try {
+    const raw = readFileSync(join(profileDir, "ego-lite-bridge.json"));
+    const bridge: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+    const pid = bridge && typeof bridge === "object" && "pid" in bridge ? bridge.pid : undefined;
+    return { raw, pid: typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : null };
+  } catch {
+    return undefined;
+  }
+}
+
+/** /proc/<pid>/exe의 실제 실행 파일 이름이 정확히 `ego-lite`일 때만 그 옆 `resources/ego-lite/linux/ego-browser.mjs`. exe 링크를 못 읽으면 앱 호스트를 고르지 않는다. */
+function hostForPid(pid: number): string | undefined {
+  try {
+    const exe = readlinkSync(`/proc/${pid}/exe`);
+    if (!exe.startsWith("/") || basename(exe) !== "ego-lite") return undefined;
+    const host = join(dirname(exe), "resources", "ego-lite", "linux", "ego-browser.mjs");
+    return existsSync(host) ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 브리지 파일의 pid가 가리키는 살아 있는 앱 실행 파일에 묶인 `linux/ego-browser.mjs`. 없으면 undefined. */
+export function runningAppHostPath(): string | undefined {
+  const pid = readBridge(join(linuxAppProfileRoot(), "chromium-profile"))?.pid;
+  return pid ? hostForPid(pid) : undefined;
+}
+
+/** 호스트 배치에 맞는 가이드. 앱은 `<ego-lite>/ego-browser/SKILL.md`, 소스 트리는 `skills/ego-browser/SKILL.md`. */
+export function linuxGuidePath(host: string): string {
+  const bundled = join(dirname(host), "..", "ego-browser", "SKILL.md");
+  return existsSync(bundled) ? bundled : join(dirname(host), "..", "..", "skills", "ego-browser", "SKILL.md");
 }
 
 /** Electron판 ego 앱의 프로필 루트(`~/.local/bin/ego-lite` 런처와 같은 값). `EGO_LITE_APP_PROFILE_ROOT`로 바꿀 수 있다. */
@@ -493,16 +545,23 @@ async function cdpBrowserPath(port: number): Promise<string> {
   return new URL(endpoint).pathname;
 }
 
-/** Electron 앱이 떠 있으면(브리지 파일과 살아 있는 DevToolsActivePort) 그 프로필 폴더를 돌려준다. */
-async function runningAppProfileDir(): Promise<string | undefined> {
+interface RunningApp {
+  profileDir: string;
+  pid: number;
+}
+
+/** Electron 앱이 떠 있으면(브리지 파일과 살아 있는 DevToolsActivePort) 그 프로필 폴더와, 같은 브리지에서 읽은 pid를 돌려준다. 검증 중 브리지가 바뀌면 거절한다. */
+async function runningAppProfileDir(): Promise<RunningApp | undefined> {
   const profileDir = join(linuxAppProfileRoot(), "chromium-profile");
-  if (!existsSync(join(profileDir, "ego-lite-bridge.json"))) return undefined;
+  const bridge = readBridge(profileDir);
+  if (!bridge || bridge.pid === null) return undefined;
   try {
     const [portText, browserPath] = readFileSync(join(profileDir, "DevToolsActivePort"), "utf8").split(/\r?\n/);
     const port = Number(portText);
     if (!Number.isInteger(port) || port <= 0 || !browserPath?.trim()) return undefined;
     if (await cdpBrowserPath(port) !== browserPath) return undefined;
-    return profileDir;
+    if (!readBridge(profileDir)?.raw.equals(bridge.raw)) return undefined;
+    return { profileDir, pid: bridge.pid };
   } catch {
     return undefined;
   }
@@ -539,12 +598,13 @@ export interface LinuxExecDeps {
  */
 export function createLinuxExec(deps: LinuxExecDeps = { launchApp: launchLinuxApp, appStartTimeoutMs: 30_000 }): Exec {
   return async (_args, input, options) => {
-    const host = linuxHostPath();
     const fail = (stderr: string, code = 127): ExecResult => ({ code, stdout: "", stderr, killed: false });
-    if (!existsSync(host)) return fail(`ego-browser SDK 호스트가 없다: ${host} (EGO_LITE_HOST로 지정할 수 있다)`);
-    let appProfileDir = await runningAppProfileDir();
+    const missingHost = (host: string) => fail(`ego-browser SDK 호스트가 없다: ${host} (EGO_LITE_HOST로 지정할 수 있다)`);
+    // 지정한 호스트가 없으면 앱을 띄워도 달라지지 않는다. 불필요한 실행 전에 거절한다.
+    if (process.env.EGO_LITE_HOST && !existsSync(process.env.EGO_LITE_HOST)) return missingHost(process.env.EGO_LITE_HOST);
+    let app = await runningAppProfileDir();
     const launcher = linuxAppLauncher();
-    if (!appProfileDir && existsSync(launcher)) {
+    if (!app && existsSync(launcher)) {
       // A call cancelled before it starts must not leave a new app behind.
       if (options.signal?.aborted) return { code: -1, stdout: "", stderr: "", killed: true };
       // 세션 종료 정리는 사용자가 끝낸 앱을 다시 켜지 않는다(이슈 #75). 앱이 없으면 최선 노력으로 끝내고 Chromium으로도 넘어가지 않는다.
@@ -555,18 +615,21 @@ export function createLinuxExec(deps: LinuxExecDeps = { launchApp: launchLinuxAp
         return fail(`ego 앱(${launcher})을 띄우지 못했다: ${error instanceof Error ? error.message : String(error)}. 다른 브라우저로 대신하지 않는다.`, 1);
       }
       const deadline = Date.now() + deps.appStartTimeoutMs;
-      while (!appProfileDir && Date.now() < deadline) {
+      while (!app && Date.now() < deadline) {
         if (options.signal?.aborted) return { code: -1, stdout: "", stderr: "", killed: true };
         await new Promise((resolve) => setTimeout(resolve, 300));
-        appProfileDir = await runningAppProfileDir();
+        app = await runningAppProfileDir();
       }
-      if (!appProfileDir) {
+      if (!app) {
         return fail(`ego 앱(${launcher})을 띄웠지만 ${Math.round(deps.appStartTimeoutMs / 1000)}초 안에 연결되지 않았다. 다른 브라우저로 대신하지 않는다.`, 1);
       }
     }
-    if (appProfileDir) {
+    if (app) {
       // 앱 자신의 프로필·Space 기록을 쓰게, 상속된 개별 경로 지정은 넘기지 않는다.
       const { EGO_LITE_PROFILE_DIR: _profileDir, EGO_LITE_STATE_PATH: _statePath, ...inherited } = process.env;
+      // 앱을 방금 띄웠을 수 있어 연결 뒤에 호스트를 다시 고른다.
+      const host = linuxHostPath(true, app.pid);
+      if (!existsSync(host)) return missingHost(host);
       return spawnScript("node", [host], input, options, {
         ...inherited,
         EGO_LITE_PROFILE_ROOT: linuxAppProfileRoot(),
@@ -583,6 +646,9 @@ export function createLinuxExec(deps: LinuxExecDeps = { launchApp: launchLinuxAp
     } catch (error) {
       return fail(`ego 브라우저 CDP 127.0.0.1:${port}에 연결할 수 없다(ego 앱 런처도 ego-profile-browser도 없다): ${error instanceof Error ? error.message : String(error)}`);
     }
+    // 호스트가 없으면 상태 파일을 건드리기 전에 끝낸다. 앱이 없는 경로는 낡은 브리지 pid로 호스트를 고르지 않는다.
+    const host = linuxHostPath(false);
+    if (!existsSync(host)) return missingHost(host);
     const stateDir = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "cuelo-ego-browser");
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(join(stateDir, "DevToolsActivePort"), `${port}\n${browserPath}\n`);
@@ -600,7 +666,7 @@ export const linuxExec: Exec = createLinuxExec();
 
 function toolDescription(host: EgoHost): string {
   if (host === "linux") {
-    const guide = join(dirname(linuxHostPath()), "..", "..", "skills", "ego-browser", "SKILL.md");
+    const guide = linuxGuidePath(linuxHostPath());
     return "Isolated ego TaskSpace; never user's Space/PWA, unshared user tabs, or a substitute browser after failure. "
       + "Exception: tabs the user shared (tab menu 「에이전트와 공유」, ego 1.3.24+): find with listSharedUserTabs(), drive in place with task.useSharedUserTab(targetId); never close or move them, and stop when sharing ends. "
       + `Read \`${guide}\` first; recipes: skill://ego-browser-verify-recipes. `

@@ -1,4 +1,5 @@
 import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { open, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -76,31 +77,45 @@ function reviewerEffort(model: Model, picked: Effort | undefined): Effort | unde
   return lowest;
 }
 
+async function resolveReviewer(lane: Lane, ctx: ExtensionContext): Promise<{ selector: string; model: Model }> {
+  const slot = SLOT[lane];
+  const { findScopedSettings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
+  const selector = findScopedSettings(ctx.cwd)?.getModelRole(slot);
+  if (!selector) throw new ReviewerCallError(`modelRoles.${slot} is not configured.`, `@${slot}`);
+  const model = ctx.models.resolve(`@${slot}`);
+  if (!model) throw new ReviewerCallError(`Could not resolve modelRoles.${slot} (${selector}).`, selector);
+  const ok = lane === "anthropic" ? model.provider === "anthropic" : Object.hasOwn(OPENAI_PROVIDERS, model.provider);
+  if (!ok) {
+    const name = `${model.provider}/${model.id}`;
+    throw new ReviewerCallError(`modelRoles.${slot} resolved to ${name}, which is not a ${lane} model.`, name);
+  }
+  return { selector, model };
+}
+
 /** slop_check shares the reviewer slots and usage recorder, but keeps its fixed effort. */
 export async function completeReviewer(
   lane: Lane, prompt: string, ctx: ExtensionContext, signal: AbortSignal,
   options: { system?: string; purpose?: string; effort?: Effort } = {},
 ): Promise<ReviewerCompletion> {
+  const { model } = await resolveReviewer(lane, ctx);
+  const effort = options.purpose === "slop-gate" ? LEGACY_REVIEWER_EFFORT : reviewerEffort(model, options.effort);
+  return callReviewer(lane, prompt, ctx, signal, model, effort, options);
+}
+
+async function callReviewer(
+  lane: Lane, prompt: string, ctx: ExtensionContext, signal: AbortSignal, model: Model,
+  effort: Effort | undefined, options: { system?: string; purpose?: string } = {},
+): Promise<ReviewerCompletion> {
+  const { completeSimple } = await import("@oh-my-pi/pi-ai");
   const slot = SLOT[lane];
-  const [{ findScopedSettings }, { completeSimple }] = await Promise.all([
-    import("@oh-my-pi/pi-coding-agent/config/settings"), import("@oh-my-pi/pi-ai"),
-  ]);
-  const selector = findScopedSettings(ctx.cwd)?.getModelRole(slot);
-  if (!selector) throw new ReviewerCallError(`modelRoles.${slot} is not configured.`, `@${slot}`);
-  const model = ctx.models.resolve(`@${slot}`);
-  if (!model) throw new ReviewerCallError(`Could not resolve modelRoles.${slot} (${selector}).`, selector);
   const name = `${model.provider}/${model.id}`;
-  const ok = lane === "anthropic" ? model.provider === "anthropic" : Object.hasOwn(OPENAI_PROVIDERS, model.provider);
-  if (!ok) throw new ReviewerCallError(`modelRoles.${slot} resolved to ${name}, which is not a ${lane} model.`, name);
   const sessionId = ctx.sessionManager.getSessionId();
   const attempt = AbortSignal.any([signal, AbortSignal.timeout(REVIEW_TIMEOUT_MS)]);
   const usage = helperAttemptRecorder(ctx, { purpose: options.purpose ?? "cross-review", role: slot, model });
-  let effort: Effort | undefined;
   let response;
   try {
     response = await beforeModelAbort(attempt, async () => {
       if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal: attempt }))) throw new ReviewerCallError(`No credentials for ${name}.`, name);
-      effort = options.purpose === "slop-gate" ? LEGACY_REVIEWER_EFFORT : reviewerEffort(model, options.effort);
       attempt.throwIfAborted();
       return completeSimple(model, {
         systemPrompt: [options.system ?? REVIEW_SYSTEM],
@@ -139,9 +154,18 @@ function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): ReviewDeps {
   return {
     cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), mainModel: current ? `${current.provider}/${current.id}` : undefined,
     exec: spawnExec(signal), readAll: () => readCrossReviewRecords(path), append: (record) => ledger.append(record),
-    snapshotRoot: snapshotRoot(),
+    snapshotRoot: snapshotRoot(), reviewLedgerPath: path,
     chooseEffort: chooseReviewEffort,
     complete: (family, prompt, attempt, effort) => completeReviewer(family, prompt, ctx, attempt, { effort }),
+    prepareReviewer: async (family, picked) => {
+      const { selector, model } = await resolveReviewer(family, ctx);
+      const effort = reviewerEffort(model, picked);
+      return {
+        model: `${model.provider}/${model.id}`, effort,
+        fingerprint: createHash("sha256").update(JSON.stringify([selector, model, effort])).digest("hex"),
+        complete: (prompt, attempt) => callReviewer(family, prompt, ctx, attempt, model, effort),
+      };
+    },
   };
 }
 
@@ -390,6 +414,7 @@ export interface CrossReviewParams {
   inputs?: string[];
   references?: string[];
   probeResults?: { findingId: string; command: string; exitCode: number; output: string }[];
+  verifyFixes?: boolean;
   reviewId?: string;
   resolutions?: { id: string; status: string; evidence: string }[];
   unreviewedAcknowledgements?: { path: string; evidence: string }[];
@@ -430,12 +455,17 @@ export async function executeCrossReview(
     const input: ReviewInput = {
       files: params.files ?? [], acceptance: params.acceptance ?? "", authors: params.authors ?? [],
       highRisk: params.highRisk, previousReviewId: params.previousReviewId, base: params.base, inputs: params.inputs, references: params.references, probeResults: params.probeResults, maker: sub,
-      userRequest: params.previousReviewId ? undefined : collectReviewRequest(ctx, sub),
+      verifyFixes: params.verifyFixes, resolutions: params.resolutions,
+      // Round-one retries read the current branch. A changed request changes the
+      // exact batch prompts, so no reviewer answer from the old branch is reused.
+      userRequest: !params.previousReviewId || deps.readAll().some((row) => row.type === "cross-review" && row.reviewId === params.previousReviewId && !row.passable && row.round === 1)
+        ? collectReviewRequest(ctx, sub) : undefined,
       sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []), checks: params.checks, supersedes: params.supersedes,
     };
     return runReview(input, { ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths) }, signal);
   }
   if (params.action === "resolve") {
+    if (params.verifyFixes !== undefined) throw new CrossReviewRefusal("verifyFixes is a review-only option.");
     if (!params.reviewId) throw new Error("resolve requires reviewId.");
     const branch = ctx.sessionManager?.getBranch?.() ?? [];
     const review = gateSessionId && gateSessionId === deps.sessionId
@@ -475,7 +505,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   const z = pi.zod;
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
-    description: "Read rule://cross-review-procedure first. action: review|resolve. Review files are relative to the session cwd, not the Git root. Review marker, high-risk, or size-triggered changes; provide acceptance, checks and authors (subagents use their own model selector). Code needs a declared check to exit 0 in bash after the last edit. A literal leading cd starts at the Git root; the equivalent bare command uses the same cwd as the cd target and, for reverse matching, the original declaration. Put editable tests in files, stable contracts in inputs, and context in references. Test-only chains use the same blocking-finding rule as code. Delta: one second code round with previousReviewId if round 1 had a blocking finding. One verdict-only probe before editing the probed files or bound inputs: previousReviewId + probeResults. base: first committed round. Sends code to reviewer providers. Main-only resolve: reviewId + resolutions[{id,status:fixed|refuted|limit,evidence}]. When no further round can run, unreviewedAcknowledgements can bind changed code and eligible test inputs to their checked blobs; accepted acknowledgements carry on the same blob. A failed resolve revokes earlier same-chain coverage for matching path/blob pairs. Close your open chain; supersedes[{reviewId,reason}] only when it cannot close.",
+    description: "Read rule://cross-review-procedure first. action: review|resolve. Use cwd-relative files, acceptance, authors and a declared Bash check run after the last edit. Put editable tests in files, contracts in inputs, and context in references. Resume an incomplete attempt by ID in previousReviewId; repeat probeResults if needed and respect provider retry deadlines. A changed plan cannot reuse answers. A new review over the same open scope may carry its prior findings and review only the delta. For an eligible continuation use previousReviewId, optionally resolutions as author evidence. One verdict-only probe can confirm a needs-run finding. After the code cap, use verifyFixes:true with previousReviewId, proposed resolutions and passing check evidence for one fixes-only round. base is for a first committed review. Sends code to required reviewer providers. Resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit,evidence}]; if no round remains, checked unreviewedAcknowledgements can bind current blobs.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),
@@ -487,12 +517,13 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       inputs: z.array(z.string()).optional(),
       references: z.array(z.string()).optional(),
       probeResults: z.array(z.object({ findingId: z.string(), command: z.string(), exitCode: z.number(), output: z.string() })).optional(),
+      verifyFixes: z.boolean().optional(),
       reviewId: z.string().optional(),
       resolutions: z.array(z.object({ id: z.string(), status: z.string(), evidence: z.string() })).optional(),
       unreviewedAcknowledgements: z.array(z.object({ path: z.string(), evidence: z.string() })).optional(),
       checks: z.array(z.string()).optional(),
       supersedes: z.array(z.object({ reviewId: z.string(), reason: z.string() })).optional(),
-    }) as never,
+    }).refine((params) => params.verifyFixes === undefined || params.action === "review", { message: "verifyFixes is a review-only option.", path: ["verifyFixes"] }) as never,
     async execute(_id, params, signal, onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;
       try {

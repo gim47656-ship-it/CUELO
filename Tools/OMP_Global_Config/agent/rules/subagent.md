@@ -132,7 +132,7 @@ provider 안전 확인·실제 의미 선택·외부 대기·판정 불가는 �
 
 2026-10-08 사용자 결정: 미루기 신호가 없는 TODO 없는 턴 끝에는 JEV를 부르지 않는다. 미답 질문과 겹치면 한 번에 묶는다.
 2026-10-04 사용자 결정: 이미지는 해당 경로에 질문한 뒤에만 직접 읽는다. 전사는 `?ocr=`, 형태 판단은 `?q=`다.
-2026-10-21 사용자 결정의 이미지 역할과 대체 경로는 `config.yml`의 `modelRoles.vision`, `modelRoles.ocr`, `retry.fallbackChains.ocr`을 따른다.
+2026-10-21 사용자 결정의 이미지 역할과 대체 경로는 `config.yml`의 `modelRoles.vision`, `modelRoles.ocr`, `modelRoles.ocrFallback`을 따른다.
 이미지 입력 불가 모델과 browser/computer 스크린샷은 이 전환 대상이 아니다.
 2026-10-30 사용자 결정: 여러 단계 데스크톱 조작은 Main이 `eval`의 `computer`로 조작, 대기, 확인을 한 셀에 묶어 직접 한다.
 `computer_task`는 없으며 결과 확인과 승인 경계는 `rule://surface-verification-procedure`를 따른다.

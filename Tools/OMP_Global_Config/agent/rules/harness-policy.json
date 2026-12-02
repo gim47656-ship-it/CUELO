@@ -6,7 +6,7 @@
     "meaning": "two-role-types-never-a-mandatory-two-agent-dispatch",
     "autoThinkingCeilingConfigPath": "providers.autoThinkingMaxEffort",
     "main": {
-      "kind": "coordinator-writes-directly-only-small-work-per-agent-workflow-small-criterion-owner-of-larger-undelegated-work-only-when-thin-main-is-off",
+      "kind": "coordinator-writes-directly-only-small-work-below-the-cross-review-gate-size-per-agent-workflow-direct-criterion-owner-of-larger-undelegated-work-only-when-thin-main-is-off",
       "modelConfigPath": "modelRoles.default",
       "thinkingConfigPath": "defaultThinkingLevel",
       "thinkingMode": "auto",
@@ -584,7 +584,7 @@
       }
     },
     "swarmDefault": {
-      "decision": "2026-12-01-user-decision-main-is-a-light-orchestrator-inside-the-agent-concept-default-switched-to-thin-main-strict-then-2026-12-01-small-work-direct-default-thin-main-small-per-session-escape-thin-main-off",
+      "decision": "2026-12-01-user-decision-main-is-a-light-orchestrator-inside-the-agent-concept-default-switched-to-thin-main-strict-then-2026-12-01-small-work-direct-default-thin-main-small-then-2026-12-02-direct-criterion-aligned-to-the-cross-review-gate-size-with-temp-writes-and-read-only-git-per-session-escape-thin-main-off",
       "source": "agent/extensions/thin-main.ts-default-level-small-when-no-session-entry-and-no-env-OMP_THIN_MAIN-0-or-off-forces-off-strict-blocks-all",
       "mainMay": ["user-dialogue", "split-and-brief", "approve-pre-edit-checkpoints", "accept", "cross_review-resolve", "git_finalize", "git_integrate", "deploy-and-update-commands-that-write-no-repo-file", "routing_verdict", "report", "read-only-lookup"],
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",

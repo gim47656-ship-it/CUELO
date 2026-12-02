@@ -83,6 +83,30 @@ const docs = server("docs-stub", [{ name: "search_docs", description: "Search in
 const noCatalog = { mcpServers: Object.fromEntries(VERIFIED_CATALOG.map((entry) => [entry.name, { enabled: false }])) };
 
 describe("mcp-selection", () => {
+  test("한국어 기능어 요청도 영어 설명 서버를 후보로 올리고, 영어 동작과 무관 요청은 그대로다", async () => {
+    const canvas = server("studio-stub", [{ name: "get_node", description: "Read design canvas and components." }]);
+    for (const prompt of ["design canvas and components read", "디자인 캠버스와 구성요소 읽기", "디자인 캔버스의 구성요소를 읽어줘"]) {
+      const h = harness({ decide: () => "needed", userMcp: noCatalog });
+      expect(await h.select(prompt, [canvas, docs])).toEqual({ connect: ["studio-stub"], expose: [] });
+      expect(h.requests[0]!.state.servers.map(item => item.name)).toEqual(["studio-stub"]);
+    }
+    const unrelated = harness({ decide: () => "needed", userMcp: noCatalog });
+    expect(await unrelated.select("README 오타만 고쳐줘", [canvas, docs])).toEqual({ connect: [], expose: [] });
+    expect(unrelated.requests).toHaveLength(0);
+    const named = harness({ decide: () => "not-needed", userMcp: noCatalog });
+    expect(await named.select("디자인 캠버스 읽기", [canvas])).toEqual({ connect: [], expose: [] });
+    expect(named.requests).toHaveLength(1);
+  });
+
+  test("한국어 사전 키는 조사·어미만 붙을 때 확장하고 다른 단어의 앞부분은 확장하지 않는다", async () => {
+    const { koreanAliasTokens } = await import("../lib/mcp-ko-aliases");
+    expect([...koreanAliasTokens(["로그를", "일정이", "파일", "파일을", "일정에서", "캔버스읽기"])].sort()).toEqual(["calendar", "canvas", "event", "events", "file", "files", "log", "logs"]);
+    for (const word of ["로그인", "일정한", "파일럿", "문서화", "오류없이"]) expect(koreanAliasTokens([word]).size).toBe(0);
+    const started = performance.now();
+    expect(koreanAliasTokens(["로그" + "를".repeat(200_000) + "x", "파일" + "에서".repeat(100_000) + "가"]).size).toBe(0);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   test("무관한 요청은 새 연결 0, 안내 없음", async () => {
     const h = harness({ userMcp: noCatalog });
     expect(await h.select("README 오타만 고쳐줘", [figma, docs])).toEqual({ connect: [], expose: [] });

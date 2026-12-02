@@ -379,7 +379,7 @@ describe("runReview", () => {
     expect(result.findings.map((item) => item.id).sort()).toEqual(["R1-ANT-1", "R1-OAI-1"]);
   });
 
-  test("해석할 수 없는 답은 원문과 함께 기록되고 그 체인은 어떤 경우에도 통과하지 못한다", async () => {
+  test("해석할 수 없는 답은 원문과 함께 기록되고 해당 시도는 통과할 수 없다", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
     const d = deps(env, { openai: "PASS - looks fine" });
@@ -389,7 +389,7 @@ describe("runReview", () => {
     const resolved = await runResolve({ reviewId: result.reviewId, resolutions: [] }, { exec: spawnExec(), readAll: d.readAll, append: d.append });
     expect(resolved.pass).toBe(false);
     expect(resolved.unusable).toContain("never pass");
-    await expect(runReview(input({ previousReviewId: result.reviewId }), d, signal)).rejects.toThrow("can never pass");
+    expect(await runReview(input({ previousReviewId: result.reviewId }), d, signal)).toMatchObject({ round: 1, retryOf: result.reviewId, passable: false });
   });
 
   test("호출이 실패한 reviewer가 있으면 기록은 남지만 통과 불가이고, 전부 실패해도 기록한다", async () => {
@@ -400,7 +400,7 @@ describe("runReview", () => {
     expect(partial.reviewers.find((item) => item.family === "openai")).toMatchObject({ status: "error", error: "timeout" });
     const all = await runReview(input(), deps(env, { openai: new Error("down") }), signal);
     expect(all).toMatchObject({ passable: false, reviewers: [{ status: "error", error: "down" }] });
-    expect(all.nextStep).toContain("can never pass");
+    expect(all.nextStep).toContain("does not consume a round");
     const records = readCrossReviewRecords(env.ledger).filter((record) => record.type === "cross-review");
     expect(records).toHaveLength(2);
     expect(records.at(-1)).toMatchObject({ reviewId: all.reviewId, passable: false });
@@ -442,7 +442,7 @@ describe("runReview", () => {
         expect(result.nextStep).toContain(maker ? "Report this reviewId, both raw errors" : "covers only the rate or usage limit");
         const resolved = await runResolve({ reviewId: result.reviewId, resolutions: [] }, { exec: spawnExec(), readAll: d.readAll, append: d.append });
         expect(resolved.pass).toBe(false);
-        await expect(runReview({ ...both, previousReviewId: result.reviewId }, d, signal)).rejects.toThrow("can never pass");
+        await expect(runReview({ ...both, previousReviewId: result.reviewId }, d, signal)).rejects.toThrow("retry after");
       }
     }
     // 해석 불가 답(문자열)도 같은 혼합 실패 분기다: 한도가 아닌 필수 자리는 예외 밖이다.
@@ -1132,13 +1132,14 @@ describe("probe 라운드", () => {
     expect(closed).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
     const tryAgain = () => runResolve({ reviewId: probed.reviewId, resolutions: [{ id: "R1-OAI-2", status: "refuted", evidence }] }, rd);
     writeFileSync(join(env.work, "spec.md"), "two must equal 3\n");
-    expect((await tryAgain()).open).toContain("R1-OAI-2");
+    expect(await tryAgain()).toMatchObject({ advisoryOpen: ["R1-OAI-2"], rejected: [{ id: "R1-OAI-2", reason: expect.stringContaining("not bound") }] });
     writeFileSync(join(env.work, "spec.md"), "two must equal 2\n");
     writeFileSync(join(env.work, "a.ts"), versionOf(3));
-    expect((await tryAgain()).open).toContain("R1-OAI-2");
+    // The prior advisory disposition was accepted on a different code blob.
+    expect(await tryAgain()).toMatchObject({ advisoryOpen: ["R1-OAI-2", "R1-OAI-3"], rejected: [{ id: "R1-OAI-2", reason: expect.stringContaining("not bound") }] });
   });
 
-  test("지적이 많고 재현 방법이 길어도 답은 해석되고 지적 하나의 재현 방법은 필드당 상한까지만 남으며, 모든 지적이 resolve를 요구한다", async () => {
+  test("retains bounded recipes for many needs-run findings without requiring resolve for unconfirmed findings", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const long = "x".repeat(MAX_PROBE_TEXT_CHARS * 3);
@@ -1153,7 +1154,7 @@ describe("probe 라운드", () => {
     expect(JSON.stringify(record.findings).length).toBeLessThan(60 * (3 * MAX_PROBE_TEXT_CHARS + 300));
     const rd = { exec: spawnExec(), readAll: base.readAll, append: base.append };
     const resolved = await runResolve({ reviewId: first.reviewId, resolutions: first.findings.slice(1).map((item) => ({ id: item.id, status: "refuted", evidence: "ran recipe: no defect" })) }, rd);
-    expect(resolved).toMatchObject({ pass: false, open: first.findings.map(({ id }) => id) });
+    expect(resolved).toMatchObject({ pass: true, open: [], advisoryOpen: [first.findings[0]!.id] });
   });
 
 });
@@ -3070,6 +3071,31 @@ describe("Maker(subagent) 세션", () => {
     const mainReview = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "A", authors: [OPUS] }, main, signal, as(env, "main-1")) as Next;
     expect(mainReview.nextStep).toContain("action:\"resolve\"");
   });
+
+  test("Maker review forwards fixes-only submissions, but resolve rejects the review-only flag", async () => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), versionOf(2));
+    const base = as(env, "maker-verifies", { openai: finding("wrong value", "major") })();
+    const ctx = { ...(sub as object), ...(CHECKED_SESSION as object) } as never;
+    const first = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Check value", authors: [OPUS], checks: ["./acceptance-check"] }, ctx, signal, () => base) as Reviewed;
+    writeFileSync(join(env.work, "a.ts"), versionOf(22));
+    const second = await executeCrossReview({ action: "review", previousReviewId: first.reviewId }, ctx, signal, as(env, "maker-verifies")) as Reviewed;
+    const calls: { family: Lane; prompt: string }[] = [];
+    const resolutions = [{ id: first.findings[0]!.id, status: "fixed", evidence: "Reviewed the corrected value." }];
+    const verified = await executeCrossReview({ action: "review", previousReviewId: second.reviewId, verifyFixes: true, resolutions }, ctx, signal,
+      () => scripted({ ...base, complete: deps(env, {}).complete }, [verdictAnswer([{ id: resolutions[0]!.id, verdict: "withdrawn", why: "Corrected." }])], calls));
+    expect(verified).toMatchObject({ round: 3, passable: true, verdicts: [{ id: resolutions[0]!.id, verdict: "withdrawn" }] });
+    expect(calls[0]!.prompt).toContain("Reviewed the corrected value.");
+    await expect(executeCrossReview({ action: "resolve", reviewId: second.reviewId, verifyFixes: true }, main, signal, () => base)).rejects.toThrow("review-only option");
+    let tool!: Parameters<ExtensionAPI["registerTool"]>[0];
+    crossReview({ zod, registerTool: (value: typeof tool) => { tool = value; }, on: () => {} } as unknown as ExtensionAPI);
+    const schema = tool.parameters as unknown as zod.ZodType;
+    const resolveArgs = { action: "resolve", reviewId: second.reviewId, resolutions };
+    expect(schema.safeParse(resolveArgs).success).toBe(true);
+    for (const verifyFixes of [false, true])
+      expect(schema.safeParse({ ...resolveArgs, verifyFixes }).success).toBe(false);
+    expect(schema.safeParse({ action: "review", previousReviewId: second.reviewId, verifyFixes: true, resolutions }).success).toBe(true);
+  });
 });
 
 describe("보조 자문 제거 뒤의 reviewer 자리", () => {
@@ -3085,7 +3111,7 @@ describe("보조 자문 제거 뒤의 reviewer 자리", () => {
     expect(ok).not.toHaveProperty("advisory");
     const down = await runReview(input(), deps(env, { openai: new Error("down") }), signal);
     expect(down.passable).toBe(false);
-    expect(down.nextStep).toContain("can never pass");
+    expect(down.nextStep).toContain("does not consume a round");
   });
 
   test("OpenAI 저자는 Opus 하나만 부르고 finding id·원문 파일이 그 자리 표지를 쓴다", async () => {
@@ -3829,6 +3855,7 @@ describe("자격 증명 파일 값 전송 차단(#50)", () => {
 describe("required reviewer through the real cross_review tool", () => {
   const hits: string[] = [];
   let lastUserPrompt: string | undefined;
+  const promptsByReviewer = new Map<string, string | undefined>();
   let server: ReturnType<typeof Bun.serve>;
   let modelRoot: string;
   let registry: ModelRegistry;
@@ -3842,6 +3869,7 @@ describe("required reviewer through the real cross_review tool", () => {
       lastUserPrompt = body.messages.find((message) => message.role === "user")?.content;
       const provider = new URL(request.url).pathname.split("/")[1] ?? "";
       hits.push(`${provider}/${body.model}`);
+      promptsByReviewer.set(`${provider}/${body.model}`, lastUserPrompt);
       // x-should-retry: false는 전송 계층이 이 실패를 곧바로 올리게 한다(없으면 completeSimple이 15초 동안 6번 되풀이한다).
       const failure = failing[provider];
       if (failure) {
@@ -3858,7 +3886,7 @@ describe("required reviewer through the real cross_review tool", () => {
     registry = new ModelRegistry(await AuthStorage.create(join(modelRoot, "agent.db")), join(modelRoot, "models.yml"));
     const catalog = (id: string) => ({ id, name: id, reasoning: false, input: ["text"] as ("text" | "image")[], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 8192 });
     const provider = (name: string, ids: string[]) => registry.registerProvider(name, { baseUrl: `http://127.0.0.1:${server.port}/${name}/v1`, apiKey: "local", api: "openai-completions", models: ids.map(catalog) });
-    provider("anthropic", ["claude-opus-5-5"]);
+    provider("anthropic", ["claude-opus-5-5", "claude-sonnet-5-5"]);
     provider("openai-codex", ["gpt-6-astra", "gpt-6.1-terra"]);
     provider("hive", ["deepseek-ai/deepseek-v4.1-flash-1017"]);
   });
@@ -3867,11 +3895,13 @@ describe("required reviewer through the real cross_review tool", () => {
     rmSync(modelRoot, { recursive: true, force: true });
   });
 
-  test("a required provider limit reaches the ledger and never calls another reviewer", async () => {
+  test.each(["unchanged", "changed request", "changed slot", "invalid slot"] as const)(
+    "real tool retry with %s", async (scenario) => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
     hits.length = 0;
-    failing = { "openai-codex": QUOTA };
+    promptsByReviewer.clear();
+    failing = { [scenario === "changed slot" ? "anthropic" : "openai-codex"]: QUOTA };
     const saved = { ledger: process.env.OMP_CROSS_REVIEW_LEDGER, dir: process.env.OMP_CROSS_REVIEW_DIR };
     process.env.OMP_CROSS_REVIEW_LEDGER = env.ledger;
     process.env.OMP_CROSS_REVIEW_DIR = env.snapshots;
@@ -3881,19 +3911,50 @@ describe("required reviewer through the real cross_review tool", () => {
       });
       await withActiveSettings(settings, async () => {
         const model = registry.find("anthropic", "claude-opus-5-5");
-        const ctx = {
+        const original = SessionManager.inMemory(env.work);
+        original.appendMessage({ role: "user", content: [{ type: "text", text: "ORIGINAL review request" }], attribution: "user", timestamp: Date.now() });
+        const other = SessionManager.inMemory(env.work);
+        other.appendMessage({ role: "user", content: [{ type: "text", text: "REVISED review request" }], attribution: "user", timestamp: Date.now() });
+        let branch = original;
+        const context = () => ({
           cwd: env.work, agent: { kind: "main" }, model, modelRegistry: registry,
           models: createExtensionModelQuery(registry, findScopedSettings(env.work), () => model),
-          sessionManager: { getSessionId: () => "required-quota", getLeafId: () => null },
-        } as never;
-        const review = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Never delete user files.", authors: [OPUS] }, ctx, signal) as {
-          reviewId: string; passable: boolean; nextStep: string; reviewers: unknown[];
-        };
-        expect(review).toMatchObject({ passable: false, reviewers: [{ family: "openai", model: ASTRA, status: "error" }] });
+          sessionManager: { getSessionId: () => "required-quota", getLeafId: () => null, getBranch: () => branch.getBranch() },
+        }) as never;
+        const ctx = context();
+        const review = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Never delete user files.", authors: [OPUS, ASTRA] }, ctx, signal) as Awaited<ReturnType<typeof runReview>>;
+        expect(review.passable).toBe(false);
+        expect(review.reviewers).toMatchObject([
+          { family: "anthropic", model: OPUS, status: scenario === "changed slot" ? "error" : "ok" },
+          { family: "openai", model: ASTRA, status: scenario === "changed slot" ? "ok" : "error" },
+        ]);
         expect(review.nextStep).toContain("crossReviewWaiver");
         expect(review).not.toHaveProperty("advisory");
-        expect(hits).toEqual([ASTRA]);
+        expect([...hits].sort()).toEqual([OPUS, ASTRA]);
+        for (const reviewer of [OPUS, ASTRA]) expect(promptsByReviewer.get(reviewer)).toContain("ORIGINAL review request");
         expect(await executeCrossReview({ action: "resolve", reviewId: review.reviewId, resolutions: [] }, ctx, signal)).toMatchObject({ pass: false });
+        hits.length = 0;
+        promptsByReviewer.clear();
+        failing = {};
+        if (scenario === "changed request") branch = other;
+        const retry = () => executeCrossReview({ action: "review", previousReviewId: review.reviewId }, context(), signal);
+        const retried = scenario === "changed slot" || scenario === "invalid slot"
+          ? await withActiveSettings(Settings.isolated({ modelRoles: { crossReviewOpenAI: ASTRA, crossReviewAnthropic: scenario === "changed slot" ? SONNET : ASTRA } }), retry)
+          : await retry();
+        const modelUsed = scenario === "changed slot" ? SONNET : scenario === "invalid slot" ? ASTRA : OPUS;
+        expect(retried).toMatchObject({ passable: scenario !== "invalid slot", round: 1, retryOf: review.reviewId, parts: [
+          { family: "anthropic", model: modelUsed, reused: scenario === "unchanged", status: scenario === "invalid slot" ? "error" : "ok" },
+          { family: "openai", model: ASTRA, reused: false, status: "ok" },
+        ] });
+        expect([...hits].sort()).toEqual(scenario === "unchanged" || scenario === "invalid slot" ? [ASTRA] : [modelUsed, ASTRA].sort());
+        for (const reviewer of hits) {
+          const prompt = promptsByReviewer.get(reviewer);
+          expect(prompt).toContain(scenario === "changed request" ? "REVISED review request" : "ORIGINAL review request");
+          if (scenario === "changed request") expect(prompt).not.toContain("ORIGINAL review request");
+        }
+        if (scenario === "invalid slot") {
+          expect(readCrossReviewRecords(env.ledger).at(-1)).toMatchObject({ passable: false, reviewers: [{ family: "anthropic", status: "error" }, { family: "openai", status: "ok" }] });
+        }
       });
     } finally {
       if (saved.ledger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER; else process.env.OMP_CROSS_REVIEW_LEDGER = saved.ledger;
@@ -4421,7 +4482,7 @@ describe("열린 체인 판정의 경계와 지적 단위 probe", () => {
     expect(result).toMatchObject({ rejected: [], open: [], unreviewedBlocking: ["b.ts"] });
     // 지적한 파일 자체가 바뀌면 그 철회는 더 이상 묶이지 않는다.
     writeFileSync(join(env.work, "a.ts"), versionOf(3));
-    expect((await runResolve({ reviewId: probed.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: "same" }] }, rd)).rejected).toEqual([{ id: "R1-OAI-1", reason: expect.stringContaining("independent probe withdrawal") }]);
+    expect((await runResolve({ reviewId: probed.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: "same" }] }, rd)).rejected).toEqual([{ id: "R1-OAI-1", reason: expect.stringContaining("not bound to the current content") }]);
   });
 
   test("한 라운드에서 두 갈래가 나오면 쓸 수 없는 갈래가 열린 갈래를 가리지 않는다", () => {

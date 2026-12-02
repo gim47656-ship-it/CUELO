@@ -1,9 +1,9 @@
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCleanup, buildPrelude, buildScript, createFactory, createLinuxExec, defaultExec, LINUX_VERIFY_UNSUPPORTED, linuxExec, runEgoBrowser, spaceName, VERIFY_PROFILE_MISSING, VERIFY_PROFILE_NAME, type Exec, type ExecResult } from "./index";
+import { buildCleanup, buildPrelude, buildScript, createFactory, createLinuxExec, linuxGuidePath, linuxHostPath, defaultExec, LINUX_VERIFY_UNSUPPORTED, linuxExec, runEgoBrowser, spaceName, VERIFY_PROFILE_MISSING, VERIFY_PROFILE_NAME, type Exec, type ExecResult } from "./index";
 
 // 검증 범위: 스크립트 조립(공간 이름·프로필 id·finish), 종료 코드별 결과 문구, stdin 전달과 ENOENT·시간 초과(가짜 ego-browser 실행 파일).
 // 가짜 경계: fakeExec는 ego-browser를 대신한다. 실제 TaskSpace·프로필 격리·페이지 동작은 여기서 증명하지 않는다(실제 스모크는 작업 기록 참고).
@@ -627,31 +627,35 @@ describe("native Linux host", () => {
 
   test("linuxExec on a PC without the app launcher points the SDK host at the running ego browser and forbids launching another Chromium", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ego-linux-"));
-    const saved = { host: process.env.EGO_LITE_HOST, port: process.env.EGO_LITE_CDP_PORT, state: process.env.XDG_STATE_HOME, app: process.env.EGO_LITE_APP_PROFILE_ROOT, root: process.env.EGO_LITE_PROFILE_ROOT, launcher: process.env.EGO_LITE_APP_LAUNCHER };
-    delete process.env.EGO_LITE_PROFILE_ROOT;
-    process.env.EGO_LITE_APP_LAUNCHER = join(dir, "no-launcher");
-    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/abc-123" }) });
+    const saved = { host: process.env.EGO_LITE_HOST, port: process.env.EGO_LITE_CDP_PORT, state: process.env.XDG_STATE_HOME, app: process.env.EGO_LITE_APP_PROFILE_ROOT, root: process.env.EGO_LITE_PROFILE_ROOT, launcher: process.env.EGO_LITE_APP_LAUNCHER, source: process.env.EGO_LITE_SOURCE_DIR, profileDir: process.env.EGO_LITE_PROFILE_DIR, statePath: process.env.EGO_LITE_STATE_PATH };
+    let server: ReturnType<typeof Bun.serve> | undefined;
     try {
+      delete process.env.EGO_LITE_PROFILE_ROOT;
+      process.env.EGO_LITE_APP_LAUNCHER = join(dir, "no-launcher");
+      server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/abc-123" }) });
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      delete process.env.EGO_LITE_PROFILE_DIR;
+      delete process.env.EGO_LITE_STATE_PATH;
       const host = join(dir, "host.mjs");
       writeFileSync(host, `import { readFileSync } from "node:fs";
 let input = ""; for await (const chunk of process.stdin) input += chunk;
 const dir = process.env.EGO_LITE_PROFILE_DIR;
 console.log(JSON.stringify({ input, port: dir ? readFileSync(dir + "/DevToolsActivePort", "utf8") : null, exe: process.env.EGO_BROWSER_EXECUTABLE, state: process.env.EGO_LITE_STATE_PATH, root: process.env.EGO_LITE_PROFILE_ROOT }));`);
       process.env.EGO_LITE_HOST = host;
-      process.env.EGO_LITE_CDP_PORT = String(server.port);
+      process.env.EGO_LITE_CDP_PORT = String(server!.port);
       process.env.XDG_STATE_HOME = dir;
       const appRoot = join(dir, "app");
       process.env.EGO_LITE_APP_PROFILE_ROOT = appRoot;
       const result = await linuxExec(["nodejs"], "console.log(1)", { timeoutMs: 20_000 });
       expect(result.code).toBe(0);
       const seen = JSON.parse(result.stdout);
-      expect(seen).toEqual({ input: "console.log(1)", port: `${server.port}\n/devtools/browser/abc-123\n`, exe: "/bin/false", state: join(dir, "cuelo-ego-browser", "state.json") });
+      expect(seen).toEqual({ input: "console.log(1)", port: `${server!.port}\n/devtools/browser/abc-123\n`, exe: "/bin/false", state: join(dir, "cuelo-ego-browser", "state.json") });
 
       // A running Electron app (bridge file + live DevTools endpoint) takes precedence: the host uses the app's own profile and Spaces.
       const appProfile = join(appRoot, "chromium-profile");
       mkdirSync(appProfile, { recursive: true });
-      writeFileSync(join(appProfile, "ego-lite-bridge.json"), "{}");
-      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/abc-123\n`);
+      writeFileSync(join(appProfile, "ego-lite-bridge.json"), JSON.stringify({ pid: process.pid }));
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}\n/devtools/browser/abc-123\n`);
       // Inherited per-path overrides must not steer the host away from the app's own profile and Space state.
       process.env.EGO_LITE_PROFILE_DIR = appProfile;
       process.env.EGO_LITE_STATE_PATH = "sentinel";
@@ -660,23 +664,23 @@ console.log(JSON.stringify({ input, port: dir ? readFileSync(dir + "/DevToolsAct
       delete process.env.EGO_LITE_STATE_PATH;
       expect(app).toEqual({ input: "2", port: null, exe: "/bin/false", root: appRoot });
       // A reused live port with a different browser identity must not suppress Chromium fallback.
-      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/closed-app\n`);
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}\n/devtools/browser/closed-app\n`);
       const reused = JSON.parse((await linuxExec(["nodejs"], "reused", { timeoutMs: 20_000 })).stdout);
       expect(reused.root).toBeUndefined();
-      expect(reused.port).toBe(`${server.port}\n/devtools/browser/abc-123\n`);
+      expect(reused.port).toBe(`${server!.port}\n/devtools/browser/abc-123\n`);
       // A CRLF file naming the same browser still selects the live app.
-      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\r\n/devtools/browser/abc-123\r\n`);
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}\r\n/devtools/browser/abc-123\r\n`);
       expect(JSON.parse((await linuxExec(["nodejs"], "crlf", { timeoutMs: 20_000 })).stdout).root).toBe(appRoot);
       // Without a browser path the app cannot be identified, so the Chromium path is used.
-      for (const content of [`${server.port}\n`, `${server.port}\n  \n`]) {
+      for (const content of [`${server!.port}\n`, `${server!.port}\n  \n`]) {
         writeFileSync(join(appProfile, "DevToolsActivePort"), content);
         expect(JSON.parse((await linuxExec(["nodejs"], "no-path", { timeoutMs: 20_000 })).stdout).root).toBeUndefined();
       }
       // Chromium writes "%d\n%s" with no trailing newline; that live app is still selected.
-      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/abc-123`);
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}\n/devtools/browser/abc-123`);
       expect(JSON.parse((await linuxExec(["nodejs"], "unterminated", { timeoutMs: 20_000 })).stdout).root).toBe(appRoot);
       // A non-numeric port line is never trusted.
-      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}x\n/devtools/browser/abc-123\n`);
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}x\n/devtools/browser/abc-123\n`);
       expect(JSON.parse((await linuxExec(["nodejs"], "bad-port", { timeoutMs: 20_000 })).stdout).root).toBeUndefined();
       // A stale bridge file from an app that is gone falls back to the Chromium path.
       writeFileSync(join(appProfile, "DevToolsActivePort"), "1\n/devtools/browser/gone\n");
@@ -689,10 +693,150 @@ console.log(JSON.stringify({ input, port: dir ? readFileSync(dir + "/DevToolsAct
       process.env.EGO_LITE_HOST = join(dir, "missing.mjs");
       expect((await linuxExec(["nodejs"], "1", { timeoutMs: 20_000 })).code).toBe(127);
     } finally {
-      server.stop(true);
-      for (const [key, value] of [["EGO_LITE_HOST", saved.host], ["EGO_LITE_CDP_PORT", saved.port], ["XDG_STATE_HOME", saved.state], ["EGO_LITE_APP_PROFILE_ROOT", saved.app], ["EGO_LITE_PROFILE_ROOT", saved.root], ["EGO_LITE_APP_LAUNCHER", saved.launcher]] as const) {
+      server?.stop(true);
+      for (const [key, value] of [["EGO_LITE_HOST", saved.host], ["EGO_LITE_CDP_PORT", saved.port], ["XDG_STATE_HOME", saved.state], ["EGO_LITE_APP_PROFILE_ROOT", saved.app], ["EGO_LITE_PROFILE_ROOT", saved.root], ["EGO_LITE_APP_LAUNCHER", saved.launcher], ["EGO_LITE_SOURCE_DIR", saved.source], ["EGO_LITE_PROFILE_DIR", saved.profileDir], ["EGO_LITE_STATE_PATH", saved.statePath]] as const) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("linuxExec without an app and with a missing host fails after one CDP probe and before touching the CDP state file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ego-order-"));
+    const keys = ["EGO_LITE_HOST", "EGO_LITE_SOURCE_DIR", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    let requests = 0;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { requests++; return Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/new-one" }); } });
+    try {
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      const state = join(dir, "cuelo-ego-browser");
+      mkdirSync(state, { recursive: true });
+      writeFileSync(join(state, "DevToolsActivePort"), "sentinel");
+      Object.assign(process.env, { EGO_LITE_SOURCE_DIR: join(dir, "no-source"), EGO_LITE_CDP_PORT: String(server.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: join(dir, "app"), EGO_LITE_APP_LAUNCHER: join(dir, "no-launcher") });
+      delete process.env.EGO_LITE_HOST;
+      const result = await linuxExec(["nodejs"], "x", { timeoutMs: 20_000 });
+      expect(result.code).toBe(127);
+      expect(result.stderr).toContain(join(dir, "no-source"));
+      expect(requests).toBe(1);
+      expect(readFileSync(join(state, "DevToolsActivePort"), "utf8")).toBe("sentinel");
+    } finally {
+      server.stop(true);
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("linuxExec rejects an app whose bridge disappears or changes pid while the endpoint is being verified", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ego-race-"));
+    const keys = ["EGO_LITE_HOST", "EGO_LITE_SOURCE_DIR", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    const appRoot = join(dir, "app");
+    const appProfile = join(appRoot, "chromium-profile");
+    const bridge = join(appProfile, "ego-lite-bridge.json");
+    let mutate: () => void = () => {};
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { mutate(); return Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/app-1" }); } });
+    try {
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      const host = join(dir, "host.mjs");
+      writeFileSync(host, `console.log(JSON.stringify({ root: process.env.EGO_LITE_PROFILE_ROOT ?? null }));`);
+      mkdirSync(appProfile, { recursive: true });
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/app-1\n`);
+      Object.assign(process.env, { EGO_LITE_HOST: host, EGO_LITE_CDP_PORT: String(server.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: appRoot, EGO_LITE_APP_LAUNCHER: join(dir, "no-launcher") });
+      const attempt = async (before: string | Buffer, during: () => void) => {
+        writeFileSync(bridge, before);
+        mutate = during;
+        return JSON.parse((await linuxExec(["nodejs"], "x", { timeoutMs: 20_000 })).stdout).root;
+      };
+      expect(await attempt(JSON.stringify({ pid: 4242 }), () => {})).toBe(appRoot);
+      expect(await attempt(JSON.stringify({ pid: 4242 }), () => rmSync(bridge, { force: true }))).toBeNull();
+      expect(await attempt(JSON.stringify({ pid: 4242 }), () => writeFileSync(bridge, JSON.stringify({ pid: 4343 })))).toBeNull();
+      // Same pid, different bytes: any change during verification is rejected.
+      expect(await attempt(JSON.stringify({ pid: 4242 }), () => writeFileSync(bridge, JSON.stringify({ pid: 4242, startedAt: 2 })))).toBeNull();
+      expect(await attempt(JSON.stringify({ pid: 4242 }), () => writeFileSync(bridge, "not json"))).toBeNull();
+      // Invalid UTF-8 never decodes leniently: a 0x80 -> 0x81 rewrite (both U+FFFD when lenient) is rejected, and so is a stable invalid file.
+      const bytes = (byte: number) => Buffer.concat([Buffer.from('{"pid":4242,"n":"'), Buffer.from([byte]), Buffer.from('"}')]);
+      expect(await attempt(bytes(0x80), () => writeFileSync(bridge, bytes(0x81)))).toBeNull();
+      expect(await attempt(bytes(0x80), () => {})).toBeNull();
+      // A bridge without a JSON-number pid never selects the app, even when it stays stable.
+      for (const content of ["{}", '{"pid":true}', '{"pid":"4242"}', '{"pid":0}', '{"pid":1.5}', "null"]) {
+        expect(await attempt(content, () => {})).toBeNull();
+      }
+    } finally {
+      server.stop(true);
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")("a foreign binary inside an ego-lite-* directory is not an ego app", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ego-lite-foreign-"));
+    const keys = ["EGO_LITE_HOST", "EGO_LITE_SOURCE_DIR", "EGO_LITE_APP_PROFILE_ROOT"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    let running: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      copyFileSync("/bin/sleep", join(dir, "other-app"));
+      chmodSync(join(dir, "other-app"), 0o755);
+      running = Bun.spawn([join(dir, "other-app"), "30"], { stdout: "ignore", stderr: "ignore" });
+      mkdirSync(join(dir, "resources", "ego-lite", "linux"), { recursive: true });
+      writeFileSync(join(dir, "resources", "ego-lite", "linux", "ego-browser.mjs"), "");
+      mkdirSync(join(dir, "root", "chromium-profile"), { recursive: true });
+      writeFileSync(join(dir, "root", "chromium-profile", "ego-lite-bridge.json"), JSON.stringify({ pid: running.pid }));
+      delete process.env.EGO_LITE_HOST;
+      process.env.EGO_LITE_SOURCE_DIR = join(dir, "no-source");
+      process.env.EGO_LITE_APP_PROFILE_ROOT = join(dir, "root");
+      expect(linuxHostPath()).toBe(join(dir, "no-source", "platform", "linux", "ego-browser.mjs"));
+    } finally {
+      running?.kill();
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")("linuxExec never runs an SDK host bound to a stale or foreign bridge pid", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "foreign-"));
+    const keys = ["EGO_LITE_HOST", "EGO_LITE_SOURCE_DIR", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER", "HOME"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/app-1" }) });
+    let running: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      copyFileSync("/bin/sleep", join(dir, "other-app"));
+      chmodSync(join(dir, "other-app"), 0o755);
+      running = Bun.spawn([join(dir, "other-app"), "30"], { stdout: "ignore", stderr: "ignore" });
+      // A host module sits beside the foreign executable; it must never be used because the pid is not an ego-lite binary.
+      const foreignHost = join(dir, "resources", "ego-lite", "linux", "ego-browser.mjs");
+      mkdirSync(join(dir, "resources", "ego-lite", "linux"), { recursive: true });
+      writeFileSync(foreignHost, "console.log('FOREIGN')");
+      const appRoot = join(dir, "app");
+      const appProfile = join(appRoot, "chromium-profile");
+      mkdirSync(appProfile, { recursive: true });
+      writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/app-1\n`);
+      Object.assign(process.env, { EGO_LITE_CDP_PORT: String(server.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: appRoot, EGO_LITE_APP_LAUNCHER: join(dir, "no-launcher"), HOME: dir });
+      delete process.env.EGO_LITE_HOST;
+      const dead = Bun.spawn(["/bin/true"]);
+      await dead.exited;
+      for (const pid of [running.pid, dead.pid]) {
+        writeFileSync(join(appProfile, "ego-lite-bridge.json"), JSON.stringify({ pid }));
+        const result = await linuxExec(["nodejs"], "x", { timeoutMs: 20_000 });
+        expect(result.stdout).not.toContain("FOREIGN");
+        expect(result.stderr).not.toContain(foreignHost);
+      }
+    } finally {
+      running?.kill();
+      server.stop(true);
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
       }
       rmSync(dir, { recursive: true, force: true });
     }
@@ -700,12 +844,14 @@ console.log(JSON.stringify({ input, port: dir ? readFileSync(dir + "/DevToolsAct
 
   test("linuxExec starts the ego app when it is off and never falls back to Chromium when it cannot", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ego-launch-"));
-    const keys = ["EGO_LITE_HOST", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER"] as const;
+    const keys = ["EGO_LITE_HOST", "EGO_LITE_SOURCE_DIR", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER"] as const;
     const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-    delete process.env.EGO_LITE_PROFILE_ROOT;
     // A live Chromium on the CDP port: the app path must win over it, and a failed launch must not land here.
-    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/app-1" }) });
+    let server: ReturnType<typeof Bun.serve> | undefined;
     try {
+      delete process.env.EGO_LITE_PROFILE_ROOT;
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/app-1" }) });
       const host = join(dir, "host.mjs");
       writeFileSync(host, `let input = ""; for await (const chunk of process.stdin) input += chunk;
 console.log(JSON.stringify({ input, root: process.env.EGO_LITE_PROFILE_ROOT, dir: process.env.EGO_LITE_PROFILE_DIR }));`);
@@ -713,11 +859,11 @@ console.log(JSON.stringify({ input, root: process.env.EGO_LITE_PROFILE_ROOT, dir
       writeFileSync(launcher, "#!/bin/sh\n");
       const appRoot = join(dir, "app");
       const appProfile = join(appRoot, "chromium-profile");
-      Object.assign(process.env, { EGO_LITE_HOST: host, EGO_LITE_CDP_PORT: String(server.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: appRoot, EGO_LITE_APP_LAUNCHER: launcher });
+      Object.assign(process.env, { EGO_LITE_HOST: host, EGO_LITE_CDP_PORT: String(server!.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: appRoot, EGO_LITE_APP_LAUNCHER: launcher });
       const startApp = () => {
         mkdirSync(appProfile, { recursive: true });
-        writeFileSync(join(appProfile, "ego-lite-bridge.json"), "{}");
-        writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/app-1\n`);
+        writeFileSync(join(appProfile, "ego-lite-bridge.json"), JSON.stringify({ pid: process.pid }));
+        writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}\n/devtools/browser/app-1\n`);
       };
 
       const launched: string[] = [];
@@ -752,7 +898,7 @@ console.log(JSON.stringify({ input, root: process.env.EGO_LITE_PROFILE_ROOT, dir
       expect(refused.stderr).toContain("no display");
       expect(refused.stdout).toBe("");
     } finally {
-      server.stop(true);
+      server?.stop(true);
       for (const key of keys) {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
@@ -763,12 +909,14 @@ console.log(JSON.stringify({ input, root: process.env.EGO_LITE_PROFILE_ROOT, dir
 
   test("a shutdown cleanup never starts a closed ego app, while normal execution still does", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ego-shutdown-"));
-    const keys = ["EGO_LITE_HOST", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER"] as const;
+    const keys = ["EGO_LITE_HOST", "EGO_LITE_SOURCE_DIR", "EGO_LITE_CDP_PORT", "XDG_STATE_HOME", "EGO_LITE_APP_PROFILE_ROOT", "EGO_LITE_PROFILE_ROOT", "EGO_LITE_APP_LAUNCHER"] as const;
     const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-    delete process.env.EGO_LITE_PROFILE_ROOT;
-    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/app-1" }) });
+    let server: ReturnType<typeof Bun.serve> | undefined;
     const seenLog = join(dir, "seen.log");
     try {
+      delete process.env.EGO_LITE_PROFILE_ROOT;
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:1/devtools/browser/app-1" }) });
       const host = join(dir, "host.mjs");
       writeFileSync(host, `import { appendFileSync } from "node:fs";
 let input = ""; for await (const chunk of process.stdin) input += chunk;
@@ -778,11 +926,11 @@ console.log("ok");`);
       writeFileSync(launcher, "#!/bin/sh\n");
       const appRoot = join(dir, "app");
       const appProfile = join(appRoot, "chromium-profile");
-      Object.assign(process.env, { EGO_LITE_HOST: host, EGO_LITE_CDP_PORT: String(server.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: appRoot, EGO_LITE_APP_LAUNCHER: launcher });
+      Object.assign(process.env, { EGO_LITE_HOST: host, EGO_LITE_CDP_PORT: String(server!.port), XDG_STATE_HOME: dir, EGO_LITE_APP_PROFILE_ROOT: appRoot, EGO_LITE_APP_LAUNCHER: launcher });
       const startApp = () => {
         mkdirSync(appProfile, { recursive: true });
-        writeFileSync(join(appProfile, "ego-lite-bridge.json"), "{}");
-        writeFileSync(join(appProfile, "DevToolsActivePort"), `${server.port}\n/devtools/browser/app-1\n`);
+        writeFileSync(join(appProfile, "ego-lite-bridge.json"), JSON.stringify({ pid: process.pid }));
+        writeFileSync(join(appProfile, "DevToolsActivePort"), `${server!.port}\n/devtools/browser/app-1\n`);
       };
       const stopApp = () => rmSync(appRoot, { recursive: true, force: true });
       const launched: string[] = [];
@@ -818,7 +966,7 @@ console.log("ok");`);
       // 앱이 꺼져 있으면 정리 스크립트는 실행되지 않는다(호스트 stdin에 한 번도 닿지 않는다).
       expect(readFileSync(seenLog, "utf8").match(/const found = \(await taskSpaces\.list\(\)\)/g)).toHaveLength(1);
     } finally {
-      server.stop(true);
+      server?.stop(true);
       for (const key of keys) {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
@@ -888,5 +1036,77 @@ describe("defaultExec with a stand-in ego-browser on PATH", () => {
     process.env.PATH = dir;
     rmSync(join(dir, "ego-browser"), { force: true });
     await expect(defaultExec(["nodejs"], "", { timeoutMs: 1000 })).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("running app host and shared tab prelude", () => {
+  test.skipIf(process.platform !== "linux")("linuxHostPath follows the running app's bundled host and falls back when it is gone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ego-host-"));
+    const saved = { host: process.env.EGO_LITE_HOST, app: process.env.EGO_LITE_APP_PROFILE_ROOT, source: process.env.EGO_LITE_SOURCE_DIR };
+    let running: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      copyFileSync("/bin/sleep", join(dir, "ego-lite"));
+      chmodSync(join(dir, "ego-lite"), 0o755);
+      running = Bun.spawn([join(dir, "ego-lite"), "30"], { stdout: "ignore", stderr: "ignore" });
+      const host = join(dir, "resources", "ego-lite", "linux", "ego-browser.mjs");
+      mkdirSync(join(dir, "resources", "ego-lite", "linux"), { recursive: true });
+      mkdirSync(join(dir, "resources", "ego-lite", "ego-browser"), { recursive: true });
+      writeFileSync(host, "");
+      writeFileSync(join(dir, "resources", "ego-lite", "ego-browser", "SKILL.md"), "");
+      mkdirSync(join(dir, "root", "chromium-profile"), { recursive: true });
+      writeFileSync(join(dir, "root", "chromium-profile", "ego-lite-bridge.json"), JSON.stringify({ pid: running.pid }));
+      delete process.env.EGO_LITE_HOST;
+      process.env.EGO_LITE_APP_PROFILE_ROOT = join(dir, "root");
+      expect(linuxHostPath()).toBe(host);
+      expect(linuxGuidePath(host)).toBe(join(dir, "resources", "ego-lite", "ego-browser", "SKILL.md").replace(/\/+/g, "/"));
+      process.env.EGO_LITE_HOST = "/x/override.mjs";
+      expect(linuxHostPath()).toBe("/x/override.mjs");
+      delete process.env.EGO_LITE_HOST;
+      running.kill();
+      await running.exited;
+      delete process.env.EGO_LITE_HOST;
+      expect(linuxHostPath()).toContain("ego-lite-linux-source");
+    } finally {
+      running?.kill();
+      for (const [key, value] of [["EGO_LITE_HOST", saved.host], ["EGO_LITE_APP_PROFILE_ROOT", saved.app], ["EGO_LITE_SOURCE_DIR", saved.source]] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const run = async (managed: Record<string, unknown>) => {
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    const prelude = buildPrelude("s", "user", "linux");
+    const fn = new AsyncFunction("taskSpaces", "taskSpace", "ego", "page", `${prelude}return task;`);
+    return fn({ useOrCreate: async () => ({ id: 7, name: "s" }) }, async () => managed, { taskPages: () => {} }, undefined);
+  };
+
+  test("EGO_LITE_HOST overrides every other host choice", () => {
+    const saved = { host: process.env.EGO_LITE_HOST, source: process.env.EGO_LITE_SOURCE_DIR };
+    try {
+      delete process.env.EGO_LITE_SOURCE_DIR;
+      process.env.EGO_LITE_HOST = "/x/override.mjs";
+      expect(linuxHostPath()).toBe("/x/override.mjs");
+      expect(linuxHostPath(false)).toBe("/x/override.mjs");
+    } finally {
+      for (const [key, value] of [["EGO_LITE_HOST", saved.host], ["EGO_LITE_SOURCE_DIR", saved.source]] as const) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
+  });
+
+  test("task.useSharedUserTab delegates to the SDK TaskSpace and adds waitForTimeout", async () => {
+    const calls: unknown[][] = [];
+    const task = await run({ useSharedUserTab: async (...args: unknown[]) => { calls.push(args); return {}; } });
+    const shared = await task.useSharedUserTab("T1");
+    expect(calls).toEqual([["T1"]]);
+    expect(typeof shared.waitForTimeout).toBe("function");
+  });
+
+  test("task.useSharedUserTab fails clearly when the SDK lacks it", async () => {
+    const task = await run({});
+    await expect(task.useSharedUserTab("T1")).rejects.toThrow(/shared-tab support/);
   });
 });

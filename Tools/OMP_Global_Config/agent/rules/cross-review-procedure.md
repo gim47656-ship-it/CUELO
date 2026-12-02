@@ -44,6 +44,14 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 2026-12-02 411 묶음(「일단내가 잠드는동안 411 로올려주고 전체한묶음으로좀해줘봐.」): 같은 체인에서 받아들인 확인 응답은 경로와 blob이 그대로면 다시 적지 않아도 이어받는다. 바뀐 테스트 입력은 같은 blob으로 돌아왔더라도 마지막 수정 뒤 검사에 통과해야 한다. 뒤의 `pass:false` resolve가 앞선 통과와 같은 경로와 blob을 기록하면 그 경로와 blob의 통과만 거둔다. 그 뒤 다시 통과하면 현재 내용을 덮는다. 다른 blob이나 다른 체인은 이 규칙으로 거두지 않는다. `git_finalize`, `git_integrate`, Thin Main의 resolve 근거 판정은 이 결과를 함께 쓴다.
 
+2026-12-02 부분 재시도(「특히 2번이 중요하게 고쳐야해」「체인한도다써서 뭐 검수가늦어지고그런게많거든」): 필수 검토자나 분할 배치 하나가 시간 초과, 공급자 오류, 해석할 수 없는 답, 공급자 사용량·속도 한도로 끝나지 못하면 그 시도는 라운드를 쓰지 않고 통과로 resolve할 수도 없다. `previousReviewId`에 그 미완료 시도를 주어 다시 부르면 실패한 부분만 다시 돈다. 실패한 probe는 `probeResults`를 다시 준다. 완료된 부모 ID를 주면 남은 delta나 probe를 이어 간다. 같은 세션에서 성공한 답을 다시 쓰는 것은 검토 계획(현재 요청, 코드, 묶은 입력, 참고, 수용 조건, 검사, 정책, 모델과 effort, 배치 프롬프트)이 그대로일 때뿐이다. 하나라도 다르면 라운드를 쓰지 않고 거절한다. 같은 cwd로 넘겨받은 delta는 필수 부분을 모두 다시 돈다. 공급자가 재시도 시각을 알려 준 한도 실패는 결과에 표시한 현지 시각과 남은 초를 따른다. 그 전의 재시도는 검토자를 부르지 않고 거절된다. 한도는 대체 모델이나 waiver의 근거가 되지 않는다.
+
+2026-12-02 한도 뒤 수정 확인(「작업이계속 교차리뷰만하자나..」「아까말했던 abcd 이거 다 끝내고올려」): 코드 검토 두 회를 마친 체인에 차단 지적이 남으면 `previousReviewId`, `verifyFixes:true`, `resolutions`로 수정 확인을 한 번 요청할 수 있다. 검토자는 이전 지적, 제안 판정과 근거, 마지막 검토 뒤 변경분, 새로 추가하거나 바꾼 묶인 시험과 그 실행 결과만 본다. 새 지적은 이번에 추가하거나 고친 줄로 한정한다. 코드가 그대로인 시험 누락 지적은 두 조건을 모두 채워야 `fixed`로 닫힌다. 검토자가 종결을 확인해야 하고, 근거에 적은 새 선언 검사나 바꾼 묶인 시험을 지목하는 선언 검사가 현재 내용에서 통과해야 한다. `refuted`의 독립 probe 조건은 그대로다. `evidence` 유형 지적은 참고용이라 따로 판정하지 않아도 된다.
+
+2026-12-02 needs-run 지적: 명시적인 `needs-run` 지적은 그 지적을 낸 필수 검토자가 probe나 다음 검토에서 확인할 때까지 참고용이다. `cited-line`과 `reasoned` 결함의 차단 기준은 그대로다. 후속 검토는 이전 판정, 저자 근거, probe 출력을 맥락으로 함께 보지만, 그것만으로 종결을 인정하지 않는다. 이전 판정을 그대로 이어받으려면 현재 코드와 묶인 입력의 blob이 판정에 기록한 값과 같아야 한다.
+
+2026-12-02 체인 이어받기: 같은 세션과 cwd에 정확히 같은 파일을 본 열린 체인이 하나 있으면, 새 검토는 그 체인의 마지막 사본과 현재 코드의 차이만 심사한다. 기존 지적과 판정 근거를 새 ID에 맞춰 넘기고 `supersedes`를 기록한다. 사본 해시, 검토 입력, 기준, 선언 검사, 정책, 모델이나 추론 강도를 확인할 수 없거나 달라졌으면 전체를 다시 검토한다. 이때 열린 지적은 남기되 이전 판정은 다시 쓰지 않는다.
+
 `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과 기록을 요구한다. 이번 커밋의 `files` 목록 안에서 크기 기준에 이르면 그 목록의 변경된 게이트 대상 코드 파일 전부에 통과 기록을 요구한다. 경로 이름만으로는 marker가 되지 않는다. `crossReviewHighRisk`, `cross_review`의 `highRisk`와 브리프의 high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 테스트, 문서, 생성물, git이 바이너리로 보는 미디어나 오피스 파일 및 글꼴, TypeScript 파서로 주석만 바뀐 것이 증명된 TS/JS 수정, 버전 문자열만 바뀐 수정은 게이트와 크기 집계에서 빠진다. 통과한 내용에서 주석이나 버전 문자열만 바뀌었다면 기존 통과가 그대로 덮는다. reviewer의 PASS 표현은 근거가 아니다.
 
 2026-11-30 사용자 결정(2026-11-19 reviewed_blob 결정을 대체): 새 파일이 커밋된 파일의 사본이면 원본과 달라진 줄만 marker와 크기 기준에 넣는다. 바이트가 같은 사본과, 지운 원본의 내용을 새 경로가 이어받은 이동은 게이트와 크기 집계에서 빠진다. 고친 사본은 같은 파일 이름의 원본 중 달라진 줄이 가장 적고 새로 쓴 줄이 절반 이하인 것과 비교한다(G45 압입기 폴더 복사가 코드 162파일 61,966줄로 잡혔다). credentials-auth는 브라우저 HTML의 하이픈 붙은 CSS 선택자와 UI 속성 값(class, id, type, name, placeholder 등), WinForms `*.Designer.vb`·`*.Designer.cs`의 문자열 문구에서는 세지 않는다.
@@ -58,7 +66,7 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 ## Maker의 보고 전 검토
 
-기본값은 small이다(2026-12-01 사용자 결정, `extensions/thin-main.ts`, 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」). Main은 그 기준 안의 작은 일만 직접 쓰고 그보다 큰 일은 `TASK_GUARD`를 써서 Maker에 맡긴다. `/thin-main strict`는 처음부터 저장소 파일 쓰기를 막고, `/thin-main on`은 기준에 닿은 뒤에야 다음 쓰기를 막는 약한 수준이다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다. `/thin-main off`로 이 세션에서 끈다. 기본 `gated` 정책에서 기준에 닿은 변경은 저자 Maker의 review에 더해 반대 계열 Verifier를 따로 발주한다. 측정용 `/verifier-policy conditional` 예외는 `rule://subagent` 「swarm 모델 등급과 Verifier」를 따른다. Verifier는 보강이며 review 기록을 대신하지 않는다.
+기본값은 small이다(2026-12-01 사용자 결정, 직접 처리 기준은 2026-12-02에 이 문서의 게이트 크기와 같게 개정, `extensions/thin-main.ts`, 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」). Main은 게이트 크기 미만(게이트 코드 파일 3개 미만, 변경 게이트 줄 50줄 미만, marker·고위험 아님)의 작은 일만 직접 쓰고 그 기준에 닿으면 `TASK_GUARD`를 써서 Maker에 맡긴다. `/thin-main strict`는 처음부터 저장소 파일 쓰기를 막고, `/thin-main on`은 기준에 닿은 뒤에야 다음 쓰기를 막는 약한 수준이다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다. `/thin-main off`로 이 세션에서 끈다. 기본 `gated` 정책에서 기준에 닿은 변경은 저자 Maker의 review에 더해 반대 계열 Verifier를 따로 발주한다. 측정용 `/verifier-policy conditional` 예외는 `rule://subagent` 「swarm 모델 등급과 Verifier」를 따른다. Verifier는 보강이며 review 기록을 대신하지 않는다.
 이 모드의 Maker는 자기 소유 변경에 필요한 검토 원장이 현재 내용과 맞아야 성공을 보고할 수 있다. 크기 아래라도 위험 작업이면 Main은 발주 본문에 `HIGH_RISK: yes`를 한 줄로 적는다.
 Maker는 지시서의 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker, 변경 크기 기준 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review한다.
 Main은 Maker 소유 코드를 직접 review하지 않고 지적과 다음 라운드를 owner에게 전달한 뒤 증거를 확인해 resolve한다.
