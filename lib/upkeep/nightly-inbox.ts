@@ -18,6 +18,7 @@ import {
 } from "./nightly";
 import { type CoreUpdateLookup, nightlyCoreUpdateBlock } from "./nightly-core";
 import { MODEL_ERROR_DAYS, modelErrorFrom, utcDay, type ModelErrorDay, type ModelErrorExport } from "./model-errors";
+import { ACCOUNT_START_WINDOW_DAYS, type AccountStartExport } from "./account-start";
 import { LEDGER_SLOTS, LEDGER_VERDICTS, LEDGER_WINDOW_DAYS, OTHER, type LedgerAggregateExport, type LedgerReviewSlot } from "./ledger-aggregate";
 import type { PrefixBreakDay, PrefixBreakExport } from "./prefix-breaks";
 import { isPluginEventKind, PLUGIN_EVENT_DAYS, PLUGIN_FILE_LIMIT, PLUGIN_KIND_LIMIT, type PluginEventExport, type PluginEventFile } from "./plugin-events";
@@ -112,6 +113,8 @@ export interface NightlyBundle {
   prefixBreaks?: PrefixBreakExport;
   /** Optional v2 field; bundles without it leave the routing-ledger aggregates (verdicts, review latency) unmeasured. */
   ledgerAggregate?: LedgerAggregateExport;
+  /** Optional v2 field; bundles without it leave the new-session first-account choice counts unmeasured. */
+  accountStart?: AccountStartExport;
   /** Optional v2 field; bundles without it leave the row status checks of HANDOFF items unmeasured. */
   rowStatuses?: BundleRowStatus[];
   /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
@@ -244,6 +247,7 @@ export function buildNightlyExport(input: {
   pluginEvents?: PluginEventExport;
   prefixBreaks?: PrefixBreakExport;
   ledgerAggregate?: LedgerAggregateExport | null;
+  accountStart?: AccountStartExport | null;
   finalizeTrust?: FinalizeTrustExport;
 }): NightlyBundle {
   const toolFailures = rankToolFailures(input.errorsBySignature);
@@ -268,6 +272,7 @@ export function buildNightlyExport(input: {
     pluginEvents: input.pluginEvents,
     prefixBreaks: input.prefixBreaks,
     ledgerAggregate: input.ledgerAggregate ?? undefined,
+    accountStart: input.accountStart ?? undefined,
     finalizeTrust: input.finalizeTrust,
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
       const excerpts = input.failureExcerpts?.[signature];
@@ -460,6 +465,18 @@ function parsePrefixBreaks(value: unknown, generatedAt: number | null): PrefixBr
   return { from: raw.from as string, to: raw.to as string, partial: raw.partial, days };
 }
 
+const ACCOUNT_START_FIELDS = ["from", "notLowest", "sessions", "to", "undecidable", "withoutClaude"].join();
+
+/** 새 세션 첫 계정 집계. 키 집합, 7일 기간, 건수 관계가 PC 집계로 나올 수 없는 모양이면 전체를 미측정(null)으로 읽는다. */
+function parseAccountStart(value: unknown, generatedAt: number | null): AccountStartExport | null {
+  const raw = rows([value])[0];
+  if (generatedAt === null || !raw || Object.keys(raw).sort().join() !== ACCOUNT_START_FIELDS) return null;
+  const from = isoInstant(raw.from), to = isoInstant(raw.to);
+  if (from === null || to === null || to > generatedAt || generatedAt - to > MODEL_ERRORS_LAG_MS || to - from !== ACCOUNT_START_WINDOW_DAYS * DAY_MS) return null;
+  if (!isCount(raw.sessions) || !isCount(raw.notLowest) || !isCount(raw.undecidable) || !isCount(raw.withoutClaude) || raw.notLowest + raw.undecidable + raw.withoutClaude > raw.sessions) return null;
+  return { from: raw.from as string, to: raw.to as string, sessions: raw.sessions, notLowest: raw.notLowest, undecidable: raw.undecidable, withoutClaude: raw.withoutClaude };
+}
+
 const LEDGER_FIELDS = ["completedAttempts", "from", "limitSwitches", "malformed", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
 const LEDGER_SLOT_FIELDS = ["count", "medianMs", "p90Ms", "slot"].join();
 
@@ -568,6 +585,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
   const pluginEvents = raw.version === 2 ? parsePluginEvents(raw.pluginEvents, isoInstant(raw.generatedAt)) : null;
   const prefixBreaks = raw.version === 2 ? parsePrefixBreaks(raw.prefixBreaks, isoInstant(raw.generatedAt)) : null;
   const ledgerAggregate = raw.version === 2 ? parseLedgerAggregate(raw.ledgerAggregate, isoInstant(raw.generatedAt)) : null;
+  const accountStart = raw.version === 2 ? parseAccountStart(raw.accountStart, isoInstant(raw.generatedAt)) : null;
   const finalizeTrust = raw.version === 2 ? parseFinalizeTrust(raw.finalizeTrust) : null;
   const rowStatuses = raw.version === 2 ? parseRowStatuses(raw.rowStatuses) : null;
   return {
@@ -594,6 +612,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(pluginEvents ? { pluginEvents } : {}),
     ...(prefixBreaks ? { prefixBreaks } : {}),
     ...(ledgerAggregate ? { ledgerAggregate } : {}),
+    ...(accountStart ? { accountStart } : {}),
     ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(rowStatuses ? { rowStatuses } : {}),
   };
@@ -1078,6 +1097,22 @@ function prefixBreakBlock(source: string, breaks: PrefixBreakExport | undefined)
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 
+/** 출처의 새 Main 세션 첫 Claude 계정 7일 집계. 묶음에 없으면 미측정이라고 적는다(0건과 다르다). */
+function accountStartBlock(source: string, start: AccountStartExport | undefined): string {
+  const head = [
+    "## 새 세션 첫 계정 선택",
+    "",
+    `\`${source}\`의 세션 기록과 계정 사용량 이력에서 최근 7일(UTC)에 만든 새 Main 세션의 첫 Claude 계정이 시작 때 주간 최저였는지 센 정수입니다. HANDOFF의 「Claude 계정 주간 최저 선택 부활(0.10.316)」 항목을 판정할 때 씁니다. 5시간 85% 이상은 뒤, 미측정은 맨 뒤로 보고 동률과 5시간 표본이 없어 순서를 못 가린 경우는 판정 못 함으로 세며, 계정 id와 세션 id는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
+  ];
+  if (!start) return [...head, "- 이 묶음에는 계정 선택 집계가 없습니다(집계를 싣기 전 판, 사용량 이력이나 세션 기록을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다. 0건이나 성공으로 읽지 않습니다."].join("\n");
+  const decided = start.sessions - start.withoutClaude - start.undecidable;
+  return [
+    ...head,
+    `- 기간: ${start.from.slice(0, 10)} ~ ${start.to.slice(0, 10)} (UTC, 마지막 날은 ${start.to.slice(11, 16)}까지)`,
+    `- 새 Main 세션 ${group(start.sessions)}개 중 첫 계정이 주간 최저가 아니었던 세션 ${group(start.notLowest)}개, 판정 못 함 ${group(start.undecidable)}개, Claude 응답이 없어 대상이 아닌 세션 ${group(start.withoutClaude)}개${decided === 0 ? "(판정한 세션이 없어 미측정)" : ""}`,
+  ].join("\n");
+}
+
 /** 출처의 routing-ledger 7일 집계. 묶음에 없으면 미측정이라고 적는다. 제한으로 인한 모델 전환은 원장에 기록이 없어 늘 미측정이다. */
 function ledgerAggregateBlock(source: string, ledger: LedgerAggregateExport | undefined): string {
   const head = [
@@ -1296,6 +1331,7 @@ export function planInboxRun(
     block.push("", modelErrorBlock(bundle.source, bundle.modelErrors));
     block.push("", prefixBreakBlock(bundle.source, bundle.prefixBreaks));
     block.push("", ledgerAggregateBlock(bundle.source, bundle.ledgerAggregate));
+    block.push("", accountStartBlock(bundle.source, bundle.accountStart));
     block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts));
