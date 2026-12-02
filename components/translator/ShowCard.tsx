@@ -105,6 +105,8 @@ function SpeakerIcon() {
  */
 export function ShowCard({ card, speech, onClose, renderText }: ShowCardProps) {
   const { tt } = useTranslatorText();
+  const speaking = speech.speakingKey === "card";
+  const failed = speech.failedKey === "card";
   const dialogRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
@@ -230,24 +232,24 @@ export function ShowCard({ card, speech, onClose, renderText }: ShowCardProps) {
       {card.note ? (
         <p className="translator-card-note" lang={card.note.language.tag}>{card.note.text}</p>
       ) : null}
-      {speech.failed ? <p className="translator-card-notice" role="status">{tt("translator.speakFailed")}</p> : null}
+      {failed ? <p className="translator-card-notice" role="status">{tt("translator.speakFailed")}</p> : null}
       <div className="translator-card-actions">
         <button
           type="button"
           className="translator-card-speak"
           data-focus-halo
-          aria-pressed={speech.speaking}
+          aria-pressed={speaking}
           disabled={!speech.supported}
-          onClick={() => (speech.speaking ? speech.cancel() : speech.speak(card.text, card.language))}
+          onClick={() => (speaking ? speech.cancel() : speech.speak("card", card.text, card.language))}
         >
           <SpeakerIcon />
-          {tt(speech.speaking ? "translator.speakStop" : "translator.speak")}
+          {tt(speaking ? "translator.speakStop" : "translator.speak")}
         </button>
         <button type="button" className="translator-card-close" onClick={onClose}>
           {tt("translator.cardClose")}
         </button>
       </div>
-      <p className="translator-volume-hint" aria-live="polite">{speech.speaking ? tt("translator.volumeHint") : "\u00a0"}</p>
+      <p className="translator-volume-hint" aria-live="polite">{speaking ? tt("translator.volumeHint") : "\u00a0"}</p>
     </div>
   );
 }

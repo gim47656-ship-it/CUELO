@@ -20,6 +20,33 @@ export interface ConversationTurn {
   speakerStart?: boolean;
 }
 
+interface FaceLine {
+  key: string;
+  text: string;
+  language?: TranslatorLanguage;
+  reading?: string;
+  side: ConversationTurn["side"];
+  draft: boolean;
+}
+
+/** Interleave keyboard turns without reordering voice lines or guessing the keyboard languages. */
+export function faceConversationLines(voice: readonly ConversationLine[], typed: readonly TypedTurn[], mine: TranslatorLanguage, provisional: TypedTurn | null): FaceLine[] {
+  const result: FaceLine[] = [];
+  const keyboard = provisional ? [...typed, provisional] : typed;
+  let next = 0;
+  const appendTyped = (turn: TypedTurn) => {
+    const side = turn.source.code === mine.code ? "me" : "them";
+    result.push({ key: `typed-original-${turn.id}`, text: turn.original, language: turn.source, side, draft: false });
+    if (turn.translation) result.push({ key: `typed-translation-${turn.id}`, text: turn.translation, language: turn.target, reading: turn.reading, side, draft: turn === provisional });
+  };
+  for (const line of voice) {
+    while (next < keyboard.length && keyboard[next].at < line.segment.at) appendTyped(keyboard[next++]);
+    result.push({ key: line.key, text: line.segment.text, language: lineLanguage(line), side: lineSpeaker(line) ?? "them", draft: line.draft });
+  }
+  while (next < keyboard.length) appendTyped(keyboard[next++]);
+  return result;
+}
+
 /**
  * One bubble per utterance: an original and an interpretation that sit next to each other, never two of either.
  * A second original or interpretation from the same person opens the next bubble, so consecutive utterances

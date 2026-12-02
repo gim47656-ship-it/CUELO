@@ -53,6 +53,9 @@ export function ConversationBubble({ turn, latest, visible, speech, onShow, onCo
   const content = translation ?? turn.originals.at(-1);
   const language = content?.language ?? content?.fallbackLanguage;
   const card = content && language ? { text: content.text, language, reading: content.reading } : null;
+  const speaking = speech.speakingKey === turn.key;
+  const failed = speech.failedKey === turn.key;
+  const showAction = latest || !!onCorrect;
   return <article className="translator-entry" data-side={turn.side} data-latest={latest ? "true" : undefined} data-speaker-start={turn.speakerStart ? "true" : undefined} aria-busy={turn.pending || undefined}>
     {turn.speakerStart ? <span className="translator-speaker">{tt(turn.side === "me" ? "translator.me" : "translator.them")}</span> : null}
     <button type="button" className="translator-bubble" title={onCorrect ? voiceCopy.correctSpeaker : tt("translator.cardTitle")} onClick={() => { if (onCorrect) onCorrect(); else if (card) onShow(card); }}>
@@ -62,15 +65,15 @@ export function ConversationBubble({ turn, latest, visible, speech, onShow, onCo
     </button>
     {onCorrect && turn.voiceLines.some((line) => line.segment.translationError) ? <button type="button" className="translator-voice-retry" onClick={onCorrect}>{voiceCopy.translationFailed}</button> : null}
     {children}
-    {(latest || onCorrect) && translation && card ? <div className="translator-bubble-controls">
+    {translation && card && (showAction || translation.final) ? <div className="translator-bubble-controls">
       <div className="translator-bubble-actions">
-        <button type="button" onClick={() => onShow(card)}><Maximize2 size={18} aria-hidden="true" />{tt("translator.cardTitle")}</button>
-        <button type="button" disabled={!speech.supported} aria-pressed={speech.speaking} onClick={() => speech.speaking ? speech.cancel() : speech.speak(card.text, card.language)}>
-          {speech.speaking ? <Square size={16} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}{tt(speech.speaking ? "translator.speakStop" : "translator.speak")}
-        </button>
+        {showAction ? <button type="button" onClick={() => onShow(card)}><Maximize2 size={18} aria-hidden="true" />{tt("translator.cardTitle")}</button> : null}
+        {translation.final || speaking ? <button type="button" disabled={!speech.supported} aria-pressed={speaking} onClick={() => speaking ? speech.cancel() : speech.speak(turn.key, card.text, card.language)}>
+          {speaking ? <Square size={16} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}{tt(speaking ? "translator.speakStop" : "translator.speak")}
+        </button> : null}
       </div>
-      <p className="translator-volume-hint" aria-live="polite">{speech.speaking ? tt("translator.volumeHint") : "\u00a0"}</p>
-      {speech.failed ? <p className="translator-card-notice" role="status">{tt("translator.speakFailed")}</p> : null}
+      {speaking ? <p className="translator-volume-hint" role="status">{tt("translator.volumeHint")}</p> : null}
+      {failed ? <p className="translator-card-notice" role="status">{tt("translator.speakFailed")}</p> : null}
     </div> : null}
   </article>;
 }

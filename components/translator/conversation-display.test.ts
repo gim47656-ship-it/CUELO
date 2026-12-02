@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { conversationTurns, type ConversationLine } from "./conversation-display";
+import { conversationTurns, faceConversationLines, type ConversationLine } from "./conversation-display";
 import { findTranslatorLanguage } from "@/lib/translator-languages";
 import type { TypedTurn } from "./TypedInterpreter";
 
@@ -73,4 +73,15 @@ test("a typed reply separates two same-speaker voice utterances chronologically"
   const turns = conversationTurns(lines, [typed], mine);
   expect(turns.map((turn) => turn.key)).toEqual(["voice-1", "typed-0", "voice-3"]);
   expect(turns[2].translations[0].text).toBe("오늘 닭고기는 없어요.");
+});
+
+test("face-to-face keeps voice order and includes both explicit languages for typed turns", () => {
+  const voice = [line(1, "user", "가 주세요", 10), line(2, "assistant", "Xin mời", 40)];
+  const typed = { id: 1, at: 20, original: "Ga", translation: "역", source: theirs, target: mine };
+  const pending = { id: 2, at: 30, original: "둘", translation: "Hai", source: mine, target: theirs };
+  const result = faceConversationLines(voice, [typed], mine, pending);
+  expect(result.map(({ text, language, side, draft }) => [text, language?.code, side, draft])).toEqual([
+    ["가 주세요", "ko", "me", false], ["Ga", "vi", "them", false], ["역", "ko", "them", false],
+    ["둘", "ko", "me", false], ["Hai", "vi", "me", true], ["Xin mời", "vi", "me", false],
+  ]);
 });

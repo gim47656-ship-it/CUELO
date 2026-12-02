@@ -172,7 +172,8 @@ function shortModel(selector: string): string {
 }
 
 /**
- * Maker 원장 지표 둘. 조기 종료는 `partial`로 끝난 결과를 모델별로 센다(HANDOFF 「기본 Maker 관찰」).
+ * Maker 원장 지표 둘. 조기 종료는 `partial`로 끝난 결과를 모델별로 센다(HANDOFF 「기본 Maker 관찰」). 부모가 IRC로 턴 종료를
+ * 지시한 뒤 낸 partial은 Maker가 스스로 멈춘 것이 아니라 중간 handoff라 세지 않는다(2026-12-02 사용자 결정).
  * `partial`은 원장에 남지 않아 부모 세션의 결과 알림(`async-result`)에서 읽는다. 짧게 끝난 정상 결과
  * (읽기 전용 일괄 작업 등)가 많아 경과 시간은 판정에 쓰지 않는다. 모델은 원장 발주 행의 chosenModel이며
  * assignmentId는 `<세션>#<호출>#<순번>` 꼴이다. 판정 비율은 시도(attemptId)마다 마지막 판정만 세어 rework의 몫을 본다.
@@ -262,7 +263,7 @@ export async function makerMetrics(
     finished.push({
       model: modelByName[`${r.sessionId}#${r.name}`] ?? UNKNOWN_MODEL,
       window,
-      early: r.partial,
+      early: r.partial && !r.directed,
       evidence: { label: `${r.name} partial로 종료${r.durationSec === null ? "" : ` (${r.durationSec}초)`}`, sessionId: r.sessionId, timestamp: r.timestamp },
     });
   }

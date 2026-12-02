@@ -18,7 +18,7 @@ import {
   type TranslatorLanguage,
 } from "@/lib/translator-languages";
 import { hasNumericMismatch, splitNumberSpans } from "@/lib/translator-numbers";
-import { mergeDisplay, type DisplayLine, type DraftPair, type FastTurn } from "@/lib/translator-draft";
+import { mergeDisplay, type DraftPair, type FastTurn } from "@/lib/translator-draft";
 import { Keyboard, MoreVertical, Settings2, Trash2 } from "lucide-react";
 import { useTranslatorText, type TranslatorTranslate } from "./i18n";
 import {
@@ -26,8 +26,6 @@ import {
   beginTranscriptCall,
   clearTranscripts,
   type TranscriptLog,
-  segmentLanguage,
-  speakerOf,
   segmentSpeaker,
   transcriptHistory,
   type HistoryLine,
@@ -37,7 +35,7 @@ import { useInterpreterCall, type InterpreterTranscript } from "./useInterpreter
 import { useDraftCaptions } from "./useDraftCaptions";
 import { useTypedInterpreter } from "./TypedInterpreter";
 import { ConversationBubble } from "./ConversationBubble";
-import { conversationTurns, type ConversationTurn } from "./conversation-display";
+import { conversationTurns, faceConversationLines, type ConversationTurn } from "./conversation-display";
 import type { Speech } from "./useSpeech";
 import { CONVERSATION_KEY, formatConversation, restoreConversation, serializeConversation } from "./conversation-store";
 import type { OverlayMarker } from "./overlay-history";
@@ -257,14 +255,8 @@ function failureText(tt: TranslatorTranslate, failure: string, detail: string | 
 /** 마주보기 화면에 한쪽마다 보이는 최근 말 수. */
 const FACE_LINES = 3;
 
-type Line = DisplayLine<TranscriptSegment>;
-
-/** 초안 자막은 언어를 알고, 그 밖의 조각은 글자로 가른다. */
-const lineLanguage = (line: Line) => line.language ?? segmentLanguage(line.segment);
-const lineSpeaker = (line: Line) => (line.language ? speakerOf(line.segment, line.language) : segmentSpeaker(line.segment));
-
 interface FacePaneProps {
-  lines: Line[];
+  lines: ReturnType<typeof faceConversationLines>;
   /** 이 칸의 지금 언어. 그 언어로 된 조각과 언어를 가를 수 없는 조각만 보인다. */
   language: TranslatorLanguage;
   /** 언어를 가를 수 없는 조각(숫자·이름만 있는 말)에 붙이는 표시. */
@@ -284,30 +276,27 @@ interface FacePaneProps {
  */
 function FacePane({ lines: allLines, language, unknownLabel, flipped, emptyHint, onShow, showLabel }: FacePaneProps) {
   // 언어를 가를 수 없는 조각은 그 조각의 언어 짝과 상관없이 두 칸 모두에 보인다.
-  const lines = allLines
-    .map((line) => ({ line, known: lineLanguage(line) }))
-    .filter(({ known }) => known === undefined || known.code === language.code)
-    .slice(-FACE_LINES);
+  const lines = allLines.filter((line) => !line.language || line.language.code === language.code).slice(-FACE_LINES);
   return (
     <div className="translator-face-pane" data-flipped={flipped ? "true" : undefined} lang={language.tag}>
       <p className="translator-face-label">{language.nativeName}</p>
       <div className="translator-face-lines">
         {lines.length === 0 && emptyHint ? <p className="translator-face-empty">{emptyHint}</p> : null}
-        {lines.map(({ line, known }, index) => (
+        {lines.map((line, index) => (
           <button
             type="button"
             key={line.key}
             className="translator-face-line"
             title={showLabel}
             data-latest={index === lines.length - 1 ? "true" : undefined}
-            data-side={lineSpeaker(line) ?? "them"}
+            data-side={line.side}
             data-draft={line.draft ? "true" : undefined}
-            data-language={known ? undefined : "unknown"}
-            lang={known ? undefined : ""}
-            onClick={() => onShow({ text: line.segment.text, language: known ?? language, flipped })}
+            data-language={line.language ? undefined : "unknown"}
+            lang={line.language ? undefined : ""}
+            onClick={() => onShow({ text: line.text, language: line.language ?? language, reading: line.reading, flipped })}
           >
-            {known ? null : <span className="translator-face-unknown">{unknownLabel}</span>}
-            <NumberMarked text={line.segment.text} />
+            {line.language ? null : <span className="translator-face-unknown">{unknownLabel}</span>}
+            <NumberMarked text={line.text} />
           </button>
         ))}
       </div>
@@ -659,6 +648,10 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
 
   const faceOn = face;
   const speech = useSpeech(naturalVoice);
+  const cancelSpeech = speech.cancel;
+  useEffect(() => {
+    if (!visible || faceOn) cancelSpeech();
+  }, [cancelSpeech, faceOn, visible]);
   const { recordFace } = useStallLog({ visible, phase, face: faceOn, segmentCount: segments.length });
 
   // 덮개마다 기록 칸을 하나씩 얹어 폰의 뒤로가기가 맨 위 덮개부터 닫게 한다.
@@ -796,12 +789,13 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   );
 
   if (face) {
+    const faceLines = faceConversationLines(displayLines, typed.turns, mine, typed.provisional);
     return (
       <section className="translator-view" data-face="true" aria-label={tt("translator.title")} hidden={!visible} style={scaleStyle}>
         <h2 className="sr-only">{tt("translator.title")}</h2>
         <div className="translator-face" role="log" aria-label={tt("translator.conversation")}>
           <FacePane
-            lines={displayLines}
+            lines={faceLines}
             language={theirs}
             unknownLabel={tt("translator.unknownLanguage")}
             flipped
@@ -828,7 +822,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
             </div>
           </div>
           <FacePane
-            lines={displayLines}
+            lines={faceLines}
             language={mine}
             unknownLabel={tt("translator.unknownLanguage")}
             emptyHint={active ? undefined : tt("translator.empty")}

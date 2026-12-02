@@ -144,7 +144,10 @@ export type WindowCounts = {
 export type SessionCost = { sessionId: string; sessionPath: string; cost: number; firstAt?: number; lastAt?: number };
 
 /** 부모 세션에 도착한 Maker 결과(`async-result` 알림, `wait`·`hub` 회수). 원장에 남지 않는 `partial`을 여기서 읽는다. */
-export type MakerResult = { sessionId: string; name: string; timestamp: string; durationSec: number | null; partial: boolean };
+export type MakerResult = { sessionId: string; name: string; timestamp: string; durationSec: number | null; partial: boolean; /** 부모가 턴 종료를 지시한 뒤 낸 partial(조기 종료가 아니다) */ directed?: boolean };
+
+/** 지금 멈추라는 명령형 문장만 지시로 센다: 문장 첫머리의 「End your turn」, 한국어 「턴을 종료해/끝내」 꼴. 그 문장에 물음표가 있으면 질문이라 지시가 아니다. 애매하면 지시가 아니다(조기 종료로 센다). */
+const END_TURN_DIRECTIVE = /(?:^\s*|[.;!?]\s*)(?:(?:please|now|ok(?:ay)?)[,.]?\s+)*(?:end your turn(?=\s*(?:$|[.;:!,—-])|\s(?:now|and|so|then)\b)|(?:지금\s*)?턴을?\s*(?:종료\s*(?:해|하세요|하십시오|하라)|끝\s*내(?:라|세요|줘|주세요)?)(?:줘|주세요)?(?![가-힣]|\s*\?))(?![^.;!]*\?)/i;
 
 export type ScanResult = {
   windows: [WindowCounts, WindowCounts];
@@ -769,6 +772,17 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; skills: readonly string[]; opens: readonly string[]; path: string; sessionId: string; turn: number };
   const calls = new Map<string, Call>();
   const makerResults: MakerResult[] = [];
+  /** `<세션>#<Maker>`별로 아직 결과를 받지 못한 턴 종료 지시 */
+  const endTurnDirected = new Set<string>();
+  const pendingDirectives = new Map<string, { key: string; seen: number }>();
+  /** Maker별로 지금까지 도착한 결과 수. 지시 전송이 확인되기 전에 도착한 결과는 그 지시의 응답이 아니라 지시 이전/동시 결과다. */
+  const resultsSeen = new Map<string, number>();
+  const pushMaker = (sessionId: string, timestamp: string, r: Omit<MakerResult, "sessionId" | "timestamp">) => {
+    const key = `${sessionId}#${r.name}`;
+    makerResults.push({ sessionId, timestamp, ...r, ...(r.partial && endTurnDirected.has(key) ? { directed: true } : {}) });
+    endTurnDirected.delete(key);
+    resultsSeen.set(key, (resultsSeen.get(key) ?? 0) + 1);
+  };
   const warnings: string[] = [];
   // 스킬 계기판: 기간·스킬별 사용과 스킬을 연 세션별 기록, 기간·세션별 호출 합계(연 뒤가 아닌 나머지를 셀 때 쓴다).
   const skillAgg: [Map<string, SkillAgg>, Map<string, SkillAgg>] = [new Map(), new Map()];
@@ -1041,7 +1055,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           }
           if (kind === "async-result") {
             if (typeof entry.content === "string") {
-              for (const r of taskResults(entry.content)) makerResults.push({ sessionId, timestamp: entry.timestamp, ...r });
+              for (const r of taskResults(entry.content)) pushMaker(sessionId, entry.timestamp, r);
             }
             const completed = countFinalizeDeliveries(entry.details?.jobs, "jobId");
             if (completed) each((w) => { w.finalizeResults += completed; });
@@ -1139,16 +1153,26 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             });
             pendingArgs.set(block.id, block.arguments);
             if (block.name === "recall" || (block.name === "write" && block.arguments?.path === "xd://recall")) each((w) => w.recallCalls++);
+            const sendTo = block.name === "hub" && block.arguments?.op === "send" ? block.arguments.to
+              : block.name === "write" && typeof block.arguments?.path === "string" && block.arguments.path.startsWith("agent://") ? block.arguments.path.slice(8) : null;
+            const sendText = block.name === "hub" ? block.arguments?.message : block.arguments?.content;
+            if (typeof sendTo === "string" && typeof sendText === "string" && END_TURN_DIRECTIVE.test(sendText.normalize("NFC"))) pendingDirectives.set(`${sessionId}#${block.id}`, { key: `${sessionId}#${sendTo}`, seen: resultsSeen.get(`${sessionId}#${sendTo}`) ?? 0 });
           }
         }
 
         if (m.role === "toolResult") {
           lastResultAt = time;
           const nonSuccess = toolNonSuccess(m);
+          // 보낸 지시는 전달이 성공한 뒤에만 효력이 있다. 실패한 전송은 Maker가 지시를 받지 못한 것이다.
+          const sent = typeof m.toolCallId === "string" ? pendingDirectives.get(`${sessionId}#${m.toolCallId}`) : undefined;
+          if (sent !== undefined) {
+            pendingDirectives.delete(`${sessionId}#${m.toolCallId}`);
+            if (!nonSuccess && (resultsSeen.get(sent.key) ?? 0) === sent.seen) endTurnDirected.add(sent.key);
+          }
           // 자동 알림 대신 wait·hub가 회수한 결과는 작업 블록마다 `Delivery:` 줄과 함께 온다. 이미 받은 결과를 다시 읽은
           // 출력(read, 또는 wait·hub의 `already delivered or recovered` 블록)은 세지 않는다.
           if (m.toolName === "wait" || m.toolName === "hub") {
-            for (const r of snapshotDeliveries(textOf(m.content))) makerResults.push({ sessionId, timestamp: entry.timestamp, ...r });
+            for (const r of snapshotDeliveries(textOf(m.content))) pushMaker(sessionId, entry.timestamp, r);
             if (!nonSuccess) {
               const completed = countFinalizeDeliveries(m.details?.jobs, "id");
               if (completed) each((w) => { w.finalizeResults += completed; });
