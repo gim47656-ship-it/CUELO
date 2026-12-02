@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync,
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
-import { chainOf, commandDirs, coveredBlobs, ReviewerCallError, runResolve, runReview, spawnExec, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
+import { chainOf, commandDirs, coveredBlobs, ReviewerCallError, runGate, runResolve, runReview, spawnExec, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const roots: string[] = [];
@@ -457,6 +457,187 @@ test.each(["probe", "delta"] as const)("a needs-run finding becomes blocking onl
   expect(checked.verdicts).toMatchObject([{ id, verdict: "confirmed" }]);
   if (method === "delta") expect(f.calls.at(-1)?.prompt).toContain(resolutions[0]!.evidence);
   expect(await f.resolve(checked.reviewId)).toMatchObject({ pass: false, open: [id] });
+});
+
+test.each(["owner", "other", "owner on a new chain"] as const)("BCA-1 gate: a later verdict from %s affects only its confirmed binding", async (reviewer) => {
+  const f = fixture();
+  f.put("b.ts", "export const b = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [
+    { file: "a.ts", line: 1, severity: "major", proof: "needs-run", claim: "The returned value is wrong", why: "Needs execution" },
+  ] }) : clean;
+  const input = { files: ["a.ts", "b.ts"], inputs: ["contract.md"] };
+  const first = await f.review(input);
+  const gate = (path = "a.ts") => runGate({ cwd: f.cwd, files: [path], highRisk: [path], ledgerPath: f.ledger, exec: f.deps.exec });
+  expect(await f.resolve(first.reviewId)).toMatchObject({ pass: true, advisoryOpen: [first.findings[0]!.id] });
+  expect(await gate()).toMatchObject({ checked: true, decision: { uncovered: [] } });
+  const source = reviewer === "owner on a new chain" ? await f.review(input) : first;
+  if (reviewer === "owner on a new chain") expect(source.carriedFrom).toBeUndefined();
+  const id = source.findings[0]!.id;
+  f.data.answer = (lane) => lane === (reviewer === "other" ? "anthropic" : "openai")
+    ? JSON.stringify({ findings: [], verdicts: [{ id, verdict: "confirmed", why: "The defect is real." }] }) : clean;
+  const probe = await f.retry(source.reviewId, {
+    probeResults: [{ findingId: id, command: check, exitCode: 0, output: "The value is still wrong." }],
+  });
+  expect(probe.passable).toBe(true);
+  if (reviewer !== "other") {
+    await expect(gate()).rejects.toThrow("have no passed review for their current content");
+    expect(await gate("b.ts")).toMatchObject({ checked: true, decision: { uncovered: [] } });
+    f.put("a.ts", "export const a = 2;\n");
+    f.data.answer = () => clean;
+    const delta = await f.retry(probe.reviewId);
+    expect(await f.resolve(delta.reviewId, [{ id, status: "fixed", evidence: "Corrected and checked." }])).toMatchObject({ pass: true });
+  }
+  expect(await gate()).toMatchObject({ checked: true, decision: { uncovered: [] } });
+});
+
+test.each(["probe", "fixes-only"] as const)("BCA-1: an acknowledgement cannot close an owner-confirmed finding (%s)", async (method) => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  const resolutions = [{ id, status: "fixed", evidence: "Edited a.ts and ran the declared check." }];
+  const confirmation = (lane: Lane) => JSON.stringify({ findings: [],
+    verdicts: [{ id, verdict: lane === "openai" ? "confirmed" : "withdrawn", why: "Inspected the evidence." }],
+  });
+  let tip;
+  if (method === "probe") {
+    f.data.answer = confirmation;
+    const probe = await f.retry(first.reviewId, {
+      probeResults: [{ findingId: id, command: check, exitCode: 0, output: "The value is still wrong." }],
+    });
+    expect(probe.verdicts).toContainEqual(expect.objectContaining({ id, verdict: "confirmed", reviewer: f.model.openai }));
+    tip = probe;
+  } else {
+    f.put("a.ts", "export const a = 3;\n");
+    f.data.answer = (lane) => lane === "openai" ? confirmation(lane) : clean;
+    const delta = await f.retry(first.reviewId);
+    tip = await f.retry(delta.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+    expect(tip.verdicts).toMatchObject([{ id, verdict: "confirmed", reviewer: f.model.openai }]);
+    expect(await f.resolve(tip.reviewId, resolutions)).toMatchObject({ pass: false, open: [id],
+      rejected: [{ id, reason: expect.stringContaining("start a fresh review") }] });
+  }
+  f.put("a.ts", method === "probe" ? "export const a = 2;\n" : "export const a = 1;\nexport const unrelated = 3;\n");
+  if (method === "probe") {
+    // A delta covers the previous blob, not an edit made after that review.
+    f.data.answer = () => clean;
+    tip = await f.retry(tip.reviewId);
+    expect(await f.resolve(tip.reviewId, resolutions)).toMatchObject({ pass: true, open: [] });
+    f.put("a.ts", "export const a = 1;\nexport const unrelated = 4;\n");
+  }
+  // The acceptance record requires the Bash start to be strictly later than the edit timestamp.
+  await Bun.sleep(5);
+  const result = await runResolve({ reviewId: tip.reviewId, resolutions,
+    unreviewedAcknowledgements: [{ path: "a.ts", evidence: "Current blob exercised" }], sessionRuns: [f.passingRun()] }, f.deps);
+  expect(result).toMatchObject({ pass: false, open: [id], acknowledgedUnreviewed: [{ path: "a.ts" }],
+    acceptanceRun: { command: check }, rejected: [{ id, reason: expect.stringContaining("previousReviewId") }] });
+});
+
+test("BCA-1: an unrelated delta does not close a finding; a current fixes-only withdrawal can", async () => {
+  const f = fixture();
+  f.put("b.ts", "export const b = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const id = first.findings[0]!.id;
+  const answer = (verdict: string) => (lane: Lane) => lane === "openai" ? JSON.stringify({ findings: [],
+    verdicts: [{ id, verdict, why: "Inspected the evidence." }],
+  }) : clean;
+  f.data.answer = answer("confirmed");
+  const probe = await f.retry(first.reviewId, {
+    probeResults: [{ findingId: id, command: check, exitCode: 0, output: "The original check does not exercise the value." }],
+  });
+  f.put("b.ts", "export const b = 2;\n");
+  f.data.answer = () => clean;
+  const delta = await f.retry(probe.reviewId);
+  const resolutions = [{ id, status: "fixed", evidence: "Added and ran bash criterion.test.sh." }];
+  expect(await f.resolve(delta.reviewId, resolutions)).toMatchObject({ pass: false, open: [id],
+    rejected: [{ id, reason: expect.stringContaining("verifyFixes:true") }] });
+  f.put("a.ts", "export const a = 2;\n");
+  f.put("criterion.test.sh", "grep -Fxq 'export const a = 2;' a.ts\n");
+  f.data.answer = answer("withdrawn");
+  await Bun.sleep(5);
+  const verification = await f.retry(delta.reviewId, { verifyFixes: true, resolutions,
+    inputs: ["criterion.test.sh"], checks: ["bash criterion.test.sh"], sessionRuns: [f.passingRun("bash criterion.test.sh")] });
+  expect(await f.resolve(verification.reviewId, resolutions, "bash criterion.test.sh")).toMatchObject({ pass: true, open: [] });
+});
+
+test.each(["direct", "carried", "full fallback"] as const)("BCA-1: confirmation and withdrawal survive %s resolution", async (route) => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const delta = await f.retry(first.reviewId);
+  const answer = (verdict: string) => (lane: Lane) => lane === "openai" ? JSON.stringify({ findings: [],
+    verdicts: [{ id, verdict, why: "Inspected the evidence." }],
+  }) : clean;
+  f.data.answer = answer("confirmed");
+  const verification = await f.retry(delta.reviewId, { verifyFixes: true,
+    resolutions: [{ id, status: "fixed", evidence: "Corrected the value." }], sessionRuns: [f.passingRun()] });
+  if (route === "full fallback") {
+    f.data.policy = "changed";
+    f.data.answer = () => clean;
+    const fallback = await f.review();
+    expect(fallback.carriedFrom).toBeUndefined();
+    expect(await f.resolve(fallback.reviewId, [{ id: "R0-OAI-1", status: "fixed", evidence: "No new fix." }]))
+      .toMatchObject({ pass: false, open: ["R0-OAI-1"], rejected: [{ reason: expect.stringContaining("owning reviewer confirmed") }] });
+    return;
+  }
+  f.data.answer = answer("withdrawn");
+  const probe = await f.retry(verification.reviewId, {
+    probeResults: [{ findingId: id, command: "grep -Fx 'export const a = 2;' a.ts", exitCode: 0, output: "export const a = 2;" }],
+  });
+  f.data.answer = () => clean;
+  const tip = route === "carried" ? await f.review() : probe;
+  if (route === "carried") expect(tip.carriedFrom).toBe(probe.reviewId);
+  const findingId = route === "carried" ? "R0-OAI-1" : id;
+  expect(await f.resolve(tip.reviewId, [{ id: findingId, status: "refuted", evidence: "Owner withdrew on the current probe." }]))
+    .toMatchObject({ pass: true, open: [] });
+});
+
+test("BCA-1: carrying a finding without showing a fix preserves owner confirmation", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [],
+    verdicts: [{ id, verdict: "confirmed", why: "The value is still wrong." }],
+  }) : clean;
+  const probe = await f.retry(first.reviewId, {
+    probeResults: [{ findingId: id, command: check, exitCode: 0, output: "The value is still wrong." }],
+  });
+  f.data.answer = () => clean;
+  const carried = await f.review();
+  expect(carried).toMatchObject({ carriedFrom: probe.reviewId, passable: true });
+  const resolutions = [{ id: carried.findings[0]!.id, status: "fixed", evidence: "Edited and ran the check." }];
+  f.put("a.ts", "export const a = 2;\n");
+  expect(await f.resolve(carried.reviewId, resolutions)).toMatchObject({ pass: false, open: [resolutions[0]!.id],
+    rejected: [{ id: resolutions[0]!.id, reason: expect.stringContaining(`previousReviewId=${carried.reviewId}`) }] });
+  const delta = await f.retry(carried.reviewId);
+  expect(await f.resolve(delta.reviewId, resolutions)).toMatchObject({ pass: true, open: [] });
+});
+
+test("BCA-1: an unchanged carry preserves the already-reviewed closure of another finding", async () => {
+  const f = fixture();
+  f.put("b.ts", "export const b = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: ["a.ts", "b.ts"].map((file) =>
+    ({ file, line: 1, severity: "major", claim: `${file} has the wrong value`, why: "Expected 2" })) }) : clean;
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const [a, b] = first.findings;
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [],
+    verdicts: [{ id: a!.id, verdict: "confirmed", why: "Still wrong." }],
+  }) : clean;
+  const probe = await f.retry(first.reviewId, {
+    probeResults: [{ findingId: a!.id, command: check, exitCode: 0, output: "Still wrong." }],
+  });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const delta = await f.retry(probe.reviewId);
+  const resolutions = [{ id: a!.id, status: "fixed", evidence: "Corrected a.ts and ran the check." }];
+  expect(await f.resolve(delta.reviewId, resolutions)).toMatchObject({ pass: false, open: [b!.id] });
+  const carried = await f.review({ files: ["a.ts", "b.ts"] });
+  expect(carried).toMatchObject({ carriedFrom: delta.reviewId, passable: true });
+  expect(await f.resolve(carried.reviewId)).toMatchObject({ pass: false, open: ["R0-OAI-2"] });
 });
 
 test("a fresh review carries an exact-scope open chain as a delta and preserves findings", async () => {

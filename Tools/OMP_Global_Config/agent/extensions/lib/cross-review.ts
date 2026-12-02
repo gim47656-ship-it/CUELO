@@ -1308,8 +1308,29 @@ function* resolveCoverageInRoot(
   const revoked = new Map<string, Set<string>>();
   const inputEditCutoffs = new Map<string, Map<string, number>>();
   const fileKey = ({ path, blob }: CrossReviewFile) => `${blob}:${path}`;
+  const confirmations = new Map<string, CrossReviewFile[][]>();
   for (let index = records.length - 1; index >= 0; index--) {
     const row = records[index]!;
+    if (row.type === "cross-review" && row.passable && pathKey(row.root) === wanted
+      && row.verdicts?.some((verdict) => ownerConfirmed(row, verdict))) {
+      const lineage = chainOf(records, row.reviewId);
+      if (!lineage?.length) continue;
+      const paths = chainPaths(lineage);
+      const blobs = reviewedBlobs(lineage);
+      const findings = new Map(chainFindingsOf(records, lineage).map((finding) => [finding.id, finding]));
+      const inputs = fileBinding(row.inputs ?? []);
+      const entries = confirmations.get(inputs) ?? [];
+      for (const verdict of row.verdicts) {
+        if (!ownerConfirmed(row, verdict)) continue;
+        const finding = findings.get(verdict.id);
+        if (!finding || !blockerOf(paths, row.root, new Set([finding.id]))(finding)) continue;
+        const bound = probeBinding(finding.file, paths, row.root, [...blobs.keys()]);
+        if (!bound.length || bound.some((path) => !blobs.has(path))) continue;
+        entries.push(bound.map((path) => ({ path, blob: blobs.get(path)! })));
+      }
+      if (entries.length) confirmations.set(inputs, entries);
+      continue;
+    }
     if (row.type !== "cross-review-resolve" || rootOf.get(row.reviewId) !== wanted) continue;
     const record = row as CheckedResolveRecord & { [maskedPass]?: true };
     const chain = record.chain?.[0] ?? record.reviewId;
@@ -1349,7 +1370,13 @@ function* resolveCoverageInRoot(
         if (!surviving.outcomes.length && !surviving.legacy.length) continue;
       }
     }
-    const files = revokedFiles ? record.files.filter(file => !revokedFiles.has(fileKey(file))) : record.files;
+    const confirmed = confirmations.size ? confirmations.get(fileBinding(record.inputs ?? [])) : undefined;
+    // A later confirmation invalidates earlier coverage of only the matched finding binding.
+    const blocked = confirmed?.filter((bound) => bound.every(({ path, blob }) =>
+      record.files.some((file) => file.path === path && file.blob === blob)));
+    const files = revokedFiles || blocked?.length ? record.files.filter((file) =>
+      !revokedFiles?.has(fileKey(file)) && !blocked?.some((bound) =>
+        bound.some(({ path, blob }) => file.path === path && file.blob === blob))) : record.files;
     if (files.length) yield { record, files, evidence };
   }
 }
@@ -4703,15 +4730,39 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const freshLegacy = surviving.legacy.filter(run => Date.parse(run.startedAt) > newestInputEdit);
   const acceptanceRun = [...freshLegacy, ...freshOutcomes].reduce<AcceptedOutcome | undefined>(
     (best, { command, startedAt, from }) => !best || Date.parse(startedAt) > Date.parse(best.startedAt) ? { command, startedAt, from } : best, undefined);
-  for (const row of chain) {
-    if (!row.passable || !row.verdicts?.some(({ verdict }) => verdict === "confirmed")) continue;
-    for (const verdict of row.verdicts) {
-      const finding = known.get(verdict.id);
-      if (finding?.proof !== "needs-run" || !ownerConfirmed(row, verdict)) continue;
-      confirmed.add(finding.id);
+  const first = chain[0] as CheckedRecord;
+  const ownerConfirmations = new Map<string, number>();
+  for (const [index, row] of chain.entries()) {
+    for (const verdict of row.verdicts ?? []) {
+      if (!ownerConfirmed(row, verdict)) continue;
+      ownerConfirmations.set(verdict.id, index);
+      if (known.get(verdict.id)?.proof === "needs-run") confirmed.add(verdict.id);
     }
   }
-  const withdrawn = new Set<string>();
+  // Carry remaps IDs by predecessor finding order, including on older ledger rows
+  // and full-review fallbacks. Read the original evidence instead of losing it at R0.
+  const carriedHistory = new Map<string, { row: CheckedRecord; id: string }[]>();
+  const visited = new Set(chainIds);
+  let origin = first;
+  const carriedIds = new Map(Object.keys(first.carriedBindings ?? {}).map((id) => [id, id]));
+  while (carriedIds.size && Object.keys(origin.carriedBindings ?? {}).length) {
+    const predecessor = origin.carriedFrom ?? (origin.supersedes?.length === 1 ? origin.supersedes[0]?.reviewId : undefined);
+    if (!predecessor || visited.has(predecessor)) break;
+    const prior = chainOf(records, predecessor) as CheckedRecord[] | undefined;
+    if (!prior?.length || prior.some((row) => row.root !== root || row.sessionId !== head.sessionId || visited.has(row.reviewId))) break;
+    for (const row of prior) visited.add(row.reviewId);
+    const priorFindings = chainFindingsOf(records, prior);
+    for (const [id, remappedId] of carriedIds) {
+      const original = origin.carriedBindings?.[remappedId] && priorFindings[Number(remappedId.split("-")[2]) - 1];
+      if (!original) { carriedIds.delete(id); continue; }
+      carriedIds.set(id, original.id);
+      carriedHistory.set(id, [...prior.map((row) => ({ row, id: original.id })), ...(carriedHistory.get(id) ?? [])]);
+      if (known.get(id)?.proof === "needs-run" && prior.some((row) => row.verdicts?.some((verdict) =>
+        verdict.id === original.id && ownerConfirmed(row, verdict)))) confirmed.add(id);
+    }
+    origin = prior[0]!;
+  }
+  const withdrawn = new Map<string, number>();
   for (const [index, probe] of chain.entries()) {
     if (!probe.probeResults?.length || !probe.passable || probe.files.length || !probe.verdicts?.some((v) => v.verdict === "withdrawn")) continue;
     const seen = reviewedBlobs(chain.slice(0, index));
@@ -4723,12 +4774,13 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       if (bound.some((path) => seen.get(path) !== blobs.get(path))) continue;
       if (verdict.verdict === "withdrawn" && probe.probeResults.some((result) => result.findingId === verdict.id)
         && probe.reviewers.some((r) => r.status === "ok" && r.family === findingLane(verdict.id) && r.model === verdict.reviewer))
-        withdrawn.add(verdict.id);
+        withdrawn.set(verdict.id, index);
     }
   }
   const verification = chain.find((row) => (row as CheckedRecord).verifyFixes) as CheckedRecord | undefined;
   const verificationCurrent = !!verification?.passable && files.every(({ path, blob }) => lastSeen.get(path) === blob)
     && fileBinding(verification.inputs ?? []) === inputBinding && !staleInputs;
+  const verificationIndex = verification ? chain.indexOf(verification) : -1;
   const evidenceFix = (index: number, evidence: string): boolean => {
     if (index < 0 || staleInputs) return false;
     const original = chain[index] as CheckedRecord;
@@ -4738,29 +4790,73 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     return freshOutcomes.some(({ command, startedAt }) => Date.parse(startedAt) > Date.parse(original.ts)
       && evidence.includes(command) && (!oldChecks.has(command) || inputsUsedByChecks(editedInputs, [command], root, join(root, checkCwds?.[command] ?? ""), false).length > 0));
   };
+  const ownerWithdrawn = Symbol("current owner probe withdrawal");
+  const ownerReviewProblem = (finding: CrossReviewFinding, status: string, evidence: string) => {
+    const id = finding.id;
+    const history = carriedHistory.get(id);
+    if ((!history && !ownerConfirmations.has(id)) || !blocks(finding) || (status !== "fixed" && status !== "refuted")) return;
+    const rounds = [...(history ?? []), ...chain.map((row) => ({ row: row as CheckedRecord, id }))];
+    const confirmation = rounds.findLastIndex(({ row, id }) => row.verdicts?.some((verdict) =>
+      verdict.id === id && ownerConfirmed(row, verdict)));
+    if (confirmation < 0) return;
+    const bound = probeBinding(finding.file, reviewedPaths, root, paths);
+    const seen = new Map<string, string>();
+    for (const { row } of rounds.slice(0, confirmation + 1))
+      for (const file of row.files) seen.set(file.path, file.blob);
+    let reviewed = false;
+    for (const { row, id: reviewedId } of rounds.slice(confirmation + 1)) {
+      const lane = findingLane(reviewedId);
+      const owner = row.reviewers.find((r) => r.status === "ok" && r.family === lane);
+      const judgment = row.verdicts?.find((v) => v.id === reviewedId && v.reviewer === owner?.model);
+      // A code round can list unchanged snapshots, even when reopening as a full review.
+      const shown = bound.every((path) => row.files.some((file) =>
+        file.path === path && file.blob === blobs.get(path) && file.blob !== seen.get(path)));
+      for (const file of row.files) seen.set(file.path, file.blob);
+      if (!row.passable || !owner || staleInputs || fileBinding(row.inputs ?? []) !== inputBinding) continue;
+      if (row.probeResults?.length) {
+        if (judgment?.verdict === "withdrawn" && row.probeResults.some((result) => result.findingId === reviewedId)
+          && bound.every((path) => seen.get(path) === blobs.get(path))) return ownerWithdrawn;
+      } else if (row.verifyFixes) {
+        if (judgment?.verdict === "withdrawn" && submissionMatches(row.verifyFixes.submissions.find((s) => s.id === reviewedId), status, evidence)
+          && files.every(({ path, blob }) => seen.get(path) === blob)) reviewed = true;
+      } else if (shown && (!judgment || judgment.verdict === "withdrawn")) reviewed = true;
+    }
+    if (reviewed) return;
+    return `The owning reviewer confirmed this finding. An acknowledgement cannot close it. ${roundLeft
+      ? `Run a delta review with previousReviewId=${head.reviewId} on the fix.`
+      : finalFixSlot(chain) ? `No delta round remains for previousReviewId=${head.reviewId}; review the fix with verifyFixes:true.`
+        : `No delta round remains for previousReviewId=${head.reviewId}; start a fresh review of the fix with supersedes.`}`;
+  };
   const dispositionProblem = (id: string, status: string, evidence: string) => {
     const finding = known.get(id);
     if (!finding) return;
+    const ownerDecision = ownerReviewProblem(finding, status, evidence);
+    if (typeof ownerDecision === "string") return ownerDecision;
     const roundIndex = chain.findIndex((round) => round.findings.some((f) => f.id === id));
+    const confirmation = ownerConfirmations.get(id);
+    const withdrawal = withdrawn.get(id) ?? -1;
+    const hasWithdrawal = ownerDecision === ownerWithdrawn || withdrawal > (confirmation ?? -1);
     const submitted = verification?.verifyFixes?.submissions.find((item) => item.id === id);
-    if (submitted && verificationCurrent) {
+    let verifiedClosure = false;
+    if (submitted && verificationCurrent && !(status === "refuted" && hasWithdrawal && withdrawal > verificationIndex && confirmation !== undefined)) {
       if (!submissionMatches(submitted, status, evidence))
         return "Resolve with the disposition and evidence submitted to the fixes-only reviewer.";
       const judgments = verification!.verdicts?.filter((item) => item.id === id) ?? [];
       if (!judgments.length || judgments.some(({ verdict }) => verdict !== "withdrawn"))
         return "The fixes-only reviewer did not verify this resolution on the current code and inputs.";
-      if (status === "fixed" && evidenceFix(roundIndex, evidence)) return;
+      verifiedClosure = true;
     }
+    if (verifiedClosure && status === "fixed" && evidenceFix(roundIndex, evidence)) return;
     if (status === "fixed" && (finding as ReviewFinding).kind === "evidence") {
       return evidenceFix(roundIndex, evidence) ? undefined : "An evidence fix needs a cited new check or added or changed bound input and a declared passing run after the finding.";
     }
-    if (status === "refuted" && finding.proof === "needs-run" && !withdrawn.has(id) &&
+    if (status === "refuted" && finding.proof === "needs-run" && !hasWithdrawal &&
         chain.some((row) => row.probeResults?.some((probe) => probe.findingId === id) &&
           row.verdicts?.some((item) => item.id === id && item.verdict === "withdrawn"))) {
       return "The earlier independent probe withdrawal is not bound to the current content and inputs.";
     }
     if (!blocks(finding)) return;
-    if (status === "refuted") return withdrawn.has(id) ? undefined : "a blocking refutation requires an independent probe withdrawal bound to the current content and inputs";
+    if (status === "refuted") return hasWithdrawal ? undefined : "a blocking refutation requires an independent probe withdrawal bound to the current content and inputs";
     if (status === "limit") return "the round limit does not resolve a blocking finding";
     const path = findingPath(finding.file, reviewedPaths, root);
     const carried = (chain[roundIndex] as CheckedRecord | undefined)?.carriedBindings?.[id];
@@ -4775,9 +4871,12 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       return `${path} changed, but no declared check passed on the current content after the finding: run ${checks.length > 0 ? checks.map((check) => `\`${check}\``).join(" or ") : "a declared check"} in bash (exit 0, after your last edit), then resolve this chain again`;
   };
   const state = new Map<string, CrossReviewResolution>();
-  const first = chain[0] as CheckedRecord;
   if (first.carriedResolutions?.length && fileBinding(first.files) === fileBinding(files) && fileBinding(first.inputs ?? []) === inputBinding && !staleInputs)
-    for (const resolution of first.carriedResolutions) state.set(resolution.id, resolution);
+    for (const resolution of first.carriedResolutions) {
+      const finding = known.get(resolution.id);
+      if (finding && typeof ownerReviewProblem(finding, resolution.status, resolution.evidence) !== "string")
+        state.set(resolution.id, resolution);
+    }
   const currentFileBinding = fileBinding(files);
   for (const record of records) {
     if (record.type !== "cross-review-resolve" || !chainIds.has(record.reviewId)
