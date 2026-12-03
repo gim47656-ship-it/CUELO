@@ -2,8 +2,10 @@ import { hostname } from "node:os";
 import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
 import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { collectUpkeep } from "@/lib/upkeep/collect";
+import { collectUpkeep, findRepo } from "@/lib/upkeep/collect";
 import { buildNightlyExport, exportContextLoad, exportFinalizeTrust, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
+import { collectHelperLimits } from "@/lib/upkeep/helper-limits";
+import { inspectWorkspace, workspaceAge } from "@/lib/upkeep/workspace";
 import { collectAccountStart } from "@/lib/upkeep/account-start";
 import { collectLedgerAggregate } from "@/lib/upkeep/ledger-aggregate";
 import { collectPluginEvents } from "@/lib/upkeep/plugin-events";
@@ -39,6 +41,8 @@ export async function GET(req: Request) {
       collectLedgerAggregate(agentDir, now.getTime()),
       collectAccountStart(agentDir, sessionsDir, now.getTime()).catch(() => null),
     ]);
+    const helperLimits = await collectHelperLimits(sessionsDir, now.getTime()).catch(() => null);
+    const workspace = await inspectWorkspace(findRepo(), agentDir, scan.warnings.length ? null : scan.cwdActivity, now.getTime()).catch(() => null);
     const bundle = buildNightlyExport({
       source: nightlySourceName(process.env, hostname()),
       now,
@@ -55,6 +59,8 @@ export async function GET(req: Request) {
       prefixBreaks: scan.prefixBreaks,
       ledgerAggregate,
       accountStart,
+      helperLimits,
+      workspaceAge: workspace ? workspaceAge(workspace, now.getTime()) : null,
       finalizeTrust: exportFinalizeTrust(scan),
     });
     const observed = bundle.skillCandidates.filter((c) => c.kind === "observed").length;

@@ -13,7 +13,7 @@ const exec = promisify(execFile);
 
 export type WorkspaceLeftovers = {
   /** 마지막 사용이 STALE_WORKTREE_MS보다 오래된 worktree. `lastActive`는 마지막 세션 기록 시각(ms), 14일 안에 없으면 null */
-  worktrees: { path: string; branch: string | null; lastActive: number | null }[] | null;
+  worktrees: { path: string; branch: string | null; lastActive: number | null; activeAt?: number | null }[] | null;
   /** origin/main에 병합된 원격 `wt/*` 브랜치 */
   branches: string[] | null;
   /** `wt-`로 시작하는 기억 bank 이름 */
@@ -46,7 +46,9 @@ export async function inspectWorkspace(repo: string | null, agentDir: string, cw
         worktrees = [];
         for (const w of candidates) {
           const at = await gitActivity(w.path);
-          if (at === null || now - at > STALE_WORKTREE_MS) worktrees.push(w);
+          // activeAt: 탐지기가 쓰는 두 기준(세션 기록, HEAD·reflog) 중 더 늦은 시각. 야간 묶음의 「3일보다 젊은 오검출」 집계가 쓴다.
+          const activeAt = Math.max(w.lastActive ?? -Infinity, at ?? -Infinity);
+          if (at === null || now - at > STALE_WORKTREE_MS) worktrees.push({ ...w, activeAt: Number.isFinite(activeAt) ? activeAt : null });
         }
       } catch {
         warnings.push("worktree 목록을 읽지 못했습니다.");
@@ -80,4 +82,22 @@ async function gitActivity(path: string): Promise<number | null> {
     if (at !== null && (latest === null || at > latest)) latest = at;
   } catch { /* 경로를 못 읽으면 건너뛴다 */ }
   return latest;
+}
+
+/** 야간 묶음에 싣는 남은 worktree 나이 집계(비식별 정수만). 탐지된 수와 그중 마지막 사용이 3일보다 젊은(= 오검출) 수. */
+export interface WorkspaceAgeExport {
+  detected: number;
+  younger: number;
+}
+
+/** worktree 목록을 확인하지 못했으면 null(미측정). 탐지기가 3일 넘은 것만 남기므로 younger는 늘 0이어야 하고, 0이 아니면 오검출이다. */
+export function workspaceAge(w: WorkspaceLeftovers, now: number): WorkspaceAgeExport | null {
+  if (w.worktrees === null) return null;
+  // 세션 기록도 git 시각도 읽지 못한 worktree는 나이를 알 수 없다: 「3일 안 0개」로 단정하지 않고 미측정으로 둔다.
+  if (w.worktrees.some((t) => t.lastActive === null && (t.activeAt ?? null) === null)) return null;
+  const younger = w.worktrees.filter((t) => {
+    const at = Math.max(t.lastActive ?? -Infinity, t.activeAt ?? -Infinity);
+    return Number.isFinite(at) && now - at < STALE_WORKTREE_MS;
+  }).length;
+  return { detected: w.worktrees.length, younger };
 }

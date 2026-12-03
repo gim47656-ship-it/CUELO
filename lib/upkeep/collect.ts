@@ -65,7 +65,7 @@ export async function refreshUpkeepAfterMarkChange(): Promise<UpkeepReport> {
 }
 
 /** 작업 프롬프트로 새 세션을 열 CUELO 저장소. HANDOFF가 있어야 점검 기한도 읽을 수 있다. */
-function findRepo(): string | null {
+export function findRepo(): string | null {
   const preferred = join(homedir(), "src/CUELO-private");
   if (existsSync(join(preferred, ".git")) && existsSync(join(preferred, "HANDOFF.md"))) return preferred;
   return existsSync(join(process.cwd(), "HANDOFF.md")) ? process.cwd() : null;

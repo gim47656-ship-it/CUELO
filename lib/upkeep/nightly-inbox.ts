@@ -19,6 +19,8 @@ import {
 import { type CoreUpdateLookup, nightlyCoreUpdateBlock } from "./nightly-core";
 import { MODEL_ERROR_DAYS, modelErrorFrom, utcDay, type ModelErrorDay, type ModelErrorExport } from "./model-errors";
 import { ACCOUNT_START_WINDOW_DAYS, type AccountStartExport } from "./account-start";
+import { HELPER_LIMIT_WINDOW_DAYS, type HelperLimitExport } from "./helper-limits";
+import type { WorkspaceAgeExport } from "./workspace";
 import { LEDGER_SLOTS, LEDGER_VERDICTS, LEDGER_WINDOW_DAYS, OTHER, type LedgerAggregateExport, type LedgerReviewSlot } from "./ledger-aggregate";
 import type { PrefixBreakDay, PrefixBreakExport } from "./prefix-breaks";
 import { isPluginEventKind, PLUGIN_EVENT_DAYS, PLUGIN_FILE_LIMIT, PLUGIN_KIND_LIMIT, type PluginEventExport, type PluginEventFile } from "./plugin-events";
@@ -115,6 +117,10 @@ export interface NightlyBundle {
   ledgerAggregate?: LedgerAggregateExport;
   /** Optional v2 field; bundles without it leave the new-session first-account choice counts unmeasured. */
   accountStart?: AccountStartExport;
+  /** Optional v2 field; bundles without it leave the helper-tool limit recovery counts unmeasured. */
+  helperLimits?: HelperLimitExport;
+  /** Optional v2 field; bundles without it leave the leftover-worktree age counts unmeasured. */
+  workspaceAge?: WorkspaceAgeExport;
   /** Optional v2 field; bundles without it leave the row status checks of HANDOFF items unmeasured. */
   rowStatuses?: BundleRowStatus[];
   /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
@@ -248,6 +254,8 @@ export function buildNightlyExport(input: {
   prefixBreaks?: PrefixBreakExport;
   ledgerAggregate?: LedgerAggregateExport | null;
   accountStart?: AccountStartExport | null;
+  helperLimits?: HelperLimitExport | null;
+  workspaceAge?: WorkspaceAgeExport | null;
   finalizeTrust?: FinalizeTrustExport;
 }): NightlyBundle {
   const toolFailures = rankToolFailures(input.errorsBySignature);
@@ -273,6 +281,8 @@ export function buildNightlyExport(input: {
     prefixBreaks: input.prefixBreaks,
     ledgerAggregate: input.ledgerAggregate ?? undefined,
     accountStart: input.accountStart ?? undefined,
+    helperLimits: input.helperLimits ?? undefined,
+    workspaceAge: input.workspaceAge ?? undefined,
     finalizeTrust: input.finalizeTrust,
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
       const excerpts = input.failureExcerpts?.[signature];
@@ -477,6 +487,29 @@ function parseAccountStart(value: unknown, generatedAt: number | null): AccountS
   return { from: raw.from as string, to: raw.to as string, sessions: raw.sessions, notLowest: raw.notLowest, undecidable: raw.undecidable, withoutClaude: raw.withoutClaude };
 }
 
+const HELPER_LIMIT_FIELDS = ["from", "limitFailures", "repeats", "results", "skipped", "to", "withLimitFailure"].join();
+
+/** 도우미 한도 집계. 키 집합, 7일 기간, 건수 관계가 PC 집계로 나올 수 없는 모양이면 전체를 미측정(null)으로 읽는다. */
+function parseHelperLimits(value: unknown, generatedAt: number | null): HelperLimitExport | null {
+  const raw = rows([value])[0];
+  if (generatedAt === null || !raw || Object.keys(raw).sort().join() !== HELPER_LIMIT_FIELDS) return null;
+  const from = isoInstant(raw.from), to = isoInstant(raw.to);
+  if (from === null || to === null || to > generatedAt || generatedAt - to > MODEL_ERRORS_LAG_MS || to - from !== HELPER_LIMIT_WINDOW_DAYS * DAY_MS) return null;
+  const { results, withLimitFailure, limitFailures, skipped, repeats } = raw;
+  if (!isCount(results) || !isCount(withLimitFailure) || !isCount(limitFailures) || !isCount(skipped) || !isCount(repeats)) return null;
+  // 결과 하나에 줄이 여러 개일 수 있다: 한도 실패 줄 ≥ 한도 실패 결과, 되부름은 한도 실패 줄 수보다 적다(첫 실패는 되부름이 아니다).
+  if (skipped > 0 && results === 0 || withLimitFailure > results || withLimitFailure > limitFailures || (limitFailures === 0 ? repeats !== 0 : repeats >= limitFailures) || (limitFailures > 0 && withLimitFailure === 0)) return null;
+  return { from: raw.from as string, to: raw.to as string, results, withLimitFailure, limitFailures, skipped, repeats };
+}
+
+/** 남은 worktree 나이 집계. 키 집합과 건수 관계가 틀리면 미측정(null). */
+function parseWorkspaceAge(value: unknown): WorkspaceAgeExport | null {
+  const raw = rows([value])[0];
+  if (!raw || Object.keys(raw).sort().join() !== "detected,younger") return null;
+  if (!isCount(raw.detected) || !isCount(raw.younger) || raw.younger > raw.detected) return null;
+  return { detected: raw.detected, younger: raw.younger };
+}
+
 const LEDGER_FIELDS = ["completedAttempts", "from", "limitSwitches", "malformed", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
 const LEDGER_SLOT_FIELDS = ["count", "medianMs", "p90Ms", "slot"].join();
 
@@ -586,6 +619,8 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
   const prefixBreaks = raw.version === 2 ? parsePrefixBreaks(raw.prefixBreaks, isoInstant(raw.generatedAt)) : null;
   const ledgerAggregate = raw.version === 2 ? parseLedgerAggregate(raw.ledgerAggregate, isoInstant(raw.generatedAt)) : null;
   const accountStart = raw.version === 2 ? parseAccountStart(raw.accountStart, isoInstant(raw.generatedAt)) : null;
+  const helperLimits = raw.version === 2 ? parseHelperLimits(raw.helperLimits, isoInstant(raw.generatedAt)) : null;
+  const workspaceAge = raw.version === 2 ? parseWorkspaceAge(raw.workspaceAge) : null;
   const finalizeTrust = raw.version === 2 ? parseFinalizeTrust(raw.finalizeTrust) : null;
   const rowStatuses = raw.version === 2 ? parseRowStatuses(raw.rowStatuses) : null;
   return {
@@ -613,6 +648,8 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(prefixBreaks ? { prefixBreaks } : {}),
     ...(ledgerAggregate ? { ledgerAggregate } : {}),
     ...(accountStart ? { accountStart } : {}),
+    ...(helperLimits ? { helperLimits } : {}),
+    ...(workspaceAge ? { workspaceAge } : {}),
     ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(rowStatuses ? { rowStatuses } : {}),
   };
@@ -1113,6 +1150,32 @@ function accountStartBlock(source: string, start: AccountStartExport | undefined
   ].join("\n");
 }
 
+/** 출처의 도우미 도구 한도 복구 7일 집계. 묶음에 없으면 미측정이라고 적는다(0건과 다르다). */
+function helperLimitBlock(source: string, h: HelperLimitExport | undefined): string {
+  const head = [
+    "## 도우미 한도 복구 관찰",
+    "",
+    `\`${source}\`의 세션 기록에서 최근 7일(UTC) 도우미 도구(draft, skim, consult, lab_preflight) 결과의 「<모델> 실패|건너뜀: 사유」 줄을 센 정수입니다. HANDOFF의 「보조 도구 한도 복구 실사용 관찰」 항목을 판정할 때 씁니다. 사유에 429, usage limit, 한도, RESOURCE_EXHAUSTED, 限额, 冷却이 있으면 한도 실패입니다. 되부름은 같은 세션에서 같은 모델이 한도 실패를 또 낸 수이고, 그 사이에 session_exit 기록(서버 재시작이나 세션 종료)이 있으면 세지 않습니다. 재시작만 가르는 신호가 따로 없어 종료 기록 기준의 값입니다. 모델 이름과 세션 id는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
+  ];
+  if (!h) return [...head, "- 이 묶음에는 도우미 한도 집계가 없습니다(집계를 싣기 전 판, 세션 기록을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다. 0건이나 성공으로 읽지 않습니다."].join("\n");
+  return [
+    ...head,
+    `- 기간: ${h.from.slice(0, 10)} ~ ${h.to.slice(0, 10)} (UTC, 마지막 날은 ${h.to.slice(11, 16)}까지)`,
+    `- 도우미 결과 ${group(h.results)}개 중 한도 실패 줄이 있는 결과 ${group(h.withLimitFailure)}개(한도 실패 ${group(h.limitFailures)}줄), 건너뜀 ${group(h.skipped)}줄, 같은 세션 되부름 ${group(h.repeats)}건${h.results === 0 ? "(도우미 결과가 없어 판정할 자료 없음)" : ""}`,
+  ].join("\n");
+}
+
+/** 출처의 남은 worktree 나이 집계. 묶음에 없으면 미측정이라고 적는다(0개와 다르다). */
+function workspaceAgeBlock(source: string, w: WorkspaceAgeExport | undefined): string {
+  const head = [
+    "## 남은 worktree 나이",
+    "",
+    `\`${source}\`에서 지금 「남은 작업 공간」으로 탐지된 worktree 수와 그중 마지막 사용(세션 기록과 HEAD·reflog 시각 중 더 늦은 것)이 3일 안인 수입니다. HANDOFF의 「남은 작업 공간 새 worktree 오검출」 항목을 판정할 때 씁니다. 탐지기가 3일 넘은 것만 남기므로 3일 안인 수가 0이 아니면 오검출입니다. 이름과 경로는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
+  ];
+  if (!w) return [...head, "- 이 묶음에는 worktree 나이 집계가 없습니다(집계를 싣기 전 판, worktree 목록이나 세션 기록을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다. 0개로 읽지 않습니다."].join("\n");
+  return [...head, `- 탐지된 worktree ${group(w.detected)}개 중 마지막 사용이 3일 안인 것 ${group(w.younger)}개`].join("\n");
+}
+
 /** 출처의 routing-ledger 7일 집계. 묶음에 없으면 미측정이라고 적는다. 제한으로 인한 모델 전환은 원장에 기록이 없어 늘 미측정이다. */
 function ledgerAggregateBlock(source: string, ledger: LedgerAggregateExport | undefined): string {
   const head = [
@@ -1332,6 +1395,8 @@ export function planInboxRun(
     block.push("", prefixBreakBlock(bundle.source, bundle.prefixBreaks));
     block.push("", ledgerAggregateBlock(bundle.source, bundle.ledgerAggregate));
     block.push("", accountStartBlock(bundle.source, bundle.accountStart));
+    block.push("", helperLimitBlock(bundle.source, bundle.helperLimits));
+    block.push("", workspaceAgeBlock(bundle.source, bundle.workspaceAge));
     block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts));
