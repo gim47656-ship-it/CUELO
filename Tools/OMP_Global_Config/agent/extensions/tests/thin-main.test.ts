@@ -340,6 +340,8 @@ test.skipIf(process.platform !== "linux")("Maker completion distinguishes a regu
       supersedes: [{ reviewId: review.reviewId, reason: "the entry is now a link and needs review" }] }, deps, signal);
     rmSync(join(cwd, "owned.ts"));
     symlinkSync("another-target.ts", join(cwd, "owned.ts"));
+    // Date.now() is truncated to the millisecond while the link's mtime is not; step past it so the run is after the edit.
+    await Bun.sleep(20);
     const startedAt = Date.now();
     expect(Bun.spawnSync(["bash", "-c", command], { cwd }).exitCode).toBe(0);
     const result = await runResolve({ reviewId: linkReview.reviewId, resolutions: [],
