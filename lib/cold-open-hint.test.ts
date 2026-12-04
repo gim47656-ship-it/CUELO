@@ -1,5 +1,5 @@
-// Regression: opening a finished session (SSE route cold open) must not launch skill-description
-// hint compression model calls; compression starts on the first real turn, once per session.
+// A passive SSE open never launches a provider request. On cores with skill compression
+// it starts on the first real turn; newer cores send the authored skill description instead.
 //
 // The scenario runs in a child `bun` process (this same file with COLD_OPEN_HINT_CHILD=1) because
 // HOME / PI_CODING_AGENT_DIR / the provider base URL must be set before the SDK loads. The provider
@@ -14,11 +14,15 @@ import { join, resolve } from "node:path";
 
 const MODEL = "claude-opus-5-5";
 const SELECTOR = `anthropic/${MODEL}`;
+const SKILL_DESCRIPTION = "Use when constructing a completely synthetic dry-run for a waveform tool that needs an unusually long routing description so the real skill catalog schedules background compression rather than retaining a short original description.";
+const { version: coreVersion } = JSON.parse(readFileSync(join(import.meta.dir, "../node_modules/@oh-my-pi/pi-coding-agent/package.json"), "utf8"));
+assert.ok(coreVersion === "19.4.0" || coreVersion === "19.4.2", `Set the expected cold-open contract for OMP ${coreVersion}`);
+const legacySkillCompression = coreVersion === "19.4.0";
 
-type Counts = { hint: number; conversation: number };
+type Counts = { hint: number; conversation: number; total: number };
 type Result = {
   passive: Counts;
-  firstTurn: Counts & { ledger: boolean };
+  firstTurn: Counts & { ledger: boolean; fullDescription: boolean };
   reconnect: Counts & { sameSession: boolean };
   secondTurn: Counts;
 };
@@ -29,6 +33,7 @@ async function child(): Promise<void> {
   const dir = env.PI_CODING_AGENT_DIR as string;
   const cwd = env.COLD_OPEN_HINT_CWD as string;
   const requests: string[] = [];
+  let fullDescription = false;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -38,6 +43,7 @@ async function child(): Promise<void> {
         const b = (await req.json()) as { messages?: { content?: unknown }[]; system?: unknown; tools?: unknown };
         const first = JSON.stringify(b.messages?.[0]?.content ?? "");
         requests.push(first.includes("Compress into one routing hint") ? "hint" : b.system && b.tools ? "conversation" : "other");
+        if (b.system && b.tools) fullDescription ||= JSON.stringify(b.system).includes(SKILL_DESCRIPTION);
       }
       return Response.json(
         { type: "error", error: { type: "invalid_request_error", message: "loopback capture, no inference" } },
@@ -46,7 +52,7 @@ async function child(): Promise<void> {
     },
   });
   const count = (kind: string) => requests.filter((k) => k === kind).length;
-  const counts = (): Counts => ({ hint: count("hint"), conversation: count("conversation") });
+  const counts = (): Counts => ({ hint: count("hint"), conversation: count("conversation"), total: requests.length });
   const waitUntil = async (f: () => boolean, timeout = 8000) => {
     const until = performance.now() + timeout;
     while (!f() && performance.now() < until) await Bun.sleep(20);
@@ -59,7 +65,7 @@ async function child(): Promise<void> {
     mkdirSync(join(dir, "skills", "cold-open-hint"), { recursive: true });
     writeFileSync(
       join(dir, "skills", "cold-open-hint", "SKILL.md"),
-      "---\nname: cold-open-hint\ndescription: Use when constructing a completely synthetic dry-run for a waveform tool that needs an unusually long routing description so the real skill catalog schedules background compression rather than retaining a short original description.\n---\n\nRead the sample only.\n",
+      `---\nname: cold-open-hint\ndescription: ${SKILL_DESCRIPTION}\n---\n\nRead the sample only.\n`,
     );
     writeFileSync(
       join(dir, "config.yml"),
@@ -115,12 +121,13 @@ async function child(): Promise<void> {
       const passive = counts();
 
       await session.send({ type: "prompt", message: "fixture new request" });
-      await waitUntil(() => count("hint") >= 1 && count("conversation") >= 1);
+      await waitUntil(() => count("conversation") >= 1 && (!legacySkillCompression || count("hint") >= 1));
       await waitUntil(() => !session.isRunning());
       await session.inner.sessionManager.flush();
-      const ledger = await waitUntil(() => readFileSync(file, "utf8").split("\n").some((l) => l.includes('"purpose":"skill-description"')), 4000);
+      const hasLedger = () => readFileSync(file, "utf8").split("\n").some((l) => l.includes('"purpose":"skill-description"'));
+      if (legacySkillCompression) await waitUntil(hasLedger, 4000);
       await Bun.sleep(1000);
-      const firstTurn = { ...counts(), ledger };
+      const firstTurn = { ...counts(), ledger: hasLedger(), fullDescription };
 
       abort1.abort();
       await open(abort2);
@@ -153,7 +160,7 @@ if (process.env.COLD_OPEN_HINT_CHILD === "1") {
 
 
 describe("cold open of a finished session", () => {
-  test("hint compression starts with the first turn, once per session", async () => {
+  test("only a real turn sends skill context, with the installed core's hint contract", async () => {
     const root = mkdtempSync(join(tmpdir(), "cold-open-hint."));
     try {
       const home = join(root, "home");
@@ -185,13 +192,13 @@ describe("cold open of a finished session", () => {
       expect(line, `child exit ${code}\n${out}\n${err.slice(-2000)}`).toBeDefined();
       const r = JSON.parse((line as string).slice(7)) as Result;
       // Passive open: no hint call, no conversation turn.
-      expect(r.passive).toEqual({ hint: 0, conversation: 0 });
-      // First admitted turn: one hint compression, one conversation turn, journaled.
-      expect(r.firstTurn).toEqual({ hint: 1, conversation: 1, ledger: true });
-      // SSE reconnect of the live session changes nothing.
-      expect(r.reconnect).toEqual({ hint: 1, conversation: 1, sameSession: true });
-      // Second turn: still one hint compression for the session, a second conversation turn.
-      expect(r.secondTurn).toEqual({ hint: 1, conversation: 2 });
+      expect(r.passive).toEqual({ hint: 0, conversation: 0, total: 0 });
+      const hint = legacySkillCompression ? 1 : 0;
+      expect(r.firstTurn).toEqual({ hint, conversation: 1, total: hint + 1, ledger: legacySkillCompression, fullDescription: !legacySkillCompression });
+      // SSE reconnect does not send another request; the second turn sends one.
+      expect(r.reconnect).toEqual({ hint, conversation: 1, total: hint + 1, sameSession: true });
+      expect(r.secondTurn).toEqual({ hint, conversation: 2, total: hint + 2 });
+      console.log(`cold-open contract: core ${coreVersion} → compression=${r.firstTurn.hint > 0} hint=${r.firstTurn.hint} ledger=${r.firstTurn.ledger}`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

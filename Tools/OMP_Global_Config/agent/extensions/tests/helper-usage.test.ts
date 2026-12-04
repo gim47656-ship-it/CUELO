@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AssistantMessage, Effort, createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import { type AssistantMessage, completeSimple, Effort, createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { registerCustomApi, unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { type ExtensionAPI, type ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
@@ -14,15 +15,18 @@ import { readCrossReviewRecords } from "../lib/routing-ledger";
 import { consultModel } from "../consult";
 import { interpret } from "../lib/interpreter";
 import { createPreflightCheck } from "../lib/preflight-check";
+import { helperAttemptRecorder } from "../lib/helper-usage";
 import { callModel, ROLE_PRIMARY } from "../skim";
 
-// Fake transport: a custom API whose first completion is a core-retried thinking-loop stall (100 input tokens) and whose
-// second is the real answer (200 input tokens). Core calls onAttempt once per completed result, so a helper that records
-// each attempt once leaves two ledger entries totalling 300.
+// The 19.4.0 guard reports both attempts. The 19.4.2 guard adds the cut attempt's spend to the continuation.
+const { version: piAiVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.resolve("@oh-my-pi/pi-ai")), "utf8"));
+assert.ok(piAiVersion === "19.4.0" || piAiVersion === "19.4.2", `Set the expected helper usage contract for pi-ai ${piAiVersion}`);
+const legacyAttempts = piAiVersion === "19.4.0";
 const SOURCE = "helper-usage-test";
 const API = "helper-usage-fake-api";
 const directories: string[] = [];
-let plan: Array<"stall" | "answer" | "no-usage" | "review"> = [];
+const dispatchRejection = new Error("fixture stream rejected after dispatch");
+let plan: Array<"stall" | "answer" | "no-usage" | "review" | "reject"> = [];
 let routedModel: string | undefined;
 let sentEffort: string | undefined;
 
@@ -32,6 +36,10 @@ registerCustomApi(API, ((model: { provider: string; id: string }, _context: unkn
   sentEffort = options.reasoning;
   const stream = createAssistantMessageEventStream();
   const step = plan.shift() ?? "answer";
+  if (step === "reject") {
+    queueMicrotask(() => stream.fail(dispatchRejection));
+    return stream;
+  }
   const message: AssistantMessage = step === "stall"
     ? { role: "assistant", api: API, provider: model.provider, model: model.id, timestamp: Date.now(), usage: usage(100), content: [],
       stopReason: "error", errorMessage: "thinking loop", errorId: AIError.create(AIError.Flag.ThinkingLoop) }
@@ -55,6 +63,7 @@ function fixture(provider: string, efforts?: readonly string[], reasoning = Bool
   const cwd = mkdtempSync(join(tmpdir(), "helper-usage-"));
   directories.push(cwd);
   const model = { id: "fake-m", name: "fake", api: API, provider, baseUrl: "http://127.0.0.1:1", reasoning, input: ["text"],
+    identity: { class: "unknown" },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 512,
     ...(efforts ? { thinking: { mode: "effort", efforts, defaultLevel: "medium" } } : {}) };
   const sessionManager = SessionManager.inMemory(cwd);
@@ -74,48 +83,82 @@ const roles = (modelRoles: Record<string, string>) => <T>(fn: () => Promise<T>) 
 
 interface LedgerEntry { purpose?: string; role?: string; model: string; stopReason?: string; parentId: string | null; usage: { input: number } }
 
-/** Two attempts → two entries (100, 200), none duplicated, each linked to the parent leaf of the request. */
-function expectTwoAttempts(entries: LedgerEntry[], purpose: string, leaf: string | null) {
-  expect(entries.map((entry) => entry.usage.input)).toEqual([100, 200]);
+function expectGuardedUsage(entries: LedgerEntry[], purpose: string, leaf: string | null) {
+  expect(plan).toEqual([]);
+  expect(entries.map((entry) => entry.usage.input)).toEqual(legacyAttempts ? [100, 200] : [300]);
   expect(entries.reduce((sum, entry) => sum + entry.usage.input, 0)).toBe(300);
-  expect(entries.map((entry) => entry.purpose)).toEqual([purpose, purpose]);
-  expect(entries.map((entry) => entry.stopReason)).toEqual(["error", "stop"]);
+  expect(entries.map((entry) => entry.purpose)).toEqual(legacyAttempts ? [purpose, purpose] : [purpose]);
+  expect(entries.map((entry) => entry.stopReason)).toEqual(legacyAttempts ? ["error", "stop"] : ["stop"]);
   expect(entries.every((entry) => entry.parentId === leaf)).toBe(true);
 }
 
 describe("helper per-attempt usage ledger", () => {
-  test("consult records both attempts once", async () => {
+  test("a dispatched stream rejection keeps its error and leaves the usage ledger empty", async () => {
+    plan = ["reject"];
+    const { ctx, ledger } = fixture("fakeprov");
+    const model = ctx.model!;
+    const recorder = helperAttemptRecorder(ctx, { purpose: "fixture", model });
+    await assert.rejects(recorder.complete(model, { messages: [{ role: "user", content: "q", timestamp: 0 }] },
+      { signal, apiKey: "test" }), error => error === dispatchRejection);
+    expect(plan).toEqual([]);
+    expect(ledger()).toEqual([]);
+  });
+
+  test("an always-stalled helper does not add requests beyond the core guard", async () => {
+    const { ctx, ledger } = fixture("fakeprov");
+    const model = ctx.model!;
+    const context = { messages: [{ role: "user" as const, content: "q", timestamp: 0 }] };
+    const options = { signal, apiKey: "test" };
+    const stalls = () => Array.from({ length: 9 }, () => "stall" as const);
+    plan = stalls();
+    const bare = await completeSimple(model, context, options);
+    const baselineRequests = 9 - plan.length;
+    expect(bare.stopReason).toBe("error");
+    expect(baselineRequests).toBe(legacyAttempts ? 3 : 2);
+    plan = stalls();
+    const recorder = helperAttemptRecorder(ctx, { purpose: "fixture", model });
+    const { complete } = recorder;
+    const wrapped = await complete(model, context, options);
+    recorder.assertSaved();
+    expect(wrapped.stopReason).toBe("error");
+    expect(9 - plan.length).toBe(baselineRequests);
+    expect(ledger().map(entry => entry.usage.input)).toEqual(legacyAttempts ? [100, 100, 100] : [200]);
+    console.log(`guard exhaustion: pristine completeSimple=${baselineRequests}, helper=${9 - plan.length}`);
+  });
+  test("consult records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("fakeprov");
     const out = await consultModel({ model: "fakeprov/fake-m", question: "q" }, ctx, signal);
     expect(out.isError).toBe(false);
-    expectTwoAttempts(ledger(), "consult", leaf);
+    expectGuardedUsage(ledger(), "consult", leaf);
   });
 
-  test("skim records both attempts once", async () => {
+  test("skim records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("fakeprov");
     const answer = await roles({ skim: "fakeprov/fake-m" })(() => callModel("prompt", ctx, signal, ROLE_PRIMARY));
     expect(answer.text).toBe("final answer");
     const entries = ledger();
-    expectTwoAttempts(entries, "skim", leaf);
-    expect(entries.map((entry) => entry.role)).toEqual(["skim", "skim"]);
+    expectGuardedUsage(entries, "skim", leaf);
+    expect(entries.map((entry) => entry.role)).toEqual(legacyAttempts ? ["skim", "skim"] : ["skim"]);
   });
 
-  test("cross_review reviewer records both attempts once", async () => {
+  test("cross_review reviewer records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("anthropic");
     const reviewed = await roles({ crossReviewAnthropic: "anthropic/fake-m" })(() => completeReviewer("anthropic", "diff", ctx, signal));
     expect(reviewed.text).toBe("final answer");
-    expect(reviewed.usage).toEqual({ input: 200, output: 5, cacheRead: 17, cacheWrite: 3, totalTokens: 225, cost: 0.125 });
-    expectTwoAttempts(ledger(), "cross-review", leaf);
+    expect(reviewed.usage).toEqual({ input: legacyAttempts ? 200 : 300, output: 5, cacheRead: 17, cacheWrite: 3, totalTokens: legacyAttempts ? 225 : 325, cost: 0.125 });
+    expectGuardedUsage(ledger(), "cross-review", leaf);
   });
 
   test("cross_review does not report the SDK's empty usage counters", async () => {
     plan = ["no-usage"];
-    const { ctx } = fixture("anthropic");
+    const { ctx, ledger } = fixture("anthropic");
     const reviewed = await roles({ crossReviewAnthropic: "anthropic/fake-m" })(() => completeReviewer("anthropic", "diff", ctx, signal));
     expect(reviewed).toEqual({ model: "anthropic/fake-m", text: "final answer" });
+    expect(ledger().map(entry => ({ stopReason: entry.stopReason, usage: entry.usage })))
+      .toEqual([{ stopReason: "stop", usage: usage(0) }]);
   });
 
   test("reviewer projects a round verdict to its supported ladder; slop_check retains high", async () => {
@@ -186,21 +229,21 @@ describe("helper per-attempt usage ledger", () => {
     }
   });
 
-  test("interpreter records both attempts once", async () => {
+  test("interpreter records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("fakeprov");
     const result = await roles({ interpreter: "fakeprov/fake-m" })(() => interpret("translate", "korean-reply-translation", ctx, signal));
     expect(result.text).toBe("final answer");
-    expectTwoAttempts(ledger(), "korean-reply-translation", leaf);
+    expectGuardedUsage(ledger(), "korean-reply-translation", leaf);
   });
 
-  test("preflight now records both attempts once", async () => {
+  test("preflight records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("openai");
     const check = createPreflightCheck({ on: () => {} } as unknown as ExtensionAPI);
     const advice = await roles({ preflightOpenAI: "openai/fake-m" })(() => check.ask(ctx, "plan", "", 30_000));
     expect(advice.ok).toBe(true);
-    expectTwoAttempts(ledger(), "preflight", leaf);
+    expectGuardedUsage(ledger(), "preflight", leaf);
   });
 
   test("the entry names the provider and model that actually answered that attempt", async () => {
@@ -209,7 +252,7 @@ describe("helper per-attempt usage ledger", () => {
     try {
       const { ctx, ledger } = fixture("fakeprov");
       await consultModel({ model: "fakeprov/fake-m", question: "q" }, ctx, signal);
-      expect(ledger().map((entry) => entry.model)).toEqual(["fake-m", "fake-m-routed"]);
+      expect(ledger().map((entry) => entry.model)).toEqual(legacyAttempts ? ["fake-m", "fake-m-routed"] : ["fake-m-routed"]);
     } finally {
       routedModel = undefined;
     }
@@ -228,7 +271,8 @@ describe("helper per-attempt usage ledger", () => {
     const out = await consultModel({ model: "fakeprov/fake-m", question: "q" }, ctx, signal);
     expect(out.isError).toBe(true);
     expect(out.text).toContain("ledger write failed");
-    expect(writes).toBe(2);
-    expect(ledger().map((entry) => entry.usage.input)).toEqual([200]);
+    expect(plan).toEqual([]);
+    expect(writes).toBe(legacyAttempts ? 2 : 1);
+    expect(ledger().map((entry) => entry.usage.input)).toEqual(legacyAttempts ? [200] : []);
   });
 });

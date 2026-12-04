@@ -321,9 +321,7 @@ function requestedModelName(ctx: ExtensionContext, requested: HelperModel, role:
  * 다른 모델로 바꾸지 않는다. 해석·자격·입력 능력이 맞지 않으면 그 모델 이름을 단 오류로 멈춘다.
  */
 export async function completeRole(prompt: string, ctx: ExtensionContext, signal: AbortSignal, requested: HelperModel, call: RoleCall): Promise<HelperAnswer> {
-  const [{ findScopedSettings }, { completeSimple }] = await Promise.all([
-    import("@oh-my-pi/pi-coding-agent/config/settings"), import("@oh-my-pi/pi-ai"),
-  ]);
+  const { findScopedSettings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
   const slotName = requested === ROLE_PRIMARY ? call.role : requested === DRAFT_FALLBACK ? "draftFallback" : undefined;
   const pinned = requested === ROLE_PRIMARY ? call.primary : undefined;
   const selector = pinned ? pinned.selector : slotName ? findScopedSettings(ctx.cwd)?.getModelRole(slotName) : typeof requested === "object" ? requested.route : FIXED_FALLBACK_MODEL;
@@ -350,10 +348,10 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
     const apiKey = ctx.modelRegistry.resolver(model, sessionId);
     let response: AssistantMessage;
     try {
-      response = await completeSimple(model, {
+      response = await usage.complete(model, {
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, { apiKey, sessionId, maxTokens: maxTokens ?? undefined,
-        disableReasoning: true, signal, onAttempt: usage.onAttempt });
+        disableReasoning: true, signal });
     } catch (error) {
       throw new HelperCallError(error instanceof Error ? error.message : String(error), name, { cause: error, providerFailure: true });
     }

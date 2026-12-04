@@ -7,32 +7,12 @@ import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { corePatchTargetFiles } from "./apply-core-patch.mjs";
+import { memoryBaselineRevision, readMemoryBaseline } from "./core-memory-baseline.mjs";
 import { settingsLike } from "./core-test-settings";
 
 if (process.argv[2] === "--roundtrip") {
 	roundtrip(process.argv[3] ?? "HEAD", process.argv[4] === "--recall-only");
 	process.exit(0);
-}
-
-function readBaseline(repo: string, base: string): string | undefined {
-	const file = "Tools/OMP_Global_Config/patches/apply-core-patch.mjs";
-	try {
-		// mirror-safe: If the baseline commit is absent, skip the upgrade roundtrip and still check fresh application.
-		return execFileSync("git", ["show", `${base}:${file}`], {
-			cwd: repo, env: { ...process.env, LC_ALL: "C" },
-			encoding: "utf8", maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
-		});
-	} catch (error) {
-		const { status, stderr } = error as { status?: number; stderr?: string };
-		const message = stderr?.trim() ?? "";
-		if (status === 128 && (
-			message === "fatal: not a git repository (or any of the parent directories): .git" ||
-			message === `fatal: invalid object name '${base}'.` ||
-			message === `fatal: path '${file}' does not exist in '${base}'` ||
-			message === `fatal: path '${file}' exists on disk, but not in '${base}'`
-		)) return undefined;
-		throw error;
-	}
 }
 
 // Same isolated HOME and previous Git patch blob as core-upgrade-path-test.ts.
@@ -71,15 +51,25 @@ function roundtrip(base: string, recallOnly: boolean): void {
 		for (const entry of readdirSync(modules).filter(name => name !== "@oh-my-pi" && !name.startsWith("."))) {
 			symlinkSync(join(modules, entry), join(scratch, "node_modules", entry));
 		}
-		const baseline = readBaseline(repo, base);
+		const baseline = readMemoryBaseline(repo, base);
+		const installedVersion = JSON.parse(readFileSync(join(scope, "pi-coding-agent/package.json"), "utf8")).version;
+		const baselineVersion = baseline?.version ?? installedVersion;
+		const crossCore = baselineVersion !== installedVersion;
+		const baselineScope = crossCore ? process.env.CUELO_MEMORY_BASELINE_SCOPE : undefined;
 		copy(scope, fresh);
 		assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
 		const paths = [["fresh", fresh]];
 		if (baseline === undefined) {
 			console.log(`SKIP upgrade roundtrip: baseline ${base.slice(0, 8)} is unavailable in this checkout`);
+		} else if (crossCore && !baselineScope) {
+			throw new Error(`OMP ${baselineVersion} fixture unavailable; set CUELO_MEMORY_BASELINE_SCOPE to the corresponding patched packages`);
 		} else {
-			writeFileSync(previous, baseline);
-			copy(fresh, upgrade);
+			writeFileSync(previous, baseline.patch);
+			if (baselineScope) {
+				assert.equal(JSON.parse(readFileSync(join(baselineScope, "pi-coding-agent/package.json"), "utf8")).version, baselineVersion);
+			}
+			copy(baselineScope ?? fresh, upgrade);
+			if (baselineScope) assert.match(run(upgrade, "node", [patch, "--revert"]), /^복원 완료/m);
 			assert.match(run(upgrade, "node", [previous]), /^적용 완료/m);
 			if (recallOnly) console.log(run(upgrade, process.execPath, [import.meta.path, "--write-citation-transcript", legacyTranscript]).trimEnd());
 			else assert.match(run(upgrade, process.execPath, [import.meta.path, "--write-transcript", legacyTranscript]), /^PASS wrote unlabeled recall/m);
@@ -95,13 +85,17 @@ function roundtrip(base: string, recallOnly: boolean): void {
 			assert.match(run(packages, patchRuntime, [patch, "--check"]), /^APPLIED/m);
 			console.log(`PASS ${label} (${label === "fresh" ? "Node" : "Bun"}): apply, --check APPLIED, SKIP re-apply, unchanged bytes`);
 			console.log(run(packages, process.execPath, [import.meta.path, "--recall-only"]).trimEnd());
+			if (crossCore && label === "fresh" && baselineScope) {
+				console.log(run(packages, process.execPath, [import.meta.path,
+					recallOnly ? "--read-citation-transcript" : "--read-transcript", legacyTranscript]).trimEnd());
+			}
 			if (label === "upgrade") {
 				console.log(run(packages, process.execPath, [import.meta.path,
 					recallOnly ? "--read-citation-transcript" : "--read-transcript", legacyTranscript]).trimEnd());
 			}
 		}
-		if (baseline !== undefined) {
-			assert.deepEqual(bytes(upgrade), bytes(fresh), "all fresh and upgraded patch target bytes match");
+		if (paths.length > 1) {
+			assert.deepEqual(bytes(upgrade), bytes(baselineScope ?? fresh), "all fresh and upgraded patch target bytes match on the baseline core");
 			console.log("PASS all fresh and upgraded patch target bytes match");
 		}
 		if (recallOnly) return;
@@ -665,4 +659,4 @@ try {
 	rmSync(root, { recursive: true, force: true });
 }
 assert.deepEqual(failures, []);
-if (process.argv[2] === undefined) roundtrip("2fd7fbf3f788799c984bcc2281c60c90304bd2f2", true);
+if (process.argv[2] === undefined) roundtrip(memoryBaselineRevision, true);

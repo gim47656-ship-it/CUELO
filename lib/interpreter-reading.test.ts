@@ -26,7 +26,7 @@ async function run(target: string, deltas: string[], reason: "stop" | "length" =
     return stream;
   }, api);
   globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
-    find: () => ({ api, provider: "openai-codex", id: "gpt-6.1-sol", maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+    find: () => ({ api, provider: "openai-codex", id: "gpt-6.1-sol", identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
     getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
   } } as never);
   try {

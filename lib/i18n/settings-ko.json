@@ -141,10 +141,6 @@
 			"label": "인라인 이미지 표시",
 			"description": "터미널에 이미지를 인라인으로 렌더링한다"
 		},
-		"images.autoResize": {
-			"label": "이미지 자동 크기 조정",
-			"description": "모델 호환성을 높이기 위해 큰 이미지를 최대 2000x2000으로 축소한다"
-		},
 		"images.blockImages": {
 			"label": "이미지 차단",
 			"description": "이미지가 LLM 제공자에게 전송되지 않도록 한다"

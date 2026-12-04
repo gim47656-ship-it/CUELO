@@ -76,7 +76,8 @@ beforeAll(async () => {
   registry = new ModelRegistry(await AuthStorage.create(join(root, "agent.db")), join(root, "models.yml"));
   const catalog = (id: string) => ({ id, name: id, reasoning: false, input: ["text"] as ("text" | "image")[], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 8192 });
   // Fable 5.2's real ladder starts at medium; the fixture carries it so the request options are exercised end to end.
-  const fable = { ...catalog("claude-fable-5-2"), reasoning: true, thinking: { mode: "effort" as const, efforts: ["medium", "high", "xhigh"] as const } };
+  const fable = { ...catalog("claude-fable-5-2"), reasoning: true, compat: { thinkingFormat: "openai" as const },
+    thinking: { mode: "effort" as const, efforts: ["medium", "high", "xhigh"] as const } };
   const astra = { ...catalog("gpt-6.2-astra"), reasoning: true, compat: { supportsReasoningEffort: true }, thinking: { mode: "effort" as const, efforts: ["low", "medium", "high"] as const } };
   const provider = (name: string, models: Array<string | typeof fable | typeof astra>) => registry.registerProvider(name, {
     baseUrl: `http://127.0.0.1:${server.port}/${name}/v1`, apiKey: "local", api: "openai-completions", models: models.map((m) => typeof m === "string" ? catalog(m) : m) as never,

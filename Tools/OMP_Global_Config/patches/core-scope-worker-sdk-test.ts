@@ -1,7 +1,7 @@
 // harness-core supplies a disposable patched SDK. Re-exec before importing it so its
 // caches, daemon and sessions cannot use the operator's home, sockets or credentials.
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -14,12 +14,13 @@ const repo=resolve(import.meta.dir,'../../..');
 if(!existsSync(join(repo,'Tools/CUELO_Setup/linux/scope-worker.py'))){console.log('Scope worker SDK: skipped (no private Tools/CUELO_Setup in the public mirror)');process.exit(0);}
 if(process.argv[2]!=='--child'){
   const dir=mkdtempSync('/var/tmp/cuelo-scope-sdk-test-');
+  const cacheRoot = mkdtempSync('/tmp/cuelo-scope-sdk-cache-');
   try {
     const home=join(dir,'home'), profile=join(dir,'profile'), daemon=join(dir,'daemon');
     for(const d of [home,profile,daemon])mkdirSync(d);
-    const r=spawnSync(process.execPath,[import.meta.path,'--child',dir],{env:{NODE_ENV:'test',PATH:`${dirname(process.execPath)}:/usr/bin:/bin`,HOME:home,PI_CODING_AGENT_DIR:profile,OMP_DAEMON_DIR:daemon,OMP_CORE_PATCH_TARGET:target},timeout:19_000,stdio:'inherit'});
+    const r=spawnSync(process.execPath,[import.meta.path,'--child',dir,cacheRoot],{env:{NODE_ENV:'test',PATH:`${dirname(process.execPath)}:/usr/bin:/bin`,HOME:home,PI_CODING_AGENT_DIR:profile,OMP_DAEMON_DIR:daemon,OMP_CORE_PATCH_TARGET:target},timeout:19_000,stdio:'inherit'});
     if(r.error)throw r.error; assert.equal(r.status,0,`fixture child signal=${r.signal}`);
-  } finally {rmSync(dir,{recursive:true,force:true})}
+  } finally {for (const path of [dir, cacheRoot]) rmSync(path,{recursive:true,force:true})}
   process.exit(0);
 }
 const dir=process.argv[3],profile=join(dir,'profile'),cwd=join(dir,'workspace'),daemonDir=join(dir,'daemon');
@@ -49,7 +50,9 @@ const sm=SessionManager.inMemory(cwd),id=sm.getSessionId(),parent=new ScopeAdmis
 const autoCache=join(dir,'home/.bun/install/cache');
 if(existsSync(autoCache))renameSync(autoCache,join(dir,'initial-bun-cache'));
 const spec={cwd,profile,daemonDir,owned:['own/']};
-const record=await rt.bindScope(id,{...spec,parent:parent.register('MakerA',cwd,spec.owned)},ac.signal);
+const aliasCwd=join(dir,'workspace-alias');
+symlinkSync(cwd,aliasCwd);
+const record=await rt.bindScope(id,{...spec,cwd:aliasCwd,parent:parent.register('MakerA',cwd,spec.owned)},ac.signal);
 const settings=Settings.isolated({'scopeWorker.enabled':true,'tools.approvalMode':'yolo','eval.autoBackground.enabled':false,'bash.autoBackground.enabled':false,'launch.enabled':true,'launch.persist':false,'python.interpreter':'/usr/bin/python3'});
 const main={cwd,settings,taskDepth:0,getSessionId:()=>'main-fixture',getSessionFile:()=>null};const maker={...main,scopeMaker:true,taskDepth:1,getSessionId:()=>id};
 const daemon=Bun.spawn([process.execPath,join(source,'cli.ts'),'__omp_worker_daemon'],{cwd:daemonDir,env:process.env,stdin:'ignore',stdout:'ignore',stderr:'inherit'});
@@ -93,6 +96,101 @@ try {
     const result=await session.getToolByName('eval').execute(`scope-cell-${++sequence}`,{language,code,...options});
     return result.content.map((v:{text?:string})=>v.text??'').join('\n');
   };
+  const hostWriteBridge = existsSync(join(source, 'eval/write-bridge.ts'));
+  const cacheRoot = process.argv[4];
+  const cache = join(cacheRoot, 'cache');
+  const cacheParentAlias = join(dir, 'cache-parent-alias');
+  const cacheAlias = join(cacheParentAlias, 'cache');
+  if (hostWriteBridge) {
+    mkdirSync(cache);
+    writeFileSync(join(cache, 'host-marker'), 'shared-cache-sentinel');
+    symlinkSync(cacheRoot, cacheParentAlias);
+    // Mount the real directory first: the mount source rejects symlink components.
+    // Give the text writer the configured alias only after the bind is live.
+    record.policy.caches.push(cache);
+    await record.reset();
+    record.policy.caches[record.policy.caches.length - 1] = cacheAlias;
+    const marker = await sh(`cat '${join(cacheAlias, 'host-marker')}'`);
+    assert.equal(marker.exitCode, 0, marker.output);
+    assert.equal(marker.output.trim(), 'shared-cache-sentinel');
+  }
+  symlinkSync(peer, join(cwd, 'own/alias-to-peer'));
+  const privateFallbacks: string[] = [];
+  for (const language of ['js', 'py']) {
+    const writeHelper = (file: string, text: string) =>
+      `${language === 'js' ? 'await ' : ''}write(${JSON.stringify(file)}, ${JSON.stringify(text)})`;
+    const ownedFile = `own/nested/${language}.txt`;
+    const text = `\uFEFF${language} 한글\n`;
+    const ownedResult = await cell(language, writeHelper(ownedFile, text));
+    assert.ok(existsSync(join(cwd, ownedFile)), `${language} scoped eval write: ${ownedResult}`);
+    assert.equal(readFileSync(join(cwd, ownedFile), 'utf8'), text);
+    // /tmp is the worker's private tmpfs, never the host's path of the same name.
+    const tempFile = `/tmp/cuelo-eval-write-${crypto.randomUUID()}`;
+    const printRead = language === 'js' ? `console.log(await read(${JSON.stringify(tempFile)}))`
+      : `print(read(${JSON.stringify(tempFile)}))`;
+    assert.match(await cell(language, `${writeHelper(tempFile, 'private-worker-data')}\n${printRead}`), /private-worker-data/);
+    assert.equal(existsSync(tempFile), false);
+    const fallback = `/tmp/npm/eval-${language}-${crypto.randomUUID()}`;
+    const printFallback = language === 'js' ? `console.log(await read(${JSON.stringify(fallback)}))`
+      : `print(read(${JSON.stringify(fallback)}))`;
+    assert.match(await cell(language, `${writeHelper(fallback, 'worker-cache-fallback')}\n${printFallback}`), /worker-cache-fallback/);
+    assert.equal(existsSync(fallback), false, `${fallback} did not escape to the host`);
+    privateFallbacks.push(fallback);
+    for (const path of ['peer/data', 'own/alias-to-peer']) {
+      assert.match(await cell(language, writeHelper(path, 'bad')),
+        hostWriteBridge ? /outside the Maker's writable folders/ : /read.only file system|EROFS/i);
+      assert.equal(readFileSync(peer, 'utf8'), 'peer');
+    }
+    const cacheFile = join(dir, `home/.cache/pip/eval-${language}`);
+    assert.ok(existsSync(dirname(cacheFile)));
+    const result = await cell(language, writeHelper(cacheFile, 'cache fixture'));
+    if (hostWriteBridge) {
+      assert.match(result, /outside the Maker's writable folders/);
+      assert.equal(existsSync(cacheFile), false);
+      const name = `eval-${language}`;
+      const aliasResult = await cell(language, writeHelper(join(cacheAlias, name), 'cache fixture through alias'));
+      assert.match(aliasResult, /outside the Maker's writable folders/);
+      assert.equal(existsSync(join(cache, name)), false, `${language} alias write created a host file`);
+    } else {
+      // Old helpers execute inside the worker itself, whose cache grants remain writable.
+      assert.equal(readFileSync(cacheFile, 'utf8'), 'cache fixture', result);
+    }
+    console.log(`${language}: eval text write kept owned output and private tmp; refused peer and owned symlink; cache ${hostWriteBridge ? 'refused' : 'retained for worker helper'}`);
+  }
+  if (hostWriteBridge) {
+    record.policy.caches.pop();
+    console.log('js and py refused the symlink-parent cache path after reading the host marker through its live bind');
+  }
+  if (hostWriteBridge) {
+    // Native change collection deliberately ignores writes outside a Git worktree.
+    const init = spawnSync('git', ['init', '-q', cwd], { encoding: 'utf8' });
+    assert.equal(init.status, 0, init.stderr);
+    const { runEvalWrite } = await import(join(source, 'eval/write-bridge.ts'));
+    const { TouchSession } = await import(join(packages, 'pi-natives/native/index.js'));
+    const exactId = 'exact-eval-bridge-fixture';
+    const exact = await rt.bindScope(exactId, { ...spec, owned: ['peer/exact.txt'] });
+    try {
+      const touches: string[] = [], changes: string[] = [];
+      const invoke = (toolSession: unknown, path: string) => runEvalWrite({ path, content: 'journal fixture' }, {
+        session: toolSession,
+        touchLog: { beforeWrite: (file: string) => {
+          touches.push(file);
+          return TouchSession.snapshot(file);
+        } },
+        onFileChange: (change: { path: string }) => changes.push(change.path),
+      });
+      await invoke(maker, join(aliasCwd, 'own/alias-cwd.txt'));
+      await assert.rejects(invoke(maker, join(cwd, 'own/alias-to-peer')), /outside the Maker's writable folders/);
+      assert.equal(readFileSync(join(cwd, 'own/alias-cwd.txt'), 'utf8'), 'journal fixture');
+      assert.deepEqual([touches, changes], [[], []], 'directory-scoped writes, including aliases, never touch the host journal');
+      const exactFile = join(cwd, 'peer/exact.txt'), mainFile = join(cwd, 'peer/main.txt');
+      await invoke({ ...maker, getSessionId: () => exactId }, exactFile);
+      await invoke(main, mainFile);
+      assert.deepEqual(touches, [exactFile, mainFile]);
+      assert.deepEqual(changes, [exactFile, mainFile]);
+      console.log('scoped alias writes start no host journal; Main and exact-file writes retain the native change journal');
+    } finally { await exact.close(); }
+  }
   assert.match(await cell('js',`console.log(await tool.bash({command:'echo bad >>peer/data'}))`),/read-only file system/i);
   assert.match(await cell('py',`print(await tool.bash(command='echo bad >>peer/data'))`),/read-only file system/i);
   assert.match(await cell('py',`import errno\ntry: open(${JSON.stringify(ledger)},'a')\nexcept OSError as e: print(errno.errorcode[e.errno])`),/EROFS/);
@@ -127,6 +225,11 @@ try {
   sibling=await rt.bindScope('peer-owner',{...spec,parent:parent.register('MakerB',cwd,spec.owned)});
   await assert.rejects(sh('echo denied'),/MakerA.*overlaps active MakerB/);await sibling.close();
   assert.equal((await sh('echo resumed')).output.trim(),'resumed');console.log('task cancellation drained descendants; overlapping wake denied; uncontested wake admitted');
+  for (const fallback of privateFallbacks) {
+    assert.equal((await sh(`test ! -e '${fallback}'`)).exitCode, 0, 'private fallback is gone after epoch recreation');
+    assert.equal(existsSync(fallback), false, 'private fallback never appeared on the host');
+  }
+  console.log('worker-private /tmp/npm writes were never on the host and vanished after epoch recreation');
   // Negative acknowledgement after a real drain must leave parent admission
   // fenced. A separate task fault must remain primary while executor cleanup runs.
   const {ScopeEpoch}=await import(join(profile,'sandbox/scope-worker.mjs'));

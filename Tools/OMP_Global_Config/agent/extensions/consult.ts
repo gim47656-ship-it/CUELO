@@ -83,9 +83,8 @@ export async function consultModel(input: ConsultInput, ctx: ExtensionContext, s
   const usage = helperAttemptRecorder(ctx, { purpose: "consult", model: target });
   try {
     if (!(await ctx.modelRegistry.getApiKey(target, sessionId, { signal }))) return reject(`${resolved} 자격을 찾지 못했습니다.`, resolved);
-    const { completeSimple } = await import("@oh-my-pi/pi-ai");
     const prompt = context ? `질문:\n${question}\n\n<context>\n${context}\n</context>` : `질문:\n${question}`;
-    const response: AssistantMessage = await completeSimple(target, {
+    const response: AssistantMessage = await usage.complete(target, {
       systemPrompt: [CONSULT_SYSTEM],
       messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
     }, {
@@ -94,9 +93,6 @@ export async function consultModel(input: ConsultInput, ctx: ExtensionContext, s
       // 한 번 묻고 끝나는 본문이라 캐시가 다시 읽히지 않는다(cross_review와 같은 이유로 Anthropic 캐시 쓰기를 끈다).
       ...(target.provider === "anthropic" ? { cacheRetention: "none" as const } : {}),
       signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
-      // 응답이 돌아온 시도는 오류·잘린 답도 청구되므로 판정 전에 장부에 남긴다. core의 thinking-loop 재시도는 같은 모델을
-      // 다시 부르므로 시도마다 남긴다. 저장 실패는 삼키지 않고 오류로 알린다.
-      onAttempt: usage.onAttempt,
     });
     usage.assertSaved();
     const answer = response.content.filter((part) => part.type === "text").map((part) => part.text).join("").trim();

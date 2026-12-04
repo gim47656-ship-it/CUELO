@@ -116,15 +116,23 @@ async function installCore(directory, version, env, signal) {
   if (!reusableCore(directory, version)) throw new Error(`Core ${version} or ${nativePackage} is missing: ${directory}`);
 }
 
-export function obsoleteCorePins(entries, installedPin) {
+export function obsoleteCorePins(entries, ...protectedPins) {
   const prefix = `${process.platform}-${process.arch}-`;
-  return entries.filter(({ name }) => name !== installedPin && name.startsWith(prefix) && coreVersion.test(name.slice(prefix.length)))
+  const protectedNames = new Set(protectedPins);
+  return entries.filter(({ name }) => !protectedNames.has(name) && name.startsWith(prefix) && coreVersion.test(name.slice(prefix.length)))
     .sort((a, b) => b.installedAt - a.installedAt || a.name.localeCompare(b.name))
-    .slice(1)
+    .slice(Math.max(0, 2 - protectedNames.size))
     .map(({ name }) => name);
 }
 
-async function copyPristineCore(cache, scratch, checkout, version, env, signal) {
+export async function copyHarnessCores(version, baselineVersion, needsCoreTests, copy) {
+  const historical = baselineVersion && baselineVersion !== version;
+  const protectedPins = historical ? [coreCacheKey(version), coreCacheKey(baselineVersion)] : [coreCacheKey(version)];
+  await copy("core", version, protectedPins);
+  if (historical && needsCoreTests) await copy("memory-baseline", baselineVersion, protectedPins);
+}
+
+async function copyPristineCore(cache, scratch, checkout, version, env, signal, protectedPins) {
   const parent = join(cache, "pristine");
   mkdirSync(parent, { recursive: true });
   const lock = openSync(join(parent, ".lock"), "a");
@@ -141,12 +149,12 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal) 
     } else {
       const staging = join(scratch, "install");
       await installCore(staging, version, env, signal);
-      if (statSync(pristine, { throwIfNoEntry: false })) renameSync(pristine, join(scratch, "invalid-install"));
+      if (statSync(pristine, { throwIfNoEntry: false })) renameSync(pristine, join(scratch, `invalid-${installedPin}`));
       renameSync(staging, pristine);
       const entries = readdirSync(parent, { withFileTypes: true }).filter((entry) => entry.isDirectory());
       for (const name of obsoleteCorePins(entries.map(({ name }) => ({
         name, installedAt: statSync(join(parent, name)).mtimeMs,
-      })), installedPin)) {
+      })), ...protectedPins)) {
         rmSync(join(parent, name), { recursive: true, force: true });
       }
     }
@@ -167,9 +175,17 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   const scratch = makeCoreRunDir(explicitDir || join(cache, "runs"));
   let prepared = false;
   try {
+    const baseline = needsCoreTests || !explicitDir
+      ? (await import(pathToFileURL(join(harness, "patches/core-memory-baseline.mjs")).href)).readMemoryBaseline(root)
+      : undefined;
     const checkout = join(scratch, "core");
-    if (explicitDir) await installCore(checkout, version, env, signal);
-    else await copyPristineCore(cache, scratch, checkout, version, env, signal);
+    let baselineStart;
+    await copyHarnessCores(version, baseline?.version, needsCoreTests, async (name, pin, protectedPins) => {
+      if (name === "memory-baseline") baselineStart = performance.now();
+      const dest = join(scratch, name);
+      if (explicitDir) await installCore(dest, pin, env, signal);
+      else await copyPristineCore(cache, scratch, dest, pin, env, signal, protectedPins);
+    });
     linkHarness(checkout);
     const target = coreTarget(checkout);
     const testEnv = { ...env, OMP_CORE_PATCH_TARGET: target };
@@ -178,7 +194,17 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
       const pristineScope = join(scratch, "pristine");
       cpSync(dirname(target), pristineScope, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
       testEnv.CUELO_CI_CORE_PRISTINE = join(pristineScope, basename(target));
+      testEnv.OMP_CORE_PATCH_BACKUP = testEnv.CUELO_CI_CORE_PRISTINE;
       testEnv.CUELO_CI_LOCAL = "true";
+      if (baselineStart !== undefined) {
+        const baselineTarget = coreTarget(join(scratch, "memory-baseline"));
+        const baselineHome = join(scratch, "memory-baseline-home");
+        const baselineEnv = { ...env, HOME: baselineHome, USERPROFILE: baselineHome, OMP_CORE_PATCH_TARGET: baselineTarget };
+        await run(patchCommand, harness, baselineEnv, signal);
+        await run([...patchCommand, "--check"], harness, baselineEnv, signal);
+        testEnv.CUELO_MEMORY_BASELINE_SCOPE = dirname(baselineTarget);
+        console.log(`Prepared memory baseline core ${baseline.version} (${((performance.now() - baselineStart) / 1000).toFixed(1)}s)`);
+      }
     }
     const patchEnv = { ...testEnv, HOME: scratch, USERPROFILE: scratch };
     const start = performance.now();

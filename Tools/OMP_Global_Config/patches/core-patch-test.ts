@@ -89,6 +89,7 @@ if (process.argv[2] !== "--fixture-worker") {
 			try {
 				if (sdk) {
 					const { onProcessExit } = await import(`${CORE}/../../pi-utils/src/procmgr.ts`);
+					const { Process } = await import(Bun.resolveSync("@oh-my-pi/pi-natives", CORE));
 					const errors = [];
 					for (const entry of readdirSync(daemons, { withFileTypes: true })) {
 						if (!entry.isDirectory() || entry.name === "main") continue;
@@ -106,12 +107,15 @@ if (process.argv[2] !== "--fixture-worker") {
 								continue;
 							}
 							const pid = client.welcome.daemon.pid;
+							const daemonProcess = Process?.fromPid(pid);
 							try {
 								await client.request({ op: "shutdown" }, AbortSignal.timeout(10_000));
 							} finally {
 								client.close();
 							}
-							if (!await onProcessExit(pid, AbortSignal.timeout(10_000))) throw new Error(`Fixture broker still running: ${dir}`);
+							const exited = Process ? (daemonProcess ? await daemonProcess.waitForExit({ timeoutMs: 10_000 }) : true)
+								: await onProcessExit(pid, AbortSignal.timeout(10_000));
+							if (!exited) throw new Error(`Fixture broker still running: ${dir}`);
 						} catch (error) {
 							errors.push(error);
 						}
@@ -409,6 +413,8 @@ if (upstreamConnectedTab) {
 check("connected는 새 탭을 만들지 않는다", createdCount === createdBefore, `delta=${createdCount - createdBefore}`);
 
 // 같은 이름 재개방: 새 탭을 또 만들지 않고 살아있는 탭을 재사용한다(기존 계약).
+const reuseInfo = { url: "about:blank", viewport: { width: 800, height: 600 }, targetId: "created-1" };
+let refreshInfo: ((event: { type: string; id: string; info: typeof reuseInfo }) => void) | undefined;
 tabs.set("relay-reuse", {
 	name: "relay-reuse",
 	browser: relayHandle,
@@ -418,8 +424,16 @@ tabs.set("relay-reuse", {
 	targetId: "created-1",
 	dialogPolicy: undefined,
 	pending: new Map(),
-	worker: {},
-	info: { url: "about:blank", viewport: { width: 800, height: 600 }, targetId: "created-1" },
+	worker: {
+		onMessage(handler: typeof refreshInfo) {
+			refreshInfo = handler;
+			return () => { refreshInfo = undefined; };
+		},
+		send(message: { type: string; id: string }) {
+			if (message.type === "info") refreshInfo?.({ ...message, info: reuseInfo });
+		},
+	},
+	info: reuseInfo,
 });
 createdBefore = createdCount;
 const reused = await acquireTab("relay-reuse", relayHandle, { timeoutMs: 5_000 });
@@ -1988,6 +2002,9 @@ console.log("\n[20] 생성 중 사용자 스티어링 — 현재 toolCall보다 
 const agentCoreRoot = join(CORE, "../../pi-agent-core/src").replace(/\\/g, "/");
 const piAiRoot = join(CORE, "../../pi-ai/src").replace(/\\/g, "/");
 const piCatalogRoot = join(CORE, "../../pi-catalog/src").replace(/\\/g, "/");
+const concurrentToolBatch = readFileSync(join(agentCoreRoot, "agent-loop.ts"), "utf8").includes(
+	"const earlierCalls: EarlierToolCall[] = records.map",
+);
 const { Agent: SteeringAgent } = await import(`${agentCoreRoot}/agent.ts`);
 const { createAssistantMessageEventStream: createSteeringStream } = await import(`${piAiRoot}/utils/event-stream.ts`);
 const { getBundledModel: getSteeringModel } = await import(`${piCatalogRoot}/models.ts`);
@@ -2127,13 +2144,132 @@ const generatedPlain = await runGenerationSteer("none");
 check("steer가 없으면 기존 도구 실행을 유지한다", generatedPlain.executed.length === 2, `executed=${generatedPlain.executed}`);
 const generatedBehindAgent = await runGenerationSteer("agent-then-user");
 check("one-at-a-time 큐의 agent steer 뒤 user steer도 찾아 기존 도구를 차단한다", generatedBehindAgent.executed.length === 0 && generatedBehindAgent.seenContexts.some((context, i) => i > 1 && context.includes("사용자-뒤쪽 지시")));
-const generatedSpeculative = await runGenerationSteer("user", true);
-const speculativeResults = generatedSpeculative.agent.state.messages.filter((m: { role: string }) => m.role === "toolResult") as Array<{ toolCallId: string; details?: { __synthetic?: boolean }; content: Array<{ text?: string }> }>;
-check("이미 시작한 speculative 도구는 실제 결과를 기다리고 재실행하지 않는다", generatedSpeculative.speculativeCalls.join(",") === "steering-1" && generatedSpeculative.executed.length === 0 && speculativeResults.find(m => m.toolCallId === "steering-1")?.content[0]?.text === "speculative steering-1");
-check("아직 시작하지 않은 speculative 도구만 건너뛴다", speculativeResults.find(m => m.toolCallId === "steering-2")?.details?.__synthetic === true);
-const generatedCapturePending = await runGenerationSteer("user", true, false, true);
-const captureResults = generatedCapturePending.agent.state.messages.filter((m: { role: string }) => m.role === "toolResult") as Array<{ toolCallId: string; details?: { __synthetic?: boolean } }>;
-check("증거 캡처 중 실제 실행 전 steer는 speculative 도구를 시작하지 않는다", generatedCapturePending.speculativeCalls.length === 0 && captureResults.length === 2 && captureResults.every(m => m.details?.__synthetic === true));
+if (!concurrentToolBatch) {
+	// 19.4.0 ran direct speculative candidates during generation. New cores
+	// replaced this API with tool-owned stream sessions and concurrent dispatch.
+	const generatedSpeculative = await runGenerationSteer("user", true);
+	const speculativeResults = generatedSpeculative.agent.state.messages.filter((m: { role: string }) => m.role === "toolResult") as Array<{ toolCallId: string; details?: { __synthetic?: boolean }; content: Array<{ text?: string }> }>;
+	check("이미 시작한 speculative 도구는 실제 결과를 기다리고 재실행하지 않는다", generatedSpeculative.speculativeCalls.join(",") === "steering-1" && generatedSpeculative.executed.length === 0 && speculativeResults.find(m => m.toolCallId === "steering-1")?.content[0]?.text === "speculative steering-1");
+	check("아직 시작하지 않은 speculative 도구만 건너뛴다", speculativeResults.find(m => m.toolCallId === "steering-2")?.details?.__synthetic === true);
+	const generatedCapturePending = await runGenerationSteer("user", true, false, true);
+	const captureResults = generatedCapturePending.agent.state.messages.filter((m: { role: string }) => m.role === "toolResult") as Array<{ toolCallId: string; details?: { __synthetic?: boolean } }>;
+	check("증거 캡처 중 실제 실행 전 steer는 speculative 도구를 시작하지 않는다", generatedCapturePending.speculativeCalls.length === 0 && captureResults.length === 2 && captureResults.every(m => m.details?.__synthetic === true));
+} else {
+	const runBatch = async (steer: boolean, exclusive = false, aside = false, waitInExecute = false) => {
+		const waiting = Promise.withResolvers<void>();
+		const firstStarted = Promise.withResolvers<void>();
+		const releaseFirst = Promise.withResolvers<void>();
+		const receipt = Promise.withResolvers<void>();
+		let asidePending = false;
+		const effects: string[] = [];
+		let providerCalls = 0;
+		const tool = {
+			name: "batch_probe",
+			label: "batch_probe",
+			description: "Offline tool order fixture",
+			parameters: { type: "object", properties: { exclusive: { type: "boolean" }, depends: { type: "boolean" } } },
+			concurrency: (args: Record<string, unknown>) => args.exclusive ? "exclusive" : "shared",
+			interruptible: (args: { depends?: boolean }) => aside && args.depends === true,
+			handlesToolInterrupt: true,
+			...(waitInExecute ? {} : { earlierCallMatcher(args: { depends?: boolean }) {
+				if (!args.depends) return undefined;
+				waiting.resolve();
+				return (call: { id: string }) => call.id === "batch-a";
+			} }),
+			async execute(id: string, args: { depends?: boolean }, signal: AbortSignal, _update: unknown,
+				context?: { toolCall?: { earlierSettled?: (matches: (call: { id: string }) => boolean) => Promise<void> | undefined } }) {
+				if (waitInExecute && args.depends) {
+					const dependency = context?.toolCall?.earlierSettled?.(call => call.id === "batch-a");
+					waiting.resolve();
+					if (!dependency) throw new Error("batch probe did not receive A's dependency");
+					await dependency;
+				}
+				effects.push(id);
+				if (id === "batch-a") {
+					firstStarted.resolve();
+					await releaseFirst.promise;
+				} else {
+					waiting.resolve();
+					if (aside && signal.aborted) {
+						asidePending = false;
+						receipt.resolve();
+						return { content: [{ type: "text", text: "drained IRC receipt" }], details: {} };
+					}
+				}
+				if (exclusive) effects.push(`${id}:complete`);
+				return { content: [{ type: "text", text: `completed ${id}` }], details: {} };
+			},
+		};
+		const agent = new SteeringAgent({
+			initialState: { systemPrompt: [], model: steeringModel, tools: [tool], messages: [] },
+			getToolContext: (toolCall: unknown) => ({ toolCall }),
+			streamFn: (() => {
+				const response = createSteeringStream();
+				const first = ++providerCalls === 1;
+				const message = {
+					role: "assistant" as const,
+					content: first ? (exclusive ? ["batch-a", "batch-x", "batch-b"] : ["batch-a", "batch-b"]).map(id => ({
+						type: "toolCall" as const, id, name: tool.name, arguments: id === "batch-x" ? { exclusive: true } : id === "batch-b" && (steer || aside) ? { depends: true } : {},
+					})) : [{ type: "text" as const, text: "done" }],
+					api: steeringModel.api, provider: steeringModel.provider, model: steeringModel.id,
+					usage: steeringUsage(), stopReason: first ? "toolUse" as const : "stop" as const, timestamp: Date.now(),
+				};
+				response.push({ type: "start", partial: message });
+				response.push({ type: "done", reason: message.stopReason, message });
+				response.end(message);
+				return response;
+			}) as never,
+		});
+		if (aside) agent.hasIrcInterrupts = () => asidePending;
+		const running = agent.prompt("run the batch");
+		await Promise.race([
+			Promise.all([firstStarted.promise, ...(exclusive ? [] : [waiting.promise])]),
+			running.then(() => { throw new Error("batch ended before the expected tool boundary"); }),
+		]);
+		if (exclusive) await new Promise<void>(resolve => setImmediate(resolve));
+		const beforeRelease = effects.slice();
+		if (steer) agent.steer({ role: "user", content: "new instruction", steering: true, attribution: "user", timestamp: Date.now() });
+		if (aside) {
+			asidePending = true;
+			const deadline = AbortSignal.timeout(2_000);
+			try {
+				await Promise.race([receipt.promise, new Promise<never>((_, reject) => {
+					deadline.addEventListener("abort", () => reject(new Error("IRC receipt not drained while A runs")), { once: true });
+				})]);
+			} finally { releaseFirst.resolve(); }
+		}
+		releaseFirst.resolve();
+		await running;
+		const results = agent.state.messages.filter((m: { role: string }) => m.role === "toolResult");
+		return { effects, beforeRelease, results };
+	};
+	const steered = await runBatch(true);
+	check("배치 조향 중 이미 실행한 A의 실제 결과가 남는다", steered.results[0]?.content[0]?.text === "completed batch-a");
+	check("A를 기다리는 B는 실제 작업 전에 건너뛴다", steered.effects.join(",") === "batch-a" && steered.results[1]?.details?.__synthetic === true, JSON.stringify(steered));
+	const customSteered = await runBatch(true, false, false, true);
+	check("도구 내부에서 A를 기다리는 B도 조향 뒤 실행하지 않는다",
+		customSteered.beforeRelease.join(",") === "batch-a" && customSteered.effects.join(",") === "batch-a" &&
+		customSteered.results[0]?.content[0]?.text === "completed batch-a" &&
+		customSteered.results[1]?.toolCallId === "batch-b" && customSteered.results[1]?.details?.__synthetic === true,
+		JSON.stringify(customSteered));
+	const unsteered = await runBatch(false);
+	check("조향 없이 독립 호출은 A가 끝나기 전 B도 실행한다", unsteered.beforeRelease.includes("batch-a") && unsteered.beforeRelease.includes("batch-b") && unsteered.results.every((result: { isError?: boolean }) => !result.isError), JSON.stringify(unsteered));
+	const grouped = await runBatch(false, true);
+	check("exclusive 호출은 앞 호출의 완료를 기다리고 뒤 호출을 막는다",
+		grouped.beforeRelease.join(",") === "batch-a" &&
+		grouped.effects.join(",") === "batch-a,batch-a:complete,batch-x,batch-x:complete,batch-b,batch-b:complete" &&
+		grouped.results.length === 3 && grouped.results.every((result: { isError?: boolean }) => !result.isError), JSON.stringify(grouped));
+	const groupedSteer = await runBatch(true, true);
+	check("조향은 exclusive 장벽 뒤 호출도 실제 실행 없이 결과를 채운다",
+		groupedSteer.effects.join(",") === "batch-a,batch-a:complete" && groupedSteer.results.length === 3 &&
+		groupedSteer.results[0]?.content[0]?.text === "completed batch-a" &&
+		groupedSteer.results.slice(1).every((result: { details?: { __synthetic?: boolean } }) => result.details?.__synthetic === true),
+		JSON.stringify(groupedSteer));
+	const woken = await runBatch(false, false, true);
+	check("IRC wake를 받은 대기 도구는 합성 결과 대신 수신 확인을 처리한다",
+		woken.beforeRelease.join(",") === "batch-a" && woken.results.some((result: { content: { text?: string }[]; details?: { __synthetic?: boolean } }) =>
+			result.content[0]?.text === "drained IRC receipt" && result.details?.__synthetic !== true), JSON.stringify(woken));
+}
 const generatedTrailing = await runGenerationSteer("user", false, true);
 check("terminal done 이벤트 없이 끝난 응답도 사용자 steer보다 도구를 앞세우지 않는다", generatedTrailing.executed.length === 0 && generatedTrailing.seenContexts.some((context, i) => i > 0 && context.includes("사용자-새 지시")));
 const generatedSynthetic = await runGenerationSteer("synthetic");
@@ -2540,7 +2676,7 @@ if (!existsSync(`${CORE}/task/speculative-launch.ts`)) {
 		});
 		if (freeze) coordinator.freezeForSteering();
 		const session = new TaskLaunchSession({
-			sink: coordinator,
+			...(concurrentToolBatch ? { authorizer: coordinator } : { sink: coordinator }),
 			tool: { name: "task" },
 			launcher: {
 				spawns: spawnsOf,
@@ -2806,14 +2942,19 @@ console.log("\n[23f] Mnemopi SHMR — 기억·belief 는 passage:, belief 회수
 	const bank = "shmr";
 	const memory = new Mnemopi({ dbPath: join(memDir, "m.db"), bank, sessionId: bank, channelId: bank, llm: false, reconcile: false, embeddings: { model: "intfloat/multilingual-e5-large" } });
 	try {
-		shmr.applyBeliefs(memory.conn, [{ subject: "port", predicate: "order", object: "포트를 닫은 뒤 다시 연다", confidence: 0.9, action: "create" }], [], "c1");
-		// 실제 호출자처럼 은행의 runtime 범위(임베딩 모델 설정) 안에서 부른다.
-		const inScope = <T>(fn: () => T): T => withMnemopiRuntimeOptions(memory.runtimeOptions, fn);
-		const beliefs = await inScope(() => shmr.recallBeliefs({ conn: memory.conn }, "포트 재연결"));
-		check("belief 회수는 질의를 query:, belief 를 passage: 로 임베딩한다", beliefs.length === 1 && seen.includes("query: 포트 재연결") && seen.includes("passage: 포트를 닫은 뒤 다시 연다"), JSON.stringify(seen));
-		seen.length = 0;
-		await inScope(() => shmr.clusterBySimilarity([{ content: "재연결 로그는 매일 보관한다" }, { content: "포트는 닫고 연다" }], 0.5));
-		check("군집용 기억 텍스트는 저장 벡터와 같은 passage: 로 임베딩한다", JSON.stringify(seen) === JSON.stringify(["passage: 재연결 로그는 매일 보관한다", "passage: 포트는 닫고 연다"]), JSON.stringify(seen));
+		// SHMR's belief/cluster entry points were removed in 19.4.2. Keep the
+		// old behavioral assertions; on the new path, check its surviving vector export.
+		if (concurrentToolBatch) {
+			check("SHMR의 남은 cosineSimilarity 내보내기는 그대로 동작한다", shmr.cosineSimilarity([1, 0], [1, 0]) === 1 && shmr.cosineSimilarity([1, 0], [0, 1]) === 0);
+		} else {
+			shmr.applyBeliefs(memory.conn, [{ subject: "port", predicate: "order", object: "포트를 닫은 뒤 다시 연다", confidence: 0.9, action: "create" }], [], "c1");
+			const inScope = <T>(fn: () => T): T => withMnemopiRuntimeOptions(memory.runtimeOptions, fn);
+			const beliefs = await inScope(() => shmr.recallBeliefs({ conn: memory.conn }, "포트 재연결"));
+			check("belief 회수는 질의를 query:, belief 를 passage: 로 임베딩한다", beliefs.length === 1 && seen.includes("query: 포트 재연결") && seen.includes("passage: 포트를 닫은 뒤 다시 연다"), JSON.stringify(seen));
+			seen.length = 0;
+			await inScope(() => shmr.clusterBySimilarity([{ content: "재연결 로그는 매일 보관한다" }, { content: "포트는 닫고 연다" }], 0.5));
+			check("군집용 기억 텍스트는 저장 벡터와 같은 passage: 로 임베딩한다", JSON.stringify(seen) === JSON.stringify(["passage: 재연결 로그는 매일 보관한다", "passage: 포트는 닫고 연다"]), JSON.stringify(seen));
+		}
 	} finally {
 		resetEmbeddingProviderForTests();
 		memory.close();
@@ -2882,7 +3023,7 @@ console.log("\n[24] Maker 첫 턴 회상 — child 는 자기 작업 brief 로 �
 	const parentState = mnemopiParentState(
 		await import(`${CORE}/mnemopi/state.ts`),
 		{ autoRecall: true, autoRetain: false, recallLimit: 8, recallContextTurns: 2, recallMaxQueryChars: 2000, bank: "bank", globalBank: "bank", dbPath: csJoin(fixtureRoot, "child-recall.db") },
-		{ recallEnhanced: async (query: string) => { recallQueries.push(query); return [lessonRow]; }, get: () => null },
+		{ embedQuery: async () => null, recallEnhanced: async (query: string) => { recallQueries.push(query); return [lessonRow]; }, get: () => null },
 		{ lastRecallSnippet: "PARENT-FIRST-TURN-SNIPPET" },
 	);
 	const recorded: Array<{ customType: string; data: unknown }> = [];

@@ -87,6 +87,8 @@ async function runBatch(name: string, work: string, calls: Call[]) {
 					name: "make_file",
 					label: "Late writer fixture",
 					loadMode: "essential",
+					effect: "write",
+					touchedFiles(params: { path: string }) { return [join(work, params.path)]; },
 					description: "Writes a file after a delay, like bash saving a capture",
 					parameters: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } }, required: ["path", "text"] },
 					async execute(_id: string, params: { path: string; text: string }) {

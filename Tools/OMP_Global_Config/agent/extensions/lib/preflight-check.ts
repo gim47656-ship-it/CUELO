@@ -161,22 +161,20 @@ export function createPreflightCheck(pi: ExtensionAPI) {
     let classify: typeof isUsageLimitOutcome | undefined;
     let providerCall = false;
     try {
-      const { completeSimple, isUsageLimitOutcome } = await import("@oh-my-pi/pi-ai");
+      const { isUsageLimitOutcome } = await import("@oh-my-pi/pi-ai");
       classify = isUsageLimitOutcome;
       const sessionId = crypto.randomUUID();
       const apiKey = ctx.modelRegistry.resolver(target, sessionId);
       providerCall = true;
       const callSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       // Classify provider errors below before providerReason clips or scrubs their raw message.
-      const complete = () => completeSimple(target!, {
+      const complete = () => usage.complete(target!, {
         systemPrompt: [SYSTEM],
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, {
         apiKey, sessionId, maxTokens: 8192,
         reasoning: reasoning as never,
         signal: callSignal,
-        // Every completed attempt (including core-internal retries) is billed, so each one lands in the model_usage ledger.
-        onAttempt: usage.onAttempt,
       });
       const response: AssistantMessage = await beforeModelAbort(callSignal, complete);
       usage.assertSaved();

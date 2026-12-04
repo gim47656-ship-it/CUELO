@@ -1,7 +1,7 @@
 // Model-free regression for scoped lifecycle shutdown, pending job receipts, and ask steering preemption.
 // bun run patches/core-stall-test.ts (OMP_CORE_PATCH_TARGET is required)
 import { strict as assert } from "node:assert";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createSettingsTestScope } from "./core-test-settings";
 const target = process.env.OMP_CORE_PATCH_TARGET;
@@ -262,7 +262,8 @@ await test("a queued user steer closes the running ask, never opens a later ask,
  for (const id of ["ask-running", "ask-not-started"]) {
   const result = run.results.get(id);
   assert.equal(result?.isError, true, id);
-  assert.match(result?.text ?? "", /Ask interrupted by message/, id);
+  const newBatch = readFileSync(`${agentCore}/agent-loop.ts`, "utf8").includes("const earlierCalls: EarlierToolCall[] = records.map");
+  assert.match(result?.text ?? "", id === "ask-not-started" && newBatch ? /Skipped due to queued user message/ : /Ask interrupted by message/, id);
  }
  assert.equal(run.sawSteerAtProvider, true);
  assert.equal(run.providerCalls, 2);

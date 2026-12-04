@@ -74,7 +74,7 @@ async function withProviderStream(createStream: CustomStreamSimpleFn, check: (re
   const api = "interpreter-stream-unit";
   registerCustomApi(api, createStream, api);
   globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
-    find: (provider: string, id: string) => ({ api, provider, id, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+    find: (provider: string, id: string) => ({ api, provider, id, identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
     getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
   } } as never);
   try {

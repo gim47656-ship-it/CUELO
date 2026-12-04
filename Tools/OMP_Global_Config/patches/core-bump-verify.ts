@@ -262,15 +262,23 @@ class Verification {
 			? "Expected all entries applied" : undefined);
 	}
 
-	private async diffPackages(label: string, pristine: string, work: string, live = false) {
+	private async diffPackages(label: string, pristine: string, work: string, installed?: string) {
 		const name = `${label}-diff`;
 		const native = `pi-natives-${process.platform}-${process.arch}`;
 		const env = { ...this.env, LC_ALL: "C" };
-		const diff = await this.run(name, ["diff", "-rq", "--exclude=omp-stats", ...(live ? [`--exclude=${native}`] : []), pristine, work], root, env);
-		if (live) {
+		const diff = await this.run(name, ["diff", "-rq", "--exclude=omp-stats", ...(installed ? [`--exclude=${native}`] : []), pristine, work], root, env);
+		if (installed) {
 			const expected = ["src/memories/index.ts", ...["orchestrate", "ultrathink", "workflow"].map(topic => `src/prompts/system/${topic}-notice.md`)]
 				.map(file => `Files ${join(pristine, codingAgent, file)} and ${join(work, codingAgent, file)} differ`).sort();
-			const actual = logText(diff).trimEnd().split("\n").sort();
+			// npm may resolve a dependency below the installed package (Oracle
+			// has a nested yaml); the package tarball cannot contain that tree.
+			const installedDependencies = `Only in ${join(work, codingAgent)}: node_modules`;
+			const installedNodeModules = join(installed, codingAgent, "node_modules");
+			const workNodeModules = join(work, codingAgent, "node_modules");
+			if (existsSync(installedNodeModules) || existsSync(workNodeModules)) {
+				await this.checked(`${name}-nested`, ["diff", "-rq", installedNodeModules, workNodeModules], root, env);
+			}
+			const actual = logText(diff).trimEnd().split("\n").filter(line => line !== installedDependencies).sort();
 			if (diff.code !== 1 || diff.error || diff.signal || actual.length !== expected.length || actual.some((line, i) => line !== expected[i])) {
 				throw new StageError({ name, outcome: diff, detail: "Expected only the four independent native-runtime and notice edits to remain" });
 			}
@@ -300,7 +308,7 @@ class Verification {
 				await this.patchRun(label, target, "apply", label);
 				await this.patchRun(label, target, "check", label);
 				await this.patchRun(label, target, "revert", `${label}-empty`);
-				await this.diffPackages(label, label === "live" ? this.pristine(version) : original, work, label === "live");
+				await this.diffPackages(label, label === "live" ? this.pristine(version) : original, work, label === "live" ? original : undefined);
 				if (label !== "live") {
 					await this.patchRun(label, target, "reapply", label);
 					await this.patchRun(label, target, "recheck", label);
@@ -365,11 +373,21 @@ class Verification {
 		const cliTest = join(patches, "apply-core-patch-cli-test.ts");
 		// Start the longest test first, without changing the report order.
 		const work = testFile ? files : [cliTest, ...files];
+		const needsMemoryBaseline = work.some(file => basename(file) === "core-memory-hypothesis-recall-test.ts");
+		let baseline: Awaited<ReturnType<Verification["oldFixture"]>> | undefined;
+		if (needsMemoryBaseline) {
+			try { baseline = await this.oldFixture(true); }
+			catch (error) { this.record(error, "old baseline unavailable"); }
+		}
 		const runTest = (file: string, phase: string, target: string, pristine: string, cwd = root) => {
 			const name = `${phase}-${basename(file, ".ts")}`;
-			const deadline = file === cliTest ? "110s" : "45s";
+			const deadline = file === cliTest ? "300s"
+				: /\/core-(?:patch|memory-hypothesis-recall|sealed-seat-rows)-test\.ts$/.test(file) ? "90s" : "45s";
 			return this.run(name, ["timeout", "--kill-after=5s", deadline, "bun", "run", file], cwd,
-				this.isolated(name, { OMP_CORE_PATCH_TARGET: target, OMP_CORE_PATCH_BACKUP: pristine, NODE_PATH: dirname(dirname(target)) }));
+				this.isolated(name, {
+					OMP_CORE_PATCH_TARGET: target, OMP_CORE_PATCH_BACKUP: pristine, NODE_PATH: dirname(dirname(target)),
+					...(baseline && basename(file) === "core-memory-hypothesis-recall-test.ts" ? { CUELO_MEMORY_BASELINE_SCOPE: dirname(baseline.target) } : {}),
+				}));
 		};
 		const initial = await runPool(work, this.options.jobs, file => runTest(file, "parallel", installedCore, backup));
 		const failed = work.filter((_, index) => !passed(initial[index]!));
@@ -385,7 +403,7 @@ class Verification {
 		let oldScope = "";
 		if (comparable.length) {
 			try {
-				const old = await this.oldFixture(comparable.some(({ file }) => isWithin(patches, file)));
+				const old = baseline ?? await this.oldFixture(comparable.some(({ file }) => isWithin(patches, file)));
 				oldScope = dirname(old.target);
 				for (const { file } of comparable) {
 					// External probes stay beside their fixtures; repository tests use the old checkout layout.

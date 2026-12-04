@@ -31563,6 +31563,630 @@ EDITS.push({
 	alternates: [{ file: "dist/cli.js", anchor: "let o=t||this.#t&&n>0?LGn:0,i=XPu(", patched: "let o=LGn/*CUELO wait top*/,i=XPu(", marker: "let o=LGn/*CUELO wait top*/" }],
 });
 
+// 19.4.2: task-owned stream sessions replace direct stream-time speculation.
+// Keep the old candidates byte-for-byte and rebind their purposes to the new boundaries.
+{
+	const entryFor = (file, marker, alternateAnchor) => {
+		const matches = EDITS.filter(entry => entry.file === file && entry.marker === marker &&
+			(alternateAnchor === undefined || entry.alternates?.some(candidate => candidate.anchor === alternateAnchor)));
+		if (matches.length !== 1) throw new Error(`19.4.2 candidate: ${file} ${marker} (${matches.length})`);
+		return matches[0];
+	};
+	const alternate = (file, discriminator, oldMarker, anchor, patched = anchor, marker = patched, newFile = file, oldAlternateAnchor) => {
+		const entry = entryFor(file, oldMarker, oldAlternateAnchor);
+		for (const old of [entry, ...(entry.alternates ?? [])]) {
+			if (old.file === newFile) old.excludes = [...[old.excludes ?? []].flat(), discriminator];
+		}
+		(entry.alternates ??= []).push({ file: newFile, requires: discriminator, anchor, patched, marker });
+	};
+	const replace = (text, from, to) => {
+		if (text.split(from).length !== 2) throw new Error(`19.4.2 anchor: ${JSON.stringify(from)}`);
+		return text.replace(from, () => to);
+	};
+	const add = (file, requires, anchor, patched, marker = patched) => {
+		const entry = { file, requires, anchor, patched, marker };
+		// The new bridge and the new dependency path do not exist on 19.4.0.
+		// Resolve a no-op there so the older install is still fully checkable.
+		EDITS.push(entry);
+		return entry;
+	};
+
+	const previous = (file, marker) => {
+		const entry = entryFor(file, marker);
+		return entry.alternates?.at(-1) ?? entry;
+	};
+	const spec = "../pi-agent-core/src/speculative-execution.ts";
+	const streamSessions = "constructor(readonly config: SpeculativeToolExecutionConfig) {}";
+	const loop = "../pi-agent-core/src/agent-loop.ts";
+	const concurrent = "const earlierCalls: EarlierToolCall[] = records.map";
+	const specAlt = (marker, anchor, patched) => alternate(spec, streamSessions, marker, anchor, patched);
+	const loopAlt = (marker, anchor, patched) => alternate(loop, concurrent, marker, anchor, patched);
+	const loopAdd = (anchor, patched, marker) => {
+		const entry = add(loop, concurrent, anchor, patched, marker);
+		const unchanged = "export function isSyntheticToolResultMessage(";
+		entry.alternates = [{ file: loop, excludes: concurrent, anchor: unchanged, patched: unchanged, marker: unchanged }];
+		return entry;
+	};
+
+	const closed = "\t#streamSessions = new Map<string, TrackedStreamSession>();\n\t#closed = false;";
+	specAlt("#steeringFreeze = false;", closed, closed + "\n\t#steeringFreeze = false;");
+	// Direct candidates, evidence capture and the drain queue no longer exist.
+	specAlt("executionStarted?: boolean;", streamSessions);
+	specAlt("async settleStartedForSteering(", "export class SpeculativeOperationCoordinator {");
+	specAlt("if (this.#closed || this.#steeringFreeze) return;", "async reconcileFinalCalls(calls: ReadonlyMap<string, AgentToolCall>)");
+	specAlt("candidate.executionStarted = true;", "async discardStreamSession(toolCallId: string, reason: string)");
+	const register = "\t/** Track `session` for `toolCallId`; false when closed or the ID already has one. */";
+	specAlt("freezeForSteering(): void {", register, `	freezeForSteering(): void {
+		this.#steeringFreeze = true;
+	}
+
+	get steeringFrozen(): boolean {
+		return this.#steeringFreeze;
+	}
+
+${register}`);
+	const launch = `	async authorizeLaunch(context: SpeculativeLaunchContext): Promise<SpeculativeAuthorization> {
+		if (this.#closed) return { allowed: false, reason: "speculation coordinator is closed" };
+		const host = this.config.host;
+		if (!host) return { allowed: false, reason: "host does not authorize speculative launches" };
+		try {
+			return await host.authorizeLaunch(context);`;
+	specAlt("// HANSE: queued user steering freezes speculative launches", launch,
+		replace(replace(launch, "\t\tconst host = this.config.host;", `		if (this.#steeringFreeze) return { allowed: false, reason: "user steering is queued" };
+		const host = this.config.host;`), "\t\t\treturn await host.authorizeLaunch(context);", `			const authorization = await host.authorizeLaunch(context);
+			return this.#steeringFreeze ? { allowed: false, reason: "user steering is queued" } : authorization;`));
+	const coordinator = `			const speculationCoordinator = speculationConfig
+				? new SpeculativeOperationCoordinator(speculationConfig)
+				: undefined;`;
+	loopAlt("const detachSteeringFreeze = speculationCoordinator && config.onUserSteeringQueued?.(", coordinator, `${coordinator}
+			const detachSteeringFreeze = speculationCoordinator && config.onUserSteeringQueued?.(
+				() => speculationCoordinator.freezeForSteering(),
+			);
+			if (hasNewUserSteering?.()) speculationCoordinator?.freezeForSteering();`);
+	for (const [oldMarker, message] of [["if (userSteeredDuringGeneration) {", "finalMessage"], ["if (trailingUserSteered) {", "trailing"]]) {
+		// Upstream now discards task stream sessions itself when dispatch is vetoed.
+		loopAlt(oldMarker, `speculativeFinalCalls(${message}, preparedDispatch, config.transformToolCallArguments),`);
+	}
+	const open = 'if (event.type === "toolcall_start" && speculationCoordinator && speculationPlansFromStream) {';
+	loopAdd(open, open.replace("&& speculationPlansFromStream", "&& !speculationCoordinator.steeringFrozen && speculationPlansFromStream"));
+	const steering = entryFor(loop, "18.3.0 keeps the run-loop tool result branch inline");
+	const prior = steering.alternates.find(candidate => candidate.patched.includes("let unresolvedToolCallIds: string[] | undefined;"));
+	if (!prior) throw new Error("19.4.2: missing steeringSafe dispatch");
+	const directStart = prior.patched.indexOf("\t\t\t\t\t// Do not dispatch the stale response.");
+	const safeContext = prior.patched.indexOf("\t\t\t\t\tconst steeringSafeContext:");
+	const directResult = prior.patched.indexOf("\t\t\t\t\t\tconst actual = startedForSteering");
+	const safeDispatch = prior.patched.indexOf("if (resolveToolForCall", directResult);
+	if (!(directStart >= 0 && safeContext > directStart && directResult > safeContext && safeDispatch > directResult)) {
+		throw new Error("19.4.2: malformed 19.4.0 speculative branch");
+	}
+	const stale = prior.patched.slice(0, directStart) +
+		'\t\t\t\t\tSpeculativeOperationCoordinator.discardForMessage(message, "user steering superseded dispatch");\n' +
+		prior.patched.slice(safeContext, directResult) + "\t\t\t\t\t\t" + prior.patched.slice(safeDispatch);
+	loopAlt(steering.marker, prior.anchor, replace(stale, "// 18.3.1 tool results are settled in the outer run loop.",
+		"// CUELO: do not dispatch calls from a response superseded by user steering."));
+
+	// Stock tools expose their actual dependency matcher to top-level dispatch.
+	// Their inner waits remain for nested invocations outside the agent loop.
+	const run = "\tconst runTool = async (record: (typeof records)[number], index: number): Promise<void> => {";
+	loopAdd(run, `	const userSteerQueued = () => config.peekSteeringMessages?.().some(queued =>
+		queued.role === "user" &&
+		("attribution" in queued ? queued.attribution !== "agent" : true) &&
+		!("synthetic" in queued && queued.synthetic === true)
+	) ?? false;
+	const skipUnstarted = (record: (typeof records)[number]) =>
+		!signal?.aborted && record.tool?.steeringSafe !== true && userSteerQueued();
+	const steeredBeforeWork = new Error("User steering arrived before the tool's dependencies settled");
+${run}
+		if (skipUnstarted(record)) {
+			record.skipped = true;
+			return;
+		}`);
+	const atomicWaitImport = 'import { INTENT_FIELD } from "@oh-my-pi/pi-wire";';
+	loopAdd(atomicWaitImport, 'import { untilAborted } from "@oh-my-pi/pi-utils/abortable";\n' + atomicWaitImport);
+	const earlierSettledContext = "\t\t\t\t\tearlierSettled: matches => earlierSettled(index, matches),";
+	const execute = `${earlierSettledContext}
+					steeringSignal: steeringSoftController.signal,
+					providerMetadata: toolCall.providerMetadata,
+					addAdditionalContext: context => {
+						if (isNonBlankContext(context)) record.reportedContext.push(context);
+					},
+				});
+				// The tool adopts its stream session's work through its own
+				// bookkeeping; whatever it left uncommitted is discarded below.
+				const streamSession = speculationCoordinator?.takeStreamSession(toolCall.id);
+				let rawResult: unknown;
+				try {
+					if (abortBeforeToolExecution()) return;
+					// Keep expanded secrets out of dispatch records and observer callbacks.
+					const privateArgs = prepareToolExecutionArguments
+						? prepareToolExecutionArguments(observableArgs, toolCall.name, tool)
+						: observableArgs;
+					if (abortBeforeToolExecution()) return;
+					executionStarted = true;
+					rawResult = await tool.execute(`;
+	const beginExecution = "\t\t\t\t\texecutionStarted = true;\n\t\t\t\t\trawResult = await tool.execute(";
+	const guardedContext = replace(execute, earlierSettledContext, `					earlierSettled: matches => earlierSettled(index, matches)?.then(() => {
+						if (skipUnstarted(record)) throw steeredBeforeWork;
+					}),`);
+	const waitForStockDependencies = `					const matcher = (tool as AgentTool & {
+						earlierCallMatcher?(args: Record<string, unknown>, context: import("./types").ToolCallContext | undefined): ((call: EarlierToolCall) => boolean) | undefined;
+					}).earlierCallMatcher?.(privateArgs, toolContext?.toolCall);
+					const dependency = matcher && earlierSettled(index, matcher);
+					if (dependency) {
+						try {
+							await untilAborted(record.signal, dependency);
+						} catch (error) {
+							if (skipUnstarted(record)) throw steeredBeforeWork;
+							// A cooperative wait still has to consume its non-user wake receipt.
+							if (!record.handlesToolInterrupt || record.signal.reason !== TOOL_INTERRUPT_ABORT_REASON) throw error;
+						}
+					}
+					if (skipUnstarted(record)) throw steeredBeforeWork;
+					if (abortBeforeToolExecution()) return;
+${beginExecution}`;
+	loopAdd(execute, replace(guardedContext, beginExecution, waitForStockDependencies)).legacyPatched =
+		replace(execute, beginExecution, waitForStockDependencies);
+	const stockMatcher = (path, declaration, discriminator, parameters, expression) => {
+		const anchor = "\tasync execute(\n" + declaration + "\n";
+		const method = `	earlierCallMatcher(${parameters}) {
+		return ${expression};
+	}
+
+`;
+		const entry = add(`src/${path}`, discriminator, anchor, method + anchor);
+		const unchanged = "export function isSyntheticToolResultMessage(";
+		entry.alternates = [{ file: loop, excludes: concurrent, anchor: unchanged, patched: unchanged, marker: unchanged }];
+	};
+	for (const [name, callId, type, matcher, context] of [
+		["ask", "_toolCallId", "AskParams", "everyCall", "context"],
+		["ast-edit", "_toolCallId", "AstEditSchemaInfer", "OBSERVED_BY.write", "context"],
+		["ast-grep", "_toolCallId", "typeof astGrepSchema.infer", "OBSERVED_BY.read", "context"],
+		["debug", "_toolCallId", "DebugParams", "everyCall", "context"],
+		["glob", "_toolCallId", "typeof findSchema.infer", "OBSERVED_BY.read", "context"],
+		["grep", "_toolCallId", "SearchParams", "OBSERVED_BY.read", "toolContext"],
+		["todo", "_toolCallId", "TodoParams", "everyCall", "context"],
+		["wait", "_toolCallId", "typeof waitSchema.infer", "everyCall", "context"],
+		["jfind/index", "toolCallId", "FindToolInput", "OBSERVED_BY.read", "context"],
+		["../lsp/tool", "_toolCallId", "LspParams", "OBSERVED_BY.read", "context"],
+	]) {
+		const file = name.startsWith("../") ? name.slice(3) : `tools/${name}`;
+		stockMatcher(`${file}.ts`, `		${callId}: string,\n		${name === "wait" ? "_params" : "params"}: ${type},`,
+			`const earlier = earlierCalls(${context}, signal, ${matcher});`, "", matcher);
+	}
+	stockMatcher("tools/bash.ts", "		toolCallId: string,\n		input: BashToolInput,",
+		"earlierCalls(ctx, signal, pty === true ? everyCall : OBSERVED_BY.exec)", "args: BashToolInput",
+		"args.pty === true ? everyCall : OBSERVED_BY.exec");
+	stockMatcher("tools/eval.ts", "		toolCallId: string,\n		params: typeof evalSchema.infer,",
+		'earlierCalls(ctx, signal, call => call.name === "eval" || OBSERVED_BY.exec(call))', "",
+		'(call: Parameters<typeof OBSERVED_BY.exec>[0]) => call.name === "eval" || OBSERVED_BY.exec(call)');
+	stockMatcher("tools/read.ts", "		toolCallId: string,\n		params: ReadParams,",
+		'earlierCalls(toolContext, signal, fileOrder("read", this.touchedFiles(params)))', "args: ReadParams",
+		'isSingleWebUrl(args.path) ? undefined : fileOrder("read", this.touchedFiles(args))');
+	stockMatcher("tools/write.ts", "		toolCallId: string,\n		{ path: rawPath, content }: WriteToolInput,",
+		"fileWriteOrder(this.touchedFiles({ path: rawPath }), context?.toolCall)", "args: WriteToolInput, context?: AgentToolContext[\"toolCall\"]",
+		"fileWriteOrder(this.touchedFiles(args), context)");
+	stockMatcher("edit/index.ts", "		toolCallId: string,\n		params: EditParams,",
+		"earlierCalls(context, signal, fileWriteOrder(this.touchedFiles(params), context?.toolCall))", "args: EditParams, context?: AgentToolContext[\"toolCall\"]",
+		"fileWriteOrder(this.touchedFiles(args), context)");
+	const afterHook = "\t\t\tif (afterToolCall && (!record.signal.aborted || completedToolExecution)) {";
+	loopAdd(afterHook, `			if (caughtError === steeredBeforeWork) return;
+${afterHook}`);
+	const interrupt = "\t\tconst interrupted = interruptState.triggered;";
+	loopAdd(interrupt, `		if (caughtError === steeredBeforeWork) {
+			record.skipped = true;
+			recordSkippedTool(telemetry, { toolCallId: toolCall.id, toolName: toolCall.name, status: "skipped" });
+			const skipped = transformResult(createSkippedToolResult("user", false));
+			emitToolResult(record, skipped, true);
+			finishExecuteToolSpan(telemetry, toolSpan, { result: skipped, isError: true, status: "aborted", toolCallId: toolCall.id, toolName: toolCall.name });
+			return;
+		}
+${interrupt}`);
+
+	const restartMarker = "const hasRequestRestartSteering = (): boolean =>";
+	const restart = previous(loop, restartMarker);
+	loopAlt(restartMarker, restart.anchor, replace(restart.patched,
+		'speculationCoordinator?.discardAll("user steering restarted the request", "discarded")',
+		'speculationCoordinator?.close("user steering restarted the request")'));
+
+	// The upstream effect classifier orders dependencies within a group; an
+	// explicitly exclusive tool is still a barrier for the surrounding group.
+	const classify = "async function waitForProcessPause(";
+	loopAdd(classify, `export function resolveToolConcurrency(
+	tool: (AgentTool & { concurrency?: "shared" | "exclusive" | ((args: Record<string, unknown>) => "shared" | "exclusive") }) | undefined,
+	args: Record<string, unknown>,
+): "shared" | "exclusive" {
+	try {
+		const policy = tool?.concurrency;
+		return (typeof policy === "function" ? policy(args) : policy) ?? "shared";
+	} catch {
+		return "exclusive";
+	}
+}
+
+${classify}`, "export function resolveToolConcurrency(");
+	const startBatch = `	for (let index = 0; index < records.length; index++) {
+		tasks.push(
+			runTool(records[index], index).finally(() => {
+				settled[index].resolve();
+				refreshPauseState();
+			}),
+		);
+	}`;
+	loopAdd(startBatch, `	let beforeGroup: Promise<void> | undefined;
+	let groupStart = 0;
+	for (let index = 0; index < records.length; index++) {
+		const record = records[index];
+		const exclusive = resolveToolConcurrency(record.tool, record.args) === "exclusive";
+		const earlierGroup = exclusive ? settled.slice(groupStart, index) : [];
+		const start = earlierGroup.length > 0
+			? Promise.all(earlierGroup.map(entry => entry.promise))
+			: beforeGroup;
+		const task = start ? start.then(() => runTool(record, index)) : runTool(record, index);
+		tasks.push(task.finally(() => {
+			settled[index].resolve();
+			refreshPauseState();
+		}));
+		if (exclusive) {
+			beforeGroup = settled[index].promise;
+			groupStart = index;
+		}
+	}`);
+
+	const bridge = "src/eval/write-bridge.ts";
+	const session = "\tconst { session, onFileChange, touchLog } = options;";
+	const insert = 'import { getFileChangePrivacy } from "../exec/file-change-privacy";';
+	const write = add(bridge, "export const EVAL_WRITE_BRIDGE_NAME", `${insert}\n`, `${insert}
+import { scopeFor } from "../exec/settings";
+`);
+	const checkedWrite = add(bridge, write.requires, `${session}\n`, `${session}
+	const scope = await scopeFor(session);
+	if (scope?.policy.mode === "directories") {
+		// Snapshotting here would resolve a worker path in the host namespace.
+		const runtime = await import(session.settings.getAgentDir() + "/sandbox/scope-runtime.mjs");
+		await runtime.writeScopedText(scope, file, content);
+		return file;
+	}
+`);
+	const oldBridge = "src/eval/js/tool-bridge.ts";
+	const oldAnchor = "export function callSessionTool(name: string, args: unknown, options: ToolBridgeOptions): Promise<ToolValue> {";
+	for (const entry of [write, checkedWrite]) {
+		entry.alternates = [{ file: oldBridge, excludes: "runEvalWrite", anchor: oldAnchor, patched: oldAnchor, marker: oldAnchor }];
+	}
+
+	// Autoport carried these two entries. Use the full recovery statement as context.
+	const recovery = "src/session/turn-recovery.ts";
+	const recoveryMarker = "if (codexWhitespaceCommittedText && switchedModel) {";
+	const lastRecovery = "\t\tthis.#maybeInjectMalformedFunctionCallRedirect(id, maxRetries, preserveFailedTurn, switchedModel);\n";
+	const olderRecovery = previous(recovery, recoveryMarker);
+	alternate(recovery, 'import { demotedReasoningRefusals } from "./provider-refusal";', recoveryMarker, lastRecovery,
+		lastRecovery + olderRecovery.patched.slice(olderRecovery.patched.indexOf(lastRecovery) + lastRecovery.length));
+	const advisor = 'if(!c.endsWith(".jsonl")||a.includes(".bak")||!r.includeAdvisors&&ioe(c))continue';
+	alternate("dist/cli.js", advisor,
+		'if(!o.endsWith(".jsonl")||o.includes(".bak")||o==="__advisor.jsonl"||o.startsWith("__advisor.")&&o.endsWith(".jsonl"))continue;let r=o.slice(0,-6),',
+		advisor);
+
+	const irc = "src/session/irc-bridge.ts";
+	const ircGate = "interface PendingIrc {";
+	const pending = "\tclearPending(): PendingIrc {\n\t\tconst snapshot = {";
+	const pendingTail = "\t\t\tidleWakes: this.#idleWakes,\n\t\t};";
+	const clearTail = "\t\tthis.#idleWakes = [];\n\t\treturn snapshot;";
+	const pendingAnchor = [pending, "\t\t\tinterrupts: this.#interrupts,", "\t\t\tasides: this.#asides,", "\t\t\tdeferredWakes: this.#deferredWakes,", pendingTail,
+		"\t\tthis.#interrupts = [];", "\t\tthis.#asides = [];", "\t\tthis.#deferredWakes = [];", clearTail].join("\n");
+	alternate(irc, ircGate, "parentSteerRelays: ParentSteerRelay[]", pendingAnchor,
+		replace(replace(pendingAnchor, pendingTail, "\t\t\tparentSteerRelays: this.#parentSteerRelays,\n" + pendingTail),
+			clearTail, "\t\tthis.#parentSteerRelays = [];\n" + clearTail));
+	const restoreIdle = "\t\tthis.#idleWakes = [...snapshot.idleWakes, ...this.#idleWakes];";
+	alternate(irc, ircGate, "snapshot.parentSteerRelays", restoreIdle,
+		restoreIdle + "\n\t\tthis.#parentSteerRelays = [...snapshot.parentSteerRelays, ...this.#parentSteerRelays];");
+	const pendingType = "\tidleWakes: AgentMessage[];\n}";
+	const pendingEdit = add(irc, ircGate, pendingType, replace(pendingType, "\n}", "\n\tparentSteerRelays: ParentSteerRelay[];\n}"));
+	pendingEdit.alternates = [{ file: irc, excludes: ircGate, anchor: "export class IrcBridge {", patched: "export class IrcBridge {", marker: "export class IrcBridge {" }];
+
+	const details = "src/tools/details/eval.ts";
+	const detailMarker = 'executionObservation?: "observed" | "rejected";';
+	const priorEval = previous("../pi-tui/src/tools/eval.ts", detailMarker);
+	const evalDetails = "\treplies?: string[];";
+	alternate("../pi-tui/src/tools/eval.ts", "\tchanges?: ToolCommandRenderDispatch[];", detailMarker, evalDetails,
+		priorEval.patched.slice(0, priorEval.patched.indexOf("\n\tisError?:")), detailMarker, details);
+
+	// Bundled Bash, eval, picker, MCP and wait edits follow the minifier's
+	// local identifiers; the SDK edits above remain source-level.
+	const bundleGate = "function o0n(e,t){return QLs(e,t,!1)}";
+	const bundle = (index, expected, anchor, patched = anchor) => {
+		const entry = EDITS[index];
+		if (entry?.file !== "dist/cli.js" || !entry.marker.startsWith(expected)) throw new Error(`19.4.2 bundle entry moved: ${index}`);
+		alternate(entry.file, bundleGate, entry.marker, anchor, patched);
+	};
+	for (const [index, marker, anchor] of [
+		[1231, "z2a=G(", 'afl=K({command:K("string"),'],
+		[1232, "K2a=G(", 'lfl=K({command:"string",'],
+		[1233, "v9u=G(", 'i$p=K({command:"string",'],
+		[1234, "T9u=G(", 's$p=K({command:"string",'],
+	]) bundle(index, marker, anchor, anchor + '"cwd?":"string",');
+	const bashArgs = "{command:t,timeout:n,name:r,ready:o,async:i,notify:s,pty:a},l,c,d,u){";
+	bundle(1235, "{command:t,timeout:n,cwd:", bashArgs, replace(bashArgs, "timeout:n,", "timeout:n,cwd:__cueloCwd,"));
+	const bashCwd = "m=this.#l(e),h=Td(u,c,a===!0?H2:xA.exec);if(h)await h;let g,y=JXe(p),";
+	bundle(1236, "m=this.#i(e),h=", bashCwd, replace(bashCwd, "let g,y=JXe(p)", "let g=Eit(__cueloCwd),y=g===void 0?JXe(p):null"));
+	const shArgs = "let{command:n,timeout:r}=e;if(r!==void 0";
+	bundle(1237, "let{command:n,timeout:r,cwd:", shArgs,
+		'let{command:n,timeout:r,cwd:__cueloCwd}=e;if(__cueloCwd!==void 0&&typeof __cueloCwd!=="string")throw new U("sh() cwd must be a string");if(r!==void 0');
+	const shCwd = "m=await mO(n,{cwd:o.cwd,env:{...fO(";
+	bundle(1238, "await G0(n,{cwd:", shCwd, replace(shCwd, "cwd:o.cwd", "cwd:__cueloCwd?o0n(__cueloCwd,o.cwd):o.cwd"));
+	const shOptions = 'optionsArg("sh", rest[0], rest.slice(1), ["timeout"], "{ timeout }")';
+	bundle(1239, 'optionsArg("sh"', shOptions, 'optionsArg("sh", rest[0], rest.slice(1), ["cwd", "timeout"], "{ cwd, timeout }")');
+	const pySh = "def sh(command: str, timeout: float | None = None) -> str:";
+	bundle(1240, "def sh(command:", pySh, replace(pySh, " = None)", " = None, *, cwd: str | Path | None = None)"));
+	const pyShArgs = '        args = {"command": command}\n        if timeout is not None:';
+	bundle(1241, '        args = {"command": command}', pyShArgs,
+		replace(pyShArgs, "        if timeout", '        if cwd is not None:\n            args["cwd"] = str(cwd)\n        if timeout'));
+	const bashDoc = "Each call starts in the session cwd with `set -e` off{% if hasPty %}";
+	bundle(1242, "Each call starts", bashDoc, replace(bashDoc, "off{%", "off; use `cwd`, not `cd`{%"));
+	bundle(1243, "sh(command, timeout?,", "sh(command, timeout?); JS: await sh", "sh(command, timeout?, *, cwd?); JS: await sh");
+	bundle(1244, "sh(command, timeout?,", String.raw`sh(command, timeout?) \u2014 embedded`, String.raw`sh(command, timeout?, *, cwd?) \u2014 embedded`);
+	bundle(1245, "await sh(command,", "await sh(command, { timeout? })", "await sh(command, { cwd?, timeout? })");
+	bundle(1246, "function XG(e)", 'function $J(e){return`[exit code ${e}]`}', 'function $J(e){return`Command exited with code ${e}`}');
+	bundle(1247, "if(o)s.push", 'if(o&&!l?.text?.startsWith("[exit code "))c.push("",$J(r));', 'if(o)c.push("",$J(r));');
+	const baseline = "hT=ept(hT,uR);";
+	const savedTools = previous("dist/cli.js", EDITS[1262].marker);
+	if (savedTools.anchor !== "Fv=dlt(Fv,Ik);") throw new Error("19.4.2: unexpected tool selection baseline");
+	bundle(1262, "Mv=dit(Mv,jk);", baseline, savedTools.patched.replace(/Fv=dlt\(Fv,Ik\);|\b(Fv|ve|me|Qn|bg|hi)\b/g,
+		(match, symbol) => symbol ? { Fv: "hT", ve: "Ye", me: "ye", Qn: "nr", bg: "Wg", hi: "wi" }[symbol] : baseline));
+	const initTools = "}),Cr=!0,e.deferHintCompression!==!0)rt.startHintCompression();";
+	bundle(1263, "}),cn=!0,e.deferHintCompression", initTools, `${initTools}
+rt.cueloToolBaseline=__cueloToolBaseline;rt.cueloToolCeiling=__cueloToolCeiling;
+if(__cueloChooseTools)await ye.setCueloToolSelection(__cueloSelectedTools);
+`);
+	const capture = "let a=this.sessionManager.captureState(),l=this.#Et,c=this.#xe.beginSessionTransition()";
+	bundle(1264, "let __cueloPreviousTools=", capture, "let __cueloPreviousTools=this.sessionManager.getCueloToolSelection();" + capture);
+	const commit = "if(this.#xe.finishSessionTransition(c,!0),this.#cs(p),";
+	const selectPatch = previous("dist/cli.js", EDITS[1265].marker);
+	bundle(1265, "{\nlet e=this.sessionManager.getCueloToolSelection();", commit, replace(selectPatch.patched, selectPatch.anchor, commit));
+	const registry = "{added:yr,removed:bn,toolCommands:Ur.toolCommands}";
+	bundle(1266, "{added:br,removed:Rn,", registry, registry.slice(0, -1) +
+		",cueloToolBaseline:__cueloToolBaseline,cueloToolCeiling:__cueloToolCeiling}");
+	const refreshed = "await this.#oe([...n],e)})}refreshBaseSystemPrompt(e){";
+	const toolRefresh = previous("dist/cli.js", EDITS[1267].marker);
+	bundle(1267, "await this.#Te([...n],e);", refreshed, replace(toolRefresh.patched, "await this.#ve([...n],e);", "await this.#oe([...n],e);"));
+	bundle(1280, "get#n(){return this.session.mcpManager", "get#o(){return this.session.mcpManager!==void 0&&this.session.enableMCP!==!1}");
+	bundle(1282, "let o=c8n/*CUELO wait top*/", "let o=t||this.#t&&n>0?vXn:0,i=qpp(", "let o=vXn/*CUELO wait top*/,i=qpp(");
+
+	const completion = "src/eval/completion-bridge.ts";
+	const candidatesMarker = "const effectiveCandidates =";
+	const oldCompletion = previous(completion, candidatesMarker);
+	const completionGate = "\tconst journalRole = role;";
+	const completionAnchor = replace(oldCompletion.anchor, "\t\t\t\ttier,\n", "\t\t\t\ttier,\n\t\t\t\tjournalRole,\n");
+	alternate(completion, completionGate, candidatesMarker, completionAnchor,
+		replace(oldCompletion.patched, "\t\t\t\ttier,\n", "\t\t\t\ttier,\n\t\t\t\tjournalRole,\n"));
+	const evalJudge = "src/prompts/tools/eval-judge.md";
+	const evalJudgeAnchor = `{% if py %}
+completion(prompt, *, model?="default"|"smol"|"slow"|"m<N>"|"@role", system?=None, schema?=None) → handle
+{% else %}
+await completion(prompt, { model?: "default"|"smol"|"slow"|"m<N>"|"@role", system?, schema? }) → handle
+{% endif %}`;
+	alternate(evalJudge, '|"@role", system?=None', "effort?=None", evalJudgeAnchor,
+		replace(replace(evalJudgeAnchor, "schema?=None) → handle", "schema?=None, effort?=None) → handle"),
+			"schema? }) → handle", "schema?, effort? }) → handle"));
+	const workflow = "src/prompts/system/workflow-notice.md";
+	const roleNotes = 'or a model role (`"@role"`) from settings `modelRoles`';
+	const workflowAnchor = 'system=None, schema=None)`{% else %}`await completion(prompt, { model?, system?, schema? })`{% endif %}: immediate `CompletionHandle` for a tool-free one-shot call. Tiers: `"smol"`, `"default"`, `"slow"`; a user-tagged model agent (`"m<N>"`); or a model role (`"@role"`) from settings `modelRoles`: the first available model it lists answers; `retry.fallbackChains` entries are tried on failure. `@default`, `@smol` and `@slow` are the tiers.{% if js %}{% if py %} JS: `await completion(prompt, { model, system, schema })`; handle';
+	const workflowSignatures = replace(workflowAnchor, "schema=None)", "schema=None, effort=None)")
+		.replace("schema? })", "schema?, effort? })")
+		.replace("schema })", "schema, effort })");
+	alternate(workflow, roleNotes, "effort=None)", workflowAnchor,
+		replace(workflowSignatures, " are the tiers.{% if js %}", ' are the tiers. `effort` pins an explicit reasoning level (`"off"`..`"max"`), clamped per model.{% if js %}'));
+
+	const tree = "src/tools/jfind/tree.ts";
+	const nativeCredentials = "!natives.isCredentialFileName(";
+	const deny = "const DENY_FILES: Record<string, true> = {";
+	alternate(tree, nativeCredentials, '\t"secrets.json": true,', deny, `${deny}
+	"secrets.json": true,
+	"secrets.yaml": true,
+	"secrets.yml": true,`);
+	alternate(tree, nativeCredentials, "// HANSE: secret names compare case-insensitively",
+		'!Object.hasOwn(DENY_FILES, name) && !natives.isCredentialFileName(name) && !hasExt(name.toLowerCase(), BINARY_EXT)',
+		'!Object.hasOwn(DENY_FILES, name) && !/^secrets\\.(?:json|ya?ml)$/i.test(name) && !natives.isCredentialFileName(name.toLowerCase()) && !hasExt(name.toLowerCase(), BINARY_EXT)');
+	// Reuse upstream's new explicit-file path and verification pipeline for both
+	// the original search and the directory supplement.
+	const cascade = "src/tools/jfind/cascade.ts";
+	const singleFile = 'const singleFile = root.type === "file";';
+	const methods = "// HANSE: find hierarchical directory pass methods";
+	const extraNames = 'if (!outcome.ok) this.#fail("extra filenames", outcome.error);';
+	const extraSort = "// Stable sort: ties keep the lexical order of `extra`.";
+	const runMethod = "\tasync run(): Promise<CascadeResult> {";
+	const methodsBody = previous(cascade, methods).patched + previous(cascade, extraNames).patched + previous(cascade, extraSort).patched;
+	const readMethod = "\t/**\n\t * Read, sketch and verify the \`selected\` files:";
+	const beforeReadMethod = methodsBody.slice(0, methodsBody.indexOf(readMethod));
+	if (!beforeReadMethod.includes(extraSort)) throw new Error("19.4.2: hierarchy supplement body is incomplete");
+	const hierarchyWithoutRequests = beforeReadMethod + "\n" + runMethod;
+	const extraNameJobs = "\t\tconst nameJobs = chunks(extra, NAME_BATCH).map(batch => ({\n\t\t\tbatch,\n";
+	const extraNameRequest = `			request: nameBatch(
+				project,
+				query,
+				batch.map(node => entries[node]!),
+			),
+`;
+	alternate(cascade, singleFile, methods, runMethod,
+		replace(hierarchyWithoutRequests, extraNameJobs, extraNameJobs + extraNameRequest),
+		extraNameJobs + extraNameRequest);
+	entryFor(cascade, methods).alternates.at(-1).legacyPatched = hierarchyWithoutRequests;
+	alternate(cascade, singleFile, extraNames, "const FILE_WINDOWS = FULL_LIMIT;");
+	alternate(cascade, singleFile, extraSort, "const FILE_BYTES = FILE_WINDOWS * WINDOW_BYTES;");
+	const oldRank = "\t\tconst ranked = entries";
+	const ranked = "\t\t\t.sort((a, b) => b.lex - a.lex || compareRel(entries[a.node]!, entries[b.node]!))\n\t\t\t.slice(0, CANDIDATES);";
+	const hierarchyRun = "// HANSE: lexRanked keeps the capped-out tail for the hierarchical directory pass";
+	alternate(cascade, singleFile, hierarchyRun, oldRank, `		${hierarchyRun}\n\t\tconst lexRanked = entries`, hierarchyRun);
+	const cascadeAdd = (anchor, patched, marker) => {
+		const entry = add(cascade, singleFile, anchor, patched, marker);
+		const noOp = "const CANDIDATES = 128;";
+		entry.alternates = [{ file: cascade, excludes: singleFile, anchor: noOp, patched: noOp, marker: noOp }];
+	};
+	cascadeAdd(ranked, ranked.replace("\n\t\t\t.slice(0, CANDIDATES);", ";\n\t\tconst ranked = lexRanked.slice(0, CANDIDATES);"));
+	const rankingRead = "\t\tranking.read = selected.map(node => entries[node]!.rel);";
+	const verify = `	async #readAndVerify(
+		selected: readonly number[],
+		entries: readonly FileEntry[],
+		nameScore: readonly (number | undefined)[],
+		keywords: readonly string[],
+		weights: readonly number[],
+		singleFile = false,
+		deadlineHit = this.#options.deadline?.aborted === true,
+	): Promise<{ hits: FindHit[]; timeout?: FindTimeout; files: FilePlan[] }> {`;
+	const coverage = "\t\tconst { requests, failed } = this.stats;";
+	const readLogs = "\t\tonProgress?.(`reading ${selected.length} files`);";
+	const returnResults = '\t\treturn { hits, coverage, threshold, keywords, stats: this.stats, ranking, timeout, lexicalFallback };';
+	// Close the lexical method, move its coverage tail into it, and reuse the
+	// search/ranking tail as the shared read-and-verify method.
+	const coverageLines = [
+		coverage,
+		"\t\tconst coverage: FindCoverage =",
+		'\t\t\tfailed > 0 && failed === requests ? "unavailable" : failed > 0 || timeout ? "partial" : "complete";',
+		"\t\t// Every judge request failed, or the deadline fired before any hit was",
+		"\t\t// verified, but the lexical pass already read the strongest files and",
+		"\t\t// cut keyword windows: surface those literal matches so the caller need",
+		"\t\t// not re-run the search with grep.",
+		"\t\tconst lexicalFallback =",
+		'\t\t\tcoverage === "unavailable" || (timeout !== undefined && hits.length === 0)',
+		"\t\t\t\t? fallbackMatches(files, entries, keywords)",
+		"\t\t\t\t: [];",
+		returnResults,
+	].join("\n");
+	cascadeAdd(coverageLines, "\t\treturn { hits, timeout, files };");
+	cascadeAdd(`${rankingRead}\n${readLogs}`, `${rankingRead}
+		const { hits, timeout, files } = await this.#readAndVerify(selected, entries, nameScore, keywords, weights, singleFile, deadlineHit);
+		if (!singleFile) await this.#hierarchy(entries, lexRanked.slice(CANDIDATES), nameScore, keywords, weights, hits);
+		hits.sort((a, b) => b.contentScore - a.contentScore);
+		const threshold = this.#options.threshold ?? THRESHOLD;
+${coverageLines}
+	}
+
+${verify}
+		const { filesystem, query, onProgress } = this.#options;
+${readLogs}`, verify);
+	const countFiles = "\t\tthis.stats.filesRead = files.length;";
+	cascadeAdd(countFiles, "\t\tthis.stats.filesRead += files.length;");
+
+	const memory = "src/mnemopi/state.ts";
+	const denseMarker = "// HANSE: turn-level dense gate";
+	const dense = previous(memory, denseMarker);
+	const denseSignatureEnd = "\t\tconst recalled = await this.collectScopedRecallResults(query);";
+	const recallHead = dense.anchor.slice(0, dense.anchor.indexOf(denseSignatureEnd));
+	const denseHead = dense.patched.slice(0, dense.patched.indexOf(denseSignatureEnd));
+	const collect = "\t\tconst deadline = AbortSignal.timeout(this.#automaticRecallTimeoutMs);\n\t\tconst recalled = await this.#collectRecall(query, signal ? AbortSignal.any([signal, deadline]) : deadline);\n\t\tif (signal?.aborted) return undefined;";
+	const recalledBefore = "\t\tconst recalled = await this.collectScopedRecallResults(query);\n\t\tif (signal?.aborted) return undefined;";
+	const recallGate = "#collectRecall(query, signal ? AbortSignal.any([signal, deadline]) : deadline)";
+	alternate(memory, recallGate, denseMarker, recallHead + collect, denseHead + replace(dense.patched.slice(denseHead.length), recalledBefore, collect), denseMarker);
+	const shmr = "../pi-mnemopi/src/core/shmr.ts";
+	const vectorOnly = 'import { cosineSimilarity } from "./vector-math";\n\nexport { cosineSimilarity };\n';
+	// The import/export also existed on 19.4.0, so require the entire shorter
+	// module shape, including the absence of the old definitions below it.
+	const shmrMarker = "export async function embedBatch(";
+	for (const [marker, anchor] of [
+		["// HANSE: shmr e5 prefixes", vectorOnly],
+		['embeddings.e5Prefixed("query", [query])', vectorOnly],
+	]) {
+		const entry = entryFor(shmr, marker);
+		(entry.alternates ??= []).push({ file: shmr, requires: vectorOnly, excludes: shmrMarker, anchor, patched: anchor, marker: anchor });
+	}
+	const beam = "../pi-mnemopi/src/core/beam/store.ts";
+	const embeddingProbe = 'import { currentEmbeddingModel, EMBEDDING_PROBE_TEXT, embed, embeddingsDisabled } from "../embeddings";';
+	alternate(beam, "EMBEDDING_PROBE_TEXT", 'import { currentEmbeddingModel, embeddingsDisabled } from "../embeddings";\n',
+		embeddingProbe, replace(embeddingProbe, "EMBEDDING_PROBE_TEXT, embed", "EMBEDDING_PROBE_TEXT, e5Prefixed, embed"));
+	const rebuild = "\t\t\t\t\tconst vectors = await embed(chunk.map(item => item.content));\n";
+	const prefixedRebuild = replace(rebuild, "embed(chunk.map(item => item.content))", 'embed(e5Prefixed("passage", chunk.map(item => item.content)))');
+	alternate(beam, "EMBEDDING_PROBE_TEXT", "export function reconcileEmbeddingModel(beam: BeamMemoryState): void {\n",
+		rebuild, prefixedRebuild, prefixedRebuild, beam, rebuild);
+
+	const bashPrompt = "src/prompts/tools/bash.md";
+	const newTimeout = "unless `tools.maxTimeout` caps it";
+	const asyncAnchor = '`async` defers finite results but keeps the deadline (default {{defaultTimeoutSec}}s); `timeout: 0` = no deadline for long jobs, unless `tools.maxTimeout` caps it; watchers SHOULD set a finite `timeout`.';
+	// The discriminator is also present in the replacement, so --check can select it.
+	alternate(bashPrompt, newTimeout, "async defers results, NOT deadline", asyncAnchor,
+		"async defers results, NOT deadline ({{defaultTimeoutSec}}s); timeout:0 long jobs unless `tools.maxTimeout` caps it; watchers SHOULD set a finite timeout.");
+	const nonPtyAnchor = 'Non-`pty` calls still running after {{autoBackgroundSeconds}}s (or 1s before `timeout`, if sooner) usually move to a background job (named from the command, e.g. `cargo-test`) and keep running to `timeout`.\nNo backgrounding when the client terminal runs the command or the job cap is reached.\nThe result arrives automatically as a follow-up message. NEVER poll.';
+	alternate(bashPrompt, newTimeout, "Non-pty: bg_N after {{autoBackgroundSeconds}}s", nonPtyAnchor,
+		"Non-pty: named background job after {{autoBackgroundSeconds}}s or timeout-1s; keeps deadline. Except client-terminal/job-cap. Auto-delivery; NEVER poll.");
+
+	const agent = "src/session/agent-session.ts";
+	const wake = "\t\t\t\tobservation = this.#startTurnObservation(records);";
+	const refuseWake = EDITS.find(entry => entry.file === agent && entry.marker.startsWith("\t\t\t\tif (this.#awaitingFreshInputAfterRefusal())"));
+	if (!refuseWake) throw new Error("19.4.2: missing refusal wake guard");
+	alternate(agent, "delivery = this.yieldQueue.takeIdle();", refuseWake.marker, wake,
+		refuseWake.patched.slice(0, refuseWake.patched.indexOf(wake)) + wake);
+	const reason = 'const reason = callResult.reason || "Tool execution was blocked by an extension";';
+	const blockedResponse = `			return {
+				block: true,
+				reason:
+					this.#providerBoundary.obfuscateText(callResult.reason) || "Tool execution was blocked by an extension",
+			};`;
+	alternate(agent, "this.#providerBoundary.obfuscateText(callResult.reason)", previous(agent, reason + '\n\t\t\tif (callResult.refusedBy === undefined) throw new Error(reason);\n\t\t\treturn { block: true, reason, refusedBy: callResult.refusedBy };').marker,
+		blockedResponse, `			const reason = this.#providerBoundary.obfuscateText(callResult.reason) || "Tool execution was blocked by an extension";
+			if (callResult.refusedBy === undefined) throw new Error(reason);
+			return { block: true, reason, refusedBy: callResult.refusedBy };`);
+	const catchAnchor = `				caughtError = e;
+				result = transformResult({
+					content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
+					details: {},
+					isError: true,
+				});
+				isError = true;`;
+	const refusalCatch = EDITS.find(entry => entry.file === loop && entry.marker.startsWith("\t\t\t\tcaughtError = e;\n\t\t\t\tif (e instanceof ToolCallBlockedError"));
+	if (!refusalCatch) throw new Error("19.4.2: missing refusal result guard");
+	loopAlt(refusalCatch.marker, catchAnchor, `				caughtError = e;
+				if (e instanceof ToolCallBlockedError && e.refusedBy !== undefined) {
+					result = transformResult(formatToolRefusal(e.refusedBy, e.message));
+				} else {
+					result = transformResult({
+						content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
+						details: {},
+						isError: true,
+					});
+					isError = true;
+				}`);
+	const prepared = "if (!record.toolResultMessage?.isError && record.preparedContext !== undefined) {";
+	loopAlt("record.toolResultMessage?.isError || record.result?.details?.refused || record.result?.details?.scriptError ? undefined : record.preparedContext,",
+		prepared, replace(prepared, " && record.preparedContext", " && !record.result?.details?.refused && !record.result?.details?.scriptError && record.preparedContext"));
+	const edit = "src/edit/index.ts";
+	const refusalID = "function editRefusalId(";
+	const touching = "export class EditTool implements AgentTool<TInput>, FileTouchingTool {";
+	alternate(edit, "FileTouchingTool", refusalID, touching, replace(previous(edit, refusalID).patched,
+		"export class EditTool implements AgentTool<TInput> {", touching), refusalID);
+	const executor = "src/eval/js/executor.ts";
+	const stopped = 'import { executeInVmContext, hasLiveVmContext, JsRunStoppedError } from "./context-manager";';
+	alternate(executor, "JsRunStoppedError", 'import { executeInVmContext, hasLiveVmContext, isJsScriptError } from "./context-manager";',
+		stopped, replace(stopped, "hasLiveVmContext,", "hasLiveVmContext, isJsScriptError,"));
+	const activate = "if ((existingTool && !alreadyEnabled) || !activates) return;";
+	alternate("src/sdk.ts", "const activates = !restrictToolNames", "if (!alreadyEnabled && (existingTool || session.explicitToolSelection?.has(name) === false)) return;",
+		activate, "if (!activates || (!alreadyEnabled && (existingTool || session.explicitToolSelection?.has(name) === false))) return;");
+	const py = "src/eval/py/kernel.ts";
+	const pythonGate = 'let proc: Subprocess<"pipe", "pipe", "pipe">;';
+	const pythonSpawn = 'proc = Bun.spawn([runtime.pythonPath, "-u", scriptPath], {\n\t\t\t\t// See probePythonKernelAvailability: survive a removed session cwd.\n\t\t\t\tcwd: getSafeProjectCwd(options.cwd),';
+	const pythonFork = EDITS.find(entry => entry.file === py && entry.marker.startsWith("const scope = options.toolSession ? await scopeFor"));
+	if (!pythonFork) throw new Error("19.4.2: missing Python scope spawn");
+	const pythonPrior = pythonFork.alternates?.at(-1) ?? pythonFork;
+	const scopedPython = pythonPrior.patched.slice(0, pythonPrior.patched.indexOf("\t\tconst proc = Bun.spawn"));
+	alternate(py, pythonGate, pythonFork.marker, pythonSpawn, scopedPython.replaceAll("\n\t\t", "\n\t\t\t") +
+		'\t\t\tproc = Bun.spawn(launch?.cmd ?? [runtime.pythonPath, "-u", scriptPath], {\n\t\t\t\tcwd: launch?.cwd ?? getSafeProjectCwd(options.cwd),');
+	alternate(py, pythonGate, "\t\t\tenv: launch?.env ?? spawnEnv,\n\t\t\tstdin:", "\t\t\t\tenv: spawnEnv,\n\t\t\t\tstdin:",
+		"\t\t\t\tenv: launch?.env ?? spawnEnv,\n\t\t\t\tstdin:");
+	// The new availability check needs only presence. Keep exception tracking
+	// inside _bridge_call (the only path that actually dispatches to the host).
+	const prelude = "src/eval/py/prelude.py";
+	const available = "    def _tool_bridge_available() -> bool:";
+	const availability = "        try:\n            _tool_proxy_from_env()\n        except RuntimeError:\n            return False";
+	const preludeEdit = add(prelude, available, availability, `        if not all(os.environ.get(key) for key in (
+            "PI_TOOL_BRIDGE_URL", "PI_TOOL_BRIDGE_TOKEN", "PI_TOOL_BRIDGE_SESSION",
+        )):
+            return False`);
+	const oldPrelude = "    def _bridge_call(";
+	preludeEdit.alternates = [{ file: prelude, excludes: available, anchor: oldPrelude, patched: oldPrelude, marker: oldPrelude }];
+	// The new worker abort path also constructs tool-reply packets, but only
+	// the host bridge catch is a tool failure rather than an interrupted run.
+	const js = "src/eval/js/context-manager.ts";
+	const toolReply = 'safeSend(session, { type: "tool-reply", id: msg.id, reply: { ok: false, error: evalErrorPayload(error) } });';
+	alternate(js, "async function stopAbortedRun(", "reply: { ok: false, error: { ...toErrorPayload(error), isToolError: true } }",
+		toolReply, replace(toolReply, "error: evalErrorPayload(error)", "error: { ...evalErrorPayload(error), isToolError: true }"));
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

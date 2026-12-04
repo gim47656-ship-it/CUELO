@@ -68,7 +68,8 @@ async function fixture(noKeyFor?: string) {
   const provider = { baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "local", api: "openai-completions" as const };
   registry.registerProvider("fakeparent", { ...provider, models: [spec("parent")] });
   registry.registerProvider("anthropic", { ...provider, models: [spec("claude-fable-5-1")] });
-  registry.registerProvider("fakeglm", { ...provider, models: [spec("glm-fake"), spec("image-only", { input: ["image"] }), spec("think-fake", { reasoning: true, thinking: { mode: "effort", efforts: ["low", "high"] } })] });
+  registry.registerProvider("fakeglm", { ...provider, models: [spec("glm-fake"), spec("image-only", { input: ["image"] }),
+    spec("think-fake", { reasoning: true, compat: { thinkingFormat: "openai" }, thinking: { mode: "effort", efforts: ["low", "high"] } })] });
   if (noKeyFor) {
     const getApiKey = registry.getApiKey.bind(registry);
     registry.getApiKey = (async (target: { id: string }, ...rest: unknown[]) =>
@@ -172,7 +173,7 @@ describe("consult through the extension loader", () => {
     }
   }, 30_000);
 
-  test("제공자 오류는 다른 모델로 넘어가지 않고 오류로 돌려주며 청구된 응답을 기록한다", async () => {
+  test("제공자 오류는 다른 모델로 넘어가지 않고 관측된 사용량만 기록한다", async () => {
     behavior["claude-fable-5-1"] = "fail";
     const out = await callConsult({ model: FABLE, question: "?" });
     expect(out.isError).toBe(true);

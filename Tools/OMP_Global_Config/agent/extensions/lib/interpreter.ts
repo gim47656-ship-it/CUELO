@@ -41,7 +41,7 @@ export const TRANSLATION_SECRET_PATTERN = new RegExp(
  * An explicit alternate takes over on a usage limit, within the caller's deadline.
  */
 export async function interpret(prompt: string, purpose: string, ctx: ExtensionContext, signal: AbortSignal): Promise<{ text: string; truncated: boolean }> {
-  const { completeSimple, isUsageLimitOutcome } = await import("@oh-my-pi/pi-ai");
+  const { isUsageLimitOutcome } = await import("@oh-my-pi/pi-ai");
   const selector = await modelRoleSelector(ctx.cwd, INTERPRETER_ROLE);
   const role = selector ? INTERPRETER_ROLE : "tiny";
   const primary = ctx.models.resolve(`@${role}`);
@@ -61,9 +61,9 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
           throw new Error(`${model.provider}/${model.id} 모델 자격을 찾지 못했습니다.`);
         }
         signal.throwIfAborted();
-        return completeSimple(model, {
+        return usage.complete(model, {
           messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-        }, { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined, disableReasoning: true, signal, onAttempt: usage.onAttempt });
+        }, { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined, disableReasoning: true, signal });
       });
       usage.assertSaved();
       signal.throwIfAborted();

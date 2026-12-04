@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { coreCacheKey, linkHarness, makeCoreRunDir, obsoleteCorePins, parseSuites, reusableCore } from "./ci-local.mjs";
+import { copyHarnessCores, coreCacheKey, linkHarness, makeCoreRunDir, obsoleteCorePins, parseSuites, reusableCore } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -86,13 +86,56 @@ test("keeps the just-installed pin and latest previous pin even after a clock ch
   const old = coreCacheKey("18.22.0");
   const active = coreCacheKey("19.0.1");
   const recentBackport = coreCacheKey("18.23.0");
-  assert.deepEqual(obsoleteCorePins([
+  const entries = [
     { name: old, installedAt: 1 },
     { name: recentBackport, installedAt: 3 },
     { name: active, installedAt: 0 },
     { name: "elsewhere-x64-19.0.1", installedAt: 4 },
     { name: ".lock", installedAt: 5 },
-  ], active), [old]);
+  ];
+  assert.deepEqual(obsoleteCorePins(entries, active), [old]);
+});
+
+test("core installs retain both required cache pins in either order", async (t) => {
+  const parent = fixture(t);
+  const current = "19.4.2", baseline = "19.4.0";
+  const unrelated = coreCacheKey("19.3.0");
+  for (const [first, second, needsCoreTests] of [[current, baseline, true], [baseline, current, true], [current, baseline, false]]) {
+    const cache = join(parent, `${first}-${needsCoreTests}`);
+    mkdirSync(cache);
+    if (!needsCoreTests) mkdirSync(join(cache, coreCacheKey(baseline)));
+    const copies = [];
+    await copyHarnessCores(first, second, needsCoreTests, (name, version, protectedPins) => {
+      copies.push(name);
+      mkdirSync(join(cache, coreCacheKey(version)));
+      // A newer unrelated install can exist before either cache lock is acquired.
+      const recent = join(cache, unrelated);
+      mkdirSync(recent);
+      utimesSync(recent, 2_000_000_000, 2_000_000_000);
+      const entries = readdirSync(cache).map(name => ({ name, installedAt: statSync(join(cache, name)).mtimeMs }));
+      for (const pin of obsoleteCorePins(entries, ...protectedPins)) rmSync(join(cache, pin), { recursive: true });
+    });
+    assert.deepEqual(copies, needsCoreTests ? ["core", "memory-baseline"] : ["core"]);
+    assert.deepEqual(readdirSync(cache).sort(), [coreCacheKey(baseline), coreCacheKey(current)].sort());
+  }
+});
+
+test("memory baseline skips a missing commit but rejects an existing commit without the patch", (t) => {
+  const dir = fixture(t);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  Object.assign(env, { HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, GIT_CONFIG_NOSYSTEM: "1" });
+  const options = { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+  const git = (...args) => execFileSync("git", args, options).trim();
+  git("init", "-q");
+  git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "empty");
+  const resolver = new URL("../Tools/OMP_Global_Config/patches/core-memory-baseline.mjs", import.meta.url);
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { readMemoryBaseline } from ${JSON.stringify(resolver.href)};
+    const dir = process.cwd();
+    assert.equal(readMemoryBaseline(dir, "1111111111111111111111111111111111111111"), undefined);
+    assert.throws(() => readMemoryBaseline(dir, process.argv[1]), /apply-core-patch\\.mjs.*does not exist/);
+  `, git("rev-parse", "HEAD")], options);
 });
 
 test("sweeps only scratch runs owned by a dead PID", (t) => {

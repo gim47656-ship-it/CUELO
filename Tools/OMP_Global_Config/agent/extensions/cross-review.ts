@@ -106,7 +106,6 @@ async function callReviewer(
   lane: Lane, prompt: string, ctx: ExtensionContext, signal: AbortSignal, model: Model,
   effort: Effort | undefined, options: { system?: string; purpose?: string } = {},
 ): Promise<ReviewerCompletion> {
-  const { completeSimple } = await import("@oh-my-pi/pi-ai");
   const slot = SLOT[lane];
   const name = `${model.provider}/${model.id}`;
   const sessionId = ctx.sessionManager.getSessionId();
@@ -117,14 +116,14 @@ async function callReviewer(
     response = await beforeModelAbort(attempt, async () => {
       if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal: attempt }))) throw new ReviewerCallError(`No credentials for ${name}.`, name);
       attempt.throwIfAborted();
-      return completeSimple(model, {
+      return usage.complete(model, {
         systemPrompt: [options.system ?? REVIEW_SYSTEM],
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, {
         apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined,
         reasoning: effort,
         ...(model.provider === "anthropic" ? { cacheRetention: "none" as const } : {}),
-        signal: attempt, onAttempt: usage.onAttempt,
+        signal: attempt,
       });
     });
   } catch (error) {

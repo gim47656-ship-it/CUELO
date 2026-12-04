@@ -64,7 +64,7 @@ try {
 		const row = (id: string, dense: number | undefined) => ({ id, content: `기억 ${id}`, source: "coding-agent-learn", timestamp: "2026-10-01T00:00:00Z", score: 0.9, dense_score: dense });
 		const scenario = async (dense: Array<number | undefined>, options: { band?: number; model?: string; compaction?: boolean; explicit?: boolean } = {}) => {
 			const rows = dense.map((d, i) => row(`m${i}`, d));
-			const memory = { recallEnhanced: async () => rows, get: () => null };
+			const memory = { embedQuery: async () => null, recallEnhanced: async () => rows, get: () => null };
 			const parentState = mnemopiParentState(stateMod, {
 				autoRecall: true, autoRetain: false, recallLimit: 8, recallContextTurns: 1, recallMaxQueryChars: 2000, bank: "bank", globalBank: "bank",
 				dbPath: join(root, "band.db"), recallDenseGate: 0.8, recallDenseBand: options.band ?? 0.035, providerOptions: { embeddingModel: options.model ?? E5, debug: false },

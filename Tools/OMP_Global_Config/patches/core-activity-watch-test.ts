@@ -658,6 +658,8 @@ await check("actual SDK task producer preserves long terminal evidence through a
     await session.agent.waitForIdle();
     const receipt = await IrcBus.global().send({ from: "Main", to: job.agentId, body: "Return the fixture once more." });
     assert.notEqual(receipt.outcome, "failed");
+    const child = AgentRegistry.global().get(job.agentId)?.session;
+    if (child?.waitForIdle) await within(child.waitForIdle(), "idle IRC wake delivered");
     const wake = session.asyncJobManager.getAllJobs({ ownerId: "Main" }).find(candidate => candidate.id !== job.id && candidate.agentId === job.agentId);
     assert.ok(wake, "IRC wake registered a distinct collision-safe job");
     await within(wake.promise, "IRC re-yield completes");
