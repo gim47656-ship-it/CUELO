@@ -330,6 +330,13 @@ export interface CrossReviewFinding {
    * (2026-11-22 사용자 결정 「2번」: 2라운드부터는 blocker와 앞 수정이 만든 회귀만 고치고 나머지는 limit로 닫는다).
    */
   regressionOf?: string;
+  /** reviewer가 이 결함은 변경 전부터 있던 코드에 있다고 밝혔다(`origin:"pre-existing"`). */
+  origin?: "pre-existing";
+  /**
+   * 2026-12-05 사용자 결정(「1-3번을고친후」): 이 라운드가 바꾼 줄 밖의 지적. pre-existing은 reviewer가 기존 결함으로 밝혔고 바뀐 줄에 걸리지 않았다.
+   * unanchored는 2회차 이후·수정 확인·이어받은 delta 라운드의 새 지적이 바뀐 줄을 가리키지 않았다. 둘 다 통과를 막지 않는 참고용이다.
+   */
+  outsideChange?: "pre-existing" | "unanchored";
   /** Legacy advisory finding (R<n>-ADV-k). Resolve still has to close it. */
   advisory?: true;
 }

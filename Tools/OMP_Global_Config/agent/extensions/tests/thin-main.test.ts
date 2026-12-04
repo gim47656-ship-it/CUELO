@@ -461,7 +461,7 @@ test.each([
   ["t: an exact reviewed blob cannot bypass a later failed resolve", { revokedResolve: true }],
   ["u: a code delta with a stale test does not request a duplicate review", { majorDelta: "available", changedInput: "unacknowledged-test" }],
   ["v: a delta may need a file restored to the baseline", { majorDelta: "available", changedInput: "unacknowledged-test" }],
-  ["w: an already covered file still supplies the delta", { majorDelta: "available", changedInput: "unacknowledged-test" }],
+  ["w: a superseding pass also covers the original chain's other file", { majorDelta: "available", changedInput: "unacknowledged-test" }],
   ["x: a failed resolve revokes an inherited blob", { majorDelta: "available", changedInput: "unacknowledged-test" }],
 ] as const)("Maker resolve coverage %s", async (scenario, options) => {
   const { partial, noCheck, highRisk, foreignMaker, foreignRoot, boundInput, supersededTip, forkedTip, majorDelta, changedInput, revokedResolve } = options as {
@@ -537,11 +537,18 @@ test.each([
       const sessionRuns = [{ tool: "bash" as const, command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [cwd] }];
       const cleanReview = { ...reviewDeps, complete: async () => ({ model: "openai-codex/reviewer-fixture", text: '{"findings":[]}' }) };
       if (scenario.startsWith("w:")) {
+        // 2026-12-05: a superseding review auto-includes the original chain's files (second.ts) and inherits its open finding.
         const sibling = await runReview({
           files: ["owned.ts"], acceptance: "Current owned.ts", authors: ["anthropic/claude-sonnet-test"], maker: true, checks: [check],
           supersedes: [{ reviewId: review.reviewId, reason: "Fixture establishes separately resolved coverage" }],
         }, cleanReview, new AbortController().signal);
-        expect((await runResolve({ reviewId: sibling.reviewId, resolutions: [], sessionRuns }, deps)).pass).toBe(true);
+        const recorded = deps.readAll().find((row) => row.type === "cross-review" && row.reviewId === sibling.reviewId);
+        expect(recorded?.type === "cross-review" && recorded.files.map(({ path }) => path).sort()).toEqual(["owned.ts", "second.ts"]);
+        const resolutions = sibling.findings.map(({ id }) => ({ id, status: "fixed", evidence: "owned.ts was rewritten and the check passed" }));
+        expect(resolutions).toHaveLength(1);
+        expect((await runResolve({ reviewId: sibling.reviewId, resolutions, sessionRuns }, deps)).pass).toBe(true);
+        expect(await maker.call("yield", { data: {} })).toBeUndefined();
+        return;
       }
       const refusal = await maker.call("yield", { data: {} });
       const actual = refusal?.reason?.match(/previousReviewId:"[^"]+", files:(\[[^\]]*\])/);

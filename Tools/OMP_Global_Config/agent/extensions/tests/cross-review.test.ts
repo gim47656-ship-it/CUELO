@@ -695,14 +695,17 @@ describe("runReview", () => {
     expect(first.roundCap).toBeUndefined();
     writeFileSync(join(env.work, "a.ts"), versionOf(22));
     const later = [
-      { severity: "major", file: "a.ts", claim: "regression", regressionOf: "R1-OAI-1" },
-      { severity: "blocker", file: "a.ts", claim: "a new blocker" },
+      { severity: "major", file: "a.ts", line: 1, claim: "regression", regressionOf: "R1-OAI-1" },
+      { severity: "blocker", file: "a.ts", line: 1, claim: "a new blocker" },
+      { severity: "blocker", file: "a.ts", claim: "not anchored to a changed line" },
     ];
     const second = await runReview(input({ previousReviewId: first.reviewId, sessionRuns: [] }), scripted(d, [JSON.stringify({ findings: later })]), signal);
     expect(second.roundCap).toMatchObject({ heldFindings: ["R2-OAI-1", "R2-OAI-2"] });
+    expect(second.advisoryFindings).toEqual(["R2-OAI-3"]);
+    expect(second.findings.find(({ id }) => id === "R2-OAI-3")).toMatchObject({ outsideChange: "unanchored" });
     expect(second.nextStep).toContain("R2-OAI-1, R2-OAI-2");
     const rd = { exec: spawnExec(), readAll: d.readAll, append: d.append };
-    const limits = second.findings.map(({ id }) => ({ id, status: "limit", evidence: "round ceiling" }));
+    const limits = second.findings.filter(({ outsideChange }) => !outsideChange).map(({ id }) => ({ id, status: "limit", evidence: "round ceiling" }));
     const result = await runResolve({ reviewId: second.reviewId, resolutions: limits }, rd);
     expect(result.pass).toBe(false);
     expect(result.open).toEqual(["R1-OAI-1", "R2-OAI-1", "R2-OAI-2"]);
@@ -1205,7 +1208,8 @@ describe("runResolve", () => {
     const d = deps(env, { openai: finding("first", "blocker") });
     const first = await runReview(input(), d, signal);
     writeFileSync(join(env.work, "a.ts"), `${PLAIN_BASE}export const fixed = true;\n`);
-    const second = await runReview(input({ previousReviewId: first.reviewId }), { ...d, complete: async (family) => ({ model: modelOf(family), text: family === "openai" ? finding("second") : '{"findings":[]}' }) }, signal);
+    const anchored = JSON.stringify({ findings: [{ severity: "major", file: "a.ts", line: 2, claim: "second", why: "because" }] });
+    const second = await runReview(input({ previousReviewId: first.reviewId }), { ...d, complete: async (family) => ({ model: modelOf(family), text: family === "openai" ? anchored : '{"findings":[]}' }) }, signal);
     const rd = { exec: spawnExec(), readAll: d.readAll, append: d.append };
     expect(second.findings.map((item) => item.id)).toEqual(["R2-OAI-1"]);
     const partial = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R2-OAI-1", status: "limit", evidence: "e" }] }, rd);
@@ -4534,7 +4538,9 @@ describe("열린 체인 판정의 경계와 지적 단위 probe", () => {
     const base = deps(env, { openai: finding("x", "blocker") });
     const first = await runReview(input(), base, signal);
     const [r1] = readCrossReviewRecords(env.ledger) as CrossReviewRecord[];
-    for (const id of ["xr-fork-a", "xr-fork-b"]) base.append({ ...r1!, reviewId: id, round: 2, previousReviewId: first.reviewId, findings: [] });
+    // 갈래는 probe 라운드로 둔다: 코드 검토로 두면 1회차와 합쳐 작업 단위 상한 3회에 닿아 대체 자체가 거절된다(2026-12-05).
+    const probeResults = [{ findingId: "R1-OAI-1", command: "true", exitCode: 0, outputBytes: 0, truncated: false }];
+    for (const id of ["xr-fork-a", "xr-fork-b"]) base.append({ ...r1!, reviewId: id, round: 2, previousReviewId: first.reviewId, findings: [], files: [], probeResults });
     const replace = (supersedes: { reviewId: string; reason: string }[]) => runReview(input({ supersedes }), { ...deps(env, {}), sessionId: base.sessionId }, signal);
     await expect(replace([{ reviewId: first.reviewId, reason: "replace both forks" }])).rejects.toThrow(/shared by open branches xr-fork-a, xr-fork-b/);
     await replace([{ reviewId: "xr-fork-a", reason: "replace fork a" }, { reviewId: "xr-fork-b", reason: "replace fork b" }]);

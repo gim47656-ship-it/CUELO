@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync,
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
-import { chainOf, commandDirs, coveredBlobs, ReviewerCallError, runGate, runResolve, runReview, spawnExec, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
+import { chainOf, commandDirs, coveredBlobs, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const roots: string[] = [];
@@ -65,7 +65,7 @@ function fixture() {
   };
   const resolve = (reviewId: string, resolutions: { id: string; status: string; evidence: string }[] = [], command = check) =>
     runResolve({ reviewId, resolutions, sessionRuns: [passingRun(command)] }, deps);
-  return { cwd, put, calls, data, model, deps, review, retry, resolve, passingRun, ledger };
+  return { cwd, put, git, calls, data, model, deps, review, retry, resolve, passingRun, ledger };
 }
 
 for (const [kind, failure] of [
@@ -435,7 +435,7 @@ test.each(["checked fix", "unrelated check", "unsupported refutation", "document
   const resolved = await f.resolve(done.reviewId, resolutions, command);
   const closes = method === "checked fix" || method === "brace test";
   expect(resolved).toMatchObject({ pass: closes, open: closes ? [] : [coverageId] });
-  await expect(f.retry(done.reviewId, { verifyFixes: true, resolutions })).rejects.toThrow("One fixes-only round");
+  await expect(f.retry(done.reviewId, { verifyFixes: true, resolutions })).rejects.toThrow("Work-unit review cap");
 });
 
 test.each(["probe", "delta"] as const)("a needs-run finding becomes blocking only after owner confirmation by %s", async (method) => {
@@ -560,7 +560,7 @@ test("BCA-1: an unrelated delta does not close a finding; a current fixes-only w
   expect(await f.resolve(verification.reviewId, resolutions, "bash criterion.test.sh")).toMatchObject({ pass: true, open: [] });
 });
 
-test.each(["direct", "carried", "full fallback"] as const)("BCA-1: confirmation and withdrawal survive %s resolution", async (route) => {
+test("BCA-1: confirmation and withdrawal survive direct resolution; the spent work unit refuses a successor", async () => {
   const f = fixture();
   f.data.answer = (lane) => lane === "openai" ? defect : clean;
   const first = await f.review();
@@ -574,24 +574,42 @@ test.each(["direct", "carried", "full fallback"] as const)("BCA-1: confirmation 
   f.data.answer = answer("confirmed");
   const verification = await f.retry(delta.reviewId, { verifyFixes: true,
     resolutions: [{ id, status: "fixed", evidence: "Corrected the value." }], sessionRuns: [f.passingRun()] });
-  if (route === "full fallback") {
-    f.data.policy = "changed";
-    f.data.answer = () => clean;
-    const fallback = await f.review();
-    expect(fallback.carriedFrom).toBeUndefined();
-    expect(await f.resolve(fallback.reviewId, [{ id: "R0-OAI-1", status: "fixed", evidence: "No new fix." }]))
-      .toMatchObject({ pass: false, open: ["R0-OAI-1"], rejected: [{ reason: expect.stringContaining("owning reviewer confirmed") }] });
-    return;
-  }
+  expect(verification.nextStep).toContain("This work unit used all 3 code reviews");
+  f.data.answer = () => clean;
+  await expect(f.review()).rejects.toThrow("Work-unit review cap");
   f.data.answer = answer("withdrawn");
   const probe = await f.retry(verification.reviewId, {
     probeResults: [{ findingId: id, command: "grep -Fx 'export const a = 2;' a.ts", exitCode: 0, output: "export const a = 2;" }],
   });
+  expect(await f.resolve(probe.reviewId, [{ id, status: "refuted", evidence: "Owner withdrew on the current probe." }]))
+    .toMatchObject({ pass: true, open: [] });
+});
+
+test.each(["carried", "full fallback"] as const)("BCA-1: an owner confirmation carries into a %s successor", async (route) => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  const answer = (findingId: string, verdict: string) => (lane: Lane) => lane === "openai" ? JSON.stringify({ findings: [],
+    verdicts: [{ id: findingId, verdict, why: "Inspected the evidence." }],
+  }) : clean;
+  f.data.answer = answer(id, "confirmed");
+  const probe = await f.retry(first.reviewId, { probeResults: [{ findingId: id, command: check, exitCode: 0, output: "The value is still 1." }] });
+  if (route === "full fallback") f.data.policy = "changed";
   f.data.answer = () => clean;
-  const tip = route === "carried" ? await f.review() : probe;
-  if (route === "carried") expect(tip.carriedFrom).toBe(probe.reviewId);
-  const findingId = route === "carried" ? "R0-OAI-1" : id;
-  expect(await f.resolve(tip.reviewId, [{ id: findingId, status: "refuted", evidence: "Owner withdrew on the current probe." }]))
+  const next = await f.review();
+  if (route === "full fallback") {
+    expect(next.carriedFrom).toBeUndefined();
+    expect(await f.resolve(next.reviewId, [{ id: "R0-OAI-1", status: "fixed", evidence: "No new fix." }]))
+      .toMatchObject({ pass: false, open: ["R0-OAI-1"], rejected: [{ reason: expect.stringContaining("owning reviewer confirmed") }] });
+    return;
+  }
+  expect(next.carriedFrom).toBe(probe.reviewId);
+  f.data.answer = answer("R0-OAI-1", "withdrawn");
+  const withdrawal = await f.retry(next.reviewId, {
+    probeResults: [{ findingId: "R0-OAI-1", command: "grep -Fx 'export const a = 2;' a.ts", exitCode: 1, output: "" }],
+  });
+  expect(await f.resolve(withdrawal.reviewId, [{ id: "R0-OAI-1", status: "refuted", evidence: "Owner withdrew on the current probe." }]))
     .toMatchObject({ pass: true, open: [] });
 });
 
@@ -708,4 +726,177 @@ test("a historical fixed disposition does not automatically cover a different bl
   const third = await runResolve({ reviewId: second.reviewId, resolutions: [],
     unreviewedAcknowledgements: [{ path: "a.ts", evidence: "v3 exercised" }], sessionRuns: [f.passingRun()] }, f.deps);
   expect(third).toMatchObject({ pass: false, open: [resolutions[0]!.id] });
+});
+
+test("a pre-existing defect on an untouched line is advisory; the same label on a changed line still blocks", async () => {
+  const f = fixture();
+  f.put("a.ts", "export const a = 1;\nexport const untouched = 0;\n");
+  f.git("add", "a.ts");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "a");
+  f.put("a.ts", "export const a = 2;\nexport const untouched = 0;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [
+    { file: "a.ts", line: 2, severity: "major", origin: "pre-existing", claim: "Old bug", why: "It existed before the change" },
+    { file: "a.ts", line: 1, severity: "major", origin: "pre-existing", claim: "Mislabelled", why: "This line changed" },
+  ] }) : clean;
+  const first = await f.review();
+  expect(f.calls[0]?.prompt).toContain('"origin":"change|pre-existing"');
+  expect(first).toMatchObject({ preExistingFindings: ["R1-OAI-1"], advisoryFindings: ["R1-OAI-1"] });
+  expect(first.nextStep).toContain("report them to the user as separate work");
+  expect(await f.resolve(first.reviewId)).toMatchObject({ pass: false, open: ["R1-OAI-2"], advisoryOpen: ["R1-OAI-1"] });
+});
+
+test("a review superseding one open chain sees only its delta, new files against HEAD and the changed acceptance", async () => {
+  const f = fixture();
+  f.put("a.ts", `export const a = 1;\n${"// unchanged baseline\n".repeat(30)}export const untouched = 73;\n`);
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const prior = await f.review();
+  f.put("a.ts", `export const a = 2;\n${"// unchanged baseline\n".repeat(30)}export const untouched = 73;\n`);
+  f.put("b.ts", "export const b = 1;\n");
+  f.calls.length = 0;
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [{ file: "b.ts", severity: "major", claim: "b misses the revised criterion", why: "No line to anchor" }] }) : clean;
+  const next = await f.review({ files: ["a.ts", "b.ts"], acceptance: "Revised criteria", supersedes: [{ reviewId: prior.reviewId, reason: "the user changed the acceptance" }] });
+  expect(next).toMatchObject({ carriedFrom: prior.reviewId, round: 1, passable: true });
+  expect(next.findings.map(({ id }) => id)).toEqual(["R0-OAI-1", "R1-OAI-1"]);
+  expect(next.advisoryFindings ?? []).not.toContain("R1-OAI-1");
+  for (const { prompt } of f.calls) {
+    expect(prompt).toContain('<delta path="a.ts">');
+    expect(prompt).toContain('<new-file path="b.ts">');
+    expect(prompt).not.toContain("untouched = 73");
+    expect(prompt).toContain("ACCEPTANCE CHANGED");
+    expect(prompt).toContain("Review the value and its check");
+  }
+  expect(f.deps.readAll().at(-1)).toMatchObject({ supersedes: [{ reviewId: prior.reviewId, reason: "the user changed the acceptance" }] });
+});
+
+test("a superseding delta under the same acceptance keeps unanchored new findings advisory", async () => {
+  const f = fixture();
+  f.put("b.ts", "export const b = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const prior = await f.review({ files: ["a.ts", "b.ts"] });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [
+    { file: "b.ts", line: 1, severity: "major", claim: "Untouched file", why: "Not in the delta" },
+    { file: "a.ts", line: 1, severity: "major", claim: "Changed line", why: "In the delta" },
+  ] }) : clean;
+  const next = await f.review({ files: ["a.ts"], supersedes: [{ reviewId: prior.reviewId, reason: "the blocking finding needs a new chain" }] });
+  expect(next.carriedFrom).toBe(prior.reviewId);
+  expect(next.findings.filter(({ id }) => id.startsWith("R1-"))).toMatchObject([
+    { id: "R1-OAI-1", outsideChange: "unanchored" },
+    { id: "R1-OAI-2" },
+  ]);
+  expect(next.findings.find(({ id }) => id === "R1-OAI-2")?.outsideChange).toBeUndefined();
+  expect(next.advisoryFindings).toEqual(["R1-OAI-1"]);
+});
+
+test("a fixes-only round keeps an off-delta finding as advisory instead of discarding the answer", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const delta = await f.retry(first.reviewId);
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({
+    findings: [{ file: "a.ts", line: 9, severity: "major", claim: "Unrelated", why: "Not in the delta" }],
+    verdicts: [{ id, verdict: "withdrawn", why: "Fixed." }],
+  }) : clean;
+  const verify = await f.retry(delta.reviewId, { verifyFixes: true, resolutions: [{ id, status: "fixed", evidence: "Corrected the value." }], sessionRuns: [f.passingRun()] });
+  expect(verify.reviewers.map(({ status }) => status)).toEqual(["ok", "ok"]);
+  expect(verify.findings).toMatchObject([{ id: "R3-OAI-1", outsideChange: "unanchored" }]);
+  expect(verify.advisoryFindings).toEqual(["R3-OAI-1"]);
+});
+
+test("every chain linked by supersedes shares one cap of three code reviews", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  f.put("a.ts", "export const a = 2;\n");
+  const second = await f.review({ supersedes: [{ reviewId: first.reviewId, reason: "round 1 alone cannot close it" }] });
+  expect(second.carriedFrom).toBe(first.reviewId);
+  f.put("a.ts", "export const a = 3;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [{ file: "a.ts", line: 1, severity: "major", claim: "Still wrong", why: "x" }] }) : clean;
+  const third = await f.retry(second.reviewId);
+  expect(third.nextStep).toContain("This work unit used all 3 code reviews");
+  expect(third.nextStep).not.toContain("verifyFixes:true");
+  f.put("a.ts", "export const a = 4;\n");
+  await expect(f.review({ supersedes: [{ reviewId: third.reviewId, reason: "the chain cannot close any more" }] })).rejects.toThrow("already used 3 of 3 code reviews");
+  await expect(f.retry(third.reviewId)).rejects.toThrow("Work-unit review cap");
+  await expect(f.retry(third.reviewId, { verifyFixes: true, resolutions: [{ id: "R2-OAI-1", status: "fixed", evidence: "Corrected." }], sessionRuns: [f.passingRun()] }))
+    .rejects.toThrow("Work-unit review cap");
+});
+
+test("the work unit counts successor branches as well as predecessors", () => {
+  const row = (reviewId: string, supersedes?: string) => ({ type: "cross-review", ts: "2026-12-05T00:00:00.000Z", reviewId, sessionId: "s", root: "/r",
+    round: 1, passable: true, files: [], findings: [], reviewers: [], skipped: [], authors: [], highRisk: false, triggers: [], snapshotDir: "/s",
+    ...(supersedes ? { supersedes: [{ reviewId: supersedes, reason: "branch of the same task" }] } : {}) });
+  const records = [row("A"), row("B", "A"), row("C", "A")] as unknown as Parameters<typeof workUnitReviews>[0];
+  for (const start of ["A", "B", "C"]) expect(workUnitReviews(records, [start]).count).toBe(3);
+});
+
+test("a named successor from another cwd falls back to a full review but keeps the open blocker", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const prior = await f.review();
+  mkdirSync(join(f.cwd, "sub"));
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const next = await runReview({ files: ["../a.ts"], acceptance: "Review the value and its check", authors: ["anthropic/author", "openai/author"], checks: [check],
+    supersedes: [{ reviewId: prior.reviewId, reason: "continued from a subdirectory" }] }, { ...f.deps, cwd: join(f.cwd, "sub") }, signal);
+  expect(next.carriedFrom).toBeUndefined();
+  expect(next.findings).toMatchObject([{ id: "R0-OAI-1", claim: "Wrong value" }]);
+  expect(await f.resolve(next.reviewId)).toMatchObject({ pass: false, open: ["R0-OAI-1"] });
+});
+
+test("naming a chain while listing only a file new to it carries the chain and diffs the tracked file against HEAD", async () => {
+  const f = fixture();
+  f.put("b.ts", `export const top = 1;\n${"// gap\n".repeat(30)}export const distant = 7;\n`);
+  f.git("add", "b.ts");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "b");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const prior = await f.review();
+  f.put("a.ts", "export const a = 2;\n");
+  f.put("b.ts", `export const top = 2;\n${"// gap\n".repeat(30)}export const distant = 7;\n`);
+  f.data.answer = () => clean;
+  f.calls.length = 0;
+  const next = await f.review({ files: ["b.ts"], supersedes: [{ reviewId: prior.reviewId, reason: "the task moved on to b.ts" }] });
+  expect(next).toMatchObject({ carriedFrom: prior.reviewId, findings: [{ id: "R0-OAI-1" }] });
+  for (const { prompt } of f.calls) {
+    expect(prompt).toContain('<delta path="a.ts">');
+    expect(prompt).toContain('<diff path="b.ts">');
+    expect(prompt).not.toContain("distant = 7");
+  }
+});
+
+test.each(["file", "parent directory"] as const)("an auto-included file of the superseded chain behind a symbolic link (%s) is not read", async (where) => {
+  const f = fixture();
+  mkdirSync(join(f.cwd, "src"));
+  f.put("src/b.ts", "export const b = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const prior = await f.review({ files: ["a.ts", "src/b.ts"] });
+  const outside = join(dirname(f.cwd), "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "b.ts"), "export const marker = 'outside the repository';\n");
+  if (where === "file") {
+    rmSync(join(f.cwd, "src/b.ts"));
+    symlinkSync(join(outside, "b.ts"), join(f.cwd, "src/b.ts"));
+  } else {
+    rmSync(join(f.cwd, "src"), { recursive: true });
+    symlinkSync(outside, join(f.cwd, "src"));
+  }
+  f.put("a.ts", "export const a = 2;\n");
+  f.calls.length = 0;
+  await expect(f.review({ supersedes: [{ reviewId: prior.reviewId, reason: "continue with a.ts only" }] })).rejects.toThrow("symbolic link");
+  expect(f.calls).toHaveLength(0);
+});
+
+test("an ordinary directory whose name starts with two dots is still auto-included", async () => {
+  const f = fixture();
+  mkdirSync(join(f.cwd, "..cache"));
+  f.put("..cache/b.ts", "export const b = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const prior = await f.review({ files: ["a.ts", "..cache/b.ts"] });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const next = await f.review({ supersedes: [{ reviewId: prior.reviewId, reason: "continue with a.ts only" }] });
+  expect(next).toMatchObject({ carriedFrom: prior.reviewId, passable: true });
 });
