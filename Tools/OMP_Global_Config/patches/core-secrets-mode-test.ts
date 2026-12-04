@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -8,9 +8,16 @@ assert.ok(target, "OMP_CORE_PATCH_TARGET must name an isolated patched core");
 const root = resolve(target);
 const { version } = await Bun.file(join(root, "package.json")).json();
 const profile = resolve(import.meta.dirname, "../agent/config.yml");
+const managedConfig = Bun.file(profile);
+if (await managedConfig.exists()) {
+	const managed = Bun.YAML.parse(await managedConfig.text()) as { secrets?: { enabled?: unknown } };
+	assert.equal(managed?.secrets?.enabled, "off", "private profile must explicitly disable secrets");
+} else {
+	console.log("SKIP private secrets policy assertion: config.yml is absent in the public mirror");
+}
 const cwd = mkdtempSync(join(tmpdir(), "cuelo-secrets-policy-"));
 try {
-	copyFileSync(profile, join(cwd, "config.yml"));
+	writeFileSync(join(cwd, "config.yml"), 'secrets:\n  enabled: "off"\n');
 	const { Settings } = await import(join(root, "src/config/settings.ts"));
 	const secrets = await import(join(root, "src/secrets/settings.ts"));
 	const settings = await Settings.loadReadOnly({ cwd, agentDir: cwd });
