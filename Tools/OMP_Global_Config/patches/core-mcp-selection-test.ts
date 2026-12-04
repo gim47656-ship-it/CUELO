@@ -1,7 +1,7 @@
 // 요청별 MCP 선택(`mcp.selection: per-request`) 실제 AgentSession + 실제 stdio MCP transport 회귀.
 // 실행: OMP_CORE_PATCH_TARGET=<isolated-patched-core> bun run patches/core-mcp-selection-test.ts
-// 모델 호출은 fake stream, JEV는 결정적 주입 판정기다. MCP 서버는 이 테스트가 임시로 만든 로컬
-// stdio stub 프로세스이며 외부 네트워크·유료 MCP·실제 JEV를 부르지 않는다. stub은 시작할 때마다
+// 모델 호출은 fake stream이고 선택은 요청에 이름이 나온 서버만 연결한다(모델 판정 없음). MCP 서버는 이 테스트가 임시로 만든 로컬
+// stdio stub 프로세스이며 외부 네트워크·유료 MCP를 부르지 않는다. stub은 시작할 때마다
 // spawn 로그에 한 줄을 남기므로 "연결 전 선별"은 프로세스가 실제로 떴는지로 판정한다.
 // 미패치 core에서는 첫 per-request 세션 생성이 `Unknown setting "mcp.selection"`으로 실패(RED)한다.
 import assert from "node:assert/strict";
@@ -156,11 +156,6 @@ writeFileSync(
 		},
 	}),
 );
-// 프로젝트 기술 단서: 파일 종류·manifest 종류·공개 프레임워크 이름만 JEV에 가야 한다(사내 패키지명·파일명 제외).
-writeFileSync(join(work, "wrangler.toml"), 'name = "fixture"\n');
-writeFileSync(join(work, "package.json"), JSON.stringify({ dependencies: { hono: "4", "acme-internal-billing": "1" }, devDependencies: { wrangler: "4" } }));
-mkdirSync(join(work, "src"));
-writeFileSync(join(work, "src", "worker.ts"), "export default {};\n");
 // user(전역) 서버 1개 + 사용자가 끈 서버 1개. 카탈로그 이름은 꺼 두어 설치 제안 경로를 따로 본다.
 writeFileSync(
 	join(agentDir, "mcp.json"),
@@ -171,7 +166,7 @@ writeFileSync(
 );
 
 // ---------------------------------------------------------------------------
-// fake provider + 결정적 JEV
+// fake provider
 // ---------------------------------------------------------------------------
 const usage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 type ProviderContext = { systemPrompt?: unknown; messages: unknown[]; tools?: Array<{ name: string; description?: string; parameters?: unknown }> };
@@ -209,39 +204,8 @@ function fakeStream(steps: Step[]) {
 	};
 }
 
-type Need = "needed" | "not-needed" | "unknown";
-type JudgeState = { request: string; project: string; servers: Array<{ id: string; name: string }> };
-const judgeCalls: Array<{ request: string; project: string; servers: string[] }> = [];
-type JudgeFactory = () => Promise<{ judge: (request: { state: JudgeState }) => Promise<unknown> }>;
-function judgeBy(decide: (request: string, server: string) => Need, fail: { on: boolean } = { on: false }): JudgeFactory {
-	return async () => ({
-		judge: async (request: { state: JudgeState }) => {
-			judgeCalls.push({ request: request.state.request, project: request.state.project, servers: request.state.servers.map(server => server.name) });
-			if (fail.on) throw new Error("judge provider unavailable");
-			const answers: Record<string, { type: "choice"; choice: string }> = {};
-			for (const server of request.state.servers) {
-				answers[server.id] = { type: "choice", choice: decide(request.state.request, server.name) };
-				answers[`${server.id}_scope`] = { type: "choice", choice: server.name === "cloudflare-docs" ? "project" : "user" };
-			}
-			return { answers };
-		},
-	});
-}
-const byRequest = (request: string, server: string): Need => {
-	if (/figma|피그마|design/i.test(request) && server === "figma-stub") return "needed";
-	if (/Workers/.test(request) && server === "cloudflare-docs") return "needed";
-	if (/broken/.test(request) && server === "broken-stub") return "needed";
-	if (/slow/.test(request) && server === "slow-stub") return "needed";
-	return "not-needed";
-};
-// 검증 대상 core 사본의 실제 판정·설정 모듈(native-only 게이트 확인용). 판정 호출은 하지 않는다.
-const coreJudgment = async () => ({
-	judgment: await import(`${CORE}/judgment/index.ts`),
-	settings: await import(`${CORE}/config/settings.ts`),
-});
-
 // 프로세스 Settings 싱글턴 대신 세션마다 격리 설정을 넘긴다(같은 프로세스에서 all/per-request를 비교).
-async function open(options: { selection: "all" | "per-request"; judge?: JudgeFactory; native?: boolean; hasUI?: boolean; mcpManager?: unknown; launch?: boolean }) {
+async function open(options: { selection: "all" | "per-request"; hasUI?: boolean; mcpManager?: unknown; launch?: boolean }) {
 	return createAgentSession({
 		cwd: work,
 		agentDir,
@@ -254,7 +218,7 @@ async function open(options: { selection: "all" | "per-request"; judge?: JudgeFa
 		getApiKey: () => "example",
 		hasUI: options.hasUI ?? false,
 		disableExtensionDiscovery: true,
-		extensions: [createMcpSelection(options.native ? { agentDir, loadCore: coreJudgment } : { agentDir, resolveJudge: options.judge })],
+		extensions: [createMcpSelection({ agentDir })],
 		enableLsp: false,
 		skipPythonPreflight: true,
 		skills: [],
@@ -325,7 +289,7 @@ const evidence: Record<string, unknown> = {};
 
 // [0] 기준선: selection all(기본)은 활성 서버를 시작 시 전부 연결 시도한다.
 {
-	const all = await open({ selection: "all", judge: judgeBy(byRequest) });
+	const all = await open({ selection: "all" });
 	const [seen] = await turn(all.session, "README 오타만 고쳐줘");
 	await until(() => spawned().length >= 5);
 	evidence.allSpawned = [...spawned()].sort();
@@ -344,7 +308,7 @@ writeFileSync(spawnLog, "");
 
 // [1-7] per-request, 비UI 경로(loader).
 if (liveMountNotices) {
-	const controls = await open({ selection: "per-request", judge: judgeBy(byRequest), launch: true });
+	const controls = await open({ selection: "per-request", launch: true });
 	try {
 		assert.ok(controls.mcpManager, "the session has MCP, so o2ctl mcp is registered");
 		const bash = controls.session.getToolByName("bash");
@@ -365,16 +329,15 @@ if (liveMountNotices) {
 	}
 }
 
-const a = await open({ selection: "per-request", judge: judgeBy(byRequest) });
+const a = await open({ selection: "per-request" });
 check("[1] 시작 직후 per-request는 MCP 프로세스를 하나도 띄우지 않는다", spawned().length === 0, spawned());
 const [unrelated] = await turn(a.session, "README 오타만 고쳐줘");
 evidence.unrelatedMcpNames = mcpNames(unrelated);
 evidence.unrelatedPromptBytes = promptBytes(unrelated!);
 check("[2] 무관한 요청: 연결 0, provider 요청의 MCP schema/catalog 0", spawned().length === 0 && mcpNames(unrelated).length === 0, { spawned: spawned(), names: mcpNames(unrelated) });
-check("[2b] unrelated request makes no JEV call", judgeCalls.length === 0, judgeCalls);
 
 // 관련 요청: 선택 서버만 실제 spawn → 같은 턴 provider 요청에 그 장치만 → 실제 tool 호출 결과.
-const [relevant, afterTool] = await turn(a.session, "figma 시안 노드를 읽어서 버튼 색을 맞춰줘", [
+const [relevant, afterTool] = await turn(a.session, "figma-stub 시안 노드를 읽어서 버튼 색을 맞춰줘", [
 	{ tool: c => {
 		const name = mcpNames(c).find(name => name.includes("figma"));
 		assert.ok(name, "the selected tool is present in the provider request");
@@ -407,27 +370,19 @@ check(
 	{ selected: a.mcpManager.isSelectionConnected("figma-stub"), names: mcpNames(afterManual) },
 );
 
-// 꺼진 서버·미설치 카탈로그: 자동 연결·설치 0, 프로젝트 단서로 고른 범위의 명령과 공식 출처 안내만.
+// 꺼진 서버·미설치 카탈로그: 자동 연결·설치 0, 설치 명령 선택지와 공식 출처 안내만.
 const figmaSpawns = count("figma-stub");
 const [installTurn] = await turn(a.session, "cloudflare-docs 와 off-stub 공식 문서 확인해줘");
 evidence.installNotice = selectionNotice(installTurn);
-const project = judgeCalls.at(-1)?.project ?? "";
-evidence.projectCue = project;
 check("[5a] 꺼진·미설치 서버는 spawn 0", count("off-stub") === 0 && count("figma-stub") === figmaSpawns && spawned().length === figmaSpawns, spawned());
 check(
 	"[5b] explicit uninstalled catalog entry shows manual installation choices and source only",
 	evidence.installNotice.includes("`cloudflare-docs`") &&
-		evidence.installNotice.includes("--scope project --url https://docs.mcp.cloudflare.com/mcp") &&
+		evidence.installNotice.includes("--scope user --url https://docs.mcp.cloudflare.com/mcp") && evidence.installNotice.includes("--scope project --url https://docs.mcp.cloudflare.com/mcp") &&
 		evidence.installNotice.includes("https://github.com/cloudflare/mcp-server-cloudflare"),
 	evidence.installNotice,
 );
 check("[5c] 요청에 이름이 나온 꺼진 서버는 /mcp enable 수동 경로를 보인다", String(evidence.installNotice).includes("/mcp enable off-stub"), evidence.installNotice);
-check(
-	"[5d] 프로젝트 단서는 종류·공개 프레임워크만(사내 패키지명·파일명 없음)",
-	project.includes("wrangler config") && project.includes("hono") && !project.includes("acme") && !project.includes("worker.ts"),
-	project,
-);
-
 // 실제 연결 실패: '연결됨'으로 보고하지 않고, 후보에서 빠져 자동 재시도하지 않으며, 수동 재연결은 동작한다.
 const [brokenTurn] = await turn(a.session, "broken-stub 도구로 확인해줘");
 evidence.brokenNotice = selectionNotice(brokenTurn);
@@ -436,11 +391,11 @@ check(
 	count("broken-stub") === 1 && evidence.brokenNotice.includes("연결 실패: `broken-stub`") && !evidence.brokenNotice.includes("연결됨: `broken-stub`"),
 	{ spawned: spawned(), notice: evidence.brokenNotice },
 );
-await turn(a.session, "broken 도구로 다시 확인");
+await turn(a.session, "broken-stub 도구로 다시 확인");
 check(
 	"[6b] 실패한 서버는 다음 요청에서 자동 재선택·재시도되지 않는다",
-	count("broken-stub") === 1 && !(judgeCalls.at(-1)?.servers ?? []).includes("broken-stub"),
-	{ spawned: spawned(), servers: judgeCalls.at(-1)?.servers },
+	count("broken-stub") === 1,
+	{ spawned: spawned() },
 );
 const brokenManual = await a.mcpManager.reconnectServer("broken-stub", { manual: true });
 // 수동 재연결은 기존 core reconnect 의미(내부 재시도 포함)를 그대로 쓴다. 선택 기능은 재시도를 더하지 않는다.
@@ -469,7 +424,7 @@ check(
 
 // [8] child: 부모 manager를 재사용하지만 선택·연결·해제를 하지 않는다.
 const beforeChild = spawned().length;
-const child = await open({ selection: "per-request", judge: judgeBy(() => "needed"), mcpManager: a.mcpManager });
+const child = await open({ selection: "per-request", mcpManager: a.mcpManager });
 await turn(child.session, "docs-stub 로 문서 검색해줘");
 await child.session.dispose();
 check(
@@ -478,21 +433,14 @@ check(
 	{ spawned: spawned(), connected: a.mcpManager.getConnectedServers() },
 );
 
-// [9] 다른 top-level 세션(UI 지연 discovery 경로): 자기 manager, 연결 0에서 시작. JEV 실패는 새 연결 0 + 명시.
-const failing = { on: true };
-const b = await open({ selection: "per-request", judge: judgeBy(byRequest, failing), hasUI: true });
+// [9] 다른 top-level 세션(UI 지연 discovery 경로): 자기 manager, 연결 0에서 시작. 이름이 없는 요청은 연결하지 않는다.
+const b = await open({ selection: "per-request", hasUI: true });
 const beforeB = spawned().length;
-const [failedTurn] = await turn(b.session, "figma 시안 읽어줘");
-evidence.failureNotice = selectionNotice(failedTurn);
+const [failedTurn] = await turn(b.session, "테스트만 돌려줘");
 check("[9a] 세션 격리: 새 세션 manager는 A의 연결을 공유하지 않는다", b.mcpManager !== a.mcpManager && b.mcpManager.getConnectedServers().length === 0, b.mcpManager?.getConnectedServers());
-check(
-	"[9b] JEV 실패: 새 spawn 0, schema 0, 실패 상태 명시",
-	spawned().length === beforeB && mcpNames(failedTurn).length === 0 && evidence.failureNotice.includes("JEV 판정 불가"),
-	{ spawned: spawned(), notice: evidence.failureNotice },
-);
+check("[9b] 이름이 없는 요청: 새 spawn 0, schema 0", spawned().length === beforeB && mcpNames(failedTurn).length === 0, { spawned: spawned() });
 
-// [10] 수동 우회: /mcp reconnect(manual)는 deferred 서버를 바로 연결하고, 정상 판정이 not-needed여도 노출을 유지한다.
-failing.on = false;
+// [10] 수동 우회: /mcp reconnect(manual)는 deferred 서버를 바로 연결하고, 이름이 없는 요청에서도 노출을 유지한다.
 const manualPending = b.mcpManager.reconnectServer("docs-stub", { manual: true });
 await b.mcpManager.connectDeferred(["docs-stub"], new AbortController().signal);
 const manual = await manualPending;
@@ -514,38 +462,56 @@ check("[10] 수동 연결 뒤 무관한 요청에서도 노출되고 실제 도�
 	manual !== null && count("docs-stub") === 1 && Boolean(docsWorked), { spawned: spawned(), names: mcpNames(manualTurn), docsWorked });
 
 // [11] handshake 중 세션 dispose: 소유 manager가 정리되고 고아 stub이 남지 않는다.
-const c = await open({ selection: "per-request", judge: judgeBy(byRequest) });
+const c = await open({ selection: "per-request" });
 const beforeDispose = handshakes().length;
 const disposing = turn(c.session, "slow-stub 도구로 처리해줘").catch(() => []);
 assert.ok(await until(() => handshakes().length > beforeDispose), "the slow initialize request started");
 const disposedPid = Number(handshakes().at(-1)?.split(" ")[1]);
-await c.session.dispose();
-await c.mcpManager?.disconnectAll();
-await disposing;
-const disposedGone = await until(() => !alive(disposedPid));
-check("[11] handshake 중 dispose: 늦은 연결 없음·stub 프로세스 종료", disposedGone && c.mcpManager.getConnectedServers().length === 0, { disposedGone, connected: c.mcpManager.getConnectedServers() });
-
-// [12] 기본 판정기(실제 core judgment 모듈): judge 역할 첫 후보가 native가 아니면 판정하지 않고 연결 0.
-const d = await open({ selection: "per-request", native: true });
-const beforeD = spawned().length;
-const [nativeTurn] = await turn(d.session, "figma 시안 읽어줘");
-evidence.nativeNotice = selectionNotice(nativeTurn);
-check(
-	"[12] native JEV 없는 설정: chat/세션 fallback 없이 판정 불가 명시·새 spawn 0",
-	evidence.nativeNotice.includes("judge 역할 첫 후보가 native JEV가 아님") && spawned().length === beforeD,
-	{ notice: evidence.nativeNotice, spawned: spawned() },
-);
-
-evidence.judgeInputs = judgeCalls;
-check(
-	"[13] JEV 입력에 command·args·경로·사내 패키지명이 없다",
-	!JSON.stringify(judgeCalls).includes("stub-mcp") && !JSON.stringify(judgeCalls).includes(fixtureRoot.replace(/\\/g, "\\\\")) && !JSON.stringify(judgeCalls).includes("acme"),
-	judgeCalls,
-);
+let disposedGone = false;
+let disposedConnected: string[] = [];
+try {
+	await c.session.dispose();
+	await disposing;
+	disposedGone = await until(() => !alive(disposedPid));
+	// 늦은 initialize 응답(4초) 시점이 지난 뒤에도 연결이 없어야 한다. 정리는 이 확인 뒤(finally)에 한다.
+	await Bun.sleep(4500);
+	disposedConnected = c.mcpManager?.getConnectedServers() ?? [];
+} finally {
+	await c.mcpManager?.disconnectAll();
+}
+check("[11] handshake 중 dispose: 늦은 연결 없음·stub 프로세스 종료(disconnectAll 이전에 확인)", disposedGone && disposedConnected.length === 0 && !alive(disposedPid), { disposedGone, connected: disposedConnected });
 
 check("[6d] 수동 재시도 뒤 실패 서버가 끝없이 다시 spawn되지 않는다", count("broken-stub") === brokenAfterManual, { before: brokenAfterManual, now: count("broken-stub") });
 
-for (const created of [d, b, a]) {
+// [14] edit-lessons: tool_result additionalContext가 실제 AgentSession에서 모델 요청에 정확히 한 번 들어간다.
+{
+	const { createEditLessons } = await import(resolve(import.meta.dir, "../agent/extensions/edit-lessons.ts").replace(/\\/g, "/"));
+	const lessonFactory = (pi: { on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => void }) => {
+		const wrapped = { ...pi, on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+			pi.on(name, (event, ctx) => handler(event, Object.create(ctx as object, {
+				memory: { value: { search: async () => ({ items: [{ id: "uniquelesson1", content: "lesson-target.txt 고유 교훈", source: "coding-agent-learn", score: 1 }] }) } },
+			}))) };
+		return createEditLessons()(wrapped as never);
+	};
+	const lesson = await createAgentSession({
+		cwd: work, agentDir, settings: Settings.isolated({ "mcp.selection": "all", ...(hostedMcp && { "tools.commands": true, "mcp.shared": false }) }),
+		model, getApiKey: () => "example", hasUI: false, disableExtensionDiscovery: true, extensions: [lessonFactory as never],
+		enableLsp: false, skipPythonPreflight: true, skills: [], rules: [], contextFiles: [],
+	});
+	const occurrences = (context: ProviderContext | undefined) => (JSON.stringify(context?.messages ?? []).match(/memory:\/\/uniquelesson1/g) ?? []).length;
+	const calls = await turn(lesson.session, "lesson-target.txt 를 만들어줘", [
+		{ tool: () => ({ name: "write", args: { path: join(work, "lesson-target.txt"), content: "x" } }) },
+		{},
+	]);
+	const next = await turn(lesson.session, "한 번 더 확인해줘");
+	check("[14] edit-lessons 교훈이 tool_result 뒤 다음 provider 요청에 정확히 한 번 들어가고 이후 요청에 다시 붙지 않는다",
+		occurrences(calls[0]) === 0 && occurrences(calls[1]) === 1 && occurrences(next.at(-1)) === 1,
+		{ first: occurrences(calls[0]), second: occurrences(calls[1]), later: occurrences(next.at(-1)) });
+	await lesson.session.dispose();
+	await lesson.mcpManager?.disconnectAll();
+}
+
+for (const created of [b, a]) {
 	await created.session.dispose();
 	await created.mcpManager?.disconnectAll();
 }

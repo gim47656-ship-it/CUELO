@@ -15,7 +15,9 @@ async function editAfterRestore(content: string | Array<{ type: "text"; text: st
     memory: { search: async () => ({ items }) },
   };
   handlers.session_start!.forEach((handler) => handler({}, ctx));
-  const result = await handlers.tool_call![0]!({ type: "tool_call", toolName: "edit", toolCallId: "t", input: { path: "x.ts" } }, ctx) as { additionalContext?: string } | undefined;
+  await handlers.tool_call![0]!({ type: "tool_call", toolName: "edit", toolCallId: "t", input: { path: "x.ts" } }, ctx);
+  await Bun.sleep(10);
+  const result = handlers.tool_result![0]!({ type: "tool_result", toolName: "edit", toolCallId: "t", input: {}, content: [], isError: false }, ctx) as { additionalContext?: string } | undefined;
   return result?.additionalContext;
 }
 

@@ -169,16 +169,6 @@ function fakeStream(steps: Step[], seen: ProviderContext[]) {
 		return stream;
 	};
 }
-// 판정 실패 스위치: 켜면 판정기가 실패해 선택 확장이 결정 없이 돌아온다(기존 노출 유지 경로).
-const judgeFails = { on: false };
-let judgeCalls = 0;
-const notNeeded = async () => ({
-	judge: async (request: { state: { servers: Array<{ id: string }> } }) => {
-		judgeCalls++;
-		if (judgeFails.on) throw new Error("judge provider unavailable");
-		return { answers: Object.fromEntries(request.state.servers.map(server => [server.id, { type: "choice", choice: "not-needed" }])) };
-	},
-});
 
 async function open(options: { settings?: Record<string, unknown>; enableMCP?: boolean; mcpManager?: unknown } = {}) {
 	return createAgentSession({
@@ -189,7 +179,7 @@ async function open(options: { settings?: Record<string, unknown>; enableMCP?: b
 		getApiKey: () => "example",
 		hasUI: false,
 		disableExtensionDiscovery: true,
-		extensions: [createMcpSelection({ agentDir, resolveJudge: notNeeded })],
+		extensions: [createMcpSelection({ agentDir })],
 		enableLsp: false,
 		skipPythonPreflight: true,
 		skills: [],
@@ -281,19 +271,11 @@ check("[1g] expected cold starts and exactly one tools/call", count("spawn data-
 check("[1h] 같은 턴 다음 provider 요청에도 data-stub 도구 0(연결 refresh가 노출하지 않는다)", mcpNames(second).length === 0, mcpNames(second));
 check("[1i] 코드가 출력하지 않은 원문(40행 PAYLOAD)은 대화에 들어가지 않는다", !JSON.stringify(second?.messages).includes("PAYLOAD-data-stub"), out1);
 
-// [2a] 다음 요청이 그 서버와 관련돼 판정을 부르지만 판정이 실패하면 선택은 기존 노출을 그대로 둔다. eval 연결이 노출을 켰다면
-// 여기서 모델에 새어 나간다(연결 refresh 경합 회귀).
-judgeFails.on = true;
-const judgedBefore = judgeCalls;
-const [failedJudge] = await plainTurn(a.session, "table rows 정리 방법만 알려줘");
-judgeFails.on = false;
-evidence.judgeFailureTurnMcpNames = mcpNames(failedJudge);
-evidence.judgeFailureTurnTools = (failedJudge?.tools ?? []).map(tool => tool.name);
-check(
-	"[2a] 판정 실패 요청에서도 eval이 연결한 서버 도구는 provider 요청에 없다",
-	judgeCalls > judgedBefore && mcpNames(failedJudge).length === 0,
-	{ judged: judgeCalls - judgedBefore, names: mcpNames(failedJudge) },
-);
+// [2a] 다음 요청이 그 서버와 관련된 말을 해도, 이름을 부르지 않았으면 선택은 eval 연결을 노출하지 않는다(연결 refresh 경합 회귀).
+const [related] = await plainTurn(a.session, "table rows 정리 방법만 알려줘");
+evidence.relatedTurnMcpNames = mcpNames(related);
+evidence.relatedTurnTools = (related?.tools ?? []).map(tool => tool.name);
+check("[2a] 관련 요청에서도 eval이 연결한 서버 도구는 provider 요청에 없다", mcpNames(related).length === 0, { names: mcpNames(related) });
 
 // [2] 다음 무관 요청: 선택이 그 서버를 노출하지 않는다(연결은 유지, 재spawn 없음).
 const [next] = await plainTurn(a.session, "테스트만 돌려줘");

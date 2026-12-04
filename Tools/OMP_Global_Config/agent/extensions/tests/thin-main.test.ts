@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolResultMessage } from "@oh-my-pi/pi-ai";
@@ -16,13 +15,11 @@ import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledg
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 const previousThinMain = process.env.OMP_THIN_MAIN;
-const previousVerifierPolicy = process.env.OMP_VERIFIER_POLICY;
 let testAgentDir: string;
 beforeEach(() => {
   testAgentDir = mkdtempSync(join(tmpdir(), "thin-main-agent-"));
   process.env.PI_CODING_AGENT_DIR = testAgentDir;
   delete process.env.OMP_THIN_MAIN;
-  delete process.env.OMP_VERIFIER_POLICY;
   refreshDirsFromEnv();
 });
 afterEach(() => {
@@ -30,8 +27,6 @@ afterEach(() => {
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   if (previousThinMain === undefined) delete process.env.OMP_THIN_MAIN;
   else process.env.OMP_THIN_MAIN = previousThinMain;
-  if (previousVerifierPolicy === undefined) delete process.env.OMP_VERIFIER_POLICY;
-  else process.env.OMP_VERIFIER_POLICY = previousVerifierPolicy;
   refreshDirsFromEnv();
   rmSync(testAgentDir, { recursive: true, force: true });
 });
@@ -47,6 +42,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
   let resultHook!: (event: unknown, ctx: ExtensionContext) => { content: { text: string }[]; isError: boolean } | undefined;
   let inputHook!: (event: unknown, ctx: ExtensionContext) => Promise<{ action: string } | undefined>;
   let startHook!: (event: { systemPrompt: string[] }, ctx: ExtensionContext) => { systemPrompt: string[] } | undefined;
+  const sessionHooks = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
   const notices: string[] = [];
   const ctx = {
     cwd, sessionManager: manager, agent: maker ? { kind: "sub", name: "maker", parentId: "Main" } : { kind: "main", name: "main" },
@@ -59,6 +55,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
       if (name === "tool_result") resultHook = callback;
       if (name === "input") inputHook = callback;
       if (name === "before_agent_start") startHook = callback;
+      if (name === "session_tree" || name === "session_switch") sessionHooks.set(name, callback);
     },
     appendEntry: (type: string, data: unknown) => { manager.appendCustomEntry(type, data); },
   } as unknown as ExtensionAPI);
@@ -66,6 +63,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
     notices, command: (args: string, name = "thin-main") => commands.get(name)?.(args, ctx),
     input: (text: string, source = "rpc") => inputHook({ text, source }, ctx),
     start: () => startHook({ systemPrompt: ["base"] }, ctx)?.systemPrompt.at(-1),
+    sessionEvent: (name: "session_tree" | "session_switch") => sessionHooks.get(name)?.({ type: name }, ctx),
     async call(toolName: string, input: unknown = {}, parentToolCallId?: string, sessionManager = manager) {
       const event = { toolName, toolCallId: parentToolCallId ? "nested-call" : "mock-call", parentToolCallId, input };
       const result = await hook(event, sessionManager === manager ? ctx : { ...ctx, sessionManager });
@@ -80,46 +78,150 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
 }
 
 const lines = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => `export const v${i} = ${i + offset};\n`).join("");
+const gatedLines = (count: number, offset = 0) => `${lines(count, offset)}export const stop = () => process.kill(${offset + 1});\n`;
 
-test("Main OFF is unchanged; ON uses the current diff and persists across disk reload", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-main-")));
+test("ordinary Main edit and Maker yield skip unnecessary Git probes", async () => {
+  const cwd = join(testAgentDir, "git-count");
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  const parentFile = join(testAgentDir, "git-main.jsonl");
+  const parent = await SessionManager.open(parentFile, testAgentDir, undefined, { initialCwd: cwd });
+  await parent.ensureOnDisk();
+  const child = await SessionManager.open(join(testAgentDir, "git-maker.jsonl"), testAgentDir, undefined, { initialCwd: cwd, parentSession: parentFile });
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts\nISOLATED: yes", attribution: "agent", timestamp: Date.now() });
+  const main = harness(cwd, parent);
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("read")).toBeUndefined();
+  const branch = spyOn(child, "getBranch");
   try {
-    const cwd = join(dir, "work");
-    mkdirSync(cwd);
-    git(cwd, "init", "-q");
-    const path = join(cwd, "demo.ts");
-    const transcript = join(dir, "main.jsonl");
-    const manager = await SessionManager.open(transcript, dir, undefined, { initialCwd: cwd });
-    const main = harness(cwd, manager);
-    await main.command("off");
-    writeFileSync(path, lines(50));
-    expect(await main.call("edit", { path: "demo.ts" })).toBeUndefined();
-    expect(await main.input("/thin-main on", "extension")).toBeUndefined();
-    expect(await main.call("edit", { path: "demo.ts" })).toBeUndefined();
-    expect(await main.input("/thin-main on")).toEqual({ action: "handled" });
-    expect(main.notices.at(-1)).toContain("ON");
-    writeFileSync(path, lines(49));
-    expect(await main.call("edit", { path: "demo.ts" })).toBeUndefined();
-    writeFileSync(path, lines(50));
-    expect((await main.call("write", { path: "demo.ts" }))?.reason).toContain("Dispatch a Maker");
-    expect((await main.call("ast_edit"))?.block).toBe(true);
-    expect((await main.call("resolve"))?.block).toBe(true);
-    expect((await main.call("bash", { command: "printf x > demo.ts" }))?.block).toBe(true);
-    expect((await main.call("eval", { code: 'Path("demo.ts").write_text("x")' }))?.block).toBe(true);
-    expect(await main.call("bash", { command: "git diff --stat && bun test scoped.test.ts" })).toBeUndefined();
-    for (const command of ["git status --short 2>/dev/null", "git status --short 2>&1", "awk '$1 > 5' sample", "bun test scoped.test.ts | tee log"]) {
-      expect(await main.call("bash", { command })).toBeUndefined();
-    }
-    expect((await main.call("bash", { command: "printf x | tee demo.ts" }))?.block).toBe(true);
-    expect(await main.call("write", { path: "agent://maker" })).toBeUndefined();
-    expect(await main.call("git_finalize")).toBeUndefined();
-    await manager.ensureOnDisk();
-    const reopened = await SessionManager.open(transcript, dir, undefined, { throwIfMissing: true });
-    const reloaded = harness(cwd, reopened);
-    expect((await reloaded.call("edit"))?.block).toBe(true);
-    await reloaded.command("off");
-    expect(await reloaded.call("edit")).toBeUndefined();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(await maker.call("read")).toBeUndefined();
+    expect(branch).not.toHaveBeenCalled();
+  } finally {
+    branch.mockRestore();
+  }
+  writeFileSync(join(cwd, "owned.ts"), lines(60));
+  const spawn = spyOn(Bun, "spawn");
+  const gitCalls = () => spawn.mock.calls.filter(([cmd]) => Array.isArray(cmd) && cmd[0] === "git").length;
+  try {
+    const edit = await main.call("edit", { input: "[owned.ts#ABCD]\nPUT >1:\n+export const extra = 1;" });
+    const editCalls = gitCalls();
+    spawn.mockClear();
+    const yielded = await maker.call("yield", { data: {} });
+    const yieldCalls = gitCalls();
+    console.log(`Thin Main Git calls: edit=${editCalls}, yield=${yieldCalls}`);
+    expect(edit).toBeUndefined();
+    expect(editCalls).toBe(0);
+    expect(yielded).toBeUndefined();
+    expect(yieldCalls).toBe(7);
+  } finally {
+    spawn.mockRestore();
+  }
+});
+
+test.each(["session_tree", "session_switch"] as const)("%s reloads the Maker baseline from the active branch", async (event) => {
+  const cwd = realpathSync(testAgentDir);
+  git(cwd, "init", "-q");
+  process.env.OMP_THIN_MAIN = "1";
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("read")).toBeUndefined();
+  writeFileSync(join(cwd, "owned.ts"), gatedLines(2));
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+  const result = await spawnExec()("git", ["hash-object", "owned.ts"], { cwd });
+  expect(result.code).toBe(0);
+  child.appendCustomEntry("thin-main-maker-baseline", { root: cwd, files: [["owned.ts", result.stdout.trim()]] });
+  maker.sessionEvent(event);
+  expect(await maker.call("yield", { data: {} })).toBeUndefined();
+});
+
+test.each([true, false])("Maker cannot claim finished code as its pre-write baseline (started outside Git: %s)", async (startedOutsideGit) => {
+  const cwd = realpathSync(testAgentDir);
+  process.env.OMP_THIN_MAIN = "1";
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts\nHIGH_RISK: yes", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  if (startedOutsideGit) expect(await maker.call("bash", { command: "git init -q" })).toBeUndefined();
+  git(cwd, "init", "-q");
+  writeFileSync(join(cwd, "owned.ts"), "export const value = 1;\n");
+  if (startedOutsideGit) expect(await maker.call("read")).toBeUndefined();
+  const yielded = await maker.call("yield", { data: {} });
+  expect(yielded?.reason).toContain('files:["owned.ts"]');
+  expect(yielded?.reason).toContain("highRisk:true");
+  expect(await maker.call("read")).toBeUndefined();
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain('files:["owned.ts"]');
+  const gitDir = join(cwd, ".git"), parked = join(cwd, "parked-git-dir");
+  renameSync(gitDir, parked);
+  try {
+    expect((await maker.call("yield", { data: {} }))?.reason).toContain("Maker worktree is no longer available");
+  } finally {
+    renameSync(parked, gitDir);
+  }
+});
+
+test("Maker completion checks owned changes through a symlink spelling of cwd", async () => {
+  const root = join(realpathSync(testAgentDir), "repo"), alias = join(testAgentDir, "alias");
+  mkdirSync(root);
+  git(root, "init", "-q");
+  symlinkSync(root, alias, "junction");
+  process.env.OMP_THIN_MAIN = "1";
+  const child = SessionManager.inMemory(alias);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(alias, child, true);
+  expect(await maker.call("read")).toBeUndefined();
+  writeFileSync(join(alias, "owned.ts"), gatedLines(2));
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain('files:["owned.ts"]');
+});
+
+test("a resumed Maker retains the old code-only baseline inventory", async () => {
+  const cwd = realpathSync(testAgentDir);
+  git(cwd, "init", "-q");
+  writeFileSync(join(cwd, "owned.test.ts"), 'test.skip("fixture", () => {});\n');
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.test.ts,owned.ts", attribution: "agent", timestamp: Date.now() });
+  child.appendCustomEntry("thin-main-maker-baseline", { root: cwd, files: [] });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("yield", { data: {} })).toBeUndefined();
+  writeFileSync(join(cwd, "owned.ts"), gatedLines(2));
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain('files:["owned.ts"]');
+});
+
+test("an unversioned Maker baseline still checks test blobs it actually recorded", async () => {
+  const cwd = realpathSync(testAgentDir);
+  git(cwd, "init", "-q");
+  const path = "owned.test.ts";
+  writeFileSync(join(cwd, path), 'test("fixture", () => {});\n');
+  const result = await spawnExec()("git", ["hash-object", path], { cwd });
+  expect(result.code).toBe(0);
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${path}`, attribution: "agent", timestamp: Date.now() });
+  child.appendCustomEntry("thin-main-maker-baseline", { root: cwd, files: [[path, result.stdout.trim()]] });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("yield", { data: {} })).toBeUndefined();
+  writeFileSync(join(cwd, path), 'test.skip("fixture", () => {});\n');
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain(`files:["${path}"]`);
+});
+
+test("Main off disables the guard and RPC on aliases small across disk reload", async () => {
+  const cwd = testAgentDir;
+  const transcript = join(cwd, "main.jsonl");
+  const manager = await SessionManager.open(transcript, cwd, undefined, { initialCwd: cwd });
+  const main = harness(cwd, manager);
+  await main.command("off");
+  expect(main.start()).toBeUndefined();
+  expect(await main.input("/thin-main on", "extension")).toBeUndefined();
+  const child = await SessionManager.open(join(cwd, "child.jsonl"), cwd, undefined, { parentSession: transcript });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("write", { path: "unowned.ts" })).toBeUndefined();
+  expect(await maker.call("yield", { data: {} })).toBeUndefined();
+  expect(await main.input("/thin-main on")).toEqual({ action: "handled" });
+  expect(main.notices.at(-1)).toContain("SMALL");
+  const reopened = await SessionManager.open(transcript, cwd, undefined, { throwIfMissing: true });
+  const reloaded = harness(cwd, reopened);
+  await reloaded.command("status");
+  expect(reloaded.notices.at(-1)).toContain("SMALL");
+  expect(await reloaded.call("edit")).toBeUndefined();
 });
 
 test("default strict denies the first filesystem write without a Git worktree and preserves coordinator tools", async () => {
@@ -179,19 +281,19 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect((await main.call("edit"))?.block).toBe(true);
     const note = main.start() ?? "";
     expect(note.length).toBeLessThan(1500);
-    for (const term of ["STRICT", "ordered steps", "NORMAL_DEEPSEEK", "NORMAL_SONNET", "HARD_CODE_SOL", "NORMAL_SOL", "HARD_ASTRA", "NORMAL_ASTRA", "NORMAL_OPUS", "OWNED_PATHS", "authoring Maker"]) {
+    for (const term of ["STRICT", "ordered steps", "NORMAL_DEEPSEEK", "NORMAL_SONNET", "HARD_CODE_SOL", "NORMAL_SOL", "HARD_ASTRA", "authoring Maker"]) {
       expect(note).toContain(term);
     }
     expect(harness(dir, manager, true).start()).toBeUndefined();
     await main.command("on");
-    expect(main.start()).toContain("Thin Main is ON.");
-    expect(main.start()).not.toContain("NORMAL_ASTRA");
+    expect(main.start()).toContain("do ordinary single tasks yourself");
+    expect(note).not.toContain("Also dispatch a separate Verifier");
     await main.command("off");
     expect(main.start()).toBeUndefined();
     expect(await main.call("edit")).toBeUndefined();
     process.env.OMP_THIN_MAIN = "1";
     const legacy = await SessionManager.open(join(dir, "legacy.jsonl"), dir, undefined, { initialCwd: dir });
-    expect(harness(dir, legacy).start()).toContain("Thin Main is ON.");
+    expect(harness(dir, legacy).start()).toBe("Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence.");
   } finally {
     if (prior === undefined) delete process.env.OMP_THIN_MAIN;
     else process.env.OMP_THIN_MAIN = prior;
@@ -199,38 +301,23 @@ test("environment strict opts in and injects bounded guidance only into strict M
   }
 });
 
-test("Verifier selector overrides Main guidance only, persists, and rejects unknown commands", async () => {
-  const file = join(testAgentDir, "verifier-main.jsonl");
+test.each([true, "small", "strict"] as const)("restores stored mode %s and ignores a retired Verifier entry", async (mode) => {
+  const file = join(testAgentDir, "legacy-main.jsonl");
   const manager = await SessionManager.open(file, testAgentDir);
-  const main = harness(testAgentDir, manager);
-  const gated = main.start()!;
-  const hash = (note: string) => createHash("sha256").update(note).digest("hex");
-  // SMALL follows the 2026-12-02 decision; STRICT and ON retain their frozen guidance.
-  expect(hash(gated)).toBe("902cd1bfa70cc4149f1eee78ab253f6a4e3d03fc2e289dd5b1b4bef2f177d858");
-  await main.command("strict");
-  expect(hash(main.start()!)).toBe("2e2c63fd9e43f14660822d67526cdee77587e5014b2523de94af0332625b87fb");
-  await main.command("on");
-  expect(hash(main.start()!)).toBe("e00b54e3f2a49d7b1634a33e23b2700073a73b3e5ac47de1a95cce1a775e22f0");
-  await main.command("small");
-  expect(gated).toContain("Also dispatch a separate Verifier:");
-  process.env.OMP_VERIFIER_POLICY = "conditional";
-  const conditional = main.start()!;
-  for (const word of ["unverified acceptance condition", "integration risk", "HIGH_RISK: yes", "trust-boundary", "external side effect", "compatibility-breaking"]) {
-    expect(conditional).toContain(word);
-  }
-  expect(harness(testAgentDir, manager, true).start()).toBeUndefined();
-  expect(await harness(testAgentDir, manager, true).input("/verifier-policy gated")).toBeUndefined();
-  expect(await main.input("/verifier-policy gated", "extension")).toBeUndefined();
-  expect(await main.input("/verifier-policy gated")).toEqual({ action: "handled" });
-  expect(main.start()).toBe(gated);
-  await main.command("unknown", "verifier-policy");
-  expect(main.notices.at(-1)).toContain("Usage:");
-  expect(main.start()).toBe(gated);
+  manager.appendCustomEntry("thin-main-mode", mode);
+  manager.appendCustomEntry("thin-main-verifier-policy", "conditional");
+  await manager.ensureOnDisk();
   const reopened = await SessionManager.open(file, testAgentDir, undefined, { throwIfMissing: true });
-  expect(harness(testAgentDir, reopened).start()).toBe(gated);
-  await main.command("on");
-  await main.command("conditional", "verifier-policy");
-  expect(main.start()).toContain("unverified acceptance condition");
+  const main = harness(testAgentDir, reopened);
+  expect(await main.command("conditional", "verifier-policy")).toBeUndefined();
+  expect(await main.input("/verifier-policy gated")).toBeUndefined();
+  if (mode === "strict") {
+    expect(main.start()).toContain("Thin Main is STRICT");
+    expect(await main.call("edit")).toMatchObject({ block: true });
+  } else {
+    expect(main.start()).toContain("do ordinary single tasks yourself");
+    expect(await main.call("edit")).toBeUndefined();
+  }
 });
 
 test.each(["0", "off"])("environment %s opts an unconfigured Main out of strict", async (mode) => {
@@ -251,13 +338,14 @@ test("Task Guard accepts a Verifier with only its verification report as ownersh
   expect(result).toMatchObject({ ok: true });
 });
 
-test("Maker inherits default strict from a readable parent without a mode entry", async () => {
+test("Maker inherits default small from a readable parent without a mode entry", async () => {
   const parentFile = join(testAgentDir, "main.jsonl");
   const parent = await SessionManager.open(parentFile, testAgentDir);
   await parent.ensureOnDisk();
   const child = await SessionManager.open(join(testAgentDir, "child.jsonl"), testAgentDir, undefined, { parentSession: parentFile });
   const maker = harness(testAgentDir, child, true);
   expect((await maker.call("write", { path: "unowned.ts" }))?.reason).toContain("No Maker OWNED_PATHS");
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain("No Maker OWNED_PATHS");
 });
 
 test("an unreadable parent transcript does not enable Thin Main by default", async () => {
@@ -271,7 +359,7 @@ test("an unreadable parent transcript does not enable Thin Main by default", asy
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("Maker marker and declared high-risk activate the same gate below the size threshold", async () => {
+test("Maker marker, review signal and declared high-risk activate the same gate", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-risk-")));
   const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
   process.env.OMP_CROSS_REVIEW_LEDGER = join(dir, "ledger.jsonl");
@@ -284,6 +372,7 @@ test("Maker marker and declared high-risk activate the same gate below the size 
     for (const [file, contents, declaration] of [
       ["marker.ts", 'import { rmSync } from "node:fs";\nexport const remove = (p: string) => rmSync(p, { recursive: true });\n', ""],
       ["risk.ts", "export const value = 1;\n", "\n\nHIGH_RISK: yes"],
+      ["signal.test.ts", 'test.skip("fixture", () => {});\n', ""],
     ]) {
       const child = await SessionManager.open(join(dir, `${file}.jsonl`), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
       child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${file}${declaration}`, attribution: "agent", timestamp: Date.now() });
@@ -316,14 +405,14 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
     child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts,preexisting.ts", attribution: "agent", timestamp: Date.now() });
     const ledger = join(dir, "ledger.jsonl");
     process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
-    writeFileSync(join(cwd, "preexisting.ts"), lines(55));
+    writeFileSync(join(cwd, "preexisting.ts"), gatedLines(55));
     const maker = harness(cwd, child, true);
     expect(await maker.call("read")).toBeUndefined();
     expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
-    writeFileSync(join(cwd, "sibling.ts"), lines(60));
+    writeFileSync(join(cwd, "sibling.ts"), gatedLines(60));
     expect(await maker.call("yield", { data: {} })).toBeUndefined();
     const owned = join(cwd, "owned.ts");
-    writeFileSync(owned, lines(50));
+    writeFileSync(owned, gatedLines(50));
     expect(await maker.call("yield", { error: "could not finish" })).toBeUndefined();
     expect(await maker.call("yield", { type: ["section"], data: {} })).toBeUndefined();
     expect((await maker.call("yield", { type: "result" }))?.reason).toContain('files:["owned.ts"]');
@@ -339,7 +428,7 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
     expect(proof.passable).toBe(true);
     expect(proof.findings).toMatchObject([{ severity: "blocker", file: "owned.ts" }]);
     expect(await maker.call("yield", { data: {} })).toBeUndefined();
-    writeFileSync(owned, lines(50, 1));
+    writeFileSync(owned, gatedLines(50, 1));
     expect((await maker.call("yield", { data: {} }))?.reason).toContain('Run cross_review with action:"review"');
   } finally {
     if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
@@ -398,12 +487,12 @@ test.each([
     await parent.ensureOnDisk();
     const child = await SessionManager.open(join(dir, "maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
     child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${files.join(",")}${highRisk ? "\n\nHIGH_RISK: yes" : ""}`, attribution: "agent", timestamp: Date.now() });
-    if (scenario.startsWith("v:")) writeFileSync(join(cwd, "owned.ts"), lines(50, 1));
+    if (scenario.startsWith("v:")) writeFileSync(join(cwd, "owned.ts"), gatedLines(50, 1));
     const maker = harness(cwd, child, true);
     expect(await maker.call("read")).toBeUndefined();
     const writeVersion = (offset: number) => {
       for (const root of new Set([cwd, reviewCwd])) {
-        files.forEach((file, index) => writeFileSync(join(root, file), lines(50, offset + index * 100)));
+        files.forEach((file, index) => writeFileSync(join(root, file), gatedLines(50, offset + index * 100)));
       }
     };
     writeVersion(0);
@@ -442,7 +531,7 @@ test.each([
         if (round?.type !== "cross-review") throw new Error("Missing signed first round");
         expect(writer.append({ type: "cross-review-resolve", ts: round.ts, reviewId: round.reviewId, chain: [round.reviewId], resolutions: [], open: [], pass: false, files: round.files.filter(({ path }) => path === "second.ts") })).toBe(true);
       }
-      writeFileSync(join(cwd, "owned.ts"), lines(50, 1));
+      writeFileSync(join(cwd, "owned.ts"), gatedLines(50, 1));
       writeFileSync(join(cwd, inputPath!), "export const proof = false;\n");
       const startedAt = Date.UTC(2100, 0);
       const sessionRuns = [{ tool: "bash" as const, command: check, exitCode: 0, isError: false, output: "", startedAt, endedAt: startedAt + 1, dirs: [cwd] }];
@@ -578,7 +667,7 @@ test.each(["verified retry", "plain delta", "wrong plan", "missing plan", "wrong
       child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Retry review\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
       const maker = harness(cwd, child, true);
       expect(await maker.call("read")).toBeUndefined();
-      writeFileSync(join(cwd, "owned.ts"), lines(50));
+      writeFileSync(join(cwd, "owned.ts"), gatedLines(50));
       writeFileSync(join(cwd, "contract.md"), "Original contract\n");
       const writer = createRoutingLedger(ledger);
       const deps = { exec: spawnExec(), readAll: () => readCrossReviewRecords(ledger), append: writer.append };
@@ -610,7 +699,7 @@ test.each(["verified retry", "plain delta", "wrong plan", "missing plan", "wrong
       let resolveId: string;
       let resolutions: Parameters<typeof runResolve>[0]["resolutions"] = [];
       if (scenario === "verified retry") {
-        writeFileSync(join(cwd, "owned.ts"), lines(50, 1));
+        writeFileSync(join(cwd, "owned.ts"), gatedLines(50, 1));
         answer = "fail";
         const next = { files: [], acceptance: "", authors: [], maker: true, previousReviewId: review.reviewId };
         const failed = await runReview(next, reviewDeps, signal);
@@ -655,7 +744,7 @@ test.each(["verified retry", "plain delta", "wrong plan", "missing plan", "wrong
         resolveId = tip.reviewId;
       }
       expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
-      writeFileSync(join(cwd, "owned.ts"), lines(50, 2));
+      writeFileSync(join(cwd, "owned.ts"), gatedLines(50, 2));
       // Use the same stable post-edit receipt time as the other resolve fixtures.
       const startedAt = Date.UTC(2100, 0);
       const output = Bun.spawnSync(["bash", "-c", check], { cwd, env: { PATH: process.env.PATH } });
@@ -773,13 +862,13 @@ test("Maker repeated yield notice resets after an owned edit and is isolated by 
   expect(await maker.call("read")).toBeUndefined();
   expect(await harness(cwd, second, true).call("read")).toBeUndefined();
   const owned = join(cwd, "owned.ts");
-  writeFileSync(owned, lines(50));
+  writeFileSync(owned, gatedLines(50));
   const yieldReason = async (manager: SessionManager) => (await maker.call("yield", { data: {} }, undefined, manager))?.reason;
   const initial = await yieldReason(first);
   expect(initial).toStartWith("[Thin Main] Completion requires a cross_review chain for the current content. Run cross_review");
   expect(await yieldReason(second)).toBe(initial);
   expect(await yieldReason(first)).toContain("Nothing changed since the previous refusal");
-  writeFileSync(owned, lines(50, 1));
+  writeFileSync(owned, gatedLines(50, 1));
   expect(await yieldReason(first)).toBe(initial);
   expect(await yieldReason(second)).toBe(initial);
 });
@@ -802,7 +891,7 @@ test("isolated worktree Maker skips the review requirement; shared checkout and 
       child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts${flag}`, attribution: "agent", timestamp: Date.now() });
       const maker = harness(cwd, child, true);
       expect(await maker.call("read")).toBeUndefined();
-      writeFileSync(join(cwd, "owned.ts"), lines(60));
+      writeFileSync(join(cwd, "owned.ts"), gatedLines(60));
       return maker.call("yield", { data: {} });
     };
     expect(await attempt(iso, "\nISOLATED: yes")).toBeUndefined();
@@ -836,7 +925,7 @@ test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, 
     const modelId = "claude-thin-yield-fixture";
     const finalData = { outcome: "reviewed" };
     const calls = [
-      ["write", { path: "owned.ts", content: lines(50) }],
+      ["write", { path: "owned.ts", content: gatedLines(50) }],
       ["yield", { data: { outcome: "premature" } }],
       ["yield", { data: { outcome: "premature" } }],
       ["cross_review", { action: "review", files: ["owned.ts"], authors: [`anthropic/${modelId}`], acceptance: "Own change" }],
@@ -925,345 +1014,25 @@ test.each(["1", "strict"])("env %s: a refused terminal yield reaches the Maker, 
   }
 });
 
-test("default SMALL: Main edits docs and tiny code directly; larger, gated and shell writes go to a Maker; off and strict still work", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-")));
-  try {
-    const cwd = join(dir, "work");
-    mkdirSync(cwd);
-    git(cwd, "init", "-q");
-    const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd });
-    const main = harness(cwd, manager);
-    await main.command("status");
-    expect(main.notices.at(-1)).toBe("Thin Main is SMALL for this session.");
-    expect(main.start()).toContain("Thin Main is SMALL");
-    expect(main.start()).toContain("fewer than 3 gated files and fewer than 50 changed gated lines");
-    const edit = (path: string, body = "PUT 1.=1:\n+x") => main.call("edit", { input: `[${path}#ABCD]\n${body}` });
-    // (a) docs, CHANGELOG, HANDOFF and version bumps without any size limit
-    for (const path of ["CHANGELOG.md", "HANDOFF.md", "doc/history/x.json"]) {
-      expect(await main.call("write", { path, content: lines(80) })).toBeUndefined();
-    }
-    expect(await edit("README.md", lines(80))).toBeUndefined();
-    writeFileSync(join(cwd, "package.json"), '{ "version": "1.0.0" }\n');
-    git(cwd, "add", "package.json");
-    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
-    writeFileSync(join(cwd, "package.json"), '{ "version": "1.0.1" }\n');
-    expect(await main.call("write", { path: "package.json", content: '{ "version": "1.0.2" }\n' })).toBeUndefined();
-    git(cwd, "add", "package.json");
-    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "bump");
-    // (b) small non-gated code
-    writeFileSync(join(cwd, "a.ts"), lines(10));
-    expect(await main.call("write", { path: "a.ts", content: lines(10) })).toBeUndefined();
-    writeFileSync(join(cwd, "b.ts"), lines(5));
-    expect(await main.call("write", { path: "b.ts", content: lines(5) })).toBeUndefined();
-    // The third gated file and the 50th gated line require review; tests do not count.
-    expect(await main.call("write", { path: "c.test.ts", content: lines(80) })).toBeUndefined();
-    writeFileSync(join(cwd, "c.test.ts"), lines(80));
-    expect(await main.call("write", { path: "a.ts", content: lines(44) })).toBeUndefined();
-    expect((await main.call("write", { path: "a.ts", content: lines(45) }))?.reason).toContain("50 changed gated lines");
-    expect((await main.call("write", { path: "c.ts", content: lines(1) }))?.reason).toContain("3 gated files");
-    expect((await main.call("write", { path: "a.ts", content: "const k = process.kill(1);\n" }))?.reason).toContain("gate marker");
-    for (const [tool, input] of [["bash", { command: "printf x > a.ts" }], ["eval", { code: 'Path("a.ts").write_text("x")' }], ["ast_edit", {}], ["resolve", {}]] as const) {
-      expect(await main.call(tool, input)).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
-    }
-    expect(await main.call("edit", { input: "PUT 1.=1:\n+x" })).toMatchObject({ block: true });
-    expect((await main.call("lsp", { action: "rename_file" }))?.block).toBe(true);
-    expect(await main.call("draft", { output: "r.md" })).toBeUndefined();
-    expect(await main.call("draft", { output: "doc/history/x.draft.md" })).toBeUndefined();
-    expect((await main.call("draft", { output: "b.ts" }))?.block).toBe(true);
-    mkdirSync(join(cwd, "srcdir"), { recursive: true });
-    mkdirSync(join(cwd, "doc"), { recursive: true });
-    symlinkSync(join(cwd, "srcdir"), join(cwd, "doc", "link"), "dir");
-    expect((await main.call("draft", { output: "doc/link/new.ts" }))?.block).toBe(true);
-    symlinkSync(join(cwd, "absent-in-tree-or-out"), join(cwd, "report.md"));
-    expect((await main.call("draft", { output: "report.md" }))?.reason).toContain("dangling symbolic link");
-    symlinkSync(join(cwd, "absent-dir"), join(cwd, "missing-link"), "dir");
-    expect((await main.call("draft", { output: "missing-link/../r.md" }))?.block).toBe(true);
-    const away = realpathSync(mkdtempSync(join(tmpdir(), "thin-draft-away-")));
-    symlinkSync(away, join(cwd, "away"), "dir");
-    expect((await main.call("draft", { output: "away/r.md" }))?.reason).toContain("outside the repository worktree");
-    expect((await main.call("draft", { output: "missing-link/r.md" }))?.reason).toContain("dangling symbolic link");
-    rmSync(away, { recursive: true, force: true });
-    rmSync(join(cwd, "away"));
-    for (const padded of [` ${join(cwd, "doc", "x.md")}`, "r.md ", " doc/x.md"]) {
-      expect((await main.call("draft", { output: padded }))?.reason).toContain("whitespace");
-    }
-    expect(await main.call("draft", { output: "r.md" })).toBeUndefined(); // an unrelated dangling entry must not block a valid doc draft
-    rmSync(join(cwd, "missing-link"));
-    rmSync(join(cwd, "report.md"));
-    expect((await main.call("draft", { output: "../outside.md" }))?.block).toBe(true);
-    expect((await main.call("edit", { input: "[a.ts#ABCD]\nCUT 1.=200" }))?.reason).toContain("cross-review size threshold");
-    expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(undefined);
-    const a16 = lines(16);
-    writeFileSync(join(cwd, "a.ts"), a16);
-    git(cwd, "add", "a.ts");
-    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a16");
-    expect(await main.call("write", { path: "a.ts", content: a16.replace("v0 = 0", "v0 = 9") })).toBeUndefined();
-    writeFileSync(join(cwd, "m.ts"), "const k = process.kill(1);\nconst z = 1;\n");
-    git(cwd, "add", "m.ts");
-    git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "m");
-    expect((await main.call("edit", { input: "[m.ts#ABCD]\nCUT 1.=1" }))?.reason).toContain("gate marker");
-    expect(await main.call("git_finalize")).toBeUndefined();
-    expect(await main.call("write", { path: "local://note.md" })).toBeUndefined();
-    // already-gated uncommitted code stops further code edits
-    writeFileSync(join(cwd, "a.ts"), lines(60));
-    expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(true);
-    // (d) strict and off keep their meaning
-    await main.command("strict");
-    expect((await main.call("write", { path: "README.md", content: "x" }))?.block).toBe(true);
-    await main.command("off");
-    expect(await main.call("write", { path: "c.ts", content: lines(90) })).toBeUndefined();
-    await main.command("small");
-    expect(main.notices.at(-1)).toBe("Thin Main is SMALL for this session.");
-    process.env.OMP_THIN_MAIN = "off";
-    const fresh = harness(cwd, await SessionManager.open(join(dir, "fresh.jsonl"), dir, undefined, { initialCwd: cwd }));
-    expect(await fresh.call("write", { path: "c.ts", content: lines(90) })).toBeUndefined();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test("default small leaves repository mutations and read-only Git to the underlying tools and guards", async () => {
+  const cwd = testAgentDir;
+  const main = harness(cwd, await SessionManager.open(join(cwd, "main.jsonl"), cwd));
+  for (const [toolName, input] of [
+    ["write", { path: ".finalize-checks.json", content: "{}\n" }],
+    ["write", { path: "a.ts", content: gatedLines(80) }],
+    ["edit", { input: "[a.ts#ABCD]\nCUT 1.=200" }],
+    ["bash", { command: "printf x > a.ts" }],
+    ["bash", { command: "git log --oneline -3 && git status --short | head && git rev-list --count HEAD" }],
+    ["eval", { code: 'Path("a.ts").write_text("x")' }],
+    ["ast_edit", {}], ["resolve", {}], ["draft", { output: "outside.md" }], ["lsp", { action: "rename_file" }],
+  ] as const) {
+    expect(await main.call(toolName, input)).toBeUndefined();
+  }
 });
 
-test("SMALL ignores hashline patch wrappers without changing target or line checks", async () => {
-  const cwd = join(testAgentDir, "work");
-  mkdirSync(cwd);
-  git(cwd, "init", "-q");
-  const main = harness(cwd, await SessionManager.open(join(testAgentDir, "main.jsonl"), testAgentDir, undefined, { initialCwd: cwd }));
-  const edit = (input: string) => main.call("edit", { input });
-  const wrap = (body: string) => `*** Begin Patch\n${body}\n*** End Patch`;
-  const readme = "[README.md#ABCD]\nPUT 1.=1:\n+Hello";
-  const code = (count: number) => `[a.ts#ABCD]\nPUT >1:\n${lines(count).trimEnd().replace(/^/gm, "+")}`;
-  writeFileSync(join(cwd, "a.ts"), "// existing\n");
-  git(cwd, "add", "a.ts");
-  git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base");
-
-  expect(await edit(wrap(readme))).toBeUndefined();
-  expect(await edit(wrap(code(49)))).toBeUndefined();
-  expect((await edit(wrap(code(50))))?.reason).toContain("50 changed gated lines");
-  expect((await edit(wrap("[a.ts#ABCD]\nPUT >1:\n+const k = process.kill(1);")))?.reason).toContain("gate marker");
-  expect((await edit(wrap(`*** Begin Patch unexpected\n${readme}`)))?.reason).toContain("The edit target path could not be determined");
-  expect(await edit(readme)).toBeUndefined();
-  expect(await edit(code(49))).toBeUndefined();
-  expect((await edit(code(50)))?.reason).toContain("50 changed gated lines");
-});
-
-test("SMALL outside a Git worktree allows docs but refuses code writes", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-nogit-")));
-  try {
-    const main = harness(dir, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: dir }));
-    expect(await main.call("write", { path: "note.md", content: "x" })).toBeUndefined();
-    expect((await main.call("write", { path: "a.ts", content: "x" }))?.block).toBe(true);
-    // A publication candidate exports GIT_DIR; the probes must still locate the repository from cwd only.
-    // The candidate run also uses a Korean git locale, whose "not a git repository" text the guard must not depend on.
-    const prior = process.env.GIT_DIR;
-    const locale = { LC_ALL: process.env.LC_ALL, LANGUAGE: process.env.LANGUAGE };
-    process.env.GIT_DIR = ".git";
-    process.env.LC_ALL = "ko_KR.UTF-8";
-    process.env.LANGUAGE = "ko";
-    try {
-      expect(await main.call("write", { path: "note.md", content: "x" })).toBeUndefined();
-      expect((await main.call("write", { path: "a.ts", content: "x" }))?.reason).toContain("outside a readable Git worktree");
-    } finally {
-      if (prior === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = prior;
-      for (const [name, value] of Object.entries(locale)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SMALL refuses shell sinks inside the worktree (R1-ANT-1, R1-OAI-1) and keeps outside sinks and read-only commands", async () => {
-  const quote = (path: string) => JSON.stringify(path.split("\\").join("/"));
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-sink-")));
-  try {
-    const cwd = join(dir, "work");
-    mkdirSync(cwd);
-    git(cwd, "init", "-q");
-    const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
-    const external = quote(join(dir, "outside.log"));
-    for (const command of ["echo x > out.log", "printf x | tee verification.log", "echo x >> notes.txt", "echo x >| a.log", `echo x > ${quote(join(cwd, "abs.log"))}`, "echo x > ../work/back.log", "echo x > $HOME/x", "touch a.ts", `bun test x | tee ${external}`]) {
-      expect(await main.call("bash", { command })).toMatchObject({ block: true, reason: expect.stringContaining("Dispatch a Maker") });
-    }
-    const posix = process.platform === "win32" ? [] : ["echo x > /tmp/thin-small-sink.txt"];
-    for (const command of [`echo x > ${external}`, ...posix, "git status 2>&1 >/dev/null", "bun test x", "git diff --stat"]) {
-      expect(await main.call("bash", { command })).toBeUndefined();
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SMALL admits worktree-neutral Git in a literal temp recipe", async () => {
-  const cwd = join(testAgentDir, "repo");
-  mkdirSync(cwd);
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_ALLOW_PROTOCOL: "file" };
-  for (const key of Object.keys(env)) {
-    if (key === "BASH_ENV" || key === "ENV" || key.startsWith("BASH_FUNC_") || (key.startsWith("GIT_") && key !== "GIT_ALLOW_PROTOCOL")) delete env[key];
-  }
-  const fixtureGit = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, env });
-  expect(fixtureGit("init", "-q").exitCode).toBe(0);
-  expect(fixtureGit("remote", "add", "origin", cwd).exitCode).toBe(0);
-  mkdirSync(join(cwd, "mirror.git"));
-  expect(fixtureGit("init", "--bare", "-q", "mirror.git").exitCode).toBe(0);
-  expect(fixtureGit("config", "remote.mirror.git.fetch", "+refs/heads/*:refs/remotes/mirror/*").exitCode).toBe(0);
-  const main = harness(cwd, await SessionManager.open(join(testAgentDir, "main.jsonl"), testAgentDir, undefined, { initialCwd: cwd }));
-  const run = (command: string) => main.call("bash", { command });
-  const temp = JSON.stringify(join(testAgentDir, "egoclean.ts").replaceAll("\\", "/"));
-  const recipe = `cat <<'EOF' > ${temp}\nconst value = "$quoted";\nEOF\ncat ${temp} | head -n 1 && git fetch -q origin`;
-  expect(await run(recipe)).toBeUndefined();
-  const redirectFirst = (path: string, redirect = ">") => `cat ${redirect} ${path} <<'EOF'\nconst value = "$quoted";\nEOF`;
-  for (const path of [temp, ...(process.platform === "win32" ? [] : ["/tmp/egoclean.ts"])]) {
-    expect(await run(redirectFirst(path))).toBeUndefined();
-    expect(await run(`${redirectFirst(path)}\ngit fetch -q origin`)).toBeUndefined();
-    expect(await run(redirectFirst(path, ">>"))).toBeUndefined();
-  }
-  expect(await run(redirectFirst("repo-write.ts"))).toMatchObject({ block: true });
-  expect(await run(redirectFirst(temp).replace("'EOF'", "EOF"))).toMatchObject({ block: true });
-  expect(await run(redirectFirst(temp).replace(" <<", " > repo-write.ts <<"))).toMatchObject({ block: true });
-  expect(await run(`cat > ${temp} <<'EOF'\nEOF\r\nplain data\nEOF`)).toBeUndefined();
-  for (const command of ["bun test x && git status", "git log --oneline | grep fix", "git log --author=me", "cd sub && git log"]) {
-    expect(await run(command)).toBeUndefined();
-  }
-  for (const command of [
-    "git fetch -q origin", "git ls-remote --heads origin", "git log -1 --oneline", "git status --short",
-    "git show --stat HEAD", "git diff --stat", "git -C . rev-parse --show-toplevel",
-    "git --no-pager log -3", "git -C . --no-pager log", "git --no-pager -C . log",
-    "git fetch https://example.test/org/repo.git --quiet main", "git fetch ssh://git@example.test:2222/repo --tags",
-    "git fetch git@example.test:org/repo.git --no-tags", "git fetch origin --prune main",
-    "git fetch 'git@[2001:db8::1]:org/repo.git' --quiet",
-  ]) {
-    expect(await run(command)).toBeUndefined();
-    expect(await run(`printf x | tee ${temp} && ${command}`)).toBeUndefined();
-  }
-  for (const command of [
-    "git commit -m x", "git checkout main", "git reset --hard", "git stash",
-    "git branch -a", "git grep fix", "git blame x",
-    "git status && env git branch -D x", "command git branch -a", "nice git branch -a", "time git branch -a",
-    "GIT_OPTIONAL_LOCKS=0 git branch -a", "/usr/bin/git branch -a", "g'i't branch -a",
-    "git -c alias.x=status x", "git --git-dir=.git status", "git --work-tree=. status", "git --exec-path=/tmp status",
-    "git fetch --upload-pack=bad origin", "git fetch -u origin", "git fetch --update-head-ok origin",
-    "git fetch --recurse-submodules origin", "git fetch origin HEAD:refs/heads/main", "git ls-remote --upload-pack=bad origin",
-    "git fetch https://example.test/repo HEAD:main", "git fetch origin git@example.test:branch",
-    "git fetch ext::sh", "git fetch fd::1", "git fetch file:///tmp/repo", "git fetch ./repo",
-    "git fetch user@host::repo", "git fetch https://example.test/repo --upload-pack=bad", "git fetch main:main",
-    "git fetch mirror.git", "git fetch origin tag v1", "git -C mirror.git fetch origin",
-    "git -C mirror.git/.. fetch origin", "cd mirror.git && git fetch origin",
-    "builtin cd mirror.git && git fetch origin", "command cd mirror.git && git fetch origin",
-    "git log --output=out", "git show -o out", "git diff --ext-diff", "git diff --textconv", "git diff --no-index a b",
-  ]) {
-    expect(await run(command)).toMatchObject({ block: true });
-    expect(await run(`printf x | tee ${temp} && ${command}`)).toMatchObject({ block: true });
-  }
-  expect(await main.call("bash", { cwd: join(cwd, "mirror.git"), command: "git fetch origin" })).toMatchObject({ block: true });
-  if (process.platform !== "win32") {
-    expect(fixtureGit("-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "base").exitCode).toBe(0);
-    appendFileSync(join(cwd, ".git", "info", "exclude"), "\n/mirror.git/\n");
-    const localRecipe = `${redirectFirst(temp)}\ncat ${temp} | head -n 1 && git fetch origin -q`;
-    expect(await run(localRecipe)).toBeUndefined();
-    expect(Bun.spawnSync(["bash", "-c", localRecipe], { cwd, env }).exitCode).toBe(0);
-    expect(readFileSync(JSON.parse(temp), "utf8")).toBe('const value = "$quoted";\n');
-    const status = fixtureGit("status", "--porcelain");
-    expect(status.exitCode).toBe(0);
-    expect(status.stdout.toString()).toBe("");
-  }
-  expect(await run(recipe.replace(temp, "repo-write.ts"))).toMatchObject({ block: true });
-  expect(await run(recipe.replace("'EOF'", "EOF"))).toMatchObject({ block: true });
-});
-
-
-test("SMALL accepts only literal temp evidence destinations in shell and eval", async () => {
-  const root = realpathSync(testAgentDir);
-  const cwd = `${root.replaceAll("\\", "/")}/repo`, scratch = `${root.replaceAll("\\", "/")}/vo-probe`;
-  mkdirSync(cwd);
-  git(cwd, "init", "-q");
-  mkdirSync(scratch);
-  symlinkSync(cwd, join(scratch, "repo-link"), "junction");
-  const main = harness(cwd, await SessionManager.open(join(root, "main.jsonl"), root, undefined, { initialCwd: cwd }));
-  const x = `${scratch}/sessions/proj`, a = `${x}/sample.jsonl`, b = `${x}/copy.jsonl`;
-  const q = (path: string) => JSON.stringify(path);
-  const tempHint = process.platform === "win32" ? "literal drive-absolute path" : "literal /tmp path";
-  const report = `mkdir -p ${q(x)} && truncate -s 300M ${q(a)} && touch -d '2026-12-01 12:00 UTC' ${q(a)} && printf '%s\\n' '{"type":"message","value":"a>b;c"}' > ${q(a)} && : > ${q(`${scratch}/ledger.jsonl`)}; ls -lh ${q(a)}; which strace`;
-  const copyFrom = `${scratch}/from.jsonl`, copyTo = `${scratch}/to.jsonl`;
-  writeFileSync(copyFrom, "first");
-  for (const command of [
-    report,
-    `mkdir -p ${q(`${scratch}/literal`)} && truncate --size=32 ${q(`${scratch}/literal/data`)} && touch --date='yesterday' ${q(`${scratch}/literal/data`)}`,
-    `cp ${q(copyFrom)} ${q(copyTo)} && mv ${q(copyTo)} ${q(copyFrom)} && rm -f ${q(copyFrom)}`,
-    `cat /home/user/read-only.jsonl > ${q(`${scratch}/quoted file`)}`,
-    `printf '%s' x | tee -a -- ${q(a)} ${q(b)}`,
-  ]) expect(await main.call("bash", { command })).toBeUndefined();
-  for (const path of [x, a, b, copyTo, `${scratch}/ledger.jsonl`, `${scratch}/quoted file`, `${scratch}/literal`]) {
-    expect(existsSync(path)).toBe(false);
-  }
-  expect(readFileSync(copyFrom, "utf8")).toBe("first");
-  for (const command of [
-    'D=$(mktemp -d /tmp/vo-probe.XXXXXX); mkdir -p "$D/proj" && : > "$D/ledger.jsonl"',
-    'truncate -s 300M "$S/proj/probe.jsonl"', ": > /tmp/../home/user/repo/x",
-    `${report}; : > ${cwd}/repo-write.txt`, `cp ${a} ${cwd}/repo-write.txt`, `mv ${cwd}/repo-write.txt ${a}`,
-    `: > ${scratch}/repo-link/escape`, `printf x | tee ${scratch}/repo-link/escape`,
-    `: > ${scratch}/n.txt>${cwd}/repo-write.txt`, `: > ${scratch}/*`,
-    `ls ${scratch} | xargs rm > ${a}`, `find ${scratch} -delete`, `unknown-writer ${cwd} > ${a}`,
-    `rm /dev/null`, `: <> ${cwd}/repo-write.txt`, `: >& ${cwd}/repo-write.txt`, ": >&12-not-a-fd",
-    `bun test --update-snapshots | tee ${a}`, `: > ${a}; bun test evidence.test.ts; : > ${b}`,
-    `truncate -s * ${a}`, `touch -d ? ${a}`, `mkdir ${scratch}/newdir && mv ${scratch}/newdir ${scratch}/moved`,
-    `rm ${copyFrom} && mkdir -p ${copyFrom}/child && mv ${copyFrom} ${copyTo}`,
-    `printf '%n' 'PATH' > ${a}`,
-  ]) expect(await main.call("bash", { command })).toMatchObject({ block: true, reason: expect.stringContaining(tempHint) });
-  const alias = `${root.replaceAll("\\", "/")}/literal-temp-alias`;
-  symlinkSync(scratch, alias, "junction");
-  const tempKeys = ["TMPDIR", "TMP", "TEMP"];
-  const saved = tempKeys.map((key) => process.env[key]);
-  try {
-    for (const key of tempKeys) process.env[key] = alias;
-    expect(await main.call("bash", { command: `: > ${q(`${alias}/proof.txt`)}` })).toBeUndefined();
-    expect(await main.call("bash", { command: `rm ${q(copyFrom)} && mkdir -p ${q(`${alias}/from.jsonl/child`)} && mv ${q(copyFrom)} ${q(copyTo)}` })).toMatchObject({ block: true });
-    if (process.platform === "win32") {
-      expect(await main.call("bash", { command: `: > ${q(`${alias.replace("literal-temp-alias", "LITERAL-TEMP-ALIAS")}/proof.txt`)}` })).toMatchObject({ block: true });
-    }
-  } finally {
-    for (const [index, key] of tempKeys.entries()) {
-      if (saved[index] === undefined) delete process.env[key];
-      else process.env[key] = saved[index];
-    }
-  }
-  for (const [language, code] of [
-    ["js", `await Bun.write(${JSON.stringify(a)}, "literal")`],
-    ["js", `await write(${JSON.stringify(a)}, "literal")`],
-    ["js", `await tool.write({path: ${JSON.stringify(a)}, content: "literal"})`],
-    ["py", `Path(${JSON.stringify(a)}).write_text("literal")`],
-  ]) expect(await main.call("eval", { language, code })).toBeUndefined();
-  for (const code of ['await Bun.write(destination, "literal")', `await Bun.write("${scratch}/repo-link/escape", "literal")`,
-    `await Bun.write("${a}", "literal"); await Bun.write("${cwd}/write", "bad")`, 'write(destination, "literal")']) {
-    expect(await main.call("eval", { language: "js", code })).toMatchObject({ block: true, reason: expect.stringContaining(tempHint) });
-  }
-  await main.command("strict");
-  expect(await main.call("bash", { command: report })).toMatchObject({ block: true });
-  expect(await main.call("eval", { language: "js", code: `await Bun.write("${a}", "literal")` })).toMatchObject({ block: true });
-});
-
-test.each([
-  ["keeps directory creation separate from file transfers", true],
-  ["rejects a transfer from an absent source", false],
-] as const)("SMALL %s", async (_title, createsDirectory) => {
-  const root = realpathSync(testAgentDir);
-  const main = harness(root, await SessionManager.open(join(root, "main.jsonl"), root, undefined, { initialCwd: root }));
-  const q = (name: string) => JSON.stringify(join(root, name).replaceAll("\\", "/"));
-  const transfer = `cp ${q("source.txt")} ${q("copy.txt")}`;
-  if (createsDirectory) writeFileSync(join(root, "source.txt"), "evidence");
-  const command = createsDirectory ? `mkdir ${q("new-dir")} && ${transfer}` : transfer;
-  expect(await main.call("bash", { command })).toMatchObject({ block: true });
-  if (createsDirectory) expect(await main.call("bash", { command: transfer })).toBeUndefined();
-});
-
-test("SMALL rechecks a bridged write after its temp target changes", async () => {
-  const root = realpathSync(testAgentDir);
-  const main = harness(root, await SessionManager.open(join(root, "main.jsonl"), root, undefined, { initialCwd: root }));
-  const scratch = join(root, "scratch"), other = join(root, "other");
-  mkdirSync(scratch);
-  mkdirSync(other);
-  const path = join(scratch, "evidence.ts").replaceAll("\\", "/");
-  const input = { path, content: "evidence" };
-  expect(await main.call("eval", { language: "js", code: `await tool.write({path: ${JSON.stringify(path)}, content: "evidence"})` })).toBeUndefined();
-  expect(await main.call("write", input, "mock-call")).toBeUndefined();
-  symlinkSync(other, path, "junction");
-  expect(await main.call("write", input, "mock-call")).toMatchObject({ block: true });
-});
-
-test("SMALL runs a literal temp write through a real SDK eval bridge", async () => {
+test("default small permits a repository write through the real SDK eval bridge", async () => {
   const cwd = join(testAgentDir, "eval-work");
-  const path = join(testAgentDir, "eval-evidence.txt");
+  const path = join(cwd, "eval-evidence.txt");
   mkdirSync(cwd);
   git(cwd, "init", "-q");
   const authStorage = await AuthStorage.create(join(testAgentDir, "auth.db"));
@@ -1289,59 +1058,7 @@ test("SMALL runs a literal temp write through a real SDK eval bridge", async () 
   } finally { authStorage.close(); }
 });
 
-test("SMALL doc allowance needs a realpath inside the worktree (R1-OAI-3)", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-doc-")));
-  try {
-    const cwd = join(dir, "work");
-    const other = join(dir, "other");
-    mkdirSync(cwd);
-    mkdirSync(other);
-    git(cwd, "init", "-q");
-    git(other, "init", "-q");
-    symlinkSync(other, join(cwd, "notes"));
-    appendFileSync(join(cwd, ".git", "info", "exclude"), "notes\n");
-    const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
-    expect(await main.call("write", { path: "HANDOFF.md", content: "x" })).toBeUndefined();
-    const aliased = join(dir, "repo-alias");
-    symlinkSync(cwd, aliased, "junction");
-    const aliasMain = harness(aliased, await SessionManager.open(join(dir, "alias.jsonl"), dir, undefined, { initialCwd: aliased }));
-    expect(await aliasMain.call("write", { path: "HANDOFF.md", content: "x" })).toBeUndefined();
-    for (const path of ["notes/HANDOFF.md", "../other/README.md"]) {
-      expect(await main.call("write", { path, content: "x" })).toMatchObject({ block: true, reason: expect.stringContaining("outside the repository worktree") });
-    }
-    expect(await main.call("edit", { input: "[../other/README.md#ABCD]\nPUT 1.=1:\n+x" })).toMatchObject({ block: true });
-    const scratch = join(dir, "egoclean.ts").replaceAll("\\", "/");
-    expect(await main.call("write", { path: scratch, content: lines(80) })).toBeUndefined();
-    writeFileSync(scratch, "x");
-    expect(await main.call("edit", { input: `[${scratch}#ABCD]\nPUT 1.=1:\n+y` })).toBeUndefined();
-    expect(await main.call("edit", { input: `[${scratch}#ABCD]\nMV ${join(cwd, "escaped.ts")}` })).toMatchObject({ block: true });
-    symlinkSync(scratch, join(dir, "link"));
-    linkSync(scratch, join(dir, "hardlink"));
-    for (const path of [join(dir, "link"), join(dir, "hardlink"), scratch, dir, join(other, "README.md")]) {
-      expect(await main.call("write", { path, content: "x" })).toMatchObject({ block: true });
-      expect(await main.call("edit", { input: `[${path}#ABCD]\nPUT 1.=1:\n+x` })).toMatchObject({ block: true });
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SMALL refuses a Main edit of .finalize-checks.json (R1-ANT-2) and charges a rewrite of a dirty file conservatively (R1-OAI-2)", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-small-gate-")));
-  try {
-    const cwd = join(dir, "work");
-    mkdirSync(cwd);
-    git(cwd, "init", "-q");
-    const main = harness(cwd, await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: cwd }));
-    expect(await main.call("write", { path: ".finalize-checks.json", content: "{}\n" })).toMatchObject({ block: true, reason: expect.stringContaining("root check configuration") });
-    expect(await main.call("edit", { input: "[.finalize-checks.json#ABCD]\nPUT 1.=1:\n+{}" })).toMatchObject({ block: true });
-    // 17 dirty lines rewritten with 17 different ones: dirty diff 17 + removed 17 + added 17 = 51.
-    writeFileSync(join(cwd, "d.ts"), lines(17));
-    expect((await main.call("write", { path: "d.ts", content: lines(17, 100) }))?.reason).toContain("51 changed gated lines");
-    // A same-size rewrite that stays within the limit is allowed.
-    expect(await main.call("write", { path: "d.ts", content: lines(5, 100) })).toBeUndefined();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test.each(["strict", "small"])("%s: Main may clear throwaway files in a temp root outside any worktree, but not repo files or links into one", async (level) => {
+test("strict Main may clear throwaway files in a temp root outside any worktree, but not repo files or links into one", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-temp-")));
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "thin-scratch-")));
   try {
@@ -1360,14 +1077,17 @@ test.each(["strict", "small"])("%s: Main may clear throwaway files in a temp roo
     symlinkSync(join(scratch, "probe.out"), join(repo, "tracked-link"));
     const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: repo });
     const main = harness(repo, manager);
-    await main.command(level);
+    await main.command("strict");
     const blocked = (command: string) => main.call("bash", { command });
-    if (level === "strict") expect(await blocked(`rm -f ${scratch}/probe*`)).toBeUndefined();
-    else expect(await blocked(`rm -f ${scratch}/probe*`)).toMatchObject({ block: true });
+    expect(await blocked(`rm -f ${scratch}/probe*`)).toBeUndefined();
     expect(await blocked(`rm ${scratch}/probe.out`)).toBeUndefined();
     expect(await blocked(`touch ${scratch}/new.txt && rm ${scratch}/new.txt`)).toBeUndefined();
     expect(await blocked(`printf x > ${scratch}/note.txt`)).toBeUndefined();
     expect(await blocked(`printf x | tee ${scratch}/note.txt`)).toBeUndefined();
+    const tempOutput = `${scratch}/sessions/proj/sample.jsonl`;
+    const compound = `mkdir -p ${JSON.stringify(`${scratch}/sessions/proj`)} && truncate -s 300M ${JSON.stringify(tempOutput)} && touch -d '2026-12-01 12:00 UTC' ${JSON.stringify(tempOutput)} && printf '%s\\n' '{"type":"message","value":"a>b;c"}' > ${JSON.stringify(tempOutput)}; ls -lh ${JSON.stringify(tempOutput)}; which strace`;
+    expect(await blocked(compound)).toMatchObject({ block: true });
+    expect(await main.call("eval", { language: "js", code: `await Bun.write(${JSON.stringify(tempOutput)}, "literal")` })).toMatchObject({ block: true });
     expect(await blocked(`rm -f ${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
     expect(await blocked(`printf x > ${join(repo, "keep.txt")}`)).toMatchObject({ block: true });
     expect(await blocked(`rm ${scratch}/link/keep.txt`)).toMatchObject({ block: true });
@@ -1417,38 +1137,3 @@ test("an unrecognized OMP_THIN_MAIN keeps the default small level instead of off
   expect(main.notices.at(-1)).toContain("SMALL");
 });
 
-test("routing rules keep small work with Main and do not send it to a Maker", () => {
-  const rules = join(import.meta.dir, "..", "..", "rules");
-  const workflow = readFileSync(join(rules, "agent-workflow.md"), "utf8");
-  const guard = readFileSync(join(rules, "task-guard.md"), "utf8");
-  for (const text of [workflow, guard]) expect(text).not.toContain("작은 일도 Maker에게 맡긴다");
-  expect(workflow).toContain("Main 직접 처리 기준을 넘는 일은 Maker에게 맡긴다");
-  expect(guard).toContain("Main 직접 처리 기준 안의 작은 작업은 Main이 직접 하고");
-  expect(guard).not.toContain("- Maker 수는 Main이 판단해 정한다. 한도는 천장이지 목표가 아니고 남은 자리는 발주 근거가 아니다. 작은 작업과");
-});
-
-test("SMALL refuses draft outside a Git worktree", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-draft-nogit-")));
-  try {
-    const manager = await SessionManager.open(join(dir, "main.jsonl"), dir, undefined, { initialCwd: dir });
-    const main = harness(dir, manager);
-    await main.command("small");
-    expect((await main.call("draft", { output: "report.md" }))?.block).toBe(true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("SMALL draft judges a worktree whose directory name ends in a space", async () => {
-  const parent = realpathSync(mkdtempSync(join(tmpdir(), "thin-draft-space-")));
-  const repo = join(parent, "repo ");
-  const sibling = join(parent, "repo");
-  try {
-    try { mkdirSync(repo); } catch { return; } // filesystem refuses trailing-space names
-    mkdirSync(sibling);
-    git(repo, "init", "-q");
-    const manager = await SessionManager.open(join(parent, "main.jsonl"), repo, undefined, { initialCwd: repo });
-    const main = harness(repo, manager);
-    await main.command("small");
-    expect(await main.call("draft", { output: join(repo, "r.md") })).toBeUndefined();
-    expect((await main.call("draft", { output: join(sibling, "r.md") }))?.reason).toContain("outside the repository worktree");
-  } finally { rmSync(parent, { recursive: true, force: true }); }
-});

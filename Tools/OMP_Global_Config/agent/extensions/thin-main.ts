@@ -1,43 +1,30 @@
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, detectMarkers, isCodeFile, isDocFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, reviewRequirements, reviewSize, sizeRequiresReview, trivialSincePass, type Exec } from "./lib/cross-review";
+import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, isCodeFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, reviewRequirements, trivialSincePass, type Exec } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
-const VERIFIER_POLICY = "thin-main-verifier-policy";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
 const SWARM_BODY = `Parallelize only independent slices.
 Profiles: light NORMAL_DEEPSEEK; medium NORMAL_SONNET; heavy HARD_CODE_SOL / NORMAL_SOL; redesign HARD_ASTRA; explorer DeepSeek Flash (NORMAL_DEEPSEEK).
-For 3+ gated code files, 50+ changed gated lines, a gate marker, or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Also dispatch a separate Verifier: NORMAL_ASTRA for Anthropic/DeepSeek authors, NORMAL_OPUS for OpenAI authors. Give it a read-only TASK_GUARD brief with a unique cwd-relative verification report file in OWNED_PATHS, never the implementation paths. Have it run the declared acceptance checks on the frozen revision and report findings and evidence. Main resolves and finalizes.
+For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.
 Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
-type Level = "off" | "on" | "small" | "strict";
-// 2026-12-02 user decision: Main's direct-work ceiling is the existing cross-review gate, not a separate small-work limit.
+type Level = "off" | "small" | "strict";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
-const SMALL_GUIDANCE = `Thin Main is SMALL: do small work yourself; dispatch a Maker for the rest. Direct: docs, CHANGELOG, HANDOFF, config values and version bumps, or uncommitted code below the existing cross-review size threshold (fewer than 3 gated files and fewer than 50 changed gated lines, no gate marker, not high-risk). Main can write or edit throwaway files at literal absolute temp paths outside every Git worktree and run worktree-neutral Git commands (fetch, ls-remote, log, status, show, diff, rev-parse). Shell-based repo writes still go to a Maker.
-${SWARM_BODY.split("\n").slice(1).join("\n")}`;
-type VerifierPolicy = "gated" | "conditional";
-const CONDITIONAL_VERIFIER = "Experimental conditional Verifier policy: always dispatch a separate Verifier for HIGH_RISK: yes, trust-boundary changes, external side effects or compatibility-breaking changes. For other gated changes, skip it only if the author's review and focused checks provide execution evidence for every acceptance condition and no integration risk remains. An unverified acceptance condition or remaining integration risk requires a Verifier.";
-const conditionalGuidance = (guidance: string) => guidance.replace(
-  "Also dispatch a separate Verifier: ",
-  `${CONDITIONAL_VERIFIER} Verifier profiles: `,
-);
+const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence.";
 type Manager = ExtensionContext["sessionManager"];
-type Baseline = { root: string; files: [string, string][] };
+type Baseline = { root: string | null; files: [string, string][]; includesTests?: true };
 type Call = { toolName: string; input: unknown };
 
 function entryData(manager: Manager, type: string): unknown {
   const entry = manager.getBranch().findLast((item) => item.type === "custom" && item.customType === type);
   return entry?.type === "custom" ? entry.data : undefined;
-}
-
-function verifierPolicy(manager: Manager): VerifierPolicy {
-  return (entryData(manager, VERIFIER_POLICY) ?? process.env.OMP_VERIFIER_POLICY) === "conditional" ? "conditional" : "gated";
 }
 
 // An unset or unrecognized OMP_THIN_MAIN returns undefined: Main then uses the default small level and
@@ -46,7 +33,7 @@ function envLevel(): Level | undefined {
   switch (process.env.OMP_THIN_MAIN) {
     case "0":
     case "off": return "off";
-    case "1": return "on";
+    case "1":
     case "small": return "small";
     case "strict": return "strict";
   }
@@ -55,8 +42,7 @@ function envLevel(): Level | undefined {
 function mainLevel(manager: Manager): Level {
   const entry = entryData(manager, MODE);
   if (entry === "strict") return "strict";
-  if (entry === "small") return "small";
-  if (entry === true) return "on";
+  if (entry === "small" || entry === true) return "small";
   return entry == null ? envLevel() ?? "small" : "off";
 }
 
@@ -104,10 +90,11 @@ function gitExec(signal: AbortSignal): Exec {
   };
 }
 
-async function worktree(cwd: string, owned?: readonly string[], nonDoc = false) {
-  const git = await selectGitExecutor(cwd);
+async function worktree(cwd: string, owned: readonly string[]) {
+  const realCwd = realpathSync(cwd);
+  const git = await selectGitExecutor(realCwd);
   const exec = gitExec(AbortSignal.timeout(10_000));
-  const rootResult = await exec(git.command, ["rev-parse", "--show-toplevel"], { cwd });
+  const rootResult = await exec(git.command, ["rev-parse", "--show-toplevel"], { cwd: realCwd });
   if (rootResult.code !== 0) {
     if (/not a git repository/i.test(rootResult.stderr ?? "")) return undefined;
     throw new Error(rootResult.stderr?.trim() || "Cannot resolve the Git worktree.");
@@ -116,13 +103,12 @@ async function worktree(cwd: string, owned?: readonly string[], nonDoc = false) 
   const status = await exec(git.command, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root });
   if (status.code !== 0) throw new Error(status.stderr?.trim() || "Cannot read Git status.");
   const paths = status.stdout.split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3)).filter((path) => {
-    if (!isCodeFile(path) && path !== ".finalize-checks.json" && !(nonDoc && !isDocFile(path))) return false;
-    if (!owned) return true;
-    const local = relative(cwd, join(root, path)).split(sep).join("/");
+    if (!isCodeFile(path) && !isTestFile(path) && path !== ".finalize-checks.json") return false;
+    const local = relative(realCwd, join(root, path)).split(sep).join("/");
     return local !== ".." && !local.startsWith("../") && !isAbsolute(local) && isPathOwned(owned, local);
   });
   const changes = paths.length ? (await collectChanges(exec, git.command, root, paths)).changed : [];
-  return { root, git: git.command, exec, changes };
+  return { root, realCwd, git: git.command, exec, changes };
 }
 
 // Brief text alone is forgeable. An isolated Maker is a different Git worktree of the same repository
@@ -149,50 +135,6 @@ async function isolatedFromParent(manager: Manager, tree: Worktree): Promise<boo
 
 type Worktree = NonNullable<Awaited<ReturnType<typeof worktree>>>;
 
-type Target = { path: string; text: string };
-
-// Paths and added text of an edit/write call; an edit body line before any `[path#TAG]` header has no owner.
-function editTargets({ toolName, input }: Call): Target[] | undefined {
-  const args = (input ?? {}) as { path?: unknown; content?: unknown; input?: unknown };
-  const direct = typeof args.path === "string" ? args.path : undefined;
-  if (toolName === "write") return direct && typeof args.content === "string" ? [{ path: direct, text: args.content }] : undefined;
-  if (toolName !== "edit" || typeof args.input !== "string") return undefined;
-  const text = new Map<string, string[]>();
-  let current = direct;
-  for (const line of args.input.split(/\r?\n/)) {
-    const header = /^\[(.+?)#[0-9A-Fa-f]{4}\]/.exec(line);
-    if (header) { current = header[1]!; continue; }
-    const trimmed = line.trim();
-    if (!trimmed || trimmed === "*** Begin Patch" || trimmed === "*** End Patch") continue;
-    if (!current) return undefined;
-    text.set(current, [...(text.get(current) ?? []), line]);
-  }
-  const targets = [...text].map(([path, lines]) => ({ path, text: lines.join("\n") }));
-  return targets.length ? targets : undefined;
-}
-
-// The lines a call adds and removes: a write is diffed against the file on disk; an edit adds its non-operator body lines and removes the lines of each range it names.
-function churn(call: Call, target: Target & { rel: string }, root: string) {
-  let old: string[] = [];
-  try { old = readFileSync(join(root, target.rel), "utf8").replace(/\r?\n$/, "").split(/\r?\n/); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  if (call.toolName === "write") {
-    const next = target.text.replace(/\r?\n$/, "").split(/\r?\n/);
-    const left = new Map<string, number>();
-    for (const line of old) left.set(line, (left.get(line) ?? 0) + 1);
-    const added = next.filter((line) => { const n = left.get(line) ?? 0; if (n) left.set(line, n - 1); return !n; });
-    const removed = [...left].flatMap(([line, n]) => Array<string>(n).fill(line));
-    return { added, removed };
-  }
-  const added = target.text.split("\n").filter((line) => !/^\s*(?:PUT|CUT|REM|MV)\b/.test(line)).map((line) => line.replace(/^\+/, ""));
-  const removed: string[] = [];
-  for (const range of target.text.matchAll(/^\s*\w+\s+\S*?(\d+)\.=(\d+)/gm)) {
-    const from = Number(range[1]);
-    const to = Number(range[2]);
-    removed.push(...Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => old[from - 1 + i] ?? ""));
-  }
-  return { added, removed };
-}
-
 // Real location of a path that may not exist yet: realpath of its nearest existing ancestor plus the missing tail.
 function realish(path: string): string {
   const tail: string[] = [];
@@ -206,11 +148,6 @@ function inside(root: string, path: string): boolean {
   const rel = relative(realish(root), realish(path));
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
-
-const LITERAL_TEMP_HINT = process.platform === "win32"
-  ? "For throwaway evidence, use a literal drive-absolute path under the system temp directory, with forward slashes."
-  : "For throwaway evidence, use a literal /tmp path (or an absolute path under the system temp directory), not a relative or computed target.";
-const SMALL_TEMP_REFUSAL = `Main may not use shell/eval to change the repository. ${LITERAL_TEMP_HINT}`;
 
 // Throwaway files: absolute targets under a temp root (os.tmpdir(), /tmp, the session artifact dir) that resolve, symlinks included,
 // outside every Git worktree. Such rm/rmdir/touch/mkdir pieces and redirect/tee sinks are neutralised before Main's write classifier runs.
@@ -320,326 +257,6 @@ async function tempExempt(call: Call, ctx: ExtensionContext): Promise<Call> {
   return { ...call, input: { ...(call.input as object), command: pieces.join("") } };
 }
 
-// SMALL accepts a narrow literal grammar, never expanded shell input. In
-// particular, an earlier segment cannot create a symlink for a later target.
-const SMALL_WORD = /(?:[^\s'"\\$`();&|<>#*?\[\]{}]+|'[^']*'|"(?:[^"\\$`]|\\[^\r\n])*")+/y;
-const SMALL_OPERATOR = /(?:[0-9]+>&[0-9]+|(?:&|[0-9]*)>>?\|?|<>|>&|&&|\|\||[;|\n])/y;
-const READ_COMMANDS = new Set(["cat", "ls", "which", "pwd", "stat", "wc", "head", "tail", "true", "false", ":"]);
-const SMALL_FLAGS = new Map([...RM_FLAGS,
-  ["touch", /^-(?:[acm]+|d|t)$|^--(?:no-create|date(?:=.*)?|time=(?:access|atime|use|modify|mtime))$/],
-  ["truncate", /^-[cos]$|^--(?:no-create|io-blocks|size(?:=.*)?)$/],
-  ["cp", /^-[fnv]+$|^--(?:force|no-clobber|verbose)$/],
-  ["mv", /^-[fnv]+$|^--(?:force|no-clobber|verbose)$/],
-  ["tee", /^-[ai]+$|^--(?:append|ignore-interrupts)$/],
-]);
-type TempTarget = { path: string; recursive?: boolean; directory?: boolean; regular?: boolean; existingFile?: boolean; transferName?: string; sink?: boolean };
-
-const GIT_QUERY_FLAGS = /^(?:--(?:stat|shortstat|numstat|name-only|name-status|summary|oneline|decorate(?:=(?:short|full|no))?|graph|no-patch|patch|quiet|cached|staged|no-ext-diff|no-textconv|(?:format|author|committer|since|until|after|before|grep)=.*|pretty(?:=.*)?|max-count=\d+|unified=\d+)|-[pnq]|-\d+)$/;
-const GIT_WRAPPERS = new Set(["command", "env", "exec", "nice", "nohup", "sudo", "time", "timeout", "!"]);
-
-function neutralGit(words: readonly string[], cwd: string, remotes: { cwd: string; name: string }[]): boolean {
-  let index = 1, noPager = false, changedDir = false;
-  while (true) {
-    if (words[index] === "--no-pager" && !noPager) {
-      noPager = true;
-      index++;
-    } else if (words[index] === "-C" && !changedDir) {
-      const dir = words[index + 1];
-      if (!dir || /^[-~]/.test(dir) || dir.split(/[\\/]/).includes("..")) return false;
-      cwd = resolve(cwd, dir);
-      changedDir = true;
-      index += 2;
-    } else break;
-  }
-  const command = words[index++];
-  const args = words.slice(index);
-  if (command === "status" || command === "rev-parse") return true;
-  if (command === "fetch" || command === "ls-remote") {
-    const flags = command === "fetch"
-      ? /^(?:-[qv]|--(?:quiet|prune|tags|all|dry-run|no-tags))$/
-      : /^(?:-q|--(?:heads|tags|refs))$/;
-    let operands = false;
-    for (const arg of args) {
-      if ((command === "fetch" || !operands) && flags.test(arg)) continue;
-      if (!arg || arg.startsWith("-")) return false;
-      if (command === "fetch" && !operands) {
-        const named = /^[\w][\w.-]*$/.test(arg);
-        const url = /^(?:https|ssh):\/\/[^/\s:][^\s]*$/.test(arg);
-        const scp = /^[\w][\w.-]*@(?:[\w][\w.-]*|\[[0-9a-f:.]+\]):[^:\s][^\s]*$/i.test(arg);
-        if (!named && !url && !scp) return false;
-        if (named) remotes.push({ cwd, name: arg });
-      } else if (arg.includes(":") || (command === "fetch" && arg === "tag")) return false;
-      operands = true;
-    }
-    return true;
-  }
-  if (command !== "log" && command !== "show" && command !== "diff") return false;
-  for (const arg of args) {
-    if (arg === "--") return true;
-    if (arg.startsWith("-") && !GIT_QUERY_FLAGS.test(arg)) return false;
-  }
-  return true;
-}
-
-// Treat one literal cat heredoc body as data; leave its output redirect for the shell target checker.
-function literalHeredoc(command: string): string | undefined {
-  if (!command.includes("<<")) return command;
-  const first = command.indexOf("\n");
-  if (first < 0) return command;
-  const opener = command.slice(0, first);
-  const cat = /^[ \t]*cat[ \t]+/.exec(opener);
-  if (!cat) return command;
-  let index = cat[0].length;
-  const redirect = /^>>?[ \t]*/.exec(opener.slice(index));
-  if (redirect) {
-    SMALL_WORD.lastIndex = index + redirect[0].length;
-    if (!SMALL_WORD.exec(opener)) return command;
-    index = SMALL_WORD.lastIndex;
-    while (opener[index] === " " || opener[index] === "\t") index++;
-  }
-  const marker = /^<<[ \t]*(?:'(\w+)'|"(\w+)"|(\w+))(?=[ \t>&|;]|$)/.exec(opener.slice(index));
-  if (!marker) return command;
-  const bodyAndTail = command.slice(first + 1);
-  const end = new RegExp(`(?:^|\\n)${marker[1] ?? marker[2] ?? marker[3]}(?=\\n|$)`).exec(bodyAndTail);
-  if (!end || (marker[3] && /[$`\\]/.test(bodyAndTail.slice(0, end.index)))) return;
-  return `${opener.slice(0, index)}${opener.slice(index + marker[0].length)}${bodyAndTail.slice(end.index + end[0].length)}`;
-}
-
-function shellTempTargets(command: string, strictRecipe: boolean, cwd: string) {
-  const targets: TempTarget[] = [];
-  const remotes: { cwd: string; name: string }[] = [];
-  let changesDir = false;
-  let words: string[] = [];
-  const literal = (word: string) => word.replace(/'([^']*)'|"([^"]*)"/g, (_m, single, double) => single ?? double);
-  function finish(): boolean {
-    const [name = "", first = ""] = words;
-    const program = literal(name);
-    if (program === "git") return neutralGit(words.map(literal), cwd, remotes);
-    const directoryCommand = /^(?:cd|pushd|popd)$/;
-    if (directoryCommand.test(program) || ((program === "builtin" || program === "command") &&
-        words.slice(1).some((word) => directoryCommand.test(literal(word))))) changesDir = true;
-    if (basename(program) === "git") return false;
-    // Do not let wrappers hide a Git command from the subcommand checks.
-    if ((GIT_WRAPPERS.has(basename(program)) || /^[A-Za-z_]\w*=/.test(program)) &&
-        words.slice(1).some((word) => basename(literal(word)) === "git")) return false;
-    if (!strictRecipe) return true;
-    const flags = SMALL_FLAGS.get(name);
-    if (!flags) return !name || READ_COMMANDS.has(name) ||
-      name === "echo" ||
-      (name === "printf" && (() => {
-        const format = literal(first === "--" ? words[2] ?? "" : first);
-        return !format.startsWith("-") && !/%[#0+ '.\d*-]*n/.test(format);
-      })());
-    const operands: string[] = [];
-    let ended = false, recursive = false;
-    for (let index = 1; index < words.length; index++) {
-      const word = literal(words[index]!);
-      if (!ended && word === "--") { ended = true; continue; }
-      if (!ended && word.startsWith("-")) {
-        if (operands.length || !flags.test(word)) return false;
-        if (name === "rm" && /^-[a-zA-Z]*[rR]|^--recursive$/.test(word)) recursive = true;
-        if ((name === "touch" && ["-d", "-t", "--date"].includes(word)) ||
-            (name === "truncate" && ["-s", "--size"].includes(word))) {
-          if (++index >= words.length) return false;
-        }
-      } else operands.push(word);
-    }
-    if (name === "cp" || name === "mv") {
-      if (operands.length !== 2) return false;
-      targets.push({ path: operands[0]!, existingFile: true }, { path: operands[1]!, transferName: basename(operands[0]!) });
-    } else {
-      if (!operands.length && name !== "tee") return false;
-      targets.push(...operands.map((path) => ({ path, recursive, directory: name === "mkdir", sink: name === "tee" })));
-    }
-    return true;
-  }
-  let redirect = false;
-  for (let index = 0; index < command.length;) {
-    if (command[index] === " " || command[index] === "\t") { index++; continue; }
-    SMALL_OPERATOR.lastIndex = SMALL_WORD.lastIndex = index;
-    const operator = SMALL_OPERATOR.exec(command)?.[0];
-    const word = operator ? undefined : SMALL_WORD.exec(command)?.[0];
-    if (operator) {
-      if (redirect) return;
-      if (/^[;&|\n]/.test(operator) && !operator.startsWith("&>")) {
-        if (!finish()) return;
-        words = [];
-      } else if (!/^\d+>&\d+$/.test(operator)) redirect = true;
-    } else if (word) {
-      if (redirect) { targets.push({ path: literal(word), sink: true }); redirect = false; }
-      else words.push(word);
-    } else return;
-    index += (operator ?? word)!.length;
-  }
-  if (!redirect && finish() && (!changesDir || !remotes.length)) return { targets, remotes };
-}
-
-// For SMALL, refuse links below the canonical temp root, special files, and
-// hard links: lexical siblings can change between segments of a command.
-async function smallTempTargets(targets: readonly TempTarget[]): Promise<boolean> {
-  // A directory creation can change a later source's type through a second
-  // spelling of the same location. Require it in a separate recipe.
-  if (targets.some((target) => target.existingFile) && targets.some((target) => target.directory)) return false;
-  const windows = process.platform === "win32";
-  const roots = (windows ? [tmpdir()] : [...new Set([tmpdir(), "/tmp"])]).flatMap((root) => {
-    const real = resolve(realish(root));
-    if (dirname(real) === real) return [];
-    const base = resolve(root);
-    return base === real ? [{ prefix: `${real}${sep}`, real }] : [{ prefix: `${base}${sep}`, real }, { prefix: `${real}${sep}`, real }];
-  });
-  const transferredFiles = new Set<string>();
-  for (const { path, recursive, regular, existingFile, transferName, sink } of targets) {
-    if (path === "/dev/null" && sink) continue;
-    if (!isAbsolute(path) || /(?:^|[\\/])\.\.?(?:[\\/]|$)|[*?[\]{}<>$`\\\0\r\n]/.test(path)) return false;
-    // Git Bash's /tmp is not necessarily the drive's /tmp. Require an unambiguous native path on Windows.
-    if (windows && (!/^[a-z]:\//i.test(path) || path.slice(2).includes(":"))) return false;
-    // Normalize separators but keep root case exact. A case-sensitive NTFS
-    // directory may have a distinct sibling that win32.relative aliases.
-    const normalized = resolve(path);
-    const root = roots.find(({ prefix }) => normalized.startsWith(prefix));
-    if (!root) return false;
-    const parts = normalized.slice(root.prefix.length).split(sep);
-    if (windows && parts.some((part) => /[ .]$|^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part))) return false;
-    let current = root.real, isDir = true;
-    for (const [index, part] of parts.entries()) {
-      current = join(current, part);
-      try {
-        const stat = lstatSync(current);
-        isDir = stat.isDirectory();
-        if (!isDir && (index < parts.length - 1 || !stat.isFile() || stat.nlink !== 1)) return false;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
-        if (existingFile && (index < parts.length - 1 || !transferredFiles.has(current))) return false;
-        isDir = false;
-      }
-    }
-    if (((regular || existingFile) && isDir) || await inGitWorktree(isDir ? current : dirname(current))) return false;
-    if (recursive && holdsRepository(current)) return false;
-    if (transferName) {
-      const destination = isDir ? join(current, transferName) : current;
-      if (isDir && !await smallTempTargets([{ path: destination.split(sep).join("/"), regular: true }])) return false;
-      // No admitted operation creates links or can turn this destination into a directory.
-      transferredFiles.add(destination);
-    }
-  }
-  return true;
-}
-
-const EVAL_STRING = String.raw`(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*')`;
-const EVAL_PATH = String.raw`(?:"([^"\\\r\n]*)"|'([^'\\\r\n]*)')`;
-const EVAL_BRIDGED_WRITE = new RegExp(String.raw`^\s*(?:await\s+)?tool\.write\(\s*\{\s*path:\s*${EVAL_PATH}\s*,\s*content:\s*${EVAL_STRING}\s*,?\s*\}\s*\)\s*;?\s*$`);
-const EVAL_LITERAL_WRITES = [
-  new RegExp(String.raw`^\s*(?:await\s+)?(?:Bun\.)?write\(\s*${EVAL_PATH}\s*,\s*${EVAL_STRING}\s*\)\s*;?\s*$`),
-  EVAL_BRIDGED_WRITE,
-  new RegExp(String.raw`^\s*Path\(\s*${EVAL_PATH}\s*\)\.write_text\(\s*${EVAL_STRING}\s*\)\s*$`),
-];
-
-function literalEvalPath(expression: RegExp, input: unknown) {
-  const match = expression.exec((input as { code?: string } | undefined)?.code ?? "");
-  return match?.[1] ?? match?.[2];
-}
-
-async function smallShellDecision(call: Call, cwd: string): Promise<string | undefined> {
-  const { command = "", code = "", cwd: shellCwd } = (call.input ?? {}) as { command?: string; code?: string; cwd?: string };
-  if (call.toolName === "bash") {
-    const opaque = /(?:^|[;&|(\n])\s*(?:(?:command|sudo)\s+)?(?:mktemp|xargs|eval)(?=\s|$)|\bfind\b[^;&|\n]*\s-(?:exec|execdir|ok|okdir)\b/;
-    const needsTemp = writes(call, true) || opaque.test(command) || /<>|>&(?![ \t]*(?:\d+|-)(?=[ \t\n;&|<>]|$))/.test(command);
-    const gitRecipe = /(?:^|[\s/;&|])git(?=[\s;&|<>]|$)/.test(command.replace(/['"]/g, ""));
-    if (!needsTemp && !gitRecipe) return;
-    const recipe = literalHeredoc(command);
-    const parsed = recipe === undefined ? undefined : shellTempTargets(recipe, needsTemp, resolve(cwd, shellCwd ?? "."));
-    if (!parsed || (needsTemp && !parsed.targets.length) || !await smallTempTargets(parsed.targets)) return SMALL_TEMP_REFUSAL;
-    // Git falls back to a local path when the name has no URL. Ask for the
-    // config key only, and require a nonempty URL without reading its value.
-    for (const remote of parsed.remotes) {
-      const git = await selectGitExecutor(remote.cwd);
-      const key = `^remote\\.${remote.name.replaceAll(".", "\\.")}\\.url$`;
-      const result = await gitExec(AbortSignal.timeout(10_000))(git.command, ["config", "--name-only", "--get-regexp", key, "."], { cwd: remote.cwd });
-      if (result.code !== 0 || !result.stdout.trim()) return SMALL_TEMP_REFUSAL;
-    }
-    return;
-  }
-  if (!writes(call, true) && !/\bwrite\s*\(|\bsh\s*\(/.test(code)) return;
-  for (const expression of EVAL_LITERAL_WRITES) {
-    const path = literalEvalPath(expression, call.input);
-    if (path && await smallTempTargets([{ path, regular: true }])) return;
-  }
-  return SMALL_TEMP_REFUSAL;
-}
-
-// Prose drafts are required for docs; SMALL allows (the shell form `draft ...` reaches this check as a draft tool call when it runs) them only where it already lets Main write the doc directly.
-async function draftDecision(output: string | undefined, cwd: string): Promise<string | undefined> {
-  if (!output) return "The draft output path could not be determined.";
-  if (output !== output.trim()) return "The draft output path has leading or trailing whitespace.";
-  // Only the worktree root matters here; do not read every uncommitted entry.
-  const git = await selectGitExecutor(cwd);
-  const top = await gitExec(AbortSignal.timeout(10_000))(git.command, ["rev-parse", "--show-toplevel"], { cwd });
-  if (top.code !== 0) return "The draft output is outside a readable Git worktree.";
-  const tree = { root: git.toPosix(top.stdout.replace(/\r?\n$/, "")) };
-  if (output.split(/[\\/]/).includes("..")) return `${output} must not contain ".." segments.`;
-  // A dangling link (final or intermediate) would let a write create its target elsewhere: refuse.
-  for (let current = resolve(cwd, output); dirname(current) !== current; current = dirname(current)) {
-    let link = false;
-    try { link = lstatSync(current).isSymbolicLink(); } catch { continue; }
-    if (link) { try { realpathSync(current); } catch { return `${output} passes through a dangling symbolic link.`; } }
-  }
-  const abs = realish(resolve(cwd, output)); // judge the real destination, not a link's spelling
-  if (!inside(tree.root, abs)) return `${output} resolves outside the repository worktree.`;
-  return isDocFile(relative(realish(tree.root), abs).split(sep).join("/")) ? undefined : "Main may not use draft to change the repository outside docs.";
-}
-
-async function smallDecision(call: Call, cwd: string): Promise<string | undefined> {
-  if (call.toolName === "write" && /^local:\/\//i.test((call.input as { path?: string } | undefined)?.path ?? "")) return;
-  if (call.toolName === "draft") return draftDecision((call.input as { output?: string } | undefined)?.output, cwd);
-  if (call.toolName === "bash" || call.toolName === "eval") return smallShellDecision(call, cwd);
-  if (!writes(call, call.toolName === "draft" || call.toolName === "lsp")) return;
-  if (call.toolName !== "edit" && call.toolName !== "write") return `Main may not use ${call.toolName} to change the repository.`;
-  const targets = editTargets(call);
-  if (!targets) return "The edit target path could not be determined.";
-  // Absolute temp paths use the same checks as shell/eval. Do not normalize away traversal or links.
-  const repoTargets: Target[] = [];
-  for (const target of targets) {
-    const path = target.path.split(sep).join("/");
-    // Move has a second destination that is not a hashline header.
-    if (call.toolName === "edit" && /^\s*MV\b/m.test(target.text)) return "Main may not move files with edit.";
-    if (!await smallTempTargets([{ path, regular: true }])) repoTargets.push(target);
-  }
-  if (!repoTargets.length) return;
-  const tree = await worktree(cwd, undefined, true);
-  const root = realish(tree?.root ?? cwd);
-  const owned = repoTargets.map((target) => {
-    const abs = resolve(cwd, target.path);
-    const real = realish(abs);
-    return { ...target, rel: relative(root, real).split(sep).join("/"), outside: !inside(root, real) };
-  });
-  if (owned.some((target) => target.outside)) return `${owned.find((target) => target.outside)!.path} resolves outside the repository worktree.`;
-  const code = owned.filter((target) => !isDocFile(target.rel));
-  if (!code.length) return;
-  if (!tree) return "This edit is outside a readable Git worktree, so its size cannot be checked.";
-  if (call.toolName === "edit" && code.some(({ text }) => /^\s*REM\s*$/m.test(text))) return "Main may not remove code files with edit.";
-  const gated = reviewRequirements(tree.changes, []);
-  if (gated.length) return `Uncommitted file(s) already need cross-review: ${gated.map((item) => item.path).join(", ")}.`;
-  const changes = code.map((target) => ({ target, ...churn(call, target, tree.root) }));
-  for (const { target, added, removed } of changes) {
-    if (target.rel === ".finalize-checks.json") return "The root check configuration is gated.";
-    const lines = [...added.map((text) => ({ text, removed: false })), ...removed.map((text) => ({ text, removed: true }))].map((item, index) => ({ line: index + 1, comment: false, ...item }));
-    const hits = detectMarkers(target.rel, lines as never);
-    if (hits.length) return `${target.rel} would hit gate marker ${hits[0]!.trigger}.`;
-  }
-  const size = reviewSize(tree.changes);
-  const dirty = new Set(tree.changes.filter(isGateTarget).map(({ path }) => path));
-  for (const { target, added, removed } of changes) {
-    if (!isGateTarget({ path: target.rel, binary: false }) || (!added.length && !removed.length)) continue;
-    if (call.toolName === "write" && !dirty.has(target.rel)) {
-      let old: string | undefined;
-      try { old = readFileSync(join(tree.root, target.rel), "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      if (old !== undefined && trivialSincePass(target.rel, old, target.text)) continue;
-    }
-    if (!dirty.has(target.rel)) { size.files++; dirty.add(target.rel); }
-    size.lines += added.length + removed.length;
-  }
-  if (sizeRequiresReview(size)) return `This would reach the cross-review size threshold (${size.files} gated files, about ${size.lines} changed gated lines).`;
-}
 function writes({ toolName, input }: Call, strict = false): boolean {
   const args = (input ?? {}) as { path?: string; command?: string; code?: string; action?: string; apply?: boolean };
   if (toolName === "write" && /^(?:agent:\/\/|proc:\/\/)/i.test(args.path ?? "")) return false;
@@ -650,7 +267,7 @@ function writes({ toolName, input }: Call, strict = false): boolean {
         (args.action === "code_actions" && args.apply === true))))) return true;
   if (toolName === "bash") {
     // Ignore operators inside strings and escaped operators. Keep literal sink
-    // paths so verification may discard output (ON also allows logs).
+    // paths so verification may discard output.
     const command = (args.command ?? "").replace(/\\[^\r\n]|'[^']*'|"(?:\\.|[^"\\])*"/g, (value) => {
       const literal = value.slice(1, -1);
       return /^(?:\/dev\/null|[\w./-]+\.log)$/.test(literal) ? literal : "_quoted_";
@@ -686,11 +303,18 @@ function terminalSuccess({ toolName, input }: Call): boolean {
     !(Array.isArray(args.type) && args.type.length > 0);
 }
 
-async function missingReview(tree: Worktree, baseline: Baseline, sessionId: string, highRisk: boolean) {
+async function missingReview(tree: Worktree, baseline: Baseline, manager: Manager, { highRisk, isolated }: ReturnType<typeof ownBrief>) {
   const prior = new Map(baseline.files);
-  const changes = tree.changes.filter(({ path, blob }) => prior.get(path) !== blob);
+  // Older snapshots can lack test entries; don't attribute unrecorded tests to a resumed Maker.
+  const changes = tree.changes.filter(({ path, blob }) => {
+    const before = prior.get(path);
+    return before !== blob && (before !== undefined || baseline.includesTests || !isTestFile(path));
+  });
   const required = reviewRequirements(changes, highRisk ? changes.filter(isGateTarget).map(({ path }) => path) : []);
   if (required.length === 0) return;
+  // Main reviews the integrated tree once; passes bound to an isolated root cannot be resolved or counted there.
+  if (isolated && await isolatedFromParent(manager, tree)) return;
+  const sessionId = manager.getSessionId();
   const records = readCrossReviewRecords(ledgerPath());
   const rounds = records.filter((record) => record.type === "cross-review");
   const successors = new Map<string, number>();
@@ -843,11 +467,9 @@ async function missingReview(tree: Worktree, baseline: Baseline, sessionId: stri
 
 export default function thinMain(pi: ExtensionAPI): void {
   const makerModes = new WeakMap<Manager, Promise<boolean>>();
-  const baselines = new WeakMap<Manager, Promise<void>>();
+  const baselines = new WeakMap<Manager, Promise<Baseline>>();
   const lastReviewRefusal = new WeakMap<Manager, string>();
   const rejectedYields = new Map<string, string>();
-  // tool.write inside an eval cell traverses the write tool's guard again.
-  const evalWrites = new Map<string, { manager: Manager; path: string }>();
   function refuse(call: Call & { toolCallId: string }, reason: string) {
     if (call.toolName !== "yield") return { block: true, reason };
     // The core treats a blocked yield as a non-error terminal result. Instead, let
@@ -857,20 +479,22 @@ export default function thinMain(pi: ExtensionAPI): void {
   }
 
   pi.on("tool_result", (event) => {
-    if (event.toolName === "eval") evalWrites.delete(event.toolCallId);
     if (event.toolName !== "yield") return;
     const reason = rejectedYields.get(event.toolCallId);
     rejectedYields.delete(event.toolCallId);
     // Keep a refused call non-terminal even if native yield returns success in a future core.
     if (reason) return { content: [{ type: "text", text: reason }], details: {}, isError: true };
   });
-  pi.on("agent_end", () => { rejectedYields.clear(); evalWrites.clear(); });
+  pi.on("agent_end", () => { rejectedYields.clear(); });
+  const clearBaseline = (_event: unknown, { sessionManager }: ExtensionContext) => { baselines.delete(sessionManager); };
+  pi.on("session_tree", clearBaseline);
+  pi.on("session_switch", clearBaseline);
 
   async function toggle(args: string, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;
     const value = args.trim();
     if (value === "on" || value === "off" || value === "strict" || value === "small") {
-      pi.appendEntry(MODE, value === "strict" || value === "small" ? value : value === "on");
+      pi.appendEntry(MODE, value === "off" ? false : value === "on" ? "small" : value);
       await ctx.sessionManager.ensureOnDisk();
     } else if (value !== "status" && value !== "") {
       ctx.ui.notify("Usage: /thin-main small|on|off|strict|status", "warning");
@@ -882,29 +506,13 @@ export default function thinMain(pi: ExtensionAPI): void {
     description: "Set Thin Main for this session: /thin-main small|on|off|strict|status",
     handler: toggle,
   });
-  async function selectVerifier(args: string, ctx: ExtensionContext) {
-    if (ctx.agent.kind !== "main") return;
-    const value = args.trim();
-    if (value === "gated" || value === "conditional") {
-      pi.appendEntry(VERIFIER_POLICY, value);
-      await ctx.sessionManager.ensureOnDisk();
-    } else if (value !== "status" && value !== "") {
-      ctx.ui.notify("Usage: /verifier-policy gated|conditional|status", "warning");
-      return;
-    }
-    ctx.ui.notify(`Verifier policy is ${verifierPolicy(ctx.sessionManager)} for this session.`, "info");
-  }
-  pi.registerCommand("verifier-policy", {
-    description: "Set the Verifier policy for this session: /verifier-policy gated|conditional|status",
-    handler: selectVerifier,
-  });
   // The web prompt path emits genuine RPC input even when its builtin slash dispatcher
   // does not handle an extension command. Do not act on injected or agent messages.
   pi.on("input", async (event, ctx) => {
     if (ctx.agent.kind !== "main" || event.source !== "rpc") return;
-    const match = /^\/(thin-main|verifier-policy)(?:[ \t]+([^\r\n]*))?$/.exec(event.text.trim());
+    const match = /^\/thin-main(?:[ \t]+([^\r\n]*))?$/.exec(event.text.trim());
     if (!match) return;
-    await (match[1] === "thin-main" ? toggle : selectVerifier)(match[2] ?? "", ctx);
+    await toggle(match[1] ?? "", ctx);
     return { action: "handled" };
   });
 
@@ -912,11 +520,8 @@ export default function thinMain(pi: ExtensionAPI): void {
     if (ctx.agent.kind !== "main") return;
     const level = mainLevel(ctx.sessionManager);
     if (level === "off") return;
-    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level === "strict" || level === "small" ? level : true);
-    const guidance = level === "strict" ? STRICT_GUIDANCE : level === "small" ? SMALL_GUIDANCE : `Thin Main is ON. ${GUIDANCE} Put HIGH_RISK: yes in the Maker brief for declared material risk. Direct writes stop once the current uncommitted code reaches the existing cross-review size threshold.`;
-    const policy = verifierPolicy(ctx.sessionManager);
-    return { systemPrompt: [...event.systemPrompt, policy === "gated" ? guidance
-      : level === "on" ? `${guidance}\n${CONDITIONAL_VERIFIER} Dispatch NORMAL_ASTRA for Anthropic/DeepSeek authors and NORMAL_OPUS for OpenAI authors, with the same read-only brief and frozen-revision checks as the gated policy.` : conditionalGuidance(guidance)] };
+    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level);
+    return { systemPrompt: [...event.systemPrompt, level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE] };
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -926,59 +531,72 @@ export default function thinMain(pi: ExtensionAPI): void {
     try {
       const manager = ctx.sessionManager;
       if (main) {
-        const level = mainLevel(manager);
-        if (level === "off") return;
-        if (level === "small") {
-          const parent = event.parentToolCallId ? evalWrites.get(event.parentToolCallId) : undefined;
-          if (event.toolName === "write" && parent?.manager === manager &&
-              editTargets(event)?.[0]?.path === parent.path && await smallTempTargets([{ path: parent.path, regular: true }])) return;
-          const why = await smallDecision(event, ctx.cwd);
-          if (!why && event.toolName === "eval") {
-            const path = literalEvalPath(EVAL_BRIDGED_WRITE, event.input);
-            if (path) evalWrites.set(event.toolCallId, { manager, path });
-          }
-          return why ? { block: true, reason: `[Thin Main SMALL] ${why} ${GUIDANCE}` } : undefined;
-        }
-        const call = level === "strict" ? await tempExempt(event, ctx) : event;
-        if (!writes(call, level === "strict")) return;
-        if (level === "strict") return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
-        const tree = await worktree(ctx.cwd);
-        if (!tree) return;
-        const size = reviewSize(tree.changes);
-        if (sizeRequiresReview(size)) return { block: true, reason: `[Thin Main] The current uncommitted diff has ${size.files} gated code file(s) and ${size.lines} changed lines. ${GUIDANCE}` };
+        if (mainLevel(manager) !== "strict") return;
+        if (writes(await tempExempt(event, ctx), true)) return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         return;
       }
       if (!(await childMode(manager))) return;
-      const prior = entryData(manager, BASELINE) as Baseline | undefined;
-      if (prior && !finishing) return;
+      let prior = baselines.get(manager);
+      if (!prior) {
+        const stored = entryData(manager, BASELINE) as Baseline | undefined;
+        if (stored) baselines.set(manager, prior = Promise.resolve(stored));
+      }
+      if (prior && !finishing) {
+        await prior;
+        return;
+      }
       const brief = ownBrief(ctx);
       if (!brief.owned.length) {
         if (!writes(event) && !finishing) return;
         return refuse(event, "[Thin Main] No Maker OWNED_PATHS were found in the dispatch brief. Ask Main to dispatch with TASK_GUARD and explicit ownership.");
       }
-      if (!prior) {
+      if (!prior && !finishing) {
         // All calls wait for the same pre-write snapshot; concurrent hooks cannot reset it.
-        let pending = baselines.get(manager);
-        if (!pending) {
-          pending = worktree(ctx.cwd, brief.owned).then((tree) => {
-            if (tree) pi.appendEntry(BASELINE, { root: tree.root, files: tree.changes.map(({ path, blob }) => [path, blob]) });
-          }).finally(() => baselines.delete(manager));
-          baselines.set(manager, pending);
-        }
+        const pending = worktree(ctx.cwd, brief.owned).then((tree) => {
+          if (baselines.get(manager) !== pending) throw new Error("Maker branch changed while recording its review baseline.");
+          const baseline: Baseline = {
+            root: tree?.root ?? null,
+            files: tree?.changes.map(({ path, blob }) => [path, blob]) ?? [],
+            includesTests: true,
+          };
+          pi.appendEntry(BASELINE, baseline);
+          return baseline;
+        }).catch((error: unknown) => {
+          if (baselines.get(manager) === pending) baselines.delete(manager);
+          throw error;
+        });
+        baselines.set(manager, pending);
         await pending;
         return;
       }
+      if (!prior) {
+        // Keep this conservative baseline on retries too; an intervening read must not reset it.
+        const baseline: Baseline = { root: null, files: [], includesTests: true };
+        pi.appendEntry(BASELINE, baseline);
+        baselines.set(manager, prior = Promise.resolve(baseline));
+      }
+      let baseline = await prior;
       const tree = await worktree(ctx.cwd, brief.owned);
-      if (!tree) throw new Error("Maker worktree is no longer available.");
-      if (prior.root !== tree.root) throw new Error("Maker worktree changed after its review baseline was recorded.");
-      // Main reviews the integrated tree once; a pass bound to this worktree root cannot be resolved or counted.
-      if (brief.isolated && await isolatedFromParent(manager, tree)) return;
-      const missing = await missingReview(tree, prior, ctx.sessionManager.getSessionId(), brief.highRisk);
+      if (baselines.get(manager) !== prior) throw new Error("Maker branch changed while checking its review baseline.");
+      if (!tree) {
+        if (baseline.root !== null) throw new Error("Maker worktree is no longer available.");
+        return;
+      }
+      if (baseline.root === null) {
+        // Pin the first available root without adopting any work already performed.
+        baseline = { ...baseline, root: tree.root };
+        pi.appendEntry(BASELINE, baseline);
+        baselines.set(manager, prior = Promise.resolve(baseline));
+      } else if (baseline.root !== tree.root) {
+        throw new Error("Maker worktree changed after its review baseline was recorded.");
+      }
+      const missing = await missingReview(tree, baseline, manager, brief);
+      if (baselines.get(manager) !== prior) throw new Error("Maker branch changed while checking its review baseline.");
       if (!missing) {
         lastReviewRefusal.delete(manager);
         return;
       }
-      const localPaths = (paths: string[]) => JSON.stringify(paths.map((path) => relative(ctx.cwd, join(tree.root, path)).split(sep).join("/")));
+      const localPaths = (paths: string[]) => JSON.stringify(paths.map((path) => relative(tree.realCwd, join(tree.root, path)).split(sep).join("/")));
       const instructions = missing.groups.map(({ reviewId, action, paths }) => {
         if (action === "ack") return `No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements. Yield again after Main records a pass.`;
         if (action === "resolve") return `Send Main reviewId ${reviewId} for resolve on the already reviewed paths ${JSON.stringify(paths)} (repository-relative), with the focused check and finding evidence.`;

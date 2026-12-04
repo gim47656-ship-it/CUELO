@@ -63,17 +63,7 @@ description: Delegation, child review, Git handoff.
 - `HARD_CODE_OPUS`, `HARD_CODE_SONNET`, `HARD_CODE_DEEPSEEK`, `HARD_BOUNDED_SOL`, `HARD_UI_SONNET`,
   `NORMAL_FABLE`, `HARD_FABLE`는 명시 선택 전용이고 `NORMAL_ASTRA`는 Verifier 전용이다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
-- **gated Verifier.** 변경이 `cross_review` 기준(게이트 대상 코드 3파일 이상, 추가·삭제 50줄 이상, gate marker,
-  `HIGH_RISK: yes`)에 닿으면 저자 Maker가 평소처럼 `cross_review`를 돌려 그 기록을 소유한다. 그에 더해 Main이
-  저자 반대 계열의 Verifier Maker를 따로 발주한다: 저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_OPUS`.
-  Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지).
-  고정된 revision에서 브리프의 수용 검사를 실행해 지적과 증거를 보고한다. Verifier는 보강이며 저자의 `cross_review`
-  기록을 대신하지 않는다. resolve와 `git_finalize`는 Main이 한다(정본 `extensions/thin-main.ts`의 안내와 `routing.swarmDefault`).
-  기준 아래의 변경에는 Verifier를 붙이지 않는다.
-- 비교 측정에서만 Main 세션의 `/verifier-policy conditional` 또는 시작 환경의 `OMP_VERIFIER_POLICY=conditional`을 쓴다.
-  기본값은 `gated`이며 세션 선택이 환경보다 우선한다. 조건부 정책은 저자 검토와 집중 검사가 모든 수용 조건을
-  실행 증거로 확인하고 통합 위험이 남지 않은 경우에만 Verifier를 생략한다. `HIGH_RISK: yes`, 신뢰 경계 변경,
-  외부 부작용, 호환 파괴는 항상 별도 Verifier를 발주한다. 저자 검토 기준과 Maker의 의무는 바뀌지 않는다.
+- **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_OPUS`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
 - `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
   보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이
@@ -93,8 +83,8 @@ description: Delegation, child review, Git handoff.
 - 조각 수는 독립성으로 정한다. 추론 강도를 올리는 대신 조각을 쪼개거나 슬롯을 채우지 않는다.
 - 일반 작업에서는 Maker가 자기 조각을 검증하고 Main은 최종 수용만 한다. 중간 검수나 개입은
   high-risk 트리거, 공유 계약 변경, Maker가 근거로 보고한 브리프와 실제의 모순에 한한다.
-  코드 성질 트리거, 공유 계약·상태의 통합 위험, 해소되지 않은 대상·계약 가정은 기존 편집 전
-  체크포인트 대상이다. high-risk의 편집 전 승인과 owner 수렴 뒤 직렬 drift 검수는 유지한다.
+  `HIGH_RISK: yes` 브리프이거나 편집 코드가 코드 성질 트리거에 닿으면 편집 전
+  체크포인트 대상이다(통합 위험과 해소되지 않은 가정은 `dispatchAssumptionCheck`로 보고한다). high-risk의 편집 전 승인과 owner 수렴 뒤 직렬 drift 검수는 유지한다.
 - 체크포인트 라벨과 본문 규격은 `agent/sop/_writer.md`, 판단 정본은
   `mainLane.workerReview.steeringCheckpoint`다. 체크포인트는 `write agent://Main` 한 통이고 비차단이다.
   SubAgent에는 `wait`가 없으므로 Maker는 트리거 편집만 보류하고 read-only 조사와 비트리거 작업을
@@ -161,12 +151,8 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   원인·구현 방향을 확정 사실처럼 적었는가 ③ 요구하지 않은 작업을 넣거나 수용 조건을 바꿨는가.
   정본은 `harness-policy.json`의 `briefContextRelay.preDispatchCrossCheck`다. 수용 조건을 낮추는
   것은 사용자만 할 수 있고, 조각을 쉽게 만들려고 낮추지 않는다.
-- Maker는 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검증 요구, 변경 줄의 gate marker, 변경 크기 기준
-  (게이트 대상 코드 3파일 이상 또는 추가와 삭제를 합쳐 50줄 이상) 중 하나에 해당하면 보고 전에 `cross_review`를 돌린다.
-  2026-11-23 사용자 결정: 「위험 표시가 있거나, 변경이 일정 크기 이상(여러 파일 또는 수십 줄)이면 검수」.
-  검토가 필요한 조각이면 지시서에 빠뜨리지 않는다(2026-10-26 사용자 지적: 줄을 빠뜨려 Main이 직접 검토를 돌렸고, 그동안 대화가 멈췄다).
-  `git_finalize`의 게이트 대상, 신고 증상 재현과 검토 라운드는 `rule://cross-review-procedure`가 정본이다.
-- 수용 조건은 **관측 경로가 실재하는 것만** 적는다. 통과 경로가 없는 조건은 조건이 아니라 미확인
+- Maker는 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검증 요구, 변경 줄의 gate marker 중 하나에 해당하면 보고 전에 `cross_review`를 돌린다. 변경 크기는 이 기준이 아니다(2026-12-04 사용자 결정).
+  검토가 필요한 조각이면 지시서에 빠뜨리지 않는다. `git_finalize`의 게이트 대상, 신고 증상 재현과 검토 라운드는 `rule://cross-review-procedure`가 정본이다.
   항목이다. 새 계약을 정본·발주문에 단정으로 쓰기 전에 그 계약을 **소비하는 경로**(도구 스키마·
   설정 키·코드)를 증거로 확인하고, 확인하지 못했으면 미확인으로 표시한다. 이 확인을 건너뛴 결과가
   `tasks[].model`에 없는 필드로 승격을 발주하라고 적힌 정본과, 통과 경로가 없는 eval 기대치였다.
@@ -442,7 +428,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   내역과 대조해, 요구 자체가 빠진 경우를 "발주대로 고쳤다"로 통과시키지 않는다. 먼저 그 행들을 브리프의
   수용 조건·명시 증거 요청과 하나씩 맞춰 빠진 행이나 스스로 범위 밖으로 돌린 행을 찾는다. 조건과 증거의
   연결이 없으면 그 자체가 gap이고, 형식보다 실질 증거가 우선한다.
-- Main은 Maker 완료 보고 맨 앞의 `Brief as understood:` 재진술과 Maker가 직접 정한 설계 선택을 자기
+- high-risk 작업(`HIGH_RISK: yes` 브리프 또는 코드 성질 트리거)에서 Main은 Maker 완료 보고 맨 앞의 `Brief as understood:` 재진술과 Maker가 직접 정한 설계 선택을 자기
   의도와 먼저 대조한다. 재진술이 의도와 다르거나 브리프가 정했어야 할 선택을 Maker가 대신 내렸으면
   브리프 결함이다. 그 차이는 재작업 이유와 다음 브리프에 반영하고 Maker의 실패로 세지 않는다.
 - 중간 검수가 필요한 조각만 확정 delta와 그 증거를 본다. owner가 그 revision 이후에도 작업을

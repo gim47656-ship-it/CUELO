@@ -15,7 +15,7 @@ type ReadMemory = (ctx: unknown, id: string, signal: AbortSignal) => Promise<str
 
 const CWD = "/repo";
 
-function setup(search?: Search, deps: { searchTimeoutMs?: number; readMemory?: ReadMemory } = {}, entries: unknown[] = []) {
+function setup(search?: Search, deps: { searchTimeoutMs?: number; readMemory?: ReadMemory } = {}, entries: unknown[] = [], opts: { noId?: boolean; failFirstId?: boolean; throwNow?: { on: boolean } } = {}) {
   const handlers: Record<string, Handler[]> = {};
   const pi = {
     on: (name: string, handler: Handler) => (handlers[name] ??= []).push(handler),
@@ -23,15 +23,36 @@ function setup(search?: Search, deps: { searchTimeoutMs?: number; readMemory?: R
   };
   createEditLessons(deps)(pi as never);
   const queries: string[] = [];
+  let failed = false;
+  const contexts = new Map<string, unknown>();
   const ctx = {
     cwd: CWD,
-    sessionManager: { getSessionId: () => "session-1", getEntries: () => entries },
+    sessionManager: {
+      ...(opts.noId ? {} : { getSessionId: () => { if (opts.throwNow?.on) throw new Error("id unreadable"); if (opts.failFirstId && !failed) { failed = true; throw new Error("no id yet"); } return "session-1"; } }),
+      getEntries: () => entries,
+    },
     memory: search ? { search: (query: string, options?: { limit?: number; signal?: AbortSignal }) => (queries.push(query), search(query, options)) } : undefined,
   };
+  const ctxFor = (sessionId: string) => {
+    if (!contexts.has(sessionId)) contexts.set(sessionId, { ...ctx, sessionManager: { ...ctx.sessionManager, getSessionId: () => sessionId } });
+    return contexts.get(sessionId) as typeof ctx;
+  };
+  const result = (toolName: string, sessionId?: string) =>
+    handlers.tool_result![0]!({ type: "tool_result", toolName, toolCallId: "t", input: {}, content: [], isError: false },
+      sessionId ? ctxFor(sessionId) : ctx) as { additionalContext?: string } | undefined;
   return {
     queries,
-    call: (toolName: string, input: Record<string, unknown>) => handlers.tool_call![0]!({ type: "tool_call", toolName, toolCallId: "t", input }, ctx) as Promise<{ additionalContext?: string } | undefined>,
-    fire: (name: string) => handlers[name]!.forEach((handler) => handler({}, ctx)),
+    /** tool_call은 검색만 시작한다. 검색이 끝날 시간을 준 뒤 같은 도구의 tool_result가 돌려주는 안내를 반환한다. */
+    call: async (toolName: string, input: Record<string, unknown>) => {
+      await handlers.tool_call![0]!({ type: "tool_call", toolName, toolCallId: "t", input }, ctx);
+      await Bun.sleep(Math.max(10, (deps.searchTimeoutMs ?? 0) + 20));
+      return result(toolName);
+    },
+    /** 검색을 시작만 한다(기다리지 않는다). */
+    start: (toolName: string, input: Record<string, unknown>, sessionId?: string) => handlers.tool_call![0]!({ type: "tool_call", toolName, toolCallId: "t", input }, sessionId ? ctxFor(sessionId) : ctx),
+    result,
+    fire: (name: string, event: Record<string, unknown> = {}, sessionId?: string) =>
+      handlers[name]!.forEach((handler) => handler(event, sessionId ? ctxFor(sessionId) : ctx)),
   };
 }
 
@@ -436,16 +457,153 @@ describe("edit-lessons", () => {
         gates.push(resolve);
         return promise;
       });
-      const stale = t.call("edit", { path: "x.ts" });
+      await t.start("edit", { path: "x.ts" });
       t.fire(event);
       gates[0]!({ items: [lesson("old", "x.ts 옛 세션 교훈")] });
-      expect(await stale).toBeUndefined();
+      await Bun.sleep(5);
+      expect(t.result("edit")).toBeUndefined();
       // 새 세션에서는 같은 경로를 처음부터 다시 찾고, 옛 결과가 attached에 남아 있지 않다.
       const fresh = t.call("edit", { path: "x.ts" });
       gates[1]!({ items: [lesson("old", "x.ts 옛 세션 교훈")] });
       expect((await fresh)!.additionalContext).toContain("memory://old");
       expect(t.queries).toEqual(["x.ts", "x.ts"]);
     }
+  });
+
+  test("tool_call은 검색을 기다리지 않고, 늦게 끝난 결과는 같은 세션의 이후 tool_result에서 한 번만 전달한다", async () => {
+    const gate = Promise.withResolvers<{ items: Item[] }>();
+    const t = setup(() => gate.promise);
+    const startedAt = performance.now();
+    expect(await t.start("edit", { path: "x.ts" })).toBeUndefined();
+    expect(performance.now() - startedAt).toBeLessThan(50);
+    expect(t.result("edit")).toBeUndefined();
+    gate.resolve({ items: [lesson("late", "x.ts 늦게 온 교훈")] });
+    await Bun.sleep(5);
+    expect(t.result("write")!.additionalContext).toContain("memory://late");
+    expect(t.result("edit")).toBeUndefined();
+    expect(await t.call("edit", { path: "x.ts" })).toBeUndefined();
+    expect(t.queries).toEqual(["x.ts"]);
+  });
+
+  test("abort로 끝난 run의 검색 결과는 같은 세션의 다음 run에도 전달하지 않는다", async () => {
+    const gates: Array<(value: { items: Item[] }) => void> = [];
+    const t = setup(() => {
+      const { promise, resolve } = Promise.withResolvers<{ items: Item[] }>();
+      gates.push(resolve);
+      return promise;
+    });
+    await t.start("edit", { path: "x.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    gates[0]!({ items: [lesson("old", "x.ts 취소된 run의 교훈")] });
+    await Bun.sleep(5);
+    expect(t.result("write")).toBeUndefined();
+    // 정상 종료는 미전달 검색을 버리지 않는다.
+    await t.start("edit", { path: "y.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+    gates[1]!({ items: [lesson("new", "y.ts 교훈")] });
+    await Bun.sleep(5);
+    expect(t.result("write")!.additionalContext).toContain("memory://new");
+  });
+
+  test("다른 세션의 agent_start가 이 세션의 run 번호를 밀지 못하고, 한 세션의 abort는 다른 세션의 미전달 검색을 건드리지 않는다", async () => {
+    const gates: Array<(value: { items: Item[] }) => void> = [];
+    const t = setup(() => {
+      const { promise, resolve } = Promise.withResolvers<{ items: Item[] }>();
+      gates.push(resolve);
+      return promise;
+    });
+    t.fire("agent_start", {}, "A");
+    await t.start("edit", { path: "x.ts" }, "A");
+    t.fire("agent_start", {}, "B");
+    await t.start("edit", { path: "y.ts" }, "B");
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] }, "A");
+    gates[0]!({ items: [lesson("la", "x.ts A의 취소된 run 교훈")] });
+    gates[1]!({ items: [lesson("lb", "y.ts B 교훈")] });
+    await Bun.sleep(5);
+    expect(t.result("write", "A")).toBeUndefined();
+    expect(t.result("write", "B")!.additionalContext).toContain("memory://lb");
+  });
+
+  test("abort는 그 run에서 시작한 검색만 버리고 앞선 정상 run의 미전달 검색은 남긴다", async () => {
+    const gates: Array<(value: { items: Item[] }) => void> = [];
+    const t = setup(() => {
+      const { promise, resolve } = Promise.withResolvers<{ items: Item[] }>();
+      gates.push(resolve);
+      return promise;
+    });
+    t.fire("agent_start");
+    await t.start("edit", { path: "a.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+    t.fire("agent_start");
+    await t.start("edit", { path: "b.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "error" }] });
+    gates[0]!({ items: [lesson("ra", "a.ts 앞선 run 교훈")] });
+    gates[1]!({ items: [lesson("rb", "b.ts 취소된 run 교훈")] });
+    await Bun.sleep(5);
+    const text = t.result("read")!.additionalContext!;
+    expect(text).toContain("memory://ra");
+    expect(text).not.toContain("memory://rb");
+  });
+
+  test("세션 id 읽기가 abort 처리 중에만 실패해도 그 run의 검색은 버리고 앞선 run 것은 남긴다", async () => {
+    const throwNow = { on: false };
+    const gates: Array<(value: { items: Item[] }) => void> = [];
+    const t = setup(() => {
+      const { promise, resolve } = Promise.withResolvers<{ items: Item[] }>();
+      gates.push(resolve);
+      return promise;
+    }, {}, [], { throwNow });
+    t.fire("agent_start");
+    await t.start("edit", { path: "a.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+    t.fire("agent_start");
+    await t.start("edit", { path: "b.ts" });
+    throwNow.on = true;
+    t.fire("agent_end", { messages: [{ role: "user" }] });
+    throwNow.on = false;
+    gates[1]!({ items: [lesson("rb", "b.ts 취소된 run 교훈")] });
+    gates[0]!({ items: [lesson("ra", "a.ts 앞선 run 교훈")] });
+    await Bun.sleep(5);
+    const text = t.result("write")!.additionalContext!;
+    expect(text).toContain("memory://ra");
+    expect(text).not.toContain("memory://rb");
+  });
+
+  test("끝난 검색은 도구 종류와 무관하게 같은 세션의 다음 tool_result에서 한 번 전달한다", async () => {
+    const t = setup(async () => ({ items: [lesson("any", "x.ts 교훈")] }));
+    await t.start("edit", { path: "x.ts" });
+    await Bun.sleep(5);
+    expect(t.result("bash")!.additionalContext).toContain("memory://any");
+    expect(t.result("read")).toBeUndefined();
+  });
+
+  test("다른 세션의 abort·tool_result는 이 세션의 검색을 버리거나 가져가지 않는다", async () => {
+    const t = setup(async () => ({ items: [lesson("mine", "x.ts 내 교훈")] }));
+    await t.start("edit", { path: "x.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] }, "session-other");
+    await Bun.sleep(5);
+    expect(t.result("edit", "session-other")).toBeUndefined();
+    expect(t.result("edit")!.additionalContext).toContain("memory://mine");
+  });
+
+  test("세션 id를 읽지 못해도 다른 sessionManager의 tool_result는 가져가지 못하고, id 읽기 오류가 검색을 막지 않는다", async () => {
+    const t = setup(async () => ({ items: [lesson("mine", "x.ts 내 교훈")] }), {}, [], { noId: true });
+    await t.start("edit", { path: "x.ts" });
+    await Bun.sleep(5);
+    expect(t.result("edit", "other-manager")).toBeUndefined();
+    expect(t.result("edit")!.additionalContext).toContain("memory://mine");
+    const flaky = setup(async () => ({ items: [] }), {}, [], { failFirstId: true });
+    await flaky.start("edit", { path: "x.ts" });
+    await flaky.start("edit", { path: "x.ts" });
+    expect(flaky.queries).toEqual(["x.ts"]);
+  });
+
+  test("다른 세션의 tool_result는 이 세션의 끝난 검색 결과를 가져가지 않는다", async () => {
+    const t = setup(async () => ({ items: [lesson("mine", "x.ts 내 교훈")] }));
+    await t.start("edit", { path: "x.ts" });
+    await Bun.sleep(5);
+    expect(t.result("edit", "session-other")).toBeUndefined();
+    expect(t.result("edit")!.additionalContext).toContain("memory://mine");
   });
 
   test("파일이 아닌 대상(proc://·agent://·conflict:// 등)은 기억을 찾지 않고 무관한 교훈도 붙이지 않는다", async () => {

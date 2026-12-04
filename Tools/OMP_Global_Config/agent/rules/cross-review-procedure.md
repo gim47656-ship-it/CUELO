@@ -18,7 +18,7 @@ Main이나 Maker는 재현 방법을 실행한 뒤 `previousReviewId`와 `probeR
 
 신고 증상 재현(2026-11-23 사용자 결정: 「과제에 신고된 증상이 있으면 검수자가 그 증상을 직접 재현해 보는 단계를 넣는다」)은 그 증상을 재현하는 명령을 `checks`에 넣어 한다.
 
-2026-11-23 사용자 결정(「두개의장점을 합쳐야할거아니야」): 「위험 표시가 있거나, 변경이 일정 크기 이상(여러 파일 또는 수십 줄)이면 검수」. 2026-11-22 결정(a1)의 발동 범위를 넓힌다. 1/10 결정론 표본 검토는 되살리지 않고 코드 라운드 상한은 유지한다.
+2026-12-04 사용자 결정(하네스 경량화): 변경 크기(파일 수·줄 수)는 검토 요구도 발주 기준도 아니다. `git_finalize`는 크기를 참고 한 줄로만 보여 준다. 1/10 결정론 표본 검토는 되살리지 않고 코드 라운드 상한은 유지한다.
 
 2026-12-02 사용자 결정(「통과를 막는 지적(blocker 또는 major)이 있으면 두 번째 검토 1회를 허용하도록 고친다 (라운드 상한 2는 유지)」)으로 2026-11-22 a1 결정의 `blocker` 한정 조건을 바꾼다.
 
@@ -26,7 +26,7 @@ Main이나 Maker는 재현 방법을 실행한 뒤 `previousReviewId`와 `probeR
 
 2026-12-01 사용자 지시(「코어업데이트 왜 그렇게됬는지 정밀분석해서 수정」): 거절된 체인은 버리지 않고 닫는다. 12-01 코어 이식은 체인 5개, 검토 8라운드를 썼다. 격리 Maker가 자기 작업 트리에서 연 체인 2개는 Main이 패치를 붙인 트리와 루트가 달라 닫을 수 없었고, Main이 그 뒤 연 체인 3개 가운데 둘은 거절 뒤 새로 연 것이었다. 새 체인마다 파일 20개 이상을 다시 읽혀 새 지적을 만들었고, 둘 중 하나(`3e3ecf`)는 수정 뒤 선언 검사를 다시 돌리기만 하면 닫혔다. 그래서 같은 세션의 열린 체인(resolve 통과 없음, 쓸 수 없는 reviewer 답 없음, 그 뒤 같은 루트에서 같은 파일을 덮은 통과 없음)과 파일이 겹치는 새 1회차 review는 거절되고, 거절문이 그 체인과 돌릴 선언 검사를 알린다. 같은 세션에서 같은 파일의 1회차가 아직 돌고 있어도 거절한다. 체인을 닫을 수 없을 때(관측된 편집자가 체인 밖 reviewer를 요구하거나, 막는 지적을 고칠 수도 반박할 수도 없게 된 때)만 `supersedes[{reviewId, reason}]`로 그 체인을 이름 붙여 새 체인을 열고, 이유는 원장에 남는다. resolve가 수정을 거절하면 파일이 그대로인지, 수정 뒤 선언 검사가 없는지를 나눠 알리고 뒤의 경우 돌릴 명령을 적는다. 「이 기준을 검사하는 선언 검사가 없다」는 지적은 그 코드 파일을 바꾸지 않으면 fixed로 닫히지 않는다. 새 시험을 만들고 그 출력을 probe로 내 철회를 받는다. probe는 확인하는 지적의 파일을 고치기 전에 낸다.
 
-Main과 Maker는 변경 줄의 marker, 해당 위험 범주의 high-risk 선언, 변경 크기 기준 중 하나에 해당하면 완료를 보고하기 전에 1라운드를 돌린다. 초기 크기 기준은 게이트 대상 코드 파일 3개 이상 또는 게이트 대상 코드에서 추가와 삭제를 합쳐 50줄 이상이다. 크기 기준을 넘으면 그 변경의 게이트 대상 코드 파일 전체를 검토한다. 원격이 없거나 커밋 요청이 없다는 이유로 검토를 미루지 않는다(2026-11-22 약한 모델 `shop-service-b`에서 Haiku와 Sonnet이 조기 안내를 받고도 커밋하지 않는다며 건너뜀).
+Main과 Maker는 변경 줄의 marker 또는 해당 위험 범주의 high-risk 선언에 해당하면 완료를 보고하기 전에 1라운드를 돌린다. 원격이 없거나 커밋 요청이 없다는 이유로 검토를 미루지 않는다.
 
 명세가 다루지 않는 보안 기본값(다른 사용자의 데이터 접근 제어, 음수나 범위 밖 입력 검증, 로그와 쿼리 인젝션)에 대한 지적은 「명세가 요구하지 않는다」만으로 `refuted`나 `limit`로 닫지 않는다. 명세가 그 동작을 명시적으로 허용한 문구를 인용하거나, 고치거나, 사용자 결정으로 남긴다(2026-11-22 같은 비교에서 Terra와 DeepSeek 작성자가 접근 제어와 음수 수량 지적을 명세 침묵으로 반박함).
 
@@ -54,9 +54,9 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 2026-12-02 확인된 지적(외부 검토 「결함이 확정돼도 옛 PASS가 잠시 살아 있습니다」): 지적을 낸 검토자가 차단 지적을 `confirmed`로 확인하면, 그 지적은 `unreviewedAcknowledgements`와 검사 통과만으로 닫히지 않는다. 현재 내용에 묶인 그 검토자의 철회나, 고친 파일의 현재 내용을 본 후속 검토가 있어야 한다. 확인된 순간부터 그 파일과 입력을 덮던 이전 통과 기록은 resolve를 다시 부르기 전에도 `git_finalize`와 `git_integrate`에서 쓰이지 않는다. 다른 파일의 통과 기록은 그대로다.
 
-`git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과 기록을 요구한다. 이번 커밋의 `files` 목록 안에서 크기 기준에 이르면 그 목록의 변경된 게이트 대상 코드 파일 전부에 통과 기록을 요구한다. 경로 이름만으로는 marker가 되지 않는다. `crossReviewHighRisk`, `cross_review`의 `highRisk`와 브리프의 high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 테스트, 문서, 생성물, git이 바이너리로 보는 미디어나 오피스 파일 및 글꼴, TypeScript 파서로 주석만 바뀐 것이 증명된 TS/JS 수정, 버전 문자열만 바뀐 수정은 게이트와 크기 집계에서 빠진다. 통과한 내용에서 주석이나 버전 문자열만 바뀌었다면 기존 통과가 그대로 덮는다. reviewer의 PASS 표현은 근거가 아니다.
+`git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과 기록을 요구한다. 경로 이름만으로는 marker가 되지 않는다. `crossReviewHighRisk`, `cross_review`의 `highRisk`와 브리프의 high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 테스트, 문서, 생성물, git이 바이너리로 보는 미디어나 오피스 파일 및 글꼴, TypeScript 파서로 주석만 바뀐 것이 증명된 TS/JS 수정, 버전 문자열만 바뀐 수정은 게이트에서 빠진다. 통과한 내용에서 주석이나 버전 문자열만 바뀌었다면 기존 통과가 그대로 덮는다. reviewer의 PASS 표현은 근거가 아니다.
 
-2026-11-30 사용자 결정(2026-11-19 reviewed_blob 결정을 대체): 새 파일이 커밋된 파일의 사본이면 원본과 달라진 줄만 marker와 크기 기준에 넣는다. 바이트가 같은 사본과, 지운 원본의 내용을 새 경로가 이어받은 이동은 게이트와 크기 집계에서 빠진다. 고친 사본은 같은 파일 이름의 원본 중 달라진 줄이 가장 적고 새로 쓴 줄이 절반 이하인 것과 비교한다(G45 압입기 폴더 복사가 코드 162파일 61,966줄로 잡혔다). credentials-auth는 브라우저 HTML의 하이픈 붙은 CSS 선택자와 UI 속성 값(class, id, type, name, placeholder 등), WinForms `*.Designer.vb`·`*.Designer.cs`의 문자열 문구에서는 세지 않는다.
+2026-11-30 사용자 결정(2026-11-19 reviewed_blob 결정을 대체): 새 파일이 커밋된 파일의 사본이면 원본과 달라진 줄만 marker 판정에 넣는다. 바이트가 같은 사본과, 지운 원본의 내용을 새 경로가 이어받은 이동은 게이트에서 빠진다. 고친 사본은 같은 파일 이름의 원본 중 달라진 줄이 가장 적고 새로 쓴 줄이 절반 이하인 것과 비교한다(G45 압입기 폴더 복사가 코드 162파일 61,966줄로 잡혔다). credentials-auth는 브라우저 HTML의 하이픈 붙은 CSS 선택자와 UI 속성 값(class, id, type, name, placeholder 등), WinForms `*.Designer.vb`·`*.Designer.cs`의 문자열 문구에서는 세지 않는다.
 
 2026-10-29 문서 처리: files에 섞인 문서와 작업 기록 데이터는 코드와 함께 심사할 때 references로 옮기고 게이트 통과가 덮지 않는다.
 결과의 docsMovedToReferences와 nextStep이 이를 알리며 reviewer는 문서에 지적을 내지 않는다. 문서뿐인 요청은 그대로 심사하고 기존 inputs/references는 유지한다.
@@ -68,9 +68,9 @@ references(선택, 최대 10개)는 심사 대상이 아닌 맥락용 기존 또
 
 ## Maker의 보고 전 검토
 
-기본값은 small이다(2026-12-01 사용자 결정, 직접 처리 기준은 2026-12-02에 이 문서의 게이트 크기와 같게 개정, `extensions/thin-main.ts`, 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」). Main은 게이트 크기 미만(게이트 코드 파일 3개 미만, 변경 게이트 줄 50줄 미만, marker·고위험 아님)의 작은 일만 직접 쓰고 그 기준에 닿으면 `TASK_GUARD`를 써서 Maker에 맡긴다. `/thin-main strict`는 처음부터 저장소 파일 쓰기를 막고, `/thin-main on`은 기준에 닿은 뒤에야 다음 쓰기를 막는 약한 수준이다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다. `/thin-main off`로 이 세션에서 끈다. 기본 `gated` 정책에서 기준에 닿은 변경은 저자 Maker의 review에 더해 반대 계열 Verifier를 따로 발주한다. 측정용 `/verifier-policy conditional` 예외는 `rule://subagent` 「swarm 모델 등급과 Verifier」를 따른다. Verifier는 보강이며 review 기록을 대신하지 않는다.
-이 모드의 Maker는 자기 소유 변경에 필요한 검토 원장이 현재 내용과 맞아야 성공을 보고할 수 있다. 크기 아래라도 위험 작업이면 Main은 발주 본문에 `HIGH_RISK: yes`를 한 줄로 적는다.
-Maker는 지시서의 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker, 변경 크기 기준 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review한다.
+기본값은 small이다. 직접 처리와 발주 기준은 `rule://agent-workflow` 「Main 직접 처리 기준」이 정본이다. `/thin-main strict`는 처음부터 저장소 파일 쓰기를 막고 `/thin-main off`는 이 세션에서 끈다. Main은 근거 확인, resolve, `git_finalize`를 그대로 맡는다.
+이 모드의 Maker는 자기 소유 변경에 필요한 검토 원장이 현재 내용과 맞아야 성공을 보고할 수 있다. 위험 작업이면 Main은 발주 본문에 `HIGH_RISK: yes`를 한 줄로 적는다.
+Maker는 지시서의 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review한다.
 Main은 Maker 소유 코드를 직접 review하지 않고 지적과 다음 라운드를 owner에게 전달한 뒤 증거를 확인해 resolve한다.
 owner를 다시 깨울 수 없으면 새 Maker에게 재배정한다. authors는 Maker 자신의 selector이고 Main-only resolve는 호출하지 않는다.
 격리 Maker(`isolated`, Main이 merge하거나 capture하는 task worktree)는 보고 전 검토를 하지 않는다. 그 통과는 Maker worktree 루트에 묶여 Main이 닫을 수 없고 `git_finalize`도 Main 트리에서 세지 않아, 12-01 코어 이식에서 Maker 체인 2개가 버려졌다. Main은 격리 발주 브리프에 `ISOLATED: yes`를 적고, 통합한 트리에서 한 번 검토한다.

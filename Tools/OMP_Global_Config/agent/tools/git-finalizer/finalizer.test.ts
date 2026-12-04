@@ -2009,6 +2009,20 @@ describe("cross-family review gate", () => {
     else process.env.OMP_CROSS_REVIEW_LEDGER = savedLedger;
   });
 
+  test("commits and pushes a size-only change with exactly one advisory line", async () => {
+    const { root, work, remote } = await createRepository();
+    const ledger = join(root, "ledger.jsonl");
+    process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+    const files = ["alpha.ts", "beta.ts", "gamma.ts"];
+    for (const file of files) await writeFile(join(work, file), "void 0;\n".repeat(20));
+    const { error, output } = await startTool(work, files);
+    expect(error).toBeUndefined();
+    expect(output?.content[0]?.text.split("\n").filter((line) => line.startsWith("Review size ")))
+      .toEqual(["Review size (advisory): 3 gated code file(s), 60 changed line(s)."]);
+    expect(readCrossReviewRecords(ledger)).toEqual([]);
+    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(git(work, ["rev-parse", "HEAD"]));
+  }, TEST_TIMEOUT_MS);
+
   test("refuses a marker-hitting code change, passes after review+resolve, and never gates docs", async () => {
     const { root, work, remote } = await createRepository();
     const ledger = join(root, "ledger.jsonl");

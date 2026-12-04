@@ -611,16 +611,17 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     if (generatedFile && !requested.some((file) => resolve(pi.cwd, file) === resolve(pi.cwd, generatedFile))) {
       requested = [...requested, generatedFile];
     }
-    // 계열 교차검증 게이트는 바뀐 줄에 marker가 있거나, crossReviewHighRisk로 선언했거나, 커밋의 게이트 대상 코드가
-    // 크기 기준(3파일 또는 50줄 이상, 2026-11-23 사용자 결정)을 넘는 코드에 통과 기록을 요구한다(판정 정본: lib/cross-review.ts).
-    // 기억 transport(memory.file)는 생성물이라 요청 파일에만 적용한다.
+    // Review requirements come from lib/cross-review.ts; size is advisory only.
     let gateBlobs: Record<string, string> | undefined;
+    let reviewSizeNote: string | undefined;
     try {
-      gateBlobs = (await runGate({
+      const gate = await runGate({
         cwd: pi.cwd, files: requested, highRisk: params.crossReviewHighRisk, waiver: params.crossReviewWaiver, authorizeWaiver,
         ledgerPath: ledgerPath(), exec: spawnExec(signal), gitFor: async (root) => (await selectGitExecutor(root)).command,
         sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
-      })).gateBlobs;
+      });
+      gateBlobs = gate.gateBlobs;
+      if (gate.reviewSize) reviewSizeNote = `Review size (advisory): ${gate.reviewSize.files} gated code file(s), ${gate.reviewSize.lines} changed line(s).`;
     } catch (error) {
       // 게이트가 판정하지 못한 오류(git 실패 등)도 열어 두지 않는다: 확인하지 못한 채 커밋하지 않는다.
       throw await preconditionError(error, "cross-review", Boolean(regeneratedManifest));
@@ -770,6 +771,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
               + (memory.file ? ` 기억 transport(${memory.file})를 함께 커밋했다.` : "")
               + (memory.note ? ` ${memory.note}` : "")
               + (handoffNote ? ` ${handoffNote}` : "")
+              + (reviewSizeNote ? `\n${reviewSizeNote}` : "")
               + (checksNote ? `\n${checksNote}` : "")
               + (parsed.outsideCwdReason ? `\n세션 cwd 밖 경로를 사용자 지시(outsideCwdReason)로 커밋했다: ${parsed.outsideCwdReason}` : "")
               + (parsed.leftoverTotal && parsed.leftoverFiles?.length

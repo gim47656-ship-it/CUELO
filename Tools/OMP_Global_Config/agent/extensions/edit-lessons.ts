@@ -6,7 +6,7 @@ import { onSessionLifecycle } from "./lib/session-identity";
 // 2026-10-17: 저장 교훈은 첫 턴 recall(`<memories>`)과 요청별 docmap-route로만 닿는다. 파일 경로에 묶인 교훈
 // (예: `setup.ps1 -ValidateOnly`는 배포 전에 먼저 돌린다)은 그 파일을 고치는 순간에 필요한데, 그때는 어디서도 다시 오르지 않는다
 // (doc/history/2026/10/05-memory-application, 10/04-memory-followup). 그래서 `edit`·`write`가 호출될 때 대상 경로로 기억을 찾아
-// 그 도구 호출 직후 다음 모델 요청에 단서로 붙인다(tool_call `additionalContext`, 비차단).
+// 검색은 tool_call에서 기다리지 않고 시작하고, 끝난 결과를 이후 edit·write의 tool_result `additionalContext`로 한 번 붙인다(비차단).
 // 안내는 단서일 뿐이다. 도구를 막지 않고, 기억 검색이 없거나 실패하거나 제한 시간을 넘으면 아무것도 붙이지 않는다.
 //
 // 질의·필터 근거(doc/history/2026/10/17-edit-lessons, 은행 사본 실측): 경로를 담은 교훈 123건·파일 81개에서 질의는 상대 경로 그대로가
@@ -174,8 +174,24 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
     const attempts = new Map<string, number>();
     const attached = new Set<string>();
     let sessionGeneration = 0;
+    const pending = new Map<string, { generation: number; run: number; manager: object; owner: unknown; controller: AbortController; lookup?: Lookup }>();
+    /** 진행 중·미전달 검색만 버린다(찾아 본 경로와 붙인 id는 유지한다). 세션 전환·abort용. */
+    /** 세션(sessionManager 객체)별 run 번호. 그 세션의 agent_start마다 1 올린다. abort는 그 세션의 현재 run에서 시작한 검색만 버린다. */
+    const runs = new WeakMap<object, number>();
+    const managerOf = (ctx: ExtensionContext): object => (ctx.sessionManager as object | undefined) ?? ctx;
+    const dropPending = (scope?: { manager: object; run: number }): void => {
+      if (!scope) sessionGeneration++;
+      for (const [target, entry] of pending) {
+        if (scope && (entry.manager !== scope.manager || entry.run !== scope.run)) continue;
+        entry.controller.abort();
+        inFlight.delete(target);
+        pending.delete(target);
+      }
+    };
+    /** 도구 호출이 속한 세션. id가 없으면 sessionManager 객체로 구분한다. */
+    const ownerOf = (ctx: ExtensionContext): unknown => ctx.sessionManager?.getSessionId?.() ?? ctx.sessionManager ?? "";
     const reset = (): void => {
-      sessionGeneration++;
+      dropPending();
       lookedUp.clear();
       inFlight.clear();
       attempts.clear();
@@ -213,11 +229,12 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
      * 경로 하나의 교훈 후보: 검색, 그리고 미리보기가 잘렸고 basename이 안 보이는 후보의 전문 읽기까지 한 마감(searchTimeoutMs) 안에서 한다.
      * 던지지 않는다. 검색이 끝나지 못했거나(기억 없음·오류·시간 초과·"사용 불가" 메시지만 온 빈 결과) 전문 읽기가 실패하면 complete=false다.
      */
-    const lookup = async (ctx: ExtensionContext, target: string): Promise<Lookup> => {
+    const lookup = async (ctx: ExtensionContext, target: string, outer: AbortSignal): Promise<Lookup> => {
       const memory = ctx.memory;
       if (!memory) return { complete: false, items: [] };
       const base = target.slice(target.lastIndexOf("/") + 1);
       const controller = new AbortController();
+      outer.addEventListener("abort", () => controller.abort(), { once: true });
       const { promise: deadline, resolve: expire } = Promise.withResolvers<typeof TIMED_OUT>();
       const timer = setTimeout(() => {
         controller.abort();
@@ -257,25 +274,61 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
       }
     };
 
-    pi.on("tool_call", async (event, ctx) => {
+    /**
+     * `tool_call`은 검색만 시작하고 기다리지 않는다(실측 p50 약 415ms를 편집마다 먹지 않게). 끝난 결과는 같은 세션의 이후 `edit`·`write`의
+     * `tool_result`에서 한 번 전달한다. 세션 전환·종료·abort로 세대가 바뀌면 옛 세션 결과는 집합을 건드리지 않고 버린다.
+     */
+    // abort로 끝난 run의 검색은 새 run에 전달하지 않는다.
+    pi.on("agent_start", (_event, ctx) => {
+      const manager = managerOf(ctx);
+      runs.set(manager, (runs.get(manager) ?? 0) + 1);
+    });
+    pi.on("agent_end", (event, ctx) => {
+      const last = event.messages.at(-1);
+      const clean = last?.role === "assistant" && last.stopReason !== "aborted" && last.stopReason !== "error";
+      if (clean) return;
+      // 세션 식별은 id가 아니라 sessionManager 객체라서 id를 읽지 못해도 그 세션의 현재 run만 정확히 버린다.
+      const manager = managerOf(ctx);
+      dropPending({ manager, run: runs.get(manager) ?? 0 });
+    });
+
+    pi.on("tool_call", (event, ctx) => {
       if (event.toolName !== "edit" && event.toolName !== "write") return;
       try {
-        // 같은 경로·같은 id는 병렬 호출에서도 한 번만 다루도록 await 전에 표시한다.
-        const targets: string[] = [];
         for (const path of inputPaths(event.input)) {
           const target = lessonTarget(ctx.cwd, path);
           if (!target || lookedUp.has(target) || inFlight.has(target)) continue;
+          const entry: { generation: number; run: number; manager: object; owner: unknown; controller: AbortController; lookup?: Lookup } = {
+            generation: sessionGeneration,
+            run: runs.get(managerOf(ctx)) ?? 0,
+            manager: managerOf(ctx),
+            owner: ownerOf(ctx),
+            controller: new AbortController(),
+          };
           inFlight.add(target);
-          targets.push(target);
+          pending.set(target, entry);
+          void lookup(ctx, target, entry.controller.signal).then((found) => {
+            if (entry.generation === sessionGeneration && pending.get(target) === entry) entry.lookup = found;
+          });
         }
-        if (targets.length === 0) return;
-        const generation = sessionGeneration;
-        const found = await Promise.all(targets.map((target) => lookup(ctx, target)));
-        // 기다리는 사이 세션이 바뀌었으면(session_start·session_shutdown) 이 결과는 옛 세션 것이라 집합을 건드리지 않고 버린다.
-        if (generation !== sessionGeneration) return;
+      } catch (error) {
+        pi.logger.debug("edit-lessons: 안내 없이 진행", { error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+
+    // 끝난 검색은 같은 세션의 다음 tool_result(도구 종류 무관)에서 한 번 전달한다.
+    pi.on("tool_result", (_event, ctx) => {
+      try {
         const sections: string[] = [];
-        for (const [index, target] of targets.entries()) {
-          const { complete, items } = found[index]!;
+        for (const [target, entry] of pending) {
+          if (entry.generation !== sessionGeneration) {
+            pending.delete(target);
+            continue;
+          }
+          // 다른 세션의 도구 결과가 이 세션의 안내를 가져가지 않게 한다.
+          if (!entry.lookup || entry.owner !== ownerOf(ctx)) continue;
+          pending.delete(target);
+          const { complete, items } = entry.lookup;
           // 끝난 검색만 "찾아 봤다"로 표시한다. 끝내지 못한 경로는 다음 편집에서 다시 찾되 시도 상한까지만이다.
           inFlight.delete(target);
           const tried = (attempts.get(target) ?? 0) + 1;

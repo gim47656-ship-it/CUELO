@@ -71,10 +71,6 @@ const RAW_EXCERPT_CHARS = 20_000;
 /** 도구 결과로 Main에 돌려주는 발췌 길이. 더 필요하면 rawFile을 읽는다(긴 답을 매번 컨텍스트에 싣지 않는다). */
 const RESULT_EXCERPT_CHARS = 2_000;
 
-// 2026-11-23 사용자 결정: 「여러 파일 또는 수십 줄」. 초기 기준은 3파일 또는 50줄이다.
-const REVIEW_SIZE_FILES = 3;
-const REVIEW_SIZE_LINES = 50;
-
 // ── 계열 매핑 ────────────────────────────────────────────────────────────────
 
 /** Infer the author family from the provider, or from a model ID used across providers (DeepSeek). */
@@ -827,7 +823,7 @@ function countMatches(text: string, pattern: RegExp): number {
 /**
  * Collect advisory leads for deleted/weakened tests, skips, suppressions, empty catches and source stubs.
  * Threshold leads require a unique same-key replacement in the same diff hunk and scope with a known weakening direction.
- * The planner applies these leads per file, independently of the ordinary code-size gate.
+ * The gate evaluates these leads per file, independently of code size.
  */
 export function detectHidingLeads(changes: readonly LeadSource[]): HidingLead[] {
   const leads: HidingLead[] = [];
@@ -1512,28 +1508,18 @@ export function trivialSincePass(path: string, before: string, after: string, pa
   return undefined;
 }
 
-interface CumulativeSize { files: number; lines: number; base: string }
-
-export function reviewSize(changes: readonly ChangedFile[], scope?: ReadonlySet<string>) {
+function reviewSize(changes: readonly ChangedFile[]) {
   let files = 0;
   let lines = 0;
   for (const change of changes) {
-    if (!isGateTarget(change) || (scope && !scope.has(change.path))) continue;
+    if (!isGateTarget(change)) continue;
     files++;
     lines += change.changedLineCount ?? change.changedLines.length;
   }
   return { files, lines };
 }
 
-export function sizeRequiresReview({ files, lines }: { files: number; lines: number }): boolean {
-  return files >= REVIEW_SIZE_FILES || lines >= REVIEW_SIZE_LINES;
-}
-
-export function reviewRequirements(changes: readonly ChangedFile[], highRisk: Iterable<string>, sizeScope?: ReadonlySet<string>, cumulative?: CumulativeSize): RequiredFile[] {
-  const { files: fileCount, lines } = cumulative ?? reviewSize(changes, sizeScope);
-  const size = sizeRequiresReview({ files: fileCount, lines })
-    ? `size: ${fileCount} code file${fileCount === 1 ? "" : "s"}, ${lines} changed lines${cumulative ? ` cumulative since ${cumulative.base} / last passing review per file` : ""}`
-    : undefined;
+export function reviewRequirements(changes: readonly ChangedFile[], highRisk: Iterable<string>): RequiredFile[] {
   const declared = new Set(highRisk);
   const signals = new Map<string, Set<HidingLeadKind>>();
   for (const lead of detectHidingLeads(changes.filter((change) => !isDocFile(change.path) && !change.binary && !change.copyOnly)
@@ -1552,7 +1538,6 @@ export function reviewRequirements(changes: readonly ChangedFile[], highRisk: It
       for (const hit of detectMarkers(change.path, change.changedLines).slice(0, 3)) {
         reasons.push(`marker ${hit.trigger}${hit.line ? ` at ${hit.removed ? "removed " : ""}L${hit.line}` : ""}: ${hit.text}`);
       }
-      if (size && (!sizeScope || sizeScope.has(change.path))) reasons.push(size);
     }
     if (reasons.length > 0) required.push({ path: change.path, blob: change.blob, reasons, ...(exactReview ? { exactReview: true } : {}) });
   }
@@ -1690,6 +1675,7 @@ export interface GateOutcome {
   checked: boolean;
   decision?: GateDecision;
   waived?: boolean;
+  reviewSize?: ReturnType<typeof reviewSize>;
   /** 게이트가 본 바뀐 코드 파일의 (저장소 상대 경로 → blob). finalizer가 stage된 내용이 이 blob과 같은지 잠금 안에서 다시 확인한다. */
   gateBlobs?: Record<string, string>;
 }
@@ -1743,6 +1729,9 @@ async function committedGate(options: GateOptions, exec: Exec, range: BaseRange)
       ...(trivial && /\.[cm]?[jt]sx?$/i.test(path) && commentOnlyEdit(path, before!, after!, changedLines) ? { commentOnly: true } : {}) });
   }
   markMoves(changes, (path) => deletedBlobs.get(path), excludedAdded);
+  const required = reviewRequirements(changes, options.highRisk ?? []);
+  const size = reviewSize(changes);
+  if (!required.length) return { checked: true, decision: { required, uncovered: [] }, reviewSize: size };
   const { records, retry } = gateCheckEvidence(readCrossReviewRecords(options.ledgerPath), options.sessionRuns, root, changes);
   const inputs = new Map<string, string>();
   for (const path of boundInputPaths(changes, records, false, root)) {
@@ -1750,156 +1739,11 @@ async function committedGate(options: GateOptions, exec: Exec, range: BaseRange)
     const match = /^(?:100644|100755) blob ([a-f0-9]+)\t/.exec(row);
     inputs.set(path, row === "" ? DELETED_BLOB : match && row.slice(match[0].length) === `${path}\0` ? match[1]! : NOT_REGULAR_BLOB);
   }
-  const scope = decideCoverage(changes, changes.filter(isGateTarget).map(({ path, blob }) => ({ path, blob, reasons: [] })), records, inputs, new Map(), root);
-  const required = reviewRequirements(changes, options.highRisk ?? [], new Set(scope.uncovered.map((file) => file.path)));
   const decision = decideCoverage(changes, required, records, inputs, new Map(), root);
-  if (!decision.uncovered.length) return { checked: true, decision };
-  if (options.waiver?.trim()) return applyGateWaiver(options, root, decision);
+  if (!decision.uncovered.length) return { checked: true, decision, reviewSize: size };
+  if (options.waiver?.trim()) return { ...await applyGateWaiver(options, root, decision), reviewSize: size };
   if (retry && decision.uncovered.some(({ path }) => retry.paths.has(path))) throw new CrossReviewRefusal(retry.message);
   throw new CrossReviewRefusal(`Committed review required for base ${baseSha}: ${decision.uncovered.map((file) => `${file.path}: ${file.reasons.join("; ")}`).join("\n")}`);
-}
-
-const SIZE_HISTORY_LIMIT = 200;
-
-/** Size the would-be commit, without letting unrelated worktree edits change historical paths. */
-async function cumulativeSize(exec: Exec, git: string, root: string, selected: readonly ChangedFile[], records: readonly CrossReviewLedgerRecord[]): Promise<CumulativeSize | undefined> {
-  if (!selected.some(isGateTarget)) return undefined;
-  const run = (args: string[]) => exec(git, ["--literal-pathspecs", ...args], { cwd: root });
-  const refuse = (detail: string): never => { throw new CrossReviewRefusal(`Cannot verify cumulative review scope: ${detail}`); };
-  const read = async (args: string[], missing?: number) => {
-    const result = await run(args);
-    if (result.code === missing && !result.stderr?.trim()) return "";
-    if (result.code !== 0 || (args[0] === "for-each-ref" && result.stderr?.trim())) {
-      return refuse(`git ${args[0]} failed (${result.code}): ${(result.stderr || result.stdout).trim()}`);
-    }
-    return result.stdout;
-  };
-  const symbolic = (await read(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], 1)).trim();
-  const defaults = [...new Set([symbolic, "refs/remotes/origin/main", "refs/remotes/origin/master"].filter(Boolean))];
-  const refs = new Map((await read(["for-each-ref", "--format=%(refname)%09%(objectname)", ...defaults]))
-    .trim().split("\n").filter(Boolean).map((line) => line.split("\t") as [string, string]));
-  const upstream = defaults.map((ref) => refs.get(ref)).find(Boolean);
-  if (!upstream) return undefined;
-  const head = (await read(["rev-parse", "--verify", "-q", "HEAD"], 1)).trim();
-  if (!head) return undefined; // Unborn branch.
-  const base = (await read(["merge-base", head, upstream])).trim();
-  if (base === head) return undefined;
-
-  const diff = ["diff", "--no-color", "--no-renames", "--no-textconv", "--no-ext-diff", "--ignore-submodules=none"];
-  const raw = (await read([...diff, "--raw", "-z", "--no-abbrev", base, head, "--"])).split("\0");
-  if (raw.pop() !== "" || raw.length % 2) refuse("incomplete branch change inventory.");
-  const history = new Map<string, { before: string; head: string; oldMode: string; newMode: string }>();
-  for (let i = 0; i < raw.length; i += 2) {
-    const path = raw[i + 1]!;
-    const meta = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) [AMDT]$/.exec(raw[i]!);
-    if (!path || path.includes("\uFFFD") || !meta) return refuse("unrecognised path or delta in branch change inventory.");
-    if (!isCodeFile(path)) continue;
-    const [, oldMode, newMode, before, next] = meta;
-    history.set(path, { before: /^0+$/.test(before!) ? DELETED_BLOB : before!, head: /^0+$/.test(next!) ? DELETED_BLOB : next!, oldMode: oldMode!, newMode: newMode! });
-  }
-
-  const current = new Map(selected.map((change) => [change.path, change]));
-  const paths = new Set([...history.keys(), ...selected.filter(isGateTarget).map(({ path }) => path)]);
-  const covered = coveredBlobs(records, root);
-  const inputBlobs = new Map<string, string>();
-  const at = async (commit: string, path: string) => {
-    const row = await read(["ls-tree", "--full-tree", "-z", commit, "--", path]);
-    if (!row) return DELETED_BLOB;
-    const match = /^\d{6} (blob|commit|tree) ([a-f0-9]+)\t/.exec(row);
-    if (!match || row.slice(match[0].length) !== `${path}\0`) return refuse("unrecognised entry in reviewed content history.");
-    return match[1] === "tree" ? DELETED_BLOB : match[2]!;
-  };
-  const contents = async (blob: string) => blob === DELETED_BLOB ? null : read(["cat-file", "blob", blob]);
-  const textLines = (text: string) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
-  const result: CumulativeSize = { files: 0, lines: 0, base: base.slice(0, 12) };
-  // 갈래에서 새로 생긴 코드 파일의 시작점 원본. 같은 바이트는 커밋된 blob(작업 트리에서 다시 바뀌었으면 collectChanges가 바이트로 확인한 사본)만 믿는다.
-  // 갈래에서 지운 파일은 새로 생긴 파일이 그것을 원본으로 삼았을 때만 옮김이다(같은 내용이 다른 곳에 남아 있다는 것만으로는 아니다).
-  const origins = new Map<string, CopyOrigin>();
-  let baseTree: TreeIndex | undefined;
-  for (const [path, delta] of history) {
-    if (delta.before !== DELETED_BLOB || delta.head === DELETED_BLOB || !/^(?:100644|100755)$/.test(delta.newMode)) continue;
-    const change = current.get(path);
-    if (change?.status === "deleted") continue;
-    // 작업 트리 내용은 필터를 끈 해시가 blob과 같을 때만 시작점 파일과 바이트가 같다고 본다(collectChanges와 같은 기준).
-    const tree = baseTree ??= await treeIndex(exec, git, root, base);
-    let exact = change ? undefined : delta.head;
-    if (change?.content && tree.byBlob.has(change.blob)) {
-      const raw = await exec(git, ["hash-object", "--no-filters", "--stdin"], { cwd: root, stdin: change.content });
-      if (raw.code === 0 && raw.stdout.trim() === change.blob) exact = change.blob;
-    }
-    const binary = change ? change.binary : (await read([...diff, "--numstat", base, head, "--", path])).startsWith("-\t-\t");
-    const text = binary ? null : change ? change.content?.toString("utf8") ?? null : await contents(delta.head);
-    const origin = await copyOrigin(exec, git, root, baseTree ??= await treeIndex(exec, git, root, base), path, exact, text === null ? null : text.replace(/^\uFEFF/, ""));
-    if (origin) origins.set(path, origin);
-  }
-  const movedFrom = new Set([...origins.values()].map((origin) => origin.from));
-  for (const path of paths) {
-    const delta = history.get(path);
-    const change = current.get(path);
-    const passes = covered.get(path);
-    const now = change?.blob ?? delta!.head;
-    for (const pass of passes?.get(now) ?? []) {
-      const missing = pass.inputs.map(({ path: input }) => input).filter((input) => !inputBlobs.has(input));
-      for (const [input, blob] of await currentInputBlobs(exec, git, root, missing)) inputBlobs.set(input, blob);
-    }
-    if (passes?.get(now)?.some((pass) => changedInputs(pass.inputs, inputBlobs).length === 0)) continue;
-    let from = delta?.before;
-    if (passes?.size) {
-      const commits = (await read(["log", "--first-parent", "--full-history", `--max-count=${SIZE_HISTORY_LIMIT + 1}`, "--format=%H", `${base}..${head}`, "--", path]))
-        .trim().split("\n").filter(Boolean);
-      if (commits.length <= SIZE_HISTORY_LIMIT) {
-        for (const commit of commits) {
-          const blob = commit === head && delta ? delta.head : await at(commit, path);
-          if (blob !== now && passes.has(blob)) { from = blob; break; }
-        }
-      }
-    }
-
-    if (!delta && from === undefined) {
-      // Path has the same content at the branch point and HEAD; use the already collected diff.
-      const lines = change!.binary ? 0 : (change!.changedLineCount ?? change!.changedLines.length);
-      if (lines || change!.binary || change!.status === "deleted" || change!.copiedFrom) result.files++;
-      result.lines += lines;
-      continue;
-    }
-    const patch = delta ? await read([...diff, "-U0", base, head, "--", path]) : "";
-    const historicalBinary = /^Binary files /m.test(patch);
-    const regular = !delta || [delta.oldMode, delta.newMode].every((mode) => /^(000000|100644|100755|120000)$/.test(mode));
-    const historicalLines = parseChangedLines(patch);
-    const trivial = (before: string | null, after: string | null) => before !== null && after !== null
-      && !before.includes("\uFFFD") && !after.includes("\uFFFD") && trivialSincePass(path, before, after) !== undefined;
-    let baseText: string | null | undefined;
-    let headText: string | null | undefined;
-    if (delta && (!change || !isGateTarget(change))) {
-      if (!isGateTarget({ path, binary: historicalBinary })) continue;
-      if (regular && !historicalBinary && delta.oldMode === delta.newMode) {
-        [baseText, headText] = await Promise.all([contents(delta.before), contents(delta.head)]);
-        if (trivial(baseText, headText)) continue;
-      }
-    }
-    if (from === now) continue;
-    const origin = from === DELETED_BLOB ? origins.get(path) : undefined;
-    if (origin?.exact || (now === DELETED_BLOB && !change && movedFrom.has(path))) continue;
-    const binary = historicalBinary || change?.binary === true;
-    let lines = 0;
-    if (!binary) {
-      if (!regular) {
-        // Gitlinks have mode/commit IDs, not blobs. Their patch supplies the count.
-        lines = historicalLines.length + (change?.changedLines.length ?? 0);
-      } else if (origin) {
-        lines = origin.changedLines.length;
-      } else {
-        const before = from === delta?.before && baseText !== undefined ? baseText : await contents(from!);
-        const after = change ? change.content?.toString("utf8") ?? null : headText !== undefined ? headText : await contents(now);
-        if (trivial(before, after)) continue;
-        lines = before === null ? textLines(after ?? "") : after === null ? textLines(before)
-          : !change && from === delta?.before ? historicalLines.length : changedLinesBetween(before, after).length;
-      }
-    }
-    if (lines || binary || now === DELETED_BLOB || origin) result.files++;
-    result.lines += lines;
-  }
-  return result;
 }
 
 async function applyGateWaiver(options: GateOptions, root: string, decision: GateDecision, gateBlobs?: Record<string, string>): Promise<GateOutcome> {
@@ -1947,15 +1791,14 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
     const clean = await currentBlobs(exec, git, resolved.root, unchanged);
     gateBlobs = Object.fromEntries([...changed.map((change) => [change.path, change.blob] as const), ...unchanged.map((path) => [path, clean.get(path)!] as const)]);
   }
-  if (changed.length === 0) return { checked: true, decision: { required: [], uncovered: [] }, gateBlobs };
-
+  const required = reviewRequirements(changed, highRiskPaths);
+  const size = reviewSize(changed);
+  if (!required.length) return { checked: true, decision: { required, uncovered: [] }, gateBlobs, reviewSize: size };
   const { records, retry } = gateCheckEvidence(readCrossReviewRecords(options.ledgerPath), options.sessionRuns, resolved.root, changed);
-  const cumulative = await cumulativeSize(exec, git, resolved.root, changed, records);
-  const required = reviewRequirements(changed, highRiskPaths, undefined, cumulative);
   const decision = await decideCurrentCoverage(exec, git, resolved.root, changed, required, records);
-  if (decision.uncovered.length === 0) return { checked: true, decision, gateBlobs };
+  if (decision.uncovered.length === 0) return { checked: true, decision, gateBlobs, reviewSize: size };
 
-  if (options.waiver?.trim()) return applyGateWaiver(options, resolved.root, decision, gateBlobs);
+  if (options.waiver?.trim()) return { ...await applyGateWaiver(options, resolved.root, decision, gateBlobs), reviewSize: size };
   if (retry && decision.uncovered.some(({ path }) => retry.paths.has(path))) throw new CrossReviewRefusal(retry.message);
 
   const inputOf = new Map(resolved.targets.map((target) => [target.path, target.input]));
@@ -1970,8 +1813,6 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
   throw new CrossReviewRefusal([
     `cross-family review required before this commit (ordinary tests and documentation are excluded; changed tests with review signals and the root check configuration require review). ${decision.uncovered.length} file(s) have no passed review for their current content:`,
     ...list,
-    ...(cumulative && decision.uncovered.some((file) => file.reasons.some((reason) => reason.startsWith("size: ")))
-      ? ["The size threshold counts net changes since the branch point or the last passing review per file. A pass resets the count for the reviewed content."] : []),
     ...(() => {
       const records = decision.uncovered.filter((file) => RECORD_PATH.test(file.path));
       // 2026-11-12 사용자 결정 「세개는고쳐줘라」: 기록으로만 남긴 검증 스크립트는 검토하지 말고 `.txt`로 보존한다(rule://docs-handoff).

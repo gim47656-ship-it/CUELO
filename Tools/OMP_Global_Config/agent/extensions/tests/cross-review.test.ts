@@ -1225,7 +1225,23 @@ describe("게이트", () => {
     return runResolve({ reviewId: review.reviewId, resolutions: [] }, { exec: spawnExec(), readAll: d.readAll, append: d.append });
   }
 
-  test("split publishes accumulate until the newest passing content on the path", async () => {
+  test("finalize gate reports a large advisory without probing branch history", async () => {
+    const env = repo();
+    sh(env.work, "update-ref", "refs/remotes/origin/main", "HEAD");
+    writeFileSync(join(env.work, "a.ts"), Array.from({ length: 60 }, (_, i) => `export const sized${i} = ${i};\n`).join(""));
+    const git = spawnExec();
+    const calls: string[][] = [];
+    const exec: typeof git = (command, args, options) => {
+      calls.push(args);
+      return git(command, args, options);
+    };
+    const outcome = await runGate(gateOptions(env, { exec })).catch((error: unknown) => error);
+    console.log(`Finalize review gate Git calls: ${calls.length}`);
+    expect(outcome).toMatchObject({ reviewSize: { files: 1, lines: 60 }, decision: { required: [], uncovered: [] } });
+    expect(calls.flat()).not.toContain("merge-base");
+  });
+
+  test("split commits and passing reviews do not change the current advisory", async () => {
     const env = repo();
     const base = sh(env.work, "rev-parse", "HEAD");
     sh(env.work, "update-ref", "refs/remotes/origin/main", base);
@@ -1235,29 +1251,25 @@ describe("게이트", () => {
     const put = (n: number) => writeFileSync(join(env.work, "a.ts"), Array.from({ length: n }, (_, i) => `export const v${i} = ${i};\n`).join(""));
     const commit = (name: string) => { sh(env.work, "add", "a.ts"); sh(env.work, "commit", "-qm", name); };
     put(40);
-    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 40 } });
     commit("first split");
     put(80);
-    await expect(runGate(gateOptions(env))).rejects.toThrow(`size: 1 code file, 80 changed lines cumulative since ${base.slice(0, 12)}`);
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 40 } });
     expect((await passReview(env, ["a.ts"])).pass).toBe(true);
-    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 40 } });
     commit("second split with passing review");
     put(120);
-    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 40 } });
     commit("third split");
     put(121);
-    expect((await runGate(gateOptions(env))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
 
-    // At the default-branch tip the exact old per-call threshold still serves as the control.
     sh(env.work, "update-ref", "refs/remotes/origin/default", "HEAD");
     put(170);
-    const atDefault = await runGate(gateOptions(env)).catch((error: unknown) => error);
-    expect(atDefault).toBeInstanceOf(CrossReviewRefusal);
-    expect((atDefault as Error).message).toContain("- a.ts: size: 1 code file, 50 changed lines");
-    expect((atDefault as Error).message).not.toContain("cumulative");
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 50 } });
   });
 
-  test("published paths count from HEAD; only selected paths get a cumulative size obligation", async () => {
+  test("only selected current changes count in the size advisory", async () => {
     const env = repo();
     sh(env.work, "update-ref", "refs/remotes/origin/master", "HEAD");
     sh(env.work, "checkout", "-qb", "topic");
@@ -1268,14 +1280,10 @@ describe("게이트", () => {
     }
     writeFileSync(join(env.work, "a.ts"), Array.from({ length: 60 }, (_, i) => `export const unrelated${i} = ${i};\n`).join(""));
     writeFileSync(join(env.work, "c.ts"), "export const c = 3;\n");
-    const caught = await runGate(gateOptions(env, { files: ["c.ts"] })).catch((error: unknown) => error);
-    expect(caught).toBeInstanceOf(CrossReviewRefusal);
-    expect((caught as Error).message).toContain("- c.ts: size: 3 code files, 3 changed lines cumulative");
-    expect((caught as Error).message).not.toContain("- a.ts:");
-    expect((caught as Error).message).not.toContain("- b.ts:");
+    expect(await runGate(gateOptions(env, { files: ["c.ts"] }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
   });
 
-  test("cumulative inventory excludes historical comment, version and binary-asset deltas and counts net reverts as zero", async () => {
+  test("the advisory ignores prior mixed commits, but counts a selected revert against HEAD", async () => {
     const env = repo();
     const code = "const n = 1;\n";
     for (const path of ["a.ts", "b.ts"]) writeFileSync(join(env.work, path), code);
@@ -1292,10 +1300,10 @@ describe("게이트", () => {
     sh(env.work, "commit", "-qm", "mixed changes");
     writeFileSync(join(env.work, "b.ts"), code);
     writeFileSync(join(env.work, "c.ts"), "export const c = 3;\n");
-    expect((await runGate(gateOptions(env, { files: ["b.ts", "c.ts"] }))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env, { files: ["b.ts", "c.ts"] }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 2, lines: 3 } });
   });
 
-  test("a Git failure during cumulative scope refuses instead of using the local count", async () => {
+  test("the size advisory does not depend on the old merge-base probe", async () => {
     const env = repo();
     sh(env.work, "update-ref", "refs/remotes/origin/main", "HEAD");
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
@@ -1303,7 +1311,7 @@ describe("게이트", () => {
     const exec: typeof git = (command, args, options) => args.includes("merge-base")
       ? Promise.resolve({ code: 128, stdout: "", stderr: "fixture merge-base failure" })
       : git(command, args, options);
-    await expect(runGate(gateOptions(env, { exec }))).rejects.toThrow("Cannot verify cumulative review scope: git merge-base failed (128): fixture merge-base failure");
+    expect(await runGate(gateOptions(env, { exec }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
   });
 
   test("documents do not require code review", async () => {
@@ -1330,9 +1338,7 @@ describe("게이트", () => {
       const path = join(env.work, "v2", `${name}.vb`);
       writeFileSync(path, readFileSync(path, "utf8").replace(`${name}1 As Integer = 1`, `${name}1 As Integer = 11`));
     }
-    const sized = await runGate(gateOptions(env, { files })).catch((error: unknown) => error);
-    expect((sized as Error).message).toContain("- v2/A.vb: size: 3 code files, 6 changed lines");
-    expect((sized as Error).message).not.toContain("v2/Setup.vb");
+    expect(await runGate(gateOptions(env, { files }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 3, lines: 6 } });
     for (const name of ["A", "B"]) cpSync(join(env.work, "v1", `${name}.vb`), join(env.work, "v2", `${name}.vb`));
 
     writeFileSync(main, readFileSync(main, "utf8").replace("End Module", "    Sub X(p As String)\n        File.Delete(p)\n    End Sub\nEnd Module"));
@@ -1363,7 +1369,6 @@ describe("게이트", () => {
 
   test("a copied file is compared with the closest same-name source even when many decoys sort first", async () => {
     const env = repo();
-    // 60줄이라 원본을 못 찾으면 새 파일 전체가 크기 기준(50줄)에 걸린다.
     const source = Array.from({ length: 60 }, (_, i) => `    Dim real${i} As Integer = ${i}\n`).join("");
     for (let i = 0; i < 25; i++) {
       mkdirSync(join(env.work, "a-old", `p${i}`), { recursive: true });
@@ -1375,7 +1380,7 @@ describe("게이트", () => {
     sh(env.work, "commit", "-qm", "archive");
     mkdirSync(join(env.work, "z-line", "v2", "App"), { recursive: true });
     writeFileSync(join(env.work, "z-line", "v2", "App", "Main.vb"), `Module M\n${source.replace("real3 As Integer = 3", "real3 As Integer = 33")}End Module\n`);
-    expect((await runGate(gateOptions(env, { files: ["z-line/v2/App/Main.vb"] }))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env, { files: ["z-line/v2/App/Main.vb"] }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 2 } });
   });
 
   test("a copy is byte-exact only when the unfiltered bytes match: an EOL-normalized copy stays new code", async () => {
@@ -1401,10 +1406,9 @@ describe("게이트", () => {
     await expect(runGate(gateOptions(env, { files: ["new/a.vb"] }))).rejects.toThrow("- new/a.vb: marker deletion");
   });
 
-  describe("cumulative size with copies and moves", () => {
+  describe("size advisory ignores committed copies, moves and deletions", () => {
     const neutral = (tag: string, n = 60) => Array.from({ length: n }, (_, i) => `Dim ${tag}${i} = ${i}\n`).join("");
-    /** Base files committed on main, a topic branch commit applied by `change`, then working-tree edits (`worktree` returns extra files) plus one neutral file to finalize. */
-    async function cumulativeGate(base: Record<string, string | Buffer>, change: (work: string) => void, worktree: (work: string) => string[] = () => []) {
+    async function advisoryAfterCommit(base: Record<string, string | Buffer>, change: (work: string) => void, worktree: (work: string) => string[] = () => []) {
       const env = repo();
       for (const [path, content] of Object.entries(base)) {
         mkdirSync(dirname(join(env.work, path)), { recursive: true });
@@ -1419,38 +1423,39 @@ describe("게이트", () => {
       sh(env.work, "commit", "-qm", "topic");
       const extra = worktree(env.work);
       writeFileSync(join(env.work, "c.vb"), "Dim c = 3\n");
-      return runGate(gateOptions(env, { files: ["c.vb", ...extra] })).then((outcome) => outcome.decision?.required.map((file) => file.reasons.join("; ")), (error: Error) => error.message);
+      return runGate(gateOptions(env, { files: ["c.vb", ...extra] }));
     }
     const put = (work: string, path: string, content: string | Buffer) => { mkdirSync(dirname(join(work, path)), { recursive: true }); writeFileSync(join(work, path), content); };
 
-    test("a moved file with one edited line counts only that line, not the deleted side", async () => {
+    test("a committed edited move adds nothing to a later advisory", async () => {
       const source = `Module M\n${neutral("m")}End Module\n`;
-      expect(await cumulativeGate({ "old/Main.vb": source }, (work) => {
+      expect(await advisoryAfterCommit({ "old/Main.vb": source }, (work) => {
         rmSync(join(work, "old", "Main.vb"));
         put(work, "new/Main.vb", source.replace("m3 = 3", "m3 = 33"));
-      })).toEqual([]);
+      })).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
     });
 
-    test("deleting one of two identical files is still a deletion", async () => {
-      const result = await cumulativeGate({ "a/One.vb": neutral("d"), "b/One.vb": neutral("d") }, (work) => rmSync(join(work, "b", "One.vb")));
-      expect(result).toContain("size: 2 code files, 61 changed lines cumulative");
+    test("a committed deletion adds nothing to a later advisory even with a surviving copy", async () => {
+      expect(await advisoryAfterCommit({ "a/One.vb": neutral("d"), "b/One.vb": neutral("d") }, (work) => rmSync(join(work, "b", "One.vb"))))
+        .toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
     });
 
-    test("byte-exact binary copies do not count, byte-different zero-line copies do", async () => {
+    test("neither exact binary copies nor byte-different text copies in history count", async () => {
       const dll = Buffer.from([0x4d, 0x5a, 0, 1, 2, 3]);
-      expect(await cumulativeGate({ "lib/x.dll": dll }, (work) => { for (const dir of ["p", "q", "r"]) put(work, `${dir}/x.dll`, dll); })).toEqual([]);
+      expect(await advisoryAfterCommit({ "lib/x.dll": dll }, (work) => { for (const dir of ["p", "q", "r"]) put(work, `${dir}/x.dll`, dll); }))
+        .toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
       const sources = { "v1/A.vb": neutral("a", 5), "v1/B.vb": neutral("b", 5) };
-      const result = await cumulativeGate(sources, (work) => { for (const [path, text] of Object.entries(sources)) put(work, path.replace("v1", "v2"), `\uFEFF${text}`); });
-      expect(result).toContain("size: 3 code files, 1 changed lines cumulative");
+      expect(await advisoryAfterCommit(sources, (work) => { for (const [path, text] of Object.entries(sources)) put(work, path.replace("v1", "v2"), `\uFEFF${text}`); }))
+        .toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
     });
 
-    test("a branch-added file restored to base bytes in the working tree is a copy", async () => {
+    test("restoring binaries to older bytes counts the current changes against HEAD, not the old branch point", async () => {
       const dll = Buffer.from([0x4d, 0x5a, 0, 1, 2, 3]);
       const copies = ["p", "q", "r"].map((dir) => `${dir}/x.dll`);
-      expect(await cumulativeGate({ "lib/x.dll": dll }, (work) => { for (const path of copies) put(work, path, Buffer.concat([dll, Buffer.from([9])])); }, (work) => {
+      expect(await advisoryAfterCommit({ "lib/x.dll": dll }, (work) => { for (const path of copies) put(work, path, Buffer.concat([dll, Buffer.from([9])])); }, (work) => {
         for (const path of copies) put(work, path, dll);
         return copies;
-      })).toEqual([]);
+      })).toMatchObject({ decision: { required: [] }, reviewSize: { files: 4, lines: 1 } });
     });
   });
 
@@ -1536,30 +1541,39 @@ describe("게이트", () => {
     expect((await runGate(gateOptions(env))).decision).toEqual({ required: [], uncovered: [] });
   });
 
-  test("size gate uses only changed code in this commit and requires a pass for each file", async () => {
+  test("size-only three-file changes require no review; tests and docs do not count", async () => {
     const env = repo();
     const files = ["a.ts", "b.ts", "c.ts"];
     for (const [index, file] of files.entries()) writeFileSync(join(env.work, file), `export const x = ${index};\n`);
     writeFileSync(join(env.work, "notes.md"), "# notes\n".repeat(60));
     writeFileSync(join(env.work, "a.test.ts"), "void 0;\n".repeat(60));
-    expect((await runGate(gateOptions(env, { files: ["a.ts", "b.ts", "notes.md", "a.test.ts"] }))).decision?.required).toEqual([]);
-    await passReview(env, ["a.ts"]);
+    expect(await runGate(gateOptions(env, { files: ["a.ts", "b.ts", "notes.md", "a.test.ts"] }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 2, lines: 2 } });
+    expect(await runGate(gateOptions(env, { files }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 3, lines: 3 } });
+  });
+
+  test("a partial pass covers only its exact blob when three files hit markers", async () => {
+    const env = repo();
+    const files = ["a.ts", "b.ts", "c.ts"];
+    for (const [index, file] of files.entries()) writeFileSync(join(env.work, file), `${MARKER_BASE}export const sibling = ${index};\n`);
+    expect((await passReview(env, ["a.ts"])).pass).toBe(true);
     const error = await runGate(gateOptions(env, { files })).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(CrossReviewRefusal);
     expect((error as Error).message).not.toContain("- a.ts:");
-    expect((error as Error).message).toContain("- b.ts: size: 3 code files, 3 changed lines");
-    expect((error as Error).message).toContain("- c.ts: size: 3 code files, 3 changed lines");
-    await passReview(env, ["b.ts", "c.ts"]);
-    expect((await runGate(gateOptions(env, { files }))).decision?.required.map(({ path }) => path)).toEqual(files);
+    expect((error as Error).message).toContain("- b.ts: marker deletion");
+    expect((error as Error).message).toContain("- c.ts: marker deletion");
+    expect((await passReview(env, ["b.ts", "c.ts"])).pass).toBe(true);
+    const outcome = await runGate(gateOptions(env, { files }));
+    expect(outcome.decision?.required.map(({ path }) => path)).toEqual(files);
+    expect(outcome.decision?.uncovered).toEqual([]);
   });
 
-  test("size gate stays open with 2 files/49 lines and requires review at 50 lines", async () => {
+  test("49 and 50 changed lines produce only an advisory", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), "void 0;\n".repeat(25));
     writeFileSync(join(env.work, "b.ts"), "void 0;\n".repeat(24));
-    expect((await runGate(gateOptions(env, { files: ["a.ts", "b.ts"] }))).decision?.required).toEqual([]);
+    expect(await runGate(gateOptions(env, { files: ["a.ts", "b.ts"] }))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 2, lines: 49 } });
     writeFileSync(join(env.work, "a.ts"), "void 0;\n".repeat(50));
-    await expect(runGate(gateOptions(env))).rejects.toThrow("size: 1 code file, 50 changed lines");
+    expect(await runGate(gateOptions(env))).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 50 } });
   });
 
   test("이미 커밋돼 바뀐 것이 없는 파일(resume-push)은 검사하지 않는다", async () => {
@@ -3393,7 +3407,7 @@ describe("independent review obligation", () => {
     const unknown = await runResolve({ reviewId: review.reviewId, resolutions: [{ id: other!, status: "fixed", evidence: "fixture check" }], sessionRuns: [observed] }, rd);
     expect(unknown.open).toContain(other!);
   });
-  test("committed range counts three net code paths over separate commits", async () => {
+  test("three size-only changes over separate commits do not block publication", async () => {
     const env = repo();
     const baseSha = sh(env.work, "rev-parse", "HEAD");
     for (const name of ["alpha", "beta", "gamma"]) {
@@ -3402,9 +3416,9 @@ describe("independent review obligation", () => {
       sh(env.work, "commit", "-qm", name);
     }
     const options = { cwd: env.work, files: [], ledgerPath: env.ledger, committedRange: { baseSha, headSha: sh(env.work, "rev-parse", "HEAD") } };
-    await expect(runGate(options)).rejects.toThrow("size: 3 code files, 3 changed lines");
+    expect(await runGate(options)).toMatchObject({ decision: { required: [] }, reviewSize: { files: 3, lines: 3 } });
     const recent = { baseSha: sh(env.work, "rev-parse", "HEAD^"), headSha: options.committedRange.headSha };
-    expect((await runGate({ ...options, committedRange: recent })).decision?.required).toEqual([]);
+    expect(await runGate({ ...options, committedRange: recent })).toMatchObject({ decision: { required: [] }, reviewSize: { files: 1, lines: 1 } });
   });
   test.each(["edit", "write"])("successful observed %s through a session cwd alias retains the author lane", async (tool) => {
     const env = repo();
