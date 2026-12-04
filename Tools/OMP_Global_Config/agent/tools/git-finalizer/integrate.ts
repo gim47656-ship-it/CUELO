@@ -1061,7 +1061,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
       if (action === "abort") return await abort(repo);
       const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
         sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
-        forTarget: (state, head) => confirmWaiver(pi, ctx?.sessionManager?.getSessionId?.(), _toolCallId, "git_integrate",
+        forTarget: (state, head) => confirmWaiver(ctx, ctx?.sessionManager?.getSessionId?.(), _toolCallId, "git_integrate",
           { action, branch: state.branch, remote: state.remote, target: state.target, base: state.onto, head }, signal) };
       return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured));
     } catch (error) {

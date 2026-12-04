@@ -32458,6 +32458,67 @@ ${finish}`);
 	bundle(1282, "let o=c8n", "let o=t||this.#t&&n>0?LQn:0,i=Eyp(", "let o=LQn/*CUELO wait top*/,i=Eyp(");
 }
 
+// 2026-12-05 (사용자 선택 2026-12-04 「줄이기」): 19.4.3의 `thinkingProgressUpdates`가 `display: "updates"`와 beta 헤더를
+// 공식 지원한다. 요청 쪽 HANSE 항목(판정 함수·beta·display 주입)은 retire 하고, 프로필 `thinkingProgressUpdates: true`가
+// 요청을 만든다. upstream은 `omitThinking`(hideThinkingSummary)을 우선하므로, 진행 문장을 쓰는 모델에서만 updates가
+// 이기게 한 줄을 바꾼다(다른 모델은 omitted 그대로: 사용자는 thinking 노출을 원하지 않는다). 스트림 쪽 "진행 문장을 본문
+// text로 보이고 다시 보낼 때는 서명된 thinking을 원래대로 보낸다"는 남기되, 판정은 실제 요청 display를 따른다.
+{
+	const candidateFor = (index, marker) => {
+		const entry = EDITS[index];
+		const hit = entry && [entry, ...(entry.alternates ?? [])].find(candidate => candidate.marker.startsWith(marker));
+		if (!hit) throw new Error(`progress-update entry moved: ${index}`);
+		return hit;
+	};
+	const retireCandidate = candidate => {
+		candidate.legacyPatched = candidate.patched;
+		candidate.patched = candidate.anchor;
+		candidate.marker = candidate.anchor;
+	};
+	retireCandidate(candidateFor(270, "function isHanseThinkingUpdatesRequest("));
+	retireCandidate(candidateFor(275, "\tlet thinking = thinkingPlan.thinking;\n\tif (thinking?.type ="));
+	retireCandidate(candidateFor(276, "extraBetas.push(HANSE_THINKING_DISPLAY_UPDATES_BETA);"));
+
+	const gate = candidateFor(271, "const hanseThinkingUpdates = isHanseThinkingUpdatesRequest(");
+	gate.legacyPatched = gate.patched;
+	gate.patched = [
+		"\t\t\t// HANSE: updates로 보낸 요청에서 텍스트가 온 thinking은 progress update다. 그 문장만 본문으로 보인다.",
+		"\t\t\tconst hanseThinkingUpdates = options?.thinkingDisplay === \"updates\" && model.compat.supportsThinkingDisplayUpdates === true;",
+		"\t\t\tconst finalizeStreamBlock = (block: Block, contentIndex: number): void => {",
+		"",
+	].join("\n");
+	gate.marker = "const hanseThinkingUpdates = options?.thinkingDisplay === \"updates\" && model.compat.supportsThinkingDisplayUpdates === true;";
+
+	const precedence = `			// Omitted summaries win; progress updates replace them where the model writes them.
+			const thinkingDisplay = options?.hideThinkingSummary
+				? "omitted"
+				: options?.thinkingProgressUpdates
+					? "updates"
+					: undefined;
+`;
+	// 19.4.3 이전 판에는 `thinkingProgressUpdates`가 없다(업그레이드 경로 시험의 이전 판 순정). 그 판에서는 손대지 않는다.
+	const earlier = "export function streamSimple<TApi extends Api>(";
+	EDITS.push({
+		file: "../pi-ai/src/stream.ts",
+		requires: "thinkingProgressUpdates",
+		marker: "// HANSE: progress updates win over omitted summaries",
+		anchor: precedence,
+		alternates: [{ file: "../pi-ai/src/stream.ts", excludes: "thinkingProgressUpdates", anchor: earlier, patched: earlier, marker: earlier }],
+		patched: `			// HANSE: progress updates win over omitted summaries where the model writes them; elsewhere omitted wins.
+			const thinkingDisplay =
+				options?.thinkingProgressUpdates &&
+				(!options.hideThinkingSummary ||
+					(model.compat !== undefined &&
+						"supportsThinkingDisplayUpdates" in model.compat &&
+						model.compat.supportsThinkingDisplayUpdates === true))
+					? "updates"
+					: options?.hideThinkingSummary
+						? "omitted"
+						: undefined;
+`,
+	});
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

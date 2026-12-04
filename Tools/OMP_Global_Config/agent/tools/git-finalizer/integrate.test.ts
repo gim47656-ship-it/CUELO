@@ -111,12 +111,11 @@ const schemaNode: object = new Proxy(function node() {}, { get: () => schemaNode
 interface Outcome { error?: Error; output?: { content: { text: string }[]; details: Record<string, any> } }
 
 async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string, confirm?: (title: string, body: string) => Promise<boolean>, branch?: readonly unknown[]): Promise<Outcome> {
-  const pi = { cwd, zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, enum: () => schemaNode },
-    ...(confirm ? { hasUI: true, ui: { confirm } } : {}) };
+  const pi = { cwd, zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, enum: () => schemaNode } };
   const tool = integrateTool(pi as never);
   try {
     const sessionManager = { ...(artifactsDir ? { getArtifactManager: () => ({ dir: artifactsDir }) } : {}), ...(confirm ? { getSessionId: () => "session-1" } : {}), ...(branch ? { getBranch: () => branch } : {}) };
-    const ctx = artifactsDir || confirm || branch ? { sessionManager } : {};
+    const ctx = artifactsDir || confirm || branch ? { sessionManager, ...(confirm ? { hasUI: true, ui: { confirm } } : {}) } : {};
     return { output: await tool.execute("fixture", params, undefined, ctx as never, new AbortController().signal) };
   } catch (error) {
     return { error: error as Error };

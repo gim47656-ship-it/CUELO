@@ -520,7 +520,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     let approvedTarget: FinalizerResult["target"];
     let approvedHead: string | undefined;
     const authorizeWaiver: AuthorizeWaiver = async scope => {
-      if (!pi.hasUI || !ctx?.sessionManager?.getSessionId?.()) return false;
+      if (ctx?.hasUI !== true || !ctx.ui || !ctx.sessionManager?.getSessionId?.()) return false;
       const dir = await mkdtemp(join(tmpdir(), "omp-waiver-target-"));
       try {
         const preflight = await (await prepareFinalizer(dir, requested, Boolean(regeneratedManifest))).checkPaths(true);
@@ -530,7 +530,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         const target = preflight.target;
         if (approvedTarget && (approvedTarget.branch !== target.branch || approvedTarget.remote !== target.remote ||
           approvedTarget.commonDir !== target.commonDir || approvedTarget.upstreamRef !== target.upstreamRef || approvedHead !== head.stdout.trim())) return false;
-        const confirmed = await confirmWaiver(pi, ctx.sessionManager.getSessionId(), _toolCallId, "git_finalize", { ...target, head: head.stdout.trim() }, signal)(scope);
+        const confirmed = await confirmWaiver(ctx, ctx.sessionManager.getSessionId(), _toolCallId, "git_finalize", { ...target, head: head.stdout.trim() }, signal)(scope);
         if (confirmed) { approvedTarget = target; approvedHead = head.stdout.trim(); }
         return confirmed;
       } finally { await rm(dir, { recursive: true, force: true }); }

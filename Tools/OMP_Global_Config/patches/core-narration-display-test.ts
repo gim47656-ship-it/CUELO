@@ -1,9 +1,10 @@
-// Opus 5.5 progress update 표시 회귀: omitThinking(`thinkingDisplay: "omitted"`)이면 공식 Anthropic API에는
-// `display: "updates"`(beta 헤더 포함)로 보내고, 텍스트가 온 thinking(progress update)만 본문 text로 보인다.
-// 서명은 불투명 값이라 해석하지 않는다. updates를 요청하지 않은 경우에는 thinking 텍스트를 본문으로 옮기지 않는다.
+// Opus 5.5 progress update 표시 회귀: 프로필은 omitThinking(`hideThinkingSummary`) + `thinkingProgressUpdates`다.
+// 진행 문장을 쓰는 모델은 upstream 경로로 `display: "updates"`(beta 헤더 포함)를 보내고, 텍스트가 온 thinking
+// (progress update)만 본문 text로 보인다. 진행 문장을 안 쓰는 모델은 omitted 그대로다. 서명은 해석하지 않는다.
+// updates를 요청하지 않은 경우에는 thinking 텍스트를 본문으로 옮기지 않는다.
 // 실행:
 //   OMP_CORE_PATCH_TARGET=<isolated-core> bun run patches/core-narration-display-test.ts
-// 미패치 core 에서는 요청이 omitted로 나가고 progress 문장이 text로 나오지 않아 [1]·[3]·[4]가 FAIL(RED).
+// 미패치 core 에서는 omitThinking이 이겨 요청이 omitted로 나가고 progress 문장이 text로 나오지 않아 [1]·[3]·[4]가 FAIL(RED).
 // 로컬 SSE 서버만 쓴다(네트워크·유료 호출·설정 변경 없음).
 // 동적 import 예외: core-task-model-test.ts 와 같은 이유(지정한 사본만 검증).
 import { existsSync } from "node:fs";
@@ -23,7 +24,8 @@ function resolveAi(): string {
 
 const AI = resolveAi();
 console.log(`대상 ${AI}`);
-const { streamAnthropic, convertAnthropicMessages } = await import(`${AI}/providers/anthropic.ts`);
+const { convertAnthropicMessages } = await import(`${AI}/providers/anthropic.ts`);
+const { streamSimple } = await import(`${AI}/stream.ts`);
 const CATALOG = join(AI, "..", "..", "pi-catalog", "src", "models.ts").replace(/\\/g, "/");
 const { getBundledModel } = await import(CATALOG);
 
@@ -98,7 +100,7 @@ const context = {
 
 async function run(model: unknown, extra: Record<string, unknown>) {
 	const sentBefore = requests.length;
-	const s = streamAnthropic(model, context, { apiKey: "sk-ant-test", thinkingEnabled: true, maxRetries: 0, ...extra });
+	const s = streamSimple(model, context, { apiKey: "sk-ant-test", reasoning: "high", maxRetries: 0, fetch: toLocal, ...extra });
 	const thinkingDeltas: string[] = [];
 	const textDeltas: string[] = [];
 	for await (const ev of s) {
@@ -115,8 +117,10 @@ async function run(model: unknown, extra: Record<string, unknown>) {
 try {
 	const base = getBundledModel("anthropic", "claude-opus-5-5");
 
-	console.log("omitThinking + 공식 API");
-	const official = await run(base, { thinkingDisplay: "omitted", fetch: toLocal });
+	const profile = { hideThinkingSummary: true, thinkingProgressUpdates: true };
+
+	console.log("omitThinking + 진행 문장(Opus 5.5)");
+	const official = await run(base, profile);
 	check(
 		"[1] 요청은 display updates와 그 beta 헤더로 나간다",
 		official.display === "updates" && official.beta.split(",").includes(UPDATES_BETA),
@@ -152,7 +156,7 @@ try {
 	);
 
 	console.log("thinking 표시(omitThinking 아님) + 공식 API");
-	const shown = await run(base, { fetch: toLocal });
+	const shown = await run(base, {});
 	check(
 		"[6] summarized로 보내고 updates beta를 붙이지 않으며 thinking을 본문으로 옮기지 않는다",
 		shown.display === "summarized" &&
@@ -161,10 +165,10 @@ try {
 		`display=${shown.display} types=${shown.message.content.map(b => b.type).join(",")}`,
 	);
 
-	console.log("omitThinking + 공식 API가 아닌 주소");
-	const gateway = await run({ ...base, baseUrl: `http://127.0.0.1:${server.port}` }, { thinkingDisplay: "omitted" });
+	console.log("omitThinking + 진행 문장(진행 문장을 안 쓰는 Opus 5)");
+	const gateway = await run(getBundledModel("anthropic", "claude-opus-5"), profile);
 	check(
-		"[7] updates를 모르는 주소에는 upstream 값을 보내고 thinking을 본문으로 옮기지 않는다",
+		"[7] 진행 문장을 안 쓰는 모델은 omitted로 보내고 thinking을 본문으로 옮기지 않는다",
 		gateway.display === "omitted" &&
 			!gateway.beta.split(",").includes(UPDATES_BETA) &&
 			!gateway.message.content.some(b => b.type === "text"),

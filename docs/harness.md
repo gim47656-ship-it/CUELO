@@ -350,7 +350,7 @@ CUELO의 목표 모드에서 실행을 취소하면, 취소 정리가 끝나기 
 
 사용 직전에 같은 계정·리셋권의 상태를 다시 확인합니다. 수동 OFF·인증 오류·불명확한 만료 시각·제공자의 사용 불가 판정은 우회하지 않습니다. 사용 요청의 결과가 불확실하면 서버를 재시작해도 같은 권리를 자동으로 다시 쓰지 않습니다. 서버 중단·네트워크나 제공자 장애 중에는 만료 전 사용을 보장할 수 없으며, 성공을 확인하지 못한 시도를 사용 완료로 표시하지 않습니다. 이 파일은 로컬 운영 설정이므로 다른 PC로 자동 복사하지 않습니다.
 
-패치된 내장 코어는 thinking 요약을 생략하는 설정(`omitThinking`)에서도 Claude Fable 5.2 같은 최신 모델이 도구 호출 사이에 쓴 사용자용 진행 문장(progress update)을 본문으로 보여 줍니다. Anthropic은 이 문장을 별도 thinking 블록으로 보내므로, 생략 설정(`display: "omitted"`)을 그대로 쓰면 화면과 세션 기록에서 사라집니다. 코어는 공식 Anthropic API로 가는 이 요청을 `display: "updates"`(beta 헤더 `thinking-display-updates-2026-08-18`)로 보냅니다. 그러면 reasoning은 비어서 오고, 텍스트가 온 진행 문장만 본문 text로 내보냅니다. thinking 서명은 공식 문서대로 불투명 값으로 다루고 해석하지 않으며, 다음 요청에는 서명된 원래 thinking 블록을 그대로 돌려보냅니다. 공식 API가 아닌 주소는 upstream 동작을 따릅니다. 이 동작도 standalone `omp` 실행 파일에는 포함되지 않습니다.
+패치된 내장 코어는 thinking 요약을 생략하는 설정(`omitThinking`)에서도 Claude Fable 5, Opus 5.5, Sonnet 5.5처럼 도구 호출 사이에 사용자용 진행 문장(progress update)을 쓰는 모델의 그 문장을 본문으로 보여 줍니다. Anthropic은 이 문장을 별도 thinking 블록으로 보내므로, 생략 설정(`display: "omitted"`)을 그대로 쓰면 화면과 세션 기록에서 사라집니다. 프로필은 upstream 설정 `thinkingProgressUpdates`를 켜서 이 요청을 `display: "updates"`(beta 헤더 포함)로 보냅니다. upstream에서는 `omitThinking`이 이 설정보다 우선하므로, 코어는 진행 문장을 쓰는 모델에서만 updates가 이기게 바꿉니다. 그 밖의 모델은 계속 생략으로 보냅니다. 응답에서는 reasoning이 비어서 오고, 텍스트가 온 진행 문장만 본문 text로 내보냅니다. thinking 서명은 공식 문서대로 불투명 값으로 다루고 해석하지 않으며, 다음 요청에는 서명된 원래 thinking 블록을 그대로 돌려보냅니다. 이 동작도 standalone `omp` 실행 파일에는 포함되지 않습니다.
 
 edit 도구가 이전 read·검색에서 온전히 보이지 않은 줄을 기준으로 한 편집을 거부할 때, 패치된 내장 코어는 그 안내를 한국어로 바꿔 모델에 전달합니다. 안내 원문은 native 모듈이 영어로 만들며, 영어 안내 바로 뒤에 Main이 진행 문장을 영어로 이어 쓰는 일이 있었습니다. 알려진 문장 틀만 바꾸고 파일·줄·태그와 파일 내용 줄은 그대로 두며, 틀이 다른 오류는 원문을 유지합니다.
 
