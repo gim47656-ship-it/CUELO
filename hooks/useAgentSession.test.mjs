@@ -1351,6 +1351,10 @@ function createNewSessionFixture(t, options = {}) {
     restores: 0,
     // 기본은 즉시 성공. 지연은 promise를 돌려주고 실패는 throw한다.
     ceilingHook: async () => {},
+    // 생성 응답이 돌려주는 모델과 생성·set_model 응답은 시험이 바꾼다. 기본은 모델 없는 즉시 성공.
+    createdModel: null,
+    createHook: async () => {},
+    modelHook: async () => {},
     hook: null,
     kinds: () => fixture.calls.map((call) => call.type === "prompt"
       ? `prompt:${call.message}`
@@ -1362,8 +1366,10 @@ function createNewSessionFixture(t, options = {}) {
     fixture.calls.push({ url: String(input), ...body });
     if (String(input) === "/api/agent/new") {
       fixture.created += 1;
-      return json({ sessionId: "made" });
+      await fixture.createHook(body);
+      return json({ sessionId: "made", ...(fixture.createdModel ? { model: fixture.createdModel } : {}) });
     }
+    if (body.type === "set_model") await fixture.modelHook(body);
     if (body.type === "set_thinking_ceiling") await fixture.ceilingHook(body.ceiling);
     return json({ success: true, data: body.type === "get_tools" ? [] : null });
   };
@@ -1875,4 +1881,74 @@ test("실행 중 세션의 실제 추론 강도는 transcript 재읽기나 기�
   await settle();
   assert.equal(hook.thinkingLevel, "off");
   renderer.unmount();
+});
+
+const FABLE = { provider: "anthropic", modelId: "claude-fable-5-2" };
+const OPUS = { provider: "anthropic", modelId: "claude-opus-5-5" };
+const modelOf = (call) => ({ provider: call.provider, modelId: call.modelId });
+
+test("새 세션에서 고른 모델은 생성 본문에 실려 가고, 세션이 그대로 그 모델로 시작하면 set_model은 나가지 않는다", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createdModel = FABLE;
+  await f.hook.handleModelChange(FABLE.provider, FABLE.modelId);
+  await f.hook.handleSend("hello");
+  assert.deepEqual(modelOf(f.calls.find((call) => call.url === "/api/agent/new")), FABLE);
+  assert.deepEqual(f.kinds(), ["ensure_session", "prompt:hello"]);
+});
+
+test("아무것도 고르지 않은 새 세션은 모델을 보내지 않고 설정 기본값으로 시작한다", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createdModel = OPUS;
+  await f.hook.handleSend("hello");
+  const created = f.calls.find((call) => call.url === "/api/agent/new");
+  assert.equal("provider" in created || "modelId" in created, false);
+  assert.deepEqual(f.kinds(), ["ensure_session", "prompt:hello"], "고른 모델이 없으면 set_model도 없다");
+});
+
+test("서버가 고른 모델과 다른 모델로 세션을 만들어도 첫 prompt 전에 고른 모델을 건다", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createdModel = OPUS;
+  await f.hook.handleModelChange(FABLE.provider, FABLE.modelId);
+  await f.hook.handleSend("hello");
+  assert.deepEqual(f.kinds(), ["ensure_session", "set_model", "prompt:hello"]);
+  assert.deepEqual(modelOf(f.calls.find((call) => call.type === "set_model")), FABLE);
+});
+
+test("세션이 먼저 만들어진 뒤 모델을 골라도 set_model은 한 번만 나가고 첫 prompt보다 앞선다", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createdModel = OPUS;
+  await f.hook.loadSlashCommands();
+  await f.hook.handleModelChange(FABLE.provider, FABLE.modelId);
+  await f.hook.handleSend("hello");
+  assert.deepEqual(f.kinds().filter((kind) => kind === "set_model"), ["set_model"]);
+  assert.ok(f.kinds().indexOf("set_model") < f.kinds().indexOf("prompt:hello"), f.kinds().join(","));
+});
+
+test("세션을 만드는 중에 고른 모델도 첫 prompt 전에 한 번만 적용된다", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createdModel = OPUS;
+  const gate = deferred();
+  f.createHook = () => gate.promise;
+  const sending = f.hook.handleSend("hello");
+  await until(() => f.created === 1);
+  const picking = f.hook.handleModelChange(FABLE.provider, FABLE.modelId);
+  gate.resolve();
+  await Promise.all([sending, picking]);
+  assert.deepEqual(f.kinds().filter((kind) => kind === "set_model"), ["set_model"]);
+  assert.ok(f.kinds().indexOf("set_model") < f.kinds().indexOf("prompt:hello"), f.kinds().join(","));
+});
+
+test("고른 모델을 세션에 걸지 못하면 prompt를 보내지 않고, 다음 전송이 다시 건다", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createdModel = OPUS;
+  let failures = 1;
+  f.modelHook = async () => { if (failures-- > 0) connectionFailure(); };
+  await f.hook.handleModelChange(FABLE.provider, FABLE.modelId);
+  await f.hook.handleSend("first");
+  assert.equal(f.kinds().includes("prompt:first"), false, "다른 모델에서 첫 prompt가 나가면 안 된다");
+  assert.equal(f.restores, 1);
+  await f.hook.handleSend("second");
+  assert.deepEqual(f.kinds().filter((kind) => kind === "prompt:second"), ["prompt:second"]);
+  assert.deepEqual(f.kinds().filter((kind) => kind === "set_model").length, 2, "실패한 모델 변경은 다음 전송이 다시 건다");
+  assert.ok(f.kinds().lastIndexOf("set_model") < f.kinds().indexOf("prompt:second"));
 });

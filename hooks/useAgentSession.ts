@@ -754,6 +754,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const newSessionModelOverrideRef = useRef<SelectedModel | null>(null);
   const newSessionAccountRef = useRef<number | null>(null);
   const thinkingLevelOverrideRef = useRef<ThinkingLevelOption | null>(null);
+  // 새 세션이 실제로 돌고 있다고 확인된 모델(생성 응답, 이후 성공한 모델 변경). 고른 모델과 다르면 첫 전송 전에 맞춘다.
+  const newSessionRunningModelRef = useRef<SelectedModel | null>(null);
+  // 모델 맞춤은 한 줄로 직렬화한다. 겹치는 호출이 같은 set_model을 두 번 보내거나 순서가 뒤집히지 않게 한다.
+  const newSessionModelSyncRef = useRef<Promise<void>>(Promise.resolve());
   // live(실행 중) 서버 상태나 코어 이벤트로 추론 강도를 관측한 세션 ID. 세션 파일에는 Auto가 처음 해석되기
   // 전까지 thinking 기록이 없어 context가 기본 "off"를 주므로, 이 세션의 transcript 재읽기는 그 값을 쓰지 않는다.
   const liveThinkingSessionRef = useRef<string | null>(null);
@@ -1108,6 +1112,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         pendingNewSessionRequestRef.current = null;
         realId = result.sessionId;
         sessionIdRef.current = realId;
+        newSessionRunningModelRef.current = result.model ?? null;
         effectiveNewSessionCwdRef.current = result.cwd ?? newSessionCwd ?? null;
         if (effectiveNewSessionCwdRef.current) rememberWorktreeNotice(effectiveNewSessionCwdRef.current, result.worktree);
         // 상한이 서버에 걸릴 때까지 이 세션은 미완성이다. 실패하면 다음 호출이 같은 세션에서 다시 건다.
@@ -1143,6 +1148,25 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       ensuringNewSessionRef.current = null;
     }
   }, [isNew, newSessionCwd, toolPreset, opts.newSessionAutoWorktree]);
+
+  /**
+   * 새 세션이 마지막으로 고른 모델로 돌게 맞춘다. 서버가 다른 모델로 세션을 만들었거나, 세션이 먼저 만들어진 뒤
+   * 모델을 골랐거나, 앞선 모델 변경이 실패했어도 이 함수가 끝나면 세션은 고른 모델이다(못 걸면 던진다).
+   * 고른 모델이 없으면 설정 기본값 그대로 두고 아무것도 보내지 않는다.
+   */
+  const syncNewSessionModel = useCallback((sid: string): Promise<void> => {
+    const run = newSessionModelSyncRef.current.catch(() => {}).then(async () => {
+      for (;;) {
+        const wanted = newSessionModelOverrideRef.current;
+        const running = newSessionRunningModelRef.current;
+        if (!wanted || (running?.provider === wanted.provider && running.modelId === wanted.modelId)) return;
+        await sendAgentCommand(sid, { type: "set_model", provider: wanted.provider, modelId: wanted.modelId });
+        newSessionRunningModelRef.current = wanted;
+      }
+    });
+    newSessionModelSyncRef.current = run;
+    return run;
+  }, []);
 
   const loadSlashCommands = useCallback(async () => {
     const sid = sessionIdRef.current ?? await ensureNewSession();
@@ -2344,19 +2368,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let outcome: SubmissionOutcome = "unknown";
     try {
       if (isNew && newSessionCwd) {
-        const selectedModel = newSessionModel;
-        const existingSid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
         // 상한 적용이 남은 세션이면 여기서 다시 건다. 실패하면 prompt는 나가지 않는다.
         const sid = await ensureNewSession();
 
         if (sid) {
           sentSessionId = sid;
-          if (selectedModel) {
-            setPendingModel(selectedModel);
-            if (existingSid) {
-              await sendAgentCommand(sid, { type: "set_model", provider: selectedModel.provider, modelId: selectedModel.modelId });
-            }
-          }
+          // 고른 모델이 세션에 걸린 것을 확인한 뒤에만 prompt를 보낸다. 못 걸면 prompt는 나가지 않는다.
+          await syncNewSessionModel(sid);
+          const selectedModel = newSessionModelOverrideRef.current;
+          if (selectedModel) setPendingModel(selectedModel);
           await ensureEventsConnected(sid);
           promptRequestStarted = true;
           await sendAgentCommand(sid, {
@@ -2423,7 +2443,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       dispatch({ type: "end" });
       return "returned";
     }
-  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, opts.chatInputRef, resetCompletion, updateMessages]);
+  }, [isNew, newSessionCwd, session, ensureNewSession, syncNewSessionModel, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, opts.chatInputRef, resetCompletion, updateMessages]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -2539,9 +2559,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
       if (!sid) return;
       try {
-        await sendAgentCommand(sid, { type: "set_model", provider, modelId });
+        await syncNewSessionModel(sid);
       } catch (e) {
         console.error("Failed to set model:", e);
+        addNotice({
+          type: "error",
+          message: `Failed to switch model: ${e instanceof Error ? e.message : String(e)}`,
+        });
       }
       return;
     }
@@ -2573,7 +2597,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       modelSwitchPendingRef.current = false;
       setModelSwitching(false);
     }
-  }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel]);
+  }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel, syncNewSessionModel]);
 
   /**
    * Apply one Main preset to this conversation — model, account, and thinking Auto as a
@@ -2625,6 +2649,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
         const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
         if (sid) await sendAgentCommand(sid, modelCommand);
+        if (sid) newSessionRunningModelRef.current = target;
         // 여기까지 왔으면 선택이 적용됐다. 세션이 아직 없으면 첫 전송이 이 값으로 만든다.
         setNewSessionModel(target);
         setNewSessionAccount(account ?? null);
@@ -2705,7 +2730,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!sid) return;
     try {
       await sendAgentCommand(sid, { type: "set_role_model", role });
-      if (!isNew) setCurrentModelOverride({ provider: resolved.provider, modelId: resolved.modelId });
+      if (isNew) newSessionRunningModelRef.current = { provider: resolved.provider, modelId: resolved.modelId };
+      else setCurrentModelOverride({ provider: resolved.provider, modelId: resolved.modelId });
     } catch (e) {
       console.error("Failed to set role model:", e);
     }
