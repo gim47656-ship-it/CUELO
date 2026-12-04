@@ -5,8 +5,9 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { chainOf, collectChanges, currentInputBlobs, deltaBlockReason, isCodeFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, reviewRequirements, trivialSincePass, type Exec } from "./lib/cross-review";
-import { readCrossReviewRecords, type CrossReviewFile } from "./lib/routing-ledger";
+import { collectSessionRuns } from "./cross-review";
+import { chainOf, collectChanges, collectStatus, currentInputBlobs, deltaBlockReason, isCodeFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, retainReviewObligations, reviewRequirements, type Exec } from "./lib/cross-review";
+import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
@@ -19,7 +20,7 @@ type Level = "off" | "small" | "strict";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
 const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence.";
 type Manager = ExtensionContext["sessionManager"];
-type Baseline = { root: string | null; files: [string, string][]; includesTests?: true };
+type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };
 
 function entryData(manager: Manager, type: string): unknown {
@@ -90,7 +91,7 @@ function gitExec(signal: AbortSignal): Exec {
   };
 }
 
-async function worktree(cwd: string, owned: readonly string[]) {
+async function worktree(cwd: string, owned: readonly string[], scan = true) {
   const realCwd = realpathSync(cwd);
   const git = await selectGitExecutor(realCwd);
   const exec = gitExec(AbortSignal.timeout(10_000));
@@ -100,14 +101,14 @@ async function worktree(cwd: string, owned: readonly string[]) {
     throw new Error(rootResult.stderr?.trim() || "Cannot resolve the Git worktree.");
   }
   const root = git.toPosix(rootResult.stdout.replace(/\r?\n$/, ""));
-  const status = await exec(git.command, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root });
-  if (status.code !== 0) throw new Error(status.stderr?.trim() || "Cannot read Git status.");
-  const paths = status.stdout.split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3)).filter((path) => {
+  if (!scan) return { root, realCwd, git: git.command, exec, changes: [] };
+  const status = await collectStatus(exec, git.command, root);
+  const paths = [...status.keys()].filter((path) => {
     if (!isCodeFile(path) && !isTestFile(path) && path !== ".finalize-checks.json") return false;
     const local = relative(realCwd, join(root, path)).split(sep).join("/");
     return local !== ".." && !local.startsWith("../") && !isAbsolute(local) && isPathOwned(owned, local);
   });
-  const changes = paths.length ? (await collectChanges(exec, git.command, root, paths)).changed : [];
+  const changes = paths.length ? (await collectChanges(exec, git.command, root, paths, status)).changed : [];
   return { root, realCwd, git: git.command, exec, changes };
 }
 
@@ -303,20 +304,35 @@ function terminalSuccess({ toolName, input }: Call): boolean {
     !(Array.isArray(args.type) && args.type.length > 0);
 }
 
+/** A symlink and a regular file can share a blob; the Maker baseline must still see the type change. */
+const baselineBlob = ({ blob, symlink }: { blob: string; symlink?: true }) => symlink ? `link:${blob}` : blob;
+
 async function missingReview(tree: Worktree, baseline: Baseline, manager: Manager, { highRisk, isolated }: ReturnType<typeof ownBrief>) {
   const prior = new Map(baseline.files);
   // Older snapshots can lack test entries; don't attribute unrecorded tests to a resumed Maker.
-  const changes = tree.changes.filter(({ path, blob }) => {
-    const before = prior.get(path);
-    return before !== blob && (before !== undefined || baseline.includesTests || !isTestFile(path));
+  // Untyped (legacy) entries cannot tell a symlink from a regular file with the same blob, so they never prove a path clean.
+  const changes = tree.changes.filter((change) => {
+    const before = prior.get(change.path);
+    const same = baseline.typedLinks && before === baselineBlob(change);
+    return !same && (before !== undefined || baseline.includesTests || !isTestFile(change.path));
   });
-  const required = reviewRequirements(changes, highRisk ? changes.filter(isGateTarget).map(({ path }) => path) : []);
-  if (required.length === 0) return;
-  // Main reviews the integrated tree once; passes bound to an isolated root cannot be resolved or counted there.
-  if (isolated && await isolatedFromParent(manager, tree)) return;
+  if (!changes.length) return;
+  let required = reviewRequirements(changes, highRisk ? changes.filter(isGateTarget).map(({ path }) => path) : []);
+  const currentInputs = new Map<string, string>();
+  const readInputs = async (paths: string[]) => {
+    for (const [path, blob] of await currentInputBlobs(tree.exec, tree.git, tree.root, paths.filter((path) => !currentInputs.has(path)))) {
+      currentInputs.set(path, blob);
+    }
+    return currentInputs;
+  };
+  const ledger = readCrossReviewRecords(ledgerPath(), true);
+  const { records } = await retainReviewObligations(changes, required, tree.root, ledger, collectSessionRuns(manager.getBranch()), readInputs);
+  // Main reviews new obligations on the integrated tree; keep known failures local to their paths.
+  if (required.length && isolated && await isolatedFromParent(manager, tree)) required = required.filter(({ priorReview }) => priorReview);
+  if (!required.length) return;
+  const expected = new Map(changes.map((change) => [change.path, baselineBlob(change)]));
   const sessionId = manager.getSessionId();
-  const records = readCrossReviewRecords(ledgerPath());
-  const rounds = records.filter((record) => record.type === "cross-review");
+  const rounds = records.filter((record): record is CrossReviewRecord => record.type === "cross-review");
   const successors = new Map<string, number>();
   for (const { previousReviewId } of rounds) {
     if (previousReviewId) successors.set(previousReviewId, (successors.get(previousReviewId) ?? 0) + 1);
@@ -332,14 +348,8 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
   const root = realish(tree.root);
   const sameRoot = (candidate: string) => !!candidate && isAbsolute(candidate) && realish(candidate) === root;
   const passes = passedResolvesInRoot(records, tree.root);
-  const currentInputs = new Map<string, string>();
   async function inputsMatch(inputs: readonly CrossReviewFile[] = []) {
-    const unread = inputs.filter(({ path }) => !currentInputs.has(path));
-    if (unread.length > 0) {
-      for (const [path, blob] of await currentInputBlobs(tree.exec, tree.git, tree.root, unread.map(({ path }) => path))) {
-        currentInputs.set(path, blob);
-      }
-    }
+    await readInputs(inputs.map(({ path }) => path));
     return inputs.every(({ path, blob }) => currentInputs.get(path) === blob);
   }
   const eligible = [];
@@ -362,9 +372,9 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
           successors.has(record.reviewId) || chain.some((round) => (successors.get(round.reviewId) ?? 0) > 1)) continue;
     }
     if (highRisk && !chain.some((round) => round.highRisk)) continue;
-    const files = new Map(chain.flatMap((round) => round.probeResults?.length ? [] : round.files.map(({ path, blob }) => [path, blob] as const)));
+    const files = new Map(chain.flatMap((round) => round.probeResults?.length ? [] : round.files.map((file) => [file.path, baselineBlob(file)] as const)));
     if (!mixedSession && !chain.some((round) => mixedAncestors.has(round.reviewId)) && !record.probeResults?.length &&
-        required.every(({ path, blob }) => files.get(path) === blob) && await inputsMatch(record.inputs)) {
+        required.every(({ path, priorReview }) => !priorReview && expected.has(path) && files.get(path) === expected.get(path)) && await inputsMatch(record.inputs)) {
       const chainId = chain[0]!.reviewId;
       // Later rounds can carry unchanged blobs without showing them again. Only
       // a surviving resolve can restore a blob a resolve already revoked.
@@ -382,13 +392,13 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
   const pending = new Map<string, { reviewId: string; action: "resolve" | "delta" | "ack" }>();
   const testAcks = new Map<string, string[]>();
   const deltaPaths = new Map<string, string[]>();
-  const currentCode = new Map(tree.changes.map(({ path, blob, binary }) => [path, binary ? undefined : blob]));
+  const currentCode = new Map(tree.changes.map((file) => [file.path, file.binary ? undefined : baselineBlob(file)]));
   const priority = { resolve: 0, delta: 1, ack: 2 };
   for (const { record, chain, files, mixedSession } of eligible) {
     for (const pass of passes) {
       if (pass.reviewId !== record.reviewId || pass.chain.length !== chain.length ||
           !chain.every(({ reviewId }, index) => pass.chain[index] === reviewId) || !await inputsMatch(pass.inputs)) continue;
-      const resolved = new Map(pass.files.map(({ path, blob }) => [path, blob] as const));
+      const resolved = new Map(pass.files.map((file) => [file.path, baselineBlob(file)] as const));
       const acknowledged = new Map(pass.unreviewedAcknowledgements?.map(({ path, blob }) => [path, blob] as const));
       const originalInputs = record.inputs ?? [];
       const resolvedInputs = pass.inputs ?? [];
@@ -396,7 +406,8 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
       if (resolvedInputs.length !== originalInputs.length || !originalInputs.every(({ path, blob }) =>
         resolvedInputs.some((input) => input.path === path && (input.blob === blob || (isTestFile(path) && acknowledged.get(path) === input.blob))))) continue;
       for (const { path, blob } of required) {
-        if (resolved.get(path) === blob && (files.get(path) === blob || acknowledged.get(path) === blob)) covered.add(path);
+        const key = expected.get(path);
+        if (key !== undefined && resolved.get(path) === key && (files.get(path) === key || acknowledged.get(path) === blob)) covered.add(path);
       }
       if (covered.size === required.length) return;
     }
@@ -415,15 +426,17 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
       for (const [path, blob] of await currentInputBlobs(tree.exec, tree.git, tree.root, unread)) currentCode.set(path, blob);
       const changed = [...files].filter(([path, blob]) => {
         const current = currentCode.get(path);
-        return current !== blob && (current === "deleted" || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(current ?? ""));
+        return current !== blob && (current === "deleted" || /^(?:link:)?(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(current ?? ""));
       }).map(([path]) => path);
       if (!changed.length) continue;
       deltaPaths.set(record.reviewId, changed);
     }
     for (const { path, blob } of required) {
       const reviewed = files.get(path);
-      if (reviewed === undefined || (reviewed !== blob && !canDelta && !isCodeFile(path))) continue;
-      const action = canDelta && (reviewed !== blob || !reviewedInputsMatch) ? "delta" : reviewed === blob ? "resolve" : "ack";
+      const current = expected.get(path);
+      if (reviewed === undefined || current === undefined || (reviewed.startsWith("link:") !== current.startsWith("link:") && blob !== "deleted") ||
+          (reviewed !== current && !canDelta && !isCodeFile(path))) continue;
+      const action = canDelta && (reviewed !== current || !reviewedInputsMatch) ? "delta" : reviewed === current ? "resolve" : "ack";
       const existing = pending.get(path);
       if (!existing || priority[action] < priority[existing.action]) pending.set(path, { reviewId: record.reviewId, action });
     }
@@ -486,7 +499,11 @@ export default function thinMain(pi: ExtensionAPI): void {
     if (reason) return { content: [{ type: "text", text: reason }], details: {}, isError: true };
   });
   pi.on("agent_end", () => { rejectedYields.clear(); });
-  const clearBaseline = (_event: unknown, { sessionManager }: ExtensionContext) => { baselines.delete(sessionManager); };
+  const clearBaseline = (_event: unknown, { sessionManager }: ExtensionContext) => {
+    baselines.delete(sessionManager);
+    makerModes.delete(sessionManager);
+    lastReviewRefusal.delete(sessionManager);
+  };
   pi.on("session_tree", clearBaseline);
   pi.on("session_switch", clearBaseline);
 
@@ -527,6 +544,7 @@ export default function thinMain(pi: ExtensionAPI): void {
   pi.on("tool_call", async (event, ctx) => {
     const main = ctx.agent.kind === "main";
     const finishing = terminalSuccess(event);
+    const reading = event.toolName === "read" || event.toolName === "grep" || event.toolName === "glob";
     if (!main && (ctx.agent.name !== "maker" || (event.toolName === "yield" && !finishing))) return;
     try {
       const manager = ctx.sessionManager;
@@ -535,47 +553,71 @@ export default function thinMain(pi: ExtensionAPI): void {
         if (writes(await tempExempt(event, ctx), true)) return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         return;
       }
-      if (!(await childMode(manager))) return;
+      const mode = childMode(manager);
+      if (!(await mode)) return;
+      if (makerModes.get(manager) !== mode) throw new Error("Maker branch changed while loading its review baseline.");
       let prior = baselines.get(manager);
       if (!prior) {
         const stored = entryData(manager, BASELINE) as Baseline | undefined;
         if (stored) baselines.set(manager, prior = Promise.resolve(stored));
       }
-      if (prior && !finishing) {
-        await prior;
-        return;
+      let established = prior ? await prior : undefined;
+      // A concurrent call may have replaced the root-only entry with the pre-write snapshot.
+      while (baselines.get(manager) !== prior) {
+        if (makerModes.get(manager) !== mode) throw new Error("Maker branch changed while loading its review baseline.");
+        prior = baselines.get(manager);
+        if (!prior) throw new Error("Maker branch changed while loading its review baseline.");
+        established = await prior;
       }
+      if (established && !finishing && (reading || !established.readOnly)) return;
       const brief = ownBrief(ctx);
       if (!brief.owned.length) {
         if (!writes(event) && !finishing) return;
         return refuse(event, "[Thin Main] No Maker OWNED_PATHS were found in the dispatch brief. Ask Main to dispatch with TASK_GUARD and explicit ownership.");
       }
-      if (!prior && !finishing) {
-        // All calls wait for the same pre-write snapshot; concurrent hooks cannot reset it.
-        const pending = worktree(ctx.cwd, brief.owned).then((tree) => {
+      if ((!established || established.readOnly) && !finishing) {
+        // Only explicit read-only tools get the cheap root pin. Bash, eval and arbitrary tools
+        // (including nested tools) wait for the same baseline before they can change any bytes.
+        const pending = worktree(ctx.cwd, brief.owned, !reading).then((tree) => {
           if (baselines.get(manager) !== pending) throw new Error("Maker branch changed while recording its review baseline.");
+          if (established?.root && tree?.root !== established.root) throw new Error("Maker worktree changed after its review baseline was recorded.");
           const baseline: Baseline = {
             root: tree?.root ?? null,
-            files: tree?.changes.map(({ path, blob }) => [path, blob]) ?? [],
+            files: tree?.changes.map((change) => [change.path, baselineBlob(change)]) ?? [],
             includesTests: true,
+            typedLinks: true,
+            ...(reading ? { readOnly: true as const } : {}),
           };
           pi.appendEntry(BASELINE, baseline);
           return baseline;
         }).catch((error: unknown) => {
-          if (baselines.get(manager) === pending) baselines.delete(manager);
+          if (baselines.get(manager) === pending) {
+            if (prior) baselines.set(manager, prior); else baselines.delete(manager);
+          }
           throw error;
         });
         baselines.set(manager, pending);
         await pending;
         return;
       }
-      if (!prior) {
-        // Keep this conservative baseline on retries too; an intervening read must not reset it.
-        const baseline: Baseline = { root: null, files: [], includesTests: true };
+      let baseline = established;
+      if (baseline?.readOnly) {
+        const tree = await worktree(ctx.cwd, brief.owned, false);
+        if (baselines.get(manager) !== prior) throw new Error("Maker branch changed while checking its review baseline.");
+        if (baseline.root !== null && tree?.root !== baseline.root) throw new Error("Maker worktree changed after its review baseline was recorded.");
+        if (baseline.root === null && tree) {
+          baseline = { ...baseline, root: tree.root };
+          pi.appendEntry(BASELINE, baseline);
+          baselines.set(manager, Promise.resolve(baseline));
+        }
+        return;
+      }
+      if (!baseline) {
+        // A terminal attempt may not adopt already present writes as its pre-write snapshot.
+        baseline = { root: null, files: [], includesTests: true };
         pi.appendEntry(BASELINE, baseline);
         baselines.set(manager, prior = Promise.resolve(baseline));
       }
-      let baseline = await prior;
       const tree = await worktree(ctx.cwd, brief.owned);
       if (baselines.get(manager) !== prior) throw new Error("Maker branch changed while checking its review baseline.");
       if (!tree) {

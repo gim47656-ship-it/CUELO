@@ -1,0 +1,392 @@
+import { afterEach, expect, test } from "bun:test";
+import { openGeminiCall } from "@/components/translator/useGeminiInterpreter";
+import type { GeminiSpeaker, GeminiTurn } from "@/lib/interpreter-gemini/direction";
+import { findTranslatorLanguage } from "@/lib/translator-languages";
+
+const mine = findTranslatorLanguage("ko")!;
+const theirs = findTranslatorLanguage("ja")!;
+const ambient = ["AudioContext", "AudioWorkletNode", "WebSocket", "navigator", "fetch", "setTimeout", "performance"] as const;
+const originals = ambient.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
+afterEach(() => ambient.forEach((name, i) => {
+  const descriptor = originals[i];
+  if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+  else Reflect.deleteProperty(globalThis, name);
+}));
+
+function install(deferMic = false, stallModule = false, autoStart = true) {
+  const permission = Promise.withResolvers<unknown>();
+  const connected = Promise.withResolvers<void>();
+  const opened = Promise.withResolvers<void>();
+  const sockets: Socket[] = [];
+  const reasons: string[] = [];
+  const rates: number[] = [];
+  const contexts: Context[] = [];
+  const worklets: Worklet[] = [];
+  let timers = 0;
+  let startupDeadline: (() => void) | undefined;
+  const micGranted = Promise.withResolvers<void>();
+  let stopped = 0;
+  let queued = 0;
+  let now = 0;
+  let live = false;
+  const track = { readyState: "live", addEventListener() {}, stop() { stopped++; } };
+  const tracks = { getTracks: () => [track], getAudioTracks: () => [track] };
+  const rows: (GeminiTurn & { side: GeminiSpeaker })[] = [];
+  const options = { playVoice: true, onTurn(turn: GeminiTurn, side: GeminiSpeaker) { rows.push({ ...turn, side }); } };
+
+  class Context {
+    currentTime = 0;
+    state = "running";
+    destination = {};
+    audioWorklet = { addModule: () => stallModule ? new Promise<void>(() => {}) : Promise.resolve() };
+    constructor({ sampleRate }: { sampleRate: number }) { rates.push(sampleRate); contexts.push(this); }
+    async resume() {}
+    async close() { this.state = "closed"; }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createBuffer(_channels: number, length: number, sampleRate: number) {
+      rates.push(sampleRate);
+      return { getChannelData: () => new Float32Array(length), duration: length / sampleRate };
+    }
+    createBufferSource() { return { start: () => { queued++; }, stop() {}, connect() {}, disconnect() {} }; }
+  }
+  class Worklet {
+    resets: number[] = [];
+    port = {
+      onmessage: null as ((event: { data: ArrayBuffer | number }) => void) | null,
+      postMessage: ({ epoch }: { epoch: number }) => this.resets.push(epoch),
+    };
+    ack() { this.port.onmessage?.({ data: this.resets.shift()! }); }
+    constructor(_context: Context, _name: string, { processorOptions }: { processorOptions: { chunkSamples: number } }) {
+      expect(processorOptions.chunkSamples).toBe(1600);
+      worklets.push(this);
+    }
+    disconnect() {}
+    feed(at = now + 100, value = 1000) {
+      now = at;
+      this.port.onmessage?.({ data: new Int16Array(1600).fill(value).buffer });
+    }
+  }
+  class Socket {
+    static OPEN = 1;
+    static CLOSING = 2;
+    readyState = 0;
+    bufferedAmount = 0;
+    sent: string[] = [];
+    onopen?: () => void;
+    onclose?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    constructor(private url: string) { sockets.push(this); if (sockets.length === 2) opened.resolve(); }
+    accept(language: "ko" | "ja", ack: unknown = {}) {
+      const url = new URL(this.url);
+      expect(url.origin + url.pathname).toBe("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained");
+      expect([...url.searchParams]).toEqual([["access_token", `auth_tokens/${language}-fixture`]]);
+      expect(this.sent).toEqual([]);
+      this.readyState = Socket.OPEN;
+      this.onopen?.();
+      expect(this.sent.map((frame) => JSON.parse(frame))).toEqual([{ setup: {
+        model: "models/gemini-4-live-translate",
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        generationConfig: { responseModalities: ["AUDIO"], translationConfig: { targetLanguageCode: language, echoTargetLanguage: false } },
+      } }]);
+      this.receive({ setupComplete: ack });
+    }
+    send(data: string) { this.sent.push(data); }
+    close() { this.readyState = 3; }
+    receive(body: unknown) { this.onmessage?.({ data: JSON.stringify(body) }); }
+    get lastAudio() { return JSON.parse(this.sent.at(-1)!).realtimeInput.audio as { mimeType: string; data: string }; }
+  }
+  const fetch = async (path: string, init: RequestInit) => {
+    expect(path).toBe("/api/live/gemini-translate-token");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ mine: "ko", theirs: "ja" });
+    return Response.json({ tokens: ["auth_tokens/ko-fixture", "auth_tokens/ja-fixture"] });
+  };
+  const realSetTimeout = globalThis.setTimeout;
+  const setTimeout = (...args: Parameters<typeof realSetTimeout>) => {
+    timers++;
+    if (stallModule && args[1] === 15_000) {
+      startupDeadline = args[0] as () => void;
+      micGranted.resolve();
+    }
+    return realSetTimeout(...args);
+  };
+  const bindings = { AudioContext: Context, AudioWorkletNode: Worklet, WebSocket: Socket, fetch, setTimeout, performance: { now: () => now }, navigator: { mediaDevices: {
+    getUserMedia: (constraints: MediaStreamConstraints) => {
+      expect(constraints.audio).toEqual({ channelCount: 1, echoCancellation: true });
+      return deferMic ? permission.promise : Promise.resolve(tracks);
+    },
+  } } };
+  for (const [key, value] of Object.entries(bindings)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const call = openGeminiCall({ mine, theirs }, () => options, () => { live = true; connected.resolve(); }, (reason) => reasons.push(reason));
+  if (autoStart) call.start();
+  return { call, sockets, reasons, options, rows, rates, get context() { return contexts[0]; }, get worklet() { return worklets[0]; },
+    get stopped() { return stopped; }, get queued() { return queued; }, get timers() { return timers; },
+    opened: opened.promise, armed: connected.promise, micGranted: micGranted.promise, expireStartup: () => startupDeadline!(),
+    advance: (ms: number) => { now += ms; },
+    releaseMic: () => permission.resolve(tracks), connect: async () => {
+      await opened.promise;
+      expect(live).toBe(false);
+      sockets[0].accept("ko");
+      await Promise.resolve();
+      expect(live).toBe(false);
+      const sentBefore = sockets.map((socket) => socket.sent.length);
+      worklets[0].feed(); // a chunk posted while connecting is drained, never sent
+      expect(sockets.map((socket) => socket.sent.length)).toEqual(sentBefore);
+      sockets[1].accept("ja");
+      await connected.promise;
+    } };
+}
+
+const translated = { serverContent: {
+  inputTranscription: { text: "안녕하세요", languageCode: "ko" },
+  outputTranscription: { text: "こんにちは", languageCode: "ja" },
+  modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: btoa("\0\x10".repeat(6000)) } }] },
+} };
+
+test("uses native echo cancellation; playback stays out of capture without muting new speech", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed();
+    const socket = t.sockets[1];
+    const speech = socket.lastAudio;
+    expect(speech.mimeType).toBe("audio/pcm;rate=16000");
+    expect(atob(speech.data)).toHaveLength(3200);
+    expect(atob(speech.data)).not.toBe("\0".repeat(3200));
+    socket.receive(translated);
+    expect(t.rates).toEqual([16000, 24000]);
+    expect(t.queued).toBe(1);
+    t.worklet.feed(200, 0); // The capture feed supplies only mic PCM, not scheduled output.
+    for (const channel of t.sockets) expect(atob(channel.lastAudio.data)).toBe("\0".repeat(3200));
+    t.worklet.feed(300);
+    expect(socket.lastAudio).toEqual(speech);
+    t.options.playVoice = false;
+    socket.receive(translated);
+    t.worklet.feed();
+    expect(socket.lastAudio).toEqual(speech);
+    expect(t.queued).toBe(1);
+  } finally { t.call.close(); }
+  expect(t.context.state).toBe("closed");
+  expect(t.stopped).toBe(1);
+  expect(t.sockets.map((s) => s.readyState)).toEqual([3, 3]);
+  expect(t.worklet.port.onmessage).toBeNull();
+});
+
+test("only the selected socket hears speech; a late reply retains its original speaker", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    const silence = "\0".repeat(3200);
+    expect(atob(ko.lastAudio.data)).toBe(silence);
+    expect(atob(ja.lastAudio.data)).not.toBe(silence);
+    ko.receive(translated);
+    expect(t.queued).toBe(0);
+
+    t.call.selectSpeaker("them");
+    t.worklet.feed(950); // This already-queued mic chunk belonged to the old selection.
+    expect(ko.sent).toHaveLength(2);
+    expect(ja.sent).toHaveLength(2);
+    t.worklet.ack();
+    t.worklet.feed(1000, 2000);
+    expect(atob(ko.lastAudio.data)).not.toBe(silence);
+    expect(atob(ja.lastAudio.data)).toBe(silence);
+
+    ja.receive(translated);
+    expect(t.queued).toBe(1);
+    ko.receive({ serverContent: { ...translated.serverContent,
+      inputTranscription: { text: "水をください。" }, outputTranscription: { text: "물 주세요." },
+    } });
+    expect(t.queued).toBe(2);
+    expect(t.rows).toEqual([
+      { id: 1, side: "me", startedAt: 100, input: "안녕하세요", output: "こんにちは", final: false },
+      { id: 2, side: "them", startedAt: 1000, input: "水をください。", output: "물 주세요.", final: false },
+    ]);
+  } finally { t.call.close(); }
+  expect(t.rows.slice(2).map(({ id, final }) => [id, final])).toEqual([[2, true], [1, true]]);
+});
+
+test("a malformed setup ack fails closed without arming mic capture", async () => {
+  const t = install();
+  await t.opened;
+  t.sockets[0].accept("ko");
+  t.sockets[1].accept("ja", "false");
+  await Promise.resolve();
+  expect(t.reasons).toEqual(["upstream"]);
+  expect(t.worklet.port.onmessage).toBeNull();
+  expect(t.sockets.map((s) => s.sent.length)).toEqual([1, 1]);
+  expect(t.stopped).toBe(1);
+});
+
+test("a stalled worklet load releases the granted microphone at the startup deadline", async () => {
+  const t = install(false, true);
+  await t.micGranted;
+  t.expireStartup();
+  expect(t.reasons).toEqual(["mic-unavailable"]);
+  expect(t.stopped).toBe(1);
+  expect(t.context.state).toBe("closed");
+  expect(t.sockets).toEqual([]);
+});
+
+test("a socket failure releases both sessions and the mic exactly once", async () => {
+  const t = install();
+  await t.connect();
+  t.sockets[0].onclose?.();
+  t.call.close();
+  expect(t.reasons).toEqual(["upstream"]);
+  expect(t.sockets.map((s) => s.readyState)).toEqual([3, 3]);
+  expect(t.context.state).toBe("closed");
+  expect(t.stopped).toBe(1);
+});
+
+test("mic permission does not consume the connect timeout and late permission is released after stop", async () => {
+  const t = install(true);
+  expect(t.timers).toBe(0);
+  t.call.close();
+  t.releaseMic();
+  await Promise.resolve();
+  expect(t.stopped).toBe(1);
+  expect(t.context.state).toBe("closed");
+  expect(t.sockets).toHaveLength(0);
+});
+
+test("a throwing turn consumer cannot keep the mic or sockets alive after close", async () => {
+  const t = install();
+  await t.connect();
+  t.worklet.feed();
+  t.sockets[1].receive(translated);
+  t.options.onTurn = () => { throw new Error("final"); };
+  expect(() => t.call.close()).toThrow("final");
+  expect(t.stopped).toBe(1);
+  expect(t.sockets.map((s) => s.readyState)).toEqual([3, 3]);
+  expect(t.worklet.port.onmessage).toBeNull();
+  expect(t.context.state).toBe("closed");
+});
+
+test("an acknowledged socket gets silent keepalive while its sibling is still connecting", async () => {
+  const t = install();
+  try {
+    await t.opened;
+    t.sockets[0].accept("ko");
+    for (let i = 0; i < 3; i++) { t.advance(400); await Bun.sleep(120); }
+    const keepalive = t.sockets[0].sent.slice(1);
+    expect(keepalive.length).toBeGreaterThan(0);
+    for (const frame of keepalive) expect(atob(JSON.parse(frame).realtimeInput.audio.data)).toBe("\0".repeat(3200));
+    expect(t.sockets[1].sent).toEqual([]);
+  } finally { t.call.close(); }
+});
+
+test("arming capture sends no queued pre-arm chunks", async () => {
+  const t = install();
+  try {
+    await t.opened;
+    t.sockets[0].accept("ko");
+    t.worklet.feed(100, 1111);
+    t.worklet.feed(200, 2222);
+    t.sockets[1].accept("ja");
+    await t.armed;
+    expect(t.sockets.map((socket) => socket.sent.length)).toEqual([1, 1]);
+    t.worklet.feed(300, 4096);
+    expect(t.sockets.map((socket) => socket.sent.length)).toEqual([2, 2]);
+    expect(atob(t.sockets[0].lastAudio.data)).toBe("\0".repeat(3200));
+    expect(atob(t.sockets[1].lastAudio.data)).toBe("\0\x10".repeat(1600));
+  } finally { t.call.close(); }
+});
+
+test("start is one-shot and never runs after close", async () => {
+  const t = install();
+  t.call.start();
+  await t.opened;
+  t.call.close();
+  t.call.start();
+  expect(t.rates).toEqual([16000]);
+  const fresh = install(false, false, false);
+  fresh.call.close();
+  fresh.call.start();
+  await Bun.sleep(20);
+  expect(fresh.rates).toEqual([]);
+  expect(fresh.sockets).toHaveLength(0);
+});
+
+test("a keepalive on an over-buffered socket fails the call instead of queueing", async () => {
+  const t = install();
+  await t.connect();
+  t.sockets[0].bufferedAmount = Number.MAX_SAFE_INTEGER;
+  const before = t.sockets[0].sent.length;
+  t.advance(400);
+  await Bun.sleep(150);
+  expect(t.sockets[0].sent.length).toBe(before);
+  expect(t.reasons).toEqual(["upstream"]);
+  expect(t.stopped).toBe(1);
+});
+
+test("idle acknowledged sockets keep receiving silence when capture pauses", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed(); // a delivered mic frame, then capture pauses
+    const before = t.sockets.map((socket) => socket.sent.length);
+    for (let i = 0; i < 4; i++) { t.advance(400); await Bun.sleep(120); }
+    t.sockets.forEach((socket, i) => {
+      const fresh = socket.sent.slice(before[i]);
+      expect(fresh.length).toBeGreaterThan(1);
+      for (const frame of fresh) expect(atob(JSON.parse(frame).realtimeInput.audio.data)).toBe("\0".repeat(3200));
+    });
+  } finally { t.call.close(); }
+});
+
+test("no keepalive reaches a socket before its quiet period after acknowledgement", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.advance(100);
+    await Bun.sleep(120);
+    for (const socket of t.sockets) expect(socket.sent.slice(1)).toEqual([]);
+  } finally { t.call.close(); }
+});
+
+test("keepalive never splices silence into live speech with normal worklet jitter", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed(100);
+    t.advance(103);
+    await Bun.sleep(120);
+    t.worklet.feed();
+    const speech = t.sockets[1].sent.slice(-2).map((frame) => atob(JSON.parse(frame).realtimeInput.audio.data));
+    for (const chunk of speech) expect(chunk).not.toBe("\0".repeat(3200));
+  } finally { t.call.close(); }
+});
+
+test("a throwing consumer on the idle finalization timer ends the call", async () => {
+  const t = install();
+  await t.connect();
+  t.worklet.feed();
+  t.sockets[1].receive(translated);
+  t.options.onTurn = () => { throw new Error("final"); };
+  t.advance(5000);
+  await Bun.sleep(3200);
+  expect(t.reasons).toEqual(["upstream"]);
+  expect(t.stopped).toBe(1);
+}, 8000);
+
+test("a crashed capture processor ends the call", async () => {
+  const t = install();
+  await t.connect();
+  (t.worklet as unknown as { onprocessorerror: () => void }).onprocessorerror();
+  expect(t.reasons).toEqual(["mic-unavailable"]);
+  expect(t.stopped).toBe(1);
+});
+
+test("a throwing consumer on socket failure still reports the end", async () => {
+  const t = install();
+  await t.connect();
+  t.worklet.feed();
+  t.sockets[1].receive(translated);
+  t.options.onTurn = () => { throw new Error("final"); };
+  expect(() => t.sockets[0].onclose?.()).toThrow("final");
+  expect(t.reasons).toEqual(["upstream"]);
+  expect(t.stopped).toBe(1);
+});

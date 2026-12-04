@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { collectChanges, currentBlobs, hashBytes, resolveRepoTargets, spawnExec, type Exec } from "./cross-review";
+import { collectChanges, DELETED_BLOB, hashBytes, headBlobs, resolveRepoTargets, spawnExec, type Exec } from "./cross-review";
 import { addedIndexes, headExtracted } from "../slop-gate/delta";
 import { extractVisible, type Extracted } from "../slop-gate/extract";
 import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
@@ -305,30 +305,78 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
   }
   const git = (await options.gitFor?.(resolved.root)) ?? "git";
   const config = loadSlopConfig(resolved.root);
-  const { changed, unchanged } = await collectChanges(exec, git, resolved.root, resolved.targets.map((target) => target.path));
+  const paths = resolved.targets.map((target) => target.path);
+  // Read HEAD before status: an unchanged visible path then seals this HEAD's bytes, never bytes written after status.
+  // Off Linux every request reads HEAD so an existing ignored path HEAD does not hold is refused, visible or not.
+  const head = process.platform !== "linux" || paths.some((path) => classify(path, config).visible) ? await headBlobs(exec, git, resolved.root, paths) : undefined;
+  const { changed, unchanged } = await collectChanges(exec, git, resolved.root, paths);
+  // 요청한 모든 경로의 기준 blob. 바뀐 파일은 게이트가 본 blob, 바뀌지 않은 파일은 HEAD blob이다.
+  // An unchecked visible path cannot receive a staged-blob receipt, even if Git currently ignores it.
+  // Record it as absent so a change to the ignore rules before staging cannot make it publishable.
+  const headless = head ? unchanged.filter((path) => head.get(path) === DELETED_BLOB) : [];
+  let ignored: string[] = [];
+  if (headless.length) {
+    const check = await exec(git, ["check-ignore", "-z", "--stdin"], { cwd: resolved.root, stdin: Buffer.from(`${headless.join("\0")}\0`) });
+    if (check.code !== 0 && check.code !== 1) throw new Error(`git check-ignore failed: ${(check.stderr || check.stdout).trim()}`);
+    ignored = check.stdout.split("\0").filter((path) => headless.includes(path));
+  }
+  const current = new Map<string, string>();
+  const physicalRoot = ignored.length ? realpathSync(resolved.root) : resolved.root;
+  for (const path of ignored) {
+    // Hash the ignored file at its repository path itself, never a link's referent or a swapped parent. Only Linux can
+    // bind the opened descriptor to that path (/proc/self/fd); elsewhere an existing ignored file is refused, not read.
+    const expected = join(physicalRoot, ...path.split("/"));
+    if (process.platform !== "linux") {
+      // Tell an absent entry from an existing one without opening it or following a link (O_NOFOLLOW may not exist).
+      try { lstatSync(expected); } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") throw new SlopGateRefusal(`${path} is not a readable regular file.`);
+        current.set(path, DELETED_BLOB);
+        continue;
+      }
+      throw new SlopGateRefusal(`${path} is an ignored file HEAD does not hold; on ${process.platform} the slop gate cannot verify that the opened file is the one at its repository path (no /proc/self/fd), so it refuses to read it. Remove it from the request, or stop ignoring it so Git tracks it.`);
+    }
+    let fd: number;
+    try {
+      fd = openSync(expected, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new SlopGateRefusal(`${path} is not a readable regular file.`);
+      current.set(path, DELETED_BLOB);
+      continue;
+    }
+    try {
+      if (!fstatSync(fd).isFile() || readlinkSync(`/proc/self/fd/${fd}`) !== expected) {
+        throw new SlopGateRefusal(`${path} is not a readable regular file.`);
+      }
+      if (!classify(path, config).visible) current.set(path, await hashBytes(exec, git, resolved.root, path, readFileSync(fd)));
+    } finally { closeSync(fd); }
+  }
+  const gateBlobs = head && Object.fromEntries([...changed.map((change) => [change.path, change.blob] as const),
+    ...unchanged.map((path) => [path, current.get(path) ?? head.get(path)!] as const)]);
   const gated = changed.filter((change) => change.status !== "deleted" && classify(change.path, config).visible);
-  if (gated.length === 0) return { checked: true, artifacts: [] };
+  if (gated.length === 0) return { checked: true, artifacts: [], ...(gateBlobs ? { gateBlobs } : {}) };
 
   const inputOf = new Map(resolved.targets.map((target) => [target.path, target.input]));
 
   const artifacts: { path: string; sha256: string }[] = [];
   const rawData: { path: string; reason: string }[] = [];
-  const blobs: Record<string, string> = {};
   const hits: { input: string; lines: string[] }[] = [];
+  const links: string[] = [];
   for (const change of gated) {
     const abs = join(resolved.root, ...change.path.split("/"));
     const input = inputOf.get(change.path) ?? change.path;
-    let bytes: Buffer;
-    try {
-      // 원자료 csv는 바이트를 읽지 않는다(크기만 본다). 그 blob은 collectChanges가 본 값으로 gateBlobs에 남는다.
-      const data = rawDataReason(change.path, statSync(abs).size);
-      if (data) { rawData.push({ path: input, reason: data }); continue; }
-      bytes = readFileSync(abs);
-    } catch (error) {
-      throw new Error(`could not read ${input} to check the slop-gate rules: ${error instanceof Error ? error.message : String(error)}`);
+    // The gate never reads through a link, so a visible symlink's content is unchecked: it passes only by waiver,
+    // which fingerprints the link's own target bytes (what Git commits).
+    if (change.symlink) {
+      artifacts.push({ path: change.path, sha256: sha256(change.content!) });
+      links.push(input);
+      continue;
     }
+    const bytes = change.content;
+    if (!bytes) throw new Error(`could not read ${input} to check the slop-gate rules`);
+    const data = rawDataReason(change.path, bytes.length);
+    if (data) { rawData.push({ path: input, reason: data }); continue; }
     artifacts.push({ path: change.path, sha256: sha256(bytes) });
-    blobs[change.path] = await hashBytes(exec, git, resolved.root, change.path, bytes);
     // The rule reads the same bytes the blob approves: extract from a private copy, not from the live path.
     // A failed copy write is an error (the bytes were never checked). A format whose text cannot be extracted
     // (broken office/pdf, unreadable HEAD) is skipped: the gate is advisory apart from this rule.
@@ -346,23 +394,19 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
     } finally { rmSync(scratch, { recursive: true, force: true }); }
     if (lines.length > 0) hits.push({ input, lines });
   }
-  const uncovered = hits;
   const dataNote = rawData.length > 0 ? { rawData } : {};
-  // 요청한 모든 경로의 기준 blob. 바뀐 파일은 게이트가 본 blob, 바뀌지 않은 파일은 지금 blob이다.
-  const clean = await currentBlobs(exec, git, resolved.root, unchanged);
-  const gateBlobs: Record<string, string> = {
-    ...Object.fromEntries([...changed.map((change) => [change.path, change.blob] as const), ...unchanged.map((path) => [path, clean.get(path)!] as const)]),
-    ...blobs,
-  };
 
-  if (uncovered.length > 0) {
+  if (hits.length > 0 || links.length > 0) {
     const reason = options.waiver?.trim();
     if (!reason) {
       throw new SlopGateRefusal([
-        `slop-gate: ${hits.length} visible artifact(s) add text that breaks the deterministic rule "${MIDDLE_DOT_RULE}" (do not join words with the middle dot \u00b7, U+00B7; use a comma, a conjunction, or split the sentence):`,
-        ...hits.flatMap((file) => [`- ${file.input}`, ...file.lines.slice(0, 5).map((line) => `    + ${line.trim().slice(0, 160)}`)]),
+        ...(hits.length > 0 ? [
+          `slop-gate: ${hits.length} visible artifact(s) add text that breaks the deterministic rule "${MIDDLE_DOT_RULE}" (do not join words with the middle dot \u00b7, U+00B7; use a comma, a conjunction, or split the sentence):`,
+          ...hits.flatMap((file) => [`- ${file.input}`, ...file.lines.slice(0, 5).map((line) => `    + ${line.trim().slice(0, 160)}`)]),
+          "Next: rewrite the added lines without \u00b7 and call git_finalize again with the same files. The model review (slop_check) is advisory and never blocks a commit.",
+        ] : []),
+        ...links.map((link) => `slop-gate: ${link} is a symlink; the gate does not read through links, so its visible content is unchecked. Commit the file itself instead of a link.`),
         ...rawData.map((file) => `(not gated) ${file.path}: ${file.reason}`),
-        "Next: rewrite the added lines without \u00b7 and call git_finalize again with the same files. The model review (slop_check) is advisory and never blocks a commit.",
         "A waiver (slopGateWaiver) is allowed only on the user's explicit instruction and is recorded in the slop-gate ledger.",
       ].join("\n"));
     }

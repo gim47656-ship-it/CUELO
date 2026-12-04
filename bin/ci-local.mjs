@@ -233,7 +233,7 @@ async function runExtensions(env, signal) {
   const helperTests = ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
   if (helperTests.length < 3) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
   if (helperTests.length) await run([process.execPath, "--test", ...helperTests], setupDir, env, signal);
-  await run(["bun", "test", ...(largeRunner ? ["--parallel=2"] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
+  await run(["bun", "test", ...(process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"]), ...(largeRunner ? ["--parallel=2"] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
     "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost"], harness, env, signal);
@@ -291,7 +291,7 @@ async function runCore(env, signal) {
 
 async function runApp(env, signal) {
   for (const script of ["typecheck", "lint"]) await run(["bun", "run", script], root, env, signal);
-  await run(["bun", "run", "test", ...(largeRunner ? ["--parallel"] : [])], root, env, signal);
+  await run(["bun", "run", "test", ...(largeRunner ? ["--parallel"] : []), ...(process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"])], root, env, signal);
   await run(["bun", "test", "./Tools/CUELO_Setup/files/btw-server.test.mjs",
     "./Tools/CUELO_Setup/files/subagent-server.test.mjs", "./Tools/CUELO_Setup/files/usage-server.test.js"], root, env, signal);
 }
@@ -461,6 +461,8 @@ async function main(args) {
   const openMP = /^OMP_(?:AFFINITY_FORMAT|ALLOCATOR|AVAILABLE_DEVICES|CANCELLATION|DEBUG|DEFAULT_DEVICE|DISPLAY_AFFINITY|DISPLAY_ENV|DYNAMIC|MAX_ACTIVE_LEVELS|MAX_TASK_PRIORITY|NESTED|NUM_TEAMS|NUM_THREADS|PLACES|PROC_BIND|SCHEDULE|STACKSIZE|TARGET_OFFLOAD|TEAMS_THREAD_LIMIT|THREAD_LIMIT|THREADS_RESERVE|TOOL|TOOL_LIBRARIES|TOOL_VERBOSE_INIT|WAIT_POLICY)(?:_ALL|_DEV(?:_\d+)?)?$/i;
   const env = { NEXT_TELEMETRY_DISABLED: "1", ...Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !/^(?:OMP|PI|CUELO|MNEMOPI|EGO_LITE|EGO_BROWSER|PLUGIN_LAB)_/i.test(name) || openMP.test(name))) };
+  // Local runs share the PC with user sessions; raise fixture deadlines (tests read this) 4x. GitHub runners keep 1.
+  env.CUELO_TEST_DEADLINE_SCALE = process.env.GITHUB_ACTIONS === "true" ? "1" : "4";
   const controller = new AbortController();
   const { signal } = controller;
   setMaxListeners(Infinity, signal);

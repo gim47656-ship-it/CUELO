@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
 import type { DispatchRequiredSkills } from "./skill-evidence";
@@ -378,14 +378,22 @@ export interface CrossReviewProbe {
 export interface CrossReviewVerdict {
   /** probe 결과를 받은 finding id. */
   id: string;
-  verdict: "confirmed" | "withdrawn" | "unresolved";
+  /**
+   * preexisting·platform은 범위 판단이다(2026-12-04): 같은 결함이 기준 버전에도 있고 diff가 건드리거나 넓히지 않았다, 또는 harness가 돌지 않는
+   * 비 Linux 플랫폼에만 있고 거기서 닫힌 채 실패한다. 그 범위 증거(baseline·platform)가 붙은 probe 결과에만 유효하다.
+   */
+  verdict: "confirmed" | "withdrawn" | "unresolved" | "preexisting" | "platform";
   why: string;
   /** 판단한 reviewer 모델(provider/id). 답에 판단이 없어 도구가 채운 unresolved는 그 reviewer 모델이다. */
   reviewer: string;
 }
 
-/** 원장에 남기는 probe 결과 요약. 출력 발췌 전문은 사본 디렉터리의 probe-results.json에 있다. */
-export interface CrossReviewProbeResultMeta { findingId: string; command: string; exitCode: number; outputBytes: number; truncated: boolean }
+/** 원장에 남기는 probe 결과 요약. 출력 발췌 전문은 사본 디렉터리의 probe-results.json에 있다. baseline은 기준 버전에서 같은 명령을 돌린 결과, platform은 그 결과가 보이는 비 Linux 플랫폼이다. */
+export interface CrossReviewProbeResultMeta {
+  findingId: string; command: string; exitCode: number; outputBytes: number; truncated: boolean;
+  baseline?: { revision: string; command: string; exitCode: number; outputBytes: number; truncated: boolean };
+  platform?: string;
+}
 
 export interface CrossReviewUsage {
   input: number;
@@ -410,6 +418,8 @@ export interface CrossReviewReviewer {
   elapsedMs: number;
   /** Final model responses across all batches, only when every batch reported usage. Metrics only. */
   usage?: CrossReviewUsage;
+  /** Session model_usage entry ids counted in this row's usage (excludes reused calls). */
+  accountedAttemptIds?: string[];
   /** Requested effort, or one entry per batch in prompt order when the review was split. */
   effort?: Effort | (Effort | null)[];
   /** 앞 20 KB 발췌. 전문은 rawFile에 있다. */
@@ -423,7 +433,7 @@ export interface CrossReviewReviewer {
   advisory?: true;
 }
 
-export interface CrossReviewFile { path: string; blob: string }
+export interface CrossReviewFile { path: string; blob: string; symlink?: true }
 
 export interface CrossReviewRecord {
   type: "cross-review";
@@ -467,8 +477,13 @@ export interface CrossReviewRecord {
 
 export interface CrossReviewResolution {
   id: string;
-  status: "fixed" | "refuted" | "limit";
+  /** preexisting·platform은 담당 reviewer가 probe 라운드에서 같은 판단을 내렸을 때만 받는다. */
+  status: "fixed" | "refuted" | "limit" | "preexisting" | "platform";
   evidence: string;
+  /** preexisting으로 닫을 때 reviewer가 확인한 기준 커밋(전체 sha). */
+  baseline?: string;
+  /** platform으로 닫을 때 그 플랫폼. */
+  platform?: string;
 }
 
 export interface CrossReviewResolveRecord {
@@ -610,28 +625,67 @@ export function createRoutingLedger(path: string, onError?: (error: unknown) => 
   };
 }
 
-/**
- * 교차검증 기록만 파일 전체에서 읽는다. read()는 최근 1MiB 꼬리만 보므로 통과 기록이 그 밖으로 밀리면 게이트가
- * 통과를 잃는다. 줄 문자열로 먼저 걸러 JSON.parse는 해당 줄에만 한다. 깨진 줄은 건너뛰고, 파일이 없으면 빈 목록이다.
- */
-export function readCrossReviewRecords(path: string): CrossReviewLedgerRecord[] {
+/** Read all review records. Publication treats errors other than a missing ledger as unknown evidence. */
+export function readCrossReviewRecords(path: string, strict = false): CrossReviewLedgerRecord[] {
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return [];
+    if (strict) {
+      const entry = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+      if (!entry) return [];
+      if (!entry.isFile()) throw new Error("Review ledger is not a regular file.");
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const opened = fstatSync(fd, { bigint: true });
+        if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) {
+          throw new Error("Review ledger was replaced while opening it.");
+        }
+        // Only newline-terminated rows are complete; the unterminated tail is an append in progress, as if read just
+        // before it. Completed rows must be valid UTF-8: a replacement character could hide a path or type. A BOM is
+        // kept, so a BOM-prefixed row fails to parse as it is written.
+        const bytes = readFileSync(fd);
+        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+        const complete = bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1);
+        try { text = decoder.decode(complete); }
+        catch {
+          let start = 0, number = 1;
+          for (let end = complete.indexOf(10); end >= 0; end = complete.indexOf(10, start), number++) {
+            try { decoder.decode(complete.subarray(start, end)); }
+            catch { throw unreadableLedgerLine(number); }
+            start = end + 1;
+          }
+          throw new Error("Review ledger could not be decoded.");
+        }
+      } finally { closeSync(fd); }
+    } else text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (!strict) return [];
+    throw error;
   }
   const records: CrossReviewLedgerRecord[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.includes('"type":"cross-review')) continue;
+  const lines = text.split("\n");
+  // A strict text ends with its last newline, so its final segment is empty and not a row.
+  if (strict) lines.pop();
+  for (const [index, line] of lines.entries()) {
+    // A blank separator cannot carry review evidence. Never discard a BOM as whitespace.
+    if (strict && !line.includes("\uFEFF") && !line.trim()) continue;
+    if (!strict && !line.includes("cross-review") && !line.includes("\\u")) continue;
     try {
       const parsed = JSON.parse(line) as CrossReviewLedgerRecord;
+      if (strict && (parsed?.type === "cross-review" || parsed?.type === "cross-review-resolve") &&
+          (!Array.isArray(parsed.files) || parsed.files.some((file) => !file || typeof file.path !== "string" ||
+            /^[A-Za-z]:[/\\]|^\\/.test(file.path) || file.path.includes("\0") ||
+            file.path.split("/").some((part) => !part || part === "." || part === "..") || typeof file.blob !== "string" || !file.blob ||
+            (file.symlink !== undefined && file.symlink !== true)))) throw unreadableLedgerLine(index + 1);
       if (parsed && (parsed.type === "cross-review" || parsed.type === "cross-review-resolve" || parsed.type === "cross-review-waiver" || parsed.type === "cross-review-advisory")) records.push(parsed);
     } catch {
-      // 깨진 줄은 건너뛴다.
+      if (strict) throw unreadableLedgerLine(index + 1);
     }
   }
   return records;
+}
+
+function unreadableLedgerLine(number: number): Error {
+  return new Error(`Review ledger has an unreadable review row at line ${number}; the user must repair or remove this ledger line.`);
 }
 
 /** identity(sessionId·assignmentId·attemptId)와 관측된 canonical agentId가 모두 있어야 귀속 대상이다. */

@@ -149,6 +149,7 @@ describe("helper per-attempt usage ledger", () => {
     const reviewed = await roles({ crossReviewAnthropic: "anthropic/fake-m" })(() => completeReviewer("anthropic", "diff", ctx, signal));
     expect(reviewed.text).toBe("final answer");
     expect(reviewed.usage).toEqual({ input: legacyAttempts ? 200 : 300, output: 5, cacheRead: 17, cacheWrite: 3, totalTokens: legacyAttempts ? 225 : 325, cost: 0.125 });
+    expect(reviewed.attemptId).toBe(ledger().at(-1)!.id);
     expectGuardedUsage(ledger(), "cross-review", leaf);
   });
 

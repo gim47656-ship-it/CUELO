@@ -92,7 +92,15 @@ test("ordinary Main edit and Maker yield skip unnecessary Git probes", async () 
   child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts\nISOLATED: yes", attribution: "agent", timestamp: Date.now() });
   const main = harness(cwd, parent);
   const maker = harness(cwd, child, true);
-  expect(await maker.call("read")).toBeUndefined();
+  writeFileSync(join(cwd, "owned.ts"), gatedLines(60)); // Main's pre-existing edit, not the Maker's.
+  const spawn = spyOn(Bun, "spawn");
+  const gitCalls = () => spawn.mock.calls.filter(([cmd]) => Array.isArray(cmd) && cmd[0] === "git");
+  try {
+    expect(await maker.call("read")).toBeUndefined();
+    expect(gitCalls().map(([cmd]) => (cmd as string[])[1])).toEqual(["rev-parse"]);
+  } finally {
+    spawn.mockRestore();
+  }
   const branch = spyOn(child, "getBranch");
   try {
     expect(await maker.call("read")).toBeUndefined();
@@ -100,23 +108,162 @@ test("ordinary Main edit and Maker yield skip unnecessary Git probes", async () 
   } finally {
     branch.mockRestore();
   }
-  writeFileSync(join(cwd, "owned.ts"), lines(60));
-  const spawn = spyOn(Bun, "spawn");
-  const gitCalls = () => spawn.mock.calls.filter(([cmd]) => Array.isArray(cmd) && cmd[0] === "git").length;
+  const calls = spyOn(Bun, "spawn");
+  const counts = () => calls.mock.calls.filter(([cmd]) => Array.isArray(cmd) && cmd[0] === "git").length;
   try {
     const edit = await main.call("edit", { input: "[owned.ts#ABCD]\nPUT >1:\n+export const extra = 1;" });
-    const editCalls = gitCalls();
-    spawn.mockClear();
+    expect(await main.call("bash", { command: "printf ordinary" })).toBeUndefined();
+    const mainCalls = counts();
+    calls.mockClear();
     const yielded = await maker.call("yield", { data: {} });
-    const yieldCalls = gitCalls();
-    console.log(`Thin Main Git calls: edit=${editCalls}, yield=${yieldCalls}`);
+    const yieldCalls = counts();
+    console.log(`Thin Main Git calls: edit/bash=${mainCalls}, yield=${yieldCalls}`);
     expect(edit).toBeUndefined();
-    expect(editCalls).toBe(0);
+    expect(mainCalls).toBe(0);
     expect(yielded).toBeUndefined();
-    expect(yieldCalls).toBe(7);
+    expect(yieldCalls).toBe(1);
   } finally {
-    spawn.mockRestore();
+    calls.mockRestore();
   }
+});
+
+test.each(["bash", "eval", "nested tool"] as const)("first %s after read captures pre-existing dirty content before execution", async (tool) => {
+  const cwd = realpathSync(testAgentDir);
+  git(cwd, "init", "-q");
+  process.env.OMP_THIN_MAIN = "1";
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: before.ts,owned.ts", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("read")).toBeUndefined();
+  writeFileSync(join(cwd, "before.ts"), gatedLines(3));
+  const first = tool === "bash" ? maker.call("bash", { command: "./opaque-check" }) :
+    tool === "eval" ? maker.call("eval", { language: "js", code: "await runFixture()" }) :
+    maker.call("other_mcp", { path: "owned.ts" }, "eval-parent");
+  expect(await first).toBeUndefined();
+  writeFileSync(join(cwd, "owned.ts"), gatedLines(4));
+  const refusal = (await maker.call("yield", { data: {} }))?.reason;
+  expect(refusal).toContain('files:["owned.ts"]');
+  expect(refusal).not.toContain("before.ts");
+});
+
+test.each(["confirmed blocker", "isolated confirmed blocker", "declared check failure", "first failed resolve", "changed bound input"] as const)("Maker retains markerless %s", async (scenario) => {
+  const root = realpathSync(testAgentDir);
+  git(root, "init", "-q");
+  process.env.OMP_THIN_MAIN = "1";
+  const isolated = scenario === "isolated confirmed blocker";
+  let cwd = root;
+  let child = SessionManager.inMemory(cwd);
+  if (isolated) {
+    git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+    const parentFile = join(root, "parent.jsonl");
+    const parent = await SessionManager.open(parentFile, root, undefined, { initialCwd: root });
+    await parent.ensureOnDisk();
+    cwd = join(root, "isolated");
+    git(root, "worktree", "add", "-qb", "fixture", cwd);
+    child = await SessionManager.open(join(root, "isolated.jsonl"), root, undefined, { initialCwd: cwd, parentSession: parentFile });
+  }
+  child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts,unrelated.ts${isolated ? "\nISOLATED: yes" : ""}`, attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
+  writeFileSync(join(cwd, "owned.ts"), lines(2));
+  writeFileSync(join(cwd, "contract.txt"), "Reviewed input\n");
+  const previous = process.env.OMP_CROSS_REVIEW_LEDGER;
+  const ledger = join(cwd, "ledger.jsonl");
+  process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  const signal = new AbortController().signal;
+  const check = "bash check.sh";
+  const fixtureRun = (exitCode: number, startedAt: number) => {
+    writeFileSync(join(cwd, "check.sh"), `exit ${exitCode}\n`);
+    const result = Bun.spawnSync(["bash", "-c", check], { cwd });
+    expect(result.exitCode).toBe(exitCode);
+    return { tool: "bash" as const, command: check, exitCode, isError: exitCode !== 0, startedAt,
+      endedAt: startedAt + 1, dirs: [cwd], output: "" };
+  };
+  const start = Date.now() + 60_000;
+  let reply: object = scenario.endsWith("confirmed blocker") ? { findings: [{ severity: "blocker", file: "owned.ts", line: 1,
+    claim: "Confirmed defect", why: "fixture", proof: "needs-run", probe: { steps: check, expectIfReal: "exit 1" } }] } : { findings: [] };
+  const deps = { cwd, sessionId: child.getSessionId(), exec: spawnExec(), snapshotRoot: join(cwd, "snapshots"),
+    readAll: () => readCrossReviewRecords(ledger), append: createRoutingLedger(ledger).append,
+    complete: async () => ({ model: "openai-codex/reviewer-fixture", text: JSON.stringify(reply) }) };
+  const config = { files: ["owned.ts"], acceptance: "Exact code and input", authors: ["anthropic/claude-sonnet-test"], checks: [check] };
+  try {
+    const review = await runReview({ ...config, sessionRuns: scenario === "first failed resolve" ? [] : [fixtureRun(0, start)],
+      ...(scenario === "changed bound input" ? { inputs: ["contract.txt"] } : {}) }, deps, signal);
+    expect(await maker.call("yield", { data: {} })).toBeUndefined();
+    if (scenario === "first failed resolve") {
+      const resolve = await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [fixtureRun(0, start), fixtureRun(1, start + 10)] }, deps);
+      expect(resolve.pass).toBe(false);
+      // The Maker's actual branch contains neither run; the persisted resolve alone must refuse.
+      expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+      return;
+    }
+    if (scenario.endsWith("confirmed blocker")) {
+      const run = fixtureRun(1, start + 10);
+      const id = review.findings[0]!.id;
+      reply = { findings: [], verdicts: [{ id, verdict: "confirmed", why: "Observed failure" }] };
+      const probe = await runReview({ ...config, previousReviewId: review.reviewId,
+        probeResults: [{ findingId: id, command: run.command, exitCode: run.exitCode, output: run.output }] }, deps, signal);
+      expect(probe.verdicts).toMatchObject([{ verdict: "confirmed" }]);
+      if (isolated) {
+        writeFileSync(join(cwd, "unrelated.ts"), gatedLines(2));
+        const refusal = (await maker.call("yield", { data: {} }))?.reason;
+        expect(refusal).toContain("Completion requires a cross_review chain");
+        expect(refusal).not.toContain("unrelated.ts");
+        writeFileSync(join(cwd, "owned.ts"), lines(3));
+        const success = fixtureRun(0, start + 20);
+        reply = { findings: [] };
+        const fresh = await runReview({ ...config, sessionRuns: [success], supersedes: [{ reviewId: probe.reviewId, reason: "Have the owner review the corrected file on the now-passing acceptance check." }] }, deps, signal);
+        expect(fresh.findings).toMatchObject([{ id: "R0-OAI-1", claim: "Confirmed defect" }]);
+        expect(await runResolve({ reviewId: fresh.reviewId,
+          resolutions: [{ id: "R0-OAI-1", status: "fixed", evidence: "Corrected owned.ts, had the same reviewer inspect it, and passed bash check.sh." }],
+          sessionRuns: [success] }, deps)).toMatchObject({ pass: true, open: [], rejected: [] });
+        expect(await maker.call("yield", { data: {} })).toBeUndefined();
+        return;
+      }
+    } else if (scenario === "declared check failure") {
+      const run = fixtureRun(1, start + 10);
+      const recorded = child.getBranch();
+      const id = "recorded-bash";
+      const at = new Date(run.startedAt).toISOString();
+      const branch = [...recorded,
+        { type: "message", timestamp: at, message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command: check } }] } },
+        { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: id, dirs: run.dirs } },
+        { type: "message", message: { role: "toolResult", toolCallId: id, timestamp: run.endedAt, isError: true, details: { exitCode: run.exitCode } } },
+      ] as ReturnType<SessionManager["getBranch"]>;
+      const session = spyOn(child, "getBranch").mockReturnValue(branch);
+      try {
+        expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+        expect((await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [run, fixtureRun(0, start + 20)] }, deps)).pass).toBe(true);
+        expect(await maker.call("yield", { data: {} })).toBeUndefined();
+      } finally { session.mockRestore(); }
+      return;
+    } else {
+      writeFileSync(join(cwd, "contract.txt"), "Changed input\n");
+    }
+    expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
+  } finally {
+    if (previous === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previous;
+  }
+});
+
+test("read-only Maker pins the first available root without adopting its dirty files", async () => {
+  const cwd = join(realpathSync(testAgentDir), "initial");
+  const other = join(realpathSync(testAgentDir), "other");
+  mkdirSync(cwd);
+  mkdirSync(other);
+  process.env.OMP_THIN_MAIN = "1";
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Inspect scope\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("read")).toBeUndefined();
+  git(cwd, "init", "-q");
+  git(other, "init", "-q");
+  writeFileSync(join(cwd, "owned.ts"), gatedLines(2));
+  expect(await maker.call("yield", { data: {} })).toBeUndefined();
+  expect(child.getBranch().findLast((entry) => entry.type === "custom" && entry.customType === "thin-main-maker-baseline"))
+    .toMatchObject({ data: { root: cwd, files: [], readOnly: true } });
+  expect((await harness(other, child, true).call("yield", { data: {} }))?.reason).toContain("Maker worktree changed");
 });
 
 test.each(["session_tree", "session_switch"] as const)("%s reloads the Maker baseline from the active branch", async (event) => {
@@ -126,12 +273,12 @@ test.each(["session_tree", "session_switch"] as const)("%s reloads the Maker bas
   const child = SessionManager.inMemory(cwd);
   child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
   const maker = harness(cwd, child, true);
-  expect(await maker.call("read")).toBeUndefined();
+  expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
   writeFileSync(join(cwd, "owned.ts"), gatedLines(2));
   expect((await maker.call("yield", { data: {} }))?.reason).toContain("Completion requires a cross_review chain");
   const result = await spawnExec()("git", ["hash-object", "owned.ts"], { cwd });
   expect(result.code).toBe(0);
-  child.appendCustomEntry("thin-main-maker-baseline", { root: cwd, files: [["owned.ts", result.stdout.trim()]] });
+  child.appendCustomEntry("thin-main-maker-baseline", { root: cwd, files: [["owned.ts", result.stdout.trim()]], typedLinks: true });
   maker.sessionEvent(event);
   expect(await maker.call("yield", { data: {} })).toBeUndefined();
 });
@@ -160,6 +307,71 @@ test.each([true, false])("Maker cannot claim finished code as its pre-write base
   }
 });
 
+test.skipIf(process.platform !== "linux")("Maker completion distinguishes a regular file from a same-blob symlink and accepts a typed link resolve", async () => {
+  const cwd = realpathSync(testAgentDir);
+  git(cwd, "init", "-q");
+  process.env.OMP_THIN_MAIN = "1";
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts\nHIGH_RISK: yes", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  writeFileSync(join(cwd, "target.ts"), "export const target = 1;\n");
+  writeFileSync(join(cwd, "owned.ts"), "prior bytes");
+  expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
+  writeFileSync(join(cwd, "owned.ts"), "target.ts");
+  const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+  const ledger = join(cwd, "review.jsonl");
+  process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  try {
+    const signal = new AbortController().signal;
+    const deps = {
+      cwd, sessionId: child.getSessionId(), exec: spawnExec(), snapshotRoot: join(cwd, "snapshots"),
+      readAll: () => readCrossReviewRecords(ledger), append: createRoutingLedger(ledger).append,
+      complete: async () => ({ model: "openai/test", text: '{"findings":[]}' }),
+    };
+    const input = { files: ["owned.ts"], acceptance: "Inspect the regular file", authors: ["anthropic/test"], highRisk: true };
+    const review = await runReview(input, deps, signal);
+    expect(review.passable).toBe(true);
+    expect(await maker.call("yield", { data: {} })).toBeUndefined();
+    rmSync(join(cwd, "owned.ts"));
+    symlinkSync("target.ts", join(cwd, "owned.ts"));
+    expect((await maker.call("yield", { data: {} }))?.reason).toContain('files:["owned.ts"]');
+    const command = "test -L owned.ts";
+    const linkReview = await runReview({ ...input, checks: [command], acceptance: "Inspect the link",
+      supersedes: [{ reviewId: review.reviewId, reason: "the entry is now a link and needs review" }] }, deps, signal);
+    rmSync(join(cwd, "owned.ts"));
+    symlinkSync("another-target.ts", join(cwd, "owned.ts"));
+    const startedAt = Date.now();
+    expect(Bun.spawnSync(["bash", "-c", command], { cwd }).exitCode).toBe(0);
+    const result = await runResolve({ reviewId: linkReview.reviewId, resolutions: [],
+      unreviewedAcknowledgements: [{ path: "owned.ts", evidence: "Verified the new entry remains a link." }],
+      sessionRuns: [{ tool: "bash", command, startedAt, endedAt: Date.now(), dirs: [cwd], exitCode: 0, isError: false, output: "" }] }, deps);
+    expect(result).toMatchObject({ pass: true });
+    expect(await maker.call("yield", { data: {} })).toBeUndefined();
+  } finally {
+    if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
+  }
+});
+
+test.skipIf(process.platform === "win32")("a resumed Maker with a legacy symlink entry still sees a same-blob regular replacement", async () => {
+  const cwd = realpathSync(testAgentDir);
+  git(cwd, "init", "-q");
+  process.env.OMP_THIN_MAIN = "1";
+  const referentBytes = "export const target = 1;\n";
+  writeFileSync(join(cwd, "target.ts"), referentBytes);
+  symlinkSync("target.ts", join(cwd, "owned.ts"));
+  // The 594be40ce collector read a symlink through to its referent, so legacy entries hold the referent blob.
+  const referent = (await spawnExec()("git", ["hash-object", "target.ts"], { cwd })).stdout.trim();
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts\nHIGH_RISK: yes", attribution: "agent", timestamp: Date.now() });
+  child.appendCustomEntry("thin-main-maker-baseline", { root: cwd, files: [["owned.ts", referent]] });
+  const maker = harness(cwd, child, true);
+  rmSync(join(cwd, "owned.ts"));
+  // A regular copy of the referent has the legacy entry's blob; an untyped entry cannot prove it clean.
+  writeFileSync(join(cwd, "owned.ts"), referentBytes);
+  expect((await maker.call("yield", { data: {} }))?.reason).toContain('files:["owned.ts"]');
+});
+
 test("Maker completion checks owned changes through a symlink spelling of cwd", async () => {
   const root = join(realpathSync(testAgentDir), "repo"), alias = join(testAgentDir, "alias");
   mkdirSync(root);
@@ -169,7 +381,7 @@ test("Maker completion checks owned changes through a symlink spelling of cwd", 
   const child = SessionManager.inMemory(alias);
   child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
   const maker = harness(alias, child, true);
-  expect(await maker.call("read")).toBeUndefined();
+  expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
   writeFileSync(join(alias, "owned.ts"), gatedLines(2));
   expect((await maker.call("yield", { data: {} }))?.reason).toContain('files:["owned.ts"]');
 });
@@ -377,7 +589,7 @@ test("Maker marker, review signal and declared high-risk activate the same gate"
       const child = await SessionManager.open(join(dir, `${file}.jsonl`), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
       child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${file}${declaration}`, attribution: "agent", timestamp: Date.now() });
       const maker = harness(cwd, child, true);
-      expect(await maker.call("read")).toBeUndefined();
+      expect(await maker.call("write", { path: file })).toBeUndefined();
       writeFileSync(join(cwd, file), contents);
       const refusal = await maker.call("yield", { data: {} });
       expect(refusal?.reason).toContain(`files:["${file}"]`);
@@ -402,7 +614,7 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
     await harness(cwd, parent).command(level);
     await parent.ensureOnDisk();
     const child = await SessionManager.open(childFile, dir, undefined, { initialCwd: cwd, parentSession: parentFile });
-    child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts,preexisting.ts", attribution: "agent", timestamp: Date.now() });
+    child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts,preexisting.ts,owned.test.ts", attribution: "agent", timestamp: Date.now() });
     const ledger = join(dir, "ledger.jsonl");
     process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
     writeFileSync(join(cwd, "preexisting.ts"), gatedLines(55));
@@ -413,11 +625,13 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
     expect(await maker.call("yield", { data: {} })).toBeUndefined();
     const owned = join(cwd, "owned.ts");
     writeFileSync(owned, gatedLines(50));
+    const testFile = join(cwd, "owned.test.ts");
+    writeFileSync(testFile, 'test("value is correct", () => expect(50).toBe(50));\n');
     expect(await maker.call("yield", { error: "could not finish" })).toBeUndefined();
     expect(await maker.call("yield", { type: ["section"], data: {} })).toBeUndefined();
     expect((await maker.call("yield", { type: "result" }))?.reason).toContain('files:["owned.ts"]');
     const writer = createRoutingLedger(ledger);
-    const proof = await runReview({ files: ["owned.ts"], acceptance: "Scope is correct", authors: ["anthropic/claude-sonnet-test"], maker: true }, {
+    const proof = await runReview({ files: ["owned.ts", "owned.test.ts"], acceptance: "Scope is correct", authors: ["anthropic/claude-sonnet-test"], maker: true }, {
       cwd, sessionId: child.getSessionId(), exec: spawnExec(), snapshotRoot: join(dir, "review"),
       readAll: () => readCrossReviewRecords(ledger), append: (record) => writer.append(record),
       complete: async () => ({
@@ -426,7 +640,11 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
       }),
     }, new AbortController().signal);
     expect(proof.passable).toBe(true);
+    expect(readCrossReviewRecords(ledger).at(-1)).toMatchObject({ reviewId: proof.reviewId,
+      files: expect.arrayContaining([expect.objectContaining({ path: "owned.test.ts" })]) });
     expect(proof.findings).toMatchObject([{ severity: "blocker", file: "owned.ts" }]);
+    expect(await maker.call("yield", { data: {} })).toBeUndefined();
+    writeFileSync(testFile, 'test("value stays correct", () => expect(50).toBe(50));\n');
     expect(await maker.call("yield", { data: {} })).toBeUndefined();
     writeFileSync(owned, gatedLines(50, 1));
     expect((await maker.call("yield", { data: {} }))?.reason).toContain('Run cross_review with action:"review"');
@@ -489,7 +707,7 @@ test.each([
     child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${files.join(",")}${highRisk ? "\n\nHIGH_RISK: yes" : ""}`, attribution: "agent", timestamp: Date.now() });
     if (scenario.startsWith("v:")) writeFileSync(join(cwd, "owned.ts"), gatedLines(50, 1));
     const maker = harness(cwd, child, true);
-    expect(await maker.call("read")).toBeUndefined();
+    expect(await maker.call("write", { path: files[0] })).toBeUndefined();
     const writeVersion = (offset: number) => {
       for (const root of new Set([cwd, reviewCwd])) {
         files.forEach((file, index) => writeFileSync(join(root, file), gatedLines(50, offset + index * 100)));
@@ -673,7 +891,7 @@ test.each(["verified retry", "plain delta", "wrong plan", "missing plan", "wrong
       const child = await SessionManager.open(join(dir, "retry-maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
       child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Retry review\nOWNED_PATHS: owned.ts", attribution: "agent", timestamp: Date.now() });
       const maker = harness(cwd, child, true);
-      expect(await maker.call("read")).toBeUndefined();
+      expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
       writeFileSync(join(cwd, "owned.ts"), gatedLines(50));
       writeFileSync(join(cwd, "contract.md"), "Original contract\n");
       const writer = createRoutingLedger(ledger);
@@ -793,7 +1011,7 @@ test.each(["exhausted", "both exhausted", "deltas", "never reviewed", "already r
   const files = scenario === "never reviewed" ? ["first.ts", "second.ts", "third.ts"] : ["first.ts", "second.ts"];
   child.appendMessage({ role: "user", attribution: "agent", timestamp: Date.now(), content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Split change\nOWNED_PATHS: ${files.join(",")}\n\nHIGH_RISK: yes` });
   const maker = harness(cwd, child, true);
-  expect(await maker.call("read")).toBeUndefined();
+  expect(await maker.call("write", { path: files[0] })).toBeUndefined();
   const ledger = join(testAgentDir, "split-ledger.jsonl");
   const previous = process.env.OMP_CROSS_REVIEW_LEDGER;
   process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
@@ -866,8 +1084,8 @@ test("Maker repeated yield notice resets after an owned edit and is isolated by 
   const first = await openMaker("first.jsonl");
   const second = await openMaker("second.jsonl");
   const maker = harness(cwd, first, true);
-  expect(await maker.call("read")).toBeUndefined();
-  expect(await harness(cwd, second, true).call("read")).toBeUndefined();
+  expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
+  expect(await harness(cwd, second, true).call("write", { path: "owned.ts" })).toBeUndefined();
   const owned = join(cwd, "owned.ts");
   writeFileSync(owned, gatedLines(50));
   const yieldReason = async (manager: SessionManager) => (await maker.call("yield", { data: {} }, undefined, manager))?.reason;
@@ -897,7 +1115,7 @@ test("isolated worktree Maker skips the review requirement; shared checkout and 
       const child = await SessionManager.open(join(dir, `c${Math.random()}.jsonl`), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
       child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts${flag}`, attribution: "agent", timestamp: Date.now() });
       const maker = harness(cwd, child, true);
-      expect(await maker.call("read")).toBeUndefined();
+      expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
       writeFileSync(join(cwd, "owned.ts"), gatedLines(60));
       return maker.call("yield", { data: {} });
     };

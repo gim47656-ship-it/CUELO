@@ -1,6 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
@@ -152,6 +153,43 @@ test("a failed split batch does not cancel or discard its sibling; a second fail
   expect(f.calls).toHaveLength(1);
   expect(done.parts).toMatchObject([{ status: "ok", reused: false }, { status: "ok", reused: true }]);
   expect(done).toMatchObject({ round: 1, passable: true });
+});
+
+test("split usage ids belong only to the row that incurred the charge", async () => {
+  const f = fixture();
+  f.put("a.ts", "// a filler\n".repeat(15_000));
+  f.put("b.ts", "// b filler\n".repeat(15_000));
+  let n = 0;
+  const usage = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: 0 };
+  f.deps.prepareReviewer = async lane => ({
+    model: f.model[lane], fingerprint: "fixture", complete: async () => {
+      const attemptId = `call-${++n}`;
+      if (n === 2) throw new ReviewerCallError("timeout", f.model[lane], undefined, undefined, usage, undefined, attemptId);
+      return { model: f.model[lane], text: clean, usage, attemptId };
+    },
+  });
+  const first = await f.review({ files: ["a.ts", "b.ts"], authors: ["anthropic/author"] });
+  expect(first.passable).toBe(false);
+  const done = await f.retry(first.reviewId);
+  expect(done.passable).toBe(true);
+  expect(f.deps.readAll().filter(row => row.type === "cross-review").map(row => row.reviewers[0])).toMatchObject([
+    { accountedAttemptIds: ["call-1", "call-2"], usage: { totalTokens: 2 } },
+    { accountedAttemptIds: ["call-3"], usage: { totalTokens: 1 } },
+  ]);
+});
+
+test("a fully reused lane records no accounted attempt ids on its resumed row", async () => {
+  const f = fixture();
+  let n = 0;
+  f.deps.prepareReviewer = async lane => ({ model: f.model[lane], fingerprint: lane, complete: async () => {
+    if (lane === "openai" && n++ === 0) throw new Error("timeout");
+    return { model: f.model[lane], text: clean, attemptId: lane, usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: 0 } };
+  } });
+  const first = await f.review();
+  const done = await f.retry(first.reviewId);
+  expect(done.passable).toBe(true);
+  expect(f.deps.readAll().filter(row => row.type === "cross-review").map(row => row.reviewers.find(reviewer => reviewer.family === "anthropic")?.accountedAttemptIds))
+    .toEqual([["anthropic"], []]);
 });
 
 test("a corrupt cached answer is called again instead of silently passing", async () => {
@@ -587,7 +625,9 @@ test("BCA-1: confirmation and withdrawal survive direct resolution; the spent wo
 
 test.each(["carried", "full fallback"] as const)("BCA-1: an owner confirmation carries into a %s successor", async (route) => {
   const f = fixture();
-  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [
+    { ...JSON.parse(defect).findings[0], proof: "reasoned" },
+  ] }) : clean;
   const first = await f.review();
   const id = first.findings[0]!.id;
   const answer = (findingId: string, verdict: string) => (lane: Lane) => lane === "openai" ? JSON.stringify({ findings: [],
@@ -692,6 +732,36 @@ test.each(["policy", "model", "snapshot", "input"] as const)("unsafe chain carry
   expect(f.calls.every(({ prompt }) => prompt.includes("ROUND 1: the full change"))).toBe(true);
   expect(f.deps.readAll().at(-1)).toMatchObject({ supersedes: [{ reviewId: first.reviewId }] });
   expect(await f.resolve(next.reviewId)).toMatchObject({ pass: false, open: ["R0-OAI-1"] });
+});
+
+test.skipIf(process.platform !== "linux")("carry snapshot fallback verifies the opened worktree entry before reading it", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  f.put("../snapshots/" + first.reviewId + "/f0", "corrupt");
+  f.put("a.ts", "export const a = 2;\n");
+  f.calls.length = 0;
+  const actualReadlink = fs.readlinkSync;
+  const reads = spyOn(fs, "readFileSync");
+  const absolute = fs.realpathSync(join(f.cwd, "a.ts"));
+  let rejectedFd: number | undefined;
+  const links = spyOn(fs, "readlinkSync").mockImplementation(((path: fs.PathLike, options?: unknown) => {
+    const result = Reflect.apply(actualReadlink, fs, [path, options]);
+    if (typeof path === "string" && path.startsWith("/proc/self/fd/") && result === absolute) {
+      rejectedFd = Number(path.slice("/proc/self/fd/".length));
+      return absolute + " (unverified)";
+    }
+    return result;
+  }) as typeof fs.readlinkSync);
+  try {
+    await expect(f.review()).rejects.toThrow("Cannot verify a.ts; start a new chain");
+    expect(rejectedFd).toBeDefined();
+    expect(reads.mock.calls.some(([path]) => path === rejectedFd)).toBe(false);
+    expect(f.calls).toHaveLength(0);
+  } finally {
+    links.mockRestore();
+    reads.mockRestore();
+  }
 });
 
 test("only the owner can promote a needs-run finding, and carry remaps the saved probe evidence", async () => {
@@ -899,4 +969,259 @@ test("an ordinary directory whose name starts with two dots is still auto-includ
   f.data.answer = () => clean;
   const next = await f.review({ supersedes: [{ reviewId: prior.reviewId, reason: "continue with a.ts only" }] });
   expect(next).toMatchObject({ carriedFrom: prior.reviewId, passable: true });
+});
+
+test("a platform closure is not carried into a successor chain", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [], verdicts: [{ id, verdict: "platform", why: "Refuses on win32." }] }) : clean;
+  const probe = await f.retry(first.reviewId, { sessionRuns: [f.passingRun()],
+    probeResults: [{ findingId: id, command: check, exitCode: 0, output: "refused on win32", platform: "win32" }] });
+  // No acceptance run: the scoped resolution is recorded, but the chain stays open.
+  const scoped = await runResolve({ reviewId: probe.reviewId, resolutions: [{ id, status: "platform", evidence: "Owner attested win32 fail-closed." }] }, f.deps);
+  expect(scoped).toMatchObject({ pass: false, open: [], rejected: [] });
+  expect(f.deps.readAll().findLast((row) => row.type === "cross-review-resolve")).toMatchObject({ resolutions: [{ id, status: "platform", platform: "win32" }] });
+  f.put("a.ts", "export const a = 2;\n");
+  await expect(runGate({ cwd: f.cwd, files: ["a.ts"], ledgerPath: f.ledger, exec: f.deps.exec })).rejects.toThrow(/review required/i);
+  f.put("a.ts", "export const a = 1;\n");
+  f.data.answer = () => clean;
+  const carried = await f.review();
+  expect(carried).toMatchObject({ carriedFrom: probe.reviewId, passable: true });
+  const carriedId = carried.findings[0]!.id;
+  expect(await f.resolve(carried.reviewId)).toMatchObject({ pass: false, open: [carriedId] });
+});
+
+test.skipIf(process.platform !== "linux")("a carry kind disagreement refuses before calling the reviewer", async () => {
+  const f = fixture();
+  f.data.answer = lane => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const read = f.deps.readAll;
+  // Supply a recorded link kind and a harmless current regular file without following a link.
+  f.deps.readAll = () => read().map(row => row.type === "cross-review" && row.reviewId === first.reviewId
+    ? { ...row, files: row.files.map(file => ({ ...file, symlink: true as const })) } : row);
+  f.calls.length = 0;
+  await expect(f.review()).rejects.toThrow("Entry kind changed for a.ts; start a new chain");
+  expect(f.calls).toHaveLength(0);
+});
+
+test.skipIf(process.platform !== "linux")("off Linux a successor never reads the worktree file it would carry", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  await f.review();
+  f.put("a.ts", "export const a = 2;\n");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const reads = spyOn(fs, "readFileSync");
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    await expect(f.review()).rejects.toThrow("Cannot verify a.ts off Linux");
+    expect(reads.mock.calls.filter(([path]) => path === join(f.cwd, "a.ts"))).toEqual([]);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    reads.mockRestore();
+  }
+});
+
+test.each([undefined, "critical"])("invalid reviewer severity (%s) is unusable rather than an invented major", async (severity) => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [{ severity, file: "a.ts", line: 1, claim: "Inspect this value" }] }) : clean;
+  const review = await f.review();
+  expect(review.passable).toBe(false);
+  expect(review.reviewers.find(({ family }) => family === "openai")?.status).toBe("unparsable");
+  expect(review.findings).toEqual([]);
+});
+
+test.each([false, true])("the implicit work-unit cap crosses sessions and resets after a passing resolve (commit: %s)", async (commit) => {
+  const f = fixture();
+  const reviewed = [];
+  for (const session of ["one", "two", "three"]) {
+    f.deps.sessionId = session;
+    reviewed.push(await f.review());
+  }
+  expect(reviewed[2]!.nextStep).toContain("This work unit used all 3 code reviews");
+  f.deps.sessionId = "four";
+  f.calls.length = 0;
+  await expect(f.review()).rejects.toThrow("already used 3 of 3 code reviews");
+  expect(f.calls).toHaveLength(0);
+  f.put("b.ts", "export const independent = 1;\n");
+  expect((await f.review({ files: ["b.ts"] })).passable).toBe(true);
+  expect((await f.resolve(reviewed[2]!.reviewId)).pass).toBe(true);
+  if (commit) {
+    f.git("add", "a.ts");
+    f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "reviewed a");
+  }
+  f.put("a.ts", "export const a = 2;\n");
+  for (const session of ["one", "new-two", "new-three"]) {
+    f.deps.sessionId = session;
+    const next = await f.review();
+    expect(next.passable).toBe(true);
+    expect(next.nextStep.includes("This work unit used all 3 code reviews")).toBe(session === "new-three");
+  }
+});
+
+test("the needs-run probe budget survives a successor but provider failure does not spend it", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [
+    { file: "a.ts", line: 1, severity: "major", proof: "needs-run", claim: "Needs a check" },
+  ] }) : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  const result = { command: check, exitCode: 1, output: "Observed result" };
+  f.data.answer = (lane) => lane === "openai" ? new Error("provider timeout") : clean;
+  const failed = await f.retry(first.reviewId, { probeResults: [{ findingId: id, ...result }] });
+  expect(failed.passable).toBe(false);
+  f.data.answer = () => clean;
+  const probed = await f.retry(failed.reviewId, { probeResults: [{ findingId: id, ...result }] });
+  expect(probed.passable).toBe(true);
+  expect(workUnitReviews(f.deps.readAll(), [probed.reviewId]).count).toBe(1);
+  const successor = await f.review();
+  expect(successor).toMatchObject({ carriedFrom: probed.reviewId, findings: [{ id: "R0-OAI-1", severity: "major", proof: "needs-run" }] });
+  f.calls.length = 0;
+  await expect(f.retry(successor.reviewId, { probeResults: [{ findingId: "R0-OAI-1", ...result }] })).rejects.toThrow("already used its probe");
+  expect(f.calls).toHaveLength(0);
+});
+
+test.each(["acceptance receipt", "inputs", "checks", "references", "omitted reference"] as const)("a named successor with an unbound carry contract (%s) gets a full review", async (field) => {
+  const f = fixture();
+  const plan = { inputs: ["contract.md"], references: ["context.md"], checks: [check] };
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review(plan);
+  if (field === "acceptance receipt") f.put("../snapshots/" + first.reviewId + "/acceptance.txt", "Unbound prior acceptance");
+  if (field === "inputs") f.put("contract.md", "Newly required input contract\n");
+  if (field === "checks") plan.checks = ["test -r a.ts"];
+  if (field === "references") f.put("context.md", "New reference contract\n");
+  if (field === "omitted reference") plan.references = [];
+  f.put("a.ts", "export const a = 2;\n");
+  f.calls.length = 0;
+  f.data.answer = () => clean;
+  const next = await f.review({ ...plan, supersedes: [{ reviewId: first.reviewId, reason: "the reviewed contract was updated" }] });
+  expect(next.carriedFrom).toBeUndefined();
+  expect(next.findings).toMatchObject([{ id: "R0-OAI-1" }]);
+  for (const { prompt } of f.calls) {
+    expect(prompt).toContain("ROUND 1: the full change");
+    if (field === "inputs") expect(prompt).toContain("Newly required input contract");
+    if (field === "checks") expect(prompt).toContain("test -r a.ts");
+    if (field === "references") expect(prompt).toContain("New reference contract");
+    if (field === "acceptance receipt") expect(prompt).not.toContain("Unbound prior acceptance");
+  }
+});
+
+test.each(["criterion.test.ts", "contract.ts"])("the carry contract includes changes to reviewed files (%s)", async (path) => {
+  const f = fixture();
+  f.put(path, "export const requiredOutcome = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ files: ["a.ts", path] });
+  f.put(path, "export const requiredOutcome = 2;\n");
+  f.calls.length = 0;
+  f.data.answer = () => clean;
+  const next = await f.review({ supersedes: [{ reviewId: first.reviewId, reason: "need to review the updated test or contract" }] });
+  expect(next.carriedFrom).toBe(first.reviewId);
+  for (const { prompt } of f.calls) {
+    expect(prompt).toContain(`<delta path="${path}">`);
+    expect(prompt).toContain("+export const requiredOutcome = 2;");
+  }
+});
+
+
+test("a named successor shows the new user request while preserving an independently verified carry contract", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ userRequest: { messages: ["Initial user request"] } });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  f.calls.length = 0;
+  const next = await f.review({ userRequest: { messages: ["Initial user request", "New user clarification"] },
+    supersedes: [{ reviewId: first.reviewId, reason: "also show the user's latest clarification" }] });
+  expect(next.carriedFrom).toBe(first.reviewId);
+  expect(f.calls[0]?.prompt).toContain("New user clarification");
+  expect(f.calls[0]?.prompt).toContain('<delta path="a.ts">');
+});
+
+test.each([false, true])("a changed reviewed test already in HEAD is shown on a full successor (also dirty: %s)", async (dirty) => {
+  const f = fixture();
+  const path = "criterion.test.ts";
+  const gap = "// padding\n".repeat(40);
+  f.put(path, `export const expected = 1;\n${gap}export const other = 10;\n`);
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ files: ["a.ts", path] });
+  f.put(path, `export const expected = 2;\n${gap}export const other = 10;\n`);
+  f.git("add", path);
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "edited test");
+  if (dirty) f.put(path, `export const expected = 2;\n${gap}export const other = 11;\n`);
+  f.calls.length = 0;
+  const checks = ["test -r a.ts"];
+  const next = await f.review({ checks, supersedes: [{ reviewId: first.reviewId, reason: "verify the new test contract" }] });
+  expect(next.carriedFrom).toBeUndefined();
+  expect(next.skipped.some((item) => item.path === path)).toBe(false);
+  for (const { prompt } of f.calls) {
+    expect(prompt).toContain("expected = 2");
+    if (dirty) expect(prompt).toContain("other = 11");
+  }
+  f.data.answer = () => clean;
+  f.put("a.ts", "export const a = 3;\n");
+  const last = await f.review({ checks, supersedes: [{ reviewId: next.reviewId, reason: "inspect the code fix since the full review" }] });
+  expect(last.carriedFrom).toBe(next.reviewId);
+});
+
+test("converted reviewer snapshots cannot serve as verified raw delta input", async () => {
+  const f = fixture();
+  f.put(".gitattributes", "criterion.test.ts text eol=lf\n");
+  f.put("criterion.test.ts", "export const expected = 1;\r\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ files: ["a.ts", "criterion.test.ts"] });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const next = await f.review({ supersedes: [{ reviewId: first.reviewId, reason: "review the normalized test safely" }] });
+  expect(next.carriedFrom).toBeUndefined();
+  expect(next.passable).toBe(true);
+});
+
+test("a carried delta reads each verified snapshot only once", async () => {
+  const f = fixture();
+  const path = "criterion.test.ts";
+  f.put(path, "export const expected = 1;\n");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ files: ["a.ts", path] });
+  const manifest = JSON.parse(fs.readFileSync(join(first.snapshotDir, "manifest.json"), "utf8")) as { path: string; file: string }[];
+  const snapshot = join(first.snapshotDir, manifest.find((item) => item.path === path)!.file);
+  f.put(path, "export const expected = 2;\n");
+  f.data.answer = () => clean;
+  const read = spyOn(fs, "readFileSync");
+  try {
+    const next = await f.review({ supersedes: [{ reviewId: first.reviewId, reason: "inspect the changed test" }] });
+    expect(next.carriedFrom).toBe(first.reviewId);
+    expect(read.mock.calls.filter(([file]) => file === snapshot)).toHaveLength(1);
+    expect(f.calls.at(-1)?.prompt).toContain("+export const expected = 2;");
+  } finally { read.mockRestore(); }
+});
+
+test.skipIf(process.platform !== "linux")("a committed symlink keeps its kind for a later delta on another file", async () => {
+  const f = fixture();
+  const base = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: f.cwd }).stdout.toString().trim();
+  symlinkSync("a.ts", join(f.cwd, "link.ts"));
+  f.git("add", "a.ts", "link.ts");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "review inputs");
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review({ base, files: ["a.ts", "link.ts"] });
+  expect(f.deps.readAll().at(-1)).toMatchObject({ files: expect.arrayContaining([expect.objectContaining({ path: "link.ts", symlink: true })]) });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => clean;
+  const next = await f.retry(first.reviewId);
+  expect(next.passable).toBe(true);
+});
+
+test("a base review shows a committed deletion even when its path is now ignored", async () => {
+  const f = fixture();
+  f.git("add", "a.ts");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "add a");
+  const base = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: f.cwd }).stdout.toString().trim();
+  rmSync(join(f.cwd, "a.ts"));
+  f.put(".gitignore", "/a.ts\n");
+  f.git("add", ".gitignore", "a.ts");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "drop a");
+  const reviewed = await f.review({ base });
+  expect(reviewed.passable).toBe(true);
+  expect(f.deps.readAll().at(-1)).toMatchObject({ files: [{ path: "a.ts", blob: "deleted" }] });
+  expect(f.calls[0]?.prompt).toContain("-export const a = 1;");
 });

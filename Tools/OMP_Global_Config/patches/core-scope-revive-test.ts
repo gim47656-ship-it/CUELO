@@ -23,7 +23,7 @@ if (!phase) {
       const run: ReturnType<typeof spawnSync> = spawnSync(process.execPath, [import.meta.path, phase, root], {
         env: { NODE_ENV: 'test', PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, 'home'),
           OMP_DAEMON_DIR: join(root, 'daemon'), PI_CODING_AGENT_DIR: join(root, 'profile'), OMP_CORE_PATCH_TARGET: target },
-        timeout: 12000, stdio: 'inherit',
+        timeout: 12000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1), stdio: 'inherit',
       });
       if (run.error) throw run.error;
       assert.equal(run.status, 0, `${phase} process: ${run.signal ?? run.status}`);

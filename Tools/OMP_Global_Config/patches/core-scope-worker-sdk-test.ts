@@ -18,7 +18,7 @@ if(process.argv[2]!=='--child'){
   try {
     const home=join(dir,'home'), profile=join(dir,'profile'), daemon=join(dir,'daemon');
     for(const d of [home,profile,daemon])mkdirSync(d);
-    const r=spawnSync(process.execPath,[import.meta.path,'--child',dir,cacheRoot],{env:{NODE_ENV:'test',PATH:`${dirname(process.execPath)}:/usr/bin:/bin`,HOME:home,PI_CODING_AGENT_DIR:profile,OMP_DAEMON_DIR:daemon,OMP_CORE_PATCH_TARGET:target},timeout:19_000,stdio:'inherit'});
+    const r=spawnSync(process.execPath,[import.meta.path,'--child',dir,cacheRoot],{env:{NODE_ENV:'test',PATH:`${dirname(process.execPath)}:/usr/bin:/bin`,HOME:home,PI_CODING_AGENT_DIR:profile,OMP_DAEMON_DIR:daemon,OMP_CORE_PATCH_TARGET:target},timeout:19_000*(Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1),stdio:'inherit'});
     if(r.error)throw r.error; assert.equal(r.status,0,`fixture child signal=${r.signal}`);
   } finally {for (const path of [dir, cacheRoot]) rmSync(path,{recursive:true,force:true})}
   process.exit(0);
@@ -58,7 +58,7 @@ const main={cwd,settings,taskDepth:0,getSessionId:()=>'main-fixture',getSessionF
 const daemon=Bun.spawn([process.execPath,join(source,'cli.ts'),'__omp_worker_daemon'],{cwd:daemonDir,env:process.env,stdin:'ignore',stdout:'ignore',stderr:'inherit'});
 let session:Awaited<ReturnType<typeof createAgentSession>>['session'],client,sleeper,sibling;
 try {
-  const deadline=Date.now()+20000; // Daemon startup under a full ci-local run exceeded 4.5 s (2026-11-29); this bounds a hang, not speed.
+  const deadline=Date.now()+20000*(Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1); // Daemon startup under a full ci-local run exceeded 4.5 s (2026-11-29); this bounds a hang, not speed.
   do{client=await probeDaemon();if(client)break;await Bun.sleep(25)}while(Date.now()<deadline);
   assert.equal(client?.welcome.daemon.pid,daemon.pid,'must use our private daemon');
   sleeper=Bun.spawn(['/bin/sleep','30'],{stdin:'ignore',stdout:'ignore',stderr:'ignore'});

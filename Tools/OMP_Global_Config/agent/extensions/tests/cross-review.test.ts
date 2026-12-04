@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Effort } from "@oh-my-pi/pi-ai";
@@ -187,8 +187,8 @@ describe("marker", () => {
 });
 
 describe("reviewer 답 해석", () => {
-  test("펜스·앞뒤 말이 있어도 JSON을 읽고, 모르는 등급은 major로 올린다", () => {
-    const body = '{"findings":[{"severity":"blocker","file":"a.ts","line":3,"claim":"c","why":"w"},{"severity":"weird","claim":"d"}],"summary":"s"}';
+  test("펜스나 앞뒤 말이 있어도 JSON과 검토자가 매긴 등급을 그대로 읽는다", () => {
+    const body = '{"findings":[{"severity":"blocker","file":"a.ts","line":3,"claim":"c","why":"w"},{"severity":"major","claim":"d"}],"summary":"s"}';
     for (const raw of [body, `\`\`\`json\n${body}\n\`\`\``, `Here you go:\n${body}\nDone.`]) {
       const parsed = parseReviewerOutput(raw);
       expect(parsed.ok).toBe(true);
@@ -225,9 +225,9 @@ describe("reviewer 답 해석", () => {
 
   test("잘렸거나 다른 괄호가 틀린 답은 짝 없는 `}`를 걷어 내도 ok:false다", () => {
     for (const raw of [
-      '{"findings":[{"claim":"a"}}',
-      '{"findings":[{"claim":"a"}},{"claim":"b"',
-      '{"findings":[{"claim":"a"}]]}',
+      '{"findings":[{"severity":"major","claim":"a"}}',
+      '{"findings":[{"severity":"major","claim":"a"}},{"severity":"major","claim":"b"',
+      '{"findings":[{"severity":"major","claim":"a"}]]}',
       '{"findings":["claim":"a"}]}',
       '{"findings":[{"severity":"major"}}]}',
       // 바깥 배열이 닫히지 않은 답에서 안쪽 `{…}}` 조각만 고쳐 통과시키면 안 된다(교차검토 R1-OAI-5).
@@ -495,12 +495,12 @@ describe("runReview", () => {
     writeFileSync(join(env.work, "a.ts"), "export const x = 1;\n".repeat(Math.ceil(MAX_INPUT_BYTES / 20)));
     const usage = { input: 100, output: 20, cacheRead: 30, cacheWrite: 5, totalTokens: 155, cost: 0.125 };
     let part = 0;
-    const d = { ...deps(env, {}), complete: async () => ({ model: ASTRA, text: '{"findings":[]}', usage, effort: part++ === 0 ? Effort.Low : Effort.Medium }) };
+    const d = { ...deps(env, {}), complete: async () => ({ model: ASTRA, text: '{"findings":[]}', usage, attemptId: `batch-${part}`, effort: part++ === 0 ? Effort.Low : Effort.Medium }) };
     const result = await runReview(input(), d, signal);
     expect(result).toMatchObject({ batches: 2, passable: true });
     expect(result.reviewers[0]).not.toHaveProperty("usage");
     expect(readCrossReviewRecords(env.ledger)).toMatchObject([{
-      passable: true, reviewers: [{ family: "openai", status: "ok", effort: ["low", "medium"], usage: { input: 200, output: 40, cacheRead: 60, cacheWrite: 10, totalTokens: 310, cost: 0.25 } }],
+      passable: true, reviewers: [{ family: "openai", status: "ok", effort: ["low", "medium"], accountedAttemptIds: ["batch-0", "batch-1"], usage: { input: 200, output: 40, cacheRead: 60, cacheWrite: 10, totalTokens: 310, cost: 0.25 } }],
     }]);
   });
 
@@ -754,10 +754,10 @@ describe("probe 라운드", () => {
   test("parseReviewerOutput은 probe·verdicts를 읽고 모양이 틀린 probe는 버리되 finding은 남긴다", () => {
     const parsed = parseReviewerOutput(JSON.stringify({
       findings: [
-        { claim: "good", probe: { steps: " run it ", expectIfReal: "fails", expectIfNot: "passes" } },
-        { claim: "no expectation", probe: { steps: "run it" } },
-        { claim: "not an object", probe: "run it" },
-        { claim: "plain" },
+        { severity: "major", claim: "good", probe: { steps: " run it ", expectIfReal: "fails", expectIfNot: "passes" } },
+        { severity: "minor", claim: "no expectation", probe: { steps: "run it" } },
+        { severity: "major", claim: "not an object", probe: "run it" },
+        { severity: "minor", claim: "plain" },
       ],
       verdicts: [{ id: "R1-OAI-1", verdict: "confirmed", why: "w" }, { id: "R1-OAI-2", verdict: "maybe" }, { verdict: "withdrawn" }, "junk"],
     }));
@@ -901,8 +901,8 @@ describe("probe 라운드", () => {
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const base = deps(env, {});
     const two = JSON.stringify({ findings: [
-      { claim: "first", probe: { steps: "s", expectIfReal: "e" } },
-      { claim: "second", probe: { steps: "s", expectIfReal: "e" } },
+      { severity: "major", claim: "first", probe: { steps: "s", expectIfReal: "e" } },
+      { severity: "major", claim: "second", probe: { steps: "s", expectIfReal: "e" } },
     ] });
     const first = await runReview(input(), scripted(base, [two]), signal);
     const results = [
@@ -984,7 +984,7 @@ describe("probe 라운드", () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const base = deps(env, {});
-    const many = JSON.stringify({ findings: Array.from({ length: 6 }, (_, index) => ({ claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
+    const many = JSON.stringify({ findings: Array.from({ length: 6 }, (_, index) => ({ severity: "major", claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
     const first = await runReview(input(), scripted(base, [many]), signal);
     const big = (index: number) => ({ findingId: `R1-OAI-${index}`, command: "run", exitCode: 1, output: `HEAD-${index}\n${"x".repeat(20_000)}\nTAIL-${index}` });
     // 6건 × 8KB = 48KB > 40KB
@@ -1002,7 +1002,7 @@ describe("probe 라운드", () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const base = deps(env, {});
-    const five = JSON.stringify({ findings: Array.from({ length: 5 }, (_, index) => ({ claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
+    const five = JSON.stringify({ findings: Array.from({ length: 5 }, (_, index) => ({ severity: "major", claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
     const first = await runReview(input(), scripted(base, [five]), signal);
     // 3바이트(한글)·4바이트(이모지)·2바이트 문자를 섞고, 한 건은 홀수 바이트 오프셋에서 경계가 걸리게 앞에 ASCII 한 글자를 둔다.
     const outputs = ["가".repeat(10_000), `a${"가".repeat(10_000)}`, "😀".repeat(5_000), `ab${"😀".repeat(5_000)}`, `é${"é".repeat(9_000)}가`];
@@ -1073,7 +1073,7 @@ describe("probe 라운드", () => {
   ], summary: "s" });
 
   test("proof를 읽고 표기 차이는 받으며, 모르는 값·문자열 아닌 값은 수준만 버리고 finding은 남긴다", () => {
-    const parsed = parseReviewerOutput(JSON.stringify({ findings: ["cited-line", " Needs_Run ", "Reasoned", "certain", "constructor", 7].map((proof, index) => ({ claim: `c${index}`, proof })) }));
+    const parsed = parseReviewerOutput(JSON.stringify({ findings: ["cited-line", " Needs_Run ", "Reasoned", "certain", "constructor", 7].map((proof, index) => ({ severity: "major", claim: `c${index}`, proof })) }));
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     expect(parsed.findings.map((item) => item.proof)).toEqual(["cited-line", "needs-run", "reasoned", undefined, undefined, undefined]);
@@ -1185,7 +1185,7 @@ describe("runResolve", () => {
     const result = await runResolve({ reviewId: review.reviewId, resolutions: [{ id, status: "fixed", evidence: "  " }, { id: "R9-X-1", status: "fixed", evidence: "e" }, { id, status: "ok", evidence: "e" }] }, rd);
     expect(result.pass).toBe(false);
     expect(result.open).toEqual([id]);
-    expect(result.rejected.map((item) => item.reason)).toEqual(["evidence is required and must not be empty", "no such finding in this review chain", "status must be fixed, refuted or limit"]);
+    expect(result.rejected.map((item) => item.reason)).toEqual(["evidence is required and must not be empty", "no such finding in this review chain", "status must be fixed, refuted, limit, preexisting or platform"]);
   });
 
   test("successive unsupported dispositions never cover unknown-path findings", async () => {
@@ -1847,6 +1847,90 @@ describe("게이트 대상: 주석만 바뀐 TS/JS와 바이너리 자산", () =
     expect(changed).toMatchObject([{ path: "new.ts", status: "added", binary: false, changedLines: [{ line: 1, text: "export const x = 1;" }] }]);
   });
 
+  test("collector hashes the tracked symlink bytes without reading its external referent", async () => {
+    const env = repo();
+    const external = join(env.work, "..", "outside");
+    writeFileSync(external, "must not be captured");
+    symlinkSync(external, join(env.work, "owned.ts"));
+    sh(env.work, "add", "--", "owned.ts");
+    const expected = sh(env.work, "rev-parse", ":owned.ts");
+    const { changed } = await collectChanges(spawnExec(), "git", env.work, ["owned.ts"]);
+    expect(changed[0]?.content?.toString()).toBe(external);
+    expect(changed[0]?.blob).toBe(expected);
+    expect(changed[0]?.symlink).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("collector reviews a staged regular-to-symlink type change", async () => {
+    const env = repo();
+    const path = join(env.work, "owned.ts");
+    const external = join(env.dir, "outside");
+    writeFileSync(path, "export const old = true;\n");
+    sh(env.work, "add", "--", "owned.ts");
+    sh(env.work, "commit", "-qm", "regular path");
+    rmSync(path);
+    writeFileSync(external, "must not be captured");
+    symlinkSync(external, path);
+    sh(env.work, "add", "--", "owned.ts");
+    const expected = sh(env.work, "rev-parse", ":owned.ts");
+    const { changed } = await collectChanges(spawnExec(), "git", env.work, ["owned.ts"]);
+    expect(changed).toMatchObject([{ path: "owned.ts", status: "modified", blob: expected, symlink: true }]);
+    expect(changed[0]?.content?.toString()).toBe(external);
+    expect(changed[0]?.changedLines).toContainEqual({ line: 1, text: "export const old = true;", removed: true });
+
+    // Equal bytes are not enough if Git saw a different file type after capture.
+    const real = spawnExec();
+    await expect(collectChanges(async (command, args, options) => {
+      if (args.includes("diff") && args.includes("--full-index")) {
+        rmSync(path);
+        writeFileSync(path, external);
+        sh(env.work, "add", "--", "owned.ts");
+      }
+      return real(command, args, options);
+    }, "git", env.work, ["owned.ts"])).rejects.toThrow("changed while it was being read");
+
+    // A mode-only patch has no index line; its HEAD content still has to match the captured link.
+    await expect(collectChanges(async (command, args, options) => {
+      if (args.includes("diff") && args.includes("--full-index")) {
+        rmSync(path);
+        writeFileSync(path, "export const old = true;\n");
+        chmodSync(path, 0o755);
+        sh(env.work, "add", "--", "owned.ts");
+      }
+      return real(command, args, options);
+    }, "git", env.work, ["owned.ts"])).rejects.toThrow("changed while it was being read");
+
+    // An empty patch after capture still has to match the captured link.
+    rmSync(path);
+    symlinkSync(external, path);
+    sh(env.work, "add", "--", "owned.ts");
+    await expect(collectChanges(async (command, args, options) => {
+      if (args.includes("diff") && args.includes("--full-index")) sh(env.work, "restore", "--source=HEAD", "--staged", "--worktree", "--", "owned.ts");
+      return real(command, args, options);
+    }, "git", env.work, ["owned.ts"])).rejects.toThrow("changed while it was being read");
+  });
+
+  test.skipIf(process.platform !== "linux")("collector pins a mode-only blob lookup to the commit it diffed", async () => {
+    const env = repo();
+    const path = join(env.work, "mode.ts");
+    writeFileSync(path, "export const a = 1;\n");
+    chmodSync(path, 0o644);
+    sh(env.work, "add", "--", "mode.ts");
+    sh(env.work, "commit", "-qm", "A");
+    writeFileSync(path, "export const b = 2;\n");
+    const real = spawnExec();
+    await expect(collectChanges(async (command, args, options) => {
+      if (!(args.includes("diff") && args.includes("--full-index"))) return real(command, args, options);
+      // The patch describes executable A; HEAD then moves to executable B, the captured bytes.
+      writeFileSync(path, "export const a = 1;\n");
+      chmodSync(path, 0o755);
+      const patch = await real(command, args, options);
+      writeFileSync(path, "export const b = 2;\n");
+      sh(env.work, "add", "--", "mode.ts");
+      sh(env.work, "commit", "-qm", "B");
+      return patch;
+    }, "git", env.work, ["mode.ts"])).rejects.toThrow("changed while it was being read");
+  });
+
   test("diff 드라이버 속성은 diff.<이름>.binary 설정이 있을 때만 판정을 정하고, 없으면 git처럼 NUL로 정한다", async () => {
     const env = repo();
     writeFileSync(join(env.work, ".gitattributes"), "*.png diff=exif\n*.dat diff=plain\n");
@@ -1894,10 +1978,10 @@ describe("2회차 심사 보강", () => {
     const real = spawnExec();
     let hashes = 0;
     const racing = { ...base, exec: async (command: string, args: string[], options: { cwd: string; stdin?: Buffer }) => {
-      // 파일을 읽은 직후(첫 hash-object)에 바꾸고 마지막 재확인 직전(둘째)에 되돌린다. 예전 코드는 이 사이에 본문·사본을 다시 읽었다.
-      if (args.includes("hash-object") && ++hashes === 2) writeFileSync(file, seen);
+      // 파일을 읽은 직후(첫 hash-object)에 바꾸고, 마지막 재확인이 파일을 다시 읽기 전(다음 git 호출)에 되돌린다. 예전 코드는 이 사이에 본문·사본을 다시 읽었다.
+      if (hashes === 1 && !args.includes("hash-object")) { writeFileSync(file, seen); hashes = 2; }
       const result = await real(command, args, options);
-      if (args.includes("hash-object") && hashes === 1) writeFileSync(file, flipped);
+      if (args.includes("hash-object") && ++hashes === 1) writeFileSync(file, flipped);
       return result;
     } };
     const calls: { family: Lane; prompt: string }[] = [];
@@ -2941,8 +3025,8 @@ describe.skipIf(process.platform !== "linux")("참고 파일 경쟁(readReferenc
   }
 });
 
-describe("참고 증거: Linux 밖에서는 닫힌 채 건너뛴다", () => {
-  test("native Windows/macOS는 fd 경로 API가 없어 참고를 읽지 않고, 이유를 skippedReferences에 남기며 변경 심사는 그대로다", async () => {
+describe("Linux 밖에서는 닫힌 채 거절한다", () => {
+  test("native Windows/macOS는 fd 경로 API가 없어 바뀐 일반 파일을 읽지 않고 검토를 거절한다(2026-12-04 사용자 결정)", async () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     const env = repo();
     writeFileSync(join(env.work, "ref.ts"), "export const contract = 1;\n");
@@ -2952,12 +3036,9 @@ describe("참고 증거: Linux 밖에서는 닫힌 채 건너뛴다", () => {
     const calls: { family: Lane; prompt: string }[] = [];
     try {
       Object.defineProperty(process, "platform", { value: "win32" });
-      const result = await runReview(input({ references: ["ref.ts"] }), deps(env, {}, calls), signal);
-      expect(result.references).toEqual([]);
-      expect(result.skippedReferences).toMatchObject([{ path: "ref.ts", reason: expect.stringContaining("unsupported on win32") }]);
-      expect(calls[0].prompt).toContain("<new-file path=\"a.ts\">");
-      expect(calls[0].prompt).not.toContain("export const contract = 1");
-      expect(calls[0].prompt).not.toContain("<reference");
+      await expect(runReview(input({ references: ["ref.ts"] }), deps(env, {}, calls), signal))
+        .rejects.toThrow("a.ts: on win32 the review collector cannot verify that the opened file is the one at its repository path");
+      expect(calls).toEqual([]);
     } finally {
       Object.defineProperty(process, "platform", platform);
     }
@@ -3086,7 +3167,9 @@ describe("Maker(subagent) 세션", () => {
     expect(clean.nextStep).toContain("resolve is Main-only");
     expect(clean.nextStep).toContain("report the reviewId chain");
     expect(clean.nextStep).not.toContain("action:\"resolve\"");
-    const mainReview = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "A", authors: [OPUS] }, main, signal, as(env, "main-1")) as Next;
+    const another = repo();
+    writeFileSync(join(another.work, "a.ts"), versionOf(22));
+    const mainReview = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "A", authors: [OPUS] }, main, signal, as(another, "main-1")) as Next;
     expect(mainReview.nextStep).toContain("action:\"resolve\"");
   });
 
@@ -3219,7 +3302,9 @@ describe("DeepSeek 저자의 코드 검토 경로(2026-11-08 사용자 결정)",
       expect(calls.map((call) => call.family), author).toEqual(["openai"]);
       expect(review.reviewers.map((item) => item.family)).toEqual(["openai"]);
     }
-    const gpt = await runReview(input({ authors: [ASTRA] }), deps(env, {}, []), signal);
+    const other = repo();
+    writeFileSync(join(other.work, "a.ts"), PLAIN_BASE);
+    const gpt = await runReview(input({ authors: [ASTRA] }), deps(other, {}, []), signal);
     expect(gpt.reviewers.map((item) => item.family)).toEqual(["anthropic"]);
   });
 
@@ -4317,6 +4402,27 @@ describe("정답 기준 관문 1라운드 지적 회귀", () => {
     const d = deps(env, {});
     expect((await runReview(input({ sessionRuns: collectSessionRuns(ranOutside) }), d, signal)).acceptanceRuns).toBeUndefined();
     expect((await runReview(input({ files: ["a.ts"], sessionRuns: collectSessionRuns(ranInside) }), deps(env, {}), signal)).acceptanceRuns).toMatchObject([{ command: "./acceptance-check" }]);
+  });
+
+  test("전체 sha를 적은 bash 실행만 시작과 끝의 체크아웃 상태를 남긴다(기준 실행 증명용)", async () => {
+    const env = repo();
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: env.work, stdout: "pipe" }).stdout.toString().trim();
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const entries: unknown[] = [];
+    crossReview({ zod, registerTool: () => {}, on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => { handlers[name] = handler; }, appendEntry: (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); }, events: { on: () => {} } } as unknown as ExtensionAPI);
+    const ran = async (id: string, command: string) => {
+      await handlers.tool_call!({ toolName: "bash", toolCallId: id, input: { command } }, { cwd: env.work });
+      await handlers.tool_result!({ toolName: "bash", toolCallId: id }, { cwd: env.work });
+      return collectSessionRuns([
+        { type: "message", timestamp: "2100-01-01T00:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command } }] } },
+        ...entries.splice(0),
+        { type: "message", message: { role: "toolResult", timestamp: ACCEPTANCE_RUN.endedAt, toolCallId: id, content: [{ type: "text", text: "ok" }], details: { exitCode: 0 } } },
+      ])[0]!;
+    };
+    const named = await ran("sha", `echo baseline ${head}`);
+    expect(named.checkouts).toEqual({ start: { [env.work]: { head, clean: expect.any(Boolean) } }, end: { [env.work]: { head, clean: expect.any(Boolean) } } });
+    expect((await ran("plain", "echo baseline")).checkouts).toBeUndefined();
   });
 
   test("R1-OAI-4 마지막 변경과 같은 시각에 시작한 실행과, 옛 mtime으로 덮인 파일보다 먼저 돈 실행은 증거가 아니다", async () => {

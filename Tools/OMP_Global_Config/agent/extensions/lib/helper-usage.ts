@@ -20,6 +20,8 @@ export interface HelperAttemptMeta {
 
 export interface HelperAttemptRecorder {
   onAttempt: (attempt: AssistantMessage) => void;
+  /** Session entry for the final recorded response; earlier provider retries are not in its usage. */
+  readonly lastAttemptId: string | undefined;
   complete<TApi extends Api>(model: Model<TApi>, context: Context, options: SimpleStreamOptions): Promise<AssistantMessage>;
   /**
    * 장부 저장이 실패했으면 그 오류를 던진다. 저장 실패는 삼키지 않지만, core가 아직 재시도를 도는 중에 던져
@@ -35,10 +37,11 @@ export function helperAttemptRecorder(ctx: ExtensionContext, meta: HelperAttempt
     ? { sessionId: manager.getSessionId(), parentId: manager.getLeafId?.() ?? null }
     : undefined;
   let failure: { error: unknown } | undefined;
+  let lastAttemptId: string | undefined;
   function onAttempt(attempt: AssistantMessage) {
     if (!owner) return;
     try {
-      manager.appendModelUsage!({
+      lastAttemptId = manager.appendModelUsage!({
         purpose: meta.purpose, role: meta.role,
         api: attempt.api ?? meta.model.api, provider: attempt.provider ?? meta.model.provider, model: attempt.model ?? meta.model.id,
         usage: attempt.usage, stopReason: attempt.stopReason,
@@ -49,6 +52,7 @@ export function helperAttemptRecorder(ctx: ExtensionContext, meta: HelperAttempt
     }
   }
   return {
+    get lastAttemptId() { return lastAttemptId; },
     async complete(model, context, options) {
       const { completeSimple } = await import("@oh-my-pi/pi-ai");
       let observed = false;

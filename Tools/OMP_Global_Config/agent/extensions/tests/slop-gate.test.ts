@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { findScopedSettings, Settings, withActiveSettings } from "@oh-my-pi/pi-c
 import { createExtensionModelQuery } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/model-api";
 import type { ReviewOutcome } from "../slop-gate/review";
 import slopGate, { executeSlopCheck, WARNING_TYPE } from "../slop-gate";
+import { spawnExec } from "../lib/cross-review";
 import { appendSlopRecord, candidatesOf, classify, loadSlopConfig, mergeGateBlobs, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { htmlText, jsonStrings, literalStrings, pythonPath, extractVisible } from "../slop-gate/extract";
 import { headExtracted } from "../slop-gate/delta";
@@ -1090,6 +1092,146 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
     // Replace the live file with clean text before extracting: a live-path read would see no middle dot.
     const extract = async (path: string) => { put(cwd, "page.html", KO_PLAIN); return extractVisible(path); };
     await expect(runSlopGate({ cwd, files: ["page.html"], ledgerPath: join(cwd, "ledger.jsonl"), extract })).rejects.toBeInstanceOf(SlopGateRefusal);
+  });
+
+  test.skipIf(process.platform === "win32")("the publication gate checks captured bytes after a symlink swap", async () => {
+    const cwd = scratch();
+    const outside = join(scratch(), "referent.html");
+    git(cwd, "init", "-q");
+    put(cwd, "page.html", "<p>저장·보관</p>\n");
+    writeFileSync(outside, "<p>Clean referent</p>\n");
+    const page = join(cwd, "page.html");
+    const real = spawnExec();
+    await expect(runSlopGate({ cwd, files: ["page.html"], ledgerPath: join(cwd, "ledger.jsonl"), exec: async (cmd, args, options) => {
+      if (args.includes("check-attr")) {
+        rmSync(page);
+        symlinkSync(outside, page);
+      }
+      return real(cmd, args, options);
+    } })).rejects.toThrow(/breaks the deterministic rule[\s\S]*- page\.html/);
+  });
+
+  test("clean visible paths seal HEAD; an unchecked ignored path has no staged-blob receipt", async () => {
+    const cwd = scratch();
+    git(cwd, "init", "-q");
+    for (const path of ["a.html", "b.html", "README.md"]) put(cwd, path, "<p>clean</p>\n");
+    put(cwd, ".gitignore", "ignored.html\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-qm", "base");
+    const head = (path: string) => git(cwd, "rev-parse", `HEAD:${path}`).stdout.trim();
+    const live = (path: string) => git(cwd, "hash-object", path).stdout.trim();
+    const real = spawnExec();
+    // Two files: a clean sibling is edited while the changed one is extracted.
+    put(cwd, "a.html", "<p>acceptable edit</p>\n");
+    const two = await runSlopGate({ cwd, files: ["a.html", "b.html"], ledgerPath: join(cwd, "ledger.jsonl"),
+      extract: async (path: string) => { put(cwd, "b.html", "<p>저장·보관</p>\n"); return extractVisible(path); } });
+    expect(two.artifacts.map(({ path }) => path)).toEqual(["a.html"]);
+    expect(two.gateBlobs?.["b.html"]).toBe(head("b.html"));
+    expect(two.gateBlobs?.["b.html"]).not.toBe(live("b.html"));
+    // One clean file rewritten right after status.
+    let swapped = false;
+    const one = await runSlopGate({ cwd, files: ["README.md"], ledgerPath: join(cwd, "ledger.jsonl"), exec: async (cmd, args, options) => {
+      const result = await real(cmd, args, options);
+      if (args.includes("status") && !swapped) { swapped = true; put(cwd, "README.md", "a·b\n"); }
+      return result;
+    } });
+    expect(one.gateBlobs?.["README.md"]).toBe(head("README.md"));
+    // An unchecked ignored path cannot become eligible for publication merely because ignore rules change.
+    put(cwd, "ignored.html", "<p>ignored</p>\n");
+    put(cwd, "new.html", "<p>new</p>\n");
+    // Off Linux an existing ignored path is refused instead (see the off-Linux test below).
+    const linux = process.platform === "linux";
+    const ignoredRefusal = (path: string) => linux ? `${path} is not a readable regular file` : `${path} is an ignored file HEAD does not hold`;
+    if (linux) {
+      const outside = await runSlopGate({ cwd, files: ["ignored.html", "new.html"], ledgerPath: join(cwd, "ledger.jsonl") });
+      expect(outside.gateBlobs).toEqual({ "ignored.html": "deleted", "new.html": live("new.html") });
+      expect(outside.artifacts.map(({ path }) => path)).toEqual(["new.html"]);
+    } else {
+      await expect(runSlopGate({ cwd, files: ["ignored.html", "new.html"], ledgerPath: join(cwd, "ledger.jsonl") })).rejects.toThrow(ignoredRefusal("ignored.html"));
+    }
+    // A nonignored path absent at status cannot seal a file created after status.
+    let created = false;
+    const late = await runSlopGate({ cwd, files: ["late.html"], ledgerPath: join(cwd, "ledger.jsonl"), exec: async (cmd, args, options) => {
+      const result = await real(cmd, args, options);
+      if (args.includes("status") && !created) { created = true; put(cwd, "late.html", "<p>a·b</p>\n"); }
+      return result;
+    } });
+    expect(late.gateBlobs).toEqual({ "late.html": "deleted" });
+    // An ignored path swapped for a link after check-ignore is not hashed through the link.
+    const referent = join(scratch(), "referent.html");
+    writeFileSync(referent, "<p>referent</p>\n");
+    await expect(runSlopGate({ cwd, files: ["ignored.html", "new.html"], ledgerPath: join(cwd, "ledger.jsonl"), exec: async (cmd, args, options) => {
+      const result = await real(cmd, args, options);
+      if (args.includes("check-ignore")) { rmSync(join(cwd, "ignored.html")); symlinkSync(referent, join(cwd, "ignored.html")); }
+      return result;
+    } })).rejects.toThrow(ignoredRefusal("ignored.html"));
+    // A parent directory swapped for a link after check-ignore is not followed either.
+    mkdirSync(join(cwd, "assets"));
+    put(cwd, "assets/ignored.html", "<p>inside</p>\n");
+    const outsideDir = scratch();
+    writeFileSync(join(outsideDir, "ignored.html"), "<p>outside</p>\n");
+    await expect(runSlopGate({ cwd, files: ["assets/ignored.html"], ledgerPath: join(cwd, "ledger.jsonl"), exec: async (cmd, args, options) => {
+      const result = await real(cmd, args, options);
+      if (args.includes("check-ignore")) { renameSync(join(cwd, "assets"), join(cwd, "assets-moved")); symlinkSync(outsideDir, join(cwd, "assets")); }
+      return result;
+    } })).rejects.toThrow(ignoredRefusal("assets/ignored.html"));
+  });
+
+  test("off Linux an existing ignored path is refused, never read", async () => {
+    const cwd = scratch();
+    git(cwd, "init", "-q");
+    put(cwd, ".gitignore", "ignored.html\n");
+    put(cwd, "page.html", "<p>clean</p>\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-qm", "base");
+    put(cwd, "ignored.html", "<p>ignored</p>\n");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    // Where O_NOFOLLOW does not exist, opening would follow a final-component link. Record every opened path.
+    const open = fs.openSync;
+    const opened: unknown[] = [];
+    const noFollowless = spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+      opened.push(path);
+      return open(path, typeof flags === "number" ? flags & ~fs.constants.O_NOFOLLOW : flags, mode);
+    });
+    try {
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      await expect(runSlopGate({ cwd, files: ["ignored.html"], ledgerPath: join(cwd, "ledger.jsonl") }))
+        .rejects.toThrow("ignored.html is an ignored file HEAD does not hold; on darwin");
+      // An existing dangling link is refused too, not mistaken for an absent path.
+      rmSync(join(cwd, "ignored.html"));
+      symlinkSync(join(cwd, "missing.html"), join(cwd, "ignored.html"));
+      await expect(runSlopGate({ cwd, files: ["ignored.html"], ledgerPath: join(cwd, "ledger.jsonl") }))
+        .rejects.toThrow("ignored.html is an ignored file HEAD does not hold; on darwin");
+      // An absent ignored path is not read, so it stays "deleted".
+      rmSync(join(cwd, "ignored.html"));
+      expect((await runSlopGate({ cwd, files: ["ignored.html"], ledgerPath: join(cwd, "ledger.jsonl") })).gateBlobs).toEqual({ "ignored.html": "deleted" });
+      // The ignored path was never opened, so its bytes were never read.
+      expect(opened.filter((path) => String(path).endsWith("ignored.html"))).toEqual([]);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      noFollowless.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("a visible symlink is never read through and passes only by an explicit waiver of its link bytes", async () => {
+    const cwd = scratch();
+    git(cwd, "init", "-q");
+    put(cwd, "docs/real.html", "<p>clean</p>\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-qm", "base");
+    const outside = join(scratch(), "outside.html");
+    writeFileSync(outside, "<p>a·b</p>\n");
+    symlinkSync(outside, join(cwd, "page.html"));
+    const ledgerPath = join(scratch(), "ledger.jsonl");
+    await expect(runSlopGate({ cwd, files: ["page.html"], ledgerPath }))
+      .rejects.toThrow("page.html is a symlink; the gate does not read through links");
+    const scopeSeen: unknown[] = [];
+    const waived = await runSlopGate({ cwd, files: ["page.html"], ledgerPath, waiver: "user asked for the link",
+      authorizeWaiver: async (scope: unknown) => { scopeSeen.push(scope); return true; } });
+    const linkBlob = spawnSync("git", ["hash-object", "--stdin"], { cwd, input: outside, encoding: "utf8" }).stdout.trim();
+    expect(scopeSeen).toEqual([{ gate: "slop-gate", root: realpathSync(cwd), reason: "user asked for the link",
+      files: [{ path: "page.html", fingerprint: sha256(Buffer.from(outside)) }] }]);
+    expect(waived).toMatchObject({ waived: true, artifacts: [{ path: "page.html", sha256: sha256(Buffer.from(outside)) }], gateBlobs: { "page.html": linkBlob } });
   });
 
   test("slop waiver requires a fresh decision on the artifact bytes before recording", async () => {

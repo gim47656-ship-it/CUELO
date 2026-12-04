@@ -18,7 +18,8 @@ import {
   type TranslatorLanguage,
 } from "@/lib/translator-languages";
 import { hasNumericMismatch, splitNumberSpans } from "@/lib/translator-numbers";
-import { mergeDisplay, type DraftPair, type FastTurn } from "@/lib/translator-draft";
+import { mergeDisplay, type DraftPair } from "@/lib/translator-draft";
+import type { GeminiSpeaker, GeminiTurn } from "@/lib/interpreter-gemini/direction";
 import { Keyboard, MoreVertical, Settings2, Trash2 } from "lucide-react";
 import { useTranslatorText, type TranslatorTranslate } from "./i18n";
 import {
@@ -48,7 +49,10 @@ import { CameraIcon, MenuScan } from "./MenuScan";
 import { LineAssist } from "./LineAssist";
 import { useLineAssist } from "./useLineAssist";
 import { useVoiceInterpreter } from "./useVoiceInterpreter";
-import { useFastInterpreter } from "./useFastInterpreter";
+import { useGeminiInterpreter } from "./useGeminiInterpreter";
+import { selectEngineCall, startEngineCall } from "./engine-routing";
+import { MissedGeminiTranslations, translateMissed } from "./gemini-missed";
+import { SpeakerButtons } from "./SpeakerButtons";
 import { upsertVoiceUtterance } from "./voice-transcript";
 import type { VoiceUtterance } from "@/lib/interpreter-voice/session";
 import { VOICE_COPY, OVERLAP_COPY, ENROLL_COPY } from "./voice-copy";
@@ -474,21 +478,20 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
     setSegments(transcriptRef.current.segments);
   }, []);
   const voiceCall = useVoiceInterpreter({ onUtterance: handleVoiceUtterance, playVoice: voice, echoGuard, naturalVoice });
-  const handleFastTurn = useCallback((turn: FastTurn, connection: string, clockBase: number, pair: DraftPair) => {
-    const side = !turn.source ? undefined : turn.source.code === pair.mine.code ? "me" : "them";
-    transcriptRef.current = upsertVoiceUtterance(transcriptRef.current, {
-      id: turn.id, text: turn.input, startMs: turn.startedAt, endMs: turn.startedAt, side,
-      translation: turn.output, closed: turn.final, final: turn.final,
-    }, connection, pair, clockBase, turn.target);
-    setSegments(transcriptRef.current.segments);
-  }, []);
-  const removeFastTurn = useCallback((utterance: string) => {
-    const kept = transcriptRef.current.segments.filter((segment) => segment.utterance !== utterance);
-    transcriptRef.current = { ...transcriptRef.current, segments: kept };
-    setSegments(kept);
-  }, []);
-  const fastCall = useFastInterpreter({ playVoice: voice, echoGuard, profile, onTurn: handleFastTurn, onRemove: removeFastTurn });
-  const call = engine === "codex" ? codexCall : engine === "fast" ? fastCall : voiceCall;
+  const [missedTranslations] = useState(() => new MissedGeminiTranslations());
+  const handleGeminiTurn = useCallback((turn: GeminiTurn, side: GeminiSpeaker, connection: string, clockBase: number, pair: DraftPair) => {
+    const write = (translation: string, final: boolean, translationError?: boolean) => {
+      transcriptRef.current = upsertVoiceUtterance(transcriptRef.current, {
+        id: turn.id, text: turn.input, startMs: turn.startedAt, endMs: turn.startedAt, side,
+        translation, closed: turn.final, final, translationError,
+      }, connection, pair, clockBase);
+      setSegments(transcriptRef.current.segments);
+    };
+    missedTranslations.update(`${connection}:${turn.id}`, turn, write,
+      () => translateMissed(pair, side, turn.input, pairRef.current.profile));
+  }, [missedTranslations]);
+  const geminiCall = useGeminiInterpreter({ playVoice: voice, onTurn: handleGeminiTurn });
+  const call = selectEngineCall(engine, { codex: codexCall, voice: voiceCall, gemini: geminiCall });
   const active = call.state === "connecting" || call.state === "live" || call.state === "working";
 
   // 켠 동안 통화가 열려 있으면 전용 모델의 초안 자막을 받는다. 재연결·새 통화마다 처음부터 다시 연다.
@@ -507,15 +510,13 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   }, [reconcileDrafts]);
 
   const startCall = (next: Settings) => {
-    fastCall.stop();
     pairRef.current = next;
-    transcriptRef.current = beginTranscriptCall(transcriptRef.current);
-    setCurrentCall(transcriptRef.current.call);
-    if (next.engine === "codex") { voiceCall.shutdown(); codexCall.start(next.mine, next.theirs, next.profile); }
-    else {
-      codexCall.stop();
-      if (next.engine === "fast") { voiceCall.shutdown(); fastCall.start(next.mine, next.theirs); }
-      else voiceCall.start(next.mine, next.theirs, next.profile);
+    // Finish the old Gemini call (its final rows) before the transcript moves to the new call.
+    try { geminiCall.stop(); } finally {
+      missedTranslations.clear();
+      transcriptRef.current = beginTranscriptCall(transcriptRef.current);
+      setCurrentCall(transcriptRef.current.call);
+      startEngineCall(next, { codex: codexCall, voice: voiceCall, gemini: geminiCall });
     }
   };
 
@@ -608,7 +609,10 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   const unsupported = call.supported === false;
   const insecure = typeof window !== "undefined" && !window.isSecureContext;
   const notice = call.state === "error" && call.failure
-    ? failureText(tt, call.failure, call.detail)
+    ? engine === "fast" && call.failure === "auth" ? voiceCopy.geminiAuth
+      : engine === "fast" && call.failure === "upstream" ? voiceCopy.geminiUpstream
+      : engine === "fast" && call.failure === "pair" ? voiceCopy.geminiPair
+      : failureText(tt, call.failure, call.detail)
     : call.skipped && active ? tt("translator.generationSkipped")
     : call.ended === "idle" && !active ? tt("translator.idleStopped")
     : insecure ? tt("translator.insecure") : unsupported ? tt("translator.unsupported") : null;
@@ -699,10 +703,11 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   }, [card, faceOn, recordFace, visible]);
 
   const clearConversation = () => {
+    missedTranslations.clear();
     transcriptRef.current = clearTranscripts(transcriptRef.current);
     setSegments([]);
     drafts.reset();
-    fastCall.clear();
+    geminiCall.clear();
     writeConversation([]);
     typed.clear();
   };
@@ -773,6 +778,12 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
     </div>
   ) : null;
 
+  const speakerButtons = (
+    <SpeakerButtons visible={engine === "fast" && geminiCall.state === "live"} mine={mine} theirs={theirs}
+      speaker={geminiCall.speaker} label={voiceCopy.speakerLabel} sideLabel={(side) => tt(`translator.${side}`)}
+      onSelect={geminiCall.selectSpeaker} />
+  );
+
   const callButton = (compact: boolean) => (
     <button
       type="button"
@@ -809,6 +820,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
             ) : null}
             {voiceStatus}
             {phase === "idle" ? null : statusLine}
+            {speakerButtons}
             <div className="translator-face-controls">
               {callButton(true)}
               <button
@@ -986,13 +998,14 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
                 <input
                   type="checkbox"
                   checked={voice}
-                  aria-describedby={engine === "fast" ? "translator-fast-hint" : "translator-voice-hint"}
+                  aria-describedby={engine === "fast" ? undefined : "translator-voice-hint"}
                   onChange={(event) => setSettings({ ...settings, voice: event.target.checked })}
                 />
                 <span>{tt("translator.voice")}</span>
               </label>
               {engine !== "fast" ? <p id="translator-voice-hint" className="translator-options-note">{tt("translator.voiceHint")}</p> : null}
-              {voice ? (
+              {voice && engine === "fast" ? <p className="translator-options-note">{voiceCopy.fastEchoHint}</p> : null}
+              {voice && engine !== "fast" ? (
                 <>
                   <label className="translator-toggle">
                     <input
@@ -1087,6 +1100,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
       {typed.composer}
       <div className="translator-dock">
         {phase !== "idle" ? statusLine : null}
+        {speakerButtons}
         <div className="translator-dock-row">
           <button type="button" className="translator-keyboard" aria-label={tt(typingOpen ? "translator.keyboardClose" : "translator.keyboard")} aria-expanded={typingOpen}
             onClick={() => setTypingOpen((open) => !open)}><Keyboard size={24} aria-hidden="true" /></button>

@@ -27,7 +27,10 @@ import {
   type ResolveInput,
   type ResolveResult,
   type ReviewResult,
+  type RunCheckout,
   type SessionRun,
+  FULL_SHA,
+  recordCheckouts,
 } from "./lib/cross-review";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
@@ -139,9 +142,10 @@ async function callReviewer(
     ? { input: reported.input, output: reported.output, cacheRead: reported.cacheRead, cacheWrite: reported.cacheWrite, totalTokens: reported.totalTokens, cost: reported.cost.total }
     : undefined;
   // Preserve partial output for diagnosis without treating it as a usable review.
-  if (response.stopReason !== "stop") throw new ReviewerCallError(response.errorMessage ?? `Model stopped: ${response.stopReason}`, name, text || undefined, { cause: response }, completionUsage, effort);
-  if (!text) throw new ReviewerCallError(`${name} returned an empty answer.`, name, undefined, undefined, completionUsage, effort);
-  return { model: name, text, ...(completionUsage ? { usage: completionUsage } : {}), ...(effort !== undefined ? { effort } : {}) };
+  const attemptId = completionUsage ? usage.lastAttemptId : undefined;
+  if (response.stopReason !== "stop") throw new ReviewerCallError(response.errorMessage ?? `Model stopped: ${response.stopReason}`, name, text || undefined, { cause: response }, completionUsage, effort, attemptId);
+  if (!text) throw new ReviewerCallError(`${name} returned an empty answer.`, name, undefined, undefined, completionUsage, effort, attemptId);
+  return { model: name, text, ...(completionUsage ? { usage: completionUsage } : {}), ...(attemptId ? { attemptId } : {}), ...(effort !== undefined ? { effort } : {}) };
 }
 
 function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): ReviewDeps {
@@ -333,6 +337,8 @@ async function observedAuthors(ctx: ExtensionContext, wanted: ReadonlySet<string
 
 /** bash 실행이 도는 실제 디렉터리(시작 cwd와 cd·-C 대상)를 실행할 때 잡아 두는 세션 항목. 나중에 바뀐 링크가 판정을 바꾸지 못한다. */
 export const RUN_DIRS_ENTRY = "cross-review-run-dirs";
+/** 전체 sha를 적은 bash 실행의 시작·끝 체크아웃 상태(phase start|end). 기준 실행 증명은 이 기록만 쓴다. */
+export const RUN_CHECKOUTS_ENTRY = "cross-review-run-checkouts";
 
 /**
  * 이 세션 branch에서 하네스가 기록한 bash·eval 실행(명령, 종료 코드, 출력, 시작 시각, 실행 디렉터리). reviewer가 저자에게 같은 실행을 다시 요구하지 않도록
@@ -362,6 +368,7 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
   const calls = new Map<string, { tool: SessionRun["tool"]; command: string; at?: number }>();
   const started = new Map<string, number>();
   const dirsOf = new Map<string, string[]>();
+  const checkoutsOf = new Map<string, { start?: Record<string, RunCheckout>; end?: Record<string, RunCheckout> }>();
   const runs: SessionRun[] = [];
   for (const raw of entries) {
     const entry = raw as { type?: string; customType?: string; data?: { toolCallId?: unknown; startedAt?: unknown; dirs?: unknown }; timestamp?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; timestamp?: unknown; isError?: boolean; details?: { exitCode?: unknown; cancelled?: unknown; jobId?: unknown } } };
@@ -373,6 +380,15 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
     if (entry.type === "custom" && entry.customType === RUN_DIRS_ENTRY && typeof entry.data?.toolCallId === "string") {
       const dirs = entry.data.dirs;
       if (Array.isArray(dirs) && dirs.length > 0 && dirs.every((dir) => typeof dir === "string")) dirsOf.set(entry.data.toolCallId, dirs);
+      continue;
+    }
+    if (entry.type === "custom" && entry.customType === RUN_CHECKOUTS_ENTRY && typeof entry.data?.toolCallId === "string") {
+      const { phase, checkouts } = entry.data as { phase?: unknown; checkouts?: unknown };
+      if ((phase === "start" || phase === "end") && checkouts && typeof checkouts === "object") {
+        const known = checkoutsOf.get(entry.data.toolCallId) ?? {};
+        known[phase] = checkouts as Record<string, RunCheckout>;
+        checkoutsOf.set(entry.data.toolCallId, known);
+      }
       continue;
     }
     const message = entry.type === "message" ? entry.message : undefined;
@@ -391,11 +407,13 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
       // The core timestamps completion before flushing result messages in invocation order.
       const endedAt = typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp) ? message.timestamp : undefined;
       const dirs = call.tool === "bash" ? dirsOf.get(message.toolCallId) : undefined;
+      const states = call.tool === "bash" ? checkoutsOf.get(message.toolCallId) : undefined;
       runs.push({
         tool: call.tool, command: call.command, isError: message.isError === true, output: messageText(message as Parameters<typeof messageText>[0]),
         ...(typeof exitCode === "number" && !message.details?.jobId && endedAt !== undefined ? { exitCode } : {}),
         ...(startedAt !== undefined ? { startedAt } : {}), ...(endedAt !== undefined ? { endedAt } : {}),
         ...(message.details?.cancelled === true ? { cancelled: true } : {}), ...(dirs ? { dirs } : {}),
+        ...(states?.start ? { checkouts: { start: states.start, ...(states.end ? { end: states.end } : {}) } } : {}),
       });
     }
   }
@@ -412,7 +430,7 @@ export interface CrossReviewParams {
   base?: string;
   inputs?: string[];
   references?: string[];
-  probeResults?: { findingId: string; command: string; exitCode: number; output: string }[];
+  probeResults?: { findingId: string; command: string; exitCode: number; output: string; baseline?: { revision: string; command: string; exitCode: number; output: string }; platform?: string }[];
   verifyFixes?: boolean;
   reviewId?: string;
   resolutions?: { id: string; status: string; evidence: string }[];
@@ -431,7 +449,7 @@ export async function executeCrossReview(
   gateSessionId?: string,
 ): Promise<ReviewResult | ResolveResult> {
   const sub = ctx.agent?.kind === "sub";
-  if (sub && params.action === "resolve") throw new CrossReviewRefusal("cross_review resolve is Main-only: the pass git_finalize trusts is recorded only by Main. Report the reviewId chain with a proposed status (fixed|refuted|limit) and evidence for every finding; Main checks it and resolves the chain.");
+  if (sub && params.action === "resolve") throw new CrossReviewRefusal("cross_review resolve is Main-only: the pass git_finalize trusts is recorded only by Main. Report the reviewId chain with a proposed status (fixed|refuted|limit|preexisting|platform) and evidence for every finding; Main checks it and resolves the chain.");
   // subagent 세션에서 "main"은 Main이 아니라 이 child의 현재 모델로 풀리므로 뜻이 모호하다. 저자 selector를 직접 받는다.
   if (sub && params.action === "review" && (params.authors ?? []).some((author) => author.trim().toLowerCase() === "main")) {
     throw new CrossReviewRefusal("authors \"main\" is ambiguous in a subagent session; pass your own model selector (the provider/model you run as, e.g. anthropic/claude-sonnet-...) instead.");
@@ -493,6 +511,11 @@ export function gateReviewExtension(sessionId: string) {
 
 function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   // check 실행의 증거가 될 수 있도록 bash 실행마다 실제 실행 디렉터리를 시작할 때 세션에 남긴다. 남기지 못한 실행은 증거가 되지 않을 뿐이다.
+  // 전체 sha를 적은 실행은 기준 실행 증거가 될 수 있어 실행 디렉터리의 HEAD와 추적 파일 변경 여부를 시작과 끝에 함께 남긴다(디렉터리당 git 2회).
+  const shaRuns = new Map<string, string[]>();
+  const noteCheckouts = (toolCallId: string, phase: "start" | "end", dirs: readonly string[]) => {
+    try { pi.appendEntry(RUN_CHECKOUTS_ENTRY, { toolCallId, phase, checkouts: recordCheckouts("git", dirs) }); } catch { /* 증거가 없을 뿐 실행은 막지 않는다 */ }
+  };
   pi.on("tool_call", (event, ctx) => {
     if (event.toolName !== "bash") return;
     const input = (event.input ?? {}) as { command?: unknown; cwd?: unknown };
@@ -500,11 +523,20 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
     const dirs = commandDirs(input.command, resolve(ctx.cwd, typeof input.cwd === "string" ? input.cwd : "."));
     if (!dirs) return;
     try { pi.appendEntry(RUN_DIRS_ENTRY, { toolCallId: event.toolCallId, dirs }); } catch { /* 증거가 없을 뿐 실행은 막지 않는다 */ }
+    if (!FULL_SHA.test(input.command)) return;
+    shaRuns.set(event.toolCallId, dirs);
+    noteCheckouts(event.toolCallId, "start", dirs);
+  });
+  pi.on("tool_result", (event) => {
+    const dirs = shaRuns.get(event.toolCallId);
+    if (!dirs) return;
+    shaRuns.delete(event.toolCallId);
+    noteCheckouts(event.toolCallId, "end", dirs);
   });
   const z = pi.zod;
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
-    description: "Read rule://cross-review-procedure first. action: review|resolve. Use cwd-relative files, acceptance, authors and a declared Bash check run after the last edit. Put editable tests in files, contracts in inputs, and context in references. Resume an incomplete attempt by ID in previousReviewId; repeat probeResults if needed and respect provider retry deadlines. A changed plan cannot reuse answers. A new review over the same open scope may carry its prior findings and review only the delta. For an eligible continuation use previousReviewId, optionally resolutions as author evidence. One verdict-only probe can confirm a needs-run finding. After the code cap, use verifyFixes:true with previousReviewId, proposed resolutions and passing check evidence for one fixes-only round. base is for a first committed review. Sends code to required reviewer providers. Resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit,evidence}]; if no round remains, checked unreviewedAcknowledgements can bind current blobs.",
+    description: "Read rule://cross-review-procedure first. action: review|resolve. Use cwd-relative files, acceptance, authors and a declared Bash check run after the last edit. Put editable tests in files, contracts in inputs, and context in references. Resume an incomplete attempt by ID in previousReviewId; repeat probeResults if needed and respect provider retry deadlines. A changed plan cannot reuse answers. A new review over the same open scope may carry its prior findings and review only the delta. For an eligible continuation use previousReviewId, optionally resolutions as author evidence. One verdict-only probe can confirm a needs-run finding; a probe result may add baseline{revision,command,exitCode,output} or a non-Linux platform so the owning reviewer can attest preexisting or platform scope. After the code cap, use verifyFixes:true with previousReviewId, proposed resolutions and passing check evidence for one fixes-only round. base is for a first committed review. Sends code to required reviewer providers. Resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit|preexisting|platform,evidence}]; if no round remains, checked unreviewedAcknowledgements can bind current blobs.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),
@@ -515,7 +547,8 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       base: z.string().optional(),
       inputs: z.array(z.string()).optional(),
       references: z.array(z.string()).optional(),
-      probeResults: z.array(z.object({ findingId: z.string(), command: z.string(), exitCode: z.number(), output: z.string() })).optional(),
+      probeResults: z.array(z.object({ findingId: z.string(), command: z.string(), exitCode: z.number(), output: z.string(),
+        baseline: z.object({ revision: z.string(), command: z.string(), exitCode: z.number(), output: z.string() }).optional(), platform: z.string().optional() })).optional(),
       verifyFixes: z.boolean().optional(),
       reviewId: z.string().optional(),
       resolutions: z.array(z.object({ id: z.string(), status: z.string(), evidence: z.string() })).optional(),

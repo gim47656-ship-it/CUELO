@@ -39,7 +39,7 @@ async function check(name: string, body: () => Promise<void>) {
 async function within<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try { return await Promise.race([promise, new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label}: fixture deadline`)), 10_000);
+    timer = setTimeout(() => reject(new Error(`${label}: fixture deadline`)), 10_000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1));
   })]); } finally { clearTimeout(timer); }
 }
 function field(value: unknown, key: string): unknown {

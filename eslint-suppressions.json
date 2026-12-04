@@ -96,11 +96,6 @@
       "count": 1
     }
   },
-  "components/translator/TranslatorView.tsx": {
-    "react-hooks/refs": {
-      "count": 3
-    }
-  },
   "components/translator/useVoiceInterpreter.ts": {
     "react-hooks/refs": {
       "count": 1

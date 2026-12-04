@@ -33,7 +33,7 @@ const launch = async (
 	const stderr = new Response(child.stderr).text();
 	const stream = createInterface({ input: Readable.from(child.stdout) });
 	const lines = stream[Symbol.asyncIterator]();
-	const deadline = setTimeout(() => child.kill(), 12000);
+	const deadline = setTimeout(() => child.kill(), 12000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1));
 	const states: State[] = [];
 	let toolResult: ToolResult | undefined;
 	let success = false;
@@ -180,7 +180,7 @@ try {
 	], async (before, getState) => {
 		assert.ok(!tools(before).includes("grep"), "grep must be disallowed at startup");
 		await writeFile(config, "grep:\n  enabled: true\n");
-		const deadline = Date.now() + 5000;
+		const deadline = Date.now() + 5000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1);
 		while (Date.now() < deadline) {
 			if (tools(await getState()).includes("grep")) return;
 			await Bun.sleep(50);

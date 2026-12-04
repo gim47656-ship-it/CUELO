@@ -41,7 +41,7 @@ async function within<T>(promise: Promise<T>, label: string, milliseconds = 30_0
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([promise, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label}: fixture deadline`)), milliseconds);
+      timer = setTimeout(() => reject(new Error(`${label}: fixture deadline`)), milliseconds * (Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1));
     })]);
   } finally { clearTimeout(timer); }
 }

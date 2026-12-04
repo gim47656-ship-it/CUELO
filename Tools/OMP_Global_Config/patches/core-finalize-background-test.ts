@@ -102,7 +102,7 @@ if (process.argv[2] !== '--worker') {
       const ready = Promise.withResolvers<void>();
       const watcher = watch(gates, () => { if (existsSync(marker)) ready.resolve(); });
       watcher.on('error', ready.reject);
-      const timer = setTimeout(() => ready.reject(new Error(`check did not start: ${mode}`)), 30_000);
+      const timer = setTimeout(() => ready.reject(new Error(`check did not start: ${mode}`)), 30_000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE)||1));
       try { if (!existsSync(marker)) await ready.promise; }
       finally { clearTimeout(timer); watcher.close(); }
     }
