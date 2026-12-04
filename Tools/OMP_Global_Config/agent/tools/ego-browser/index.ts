@@ -120,6 +120,56 @@ const __egoAddWait = (p) => {
   try { if (p && typeof p.waitForTimeout !== "function") p.waitForTimeout = __egoWait; } catch {}
   return p;
 };
+// SDK shared-tab pages differ from managed Pages: text(selector) needs a selector and screenshot(path) takes a path
+// string (12-04 home sessions: "Expected a CSS selector", "path" ERR_INVALID_ARG_TYPE). A Proxy over the SDK page swaps in
+// only those two methods (and waitForTimeout when the page lacks it); every other read, write, key listing and freeze goes
+// to the SDK page unchanged, and the page object itself is never modified by the adapter. text() reads "body"; screenshot
+// forwards the original arguments and retries once with a path string only after the SDK rejected them by type. The
+// generated path carries a random part so captures from concurrent scripts never share a file. A non-configurable own
+// property cannot be substituted by a Proxy, so it is returned as is (the SDK defines these methods on its
+// SharedUserPage class, not on the instance).
+const __egoAdaptShared = (p) => {
+  if (!p) return p;
+  const text = (...args) => p.text(...(args[0] === undefined ? ["body", ...args.slice(1)] : args));
+  const knownPath = (target) => {
+    if (typeof target === "string") return target;
+    const path = target?.path;
+    return typeof path === "string" ? path : undefined;
+  };
+  const screenshot = async (...args) => {
+    // Read the path the caller asked for once, before the SDK runs, so a later change to the options cannot alter it.
+    // A path getter that throws only means the path is unknown; the SDK still gets the original arguments.
+    let known;
+    try {
+      known = knownPath(args[0]);
+    } catch {
+      known = undefined;
+    }
+    let result;
+    try {
+      result = await p.screenshot(...args);
+    } catch (error) {
+      if (typeof args[0] === "string" || error?.code !== "ERR_INVALID_ARG_TYPE") throw error;
+      const path = known ?? "/tmp/ego-shared-tab-" + Date.now() + "-" + crypto.randomUUID() + ".png";
+      return (await p.screenshot(path)) ?? path;
+    }
+    return result ?? known ?? result;
+  };
+  return new Proxy(p, {
+    get: (target, key) => {
+      const value = Reflect.get(target, key);
+      // Proxy invariants: a non-configurable own property must be reported as is when it is a non-writable value or an
+      // accessor without a getter. Sealed but writable methods can still be adapted.
+      const own = Reflect.getOwnPropertyDescriptor(target, key);
+      if (own && !own.configurable && ("value" in own ? !own.writable : own.get === undefined)) return value;
+      if (key === "text" && typeof value === "function") return text;
+      if (key === "screenshot" && typeof value === "function") return screenshot;
+      if (key === "waitForTimeout" && typeof value !== "function") return __egoWait;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has: (target, key) => key === "waitForTimeout" || Reflect.has(target, key),
+  });
+};
 const __egoFindBound = async () => (await taskSpaces.list()).find((space) => space.id === __egoSpace.id);
 let __egoFinished;
 const task = {
@@ -137,7 +187,7 @@ const task = {
   useSharedUserTab: async (targetId, ...rest) => {
     const managed = await __egoBindManaged();
     if (typeof managed.useSharedUserTab !== "function") throw new Error("task.useSharedUserTab requires an ego app SDK with shared-tab support (ego 1.3.24+); the selected host lacks it.");
-    return __egoAddWait(await managed.useSharedUserTab(targetId, ...rest));
+    return __egoAdaptShared(await managed.useSharedUserTab(targetId, ...rest));
   },
   handOff: () => taskSpaces.handOff(__egoSpace.id),
   takeOver: async () => {

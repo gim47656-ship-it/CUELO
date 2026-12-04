@@ -1109,4 +1109,187 @@ describe("running app host and shared tab prelude", () => {
     const task = await run({});
     await expect(task.useSharedUserTab("T1")).rejects.toThrow(/shared-tab support/);
   });
+
+  // Mirrors the SDK SharedUserPage class seen in 12-04 home sessions (methods on the class, not the instance): text()
+  // rejects a missing selector and screenshot() passes its first argument to path.isAbsolute, so anything but a string
+  // throws ERR_INVALID_ARG_TYPE.
+  const typeError = () => Object.assign(new TypeError('The "path" argument must be of type string.'), { code: "ERR_INVALID_ARG_TYPE" });
+  class SharedUserPage {
+    id = "T1";
+    constructor(private calls: unknown[][], private saved: (path: string) => unknown) {}
+    async text(selector?: string) {
+      if (!selector) throw new Error("Expected a CSS selector.");
+      return `text of ${selector}`;
+    }
+    async screenshot(...args: unknown[]) {
+      this.calls.push(args);
+      if (typeof args[0] !== "string") throw typeError();
+      return this.saved(args[0]);
+    }
+  }
+  const sharedPage = (calls: unknown[][], saved: (path: string) => unknown = (path) => `saved:${path}`) => new SharedUserPage(calls, saved);
+
+  test("shared tab pages read the whole page when text() has no selector and keep later arguments", async () => {
+    const seen: unknown[][] = [];
+    const task = await run({ useSharedUserTab: async () => ({ text: async (...args: unknown[]) => { seen.push(args); return "ok"; } }) });
+    const shared = await task.useSharedUserTab("T1");
+    await shared.text();
+    await shared.text(undefined, 7);
+    await shared.text("main", 8);
+    expect(seen).toEqual([["body"], ["body", 7], ["main", 8]]);
+    const sdk = await (await run({ useSharedUserTab: async () => sharedPage([]) })).useSharedUserTab("T1");
+    expect(await sdk.text()).toBe("text of body");
+  });
+
+  test("a string screenshot the SDK saves without a result returns that path", async () => {
+    const calls: unknown[][] = [];
+    const task = await run({ useSharedUserTab: async () => sharedPage(calls, () => undefined) });
+    const shared = await task.useSharedUserTab("T1");
+    expect(await shared.screenshot("/tmp/b.png", 7)).toBe("/tmp/b.png");
+    expect(calls).toEqual([["/tmp/b.png", 7]]);
+  });
+
+  test("shared tab screenshots forward the original arguments, then retry once with a path string", async () => {
+    const calls: unknown[][] = [];
+    const task = await run({ useSharedUserTab: async () => sharedPage(calls) });
+    const shared = await task.useSharedUserTab("T1");
+    expect(await shared.screenshot({ path: "/tmp/a.png" })).toBe("saved:/tmp/a.png");
+    expect(await shared.screenshot("/tmp/b.png")).toBe("saved:/tmp/b.png");
+    const generated = await shared.screenshot();
+    expect(generated).toMatch(/^saved:\/tmp\/ego-shared-tab-\d+-[0-9a-f-]{36}\.png$/);
+    expect(calls).toEqual([[{ path: "/tmp/a.png" }], ["/tmp/a.png"], ["/tmp/b.png"], [], [generated.slice("saved:".length)]]);
+  });
+
+  test("a shared tab screenshot without an SDK result returns its own path, unique across calls and scripts", async () => {
+    const first = await (await run({ useSharedUserTab: async () => sharedPage([], () => undefined) })).useSharedUserTab("T1");
+    const second = await (await run({ useSharedUserTab: async () => sharedPage([], () => undefined) })).useSharedUserTab("T1");
+    const realNow = Date.now;
+    Date.now = () => 1234;
+    try {
+      const paths = await Promise.all([first.screenshot(), first.screenshot(), second.screenshot()]);
+      for (const path of paths) expect(path).toMatch(/^\/tmp\/ego-shared-tab-1234-[0-9a-f-]{36}\.png$/);
+      expect(new Set(paths).size).toBe(3);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("a string screenshot path the SDK rejects is not retried", async () => {
+    let count = 0;
+    const rejected = typeError();
+    const task = await run({ useSharedUserTab: async () => ({ screenshot: async () => { count += 1; throw rejected; } }) });
+    const shared = await task.useSharedUserTab("T1");
+    await expect(shared.screenshot("/tmp/b.png")).rejects.toBe(rejected);
+    expect(count).toBe(1);
+  });
+
+  test("the facade forwards fields, key listing, writes and freezing to the SDK page and adds the wait helper", async () => {
+    const page = sharedPage([]);
+    const task = await run({ useSharedUserTab: async () => page });
+    const shared = await task.useSharedUserTab("T1");
+    const other = await task.useSharedUserTab("T1");
+    expect([shared.id, { ...shared }.id, "waitForTimeout" in shared, "id" in shared]).toEqual(["T1", "T1", true, true]);
+    expect(Object.keys(shared)).toEqual(Object.keys(page));
+    shared.id = "T2";
+    expect([page.id, other.id]).toEqual(["T2", "T2"]);
+    Object.freeze(shared);
+    expect(Object.isFrozen(page)).toBe(true);
+    expect(await shared.text()).toBe("text of body");
+    expect(await shared.screenshot({ path: "/tmp/a.png" })).toBe("saved:/tmp/a.png");
+  });
+
+  test("listing keys does not read SDK getters", async () => {
+    const page = { get title() { throw new Error("not loaded"); } };
+    const shared = await (await run({ useSharedUserTab: async () => page })).useSharedUserTab("T1");
+    expect(Object.keys(shared)).toEqual(["title"]);
+  });
+
+  test("ordinary SDK methods stay bound to the SDK page and the wait fallback really waits", async () => {
+    const page = { info() { return this === page; } };
+    const shared = await (await run({ useSharedUserTab: async () => page })).useSharedUserTab("T1");
+    const { info } = shared;
+    expect(info()).toBe(true);
+    const started = performance.now();
+    await shared.waitForTimeout(30);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(25);
+  });
+
+  test("an SDK wait method is used, a setter-only locked wait is reported as is, and each read hits a getter once", async () => {
+    const page = { waitForTimeout() { return this === page ? "sdk wait" : "detached"; } };
+    const shared = await (await run({ useSharedUserTab: async () => page })).useSharedUserTab("T1");
+    const { waitForTimeout } = shared;
+    expect(waitForTimeout(1)).toBe("sdk wait");
+
+    const setterOnly = Object.defineProperty({}, "waitForTimeout", { set() {} });
+    const locked = await (await run({ useSharedUserTab: async () => setterOnly })).useSharedUserTab("T1");
+    expect(locked.waitForTimeout).toBeUndefined();
+
+    let reads = 0;
+    const counted = await (await run({ useSharedUserTab: async () => ({ get text() { reads += 1; return reads; } }) })).useSharedUserTab("T1");
+    expect([counted.text, reads]).toEqual([1, 1]);
+  });
+
+  test("a successful options screenshot without a result returns the path asked for at call time", async () => {
+    let saved: unknown;
+    const page = { async screenshot(options: { path: string }) { saved = options.path; return null; } };
+    const shared = await (await run({ useSharedUserTab: async () => page })).useSharedUserTab("T1");
+    const options = { path: "/tmp/a.png" };
+    const done = shared.screenshot(options);
+    options.path = "/tmp/b.png";
+    expect(await done).toBe("/tmp/a.png");
+    expect(saved).toBe("/tmp/a.png");
+  });
+
+  test("sealed but writable SDK methods are still adapted, and a throwing path getter does not block the SDK call", async () => {
+    const sealed = Object.seal({ text(selector?: string) { return selector; } });
+    const shared = await (await run({ useSharedUserTab: async () => sealed })).useSharedUserTab("T1");
+    expect(await shared.text()).toBe("body");
+
+    let calls = 0;
+    const page = { async screenshot() { calls += 1; return "ok"; } };
+    const adapted = await (await run({ useSharedUserTab: async () => page })).useSharedUserTab("T1");
+    expect(await adapted.screenshot({ get path(): string { throw new Error("path read"); } })).toBe("ok");
+    expect(calls).toBe(1);
+  });
+
+  test("frozen class instances are adapted, locked own methods are returned as is, reuse never retries twice", async () => {
+    const calls: unknown[][] = [];
+    const frozen = Object.freeze(sharedPage(calls));
+    const shared = await (await run({ useSharedUserTab: async () => frozen })).useSharedUserTab("T1");
+    expect(await shared.text()).toBe("text of body");
+    expect(await shared.screenshot({ path: "/tmp/a.png" })).toBe("saved:/tmp/a.png");
+    expect(typeof shared.waitForTimeout).toBe("function");
+
+    const ownText = async () => "own";
+    const lockedPage = Object.freeze({ text: ownText });
+    const locked = await (await run({ useSharedUserTab: async () => lockedPage })).useSharedUserTab("T1");
+    expect(locked.text).toBe(ownText);
+
+    let count = 0;
+    const rejecting = { screenshot: async () => { count += 1; throw typeError(); } };
+    const again = await run({ useSharedUserTab: async () => rejecting });
+    await again.useSharedUserTab("T1");
+    const reused = await again.useSharedUserTab("T1");
+    await expect(reused.screenshot({ path: "/tmp/a.png" })).rejects.toThrow(/must be of type string/);
+    expect(count).toBe(2);
+    expect(Object.keys(rejecting)).toEqual(["screenshot"]);
+  });
+
+  test("a {path} getter is read once per attempt for the retry", async () => {
+    const calls: unknown[][] = [];
+    const shared = await (await run({ useSharedUserTab: async () => sharedPage(calls) })).useSharedUserTab("T1");
+    let reads = 0;
+    expect(await shared.screenshot({ get path() { reads += 1; return "/tmp/g.png"; } })).toBe("saved:/tmp/g.png");
+    expect(calls[1]).toEqual(["/tmp/g.png"]);
+    expect(reads).toBe(1);
+  });
+
+  test("shared tab screenshot passes other SDK errors through after one call", async () => {
+    let count = 0;
+    const closed = new Error("tab closed");
+    const task = await run({ useSharedUserTab: async () => ({ screenshot: async () => { count += 1; throw closed; } }) });
+    const shared = await task.useSharedUserTab("T1");
+    await expect(shared.screenshot({ path: "/tmp/a.png" })).rejects.toBe(closed);
+    expect(count).toBe(1);
+  });
 });
