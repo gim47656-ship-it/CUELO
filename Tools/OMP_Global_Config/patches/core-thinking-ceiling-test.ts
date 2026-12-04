@@ -53,7 +53,7 @@ const model = registry.find("anthropic", "claude-opus-5-5");
 if (!model?.thinking?.efforts?.includes("max")) throw new Error(`Opus 5.5 effort 목록이 예상과 다르다: ${JSON.stringify(model?.thinking)}`);
 
 type Entry = { level: string | undefined; configured: string | undefined };
-function controls(options: { thinkingLevel?: string; thinkingLevelCeiling?: string }) {
+function controls(options: { thinkingLevel?: string; thinkingLevelCeiling?: string | ((candidate: typeof model) => string) }) {
 	const entries: Entry[] = [];
 	const wire: { effort?: unknown } = {};
 	const host = {
@@ -133,6 +133,27 @@ if (hasSetter) {
 	check("[10] spawn 상한 아래로는 좁힐 수 있다", s.c.thinkingLevel === "low" && s.c.thinkingLevelCeiling === "low", `${s.c.thinkingLevel}/${s.c.thinkingLevelCeiling}`);
 	s.c.setThinkingLevelCeiling(undefined);
 	check("[11] 좁힌 상한을 지우면 spawn 상한까지만 돌아간다", s.c.thinkingLevel === "medium", String(s.c.thinkingLevel));
+
+	const { taskEffortCeiling } = await import(`${CORE}/task/settings.ts`);
+	if (typeof taskEffortCeiling === "function") {
+		const spawnSettings = createSettingsTestScope(key => ({
+			"task.maxEffort": "high",
+			"task.maxEffortByModel": { "anthropic/claude-opus-5-5": "medium" },
+		} as Record<string, unknown>)[key]);
+		const perModel = controls({ thinkingLevel: "auto", thinkingLevelCeiling: taskEffortCeiling(spawnSettings) });
+		const fallback = { ...model, id: "fixture-fallback" };
+		perModel.c.setThinkingLevelCeiling("xhigh");
+		await autoTurn(perModel.c);
+		check("[per-model 1] spawn high, Opus medium, user xhigh: active medium, fallback high",
+			perModel.c.thinkingLevel === "medium" && perModel.c.thinkingLevelCeiling === "medium" &&
+			perModel.c.thinkingLevelCeilingFor(fallback) === "high");
+		perModel.c.setThinkingLevelCeiling("low");
+		check("[per-model 2] user low narrows both models to low",
+			perModel.c.thinkingLevel === "low" && perModel.c.thinkingLevelCeilingFor(fallback) === "low");
+		perModel.c.setThinkingLevelCeiling(undefined);
+		check("[per-model 3] clearing the user cap restores each model's spawn cap",
+			perModel.c.thinkingLevel === "medium" && perModel.c.thinkingLevelCeilingFor(fallback) === "high");
+	}
 
 	// 직접 고른 level은 상한으로 잘리기만 한다.
 	const f = controls({ thinkingLevel: "high" });

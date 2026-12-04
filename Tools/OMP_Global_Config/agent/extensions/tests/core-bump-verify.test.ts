@@ -111,7 +111,7 @@ function fixture() {
 		writeFileSync(path, text);
 	};
 	put("package.json", JSON.stringify({ name: "verify-fixture", version: "1.0.0" }));
-	for (const file of [verifyPath, `${patches}/core-bump-state.ts`]) {
+	for (const file of [verifyPath, `${patches}/core-bump-state.ts`, `${patches}/core-memory-baseline.mjs`]) {
 		mkdirSync(join(root, dirname(file)), { recursive: true });
 		copyFileSync(resolve(import.meta.dir, "../../../../../", file), join(root, file));
 	}
@@ -122,8 +122,19 @@ function fixture() {
 	}
 	put("node_modules/@oh-my-pi/pi-coding-agent/package.json", JSON.stringify({ version: next }));
 	put(`${patches}/apply-core-patch.mjs`, 'console.log("  applied   fixture");');
+	// An inherited GIT_DIR or index would redirect Git in the fixture and in the verifier it starts to the caller's repository.
+	const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+	const git = (...args: string[]) => {
+		const result = Bun.spawnSync(["git", ...args], { cwd: root, env: gitEnv });
+		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+		return result.stdout.toString().trim();
+	};
+	git("init", "-q");
+	git("add", "--", `${patches}/apply-core-patch.mjs`);
+	const base = git("write-tree");
 	put(`${patches}/apply-core-patch-cli-test.ts`, "");
 	put(`${patches}/core-patch-test.ts`, 'console.log("PASS  사용자 셸 PTY");');
+	put(`${patches}/core-anthropic-cache-ttl-test.ts`, "");
 	put(`${patches}/validate-harness-policy.mjs`, "");
 	put(`${patches}/build-agents.mjs`, "");
 	put("bin/ci-local.mjs", "");
@@ -132,8 +143,9 @@ function fixture() {
 		put(`Tools/CUELO_Setup/files/${file}`, "");
 	}
 	const start = (name: string, stages: string, ...args: string[]) => Bun.spawn(
-		[process.execPath, verifyPath, "--old", old, "--new", next, "--stages", stages, "--cache", "cache", "--json", name, ...args],
-		{ cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" },
+		[process.execPath, verifyPath, "--old", old, "--new", next, "--stages", stages, "--cache", "cache", "--json", name,
+			...(stages.split(",").includes("roundtrip") ? ["--base", base] : []), ...args],
+		{ cwd: root, env: { ...gitEnv, HOME: root }, stdout: "pipe", stderr: "pipe" },
 	);
 	const report = (name: string) => JSON.parse(readFileSync(join(root, name), "utf8"));
 	const collect = async (proc: ReturnType<typeof start>) => {
@@ -152,6 +164,8 @@ test("partial and full verification emit different next actions and never overwr
 	try {
 		const one = await f.run("one.json", "roundtrip,sdk");
 		expect(one.code).toBe(0);
+		expect(one.stdout).toMatch(/PASS old patch identity \([0-9a-f]+, 19\.3\.0\): patched trees are byte-identical/);
+		expect(one.report.stages[0].commands.some(({ name }: { name: string }) => name === "old-patch-identity-diff")).toBe(true);
 		expect(one.report.verdict).toBe("partial-pass");
 		expect(one.report.state).toBe("READY");
 		expect(one.stdout).toMatch(/STATE READY: remaining stages: core-matrix, app\nNEXT .*--stages core-matrix,app\n$/);

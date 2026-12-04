@@ -32270,6 +32270,194 @@ EDITS.push(
 	},
 );
 
+// 19.4.3: keep 19.4.2 candidates intact while adapting to per-model effort,
+// Python settings-aware probes, and the rebuilt standalone bundle.
+{
+	const entryFor = (index, file, marker) => {
+		const entry = EDITS[index];
+		if (!entry || entry.file !== file || !entry.marker.startsWith(marker)) throw new Error(`19.4.3 entry moved: ${index}`);
+		return entry;
+	};
+	const alternate = (entry, discriminator, anchor, patched = anchor) => {
+		const file = entry.file;
+		for (const old of [entry, ...(entry.alternates ?? [])]) {
+			if (old.file === file) old.excludes = [...[old.excludes ?? []].flat(), discriminator];
+		}
+		(entry.alternates ??= []).push({ file, requires: discriminator, anchor, patched, marker: patched });
+	};
+	const swap = (text, from, to) => {
+		if (text.split(from).length !== 2) throw new Error(`19.4.3 anchor: ${JSON.stringify(from)}`);
+		return text.replace(from, () => to);
+	};
+	const vendorDisplay = 'const requestedDisplay = options?.thinkingDisplay ?? "summarized";';
+	alternate(entryFor(274, "../pi-ai/src/providers/anthropic.ts", "display?: AnthropicThinkingDisplay"),
+		vendorDisplay, vendorDisplay);
+	const wireDisplay = 'export type ThinkingDisplay = "summarized" | "omitted" | "updates";';
+	alternate(entryFor(277, "../pi-ai/src/providers/anthropic-wire.ts", 'display?: "summarized" | "omitted" | "updates";'),
+		wireDisplay, wireDisplay);
+	// The type and planner no-ops above leave the HANSE request gate,
+	// beta header, and render/replay stream handling in place.
+
+	const controls = "src/session/model-controls.ts";
+	const modelCeiling = "thinkingLevelCeilingFor(model: Model | undefined): Effort | undefined {";
+	const ceiling406 = entryFor(406, controls, "\t\tconst effort =");
+	const rawCeiling = "this.#thinkingLevelCeiling";
+	const resolveCeiling = "this.thinkingLevelCeilingFor(model)";
+	alternate(ceiling406, modelCeiling, swap(ceiling406.anchor, rawCeiling, resolveCeiling), swap(ceiling406.patched, rawCeiling, resolveCeiling));
+	const fields = entryFor(490, controls, "readonly #spawnThinkingLevelCeiling:");
+	const ceilingField = swap(fields.anchor, "Effort | undefined;", "ThinkingLevelCeiling | undefined;");
+	alternate(fields, modelCeiling, ceilingField, `${ceilingField}
+	/** CUELO: the user cap can only lower the per-model spawn cap. */
+	#userThinkingLevelCeiling: Effort | undefined;
+	/** CUELO: auto's last resolution before the ceiling, so a raised ceiling can restore it. */
+	#autoUncappedLevel: Effort | undefined;`);
+	const ctor = entryFor(491, controls, "this.#spawnThinkingLevelCeiling =");
+	alternate(ctor, modelCeiling, ctor.anchor);
+	const setter = entryFor(492, controls, "setThinkingLevelCeiling(");
+	const resolver = `	/** Hard per-session effort ceiling on \`model\`; every thinking-level change is clamped to the active model's. */
+	${modelCeiling}
+		return effortCeilingFor(this.#thinkingLevelCeiling, model);
+	}
+`;
+	const cappedResolver = swap(resolver, "return effortCeilingFor(this.#thinkingLevelCeiling, model);", `const spawn = effortCeilingFor(this.#thinkingLevelCeiling, model);
+		const user = this.#userThinkingLevelCeiling;
+		return user !== undefined &&
+			(spawn === undefined || THINKING_EFFORTS.indexOf(user) < THINKING_EFFORTS.indexOf(spawn))
+			? user
+			: spawn;`);
+	const newSetter = swap(setter.patched.slice(setter.anchor.length), `		const spawn = this.#spawnThinkingLevelCeiling;
+		this.#thinkingLevelCeiling =
+			ceiling !== undefined &&
+			(spawn === undefined || THINKING_EFFORTS.indexOf(ceiling) < THINKING_EFFORTS.indexOf(spawn))
+				? ceiling
+				: spawn;
+		const model = this.#model;`, `		this.#userThinkingLevelCeiling = ceiling;
+		const model = this.#model;
+		const effective = this.thinkingLevelCeilingFor(model);`).replaceAll(rawCeiling, "effective");
+	alternate(setter, modelCeiling, resolver, `${cappedResolver}
+	get thinkingLevelCeiling(): Effort | undefined {
+		return this.thinkingLevelCeilingFor(this.#model);
+	}
+${newSetter}`);
+	// Patches whose upstream anchors still match must also resolve the cap before
+	// comparing/logging it or using it on a different model.
+	for (const [index, marker, model, count] of [
+		[784, "\t\t// CUELO: Auto 판정 기록", "model", 1],
+		[1102, "async #judgeAnswerOnly(", "target", 1],
+		[1110, "// Before the first verdict, expose the profile's initial value without settling Auto.", "model", 1],
+		[1111, "#effortRevision = 0;", "model", 3],
+	]) {
+		const entry = EDITS[index];
+		if (entry?.file !== controls || !entry.marker.includes(marker) || entry.patched.split(rawCeiling).length !== count + 1) {
+			throw new Error(`19.4.3 effort entry moved: ${index}`);
+		}
+		alternate(entry, modelCeiling, entry.anchor, entry.patched.replaceAll(rawCeiling, `this.thinkingLevelCeilingFor(${model})`));
+	}
+	const recovery = entryFor(1105, "src/session/agent-session.ts", "\t\t\tthinkingLevelCeiling:");
+	const oldRecovery = "() => this.#models.thinkingLevelCeiling";
+	const newRecovery = "model => this.#models.thinkingLevelCeilingFor(model)";
+	alternate(recovery, newRecovery, swap(recovery.anchor, oldRecovery, newRecovery), swap(recovery.patched, oldRecovery, newRecovery));
+
+	const catalog = entryFor(488, "../pi-catalog/src/compat/rules.json", '{"source":"classes/anthropic.kdl:139"');
+	const oldCatalog = catalog.alternates.find(candidate => candidate.anchor.startsWith('{"source":"classes/anthropic.kdl:369"'));
+	if (!oldCatalog) throw new Error("19.4.3 Opus catalog candidate missing");
+	const catalogAnchor = swap(swap(oldCatalog.anchor, "classes/anthropic.kdl:369", "classes/anthropic.kdl:378"),
+		'"supportsThinkingBindingControls":true', '"supportsThinkingBindingControls":true,"supportsThinkingDisplayUpdates":true');
+	alternate(catalog, catalogAnchor, catalogAnchor);
+	const todo = entryFor(853, "src/prompts/tools/todo.md", "Verbatim tasks, NEVER IDs;");
+	const todoAnchor = "`task` is a task's verbatim text string (or array of them), NEVER a list index (1) or generated ID (task-1). Unique, stable task/phase names; lost text: view, NEVER guess.";
+	alternate(todo, "NEVER a list index (1) or generated ID (task-1)", todoAnchor,
+		"Verbatim task text (or array), NEVER a list index (1) or generated ID (task-1). Stable unique names. Lost text: view, NEVER guess.");
+	const irc = entryFor(903, "src/prompts/internal-urls/agent.md", "agent://<id>[/key/index]: latest output/status;");
+	const messaging = "{% if messaging %}; write = message{% if not subagent %}, agent://all broadcast only{% endif %}{% endif %}";
+	const ircAnchor = `agent://<id>: latest completed output (status + progress while unpublished); nested IDs dotted, /key/index JSON path${messaging}.`;
+	alternate(irc, "{% if crossInstanceAgents and messaging %}", ircAnchor,
+		"agent://<id>[/key/index]: latest output/status; dotted child IDs{% if messaging %}; write=message{% if not subagent %}, all=broadcast{% endif %}{% endif %}.");
+
+	const pyIndex = entryFor(1192, "src/eval/py/index.ts", "checkPythonKernelAvailability(");
+	const pyIndexAnchor = `checkPythonKernelAvailability(session.cwd, readInterpreterSetting(session), {
+			...opts,
+			settings: session.settings,
+		})`;
+	alternate(pyIndex, "settings: session.settings,", pyIndexAnchor,
+		swap(pyIndexAnchor, "settings: session.settings,", "settings: session.settings,\n\t\t\tscopeSession: session,"));
+	const pyExec = entryFor(1193, "src/eval/py/executor.ts", "checkPythonKernelAvailability(");
+	const pyExecAnchor = "checkPythonKernelAvailability(cwd, options.interpreter, { settings: options.settings }),";
+	alternate(pyExec, "settings: options.settings", pyExecAnchor,
+		swap(pyExecAnchor, "settings: options.settings", "settings: options.settings, scopeSession: options.toolSession"));
+	const pyKernel = entryFor(1194, "src/eval/py/kernel.ts", "\t\t\toptions.interpreter,");
+	const pyKernelAnchor = "\t\t\toptions.interpreter,\n\t\t\t{ settings },\n\t\t);";
+	alternate(pyKernel, "const baseEnv = settingsPythonEnv(settings);", pyKernelAnchor,
+		swap(pyKernelAnchor, "{ settings }", "{ settings, scopeSession: options.toolSession }"));
+
+	const cli = "dist/cli.js";
+	const cliGate = "function hOn(e,t){return jFs(e,t,!1)}";
+	const oldCliGate = "function o0n(e,t){return QLs(e,t,!1)}";
+	const bundle = (index, marker, anchor, patched) => alternate(entryFor(index, cli, marker), cliGate, anchor, patched);
+	const carryBundle = (index, marker) => {
+		const entry = entryFor(index, cli, marker);
+		const prior = entry.alternates.find(candidate => candidate.requires === oldCliGate);
+		if (!prior) throw new Error(`19.4.3 bundle baseline missing: ${index}`);
+		alternate(entry, cliGate, prior.anchor, prior.patched);
+	};
+	// The four autoports reproduce the old patch delta against the new bundle.
+	const advisor = 'if(!c.endsWith(".jsonl")||a.includes(".bak")||!r.includeAdvisors&&Eoe(c))continue';
+	alternate(entryFor(497, cli, 'if(!o.endsWith(".jsonl")'), advisor, advisor);
+	const autoGate = '`);r.push("USAGE"),r.push(`  ${rfr(e,t,n)}';
+	for (const [index, marker, anchor, patched] of [
+		[1239, 'optionsArg("sh",', 'ionsArg("sh", rest[0], rest.slice(1), ["timeout"], "{ timeout }")',
+			'ionsArg("sh", rest[0], rest.slice(1), ["cwd", "timeout"], "{ cwd, timeout }")'],
+		[1240, "def sh(command:", "mmand: str, timeout: float | None = None) -> str:",
+			"mmand: str, timeout: float | None = None, *, cwd: str | Path | None = None) -> str:"],
+		[1241, '        args = {"command": command}', ' args = {"command": command}\n        if timeout is not None:',
+			' args = {"command": command}\n        if cwd is not None:\n            args["cwd"] = str(cwd)\n        if timeout is not None:'],
+	]) alternate(entryFor(index, cli, marker), autoGate, anchor, patched);
+
+	for (const [index, marker, anchor] of [
+		[1231, "z2a=G(", 'hgl=z({command:z("string"),'],
+		[1232, "K2a=G(", 'ggl=z({command:"string",'],
+		[1233, "v9u=G(", 'Gjp=z({command:"string",'],
+		[1234, "T9u=G(", 'qjp=z({command:"string",'],
+	]) bundle(index, marker, anchor, `${anchor}"cwd?":"string",`);
+	carryBundle(1235, "{command:t,timeout:n,cwd:__cueloCwd");
+	const bashRun = "m=this.#l(e),h=vd(u,c,a===!0?Z2:RA.exec);if(h)await h;let g,y=kQe(p),";
+	bundle(1236, "m=this.#i(e),h=", bashRun, swap(bashRun, "let g,y=kQe(p)", "let g=rst(__cueloCwd),y=g===void 0?kQe(p):null"));
+	carryBundle(1237, "let{command:n,timeout:r,cwd:__cueloCwd}");
+	bundle(1238, "await G0(n,", "m=await TO(n,{cwd:o.cwd,env:{...vO(",
+		"m=await TO(n,{cwd:__cueloCwd?hOn(__cueloCwd,o.cwd):o.cwd,env:{...vO(");
+	carryBundle(1242, "Each call starts in the session cwd");
+	carryBundle(1243, "sh(command, timeout?, *, cwd?);");
+	carryBundle(1244, "sh(command, timeout?, *, cwd?)");
+	carryBundle(1245, "await sh(command, { cwd?, timeout? })");
+	bundle(1246, "function XG(", 'function a7(e){return`[exit code ${e}]`}', 'function a7(e){return`Command exited with code ${e}`}');
+	bundle(1247, 'if(o)s.push("",XG(r));', 'if(o&&!l?.text?.startsWith("[exit code "))c.push("",a7(r));', 'if(o)c.push("",a7(r));');
+
+	const selected = "wT=Ipt(wT,mR);";
+	bundle(1262, "Mv=dit(Mv,jk);", selected, `${selected}
+let __cueloToolBaseline=wT,__cueloToolCeiling=new Set(__cueloToolBaseline),__cueloSavedTools=Ke==="main"?Ze.getCueloToolSelection():void 0,__cueloRequestedTools=Ke==="main"&&!or&&e.toolNames!==void 0&&!e.mountedToolNames?.length?qg(e.toolNames):void 0,__cueloChooseTools=__cueloRequestedTools!==void 0&&__cueloRequestedTools.every(e=>Yo.has(e)),__cueloSelectedTools;
+if(__cueloChooseTools){if(__cueloRequestedTools.length===0)wT=[];__cueloSelectedTools=wT.filter(e=>__cueloRequestedTools.includes(e))}else if(__cueloSavedTools!==void 0){let e=new Set(__cueloSavedTools);wT=wT.filter(t=>e.has(t));__cueloSelectedTools=wT}
+`);
+	const ready = "}),nr=!0,e.deferHintCompression!==!0)je.startHintCompression();";
+	bundle(1263, "}),cn=!0,e.deferHintCompression", ready, `${ready}
+je.cueloToolBaseline=__cueloToolBaseline;je.cueloToolCeiling=__cueloToolCeiling;
+if(__cueloChooseTools)await Ze.setCueloToolSelection(__cueloSelectedTools);
+`);
+	const transition = "let a=this.sessionManager.captureState(),l=this.#Ot,c=this.#xe.beginSessionTransition()";
+	bundle(1264, "let __cueloPreviousTools=", transition, `let __cueloPreviousTools=this.sessionManager.getCueloToolSelection();${transition}`);
+	const finish = "if(this.#xe.finishSessionTransition(c,!0),this.#cs(p),";
+	bundle(1265, "{\nlet e=this.sessionManager.getCueloToolSelection();", finish, `{
+let e=this.sessionManager.getCueloToolSelection();
+if(e!==void 0||__cueloPreviousTools!==void 0)await this.setActiveToolsByName((e??this.cueloToolBaseline??[]).filter(e=>this.cueloToolCeiling?.has(e)!==!1&&this.getToolByName(e)!==void 0));
+}
+${finish}`);
+	bundle(1266, "{added:br,removed:Rn,", "{added:dr,removed:hn,toolCommands:Lr.toolCommands}",
+		"{added:dr,removed:hn,toolCommands:Lr.toolCommands,cueloToolBaseline:__cueloToolBaseline,cueloToolCeiling:__cueloToolCeiling}");
+	bundle(1267, "await this.#Te(", "await this.#Re([...n],e)})}refreshBaseSystemPrompt(e){",
+		"await this.#Re([...n],e);let b=r.cueloToolBaseline,c=r.cueloToolCeiling;if(b&&c){for(let i of r.removed){c.delete(i);let j=b.indexOf(i);if(j!==-1)b.splice(j,1)}for(let{name:i,activate:s}of r.added)if(s&&this.#a.has(i)){c.add(i);if(!b.includes(i))b.push(i)}}})}refreshBaseSystemPrompt(e){");
+	carryBundle(1280, "get#n(){return this.session.mcpManager");
+	bundle(1282, "let o=c8n", "let o=t||this.#t&&n>0?LQn:0,i=Eyp(", "let o=LQn/*CUELO wait top*/,i=Eyp(");
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

@@ -5,6 +5,7 @@ import { constants, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, m
 import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { printState, type BumpState, type Next } from "./core-bump-state";
+import { readMemoryBaseline } from "./core-memory-baseline.mjs";
 
 const root = resolve(import.meta.dir, "../../..");
 const harnessPath = "Tools/OMP_Global_Config";
@@ -16,9 +17,10 @@ const scopePath = "node_modules/@oh-my-pi";
 const codingAgent = "pi-coding-agent";
 const installedCore = join(root, scopePath, codingAgent);
 const packages = [codingAgent, "pi-ai", "pi-tui", "pi-utils", "pi-agent-core", "omptype", "pi-wire", "omp-stats", "pi-catalog", "pi-mnemopi", "pi-natives", "snapcompact"];
+const bothTargetTests = new Set(["core-anthropic-cache-ttl-test.ts"]);
 const stages = ["roundtrip", "core-matrix", "sdk", "app"] as const;
 type Stage = typeof stages[number];
-const usage = `Usage: bun ${harnessPath}/patches/core-bump-verify.ts --old <version> --new <version> [--live-copy] [--stages ${stages.join(",")}] [--json <path>]\nOptions: --cache <path> (default: CUELO_CORE_CACHE or /tmp/cuelo-core-cache), --jobs <count> (default: available CPUs), --test-file <path> (focused matrix only; requires --stages core-matrix).`;
+const usage = `Usage: bun ${harnessPath}/patches/core-bump-verify.ts --old <version> --new <version> [--base <rev>] [--live-copy] [--stages ${stages.join(",")}] [--json <path>]\nOptions: --base <rev> (old patch revision for roundtrip; default: HEAD), --cache <path> (default: CUELO_CORE_CACHE or /tmp/cuelo-core-cache), --jobs <count> (default: available CPUs), --test-file <path> (focused matrix only; requires --stages core-matrix).`;
 
 function parseArgs(args: string[]) {
 	const values = new Map<string, string>();
@@ -29,7 +31,7 @@ function parseArgs(args: string[]) {
 			liveCopy = true;
 			continue;
 		}
-		if (!["--old", "--new", "--stages", "--json", "--cache", "--jobs", "--test-file"].includes(flag) || values.has(flag)) {
+		if (!["--old", "--new", "--base", "--stages", "--json", "--cache", "--jobs", "--test-file"].includes(flag) || values.has(flag)) {
 			throw new Error(`Unexpected option: ${flag}`);
 		}
 		const value = args[++i];
@@ -49,7 +51,7 @@ function parseArgs(args: string[]) {
 	if (testFile && values.get("--stages") !== "core-matrix") throw new Error("--test-file requires --stages core-matrix");
 	const jobs = Number(values.get("--jobs") ?? availableParallelism());
 	if (!Number.isSafeInteger(jobs) || jobs < 1) throw new Error("--jobs requires a positive integer");
-	return { old: version("--old"), next: version("--new"), selected, liveCopy, testFile: testFile && resolve(testFile), jobs,
+	return { old: version("--old"), next: version("--new"), base: values.get("--base") ?? "HEAD", selected, liveCopy, testFile: testFile && resolve(testFile), jobs,
 		json: values.get("--json"), cache: resolve(values.get("--cache") ?? process.env.CUELO_CORE_CACHE ?? "/tmp/cuelo-core-cache") };
 }
 
@@ -250,10 +252,10 @@ class Verification {
 		if (actual !== this.options.next) throw new PreconditionError(`Installed core is ${actual ?? "missing"}, expected ${this.options.next} at ${installedCore}. Install the pinned dependencies and run bun run --shell=bun prepare:source.`);
 	}
 
-	private async patchRun(label: string, target: string, operation: string, home: string, allowLegacy = false): Promise<void> {
+	private async patchRun(label: string, target: string, operation: string, home: string, allowLegacy = false, script = patch): Promise<void> {
 		const name = `${label}-${operation}`;
 		const option = operation === "revert" ? "--revert" : operation.endsWith("check") ? "--check" : undefined;
-		const outcome = await this.run(name, [process.execPath, patch, ...(option ? [option] : [])], root, this.isolated(home, { OMP_CORE_PATCH_TARGET: target }));
+		const outcome = await this.run(name, [process.execPath, script, ...(option ? [option] : [])], script === patch ? root : dirname(script), this.isolated(home, { OMP_CORE_PATCH_TARGET: target }));
 		const statuses = [...logText(outcome).matchAll(/^  (applied|appliable|legacy|anchor-lost|ambiguous|missing-file) +/gm)].map(match => match[1]);
 		const unresolved = statuses.filter(status => status === "anchor-lost" || status === "ambiguous" || status === "missing-file");
 		if (unresolved.length) throw new StageError({ name, outcome, detail: `${unresolved.length} unresolved patch entries; see full log` });
@@ -286,6 +288,21 @@ class Verification {
 		await this.checked(`${name}-omp-stats`, ["diff", "-rq", "--exclude=node_modules", join(pristine, "omp-stats"), join(work, "omp-stats")], root, env);
 	}
 
+	private async compareOldPatch(original: string, working: string) {
+		const base = this.options.base;
+		const previous = await this.checked("old-patch-base", ["git", "show", "--no-textconv", "--end-of-options", `${base}:${relative(root, patch)}`]);
+		const bytes = readFileSync(previous.log);
+		const previousDir = join(this.scratch, "previous-patches");
+		const previousPatch = join(previousDir, basename(patch));
+		const previousTarget = join(this.scratch, "old-base");
+		await this.checked("old-patch-base-scripts", ["cp", "-aL", "--reflink=auto", patches, previousDir]);
+		writeFileSync(previousPatch, bytes);
+		await this.checked("old-patch-base-copy", ["cp", "-aL", "--reflink=auto", original, previousTarget]);
+		await this.patchRun("old-base", join(previousTarget, codingAgent), "apply", "old-base", false, previousPatch);
+		await this.checked("old-patch-identity-diff", ["diff", "-rq", previousTarget, working], root, { ...this.env, LC_ALL: "C" });
+		console.log(`PASS old patch identity (${base}, ${this.options.old}): patched trees are byte-identical`);
+	}
+
 	private async roundtrip() {
 		const targets = [
 			{ label: "old", original: this.pristine(this.options.old), version: this.options.old },
@@ -313,7 +330,10 @@ class Verification {
 					await this.patchRun(label, target, "reapply", label);
 					await this.patchRun(label, target, "recheck", label);
 				}
-				if (label === "old") this.oldRoundtrip = work;
+				if (label === "old") {
+					await this.compareOldPatch(original, work);
+					this.oldRoundtrip = work;
+				}
 				clean++;
 			} catch (error) {
 				this.record(error, `${label} ${version}`);
@@ -322,27 +342,35 @@ class Verification {
 		this.current.counts = `${clean}/${targets.length} clean (${targets.map(({ label, version }) => `${label}=${version}`).join(", ")})`;
 	}
 
-	private async oldFixture(needsRepoTests: boolean): Promise<{ checkout: string; target: string; backup: string }> {
-		const version = this.options.old;
-		const backup = join(this.pristine(version), codingAgent);
-		const checkout = join(this.scratch, "baseline");
+	private async fixtureDependencies(label: string, version: string, sdkSource?: string): Promise<string> {
+		const checkout = join(this.scratch, label);
 		const scope = join(checkout, scopePath);
-		const target = join(scope, codingAgent);
 		const native = `pi-natives-${process.platform}-${process.arch}`;
 		const ciCache = join(process.env.XDG_CACHE_HOME || join(this.userHome, ".cache"), `cuelo-ci-local/pristine/${process.platform}-${process.arch}-${version}`);
-		if (this.packageVersion(join(ciCache, scopePath, codingAgent)) === version && this.packageVersion(join(ciCache, scopePath, native)) === version) {
-			await this.checked("baseline-dependencies-copy", ["cp", "-aL", "--reflink=auto", ciCache, checkout]);
+		if (sdkSource && this.packageVersion(join(ciCache, scopePath, codingAgent)) === version && this.packageVersion(join(ciCache, scopePath, native)) === version) {
+			await this.checked(`${label}-dependencies-copy`, ["cp", "-aL", "--reflink=auto", ciCache, checkout]);
 		} else {
 			mkdirSync(checkout);
 			writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "core-bump-baseline", private: true,
 				dependencies: Object.fromEntries(packages.map(pkg => [`@oh-my-pi/${pkg}`, version])) }));
-			await this.checked("baseline-dependencies-install", ["bun", "install", "--backend=copyfile", "--ignore-scripts"], checkout,
-				this.isolated("old-dependencies"));
+			await this.checked(`${label}-dependencies-install`, ["bun", "install", "--backend=copyfile", "--ignore-scripts"], checkout,
+				this.isolated(`${label}-dependencies`));
 		}
-		// Use the exact shared npm artifacts (or their verified roundtrip output), not any cached SDK edits.
 		if (realpathSync(scope) !== scope) throw new Error(`Baseline packages must be a physical scratch copy: ${scope}`);
-		for (const pkg of packages) rmSync(join(scope, pkg), { recursive: true, force: true });
-		await this.checked("baseline-sdk-copy", ["cp", "-aL", "--reflink=auto", `${this.oldRoundtrip ?? dirname(backup)}/.`, scope]);
+		if (sdkSource) {
+			// Keep support dependencies, but use pinned SDK bytes (or the verified roundtrip).
+			for (const pkg of packages) rmSync(join(scope, pkg), { recursive: true, force: true });
+			await this.checked(`${label}-sdk-copy`, ["cp", "-aL", "--reflink=auto", `${sdkSource}/.`, scope]);
+		}
+		return checkout;
+	}
+
+	private async oldFixture(needsRepoTests: boolean): Promise<{ checkout: string; target: string; backup: string }> {
+		const version = this.options.old;
+		const backup = join(this.pristine(version), codingAgent);
+		const checkout = await this.fixtureDependencies("baseline", version, this.oldRoundtrip ?? dirname(backup));
+		const scope = join(checkout, scopePath);
+		const target = join(scope, codingAgent);
 		if (!this.oldRoundtrip) await this.patchRun("baseline", target, "apply", "baseline-patch");
 		await this.patchRun("baseline", target, "check", "baseline-patch");
 		mkdirSync(join(checkout, harnessPath), { recursive: true });
@@ -370,23 +398,50 @@ class Verification {
 		}
 		const files = testFile ? [testFile] : readdirSync(patches).filter(file => /^core-.*-test\.ts$/.test(file)).sort().map(file => join(patches, file));
 		if (!files.length) throw new Error(`No core-*-test.ts files in ${patches}`);
+		if (!testFile) {
+			const missing = [...bothTargetTests].filter(name => !files.some(file => basename(file) === name));
+			if (missing.length) throw new Error(`Required both-target test missing from ${patches}: ${missing.join(", ")}`);
+		}
 		const cliTest = join(patches, "apply-core-patch-cli-test.ts");
 		// Start the longest test first, without changing the report order.
 		const work = testFile ? files : [cliTest, ...files];
-		const needsMemoryBaseline = work.some(file => basename(file) === "core-memory-hypothesis-recall-test.ts");
-		let baseline: Awaited<ReturnType<Verification["oldFixture"]>> | undefined;
-		if (needsMemoryBaseline) {
-			try { baseline = await this.oldFixture(true); }
-			catch (error) { this.record(error, "old baseline unavailable"); }
+		const memoryTest = "core-memory-hypothesis-recall-test.ts";
+		let memoryScope: string | undefined;
+		if (work.some(file => basename(file) === memoryTest)) {
+			try {
+				// This test upgrades from a pinned historical revision, not the previous core.
+				const historical = readMemoryBaseline(root);
+				if (!historical) throw new Error("No pinned historical memory baseline");
+				{
+					const cached = join(this.options.cache, historical.version, "pristine", scopePath);
+					// Without survey artifacts, install the exact versions in a fresh checkout.
+					const checkout = await this.fixtureDependencies("memory-baseline", historical.version,
+						existsSync(cached) ? this.pristine(historical.version) : undefined);
+					const scope = join(checkout, scopePath);
+					const target = join(scope, codingAgent);
+					await this.patchRun("memory-baseline", target, "apply", "memory-baseline");
+					await this.patchRun("memory-baseline", target, "check", "memory-baseline");
+					memoryScope = scope;
+				}
+			} catch (error) {
+				const failure = error instanceof StageError ? error.failure : undefined;
+				this.current.failures.push({
+					name: "historical memory baseline unavailable", outcome: failure?.outcome,
+					detail: failure ? `${failure.name}${failure.detail ? `: ${failure.detail}` : ""}` : error instanceof Error ? error.message : String(error),
+				});
+			}
 		}
-		const runTest = (file: string, phase: string, target: string, pristine: string, cwd = root) => {
+		const runTest = (file: string, phase: string, target: string, pristine: string, cwd = root, gitDir?: string) => {
 			const name = `${phase}-${basename(file, ".ts")}`;
 			const deadline = file === cliTest ? "300s"
 				: /\/core-(?:patch|memory-hypothesis-recall|sealed-seat-rows)-test\.ts$/.test(file) ? "90s" : "45s";
 			return this.run(name, ["timeout", "--kill-after=5s", deadline, "bun", "run", file], cwd,
 				this.isolated(name, {
 					OMP_CORE_PATCH_TARGET: target, OMP_CORE_PATCH_BACKUP: pristine, NODE_PATH: dirname(dirname(target)),
-					...(baseline && basename(file) === "core-memory-hypothesis-recall-test.ts" ? { CUELO_MEMORY_BASELINE_SCOPE: dirname(baseline.target) } : {}),
+					...(basename(file) === memoryTest ? {
+						...(memoryScope ? { CUELO_MEMORY_BASELINE_SCOPE: memoryScope } : {}),
+						...(gitDir ? { GIT_DIR: gitDir } : {}),
+					} : {}),
 				}));
 		};
 		const initial = await runPool(work, this.options.jobs, file => runTest(file, "parallel", installedCore, backup));
@@ -398,18 +453,21 @@ class Verification {
 		if (!testFile && (!corePatch || !logText(corePatch.outcome).includes("PASS  사용자 셸 PTY"))) {
 			this.current.failures.push({ name: "user-shell PTY sentinel", outcome: corePatch?.outcome, detail: "Required CI PTY check did not pass" });
 		}
-		const comparable = stable.filter(({ file, outcome }) => file !== cliTest && testFailure(outcome));
+		const comparable = stable.filter(({ file, outcome }) => file !== cliTest && (bothTargetTests.has(basename(file)) || testFailure(outcome)));
 		const oldResults = new Map<string, Outcome>();
 		let oldScope = "";
 		if (comparable.length) {
 			try {
-				const old = baseline ?? await this.oldFixture(comparable.some(({ file }) => isWithin(patches, file)));
+				const old = await this.oldFixture(comparable.some(({ file }) => isWithin(patches, file)));
+				const gitDir = comparable.some(({ file }) => isWithin(patches, file) && basename(file) === memoryTest)
+					? logText(await this.checked("baseline-git-dir", ["git", "rev-parse", "--absolute-git-dir"])).trim()
+					: undefined;
 				oldScope = dirname(old.target);
 				for (const { file } of comparable) {
 					// External probes stay beside their fixtures; repository tests use the old checkout layout.
 					const repoTest = isWithin(patches, file);
 					const oldFile = repoTest ? join(old.checkout, relative(root, file)) : file;
-					oldResults.set(file, await runTest(oldFile, "old", old.target, old.backup, repoTest ? old.checkout : root));
+					oldResults.set(file, await runTest(oldFile, "old", old.target, old.backup, repoTest ? old.checkout : root, gitDir));
 				}
 			} catch (error) { this.record(error, "old baseline unavailable"); }
 		}
@@ -418,12 +476,24 @@ class Verification {
 		this.current.matrix = stable.map(({ file, outcome }, index) => {
 			const name = basename(file);
 			const old = oldResults.get(file);
-			const status = classifyFailure(outcome, old, old ? failureSignatures(logText(outcome), name, dirname(installedCore)) : [],
-				old && testFailure(old) ? failureSignatures(logText(old), name, oldScope) : []);
+			const required = bothTargetTests.has(name);
+			if (required) {
+				for (const [version, attempt] of [[this.options.next, outcome], [this.options.old, old]] as const) {
+					console.log(`${attempt ? passed(attempt) ? "PASS" : "FAIL" : "MISSING"} core-matrix/${name} (${version})${attempt ? `: ${attempt.log}` : ""}`);
+				}
+			}
+			const status = required
+				? passed(outcome) && old && passed(old) ? "pass" : "new"
+				: classifyFailure(outcome, old, old ? failureSignatures(logText(outcome), name, dirname(installedCore)) : [],
+					old && testFailure(old) ? failureSignatures(logText(old), name, oldScope) : []);
 			switch (status) {
 				case "pass": successCount++; break;
 				case "known": known.push(name); break;
-				case "new": this.current.failures.push({ name, outcome, detail: old ? `old baseline did not reproduce this failure (exit ${old.code ?? old.signal ?? old.error}; ${old.log})` : undefined }); break;
+				case "new":
+					this.current.failures.push(required
+						? { name, outcome: passed(outcome) ? old : outcome, detail: `Must pass on both cores; ${!passed(outcome) ? this.options.next : this.options.old} did not pass` }
+						: { name, outcome, detail: old ? `old baseline did not reproduce this failure (exit ${old.code ?? old.signal ?? old.error}; ${old.log})` : undefined });
+					break;
 			}
 			return { name, status, initial: initial[index]!, retry: retried.get(file), old };
 		});
@@ -533,7 +603,10 @@ class Verification {
 		const failures = this.results.flatMap(result => result.failures.map(failure => ({ ...failure, stage: result.stage })));
 		for (const { stage, name, outcome, detail } of failures) {
 			console.error(`NEW ${stage}/${name}${outcome ? ` (exit ${outcome.error ?? outcome.signal ?? outcome.code}; ${outcome.log})` : ""}${detail ? `: ${detail}` : ""}`);
-			if (outcome) console.error(logText(outcome).trimEnd().split("\n").slice(-15).join("\n"));
+			if (outcome) {
+				const text = logText(outcome).trimEnd();
+				console.error(name === "old-patch-identity-diff" ? text : text.split("\n").slice(-15).join("\n"));
+			}
 		}
 		const seconds = secondsSince(started);
 		const interrupted = this.stop.signal.aborted;
@@ -545,6 +618,7 @@ class Verification {
 		const nextCommand = state === "BLOCKED" || state === "PASS" ? null : [
 			"bun", `${harnessPath}/patches/core-bump-verify.ts`, "--old", opts.old, "--new", opts.next,
 			"--cache", opts.cache, "--jobs", String(opts.jobs), "--stages", remaining.join(","),
+			...(remaining.includes("roundtrip") ? ["--base", opts.base] : []),
 			...(opts.liveCopy && remaining.includes("roundtrip") ? ["--live-copy"] : []),
 			...(state === "RETRY" && opts.testFile ? ["--test-file", opts.testFile] : []),
 		];

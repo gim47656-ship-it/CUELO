@@ -2,7 +2,7 @@
 //   OMP_CORE_PATCH_TARGET=<patched-core copy> bun run patches/core-anthropic-cache-ttl-test.ts
 // 로컬 HTTP fixture 가 실제 요청의 anthropic-beta 헤더와 본문 cache_control 을 읽는다. cache warmer 의 tier 도 같은 답이어야 한다.
 // [1] API 키 + 1시간 보존 지원 모델: ttl 1h, extended-cache-ttl beta 있음, warmer long.
-// [2] OAuth: ttl 1h 그대로, beta 없음(OAuth 는 beta 없이 1h 를 받는다).
+// [2] OAuth: ttl 1h 유지. 19.4.3부터 Claude Code 프로필에 같은 beta를 붙인다.
 // [3] 1시간 보존 미지원 모델: ttl 없음(5분), beta 없음, warmer short.
 // [4] 명시 cacheRetention "short" 와 PI_CACHE_RETENTION=short 는 여전히 이긴다: ttl 없음, beta 없음.
 // [5] beta 를 거절하는 경로(compat.extendedCacheTtlBeta: false): ttl 1h, beta 없음.
@@ -22,6 +22,9 @@ const { setAgentDir } = await import(`${core}/../pi-utils/src/dirs.ts`);
 const temp = mkdtempSync(join(tmpdir(), "cache-ttl-"));
 setAgentDir(join(temp, "agent"));
 const BETA = "extended-cache-ttl-2025-04-11";
+// The contract is pinned to the release, not read from the implementation under test.
+const { version: aiVersion } = await Bun.file(`${core}/../pi-ai/package.json`).json();
+const oauthTtlBeta = Bun.semver.order(aiVersion, "19.4.3") >= 0;
 
 let last: { betas: string[]; ttls: (string | undefined)[] } | undefined;
 const server = Bun.serve({
@@ -74,10 +77,10 @@ try {
 	assert.ok(seen.betas.includes(BETA), "the API-key request carries the extended-cache-ttl beta");
 	assert.equal(resolvePromptCacheTier(model, undefined, false), "long", "the warmer agrees with the request");
 
-	console.log("[2] OAuth: ttl 1h, beta 없음");
+	console.log(`[2] OAuth: ttl 1h, beta ${oauthTtlBeta ? "on" : "off"}`);
 	seen = await send(model, OAUTH);
 	assert.deepEqual([...new Set(seen.ttls)], ["1h"], "OAuth keeps the 1h tier");
-	assert.ok(!seen.betas.includes(BETA), "OAuth never adds the beta");
+	assert.equal(seen.betas.includes(BETA), oauthTtlBeta, "OAuth uses the core version's extended-cache-ttl header contract");
 	assert.equal(resolvePromptCacheTier(model, undefined, true), "long");
 
 	console.log("[3] 1시간 보존 미지원 모델: 5분");

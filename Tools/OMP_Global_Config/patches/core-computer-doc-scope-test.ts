@@ -21,7 +21,9 @@ for (const taskDepth of [0, 1, 2, undefined]) {
 	const session = {
 		taskDepth,
 		cwd: process.cwd(),
-		settings: createSettingsTestScope(key => key === "computer.enabled" ? true : undefined),
+		settings: Object.assign(createSettingsTestScope(key => key === "computer.enabled" ? true : undefined), {
+			getShellConfig: () => ({ env: {} }),
+		}),
 		getEvalKernelOwnerId: () => `computer-doc-scope-${taskDepth}`,
 	};
 	// No native supervisor or desktop is started by this documentation-only fixture.
