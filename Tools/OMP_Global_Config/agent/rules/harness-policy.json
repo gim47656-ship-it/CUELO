@@ -86,10 +86,10 @@
   },
   "maxConcurrencyConfigPath": "task.maxConcurrency",
   "mainLane": {
-    "ownershipScope": "coordinates-delegated-slices-see-routineExecution-and-rule-agent-workflow-direct-criterion-a-path-or-check-main-holds-in-a-larger-slice-exists-only-under-the-thin-main-off-escape-see-implementationOwnership.reworkRouting.mainTakeover",
+    "ownershipScope": "ordinary-single-tasks-are-done-by-main-directly-investigate-implement-validate-and-finalize-only-delegated-slices-follow-the-maker-contract-see-routineExecution-and-rule-agent-workflow-direct-criterion-a-path-or-check-main-takes-over-from-a-live-maker-follows-implementationOwnership.reworkRouting.mainTakeover",
     "dispatchBehavior": "main-orchestrates-briefs-approves-adjudicates-resolves-finalizes-and-reports-see-routineExecution-and-rule-agent-workflow-direct-criterion-see-implementationOwnership.noOverlap",
     "directImplementation": "see-routineExecution-and-rule-agent-workflow-direct-criterion-see-implementationOwnership.mainDirectImplementation-and-noOverlap",
-    "routineExecution": "small-work-within-the-agent-workflow-direct-criterion-is-done-by-main-other-routine-work-goes-to-one-maker-with-ordered-steps-main-judges-the-reported-evidence-without-rereading-the-work",
+    "routineExecution": "ordinary-single-tasks-are-done-by-main-directly-whatever-their-size-only-independent-parallel-slices-complex-design-or-high-risk-work-goes-to-makers-main-judges-the-reported-evidence-without-rereading-the-work",
     "delegatedImplementation": "never-duplicate",
     "concurrencyScope": "subagent-slots-exclude-main-lane",
     "resultDelivery": "auto-delivered-no-polling",
@@ -227,11 +227,11 @@
     }
   },
   "implementationOwnership": {
-    "owner": "maker-for-every-slice-main-owns-a-path-only-under-the-thin-main-off-escape",
-    "ordinaryOwner": "maker",
+    "owner": "main-for-ordinary-single-tasks-maker-for-every-dispatched-slice",
+    "ordinaryOwner": "main",
     "reviewOwner": "main",
     "singleImplementationRole": "one-implementation-role-maker-with-one-declared-escalated-model-definition-same-contract-same-tools-no-deep-and-no-specialist-role",
-    "mainDirectImplementation": "not-allowed-by-default-only-under-the-thin-main-off-escape-and-then-never-a-path-a-live-child-still-owns-see-reworkRouting.mainTakeover",
+    "mainDirectImplementation": "default-for-ordinary-single-tasks-never-a-path-a-live-child-still-owns-see-reworkRouting.mainTakeover-slash-thin-main-strict-blocks-main-repo-writes-and-sends-every-implementation-to-makers",
     "integrationOwner": {
       "role": "maker",
       "assignWhen": "shared-interface-or-glue-work-or-multiple-maker-convergence-needs-an-implementation-owner",
@@ -239,16 +239,16 @@
       "ownerFindings": "existing-owners-repair-their-own-findings",
       "independentOnly": "never-create-by-default"
     },
-    "mainRetainedScope": "orchestration-user-dialogue-brief-approval-acceptance-resolve-finalize-integrate-deploy-and-report-plus-bounded-evidence-inspection-never-a-repo-file-write-unless-thin-main-is-off",
+    "mainRetainedScope": "user-dialogue-ordinary-single-task-investigation-implementation-validation-and-finalize-plus-for-dispatched-work-brief-approval-acceptance-resolve-integrate-deploy-and-report-never-a-path-a-live-child-owns-and-never-a-repo-write-under-thin-main-strict",
     "noOverlap": {
       "rule": "one-owner-per-path-and-per-check-main-and-a-child-never-co-own-a-path-or-duplicate-the-same-check",
       "afterMainTakesOwnership": "never-dispatch-a-child-for-that-path-or-check",
       "escalationOrder": "decide-ownership-before-work-starts-and-a-live-child-never-takes-or-gives-a-path-mid-flight",
-      "settledResidualHandoff": "the-one-mid-flight-ownership-transfer-a-reassignment-to-a-maker-or-only-under-the-thin-main-off-escape-main-assuming-a-settled-residual-delta-through-reworkRouting.mainTakeover-after-the-writer-stops-and-hands-over",
+      "settledResidualHandoff": "the-one-mid-flight-ownership-transfer-a-reassignment-to-a-maker-or-main-assuming-a-settled-residual-delta-through-reworkRouting.mainTakeover-after-the-writer-stops-and-hands-over",
       "twoOrMoreIndependentOwners": "already-large-not-routine"
     },
     "writerValidation": {
-      "owner": "the-owner-of-the-approved-change-scope-the-writer-maker-in-every-slice-main-only-under-the-thin-main-off-escape",
+      "owner": "the-owner-of-the-approved-change-scope-main-for-an-ordinary-single-task-the-dispatched-writer-maker-for-a-delegated-slice",
       "scope": "owner-runs-focused-checks-and-real-changed-path-smoke-never-zero-checks-main-decides-the-common-environment-and-needed-full-integration-checks-and-names-the-maker-that-runs-them",
       "scopeDecision": "main-names-impact-owner-runs-own-scope-main-judges-evidence-against-requirements",
       "acceptanceCheck": "separate-main-check-only-for-unverified-acceptance-or-real-integration-never-repeat-already-confirmed-same-revision-and-environment-check",
@@ -266,7 +266,7 @@
       "afterRework": "rerun-affected-validation",
       "blanketSkipInstruction": "never-a-slice-never-closes-with-zero-checks-even-when-the-common-heavy-checks-belong-to-main",
       "precedence": "explicit-command-prohibition-and-role-tool-limits-win",
-      "projectWide": "main-decides-the-project-wide-check-and-names-one-of-the-converged-makers-to-run-it-once-on-the-frozen-revision-main-runs-it-itself-only-under-the-thin-main-off-escape",
+      "projectWide": "main-decides-the-project-wide-check-and-runs-it-itself-for-an-ordinary-single-task-for-delegated-slices-it-names-one-of-the-converged-makers-to-run-it-once-on-the-frozen-revision",
       "sharedArtifactConflicts": "main-orders-the-sequence",
       "unchangedInput": "reuse-previous-evidence",
       "relatedDefects": "fix-and-verify-inside-boundary-not-a-project-wide-audit",
@@ -301,7 +301,7 @@
       "userAbsentAcceptance": {
         "when": "the-user-will-only-take-a-final-look-or-will-not-test-at-all-so-every-functional-defect-must-be-caught-before-that-look",
         "criteriaOwner": "main-writes-the-user-perspective-walkthrough-steps-and-expected-results-from-the-user-s-own-words-before-dispatch-and-never-lets-the-implementer-derive-the-pass-bar-from-its-own-implementation",
-        "runner": "a-maker-named-by-main-runs-it-on-the-frozen-revision-main-runs-it-itself-only-under-the-thin-main-off-escape-a-separate-plain-maker-that-did-not-implement-it-under-independentRunnerWhen-and-a-condition-a-maker-already-passed-is-never-re-executed",
+        "runner": "main-for-an-ordinary-single-task-or-a-maker-named-by-main-for-delegated-slices-runs-it-on-the-frozen-revision-a-separate-plain-maker-that-did-not-implement-it-under-independentRunnerWhen-and-a-condition-already-passed-is-never-re-executed",
         "independentRunnerWhen": "only-when-a-real-unverified-acceptance-condition-or-integration-risk-remains-that-existing-evidence-cannot-close-and-the-walkthrough-is-fixed-commands-or-clicks-and-the-slice-has-already-converged-then-main-may-name-a-plain-maker-that-did-not-implement-it-as-the-acceptance-runner-which-removes-the-self-grading-blind-spot-without-reviving-a-checker-role-never-a-default-reader-or-test-only-role",
         "runnerAuthority": "the-acceptance-runner-reads-runs-and-reports-only-it-never-edits-the-implementation-or-the-acceptance-criteria-and-every-defect-goes-back-to-the-implementing-maker-as-a-finding",
         "evidence": "observations-are-reported-verbatim-with-commands-exit-codes-console-errors-http-status-and-a-screenshot-where-the-surface-is-visual",
@@ -313,7 +313,7 @@
     "reworkRouting": {
       "findingIsNotAuthority": "evidence-to-adjudicate-not-a-new-permission-or-implementation-order",
       "mainTakeover": {
-        "eligible": "only-when-thin-main-is-off-for-the-session-a-small-settled-residual-delta-whose-cause-and-fix-main-confirmed-in-review-and-whose-contract-does-not-change-and-which-needs-no-further-investigation-under-the-swarm-default-the-same-delta-is-reassigned-to-a-maker",
+        "eligible": "a-small-settled-residual-delta-of-a-delegated-slice-whose-cause-and-fix-main-confirmed-in-review-and-whose-contract-does-not-change-and-which-needs-no-further-investigation-not-available-under-thin-main-strict-where-the-same-delta-is-reassigned-to-a-maker",
         "precondition": "the-owner-s-edits-and-any-file-writing-build-or-codegen-are-finished-then-the-writer-stops-and-hands-over-its-frozen-delta-running-jobs-and-valid-evidence-and-main-names-the-ownership-change",
         "excluded": [
           "unconfirmed-cause",
@@ -520,7 +520,7 @@
       "retry": "failure-alone-never-triggers-respawn-new-evidence-and-a-changed-plan-are-required",
       "rework": "rework-keeps-auto-and-states-the-observed-signal-same-check-failed-again-for-the-same-cause-missed-cause-or-acceptance-added-scope-or-maker-reported-stuck-in-the-rework-solutionSpace-and-verdict-reason-never-a-concrete-level-raise",
       "parallelism": "slice-count-follows-genuine-independence-never-split-to-fill-slots",
-      "validationExecution": "the-change-owner-maker-runs-checks-for-every-slice-main-only-under-the-thin-main-off-escape"
+      "validationExecution": "the-change-owner-runs-checks-main-for-an-ordinary-single-task-the-slice-maker-for-delegated-slices"
     },
     "actualSurfaceValidation": {
       "executionOwner": "maker",
@@ -584,7 +584,7 @@
       }
     },
     "swarmDefault": {
-      "decision": "2026-12-01-user-decision-main-is-a-light-orchestrator-inside-the-agent-concept-default-switched-to-thin-main-strict-then-2026-12-01-small-work-direct-default-thin-main-small-then-2026-12-04-size-no-longer-forces-dispatch-or-review-ordinary-single-tasks-direct-per-session-escape-thin-main-off",
+      "decision": "2026-12-04-user-decision-ordinary-single-tasks-are-done-by-main-directly-whatever-their-size-makers-only-for-independent-parallel-slices-complex-design-or-high-risk-work-explicit-thin-main-strict-keeps-the-swarm-behavior-every-implementation-to-makers",
       "source": "agent/extensions/thin-main.ts-default-level-small-when-no-session-entry-and-no-env-OMP_THIN_MAIN-0-or-off-forces-off-strict-blocks-all",
       "mainMay": ["user-dialogue", "split-and-brief", "approve-pre-edit-checkpoints", "accept", "cross_review-resolve", "git_finalize", "git_integrate", "deploy-and-update-commands-that-write-no-repo-file", "routing_verdict", "report", "read-only-lookup"],
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
@@ -602,7 +602,7 @@
         "role": "additive-read-only-maker-with-its-own-verification-report-file-in-OWNED_PATHS-runs-the-declared-acceptance-checks-on-the-frozen-revision-and-reports-findings",
         "recordOwner": "the-authoring-maker-still-owns-the-required-cross_review-record-main-resolves-and-finalizes"
       },
-      "escape": "slash-thin-main-off-per-session-then-routine-and-mainTakeover-rules-below-apply-to-main"
+      "escape": "slash-thin-main-strict-per-session-keeps-the-swarm-behavior-every-implementation-goes-to-makers-slash-thin-main-off-also-disables-the-maker-completion-review-gate"
     },
     "routine": {
       "default": true,

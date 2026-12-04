@@ -364,7 +364,7 @@ const criticalRoleIdentities = [
   ["routing.high-risk.finalDecisionOwner", "main"],
   ["routing.routine.finalDecisionOwner", "main"],
   ["routing.routine.implementation", "maker"],
-  ["implementationOwnership.ordinaryOwner", "maker"],
+  ["implementationOwnership.ordinaryOwner", "main"],
   ["implementationOwnership.reviewOwner", "main"],
   ["implementationOwnership.integrationOwner.role", "maker"],
 ];

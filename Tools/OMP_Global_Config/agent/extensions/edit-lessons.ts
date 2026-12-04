@@ -161,6 +161,7 @@ export function summarizeLesson(content: string): string {
 /** 전문 읽기로만 파일명이 확인된 교훈에 붙이는 짧은 표지(왜 이 파일에 묶였는지). */
 const FULLTEXT_MARK = "[전문에서 파일명 확인]";
 
+const CUSTOM_TYPE = "edit-lessons";
 const TIMED_OUT = Symbol("edit-lessons-timed-out");
 
 export function createEditLessons(deps: EditLessonsDeps = {}) {
@@ -174,18 +175,28 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
     const attempts = new Map<string, number>();
     const attached = new Set<string>();
     let sessionGeneration = 0;
-    const pending = new Map<string, { generation: number; run: number; manager: object; owner: unknown; controller: AbortController; lookup?: Lookup }>();
+    const pending = new Map<string, { target: string; generation: number; run: number; manager: object; owner: unknown; controller: AbortController; lookup?: Lookup }>();
+    /** 같은 파일을 여러 세션이 동시에 고쳐도 세션마다 자기 검색·전달 상태를 갖도록 모든 키 앞에 소유 세션 키를 붙인다. */
+    const ownerKeys = new WeakMap<object, number>();
+    let nextOwnerKey = 0;
+    const keyOf = (owner: unknown, name: string): string => {
+      if (typeof owner === "string") return `s:${owner}\0${name}`;
+      const object = (owner ?? {}) as object;
+      let id = ownerKeys.get(object);
+      if (id === undefined) ownerKeys.set(object, (id = ++nextOwnerKey));
+      return `o:${id}\0${name}`;
+    };
     /** 진행 중·미전달 검색만 버린다(찾아 본 경로와 붙인 id는 유지한다). 세션 전환·abort용. */
     /** 세션(sessionManager 객체)별 run 번호. 그 세션의 agent_start마다 1 올린다. abort는 그 세션의 현재 run에서 시작한 검색만 버린다. */
     const runs = new WeakMap<object, number>();
     const managerOf = (ctx: ExtensionContext): object => (ctx.sessionManager as object | undefined) ?? ctx;
     const dropPending = (scope?: { manager: object; run: number }): void => {
       if (!scope) sessionGeneration++;
-      for (const [target, entry] of pending) {
+      for (const [key, entry] of pending) {
         if (scope && (entry.manager !== scope.manager || entry.run !== scope.run)) continue;
         entry.controller.abort();
-        inFlight.delete(target);
-        pending.delete(target);
+        inFlight.delete(key);
+        pending.delete(key);
       }
     };
     /** 도구 호출이 속한 세션. id가 없으면 sessionManager 객체로 구분한다. */
@@ -198,9 +209,17 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
       attached.clear();
     };
     const restore = (ctx: ExtensionContext): void => {
+      let owner: unknown;
+      try {
+        owner = ownerOf(ctx);
+      } catch {
+        owner = ctx.sessionManager ?? "";
+      }
       for (const entry of ctx.sessionManager?.getEntries?.() ?? []) {
-        if (entry.type !== "message" || entry.message.role !== "developer") continue;
-        const content = entry.message.content;
+        // 도구 결과에 붙인 안내는 developer 메시지로, 다음 턴 시작에 붙인 안내는 custom_message로 남는다.
+        const content = entry.type === "message" && entry.message.role === "developer" ? entry.message.content
+          : entry.type === "custom_message" && entry.customType === CUSTOM_TYPE ? entry.content : undefined;
+        if (content === undefined) continue;
         const parts = typeof content === "string" ? [content] : content.flatMap((part) => part.type === "text" ? [part.text] : []);
         // 텍스트 조각마다 따로 읽는다. 줄 맨 앞의 `[edit-lessons] ` 머리줄 바로 뒤에 이어지는 기억 줄(`- ...`)만 이 안내가 붙인 기억이다.
         // 기억 줄 맨 끝 메타(`(id: x, 날짜)` 옛 형식, `(memory://x, 날짜)` 새 형식)만 id로 읽는다. 날짜 자리에 괄호를 허용하지 않아 요약 속 괄호는 건너뛴다.
@@ -212,11 +231,11 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
               const line = lines[j]!.trimEnd();
               const secret = /^- 비밀 패턴이 있어 보이지 않음: (.+)$/.exec(line);
               if (secret) {
-                for (const id of secret[1]!.split(/,\s*/)) if (id) attached.add(id);
+                for (const id of secret[1]!.split(/,\s*/)) if (id) attached.add(keyOf(owner, id));
                 continue;
               }
               const meta = /\((?:id: |memory:\/\/)([^,\s()]+)(?:, [^()]*)?\)$/.exec(line);
-              if (meta) attached.add(meta[1]!);
+              if (meta) attached.add(keyOf(owner, meta[1]!));
             }
           }
         }
@@ -297,18 +316,21 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
       try {
         for (const path of inputPaths(event.input)) {
           const target = lessonTarget(ctx.cwd, path);
-          if (!target || lookedUp.has(target) || inFlight.has(target)) continue;
-          const entry: { generation: number; run: number; manager: object; owner: unknown; controller: AbortController; lookup?: Lookup } = {
+          if (!target) continue;
+          const key = keyOf(ownerOf(ctx), target);
+          if (lookedUp.has(key) || inFlight.has(key)) continue;
+          const entry: { target: string; generation: number; run: number; manager: object; owner: unknown; controller: AbortController; lookup?: Lookup } = {
+            target,
             generation: sessionGeneration,
             run: runs.get(managerOf(ctx)) ?? 0,
             manager: managerOf(ctx),
             owner: ownerOf(ctx),
             controller: new AbortController(),
           };
-          inFlight.add(target);
-          pending.set(target, entry);
+          inFlight.add(key);
+          pending.set(key, entry);
           void lookup(ctx, target, entry.controller.signal).then((found) => {
-            if (entry.generation === sessionGeneration && pending.get(target) === entry) entry.lookup = found;
+            if (entry.generation === sessionGeneration && pending.get(key) === entry) entry.lookup = found;
           });
         }
       } catch (error) {
@@ -316,32 +338,34 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
       }
     });
 
-    // 끝난 검색은 같은 세션의 다음 tool_result(도구 종류 무관)에서 한 번 전달한다.
-    pi.on("tool_result", (_event, ctx) => {
+    /** 이 세션이 소유한 끝난 검색을 한 번 안내문으로 만든다. 마지막 도구 호출 뒤에 끝난 검색은 같은 세션의 다음 턴 시작에서 나간다. */
+    const deliver = (ctx: ExtensionContext): string | undefined => {
       try {
         const sections: string[] = [];
-        for (const [target, entry] of pending) {
+        const owner = ownerOf(ctx);
+        for (const [key, entry] of pending) {
           if (entry.generation !== sessionGeneration) {
-            pending.delete(target);
+            pending.delete(key);
             continue;
           }
+          const { target } = entry;
           // 다른 세션의 도구 결과가 이 세션의 안내를 가져가지 않게 한다.
-          if (!entry.lookup || entry.owner !== ownerOf(ctx)) continue;
-          pending.delete(target);
+          if (!entry.lookup || entry.owner !== owner) continue;
+          pending.delete(key);
           const { complete, items } = entry.lookup;
           // 끝난 검색만 "찾아 봤다"로 표시한다. 끝내지 못한 경로는 다음 편집에서 다시 찾되 시도 상한까지만이다.
-          inFlight.delete(target);
-          const tried = (attempts.get(target) ?? 0) + 1;
-          attempts.set(target, tried);
-          if (complete || tried >= EDIT_LESSONS_MAX_ATTEMPTS) lookedUp.add(target);
-          const fresh = items.filter((item) => !attached.has(item.id!));
+          inFlight.delete(key);
+          const tried = (attempts.get(key) ?? 0) + 1;
+          attempts.set(key, tried);
+          if (complete || tried >= EDIT_LESSONS_MAX_ATTEMPTS) lookedUp.add(key);
+          const fresh = items.filter((item) => !attached.has(keyOf(owner, item.id!)));
           const secret = (item: MemoryItem): boolean => MEMORY_SECRET_PATTERN.test(item.fullText ?? item.content);
           const withheld = fresh.filter(secret);
           const shown = fresh.filter((item) => !secret(item))
             .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
             .slice(0, EDIT_LESSONS_PER_PATH);
           if (shown.length + withheld.length === 0) continue;
-          for (const item of [...shown, ...withheld]) attached.add(item.id!);
+          for (const item of [...shown, ...withheld]) attached.add(keyOf(owner, item.id!));
           const lines = [`[edit-lessons] ${target}에 묶인 기억 ${shown.length + withheld.length}건. 단서일 뿐이며 현재 지시·정본·승인이 우선한다. 원문은 memory://<id>로 읽는다.`];
           for (const item of shown) {
             const date = item.timestamp?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
@@ -351,12 +375,23 @@ export function createEditLessons(deps: EditLessonsDeps = {}) {
           if (withheld.length > 0) lines.push(`- 비밀 패턴이 있어 보이지 않음: ${withheld.map((item) => item.id).join(", ")}`);
           sections.push(lines.join("\n"));
         }
-        if (sections.length === 0) return;
-        return { additionalContext: sections.join("\n\n") };
+        return sections.length === 0 ? undefined : sections.join("\n\n");
       } catch (error) {
         pi.logger.debug("edit-lessons: 안내 없이 진행", { error: error instanceof Error ? error.message : String(error) });
-        return;
+        return undefined;
       }
+    };
+
+    // 끝난 검색은 같은 세션의 다음 tool_result(도구 종류 무관) 또는 다음 턴 시작에서 한 번 전달한다.
+    pi.on("tool_result", (_event, ctx) => {
+      if (pending.size === 0) return;
+      const text = deliver(ctx);
+      return text === undefined ? undefined : { additionalContext: text };
+    });
+    pi.on("before_agent_start", (_event, ctx) => {
+      if (pending.size === 0) return;
+      const text = deliver(ctx);
+      return text === undefined ? undefined : { message: { customType: CUSTOM_TYPE, content: text, display: false, attribution: "agent" as const } };
     });
   };
 }

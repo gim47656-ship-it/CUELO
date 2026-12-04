@@ -51,6 +51,12 @@ function setup(search?: Search, deps: { searchTimeoutMs?: number; readMemory?: R
     /** 검색을 시작만 한다(기다리지 않는다). */
     start: (toolName: string, input: Record<string, unknown>, sessionId?: string) => handlers.tool_call![0]!({ type: "tool_call", toolName, toolCallId: "t", input }, sessionId ? ctxFor(sessionId) : ctx),
     result,
+    /** 다음 턴 시작(before_agent_start). 반환된 사용자 메시지 본문을 돌려준다. */
+    turn: (sessionId?: string) => {
+      const out = handlers.before_agent_start!.map((handler) => handler({ type: "before_agent_start", prompt: "p", systemPrompt: [] }, sessionId ? ctxFor(sessionId) : ctx))
+        .find((value) => value !== undefined) as { message?: { customType: string; content: string; attribution?: string } } | undefined;
+      return out?.message;
+    },
     fire: (name: string, event: Record<string, unknown> = {}, sessionId?: string) =>
       handlers[name]!.forEach((handler) => handler(event, sessionId ? ctxFor(sessionId) : ctx)),
   };
@@ -651,6 +657,115 @@ describe("edit-lessons", () => {
     // core는 접두 경로 뒤의 단일 슬래시 `local:/`을 URL로 풀지 않는다(router.ts PREFIXED_URL_SEGMENT_RE는 `://`만): 실제 경로다.
     expect(await t.call("edit", { path: "/repo/local:/y.md" })).toBeDefined();
     expect(t.queries).toEqual(["C:/proj/w.ts", "c:/proj/x.ts", "src/dir:name/x.ts", "local:/y.md"]);
+  });
+});
+
+describe("edit-lessons 비동기 전달 경쟁", () => {
+  const gates = () => {
+    const list: Array<(value: { items: Item[] }) => void> = [];
+    const search: Search = () => {
+      const { promise, resolve } = Promise.withResolvers<{ items: Item[] }>();
+      list.push(resolve);
+      return promise;
+    };
+    return { list, search };
+  };
+
+  test("첫 편집이 검색보다 먼저 끝나도 안내는 같은 세션의 다음 tool_result에 붙는다", async () => {
+    const g = gates();
+    const t = setup(g.search);
+    await t.start("edit", { path: "x.ts" });
+    expect(t.result("edit")).toBeUndefined();
+    g.list[0]!({ items: [lesson("early", "x.ts 교훈")] });
+    await Bun.sleep(5);
+    expect(t.result("bash")!.additionalContext).toContain("memory://early");
+    expect(t.turn()).toBeUndefined();
+  });
+
+  test("마지막 도구 호출 뒤에 끝난 검색은 같은 세션의 다음 턴 시작에 전달되고 한 번만 나간다", async () => {
+    const g = gates();
+    const t = setup(g.search);
+    await t.start("edit", { path: "x.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+    expect(t.turn()).toBeUndefined();
+    g.list[0]!({ items: [lesson("late", "x.ts 늦은 교훈")] });
+    await Bun.sleep(5);
+    t.fire("agent_start");
+    const message = t.turn()!;
+    expect(message.customType).toBe("edit-lessons");
+    expect(message.content).toContain("memory://late");
+    expect(message.attribution).toBe("agent");
+    expect(t.turn()).toBeUndefined();
+    expect(t.result("edit")).toBeUndefined();
+  });
+
+  test("다른 세션의 턴 시작과 tool_result는 이 세션의 늦은 안내를 가져가지 못한다", async () => {
+    const g = gates();
+    const t = setup(g.search);
+    await t.start("edit", { path: "x.ts" }, "A");
+    g.list[0]!({ items: [lesson("a-only", "x.ts 교훈")] });
+    await Bun.sleep(5);
+    expect(t.turn("B")).toBeUndefined();
+    expect(t.result("edit", "B")).toBeUndefined();
+    expect(t.turn("A")!.content).toContain("memory://a-only");
+  });
+
+  test("검색이 끝나기 전에 abort하거나 세션이 바뀌면 다음 턴에도 옛 안내는 나오지 않는다", async () => {
+    const g = gates();
+    const t = setup(g.search);
+    await t.start("edit", { path: "x.ts" });
+    t.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    g.list[0]!({ items: [lesson("aborted", "x.ts 교훈")] });
+    await Bun.sleep(5);
+    expect(t.turn()).toBeUndefined();
+
+    await t.start("edit", { path: "y.ts" });
+    t.fire("session_shutdown");
+    g.list[1]!({ items: [lesson("switched", "y.ts 교훈")] });
+    await Bun.sleep(5);
+    expect(t.turn()).toBeUndefined();
+    expect(t.result("edit")).toBeUndefined();
+  });
+
+  test("같은 파일을 여러 세션이 동시에 고치면 각자 자기 안내를 한 번씩만 받고 섞이지 않는다", async () => {
+    const g = gates();
+    const t = setup(g.search);
+    await t.start("edit", { path: "shared.ts" }, "A");
+    await t.start("edit", { path: "shared.ts" }, "B");
+    expect(t.queries).toEqual(["shared.ts", "shared.ts"]);
+    g.list[1]!({ items: [lesson("for-b", "shared.ts B의 교훈")] });
+    g.list[0]!({ items: [lesson("for-a", "shared.ts A의 교훈")] });
+    await Bun.sleep(5);
+    const a = t.result("bash", "A")!.additionalContext!;
+    const b = t.turn("B")!.content;
+    expect(a).toContain("memory://for-a");
+    expect(a).not.toContain("for-b");
+    expect(b).toContain("memory://for-b");
+    expect(b).not.toContain("for-a");
+    expect(t.result("bash", "A")).toBeUndefined();
+    expect(t.turn("B")).toBeUndefined();
+    // 같은 기억 id가 두 세션 모두에 맞아도 세션마다 한 번씩 나간다.
+    const both = setup(async () => ({ items: [lesson("common", "shared.ts 공통 교훈")] }));
+    await both.start("edit", { path: "shared.ts" }, "A");
+    await both.start("edit", { path: "shared.ts" }, "B");
+    await Bun.sleep(10);
+    expect(both.result("bash", "A")!.additionalContext).toContain("memory://common");
+    expect(both.result("bash", "B")!.additionalContext).toContain("memory://common");
+    expect(both.result("bash", "A")).toBeUndefined();
+  });
+
+  test("끝나지 못한 검색의 실패는 교훈을 잃지 않고 다음 편집에서 다시 찾는다", async () => {
+    let calls = 0;
+    const t = setup(async () => (++calls === 1 ? { items: [], message: "memory unavailable" } : { items: [lesson("kept", "x.ts 중요한 실패 교훈")] }));
+    expect(await t.call("edit", { path: "x.ts" })).toBeUndefined();
+    expect((await t.call("edit", { path: "x.ts" }))!.additionalContext).toContain("memory://kept");
+  });
+
+  test("다음 턴 시작에 붙인 안내(custom_message)도 재시작 뒤 다시 붙이지 않는다", async () => {
+    const entries = [{ type: "custom_message", customType: "edit-lessons", content: "[edit-lessons] x.ts에 묶인 기억 1건.\n- x.ts 교훈 (memory://once, 2026-10-05)" }];
+    const t = setup(async () => ({ items: [lesson("once", "x.ts 교훈")] }), {}, entries);
+    t.fire("session_start");
+    expect(await t.call("edit", { path: "x.ts" })).toBeUndefined();
   });
 });
 

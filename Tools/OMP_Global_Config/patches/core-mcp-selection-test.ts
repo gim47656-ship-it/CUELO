@@ -481,6 +481,29 @@ try {
 }
 check("[11] handshake 중 dispose: 늦은 연결 없음·stub 프로세스 종료(disconnectAll 이전에 확인)", disposedGone && disposedConnected.length === 0 && !alive(disposedPid), { disposedGone, connected: disposedConnected });
 
+// [12] 서버 이름이 없는 자연어 요청: 선택은 연결하지 않지만 기존 명시적 도구(eval의 mcp.servers/mcp.tools)로 필요한 서버를 찾아 온디맨드 연결한다.
+{
+	const d = await open({ selection: "per-request" });
+	try {
+		const beforeD = count("docs-stub");
+		let spawnedAtFirstRequest = -1;
+		const found: { servers?: unknown; tools?: unknown } = {};
+		const [first, second] = await turn(d.session, "사내 문서에서 배포 절차를 찾아줘", [
+			{ tool: () => (spawnedAtFirstRequest = count("docs-stub"), { name: "eval", args: { language: "js", code: "const servers = await mcp.servers(); const docs = servers.find(s => s.name === 'docs-stub'); const tools = docs ? await mcp.tools('docs-stub') : []; return JSON.stringify({ servers, tools });" } }) },
+			{},
+		]);
+		void first;
+		const text = JSON.stringify(second?.messages ?? []);
+		found.servers = /docs-stub/.test(text);
+		found.tools = /search_docs/.test(text);
+		check("[12a] 이름 없는 요청은 선택 단계에서 새 연결 0", mcpNames(first).length === 0 && spawnedAtFirstRequest === beforeD, { beforeD, spawnedAtFirstRequest, names: mcpNames(first) });
+		check("[12b] 같은 요청에서 mcp.servers()가 docs-stub를 보여 주고 mcp.tools()가 필요 시 연결해 도구를 돌려준다", Boolean(found.servers && found.tools), { found, text: text.slice(-600), spawned: spawned() });
+	} finally {
+		await d.mcpManager?.disconnectAll();
+		await d.session.dispose();
+	}
+}
+
 check("[6d] 수동 재시도 뒤 실패 서버가 끝없이 다시 spawn되지 않는다", count("broken-stub") === brokenAfterManual, { before: brokenAfterManual, now: count("broken-stub") });
 
 // [14] edit-lessons: tool_result additionalContext가 실제 AgentSession에서 모델 요청에 정확히 한 번 들어간다.

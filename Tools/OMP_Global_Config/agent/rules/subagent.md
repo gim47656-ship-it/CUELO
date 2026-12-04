@@ -308,7 +308,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   회수 시점이다. owner에게 추가 실행을 멈추고 수정본·유효 증거·미관측 확인을 지금 보고하게 한 뒤,
   남은 확인·통합을 새 Maker에게 인계한다. 진행 중 명령은 보존하고, 같은 작업을 처음부터 다시 발주하거나
   통과한 검사를 반복하지 않는다. 원인을 모르는 상태의 회수, 경과 시간만 근거로 한 회수는
-  하지 않는다. 사용자가 Main 직접 인수를 지시하면 `/thin-main off`로 푼 세션에서만 Main이 같은 절차로 직접 끝낸다.
+  하지 않는다. 사용자가 Main 직접 인수를 지시하면(`/thin-main strict` 밖에서) Main이 같은 절차로 직접 끝낸다.
 - 정상 barrier에서 미완료 대상을 다시 기다리는 것은 허용한다. 새 증거 없는 `read proc://`·상태
   문의를 끼워 넣어 모델 호출을 늘리지 않는다. 완료 통지나 새 blocker가 오면 다음 결정을 한다.
 
@@ -447,7 +447,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   사용자 관측·재현 결과 또는 실제 diff와 요구 계약의 모순 및 정확한 locator가 필요하다.
   근거가 부족하면 Maker에게 빠진 조사나 증거만 요청하고 구현 변경을 추측으로 지시하지 않는다.
   작고 방향이 확정된 수정과 문서 문구·상태·링크 정정이 Main 직접 처리 기준 안이면 Main이 하고, 밖이면 기존 owner에게 잇거나 새 Maker에게 재배정한다.
-  Main이 직접 마감하는 인수(`implementationOwnership.reworkRouting.mainTakeover`)는 `/thin-main off`로 푼 세션에서만 쓴다. 그 경우 기존 writer를
+  Main이 직접 마감하는 인수(`implementationOwnership.reworkRouting.mainTakeover`)는 `/thin-main strict`가 아닌 세션에서 쓴다. 그 경우 기존 writer를
   정지하고 frozen 변경본·진행 job·유효 증거를 넘겨받아 소유권을 명시한 뒤 Main이 직접 마감한다. 인수 대상은
   원인·수정이 확정되고 계약이 바뀌지 않으며 추가 조사가 거의 필요 없는 잔여 delta뿐이고, 원인 미확정·넓은 범위·핵심 로직·
   상태 전이·데이터 의미·권한·high-risk는 제외다. 인수 뒤에는 그 delta가 무효화한 검사만 새 revision
@@ -469,7 +469,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
 - 같은 frozen revision은 변경·영향 계약·증거를 한정된 범위에서 먼저 다 본 뒤 재작업 finding을
   묶어서 보낸다. Main이 파일을 순차로 읽다가 지적을 한 개씩 추가해 revision을 늘리지 않는다.
   실제 안전 위험은 즉시 중단 통지하고 이후 나머지를 묶는다. R번호가 아니라 새 증거, Main의
-  늦은 발견, 같은 finding에 대한 owner 반복 오류를 구분한다. 소유권 이전(재배정, `/thin-main off`에서는 Main 인수)은 반복 실패가 전제가
+  늦은 발견, 같은 finding에 대한 owner 반복 오류를 구분한다. 소유권 이전(재배정, strict가 아니면 Main 인수)은 반복 실패가 전제가
   아니다. writer 정지와 frozen diff·진행 job·유효 증거 인계를 먼저 끝내고 소유권을 명시적으로
   이전한다. 이전 뒤에는 새 owner가 단독 수정·검증하고 기존 유효 증거는 재사용한다.
 - 최종 판정은 미검수 delta와 최종 drift를 본다. 새 의심이 없는 이미 검수한 delta는 재사용하고,
