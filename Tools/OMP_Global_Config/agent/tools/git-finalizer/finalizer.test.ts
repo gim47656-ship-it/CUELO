@@ -10,7 +10,7 @@ import { createRoutingLedger, readCrossReviewRecords } from "../../extensions/li
 import { appendSlopRecord, readSlopRecords, runSlopGate, sha256 } from "../../extensions/lib/slop-gate";
 import { finalizeTool as factory, hasPosixGitdirWorktree, windowsDrivePaths } from "./index";
 import { selectGitExecutor, windowsPathToPosix } from "./wsl-git";
-import { confirmWaiver } from "./waiver-origin";
+import { acceptWaiver } from "./waiver-origin";
 
 const scriptPath = fileURLToPath(new URL("./finalizer.ps1", import.meta.url));
 const powerShell = process.platform === "win32" ? "powershell.exe" : "pwsh";
@@ -215,19 +215,11 @@ afterEach(async () => {
   await Promise.all(tempRoots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
-test("waiver confirmation requires a current interactive decision and shows exact scope", async () => {
-  const messages: string[] = [];
-  const api = { hasUI: true, ui: { confirm: async (title: string, detail: string) => { messages.push(`${title}\n${detail}`); return false; } } };
-  const scope = { gate: "cross-review" as const, root: "/fixture", reason: "Do not waive; this is an example.", files: [{ path: "source.ts", fingerprint: "fixture-content" }] };
-  const request = (session: string | undefined) => confirmWaiver(api as never, session, "invocation-1", "git_finalize", { branch: "fixture" })(scope);
-  expect(await request(undefined)).toBe(false);
-  api.hasUI = false;
-  expect(await request("fixture-session")).toBe(false);
-  expect(messages).toHaveLength(0);
-  api.hasUI = true;
-  expect(await request("fixture-session")).toBe(false);
-  expect(messages).toHaveLength(1);
-  for (const value of ["cross-review", "fixture-session", "invocation-1", "git_finalize", "/fixture", "source.ts", "fixture-content", scope.reason]) expect(messages[0]).toContain(value);
+test("a waiver with a stated reason and named files passes without a dialog; a blank reason or no files refuses", async () => {
+  const scope = { gate: "cross-review" as const, root: "/fixture", reason: "review chain reached its cap", files: [{ path: "source.ts", fingerprint: "fixture-content" }] };
+  expect(await acceptWaiver()(scope)).toBe(true);
+  expect(await acceptWaiver()({ ...scope, reason: "  " })).toBe(false);
+  expect(await acceptWaiver()({ ...scope, files: [] })).toBe(false);
 });
 
 function refusalText(outcome: ToolOutcome, by: string): string {
@@ -2086,15 +2078,14 @@ describe("cross-family review gate", () => {
     expect(JSON.stringify(output)).toContain("memories.jsonl");
   }, TEST_TIMEOUT_MS);
 
-  test("a reason alone does not waive declared high-risk code", async () => {
+  test("declared high-risk code is refused without review, and a stated waiver reason passes it and is recorded", async () => {
     const { root, work } = await createRepository();
     process.env.OMP_CROSS_REVIEW_LEDGER = join(root, "ledger.jsonl");
     await writeFile(join(work, "plain.ts"), "export const one = 1;\n");
     const declared = await startTool(work, ["plain.ts"], { crossReviewHighRisk: ["plain.ts"] });
     expect(refusalText(declared, "cross-review")).toContain("declared high-risk");
-    const waived = await startTool(work, ["plain.ts"], { crossReviewHighRisk: ["plain.ts"], crossReviewWaiver: "user approved skipping review" });
-    expect(refusalText(waived, "cross-review")).toContain("cross-review");
-    expect(readCrossReviewRecords(join(root, "ledger.jsonl"))).toEqual([]);
+    await startTool(work, ["plain.ts"], { crossReviewHighRisk: ["plain.ts"], crossReviewWaiver: "user approved skipping review" });
+    expect(readCrossReviewRecords(join(root, "ledger.jsonl"))).toEqual([expect.objectContaining({ type: "cross-review-waiver", reason: "user approved skipping review" })]);
   }, TEST_TIMEOUT_MS);
 });
 
@@ -2215,14 +2206,13 @@ describe("AI-slop gate", () => {
     }
   }, TEST_TIMEOUT_MS);
 
-  test("a waiver reason without confirmation cannot waive a middle-dot refusal", async () => {
+  test("a waiver reason waives a middle-dot refusal without a dialog and records the reason", async () => {
     const { root, work } = await publicRepository();
     const ledger = join(root, "slop.jsonl");
     process.env.OMP_SLOP_GATE_LEDGER = ledger;
     await writeFile(join(work, "page.html"), `${readme}저장·보관\n`);
-    const waived = await startTool(work, ["page.html"], { slopGateWaiver: "user approved skipping the slop check" });
-    expect(refusalText(waived, "slop-gate")).toContain("slop waiver requires explicit user confirmation");
-    expect(readSlopRecords(ledger)).toEqual([]);
+    await startTool(work, ["page.html"], { slopGateWaiver: "user approved skipping the slop check" });
+    expect(readSlopRecords(ledger)).toEqual([expect.objectContaining({ type: "slop-waiver", reason: "user approved skipping the slop check" })]);
   }, TEST_TIMEOUT_MS);
 
   test("a pass for the content does not cover a file whose bytes differ at the lock: the blob check still refuses", async () => {

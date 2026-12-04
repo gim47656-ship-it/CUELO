@@ -146,6 +146,7 @@
         "postcss.config.mjs",
         "proxy.ts",
         "public/",
+        "scripts/",
         "site/",
         "tailwind.config.ts",
         "tsconfig.json",

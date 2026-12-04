@@ -420,7 +420,7 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
     } catch {
       throw new SlopGateRefusal("Slop waiver confirmation failed. Nothing was waived.");
     }
-    if (authorized !== true) throw new SlopGateRefusal("The slop waiver requires explicit user confirmation for these artifact bytes.");
+    if (authorized !== true) throw new SlopGateRefusal("The slop waiver needs a stated reason for these artifact bytes.");
     try {
       appendSlopRecord(options.ledgerPath, {
         type: "slop-waiver", ts: (options.now?.() ?? new Date()).toISOString(), root: resolved.root, reason,

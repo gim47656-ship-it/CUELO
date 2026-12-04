@@ -453,12 +453,12 @@ describe("runReview", () => {
     expect(unparsable.nextStep).toContain("does not cover this review");
     // 두 필수 자리가 모두 한도로 실패하면 기존 waiver 안내를 유지한다.
     const allLimit = deps(env, { openai: new Error(limit), anthropic: new Error("usage limit reached for this plan") });
-    expect((await runReview(both, allLimit, signal)).nextStep).toContain("fresh authorization");
+    expect((await runReview(both, allLimit, signal)).nextStep).toContain("commit with a crossReviewWaiver stating the reason");
     // 한도 실패 자리 + 성공 자리도 성공 자리가 안내를 막지 않는다.
     const limitPlusOk = deps(env, { openai: new Error(limit), anthropic: finding("minor nit", "minor") });
     const kept = await runReview(both, limitPlusOk, signal);
     expect(kept.passable).toBe(false);
-    expect(kept.nextStep).toContain("fresh authorization");
+    expect(kept.nextStep).toContain("commit with a crossReviewWaiver stating the reason");
     expect(kept.nextStep).not.toContain("does not cover this review");
   });
 
@@ -1588,11 +1588,11 @@ describe("게이트", () => {
     expect(await runGate(gateOptions(env))).toMatchObject({ checked: true, decision: { required: [], uncovered: [] } });
   });
 
-  test("a reason without host authorization never reaches the waiver recorder", async () => {
+  test("a waiver without a waiver handler never reaches the waiver recorder", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
     const options = gateOptions(env, { highRisk: ["a.ts"], waiver: "fixture request", append: () => { throw new Error("unreachable recorder"); } });
-    await expect(runGate(options)).rejects.toThrow("authorization");
+    await expect(runGate(options)).rejects.toThrow("stated reason");
     writeFileSync(join(env.work, "b.txt"), "docs only\n");
     await runGate(gateOptions(env, { files: ["b.txt"], waiver: "unneeded" }));
     expect(readCrossReviewRecords(env.ledger)).toEqual([]);

@@ -867,7 +867,7 @@ describe("git_integrate", () => {
       expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
     }, TIMEOUT);
 
-    test("with only a source-check script, a same-tree record from another repository and a declined waiver both refuse; this repository's record publishes", async () => {
+    test("with only a source-check script or a same-tree record from another repository it refuses; this repository's record publishes", async () => {
       const { f, session } = await vbFixture();
       const script = join(f.root, "source-check.py");
       await writeFile(script, "print('source ok')\n");
@@ -878,9 +878,6 @@ describe("git_integrate", () => {
       await record(f, session, realpathSync(join(other, ".git")));
       const text = refusedText(await integrate(f.tree, { checks }), "finalize-checks");
       expect(text).toContain(`vm_build with revision ${session}`);
-      const declined = await integrate(f.tree, { checks, finalizeChecksWaiver: "VM build verified by hand" }, undefined, async () => false);
-      expect(refusedText(declined, "finalize-checks")).toContain("integration-check waiver was not confirmed");
-      expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
       await record(f, session);
       const { output, error } = await integrate(f.tree, { checks });
       expect(error).toBeUndefined();
@@ -915,23 +912,12 @@ describe("git_integrate", () => {
       expect(git(f.root, ["--git-dir", f.remote, "rev-parse", `${remoteRef(f)}^{tree}`])).toBe(git(f.tree, ["rev-parse", `${rebased}^{tree}`]));
     }, TIMEOUT);
 
-    test("finalizeChecksWaiver asks the user; no UI or a declined prompt refuses, a confirmed one publishes", async () => {
+    test("finalizeChecksWaiver with a stated reason publishes without a dialog and records the reason", async () => {
       const { f } = await vbFixture();
-      // A changed path that starts with a space must reach the prompt intact, with its blob rather than "deleted".
       const session = await commitIn(f.tree, { " lead.vb": "Module Lead\nEnd Module\n" }, "feat: leading-space file");
-      const leadBlob = git(f.tree, ["rev-parse", `${session}: lead.vb`]);
-      expect(refusedText(await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" }), "finalize-checks"))
-        .toContain("integration-check waiver was not confirmed");
-      const prompts: string[] = [];
-      const declined = await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" }, undefined, async (_title, body) => { prompts.push(body); return false; });
-      expect(refusedText(declined, "finalize-checks")).toContain("integration-check waiver was not confirmed");
-      expect(prompts[0]).toContain('"gate": "finalize-checks"');
-      expect(prompts[0]).toContain('"path": "App/Main.vb"');
-      expect(prompts[0]).toContain(`"path": " lead.vb",\n      "fingerprint": "100644 blob ${leadBlob}"`);
-      expect(remoteRef(f)).toBe(git(f.work, ["rev-parse", "HEAD"]));
-      const confirmed = await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" }, undefined, async () => true);
-      expect(confirmed.error).toBeUndefined();
-      expect(confirmed.output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: session, integrationWaiver: "VM build verified by hand" });
+      const waived = await integrate(f.tree, { checks: [], finalizeChecksWaiver: "VM build verified by hand" });
+      expect(waived.error).toBeUndefined();
+      expect(waived.output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: session, integrationWaiver: "VM build verified by hand" });
     }, TIMEOUT);
   });
 });

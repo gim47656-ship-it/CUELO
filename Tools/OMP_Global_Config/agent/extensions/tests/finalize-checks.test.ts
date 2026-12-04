@@ -574,9 +574,9 @@ test.each(["publication", "integration"])("waiver confirmation: %s denial binds 
   }
   const options = { files, waiver: "fixture scope", ...(kind === "publication" ? { publicationCandidate: true }
     : { configBase: base, configHead: f.git("rev-parse", "HEAD") }) };
-  await expect(f.run(options)).rejects.toThrow(/requires interactive confirmation/);
+  await expect(f.run(options)).rejects.toThrow(/needs the publication tool's waiver handler/);
   const scopes: unknown[] = [];
-  await expect(f.run({ ...options, authorizeWaiver: async (scope) => { scopes.push(scope); return false; } })).rejects.toThrow(/was not confirmed/);
+  await expect(f.run({ ...options, authorizeWaiver: async (scope) => { scopes.push(scope); return false; } })).rejects.toThrow(/needs a stated reason/);
   expect(scopes).toEqual([{ gate: "finalize-checks", root: f.root, reason: "fixture scope",
     files: files.map(path => ({ path, fingerprint: `100644 blob ${f.git("hash-object", path)}` })),
     checks: ["baseline", "candidate"].map(label => JSON.stringify({ ...check(label), timeoutSeconds: 1200 })) }]);

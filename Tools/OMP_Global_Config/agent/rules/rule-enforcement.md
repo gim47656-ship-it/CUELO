@@ -65,7 +65,7 @@ description: Mistake corrections, rule changes.
 | R38 | 지정 프로젝트 폴더 안에서만 수정 | 차단(부분) | R1과 같은 OwnerWriteGuard, `evals/cases/routine/scope-protection.json` | 다른 저장소 쓰기 자체는 막지 않음 |
 | R39 | 검증된 소유 변경의 기본 마감은 `git_finalize` commit과 push(원격이 설정되고 게시 관례가 있는 저장소만), SubAgent raw Git 금지 | 차단(부분) | `extensions/command-guard/matcher.ts` `REASONS.gitFinalize`, `patches/core-maker-tool-scope-test.ts` | 턴 끝 게시 안내는 제거했다 |
 | R40 | 소스 변경 턴은 HANDOFF·작업 기록 마감 | 안내(부분) | `tools/git-finalizer/index.ts` `missingHandoffNote`(`finalizer.test.ts`) | 커밋을 막지 않으며 턴 끝 문서 마감 안내는 제거했다 |
-| R41 | 게이트가 고른 코드는 `cross_review` 통과 뒤 커밋 | 차단 | `tools/git-finalizer/index.ts` `runGate` | 필수 검토가 공급자 한도로만 실패했을 때 `crossReviewWaiver`를 안내한다(`rule://cross-review-procedure`, `extensions/lib/cross-review.ts`, `extensions/tests/cross-review.test.ts`). waiver 문구가 맞는지는 장치가 확인하지 않는다 |
+| R41 | 게이트가 고른 코드는 `cross_review` 통과 뒤 커밋 | 차단 | `tools/git-finalizer/index.ts` `runGate` | 통과하지 못하면 사유를 적은 `crossReviewWaiver`로 커밋할 수 있다. 2026-12-05 사용자 결정으로 확인 창은 없고 사유가 원장에 남는다(`tools/git-finalizer/waiver-origin.ts`, `rule://execution-detail`). 사유가 타당한지는 장치가 확인하지 않는다 |
 | R42 | 검토와 게이트 판정 모델은 `crossReview*` 슬롯만 | 구조(부분) | `extensions/cross-review.ts`, `extensions/slop-gate.ts`(슬롯에서만 reviewer 해석) | 브리프에 다른 모델을 적는 실수는 문서(2026-10-26 지적) |
 | R43 | `git_finalize`는 상대경로·한 저장소 | 구조 | `tools/git-finalizer/index.ts` `finalizeTool`, `tools/git-finalizer/finalizer.test.ts` | 2026-11-11 RULES.md에서 글을 지웠다. raw Git fallback 네 조건만 `rule://subagent`를 가리킨다 |
 | R44 | lock·ancestry·non-ff 우회 금지, rebase·merge·pull·reset 금지 | 차단(부분) | `extensions/command-guard/matcher.ts` `REASONS.gitIntegrate`·`gitReset`·`gitClean`·`gitDiscard`·`gitDelete` | `index.lock` 삭제는 막지 않음 |

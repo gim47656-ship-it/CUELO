@@ -551,7 +551,7 @@ async function confirmConfiguredWaiver(authorize: AuthorizeWaiver, root: string,
     throw new FinalizeChecksRefusal("Could not confirm the configured-check waiver.", { cause });
   }
   signal?.throwIfAborted();
-  if (confirmed !== true) throw new FinalizeChecksRefusal("The configured-check waiver was not confirmed.");
+  if (confirmed !== true) throw new FinalizeChecksRefusal("The configured-check waiver needs a stated reason.");
 }
 
 export async function runFinalizeChecks(options: Options): Promise<FinalizeChecksResult | undefined> {
@@ -587,7 +587,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   if ((inCuelo || trust !== undefined) && (typeof trust !== "function" || trust(options.root) !== true)) {
     throw new FinalizeChecksRefusal(`The project is untrusted, so ${configPath} was not executed. Trust the project in CUELO before running or waiving its configured checks.`);
   }
-  if (waiver && !options.authorizeWaiver) throw new FinalizeChecksRefusal("The configured-check waiver requires interactive confirmation.");
+  if (waiver && !options.authorizeWaiver) throw new FinalizeChecksRefusal("The configured-check waiver needs the publication tool's waiver handler.");
   await options.authorize?.();
 
   options.signal?.throwIfAborted();

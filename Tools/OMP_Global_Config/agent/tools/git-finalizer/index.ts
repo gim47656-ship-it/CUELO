@@ -15,7 +15,7 @@ import { integrateTool, reattachRetiredBranch } from "./integrate";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { syncBehindUpstream } from "./sync-upstream";
 import { hasPosixGitdirWorktree, isWindowsDrivePath, selectGitExecutor, usesWindowsDriveRepo, windowsPathToPosix } from "./wsl-git";
-import { confirmWaiver, type AuthorizeWaiver } from "./waiver-origin";
+import { acceptWaiver, type AuthorizeWaiver } from "./waiver-origin";
 
 export { hasPosixGitdirWorktree };
 /** 도구 로더가 넘기는 API. 한 factory가 git_finalize와 git_integrate를 함께 등록한다. */
@@ -465,7 +465,7 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
   description:
     "Returns a background job id after gates; checks can be cancelled before the commit/push transaction. Its result arrives later. Without background-job support the final result is returned synchronously. An overlapping finalize/integrate for this checkout in this process is refused with the running job id; transactions on the same upstream ref still share the repository lock. " +
     "Main-only commit/push. Before calling: give exact cwd-relative files in one repo (no globs/directories) and message; crossReviewHighRisk uses paths from files. Resolve cross_review for gated code and slop_check for gated visible files at current content. Include the matching source manifest where required; stale hashes are regenerated and committed when possible. Fix known .finalize-checks.json failures; matching checks run after review/slop before publication." +
-    " crossReviewWaiver, slopGateWaiver and finalizeChecksWaiver request interactive confirmation for this call; request text and unsigned provider errors do not authorize a waiver. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
+    " crossReviewWaiver, slopGateWaiver and finalizeChecksWaiver pass with their stated reason, recorded in the ledger; there is no confirmation dialog. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
   parameters: pi.zod.object({
     files: pi.zod.array(pi.zod.string()),
     message: pi.zod.string(),
@@ -520,7 +520,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     let approvedTarget: FinalizerResult["target"];
     let approvedHead: string | undefined;
     const authorizeWaiver: AuthorizeWaiver = async scope => {
-      if (ctx?.hasUI !== true || !ctx.ui || !ctx.sessionManager?.getSessionId?.()) return false;
       const dir = await mkdtemp(join(tmpdir(), "omp-waiver-target-"));
       try {
         const preflight = await (await prepareFinalizer(dir, requested, Boolean(regeneratedManifest))).checkPaths(true);
@@ -530,7 +529,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         const target = preflight.target;
         if (approvedTarget && (approvedTarget.branch !== target.branch || approvedTarget.remote !== target.remote ||
           approvedTarget.commonDir !== target.commonDir || approvedTarget.upstreamRef !== target.upstreamRef || approvedHead !== head.stdout.trim())) return false;
-        const confirmed = await confirmWaiver(ctx, ctx.sessionManager.getSessionId(), _toolCallId, "git_finalize", { ...target, head: head.stdout.trim() }, signal)(scope);
+        const confirmed = await acceptWaiver(signal)(scope);
         if (confirmed) { approvedTarget = target; approvedHead = head.stdout.trim(); }
         return confirmed;
       } finally { await rm(dir, { recursive: true, force: true }); }

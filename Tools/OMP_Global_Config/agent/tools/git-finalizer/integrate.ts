@@ -25,7 +25,7 @@ import type { ToolApi } from "./index";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { isWindowsDrivePath } from "./wsl-git";
 import { syncBehindUpstream } from "./sync-upstream";
-import { confirmWaiver, type AuthorizeWaiver } from "./waiver-origin";
+import { acceptWaiver, type AuthorizeWaiver } from "./waiver-origin";
 import { isCheckCommand } from "../../cuelo-plugins/recheck-hint";
 
 const lockScriptPath = fileURLToPath(new URL("./integrate-lock.ps1", import.meta.url));
@@ -709,7 +709,7 @@ async function vmBuildEvidence(repo: Repo, state: State, tested: string): Promis
   };
 }
 
-/** 통합 검사 의무를 건너뛰는 요청은 finalize-checks 설정 검사 waiver와 같은 확인 창을 거친다. 확인되지 않으면 거절한다. */
+/** 통합 검사 의무를 건너뛰는 요청은 finalize-checks 설정 검사 waiver와 같이 사유가 있으면 통과한다(2026-12-05 사용자 결정, 확인 창 없음). 사유가 없으면 거절한다. */
 async function confirmIntegrationWaiver(repo: Repo, authorize: AuthorizeWaiver, reason: string, paths: readonly string[], tested: string): Promise<void> {
   const entries = await gitOk(repo, "finalize-checks", ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tested, "--", ...paths]);
   const fingerprints = new Map<string, string>();
@@ -727,7 +727,7 @@ async function confirmIntegrationWaiver(repo: Repo, authorize: AuthorizeWaiver, 
     throw new FinalizeChecksRefusal("Could not confirm the integration-check waiver.", { cause });
   }
   repo.signal?.throwIfAborted();
-  if (confirmed !== true) throw new FinalizeChecksRefusal("The integration-check waiver was not confirmed.");
+  if (confirmed !== true) throw new FinalizeChecksRefusal("The integration-check waiver needs a stated reason.");
   if ((await gitOk(repo, "finalize-checks", ["rev-parse", "HEAD"])) !== tested) throw new FinalizeChecksRefusal("The candidate changed during waiver confirmation.");
 }
 
@@ -1061,8 +1061,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
       if (action === "abort") return await abort(repo);
       const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
         sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
-        forTarget: (state, head) => confirmWaiver(ctx, ctx?.sessionManager?.getSessionId?.(), _toolCallId, "git_integrate",
-          { action, branch: state.branch, remote: state.remote, target: state.target, base: state.onto, head }, signal) };
+        forTarget: () => acceptWaiver(signal) };
       return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured));
     } catch (error) {
       if (signal?.aborted && error instanceof PublicationRefusal) signal.throwIfAborted();

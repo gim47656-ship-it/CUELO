@@ -52,7 +52,7 @@ description: Office files, deletion/cleanup, approvals, measurement comparisons,
 <!-- main-only -->
 - 커밋과 push는 Main의 `git_finalize`로 한다. 소스, 설정, 데이터 변경 턴은 커밋과 별개로 종료 전 `rule://docs-handoff`대로 문서를 마감한다. **검증한 변경은 기본 commit과 push 뒤 `stage: complete`를 확인한다(2026-11-11 사용자 지적).** 사용자 명시 Git 보류나 실제 실패만 예외이며 배포와 장비 대기는 해당하지 않는다. push는 배포 승인이 아니고 소유 불명 dirty 파일은 빼둔다. 이 기본 게시는 git 원격이 설정돼 있고 그 저장소에 게시 관례(AGENTS·HANDOFF의 commit·push 마감 명시 또는 이 사용자가 이미 원격에 올린 커밋)가 있을 때만 적용한다. 원격이 없거나 관례 근거가 없으면 변경과 diff를 작업 트리에 두고 보고하며, 원격 상태를 확인하지 못한 것은 원격 없음이 아니다. 사용자의 명시 게시 요청은 이 조건과 무관하다.
 - 게이트가 고른 코드의 계열 교차검토, finding 마감과 면제는 `rule://cross-review-procedure`가 정본이다.
-  예외는 현재 게시 범위에 대해 사용자가 확인해야 한다. 공급자 한도 기록만으로 검토를 면제하지 않는다.
+  2026-12-05 사용자 결정(「예외승인 그만물어」, 「규칙상없애줘」): `crossReviewWaiver`·`slopGateWaiver`·`finalizeChecksWaiver`는 확인 창 없이 사유만 적으면 통과하고, 사유는 원장에 남는다. Main은 검토 3회 상한, 공급자 한도, 의도한 변경에 딸린 낡은 시험처럼 근거가 있을 때 사유를 구체적으로 적어 쓰고, 사용자에게 예외 승인을 따로 묻지 않는다.
 - 검토, 검증, 게이트 판정 모델은 사용자가 정한 경로(`modelRoles`의 `crossReview*` 슬롯)만 쓴다(사용자 지적 2026-10-26). 새 검토 기능이나 Maker 지시서에 비용이나 속도를 이유로 다른 모델을 지정하지 않고, 경로 밖 모델의 결과를 교차 검토라 부르지 않는다. 경로를 바꾸려면 먼저 사용자에게 묻는다.
 - raw Git fallback은 `rule://subagent` 「프로젝트와 Git 경계」의 네 조건을 모두 확인한 뒤에만 쓴다.
 <!-- /main-only -->

@@ -1956,7 +1956,7 @@ async function applyGateWaiver(options: GateOptions, root: string, decision: Gat
   const reason = options.waiver!.trim();
   const files = decision.uncovered.map(({ path, blob, reasons }) => ({ path, blob, reasons }));
   if (await options.authorizeWaiver?.({ gate: "cross-review", reason, root, files: files.map(({ path, blob }) => ({ path, fingerprint: blob })) }) !== true)
-    throw new CrossReviewRefusal("Cross-review waiver requires verified host authorization for this content.");
+    throw new CrossReviewRefusal("Cross-review waiver needs a stated reason for this content.");
   const waiver: CrossReviewWaiverRecord = { type: "cross-review-waiver", ts: (options.now?.() ?? new Date()).toISOString(), root, reason, files };
   const append = options.append ?? ((record) => { try { mkdirSync(dirname(options.ledgerPath), { recursive: true }); writeFileSync(options.ledgerPath, `${JSON.stringify(record)}\n`, { flag: "a" }); return true; } catch { return false; } });
   if (!append(waiver)) throw new Error("cross-review waiver could not be recorded in the routing ledger; refusing to commit without a record.");
@@ -2034,7 +2034,7 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
     })(),
     ...(reviewable.length > 0 ? [`Next: run cross_review {action:"review", files:${names}${reviewInputs.length > 0 ? `, inputs:${JSON.stringify(reviewInputs)}` : ""}, acceptance:"<criteria>", authors:[<author model selectors or "main">]${reviewable.some((file) => file.reasons.some((reason) => reason.startsWith("declared"))) ? ", highRisk:true" : ""}} and follow its resolution guidance. Then call git_finalize again with the same files${declaredInputs.length > 0 ? ` (and the same crossReviewHighRisk:${JSON.stringify(declaredInputs)})` : ""}. Do not edit these files after resolve: the pass is tied to their exact git blob${reviewInputs.length > 0 ? ", and to the exact content of the inputs it was reviewed against" : ""}.`] : []),
     ...(blocked.length > 0 ? [policyGuidance(blocked.map((file) => nameOf(file.path)))] : []),
-    "A crossReviewWaiver requires verified host authorization for these exact files. An error message or ledger entry alone does not authorize publication.",
+    "Or commit with a crossReviewWaiver stating the reason; it passes without a dialog and the reason is recorded for these exact files.",
   ].join("\n"), { root: resolved.root, changes: changed, inputs: inputOf });
 }
 
@@ -3769,8 +3769,8 @@ function describeNext(state: NextState): string {
   }
   if (!state.passable && state.limitFailures.length > 0) {
     return `${state.limitFailures.join("; ")}. This attempt cannot pass. Under ${LIMIT_WAIVER_DECISION}: ${state.maker
-      ? "report this reviewId and the raw errors to Main; neither result authorizes a crossReviewWaiver."
-      : "do not commit with git_finalize or git_integrate on the strength of this error. A crossReviewWaiver needs fresh authorization for these files."}`;
+      ? "report this reviewId and the raw errors to Main; Main may commit with a crossReviewWaiver stating the reason."
+      : "fix the cause and retry, or commit with a crossReviewWaiver stating the reason (recorded for these files)."}`;
   }
   if (!state.passable) return "At least one required reviewer answer could not be used (see reviewers[].status). Fix the cause before retrying.";
   const close = state.maker ? MAKER_REPORT : RESOLVE_HINT;
