@@ -1736,12 +1736,29 @@ const EDITS = [
 		patched: "\t/** Requested credit (or the default next credit). */\n\tcreditId?: string;\n\t/** Observed count drops when the provider consumed a different grant. */\n\tconsumedCreditIds?: string[];",
 	},
 	{
+		// 2026-12-04 보수 점검 session-cache-rewrite: IRC 로 다시 깨운 Maker 는 회상 블록 없는 기본 프롬프트로 다시
+		// 만들어지고, 깨운 턴은 beforeAgentStartPrompt 를 거치지 않아 첫 턴에 시스템 프롬프트 끝에 붙었던 <memories>
+		// 블록(transcript 의 memory_recall)이 빠졌다. 그 뒤 대화 전체가 캐시를 다시 썼다(최근 7일 11건 $7.75). 훅을 돌리기
+		// 전에 전달했던 회상 블록을 첫 턴과 같은 자리(기본 프롬프트 마지막 블록)에 되돌린다(짝 항목은 파일 끝 EDITS.push).
+		// 회상 복원 전 판 적용본은 legacyPatched 로 이 본문으로 올라온다.
 		file: "src/session/agent-session.ts",
-		marker: "async replayRevivedSystemPrompt(): Promise<void>",
+		marker: "await this.#tools.restoreRevivedMemoryRecall();",
 		anchor: `	get baseSystemPrompt(): string[] {
 		return this.#tools.baseSystemPrompt;
 	}`,
 		patched: `	get baseSystemPrompt(): string[] {
+		return this.#tools.baseSystemPrompt;
+	}
+
+	/** Restore hook-produced prompt blocks for wake turns without replaying their messages. */
+	async replayRevivedSystemPrompt(): Promise<void> {
+		// HANSE: revived subagent restores its delivered recall
+		await this.#tools.restoreRevivedMemoryRecall();
+		const base = this.baseSystemPrompt;
+		const result = await this.extensionRunner?.emitBeforeAgentStart("", undefined, base, "revive");
+		if (result?.systemPrompt) this.#tools.setTurnSystemPromptOverride(result.systemPrompt, base);
+	}`,
+		legacyPatched: `	get baseSystemPrompt(): string[] {
 		return this.#tools.baseSystemPrompt;
 	}
 
@@ -32186,6 +32203,72 @@ ${readLogs}`, verify);
 	alternate(js, "async function stopAbortedRun(", "reply: { ok: false, error: { ...toErrorPayload(error), isToolError: true } }",
 		toolReply, replace(toolReply, "error: evalErrorPayload(error)", "error: { ...evalErrorPayload(error), isToolError: true }"));
 }
+
+// 2026-12-04 보수 점검 session-cache-rewrite: IRC 로 다시 깨운 Maker 는 회상 블록 없는 기본 프롬프트로 다시 만들어지고,
+// 깨운 턴은 beforeAgentStartPrompt 를 거치지 않아 첫 턴에 시스템 프롬프트 끝에 붙었던 <memories> 블록(transcript 의
+// memory_recall)이 빠졌다. 그 뒤 대화 전체가 캐시를 다시 썼다(최근 7일 11건 $7.75). 훅을 돌리기 전에 전달했던 회상 블록을
+// 첫 턴과 같은 자리(기본 프롬프트 마지막 블록)에 되돌린다. 위 19.4.2 블록이 EDITS 번호로 항목을 찾으므로 맨 뒤에 붙인다.
+EDITS.push(
+	{
+		// replayRevivedSystemPrompt 항목의 짝. 되돌릴 블록은 memory backend 가 transcript 에서 찾고, 기본 프롬프트에 이미
+		// 있으면(저장된 프롬프트를 그대로 쓰는 cold revive) 다시 붙이지 않는다.
+		file: "src/session/session-tools.ts",
+		marker: "async restoreRevivedMemoryRecall(): Promise<void>",
+		anchor: "\t/** Stages memory prompt injection; the owning turn commits it together with extension policy. */\n",
+		patched: `	/**
+	 * HANSE: revived subagent restores its delivered recall. Appends the first-turn recall block the
+	 * transcript recorded as the base prompt's last block, where the first turn put it, unless the
+	 * rebuilt prompt already carries it (a cold revive replays the persisted prompt).
+	 */
+	async restoreRevivedMemoryRecall(): Promise<void> {
+		const backend = await resolveMemoryBackend(this.#host.settings);
+		const recall = backend.restoreDeliveredRecall?.(this.#host.memoryBackendSession());
+		if (!recall || this.#baseSystemPrompt.includes(recall)) return;
+		this.#host.captureMemoryPromotionSnapshot(this.#baseSystemPrompt);
+		this.#baseSystemPrompt = [...this.#baseSystemPrompt, recall];
+		this.#applyAgentSystemPrompt(this.#baseSystemPrompt);
+	}
+
+	/** Stages memory prompt injection; the owning turn commits it together with extension policy. */
+`,
+	},
+	{
+		// 위 항목의 짝. 선택 메서드라 다른 memory backend 는 아무것도 되돌리지 않는다.
+		file: "src/memory-backend/types.ts",
+		marker: "restoreDeliveredRecall?(session: AgentSession): string | undefined;",
+		anchor: "\tbeforeAgentStartPrompt?(\n\t\tsession: AgentSession,\n\t\tpromptText: string,\n\t\tsignal?: AbortSignal,\n\t): Promise<MemoryPromptPreparation | undefined>;\n",
+		patched: "\tbeforeAgentStartPrompt?(\n\t\tsession: AgentSession,\n\t\tpromptText: string,\n\t\tsignal?: AbortSignal,\n\t): Promise<MemoryPromptPreparation | undefined>;\n\n\t/**\n\t * HANSE: revived subagent restores its delivered recall. The first-turn recall block the transcript\n\t * recorded, exactly as delivered, for a session rebuilt without it; undefined when there is none.\n\t */\n\trestoreDeliveredRecall?(session: AgentSession): string | undefined;\n",
+	},
+	{
+		file: "src/mnemopi/backend.ts",
+		marker: "\trestoreDeliveredRecall(session): string | undefined {",
+		anchor: "\tasync clear(agentDir, _cwd, session): Promise<void> {\n",
+		patched: "\t// HANSE: revived subagent restores its delivered recall\n\trestoreDeliveredRecall(session): string | undefined {\n\t\treturn getMnemopiSessionState(session)?.restoreDeliveredRecall();\n\t},\n\n\tasync clear(agentDir, _cwd, session): Promise<void> {\n",
+	},
+	{
+		// 첫 턴을 마친 것으로 표시해 이후 실제 사용자 프롬프트가 같은 블록을 두 번 붙이지 않게 한다.
+		file: "src/mnemopi/state.ts",
+		marker: "\trestoreDeliveredRecall(): string | undefined {",
+		anchor: "\tasync recallForCompaction(messages: AgentMessage[], signal?: AbortSignal): Promise<string | undefined> {\n",
+		patched: `	/**
+	 * HANSE: revived subagent restores its delivered recall. A revived session is rebuilt from the
+	 * default prompt and its wake turns skip prompt preparation, so the recall block the first turn
+	 * appended would drop out and the provider would rewrite the whole cached conversation. Returns
+	 * the block the transcript recorded and marks the first turn done.
+	 */
+	restoreDeliveredRecall(): string | undefined {
+		if (!this.config.autoRecall || this.hasRecalledForFirstTurn) return undefined;
+		const persisted = findPersistedRecall(this.session.sessionManager, getMnemopiRecallScope(this.config));
+		if (!persisted?.text) return undefined;
+		this.hasRecalledForFirstTurn = true;
+		this.lastRecallSnippet = persisted.text;
+		return persisted.text;
+	}
+
+	async recallForCompaction(messages: AgentMessage[], signal?: AbortSignal): Promise<string | undefined> {
+`,
+	},
+);
 
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {

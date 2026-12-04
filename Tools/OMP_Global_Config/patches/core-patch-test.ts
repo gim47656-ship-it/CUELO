@@ -3056,6 +3056,38 @@ console.log("\n[24] Maker 첫 턴 회상 — child 는 자기 작업 brief 로 �
 	check("child 회상은 첫 턴 한 번뿐이다", again === undefined && recallQueries.length === 1, `queries=${recallQueries.length}`);
 }
 
+// 2026-12-04 보수 점검 session-cache-rewrite: IRC 로 다시 깨운 Maker 는 기본 프롬프트로 다시 만들어지고 깨운 턴은
+// beforeAgentStartPrompt 를 거치지 않아, 첫 턴에 붙었던 회상 블록이 빠지고 대화 전체가 캐시를 다시 썼다.
+// 실제 backend.start(taskDepth 1) 로 만든 child 가 transcript 의 memory_recall 을 전달한 그대로 돌려주는지 본다.
+console.log("\n[24b] 다시 깨운 Maker — transcript 의 첫 턴 회상 블록을 그대로 되돌린다");
+{
+	const stateMod = await import(`${CORE}/mnemopi/state.ts`);
+	const recallQueries: string[] = [];
+	const parentState = mnemopiParentState(
+		stateMod,
+		{ autoRecall: true, autoRetain: false, recallLimit: 8, recallContextTurns: 2, recallMaxQueryChars: 2000, bank: "bank", globalBank: "bank", dbPath: csJoin(fixtureRoot, "revive-recall.db") },
+		{ embedQuery: async () => null, recallEnhanced: async (query: string) => { recallQueries.push(query); return []; }, get: () => null },
+	) as never as { config: never };
+	const delivered = "<memories>\n- 첫 턴에 전달한 기억 (id: lesson-revive)\n</memories>";
+	const recallEntry = { type: "custom", customType: "memory_recall", data: { version: 1, scope: stateMod.getMnemopiRecallScope(parentState.config), text: delivered, memories: [] } };
+	const turn = { type: "message", message: { role: "assistant", content: [] } };
+	const revived = (branch: unknown[]) => ({
+		sessionId: "revived-child",
+		settings: mnemopiSettings(false),
+		getXdevToolEntries: () => [],
+		sessionManager: { getEntries: () => branch, getBranch: () => branch, appendCustomEntry: () => "entry" },
+	}) as never;
+	const child = revived([recallEntry, turn]);
+	await mnemopiBackend.start({ session: child, settings: mnemopiSettings(false), agentDir: "", taskDepth: 1, parentMnemopiSessionState: parentState } as never);
+	check("되살린 child 는 전달했던 회상 블록을 바이트 그대로 돌려준다", mnemopiBackend.restoreDeliveredRecall(child) === delivered);
+	const staged = await mnemopiBackend.beforeAgentStartPrompt(child, "다음 사용자 프롬프트");
+	check("되돌린 뒤 사용자 프롬프트가 와도 같은 블록을 다시 붙이거나 새로 회상하지 않는다", staged === undefined && recallQueries.length === 0, `staged=${JSON.stringify(staged ?? null)} queries=${recallQueries.length}`);
+	check("두 번째 되살리기 요청은 아무것도 붙이지 않는다", mnemopiBackend.restoreDeliveredRecall(child) === undefined);
+	const fresh = revived([turn]);
+	await mnemopiBackend.start({ session: fresh, settings: mnemopiSettings(false), agentDir: "", taskDepth: 1, parentMnemopiSessionState: parentState } as never);
+	check("transcript 에 회상이 없으면 되돌릴 블록도 없다", mnemopiBackend.restoreDeliveredRecall(fresh) === undefined);
+}
+
 console.log("\n[25] learn — 저장한 기억 id 를 결과에 싣는다");
 {
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
