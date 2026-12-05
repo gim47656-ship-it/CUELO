@@ -47,6 +47,8 @@ if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required; never test the 
 const CORE = resolve(target, "src").replace(/\\/g, "/");
 if (!existsSync(join(CORE, "eval/preludes.ts"))) throw new Error(`core 사본을 찾지 못했다: ${CORE}`);
 const hostedMcp = existsSync(join(CORE, "mcp/host/contract.ts"));
+// 19.4.4 re-probes a stdio server that refuses server/discover in a second process (both-era check) before the legacy upstream.
+const stdioReprobe = hostedMcp && readFileSync(join(CORE, "mcp/host/peers.ts"), "utf8").includes("discoverFirst(spec");
 const PACKAGES = resolve(dirname(CORE), "..").replace(/\\/g, "/");
 const fixtureRoot = process.env.OMP_MCP_EVAL_FIXTURE_ROOT!;
 const agentDir = join(fixtureRoot, "home", ".omp", "agent");
@@ -266,7 +268,7 @@ check(
 check("[1d] eval: 도구 이름과 입력 schema를 읽는다", JSON.stringify(r1?.tools) === JSON.stringify([{ name: "fetch_rows", schema: ["limit"] }]), r1?.tools);
 check("[1e] eval: 실제 stdio tool 호출 결과(structured)를 코드에서 쓴다", r1?.isError === false && r1?.rows === 40 && r1?.lastId === 40, r1);
 check("[1f] eval이 연결한 서버는 연결됨·비노출", JSON.stringify(r1?.after) === JSON.stringify([{ name: "data-stub", status: "connected", exposed: false }]), r1?.after);
-const initialStarts = hostedMcp ? 2 : 1; // A cold 19.1.0 host probes the era before opening the legacy upstream.
+const initialStarts = stdioReprobe ? 3 : hostedMcp ? 2 : 1; // A cold 19.1.0 host probes the era before opening the legacy upstream.
 check("[1g] expected cold starts and exactly one tools/call", count("spawn data-stub") === initialStarts && count("call data-stub") === 1, logLines());
 check("[1h] 같은 턴 다음 provider 요청에도 data-stub 도구 0(연결 refresh가 노출하지 않는다)", mcpNames(second).length === 0, mcpNames(second));
 check("[1i] 코드가 출력하지 않은 원문(40행 PAYLOAD)은 대화에 들어가지 않는다", !JSON.stringify(second?.messages).includes("PAYLOAD-data-stub"), out1);

@@ -90,6 +90,8 @@ class FakeSession {
 	isParentIrcSteer() { return false; }
 	/** 18.13.0 executor holds peer wakes while it drives the run (AgentSession.holdIrcWakes); this fake never wakes. */
 	holdIrcWakes() { return () => {}; }
+	/** 19.4.4 executor owns the session's continuations while it drives the run; this fake schedules none. */
+	ownContinuations() { return () => {}; }
 	async setWorkPoolYieldItems() {}
 	getToolByName() { return undefined; }
 	hasPendingAsyncWork() { return false; }

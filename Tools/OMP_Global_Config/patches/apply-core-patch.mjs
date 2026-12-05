@@ -32519,6 +32519,97 @@ ${finish}`);
 	});
 }
 
+// 19.4.4: shared transcript filtering and the rebuilt standalone bundle.
+{
+	const entryFor = (index, file, marker) => {
+		const entry = EDITS[index];
+		if (!entry || entry.file !== file || !entry.marker.startsWith(marker)) throw new Error(`19.4.4 entry moved: ${index}`);
+		return entry;
+	};
+	const alternate = (entry, candidate, discriminator) => {
+		for (const old of [entry, ...(entry.alternates ?? [])]) {
+			if (old.file === candidate.file) old.excludes = [...[old.excludes ?? []].flat(), discriminator];
+		}
+		(entry.alternates ??= []).push({ ...candidate, requires: discriminator });
+	};
+	const swap = (text, from, to) => {
+		if (text.split(from).length !== 2) throw new Error(`19.4.4 anchor: ${JSON.stringify(from)}`);
+		return text.replace(from, () => to);
+	};
+	const advisor = entryFor(496, "src/export/html/index.ts", "\t\t// Advisor transcripts share this directory");
+	const advisorGate = "export function isSubSessionTranscriptName(name: string, scope: SubSessionScope = {}): boolean {";
+	const advisorFilter = "if (!isSubSessionTranscriptName(name, scope)) continue;";
+	alternate(advisor, { file: "src/session/sub-sessions.ts", anchor: advisorFilter, patched: advisorFilter, marker: advisorFilter }, advisorGate);
+
+	const cli = "dist/cli.js";
+	const cliGate = "function COn(e,t){return ZFs(e,t,!1)}";
+	const oldCliGate = "function hOn(e,t){return jFs(e,t,!1)}";
+	const bundle = (index, marker, anchor, patched = anchor) =>
+		alternate(entryFor(index, cli, marker), { file: cli, anchor, patched, marker: patched }, cliGate);
+	const priorBundle = (index, marker) => {
+		const entry = entryFor(index, cli, marker);
+		const prior = entry.alternates.find(candidate => candidate.requires === oldCliGate);
+		if (!prior) throw new Error(`19.4.4 bundle baseline missing: ${index}`);
+		return prior;
+	};
+	const carryBundle = (index, marker, anchor) => {
+		const prior = priorBundle(index, marker);
+		bundle(index, marker, anchor ?? prior.anchor, anchor === undefined ? prior.patched : swap(prior.patched, prior.anchor, anchor));
+	};
+	bundle(497, 'if(!o.endsWith(".jsonl")', 'if(!HHn(a,r))continue;let l=a.endsWith(".jsonl.gz"),c=l?a.slice(0,-3):a;');
+
+	for (const [index, marker, anchor] of [
+		[1231, "z2a=G(", 'Jgl=V({command:V("string"),'],
+		[1232, "K2a=G(", 'Xgl=V({command:"string",'],
+		[1233, "v9u=G(", '_Gp=V({command:"string",'],
+		[1234, "T9u=G(", 'PGp=V({command:"string",'],
+	]) bundle(index, marker, anchor, anchor + '"cwd?":"string",');
+	carryBundle(1235, "{command:t,timeout:n,cwd:__cueloCwd");
+	const bashRun = "m=this.#l(e),h=Ad(u,c,a===!0?oW:CA.exec);if(h)await h;let g,y=IQe(p),";
+	bundle(1236, "m=this.#i(e),h=", bashRun, swap(bashRun, "let g,y=IQe(p)", "let g=lst(__cueloCwd),y=g===void 0?IQe(p):null"));
+	carryBundle(1237, "let{command:n,timeout:r,cwd:__cueloCwd}");
+	bundle(1238, "await G0(n,", "m=await EO(n,{cwd:o.cwd,env:{...RO(",
+		"m=await EO(n,{cwd:__cueloCwd?COn(__cueloCwd,o.cwd):o.cwd,env:{...RO(");
+
+	// The three autoports change only the discriminator; their anchor and delta are unchanged.
+	const oldAutoGate = '`);r.push("USAGE"),r.push(`  ${rfr(e,t,n)}';
+	const autoGate = '`);r.push("USAGE"),r.push(`  ${yfr(e,t,n)}';
+	for (const [index, marker] of [
+		[1239, 'optionsArg("sh",'],
+		[1240, "def sh(command:"],
+		[1241, '        args = {"command": command}'],
+	]) {
+		const entry = entryFor(index, cli, marker);
+		const prior = entry.alternates.find(candidate => candidate.requires === oldAutoGate);
+		if (!prior) throw new Error(`19.4.4 autoport baseline missing: ${index}`);
+		alternate(entry, { file: cli, anchor: prior.anchor, patched: prior.patched, marker: prior.marker }, autoGate);
+	}
+	carryBundle(1242, "Each call starts in the session cwd");
+	carryBundle(1243, "sh(command, timeout?, *, cwd?);");
+	carryBundle(1244, "sh(command, timeout?, *, cwd?)");
+	carryBundle(1245, "await sh(command, { cwd?, timeout? })");
+	bundle(1246, "function XG(", 'function p7(e){return`[exit code ${e}]`}', 'function p7(e){return`Command exited with code ${e}`}');
+	bundle(1247, 'if(o)s.push("",XG(r));', 'if(o&&!l?.text?.startsWith("[exit code "))c.push("",p7(r));', 'if(o)c.push("",p7(r));');
+
+	const selected = "vT=Opt(vT,gR);";
+	bundle(1262, "Mv=dit(Mv,jk);", selected, `${selected}
+let __cueloToolBaseline=vT,__cueloToolCeiling=new Set(__cueloToolBaseline),__cueloSavedTools=Ye==="main"?Je.getCueloToolSelection():void 0,__cueloRequestedTools=Ye==="main"&&!or&&e.toolNames!==void 0&&!e.mountedToolNames?.length?Kg(e.toolNames):void 0,__cueloChooseTools=__cueloRequestedTools!==void 0&&__cueloRequestedTools.every(e=>Yo.has(e)),__cueloSelectedTools;
+if(__cueloChooseTools){if(__cueloRequestedTools.length===0)vT=[];__cueloSelectedTools=vT.filter(e=>__cueloRequestedTools.includes(e))}else if(__cueloSavedTools!==void 0){let e=new Set(__cueloSavedTools);vT=vT.filter(t=>e.has(t));__cueloSelectedTools=vT}
+`);
+	const readyMarker = "}),cn=!0,e.deferHintCompression";
+	const ready = priorBundle(1263, readyMarker);
+	bundle(1263, readyMarker, ready.anchor, swap(ready.patched, "Ze.setCueloToolSelection(", "Je.setCueloToolSelection("));
+	carryBundle(1264, "let __cueloPreviousTools=", "let a=this.sessionManager.captureState(),l=this.#Ft,c=this.#ve.beginSessionTransition()");
+	carryBundle(1265, "{\nlet e=this.sessionManager.getCueloToolSelection();", "if(this.#ve.finishSessionTransition(c,!0),this.#ds(p),");
+	carryBundle(1266, "{added:br,removed:Rn,");
+	const refresh = priorBundle(1267, "await this.#Te(");
+	bundle(1267, "await this.#Te(", swap(refresh.anchor, "this.#Re", "this.#Ae"), swap(refresh.patched, "this.#Re", "this.#Ae"));
+	const mcp = entryFor(1280, cli, "get#n(){return this.session.mcpManager");
+	const mcpGetter = priorBundle(1280, mcp.marker).anchor;
+	alternate(mcp, { file: cli, anchor: mcpGetter, patched: mcpGetter, marker: mcpGetter, legacyPatched: mcp.legacyPatched }, cliGate);
+	bundle(1282, "let o=c8n", "let o=t||this.#t&&n>0?QQn:0,i=Tbp(", "let o=QQn/*CUELO wait top*/,i=Tbp(");
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];
