@@ -26,11 +26,11 @@ let log = "";
 const FAKE_AGY = `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
+appendFileSync(args[args.indexOf("--log-file") + 1], "I1205 1 server_oauth.go:226] OAuth: authenticated successfully as " + (process.env.FAKE_AGY_ACCOUNT ?? "${ACCOUNT}") + "\\n");
 const prompt = JSON.parse(await Bun.stdin.text()).message.content;
 const schema = args.includes("--json-schema") ? args[args.indexOf("--json-schema") + 1] : "";
 const languages = schema.includes('"languages"');
 appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, prompt, languages }) + "\\n");
-appendFileSync(args[args.indexOf("--log-file") + 1], "I1205 1 server_oauth.go:226] OAuth: authenticated successfully as " + (process.env.FAKE_AGY_ACCOUNT ?? "${ACCOUNT}") + "\\n");
 const emit = (event) => console.log(JSON.stringify(event));
 const result = (extra) => emit({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "", num_turns: 1, ...extra } });
 const artifacts = [...prompt.matchAll(/<artifact id="([^"]+)"[^>]*>\\n([\\s\\S]*?)\\n<\\/artifact>/g)];
@@ -231,7 +231,7 @@ describe("slop_check judged by agy", () => {
     expect(ledger()).toEqual([]);
   });
 
-  test("a clean verdict from a different signed-in account is discarded and the existing reviewer decides", async () => {
+  test("a different signed-in account never receives the artifacts and the existing reviewer decides", async () => {
     process.env.FAKE_AGY_MODE = "clean";
     process.env.FAKE_AGY_ACCOUNT = "someone-else@example.com";
     writeFileSync(join(cwd, "guide.md"), KO_SLOP);
@@ -239,7 +239,8 @@ describe("slop_check judged by agy", () => {
     const outcome = await reviewFiles(["guide.md"], undefined, deps(reviewer.complete), signal);
     expect(outcome.files[0]).toMatchObject({ status: "findings" });
     expect(outcome.judgeFallback).toContain("agy unavailable (account)");
-    expect(agyCalls()).toHaveLength(1);
+    // agy named the other account at start-up and was stopped before it read the prompt.
+    expect(agyCalls()).toHaveLength(0);
     expect(passFor(ledger(), sha256(KO_SLOP))).toBeUndefined();
   });
 });

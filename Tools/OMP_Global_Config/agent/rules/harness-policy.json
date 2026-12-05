@@ -573,8 +573,7 @@
         "HARD_CODE_OPUS": { "modelConfigPath": "modelRoles.makerHardCodeOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
         "HARD_CODE_SONNET": { "modelConfigPath": "modelRoles.makerHardCodeSonnet", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
         "HARD_UI_SONNET": { "modelConfigPath": "modelRoles.makerHardCodeSonnet", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
-        "NORMAL_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeek", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
-        "HARD_CODE_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeek", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
+        "NORMAL_HAIKU": { "modelConfigPath": "modelRoles.implHaiku", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "HARD_CODE_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "HARD", "startEffort": "medium", "maxEffort": "xhigh" },
         "HARD_BOUNDED_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
@@ -590,7 +589,7 @@
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
-        "explorerAndLight": "NORMAL_DEEPSEEK",
+        "explorerAndLight": "NORMAL_HAIKU",
         "medium": "NORMAL_SONNET",
         "heavy": "HARD_CODE_OPUS-or-NORMAL_OPUS",
         "redesign": "HARD_FABLE",

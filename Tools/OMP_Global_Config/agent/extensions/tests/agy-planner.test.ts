@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { forgetAgyAccountMismatch } from "../lib/agy-headless";
-import { agyPlanner, configuredPlanner, exportPlanSnapshot, readPlan, renderPlan } from "../lib/agy-planner";
+import { agyPlanner, configuredPlanner, exportPlanSnapshot, PLANNER_TIMEOUT_MS, readPlan, renderPlan } from "../lib/agy-planner";
 
 const ACCOUNT = "pinned@example.com";
 const SAVED_ENV = ["CUELO_AGY_BIN", "FAKE_AGY_LOG", "FAKE_AGY_ACCOUNT"] as const;
@@ -110,8 +110,20 @@ describe("what the planner may read", () => {
       return { ok: false, kind: "timeout", message: "fixture", durationMs: 1 };
     })([{ title: "t", brief: "Add a parser." }], repo, signal);
     expect(granted).toBeGreaterThan(0);
-    expect(granted).toBeLessThanOrEqual(120_000 - (Date.now() - started) + 50);
-    expect(granted).toBeLessThan(120_000);
+    expect(granted).toBeLessThanOrEqual(PLANNER_TIMEOUT_MS - (Date.now() - started) + 50);
+    expect(granted).toBeLessThan(PLANNER_TIMEOUT_MS);
+  });
+
+  test("a repo-scoped plan bounds its reading, names the search tools and forbids subagents; the effort is judged from the briefs", async () => {
+    execFileSync("git", ["-C", repo, "add", "--", "pkg/index.ts"]);
+    let asked: { prompt: string; mode?: string; effortFrom?: string } | undefined;
+    await agyPlanner("gemini-4-neon:auto", ACCOUNT, async (options) => {
+      asked = { prompt: options.prompt, mode: options.mode, effortFrom: options.effortFrom };
+      return { ok: false, kind: "timeout", message: "fixture", durationMs: 1 };
+    })([{ title: "t", brief: "Add a parser." }, { title: "u", brief: "Add its tests." }], repo, signal);
+    expect(asked?.mode).toBe("plan");
+    for (const part of ["list_dir, find_by_name and grep_search", "Look at no more than 12 files", "never start a subagent and do not wait for one"]) expect(asked?.prompt).toContain(part);
+    expect(asked?.effortFrom).toBe("Add a parser.\n\nAdd its tests.");
   });
 
   test("a folder named with a space stays inside the copy, and a session cwd inside a credential folder gets no copy", async () => {
@@ -171,7 +183,7 @@ describe("the configured planner", () => {
     expect(calls()).toHaveLength(0);
     process.env.FAKE_AGY_ACCOUNT = "someone-else@example.com";
     const other = await agyPlanner("fixture-planner", ACCOUNT)([{ title: "t", brief: "Add a parser." }], repo, signal);
-    expect(other).toEqual({ ok: false, reason: "agy/fixture-planner unavailable (account): agy is signed in to a different account than the pinned one; the answer was discarded" });
+    expect(other).toEqual({ ok: false, reason: "agy/fixture-planner unavailable (account): agy is signed in to a different account than the pinned one; nothing was sent" });
   });
 });
 

@@ -103,7 +103,7 @@ function createHarness(options: HarnessOptions = {}) {
         getModelRoles: () => (options.settings?.modelRoles as Record<string, string> | undefined) ?? {
           implSonnet: "test/local:auto",
           implOpus: "test/broad:auto",
-          implDeepSeek: "test/deepseek:auto",
+          implHaiku: "test/haiku:auto",
           makerHardUiOpus: "test/interaction:auto",
           makerHardCodeOpus: "test/invariants:auto",
           makerHardCodeSonnet: "test/alternate:auto",

@@ -31,10 +31,10 @@ let log = "";
 const FAKE_AGY = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
+appendFileSync(args[args.indexOf("--log-file") + 1], "I1205 1 server_oauth.go:226] OAuth: authenticated successfully as ${ACCOUNT}\\n");
 const prompt = JSON.parse(await Bun.stdin.text()).message.content;
 const started = existsSync(process.env.FAKE_AGY_LOG) ? readFileSync(process.env.FAKE_AGY_LOG, "utf8").trim().split("\\n").length : 0;
 appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, prompt }) + "\\n");
-appendFileSync(args[args.indexOf("--log-file") + 1], "I1205 1 server_oauth.go:226] OAuth: authenticated successfully as ${ACCOUNT}\\n");
 const emit = (event) => console.log(JSON.stringify(event));
 const result = (extra) => emit({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "", num_turns: 1, ...extra } });
 const script = JSON.parse(process.env.FAKE_AGY_SCRIPT);
@@ -326,6 +326,30 @@ describe("agy's share of the round window", () => {
     expect(await agyReviewSeat("gemini-4-neon-high", undefined).complete("review this", signal, undefined, existing)).toMatchObject({ model: ASTRA, fallback: { kind: "account" } });
     expect(agyCalls()).toEqual([]);
   });
+
+  test("a judge-form seat runs the round's judged effort, and wrapping deps widens the round window by the seat's call cap", async () => {
+    const asked: { model: string; effort?: string; effortFrom?: string }[] = [];
+    const seat = agyReviewSeat("gemini-4-neon:auto", ACCOUNT, async (options) => {
+      asked.push({ model: options.model, effort: options.effort, effortFrom: options.effortFrom });
+      return { ok: true, model: "agy/gemini-4-neon-high", text: JSON.stringify(clean), json: clean, durationMs: 1 };
+    });
+    expect(await seat.complete("review this", signal, undefined, existing, "high")).toMatchObject({ model: "agy/gemini-4-neon-high" });
+    expect(await seat.complete("review this", signal, undefined, existing)).toMatchObject({ model: "agy/gemini-4-neon-high" });
+    // The round's judged effort is used as given; without one the seat runs medium instead of judging the review prompt again.
+    expect(asked).toEqual([{ model: "gemini-4-neon:auto", effort: "high", effortFrom: undefined }, { model: "gemini-4-neon:auto", effort: "medium", effortFrom: undefined }]);
+    expect(seat.engine("high")).toBe("agy/gemini-4-neon-high");
+    expect(seat.engine(undefined)).toBe("agy/gemini-4-neon-medium");
+    expect(agyReviewSeat("gemini-4-neon-high", ACCOUNT).engine("low")).toBe(AGY);
+    expect(seat.callMs).toBe(AGY_REVIEW_LIMITS.callMs);
+    const base = {
+      complete: existing,
+      prepareReviewer: async () => ({ model: ASTRA, fingerprint: "f", complete: existing }),
+    } as unknown as ReviewDeps;
+    const wrapped = withAgySeat(base, seat);
+    expect(wrapped.extraCallWindowMs).toBe(AGY_REVIEW_LIMITS.callMs);
+    expect(await wrapped.prepareReviewer!("openai", "xhigh" as never)).toMatchObject({ model: ASTRA, first: "agy/gemini-4-neon-xhigh" });
+    expect(withAgySeat(base, undefined).extraCallWindowMs).toBeUndefined();
+  });
 });
 
 describe("modelRoles.crossReviewOpenAIAgy selects the seat", () => {
@@ -336,6 +360,7 @@ describe("modelRoles.crossReviewOpenAIAgy selects the seat", () => {
     expect(await seatFor({ crossReviewOpenAIAgy: "openai-codex/gpt-6.2-astra" })).toBeUndefined();
     expect(await seatFor({ slopJudge: AGY, agyAccount: ACCOUNT })).toBeUndefined();
     expect(await seatFor({ crossReviewOpenAIAgy: "agy/fixture-alternate", agyAccount: ACCOUNT })).toMatchObject({ model: "agy/fixture-alternate" });
+    expect(await seatFor({ crossReviewOpenAIAgy: "agy/gemini-4-neon:auto", agyAccount: ACCOUNT })).toMatchObject({ model: "agy/gemini-4-neon:auto" });
     for (const malformed of ["agy/", "agy/a/b", "agy/ spaced", "agy/-leading"]) expect(await seatFor({ crossReviewOpenAIAgy: malformed, agyAccount: ACCOUNT }), malformed).toBeUndefined();
   });
 

@@ -2796,6 +2796,8 @@ export interface ReviewDeps {
   policyFingerprint?(): string | undefined;
   /** Once per round, before any lanes or batches start. Undefined preserves legacy effort. */
   chooseEffort?(request: string): Promise<Effort | undefined>;
+  /** 라운드 호출 창(REVIEW_TIMEOUT_MS)에 더할 시간. 기존 reviewer 앞에 먼저 답하는 자리(agy)가 있으면 그 자리의 상한이다. 작업 단위 남은 시간은 넘지 않는다. */
+  extraCallWindowMs?: number;
   /** reviewer 호출 시작·reviewer마다의 끝(답·실패·취소)을 알린다. 결과를 돌려준 뒤에는 부르지 않는다. */
   onProgress?: (progress: ReviewProgress) => void;
   now?: () => Date;
@@ -5240,7 +5242,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const report = () => deps.onProgress?.({ round, reviewers: progress.map((item) => ({ ...item })), text: describeProgress(round, progress) });
   report();
   const remainingMs = Math.max(0, Math.floor((MAX_WORK_UNIT_REVIEW_SECONDS - unit.seconds) * 1000));
-  const callWindowMs = Math.min(REVIEW_TIMEOUT_MS, remainingMs);
+  const callWindowMs = Math.min(REVIEW_TIMEOUT_MS + (deps.extraCallWindowMs ?? 0), remainingMs);
   const callDeadline = Date.now() + callWindowMs;
   const callSignal = AbortSignal.any([signal, AbortSignal.timeout(callWindowMs)]);
   const runs = families.map(async (family, index) => {

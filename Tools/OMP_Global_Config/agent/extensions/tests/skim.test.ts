@@ -3,7 +3,8 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { AgyOptions } from "../lib/agy-headless";
 import { callModel, collect, secretFileName, skimQuestion, withFallback, DRAFT_FALLBACK, ROLE_PRIMARY, HelperCallError, FILE_BYTES, TOTAL_BYTES, type HelperAnswer, type SkimCompletion } from "../skim";
 
 const directories: string[] = [];
@@ -389,6 +390,27 @@ describe("skim", () => {
     const transient = await run({ stopReason: "error", errorStatus: 503, errorMessage: "Unavailable" });
     expect(transient.called).toEqual([ROLE_PRIMARY, "anthropic/claude-sonnet-5-5"]);
     expect(transient.out.isError).toBe(false);
+  });
+
+  test("an agy skim selector answers through the headless runner with the pinned account, and Sonnet answers when agy is unavailable", async () => {
+    const cwd = fixture();
+    writeFileSync(join(cwd, "guide.md"), "fixture guide");
+    const settings = Settings.isolated({ modelRoles: { skim: "agy/gemini-4-hydrogen:auto", agyAccount: "pinned@example.com" } });
+    const asked: AgyOptions[] = [];
+    const called: unknown[] = [];
+    const complete: SkimCompletion = async (_p, _c, _s, model) => { called.push(model); return reply("sonnet answer", "anthropic/claude-sonnet-5-5"); };
+    const ok = await withActiveSettings(settings, () => skimQuestion({ paths: ["guide.md"], question: "What is it?" }, context(cwd), signal, complete,
+      async (options) => { asked.push(options); return { ok: true, model: "agy/gemini-4-hydrogen-high", text: "agy answer", durationMs: 1 }; }));
+    expect(ok).toMatchObject({ isError: false, text: expect.stringContaining("model: agy/gemini-4-hydrogen-high") });
+    expect(asked[0]).toMatchObject({ model: "gemini-4-hydrogen:auto", account: "pinned@example.com", effortFrom: "What is it?" });
+    expect(asked[0]!.mode).toBeUndefined();
+    expect(asked[0]!.prompt).toContain("fixture guide");
+    expect(called).toEqual([]);
+    const down = await withActiveSettings(settings, () => skimQuestion({ paths: ["guide.md"], question: "?" }, context(cwd), signal, complete,
+      async () => ({ ok: false, kind: "quota", message: "limit", durationMs: 1 })));
+    expect(down.text).toContain("model: anthropic/claude-sonnet-5-5");
+    expect(down.text).toContain("agy unavailable (quota)");
+    expect(called).toEqual(["anthropic/claude-sonnet-5-5"]);
   });
 
   test("core Settings가 별도 skim 슬롯을 그대로 해석한다", () => {

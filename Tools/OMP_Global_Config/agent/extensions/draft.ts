@@ -13,6 +13,9 @@ import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, 
 // Use the provider model's output limit and reject truncated drafts.
 // Each attempt has its own deadline so a slow primary can hand off to the fallback.
 const TIMEOUT_MS = 240_000;
+// agy headless 주 시도의 상한(2026-12-06 사용자 결정 「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」). 긴 문서 초안을 받을 시간이며,
+// agy를 쓸 수 없으면 draftFallback이 자기 TIMEOUT_MS로 다시 받는다.
+const AGY_TIMEOUT_MS = 480_000;
 
 export type Format = "md" | "txt" | "csv" | "xlsx" | "docx" | "pdf";
 const FORMATS: Record<string, Format> = {
@@ -164,8 +167,8 @@ function prepare(format: Format, text: string, title: string): Prepared {
 
 type DraftResult = HelperResult & { savedPath?: string; details?: { refused: { by: "draft-path" } } };
 /** modelRoles.draft가 `agy/<model>`이면 초안을 agy headless 하위 프로세스에서 받는다. 쓸 수 없으면 오류로 바꿔 기존 대체 경로가 잇는다. */
-async function completeAgy(run: AgyRun, slug: string, account: string | undefined, prompt: string, signal: AbortSignal): Promise<HelperAnswer> {
-  const result = await run({ model: slug, account, prompt, timeoutMs: TIMEOUT_MS, signal });
+async function completeAgy(run: AgyRun, slug: string, account: string | undefined, prompt: string, request: string, signal: AbortSignal): Promise<HelperAnswer> {
+  const result = await run({ model: slug, account, prompt, effortFrom: request, timeoutMs: AGY_TIMEOUT_MS, signal });
   if (!result.ok) throw new HelperCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
   return { model: result.model, text: result.text };
 }
@@ -222,9 +225,9 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
     const fallback = await resolveDraftFallback(ctx);
     const outcome = await withFallback(async (requested) => {
       if (resolutionError && requested === DRAFT_PRIMARY) throw resolutionError;
-      const attempt = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
+      const attempt = AbortSignal.any([signal, AbortSignal.timeout(slug !== undefined && requested === DRAFT_PRIMARY ? AGY_TIMEOUT_MS : TIMEOUT_MS)]);
       const answer = await beforeModelAbort(attempt, () => slug !== undefined && requested === DRAFT_PRIMARY
-        ? completeAgy(agy, slug, account, prompt, attempt)
+        ? completeAgy(agy, slug, account, prompt, input.instruction, attempt)
         : complete
           ? complete(prompt, ctx, attempt, requested)
           : completeRole(prompt, ctx, attempt, requested, { role: "draft", primary: { selector, model } }));

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { draftDocument, type DraftCompletion } from "../draft";
-import { agySlug, forgetAgyAccountMismatch, runAgy, type AgyOptions, type AgyRun } from "../lib/agy-headless";
+import { agyEffortSlug, agySlug, forgetAgyAccountMismatch, runAgy, type AgyOptions, type AgyRun } from "../lib/agy-headless";
 import { completeRole, DRAFT_FALLBACK, ROLE_PRIMARY } from "../skim";
 
 const AGY = "agy/gemini-4-neon-high";
@@ -20,17 +20,17 @@ let log = "";
 const FAKE_AGY = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
-const input = await Bun.stdin.text();
 const note = (entry) => appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify(entry) + "\\n");
 const pidFile = process.env.FAKE_AGY_LOG + ".pid";
 let previousAlive = false;
 if (existsSync(pidFile)) { try { process.kill(Number(readFileSync(pidFile, "utf8")), 0); previousAlive = true; } catch {} }
 writeFileSync(pidFile, String(process.pid));
-note({ at: "start", args, input, cwd: process.cwd(), env: Object.keys(process.env), previousAlive });
-// agy writes one sign-in line to its run log on every start; "none" stands for a version that no longer writes it.
+// agy writes one sign-in line to its run log on every start, before it reads the prompt; "none" stands for a version that no longer writes it.
 const signedIn = process.env.FAKE_AGY_ACCOUNT ?? "${ACCOUNT}";
 const runLog = args[args.indexOf("--log-file") + 1];
 writeFileSync(runLog, "I1205 17:05:58.1 1 main.go:10] starting\\n" + signedIn.split(",").filter((email) => email !== "none").map((email) => "I1205 17:05:58.2 1 server_oauth.go:226] OAuth: authenticated successfully as " + email + "\\n").join("") + "I1205 17:05:58.3 1 main.go:20] unrelated line with other@example.com\\n");
+const input = await Bun.stdin.text();
+note({ at: "start", args, input, cwd: process.cwd(), env: Object.keys(process.env), previousAlive });
 const emit = (event) => console.log(JSON.stringify(event));
 const result = (extra) => emit({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "", num_turns: 1, ...extra } });
 const mode = process.env.FAKE_AGY_MODE;
@@ -177,6 +177,27 @@ describe("runAgy", () => {
     expect(starts()).toHaveLength(0);
   });
 
+  test("a judge-form model runs the slug for the given effort, and medium when no local judge is enabled", async () => {
+    expect(await run("ok", { model: "gemini-4-neon:auto", effort: "xhigh" })).toMatchObject({ ok: true });
+    expect(await run("ok", { model: "gemini-4-hydrogen:auto" })).toMatchObject({ ok: true });
+    expect(starts().map((call) => call.args[call.args.indexOf("--model") + 1])).toEqual(["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium"]);
+    expect(await run("ok", { model: "gemini-4-neon:auto:auto" })).toMatchObject({ ok: false, kind: "refused" });
+    expect(starts()).toHaveLength(2);
+  });
+
+  test("agyEffortSlug asks the judge with the request text and maps efforts agy does not take onto its range", async () => {
+    const seen: string[] = [];
+    const judge = (effort: string | undefined) => async (request: string) => { seen.push(request); return effort; };
+    expect(await agyEffortSlug("gemini-4-neon:auto", "brief", undefined, judge("high"))).toBe("gemini-4-neon-high");
+    expect(await agyEffortSlug("gemini-4-neon:auto", "brief", undefined, judge("minimal"))).toBe("gemini-4-neon-low");
+    expect(await agyEffortSlug("gemini-4-neon:auto", "brief", undefined, judge("max"))).toBe("gemini-4-neon-xhigh");
+    expect(await agyEffortSlug("gemini-4-neon:auto", "brief", undefined, judge(undefined))).toBe("gemini-4-neon-medium");
+    expect(await agyEffortSlug("gemini-4-neon:auto", "brief", undefined, async () => { throw new Error("judge down"); })).toBe("gemini-4-neon-medium");
+    expect(await agyEffortSlug("gemini-4-neon:auto", "brief", "low", judge("xhigh"))).toBe("gemini-4-neon-low");
+    expect(await agyEffortSlug("gemini-4-neon-high", "brief", "low", judge("xhigh"))).toBe("gemini-4-neon-high");
+    expect(seen).toEqual(["brief", "brief", "brief", "brief"]);
+  });
+
   test("a schema run returns structured_output and treats its absence as unavailable", async () => {
     const schema = { type: "object", properties: { slices: { type: "array" } }, required: ["slices"] };
     const ok = await run("schema", { jsonSchema: schema });
@@ -225,37 +246,41 @@ describe("runAgy", () => {
     expect(existsSync(runLog)).toBe(false);
   });
 
-  test("an answer from a different signed-in account is discarded", async () => {
+  test("a different signed-in account never receives the prompt", async () => {
     process.env.FAKE_AGY_ACCOUNT = "someone-else@example.com";
     const result = await run("ok");
     expect(result).toMatchObject({ ok: false, kind: "account" });
+    expect(JSON.stringify(result)).toContain("nothing was sent");
     expect(JSON.stringify(result)).not.toContain("Drafted by agy");
     expect(JSON.stringify(result)).not.toContain("someone-else");
+    // agy was started, named the other account, and was stopped before it read the prompt.
+    expect(starts()).toHaveLength(0);
     // After one mismatch this process sends nothing more to agy, even when the login would now match; a restart clears it.
     delete process.env.FAKE_AGY_ACCOUNT;
     const later = await run("ok");
     expect(later).toMatchObject({ ok: false, kind: "account" });
     expect(JSON.stringify(later)).toContain("earlier in this process");
-    expect(starts()).toHaveLength(1);
+    expect(starts()).toHaveLength(0);
     forgetAgyAccountMismatch();
     expect(await run("ok")).toMatchObject({ ok: true });
-    // A failed run under a different account sets the same latch.
     process.env.FAKE_AGY_ACCOUNT = "someone-else@example.com";
     expect(await run("quota")).toMatchObject({ ok: false, kind: "account" });
     expect(await run("ok")).toMatchObject({ ok: false, kind: "account" });
-    expect(starts()).toHaveLength(3);
+    expect(starts()).toHaveLength(1);
     forgetAgyAccountMismatch();
     // A second sign-in line for another account in the same run is a different account too.
     process.env.FAKE_AGY_ACCOUNT = `${ACCOUNT},someone-else@example.com`;
     expect(await run("schema", { jsonSchema: { type: "object" } })).toMatchObject({ ok: false, kind: "account" });
+    expect(starts()).toHaveLength(1);
   });
 
-  test("a run log without the sign-in line is an unknown account and the answer is discarded", async () => {
+  test("a run that never names the signed-in account gets no prompt and is an unknown account", async () => {
     process.env.FAKE_AGY_ACCOUNT = "none";
-    const result = await run("ok");
+    const result = await run("ok", { timeoutMs: 1_500 });
     expect(result).toMatchObject({ ok: false, kind: "account" });
-    expect(JSON.stringify(result)).not.toContain("Drafted by agy");
+    expect(JSON.stringify(result)).toContain("nothing was sent");
     expect(JSON.stringify(result)).not.toContain("other@example.com");
+    expect(starts()).toHaveLength(0);
     // An unknown account does not latch: the next run is started.
     delete process.env.FAKE_AGY_ACCOUNT;
     expect(await run("ok")).toMatchObject({ ok: true });

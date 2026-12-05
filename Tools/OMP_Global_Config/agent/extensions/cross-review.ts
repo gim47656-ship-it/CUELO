@@ -36,7 +36,8 @@ import { helperAttemptRecorder } from "./lib/helper-usage";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
-import { AGY_ACCOUNT_ROLE, AGY_SLUG, agySlug } from "./lib/agy-headless";
+import { AGY_ACCOUNT_ROLE, AGY_MODEL, agySlug } from "./lib/agy-headless";
+import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
 import { agyReviewSeat, CROSS_REVIEW_AGY_ROLE, withAgySeat, type AgyReviewSeat } from "./lib/cross-review-agy";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";
 
@@ -50,22 +51,7 @@ import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledge
 const OPENAI_PROVIDERS: Record<string, true> = { "openai-codex": true, openai: true };
 const LEGACY_REVIEWER_EFFORT = "high" as Effort;
 
-const REVIEW_EFFORTS = ["low", "medium", "high", "xhigh"] as const satisfies readonly `${Effort}`[];
-
-async function chooseReviewEffort(request: string): Promise<Effort | undefined> {
-  const policy = Reflect.get(globalThis, Symbol.for("cuelo.autoThinkingPolicy"));
-  if (typeof policy !== "function") return undefined;
-  try {
-    if (policy({ provider: "", modelId: "", supportedEfforts: REVIEW_EFFORTS, request: "", raiseOnly: false, localRoute: true })?.localJudge !== true) return undefined;
-  } catch { return undefined; }
-  try {
-    // Upstream standalone builds do not carry the CUELO source patch.
-    const core = await import("@oh-my-pi/pi-coding-agent/session/model-controls");
-    const judge: unknown = Reflect.get(core, "judgeLocalReviewerEffort");
-    if (typeof judge === "function") return await judge(request);
-  } catch { /* A missing or unavailable local judge must not prevent review. */ }
-  return "medium" as Effort;
-}
+const REVIEW_EFFORTS = JUDGED_EFFORTS;
 
 function reviewerEffort(model: Model, picked: Effort | undefined): Effort | undefined {
   if (!model.reasoning) return undefined;
@@ -153,7 +139,7 @@ async function callReviewer(
 /** 이 cwd의 설정이 고른 OpenAI 자리의 agy 판정자. `modelRoles.crossReviewOpenAIAgy`가 `agy/<model>`이고 model이 agy slug 모양일 때만 있고, cross_review 호출마다 새로 만든다. */
 export async function configuredReviewSeat(cwd: string): Promise<AgyReviewSeat | undefined> {
   const slug = agySlug(await modelRoleSelector(cwd, CROSS_REVIEW_AGY_ROLE));
-  return slug === undefined || !AGY_SLUG.test(slug) ? undefined : agyReviewSeat(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
+  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyReviewSeat(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
 }
 
 async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<ReviewDeps> {
@@ -167,7 +153,7 @@ async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<R
     cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), mainModel: current ? `${current.provider}/${current.id}` : undefined,
     exec: spawnExec(signal), readAll: () => readCrossReviewRecords(path), append: (record) => ledger.append(record),
     snapshotRoot: snapshotRoot(), reviewLedgerPath: path,
-    chooseEffort: chooseReviewEffort,
+    chooseEffort: judgeLocalEffort,
     complete: (family, prompt, attempt, effort) => completeReviewer(family, prompt, ctx, attempt, { effort }),
     prepareReviewer: async (family, picked) => {
       const { selector, model } = await resolveReviewer(family, ctx);

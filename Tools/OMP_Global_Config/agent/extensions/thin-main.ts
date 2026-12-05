@@ -13,7 +13,7 @@ const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
 const SWARM_BODY = `Parallelize only independent slices.
-Profiles: light NORMAL_DEEPSEEK; medium NORMAL_SONNET; heavy HARD_CODE_OPUS / NORMAL_OPUS; redesign HARD_FABLE; explorer DeepSeek Flash (NORMAL_DEEPSEEK).
+Profiles: light and explorer NORMAL_HAIKU; medium NORMAL_SONNET; heavy HARD_CODE_OPUS / NORMAL_OPUS; redesign HARD_FABLE.
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.
 Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
 type Level = "off" | "small" | "strict";

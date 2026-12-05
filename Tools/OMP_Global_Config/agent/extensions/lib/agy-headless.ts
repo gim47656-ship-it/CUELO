@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { JUDGED_EFFORTS, judgeLocalEffort } from "./local-effort";
 
 /**
  * 공식 Antigravity CLI(`agy`)를 headless 하위 프로세스로 한 번 부른다(2026-12-05 사용자 결정, B′). omp 공급자(`antigravity-cli`,
@@ -9,8 +10,9 @@ import { join } from "node:path";
  *
  * 호출 형태는 공식 headless 문서의 stdin 형식이다: `agy --input-format stream-json --output-format stream-json`에 프롬프트를 NDJSON
  * user 메시지 한 줄로 넣는다. `-p <prompt>`는 프롬프트를 argv로만 받아(stdin은 읽지 않는다) Linux의 인자 하나 128 KiB 상한에 걸린다.
- * 계정은 agy 단독 로그인의 기본 계정을 쓰되, 호출자가 준 고정 계정과 같은지 실행마다 확인한다. agy가 실행 로그(`--log-file`)에 남기는 로그인
- * 줄을 읽어 다른 계정이거나 줄이 없으면 답을 버리고 `account`로 돌려준다. 확인은 실행 뒤에 하므로 다른 계정을 한 번 본 뒤에는 이
+ * 계정은 agy 단독 로그인의 기본 계정을 쓰되, 호출자가 준 고정 계정과 같은지 실행마다 확인한다. agy는 시작할 때 실행 로그(`--log-file`)에 로그인
+ * 줄을 남기고 그 뒤에 stdin의 프롬프트를 읽으므로, 그 줄이 고정 계정을 가리킬 때만 프롬프트를 보낸다. 다른 계정이거나 줄 없이 끝나면 아무것도
+ * 보내지 않고 `account`로 돌려주며, 실행 뒤에 로그를 다시 읽어 다른 계정 줄이 생겼으면 답을 버린다. 다른 계정을 한 번 본 뒤에는 이
  * 프로세스에서 agy를 다시 띄우지 않는다.
  * 호출마다 프로세스 하나, 재시도 없음, 한 번에 하나만 실행한다. 실패는 던지지 않고 `ok: false`로 돌려주며 호출한 역할이 기존 모델로 대체한다.
  */
@@ -18,6 +20,15 @@ import { join } from "node:path";
 export const AGY_SELECTOR_PREFIX = "agy/";
 /** `agy models`가 내는 모델 slug의 모양. */
 export const AGY_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/**
+ * 강도를 로컬 판별기에 맡기는 모델 표기(`agy/gemini-4-neon:auto`). 실행할 때 판별기 강도를 접미사로 붙여 `gemini-4-neon-high`처럼
+ * 실제 slug로 바꾼다. 판별기가 꺼져 있거나 쓸 수 없으면 medium이다(2026-12-06 사용자 결정 「그 네온쪽도 판별기따라 추론강도해줬으면좋겠는데」).
+ */
+export const AGY_AUTO_SUFFIX = ":auto";
+/** 설정에 둘 수 있는 agy 모델: 고정 slug 또는 판별기 표기. */
+export const AGY_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::auto)?$/;
+/** 판별기가 읽는 요청 글의 상한. 판별기는 강도만 고르므로 앞부분이면 충분하다. */
+const MAX_JUDGED_CHARS = 8_000;
 /** Google이 429로 거절하던 omp 정체성 문장. 이 문장이 든 프롬프트는 보내지 않는다(doc/history/2026/11/26-hikari-429). */
 const OMP_IDENTITY = /You are omp's trusted coding assistant/;
 const TEXT_ONLY_DENY = ["read_file(*)", "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
@@ -50,9 +61,13 @@ export function forgetAgyAccountMismatch(): void {
 export type AgyUnavailableKind = "missing" | "refused" | "timeout" | "cancelled" | "exit" | "quota" | "auth" | "account" | "empty" | "schema" | "protocol";
 
 export interface AgyOptions {
-  /** `agy models`가 내는 slug(`gemini-4-hydrogen-high`). selector의 `agy/` 접두는 agySlug가 뗀다. */
+  /** `agy models`가 내는 slug(`gemini-4-hydrogen-high`) 또는 판별기 표기(`gemini-4-hydrogen:auto`). selector의 `agy/` 접두는 agySlug가 뗀다. */
   model: string;
   prompt: string;
+  /** 판별기 표기일 때 이미 고른 강도(교차 검토는 그 라운드의 판별 강도를 넘긴다). 주면 판별기를 다시 부르지 않는다. */
+  effort?: string;
+  /** 판별기 표기일 때 판별기가 읽을 요청 글. 비우면 prompt를 읽는다. */
+  effortFrom?: string;
   /**
    * 이 실행이 써야 하는 Google 계정(2026-12-05 사용자 결정: 계정 하나로만 쓴다). 비어 있으면 실행하지 않는다.
    * agy의 실행 로그가 다른 계정을 적었거나 계정을 적지 않았으면 답을 버리고 `account`로 돌려준다.
@@ -79,6 +94,19 @@ export type AgyRun = (options: AgyOptions) => Promise<AgyResult>;
 export function agySlug(selector: string | undefined): string | undefined {
   const value = selector?.trim();
   return value?.startsWith(AGY_SELECTOR_PREFIX) ? value.slice(AGY_SELECTOR_PREFIX.length) : undefined;
+}
+
+/** 판별기 표기에 강도를 붙인 실제 slug. 고정 slug면 그대로다. agy가 받는 강도는 low..xhigh뿐이라 그 밖의 값(off, minimal, max 등)은 가까운 끝으로 맞춘다. */
+export function agyModelForEffort(model: string, effort: string): string {
+  if (!model.endsWith(AGY_AUTO_SUFFIX)) return model;
+  const level = (JUDGED_EFFORTS as readonly string[]).includes(effort) ? effort : effort === "max" ? "xhigh" : "low";
+  return `${model.slice(0, -AGY_AUTO_SUFFIX.length)}-${level}`;
+}
+
+/** 판별기 표기면 강도를 골라 실제 slug로 바꾼다. 강도는 effort를 먼저 쓰고, 없으면 request로 로컬 판별기를 부르며, 그것도 없으면 medium이다. */
+export async function agyEffortSlug(model: string, request: string, effort?: string, judge: (request: string) => Promise<string | undefined> = judgeLocalEffort): Promise<string> {
+  if (!model.endsWith(AGY_AUTO_SUFFIX)) return model;
+  return agyModelForEffort(model, effort ?? (await judge(request.slice(0, MAX_JUDGED_CHARS)).catch(() => undefined)) ?? "medium");
 }
 
 function detail(text: string): string {
@@ -118,12 +146,15 @@ function abortKind(signal: AbortSignal): "timeout" | "cancelled" {
   return signal.reason instanceof DOMException && signal.reason.name === "TimeoutError" ? "timeout" : "cancelled";
 }
 
-/** exit는 호출자에게 줄 결과, gone은 agy 프로세스가 실제로 끝난 때다. 다음 실행은 gone 뒤에만 시작한다. */
-interface Spawned { exit: Promise<Exit>; gone: Promise<void> }
+/**
+ * exit는 호출자에게 줄 결과, gone은 agy 프로세스가 실제로 끝난 때다. 다음 실행은 gone 뒤에만 시작한다. 프롬프트는 send로만 들어가고
+ * 그 전에는 stdin이 열린 채로 있다. stop은 프롬프트를 보내지 않은 채 프로세스를 끝낸다.
+ */
+interface Spawned { exit: Promise<Exit>; gone: Promise<void>; send(input: string): void; stop(): void }
 
-function spawnAgy(args: string[], cwd: string, input: string, signal: AbortSignal, timeoutMs: number): Spawned {
+function spawnAgy(args: string[], cwd: string, signal: AbortSignal, timeoutMs: number): Spawned {
   // An abort that arrived while this call was being prepared must not start agy at all.
-  if (signal.aborted) return { exit: Promise.resolve({ code: null, stdout: "", stderr: "", stopped: abortKind(signal) }), gone: Promise.resolve() };
+  if (signal.aborted) return { exit: Promise.resolve({ code: null, stdout: "", stderr: "", stopped: abortKind(signal) }), gone: Promise.resolve(), send: () => {}, stop: () => {} };
   const win = process.platform === "win32";
   const { promise, resolve } = Promise.withResolvers<Exit>();
   const { promise: gone, resolve: left } = Promise.withResolvers<void>();
@@ -173,16 +204,34 @@ function spawnAgy(args: string[], cwd: string, input: string, signal: AbortSigna
   child.stderr.on("data", (chunk: Buffer) => { if (err.length < 64) err.push(chunk); });
   // 일찍 끝난 프로세스의 EPIPE는 종료 코드가 말한다.
   child.stdin.on("error", () => undefined);
-  child.stdin.end(input);
   if (signal.aborted) onAbort();
-  return { exit: promise, gone };
+  return { exit: promise, gone, send: (input) => { child.stdin.end(input); }, stop: () => stop("cancelled") };
+}
+
+const SIGN_IN_POLL_MS = 50;
+/** agy가 로그인 줄을 적을 때까지 기다리는 상한. 2026-12-06 실측에서 agy 1.5.25는 시작 1초 안에 적었다. */
+const SIGN_IN_WAIT_MS = 20_000;
+
+/** agy가 프롬프트를 읽기 전에 로그에 적은 로그인 계정. 상한 안에 적지 않았거나 그 전에 끝나면 빈 목록이다. */
+async function accountsBeforeSend(logPath: string, exit: Promise<Exit>): Promise<string[]> {
+  const deadline = Date.now() + SIGN_IN_WAIT_MS;
+  let ended = false;
+  void exit.then(() => { ended = true; });
+  for (;;) {
+    const accounts = await signedInAccounts(logPath);
+    if (accounts.length > 0) return accounts;
+    if (ended || Date.now() >= deadline) return [];
+    await Promise.race([exit, Bun.sleep(SIGN_IN_POLL_MS)]);
+  }
 }
 
 type Fail = (kind: AgyUnavailableKind, message: string, exitCode?: number) => AgyResult;
 
-async function execute(options: AgyOptions, started: number, fail: Fail, hold: (gone: Promise<void>) => void): Promise<AgyResult> {
-  if (!AGY_SLUG.test(options.model)) return fail("refused", `not an agy model slug: ${JSON.stringify(options.model)}`);
-  if (!options.prompt.trim()) return fail("refused", "empty prompt");
+async function execute(requested: AgyOptions, started: number, fail: Fail, hold: (gone: Promise<void>) => void): Promise<AgyResult> {
+  if (!AGY_MODEL.test(requested.model)) return fail("refused", `not an agy model slug: ${JSON.stringify(requested.model)}`);
+  if (!requested.prompt.trim()) return fail("refused", "empty prompt");
+  // The judge's time counts against the caller's deadline, which started when the caller asked.
+  const options = { ...requested, model: await agyEffortSlug(requested.model, requested.effortFrom ?? requested.prompt, requested.effort) };
   if (OMP_IDENTITY.test(options.prompt)) return fail("refused", "the prompt carries the omp identity line, which Google rejects; nothing was sent");
   if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
   const account = options.account?.trim().toLowerCase();
@@ -208,11 +257,29 @@ async function execute(options: AgyOptions, started: number, fail: Fail, hold: (
   ];
   try {
     const cwd = options.mode === "plan" ? options.cwd! : scratch;
-    const spawned = spawnAgy(args, cwd, `${JSON.stringify({ event: "user", message: { content: options.prompt } })}\n`, options.signal, remaining);
+    const spawned = spawnAgy(args, cwd, options.signal, remaining);
     hold(spawned.gone);
+    // agy names the signed-in account in its run log at start-up and only then reads the prompt from stdin (observed on agy 1.5.25,
+    // 2026-12-06). The prompt is written only after that line names the pinned account, so another account never receives it.
+    const before = await accountsBeforeSend(logPath, spawned.exit);
+    if (before.length === 0 || before.some((email) => email !== account)) {
+      spawned.stop();
+      const stopped = await spawned.exit;
+      if (stopped.startError) return fail(stopped.startError.code === "ENOENT" ? "missing" : "exit", `agy could not start: ${stopped.startError.message}`);
+      if (before.length === 0) {
+        if (options.signal.aborted) return fail(stopped.stopped === "timeout" ? "timeout" : "cancelled", "the call ended before agy named its account; nothing was sent");
+        const said = stopped.stderr.trim();
+        if (AUTH.test(said)) return fail("auth", said, stopped.code ?? undefined);
+        return fail("account", "agy's run log did not name the signed-in account before the prompt; nothing was sent");
+      }
+      // 다른 계정이 보이면 이 프로세스에서는 agy를 다시 띄우지 않는다.
+      foreignAccountSeen = true;
+      return fail("account", "agy is signed in to a different account than the pinned one; nothing was sent");
+    }
+    spawned.send(`${JSON.stringify({ event: "user", message: { content: options.prompt } })}\n`);
     const exit = await spawned.exit;
     if (exit.startError) return fail(exit.startError.code === "ENOENT" ? "missing" : "exit", `agy could not start: ${exit.startError.message}`);
-    // 다른 계정이 보이면 실행 결과가 무엇이든 버리고, 이 프로세스에서는 agy를 다시 띄우지 않는다.
+    // The log is read again after the run: a second sign-in line for another account still discards the answer.
     const signedIn = await signedInAccounts(logPath);
     if (signedIn.some((email) => email !== account)) {
       foreignAccountSeen = true;

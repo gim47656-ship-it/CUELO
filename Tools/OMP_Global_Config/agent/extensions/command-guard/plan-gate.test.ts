@@ -28,9 +28,9 @@ let serial = 0;
 const FAKE_AGY = `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
+appendFileSync(args[args.indexOf("--log-file") + 1], "I1205 1 server_oauth.go:226] OAuth: authenticated successfully as ${ACCOUNT}\\n");
 const prompt = JSON.parse(await Bun.stdin.text()).message.content;
 appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ args, prompt, cwd: process.cwd(), files: require("node:fs").readdirSync(process.cwd(), { recursive: true }).map(String).sort() }) + "\\n");
-appendFileSync(args[args.indexOf("--log-file") + 1], "I1205 1 server_oauth.go:226] OAuth: authenticated successfully as ${ACCOUNT}\\n");
 const emit = (event) => console.log(JSON.stringify(event));
 const result = (extra) => emit({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "", num_turns: 1, ...extra } });
 const mode = process.env.FAKE_AGY_MODE;

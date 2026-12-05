@@ -19,7 +19,11 @@ import { reviewFiles, resolveFindings, SlopCheckRefusal, type Judge, type Lang, 
 export const WARNING_TYPE = "slop-gate-warning";
 /** 판정 slot. 값이 `agy/<model>`일 때만 agy가 판정하고, 없거나 다른 형태면 기존 필수 reviewer가 판정한다. */
 export const SLOP_JUDGE_ROLE = "slopJudge";
-const AGY_JUDGE_TIMEOUT_MS = 300_000;
+/**
+ * agy 판정 상한. 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」)으로 300초에서 cross_review agy 자리와 같은
+ * 480초로 올렸다. 이 시간이 지나야 기존 reviewer가 판정하므로 그만큼 slop_check가 늦게 끝날 수 있다.
+ */
+const AGY_JUDGE_TIMEOUT_MS = 480_000;
 
 /**
  * agy headless 판정자(2026-12-05 사용자 결정 「그리고 슬롭게이트를 바꿔버리자저걸로」). 도구가 전부 거부된 글 전용 실행으로 한 번 부르고,
@@ -27,7 +31,7 @@ const AGY_JUDGE_TIMEOUT_MS = 300_000;
  */
 export function agyJudge(slug: string, account: string | undefined, run: AgyRun = runAgy): Judge {
   return async ({ system, prompt, schema }, signal) => {
-    const result = await run({ model: slug, account, prompt: `${system}\n\n${prompt}`, jsonSchema: schema, timeoutMs: AGY_JUDGE_TIMEOUT_MS, signal });
+    const result = await run({ model: slug, account, prompt: `${system}\n\n${prompt}`, effortFrom: prompt, jsonSchema: schema, timeoutMs: AGY_JUDGE_TIMEOUT_MS, signal });
     if (!result.ok) throw new ReviewerCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
     return { model: result.model, text: JSON.stringify(result.json) };
   };

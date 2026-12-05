@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { agySlug } from "./lib/agy-headless";
+import { AGY_ACCOUNT_ROLE, AGY_MODEL, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { modelRoleSelector, operationalFailure, sameModelRoutes } from "./lib/model-routes";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
@@ -16,6 +16,9 @@ const MAX_MATCHES = 2000;
 const MAX_FILE_SIZE = 1024 * 1024;
 // 큰 입력과 긴 답(아래 SKIM_MAX_TOKENS)을 한 번에 받을 시간이다. 45초에서는 대조 질문이 시간 초과로 버려졌다.
 const TIMEOUT_MS = 180_000;
+// agy headless 답 상한(2026-12-06 사용자 결정 「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」). 같은 파일 묶음을 Sonnet 대체가
+// 다시 받을 TIMEOUT_MS는 이와 따로 준다.
+const AGY_TIMEOUT_MS = 300_000;
 // 이름만으로 비밀을 가린다. auth·token은 단어로 떨어질 때만 본다(auth.json, oauth-token.txt). "authentic"·
 // "tokenizer"처럼 그 글자를 품은 일반 이름은 보내고, 내용은 아래 SECRET_CONTENT가 따로 검사한다.
 export const SECRET_NAME = /^(?:\.env.*|id_[^/\\]*|.*(?:credential|secret|password|passwd|api[-_]?key).*|(?:.*[^a-z])?(?:auth|tokens?)(?:[^a-z].*)?|agent\.db|\.npmrc|\.netrc|\.pypirc|\.git-credentials)$/i;
@@ -327,8 +330,8 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
   const pinned = requested === ROLE_PRIMARY ? call.primary : undefined;
   const selector = pinned ? pinned.selector : slotName ? findScopedSettings(ctx.cwd)?.getModelRole(slotName) : typeof requested === "object" ? requested.route : FIXED_FALLBACK_MODEL;
   if (!selector) throw new HelperCallError(`modelRoles.${slotName ?? call.role} 설정을 찾지 못했습니다.`, `@${slotName ?? call.role}`);
-  // `agy/<model>` is the headless CLI selector that only draft's primary slot understands; it is never resolved as a provider model.
-  if (agySlug(selector) !== undefined) throw new HelperCallError(`${selector}는 agy headless selector라 modelRoles.draft에서만 쓸 수 있습니다.`, selector);
+  // `agy/<model>` is the headless CLI selector that only the skim and draft primary attempts understand; it is never resolved as a provider model.
+  if (agySlug(selector) !== undefined) throw new HelperCallError(`${selector}는 agy headless selector라 modelRoles.skim·draft의 주 시도에서만 쓸 수 있습니다.`, selector);
   // 해석 전에는 설정된 selector가, 해석 뒤에는 실제 provider/id가 이 호출의 이름이다. 그 사이 어디서 던져도(자격 갱신,
   // 호출 예외, 비용 장부 저장 실패) 같은 이름을 단 오류로 다시 던져 요청 표지와 구별한다.
   let identity = selector;
@@ -520,7 +523,11 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
   return { status: "failed", failures };
 }
 
-export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, signal: AbortSignal, complete: SkimCompletion = callModel): Promise<HelperResult> {
+/**
+ * modelRoles.skim이 `agy/<model>`이면(2026-12-06 사용자 결정 「tiny·memory·skim 제미나이의 하이드로젠이 맡았으면좋겠고」) 주 시도는 agy headless
+ * 글 전용 실행이다. 파일 내용은 프롬프트에 실리고 agy는 도구를 쓰지 않는다. 쓸 수 없으면 오류로 바꿔 고정 Sonnet 대체가 잇는다.
+ */
+export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, signal: AbortSignal, complete: SkimCompletion = callModel, agy: AgyRun = runAgy): Promise<HelperResult> {
   if (!input.question.trim() || input.paths.length === 0) return { text: "model: none\n질문과 경로를 하나 이상 지정해 주세요.", isError: false };
   let notes: string[] = [];
   try {
@@ -533,11 +540,22 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
       ...gathered.chunks,
     ].join("\n\n");
     const suffix = notes.map((note) => `건너뜀/잘림: ${note}`);
+    const selector = await modelRoleSelector(ctx.cwd, "skim");
+    const named = agySlug(selector);
+    const slug = named !== undefined && AGY_MODEL.test(named) ? named : undefined;
+    const account = slug !== undefined ? await modelRoleSelector(ctx.cwd, AGY_ACCOUNT_ROLE) : undefined;
     const outcome = await withFallback(async (requested) => {
-      const answer = await complete(prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), requested);
+      let answer: HelperAnswer;
+      if (slug !== undefined && requested === ROLE_PRIMARY) {
+        const result = await agy({ model: slug, account, prompt, effortFrom: input.question, timeoutMs: AGY_TIMEOUT_MS, signal });
+        if (!result.ok) throw new HelperCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
+        answer = { model: result.model, text: result.text };
+      } else {
+        answer = await complete(prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), requested);
+      }
       if (!answer.text.trim()) throw new HelperCallError(`${answer.model}가 빈 답을 반환했습니다.`, answer.model);
       return { model: answer.model, value: answer.text };
-    }, signal, FIXED_FALLBACK, { ctx, role: "skim" });
+    }, signal, FIXED_FALLBACK, { ctx, role: "skim", ...(slug !== undefined ? { primary: selector } : {}) });
     if (outcome.status === "done") return { text: [`model: ${outcome.model}`, ...outcome.failures, outcome.value, ...suffix].join("\n\n"), isError: false };
     return { text: ["model: none", ...outcome.failures, ...suffix].join("\n\n"), isError: outcome.status === "failed" };
   } catch (error) {

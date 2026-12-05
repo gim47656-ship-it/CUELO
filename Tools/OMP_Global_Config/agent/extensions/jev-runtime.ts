@@ -596,10 +596,9 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    // 시작 거절과 DeepSeek 사용 한도는 별도 원장 행이다. 어느 쪽도 새 child를 띄우지 않는다.
+    // 시작 거절은 별도 원장 행이다. 새 child를 띄우지 않는다.
     const startReject = registerStartRejectFallback(pi, {
       record: (record) => { baseLedger.append(record); },
-      recordDeepSeekLimit: (record) => { baseLedger.append(record); },
     });
     // spawn으로 실제 관측된 attempt. routing_verdict는 여기 있는 identity만 받는다.
     // 상태를 함께 두어 실행 중 attempt를 완료로 오인하지 않게 하고, session_start에서 원장 scoped 기록으로 복원한다.

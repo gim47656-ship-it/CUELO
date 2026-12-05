@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AGY_SELECTOR_PREFIX, runAgy, type AgyRun } from "./agy-headless";
+import { AGY_SELECTOR_PREFIX, agyModelForEffort, runAgy, type AgyRun } from "./agy-headless";
 import { parseReviewerOutput, REVIEW_SYSTEM, ReviewerCallError, type ReviewDeps, type ReviewerCompletion, type ReviewerFallback } from "./cross-review";
 
 /**
@@ -17,7 +17,10 @@ export const CROSS_REVIEW_AGY_ROLE = "crossReviewOpenAIAgy";
  * minMs: 이보다 짧게만 줄 수 있으면 시작하지 않는다. handoffMs: 넘겨주는 시각을 상한보다 이만큼 앞당기고, runner의 기한은 거기서
  * 한 번 더 앞당긴다(runner는 기한 뒤 종료 유예와 정리에 몇 초를 더 쓴다). 그래서 넘겨줄 때 reserveMs가 실제로 남는다.
  */
-export const AGY_REVIEW_LIMITS = { callMs: 240_000, roundMs: 300_000, reserveMs: 300_000, minMs: 30_000, handoffMs: 5_000 } as const;
+// 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」): 그날 감사에서 agy 답은 36~138초였고 11번 중 4번이 당시 230초 상한에서
+// 대체됐다(doc/history/2026/12/06-agy-usage/main.md). 호출 상한을 240초에서 480초, 라운드 상한을 300초에서 600초로 올린다. 기존 reviewer 몫(300초)은 그대로이고,
+// 라운드 호출 창은 withAgySeat이 callMs만큼 늘린다.
+export const AGY_REVIEW_LIMITS = { callMs: 480_000, roundMs: 600_000, reserveMs: 300_000, minMs: 30_000, handoffMs: 5_000 } as const;
 export type AgyReviewLimits = { readonly [K in keyof typeof AGY_REVIEW_LIMITS]: number };
 const MAX_DETAIL_CHARS = 200;
 
@@ -59,8 +62,15 @@ export interface AgyReviewSeat {
   model: string;
   /** 계획 지문에 섞는 값. 모델이나 계정이 바뀌면 다른 계획이다. */
   fingerprint: string;
-  /** deadline은 이 라운드의 호출이 끊기는 시각(epoch ms). existing은 같은 호출을 기존 reviewer로 보낸다. */
-  complete(prompt: string, signal: AbortSignal, deadline: number | undefined, existing: () => Promise<ReviewerCompletion>): Promise<ReviewerCompletion>;
+  /** 이 자리의 호출 상한. 라운드 호출 창을 이만큼 늘려 상한까지 기다린 뒤에도 기존 reviewer 몫이 남게 한다. */
+  callMs: number;
+  /**
+   * 이 자리가 그 강도로 실제로 부르는 엔진(`agy/gemini-4-neon-high`). 판별기 표기(`:auto`)면 그 라운드의 판별 강도, 판별 강도가 없으면
+   * medium을 붙인다. 성공한 답의 model과 같아서 저장된 답을 다시 쓸 때 맞춰 볼 수 있다.
+   */
+  engine(effort: string | undefined): string;
+  /** deadline은 이 라운드의 호출이 끊기는 시각(epoch ms). effort는 그 라운드의 판별 강도(판별기 표기 모델이면 그 강도로 부른다). existing은 같은 호출을 기존 reviewer로 보낸다. */
+  complete(prompt: string, signal: AbortSignal, deadline: number | undefined, existing: () => Promise<ReviewerCompletion>, effort?: string): Promise<ReviewerCompletion>;
 }
 
 /** agy의 구조화 답이 reviewer 답으로 그대로 읽히는가. 판독기가 조용히 버리는 항목(verdict, probe, proof)이 하나라도 있으면 아니다. */
@@ -87,7 +97,7 @@ export function agyReviewSeat(slug: string, account: string | undefined, run: Ag
     down ??= `${kind}: ${detail}`;
     return { model, kind, detail: detail.slice(0, MAX_DETAIL_CHARS) };
   };
-  const attempt = async (prompt: string, signal: AbortSignal, deadline: number | undefined): Promise<ReviewerCompletion | ReviewerFallback> => {
+  const attempt = async (prompt: string, signal: AbortSignal, deadline: number | undefined, effort: string | undefined): Promise<ReviewerCompletion | ReviewerFallback> => {
     if (down !== undefined) return { model, kind: "skipped", detail: `agy was not started after an earlier batch (${down})`.slice(0, MAX_DETAIL_CHARS) };
     if (signal.aborted) return { model, kind: "cancelled", detail: "cancelled before agy started" };
     const time = Date.now();
@@ -105,7 +115,7 @@ export function agyReviewSeat(slug: string, account: string | undefined, run: Ag
     let result: Awaited<ReturnType<AgyRun>> | undefined;
     try {
       result = await Promise.race([
-        run({ model: slug, account, prompt: `${REVIEW_SYSTEM}\n\n${prompt}`, jsonSchema: REVIEW_ANSWER_SCHEMA, timeoutMs: handoffMs - limits.handoffMs, signal: AbortSignal.any([signal, own.signal]) }),
+        run({ model: slug, account, prompt: `${REVIEW_SYSTEM}\n\n${prompt}`, effort: effort ?? "medium", jsonSchema: REVIEW_ANSWER_SCHEMA, timeoutMs: handoffMs - limits.handoffMs, signal: AbortSignal.any([signal, own.signal]) }),
         late,
       ]);
     } finally {
@@ -120,14 +130,16 @@ export function agyReviewSeat(slug: string, account: string | undefined, run: Ag
   return {
     model,
     fingerprint: createHash("sha256").update(JSON.stringify([model, account ?? null, REVIEW_ANSWER_SCHEMA])).digest("hex"),
-    async complete(prompt, signal, deadline, existing) {
+    callMs: limits.callMs,
+    engine: (effort) => `${AGY_SELECTOR_PREFIX}${agyModelForEffort(slug, effort ?? "medium")}`,
+    async complete(prompt, signal, deadline, existing, effort) {
       const previous = turn;
       const { promise: done, resolve: release } = Promise.withResolvers<void>();
       turn = previous.then(() => done);
       await previous;
       let answered: ReviewerCompletion | ReviewerFallback;
       try {
-        answered = await attempt(prompt, signal, deadline);
+        answered = await attempt(prompt, signal, deadline, effort);
       } catch (error) {
         answered = fail("protocol", error instanceof Error ? error.message : String(error));
       } finally {
@@ -151,17 +163,18 @@ export function withAgySeat(deps: ReviewDeps, seat: AgyReviewSeat | undefined): 
   const prepare = deps.prepareReviewer;
   return {
     ...deps,
+    extraCallWindowMs: (deps.extraCallWindowMs ?? 0) + seat.callMs,
     complete: (lane, prompt, signal, effort, deadline) => lane === "openai"
-      ? seat.complete(prompt, signal, deadline, () => deps.complete(lane, prompt, signal, effort, deadline))
+      ? seat.complete(prompt, signal, deadline, () => deps.complete(lane, prompt, signal, effort, deadline), effort)
       : deps.complete(lane, prompt, signal, effort, deadline),
     ...(prepare ? {
       prepareReviewer: async (lane, effort) => {
         const prepared = await prepare(lane, effort);
         if (lane !== "openai") return prepared;
         return {
-          ...prepared, first: seat.model,
+          ...prepared, first: seat.engine(effort),
           fingerprint: createHash("sha256").update(JSON.stringify([prepared.fingerprint, seat.fingerprint])).digest("hex"),
-          complete: (prompt, signal, deadline) => seat.complete(prompt, signal, deadline, () => prepared.complete(prompt, signal, deadline)),
+          complete: (prompt, signal, deadline) => seat.complete(prompt, signal, deadline, () => prepared.complete(prompt, signal, deadline), effort),
         };
       },
     } : {}),

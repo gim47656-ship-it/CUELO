@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { CREDENTIAL_DIR, credentialLocation, SECRET_CONTENT, secretFileName } from "../skim";
-import { AGY_ACCOUNT_ROLE, AGY_SELECTOR_PREFIX, AGY_SLUG, agySlug, runAgy, type AgyRun } from "./agy-headless";
+import { AGY_ACCOUNT_ROLE, AGY_MODEL, AGY_SELECTOR_PREFIX, agySlug, runAgy, type AgyRun } from "./agy-headless";
 import { modelRoleSelector } from "./model-routes";
 
 /**
@@ -19,9 +19,17 @@ import { modelRoleSelector } from "./model-routes";
  */
 
 export const DISPATCH_PLANNER_ROLE = "dispatchPlanner";
-/** 사본 준비와 agy 실행을 합친 상한. 발주 게이트의 tool_call 핸들러 상한(config.yml `extensionHandlers.toolCallTimeoutMs` 150초) 안이다. */
-export const PLANNER_TIMEOUT_MS = 120_000;
+/**
+ * 사본 준비와 agy 실행을 합친 상한. 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」)으로 120초에서 300초로 올렸다.
+ * 발주 게이트의 tool_call 핸들러 상한(config.yml `extensionHandlers.toolCallTimeoutMs` 330초) 안이다.
+ */
+export const PLANNER_TIMEOUT_MS = 300_000;
 const EXPORT_TIMEOUT_MS = 20_000;
+/**
+ * 계획 중 agy가 볼 파일 수의 안내 상한(프롬프트로만 건다). 2026-12-06 실측: 상한 없는 plan 모드는 셸이 막힌 채 경로를 짐작하며 30번 가까이
+ * 읽다가 조사용 하위 agent를 띄워 기다렸고 120초 안에 답하지 못했다. agy 권한 규칙은 하위 agent 도구를 막지 못해 프롬프트로도 금지한다.
+ */
+const MAX_READS = 12;
 /** 상한 안에서 사본 정리에 남겨 두는 시간. */
 const CLEANUP_MS = 5_000;
 const BATCH_BYTES = 16 * 1024 * 1024;
@@ -184,7 +192,7 @@ function prompt(briefs: readonly PlanBrief[], scope: "repo" | "brief-only"): str
   return [
     "Draft an implementation plan for the coding task described below. A coordinator reviews your plan and another engineer carries it out, so do not implement anything and do not create or change files.",
     scope === "repo"
-      ? "You may read the files in this folder to ground the plan. It is a read-only copy of the repository's tracked files: large, ignored and secret-named files are left out and files not yet committed are missing. Do not try to read anything outside it."
+      ? `You may read the files in this folder to ground the plan. It is a read-only copy of the repository's tracked files: large, ignored and secret-named files are left out and files not yet committed are missing. Do not try to read anything outside it. Shell commands are not available: find files with list_dir, find_by_name and grep_search instead of guessing paths. Look at no more than ${MAX_READS} files, never start a subagent and do not wait for one, then answer.`
       : "You cannot read any files in this run. Plan from the brief alone and name in the risks what you could not check.",
     `Answer through the structured output. List work slices in execution order (at most ${MAX_SLICES}). For each slice give a short title, the repository-relative files it touches, the titles of the slices it depends on, how to verify it, and its risks. Then give the overall risks. Keep every text under ${MAX_FIELD_CHARS} characters. A small task is one slice.`,
     briefs.length > 1 ? "There are several briefs. Start each slice title with the number of its brief." : "",
@@ -206,7 +214,8 @@ export function agyPlanner(slug: string, account: string | undefined, run: AgyRu
       const view = await exportPlanSnapshot(cwd, dir, AbortSignal.any([bounded, AbortSignal.timeout(EXPORT_TIMEOUT_MS)]));
       const scope = view ? "repo" : "brief-only";
       const result = await run({
-        model: slug, account, prompt: prompt(briefs, scope), jsonSchema: PLAN_SCHEMA, timeoutMs: Math.max(1, deadline - CLEANUP_MS - Date.now()), signal: bounded,
+        model: slug, account, prompt: prompt(briefs, scope), effortFrom: briefs.map((item) => item.brief).join("\n\n"),
+        jsonSchema: PLAN_SCHEMA, timeoutMs: Math.max(1, deadline - CLEANUP_MS - Date.now()), signal: bounded,
         ...(view ? { mode: "plan" as const, cwd: view, denyRead: closedRoots(cwd) } : {}),
       });
       if (!result.ok) return { ok: false, reason: `${selector} unavailable (${result.kind}): ${result.message}` };
@@ -226,7 +235,7 @@ export function agyPlanner(slug: string, account: string | undefined, run: AgyRu
 /** 이 cwd의 설정이 고른 플래너. `modelRoles.dispatchPlanner`가 `agy/<model slug>`일 때만 있고, 없거나 다른 형태면 발주 게이트는 계획을 요구하지 않는다. */
 export async function configuredPlanner(cwd: string): Promise<DispatchPlanner | undefined> {
   const slug = agySlug(await modelRoleSelector(cwd, DISPATCH_PLANNER_ROLE));
-  return slug === undefined || !AGY_SLUG.test(slug) ? undefined : agyPlanner(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
+  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyPlanner(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
 }
 
 /** 보류 거절문에 넣는 계획 글. */
