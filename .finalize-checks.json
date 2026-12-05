@@ -120,6 +120,7 @@
         ".publicdeny",
         ".dockerignore",
         ".finalize-checks.json",
+        ".finalize-remote.json",
         ".gitattributes",
         ".github/",
         ".gitignore",
