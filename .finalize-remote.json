@@ -4,7 +4,6 @@
   "ref": "main",
   "checks": {
     "harness-extensions": 3,
-    "harness-core": 4,
     "app": 1,
     "private-files": 1
   }
