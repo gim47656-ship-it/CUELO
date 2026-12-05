@@ -495,7 +495,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect((await main.call("edit"))?.block).toBe(true);
     const note = main.start() ?? "";
     expect(note.length).toBeLessThan(1500);
-    for (const term of ["STRICT", "ordered steps", "NORMAL_DEEPSEEK", "NORMAL_SONNET", "HARD_CODE_SOL", "NORMAL_SOL", "HARD_ASTRA", "authoring Maker"]) {
+    for (const term of ["STRICT", "ordered steps", "NORMAL_DEEPSEEK", "NORMAL_SONNET", "HARD_CODE_OPUS", "NORMAL_OPUS", "HARD_FABLE", "authoring Maker"]) {
       expect(note).toContain(term);
     }
     expect(harness(dir, manager, true).start()).toBeUndefined();

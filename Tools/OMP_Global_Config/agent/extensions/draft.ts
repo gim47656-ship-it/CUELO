@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { outline, parseMarkdown, toHtml } from "./draft/markdown";
 import { docx, parseCsv, parseWorkbook, xlsx } from "./draft/ooxml";
 import { findPdfBackend, renderPdf } from "./draft/pdf";
+import { AGY_ACCOUNT_ROLE, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
 import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, resolveDraftFallback, secretFileName, toolResult, withFallback, type HelperAnswer, type HelperModel, type HelperResult } from "./skim";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 skim.ts 안에서 지연 import한다.
@@ -162,8 +163,15 @@ function prepare(format: Format, text: string, title: string): Prepared {
 }
 
 type DraftResult = HelperResult & { savedPath?: string; details?: { refused: { by: "draft-path" } } };
+/** modelRoles.draft가 `agy/<model>`이면 초안을 agy headless 하위 프로세스에서 받는다. 쓸 수 없으면 오류로 바꿔 기존 대체 경로가 잇는다. */
+async function completeAgy(run: AgyRun, slug: string, account: string | undefined, prompt: string, signal: AbortSignal): Promise<HelperAnswer> {
+  const result = await run({ model: slug, account, prompt, timeoutMs: TIMEOUT_MS, signal });
+  if (!result.ok) throw new HelperCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
+  return { model: result.model, text: result.text };
+}
+
 export async function draftDocument(input: DraftInput, ctx: ExtensionContext, signal: AbortSignal,
-  complete?: DraftCompletion): Promise<DraftResult> {
+  complete?: DraftCompletion, agy: AgyRun = runAgy): Promise<DraftResult> {
   const overwrite = input.overwrite === true;
   let notes: string[] = [];
   const skipped = () => notes.map((note) => `건너뜀/잘림: ${note}`);
@@ -197,9 +205,12 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
     ].join("\n\n");
     // Format validation remains part of the attempt; malformed content is never saved.
     const selector = await modelRoleSelector(ctx.cwd, "draft");
+    // An `agy/<model>` selector names the headless CLI, not a provider model: it never reaches the model resolver.
+    const slug = agySlug(selector);
+    const account = slug === undefined ? undefined : await modelRoleSelector(ctx.cwd, AGY_ACCOUNT_ROLE);
     let model: Model<Api> | undefined;
     let resolutionError: HelperCallError | undefined;
-    if (selector) {
+    if (selector && slug === undefined) {
       try {
         model = ctx.models?.resolve("@draft");
       } catch (error) {
@@ -212,9 +223,11 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
     const outcome = await withFallback(async (requested) => {
       if (resolutionError && requested === DRAFT_PRIMARY) throw resolutionError;
       const attempt = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
-      const answer = await beforeModelAbort(attempt, () => complete
-        ? complete(prompt, ctx, attempt, requested)
-        : completeRole(prompt, ctx, attempt, requested, { role: "draft", primary: { selector, model } }));
+      const answer = await beforeModelAbort(attempt, () => slug !== undefined && requested === DRAFT_PRIMARY
+        ? completeAgy(agy, slug, account, prompt, attempt)
+        : complete
+          ? complete(prompt, ctx, attempt, requested)
+          : completeRole(prompt, ctx, attempt, requested, { role: "draft", primary: { selector, model } }));
       if (!answer.text.trim()) throw new HelperCallError(`${answer.model}가 빈 답을 반환했습니다.`, answer.model, { providerFailure: true });
       try {
         return { model: answer.model, value: prepare(target.format, unwrap(answer.text), title) };

@@ -54,14 +54,15 @@ description: Delegation, child review, Git handoff.
 
 | 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|
-| redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_ASTRA` |
+| redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_FABLE` |
 | 큰 시각 UI | 큰 시각·상호작용 설계가 남은 UI | `NORMAL_OPUS` / `HARD_UI_OPUS` |
-| heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_CODE_SOL` / `NORMAL_SOL` |
+| heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_CODE_OPUS` / `NORMAL_OPUS` |
 | medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `NORMAL_SONNET` |
 | light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_DEEPSEEK` |
 
-- `HARD_CODE_OPUS`, `HARD_CODE_SONNET`, `HARD_CODE_DEEPSEEK`, `HARD_BOUNDED_SOL`, `HARD_UI_SONNET`,
-  `NORMAL_FABLE`, `HARD_FABLE`는 명시 선택 전용이고 `NORMAL_ASTRA`는 Verifier 전용이다. GLM은 Maker 후보가 아니다.
+- 2026-12-05 사용자 결정(「그리고 6.2sol 이랑 6.2아스트라 모델 메이커가 너무성능이안좋은데」, 선택: heavy는 Opus 5.5, redesign은 Fable 5.2)으로 위 두 행을 바꿨다.
+  `HARD_ASTRA`, `HARD_CODE_SOL`, `NORMAL_SOL`, `HARD_BOUNDED_SOL`, `HARD_CODE_SONNET`, `HARD_CODE_DEEPSEEK`, `HARD_UI_SONNET`,
+  `NORMAL_FABLE`는 명시 선택 전용이고 `NORMAL_ASTRA`는 Verifier 전용이다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
 - **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_OPUS`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
 - `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
@@ -137,6 +138,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   대화 이력과 저장소 `AGENTS.md`를 받지 않는다. 첫 단계에 사용자 요구 원문, 목표, 관측된 증상·근거, 보존 동작,
   허용 범위(`OWNED_PATHS`), 수용 조건을 적는다. 공유 계약, 승인 경계, 필수 Skill과 필요한 검사
   환경만 덧붙이고, 원인 조사부터 범위 안 설계·구현·검증까지 Maker에게 맡긴다.
+  2026-12-05 사용자 결정(B′ 플래너): 계획 기록 없는 첫 maker 발주는 `[PlanGuard]` 거절문과 agy 계획 초안으로 한 번 보류된다. 초안을 검토해 브리프를 확정한 뒤 다시 발주하며, 면제와 `PLAN_RECORD`는 `rule://task-guard`를 따른다.
 - 문서·코드는 이번 조각의 작업 프로젝트와 실제 의존 프로젝트에서만 고른다. 같은 저장소의 다른
   프로젝트 history를 관성적으로 싣지 않는다. 현행 계약은 현재 설정·소스·HANDOFF를 우선하고,
   과거 memory/history는 결정 배경용이다.

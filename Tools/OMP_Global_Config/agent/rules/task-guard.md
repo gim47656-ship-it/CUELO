@@ -21,6 +21,8 @@ TODO_TASKS: ["<현재 Main TODO의 정확한 문자열>", "…"]
 EXPECTED_MINUTES: <이 조각의 예상 소요 분, 정수 — 권장>
 DONE_WHEN: <이 조각이 끝났다고 볼 조건 한 줄 — 권장>
 REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선택>
+PLAN_RECORD: <계획 보류가 준 id, 선택>
+PLAN_EXEMPT: <계획이 필요 없는 이유 한 줄, 선택>
 ```
 
 - `TASK_GUARD:` 뒤 정본 필드는 연속으로 적고, `TASK_TITLE`과 `TODO_TASKS` 등 공유 메타데이터는 `steps[0]`의 마지막 guard 필드 뒤에 둔다.
@@ -31,6 +33,10 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
   예상 분은 조사, 구현과 검증을 합친 벽시계 시간으로 정직하게 적고 줄 첫머리의 `EXPECTED_MINUTES: <1~1440 정수>`로 쓴다.
   `DONE_WHEN`에는 통과하면 끝인 조건을 적는다. 둘 다 timeout이나 취소 근거가 아니다.
 - 선택 `REPLAN_WHEN`의 가정이 깨졌으면 Maker가 추가 편집 전에 근거를 보내고, Main이 범위를 조정해 같은 담당자에게 잇게 한다(2026-11-13 사용자 결정).
+- 2026-12-05 사용자 결정(B′ 플래너): `modelRoles.dispatchPlanner`가 `agy/<model>`이면 Main의 maker 발주는 처음 한 번 보류된다. 발주 게이트가 `agy` headless(`--mode plan`, 읽기 전용, 상한 120초)에게 브리프와 세션 cwd의 추적 파일 사본(비밀 이름, gitignore, 큰 파일과 추적하지 않는 파일은 뺀다)을 보여 주고 받은 계획 초안(작업 조각, 대상 파일, 순서와 의존, 확인 방법, 위험)을 거절문으로 돌려준다. 계획은 참고용이다. Main이 검토해 브리프를 확정하고 `task`를 다시 부르면 통과한다. 보류는 budget, lock, 소유권을 쓰지 않고 브리프, `OWNED_PATHS`, 모델을 바꾸지 않는다.
+  같은 일인지는 `TASK_TITLE`로 본다(없으면 `PRIMARY_DELIVERABLE`과 항목 이름). 한 세션에서 같은 `TASK_TITLE`은 한 번만 보류된다. 계획을 보고 이름을 바꾸거나 여러 발주로 나눌 때는 각 브리프에 보류 거절문의 `PLAN_RECORD: <id>` 줄을 넣는다. 이 세션이 발급하지 않은 id는 거절된다.
+  한 파일의 작은 수정처럼 계획이 필요 없는 단일 작업은 `PLAN_EXEMPT: <이유>` 한 줄로 플래너를 건너뛴다. 이유가 비었거나 틀의 자리표시 그대로면 면제되지 않는다. rework(`FINDING_ID`), maker가 아닌 agent와 child의 발주는 계획 대상이 아니다.
+  agy를 쓸 수 없으면(한도, 로그인, 계정 불일치, 시간 초과, 쓸 수 없는 답) 보류 없이 발주가 그대로 진행되고 `[PlanGuard] Planner step skipped` 안내 한 줄이 온다. 그때는 Main이 직접 계획한다. 비밀로 보이는 내용이 든 브리프는 agy에 보내지 않는다.
 - Main이 정할 값은 완료물(`WORK_CLASS`, `PRIMARY_DELIVERABLE`)과 범위(`OWNED_PATHS`)다.
   기본값, lock 상속과 추가 완료물 advisory, enum 보정과 파생 값의 child 전달은 `extensions/command-guard/task-guard.ts`가 정본이다.
   다른 완료물을 명시해도 누적 budget은 유지된다. `USER_REQUEST` 인용은 선택이다.

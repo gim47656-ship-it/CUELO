@@ -14,7 +14,10 @@ import { extractVisible, type Extracted, type ScanLead } from "./extract";
 /**
  * 모델 심사. 기준은 기존 스킬 파일의 규칙 본문을 그대로 싣는다(요약·의역 없음): 한국어 글은 humanizer, 영어 글은 stop-slop,
  * html·UI 문구·슬라이드는 kill-ai-slop. 감지한 언어·형식의 기준만 system 메시지에 고정해 싣고(파일 글은 user 메시지에만) 제공자 프리픽스 캐시가 맞게 한다.
- * The required judge is chosen by author family (2026-11-19 user decision: Opus never judges its own text): any Anthropic
+ * 2026-12-05 user decision (B′): when `modelRoles.slopJudge` is an `agy/<model>` selector, the verdict comes from the agy headless
+ * judge (SlopDeps.judge) as a schema-enforced structured answer. If agy is unavailable or its verdict does not validate, the
+ * existing required reviewer below decides that request, as before.
+ * The required reviewer is chosen by author family (2026-11-19 user decision: Opus never judges its own text): any Anthropic
  * author → crossReviewOpenAI (Astra); otherwise crossReviewAnthropic (Opus).
  * Existing R-OAI-n, R-GGL-n and R-ADV-n findings remain resolvable. Scanner leads still aren't verdicts.
  * git이 추적하는 파일은 HEAD 대비 바뀐 글만 보낸다(delta.ts). finding이 없으면 같은 호출에서 sha256 통과를 기록하고, 있으면
@@ -40,12 +43,28 @@ const SKILLS_DIR = join(import.meta.dir, "..", "..", "skills");
 export interface Usage { input: number; output: number; cacheRead: number; cost: number }
 export interface ReviewerAnswer { model: string; text: string; usage?: Usage }
 export type Complete = (lane: Lane, system: string, prompt: string, signal: AbortSignal) => Promise<ReviewerAnswer>;
+/**
+ * agy 판정자. schema로 강제한 구조화 답만 JSON 글로 돌려준다(자유 서술 응답은 판정이 아니다). 쓸 수 없으면 ReviewerCallError를 던지고,
+ * 그 요청은 기존 필수 reviewer가 판정한다.
+ */
+export type Judge = (request: ReviewRequest & { schema: Record<string, unknown> }, signal: AbortSignal) => Promise<ReviewerAnswer>;
+const FILES_OF = (item: Record<string, unknown>, required: string[]) => ({
+  type: "object", properties: { files: { type: "array", items: { type: "object", properties: { id: { type: "string" }, ...item }, required: ["id", ...required] } } }, required: ["files"],
+});
+/** readAnswer가 읽는 모양 그대로다: {"files":[{"id","findings":[{"quote","rule","fix"}]}]}. */
+export const REVIEW_SCHEMA: Record<string, unknown> = FILES_OF({
+  findings: { type: "array", items: { type: "object", properties: { quote: { type: "string" }, rule: { type: "string" }, fix: { type: "string" } }, required: ["quote", "rule", "fix"] } },
+}, ["findings"]);
+/** readLanguages가 읽는 모양 그대로다: {"files":[{"id","languages":["<code>"]}]}. */
+export const LANGUAGE_SCHEMA: Record<string, unknown> = FILES_OF({ languages: { type: "array", items: { type: "string" } } }, ["languages"]);
 export type Lang = "ko" | "en" | "both";
 
 export interface SlopDeps {
   cwd: string;
   ledgerPath: string;
   complete: Complete;
+  /** Set when modelRoles.slopJudge names an agy model. Tried first for every request; `complete` decides whenever it cannot. */
+  judge?: Judge;
   now?: () => Date;
   extract?: (abs: string) => Promise<Extracted>;
   /** HEAD 버전(추적 파일) 추출. 없으면 전체 심사. 테스트가 git 없이 주입한다. */
@@ -74,7 +93,7 @@ export interface FileOutcome {
   error?: string;
   refused?: true;
 }
-export interface ReviewOutcome { authors?: string[]; reviewId?: string; reviewers?: ReviewerStatus[]; /** 모든 묶음의 실패한 호출, 원인·원문 발췌와 함께. */ failedAttempts?: ReviewerStatus[]; usage?: Usage; files: FileOutcome[] }
+export interface ReviewOutcome { authors?: string[]; reviewId?: string; reviewers?: ReviewerStatus[]; /** 모든 묶음의 실패한 호출, 원인·원문 발췌와 함께. */ failedAttempts?: ReviewerStatus[]; /** agy 판정자를 쓸 수 없어 기존 reviewer가 판정했을 때의 사유와 건수. */ judgeFallback?: string; usage?: Usage; files: FileOutcome[] }
 
 export class SlopCheckRefusal extends Error {}
 
@@ -452,9 +471,13 @@ function shownFor(extracted: Extracted, delta: Delta | undefined): Shown {
   };
 }
 
-/** firstAttempt: 다시 묻기 전, 해석할 수 없던 첫 답의 상태(failedAttempts에 남는다). */
-interface Ask<T = ParsedAnswer> { family: Lane; status: ReviewerStatus; parsed?: T; usage?: Usage; firstAttempt?: ReviewerStatus }
+/** firstAttempt: 다시 묻기 전, 해석할 수 없던 첫 답의 상태(failedAttempts에 남는다). judgeAttempt: 기존 reviewer로 넘어가기 전 실패한 agy 판정 시도. */
+interface Ask<T = ParsedAnswer> { family: Lane; status: ReviewerStatus; parsed?: T; usage?: Usage; firstAttempt?: ReviewerStatus; judgeAttempt?: ReviewerStatus }
 type Reader<T> = (raw: string) => { parsed?: T; problem?: string };
+/** 요청 하나의 판정 계약: agy에 강제할 schema와 답이 정확히 덮어야 하는 artifact id. */
+interface Verdict { schema: Record<string, unknown>; ids: readonly string[] }
+/** slop_check 한 번 동안의 agy 판정자 상태. 한 번 쓸 수 없으면 남은 요청은 agy를 부르지 않는다. handed는 기존 reviewer로 넘긴 요청 수, answered는 그중 판정을 받은 수다. */
+interface JudgeState { down: boolean; turn: Promise<void>; reason?: string; handed: number; answered: number }
 
 /** 두 호출의 사용량을 합친다. 한쪽만 있으면 그쪽이다. */
 function sumUsage(first: Usage | undefined, second: Usage | undefined): Usage | undefined {
@@ -482,7 +505,7 @@ async function settle<T>(family: Lane, call: () => Promise<ReviewerAnswer>, read
  * 한 reviewer에게 묻는다. 답을 해석할 수 없으면 같은 자리에 한 번만 다시 묻는다(2026-10-28 사용자 결정: 감사한 26호출 중 6건이 끝 괄호만
  * 빠진 JSON이었다). 답을 고치거나 다른 모델에 묻지 않고, 다시 받은 답도 해석할 수 없으면 그대로 실패다. 호출 오류는 다시 묻지 않는다.
  */
-async function ask<T>(family: Lane, request: ReviewRequest, deps: SlopDeps, signal: AbortSignal, read: Reader<T>): Promise<Ask<T>> {
+async function askReviewer<T>(family: Lane, request: ReviewRequest, deps: SlopDeps, signal: AbortSignal, read: Reader<T>): Promise<Ask<T>> {
   const { system, prompt } = request;
   const first = await settle(family, () => deps.complete(family, system, prompt, signal), read);
   if (first.status.status !== "unparsable" || signal.aborted) return first;
@@ -490,6 +513,50 @@ async function ask<T>(family: Lane, request: ReviewRequest, deps: SlopDeps, sign
   const again = await settle(family, () => deps.complete(family, system, `${prompt}\n\nYour previous answer to this request could not be read (${first.status.error}). It ended with: ${tail}. Answer again with the complete JSON object in exactly the shape given in your instructions, closing every array and object, and nothing before or after it.`, signal), read);
   const usage = sumUsage(first.usage, again.usage);
   return { ...again, usage, status: { ...again.status, retry: true }, firstAttempt: first.status };
+}
+
+/**
+ * agy 판정자에게 한 번 묻는다(재시도 없음). 판정은 schema로 강제한 답을 기존 판독기로 다시 검증하고, 요청한 artifact id를 빠짐없이,
+ * 남김없이 덮을 때만 인정한다. 그 밖의 답(쓸 수 없음, 모양 오류, 빠지거나 모르는 id)은 판정이 아니다. agy 호출은 차례로 하나씩 해서
+ * 한 번 실패한 뒤에는 남은 요청이 agy를 부르지 않는다.
+ */
+async function askJudge<T extends { files: { id: string }[] }>(family: Lane, request: ReviewRequest, judge: Judge, signal: AbortSignal, read: Reader<T>, verdict: Verdict, state: JudgeState): Promise<Ask<T> | undefined> {
+  const previous = state.turn;
+  const { promise: done, resolve: release } = Promise.withResolvers<void>();
+  state.turn = previous.then(() => done);
+  await previous;
+  try {
+    if (state.down || signal.aborted) return undefined;
+    const exact: Reader<T> = (raw) => {
+      const reading = read(raw);
+      if (!reading.parsed) return reading;
+      const got = reading.parsed.files.map((file) => file.id);
+      const missing = verdict.ids.filter((id) => !got.includes(id));
+      const unknown = got.filter((id) => !verdict.ids.includes(id));
+      return missing.length + unknown.length === 0 ? reading
+        : { problem: `the verdict does not cover exactly the requested artifacts (missing: ${missing.join(", ") || "none"}; unknown: ${unknown.join(", ") || "none"})` };
+    };
+    const judged = await settle(family, () => judge({ ...request, schema: verdict.schema }, signal), exact);
+    if (judged.status.status !== "ok") {
+      state.down = true;
+      state.reason ??= `${judged.status.model ?? "agy"}: ${judged.status.error ?? judged.status.status}`;
+    }
+    return judged;
+  } finally {
+    release();
+  }
+}
+
+/** 판정을 받는다. agy 판정자가 있으면 먼저 묻고, 그 답이 유효한 판정이 아니면 기존 필수 reviewer가 예전 그대로 판정한다. */
+async function ask<T extends { files: { id: string }[] }>(family: Lane, request: ReviewRequest, deps: SlopDeps, signal: AbortSignal, read: Reader<T>, verdict: Verdict, state: JudgeState): Promise<Ask<T>> {
+  if (!deps.judge) return askReviewer(family, request, deps, signal, read);
+  const judged = await askJudge(family, request, deps.judge, signal, read, verdict, state);
+  if (judged && (judged.status.status === "ok" || signal.aborted)) return judged;
+  state.handed += 1;
+  const decided = await askReviewer(family, request, deps, signal, read);
+  // The report counts a fallback verdict only when it covers every requested artifact; the decision path itself is unchanged.
+  if (decided.parsed && verdict.ids.every((id) => decided.parsed!.files.some((file) => file.id === id))) state.answered += 1;
+  return judged ? { ...decided, judgeAttempt: judged.status } : decided;
 }
 
 /** The required judge never shares the Anthropic family with an author: Anthropic-authored text goes to the OpenAI slot. */
@@ -569,11 +636,13 @@ export async function reviewFiles(files: readonly string[], lang: Lang | undefin
     const status = !prior || prior.status === "ok" ? asked.status : prior;
     reviewer = prior && (prior.status === "ok" || prior.answered || asked.status.status === "ok") && status.status !== "ok"
       ? { ...status, model: status.model ?? asked.status.model ?? prior.model, answered: true } : status;
+    if (asked.judgeAttempt) failedAttempts.push(asked.judgeAttempt);
     if (asked.firstAttempt) failedAttempts.push(asked.firstAttempt);
     if (asked.status.status !== "ok") failedAttempts.push(asked.status);
     if (asked.usage) usage = sumUsage(usage, asked.usage)!;
   };
   let usage: Usage = { input: 0, output: 0, cacheRead: 0, cost: 0 };
+  const judgeState: JudgeState = { down: false, turn: Promise.resolve(), handed: 0, answered: 0 };
   const counters: Record<string, number> = {};
   const size = (item: Item) => item.shown.text.length + (item.shown.source?.length ?? 0);
   const unsupportedError = (codes: readonly string[], design: boolean) => `no pass: reader text in unsupported language(s): ${codes.join(", ")}. slop_check has style rubrics only for Korean (humanizer) and English (stop-slop) and never judges other languages with them${design ? "; the design review (kill-ai-slop) ran and its findings are diagnosticFindings only, never a pass" : ""}. Only the user's explicit slopGateWaiver on git_finalize can exempt it`;
@@ -585,7 +654,7 @@ export async function reviewFiles(files: readonly string[], lang: Lang | undefin
     return pieces.map((piece, index) => ({ id: pieces.length === 1 ? item.id : `${item.id}s${index + 1}`, item, ...piece, ...(pieces.length > 1 ? { part: `${index + 1}/${pieces.length}` } : {}) }));
   });
   const identified = await inPool(pack(units, (unit) => unit.text.length), MAX_PARALLEL_BATCHES, async (batch) => {
-    return { batch, answer: await ask(judge, buildLanguageRequest(batch), deps, signal, readLanguages) };
+    return { batch, answer: await ask(judge, buildLanguageRequest(batch), deps, signal, readLanguages, { schema: LANGUAGE_SCHEMA, ids: batch.map((unit) => unit.id) }, judgeState) };
   });
   const languages = new Map<Item, Set<string>>();
   const unidentified = new Map<Item, Failure>();
@@ -635,7 +704,7 @@ export async function reviewFiles(files: readonly string[], lang: Lang | undefin
   const batches: Item[][] = [...groups.values()].flatMap((group) => pack(group, size));
   batches.push(...partBatches);
   const requests = batches.flatMap((batch) => batch[0]!.names.length ? [{ batch, request: buildReviewRequest(batch, batch[0]!.names) }] : []);
-  const judgments = await inPool(requests, MAX_PARALLEL_BATCHES, ({ request }) => ask(judge, request, deps, signal, readAnswer));
+  const judgments = await inPool(requests, MAX_PARALLEL_BATCHES, ({ batch, request }) => ask(judge, request, deps, signal, readAnswer, { schema: REVIEW_SCHEMA, ids: batch.map((item) => item.id) }, judgeState));
   type Hit = { source: Ask; finding: ParsedAnswer["files"][number]["findings"][number] };
   interface Failure { error: string; reviewer?: ReviewerStatus; record: boolean }
   const squashed = new Map<Extracted, string>();
@@ -725,7 +794,8 @@ export async function reviewFiles(files: readonly string[], lang: Lang | undefin
       reviewers: statuses, files: reviewFilesOut, ...(failedOut.length > 0 ? { failed: failedOut } : {}), ...(failedAttempts.length > 0 ? { failedAttempts } : {}),
     });
   }
-  return { authors, reviewId, reviewers: statuses, ...(failedAttempts.length > 0 ? { failedAttempts } : {}), usage, files: outcomes };
+  const judgeFallback = judgeState.reason ? { judgeFallback: `${judgeState.reason}. ${judgeState.handed} request(s) went to the existing required reviewer (${judge} slot) instead; it gave a verdict for ${judgeState.answered}.` } : {};
+  return { authors, reviewId, reviewers: statuses, ...(failedAttempts.length > 0 ? { failedAttempts } : {}), ...judgeFallback, usage, files: outcomes };
 }
 
 // ── resolve(Main 전용) ───────────────────────────────────────────────────────

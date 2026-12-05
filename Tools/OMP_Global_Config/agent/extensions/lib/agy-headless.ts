@@ -1,0 +1,295 @@
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * 공식 Antigravity CLI(`agy`)를 headless 하위 프로세스로 한 번 부른다(2026-12-05 사용자 결정, B′). omp 공급자(`antigravity-cli`,
+ * `agy acp`)가 아니며 그 공급자는 `disabledProviders`에 남는다. draft, slop 게이트 판정, 발주 전 플래너가 모두 이 함수를 거친다.
+ *
+ * 호출 형태는 공식 headless 문서의 stdin 형식이다: `agy --input-format stream-json --output-format stream-json`에 프롬프트를 NDJSON
+ * user 메시지 한 줄로 넣는다. `-p <prompt>`는 프롬프트를 argv로만 받아(stdin은 읽지 않는다) Linux의 인자 하나 128 KiB 상한에 걸린다.
+ * 계정은 agy 단독 로그인의 기본 계정을 쓰되, 호출자가 준 고정 계정과 같은지 실행마다 확인한다. agy가 실행 로그(`--log-file`)에 남기는 로그인
+ * 줄을 읽어 다른 계정이거나 줄이 없으면 답을 버리고 `account`로 돌려준다. 확인은 실행 뒤에 하므로 다른 계정을 한 번 본 뒤에는 이
+ * 프로세스에서 agy를 다시 띄우지 않는다.
+ * 호출마다 프로세스 하나, 재시도 없음, 한 번에 하나만 실행한다. 실패는 던지지 않고 `ok: false`로 돌려주며 호출한 역할이 기존 모델로 대체한다.
+ */
+
+export const AGY_SELECTOR_PREFIX = "agy/";
+/** `agy models`가 내는 모델 slug의 모양. */
+export const AGY_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** Google이 429로 거절하던 omp 정체성 문장. 이 문장이 든 프롬프트는 보내지 않는다(doc/history/2026/11/26-hikari-429). */
+const OMP_IDENTITY = /You are omp's trusted coding assistant/;
+const TEXT_ONLY_DENY = ["read_file(*)", "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
+const PLAN_DENY = ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
+/** agy가 다른 계정·키·엔드포인트로 가게 하는 변수와 비밀로 보이는 이름은 넘기지 않는다. 키링 접근에 쓰는 세션 변수(DBUS_*, GNOME_KEYRING_*)는 남긴다. */
+const DROPPED_ENV = /^(?:GEMINI|GOOGLE|ANTIGRAVITY|AGY|CLOUDSDK)_|(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)$/i;
+const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|too many requests|limit (?:reached|exceeded)/i;
+const AUTH = /authentication required|unauthenticated|not (?:signed|logged) in|sign.?in|log.?in required|\b40[13]\b|terms of service|has been disabled/i;
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const KILL_GRACE_MS = 2_000;
+/** agy가 끝난 뒤에도 출력 파이프를 쥔 자식 프로세스를 기다리는 시간. 지나면 파이프를 닫고 받은 출력으로 판정한다. */
+const EXIT_DRAIN_MS = 1_000;
+const MAX_DETAIL_CHARS = 400;
+
+/**
+ * agy가 실행마다 자기 로그에 남기는 로그인 줄(`server_oauth.go: OAuth: authenticated successfully as <email>`, agy 1.5.25).
+ * 이 줄로만 계정을 확인한다. agy 갱신으로 이 줄이 바뀌면 모든 역할이 `account`로 대체되므로 이 패턴을 고쳐야 한다.
+ */
+const SIGNED_IN = /OAuth: authenticated successfully as (\S+@\S+)/g;
+const MAX_LOG_BYTES = 8 * 1024 * 1024;
+/** 고정 계정을 담는 설정 slot(`modelRoles.agyAccount`). 역할이 아니라 계정 주소 한 줄이다. */
+export const AGY_ACCOUNT_ROLE = "agyAccount";
+/** 이 프로세스에서 고정 계정과 다른 로그인 계정을 본 적이 있다. 그 뒤로는 프롬프트를 보내지 않는다. 로그인 줄이 없던 실행은 세우지 않는다. */
+let foreignAccountSeen = false;
+/** 테스트 사이에 위 표시를 지운다. 실제 세션에서는 로그인을 고친 뒤 세션을 다시 시작해야 풀린다. */
+export function forgetAgyAccountMismatch(): void {
+  foreignAccountSeen = false;
+}
+
+export type AgyUnavailableKind = "missing" | "refused" | "timeout" | "cancelled" | "exit" | "quota" | "auth" | "account" | "empty" | "schema" | "protocol";
+
+export interface AgyOptions {
+  /** `agy models`가 내는 slug(`gemini-4-hydrogen-high`). selector의 `agy/` 접두는 agySlug가 뗀다. */
+  model: string;
+  prompt: string;
+  /**
+   * 이 실행이 써야 하는 Google 계정(2026-12-05 사용자 결정: 계정 하나로만 쓴다). 비어 있으면 실행하지 않는다.
+   * agy의 실행 로그가 다른 계정을 적었거나 계정을 적지 않았으면 답을 버리고 `account`로 돌려준다.
+   */
+  account: string | undefined;
+  /** "plan"은 읽기 전용 계획 모드(cwd 필수, 읽기 도구 허용). 비우면 도구가 전부 거부된 글 전용 실행이며 빈 임시 폴더에서 돈다. */
+  mode?: "plan";
+  cwd?: string;
+  /** plan 모드에서 읽기를 막을 경로. 쓰기·명령·MCP·URL은 항상 거부한다. */
+  denyRead?: readonly string[];
+  /** 주면 `--json-schema`로 강제하고 `structured_output`을 json으로 돌려준다. */
+  jsonSchema?: Record<string, unknown>;
+  timeoutMs: number;
+  signal: AbortSignal;
+}
+
+export type AgyResult =
+  | { ok: true; model: string; text: string; json?: unknown; durationMs: number }
+  | { ok: false; kind: AgyUnavailableKind; message: string; exitCode?: number; durationMs: number };
+
+export type AgyRun = (options: AgyOptions) => Promise<AgyResult>;
+
+/** `agy/<model>` selector면 모델 slug를, 아니면 undefined를 돌려준다. 이 형태는 공급자 모델 해석기에 넘기지 않는다. */
+export function agySlug(selector: string | undefined): string | undefined {
+  const value = selector?.trim();
+  return value?.startsWith(AGY_SELECTOR_PREFIX) ? value.slice(AGY_SELECTOR_PREFIX.length) : undefined;
+}
+
+function detail(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length <= MAX_DETAIL_CHARS ? flat : `${flat.slice(0, MAX_DETAIL_CHARS)}…`;
+}
+
+function field(value: unknown, name: string): unknown {
+  return value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined;
+}
+
+function childEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) if (!DROPPED_ENV.test(name)) env[name] = value;
+  return env;
+}
+
+function settingsFor(options: AgyOptions): string {
+  return JSON.stringify(options.mode === "plan"
+    ? { toolPermission: "request-review", permissions: { deny: [...PLAN_DENY, ...(options.denyRead ?? []).map((path) => `read_file(${path})`)] } }
+    : { agentMode: "", toolPermission: "strict", permissions: { deny: TEXT_ONLY_DENY } });
+}
+
+/** 이 실행의 로그가 적은 로그인 계정들(소문자). 로그의 다른 내용은 읽어 내지 않는다. */
+async function signedInAccounts(logPath: string): Promise<string[]> {
+  let text = "";
+  try {
+    const file = Bun.file(logPath);
+    text = await file.slice(0, Math.min(file.size, MAX_LOG_BYTES)).text();
+  } catch { /* 로그가 없으면 계정을 모른다 */ }
+  return [...new Set([...text.matchAll(SIGNED_IN)].map((match) => match[1]!.toLowerCase()))];
+}
+
+interface Exit { code: number | null; stdout: string; stderr: string; startError?: NodeJS.ErrnoException; stopped?: "timeout" | "cancelled" | "overflow" }
+
+function abortKind(signal: AbortSignal): "timeout" | "cancelled" {
+  return signal.reason instanceof DOMException && signal.reason.name === "TimeoutError" ? "timeout" : "cancelled";
+}
+
+/** exit는 호출자에게 줄 결과, gone은 agy 프로세스가 실제로 끝난 때다. 다음 실행은 gone 뒤에만 시작한다. */
+interface Spawned { exit: Promise<Exit>; gone: Promise<void> }
+
+function spawnAgy(args: string[], cwd: string, input: string, signal: AbortSignal, timeoutMs: number): Spawned {
+  // An abort that arrived while this call was being prepared must not start agy at all.
+  if (signal.aborted) return { exit: Promise.resolve({ code: null, stdout: "", stderr: "", stopped: abortKind(signal) }), gone: Promise.resolve() };
+  const win = process.platform === "win32";
+  const { promise, resolve } = Promise.withResolvers<Exit>();
+  const { promise: gone, resolve: left } = Promise.withResolvers<void>();
+  const child = spawn(process.env.CUELO_AGY_BIN?.trim() || "agy", args, { cwd, env: childEnv(), stdio: ["pipe", "pipe", "pipe"], detached: !win, windowsHide: true });
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  let bytes = 0;
+  let stopped: Exit["stopped"];
+  let settled = false;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const signalTree = (name: NodeJS.Signals) => {
+    const pid = child.pid;
+    // The numeric process group is only ours while its leader is still our live child.
+    if (!pid || child.exitCode !== null || child.signalCode !== null) return;
+    if (win) { execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 5_000 }, (error) => { if (error) child.kill("SIGKILL"); }); return; }
+    try { process.kill(-pid, name); } catch { child.kill(name); }
+  };
+  const onAbort = () => stop(abortKind(signal));
+  const finish = (exit: Omit<Exit, "stdout" | "stderr" | "stopped">) => {
+    if (settled) return;
+    settled = true;
+    for (const timer of timers) clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+    // A descendant that outlived agy may still hold these pipes; the result never waits for it.
+    child.stdout.destroy();
+    child.stderr.destroy();
+    resolve({ ...exit, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), stopped });
+  };
+  function stop(reason: NonNullable<Exit["stopped"]>): void {
+    if (stopped || settled) return;
+    stopped = reason;
+    signalTree("SIGTERM");
+    timers.push(setTimeout(() => signalTree("SIGKILL"), KILL_GRACE_MS));
+    // Whatever the process tree does, the caller has its answer shortly after the kill grace. The turn stays held until the process is gone.
+    timers.push(setTimeout(() => finish({ code: child.exitCode }), KILL_GRACE_MS + EXIT_DRAIN_MS));
+  }
+  timers.push(setTimeout(() => stop("timeout"), timeoutMs));
+  signal.addEventListener("abort", onAbort, { once: true });
+  // Only a failed start means there is no process. A later error (a kill that failed) leaves the child alive: the turn stays held until exit or close.
+  child.on("error", (error) => { if (child.pid === undefined) { left(); finish({ code: null, startError: error }); } });
+  child.once("close", (code) => { left(); finish({ code }); });
+  child.once("exit", (code) => { left(); if (!settled) timers.push(setTimeout(() => finish({ code }), EXIT_DRAIN_MS)); });
+  child.stdout.on("data", (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes > MAX_OUTPUT_BYTES) stop("overflow"); else out.push(chunk);
+  });
+  child.stderr.on("data", (chunk: Buffer) => { if (err.length < 64) err.push(chunk); });
+  // 일찍 끝난 프로세스의 EPIPE는 종료 코드가 말한다.
+  child.stdin.on("error", () => undefined);
+  child.stdin.end(input);
+  if (signal.aborted) onAbort();
+  return { exit: promise, gone };
+}
+
+type Fail = (kind: AgyUnavailableKind, message: string, exitCode?: number) => AgyResult;
+
+async function execute(options: AgyOptions, started: number, fail: Fail, hold: (gone: Promise<void>) => void): Promise<AgyResult> {
+  if (!AGY_SLUG.test(options.model)) return fail("refused", `not an agy model slug: ${JSON.stringify(options.model)}`);
+  if (!options.prompt.trim()) return fail("refused", "empty prompt");
+  if (OMP_IDENTITY.test(options.prompt)) return fail("refused", "the prompt carries the omp identity line, which Google rejects; nothing was sent");
+  if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
+  const account = options.account?.trim().toLowerCase();
+  if (!account) return fail("account", `no pinned agy account is configured (modelRoles.${AGY_ACCOUNT_ROLE}); nothing was sent`);
+  if (foreignAccountSeen) return fail("account", "agy was signed in to a different account earlier in this process; nothing was sent. Fix the agy login, then restart the session");
+  let schema: string | undefined;
+  if (options.jsonSchema !== undefined) {
+    try { schema = JSON.stringify(options.jsonSchema); } catch { /* reported below */ }
+    if (typeof schema !== "string") return fail("refused", "jsonSchema is not serializable JSON");
+  }
+  // The deadline started when the caller asked, so time spent waiting for the previous run is not granted again.
+  const remaining = options.timeoutMs - (Date.now() - started);
+  if (remaining <= 0) return fail("timeout", `agy did not start within ${Math.round(options.timeoutMs / 1_000)}s`);
+  // 실행마다 빈 임시 폴더를 만든다. agy 로그는 여기에 받고, 글 전용 실행은 이 폴더에서 돈다.
+  const scratch = await mkdtemp(join(tmpdir(), "cuelo-agy-"));
+  const logPath = join(scratch, "agy.log");
+  const args = [
+    "--input-format", "stream-json", "--output-format", "stream-json", "--model", options.model,
+    "--print-timeout", `${Math.max(1, Math.ceil(remaining / 1_000))}s`, "--settings", settingsFor(options), "--log-file", logPath,
+    // `--mode plan`은 slash 명령 확장이 켜져 있어야 동작한다. 글 전용 실행은 프롬프트를 적힌 그대로 보낸다.
+    ...(options.mode === "plan" ? ["--mode", "plan"] : ["--disable-slash-commands"]),
+    ...(schema === undefined ? [] : ["--json-schema", schema]),
+  ];
+  try {
+    const cwd = options.mode === "plan" ? options.cwd! : scratch;
+    const spawned = spawnAgy(args, cwd, `${JSON.stringify({ event: "user", message: { content: options.prompt } })}\n`, options.signal, remaining);
+    hold(spawned.gone);
+    const exit = await spawned.exit;
+    if (exit.startError) return fail(exit.startError.code === "ENOENT" ? "missing" : "exit", `agy could not start: ${exit.startError.message}`);
+    // 다른 계정이 보이면 실행 결과가 무엇이든 버리고, 이 프로세스에서는 agy를 다시 띄우지 않는다.
+    const signedIn = await signedInAccounts(logPath);
+    if (signedIn.some((email) => email !== account)) {
+      foreignAccountSeen = true;
+      return fail("account", "agy is signed in to a different account than the pinned one; the answer was discarded");
+    }
+    if (exit.stopped === "cancelled") return fail("cancelled", "cancelled while agy was running");
+    if (exit.stopped === "timeout") return fail("timeout", `agy did not answer within ${Math.round(options.timeoutMs / 1_000)}s`);
+    if (exit.stopped === "overflow") return fail("protocol", `agy output exceeded ${MAX_OUTPUT_BYTES} bytes`);
+    let model = options.model;
+    let result: unknown;
+    for (const line of exit.stdout.split("\n")) {
+      if (!line.trim()) continue;
+      let event: unknown;
+      try { event = JSON.parse(line); } catch { continue; }
+      const kind = field(event, "event");
+      if (kind === "init" && typeof field(field(event, "init"), "model") === "string") model = field(field(event, "init"), "model") as string;
+      else if (kind === "result") result = field(event, "result");
+    }
+    const status = field(result, "status");
+    const reported = typeof field(result, "error") === "string" ? (field(result, "error") as string) : "";
+    if (exit.code !== 0 || status !== "SUCCESS") {
+      const text = `${reported} ${exit.stderr}`.trim();
+      const kind = QUOTA.test(text) ? "quota" : AUTH.test(text) ? "auth" : result === undefined && exit.code === 0 ? "protocol" : "exit";
+      return fail(kind, text || `agy exited ${exit.code} with status ${String(status ?? "none")}`, exit.code ?? undefined);
+    }
+    if (signedIn.length === 0) return fail("account", "agy's run log did not name the signed-in account; the answer was discarded");
+    const response = field(result, "response");
+    const text = typeof response === "string" ? response.trim() : "";
+    const name = `${AGY_SELECTOR_PREFIX}${model}`;
+    if (schema !== undefined) {
+      // The schema answer is structured_output; `response` only repeats it as text and may be empty. A present null is a value.
+      if (!result || typeof result !== "object" || !("structured_output" in result)) return fail("schema", "agy returned no structured_output for the requested schema");
+      const json = field(result, "structured_output");
+      return { ok: true, model: name, text: text || JSON.stringify(json), json, durationMs: Date.now() - started };
+    }
+    if (!text) return fail("empty", "agy returned an empty response");
+    return { ok: true, model: name, text, durationMs: Date.now() - started };
+  } finally {
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** 앞선 실행이 끝나기를 기다린다. 기다리는 동안에도 호출자의 기한과 취소가 그대로 적용된다. */
+async function waitTurn(turn: Promise<void>, options: AgyOptions): Promise<"go" | "timeout" | "cancelled"> {
+  if (options.signal.aborted) return abortKind(options.signal);
+  const { promise: gaveUp, resolve } = Promise.withResolvers<"timeout" | "cancelled">();
+  const timer = setTimeout(() => resolve("timeout"), options.timeoutMs);
+  const onAbort = () => resolve(abortKind(options.signal));
+  options.signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([turn.then(() => "go" as const), gaveUp]);
+  } finally {
+    clearTimeout(timer);
+    options.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+// Resolves when the run holding the turn has finished; it never rejects.
+let queue: Promise<void> = Promise.resolve();
+
+/** agy를 한 번 실행한다. 앞선 호출이 끝난 뒤에 시작하며, 어떤 실패도 던지지 않는다. 기한은 호출한 순간부터 센다. */
+export const runAgy: AgyRun = async (options) => {
+  const started = Date.now();
+  const fail: Fail = (kind, message, exitCode) =>
+    ({ ok: false, kind, message: detail(message), ...(exitCode === undefined ? {} : { exitCode }), durationMs: Date.now() - started });
+  const turn = queue;
+  const { promise: done, resolve: release } = Promise.withResolvers<void>();
+  queue = turn.then(() => done);
+  // The caller gets its answer at its deadline, but the next run waits until this run's process has really gone.
+  const held: { gone?: Promise<void> } = {};
+  try {
+    const waited = await waitTurn(turn, options);
+    if (waited !== "go") return fail(waited, `${waited === "timeout" ? "timed out" : "cancelled"} before agy started`);
+    return await execute(options, started, fail, (gone) => { held.gone = gone; });
+  } catch (error) {
+    return fail("protocol", error instanceof Error ? error.message : String(error));
+  } finally {
+    if (held.gone) void held.gone.then(release); else release();
+  }
+};

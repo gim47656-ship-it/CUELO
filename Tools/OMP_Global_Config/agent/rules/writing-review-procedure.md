@@ -15,6 +15,8 @@ description: Authoring prose files, draft, slop_check; not chat.
   2026-11-13 사용자 결정으로 집과 사무실의 draft/OCR 경로를 바꿨으며 현재 값은 PC별 `config.yml`만 참조한다.
   2026-11-07과 2026-11-08 사용자 결정의 집과 사무실 역할 경로는 해당 프로필 설정으로 관리한다.
   2026-11-21 사용자 결정(「이 cuelo 에서 구글은 다 걷어낼것」)으로 초안과 OCR의 Google 경로를 없앴다.
+  2026-12-05 사용자 결정(B′)으로 `modelRoles.draft`가 `agy/<model>`이면 초안을 공식 `agy` CLI headless 하위 프로세스(Google 소비자 계정)에서 받고, agy를 쓸 수 없으면(한도, 로그인, 시간 초과, 비정상 종료, 빈 답) `draftFallback`으로 한 번 대체한다. 결과의 `model:` 줄이 실제로 답한 쪽을 말한다.
+  agy 역할은 `modelRoles.agyAccount`에 적힌 Google 계정 하나만 쓴다(2026-12-05 사용자 결정: 계정 하나로만 쓴다). agy 실행 로그의 로그인 줄이 그 주소가 아니거나 없으면 답을 버리고 대체 경로로 간다.
   `slop_check`가 같은 기준을 자동 적용해 통과했더라도 작성자가 `humanizer`·`kill-ai-slop` 등
   스킬의 직접 읽기와 절차(범위 안 문구 전수 점검, 해당 화면 확인, 수정·의미 보존 확인)를 수행한
   증거로 보지 않는다. 런타임의 읽기 목록도 읽었다는 관측일 뿐이며 수행 범위와 결과는 별도로 확인한다.
@@ -42,6 +44,7 @@ description: Authoring prose files, draft, slop_check; not chat.
   2026-11-19 사용자 결정(「오퍼스가쓴글을 오퍼스가 못하도록 교차로 아스트라가보게하자」): 판정자는 작성자 계열로 한 자리를 고른다. `authors`에 Anthropic 모델이 하나라도 있으면
   `modelRoles.crossReviewOpenAI`, 그 밖에는 `modelRoles.crossReviewAnthropic`이 언어를 확인하고 통과를 판정한다.
   2026-11-21 사용자 결정(「보조검토자는 아이에 자리를 폐지해야할것」)으로 이 한 자리만 호출한다.
+  2026-12-05 사용자 결정(「그리고 슬롭게이트를 바꿔버리자저걸로」): `modelRoles.slopJudge`가 `agy/<model>`이면 공식 `agy` CLI headless 판정자(Google 소비자 계정)가 먼저 언어를 확인하고 통과를 판정한다. schema로 강제한 구조화 답을 다시 검증한 것만 판정으로 인정한다. agy를 쓸 수 없거나 답이 검증되지 않으면 그 요청은 위의 한 자리가 예전 그대로 판정하고, 결과의 `judgeFallback`과 `failedAttempts`가 이를 알린다. 통과 기록의 `model`은 실제로 판정한 쪽이다.
   필수 판정자가 실패해도 다른 자리로 대체하지 않으며 통과가 없다. 필수 슬롯이 맞는 계열로 풀리지 않으면 호출을 거절한다. 규칙 본문은 system 메시지에 고정하고
   파일 글만 user 메시지에 실어 제공자 프리픽스 캐시가 맞게 한다. 지적이 없으면
   그 파일 내용에 통과가 기록된다. 고친 파일은 다시 점검하며 내용을 바꾸지 않고 닫을 수 있는 것은 Main이 근거로

@@ -1,10 +1,13 @@
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { completeReviewer } from "./cross-review";
+import { AGY_ACCOUNT_ROLE, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { ReviewerCallError } from "./lib/cross-review";
+import { modelRoleSelector } from "./lib/model-routes";
 import { onSessionLifecycle } from "./lib/session-identity";
 import { candidatesOf, pendingArtifacts, pendingGitArtifacts, readSlopRecords, slopLedgerPath, type PendingArtifact } from "./lib/slop-gate";
 import { toolNonSuccess } from "./lib/tool-outcome";
-import { reviewFiles, resolveFindings, SlopCheckRefusal, type Lang, type SlopDeps } from "./slop-gate/review";
+import { reviewFiles, resolveFindings, SlopCheckRefusal, type Judge, type Lang, type SlopDeps } from "./slop-gate/review";
 
 /**
  * 밖에 보이는 산출물 AI 슬롭 게이트의 세션 쪽. (1) `slop_check` 도구: 보이는 산출물만 모델로 심사하고 sha256 통과를 원장에 남긴다.
@@ -14,6 +17,27 @@ import { reviewFiles, resolveFindings, SlopCheckRefusal, type Lang, type SlopDep
  */
 
 export const WARNING_TYPE = "slop-gate-warning";
+/** 판정 slot. 값이 `agy/<model>`일 때만 agy가 판정하고, 없거나 다른 형태면 기존 필수 reviewer가 판정한다. */
+export const SLOP_JUDGE_ROLE = "slopJudge";
+const AGY_JUDGE_TIMEOUT_MS = 300_000;
+
+/**
+ * agy headless 판정자(2026-12-05 사용자 결정 「그리고 슬롭게이트를 바꿔버리자저걸로」). 도구가 전부 거부된 글 전용 실행으로 한 번 부르고,
+ * schema로 강제한 structured_output만 판정으로 돌려준다. 자유 서술 응답은 읽지 않는다. 쓸 수 없으면 던져서 기존 reviewer가 판정하게 한다.
+ */
+export function agyJudge(slug: string, account: string | undefined, run: AgyRun = runAgy): Judge {
+  return async ({ system, prompt, schema }, signal) => {
+    const result = await run({ model: slug, account, prompt: `${system}\n\n${prompt}`, jsonSchema: schema, timeoutMs: AGY_JUDGE_TIMEOUT_MS, signal });
+    if (!result.ok) throw new ReviewerCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
+    return { model: result.model, text: JSON.stringify(result.json) };
+  };
+}
+
+/** 이 cwd의 설정이 고른 판정자. `modelRoles.slopJudge`가 `agy/<model>`일 때만 있다. */
+export async function configuredJudge(cwd: string): Promise<Judge | undefined> {
+  const slug = agySlug(await modelRoleSelector(cwd, SLOP_JUDGE_ROLE));
+  return slug === undefined ? undefined : agyJudge(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
+}
 
 /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
 function currentModel(ctx: ExtensionContext): string | undefined {
@@ -95,7 +119,7 @@ export default function slopGate(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
     name: "slop_check", label: "Slop Check", loadMode: "discoverable", approval: "read",
-    description: "Review visible artifacts, not source/internal files or undeclared Markdown (.slop-gate.json visible adds targets). files + authors; text goes to one judge selected by author family (Anthropic author → OpenAI slot, else Anthropic slot). Only detected Korean/English gets style passes. Re-review changed bytes. Main-only resolve: reviewId + resolutions[{id,status:\"refuted\",evidence}]. Advisory on-demand review: it never blocks commit or turn end (only the deterministic middle-dot rule blocks git_finalize); never bypass errors.",
+    description: "Review visible artifacts, not source/internal files or undeclared Markdown (.slop-gate.json visible adds targets). files + authors; text goes to the agy judge (modelRoles.slopJudge, Google) and, when agy is unavailable, to one reviewer selected by author family (Anthropic author → OpenAI slot, else Anthropic slot). Only detected Korean/English gets style passes. Re-review changed bytes. Main-only resolve: reviewId + resolutions[{id,status:\"refuted\",evidence}]. Advisory on-demand review: it never blocks commit or turn end (only the deterministic middle-dot rule blocks git_finalize); never bypass errors.",
     parameters: z.object({
       action: z.string().optional().describe("review(default) or resolve"),
       files: z.array(z.string()).optional().describe("cwd or home,/mnt/<drive>; excludes /tmp,~/.omp,~/.cache,node_modules,.git"),
@@ -106,9 +130,11 @@ export default function slopGate(pi: ExtensionAPI): void {
     }) as never,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;
+      const judge = await configuredJudge(ctx.cwd);
       const result = await executeSlopCheck(params as SlopCheckParams, ctx, {
         cwd: ctx.cwd, ledgerPath: slopLedgerPath(), mainModel: currentModel(ctx),
         complete: (lane, system, prompt, attempt) => completeReviewer(lane, prompt, ctx, attempt, { system, purpose: "slop-gate" }),
+        ...(judge ? { judge } : {}),
       }, abort);
       return { content: [{ type: "text", text: result.text }], isError: result.isError, ...(result.details ? { details: result.details } : {}) };
     },

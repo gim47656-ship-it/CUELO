@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { agySlug } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { modelRoleSelector, operationalFailure, sameModelRoutes } from "./lib/model-routes";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
@@ -24,7 +25,7 @@ const BINARY_EXTENSION = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|svg|pdf|zip
 // (설치된 코어 소스를 skim으로 훑지 못하던 문제, 2026-11-22 사용자 요청 「제약조건좀풀어줘라」).
 const GENERATED_DIR: Record<string, true> = { node_modules: true, ".next": true, ".cache": true, dist: true, build: true, coverage: true };
 // 명시해도 보내지 않는 인증·저장소 내부 폴더. cwd 밖 경로를 받으면서 홈의 인증 폴더를 함께 막는다.
-const CREDENTIAL_DIR: Record<string, true> = { ".git": true, ".ssh": true, ".gnupg": true, ".aws": true, ".kube": true, ".docker": true };
+export const CREDENTIAL_DIR: Record<string, true> = { ".git": true, ".ssh": true, ".gnupg": true, ".aws": true, ".kube": true, ".docker": true };
 export const SECRET_CONTENT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{12,}|gh[opusr]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_-]{12,})\b|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|private[_-]?key)\s*[:=]\s*["']?\S+/i;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export const ROLE_PRIMARY = "@primary";
@@ -82,7 +83,7 @@ export function secretFileName(path: string): boolean {
   return !sourceFile || /^(?:\.env|id_)|credential|secret|password|passwd|api[-_]?key/i.test(name);
 }
 /** 어디에 있어도 보내지 않는 위치: 인증 폴더와 인증 저장소 ~/.omp/agent, ~/.config/gh. */
-function credentialLocation(path: string): boolean {
+export function credentialLocation(path: string): boolean {
   const parts = slash(path).toLowerCase().split("/");
   return parts.some((part, index) => Object.hasOwn(CREDENTIAL_DIR, part)
     || (part === ".omp" && parts[index + 1] === "agent") || (part === ".config" && parts[index + 1] === "gh"));
@@ -326,6 +327,8 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
   const pinned = requested === ROLE_PRIMARY ? call.primary : undefined;
   const selector = pinned ? pinned.selector : slotName ? findScopedSettings(ctx.cwd)?.getModelRole(slotName) : typeof requested === "object" ? requested.route : FIXED_FALLBACK_MODEL;
   if (!selector) throw new HelperCallError(`modelRoles.${slotName ?? call.role} 설정을 찾지 못했습니다.`, `@${slotName ?? call.role}`);
+  // `agy/<model>` is the headless CLI selector that only draft's primary slot understands; it is never resolved as a provider model.
+  if (agySlug(selector) !== undefined) throw new HelperCallError(`${selector}는 agy headless selector라 modelRoles.draft에서만 쓸 수 있습니다.`, selector);
   // 해석 전에는 설정된 selector가, 해석 뒤에는 실제 provider/id가 이 호출의 이름이다. 그 사이 어디서 던져도(자격 갱신,
   // 호출 예외, 비용 장부 저장 실패) 같은 이름을 단 오류로 다시 던져 요청 표지와 구별한다.
   let identity = selector;

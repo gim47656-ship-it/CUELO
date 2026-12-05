@@ -592,8 +592,8 @@
       "tiers": {
         "explorerAndLight": "NORMAL_DEEPSEEK",
         "medium": "NORMAL_SONNET",
-        "heavy": "HARD_CODE_SOL-or-NORMAL_SOL",
-        "redesign": "HARD_ASTRA",
+        "heavy": "HARD_CODE_OPUS-or-NORMAL_OPUS",
+        "redesign": "HARD_FABLE",
         "largeVisualUi": "NORMAL_OPUS-or-HARD_UI_OPUS"
       },
       "verifier": {

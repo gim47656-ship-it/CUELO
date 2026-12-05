@@ -19,6 +19,7 @@ import {
   type CharacterAlias,
 } from "../character-voice";
 import { onSessionLifecycle } from "../lib/session-identity";
+import { configuredPlanner, type DispatchPlanner } from "../lib/agy-planner";
 import { readSpawnBrief, readSpawnSteps } from "../lib/spawn-brief.mjs";
 import { didNotSucceed, toolNonSuccess } from "../lib/tool-outcome";
 import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/wsl-git";
@@ -32,6 +33,7 @@ import { matchPowerShellSyntax } from "./powershell-syntax";
 import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
+import { PLAN_RECORD_ENTRY, planNeed, restorePlanGateState, runPlan, type PlanGateDecision, type PlanGateState, type PlanNeed } from "./plan-gate";
 import {
   bindSpawnAliases,
   bindTaskGuardSession,
@@ -306,6 +308,8 @@ export interface CommandGuardDeps {
   ownershipOutsideLog?: string;
   buildResourceReaders?: BuildResourceReaders;
   buildReservationStore?: BuildReservationStore;
+  /** 발주 전 플래너. 테스트만 바꾼다. 비우면 `modelRoles.dispatchPlanner` 설정을 따르고, null이면 계획 게이트를 끈다. */
+  dispatchPlanner?: DispatchPlanner | null;
 }
 
 /**
@@ -923,6 +927,36 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     bindSpawnAliases(ownership, toolCallId, after, progress);
   };
 
+  // 발주 전 계획 게이트(2026-12-05 사용자 결정). 기록은 세션 로그에 남기고, 세션이 바뀌면 그 세션이 남긴 기록만 다시 읽는다.
+  let planGate: PlanGateState | undefined;
+  const planGateFor = (ctx: ExtensionContext): PlanGateState => {
+    const sessionId = (ctx.sessionManager?.getSessionId?.() ?? "").trim();
+    if (!planGate || planGate.sessionId !== sessionId) {
+      let branch: readonly unknown[] = [];
+      try { branch = ctx.sessionManager?.getBranch?.() ?? []; } catch { /* 기록을 못 읽으면 빈 상태로 시작한다 */ }
+      planGate = restorePlanGateState(branch, sessionId);
+    }
+    return planGate;
+  };
+  const awaitPlan = async (state: PlanGateState, need: Extract<PlanNeed, { kind: "plan" }>, planner: DispatchPlanner, ctx: ExtensionContext): Promise<PlanGateDecision> => {
+    // agy가 계획하는 동안 task 호출은 결과 없이 기다린다. 상태 줄이 있으면 그 이유를 보인다.
+    const shown: DispatchPlanner = async (briefs, at, signal) => {
+      try { ctx.ui?.setStatus?.("plan-guard", "agy is drafting a dispatch plan"); } catch { /* 상태 줄 없는 실행 */ }
+      try {
+        return await planner(briefs, at, signal);
+      } finally {
+        try { ctx.ui?.setStatus?.("plan-guard", undefined); } catch { /* 상태 줄 없는 실행 */ }
+      }
+    };
+    // 코어는 tool_call 핸들러에 중단 신호를 주지 않는다. 플래너는 자기 상한(PLANNER_TIMEOUT_MS)으로 끝난다.
+    return runPlan(state, need, shown, eventSessionCwd(ctx), new AbortController().signal, (decision) => {
+      try { pi.appendEntry?.(PLAN_RECORD_ENTRY, decision.record); } catch { /* 재시작 뒤 같은 일이 플래너를 한 번 더 거칠 뿐이다 */ }
+      if (decision.kind === "skip") {
+        pi.sendMessage({ customType: "plan-guard", content: decision.advisory, display: true, attribution: "agent" }, { deliverAs: "aside" });
+      }
+    });
+  };
+
   // Bind the canonical Task Guard lock that the task admission hook reads.
   // 사본을 만들지 않으므로 취소 환불·정산이 lock을 풀면 준비 쪽도 같은 순간 푼 상태를 본다.
   let boundSessionId = "";
@@ -947,6 +981,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       resetOwnershipState(ownership);
       resetWriterClaimState(writers);
       summonCalls.clear();
+      planGate = undefined;
       pendingSummons = [];
       bindSession(ctx);
     },
@@ -1058,6 +1093,10 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     const evalGateReason = matchBlockedEvalGateOrigin(event, evalCallIds);
     if (evalGateReason) return { block: true, reason: evalGateReason };
     if (isToolCallEventType<"task", TaskCallInput>("task", event)) {
+      // Main의 maker 발주만 계획 게이트를 거친다. 플래너 설정은 맨 먼저 읽는다: 아래 summon 확인부터 예약, claim까지는
+      // 계획이 필요 없는 한 await 없이 이어져야 같은 summon을 두 호출이 함께 쓰지 못한다.
+      const planner = ctx.agent?.kind === "sub" ? undefined
+        : deps.dispatchPlanner === undefined ? await configuredPlanner(eventSessionCwd(ctx)) : deps.dispatchPlanner;
       const canonicalInput = event.input;
       // Summon authorization is read from the first instruction, including in a mixed batch.
       const items = Array.isArray(canonicalInput.tasks) ? canonicalInput.tasks : [canonicalInput];
@@ -1094,9 +1133,31 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         claimedAliases.push(...rewritten.claimed);
       }
 
-      const decision = reserveTaskCall(taskGuard, event.toolCallId, guardedInput);
+      const lockBefore = taskGuard.lock;
+      let decision = reserveTaskCall(taskGuard, event.toolCallId, guardedInput);
       if (!decision.ok) return { block: true, reason: decision.reason };
-      const makers = reservedMakers(taskGuard, event.toolCallId);
+      let makers = reservedMakers(taskGuard, event.toolCallId);
+      if (planner && makers && makers.length > 0) {
+        const gate = planGateFor(ctx);
+        const need = planNeed(gate, makers.map((maker) => ({ brief: readSpawnBrief(items[maker.index]) ?? "", ...(maker.name ? { name: maker.name } : {}) })));
+        if (need.kind !== "none") {
+          // 계획이 필요한 발주는 방금 잡은 예약을 그 자리에서 되돌린 뒤에 기다린다. 기다리는 동안과 보류된 뒤에
+          // budget, 완료물 lock, 소유권, summon은 발주 전 그대로이고 입력도 바꾸지 않는다.
+          settleTaskCall(taskGuard, event.toolCallId, { executed: false, isError: true, details: undefined });
+          taskGuard.lock = lockBefore;
+          if (need.kind === "refuse") return { block: true, reason: need.reason };
+          const generation = ownershipGeneration;
+          const planned = await awaitPlan(gate, need, planner, ctx);
+          if (planned.kind === "hold" || planned.kind === "refuse") return { block: true, reason: planned.reason };
+          // 플래너를 건너뛴 발주는 여기서 다시 예약한다. 기다리는 사이 요청이나 summon이 바뀌었으면 낡은 입력으로 진행하지 않는다.
+          if (generation !== ownershipGeneration || claimedAliases.some((alias) => !pendingSummons.includes(alias))) {
+            return { block: true, reason: "[PlanGuard] The request changed while agy was planning. Call task again." };
+          }
+          decision = reserveTaskCall(taskGuard, event.toolCallId, guardedInput);
+          if (!decision.ok) return { block: true, reason: decision.reason };
+          makers = reservedMakers(taskGuard, event.toolCallId);
+        }
+      }
       if (claimedAliases.length > 0) {
         pendingSummons = pendingSummons.filter((alias) => !claimedAliases.includes(alias));
         summonCalls.set(event.toolCallId, claimedAliases);

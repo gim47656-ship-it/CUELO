@@ -1,0 +1,155 @@
+import { randomBytes } from "node:crypto";
+import { renderPlan, type DispatchPlanner, type PlanBrief } from "../lib/agy-planner";
+import { extractGuardBlock, readGuardField } from "./task-guard";
+
+/**
+ * Maker 발주 전 계획 게이트(2026-12-05 사용자 결정, B′ 플래너). Main이 계획 기록 없는 maker 발주를 내면 플래너에게 계획을 한 번
+ * 받아 그 발주를 한 번만 보류한다. 같은 일의 재발주는 통과한다.
+ *
+ * - 발주 키는 `TASK_TITLE`이다(rule://task-guard가 조각마다 다른 stable 업무 정체성으로 정한 값). 없으면 PRIMARY_DELIVERABLE과
+ *   항목 이름, 그것도 없으면 브리프 글 자체다. 한 세션에서 키 하나는 플래너를 한 번만 거친다(보류든 생략이든). 그래서 보류가
+ *   되풀이되지 않는다.
+ * - `PLAN_RECORD: <id>`는 이 세션이 발급한 id일 때 통과한다. 계획을 보고 이름을 바꾸거나 여러 발주로 나눌 때 쓴다. 모르는 id는
+ *   거절한다. `PLAN_EXEMPT: <사유>`는 플래너를 부르지 않고 통과한다.
+ * - rework(`FINDING_ID` 또는 `PURPOSE: rework`)는 계획 대상이 아니다. maker가 아닌 항목과 child의 발주는 호출부가 넘기지 않는다.
+ * - 플래너가 실패하면 보류하지 않고 한 줄 안내와 함께 발주를 그대로 진행한다.
+ */
+
+export const PLAN_RECORD_ENTRY = "cuelo-dispatch-plan/v1";
+
+export type PlanGateState = {
+  sessionId: string;
+  /** 플래너를 이미 거친 발주 키(보류했거나 플래너를 쓸 수 없어 건너뛴 것). */
+  settled: Set<string>;
+  /** 이 세션이 발급한 계획 기록 id. */
+  records: Set<string>;
+  /** 지금 플래너가 돌고 있는 키. 같은 키의 다른 발주는 그 결과를 함께 기다린다. */
+  inflight: Map<string, Promise<PlanGateDecision>>;
+};
+
+export type PlanGateItem = { brief: string; name?: string };
+
+/** 세션 로그에 남기는 기록. 보류는 id가 있고, 플래너를 건너뛴 기록은 키만 있다. */
+export type PlanRecord = { sessionId: string; keys: string[]; id?: string };
+
+export type PlanGateDecision =
+  | { kind: "pass" }
+  | { kind: "refuse"; reason: string }
+  | { kind: "skip"; advisory: string; record: PlanRecord }
+  | { kind: "hold"; reason: string; record: PlanRecord };
+
+export type PlanNeed =
+  | { kind: "none" }
+  | { kind: "refuse"; reason: string }
+  | { kind: "plan"; pending: Array<PlanBrief & { key: string }>; joined: Promise<PlanGateDecision>[] };
+
+export function createPlanGateState(sessionId: string): PlanGateState {
+  return { sessionId, settled: new Set(), records: new Set(), inflight: new Map() };
+}
+
+/** 세션 로그에서 이 세션이 남긴 기록만 되읽는다. 이력을 물려받은 다른 세션(fork)의 기록은 받지 않는다. */
+export function restorePlanGateState(branch: readonly unknown[], sessionId: string): PlanGateState {
+  const state = createPlanGateState(sessionId);
+  for (const entry of branch) {
+    if (!entry || typeof entry !== "object" || Reflect.get(entry, "type") !== "custom" || Reflect.get(entry, "customType") !== PLAN_RECORD_ENTRY) continue;
+    const data: unknown = Reflect.get(entry, "data");
+    if (!data || typeof data !== "object" || Reflect.get(data, "sessionId") !== sessionId) continue;
+    const id: unknown = Reflect.get(data, "id");
+    const keys: unknown = Reflect.get(data, "keys");
+    if (typeof id === "string" && id) state.records.add(id);
+    if (Array.isArray(keys)) for (const key of keys) if (typeof key === "string") state.settled.add(key);
+  }
+  return state;
+}
+
+/** 브리프의 한 줄 필드. 값이 비었거나 틀의 자리표시(`<...>`) 그대로면 없는 것으로 본다. */
+function field(brief: string, name: string): string | undefined {
+  const value = new RegExp(`^[ \\t]*${name}[ \\t]*:[ \\t]*(\\S.*?)[ \\t\\r]*$`, "m").exec(brief)?.[1];
+  return value === undefined || /^<.*>$/.test(value) ? undefined : value;
+}
+
+export function dispatchKey(item: PlanGateItem): string {
+  const title = field(item.brief, "TASK_TITLE");
+  if (title) return `title:${title}`;
+  const deliverable = field(item.brief, "PRIMARY_DELIVERABLE");
+  const name = item.name?.trim();
+  return deliverable || name ? `work:${JSON.stringify([deliverable ?? "", name ?? ""])}` : `brief:${item.brief.trim()}`;
+}
+
+function isRework(brief: string): boolean {
+  const block = extractGuardBlock(brief)?.block ?? "";
+  return Boolean(readGuardField(block, "FINDING_ID")) || readGuardField(block, "PURPOSE")?.toLowerCase() === "rework";
+}
+
+/**
+ * maker 항목들에 계획이 필요한지 본다(동기). 이미 플래너를 거친 키, 면제, 유효한 PLAN_RECORD, rework는 필요 없다.
+ * 같은 키로 플래너가 돌고 있으면 그 결과를 함께 기다릴 대상으로 돌려준다.
+ */
+export function planNeed(state: PlanGateState, items: readonly PlanGateItem[]): PlanNeed {
+  const pending: Array<PlanBrief & { key: string }> = [];
+  const joined = new Set<Promise<PlanGateDecision>>();
+  for (const item of items) {
+    if (isRework(item.brief) || field(item.brief, "PLAN_EXEMPT")) continue;
+    const record = field(item.brief, "PLAN_RECORD");
+    if (record !== undefined) {
+      if (state.records.has(record)) continue;
+      return { kind: "refuse", reason: `[PlanGuard] PLAN_RECORD ${record} was not issued in this session. Use the id from this session's plan hold, or remove the line.` };
+    }
+    const key = dispatchKey(item);
+    const running = state.inflight.get(key);
+    if (running) joined.add(running);
+    else if (!state.settled.has(key) && !pending.some((other) => other.key === key)) pending.push({ key, title: field(item.brief, "TASK_TITLE") ?? item.name ?? "", brief: item.brief });
+  }
+  return pending.length === 0 && joined.size === 0 ? { kind: "none" } : { kind: "plan", pending, joined: [...joined] };
+}
+
+async function planOnce(state: PlanGateState, pending: Array<PlanBrief & { key: string }>, planner: DispatchPlanner, cwd: string, signal: AbortSignal): Promise<PlanGateDecision> {
+  const keys = pending.map((item) => item.key);
+  let outcome: Awaited<ReturnType<DispatchPlanner>>;
+  try {
+    outcome = await planner(pending, cwd, signal);
+  } catch (error) {
+    outcome = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  for (const key of keys) { state.settled.add(key); state.inflight.delete(key); }
+  if (!outcome.ok) {
+    return { kind: "skip", record: { sessionId: state.sessionId, keys }, advisory: `[PlanGuard] Planner step skipped, Main plans this dispatch directly: ${outcome.reason}` };
+  }
+  const id = `plan-${randomBytes(4).toString("hex")}`;
+  state.records.add(id);
+  return {
+    kind: "hold",
+    record: { sessionId: state.sessionId, id, keys },
+    reason: [
+      `[PlanGuard] This dispatch is held once. ${outcome.model} drafted the plan below${outcome.scope === "brief-only" ? " from the brief alone (it read no files)" : " from a read-only copy of the repository's tracked files"}.`,
+      "It is advisory model output: check it against the repo, finalise the brief yourself, then call task again. Nothing was dispatched and the brief, OWNED_PATHS, model and budget are unchanged.",
+      `PLAN_RECORD: ${id}`,
+      "The same TASK_TITLE passes without that line. Add it to each brief when you rename or split the work.",
+      "Plan:",
+      renderPlan(outcome.plan),
+    ].join("\n"),
+  };
+}
+
+/** 플래너를 실제로 돌린 쪽이 그 결과(보류 또는 생략)를 한 번만 알린다. 함께 기다린 발주가 무엇을 돌려받든 기록과 안내는 빠지지 않는다. */
+export type PlanReport = (decision: Extract<PlanGateDecision, { kind: "hold" | "skip" }>) => void;
+
+async function plan(state: PlanGateState, pending: Array<PlanBrief & { key: string }>, planner: DispatchPlanner, cwd: string, signal: AbortSignal, report: PlanReport): Promise<PlanGateDecision> {
+  const decision = await planOnce(state, pending, planner, cwd, signal);
+  if (decision.kind === "hold" || decision.kind === "skip") report(decision);
+  return decision;
+}
+
+/**
+ * planNeed가 계획이 필요하다고 한 발주를 처리한다. 새 키는 플래너를 한 번 부르고(여러 항목은 한 프롬프트로), 이미 돌고 있는 키는
+ * 그 결과를 기다린다. 어느 쪽이든 계획이 나오면 이 발주는 그 계획과 함께 보류된다. 새 키는 호출한 그 자리에서 inflight에 올린다.
+ */
+export async function runPlan(state: PlanGateState, need: Extract<PlanNeed, { kind: "plan" }>, planner: DispatchPlanner, cwd: string, signal: AbortSignal, report: PlanReport): Promise<PlanGateDecision> {
+  const own = need.pending.length > 0 ? plan(state, need.pending, planner, cwd, signal, report) : undefined;
+  if (own) for (const item of need.pending) state.inflight.set(item.key, own);
+  const others = (await Promise.all(need.joined)).flatMap((decision) => (decision.kind === "hold" ? [decision.reason] : []));
+  const mine = own ? await own : undefined;
+  if (mine?.kind === "hold") return { ...mine, reason: [mine.reason, ...others].join("\n\n") };
+  if (others.length > 0) return { kind: "refuse", reason: others.join("\n\n") };
+  return mine ?? { kind: "pass" };
+}
