@@ -3631,6 +3631,13 @@ function submissionMatches(submitted: CrossReviewResolution | undefined, status:
   return submitted?.status === status && submitted.evidence === redactSecrets(evidence.trim()).text;
 }
 
+/** Reviewed non-test code files the evidence prose names; a declared check command's own text does not count. */
+function evidenceCodeFiles(evidence: string, paths: Iterable<string>, checks: readonly string[]): string[] {
+  // Longest first, so a shorter check inside a longer one cannot leave the longer one's file names behind.
+  const prose = [...checks].sort((a, b) => b.length - a.length).reduce((text, command) => text.split(command).join(" "), evidence);
+  return [...paths].filter((path) => isCodeFile(path) && !isTestFile(path) && (mentionsPath(prose, path, true) || mentionsPath(prose, posix.basename(path), true)));
+}
+
 // Every word counts: dropping short words could make two different claims look the same.
 const claimWords = (text: string): Set<string> => new Set(text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
 
@@ -5734,7 +5741,17 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const blockingLeft = blocking.length > 0 || chainBlocking.some(({ id }) => !standing.has(id) && !withdrawnNow.has(id));
   // A failed attempt that may not be retried (same failure, second retry, spent budget) ends in HOLD instead of RETRY.
   const stop = passable ? undefined : retryHold([...records, record], record);
-  const action: CrossReviewAction = !passable ? (stop ? "HOLD" : "RETRY") : blockingLeft ? "FIX" : "RESOLVE";
+  // 2026-12-06 user decision: an unresolved (insufficient evidence) fixes-only verdict does not block; a confirmed one does,
+  // and so does an earlier owner confirmation, which only a withdrawal or a later review closes.
+  const earlierConfirmed = new Set(chain.flatMap((row) => (row.verdicts ?? []).filter((verdict) => ownerConfirmed(row, verdict)).map(({ id }) => id)));
+  const unverifiedOnly = verifyFixes && blocking.length === 0 && chainBlocking.every(({ id }) => {
+    if (standing.has(id) || withdrawnNow.has(id)) return true;
+    const given = verdicts.filter((verdict) => verdict.id === id);
+    return !earlierConfirmed.has(id) && submittedFixes.some((fix) => fix.id === id && fix.status === "fixed")
+      && given.length > 0 && given.every(({ verdict }) => verdict !== "confirmed");
+  });
+  const rerunNeeded = blockingLeft && unverifiedOnly;
+  const action: CrossReviewAction = !passable ? (stop ? "HOLD" : "RETRY") : blockingLeft && !unverifiedOnly ? "FIX" : "RESOLVE";
   const duplicates = record.findings.filter((finding) => finding.duplicateOf).map(({ id, duplicateOf }) => `${id}=${duplicateOf}`);
   return {
     action,
@@ -5770,6 +5787,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       chainFindings: chainBlocking.length,
     }), skippedInputs), ...(slot?.next === "verify" && blockingLeft
       ? ["For one final fixes-only verification, pass verifyFixes:true, previousReviewId and proposed resolutions after the declared check passes."] : []), ...(!stop ? retryTimes : []),
+    ...(passable && rerunNeeded ? ["The fixes-only reviewer confirmed no defect; unresolved verdicts mean insufficient evidence and do not block. Run a declared check again in bash now (exit 0, after this round), then resolve with the same resolutions; resolve still requires each fix's changed code file."] : []),
     ...(previous && !probeRound && verdicts.length ? [`Earlier-finding verdicts: ${(["withdrawn", "confirmed", "unresolved"] as const).map((kind) => `${kind} ${verdicts.filter(({ verdict }) => verdict === kind).map(({ id }) => id).join(", ") || "none"}`).join("; ")}. A withdrawal stands while that finding's files, the code related to them, the bound inputs and the criteria stay unchanged; a confirmed finding needs a fix the reviewer then sees.`] : []),
     ...(alreadyVerified.length ? [`NOTE: ${alreadyVerified.join(", ")} already carry the owning reviewer's withdrawal on the current content and were not sent again; resolve them with the same dispositions.`] : []),
     ...(duplicates.length ? [`NOTE: possible duplicate finding(s) ${duplicates.join(", ")} (id=earlier finding). A shared fix may address both; submit evidence for each id.`] : []),
@@ -6087,6 +6105,13 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       : slot.next === "verify" ? `No delta round remains for previousReviewId=${head.reviewId}; review the fix with verifyFixes:true.`
         : slot.hold ?? `No delta round remains for previousReviewId=${head.reviewId}. Hold publication and report the unverified fix.`}`;
   };
+  // 2026-12-06 user decision: an unresolved fixes-only verdict (insufficient evidence, e.g. the fix was not in the delta) closes
+  // under the ordinary fixed rules once a declared check passes again after that round. A confirmed verdict still blocks.
+  const rerunProblem = (id: string): string | undefined => {
+    if (acceptanceRun && Date.parse(acceptanceRun.startedAt) > Date.parse(verification!.ts)) return;
+    checkNeeded.add(id);
+    return `The fixes-only reviewer left this resolution unresolved (insufficient evidence), not confirmed: run ${checks.length > 0 ? checks.map((check) => `\`${check}\``).join(" or ") : "a declared check"} again in bash after the fixes-only round ${verification!.reviewId} (exit 0), then resolve with the same resolution.`;
+  };
   const dispositionProblem = (id: string, status: string, evidence: string) => {
     const finding = known.get(id);
     if (!finding) return;
@@ -6102,19 +6127,22 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     const hasWithdrawal = ownerDecision === ownerWithdrawn || withdrawal > (confirmation ?? -1);
     const submitted = verification?.verifyFixes?.submissions.find((item) => item.id === id);
     let verifiedClosure = false;
+    let unverified = false;
     if (submitted && roundStands(verificationIndex, finding) && !(status === "refuted" && hasWithdrawal && withdrawal > verificationIndex && confirmation !== undefined)) {
       if (!submissionMatches(submitted, status, evidence))
         return "Resolve with the disposition and evidence submitted to the fixes-only reviewer.";
       const judgments = verification!.verdicts?.filter((item) => item.id === id) ?? [];
-      if (!judgments.length || judgments.some(({ verdict }) => verdict !== "withdrawn"))
+      if (!judgments.length || judgments.some(({ verdict }) => verdict !== "withdrawn" && verdict !== "unresolved"))
         return "The fixes-only reviewer did not verify this resolution on the current code and inputs.";
-      verifiedClosure = true;
+      if (judgments.every(({ verdict }) => verdict === "withdrawn")) verifiedClosure = true;
+      else unverified = true;
     }
     // A withdrawal of an earlier code round counts the same while it stands.
     else if (closures.has(id) && closures.get(id) !== verificationIndex) verifiedClosure = true;
     if (verifiedClosure && status === "fixed" && evidenceFix(roundIndex, evidence)) return;
     if (status === "fixed" && (finding as ReviewFinding).kind === "evidence") {
-      return evidenceFix(roundIndex, evidence) ? undefined : "An evidence fix needs a cited new check or added or changed bound input and a declared passing run after the finding.";
+      if (!evidenceFix(roundIndex, evidence)) return "An evidence fix needs a cited new check or added or changed bound input and a declared passing run after the finding.";
+      return unverified ? rerunProblem(id) : undefined;
     }
     if (status === "refuted" && finding.proof === "needs-run" && !hasWithdrawal &&
         chain.some((row) => row.probeResults?.some((probe) => probe.findingId === id) &&
@@ -6130,13 +6158,23 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     const observedAt = Date.parse(carried?.observedAt ?? chain[roundIndex]?.ts ?? "");
     // File times come from the kernel's coarse clock (and 1-2 s units on some filesystems), so an edit made right after the
     // finding was recorded can carry an mtime/ctime slightly before it. The changed blob already proves the content moved.
-    if (!path || path === "unknown" || !original || original === blobs.get(path) || !(latestChange(root, [path]) + FS_TIME_GRANULARITY_MS >= observedAt))
-      return `a blocking fix requires a changed blob on the identified finding path${path && path !== "unknown" && original === blobs.get(path) ? ` (${path} is unchanged since the finding)` : ""}`;
+    const movedSince = (at: string, before: string | undefined) => before !== blobs.get(at) && latestChange(root, [at]) + FS_TIME_GRANULARITY_MS >= observedAt;
+    const ownMoved = !!path && path !== "unknown" && !!original && movedSince(path, original);
+    // 2026-12-06: a fix the owning reviewer saw (fixes-only round without a confirmation, or a standing earlier-round
+    // withdrawal) may live in another reviewed code file its evidence names, e.g. the runner a flagged caller uses.
+    // A test file alone never stands in for a code fix.
+    const atFinding = reviewedBlobs(chain.slice(0, roundIndex + 1));
+    const seenFix = verifiedClosure || unverified;
+    const moved = ownMoved ? path : seenFix
+      ? evidenceCodeFiles(submitted?.evidence ?? evidence, reviewedPaths, checks).find((at) => at !== path && movedSince(at, atFinding.get(at))) : undefined;
+    if (!moved)
+      return `a blocking fix requires a changed blob on the identified finding path${path && path !== "unknown" && original === blobs.get(path) ? ` (${path} is unchanged since the finding)` : ""}${seenFix ? " or on a reviewed code file its evidence names" : ""}`;
     // 12-01: a chain was abandoned for a new one when only this step was missing.
     if (!acceptanceRun || !(Date.parse(acceptanceRun.startedAt) > observedAt)) {
       checkNeeded.add(id);
-      return `${path} changed, but no declared check passed on the current content after the finding: run ${checks.length > 0 ? checks.map((check) => `\`${check}\``).join(" or ") : "a declared check"} in bash (exit 0, after your last edit), then resolve this chain again`;
+      return `${moved} changed, but no declared check passed on the current content after the finding: run ${checks.length > 0 ? checks.map((check) => `\`${check}\``).join(" or ") : "a declared check"} in bash (exit 0, after your last edit), then resolve this chain again`;
     }
+    if (unverified && status === "fixed") return rerunProblem(id);
   };
   const state = new Map<string, CrossReviewResolution>();
   if (first.carriedResolutions?.length && fileBinding(first.files) === fileBinding(files) && fileBinding(first.inputs ?? []) === inputBinding && !staleInputs)

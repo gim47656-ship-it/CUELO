@@ -610,6 +610,92 @@ test("BCA-1: an unrelated delta does not close a finding; a current fixes-only w
   expect(await f.resolve(verification.reviewId, resolutions, "bash criterion.test.sh")).toMatchObject({ pass: true, open: [] });
 });
 
+// 2026-12-06 (xr-20261205163449-80bfe4): R1 fixes made before round 2 were absent from the fixes-only delta, the reviewer could
+// only answer "unresolved", and resolve refused them until a waiver published the change.
+test.each(["unresolved", "confirmed"] as const)("fixes-only: an earlier fix reaches the reviewer; %s after a rerun", async (verdict) => {
+  const f = fixture();
+  f.put("b.ts", "export const b = 1;\n");
+  const finding = (file: string) => JSON.stringify({ findings: [{ ...JSON.parse(defect).findings[0], file, proof: "cited-line" }] });
+  f.data.answer = (lane) => lane === "openai" ? finding("a.ts") : clean;
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const r1 = first.findings[0]!.id;
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = (lane) => lane === "openai" ? finding("b.ts") : clean;
+  const second = await f.retry(first.reviewId);
+  const r2 = second.findings[0]!.id;
+  f.put("b.ts", "export const b = 2;\n");
+  await Bun.sleep(5);
+  const resolutions = [
+    { id: r1, status: "fixed", evidence: "a.ts now exports 2; ran the declared check." },
+    { id: r2, status: "fixed", evidence: "b.ts now exports 2; ran the declared check." },
+  ];
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [], verdicts: [
+    { id: r1, verdict, why: verdict === "unresolved" ? "No diff for a.ts is included in the provided delta." : "a.ts still exports the wrong value." },
+    { id: r2, verdict: "withdrawn", why: "b.ts exports 2." },
+  ] }) : clean;
+  f.calls.length = 0;
+  const early = f.passingRun();
+  const smoke = { ...f.passingRun("grep -c const a.ts"), output: "1" };
+  const verify = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [early, smoke] });
+  const prompt = f.calls.find(({ lane }) => lane === "openai")!.prompt;
+  expect(prompt).toContain('<delta path="a.ts" since-round="1"');
+  expect(prompt).toContain("-export const a = 1;\n+export const a = 2;");
+  expect(prompt).toContain('<delta path="b.ts"');
+  expect(prompt).toContain("grep -c const a.ts");
+  expect(verify.action).toBe(verdict === "unresolved" ? "RESOLVE" : "FIX");
+  // The checks recorded before the fixes-only round do not count as the rerun.
+  expect(await runResolve({ reviewId: verify.reviewId, resolutions, sessionRuns: [early] }, f.deps)).toMatchObject({ pass: false, open: [r1],
+    rejected: [{ id: r1, reason: expect.stringContaining(verdict === "unresolved" ? "unresolved (insufficient evidence)" : "HOLD") }] });
+  await Bun.sleep(5);
+  const after = await f.resolve(verify.reviewId, resolutions);
+  const gate = () => runGate({ cwd: f.cwd, files: ["a.ts", "b.ts"], highRisk: ["a.ts", "b.ts"], ledgerPath: f.ledger, exec: f.deps.exec });
+  if (verdict === "unresolved") {
+    expect(after).toMatchObject({ action: "PASS", pass: true, open: [] });
+    expect(await gate()).toMatchObject({ checked: true, decision: { uncovered: [] } });
+  } else {
+    expect(after).toMatchObject({ pass: false, open: [r1] });
+    await expect(gate()).rejects.toThrow();
+  }
+});
+
+test.each(["a.ts", "a.test.ts"] as const)("fixes-only: an unresolved fix in evidence-named %s", async (edited) => {
+  const f = fixture();
+  f.put("b.ts", "import { a } from './a';\nexport const b = a;\n");
+  f.put("a.test.ts", "// a test\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [{ ...JSON.parse(defect).findings[0], file: "b.ts", proof: "reasoned" }] }) : clean;
+  const first = await f.review({ files: ["a.ts", "b.ts", "a.test.ts"] });
+  const id = first.findings[0]!.id;
+  f.put(edited, edited === "a.ts" ? "export const a = 2;\n" : "// a test\nexpect(a).toBe(2);\n");
+  f.data.answer = () => clean;
+  const second = await f.retry(first.reviewId);
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `b.ts reads a from a.ts; fixed in ${edited} and ran the declared check.` }];
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [], verdicts: [{ id, verdict: "unresolved", why: "Cannot tell from the material." }] }) : clean;
+  f.calls.length = 0;
+  const verify = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(f.calls.find(({ lane }) => lane === "openai")!.prompt).toContain(`<delta path="${edited}" since-round="1"`);
+  await Bun.sleep(5);
+  const after = await f.resolve(verify.reviewId, resolutions);
+  // A changed test file never stands in for the code fix the finding asks for.
+  expect(after).toMatchObject(edited === "a.ts" ? { pass: true, open: [] }
+    : { pass: false, open: [id], rejected: [{ id, reason: expect.stringContaining("b.ts is unchanged since the finding") }] });
+});
+
+test("a round-2 withdrawal of a caller finding closes on the evidence-named runner fix", async () => {
+  const f = fixture();
+  f.put("b.ts", "import { a } from './a';\nexport const b = a;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [{ ...JSON.parse(defect).findings[0], file: "b.ts", proof: "reasoned" }] }) : clean;
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const id = first.findings[0]!.id;
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = (lane) => lane === "openai" ? JSON.stringify({ findings: [], verdicts: [{ id, verdict: "withdrawn", why: "a.ts now exports 2." }] }) : clean;
+  const second = await f.retry(first.reviewId);
+  expect(second.verdicts).toContainEqual(expect.objectContaining({ id, verdict: "withdrawn" }));
+  await Bun.sleep(5);
+  expect(await f.resolve(second.reviewId, [{ id, status: "fixed", evidence: "b.ts reads a from a.ts; fixed in a.ts and ran the declared check." }]))
+    .toMatchObject({ pass: true, open: [] });
+});
+
 test("BCA-1: confirmation and withdrawal survive direct resolution; the spent work unit refuses a successor", async () => {
   const f = fixture();
   f.data.answer = (lane) => lane === "openai" ? defect : clean;
