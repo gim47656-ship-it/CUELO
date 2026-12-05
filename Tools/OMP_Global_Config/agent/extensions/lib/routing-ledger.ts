@@ -339,6 +339,12 @@ export interface CrossReviewFinding {
   outsideChange?: "pre-existing" | "unanchored";
   /** Legacy advisory finding (R<n>-ADV-k). Resolve still has to close it. */
   advisory?: true;
+  /**
+   * 2026-12-05: the same defect another reviewer, batch or earlier round already reported (same path, nearby line, mostly the
+   * same claim words). It keeps its own id, reviewer, severity and evidence; resolve closes it with the earlier finding's
+   * accepted resolution when that resolution also holds for this id.
+   */
+  duplicateOf?: string;
 }
 
 /** Read-only metadata from rounds recorded before the 2026-11-21 advisory reviewer removal. */

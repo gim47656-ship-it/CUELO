@@ -6,7 +6,7 @@ import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
 import { collectSessionRuns } from "./cross-review";
-import { chainOf, collectChanges, collectStatus, currentInputBlobs, deltaBlockReason, isCodeFile, isGateTarget, isTestFile, ledgerPath, passedResolvesInRoot, retainReviewObligations, reviewRequirements, type Exec } from "./lib/cross-review";
+import { chainOf, collectChanges, collectStatus, currentInputBlobs, isCodeFile, isGateTarget, isTestFile, ledgerPath, nextReview, passedResolvesInRoot, retainReviewObligations, reviewRequirements, workUnitHold, type Exec } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } from "./lib/routing-ledger";
 
 const MODE = "thin-main-mode";
@@ -413,7 +413,7 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
     }
     if (mixedSession) continue;
     const reviewedInputsMatch = await inputsMatch(record.inputs);
-    const canDelta = !deltaBlockReason(chain);
+    const canDelta = nextReview(records, chain).next === "delta";
     if (!reviewedInputsMatch) {
       const stale = (record.inputs ?? []).filter(({ path, blob }) => currentInputs.get(path) !== blob);
       if (!stale.every(({ path }) => isTestFile(path) && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(currentInputs.get(path) ?? ""))) continue;
@@ -471,11 +471,18 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
         (ownRounds.has(record.reviewId) || (Array.isArray(record.chain) && record.chain.some((id) => ownRounds.has(id))))) resolveCount++;
   }
   const missingGroups = [...groups.values()];
+  // Never send a Maker to open a review its work unit can no longer run. HOLD only when every missing path is held,
+  // judged path by path so one spent path never lets the Maker skip another that can still be reviewed.
+  const holds = paths.map((path) => workUnitHold(records, [], { root: tree.root, paths: new Set([path]) }));
+  const held = paths.filter((_, index) => holds[index]);
+  const fresh = paths.filter((_, index) => !holds[index]);
+  const hold = paths.length && !fresh.length ? holds[0] : undefined;
+  // The HOLD flag is part of the state, so only a refusal that already told the Maker about HOLD counts as repeated.
   const state = JSON.stringify([
     tree.changes.map(({ path, blob }) => [path, blob]).sort(), [...currentInputs].sort(), [...ownRounds], resolveCount,
-    [...paths].sort(), missingGroups.map(({ reviewId, action, paths }) => [reviewId, action, [...paths].sort()]).sort(),
+    [...paths].sort(), missingGroups.map(({ reviewId, action, paths }) => [reviewId, action, [...paths].sort()]).sort(), !!hold,
   ]);
-  return { paths, groups: missingGroups, state };
+  return { paths, held, fresh, heldReason: holds.find(Boolean), groups: missingGroups, state, hold };
 }
 
 export default function thinMain(pi: ExtensionAPI): void {
@@ -644,13 +651,21 @@ export default function thinMain(pi: ExtensionAPI): void {
         if (action === "resolve") return `Send Main reviewId ${reviewId} for resolve on the already reviewed paths ${JSON.stringify(paths)} (repository-relative), with the focused check and finding evidence.`;
         return `Run cross_review with action:"review", previousReviewId:${JSON.stringify(reviewId)}, files:${localPaths(paths)}; use previousReviewId for an eligible delta and report the resulting reviewId and finding evidence to Main.`;
       });
-      if (missing.paths.length) instructions.push(`Run cross_review with action:"review", files:${localPaths(missing.paths)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
+      // Held paths are reported, never reviewed; the others get their own review so a spent path cannot block them.
+      if (missing.held.length) instructions.push(`${missing.heldReason} Report this HOLD, the paths ${JSON.stringify(missing.held)} and their open findings to Main instead of running another review on them.`);
+      if (missing.fresh.length) instructions.push(`Run cross_review with action:"review", files:${localPaths(missing.fresh)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
       const repeated = lastReviewRefusal.get(manager) === missing.state;
+      // HOLD is final: after one refusal that told the Maker to report it, an unchanged yield completes instead of looping.
+      // Publication stays blocked by the git_finalize gate.
+      if (missing.hold && !missing.groups.length && repeated) {
+        lastReviewRefusal.delete(manager);
+        return;
+      }
       lastReviewRefusal.set(manager, missing.state);
       const waitForMain = missing.groups.some(({ action }) => action === "resolve" || action === "ack");
       const retryNotice = repeated
         ? ` Nothing changed since the previous refusal, so yielding again cannot pass; follow the listed steps${waitForMain ? " and wait for Main's reply (agent message)" : ""} before yielding again.`
-        : "";
+        : missing.hold && !missing.groups.length ? " After reporting the HOLD in your yield, yield again unchanged to finish." : "";
       return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. ${instructions.join(" ")}${retryNotice}`);
     } catch (error) {
       return refuse(event, `[Thin Main] Unable to check the current worktree or session state: ${error instanceof Error ? error.message : String(error)}`);

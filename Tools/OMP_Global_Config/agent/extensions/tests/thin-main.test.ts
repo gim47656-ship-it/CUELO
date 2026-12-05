@@ -657,6 +657,60 @@ test.each(["on", "strict"])("Maker inherits %s, can write, and gates its own byt
   }
 });
 
+test.each(["ack", "hold", "split"] as const)("a spent work unit gives the Maker %s, never an impossible review", async (scenario) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "thin-cap-")));
+  const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+  try {
+    const cwd = join(dir, "work"), parentFile = join(dir, "main.jsonl");
+    mkdirSync(cwd);
+    git(cwd, "init", "-q");
+    git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+    const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: cwd });
+    await harness(cwd, parent).command("on");
+    await parent.ensureOnDisk();
+    const child = await SessionManager.open(join(dir, "maker.jsonl"), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
+    child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts, fresh.ts", attribution: "agent", timestamp: Date.now() });
+    const ledger = join(dir, "ledger.jsonl");
+    process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+    const writer = createRoutingLedger(ledger);
+    const maker = harness(cwd, child, true);
+    expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
+    writeFileSync(join(cwd, "owned.ts"), gatedLines(50));
+    const review = (sessionId: string, text: string) => runReview({ files: ["owned.ts"], acceptance: "Scope is correct", authors: ["anthropic/claude-sonnet-test"], maker: true }, {
+      cwd, sessionId, exec: spawnExec(), snapshotRoot: join(dir, "review"),
+      readAll: () => readCrossReviewRecords(ledger), append: (record) => writer.append(record),
+      complete: async () => ({ model: "openai-codex/reviewer-fixture", text }),
+    }, new AbortController().signal);
+    const blocker = '{"findings":[{"severity":"blocker","file":"owned.ts","line":1,"claim":"A defect","why":"Fixture exercises an open finding"}]}';
+    const own = scenario === "ack" ? await review(child.getSessionId(), blocker) : undefined;
+    for (const session of scenario === "ack" ? ["other-1", "other-2"] : ["other-1", "other-2", "other-3"]) await review(session, '{"findings":[]}');
+    writeFileSync(join(cwd, "owned.ts"), gatedLines(50, 1));
+    if (scenario === "split") {
+      expect(await maker.call("write", { path: "fresh.ts" })).toBeUndefined();
+      writeFileSync(join(cwd, "fresh.ts"), gatedLines(50, 2));
+    }
+    const reason = (await maker.call("yield", { data: {} }))?.reason ?? "";
+    if (scenario === "split") {
+      // The spent path is reported; the other path still gets its own review, and the Maker cannot finish yet.
+      expect(reason).toContain("HOLD: This work unit");
+      expect(reason).toContain('files:["fresh.ts"]');
+      expect(await maker.call("yield", { data: {} })).toBeDefined();
+      return;
+    }
+    expect(reason).not.toContain('action:"review"');
+    if (scenario === "ack") {
+      expect(reason).toContain(`No further code review can run in ${own!.reviewId}`);
+    } else {
+      expect(reason).toContain("HOLD: This work unit");
+      expect(await maker.call("yield", { data: {} })).toBeUndefined();
+    }
+  } finally {
+    if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.each([
   ["a: unchanged reviewed blob", {}],
   ["b: changed blob without resolve", {}],

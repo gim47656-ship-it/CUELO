@@ -400,7 +400,7 @@ describe("runReview", () => {
     expect(partial.reviewers.find((item) => item.family === "openai")).toMatchObject({ status: "error", error: "timeout" });
     const all = await runReview(input(), deps(env, { openai: new Error("down") }), signal);
     expect(all).toMatchObject({ passable: false, reviewers: [{ status: "error", error: "down" }] });
-    expect(all.nextStep).toContain("does not consume a round");
+    expect(all.nextStep).toContain("adds no code round");
     const records = readCrossReviewRecords(env.ledger).filter((record) => record.type === "cross-review");
     expect(records).toHaveLength(2);
     expect(records.at(-1)).toMatchObject({ reviewId: all.reviewId, passable: false });
@@ -3212,7 +3212,7 @@ describe("보조 자문 제거 뒤의 reviewer 자리", () => {
     expect(ok).not.toHaveProperty("advisory");
     const down = await runReview(input(), deps(env, { openai: new Error("down") }), signal);
     expect(down.passable).toBe(false);
-    expect(down.nextStep).toContain("does not consume a round");
+    expect(down.nextStep).toContain("adds no code round");
   });
 
   test("OpenAI 저자는 Opus 하나만 부르고 finding id·원문 파일이 그 자리 표지를 쓴다", async () => {
@@ -4507,7 +4507,7 @@ describe("열린 체인을 버리는 새 review", () => {
     writeFileSync(join(env.work, "a.ts"), `${MARKER_BASE}export const fixed = true;\n`);
     const refused = runReview(input(), d, signal);
     await expect(refused).rejects.toThrow(/already has an open review chain/);
-    await expect(refused).rejects.toThrow("if reviewed content changed, round 1 had a blocking finding, and the second code round is unused");
+    await expect(refused).rejects.toThrow("running the listed next review first when reviewed content changed");
     await expect(runReview(input(), d, signal)).rejects.toThrow(new RegExp(`${first.reviewId}[\\s\\S]*\\./acceptance-check`));
     // The refusal names the findings to close, so the author does not reconstruct them from the ledger (12-01 port: three reads).
     await expect(runReview(input(), d, signal)).rejects.toThrow(`${first.reviewId} over a.ts; blocking findings ${first.findings[0]!.id}`);
@@ -4562,8 +4562,11 @@ describe("열린 체인 판정의 경계와 지적 단위 probe", () => {
       rec({ reviewId: "xr-B", root: "/w/B", ts: "2026-12-01T00:01:00.000Z" }),
       { type: "cross-review-resolve", ts: "2026-12-01T00:02:00.000Z", reviewId: "xr-B", chain: ["xr-B"], resolutions: [], open: [], pass: true, files: [{ path: "a.ts", blob: "1" }] } as CrossReviewLedgerRecord,
     ];
-    expect(openSessionChains(records, "S", "/w/A", new Set(["a.ts"])).map((chain) => chain.tip)).toEqual(["xr-A"]);
-    expect(openSessionChains(records, "S", "/w/B", new Set(["a.ts"]))).toEqual([]);
+    const now = Date.parse("2026-12-01T01:00:00.000Z");
+    expect(openSessionChains(records, "S", "/w/A", new Set(["a.ts"]), now).map((chain) => chain.tip)).toEqual(["xr-A"]);
+    expect(openSessionChains(records, "S", "/w/B", new Set(["a.ts"]), now)).toEqual([]);
+    // A chain idle longer than a day no longer holds its paths.
+    expect(openSessionChains(records, "S", "/w/A", new Set(["a.ts"]), now + 2 * 86_400_000)).toEqual([]);
   });
 
   test("같은 세션의 1회차가 아직 도는 동안 같은 파일의 두 번째 1회차는 reviewer를 부르기 전에 거절된다", async () => {
@@ -4615,7 +4618,7 @@ describe("열린 체인 판정의 경계와 지적 단위 probe", () => {
       rec({ reviewId: "xr-R2a", root: "/w/A", round: 2, previousReviewId: "xr-R1", passable: false }),
       rec({ reviewId: "xr-R2b", root: "/w/A", round: 2, previousReviewId: "xr-R1" }),
     ];
-    expect(openSessionChains(records, "S", "/w/A", new Set(["a.ts"]))).toEqual([expect.objectContaining({ tip: "xr-R2b", ids: ["xr-R1", "xr-R2b"] })]);
+    expect(openSessionChains(records, "S", "/w/A", new Set(["a.ts"]), Date.parse("2026-12-01T01:00:00.000Z"))).toEqual([expect.objectContaining({ tip: "xr-R2b", ids: ["xr-R1", "xr-R2b"] })]);
   });
 
   test("같은 라운드를 잇는 두 번째 호출은 첫 호출이 끝나기 전에 reviewer를 부르지 않고 거절된다", async () => {
