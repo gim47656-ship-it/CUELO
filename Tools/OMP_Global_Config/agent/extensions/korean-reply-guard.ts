@@ -121,9 +121,11 @@ export function createKoreanReplyGuard(translate: TranslateReply = translateRepl
     // details는 화면이 번역을 원문 말풍선에 붙이는 연결이다. 번역은 순서가 뒤바뀌어 도착할 수 있어 위치로 짝짓지 않는다.
     // sourceHash는 원문 텍스트 블록을 "\n"으로 이은 값의 hash()이며 CUELO lib/reply-translation.ts가 같은 식으로 다시 계산한다.
     // 번역과 알림은 lib/quiet-delivery로 보낸다: 번역은 모델 문맥에서 빠지는데도 aside라 wait를 끊었다(2026-11-16, 7일 표본 번역 28·알림 20).
+    // 번역에 excludeFromContext를 달지 않는다. 코어는 그 행을 실행이 끝날 때까지 미뤄 그리므로, 사용자 말이 이어져
+    // 실행이 끝나지 않는 대화에서는 영어 답이 번역 없이 남았다(2026-12-06). 모델 문맥 제외는 아래 context 훅이 맡는다.
     const quiet = createQuietDelivery(pi);
     const show = (ctx: ExtensionContext, content: string, source: { sourceTimestamp: number | undefined; sourceHash: string }) =>
-      quiet({ customType: TRANSLATION_TYPE, content, display: true, excludeFromContext: true, attribution: "agent", details: source }, ctx);
+      quiet({ customType: TRANSLATION_TYPE, content, display: true, attribution: "agent", details: source }, ctx);
 
     onSessionLifecycle(pi, { start: reset });
     pi.on("session_shutdown", reset);
@@ -134,7 +136,7 @@ export function createKoreanReplyGuard(translate: TranslateReply = translateRepl
       const text = textOf(message.content);
       if (text.trim()) skipEnglish = userWroteEnglish(text);
     });
-    // Older saved translation rows lack excludeFromContext. Keep those out of model history on resume.
+    // 번역은 사람이 읽는 표시용이라 모델 문맥에서 뺀다. 처음부터 늘 빠지므로 이미 보낸 문맥이 바뀌지 않는다(프롬프트 캐시 보존).
     pi.on("context", (event) => {
       const messages = event.messages as { role?: string; customType?: string }[];
       const kept = messages.filter((m) => !(m.role === "custom" && m.customType === TRANSLATION_TYPE));

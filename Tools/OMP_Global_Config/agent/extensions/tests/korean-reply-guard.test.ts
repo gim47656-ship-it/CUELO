@@ -85,13 +85,17 @@ describe("korean reply guard", () => {
     expect(sent.at(-1)!.details).toEqual({ sourceTimestamp: 1234, sourceHash: `${text.length}:${h}` });
   });
 
-  test("도구 호출이 이어지는 드리프트 알림은 다음 도구 경계에 aside로 끼운다", async () => {
+  test("도구 호출이 이어지는 드리프트의 알림과 번역은 실행이 끝나기 전 다음 도구 경계에 aside로 끼운다", async () => {
     const h = harness(ok);
     h.emit("agent_start");
     await h.assistant(ENGLISH, true);
     expect(h.sent).toHaveLength(0);
     h.emit("tool_result", { toolName: "read", isError: false });
-    expect(h.deliveries[0]).toEqual({ deliverAs: "aside" });
+    expect(h.deliveries).toEqual([{ deliverAs: "aside" }, { deliverAs: "aside" }]);
+    expect(h.sent.map((m) => m.customType)).toEqual([REMINDER_TYPE, TRANSLATION_TYPE]);
+    // 코어는 excludeFromContext 행을 실행이 끝날 때까지 미룬다(2026-12-06): 번역은 그 표시 없이 나가고 context 훅이 문맥에서 뺀다.
+    // 실제 코어가 이 aside를 실행 도중에 저장하고 모델 요청에서는 빼는지는 patches/core-reply-translation-live-test.ts가 확인한다.
+    expect(h.sent[1]).not.toHaveProperty("excludeFromContext");
   });
 
   test("연속 드리프트는 응답마다 알림·번역하고 같은 메시지는 다시 처리하지 않는다", async () => {
