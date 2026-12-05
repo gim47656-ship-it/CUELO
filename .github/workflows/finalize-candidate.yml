@@ -1,0 +1,156 @@
+name: Finalize candidate
+
+# git_finalize and git_integrate verify a publication candidate here before it reaches main
+# (main pushes publish the public mirror, so nothing unverified may land there first).
+# The finalizer pushes the exact candidate commit to refs/cuelo-candidates/<commit>/<nonce>
+# (one ref per dispatch) and dispatches this workflow on main, so the job list and steps always come from the published
+# definition, never from the candidate. It accepts a run as evidence only when this file's
+# blob at the run's head_sha equals the one on the trusted target tip, the run concluded
+# success, and every requested `candidate <suite> <index>/<count>` job succeeded. A candidate
+# that changes this file, .finalize-remote.json or the selected check definitions is checked
+# locally instead. No secrets, no write permission: the token can only read the repository.
+run-name: finalize-candidate ${{ inputs.tree }} ${{ inputs.spec }} ${{ inputs.nonce }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "refs/cuelo-candidates/<commit>/<nonce>"
+        required: true
+        type: string
+      commit:
+        description: "Exact candidate commit"
+        required: true
+        type: string
+      tree:
+        description: "Tree of the candidate commit"
+        required: true
+        type: string
+      jobs:
+        description: 'JSON array of {"suite": "...", "shard": "<index>/<count>"}'
+        required: true
+        type: string
+      spec:
+        description: "Finalizer hash of the workflow blob and job list"
+        required: true
+        type: string
+      nonce:
+        description: "Identifies one dispatch"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24"
+  BUN_VERSION: "1.4.4"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  plan:
+    name: Plan candidate jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      # Inputs reach the script only through the environment, never through expression
+      # interpolation into the shell.
+      - name: Validate inputs
+        id: plan
+        env:
+          IN_REF: ${{ inputs.ref }}
+          IN_COMMIT: ${{ inputs.commit }}
+          IN_TREE: ${{ inputs.tree }}
+          IN_JOBS: ${{ inputs.jobs }}
+          IN_SPEC: ${{ inputs.spec }}
+          IN_NONCE: ${{ inputs.nonce }}
+        run: |
+          node -e '
+            const e = process.env;
+            const hex = /^[0-9a-f]{40}$/;
+            const fail = (message) => { console.error(`::error::${message}`); process.exit(1); };
+            if (!hex.test(e.IN_COMMIT) || !hex.test(e.IN_TREE)) fail("commit and tree must be full lowercase SHA-1 object names");
+            if (!/^[0-9a-f]{16}$/.test(e.IN_SPEC) || !/^[0-9a-z]{6,32}$/.test(e.IN_NONCE)) fail("bad spec or nonce");
+            if (e.IN_REF !== `refs/cuelo-candidates/${e.IN_COMMIT}/${e.IN_NONCE}`) fail("ref must be refs/cuelo-candidates/<commit>/<nonce>");
+            const suites = { "harness-extensions": true, "harness-core": true, app: true, "private-files": true };
+            let jobs;
+            try { jobs = JSON.parse(e.IN_JOBS); } catch { fail("jobs is not JSON"); }
+            if (!Array.isArray(jobs) || jobs.length === 0 || jobs.length > 16) fail("jobs must hold 1..16 entries");
+            const seen = new Set();
+            const include = jobs.map((job) => {
+              if (!job || typeof job !== "object" || Object.keys(job).sort().join() !== "shard,suite") fail("each job is {suite, shard}");
+              const m = /^([1-9])\/([1-9])$/.exec(job.shard);
+              if (!Object.hasOwn(suites, job.suite) || !m || Number(m[1]) > Number(m[2])) fail(`bad job ${JSON.stringify(job)}`);
+              if (m[2] !== "1" && !["harness-extensions", "harness-core"].includes(job.suite)) fail(`${job.suite} cannot be sharded`);
+              const key = `${job.suite} ${job.shard}`;
+              if (seen.has(key)) fail(`duplicate job ${key}`);
+              seen.add(key);
+              // Core tests replay patch blobs from earlier releases: a plain full clone, no blob filter or sparse pattern.
+              const core = job.suite === "harness-core";
+              return { suite: job.suite, shard: job.shard, history: core ? 0 : 1, filter: core ? "" : "blob:none", sparse: core ? "" : "/*\n!/doc/" };
+            });
+            require("node:fs").appendFileSync(e.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
+            console.log(`Candidate ${e.IN_COMMIT} (tree ${e.IN_TREE}): ${[...seen].join(", ")}`);
+          '
+
+  check:
+    name: candidate ${{ matrix.suite }} ${{ matrix.shard }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # doc/ holds about 600 MiB of work records that the other suites never read; the blob
+      # filter and the sparse pattern keep them out of the download, as in ci.yml's private job.
+      # The core suite gets a plain full clone (see the plan step). No credentials stay behind
+      # for the candidate's own code to use.
+      - name: Check out the candidate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          fetch-depth: ${{ matrix.history }}
+          filter: ${{ matrix.filter }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ matrix.sparse }}
+
+      - name: Verify the exact candidate
+        env:
+          IN_COMMIT: ${{ inputs.commit }}
+          IN_TREE: ${{ inputs.tree }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          if [ "$head" != "$IN_COMMIT" ] || [ "$tree" != "$IN_TREE" ]; then
+            echo "::error::checked out $head (tree $tree), expected $IN_COMMIT (tree $IN_TREE)"
+            exit 1
+          fi
+          echo "Verified candidate $head, tree $tree"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Run the check
+        env:
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
+          CUELO_CI_CORE_DIR: ${{ runner.temp }}/core
+        run: |
+          set -euo pipefail
+          if [ "$SHARD" != "1/1" ]; then export CUELO_CI_SHARD="$SHARD"; fi
+          node bin/ci-local.mjs "$SUITE"

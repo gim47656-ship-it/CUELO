@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "workflow": "finalize-candidate.yml",
+  "ref": "main",
+  "checks": {
+    "harness-extensions": 3,
+    "harness-core": 2,
+    "app": 1,
+    "private-files": 1
+  }
+}

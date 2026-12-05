@@ -692,6 +692,9 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
           root, files: paths, git, exec: spawnExec(tailSignal), signal: tailSignal, waiver: params.finalizeChecksWaiver, authorizeWaiver,
           sessionManager: ctx?.sessionManager, publicationCandidate: true,
           selectionPaths: target ? await unpublishedPaths(spawnExec(tailSignal), git, root, target) : undefined,
+          // The pinned target's published tip decides whether configured checks may run remotely on the exact candidate.
+          remoteTarget: target?.upstreamRef.startsWith("refs/heads/") ? { remote: target.remote, branch: target.upstreamRef.slice("refs/heads/".length) } : undefined,
+          onProgress: (text) => update?.({ content: [{ type: "text", text }], details: { phase: "finalize-checks" } }),
           authorize: async () => {
             // Project commands may only run after the finalizer approves the same target/paths.
             if (!startJob) await authorize(); // The background path authorized and bound these bytes before registration.

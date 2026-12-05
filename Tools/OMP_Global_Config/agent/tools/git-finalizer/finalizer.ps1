@@ -313,19 +313,24 @@ try {
         }
     }
 
-    $stage = 'remote-probe'
-    $probe = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('ls-remote', '--exit-code', '--refs', $remote, $upstreamRef) -AllowedExitCodes @(0, 2)
-    $upstreamExists = $probe.Code -eq 0
-
     $stage = 'fetch'
     $headSha = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', 'HEAD')).Output
     if ($payload.finalizeChecksHead -and $payload.finalizeChecksHead -cne $headSha) {
         $stage = 'finalize-checks'
         Stop-Finalizer 'finalize-checks' 'HEAD changed after running the repository checks. Call git_finalize again.'
     }
+    # The upstream almost always exists, so one fetch answers both whether it exists and where it is. Only a failed
+    # fetch asks ls-remote: a missing upstream (first push) continues, an existing one turns the fetch failure into an error.
+    $fetched = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('fetch', '--no-tags', $remote, $upstreamRef) -AllowedExitCodes (0..255)
+    $upstreamExists = $fetched.Code -eq 0
+    if (-not $upstreamExists) {
+        $stage = 'remote-probe'
+        $probe = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('ls-remote', '--exit-code', '--refs', $remote, $upstreamRef) -AllowedExitCodes @(0, 2)
+        $stage = 'fetch'
+        if ($probe.Code -eq 0) { throw $(if ($fetched.Output) { $fetched.Output } else { "git fetch exited with code $($fetched.Code)" }) }
+    }
     $upstreamSha = $null
     if ($upstreamExists) {
-        [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('fetch', '--no-tags', $remote, $upstreamRef))
         $upstreamSha = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', 'FETCH_HEAD')).Output
         $ancestry = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('merge-base', '--is-ancestor', $upstreamSha, $headSha) -AllowedExitCodes @(0, 1)
         if ($ancestry.Code -ne 0) {

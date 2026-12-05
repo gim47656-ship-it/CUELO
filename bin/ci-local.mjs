@@ -26,6 +26,18 @@ export function parseSuites(args) {
   return [...new Set(args)];
 }
 
+/** CUELO_CI_SHARD=<index>/<count> splits harness-extensions and harness-core across CI runners; the union of all shards is the whole suite. */
+export function parseShard(value) {
+  if (value === undefined || value === "") return undefined;
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value);
+  if (!match || Number(match[1]) > Number(match[2])) throw new Error(`Invalid CUELO_CI_SHARD ${JSON.stringify(value)}: expected <index>/<count>, index 1..count`);
+  return { index: Number(match[1]), count: Number(match[2]) };
+}
+
+export function shardFiles(files, shard) {
+  return shard ? files.filter((_, position) => position % shard.count === shard.index - 1) : files;
+}
+
 export function coreCacheKey(version, platform = process.platform, arch = process.arch) {
   if (!coreVersion.test(version)) {
     throw new Error(`Expected an exact ${corePackage} version, got ${version}`);
@@ -218,7 +230,23 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   }
 }
 
-async function runExtensions(env, signal) {
+/** The bun test argv every extension shard runs; `--shard` is the only difference between shards. */
+export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", parallel = largeRunner) {
+  return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(parallel ? ["--parallel=2"] : []),
+    ...(shard && shard.count > 1 ? [`--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
+    "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
+    "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
+    "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost"];
+}
+
+/** Only the first shard (or an unsharded run) runs the fixed extension steps, so each runs exactly once per suite. */
+export const runsFixedExtensionSteps = (shard) => !shard || shard.index === 1;
+
+async function runExtensions(env, signal, shard) {
+  if (!runsFixedExtensionSteps(shard)) {
+    await run(extensionTestCommand(shard), harness, env, signal);
+    return;
+  }
   await run([process.execPath, "patches/check-extension-duplicates.mjs"], harness, env, signal);
   // CI step "Policy and generated agents": a policy or agent-source slip must fail before push, not after.
   // agent/config.yml is publicignored, so the public mirror has neither the policy inputs nor those two scripts' data.
@@ -233,10 +261,7 @@ async function runExtensions(env, signal) {
   const helperTests = ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
   if (helperTests.length < 3) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
   if (helperTests.length) await run([process.execPath, "--test", ...helperTests], setupDir, env, signal);
-  await run(["bun", "test", ...(process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"]), ...(largeRunner ? ["--parallel=2"] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
-    "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
-    "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
-    "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost"], harness, env, signal);
+  await run(extensionTestCommand(shard), harness, env, signal);
   await run([process.execPath, "--test", "agent/skills/kill-ai-slop/scripts/scan.test.mjs"], harness, env, signal);
 }
 
@@ -249,9 +274,11 @@ async function coreTest(file, log, env, signal) {
   }
 }
 
-async function runCore(env, signal) {
-  const files = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
-  files.push("patches/apply-core-patch-cli-test.ts");
+async function runCore(env, signal, shard) {
+  const all = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
+  all.push("patches/apply-core-patch-cli-test.ts");
+  const files = shardFiles(all, shard);
+  if (shard) console.log(`Core shard ${shard.index}/${shard.count}: ${files.length} of ${all.length} test files`);
   // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
   // (2026-11-29: a 1.1 s test took 6.9 s). GitHub runners keep every core.
   const cores = Number(execFileSync("nproc", { encoding: "utf8", env }));
@@ -282,7 +309,10 @@ async function runCore(env, signal) {
       if (test.failure) failed.push(`${test.name} (${test.failure})`);
       if (test.name === "core-patch-test.ts") ptyPassed = log.includes("PASS  사용자 셸 PTY");
     }
-    if (!ptyPassed) failed.push("core-patch-test.ts (user-shell PTY check did not run)");
+    // The PTY check is required from the whole suite: a missing core-patch-test.ts fails every shard, and the shard that
+    // owns it must show the PASS line.
+    if (!all.includes("patches/core-patch-test.ts")) failed.push("core-patch-test.ts (missing; the user-shell PTY check did not run)");
+    else if (runs.some((test) => test.name === "core-patch-test.ts") && !ptyPassed) failed.push("core-patch-test.ts (user-shell PTY check did not run)");
     if (failed.length) throw new Error(`Failed: ${failed.join(", ")}`);
   } finally {
     rmSync(logs, { recursive: true, force: true });
@@ -456,7 +486,11 @@ async function main(args) {
     return;
   }
   // Consume CI controls here, but do not expose the invoking harness profile to project commands.
-  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache } = process.env;
+  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache, CUELO_CI_SHARD: shardSpec } = process.env;
+  const shard = parseShard(shardSpec);
+  if (shard && (selected.length !== 1 || !["harness-extensions", "harness-core"].includes(selected[0]))) {
+    throw new Error(`CUELO_CI_SHARD splits exactly one of harness-extensions or harness-core, not: ${selected.join(" ")}`);
+  }
   // Same namespace boundary as the standalone finalize-checks extension, including OpenMP ICVs.
   const openMP = /^OMP_(?:AFFINITY_FORMAT|ALLOCATOR|AVAILABLE_DEVICES|CANCELLATION|DEBUG|DEFAULT_DEVICE|DISPLAY_AFFINITY|DISPLAY_ENV|DYNAMIC|MAX_ACTIVE_LEVELS|MAX_TASK_PRIORITY|NESTED|NUM_TEAMS|NUM_THREADS|PLACES|PROC_BIND|SCHEDULE|STACKSIZE|TARGET_OFFLOAD|TEAMS_THREAD_LIMIT|THREAD_LIMIT|THREADS_RESERVE|TOOL|TOOL_LIBRARIES|TOOL_VERBOSE_INIT|WAIT_POLICY)(?:_ALL|_DEV(?:_\d+)?)?$/i;
   const env = { NEXT_TELEMETRY_DISABLED: "1", ...Object.fromEntries(Object.entries(process.env)
@@ -507,8 +541,8 @@ async function main(args) {
               throw error;
             }
           }
-          if (suite === "harness-extensions") await runExtensions(preparedHarness.env, signal);
-          else await runCore(preparedHarness.env, signal);
+          if (suite === "harness-extensions") await runExtensions(preparedHarness.env, signal, shard);
+          else await runCore(preparedHarness.env, signal, shard);
         }
         console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
       } catch (error) {

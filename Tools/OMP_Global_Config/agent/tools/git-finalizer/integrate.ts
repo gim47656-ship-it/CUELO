@@ -790,6 +790,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       finalizeChecks = await runFinalizeChecks({
         root: repo.root, signal: repo.signal, sessionManager: configured.sessionManager, waiver: configured.waiver, authorizeWaiver,
         configBase: state.onto, configHead: tested, files: changed,
+        // The fetched target tip is the trusted policy source; the rebased commit itself is the remote candidate.
+        remoteTarget: { remote: state.remote, branch: state.target, trustedBase: state.onto },
         authorize: async () => {
           await ensureCleanTracked(repo, "finalize-checks");
           untrackedBefore = await gitOk(repo, "finalize-checks", ["ls-files", "--others", "--exclude-standard", "-z"]);

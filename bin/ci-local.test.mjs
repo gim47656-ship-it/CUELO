@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { copyHarnessCores, coreCacheKey, linkHarness, makeCoreRunDir, obsoleteCorePins, parseSuites, reusableCore } from "./ci-local.mjs";
+import { copyHarnessCores, coreCacheKey, extensionTestCommand, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
+  runsFixedExtensionSteps, shardFiles } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -18,6 +19,31 @@ function fixture(t) {
 test("suite selection preserves order and runs each suite at most once", () => {
   assert.deepEqual(parseSuites(["app", "harness-core", "app", "harness-extensions"]),
     ["app", "harness-core", "harness-extensions"]);
+});
+
+test("shards cover every core test file exactly once and reject malformed specs", () => {
+  const files = Array.from({ length: 23 }, (_, index) => `patches/core-${index}-test.ts`);
+  for (const count of [1, 2, 3, 9]) {
+    const parts = Array.from({ length: count }, (_, index) => shardFiles(files, parseShard(`${index + 1}/${count}`)));
+    assert.deepEqual(parts.flat().sort(), [...files].sort());
+    assert.equal(new Set(parts.flat()).size, files.length);
+  }
+  assert.equal(parseShard(undefined), undefined);
+  assert.deepEqual(shardFiles(files, undefined), files);
+  for (const bad of ["0/2", "3/2", "1/0", "1-2", "a/b", "1/2/3"]) assert.throws(() => parseShard(bad), /CUELO_CI_SHARD/);
+});
+
+test("extension shards run the same bun test directories, differ only in --shard, and only the first runs the fixed steps", () => {
+  const unsharded = extensionTestCommand(undefined, true, false);
+  assert.ok(!unsharded.some((arg) => arg.startsWith("--shard")));
+  for (let index = 1; index <= 3; index++) {
+    const argv = extensionTestCommand(parseShard(`${index}/3`), true, false);
+    assert.deepEqual(argv.filter((arg) => !arg.startsWith("--shard=")), unsharded);
+    assert.deepEqual(argv.filter((arg) => arg.startsWith("--shard=")), [`--shard=${index}/3`]);
+  }
+  assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, false), unsharded);
+  assert.ok(extensionTestCommand(undefined, false, false).includes("--timeout=60000"));
+  assert.deepEqual([undefined, "1/3", "2/3", "3/3"].map((spec) => runsFixedExtensionSteps(parseShard(spec))), [true, true, false, false]);
 });
 
 test("CLI rejects missing or invalid suites before it prepares anything", () => {
@@ -194,7 +220,8 @@ test("finalize config selects the public scan for every published path, other su
 test("harness-extensions runs the CI policy and helper steps behind a public-mirror skip guard and referenced files exist", () => {
   // Comments are stripped so a commented-out command cannot satisfy the assertions.
   const source = readFileSync(runner, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  const body = /async function runExtensions\([^)]*\) \{([\s\S]*?)\n\}/.exec(source)?.[1] ?? "";
+  const functionBody = (name) => new RegExp(`async function ${name}\\([^)]*\\) \\{([\\s\\S]*?)\\n\\}`).exec(source)?.[1] ?? "";
+  const body = functionBody("runExtensions");
   const root = fileURLToPath(new URL("../", import.meta.url));
   const harness = join(root, "Tools/OMP_Global_Config");
   const setup = join(root, "Tools/CUELO_Setup");
@@ -221,8 +248,10 @@ test("harness-extensions runs the CI policy and helper steps behind a public-mir
   need(harness, "agent/config.yml");
   for (const file of ["patches/check-extension-duplicates.mjs", "patches/validate-harness-policy.mjs", "patches/build-agents.mjs"]) need(harness, file);
   for (const file of helperFiles) need(setup, file);
-  // Every path-like argument runExtensions passes to a runner must exist (relative to the harness dir).
-  const referenced = [...body.matchAll(/"((?:\.\/)?(?:patches|agent|skill-cost)\/[^"]*|\.\/skill-cost)"/g)].map((match) => match[1]);
+  // Every path-like argument runExtensions passes to a runner must exist (relative to the harness dir); the bun test
+  // directories come from extensionTestCommand, which every shard shares.
+  const referenced = [...body.matchAll(/"((?:\.\/)?(?:patches|agent|skill-cost)\/[^"]*|\.\/skill-cost)"/g)].map((match) => match[1])
+    .concat(extensionTestCommand(undefined).filter((arg) => arg.startsWith("./")));
   assert.ok(referenced.includes("agent/skills/kill-ai-slop/scripts/scan.test.mjs"));
   for (const file of referenced) need(harness, file.replace(/^\.\//, ""));
   // thin-main.test.ts lives under this root, so it runs before every push.

@@ -10,6 +10,8 @@ import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { spawnExec, type Exec } from "./cross-review";
 import { windowsPathToPosix } from "../../tools/git-finalizer/wsl-git";
 import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
+import { candidateCommit, candidatePolicyChange, planRemoteChecks, RemoteChecksFailed, RemoteUnavailable, startRemoteVerification,
+  type RemoteHandle, type RemoteRun } from "./finalize-remote";
 
 export const FINALIZE_CHECKS_CONFIG = ".finalize-checks.json";
 export class FinalizeChecksRefusal extends Error {}
@@ -19,7 +21,7 @@ const TERMINATION_GRACE_MS = 10_000;
 const TAIL_BYTES = 12_000;
 
 type Check = { name: string; paths: string[]; command: [string, ...string[]]; timeoutSeconds: number };
-type CheckResult = { name: string; seconds: number; reused: boolean };
+type CheckResult = { name: string; seconds: number; reused: boolean; remote?: { runId: number; url: string } };
 export type FinalizeChecksResult = {
   checks: CheckResult[];
   waiver?: string;
@@ -46,6 +48,11 @@ type Options = {
   configHead?: string;
   /** Committed paths the push carries beyond `files`. They select checks only; the candidate is built from `files`. */
   selectionPaths?: readonly string[];
+  /** Target whose trusted tip may delegate configured checks to remote candidate verification (finalize-remote.ts). */
+  remoteTarget?: { remote: string; branch: string; trustedBase?: string };
+  onProgress?: (text: string) => void;
+  /** Remote run polling interval (tests shorten it). */
+  remotePollMs?: number;
 };
 
 function objectWithKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -110,7 +117,15 @@ export function matches(paths: readonly string[], file: string): boolean {
   });
 }
 
-async function fileFingerprint(root: string, path: string, checkPaths: readonly string[], untrackedInput: boolean): Promise<{ value: string; opaque?: true }> {
+/**
+ * Content hashes remembered for one finalize run (real path → full stat identity and hash). A hit needs the same dev, inode,
+ * mode, size, ctime and mtime, and only files last changed at least RACY_MARGIN_NS before their read started are stored, the
+ * racy-clean rule Git applies to its index: a write in the same timestamp tick as the read is never hidden behind an equal stat.
+ */
+type HashCache = Map<string, { identity: string; hash: string }>;
+const RACY_MARGIN_NS = 2_000_000_000n;
+
+async function fileFingerprint(root: string, path: string, checkPaths: readonly string[], untrackedInput: boolean, cache?: HashCache): Promise<{ value: string; opaque?: true }> {
   const absolute = join(root, path);
   const info = await lstat(absolute).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
@@ -131,6 +146,9 @@ async function fileFingerprint(root: string, path: string, checkPaths: readonly 
   if (!real) throw new Error("no resolved path");
   const realInfo = await lstat(real, { bigint: true });
   if (!realInfo.isFile()) return { value: `${link}:non-file:${realInfo.mode}`, opaque: true };
+  const known = cache?.get(real);
+  if (known && known.identity === statIdentity(realInfo)) return { value: `${link}:${realInfo.mode}:${known.hash}` };
+  const startedNs = BigInt(Date.now()) * 1_000_000n;
   const handle = await open(real, "r");
   try {
     const before = await handle.stat({ bigint: true });
@@ -141,7 +159,9 @@ async function fileFingerprint(root: string, path: string, checkPaths: readonly 
     if (before.ino !== after.ino || before.dev !== after.dev || before.mode !== after.mode || before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || before.size !== after.size) {
       throw new Error("file changed while being read");
     }
-    return { value: `${link}:${after.mode}:${hash.digest("hex")}` };
+    const digest = hash.digest("hex");
+    if (cache && after.ctimeNs < startedNs - RACY_MARGIN_NS && after.mtimeNs < startedNs - RACY_MARGIN_NS) cache.set(real, { identity: statIdentity(after), hash: digest });
+    return { value: `${link}:${after.mode}:${digest}` };
   } finally {
     await handle.close();
   }
@@ -256,7 +276,7 @@ type Snapshot = { hash: string; sourceHash: string; sourceComplete: boolean; rec
 /** Hash raw working bytes rather than `git diff`, which can hide changes behind clean filters and index flags. */
 async function fingerprint(
   root: string, files: readonly string[], paths: readonly string[], git: ReadGit,
-  signal?: AbortSignal, publication = false, collectReceipt = false,
+  signal?: AbortSignal, publication = false, collectReceipt = false, cache?: HashCache,
 ): Promise<Snapshot | undefined> {
   try {
     const [head, branch, tracked, committed, untracked] = await Promise.all([
@@ -320,7 +340,7 @@ async function fingerprint(
     for (let index = 0; index < ordered.length; index += 32) {
       signal?.throwIfAborted();
       const batch = ordered.slice(index, index + 32);
-      const entries = await Promise.allSettled(batch.map((path) => fileFingerprint(root, path, paths, extraInputs.has(path))));
+      const entries = await Promise.allSettled(batch.map((path) => fileFingerprint(root, path, paths, extraInputs.has(path), cache)));
       for (let offset = 0; offset < batch.length; offset++) {
         const entry = entries[offset];
         const path = batch[offset];
@@ -613,39 +633,144 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     }
     return { checks: [], waiver };
   }
+  const planned = await planDelegation(options, git, selected, publicationHead);
+  const notes: (string | undefined)[] = [planned?.note];
+  const withNotes = (result: FinalizeChecksResult): FinalizeChecksResult => {
+    const context = [result.candidateContext, ...notes].filter(Boolean).join(" ");
+    return context ? { ...result, candidateContext: context } : result;
+  };
+  const plan = planned?.plan;
+  if (!plan) return withNotes(await runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead));
+  const delegatedDefinitions = new Set(plan.checks.map((check) => check.definition));
+  const isDelegated = (check: Check) => delegatedDefinitions.has(JSON.stringify(check));
+  const gitCommand = options.git ?? "git";
+  /** Starts remote verification of exactly this tree; undefined keeps every check local (policy change, or no service before a dispatch). */
+  const start = async (tree: string): Promise<Delegation | undefined> => {
+    const policy = await candidatePolicyChange(git, plan, tree);
+    if (policy) {
+      notes.push(policy);
+      return undefined;
+    }
+    const commit = publicationHead ? await candidateCommit(exec, gitCommand, root, tree, publicationHead) : options.configHead!;
+    try {
+      const handle = await startRemoteVerification(plan, { commit, tree }, { exec, git: gitCommand, root, signal: options.signal, onProgress: options.onProgress, pollMs: options.remotePollMs });
+      return { commit, tree, handle };
+    } catch (error) {
+      if (!(error instanceof RemoteUnavailable) || options.signal?.aborted) throw error;
+      notes.push(`Remote candidate checks were unavailable (${error.message}); the checks ran locally.`);
+      return undefined;
+    }
+  };
+  /** Runs the local-only checks (on the same tree) while the remote run proceeds; a local failure cancels the remote run. */
+  const finish = async (delegation: Delegation, runLocal?: (checks: readonly Check[]) => Promise<FinalizeChecksResult>): Promise<FinalizeChecksResult> => {
+    const local = selected.filter((check) => !isDelegated(check));
+    let localResult: FinalizeChecksResult | undefined;
+    try {
+      if (local.length) localResult = await runLocal!(local);
+    } catch (error) {
+      await delegation.handle.cancel();
+      throw error;
+    }
+    let run: RemoteRun;
+    try {
+      run = await delegation.handle.wait();
+    } catch (error) {
+      if (error instanceof RemoteChecksFailed && !options.signal?.aborted) {
+        throw new FinalizeChecksRefusal(`${error.message}\nNothing was published. Fix the failing check, then call the publication tool again.`);
+      }
+      throw error;
+    }
+    const queue = [...localResult?.checks ?? []];
+    const remoteResult = (name: string): CheckResult => ({ name, seconds: run.seconds, reused: run.reused, remote: { runId: run.runId, url: run.url } });
+    return withNotes({
+      checks: selected.map((check) => isDelegated(check) ? remoteResult(check.name) : queue.shift()!),
+      ...(publicationHead ? { publicationHead, candidateTree: delegation.tree } : {}),
+      candidateContext: [localResult?.candidateContext, `Remote candidate checks verified commit ${delegation.commit} (tree ${delegation.tree}) in ${run.url}.`].filter(Boolean).join(" "),
+    });
+  };
+  if (!publicationHead) {
+    // Integration: the clean checkout is the rebased commit itself, so its tree is the candidate both sides verify.
+    const delegation = await start((await gitOutput(git, ["rev-parse", "--verify", `${options.configHead}^{tree}`])).trim());
+    const runLocal = (checks: readonly Check[]) => runSelectedChecks(options, root, paths, source, checks, root, git);
+    return delegation ? finish(delegation, runLocal) : withNotes(await runLocal(selected));
+  }
+  if (selected.every(isDelegated)) {
+    // The same private-index staging the finalizer repeats under its lock; the finalizer refuses a commit whose tree differs.
+    const tree = await withCandidate(options, root, publicationHead, paths, git, async (_cwd, _git, candidateTree) => candidateTree, false);
+    const delegation = await start(tree);
+    return delegation ? finish(delegation) : withNotes(await runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead));
+  }
+  // Local-only checks run on the materialized candidate, never on working bytes that could differ from the tree sent remotely.
+  const shared = await inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, tree) => {
+    const delegation = await start(tree);
+    return delegation && finish(delegation, (checks) => run(checks, `The local checks ran on the materialized candidate tree ${tree}, the same tree verified remotely.`));
+  });
+  return shared ?? withNotes(await runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead));
+}
+
+type Delegation = { commit: string; tree: string; handle: RemoteHandle };
+
+/**
+ * The checks the trusted target tip delegates to remote verification (finalize-remote.ts). Without a policy on the target
+ * every check stays local and nothing changes.
+ */
+async function planDelegation(options: Options, git: ReadGit, selected: readonly Check[], publicationHead: string | undefined) {
+  const target = options.remoteTarget;
+  if (!target || (!publicationHead && !options.configHead)) return undefined;
+  return planRemoteChecks({
+    git, remote: target.remote, branch: target.branch, trustedBase: target.trustedBase, selected,
+    trustedChecks: async (base) => {
+      const text = await committedConfig(git, base);
+      return text === undefined ? [] : parseConfig(`${base}:${FINALIZE_CHECKS_CONFIG}`, text);
+    },
+  });
+}
+
+async function runLocalChecks(options: Options, root: string, git: ReadGit, paths: readonly string[], source: string | undefined,
+  selected: readonly Check[], configPath: string, publicationHead: string | undefined): Promise<FinalizeChecksResult> {
   if (!publicationHead) return runSelectedChecks(options, root, paths, source, selected, root, git);
   const excluded = await excludedPaths(git, paths, true);
-  const context = excluded.length
-    ? `The checks ran on an isolated publication candidate. Excluded dirty or index-hidden paths: ${excluded.slice(0, 8).map((path) => JSON.stringify(path)).join(", ")}${excluded.length > 8 ? ` (+${excluded.length - 8} more)` : ""}.`
-    : "The checks ran on the publication candidate in place; no dirty paths were excluded.";
   if (!excluded.length) {
-    const result = await runSelectedChecks(options, root, paths, source, selected, root, git, context);
+    const result = await runSelectedChecks(options, root, paths, source, selected, root, git, "The checks ran on the publication candidate in place; no dirty paths were excluded.");
     if ((await excludedPaths(git, paths)).length) throw new Error("Paths outside the publication changed during the checks; call the publication tool again.");
     return { ...result, publicationHead };
   }
-  // A disposable worktree is not a sandbox. Confirm checks left the real checkout unchanged before returning a refusal.
-  const original = await fingerprint(root, paths, [], git, options.signal);
+  const context = `The checks ran on an isolated publication candidate. Excluded dirty or index-hidden paths: ${excluded.slice(0, 8).map((path) => JSON.stringify(path)).join(", ")}${excluded.length > 8 ? ` (+${excluded.length - 8} more)` : ""}.`;
+  return inCandidate(options, root, git, paths, source, configPath, publicationHead, (run) => run(selected, context));
+}
+
+/**
+ * Materializes the publication candidate in a disposable worktree and lets `body` run checks there. A disposable worktree is
+ * not a sandbox: a refusal is returned only after confirming the checks left the real checkout unchanged.
+ */
+async function inCandidate<T>(options: Options, root: string, git: ReadGit, paths: readonly string[], source: string | undefined, configPath: string,
+  publicationHead: string, body: (run: (checks: readonly Check[], context: string) => Promise<FinalizeChecksResult>, tree: string) => Promise<T>): Promise<T> {
+  const sourceHashes: HashCache = new Map();
+  const original = await fingerprint(root, paths, [], git, options.signal, false, false, sourceHashes);
   return withCandidate(options, root, publicationHead, paths, git, async (cwd, candidateGit, candidateTree, bunCache) => {
     const candidateSource = await readConfigSource(join(cwd, FINALIZE_CHECKS_CONFIG));
     if (!sameConfig(candidateSource, source)) {
       throw new Error(`${configPath} differs from the materialized publication candidate. Include it in the publication or restore its committed version.`);
     }
-    let result: FinalizeChecksResult;
-    try {
-      result = await runSelectedChecks(options, root, paths, candidateSource, selected, cwd, candidateGit, context, candidateTree, bunCache);
-    } catch (error) {
-      if (!(error instanceof FinalizeChecksRefusal)) throw error;
-      const after = await fingerprint(root, paths, [], git, options.signal);
-      options.signal?.throwIfAborted();
-      if (!original?.sourceComplete || !after?.sourceComplete || original.sourceHash !== after.sourceHash) {
-        throw new Error(`${error.message}\nThe source checkout changed during the checks or its original state could not be verified.`, { cause: error });
+    const run = async (checks: readonly Check[], context: string): Promise<FinalizeChecksResult> => {
+      let result: FinalizeChecksResult;
+      try {
+        result = await runSelectedChecks(options, root, paths, candidateSource, checks, cwd, candidateGit, context, candidateTree, bunCache);
+      } catch (error) {
+        if (!(error instanceof FinalizeChecksRefusal)) throw error;
+        const after = await fingerprint(root, paths, [], git, options.signal, false, false, sourceHashes);
+        options.signal?.throwIfAborted();
+        if (!original?.sourceComplete || !after?.sourceComplete || original.sourceHash !== after.sourceHash) {
+          throw new Error(`${error.message}\nThe source checkout changed during the checks or its original state could not be verified.`, { cause: error });
+        }
+        throw error;
       }
-      throw error;
-    }
-    if (await readConfigSource(configPath) !== source) {
-      throw new Error(`${configPath} changed during the checks; call the publication tool again.`);
-    }
-    return { ...result, publicationHead, candidateTree };
+      if (await readConfigSource(configPath) !== source) {
+        throw new Error(`${configPath} changed during the checks; call the publication tool again.`);
+      }
+      return { ...result, publicationHead, candidateTree };
+    };
+    return body(run, candidateTree);
   });
 }
 
@@ -680,10 +805,12 @@ async function runSelectedChecks(
   const verified: { check: Check; fingerprint: string }[] = [];
   let ranAfterVerification = false;
   let logDir: string | undefined;
+  // One cache for every snapshot of this run: unchanged files are read once, any write gives a new ctime and a fresh read.
+  const hashes: HashCache = new Map();
   for (const check of selected) {
     options.signal?.throwIfAborted();
     const [prior, runtime] = await Promise.all([
-      fingerprint(cwd, files, check.paths, git, options.signal, options.publicationCandidate, true),
+      fingerprint(cwd, files, check.paths, git, options.signal, options.publicationCandidate, true, hashes),
       runtimeFingerprint(check.command[0]),
     ]);
     options.signal?.throwIfAborted();
@@ -724,7 +851,7 @@ async function runSelectedChecks(
     const seconds = Math.round(performance.now() - started) / 1_000;
     if (!failure || failure.refused) options.signal?.throwIfAborted();
     const after = !failure || (failure.refused && !candidateTree)
-      ? await fingerprint(cwd, files, check.paths, git, options.signal, options.publicationCandidate, !failure && Boolean(key))
+      ? await fingerprint(cwd, files, check.paths, git, options.signal, options.publicationCandidate, !failure && Boolean(key), hashes)
       : undefined;
     if (!failure || failure.refused) options.signal?.throwIfAborted();
     const changed = prior?.sourceHash !== after?.sourceHash;
@@ -756,7 +883,7 @@ async function runSelectedChecks(
   // Subsequent checks can touch inputs of earlier checks. Do not publish based on a stale pass.
   if (ranAfterVerification) {
     for (const entry of verified) {
-      if ((await fingerprint(cwd, files, entry.check.paths, git, options.signal))?.hash !== entry.fingerprint) {
+      if ((await fingerprint(cwd, files, entry.check.paths, git, options.signal, false, false, hashes))?.hash !== entry.fingerprint) {
         throw new Error(`${entry.check.name}'s working-tree inputs changed after it passed. Call the publication tool again when the inputs are stable.`);
       }
     }
@@ -773,6 +900,8 @@ export function finalizeChecksNote(result?: FinalizeChecksResult): string {
   if (!result) return "";
   if (result.waiver) return `Finalize checks waived by explicit user instruction: ${result.waiver}.`;
   if (!result.checks.length) return "";
-  return `Finalize checks: ${result.checks.map(({ name, seconds, reused }) => reused ? `${name} reused` : `${name} ran (${seconds}s)`).join("; ")}.`
+  return `Finalize checks: ${result.checks.map(({ name, seconds, reused, remote }) => remote
+    ? `${name} passed in GitHub Actions run ${remote.runId}${reused ? " (reused for the identical candidate tree)" : ` (${seconds}s)`}`
+    : reused ? `${name} reused` : `${name} ran (${seconds}s)`).join("; ")}.`
     + (result.candidateContext ? ` ${result.candidateContext}` : "");
 }

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { type Exec, spawnExec } from "../../extensions/lib/cross-review";
 import { type ReadBytes, spawnBytes, syncBehindUpstream } from "./sync-upstream";
 
@@ -141,7 +141,11 @@ describe("syncBehindUpstream", () => {
     const head = git(local, "rev-parse", "HEAD");
     const error = await syncBehindUpstream(base, "git", local, throwing).then(() => undefined, (e: Error) => e);
     expect(error?.message).toContain("원래 내용");
-    rmSync(/원래 내용: (\S+)/.exec(error!.message)![1]!, { recursive: true, force: true });
+    // Delete only the backup directory the message names: a git-finalize-sync- directory directly under tmpdir.
+    const backup = /원래 내용: (.+?) \(백업 객체 /.exec(error!.message)?.[1];
+    expect(backup && dirname(backup)).toBe(tmpdir());
+    expect(basename(backup!).startsWith("git-finalize-sync-") && lstatSync(backup!).isDirectory()).toBe(true);
+    rmSync(backup!, { recursive: true, force: true });
     expect(git(local, "rev-parse", "HEAD")).toBe(head);
     expect(readFileSync(join(local, "HANDOFF.md")).equals(mine)).toBe(true);
     expect(git(local, "diff", "--cached", "--name-only")).toBe("");
@@ -307,6 +311,13 @@ describe("syncBehindUpstream", () => {
     const { local } = fixture();
     git(join(local, "..", "origin.git"), "update-ref", "-d", "refs/heads/main");
     expect((await sync(local)).note).toContain("아직 없어");
+  });
+  test("원격에 닿지 못하면 '아직 없다'로 넘기지 않고 전송 실패로 멈춘다", async () => {
+    const { local } = fixture();
+    git(local, "remote", "set-url", "origin", join(local, "..", "missing.git"));
+    const head = git(local, "rev-parse", "HEAD");
+    await expect(sync(local)).rejects.toThrow(/git ls-remote origin refs\/heads\/main failed/);
+    expect(git(local, "rev-parse", "HEAD")).toBe(head);
   });
   describe("원격이 더한 파일과 같은 이름·같은 바이트의 로컬 새 파일", () => {
     test("겹친 새 파일이 모두 원격 바이트와 같으면 fast-forward로 받고 추적하며 흡수한 개수를 알린다", async () => {

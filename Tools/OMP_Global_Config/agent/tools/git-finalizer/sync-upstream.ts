@@ -64,11 +64,15 @@ export async function syncBehindUpstream(exec: Exec, git: string, root: string, 
   if (!remote || !remotes.includes(remote)) return skip("push할 원격을 정하지 못해 원격 커밋을 확인하지 않았다.");
   const upstreamRef = (await config(`branch.${branch}.merge`)) || `refs/heads/${branch}`;
   if (!upstreamRef.startsWith("refs/heads/")) return skip(`지원하지 않는 upstream(${upstreamRef})이라 원격 커밋을 확인하지 않았다.`);
-  if ((await run(["ls-remote", "--exit-code", "--refs", remote, upstreamRef])).code !== 0) {
-    return skip(`원격에 ${upstreamRef}가 아직 없어 받을 커밋이 없다.`);
+  // One fetch answers both whether the upstream exists and where it is; ls-remote runs only when the fetch fails.
+  const fetched = await run(["fetch", "--no-tags", remote, upstreamRef]);
+  if (fetched.code !== 0) {
+    // ls-remote --exit-code: 2 means the ref is absent; any other failure is the transport, not a missing upstream.
+    const probe = await run(["ls-remote", "--exit-code", "--refs", remote, upstreamRef]);
+    if (probe.code === 2) return skip(`원격에 ${upstreamRef}가 아직 없어 받을 커밋이 없다.`);
+    const failed = probe.code === 0 ? fetched : probe;
+    throw new Error(`git ${probe.code === 0 ? "fetch" : "ls-remote"} ${remote} ${upstreamRef} failed: ${(failed.stderr || failed.stdout).trim() || `exit ${failed.code}`}`);
   }
-
-  await out(["fetch", "--no-tags", remote, upstreamRef]);
   const upstream = await out(["rev-parse", "FETCH_HEAD"]);
   const head = await out(["rev-parse", "HEAD"]);
   if (!SHA.test(upstream) || !SHA.test(head) || upstream === head) return { pulled: 0, merged: [] };
