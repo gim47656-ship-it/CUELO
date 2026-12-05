@@ -87,9 +87,9 @@ jobs:
               const key = `${job.suite} ${job.shard}`;
               if (seen.has(key)) fail(`duplicate job ${key}`);
               seen.add(key);
-              // Core tests replay patch blobs from earlier releases: a plain full clone, no blob filter or sparse pattern.
+              // Core tests replay patch blobs from earlier releases: full history, no blob filter or sparse pattern.
               const core = job.suite === "harness-core";
-              return { suite: job.suite, shard: job.shard, history: core ? 0 : 1, filter: core ? "" : "blob:none", sparse: core ? "" : "/*\n!/doc/" };
+              return { suite: job.suite, shard: job.shard, full: core, filter: core ? "" : "blob:none", sparse: core ? "" : "/*\n!/doc/" };
             });
             require("node:fs").appendFileSync(e.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
             console.log(`Candidate ${e.IN_COMMIT} (tree ${e.IN_TREE}): ${[...seen].join(", ")}`);
@@ -109,17 +109,30 @@ jobs:
     steps:
       # doc/ holds about 600 MiB of work records that the other suites never read; the blob
       # filter and the sparse pattern keep them out of the download, as in ci.yml's private job.
-      # The core suite gets a plain full clone (see the plan step). No credentials stay behind
-      # for the candidate's own code to use.
+      # actions/checkout fetches only branches and tags at full depth, so the candidate ref is
+      # always fetched at depth 1 and the core suite's history is added in the next step. No
+      # credentials stay behind for the candidate's own code to use.
       - name: Check out the candidate
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-          fetch-depth: ${{ matrix.history }}
+          fetch-depth: 1
           filter: ${{ matrix.filter }}
           sparse-checkout-cone-mode: false
           sparse-checkout: ${{ matrix.sparse }}
+
+      # The same branches, tags and depth ci.yml's core job gets from fetch-depth 0. The token
+      # exists only in this step, before any candidate code runs.
+      - name: Fetch full history for the core suite
+        if: matrix.full
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --unshallow --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
 
       - name: Verify the exact candidate
         env:

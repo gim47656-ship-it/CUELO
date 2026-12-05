@@ -230,10 +230,14 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   }
 }
 
-/** The bun test argv every extension shard runs; `--shard` is the only difference between shards. */
+/**
+ * The bun test argv every extension shard runs. A shard also isolates each file: bun shares one module registry across
+ * the files of a run, and a shard's different file set and order changed which file first loads the core and broke its
+ * circular imports (2026-12-05: "Export named 'AuthStorage' not found" in shards 1-3, never unsharded).
+ */
 export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", parallel = largeRunner) {
   return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(parallel ? ["--parallel=2"] : []),
-    ...(shard && shard.count > 1 ? [`--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
+    ...(shard && shard.count > 1 ? ["--isolate", `--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
     "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost"];

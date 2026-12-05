@@ -403,6 +403,17 @@ test("registration that cannot be confirmed, an abort at dispatch, and a racing 
   expect(f.calls.some((args) => args.includes("repos/acme/repo/actions/runs/100/cancel"))).toBe(true);
   expect(f.candidateRefs()).toBe("");
 
+  // The same abort when the accepted dispatch's response is lost: the run is still found by its nonce and cancelled.
+  f.runs.length = 0;
+  f.state.dispatchFails = "lost";
+  const lostController = new AbortController();
+  f.state.onDispatch = () => lostController.abort();
+  const lostAbort = await startRemoteVerification(plan, candidate, { ...options, signal: lostController.signal }).then(() => undefined, (caught: Error) => caught);
+  expect(lostAbort).toBeDefined();
+  expect(f.calls.some((args) => args.includes("repos/acme/repo/actions/runs/101/cancel"))).toBe(true);
+  expect(f.candidateRefs()).toBe("");
+  f.state.dispatchFails = "";
+
   // Another caller's older run appears after this caller listed: the newer one cancels itself and joins the older.
   f.state.onDispatch = undefined;
   f.runs.length = 0;
@@ -421,22 +432,35 @@ test("registration that cannot be confirmed, an abort at dispatch, and a racing 
   expect(handle.runId).toBe(50);
   expect(f.candidateRefs()).not.toBe("");
   expect(await handle.wait()).toMatchObject({ runId: 50, reused: true });
-  expect(f.calls.some((args) => args.includes("repos/acme/repo/actions/runs/101/cancel"))).toBe(true);
+  expect(f.calls.some((args) => args.includes("repos/acme/repo/actions/runs/102/cancel"))).toBe(true);
   expect(f.calls.some((args) => args.includes("repos/acme/repo/actions/runs/50/cancel"))).toBe(false);
   expect(f.candidateRefs()).toBe("");
 });
 
 test("the workflow's own plan and verify steps accept only the exact candidate", async () => {
-  const workflow = Bun.YAML.parse(await readFile(join(import.meta.dir, "../../../../..", WORKFLOW), "utf8")) as {
+  const source = await readFile(join(import.meta.dir, "../../../../..", WORKFLOW), "utf8");
+  const workflow = Bun.YAML.parse(source) as {
     permissions: Record<string, string>;
-    jobs: Record<string, { steps: { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }[] }>;
+    env?: Record<string, string>;
+    jobs: Record<string, { env?: Record<string, string>; steps: { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }[] }>;
   };
   expect(workflow.permissions).toEqual({ contents: "read" });
   const step = (job: string, name: string) => workflow.jobs[job].steps.find((item) => item.name === name)!;
   const checkout = step("check", "Check out the candidate").with!;
   // The checkout must select the dispatched candidate ref; the verify step then pins commit and tree.
-  expect(checkout).toMatchObject({ ref: "${{ inputs.ref }}", "persist-credentials": false, "fetch-depth": "${{ matrix.history }}",
+  // actions/checkout cannot fetch a custom ref at full depth, so the candidate is always fetched at depth 1.
+  expect(checkout).toMatchObject({ ref: "${{ inputs.ref }}", "persist-credentials": false, "fetch-depth": 1,
     filter: "${{ matrix.filter }}", "sparse-checkout": "${{ matrix.sparse }}" });
+  // The token reaches only the core history fetch, which runs before the suite: the whole file names a credential
+  // exactly once, and no workflow- or job-level env (inherited by every step) carries one.
+  expect(source.match(/github\.token|secrets\.|GITHUB_TOKEN/g)).toEqual(["github.token"]);
+  for (const env of [workflow.env, ...Object.values(workflow.jobs).map((job) => job.env)]) {
+    expect(Object.values(env ?? {}).filter((value) => /github\.token|secrets\./.test(String(value)))).toEqual([]);
+  }
+  const steps = workflow.jobs.check.steps as { name?: string; if?: string; env?: Record<string, string> }[];
+  const tokenSteps = steps.filter((item) => Object.values(item.env ?? {}).some((value) => String(value).includes("github.token")));
+  expect(tokenSteps.map((item) => [item.name, item.if])).toEqual([["Fetch full history for the core suite", "matrix.full"]]);
+  expect(steps.findIndex((item) => item.name === "Fetch full history for the core suite")).toBeLessThan(steps.findIndex((item) => item.name === "Run the check"));
   const f = await fixture();
   const commit = f.base;
   const tree = f.git("rev-parse", "HEAD^{tree}");
@@ -449,8 +473,8 @@ test("the workflow's own plan and verify steps accept only the exact candidate",
   expect(plan({})).toBe(0);
   const matrix = JSON.parse((await readFile(output, "utf8")).trim().replace(/^matrix=/, "")) as { include: Record<string, unknown>[] };
   expect(matrix.include).toEqual([
-    { suite: "harness-core", shard: "1/2", history: 0, filter: "", sparse: "" },
-    { suite: "app", shard: "1/1", history: 1, filter: "blob:none", sparse: "/*\n!/doc/" },
+    { suite: "harness-core", shard: "1/2", full: true, filter: "", sparse: "" },
+    { suite: "app", shard: "1/1", full: false, filter: "blob:none", sparse: "/*\n!/doc/" },
   ]);
   const bad: Record<string, string>[] = [{ IN_REF: `refs/cuelo-candidates/${commit}` }, { IN_REF: `refs/heads/main` }, { IN_TREE: "x" },
     { IN_JOBS: JSON.stringify([{ suite: "app", shard: "1/2" }]) }, { IN_JOBS: JSON.stringify([{ suite: "deploy", shard: "1/1" }]) },
@@ -463,4 +487,30 @@ test("the workflow's own plan and verify steps accept only the exact candidate",
   expect(verify({ IN_COMMIT: commit, IN_TREE: tree })).toBe(0);
   expect(verify({ IN_COMMIT: commit, IN_TREE: "0".repeat(40) })).not.toBe(0);
   expect(verify({ IN_COMMIT: "0".repeat(40), IN_TREE: tree })).not.toBe(0);
+
+  // The core history step, run on a depth-1 checkout of a candidate ref, yields the candidate with full history and tags.
+  await writeFile(join(f.root, "src", "main.txt"), "candidate\n");
+  f.git("commit", "-qam", "candidate");
+  const candidateCommit = f.git("rev-parse", "HEAD");
+  f.git("tag", "base-tag", f.base);
+  f.git("push", "-q", f.bare, `${candidateCommit}:refs/cuelo-candidates/${candidateCommit}/abc123`, "base-tag");
+  const clone = join(f.scratch, "candidate-checkout");
+  await mkdir(clone);
+  const inClone = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: clone });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  inClone("init", "-q");
+  inClone("remote", "add", "origin", `file://${f.bare}`);
+  inClone("fetch", "-q", "--depth=1", "origin", `refs/cuelo-candidates/${candidateCommit}/abc123`);
+  inClone("checkout", "-q", "--detach", "FETCH_HEAD");
+  expect(existsSync(join(clone, ".git", "shallow"))).toBe(true);
+  const history = Bun.spawnSync(["bash", "-c", step("check", "Fetch full history for the core suite").run!], { cwd: clone, env: { ...process.env, TOKEN: "dummy-token" } });
+  expect(history.exitCode, history.stderr.toString()).toBe(0);
+  expect(existsSync(join(clone, ".git", "shallow"))).toBe(false);
+  expect(inClone("rev-list", "HEAD")).toBe(`${candidateCommit}\n${f.base}`);
+  expect(inClone("rev-parse", "HEAD")).toBe(candidateCommit);
+  expect(inClone("tag")).toBe("base-tag");
+  expect(inClone("rev-parse", "refs/remotes/origin/main")).toBe(f.base);
 });

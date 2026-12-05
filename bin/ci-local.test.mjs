@@ -33,17 +33,39 @@ test("shards cover every core test file exactly once and reject malformed specs"
   for (const bad of ["0/2", "3/2", "1/0", "1-2", "a/b", "1/2/3"]) assert.throws(() => parseShard(bad), /CUELO_CI_SHARD/);
 });
 
-test("extension shards run the same bun test directories, differ only in --shard, and only the first runs the fixed steps", () => {
+test("extension shards run the same bun test directories, differ only in --isolate --shard, and only the first runs the fixed steps", () => {
   const unsharded = extensionTestCommand(undefined, true, false);
-  assert.ok(!unsharded.some((arg) => arg.startsWith("--shard")));
+  assert.ok(!unsharded.some((arg) => arg.startsWith("--shard") || arg === "--isolate"));
   for (let index = 1; index <= 3; index++) {
     const argv = extensionTestCommand(parseShard(`${index}/3`), true, false);
-    assert.deepEqual(argv.filter((arg) => !arg.startsWith("--shard=")), unsharded);
-    assert.deepEqual(argv.filter((arg) => arg.startsWith("--shard=")), [`--shard=${index}/3`]);
+    assert.deepEqual(argv.filter((arg) => !arg.startsWith("--shard=") && arg !== "--isolate"), unsharded);
+    assert.deepEqual(argv.filter((arg) => arg.startsWith("--shard=") || arg === "--isolate"), ["--isolate", `--shard=${index}/3`]);
   }
   assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, false), unsharded);
   assert.ok(extensionTestCommand(undefined, false, false).includes("--timeout=60000"));
   assert.deepEqual([undefined, "1/3", "2/3", "3/3"].map((spec) => runsFixedExtensionSteps(parseShard(spec))), [true, true, false, false]);
+});
+
+test("a shard's real bun flags keep one test file's module and global state from reaching the next", () => {
+  // Two files that each fail if another file ran before them in the same registry: the shard flags must pass them,
+  // and the same flags without --isolate must not (2026-12-05: shared state broke shards 1-3 of harness-extensions).
+  const dir = mkdtempSync(join(tmpdir(), "ci-local-isolate-"));
+  try {
+    writeFileSync(join(dir, "shared.ts"), "export const loads = (globalThis.__loads = ((globalThis.__loads as number) ?? 0) + 1);\n");
+    for (const name of ["a", "b"]) {
+      writeFileSync(join(dir, `${name}.test.ts`), `import { test, expect } from "bun:test";\nimport { loads } from "./shared";\n`
+        + `test("${name} starts in a fresh registry", () => { expect(loads).toBe(1); expect((globalThis as any).__seen).toBeUndefined(); (globalThis as any).__seen = "${name}"; });\n`);
+    }
+    const flags = extensionTestCommand(parseShard("1/2"), true, false).filter((arg) => arg.startsWith("--") && !arg.startsWith("--shard="));
+    assert.ok(flags.includes("--isolate"));
+    const bun = (args) => spawnSync("bun", ["test", ...args, "./a.test.ts", "./b.test.ts"], { cwd: dir, encoding: "utf8" });
+    const isolated = bun(flags);
+    assert.equal(isolated.status, 0, isolated.stdout + isolated.stderr);
+    const shared = bun(flags.filter((arg) => arg !== "--isolate"));
+    assert.notEqual(shared.status, 0, "without --isolate the second file sees the first file's state");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("CLI rejects missing or invalid suites before it prepares anything", () => {

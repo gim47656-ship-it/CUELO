@@ -301,6 +301,7 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
       await sleep(Math.min(3_000, options.pollMs ?? 3_000), signal);
     }
   };
+  let dispatchAttempted = false;
   if (ours) {
     try {
       const result = await exec(options.git, ["push", "--no-verify", "--porcelain", plan.pushUrl, `+${candidate.commit}:${pushRef}`], { cwd: root });
@@ -308,6 +309,7 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
       signal?.throwIfAborted();
       if (!pushed) throw new RemoteUnavailable(`could not push the candidate to ${plan.pushUrl} ${pushRef}: ${(result.stderr || result.stdout).trim().split("\n").at(-1)}`);
       // Called without the abort check so an accepted dispatch's run ID is kept and can be cancelled below.
+      dispatchAttempted = true;
       const dispatched = await exec("gh", ["api", "-X", "POST", `repos/${plan.slug}/actions/workflows/${plan.workflow}/dispatches`, "-f", `ref=${plan.ref}`,
         "-f", `inputs[ref]=${pushRef}`, "-f", `inputs[commit]=${candidate.commit}`, "-f", `inputs[tree]=${candidate.tree}`,
         "-f", `inputs[jobs]=${JSON.stringify(jobs)}`, "-f", `inputs[spec]=${spec}`, "-f", `inputs[nonce]=${nonce}`, "-F", "return_run_details=true"], { cwd: root });
@@ -338,6 +340,15 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
         runId = older.id;
       }
     } catch (error) {
+      if (runId === undefined && dispatchAttempted) {
+        // An accepted dispatch whose ID never arrived (aborted, or not yet listed): one last lookup, without the abort
+        // check, so its run can still be cancelled.
+        const listed = await exec("gh", ["api", `repos/${plan.slug}/actions/workflows/${plan.workflow}/runs?event=workflow_dispatch&branch=${encodeURIComponent(plan.ref)}&per_page=30`], { cwd: root })
+          .catch(() => undefined);
+        try {
+          runId = ((JSON.parse(listed?.code === 0 ? listed.stdout : "{}") as { workflow_runs?: Run[] }).workflow_runs ?? []).find((run) => run.display_title === `${prefix}${nonce}`)?.id;
+        } catch { /* nothing to cancel that can be named */ }
+      }
       await cancel();
       throw error;
     }
