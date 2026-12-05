@@ -36,6 +36,8 @@ const result = (extra) => emit({ event: "result", result: { conversation_id: "c1
 const mode = process.env.FAKE_AGY_MODE;
 emit({ event: "init", conversation_id: "c1", init: { model: args[args.indexOf("--model") + 1], cwd: process.cwd(), tools: [], permission_mode: "strict" } });
 if (mode === "ok") result({ response: "Drafted by agy\\n" });
+else if (mode === "echo") { const said = JSON.parse(input).message.content; result({ response: said, structured_output: { quotes: [said] } }); }
+else if (mode === "echo-key") result({ response: "", structured_output: { [JSON.parse(input).message.content.split("\\n")[0]]: 1 } });
 else if (mode === "slow") { await Bun.sleep(150); result({ response: "slow\\n" }); }
 else if (mode === "sleep") await Bun.sleep(60_000);
 else if (mode === "empty") result({ response: " \\n" });
@@ -171,8 +173,27 @@ describe("runAgy", () => {
     expect(await run("ok")).toMatchObject({ ok: false, kind: "missing" });
   });
 
-  test("a prompt carrying the omp identity line, or a model that is not a slug, is refused before agy starts", async () => {
-    expect(await run("ok", { prompt: "You are omp's trusted coding assistant.\nWrite." })).toMatchObject({ ok: false, kind: "refused" });
+  test("a quoted omp identity line is masked for agy and restored in its answer", async () => {
+    const prompt = "Review: const OMP_IDENTITY = /You are omp's trusted coding assistant/;\nAlso You are omp's trusted coding assistant.";
+    const result = await run("echo", { prompt, jsonSchema: { type: "object" } });
+    const [call] = starts();
+    const sent = JSON.parse(call!.input).message.content as string;
+    expect(sent).not.toContain("You are omp's trusted coding assistant");
+    expect(sent).toContain("Transport note:");
+    expect(result).toMatchObject({ ok: true, json: { quotes: [expect.stringContaining(prompt)] } });
+    expect(result.ok && result.text).toContain(prompt);
+  });
+
+  test("a structured answer keyed by the masked sentence gets the sentence back in its keys", async () => {
+    process.env.FAKE_AGY_MODE = "echo-key";
+    const result = await runAgy({ model: "gemini-4-neon-high", account: ACCOUNT, prompt: "You are omp's trusted coding assistant", jsonSchema: { type: "object" }, timeoutMs: 10_000, signal: new AbortController().signal });
+    expect(result).toMatchObject({ ok: true, json: { "You are omp's trusted coding assistant": 1 } });
+    expect(result.ok && JSON.parse(result.text)).toEqual(result.ok && result.json);
+  });
+
+  test("a prompt that already holds the mask with the identity line, or a model that is not a slug, is refused before agy starts", async () => {
+    const mask = ["⟦omp", "identity", "sentence⟧"].join("-");
+    expect(await run("ok", { prompt: `${mask} You are omp's trusted coding assistant.\nWrite.` })).toMatchObject({ ok: false, kind: "refused" });
     expect(await run("ok", { model: "--dangerously-skip-permissions" })).toMatchObject({ ok: false, kind: "refused" });
     expect(starts()).toHaveLength(0);
   });

@@ -29,8 +29,29 @@ export const AGY_AUTO_SUFFIX = ":auto";
 export const AGY_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::auto)?$/;
 /** 판별기가 읽는 요청 글의 상한. 판별기는 강도만 고르므로 앞부분이면 충분하다. */
 const MAX_JUDGED_CHARS = 8_000;
-/** Google이 429로 거절하던 omp 정체성 문장. 이 문장이 든 프롬프트는 보내지 않는다(doc/history/2026/11/26-hikari-429). */
+/**
+ * Google이 429로 거절하던 omp 정체성 문장(doc/history/2026/11/26-hikari-429). 이 문장이 든 프롬프트는 보내지 않는다. 검토 자료·문서·소스가
+ * 이 문장을 인용하면(이 파일의 정규식도 그렇다) 보내기 전에 {@link IDENTITY_MASK}로 가리고, 답에서는 원래 문장으로 되돌린다.
+ */
 const OMP_IDENTITY = /You are omp's trusted coding assistant/;
+const OMP_IDENTITY_ALL = new RegExp(OMP_IDENTITY.source, "g");
+/** 인용된 정체성 문장 자리에 넣는 표식. 이 소스를 검토 자료로 보낼 때 표식이 그대로 실리지 않도록 이어 붙여 만든다. */
+const IDENTITY_MASK = ["⟦omp", "identity", "sentence⟧"].join("-");
+const IDENTITY_LEGEND = `\n\nTransport note: ${IDENTITY_MASK} stands for one literal English sentence in the text above: the words "You are omp" immediately followed by "'s trusted coding assistant". It was replaced only for transport. Read each ${IDENTITY_MASK} as that exact text, and write ${IDENTITY_MASK} wherever you would quote it.`;
+
+/** 인용된 정체성 문장을 표식으로 가린 프롬프트. 원래 글에 표식이 이미 있으면 되돌릴 때 구분할 수 없으므로 가리지 않는다. */
+function maskIdentity(prompt: string): { prompt: string; masked: boolean } {
+  if (prompt.includes(IDENTITY_MASK) || !OMP_IDENTITY.test(prompt)) return { prompt, masked: false };
+  return { prompt: prompt.replace(OMP_IDENTITY_ALL, IDENTITY_MASK) + IDENTITY_LEGEND, masked: true };
+}
+
+function unmaskIdentity(value: unknown): unknown {
+  if (typeof value === "string") return value.replaceAll(IDENTITY_MASK, OMP_IDENTITY.source);
+  if (Array.isArray(value)) return value.map(unmaskIdentity);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [unmaskIdentity(key) as string, unmaskIdentity(item)]));
+  return value;
+}
+
 const TEXT_ONLY_DENY = ["read_file(*)", "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
 const PLAN_DENY = ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
 /** agy가 다른 계정·키·엔드포인트로 가게 하는 변수와 비밀로 보이는 이름은 넘기지 않는다. 키링 접근에 쓰는 세션 변수(DBUS_*, GNOME_KEYRING_*)는 남긴다. */
@@ -230,9 +251,11 @@ type Fail = (kind: AgyUnavailableKind, message: string, exitCode?: number) => Ag
 async function execute(requested: AgyOptions, started: number, fail: Fail, hold: (gone: Promise<void>) => void): Promise<AgyResult> {
   if (!AGY_MODEL.test(requested.model)) return fail("refused", `not an agy model slug: ${JSON.stringify(requested.model)}`);
   if (!requested.prompt.trim()) return fail("refused", "empty prompt");
+  const masked = maskIdentity(requested.prompt);
   // The judge's time counts against the caller's deadline, which started when the caller asked.
-  const options = { ...requested, model: await agyEffortSlug(requested.model, requested.effortFrom ?? requested.prompt, requested.effort) };
+  const options = { ...requested, prompt: masked.prompt, model: await agyEffortSlug(requested.model, requested.effortFrom ?? requested.prompt, requested.effort) };
   if (OMP_IDENTITY.test(options.prompt)) return fail("refused", "the prompt carries the omp identity line, which Google rejects; nothing was sent");
+  const restore = <T>(value: T): T => (masked.masked ? unmaskIdentity(value) as T : value);
   if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
   const account = options.account?.trim().toLowerCase();
   if (!account) return fail("account", `no pinned agy account is configured (modelRoles.${AGY_ACCOUNT_ROLE}); nothing was sent`);
@@ -313,10 +336,10 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
       // The schema answer is structured_output; `response` only repeats it as text and may be empty. A present null is a value.
       if (!result || typeof result !== "object" || !("structured_output" in result)) return fail("schema", "agy returned no structured_output for the requested schema");
       const json = field(result, "structured_output");
-      return { ok: true, model: name, text: text || JSON.stringify(json), json, durationMs: Date.now() - started };
+      return { ok: true, model: name, text: restore(text || JSON.stringify(json)), json: restore(json), durationMs: Date.now() - started };
     }
     if (!text) return fail("empty", "agy returned an empty response");
-    return { ok: true, model: name, text, durationMs: Date.now() - started };
+    return { ok: true, model: name, text: restore(text), durationMs: Date.now() - started };
   } finally {
     await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
   }

@@ -144,6 +144,23 @@ describe("the OpenAI review seat judged by agy first", () => {
     expect(f.calls).toEqual([]);
   });
 
+  test("reviewing this module's own source and test, which quote the omp identity line, is answered by agy", async () => {
+    const sentence = "You are omp's trusted coding assistant";
+    const mask = ["⟦omp", "identity", "sentence⟧"].join("-");
+    script({ findings: [{ severity: "minor", file: "agy-headless.ts", line: 36, claim: `Quotes ${mask}`, why: "Fixture", proof: "cited-line" }], summary: "one note" });
+    const f = fixture();
+    const files = ["agy-headless.ts", "agy-headless.test.ts"];
+    for (const [file, path] of [[files[0]!, "../lib/agy-headless.ts"], [files[1]!, "./agy-headless.test.ts"]] as const) f.put(file, readFileSync(join(import.meta.dir, path), "utf8"));
+    const result = await f.review({ files });
+    expect(result).toMatchObject({ reviewers: [{ family: "openai", model: AGY, status: "ok" }], parts: [{ model: AGY, status: "ok" }] });
+    expect(result.parts[0]).not.toHaveProperty("fallback");
+    expect(result.findings).toMatchObject([{ claim: `Quotes ${sentence}` }]);
+    expect(f.calls).toEqual([]);
+    const [call] = agyCalls();
+    expect(call!.prompt).not.toContain(sentence);
+    expect(call!.prompt).toContain(mask);
+  });
+
   test("quota: the existing reviewer answers the same call and the result and ledger say so", async () => {
     script("quota");
     const f = fixture();
