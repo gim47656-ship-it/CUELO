@@ -546,6 +546,8 @@ OCR(`modelRoles.ocr`)은 `openai-codex/gpt-6.1-terra:low`가 맡고 `ocrFallback
 
 실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 계획은 보류 없이 Main의 직접 계획으로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다.
 
+`modelRoles.crossReviewOpenAIAgy`가 `agy/<모델>` 형식이면 코드 교차 검토의 OpenAI 자리 호출을 agy가 먼저 답합니다. 답이 기존 검토 답 형식으로 확인되지 않거나 agy를 사용할 수 없으면 같은 호출을 `modelRoles.crossReviewOpenAI` 모델이 답합니다. agy는 호출당 240초, 라운드당 300초까지만 쓰며 기존 검토자에게 300초를 남기지 못하면 시작하지 않습니다. 이 줄을 지우면 기존 검토자만 답합니다.
+
 발주 브리프에 이 세션에서 발급된 id를 쓰는 `PLAN_RECORD: <id>`나 `PLAN_EXEMPT: <사유>`가 있으면 통과합니다. 계획은 참고용이며 브리프, 소유 경로, 모델과 예산을 바꾸지 않습니다. 계획은 최대 120초이며 이를 위해 도구 호출 가드의 상한인 `extensionHandlers.toolCallTimeoutMs`를 150초로 둡니다.
 
 ## AI 슬롭 게이트 `slop_check`

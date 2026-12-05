@@ -2751,8 +2751,12 @@ async function collectNamedChanges(exec: Exec, git: string, root: string, cwd: s
   return out;
 }
 
-export interface ReviewerCompletion { model: string; text: string; usage?: CrossReviewUsage; effort?: Effort; attemptId?: string }
+/** 이 자리의 먼저 묻는 엔진(agy)이 답하지 못해 기존 reviewer가 답한 호출의 표시. kind는 agy의 실패 종류, `invalid`(답이 검증되지 않음), `skipped`(시작하지 않음)다. */
+export interface ReviewerFallback { model: string; kind: string; detail?: string }
+export interface ReviewerCompletion { model: string; text: string; usage?: CrossReviewUsage; effort?: Effort; attemptId?: string; fallback?: ReviewerFallback }
 export class ReviewerCallError extends Error {
+  /** Set when the existing reviewer failed after the first engine had already handed the call over. */
+  fallback?: ReviewerFallback;
   /** A partial response is kept as evidence, never treated as a usable review. */
   constructor(message: string, readonly model: string, readonly partial?: string, options?: ErrorOptions, readonly usage?: CrossReviewUsage, readonly effort?: Effort, readonly attemptId?: string) {
     super(message, options);
@@ -2777,14 +2781,16 @@ export interface ReviewDeps {
   snapshotRoot: string;
   /** Production callers bind continuation locks to the shared ledger, not the snapshot location. */
   reviewLedgerPath?: string;
-  /** reviewer 한 명을 부른다. 실패는 ReviewerCallError(model 포함)로 던진다. */
-  complete(lane: Lane, prompt: string, signal: AbortSignal, effort?: Effort): Promise<ReviewerCompletion>;
+  /** reviewer 한 명을 부른다. 실패는 ReviewerCallError(model 포함)로 던진다. deadline은 이 라운드의 호출이 끊기는 시각(epoch ms)이다. */
+  complete(lane: Lane, prompt: string, signal: AbortSignal, effort?: Effort, deadline?: number): Promise<ReviewerCompletion>;
   /** Resolve once per lane; execution must use the same configuration that was fingerprinted. */
   prepareReviewer?(lane: Lane, effort: Effort | undefined): Promise<{
     model: string;
+    /** The engine asked before `model` for this seat, when one is configured. Its saved answers are reusable like `model`'s. */
+    first?: string;
     fingerprint: string;
     effort?: Effort;
-    complete(prompt: string, signal: AbortSignal): Promise<ReviewerCompletion>;
+    complete(prompt: string, signal: AbortSignal, deadline?: number): Promise<ReviewerCompletion>;
   }>;
   /** Extra active review policy outside the installed review rules, when present. */
   policyFingerprint?(): string | undefined;
@@ -2824,7 +2830,8 @@ export interface ReviewResult {
   carriedFrom?: string;
   reviewId: string;
   round: number;
-  reviewers: (Pick<CrossReviewReviewer, "model" | "status" | "raw" | "rawFile" | "error"> & { family: Lane; elapsedSec: number; rawChars?: number })[];
+  /** engines: 한 라운드의 배치를 서로 다른 엔진이 답했을 때만, 답한 엔진 전부(배치 순). model은 첫 배치의 엔진이다. */
+  reviewers: (Pick<CrossReviewReviewer, "model" | "status" | "raw" | "rawFile" | "error"> & { family: Lane; elapsedSec: number; rawChars?: number; engines?: string[] })[];
   parts: ReviewPartResult[];
   retryOf?: string;
   /** Late findings from historical ledgers still have to be closed. */
@@ -2889,6 +2896,8 @@ type ReviewPartResult = {
   notCalled?: true;
   /** Absolute provider retry deadline (milliseconds since epoch), if announced. */
   retryAfter?: number;
+  /** The first engine did not answer this batch, so `model` (the existing reviewer) was called. */
+  fallback?: ReviewerFallback;
 };
 type RecordedPart = ReviewPartResult & { answerHash?: string };
 type RetryAttempt = {
@@ -3469,12 +3478,12 @@ function partFile(dir: string, family: Lane, part: number): string {
   return join(dir, `answer-${family}-${part + 1}.txt`);
 }
 
-function reusedAnswer(record: CheckedRecord, family: Lane, part: number, model: string): string | undefined {
+function reusedAnswer(record: CheckedRecord, family: Lane, part: number, models: readonly (string | undefined)[]): { model: string; text: string } | undefined {
   const found = record.parts?.find((item) => item.family === family && item.batch === part + 1);
-  if (found?.status !== "ok" || found.model !== model || !found.answerHash) return;
+  if (found?.status !== "ok" || !models.includes(found.model) || !found.answerHash) return;
   try {
     const text = readFileSync(partFile(record.snapshotDir, family, part), "utf8");
-    if (digest(text) === found.answerHash) return text;
+    if (digest(text) === found.answerHash) return { model: found.model, text };
   } catch { /* A missing or damaged answer is called again. */ }
 }
 
@@ -5209,7 +5218,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const reusable = samePlan && sameSession && !mixedHandoff ? failed : undefined;
   const unit = workUnitReviews(records, [requestedId, ...(supersedes ?? []).map(row => row.reviewId)].filter((id): id is string => !!id), { root, paths: allPaths });
   const savedAnswers = prepared.map((config, index) => prompts.map((_, part) => reusable && config.reviewer && !signal.aborted
-    ? reusedAnswer(reusable, families[index]!, part, config.reviewer.model) : undefined));
+    ? reusedAnswer(reusable, families[index]!, part, [config.reviewer.model, config.reviewer.first]) : undefined));
   const planned = savedAnswers.reduce((sum, lane, index) => sum + ("error" in prepared[index]! ? 0 : lane.filter(text => text === undefined).length), 0);
   const spent = unitSpent(unit, !probeRound, planned);
   if (spent) throw new CrossReviewRefusal(`HOLD: ${spent} ${HOLD_STEP}`);
@@ -5231,7 +5240,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const report = () => deps.onProgress?.({ round, reviewers: progress.map((item) => ({ ...item })), text: describeProgress(round, progress) });
   report();
   const remainingMs = Math.max(0, Math.floor((MAX_WORK_UNIT_REVIEW_SECONDS - unit.seconds) * 1000));
-  const callSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.min(REVIEW_TIMEOUT_MS, remainingMs))]);
+  const callWindowMs = Math.min(REVIEW_TIMEOUT_MS, remainingMs);
+  const callDeadline = Date.now() + callWindowMs;
+  const callSignal = AbortSignal.any([signal, AbortSignal.timeout(callWindowMs)]);
   const runs = families.map(async (family, index) => {
     const started = Date.now();
     let usage: CrossReviewUsage | undefined;
@@ -5267,9 +5278,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
         const answer = saved === undefined
           ? await beforeModelAbort(callSignal, () => {
             startedCall = true;
-            return config.reviewer ? config.reviewer.complete(prompt, callSignal) : deps.complete(family, prompt, callSignal, roundEffort);
+            return config.reviewer ? config.reviewer.complete(prompt, callSignal, callDeadline) : deps.complete(family, prompt, callSignal, roundEffort, callDeadline);
           })
-          : { model: config.reviewer!.model, text: saved, effort: config.reviewer!.effort };
+          : { model: saved.model, text: saved.text, ...(saved.model === config.reviewer!.model ? { effort: config.reviewer!.effort } : {}) } as ReviewerCompletion;
         addUsage(answer.usage, answer.attemptId);
         efforts[part] = answer.effort ?? null;
         const parsed = parseReviewerOutput(answer.text);
@@ -5279,7 +5290,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
           for (const id of required) if (!parsed.verdicts.some(verdict => verdict.id === id))
             parsed.verdicts.push({ id, verdict: "unresolved", why: "No verification verdict in the assigned batch." });
         }
-        return { meta: { family, batch, model: answer.model, status: parsed.ok ? "ok" : "unparsable", reused: saved !== undefined } satisfies ReviewPartResult, text: answer.text, parsed };
+        return { meta: { family, batch, model: answer.model, status: parsed.ok ? "ok" : "unparsable", reused: saved !== undefined, ...(answer.fallback ? { fallback: answer.fallback } : {}) } satisfies ReviewPartResult, text: answer.text, parsed };
       } catch (error) {
         const called = error instanceof ReviewerCallError ? error : undefined;
         addUsage(called?.usage, called?.attemptId);
@@ -5289,7 +5300,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
         const limit = !signal.aborted && await isReviewerLimit(error);
         const retryAfter = limit ? reviewerRetryDeadline(error, message, observedAt) : undefined;
         return {
-          meta: { family, batch, model: called?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, ...(!startedCall ? { notCalled: true as const } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}) } satisfies ReviewPartResult,
+          meta: { family, batch, model: called?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, ...(!startedCall ? { notCalled: true as const } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}), ...(called?.fallback ? { fallback: called.fallback } : {}) } satisfies ReviewPartResult,
           text: called?.partial ?? "", error: message, limit,
         };
       }
@@ -5436,11 +5447,15 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const duplicates = record.findings.filter((finding) => finding.duplicateOf).map(({ id, duplicateOf }) => `${id}=${duplicateOf}`);
   return {
     action,
-    reviewId, round, reviewers: reviewers.map((reviewer) => ({
-      family: reviewer.family, model: reviewer.model, status: reviewer.status, elapsedSec: Math.round(reviewer.elapsedMs / 1000),
-      ...(reviewer.raw !== undefined ? { raw: reviewer.raw.slice(0, RESULT_EXCERPT_CHARS), rawChars: rawChars[reviewer.family], rawFile: reviewer.rawFile } : {}),
-      ...(reviewer.error ? { error: reviewer.error } : {}),
-    })),
+    reviewId, round, reviewers: reviewers.map((reviewer, index) => {
+      const engines = [...new Set(settled[index]!.results.flatMap(({ meta }) => meta.status === "ok" ? [meta.model] : []))];
+      return {
+        family: reviewer.family, model: reviewer.model, status: reviewer.status, elapsedSec: Math.round(reviewer.elapsedMs / 1000),
+        ...(engines.length > 1 ? { engines } : {}),
+        ...(reviewer.raw !== undefined ? { raw: reviewer.raw.slice(0, RESULT_EXCERPT_CHARS), rawChars: rawChars[reviewer.family], rawFile: reviewer.rawFile } : {}),
+        ...(reviewer.error ? { error: reviewer.error } : {}),
+      };
+    }),
     parts: partsResult.map(({ meta }) => meta), ...(retry ? { retryOf: requestedId } : {}),
     ...(earlierAdvisoryFindings.length > 0 ? { earlierAdvisoryFindings } : {}),
     triggers: record.triggers, highRisk: record.highRisk, findings: record.findings, skipped, redacted,
