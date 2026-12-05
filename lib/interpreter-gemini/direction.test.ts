@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { GeminiDirection, type GeminiTurn } from "./direction";
 import { MissedGeminiTranslations } from "@/components/translator/gemini-missed";
 
 const audio = { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: btoa("\0\x10\0\x20") } }] } };
+const noop = () => {};
+const original = (text: string, languageCode = "ko-KR") => ({ inputTranscription: { text, languageCode } });
 
 test("plays before ASR, skips silence, and keeps the transcript if voice is off", () => {
   const rows: GeminiTurn[] = [];
   const played: number[][] = [];
-  const direction = new GeminiDirection(() => 1, (turn) => rows.push(turn), (pcm) => played.push([...pcm]));
+  const direction = new GeminiDirection("ko", () => 1, (turn) => rows.push(turn), (pcm) => played.push([...pcm]), noop);
   direction.receive(audio, true, 50); // This socket has not heard speech.
   expect(played).toEqual([]);
   direction.sentAudio(100, false); // A quiet clip still plays on provider evidence, before ASR.
@@ -30,7 +30,7 @@ test("clearing discards the old result rather than rendering its tail again", ()
   let id = 0;
   const rows: GeminiTurn[] = [];
   const played: Int16Array[] = [];
-  const direction = new GeminiDirection(() => ++id, (turn) => rows.push(turn), (pcm) => played.push(pcm));
+  const direction = new GeminiDirection("ko", () => ++id, (turn) => rows.push(turn), (pcm) => played.push(pcm), noop);
   direction.sentAudio(100, true);
   direction.clear();
   direction.receive({ ...audio, inputTranscription: { text: "오래된 말" } }, true, 200);
@@ -39,7 +39,7 @@ test("clearing discards the old result rather than rendering its tail again", ()
   direction.sentAudio(3200, true);
   direction.receive({ ...audio, inputTranscription: { text: "새 말" } }, true, 3300);
   direction.finish(true);
-  expect(rows.at(-1)).toMatchObject({ id: 2, input: "새 말", final: true });
+  expect(rows.at(-1)).toMatchObject({ id: 1, input: "새 말", final: true });
   expect(played).toHaveLength(1);
 });
 
@@ -48,60 +48,73 @@ test("provider text separates late output and a new quiet utterance across final
   const fallback = Promise.withResolvers<string>();
   const rows = new Map<number, { turn: GeminiTurn; output: string }>();
   let id = 0;
-  const channel = new GeminiDirection(() => ++id, (turn) => misses.update(String(turn.id), turn,
-    (output) => { rows.set(turn.id, { turn, output }); }, () => fallback.promise), () => {});
+  const channel = new GeminiDirection("ko", () => ++id, (turn) => misses.update(String(turn.id), turn,
+    (output) => { rows.set(turn.id, { turn, output }); }, () => fallback.promise), noop, noop);
   const quietRows: GeminiTurn[] = [];
   let quietId = 0;
-  const quiet = new GeminiDirection(() => ++quietId, (turn) => quietRows.push(turn), () => {});
+  const quiet = new GeminiDirection("ko", () => ++quietId, (turn) => quietRows.push(turn), noop, noop);
   const delayedRows: GeminiTurn[] = [];
   let delayedId = 0;
-  const delayed = new GeminiDirection(() => ++delayedId, (turn) => delayedRows.push(turn), () => {});
+  const delayed = new GeminiDirection("ko", () => ++delayedId, (turn) => delayedRows.push(turn), noop, noop);
+  const standbyRows = new Map<number, GeminiTurn>();
+  let standbyId = 0;
+  const standby = new GeminiDirection("ja", () => ++standbyId, (turn) => standbyRows.set(turn.id, turn), noop, noop);
   try {
     channel.sentAudio(100, true);
-    channel.receive({ inputTranscription: { text: "이거 하나에 얼마예요?" } }, false, 200);
+    channel.receive(original("이거 하나에 얼마예요?"), false, 200);
     quiet.sentAudio(100, true);
     quiet.receive({ inputTranscription: { text: "안녕하세요." }, outputTranscription: { text: "こんにちは。" } }, false, 200);
     delayed.sentAudio(100, true);
     delayed.receive({ outputTranscription: { text: "おはよう。" } }, false, 200);
+    standby.sentAudio(100, true); // First acoustic segment produced nothing on this standby socket.
     await Bun.sleep(3100);
     expect(rows.get(1)?.turn.final).toBe(true);
     expect(quietRows.at(-1)?.final).toBe(true);
 
     channel.sentAudio(3400, true);
     channel.receive({ outputTranscription: { text: "これは一ついくらですか？" } }, false, 3500);
-    channel.receive({ inputTranscription: { text: "물 두 잔 주세요." } }, false, 3550);
+    channel.receive(original("물 두 잔 주세요."), false, 3550);
     fallback.resolve("discard the old fallback");
     await fallback.promise;
     expect(rows.get(1)?.output).toBe("これは一ついくらですか？");
-    expect(rows.get(2)?.turn).toEqual({ id: 2, input: "물 두 잔 주세요.", output: "", startedAt: 3400, final: false });
+    expect(rows.has(2)).toBe(false);
+    channel.finish(true);
+    expect(rows.get(2)?.turn).toMatchObject({ id: 2, input: "물 두 잔 주세요.", fallbackInput: "물 두 잔 주세요.", output: "", startedAt: 3400, final: true });
 
     quiet.sentAudio(3400, false);
-    quiet.receive({ inputTranscription: { text: "잘 가세요." } }, false, 3500);
+    quiet.receive(original("잘 가세요."), false, 3500);
     quiet.finish(true);
-    expect(quietRows.at(-1)).toEqual({ id: 2, input: "잘 가세요.", output: "", startedAt: 3500, final: true });
+    expect(quietRows.at(-1)).toEqual({ id: 2, input: "잘 가세요.", fallbackInput: "잘 가세요.", output: "", startedAt: 3400, final: true });
     expect(quietRows.findLast((row) => row.id === 1)?.output).toBe("こんにちは。");
 
     delayed.receive({ inputTranscription: { text: "좋은 아침." } }, false, 3500);
+    standby.sentAudio(3400, true);
+    standby.receive({ outputTranscription: { text: "물 주세요." } }, false, 3450);
+    expect([...standbyRows.values()]).toEqual([{ id: 1, input: "", output: "물 주세요.", startedAt: 3400, final: false }]);
+    standby.receive({ ...original("水をください。", "ja-JP"), turnComplete: true }, false, 3500);
+    expect([...standbyRows.values()]).toEqual([{ id: 1, input: "水をください。", output: "물 주세요.", startedAt: 3400, final: true }]);
     delayed.finish(true);
     expect(delayedRows.at(-1)).toEqual({ id: 1, input: "좋은 아침.", output: "おはよう。", startedAt: 100, final: true });
   } finally {
     channel.finish(false);
     quiet.finish(false);
     delayed.finish(false);
+    standby.finish(false);
   }
 });
 
 test("new audio and provider completion keep an output-first second turn apart", () => {
   const rows = new Map<number, GeminiTurn>();
   let id = 0;
-  const direction = new GeminiDirection(() => ++id, (turn) => rows.set(turn.id, turn), () => {});
+  const direction = new GeminiDirection("ko", () => ++id, (turn) => rows.set(turn.id, turn), noop, noop);
   try {
     direction.sentAudio(100, true);
     direction.receive({ inputTranscription: { text: "안녕." }, outputTranscription: { text: "こんにちは。" }, turnComplete: true }, false, 200);
     direction.sentAudio(400, true); // An isolated cough, with no provider transcript.
     direction.sentAudio(4000, true);
-    direction.receive({ outputTranscription: { text: "さようなら。" } }, false, 4050);
-    direction.receive({ inputTranscription: { text: "잘 가." }, turnComplete: true }, false, 4100);
+    direction.sentAudio(4500, true); // Pause before the provider sends a delta; keep the first onset.
+    direction.receive({ outputTranscription: { text: "さようなら。" } }, false, 4550);
+    direction.receive({ inputTranscription: { text: "잘 가." }, turnComplete: true }, false, 4600);
     expect([...rows.values()]).toEqual([
       { id: 1, input: "안녕.", output: "こんにちは。", startedAt: 100, final: true },
       { id: 2, input: "잘 가.", output: "さようなら。", startedAt: 4000, final: true },
@@ -109,24 +122,41 @@ test("new audio and provider completion keep an output-first second turn apart",
   } finally { direction.finish(false); }
 });
 
-test("real worklet discards a partial old chunk before acknowledging the switch", () => {
-  let Capture!: new (options: { processorOptions: { chunkSamples: number } }) => {
-    port: { onmessage(event: { data: { epoch: number } }): void };
-    process(inputs: Float32Array[][]): boolean;
-  };
-  const messages: (number | number[])[] = [];
-  runInNewContext(readFileSync(new URL("../../public/interpreter-draft/capture.js", import.meta.url), "utf8"), {
-    AudioWorkletProcessor: class {
-      port = { postMessage: (message: number | ArrayBuffer) =>
-        messages.push(typeof message === "number" ? message : [...new Int16Array(message)]) };
-    },
-    registerProcessor: (_: string, capture: typeof Capture) => { Capture = capture; },
-  });
-  const worklet = new Capture({ processorOptions: { chunkSamples: 4 } });
-  worklet.process([[Float32Array.of(0.5, 0.5)]]);
-  expect(messages).toEqual([]);
-  worklet.port.onmessage({ data: { epoch: 1 } });
-  expect(messages).toEqual([1]);
-  worklet.process([[Float32Array.of(-0.25, -0.25, -0.25, -0.25)]]);
-  expect(messages).toEqual([1, [-8192, -8192, -8192, -8192]]);
+test("drops English ASR from the KO to VI original without dropping Vietnamese output", () => {
+  const rows: GeminiTurn[] = [];
+  const direction = new GeminiDirection("ko", () => 1, (turn) => rows.push(turn), noop, noop);
+  direction.sentAudio(100, true);
+  direction.receive(original("what she told me about", "en-US"), false, 150);
+  expect(rows).toEqual([]);
+  direction.receive({ ...original("안녕하세요"), outputTranscription: { text: "Xin chào.", languageCode: "vi" } }, false, 180);
+  direction.receive(original("So, we're going to do this.", "en"), false, 190);
+  direction.receive({ inputTranscription: { text: "!" } }, false, 195);
+  direction.finish(true);
+  expect(rows.at(-1)).toEqual({ id: 1, startedAt: 100, input: "안녕하세요!", output: "Xin chào.", final: true });
+  expect(rows.every(({ input }) => !/[a-z]/i.test(input))).toBe(true);
+});
+
+test("an untranslated turn falls back only on source-tagged text, never untagged or off-pair ASR", () => {
+  const rows: GeminiTurn[] = [];
+  const direction = new GeminiDirection("ko", () => 1, (turn) => rows.push(turn), noop, noop);
+  direction.sentAudio(100, true);
+  direction.receive(original("what", "en"), false, 150);
+  direction.receive({ inputTranscription: { text: "unlabelled" } }, false, 160);
+  direction.finish(true);
+  expect(rows).toEqual([]);
+  direction.sentAudio(200, true);
+  direction.receive(original("얼마예요?"), false, 210);
+  direction.receive({ inputTranscription: { text: "unlabelled" } }, false, 220);
+  direction.finish(true);
+  expect(rows).toEqual([{ id: 1, startedAt: 200, input: "얼마예요?", fallbackInput: "얼마예요?", output: "", final: true }]);
+});
+
+test("late source ASR updates the same final fallback turn when there is no fresh audio", () => {
+  const rows: GeminiTurn[] = [];
+  const direction = new GeminiDirection("ko", () => 1, (turn) => rows.push(turn), noop, noop);
+  direction.sentAudio(100, true);
+  direction.receive({ ...original("물"), turnComplete: true }, false, 200);
+  direction.receive(original(" 주세요"), false, 300);
+  direction.finish(true);
+  expect(rows.map(({ id, fallbackInput, final }) => [id, fallbackInput, final])).toEqual([[1, "물", true], [1, "물 주세요", true]]);
 });

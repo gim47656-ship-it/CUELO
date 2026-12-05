@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const root = import.meta.dir + '/..';
 const rate = 16000;
 const leadMs = 10000;
-const gapMs = 1050;
+const gapMs = 4600; // Leave room for the first translation and the speaker-to-mic echo tail.
 const silence = (ms) => Buffer.alloc(rate * ms / 500);
 const clips = [['ko', '이거 하나에 얼마예요?'], ['ja', 'お水を二杯ください。']];
 const marker = 'GEMINI_SMOKE_JSON ';
@@ -64,14 +64,8 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
   const page = (await task.pages())[0];
   const engine = 'select:has(option[value="fast"])';
   const call = '.translator-call-button';
-  const button = (side) => `button[data-speaker="${side}"]`;
-  const pressed = () => page.evaluate(() => [...document.querySelectorAll('button[data-speaker]')].map((node) => [node.dataset.speaker, node.getAttribute('aria-pressed')]));
   const check = (condition, why) => { if (!condition) throw Error(why); };
-  const select = (side) => page.click(button(side), { label: `Select speaker ${side}` });
-  const expectSpeaker = async (side) => {
-    const actual = await pressed();
-    check(JSON.stringify(actual) === JSON.stringify([['me', String(side === 'me')], ['them', String(side === 'them')]]), `expected only ${side} pressed`);
-  };
+  const speakersHidden = () => page.evaluate(() => !document.querySelector('button[data-speaker]'));
   let step = 'mount translator';
   let result;
   try {
@@ -81,14 +75,14 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
     { url, nonce }), 'did not reach the owned fixture');
     await page.waitForFunction(() => !!document.querySelector('.translator-call-button:not(:disabled)'), undefined, { timeout: 9000 });
     await page.evaluate(() => {
-      const trace = window.__geminiFastSmoke = { audio: [], turn: [], acks: [], playback: [], tracks: [] };
+      const trace = window.__geminiFastSmoke = { audio: [], turn: [], acks: [], playback: [], feedback: [], tracks: [] };
       const media = navigator.mediaDevices;
       const open = media.getUserMedia.bind(media);
       const permission = new Promise((resolve) => { trace.releaseMic = resolve; });
       media.getUserMedia = async (constraints) => {
         await permission;
         trace.micAt = performance.now();
-        // A digital file has no acoustic echo. Keep Chromium's voice DSP from altering the fixture.
+        // Test the app's echo guard independently of Chromium's voice DSP.
         const stream = await open({ ...constraints, audio: {
           ...constraints.audio, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
         } });
@@ -101,13 +95,28 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
         ? Promise.resolve(new Response(null, { status: 403 })) : request(...args);
       const connect = AudioNode.prototype.connect;
       const outputTaps = new WeakMap();
+      let feedbackDelay;
+      let feedbackTap;
       AudioNode.prototype.connect = function (destination, ...args) {
         const result = connect.call(this, destination, ...args);
+        if (this instanceof MediaStreamAudioSourceNode && destination instanceof AudioWorkletNode && destination.numberOfInputs === 2) {
+          const context = this.context;
+          feedbackDelay = context.createDelay();
+          feedbackDelay.delayTime.value = 0.08;
+          const gain = context.createGain();
+          gain.gain.value = 0.65;
+          feedbackTap = context.createAnalyser();
+          feedbackTap.fftSize = 512;
+          connect.call(feedbackDelay, gain);
+          connect.call(gain, feedbackTap);
+          connect.call(gain, destination, 0, 0); // mix actual rendered translation into the mic input
+        }
         if (this instanceof AudioBufferSourceNode && destination === this.context.destination) {
           const tap = this.context.createAnalyser();
           tap.fftSize = 512;
           connect.call(this, tap);
           outputTaps.set(this, tap);
+          if (feedbackDelay) connect.call(this, feedbackDelay);
         }
         return result;
       };
@@ -132,6 +141,14 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
             else requestAnimationFrame(observe);
           };
           requestAnimationFrame(observe);
+          const feedback = () => {
+            if (!feedbackTap || this.context.state !== 'running' || this.context.currentTime > end + 0.08) return;
+            if (this.context.currentTime < (args[0] ?? 0) + 0.08) { requestAnimationFrame(feedback); return; }
+            feedbackTap.getFloatTimeDomainData(samples);
+            if (samples.some((sample) => Math.abs(sample) > 0.02)) trace.feedback.push({ target, at: performance.now() });
+            else requestAnimationFrame(feedback);
+          };
+          requestAnimationFrame(feedback);
         }
         return result;
       };
@@ -146,7 +163,7 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
             if (event.setupComplete) trace.acks.push(this.target);
             const content = event.serverContent;
             for (const [kind, transcript] of [['input', content?.inputTranscription], ['output', content?.outputTranscription]]) {
-              if (transcript?.text?.trim()) trace.turn.push({ target: this.target, kind, text: transcript.text, language: transcript.languageCode });
+              if (transcript?.text?.trim()) trace.turn.push({ target: this.target, kind, text: transcript.text, language: transcript.languageCode, at: performance.now() });
             }
           });
         }
@@ -155,7 +172,7 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
             const frame = JSON.parse(data);
             if (frame.setup) this.target = frame.setup.generationConfig.translationConfig.targetLanguageCode;
             const pcm = frame.realtimeInput?.audio?.data;
-            if (pcm && /[^A=]/.test(pcm)) trace.audio.push({ target: this.target, at: performance.now() });
+            if (pcm && /[^A=]/.test(pcm)) trace.audio.push({ target: this.target, at: performance.now(), pcm });
           }
           return super.send(data);
         }
@@ -166,7 +183,7 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
     for (const value of ['voice', 'codex', 'fast']) {
       await page.selectOption(engine, { value });
       check(await page.evaluate((sel) => document.querySelector(sel)?.value, engine) === value, `engine did not switch to ${value}`);
-      check((await pressed()).length === 0, `speaker buttons shown before a live ${value} call`);
+      check(await speakersHidden(), `speaker buttons shown before a live ${value} call`);
     }
     await page.selectOption('.translator-languages label:first-child select', { value: 'ko' });
     await page.selectOption('.translator-languages label:last-child select', { value: 'ja' });
@@ -179,64 +196,83 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
     step = 'press Start and observe connecting';
     await page.click(call, { label: 'Start fast interpretation' });
     await page.waitForSelector('.translator-status[data-phase="connecting"]', { timeout: 4000 });
-    check((await pressed()).length === 0, 'speaker buttons shown while connecting');
+    check(await speakersHidden(), 'speaker buttons shown while connecting');
     step = 'release fake mic and connect';
     await page.evaluate(() => window.__geminiFastSmoke.releaseMic());
-    await page.waitForFunction(() => !!document.querySelector('button[data-speaker]') || !!document.querySelector('.translator-status[data-phase="error"]'), undefined, { timeout: 12000 });
+    await page.waitForFunction(() => ['listening', 'error'].includes(document.querySelector('.translator-status')?.dataset.phase), undefined, { timeout: 12000 });
     check(await page.evaluate(() => document.querySelector('.translator-status')?.dataset.phase) === 'listening', 'Gemini did not go live');
-    await expectSpeaker('me');
+    check(await speakersHidden(), 'speaker buttons shown during fast interpretation');
     check(await page.evaluate(() => performance.now() - window.__geminiFastSmoke.micAt) < leadMs - 450, 'Gemini connected too late for the file-mic preroll');
-    step = 'switch from real Me to Them control between clips';
+    step = 'listen to Korean and Japanese without switching anything';
     await page.waitForFunction(() => window.__geminiFastSmoke.audio.length > 0, undefined, { timeout: 14000 });
-    await page.waitForFunction((duration) => {
-      const trace = window.__geminiFastSmoke;
-      return performance.now() >= trace.audio[0].at + duration + 260;
-    }, durations[0], { timeout: 4500 });
-    const switchAt = await page.evaluate(() => performance.now());
-    await select('them'); await expectSpeaker('them');
-    await page.evaluate((at) => { window.__geminiFastSmoke.switchAt = at; }, switchAt);
     step = 'wait for real translated transcript and playback';
     await page.waitForFunction(`(() => {
       const trace = window.__geminiFastSmoke;
       const text = (side) => [...document.querySelectorAll('.translator-entry[data-side="' + side + '"] .translator-translation')]
         .map((x) => x.textContent).join('');
       return (${matchesClips})(text('me'), text('them')) &&
-        ['ja', 'ko'].every((l) => trace.playback.some((x) => x.target === l));
-    })()`, undefined, { timeout: 10000 });
-    step = 'verify routing on both live sockets';
-    result = await page.evaluate(() => {
+        ['ja', 'ko'].every((l) => trace.playback.some((x) => x.target === l) && trace.feedback.some((x) => x.target === l));
+    })()`, undefined, { timeout: 16000 });
+    await page.waitForFunction(() => {
       const trace = window.__geminiFastSmoke;
-      const framesByClip = [trace.audio.filter(({ at }) => at < trace.switchAt), trace.audio.filter(({ at }) => at >= trace.switchAt)];
+      const latest = Math.max(...trace.feedback.map((x) => x.at), ...trace.turn.map((x) => x.at));
+      return performance.now() - latest > 3500;
+    }, undefined, { timeout: 8500 });
+    step = 'verify routing on both live sockets';
+    result = await page.evaluate(({ durations, gapMs }) => {
+      const trace = window.__geminiFastSmoke;
+      const first = trace.audio[0].at;
+      const expected = [first, first + durations[0] + gapMs];
+      const inUtterance = ({ at }, i) => at >= expected[i] - 300 && at <= expected[i] + durations[i] + 300;
+      const framesByClip = expected.map((_, i) => trace.audio.filter((packet) => inUtterance(packet, i)));
       const gap = (framesByClip[1][0]?.at ?? 0) - (framesByClip[0].at(-1)?.at ?? 0);
       const languageCodes = (packets) => [...new Set(packets.map((x) => x.language?.toLowerCase().split('-')[0]))];
       return {
         acks: trace.acks.sort(), observedPacketGapMs: Math.round(gap),
+        residualFrames: trace.audio.filter((packet) => !expected.some((_, i) => inUtterance(packet, i))).length,
+        bubbles: [...document.querySelectorAll('.translator-entry')].map((row) => ({
+          side: row.dataset.side, original: row.querySelector('.translator-original')?.textContent,
+          translation: row.querySelector('.translator-translation')?.textContent, busy: row.getAttribute('aria-busy'),
+        })),
         directions: ['ja', 'ko'].map((target, i) => {
           const frames = framesByClip[i];
           const wire = (kind) => trace.turn.filter((x) => x.target === target && x.kind === kind);
-          const audio = trace.playback.find((x) => x.target === target);
-          return { target, input: wire('input').map((x) => x.text).join(''), output: wire('output').map((x) => x.text).join(''),
-            inputLanguages: languageCodes(wire('input')), outputLanguages: languageCodes(wire('output')),
-            frames: frames.filter((x) => x.target === target).length, wrongFrames: frames.filter((x) => x.target !== target).length,
+          const belongsToClip = (x) => x.at >= frames[0]?.at &&
+            (i === 1 || x.at < framesByClip[1][0]?.at);
+          const output = wire('output').filter(belongsToClip);
+          const audio = trace.playback.find((x) => x.target === target && belongsToClip(x));
+          const stream = (language) => frames.filter((x) => x.target === language).map((x) => x.pcm);
+          return { target, input: wire('input').map((x) => x.text).join(''), output: output.map((x) => x.text).join(''),
+            inputLanguages: languageCodes(wire('input')), outputLanguages: languageCodes(output),
+            rejectedProviderOutput: wire('output').filter((x) => !belongsToClip(x)).map((x) => x.text).join(''),
+            unexpectedPlayback: trace.playback.filter((x) => x.target === target && !belongsToClip(x)).length,
+            frames: frames.length / 2, fanoutMatches: JSON.stringify(stream('ja')) === JSON.stringify(stream('ko')),
+            feedbackSamples: trace.feedback.filter((x) => x.target === target).length,
+            firstTextMs: output.length ? Math.round(output[0].at - frames[0].at) : null,
             firstPlaybackMs: audio && frames.length ? Math.round(audio.at - frames[0].at) : null };
         }),
       };
-    });
+    }, { durations, gapMs });
     check(JSON.stringify(result.acks) === '["ja","ko"]', 'expected two real Gemini setup acknowledgements');
-    check(result.observedPacketGapMs >= 650 && result.observedPacketGapMs <= 1900, 'incorrect clip gap on wire');
+    check(Math.abs(result.observedPacketGapMs - gapMs) < 550, 'incorrect clip gap on wire');
+    check(result.bubbles.map((row) => row.side).join() === 'me,them' && result.bubbles.every((row) => !row.busy),
+      'incorrect bubble count, order or settlement');
+    check(matchesClips(result.bubbles[0].translation, result.bubbles[1].translation), 'incorrect translation in separated bubbles');
     for (const direction of result.directions) {
       const source = direction.target === 'ko' ? 'ja' : 'ko';
-      check(direction.frames >= 10 && direction.wrongFrames === 0, `incorrect ${source} mic routing`);
+      check(direction.frames >= 10 && direction.fanoutMatches, `incorrect ${source} mic fanout`);
+      check(direction.feedbackSamples > 0, `missing ${source} mic feedback`);
+      check(direction.unexpectedPlayback === 0, `incorrect ${source} same-language playback`);
       // Input ASR may tag stray noise (e.g. "You" as en); require the source language, and target-only output.
       check(direction.inputLanguages.includes(source) && direction.outputLanguages.join() === direction.target, `incorrect ${source} provider transcript languages`);
       check(direction.firstPlaybackMs !== null && direction.firstPlaybackMs >= 0, `missing ${direction.target} playback`);
     }
     check(matchesClips(result.directions[0].output, result.directions[1].output), 'incorrect meaning in Gemini output');
-    await select('me'); await expectSpeaker('me');
+    check(await speakersHidden(), 'speaker buttons shown after both utterances');
     step = 'stop, check released mic and hidden controls';
     await page.click(call, { label: 'Stop fast interpretation' });
     await page.waitForFunction(() => window.__geminiFastSmoke.tracks.length === 1 && window.__geminiFastSmoke.tracks.every((track) => track.readyState === 'ended'), undefined, { timeout: 3000 });
-    check((await pressed()).length === 0, 'speaker buttons shown after Stop');
+    check(await speakersHidden(), 'speaker buttons shown after Stop');
     step = 'verify live voice and Codex hide speaker buttons (local protocol fixtures)';
     await page.evaluate(() => {
       window.fetch = (url, ...args) => {
@@ -272,17 +308,17 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
       step = `wait for ${value} live (local protocol)`;
       await page.click(call, { label: `Start ${value} with local protocol fixture` });
       await page.waitForSelector('.translator-status[data-phase="listening"]', { timeout: 5000 });
-      check((await pressed()).length === 0, `speaker buttons shown during live ${value}`);
+      check(await speakersHidden(), `speaker buttons shown during live ${value}`);
       step = `stop ${value} (local protocol)`;
       await page.click(call, { label: `Stop ${value} interpreter` });
       await page.waitForFunction(() => document.querySelector('.translator-call-button')?.getAttribute('aria-pressed') === 'false',
       undefined, { timeout: 3500 });
     }
-    console.log(marker + JSON.stringify({ ok: true, pair, hidden: ['voice live (local)', 'codex live (local)', 'fast idle', 'fast connecting', 'stopped'], gapMs, ...result, micReleased: true }));
+    console.log(marker + JSON.stringify({ ok: true, pair, hidden: ['voice live (local)', 'codex live (local)', 'fast idle', 'fast connecting', 'fast live', 'stopped'], gapMs, ...result, micReleased: true }));
   } catch (error) {
     // Never publish arbitrary tool or provider errors (they can contain a socket URL).
     const safe = error?.message;
-    const known = typeof safe === 'string' && /^(expected only|engine did not switch|speaker buttons shown|actual pair|Gemini did not go live|Gemini connected too late|speaker switch missed|expected two real|incorrect |missing ).*$/.test(safe);
+    const known = typeof safe === 'string' && /^(engine did not switch|speaker buttons shown|actual pair|Gemini did not go live|Gemini connected too late|expected two real|incorrect |missing ).*$/.test(safe);
     const diagnostic = await page.evaluate(() => {
       const t = window.__geminiFastSmoke;
       const group = (items, getKey) => items?.reduce((counts, item) => {
@@ -291,8 +327,8 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
         return counts;
       }, {});
       return { phase: document.querySelector('.translator-status')?.dataset.phase, acks: t?.acks,
-        frames: group(t?.audio, (item) => `${item.target}:${item.at < t.switchAt ? 'before' : 'after'}`),
-        playback: group(t?.playback, (item) => item.target),
+        frames: group(t?.audio, (item) => item.target),
+        playback: group(t?.playback, (item) => item.target), feedback: group(t?.feedback, (item) => item.target),
         texts: t?.turn.map(({ kind, target, text }) => `${target}/${kind}:${text}`).join(' ').slice(0, 400),
       };
     }).catch(() => undefined);

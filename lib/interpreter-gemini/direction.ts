@@ -1,6 +1,8 @@
+import { geminiLanguage } from "./protocol";
+
 export type GeminiSpeaker = "me" | "them";
 
-interface Transcription { text?: string }
+interface Transcription { text?: string; languageCode?: string }
 export interface GeminiContent {
   inputTranscription?: Transcription;
   outputTranscription?: Transcription;
@@ -13,6 +15,7 @@ export interface GeminiTurn {
   id: number;
   input: string;
   output: string;
+  fallbackInput?: string;
   startedAt: number;
   final: boolean;
 }
@@ -39,7 +42,7 @@ function decodeSpeech(data: string): Int16Array | undefined {
 
 const TRANSCRIPT_IDLE_MS = 3_000;
 
-/** Only this socket's speaker can own its output, even after the selected speaker changes. */
+/** One socket translates into one target. Its ASR can also hear the target language. */
 export class GeminiDirection {
   #turn: GeminiTurn | undefined;
   #nextOnset: number | undefined;
@@ -48,11 +51,15 @@ export class GeminiDirection {
   #quiet: ReturnType<typeof setTimeout> | undefined;
   #discard = false;
   #sent = false;
+  #confirmed = false;
+  #knownInput = "";
 
   constructor(
+    private source: string,
     private nextId: () => number,
     private update: (turn: GeminiTurn) => void,
     private play: (pcm: Int16Array) => void,
+    private startTranslation: () => void,
   ) {}
 
   #touch() {
@@ -62,17 +69,29 @@ export class GeminiDirection {
 
   #settle() {
     const turn = this.#turn;
+    clearTimeout(this.#quiet);
     if (!turn || turn.final) return;
     turn.final = true;
-    if (!this.#discard && (turn.input || turn.output)) this.update({ ...turn });
+    if (!this.#discard) this.#publish(turn);
+  }
+
+  #publish(turn: GeminiTurn) {
+    const input = this.#confirmed ? turn.input : this.#knownInput;
+    if (!input.trim() && !turn.output.trim()) return;
+    turn.id ||= this.nextId();
+    this.update(turn.final && !turn.output.trim() && this.#knownInput.trim()
+      ? { ...turn, input, fallbackInput: this.#knownInput }
+      : { ...turn, input });
   }
 
   #begin(now: number) {
-    this.#turn = { id: this.nextId(), startedAt: now, input: "", output: "", final: false };
+    this.#turn = { id: 0, startedAt: now, input: "", output: "", final: false };
     this.#nextOnset = undefined;
     this.#nextAudioAt = undefined;
     this.#providerComplete = false;
     this.#discard = false;
+    this.#confirmed = false;
+    this.#knownInput = "";
   }
 
   sentAudio(now: number, speaking: boolean) {
@@ -91,30 +110,43 @@ export class GeminiDirection {
 
   receive(content: GeminiContent, voice: boolean, now: number) {
     if (!this.#sent) return;
-    const input = content.inputTranscription?.text;
+    const transcript = content.inputTranscription;
+    // Only positively matched ASR can establish a source for the fallback. Untagged deltas
+    // may be displayed with a confirmed translation, but never used to choose a direction.
+    const isSource = !!transcript?.languageCode && geminiLanguage(transcript.languageCode) === this.source;
+    const input = isSource || !transcript?.languageCode ? transcript?.text : undefined;
     const output = content.outputTranscription?.text;
-    if (input?.trim() || output?.trim()) {
-      // ASR may lag its output or arrive late for the previous row. Without a new mic frame
-      // it belongs to that row. New PCM plus provider completion can also separate output-first turns.
-      const next = this.#turn?.final && !this.#discard && this.#nextAudioAt !== undefined &&
-        (input?.trim() || (this.#providerComplete && output?.trim()));
-      if (!this.#turn || next) this.#begin(this.#nextOnset ?? now);
-      const turn = this.#turn!;
-      this.#touch();
-      if (!this.#discard) {
-        if (input) turn.input += input;
-        if (output) turn.output += output;
-        this.update({ ...turn });
-      }
-    }
-    for (const part of content.modelTurn?.parts ?? []) {
+    const parts = content.modelTurn?.parts;
+    const audio: Int16Array[] = [];
+    for (const part of parts ?? []) {
       const data = part.inlineData;
       if (data?.mimeType !== PCM_TYPE || !data.data) continue;
       const pcm = decodeSpeech(data.data);
-      if (!pcm) continue;
-      if (!this.#turn) this.#begin(now);
-      this.#touch();
-      if (voice && !this.#discard && !content.interrupted) this.play(pcm);
+      if (pcm) audio.push(pcm);
+    }
+    const translated = !!output?.trim() || audio.length > 0;
+    if (input?.trim() || translated) {
+      // ASR can lag its translation. With no fresh mic input, late deltas keep their old ID.
+      const turn = this.#turn;
+      const next = turn?.final && !this.#discard && this.#nextAudioAt !== undefined &&
+        ((isSource && input?.trim()) || (translated &&
+          (this.#providerComplete || !turn.id || (turn.output.trim() && this.#nextOnset !== undefined))));
+      if (!turn || next) this.#begin(this.#nextOnset ?? this.#nextAudioAt ?? now);
+      const current = this.#turn!;
+      if (!this.#discard) {
+        if (translated && !this.#confirmed) {
+          this.#confirmed = true;
+          this.startTranslation();
+        }
+        if (input) {
+          current.input += input;
+          if (isSource) this.#knownInput += input;
+        }
+        if (output) current.output += output;
+        this.#touch();
+        if ((this.#confirmed || current.final) && (input?.trim() || output?.trim())) this.#publish(current);
+        if (voice && !content.interrupted) for (const pcm of audio) this.play(pcm);
+      }
     }
     if (content.turnComplete === true && this.#turn) {
       this.#providerComplete = true;
@@ -123,15 +155,23 @@ export class GeminiDirection {
     }
   }
 
+  seal() {
+    // Only close a visible translation when the sibling claims a new turn. Keep this socket's
+    // turn for any late deltas; its ID and final flag must survive the switch.
+    if (this.#confirmed) this.#settle();
+  }
+
   finish(publish: boolean) {
     clearTimeout(this.#quiet);
     const turn = this.#turn;
-    if (publish && !this.#discard && turn && !turn.final && (turn.input || turn.output)) this.update({ ...turn, final: true });
+    if (publish && !this.#discard && turn && !turn.final) this.#publish({ ...turn, final: true });
     this.#turn = undefined;
     this.#nextOnset = undefined;
     this.#nextAudioAt = undefined;
     this.#providerComplete = false;
     this.#discard = this.#sent = false;
+    this.#confirmed = false;
+    this.#knownInput = "";
   }
 
   clear() {

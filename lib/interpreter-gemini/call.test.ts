@@ -50,14 +50,10 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
     createBufferSource() { return { start: () => { queued++; }, stop() {}, connect() {}, disconnect() {} }; }
   }
   class Worklet {
-    resets: number[] = [];
-    port = {
-      onmessage: null as ((event: { data: ArrayBuffer | number }) => void) | null,
-      postMessage: ({ epoch }: { epoch: number }) => this.resets.push(epoch),
-    };
-    ack() { this.port.onmessage?.({ data: this.resets.shift()! }); }
-    constructor(_context: Context, _name: string, { processorOptions }: { processorOptions: { chunkSamples: number } }) {
-      expect(processorOptions.chunkSamples).toBe(1600);
+    port = { onmessage: null as ((event: { data: ArrayBuffer }) => void) | null };
+    constructor(_context: Context, _name: string, { numberOfInputs, processorOptions }: { numberOfInputs: number; processorOptions: { chunkSamples: number; cancelPlayback: boolean } }) {
+      expect(numberOfInputs).toBe(2);
+      expect(processorOptions).toEqual({ chunkSamples: 1600, cancelPlayback: true });
       worklets.push(this);
     }
     disconnect() {}
@@ -131,7 +127,7 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
       await Promise.resolve();
       expect(live).toBe(false);
       const sentBefore = sockets.map((socket) => socket.sent.length);
-      worklets[0].feed(); // a chunk posted while connecting is drained, never sent
+      expect(worklets).toHaveLength(0);
       expect(sockets.map((socket) => socket.sent.length)).toEqual(sentBefore);
       sockets[1].accept("ja");
       await connected.promise;
@@ -144,7 +140,7 @@ const translated = { serverContent: {
   modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: btoa("\0\x10".repeat(6000)) } }] },
 } };
 
-test("uses native echo cancellation; playback stays out of capture without muting new speech", async () => {
+test("fans out identical PCM, keeps native echo cancellation, and turns off translation playback", async () => {
   const t = install();
   try {
     await t.connect();
@@ -154,13 +150,15 @@ test("uses native echo cancellation; playback stays out of capture without mutin
     expect(speech.mimeType).toBe("audio/pcm;rate=16000");
     expect(atob(speech.data)).toHaveLength(3200);
     expect(atob(speech.data)).not.toBe("\0".repeat(3200));
+    expect(t.sockets[0].lastAudio).toEqual(speech);
     socket.receive(translated);
     expect(t.rates).toEqual([16000, 24000]);
     expect(t.queued).toBe(1);
     t.worklet.feed(200, 0); // The capture feed supplies only mic PCM, not scheduled output.
     for (const channel of t.sockets) expect(atob(channel.lastAudio.data)).toBe("\0".repeat(3200));
-    t.worklet.feed(300);
-    expect(socket.lastAudio).toEqual(speech);
+    t.worklet.feed(300, 2000); // A new speaker starts while first translation is still queued.
+    expect(atob(socket.lastAudio.data)).toBe("\xd0\x07".repeat(1600));
+    expect(t.sockets[0].lastAudio).toEqual(socket.lastAudio);
     t.options.playVoice = false;
     socket.receive(translated);
     t.worklet.feed();
@@ -173,39 +171,174 @@ test("uses native echo cancellation; playback stays out of capture without mutin
   expect(t.worklet.port.onmessage).toBeNull();
 });
 
-test("only the selected socket hears speech; a late reply retains its original speaker", async () => {
+test("uses translated directions to separate consecutive bubbles, not duplicate ASR", async () => {
   const t = install();
   try {
     await t.connect();
     const [ko, ja] = t.sockets;
     t.worklet.feed(100);
-    const silence = "\0".repeat(3200);
-    expect(atob(ko.lastAudio.data)).toBe(silence);
-    expect(atob(ja.lastAudio.data)).not.toBe(silence);
-    ko.receive(translated);
-    expect(t.queued).toBe(0);
-
-    t.call.selectSpeaker("them");
-    t.worklet.feed(950); // This already-queued mic chunk belonged to the old selection.
-    expect(ko.sent).toHaveLength(2);
-    expect(ja.sent).toHaveLength(2);
-    t.worklet.ack();
-    t.worklet.feed(1000, 2000);
-    expect(atob(ko.lastAudio.data)).not.toBe(silence);
-    expect(atob(ja.lastAudio.data)).toBe(silence);
-
+    expect(ko.lastAudio).toEqual(ja.lastAudio);
+    ko.receive({ serverContent: { inputTranscription: translated.serverContent.inputTranscription } });
+    ko.receive({ serverContent: { inputTranscription: { text: "안녕하세요" } } });
+    expect(t.rows).toEqual([]);
     ja.receive(translated);
-    expect(t.queued).toBe(1);
-    ko.receive({ serverContent: { ...translated.serverContent,
-      inputTranscription: { text: "水をください。" }, outputTranscription: { text: "물 주세요." },
+    t.worklet.feed(1000, 2000);
+    ja.receive({ serverContent: { inputTranscription: { text: "水をください。" } } });
+    ko.receive({ serverContent: { inputTranscription: { text: "水をください。" } } });
+    ko.receive({ serverContent: { modelTurn: translated.serverContent.modelTurn, outputTranscription: { text: "물 주세요." },
     } });
+    // A trailing ASR fragment can still update the closed Korean bubble, not reopen it.
+    ja.receive({ serverContent: { inputTranscription: { text: "!", languageCode: "ko" } } });
     expect(t.queued).toBe(2);
-    expect(t.rows).toEqual([
-      { id: 1, side: "me", startedAt: 100, input: "안녕하세요", output: "こんにちは", final: false },
-      { id: 2, side: "them", startedAt: 1000, input: "水をください。", output: "물 주세요.", final: false },
+    expect(t.rows.map(({ side, input, output, final }) => ({ side, input, output, final }))).toEqual([
+      { side: "me", input: "안녕하세요", output: "こんにちは", final: false },
+      { side: "me", input: "안녕하세요", output: "こんにちは", final: true },
+      { side: "them", input: "水をください。", output: "물 주세요.", final: false },
+      { side: "me", input: "안녕하세요!", output: "こんにちは", final: true },
+    ]);
+    expect(t.rows[0].id).toBe(t.rows[3].id);
+    expect(t.rows[2].id).toBeGreaterThan(t.rows[0].id);
+    expect(t.rows[0].startedAt).toBe(100);
+    expect(t.rows[2].startedAt).toBe(1000);
+  } finally { t.call.close(); }
+  expect(t.rows.at(-1)).toMatchObject({ side: "them", final: true });
+});
+
+test("replays the observed Gemini sequence without publishing or playing same-language output", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    const original = (socket: typeof ko, text: string, languageCode?: string) =>
+      socket.receive({ serverContent: { inputTranscription: { text, languageCode } } });
+    const output = (socket: typeof ko, text: string) =>
+      socket.receive({ serverContent: { outputTranscription: { text }, modelTurn: translated.serverContent.modelTurn } });
+    t.worklet.feed(100);
+    original(ko, "이거", "ko-KR");
+    original(ja, "이거", "ko");
+    original(ko, " 하나에 얼마", "ko");
+    original(ja, " 하나에 얼마예요?", "ko");
+    output(ja, "これ1つ");
+    original(ko, " 예요?", "ko");
+    output(ja, "いくらですか？");
+    t.worklet.feed(6000);
+    original(ko, "お 水 を 2"); // No language tag: kana provides source evidence.
+    original(ja, "お 水 を 2");
+    output(ko, "물");
+    output(ja, "お水を2"); // echoTargetLanguage:false did not suppress this.
+    original(ja, "杯 ください 。");
+    original(ko, "杯 ください 。");
+    output(ko, " 두 잔 주세요.");
+    output(ja, "杯ください。");
+    expect(t.queued).toBe(4); // two audio deltas for each real translation; no two echo deltas
+    const latest = [...new Map(t.rows.map((row) => [row.id, row])).values()];
+    expect(latest.map(({ side, startedAt, input, output }) => [side, startedAt, input, output])).toEqual([
+      ["me", 100, "이거 하나에 얼마예요?", "これ1ついくらですか？"],
+      ["them", 6000, "お 水 を 2杯 ください 。", "물 두 잔 주세요."],
     ]);
   } finally { t.call.close(); }
-  expect(t.rows.slice(2).map(({ id, final }) => [id, final])).toEqual([[2, true], [1, true]]);
+});
+
+test("ignores ASR that matches the current playback but translates distinct speech over it", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(600, 2000);
+    const original = (text: string) => ({ inputTranscription: { text, languageCode: "ja" } });
+    ko.receive({ serverContent: { ...translated.serverContent, ...original("こんにちは。") } });
+    expect(t.queued).toBe(1);
+    expect(t.rows.map((row) => row.side)).toEqual(["me"]);
+    ko.receive({ serverContent: { ...translated.serverContent, ...original("お水を二杯ください。"), outputTranscription: { text: "물 두 잔 주세요." } } });
+    expect(t.queued).toBe(2);
+    expect(t.rows.at(-1)).toMatchObject({ side: "them", input: "お水を二杯ください。", output: "물 두 잔 주세요." });
+  } finally { t.call.close(); }
+});
+
+test("holds output and untagged clauses through pauses until their source is known", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    const input = (text: string) => ja.receive({ serverContent: { inputTranscription: { text } } });
+    const output = (text: string) => ja.receive({ serverContent: { outputTranscription: { text } } });
+    t.worklet.feed(100);
+    input("2 ");
+    output("2 ");
+    expect(t.rows).toEqual([]);
+    t.worklet.feed(500);
+    input("잔");
+    expect(t.rows.at(-1)).toMatchObject({ startedAt: 100, input: "2 잔", output: "2 " });
+    t.worklet.feed(900);
+    input(", 3 ");
+    output("杯、3杯");
+    expect(t.rows.at(-1)).toMatchObject({ input: "2 잔", output: "2 " });
+    input("잔");
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, startedAt: 100, input: "2 잔, 3 잔", output: "2 杯、3杯" });
+  } finally { t.call.close(); }
+});
+
+test("settles an ambiguous continuation on its established side without copying the other socket", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(500);
+    ko.receive({ serverContent: { inputTranscription: { text: " 99" } } });
+    ja.receive({ serverContent: { inputTranscription: { text: " 2" }, outputTranscription: { text: " ２" }, turnComplete: true } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, side: "me", input: "안녕하세요 2", output: "こんにちは ２", final: true });
+    expect(t.rows.every((row) => row.side === "me")).toBe(true);
+  } finally { t.call.close(); }
+});
+
+test("plays the previous translation tail even before the next acoustic window has a source", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(500);
+    ja.receive({ serverContent: { outputTranscription: { text: "！" }, modelTurn: translated.serverContent.modelTurn } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, side: "me", output: "こんにちは！" });
+    expect(t.queued).toBe(2);
+    ko.receive({ serverContent: { inputTranscription: { text: "おはよう" }, outputTranscription: { text: "좋은 아침" } } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 2, side: "them", output: "좋은 아침" });
+  } finally { t.call.close(); }
+});
+
+test("recognizes a changed source even when speaking frames are only 100 ms apart", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(200);
+    ja.receive({ serverContent: { inputTranscription: { text: "お水", languageCode: "ja" } } });
+    ko.receive({ serverContent: { inputTranscription: { text: "お水", languageCode: "ja" }, outputTranscription: { text: "물" } } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 2, side: "them", startedAt: 200, input: "お水", output: "물" });
+  } finally { t.call.close(); }
+});
+
+test("binds a delayed original to the old bubble without claiming the next acoustic window", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(600);
+    ja.receive({ serverContent: { inputTranscription: { text: "!", languageCode: "ko" } } });
+    ko.receive({ serverContent: { outputTranscription: { text: "좋은 아침" } } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, side: "me", input: "안녕하세요!" });
+    ko.receive({ serverContent: { inputTranscription: { text: "おはよう", languageCode: "ja" } } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 2, side: "them", startedAt: 600, input: "おはよう", output: "좋은 아침" });
+  } finally { t.call.close(); }
 });
 
 test("a malformed setup ack fails closed without arming mic capture", async () => {
@@ -215,7 +348,7 @@ test("a malformed setup ack fails closed without arming mic capture", async () =
   t.sockets[1].accept("ja", "false");
   await Promise.resolve();
   expect(t.reasons).toEqual(["upstream"]);
-  expect(t.worklet.port.onmessage).toBeNull();
+  expect(t.worklet).toBeUndefined();
   expect(t.sockets.map((s) => s.sent.length)).toEqual([1, 1]);
   expect(t.stopped).toBe(1);
 });
@@ -278,19 +411,18 @@ test("an acknowledged socket gets silent keepalive while its sibling is still co
   } finally { t.call.close(); }
 });
 
-test("arming capture sends no queued pre-arm chunks", async () => {
+test("has no capture MessagePort to queue stale chunks before both sockets are ready", async () => {
   const t = install();
   try {
     await t.opened;
     t.sockets[0].accept("ko");
-    t.worklet.feed(100, 1111);
-    t.worklet.feed(200, 2222);
+    expect(t.worklet).toBeUndefined();
     t.sockets[1].accept("ja");
     await t.armed;
     expect(t.sockets.map((socket) => socket.sent.length)).toEqual([1, 1]);
     t.worklet.feed(300, 4096);
     expect(t.sockets.map((socket) => socket.sent.length)).toEqual([2, 2]);
-    expect(atob(t.sockets[0].lastAudio.data)).toBe("\0".repeat(3200));
+    expect(t.sockets[0].lastAudio).toEqual(t.sockets[1].lastAudio);
     expect(atob(t.sockets[1].lastAudio.data)).toBe("\0\x10".repeat(1600));
   } finally { t.call.close(); }
 });

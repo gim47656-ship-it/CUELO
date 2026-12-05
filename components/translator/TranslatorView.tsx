@@ -52,7 +52,6 @@ import { useVoiceInterpreter } from "./useVoiceInterpreter";
 import { useGeminiInterpreter } from "./useGeminiInterpreter";
 import { selectEngineCall, startEngineCall } from "./engine-routing";
 import { MissedGeminiTranslations, translateMissed } from "./gemini-missed";
-import { SpeakerButtons } from "./SpeakerButtons";
 import { upsertVoiceUtterance } from "./voice-transcript";
 import type { VoiceUtterance } from "@/lib/interpreter-voice/session";
 import { VOICE_COPY, OVERLAP_COPY, ENROLL_COPY } from "./voice-copy";
@@ -488,7 +487,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
       setSegments(transcriptRef.current.segments);
     };
     missedTranslations.update(`${connection}:${turn.id}`, turn, write,
-      () => translateMissed(pair, side, turn.input, pairRef.current.profile));
+      (heard) => translateMissed(pair, side === "me" ? pair.mine.code : pair.theirs.code, heard, pairRef.current.profile));
   }, [missedTranslations]);
   const geminiCall = useGeminiInterpreter({ playVoice: voice, onTurn: handleGeminiTurn });
   const call = selectEngineCall(engine, { codex: codexCall, voice: voiceCall, gemini: geminiCall });
@@ -778,12 +777,6 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
     </div>
   ) : null;
 
-  const speakerButtons = (
-    <SpeakerButtons visible={engine === "fast" && geminiCall.state === "live"} mine={mine} theirs={theirs}
-      speaker={geminiCall.speaker} label={voiceCopy.speakerLabel} sideLabel={(side) => tt(`translator.${side}`)}
-      onSelect={geminiCall.selectSpeaker} />
-  );
-
   const callButton = (compact: boolean) => (
     <button
       type="button"
@@ -820,7 +813,6 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
             ) : null}
             {voiceStatus}
             {phase === "idle" ? null : statusLine}
-            {speakerButtons}
             <div className="translator-face-controls">
               {callButton(true)}
               <button
@@ -1004,7 +996,6 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
                 <span>{tt("translator.voice")}</span>
               </label>
               {engine !== "fast" ? <p id="translator-voice-hint" className="translator-options-note">{tt("translator.voiceHint")}</p> : null}
-              {voice && engine === "fast" ? <p className="translator-options-note">{voiceCopy.fastEchoHint}</p> : null}
               {voice && engine !== "fast" ? (
                 <>
                   <label className="translator-toggle">
@@ -1100,7 +1091,6 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
       {typed.composer}
       <div className="translator-dock">
         {phase !== "idle" ? statusLine : null}
-        {speakerButtons}
         <div className="translator-dock-row">
           <button type="button" className="translator-keyboard" aria-label={tt(typingOpen ? "translator.keyboardClose" : "translator.keyboard")} aria-expanded={typingOpen}
             onClick={() => setTypingOpen((open) => !open)}><Keyboard size={24} aria-hidden="true" /></button>
