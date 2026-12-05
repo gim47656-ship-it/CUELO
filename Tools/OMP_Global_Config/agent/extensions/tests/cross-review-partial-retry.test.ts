@@ -1651,3 +1651,532 @@ test("a changed non-test input with no review left resolves to HOLD, not a repea
   f.put("contract.md", "Revised contract\n");
   expect(await f.resolve(first.reviewId)).toMatchObject({ action: "HOLD", pass: false, hold: expect.stringContaining("used all 3 code reviews") });
 });
+
+// ── 2026-12-06 수렴율: 지적별 수정 증거, delta 라운드의 명시 판정, 종결 증거 유지 ──────────────────────────
+
+const majors = (...items: [file: string, line: number, claim: string][]) => JSON.stringify({ findings: items.map(([file, line, claim]) =>
+  ({ file, line, severity: "major", proof: "reasoned", claim, why: "Walked the failing path", probe: { steps: "Read the value", expectIfReal: "wrong" } })) });
+const judged = (verdicts: Record<string, string>, findings: object[] = []) => JSON.stringify({ findings,
+  verdicts: Object.entries(verdicts).map(([id, verdict]) => ({ id, verdict, why: `Judged ${verdict} from the shown code.` })) });
+const fromOpenai = (answer: string | ((prompt: string) => string)) => (lane: Lane, prompt: string) =>
+  lane !== "openai" ? clean : typeof answer === "string" ? answer : answer(prompt);
+const submittedIn = (prompt: string, id: string) => prompt.includes(`"submission":{"id":"${id}"`);
+
+/** seat.ts and wiring.ts depend on each other (wiring imports seat); ledger.ts and notes.ts name no other file. */
+function seatRepo() {
+  const f = fixture();
+  f.put("seat.ts", "export const seat = 1;\nexport const origin = 'chang';\n");
+  f.put("wiring.ts", 'import { seat } from "./seat";\nexport const wired = seat;\n');
+  f.put("ledger.ts", "export const total = 1;\n");
+  f.put("notes.ts", "export const memo = 1;\n");
+  const files = ["seat.ts", "wiring.ts", "ledger.ts", "notes.ts"];
+  const openaiPrompt = () => f.calls.findLast(({ lane }) => lane === "openai")!.prompt;
+  return { ...f, files, openaiPrompt };
+}
+
+test("12-05 ba14c5: four round-1 findings fixed before round 2 close there, and round 3 verifies only the one left", async () => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"], ["seat.ts", 2, "Origin label is misspelt"],
+    ["wiring.ts", 2, "Wiring exports the raw seat"], ["ledger.ts", 1, "Total starts at one"], ["notes.ts", 1, "Memo starts at one"]));
+  const first = await f.review({ files: f.files });
+  const ids = first.findings.map(({ id }) => id);
+  const [seat, origin, wired, total, memo] = ids as [string, string, string, string, string];
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'change';\n");
+  f.put("wiring.ts", 'import { seat } from "./seat";\nexport const wired = seat + 1;\n');
+  f.put("ledger.ts", "export const total = 2;\n");
+  f.data.answer = fromOpenai(judged({ [seat]: "withdrawn", [origin]: "withdrawn", [wired]: "withdrawn", [total]: "withdrawn", [memo]: "confirmed" }));
+  const second = await f.retry(first.reviewId);
+  expect(f.openaiPrompt()).toContain(`EARLIER FINDING VERDICTS: return exactly one verdict for each of ${ids.join(", ")}`);
+  expect(second).toMatchObject({ round: 2, action: "FIX" });
+  expect(second.verdicts?.filter(({ verdict }) => verdict === "withdrawn").map(({ id }) => id)).toEqual([seat, origin, wired, total]);
+  f.put("notes.ts", "export const memo = 2;\n");
+  await Bun.sleep(5);
+  const resolutions = ids.map((id) => ({ id, status: "fixed", evidence: `Corrected the value for ${id}; ran ${check}` }));
+  f.data.answer = fromOpenai((prompt) => judged(Object.fromEntries(ids.filter((id) => submittedIn(prompt, id)).map((id) => [id, "withdrawn"]))));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  // The four findings round 2 closed are neither submitted again nor shown again.
+  expect(verified).toMatchObject({ round: 3, action: "RESOLVE", alreadyVerified: [seat, origin, wired, total] });
+  expect(ids.filter((id) => submittedIn(f.openaiPrompt(), id))).toEqual([memo]);
+  expect(f.openaiPrompt()).toContain('<delta path="notes.ts">');
+  for (const path of ["seat.ts", "wiring.ts", "ledger.ts"]) expect(f.openaiPrompt()).not.toContain(`<delta path="${path}"`);
+  expect(f.openaiPrompt()).not.toContain("Origin label is misspelt");
+  expect(verified.verdicts).toMatchObject([{ id: memo, verdict: "withdrawn" }]);
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test("12-05 ba14c5 replay: a fixes-only round shows the fix of a round-1 finding that round 2 already saw", async () => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  // Round 2 gives no verdict, as every round recorded before this change did.
+  f.data.answer = () => clean;
+  const second = await f.retry(first.reviewId);
+  expect(second.verdicts).toBeUndefined();
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }];
+  // The reviewer withdraws only when it can read the fix itself.
+  f.data.answer = fromOpenai((prompt) => judged({ [id]: prompt.includes("+export const seat = 2;") ? "withdrawn" : "unresolved" }));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(f.openaiPrompt()).toContain('<delta path="seat.ts" since-round="1" changed-since-round-2="none">');
+  expect(f.openaiPrompt()).toContain("round 1 snapshot, when the finding was raised");
+  expect(f.openaiPrompt()).not.toContain('<delta path="notes.ts"');
+  expect(verified.verdicts).toMatchObject([{ id, verdict: "withdrawn" }]);
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test.each([
+  ["keeps its import", 'import { seat } from "./seat";\nexport const wired = seat * 2;\n'],
+  ["drops its import", "export const wired = 0;\n"],
+] as const)("a verified closure survives an edit to an unrelated file and is void after an edit to related code (the caller %s)", async (_case, wiring) => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 3;\nexport const origin = 'chang';\n");
+  f.data.answer = fromOpenai(judged({ [id]: "confirmed" }));
+  const second = await f.retry(first.reviewId);
+  const resolutions = [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }];
+  expect(await f.resolve(second.reviewId, resolutions)).toMatchObject({ action: "VERIFY", pass: false, open: [id],
+    rejected: [{ id, reason: expect.stringContaining("owning reviewer confirmed") }] });
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  await Bun.sleep(5);
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  const resolveWith = async (...paths: string[]) => {
+    await Bun.sleep(5);
+    return runResolve({ reviewId: verified.reviewId, resolutions, sessionRuns: [f.passingRun()],
+      unreviewedAcknowledgements: paths.map((path) => ({ path, evidence: `Ran ${check} on this content` })) }, f.deps);
+  };
+  // notes.ts names no reviewed file and none names it: the withdrawal of the seat.ts finding still stands.
+  f.put("notes.ts", "export const memo = 5;\n");
+  expect(await resolveWith("notes.ts")).toMatchObject({ action: "PASS", pass: true, open: [] });
+  // wiring.ts imported seat when the reviewer withdrew the finding: a change there may bring the defect back, so the reviewer
+  // has to see it, also when the edit removes the import that made it a caller.
+  f.put("wiring.ts", wiring);
+  expect(await resolveWith("notes.ts", "wiring.ts")).toMatchObject({ action: "HOLD", pass: false, open: [id],
+    rejected: [{ id, reason: expect.stringContaining("owning reviewer confirmed") }] });
+});
+
+test.each([false, true])("a round-2 withdrawal needs no third round unless a bound input changed (changed: %p)", async (inputChanged) => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files, inputs: ["contract.md"] });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));
+  const second = await f.retry(first.reviewId);
+  expect(second).toMatchObject({ round: 2, action: "RESOLVE" });
+  if (inputChanged) f.put("contract.md", "Revised contract\n");
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }];
+  const verify = () => f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  if (inputChanged) {
+    // The verdict was given against the old contract, so the fix is judged again with its evidence.
+    const verified = await verify();
+    expect(verified.alreadyVerified).toBeUndefined();
+    expect(submittedIn(f.openaiPrompt(), id)).toBe(true);
+    return;
+  }
+  await expect(verify()).rejects.toThrow("no verification round is needed");
+  expect(workUnitReviews(f.deps.readAll(), [second.reviewId]).count).toBe(2);
+  expect(await f.resolve(second.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test("fix evidence follows shifted lines, and only lines changed since the previous round anchor a new finding", async () => {
+  const f = fixture();
+  const body = (head: string, value: number) => `${head}${"// keep\n".repeat(20)}export const anchor = ${value};\n${"// keep\n".repeat(20)}export const other = 1;\n`;
+  f.put("seat.ts", body("", 0));
+  f.data.answer = fromOpenai(JSON.stringify({ findings: [{ file: "seat.ts", line: 21, severity: "major", proof: "cited-line", claim: "Wrong anchor",
+    why: "The literal 0 should be 2", probe: { steps: "Read the anchor literal", expectIfReal: "0" } }] }));
+  const first = await f.review({ files: ["seat.ts"] });
+  const id = first.findings[0]!.id;
+  // Round 2 sees only seven new lines above the finding; the defect moves from line 21 to line 28.
+  f.put("seat.ts", body("// moved\n".repeat(7), 0));
+  f.data.answer = () => clean;
+  const second = await f.retry(first.reviewId);
+  f.put("seat.ts", body("// moved\n".repeat(7), 2));
+  await Bun.sleep(5);
+  const finding = (line: number, claim: string, origin?: string) => ({ file: "seat.ts", line, severity: "major", claim, why: "Read the shown code", ...(origin ? { origin } : {}) });
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }, [finding(28, "The new literal is off by one"), finding(3, "The moved header is wrong"), finding(49, "The other export was always wrong", "pre-existing")]));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions: [{ id, status: "fixed", evidence: `anchor is 2 now; ran ${check}` }], sessionRuns: [f.passingRun()] });
+  const prompt = f.calls.findLast(({ lane }) => lane === "openai")!.prompt;
+  expect(prompt).toContain('<delta path="seat.ts" since-round="1" changed-since-round-2="28">');
+  expect(prompt).toContain("+// moved");
+  expect(prompt).toContain("+export const anchor = 2;");
+  expect(verified.verdicts).toMatchObject([{ id, verdict: "withdrawn" }]);
+  // Line 28 changed after round 2 and blocks; line 3 was already reviewed in round 2; line 49 never changed.
+  expect(verified.findings.map(({ line, outsideChange }) => [line, outsideChange])).toEqual([[28, undefined], [3, "unanchored"], [49, "pre-existing"]]);
+});
+
+test("a split delta round keeps the verdict of the part that saw each fix, and closed findings need no third round", async () => {
+  const f = fixture();
+  f.put("a.ts", "// a filler\n".repeat(15_000));
+  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.data.answer = (lane, prompt) => lane !== "openai" ? clean
+    : majors(...["a.ts", "b.ts"].filter((file) => prompt.includes(`path="${file}"`)).map((file) => [file, 1, `Wrong ${file}`] as [string, number, string]));
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const ids = Object.fromEntries(first.findings.map((item) => [item.file, item.id]));
+  f.put("a.ts", "// A filler\n".repeat(15_000));
+  f.put("b.ts", "// B filler\n".repeat(15_000));
+  // Each part withdraws the finding whose file it shows and cannot settle the other one.
+  f.data.answer = fromOpenai((prompt) => judged(Object.fromEntries(["a.ts", "b.ts"].map((file) => [ids[file]!, prompt.includes(`<delta path="${file}"`) ? "withdrawn" : "unresolved"]))));
+  const delta = await f.retry(first.reviewId);
+  expect(delta.batches).toBeGreaterThan(1);
+  expect(delta).toMatchObject({ action: "RESOLVE", verdicts: [{ id: ids["a.ts"], verdict: "withdrawn" }, { id: ids["b.ts"], verdict: "withdrawn" }] });
+  const resolutions = ["a.ts", "b.ts"].map((file) => ({ id: ids[file]!, status: "fixed", evidence: `Rewrote ${file}; ran ${check}` }));
+  await Bun.sleep(5);
+  await expect(f.retry(delta.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] })).rejects.toThrow("no verification round is needed");
+  expect(await f.resolve(delta.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test("a split fixes-only round carries each round-1 fix to the batch that shows it", async () => {
+  const f = fixture();
+  f.put("a.ts", "// a filler\n".repeat(15_000));
+  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.data.answer = (lane, prompt) => lane !== "openai" ? clean
+    : majors(...["a.ts", "b.ts"].filter((file) => prompt.includes(`path="${file}"`)).map((file) => [file, 1, `Wrong ${file}`] as [string, number, string]));
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const ids = Object.fromEntries(first.findings.map((item) => [item.file, item.id]));
+  f.put("a.ts", "// A filler\n".repeat(15_000));
+  f.put("b.ts", "// B filler\n".repeat(15_000));
+  f.data.answer = () => clean;
+  const delta = await f.retry(first.reviewId);
+  // Nothing changes after round 2: the only evidence of both fixes is the round-1 to current diff.
+  const resolutions = ["a.ts", "b.ts"].map((file) => ({ id: ids[file]!, status: "fixed", evidence: `Rewrote ${file}; ran ${check}` }));
+  await Bun.sleep(5);
+  f.calls.length = 0;
+  f.data.answer = (_lane, prompt) => judged(Object.fromEntries(resolutions.filter(({ id }) => submittedIn(prompt, id)).map(({ id }) => [id, "withdrawn"])));
+  const verified = await f.retry(delta.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(verified.batches).toBeGreaterThan(1);
+  for (const { prompt } of f.calls) for (const file of ["a.ts", "b.ts"])
+    expect(submittedIn(prompt, ids[file]!)).toBe(prompt.includes(`<delta path="${file}" since-round="1"`));
+  expect(verified.verdicts?.filter(({ verdict }) => verdict !== "withdrawn")).toEqual([]);
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test("a round-2 'still open' verdict keeps the finding blocking, and the cap ends in HOLD", async () => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files });
+  const id = first.findings[0]!.id;
+  // The file changes, but not into a fix: a changed blob alone used to close the finding.
+  f.put("seat.ts", "export const seat = 3;\nexport const origin = 'chang';\n");
+  f.data.answer = fromOpenai(judged({ [id]: "confirmed" }));
+  const second = await f.retry(first.reviewId);
+  expect(second).toMatchObject({ action: "FIX", findings: [], verdicts: [{ id, verdict: "confirmed" }] });
+  const resolutions = [{ id, status: "fixed", evidence: `Changed the seat value; ran ${check}` }];
+  expect(await f.resolve(second.reviewId, resolutions)).toMatchObject({ action: "VERIFY", pass: false, open: [id] });
+  f.put("seat.ts", "export const seat = 4;\nexport const origin = 'chang';\n");
+  await Bun.sleep(5);
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(verified).toMatchObject({ round: 3, action: "FIX", verdicts: [{ id, verdict: "confirmed" }] });
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "HOLD", pass: false, open: [id] });
+  await expect(runGate({ cwd: f.cwd, files: ["seat.ts"], highRisk: ["seat.ts"], ledgerPath: f.ledger, exec: f.deps.exec })).rejects.toThrow("HOLD: This work unit");
+});
+
+test("12-05 ci-local: a waiver that published a held chain lets the same session review the next change; nothing else lifts the cap", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  f.put("a.ts", "export const a = 3;\n");
+  f.data.answer = fromOpenai(judged({ [id]: "confirmed" }));
+  const second = await f.retry(first.reviewId);
+  f.put("a.ts", "export const a = 4;\n");
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `Changed the value; ran ${check}` }];
+  const held = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(await f.resolve(held.reviewId, resolutions)).toMatchObject({ action: "HOLD", pass: false, open: [id] });
+  // The same work cannot start over under reworded criteria, from another session, or by superseding its own chain.
+  f.data.answer = () => clean;
+  await expect(f.review({ acceptance: "Reworded criteria for the same change" })).rejects.toThrow("used all 3 code reviews");
+  f.deps.sessionId = "another";
+  await expect(f.review()).rejects.toThrow("used all 3 code reviews");
+  f.deps.sessionId = "maker";
+  await expect(f.review({ supersedes: [{ reviewId: held.reviewId, reason: "The held chain cannot close any more" }] })).rejects.toThrow("used all 3 code reviews");
+  const reviews = () => f.deps.readAll().filter(({ type }) => type === "cross-review").length;
+  expect(reviews()).toBe(3);
+  // The user approves publishing the held content. The next change to the same file is separate work.
+  await runGate({ cwd: f.cwd, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger, exec: f.deps.exec, waiver: "User approved publishing the held chain.", authorizeWaiver: async () => true });
+  f.put("a.ts", "export const a = 5;\n");
+  expect(await f.review()).toMatchObject({ round: 1, passable: true, action: "RESOLVE", findings: [] });
+});
+
+test("a closure given by another engine on the same seat still stands for the finding", async () => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"], ["notes.ts", 1, "Memo starts at one"]));
+  const first = await f.review({ files: f.files });
+  const [seat, memo] = first.findings.map(({ id }) => id) as [string, string];
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  // The seat's first engine is unavailable in round 2 and another engine answers for the same lane.
+  f.model.openai = "agy/fixture-neon";
+  f.data.answer = fromOpenai(judged({ [seat]: "withdrawn", [memo]: "confirmed" }));
+  const second = await f.retry(first.reviewId);
+  expect(second.verdicts).toMatchObject([{ id: seat, verdict: "withdrawn", reviewer: "agy/fixture-neon" }, { id: memo, verdict: "confirmed", reviewer: "agy/fixture-neon" }]);
+  f.model.openai = "openai/fixture";
+  f.put("notes.ts", "export const memo = 2;\n");
+  await Bun.sleep(5);
+  const resolutions = [seat, memo].map((id) => ({ id, status: "fixed", evidence: `Corrected ${id}; ran ${check}` }));
+  f.data.answer = fromOpenai(judged({ [memo]: "withdrawn" }));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(verified).toMatchObject({ alreadyVerified: [seat], verdicts: [{ id: memo, verdict: "withdrawn", reviewer: "openai/fixture" }] });
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test.each(["withdrawn", "silent", "code defect confirmed", "unresolved, then verified"] as const)("12-05 b6797c: a missing-test finding closes in round 2 only on the owner's withdrawal and the new declared check (%s)", async (mode) => {
+  const f = fixture();
+  f.put("value.test.sh", "test -s a.ts\n");
+  f.data.answer = fromOpenai(JSON.stringify({ findings: [
+    { file: "value.test.sh", line: 1, severity: "major", kind: "defect", claim: "No declared check covers criterion 2", why: "The check only tests existence." },
+    { file: "a.ts", line: 1, severity: "major", kind: "defect", claim: "Wrong value", why: "Expected 2" },
+  ] }));
+  const first = await f.review({ files: ["a.ts", "value.test.sh"] });
+  const [missingTest, wrongValue] = first.findings.map(({ id }) => id) as [string, string];
+  // The fix of the test finding is a new test file; the file the finding names stays as it was.
+  f.put("a.ts", "export const a = 2;\n");
+  f.put("live.test.sh", "grep -Fxq 'export const a = 2;' a.ts\n");
+  const command = "bash live.test.sh";
+  f.data.answer = mode === "silent" ? () => clean
+    : fromOpenai(judged({ [missingTest]: mode === "unresolved, then verified" ? "unresolved" : "withdrawn", [wrongValue]: mode === "code defect confirmed" ? "confirmed" : "withdrawn" }));
+  const second = await f.retry(first.reviewId, { files: ["live.test.sh"], checks: [command] });
+  expect(f.calls.findLast(({ lane }) => lane === "openai")!.prompt).toContain('<new-since-last-round path="live.test.sh">');
+  const resolutions = [
+    { id: missingTest, status: "fixed", evidence: `Added live.test.sh; ${command} exits 0 and fails on the old value` },
+    { id: wrongValue, status: "fixed", evidence: `a is 2 now; ${command}` },
+  ];
+  if (mode === "unresolved, then verified") {
+    // Round 2 could not settle the test finding. The third round shows the new test file whole, although round 2 already saw it
+    // and it has not changed since, and leaves out the code finding round 2 closed.
+    await Bun.sleep(5);
+    f.data.answer = fromOpenai((prompt) => judged({ [missingTest]: prompt.includes("+grep -Fxq 'export const a = 2;' a.ts") ? "withdrawn" : "unresolved" }));
+    const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun(), f.passingRun(command)] });
+    expect(f.calls.findLast(({ lane }) => lane === "openai")!.prompt).toContain('<delta path="live.test.sh" since-round="1" changed-since-round-2="none">');
+    expect(verified).toMatchObject({ round: 3, alreadyVerified: [wrongValue], verdicts: [{ id: missingTest, verdict: "withdrawn" }] });
+    expect(await f.resolve(verified.reviewId, resolutions, command)).toMatchObject({ action: "PASS", pass: true, open: [] });
+    return;
+  }
+  const resolved = await f.resolve(second.reviewId, resolutions, command);
+  if (mode === "withdrawn") expect(resolved).toMatchObject({ action: "PASS", pass: true, open: [] });
+  // Without the reviewer's verdict the old rule stands: the named test file did not change.
+  else if (mode === "silent") expect(resolved).toMatchObject({ pass: false, open: [missingTest],
+    rejected: [{ id: missingTest, reason: expect.stringContaining("changed blob on the identified finding path") }] });
+  // A test that now exists does not close a code defect the reviewer still sees.
+  else expect(resolved).toMatchObject({ action: "VERIFY", pass: false, open: [wrongValue],
+    rejected: [{ id: wrongValue, reason: expect.stringContaining("owning reviewer confirmed") }] });
+});
+
+test("a delta round shows the runs made since the previous round and leaves the older ones out", async () => {
+  const f = seatRepo();
+  const early = { ...f.passingRun("test -s seat.ts"), output: "early run before round 1" };
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files, sessionRuns: [early] });
+  expect(f.openaiPrompt()).toContain("early run before round 1");
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  await Bun.sleep(5);
+  const later = { ...f.passingRun("grep -c seat seat.ts"), output: "2 lines after the fix" };
+  f.data.answer = () => clean;
+  await f.retry(first.reviewId, { sessionRuns: [early, later] });
+  expect(f.openaiPrompt()).toContain("===== OBSERVED RUNS");
+  expect(f.openaiPrompt()).toContain("command: grep -c seat seat.ts");
+  expect(f.openaiPrompt()).toContain("2 lines after the fix");
+  expect(f.openaiPrompt()).not.toContain("early run before round 1");
+});
+
+// ── 2026-12-06 1회차 교차 검토(xr-20261205164324-bcd123)의 지적 8건 ──────────────────────────────────────
+
+test("an owner's probe withdrawal on the current content is not asked for again in the next code round", async () => {
+  const f = fixture();
+  f.put("b.ts", "export const b = 1;\n");
+  f.data.answer = fromOpenai(JSON.stringify({ findings: [
+    { file: "a.ts", line: 1, severity: "major", proof: "needs-run", claim: "The runtime value may be wrong", why: "Needs execution", probe: { steps: "Run the check", expectIfReal: "1" } },
+    { file: "b.ts", line: 1, severity: "major", proof: "reasoned", claim: "b starts at one", why: "Expected 2" },
+  ] }));
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  const [probed, open] = first.findings.map(({ id }) => id) as [string, string];
+  f.data.answer = fromOpenai(judged({ [probed]: "withdrawn" }));
+  const probe = await f.retry(first.reviewId, { probeResults: [{ findingId: probed, command: check, exitCode: 0, output: "The value is right." }] });
+  // Only the other finding's file changes, so the probe withdrawal is still bound to a.ts.
+  f.put("b.ts", "export const b = 2;\n");
+  f.data.answer = fromOpenai(judged({ [open]: "withdrawn" }));
+  const delta = await f.retry(probe.reviewId);
+  const prompt = f.calls.findLast(({ lane }) => lane === "openai")!.prompt;
+  expect(prompt).toContain(`EARLIER FINDING VERDICTS: return exactly one verdict for each of ${open}, judged`);
+  expect(prompt.split("ALREADY VERIFIED")[1]).toContain(probed);
+  // The probe was the chain's second round; this delta spends the second code review.
+  expect(delta).toMatchObject({ round: 3, action: "RESOLVE" });
+});
+
+test.each([
+  ["a caller of the finding's file", 'import { seat } from "./seat";\nexport const called = seat;\n', true],
+  ["an unrelated file", "export const called = 1;\n", false],
+] as const)("a file added to the review in the fixes-only round voids a round-2 withdrawal only when it is %s", async (_case, text, related) => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));
+  const second = await f.retry(first.reviewId);
+  f.put("caller.ts", text);
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }];
+  const verify = () => f.retry(second.reviewId, { verifyFixes: true, files: ["caller.ts"], resolutions, sessionRuns: [f.passingRun()] });
+  if (!related) { await expect(verify()).rejects.toThrow("no verification round is needed"); return; }
+  const verified = await verify();
+  expect(verified.alreadyVerified).toBeUndefined();
+  expect(submittedIn(f.openaiPrompt(), id)).toBe(true);
+  expect(f.openaiPrompt()).toContain('path="caller.ts"');
+});
+
+test("findings of two rounds on one file: the fixes-only round also shows the change since the previous round", async () => {
+  const f = fixture();
+  const body = (head: number, far: number) => `export const head = ${head};\n${"// keep\n".repeat(40)}export const far = ${far};\n`;
+  f.put("seat.ts", body(0, 0));
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Head is wrong"]));
+  const first = await f.review({ files: ["seat.ts"] });
+  // Round 2 sees half of the first fix and a new bad literal 41 lines below.
+  f.put("seat.ts", body(1, 1));
+  f.data.answer = fromOpenai(majors(["seat.ts", 42, "far must stay 0"]));
+  const second = await f.retry(first.reviewId);
+  const ids = [first.findings[0]!.id, second.findings[0]!.id];
+  expect(second.findings[0]).toMatchObject({ line: 42 });
+  expect(second.findings[0]!.outsideChange).toBeUndefined();
+  // The second finding is fixed by undoing round 2's change, which a round-1-to-current diff cannot show.
+  f.put("seat.ts", body(2, 0));
+  await Bun.sleep(5);
+  const resolutions = ids.map((id) => ({ id, status: "fixed", evidence: `Corrected ${id}; ran ${check}` }));
+  f.data.answer = fromOpenai(judged(Object.fromEntries(ids.map((id) => [id, "withdrawn"]))));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  const prompt = f.calls.findLast(({ lane }) => lane === "openai")!.prompt;
+  const [sinceFirst, sincePrevious] = prompt.slice(prompt.indexOf('<delta path="seat.ts" since-round="1"')).split("# The same file again: only the change since the previous round");
+  expect(sinceFirst).toContain("+export const head = 2;");
+  expect(sinceFirst).not.toContain("export const far = 1;");
+  expect(sincePrevious).toContain("-export const far = 1;\n+export const far = 0;");
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+});
+
+test("a split fixes-only round sends a submission to the batch that shows the test its evidence cites", async () => {
+  const f = fixture();
+  f.put("a.ts", "// a filler\n".repeat(15_000));
+  f.put("b.test.ts", "// b filler\n".repeat(15_000));
+  f.data.answer = fromOpenai((prompt) => prompt.includes('path="a.ts"') ? majors(["a.ts", 1, "Wrong a.ts"]) : clean);
+  const first = await f.review({ files: ["a.ts", "b.test.ts"] });
+  f.put("a.ts", "// A filler\n".repeat(15_000));
+  f.put("b.test.ts", "// B filler\n".repeat(15_000));
+  f.data.answer = () => clean;
+  const delta = await f.retry(first.reviewId);
+  const resolutions = first.findings.map(({ id }) => ({ id, status: "fixed", evidence: `Rewrote a.ts; b.test.ts now covers it; ran ${check}` }));
+  await Bun.sleep(5);
+  f.calls.length = 0;
+  // The batch that sees only the cited test cannot settle the code; the batch that sees the fix withdraws.
+  f.data.answer = (_lane, prompt) => judged(Object.fromEntries(resolutions.filter(({ id }) => submittedIn(prompt, id))
+    .map(({ id }) => [id, prompt.includes('<delta path="a.ts"') ? "withdrawn" : "unresolved"])));
+  const verified = await f.retry(delta.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(verified.batches).toBeGreaterThan(1);
+  const testOnly = f.calls.filter(({ prompt }) => prompt.includes('<delta path="b.test.ts"') && !prompt.includes('<delta path="a.ts"'));
+  expect(testOnly.length).toBeGreaterThan(0);
+  for (const { prompt } of f.calls) if (prompt.includes('<delta path="b.test.ts"') || prompt.includes('<delta path="a.ts"'))
+    expect(resolutions.every(({ id }) => submittedIn(prompt, id))).toBe(true);
+  expect(verified.verdicts?.filter(({ verdict }) => verdict !== "withdrawn")).toEqual([]);
+});
+
+test("a saved copy that is not what its round reviewed is not shown as fix evidence", async () => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  f.data.answer = () => clean;
+  const second = await f.retry(first.reviewId);
+  const saved = (JSON.parse(fs.readFileSync(join(first.snapshotDir, "manifest.json"), "utf8")) as { path: string; file: string }[]).find(({ path }) => path === "seat.ts")!;
+  fs.chmodSync(join(first.snapshotDir, saved.file), 0o600);
+  writeFileSync(join(first.snapshotDir, saved.file), "export const seat = 9;\nexport const origin = 'chang';\n");
+  await Bun.sleep(5);
+  f.data.answer = fromOpenai(judged({ [id]: "unresolved" }));
+  await f.retry(second.reviewId, { verifyFixes: true, resolutions: [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }], sessionRuns: [f.passingRun()] });
+  expect(f.openaiPrompt()).toContain("FIX EVIDENCE GAP: the saved copy of seat.ts (round 1) is not the content that round reviewed");
+  expect(f.openaiPrompt()).not.toContain('since-round="1"');
+  expect(f.openaiPrompt()).not.toContain("export const seat = 9;");
+});
+
+test("a reviewed file reached through a symlinked directory never leaves a withdrawal standing", async () => {
+  const f = seatRepo();
+  mkdirSync(join(f.cwd, "sub"));
+  f.put("sub/caller.ts", "export const called = 1;\n");
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: [...f.files, "sub/caller.ts"] });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));
+  const second = await f.retry(first.reviewId);
+  // The directory becomes a link to a place outside the checkout whose caller.ts names no module.
+  const outside = mkdtempSync(join(tmpdir(), "cross-review-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "caller.ts"), "export const called = 2;\n");
+  rmSync(join(f.cwd, "sub"), { recursive: true });
+  symlinkSync(outside, join(f.cwd, "sub"));
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }];
+  const outcome = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] })
+    .then((result) => result.alreadyVerified ?? [], (error: unknown) => String(error));
+  // Either the round refuses the unverifiable path or it sends the submission again: the withdrawal is never taken as standing.
+  if (typeof outcome === "string") expect(outcome).not.toContain("no verification round is needed");
+  else expect(outcome).toEqual([]);
+});
+
+test("a declared check run from its own directory reaches the next round's observed runs", async () => {
+  const f = seatRepo();
+  mkdirSync(join(f.cwd, "sub"));
+  writeFileSync(join(f.cwd, "sub", "verify"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: f.files, checks: [check, "cd sub && ./verify"] });
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  await Bun.sleep(5);
+  // The command names no reviewed file and no test runner: only the declaration makes it a check run.
+  const startedAt = Date.now();
+  const run = { tool: "bash" as const, command: "./verify", exitCode: 0, isError: false, output: "verify ran inside sub", startedAt, endedAt: startedAt + 1, dirs: [realpathSync(join(f.cwd, "sub"))] };
+  f.data.answer = () => clean;
+  await f.retry(first.reviewId, { sessionRuns: [run] });
+  expect(f.openaiPrompt()).toContain("command: ./verify");
+  expect(f.openaiPrompt()).toContain("verify ran inside sub");
+});
+
+// ── 2026-12-06 2회차 교차 검토(xr-20261205170202-8c86c0)의 지적 2건 ──────────────────────────────────────
+
+test("a withdrawal on a line-ending-converted file survives an edit to an unrelated converted file", async () => {
+  const f = fixture();
+  // With text=auto a CRLF working file hashes to its LF blob, so its raw bytes never equal the recorded blob.
+  f.put(".gitattributes", "* text=auto\n");
+  const crlf = (text: string) => text.replace(/\n/g, "\r\n");
+  f.put("seat.ts", crlf("export const seat = 1;\nexport const origin = 'chang';\n"));
+  f.put("notes.ts", crlf("export const memo = 1;\n"));
+  f.data.answer = fromOpenai(majors(["seat.ts", 1, "Seat value is wrong"]));
+  const first = await f.review({ files: ["seat.ts", "notes.ts"] });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", crlf("export const seat = 2;\nexport const origin = 'chang';\n"));
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));
+  const second = await f.retry(first.reviewId);
+  f.put("notes.ts", crlf("export const memo = 2;\n"));
+  await Bun.sleep(5);
+  await expect(f.retry(second.reviewId, { verifyFixes: true, resolutions: [{ id, status: "fixed", evidence: `seat is 2 now; ran ${check}` }], sessionRuns: [f.passingRun()] }))
+    .rejects.toThrow("no verification round is needed");
+  expect(workUnitReviews(f.deps.readAll(), [second.reviewId]).count).toBe(2);
+});
+
+test("a probe withdrawal of a finding that names no file does not stand once the call adds a file", async () => {
+  const f = fixture();
+  f.data.answer = fromOpenai(JSON.stringify({ findings: [{ file: "", severity: "major", proof: "reasoned", claim: "The change misses criterion 2", why: "No file implements it" }] }));
+  const first = await f.review();
+  const id = first.findings[0]!.id;
+  f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));
+  const probe = await f.retry(first.reviewId, { probeResults: [{ findingId: id, command: check, exitCode: 0, output: "Criterion 2 holds." }] });
+  // The withdrawal covered every reviewed file; b.ts was not among them.
+  f.put("b.ts", "export const b = 1;\n");
+  f.data.answer = () => clean;
+  await f.retry(probe.reviewId, { files: ["b.ts"] });
+  const prompt = f.calls.findLast(({ lane }) => lane === "openai")!.prompt;
+  expect(prompt).toContain(`EARLIER FINDING VERDICTS: return exactly one verdict for each of ${id}, judged`);
+  expect(prompt).not.toContain("ALREADY VERIFIED");
+});
