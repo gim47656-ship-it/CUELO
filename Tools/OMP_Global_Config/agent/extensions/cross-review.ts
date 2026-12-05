@@ -369,6 +369,7 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
   const started = new Map<string, number>();
   const dirsOf = new Map<string, string[]>();
   const checkoutsOf = new Map<string, { start?: Record<string, RunCheckout>; end?: Record<string, RunCheckout> }>();
+  const jobRuns = new Map<string, number>();
   const runs: SessionRun[] = [];
   for (const raw of entries) {
     const entry = raw as { type?: string; customType?: string; data?: { toolCallId?: unknown; startedAt?: unknown; dirs?: unknown }; timestamp?: unknown; message?: { role?: string; content?: unknown; toolCallId?: string; timestamp?: unknown; isError?: boolean; details?: { exitCode?: unknown; cancelled?: unknown; jobId?: unknown } } };
@@ -391,6 +392,29 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
       }
       continue;
     }
+    // A bash call that moved to the background reports its exit code later: the job delivery (async-result, keyed by
+    // jobId, finished when delivered) or a wait snapshot (keyed by id, finished at its settledAtMs).
+    const delivery = entry.type === "custom_message" && entry.customType === "async-result";
+    const completed = delivery
+      ? (entry as { details?: { jobs?: unknown } }).details?.jobs
+      : entry.type === "message" && entry.message?.role === "toolResult" && (entry.message as { toolName?: string }).toolName === "wait"
+        ? (entry.message.details as { jobs?: unknown } | undefined)?.jobs
+        : undefined;
+    if (Array.isArray(completed)) {
+      for (const value of completed) {
+        if (!value || typeof value !== "object") continue;
+        const job = value as { jobId?: unknown; id?: unknown; type?: unknown; status?: unknown; exitCode?: unknown; settledAtMs?: unknown };
+        const id = delivery ? job.jobId : job.id;
+        const index = typeof id === "string" ? jobRuns.get(id) : undefined;
+        if (index === undefined || job.type !== "bash" || job.status !== "completed" || !Number.isInteger(job.exitCode)) continue;
+        const run = runs[index]!;
+        if (run.exitCode !== undefined || run.cancelled) continue;
+        const endedAt = delivery ? Date.parse(String(entry.timestamp)) : Number.isSafeInteger(job.settledAtMs) ? job.settledAtMs as number : Number.NaN;
+        if (!Number.isFinite(endedAt)) continue;
+        runs[index] = { ...run, exitCode: job.exitCode as number, isError: job.exitCode !== 0, endedAt };
+      }
+      if (delivery) continue;
+    }
     const message = entry.type === "message" ? entry.message : undefined;
     if (message?.role === "assistant" && Array.isArray(message.content)) {
       const at = Date.parse(String(entry.timestamp));
@@ -408,6 +432,8 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
       const endedAt = typeof message.timestamp === "number" && Number.isSafeInteger(message.timestamp) ? message.timestamp : undefined;
       const dirs = call.tool === "bash" ? dirsOf.get(message.toolCallId) : undefined;
       const states = call.tool === "bash" ? checkoutsOf.get(message.toolCallId) : undefined;
+      const jobId = (message.details as { async?: { jobId?: unknown } } | undefined)?.async?.jobId;
+      if (call.tool === "bash" && typeof jobId === "string") jobRuns.set(jobId, runs.length);
       runs.push({
         tool: call.tool, command: call.command, isError: message.isError === true, output: messageText(message as Parameters<typeof messageText>[0]),
         ...(typeof exitCode === "number" && !message.details?.jobId && endedAt !== undefined ? { exitCode } : {}),

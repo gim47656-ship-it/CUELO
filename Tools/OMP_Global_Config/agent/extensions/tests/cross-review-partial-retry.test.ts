@@ -5,8 +5,9 @@ import * as fs from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
-import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, nextReview, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
+import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, nextReview, openSessionChains, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
+import { integrateTool } from "../../tools/git-finalizer/integrate";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -137,6 +138,7 @@ test("a changed batch partition invalidates every previously completed part", as
 
 test("a failed split batch does not cancel or discard its sibling; the same failure on its one retry ends in HOLD", async () => {
   const f = fixture();
+  f.deps.now = () => new Date(Date.now() - 25 * 3600_000);
   f.put("a.ts", "// a filler\n".repeat(15_000));
   f.put("b.ts", "// b filler\n".repeat(15_000));
   f.data.answer = (_lane, prompt) => prompt.includes('path="a.ts"') ? new Error("timeout") : clean;
@@ -153,7 +155,13 @@ test("a failed split batch does not cancel or discard its sibling; the same fail
   f.calls.length = 0;
   f.data.answer = () => clean;
   await expect(f.retry(still.reviewId)).rejects.toThrow("failed on the same calls");
+  f.deps.sessionId = "replacement";
+  f.deps.now = () => new Date();
+  await expect(f.review({ files: ["a.ts", "b.ts"], authors: ["anthropic/author"], acceptance: "Reworded" })).rejects.toThrow("failed on the same calls");
+  expect(still.nextStep).not.toContain("before retrying");
   expect(f.calls).toHaveLength(0);
+  f.model.openai = "openai/replacement";
+  expect((await f.review({ files: ["a.ts", "b.ts"], authors: ["anthropic/author"] })).passable).toBe(true);
 });
 
 test("split usage ids belong only to the row that incurred the charge", async () => {
@@ -400,6 +408,7 @@ test.each(["serialized", "structured", "raw map"] as const)("a %s provider retry
   expect(first.parts.find((part) => part.family === "openai")?.retryAfter).toBe(start + 600_000);
   now += 53_000;
   f.calls.length = 0;
+  await expect(f.review({ acceptance: "Try again now" })).rejects.toThrow("547s remaining");
   f.data.answer = () => clean;
   await expect(f.retry(first.reviewId)).rejects.toThrow("retry after 16:16 local time (547s remaining)");
   expect(f.calls).toHaveLength(0);
@@ -1262,7 +1271,10 @@ test("failed attempts and probes count against the work-unit call budget, which 
   const f = fixture();
   f.data.answer = (lane) => lane === "openai" ? new Error("provider offline") : clean;
   let last;
-  for (let spent = 0; spent < MAX_WORK_UNIT_CALLS; spent += 2) expect((last = await f.review()).passable).toBe(false);
+  for (let spent = 0; spent < MAX_WORK_UNIT_CALLS; spent += 2) {
+    f.put("a.ts", `export const a = ${spent};\n`);
+    expect((last = await f.review()).passable).toBe(false);
+  }
   // The failure that spends the budget already says HOLD, and so does resolving it.
   expect(last).toMatchObject({ action: "HOLD" });
   expect(await f.resolve(last!.reviewId)).toMatchObject({ action: "HOLD", pass: false, hold: expect.stringContaining("reviewer calls") });
@@ -1272,6 +1284,131 @@ test("failed attempts and probes count against the work-unit call budget, which 
   await expect(f.review()).rejects.toThrow(`used ${MAX_WORK_UNIT_CALLS} of ${MAX_WORK_UNIT_CALLS} reviewer calls`);
   expect(f.calls).toHaveLength(0);
   await expect(runGate({ cwd: f.cwd, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger, exec: f.deps.exec })).rejects.toThrow(/HOLD: This work unit[\s\S]*Or commit with a crossReviewWaiver/);
+});
+
+test("a running probe and another chain share the same admission lock", async () => {
+  const f = fixture();
+  f.data.answer = lane => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.deps.prepareReviewer = async lane => ({ model: lane, fingerprint: lane, complete: async () => {
+    entered.resolve();
+    await release.promise;
+    return { model: lane, text: clean };
+  } });
+  const probe = f.retry(first.reviewId, { probeResults: [{ findingId: first.findings[0]!.id, command: check, output: "value is 1", exitCode: 0 }] });
+  await entered.promise;
+  f.deps.sessionId = "other";
+  f.deps.prepareReviewer = async lane => ({ model: lane, fingerprint: lane, complete: async () => ({ model: lane, text: clean }) });
+  try { await expect(f.review()).rejects.toThrow("work unit is still running"); }
+  finally { release.resolve(); await probe; }
+});
+
+test.each([false, true])("only a real sibling worktree closes the same relative path: sibling=%s", async sibling => {
+  const f = fixture(), g = fixture();
+  await f.review();
+  const target = sibling ? join(dirname(f.cwd), "sibling") : g.cwd;
+  if (sibling) { f.git("worktree", "add", "--detach", target, "HEAD"); writeFileSync(join(target, "a.ts"), "export const a = 2;\n"); }
+  await runGate({ cwd: target, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger, exec: f.deps.exec,
+    waiver: "Fixture authorization", authorizeWaiver: async () => true });
+  expect(workUnitReviews(f.deps.readAll(), [], { root: f.cwd, paths: new Set(["a.ts"]) }).count).toBe(sibling ? 0 : 1);
+  expect(openSessionChains(f.deps.readAll(), undefined, f.cwd, new Set(["a.ts"]), Date.now(), true)).toHaveLength(sibling ? 0 : 1);
+  if (!sibling) {
+    const records = f.deps.readAll().map(row => row.type === "cross-review-waiver" ? { ...row, root: f.cwd } : row);
+    expect(workUnitReviews(records, [], { root: f.cwd, paths: new Set(["a.ts"]) }).count).toBe(1);
+    expect(openSessionChains(records, undefined, f.cwd, new Set(["a.ts"]), Date.now(), true)).toHaveLength(1);
+  }
+  expect(coveredBlobs(f.deps.readAll(), f.cwd).size).toBe(0);
+});
+
+test("47 spent calls refuse two new calls but admit one verified retry lane", async () => {
+  const f = fixture();
+  f.data.answer = lane => lane === "openai" ? new Error("offline") : clean;
+  const first = await f.review();
+  await expect(runGate({ cwd: f.cwd, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger })).rejects.toThrow(`previousReviewId "${first.reviewId}"`);
+  const row = f.deps.readAll()[0]!;
+  if (row.type !== "cross-review") throw new Error("missing attempt");
+  f.deps.append({ ...row, reviewId: "prior", parts: Array(45).fill(first.parts[0]) } as typeof row);
+  f.calls.length = 0;
+  f.put("a.ts", "export const a = 3;\n");
+  await expect(f.review()).rejects.toThrow(/48 reviewer calls/);
+  expect(f.calls).toHaveLength(0);
+  await expect(runGate({ cwd: f.cwd, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger })).rejects.toThrow(/HOLD: .*48 reviewer calls/);
+  f.put("a.ts", "export const a = 1;\n");
+  f.data.answer = () => clean;
+  expect((await f.retry(first.reviewId)).passable).toBe(true);
+  expect(f.calls).toHaveLength(1);
+});
+
+test("45 spent calls allow fresh guidance but exact admission stops a two-lane two-batch plan", async () => {
+  const f = fixture();
+  f.data.answer = () => new Error("offline");
+  const first = await f.review();
+  const row = f.deps.readAll()[0]!;
+  if (row.type !== "cross-review") throw new Error("missing attempt");
+  f.deps.append({ ...row, reviewId: "prior", parts: Array(43).fill(first.parts[0]) } as typeof row);
+  f.put("a.ts", "export const a = 2;\n" + "// a filler\n".repeat(15_000));
+  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.calls.length = 0;
+  await expect(f.review({ files: ["a.ts", "b.ts"] })).rejects.toThrow(/HOLD: .*used 45 calls; 4 more would exceed 48/);
+  expect(f.calls).toHaveLength(0);
+  const gate = runGate({ cwd: f.cwd, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger });
+  await expect(gate).rejects.toThrow("Next: run cross_review");
+});
+
+test("publication reconnects to unfinished A after a later failed blob B", async () => {
+  const f = fixture();
+  f.data.answer = () => new Error("offline");
+  const first = await f.review();
+  f.put("a.ts", "export const a = 2;\n");
+  await f.review();
+  f.put("a.ts", "export const a = 1;\n");
+  const message = `previousReviewId "${first.reviewId}"`;
+  await expect(f.review()).rejects.toThrow(message);
+  await expect(runGate({ cwd: f.cwd, files: ["a.ts"], highRisk: ["a.ts"], ledgerPath: f.ledger })).rejects.toThrow(message);
+});
+
+test("legacy material key reconnects a reworded request under the same policy", async () => {
+  const f = fixture();
+  f.data.answer = () => new Error("offline");
+  const first = await f.review();
+  const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const policy = ["../lib/cross-review.ts", "../cross-review.ts", "../../rules/harness-policy.json", "../../rules/cross-review-procedure.md"]
+    .map(path => hash(fs.readFileSync(new URL(path, import.meta.url)))).join(":");
+  const rows = f.deps.readAll().map(row => row.type !== "cross-review" ? row : { ...row, materialPlan: hash(JSON.stringify([
+    row.root, null, JSON.stringify(row.files.map(file => [file.path, file.blob])), "[]", "[]", [check], { [check]: "" },
+    false, policy, policy, f.data.policy, row.reviewers.map(reviewer => [reviewer.family, reviewer.model]),
+  ])) });
+  f.deps.readAll = () => rows;
+  f.calls.length = 0;
+  await expect(f.review({ acceptance: "Reworded" })).rejects.toThrow(`previousReviewId "${first.reviewId}"`);
+  expect(f.calls).toHaveLength(0);
+});
+
+test("same-model effort change admits a fresh plan after HOLD", async () => {
+  const f = fixture();
+  f.data.answer = () => new Error("offline");
+  const first = await f.review();
+  expect((await f.retry(first.reviewId)).action).toBe("HOLD");
+  f.data.effort = "low";
+  f.data.answer = () => clean;
+  expect((await f.review()).passable).toBe(true);
+});
+
+test("remaining work-unit time aborts a slow lane and keeps the completed sibling", async () => {
+  const f = fixture();
+  f.data.answer = () => new Error("offline");
+  await f.review();
+  const row = f.deps.readAll()[0]!;
+  if (row.type !== "cross-review") throw new Error("missing attempt");
+  f.deps.append({ ...row, reviewId: "timed", reviewers: row.reviewers.map(r => ({ ...r, elapsedMs: 3_599_960 - Math.max(...row.reviewers.map(r => r.elapsedMs ?? 0)) })) });
+  f.put("a.ts", "export const a = 2;\n");
+  f.deps.prepareReviewer = async lane => ({ model: lane, fingerprint: lane, complete: async () => {
+    if (lane === "openai") await new Promise(resolve => setTimeout(resolve, 200));
+    return { model: lane, text: clean };
+  } });
+  const result = await f.review();
+  expect(result).toMatchObject({ passable: false, parts: [{ status: "ok" }, { status: "error" }] });
 });
 
 test("a retry that fails on another lane may retry once more; a second retry that fails ends in HOLD", async () => {
@@ -1294,10 +1431,10 @@ test("a retry that fails on another lane may retry once more; a second retry tha
   expect(f.calls).toHaveLength(0);
 });
 
-test("the same defect from both reviewers is one fix target; a different defect on the same line is not merged", async () => {
+test("similar claims on the same line group fixes but require evidence for each finding", async () => {
   const f = fixture();
   const same = (claim: string) => JSON.stringify({ findings: [{ file: "a.ts", line: 1, severity: "major", claim, why: "Expected 2" }] });
-  f.data.answer = (lane) => lane === "openai" ? same("The exported value a is wrong") : same("Exported value a is wrong here");
+  f.data.answer = (lane) => lane === "openai" ? same("The exported value a is wrong") : same("The exported value a is not wrong");
   const first = await f.review();
   expect(first.findings.find((finding) => finding.duplicateOf)).toMatchObject({ reviewer: expect.any(String), severity: "major", why: "Expected 2" });
   expect(first.nextStep).toContain("duplicate finding(s)");
@@ -1305,9 +1442,11 @@ test("the same defect from both reviewers is one fix target; a different defect 
   const primary = first.findings.find((finding) => finding.id === dup.duplicateOf)!;
   f.put("a.ts", "export const a = 2;\n");
   await Bun.sleep(5);
-  // The changed code still needs its delta, but the duplicate closed with the earlier finding's resolution.
-  const resolved = await f.resolve(first.reviewId, [{ id: primary.id, status: "fixed", evidence: `Corrected the value; ran ${check}` }]);
-  expect(resolved).toMatchObject({ action: "DELTA", open: [], rejected: [] });
+  // Similar words group the edits; they do not establish that the opposite claim was resolved.
+  const evidence = `Corrected the value; ran ${check}`;
+  const resolved = await f.resolve(first.reviewId, [{ id: primary.id, status: "fixed", evidence }]);
+  expect(resolved).toMatchObject({ action: "DELTA", open: [dup.id], rejected: [] });
+  expect(await f.resolve(first.reviewId, [{ id: dup.id, status: "fixed", evidence }])).toMatchObject({ open: [] });
 
   const g = fixture();
   g.data.answer = (lane) => lane === "openai" ? same("The exported value a is wrong") : same("Missing documentation comment for export");
@@ -1363,6 +1502,79 @@ test("a split fixes-only round sends each batch only the submissions it can veri
   }
 });
 
+test("a single-file verification sends a cited-line fix only with its complete old-coordinate hunk", async () => {
+  const f = fixture();
+  const content = (value: number, head: string) => `${head}\n${"// keep\n".repeat(40)}export const anchor = ${value};\n`;
+  f.put("a.ts", content(0, "// v0"));
+  f.data.answer = lane => lane === "openai" ? defect : clean;
+  const first = await f.review();
+  f.put("a.ts", content(1, "// v0"));
+  f.data.answer = lane => lane === "openai" ? JSON.stringify({ findings: [{ file: "a.ts", line: 42, severity: "major",
+    probe: { steps: "Read the anchor literal", expectIfReal: "1" },
+    proof: "cited-line", claim: "Wrong anchor", why: "The literal 1 should be 2" }] }) : clean;
+  const delta = await f.retry(first.reviewId);
+  const id = delta.findings[0]!.id;
+  f.put("a.ts", content(2, "// shift lines\n".repeat(24000)));
+  await Bun.sleep(5);
+  f.calls.length = 0;
+  const submitted = (prompt: string) => prompt.includes(`"submission":{"id":"${id}"`);
+  f.data.answer = (_lane, prompt) => JSON.stringify({ findings: [], verdicts: [{ id, verdict: submitted(prompt) ? "withdrawn" : "unresolved", why: submitted(prompt) ? "Corrected." : "Code absent." }] });
+  const verify = await f.retry(delta.reviewId, { verifyFixes: true, resolutions: [{ id, status: "fixed", evidence: `Fixed anchor; ran ${check}` }], sessionRuns: [f.passingRun()] });
+  expect(verify.batches).toBeGreaterThan(1);
+  expect(verify.verdicts).toContainEqual(expect.objectContaining({ id, verdict: "withdrawn" }));
+  expect(f.calls.some(({ prompt }) => submitted(prompt))).toBe(true);
+  for (const { prompt } of f.calls) expect(submitted(prompt)).toBe(prompt.includes("+export const anchor = 2;"));
+});
+
+test("git_integrate stops on a held attempt without asking for the same review", async () => {
+  const f = fixture(), parent = dirname(f.cwd), tree = join(parent, "linked");
+  f.git("branch", "-M", "main");
+  f.git("clone", "--bare", ".", join(parent, "origin.git"));
+  f.git("remote", "add", "origin", join(parent, "origin.git"));
+  f.git("worktree", "add", "-b", "wt/held", tree, "HEAD");
+  writeFileSync(join(tree, "a.ts"), "import { rmSync } from 'node:fs';\nexport const wipe = (path: string) => rmSync(path, { recursive: true });\n");
+  f.deps.cwd = tree;
+  f.data.answer = () => new Error("offline");
+  const first = await f.review({ highRisk: true });
+  const held = await f.retry(first.reviewId);
+  expect(held.action).toBe("HOLD");
+  f.git("-C", tree, "add", "a.ts");
+  f.git("-C", tree, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+  const saved = process.env.OMP_CROSS_REVIEW_LEDGER;
+  process.env.OMP_CROSS_REVIEW_LEDGER = f.ledger;
+  try {
+    const schema: object = new Proxy(function () {}, { get: () => schema, apply: () => schema });
+    const tool = integrateTool({ cwd: tree, zod: schema } as never);
+    const result = await tool.execute("fixture", { checks: [] }, undefined, {} as never, signal);
+    const text = result.content[0].text;
+    expect(text).toContain(`HOLD: ${held.reviewId}`);
+    expect(text).not.toContain("Committed review required");
+  } finally {
+    if (saved === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = saved;
+  }
+});
+
+test("a held failed delta cannot turn the parent's blob and bound inputs into a pass", async () => {
+  const f = fixture();
+  f.data.answer = lane => lane === "openai" ? defect : clean;
+  f.put("bound.test.ts", "export const expected = 1;\n");
+  const parent = await f.review({ inputs: ["bound.test.ts"] });
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = () => new Error("offline");
+  const failed = await f.retry(parent.reviewId);
+  expect((await f.retry(failed.reviewId)).action).toBe("HOLD");
+  const request = { reviewId: parent.reviewId, resolutions: [{ id: parent.findings[0]!.id, status: "fixed", evidence: `Corrected a; ran ${check}` }],
+    unreviewedAcknowledgements: [{ path: "a.ts", evidence: `ran ${check}` }], sessionRuns: [f.passingRun()] };
+  expect(await runResolve(request, f.deps)).toMatchObject({ pass: false, action: "HOLD", unreviewedBlocking: ["a.ts"] });
+  f.put("bound.test.ts", "export const expected = 2;\n");
+  const stale = await runResolve({ ...request, sessionRuns: [f.passingRun()], unreviewedAcknowledgements: [{ path: "bound.test.ts", evidence: `ran ${check}` }] }, f.deps);
+  expect(stale.pass).toBe(false);
+  expect(stale.acceptanceMissing).toContain("failed review");
+  expect(stale.rejectedAcknowledgements).toContainEqual(expect.objectContaining({path: "bound.test.ts"}));
+  expect(coveredBlobs(f.deps.readAll(), f.cwd).size).toBe(0);
+});
+
 test("an open blocker at the cap blocks publication with HOLD while an earlier pass keeps its blob evidence", async () => {
   const f = fixture();
   f.put("b.ts", "export const b = 1;\n");
@@ -1374,10 +1586,21 @@ test("an open blocker at the cap blocks publication with HOLD while an earlier p
   f.data.answer = () => clean;
   for (const session of ["other-1", "other-2"]) { f.deps.sessionId = session; await f.review(); }
   f.deps.sessionId = "maker";
-  const open = await f.resolve(first.reviewId);
+  const request = { reviewId: first.reviewId, resolutions: [], sessionRuns: [f.passingRun()] };
+  const open = await runResolve(request, f.deps);
   expect(open).toMatchObject({ action: "FIX", pass: false, open: [first.findings[0]!.id] });
+  f.put("c.ts", "export const c = 1;\n");
+  await f.review({ files: ["c.ts"] });
+  const count = f.deps.readAll().length;
+  expect(await runResolve(request, f.deps)).toMatchObject({ action: "HOLD", pass: false, open: open.open });
+  expect(f.deps.readAll()).toHaveLength(count);
   await expect(runGate({ cwd: f.cwd, files: ["a.ts"], ledgerPath: f.ledger, exec: f.deps.exec })).rejects.toThrow("HOLD: This work unit");
   expect(await runGate({ cwd: f.cwd, files: ["b.ts"], ledgerPath: f.ledger, exec: f.deps.exec })).toMatchObject({ checked: true, decision: { uncovered: [] } });
+  const baseSha = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: f.cwd }).stdout.toString().trim();
+  f.git("add", "a.ts");
+  f.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "integrate");
+  const headSha = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: f.cwd }).stdout.toString().trim();
+  await expect(runGate({ cwd: f.cwd, files: [], highRisk: ["a.ts"], ledgerPath: f.ledger, committedRange: { baseSha, headSha } })).rejects.toThrow("HOLD: This work unit");
 });
 
 test("a waiver commit ends the work unit of its paths, so the next change can be reviewed", async () => {

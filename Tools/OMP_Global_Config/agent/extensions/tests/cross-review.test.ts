@@ -406,9 +406,14 @@ describe("runReview", () => {
     expect(records.at(-1)).toMatchObject({ reviewId: all.reviewId, passable: false });
   });
 
-  test("a required provider limit advises waiver but cannot pass", async () => {
+  function limitScenario() {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
+    return env;
+  }
+
+  test("a required provider limit advises waiver but cannot pass", async () => {
+    const env = limitScenario();
     const limit = '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."}} retry-after-ms=31807000';
     const result = await runReview(input(), deps(env, { openai: new Error(limit) }), signal);
     expect(result.passable).toBe(false);
@@ -416,23 +421,21 @@ describe("runReview", () => {
     expect(result.nextStep).toContain("crossReviewWaiver");
     expect(result.nextStep).toContain("2026-11-21");
     expect(result.nextStep).toContain("rate_limit_error");
-    const maker = await runReview(input({ maker: true }), deps(env, { openai: new Error("usage limit reached for this plan") }), signal);
+    const maker = await runReview(input({ maker: true }), deps(limitScenario(), { openai: new Error("usage limit reached for this plan") }), signal);
     expect(maker.nextStep).toContain("report this reviewId and the raw errors to Main");
     expect(maker.nextStep).not.toContain("commit with git_finalize");
     // 한도가 아닌 실패는 예외가 아니다.
-    const down = await runReview(input(), deps(env, { openai: new Error("down") }), signal);
+    const down = await runReview(input(), deps(limitScenario(), { openai: new Error("down") }), signal);
     expect(down.nextStep).toContain("Fix the cause");
     expect(down.nextStep).not.toContain("crossReviewWaiver");
   });
 
   test("필수 자리 한도+비한도 혼합 실패는 전체 상시 waiver 커밋을 안내하지 않는다(#79)", async () => {
-    const env = repo();
-    writeFileSync(join(env.work, "a.ts"), PLAIN_BASE);
     const limit = '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit."}} retry-after-ms=31807000';
     const both = input({ authors: [OPUS, ASTRA] });
     for (const other of ["TimeoutError: The operation timed out", "boom"]) {
       for (const maker of [false, true]) {
-        const d = deps(env, { openai: new Error(limit), anthropic: new Error(other) });
+        const d = deps(limitScenario(), { openai: new Error(limit), anthropic: new Error(other) });
         const result = await runReview({ ...both, maker }, d, signal);
         expect(result.passable).toBe(false);
         expect(result.nextStep).not.toContain("commit with git_finalize");
@@ -446,16 +449,16 @@ describe("runReview", () => {
       }
     }
     // 해석 불가 답(문자열)도 같은 혼합 실패 분기다: 한도가 아닌 필수 자리는 예외 밖이다.
-    const d = deps(env, { openai: new Error(limit), anthropic: "PASS - looks fine" });
+    const d = deps(limitScenario(), { openai: new Error(limit), anthropic: "PASS - looks fine" });
     const unparsable = await runReview(both, d, signal);
     expect(unparsable.reviewers.find((item) => item.family === "anthropic")).toMatchObject({ status: "unparsable" });
     expect(unparsable.nextStep).not.toContain("commit with git_finalize");
     expect(unparsable.nextStep).toContain("does not cover this review");
     // 두 필수 자리가 모두 한도로 실패하면 기존 waiver 안내를 유지한다.
-    const allLimit = deps(env, { openai: new Error(limit), anthropic: new Error("usage limit reached for this plan") });
+    const allLimit = deps(limitScenario(), { openai: new Error(limit), anthropic: new Error("usage limit reached for this plan") });
     expect((await runReview(both, allLimit, signal)).nextStep).toContain("commit with a crossReviewWaiver stating the reason");
     // 한도 실패 자리 + 성공 자리도 성공 자리가 안내를 막지 않는다.
-    const limitPlusOk = deps(env, { openai: new Error(limit), anthropic: finding("minor nit", "minor") });
+    const limitPlusOk = deps(limitScenario(), { openai: new Error(limit), anthropic: finding("minor nit", "minor") });
     const kept = await runReview(both, limitPlusOk, signal);
     expect(kept.passable).toBe(false);
     expect(kept.nextStep).toContain("commit with a crossReviewWaiver stating the reason");

@@ -29,6 +29,7 @@ import { interopHint, windowsOutputCommand } from "./interop-hint";
 import { createRestartNoticeGate } from "./restart-notice";
 import { hostSystemChangeHint } from "./host-change-hint";
 import { matchPowerShellSyntax } from "./powershell-syntax";
+import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
 import {
@@ -1154,6 +1155,8 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
 
     if (!isToolCallEventType("bash", event)) return;
 
+    const ptyReason = matchPtyBash(event.input as { pty?: unknown; name?: unknown });
+    if (ptyReason) return { block: true, reason: ptyReason };
     const powerShellReason = matchPowerShellSyntax(event.input.command);
     if (powerShellReason) return { block: true, reason: powerShellReason };
     const userEgoAppReason = matchUserEgoAppCdp(event.input.command, readUserEgoDevToolsPort);

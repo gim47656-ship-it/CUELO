@@ -700,6 +700,7 @@ test.each(["ack", "hold", "split"] as const)("a spent work unit gives the Maker 
     expect(reason).not.toContain('action:"review"');
     if (scenario === "ack") {
       expect(reason).toContain(`No further code review can run in ${own!.reviewId}`);
+      expect(await maker.call("yield", { data: { state: "HOLD", reviewId: own!.reviewId, remaining: ["owned.ts"] } })).toBeUndefined();
     } else {
       expect(reason).toContain("HOLD: This work unit");
       expect(await maker.call("yield", { data: {} })).toBeUndefined();

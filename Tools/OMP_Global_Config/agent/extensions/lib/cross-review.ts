@@ -1949,7 +1949,17 @@ async function committedGate(options: GateOptions, exec: Exec, range: BaseRange)
   if (!decision.uncovered.length) return { checked: true, decision, reviewSize: size };
   if (options.waiver?.trim()) return { ...await applyGateWaiver(options, root, decision), reviewSize: size };
   if (retry && decision.uncovered.some(({ path }) => retry.paths.has(path))) throw new CrossReviewRefusal(retry.message);
-  throw new CrossReviewRefusal(`Committed review required for base ${baseSha}: ${decision.uncovered.map((file) => `${file.path}: ${file.reasons.join("; ")}`).join("\n")}`);
+  throw new CrossReviewRefusal(decision.uncovered.map(file => publicationHold(records, root, file) ??
+    `Committed review required for base ${baseSha}: ${file.path}: ${file.reasons.join("; ")}`).join("\n"));
+}
+
+// Missing Git identity never proves publication from a different checkout.
+async function repositoryId(exec: Exec, git: string, root: string): Promise<string | undefined> {
+  try {
+    const result = await exec(git, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root });
+    const path = result.stdout.trim();
+    return result.code === 0 && isAbsolute(path) ? realOf(path) : undefined;
+  } catch { return undefined; }
 }
 
 async function applyGateWaiver(options: GateOptions, root: string, decision: GateDecision, gateBlobs?: Record<string, string>): Promise<GateOutcome> {
@@ -1957,7 +1967,8 @@ async function applyGateWaiver(options: GateOptions, root: string, decision: Gat
   const files = decision.uncovered.map(({ path, blob, reasons }) => ({ path, blob, reasons }));
   if (await options.authorizeWaiver?.({ gate: "cross-review", reason, root, files: files.map(({ path, blob }) => ({ path, fingerprint: blob })) }) !== true)
     throw new CrossReviewRefusal("Cross-review waiver needs a stated reason for this content.");
-  const waiver: CrossReviewWaiverRecord = { type: "cross-review-waiver", ts: (options.now?.() ?? new Date()).toISOString(), root, reason, files };
+  const repo = await repositoryId(options.exec ?? spawnExec(), await options.gitFor?.(root) ?? "git", root);
+  const waiver: CrossReviewWaiverRecord & { repo?: string } = { type: "cross-review-waiver", ts: (options.now?.() ?? new Date()).toISOString(), root, repo, reason, files };
   const append = options.append ?? ((record) => { try { mkdirSync(dirname(options.ledgerPath), { recursive: true }); writeFileSync(options.ledgerPath, `${JSON.stringify(record)}\n`, { flag: "a" }); return true; } catch { return false; } });
   if (!append(waiver)) throw new Error("cross-review waiver could not be recorded in the routing ledger; refusing to commit without a record.");
   return { checked: true, decision, waived: true, gateBlobs };
@@ -2029,8 +2040,9 @@ export async function runGate(options: GateOptions): Promise<GateOutcome> {
   const scopeOf = (paths: string[]) => ({ root: resolved.root, paths: new Set(paths) });
   const open = reviewable.length === 0 ? [] : openSessionChains(records, undefined, resolved.root, reviewPaths, Date.now(), true);
   const chained = new Set(open.flatMap(({ overlap }) => overlap));
-  const held = new Map(reviewable.filter(({ path }) => !chained.has(path)).flatMap(({ path }) => {
-    const hold = workUnitHold(records, [], scopeOf([path]));
+  const held = new Map(reviewable.filter(({ path }) => !chained.has(path)).flatMap(file => {
+    const { path } = file;
+    const hold = publicationHold(records, resolved.root, file);
     return hold ? [[path, hold] as const] : [];
   }));
   const fresh = reviewable.filter(({ path }) => !chained.has(path) && !held.has(path));
@@ -2317,7 +2329,7 @@ export type ReviewPlan = { prompts: string[] } | { refused: "shared-context" } |
  * 공통 부분만으로 상한에 가까우면 shared-context, 나눈 호출이 MAX_REVIEW_BATCHES를 넘으면 too-many-batches로 거절 이유를 돌려준다.
  * build는 조각·단서·나눈 번호로 프롬프트 한 개를 만든다(buildReviewPrompt에 나머지 인자를 묶은 것).
  */
-export function planReviewPrompts(parts: readonly ReviewPart[], leads: readonly HidingLead[], build: (parts: ReviewPart[], leads: readonly HidingLead[], batch?: { index: number; count: number }) => string): ReviewPlan {
+export function planReviewPrompts(parts: readonly ReviewPart[], leads: readonly HidingLead[], build: (parts: ReviewPart[], leads: readonly HidingLead[], batch?: { index: number; count: number }, groups?: ReviewPart[][]) => string): ReviewPlan {
   const single = build([...parts], leads);
   if (utf8(single) <= MAX_INPUT_BYTES) return { prompts: [single] };
   const leadBytes = leads.slice(0, MAX_HIDING_LEADS_SHOWN).reduce((sum, lead) => sum + utf8(lead.path) + utf8(lead.text) + 48, 1024);
@@ -2337,7 +2349,7 @@ export function planReviewPrompts(parts: readonly ReviewPart[], leads: readonly 
   if (groups.length > MAX_REVIEW_BATCHES) return { refused: "too-many-batches", batches: groups.length };
   const prompts = groups.map((batch, index) => {
     const shown = new Set(batch.map((part) => part.path));
-    return build(batch, leads.filter((lead) => shown.has(lead.path)), groups.length > 1 ? { index: index + 1, count: groups.length } : undefined);
+    return build(batch, leads.filter((lead) => shown.has(lead.path)), groups.length > 1 ? { index: index + 1, count: groups.length } : undefined, groups);
   });
   return prompts.some((prompt) => utf8(prompt) > MAX_INPUT_BYTES) ? { refused: "shared-context" } : { prompts };
 }
@@ -2874,6 +2886,7 @@ interface CheckOutcome extends AcceptanceRun { endedAt?: number; dirs: string[];
 type CheckCwds = Readonly<Record<string, string>>;
 type ReviewPartResult = {
   family: Lane; batch: number; model: string; status: "ok" | "error" | "unparsable"; reused: boolean;
+  notCalled?: true;
   /** Absolute provider retry deadline (milliseconds since epoch), if announced. */
   retryAfter?: number;
 };
@@ -2899,6 +2912,8 @@ type CheckedRecord = CrossReviewRecord & {
   attempt?: RetryAttempt;
   retryOf?: string;
   planFingerprint?: string;
+  materialPlan?: string;
+  repo?: string;
   verifyFixes?: { submissions: CrossReviewResolution[] };
   carryScope?: string;
   carryCwd?: string;
@@ -3501,14 +3516,20 @@ export function openSessionChains(records: readonly CrossReviewLedgerRecord[], s
   const reviews = records.filter((record): record is CrossReviewRecord => record.type === "cross-review");
   const superseded = new Set(reviews.flatMap((record) => record.supersedes?.map((item) => item.reviewId) ?? []));
   const passes = records.filter((record): record is CrossReviewResolveRecord => record.type === "cross-review-resolve" && record.pass);
-  const sameRoot = new Set(reviews.filter((record) => pathKey(record.root) === pathKey(root)).map((record) => record.reviewId));
+  const owners = new Map(reviews.map(row => [row.reviewId, row as CheckedRecord]));
   const coveredAt = new Map<string, number>();
   const reviewAt = new Map<string, number>();
   for (const [index, row] of records.entries()) {
     if (row.type === "cross-review") reviewAt.set(row.reviewId, index);
-    // unitEnds (the gate): like workUnitReviews, a waiver or a pass in any root also ends the chain's hold on a path.
-    else if ((row.type === "cross-review-resolve" && row.pass && (unitEnds || sameRoot.has(row.reviewId))) || (unitEnds && row.type === "cross-review-waiver"))
-      for (const { path } of row.files) coveredAt.set(pathKey(path), index);
+    else if ((row.type === "cross-review-resolve" && row.pass) || (unitEnds && row.type === "cross-review-waiver")) {
+      const owner = row.type === "cross-review-waiver" ? row as typeof row & { repo?: string } : owners.get(row.reviewId);
+      if (owner) for (const { path } of row.files) {
+        coveredAt.set(unitPath(owner.root, path), index);
+        if (!owner.repo) coveredAt.set(`legacy\0${unitPath(owner.root, path)}`, index);
+        if (owner.repo && !unitEnds) coveredAt.set(`repoRoot\0${unitPath(owner.repo, unitPath(owner.root, path))}`, index);
+        if (unitEnds && owner.repo) coveredAt.set(`repo\0${unitPath(owner.repo, path)}`, index);
+      }
+    }
   }
   const wanted = new Set([...paths].map(pathKey));
   const out: OpenSessionChain[] = [];
@@ -3523,7 +3544,9 @@ export function openSessionChains(records: readonly CrossReviewLedgerRecord[], s
     const ids = chain.map((record) => record.reviewId);
     // A chain idle longer than a work unit lives no longer holds its paths, as in workUnitReviews.
     if (!tip.passable || now - Date.parse(tip.ts) > IDLE_UNIT_MS || ids.some((id) => superseded.has(id)) || passes.some((record) => record.reviewId === tip.reviewId)) continue;
-    const endedLater = (path: string) => (coveredAt.get(pathKey(path)) ?? -1) > reviewAt.get(tip.reviewId)!;
+    const repo = (tip as CheckedRecord).repo;
+    const endedLater = (path: string) => Math.max(coveredAt.get(`${repo ? "legacy\0" : ""}${unitPath(root, path)}`) ?? -1,
+      repo ? coveredAt.get(unitEnds ? `repo\0${unitPath(repo, path)}` : `repoRoot\0${unitPath(repo, unitPath(root, path))}`) ?? -1 : -1) > reviewAt.get(tip.reviewId)!;
     // The gate drops each ended path; a session refusal keeps the chain while any overlapping path is still open.
     const overlap = [...chainPaths(chain)].filter((path) => wanted.has(pathKey(path)) && !(unitEnds && endedLater(path)));
     if (overlap.length === 0 || overlap.every(endedLater)) continue;
@@ -3606,7 +3629,7 @@ export function markDuplicates(findings: readonly CrossReviewFinding[], earlier:
       for (const word of item.words) if (other.words.has(word)) shared++;
       return shared > 0 && shared / (item.words.size + other.words.size - shared) >= 0.5;
     });
-    // Point at the matched finding itself, so every pair passed the proximity test; resolve closes chains of duplicates in order.
+    // This groups possible fixes; closure still needs an accepted resolution for each finding id.
     if (same) finding.duplicateOf = same.finding.id;
     seen.push(item);
   }
@@ -3689,8 +3712,16 @@ export function workUnitReviews(records: readonly CrossReviewLedgerRecord[], rev
     if ((row.type === "cross-review-resolve" && row.pass) || row.type === "cross-review-waiver") {
       // A pass or a waiver commit publishes the path and ends its work unit, also when it happened in another worktree:
       // 12-04 chains on the main tree stayed pending after their work was published from a worktree and blocked the next change.
-      const done = new Set(row.files.map(({ path }) => pathKey(path)));
-      for (const key of [...pending.keys()]) if (done.has(key.slice(key.indexOf("\0") + 1))) pending.delete(key);
+      const owner = row.type === "cross-review-waiver" ? row as typeof row & { repo?: string } : byId.get(row.reviewId) as CheckedRecord | undefined;
+      if (!owner) continue;
+      for (const { path } of row.files) {
+        for (const [key, group] of pending) if (key.endsWith(`\0${pathKey(path)}`)) {
+          for (const id of group.keys()) {
+            const repo = (byId.get(id) as CheckedRecord)?.repo;
+            if (repo && owner.repo ? repo === owner.repo : key === unitPath(owner.root, path)) group.delete(id);
+          }
+        }
+      }
     } else if (row.type === "cross-review" && !row.probeResults?.length) {
       const parent = rootOf(row.reviewId);
       if (!parent) continue;
@@ -3724,21 +3755,22 @@ export function workUnitReviews(records: readonly CrossReviewLedgerRecord[], rev
   const unit = reviews.filter((row) => seen.has(rootOf(row.reviewId) ?? ""));
   return {
     count: unit.filter((row) => row.passable && !row.probeResults?.length).length,
-    calls: unit.reduce((sum, row) => sum + ((row as CheckedRecord).parts?.filter((part) => !part.reused).length ?? row.reviewers.length), 0),
+    calls: unit.reduce((sum, row) => sum + ((row as CheckedRecord).parts?.filter((part) => !part.reused && !part.notCalled).length ?? row.reviewers.length), 0),
     seconds: unit.reduce((sum, row) => sum + Math.max(0, ...row.reviewers.map((reviewer) => reviewer.elapsedMs ?? 0)), 0) / 1000,
     chains: [...seen],
   };
 }
 
 /** Why the work unit can run no more reviewer calls (code rounds also count against the code-review cap), or undefined. */
-function unitSpent(unit: WorkUnit, codeRound: boolean): string | undefined {
+function unitSpent(unit: WorkUnit, codeRound: boolean, planned = 1): string | undefined {
   const chains = unit.chains.join(", ");
   if (codeRound && unit.count >= MAX_WORK_UNIT_REVIEWS) return `This work unit (${chains}) used all ${MAX_WORK_UNIT_REVIEWS} code reviews.`;
   if (unit.calls >= MAX_WORK_UNIT_CALLS) return `This work unit (${chains}) used ${unit.calls} of ${MAX_WORK_UNIT_CALLS} reviewer calls, failed attempts and probes included.`;
+  if (unit.calls + planned > MAX_WORK_UNIT_CALLS) return `This work unit (${chains}) used ${unit.calls} calls; ${planned} more would exceed ${MAX_WORK_UNIT_CALLS} reviewer calls.`;
   if (unit.seconds >= MAX_WORK_UNIT_REVIEW_SECONDS) return `This work unit (${chains}) used ${Math.round(unit.seconds / 60)} of ${MAX_WORK_UNIT_REVIEW_SECONDS / 60} reviewer minutes, failed attempts and probes included.`;
 }
 
-const HOLD_STEP = "Close what the current evidence closes with cross_review resolve (unreviewedAcknowledgements for tested code changes), then hold publication and report the remaining blocking findings and their evidence to the user. Do not start another chain or repeat this review.";
+const HOLD_STEP = "Close what new evidence supports with cross_review resolve. Do not repeat a failed resolve with unchanged evidence. Hold publication and report the remaining blockers as partial completion; do not start another chain or repeat this review.";
 
 /** HOLD reason when no further review of this scope can run, or undefined. Every caller that offers a review asks this first. */
 export function workUnitHold(records: readonly CrossReviewLedgerRecord[], reviewIds: readonly string[], scope: WorkUnitScope, codeRound = true): string | undefined {
@@ -3752,29 +3784,60 @@ export interface NextReview {
   reason?: string;
   /** The work-unit cap or budget is spent: no fresh or superseding review can open either. */
   hold?: string;
+  failedAttempt?: string;
 }
 
 /** The one decision of which review a chain can still run. Review, resolve, open-chain refusals, the gate and Thin Main all use it. */
 export function nextReview(records: readonly CrossReviewLedgerRecord[], chain: readonly CrossReviewRecord[]): NextReview {
   const tip = chain.at(-1);
   if (!tip || !chain.every(({ passable }) => passable)) return { next: "none", reason: "A required reviewer answer in this chain was unusable." };
-  const hold = workUnitHold(records, [tip.reviewId], { root: tip.root, paths: chainPaths(chain) });
-  if (hold) return { next: "none", reason: hold, hold };
+  const pending = pendingReview(records, tip.reviewId, false);
+  const spent = unitSpent(workUnitReviews(records, [tip.reviewId], { root: tip.root, paths: chainPaths(chain) }), true,
+    pending ? 1 : continuedLanes(tip.reviewers).length);
+  const hold = spent ? `HOLD: ${spent} ${HOLD_STEP}` : pending && retryHold(records, pending);
+  if (hold) return { next: "none", reason: hold, hold, ...(pending ? { failedAttempt: pending.reviewId } : {}) };
   const blocked = deltaBlockReason(chain);
   if (!blocked) return { next: "delta" };
   return { next: finalFixSlot(chain) ? "verify" : "none", reason: blocked };
 }
 
-function refuseAtUnitCap(records: readonly CrossReviewLedgerRecord[], reviewIds: readonly string[], scope: WorkUnitScope): void {
-  const hold = workUnitHold(records, reviewIds, scope);
-  if (hold) throw new CrossReviewRefusal(hold);
+function unfinishedAttempt(records: readonly CrossReviewLedgerRecord[], attempt: CheckedRecord): boolean {
+  if (!attemptOf(attempt)) return false;
+  const paths = new Set(attempt.files.map(file => pathKey(file.path)));
+  for (let i = records.lastIndexOf(attempt) + 1; i < records.length; i++) {
+    const row = records[i]!;
+    if (row.type === "cross-review" && (row as CheckedRecord).retryOf === attempt.reviewId) return false;
+    if (!(row.type === "cross-review-waiver" || (row.type === "cross-review-resolve" && row.pass))) continue;
+    const owner = row.type === "cross-review-waiver" ? row as typeof row & { repo?: string } : findReview(records, row.reviewId) as CheckedRecord | undefined;
+    if (!owner || !(attempt.repo && owner.repo ? owner.repo === attempt.repo : pathKey(owner.root) === pathKey(attempt.root))) continue;
+    for (const file of row.files) paths.delete(pathKey(file.path));
+    if (!paths.size) return false;
+  }
+  return true;
+}
+
+/** Publication has blob evidence, not a proposed reviewer configuration. Report a stopped matching attempt, never a pass. */
+export function publicationHold(records: readonly CrossReviewLedgerRecord[], root: string, file: CrossReviewFile): string | undefined {
+  const matches = (row: CrossReviewLedgerRecord, exact: boolean): row is CheckedRecord => row.type === "cross-review" && pathKey(row.root) === pathKey(root) &&
+    row.files.some(({ path, blob }) => pathKey(path) === pathKey(file.path) && (!exact || blob === file.blob));
+  const current = records.findLast((row): row is CheckedRecord => matches(row, true));
+  const retry = current && unfinishedAttempt(records, current) ? current : undefined;
+  const scope = { root, paths: new Set([file.path]) };
+  const last = current ?? records.findLast((row): row is CheckedRecord => matches(row, false));
+  const planned = retry ? Math.max(1, retry.parts?.filter(part => part.status !== "ok").length ?? 1) : Math.max(1, last?.reviewers.length ?? 1);
+  const spent = unitSpent(workUnitReviews(records, [], scope), !retry?.probeResults?.length, planned);
+  if (spent) return `HOLD: ${spent} ${HOLD_STEP}`;
+  if (!retry) return;
+  const deadline = Math.max(0, ...(retry.parts ?? []).map(part => part.retryAfter ?? 0));
+  const now = Date.now();
+  return retryHold(records, retry) ?? `Retry the existing incomplete attempt with previousReviewId "${retry.reviewId}".${deadline > now ? ` ${retryTime(deadline, now)}.` : ""}`;
 }
 
 /**
  * 작업 단위의 모든 체인을 잠근 뒤 원장을 다시 읽어 상한을 확인한다. 같은 단위의 서로 다른 끝에서 동시에 들어온 요청이
  * 마지막 검토 자리를 함께 쓰지 못한다(교차검토 R1-OAI-5, R2-OAI-2). 잠금은 기다리지 않고, 이미 잡혀 있으면 거절한다.
  */
-function reserveUnitSlot(deps: ReviewDeps, admission: (() => void)[], reviewIds: readonly string[], scope: WorkUnitScope): CrossReviewLedgerRecord[] {
+function reserveUnitSlot(deps: ReviewDeps, admission: (() => void)[], reviewIds: readonly string[], scope: WorkUnitScope, codeRound = true): CrossReviewLedgerRecord[] {
   const busy = "Another review of this work unit is still running. Wait for its result instead of continuing twice.";
   // Include paths that have no ledger rows yet, so two sessions cannot both reserve their first round.
   const keys = new Set([...scope.paths].filter(isCodeFile).map((path) => unitPath(scope.root, path)));
@@ -3782,7 +3845,8 @@ function reserveUnitSlot(deps: ReviewDeps, admission: (() => void)[], reviewIds:
   for (const id of workUnitReviews(deps.readAll(), reviewIds, scope).chains.sort())
     admission.push(acquireReviewLock(deps, `unit\0${id}`, busy));
   const latest = deps.readAll();
-  refuseAtUnitCap(latest, reviewIds, scope);
+  const hold = workUnitHold(latest, reviewIds, scope, codeRound);
+  if (hold) throw new CrossReviewRefusal(hold);
   return latest;
 }
 
@@ -4511,8 +4575,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     }
   } else if (previous) {
     // A probe adds no code round but spends reviewer calls.
-    const hold = workUnitHold(records, [previous.reviewId], { root, paths: chainPaths(chain) }, false);
-    if (hold) throw new CrossReviewRefusal(hold);
+    records = reserveUnitSlot(deps, admission, [previous.reviewId], { root, paths: chainPaths(chain) }, false);
   }
   // 앞 라운드에 늦게 붙은 자문 finding도 체인의 지적이다(프롬프트의 앞 지적·probe 대상·resolve 모두 같은 목록을 쓴다).
   const chainFindings = chainFindingsOf(records, chain);
@@ -4629,7 +4692,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     // Lock named predecessors and check the budget shared by all intersecting work, even without supersedes.
     for (const { reviewId } of supersedes ?? []) if (reviewId !== carryCandidate?.reviewId)
       admission.push(acquireReviewLock(deps, reviewId, `The review of ${reviewId} is still running.`));
-    const locked = reserveUnitSlot(deps, admission, supersedes?.map(({ reviewId }) => reviewId) ?? [], { root, paths });
+    const locked = reserveUnitSlot(deps, admission, [...(retry ? [requestedId!] : []), ...(supersedes?.map(({ reviewId }) => reviewId) ?? [])], { root, paths });
     if (supersedes) {
       const taken = supersedes.filter(({ reviewId }) => locked.some((row) => row.type === "cross-review" && row.passable &&
         (row.previousReviewId === reviewId || row.supersedes?.some((item) => item.reviewId === reviewId))));
@@ -5015,19 +5078,44 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     const path = finding && findingPath(finding.file, partPaths, root);
     return path && partPaths.has(path) ? path : undefined;
   };
-  const verifyBatch = (shownParts: ReviewPart[], batch?: { index: number }) => {
+  // Narrow only a cited-line finding anchored to the actual old blob. A shifted, reasoned or split-hunk
+  // finding keeps its conservative file-wide assignment rather than losing part of its evidence.
+  const assigned = new Map<string, number>();
+  const verifyIds = new Map<number, Set<string>>();
+  const verifyBatch = (shownParts: ReviewPart[], batch?: { index: number }, groups?: ReviewPart[][]) => {
     if (!batch || shownParts.length === 0) return verificationPrompt(shownParts, chainFindings, submittedFixes, changedVerifyInputs, observedRuns, priorEvidence!);
+    if (batch.index === 1 && groups) for (const { id } of submittedFixes) {
+      const path = placed(id);
+      const finding = chainFindings.find(item => item.id === id);
+      if (!path || !finding?.line || finding.proof !== "cited-line" ||
+          !groups.some(group => group.some(piece => piece.path === path && piece.part))) continue;
+      const old = codePrevious?.files.find(file => file.path === path);
+      if (!old || !chain.some(row => row.findings.some(item => item.id === id) && row.files.some(file => file.path === path && file.blob === old.blob))) continue;
+      const delta = parts.find(part => part.path === path && part.kind === "delta");
+      const hunk = delta?.text.split(/(?=^@@ )/m).find(text => {
+        const header = /^@@ -(\d+)(?:,(\d+))? \+/.exec(text);
+        return header && finding.line! >= +header[1]! && finding.line! < +header[1]! + Number(header[2] ?? 1);
+      })?.replace(/\n$/, "");
+      if (!hunk) continue;
+      const index = groups.findIndex(group => group.some(piece => piece.path === path && piece.text.includes(hunk)));
+      if (index >= 0) assigned.set(id, index + 1);
+    }
     const shown = new Set(shownParts.map(({ path }) => path));
-    const fixes = submittedFixes.filter(({ id }) => { const path = placed(id); return path ? shown.has(path) : batch.index === 1; });
+    const fixes = submittedFixes.filter(({ id }) => {
+      if (assigned.has(id)) return assigned.get(id) === batch.index;
+      const path = placed(id);
+      return path ? shown.has(path) : batch.index === 1;
+    });
     const ids = new Set(fixes.map(({ id }) => id));
+    verifyIds.set(batch.index, ids);
     const prior = priorEvidence!;
     return verificationPrompt(shownParts, chainFindings, fixes, changedVerifyInputs, observedRuns, {
       resolutions: prior.resolutions.filter(({ id }) => ids.has(id)), probes: prior.probes.filter(({ findingId }) => ids.has(findingId)),
       verdicts: prior.verdicts.filter(({ id }) => ids.has(id)),
     });
   };
-  const plan = planReviewPrompts(parts, verifyFixes ? [] : hidingLeads, (shownParts, shownLeads, batch) => verifyFixes
-    ? verifyBatch(shownParts, batch)
+  const plan = planReviewPrompts(parts, verifyFixes ? [] : hidingLeads, (shownParts, shownLeads, batch, groups) => verifyFixes
+    ? verifyBatch(shownParts, batch, groups)
     : buildReviewPrompt({
     acceptance, checks, codeGate, ...requestContext, round, previousCodeRound: codePrevious?.round, parts: shownParts,
     carriedFrom: carrying ? carryCandidate!.reviewId : undefined, carriedAcceptance: carrying ? carriedAcceptance : undefined, anchorRequired,
@@ -5089,6 +5177,26 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       probe: preparedProbes.map(({ finding, command, exitCode, output, outputBytes, truncated }) => [finding.id, command, exitCode, output, outputBytes, truncated]),
       batches: prompts.map(digest),
     })) : undefined;
+  // Unlike the answer cache, admission ignores acceptance prose, session and prompt partition.
+  const materialFields = [root, resolvedBase, fileBinding(reviewedFiles), fileBinding(inputEntries),
+    fileBinding(references), checks, checkCwds, input.highRisk === true, loadedReviewPolicy, policy, deps.policyFingerprint?.()];
+  const materialKey = (legacy: boolean) => digest(JSON.stringify([...materialFields, families.map((lane, i) => {
+    const reviewer = prepared[i]?.reviewer;
+    return legacy ? [lane, reviewer?.model] : [lane, reviewer?.model, reviewer?.fingerprint, reviewer?.effort];
+  })]));
+  const materialPlan = materialKey(false);
+  if (!requested) {
+    const legacyPlan = materialKey(true);
+    const latest = records.findLast((row): row is CheckedRecord => row.type === "cross-review" && row.root === root &&
+      ((row as CheckedRecord).materialPlan === materialPlan || (row as CheckedRecord).materialPlan === legacyPlan ||
+        (!!fingerprint && (row as CheckedRecord).planFingerprint === fingerprint)));
+    if (latest && unfinishedAttempt(records, latest)) {
+      const stop = retryHold(records, latest);
+      const time = now().getTime();
+      const deadline = Math.max(0, ...(latest.parts ?? []).map(part => part.retryAfter ?? 0));
+      throw new CrossReviewRefusal(stop ?? `Retry the existing incomplete attempt with previousReviewId "${latest.reviewId}".${deadline > time ? ` ${retryTime(deadline, time)}.` : ""}`);
+    }
+  }
   const samePlan = retry && fingerprint !== undefined && fingerprint === failed!.planFingerprint;
   const sameSession = failed?.sessionId === deps.sessionId;
   const owner = previous?.sessionId;
@@ -5099,6 +5207,13 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     throw new CrossReviewRefusal("A replacement session cannot retry this continuation with a different or unverifiable plan, or retry a verdict-only probe. Retry from the original session or supersede the chain; no round was recorded.");
   }
   const reusable = samePlan && sameSession && !mixedHandoff ? failed : undefined;
+  const unit = workUnitReviews(records, [requestedId, ...(supersedes ?? []).map(row => row.reviewId)].filter((id): id is string => !!id), { root, paths: allPaths });
+  const savedAnswers = prepared.map((config, index) => prompts.map((_, part) => reusable && config.reviewer && !signal.aborted
+    ? reusedAnswer(reusable, families[index]!, part, config.reviewer.model) : undefined));
+  const planned = savedAnswers.reduce((sum, lane, index) => sum + ("error" in prepared[index]! ? 0 : lane.filter(text => text === undefined).length), 0);
+  const spent = unitSpent(unit, !probeRound, planned);
+  if (spent) throw new CrossReviewRefusal(`HOLD: ${spent} ${HOLD_STEP}`);
+  const repo = await repositoryId(deps.exec, git, root);
   const reviewId = deps.newId?.() ?? `xr-${now().toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
   const snapshotDir = join(deps.snapshotRoot, reviewId);
   writeSnapshot(snapshotDir, snapshot);
@@ -5115,6 +5230,8 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const progress: ReviewProgress["reviewers"] = families.map((family) => ({ family, state: "waiting" }));
   const report = () => deps.onProgress?.({ round, reviewers: progress.map((item) => ({ ...item })), text: describeProgress(round, progress) });
   report();
+  const remainingMs = Math.max(0, Math.floor((MAX_WORK_UNIT_REVIEW_SECONDS - unit.seconds) * 1000));
+  const callSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.min(REVIEW_TIMEOUT_MS, remainingMs))]);
   const runs = families.map(async (family, index) => {
     const started = Date.now();
     let usage: CrossReviewUsage | undefined;
@@ -5143,17 +5260,25 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     const config = prepared[index]!;
     const results = await Promise.all(prompts.map(async (prompt, part) => {
       const batch = part + 1;
-      const saved = reusable && config.reviewer && !signal.aborted
-        ? reusedAnswer(reusable, family, part, config.reviewer.model) : undefined;
+      const saved = savedAnswers[index]![part];
+      let startedCall = false;
       try {
         if ("error" in config) throw config.error;
         const answer = saved === undefined
-          ? await beforeModelAbort(signal, () => config.reviewer
-            ? config.reviewer.complete(prompt, signal) : deps.complete(family, prompt, signal, roundEffort))
+          ? await beforeModelAbort(callSignal, () => {
+            startedCall = true;
+            return config.reviewer ? config.reviewer.complete(prompt, callSignal) : deps.complete(family, prompt, callSignal, roundEffort);
+          })
           : { model: config.reviewer!.model, text: saved, effort: config.reviewer!.effort };
         addUsage(answer.usage, answer.attemptId);
         efforts[part] = answer.effort ?? null;
         const parsed = parseReviewerOutput(answer.text);
+        const required = verifyIds.get(batch);
+        if (parsed.ok && required) {
+          parsed.verdicts = (parsed.verdicts ?? []).filter(({ id, verdict }) => required.has(id) || verdict === "confirmed");
+          for (const id of required) if (!parsed.verdicts.some(verdict => verdict.id === id))
+            parsed.verdicts.push({ id, verdict: "unresolved", why: "No verification verdict in the assigned batch." });
+        }
         return { meta: { family, batch, model: answer.model, status: parsed.ok ? "ok" : "unparsable", reused: saved !== undefined } satisfies ReviewPartResult, text: answer.text, parsed };
       } catch (error) {
         const called = error instanceof ReviewerCallError ? error : undefined;
@@ -5164,7 +5289,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
         const limit = !signal.aborted && await isReviewerLimit(error);
         const retryAfter = limit ? reviewerRetryDeadline(error, message, observedAt) : undefined;
         return {
-          meta: { family, batch, model: called?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, ...(retryAfter !== undefined ? { retryAfter } : {}) } satisfies ReviewPartResult,
+          meta: { family, batch, model: called?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, ...(!startedCall ? { notCalled: true as const } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}) } satisfies ReviewPartResult,
           text: called?.partial ?? "", error: message, limit,
         };
       }
@@ -5267,7 +5392,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   });
   const boundInputs = probeRound ? previous?.inputs : inputEntries.map(({ path, blob }) => ({ path, blob }));
   const record: CheckedRecord = {
-    type: "cross-review", ts: now().toISOString(), reviewId, sessionId: deps.sessionId, root, round,
+    type: "cross-review", ts: now().toISOString(), reviewId, sessionId: deps.sessionId, root, repo, materialPlan, round,
     ...(passable && previous ? { previousReviewId: previous.reviewId } : {}),
     ...(!passable ? { attempt: { parent: previous?.reviewId, cwd: deps.cwd, files, inputs: explicitInputs, references: explicitReferences, base: resolvedBase, supersedes } } : {}),
     ...(retry ? { retryOf: requestedId } : {}), ...(fingerprint ? { planFingerprint: fingerprint } : {}), parts: recordedParts,
@@ -5329,19 +5454,18 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRuns.length > 0 ? { acceptanceRuns } : {}),
     ...(advisoryFindings.length ? { advisoryFindings } : {}),
     ...(preExistingFindings.length ? { preExistingFindings } : {}),
-    nextStep: [`ACTION ${action}:`, withInputWarning(describeNext({
-      canProbe, deltaBlocked: slot?.next === "delta" ? undefined : slot?.reason, maker: input.maker === true,
+    nextStep: [`ACTION ${action}:`, withInputWarning(stop ?? describeNext({
+      canProbe: canProbe && !slot?.hold, deltaBlocked: slot?.next === "delta" ? undefined : slot?.reason, maker: input.maker === true,
       limitFailures,
       passable, findings: blocking.length, runFindings: findings.filter((finding) => needsRun(finding) && potentialBlockerOf(allPaths, root)(finding)).map((finding) => finding.id), recipeFindings: round === 1 ? blocking.filter((finding) => finding.probe).length : 0, probeRound, verdicts,
       uncoveredFailures,
       heldFindings: roundCap?.heldFindings ?? [],
       chainFindings: chainBlocking.length,
     }), skippedInputs), ...(slot?.next === "verify" && blockingLeft
-      ? ["For one final fixes-only verification, pass verifyFixes:true, previousReviewId and proposed resolutions after the declared check passes."] : []), ...retryTimes,
-    ...(duplicates.length ? [`NOTE: duplicate finding(s) ${duplicates.join(", ")} (id=earlier finding) report the same defect: fix it once; resolve closes each duplicate with its earlier finding's accepted resolution.`] : []),
+      ? ["For one final fixes-only verification, pass verifyFixes:true, previousReviewId and proposed resolutions after the declared check passes."] : []), ...(!stop ? retryTimes : []),
+    ...(duplicates.length ? [`NOTE: possible duplicate finding(s) ${duplicates.join(", ")} (id=earlier finding). A shared fix may address both; submit evidence for each id.`] : []),
     ...(preExistingFindings.length ? [`NOTE: ${preExistingFindings.join(", ")} report pre-existing defect(s) in code this change does not touch. They do not block; report them to the user as separate work.`] : []),
-    ...(!passable ? [stop
-      ?? `This attempt adds no code round but its calls count against the work-unit budget; it cannot pass. Retry once when ready: call cross_review with action:"review", previousReviewId:"${reviewId}"${probeRound ? " and the same probeResults" : ""}. Answers of successful batches are reused only if the whole review plan still matches.`] : []),
+    ...(!passable && !stop ? [`This attempt adds no code round but its calls count against the work-unit budget; it cannot pass. Retry once when ready: call cross_review with action:"review", previousReviewId:"${reviewId}"${probeRound ? " and the same probeResults" : ""}. Answers of successful batches are reused only if the whole review plan still matches.`] : []),
     ...(mutableInputs.length > 0 ? [`WARNING: bound inputs (${mutableInputs.join(", ")}) normally cannot be edited after review. Put tests and other files you may change for a declared check in files instead.`] : []), ...(earlierAdvisoryFindings.length > 0 ? [`NOTE: earlier rounds of this chain also carry late advisory finding(s) ${earlierAdvisoryFindings.map((item) => item.id).join(", ")} recorded before the advisory reviewer was removed (see earlierAdvisoryFindings); resolve must close them like any other finding.`] : []), ...(sentDocs.length > 0 ? [`NOTE: doc file(s) ${sentDocs.map((target) => target.path).join(", ")} are not gate targets (docs and records are never covered by a pass), so they were taken out of files and sent as reference context only (docsMovedToReferences). Reviewers report no findings on them.`] : []), ...(policyExcluded.length > 0 ? [`WARNING: ${policyGuidance(policyExcluded)}`] : []), ...(policyReferences.length > 0 ? [`NOTE: reference(s) excluded by policy and never sent: ${policyReferences.join(", ")}.`] : [])].join(" "),
   };
 }
@@ -5459,7 +5583,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
 
   const unreviewedChanges = files.filter(({ path, blob, symlink }) => lastSeen.get(path) !== blob || (blob !== DELETED_BLOB && lastKinds.get(path) !== symlink))
     .map(({ path, blob }) => ({ path, state: blob === DELETED_BLOB ? "deleted" as const : "changed" as const }));
-  const unusable = chain.every(({ passable }) => passable) ? undefined : "A required reviewer answer in this chain was unparsable or failed; the chain can never pass. Start a new review.";
+  const unusable = chain.every(({ passable }) => passable) ? undefined : "A required reviewer answer in this chain was unusable. Hold publication; the chain cannot pass.";
   // The shared decision: a delta is offered only when this chain and its work unit can still run one.
   const slot = nextReview(records, chain);
   const roundLeft = !unusable && slot.next === "delta";
@@ -5471,7 +5595,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const candidates = new Map([...testInputChanges, ...codeUnreviewed.map(path => [path, blobs.get(path)!] as const)]);
   const acknowledgements = new Map<string, UnreviewedAcknowledgement>();
   const chainIds = new Set(chain.map(record => record.reviewId));
-  const canAcknowledge = (path: string) => (blobs.get(path) === DELETED_BLOB || (kinds.get(path) === "link") === !!lastKinds.get(path)) &&
+  const canAcknowledge = (path: string) => !slot.failedAttempt && (blobs.get(path) === DELETED_BLOB || (kinds.get(path) === "link") === !!lastKinds.get(path)) &&
     (!roundLeft || unshowable.has(path));
   for (const row of records) {
     if (row.type !== "cross-review-resolve" || !chainIds.has(row.reviewId)) continue;
@@ -5486,6 +5610,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     const blob = candidates.get(path);
     if (!blob) rejectedAcknowledgements.push({ path, reason: "not a changed code file the reviewer never saw or a changed regular bound test input" });
     else if (!evidence) rejectedAcknowledgements.push({ path, reason: "evidence is required and must not be empty" });
+    else if (slot.failedAttempt) rejectedAcknowledgements.push({ path, reason: `The failed review ${slot.failedAttempt} cannot be replaced with an acknowledgement.` });
     else if (!canAcknowledge(path)) rejectedAcknowledgements.push({ path, reason: `round(s) are left in this chain: run cross_review review with previousReviewId=${head.reviewId} so the reviewer sees this change; an acknowledgement is allowed only when no further non-probe round can be run` });
     else acknowledgements.set(path, { path, blob, evidence });
   }
@@ -5659,7 +5784,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     return `The owning reviewer confirmed this finding. An acknowledgement cannot close it. ${slot.next === "delta"
       ? `Run a delta review with previousReviewId=${head.reviewId} on the fix.`
       : slot.next === "verify" ? `No delta round remains for previousReviewId=${head.reviewId}; review the fix with verifyFixes:true.`
-        : slot.hold ?? `No delta round remains for previousReviewId=${head.reviewId}; start a fresh review of the fix with supersedes.`}`;
+        : slot.hold ?? `No delta round remains for previousReviewId=${head.reviewId}. Hold publication and report the unverified fix.`}`;
   };
   const dispositionProblem = (id: string, status: string, evidence: string) => {
     const finding = known.get(id);
@@ -5742,28 +5867,24 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       state.set(id, resolution);
     }
   }
-  // A duplicate closes with its earlier finding's accepted resolution when that resolution also holds for its own id.
-  for (const finding of findings) {
-    const earlier = finding.duplicateOf ? state.get(finding.duplicateOf) : undefined;
-    if (!earlier || state.has(finding.id) || dispositionProblem(finding.id, earlier.status, earlier.evidence)) continue;
-    const resolution = { ...earlier, id: finding.id };
-    accepted.push(resolution);
-    state.set(finding.id, resolution);
-  }
   const unresolved = findings.filter((finding) => !state.has(finding.id));
   const open = unresolved.filter(blocks).map((finding) => finding.id);
   const advisoryOpen = unresolved.filter((finding) => !open.includes(finding.id)).map((finding) => finding.id);
   const blocking = codeUnreviewed.filter((path) => !acknowledgements.has(path));
   const acknowledged = [...acknowledgements.values()].filter(({ path }) => acceptanceRun || !testInputChanges.has(path));
   const requiresCheck = paths.some(isCodeFile) || reboundInputs.length > 0;
-  const acceptanceMissing = staleInputs ? "A bound input changed after the review, so no acceptance run covers the reviewed input and current content. Review the current inputs and run a declared check again, or acknowledge a changed regular test input if no further round can be run."
+  const acceptanceMissing = staleInputs ? (slot.hold
+    ? slot.failedAttempt ? "The failed review did not cover the changed input. Hold publication."
+      : "A bound input changed and no review remains. Only a tested change to a regular test input can be acknowledged; otherwise hold publication."
+    : "A bound input changed after the review, so no acceptance run covers the reviewed input and current content. Review the current inputs and run a declared check again, or acknowledge a changed regular test input if no further round can be run.")
     : !requiresCheck || acceptanceRun ? undefined : checks.length > 0
       ? `No passing run of a declared check covers the current content of the reviewed files: no pass is recorded. Run \`${checks[0]}\`${checks.length > 1 ? ` (or another declared check: ${checks.slice(1).map((check) => `\`${check}\``).join(", ")})` : ""} in this session after the last edit; it must exit 0. Then resolve again.`
+      : slot.hold ? "No review round declared an acceptance check and no further review can run. Hold publication."
       : "This chain requires acceptance evidence but no review round declared an acceptance check, so it can never pass. Start a new review with checks:[\"<the command that proves the acceptance criteria: test, tolerance check or execution>\"], run that command after the last edit, then resolve.";
   const pass = !unusable && open.length === 0 && blocking.length === 0 && !acceptanceMissing;
   // A changed input that is not a regular test input cannot be acknowledged; with no round left it needs a review.
   const staleReview = changedInputs(candidateInputs, currentInputs).some(({ path }) => !testInputChanges.has(path));
-  const action: CrossReviewAction = pass ? "PASS" : unusable ? "HOLD"
+  const action: CrossReviewAction = pass ? "PASS" : unusable || (slot.failedAttempt && (blocking.length || staleInputs)) ? "HOLD"
     : blocking.length ? (roundLeft ? "DELTA" : staleReview ? "HOLD" : "RESOLVE")
     : open.some((id) => reviewNeeded.has(id)) ? (slot.next === "delta" ? "DELTA" : slot.next === "verify" ? "VERIFY" : "HOLD")
     : open.length ? (open.every((id) => checkNeeded.has(id)) ? "RESOLVE" : "FIX")
@@ -5790,17 +5911,20 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     ...(pass && freshOutcomes.length ? { acceptedOutcomes: freshOutcomes.map(({ from: _from, ...run }) => run) } : {}),
     ...(pass && freshLegacy.length ? { acceptedLegacy: freshLegacy } : {}),
   };
-  if (!deps.append(record)) throw new Error("The resolution could not be recorded in the routing ledger; nothing was saved. Retry.");
+  const last = !pass && slot.hold && records.findLast(row => row.type === "cross-review-resolve" && row.reviewId === record.reviewId);
+  const repeated = last && JSON.stringify({ ...record, ts: last.ts }) === JSON.stringify(last);
+  if (!repeated && !deps.append(record)) throw new Error("The resolution could not be recorded in the routing ledger; nothing was saved. Retry.");
   const lateByReview = lateAdvisories(records);
   const verdicts = chain.flatMap((item) => [...(item.verdicts ?? []), ...(lateByReview.get(item.reviewId)?.verdicts ?? [])]);
-  const unreviewedNote = blocking.length > 0
+  const unreviewedNote = blocking.length > 0 && slot.failedAttempt ? `The failed review ${slot.failedAttempt} did not cover the changed code. Hold publication.`
+    : blocking.length > 0
     ? (roundLeft
       ? `${blocking.length} code file(s) changed after the last reviewed round (${codeHead.reviewId}) and the reviewer never saw them (${blocking.join(", ")}): no pass is recorded. Run cross_review review with previousReviewId=${head.reviewId} so the reviewer sees the change, then resolve the new round.`
       : `${blocking.length} code file(s) changed after the last reviewed round (${codeHead.reviewId}) and no further code review can be run (${blocking.join(", ")}): no pass is recorded. Resolve again with unreviewedAcknowledgements:[{path, evidence}] for each path, naming the check you ran on that exact content.`)
     : `${unreviewedChanges.length} file(s) changed after the last reviewed round (${codeHead.reviewId}); the resolve records their current content although the reviewer never saw it${acknowledged.length > 0 ? ` (acknowledged with evidence: ${acknowledged.map((item) => item.path).join(", ")})` : " (documents/tests/generated files only)"}.`;
   return {
-    action, reviewId: input.reviewId, pass, open, rejected, ...(unusable ? { unusable } : {}), files, ...(record.inputs ? { inputs: record.inputs } : {}), ...(verdicts.length > 0 ? { verdicts } : {}),
-    ...(action === "HOLD" && !unusable && slot.hold ? { hold: slot.hold } : {}),
+    action: repeated ? "HOLD" : action, reviewId: input.reviewId, pass, open, rejected, ...(unusable ? { unusable } : {}), files, ...(record.inputs ? { inputs: record.inputs } : {}), ...(verdicts.length > 0 ? { verdicts } : {}),
+    ...((repeated || action === "HOLD") && !unusable && slot.hold ? { hold: slot.hold } : {}),
     ...(unreviewedChanges.length > 0 ? { unreviewedChanges, unreviewedNote } : {}),
     ...(blocking.length > 0 ? { unreviewedBlocking: blocking } : {}),
     ...(rejectedAcknowledgements.length > 0 || (input.unreviewedAcknowledgements?.length ?? 0) > 0 ? { rejectedAcknowledgements } : {}),

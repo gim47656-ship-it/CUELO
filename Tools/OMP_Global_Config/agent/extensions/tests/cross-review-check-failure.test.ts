@@ -1223,3 +1223,30 @@ test.skipIf(process.platform !== "linux")("current link fingerprints require a v
   symlinkSync("nested", join(r.cwd, "alias"));
   await expect(currentBlobs(r.deps.exec, "git", r.cwd, ["alias/sub/link.ts"])).rejects.toThrow("Cannot verify the parent");
 });
+
+test("a declared check that moved to the background counts once its job delivery reports the exit code", async () => {
+  const r = repo();
+  const { reviewId } = await r.review();
+  const startedAt = Date.now() + 120_000;
+  const backgrounded = (id: string, jobId: string) => [
+    { type: "message", timestamp: new Date(startedAt).toISOString(), message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command: check } }] } },
+    { type: "custom", customType: "tool_execution_start", data: { toolCallId: id, startedAt: new Date(startedAt).toISOString() } },
+    { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: id, dirs: [r.cwd] } },
+    { type: "message", timestamp: new Date(startedAt + 60_000).toISOString(), message: { role: "toolResult", toolName: "bash", timestamp: startedAt + 60_000, toolCallId: id, isError: false, details: { async: { state: "running", jobId, type: "bash" } } } },
+  ];
+  const delivery = (jobId: string, exitCode: number, status = "completed", extra: Record<string, unknown> = {}) => ({ type: "custom_message", customType: "async-result", timestamp: new Date(startedAt + 200_000).toISOString(), details: { jobs: [null, { jobId, type: "bash", status, exitCode, ...extra }] } });
+  const waitSnapshot = (jobId: string, exitCode: number, extra: Record<string, unknown> = { settledAtMs: startedAt + 205_000 }) => ({ type: "message", timestamp: new Date(startedAt + 210_000).toISOString(), message: { role: "toolResult", toolName: "wait", toolCallId: "w1", details: { jobs: [{ id: jobId, type: "bash", status: "completed", exitCode, ...extra }] } } });
+
+  expect(collectSessionRuns(backgrounded("b0", "job-0"))[0]?.exitCode).toBeUndefined();
+  // A delivery finishes when it is delivered, even if a row carries some other settledAtMs; a null row is skipped.
+  expect(collectSessionRuns([...backgrounded("b1", "job-1"), delivery("job-1", 1, "completed", { settledAtMs: startedAt + 150_000 })])[0]).toMatchObject({ exitCode: 1, isError: true, endedAt: startedAt + 200_000 });
+  expect(collectSessionRuns([...backgrounded("b2", "job-2"), delivery("job-2", 0, "failed")])[0]?.exitCode).toBeUndefined();
+  const viaWait = collectSessionRuns([...backgrounded("b3", "job-3"), waitSnapshot("job-3", 0)]);
+  expect(viaWait[0]).toMatchObject({ exitCode: 0, isError: false, endedAt: startedAt + 205_000 });
+  // Each source is keyed by its own field: a wait row's stray jobId never credits another run, and a wait row without settledAtMs is not a finish time.
+  const keyed = collectSessionRuns([...backgrounded("a5", "job-A"), ...backgrounded("b5", "job-B"), waitSnapshot("job-A", 0, { jobId: "job-B", settledAtMs: startedAt + 205_000 })]);
+  expect(keyed.map(run => run.exitCode)).toEqual([0, undefined]);
+  expect(collectSessionRuns([...backgrounded("b6", "job-6"), waitSnapshot("job-6", 0, {})])[0]?.exitCode).toBeUndefined();
+  writeFileSync(join(r.cwd, "check.sh"), "exit 0\n");
+  expect(await r.resolve(reviewId, collectSessionRuns([...backgrounded("b4", "job-4"), delivery("job-4", 0)]))).toMatchObject({ pass: true });
+});
