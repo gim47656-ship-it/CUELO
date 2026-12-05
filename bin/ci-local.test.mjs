@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { copyHarnessCores, coreCacheKey, extensionTestCommand, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  runsFixedExtensionSteps, shardFiles } from "./ci-local.mjs";
+import { copyHarnessCores, coreCacheKey, coreParallelism, extensionTestCommand, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites,
+  reusableCore, runsFixedExtensionSteps, shardFiles } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -44,6 +44,10 @@ test("extension shards run the same bun test directories, differ only in --isola
   assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, false), unsharded);
   assert.ok(extensionTestCommand(undefined, false, false).includes("--timeout=60000"));
   assert.deepEqual([undefined, "1/3", "2/3", "3/3"].map((spec) => runsFixedExtensionSteps(parseShard(spec))), [true, true, false, false]);
+});
+
+test("core tests keep headroom locally and on 2-core runners, and use every core on 4-core runners", () => {
+  assert.deepEqual([[2, true], [4, true], [8, true], [2, false], [8, false], [1, false]].map(([cores, gh]) => coreParallelism(cores, gh)), [1, 4, 8, 1, 4, 1]);
 });
 
 test("a shard's real bun flags keep one test file's module and global state from reaching the next", () => {

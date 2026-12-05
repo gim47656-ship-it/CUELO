@@ -278,15 +278,21 @@ async function coreTest(file, log, env, signal) {
   }
 }
 
+/**
+ * How many core test files run at once. A local run shares the PC with the user's sessions; at full width
+ * timing-sensitive core tests starve (2026-11-29: a 1.1 s test took 6.9 s). A GitHub runner with 4 or more cores keeps
+ * every core; a 2-core runner (private repositories) starves the same way (2026-12-05: core-scope-worker-test missed its
+ * 5 s crash detection twice, candidate runs 47517956063 and 47518844682), so it gets the local rule.
+ */
+export const coreParallelism = (cores, githubActions) => githubActions && cores >= 4 ? cores : Math.max(1, Math.floor(cores / 2));
+
 async function runCore(env, signal, shard) {
   const all = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
   all.push("patches/apply-core-patch-cli-test.ts");
   const files = shardFiles(all, shard);
   if (shard) console.log(`Core shard ${shard.index}/${shard.count}: ${files.length} of ${all.length} test files`);
-  // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
-  // (2026-11-29: a 1.1 s test took 6.9 s). GitHub runners keep every core.
   const cores = Number(execFileSync("nproc", { encoding: "utf8", env }));
-  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : Math.max(1, Math.floor(cores / 2));
+  const parallel = coreParallelism(cores, process.env.GITHUB_ACTIONS === "true");
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
   let next = 0;
