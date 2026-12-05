@@ -1553,7 +1553,7 @@ test("git_integrate stops on a held attempt without asking for the same review",
     if (saved === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
     else process.env.OMP_CROSS_REVIEW_LEDGER = saved;
   }
-});
+}, 120_000); // real pwsh lock holder, as in git-finalizer/integrate.test.ts (cold pwsh start exceeds 5 s on CI)
 
 test("a held failed delta cannot turn the parent's blob and bound inputs into a pass", async () => {
   const f = fixture();
