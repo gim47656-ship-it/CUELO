@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
-import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, nextReview, openSessionChains, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
+import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, MAX_WORK_UNIT_REVIEW_SECONDS, nextReview, openSessionChains, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 import { integrateTool } from "../../tools/git-finalizer/integrate";
 
@@ -1487,7 +1487,7 @@ test("remaining work-unit time aborts a slow lane and keeps the completed siblin
   await f.review();
   const row = f.deps.readAll()[0]!;
   if (row.type !== "cross-review") throw new Error("missing attempt");
-  f.deps.append({ ...row, reviewId: "timed", reviewers: row.reviewers.map(r => ({ ...r, elapsedMs: 3_599_960 - Math.max(...row.reviewers.map(r => r.elapsedMs ?? 0)) })) });
+  f.deps.append({ ...row, reviewId: "timed", reviewers: row.reviewers.map(r => ({ ...r, elapsedMs: MAX_WORK_UNIT_REVIEW_SECONDS * 1000 - 40 - Math.max(...row.reviewers.map(r => r.elapsedMs ?? 0)) })) });
   f.put("a.ts", "export const a = 2;\n");
   f.deps.prepareReviewer = async lane => ({ model: lane, fingerprint: lane, complete: async () => {
     if (lane === "openai") await new Promise(resolve => setTimeout(resolve, 200));

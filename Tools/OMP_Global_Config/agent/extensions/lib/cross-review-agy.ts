@@ -20,7 +20,9 @@ export const CROSS_REVIEW_AGY_ROLE = "crossReviewOpenAIAgy";
 // 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」): 그날 감사에서 agy 답은 36~138초였고 11번 중 4번이 당시 230초 상한에서
 // 대체됐다(doc/history/2026/12/06-agy-usage/main.md). 호출 상한을 240초에서 480초, 라운드 상한을 300초에서 600초로 올린다. 기존 reviewer 몫(300초)은 그대로이고,
 // 라운드 호출 창은 withAgySeat이 callMs만큼 늘린다.
-export const AGY_REVIEW_LIMITS = { callMs: 480_000, roundMs: 600_000, reserveMs: 300_000, minMs: 30_000, handoffMs: 5_000 } as const;
+// 2026-12-07 사용자 결정(네온 역할 high 고정과 상한 완화): high로 답한 16건은 36~469초(중간값 약 125초)였고 2건이 480초 상한에서 끊겼다.
+// 호출 상한을 900초, 라운드 상한을 1,080초로 올린다.
+export const AGY_REVIEW_LIMITS = { callMs: 900_000, roundMs: 1_080_000, reserveMs: 300_000, minMs: 30_000, handoffMs: 5_000 } as const;
 export type AgyReviewLimits = { readonly [K in keyof typeof AGY_REVIEW_LIMITS]: number };
 const MAX_DETAIL_CHARS = 200;
 

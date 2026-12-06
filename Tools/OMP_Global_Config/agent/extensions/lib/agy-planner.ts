@@ -20,10 +20,11 @@ import { modelRoleSelector } from "./model-routes";
 
 export const DISPATCH_PLANNER_ROLE = "dispatchPlanner";
 /**
- * 사본 준비와 agy 실행을 합친 상한. 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」)으로 120초에서 300초로 올렸다.
- * 발주 게이트의 tool_call 핸들러 상한(config.yml `extensionHandlers.toolCallTimeoutMs` 330초) 안이다.
+ * 사본 준비와 agy 실행을 합친 상한. 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」)으로 120초에서 300초로,
+ * 2026-12-07 네온 high 고정에 맞춰 600초로 올렸다. 그동안 발주가 보류된다.
+ * 발주 게이트의 tool_call 핸들러 상한(config.yml `extensionHandlers.toolCallTimeoutMs` 630초) 안이다.
  */
-export const PLANNER_TIMEOUT_MS = 300_000;
+export const PLANNER_TIMEOUT_MS = 600_000;
 const EXPORT_TIMEOUT_MS = 20_000;
 /**
  * 계획 중 agy가 볼 파일 수의 안내 상한(프롬프트로만 건다). 2026-12-06 실측: 상한 없는 plan 모드는 셸이 막힌 채 경로를 짐작하며 30번 가까이

@@ -14,8 +14,8 @@ import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, 
 // Each attempt has its own deadline so a slow primary can hand off to the fallback.
 const TIMEOUT_MS = 240_000;
 // agy headless 주 시도의 상한(2026-12-06 사용자 결정 「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」). 긴 문서 초안을 받을 시간이며,
-// agy를 쓸 수 없으면 draftFallback이 자기 TIMEOUT_MS로 다시 받는다.
-const AGY_TIMEOUT_MS = 480_000;
+// agy를 쓸 수 없으면 draftFallback이 자기 TIMEOUT_MS로 다시 받는다. 2026-12-07 네온 high 고정에 맞춰 480초에서 900초로 올렸다.
+const AGY_TIMEOUT_MS = 900_000;
 
 export type Format = "md" | "txt" | "csv" | "xlsx" | "docx" | "pdf";
 const FORMATS: Record<string, Format> = {

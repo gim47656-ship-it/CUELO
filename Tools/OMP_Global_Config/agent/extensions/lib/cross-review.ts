@@ -3878,10 +3878,11 @@ export const MAX_WORK_UNIT_REVIEWS = 3;
 /**
  * Execution budget of one work unit, counting every reviewer call, failed attempts and probes included. Set from the
  * 2026-12-05 ledger (567 units since 11-05): p99 10 calls and 827 s of reviewer wall time, the largest unit 40 calls and
- * 2814 s. Spending it ends in HOLD, never in a pass.
+ * 2814 s. Spending it ends in HOLD, never in a pass. 2026-12-07: the wait budget went from 3600 s to 7200 s when the
+ * agy seat was pinned to neon-high (one high call can take up to 900 s).
  */
 export const MAX_WORK_UNIT_CALLS = 48;
-export const MAX_WORK_UNIT_REVIEW_SECONDS = 3600;
+export const MAX_WORK_UNIT_REVIEW_SECONDS = 7200;
 
 type WorkUnitScope = { root: string; paths: ReadonlySet<string> };
 const unitPath = (root: string, path: string): string => `${pathKey(root)}\0${pathKey(path)}`;

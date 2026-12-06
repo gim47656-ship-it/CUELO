@@ -21,9 +21,10 @@ export const WARNING_TYPE = "slop-gate-warning";
 export const SLOP_JUDGE_ROLE = "slopJudge";
 /**
  * agy 판정 상한. 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」)으로 300초에서 cross_review agy 자리와 같은
- * 480초로 올렸다. 이 시간이 지나야 기존 reviewer가 판정하므로 그만큼 slop_check가 늦게 끝날 수 있다.
+ * 480초로 올렸다. 2026-12-07 네온 high 고정(판정 136~203초 실측)에 맞춰 720초로 올렸다. 이 시간이 지나야 기존 reviewer가 판정하므로
+ * 그만큼 slop_check가 늦게 끝날 수 있다.
  */
-const AGY_JUDGE_TIMEOUT_MS = 480_000;
+const AGY_JUDGE_TIMEOUT_MS = 720_000;
 
 /**
  * agy headless 판정자(2026-12-05 사용자 결정 「그리고 슬롭게이트를 바꿔버리자저걸로」). 도구가 전부 거부된 글 전용 실행으로 한 번 부르고,
