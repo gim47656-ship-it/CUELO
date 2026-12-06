@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { setMaxListeners } from "node:events";
-import { constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -235,9 +235,11 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
  * The bun test argv every extension shard runs. A shard also isolates each file: bun shares one module registry across
  * the files of a run, and a shard's different file set and order changed which file first loads the core and broke its
  * circular imports (2026-12-05: "Export named 'AuthStorage' not found" in shards 1-3, never unsharded).
+ * Local width 4: on a 12-core PC the whole suite took 89 s at --parallel=4 and 135 s at --parallel=2 (2026-12-06,
+ * after splitting the long git-finalizer files so none exceeds about 18 s).
  */
 export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", parallel = largeRunner) {
-  return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(parallel ? ["--parallel=2"] : []),
+  return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(parallel ? ["--parallel=4"] : []),
     ...(shard && shard.count > 1 ? ["--isolate", `--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
@@ -279,9 +281,39 @@ async function coreTest(file, log, env, signal) {
   }
 }
 
+// Core tests write ~33 GB of short-lived fixture files per run (12-06 measurement: the CLI parts rewrite 238 patched
+// files and their backups about 100 times each). On a local disk that saturates the NVMe and slows every concurrent
+// check, so local runs give each test a private directory in the RAM-backed /dev/shm. The runner removes that directory
+// however the test ends, because a killed or timed-out test skips its own cleanup and RAM leaks until reboot. The sandbox
+// tests keep /tmp: the sandbox binds only /tmp, so a command file elsewhere is refused. GitHub runners keep their temp.
+const sandboxTempTests = new Set(["core-patch-test.ts", "core-scope-worker-test.ts"]);
+const ramScratch = (() => {
+  if (process.env.GITHUB_ACTIONS === "true" || process.platform !== "linux") return undefined;
+  try {
+    const { bavail, bsize } = statfsSync("/dev/shm");
+    return bavail * bsize >= 4 * 1024 ** 3 ? "/dev/shm" : undefined;
+  } catch {
+    return undefined;
+  }
+})();
+
+/** Runs `body` with the env a core test gets; a private scratch directory, if one is used, is removed afterwards. */
+export async function withTestScratch(env, name, body, scratch = ramScratch) {
+  if (!scratch || sandboxTempTests.has(name)) return body(env);
+  const dir = mkdtempSync(join(scratch, "cuelo-core-test-"));
+  try {
+    return await body({ ...env, TMPDIR: dir });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function runCore(env, signal, shard) {
   const all = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
-  all.push("patches/apply-core-patch-cli-test.ts");
+  // apply-core-patch-cli-test.ts runs these parts together; here each part is its own file so the width limit and shards apply.
+  const cliParts = globSync("patches/apply-core-patch-cli-part-*.ts", { cwd: harness }).sort();
+  if (!cliParts.length) throw new Error("patches/apply-core-patch-cli-part-*.ts missing");
+  all.push(...cliParts);
   const files = shardFiles(all, shard);
   if (shard) console.log(`Core shard ${shard.index}/${shard.count}: ${files.length} of ${all.length} test files`);
   // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
@@ -290,15 +322,16 @@ async function runCore(env, signal, shard) {
   const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : Math.max(1, Math.floor(cores / 2));
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
+  // The long CLI parts are last in report order; start them first, then run the sorted core files.
+  const startOrder = [...runs.filter((test) => cliParts.includes(test.file)), ...runs.filter((test) => !cliParts.includes(test.file))];
   let next = 0;
   try {
     console.log(`Running ${runs.length} core test files (bun run, up to ${parallel} at once)`);
     await Promise.all(Array.from({ length: Math.min(parallel, runs.length) }, async () => {
       while (!signal.aborted && next < runs.length) {
-        // The long CLI test is last in report order; start it first, then run the sorted core files.
-        const test = runs.at(next++ - 1);
+        const test = startOrder[next++];
         const started = performance.now();
-        test.failure = await coreTest(test.file, test.log, env, signal);
+        test.failure = await withTestScratch(env, test.name, (testEnv) => coreTest(test.file, test.log, testEnv, signal));
         test.seconds = ((performance.now() - started) / 1000).toFixed(1);
       }
     }));
@@ -326,8 +359,9 @@ async function runCore(env, signal, shard) {
 
 async function runApp(env, signal) {
   for (const script of ["typecheck", "lint"]) await run(["bun", "run", script], root, env, signal);
-  await run(["bun", "run", "test", ...(largeRunner ? ["--parallel"] : []), ...(process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"])], root, env, signal);
-  await run(["bun", "test", "./Tools/CUELO_Setup/files/btw-server.test.mjs",
+  const localTimeout = process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
+  await run(["bun", "run", "test", ...(largeRunner ? ["--parallel"] : []), ...localTimeout], root, env, signal);
+  await run(["bun", "test", ...localTimeout, "./Tools/CUELO_Setup/files/btw-server.test.mjs",
     "./Tools/CUELO_Setup/files/subagent-server.test.mjs", "./Tools/CUELO_Setup/files/usage-server.test.js"], root, env, signal);
 }
 

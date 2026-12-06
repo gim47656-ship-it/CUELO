@@ -51,6 +51,7 @@ description: Delegation, child review, Git handoff.
   Main이 아래 등급표로 `tasks[].model`을 정한다. 실제 모델은 `config.yml`의 `modelRoles`가 정한다.
   NORMAL은 기존 계약 안에서 해결할 수 있는 작업, HARD는 충돌하는 계약이나 비국소 설계 판단이 남은 작업이다.
   파일 수, 위험, 조사 필요만으로 올리지 않는다.
+  2026-12-06 사용자 지적(「Deep Module 설계 방법론이 이미 설치되어 있지만 해당 참조 문서의 실제 열람 횟수가 0회」, 「보강해줘바」): 모듈이나 인터페이스의 모양을 정하는 발주(새 모듈, 경계를 넘는 재설계, 파일 분할·병합)는 브리프에 `skill://unslop-code/references/module-slop.md`를 읽을 문서로 적는다. 검수 단계나 산출물을 더하지 않는다.
 
 | 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|

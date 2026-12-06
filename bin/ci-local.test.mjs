@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, extensionTestCommand, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  runsFixedExtensionSteps, shardFiles } from "./ci-local.mjs";
+  runsFixedExtensionSteps, shardFiles, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -329,4 +329,23 @@ test("public-scan, run for real in a scratch repository, refuses a staged person
     git("add", "-A");
     assert.equal(scan().status, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a core test's private scratch is removed when it passes or throws, and sandbox tests keep the inherited temp", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ci-local-scratch-"));
+  try {
+    let seen;
+    assert.equal(await withTestScratch({ A: "1" }, "core-x-test.ts", async (env) => {
+      seen = env.TMPDIR;
+      writeFileSync(join(env.TMPDIR, "fixture"), "x");
+      return 0;
+    }, base), 0);
+    assert.ok(seen.startsWith(join(base, "cuelo-core-test-")));
+    await assert.rejects(withTestScratch({}, "core-y-test.ts", async (env) => {
+      writeFileSync(join(env.TMPDIR, "fixture"), "x");
+      throw new Error("killed");
+    }, base), /killed/);
+    assert.deepEqual(readdirSync(base), []);
+    await withTestScratch({ A: "1" }, "core-patch-test.ts", async (env) => assert.deepEqual(env, { A: "1" }), base);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

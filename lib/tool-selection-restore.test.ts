@@ -46,6 +46,7 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
           PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
           HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".omp", "agent"),
           CUELO_EXTERNAL_UPDATE_ROOT: home, CUELO_TOOL_SELECTION_CHILD: "1",
+          CUELO_TEST_DEADLINE_SCALE: process.env.CUELO_TEST_DEADLINE_SCALE,
           // Unlike cache warming, the SDK's startup HEAD is unconditional for the official origin.
           ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
         },
@@ -214,4 +215,6 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
     delete globalThis.__ompRuntimePromise;
     authStorage.close();
   }
-}, { timeout: 15_000 });
+// A cold SDK import takes ~2.5s alone; concurrent local finalize checks slowed the child past 15s (0.10.440 publish).
+// The parent spawns that child, so it gets 5s more than the child's own limit to see the child's result.
+}, { timeout: (process.env.CUELO_TOOL_SELECTION_CHILD ? 15_000 : 20_000) * (Number(process.env.CUELO_TEST_DEADLINE_SCALE) || 1) });
