@@ -273,7 +273,7 @@ const CHECKED_SESSION = { sessionManager: { getBranch: () => [
 const input = (over: Partial<Parameters<typeof runReview>[0]> = {}) => ({ files: ["a.ts"], acceptance: "Never delete user files.", authors: ["main"], checks: ["./acceptance-check"], sessionRuns: [ACCEPTANCE_RUN], ...over });
 
 describe("runReview", () => {
-  test("Anthropic 저자의 변경은 필수 OpenAI reviewer 하나에게 가고 diff·acceptance·체크리스트만 담는다", async () => {
+  test("Anthropic 저자의 변경은 필수 OpenAI reviewer 하나에게 가고 diff·acceptance·차단 기준만 담는다", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
     const calls: { family: Lane; prompt: string }[] = [];
@@ -282,7 +282,7 @@ describe("runReview", () => {
     expect(calls[0].prompt).toContain("Never delete user files.");
     expect(calls[0].prompt).toContain("<new-file path=\"a.ts\">");
     expect(calls[0].prompt).toContain("2: export const wipe");
-    expect(calls[0].prompt).toContain("CHECKLIST");
+    expect(calls[0].prompt).toContain("BLOCKING (blocker or major");
     expect(result).toMatchObject({ reviewId: expect.stringMatching(/^xr-test-\d+$/), round: 1, passable: true, triggers: ["deletion"] });
     expect(result.reviewers).toMatchObject([{ family: "openai", model: ASTRA, status: "ok" }]);
     expect(result.findings).toMatchObject([{ id: "R1-OAI-1", severity: "blocker", reviewer: ASTRA, claim: "rmSync can delete the wrong dir" }]);
@@ -1053,17 +1053,18 @@ describe("probe 라운드", () => {
     expect(plain).toContain("no probe round is available");
     expect(plain).not.toContain('"verdicts"');
     expect(plain).not.toContain("PROBE RESULTS");
-    expect(plain).toContain('Give EVERY finding a "probe"');
+    expect(plain).toContain('Give every blocker/major finding a "probe"');
     expect(plain).not.toContain("Do not resend this user request.");
     expect(plain).toContain("you will not judge any run");
   });
 
-  test("initial review lists the declared acceptance checks and asks for one defect when no check exercises a criterion, not for missing-proof findings", () => {
+  test("initial review lists the declared acceptance checks; a missing check is an advisory evidence note and later rounds are not fresh audits", () => {
     const parts = [{ path: "a.ts", kind: "diff" as const, text: "@@" }];
     const prompt = buildReviewPrompt({ acceptance: "A", checks: ["bun test tol.test.ts"], codeGate: true, round: 1, parts });
     expect(prompt).toContain("ACCEPTANCE CHECKS\n- bun test tol.test.ts");
-    expect(prompt).toMatch(/8\. Acceptance checks:.*exits 0 after the last edit.*one defect finding.*Do not report missing run output/);
-    expect(prompt).not.toMatch(/emit a major finding about the missing proof/);
+    expect(prompt).toMatch(/CHECKS:.*exits 0 after the last edit.*kind "evidence".*advisory.*Do not report missing run output/);
+    expect(prompt).not.toContain("NOT A FRESH AUDIT");
+    expect(buildReviewPrompt({ acceptance: "A", codeGate: true, round: 2, parts: [{ path: "a.ts", kind: "delta", text: "@@" }] })).toContain("NOT A FRESH AUDIT");
     expect(buildReviewPrompt({ acceptance: "A", codeGate: true, round: 1, parts })).toContain("ACCEPTANCE CHECKS\n(none declared)");
   });
 
@@ -1100,7 +1101,7 @@ describe("probe 라운드", () => {
     expect(first.nextStep).toContain("for these ids only; advisory findings take no probe");
     expect(first.nextStep).toContain("probeResults");
     expect(first.nextStep).toContain("text alone is not a refutation");
-    expect(calls[0].prompt).toContain('Give EVERY finding a "probe" (its reproduction recipe) and a "proof" level');
+    expect(calls[0].prompt).toContain('Give every blocker/major finding a "probe" (its reproduction recipe) and a "proof" level');
     expect(calls[0].prompt).toContain('"proof":"cited-line|reasoned|needs-run"');
   });
 
@@ -3115,7 +3116,7 @@ describe("Maker(subagent) 세션", () => {
     const calls: { family: Lane; prompt: string }[] = [];
     await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "A", authors: [OPUS] }, sub, signal, () => deps(env, {}, calls));
     expect(calls[0].prompt).toContain("No eligible user request text available from the calling session branch.");
-    expect(calls[0].prompt).toContain("mark symptom coverage for omitted or unavailable text as unverifiable");
+    expect(calls[0].prompt).toContain("Treat omitted or unavailable text as unverifiable");
   });
 
   test("author \"main\"은 Maker 자신의 모델로 오인되므로 거절하고, 자기 selector를 주면 돈다", async () => {
@@ -4095,7 +4096,7 @@ describe("required reviewer through the real cross_review tool", () => {
         expect(review.findings).toEqual([]);
         expect(review.reviewers).toMatchObject([{ family: "openai", model: ASTRA, status: "ok" }]);
         expect(lastUserPrompt).toMatch(/First error line:[^\n]*\n[\s\S]*\d+ bytes omitted[\s\S]*Tail of the first request\.[\s\S]*Latest clarification begins\.[\s\S]*\d+ bytes omitted[\s\S]*Latest error line: album request returned 500\./);
-        expect(lastUserPrompt).toContain("mark symptom coverage for omitted or unavailable text as unverifiable");
+        expect(lastUserPrompt).toContain("Treat omitted or unavailable text as unverifiable");
         expect(lastUserPrompt).not.toContain("\uFFFD");
         expect(Buffer.byteLength(lastUserPrompt!)).toBeLessThan(MAX_INPUT_BYTES);
         expect(review).not.toHaveProperty("advisory");
