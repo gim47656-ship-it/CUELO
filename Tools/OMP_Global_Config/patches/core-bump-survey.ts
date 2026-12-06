@@ -200,7 +200,8 @@ function anchorSpans(source: string, anchor: string): Span[] {
 
 type Candidate = { file: string; marker: string; anchor: string; patched: string };
 type PatchState = Candidate & { status: string; engineStatus?: string };
-type Trial = { rows: { index: number; current: PatchState; old: PatchState; original: Candidate }[]; files: string[] };
+type Shift = { index: number; file: string; from: number; to: number; oldStatus: string; status: string; oldRequires: string | null; requires: string | null; fromAnchorLine: string; toAnchorLine: string };
+type Trial = { rows: { index: number; current: PatchState; old: PatchState; original: Candidate }[]; shifts: Shift[]; files: string[] };
 
 function patchTrial(oldRoot: string, newRoot: string, patch: string, work: string) {
   const copied = join(work, "pristine");
@@ -224,15 +225,28 @@ function patchTrial(oldRoot: string, newRoot: string, patch: string, work: strin
       ? [{ index, current: collision ? { ...survey(s), status: "marker-in-pristine", engineStatus: s.status } : survey(s), original: survey(EDITS[index]), old: survey(resolveEdit(EDITS[index], process.env.SURVEY_OLD, oldText)) }]
       : [];
   });
+  // An entry live on both trees whose new tree resolves to an EARLIER candidate than the old tree: the discriminator
+  // moved and an older candidate is picked silently, which the lost/ambiguous rows above cannot show (19.4.6 #581).
+  // Alternates are appended oldest first, so a later candidate on the new tree is a normal port and is not reported.
+  const live = ["applied", "appliable", "legacy"];
+  const pick = (entry, s) => [entry, ...(entry.alternates ?? [])].findIndex(c => c.file === s.file && c.anchor === s.anchor && c.marker === s.marker && c.patched === s.patched && c.requires === s.requires);
+  const firstLine = (text) => text.trim().split("\\n", 1)[0].slice(0, 160);
+  const shifts = state.flatMap((s, index) => {
+    if (!live.includes(s.status)) return [];
+    const before = resolveEdit(EDITS[index], process.env.SURVEY_OLD, oldText);
+    if (!live.includes(before.status)) return [];
+    const from = pick(EDITS[index], before), to = pick(EDITS[index], s);
+    return to < from ? [{ index, file: s.file, from, to, oldStatus: before.status, status: s.status, oldRequires: before.requires ?? null, requires: s.requires ?? null, fromAnchorLine: firstLine(before.anchor), toAnchorLine: firstLine(s.anchor) }] : [];
+  });
   const files = [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];
-  writeFileSync(process.env.SURVEY_DIAGNOSTIC, JSON.stringify({ rows, files }));`));
+  writeFileSync(process.env.SURVEY_DIAGNOSTIC, JSON.stringify({ rows, shifts, files }));`));
   const output = command(["node", scratchPatch, "--check"], {
     cwd: work, ok: [0, 1], rejectStderr: true, env: { ...process.env, HOME: home, USERPROFILE: home, NODE_OPTIONS: "", OMP_CORE_PATCH_TARGET: codingDir(copied), SURVEY_OLD: codingDir(oldRoot), SURVEY_DIAGNOSTIC: diagnostic },
   });
   if (!existsSync(diagnostic) || !/^(?:APPLIED  전부 적용됨|MISSING  적용 필요)$/.test(output.trimEnd().split("\n").at(-1) ?? "")) {
     throw new Error("Patch check did not complete with recognized preflight diagnostics");
   }
-  const { rows, files } = json<Trial>(diagnostic);
+  const { rows, shifts, files } = json<Trial>(diagnostic);
   const location = (root: string, file: string) => childPath(scopeDir(root), resolve(codingDir(root), file));
   const missingFiles = files.filter(file => existsSync(location(oldRoot, file)) && !existsSync(location(newRoot, file)));
   const diffs = new Map<string, { oldText: string; hunks: Hunk[] }>();
@@ -254,7 +268,7 @@ function patchTrial(oldRoot: string, newRoot: string, patch: string, work: strin
       ? "catalog-source-line-move" : file === "dist/cli.js" && old.anchor.includes('.includes(".bak")||') ? "minified-advisor-identifier" : undefined;
     return { index, status: current.status, engineStatus: current.engineStatus, file: current.file, oldFile: file, identity: original.marker, firstAnchorLine: old.anchor.trim().split("\n", 1)[0], oldAnchorExcerpt: old.anchor.slice(0, 1400), oldStatus: old.status, spans, knownType, hunks };
   });
-  return { issues, missingFiles };
+  return { issues, missingFiles, shifts };
 }
 
 type Setting = { id: string; symbol?: string; defaultValue?: string; file: string; line: number };
@@ -663,6 +677,9 @@ function summary(report: ReturnType<typeof run>, output?: string) {
   for (const row of exports.deltas.flatMap(row => row.affected).slice(0, 3)) lines.push(`  ${row.file}:${row.line} ${row.subpath}${row.names.length ? ` (${row.names.map(binding => binding.name).join(", ")})` : ""}`);
   lines.push(`${changelog.path}: ${changelog.lineCount} lines; ${changelog.headings.slice(0, 8).join(" / ")}`);
   if (anchors.missingFiles.length) lines.push(`Missing upstream patch files: ${anchors.missingFiles.slice(0, 4).join(", ")}${anchors.missingFiles.length > 4 ? ", …" : ""}`);
+  if (anchors.shifts.length) lines.push(`Older candidate selected on the new tree (discriminator moved): ${anchors.shifts.length}`);
+  for (const shift of anchors.shifts.slice(0, 8)) lines.push(`  #${shift.index} ${shift.file}: candidate ${shift.from} → ${shift.to} (${shift.oldStatus} → ${shift.status}); new picks: ${shift.toAnchorLine.slice(0, 80)}`);
+  if (anchors.shifts.length > 8) lines.push(`  … ${anchors.shifts.length - 8} more older-candidate entries`);
   const available = 58 - lines.length;
   for (const issue of anchors.issues.slice(0, available)) {
     const hunks = issue.hunks.map(h => h.text.split("\n", 1)[0]).slice(0, 2).join(" ");
@@ -726,6 +743,8 @@ async function main() {
   }
   const report = run(cache, old, next, patch);
   const collisions = report.anchors.issues.filter(row => row.status === "marker-in-pristine");
+  const shifts = report.anchors.shifts.map(({ index, file }) => ({ index, file, reason: "older-candidate" }));
+  const shiftNote = shifts.length ? `; ${shifts.length} entr${shifts.length > 1 ? "ies" : "y"} fell back to an older candidate (#${shifts.map(row => row.index).join(", #")})` : "";
   let state: BumpState;
   let action: Next;
   let output = values.json;
@@ -733,14 +752,14 @@ async function main() {
     const scratch = mkdtempSync(join(tmpdir(), "core-bump-next-"));
     output ??= join(scratch, "survey.json");
     state = "READY";
-    action = { reason: "Unresolved anchors need autoport", command: [
+    action = { reason: `Unresolved anchors need autoport${shiftNote}`, command: [
       "env", `CUELO_CORE_CACHE=${cache}`, "bun", join(import.meta.dir, "core-bump-autoport.ts"), "--old", old, "--new", next,
       "--patch", patch, "--survey", resolve(output), "--out", join(scratch, "ported.mjs"), "--json", join(scratch, "autoport.json"),
-    ] };
-  } else if (collisions.length) {
+    ], ...(shifts.length ? { manual: shifts } : {}) };
+  } else if (collisions.length || shifts.length) {
     state = "MANUAL";
-    const manual = collisions.map(({ index, file, status }) => ({ index, file, reason: status }));
-    action = { reason: "Review marker collisions in pristine source before changing pins", command: null, manual };
+    const manual = [...collisions.map(({ index, file, status }) => ({ index, file, reason: status })), ...shifts];
+    action = { reason: collisions.length ? `Review marker collisions in pristine source before changing pins${shiftNote}` : `Review older-candidate selections before changing pins${shiftNote}`, command: null, manual };
   } else {
     state = "PASS";
     action = { reason: "No unresolved patch entries; update pins after review", command: ["node", join(repo, "Tools/CUELO_Setup/files/core-bump-pins.mjs"), old, next] };

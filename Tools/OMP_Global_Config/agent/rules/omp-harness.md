@@ -146,6 +146,8 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
   손실 앵커는 먼저 `bun Tools/OMP_Global_Config/patches/core-bump-autoport.ts --old <old> --new <new> --survey <survey.json> --out <out.mjs> --json <report>`로
   자동 이식하고(실제 변경을 그대로 재현할 때만 받는다; 19.3.0→19.4.0 재연 22/107, 출하본과 불일치 0), 남은 manual 항목만 Maker에게 넘긴다.
   마커가 이미 새 순정 core에 있는 항목(`marker-in-pristine`, 19.4.0의 #249·#977)은 applied가 아니라 manual이다.
+  손실이 아니어도 새 순정이 옛 순정보다 앞 번호(더 옛) 후보를 고르면 판별자가 움직인 것이라 `older-candidate` manual로 낸다(19.4.6의 #581).
+  READY에서도 이 목록은 STATE 줄과 JSON `next.manual`에 남고 autoport가 넘겨받지 않으니 Main이 같은 이식에서 직접 판단한다.
 - **다음 행동(2026-12-01).** survey·autoport·verify·pins는 마지막에 `STATE <READY|PASS|RETRY|MANUAL|BLOCKED|STALE>: <이유>`와
   `NEXT <명령|manual 목록|none>`을 찍고 `--json` 보고에 `state`·`next`를 남긴다(`patches/core-bump-state.ts`). 다음 단계는 그 명령을 그대로
   실행하고 MANUAL 항목만 판단한다. STALE은 조사 뒤 패치나 버전이 바뀐 것이므로 조사부터 다시 한다. 이전 릴리스 설치본을 현재 패치로
