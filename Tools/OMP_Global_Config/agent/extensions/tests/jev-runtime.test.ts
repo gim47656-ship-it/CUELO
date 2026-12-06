@@ -367,8 +367,9 @@ describe("jev-runtime pre-dispatch", () => {
     name: string,
     callId: string,
     agentId: string,
+    model = "test/local",
   ) {
-    const input = taskCall(callId, GUARDED_TASK, { name, model: "test/local:auto" });
+    const input = taskCall(callId, GUARDED_TASK, { name, model: `${model}:auto` });
     await harness.emit("tool_call", input);
     await harness.emit("tool_result", {
       ...input,
@@ -514,6 +515,25 @@ describe("jev-runtime pre-dispatch", () => {
     await spawnAndSettle(harness, "Next", "call-next", "agent-next");
     expect(spawnNotes().at(-1)).toContain("실제 발주 identity를 spawn에서 캡처했다: Next");
     expect(spawnNotes().at(-1)).not.toContain("보류(held)");
+  });
+
+  test("고가 Maker 발주 경고는 1MiB 밖으로 밀린 이 session의 앞선 발주까지 세고 다른 session·일반 모델은 뺀다", async () => {
+    const opus = "anthropic/claude-opus-5-5";
+    const harness = createHarness({ settings: { modelRoles: { implSonnet: "test/local:auto", implOpus: `${opus}:auto` } } });
+    const row = (sessionId: string, chosenModel: string, i: number) => JSON.stringify({
+      type: "dispatch", ts: "2026-12-06T00:00:00.000Z", name: `Old${i}`, chosenModel, chosenEffort: "auto", sessionId,
+      assignmentId: `${sessionId}#old#${i}`, attemptId: `${sessionId}#old#${i}#a1`,
+    });
+    mkdirSync(join(harness.ledgerPath, ".."), { recursive: true });
+    const seeded = [...Array(6)].map((_, i) => row(fixtureSession, i < 4 ? opus : "anthropic/claude-fable-5-2", i))
+      .concat(row(fixtureSession, "anthropic/claude-sonnet-5-5", 6), row("session-other", opus, 7), row("session-other", opus, 8));
+    appendFileSync(harness.ledgerPath, `${seeded.join("\n")}\n`);
+    // 다른 session의 교차검수 기록이 앞선 발주를 마지막 1MiB 밖으로 민다.
+    appendFileSync(harness.ledgerPath, `${JSON.stringify({ type: "cross-review", sessionId: "session-other", padding: "x".repeat(1 << 20) })}\n`);
+    const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
+      .filter((text) => text.includes("실제 발주 identity를 spawn에서 캡처했다"));
+    await spawnAndSettle(harness, "Seventh", "call-seventh", "agent-seventh", opus);
+    expect(spawnNotes().at(-1)).toContain("Opus·Fable Maker 발주가 7회로 상한 6회를 넘었다");
   });
 
   test("같은 이름의 새 발주는 새 assignment이고, 성공한 REWORK write가 실제 새 jobId로만 재개 attempt를 연다", async () => {

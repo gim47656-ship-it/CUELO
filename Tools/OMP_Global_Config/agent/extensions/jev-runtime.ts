@@ -1665,7 +1665,8 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         if (identities.length > 0) {
           // 보류(held)도 기록된 판정이라 최종 정산을 통과한다. 같은 일을 새 발주로 다시 맡기면 옛 보류가 끝난 일 위에 남는다
           // (2026-10-18 PanelLane held → PanelView 수용). 새 발주가 잡히는 이 자리에서 열린 보류를 함께 보여 준다.
-          const sessionRecords = baseLedger.read();
+          // 인자 없는 read()는 마지막 1MiB만 읽어 앞선 발주를 놓친다. 이 session 기록 전체를 읽는다.
+          const sessionRecords = baseLedger.read(sessionId);
           const openHeld = openHeldVerdicts(sessionRecords, sessionId)
             .map((entry) => `${entry.name || "<unnamed>"} ${entry.identity.sessionId}|${entry.identity.assignmentId}|${entry.identity.attemptId}`);
           const heldNote = openHeld.length > 0
