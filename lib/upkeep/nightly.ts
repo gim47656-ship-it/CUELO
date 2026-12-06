@@ -11,7 +11,7 @@ import { writePrivateFileAtomicSync } from "../atomic-file";
 import { type CoreUpdateLookup, nightlyCoreUpdateBlock } from "./nightly-core";
 import { buildFullPrompt, kstDate, kstDateTime } from "./prompt";
 import type { SkillCandidate } from "./skill-candidates";
-import type { UpkeepReport } from "./types";
+import { OBSERVE_ONLY_SECTIONS, type UpkeepReport } from "./types";
 
 export const NIGHTLY_STATE_FILE = "cuelo-nightly-improve.json";
 
@@ -300,9 +300,9 @@ export function skillScanSince(state: NightlySourceState | null | undefined, now
   return Number.isFinite(at) ? at : now.getTime() - WEEK_DAYS * DAY_MS;
 }
 
-/** 점검 표시 없는 `problem` 행의 `섹션/지표` id */
+/** 점검 표시 없는 `problem` 행의 `섹션/지표` id. 관찰 전용 섹션(안정 기준 대비)은 자동 수정 대상이 아니라 뺀다. */
 export function openProblems(report: UpkeepReport): string[] {
-  return report.sections.flatMap((section) => section.metrics
+  return report.sections.filter((section) => !OBSERVE_ONLY_SECTIONS.has(section.id)).flatMap((section) => section.metrics
     .filter((metric) => metric.status === "problem" && !metric.check)
     .map((metric) => `${section.id}/${metric.id}`));
 }

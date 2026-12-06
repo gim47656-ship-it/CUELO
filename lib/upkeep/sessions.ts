@@ -34,7 +34,7 @@ const EXCERPT_ERROR = 400;
 const NO_SKILLS: readonly string[] = [];
 
 type Usage = {
-  input?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number; cacheWrite?: number }; credentialKind?: string;
+  input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number; cacheWrite?: number }; credentialKind?: string;
   cttl?: { ephemeral1h?: number };
 };
 type ContentBlock = { type?: string; id?: string; name?: string; text?: string; arguments?: { command?: string; path?: string; [key: string]: unknown } };
@@ -140,7 +140,21 @@ export type WindowCounts = {
   purposes: Record<string, UsageTotal>;
   models: Record<string, UsageTotal>;
   errorsBySignature: Record<string, number>;
+  /** 토큰 사용량: 사람 세션 본 요청(`main`), 하위 세션 응답(`child`), 보조 호출(`aux`, model_usage). 세 묶음은 겹치지 않는다. */
+  tokens: Record<TokenScope, TokenTally>;
+  /** 경과 시간이 기록된 git_finalize·git_integrate 실행(진행 중인 것은 없다) */
+  finalizeRuns: FinalizeRun[];
 };
+
+export type TokenScope = "main" | "child" | "aux";
+/** `missing`: 네 토큰 필드 중 하나라도 빠진 응답이 있었는지. 빠진 필드는 0으로 더하지 않고 이 표시로 미측정을 알린다. */
+export type TokenTally = { requests: number; input: number; output: number; cacheRead: number; cacheWrite: number; missing: boolean };
+/**
+ * 게시 실행 하나. `source`는 백그라운드 작업 결과(`job`, 작업이 잰 durationMs)인지 동기 도구 결과(`call`, 호출부터 결과까지)인지다.
+ * `outcome`: ok 성공, blocked 게시 검사(finalize-checks)에서 막힘, 그 밖의 실패·취소는 작업 상태 그대로(failed, cancelled …).
+ * `group`은 같은 조건끼리만 견주는 묶음 이름(도구, 로컬/원격, 검사 목록)이다.
+ */
+export type FinalizeRun = { at: number; ms: number; tool: string; outcome: string; group: string; source: "job" | "call"; sessionId?: string; sessionPath?: string };
 
 /** 세션 하나의 비용 합계. `firstAt`·`lastAt`은 그 키로 처음·마지막 사용한 시각(ms)이라, 고침 표시와 견주어 고치기 전 사용이 들었는지 안다. */
 export type SessionCost = { sessionId: string; sessionPath: string; cost: number; firstAt?: number; lastAt?: number };
@@ -165,6 +179,8 @@ export type ScanResult = {
   makerResults: MakerResult[];
   /** 고침 표시 시각(ms)별 최근 7일 집계: 표시 전(`before`)과 표시 이후(`after`, 표시 시각 포함) */
   splits: Map<number, SplitCounts>;
+  /** 넘겨받은 기간(`[from, to)`)마다 14일 안 사건을 센 집계. 순서는 넘긴 기간과 같다(기준선 비교가 쓴다). */
+  ranges: WindowCounts[];
   /** 세션 헤더 cwd별 마지막 기록 시각(ms, 14일 안). worktree가 아직 쓰이는지 본다. */
   cwdActivity: Record<string, number>;
   /** 스킬별 두 기간 사용과, 최근 7일 스킬을 연 세션(연 뒤 오류 많은 순 10개) */
@@ -255,7 +271,49 @@ function emptyWindow(): WindowCounts {
     rewrites: Object.fromEntries(REWRITE_CAUSES.map((cause) => [cause, { count: 0, cost: 0 }])) as WindowCounts["rewrites"],
     deployRewrites: { count: 0, cost: 0 },
     gaps: [], purposes: {}, models: {}, errorsBySignature: {},
+    tokens: { main: emptyTally(), child: emptyTally(), aux: emptyTally() },
+    finalizeRuns: [],
   };
+}
+
+function emptyTally(): TokenTally {
+  return { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, missing: false };
+}
+
+function addTokens(tally: TokenTally, usage: Usage) {
+  tally.requests++;
+  const fields = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];
+  if (fields.some((value) => typeof value !== "number" || !Number.isFinite(value))) tally.missing = true;
+  tally.input += Number(usage.input) || 0;
+  tally.output += Number(usage.output) || 0;
+  tally.cacheRead += Number(usage.cacheRead) || 0;
+  tally.cacheWrite += Number(usage.cacheWrite) || 0;
+}
+
+type FinalizeJob = { jobId?: unknown; status?: unknown; label?: unknown; durationMs?: unknown; toolResultDetails?: { ok?: unknown; stage?: unknown; finalizeChecks?: { checks?: unknown } } };
+
+/** 검사 목록을 알 수 없는 게시 실행의 묶음 꼬리표. 이 묶음은 로컬·원격과 검사 목록을 모르니 경과 시간 비교에 쓰지 않는다. */
+export const FINALIZE_UNKNOWN_CHECKS = "검사 기록 없음";
+
+/** 게시 묶음 이름: 도구, 원격 검사 여부, 검사 이름 목록(재사용한 검사는 `~` 표시). 검사 기록이 없으면 그렇다고 적는다. */
+export function finalizeGroup(tool: string, checks: unknown): string {
+  const rows = Array.isArray(checks) ? checks.filter((c): c is { name: string; reused?: unknown; remote?: unknown } => typeof c?.name === "string") : [];
+  if (!rows.length) return `${tool} · ${FINALIZE_UNKNOWN_CHECKS}`;
+  const remote = rows.some((c) => c.remote !== undefined && c.remote !== null && c.remote !== false);
+  return `${tool} · ${remote ? "원격" : "로컬"} · ${rows.map((c) => `${c.reused === true ? "~" : ""}${c.name}`).sort().join("+")}`;
+}
+
+/** 백그라운드로 끝난 git_finalize·git_integrate 작업. 작업 이름표가 그 도구로 시작하고 경과 시간이 있어야 센다. */
+export function finalizeJobRun(job: FinalizeJob, at: number): FinalizeRun | null {
+  const tool = typeof job.label === "string" ? /^(git_finalize|git_integrate)\b/.exec(job.label)?.[1] : undefined;
+  const ms = job.durationMs;
+  if (!tool || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || typeof job.status !== "string") return null;
+  const details = job.toolResultDetails;
+  const outcome = job.status !== "completed" ? job.status
+    : details?.ok === true ? "ok"
+    : details?.ok === false && details.stage === "finalize-checks" ? "blocked"
+    : "failed";
+  return { at, ms, tool, outcome, group: finalizeGroup(tool, details?.finalizeChecks?.checks), source: "job" };
 }
 
 /**
@@ -756,7 +814,8 @@ class SessionCostTable {
  * `splitAt`은 고침 표시 시각들이다. 최근 7일 사건을 표시마다 전·후 묶음에도 함께 세어, 파일은 표시 수와 관계없이
  * 한 번만 읽는다.
  */
-export async function scanSessions(dir: string, now: number, splitAt: readonly number[] = [], cutovers: readonly DeployCutover[] = [], includeDreaming = false): Promise<ScanResult> {
+export async function scanSessions(dir: string, now: number, splitAt: readonly number[] = [], cutovers: readonly DeployCutover[] = [], includeDreaming = false, ranges: readonly { from: number; to: number }[] = []): Promise<ScanResult> {
+  const rangeCounts = ranges.map(() => emptyWindow());
   const windows: [WindowCounts, WindowCounts] = [emptyWindow(), emptyWindow()];
   const splits = new Map<number, SplitCounts>();
   for (const at of splitAt) if (!splits.has(at)) splits.set(at, { before: emptyWindow(), after: emptyWindow() });
@@ -771,7 +830,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const seenEntries = new Set<string>();
   // fork 사본은 원래 호출 entry를 건너뛰므로 호출 표는 파일마다가 아니라 스캔 전체에서 하나로 둔다.
   // `skills`는 그 호출 전에 같은 턴에서 연 스킬, `opens`는 이 호출이 여는 스킬들(`read skill://…`, `;`로 이은 경로 포함)이다. `turn`은 파일 안 턴 번호다.
-  type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; skills: readonly string[]; opens: readonly string[]; path: string; sessionId: string; turn: number };
+  type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; skills: readonly string[]; opens: readonly string[]; path: string; sessionId: string; turn: number; at: number };
   const calls = new Map<string, Call>();
   const makerResults: MakerResult[] = [];
   /** `<세션>#<Maker>`별로 아직 결과를 받지 못한 턴 종료 지시 */
@@ -819,7 +878,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     files = await sessionFiles(dir, now - 14 * DAY_MS);
   } catch {
     warnings.push("세션 디렉터리를 읽지 못했습니다.");
-    return { windows, recent: splits.get(recentAt)!.after, scannedFiles: 0, warnings, evidence, topSessions: {}, makerResults, splits, cwdActivity, ...finish() };
+    return { windows, recent: splits.get(recentAt)!.after, scannedFiles: 0, warnings, evidence, topSessions: {}, makerResults, splits, ranges: rangeCounts, cwdActivity, ...finish() };
   }
   const dreaming = includeDreaming ? await collectDreaming(files, now) : null;
 
@@ -1012,6 +1071,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         // 이 사건을 세는 묶음들: 기간 묶음 하나와, 최근 7일이면 표시마다 전·후 중 하나.
         const targets = [windows[index]];
         if (index === 0) for (const [at, split] of splits) targets.push(time >= at ? split.after : split.before);
+        ranges.forEach((range, i) => { if (time >= range.from && time < range.to) targets.push(rangeCounts[i]); });
         const each = (count: (w: WindowCounts) => void) => {
           for (const w of targets) count(w);
         };
@@ -1061,6 +1121,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             }
             const completed = countFinalizeDeliveries(entry.details?.jobs, "jobId");
             if (completed) each((w) => { w.finalizeResults += completed; });
+            for (const job of Array.isArray(entry.details?.jobs) ? entry.details.jobs : []) {
+              const run = job && typeof job === "object" ? finalizeJobRun(job as FinalizeJob, time) : null;
+              if (run) each((w) => w.finalizeRuns.push({ ...run, sessionId, sessionPath: path }));
+            }
           }
         }
 
@@ -1069,6 +1133,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const usage = entry.usage;
           const cost = Number(usage.cost?.total) || 0;
           each((w) => {
+            addTokens(w.tokens.aux, usage);
             addUsage(w.purposes, purpose, usage, entry.provider);
             w.missingCost ||= typeof usage.cost?.total !== "number";
             w.cost += cost;
@@ -1121,6 +1186,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             const writeCost = Number(usage.cost?.cacheWrite) || 0;
             const prompt = (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
             each((w) => {
+              addTokens(w.tokens[childSession ? "child" : "main"], usage);
               if (prompt > 0) w.requests++;
               addUsage(w.models, key, usage, m.provider);
               w.missingCost ||= typeof usage.cost?.total !== "number";
@@ -1151,7 +1217,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               name: block.name ?? "", command: block.arguments?.command ?? null, index, targets,
               skills: openedThisTurn.size ? [...openedThisTurn.keys()] : NO_SKILLS,
               opens: block.name === "read" ? skillNamesFromPath(block.arguments?.path) : NO_SKILLS,
-              path, sessionId, turn,
+              path, sessionId, turn, at: time,
             });
             pendingArgs.set(block.id, block.arguments);
             if (block.name === "recall" || (block.name === "write" && block.arguments?.path === "xd://recall")) each((w) => w.recallCalls++);
@@ -1198,6 +1264,13 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           }
           const call = m.toolCallId ? calls.get(m.toolCallId) : undefined;
           if (!call || !m.toolCallId) continue;
+          // 동기로 끝난 게시(백그라운드 작업이면 stage pending이고 결과는 작업 알림으로 따로 센다). 경과는 호출부터 결과까지다.
+          // 검토·slop 게이트·매니페스트 확인에서 실행 전에 거절됐거나 끼어들기로 실행하지 않은 호출은 게시 실행이 아니라 뺀다.
+          if (call.name === "git_finalize" && m.details?.stage !== "pending" && nonSuccess !== "refused" && nonSuccess !== "scriptError" && time >= call.at) {
+            const outcome = !nonSuccess ? "ok" : /\bfailed at finalize-checks\b/.test(textOf(m.content)) ? "blocked" : null;
+            const run: FinalizeRun | null = outcome && { at: time, ms: time - call.at, tool: "git_finalize", outcome, group: finalizeGroup("git_finalize", undefined), source: "call", sessionId, sessionPath: path };
+            if (run) for (const target of call.targets) target.finalizeRuns.push(run);
+          }
           if (nonSuccess === "refused" || nonSuccess === "scriptError") {
             for (const target of call.targets) target[nonSuccess]++;
           }
@@ -1305,7 +1378,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
       collectPrefixBreaks(files, now, warnings.length > 0),
     ])
     : [null, null];
-  return { windows, recent: splits.get(recentAt)!.after, scannedFiles: files.length, warnings: [...new Set(warnings)], evidence, topSessions: costs.top(), makerResults, splits, cwdActivity, ...finish(), ...(dreaming ? { dreaming } : {}), ...(modelErrors ? { modelErrors } : {}), ...(prefixBreaks ? { prefixBreaks } : {}) };
+  return { windows, recent: splits.get(recentAt)!.after, scannedFiles: files.length, warnings: [...new Set(warnings)], evidence, topSessions: costs.top(), makerResults, splits, ranges: rangeCounts, cwdActivity, ...finish(), ...(dreaming ? { dreaming } : {}), ...(modelErrors ? { modelErrors } : {}), ...(prefixBreaks ? { prefixBreaks } : {}) };
 }
 
 type SkillSession = { sessionId: string; opens: number; afterCalls: number; afterFailures: number; lastAt: number };

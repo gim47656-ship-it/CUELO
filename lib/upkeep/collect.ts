@@ -4,7 +4,7 @@
  * 「고침 표시」(`./fixes`)가 최근 7일 안에 있는 지표는 표시 뒤 기록만으로 다시 판정한다. 쓰는 파일은 창 밖으로 밀린
  * 고침 표시를 지우는 그 파일 하나뿐이다.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -16,9 +16,11 @@ import {
   INCIDENT_FLOOR, MODEL_COST_FLOOR_USD, NUDGE_WATCH_PER_100, NUDGE_PROBLEM_PER_100,
   REWRITE_WATCH_SHARE, REWRITE_PROBLEM_SHARE, REWRITE_WATCH_USD, REWRITE_PROBLEM_USD, criterionIdForMetric,
 } from "./criteria";
-import { deployCutovers, inspectDeploy, type DeployState } from "./deploy";
+import { ciForRevision, deployCutovers, inspectDeploy, type DeployState } from "./deploy";
 import { activeCheckMarks, precisionByRule, type CheckMark } from "./checks";
 import { activeFixMarks, isFixableMetricId } from "./fixes";
+import { baselineSection, freezeBaseline, measureMix, measureRange, planBaseline, readBaselineStore, type BaselineContext, type BaselineRecord } from "./baseline";
+import { collectLedgerRanges } from "./ledger-aggregate";
 import { readHandoffs } from "./handoff";
 import {
   REWRITE_CAUSES, REWRITE_CAUSE_LABELS, maskSecrets, scanSessions,
@@ -28,7 +30,7 @@ import { kstDateTime } from "./prompt";
 import { collectTaskCost, type TaskCostResult } from "./task-cost";
 import { buildSkillUsage, installedSkills, type InstalledSkill, type SkillUsageRow } from "./skill-usage";
 import { inspectWorkspace, type WorkspaceLeftovers } from "./workspace";
-import type { UpkeepDueItem, UpkeepEvidence, UpkeepMetric, UpkeepReport, UpkeepSection, UpkeepStatus } from "./types";
+import { OBSERVE_ONLY_SECTIONS, type UpkeepDueItem, type UpkeepEvidence, type UpkeepMetric, type UpkeepReport, type UpkeepSection, type UpkeepStatus } from "./types";
 import { inspectRecordedStaleWorktrees } from "../session-worktree/runtime";
 import type { StaleAutoWorktree } from "../session-worktree/maintenance";
 import { UPKEEP_TEXT } from "../../components/upkeep/text";
@@ -69,6 +71,16 @@ export function findRepo(): string | null {
   const preferred = join(homedir(), "src/CUELO-private");
   if (existsSync(join(preferred, ".git")) && existsSync(join(preferred, "HANDOFF.md"))) return preferred;
   return existsSync(join(process.cwd(), "HANDOFF.md")) ? process.cwd() : null;
+}
+
+/** 지금 이 서버가 실행 중인 CUELO 버전(실행 사본의 package.json). 읽지 못하면 「미확인」. */
+function runningVersion(): string {
+  try {
+    const version = (JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version?: unknown }).version;
+    return typeof version === "string" ? version : "미확인";
+  } catch {
+    return "미확인";
+  }
 }
 
 function metric(
@@ -837,7 +849,8 @@ export function applyCheckMarks(sections: UpkeepSection[], marks: Record<string,
       const rule = m.criterionId ?? criterionIdForMetric(m.id);
       if (precision[rule]) m.precision = precision[rule];
     }
-    s.status = worst(s.metrics.filter((m) => !m.check).map((m) => m.status));
+    // 관찰 전용 섹션은 점검 표시가 풀리지 않은 악화를 섹션 판정에서 감추지 않는다.
+    s.status = worst(s.metrics.filter((m) => OBSERVE_ONLY_SECTIONS.has(s.id) || !m.check).map((m) => m.status));
   }
   return precision;
 }
@@ -887,10 +900,23 @@ async function buildReport(): Promise<UpkeepReport> {
   const checks = activeCheckMarks(agentDir, start);
   // 배포 교체 구간은 세션 스캔이 다시 쓰기를 배포 몫으로 가를 때 쓰므로 먼저 읽는다(로그 몇십 개, 짧다).
   const deployLogs = await deployCutovers(agentDir);
-  const [scan, deploy, skills] = await Promise.all([
-    scanSessions(getSessionsDir(agentDir), start, Object.values(marks), deployLogs.cutovers),
+  // 안정 기준 대비: 기준 구간(고정 전)과 그 뒤 현재 구간을 같은 세션 스캔·원장 읽기로 함께 센다.
+  let baselineRecord: BaselineRecord | null = null;
+  const baselineWarnings: string[] = [];
+  try {
+    baselineRecord = readBaselineStore(agentDir).current;
+  } catch (error) {
+    baselineWarnings.push(`기준선 파일을 읽지 못해 이번 보고서에서는 기준선을 쓰지도 고치지도 않습니다: ${String(error)}`);
+  }
+  const plan = baselineRecord ? planBaseline(baselineRecord, deployLogs.ready, start) : null;
+  const baseRange = plan?.window && !plan.record.frozen ? { from: plan.window.from, to: Math.min(plan.window.to, start) } : null;
+  const ranges = [baseRange, plan?.current ?? null].filter((range): range is { from: number; to: number } => range !== null);
+  const rangeIndex = (range: { from: number; to: number } | null) => (range ? ranges.indexOf(range) : -1);
+  const [scan, deploy, skills, ledgerRanges] = await Promise.all([
+    scanSessions(getSessionsDir(agentDir), start, Object.values(marks), deployLogs.cutovers, false, ranges),
     inspectDeploy(agentDir, repo),
     installedSkills(agentDir),
+    ranges.length ? collectLedgerRanges(agentDir, ranges) : Promise.resolve([]),
   ]);
   scan.deployLogs = { from: deployLogs.coveredFrom, coversRecent: deployLogs.coveredFrom !== null && deployLogs.coveredFrom <= start - 7 * DAY_MS };
   // Maker 결과(partial)와 세션 cwd별 마지막 기록은 세션 스캔에서 나오므로 스캔 뒤에 센다.
@@ -914,6 +940,49 @@ async function buildReport(): Promise<UpkeepReport> {
   ops.metrics.push(staleWorktreeMetric(stale.worktrees, stale.warnings, start));
   ops.warnings.push(...stale.warnings);
   ops.status = worst(ops.metrics.map((m) => m.status));
+  if (plan) {
+    const input = (range: { from: number; to: number } | null) => {
+      const i = rangeIndex(range);
+      if (i < 0) return null;
+      const ledger = ledgerRanges?.[i] ?? null;
+      const counts = scan.ranges[i]!;
+      const makers = scan.makerResults.filter((r) => { const t = Date.parse(r.timestamp); return t >= range!.from && t < range!.to; }).length;
+      return { counts, makers, review: ledger?.review ?? null, resolves: ledger ? { count: ledger.aggregate.resolves ?? 0, failures: ledger.aggregate.resolveFailures ?? 0 } : null };
+    };
+    const base = input(baseRange);
+    const cur = input(plan.current);
+    if (!ledgerRanges) baselineWarnings.push("교차 검토 원장을 읽지 못해 B 영역을 미측정으로 둡니다.");
+    let record = plan.record;
+    if (plan.complete && !record.frozen && plan.window && baselineRecord) {
+      try {
+        const outside = plan.window.from < start - 14 * DAY_MS;
+        if (outside) {
+          record = freezeBaseline(agentDir, plan, null, measureMix(scan.windows[1], 0), start, "기준 구간이 세션 스캔 범위(최근 14일) 밖으로 밀린 뒤에야 고정하게 되어 값을 잴 수 없었습니다") ?? record;
+        } else if (base && ledgerRanges && !scan.warnings.length) {
+          const ci = repo ? await ciForRevision(repo, record.privateSha) : null;
+          if (ci) record = freezeBaseline(agentDir, plan, measureRange({ ...base, ci }), measureMix(base.counts, base.makers), start) ?? record;
+          else baselineWarnings.push("기준판 리비전의 CI를 조회하지 못해 기준선 고정을 다음 보고서로 미룹니다.");
+        }
+      } catch (error) {
+        baselineWarnings.push(`기준선을 고정하지 못했습니다: ${String(error)}`);
+      }
+    }
+    const frozenPlan = { ...plan, record };
+    const ctx: BaselineContext = {
+      plan: frozenPlan,
+      base: record.frozen
+        ? (record.frozen.note ? null : { values: record.frozen.values, mix: record.frozen.mix })
+        : base ? { values: measureRange({ ...base, ci: null }), mix: measureMix(base.counts, base.makers) } : null,
+      current: cur ? { values: measureRange({ ...cur, ci: null }), mix: measureMix(cur.counts, cur.makers), runs: cur.counts.finalizeRuns } : null,
+      deployedCi: deploy.deployedCi,
+      currentVersion: runningVersion(),
+      reviewExamples: (cur?.review?.examples ?? []).map((x) => ({ label: x.label, sessionId: x.sessionId, timestamp: x.at })),
+      warnings: baselineWarnings,
+    };
+    sections.push(baselineSection(ctx));
+  } else {
+    sections.push({ id: "baseline", title: "안정 기준 대비", status: "unknown", summary: "", metrics: [], warnings: baselineWarnings });
+  }
   await applyFixMarks(sections, scan, marks, { agentDir, now: start, handoffs: handoffs.items });
   const precision = applyCheckMarks(sections, checks);
   for (const s of sections) s.summary = summarize(s);

@@ -93,4 +93,17 @@ export const UPKEEP_TEXT = {
     evidence: (branch: string, days: number, changed: number, commits: number, files: string) =>
       `${branch}: ${days}일 전 활동, 변경 파일 ${changed}개(${files}), 미병합 커밋 ${commits}개`,
   },
+  /** 「안정 기준 대비」 섹션: 열 이름, 비교 조건, 기준 교체 */
+  baseline: {
+    current: "현재",
+    value: "기준",
+    versioned: (label: string, version: string) => `${label} (${version})`,
+    sample: (current: number, base: number, unit: string) => `표본 현재 ${current} · 기준 ${base} (${unit})`,
+    compare: "비교 조건",
+    replace: "기준 교체",
+    replaceReason: "교체 사유",
+    replaceButton: "지금 배포판을 새 기준으로",
+    replaceNote: "지금 배포된 리비전이 새 기준판이 되고, 그 실행분이 쌓이면 다시 고정됩니다. 이전 기준과 사유는 이력에 남습니다. 경보·점검 표시·고침 표시로는 기준이 바뀌지 않습니다.",
+    replaceFailed: (error: string) => `기준을 바꾸지 못했습니다: ${error}`,
+  },
 } as const;

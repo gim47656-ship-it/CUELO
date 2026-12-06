@@ -1,14 +1,15 @@
-import type {
-  UpkeepDueItem,
-  UpkeepEvidence,
-  UpkeepFix,
-  UpkeepHandoffRef,
-  UpkeepMetric,
-  UpkeepReport,
-  UpkeepSection,
-  UpkeepSectionId,
-  UpkeepStatus,
-  UpkeepUnit,
+import {
+  OBSERVE_ONLY_SECTIONS,
+  type UpkeepDueItem,
+  type UpkeepEvidence,
+  type UpkeepFix,
+  type UpkeepHandoffRef,
+  type UpkeepMetric,
+  type UpkeepReport,
+  type UpkeepSection,
+  type UpkeepSectionId,
+  type UpkeepStatus,
+  type UpkeepUnit,
 } from "./types";
 
 /**
@@ -174,9 +175,9 @@ function checkedLines(metrics: readonly UpkeepMetric[]): string[] {
   return ["", `점검 완료 표시한 지표 ${checked.length}개는 뺐습니다: ${checked.map((metric) => metric.label).join(", ")}`];
 }
 
-/** 전체 점검 프롬프트에 실을 것이 있는지. 화면이 「전체 점검 프롬프트」를 켤지 정한다. */
+/** 전체 점검 프롬프트에 실을 것이 있는지. 화면이 「전체 점검 프롬프트」를 켤지 정한다. 관찰 전용 섹션은 섹션 프롬프트로만 연다. */
 export function hasFlaggedItems(report: UpkeepReport): boolean {
-  return report.sections.some((section) => (
+  return report.sections.filter((section) => !OBSERVE_ONLY_SECTIONS.has(section.id)).some((section) => (
     openFlagged(section).length > 0
     || (section.items ?? []).some((item) => item.overdue)
     || section.warnings.length > 0
@@ -364,7 +365,8 @@ export function buildFullPrompt(report: UpkeepReport): string {
     ...checkedLines(report.sections.flatMap((section) => section.metrics)),
   ];
   let flaggedCount = 0;
-  for (const section of report.sections) {
+  // 야간 자동 수정이 이 프롬프트를 그대로 쓰므로 관찰 전용 섹션은 싣지 않는다.
+  for (const section of report.sections.filter((s) => !OBSERVE_ONLY_SECTIONS.has(s.id))) {
     const metrics = openFlagged(section);
     const overdue = sortDueItems(section.items ?? []).filter((item) => item.overdue);
     if (!metrics.length && !overdue.length && !section.warnings.length) continue;

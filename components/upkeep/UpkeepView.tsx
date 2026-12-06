@@ -60,13 +60,13 @@ function keepParens(text: string): ReactNode {
   ));
 }
 
-/** 섹션 지표들이 가장 많이 쓰는 기준. 섹션 머리에 한 번 적고, 행에는 이와 다를 때만 적는다. */
+/** 섹션 지표들이 가장 많이 쓰는 기준. 두 행 이상이 같이 쓰는 기준(행이 하나면 그 기준)만 섹션 머리에 적고, 모두 다르면 적지 않는다. */
 function commonCriterion(metrics: readonly UpkeepMetric[]): string | null {
   const counts = new Map<string, number>();
   for (const metric of metrics) counts.set(metric.criterion, (counts.get(metric.criterion) ?? 0) + 1);
   let best: string | null = null;
   for (const [criterion, count] of counts) if (best === null || count > (counts.get(best) ?? 0)) best = criterion;
-  return best;
+  return best !== null && (counts.get(best) ?? 0) >= Math.min(2, metrics.length) ? best : null;
 }
 
 /** 「…새 세션」과 「복사」. 고른 지표의 「작업 프롬프트로 새 세션」만 채운 주 버튼이고 전체·섹션은 보조 모양이다. `children`은 같은 줄 뒤에 붙는 행 동작이다. */
@@ -115,7 +115,9 @@ function PromptActions({ build, onStart, target, label = T.startSession, primary
 
 /** 섹션 표의 한 줄. 지표 이름 단추가 이 지표를 오른쪽 칸(좁으면 표 아래)에 펼친다. */
 function MetricTableRow({ metric, selected, onSelect }: { metric: UpkeepMetric; selected: boolean; onSelect: () => void }) {
-  const { fix, check } = metric;
+  const { fix, check, baseline } = metric;
+  const currentLabel = baseline ? T.baseline.current : T.current;
+  const previousLabel = baseline ? T.baseline.value : T.previous;
   const compared = fix ? fixComparison(metric, fix) : null;
   return (
     <tr className="upkeep-row" data-status={metric.status} data-metric-row={metric.id} aria-selected={selected}>
@@ -125,6 +127,7 @@ function MetricTableRow({ metric, selected, onSelect }: { metric: UpkeepMetric; 
           {metric.label}
         </button>
         {fix ? <span className="upkeep-cell-sub">{T.fixedSince(kstDateTime(fix.markedAt).slice(5))}</span> : null}
+        {baseline ? <span className="upkeep-cell-sub">{T.baseline.sample(baseline.sample[0], baseline.sample[1], baseline.sampleUnit)}</span> : null}
       </th>
       {compared ? (
         <>
@@ -134,8 +137,8 @@ function MetricTableRow({ metric, selected, onSelect }: { metric: UpkeepMetric; 
         </>
       ) : (
         <>
-          <td className="upkeep-cell-num" data-label={T.current}>{formatUpkeepValue(metric.unit, metric.current)}</td>
-          <td className="upkeep-cell-num" data-label={T.previous}>{formatUpkeepValue(metric.unit, metric.previous)}</td>
+          <td className="upkeep-cell-num" data-label={currentLabel}>{formatUpkeepValue(metric.unit, metric.current)}</td>
+          <td className="upkeep-cell-num" data-label={previousLabel}>{formatUpkeepValue(metric.unit, metric.previous)}</td>
           <td className="upkeep-cell-num" data-label={T.change}>{formatUpkeepChange(metric) ?? "—"}</td>
         </>
       )}
@@ -157,7 +160,7 @@ function MetricDetail({ report, section, metric, onStart, onMark, busy }: {
   onMark: (kind: MarkKind, metricId: string, mark: boolean, sectionId: UpkeepSection["id"], verdict?: UpkeepVerdict) => void;
   busy: boolean;
 }) {
-  const { fix, check } = metric;
+  const { fix, check, baseline } = metric;
   // 표시는 사건 시각으로 나눌 수 있는 주의·문제 행에만 새로 남기고, 이미 남긴 행은 판정과 관계없이 취소할 수 있다.
   const fixAction = fix || (metric.fixable && (metric.status === "watch" || metric.status === "problem")) ? (
     <button
@@ -200,8 +203,8 @@ function MetricDetail({ report, section, metric, onStart, onMark, busy }: {
         </dl>
       ) : (
         <dl className="upkeep-values">
-          <div><dt>{T.current}</dt><dd>{formatUpkeepValue(metric.unit, metric.current)}</dd></div>
-          <div><dt>{T.previous}</dt><dd>{formatUpkeepValue(metric.unit, metric.previous)}</dd></div>
+          <div><dt>{baseline ? T.baseline.versioned(T.baseline.current, baseline.currentVersion) : T.current}</dt><dd>{formatUpkeepValue(metric.unit, metric.current)}</dd></div>
+          <div><dt>{baseline ? T.baseline.versioned(T.baseline.value, baseline.version) : T.previous}</dt><dd>{formatUpkeepValue(metric.unit, metric.previous)}</dd></div>
           <div data-status={metric.status}><dt>{T.change}</dt><dd>{change ?? "—"}</dd></div>
         </dl>
       )}
@@ -209,6 +212,14 @@ function MetricDetail({ report, section, metric, onStart, onMark, busy }: {
         <StatusLabel status={metric.status} text={UPKEEP_STATUS_LABELS[metric.status]} />
         {check ? <span className="upkeep-checked">{T.checkedAt(kstDateTime(check.checkedAt).slice(5))}</span> : null}
       </p>
+      {baseline ? (
+        <div className="upkeep-block" data-baseline-conditions={metric.id}>
+          <h4>{T.baseline.compare}</h4>
+          <p className="upkeep-line">{baseline.windows}</p>
+          <p className="upkeep-line">{T.baseline.sample(baseline.sample[0], baseline.sample[1], baseline.sampleUnit)}</p>
+          {baseline.conditions.map((line) => <p key={line} className="upkeep-line">{line}</p>)}
+        </div>
+      ) : null}
       {fix ? (
         <p className="upkeep-line">
           <span className="upkeep-line-label">{T.fixedSince(kstDateTime(fix.markedAt).slice(5))}</span>
@@ -380,6 +391,16 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
       body: JSON.stringify({ metricId, verdict }),
     });
   }, [requestReport]);
+
+  // 기준 교체는 사용자가 사유를 적어 고를 때만 보낸다.
+  const [replaceReason, setReplaceReason] = useState("");
+  const replaceBaseline = useCallback(() => {
+    void requestReport("/api/upkeep/baseline", T.baseline.replaceFailed, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: replaceReason }),
+    }).then(() => setReplaceReason(""));
+  }, [replaceReason, requestReport]);
 
   // 표시를 지워 버튼이 사라지면 같은 행의 다른 버튼으로, 행까지 사라지면(기준 밖 비용 행) 섹션 제목으로 보낸다.
   useEffect(() => {
@@ -589,8 +610,8 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
                       <tr>
                         <th scope="col">{T.colStatus}</th>
                         <th scope="col">{T.colMetric}</th>
-                        <th scope="col" className="upkeep-cell-num">{T.current}</th>
-                        <th scope="col" className="upkeep-cell-num">{T.previous}</th>
+                        <th scope="col" className="upkeep-cell-num">{section.id === "baseline" ? T.baseline.current : T.current}</th>
+                        <th scope="col" className="upkeep-cell-num">{section.id === "baseline" ? T.baseline.value : T.previous}</th>
                         <th scope="col" className="upkeep-cell-num">{T.change}</th>
                         <th scope="col">{T.colCheck}</th>
                         <th scope="col" className="upkeep-cell-num">{T.colEvidence}</th>
@@ -603,6 +624,19 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
                     </tbody>
                   </table>
                 ) : section.id !== "ops" ? <p className="upkeep-note">{T.noMetrics}</p> : null}
+                {section.id === "baseline" ? (
+                  <details className="upkeep-details" data-baseline-replace>
+                    <summary>{T.baseline.replace}</summary>
+                    <p className="upkeep-note">{T.baseline.replaceNote}</p>
+                    <label className="upkeep-line">
+                      <span className="upkeep-line-label">{T.baseline.replaceReason}</span>
+                      <input type="text" value={replaceReason} maxLength={300} onChange={(event) => setReplaceReason(event.target.value)} />
+                    </label>
+                    <button type="button" className="upkeep-button" disabled={loading || !replaceReason.trim()} onClick={replaceBaseline}>
+                      {T.baseline.replaceButton}
+                    </button>
+                  </details>
+                ) : null}
                 {section.id === "ops" ? (
                   sectionItems.length ? (
                     <>

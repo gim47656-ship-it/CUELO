@@ -22,6 +22,11 @@ export interface DeployState {
   /** 같은 구간에서 PC 서버에 배포되지 않는 폰 전용 경로만 바뀐 파일 수. */
   offPc: number;
   ci: CiRun | null;
+  /**
+   * 배포 리비전에 대응하는 CI: 비공개 저장소의 그 커밋 CI와, 같은 커밋 제목으로 게시된 공개 미러 CI. 조회하지 못했으면 null(미측정),
+   * 조회했지만 실행이 없으면 빈 목록이다.
+   */
+  deployedCi: CiRun[] | null;
   warnings: string[];
 }
 
@@ -60,6 +65,9 @@ async function hasCommit(repo: string, rev: string): Promise<boolean> {
 
 /** 배포가 서버를 바꾼 구간. `from`은 세션을 내린 시각(`DRAINED`, 없으면 `START`), `to`는 새 서버가 뜬 시각(`READY` 또는 `ROLLED_BACK`). */
 export interface DeployCutover { from: number; to: number }
+/** 배포 로그의 `READY <리비전>` 한 줄: 그 리비전의 서버가 뜬 시각. */
+export interface DeployReady { revision: string; at: number }
+const READY_LINE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) READY ([a-f0-9]{7,40})\b/gm;
 
 const CUTOVER_LINE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (START|DRAINED|READY|ROLLED_BACK)\b/gm;
 
@@ -67,15 +75,16 @@ const CUTOVER_LINE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (START|DRAINED|
  * `~/.omp/wsl-update/<UTC>.log`(update.sh)에서 서버 교체 구간을 읽는다. 서버가 바뀌지 않은 실행(READY·ROLLED_BACK이 없는
  * 실패)은 뺀다. `coveredFrom`은 남은 로그 중 가장 이른 시작 시각이며, 그 전 배포는 로그가 지워져 알 수 없다.
  */
-export async function deployCutovers(agentDir: string): Promise<{ cutovers: DeployCutover[]; coveredFrom: number | null }> {
+export async function deployCutovers(agentDir: string): Promise<{ cutovers: DeployCutover[]; coveredFrom: number | null; ready: DeployReady[] }> {
   const dir = join(agentDir, "..", "wsl-update");
   const cutovers: DeployCutover[] = [];
   let coveredFrom: number | null = null;
+  const ready: DeployReady[] = [];
   let names: string[];
   try {
     names = (await readdir(dir)).filter((name) => /^\d{8}T\d{6}Z\.log$/.test(name));
   } catch {
-    return { cutovers, coveredFrom };
+    return { cutovers, coveredFrom, ready };
   }
   for (const name of names) {
     let text: string;
@@ -87,12 +96,14 @@ export async function deployCutovers(agentDir: string): Promise<{ cutovers: Depl
       else if (stage === "DRAINED") drained ??= time;
       else end = time;
     }
+    for (const [, at, revision] of text.matchAll(READY_LINE_RE)) ready.push({ revision: revision.toLowerCase(), at: Date.parse(at) });
     if (start !== null) coveredFrom = coveredFrom === null ? start : Math.min(coveredFrom, start);
     const from = drained ?? start;
     if (from !== null && end !== null) cutovers.push({ from, to: end });
   }
   cutovers.sort((a, b) => a.from - b.from);
-  return { cutovers, coveredFrom };
+  ready.sort((a, b) => a.at - b.at);
+  return { cutovers, coveredFrom, ready };
 }
 
 export async function inspectDeploy(agentDir: string, repo: string | null): Promise<DeployState> {
@@ -117,5 +128,35 @@ export async function inspectDeploy(agentDir: string, repo: string | null): Prom
   let ci: CiRun | null = null;
   try { const result = await exec("gh", ["run", "list", "--repo", "gim47656-ship-it/CUELO", "--limit", "1", "--json", "status,conclusion,headSha,createdAt,workflowName"], { timeout: 10000 }); ci = JSON.parse(result.stdout)[0] ?? null; } catch { /* reported below */ }
   if (!ci) warnings.push("공개 CI 상태를 확인하지 못했습니다.");
-  return { deployed, head, pending, records, offPc, ci, warnings };
+  const deployedCi = repo && deployed ? await ciForRevision(repo, deployed) : null;
+  if (deployed && !deployedCi) warnings.push(`배포 리비전 ${deployed.slice(0, 12)}의 CI를 조회하지 못했습니다.`);
+  return { deployed, head, pending, records, offPc, ci, deployedCi, warnings };
+}
+
+const CI_FIELDS = "status,conclusion,headSha,createdAt,workflowName,displayTitle";
+
+/**
+ * 배포 리비전의 CI. 비공개 저장소는 그 커밋의 `CI` 실행을, 공개 미러는 같은 커밋 제목으로 올라온 최근 `CI` 실행 하나를 본다
+ * (미러 커밋은 비공개 커밋 메시지를 그대로 쓰므로 제목으로 잇는다; 긴 제목은 GitHub가 `…`로 자른다). 하나라도 조회에 실패하면 null.
+ */
+export async function ciForRevision(repo: string, revision: string): Promise<CiRun[] | null> {
+  try {
+    const [subject, own, mirror] = await Promise.all([
+      exec("git", ["-C", repo, "log", "-1", "--format=%s", revision], { timeout: 10000 }).then((r) => r.stdout.trim()),
+      exec("gh", ["run", "list", "--repo", "gim47656-ship-it/CUELO-private", "--commit", revision, "--workflow", "CI", "--json", CI_FIELDS], { timeout: 10000 }).then((r) => JSON.parse(r.stdout) as (CiRun & { displayTitle?: string })[]),
+      exec("gh", ["run", "list", "--repo", "gim47656-ship-it/CUELO", "--workflow", "CI", "--limit", "40", "--json", CI_FIELDS], { timeout: 10000 }).then((r) => JSON.parse(r.stdout) as (CiRun & { displayTitle?: string })[]),
+    ]);
+    if (!subject) return null;
+    const sameTitle = (title: string | undefined) => !!title && (title === subject || (title.endsWith("…") && subject.startsWith(title.slice(0, -1))));
+    const strip = (run: CiRun & { displayTitle?: string }): CiRun => ({ status: run.status, conclusion: run.conclusion, headSha: run.headSha, createdAt: run.createdAt, workflowName: run.workflowName });
+    const latest = (runs: (CiRun & { displayTitle?: string })[]) => runs.sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""))[0];
+    const privateRun = latest(own);
+    const publicRun = latest(mirror.filter((run) => sameTitle(run.displayTitle)));
+    return [
+      ...(privateRun ? [{ ...strip(privateRun), workflowName: "비공개 CI" }] : []),
+      ...(publicRun ? [{ ...strip(publicRun), workflowName: "공개 CI" }] : []),
+    ];
+  } catch {
+    return null;
+  }
 }

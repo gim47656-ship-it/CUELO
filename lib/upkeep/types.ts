@@ -8,8 +8,13 @@
 export type UpkeepStatus = "ok" | "watch" | "problem" | "unknown";
 
 /** 섹션 순서는 화면 순서와 같다. */
-export const UPKEEP_SECTION_IDS = ["bottleneck", "memory", "cost", "complaints", "skills", "ops"] as const;
+export const UPKEEP_SECTION_IDS = ["bottleneck", "memory", "cost", "complaints", "skills", "ops", "baseline"] as const;
 export type UpkeepSectionId = (typeof UPKEEP_SECTION_IDS)[number];
+/**
+ * 관찰·보고만 하는 섹션. 야간 자동 수정 대상(문제 행 목록, 전체 점검 프롬프트)에 넣지 않고, 점검 표시가 섹션 판정을 바꾸지 않는다.
+ * 행 상태는 야간 묶음에 그대로 실린다.
+ */
+export const OBSERVE_ONLY_SECTIONS: ReadonlySet<UpkeepSectionId> = new Set(["baseline"]);
 
 export type UpkeepUnit = "count" | "ratio" | "usd" | "ms" | "tokens";
 
@@ -95,6 +100,21 @@ export interface UpkeepMetric {
   fix?: UpkeepFix;
   /** 점검 표시가 7일 안에 있으면 그 정보. 판정(`status`)은 바꾸지 않는다. */
   check?: UpkeepCheck;
+  /** 「안정 기준 대비」 행: `previous`가 고정 기준선 값이고 `current`가 기준 구간 뒤 최근 값이다. */
+  baseline?: UpkeepBaselineInfo;
+}
+
+export interface UpkeepBaselineInfo {
+  /** 기준판 버전(예: 0.10.446)과 지금 실행 중인 버전 */
+  version: string;
+  currentVersion: string;
+  /** [현재, 기준] 표본 수와 그 단위(예: 「코드 검토 회차」) */
+  sample: [number, number];
+  sampleUnit: string;
+  /** 기준 구간과 현재 구간(사람이 읽는 한 줄) */
+  windows: string;
+  /** 비교 조건·차이(실행 환경, 모델 구성, 검사 묶음 등). 원인 후보도 여기 적는다. */
+  conditions: string[];
 }
 
 /** HANDOFF의 「다음 행동」·「관찰 대기」·「남은 일」 글머리표 하나. */

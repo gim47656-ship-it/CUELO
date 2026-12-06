@@ -29,7 +29,7 @@ import { formatUpkeepValue, kstDate, kstDateTime } from "./prompt";
 import { OBSERVED_LIMIT, OBSERVED_MIN_SESSIONS, type SkillCandidate } from "./skill-candidates";
 import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type FinalizeTrust, type ScanResult } from "./sessions";
 import { emptySkillWindow, skillAssociationStatus, type SkillUsageReport, type SkillUsageRow, type SkillWindowUsage, type UnusedSkill } from "./skill-usage";
-import type { UpkeepDueItem, UpkeepReport, UpkeepStatus } from "./types";
+import { OBSERVE_ONLY_SECTIONS, type UpkeepDueItem, type UpkeepReport, type UpkeepStatus } from "./types";
 
 const exec = promisify(execFile);
 export const NIGHTLY_BUNDLE_VERSION = 2;
@@ -181,9 +181,9 @@ function clip(text: string, limit: number): string {
   return masked.length > limit ? `${masked.slice(0, limit)}…` : masked;
 }
 
-/** planNightlyRun이 문제로 보는 행(점검 표시 없는 `problem`)과 같은 행을 짧은 요약으로. */
+/** planNightlyRun이 문제로 보는 행(점검 표시 없는 `problem`)과 같은 행을 짧은 요약으로. 관찰 전용 섹션은 행 상태(`rowStatuses`)로만 싣는다. */
 export function bundleProblems(report: UpkeepReport): BundleProblem[] {
-  return report.sections.flatMap((section) => section.metrics
+  return report.sections.filter((section) => !OBSERVE_ONLY_SECTIONS.has(section.id)).flatMap((section) => section.metrics
     .filter((metric) => metric.status === "problem" && !metric.check)
     .map((metric) => ({
       id: `${section.id}/${metric.id}`,

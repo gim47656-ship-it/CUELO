@@ -54,20 +54,61 @@ const known = (list: readonly string[], value: unknown): string => (typeof value
 
 const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)]!;
 
+/**
+ * 교차 검토 회차 구분(기준선 비교). 코드 검토 회차(`code`)는 probe 판정 회차, 수정 확인(`verifyFixes`), 실패 부분 재시도(`attempt`)를
+ * 뺀 검토 행이다. `repeat`은 그중 2회차 이상, `hold`는 통과할 수 없음(`passable:false`)으로 끝난 코드 검토 회차다.
+ * `reviewers`는 검토자 응답 하나하나의 시간(자리 구분 없이)이다. 작업 전체 시간이 아니다.
+ */
+export interface ReviewStats {
+  code: number;
+  repeat: number;
+  hold: number;
+  probe: number;
+  fixCheck: number;
+  retry: number;
+  waivers: number;
+  reviewers: { count: number; medianMs: number; p90Ms: number } | null;
+  /** 2회차 이상이거나 HOLD로 끝난 코드 검토 회차 중 마지막 몇 건(근거 링크용) */
+  examples: { label: string; sessionId: string; at: string }[];
+}
+
+export type LedgerRange = { from: number; to: number };
+
 /** 원장을 못 읽으면 null(미측정). 빈 원장은 모두 0인 집계다. */
 export async function collectLedgerAggregate(agentDir: string, now: number): Promise<LedgerAggregateExport | null> {
+  return (await collectLedgerRanges(agentDir, [{ from: now - LEDGER_WINDOW_DAYS * DAY_MS, to: now }]))?.[0]?.aggregate ?? null;
+}
+
+/** 원장을 한 번 읽어 기간마다(`[from, to]`) 집계한다. 원장을 못 읽으면 null. */
+export async function collectLedgerRanges(agentDir: string, ranges: readonly LedgerRange[]): Promise<{ aggregate: LedgerAggregateExport; review: ReviewStats }[] | null> {
   let text: string;
   try {
     text = await readFile(join(agentDir, "routing-ledger.jsonl"), "utf8");
   } catch {
     return null;
   }
-  const from = now - LEDGER_WINDOW_DAYS * DAY_MS;
+  const rows: Row[] = [];
+  let unreadable = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line) as Row);
+    } catch {
+      unreadable++;
+    }
+  }
+  return Promise.all(ranges.map(async (range) => {
+    const result = aggregateRows(rows, unreadable, range.from, range.to);
+    return { ...result, aggregate: { ...result.aggregate, ownershipOutside: await countOwnershipOutside(agentDir, range.from, range.to) } };
+  }));
+}
+
+function aggregateRows(rows: readonly Row[], unreadable: number, from: number, now: number): { aggregate: LedgerAggregateExport; review: ReviewStats } {
   const inWindow = (ts: unknown) => {
     const t = typeof ts === "string" ? Date.parse(ts) : NaN;
     return Number.isFinite(t) && t >= from && t <= now ? t : null;
   };
-  let malformed = 0;
+  let malformed = unreadable;
   type C = { keys: string[]; attemptId: string; agent: string; session: string; seq: number };
   const completed: C[] = [];
   let seq = 0;
@@ -79,15 +120,9 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
   const times = new Map<string, number[]>();
   let superseded = 0;
   let resolves = 0, resolveFailures = 0;
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let r: Row;
-    try {
-      r = JSON.parse(line) as Row;
-    } catch {
-      malformed++;
-      continue;
-    }
+  const review: ReviewStats = { code: 0, repeat: 0, hold: 0, probe: 0, fixCheck: 0, retry: 0, waivers: 0, reviewers: null, examples: [] };
+  const allTimes: number[] = [];
+  for (const r of rows) {
     if (!r || typeof r !== "object" || Array.isArray(r)) {
       malformed++;
       continue;
@@ -121,10 +156,25 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
     } else if (r.type === "cross-review-resolve") {
       resolves++;
       if (r.pass === false) resolveFailures++;
+    } else if (r.type === "cross-review-waiver") {
+      review.waivers++;
     } else if (r.type === "cross-review") {
       if (typeof r.reviewId === "string" && r.reviewId) {
         if (seenReviews.has(r.reviewId)) continue;
         seenReviews.add(r.reviewId);
+      }
+      if (Array.isArray(r.probeResults) && r.probeResults.length) review.probe++;
+      else if (r.verifyFixes !== undefined && r.verifyFixes !== null && r.verifyFixes !== false) review.fixCheck++;
+      else if (r.attempt !== undefined && r.attempt !== null) review.retry++;
+      else {
+        review.code++;
+        const repeat = typeof r.round === "number" && r.round >= 2;
+        if (repeat) review.repeat++;
+        if (r.passable === false) review.hold++;
+        if ((repeat || r.passable === false) && typeof r.sessionId === "string" && typeof r.ts === "string") {
+          review.examples.push({ label: `${String(r.reviewId ?? "검토")} ${r.round}회차${r.passable === false ? " · HOLD" : ""}`, sessionId: r.sessionId, at: r.ts });
+          if (review.examples.length > 5) review.examples.shift();
+        }
       }
       for (const rv of Array.isArray(r.reviewers) ? r.reviewers : []) {
         const slot = (rv as Row | null)?.family;
@@ -132,6 +182,7 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
         if (typeof slot !== "string" || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || ms > MAX_REVIEW_MS) continue; // 하루를 넘는 응답 시간은 측정값으로 보지 않고 버린다(다른 건수는 유지)
         const name = known(LEDGER_SLOTS, slot);
         (times.get(name) ?? times.set(name, []).get(name)!).push(Math.round(ms));
+        allTimes.push(Math.round(ms));
       }
       if (Array.isArray(r.supersedes)) superseded += r.supersedes.length;
     }
@@ -150,16 +201,26 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
     const key = known(LEDGER_VERDICTS, verdict);
     verdicts[key] = (verdicts[key] ?? 0) + 1;
   }
+  const median = (sorted: number[]) => {
+    const mid = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+  };
   const reviewSlots = [...times.entries()]
     .map(([slot, ms]) => {
       const sorted = ms.sort((a, b) => a - b);
-      const mid = sorted.length >> 1;
-      return { slot, count: sorted.length, medianMs: sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2), p90Ms: quantile(sorted, 0.9) };
+      return { slot, count: sorted.length, medianMs: median(sorted), p90Ms: quantile(sorted, 0.9) };
     })
     .sort((a, b) => a.slot.localeCompare(b.slot));
+  if (allTimes.length) {
+    const sorted = allTimes.sort((a, b) => a - b);
+    review.reviewers = { count: sorted.length, medianMs: median(sorted), p90Ms: quantile(sorted, 0.9) };
+  }
   return {
-    from: new Date(from).toISOString(), to: new Date(now).toISOString(), malformed, completedAttempts: completed.length, withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: superseded,
-    resolves, resolveFailures, ownershipOutside: await countOwnershipOutside(agentDir, from, now),
+    aggregate: {
+      from: new Date(from).toISOString(), to: new Date(now).toISOString(), malformed, completedAttempts: completed.length, withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: superseded,
+      resolves, resolveFailures,
+    },
+    review,
   };
 }
 
