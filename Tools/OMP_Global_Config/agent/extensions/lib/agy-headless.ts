@@ -30,25 +30,37 @@ export const AGY_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::auto)?$/;
 /** 판별기가 읽는 요청 글의 상한. 판별기는 강도만 고르므로 앞부분이면 충분하다. */
 const MAX_JUDGED_CHARS = 8_000;
 /**
- * Google이 429로 거절하던 omp 정체성 문장(doc/history/2026/11/26-hikari-429). 이 문장이 든 프롬프트는 보내지 않는다. 검토 자료·문서·소스가
- * 이 문장을 인용하면(이 파일의 정규식도 그렇다) 보내기 전에 {@link IDENTITY_MASK}로 가리고, 답에서는 원래 문장으로 되돌린다.
+ * Google이 429로 거절하던 정체성 문장들(doc/history/2026/11/26-hikari-429: omp 문장과 Claude Code 문장 모두 거절됐다). 이 문장이 든
+ * 프롬프트는 보내지 않는다. 검토 자료·문서·소스가 이 문장을 인용하면(이 파일도 그렇다) 보내기 전에 문장마다 다른 표식으로 가리고, 답에서는
+ * 원래 문장으로 되돌린다. 문장과 표식은 조각을 이어 붙여 만든다. 그래야 이 소스를 검토 자료로 보낼 때 표식이 그대로 실리지 않는다.
  */
-const OMP_IDENTITY = /You are omp's trusted coding assistant/;
-const OMP_IDENTITY_ALL = new RegExp(OMP_IDENTITY.source, "g");
-/** 인용된 정체성 문장 자리에 넣는 표식. 이 소스를 검토 자료로 보낼 때 표식이 그대로 실리지 않도록 이어 붙여 만든다. */
-const IDENTITY_MASK = ["⟦omp", "identity", "sentence⟧"].join("-");
-const IDENTITY_LEGEND = `\n\nTransport note: ${IDENTITY_MASK} stands for one literal English sentence in the text above: the words "You are omp" immediately followed by "'s trusted coding assistant". It was replaced only for transport. Read each ${IDENTITY_MASK} as that exact text, and write ${IDENTITY_MASK} wherever you would quote it.`;
+const REJECTED_IDENTITIES = [
+  { head: "You are omp", tail: "'s trusted coding assistant", mask: ["⟦omp", "identity", "sentence⟧"].join("-") },
+  { head: "You are Claude Code", tail: ", Anthropic's official CLI for Claude", mask: ["⟦claude", "code", "identity", "sentence⟧"].join("-") },
+].map((entry) => ({ ...entry, sentence: entry.head + entry.tail }));
 
-/** 인용된 정체성 문장을 표식으로 가린 프롬프트. 원래 글에 표식이 이미 있으면 되돌릴 때 구분할 수 없으므로 가리지 않는다. */
-function maskIdentity(prompt: string): { prompt: string; masked: boolean } {
-  if (prompt.includes(IDENTITY_MASK) || !OMP_IDENTITY.test(prompt)) return { prompt, masked: false };
-  return { prompt: prompt.replace(OMP_IDENTITY_ALL, IDENTITY_MASK) + IDENTITY_LEGEND, masked: true };
+function carriesIdentity(prompt: string): boolean {
+  return REJECTED_IDENTITIES.some((entry) => prompt.includes(entry.sentence));
 }
 
-function unmaskIdentity(value: unknown): unknown {
-  if (typeof value === "string") return value.replaceAll(IDENTITY_MASK, OMP_IDENTITY.source);
-  if (Array.isArray(value)) return value.map(unmaskIdentity);
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [unmaskIdentity(key) as string, unmaskIdentity(item)]));
+type RejectedIdentity = (typeof REJECTED_IDENTITIES)[number];
+
+/**
+ * 인용된 정체성 문장을 표식으로 가린 프롬프트와 실제로 가린 문장들. 원래 글에 그 문장의 표식이 이미 있으면 되돌릴 때 구분할 수 없으므로 가리지
+ * 않는다. 되돌릴 때는 가린 문장의 표식만 바꾼다. 원래 글에 다른 문장의 표식이 적혀 있으면 그대로 둔다.
+ */
+function maskIdentity(prompt: string): { prompt: string; masked: RejectedIdentity[] } {
+  const quoted = REJECTED_IDENTITIES.filter((entry) => prompt.includes(entry.sentence));
+  if (quoted.length === 0 || quoted.some((entry) => prompt.includes(entry.mask))) return { prompt, masked: [] };
+  const notes = quoted.map((entry) => `${entry.mask} stands for one literal English sentence in the text above: the words "${entry.head}" immediately followed by "${entry.tail}". Read each ${entry.mask} as that exact text, and write ${entry.mask} wherever you would quote it.`);
+  const body = quoted.reduce((text, entry) => text.replaceAll(entry.sentence, entry.mask), prompt);
+  return { prompt: `${body}\n\nTransport note: some sentences were replaced only for transport. ${notes.join(" ")}`, masked: quoted };
+}
+
+function unmaskIdentity(value: unknown, masked: RejectedIdentity[]): unknown {
+  if (typeof value === "string") return masked.reduce((text, entry) => text.replaceAll(entry.mask, entry.sentence), value);
+  if (Array.isArray(value)) return value.map((item) => unmaskIdentity(item, masked));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [unmaskIdentity(key, masked) as string, unmaskIdentity(item, masked)]));
   return value;
 }
 
@@ -254,8 +266,8 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
   const masked = maskIdentity(requested.prompt);
   // The judge's time counts against the caller's deadline, which started when the caller asked.
   const options = { ...requested, prompt: masked.prompt, model: await agyEffortSlug(requested.model, requested.effortFrom ?? requested.prompt, requested.effort) };
-  if (OMP_IDENTITY.test(options.prompt)) return fail("refused", "the prompt carries the omp identity line, which Google rejects; nothing was sent");
-  const restore = <T>(value: T): T => (masked.masked ? unmaskIdentity(value) as T : value);
+  if (carriesIdentity(options.prompt)) return fail("refused", "the prompt carries an identity sentence Google rejects (omp or Claude Code); nothing was sent");
+  const restore = <T>(value: T): T => (masked.masked.length > 0 ? unmaskIdentity(value, masked.masked) as T : value);
   if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
   const account = options.account?.trim().toLowerCase();
   if (!account) return fail("account", `no pinned agy account is configured (modelRoles.${AGY_ACCOUNT_ROLE}); nothing was sent`);

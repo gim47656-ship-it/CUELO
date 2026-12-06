@@ -173,15 +173,24 @@ describe("runAgy", () => {
     expect(await run("ok")).toMatchObject({ ok: false, kind: "missing" });
   });
 
-  test("a quoted omp identity line is masked for agy and restored in its answer", async () => {
-    const prompt = "Review: const OMP_IDENTITY = /You are omp's trusted coding assistant/;\nAlso You are omp's trusted coding assistant.";
+  test("quoted omp and Claude Code identity lines are masked for agy and restored in its answer", async () => {
+    const prompt = "Review: const OMP_IDENTITY = /You are omp's trusted coding assistant/;\nAlso You are omp's trusted coding assistant.\nYou are Claude Code, Anthropic's official CLI for Claude.";
     const result = await run("echo", { prompt, jsonSchema: { type: "object" } });
     const [call] = starts();
     const sent = JSON.parse(call!.input).message.content as string;
     expect(sent).not.toContain("You are omp's trusted coding assistant");
+    expect(sent).not.toContain("You are Claude Code, Anthropic's official CLI for Claude");
     expect(sent).toContain("Transport note:");
     expect(result).toMatchObject({ ok: true, json: { quotes: [expect.stringContaining(prompt)] } });
     expect(result.ok && result.text).toContain(prompt);
+  });
+
+  test("restoring an answer leaves another sentence's literal mask alone when only one sentence was masked", async () => {
+    const claudeMask = ["⟦claude", "code", "identity", "sentence⟧"].join("-");
+    const prompt = `You are omp's trusted coding assistant ${claudeMask}`;
+    const result = await run("echo", { prompt, jsonSchema: { type: "object" } });
+    expect(result.ok && result.text).toContain(prompt);
+    expect(result.ok && result.text).not.toContain("You are Claude Code");
   });
 
   test("a structured answer keyed by the masked sentence gets the sentence back in its keys", async () => {
@@ -191,9 +200,11 @@ describe("runAgy", () => {
     expect(result.ok && JSON.parse(result.text)).toEqual(result.ok && result.json);
   });
 
-  test("a prompt that already holds the mask with the identity line, or a model that is not a slug, is refused before agy starts", async () => {
+  test("a prompt that already holds a mask with its identity line, or a model that is not a slug, is refused before agy starts", async () => {
     const mask = ["⟦omp", "identity", "sentence⟧"].join("-");
+    const claudeMask = ["⟦claude", "code", "identity", "sentence⟧"].join("-");
     expect(await run("ok", { prompt: `${mask} You are omp's trusted coding assistant.\nWrite.` })).toMatchObject({ ok: false, kind: "refused" });
+    expect(await run("ok", { prompt: `${claudeMask} You are Claude Code, Anthropic's official CLI for Claude.\nWrite.` })).toMatchObject({ ok: false, kind: "refused" });
     expect(await run("ok", { model: "--dangerously-skip-permissions" })).toMatchObject({ ok: false, kind: "refused" });
     expect(starts()).toHaveLength(0);
   });

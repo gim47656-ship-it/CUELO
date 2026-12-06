@@ -158,6 +158,7 @@ describe("the OpenAI review seat judged by agy first", () => {
     expect(f.calls).toEqual([]);
     const [call] = agyCalls();
     expect(call!.prompt).not.toContain(sentence);
+    expect(call!.prompt).not.toContain("You are Claude Code, Anthropic's official CLI for Claude");
     expect(call!.prompt).toContain(mask);
   });
 
