@@ -56,6 +56,7 @@ const { Agent } = await import(`${PACKAGES}/pi-agent-core/src/index.ts`);
 const { createAssistantMessageEventStream } = await import(`${PACKAGES}/pi-ai/src/utils/event-stream.ts`);
 const { registerLogSink } = await import(`${PACKAGES}/pi-utils/src/logger.ts`);
 const { getBundledModel } = await import(`${PACKAGES}/pi-catalog/src/models.ts`);
+const { Settings } = await import(`${CORE}/config/settings.ts`);
 
 let pass = 0;
 let fail = 0;
@@ -203,6 +204,8 @@ async function run(steps: Step[], opts: RunOptions = {}) {
 	};
 	const runner = createAutoLearnCaptureRunner({
 		sourceAgent: source as never,
+		// 19.4.6 reads autolearn.maxTurns from the runner's settings; older cores ignore the option.
+		settings: Settings.isolated({}),
 		captureTools: () => (opts.tools === false ? [] : [learnTool]) as never,
 		onCaptured: (saved: string[]) => reports.push(saved),
 		createAgent: (options: Record<string, unknown>) => {
@@ -215,6 +218,8 @@ async function run(steps: Step[], opts: RunOptions = {}) {
 					return agent.state;
 				},
 				setMetadataResolver: (resolver: never) => agent.setMetadataResolver(resolver),
+				// 19.4.6 caps capture turns through this hook; older cores never call it.
+				setOnTurnEnd: (hook: never) => agent.setOnTurnEnd(hook),
 				abort: (reason?: unknown) => agent.abort(reason),
 				prompt: async (message: never) => {
 					await agent.prompt(message);

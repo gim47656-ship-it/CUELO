@@ -3357,6 +3357,7 @@ console.log("\n[25a-q] 회상 소비 출력 — 범위(global/project)와 정정
 console.log("\n[25a-1] autolearn capture — 성공한 저장만 교훈 첫 문장으로 onCaptured 에 알리고, 도중 실패해도 알린다");
 {
 	const { createAutoLearnCaptureRunner } = await import(`${CORE}/sdk.ts`);
+	const { Settings } = await import(`${CORE}/config/settings.ts`);
 	const call = (id: string, name: string, args: Record<string, unknown>) => ({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] });
 	const result = (id: string, name: string, isError: boolean) => ({ role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "" }], isError });
 	const runCapture = async (failAfterSave: boolean) => {
@@ -3370,6 +3371,8 @@ console.log("\n[25a-1] autolearn capture — 성공한 저장만 교훈 첫 문�
 		};
 		const runner = createAutoLearnCaptureRunner({
 			sourceAgent: sourceAgent as never,
+			// 19.4.6 reads autolearn.maxTurns from the runner's settings; older cores ignore the option.
+			settings: Settings.isolated({}),
 			captureTools: () => [{ name: "learn" }] as never,
 			onCaptured: saved => reports.push(saved),
 			createAgent: options => {
@@ -3377,6 +3380,8 @@ console.log("\n[25a-1] autolearn capture — 성공한 저장만 교훈 첫 문�
 				return {
 					state: { messages },
 					setMetadataResolver: () => {},
+					// 19.4.6 caps capture turns through this hook; older cores never call it.
+					setOnTurnEnd: () => {},
 					abort: () => {},
 					prompt: async (nudge: unknown) => {
 						messages.push(nudge);
