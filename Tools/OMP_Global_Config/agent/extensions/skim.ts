@@ -5,6 +5,7 @@ import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AGY_ACCOUNT_ROLE, AGY_MODEL, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
+import { judgeLocalEffort } from "./lib/local-effort";
 import { modelRoleSelector, operationalFailure, sameModelRoutes } from "./lib/model-routes";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 
@@ -46,7 +47,7 @@ export type HelperModel = typeof ROLE_PRIMARY | typeof FIXED_FALLBACK_MODEL | ty
 export interface SkimInput { paths: string[]; question: string }
 /** 응답이 돌아온 모델의 실제 `provider/id`와 답. 표시·비용 귀속은 요청이 아니라 이 값을 따른다. */
 export interface HelperAnswer { text: string; model: string }
-export type SkimCompletion = (prompt: string, ctx: ExtensionContext, signal: AbortSignal, model: HelperModel) => Promise<HelperAnswer>;
+export type SkimCompletion = (prompt: string, ctx: ExtensionContext, signal: AbortSignal, model: HelperModel, effortFrom?: string) => Promise<HelperAnswer>;
 /**
  * helper 도구의 최종 결과. isError는 도구가 요청을 끝내지 못한 실제 종료 실패(모델 두 번 실패, 수집·저장·변환 실패)만
  * 표시한다. 성공한 fallback, 잘린 유용한 답, 입력 없음·보낼 텍스트 없음, 사용자 취소는 오류가 아니다.
@@ -302,6 +303,22 @@ export interface RoleCall {
   maxTokens?: number;
   acceptTruncated?: boolean;
   primary?: { selector?: string; model?: Model<Api> };
+  /**
+   * 역할 slot 값이 판별기 표기(`<provider>/<id>:auto`)일 때 로컬 강도 판별기에 줄 요청 글(2026-12-07 사용자 결정 「skim 쪽 하나만
+   * 6.1 테라오토로」). 고른 강도를 모델이 지원하면 그 강도로 추론하고, 판별기 표기가 아니거나 지원하지 않으면 추론을 끈다.
+   */
+  effortFrom?: string;
+}
+
+const AUTO_EFFORT_SUFFIX = ":auto";
+
+/** slot 값이 `:auto`이고 요청 글이 있으면 판별기가 고른 강도, 모델이 그 강도를 지원할 때만 돌려준다. */
+async function slotEffort(selector: string, model: Model<Api>, effortFrom: string | undefined): Promise<string | undefined> {
+  if (!selector.endsWith(AUTO_EFFORT_SUFFIX) || !effortFrom?.trim()) return undefined;
+  const supported: readonly string[] = model.reasoning ? model.thinking?.efforts ?? [] : [];
+  if (supported.length === 0) return undefined;
+  const effort = (await judgeLocalEffort(effortFrom).catch(() => undefined)) ?? "medium";
+  return supported.includes(effort) ? effort : undefined;
 }
 
 /**
@@ -352,12 +369,13 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
     signal.throwIfAborted();
     const maxTokens = call.maxTokens ?? model.maxTokens;
     const apiKey = ctx.modelRegistry.resolver(model, sessionId);
+    const effort = slotName ? await slotEffort(selector, model, call.effortFrom) : undefined;
     let response: AssistantMessage;
     try {
       response = await usage.complete(model, {
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, { apiKey, sessionId, maxTokens: maxTokens ?? undefined,
-        disableReasoning: true, signal });
+        ...(effort ? { reasoning: effort as never } : { disableReasoning: true }), signal }); // Effort은 const enum이라 문자열을 단언한다.
     } catch (error) {
       throw new HelperCallError(error instanceof Error ? error.message : String(error), name, { cause: error, providerFailure: true });
     }
@@ -378,8 +396,8 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
 /** skim 답의 출력 상한. 항목별 대조처럼 긴 답도 담고, 넘치면 끊긴 답을 그대로 돌려준다. */
 export const SKIM_MAX_TOKENS = 8192;
 
-export function callModel(prompt: string, ctx: ExtensionContext, signal: AbortSignal, requested: HelperModel): Promise<HelperAnswer> {
-  return completeRole(prompt, ctx, signal, requested, { role: "skim", maxTokens: SKIM_MAX_TOKENS, acceptTruncated: true });
+export function callModel(prompt: string, ctx: ExtensionContext, signal: AbortSignal, requested: HelperModel, effortFrom?: string): Promise<HelperAnswer> {
+  return completeRole(prompt, ctx, signal, requested, { role: "skim", maxTokens: SKIM_MAX_TOKENS, acceptTruncated: true, effortFrom });
 }
 
 export interface Attempted<T> { model: string; value: T }
@@ -551,7 +569,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
         if (!result.ok) throw new HelperCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
         answer = { model: result.model, text: result.text };
       } else {
-        answer = await complete(prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), requested);
+        answer = await complete(prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), requested, input.question);
       }
       if (!answer.text.trim()) throw new HelperCallError(`${answer.model}가 빈 답을 반환했습니다.`, answer.model);
       return { model: answer.model, value: answer.text };

@@ -143,6 +143,30 @@ describe("helper per-attempt usage ledger", () => {
     expect(entries.map((entry) => entry.role)).toEqual(legacyAttempts ? ["skim", "skim"] : ["skim"]);
   });
 
+  test("skim sends the judged effort only for an :auto slot whose model supports it", async () => {
+    const supported = fixture("fakeprov", ["low", "medium", "high", "xhigh"]).ctx;
+    const ask = (slot: string, ctx = supported) => roles({ skim: slot })(() => callModel("prompt", ctx, signal, ROLE_PRIMARY, "compare these two files"));
+    const policyKey = Symbol.for("cuelo.autoThinkingPolicy");
+    const oldPolicy = Reflect.get(globalThis, policyKey);
+    const warmup = spyOn(localJudge, "warmup").mockResolvedValue(false);
+    const judge = spyOn(localJudge, "judge").mockResolvedValue({ raw: "high", effort: Effort.High, probabilities: [0, 0, 1, 0], level: 2 } as never);
+    try {
+      Reflect.deleteProperty(globalThis, policyKey);
+      await ask("fakeprov/fake-m:auto");
+      expect(sentEffort).toBe("medium");
+      Reflect.set(globalThis, policyKey, () => ({ localJudge: true }));
+      await ask("fakeprov/fake-m:auto");
+      expect(sentEffort).toBe("high");
+      await ask("fakeprov/fake-m");
+      expect(sentEffort).toBeUndefined();
+      await ask("fakeprov/fake-m:auto", fixture("fakeprov").ctx);
+      expect(sentEffort).toBeUndefined();
+    } finally {
+      if (oldPolicy === undefined) Reflect.deleteProperty(globalThis, policyKey); else Reflect.set(globalThis, policyKey, oldPolicy);
+      judge.mockRestore(); warmup.mockRestore();
+    }
+  });
+
   test("cross_review reviewer records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("anthropic");
