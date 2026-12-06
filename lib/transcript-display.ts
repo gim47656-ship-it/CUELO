@@ -15,7 +15,7 @@ export type InterimNotesMode = "fold" | "show";
 export const TOOL_RUNS_DEFAULT_STORAGE_KEY = "omp-web:tool-runs-default";
 export const INTERIM_NOTES_STORAGE_KEY = "omp-web:interim-notes";
 export const DEFAULT_TOOL_RUNS: ToolRunsDefault = "collapsed";
-export const DEFAULT_INTERIM_NOTES: InterimNotesMode = "fold";
+export const DEFAULT_INTERIM_NOTES: InterimNotesMode = "show";
 
 /** Anything unknown (missing, legacy, hand-edited) means the default. */
 export function parseToolRunsDefault(raw: string | null | undefined): ToolRunsDefault {

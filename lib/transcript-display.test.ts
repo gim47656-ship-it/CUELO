@@ -9,10 +9,10 @@ describe("transcript display options", () => {
     expect(parseToolRunsDefault("OPEN")).toBe("collapsed");
   });
 
-  test("interim notes parses known values and falls back to fold", () => {
+  test("interim notes parses known values and falls back to show", () => {
     expect(parseInterimNotesMode("show")).toBe("show");
     expect(parseInterimNotesMode("fold")).toBe("fold");
-    expect(parseInterimNotesMode(undefined)).toBe("fold");
-    expect(parseInterimNotesMode("")).toBe("fold");
+    expect(parseInterimNotesMode(undefined)).toBe("show");
+    expect(parseInterimNotesMode("")).toBe("show");
   });
 });
