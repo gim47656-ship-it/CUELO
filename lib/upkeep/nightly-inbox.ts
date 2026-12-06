@@ -22,7 +22,7 @@ import { ACCOUNT_START_WINDOW_DAYS, type AccountStartExport } from "./account-st
 import { HELPER_LIMIT_WINDOW_DAYS, type HelperLimitExport } from "./helper-limits";
 import type { WorkspaceAgeExport } from "./workspace";
 import { LEDGER_SLOTS, LEDGER_VERDICTS, LEDGER_WINDOW_DAYS, OTHER, type LedgerAggregateExport, type LedgerReviewSlot } from "./ledger-aggregate";
-import type { PrefixBreakDay, PrefixBreakExport } from "./prefix-breaks";
+import { BREAK_LABEL_LIMIT, breakModelLabel, breakRoleLabel, type PrefixBreakDay, type PrefixBreakExport, type PrefixBreakSplit } from "./prefix-breaks";
 import { isPluginEventKind, PLUGIN_EVENT_DAYS, PLUGIN_FILE_LIMIT, PLUGIN_KIND_LIMIT, type PluginEventExport, type PluginEventFile } from "./plugin-events";
 import { ISSUE_LIMIT, type IssueLookup, type OpenIssue } from "./nightly-issues";
 import { formatUpkeepValue, kstDate, kstDateTime } from "./prompt";
@@ -456,6 +456,35 @@ function parseModelErrors(value: unknown, generatedAt: number | null): ModelErro
 }
 
 const BREAK_DAY_FIELDS = ["anthropic", "day", "translation"].join();
+const BREAK_DAY_SPLIT_FIELDS = ["anthropic", "day", "split", "translation"].join();
+const BREAK_SPLIT_FIELDS = ["early", "head", "lostChars", "models", "restart", "roles"].join();
+
+/** 이름별 건수 표. 이름이 PC가 접은 모양(`breakModelLabel`/`breakRoleLabel`의 결과)이 아니거나, 상한을 넘거나, 건수가 0이거나, 합이 그날 끊김보다 많으면 undefined. */
+function breakLabelCounts(value: unknown, total: number, fold: (value: string) => string): Record<string, number> | undefined {
+  const table = rows([value])[0];
+  if (!table) return undefined;
+  const entries = Object.entries(table);
+  if (entries.length > BREAK_LABEL_LIMIT) return undefined;
+  let sum = 0;
+  const out: Record<string, number> = Object.create(null);
+  for (const [label, count] of entries) {
+    if (fold(label) !== label || !isCount(count) || count === 0) return undefined;
+    sum += count;
+    out[label] = count;
+  }
+  return sum > total ? undefined : out;
+}
+
+/** 하루 끊김 분류. 키 집합이나 건수 관계(각 분류가 그날 전체 이하)가 PC 집계로 나올 수 없으면 undefined. */
+function parseBreakSplit(value: unknown, total: number): PrefixBreakSplit | undefined {
+  const s = rows([value])[0];
+  if (!s || Object.keys(s).sort().join() !== BREAK_SPLIT_FIELDS) return undefined;
+  if (!isCount(s.head) || !isCount(s.restart) || !isCount(s.early) || !isCount(s.lostChars)) return undefined;
+  if (s.head > total || s.restart > total || s.early > total || s.head + s.early > total) return undefined;
+  const models = breakLabelCounts(s.models, total, breakModelLabel), roles = breakLabelCounts(s.roles, total - s.head, breakRoleLabel);
+  if (!models || !roles) return undefined;
+  return { head: s.head, restart: s.restart, early: s.early, lostChars: s.lostChars, models, roles };
+}
 
 /** 날짜별 캐시 장부 끊김 집계. 모양, 기간, 날짜 순서가 맞지 않거나 번역 끊김이 전체보다 많으면 전체를 미측정(null)으로 읽는다. */
 function parsePrefixBreaks(value: unknown, generatedAt: number | null): PrefixBreakExport | null {
@@ -467,10 +496,13 @@ function parsePrefixBreaks(value: unknown, generatedAt: number | null): PrefixBr
   const days: PrefixBreakDay[] = [];
   for (const item of raw.days) {
     const d = rows([item])[0];
-    if (!d || Object.keys(d).sort().join() !== BREAK_DAY_FIELDS || typeof d.day !== "string" || !DAY_KEY.test(d.day) || isoInstant(`${d.day}T00:00:00.000Z`) === null) return null;
+    const keys = d ? Object.keys(d).sort().join() : "";
+    if (!d || (keys !== BREAK_DAY_FIELDS && keys !== BREAK_DAY_SPLIT_FIELDS) || typeof d.day !== "string" || !DAY_KEY.test(d.day) || isoInstant(`${d.day}T00:00:00.000Z`) === null) return null;
     if (d.day < fromDay || d.day > toDay || (days.length > 0 && d.day <= days[days.length - 1]!.day)) return null;
     if (!isCount(d.anthropic) || !isCount(d.translation) || d.anthropic === 0 || d.translation > d.anthropic) return null;
-    days.push({ day: d.day, anthropic: d.anthropic, translation: d.translation });
+    const split = keys === BREAK_DAY_SPLIT_FIELDS ? parseBreakSplit(d.split, d.anthropic) : undefined;
+    if (keys === BREAK_DAY_SPLIT_FIELDS && !split) return null;
+    days.push({ day: d.day, anthropic: d.anthropic, translation: d.translation, ...(split ? { split } : {}) });
   }
   return { from: raw.from as string, to: raw.to as string, partial: raw.partial, days };
 }
@@ -511,12 +543,16 @@ function parseWorkspaceAge(value: unknown): WorkspaceAgeExport | null {
 }
 
 const LEDGER_FIELDS = ["completedAttempts", "from", "limitSwitches", "malformed", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
+const LEDGER_FIELDS_WITH_RESOLVES = ["completedAttempts", "from", "limitSwitches", "malformed", "ownershipOutside", "resolveFailures", "resolves", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
 const LEDGER_SLOT_FIELDS = ["count", "medianMs", "p90Ms", "slot"].join();
 
 /** routing-ledger 집계. 키 집합, 7일 기간, 건수 관계(판정 없는 수 <= 끝난 시도 수 등)가 PC 집계로 나올 수 없는 모양이면 전체를 미측정(null)으로 읽는다. */
 function parseLedgerAggregate(value: unknown, generatedAt: number | null): LedgerAggregateExport | null {
   const raw = rows([value])[0];
-  if (generatedAt === null || !raw || Object.keys(raw).sort().join() !== LEDGER_FIELDS || raw.limitSwitches !== null) return null;
+  const keys = raw ? Object.keys(raw).sort().join() : "";
+  if (generatedAt === null || !raw || (keys !== LEDGER_FIELDS && keys !== LEDGER_FIELDS_WITH_RESOLVES) || raw.limitSwitches !== null) return null;
+  const withResolves = keys === LEDGER_FIELDS_WITH_RESOLVES;
+  if (withResolves && (!isCount(raw.resolves) || !isCount(raw.resolveFailures) || raw.resolveFailures > raw.resolves || (raw.ownershipOutside !== null && !isCount(raw.ownershipOutside)))) return null;
   const from = isoInstant(raw.from), to = isoInstant(raw.to);
   if (from === null || to === null || to > generatedAt || generatedAt - to > MODEL_ERRORS_LAG_MS || to - from !== LEDGER_WINDOW_DAYS * DAY_MS) return null;
   if (!isCount(raw.malformed) || !isCount(raw.completedAttempts) || !isCount(raw.withoutVerdict) || !isCount(raw.supersededChains) || raw.withoutVerdict > raw.completedAttempts) return null;
@@ -548,7 +584,10 @@ function parseLedgerAggregate(value: unknown, generatedAt: number | null): Ledge
       reviewSlots[same] = { slot: name, count: prev.count + slot.count, medianMs: prev.count >= slot.count ? prev.medianMs : slot.medianMs, p90Ms: Math.max(prev.p90Ms, slot.p90Ms) };
     }
   }
-  return { from: raw.from as string, to: raw.to as string, malformed: raw.malformed, completedAttempts: raw.completedAttempts, withoutVerdict: raw.withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: raw.supersededChains };
+  return {
+    from: raw.from as string, to: raw.to as string, malformed: raw.malformed, completedAttempts: raw.completedAttempts, withoutVerdict: raw.withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: raw.supersededChains,
+    ...(withResolves ? { resolves: raw.resolves as number, resolveFailures: raw.resolveFailures as number, ownershipOutside: raw.ownershipOutside as number | null } : {}),
+  };
 }
 
 const TRUST_FIELDS = ["partial", "sessions", "untrustedSessions"].join();
@@ -1127,9 +1166,20 @@ function prefixBreakBlock(source: string, breaks: PrefixBreakExport | undefined)
     "- 날짜별:",
     ...dates.map((date) => {
       const day = byDay.get(date);
-      return `  - ${date.slice(5)}: ${day ? `끊김 ${group(day.anthropic)}건, 그중 번역 끼어들기 ${group(day.translation)}건` : "끊김 기록 없음"}`;
+      return `  - ${date.slice(5)}: ${day ? `끊김 ${group(day.anthropic)}건, 그중 번역 끼어들기 ${group(day.translation)}건${breakSplitText(day.split)}` : "끊김 기록 없음"}`;
     }),
   ].join("\n");
+}
+
+const labelCounts = (table: Record<string, number>) => {
+  const items = Object.entries(table).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return items.length === 0 ? "없음" : items.map(([label, count]) => `\`${label}\` ${group(count)}`).join(", ");
+};
+
+/** 끊김 분류 한 줄. 분류를 싣기 전 판의 묶음이면 미측정이라고 적는다(0건과 다르다). */
+function breakSplitText(split: PrefixBreakSplit | undefined): string {
+  if (!split) return ". 분류는 이 묶음에 없어 미측정";
+  return `. 바뀐 곳: 시스템·도구 머리 ${group(split.head)}건, 0~2번 메시지 ${group(split.early)}건, 재시작 직후 ${group(split.restart)}건, 다시 쓴 글자 ${group(split.lostChars)}자. 모델별: ${labelCounts(split.models)}. 바뀐 메시지 역할별: ${labelCounts(split.roles)}`;
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
@@ -1181,7 +1231,7 @@ function ledgerAggregateBlock(source: string, ledger: LedgerAggregateExport | un
   const head = [
     "## 라우팅 원장 집계",
     "",
-    `\`${source}\`의 routing-ledger에서 최근 7일(UTC)을 센 정수와 시간입니다. 끝난 Maker 시도 중 판정이 없는 수, 시도마다 마지막 판정의 값별 건수, 검토 자리(모델 계열)별 응답 시간, 무효화된 검토 묶음 수입니다. HANDOFF의 「판정 누락 알림」과 「Maker 수용 조건 증거 지도 강화 효과」 항목을 판정할 때 씁니다. 건수일 뿐이며 판정은 따로 합니다.`,
+    `\`${source}\`의 routing-ledger에서 최근 7일(UTC)을 센 정수와 시간입니다. 끝난 Maker 시도 중 판정이 없는 수, 시도마다 마지막 판정의 값별 건수, 검토 자리(모델 계열)별 응답 시간, 무효화된 검토 묶음 수, 검토 resolve 중 통과하지 못한 수, 소유 경로 밖 변경 보고 수입니다. HANDOFF의 「판정 누락 알림」, 「Maker 수용 조건 증거 지도 강화 효과」, 「하네스 빈틈 보강」 항목을 판정할 때 씁니다. 건수일 뿐이며 판정은 따로 합니다.`,
   ];
   if (!ledger) return [...head, "- 이 묶음에는 원장 집계가 없습니다(집계를 싣기 전 판, 원장을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다."].join("\n");
   const verdicts = Object.entries(ledger.verdicts).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${group(n)}`).join(", ");
@@ -1194,6 +1244,9 @@ function ledgerAggregateBlock(source: string, ledger: LedgerAggregateExport | un
     "- 검토 자리별 응답 시간:",
     ...(ledger.reviewSlots.length ? ledger.reviewSlots.map((s) => `  - ${s.slot}: ${group(s.count)}회, 중앙값 ${seconds(s.medianMs)}, 90백분위 ${seconds(s.p90Ms)}`) : ["  - 검토 기록 없음"]),
     `- 무효화(supersedes)된 검토 묶음 ${group(ledger.supersededChains)}건`,
+    ledger.resolves === undefined
+      ? "- 검토 resolve와 소유 밖 보고: 이 묶음에는 없어 미측정"
+      : `- 검토 resolve ${group(ledger.resolves)}건 중 통과 못 함(pass:false) ${group(ledger.resolveFailures ?? 0)}건. 소유 경로 밖 변경 보고(ownership-outside): ${ledger.ownershipOutside === null || ledger.ownershipOutside === undefined ? "파일이나 줄을 읽지 못해 미측정" : `${group(ledger.ownershipOutside)}건`}`,
   ].join("\n");
 }
 

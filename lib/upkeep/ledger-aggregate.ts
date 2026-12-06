@@ -35,6 +35,14 @@ export interface LedgerAggregateExport {
   reviewSlots: LedgerReviewSlot[];
   /** 기간 안 검토 묶음 행이 supersedes로 무효화한 검토 수 */
   supersededChains: number;
+  /**
+   * 기간 안 `cross-review-resolve` 행 수와 그중 `pass:false`인 수(2026-12-06 야간). HANDOFF 「하네스 빈틈 보강」이 사무실 11-08 집계와
+   * 같은 방법으로 집 몫을 세라고 했으나 묶음에 원장 건수가 없어 두 번 미측정이었다. 이 필드를 싣기 전 판의 묶음에는 없다.
+   */
+  resolves?: number;
+  resolveFailures?: number;
+  /** 기간 안 `ownership-outside.jsonl`(소유 경로 밖 변경·미관측 보고) 줄 수. 파일이 없으면 0, 읽지 못하면 null(미측정) */
+  ownershipOutside?: number | null;
 }
 
 type Row = Record<string, unknown>;
@@ -70,6 +78,7 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
   const seenReviews = new Set<string>(); // 같은 검토 행이 두 번 실려도 한 번만 센다
   const times = new Map<string, number[]>();
   let superseded = 0;
+  let resolves = 0, resolveFailures = 0;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let r: Row;
@@ -109,6 +118,9 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
         for (const o of older) verdicts_.splice(verdicts_.indexOf(o), 1);
         verdicts_.push(v);
       } else legacy.push({ ...v, session, agent });
+    } else if (r.type === "cross-review-resolve") {
+      resolves++;
+      if (r.pass === false) resolveFailures++;
     } else if (r.type === "cross-review") {
       if (typeof r.reviewId === "string" && r.reviewId) {
         if (seenReviews.has(r.reviewId)) continue;
@@ -145,5 +157,35 @@ export async function collectLedgerAggregate(agentDir: string, now: number): Pro
       return { slot, count: sorted.length, medianMs: sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2), p90Ms: quantile(sorted, 0.9) };
     })
     .sort((a, b) => a.slot.localeCompare(b.slot));
-  return { from: new Date(from).toISOString(), to: new Date(now).toISOString(), malformed, completedAttempts: completed.length, withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: superseded };
+  return {
+    from: new Date(from).toISOString(), to: new Date(now).toISOString(), malformed, completedAttempts: completed.length, withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: superseded,
+    resolves, resolveFailures, ownershipOutside: await countOwnershipOutside(agentDir, from, now),
+  };
+}
+
+/**
+ * 소유 밖 보고 줄 중 시각이 기간 안인 것. 보고가 한 번도 없으면 파일이 없으니 0이다.
+ * 그 밖의 읽기 실패나, JSON이 깨졌거나 시각을 읽을 수 없는 줄이 하나라도 있으면 기간에 넣을 수 없으니 null(미측정)이다.
+ */
+async function countOwnershipOutside(agentDir: string, from: number, now: number): Promise<number | null> {
+  let text: string;
+  try {
+    text = await readFile(join(agentDir, "ownership-outside.jsonl"), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? 0 : null;
+  }
+  let count = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let ts: unknown;
+    try {
+      ts = (JSON.parse(line) as { ts?: unknown })?.ts;
+    } catch {
+      return null;
+    }
+    const t = typeof ts === "string" ? Date.parse(ts) : NaN;
+    if (!Number.isFinite(t)) return null;
+    if (t >= from && t <= now) count++;
+  }
+  return count;
 }
