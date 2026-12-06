@@ -159,6 +159,22 @@ describe("prompt prefix ledger", () => {
     expect(found!.cur).toContain("첫 질문 (고침)");
   });
 
+  test("요청마다 바뀌는 과금 줄(system[0])은 원장과 끊김 비교에서 빼고, 그 뒤 메시지 끊김은 메시지 위치로 남긴다", () => {
+    const billed = (prev: string, body: ReturnType<typeof conversation>) => ({
+      ...body,
+      system: [{ type: "text", text: `x-anthropic-billing-header: cc_version=2.1.336.87f; cch=00000; cc_prev_req=${prev};` }, ...body.system],
+    });
+    const h = harness();
+    h.send(billed("req_1", conversation()));
+    h.send(billed("req_2", conversation("첫 질문", [{ role: "user", content: [{ type: "text", text: "다음 질문" }] }])));
+    expect(h.records()).toHaveLength(1);
+    expect(h.breaks()).toEqual([]);
+
+    h.send(billed("req_3", conversation("첫 질문 (고침)", [{ role: "user", content: [{ type: "text", text: "다음 질문" }] }])));
+    expect(h.records()).toHaveLength(1);
+    expect(h.breaks()).toEqual([expect.objectContaining({ kind: "rewrite", index: 0, role: "user" })]);
+  });
+
   test("private auto-learn capture does not replace the primary baseline or snapshot", () => {
     const marker = "Automated capture turn — not a user reply; user has not responded to your previous turn.";
     for (const content of [marker, [{ type: "text", text: marker }]]) {

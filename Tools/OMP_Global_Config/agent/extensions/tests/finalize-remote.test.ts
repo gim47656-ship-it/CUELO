@@ -5,13 +5,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { FinalizeChecksRefusal, runFinalizeChecks } from "../lib/finalize-checks";
 import { spawnExec, type Exec } from "../lib/cross-review";
-import { githubSlug, parseRemoteConfig, planRemoteChecks, RemoteUnavailable, remoteSpec, startRemoteVerification } from "../lib/finalize-remote";
+import { githubSlug, LOCAL_CHECK_CORES, parseRemoteConfig, planRemoteChecks, RemoteUnavailable, remoteSpec, startRemoteVerification } from "../lib/finalize-remote";
 
 setDefaultTimeout(60_000);
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
+// Delegation tests must not depend on the test PC's core count (LOCAL_CHECK_CORES keeps large PCs local).
+process.env.CUELO_FINALIZE_REMOTE = "on";
 
 const WORKFLOW = ".github/workflows/finalize-candidate.yml";
 const check = (name: string, paths = ["src/"]) => ({ name, paths, command: ["node", "bin/ci-local.mjs", name] });
@@ -358,6 +360,20 @@ test("a dispatch whose response is lost is found by its nonce; one GitHub never 
   expect(rejected).toBeInstanceOf(RemoteUnavailable);
   expect(rejected?.message).toContain("HTTP 502");
   expect(f.candidateRefs()).toBe("");
+});
+
+test("a PC with LOCAL_CHECK_CORES or more cores keeps the checks local unless CUELO_FINALIZE_REMOTE=on", async () => {
+  const f = await fixture();
+  const def = { ...check("suite-a"), timeoutSeconds: 600 };
+  const git = (args: string[]) => f.exec("git", args, { cwd: f.root });
+  const plan = (cores: number, mode?: string) => planRemoteChecks({ git, remote: "origin", branch: "main", selected: [def], trustedChecks: async () => [def],
+    cores, env: mode ? { CUELO_FINALIZE_REMOTE: mode } : {} });
+  const large = await plan(LOCAL_CHECK_CORES);
+  expect(large?.plan).toBeUndefined();
+  expect(large?.note).toContain(`${LOCAL_CHECK_CORES} cores`);
+  expect((await plan(LOCAL_CHECK_CORES - 1))?.plan).toBeDefined();
+  expect((await plan(LOCAL_CHECK_CORES, "on"))?.plan).toBeDefined();
+  expect((await plan(2, "off"))?.plan).toBeUndefined();
 });
 
 test("a push URL naming another repository than the fetch URL keeps the checks local and pushes nothing", async () => {

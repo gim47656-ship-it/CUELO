@@ -31,6 +31,20 @@ const SECTION_START = /^(?:#{1,3}[ \t]|<[a-z][\w-]*[ >])/;
 const VOLATILE_MARKERS = ["<memories>", "<project-context>"];
 const TITLE_CHARS = 60;
 
+/**
+ * Claude Code OAuth 요청의 system[0] 과금 줄(코어 `claudeBillingHeaderPrefix`). `cc_prev_req`, `cc_prompt_id`, `cch`가 요청마다
+ * 바뀌지만 API는 이 줄을 캐시 접두부와 따로 읽는다(코어 `anthropic-threads.ts` `fixedSystem`). 2026-12-04~06 집 PC 끊김 4,059건 중
+ * 3,949건이 이 줄만 바뀐 기록이었고 직후 응답은 캐시를 그대로 읽었다. 이 줄을 비교에 넣으면 끊김이 아닌 것을 끊김으로 세고,
+ * 요청마다 원장 항목을 새로 쓰며, 뒤쪽 메시지 끊김을 머리 끊김으로 가린다.
+ */
+const BILLING_PREFIX = "x-anthropic-billing-header:";
+
+function cachedSystem(system: unknown[]): unknown[] {
+  const first = system[0];
+  const billing = first !== null && typeof first === "object" && "text" in first && typeof first.text === "string" && first.text.startsWith(BILLING_PREFIX);
+  return billing ? system.slice(1) : system;
+}
+
 // Core prompts/system/autolearn-nudge-autocontinue.md, emitted only in the detached capture agent.
 const CAPTURE_PREFIX = "Automated capture turn — not a user reply; user has not responded to your previous turn.";
 
@@ -91,7 +105,7 @@ export function promptPrefixRecord(payload: unknown): PromptPrefixRecord | undef
   if (!payload || typeof payload !== "object" || !("system" in payload) || !Array.isArray(payload.system)) {
     return undefined;
   }
-  const texts = payload.system.flatMap((block: unknown) =>
+  const texts = cachedSystem(payload.system).flatMap((block: unknown) =>
     block && typeof block === "object" && "text" in block && typeof block.text === "string" ? [block.text] : [],
   );
   if (!texts.some((text) => text.startsWith("<project-context>"))) return undefined;
@@ -149,7 +163,7 @@ export function wireUnits(payload: unknown): WireUnits | undefined {
     const agent = body.system.some((block: unknown) =>
       block !== null && typeof block === "object" && "text" in block && typeof block.text === "string" && block.text.startsWith("<project-context>"));
     if (!agent) return undefined;
-    return { wire: "anthropic", model, head: serialize([body.system, body.tools]), items: body.messages.map(serialize), chained: false };
+    return { wire: "anthropic", model, head: serialize([cachedSystem(body.system), body.tools]), items: body.messages.map(serialize), chained: false };
   }
   if (!Array.isArray(body.input)) return undefined;
   // 이어 보내기 요청은 비교하지 않으므로 직렬화하지 않는다.

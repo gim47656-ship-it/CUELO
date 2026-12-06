@@ -13,6 +13,7 @@
  * dispatch, only a verified successful run passes.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { availableParallelism } from "node:os";
 import type { Exec } from "./cross-review";
 
 export const FINALIZE_REMOTE_CONFIG = ".finalize-remote.json";
@@ -107,6 +108,9 @@ async function blobAt(git: ReadGit, commitish: string, path: string): Promise<st
   return match?.[1];
 }
 
+/** Local checks finish sooner than a remote run on a PC with at least this many cores. */
+export const LOCAL_CHECK_CORES = 8;
+
 /**
  * Which selected checks the trusted target tip delegates. Returns undefined when the target has no policy (every
  * other repository keeps its local checks unchanged) and a note when a policy exists but cannot be used.
@@ -119,13 +123,21 @@ export async function planRemoteChecks(options: {
   selected: readonly CheckDefinition[];
   trustedChecks: (base: string) => Promise<readonly CheckDefinition[]>;
   env?: NodeJS.ProcessEnv;
+  /** Defaults to os.availableParallelism(). */
+  cores?: number;
 }): Promise<{ plan?: RemotePlan; note?: string } | undefined> {
   const { git, remote, branch } = options;
   const base = options.trustedBase ?? await gitText(git, ["rev-parse", "--verify", "-q", `refs/remotes/${remote}/${branch}^{commit}`]);
   if (!base) return undefined;
   const configBlob = await blobAt(git, base, FINALIZE_REMOTE_CONFIG);
   if (!configBlob) return undefined;
-  if ((options.env ?? process.env).CUELO_FINALIZE_REMOTE === "off") return { note: "Remote candidate checks are off (CUELO_FINALIZE_REMOTE=off); the checks ran locally." };
+  const mode = (options.env ?? process.env).CUELO_FINALIZE_REMOTE;
+  if (mode === "off") return { note: "Remote candidate checks are off (CUELO_FINALIZE_REMOTE=off); the checks ran locally." };
+  // 2026-12-06 measured: remote publications took p50 388s (n=8) against 213s (n=42) for the same checks run locally before
+  // delegation, because a 2-core runner shard takes 6 minutes. A PC with LOCAL_CHECK_CORES or more runs them locally (user
+  // decision); smaller PCs and cloud hosts keep delegating. CUELO_FINALIZE_REMOTE=on forces delegation.
+  const cores = options.cores ?? availableParallelism();
+  if (mode !== "on" && cores >= LOCAL_CHECK_CORES) return { note: `This PC has ${cores} cores, so the checks ran locally (remote delegation is for fewer than ${LOCAL_CHECK_CORES}; CUELO_FINALIZE_REMOTE=on forces it).` };
   let config: RemoteConfig;
   try {
     config = parseRemoteConfig((await git(["cat-file", "blob", configBlob])).stdout);
