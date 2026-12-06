@@ -1,0 +1,27 @@
+/* Body text size 14px (lib/body-density.ts, `data-density` set by components/BodyDensity.tsx).
+   Only transcript, composer, sidebar and inspector text steps down; the SEED type tokens stay. */
+:root[data-density="14"] {
+  /* sidebar rows, inspector and transcript readouts: 13px -> 12px (SEED t3 -> t2) */
+  --readout-size: var(--seed-font-size-t2-static);
+}
+
+:root[data-density="14"] .markdown-body {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+:root[data-density="14"] .message-user-bubble .markdown-body {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+:root[data-density="14"] h2.priority-group-heading {
+  font-size: 12px;
+}
+
+/* iOS zooms inputs under 16px, so phones keep the textarea size. */
+@media (min-width: 641px) {
+  :root[data-density="14"] .chat-composer-textarea {
+    font-size: 14px;
+  }
+}

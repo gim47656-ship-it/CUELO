@@ -1,0 +1,182 @@
+/* ===========================================================================
+   CUELO workbench palette (UI redesign milestone 1, 2026-11-14)
+   ===========================================================================
+   Every colour value of the redesign lives in this block; revert or retune the
+   whole palette here. Source: doc/history/2026/11/14-ui-redesign/mockups/
+   a-workbench/contract.md, with the neutral steps widened so every neighbouring
+   zone pair (rail/list, list/centre, centre/inspector, panel/selected,
+   centre/composer) has a luminance ratio of at least 1.30 in light and dark.
+   Cool steel family; colour carries only state and the brand lamp.
+
+   The default light and dark themes take these values. Nord and anthracite
+   keep their accent and ink but get their own zone steps at the end of this
+   block, so the 1.30 pairs hold there too. The graphite wallpaper look keeps
+   its own tones (excluded below) and gets only the new role names, derived
+   from its SEED tokens in the `:root` part.
+   SEED semantic tokens are pointed at the same values so SEED components
+   (ActionButton, Menu, Tabs, ToggleButton, SegmentedControl) match.
+   =========================================================================== */
+:root {
+  /* new roles; these fallbacks serve the themes that keep their own palette */
+  --bg-rail: var(--seed-color-bg-layer-basement);
+  --focus-fill: var(--seed-color-stroke-focus-ring);
+  --focus-text: var(--seed-color-bg-layer-default);
+  --accent-text: var(--seed-color-fg-neutral-inverted);
+  /* --scrim and --shadow-float fallbacks stay in the 「Surface language」 :root block */
+  --lamp-size: 8px;
+  /* ink on a lamp-coloured badge; the lamp is amber in every theme */
+  --lamp-ink: #151D22;
+  --w-rail: 60px;
+  --w-inspector: 372px;
+  --reading-measure: 720px;
+  /* Running prose inside the reading column stops here; code, tables and tool cards use the full measure. */
+  --prose-measure: 800px;
+  --dur-fast: 120ms;
+  --dur-sheet: 200ms;
+}
+
+html:not(.dark)[data-seed-color-mode] {
+  --bg: #FBFCFC;
+  --bg-panel: #D9DFE2;
+  --bg-rail: #BAC4CA;
+  --bg-hover: #CBD3D6;
+  --bg-selected: #BAC4CA;
+  --bg-raised: #FFFFFF;
+  --bg-subtle: #EFF2F3;
+  --border: #B3BDC2;
+  --border-strong: #7F8C93;
+  --text: #151D22;
+  --text-muted: #3D4A52;
+  --text-dim: #4A575F;
+  --accent: #151D22;
+  --accent-hover: #2B363D;
+  --accent-text: #FBFCFC;
+  --focus-fill: #2D5873;
+  --focus-text: #FFFFFF;
+  --user-bg: #E6EAEC;
+  --assistant-bg: transparent;
+  --tool-bg: #EFF2F3;
+  --success: #1D7149;
+  --warning: #7A4C00;
+  --danger: #AE2F28;
+  --metric: #3D5866;
+  --metric-track: #C3CCD0;
+  --brand-lamp: #E08C00;
+  --scrim: rgb(21 29 34 / 0.32);
+  --shadow-float: 0 12px 32px rgb(21 29 34 / 0.18), 0 2px 6px rgb(21 29 34 / 0.10);
+}
+
+html.dark:not([data-omp-theme-name="dark-nord"]):not([data-omp-theme-name="anthracite"]):not([data-cuelo-look="graphite"]) {
+  --bg: #15191B;
+  --bg-panel: #283035;
+  --bg-rail: #0F1314;
+  --bg-hover: #30393F;
+  --bg-selected: #38444A;
+  --bg-raised: #333D43;
+  --bg-subtle: #1C2124;
+  --border: #3A444A;
+  --border-strong: #6B787F;
+  --text: #E4E9EB;
+  --text-muted: #B0BAC0;
+  --text-dim: #9DA9AF;
+  --accent: #E4E9EB;
+  --accent-hover: #C9D1D5;
+  --accent-text: #141819;
+  --focus-fill: #9CC3DA;
+  --focus-text: #0E1214;
+  --user-bg: #232A2E;
+  --assistant-bg: transparent;
+  --tool-bg: #1C2124;
+  --success: #5FBF8C;
+  --warning: #E0A43C;
+  --danger: #EF7C72;
+  --metric: #8FB0C0;
+  --metric-track: #3A454B;
+  --brand-lamp: #F5A524;
+  --scrim: rgb(0 0 0 / 0.5);
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.4);
+}
+
+html:not(.dark)[data-seed-color-mode],
+html.dark:not([data-omp-theme-name="dark-nord"]):not([data-omp-theme-name="anthracite"]):not([data-cuelo-look="graphite"]) {
+  --seed-color-bg-layer-default: var(--bg);
+  --seed-color-bg-layer-basement: var(--bg-panel);
+  --seed-color-bg-layer-fill: var(--bg-subtle);
+  --seed-color-bg-layer-floating: var(--bg-raised);
+  --seed-color-bg-layer-default-pressed: var(--bg-hover);
+  --seed-color-bg-neutral-weak: var(--bg-hover);
+  --seed-color-bg-neutral-weak-pressed: var(--bg-selected);
+  --seed-color-bg-neutral-weak-alpha: var(--bg-subtle);
+  --seed-color-bg-transparent-pressed: var(--bg-hover);
+  --seed-color-bg-transparent-selected: var(--bg-selected);
+  --seed-color-bg-neutral-inverted: var(--accent);
+  --seed-color-bg-neutral-inverted-pressed: var(--accent-hover);
+  --seed-color-fg-neutral-inverted: var(--accent-text);
+  --seed-color-fg-neutral: var(--text);
+  --seed-color-fg-neutral-muted: var(--text-muted);
+  --seed-color-fg-neutral-subtle: var(--text-dim);
+  --seed-color-fg-placeholder: var(--text-dim);
+  --seed-color-fg-positive: var(--success);
+  --seed-color-fg-warning: var(--warning);
+  --seed-color-fg-critical: var(--danger);
+  --seed-color-fg-informative: var(--metric);
+  --seed-color-stroke-neutral-weak: var(--border);
+  --seed-color-stroke-focus-ring: var(--focus-fill);
+}
+
+/* anthracite keeps its achromatic ink and blue accent, but its own block
+   folds the list, the rail and the centre into one layer (1.08). These steps
+   give the same 1.30 separation; the graphite look keeps its wallpaper tones. */
+html.dark[data-omp-theme-name="anthracite"]:not([data-cuelo-look="graphite"]) {
+  --bg: #1F1F1F;
+  --bg-panel: #363636;
+  --bg-rail: #1A1A1A;
+  --bg-hover: #404040;
+  --bg-selected: #4A4A4A;
+  --bg-raised: #3A3A3A;
+  --bg-subtle: #262626;
+  --text-muted: #BDBDBD;
+  --text-dim: #A8A8A8;
+  --focus-fill: #4DAAFC;
+  --focus-text: #1F1F1F;
+  --user-bg: #2A2A2A;
+  --tool-bg: #262626;
+  --metric-track: #404040;
+  /* #E6B45F, not #E0A43C: warning text on the selected fill #4A4A4A needs 4.5:1 (4.67; 4.03 before). */
+  --warning: #E6B45F;
+  --seed-color-fg-warning: var(--warning);
+  --seed-color-bg-layer-default: var(--bg);
+  --seed-color-bg-layer-basement: var(--bg-panel);
+  --seed-color-bg-layer-fill: var(--bg-subtle);
+  --seed-color-bg-layer-floating: var(--bg-raised);
+  --seed-color-bg-layer-default-pressed: var(--bg-hover);
+  --seed-color-bg-neutral-weak: var(--bg-hover);
+  --seed-color-bg-transparent-selected: var(--bg-selected);
+  --seed-color-fg-neutral-muted: var(--text-muted);
+  --seed-color-fg-neutral-subtle: var(--text-dim);
+  /* SEED's overlay-muted (17% black) left modals floating over a readable chat; same scrim as default dark. */
+  --scrim: rgb(0 0 0 / 0.5);
+}
+
+/* Nord keeps its frost accent and snow ink; the centre steps one shade below
+   nord0 and the selected row takes nord3 so both pairs reach 1.30. */
+html.dark[data-omp-theme-name="dark-nord"]:not([data-cuelo-look="graphite"]) {
+  --bg: #262B35;
+  --bg-panel: #3B4252;
+  --bg-rail: #21252E;
+  --bg-hover: #434C5E;
+  --bg-selected: #4C566A;
+  --bg-subtle: #313744;
+  --bg-raised: #434C5E;
+  --warning: #EBCB8B;
+  --seed-color-bg-layer-fill: var(--bg-subtle);
+  --seed-color-bg-layer-floating: var(--bg-raised);
+  --seed-color-fg-warning: var(--warning);
+  --seed-color-bg-layer-default: var(--bg);
+  --seed-color-bg-layer-basement: var(--bg-panel);
+  --seed-color-bg-layer-default-pressed: var(--bg-hover);
+  --seed-color-bg-transparent-selected: var(--bg-selected);
+  /* SEED's overlay-muted (17% black) left modals floating over a readable chat; same scrim as default dark. */
+  --scrim: rgb(0 0 0 / 0.5);
+}
+/* ========================= end workbench palette ========================= */

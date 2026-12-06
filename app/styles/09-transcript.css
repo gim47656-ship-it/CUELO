@@ -1,0 +1,360 @@
+/* --- workspace header + instrument seam ------------------------------------ */
+.workspace-header-stack {
+  border-block-end: 0;
+}
+
+.workspace-session-identity strong {
+  font-size: 12.5px;
+  letter-spacing: -0.004em;
+}
+
+.workspace-session-status {
+  text-transform: none;
+}
+
+.navigator-icon-action:disabled,
+.navigator-toolbar-icon:disabled {
+  opacity: 0.48 !important;
+  box-shadow: none;
+  cursor: not-allowed !important;
+}
+
+/* --- floating surfaces ----------------------------------------------------- */
+.workspace-command-palette {
+  border-radius: var(--radius-surface);
+  box-shadow: var(--shadow-float);
+}
+
+/* --- transcript ------------------------------------------------------------ */
+/* The user's turn is a filled block, no frame and no spine. */
+.message-user-bubble {
+  border: 0 !important;
+  border-radius: var(--radius-surface) !important;
+  background: var(--user-bg) !important;
+  box-shadow: none;
+}
+
+.message-user-bubble .markdown-body {
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.message-assistant-role {
+  color: var(--text-muted) !important;
+  font-size: var(--readout-size) !important;
+}
+
+.message-assistant > div:last-child button,
+.message-user > div:last-child button {
+  border-radius: var(--radius-control) !important;
+}
+
+.message-assistant > div:last-child button:hover,
+.message-user > div:last-child button:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+
+.tool-call-card {
+  border: 0 !important;
+  border-radius: var(--radius-surface) !important;
+  background: var(--tool-bg) !important;
+  box-shadow: none;
+}
+
+.tool-call-card.is-error {
+  background: var(--danger-soft) !important;
+}
+
+/* 도구 실행 줄: 이름은 중립 잉크이고 상태는 단어로 보인다(실행 중·실패 배지). 색은 상태에만 쓴다.
+   걸린 시간·상태·펼침 표시는 줄지 않고, 좁은 줄에서는 +a −r가 대상보다 먼저 빠진다. */
+.tool-call-card {
+  container: tool-run / inline-size;
+}
+
+.tool-call-name {
+  flex-shrink: 0;
+  color: var(--text) !important;
+  font-family: var(--font-mono);
+  font-size: var(--seed-font-size-t2-static);
+  font-weight: 600;
+}
+
+.tool-call-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 경로는 앞쪽을 줄여 파일명을 남긴다. 안쪽 bdi가 글자 순서를 왼→오로 지킨다. */
+.tool-call-target.is-path {
+  direction: rtl;
+  text-align: left;
+}
+
+.tool-call-diffstats {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-run-duration {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-run-running {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tool-run-failed {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.tool-run-exit {
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tool-call-chevron {
+  flex-shrink: 0;
+}
+
+.tool-call-header .shell-local-label {
+  margin-top: 0;
+}
+
+@container tool-run (max-width: 359px) {
+  .tool-call-diffstats {
+    display: none;
+  }
+}
+
+.tool-call-header {
+  min-block-size: 28px;
+  border-radius: 0 !important;
+  color: var(--channel-ink) !important;
+}
+
+.tool-call-header[aria-expanded="true"] {
+  background: var(--bg-hover) !important;
+}
+
+.tool-call-header:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+
+.tool-call-input {
+  border: 0 !important;
+  background: var(--tool-bg) !important;
+}
+
+.shell-output-preview {
+  background: var(--tool-bg);
+  box-shadow: none;
+}
+
+.shell-command-line {
+  color: var(--text);
+}
+
+/* 펼친 bash 줄의 명령·출력은 줄 카드 안에 붙으므로 자기 테두리를 버린다. */
+.tool-call-body > .shell-output-preview {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.todo-checklist-preview {
+  overflow: hidden;
+  padding: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-subtle);
+}
+
+.todo-checklist-header {
+  width: 100%;
+  min-height: 26px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  letter-spacing: var(--readout-track);
+}
+
+.todo-checklist-title {
+  font-size: var(--readout-size);
+}
+
+.todo-checklist-count,
+.todo-checklist-progress {
+  font-size: var(--readout-size);
+  font-weight: 400;
+}
+
+.todo-checklist-body {
+  gap: 4px;
+  padding: 6px 10px 8px;
+}
+
+.todo-checklist-row {
+  font-size: 13px;
+}
+
+.todo-checklist-row.is-active .todo-checklist-marker {
+  background: var(--bg-selected);
+  box-shadow: none;
+}
+
+
+/* --- turn layout: model line, tool-run summary, turn footer ------------------ */
+.message-turn-model {
+  margin-bottom: 4px;
+  color: var(--text-dim);
+  font-size: var(--readout-size);
+  line-height: 18px;
+}
+
+/* Answers in the conversation show usage and copy on hover or keyboard focus. */
+.message-assistant.in-turn .message-meta-action {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, color 0.12s;
+}
+
+.message-assistant.in-turn:hover .message-meta-action,
+.message-assistant.in-turn:focus-within .message-meta-action,
+.message-assistant.in-turn .message-meta-action[aria-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .message-assistant.in-turn .message-meta-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.tool-run {
+  margin-bottom: 16px;
+  border-radius: var(--radius-surface);
+  background: var(--bg-subtle);
+  font-size: var(--readout-size);
+  line-height: 20px;
+}
+
+.tool-run-line {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: start;
+}
+
+.tool-run-line:hover {
+  background: var(--bg-hover);
+}
+
+.tool-run-line:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tool-run-line b {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tool-run-parts {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-run-failed {
+  color: var(--danger);
+  white-space: nowrap;
+}
+
+.tool-run-grow {
+  flex: 1;
+  min-width: 8px;
+}
+
+.tool-run-time {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tool-run-chevron {
+  margin-inline-start: 8px;
+  color: var(--text-dim);
+  transition: transform 0.12s;
+}
+
+.tool-run[data-open="true"] .tool-run-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-run-body,
+.tool-run-pinned {
+  padding: 4px 8px 8px;
+}
+
+.tool-run-body .message-assistant,
+.tool-run-pinned .message-assistant {
+  margin-bottom: 8px !important;
+}
+
+.turn-done {
+  margin: -8px 0 16px;
+  color: var(--text-dim);
+  font-size: var(--readout-size);
+}
+
+@media (max-width: 640px) {
+  .tool-run-line {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-run-chevron,
+  .message-assistant.in-turn .message-meta-action {
+    transition: none;
+  }
+}

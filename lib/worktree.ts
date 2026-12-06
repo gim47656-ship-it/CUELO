@@ -270,7 +270,7 @@ export async function addWorktree(cwd: string, branch: string): Promise<{ path: 
     branchExists = false;
   }
   // A recreated checkout must not inherit stale automatic-cleanup ownership.
-  for (const key of ["base", "base-ref", "path", "target"]) {
+  for (const key of ["base", "base-ref", "path", "target", "agent-dir"]) {
     try { await git(repoRoot, ["config", "--unset-all", `branch.${trimmed}.cuelo-${key}`]); }
     catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === 5)) throw error; // 5 means this key was absent.
@@ -305,7 +305,7 @@ export async function removeWorktree(cwd: string, worktreePath: string, force = 
     throw new Error(extractGitError(error));
   }
   if (target.branch) {
-    for (const key of ["base", "base-ref", "path", "target"]) {
+    for (const key of ["base", "base-ref", "path", "target", "agent-dir"]) {
       await git(repoRoot, ["config", "--unset-all", `branch.${target.branch}.cuelo-${key}`]).catch(() => {});
     }
   }

@@ -20,7 +20,7 @@ export type AuxiliaryDeckView = WorkspacePanelViewId | "turn";
 
 /** The segmented control's views, in order; the rest open from the overflow menu. */
 const PRIMARY_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["turn", "process", "subagents", "files"];
-const OVERFLOW_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["efficiency", "resource", "sidechat", "plugins", "memory"];
+const OVERFLOW_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["efficiency", "resource", "sidechat", "plugins", "memory", "info"];
 
 /** 자기 머리줄(PanelHeader)이 없는 보기. 이 보기에서만 넓게 보기 토글을 탭 줄에 둔다. */
 const HEADERLESS_VIEWS: ReadonlySet<AuxiliaryDeckView> = new Set<AuxiliaryDeckView>(["efficiency", "sidechat", "resource"]);
@@ -51,6 +51,8 @@ export interface AuxiliaryDeckProps {
   pluginsSlot: ReactNode;
   /** Memory trace: how the selected session found memories and doc-map documents. */
   memorySlot: ReactNode;
+  /** 정보: project, model, delegation, usage and session facts of the conversation. */
+  infoSlot: ReactNode;
   visible?: boolean;
   onClose?: () => void;
   /** Accessible name of the close button: the pinned inspector hides, a stacked one returns to the conversation. */
@@ -87,6 +89,7 @@ export function AuxiliaryDeck({
   efficiencySlot,
   pluginsSlot,
   memorySlot,
+  infoSlot,
   visible = true,
   onClose,
   closeLabel,
@@ -239,6 +242,10 @@ export function AuxiliaryDeck({
 
         <Tabs.Content value="memory" className="auxiliary-deck-panel">
           {memorySlot}
+        </Tabs.Content>
+
+        <Tabs.Content value="info" className="auxiliary-deck-panel">
+          {infoSlot}
         </Tabs.Content>
       </Tabs.Root>
     </aside>

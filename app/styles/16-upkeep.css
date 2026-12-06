@@ -1,0 +1,778 @@
+/* ---------------------------------------------------------------------------
+   보수(upkeep). 레일 「보수」로 여는 점검판. 레일 오른쪽 자리를 덮고(05-shell.css), 뒤의 작업 화면은
+   마운트된 채 가려지기만 한다. 작업대와 같은 세 칸: 섹션 목록(패널 면) | 고른 섹션의 지표 표(가운데 면) | 고른 지표(패널 면).
+   칸은 면의 톤 한 단계로 나누고 선을 긋지 않는다. 상태는 색과 함께 늘 글자(정상·주의·문제·미확인)로 적는다.
+   --------------------------------------------------------------------------- */
+.upkeep-view {
+  display: grid;
+  grid-template-columns: clamp(240px, 22vw, 300px) minmax(0, 1fr) var(--w-inspector);
+  background: var(--bg);
+  color: var(--text);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.upkeep-view[hidden] {
+  display: none;
+}
+
+.upkeep-view:focus {
+  outline: none;
+}
+
+.upkeep-list,
+.upkeep-main,
+.upkeep-inspector {
+  min-inline-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.upkeep-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x4);
+  padding: var(--seed-dimension-x3) var(--seed-dimension-x3) var(--seed-dimension-x6);
+  background: var(--bg-panel);
+}
+
+.upkeep-list-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--seed-dimension-x2);
+}
+
+.upkeep-list h2 {
+  margin: 0;
+  padding-inline: var(--seed-dimension-x2);
+  font-family: var(--font-heading);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.upkeep-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 32px;
+  padding-inline: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.upkeep-back:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.upkeep-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--seed-dimension-x3);
+  margin: 0;
+  padding-inline: var(--seed-dimension-x2);
+  font-size: 12px;
+}
+
+.upkeep-meta > div {
+  display: contents;
+}
+
+.upkeep-meta dt {
+  color: var(--text-muted);
+}
+
+.upkeep-meta dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.upkeep-group-title {
+  margin: 0 0 4px;
+  padding-inline: var(--seed-dimension-x2);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.upkeep-sections {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 섹션 한 줄: 이름은 왼쪽, 판정 글자는 오른쪽. 고른 줄은 채운 면과 굵기로 보인다. */
+.upkeep-section-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--seed-dimension-x2);
+  min-block-size: 32px;
+  padding-inline: var(--seed-dimension-x2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--dur-fast);
+}
+
+.upkeep-section-item:hover {
+  background: var(--bg-hover);
+}
+
+.upkeep-section-item[aria-pressed="true"] {
+  background: var(--bg-selected);
+  font-weight: 650;
+}
+
+.upkeep-section-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upkeep-full {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.upkeep-full .upkeep-actions,
+.upkeep-full .upkeep-note {
+  padding-inline: var(--seed-dimension-x2);
+}
+
+.upkeep-main {
+  padding: var(--seed-dimension-x4) var(--seed-dimension-x6) var(--seed-dimension-x10);
+}
+
+.upkeep-inspector {
+  padding: var(--seed-dimension-x4) var(--seed-dimension-x4) var(--seed-dimension-x10);
+  background: var(--bg-panel);
+}
+
+.upkeep-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--seed-dimension-x3);
+  margin-block: var(--seed-dimension-x8);
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.upkeep-empty p {
+  margin: 0;
+}
+
+.upkeep-banner {
+  margin-block: 0 var(--seed-dimension-x3);
+  padding: 8px 12px;
+  border-radius: var(--radius-surface);
+  background: var(--warning-soft);
+  font-size: 13px;
+}
+
+/* 버튼 세 단계: 주 버튼은 잉크 채움(고른 지표의 「작업 프롬프트로 새 세션」), 보조는 옆 칸의 면 톤,
+   「복사」·「다시 읽기」는 글자만. 테두리는 없다. */
+.upkeep-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast);
+}
+
+.upkeep-list .upkeep-button,
+.upkeep-inspector .upkeep-button {
+  background: var(--bg);
+}
+
+.upkeep-view .upkeep-button:hover:not(:disabled) {
+  background: var(--bg-selected);
+}
+
+.upkeep-button:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.upkeep-view .upkeep-button[data-variant="ghost"] {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.upkeep-view .upkeep-button[data-variant="ghost"]:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.upkeep-view .upkeep-button[data-variant="chosen"] {
+  background: var(--bg-selected);
+  font-weight: 650;
+}
+
+.upkeep-view .upkeep-button[data-variant="primary"] {
+  background: var(--seed-color-bg-neutral-inverted);
+  color: var(--seed-color-fg-neutral-inverted);
+}
+
+.upkeep-view .upkeep-button[data-variant="primary"]:hover:not(:disabled) {
+  background: var(--seed-color-bg-neutral-inverted-pressed);
+}
+
+.upkeep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.upkeep-status {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.upkeep-status[data-status="ok"] { color: var(--success); }
+.upkeep-status[data-status="watch"] { color: var(--warning); }
+.upkeep-status[data-status="problem"] { color: var(--danger); }
+.upkeep-status[data-status="unknown"] { color: var(--text-muted); font-weight: 400; }
+
+.upkeep-crumb {
+  margin: 0 0 var(--seed-dimension-x2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.upkeep-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+  max-inline-size: 1040px;
+}
+
+.upkeep-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--seed-dimension-x2) var(--seed-dimension-x4);
+}
+
+/* The head wraps as a whole; a button label never breaks inside itself. */
+.upkeep-section-head .upkeep-button {
+  white-space: nowrap;
+}
+
+.upkeep-section-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--seed-dimension-x2);
+  min-inline-size: 0;
+}
+
+.upkeep-section-title h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.upkeep-section-title h3:focus {
+  outline: none;
+}
+
+.upkeep-summary {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.upkeep-warnings {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.upkeep-warnings ul {
+  margin: 2px 0 0;
+  padding-inline-start: 18px;
+}
+
+/* 섹션 지표 표. 머리 아래 한 줄만 남기고, 행은 32px 리듬과 채움으로 나눈다. */
+.upkeep-table {
+  inline-size: 100%;
+  margin-block-start: var(--seed-dimension-x2);
+  border-collapse: separate;
+  border-spacing: 0 2px;
+  font-size: 13px;
+}
+
+.upkeep-table[hidden] {
+  display: none;
+}
+
+.upkeep-table thead th {
+  padding: 0 10px 6px;
+  /* deslop-ignore-next-line ln-04 -- the kept data-table header rule: separates column labels from numbers */
+  border-block-end: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.upkeep-table :is(td, tbody th) {
+  padding: 6px 10px;
+  background: var(--bg-subtle);
+  font-weight: 400;
+  text-align: start;
+  vertical-align: baseline;
+  transition: background-color var(--dur-fast);
+}
+
+.upkeep-table tbody tr > :first-child {
+  border-start-start-radius: var(--radius-control);
+  border-end-start-radius: var(--radius-control);
+}
+
+.upkeep-table tbody tr > :last-child {
+  border-start-end-radius: var(--radius-control);
+  border-end-end-radius: var(--radius-control);
+}
+
+.upkeep-table tbody tr:hover > * {
+  background: var(--bg-hover);
+}
+
+.upkeep-table tbody tr[aria-selected="true"] > * {
+  background: var(--bg-selected);
+}
+
+.upkeep-table .upkeep-cell-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.upkeep-table thead th.upkeep-cell-num {
+  font-family: inherit;
+}
+
+.upkeep-cell-unit {
+  margin-inline-start: 6px;
+  color: var(--text-muted);
+  font-family: var(--seed-font-family);
+  font-size: 11px;
+}
+
+.upkeep-cell-sub {
+  display: block;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* 지표 이름 단추는 행 안의 글처럼 보이고, 누르면 그 지표가 오른쪽 칸에 펼쳐진다. */
+.upkeep-row-select {
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.upkeep-row[aria-selected="true"] .upkeep-row-select {
+  font-weight: 650;
+}
+
+.upkeep-cell-due {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.upkeep-checked {
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* --- 오른쪽 칸: 고른 지표 ---------------------------------------------------- */
+.upkeep-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x3);
+}
+
+.upkeep-detail-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+/* 숫자 묶음: 패널 위의 한 면. 큰 고정폭 숫자 아래 작은 이름. */
+.upkeep-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: var(--seed-dimension-x3);
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-surface);
+  background: var(--bg);
+}
+
+.upkeep-values > div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.upkeep-values dt {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.upkeep-values dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.upkeep-values > div[data-status="problem"] dd { color: var(--danger); }
+.upkeep-values > div[data-status="watch"] dd { color: var(--warning); }
+
+.upkeep-detail-state {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--seed-dimension-x2);
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-surface);
+  background: var(--bg);
+}
+
+.upkeep-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.upkeep-block h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.upkeep-line {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.upkeep-line-label {
+  margin-inline-end: 8px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.upkeep-line-split {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px var(--seed-dimension-x2);
+}
+
+.upkeep-verdict .upkeep-line-label {
+  font-size: 12px;
+}
+
+.upkeep-nowrap {
+  white-space: nowrap;
+}
+
+.upkeep-fold {
+  align-self: flex-start;
+  margin-block-start: var(--seed-dimension-x2);
+}
+
+.upkeep-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.upkeep-details summary {
+  inline-size: fit-content;
+  padding: 2px 4px;
+  margin-inline: -4px;
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.upkeep-details summary:hover {
+  color: var(--text);
+}
+
+.upkeep-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  font-size: 12px;
+}
+
+.upkeep-evidence li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-inline-size: 0;
+}
+
+.upkeep-evidence-detail {
+  color: var(--text-muted);
+}
+
+.upkeep-evidence-link {
+  color: var(--text);
+  font-family: var(--font-mono);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.upkeep-quote {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-surface);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.upkeep-notice {
+  position: fixed;
+  /* 아래쪽은 방금 채운 입력창과 모델 칩 자리라 위에 띄운다. */
+  inset-block-start: calc(var(--seed-dimension-x4) + env(safe-area-inset-top));
+  inset-inline: 0;
+  z-index: 255;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--seed-dimension-x2);
+  inline-size: fit-content;
+  max-inline-size: min(560px, calc(100vw - 24px));
+  margin-inline: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.upkeep-notice p {
+  margin: 0;
+}
+
+.upkeep-notice button {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* 레일 옆 자리가 1232px보다 좁을 때(창 1292px 아래): 오른쪽 칸이 표 아래로 내려가 가운데와 함께 흐른다.
+   고른 지표는 스크롤로 데려간다. UpkeepView.tsx의 STACKED_QUERY와 같은 값이다. */
+@media (max-width: 1291px) {
+  .upkeep-view {
+    grid-template-columns: clamp(240px, 26vw, 300px) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .upkeep-list {
+    grid-row: 1 / span 2;
+    position: sticky;
+    inset-block-start: 0;
+    block-size: var(--app-viewport-height, 100dvh);
+  }
+
+  .upkeep-main,
+  .upkeep-inspector {
+    overflow: visible;
+  }
+
+  .upkeep-main {
+    padding-block-end: var(--seed-dimension-x6);
+  }
+
+  .upkeep-inspector {
+    margin: 0 var(--seed-dimension-x6) var(--seed-dimension-x10);
+    border-radius: var(--radius-surface);
+  }
+}
+
+/* 폰: 목록, 표, 고른 지표가 한 줄로 흐른다. 표는 행마다 채운 묶음이 되고 칸 이름을 앞에 붙인다. */
+@media (max-width: 859px) {
+  .upkeep-view {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .upkeep-list {
+    position: static;
+    block-size: auto;
+    overflow: visible;
+  }
+
+  .upkeep-main {
+    padding-inline: var(--seed-dimension-x3);
+  }
+
+  .upkeep-inspector {
+    margin-inline: var(--seed-dimension-x3);
+  }
+
+  .upkeep-table,
+  .upkeep-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .upkeep-table thead {
+    display: none;
+  }
+
+  .upkeep-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-surface);
+    background: var(--bg-subtle);
+  }
+
+  .upkeep-table tbody tr:hover,
+  .upkeep-table tbody tr[aria-selected="true"] {
+    background: var(--bg-selected);
+  }
+
+  .upkeep-table tbody tr > * {
+    padding: 0;
+    border-radius: 0;
+    background: transparent !important;
+  }
+
+  .upkeep-table .upkeep-cell-status {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .upkeep-table .upkeep-cell-label {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding-inline-end: 64px;
+  }
+
+  .upkeep-table .upkeep-cell-num,
+  .upkeep-table .upkeep-cell-check,
+  .upkeep-table .upkeep-cell-due {
+    display: flex;
+    flex-direction: column-reverse;
+    text-align: start;
+    white-space: normal;
+  }
+
+  .upkeep-table :is(.upkeep-cell-num, .upkeep-cell-check, .upkeep-cell-due)::after {
+    content: attr(data-label);
+    color: var(--text-muted);
+    font-family: var(--seed-font-family);
+    font-size: 11px;
+  }
+
+  .upkeep-table .upkeep-cell-check:empty {
+    display: none;
+  }
+
+  .upkeep-cell-unit {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  /* 폰에서 누르기 쉬운 44px, 두 버튼이 한 줄을 나눠 쓴다. */
+  .upkeep-button,
+  .upkeep-back,
+  .upkeep-section-item {
+    min-block-size: 44px;
+  }
+
+  .upkeep-actions .upkeep-button {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    white-space: normal;
+  }
+
+  .upkeep-actions .upkeep-button[data-variant="primary"] {
+    flex-grow: 2;
+  }
+
+  .upkeep-row-select {
+    padding-block: 10px;
+    margin-block: -10px;
+  }
+
+  .upkeep-details summary {
+    padding-block: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upkeep-section-item,
+  .upkeep-button,
+  .upkeep-table :is(td, tbody th) {
+    transition: none;
+  }
+}
+

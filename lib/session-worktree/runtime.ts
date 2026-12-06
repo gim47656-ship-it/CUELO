@@ -17,6 +17,7 @@ const pending = globals.__cueloResumeWorktrees ??= new Map<string, string>();
 const host = {
   live: (): LiveUse[] => [...getLiveSessionWorktreeUses(), ...Array.from(pending, ([id, cwd]) => ({ id, cwd }))],
   reserve: reserveWorktreeRemoval,
+  agentDir: getAgentDir(),
 };
 export async function startSessionWithWorktree(
   requestId: string | undefined,

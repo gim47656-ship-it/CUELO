@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 export interface SessionRowMenuItem {
@@ -8,32 +8,45 @@ export interface SessionRowMenuItem {
   label: string;
   /** Shown as the item's title and makes it inert, e.g. why 옆에 열기 cannot work right now. */
   disabledReason?: string | null;
-  onSelect: () => void;
+  /** Item hint shown as its title when it can act. */
+  hint?: string;
+  /** Draws a gap before this item, starting a new group. */
+  separatorBefore?: boolean;
+  danger?: boolean;
+  /** Present for a toggle: the item becomes a menuitemcheckbox with this state. */
+  checked?: boolean;
+  onSelect: (modifiers: { shiftKey: boolean }) => void;
 }
 
 interface SessionRowMenuProps {
   label: string;
-  /** Pointer position of the right-click, in viewport pixels. */
+  /** Anchor position (pointer of the right-click, or under the control that opened it), in viewport pixels. */
   x: number;
   y: number;
   items: SessionRowMenuItem[];
   onClose: () => void;
+  /** The control that opened the menu: pressing it toggles the menu itself rather than counting as outside. */
+  anchorRef?: RefObject<HTMLElement | null>;
 }
 
 const VIEWPORT_MARGIN = 8;
 
 /**
- * The right-click menu of a session row. It opens only when no plugin claimed the row's context
- * menu event. Arrow keys move, Enter or Space picks, Escape, Tab or a press elsewhere closes.
+ * A session row's menu (also used by the rail's 더 보기). Arrow keys move, Enter or Space picks,
+ * Escape closes and returns focus to where it was, Tab or a press elsewhere closes.
  */
-export function SessionRowMenu({ label, x, y, items, onClose }: SessionRowMenuProps) {
+export function SessionRowMenu({ label, x, y, items, onClose, anchorRef }: SessionRowMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const [position, setPosition] = useState({ left: x, top: y });
 
   // Keep the whole menu inside the viewport, then put focus on the first item that can act.
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
+    if (!returnFocusRef.current && document.activeElement instanceof HTMLElement) {
+      returnFocusRef.current = document.activeElement;
+    }
     const rect = menu.getBoundingClientRect();
     setPosition({
       left: Math.max(VIEWPORT_MARGIN, Math.min(x, window.innerWidth - rect.width - VIEWPORT_MARGIN)),
@@ -44,7 +57,7 @@ export function SessionRowMenu({ label, x, y, items, onClose }: SessionRowMenuPr
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      if (event.target instanceof Node && (menuRef.current?.contains(event.target) || anchorRef?.current?.contains(event.target))) return;
       onClose();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -55,19 +68,23 @@ export function SessionRowMenu({ label, x, y, items, onClose }: SessionRowMenuPr
       window.removeEventListener("blur", onClose);
       window.removeEventListener("resize", onClose);
     };
-  }, [onClose]);
+  }, [anchorRef, onClose]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" || event.key === "Tab") {
       event.preventDefault();
       event.stopPropagation();
+      const returnTo = returnFocusRef.current;
       onClose();
+      if (event.key === "Escape" && returnTo?.isConnected) returnTo.focus();
       return;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
     event.preventDefault();
     const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not([aria-disabled="true"])') ?? [])];
     if (buttons.length === 0) return;
+    if (event.key === "Home") return buttons[0]?.focus();
+    if (event.key === "End") return buttons[buttons.length - 1]?.focus();
     const current = buttons.findIndex((button) => button === document.activeElement);
     const step = event.key === "ArrowDown" ? 1 : -1;
     buttons[(current + step + buttons.length) % buttons.length]?.focus();
@@ -82,23 +99,27 @@ export function SessionRowMenu({ label, x, y, items, onClose }: SessionRowMenuPr
       style={{ left: position.left, top: position.top }}
       onKeyDown={handleKeyDown}
       onClick={(event) => event.stopPropagation()}
-      onContextMenu={(event) => event.preventDefault()}
+      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
     >
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="menuitem"
-          aria-disabled={item.disabledReason ? true : undefined}
-          title={item.disabledReason ?? undefined}
-          onClick={() => {
-            if (item.disabledReason) return;
-            onClose();
-            item.onSelect();
-          }}
-        >
-          {item.label}
-        </button>
+      {items.map((item, index) => (
+        <Fragment key={item.id}>
+          {item.separatorBefore && index > 0 && <div role="separator" className="session-row-menu-separator" />}
+          <button
+            type="button"
+            role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={item.checked}
+            aria-disabled={item.disabledReason ? true : undefined}
+            data-danger={item.danger ? "true" : undefined}
+            title={item.disabledReason ?? item.hint}
+            onClick={(event) => {
+              if (item.disabledReason) return;
+              onClose();
+              item.onSelect({ shiftKey: event.shiftKey });
+            }}
+          >
+            {item.label}
+          </button>
+        </Fragment>
       ))}
     </div>,
     document.body,

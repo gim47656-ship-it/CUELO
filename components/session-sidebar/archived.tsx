@@ -1,0 +1,151 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import type { SessionInfo } from "@/lib/types";
+import { skillExpansionToCommand } from "@/lib/slash-display";
+import { useI18n } from "@/hooks/useI18n";
+
+// The collapsible 보관함 section: archived sessions and their restore action.
+
+export function ArchivedSessionsSection({
+  refreshKey,
+  selectedSessionId,
+  onSelectSession,
+  onRestored,
+}: {
+  refreshKey: number;
+  selectedSessionId: string | null;
+  onSelectSession: (s: SessionInfo) => void;
+  onRestored: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/sessions?archived=1", { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json() as { sessions: SessionInfo[] };
+        if (!cancelled) setSessions(data.sessions);
+      } catch {
+        // Archived section is best-effort; a failed fetch just leaves it stale.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [refreshKey]);
+
+  const restore = useCallback(async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    try {
+      await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived: false }),
+      });
+      onRestored(id);
+    } catch {
+      // ignore
+    }
+  }, [onRestored]);
+
+  return (
+    <ArchivedSessionsList
+      sessions={sessions}
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      selectedSessionId={selectedSessionId}
+      onSelectSession={onSelectSession}
+      onRestore={restore}
+    />
+  );
+}
+
+/** The 보관함 heading with its count, and when open, each archived session with 복원. */
+export function ArchivedSessionsList({
+  sessions,
+  open,
+  onToggle,
+  selectedSessionId,
+  onSelectSession,
+  onRestore,
+}: {
+  sessions: readonly SessionInfo[];
+  open: boolean;
+  onToggle: () => void;
+  selectedSessionId: string | null;
+  onSelectSession: (s: SessionInfo) => void;
+  onRestore: (e: React.MouseEvent, id: string) => void;
+}) {
+  const { t } = useI18n();
+  if (sessions.length === 0 && !open) return null;
+
+  return (
+    <section style={{ marginTop: 8 }}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        style={{
+          display: "flex", alignItems: "center", gap: 6,
+          width: "100%", padding: "7px 12px",
+          background: "transparent", border: "none",
+          color: "var(--text-muted)", cursor: "pointer",
+          fontSize: 12, fontWeight: 600, textAlign: "left",
+        }}
+      >
+        <svg
+          width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor"
+          strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
+          style={{ transform: open ? "rotate(0deg)" : "rotate(-90deg)", transition: "transform 0.1s" }}
+        >
+          <polyline points="2 3.5 5 6.5 8 3.5" />
+        </svg>
+        {t("sessionMenu.archivedHeading", { count: sessions.length })}
+      </button>
+      {open && (
+        <div style={{ paddingLeft: 12 }}>
+          {sessions.length === 0 && (
+            <div style={{ padding: "4px 12px 8px 20px", color: "var(--text-dim)", fontSize: 11 }}>
+              {t("sidebar.noArchivedSessions")}
+            </div>
+          )}
+          {sessions.map((s) => {
+            const firstMessage = skillExpansionToCommand(s.firstMessage) ?? s.firstMessage;
+            const title = s.name || firstMessage.slice(0, 50) || s.id.slice(0, 12);
+            return (
+              <div
+                key={s.id}
+                onClick={() => onSelectSession(s)}
+                style={{
+                  height: 40, display: "flex", alignItems: "center",
+                  paddingLeft: 20, paddingRight: 4, gap: 4,
+                  cursor: "pointer", overflow: "hidden",
+                  background: s.id === selectedSessionId ? "var(--bg-selected)" : "transparent",
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {title}
+                </div>
+                <button
+                  onClick={(e) => onRestore(e, s.id)}
+                  title={t("sidebar.restore")}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    height: 24, padding: "0 8px", flexShrink: 0,
+                    background: "var(--bg-hover)", border: 0,
+                    borderRadius: "var(--radius-control)", color: "var(--text-muted)",
+                    cursor: "pointer", fontSize: 11, fontWeight: 500,
+                  }}
+                >
+                  {t("sidebar.restore")}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

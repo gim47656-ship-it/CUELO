@@ -1,0 +1,823 @@
+/* ===========================================================================
+   Surface language
+   ===========================================================================
+   Workbench: zones are told apart by fill steps, never by drawn lines
+   (doc/history/2026/11/14-ui-redesign/mockups/a-workbench/contract.md).
+
+   1. ZONES — rail, list, centre and inspector each take one fill; neighbours
+      differ by at least 1.30 in luminance. Radius, spacing and type come from
+      SEED scales (r1 controls, r2 surfaces, x1…x4 on the 4px grid).
+   2. LINES — exactly two kinds survive: the data-table header rule and the
+      work-flow stage connector with its rework loop mark. No borders, row
+      dividers, tab underlines or state spines.
+   3. STATE — selection is a filled row plus weight; a live process is the
+      brand lamp; 입력 필요 is the hollow lamp plus its label. Focus is a fill
+      under :focus-visible only.
+   =========================================================================== */
+:root {
+  --radius-control: var(--seed-radius-r1);
+  --radius-surface: var(--seed-radius-r2);
+  --spine: 2px;
+
+  /* readout type — machine-state bands. t3 is SEED's label step; Korean
+     labels keep normal casing and tracking. */
+  --readout-size: var(--seed-font-size-t3-static);
+  --readout-track: normal;
+
+  /* derived state roles. Declared once: var() resolves against the SEED
+     semantic tokens mapped at the top of this file. */
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, var(--bg-panel));
+  --accent-line: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
+  --accent-ring: color-mix(in srgb, var(--accent) 55%, transparent);
+  --success-soft: color-mix(in srgb, var(--success) 11%, var(--bg-panel));
+  --success-line: color-mix(in srgb, var(--success) 46%, var(--border-strong));
+  --warning-soft: color-mix(in srgb, var(--warning) 11%, var(--bg-panel));
+  --warning-line: color-mix(in srgb, var(--warning) 46%, var(--border-strong));
+  --danger-soft: color-mix(in srgb, var(--danger) 11%, var(--bg-panel));
+  --danger-line: color-mix(in srgb, var(--danger) 46%, var(--border-strong));
+  --metric-soft: color-mix(in srgb, var(--metric) 11%, var(--bg));
+  --hairline: color-mix(in srgb, var(--border) 55%, transparent);
+
+  /* material */
+  --scrim: var(--seed-color-bg-overlay-muted);
+  --shadow-float: 0 8px 24px color-mix(in srgb, var(--seed-color-bg-overlay) 22%, transparent);
+  --channel-bg: var(--bg-panel);
+  --channel-ink: var(--text-muted);
+}
+
+/* --- machine-state bands --------------------------------------------------- */
+.navigator-mode-bar,
+.navigator-footer,
+.navigator-project-row,
+.tool-call-header,
+.todo-checklist-header,
+.shell-command-line,
+.workspace-file-tabs,
+.panel-header,
+.side-chat-panel > header,
+.resource-panel h2 {
+  background: var(--channel-bg) !important;
+}
+
+/* readout voice — tabular numerals, no tracking, no uppercase */
+.navigator-mode-bar,
+.navigator-project-row,
+.todo-checklist-header,
+.resource-panel h2,
+.message-assistant-role,
+.resource-account-state,
+.workspace-session-status {
+  font-size: var(--readout-size);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--readout-track);
+}
+
+/* --- planes ---------------------------------------------------------------- */
+.workspace-shell,
+.workspace-session-region,
+.chat-window,
+.chat-session-scroll {
+  background: var(--bg);
+}
+
+/* List column: one panel tone, no seam, no row dividers, no state spines.
+   Selection is a filled row plus weight; a running session shows the lamp,
+   unread shows a dot (SessionSidebar draws both). `!important` overrides the
+   inline styles SessionSidebar still carries. */
+.sidebar-container {
+  border: 0 !important;
+  background: var(--bg-panel);
+  box-shadow: none;
+}
+
+.session-navigator {
+  background: var(--bg-panel);
+  color: var(--text);
+}
+
+.session-navigator-header {
+  border: 0 !important;
+  background: var(--bg-panel);
+}
+
+.navigator-brand {
+  border-radius: var(--radius-control);
+}
+
+.navigator-brand:hover {
+  background: var(--bg-hover) !important;
+}
+
+.navigator-icon-action,
+.navigator-add-project,
+.navigator-settings-action,
+.navigator-toolbar-icon {
+  border: 0 !important;
+  border-radius: var(--radius-control) !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  box-shadow: none;
+  transition: background-color var(--dur-fast) ease-out, color var(--dur-fast) ease-out !important;
+}
+
+.navigator-icon-action.is-success {
+  background: var(--bg-hover) !important;
+  color: var(--success) !important;
+}
+
+.navigator-icon-action:hover:not(:disabled),
+.navigator-add-project:hover:not(:disabled),
+.navigator-settings-action:hover:not(:disabled),
+.navigator-toolbar-icon:hover:not(:disabled) {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+
+.navigator-mode-bar {
+  border: 0 !important;
+}
+
+.navigator-search-input,
+#session-issue,
+.navigator-issue-submit {
+  border: 0 !important;
+  border-radius: var(--radius-control) !important;
+  background: var(--bg) !important;
+  color: var(--text) !important;
+}
+
+.navigator-search-input::placeholder,
+#session-issue::placeholder {
+  color: var(--text-dim);
+}
+
+.navigator-search-input:focus-visible,
+#session-issue:focus-visible {
+  background: var(--bg-raised) !important;
+  box-shadow: none;
+}
+
+.navigator-session-list {
+  background: var(--bg-panel);
+}
+
+.navigator-session-list::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+}
+
+.navigator-project-group {
+  background: var(--bg-panel);
+}
+
+.navigator-project-row {
+  border: 0 !important;
+  border-radius: var(--radius-control) !important;
+  color: var(--text);
+}
+
+.navigator-project-row:hover {
+  background: var(--bg-hover) !important;
+}
+
+.navigator-project-row.is-selected {
+  background: var(--bg-hover) !important;
+  box-shadow: none;
+}
+
+.navigator-project-row.is-selected .navigator-project-name {
+  color: var(--text) !important;
+}
+
+.navigator-session-row,
+.priority-session-row {
+  border: 0 !important;
+  border-radius: var(--radius-control) !important;
+  background: transparent !important;
+  color: var(--text-muted);
+}
+
+.navigator-session-row:hover,
+.priority-session-row:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text);
+}
+
+.navigator-session-row.is-selected,
+.priority-session-row.is-selected {
+  background: var(--bg-selected) !important;
+  color: var(--text);
+  font-weight: 650;
+  box-shadow: none;
+}
+
+/* dim text falls below 4.5:1 on a selected fill, so selected rows lift it to muted */
+.navigator-session-row.is-selected [style*="--text-dim"],
+.priority-session-row.is-selected [style*="--text-dim"],
+[aria-selected="true"] .is-dim,
+[aria-current="true"] .is-dim,
+[aria-pressed="true"] .is-dim {
+  color: var(--text-muted) !important;
+}
+
+.navigator-session-row.is-confirming {
+  background: var(--danger-soft) !important;
+  box-shadow: none;
+}
+
+/* The row's one ⋯ control: it appears with hover, keyboard focus, an open menu or a selected row,
+   and always where there is no hover. */
+.session-row-menu-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease-out, background-color var(--dur-fast) ease-out;
+}
+
+.session-row-menu-button:hover,
+.session-row-menu-button[aria-expanded="true"] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.navigator-session-row:hover .session-row-menu-button,
+.priority-session-row:hover .session-row-menu-button,
+.navigator-session-row:focus-within .session-row-menu-button,
+.priority-session-row:focus-within .session-row-menu-button,
+.navigator-session-row.is-selected .session-row-menu-button,
+.priority-session-row.is-selected .session-row-menu-button,
+.session-row-menu-button[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.priority-session-row .session-row-menu-button {
+  align-self: center;
+  margin-inline-end: 2px;
+}
+
+@media (hover: none) {
+  .session-row-menu-button {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .session-row-menu-button {
+    inline-size: 40px;
+    block-size: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-row-menu-button {
+    transition: none;
+  }
+}
+
+.session-muted-glyph {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-dim);
+}
+
+/* 즐겨찾기 and 프로젝트 headings of the projects list. */
+.navigator-section-heading {
+  margin: 0;
+  padding: 8px 8px 4px;
+  color: var(--text-muted);
+  font-family: var(--seed-font-family);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* The brand lamp marks "a live process is here"; the needs-input lamp is a
+   hollow square with its own label so the two never rely on colour alone. */
+.workbench-lamp {
+  display: inline-block;
+  flex: none;
+  inline-size: var(--lamp-size);
+  block-size: var(--lamp-size);
+  border-radius: 2px;
+  background: var(--brand-lamp);
+}
+
+.workbench-lamp[data-kind="input"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--brand-lamp);
+}
+
+.workbench-lamp[data-kind="off"] {
+  background: var(--metric-track);
+}
+
+/* --- icon rail: places on the darkest zone --------------------------------- */
+.workspace-rail {
+  display: flex;
+  flex: 0 0 var(--w-rail);
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  inline-size: var(--w-rail);
+  min-block-size: 0;
+  padding-block: calc(10px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  scrollbar-width: none;
+  background: var(--bg-rail);
+  color: var(--text-muted);
+}
+
+.workspace-rail-logo {
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+  margin-block-end: 8px;
+  color: var(--text);
+}
+
+.workspace-rail-item {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  inline-size: 52px;
+  min-block-size: 52px;
+  padding: 6px 2px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease-out, color var(--dur-fast) ease-out;
+}
+
+.workspace-rail-item:hover {
+  background: color-mix(in srgb, var(--bg-panel) 55%, var(--bg-rail));
+  color: var(--text);
+}
+
+/* The current place takes the list column's fill, so it reads as joined to it. */
+.workspace-rail-item[aria-current="page"] {
+  background: var(--bg-panel);
+  color: var(--text);
+}
+
+/* With the list hidden (Ctrl B) the rail meets the centre directly; the rail
+   fill sits too close to the centre there, so the rail takes the list's fill
+   and the current place steps up to the selected fill. */
+.workspace-shell:has(> .sidebar-container.sidebar-closed) > .workspace-rail {
+  background: var(--bg-panel);
+}
+.workspace-shell:has(> .sidebar-container.sidebar-closed) > .workspace-rail .workspace-rail-item:hover {
+  background: var(--bg-hover);
+}
+.workspace-shell:has(> .sidebar-container.sidebar-closed) > .workspace-rail .workspace-rail-item[aria-current="page"] {
+  background: var(--bg-selected);
+}
+
+.workspace-rail-label {
+  max-inline-size: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-rail-badge {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 6px;
+  min-inline-size: 16px;
+  block-size: 16px;
+  padding-inline: 4px;
+  border-radius: 8px;
+  background: var(--brand-lamp);
+  color: var(--lamp-ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-rail-spacer {
+  flex: 1 1 auto;
+}
+
+/* In the drawer the rail rides inside the list column. */
+.sidebar-container > .workspace-rail {
+  block-size: 100%;
+}
+
+.sidebar-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.navigator-footer {
+  border: 0;
+  padding-block-start: 8px;
+}
+
+.navigator-settings-action {
+  box-shadow: none;
+}
+
+/* Place title and its tools share one row. The 11-14 redesign dropped the inline flex with the
+   mode switcher, so the hidden-projects and add-project buttons stacked on rows of their own. */
+.navigator-mode-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 42px;
+  padding: 6px 8px 4px;
+}
+
+/* The place name heads the list column in the UI face; no mode switcher here any more. */
+.navigator-place-title {
+  min-inline-size: 0;
+  margin: 0;
+  padding-inline: 4px;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--seed-font-family);
+  font-size: 13px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navigator-mode-spacer {
+  flex: 1 1 auto;
+}
+
+/* --- 우선순위: state groups ------------------------------------------------ */
+.priority-group + .priority-group {
+  margin-block-start: 12px;
+}
+
+.priority-group-heading,
+.priority-group-day {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--text-muted);
+  font-family: var(--seed-font-family);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+h2.priority-group-heading {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.priority-group-day {
+  font-weight: 600;
+}
+
+.priority-group[data-group="input"] h3 {
+  color: var(--text);
+}
+
+.priority-group-count {
+  color: var(--text-muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-running-indicator {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+.session-waiting-indicator {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+/* The always-visible account usage readout above the settings action. Plain
+   surface: no frame, no fill - the bars carry the only ink. */
+.navigator-usage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+  inline-size: 100%;
+  margin-block-end: var(--seed-dimension-x2);
+  padding: var(--seed-dimension-x1_5) var(--seed-dimension-x1);
+  border: none;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  text-align: start;
+}
+
+.navigator-usage:not([data-editing]):hover {
+  background: var(--bg-hover);
+}
+
+.navigator-usage-row {
+  display: block;
+  inline-size: 100%;
+}
+
+.navigator-usage-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--seed-dimension-x2);
+  margin-block-end: 3px;
+}
+
+.navigator-usage-label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--readout-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 그 한도가 어느 계정의 것인지, 좁은 스트립에서도 한 줄로. 주소 대신 얼굴과 별칭이라
+   두 줄까지 늘어날 일이 없어졌고, 넘치면 말줄임으로 끊는다. */
+.navigator-usage-account {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  margin-block-end: 3px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--readout-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navigator-usage-value {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: var(--readout-size);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 쓸 수 없는 계정의 한도 행에만 붙는 상태. 쓸 수 있는 행에는 아무 표시도 없다. 인증 오류는
+   해결할 때까지 남는 경고라 위험 색을 쓴다. */
+.navigator-usage-state {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+  font-size: var(--readout-size);
+}
+
+/* 작은 글자의 오류 표시는 막대·수치용 --danger(밝은 테마 3.4:1)가 아니라 본문 대비를 넘는
+   critical-contrast 토큰을 쓴다. */
+.navigator-usage-state[data-tone="danger"] {
+  color: var(--seed-color-fg-critical-contrast);
+}
+
+.navigator-usage-empty {
+  color: var(--text-dim);
+  font-size: var(--readout-size);
+}
+
+.navigator-usage-track {
+  display: block;
+  block-size: 4px;
+  overflow: hidden;
+  border-radius: var(--seed-radius-full);
+  background: var(--metric-track);
+}
+
+.navigator-usage-fill {
+  display: block;
+  block-size: 100%;
+}
+
+/* The limits the first two rows did not fit. A real button, because it now opens the rest of the
+   list in place; the whole strip still opens the full usage view behind it. */
+.navigator-usage-more {
+  align-self: flex-end;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--readout-size);
+}
+
+.navigator-usage-more:hover {
+  color: var(--text);
+}
+
+/* 좁은 화면에서만 나타나는 접기 줄. 드로어 안에서 사용량 스트립이 세션 목록의 세로 공간을
+   계속 누르던 것을 사용자가 스스로 접을 수 있게 한다. */
+.navigator-usage-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x1);
+}
+
+.navigator-usage-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+  inline-size: 100%;
+  padding: 0 var(--seed-dimension-x1);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--readout-size);
+  text-align: start;
+}
+
+.navigator-usage-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.navigator-usage-toggle svg {
+  margin-inline-start: auto;
+  transition: transform 0.12s;
+}
+
+/* 스트립 머리줄: 「사용량」은 자세히 보기를 여는 실제 버튼이고, 오른쪽은 표시 순서 편집이다.
+   외곽은 버튼이 아니어서 안쪽 버튼들이 중첩되지 않는다. */
+.navigator-usage-header {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+}
+
+.navigator-usage-open,
+.navigator-usage-edit {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--readout-size);
+}
+
+.navigator-usage-open {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.navigator-usage-edit {
+  flex: 0 0 auto;
+}
+
+.navigator-usage-open:hover,
+.navigator-usage-edit:hover {
+  color: var(--text);
+}
+
+.navigator-usage-edit[data-active] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.navigator-usage-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+}
+
+/* 한 계정의 한도들은 한 묶음으로 움직인다. 계정 줄이 맨 위, 그 아래 그 계정의 한도 행. */
+.navigator-usage-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.navigator-usage-group .navigator-usage-account {
+  margin-block-end: 0;
+}
+
+.navigator-usage-alias {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 순서 편집 중의 위·아래 버튼. 계정 줄 끝에 붙고, 좁은 화면에서는 아래 공통 규칙이 44px로
+   키운다. 터치 표적끼리는 8px 띄운다. */
+.navigator-usage-moves {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--seed-dimension-x2);
+  margin-inline-start: auto;
+}
+
+.navigator-usage-move {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.navigator-usage-move:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.navigator-usage-move:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* 인증 오류 계정: 사유와 재로그인 버튼. 0% 막대를 그리지 않는다. 오류는 해결할 때까지 남는
+   안내라 사유를 줄이지 않고 줄바꿈으로 다 보인다. */
+.navigator-usage-auth {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--seed-dimension-x2);
+}
+
+.navigator-usage-reason {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-size: var(--readout-size);
+  overflow-wrap: anywhere;
+}
+
+.navigator-usage-relogin {
+  flex: 0 0 auto;
+  padding: 2px var(--seed-dimension-x2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--readout-size);
+  white-space: nowrap;
+}
+
+.navigator-usage-relogin:hover {
+  background: var(--bg-selected);
+}
+
+/* 접혀 있어도 오류 계정이 있다는 사실은 남긴다. */
+.navigator-usage-alert {
+  flex: 0 0 auto;
+  color: var(--seed-color-fg-critical-contrast);
+  font-size: var(--readout-size);
+  white-space: nowrap;
+}
+
+/* 순서 이동 안내를 화면 낭독기에만 전한다. */
+.navigator-usage-live {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+

@@ -318,12 +318,29 @@ test("R3-ANT-1: a failed post-checkout hook rolls back its fresh clean checkout"
 test("MAIN-1 review R1-ANT-1: removal from its own cwd clears all ownership keys", async () => {
   const f = fixture(); const selected = await auto(f);
   await removeWorktree(selected.cwd, selected.cwd);
-  for (const key of ["base", "base-ref", "path", "target"]) {
+  for (const key of ["base", "base-ref", "path", "target", "agent-dir"]) {
     const value = Bun.spawnSync(["git", "config", "--get", `branch.wt/issue-7.cuelo-${key}`], { cwd: f.main, stdout: "pipe" });
     expect(value.exitCode).toBe(1);
   }
   git(f.main, "worktree", "add", selected.cwd, "wt/issue-7");
   expect(await sweepSessionWorktrees(f.main, f.host)).toEqual([]);
+  expect(existsSync(selected.cwd)).toBe(true);
+});
+test("a server with another agent directory leaves this server's clean unused auto tree", async () => {
+  const f = fixture(); const own = join(f.root, "agent"); const isolated = join(f.root, "verify", "agent");
+  mkdirSync(own); mkdirSync(isolated, { recursive: true });
+  const selected = await selectSessionWorktree(f.main, f.host, { autoWorktree: true, agentDir: own });
+  const branch = git(selected.cwd, "branch", "--show-current");
+  expect(await sweepSessionWorktrees(f.main, { ...f.host, agentDir: isolated }))
+    .toEqual([{ path: selected.cwd, branch, removed: false, reason: "other-agent-dir" }]);
+  expect(existsSync(selected.cwd)).toBe(true);
+  expect(await sweepSessionWorktrees(f.main, { ...f.host, agentDir: own })).toEqual([{ path: selected.cwd, branch, removed: true }]);
+  expect(existsSync(selected.cwd)).toBe(false);
+});
+test("an auto tree made before the owner key existed is not swept from a non-default agent directory", async () => {
+  const f = fixture(); const selected = await auto(f);
+  expect(await sweepSessionWorktrees(f.main, { ...f.host, agentDir: join(f.root, "verify", "agent") }))
+    .toEqual([{ path: selected.cwd, branch: "wt/issue-7", removed: false, reason: "other-agent-dir" }]);
   expect(existsSync(selected.cwd)).toBe(true);
 });
 test("MAIN-1 review R1-ANT-2: production checkout exclusion protects untouched trees", async () => {

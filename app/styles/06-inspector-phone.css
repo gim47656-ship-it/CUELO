@@ -1,0 +1,559 @@
+/* --- phone: the inspector as a bottom sheet -------------------------------- */
+.inspector-sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.inspector-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: inspector-scrim-in var(--dur-sheet) ease-out;
+}
+
+/* The sheet takes focus on open only so Escape lands inside it; the sheet
+   itself is not a control, so it shows no focus mark. */
+.workspace-auxiliary-deck-slot.is-sheet:focus {
+  outline: none;
+}
+
+.workspace-auxiliary-deck-slot.is-sheet {
+  position: relative;
+  display: flex;
+  block-size: min(78dvh, calc(var(--app-viewport-height, 100dvh) - 56px));
+  inline-size: 100%;
+  padding-block-end: env(safe-area-inset-bottom);
+  border-start-start-radius: 12px;
+  border-start-end-radius: 12px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-float);
+  animation: inspector-sheet-in var(--dur-sheet) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes inspector-sheet-in {
+  from { transform: translateY(24px); opacity: 0; }
+}
+
+@keyframes inspector-scrim-in {
+  from { opacity: 0; }
+}
+
+/* --- 이번 턴 ----------------------------------------------------------------- */
+.turn-inspector-slot {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.inspector-empty {
+  margin: 0;
+  padding: 16px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.turn-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 16px 24px;
+  /* Korean breaks between words; only long tokens (paths, hashes) break anywhere. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.turn-inspector-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.turn-inspector-title {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--seed-font-family);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+/* Large figures with a small label under each; tones mark only what needs a look. */
+.turn-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+}
+
+/* Three per row; a short last row stretches so no slot is left empty. */
+.turn-metrics > .turn-metric {
+  flex: 1 1 calc((100% - 8px) / 3);
+  min-inline-size: 0;
+}
+
+.turn-metric {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+}
+
+.turn-metric dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-metric dt {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.turn-metric[data-tone="warning"] dd { color: var(--warning); }
+.turn-metric[data-tone="danger"] dd { color: var(--danger); }
+
+.turn-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.turn-block-title {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--seed-font-family);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* Phone: each block is a filled group with a title, a one-line summary and a chevron. */
+.turn-block[data-folded] {
+  gap: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-subtle);
+}
+
+.turn-block-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  min-block-size: 52px;
+  padding: 8px 14px;
+  border-radius: var(--radius-surface);
+  cursor: pointer;
+  list-style: none;
+}
+
+.turn-block-summary::-webkit-details-marker {
+  display: none;
+}
+
+.turn-block-line {
+  grid-column: 1;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-block-chevron {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  color: var(--text-muted);
+  transition: transform var(--dur-fast) ease-out;
+}
+
+.turn-block[open] > .turn-block-summary .turn-block-chevron {
+  transform: rotate(180deg);
+}
+
+.turn-block-body {
+  padding: 0 14px 14px;
+}
+
+/* The folded group's summary already names the flow, so the graph keeps only 재생. */
+.turn-block[data-folded] .flow-heading {
+  display: none;
+}
+
+.turn-block[data-folded] .flow-graph-head {
+  justify-content: flex-end;
+}
+
+/* --- the stream's turn row and the phone's peek strip ---------------------- */
+.turn-row,
+.turn-peek {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease-out;
+}
+
+.turn-row {
+  margin-block: 8px 20px;
+}
+
+.turn-row:hover,
+.turn-peek:hover {
+  background: var(--bg-hover);
+}
+
+.turn-row[aria-pressed="true"] {
+  background: var(--bg-selected);
+}
+
+.turn-row[aria-pressed="true"] .turn-row-go {
+  color: var(--text);
+}
+
+.turn-row-counts,
+.turn-peek-counts {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-row-go,
+.turn-peek-open {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.turn-state-icon {
+  flex: none;
+  color: var(--success);
+}
+
+.turn-state-icon[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.turn-peek-dock {
+  padding-block-start: 6px;
+}
+
+.turn-peek {
+  background: var(--bg-panel);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-auxiliary-deck-slot.is-sheet,
+  .inspector-sheet-scrim {
+    animation: none;
+  }
+}
+
+.workspace-file-view {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.workspace-file-tabs {
+  flex: none;
+  min-inline-size: 0;
+  block-size: 36px;
+  overflow: hidden;
+  border: 0;
+  background: var(--bg-panel);
+}
+
+.workspace-file-content {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.workspace-file-empty {
+  display: grid;
+  block-size: 100%;
+  place-items: center;
+  overflow-y: auto;
+  padding: 16px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* With the project overview the empty files view reads top-down: overview first, documents after. */
+.workspace-file-empty[data-overview="true"] {
+  align-content: start;
+  place-items: stretch;
+  gap: var(--seed-dimension-x4);
+}
+
+.file-doc-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  inline-size: min(420px, 100%);
+  min-inline-size: 0;
+}
+
+.file-doc-shortcuts-title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.file-doc-shortcuts-project,
+.file-doc-shortcuts-status {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-doc-shortcuts-status {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.file-doc-shortcuts-heading {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.file-doc-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-subtle);
+  list-style: none;
+}
+
+.file-doc-shortcuts-link,
+.file-doc-shortcuts-unavailable {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+
+.file-doc-shortcuts-link {
+  cursor: pointer;
+}
+
+.file-doc-shortcuts-link:hover {
+  background: var(--bg-hover);
+}
+
+.file-doc-shortcuts-unavailable {
+  color: var(--text-dim);
+}
+
+.file-doc-shortcuts-label,
+.file-doc-shortcuts-date {
+  flex: none;
+  font-weight: 600;
+}
+
+.file-doc-shortcuts-date {
+  font-family: var(--font-mono);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.file-doc-shortcuts-file {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-doc-shortcuts-unavailable .file-doc-shortcuts-file {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workspace-command-layer {
+  position: fixed;
+  inset-block: calc(68px + env(safe-area-inset-top))
+    calc(var(--omp-dock-h, 204px) + env(safe-area-inset-bottom));
+  inset-inline: 0;
+  z-index: 270;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 16px;
+  background: var(--scrim);
+}
+
+/* The palette floats on the panel fill with the float shadow, no frame or seams. On the panel
+   the field (--bg) and the current row (--bg-selected) both clear 1.30 in every theme; on the
+   raised fill the dark themes' rows did not. One column in groups, as in mockups/palette.webp. */
+.workspace-command-palette {
+  display: flex;
+  flex-direction: column;
+  inline-size: min(588px, 100%);
+  max-block-size: 100%;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-float);
+}
+
+.workspace-command-palette kbd {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.workspace-command-list {
+  display: grid;
+  gap: 12px;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: 8px;
+  background: transparent;
+}
+
+.workspace-command-group {
+  display: grid;
+  gap: 2px;
+}
+
+.workspace-command-group > h3 {
+  margin: 0;
+  padding: 0 10px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.workspace-command-group > h3 > small {
+  margin-inline-start: 6px;
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.workspace-command-list button {
+  display: flex;
+  min-block-size: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.workspace-command-list button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.workspace-command-list button .workbench-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.workspace-command-list button:hover {
+  background: var(--bg-hover);
+}
+
+.workspace-command-list button[aria-current="true"] {
+  background: var(--bg-selected);
+}
+
+.workspace-command-list button[aria-current="true"] .workbench-icon {
+  color: var(--text);
+}
+
+/* The waiting entry names a session: Korean breaks between words, and the lamp
+   keeps a gap before the title. */
+.workspace-command-waiting {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.workspace-command-list small {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.workspace-command-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 18px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.workspace-command-footer kbd {
+  margin-inline-end: 4px;
+}
+
+/* Key hints mean nothing on a touch screen; the list keeps the room. */
+@media (pointer: coarse) {
+  .workspace-command-footer,
+  .workspace-command-palette kbd {
+    display: none;
+  }
+}
+

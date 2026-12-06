@@ -1,0 +1,456 @@
+/* --- 사용량 패널: 계정 정체성과 한도 행 ------------------------------------- */
+
+/* 계정 얼굴. 계정을 구별하는 일을 주소 대신 얼굴과 별칭이 맡는다.
+   테두리 대신 채운 원판(--bg-selected)을 깔아, 어두운 그림(rin)이 20px로 줄어도
+   패널 위에서 얼룩이 아니라 얼굴로 보이게 한다. */
+.account-avatar {
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-selected);
+  object-fit: cover;
+}
+
+.account-avatar-mono {
+  display: inline-grid;
+  place-items: center;
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+
+/* 타일 색은 구별용이지 상태가 아니다. 그래서 의미가 붙은 semantic 토큰이 아니라
+   SEED 팔레트에서 고르고, danger 계열 빨강은 쓰지 않는다. */
+.account-avatar-mono[data-tone="0"] { background: color-mix(in srgb, var(--seed-color-palette-blue-500) 30%, var(--bg-raised)); }
+.account-avatar-mono[data-tone="1"] { background: color-mix(in srgb, var(--seed-color-palette-purple-500) 30%, var(--bg-raised)); }
+.account-avatar-mono[data-tone="2"] { background: color-mix(in srgb, var(--seed-color-palette-green-500) 30%, var(--bg-raised)); }
+.account-avatar-mono[data-tone="3"] { background: color-mix(in srgb, var(--seed-color-palette-carrot-500) 30%, var(--bg-raised)); }
+.account-avatar-mono[data-tone="4"] { background: color-mix(in srgb, var(--seed-color-palette-gray-500) 34%, var(--bg-raised)); }
+.account-avatar-mono[data-tone="5"] { background: color-mix(in srgb, var(--seed-color-palette-yellow-500) 26%, var(--bg-raised)); }
+
+/* 얼굴을 눌러 원본을 확인하는 자리. 화면에 박힌 얼굴은 24~48px 이라 누구인지 애매할 때가
+   있는데, 그 확인에 필요한 것은 원본 한 장이지 배율 조작이 아니다. 버튼 자체는 그림만
+   담는 껍데기라 색도 테두리도 갖지 않는다 — 윤곽은 안쪽 `.account-avatar` 가 이미 세운다.
+   3px 안쪽 여백은 키보드 초점 때 그림 뒤로 초점 채움이 둘레로 드러나는 자리이고, 같은 만큼의
+   음수 바깥 여백이 배치 크기를 그대로 둔다. 인라인 width·height 는 그림 크기이므로 여백은
+   content-box 로 그 바깥에 붙는다. */
+.account-avatar-button {
+  box-sizing: content-box;
+  display: inline-flex;
+  flex: none;
+  margin: -3px;
+  padding: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  line-height: 0;
+}
+
+.account-avatar-dialog {
+  max-width: none;
+  max-height: none;
+  /* Tailwind preflight 가 모든 요소의 margin 을 0 으로 지우므로 dialog 의 기본 가운데
+     정렬(margin: auto)도 함께 사라진다. 여기서 되돌려 놓지 않으면 창이 왼쪽 위에 붙는다. */
+  margin: auto;
+  padding: 14px;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  text-align: center;
+}
+
+.account-avatar-dialog::backdrop {
+  background: var(--seed-color-bg-overlay);
+}
+
+/* 원본이 256px 이다. 그보다 키우면 뭉개지므로 원본 크기가 곧 상한이고, 좁은 화면에서만
+   줄어든다. */
+.account-avatar-full {
+  display: block;
+  inline-size: min(256px, 70vw);
+  block-size: auto;
+  border: 0;
+  background: var(--bg-selected);
+  border-radius: 50%;
+}
+
+.account-avatar-caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.account-avatar-caption-alias {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.account-avatar-caption-provider {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.account-avatar-close {
+  margin-block-start: 10px;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.account-avatar-close:hover {
+  background: var(--bg-hover);
+}
+
+/* 도구가 만들거나 확인한 이미지. 대화 흐름에서는 답 사이의 썸네일이고, 누르면 원본을 연다.
+   첨부 이미지(사용자 말풍선)와 같은 240px 상한을 쓴다. */
+.tool-image-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The picture carries its own placeholder fill; the button stays clear with a
+   3px pad so keyboard focus shows the focus fill around the picture. */
+.tool-image-thumb {
+  display: inline-flex;
+  margin: -3px;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  cursor: zoom-in;
+  line-height: 0;
+}
+
+.tool-image-thumb img {
+  display: block;
+  max-inline-size: min(240px, 100%);
+  max-block-size: 240px;
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  object-fit: contain;
+}
+
+.tool-image-dialog {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  text-align: center;
+}
+
+.tool-image-dialog::backdrop {
+  background: var(--seed-color-bg-overlay);
+}
+
+.tool-image-full {
+  display: block;
+  max-inline-size: min(1024px, 90vw);
+  /* 아래 행동 줄과 창 여백이 화면 안에 남도록 높이에서 뺀다. */
+  max-block-size: min(80vh, calc(100dvh - 140px));
+  object-fit: contain;
+  border-radius: var(--radius-control);
+}
+
+/* 고칠 곳 표시: 그림 위에 끌어 그린 상자. 상자는 그림 크기에 대한 비율로 놓여 창 크기를 따라간다. */
+.tool-image-marker {
+  position: relative;
+  display: inline-block;
+  max-inline-size: 100%;
+  vertical-align: top;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tool-image-marker[data-drawing="true"] {
+  cursor: crosshair;
+  /* 끄는 동안 화면이 밀리지 않게 한다. 그림 밖(행동 줄)은 그대로 스크롤·탭된다. */
+  touch-action: none;
+}
+
+/* The marked region is a tinted fill over the picture, not a drawn frame. */
+.tool-image-region {
+  position: absolute;
+  box-sizing: border-box;
+  border: 0;
+  background: color-mix(in srgb, var(--danger) 26%, transparent);
+  pointer-events: none;
+}
+
+.tool-image-region[data-draft="true"] {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.tool-image-region-number {
+  position: absolute;
+  inset-block-start: -1px;
+  inset-inline-start: -1px;
+  min-inline-size: 18px;
+  padding: 0 4px;
+  background: var(--danger);
+  color: var(--bg-panel);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-image-hint {
+  margin: 10px auto 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  word-break: keep-all;
+}
+
+.tool-image-hint[data-hidden="true"] {
+  visibility: hidden;
+}
+
+/* 확대창 아래 행동 줄: 「이 화면 수정 요청」(이 창의 단 하나의 solid)과 닫기. 좁은 화면에서는 줄을 바꾼다. */
+.tool-image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-block-start: 12px;
+}
+
+/* 파일 보기 HTML 미리보기와 「요소 지정」 선택 줄. 줄은 한 줄이고 넘치면 말줄임, 좁으면 단추가 아래로 내려간다. */
+.html-pick-shell {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+}
+
+.html-pick-frame {
+  flex: 1;
+  inline-size: 100%;
+  min-block-size: 0;
+  border: none;
+  background: var(--bg);
+}
+
+.html-pick-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  background: var(--bg-panel);
+  font-size: 13px;
+}
+
+.html-pick-summary {
+  flex: 1 1 220px;
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.html-pick-tag {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.html-pick-selector {
+  margin-inline-start: 8px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.html-pick-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.html-pick-hint {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: keep-all;
+}
+
+.tool-image-error {
+  max-inline-size: min(1024px, 90vw);
+  margin: 10px auto 0;
+  color: var(--danger);
+  font-size: 13px;
+  word-break: keep-all;
+}
+
+/* 상태 배지는 「지금 쓸 수 있는가」라는 런타임 사실이고, 오른쪽 스위치는 「쓸 것인가」라는
+   사용자 의사다. 두 축이 다르므로 생김새도 갈라놓는다. */
+.resource-account-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.resource-account-badge[data-tone="active"] {
+  background: color-mix(in srgb, var(--metric) 28%, var(--bg));
+  color: var(--text);
+}
+
+.resource-account-badge[data-tone="blocked"] {
+  background: color-mix(in srgb, var(--warning) 30%, var(--bg));
+  color: var(--text);
+}
+
+.resource-account-badge[data-tone="off"] {
+  color: var(--text-dim);
+}
+
+.resource-account-badge[data-tone="pending"] {
+  opacity: 0.72;
+}
+
+.resource-account-toggle {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.resource-account-toggle-label {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.resource-account-switch {
+  inline-size: 3.25rem;
+}
+
+.resource-account-limits {
+  margin-block-start: 8px;
+}
+
+/* 한도 행의 짧은 꼬리표: 과속·여유·한도. 숫자 옆에서 읽히도록 좁고 단단하게. */
+.usage-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.usage-chip[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning) 30%, var(--bg));
+  color: var(--text);
+}
+
+.usage-chip[data-tone="danger"] {
+  background: color-mix(in srgb, var(--danger) 30%, var(--bg));
+  color: var(--text);
+}
+
+/* 「자세히」와 「이메일 보기」는 상자가 아니라 글이다. 패널의 공통 버튼 상자 규칙을
+   여기서만 벗겨낸다. */
+.resource-panel button.resource-account-more,
+.resource-panel button.resource-account-reveal,
+.resource-panel button.resource-account-reveal[aria-pressed] {
+  min-block-size: 0;
+  padding: 2px 8px;
+  box-shadow: none !important;
+  font-size: 11px;
+}
+
+.resource-panel button.resource-account-more:hover:not(:disabled),
+.resource-panel button.resource-account-reveal:hover:not(:disabled) {
+  color: var(--text) !important;
+}
+
+.resource-account-more {
+  margin-block-start: 6px;
+}
+
+.resource-reset {
+  min-inline-size: 0;
+}
+
+.resource-reset-confirm-group[data-reset-state="confirming"],
+.resource-reset-confirm-group[data-reset-state="pending"] {
+  margin-block-start: 12px;
+  padding: 10px 12px 8px;
+  border-radius: var(--radius-control);
+  background: var(--danger-soft);
+}
+
+.resource-panel button.resource-reset-confirm {
+  background: var(--danger) !important;
+  color: var(--bg) !important;
+}
+
+.resource-panel button.resource-reset-confirm:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, var(--text)) !important;
+}
+
+.resource-panel > div[role="tablist"] {
+  background: var(--bg-panel) !important;
+}
+
+.resource-panel button[role="tab"] {
+  background: transparent !important;
+  color: var(--text-muted) !important;
+}
+
+.resource-panel button[role="tab"]:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+
+.resource-panel button[role="tab"][aria-selected="true"] {
+  background: var(--bg-selected) !important;
+  color: var(--text) !important;
+  box-shadow: none;
+}
+
+.resource-panel [role="tabpanel"] {
+  background: var(--bg-panel);
+}
+
+.resource-panel [role="tabpanel"] > section,
+.resource-panel [aria-labelledby^="resource-"] {
+  background: var(--bg-panel);
+}
+
+.resource-panel h2 {
+  color: var(--channel-ink) !important;
+  letter-spacing: var(--readout-track) !important;
+}
+

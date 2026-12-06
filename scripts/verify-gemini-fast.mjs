@@ -506,7 +506,7 @@ async function makeProject(dir, nonce) {
   const token = 'app/api/live/gemini-translate-token';
   await mkdir(join(project, token), { recursive: true });
   // Inputs stay in the real checkout; Next's generated types, config edits and cache stay here.
-  for (const name of ['components', 'hooks', 'lib', 'node_modules', 'public']) {
+  for (const name of ['components', 'hooks', 'lib', 'node_modules', 'public', 'app/styles']) {
     await symlink(join(root, name), join(project, name));
   }
   for (const name of ['package.json', 'tsconfig.json', 'next.config.ts', 'postcss.config.mjs', 'app/layout.tsx',

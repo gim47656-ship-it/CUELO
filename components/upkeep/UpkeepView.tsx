@@ -38,6 +38,8 @@ type MarkKind = "fix" | "check";
 interface Props {
   open: boolean;
   onClose: () => void;
+  /** 레일이 안 보이는 좁은 화면에서만 화면 전체를 덮는 대화상자다. 레일 옆에서는 Tab이 레일로 나갈 수 있다. */
+  modal: boolean;
   /** 화면을 닫고 새 세션 입력창에 프롬프트를 채운다. cwd가 null이면 부모가 복사·안내로 대신한다. */
   onStartSession: (prompt: string, cwd: string | null) => void;
 }
@@ -340,10 +342,10 @@ function DueDetail({ report, item, onStart }: { report: UpkeepReport; item: Upke
   );
 }
 
-/** 좁은 화면(인스펙터가 아래로 내려간 배치)에서만 고른 내용을 화면에 들인다. */
-const STACKED_QUERY = "(max-width: 1231px)";
+/** 좁은 화면(인스펙터가 아래로 내려간 배치)에서만 고른 내용을 화면에 들인다. 60px 레일 옆 자리라 1232px에 레일 폭을 더한다. */
+const STACKED_QUERY = "(max-width: 1291px)";
 
-export function UpkeepView({ open, onClose, onStartSession }: Props) {
+export function UpkeepView({ open, modal, onClose, onStartSession }: Props) {
   const [report, setReport] = useState<UpkeepReport | null>(null);
   const [load, setLoad] = useState<LoadState>({ phase: "idle" });
   const rootRef = useRef<HTMLElement>(null);
@@ -421,13 +423,21 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
     if (open && !report && load.phase === "idle") void fetchReport(false);
   }, [fetchReport, load.phase, open, report]);
 
-  // 화면을 열면 초점을 안으로 옮기고, 닫을 때까지 Tab이 밖으로 새지 않게 한다.
+  // 화면을 열면 초점을 안으로 옮긴다.
   useEffect(() => {
     const root = rootRef.current;
     if (!open || !root) return;
+    const visible = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLES))
+      .filter((element) => element.getClientRects().length > 0);
+    (visible[0] ?? root).focus();
+  }, [open]);
+
+  // 화면 전체를 덮는 동안(좁은 화면)에는 닫을 때까지 Tab이 밖으로 새지 않게 한다.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!open || !modal || !root) return;
     const visible = () => Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLES))
       .filter((element) => element.getClientRects().length > 0);
-    (visible()[0] ?? root).focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
       const items = visible();
@@ -445,7 +455,7 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
     };
     root.addEventListener("keydown", onKeyDown);
     return () => root.removeEventListener("keydown", onKeyDown);
-  }, [open]);
+  }, [modal, open]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
@@ -495,8 +505,8 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
     <section
       ref={rootRef}
       className="upkeep-view"
-      role="dialog"
-      aria-modal="true"
+      role={modal ? "dialog" : "region"}
+      aria-modal={modal ? "true" : undefined}
       aria-labelledby="upkeep-title"
       tabIndex={-1}
       hidden={!open}

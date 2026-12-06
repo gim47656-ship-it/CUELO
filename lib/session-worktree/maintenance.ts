@@ -75,6 +75,7 @@ export async function runWorktreeMaintenance(
     if (recent) protectedUses.push({ id: session.id, cwd: session.cwd });
   }
   const protectedHost: WorktreeHost = {
+    agentDir: host.agentDir,
     live() {
       // The sweeper calls this again after reserving removal; a deploy can queue a resume mid-sweep.
       let pendingSessions = sessions;

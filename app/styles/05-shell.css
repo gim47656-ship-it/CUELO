@@ -1,0 +1,788 @@
+/* Workspace shell: content priorities drive pinning; media queries below are
+   retained only for browsers without inline-size container queries. */
+.workspace-shell {
+  /* Pinning floors, kept equal to WORKSPACE_CONTENT_MINIMUMS in lib/workspace-layout.ts. The transcript
+     reads at --reading-measure (720px, wider on wide windows); 560px is only the floor below which the
+     inspector stacks. */
+  --workspace-min-transcript: 560px;
+  --workspace-min-navigator: 240px;
+  --workspace-min-deck: var(--w-inspector);
+  container-name: workspace-shell;
+  container-type: inline-size;
+  isolation: isolate;
+  position: relative;
+  display: flex;
+  inline-size: 100%;
+  block-size: var(--app-viewport-height, 100dvh);
+  min-inline-size: 0;
+  overflow: hidden;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  background: var(--bg);
+}
+
+.workspace-session-region {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: min(var(--workspace-min-transcript), 100%);
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.workspace-header-stack {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  min-inline-size: 0;
+  background: var(--bg);
+}
+
+/* The header is part of the centre zone: same fill, no seam line. */
+.workspace-header-seam {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  block-size: calc(52px + env(safe-area-inset-top));
+  min-inline-size: 0;
+  overflow: hidden;
+  padding-block-start: env(safe-area-inset-top);
+  padding-inline: var(--seed-dimension-x2);
+  border: 0;
+  background: var(--bg);
+}
+
+/* 업데이트 복귀 상태 줄: 페이지 상단 한 줄, 대화를 막지 않고 좁은 화면에서 줄바꿈한다. */
+.workspace-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--seed-dimension-x1) var(--seed-dimension-x2);
+  min-inline-size: 0;
+  padding: var(--seed-dimension-x1_5) var(--seed-dimension-x3);
+  border: 0;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: var(--seed-font-size-t3-static);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.workspace-update-banner[data-tone="positive"] {
+  background: var(--success-soft);
+}
+
+.workspace-update-banner[data-tone="warning"] {
+  background: var(--warning-soft);
+}
+
+.workspace-update-banner-title {
+  flex: 0 0 auto;
+  font-weight: 650;
+}
+
+.workspace-update-banner-detail {
+  flex: 1 1 240px;
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--seed-font-size-t2-static);
+}
+
+.workspace-update-banner-dismiss {
+  flex: 0 0 auto;
+  min-block-size: 28px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  padding-inline: var(--seed-dimension-x2);
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t2-static);
+  cursor: pointer;
+}
+
+.workspace-update-banner-dismiss:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.workspace-session-identity {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+  padding-inline: 8px;
+  line-height: 1.25;
+}
+
+.workspace-session-title,
+.workspace-session-project,
+.workspace-session-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Title in the UI face at 15/650; the project and the run state sit above it at 12px. */
+.workspace-session-title {
+  min-inline-size: 0;
+  color: var(--text);
+  font-family: var(--seed-font-family);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.workspace-session-where {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.workspace-session-project {
+  flex: 0 1 auto;
+  min-inline-size: 3ch;
+  font-weight: 600;
+}
+
+.workspace-session-running {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The run phase is a filled chip, not a mono status line. */
+.workspace-session-status {
+  flex: 0 1 auto;
+  max-inline-size: 30%;
+  padding: 3px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.workspace-session-status:empty {
+  display: none;
+}
+
+/* Empty new-session screen: which folder the first message will start in. */
+.empty-workspace-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 52px 12px 16px;
+  padding: 12px 14px;
+  min-inline-size: 0;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-subtle);
+}
+
+.empty-workspace-context-text {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.empty-workspace-context-kicker {
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.empty-workspace-context-text strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty-workspace-context-text code {
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.empty-workspace-context-text p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.empty-workspace-context-action {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius-control, 6px);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.empty-workspace-context-action:hover {
+  background: var(--bg-hover);
+}
+
+@media (max-width: 640px) {
+  .empty-workspace-context {
+    margin-inline: 8px;
+  }
+}
+
+
+/* One header row. SEED owns the control surfaces; only placement lives here. */
+.workspace-header-nav-toggle,
+.workspace-header-more {
+  flex: none;
+}
+
+.workspace-header-action,
+.workspace-panel-toggle {
+  flex: none;
+  max-inline-size: 45cqi;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* The current choice in the header's 더 보기 menu (layout presets, 넓게). */
+.workspace-menu-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  inline-size: 20px;
+  vertical-align: -3px;
+}
+
+/* Open-session tabs above the header. The strip is one background step below the header; the
+   selected tab takes the header's own fill, so it joins the header without a line. The list
+   scrolls sideways on overflow and the trailing + stays put. */
+.session-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  block-size: 40px;
+  min-inline-size: 0;
+  padding-inline: var(--seed-dimension-x2);
+  background: var(--bg-subtle);
+}
+
+.session-tabs-list {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-end;
+  gap: 2px;
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.session-tab {
+  position: relative;
+  display: flex;
+  flex: none;
+  max-inline-size: 240px;
+}
+
+.session-tab-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  block-size: 34px;
+  min-inline-size: 0;
+  max-inline-size: 240px;
+  padding-inline: 12px 30px;
+  border: 0;
+  border-radius: var(--seed-radius-r2) var(--seed-radius-r2) 0 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--seed-font-size-t4-static);
+  cursor: pointer;
+}
+
+.session-tab-select:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.session-tab-select:focus-visible {
+  outline-offset: -2px;
+}
+
+.session-tab[data-selected="true"] .session-tab-select {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.session-tab[data-beside="true"] .session-tab-select {
+  color: var(--text);
+}
+
+.session-tab-title {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-tab-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.session-tab-unread {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.session-tab-close {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  inline-size: 22px;
+  block-size: 22px;
+  margin-block: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--seed-radius-r1);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.session-tab:hover .session-tab-close,
+.session-tab[data-selected="true"] .session-tab-close {
+  opacity: 1;
+}
+
+.session-tab-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .session-tab-close {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .session-tab-close {
+    transition: opacity var(--dur-fast) ease-out;
+  }
+}
+
+.session-tabs-new {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  margin-block-end: 1px;
+  border: 0;
+  border-radius: var(--seed-radius-r2);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.session-tabs-new:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* Secondary session surfaces (session info, system prompt, branches) drop
+   from the header row as one opaque floating layer on <body>: the panel fill
+   steps 1.30 or more away from the centre beneath, the float shadow lifts it
+   over the stream and composer, and it scrolls inside its own height. It sits
+   under the drawer, sheet, palette and upkeep layers (250 and up). */
+.workspace-top-layer {
+  container: top-layer / inline-size;
+  position: fixed;
+  z-index: 240;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-end-start-radius: 10px;
+  border-end-end-radius: 10px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  word-break: keep-all;
+}
+
+.workspace-top-layer-close {
+  position: sticky;
+  inset-block-start: var(--seed-dimension-x2);
+  z-index: 1;
+  float: inline-end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 32px;
+  block-size: 32px;
+  margin: var(--seed-dimension-x2) var(--seed-dimension-x2) 0 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.workspace-top-layer-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.workspace-top-panel {
+  padding: var(--seed-dimension-x3) var(--seed-dimension-x4);
+}
+
+/* 세션 정보 · 메시지 · Token: one column when narrow, info over two columns
+   in the middle, three columns only when the layer is wide enough for them. */
+.session-info-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--seed-dimension-x4);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@container top-layer (min-width: 560px) {
+  .session-info-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .session-info-grid > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container top-layer (min-width: 900px) {
+  .session-info-grid {
+    grid-template-columns: minmax(0, 1.7fr) minmax(140px, 0.55fr) minmax(190px, 0.75fr);
+    gap: var(--seed-dimension-x6);
+  }
+
+  .session-info-grid > :first-child {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .workspace-top-layer-close {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
+
+.branch-navigator-tree {
+  max-block-size: 260px;
+  overflow-y: auto;
+}
+
+.branch-navigator-empty {
+  margin: 0;
+  color: var(--seed-color-fg-neutral-muted);
+}
+
+.chat-content-layout {
+  display: flex;
+  flex: 1 1 0%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.chat-session-column {
+  position: relative;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.chat-session-column .chat-session-scroll {
+  scroll-padding-block: 40px calc(var(--omp-dock-h, 204px) + 8px);
+}
+
+/* 옆 창: the conversation column holds one chat pane, or two side by side. Panes separate by
+   tone and an 8px gutter of the panel colour, never a drawn line (rule://frontend 2026-11-14).
+   The pane being typed in keeps the page tone; the other pane sits one step toward the panel. */
+.chat-split {
+  display: flex;
+  block-size: 100%;
+  min-inline-size: 0;
+}
+
+.chat-split.is-split {
+  gap: 8px;
+  background: var(--bg-panel);
+}
+
+/* overflow:hidden keeps an absolute descendant of the chat from widening the pane (see the
+   .chat-session-scroll position note in ChatWindow). */
+.chat-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.chat-pane > .chat-window {
+  flex: 1 1 auto;
+  block-size: auto;
+  min-block-size: 0;
+}
+
+.chat-pane.is-idle,
+.chat-pane.is-idle .chat-window,
+.chat-pane.is-idle .chat-session-scroll {
+  background: color-mix(in srgb, var(--bg-panel) 35%, var(--bg));
+}
+
+.chat-pane-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  block-size: 36px;
+  padding-inline: 16px 8px;
+  background: var(--bg);
+}
+
+.chat-pane.is-idle .chat-pane-head {
+  background: transparent;
+}
+
+.chat-pane-title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chat-pane.is-idle .chat-pane-title {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.chat-pane-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.chat-pane-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.session-row-menu button:focus-visible {
+  outline: none;
+  background: var(--focus-fill);
+  color: var(--focus-text);
+}
+
+/* Right-click menu of a session row. */
+.session-row-menu {
+  position: fixed;
+  z-index: 400;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-inline-size: 184px;
+  padding: 4px;
+  border-radius: var(--radius-surface);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-float);
+}
+
+.session-row-menu button {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.session-row-menu button:hover {
+  background: var(--bg-hover);
+}
+
+.session-row-menu button[aria-disabled="true"] {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.session-row-menu button[aria-disabled="true"]:hover {
+  background: transparent;
+}
+
+/* Groups in the menu are separated by space, not a drawn line. */
+.session-row-menu-separator {
+  flex: none;
+  block-size: 6px;
+}
+
+.session-row-menu button[data-danger="true"] {
+  color: var(--danger);
+}
+
+.session-row-menu button[data-danger="true"]:hover {
+  background: color-mix(in srgb, var(--danger) 11%, var(--bg-raised));
+}
+
+.session-row-menu button[role="menuitemcheckbox"]::before {
+  content: "";
+  display: inline-block;
+  inline-size: 18px;
+}
+
+.session-row-menu button[role="menuitemcheckbox"][aria-checked="true"]::before {
+  content: "✓";
+}
+
+@media (max-width: 640px) {
+  .session-row-menu button {
+    min-block-size: 40px;
+  }
+}
+
+/* A session row dragged over the conversation: the half it lands in (the 옆 창's side) is shown. */
+.chat-beside-drop {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  inline-size: 50%;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bg-selected) 60%, transparent);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+
+.chat-beside-drop[data-side="start"] {
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+}
+
+.chat-beside-drop[data-blocked="true"] {
+  background: color-mix(in srgb, var(--bg-panel) 75%, transparent);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* The reading measure plus the column padding. */
+.chat-session-column .chat-session-scroll > div {
+  inline-size: 100%;
+  max-inline-size: calc(var(--reading-measure) + 32px);
+  margin-inline: auto;
+}
+
+.chat-session-column .chat-session-scroll > div > div,
+.chat-composer-dock .chat-column-cap {
+  max-inline-size: var(--reading-measure) !important;
+}
+
+/* The inspector is its own zone: the panel fill against the centre, no seam line. */
+.workspace-auxiliary-deck-slot {
+  display: none;
+  min-block-size: 0;
+  overflow: hidden;
+  border: 0;
+  background: var(--bg-panel);
+}
+.workspace-auxiliary-deck-slot.is-replacement {
+  display: flex;
+  flex: 1 1 auto;
+  block-size: 100%;
+  inline-size: 100%;
+  min-inline-size: 0;
+  background: var(--bg);
+}
+
+/* The drawer (below 860px) carries the rail beside the list. */
+.sidebar-container:has(> .workspace-rail) {
+  flex-direction: row;
+}
+
+/* 통역과 보수는 레일 오른쪽 자리를 덮는다. 레일이 서랍에 들어가는 좁은 창에서는 화면 전체다. 마주보기
+   통역(data-face)은 15-translator.css에서 화면 전체로 따로 띄운다. */
+.workspace-shell > :is(.translator-view:not([data-face="true"]), .upkeep-view) {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  z-index: 30;
+}
+
+.workspace-shell > .workspace-rail ~ :is(.translator-view:not([data-face="true"]), .upkeep-view) {
+  inset-inline-start: calc(env(safe-area-inset-left) + var(--w-rail));
+}
+
+/* 레일이 보이는 동안에는 레일이 돌아가는 길이라 「대화로」를 두지 않는다. */
+.workspace-shell > .workspace-rail ~ .translator-view .translator-back,
+.workspace-shell > .workspace-rail ~ .upkeep-view .upkeep-back {
+  display: none;
+}
+
+/* 자리가 열린 동안 뒤의 목록, 대화, 오른쪽 패널은 visibility로만 가린다. display:none과 달리 ChatWindow의
+   스크롤 위치와 크기 관측이 그대로 남고, 가려진 동안에는 탭 순서와 접근성 트리에서 빠진다. 셸은 스크롤
+   칸이 아니게 해, 브라우저나 포커스가 가려진 칸을 밀어 자리 위쪽이 화면 밖으로 나가지 않게 한다. */
+.workspace-shell[data-place] {
+  overflow: clip;
+}
+
+.workspace-shell[data-place] > :is(.sidebar-overlay-backdrop, .sidebar-container, .panel-resize-handle, .workspace-session-region, .workspace-auxiliary-deck-slot, .inspector-sheet-layer) {
+  visibility: hidden;
+}

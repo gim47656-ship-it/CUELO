@@ -1,7 +1,17 @@
 {
+  "components/AppShell.tsx": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
   "components/AskForm.tsx": {
     "react-hooks/refs": {
       "count": 3
+    }
+  },
+  "components/ChatInput.tsx": {
+    "react-hooks/refs": {
+      "count": 1
     }
   },
   "components/ChatSearchBar.tsx": {
@@ -11,23 +21,12 @@
   },
   "components/ChatWindow.tsx": {
     "react-hooks/refs": {
-      "count": 25
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
+      "count": 11
     }
   },
   "components/FileViewer.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 3
-    }
-  },
-  "components/MessageView.tsx": {
-    "react-hooks/refs": {
-      "count": 6
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
     }
   },
   "components/ModelsConfig.tsx": {
@@ -58,14 +57,6 @@
       "count": 3
     }
   },
-  "components/SessionSidebar.tsx": {
-    "react-hooks/refs": {
-      "count": 2
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
   "components/SettingsConfig.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 2
@@ -84,6 +75,89 @@
   "components/answer-status/ResultPreview.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 2
+    }
+  },
+  "components/app-shell/file-tabs.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "components/app-shell/inspector-sizing.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "components/app-shell/maintenance.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "components/app-shell/navigator.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "components/app-shell/places.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "components/app-shell/session-navigation.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "components/app-shell/split-view.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "components/chat-input/ModelPicker.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "components/chat-window/ExtensionDialog.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "components/chat-window/useCharacterCues.ts": {
+    "react-hooks/refs": {
+      "count": 7
+    }
+  },
+  "components/chat-window/useTranscriptWindow.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "components/message-view/AssistantMessage.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "components/message-view/ContentBlocks.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "components/session-sidebar/brand.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "components/session-sidebar/bulk-clear.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "components/session-sidebar/display.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
     }
   },
   "components/translator/MenuScan.tsx": {

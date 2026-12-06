@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { promisify } from "node:util";
 import { hasExplicitProjectTrust, inheritCheckoutTrust } from "../project-trust";
 import { addWorktree, listWorktrees, removeWorktree, type WorktreeInfo } from "../worktree";
@@ -21,6 +21,8 @@ export interface LiveUse { id: string; cwd: string }
 export interface WorktreeHost {
   live(): LiveUse[];
   reserve(path: string): { busy: string[]; release(): void };
+  /** This server's agent directory. When set, the sweep leaves auto worktrees another agent directory created. */
+  agentDir?: string;
   /** Test seam for the detached `prepare:worktree` start; defaults to the real spawn. */
   prepare?(worktree: string, gitDir: string | undefined): Promise<unknown>;
 }
@@ -241,6 +243,7 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
     await git(repo.main, ["config", configKey(branch, "base-ref"), created.baseRef]);
     await git(repo.main, ["config", configKey(branch, "path"), tree.path]);
     await git(repo.main, ["config", configKey(branch, "target"), base.target]);
+    if (options.agentDir) await git(repo.main, ["config", configKey(branch, "agent-dir"), canonical(options.agentDir)]);
     return await finishSelection({ cwd: tree.path, worktree: { branch, base: base.fallback ? base.target : `origin/${base.target}`, fallback: base.fallback },
       created }, true);
   } catch (error) {
@@ -275,6 +278,14 @@ export async function retiredAutoBranch(main: string, tree: WorktreeInfo): Promi
   const branch = `wt/${folder.slice(3)}`;
   return await optionalGit(main, ["show-ref", "--verify", `refs/heads/${branch}`]) === undefined ? branch : undefined;
 }
+/**
+ * 자동 worktree를 만든 서버의 agent 디렉터리. 다른 agent 디렉터리로 뜬 서버(격리 검증 서버 등)는 이 서버의 살아 있는 세션을
+ * 볼 수 없으므로 남의 worktree를 정리하면 안 된다(2026-12-07 사고). 키가 없는 옛 worktree는 계정의 기본 디렉터리 소유로 본다.
+ * 격리 서버는 HOME도 바꿔 띄우므로 기본값은 $HOME이 아니라 계정 홈에서 구한다.
+ */
+async function ownerAgentDir(main: string, branch: string): Promise<string> {
+  return canonical(await optionalGit(main, ["config", "--get", configKey(branch, "agent-dir")]) || join(userInfo().homedir, ".omp", "agent"));
+}
 export interface SweepResult { path: string; branch: string; removed: boolean; branchKept?: boolean; reason?: string }
 export async function sweepSessionWorktrees(cwd: string, host: WorktreeHost): Promise<SweepResult[]> {
   return withRepositoryLock(cwd, async () => {
@@ -295,12 +306,13 @@ export async function sweepSessionWorktrees(cwd: string, host: WorktreeHost): Pr
       const result: SweepResult = { path: tree.path, branch, removed: false };
       results.push(result);
       try {
+      if (host.agentDir && await ownerAgentDir(repo.main, branch) !== canonical(host.agentDir)) { result.reason = "other-agent-dir"; continue; }
       if (checkoutIsBusy(tree.path, host.live())) { result.reason = "live"; continue; }
       if (pathIsMissing(tree.path)) {
         const repair = await clearMissingRegistration(repo.main, tree, host);
         if (repair === "removed") {
           result.removed = true; result.branchKept = true; result.reason = "missing-registration";
-          for (const key of ["base", "base-ref", "path", "target"]) {
+          for (const key of ["base", "base-ref", "path", "target", "agent-dir"]) {
             try { await git(repo.main, ["config", "--unset-all", configKey(branch, key)]); }
             catch (error) { if ((error as { code?: number }).code !== 5) throw error; }
           }

@@ -1,0 +1,866 @@
+
+/* Nord 선택에만 적용하는 SEED 역할 토큰. 밝은 청회색 층과 청록 강조로
+   긴 작업 화면의 밝기·구분을 높이고 다른 테마와 light mode는 보존한다. */
+html.dark[data-omp-theme-name="dark-nord"] {
+  --seed-color-bg-layer-default: #2e3440;
+  --seed-color-bg-layer-basement: #292f3a;
+  --seed-color-bg-layer-fill: #3b4252;
+  --seed-color-bg-layer-floating: #434c5e;
+  --seed-color-bg-layer-default-pressed: #434c5e;
+  --seed-color-bg-neutral-weak: #3b4252;
+  --seed-color-bg-transparent-selected: #3b5363;
+  --seed-color-fg-neutral: #eceff4;
+  --seed-color-fg-neutral-muted: #c4cdd9;
+  --seed-color-fg-neutral-subtle: #b0bdce;
+  --seed-color-fg-informative: #88c0d0;
+  --seed-color-stroke-neutral-weak: #4c566a;
+  --seed-color-stroke-focus-ring: #88c0d0;
+  --accent: var(--seed-color-fg-informative);
+  --accent-hover: #a3d3df;
+  --border-strong: #718099;
+}
+
+/* anthracite 선택에만 적용하는 개발자용 무채색 다크(Graphite). SEED 기본 다크는
+   accent 가 neutral 잉크이고 basement/fill 이 dark 에서 같은 층으로 접혀 사이드바·카드·
+   본문이 구분되지 않으며 본문 대비(16:1)가 장시간 읽기에 과하다. 표면을 한 단계씩
+   벌리고 informative 하나만 인터랙션 색으로 두며 텍스트 대비를 편집기 수준(≈11:1)으로
+   낮춘다. 다른 테마와 light mode 는 보존한다. */
+html.dark[data-omp-theme-name="anthracite"] {
+  --seed-color-bg-layer-basement: #181818;
+  --seed-color-bg-layer-default: #1f1f1f;
+  --seed-color-bg-layer-fill: #262626;
+  --seed-color-bg-layer-floating: #2b2b2b;
+  --seed-color-bg-layer-default-pressed: #2a2d2e;
+  --seed-color-bg-neutral-weak: #262626;
+  --seed-color-bg-transparent-selected: rgba(77, 170, 252, 0.16);
+  --seed-color-fg-neutral: #d4d4d4;
+  --seed-color-fg-neutral-muted: #a6a6a6;
+  --seed-color-fg-neutral-subtle: #7f7f7f;
+  --seed-color-fg-informative: #4daafc;
+  --seed-color-stroke-neutral-weak: #333333;
+  --seed-color-stroke-focus-ring: #4daafc;
+  --bg-panel: var(--seed-color-bg-layer-basement);
+  --accent: var(--seed-color-fg-informative);
+  --accent-hover: #7cc3ff;
+  --border-strong: #454545;
+}
+
+.catppuccin-file-icon {
+  display: block;
+  flex-shrink: 0;
+  background: center / contain no-repeat var(--catppuccin-icon-light);
+}
+html.dark .catppuccin-file-icon {
+  background-image: var(--catppuccin-icon-dark);
+}
+
+
+/* Theme toggle: circular wipe via View Transitions API.
+   Disable the UA cross-fade; the actual clip-path animation is driven by
+   Element.animate() in hooks/useTheme.ts after transition.ready resolves. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  height: var(--app-viewport-height, 100dvh);
+  margin: 0;
+  padding: 0;
+  overflow: clip;
+  background: var(--bg);
+  color: var(--text);
+  /* Body, controls and headings use the bundled Wanted Sans Variable
+     (public/fonts/fonts.css, linked from app/layout.tsx); SEED's own system
+     stack stays behind it as the fallback. No font comes from a CDN. Korean
+     prose reads at t5 (16px); chrome and controls step down to t4/t3 locally. */
+  font-family: var(--seed-font-family);
+  font-size: var(--seed-font-size-t5-static);
+  overscroll-behavior: none;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-dim);
+}
+/* Arrow buttons add two drawn marks per scrollbar; the thin thumb is enough. */
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+/* Chrome ignores every ::-webkit-scrollbar rule (and shows arrow buttons) on an
+   element that sets scrollbar-width or scrollbar-color, so those two apply only
+   where the WebKit pseudo-elements do not exist. */
+.chat-session-scroll {
+  scrollbar-gutter: stable;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .chat-session-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .navigator-session-list {
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+.chat-session-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.chat-session-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-dim) 65%, transparent);
+  /* deslop-ignore-next-line ln-03 -- transparent inset that narrows the thumb; it draws nothing */
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--seed-radius-full);
+}
+
+.chat-session-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text);
+}
+
+:root {
+  /* Three roles, all served from public/fonts/. The SEED stack after each
+     bundled face is the fallback while a subset loads or if a file is missing. */
+  --seed-font-family: "Wanted Sans Variable", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard Variable", Pretendard, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  /* Code, paths, IDs and readouts use the bundled JetBrains Mono. It has no
+     Hangul, so Korean inside code falls through to Wanted Sans before the
+     system monospace faces. */
+  --font-mono: "JetBrains Mono", "Wanted Sans Variable", ui-monospace, 'SF Mono', 'Fira Code', 'Cascadia Code', 'Noto Sans Mono', 'DejaVu Sans Mono', Consolas, 'Liberation Mono', 'PingFang SC', 'Microsoft YaHei', monospace;
+  /* Titles only: CUELO Display (Gmarket Sans, renamed for its OFL reserved
+     name). Medium 500 and Bold 700 exist; body text never uses it. */
+  --font-heading: "CUELO Display", var(--seed-font-family);
+}
+
+/* Semantic page, panel and modal titles take the heading face. Zero
+   specificity, so any component rule that names a font still wins (the mono
+   uppercase settings group labels, for one). Tiny uppercase eyebrow headings
+   are labels rather than titles and keep the body face. */
+:where(h1, h2, h3):where(:not(.uppercase)) {
+  font-family: var(--font-heading);
+}
+
+pre, code {
+  font-family: var(--font-mono);
+  /* Agent output must show the characters as typed: no `=>`/`!=` ligatures. */
+  font-variant-ligatures: none;
+}
+
+/* react-markdown output styles */
+.markdown-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  font-size: 16px;
+  line-height: 1.72;
+  color: var(--text);
+  /* Korean breaks between words; only long tokens (paths, hashes) break anywhere. Code blocks reset this below. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.markdown-body p { margin: 0 0 8px; }
+.markdown-body p:last-child { margin-bottom: 0; }
+.update-changelog .markdown-body p { margin-bottom: 6px; }
+.update-changelog .markdown-body h1,
+.update-changelog .markdown-body h2,
+.update-changelog .markdown-body h3,
+.update-changelog .markdown-body h4,
+.update-changelog .markdown-body h5,
+.update-changelog .markdown-body h6 {
+  margin: 7px 0 4px;
+}
+.update-changelog .markdown-body ul,
+.update-changelog .markdown-body ol {
+  margin: 4px 0 7px;
+}
+.update-changelog .markdown-body li { margin: 2px 0; }
+.markdown-body h1, .markdown-body h2, .markdown-body h3,
+.markdown-body h4, .markdown-body h5, .markdown-body h6 {
+  font-weight: 650;
+  margin: 10px 0 5px;
+  color: var(--text);
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+/* Headings sit on SEED's t7/t6/t5 steps, so a long reply keeps its outline. */
+.markdown-body h1 { font-size: 1.25em; font-weight: 700; letter-spacing: -0.01em; }
+.markdown-body h2 { font-size: 1.125em; font-weight: 700; letter-spacing: -0.005em; }
+.markdown-body h3 { font-size: 1em; font-weight: 500; color: color-mix(in srgb, var(--text) 88%, var(--text-muted)); }
+.markdown-body ul, .markdown-body ol {
+  padding-left: 22px;
+  margin: 5px 0 8px;
+  list-style-position: outside;
+}
+.markdown-body li { margin: 3px 0; padding-left: 2px; }
+.markdown-body ul > li { list-style-type: disc; }
+.markdown-body ol > li { list-style-type: decimal; }
+.markdown-body li > p { margin: 0; }
+.markdown-body li::marker {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.markdown-body strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.markdown-body em { color: var(--text-muted); }
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.markdown-body a:hover { text-decoration-color: var(--accent); }
+.markdown-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 8px 0;
+  border-radius: var(--radius-surface);
+}
+.markdown-body .markdown-inline-code {
+  background: var(--bg-subtle);
+  border-radius: var(--radius-control);
+  padding: 1px 5px;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  box-shadow: none;
+}
+.markdown-body .contains-task-list {
+  padding-left: 0;
+  list-style: none;
+}
+.markdown-body .task-list-item {
+  display: block;
+  position: relative;
+  padding-left: 25px;
+}
+.markdown-body .task-list-item::marker { content: ""; }
+.markdown-body .task-list-item > input[type="checkbox"],
+.markdown-body .task-list-item > p:first-child > input[type="checkbox"]:first-child {
+  appearance: none;
+  position: absolute;
+  left: 0;
+  top: 0.35em;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 0;
+  box-shadow: inset 0 0 0 1.5px var(--text-dim);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  display: inline-grid;
+  place-content: center;
+}
+.markdown-body .task-list-item > input[type="checkbox"]:checked,
+.markdown-body .task-list-item > p:first-child > input[type="checkbox"]:first-child:checked {
+  box-shadow: none;
+  background: var(--accent);
+}
+.markdown-body .task-list-item > input[type="checkbox"]:checked::before,
+.markdown-body .task-list-item > p:first-child > input[type="checkbox"]:first-child:checked::before {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-text);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg) translateY(-1px);
+}
+/* A quote is a filled block with muted text, not a side stripe. */
+.markdown-body blockquote {
+  border: 0;
+  border-radius: var(--radius-surface);
+  margin: 6px 0;
+  padding: 6px 11px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+.markdown-table-wrap {
+  width: 100%;
+  margin: 8px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 0;
+  border-radius: var(--radius-surface);
+}
+.markdown-body table {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+  font-size: 13px;
+}
+.markdown-body th, .markdown-body td {
+  border: 0;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+/* deslop-ignore-next-line ln-04 -- the one kept rule: it separates column labels from data in a table */
+.markdown-body th { border-bottom: 1px solid var(--border); }
+.markdown-body th {
+  background: var(--bg-panel);
+  color: color-mix(in srgb, var(--text) 88%, var(--text-muted));
+  font-weight: 650;
+}
+.markdown-body tbody tr:nth-child(even) td { background: var(--bg-subtle); }
+/* A thematic break is space, not a drawn line. */
+.markdown-body hr {
+  border: none;
+  height: 0;
+  margin: 20px 0;
+}
+.markdown-body .katex-display {
+  margin: 0.6em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+.markdown-body .katex {
+  font-size: 1.05em;
+}
+.markdown-user-message p {
+  white-space: pre-wrap;
+}
+
+.markdown-custom-message {
+  line-height: 1.32;
+}
+.markdown-custom-message p { margin: 0; }
+.markdown-custom-message h1,
+.markdown-custom-message h2,
+.markdown-custom-message h3,
+.markdown-custom-message h4,
+.markdown-custom-message h5,
+.markdown-custom-message h6 {
+  margin: 4px 0 2px;
+  line-height: 1.18;
+}
+.markdown-custom-message ul,
+.markdown-custom-message ol {
+  margin: 2px 0 3px;
+}
+.markdown-custom-message li { margin: 0; }
+.markdown-custom-message blockquote {
+  margin: 3px 0;
+  padding: 4px 8px;
+}
+.markdown-custom-message .markdown-table-wrap,
+.markdown-custom-message .markdown-code-block {
+  margin: 4px 0;
+}
+/* 사용자 말풍선 아래 펼친 영어 통역은 본문보다 작고 흐리게 둔다. */
+.message-user-translation-body .markdown-body {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.markdown-compaction-message {
+  line-height: 1.5;
+}
+.markdown-compaction-message p { margin: 0 0 7px; }
+.markdown-compaction-message h1,
+.markdown-compaction-message h2,
+.markdown-compaction-message h3,
+.markdown-compaction-message h4,
+.markdown-compaction-message h5,
+.markdown-compaction-message h6 {
+  margin: 8px 0 3px;
+  line-height: 1.25;
+}
+.markdown-compaction-message ul,
+.markdown-compaction-message ol {
+  margin: 4px 0 8px;
+}
+.markdown-compaction-message li { margin: 2px 0; }
+.markdown-compaction-message .markdown-table-wrap,
+.markdown-compaction-message .markdown-code-block {
+  margin: 6px 0;
+}
+
+.compaction-file-details {
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.compaction-file-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.compaction-file-section {
+  margin-top: 8px;
+}
+.compaction-file-title {
+  margin-bottom: 4px;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+}
+.compaction-file-list {
+  max-height: 180px;
+  margin: 0;
+  padding: 7px 8px;
+  overflow: auto;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-panel);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  list-style: none;
+}
+.compaction-file-list li {
+  overflow-wrap: anywhere;
+}
+.compaction-file-list li + li {
+  margin-top: 3px;
+}
+
+.ask-form-deck {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.ask-form-deck-progress {
+  color: var(--text);
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 600;
+  margin: 0;
+}
+.ask-form-deck-hint {
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  margin: 0;
+}
+.ask-form-deck-card-viewport {
+  overflow-x: clip;
+}
+.ask-form-deck-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  touch-action: pan-y pinch-zoom;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ask-form-deck-card {
+    translate: var(--ask-deck-drag, none);
+  }
+}
+.ask-form-deck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ask-form-deck-actions > button,
+.ask-form-deck-previous {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.ask-form-deck-actions > button {
+  background: var(--seed-color-bg-neutral-weak);
+  font-weight: 600;
+}
+.ask-form-deck-actions > button[data-skip],
+.ask-form-deck-previous {
+  background: transparent;
+  font-weight: 400;
+}
+.ask-form-deck-previous {
+  justify-self: start;
+}
+.ask-form-deck-actions > button:enabled:hover,
+.ask-form-deck-previous:enabled:hover {
+  background: var(--bg-hover);
+}
+.ask-form-deck-actions > button:enabled:active,
+.ask-form-deck-previous:enabled:active,
+.ask-form-deck-actions > button[aria-pressed="true"] {
+  background: var(--seed-color-bg-neutral-weak-pressed);
+}
+.ask-form-deck-actions > button:disabled,
+.ask-form-deck-previous:disabled {
+  color: var(--seed-color-fg-disabled);
+  cursor: not-allowed;
+}
+.ask-form-mermaid-fallback {
+  display: none;
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--seed-font-size-t3-static);
+  color: var(--text);
+}
+.ask-form-mermaid:has(.mermaid-block-error) .ask-form-mermaid-fallback {
+  display: block;
+}
+
+/* Code block: one filled surface; the header is a darker fill step, no seam. */
+.markdown-code-block {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 12px 0;
+  border: 0;
+  border-radius: var(--seed-radius-r2);
+  overflow: hidden;
+  background: var(--bg-panel);
+  box-shadow: none;
+}
+.markdown-code-header {
+  padding: 6px 12px;
+  background: var(--bg-selected);
+  color: var(--text-muted);
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.markdown-code-lang {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-weight: 650;
+}
+.markdown-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.markdown-code-action {
+  border: 0;
+  border-radius: var(--radius-control);
+  padding: 2px 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.markdown-code-action:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.markdown-code-action:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+.markdown-code-action.is-active {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+.markdown-thinking {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 1px 0 12px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.65;
+  font-style: normal;
+}
+.markdown-thinking-content {
+  min-width: 0;
+  flex: 1;
+}
+.markdown-thinking-body {
+  color: var(--text-muted);
+  font-style: normal;
+}
+.markdown-thinking-body p {
+  margin: 0 0 8px;
+}
+.markdown-thinking-body p:last-child {
+  margin-bottom: 0;
+}
+.markdown-thinking-body strong {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+.markdown-thinking-body em {
+  color: var(--text-muted);
+}
+.markdown-thinking-status,
+.markdown-thinking-error {
+  color: var(--text-dim);
+}
+.markdown-thinking-error {
+  color: var(--danger);
+}
+.markdown-thinking-duration {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.shell-output-preview {
+  margin: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--tool-bg);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  box-shadow: none;
+}
+.shell-output-preview.is-error .shell-command-prompt {
+  color: var(--danger);
+}
+.shell-command-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px 13px 9px;
+  background: color-mix(in srgb, var(--tool-bg) 80%, var(--bg-panel));
+}
+.shell-command-prompt {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: 14px;
+  line-height: 1.55;
+  user-select: none;
+}
+.shell-command-line > span[style] {
+  flex: 1;
+  min-width: 0;
+}
+.shell-command-line code {
+  font-family: var(--font-mono) !important;
+}
+.shell-command-code {
+  flex: 1;
+  min-width: 0;
+  overflow: visible !important;
+}
+.shell-command-code code {
+  font-family: var(--font-mono) !important;
+}
+.shell-local-label {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  border: 0;
+  background: var(--bg-hover);
+  border-radius: var(--radius-control);
+  padding: 1px 5px;
+  color: var(--warning);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.shell-output-panel {
+  padding: 0 0 8px;
+  background: var(--tool-bg);
+}
+.shell-output-divider {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+.shell-output-divider::after {
+  content: none;
+}
+.shell-output-label {
+  flex: 0 0 auto;
+  margin-top: -1px;
+  padding-right: 2px;
+  background: var(--tool-bg);
+}
+.shell-output-body {
+  max-height: 420px;
+  overflow: auto;
+  padding: 8px 13px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.shell-output-line {
+  min-height: 1.55em;
+}
+.shell-output-line.is-success {
+  color: var(--success);
+}
+.shell-output-line.is-warning {
+  color: var(--warning);
+}
+.shell-output-line.is-error {
+  color: var(--danger);
+}
+.shell-output-empty {
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+.todo-checklist-preview {
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-surface);
+  padding: 0 11px 10px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+.todo-checklist-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  max-width: 100%;
+  margin: -9px 0 7px -5px;
+  padding: 0 6px;
+  overflow: hidden;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.2;
+}
+.todo-checklist-icon {
+  flex: 0 0 auto;
+  color: var(--warning);
+}
+.todo-checklist-title {
+  color: var(--warning);
+  font-weight: 700;
+}
+.todo-checklist-count {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.todo-checklist-progress {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.todo-checklist-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.todo-checklist-phase + .todo-checklist-phase {
+  padding-top: 8px;
+}
+.todo-checklist-phase-name {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+.todo-checklist-row {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr);
+  gap: 7px;
+  align-items: start;
+  padding: 2px 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.todo-checklist-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  border: 0;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  border-radius: var(--radius-control);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.todo-checklist-row.is-completed {
+  color: var(--success);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.todo-checklist-row.is-completed .todo-checklist-marker {
+  box-shadow: none;
+  background: var(--success);
+  color: var(--bg);
+}
+/* 버림은 실패가 아니라 의도적으로 접은 항목이다: 빨강 대신 흐린 색으로 둔다. */
+.todo-checklist-row.is-abandoned {
+  color: var(--text-dim);
+  text-decoration: line-through;
+}
+.todo-checklist-row.is-abandoned .todo-checklist-marker {
+  color: var(--text-dim);
+}
+.todo-checklist-row.is-active {
+  color: var(--text);
+}
+.todo-checklist-row.is-active .todo-checklist-marker {
+  color: var(--text);
+}
+.todo-checklist-row.is-blocked .todo-checklist-marker {
+  color: var(--warning);
+}
+.todo-checklist-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.todo-checklist-blocker {
+  color: var(--warning);
+}
+.todo-checklist-readiness {
+  color: var(--text);
+}
+.todo-checklist-readiness.is-waiting {
+  color: var(--text-muted);
+}
+

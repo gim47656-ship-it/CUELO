@@ -446,3 +446,7 @@
 .navRow { display: flex; align-items: center; width: 100%; border: 0; border-radius: var(--radius-control); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .navRow:hover { background: var(--bg-hover); }
 .navRow[aria-current="true"], .navRow[aria-current="page"] { background: var(--bg-selected); }
+
+/* Focus is a fill, never a ring (segmented choices in the display section). */
+.seg > button:focus-visible { outline: none; background: var(--bg-hover); color: var(--text); }
+.seg > button[aria-pressed="true"]:focus-visible { background: var(--seg-on); }

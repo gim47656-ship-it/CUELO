@@ -1,0 +1,479 @@
+/* --- composer -------------------------------------------------------------- */
+/* The dock sits on the centre fill; the composer itself is the panel-filled box
+   (centre/composer 1.31 light, 1.32 dark). No frame, no focus ring: the caret
+   marks focus in a text field. */
+.chat-composer-dock {
+  border: 0;
+  background: var(--bg);
+  box-shadow: none;
+}
+
+/* The agent's request for a response: a filled panel in the conversation column
+   just above the composer, never a sheet over the transcript. */
+.chat-response-surface {
+  display: flex;
+  flex-direction: column;
+  margin-block: var(--seed-dimension-x2);
+  overflow-y: auto;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-subtle);
+}
+
+.chat-response-delivery {
+  margin: 0;
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x3);
+  border: 0;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t4-static);
+}
+
+.chat-response-delivery[data-state="failed"] {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.chat-composer {
+  flex-shrink: 0;
+  padding: 0 16px 8px;
+  background: transparent !important;
+}
+
+/* 「시작할 곳」 on the new-session composer: label, project picker and branch on one quiet row. */
+.composer-start-place {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+  min-inline-size: 0;
+  padding: 0 var(--seed-dimension-x1) var(--seed-dimension-x1_5);
+  color: var(--seed-color-fg-neutral-muted);
+  font-size: var(--seed-font-size-t3-static);
+}
+
+.composer-start-place-label {
+  flex: none;
+  word-break: keep-all;
+}
+
+.composer-start-place-project {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  min-inline-size: 0;
+  block-size: 28px;
+  padding-inline: var(--seed-dimension-x2);
+  border: 0;
+  border-radius: var(--seed-radius-r2);
+  background: var(--bg-subtle);
+  color: var(--seed-color-fg-neutral);
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease-out;
+}
+
+.composer-start-place-project:hover,
+.composer-start-place-project[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.composer-start-place-project > span,
+.composer-start-place-branch > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-start-place-branch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  min-inline-size: 0;
+  /* deslop-ignore-next-line 34 -- a branch name is a git ref; mono keeps it readable as an identifier */
+  font-family: var(--font-mono);
+  font-size: var(--seed-font-size-t2-static);
+}
+
+/* One row: + menu, the text, then send (or steer / follow-up / stop while a run is busy).
+   Height budget: 6px + 32px controls + 6px = 44px. */
+.chat-composer-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-inline-size: 0;
+  padding: 6px;
+  border: 0 !important;
+  border-radius: var(--seed-radius-r2) !important;
+  background: var(--bg-panel) !important;
+  box-shadow: none !important;
+  transition: background 0.15s;
+}
+
+.chat-composer-textarea {
+  flex: 1;
+  align-self: center;
+  min-inline-size: 0;
+  inline-size: 100%;
+  min-block-size: 24px;
+  max-block-size: 200px;
+  padding: 4px 0;
+  overflow: auto;
+  border: none;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.chat-composer-field:focus-within {
+  box-shadow: none !important;
+}
+
+.chat-composer-field.is-bash {
+  background: color-mix(in srgb, var(--metric) 12%, var(--bg-panel)) !important;
+}
+
+.chat-composer-field.is-streaming {
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg-panel)) !important;
+}
+
+.chat-composer-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* one solid control per surface: SEED neutralSolid pair, never a tint fill */
+.chat-composer-send {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  block-size: 32px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition: background 0.15s, color 0.15s;
+  border: 0 !important;
+  border-radius: var(--radius-control) !important;
+  background: var(--seed-color-bg-neutral-inverted) !important;
+  color: var(--seed-color-fg-neutral-inverted) !important;
+  box-shadow: none !important;
+}
+
+.chat-composer-send:hover:not(:disabled) {
+  background: var(--seed-color-bg-neutral-inverted-pressed) !important;
+  color: var(--seed-color-fg-neutral-inverted) !important;
+}
+
+.chat-composer-send:disabled {
+  background: var(--seed-color-bg-disabled) !important;
+  color: var(--seed-color-fg-disabled) !important;
+}
+
+/* composer controls are square controls in the same family, not pills; no frames */
+.composer-chip,
+.composer-icon-button,
+.composer-stream-action {
+  border: 0 !important;
+  border-radius: var(--radius-control) !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  box-shadow: none !important;
+}
+
+/* 아이콘만 있는 컴포저 버튼은 자기 상자를 가진다. 이 클래스 하나로 끝나는 마이크와
+   완료음 버튼은 상자가 없어 아이콘(12px)만큼으로 줄어 손가락이 닿지 않았다. */
+.composer-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+}
+
+.composer-row-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer-voice-status {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  align-self: center;
+}
+
+.composer-voice-status-text {
+  min-inline-size: 0;
+  max-inline-size: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.composer-voice-status-text.is-danger {
+  color: var(--danger);
+}
+
+/* --- + menu: opens upward from the + button ------------------------------------ */
+.composer-plus-menu {
+  position: absolute;
+  inset-block-end: calc(100% + 10px);
+  inset-inline-start: -6px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-inline-size: 280px;
+  max-inline-size: calc(100vw - 32px);
+  padding: 4px;
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-raised);
+  box-shadow: var(--seed-shadow-s2);
+}
+
+.composer-plus-item,
+.composer-plus-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-block-size: 34px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: start;
+}
+
+.composer-plus-item {
+  inline-size: 100%;
+  cursor: pointer;
+}
+
+.composer-plus-item:hover:not(:disabled),
+.composer-plus-item:focus-visible {
+  background: var(--bg-hover);
+}
+
+.composer-plus-item:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
+.composer-plus-item-label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.composer-plus-item-value {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.composer-plus-row-controls,
+.composer-plus-segments {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-plus-segment {
+  min-block-size: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.composer-plus-segment:hover,
+.composer-plus-segment:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.composer-plus-segment[aria-checked="true"] {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* --- status line under the input: one line ------------------------------------ */
+/* Height budget: 4px gap + 24px line. Phone widths drop items by priority: p3 (limits, cache, tok/s) first, then p2
+   (preset, Fast). Elsewhere the model chip shrinks with an ellipsis instead of overflowing. No size containment here:
+   it would make this line the containing block of the model and preset lists, and its overflow would clip them. */
+.composer-status-line {
+  display: flex;
+  align-items: center;
+  column-gap: 12px;
+  min-block-size: 24px;
+  margin-block-start: 4px;
+  padding: 0 6px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: nowrap;
+  word-break: keep-all;
+}
+
+.composer-status-line:not(:has(> :not(.composer-status-spacer))) {
+  display: none;
+}
+
+.composer-status-spacer {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+.composer-status-todo,
+.composer-status-chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  block-size: 24px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.composer-status-todo {
+  flex-shrink: 0;
+  margin-inline-start: -8px;
+  color: var(--text);
+}
+
+.composer-status-todo-marker {
+  color: var(--text-dim);
+}
+
+.composer-status-todo.is-done .composer-status-todo-marker {
+  color: var(--success, var(--accent));
+}
+
+.composer-status-todo:hover,
+.composer-status-todo[aria-expanded="true"],
+.composer-status-chip:hover:not(:disabled),
+.composer-status-chip.is-active {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.composer-status-chip:disabled {
+  cursor: not-allowed;
+}
+
+.composer-status-chip[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .composer-status-p3 {
+    display: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .composer-status-p2 {
+    display: none;
+  }
+}
+
+/* The todo list and work flow, unfolded on request above the input. */
+.composer-todo-panel {
+  margin-block-end: 6px;
+}
+
+@media (max-width: 640px) {
+  .composer-plus-item,
+  .composer-plus-row,
+  .composer-plus-segment {
+    min-block-size: 44px;
+  }
+
+  .composer-status-line {
+    min-block-size: 40px;
+  }
+
+  .composer-status-todo,
+  .composer-status-chip {
+    block-size: 40px;
+  }
+}
+
+.composer-chip:hover:not(:disabled):not(:focus-visible),
+.composer-icon-button:hover:not(:disabled):not(:focus-visible),
+.composer-stream-action:hover:not(:disabled):not(:focus-visible) {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+
+.composer-chip.is-active:not(:focus-visible),
+.composer-icon-button.is-active:not(:focus-visible) {
+  background: var(--bg-selected) !important;
+  color: var(--text) !important;
+  box-shadow: none !important;
+}
+
+.composer-chip.is-danger:not(:focus-visible) {
+  background: var(--danger-soft) !important;
+  color: var(--danger) !important;
+  box-shadow: none !important;
+}
+
+.composer-stream-action:not(:focus-visible) {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+}
+
+.composer-stream-action.is-warning:not(:focus-visible) {
+  background: var(--warning-soft) !important;
+  color: var(--warning) !important;
+}
+
+.composer-stream-action.is-followup:not(:focus-visible) {
+  background: var(--bg-selected) !important;
+  color: var(--text) !important;
+}
+
+.composer-chip:disabled,
+.composer-icon-button:disabled,
+.composer-stream-action:disabled {
+  opacity: 0.48 !important;
+  cursor: not-allowed !important;
+}
+

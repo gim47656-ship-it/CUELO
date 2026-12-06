@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { PwaRegistration } from "@/components/PwaRegistration";
+import { BodyDensity } from "@/components/BodyDensity";
 import { GRAPHITE_BOOTSTRAP } from "@/lib/graphite-theme";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -98,6 +99,7 @@ export default function RootLayout({
       <body translate="no" className="notranslate">
         {children}
         <PwaRegistration />
+        <BodyDensity />
       </body>
     </html>
   );

@@ -1,0 +1,85 @@
+@theme {
+  --color-bg: var(--bg);
+  --color-bg-panel: var(--bg-panel);
+  --color-bg-hover: var(--bg-hover);
+  --color-bg-selected: var(--bg-selected);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-text-dim: var(--text-dim);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-metric: var(--metric);
+  --color-metric-recent: var(--metric-recent);
+  --color-metric-track: var(--metric-track);
+  --color-user-bg: var(--user-bg);
+  --color-assistant-bg: var(--assistant-bg);
+  --color-tool-bg: var(--tool-bg);
+  --color-bg-subtle: var(--bg-subtle);
+  --color-bg-raised: var(--bg-raised);
+  --font-mono-font: var(--font-mono);
+  --text-xs: var(--seed-font-size-t3-static);
+  --text-sm: var(--seed-font-size-t4-static);
+}
+
+/* ---------------------------------------------------------------------------
+   Domain names → SEED semantic tokens
+   ---------------------------------------------------------------------------
+   This block is a mapping, not a palette: every value on the right is a SEED
+   semantic token, so light/dark comes entirely from `data-seed-color-mode` on
+   <html> and there is nothing to keep in sync. The names on the left are the
+   vocabulary this app's components already speak (`var(--bg)`, `var(--text)`,
+   …); they stay so a redesign does not have to rewrite 490 files, and new
+   code should reference `--seed-*` directly.
+
+   Only three variables in this app are not SEED's: `--omp-md-heading`,
+   `--omp-md-link` and `--omp-md-code`, which lib/omp-theme.ts resolves from
+   the active core theme and writes onto <html>.
+   --------------------------------------------------------------------------- */
+:root {
+  --bg: var(--seed-color-bg-layer-default);
+  --bg-panel: var(--seed-color-bg-layer-basement);
+  --bg-hover: var(--seed-color-bg-layer-default-pressed);
+  --bg-selected: var(--seed-color-bg-transparent-selected);
+  --bg-raised: var(--seed-color-bg-layer-fill);
+  --border: var(--seed-color-stroke-neutral-weak);
+  --border-strong: var(--seed-color-stroke-neutral-solid);
+  --text: var(--seed-color-fg-neutral);
+  --text-muted: var(--seed-color-fg-neutral-muted);
+  --text-dim: var(--seed-color-fg-neutral-subtle);
+  /* accent is state ink, not branding: selection spines, tab underlines and
+     focus rings all read as neutral ink so colour stays for meaning only. */
+  --accent: var(--seed-color-fg-neutral);
+  --accent-hover: var(--seed-color-fg-neutral);
+  --user-bg: var(--seed-color-bg-layer-fill);
+  --assistant-bg: var(--seed-color-bg-layer-default);
+  --tool-bg: var(--seed-color-bg-neutral-weak);
+  --bg-subtle: var(--seed-color-bg-neutral-weak-alpha);
+  --success: var(--seed-color-fg-positive);
+  --danger: var(--seed-color-fg-critical);
+  --warning: var(--seed-color-fg-warning);
+  /* gauges: informative carries the normal band, warning the recent slice */
+  --metric: var(--seed-color-fg-informative);
+  --metric-recent: var(--seed-color-fg-warning);
+  --metric-track: var(--seed-color-bg-neutral-weak);
+  /* the brushed-panel bevel is retired; these two remain only so the few
+     shadow declarations that still reference them resolve to SEED strokes */
+  --bevel-light: transparent;
+  --bevel-shade: var(--seed-color-stroke-neutral-subtle);
+  /* 로고 나선의 램프. 앱에서 유일한 브랜드 색이며 라이트 배경에서는 한 단계 진하게 쓴다. */
+  --brand-lamp: #e08c00;
+}
+
+html.dark {
+  /* SEED dark: basement is pure black and the solid stroke is near-white; on a
+     long-read dark UI both halate, so the dark scheme steps each one notch in.
+     Light keeps SEED's defaults. */
+  --bg-panel: var(--seed-color-bg-layer-fill);
+  --border-strong: var(--seed-color-palette-gray-600);
+  --brand-lamp: #f5a524;
+}
+

@@ -1,0 +1,1227 @@
+/* ---------------------------------------------------------------------------
+   통역(translator). 사이드바 「통역」 보기의 안내 패널과 가운데 통역 화면.
+   색은 의미에만 쓴다: 통역 중인 통화 버튼만 accent로 칠하고, 내 말은 오른쪽·상대 말은
+   왼쪽 자리로 가른다. 통역문을 원문보다 크게 써서 화면을 상대에게 보여 줘도 읽힌다.
+   --------------------------------------------------------------------------- */
+.translator-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x3) var(--seed-dimension-x3);
+}
+
+.translator-panel-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  line-height: 1.5;
+}
+
+.translator-panel-open {
+  min-block-size: 40px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 600;
+}
+
+.translator-view {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+  block-size: 100%;
+  background: var(--bg);
+}
+
+.translator-view[hidden] {
+  display: none;
+}
+
+/* 글자 배율. 「가-·가+」가 바꾸고, 대화 칸의 글자 크기는 모두 이 값을 곱한다. */
+.translator-view {
+  --translator-scale: 1;
+}
+
+/* 한국어는 어절 단위로 줄을 바꾼다(「말하/든」처럼 낱말 중간에서 끊지 않는다). 긴 낱말은
+   아래 각 글 칸의 overflow-wrap이 받는다. */
+.translator-view :lang(ko) {
+  word-break: keep-all;
+}
+
+/* 위 규칙은 상속되므로, 화면이 한국어인 동안 일본어, 중국어, 태국어 글에도 걸린다. 띄어쓰기가 없는 이 글은
+   keep-all이면 글자 사이에서 끊지 못해 「今日は本当にしんどいよ」 덩어리 뒤로 「。」만 홀로 내려갔다(11-17 폰).
+   이 언어들은 글자 사이 줄바꿈을 되살리고, 문장부호는 줄 맨 앞에 오지 않게 한다. */
+.translator-view :lang(ja),
+.translator-view :lang(zh),
+.translator-view :lang(th) {
+  word-break: normal;
+  line-break: strict;
+}
+
+.translator-header {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x3);
+}
+
+/* 통역은 셸 맨 위까지 덮으므로(05-shell.css) 노치 아래로 제 머리줄을 내린다. 마주보기는 화면 쪽이 받는다. */
+.translator-view:not([data-face="true"]) > .translator-header {
+  padding-block-start: calc(var(--seed-dimension-x2) + env(safe-area-inset-top, 0px));
+}
+
+/* 맨 윗줄: 뒤로 · 제목(통역 중에는 언어 짝) · 글자 크기와 마주보기. 늘 한 줄이다. */
+.translator-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+  min-inline-size: 0;
+}
+
+
+.translator-icon-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  touch-action: manipulation;
+}
+
+.translator-icon-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.translator-icon-button:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.translator-size-button span {
+  font-weight: 700;
+  line-height: 1;
+}
+
+.translator-size-button span[data-size="down"] {
+  font-size: 13px;
+}
+
+.translator-size-button span[data-size="up"] {
+  font-size: 20px;
+}
+
+/* 통역 중 윗줄 가운데: 지금 언어 짝. 누르면 접어 둔 설정을 펼친다. */
+.translator-pair {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  min-inline-size: 0;
+  min-block-size: 40px;
+  padding: 0 var(--seed-dimension-x2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 600;
+}
+
+.translator-pair-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.translator-pair svg {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  transition: transform 160ms ease-out;
+}
+
+.translator-pair[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.translator-setup {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  max-block-size: min(70dvh, 640px);
+  overflow-y: auto;
+  padding: 16px;
+  border-radius: var(--radius-surface);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-float);
+}
+
+.translator-setup-close { align-self: flex-end; }
+.translator-more { flex: none; }
+.translator-more summary { list-style: none; }
+.translator-more summary::-webkit-details-marker { display: none; }
+.translator-more-menu {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 12px;
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  inline-size: min(330px, calc(100vw - 24px));
+  max-block-size: 72dvh;
+  overflow-y: auto;
+  border-radius: var(--radius-surface);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-float);
+}
+.translator-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 44px;
+  min-inline-size: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+.translator-more-menu button:hover:not(:disabled), .translator-more-menu button:active:not(:disabled) { background: var(--bg-hover); }
+.translator-more-menu button:disabled { opacity: .45; cursor: default; }
+.translator-menu-size { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+
+.translator-languages {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x1_5);
+}
+
+.translator-language {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  color: var(--text-dim);
+  font-size: var(--seed-font-size-t2-static);
+}
+
+.translator-language select {
+  min-block-size: 44px;
+  padding: 0 var(--seed-dimension-x2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--seed-font-size-t3-static);
+}
+
+.translator-swap {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: var(--seed-font-size-t4-static);
+}
+
+.translator-swap:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 분위기·내 성별·내 나이대. 언어 줄 아래를 통째로 쓴다. */
+.translator-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--seed-dimension-x1_5) var(--seed-dimension-x3);
+}
+
+.translator-context .translator-language > span {
+  white-space: nowrap;
+}
+
+.translator-clear {
+  margin-inline-start: auto;
+}
+
+.translator-banner {
+  margin: var(--seed-dimension-x2) var(--seed-dimension-x4) 0;
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x3);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+}
+
+.translator-banner[data-tone="danger"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.translator-voice-status { flex: 0 0 auto; max-block-size: 45dvh; overflow-y: auto; padding: 0 var(--seed-dimension-x4); }
+.translator-enrollment { padding: var(--seed-dimension-x3); background: var(--bg-subtle); border-radius: var(--radius-control); }
+.translator-enrollment h3 { margin: 0 0 var(--seed-dimension-x2); font-size: var(--seed-font-size-t4-static); }
+.translator-enrollment p, .translator-overlap p { margin: 0 0 var(--seed-dimension-x2); overflow-wrap: anywhere; }
+.translator-enrollment-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--seed-dimension-x2); margin-block-start: var(--seed-dimension-x3); }
+.translator-enrollment-actions button, .translator-voice-retry { min-block-size: 44px; padding: 8px 14px; border: 0; border-radius: var(--radius-control); background: var(--bg-hover); color: var(--text); font: inherit; cursor: pointer; }
+.translator-enrollment-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.translator-enrollment-actions button:focus-visible, .translator-voice-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.translator-overlap { padding: var(--seed-dimension-x3); border-radius: var(--radius-control); background: var(--bg-selected); color: var(--text); }
+.translator-voice-retry { color: var(--danger); }
+
+.translator-log {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--seed-dimension-x3);
+  min-block-size: 0;
+  /* 넓은 화면에서도 대화가 한눈에 읽히는 폭(약 860px) 안에 모인다. */
+  padding: var(--seed-dimension-x4) max(var(--seed-dimension-x4), calc((100% - 860px) / 2));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 들은 말과 통역은 한 대화로 흐른다. 같은 사람 쪽으로 이어진 줄은 붙여 한 턴처럼 보인다. */
+.translator-conversation {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+/* 위로 올려 읽는 동안 새 말이 오면 자리를 지키고 이 단추로만 내려간다. */
+.translator-jump {
+  position: absolute;
+  inset-block-end: var(--seed-dimension-x2);
+  inset-inline-start: 50%;
+  min-block-size: 32px;
+  padding: 0 var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  font-size: var(--seed-font-size-t3-static);
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+
+.translator-jump:hover {
+  background: var(--bg-hover);
+}
+
+
+/* 통역 음성이 나올 때 마이크 끄기. 통역 중에도 바로 바뀐다. */
+.translator-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+}
+
+.translator-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  color: var(--text-dim);
+  font-size: var(--seed-font-size-t2-static);
+  cursor: pointer;
+}
+
+.translator-toggle input {
+  inline-size: 18px;
+  block-size: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* 안내는 늘 스위치 아래 한 줄을 쓴다. */
+.translator-options-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+}
+
+.translator-language select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.translator-empty {
+  max-inline-size: 36ch;
+  margin: auto;
+  color: var(--text-dim);
+  font-size: calc(var(--seed-font-size-t4-static) * var(--translator-scale));
+  line-height: 1.6;
+  text-align: center;
+}
+
+.translator-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  flex: none;
+  max-inline-size: min(86%, 640px);
+}
+.translator-entry[data-side="me"] { align-self: flex-end; align-items: flex-end; }
+.translator-entry[data-side="them"] { align-self: flex-start; }
+/* 말한 사람이 바뀌는 첫 말풍선: 간격을 한 번 더 두고 「나」, 「상대」 이름표를 단다. */
+.translator-entry[data-speaker-start="true"]:not(:first-child) { margin-block-start: var(--seed-dimension-x3); }
+.translator-speaker {
+  padding-inline: 4px;
+  color: var(--text-muted);
+  font-size: calc(13px * var(--translator-scale));
+  font-weight: 650;
+  line-height: 1.3;
+}
+.translator-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.translator-bubble {
+  border: 0;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.translator-entry[data-side="me"] .translator-bubble {
+  background: var(--lamp-ink);
+  color: var(--seed-color-palette-static-white);
+  border-end-end-radius: 6px;
+}
+.translator-entry[data-side="them"] .translator-bubble { border-end-start-radius: 6px; }
+.translator-translation {
+  margin: 0;
+  color: inherit;
+  font-size: calc(18px * var(--translator-scale));
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.translator-original {
+  margin: 0;
+  color: inherit;
+  opacity: .76;
+  font-size: calc(14px * var(--translator-scale));
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.translator-original[data-only="true"] { opacity: 1; font-size: calc(18px * var(--translator-scale)); }
+.translator-bubble .translator-reading { margin: 0; color: inherit; opacity: .8; font-size: calc(14px * var(--translator-scale)); line-height: 1.4; overflow-wrap: anywhere; }
+.translator-bubble-controls { max-inline-size: 100%; }
+.translator-bubble-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.translator-bubble-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.translator-bubble-actions button:hover:not(:disabled), .translator-bubble-actions button:active:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.translator-bubble-actions button[aria-pressed="true"] { background: var(--seed-color-bg-neutral-inverted); color: var(--seed-color-fg-neutral-inverted); }
+.translator-bubble-actions button:disabled { opacity: .5; cursor: default; }
+.translator-volume-hint { min-block-size: 2.8em; margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.4; max-inline-size: 340px; }
+.translator-card > .translator-volume-hint { inline-size: 100%; margin-inline: auto; text-align: center; }
+
+/* 숫자·금액·전화번호는 받아쓰기가 틀리기 쉬워 한눈에 확인하도록 옅게 칠한다. 줄 굵기와 색은 그대로 따른다. */
+.translator-number {
+  padding: 0 0.12em;
+  border-radius: var(--seed-radius-r1, 4px);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  font-variant-numeric: tabular-nums;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.translator-pending {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: calc(var(--seed-font-size-t4-static) * var(--translator-scale));
+}
+
+.translator-entry[data-latest="true"] .translator-translation {
+  font-size: calc(26px * var(--translator-scale));
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.translator-dock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+  padding: 8px max(12px, calc((100% - 860px) / 2))
+    calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.translator-dock-row { display: flex; gap: 8px; align-items: stretch; }
+.translator-dock-row .translator-call-button { flex: 1; min-inline-size: 0; min-block-size: 56px; }
+.translator-keyboard { display: grid; place-items: center; inline-size: 56px; min-block-size: 56px; flex: none; border: 0; border-radius: var(--radius-surface); background: var(--bg-subtle); color: var(--text); cursor: pointer; }
+.translator-keyboard:hover, .translator-keyboard:active { background: var(--bg-hover); }
+.translator-keyboard[aria-expanded="true"] { background: var(--bg-selected); }
+
+/* 지금 단계: 색 점과 글이 함께 간다(색만으로 알리지 않는다). */
+.translator-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--seed-dimension-x2);
+  min-block-size: 1.6em;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--seed-font-size-t5-static);
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.translator-status-dot {
+  flex: 0 0 auto;
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.translator-status[data-phase="listening"] .translator-status-dot {
+  background: var(--success);
+  animation: translator-listen 1.4s ease-in-out infinite;
+}
+
+.translator-status[data-phase="translating"] .translator-status-dot {
+  background: var(--seed-color-fg-informative, var(--accent));
+}
+
+.translator-status[data-phase="connecting"] .translator-status-dot,
+.translator-status[data-phase="reconnecting"] .translator-status-dot {
+  background: var(--warning);
+}
+
+.translator-status[data-phase="error"] .translator-status-dot {
+  background: var(--danger);
+}
+
+.translator-call-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--seed-dimension-x2);
+  min-block-size: 72px;
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x4);
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-panel);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--seed-font-size-t5-static);
+  font-weight: 600;
+  touch-action: manipulation;
+}
+
+.translator-call-button[data-compact="true"] {
+  min-block-size: 52px;
+}
+
+/* Before a call, starting it is the screen's one primary: ink fill, focus halo (data-focus-halo). */
+.translator-call-button:not([aria-pressed="true"]):not(:disabled) {
+  background: var(--seed-color-bg-neutral-inverted);
+  color: var(--seed-color-fg-neutral-inverted);
+}
+
+.translator-call-button:not([aria-pressed="true"]):hover:not(:disabled) {
+  background: var(--seed-color-bg-neutral-inverted-pressed);
+}
+
+.translator-call-button[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent) 26%, var(--bg));
+}
+
+.translator-call-button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  font-weight: 700;
+}
+
+.translator-call-button:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
+@keyframes translator-listen { 50% { opacity: 0.35; } }
+
+/* 마주보기: 앱 상단 바와 사이드바까지 덮고 화면 전체를 위아래로 나눈다. 위 칸은 뒤집어
+   맞은편 사람이, 아래 칸은 내가 읽고, 가운데 띠에만 상태와 조작을 둔다. z-index는 사이드바
+   (200·220) 위, 명령 팔레트(270) 아래다. */
+.translator-view[data-face="true"] {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  block-size: auto;
+  padding-block-start: env(safe-area-inset-top, 0px);
+}
+
+.translator-face {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  min-block-size: 0;
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+}
+
+.translator-face-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+  min-block-size: 0;
+  padding: var(--seed-dimension-x4);
+  overflow: hidden;
+}
+
+.translator-face-pane[data-flipped="true"] {
+  transform: rotate(180deg);
+}
+
+.translator-face-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 700;
+}
+
+.translator-face-lines {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--seed-dimension-x3);
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.translator-face-empty {
+  margin: auto;
+  max-inline-size: 30ch;
+  color: var(--text-dim);
+  font-size: calc(var(--seed-font-size-t4-static) * var(--translator-scale));
+  line-height: 1.6;
+  text-align: center;
+}
+
+.translator-face-line {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: calc(var(--seed-font-size-t6-static) * var(--translator-scale));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.translator-face-line[data-side="me"] {
+  text-align: end;
+}
+
+/* 글자로 언어를 가를 수 없는 말(숫자·이름만)은 두 칸 모두에 보이고, 어느 언어로 정해진 것처럼 보이지 않게 표시한다. */
+.translator-face-unknown {
+  display: inline-block;
+  margin-inline-end: var(--seed-dimension-x1_5);
+  padding: 0 var(--seed-dimension-x1_5);
+  background: var(--bg-hover);
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  font-weight: 400;
+  vertical-align: middle;
+}
+
+.translator-face-line[data-latest="true"] {
+  color: var(--text);
+  font-size: calc(var(--seed-font-size-t12-static) * var(--translator-scale));
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+/* 빠른 초안 자막: Codex 통역이 이 자리를 덮어쓸 때까지 흐리게 보인다. 글자 크기는 그대로 둬 덮어쓸 때 자리가 흔들리지 않는다. */
+.translator-face-line[data-draft="true"] {
+  color: var(--text-dim);
+}
+
+.translator-entry[data-draft="true"] .translator-translation {
+  color: var(--text-dim);
+}
+
+.translator-face-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x3);
+  background: var(--bg-panel);
+}
+
+.translator-face-bar .translator-status {
+  font-size: var(--seed-font-size-t4-static);
+}
+
+/* 두 사람 모두 손이 닿게 가운데에 모은다. */
+.translator-face-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--seed-dimension-x2);
+  inline-size: 100%;
+  max-inline-size: 480px;
+}
+
+.translator-face-controls .translator-call-button {
+  flex: 1 1 auto;
+  min-block-size: 48px;
+  padding-inline: var(--seed-dimension-x3);
+  font-size: var(--seed-font-size-t4-static);
+}
+
+.translator-face-exit {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--seed-dimension-x1_5);
+  min-block-size: 48px;
+  padding: 0 var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg);
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--seed-font-size-t3-static);
+  touch-action: manipulation;
+}
+
+.translator-face-exit:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.translator-face-notice {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  text-align: center;
+}
+
+.translator-face-notice[data-tone="danger"] {
+  color: var(--danger);
+}
+
+/* 덮개(자주 쓰는 문장)가 통역 화면 안에 겹칠 자리. 대화 칸 위·마주보기의 자리 지정이 더 구체적이라 그쪽이 이긴다. */
+.translator-view {
+  position: relative;
+}
+
+/* 누르면 보여주기 카드가 뜨는 줄. 모양은 원래 줄 그대로 두고 단추 기본 모양만 걷는다. */
+button.translator-face-line {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+
+/* 보여주기 카드: 한 줄을 화면 가득. 마주보기(260)보다 위, 명령 팔레트(270)보다 아래다. */
+.translator-card {
+  position: fixed;
+  inset: 0;
+  z-index: 265;
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x3);
+  padding: calc(var(--seed-dimension-x4) + env(safe-area-inset-top, 0px)) var(--seed-dimension-x4)
+    calc(var(--seed-dimension-x4) + env(safe-area-inset-bottom, 0px));
+  background: var(--bg);
+}
+
+.translator-card:focus {
+  outline: none;
+}
+
+.translator-card[data-flipped="true"] {
+  transform: rotate(180deg);
+}
+
+.translator-card-box {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.translator-card-box[data-overflow="true"] {
+  align-items: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.translator-card-box[data-overflow="true"] .translator-card-text {
+  overflow-wrap: anywhere;
+}
+
+.translator-card-text {
+  margin: 0;
+  max-inline-size: 100%;
+  color: var(--text);
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  /* 낱말을 쪼개지 않아야 맞춤이 긴 낱말의 가로 넘침을 보고 글자를 줄인다. 가장 작은 글자로도 넘칠 때만 쪼갠다. */
+  overflow-wrap: normal;
+}
+
+.translator-card-text:lang(ko) {
+  word-break: keep-all;
+}
+
+/* 글과 발음을 한 묶음으로 키운다. 맞춤은 이 묶음의 글자 크기를 바꾸고 발음은 그 비율을 따른다. */
+.translator-card-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3em;
+  max-inline-size: 100%;
+}
+
+/* 한글 발음: 외국어 글 아래 작고 흐리게. 읽어 주기와 공유에는 쓰지 않는 보조 글이다. */
+.translator-card-reading {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: max(15px, 0.42em);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.translator-card-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t4-static);
+  text-align: center;
+}
+
+.translator-card-notice {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--seed-font-size-t3-static);
+  text-align: center;
+}
+
+.translator-card-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--seed-dimension-x2);
+  inline-size: 100%;
+  max-inline-size: 560px;
+  margin-inline: auto;
+}
+
+.translator-card-speak,
+.translator-card-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--seed-dimension-x2);
+  min-block-size: 56px;
+  padding: 0 var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-surface);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 600;
+  touch-action: manipulation;
+}
+
+.translator-card-speak {
+  background: var(--seed-color-bg-neutral-inverted);
+  color: var(--seed-color-fg-neutral-inverted);
+}
+
+.translator-card-speak:hover:not(:disabled),
+.translator-card-speak:active:not(:disabled) {
+  background: var(--seed-color-bg-neutral-inverted-pressed);
+  color: var(--seed-color-fg-neutral-inverted);
+}
+
+/* Speaking keeps the same contrasting ink pair; only its label and icon change. */
+.translator-card-speak[aria-pressed="true"] {
+  background: var(--seed-color-bg-neutral-inverted);
+  color: var(--seed-color-fg-neutral-inverted);
+}
+
+.translator-card-speak:disabled {
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
+.translator-card-close {
+  background: var(--bg-panel);
+  color: var(--text);
+}
+
+.translator-card-close:hover {
+  background: var(--bg-hover);
+}
+
+/* 자주 쓰는 문장: 통역 화면을 덮는 목록. 묶음은 간격과 제목 크기로만 나눈다. */
+.translator-phrases {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.translator-phrases-head {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x2) var(--seed-dimension-x2) var(--seed-dimension-x4);
+}
+
+.translator-phrases-head h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--seed-font-size-t5-static);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.translator-phrases-head h2:focus {
+  outline: none;
+}
+
+.translator-phrases-pair {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.translator-phrases-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--seed-dimension-x6);
+  min-block-size: 0;
+  padding: var(--seed-dimension-x2) max(var(--seed-dimension-x4), calc((100% - 860px) / 2))
+    calc(var(--seed-dimension-x6) + env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.translator-phrases-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--seed-dimension-x2) var(--seed-dimension-x3);
+}
+
+.translator-phrases-all {
+  min-block-size: 44px;
+  padding: 0 var(--seed-dimension-x4);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--seed-color-bg-neutral-inverted);
+  color: var(--seed-color-fg-neutral-inverted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--seed-font-size-t4-static);
+  font-weight: 600;
+}
+
+.translator-phrases-all:hover:not(:disabled) {
+  background: var(--seed-color-bg-neutral-inverted-pressed);
+}
+
+.translator-phrases-all:disabled {
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: progress;
+}
+
+.translator-phrases-status,
+.translator-phrases-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+}
+
+.translator-phrase-group h3 {
+  margin: 0 0 var(--seed-dimension-x2);
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  font-weight: 600;
+}
+
+.translator-phrase-group ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.translator-phrase-item {
+  display: flex;
+  align-items: stretch;
+  gap: var(--seed-dimension-x1);
+}
+
+.translator-phrase {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--seed-dimension-x1);
+  min-inline-size: 0;
+  min-block-size: 56px;
+  padding: var(--seed-dimension-x2_5) var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-surface);
+  background: var(--bg-panel);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+  touch-action: manipulation;
+}
+
+.translator-phrase:hover {
+  background: var(--bg-hover);
+}
+
+.translator-phrase-source {
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  overflow-wrap: anywhere;
+}
+
+.translator-phrase-target {
+  color: var(--text);
+  font-size: var(--seed-font-size-t5-static);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.translator-reading {
+  color: var(--text-muted);
+  font-size: var(--seed-font-size-t3-static);
+  line-height: 1.4;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.translator-phrase:not([data-state]) .translator-phrase-target {
+  font-size: calc(var(--seed-font-size-t5-static) * var(--translator-scale));
+}
+
+.translator-phrase[data-state] .translator-phrase-target {
+  color: var(--text-dim);
+  font-size: var(--seed-font-size-t3-static);
+  font-weight: 400;
+}
+
+.translator-phrase[data-state="failed"] .translator-phrase-target {
+  color: var(--danger);
+}
+
+.translator-phrase-delete {
+  min-inline-size: 44px;
+  align-self: center;
+}
+
+.translator-phrase-add {
+  display: flex;
+  gap: var(--seed-dimension-x2);
+  margin-block-start: var(--seed-dimension-x2);
+}
+
+.translator-phrase-add label {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.translator-phrase-add input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 0 var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.translator-phrase-add button {
+  flex: 0 0 auto;
+  min-inline-size: 64px;
+  min-block-size: 44px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.translator-phrase-add button:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .translator-header {
+    padding-inline: var(--seed-dimension-x3);
+  }
+
+  /* 폰에서 누르기 쉬운 44px. */
+  .translator-icon-button,
+  .translator-pair {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  /* 대화가 있을 때 펼친 설정은 화면의 40%까지만 차지하고 그 안에서 스크롤한다. 나머지는
+     통역·원문 칸과 시작 단추가 쓴다. 대화가 없을 때는 설정이 화면의 주인공이라 제한하지 않는다. */
+  .translator-header:has(.translator-pair) .translator-setup {
+    max-block-size: 40dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* 언어 고르기와 마이크 스위치 줄은 한 줄을 통째로 쓴다. */
+  .translator-languages,
+  .translator-options {
+    inline-size: 100%;
+  }
+
+  /* 폰에서는 세 칸을 같은 폭으로 나누고 라벨을 선택칸 위에 둔다. 옆에 두면 라벨이 글자마다 꺾인다. */
+  .translator-context {
+    display: grid;
+    inline-size: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .translator-context .translator-language {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
+
+  .translator-language {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+
+  /* iOS Safari는 16px보다 작은 입력칸에 초점이 가면 화면을 확대한다. */
+  .translator-language select {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    min-block-size: 44px;
+    font-size: 16px;
+  }
+
+  .translator-swap {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  .translator-clear {
+    min-block-size: 44px;
+  }
+
+
+  /* 시작 전에는 크게, 통역 중에는 대화 칸에 자리를 내준다. */
+  .translator-call-button {
+    min-block-size: 80px;
+  }
+
+  .translator-call-button[data-compact="true"] {
+    min-block-size: 56px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .translator-status[data-phase="listening"] .translator-status-dot {
+    animation: none;
+  }
+
+  .translator-pair svg {
+    transition: none;
+  }
+}
+
