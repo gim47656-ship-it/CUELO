@@ -257,6 +257,19 @@ test("the first concurrent failure stops the other checks and is the failure rep
   expect(gone((await marker(f.scratch, "held"))[1])).toBe(true);
 });
 
+test("a check that fails beside others passes when it runs once more alone", async () => {
+  const f = await fixture();
+  // Fails the first time only, like a timing test on a loaded PC; the second, solo run passes.
+  const once = `const fs = require('node:fs'), p = require('node:path').join(process.argv[1], 'flaky-ran');
+if (!fs.existsSync(p)) { fs.writeFileSync(p, '1'); process.exit(4); }`;
+  await f.config([
+    { name: "flaky", paths: ["src/"], timeoutSeconds: 20, command: bun(once, f.scratch) },
+    { name: "steady", paths: ["src/"], timeoutSeconds: 20, command: bun("") },
+  ]);
+  const result = await f.run({ concurrency: 2 });
+  expect(result?.checks.map(({ name, reused }) => [name, reused])).toEqual([["flaky", false], ["steady", false]]);
+});
+
 test("an abort stops every concurrent check", async () => {
   const f = await fixture();
   await f.config([meet(f.scratch, "one", ["src/"], "hold"), meet(f.scratch, "two", ["src/"], "hold")]);

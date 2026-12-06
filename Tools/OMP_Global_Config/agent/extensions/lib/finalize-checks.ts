@@ -835,13 +835,13 @@ async function runSelectedChecks(
     }
     return { check, index, prior, key, ledgerFile };
   };
-  const execute = async (planned: Planned, signal?: AbortSignal): Promise<Ran> => {
+  const execute = async (planned: Planned, signal?: AbortSignal, attempt = ""): Promise<Ran> => {
     logDir ??= (async () => {
       const parent = resolve(options.sessionManager?.getArtifactManager().dir ?? join(agentDir, "artifacts"), "finalize-checks");
       await mkdir(parent, { recursive: true, mode: 0o700 });
       return mkdtemp(join(parent, "run-"));
     })();
-    const log = join(await logDir, `${planned.index + 1}.log`);
+    const log = join(await logDir, `${planned.index + 1}${attempt}.log`);
     const handle = await open(log, "wx+", 0o600);
     const started = performance.now();
     let failure: CommandFailure | undefined;
@@ -914,8 +914,8 @@ async function runSelectedChecks(
     options.signal?.addEventListener("abort", forward, { once: true });
     if (options.signal?.aborted) forward();
     let ran: Ran[];
+    let next = 0;
     try {
-      let next = 0;
       const done: Ran[] = [];
       const workers = await Promise.allSettled(Array.from({ length: Math.min(width, pending.length) }, async () => {
         while (next < pending.length && !stop.signal.aborted) {
@@ -934,6 +934,21 @@ async function runSelectedChecks(
       ran = done.sort((a, b) => a.index - b.index);
     } finally {
       options.signal?.removeEventListener("abort", forward);
+    }
+    // A check that failed beside others runs once more alone, then the checks it cancelled or never started run one by one.
+    // On a loaded PC, timing tests failed under concurrency and passed alone (2026-12-06: four runs, a different test each time).
+    // One that fails again alone still refuses publication.
+    if (!options.signal?.aborted && ran.some((entry) => entry.failure)) {
+      const isCancelled = (entry: Planned) => "failure" in entry && (entry as Ran).failure?.reason === "was cancelled";
+      const redo = [...ran.filter((entry) => entry.failure), ...pending.slice(next)]
+        .sort((a, b) => Number(isCancelled(a)) - Number(isCancelled(b)) || a.index - b.index);
+      const again: Ran[] = [];
+      for (const entry of redo) {
+        const result = await execute(entry, options.signal, "-alone");
+        again.push(result);
+        if (result.failure) break;
+      }
+      ran = [...ran.filter((entry) => !entry.failure), ...again].sort((a, b) => a.index - b.index);
     }
     // Report the check that failed, not the ones it cancelled.
     const cancelled = (entry: Ran) => entry.failure?.reason === "was cancelled" && !options.signal?.aborted;
