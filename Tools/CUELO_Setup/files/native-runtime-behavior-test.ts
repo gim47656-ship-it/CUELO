@@ -34,17 +34,23 @@ const CORE = resolveCore();
 // SDK는 첫 프로필 아래에 프로세스 전역 저장소를 연다. 사용자 HOME을 건드리지 않도록 임시 HOME으로 자신을
 // 다시 띄우고, 끝나면 OS가 핸들을 놓은 뒤 부모가 그 트리를 지운다(Windows 파일 잠금).
 const WORKER = "--behavior-worker";
+// worker는 보통 몇 초 안에 끝난다. 세션 생성이나 dispose가 멈추면 CI를 붙잡지 말고 실패로 끝낸다(12-06 run 47622105633).
+const WORKER_TIMEOUT_MS = 120_000;
 if (!process.argv.includes(WORKER)) {
 	const root = mkdtempSync(join(tmpdir(), "cuelo-native-behavior-"));
 	let exitCode = 1;
 	try {
 		const home = join(root, "home");
 		mkdirSync(home);
-		exitCode = Bun.spawnSync([process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2), WORKER, root], {
+		const result = Bun.spawnSync([process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2), WORKER, root], {
 			env: { ...process.env, HOME: home, USERPROFILE: home, OMP_CORE_PATCH_TARGET: join(CORE, "..") },
 			stdout: "inherit",
 			stderr: "inherit",
-		}).exitCode;
+			timeout: WORKER_TIMEOUT_MS,
+			killSignal: "SIGKILL",
+		});
+		if (result.exitedDueToTimeout) console.error(`behavior worker가 ${WORKER_TIMEOUT_MS / 1_000}초 안에 끝나지 않아 종료했다`);
+		exitCode = result.exitCode ?? 1;
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

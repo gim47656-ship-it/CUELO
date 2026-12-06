@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { setMaxListeners } from "node:events";
 import { constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
@@ -337,6 +338,54 @@ async function installDependencies(env, signal, installCache) {
   await run(["bun", "install", "--frozen-lockfile", "--backend=copyfile"], root, installEnv, signal);
 }
 
+let sourcePrepared = false;
+
+/**
+ * Installs dependencies and runs prepare:source once. git_finalize runs its checks concurrently in one checkout and names the
+ * run in OMP_FINALIZE_RUN_ID; a second install or SDK patch while another suite reads node_modules would race it. The first
+ * suite of the run takes a lock file scoped to the run, prepares and stamps node_modules; the others wait and reuse it. The
+ * holder removes the lock even when it fails, and the runner stops every sibling on any failure, so nobody waits on a lost
+ * holder. Without a run id (a direct run or CI) nothing runs beside this process and it prepares as before.
+ */
+async function prepareSource(env, signal, installCache, runId) {
+  if (sourcePrepared) return;
+  const prepare = async () => {
+    await installDependencies(env, signal, installCache);
+    await run(["bun", "run", "prepare:source"], root, env, signal);
+  };
+  if (!runId) await prepare();
+  else {
+    const stamp = join(root, "node_modules", ".cuelo-ci-local-prepared");
+    const lock = join(tmpdir(), `cuelo-ci-local-${createHash("sha256").update(`${root}\0${runId}`).digest("hex").slice(0, 16)}.lock`);
+    const stamped = () => existsSync(stamp) && readFileSync(stamp, "utf8") === runId;
+    for (;;) {
+      signal.throwIfAborted();
+      if (stamped()) {
+        console.log("Reusing the dependencies this finalize run already installed and prepared");
+        break;
+      }
+      try {
+        closeSync(openSync(lock, "wx"));
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        await new Promise((done) => setTimeout(done, 100));
+        continue;
+      }
+      try {
+        if (!stamped()) {
+          await prepare();
+          mkdirSync(dirname(stamp), { recursive: true });
+          writeFileSync(stamp, runId);
+        }
+      } finally {
+        rmSync(lock, { force: true });
+      }
+      break;
+    }
+  }
+  sourcePrepared = true;
+}
+
 /** `tar -t --quoting-style=escape` output as raw (latin1) names: C escapes and octal bytes decoded, one name per line. */
 export function archiveNames(listing) {
   const letters = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, '"': 34 };
@@ -469,7 +518,7 @@ export function evalsPlan(files, privateCheckout) {
 }
 
 // ci.yml private-file job steps that have no other local counterpart (all under a minute).
-async function runPrivateFiles(env, signal, installCache) {
+async function runPrivateFiles(env, signal, installCache, runId) {
   await run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal);
   const plan = evalsPlan(globSync("evals/*.test.mjs", { cwd: harness }).sort(), existsSync(join(root, ".publicignore")));
   if (plan.action === "fail") throw new Error(plan.message);
@@ -478,7 +527,7 @@ async function runPrivateFiles(env, signal, installCache) {
   await run([process.execPath, "--test", ".github/scripts/ci-eval-scope.test.mjs", ".github/scripts/ci-scope.test.mjs", ".github/scripts/pre-push-scan.test.mjs", ".github/scripts/public-scan-suite.test.mjs"], root, env, signal);
   if (existsSync(join(root, ".publicignore"))) {
     // finalize-selection.test.ts imports the finalize runner, which needs installed dependencies (a publication candidate has none).
-    await installDependencies(env, signal, installCache);
+    await prepareSource(env, signal, installCache, runId);
     await run(["bun", "test", "./.github/scripts/ci-paths.test.mjs", "./.github/scripts/paths-filter.test.ts", "./.github/scripts/finalize-selection.test.ts"], root, env, signal);
   } else console.log("skipped: .publicignore absent (public mirror): push path filter tests");
 }
@@ -490,7 +539,7 @@ async function main(args) {
     return;
   }
   // Consume CI controls here, but do not expose the invoking harness profile to project commands.
-  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache, CUELO_CI_SHARD: shardSpec } = process.env;
+  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache, OMP_FINALIZE_RUN_ID: runId, CUELO_CI_SHARD: shardSpec } = process.env;
   const shard = parseShard(shardSpec);
   if (shard && (selected.length !== 1 || !["harness-extensions", "harness-core"].includes(selected[0]))) {
     throw new Error(`CUELO_CI_SHARD splits exactly one of harness-extensions or harness-core, not: ${selected.join(" ")}`);
@@ -508,7 +557,6 @@ async function main(args) {
   const signals = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"];
   const handlers = signals.map((name) => [name, () => stop(name)]);
   for (const [name, handler] of handlers) process.on(name, handler);
-  let sourcePrepared = false;
   let preparedHarness;
   let harnessPreparationError;
   try {
@@ -523,17 +571,13 @@ async function main(args) {
           continue;
         }
         if (suite === "public-scan" || suite === "private-files") {
-          await (suite === "public-scan" ? runPublicScan(env, signal) : runPrivateFiles(env, signal, installCache));
+          await (suite === "public-scan" ? runPublicScan(env, signal) : runPrivateFiles(env, signal, installCache, runId));
           console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
           continue;
         }
         // Mirror condition (public CI has one commit): fail fast, before the install, on a core test that needs private history.
         if (suite === "harness-core") await run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal);
-        if (!sourcePrepared) {
-          await installDependencies(env, signal, installCache);
-          await run(["bun", "run", "prepare:source"], root, env, signal);
-          sourcePrepared = true;
-        }
+        await prepareSource(env, signal, installCache, runId);
         if (suite === "app") await runApp(env, signal);
         else {
           if (harnessPreparationError) throw harnessPreparationError;

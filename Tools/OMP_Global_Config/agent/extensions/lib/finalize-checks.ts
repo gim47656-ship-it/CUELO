@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CustomToolContext } from "@oh-my-pi/pi-coding-agent";
 import { Process } from "@oh-my-pi/pi-natives";
@@ -10,7 +10,7 @@ import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { spawnExec, type Exec } from "./cross-review";
 import { windowsPathToPosix } from "../../tools/git-finalizer/wsl-git";
 import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
-import { candidateCommit, candidatePolicyChange, planRemoteChecks, RemoteChecksFailed, RemoteUnavailable, startRemoteVerification,
+import { candidateCommit, candidatePolicyChange, LOCAL_CHECK_CORES, planRemoteChecks, RemoteChecksFailed, RemoteUnavailable, startRemoteVerification,
   type RemoteHandle, type RemoteRun } from "./finalize-remote";
 
 export const FINALIZE_CHECKS_CONFIG = ".finalize-checks.json";
@@ -53,6 +53,8 @@ type Options = {
   onProgress?: (text: string) => void;
   /** Remote run polling interval (tests shorten it). */
   remotePollMs?: number;
+  /** Checks run at once. Defaults to all of them on a PC with LOCAL_CHECK_CORES or more cores (finalize-remote.ts), else one. */
+  concurrency?: number;
 };
 
 function objectWithKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -800,14 +802,20 @@ async function runSelectedChecks(
     env.PWD = cwd;
   }
   const runtimeFingerprint = runtimeFingerprints(cwd, env, options.signal);
+  // Fresh per run and outside the environment key, so ledger passes stay reusable. ci-local installs and prepares the shared
+  // checkout once per run under this value, so concurrent checks neither repeat nor race that install.
+  env.OMP_FINALIZE_RUN_ID = randomUUID();
+  const width = Math.min(selected.length, Math.max(1, options.concurrency ?? (availableParallelism() >= LOCAL_CHECK_CORES ? selected.length : 1)));
   const results: CheckResult[] = [];
   const seenNames = new Set<string>();
   const verified: { check: Check; fingerprint: string }[] = [];
   let ranAfterVerification = false;
-  let logDir: string | undefined;
+  let logDir: Promise<string> | undefined;
   // One cache for every snapshot of this run: unchanged files are read once, any write gives a new ctime and a fresh read.
   const hashes: HashCache = new Map();
-  for (const check of selected) {
+  type Planned = { check: Check; index: number; prior?: Snapshot; key?: string; ledgerFile: string };
+  type Ran = Planned & { failure?: CommandFailure; tail: string; seconds: number; log: string };
+  const plan = async (check: Check, index: number): Promise<Planned | undefined> => {
     options.signal?.throwIfAborted();
     const [prior, runtime] = await Promise.all([
       fingerprint(cwd, files, check.paths, git, options.signal, options.publicationCandidate, true, hashes),
@@ -821,23 +829,25 @@ async function runSelectedChecks(
     const key = prior?.receiptHash && runtime && !env.NODE_PATH ? createHash("sha256")
       .update(JSON.stringify([5, envKey, runtime, check, !!options.publicationCandidate, candidateTree ?? null, prior.receiptHash])).digest("hex") : undefined;
     if (key && await readFile(ledgerFile, "utf8").catch(() => undefined) === key) {
-      results.push({ name: check.name, seconds: 0, reused: true });
+      results[index] = { name: check.name, seconds: 0, reused: true };
       verified.push({ check, fingerprint: prior!.hash });
-      continue;
+      return undefined;
     }
-
-    if (!logDir) {
+    return { check, index, prior, key, ledgerFile };
+  };
+  const execute = async (planned: Planned, signal?: AbortSignal): Promise<Ran> => {
+    logDir ??= (async () => {
       const parent = resolve(options.sessionManager?.getArtifactManager().dir ?? join(agentDir, "artifacts"), "finalize-checks");
       await mkdir(parent, { recursive: true, mode: 0o700 });
-      logDir = await mkdtemp(join(parent, "run-"));
-    }
-    const log = join(logDir, `${results.length + 1}.log`);
+      return mkdtemp(join(parent, "run-"));
+    })();
+    const log = join(await logDir, `${planned.index + 1}.log`);
     const handle = await open(log, "wx+", 0o600);
     const started = performance.now();
     let failure: CommandFailure | undefined;
     let tail = "";
     try {
-      failure = await runCommand(check, cwd, env, handle.fd, options.signal)
+      failure = await runCommand(planned.check, cwd, env, handle.fd, signal)
         .catch((error: Error) => ({ reason: `could not start: ${error.message}`, refused: false }));
       if (failure) {
         const size = (await handle.stat()).size;
@@ -848,7 +858,9 @@ async function runSelectedChecks(
     } finally {
       await handle.close();
     }
-    const seconds = Math.round(performance.now() - started) / 1_000;
+    return { ...planned, failure, tail, log, seconds: Math.round(performance.now() - started) / 1_000 };
+  };
+  const settle = async ({ check, index, prior, key, ledgerFile, failure, tail, seconds, log }: Ran, concurrent: boolean) => {
     if (!failure || failure.refused) options.signal?.throwIfAborted();
     const after = !failure || (failure.refused && !candidateTree)
       ? await fingerprint(cwd, files, check.paths, git, options.signal, options.publicationCandidate, !failure && Boolean(key), hashes)
@@ -865,12 +877,16 @@ async function runSelectedChecks(
       }
       throw new Error(detail);
     }
-    results.push({ name: check.name, seconds, reused: false });
+    results[index] = { name: check.name, seconds, reused: false };
     ranAfterVerification = verified.length > 0;
     if (options.publicationCandidate && (!prior || !after)) throw new Error("Could not verify that the publication candidate was unchanged.");
     if (options.publicationCandidate && changed) {
       if (candidateTree && prior?.sourceComplete && after?.sourceComplete) throw new FinalizeChecksRefusal(changedDetail);
       throw new Error(changedDetail);
+    }
+    // A check running beside others cannot tell its own writes from theirs, so it may have read inputs mid-change.
+    if (concurrent && prior?.hash !== after?.hash) {
+      throw new Error(`${check.name}'s working-tree inputs changed while the checks ran concurrently. Call the publication tool again when the inputs are stable.`);
     }
     if (after) verified.push({ check, fingerprint: after.hash });
     if (key && after?.receiptHash === prior?.receiptHash) {
@@ -879,6 +895,51 @@ async function runSelectedChecks(
         await writeFile(ledgerFile, key, { mode: 0o600 });
       } catch { /* An unwritable cache must not turn a successful check into a failed one. */ }
     }
+  };
+  if (width === 1) {
+    for (const [index, check] of selected.entries()) {
+      const planned = await plan(check, index);
+      if (planned) await settle(await execute(planned, options.signal), false);
+    }
+  } else {
+    // Every snapshot is taken before any check starts, so no check's writes reach another check's starting state.
+    const pending: Planned[] = [];
+    for (const [index, check] of selected.entries()) {
+      const planned = await plan(check, index);
+      if (planned) pending.push(planned);
+    }
+    // The first failure stops the other checks: publication is refused either way, and they would only hold the PC.
+    const stop = new AbortController();
+    const forward = () => stop.abort(options.signal?.reason);
+    options.signal?.addEventListener("abort", forward, { once: true });
+    if (options.signal?.aborted) forward();
+    let ran: Ran[];
+    try {
+      let next = 0;
+      const done: Ran[] = [];
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(width, pending.length) }, async () => {
+        while (next < pending.length && !stop.signal.aborted) {
+          try {
+            const result = await execute(pending[next++], stop.signal);
+            done.push(result);
+            if (result.failure) stop.abort();
+          } catch (error) {
+            stop.abort();
+            throw error;
+          }
+        }
+      }));
+      const broken = workers.find((worker) => worker.status === "rejected");
+      if (broken) throw broken.reason;
+      ran = done.sort((a, b) => a.index - b.index);
+    } finally {
+      options.signal?.removeEventListener("abort", forward);
+    }
+    // Report the check that failed, not the ones it cancelled.
+    const cancelled = (entry: Ran) => entry.failure?.reason === "was cancelled" && !options.signal?.aborted;
+    const failed = ran.find((entry) => entry.failure && !cancelled(entry));
+    if (failed) await settle(failed, true);
+    for (const entry of ran) await settle(entry, ran.length > 1);
   }
   // Subsequent checks can touch inputs of earlier checks. Do not publish based on a stale pass.
   if (ranAfterVerification) {

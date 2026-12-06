@@ -5794,6 +5794,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     }), skippedInputs), ...(slot?.next === "verify" && blockingLeft
       ? ["For one final fixes-only verification, pass verifyFixes:true, previousReviewId and proposed resolutions after the declared check passes."] : []), ...(!stop ? retryTimes : []),
     ...(passable && rerunNeeded ? ["The fixes-only reviewer confirmed no defect; unresolved verdicts mean insufficient evidence and do not block. Run a declared check again in bash now (exit 0, after this round), then resolve with the same resolutions; resolve still requires each fix's changed code file."] : []),
+    ...(verifyFixes && passable ? ["Resolve each submitted finding with its submitted status and evidence text copied unchanged: the reviewer judged that text, and resolve refuses an edited one."] : []),
     ...(previous && !probeRound && verdicts.length ? [`Earlier-finding verdicts: ${(["withdrawn", "confirmed", "unresolved"] as const).map((kind) => `${kind} ${verdicts.filter(({ verdict }) => verdict === kind).map(({ id }) => id).join(", ") || "none"}`).join("; ")}. A withdrawal stands while that finding's files, the code related to them, the bound inputs and the criteria stay unchanged; a confirmed finding needs a fix the reviewer then sees.`] : []),
     ...(alreadyVerified.length ? [`NOTE: ${alreadyVerified.join(", ")} already carry the owning reviewer's withdrawal on the current content and were not sent again; resolve them with the same dispositions.`] : []),
     ...(duplicates.length ? [`NOTE: possible duplicate finding(s) ${duplicates.join(", ")} (id=earlier finding). A shared fix may address both; submit evidence for each id.`] : []),
@@ -6135,8 +6136,9 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
     let verifiedClosure = false;
     let unverified = false;
     if (submitted && roundStands(verificationIndex, finding) && !(status === "refuted" && hasWithdrawal && withdrawal > verificationIndex && confirmation !== undefined)) {
+      // 12-05: 4 of 11 refused fix resolves had rewritten the submitted text; the next call copied it back and got past this check.
       if (!submissionMatches(submitted, status, evidence))
-        return "Resolve with the disposition and evidence submitted to the fixes-only reviewer.";
+        return `Resolve with the disposition and evidence submitted to the fixes-only reviewer in ${verification!.reviewId}, copied unchanged (the reviewer judged that text): status ${submitted.status}, evidence ${JSON.stringify(submitted.evidence)}.`;
       const judgments = verification!.verdicts?.filter((item) => item.id === id) ?? [];
       if (!judgments.length || judgments.some(({ verdict }) => verdict !== "withdrawn" && verdict !== "unresolved"))
         return "The fixes-only reviewer did not verify this resolution on the current code and inputs.";

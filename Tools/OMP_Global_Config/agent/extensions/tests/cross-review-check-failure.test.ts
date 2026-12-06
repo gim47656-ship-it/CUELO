@@ -409,6 +409,28 @@ test("fixes-only verification accepts a fix for a finding whose owner gave a sco
   expect(outcome).toBe("ran");
 });
 
+// 12-05 xr-20261205170641-d1248c: the reviewer withdrew on the submitted text, resolve got a rewritten one and was refused
+// without the text it wanted; the next call copied the submission back and passed.
+test("a resolve that rewrites the fixes-only submission is refused with the submitted text, which then closes the finding", async () => {
+  const { r, deps, args, answerWith, runs, scoped, baselineEvidence } = scopedChain(1, "needs-run");
+  const review = await runReview(args, deps, signal);
+  answerWith({ findings: [], verdicts: [{ id: "R1-OAI-1", verdict: "preexisting", why: "Same failure at baseline" }] });
+  const probe = await runReview({ ...args, previousReviewId: review.reviewId, sessionRuns: runs(), probeResults: [scoped(baselineEvidence())] }, deps, signal);
+  r.put("a.ts", SIX.replace("l1 = 1", "l1 = 10").replace("l6 = 6", "l6 = 60"));
+  answerWith({ findings: [] });
+  const delta = await runReview({ files: args.files, authors: args.authors, acceptance: args.acceptance, previousReviewId: probe.reviewId }, deps, signal);
+  answerWith({ findings: [], verdicts: [{ id: "R1-OAI-1", verdict: "withdrawn", why: "The echo-key test checks both representations." }] });
+  const submitted = "unmaskIdentity now restores object keys too (a.ts line 1). New test 'a structured answer keyed by the masked sentence gets the sentence back in its keys' asserts json key is the sentence. Declared check: 135 pass.";
+  const verified = await runReview({ files: args.files, authors: args.authors, acceptance: args.acceptance, previousReviewId: delta.reviewId, verifyFixes: true,
+    resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: submitted }], sessionRuns: [r.run(0, 30)] }, deps, signal);
+  expect(verified.nextStep).toContain("submitted status and evidence text copied unchanged");
+  const rewritten = `Keys restored by unmaskIdentity (a.ts:1); reviewer withdrew in ${verified.reviewId}; declared check 135/135 after last edit.`;
+  const refused = await runResolve({ reviewId: verified.reviewId, resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: rewritten }], sessionRuns: [r.run(0, 40)] }, r.deps);
+  expect(refused).toMatchObject({ pass: false, rejected: [{ id: "R1-OAI-1", reason: expect.stringContaining(`status fixed, evidence ${JSON.stringify(submitted)}`) }] });
+  expect(await runResolve({ reviewId: verified.reviewId, resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: submitted }], sessionRuns: [r.run(0, 50)] }, r.deps))
+    .toMatchObject({ pass: true, open: [] });
+});
+
 test.skipIf(process.platform !== "linux")("current blobs refuse a regular file off Linux without opening it, and still hash a link by its bytes", async () => {
   const r = repo();
   writeFileSync(join(r.cwd, "plain.ts"), "x\n");

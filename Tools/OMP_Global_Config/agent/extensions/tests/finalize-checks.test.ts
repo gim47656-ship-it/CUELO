@@ -43,8 +43,9 @@ async function fixture() {
   return {
     scratch, root, configPath, sessionManager, git,
     config: (checks: unknown[]) => writeFile(configPath, JSON.stringify({ version: 1, checks })),
-    run: (options: Partial<Pick<Parameters<typeof runFinalizeChecks>[0], "files" | "waiver" | "authorizeWaiver" | "publicationCandidate" | "configBase" | "configHead" | "signal" | "git" | "exec">> = {}) =>
-      runFinalizeChecks({ root, ledgerDir, files: ["src/main.txt"], ...options, sessionManager: sessionManager as never }),
+    // Serial unless a case asks otherwise: most cases assert execution order or a later check's writes.
+    run: (options: Partial<Pick<Parameters<typeof runFinalizeChecks>[0], "files" | "waiver" | "authorizeWaiver" | "publicationCandidate" | "configBase" | "configHead" | "signal" | "git" | "exec" | "concurrency">> = {}) =>
+      runFinalizeChecks({ root, ledgerDir, files: ["src/main.txt"], concurrency: 1, ...options, sessionManager: sessionManager as never }),
   };
 }
 
@@ -210,6 +211,73 @@ test("cleans up the candidate after abort and retains the check's log", async ()
   } finally {
     watcher.close();
   }
+});
+
+// Checks that meet through marker files in a shared directory: `meet` writes the marker `me` (the run id and pid), then on
+// marker `wait` writes `src/main.txt` when told to, marks `<me>-done` and exits with `code`; `hold` never exits by itself.
+const meeting = `const fs = require('node:fs'), path = require('node:path');
+const [dir, me, wait, code, write] = process.argv.slice(1);
+fs.writeFileSync(path.join(dir, me), JSON.stringify([process.env.OMP_FINALIZE_RUN_ID, process.pid]));
+if (wait === 'hold') setInterval(() => {}, 60_000);
+else {
+  let done = false;
+  const go = () => {
+    if (done || !fs.existsSync(path.join(dir, wait))) return;
+    done = true;
+    if (write) fs.writeFileSync('src/main.txt', 'changed by ' + me);
+    fs.writeFileSync(path.join(dir, me + '-done'), '');
+    process.exit(Number(code));
+  };
+  fs.watch(dir, go);
+  go();
+}`;
+const meet = (dir: string, name: string, paths: string[], wait: string, code = 0, write = false) =>
+  ({ name, paths, timeoutSeconds: 20, command: bun(meeting, dir, name, wait, String(code), write ? "write" : "") });
+const marker = async (dir: string, name: string) => JSON.parse(await readFile(join(dir, name), "utf8")) as [string, number];
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+test("concurrent checks run together under one run id, keep their order and reuse their passes", async () => {
+  const f = await fixture();
+  // Each check exits only after the other started, so a serial run would time out.
+  await f.config([meet(f.scratch, "a", ["src/"], "b"), meet(f.scratch, "b", ["src/"], "a")]);
+  const result = await f.run({ concurrency: 2 });
+  expect(result?.checks.map(({ name, reused }) => [name, reused])).toEqual([["a", false], ["b", false]]);
+  const [[runA], [runB]] = await Promise.all([marker(f.scratch, "a"), marker(f.scratch, "b")]);
+  expect(runA).toMatch(/^[0-9a-f-]{36}$/);
+  expect(runB).toBe(runA);
+  expect((await f.run({ concurrency: 2 }))?.checks.map(({ reused }) => reused)).toEqual([true, true]);
+});
+
+test("the first concurrent failure stops the other checks and is the failure reported", async () => {
+  const f = await fixture();
+  await f.config([meet(f.scratch, "held", ["src/"], "hold"), meet(f.scratch, "failing", ["src/"], "held", 3)]);
+  const error = await f.run({ concurrency: 2 }).catch((caught: Error) => caught);
+  expect(String(error)).toMatch(/failing exited 3/);
+  expect(String(error)).not.toMatch(/held was cancelled/);
+  expect(gone((await marker(f.scratch, "held"))[1])).toBe(true);
+});
+
+test("an abort stops every concurrent check", async () => {
+  const f = await fixture();
+  await f.config([meet(f.scratch, "one", ["src/"], "hold"), meet(f.scratch, "two", ["src/"], "hold")]);
+  const controller = new AbortController();
+  const watcher = watch(f.scratch, () => {
+    if (existsSync(join(f.scratch, "one")) && existsSync(join(f.scratch, "two"))) controller.abort();
+  });
+  try {
+    await expect(f.run({ concurrency: 2, signal: controller.signal })).rejects.toThrow(/one was cancelled/);
+  } finally {
+    watcher.close();
+  }
+  for (const name of ["one", "two"]) expect(gone((await marker(f.scratch, name))[1])).toBe(true);
+});
+
+test("a concurrent check that changes another check's inputs fails the run", async () => {
+  const f = await fixture();
+  await f.config([meet(f.scratch, "writer", ["peer.txt"], "reader", 0, true), meet(f.scratch, "reader", ["src/"], "writer-done")]);
+  // The snapshot covers the publication files too, so the writer is refused as well; the first in config order is reported.
+  await expect(f.run({ concurrency: 2, files: ["src/main.txt", "peer.txt"] }))
+    .rejects.toThrow("writer's working-tree inputs changed while the checks ran concurrently");
 });
 
 test("rejects an unrequested config change, including deletion or an empty check list", async () => {

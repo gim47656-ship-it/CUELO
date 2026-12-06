@@ -72,18 +72,21 @@ test("ci.yml parses; its private job installs before the runner-importing test a
   expect(nodeTests.length).toBe(1);
 });
 
-test("private-files and the shared install use the same helper and cache variable", () => {
+test("private-files and the shared install use the same once-per-run helper and cache variable", () => {
   const local = readFileSync(join(root, "bin/ci-local.mjs"), "utf8");
   const body = local.slice(local.indexOf("async function runPrivateFiles"), local.indexOf("async function main"));
-  const install = body.indexOf("installDependencies(env, signal, installCache)");
+  const install = body.indexOf("prepareSource(env, signal, installCache, runId)");
   expect(install).toBeGreaterThan(-1);
   expect(body.indexOf('"./.github/scripts/finalize-selection.test.ts"')).toBeGreaterThan(install);
   for (const name of ["pre-push-scan.mjs", "pre-push-scan.test.mjs", "public-scan-suite.test.mjs"]) expect(body).toContain(name);
-  // one helper owns the install command and OMP_FINALIZE_BUN_CACHE -> BUN_INSTALL_CACHE_DIR; the dependency-preparing suites call it too
+  // one helper owns the install command and OMP_FINALIZE_BUN_CACHE -> BUN_INSTALL_CACHE_DIR; prepareSource runs it (and
+  // prepare:source) once per finalize run (OMP_FINALIZE_RUN_ID), and the dependency-preparing suites call only prepareSource
   const helper = local.slice(local.indexOf("async function installDependencies"), local.indexOf("// publish-public.yml"));
   expect(helper).toContain("BUN_INSTALL_CACHE_DIR: installCache");
   expect(helper).toContain('"install", "--frozen-lockfile", "--backend=copyfile"');
   expect(local.match(/"install", "--frozen-lockfile"/g)?.length).toBe(1);
-  expect(local.match(/installDependencies\(env, signal, installCache\)/g)?.length).toBe(3); // definition + two callers
+  expect(local.match(/installDependencies\(env, signal, installCache\)/g)?.length).toBe(2); // definition + prepareSource
+  expect(local.match(/prepareSource\(env, signal, installCache, runId\)/g)?.length).toBe(3); // definition + two callers
   expect(local).toContain("OMP_FINALIZE_BUN_CACHE: installCache");
+  expect(local).toContain("OMP_FINALIZE_RUN_ID: runId");
 });

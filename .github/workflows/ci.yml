@@ -89,6 +89,8 @@ jobs:
       !cancelled() && github.repository == 'gim47656-ship-it/CUELO' &&
       (github.event_name != 'push' || needs.scope.result != 'success' || needs.scope.outputs.app != 'false')
     runs-on: ubuntu-latest
+    # A normal run takes 5-6 minutes; 12-06 run 47622105633 hung in the behavior test until cancelled.
+    timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -110,6 +112,7 @@ jobs:
         run: bun run build
 
       - name: Apply and verify web runtime compatibility
+        timeout-minutes: 3
         run: |
           node Tools/CUELO_Setup/files/native-runtime-patch.js --target .
           node Tools/CUELO_Setup/files/native-runtime-patch.js --target . --check

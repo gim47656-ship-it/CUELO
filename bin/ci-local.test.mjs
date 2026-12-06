@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,6 +100,28 @@ test("clean check environment reaches the CI runner's first child", { skip: proc
   assert.equal(result.status, 1);
   assert.match(result.stderr, /exit 21/);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "report"), "utf8")), [dir, env.OMP_FINALIZE_BUN_CACHE, "1", ...absent.map(() => false)]);
+});
+
+test("concurrent suites of one finalize run install and prepare the checkout once", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fixture(t);
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "bin"), { recursive: true });
+  writeFileSync(join(checkout, "bin", "ci-local.mjs"), readFileSync(runner));
+  const calls = join(dir, "calls");
+  // A package manager stand-in: installs and prepare:source succeed, the first app step stops the suite.
+  writeFileSync(join(dir, "bun"), `#!${process.execPath}
+    const args = process.argv.slice(2);
+    require("fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
+    process.exit(args[0] === "install" || args[1] === "prepare:source" ? 0 : 21);`, { mode: 0o755 });
+  const env = { HOME: dir, PATH: dir, OMP_FINALIZE_RUN_ID: "run-1" };
+  const suite = () => new Promise((done) => spawn(process.execPath, [join(checkout, "bin", "ci-local.mjs"), "app"], { env, stdio: "ignore" }).on("close", done));
+  assert.deepEqual(await Promise.all([suite(), suite(), suite()]), [1, 1, 1]);
+  const count = (prefix) => readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith(prefix)).length;
+  assert.deepEqual([count('["install"'), count('["run","prepare:source"'), count('["run","typecheck"')], [1, 1, 3]);
+  // A later finalize run prepares again.
+  env.OMP_FINALIZE_RUN_ID = "run-2";
+  assert.equal(await suite(), 1);
+  assert.deepEqual([count('["install"'), count('["run","prepare:source"')], [2, 2]);
 });
 
 test("pristine cache key follows the exact core pin and platform", () => {
