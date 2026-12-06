@@ -32,14 +32,12 @@ import { PriorityPanel, groupPriorityByState } from "./session-sidebar/priority-
 import { useProjectRegistry } from "./session-sidebar/project-registry";
 import { ProjectGroup, TemporaryProjectsRow, buildProjectSections, type ProjectTreeView } from "./session-sidebar/project-tree";
 import {
+  loadPinnedSessionIds,
   loadUnreadSessionIds,
+  savePinnedSessionIds,
   saveUnreadSessionIds,
-  sameIdSet,
   useRunningSessionPoll,
 } from "./session-sidebar/session-activity";
-import { type SessionListActions } from "./session-sidebar/session-row";
-import { FavoriteSessionsSection } from "./session-sidebar/favorites";
-import { forgetSessionMarks, toggleFavoriteSession, useFavoriteSessionIds } from "@/lib/session-marks";
 import { useWorktrees } from "./session-sidebar/worktrees";
 
 interface Props {
@@ -52,8 +50,6 @@ interface Props {
   onInitialRestoreDone?: () => void;
   refreshKey?: number;
   onSessionDeleted?: (sessionId: string) => void;
-  /** A session left the list for the archive (also fired on restore, where the id is already gone from the shell). */
-  onSessionArchived?: (sessionId: string) => void;
   selectedCwd?: string | null;
   onCwdChange?: (cwd: string | null, projectRoot?: string | null) => void;
   /** Fired when a session that is not currently selected stops running.
@@ -64,7 +60,7 @@ interface Props {
   translatorActive?: boolean;
   /** The list's place (프로젝트 or 우선순위), chosen in the shell's rail. */
   navigatorMode?: NavigatorMode;
-  /** Running, answer-waiting and unread sessions, for the rail badge, the phone top bar, the palette and the session tabs. */
+  /** Running and answer-waiting sessions, for the rail badge, the phone top bar and the palette. */
   onActivityChange?: (activity: SessionActivity) => void;
 }
 
@@ -72,22 +68,9 @@ export interface SessionActivity {
   running: number;
   /** Sessions whose run waits for the user's answer or approval (입력 필요). */
   waiting: readonly SessionInfo[];
-  runningIds: ReadonlySet<string>;
-  unreadIds: ReadonlySet<string>;
 }
 
-function sameSessionActivity(a: SessionActivity, b: SessionActivity): boolean {
-  return a.running === b.running
-    && sameIdSet(a.runningIds, b.runningIds)
-    && sameIdSet(a.unreadIds, b.unreadIds)
-    && a.waiting.length === b.waiting.length
-    && a.waiting.every((session, index) => {
-      const other = b.waiting[index];
-      return session.id === other.id && session.name === other.name && session.firstMessage === other.firstMessage;
-    });
-}
-
-export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, onSessionArchived, selectedCwd: selectedCwdProp, onCwdChange, onBackgroundTaskDone, translatorPanel, translatorActive = false, navigatorMode = "projects", onActivityChange }: Props) {
+export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onBackgroundTaskDone, translatorPanel, translatorActive = false, navigatorMode = "projects", onActivityChange }: Props) {
   const { tt } = useTranslatorText();
   const { t, locale } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
@@ -134,8 +117,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   // 사람 답(ask·승인)을 기다리며 멈춘 세션. 실행 중이지만 「확인할 결과」에 들고 줄에 「답 기다림」으로 보인다.
   const [waitingSessionIds, setWaitingSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
-  // 즐겨찾기: the browser's favourite sessions (stored under the earlier 「고정」 key).
-  const pinnedSessionIds = useFavoriteSessionIds();
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<Set<string>>(() => new Set());
   // 「확인할 결과」 필터: 세션마다 이 브라우저에서 마지막으로 연 때. 저장소는 hydration 뒤에 읽는다.
   const [resultReview, setResultReview] = useState<ResultReviewState | null>(null);
   const [reviewFilterOn, setReviewFilterOn] = useState(false);
@@ -144,6 +126,9 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   // running state; late /api/sessions responses must not overwrite it.
   const runningPollAuthoritativeRef = useRef(false);
   const sessionRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    setPinnedSessionIds(loadPinnedSessionIds());
+  }, []);
   useEffect(() => {
     let raw: string | null = null;
     try {
@@ -205,7 +190,12 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
       next.delete(sessionId);
       return next;
     });
-    forgetSessionMarks([sessionId]);
+    setPinnedSessionIds((current) => {
+      if (!current.has(sessionId)) return current;
+      const next = new Set(current);
+      next.delete(sessionId);
+      return next;
+    });
     setResultReview((current) => current && forgetSessions(current, [sessionId]));
     onSessionDeleted?.(sessionId);
     void loadSessions();
@@ -263,7 +253,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
         return new Set([...current].filter((id) => !removed.has(id)));
       };
       setUnreadSessionIds(dropRemoved);
-      forgetSessionMarks(deleted);
+      setPinnedSessionIds(dropRemoved);
       setResultReview((current) => current && forgetSessions(current, deleted));
       // 선택 중이던 세션이 사라지면 상위 화면이 스스로 정리하도록 알린다.
       for (const id of deleted) onSessionDeleted?.(id);
@@ -282,11 +272,10 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   // Bumped whenever a session is archived/restored so the Archived section
   // refetches; the main list simply reloads (archived rows are now hidden).
   const [archiveRefreshKey, setArchiveRefreshKey] = useState(0);
-  const handleSessionArchived = useCallback((sessionId: string) => {
+  const handleSessionArchived = useCallback(() => {
     setArchiveRefreshKey((k) => k + 1);
     loadSessions();
-    onSessionArchived?.(sessionId);
-  }, [loadSessions, onSessionArchived]);
+  }, [loadSessions]);
 
   const initialLoadDone = useRef(false);
   useEffect(() => {
@@ -306,26 +295,22 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     return () => window.clearInterval(timer);
   }, [loadSessions, navigatorMode]);
 
-  // The running poll hands over a new Set every 2.5s; the shell hears only real changes.
-  const lastActivityRef = useRef<SessionActivity | null>(null);
   useEffect(() => {
-    const activity: SessionActivity = {
+    onActivityChange?.({
       running: runningSessionIds.size,
       waiting: allSessions.filter((session) => waitingSessionIds.has(session.id)),
-      runningIds: runningSessionIds,
-      unreadIds: unreadSessionIds,
-    };
-    const last = lastActivityRef.current;
-    if (last && sameSessionActivity(last, activity)) return;
-    lastActivityRef.current = activity;
-    onActivityChange?.(activity);
-  }, [allSessions, onActivityChange, runningSessionIds, unreadSessionIds, waitingSessionIds]);
+    });
+  }, [allSessions, onActivityChange, runningSessionIds, waitingSessionIds]);
 
   // Persist unread markers so they survive a browser refresh before the user
   // has actually opened the completed session.
   useEffect(() => {
     saveUnreadSessionIds(unreadSessionIds);
   }, [unreadSessionIds]);
+
+  useEffect(() => {
+    savePinnedSessionIds(pinnedSessionIds);
+  }, [pinnedSessionIds]);
 
   useEffect(() => {
     if (!resultReview) return;
@@ -337,7 +322,14 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     }
   }, [resultReview]);
 
-  const togglePinnedSession = toggleFavoriteSession;
+  const togglePinnedSession = useCallback((sessionId: string) => {
+    setPinnedSessionIds((current) => {
+      const next = new Set(current);
+      if (next.has(sessionId)) next.delete(sessionId);
+      else next.add(sessionId);
+      return next;
+    });
+  }, []);
 
   useRunningSessionPoll(runningPollAuthoritativeRef, setRunningSessionIds, setWaitingSessionIds);
 
@@ -754,7 +746,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
       locale,
       t("navigator.priority"),
       pinnedSessionIds,
-      t("sessionMenu.favorites"),
+      t("sidebar.pinned"),
       reviewFilterActive ? Infinity : undefined,
     ),
     [keptReviewId, locale, pinnedSessionIds, resultsToCheck, reviewFilterActive, runningSessionIds, sessionsForDisplay, t],
@@ -808,25 +800,6 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   const translatorOn = translatorPanel !== undefined && translatorActive;
   const ProjectPicker = cloudProjects ? CloudProjectPicker : DirectoryPicker;
 
-  const handleSessionForked = useCallback((newSessionId: string, source: SessionInfo) => {
-    void loadSessions(false, true);
-    handleSelectSessionFromList({ ...source, id: newSessionId, name: undefined, transient: false });
-  }, [handleSelectSessionFromList, loadSessions]);
-
-  const sessionListActions = useMemo<SessionListActions>(() => ({
-    onRenamed: () => { void loadSessions(); },
-    onDeleted: handleSessionDeleted,
-    onArchived: handleSessionArchived,
-    onForked: handleSessionForked,
-  }), [handleSessionArchived, handleSessionDeleted, handleSessionForked, loadSessions]);
-
-  // 즐겨찾기 lists favourites above the projects; they also stay under their project.
-  const favoriteSessions = useMemo(
-    () => sessionsForDisplay.filter((session) => pinnedSessionIds.has(session.id)),
-    [pinnedSessionIds, sessionsForDisplay],
-  );
-  const showFavorites = !loading && projectRegistryLoaded && !error && !normalizedProjectFilter;
-
   const projectTree: ProjectTreeView = {
     homeDir,
     selectedCwd,
@@ -873,7 +846,9 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     pinnedSessionIds,
     handleSelectSessionFromList,
     togglePinnedSession,
-    sessionListActions,
+    loadSessions,
+    handleSessionDeleted,
+    handleSessionArchived,
   };
 
   return (
@@ -1173,17 +1148,6 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
             {normalizedProjectFilter ? t("sidebar.noMatchingProjects") : t("sidebar.noSessions")}
           </div>
         )}
-        {showFavorites && (
-          <FavoriteSessionsSection
-            sessions={favoriteSessions}
-            selectedSessionId={selectedSessionId}
-            runningSessionIds={runningSessionIds}
-            unreadSessionIds={unreadSessionIds}
-            onSelectSession={handleSelectSessionFromList}
-            onToggleFavorite={togglePinnedSession}
-            actions={sessionListActions}
-          />
-        )}
         {!loading && projectRegistryLoaded && !error && projectSections.map((entry) => (
           entry.kind === "temporary" ? (
             <TemporaryProjectsRow
@@ -1198,6 +1162,15 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
           )
         ))}
       </div>
+      )}
+
+      {!translatorOn && (
+        <ArchivedSessionsSection
+          refreshKey={archiveRefreshKey}
+          selectedSessionId={selectedSessionId}
+          onSelectSession={handleSelectSessionFromList}
+          onRestored={handleSessionArchived}
+        />
       )}
 
       {!translatorOn && navigatorMode === "priority" && (
@@ -1227,16 +1200,6 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
           selectSessionFromReview={selectSessionFromReview}
           handleSelectSessionFromList={handleSelectSessionFromList}
           togglePinnedSession={togglePinnedSession}
-          sessionListActions={sessionListActions}
-        />
-      )}
-
-      {!translatorOn && (
-        <ArchivedSessionsSection
-          refreshKey={archiveRefreshKey}
-          selectedSessionId={selectedSessionId}
-          onSelectSession={handleSelectSessionFromList}
-          onRestored={handleSessionArchived}
         />
       )}
 

@@ -253,165 +253,57 @@
 }
 
 .workspace-header-action,
-.workspace-panel-toggle {
+.workspace-panel-toggle,
+.workspace-wide-toggle {
   flex: none;
   max-inline-size: 45cqi;
   overflow: hidden;
   white-space: nowrap;
 }
 
-/* The current choice in the header's 더 보기 menu (layout presets, 넓게). */
-.workspace-menu-check {
+/* 넓게: pressed is a background fill, never a line. On a narrow header the shell drops the label. */
+.workspace-header-seam .workspace-wide-toggle[aria-pressed="true"] {
+  background: var(--seed-color-bg-neutral-weak);
+}
+
+.workspace-wide-toggle-label {
+  word-break: keep-all;
+}
+
+/* Layout presets: one compact segmented control; the active preset is a filled segment. */
+.workspace-layout-presets {
   display: inline-flex;
   flex: none;
   align-items: center;
-  inline-size: 20px;
-  vertical-align: -3px;
-}
-
-/* Open-session tabs above the header. The strip is one background step below the header; the
-   selected tab takes the header's own fill, so it joins the header without a line. The list
-   scrolls sideways on overflow and the trailing + stays put. */
-.session-tabs {
-  display: flex;
-  align-items: flex-end;
   gap: 2px;
-  block-size: 40px;
-  min-inline-size: 0;
-  padding-inline: var(--seed-dimension-x2);
+  padding: 2px;
+  border-radius: var(--seed-radius-r2);
   background: var(--bg-subtle);
 }
 
-.session-tabs-list {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: flex-end;
-  gap: 2px;
-  min-inline-size: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.session-tab {
-  position: relative;
-  display: flex;
-  flex: none;
-  max-inline-size: 240px;
-}
-
-.session-tab-select {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  block-size: 34px;
-  min-inline-size: 0;
-  max-inline-size: 240px;
-  padding-inline: 12px 30px;
+.workspace-layout-preset {
+  block-size: 28px;
+  padding-inline: var(--seed-dimension-x2);
   border: 0;
-  border-radius: var(--seed-radius-r2) var(--seed-radius-r2) 0 0;
+  border-radius: calc(var(--seed-radius-r2) - 2px);
   background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--seed-font-size-t4-static);
-  cursor: pointer;
-}
-
-.session-tab-select:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.session-tab-select:focus-visible {
-  outline-offset: -2px;
-}
-
-.session-tab[data-selected="true"] .session-tab-select {
-  background: var(--bg);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.session-tab[data-beside="true"] .session-tab-select {
-  color: var(--text);
-}
-
-.session-tab-title {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--seed-color-fg-neutral-muted);
+  font-size: var(--seed-font-size-t3-static);
   white-space: nowrap;
-}
-
-.session-tab-mark {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
-
-.session-tab-unread {
-  inline-size: 8px;
-  block-size: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.session-tab-close {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 4px;
-  display: grid;
-  place-items: center;
-  inline-size: 22px;
-  block-size: 22px;
-  margin-block: auto;
-  padding: 0;
-  border: 0;
-  border-radius: var(--seed-radius-r1);
-  background: transparent;
-  color: var(--text-dim);
+  word-break: keep-all;
   cursor: pointer;
-  opacity: 0;
+  transition: background-color var(--dur-fast) ease-out, color var(--dur-fast) ease-out;
 }
 
-.session-tab:hover .session-tab-close,
-.session-tab[data-selected="true"] .session-tab-close {
-  opacity: 1;
-}
-
-.session-tab-close:hover {
+.workspace-layout-preset:hover {
   background: var(--bg-hover);
-  color: var(--text);
+  color: var(--seed-color-fg-neutral);
 }
 
-@media (hover: none) {
-  .session-tab-close {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .session-tab-close {
-    transition: opacity var(--dur-fast) ease-out;
-  }
-}
-
-.session-tabs-new {
-  display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 32px;
-  block-size: 32px;
-  margin-block-end: 1px;
-  border: 0;
-  border-radius: var(--seed-radius-r2);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.session-tabs-new:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+.workspace-layout-preset[aria-pressed="true"] {
+  background: var(--seed-color-bg-neutral-weak);
+  color: var(--seed-color-fg-neutral);
+  font-weight: 500;
 }
 
 /* Secondary session surfaces (session info, system prompt, branches) drop
@@ -662,36 +554,6 @@
   background: transparent;
 }
 
-/* Groups in the menu are separated by space, not a drawn line. */
-.session-row-menu-separator {
-  flex: none;
-  block-size: 6px;
-}
-
-.session-row-menu button[data-danger="true"] {
-  color: var(--danger);
-}
-
-.session-row-menu button[data-danger="true"]:hover {
-  background: color-mix(in srgb, var(--danger) 11%, var(--bg-raised));
-}
-
-.session-row-menu button[role="menuitemcheckbox"]::before {
-  content: "";
-  display: inline-block;
-  inline-size: 18px;
-}
-
-.session-row-menu button[role="menuitemcheckbox"][aria-checked="true"]::before {
-  content: "✓";
-}
-
-@media (max-width: 640px) {
-  .session-row-menu button {
-    min-block-size: 40px;
-  }
-}
-
 /* A session row dragged over the conversation: the half it lands in (the 옆 창's side) is shown. */
 .chat-beside-drop {
   position: absolute;
@@ -757,32 +619,3 @@
   flex-direction: row;
 }
 
-/* 통역과 보수는 레일 오른쪽 자리를 덮는다. 레일이 서랍에 들어가는 좁은 창에서는 화면 전체다. 마주보기
-   통역(data-face)은 15-translator.css에서 화면 전체로 따로 띄운다. */
-.workspace-shell > :is(.translator-view:not([data-face="true"]), .upkeep-view) {
-  position: absolute;
-  inset-block: 0;
-  inset-inline: env(safe-area-inset-left) env(safe-area-inset-right);
-  z-index: 30;
-}
-
-.workspace-shell > .workspace-rail ~ :is(.translator-view:not([data-face="true"]), .upkeep-view) {
-  inset-inline-start: calc(env(safe-area-inset-left) + var(--w-rail));
-}
-
-/* 레일이 보이는 동안에는 레일이 돌아가는 길이라 「대화로」를 두지 않는다. */
-.workspace-shell > .workspace-rail ~ .translator-view .translator-back,
-.workspace-shell > .workspace-rail ~ .upkeep-view .upkeep-back {
-  display: none;
-}
-
-/* 자리가 열린 동안 뒤의 목록, 대화, 오른쪽 패널은 visibility로만 가린다. display:none과 달리 ChatWindow의
-   스크롤 위치와 크기 관측이 그대로 남고, 가려진 동안에는 탭 순서와 접근성 트리에서 빠진다. 셸은 스크롤
-   칸이 아니게 해, 브라우저나 포커스가 가려진 칸을 밀어 자리 위쪽이 화면 밖으로 나가지 않게 한다. */
-.workspace-shell[data-place] {
-  overflow: clip;
-}
-
-.workspace-shell[data-place] > :is(.sidebar-overlay-backdrop, .sidebar-container, .panel-resize-handle, .workspace-session-region, .workspace-auxiliary-deck-slot, .inspector-sheet-layer) {
-  visibility: hidden;
-}

@@ -49,6 +49,7 @@ import { A2uiSessionProvider } from "./a2ui/A2uiSession";
 import type { A2uiSendOutcome } from "@/lib/a2ui/session-store";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
+import { TodoStrip } from "./TodoStrip";
 import { OmpWordmark } from "./OmpWordmark";
 import { useI18n } from "@/hooks/useI18n";
 import {
@@ -64,6 +65,7 @@ import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { OpenFileHandler } from "@/lib/file-links";
 import type { UsageSnapshotController } from "@/hooks/useUsageSnapshot";
 import { latestAnswerCredential } from "@/lib/composer-usage";
+import { ComposerUsageBand } from "./ComposerUsageBand";
 import { parseDocumentPrompt } from "@/lib/document-attachments";
 import {
   cueSpeaker,
@@ -78,9 +80,6 @@ import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
 import { useCueAnchors, useCueTriggers } from "./chat-window/useCharacterCues";
 import { useTranscriptWindow, type ChatJumpRequest } from "./chat-window/useTranscriptWindow";
 import { useLiveProcessLog } from "./chat-window/useLiveProcessLog";
-import { thinkingChoiceLabel } from "./chat-input/ComposerChips";
-import type { ComposerUsageInput } from "./ComposerUsageBand";
-import type { ChatSessionReadout } from "./workspace/SessionInfoPanel";
 
 export { askSubmissionValue, canSubmitAskAnswers, chooseAskOption, initialAskAnswers, typeAskAnswer, type AskAnswers } from "./chat-window/ExtensionDialog";
 export type { ChatJumpRequest } from "./chat-window/useTranscriptWindow";
@@ -104,8 +103,6 @@ interface Props {
   onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
   onOpenFile?: OpenFileHandler;
   onSubagentsChange?: (subagents: SubagentSnapshot[]) => void;
-  /** Model, reasoning, preset, Fast and usage numbers for the inspector's 정보 view; null when the chat unmounts. */
-  onSessionReadoutChange?: (readout: ChatSessionReadout | null) => void;
   /** `lab:<id>` widgets of this session. They belong to the plugin panels, not to the text cards here. */
   onLabWidgetsChange?: (sessionId: string | null, widgets: ExtensionWidgetItem[]) => void;
   /** Opens an existing detail panel (subagents, work log) from an in-answer status card. */
@@ -196,7 +193,7 @@ function writeDismissedInterruption(sessionId: string, entryId: string): void {
 }
 
 
-export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onSessionReadoutChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), preloadCueSound, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), preloadCueSound, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
   const { t } = useI18n();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
@@ -529,52 +526,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   const currentThinkingLevelMap = displayModelValue
     ? (modelThinkingLevelMaps[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
-  // The composer's usage numbers, shared with the 정보 view. That view takes the last finished answer's
-  // rate, not the live one, so a streaming answer does not re-render the shell on every tick.
-  const composerUsage = useMemo<ComposerUsageInput | null>(() => (session ? {
-    contextUsage: contextUsage ?? sessionStats?.contextUsage,
-    sessionTokens: sessionStats?.tokens,
-    outputTokensPerSecond: liveOutputRate ?? finishedOutputRate,
-    outputSpeedLive: liveOutputRate !== null,
-    usageReports: usageSnapshot?.state.data?.reports,
-    provider: displayModelValue?.provider,
-    credentialId: answerCredential,
-  } : null), [answerCredential, contextUsage, displayModelValue?.provider, finishedOutputRate, liveOutputRate, session, sessionStats, usageSnapshot?.state.data?.reports]);
-  const sessionReadout = useMemo<ChatSessionReadout>(() => {
-    const model = displayModelValue
-      ? {
-        provider: displayModelValue.provider,
-        modelId: displayModelValue.modelId,
-        name: modelList?.find((entry) => entry.provider === displayModelValue.provider && entry.id === displayModelValue.modelId)?.name
-          ?? modelNames?.[displayModelValue.modelId]
-          ?? displayModelValue.modelId,
-      }
-      : null;
-    const auto = (thinkingLevel ?? "auto") === "auto";
-    return {
-      model,
-      account: sessionAccountFace?.alias ?? null,
-      thinking: model ? thinkingChoiceLabel(thinkingLevel, thinkingCeiling, currentThinkingLevelMap) : null,
-      effectiveThinking: auto && effectiveThinkingLevel && effectiveThinkingLevel !== "auto"
-        ? (currentThinkingLevelMap?.[effectiveThinkingLevel] ?? effectiveThinkingLevel)
-        : null,
-      mainPreset: mainPresetActiveAlias,
-      fast: fastMode ? { enabled: fastMode.enabled, active: fastMode.active } : null,
-      usage: session ? {
-        contextUsage: contextUsage ?? sessionStats?.contextUsage,
-        sessionTokens: sessionStats?.tokens,
-        outputTokensPerSecond: finishedOutputRate,
-        outputSpeedLive: false,
-        usageReports: usageSnapshot?.state.data?.reports,
-        provider: displayModelValue?.provider,
-        credentialId: answerCredential,
-      } : null,
-    };
-  }, [answerCredential, contextUsage, currentThinkingLevelMap, displayModelValue, effectiveThinkingLevel, fastMode, finishedOutputRate, mainPresetActiveAlias, modelList, modelNames, session, sessionAccountFace?.alias, sessionStats, thinkingCeiling, thinkingLevel, usageSnapshot?.state.data?.reports]);
-  useEffect(() => {
-    onSessionReadoutChange?.(sessionReadout);
-  }, [onSessionReadoutChange, sessionReadout]);
-  useEffect(() => () => { onSessionReadoutChange?.(null); }, [onSessionReadoutChange]);
   const composerRootRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const focusComposer = useCallback(() => {
@@ -631,51 +582,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     return (await sendFromComposer(text)) === "accepted" ? "prompt" : "failed";
   }, [agentRunning, handleFollowUp, sendFromComposer]);
 
-  // The live tail is one flat message: only its answer runs belong in the
-  // conversation. Its thinking and tool calls belong to the process view, and
-  // they are published there while the run streams - not only once it settles.
-  const streamingMessage = streamState.streamingMessage;
-  const liveRuns = useMemo(
-    () => (streamingMessage
-      ? splitAssistantBlockRuns(streamingMessage as AssistantMessage, { isStreaming: true })
-      : []),
-    [streamingMessage],
-  );
-  const liveAnswerBlocks = useMemo<AssistantContentBlock[]>(
-    () => liveRuns.filter((run) => run.kind === "answer").flatMap((run) => run.blocks),
-    [liveRuns],
-  );
-  const liveProcessRuns = useMemo<AssistantContentBlock[][]>(
-    () => liveRuns.filter((run) => run.kind !== "answer").map((run) => run.blocks),
-    [liveRuns],
-  );
-  // 실행이 실제로 무언가 하기 시작한 순간 — 답의 글이 흐르거나 도구 호출이 뜬 때 — 한 번만
-  // 착수를 알린다. 재렌더·도구마다 다시 부르지 않고, 새 활동 없이 타이머로 반복하지도 않는다.
-  const streamingAssistant = streamingMessage?.role === "assistant" ? streamingMessage as AssistantMessage : null;
-  // 입력창 위 줄의 작업 단계: 마지막 요청(스티어링으로 끼어든 입력은 앞 요청을 잇는다) 뒤 도구 호출에, 아직 흐르는 답의 도구 호출을 더한다.
-  // 진행 중이면 결과가 오지 않은 호출을 진행 중으로 보고, 멈췄으면 끝난 턴처럼 들어가지 않은 단계를 닫는다. 끝난 요청 카드와 같은 범위다.
-  const stripRequest = useMemo(() => {
-    let lastUser = -1;
-    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
-      if (messages[idx].role === "user") {
-        lastUser = idx;
-        break;
-      }
-    }
-    const start = lastUser < 0 ? -1 : findRequestStart(messages, lastUser);
-    // 앞선 기록의 공개 CI 성공은 기록이 바뀔 때만 다시 훑는다. 흐르는 답마다 세션 전체를 읽지 않는다. 백그라운드 job의 완료
-    // 통지는 assistant 블록 밖에 기록되므로 그 요청 범위에서 따로 모은다.
-    return {
-      start,
-      blocks: collectTurnBlocks(messages, start + 1, messages.length),
-      priorCiHeads: collectPriorCiHeads(messages, toolResultsMap, start + 1),
-      jobNotices: collectJobNotices(messages, start + 1, messages.length),
-    };
-  }, [messages, toolResultsMap]);
-  const stripFlow = useMemo(() => {
-    const blocks = streamingAssistant ? [...stripRequest.blocks, ...(streamingAssistant.content ?? [])] : stripRequest.blocks;
-    return deriveWorkFlow(blocks, toolResultsMap, sessionBusy, stripRequest.priorCiHeads, messageCwd, stripRequest.jobNotices);
-  }, [stripRequest, streamingAssistant, toolResultsMap, sessionBusy, messageCwd]);
   const chatInputElement = (
     <div ref={composerRootRef} data-chat-composer="" style={{ display: "contents" }}>
       <ChatInput
@@ -736,14 +642,66 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         cwd={session?.cwd ?? newSessionCwd}
         sessionTitle={session?.name}
         startPlace={isEmptyNew && !transcriptReplacement ? composerStartPlace : undefined}
-        usage={composerUsage}
-        todo={(todoPhases || stripFlow.steps.length > 0) && !keyboardCompact
-          ? { phases: todoPhases, flow: stripFlow, busy: sessionBusy }
-          : null}
+        usageBand={session ? (
+          <ComposerUsageBand
+            contextUsage={contextUsage ?? sessionStats?.contextUsage}
+            sessionTokens={sessionStats?.tokens}
+            outputTokensPerSecond={liveOutputRate ?? finishedOutputRate}
+            outputSpeedLive={liveOutputRate !== null}
+            usageReports={usageSnapshot?.state.data?.reports}
+            provider={displayModelValue?.provider}
+            credentialId={answerCredential}
+          />
+        ) : null}
       />
     </div>
   );
 
+  // The live tail is one flat message: only its answer runs belong in the
+  // conversation. Its thinking and tool calls belong to the process view, and
+  // they are published there while the run streams - not only once it settles.
+  const streamingMessage = streamState.streamingMessage;
+  const liveRuns = useMemo(
+    () => (streamingMessage
+      ? splitAssistantBlockRuns(streamingMessage as AssistantMessage, { isStreaming: true })
+      : []),
+    [streamingMessage],
+  );
+  const liveAnswerBlocks = useMemo<AssistantContentBlock[]>(
+    () => liveRuns.filter((run) => run.kind === "answer").flatMap((run) => run.blocks),
+    [liveRuns],
+  );
+  const liveProcessRuns = useMemo<AssistantContentBlock[][]>(
+    () => liveRuns.filter((run) => run.kind !== "answer").map((run) => run.blocks),
+    [liveRuns],
+  );
+  // 실행이 실제로 무언가 하기 시작한 순간 — 답의 글이 흐르거나 도구 호출이 뜬 때 — 한 번만
+  // 착수를 알린다. 재렌더·도구마다 다시 부르지 않고, 새 활동 없이 타이머로 반복하지도 않는다.
+  const streamingAssistant = streamingMessage?.role === "assistant" ? streamingMessage as AssistantMessage : null;
+  // 입력창 위 줄의 작업 단계: 마지막 요청(스티어링으로 끼어든 입력은 앞 요청을 잇는다) 뒤 도구 호출에, 아직 흐르는 답의 도구 호출을 더한다.
+  // 진행 중이면 결과가 오지 않은 호출을 진행 중으로 보고, 멈췄으면 끝난 턴처럼 들어가지 않은 단계를 닫는다. 끝난 요청 카드와 같은 범위다.
+  const stripRequest = useMemo(() => {
+    let lastUser = -1;
+    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+      if (messages[idx].role === "user") {
+        lastUser = idx;
+        break;
+      }
+    }
+    const start = lastUser < 0 ? -1 : findRequestStart(messages, lastUser);
+    // 앞선 기록의 공개 CI 성공은 기록이 바뀔 때만 다시 훑는다. 흐르는 답마다 세션 전체를 읽지 않는다. 백그라운드 job의 완료
+    // 통지는 assistant 블록 밖에 기록되므로 그 요청 범위에서 따로 모은다.
+    return {
+      start,
+      blocks: collectTurnBlocks(messages, start + 1, messages.length),
+      priorCiHeads: collectPriorCiHeads(messages, toolResultsMap, start + 1),
+      jobNotices: collectJobNotices(messages, start + 1, messages.length),
+    };
+  }, [messages, toolResultsMap]);
+  const stripFlow = useMemo(() => {
+    const blocks = streamingAssistant ? [...stripRequest.blocks, ...(streamingAssistant.content ?? [])] : stripRequest.blocks;
+    return deriveWorkFlow(blocks, toolResultsMap, sessionBusy, stripRequest.priorCiHeads, messageCwd, stripRequest.jobNotices);
+  }, [stripRequest, streamingAssistant, toolResultsMap, sessionBusy, messageCwd]);
   // 실행 중인 요청의 카드. 끝난 요청 카드처럼 답 아래(흐르는 답까지 지난 기록 끝)에 두고, 단계는 입력창 위 줄과 같은 흐름이다.
   // 흐르는 글이 기록으로 넘어가도 카드 위에 있던 자리 그대로라 글이 카드 아래에서 위로 건너뛰지 않는다.
   // 파일·검사·발주는 기록된 호출에서만 센다. 끝나면 사라지고 그 요청의 마지막 답 아래 끝난 카드가 이어받는다.
@@ -1014,7 +972,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
                 message={withAssistantBlocks(streamState.streamingMessage as AssistantMessage, liveAnswerBlocks)}
                 sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                 isStreaming
-                turnHeader={messages.length === 0 || messages[messages.length - 1]?.role === "user"}
                 modelNames={modelNames}
                 cwd={messageCwd}
                 onOpenFile={onOpenFile}
@@ -1103,6 +1060,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             <CompactionBanner compaction={compaction} t={t} />
             <GoalBar goal={goalStatus} t={t} />
             <ExtensionWidgets widgets={belowEditorWidgets} />
+            {(todoPhases || stripFlow.steps.length > 0) && !keyboardCompact && <TodoStrip phases={todoPhases} flow={stripFlow} busy={sessionBusy} />}
           </div>
         </div>
         {/* 휴대폰 키보드가 열린 동안은 할 일 줄처럼 접어 입력 중인 대화 칸을 넓힌다. */}

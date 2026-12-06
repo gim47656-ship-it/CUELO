@@ -4,8 +4,6 @@ import { useState, useCallback, useRef, useEffect, useMemo, useReducer, type Rea
 import { useRouter, useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { SessionSidebar, type SessionActivity } from "./SessionSidebar";
-import { SessionTabs, useSessionTabs } from "./app-shell/SessionTabs";
-import type { ChatSessionReadout } from "./workspace/SessionInfoPanel";
 import { ChatWindow, type ChatJumpRequest } from "./ChatWindow";
 import { UnansweredQuestionsDialog } from "./UnansweredQuestionsDialog";
 import type { MakerSelection } from "./answer-status/AnswerStatusContext";
@@ -63,7 +61,7 @@ import { useFileTabs, WorkspaceFileView } from "./app-shell/file-tabs";
 import { InspectorResizeHandle, useInspectorSizing, useLayoutPresets } from "./app-shell/inspector-sizing";
 import { ServerRestartOverlay, ShellStatusBanners, useShellMaintenance } from "./app-shell/maintenance";
 import { useNavigator } from "./app-shell/navigator";
-import { useShellPlaces } from "./app-shell/places";
+import { useFullScreenPlaces } from "./app-shell/places";
 import { useProjectTrust } from "./app-shell/project-trust";
 import { useMainRunEvents } from "./app-shell/run-events";
 import { useSessionNavigation } from "./app-shell/session-navigation";
@@ -222,8 +220,7 @@ export function AppShell({
     upkeepNotice,
     setUpkeepNotice,
     dismissUpkeepNotice,
-    closePlaces,
-  } = useShellPlaces(requestComposerFocus);
+  } = useFullScreenPlaces(requestComposerFocus);
   const registerComposerFocus = useCallback((focus: (() => void) | null) => {
     composerFocusRef.current = focus;
   }, []);
@@ -298,8 +295,6 @@ export function AppShell({
   // Session stats (tokens + cost) — populated by ChatWindow, shown in the session panel
   const [sessionStats, setSessionStats] = useState<SessionStatsInfo | null>(null);
   const [subagents, setSubagents] = useState<SubagentSnapshot[]>([]);
-  // The main chat's model, reasoning, preset, Fast and usage numbers, shown by the inspector's 정보 view.
-  const [sessionReadout, setSessionReadout] = useState<ChatSessionReadout | null>(null);
   const subagentCap = useSubagentCap();
   // ChatWindow가 들고 있는 blocking extension 다이얼로그의 열림 여부. 열려 있는 동안만 "입력필요".
   const [mainNeedsInput, setMainNeedsInput] = useState(false);
@@ -353,14 +348,8 @@ export function AppShell({
   // ChatWindow portals the selected turn into this node while 이번 턴 is on screen.
   const [turnSlot, setTurnSlot] = useState<HTMLDivElement | null>(null);
   const inspectorPinned = pinDecision.deck === "pinned";
-  // Running, answer-waiting and unread sessions, reported by the list: the rail's 우선순위 badge,
-  // the palette and the session tabs read them.
-  const [sessionActivity, setSessionActivity] = useState<SessionActivity>(() => ({
-    running: 0,
-    waiting: [],
-    runningIds: new Set<string>(),
-    unreadIds: new Set<string>(),
-  }));
+  // Sessions waiting for the user's answer, reported by the list; the rail's 우선순위 item counts them.
+  const [sessionActivity, setSessionActivity] = useState<SessionActivity>({ running: 0, waiting: [] });
 
   const selectWorkspaceView = useCallback((view: WorkspaceViewId, restoreFocus = false) => {
     dispatchWorkspaceLayout({ type: "select-view", view });
@@ -955,12 +944,9 @@ export function AppShell({
   }, [staleDeckExpansion]);
 
   useWindowTitle(windowTitle);
-  const viewLabels: Record<WorkspaceViewId, string> = {
-    ...(locale === "ko"
-      ? { chat: "대화", process: "작업 과정", efficiency: "효율", subagents: "서브에이전트", files: "파일", resource: "캐릭터", sidechat: "사이드챗", plugins: "플러그인", memory: "기억 추적" }
-      : { chat: "Chat", process: "Process", efficiency: "Efficiency", subagents: "Subagents", files: "Files", resource: "캐릭터", sidechat: "Side Chat", plugins: "Plugins", memory: "Memory trace" }),
-    info: translate("sessionInfo.view"),
-  };
+  const viewLabels: Record<WorkspaceViewId, string> = locale === "ko"
+    ? { chat: "대화", process: "작업 과정", efficiency: "효율", subagents: "서브에이전트", files: "파일", resource: "캐릭터", sidechat: "사이드챗", plugins: "플러그인", memory: "기억 추적" }
+    : { chat: "Chat", process: "Process", efficiency: "Efficiency", subagents: "Subagents", files: "Files", resource: "캐릭터", sidechat: "Side Chat", plugins: "Plugins", memory: "Memory trace" };
   const inspectorViewLabels: Record<AuxiliaryDeckView, string> = { ...viewLabels, turn: translate("inspector.turn") };
   const inspectorShown = showAuxiliaryDeck && !deckPresentation.expanded;
   const fileViewerSlot = (
@@ -1019,8 +1005,6 @@ export function AppShell({
       setSelectedMaker={setSelectedMaker}
       returnToDispatch={returnToDispatch}
       activeFileTab={activeFileTab}
-      sessionReadout={sessionReadout}
-      subagentCap={subagentCap}
     />
   ) : null;
   const auxiliaryDeckContent = auxiliaryDeck ?? nativeAuxiliaryDeck;
@@ -1048,39 +1032,6 @@ export function AppShell({
     openBeside,
     fullSessions,
   });
-
-  const startNewSessionIn = useCallback((cwd: string) => handleNewSession(`tab-${Date.now()}`, cwd), [handleNewSession]);
-  const { tabs: openTabs, closeTab, forgetSession } = useSessionTabs({
-    selectedSession,
-    besideSession,
-    runningIds: sessionActivity.runningIds,
-    fullSessions,
-    censusComplete: sideChatSessionCensus.complete,
-    selectSession: handleSelectSession,
-    newSession: startNewSessionIn,
-  });
-  const waitingIds = useMemo(() => new Set(sessionActivity.waiting.map((session) => session.id)), [sessionActivity.waiting]);
-  const handleSessionDeletedFromList = useCallback((sessionId: string) => {
-    forgetSession(sessionId);
-    handleSessionDeleted(sessionId);
-  }, [forgetSession, handleSessionDeleted]);
-  // The tab strip (two or more open sessions, see SessionTabs) is not shown on the phone, where the
-  // list drawer is the switcher.
-  const sessionTabs = !isMobile ? (
-    <SessionTabs
-      tabs={openTabs}
-      selectedId={pendingSession?.id ?? selectedSession?.id ?? null}
-      besideId={splitShown ? besideSession?.id ?? null : null}
-      runningIds={sessionActivity.runningIds}
-      waitingIds={waitingIds}
-      unreadIds={sessionActivity.unreadIds}
-      beside={besideControls}
-      translate={translate}
-      onSelect={handleSelectSession}
-      onClose={closeTab}
-      onNew={activeCwd ? () => startNewSessionIn(activeCwd) : null}
-    />
-  ) : null;
 
   // The 옆 창 title follows the header's rule for the selected session (name, else first message).
   const besideListed = besideSession ? fullSessions.find((session) => session.id === besideSession.id) ?? besideSession : null;
@@ -1131,8 +1082,7 @@ export function AppShell({
         skipInitialProjectSelection={initialNavigation.requestedCwd !== null}
         onInitialRestoreDone={handleInitialRestoreDone}
         refreshKey={refreshKey}
-        onSessionDeleted={handleSessionDeletedFromList}
-        onSessionArchived={forgetSession}
+        onSessionDeleted={handleSessionDeleted}
         selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
         onCwdChange={handleCwdChange}
         onBackgroundTaskDone={handleBackgroundTaskDone}
@@ -1163,19 +1113,19 @@ export function AppShell({
   );
 
   // The rail names places: the list column's 프로젝트 / 우선순위, the 통역 screen, and the 보수
-  // and 설정 places at its foot. It stays on screen when Ctrl B hides the list and while 통역 or 보수
-  // covers the region beside it; in the drawer it rides along with the list.
-  const placeOpen = translatorOpen || upkeepOpen;
+  // and 설정 places at its foot. It stays on screen when Ctrl B hides the list; in the drawer it rides
+  // along with the list.
+  const sidePlaceOpen = translatorOpen;
   const openListPlace = (mode: NavigatorMode) => {
     setNavigatorMode(mode);
-    if (placeOpen) closePlaces();
+    if (translatorOpen) setTranslatorActive(false);
     if (!isCompactWorkspace && !sidebarOpen) handleSidebarToggle();
   };
   const railContent = (
     <WorkspaceRail
       translate={translate}
       navigatorMode={navigatorMode}
-      placeOpen={placeOpen}
+      sidePlaceOpen={sidePlaceOpen}
       sessionActivity={sessionActivity}
       openListPlace={openListPlace}
       translatorTabLabel={translatorTabLabel}
@@ -1198,7 +1148,6 @@ export function AppShell({
     <div
       ref={setShellNode}
       className="workspace-shell"
-      data-place={translatorOpen ? "translator" : upkeepOpen ? "upkeep" : undefined}
       data-active-view={workspaceLayout.activeView}
       data-deck-mode={pinDecision.deck}
       data-deck-visible={showAuxiliaryDeck}
@@ -1206,15 +1155,6 @@ export function AppShell({
       style={{ "--w-inspector": `${inspectorResizer.width}px` } as React.CSSProperties}
     >
       {!isCompactWorkspace && railContent}
-      {/* 통역과 보수는 레일 오른쪽 자리를 덮는다(좁은 창에서는 화면 전체). 처음 열 때 마운트하고 계속
-          두며, 뒤의 목록, 대화, 오른쪽 패널은 visibility로만 가려 ChatWindow, 초안, 스크롤, 실행 상태가
-          그대로 남는다. 레일 바로 뒤에 둬 Tab이 레일에서 열린 자리로 이어진다. */}
-      {translatorVisited ? (
-        <TranslatorView visible={translatorOpen} onBack={() => setTranslatorActive(false)} />
-      ) : null}
-      {upkeepVisited ? (
-        <UpkeepView open={upkeepOpen} modal={isCompactWorkspace} onClose={() => setUpkeepActive(false)} onStartSession={startUpkeepSession} />
-      ) : null}
       {/* Navigator drawer backdrop */}
       <div
         aria-hidden="true"
@@ -1261,7 +1201,6 @@ export function AppShell({
         <div ref={topBarRef} className="workspace-header-stack" data-soft-keyboard={softKeyboardOpen && isMobile ? "open" : undefined}>
           <ShellStatusBanners maintenance={maintenance} translate={translate} />
           <NotificationPermission variant="banner" locale={locale} {...notificationPermission} />
-          {sessionTabs}
           <WorkspaceHeader
             sidebarToggleRef={sidebarToggleRef}
             handleSidebarToggle={handleSidebarToggle}
@@ -1329,6 +1268,7 @@ export function AppShell({
             id="workspace-transcript"
             ref={chatLayoutRef}
             className="chat-session-column"
+            data-translator-open={translatorOpen ? "true" : undefined}
             onDragOver={handleChatDragOver}
             onDragLeave={handleChatDragLeave}
             onDrop={handleChatDrop}
@@ -1368,7 +1308,6 @@ export function AppShell({
               onSessionStatsPanelOpen={openSessionStatsPanel}
               onContextUsageChange={handleContextUsageChange}
               onSubagentsChange={setSubagents}
-              onSessionReadoutChange={setSessionReadout}
               onLabWidgetsChange={handleLabWidgetsChange}
               onOpenWorkspaceView={openWorkspaceView}
               onOpenSessionList={navigatorPresentation.presented ? undefined : handleSidebarToggle}
@@ -1418,10 +1357,15 @@ export function AppShell({
               translate={translate}
             />
           )}
+          {/* 통역 화면은 작업 화면 위에 덮인다. 작업 쪽은 visibility로만 가려 ChatWindow·초안·스크롤·
+              실행 상태가 그대로 살아 있고, 닫으면 떠나기 전 그대로 돌아온다. */}
+          {translatorVisited ? (
+            <TranslatorView visible={translatorOpen} onBack={() => setTranslatorActive(false)} />
+          ) : null}
           </div>
         </div>
       </div>
-      {inspectorPinned && inspectorShown && (
+      {inspectorPinned && inspectorShown && !sidePlaceOpen && (
         <>
           <InspectorResizeHandle sizing={inspectorSizing} translate={translate} />
           <aside id="workspace-auxiliary-panel" className="workspace-auxiliary-deck-slot is-pinned" data-workspace-region="deck">
@@ -1478,6 +1422,9 @@ export function AppShell({
       )}
     </div>
     {unansweredOpen && <UnansweredQuestionsDialog onClose={() => setUnansweredOpen(false)} />}
+    {upkeepVisited ? (
+      <UpkeepView open={upkeepOpen} onClose={() => setUpkeepActive(false)} onStartSession={startUpkeepSession} />
+    ) : null}
     <UpkeepNotice message={upkeepNotice} onDismiss={dismissUpkeepNotice} />
     {settingsConfigOpen && (
       <SettingsConfig

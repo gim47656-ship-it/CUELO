@@ -28,7 +28,6 @@ export function AssistantMessageView({
   writtenFiles,
   hasTurnSummary,
   recoveredError,
-  turnHeader,
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
@@ -43,12 +42,6 @@ export function AssistantMessageView({
   writtenFiles?: WrittenFile[];
   hasTurnSummary?: boolean;
   recoveredError?: boolean;
-  /**
-   * Set inside the conversation transcript, which draws the model header once per turn:
-   * true draws the compact model line here, false draws none, and the usage and copy
-   * actions show on hover or focus through CSS. Unset keeps the standalone header.
-   */
-  turnHeader?: boolean;
 }) {
   const { t } = useI18n();
   const { hideThinkingBlock } = useDisplaySettings();
@@ -72,7 +65,6 @@ export function AssistantMessageView({
     .filter(({ block }) => !isHiddenAssistantBlock(block, { isStreaming, hideThinking: hideThinkingBlock })), [message.content, isStreaming, hideThinkingBlock]);
   const blocks = useMemo(() => blockItems.map(({ block }) => block), [blockItems]);
   const providerError = getAssistantErrorMessage(message, { isStreaming });
-  const inTurn = turnHeader !== undefined;
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -192,7 +184,7 @@ export function AssistantMessageView({
 
   return (
     <div
-      className={`message-assistant${isStreaming ? " is-streaming" : ""}${inTurn ? " in-turn" : ""}`}
+      className={`message-assistant${isStreaming ? " is-streaming" : ""}`}
       style={{ marginBottom: 16 }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -202,9 +194,6 @@ export function AssistantMessageView({
           중심이므로 별칭은 한 단계 크게, provider · 모델은 보조 크기로 남겨 위계를 만든다.
           줄 높이는 얼굴이 있을 때만 얼굴 크기로 잡는다 — 얼굴이 없는 기록까지 그 높이를
           비워 두면 옛 대화가 통째로 성기게 벌어진다. */}
-      {inTurn ? (
-        turnHeader && <TurnModelHeader message={message} modelNames={modelNames} sessionId={sessionId} />
-      ) : (
       <div
         className="message-assistant-role"
         style={{
@@ -231,7 +220,6 @@ export function AssistantMessageView({
         {/* Live token/throughput telemetry is not a per-message label; it
             folds into the same usage disclosure as the settled numbers. */}
       </div>
-      )}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {blockItems.map(({ block, originalIndex }, itemIndex) => {
@@ -283,7 +271,7 @@ export function AssistantMessageView({
         <TurnWrittenFiles files={writtenFiles} onOpenFile={onOpenFile} />
       )}
 
-      <div className={inTurn ? "message-meta-row" : undefined} style={{
+      <div style={{
         display: "flex", alignItems: "center", gap: 8, marginTop: 4,
       }}>
         {message.usage && !isStreaming && (
@@ -302,10 +290,8 @@ export function AssistantMessageView({
               cursor: "pointer",
               fontSize: 11, fontWeight: 400,
               whiteSpace: "nowrap",
-              ...(inTurn ? null : {
-                opacity: hovered || usageOpen ? 1 : 0,
-                pointerEvents: hovered || usageOpen ? "auto" as const : "none" as const,
-              }),
+              opacity: hovered || usageOpen ? 1 : 0,
+              pointerEvents: hovered || usageOpen ? "auto" : "none",
               transition: "opacity 0.12s, color 0.12s",
             }}
           >
@@ -348,10 +334,8 @@ export function AssistantMessageView({
               cursor: "pointer",
               fontSize: 11, fontWeight: 400,
               whiteSpace: "nowrap",
-              ...(inTurn ? null : {
-                opacity: hovered ? 1 : 0,
-                pointerEvents: hovered ? "auto" as const : "none" as const,
-              }),
+              opacity: hovered ? 1 : 0,
+              pointerEvents: hovered ? "auto" : "none",
               transition: "opacity 0.12s, color 0.12s",
             }}
             onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
@@ -376,16 +360,6 @@ export function AssistantMessageView({
       </div>
     </div>
   );
-}
-
-/** The turn's model line: the model name, with the account and provider in its title. */
-export function TurnModelHeader({ message, modelNames, sessionId }: { message: AssistantMessage; modelNames?: Record<string, string>; sessionId?: string }) {
-  const { t } = useI18n();
-  const face = useAccountFace(sessionId, message.provider, message.credentialId, message.model);
-  if (!message.provider) return null;
-  const modelLabel = modelNames?.[`${message.provider}:${message.model}`] ?? modelNames?.[message.model] ?? message.model;
-  const title = [face?.alias, assistantProviderLabel(message, t), modelLabel].filter(Boolean).join(" · ");
-  return <div className="message-turn-model" title={title}>{modelLabel}</div>;
 }
 
 /** 영어로 나간 답의 한국어 번역을 본문으로 두고 영어 원문은 접어 둔다(korean-reply-guard). */

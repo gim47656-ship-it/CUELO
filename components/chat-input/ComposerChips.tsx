@@ -10,8 +10,7 @@ import { PRESET_DEFAULT, PRESET_FULL } from "@/lib/tool-presets";
 import type { AttachedImage } from "./attachments";
 import { MODEL_DROPDOWN_MAX_HEIGHT_PX } from "./ModelPicker";
 
-/* The composer's chips and buttons apart from the model picker. Preset and reasoning can hide their trigger: the
-   composer's + menu then opens their list, which stays the same popover. */
+/* The chips and buttons of the composer's action bar, apart from the model picker. */
 
 const TOOL_PRESETS = ["off", "default", "full"] as const;
 const TOOL_PRESET_MAP: Record<"off" | "default" | "full", "none" | "default" | "full"> = { off: "none", default: "default", full: "full" };
@@ -30,20 +29,44 @@ type ChipRect = { top: number; bottom: number; left: number; width: number };
 type ThinkingLevel = typeof THINKING_LEVELS[number];
 type QueuedSend = (message: string, images?: AttachedImage[], documents?: AttachedDocument[]) => void | Promise<SubmissionOutcome | void>;
 
-/** The chosen reasoning setting as written on the chip: auto, 「auto ≤ X」 or the level (with the model's own name). */
-export function thinkingChoiceLabel(
-  thinkingLevel: ThinkingLevel | undefined,
-  thinkingCeiling: ThinkingCeiling | null | undefined,
-  thinkingLevelMap: Record<string, string | null> | null | undefined,
-): string {
-  const mapped = (lvl: string) => {
-    const name = thinkingLevelMap?.[lvl];
-    return name != null && name !== lvl ? name : null;
-  };
-  const lvl = thinkingLevel ?? "auto";
-  if (lvl === "auto") return thinkingCeiling ? `auto ≤ ${mapped(thinkingCeiling) ?? thinkingCeiling}` : "auto";
-  if (!thinkingLevelMap) return lvl;
-  return thinkingLevelMap[lvl] ?? lvl;
+export function AttachButton({ hasAttachments, fileInputRef }: {
+  hasAttachments: boolean;
+  fileInputRef: RefObject<HTMLInputElement | null>;
+}) {
+  const { t } = useI18n();
+  return (
+            <button
+              type="button"
+              className={`composer-icon-button${hasAttachments ? " is-active" : ""}`}
+              onClick={() => fileInputRef.current?.click()}
+              title={t("chat.attachFile")}
+              aria-label={t("chat.attachFile")}
+              style={{
+                flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                width: 32, height: 32, padding: 0,
+                background: "none", border: "none",
+                borderRadius: "var(--radius-control)",
+                color: hasAttachments ? "var(--accent)" : "var(--text-muted)",
+                cursor: "pointer",
+                opacity: 1,
+                transition: "background 0.12s, color 0.12s",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = "var(--bg-hover)";
+                e.currentTarget.style.color = hasAttachments ? "var(--accent)" : "var(--text)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = "none";
+                e.currentTarget.style.color = hasAttachments ? "var(--accent)" : "var(--text-muted)";
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+            </button>
+  );
 }
 
 /** Main preset chip: applies one roster preset (model, account, thinking auto) to this conversation. */
@@ -51,7 +74,6 @@ export function PresetChip({
   presetDropdownRef, presetDropdownPanelRef, presetDropdownOpen, setPresetDropdownOpen, presetDropdownRect, setPresetDropdownRect,
   setModelDropdownOpen, setModelFilter, isMobile, isStreaming, modelSwitching, activePresetAlias,
   onMainPresetChange, onOpenGemini, openingGemini, setOpeningGemini, setAttachmentError, geminiFace,
-  hideTrigger = false, onFocusReturn, triggerClassName,
 }: {
   presetDropdownRef: RefObject<HTMLDivElement | null>;
   presetDropdownPanelRef: RefObject<HTMLDivElement | null>;
@@ -71,20 +93,12 @@ export function PresetChip({
   setOpeningGemini: Dispatch<SetStateAction<boolean>>;
   setAttachmentError: Dispatch<SetStateAction<string | null>>;
   geminiFace: ReturnType<typeof agyFace>;
-  /** Only the list renders; the + menu opens it with the rect of its own item. */
-  hideTrigger?: boolean;
-  /** Where focus goes when Escape closes the list (default: this chip). */
-  onFocusReturn?: () => void;
-  /** Extra class on the chip, e.g. its drop priority in the status line. */
-  triggerClassName?: string;
 }) {
   const { t } = useI18n();
-  const activeName = activePresetAlias ? displayAlias(activePresetAlias) : t("chat.mainPreset");
   return (
-              <div ref={presetDropdownRef} style={hideTrigger ? { display: "contents" } : { position: "relative", flexShrink: isMobile ? 1 : 0, minWidth: 0 }}>
-                {!hideTrigger && (
+              <div ref={presetDropdownRef} style={{ position: "relative", flexShrink: isMobile ? 1 : 0, minWidth: 0 }}>
                 <button
-                  className={`composer-status-chip${triggerClassName ? ` ${triggerClassName}` : ""}${presetDropdownOpen ? " is-active" : ""}`}
+                  className={`${isMobile ? "composer-icon-button" : "composer-chip"}${presetDropdownOpen ? " is-active" : ""}`}
                   onClick={(e) => {
                     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                     setPresetDropdownRect({ top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width });
@@ -103,19 +117,40 @@ export function PresetChip({
                   style={{
                     display: "flex", alignItems: "center", gap: 6,
                     maxWidth: "100%",
+                    padding: "4px 8px",
+                    background: presetDropdownOpen ? "var(--bg-hover)" : "none",
+                    border: "none",
+                    borderRadius: "var(--radius-control)",
+                    color: "var(--text-muted)",
+                    cursor: isStreaming || modelSwitching ? "not-allowed" : "pointer",
+                    fontSize: 12,
                     opacity: isStreaming ? 0.5 : 1,
+                    transition: "background 0.12s, color 0.12s",
+                  }}
+                  onMouseEnter={(e) => {
+                    if (isStreaming || modelSwitching) return;
+                    e.currentTarget.style.background = "var(--bg-hover)";
+                    e.currentTarget.style.color = "var(--text)";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = presetDropdownOpen ? "var(--bg-hover)" : "none";
+                    e.currentTarget.style.color = "var(--text-muted)";
                   }}
                   title={t("chat.mainPreset")}
-                  aria-label={`${t("chat.mainPreset")}: ${activeName}`}
+                  aria-label={t("chat.mainPreset")}
                 >
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
                     <path d="M12 3l2.2 5.1 5.6.5-4.2 3.7 1.2 5.5L12 15l-4.8 2.8 1.2-5.5L4.2 8.6l5.6-.5z" />
                   </svg>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                    {activeName}
-                  </span>
+                  {/* 좁은 폭에서는 라벨을 접는다. 한 줄에 다 넣으면 "M…"까지 줄어 뜻이
+                      없어지고, 그 폭은 지금 쓰는 모델 이름이 가져가는 편이 낫다.
+                      이름은 title/aria-label에 그대로 남는다. */}
+                  {isMobile ? null : (
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+                      {t("chat.mainPreset")}
+                    </span>
+                  )}
                 </button>
-                )}
                 {presetDropdownOpen && presetDropdownRect && (() => {
                   const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
                   const { side, maxHeight: maxH } = computePopupPlacement(
@@ -139,8 +174,7 @@ export function PresetChip({
                       onKeyDown={(e) => {
                         if (e.key !== "Escape") return;
                         setPresetDropdownOpen(false);
-                        if (onFocusReturn) onFocusReturn();
-                        else presetDropdownRef.current?.querySelector("button")?.focus();
+                        presetDropdownRef.current?.querySelector("button")?.focus();
                       }}
                       style={{
                         position: "fixed",
@@ -218,30 +252,45 @@ export function PresetChip({
   );
 }
 
-/** Reasoning list: auto, 「auto ≤ X」, off and the levels the model supports. The + menu opens it. */
+/** Reasoning chip: auto, 「auto ≤ X」, off and the levels the model supports. */
 export function ThinkingChip({
-  thinkingDropdownRef, thinkingDropdownOpen, setThinkingDropdownOpen, thinkingDropdownRect,
-  isMobile, thinkingLevel, thinkingCeiling, thinkingLevelMap, availableThinkingLevels, onThinkingLevelChange, onFocusReturn,
+  thinkingDropdownRef, thinkingDropdownOpen, setThinkingDropdownOpen, thinkingDropdownRect, setThinkingDropdownRect,
+  setModelDropdownOpen, setModelFilter, setPresetDropdownOpen, isMobile, isStreaming, modelSwitching,
+  thinkingLevel, thinkingCeiling, thinkingLevelMap, availableThinkingLevels, onThinkingLevelChange,
 }: {
   thinkingDropdownRef: RefObject<HTMLDivElement | null>;
   thinkingDropdownOpen: boolean;
   setThinkingDropdownOpen: Dispatch<SetStateAction<boolean>>;
   thinkingDropdownRect: ChipRect | null;
+  setThinkingDropdownRect: Dispatch<SetStateAction<ChipRect | null>>;
+  setModelDropdownOpen: Dispatch<SetStateAction<boolean>>;
+  setModelFilter: Dispatch<SetStateAction<string>>;
+  setPresetDropdownOpen: Dispatch<SetStateAction<boolean>>;
   isMobile: boolean;
+  isStreaming: boolean;
+  modelSwitching?: boolean;
   thinkingLevel?: ThinkingLevel;
   thinkingCeiling?: ThinkingCeiling | null;
   thinkingLevelMap?: Record<string, string | null> | null;
   availableThinkingLevels?: string[] | null;
   onThinkingLevelChange: (level: ThinkingLevel, ceiling?: ThinkingCeiling | null) => void;
-  /** Where focus goes when Escape closes the list. */
-  onFocusReturn: () => void;
 }) {
   const { t } = useI18n();
   const mappedThinkingLevel = (lvl: string) => {
     const mapped = thinkingLevelMap?.[lvl];
     return mapped != null && mapped !== lvl ? mapped : null;
   };
-  // 추론 목록: auto, 「auto ≤ X」, off, 그 모델이 지원하는 구체 level 순서.
+  // 칩에는 고른 값(auto, auto ≤ X, 구체 level)만 쓴다. Auto가 실제로 정한 강도는 옆의
+  // 읽기 전용 표기(currentReasoningText)가 따로 보여 준다.
+  const thinkingDisplayLabel = (() => {
+    const lvl = thinkingLevel ?? "auto";
+    if (lvl === "auto") {
+      return thinkingCeiling ? `auto ≤ ${mappedThinkingLevel(thinkingCeiling) ?? thinkingCeiling}` : "auto";
+    }
+    if (!thinkingLevelMap) return lvl;
+    return thinkingLevelMap[lvl] ?? lvl;
+  })();
+  // 추론 칩 목록: auto, 「auto ≤ X」, off, 그 모델이 지원하는 구체 level 순서.
   const supportsThinkingLevel = (lvl: string) => !availableThinkingLevels || availableThinkingLevels.includes(lvl);
   const thinkingChoices = [
     { level: "auto" as const, ceiling: null },
@@ -249,7 +298,58 @@ export function ThinkingChip({
     ...THINKING_LEVELS.filter((lvl) => lvl !== "auto" && supportsThinkingLevel(lvl)).map((level) => ({ level, ceiling: null })),
   ];
   return (
-              <div ref={thinkingDropdownRef} style={{ display: "contents" }}>
+              <div ref={thinkingDropdownRef} style={{ position: "relative", flexShrink: 0, minWidth: 0 }}>
+                <button
+                  type="button"
+                  className={`${isMobile ? "composer-icon-button" : "composer-chip"}${thinkingDropdownOpen ? " is-active" : ""}`}
+                  onClick={(e) => {
+                    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                    setThinkingDropdownRect({ top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width });
+                    setModelDropdownOpen(false);
+                    setModelFilter("");
+                    setPresetDropdownOpen(false);
+                    setThinkingDropdownOpen((open) => !open);
+                  }}
+                  disabled={isStreaming || modelSwitching}
+                  aria-haspopup="menu"
+                  aria-expanded={thinkingDropdownOpen}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Escape" || !thinkingDropdownOpen) return;
+                    e.stopPropagation();
+                    setThinkingDropdownOpen(false);
+                  }}
+                  title={t("chat.changeReasoning", { level: thinkingDisplayLabel })}
+                  aria-label={t("chat.changeReasoning", { level: thinkingDisplayLabel })}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+                    padding: isMobile ? 0 : "8px 12px",
+                    height: 32,
+                    background: thinkingDropdownOpen ? "var(--bg-hover)" : "none",
+                    border: "none",
+                    borderRadius: "var(--radius-control)",
+                    color: "var(--text-muted)",
+                    cursor: isStreaming || modelSwitching ? "not-allowed" : "pointer",
+                    fontSize: 12,
+                    opacity: isStreaming ? 0.5 : 1,
+                    transition: "background 0.12s, color 0.12s",
+                  }}
+                  onMouseEnter={(e) => {
+                    if (isStreaming || modelSwitching) return;
+                    e.currentTarget.style.background = "var(--bg-hover)";
+                    e.currentTarget.style.color = "var(--text)";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = thinkingDropdownOpen ? "var(--bg-hover)" : "none";
+                    e.currentTarget.style.color = "var(--text-muted)";
+                  }}
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                    <path d="M9.5 2A5.5 5.5 0 0 0 4 7.5c0 1.7.78 3.21 2 4.21V14a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-2.29c1.22-1 2-2.51 2-4.21A5.5 5.5 0 0 0 9.5 2z" />
+                    <line x1="7" y1="18" x2="12" y2="18" />
+                    <line x1="8" y1="21" x2="11" y2="21" />
+                  </svg>
+                  {isMobile ? null : <span style={{ whiteSpace: "nowrap" }}>{thinkingDisplayLabel}</span>}
+                </button>
                 {thinkingDropdownOpen && thinkingDropdownRect && (() => {
                   const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
                   const { side, maxHeight: maxH } = computePopupPlacement(
@@ -272,7 +372,7 @@ export function ThinkingChip({
                       onKeyDown={(e) => {
                         if (e.key !== "Escape") return;
                         setThinkingDropdownOpen(false);
-                        onFocusReturn();
+                        thinkingDropdownRef.current?.querySelector("button")?.focus();
                       }}
                       style={{
                         position: "fixed",
@@ -329,14 +429,65 @@ export function ThinkingChip({
   );
 }
 
-/** Steer and follow-up buttons that queue the typed message while a run is busy. On a phone they keep only the icon. */
-export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreamingMessage, isExtractingDocument, iconOnly = false }: {
+export function FastChip({ fastMode, fastModeBusy, isStreaming, modelSwitching, onFastModeToggle }: {
+  fastMode: { enabled: boolean; active: boolean } | null;
+  fastModeBusy: boolean;
+  isStreaming: boolean;
+  modelSwitching?: boolean;
+  onFastModeToggle: () => void;
+}) {
+  const { t } = useI18n();
+              // 번개 하나로 네 상태를 구분한다: 적용 중(채움), 요청됐지만 이 모델·계정엔 안 실림(테두리만·흐림),
+              // 꺼짐, 모름(실행 중이 아닌 세션 — 꺼짐으로 단정하지 않는다). 상태는 서버 응답으로만 바뀐다.
+              const fastLabel = fastModeBusy
+                ? t("chat.fastModeBusy")
+                : fastMode === null
+                  ? t("chat.fastModeUnknown")
+                  : fastMode.active
+                    ? t("chat.fastModeActive")
+                    : fastMode.enabled
+                      ? t("chat.fastModeInactive")
+                      : t("chat.fastModeOff");
+              const fastDisabled = fastModeBusy || isStreaming || modelSwitching;
+              const lit = fastMode?.enabled === true;
+              return (
+                <button
+                  type="button"
+                  className={`composer-icon-button${fastMode?.active ? " is-active" : ""}`}
+                  onClick={onFastModeToggle}
+                  disabled={fastDisabled}
+                  aria-pressed={fastMode === null ? undefined : fastMode.enabled}
+                  aria-busy={fastModeBusy || undefined}
+                  title={fastLabel}
+                  aria-label={fastLabel}
+                  style={{ flexShrink: 0, opacity: isStreaming ? 0.5 : 1 }}
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill={fastMode?.active ? "var(--accent)" : "none"}
+                    stroke={lit ? "var(--accent)" : "currentColor"}
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={fastMode === null ? "3 2" : undefined}
+                    style={{ opacity: lit && !fastMode?.active ? 0.6 : 1 }}
+                    aria-hidden="true"
+                  >
+                    <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+                  </svg>
+                </button>
+              );
+}
+
+/** Steer and follow-up buttons that queue the typed message while a run is busy. */
+export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreamingMessage, isExtractingDocument }: {
   onSteer?: QueuedSend;
   onFollowUp?: QueuedSend;
   sendQueued: (mode: "steer" | "followup") => Promise<void>;
   canQueueStreamingMessage: boolean;
   isExtractingDocument: boolean;
-  iconOnly?: boolean;
 }) {
   const { t } = useI18n();
   return (
@@ -344,7 +495,6 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
               {onSteer && (
                 <button
                   className="composer-stream-action is-warning"
-                  aria-label={iconOnly ? t("chat.steer") : undefined}
                   onClick={() => sendQueued("steer")}
                   disabled={!canQueueStreamingMessage}
                   title={isExtractingDocument
@@ -352,7 +502,7 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
                     : t("chat.steerTitle")}
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
-                    padding: iconOnly ? "7px 10px" : "7px 12px",
+                    padding: "7px 12px",
                     background: canQueueStreamingMessage ? "var(--warning-soft)" : "var(--bg-hover)",
                     border: 0,
                     borderRadius: "var(--radius-control)",
@@ -365,13 +515,12 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
                   <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M5 1 L9 5 L5 9" /><line x1="1" y1="5" x2="9" y2="5" />
                   </svg>
-                  {iconOnly ? null : t("chat.steer")}
+                  {t("chat.steer")}
                 </button>
               )}
               {onFollowUp && (
                 <button
                   className="composer-stream-action is-followup"
-                  aria-label={iconOnly ? t("chat.followUp") : undefined}
                   onClick={() => sendQueued("followup")}
                   disabled={!canQueueStreamingMessage}
                   title={isExtractingDocument
@@ -379,7 +528,7 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
                     : t("chat.followUpTitle")}
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
-                    padding: iconOnly ? "7px 10px" : "7px 12px",
+                    padding: "7px 12px",
                     background: canQueueStreamingMessage ? "var(--bg-selected)" : "var(--bg-hover)",
                     border: 0,
                     borderRadius: "var(--radius-control)",
@@ -393,7 +542,7 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
                     <line x1="5" y1="1" x2="5" y2="6" /><polyline points="2.5 3.5 5 1 7.5 3.5" />
                     <line x1="2" y1="9" x2="8" y2="9" />
                   </svg>
-                  {iconOnly ? null : t("chat.followUp")}
+                  {t("chat.followUp")}
                 </button>
               )}
     </>

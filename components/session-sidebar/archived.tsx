@@ -18,6 +18,7 @@ export function ArchivedSessionsSection({
   onSelectSession: (s: SessionInfo) => void;
   onRestored: (id: string) => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
 
@@ -50,43 +51,13 @@ export function ArchivedSessionsSection({
     }
   }, [onRestored]);
 
-  return (
-    <ArchivedSessionsList
-      sessions={sessions}
-      open={open}
-      onToggle={() => setOpen((v) => !v)}
-      selectedSessionId={selectedSessionId}
-      onSelectSession={onSelectSession}
-      onRestore={restore}
-    />
-  );
-}
-
-/** The 보관함 heading with its count, and when open, each archived session with 복원. */
-export function ArchivedSessionsList({
-  sessions,
-  open,
-  onToggle,
-  selectedSessionId,
-  onSelectSession,
-  onRestore,
-}: {
-  sessions: readonly SessionInfo[];
-  open: boolean;
-  onToggle: () => void;
-  selectedSessionId: string | null;
-  onSelectSession: (s: SessionInfo) => void;
-  onRestore: (e: React.MouseEvent, id: string) => void;
-}) {
-  const { t } = useI18n();
   if (sessions.length === 0 && !open) return null;
 
   return (
     <section style={{ marginTop: 8 }}>
       <button
         type="button"
-        aria-expanded={open}
-        onClick={onToggle}
+        onClick={() => setOpen((v) => !v)}
         style={{
           display: "flex", alignItems: "center", gap: 6,
           width: "100%", padding: "7px 12px",
@@ -102,7 +73,7 @@ export function ArchivedSessionsList({
         >
           <polyline points="2 3.5 5 6.5 8 3.5" />
         </svg>
-        {t("sessionMenu.archivedHeading", { count: sessions.length })}
+        {t("sidebar.archived")} ({sessions.length})
       </button>
       {open && (
         <div style={{ paddingLeft: 12 }}>
@@ -129,7 +100,7 @@ export function ArchivedSessionsList({
                   {title}
                 </div>
                 <button
-                  onClick={(e) => onRestore(e, s.id)}
+                  onClick={(e) => restore(e, s.id)}
                   title={t("sidebar.restore")}
                   style={{
                     display: "flex", alignItems: "center", justifyContent: "center",

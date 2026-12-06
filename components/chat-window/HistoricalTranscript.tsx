@@ -1,5 +1,5 @@
 "use client";
-import { Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, CustomMessage, ToolResultMessage, UserMessage } from "@/lib/types";
 import { isRecoveredAssistantError, withAssistantBlocks } from "@/lib/message-display";
 import { AUTOLEARN_SAVED_CUSTOM_TYPE, collectUserInputTranslations, isLocalCommandEntryId, type ConversationRenderItem, type ProcessTurnGroup } from "@/lib/transcript-plan";
@@ -13,11 +13,6 @@ import type { ProcessLogData } from "../workspace/ProcessLogPanel";
 import { CueBubble } from "../CueBubble";
 import type { LiveCue } from "./useCharacterCues";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { planTranscriptTurns, type ToolRunGroupPlan } from "@/lib/tool-run-summary";
-import { useInterimNotesMode, useToolRunsDefault } from "@/lib/transcript-display";
-import { TurnModelHeader } from "../message-view/AssistantMessage";
-import { formatTime } from "../message-view/shared";
-import { formatRunDuration, ToolRunGroup } from "./ToolRunGroup";
 
 /**
  * 한 답이 도구 호출로 나뉘어 말풍선이 여럿이 돼도 번역은 그 답 전체에 하나다. 번역은 첫 텍스트 블록을
@@ -115,26 +110,10 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
 
   // 끝난 턴의 결과는 그 턴의 마지막 답변 아래 한 줄(TurnResultRow)이고, 흐름·발주·변경 결과는 인스펙터의 이번 턴에 있다.
 
-  // A turn's tool calls and interim narration fold into one summary line before
-  // its answer; the model header shows once per turn (lib/tool-run-summary.ts).
-  const toolRunsDefault = useToolRunsDefault();
-  const interimNotes = useInterimNotesMode();
-  const running = sessionBusy || isStreaming;
-  const layout = useMemo(
-    () => planTranscriptTurns({ messages, main, process, toolResults: toolResultsMap, running, interimNotes }),
-    [messages, main, process, toolResultsMap, running, interimNotes],
-  );
-  // A hand toggle sticks for its turn while this transcript is mounted, also
-  // when the line moves as the turn settles.
-  const [toolRunChoices, setToolRunChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const chooseToolRun = useCallback((key: string, open: boolean) => {
-    setToolRunChoices((current) => new Map(current).set(key, open));
-  }, []);
-
   // Window the lightweight ordered items, not an already-built JSX transcript.
   const hasMore = startIndex > 0;
   const hasLater = endIndex < main.length;
-  const renderMessage = (idx: number, options: { keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; turnSummary?: FinishedTurnSummary; turnHeader?: boolean } = {}): ReactNode => {
+  const renderMessage = (idx: number, options: { keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; turnSummary?: FinishedTurnSummary } = {}): ReactNode => {
     const msg = options.messageOverride ?? messages[idx];
     // A tab-local command result between the answer and the next prompt does
     // not take away the prompt's "edit from here" target.
@@ -180,7 +159,6 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
         hasTurnSummary={options.turnSummary !== undefined}
         inputTranslation={msg.role === "user" ? inputTranslations.get(idx) : undefined}
         recoveredError={isRecoveredAssistantError(messages, idx)}
-        turnHeader={msg.role === "assistant" ? options.turnHeader ?? false : undefined}
       />
     );
   };
@@ -201,57 +179,6 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
       </div>
     );
   };
-
-  const renderAnswer = (position: number, turnHeader: boolean): ReactNode => {
-    const item = main[position];
-    if (item.kind !== "answer") return null;
-    // Each tool call is its own assistant entry, so the write/edit summaries
-    // of this answer's own segment ride along with it.
-    return holder(position, renderMessage(item.idx, {
-      keyPrefix: `answer-${item.runIndex}`,
-      messageOverride: answerRunMessage(messages[item.idx] as AssistantMessage, item.blocks),
-      writtenFiles: extractTurnWrittenFiles(item.precedingBlocks, toolResultsMap, messageCwd),
-      turnSummary: turnSummaries.get(position),
-      turnHeader,
-    }));
-  };
-
-  const renderGroup = (group: ToolRunGroupPlan): ReactNode => {
-    const choiceKey = `${sessionId ?? ""}:${group.turn}`;
-    return (
-      <Fragment key={`tool-run-${group.turn}`}>
-        {group.header && <TurnModelHeader message={messages[group.headerIdx] as AssistantMessage} modelNames={modelNames} sessionId={sessionId} />}
-        <ToolRunGroup
-          group={group}
-          open={toolRunChoices.get(choiceKey) ?? toolRunsDefault === "open"}
-          onOpenChange={(open) => chooseToolRun(choiceKey, open)}
-          t={t}
-          renderNote={(member) => <Fragment key={`note-${member.position}`}>{renderAnswer(member.position, member.header)}</Fragment>}
-          renderStep={(member, pinnedOnly) => (
-            <Fragment key={`step-${member.idx}`}>
-              {renderMessage(member.idx, {
-                keyPrefix: pinnedOnly ? "step-pinned" : "step",
-                messageOverride: withAssistantBlocks(messages[member.idx] as AssistantMessage, pinnedOnly ? member.pinned : member.blocks, { omitUsage: true }),
-                showTimestamp: false,
-                turnHeader: member.header && !pinnedOnly,
-              })}
-            </Fragment>
-          )}
-        />
-      </Fragment>
-    );
-  };
-
-  // Where each group's line sits in the rendered window. A line whose answer is
-  // past the window's end still draws at the end when its folded notes are inside.
-  const placedGroups = new Map<number, { group: ToolRunGroupPlan; place: "before" | "after" }>();
-  for (const group of layout.groups) {
-    const { position, place } = group.at;
-    if (position >= startIndex && position < endIndex) placedGroups.set(position, { group, place });
-    else if (position >= endIndex && group.foldedPositions.some((folded) => folded >= startIndex && folded < endIndex)) {
-      placedGroups.set(endIndex - 1, { group, place: "after" });
-    }
-  }
 
   return (
     <>
@@ -293,36 +220,29 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
             onOpenFile={onOpenFile}
           />
         );
-        const placed = placedGroups.get(position);
-        const groupBefore = placed?.place === "before" ? renderGroup(placed.group) : null;
-        const groupAfter = placed?.place === "after" ? renderGroup(placed.group) : null;
         if (item.kind === "message") {
           return (
             <Fragment key={`message-${item.idx}`}>
-              {groupBefore}
               {holder(position, renderMessage(item.idx))}
-              {groupAfter}
               {savedLessons}
               {thread}
               {cueNodes}
             </Fragment>
           );
         }
-        // A folded note draws inside its group; what follows it here stays visible.
-        const folded = layout.folded.has(position);
+        // Each tool call is its own assistant entry, so the write/edit summaries
+        // of this answer's own segment ride along with it.
+        const writtenFiles = extractTurnWrittenFiles(item.precedingBlocks, toolResultsMap, messageCwd);
         const turnSummary = turnSummaries.get(position);
-        const footer = layout.footerAt.get(position);
         return (
           <Fragment key={`answer-${item.idx}-${item.runIndex}`}>
-            {groupBefore}
-            {!folded && renderAnswer(position, layout.headerAt.has(position))}
-            {groupAfter}
-            {!folded && turnSummary && <TurnStreamRow summary={turnSummary} turnKey={position} />}
-            {footer && (
-              <div className="turn-done">
-                {[t("toolRunGroup.turnDone", { duration: formatRunDuration(footer.elapsedMs, t) }), formatTime(footer.endedAt)].filter(Boolean).join(" · ")}
-              </div>
-            )}
+            {holder(position, renderMessage(item.idx, {
+              keyPrefix: `answer-${item.runIndex}`,
+              messageOverride: answerRunMessage(messages[item.idx] as AssistantMessage, item.blocks),
+              writtenFiles,
+              turnSummary,
+            }))}
+            {turnSummary && <TurnStreamRow summary={turnSummary} turnKey={position} />}
             {savedLessons}
             {thread}
             {cueNodes}

@@ -42,6 +42,24 @@
   display: none;
 }
 
+/* 작업 화면 위에 덮는 자리. 작업 쪽은 visibility로만 가린다 — display:none과 달리 ChatWindow의
+   스크롤 위치·크기 관측이 그대로 남고, 가려진 동안에는 탭 순서와 접근성 트리에서 빠진다. */
+.chat-session-column > .translator-view {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+}
+
+/* 통역이 열린 동안 바깥 칸은 스크롤 칸이 아니게 한다. overflow:hidden 칸도 브라우저나 포커스가
+   스크롤시킬 수 있어, 폰에서 바깥 칸이 71px 밀린 채 남아 통역 위쪽 줄이 화면 밖으로 나갔다. */
+.chat-session-column[data-translator-open="true"] {
+  overflow: clip;
+}
+
+.chat-session-column[data-translator-open="true"] > :not(.translator-view) {
+  visibility: hidden;
+}
+
 /* 글자 배율. 「가-·가+」가 바꾸고, 대화 칸의 글자 크기는 모두 이 값을 곱한다. */
 .translator-view {
   --translator-scale: 1;
@@ -68,11 +86,6 @@
   z-index: 2;
   flex: none;
   padding: var(--seed-dimension-x2) var(--seed-dimension-x3);
-}
-
-/* 통역은 셸 맨 위까지 덮으므로(05-shell.css) 노치 아래로 제 머리줄을 내린다. 마주보기는 화면 쪽이 받는다. */
-.translator-view:not([data-face="true"]) > .translator-header {
-  padding-block-start: calc(var(--seed-dimension-x2) + env(safe-area-inset-top, 0px));
 }
 
 /* 맨 윗줄: 뒤로 · 제목(통역 중에는 언어 짝) · 글자 크기와 마주보기. 늘 한 줄이다. */
@@ -1144,6 +1157,8 @@ button.translator-face-line {
 }
 
 @media (max-width: 640px) {
+  /* The interpreter has its own back/language/menu row; chat chrome remains reachable via Back. */
+  .workspace-session-region:has(.translator-view:not([hidden])) .workspace-header-stack { display: none; }
   .translator-header {
     padding-inline: var(--seed-dimension-x3);
   }

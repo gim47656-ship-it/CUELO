@@ -29,7 +29,6 @@ const PALETTE_VIEW_ICONS: Record<WorkspaceViewId, WorkbenchIconName> = {
   efficiency: "gauge",
   plugins: "puzzle",
   memory: "brain",
-  info: "chart-column",
 };
 
 /** The command palette (Ctrl K): transcript search, sessions waiting for input, views, shortcuts and screen commands. */

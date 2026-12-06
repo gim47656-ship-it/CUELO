@@ -264,8 +264,7 @@ html.dark[data-cuelo-look="graphite"] .navigator-search-input,
 html.dark[data-cuelo-look="graphite"] .navigator-mode-switcher,
 html.dark[data-cuelo-look="graphite"] .navigator-mode-switcher button,
 html.dark[data-cuelo-look="graphite"] .navigator-settings-action,
-html.dark[data-cuelo-look="graphite"] .composer-status-chip,
-html.dark[data-cuelo-look="graphite"] .composer-plus-button {
+html.dark[data-cuelo-look="graphite"] .composer-action-bar button {
   border-radius: var(--seed-radius-full) !important;
 }
 

@@ -10,7 +10,7 @@ function toolNameHasPart(toolName: string, part: string): boolean {
     normalized.split(/[.\s:_-]+/).includes(part);
 }
 
-export function getToolIconKind(toolName: string): ToolIconKind {
+function getToolIconKind(toolName: string): ToolIconKind {
   const normalized = toolName.trim().toLowerCase();
   if (normalized.includes("str_replace") || normalized.includes("replace_editor") || toolNameHasPart(normalized, "edit")) return "edit";
   if (toolNameHasPart(normalized, "read") || toolNameHasPart(normalized, "cat")) return "read";

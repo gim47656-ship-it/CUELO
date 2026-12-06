@@ -1,8 +1,7 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ModelsConfig } from "./ModelsConfig";
-import { DisplaySettings } from "./DisplaySettings";
 import { SkillsConfig } from "./SkillsConfig";
 import { PluginsConfig } from "./PluginsConfig";
 import { AccessConfig } from "./AccessConfig";
@@ -29,7 +28,7 @@ import type {
 } from "@/lib/settings-api";
 import styles from "./SettingsConfig.module.css";
 
-type SettingsSection = "models" | "themes" | "display" | "skills" | "plugins" | "mcp" | "access" | "trust" | "live-voice" | "attachments" | "characters" | `settings:${string}`;
+type SettingsSection = "models" | "themes" | "skills" | "plugins" | "mcp" | "access" | "trust" | "live-voice" | "attachments" | "characters" | `settings:${string}`;
 
 interface SettingsConfigProps {
   cwd?: string | null;
@@ -41,20 +40,18 @@ interface SettingsConfigProps {
 }
 
 // `labelKey` names an app message for sections whose copy lives with the feature
-// rather than in the settings shell dictionary. Sections are listed in nav order,
-// grouped under `groupKey` headings (a heading shows when the group changes).
-const CORE_SECTIONS: Array<{ id: SettingsSection; label: string; labelKey?: string; icon: string; groupKey: string; requiresCwd?: boolean }> = [
-  { id: "themes", label: "Themes", labelKey: "settingsNav.themes", icon: "theme", groupKey: "settingsNav.groupBasic" },
-  { id: "display", label: "Input & chat", labelKey: "settingsNav.display", icon: "tools", groupKey: "settingsNav.groupBasic" },
-  { id: "characters", label: "Characters", labelKey: "characterMode.nav", icon: "characters", groupKey: "settingsNav.groupBasic" },
-  { id: "models", label: "Models & accounts", icon: "model", groupKey: "settingsNav.groupAi" },
-  { id: "skills", label: "Skills", icon: "skill", groupKey: "settingsNav.groupAi", requiresCwd: true },
-  { id: "attachments", label: "Attachments", labelKey: "chat.attachmentSettingsNav", icon: "attachments", groupKey: "settingsNav.groupAi" },
-  { id: "plugins", label: "Plugins", icon: "plugin", groupKey: "settingsNav.groupIntegrations", requiresCwd: true },
-  { id: "mcp", label: "MCP", icon: "mcp", groupKey: "settingsNav.groupIntegrations" },
-  { id: "live-voice", label: "Call voice", labelKey: "chat.liveVoiceSettingsNav", icon: "liveVoice", groupKey: "settingsNav.groupIntegrations" },
-  { id: "access", label: "Access", icon: "access", groupKey: "settingsNav.groupSecurity" },
-  { id: "trust", label: "Project trust", labelKey: "trust.settingsNav", icon: "trust", groupKey: "settingsNav.groupSecurity" },
+// rather than in the settings shell dictionary.
+const CORE_SECTIONS: Array<{ id: SettingsSection; label: string; labelKey?: string; icon: string; requiresCwd?: boolean }> = [
+  { id: "models", label: "Models & accounts", icon: "model" },
+  { id: "themes", label: "Themes", icon: "theme" },
+  { id: "skills", label: "Skills", icon: "skill", requiresCwd: true },
+  { id: "plugins", label: "Plugins", icon: "plugin", requiresCwd: true },
+  { id: "mcp", label: "MCP", icon: "mcp" },
+  { id: "access", label: "Access", icon: "access" },
+  { id: "trust", label: "Project trust", labelKey: "trust.settingsNav", icon: "trust" },
+  { id: "live-voice", label: "Call voice", labelKey: "chat.liveVoiceSettingsNav", icon: "liveVoice" },
+  { id: "attachments", label: "Attachments", labelKey: "chat.attachmentSettingsNav", icon: "attachments" },
+  { id: "characters", label: "Characters", labelKey: "characterMode.nav", icon: "characters" },
 ];
 
 const ICON_PATHS: Record<string, React.ReactNode> = {
@@ -486,27 +483,26 @@ export function SettingsConfig({ cwd, sessionId, initialSection = "models", onCl
             />
           </div>
           <nav className={styles.nav}>
-            {CORE_SECTIONS.map((item, index) => {
+            <div className={styles.navLabel}>{shellText("Configuration")}</div>
+            {CORE_SECTIONS.map((item) => {
               const label = item.labelKey ? t(item.labelKey) : shellText(item.label);
               return (
-                <Fragment key={item.id}>
-                  {(index === 0 || CORE_SECTIONS[index - 1].groupKey !== item.groupKey) && <div className={styles.navLabel}>{t(item.groupKey)}</div>}
-                  <button
-                    type="button"
-                    className={styles.navButton}
-                    data-active={!query && section === item.id}
-                    aria-current={!query && section === item.id ? "page" : undefined}
-                    disabled={item.requiresCwd && !cwd}
-                    title={item.requiresCwd && !cwd ? `${label} ${shellText("requires a project")}` : label}
-                    onClick={() => {
-                      setQuery("");
-                      setSection(item.id);
-                    }}
-                  >
-                    <SettingsIcon kind={item.icon}/>
-                    <span>{label}</span>
-                  </button>
-                </Fragment>
+                <button
+                  key={item.id}
+                  type="button"
+                  className={styles.navButton}
+                  data-active={!query && section === item.id}
+                  aria-current={!query && section === item.id ? "page" : undefined}
+                  disabled={item.requiresCwd && !cwd}
+                  title={item.requiresCwd && !cwd ? `${label} ${shellText("requires a project")}` : label}
+                  onClick={() => {
+                    setQuery("");
+                    setSection(item.id);
+                  }}
+                >
+                  <SettingsIcon kind={item.icon}/>
+                  <span>{label}</span>
+                </button>
               );
             })}
             <div className={styles.navLabel}>{shellText("OMP settings")}</div>
@@ -541,8 +537,6 @@ export function SettingsConfig({ cwd, sessionId, initialSection = "models", onCl
               ? <ModelsConfig cwd={cwd} embedded onClose={close} onModelsChanged={onModelsChanged} />
               : section === "themes"
                 ? renderThemeSection()
-                : section === "display"
-                  ? <DisplaySettings />
                 : section === "skills" && cwd
                   ? <SkillsConfig cwd={cwd} embedded onClose={close} />
                   : section === "plugins" && cwd

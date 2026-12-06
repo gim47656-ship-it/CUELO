@@ -1,11 +1,35 @@
-// Per-browser session activity: unread markers kept in localStorage, and the running/waiting
-// snapshot poll. Favourite and muted marks live in lib/session-marks.
+// Per-browser session activity: unread and pinned markers kept in localStorage, and the
+// running/waiting snapshot poll.
 
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 const UNREAD_SESSIONS_STORAGE_KEY = "omp-web:unread-session-ids";
+const PINNED_SESSIONS_STORAGE_KEY = "omp-web:pinned-session-ids";
 const RUNNING_SESSIONS_POLL_MS = 2500;
 
+export function loadPinnedSessionIds(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((id): id is string => typeof id === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function savePinnedSessionIds(ids: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ids.size === 0) window.localStorage.removeItem(PINNED_SESSIONS_STORAGE_KEY);
+    else window.localStorage.setItem(PINNED_SESSIONS_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Keep the current-tab pins when browser storage is unavailable.
+  }
+}
 export function loadUnreadSessionIds(): Set<string> {
   if (typeof window === "undefined") return new Set();
   try {
@@ -27,13 +51,6 @@ export function saveUnreadSessionIds(ids: Set<string>): void {
   } catch {
     // ignore storage quota / privacy-mode errors
   }
-}
-
-export function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a === b) return true;
-  if (a.size !== b.size) return false;
-  for (const id of a) if (!b.has(id)) return false;
-  return true;
 }
 
 /** Polls the lightweight running snapshot while the tab is visible. Once a poll has

@@ -63,14 +63,10 @@ export function useModelPickerState() {
   };
 }
 
-/**
- * The model chip of the composer status line and its dropdown: frequent picks, omp roles and every model grouped by
- * provider. With `hideTrigger` only the dropdown renders; the + menu opens it with the rect of its own item.
- */
+/** The model chip and its dropdown: frequent picks, omp roles and every model grouped by provider. */
 export function ModelPicker({
   picker, dropdownRef, modelDropdownPanelRef, isMobile, isStreaming, modelSwitching, model, isAutoModelSelection,
   modelOptions, presetProvider, currentName, modelRoles, onModelChange, onRoleModelChange,
-  hideTrigger = false, suffix, onFocusReturn,
 }: {
   picker: ReturnType<typeof useModelPickerState>;
   dropdownRef: RefObject<HTMLDivElement | null>;
@@ -86,11 +82,6 @@ export function ModelPicker({
   modelRoles?: ModelRoleAssignment[];
   onModelChange?: (provider: string, modelId: string) => void;
   onRoleModelChange?: (role: string) => void;
-  hideTrigger?: boolean;
-  /** Written after the model name on the chip, e.g. the reasoning setting. */
-  suffix?: string | null;
-  /** Where focus goes when Escape closes the dropdown (default: the chip). */
-  onFocusReturn?: () => void;
 }) {
   const { t } = useI18n();
   const {
@@ -159,11 +150,9 @@ export function ModelPicker({
     );
   };
   return (
-                <div ref={dropdownRef} style={hideTrigger ? { display: "contents" } : { position: "relative", minWidth: 0, maxWidth: "100%" }}>
-                  {!hideTrigger && (
+                <div ref={dropdownRef} style={{ position: "relative", flex: isMobile ? "1 1 0%" : undefined, width: isMobile ? 0 : undefined, minWidth: isMobile ? 44 : 0 }}>
                   <button
-                    type="button"
-                    className={`composer-status-chip${modelDropdownOpen ? " is-active" : ""}`}
+                    className={`composer-chip${modelDropdownOpen ? " is-active" : ""}`}
                     onClick={(e) => {
                       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                       setModelDropdownRect({ top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width });
@@ -174,13 +163,31 @@ export function ModelPicker({
                     }}
                     disabled={isStreaming || modelSwitching}
                     aria-busy={modelSwitching || undefined}
-                    aria-haspopup="menu"
-                    aria-expanded={modelDropdownOpen}
                     style={{
                       display: "flex", alignItems: "center", gap: 6,
-                      maxWidth: "100%",
+                      justifyContent: isMobile ? "flex-start" : undefined,
+                      padding: isMobile ? "8px 10px" : "8px 12px",
+                      height: 32,
+                      width: isMobile ? "100%" : undefined,
+                      maxWidth: isMobile ? "100%" : 220,
                       overflow: "hidden",
+                      background: modelDropdownOpen ? "var(--bg-hover)" : "none",
+                      border: "none",
+                      borderRadius: "var(--radius-control)",
+                      color: "var(--text-muted)",
+                      cursor: isStreaming || modelSwitching ? "not-allowed" : "pointer",
+                      fontSize: 12,
                       opacity: isStreaming ? 0.5 : 1,
+                      transition: "background 0.12s, color 0.12s",
+                    }}
+                    onMouseEnter={(e) => {
+                      if (isStreaming || modelSwitching) return;
+                      e.currentTarget.style.background = "var(--bg-hover)";
+                      e.currentTarget.style.color = "var(--text)";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = modelDropdownOpen ? "var(--bg-hover)" : "none";
+                      e.currentTarget.style.color = "var(--text-muted)";
                     }}
                     title={modelSwitching ? "Switching model" : modelOptions.length > 0 ? "Change model" : "No available models"}
                   >
@@ -201,9 +208,7 @@ export function ModelPicker({
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
                       {currentName ?? (modelOptions.length > 0 ? "Select model" : "No models")}
                     </span>
-                    {suffix && <span style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{` · ${suffix}`}</span>}
                   </button>
-                  )}
                   {modelDropdownOpen && modelDropdownRect && (() => {
                     const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
                     // Opening upwards is the norm, but the composer is centred
@@ -225,19 +230,7 @@ export function ModelPicker({
                       ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
                       : { left: modelDropdownRect.left, width: "max-content", minWidth: modelDropdownRect.width };
                     return (
-                      <div
-                        ref={modelDropdownPanelRef}
-                        role="dialog"
-                        aria-label={t("composerBar.model")}
-                        onKeyDown={(e) => {
-                          if (e.key !== "Escape") return;
-                          e.stopPropagation();
-                          setModelFilter("");
-                          setModelDropdownOpen(false);
-                          if (onFocusReturn) onFocusReturn();
-                          else dropdownRef.current?.querySelector("button")?.focus();
-                        }}
-                        style={{
+                      <div ref={modelDropdownPanelRef} style={{
                       position: "fixed",
                       ...sidePos,
                       ...panelPos,
@@ -251,7 +244,10 @@ export function ModelPicker({
                             value={modelFilter}
                             onChange={(e) => setModelFilter(e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.key === "Escape") setModelFilter("");
+                              if (e.key === "Escape") {
+                                setModelFilter("");
+                                setModelDropdownOpen(false);
+                              }
                             }}
                             placeholder={t("chat.filterModels")}
                             aria-label={t("chat.filterModels")}

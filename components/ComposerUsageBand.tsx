@@ -8,7 +8,7 @@ import { providerDisplayName, type UsageReport } from "@/lib/hanse-resource-clie
 import type { ContextUsage } from "@/lib/omp-types";
 import styles from "./ComposerUsageBand.module.css";
 
-export interface ComposerUsageInput {
+interface Props {
   contextUsage: ContextUsage | null | undefined;
   sessionTokens: CacheTokenCounts | null | undefined;
   outputTokensPerSecond: number | null;
@@ -21,24 +21,27 @@ export interface ComposerUsageInput {
   credentialId: number | undefined;
 }
 
-export interface ComposerUsageItem {
-  key: "context" | "five-hour" | "weekly" | "cache" | "speed";
+interface Item {
+  key: string;
   text: string;
   title: string;
   level?: "warning" | "critical";
 }
 
-/** The session's numbers in priority order. An unknown number yields no item, never a placeholder. */
-export function useComposerUsageItems(usage: ComposerUsageInput | null): ComposerUsageItem[] {
+/**
+ * One line above the composer field with the session's numbers. Items appear in priority order
+ * and the row is exactly one line tall: an item that does not fit wraps onto the clipped second
+ * line and disappears whole, so the lowest-priority items drop first and no number is cut. The
+ * band's own title keeps every item's full text, the dropped ones included.
+ */
+export function ComposerUsageBand({ contextUsage, sessionTokens, outputTokensPerSecond, outputSpeedLive, usageReports, provider, credentialId }: Props) {
   const { t } = useI18n();
   const windows = useMemo(
-    () => accountWindows(sessionUsageReport(usage?.usageReports, usage?.provider, usage?.credentialId)),
-    [usage?.usageReports, usage?.provider, usage?.credentialId],
+    () => accountWindows(sessionUsageReport(usageReports, provider, credentialId)),
+    [usageReports, provider, credentialId],
   );
-  if (!usage) return [];
-  const { contextUsage, sessionTokens, outputTokensPerSecond, outputSpeedLive, provider } = usage;
 
-  const items: ComposerUsageItem[] = [];
+  const items: Item[] = [];
   const context = getContextIndicator(contextUsage);
   if (context.readout && context.percent !== null) {
     const status = context.level === "critical"
@@ -74,14 +77,20 @@ export function useComposerUsageItems(usage: ComposerUsageInput | null): Compose
       title: t(outputSpeedLive ? "chat.outputSpeedLiveTitle" : "chat.outputSpeedTitle"),
     });
   }
-  return items;
-}
+  if (items.length === 0) return null;
 
-/** One usage number as the status line shows it. */
-export function ComposerUsageItemView({ item, className }: { item: ComposerUsageItem; className?: string }) {
   return (
-    <span className={className ? `${styles.item} ${className}` : styles.item} data-level={item.level} title={item.title}>
-      {item.text}
-    </span>
+    <div
+      className={styles.band}
+      role="group"
+      aria-label={t("chat.usageBand")}
+      title={items.map((item) => item.title).join("\n")}
+    >
+      {items.map((item) => (
+        <span key={item.key} className={styles.item} data-level={item.level} title={item.title}>
+          {item.text}
+        </span>
+      ))}
+    </div>
   );
 }

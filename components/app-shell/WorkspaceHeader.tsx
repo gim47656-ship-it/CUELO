@@ -22,6 +22,8 @@ type AutoNameStatus =
   | { kind: "naming" }
   | { kind: "success" }
   | { kind: "error"; message: string };
+/** Below this header width the 넓게 toggle keeps only its icon. */
+const HEADER_WIDE_LABEL_MIN_WIDTH = 880;
 
 /** 상단 상태줄용 SubAgent 동시 실행 상한. 설정 화면에서만 바뀌므로 마운트 시 1회만 읽는다. */
 export function useSubagentCap() {
@@ -298,8 +300,20 @@ export function WorkspaceHeader({
   setCompactDrawerOpen: (open: boolean) => void;
   setSettingsConfigOpen: SetState<boolean>;
 }) {
+  const headerRef = useRef<HTMLElement>(null);
+  const [headerNarrow, setHeaderNarrow] = useState(false);
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (typeof width === "number") setHeaderNarrow(width < HEADER_WIDE_LABEL_MIN_WIDTH);
+    });
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <header className="workspace-header-seam">
+    <header ref={headerRef} className="workspace-header-seam">
       <ActionButton
         ref={sidebarToggleRef}
         className="workspace-header-nav-toggle"
@@ -362,6 +376,38 @@ export function WorkspaceHeader({
       )}
       {showChat && selectedSessionId && !geminiSelected && (
         <ComputerTakeoverControl sessionId={selectedSessionId} refreshKey={String(sessionBusy)} compact={isCompactWorkspace} />
+      )}
+      {showChat && !geminiSelected && wideShell && inspectorPinned && (
+        <div className="workspace-layout-presets" role="group" aria-label={translate("layout.presets")}>
+          {LAYOUT_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="workspace-layout-preset"
+              aria-pressed={activeLayoutPreset === preset.id}
+              title={translate(preset.title)}
+              onClick={() => applyLayoutPreset(preset.id)}
+            >
+              {translate(preset.label)}
+            </button>
+          ))}
+        </div>
+      )}
+      {showChat && wideShell && (
+        <ActionButton
+          className="workspace-wide-toggle"
+          variant="ghost"
+          size="small"
+          layout={headerNarrow ? "iconOnly" : "withText"}
+          type="button"
+          onClick={toggleWideChat}
+          aria-pressed={wideChat}
+          title={translate("layout.wideTitle")}
+          aria-label={translate("layout.wide")}
+        >
+          <WorkbenchIcon name="maximize-2" />
+          {!headerNarrow && <span className="workspace-wide-toggle-label">{translate("layout.wide")}</span>}
+        </ActionButton>
       )}
       {showChat && !geminiSelected && (
         <ActionButton
@@ -456,31 +502,6 @@ export function WorkspaceHeader({
                 </Menu.Item>
                 </>}
               </Menu.Group>
-              {showChat && wideShell && (
-                <Menu.Group>
-                  {/* 대화/로그/미리보기와 넓게는 헤더 줄 대신 여기 둔다. 지금 고른 것은 체크로 보인다. */}
-                  <Menu.GroupLabel>{translate("layout.presets")}</Menu.GroupLabel>
-                  {!geminiSelected && inspectorPinned && LAYOUT_PRESETS.map((preset) => (
-                    <Menu.Item
-                      key={preset.id}
-                      role="menuitemradio"
-                      aria-checked={activeLayoutPreset === preset.id}
-                      onClick={() => applyLayoutPreset(preset.id)}
-                    >
-                      <Menu.ItemBody>
-                        <Menu.ItemLabel><MenuCheck checked={activeLayoutPreset === preset.id} />{translate(preset.label)}</Menu.ItemLabel>
-                        <Menu.ItemDescription>{translate(preset.title)}</Menu.ItemDescription>
-                      </Menu.ItemBody>
-                    </Menu.Item>
-                  ))}
-                  <Menu.Item role="menuitemcheckbox" aria-checked={wideChat} onClick={toggleWideChat}>
-                    <Menu.ItemBody>
-                      <Menu.ItemLabel><MenuCheck checked={wideChat} />{translate("layout.wide")}</Menu.ItemLabel>
-                      <Menu.ItemDescription>{translate("layout.wideTitle")}</Menu.ItemDescription>
-                    </Menu.ItemBody>
-                  </Menu.Item>
-                </Menu.Group>
-              )}
               <Menu.Group>
                 <Menu.GroupLabel>{locale === "ko" ? "환경" : "Environment"}</Menu.GroupLabel>
                 <NotificationPermission variant="menu" locale={locale} {...notificationPermission} />
@@ -518,14 +539,5 @@ export function WorkspaceHeader({
         </Menu.Positioner>
       </Menu.Root>
     </header>
-  );
-}
-
-/** The mark of the current choice in a menu; the slot keeps labels aligned when unchecked. */
-function MenuCheck({ checked }: { checked: boolean }) {
-  return (
-    <span className="workspace-menu-check" aria-hidden="true">
-      {checked ? <WorkbenchIcon name="check" /> : null}
-    </span>
   );
 }

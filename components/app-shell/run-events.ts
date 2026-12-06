@@ -9,7 +9,6 @@ import {
   shouldShowBrowserNotification,
   showBrowserNotification,
 } from "@/lib/browser-notifications";
-import { isSessionMuted } from "@/lib/session-marks";
 import type { BlockingExtensionUiRequest, SessionInfo } from "@/lib/types";
 import type { SetState, Translate } from "./types";
 
@@ -46,8 +45,6 @@ export function useMainRunEvents({
     tag?: string;
   }) => {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
-    // 알림 끄기 silences only the browser notification; in-app unread markers stay.
-    if (targetSession && isSessionMuted(targetSession.id)) return;
 
     const fire = () => {
       const sessionUrl = targetSession ? `/?session=${encodeURIComponent(targetSession.id)}` : "/";

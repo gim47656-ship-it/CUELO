@@ -844,7 +844,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
       <header className="translator-header">
         <div className="translator-bar">
           {onBack ? (
-            <button type="button" className="translator-icon-button translator-back" aria-label={tt("translator.back")} title={tt("translator.back")} onClick={onBack}>
+            <button type="button" className="translator-icon-button" aria-label={tt("translator.back")} title={tt("translator.back")} onClick={onBack}>
               <BackIcon />
             </button>
           ) : null}

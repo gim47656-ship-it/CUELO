@@ -10,7 +10,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import type { BulkClearScope } from "./bulk-clear";
 import { displayCwd } from "./display";
 import { ProjectActionsMenu } from "./project-menu";
-import { SessionTreeItem, buildSessionTree, showProjectActivity, type SessionListActions } from "./session-row";
+import { SessionTreeItem, buildSessionTree, showProjectActivity } from "./session-row";
 import type { Worktrees } from "./worktrees";
 
 // The 프로젝트 place: projects grouped and searched into sections, and the row of each project
@@ -185,10 +185,12 @@ export interface ProjectTreeView {
   selectedSessionId: string | null;
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
-  pinnedSessionIds: ReadonlySet<string>;
+  pinnedSessionIds: Set<string>;
   handleSelectSessionFromList: (session: SessionInfo) => void;
   togglePinnedSession: (sessionId: string) => void;
-  sessionListActions: SessionListActions;
+  loadSessions: () => void;
+  handleSessionDeleted: (sessionId: string) => void;
+  handleSessionArchived: () => void;
 }
 
 export function ProjectGroup({ group, tree }: { group: ProjectGroupEntry; tree: ProjectTreeView }) {
@@ -201,7 +203,7 @@ export function ProjectGroup({ group, tree }: { group: ProjectGroupEntry; tree: 
     setHoveredProject, projectMenuOpen, wtDropdownRef, editingProjectAlias, setEditingProjectAlias, projectAliasDraft,
     setProjectAliasDraft, projectAliasInputRef, projectAliasCancelRef, commitProjectAliasEdit, projectMutationBusy,
     handleNewSession, selectedSessionId, runningSessionIds, unreadSessionIds, pinnedSessionIds,
-    handleSelectSessionFromList, togglePinnedSession, sessionListActions,
+    handleSelectSessionFromList, togglePinnedSession, loadSessions, handleSessionDeleted, handleSessionArchived,
   } = tree;
   const isSelectedProject = projectKey === selectedProjectKey;
   // 이름이 겹치는 행만 부모 경로를 함께 그린다. 홈 디렉터리 아래는 ~로 줄여 쓴다.
@@ -430,7 +432,9 @@ export function ProjectGroup({ group, tree }: { group: ProjectGroupEntry; tree: 
               pinnedSessionIds={pinnedSessionIds}
               onSelectSession={handleSelectSessionFromList}
               onTogglePinnedSession={togglePinnedSession}
-              actions={sessionListActions}
+              onRenamed={loadSessions}
+              onSessionDeleted={handleSessionDeleted}
+              onSessionArchived={handleSessionArchived}
               depth={0}
             />
           ))}

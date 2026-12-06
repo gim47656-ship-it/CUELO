@@ -7,7 +7,7 @@ import { markSessionsOpened, type ResultReviewState } from "@/lib/result-review"
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { bulkClearButtonStyle, type BulkClearScope } from "./bulk-clear";
-import { PrioritySessionRow, type SessionListActions } from "./session-row";
+import { PrioritySessionRow } from "./session-row";
 
 // The 우선순위 place: sessions grouped by state, the result-review filter and its tools.
 
@@ -98,7 +98,6 @@ export function PriorityPanel({
   selectSessionFromReview,
   handleSelectSessionFromList,
   togglePinnedSession,
-  sessionListActions,
 }: {
   loading: boolean;
   error: string | null;
@@ -125,7 +124,6 @@ export function PriorityPanel({
   selectSessionFromReview: (session: SessionInfo) => void;
   handleSelectSessionFromList: (session: SessionInfo) => void;
   togglePinnedSession: (sessionId: string) => void;
-  sessionListActions: SessionListActions;
 }) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -264,7 +262,6 @@ export function PriorityPanel({
               pinned={pinnedSessionIds.has(session.id)}
               onSelect={reviewFilterActive ? selectSessionFromReview : handleSelectSessionFromList}
               onTogglePin={togglePinnedSession}
-              actions={sessionListActions}
             />
           ))}
         </section>

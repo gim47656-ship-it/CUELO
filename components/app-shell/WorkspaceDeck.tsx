@@ -8,7 +8,6 @@ import { MemoryTraceView } from "../workspace/MemoryTraceView";
 import { PluginLabPanel, type LabWidgetReport } from "../workspace/PluginLabPanel";
 import { ProcessLogPanel, type ProcessLogData } from "../workspace/ProcessLogPanel";
 import { ResourcePanel, type ResourceTab } from "../workspace/ResourcePanel";
-import { SessionInfoPanel, type ChatSessionReadout } from "../workspace/SessionInfoPanel";
 import { SideChatPanel } from "../workspace/SideChatPanel";
 import type { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
 import type { OpenFileHandler } from "@/lib/file-links";
@@ -67,8 +66,6 @@ export function WorkspaceDeck({
   setSelectedMaker,
   returnToDispatch,
   activeFileTab,
-  sessionReadout,
-  subagentCap,
 }: {
   workspaceLayout: WorkspaceLayoutState;
   selectedSession: SessionInfo | null;
@@ -110,8 +107,6 @@ export function WorkspaceDeck({
   setSelectedMaker: SetState<MakerSelection | null>;
   returnToDispatch: (origin: string) => void;
   activeFileTab: FileTabState["activeFileTab"];
-  sessionReadout: ChatSessionReadout | null;
-  subagentCap: number | null;
 }) {
   const nativeResourcePanel = (
     <ResourcePanel
@@ -145,18 +140,6 @@ export function WorkspaceDeck({
       title={viewLabels.memory}
       visible={workspaceLayout.activeView === "memory"}
       sessionId={selectedSession?.id ?? null}
-    />
-  );
-  const infoCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
-  const infoSlot = (
-    <SessionInfoPanel
-      title={inspectorViewLabels.info}
-      project={infoCwd ? { cwd: infoCwd, projectRoot: selectedSession?.projectRoot } : null}
-      readout={sessionReadout}
-      liveSubagents={subagents}
-      subagentCap={subagentCap}
-      stats={sessionStats}
-      startedAt={selectedSession?.created || null}
     />
   );
   const processLogSlot = (
@@ -208,7 +191,6 @@ export function WorkspaceDeck({
       efficiencySlot={efficiencyPanelContent}
       pluginsSlot={pluginsSlot}
       memorySlot={memorySlot}
-      infoSlot={infoSlot}
       visible
       onClose={closeInspector}
       closeLabel={inspectorPinned ? translate("inspector.hide") : translate("inspector.backToChat")}

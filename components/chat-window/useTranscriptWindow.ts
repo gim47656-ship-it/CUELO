@@ -5,7 +5,6 @@ import type { ConversationRenderItem } from "@/lib/transcript-plan";
 import { buildChatSearchIndex } from "@/lib/chat-search";
 import type { useAgentSession } from "@/hooks/useAgentSession";
 import { captureScrollDistance, getVisibleRenderWindow, loadEarlier, loadLater, restoreScrollTop, TAIL_WINDOW, windowAround, type RenderWindow } from "@/lib/chat-lazy-load";
-import { TOOL_RUN_FIND_EVENT, TOOL_RUN_ITEMS_ATTRIBUTE, TOOL_RUN_REVEAL_EVENT } from "@/lib/tool-run-summary";
 
 const EMPTY_SEARCH_INDEX: readonly string[] = [];
 
@@ -107,16 +106,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     const container = scrollContainerRef.current;
     if (item === null || !container) return;
     const holder = container.querySelector<HTMLElement>(`[data-chat-item="${item}"]`);
-    if (!holder) {
-      // The item is folded into a collapsed tool-run line: open that group
-      // (a synchronous update from this layout effect) and land on the next pass.
-      const group = container.querySelector<HTMLElement>(`[${TOOL_RUN_ITEMS_ATTRIBUTE}~="${item}"][data-open="false"]`);
-      if (group) {
-        group.dispatchEvent(new Event(TOOL_RUN_REVEAL_EVENT));
-        setJumpTick((tick) => tick + 1);
-      }
-      return;
-    }
+    if (!holder) return;
     pendingJumpRef.current = null;
     const range = document.createRange();
     range.selectNodeContents(holder);
@@ -182,17 +172,6 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     setRenderWindow((current) => windowAround(mainLengthRef.current, item, current));
   }, [pauseAutoFollow]);
   const closeSearch = useCallback(() => setSearchOpen(false), []);
-  // Find matches the DOM, so while it is open every tool-run group in view is
-  // open too; closing it folds them back to the reader's own choice.
-  const findGroupsOpenRef = useRef(false);
-  useLayoutEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container || (!searchOpen && !findGroupsOpenRef.current)) return;
-    findGroupsOpenRef.current = searchOpen;
-    for (const group of container.querySelectorAll<HTMLElement>(`[${TOOL_RUN_ITEMS_ATTRIBUTE}]`)) {
-      group.dispatchEvent(new CustomEvent(TOOL_RUN_FIND_EVENT, { detail: searchOpen }));
-    }
-  }, [searchOpen, renderWindow, main, scrollContainerRef]);
   useEffect(() => {
     // Two visible chats would race for Ctrl+F; the shell-connected one answers it.
     if (!shellConnected) return;

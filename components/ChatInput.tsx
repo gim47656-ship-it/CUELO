@@ -1,13 +1,11 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect, useId, forwardRef, KeyboardEvent } from "react";
+import React, { useRef, useState, useCallback, useEffect, forwardRef, KeyboardEvent } from "react";
+import { ActionButton } from "@seed-design/react";
 import type { BuiltinSlashCommandResult, CompactResultInfo } from "@/hooks/useAgentSession";
 import type { DeliveryRow } from "@/lib/answer-status/delivery";
-import type { WorkFlow } from "@/lib/answer-status/work-flow";
-import type { TodoPhase } from "@/lib/todo-state";
-import { composerStatusParts, useComposerDisplayLevel } from "@/lib/composer-display";
-import { TodoStatusSummary, TodoStrip } from "./TodoStrip";
-import { useComposerUsageItems, type ComposerUsageInput } from "./ComposerUsageBand";
+import { SoundToggle } from "./SoundToggle";
+import { LiveVoiceButton } from "./LiveVoiceButton";
 import type { ModelRoleAssignment } from "@/lib/api-types";
 import type { SlashCommandInfo } from "@/lib/omp-types";
 import { clearDraft, getDraft, holdSubmittedAttachments, type SubmissionOutcome } from "@/lib/draft-store";
@@ -18,17 +16,14 @@ import { useOfficeCharacters } from "@/hooks/useAccountFaces";
 import { agyFace } from "@/lib/agy-chat";
 import { useI18n } from "@/hooks/useI18n";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
-import { MAIN_PRESETS, displayAlias, type MainPresetSelection } from "@/lib/hanse-resource-client";
+import { MAIN_PRESETS, type MainPresetSelection } from "@/lib/hanse-resource-client";
 import { UNKEYED_DRAFT_KEY, prepareQueuedSubmission, type AttachedImage } from "./chat-input/attachments";
 import { dispatchSlashSubmission } from "./chat-input/slash-commands";
 import { useAttachments } from "./chat-input/useAttachments";
 import { useComposerDraft, type ChatInputHandle } from "./chat-input/useComposerDraft";
 import { useCompletion } from "./chat-input/useCompletion";
 import { ModelPicker, compareModelOptions, useModelPickerState, type ModelOption } from "./chat-input/ModelPicker";
-import { CompactChip, PresetChip, StopButton, StreamActions, ThinkingChip, ToolPresetChip, thinkingChoiceLabel } from "./chat-input/ComposerChips";
-import { ComposerMenu, type ComposerMenuItem } from "./chat-input/ComposerMenu";
-import { ComposerStatusLine, type FastStatus } from "./chat-input/ComposerStatusLine";
-import { VoiceCallStatus, useVoiceControl } from "./chat-input/VoiceControl";
+import { AttachButton, CompactChip, FastChip, PresetChip, StopButton, StreamActions, ThinkingChip, ToolPresetChip } from "./chat-input/ComposerChips";
 import { CompletionMenus } from "./chat-input/CompletionMenus";
 import { ComposerNotices } from "./chat-input/ComposerNotices";
 import { AttachmentTray } from "./chat-input/AttachmentTray";
@@ -124,10 +119,8 @@ interface Props {
   onLiveTranscriptPersisted?: (sessionId: string) => void | Promise<void>;
   /** Shown above the input on the empty new-session screen: where the first message starts. */
   startPlace?: React.ReactNode;
-  /** The session's usage numbers for the status line under the input; null without a session. */
-  usage?: ComposerUsageInput | null;
-  /** The todo and work flow of this session; null hides the todo summary (also while a phone keyboard is open). */
-  todo?: { phases: TodoPhase[] | null; flow: WorkFlow; busy: boolean } | null;
+  /** The session's one-line usage band, rendered directly above the input field. */
+  usageBand?: React.ReactNode;
 }
 
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
@@ -153,8 +146,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onEnsureSession,
   onLiveTranscriptPersisted,
   startPlace,
-  usage = null,
-  todo = null,
+  usageBand,
 }: Props, ref) {
   const { t } = useI18n();
   // 사무실 모드에서는 openai-codex 자리의 이름과 얼굴이 바뀐다.
@@ -169,13 +161,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [toolDropdownOpen, setToolDropdownOpen] = useState(false);
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const [thinkingDropdownRect, setThinkingDropdownRect] = useState<{ top: number; bottom: number; left: number; width: number } | null>(null);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [todoExpanded, setTodoExpanded] = useState(false);
-  const todoPanelId = useId();
-  const displayLevel = useComposerDisplayLevel();
-  const statusParts = composerStatusParts(displayLevel);
-  const usageItems = useComposerUsageItems(usage);
-  const voice = useVoiceControl(sessionId, onEnsureSession, onLiveTranscriptPersisted);
+  const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
   const draftKeyRef = useRef(draftKey);
   const attachments = useAttachments({ draftKey, draftKeyRef, sessionId, t });
   const {
@@ -195,8 +181,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const presetDropdownPanelRef = useRef<HTMLDivElement>(null);
   const toolDropdownRef = useRef<HTMLDivElement>(null);
   const thinkingDropdownRef = useRef<HTMLDivElement>(null);
-  const plusMenuRef = useRef<HTMLDivElement>(null);
-  const plusButtonRef = useRef<HTMLButtonElement>(null);
+  const controlsMenuRef = useRef<HTMLDivElement>(null);
   const composerAnchorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
@@ -518,13 +503,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     : null;
   const currentName = displayModelName;
 
-  // 고른 값(auto, auto ≤ X, level)에 Auto가 실제로 정한 강도를 괄호로 붙인다. 아직 모르면 추정하지 않는다.
+  // 아직 값이 오지 않았거나 "auto"(미결정)로만 왔으면 추정하지 않고 표기를 숨긴다. 수동 level은 칩이 이미 그 값이다.
   const effectiveThinkingDisplay = (thinkingLevel ?? "auto") === "auto" && effectiveThinkingLevel && effectiveThinkingLevel !== "auto"
     ? (thinkingLevelMap?.[effectiveThinkingLevel] ?? effectiveThinkingLevel)
     : null;
-  const thinkingChoice = thinkingChoiceLabel(thinkingLevel, thinkingCeiling, thinkingLevelMap);
-  const effortLabel = onThinkingLevelChange
-    ? (effectiveThinkingDisplay ? `${thinkingChoice} (${effectiveThinkingDisplay})` : thinkingChoice)
+  const currentReasoningText = onThinkingLevelChange && effectiveThinkingDisplay
+    ? t("chat.currentReasoning", { level: effectiveThinkingDisplay })
     : null;
 
   // Close dropdowns on outside click
@@ -548,8 +532,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       if (thinkingDropdownRef.current && !thinkingDropdownRef.current.contains(e.target as Node)) {
         setThinkingDropdownOpen(false);
       }
-      if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
-        setPlusMenuOpen(false);
+      if (controlsMenuRef.current && !controlsMenuRef.current.contains(e.target as Node)) {
+        setControlsMenuOpen(false);
       }
       if (historyMenuRef.current && !historyMenuRef.current.contains(e.target as Node) && !textareaRef.current?.contains(e.target as Node)) {
         setHistoryMenuOpen(false);
@@ -559,48 +543,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return () => document.removeEventListener("mousedown", handler);
   }, [historyMenuRef, setModelDropdownOpen, setModelFilter]);
 
-  // Lists the + menu opens sit above the + button, where the menu itself was.
-  const plusAnchorRect = () => {
-    const rect = plusButtonRef.current?.getBoundingClientRect();
-    return rect ? { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width } : null;
-  };
-  const focusPlus = () => plusButtonRef.current?.focus();
-  const focusInto = (host: HTMLElement | null) => {
-    requestAnimationFrame(() => {
-      const target = host?.querySelector<HTMLElement>("input, [aria-checked=\"true\"], button:not(:disabled)");
-      target?.focus();
-    });
-  };
-  const closeLists = () => {
-    setModelDropdownOpen(false);
-    setModelFilter("");
-    setPresetDropdownOpen(false);
-    setThinkingDropdownOpen(false);
-    setToolDropdownOpen(false);
-  };
+  useEffect(() => {
+    if (!isMobile) setControlsMenuOpen(false);
+  }, [isMobile]);
 
-  const canShowModel = Boolean((modelOptions.length > 0 || currentName || modelError) && onModelChange);
-  const modelControl = canShowModel ? (
-    <ModelPicker
-      picker={picker}
-      dropdownRef={dropdownRef}
-      modelDropdownPanelRef={modelDropdownPanelRef}
-      isMobile={isMobile}
-      isStreaming={isStreaming}
-      modelSwitching={modelSwitching}
-      model={model}
-      isAutoModelSelection={isAutoModelSelection}
-      modelOptions={modelOptions}
-      presetProvider={presetProvider}
-      currentName={currentName}
-      modelRoles={modelRoles}
-      onModelChange={onModelChange}
-      onRoleModelChange={onRoleModelChange}
-      hideTrigger={!statusParts.modelChip}
-      suffix={effortLabel}
-      onFocusReturn={statusParts.modelChip ? undefined : focusPlus}
-    />
-  ) : null;
+
+
+  // 휴대폰에서는 액션 줄을 한 줄로 둔다. 아래 컨트롤은 그때 실행 옵션 안으로 옮겨 가고,
+  // 실행 중에는 지시·후속 메시지가 비활성 모델 칩 자리로 내려가 입력란이 한 줄을 다 쓴다.
+  const attachButton = <AttachButton hasAttachments={Boolean(attachedImages.length || attachedDocuments.length)} fileInputRef={fileInputRef} />;
   const presetControl = onMainPresetChange && MAIN_PRESETS.length > 0 ? (
     <PresetChip
       presetDropdownRef={presetDropdownRef}
@@ -621,9 +572,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       setOpeningGemini={setOpeningGemini}
       setAttachmentError={setAttachmentError}
       geminiFace={geminiFace}
-      hideTrigger={!statusParts.presetChip}
-      triggerClassName="composer-status-p2"
-      onFocusReturn={statusParts.presetChip ? undefined : focusPlus}
     />
   ) : null;
   const thinkingControl = onThinkingLevelChange ? (
@@ -632,137 +580,45 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       thinkingDropdownOpen={thinkingDropdownOpen}
       setThinkingDropdownOpen={setThinkingDropdownOpen}
       thinkingDropdownRect={thinkingDropdownRect}
+      setThinkingDropdownRect={setThinkingDropdownRect}
+      setModelDropdownOpen={setModelDropdownOpen}
+      setModelFilter={setModelFilter}
+      setPresetDropdownOpen={setPresetDropdownOpen}
       isMobile={isMobile}
+      isStreaming={isStreaming}
+      modelSwitching={modelSwitching}
       thinkingLevel={thinkingLevel}
       thinkingCeiling={thinkingCeiling}
       thinkingLevelMap={thinkingLevelMap}
       availableThinkingLevels={availableThinkingLevels}
       onThinkingLevelChange={onThinkingLevelChange}
-      onFocusReturn={focusPlus}
     />
   ) : null;
-
-  // Fast는 서버 응답으로만 상태가 바뀐다. 모름(실행 중이 아닌 세션)은 꺼짐으로 단정하지 않는다.
-  const fastValue = fastMode === null
-    ? t("composerBar.fastUnknown")
-    : fastMode.active ? t("composerBar.on") : fastMode.enabled ? t("composerBar.fastRequested") : t("composerBar.off");
-  const fastTitle = fastModeBusy
-    ? t("chat.fastModeBusy")
-    : fastMode === null
-      ? t("chat.fastModeUnknown")
-      : fastMode.active ? t("chat.fastModeActive") : fastMode.enabled ? t("chat.fastModeInactive") : t("chat.fastModeOff");
-  const fastDisabled = Boolean(fastModeBusy || isStreaming || modelSwitching);
-  const fastStatus: FastStatus | null = onFastModeToggle ? {
-    label: t("composerBar.fastChip", { state: fastValue }),
-    title: fastTitle,
-    pressed: fastMode === null ? undefined : fastMode.enabled,
-    disabled: fastDisabled,
-    onToggle: onFastModeToggle,
-  } : null;
-
-  const attachmentCount = attachedImages.length + attachedDocuments.length;
-  const listsLocked = isStreaming || Boolean(modelSwitching);
-  const soundOn = soundEnabled ?? true;
-  const menuItems: ComposerMenuItem[] = [
-    {
-      key: "attach",
-      label: t("composerBar.attach"),
-      value: attachmentCount > 0 ? t("composerBar.attachCount", { count: attachmentCount }) : null,
-      onSelect: () => fileInputRef.current?.click(),
-    },
-    ...(presetControl ? [{
-      key: "preset",
-      label: t("chat.mainPreset"),
-      value: activePresetAlias ? displayAlias(activePresetAlias) : t("composerBar.presetNone"),
-      disabled: listsLocked,
-      opensList: true,
-      onSelect: () => {
-        closeLists();
-        setPresetDropdownRect(plusAnchorRect());
-        setPresetDropdownOpen(true);
-        focusInto(presetDropdownRef.current);
-      },
-    }] : []),
-    ...(canShowModel ? [{
-      key: "model",
-      label: t("composerBar.model"),
-      value: currentName ?? (modelOptions.length > 0 ? null : "No models"),
-      disabled: listsLocked,
-      opensList: true,
-      onSelect: () => {
-        closeLists();
-        picker.setModelDropdownRect(plusAnchorRect());
-        setModelDropdownOpen(true);
-        focusInto(dropdownRef.current);
-      },
-    }] : []),
-    ...(thinkingControl ? [{
-      key: "thinking",
-      label: t("composerBar.reasoning"),
-      value: effortLabel,
-      disabled: listsLocked,
-      opensList: true,
-      onSelect: () => {
-        closeLists();
-        setThinkingDropdownRect(plusAnchorRect());
-        setThinkingDropdownOpen(true);
-        focusInto(thinkingDropdownRef.current);
-      },
-    }] : []),
-    ...(fastStatus ? [{
-      key: "fast",
-      label: t("composerBar.fast"),
-      value: fastValue,
-      checked: fastMode?.enabled ?? false,
-      disabled: fastDisabled,
-      onSelect: fastStatus.onToggle,
-    }] : []),
-    {
-      key: "voice",
-      label: voice.active ? t("chat.liveStop") : t("chat.liveStart"),
-      value: voice.hintKey ? t(voice.hintKey) : voice.statusKey ? t(voice.statusKey) : voice.failureKey ? t(voice.failureKey) : null,
-      disabled: voice.disabled,
-      onSelect: voice.toggle,
-    },
-    ...(onSoundToggle ? [{
-      key: "sound",
-      label: t("composerBar.sound"),
-      value: soundOn ? t("composerBar.on") : t("composerBar.off"),
-      checked: soundOn,
-      onSelect: onSoundToggle,
-    }] : []),
-  ];
-  const runOptions = !isStreaming && (onToolPresetChange || onCompact) ? (
-    <>
-      {onToolPresetChange && (
-        <ToolPresetChip
-          toolDropdownRef={toolDropdownRef}
-          toolDropdownOpen={toolDropdownOpen}
-          setToolDropdownOpen={setToolDropdownOpen}
-          isStreaming={isStreaming}
-          toolPreset={toolPreset}
-          onToolPresetChange={onToolPresetChange}
-        />
-      )}
-      {onCompact && (
-        <CompactChip isCompacting={isCompacting} isStreaming={isStreaming} onCompact={onCompact} onAbortCompaction={onAbortCompaction} />
-      )}
-    </>
+  const fastControl = onFastModeToggle ? (
+    <FastChip fastMode={fastMode} fastModeBusy={fastModeBusy} isStreaming={isStreaming} modelSwitching={modelSwitching} onFastModeToggle={onFastModeToggle} />
   ) : null;
-
-  const todoSummary = todo ? (
-    <TodoStatusSummary
-      phases={todo.phases}
-      flow={todo.flow}
-      busy={todo.busy}
-      expanded={todoExpanded}
-      onToggle={() => setTodoExpanded((open) => !open)}
-      controls={todoPanelId}
+  const streamActions = (
+    <StreamActions
+      onSteer={onSteer}
+      onFollowUp={onFollowUp}
+      sendQueued={sendQueued}
+      canQueueStreamingMessage={canQueueStreamingMessage}
+      isExtractingDocument={isExtractingDocument}
     />
-  ) : null;
+  );
+  const soundControl = onSoundToggle !== undefined
+    ? <SoundToggle soundEnabled={soundEnabled ?? true} onToggle={onSoundToggle} />
+    : null;
 
   return (
-    <div className="chat-composer">
+    <div
+      className="chat-composer"
+      style={{
+        flexShrink: 0,
+        background: "transparent",
+        padding: "0 16px 8px",
+      }}
+    >
       {/* Hidden file input */}
       <input
         ref={fileInputRef}
@@ -810,25 +666,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             slashCommandsLoading={slashCommandsLoading}
           />
           {startPlace}
-          {todo && todoExpanded && (
-            <div className="composer-todo-panel">
-              <TodoStrip phases={todo.phases} flow={todo.flow} busy={todo.busy} initiallyOpen id={todoPanelId} />
-            </div>
-          )}
-          <div className={`chat-composer-field${bashMode ? " is-bash" : ""}${isStreaming ? " is-streaming" : ""}`}>
-          <ComposerMenu
-            open={plusMenuOpen}
-            setOpen={(open) => {
-              if (open) closeLists();
-              setPlusMenuOpen(open);
-            }}
-            plusButtonRef={plusButtonRef}
-            containerRef={plusMenuRef}
-            items={menuItems}
-            runOptions={runOptions}
-            level={displayLevel}
-            isMobile={isMobile}
-          />
+          {usageBand}
+          <div
+            className={`chat-composer-field${bashMode ? " is-bash" : ""}${isStreaming ? " is-streaming" : ""}`}
+            style={{
+              minWidth: 0,
+              display: "flex",
+              gap: 8,
+              alignItems: "center",
+              background: "var(--bg)",
+              border: 0,
+              borderRadius: "var(--seed-radius-r3)",
+              padding: "10px 10px 10px 14px",
+              transition: "background 0.15s",
+            } as React.CSSProperties}
+          >
           <textarea
             className="chat-composer-textarea"
             ref={textareaRef}
@@ -863,22 +715,29 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 : t("chat.messagePlaceholder")
             }
             rows={1}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              width: "100%",
+              background: "none",
+              border: "none",
+              outline: "none",
+              resize: "none",
+              color: "var(--text)",
+              fontSize: 14,
+              lineHeight: 1.6,
+              fontFamily: "inherit",
+              minHeight: 24,
+              maxHeight: 200,
+              overflow: "auto",
+            }}
           />
 
-          <VoiceCallStatus voice={voice} />
-          {isStreaming ? (
-            <div className="composer-row-actions">
-              <StreamActions
-                onSteer={onSteer}
-                onFollowUp={onFollowUp}
-                sendQueued={sendQueued}
-                canQueueStreamingMessage={canQueueStreamingMessage}
-                isExtractingDocument={isExtractingDocument}
-                iconOnly={isMobile}
-              />
-              <StopButton isMobile={isMobile} onAbort={onAbort} />
+          {isStreaming ? (isMobile ? null : (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, alignSelf: "flex-end" }}>
+              {streamActions}
             </div>
-          ) : (
+          )) : (
             <button
               className="chat-composer-send"
               onClick={handleSend}
@@ -887,9 +746,20 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               aria-label={isMobile ? t("chat.send") : undefined}
               title={isExtractingDocument ? t("chat.attachExtractingWait") : undefined}
               style={{
+                flexShrink: 0,
+                alignSelf: "flex-end",
+                display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
                 minWidth: isMobile ? 44 : undefined,
-                padding: isMobile ? 0 : "0 14px",
+                padding: isMobile ? 0 : "7px 14px",
+                background: canSend ? "var(--accent-soft)" : "var(--bg-raised)",
+                border: "none",
+                borderRadius: "var(--radius-control)",
+                color: canSend ? "var(--accent-hover)" : "var(--text-dim)",
                 cursor: canSend ? "pointer" : "not-allowed",
+                fontSize: 13,
+                fontWeight: 600,
+                letterSpacing: "-0.01em",
+                transition: "background 0.15s, color 0.15s",
               }}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -902,6 +772,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         </div>
 
+
         {/* Bash mode status label */}
         {bashMode && (
           <div className="text-xs px-2 py-1" style={{ color: bashExcluded ? "var(--text-muted)" : "var(--accent)", marginTop: 4 }}>
@@ -909,18 +780,226 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
 
-        <ComposerStatusLine
-          level={displayLevel}
-          todoSummary={todoSummary}
-          usageItems={usageItems}
-          modelControl={statusParts.modelChip ? modelControl : null}
-          presetControl={statusParts.presetChip ? presetControl : null}
-          fast={fastStatus}
-        />
-        {/* Lists the + menu opens when their chip is not on the status line at this level. */}
-        {!statusParts.modelChip && modelControl}
-        {!statusParts.presetChip && presetControl}
-        {thinkingControl}
+
+        {/* Bottom bar: attachment + model | run options + stop + voice.
+            Session usage (context, limits, cache, tok/s) is the one-line band above the field.
+            좁은 폭에서는 왼쪽 묶음이 줄어들어 한 줄에 들어간다. 왼쪽이 최소 내용 폭(44px 표적들과
+            모델 칩 최소 44px)보다 좁아져야 할 때는 오른쪽 묶음이 둘째 줄로 내려간다. */}
+        <div className="composer-action-bar" style={{
+          marginTop: 8,
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+        }}>
+
+          {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
+          {/* 모바일에서는 basis 0으로 둔다. basis가 auto면 flex-wrap이 줄어들기 전의
+              최대 폭으로 줄바꿈을 결정해 버려, 들어갈 수 있는데도 두 줄이 된다. 대신 최소 폭을
+              min-content로 둬 줄바꿈 판정이 실제 최소 내용 폭을 본다. 0이면 오른쪽 묶음이 같은
+              줄에 남고 왼쪽 버튼들이 서로 겹쳐 그려졌다(통화 중 라벨이 붙으면 거의 0까지 눌렸다). */}
+          <div style={{ flex: isMobile ? "1 1 0%" : "0 0 auto", minWidth: isMobile ? "min-content" : 0, display: "flex", alignItems: "center", gap: 2 }}>
+            {(!isMobile || !isStreaming) && attachButton}
+            {/* Main 프리셋 — [프리셋][모델][추론] 묶음의 첫 칩. roster의 Main 후보를 한 번에 적용한다.
+                라벨을 접은 모바일에서는 첨부·음성과 같은 정사각 아이콘 버튼이 된다. */}
+            {!isMobile && presetControl}
+            {/* Model selector — visible always, disabled while the session or switch is busy.
+                모바일에서는 남는 공간을 채운다. width 0은 최소 내용 기여에서 모델 이름 폭을 빼고
+                (실제 폭은 flex 1 1 0%가 정한다), minWidth 44는 다른 버튼과 같은 손가락 표적을 남긴다. */}
+            {!(isMobile && isStreaming) && (modelOptions.length > 0 || currentName || modelError) && onModelChange && (
+                <ModelPicker
+                  picker={picker}
+                  dropdownRef={dropdownRef}
+                  modelDropdownPanelRef={modelDropdownPanelRef}
+                  isMobile={isMobile}
+                  isStreaming={isStreaming}
+                  modelSwitching={modelSwitching}
+                  model={model}
+                  isAutoModelSelection={isAutoModelSelection}
+                  modelOptions={modelOptions}
+                  presetProvider={presetProvider}
+                  currentName={currentName}
+                  modelRoles={modelRoles}
+                  onModelChange={onModelChange}
+                  onRoleModelChange={onRoleModelChange}
+                />
+            )}
+            {isMobile && isStreaming && (
+              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                {streamActions}
+              </div>
+            )}
+            {/* 추론 강도 — 모델 chip 오른쪽의 제 칩. 「auto ≤ X」도 여기서 고른다. 휴대폰에서는 프리셋·빠른
+                모드와 함께 실행 옵션 안으로 들어가고, 지금 값은 title/aria-label에 남는다. */}
+            {!isMobile && thinkingControl}
+            {!isMobile && fastControl}
+            {!isMobile && currentReasoningText && (
+              <span style={{ flexShrink: 0, padding: "0 6px", fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                {currentReasoningText}
+              </span>
+            )}
+          </div>
+
+          {/* RIGHT: one collapsed run-options group, then the always-reachable
+              stop and voice controls. 둘째 줄로 내려가도 화면보다 넓으면 줄어든다 —
+              줄어드는 것은 라이브 묶음의 상태 글자뿐이고 버튼은 그대로라 종료 버튼이 밖으로 밀리지 않는다. */}
+          <div ref={controlsMenuRef} style={{
+            flex: "0 1 auto",
+            minWidth: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            position: "relative",
+            marginLeft: "auto",
+            gap: isMobile ? 4 : 2,
+          }}>
+            {/* 좁은 폭에서는 아이콘 버튼으로 바꾼다. 이 버튼이 글자 폭을 계속 차지하면
+                액션 줄이 한 줄에 들어가지 못해 모델 이름 쪽이 먼저 잘려 나간다.
+                이름은 title/aria-label에 그대로 남고 동작도 같다. */}
+            {isMobile ? (
+              <button
+                type="button"
+                className={`composer-icon-button${controlsMenuOpen ? " is-active" : ""}`}
+                title={t("chat.moreControls")}
+                aria-label={t("chat.moreControls")}
+                aria-expanded={controlsMenuOpen}
+                onClick={() => {
+                  setModelDropdownOpen(false);
+                  setModelFilter("");
+                  setControlsMenuOpen((open) => !open);
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="17" x2="20" y2="17" />
+                  <circle cx="10" cy="7" r="2.2" /><circle cx="16" cy="17" r="2.2" />
+                </svg>
+              </button>
+            ) : (
+              <ActionButton
+                type="button"
+                variant="neutralWeak"
+                size="small"
+                layout="withText"
+                title={controlsMenuOpen ? undefined : t("chat.moreControls")}
+                aria-label={t("chat.moreControls")}
+                aria-expanded={controlsMenuOpen}
+                onClick={() => {
+                  setModelDropdownOpen(false);
+                  setModelFilter("");
+                  setControlsMenuOpen((open) => !open);
+                }}
+              >
+                {t("chat.moreControls")}
+              </ActionButton>
+            )}
+            <div
+              className="composer-run-options"
+              role="group"
+              aria-label={t("chat.moreControls")}
+              style={{
+                // 휴대폰에서는 세 칸 격자로 둔다. 줄바꿈 flex는 360px 폭에서 마지막 단추 하나만 둘째 줄로 내려 보냈다.
+                // 칸은 0까지 줄 수 있어 글자를 키운 폰에서도 화면 폭(maxWidth)을 넘지 않고 칩 글자가 말줄임된다.
+                display: controlsMenuOpen ? (isMobile ? "grid" : "flex") : "none",
+                gridTemplateColumns: isMobile ? "repeat(3, minmax(0, max-content))" : undefined,
+                alignItems: "center",
+                gap: 1,
+                position: "absolute",
+                right: 0,
+                bottom: "100%",
+                marginBottom: "var(--seed-dimension-x1)",
+                zIndex: 60,
+                padding: 1,
+                width: "max-content",
+                maxWidth: "calc(100vw - 32px)",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                border: 0,
+                borderRadius: "var(--seed-radius-r2)",
+                background: "var(--bg-raised)",
+                boxShadow: "var(--seed-shadow-s2)",
+              }}
+            >
+            {/* 휴대폰: 액션 줄을 한 줄로 두려고 프리셋·추론·빠른 모드(실행 중이면 첨부까지)가 여기로 온다. */}
+            {isMobile && (
+              <>
+                {isStreaming && attachButton}
+                {presetControl}
+                {thinkingControl}
+                {fastControl}
+              </>
+            )}
+            {!isStreaming && onToolPresetChange && (
+              <ToolPresetChip
+                toolDropdownRef={toolDropdownRef}
+                toolDropdownOpen={toolDropdownOpen}
+                setToolDropdownOpen={setToolDropdownOpen}
+                isStreaming={isStreaming}
+                toolPreset={toolPreset}
+                onToolPresetChange={onToolPresetChange}
+              />
+            )}
+
+            {!isStreaming && onCompact && (
+              <CompactChip isCompacting={isCompacting} isStreaming={isStreaming} onCompact={onCompact} onAbortCompaction={onAbortCompaction} />
+            )}
+            {isMobile && soundControl}
+            {/* 휴대폰에서는 바로 아래 실행 옵션 단추가 같은 일을 한다. 여기 두면 폭이 모자라 이 단추만 둘째 줄로 내려갔다. */}
+            {controlsMenuOpen && !isMobile && (
+              <button
+                className="composer-icon-button is-active"
+                type="button"
+                 title={t("chat.collapseControls")}
+                 aria-label={t("chat.collapseControls")}
+                aria-expanded={true}
+                onClick={() => {
+                  setToolDropdownOpen(false);
+                  setThinkingDropdownOpen(false);
+                  setControlsMenuOpen(false);
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: 36,
+                  height: 32,
+                  padding: 0,
+                  marginLeft: 0,
+                  background: "var(--bg-hover)",
+                  border: "none",
+                  borderRadius: "0 9px 9px 0",
+                  color: "var(--text)",
+                  cursor: "pointer",
+                  transition: "background 0.12s, color 0.12s",
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = "var(--bg-selected)";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = "var(--bg-hover)";
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            )}
+            </div>
+
+            {isStreaming && (
+              <StopButton isMobile={isMobile} onAbort={onAbort} />
+            )}
+
+            <LiveVoiceButton
+              sessionId={sessionId}
+              onEnsureSession={onEnsureSession}
+              onTranscriptPersisted={onLiveTranscriptPersisted}
+            />
+
+            {!isMobile && soundControl}
+          </div>
+
+        </div>
+
       </div>
     </div>
   );

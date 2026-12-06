@@ -37,8 +37,6 @@ interface Props {
   inputTranslation?: string;
   /** A failed attempt the core retried within the same turn (`isRecoveredAssistantError`); drawn as a muted line, not an alert. */
   recoveredError?: boolean;
-  /** Inside the conversation transcript: draw the compact model header (true) or none (false). Unset keeps the standalone header. */
-  turnHeader?: boolean;
 }
 
 function haveSameRelevantToolResults(
@@ -55,12 +53,12 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, hasTurnSummary, inputTranslation, recoveredError, turnHeader }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, hasTurnSummary, inputTranslation, recoveredError }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} inputTranslation={inputTranslation} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} hasTurnSummary={hasTurnSummary} recoveredError={recoveredError} turnHeader={turnHeader} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} hasTurnSummary={hasTurnSummary} recoveredError={recoveredError} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -94,8 +92,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     && prev.sessionId === next.sessionId
     && prev.hasTurnSummary === next.hasTurnSummary
     && prev.inputTranslation === next.inputTranslation
-    && prev.recoveredError === next.recoveredError
-    && prev.turnHeader === next.turnHeader;
+    && prev.recoveredError === next.recoveredError;
 });
 
 export { AskAnswerList } from "./message-view/ToolCallBlock";
