@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { registerMakerRouting } from "../lib/maker-routing";
+import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routing";
 
 const effortRange = Symbol.for("cuelo.makerEffort");
 const sonnet = "anthropic/test-sonnet";
@@ -79,5 +79,17 @@ describe("task candidate and reservation admission", () => {
     const phone = { agent: "phone-operator", name: "Phone", task: "Read the calculator display." };
     expect(await h.beforeTask(phone, "phone")).toBeUndefined();
     expect(await h.beforeTask({ ...phone, model: `${sonnet}:auto` }, "overridden")).toMatchObject({ block: true });
+  });
+});
+
+describe("expensive Maker dispatch warning", () => {
+  const dispatch = (sessionId: string, chosenModel: string) => ({ type: "dispatch", sessionId, chosenModel });
+  test("counts only this session's Opus and Fable dispatches and warns above six", () => {
+    const six = [...Array(4)].map(() => dispatch("s", "anthropic/claude-opus-5-5")).concat(
+      dispatch("s", "anthropic/claude-fable-5-2"), dispatch("s", "anthropic/claude-fable-5-2"),
+      dispatch("s", "anthropic/claude-sonnet-5-5"), dispatch("other", "anthropic/claude-opus-5-5"),
+      { type: "verdict", sessionId: "s", chosenModel: "anthropic/claude-opus-5-5" });
+    expect(expensiveMakerOverflow(six, "s")).toBeNull();
+    expect(expensiveMakerOverflow([...six, dispatch("s", "anthropic/claude-opus-5-5")], "s")).toBe(7);
   });
 });

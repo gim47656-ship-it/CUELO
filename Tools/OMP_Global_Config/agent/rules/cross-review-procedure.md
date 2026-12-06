@@ -57,6 +57,12 @@ description: Before cross_review.
 - 같은 세션의 열린 체인과 파일이 겹치는 새 1회차는 거절되고 거절문이 그 체인과 돌릴 검사를 알린다. 닫을 수 없을 때만 `supersedes[{reviewId, reason}]`로 새 체인을 연다(2026-12-01). 같은 세션·cwd에서 같은 파일 묶음이나 `supersedes` 하나로 이어 연 체인은 앞 체인의 사본과 현재 코드의 차이만 보이고 열린 지적을 R0 ID로 이어받는다. 사본, 입력, 참고, 기준, 검사, 정책, 모델 중 확인할 수 없거나 바뀐 것이 있으면 전체를 다시 본다(2026-12-02, 12-05).
 - 사용자 승인 예외(waiver)로 게시한 경로의 체인은 끝난 것으로 본다. 작업 단위의 PASS나 waiver는 같은 저장소(git 공통 디렉터리)의 같은 경로만 닫는다. waiver는 확인 창 없이 사유가 원장에 남는다(2026-12-05).
 
+## 1차 검토 (Terra 시범, 2026-12-06)
+
+- 코드 체인의 1회차 review 직전에 저자는 같은 diff를 Terra에 한 번 보인다: `consult --model openai-codex/gpt-6.1-terra --question "First-pass review of this diff: report only real blocker/major defects (wrong result, crash, data loss, broken acceptance or caller contract) with file and why; say NONE if nothing" --context "$(git diff -- <files>)"`. diff가 32KiB를 넘거나 커밋된 변경뿐이면 건너뛴다.
+- 답은 자문이다. 코드로 확인된 결함만 고친 뒤 review를 부르고, 확인되지 않는 지적은 버린다. 이 단계는 review·resolve·게이트를 대신하지 않고 두 번 돌리지 않는다.
+- 근거(`doc/history/2026/12/06-first-pass-review`): 과거 1회차에서 고쳐진 blocker/major 102건을 다시 보인 실측에서 Terra가 22건(검토 31건 중 14건에서 하나 이상)을 잡았고 통과 건 15건 중 2건에만 지적을 냈다. Haiku 5.5는 비슷하게 잡았지만 통과 건 13건 중 10건에 헛지적을 냈다.
+
 ## 게시 게이트
 
 - `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과를 요구한다. high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 시험, 문서, 생성물, 바이너리 미디어·오피스·글꼴, 주석만 바뀐 TS/JS, 버전 문자열만 바뀐 수정은 빠지고, 통과한 내용에서 주석이나 버전만 바뀌면 기존 통과가 덮는다.

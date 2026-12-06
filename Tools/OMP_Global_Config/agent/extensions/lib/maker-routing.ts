@@ -164,6 +164,20 @@ const MAKER_EFFORT = Symbol.for("cuelo.makerEffort");
 const effortRangeOf = (profile: RoutingPolicy["modelSelection"]["profiles"][string]): MakerEffortRange =>
   ({ start: profile.startEffort, max: profile.maxEffort });
 
+/** 한 세션의 Opus·Fable Maker 발주가 이 수를 넘으면 Main에게 사용자 보고를 권한다(2026-12-06, 막지 않는다). */
+export const EXPENSIVE_MAKER_WARN_ABOVE = 6;
+const isExpensiveMaker = (model: unknown) => typeof model === "string" && /claude-(?:opus|fable)-/.test(model);
+
+/** 이 세션의 Opus·Fable 발주 수가 상한을 넘었으면 그 수를, 아니면 null을 돌려준다. */
+export function expensiveMakerOverflow(records: readonly unknown[], sessionId: string): number | null {
+  let count = 0;
+  for (const record of records) {
+    const r = record as { type?: unknown; sessionId?: unknown; chosenModel?: unknown };
+    if (r.type === "dispatch" && r.sessionId === sessionId && isExpensiveMaker(r.chosenModel)) count++;
+  }
+  return count > EXPENSIVE_MAKER_WARN_ABOVE ? count : null;
+}
+
 export function registerMakerRouting(deps: RoutingDeps) {
   // 검사를 통과한 발주의 이력 초안. spawn 성공(noteSpawned) 때만 identity와 함께 ledger에 남긴다.
   // 새 초안은 항상 소유 계약을 싣는다. 원장의 과거 row만 ownership이 없을 수 있다.
