@@ -365,7 +365,7 @@ const usd = (value: number) => `$${value.toFixed(2)}`;
 
 /**
  * 비용 행(2026-10-30 사용자 결정): 요청 100건당 금액으로 비교하고, 두 기간 모두 그 키의 호출이 MIN_SAMPLE 이상일 때만
- * 판정한다. 판정 금액은 OAuth(구독) 사용분을 뺀 청구분이다(2026-10-31 사용자 결정). 인증 종류가 기록되지 않은 Anthropic
+ * 판정한다. 판정 금액은 OAuth(구독)과 Hive 사용분을 뺀 청구분이다(2026-10-31 사용자 결정, Hive는 2026-12-06). 인증 종류가 기록되지 않은 Anthropic
  * 사용분은 청구일 수 있어 청구분에 둔다. 원 금액·호출 수와 구독 사용분은 메모로만 보여 준다.
  */
 function costMetric(id: string, label: string, current: UsageTotal | undefined, previous: UsageTotal | undefined, turns: [number, number]): UpkeepMetric {
@@ -373,7 +373,7 @@ function costMetric(id: string, label: string, current: UsageTotal | undefined, 
   const m = metric(id, `${label} (청구분, 요청 100건당)`, "usd", per(current, turns[0]), per(previous, turns[1]), "unknown", COST_CRITERION);
   if (id.startsWith("model:")) m.criterion = m.criterion.replace(`큰 쪽 청구분이 $${COST_FLOOR_USD} 이상`, `최근 7일 청구분이 $${MODEL_COST_FLOOR_USD} 이상`);
   const notes = [`원 금액 ${usd(current?.cost ?? 0)} / ${usd(previous?.cost ?? 0)}, 호출 ${current?.calls ?? 0} / ${previous?.calls ?? 0}건`];
-  if (current?.subscription) notes.push(`최근 7일 중 OAuth(구독) 사용분 ${usd(current.subscription)}는 실제 청구액이 아니라 판정에서 뺍니다.`);
+  if (current?.subscription) notes.push(`최근 7일 중 OAuth(구독)과 Hive 사용분 ${usd(current.subscription)}는 실제 청구액이 아니라 판정에서 뺍니다.`);
   if (current?.unknownAuth) notes.push(`인증 종류가 기록되지 않은 Anthropic 사용분 ${usd(current.unknownAuth)}는 구독인지 알 수 없어 청구분에 둡니다.`);
   const floor = id.startsWith("model:") ? MODEL_COST_FLOOR_USD : COST_FLOOR_USD;
   const billed = id.startsWith("model:") ? billedOf(current) : Math.max(billedOf(current), billedOf(previous));
@@ -391,7 +391,7 @@ function costMetric(id: string, label: string, current: UsageTotal | undefined, 
   return m;
 }
 
-/** OAuth(구독) 사용분을 뺀 청구분 */
+/** OAuth(구독)과 Hive 사용분을 뺀 청구분 */
 function billedOf(u: UsageTotal | undefined): number {
   return Math.max(0, (u?.cost ?? 0) - (u?.subscription ?? 0));
 }
@@ -481,7 +481,7 @@ function costCandidates(scan: ScanResult, handoffs: UpkeepDueItem[], keyWindows:
   };
   const perTurn = metric("cost-per-turn", "요청당 청구분", "usd", billedPerTurn(a), billedPerTurn(b), "unknown");
   perTurn.status = compare(perTurn.current, perTurn.previous, a.turns, b.turns);
-  perTurn.note = `토큰 단가 환산 추정치에서 OAuth(구독) 사용분을 뺀 금액입니다. 구독 포함 추정치는 요청당 ${a.missingCost || !a.turns ? "기록 없음" : usd(a.cost / a.turns)} / ${b.missingCost || !b.turns ? "기록 없음" : usd(b.cost / b.turns)}입니다.`;
+  perTurn.note = `토큰 단가 환산 추정치에서 OAuth(구독)과 Hive 사용분을 뺀 금액입니다. 구독 포함 추정치는 요청당 ${a.missingCost || !a.turns ? "기록 없음" : usd(a.cost / a.turns)} / ${b.missingCost || !b.turns ? "기록 없음" : usd(b.cost / b.turns)}입니다.`;
   perTurn.evidence = sessionRows(scan.topSessions.billed, "세션 청구분");
 
   const rows: CostRow[] = [];

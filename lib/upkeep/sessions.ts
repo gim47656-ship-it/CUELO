@@ -75,7 +75,7 @@ type Entry = {
 };
 
 /**
- * 목적·모델 하나의 사용량 합계. 비용·캐시 필드가 빠진 기록이 있었는지도 기억한다. `subscription`은 OAuth(구독) 사용분,
+ * 목적·모델 하나의 사용량 합계. 비용·캐시 필드가 빠진 기록이 있었는지도 기억한다. `subscription`은 OAuth(구독)과 Hive 사용분,
  * `unknownAuth`는 인증 종류가 기록되지 않아 구독인지 모르는 Anthropic 사용분 금액이다. `providers`는 합친 제공자들이다.
  */
 export type UsageTotal = {
@@ -95,11 +95,13 @@ export const REWRITE_CAUSE_LABELS: Record<RewriteCause, string> = {
 const EXPORT_FAILURE = "기억 export 실패";
 
 /**
- * 로그인 계정으로만 쓰고 토큰당 청구가 없는 provider. 다른 provider는 기록의 `credentialKind`로 가린다(10-29부터 기록됨).
+ * 청구분에서 빼는 provider. 로그인 계정으로만 쓰고 토큰당 청구가 없는 provider와, 사용자가 청구분에서 빼기로 한 provider다.
+ * 다른 provider는 기록의 `credentialKind`로 가린다(10-29부터 기록됨).
  * `aistudio`는 Google 계정 로그인 상태로 AI Studio Playground를 부르는 로컬 AIStudio2API 중계기(`UPSTREAM_CHANNELS=playground`)라
  * Google API 키 청구가 생기지 않는다(2026-11-12 확인, doc/history/2026/11/12-upkeep-draft-billing).
+ * `hive`는 2026-12-06 사용자 결정(「hive분은 빼는게맞을듯한데」)으로 뺀다(doc/history/2026/12/06-upkeep-hive-billing).
  */
-const SUBSCRIPTION_PROVIDERS: Record<string, true> = { "openai-codex": true, "google-antigravity": true, aistudio: true };
+const SUBSCRIPTION_PROVIDERS: Record<string, true> = { "openai-codex": true, "google-antigravity": true, aistudio: true, hive: true };
 
 /** 한 기간(7일)의 집계. */
 export type WindowCounts = {
@@ -661,7 +663,7 @@ async function collectDreaming(files: readonly SessionFile[], now: number): Prom
   return collector.finish(partial);
 }
 
-/** OAuth(구독) 사용인지: 구독 전용 provider이거나 기록된 인증 종류가 `oauth`면 청구분에서 뺀다. */
+/** 청구분에서 뺄 사용인지: SUBSCRIPTION_PROVIDERS의 provider이거나 기록된 인증 종류가 `oauth`면 뺀다. */
 function isSubscription(usage: Usage, provider: string | undefined): boolean {
   return (provider !== undefined && Object.hasOwn(SUBSCRIPTION_PROVIDERS, provider)) || usage.credentialKind === "oauth";
 }
