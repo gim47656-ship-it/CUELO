@@ -730,6 +730,30 @@ describe("character voice identity", () => {
     }
   });
 
+  // HANDOFF 「JEV 판정 확대」: 판정마다 종류와 결과만 한 번 기록해 PC 야간 묶음의 플러그인 이벤트 집계로 보낸다.
+  test("판정 결과를 종류별로 한 번만 기록하고 문장은 남기지 않는다", async () => {
+    const cases: Array<[() => Promise<unknown>, string, string]> = [
+      [fakeIntentJudge("about-character"), NOT_SUMMONS[1]!, "summon-removed"],
+      [fakeIntentJudge("summon-now"), SUMMONS[0]!, "summon-kept"],
+      [fakeIntentJudge("unknown"), SUMMONS[1]!, "summon-kept"],
+      [noJudge, SUMMONS[0]!, "summon-unjudged"],
+      [fakeIntentJudge("about-character"), "이사나 불러서 이 token 값 확인해", "summon-unjudged"],
+      [fakeIntentJudge("switch-now"), "유키로 교체해", "switch-kept"],
+    ];
+    for (const [resolver, text, expected] of cases) {
+      const logged: unknown[][] = [];
+      setCharacterIntentJudgeResolver(resolver as never, (...args) => logged.push(args));
+      const harness = createRuntimeHarness();
+      await harness.emit("input", { type: "input", source: "rpc", text });
+      await harness.emit("message_start", { type: "message_start", message: { role: "user", content: text, steering: true } });
+      expect(logged.map((args) => args.join("-"))).toEqual([expected]);
+    }
+    const silent: unknown[] = [];
+    setCharacterIntentJudgeResolver(fakeIntentJudge("summon-now"), (...args) => silent.push(args));
+    await createRuntimeHarness().emit("input", { type: "input", source: "rpc", text: "오늘 날씨 어때?" });
+    expect(silent).toEqual([]);
+  });
+
   test("YUKI switch replaces a different model on the same provider", async () => {
     const harness = createRuntimeHarness();
     expect(harness.ctx.model).toEqual({ provider: "openai-codex", id: "gpt-6.1-sol" });

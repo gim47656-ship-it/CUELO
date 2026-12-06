@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
@@ -617,9 +617,32 @@ type CharacterIntentJudgeResolver = (ctx: ExtensionContext) => Promise<NativeJud
 let intentJudgeResolver: CharacterIntentJudgeResolver | undefined;
 const intentMemo = new Map<string, { at: number; result: Promise<CharacterIntent | undefined> }>();
 
-/** 테스트 seam. 판정기 해석을 바꾸고 판정 메모를 비운다. undefined면 기본(native JEV)으로 돌아간다. */
-export function setCharacterIntentJudgeResolver(resolver: CharacterIntentJudgeResolver | undefined): void {
+/**
+ * 정규식 후보 하나를 판정한 결과. `kept`는 판정기가 답했지만 지우지 않은 것(지금 호출, unknown, 낮은 확신),
+ * `removed`는 판정기가 지운 것, `unjudged`는 판정 없이 정규식 결과를 쓴 것(실패, 시간 초과, 판정기 없음, 비밀 패턴)이다.
+ */
+export type CharacterIntentOutcome = "kept" | "removed" | "unjudged";
+export type CharacterIntentEventLog = (kind: CharacterIntent["kind"], outcome: CharacterIntentOutcome) => void;
+
+// HANDOFF 「JEV 판정 확대」의 닫는 조건(소환 판정 표본 수와 제거 수)을 PC 야간 묶음의 플러그인 이벤트 집계(lib/upkeep/plugin-events.ts)로
+// 클라우드가 읽게 한다. 종류 이름과 시각만 남기며 문장, 캐릭터 이름, 세션 id는 남기지 않는다.
+export const CHARACTER_INTENT_EVENTS_FILE = "cuelo-character-intent-events.jsonl";
+const appendIntentEvent: CharacterIntentEventLog = (kind, outcome) => {
+  try {
+    appendFileSync(join(officeAgentDir(), CHARACTER_INTENT_EVENTS_FILE), `${JSON.stringify({ at: new Date().toISOString(), kind: `${kind}-${outcome}` })}\n`);
+  } catch {
+    // 기록 실패는 판정과 호출을 막지 않는다.
+  }
+};
+let intentEventLog: CharacterIntentEventLog = appendIntentEvent;
+
+/**
+ * 테스트 seam. 판정기 해석을 바꾸고 판정 메모를 비운다. undefined면 기본(native JEV)과 프로필 기록으로 돌아간다.
+ * 판정기를 바꾸면 기록도 `log`(없으면 버림)로 바뀌어, 가짜 판정 결과가 실제 프로필의 관찰 기록에 섞이지 않는다.
+ */
+export function setCharacterIntentJudgeResolver(resolver: CharacterIntentJudgeResolver | undefined, log?: CharacterIntentEventLog): void {
   intentJudgeResolver = resolver;
+  intentEventLog = resolver ? (log ?? (() => {})) : appendIntentEvent;
   intentMemo.clear();
 }
 
@@ -672,7 +695,7 @@ function removesCandidate(answer: { choice?: unknown; probabilities?: Record<str
   return typeof p === "number" && p >= 0.5;
 }
 
-async function judgeCharacterIntent(intent: CharacterIntent, text: string, ctx: ExtensionContext): Promise<CharacterIntent | undefined> {
+async function judgeCharacterIntent(intent: CharacterIntent, text: string, ctx: ExtensionContext): Promise<CharacterIntentOutcome> {
   const controller = new AbortController();
   const stopped = stoppedBy(controller.signal);
   const timer = setTimeout(() => controller.abort(), CHARACTER_INTENT_JUDGE_TIMEOUT_MS);
@@ -680,7 +703,7 @@ async function judgeCharacterIntent(intent: CharacterIntent, text: string, ctx: 
   try {
     const resolve = intentJudgeResolver ?? ((c: ExtensionContext) => resolveNativeJudge(c, defaultLoadCore, "character_intent"));
     const judge = await Promise.race([resolve(ctx), stopped]);
-    if (judge === JUDGE_STOPPED) return intent;
+    if (judge === JUDGE_STOPPED) return "unjudged";
     const result = await Promise.race([
       judge.judge({
         state: {
@@ -693,12 +716,12 @@ async function judgeCharacterIntent(intent: CharacterIntent, text: string, ctx: 
       }, { signal: controller.signal }),
       stopped,
     ]);
-    if (result === JUDGE_STOPPED) return intent;
+    if (result === JUDGE_STOPPED) return "unjudged";
     const answer = result.answers.intent;
-    if (!answer || answer.type !== "choice") return intent;
-    return removesCandidate(answer, INTENT_REMOVAL_LABELS) ? undefined : intent;
+    if (!answer || answer.type !== "choice") return "unjudged";
+    return removesCandidate(answer, INTENT_REMOVAL_LABELS) ? "removed" : "kept";
   } catch {
-    return intent;
+    return "unjudged";
   } finally {
     clearTimeout(timer);
   }
@@ -711,12 +734,16 @@ async function judgeCharacterIntent(intent: CharacterIntent, text: string, ctx: 
 export function confirmCharacterIntent(text: string, ctx: ExtensionContext): Promise<CharacterIntent | undefined> {
   const intent = parseCharacterIntent(text);
   if (!intent) return Promise.resolve(undefined);
-  if (INTENT_SECRET_PATTERN.test(text)) return Promise.resolve(intent);
   const now = Date.now();
   for (const [key, entry] of intentMemo) if (now - entry.at > CHARACTER_INTENT_MEMO_MS) intentMemo.delete(key);
   const cached = intentMemo.get(text);
   if (cached) return cached.result;
-  const result = judgeCharacterIntent(intent, text, ctx);
+  // 비밀 패턴 문장도 메모에 둔다: character-voice와 command-guard가 같은 문장을 받아도 결과를 한 번만 기록한다.
+  const outcome = INTENT_SECRET_PATTERN.test(text) ? Promise.resolve<CharacterIntentOutcome>("unjudged") : judgeCharacterIntent(intent, text, ctx);
+  const result = outcome.then((value) => {
+    intentEventLog(intent.kind, value);
+    return value === "removed" ? undefined : intent;
+  });
   intentMemo.set(text, { at: now, result });
   return result;
 }
