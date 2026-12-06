@@ -1,10 +1,14 @@
 {
   "id": "tool-recovery-hint",
-  "defaultEnabled": false,
   "name": "복구 안내",
   "description": "사라진 작업, eval ENOBUFS 오류와 read 결과의 JSON 파싱 오류에 다음 행동을 덧붙입니다.",
   "createdAt": "2026-11-09T17:48:55+09:00",
-  "enhancements": [],
+  "enhancements": [
+    {
+      "at": "2026-12-06T19:30:00+09:00",
+      "summary": "기본값을 다시 켰습니다. 실패한 결과 뒤에 한 줄만 붙여 요청이 늘지 않고, 꺼진 동안에도 같은 실패가 이어졌습니다."
+    }
+  ],
   "extension": "index.ts",
   "tools": []
 }

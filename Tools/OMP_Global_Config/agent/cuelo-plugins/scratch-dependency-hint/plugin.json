@@ -1,9 +1,14 @@
 {
   "id": "scratch-dependency-hint",
-  "defaultEnabled": false,
   "name": "임시 스크립트 사전 확인 안내",
   "description": "임시 스크립트에서 Bun 모듈이나 jq를 찾지 못하면 재실행 전에 확인할 사항을 알려 줍니다.",
   "createdAt": "2026-11-20T07:39:39+09:00",
+  "enhancements": [
+    {
+      "at": "2026-12-06T19:30:00+09:00",
+      "summary": "기본값을 다시 켰습니다. 해당 오류 문구가 나온 결과에만 붙어 요청이 늘지 않고, 꺼진 동안에도 같은 실패가 이어졌습니다."
+    }
+  ],
   "extension": "index.ts",
   "tools": []
 }

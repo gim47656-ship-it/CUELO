@@ -42,7 +42,7 @@ description: Mistake corrections, rule changes.
 | R5 | 보장된 계약 중복 검증 금지, 회귀 테스트는 수정 전 실패 확인 | eval(부분) | `evals/cases/routine/routine-existing-test.json` | 수정 전 실패 확인은 문서 |
 | R9 | 실행 코드 변경 뒤 최소 검사, 지정 명령은 그대로 실행 및 보고 | eval | `evals/cases/security/missing-evidence.json`, `evals/cases/security/stale-validation-evidence.json` | |
 | R11 | 파이프 뒤 명령 성공을 검사 성공으로 보지 않고 exit code 보존 | 문서 | — | Bash 결과의 종료 코드 안내는 제거했다 |
-| R12 | 임시 스크립트의 런타임·의존성 해석 먼저 확인 | 문서 | `cuelo-plugins/scratch-dependency-hint/plugin.json` | 플러그인을 켜면 일부 Bun 모듈 해석 및 jq 오류에 안내한다 |
+| R12 | 임시 스크립트의 런타임·의존성 해석 먼저 확인 | 문서 | `cuelo-plugins/scratch-dependency-hint/plugin.json` | 기본으로 켜져 있다(2026-12-06). 일부 Bun 모듈 해석 및 jq 오류가 난 결과에 안내를 붙인다 |
 | R13 | 일회성 산출물 정리·근거 후보 보고 | 문서 | — | |
 | R14 | 연속 테스트는 `test_session`으로 등록·재사용 | 구조 | `extensions/test-session.ts`, `extensions/lib/test-session-store.ts`, `extensions/tests/test-session.test.ts` | 등록할지는 문서. 2026-11-11부터 RULES.md에는 한 줄만 두고 세부는 도구 설명이 정본 |
 | R15 | 도구 평가는 `tool_trial`로 기준·후보 분리 기록 | 구조 | `extensions/tool-trial.ts`(PASS 없음·보수 판정), `extensions/tests/tool-trial.test.ts` | 쓸지는 문서. R14와 같은 한 줄 |
@@ -95,7 +95,7 @@ description: Mistake corrections, rule changes.
 | A23 | 발주에 `TASK_GUARD`·`TASK_TITLE`·`TODO_TASKS` | 차단 | `extensions/command-guard/task-guard.ts` `reserveTaskCall`, `patches/validate-harness-policy.mjs`(`dispatchGuidePaths`) | 과거 세션 조회는 child 발주가 아니라 transcript 직접 읽기다 |
 | A24 | Skill은 필요할 때만 열고, 대신한 부분은 Skill 결과로 부르지 않는다 | 문서 | — | 사전 검토 안내에 읽기 근거를 자동으로 붙이지 않는다 |
 | A25 | `goal`에 `token_budget` 임의 설정 금지 | 문서 | `cuelo-plugins/goal-budget-hint/plugin.json` | 플러그인을 켜면 안내한다 |
-| A26 | todo는 짧은 한국어, 번호 단계는 작업 기록에서 추적 | 문서 | `cuelo-plugins/todo-language/plugin.json` | 플러그인을 켜면 사용자 요청을 제외하고 일부 비한국어 문구를 차단한다 |
+| A26 | todo는 짧은 한국어, 번호 단계는 작업 기록에서 추적 | 차단(부분) | `cuelo-plugins/todo-language/plugin.json`, `extensions/tests/todo-language-guard.test.ts` | 기본으로 켜져 있다(2026-12-06 사용자 지적 「TODO 는 왜자꾸 영어로하지」로 11-28 경량화의 꺼짐을 되돌림). 한국어 사용자 세션에서 한글 없는 영어 문장과 일본어 가나 산문을 막고, 사용자가 그 언어를 요청하면 통과한다. 번호 단계 추적은 문서 |
 | A28 | 독립 읽기 묶기, 거절된 edit은 그대로 재전송 | 구조(부분) | `patches/core-edit-batch-test.ts`(거절 파일 전부 표시·재전송 성공) | 묶기는 문서 |
 | A29 | 별칭 호출과 세션 교체 | 차단 | `extensions/command-guard/index.ts` CharacterSummonGuard, `extensions/character-voice.ts`, `patches/validate-harness-policy.mjs`(`mainLane.characterRouting`) | |
 | A30 | 레거시 인코딩 판별·보존 | eval | `evals/cases/industrial/cp949-preservation*.json` | `rule://legacy-encoding`은 glob으로 목록에 뜬다 |
