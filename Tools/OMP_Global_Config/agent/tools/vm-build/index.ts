@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildOnVm, clampCpu, type BuildAction, type BuildEngine, type VmBuildOptions, type VmBuildRun } from "./build";
 import { cancellable, Cancelled, runProcess, type Runner } from "./remote";
 import { appendVmBuildRecord, vmBuildLedgerPath, type VmBuildRecord } from "./ledger";
-import { Blocked, blocked, findMapping, linuxGit, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig } from "./sync";
+import { Blocked, blocked, findMapping, linuxGit, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig, type VmStatus, vmStatus } from "./sync";
 
 /**
  * Linux 정본 저장소를 SSH로 연결된 Windows VM 사본에 한 방향으로 반영하고, 원하면 그 사본에서 빌드·테스트한다.
@@ -24,6 +24,10 @@ export interface VmBuildParams extends Partial<Omit<VmBuildOptions, "project">> 
   mode?: SyncMode;
   /** 이 저장소의 ref에서 닿는 커밋을 HEAD 대신 VM에 detached로 올린다(commit 모드만). */
   revision?: string;
+  /** 게시된 브랜치를 fast-forward할 대상 VM 브랜치(`revision`과 함께). 그 브랜치에서 닿는 커밋만 받고, 못 올리면 detached로 대신하지 않고 멈춘다. */
+  branch?: string;
+  /** 아무것도 바꾸지 않고 VM 사본 상태와 Linux 브랜치와의 관계만 보고한다. */
+  status?: boolean;
   project?: string;
   timeoutSeconds?: number;
 }
@@ -31,9 +35,10 @@ export interface VmBuildParams extends Partial<Omit<VmBuildOptions, "project">> 
 export interface VmBuildResult {
   ok: boolean;
   /** built-unrecorded: 빌드는 exit 0이었지만 git_integrate가 읽는 통과 기록을 남기지 못했다(ok false). */
-  status: "synced" | "already-current" | "built" | "built-unrecorded" | "build-failed" | "blocked" | "cancelled";
+  status: "synced" | "already-current" | "status" | "built" | "built-unrecorded" | "build-failed" | "blocked" | "cancelled";
   reason?: string;
   sync?: SyncResult;
+  vmStatus?: VmStatus;
   build?: Omit<VmBuildRun, "logText"> & { localLogPath: string };
   /** 통과한 빌드를 git_integrate가 읽는 기록에 남긴 내용. 남기지 못했으면 evidenceError. */
   evidence?: VmBuildRecord;
@@ -120,16 +125,25 @@ export async function runVmBuild(params: VmBuildParams, deps: RunDeps): Promise<
   let sync: SyncResult | undefined;
   try {
     const mode = params.mode ?? "commit";
+    if (params.status) {
+      if (params.project) blocked("status는 읽기 전용이라 project와 함께 쓸 수 없다");
+      if (params.revision !== undefined) blocked("status는 revision과 함께 쓸 수 없다");
+      const config = await deps.readConfig();
+      const root = await resolveLinuxRoot(run, resolve(deps.cwd, params.repo ?? "."));
+      const mapping = await findMapping(config, root, run);
+      // 읽기 전용이므로 무거운 일 잠금을 잡지 않는다.
+      return { ok: true, status: "status", vmStatus: await vmStatus({ run, host: config.host, now: deps.now }, root, mapping, params.branch?.trim() || undefined) };
+    }
     if (mode !== "commit" && mode !== "snapshot") blocked(`mode는 commit 또는 snapshot이다: ${mode}`);
     const config = await deps.readConfig();
     const root = await resolveLinuxRoot(run, resolve(deps.cwd, params.repo ?? "."));
     const mapping = await findMapping(config, root, run);
     return await withLock(deps.lockDir, async () => {
-      sync = await syncToVm({ run, host: config.host, now: deps.now }, root, mapping, mode, params.revision?.trim());
+      sync = await syncToVm({ run, host: config.host, now: deps.now }, root, mapping, mode, params.revision?.trim(), params.branch?.trim() || undefined);
       if (!params.project) return { ok: true, status: sync.status, sync };
       const timeoutSeconds = Math.max(30, Math.min(MAX_TIMEOUT_SECONDS, Math.trunc(params.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS)));
       const maxErrors = Math.max(1, Math.min(200, Math.trunc(params.maxErrors ?? DEFAULT_MAX_ERRORS)));
-      const { repo: _repo, mode: _mode, revision: _revision, timeoutSeconds: _timeout, ...rest } = params;
+      const { repo: _repo, mode: _mode, revision: _revision, branch: _branch, status: _status, timeoutSeconds: _timeout, ...rest } = params;
       const build = await buildOnVm({ run, host: config.host, now: deps.now }, mapping.vm, sync.vmHead,
         { ...rest, project: params.project, maxCpuCount: clampCpu(params.maxCpuCount) }, timeoutSeconds, maxErrors);
       const { logText, ...summary } = build;
@@ -163,8 +177,20 @@ export async function runVmBuild(params: VmBuildParams, deps: RunDeps): Promise<
   }
 }
 
+function formatVmStatus(s: VmStatus): string {
+  const where = s.kind === "branch" ? `브랜치 ${s.vmBranch}` : s.kind === "own-snapshot" ? `detached(이 도구의 스냅샷${s.returnBranch ? `, 돌아갈 브랜치 ${s.returnBranch}` : ""})` : "detached(이 도구가 만들지 않은 HEAD)";
+  const rel = (name: string, sha: string, relation: string) => `${name} ${sha ? sha : "(없음)"}: VM ${s.branch || "브랜치"} 끝(${s.vmBranchTip || "없음"})은 ${relation}`;
+  return [
+    `VM 사본 ${s.vmPath}: HEAD ${s.vmHead || "(없음)"} · ${where}`,
+    s.statusError ?? (s.dirty.length ? `변경 ${s.dirty.length}개:\n${s.dirty.slice(0, 5).map((line) => `  ${line}`).join("\n")}${s.dirty.length > 5 ? `\n  … 외 ${s.dirty.length - 5}개` : ""}` : "변경 없음(깨끗함)"),
+    s.branch ? rel(`Linux ${s.branch}`, s.linuxHead, s.vsLinux) : "Linux가 detached HEAD라 비교할 브랜치가 없다(branch를 지정한다)",
+    ...(s.branch ? [rel(`origin/${s.branch}`, s.originHead, s.vsOrigin)] : []),
+  ].join("\n");
+}
+
 export function formatVmBuildResult(result: VmBuildResult): string {
   if (result.status === "blocked") return `중단: ${result.reason}`;
+  if (result.vmStatus) return formatVmStatus(result.vmStatus);
   const out: string[] = result.status === "cancelled" ? [`취소: ${result.reason}`] : [];
   const { sync, build } = result;
   if (sync) {
@@ -204,7 +230,7 @@ export function formatVmBuildResult(result: VmBuildResult): string {
   return out.join("\n");
 }
 
-const defaultDeps = (cwd: string, run: Runner, signal?: AbortSignal): RunDeps => ({
+export const defaultDeps = (cwd: string, run: Runner, signal?: AbortSignal): RunDeps => ({
   run,
   cwd,
   signal,
@@ -233,7 +259,9 @@ const factory: CustomToolFactory = (pi) => ({
   description:
     "Push the Linux source of truth one way to its Windows VM copy over SSH (mapping in ~/.omp/agent/vm-build.json, e.g. `ssh winboat`), then optionally build or test it there. "
     + "mode commit fast-forwards the VM branch to the Linux branch HEAD; mode snapshot also sends uncommitted Linux changes as a detached snapshot commit (Linux index, refs and files stay untouched). "
-    + "A linked worktree uses its main checkout's mapping. When the Linux branch differs from the VM's branch or the VM lacks it (session wt/<topic> branches), or `revision` names a commit, the commit is checked out detached in the VM; no VM branch is switched, created or moved, and a later commit-mode sync from the VM branch's checkout returns to it. "
+    + "A linked worktree uses its main checkout's mapping. With `status` true nothing is changed or locked: it reports the VM HEAD, branch or detached (own snapshot or foreign), dirty lines and how the VM branch tip relates to Linux <branch> and origin/<branch> (equal/behind/ahead/diverged/unknown); `branch` picks the branch to compare when Linux HEAD is detached; incompatible with `project` and `revision`. "
+    + "With `branch` + `revision` (commit mode) the VM branch is fast-forwarded to that commit only when it is reachable from Linux refs/heads/<branch> or refs/remotes/origin/<branch>, the VM is on that branch (or on this tool's own snapshot that left it), clean, and its tip is an ancestor of the commit; otherwise it stops and never falls back to detached, so it works from a worktree or detached checkout. git_finalize and git_integrate run this automatically after publishing when the repo is mapped (skipped if another vm_build holds the lock). "
+    + "When the Linux branch differs from the VM's branch or the VM lacks it (session wt/<topic> branches), or `revision` names a commit, the commit is checked out detached in the VM; no VM branch is switched, created or moved, and a later commit-mode sync from the VM branch's checkout returns to it. "
     + "A passing build (exit 0) on a clean synced copy is recorded with its commit and git tree in ~/.omp/vm-build/builds.jsonl; git_integrate accepts that record as the integration check when the integrated tree is identical. "
     + "Transfers only missing objects (thin pack via scp + git index-pack); never resets, cleans, force-checks-out or mirrors, so ignored build outputs in the VM copy stay. "
     + "Stops without changing anything when the VM copy is dirty, detached outside its own snapshot, or (same branch) holds commits Linux lacks. "
@@ -244,6 +272,8 @@ const factory: CustomToolFactory = (pi) => ({
     repo: pi.zod.string().optional().describe("Linux repository (any path inside it); default session cwd"),
     mode: pi.zod.enum(["commit", "snapshot"]).optional().describe("commit (default): branch HEAD only. snapshot: include uncommitted working-tree changes"),
     revision: pi.zod.string().optional().describe("Commit to build instead of HEAD (commit mode only), e.g. the rebased commit git_integrate names; must be reachable from a ref of this repository"),
+    branch: pi.zod.string().optional().describe("Target VM branch to fast-forward to `revision` (commit mode), e.g. main; with status, the branch to compare"),
+    status: pi.zod.boolean().optional().describe("Read-only: report VM copy state and its relation to Linux <branch> and origin/<branch>; changes nothing, takes no lock"),
     project: pi.zod.string().optional().describe("Repo-relative .sln/.slnx/*proj to build or test after syncing; omit to sync only"),
     action: pi.zod.enum(["build", "test"]).optional().describe("build (default) or test (dotnet test)"),
     engine: pi.zod.enum(["msbuild", "dotnet"]).optional().describe("msbuild (default for build) or dotnet (needed for net10 and for test)"),
@@ -266,7 +296,7 @@ const factory: CustomToolFactory = (pi) => ({
 
 export default factory;
 
-const USAGE = "usage: index.ts [--repo <path>] [--mode commit|snapshot] [--revision <commit>] [--project <rel>] [--action build|test] [--engine msbuild|dotnet] "
+const USAGE = "usage: index.ts [--repo <path>] [--mode commit|snapshot] [--revision <commit>] [--branch <name>] [--status] [--project <rel>] [--action build|test] [--engine msbuild|dotnet] "
   + "[--configuration <c>] [--platform <p>] [--target <t>] [--property Name=Value]... [--restore] [--max-cpu <n>] [--timeout <s>] [--json]";
 
 export function parseCliArgs(argv: string[]): { params: VmBuildParams; json: boolean } {
@@ -275,6 +305,7 @@ export function parseCliArgs(argv: string[]): { params: VmBuildParams; json: boo
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === "--restore") { params.restore = true; continue; }
+    if (key === "--status") { params.status = true; continue; }
     if (key === "--json") { json = true; continue; }
     const value = argv[++i];
     if (value === undefined) throw new Error(USAGE);
@@ -282,6 +313,7 @@ export function parseCliArgs(argv: string[]): { params: VmBuildParams; json: boo
       case "--repo": params.repo = value; break;
       case "--mode": params.mode = value as SyncMode; break;
       case "--revision": params.revision = value; break;
+      case "--branch": params.branch = value; break;
       case "--project": params.project = value; break;
       case "--action": params.action = value as BuildAction; break;
       case "--engine": params.engine = value as BuildEngine; break;

@@ -9,7 +9,7 @@ import { collectSessionRuns } from "../../extensions/cross-review";
 import { CrossReviewRefusal, currentBlobs, ledgerPath, resolveRepoTargets, runGate, spawnExec } from "../../extensions/lib/cross-review";
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
-import { vmCopyHint } from "../vm-build/hint";
+import { vmAfterPublish } from "../vm-build/hint";
 import { vmHandoffNote } from "./vm-handoff-note";
 import { integrateTool, reattachRetiredBranch } from "./integrate";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
@@ -753,9 +753,12 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
             syncHint = `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
               + ` --target ${shellArg("<대응 Windows 사본의 /mnt 경로>")} --revision ${parsed.commitSha}`;
           }
-          // 이 PC의 vm-build.json에 매핑된 저장소면 실제 VM 사본 위치·리비전·vm_build 명령을 적는다. 못 읽으면 줄만 빠진다.
+          // 이 PC의 vm-build.json에 매핑된 저장소면 게시한 브랜치·커밋을 VM 사본에 fast-forward하고 한 줄로 알린다. 못 하면 사유와 vm_build 명령을 적고, 못 읽으면 줄만 빠진다.
           if (!windows) [vmHint, vmWorkNote] = await Promise.all([
-            vmCopyHint([repo.root], parsed.commitSha, { signal: tailSignal }),
+            vmAfterPublish([repo.root], parsed.commitSha, {
+              // wt/<topic> 세션 브랜치만 올린 게시(검사는 git_integrate로 미룸)는 대상 브랜치에 닿지 않았으므로 동기화하지 않고 안내만 한다.
+              branch: target?.upstreamRef.startsWith("refs/heads/") ? target.upstreamRef.slice("refs/heads/".length) : undefined, deferred,
+            }, { signal: tailSignal }),
             vmHandoffNote(repo.root, parsed.commitSha, repo.targets.map((target) => target.path),
               (args, signal) => pi.exec("git", ["-C", repo.root, ...args], { signal }), { signal: tailSignal }).catch(() => undefined),
           ]);

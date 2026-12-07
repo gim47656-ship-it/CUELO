@@ -45,7 +45,7 @@ describe("vmCopyHint", () => {
     expect(line).toContain(first);
     expect(line).toContain(second);
     expect(line).toContain("뒤처졌다");
-    expect(line).toContain(`vm_build --repo '${root}' --mode commit`);
+    expect(line).toContain(`vm_build --repo '${root}' --revision ${second}`);
   });
 
   test("임시 스냅샷이 남은 사본은 스냅샷이라고 밝힌다", async () => {
@@ -65,7 +65,7 @@ describe("vmCopyHint", () => {
     const { root, second } = await repo();
     const line = await vmCopyHint([root], second, { run: vmReply("fail"), readConfig: config(root) });
     expect(line).toContain("알 수 없음");
-    expect(line).toContain("--mode commit");
+    expect(line).toContain("--revision");
   });
 
   test("셸이 풀어 쓰는 문자가 든 경로는 작은따옴표로 감싼다", async () => {
@@ -77,12 +77,11 @@ describe("vmCopyHint", () => {
     expect(line).toContain(`--repo '${(await realpath(odd)).replace(/'/g, "'\\''")}'`);
   });
 
-  test("매핑된 체크아웃 HEAD가 게시한 커밋이 아니면 그 사실을 같이 적는다", async () => {
+  test("브랜치를 알면 명령에 --branch와 --revision을 함께 적는다", async () => {
     const { root, first, second } = await repo();
-    // Flip the first hex digit; replacing it with a fixed "0" left a sha that already began with 0 unchanged.
-    const other = first.replace(/./, (digit) => (digit === "0" ? "1" : "0"));
-    const line = await vmCopyHint([root], first, { run: vmReply({ head: other }), readConfig: config(root) });
-    expect(line).toContain(`${root}의 HEAD가 ${second}`);
+    const line = await vmCopyHint([root], second, { run: vmReply({ head: first }), readConfig: config(root), branch: "main" });
+    expect(line).toContain(`--repo '${root}' --branch main --revision ${second}`);
+    expect(line).not.toContain("HEAD가");
   });
 
   test("40자 리비전이 아닌 응답은 알 수 없음으로 센다", async () => {

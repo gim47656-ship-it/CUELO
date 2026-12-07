@@ -67,6 +67,8 @@ export function decideSync(input: {
   legacyReturnBranch?: string;
   /** 붙어 있는 VM 브랜치의 끝 커밋을 Linux가 아는지. false면 VM에만 있는 커밋이 있다. */
   vmHeadKnown?: boolean;
+  /** 대상 브랜치를 명시했다(`branch`+`revision`). VM이 그 브랜치(또는 그 브랜치에서 떠난 이 도구의 스냅샷)에 있지 않으면 detached로 대신 올리지 않고 멈춘다. */
+  requireBranch?: boolean;
 }): SyncDecision {
   const { branch, commit, snapshot, vm } = input;
   if (vm.statusCode !== 0) return { kind: "blocked", reason: `VM 사본의 git status가 실패했다(exit ${vm.statusCode}): ${vm.status}` };
@@ -78,6 +80,9 @@ export function decideSync(input: {
   // detached 사본은 떠나 온 브랜치로만 돌아간다. 그 브랜치를 알 수 없으면 돌아가지 않고 detached로 둔다.
   const leftBranch = vm.returnBranch || input.legacyReturnBranch || "";
   const returnsHere = !vm.branch && Boolean(vm.branchTip) && leftBranch === branch;
+  if (input.requireBranch && (vm.branch ? vm.branch !== branch : !returnsHere)) {
+    return { kind: "blocked", reason: `VM이 ${branch} 브랜치에 있지 않다(${vm.branch ? `브랜치 ${vm.branch}` : `detached ${vm.head}`}). 지정한 브랜치를 fast-forward할 수 없어 아무것도 바꾸지 않는다` };
+  }
   // 다른 브랜치의 커밋은 VM 브랜치를 옮기거나 만들지 않고 detached로만 올린다. VM 브랜치와 그 커밋은 그대로 남는다.
   if (input.detach || (vm.branch ? vm.branch !== branch : !returnsHere)) {
     if (vm.head === tip) return { kind: "current" };
@@ -293,15 +298,20 @@ export async function findMapping(config: VmBuildConfig, root: string, run?: Run
 }
 
 /** Linux 정본을 VM 사본에 한 방향으로 반영한다. 막히면 Blocked를 던진다. */
-export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMapping, mode: SyncMode, revision?: string): Promise<SyncResult> {
+export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMapping, mode: SyncMode, revision?: string, targetBranch?: string): Promise<SyncResult> {
   const { run, host } = deps;
   if (revision !== undefined && mode !== "commit") blocked("revision은 commit 모드에서만 쓴다");
+  if (targetBranch !== undefined) {
+    if (revision === undefined) blocked("branch는 revision과 함께만 쓴다");
+    if (!/^\w[\w./-]*$/.test(targetBranch) || targetBranch.includes("..") || targetBranch.endsWith("/") || targetBranch.endsWith(".lock")) blocked(`branch 형식이 올바르지 않다: ${targetBranch}`);
+  }
   // `--short`는 같은 이름의 태그가 있으면 heads/<이름>으로 바뀐다. 전체 ref에서 refs/heads/만 떼어 VM 쪽과 같은 방식으로 맞춘다.
-  const branch = await linuxGit(run, root, ["symbolic-ref", "-q", "HEAD"], "Linux 브랜치 확인").then((ref) => ref.replace(/^refs\/heads\//, "")).catch((error) => {
+  const branch = targetBranch ?? await linuxGit(run, root, ["symbolic-ref", "-q", "HEAD"], "Linux 브랜치 확인").then((ref) => ref.replace(/^refs\/heads\//, "")).catch((error) => {
     if (!(error instanceof Blocked)) throw error;
     return revision !== undefined ? "" : blocked("Linux 저장소가 detached HEAD다");
   });
   const commit = revision !== undefined ? await resolveRevision(run, root, revision) : await linuxGit(run, root, ["rev-parse", "HEAD"], "Linux HEAD 확인");
+  if (targetBranch !== undefined) await requireReachable(run, root, commit, targetBranch);
   const statusText = revision !== undefined ? "" : await linuxGit(run, root, ["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=normal"], "Linux 상태 확인", { low: true });
   const linuxChanges = statusText.split("\n").filter((line) => line.trim());
   const snapshot = mode === "snapshot" && linuxChanges.length > 0 ? await createSnapshot(run, root, commit, branch, deps.now()) : undefined;
@@ -310,14 +320,14 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
   const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { ...base, branch, want: [commit, snapshot].filter(Boolean) }, 5 * 60 * 1000);
   if (vm.fatal) blocked(`VM 상태 확인 실패: ${vm.fatal}`);
   vm.has = Array.isArray(vm.has) ? vm.has : vm.has ? [String(vm.has)] : [];
-  const detachOnly = revision !== undefined;
+  const detachOnly = revision !== undefined && targetBranch === undefined;
   const ancestry = vm.branchTip && !detachOnly ? await ancestryOf(run, root, vm.branchTip, commit) : undefined;
   const knows = async (sha: string) => (await run("git", ["cat-file", "-e", `${sha}^{commit}`], { cwd: root, env: { ...process.env, ...GIT_ENV } })).code === 0;
   const vmHeadKnown = vm.branch && vm.head ? await knows(vm.head) : undefined;
   const legacyReturnBranch = !vm.branch && !vm.returnBranch && vm.snapshotRef && await knows(vm.snapshotRef)
     ? /^CUELO vm_build snapshot of (.+)@[0-9a-f]{40,64}$/.exec(await linuxGit(run, root, ["log", "-1", "--format=%s", vm.snapshotRef], "옛 스냅샷 출처 확인").catch(() => ""))?.[1]
     : undefined;
-  const decision = decideSync({ branch, commit, snapshot, vm, ancestry, detach: detachOnly, vmHeadKnown, legacyReturnBranch });
+  const decision = decideSync({ branch, commit, snapshot, vm, ancestry, detach: detachOnly, vmHeadKnown, legacyReturnBranch, requireBranch: targetBranch !== undefined });
   const common = { mode, repo: root, vmPath: mapping.vm, branch, commit, ...(snapshot ? { snapshot } : {}), previous: vm.head, linuxChanges, localAppData: vm.localAppData };
   if (decision.kind === "blocked") blocked(decision.reason);
   if (decision.kind === "current") return { status: "already-current", ...common, detached: !vm.branch, vmHead: vm.head, packBytes: 0, steps: [] };
@@ -376,4 +386,75 @@ async function resolveRevision(run: Runner, root: string, revision: string): Pro
   const holder = await linuxGit(run, root, ["for-each-ref", "--count=1", "--contains", commit, "--format=%(refname)"], `revision ${revision} 도달 확인`);
   if (!holder) blocked(`revision ${commit}은 이 저장소의 어떤 ref에서도 닿지 않는다`);
   return commit;
+}
+
+/** 대상 브랜치 요청은 revision이 Linux `refs/heads/<branch>` 또는 `refs/remotes/origin/<branch>`에서 닿을 때만 받는다. */
+async function requireReachable(run: Runner, root: string, commit: string, branch: string): Promise<void> {
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+    const tip = await run("git", ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: root, env: { ...process.env, ...GIT_ENV } });
+    if (tip.code !== 0) continue;
+    const reach = await run("git", ["merge-base", "--is-ancestor", commit, tip.stdout.trim()], { cwd: root, env: { ...process.env, ...GIT_ENV } });
+    if (reach.code === 0) return;
+  }
+  blocked(`revision ${commit}이 Linux ${branch}(refs/heads, refs/remotes/origin)에서 닿지 않는다. 그 브랜치에 게시된 커밋만 fast-forward한다`);
+}
+
+/** VM 브랜치 끝과 Linux ref의 관계. unknown은 ref가 없거나 VM 끝을 Linux가 모르는 경우다. */
+export type Relation = "equal" | "behind" | "ahead" | "diverged" | "unknown";
+
+export interface VmStatus {
+  repo: string;
+  vmPath: string;
+  /** 비교한 브랜치. Linux가 detached이고 지정도 없으면 빈 문자열. */
+  branch: string;
+  vmHead: string;
+  /** VM이 붙어 있는 브랜치. detached면 빈 문자열. */
+  vmBranch: string;
+  kind: "branch" | "own-snapshot" | "foreign-detached";
+  returnBranch: string;
+  vmBranchTip: string;
+  dirty: string[];
+  statusError?: string;
+  linuxHead: string;
+  originHead: string;
+  vsLinux: Relation;
+  vsOrigin: Relation;
+}
+
+async function relationOf(run: Runner, root: string, vmTip: string, ref: string): Promise<Relation> {
+  if (!vmTip || !ref) return "unknown";
+  const state = await ancestryOf(run, root, vmTip, ref);
+  if (state === "equal") return "equal";
+  if (state === "unknown-commit") return "unknown";
+  if (state === "ancestor") return "behind";
+  const ahead = await run("git", ["merge-base", "--is-ancestor", ref, vmTip], { cwd: root, env: { ...process.env, ...GIT_ENV } });
+  return ahead.code === 0 ? "ahead" : "diverged";
+}
+
+/** VM 사본을 읽기만 해서 상태를 보고한다. 잠금·scp·APPLY 없이 INSPECT 한 번만 부른다. */
+export async function vmStatus(deps: SyncDeps, root: string, mapping: RepoMapping, branchParam?: string): Promise<VmStatus> {
+  const { run, host } = deps;
+  const branch = branchParam ?? await linuxGit(run, root, ["symbolic-ref", "-q", "HEAD"], "Linux 브랜치 확인").then((ref) => ref.replace(/^refs\/heads\//, "")).catch((error) => {
+    if (!(error instanceof Blocked)) throw error;
+    return "";
+  });
+  if (branch && (!/^\w[\w./-]*$/.test(branch) || branch.includes(".."))) blocked(`branch 형식이 올바르지 않다: ${branch}`);
+  const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { repo: mapping.vm, safe: vmSafeDirectory(mapping.vm), branch, want: [] }, 5 * 60 * 1000);
+  if (vm.fatal) blocked(`VM 상태 확인 실패: ${vm.fatal}`);
+  const resolveRef = async (ref: string) => {
+    if (!branch) return "";
+    const out = await run("git", ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: root, env: { ...process.env, ...GIT_ENV } });
+    return out.code === 0 ? out.stdout.trim() : "";
+  };
+  const linuxHead = await resolveRef(`refs/heads/${branch}`);
+  const originHead = await resolveRef(`refs/remotes/origin/${branch}`);
+  const kind = vm.branch ? "branch" : vm.snapshotRef && (vm.head === vm.snapshotRef || vm.head === vm.snapshotPrev) ? "own-snapshot" : "foreign-detached";
+  return {
+    repo: root, vmPath: mapping.vm, branch, vmHead: vm.head, vmBranch: vm.branch, kind, returnBranch: vm.returnBranch ?? "", vmBranchTip: vm.branchTip,
+    dirty: vm.statusCode === 0 ? String(vm.status ?? "").split("\n").filter((line) => line.trim()) : [],
+    ...(vm.statusCode === 0 ? {} : { statusError: `git status 실패(exit ${vm.statusCode}): ${vm.status}` }),
+    linuxHead, originHead,
+    vsLinux: await relationOf(run, root, vm.branchTip, linuxHead),
+    vsOrigin: await relationOf(run, root, vm.branchTip, originHead),
+  };
 }
