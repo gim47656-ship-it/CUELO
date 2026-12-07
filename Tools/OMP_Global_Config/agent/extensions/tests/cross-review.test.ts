@@ -904,8 +904,8 @@ describe("probe 라운드", () => {
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const base = deps(env, {});
     const two = JSON.stringify({ findings: [
-      { severity: "major", claim: "first", probe: { steps: "s", expectIfReal: "e" } },
-      { severity: "major", claim: "second", probe: { steps: "s", expectIfReal: "e" } },
+      { severity: "major", file: "a.ts", claim: "first", probe: { steps: "s", expectIfReal: "e" } },
+      { severity: "major", file: "a.ts", claim: "second", probe: { steps: "s", expectIfReal: "e" } },
     ] });
     const first = await runReview(input(), scripted(base, [two]), signal);
     const results = [
@@ -987,7 +987,7 @@ describe("probe 라운드", () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const base = deps(env, {});
-    const many = JSON.stringify({ findings: Array.from({ length: 6 }, (_, index) => ({ severity: "major", claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
+    const many = JSON.stringify({ findings: Array.from({ length: 6 }, (_, index) => ({ severity: "major", file: "a.ts", claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
     const first = await runReview(input(), scripted(base, [many]), signal);
     const big = (index: number) => ({ findingId: `R1-OAI-${index}`, command: "run", exitCode: 1, output: `HEAD-${index}\n${"x".repeat(20_000)}\nTAIL-${index}` });
     // 6건 × 8KB = 48KB > 40KB
@@ -1005,7 +1005,7 @@ describe("probe 라운드", () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), versionOf(2));
     const base = deps(env, {});
-    const five = JSON.stringify({ findings: Array.from({ length: 5 }, (_, index) => ({ severity: "major", claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
+    const five = JSON.stringify({ findings: Array.from({ length: 5 }, (_, index) => ({ severity: "major", file: "a.ts", claim: `claim ${index}`, probe: { steps: "s", expectIfReal: "e" } })) });
     const first = await runReview(input(), scripted(base, [five]), signal);
     // 3바이트(한글)·4바이트(이모지)·2바이트 문자를 섞고, 한 건은 홀수 바이트 오프셋에서 경계가 걸리게 앞에 ASCII 한 글자를 둔다.
     const outputs = ["가".repeat(10_000), `a${"가".repeat(10_000)}`, "😀".repeat(5_000), `ab${"😀".repeat(5_000)}`, `é${"é".repeat(9_000)}가`];
@@ -1192,10 +1192,15 @@ describe("runResolve", () => {
     expect(result.rejected.map((item) => item.reason)).toEqual(["evidence is required and must not be empty", "no such finding in this review chain", "status must be fixed, refuted, limit, preexisting or platform"]);
   });
 
-  test("successive unsupported dispositions never cover unknown-path findings", async () => {
+  test("successive unsupported dispositions never cover unknown-path findings of a ledger recorded before the 2026-12-07 criteria", async () => {
     const answers = { openai: JSON.stringify({ findings: [{ severity: "major", claim: "a" }, { severity: "major", claim: "b" }] }) };
     const { env, review, rd } = await reviewed(answers);
     const [one, two] = review.findings.map((item) => item.id);
+    // A new answer: a major that names no reviewed file and states no basis gives no evidence, so it is advisory.
+    expect(review.findings.map(({ notBlocking }) => notBlocking)).toEqual(["no-path", "no-path"]);
+    expect(review.action).toBe("RESOLVE");
+    // The same findings in a ledger written before the criteria carry no classification and keep blocking.
+    writeFileSync(env.ledger, readFileSync(env.ledger, "utf8").replaceAll(',"notBlocking":"no-path"', ""));
     expect((await runResolve({ reviewId: review.reviewId, resolutions: [{ id: one, status: "fixed", evidence: "commit abc" }] }, rd)).open).toEqual([one, two]);
     const done = await runResolve({ reviewId: review.reviewId, resolutions: [{ id: two, status: "limit", evidence: "documented in README" }] }, rd);
     expect(done).toMatchObject({ pass: false, open: [one, two] });
@@ -1220,6 +1225,155 @@ describe("runResolve", () => {
     expect(partial).toMatchObject({ pass: false, open: ["R1-OAI-1", "R2-OAI-1"] });
     const full = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: "e" }] }, rd);
     expect(full).toMatchObject({ pass: false, open: ["R2-OAI-1"] });
+  });
+});
+
+// 2026-12-07 사용자 결정: 교차검수는 독립적인 게시 차단 검증이다. 모든 경우를 review → resolve → 게시 게이트(고위험 선언) 실제 경로로 확인한다.
+describe("게시 차단 범위 (2026-12-07)", () => {
+  const SOURCE = "export function fetchWithRetry(url: string) {\n  return fetch(url);\n}\n";
+  const CRITERION = "Retries must stop after three attempts.";
+  const answer = (findings: object[]) => JSON.stringify({ findings, summary: "s" });
+  const chain = { trigger: "the server keeps failing", why: "fetchWithRetry returns fetch(url) and never counts attempts", impact: "the caller waits forever" };
+  /** 게시 게이트: a.ts를 고위험으로 선언했을 때 통과한 resolve가 덮으면 게시, 아니면 보류. */
+  const gate = (env: RepoEnv, files = ["a.ts"]) => runGate({ cwd: env.work, files, ledgerPath: env.ledger, highRisk: files })
+    .then(() => "published", (error: unknown) => error instanceof CrossReviewRefusal ? "held" : Promise.reject(error));
+  function setup(files: Record<string, string> = { "a.ts": SOURCE }, committed = false) {
+    const env = repo();
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(env.work, path)), { recursive: true });
+      writeFileSync(join(env.work, path), text);
+    }
+    if (committed) { sh(env.work, "add", "-A"); sh(env.work, "commit", "-qm", "base"); }
+    return env;
+  }
+  const resolver = (d: ReviewDeps) => ({ exec: spawnExec(), readAll: d.readAll, append: d.append });
+
+  test("a pathless evidence note and a minor on a same-name file are advisory: no FIX, resolve passes, the gate publishes", async () => {
+    const files = ["x/util.ts", "y/util.ts"];
+    const env = setup({ [files[0]!]: SOURCE, [files[1]!]: SOURCE });
+    const d = deps(env, { openai: answer([
+      { severity: "major", kind: "evidence", claim: "No check covers the retry limit", why: "no test" },
+      { severity: "minor", file: "util.ts", line: 1, claim: "The name is vague", why: "taste" },
+    ]) });
+    const review = await runReview(input({ files, acceptance: CRITERION }), d, signal);
+    expect(review.action).toBe("RESOLVE");
+    expect(review.findings.map(({ notBlocking }) => notBlocking)).toEqual(["no-path", "no-path"]);
+    expect(review.nextStep).toContain("do not meet the blocking criteria");
+    expect(await runResolve({ reviewId: review.reviewId, resolutions: [] }, resolver(d))).toMatchObject({ pass: true, open: [] });
+    expect(await gate(env, files)).toBe("published");
+  });
+
+  test.each([
+    ["the quoted criterion and the function that must implement it", CRITERION, "fetchWithRetry()", undefined],
+    ["a criterion that is not in the acceptance text", "Retries must stop after five attempts.", "fetchWithRetry", "unbound-request"],
+    ["a function the reviewed file does not have", CRITERION, "retryForever", "unbound-request"],
+  ] as const)("a missing requirement without a changed line blocks only when bound to %s", async (_label, criterion, symbol, notBlocking) => {
+    const env = setup();
+    const d = deps(env, { openai: answer([{ severity: "major", basis: "request", file: "a.ts", claim: "No retry limit", criterion, symbol, proof: "cited-line", ...chain }]) });
+    const review = await runReview(input({ acceptance: CRITERION }), d, signal);
+    expect(review.findings[0]!.notBlocking).toBe(notBlocking);
+    expect(review.action).toBe(notBlocking ? "RESOLVE" : "FIX");
+    const resolved = await runResolve({ reviewId: review.reviewId, resolutions: [] }, resolver(d));
+    expect(resolved.pass).toBe(!!notBlocking);
+    expect(await gate(env)).toBe(notBlocking ? "published" : "held");
+  });
+
+  test.each([
+    ["a hyphenated function name it reads without a regex error", "Invoke-Retry", chain, undefined],
+    ["no failure condition", "Invoke-Retry", { why: chain.why, impact: chain.impact }, "no-failure-chain"],
+  ] as const)("a lineless missing requirement bound to %s", async (_label, symbol, fields, notBlocking) => {
+    const env = setup({ "a.ts": `${SOURCE}// Invoke-Retry is the PowerShell twin of fetchWithRetry.\n` });
+    const d = deps(env, { openai: answer([{ severity: "major", basis: "request", file: "a.ts", claim: "No retry limit", criterion: CRITERION, symbol, proof: "cited-line", ...fields }]) });
+    const review = await runReview(input({ acceptance: CRITERION }), d, signal);
+    expect(review.findings[0]!.notBlocking).toBe(notBlocking);
+    expect(review.action).toBe(notBlocking ? "RESOLVE" : "FIX");
+    expect(await gate(env)).toBe("held");
+    expect((await runResolve({ reviewId: review.reviewId, resolutions: [] }, resolver(d))).pass).toBe(!!notBlocking);
+    expect(await gate(env)).toBe(notBlocking ? "published" : "held");
+  });
+
+  test("a regression the follow-up delta introduces and an earlier confirmed blocker keep blocking", async () => {
+    const env = setup();
+    const d = deps(env, {});
+    const first = await runReview(input({ acceptance: CRITERION }), scripted(d, [answer([{ severity: "major", basis: "regression", file: "a.ts", line: 2, claim: "Callers lose the retry", proof: "cited-line", ...chain }])]), signal);
+    expect(first.action).toBe("FIX");
+    writeFileSync(join(env.work, "a.ts"), `${SOURCE}export const attempts = -1;\n`);
+    const second = await runReview(input({ acceptance: CRITERION, previousReviewId: first.reviewId }), scripted(d, [verdictAnswer(
+      [{ id: "R1-OAI-1", verdict: "confirmed", why: "fetch(url) still has no limit" }],
+      [{ severity: "major", basis: "regression", file: "a.ts", line: 4, claim: "attempts = -1 breaks the limit callers read", trigger: "a caller reads attempts", why: "line 4 sets -1", impact: "callers retry forever", proof: "cited-line" }],
+    )]), signal);
+    expect(second.action).toBe("FIX");
+    expect(second.findings.find(({ id }) => id === "R2-OAI-1")).not.toHaveProperty("notBlocking");
+    const resolved = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "limit", evidence: "later" }, { id: "R2-OAI-1", status: "limit", evidence: "later" }] }, resolver(d));
+    expect(resolved).toMatchObject({ pass: false, open: ["R1-OAI-1", "R2-OAI-1"] });
+    expect(await gate(env)).toBe("held");
+  });
+
+  test("findings outside the review, in unchanged code, outside the three criteria or repeated in the next round add no rework", async () => {
+    const env = setup({ "a.ts": SOURCE, "other.ts": "export const other = 1;\n" }, true);
+    writeFileSync(join(env.work, "a.ts"), SOURCE.replace("return fetch(url);", "return fetch(url, { keepalive: true });"));
+    const d = deps(env, {});
+    const blocking = { severity: "major", basis: "regression", file: "a.ts", line: 2, claim: "keepalive breaks callers that abort", proof: "cited-line", ...chain };
+    const first = await runReview(input({ acceptance: CRITERION }), scripted(d, [answer([
+      blocking,
+      { severity: "major", basis: "regression", file: "other.ts", line: 1, claim: "other is wrong", proof: "cited-line", ...chain },
+      { severity: "major", basis: "regression", origin: "pre-existing", file: "a.ts", line: 1, claim: "url is not validated", proof: "cited-line", ...chain },
+      { severity: "major", basis: "defect", file: "a.ts", line: 2, claim: "keepalive is an odd choice", proof: "reasoned", ...chain },
+    ])]), signal);
+    expect(first.action).toBe("FIX");
+    expect(first.advisoryFindings).toEqual(["R1-OAI-2", "R1-OAI-3", "R1-OAI-4"]);
+    expect(first.findings.map(({ notBlocking, outsideChange }) => notBlocking ?? outsideChange ?? null)).toEqual([null, null, "pre-existing", "general-defect"]);
+    writeFileSync(join(env.work, "a.ts"), SOURCE.replace("return fetch(url);", "return fetch(url); // no keepalive\n  void 0;"));
+    const second = await runReview(input({ acceptance: CRITERION, previousReviewId: first.reviewId }), scripted(d, [verdictAnswer(
+      [{ id: "R1-OAI-1", verdict: "withdrawn", why: "keepalive is gone" }],
+      [{ ...blocking, line: 1, claim: "keepalive breaks callers that abort, again" }],
+    )]), signal);
+    expect(second.action).toBe("RESOLVE");
+    expect(second.findings.find(({ id }) => id === "R2-OAI-1")).toMatchObject({ outsideChange: "unanchored" });
+    const resolved = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: "a.ts no longer sets keepalive" }] }, resolver(d));
+    expect(resolved).toMatchObject({ pass: true, open: [] });
+    expect(await gate(env)).toBe("published");
+  });
+
+  test("an unusable required answer and a check that did not run after the last edit never pass", async () => {
+    const broken = setup();
+    const bad = deps(broken, { openai: "I think it is fine." });
+    const unusable = await runReview(input({ acceptance: CRITERION }), bad, signal);
+    expect(unusable.passable).toBe(false);
+    expect(unusable.action).not.toBe("RESOLVE");
+    expect((await runResolve({ reviewId: unusable.reviewId, resolutions: [] }, resolver(bad))).pass).toBe(false);
+    expect(await gate(broken)).toBe("held");
+
+    const stale = setup();
+    const early = { ...ACCEPTANCE_RUN, startedAt: Date.now() - 60_000, endedAt: Date.now() - 59_000 };
+    const d = deps(stale, {});
+    const clean = await runReview(input({ acceptance: CRITERION, sessionRuns: [early] }), d, signal);
+    expect(clean.action).toBe("RESOLVE");
+    const resolved = await runResolve({ reviewId: clean.reviewId, resolutions: [], sessionRuns: [early] }, resolver(d));
+    expect(resolved.pass).toBe(false);
+    expect(resolved.acceptanceMissing).toBeDefined();
+    expect(await gate(stale)).toBe("held");
+  });
+
+  test.each([
+    ["withdrawn", "published"],
+    ["unresolved", "held"],
+  ] as const)("a concrete safety failure that only a run settles blocks until its probe settles it: %s", async (verdict, outcome) => {
+    const env = setup();
+    const d = deps(env, {});
+    const safety = { severity: "major", basis: "safety", file: "", claim: "A failed fetch is reported as success", trigger: "fetch rejects", why: "the caller only sees the promise", impact: "the user sees saved data that was lost", proof: "needs-run", probe: { steps: "bun test retry.test.ts", expectIfReal: "resolves", expectIfNot: "rejects" } };
+    const regression = { ...safety, basis: "regression", file: "a.ts", line: 2 };
+    const first = await runReview(input({ acceptance: CRITERION }), scripted(d, [answer([safety, regression])]), signal);
+    // The pathless safety finding must be settled; a needs-run regression stays advisory until a run confirms it, as before.
+    expect(first.findings.map(({ mustSettle }) => mustSettle ?? false)).toEqual([true, false]);
+    expect(first.action).toBe("FIX");
+    expect((await runResolve({ reviewId: first.reviewId, resolutions: [] }, resolver(d))).open).toEqual(["R1-OAI-1"]);
+    const probe = await runReview(input({ acceptance: CRITERION, previousReviewId: first.reviewId, probeResults: [{ findingId: "R1-OAI-1", command: "bun test retry.test.ts", exitCode: 0, output: "1 pass: fetch rejection propagates" }] }),
+      scripted(d, [verdictAnswer([{ id: "R1-OAI-1", verdict, why: "from the run" }])]), signal);
+    expect(probe.verdicts).toMatchObject([{ id: "R1-OAI-1", verdict }]);
+    const resolved = await runResolve({ reviewId: probe.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: "bun test retry.test.ts: 1 pass, rejection propagates" }] }, resolver(d));
+    expect(resolved.pass).toBe(outcome === "published");
+    expect(await gate(env)).toBe(outcome);
   });
 });
 

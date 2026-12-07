@@ -4,15 +4,19 @@ description: Before cross_review.
 
 계열 교차검증. 목적은 결함을 많이 찾는 것이 아니라 사용자가 요청한 작업을 안전하고 정확하게 끝내는 것이다. review는 Main과 Maker가 부르고 resolve는 Main 전용이다. 세부 동작의 정본은 `extensions/lib/cross-review.ts`다.
 
-## 무엇이 통과를 막는가 (2026-12-06 경량화)
+## 역할과 무엇이 통과를 막는가 (2026-12-07)
 
-검토자는 아래 넷만 blocker/major로 내고, 인용한 코드로 보여야 한다.
-1. 사용자 요청이나 수용 기준의 실제 미충족(실패 경로 포함).
-2. 이번 변경이 실제 실행 경로에서 만드는 결함: 틀린 결과, 중단, 멈춤, 갱신 유실.
-3. 데이터 손실, 엉뚱한 대상의 파괴, 비밀 노출, 인증 우회, 오류·시간 초과·해석 불가 입력을 성공으로 처리하는 것.
-4. 호출자, 다른 코드, 바뀐 인터페이스 계약이 기대던 동작의 회귀.
+교차검수는 독립적인 게시 차단 검증이다. 일반 결함 탐색은 여기서 하지 않는다.
+- Terra: 아래 「1차 검토」의 기존 한 번 자문에서 일반 결함 후보만 낸다. 필수 호출이나 재시도는 없다.
+- Main: 사용자 원문에서 필수 수용 조건을 정해 `acceptance`에 적고, 결함 후보는 실제 실행이나 시험으로 확인한 것만 고치게 하며 최종 resolve를 책임진다.
+- 교차검수 reviewer: 아래 셋만 blocker/major로 낸다. 각 지적은 `basis`, 실패 조건(`trigger`), 이번 변경이 그렇게 만드는 이유(`why`, 바뀐 코드 인용), 사용자나 호출자 영향(`impact`), 검토 파일의 `file`과 `line`을 갖는다.
+  1. `request`: 명시된 사용자 요청이나 수용 조건의 누락(실패 경로 포함).
+  2. `regression`: 이번 변경이 실제 호출자, API, 저장 데이터, 상태가 기대던 계약을 깨는 것.
+  3. `safety`: 데이터 손실, 잘못된 대상 변경, 권한이나 신뢰 경계 위반(인증 우회, 비밀 노출), 오류, 시간 초과, 해석 불가 입력을 성공으로 처리하는 것.
 
-취향, 구체적 실패 경로 없는 추측, 방어 코드 추가 요구, 요청 밖 리팩터링, 결함 없는 시험 추가 요구, 변경이 만들지 않은 기존 결함, 영향 없는 품질 제안은 minor이거나 내지 않는다. 막을 것이 없으면 지적 없이 통과한다. 심각도는 표현이 아니라 보일 수 있는 영향으로 정한다. 선언 검사가 기준을 다루지 않는다는 지적은 `evidence`(참고)다. 2회차 이후 라운드는 새 감사가 아니다.
+일반 결함(`basis:"defect"`), 변경이 만들지 않은 기존 결함, 취향, 문체, 리팩터링, 구체적 실패 경로 없는 위험, 결함 없는 시험 추가 요구, 시험 개수는 막지 않는다. 막을 것이 없으면 지적 없이 통과한다. 2회차 이후 라운드는 새 감사가 아니다.
+
+도구가 새 답의 지적만 분류해 원장에 남긴다(`narrowFinding`, 막지 않는 것은 `notBlocking` 이유와 결과의 NOTE). 경로를 모르는 minor·evidence·style과 동명 파일 지적, 근거 칸 없이 파일도 없는 major, `basis:"defect"`, 실패 조건이나 영향이 빠진 `request`·`regression`은 참고다. 바뀐 줄을 찍을 수 없는 요구 누락은 1회차에서만 받고, `criterion`이 수용 조건·사용자 요청·입력에 글자 그대로 있고 `symbol`이 그 검토 파일에 있을 때만 막는다. `safety`는 파일을 몰라도 막고, 실행해야 가려지는 것(`needs-run`)은 probe나 수정으로 정해질 때까지 막는다(`mustSettle`). 확인할 수 없으면 그 경우만 게시를 보류하고 같은 검수를 반복하지 않는다. `basis`를 주지 않은 답은 경로 없는 major 말고는 예전 기준으로 막는다. 이 표시가 없는 옛 원장 지적과 이미 확인된 차단은 새 기준으로 풀리지 않는다. 정책이 바뀌면 프롬프트 지문이 달라 옛 답은 재시도에 재사용되지 않는다.
 
 근거(11-22~12-05 원장, `doc/history/2026/12/06-xr-lean`): 1회차 무지적 비율이 10월 38%에서 11-23 이후 4% 아래로 떨어졌고, 저자가 실행해 낸 probe의 56%를 검토자가 스스로 철회했다.
 
@@ -25,19 +29,19 @@ description: Before cross_review.
 - inputs(최대 10개)는 변경이 지켜야 할 명세·계약·호출자이며 통과에 묶인다(바뀌면 다시 검토). references(최대 10개)는 맥락뿐이다. 둘 다 파일당 200KiB, inputs 우선 합계 200KiB다. 비밀 경로, gitignore, 심볼릭 링크, 바이너리는 빠지고 skipped에 이유가 나온다. 이 경로 확인은 Linux의 /proc/self/fd에 기대므로 다른 OS에서는 읽지 않는다. 검사를 맞추려고 바꿀 시험은 `files`에 넣는다.
 - 첫 라운드는 사용자 메시지(최초 요청 보존, 최근 우선, 32KiB, 비밀 가림)를 USER REQUEST로, 대상 파일을 부르거나 검사인 bash·eval 실행 최신 10건(24KiB)을 OBSERVED RUNS로 싣는다(2026-11-24, 11-25). acceptance가 경로로 부른 미커밋 변경은 맥락으로만 싣는다. 신고 증상 재현은 그 명령을 `checks`에 넣어 한다(2026-11-23).
 - 문서와 작업 기록 데이터는 코드와 함께 오면 references로 옮기고 지적 대상에서 뺀다(2026-10-29). 비밀 파일(.env*, 키·인증서, id_*, agent.db, .npmrc, .netrc, .pypirc, .git-credentials, ~/.omp/agent 아래)과 개인키 블록은 보내지 않는다. 이름만 걸린 파일은 값만 [REDACTED]로 가린다. 파일 내용은 필수 자리의 provider(agy가 켜져 있으면 Google 포함)로 간다.
-- 지적은 `severity`(blocker|major|minor, 없거나 모르면 답 전체를 해석 불가로 본다), `kind`(defect|evidence|style), `origin`, 그리고 차단 지적이면 `probe{steps, expectIfReal, expectIfNot?}`와 `proof`(cited-line|reasoned|needs-run)를 갖는다.
+- 지적은 `severity`(blocker|major|minor, 없거나 모르면 답 전체를 해석 불가로 본다), `kind`(defect|evidence|style), `basis`, `origin`, 그리고 차단 지적이면 `trigger`, `impact`, `probe{steps, expectIfReal, expectIfNot?}`, `proof`(cited-line|reasoned|needs-run)를 갖는다. 줄 없는 요구 누락은 `criterion`과 `symbol`을 더한다.
 
 ## 라운드 구조
 
 - **1회차**: 변경 전체를 독립적으로 본다.
 - **2회차**(코드 검토 두 번째): 1회차에 차단 지적이 있고 코드가 바뀌었을 때만 연다. 직전 라운드 뒤 delta만 보이고, 열린 차단 지적마다 그 지적을 낸 자리에 `withdrawn|confirmed|unresolved` 판정을 받는다(판정 없는 지적은 기록하지 않는다). 새 지적은 delta에서 바뀐 줄에 걸린 것만 막고, 그 밖은 `outsideChange:"unanchored"` 참고다(2026-12-05).
-- **probe**: `needs-run` 지적은 저자가 recipe를 돌려 `previousReviewId`와 `probeResults[{findingId, command, exitCode, output}]`로 체인당 한 번 판정을 받는다. 지적 파일과 묶인 입력이 그대로일 때만 심사하므로 그 파일을 고치기 전에 낸다. 코드 검토 횟수에 넣지 않는다. 출력은 건당 8KB, 합계 40KB다. 판정은 자문이고 자동으로 닫지 않는다. 확인되지 않은 `needs-run`은 참고다.
+- **probe**: `needs-run` 지적은 저자가 recipe를 돌려 `previousReviewId`와 `probeResults[{findingId, command, exitCode, output}]`로 체인당 한 번 판정을 받는다. 지적 파일과 묶인 입력이 그대로일 때만 심사하므로 그 파일을 고치기 전에 낸다. 코드 검토 횟수에 넣지 않는다. 출력은 건당 8KB, 합계 40KB다. 판정은 자문이고 자동으로 닫지 않는다. 확인되지 않은 `needs-run`은 참고다. `mustSettle` safety 지적만 예외로 확인될 때까지 막는다.
 - **수정 확인**(`verifyFixes:true`, 체인당 한 번): 코드 검토를 다 쓴 뒤 남은 차단 지적만 확인한다. 유효한 철회가 없는 제출만 보내고(나머지는 `alreadyVerified`), 제출마다 지적이 나온 라운드의 사본부터의 diff를 보인다. 새 blocker/major는 마지막 수정이 만든 회귀·데이터 손실·보안 결함에만 쓴다. `unresolved`만 남은 제출은 수정 확인 뒤 선언 검사를 다시 통과하면 같은 근거로 resolve해 닫는다(2026-12-06).
 - 같은 결함을 여러 자리·배치·라운드가 내면 뒤 지적에 `duplicateOf`가 붙는다(같은 경로, 3줄 이내, 주장 단어 절반 이상). 수정을 묶는 참고일 뿐 각 지적은 자기 근거로 닫는다.
 
 ## 종결 (resolve)
 
-- 막는 지적: 코드나 시험이 있는 체인에서는 검토 파일의 blocker/major `defect`와 파일을 특정하지 못한 지적. 나머지는 `advisoryOpen`이다. 문서만 본 체인은 모든 지적을 닫는다(2026-12-02).
+- 막는 지적: 코드나 시험이 있는 체인에서는 검토 파일의 blocker/major `defect`와 파일을 특정하지 못한 지적 가운데 위 분류가 참고로 돌리지 않은 것. 나머지는 `advisoryOpen`이다. 문서만 본 체인은 분류하지 않고 모든 지적을 닫는다(2026-12-02).
 - `fixed`: 지적 파일(검토자가 본 수정이면 근거가 부른 검토 대상 코드 파일도)의 blob이 지적 뒤 바뀌고 그 뒤 선언 검사가 통과해야 한다. 코드가 그대로인 시험 누락 지적은 검토자의 철회와 새로 선언하거나 바꾼 검사의 통과가 함께 있어야 닫힌다. 2회차·수정 확인의 `withdrawn`도 종결 근거다.
 - 철회는 지적별로 묶인다: 지적 파일, 묶인 입력, 수용 기준, 이름으로 이어진 다른 코드 파일(시험 제외)이 그대로면 유효하다. 관계없는 파일이나 시험만 바뀌면 유지된다(2026-12-06).
 - `refuted`: 현재 내용에 묶인 probe 철회가 있어야 한다. 명세가 다루지 않는 보안 기본값(접근 제어, 범위 밖 입력, 인젝션)은 「명세가 요구하지 않는다」만으로 닫지 않는다(2026-11-22).
@@ -60,7 +64,7 @@ description: Before cross_review.
 ## 1차 검토 (Terra 시범, 2026-12-06)
 
 - 코드 체인의 1회차 review 직전에 저자는 같은 diff를 Terra에 한 번 보인다: `consult --model openai-codex/gpt-6.1-terra --question "First-pass review of this diff: report only real blocker/major defects (wrong result, crash, data loss, broken acceptance or caller contract) with file and why; say NONE if nothing" --context "$(git diff -- <files>)"`. diff가 32KiB를 넘거나 커밋된 변경뿐이면 건너뛴다.
-- 답은 자문이다. 코드로 확인된 결함만 고친 뒤 review를 부르고, 확인되지 않는 지적은 버린다. 이 단계는 review·resolve·게이트를 대신하지 않고 두 번 돌리지 않는다.
+- 답은 결함 후보다. Main이 실행이나 시험으로 확인한 결함만 고친 뒤 review를 부르고, 확인되지 않는 지적은 버린다. 이 단계는 review·resolve·게이트를 대신하지 않고 두 번 돌리지 않는다.
 - 근거(`doc/history/2026/12/06-first-pass-review`): 과거 1회차에서 고쳐진 blocker/major 102건을 다시 보인 실측에서 Terra가 22건(검토 31건 중 14건에서 하나 이상)을 잡았고 통과 건 15건 중 2건에만 지적을 냈다. Haiku 5.5는 비슷하게 잡았지만 통과 건 13건 중 10건에 헛지적을 냈다.
 
 ## 게시 게이트

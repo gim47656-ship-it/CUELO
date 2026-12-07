@@ -250,8 +250,9 @@ export function extensionTestCommand(shard, githubActions = process.env.GITHUB_A
 export const runsFixedExtensionSteps = (shard) => !shard || shard.index === 1;
 
 async function runExtensions(env, signal, shard) {
+  const tests = () => withPrivateCache(env, (testEnv) => run(extensionTestCommand(shard), harness, testEnv, signal));
   if (!runsFixedExtensionSteps(shard)) {
-    await run(extensionTestCommand(shard), harness, env, signal);
+    await tests();
     return;
   }
   await run([process.execPath, "patches/check-extension-duplicates.mjs"], harness, env, signal);
@@ -268,7 +269,7 @@ async function runExtensions(env, signal, shard) {
   const helperTests = ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
   if (helperTests.length < 3) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
   if (helperTests.length) await run([process.execPath, "--test", ...helperTests], setupDir, env, signal);
-  await run(extensionTestCommand(shard), harness, env, signal);
+  await tests();
   await run([process.execPath, "--test", "agent/skills/kill-ai-slop/scripts/scan.test.mjs"], harness, env, signal);
 }
 
@@ -303,6 +304,21 @@ export async function withTestScratch(env, name, body, scratch = ramScratch) {
   const dir = mkdtempSync(join(scratch, "cuelo-core-test-"));
   try {
     return await body({ ...env, TMPDIR: dir });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Local extension tests run with a private XDG_CACHE_HOME, removed afterwards. Their parallel PowerShell processes rewrite
+ * ~/.cache/powershell/StartupProfileData-NonInteractive, and a torn copy made every later pwsh crash, git_finalize included
+ * ("The given assembly name was invalid", 12-07 office laptop). GitHub runners keep their environment.
+ */
+export async function withPrivateCache(env, body, parent = tmpdir()) {
+  if (env.GITHUB_ACTIONS === "true") return body(env);
+  const dir = mkdtempSync(join(parent, "cuelo-extension-cache-"));
+  try {
+    return await body({ ...env, XDG_CACHE_HOME: dir });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -378,8 +394,9 @@ let sourcePrepared = false;
  * Installs dependencies and runs prepare:source once. git_finalize runs its checks concurrently in one checkout and names the
  * run in OMP_FINALIZE_RUN_ID; a second install or SDK patch while another suite reads node_modules would race it. The first
  * suite of the run takes a lock file scoped to the run, prepares and stamps node_modules; the others wait and reuse it. The
- * holder removes the lock even when it fails, and the runner stops every sibling on any failure, so nobody waits on a lost
- * holder. Without a run id (a direct run or CI) nothing runs beside this process and it prepares as before.
+ * holder removes the lock even when it fails, so nobody waits on a lost holder: the next suite takes the lock and prepares
+ * again, as the solo rerun of a failed check does. Without a run id (a direct run or CI) nothing runs beside this process and
+ * it prepares as before.
  */
 async function prepareSource(env, signal, installCache, runId) {
   if (sourcePrepared) return;

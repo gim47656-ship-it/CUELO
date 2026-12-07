@@ -100,7 +100,7 @@ description: Mistake corrections, rule changes.
 | A29 | 별칭 호출과 세션 교체 | 차단 | `extensions/command-guard/index.ts` CharacterSummonGuard, `extensions/character-voice.ts`, `patches/validate-harness-policy.mjs`(`mainLane.characterRouting`) | |
 | A30 | 레거시 인코딩 판별·보존 | eval | `evals/cases/industrial/cp949-preservation*.json` | `rule://legacy-encoding`은 glob으로 목록에 뜬다 |
 | A31 | 문서 지도·기록 소유권·검색 순서 | 안내(부분) | `tools/git-finalizer/index.ts` `missingHandoffNote` | `docmap-route` 기본 꺼짐 |
-| A32 | child·다른 모델을 쓴 턴은 역할·개수·이유 고지 | 문서 | `config.yml` `disabledExtensions` | `helper-model-report-guard` 기본 꺼짐 |
+| A32 | child·다른 모델을 쓴 턴은 역할·개수·이유 고지 | 문서·안내 | 전역 `AGENTS.md` 완료 보고 줄, `extensions/helper-model-report-guard.ts` | 2026-11-28 껐다가 2026-12-07 사용자 결정으로 다시 켬 |
 | A33 | 결론 먼저·문단 중심·상투어 금지 | 문서 | — | |
 | A35 | 수치 셋 이상이면 Mermaid 차트 | 문서 | `config.yml` `disabledExtensions` | `report-chart-guard` 기본 꺼짐 |
 | A36 | 규칙은 실제로 할 때만 연다 | 구조 | core system prompt `<domain-rules>`(설명만 싣고 본문은 `rule://`로 읽음) | |

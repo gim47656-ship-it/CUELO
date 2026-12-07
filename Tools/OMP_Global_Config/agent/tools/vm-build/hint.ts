@@ -113,3 +113,34 @@ export async function vmAfterPublish(roots: string[], commit: string, options: {
     return undefined;
   }
 }
+
+/** 코어의 background job 등록 함수(git_finalize가 쓰는 `startBackgroundJob`과 같은 모양). */
+export type StartVmJob = (label: string, run: (signal: AbortSignal) => Promise<{ text: string; details: unknown }>) => string;
+
+/**
+ * 게시 결과가 VM 동기화를 기다리지 않게 한다(2026-12-07 사용자 요청: 게시 성공과 VM 동기화 상태를 분리). 매핑된 저장소면
+ * vmAfterPublish를 별도 background job으로 돌리고, job id와 「아직 완료되지 않음」을 적은 줄을 바로 돌려 준다. 동기화·이미 같음·
+ * 건너뜀과 그 사유는 job 결과로 따로 도착한다. job을 쓸 수 없으면(함수가 없거나 등록이 실패하면) 지금처럼 기다려 결과 줄을 돌려 준다.
+ */
+export async function vmAfterPublishJob(roots: string[], commit: string, options: { branch?: string; deferred?: boolean },
+  startJob: StartVmJob | undefined, deps: VmAutoSyncDeps = {}): Promise<string | undefined> {
+  if (process.platform === "win32") return undefined;
+  // A deferred session-branch push, or one without a target branch, never syncs; its guidance line stays in the result.
+  if (!startJob || !options.branch || options.deferred) return vmAfterPublish(roots, commit, options, deps);
+  const config = await (deps.readConfig ?? defaultReadConfig)().catch(() => undefined);
+  const found = config && await mapped(config, roots);
+  if (!config || !found) return undefined;
+  const target = `VM 사본 ${found.mapping.vm}(${config.host})`;
+  let id: string;
+  try {
+    // The job outlives the publication call, so only its own signal (cancel) and vmAfterPublish's time limit stop it.
+    id = startJob(`vm_sync ${found.mapping.vm}: ${commit.slice(0, 12)}`, async (signal) => {
+      const line = await vmAfterPublish(roots, commit, options, { ...deps, readConfig: async () => config, signal });
+      return { text: line ?? `${target} 동기화 결과를 얻지 못했다. 직접 맞추려면: ${vmSyncCommand(found.root, commit, options.branch)}`,
+        details: { vm: found.mapping.vm, commit, branch: options.branch ?? null } };
+    });
+  } catch {
+    return vmAfterPublish(roots, commit, options, deps);
+  }
+  return `${target} 동기화는 게시와 별도로 job ${id}에서 진행 중이다(아직 완료되지 않았다). VM에서 빌드·실행·확인할 작업이면 그 job 결과가 도착한 뒤 진행한다.`;
+}

@@ -180,7 +180,7 @@ test("partial and full verification emit different next actions and never overwr
 		expect(full.report).toMatchObject({ verdict: "full-pass", scope: "full", state: "PASS", nextCommand: null });
 		expect(full.stdout).toMatch(/STATE PASS: all four stages passed\nNEXT none\n$/);
 	} finally { f.close(); }
-}, 15_000);
+}, 15_000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE) || 1));
 
 test("SIGINT writes finished stages and retries only failed or unfinished selections", async () => {
 	const f = fixture();

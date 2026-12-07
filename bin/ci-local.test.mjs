@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, extensionTestCommand, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  runsFixedExtensionSteps, shardFiles, withTestScratch } from "./ci-local.mjs";
+  runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -347,5 +347,19 @@ test("a core test's private scratch is removed when it passes or throws, and san
     }, base), /killed/);
     assert.deepEqual(readdirSync(base), []);
     await withTestScratch({ A: "1" }, "core-patch-test.ts", async (env) => assert.deepEqual(env, { A: "1" }), base);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("extension tests get a private pwsh cache that is removed afterwards; GitHub runs keep their environment", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ci-local-scratch-"));
+  try {
+    await assert.rejects(withPrivateCache({ A: "1" }, async (env) => {
+      assert.equal(env.A, "1");
+      assert.ok(env.XDG_CACHE_HOME.startsWith(join(base, "cuelo-extension-cache-")));
+      writeFileSync(join(env.XDG_CACHE_HOME, "StartupProfileData-NonInteractive"), "x");
+      throw new Error("killed");
+    }, base), /killed/);
+    assert.deepEqual(readdirSync(base), []);
+    await withPrivateCache({ GITHUB_ACTIONS: "true" }, async (env) => assert.deepEqual(env, { GITHUB_ACTIONS: "true" }), base);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });

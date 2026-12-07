@@ -248,26 +248,42 @@ test("concurrent checks run together under one run id, keep their order and reus
   expect((await f.run({ concurrency: 2 }))?.checks.map(({ reused }) => reused)).toEqual([true, true]);
 });
 
-test("the first concurrent failure stops the other checks and is the failure reported", async () => {
+test("a concurrent failure lets the other checks finish, reruns only itself alone and is the failure reported", async () => {
   const f = await fixture();
-  await f.config([meet(f.scratch, "held", ["src/"], "hold"), meet(f.scratch, "failing", ["src/"], "held", 3)]);
+  // held is still running when failing exits, and passes 0.5 s later; cancelling it then would lose its pass.
+  const held = `const fs = require('node:fs'), p = require('node:path'), dir = process.argv[1];
+fs.writeFileSync(p.join(dir, 'held'), '[]');
+const t = setInterval(() => { if (!fs.existsSync(p.join(dir, 'failing-done'))) return; clearInterval(t);
+  setTimeout(() => { fs.appendFileSync(p.join(dir, 'held-runs'), 'x'); process.exit(0); }, 500); }, 20);`;
+  // failing exits once held has started, with 3 while the flag file exists.
+  const failing = `const fs = require('node:fs'), p = require('node:path'), dir = process.argv[1];
+const t = setInterval(() => { if (!fs.existsSync(p.join(dir, 'held'))) return; clearInterval(t);
+  fs.writeFileSync(p.join(dir, 'failing-done'), ''); process.exit(fs.existsSync(p.join(dir, 'flag')) ? 3 : 0); }, 20);`;
+  await writeFile(join(f.scratch, "flag"), "");
+  await f.config([{ name: "held", paths: ["src/"], timeoutSeconds: 20, command: bun(held, f.scratch) },
+    { name: "failing", paths: ["src/"], timeoutSeconds: 20, command: bun(failing, f.scratch) }]);
   const error = await f.run({ concurrency: 2 }).catch((caught: Error) => caught);
-  expect(String(error)).toMatch(/failing exited 3/);
+  expect(String(error)).toMatch(/failing exited 3[\s\S]*Full log: .*2-alone\.log/);
   expect(String(error)).not.toMatch(/held was cancelled/);
-  expect(gone((await marker(f.scratch, "held"))[1])).toBe(true);
+  expect(await readFile(join(f.scratch, "held-runs"), "utf8")).toBe("x");
+  // held's pass was recorded although failing refused the run: the next run reuses it.
+  await rm(join(f.scratch, "flag"));
+  expect((await f.run({ concurrency: 2 }))?.checks.map(({ name, reused }) => [name, reused])).toEqual([["held", true], ["failing", false]]);
+  expect(await readFile(join(f.scratch, "held-runs"), "utf8")).toBe("x");
 });
 
-test("a check that fails beside others passes when it runs once more alone", async () => {
+test("a check that fails beside others passes when it runs once more alone; the others run once", async () => {
   const f = await fixture();
   // Fails the first time only, like a timing test on a loaded PC; the second, solo run passes.
   const once = `const fs = require('node:fs'), p = require('node:path').join(process.argv[1], 'flaky-ran');
 if (!fs.existsSync(p)) { fs.writeFileSync(p, '1'); process.exit(4); }`;
   await f.config([
     { name: "flaky", paths: ["src/"], timeoutSeconds: 20, command: bun(once, f.scratch) },
-    { name: "steady", paths: ["src/"], timeoutSeconds: 20, command: bun("") },
+    { name: "steady", paths: ["src/"], timeoutSeconds: 20, command: bun("require('node:fs').appendFileSync(require('node:path').join(process.argv[1], 'steady-runs'), 'x')", f.scratch) },
   ]);
   const result = await f.run({ concurrency: 2 });
   expect(result?.checks.map(({ name, reused }) => [name, reused])).toEqual([["flaky", false], ["steady", false]]);
+  expect(await readFile(join(f.scratch, "steady-runs"), "utf8")).toBe("x");
 });
 
 test("an abort stops every concurrent check", async () => {

@@ -908,7 +908,9 @@ async function runSelectedChecks(
       const planned = await plan(check, index);
       if (planned) pending.push(planned);
     }
-    // The first failure stops the other checks: publication is refused either way, and they would only hold the PC.
+    // A failure does not stop the other checks: they were not at fault, and the solo rerun below has to wait for them anyway.
+    // 12-07: a flaky extension test cancelled harness-core 2 s before it finished, and harness-core then ran again alone (about 100 s).
+    // Only an abort or a runner error stops every check.
     const stop = new AbortController();
     const forward = () => stop.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", forward, { once: true });
@@ -920,9 +922,7 @@ async function runSelectedChecks(
       const workers = await Promise.allSettled(Array.from({ length: Math.min(width, pending.length) }, async () => {
         while (next < pending.length && !stop.signal.aborted) {
           try {
-            const result = await execute(pending[next++], stop.signal);
-            done.push(result);
-            if (result.failure) stop.abort();
+            done.push(await execute(pending[next++], stop.signal));
           } catch (error) {
             stop.abort();
             throw error;
@@ -935,26 +935,25 @@ async function runSelectedChecks(
     } finally {
       options.signal?.removeEventListener("abort", forward);
     }
-    // A check that failed beside others runs once more alone, then the checks it cancelled or never started run one by one.
-    // On a loaded PC, timing tests failed under concurrency and passed alone (2026-12-06: four runs, a different test each time).
-    // One that fails again alone still refuses publication.
+    // A check that failed beside others runs once more alone, one at a time. On a loaded PC, timing tests failed under concurrency
+    // and passed alone (2026-12-06: four runs, a different test each time). One that fails again alone still refuses publication.
     if (!options.signal?.aborted && ran.some((entry) => entry.failure)) {
-      const isCancelled = (entry: Planned) => "failure" in entry && (entry as Ran).failure?.reason === "was cancelled";
-      const redo = [...ran.filter((entry) => entry.failure), ...pending.slice(next)]
-        .sort((a, b) => Number(isCancelled(a)) - Number(isCancelled(b)) || a.index - b.index);
       const again: Ran[] = [];
-      for (const entry of redo) {
+      for (const entry of ran.filter((entry) => entry.failure)) {
         const result = await execute(entry, options.signal, "-alone");
         again.push(result);
         if (result.failure) break;
       }
       ran = [...ran.filter((entry) => !entry.failure), ...again].sort((a, b) => a.index - b.index);
     }
-    // Report the check that failed, not the ones it cancelled.
-    const cancelled = (entry: Ran) => entry.failure?.reason === "was cancelled" && !options.signal?.aborted;
-    const failed = ran.find((entry) => entry.failure && !cancelled(entry));
+    const failed = ran.find((entry) => entry.failure);
+    // Passing checks are settled and recorded for reuse even when another check failed; that failure is still what is reported.
+    for (const entry of ran) {
+      if (entry === failed) continue;
+      if (failed) await settle(entry, ran.length > 1).catch(() => undefined);
+      else await settle(entry, ran.length > 1);
+    }
     if (failed) await settle(failed, true);
-    for (const entry of ran) await settle(entry, ran.length > 1);
   }
   // Subsequent checks can touch inputs of earlier checks. Do not publish based on a stale pass.
   if (ranAfterVerification) {

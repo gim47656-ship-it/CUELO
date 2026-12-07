@@ -2253,7 +2253,8 @@ test("a withdrawal on a line-ending-converted file survives an edit to an unrela
 
 test("a probe withdrawal of a finding that names no file does not stand once the call adds a file", async () => {
   const f = fixture();
-  f.data.answer = fromOpenai(JSON.stringify({ findings: [{ file: "", severity: "major", proof: "reasoned", claim: "The change misses criterion 2", why: "No file implements it" }] }));
+  // A safety finding still blocks when it names no reviewed file (2026-12-07), so its probe binds to every reviewed file.
+  f.data.answer = fromOpenai(JSON.stringify({ findings: [{ file: "", severity: "major", basis: "safety", proof: "reasoned", claim: "A failed save is reported as saved", trigger: "the write throws", why: "No file implements the error path", impact: "the user loses the edit" }] }));
   const first = await f.review();
   const id = first.findings[0]!.id;
   f.data.answer = fromOpenai(judged({ [id]: "withdrawn" }));

@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { vmAfterPublish } from "../vm-build/hint";
+import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
@@ -676,7 +676,7 @@ async function ensureCleanTracked(repo: Repo, stage: string): Promise<void> {
 }
 
 type ConfiguredChecksOptions = { sessionManager?: CustomToolContext["sessionManager"]; sessionRuns: readonly SessionRun[]; waiver?: string; reviewWaiver?: string;
-  forTarget: (state: State, head: string) => AuthorizeWaiver };
+  forTarget: (state: State, head: string) => AuthorizeWaiver; startJob?: StartVmJob };
 
 export function needsIntegrationCheck(paths: readonly string[], configuredCount: number, commands: readonly string[]): boolean {
   if (configuredCount > 0 || !paths.some(path => !/\.(?:md|markdown|rst|adoc|txt|pdf|docx?|odt|rtf)$/i.test(path) ||
@@ -868,7 +868,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
     await clearState(repo);
     const syncHint = process.platform === "win32" ? "" : `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
       + ` --target ${shellArg("<대응 Windows 사본의 /mnt 경로>")} --revision ${outcome.pushed} --branch ${shellArg(state.target)}`;
-    const vmHint = await vmAfterPublish(repo.commonDir.endsWith(".git") ? [repo.root, dirname(repo.commonDir)] : [repo.root], outcome.pushed, { branch: state.target }, { signal: repo.signal });
+    const vmHint = await vmAfterPublishJob(repo.commonDir.endsWith(".git") ? [repo.root, dirname(repo.commonDir)] : [repo.root], outcome.pushed, { branch: state.target },
+      configured.startJob, { signal: repo.signal });
     return {
       content: [{
         type: "text" as const,
@@ -1063,7 +1064,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
       if (action === "abort") return await abort(repo);
       const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
         sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
-        forTarget: () => acceptWaiver(signal) };
+        forTarget: () => acceptWaiver(signal), startJob: (pi as ToolApi & { startBackgroundJob?: StartVmJob }).startBackgroundJob };
       return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured));
     } catch (error) {
       if (signal?.aborted && error instanceof PublicationRefusal) signal.throwIfAborted();

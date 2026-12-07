@@ -345,6 +345,29 @@ export interface CrossReviewFinding {
    * accepted resolution when that resolution also holds for this id.
    */
   duplicateOf?: string;
+  /**
+   * 2026-12-07 사용자 결정(교차검수 = 독립 게시 차단 검증): reviewer가 밝힌 차단 근거. request = 명시 요구 누락, regression = 이번 변경이
+   * 실제 호출자·API·데이터·상태 계약을 깨는 회귀, safety = 데이터 손실·잘못된 대상 변경·권한 경계 위반·실패를 성공으로 처리.
+   * defect = 셋 어디에도 들지 않는 일반 결함(막지 않는다). 옛 기록과 이 필드를 주지 않은 답에는 없다.
+   */
+  basis?: "request" | "regression" | "safety" | "defect";
+  /** 실패 조건(언제 깨지는가). */
+  trigger?: string;
+  /** 사용자·호출자 영향. */
+  impact?: string;
+  /** basis request이고 바뀐 줄을 찍을 수 없을 때: 수용 조건·사용자 요청·입력에서 그대로 옮긴 조건 문장. */
+  criterion?: string;
+  /** basis request이고 바뀐 줄을 찍을 수 없을 때: 그 요구를 구현해야 할 검토 파일 안의 함수·심벌. */
+  symbol?: string;
+  /**
+   * 2026-12-07: 도구가 새 답을 받을 때 막지 않는 지적으로 분류한 이유. 이 표시가 있는 지적만 새 기준으로 풀리며, 표시가 없는 옛 기록은
+   * 기록 당시 기준 그대로 막는다(소급 해제 없음). no-path = 어느 검토 파일인지 모르는 minor·evidence·style 또는 근거 칸 없는 major,
+   * general-defect = reviewer가 세 차단 근거 밖이라고 밝힌 결함, no-failure-chain = 실패 조건·영향이 빠진 차단 지적,
+   * unbound-request = 줄 없는 요구 누락 지적의 조건 문장이 수용 조건에 없거나 담당 파일·심벌이 검토 내용에 없다.
+   */
+  notBlocking?: "no-path" | "general-defect" | "no-failure-chain" | "unbound-request";
+  /** 2026-12-07: 실행해야 가려지는(needs-run) safety 지적. 확인 전까지 막고, probe 철회·수정·확인 중 하나로만 닫힌다. */
+  mustSettle?: true;
 }
 
 /** Read-only metadata from rounds recorded before the 2026-11-21 advisory reviewer removal. */

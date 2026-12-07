@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { vmAfterPublish } from "./hint";
+import { vmAfterPublish, vmAfterPublishJob, type StartVmJob } from "./hint";
 import { parseCliArgs, runVmBuild, withLock } from "./index";
 import { RESULT_MARKER, runProcess, type Runner } from "./remote";
 import type { VmState } from "./sync";
@@ -228,5 +228,29 @@ describe("vmAfterPublish (C)", () => {
     const other = fixture();
     expect(await vmAfterPublish([f.main], f.M1, { branch: "main" }, { run: vm.run, readConfig: config(other) })).toBeUndefined();
     expect(await vmAfterPublish([f.main], f.M1, { branch: "main" }, { readConfig: async () => { throw new Error("none"); } })).toBeUndefined();
+  });
+
+  test("with a job runner the publication line returns before the sync, and the job carries the sync result", async () => {
+    const f = fixture();
+    const lockDir = join(f.dir, ".lock");
+    const vm = fakeVm({ head: f.M0, branchTip: f.M0 });
+    const jobs: { label: string; done: Promise<{ text: string }> }[] = [];
+    const startJob: StartVmJob = (label, run) => {
+      jobs.push({ label, done: run(new AbortController().signal) });
+      return `job-${jobs.length}`;
+    };
+    const line = await vmAfterPublishJob([f.main], f.M1, { branch: "main" }, startJob, { run: vm.run, readConfig: config(f), lockDir });
+    expect(line).toContain("job job-1에서 진행 중이다(아직 완료되지 않았다)");
+    expect(jobs.map(({ label }) => label)).toEqual([`vm_sync D:\\HANSE: ${f.M1.slice(0, 12)}`]);
+    expect((await jobs[0]!.done).text).toContain("fast-forward했다");
+    // No mapping starts no job; a runner that cannot register falls back to waiting for the sync line.
+    expect(await vmAfterPublishJob([f.main], f.M1, { branch: "main" }, startJob, { run: vm.run, readConfig: config(fixture()) })).toBeUndefined();
+    expect(jobs).toHaveLength(1);
+    const current = fakeVm({ head: f.M1, branchTip: f.M1 });
+    expect(await vmAfterPublishJob([f.main], f.M1, { branch: "main" }, () => { throw new Error("job cap"); }, { run: current.run, readConfig: config(f), lockDir })).toContain("이미");
+    // A deferred session-branch push starts no job and keeps its guidance line.
+    const hint = await vmAfterPublishJob([f.main], f.W1, { branch: "wt/x", deferred: true }, startJob, { run: vm.run, readConfig: config(f), lockDir });
+    expect(hint).toContain("--revision");
+    expect(jobs).toHaveLength(1);
   });
 });

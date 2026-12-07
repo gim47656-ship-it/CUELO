@@ -43,10 +43,11 @@ try {
     assert.ok(entries.some(entry => entry.id === id), id);
   }
   const paths = await discoverSessionExtensionPaths({ additionalExtensionPaths: entries.map(entry => entry.path) }, root, settings);
-  const offExtensions = ["edit-lessons", "helper-model-report-guard",
+  const offExtensions = ["edit-lessons",
     "steering-reply-gate", "report-chart-guard", "docmap-route", "draft-coverage"];
   for (const id of offExtensions) assert.ok(!paths.some((path: string) => path.endsWith(`/${id}.ts`)), id);
-  for (const id of ["todo-nudge", "korean-reply-guard", "cross-review", "jev-runtime", "slop-gate", "secret-path-guard", "ask-autoselect-guard"]) {
+  // helper-model-report-guard is on again (user decision 2026-12-07, config.yml disabledExtensions).
+  for (const id of ["todo-nudge", "korean-reply-guard", "cross-review", "jev-runtime", "slop-gate", "secret-path-guard", "ask-autoselect-guard", "helper-model-report-guard"]) {
     assert.ok(paths.some((path: string) => path.endsWith(`/${id}.ts`)), id);
   }
   console.log(`Managed loader: excluded ${offExtensions.length} extensions and ${offPlugins.length} plugins; retained guard/tool paths`);

@@ -100,14 +100,15 @@ test.each(["blocker", "major"] as const)("1: a %s test defect still blocks and a
   expect(await r.review({ files: [], checks: [], previousReviewId: review.reviewId })).toMatchObject({ round: 2, passable: true });
 });
 
-test.each(["test", "document", "mixed"])("1: existing %s blocking boundaries remain", async (kind) => {
+test.each(["test", "document", "mixed"])("1: %s blocking boundaries (a new pathless minor is advisory where findings are classified)", async (kind) => {
   const r = fixture();
   const path = kind === "document" ? "notes.md" : "a.test.ts";
   const files = kind === "mixed" ? ["a.ts", path] : [path];
   const review = await r.review({ files }, [finding(kind === "test" ? undefined : path, "minor")]);
   const result = await r.resolve(review.reviewId, { sessionRuns: [r.run()] });
-  expect(result.pass).toBe(kind === "mixed");
-  expect(result.open).toHaveLength(kind === "mixed" ? 0 : 1);
+  // A document-only chain still blocks on every finding; a test-only chain no longer blocks on a minor that names no file (2026-12-07).
+  expect(result.pass).toBe(kind !== "document");
+  expect(result.open).toHaveLength(kind === "document" ? 1 : 0);
 });
 
 test.each([
