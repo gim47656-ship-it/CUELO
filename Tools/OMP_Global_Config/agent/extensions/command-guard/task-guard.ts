@@ -961,7 +961,7 @@ export function matchBlockedEvalModelBridge(input: EvalCallInput): string | unde
 }
 
 // 2026-10-31 사용자 결정 「스페이스공간 따로 만들어서 그쪽에다 하는 건 기본으로 두자 하네스정책상」: ego lite PC에서는
-// 브라우저 작업을 별도 ego TaskSpace(`ego_browser`)에서 한다. 규칙(wsl-windows-reference.md)이 10-21부터 그렇게 말했지만
+// 브라우저 작업을 별도 ego TaskSpace(`ego_browser`)에서 한다. 당시 규칙이 10-21부터 그렇게 말했지만
 // 7일 집계에서 eval `browser.open`이 relay 21회·headless 6회 나왔다(코어 relay 안내가 모든 세션에 relay를 기본으로 알린다).
 // relay는 사용자가 지목한 이미 열린 탭(최상위 `target`)에만 쓴다. ego lite가 없는 PC는 막지 않는다.
 // 패턴은 위 eval 가드처럼 원문에 맞춘다(문자열 안의 `browser.open(`도 호출로 본다).

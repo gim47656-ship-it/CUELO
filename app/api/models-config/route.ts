@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
-import { ModelsConfigFile } from "@oh-my-pi/pi-coding-agent/config/models-config";
+import { ModelsConfigFile, skippedModelsConfigEntries } from "@oh-my-pi/pi-coding-agent/config/models-config";
 import { YAMLParseError, parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { writePrivateFileAtomicSync } from "@/lib/atomic-file";
 import { invalidateModelsCache } from "@/lib/models-cache";
@@ -104,6 +104,8 @@ function checkModelsYaml(dir: string, text: string): string | null {
   writeFileSync(checkPath, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
   try {
     const result = ModelsConfigFile.relocate(checkPath).tryLoad();
+    // omp skips an invalid provider, model or override and reports it instead of rejecting the file.
+    if (result.status === "ok") return skippedModelsConfigEntries(result.value).join("; ") || null;
     if (result.status !== "error") return null;
     const { schemaErrors, other } = result.error;
     if (schemaErrors?.length) {

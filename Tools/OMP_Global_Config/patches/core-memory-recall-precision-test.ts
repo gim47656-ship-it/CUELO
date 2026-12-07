@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mnemopiParentState, settingsLike } from "./core-test-settings";
+import { loadMnemopiModules } from "./core-test-mnemopi";
 
 function resolveCore(): string {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
@@ -24,8 +25,7 @@ const stateMod = await import(`${CORE}/mnemopi/state.ts`);
 const { mnemopiBackend } = await import(`${CORE}/mnemopi/backend.ts`);
 const { loadMnemopiConfig } = await import(`${CORE}/mnemopi/config.ts`);
 const { Settings } = await import(`${CORE}/config/settings.ts`);
-await stateMod.loadMnemopi();
-await stateMod.loadMnemopiCore();
+await loadMnemopiModules(join(CORE, ".."));
 
 let pass = 0;
 let fail = 0;

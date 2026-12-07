@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import { INCIDENT_FLOOR, MIN_SAMPLE, compare, worst } from "./criteria";
 import type { CiRun, DeployReady } from "./deploy";
-import type { ReviewStats } from "./ledger-aggregate";
+import type { BlockerOutcomes, ReviewStats } from "./ledger-aggregate";
 import { formatUpkeepValue, kstDateTime } from "./prompt";
 import { FINALIZE_UNKNOWN_CHECKS, type FinalizeRun, type TokenTally, type WindowCounts } from "./sessions";
 import type { UpkeepEvidence, UpkeepMetric, UpkeepSection, UpkeepStatus, UpkeepUnit } from "./types";
@@ -175,6 +175,15 @@ export function measureRange(input: RangeInput): Record<string, BaselineValue> {
     sample,
     note: `입력 ${tally.input}, 출력 ${tally.output}, 캐시 읽기 ${tally.cacheRead}, 캐시 쓰기 ${tally.cacheWrite} 토큰(응답 ${tally.requests}건)${tally.missing ? ". 토큰 필드가 빠진 응답이 있어 값을 내지 않습니다" : sample && !tally.requests ? ". 토큰이 기록된 응답이 없어 값을 내지 않습니다" : ""}`,
   });
+  const requestMs = [...counts.requestMs].sort((a, b) => a - b);
+  const allTokens = [counts.tokens.main, counts.tokens.child, counts.tokens.aux];
+  const tokensMissing = allTokens.some((t) => t.missing);
+  const seat = (outcomes: BlockerOutcomes | undefined, otherSeats: number): BaselineValue => {
+    if (!outcomes) return { value: null, sample: 0 };
+    const sample = outcomes.rejected + outcomes.upheld;
+    return { value: sample ? outcomes.rejected / sample : null, sample, incidents: outcomes.rejected, note: `한계 ${outcomes.limit}, preexisting·platform ${outcomes.other}, 처리 기록 없음 ${outcomes.open}, 다른 검토 모델 지적 ${otherSeats}건(제외)` };
+  };
+  const fp = counts.firstPass, ph = counts.planHolds;
   const firstRounds = review ? review.code - review.repeat : 0;
   const failedCi = ci?.filter((run) => run.status === "completed" && run.conclusion !== "success").length ?? 0;
   return {
@@ -187,10 +196,25 @@ export function measureRange(input: RangeInput): Record<string, BaselineValue> {
     "xr-latency": review?.reviewers
       ? { value: review.reviewers.medianMs, sample: review.reviewers.count, note: `p90 ${formatUpkeepValue("ms", review.reviewers.p90Ms)}` }
       : { value: null, sample: 0 },
+    "xr-astra-reject": seat(review?.blockers.astra, review?.blockers.otherSeats ?? 0),
+    "xr-opus-reject": seat(review?.blockers.opus, review?.blockers.otherSeats ?? 0),
+    "terra-adopt": { value: fp.candidates ? fp.adopted / fp.candidates : null, sample: fp.candidates, incidents: fp.candidates - fp.adopted,
+      note: `Terra 호출 ${fp.calls}건 중 후보 없음(NONE) ${fp.none}건, 파일을 가리지 못해 편집 여부만 본 후보 ${fp.byFallback}건, 답을 읽지 못한 호출 ${fp.unreadable}건(제외)` },
+    "simplify-adopt": { value: ph.resubmitted ? ph.adopted / ph.resubmitted : null, sample: ph.resubmitted, incidents: ph.resubmitted - ph.adopted,
+      note: `계획 보류 ${ph.holds}건 중 Simplify 없음 ${ph.noSimplify}건, Simplify가 있었지만 같은 세션에서 다시 발주하지 않음 ${ph.noResubmit}건(제외), 읽지 못함 ${ph.unreadable}건` },
     "finalize-time": { value: null, sample: okRuns.length, groups, note: `결과별 ${outcomes || "없음"}` },
     "tokens-main": tokens(counts.tokens.main, counts.turns),
     "tokens-child": tokens(counts.tokens.child, makers),
     "tokens-aux": tokens(counts.tokens.aux, counts.tokens.aux.requests),
+    "request-time": requestMs.length
+      ? { value: median(requestMs), sample: requestMs.length, note: `p90 ${formatUpkeepValue("ms", requestMs[Math.min(requestMs.length - 1, Math.ceil(0.9 * requestMs.length) - 1)]!)}` }
+      : { value: null, sample: 0 },
+    "tokens-request": {
+      // 요청 수는 사람 세션 사용자 메시지 수(`turns`, tokens-main과 같은 분모)다. 요청이 없으면 값이 없고, 토큰이 0인 묶음은 0으로 더한다.
+      value: tokensMissing || !counts.turns ? null : allTokens.reduce((sum, t) => sum + total(t), 0) / counts.turns,
+      sample: counts.turns,
+      note: `사람 세션 ${total(counts.tokens.main)}, 하위 세션 ${total(counts.tokens.child)}, 보조 호출 ${total(counts.tokens.aux)} 토큰${tokensMissing ? ". 토큰 필드가 빠진 응답이 있어 값을 내지 않습니다" : ""}`,
+    },
   };
 }
 
@@ -205,7 +229,7 @@ export function measureMix(counts: WindowCounts, makers: number): BaselineMix {
 }
 
 type Area = "A" | "B" | "C" | "D";
-type Def = { key: string; area: Area; label: string; unit: UpkeepUnit; sampleUnit: string; criterion: string };
+type Def = { key: string; area: Area; label: string; unit: UpkeepUnit; sampleUnit: string; criterion: string; /** 나빠지는 방향. 기본은 값이 커질 때 */ direction?: "lower" };
 
 /** 감시 지표(네 영역). 순서가 화면 순서다. */
 export const BASELINE_METRICS: readonly Def[] = [
@@ -223,14 +247,26 @@ export const BASELINE_METRICS: readonly Def[] = [
     criterion: "cross-review-waiver 행 수를 첫 회차 코드 검토 수로 나눕니다. 기준선보다 50% 넘게 늘면 주의, 2배 이상이면 문제 (두 구간 모두 20건 이상, 큰 쪽 예외 5건 이상)" },
   { key: "xr-latency", area: "B", label: "검토자 응답 시간 중앙값 (검토자 응답당)", unit: "ms", sampleUnit: "검토자 응답",
     criterion: "검토자 한 명의 응답 시간이며 작업 완료 시간이 아닙니다. 기준선보다 50% 넘게 길면 주의, 2배 이상이면 문제 (두 구간 모두 20건 이상)" },
+  { key: "xr-astra-reject", area: "B", label: "Astra 차단 지적 기각 비율 (처리된 차단 지적당)", unit: "ratio", sampleUnit: "처리된 차단 지적",
+    criterion: "원장 cross-review 행의 blocker·major 지적(참고 표시 제외) 중 Astra(openai-codex/*astra*)가 낸 것. 체인 첫 검토 id와 지적 id로 묶고, 반려(refuted 또는 검토자 철회) ÷ (반려 + 인정(fixed 또는 검토자 확인))입니다. limit·preexisting·platform·미처리는 분모에서 빼고 설명에만 적습니다. resolve·철회가 기간 뒤에 와도 지적이 처음 나온 검토 시각으로 셉니다. 기각이 늘어난 것은 헛지적이 늘었다는 뜻일 수 있습니다. 기준선보다 50% 넘게 늘면 주의, 2배 이상이면 문제 (두 구간 모두 20건 이상, 큰 쪽 기각 5건 이상)" },
+  { key: "xr-opus-reject", area: "B", label: "Opus 차단 지적 기각 비율 (처리된 차단 지적당)", unit: "ratio", sampleUnit: "처리된 차단 지적",
+    criterion: "위 Astra 행과 같은 정의로 Opus(anthropic/*opus*)가 낸 지적을 센다. 기준·판정은 위와 같습니다" },
+  { key: "terra-adopt", area: "B", label: "Terra 1차 검토 후보 반영 비율 (후보가 나온 호출당, 추정)", unit: "ratio", sampleUnit: "후보가 나온 Terra 호출", direction: "lower",
+    criterion: "추정치입니다. 질문에 First-pass review가 든 bash `consult`(모델 gpt-6.1-terra) 호출 중 답이 NONE이 아닌 것이 표본입니다. 같은 세션에서 다음 cross_review 호출(없으면 세션 끝) 전에 그 답이 지목한 파일을 edit·write·ast_edit로 고쳤으면 반영으로 봅니다(파일을 가려내지 못한 답은 어떤 편집이든 있으면 반영). 다른 세션(Maker)이나 bash로 고친 것은 보지 못합니다. 반영이 기준선보다 줄어 비율이 50% 넘게 낮아지면 주의, 절반 이하면 문제 (두 구간 모두 20건 이상, 큰 쪽 미반영 5건 이상)" },
+  { key: "simplify-adopt", area: "B", label: "Neon Simplify 반영 비율 (Simplify 후보가 나온 보류당, 추정)", unit: "ratio", sampleUnit: "Simplify가 나온 발주 보류", direction: "lower",
+    criterion: "추정치입니다. task 결과가 command-guard의 계획 보류(PlanGuard)이고 계획에 Simplify 줄이 있는 것 중, 같은 세션의 다음 task 호출이 그 PLAN_RECORD나 같은 TASK_TITLE로 다시 발주한 것이 표본입니다. 다시 발주한 브리프가 PLAN_RECORD 줄을 뺀 보류 때 브리프와 다르면 반영, 같으면 미반영입니다. 다시 발주하지 않은 보류와 Simplify가 없는 보류는 표본에서 빼고 설명에만 적습니다. 비율이 50% 넘게 낮아지면 주의, 절반 이하면 문제 (두 구간 모두 20건 이상, 큰 쪽 미반영 5건 이상)" },
   { key: "finalize-time", area: "C", label: "게시 경과 시간 중앙값 (같은 검사 묶음의 성공 실행)", unit: "ms", sampleUnit: "성공 게시 실행",
     criterion: "도구·로컬/원격·검사 목록이 같은 묶음끼리만 견주고, 병렬 검사 시간의 합이 아니라 작업 경과 시간을 씁니다. 실행 환경(PC·코어 수)이 다르면 미측정. 기준선보다 50% 넘게 길면 주의, 2배 이상이면 문제 (두 구간 모두 20건 이상)" },
   { key: "tokens-main", area: "D", label: "사람 세션 토큰 (사용자 요청당)", unit: "tokens", sampleUnit: "사용자 요청",
     criterion: "입력·출력·캐시 읽기·캐시 쓰기 합계. 구독·Hive 사용분도 숨기지 않습니다. 기준선보다 50% 넘게 늘면 주의, 2배 이상이면 문제 (두 구간 모두 20건 이상). 모델·작업 구성이 바뀌었으면 주의까지만 냅니다" },
+  { key: "request-time", area: "C", label: "요청 완료 시간 중앙값 (사용자 요청당)", unit: "ms", sampleUnit: "사용자 요청",
+    criterion: "사람 세션에서 실제 사용자 요청(자동 재개·하네스 통지 등 자동 입력은 제외)을 받은 때부터 다음 실제 요청 전 마지막 어시스턴트 기록까지의 시간입니다. 응답이 하나도 없는 요청은 표본에서 뺍니다. 사용자가 시킨 일의 크기와 모델에 따라 크게 달라, 실행 환경(PC·코어 수)이 다르면 미측정이고 모델·작업 구성이 바뀌었으면 주의까지만 냅니다. 기준선보다 50% 넘게 길면 주의, 2배 이상이면 문제 (두 구간 모두 20건 이상)" },
   { key: "tokens-child", area: "D", label: "하위 세션 토큰 (Maker 결과당)", unit: "tokens", sampleUnit: "Maker 결과",
     criterion: "하위 세션 응답 전체를 도착한 Maker 결과 수로 나눈 값으로, 사용자 작업 하나당이 아닙니다. 기준·판정은 위와 같습니다" },
   { key: "tokens-aux", area: "D", label: "보조 호출 토큰 (보조 호출당)", unit: "tokens", sampleUnit: "보조 호출",
     criterion: "model_usage(번역·판정 등 보조 호출) 단위입니다. 기준·판정은 위와 같습니다" },
+  { key: "tokens-request", area: "D", label: "요청당 전체 토큰 (사용자 요청당)", unit: "tokens", sampleUnit: "사용자 요청",
+    criterion: "사람 세션·하위 세션·보조 호출 토큰 합계를 사람 세션 사용자 메시지 수(tokens-main과 같은 분모, 자동 입력 제외 없음)로 나눈 값입니다. 토큰 필드가 빠진 응답이 하나라도 있으면 미측정이고, 토큰이 기록되지 않은 묶음은 0으로 더합니다. 기준·판정은 위와 같습니다" },
 ];
 
 export const baselineMetricId = (key: string) => `baseline:${key}`;
@@ -311,6 +347,10 @@ export function baselineSection(ctx: BaselineContext): UpkeepSection {
       notes.push(`지표 정의가 바뀌어(${frozen!.definition}→${BASELINE_DEFINITION}) 기준선과 견줄 수 없습니다(미측정).`);
     } else if (frozen?.note) {
       notes.push(`기준선을 잴 수 없었습니다: ${frozen.note}`);
+    } else if (base && !b) {
+      // 이 행은 기준선을 고정한 뒤에 생겨 기준값이 없다. 기준선 파일을 고치지 않고 현재 값만 보인다.
+      notes.push("기준선 고정 때 없던 행이라 기준값이 없습니다(미측정). 현재 값만 보입니다.");
+      if (c?.note) notes.push(`현재: ${c.note}.`);
     } else if (!plan.complete) {
       notes.push(`기준선 수집 중입니다(기준 구간이 ${fmt(plan.window.to)}에 끝납니다). 지금까지 기준 ${def.sampleUnit} ${b?.sample ?? 0}건.`);
     } else if (def.key === "finalize-time") {
@@ -333,18 +373,22 @@ export function baselineSection(ctx: BaselineContext): UpkeepSection {
       }
     } else {
       const incidents = b?.incidents !== undefined && c?.incidents !== undefined ? [c.incidents, b.incidents] as const : undefined;
-      status = compare(cur, prev, sample[0], sample[1], "higher", incidents);
+      status = compare(cur, prev, sample[0], sample[1], def.direction ?? "higher", incidents);
       if (prev === null || sample[1] < MIN_SAMPLE) notes.push(`기준선 부족: 기준 ${def.sampleUnit} ${sample[1]}건 (최소 ${MIN_SAMPLE}건).`);
       else if (cur === null || sample[0] < MIN_SAMPLE) notes.push(`현재 표본 부족: ${def.sampleUnit} ${sample[0]}건 (최소 ${MIN_SAMPLE}건).`);
       else if (incidents && Math.max(...incidents) < INCIDENT_FLOOR) notes.push(`두 구간 중 큰 쪽 사건이 ${INCIDENT_FLOOR}건 미만이라 정상으로 둡니다.`);
       // 모델·작업 구성이 바뀌었으면 토큰 증가를 곧바로 하네스 결함으로 단정하지 않는다.
-      if (def.area === "D" && mix.workload && status === "problem") {
+      if (def.key === "request-time" && mix.environment) {
+        status = "unknown";
+        notes.push("실행 환경이 달라 요청 완료 시간을 견주지 않습니다(미측정).");
+      }
+      if ((def.area === "D" || def.key === "request-time") && mix.workload && status === "problem") {
         status = "watch";
         notes.push("모델·작업 구성이 바뀌어 문제 대신 주의로 둡니다. 비교 조건의 원인 후보를 먼저 보세요.");
       }
       if (c?.note) notes.push(`현재: ${c.note}.`);
       if (b?.note) notes.push(`기준: ${b.note}.`);
-      if (def.area === "B") evidence.push(...ctx.reviewExamples);
+      if (def.key.startsWith("xr-") && !def.key.endsWith("-reject")) evidence.push(...ctx.reviewExamples);
     }
     return {
       id,

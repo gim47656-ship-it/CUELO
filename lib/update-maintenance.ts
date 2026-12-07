@@ -20,8 +20,6 @@ const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const GIT_REVISION_PATTERN = /^[0-9a-f]{40}$/;
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ACTIVE_CLIENT_MS = 10_000;
-const RECENT_CLIENT_MS = 5 * 60_000;
 
 export type UpdateMaintenancePhase = "DRAINING" | "QUIESCENT" | "CUTOVER";
 
@@ -1058,23 +1056,6 @@ export function markPriorGenerationConsumed(prior: PriorGenerationActivity, cons
   return true;
 }
 
-export function listUpdateClients(now = Date.now()): { active: ClientReceipt[]; recent: ClientReceipt[] } {
-  const directory = join(externalUpdateRoot(), "clients");
-  if (!existsSync(directory)) return { active: [], recent: [] };
-  const active: ClientReceipt[] = [];
-  const recent: ClientReceipt[] = [];
-  for (const name of readdirSync(directory)) {
-    if (!name.endsWith(".json")) continue;
-    const receipt = normalizeClientReceipt(readJson(join(directory, name)));
-    if (!receipt) continue;
-    const age = now - Date.parse(receipt.lastSeenAtUtc);
-    if (!Number.isFinite(age) || age < 0 || age > RECENT_CLIENT_MS) continue;
-    recent.push(receipt);
-    if (age <= ACTIVE_CLIENT_MS) active.push(receipt);
-  }
-  return { active, recent };
-}
-
 export function getDeployedServiceIdentity(): {
   ready: boolean;
   requestId: string | null;
@@ -1124,5 +1105,3 @@ export function getUpdateStatus(requestId?: string, stageHash?: string): JsonRec
 export function sha256Text(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
-
-export const UPDATE_CLIENT_ACTIVE_MS = ACTIVE_CLIENT_MS;

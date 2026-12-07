@@ -10,25 +10,23 @@ description: After publication: CI, deploy, restart, Windows sync.
   실제 hostname과 런타임을 확인하고 검증, 커밋과 push 뒤 해당 CI 결과를 보고해 배포 승인을 받는다.
   예약 작업의 commit/push 승인은 배포나 재시작 승인이 아니다. stage/rollback 삭제, 다른 PC 배포, CLI 갱신과 비용은 별도 승인이다.
   폰과 클라우드 런타임은 이 규칙에서 확인하지 못했으므로 unknown이다. 경로나 옛 READY를 다른 PC의 증거로 쓰지 않는다.
-- Linux/WSL 배포(사용자, 2026-10-07, 2026-11-01): 재시작을 먼저 알리고
+- Linux 배포(사용자, 2026-10-07, 2026-11-01): 재시작을 먼저 알리고
   `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh <revision> "$PI_SESSION_ID"`를 쓴다.
-  WSL에서만 `--setenv=WSL_DISTRO_NAME="$WSL_DISTRO_NAME"`를 추가한다. Windows에서 WSL로 호출할 때는 배포판을 명시한다.
   현재 세션 id는 반드시 두 번째 인자로 넘긴다. drain, 빌드, 프로필 반영, 재시작과 복귀는 스크립트가 소유한다.
-  네이티브 Linux는 Windows helper와 NAT 다리를 건너뛰고 `linux/launch.sh`로 돌아온다.
-  집과 사무실에서는 Windows 앱을 되살리는 `deploy-live.ps1`, 앱 `setup.ps1`을 쓰지 않으며 Windows 프로필 검사도 배포 증거가 아니다.
-  완료는 `deploy_verify`에 revision과 세션 cwd(WSL이면 필요 시 distro)를 주어 한 번 확인한다:
+  서비스는 `linux/launch.sh`로 돌아온다.
+  Windows 프로필 검사는 배포 증거가 아니다.
+  완료는 `deploy_verify`에 revision과 세션 cwd를 주어 한 번 확인한다:
   최신 갱신 로그의 `READY <revision>`, 런처 `matched: true`, `node install.mjs health` 4/4,
   `/api/models?cwd=<세션 cwd>` selector와 해당 프로필 `modelRoles` 일치다. cwd 없이 API를 부르면 403이다.
-  Linux 런처 조회는 `bash ~/cuelo-run/Tools/CUELO_Setup/linux/launch.sh status`(일치 0, 불일치 3),
-  WSL은 `wsl/launch.ps1 -Status`와 필요한 `-Distribution`이다. update exit 2와 3은 실패다.
+  런처 조회는 `bash ~/cuelo-run/Tools/CUELO_Setup/linux/launch.sh status`(일치 0, 불일치 3)다. update exit 2와 3은 실패다.
   설정 파일 touch는 실행 중 Settings를 바꾸지 않으므로 프로필만 바꿨어도 지원되는 갱신과 재시작 뒤 역할을 확인한다.
-  자세한 운영 절차는 `Tools/CUELO_Setup/LINUX-SETUP.md`와 `WSL-SETUP.md`를 따른다.
+  자세한 운영 절차는 `Tools/CUELO_Setup/LINUX-SETUP.md`를 따른다.
 - CI 감시(사용자, 2026-09-28, 2026-10-03): 기다릴 워크플로를 이름으로 지정하고 그 run이 끝나면 즉시 보고한다.
   같은 SHA에 나중에 붙는 릴리스와 배포 run 전체를 기다리지 않는다. `bash`의 `gh run watch <id> --exit-status`나 직접 조회를 쓰고
   eval subprocess 폴링을 만들지 않는다. 직접 만든 폴링의 빈 출력과 0이 아닌 exit는 오류다. 공개 미러는 원본과 SHA가 다르므로 run 제목으로 찾는다.
 - 게시 실행 먼저(사용자, 2026-12-01: 「실패했는디?」 「또감지를 못하네」, 「그거 방지할수있도록 규칙을 정해놔야댈거같은데」): 공개 파일이 바뀐 push 뒤에는 공개 미러 CI보다 먼저 비공개 저장소의 `Publish public mirror` 실행을 그 커밋으로 찾아(`gh run list -R <비공개 owner/repo> -w "Publish public mirror" --commit <sha> --json databaseId,status,conclusion`) 끝까지 기다린다. 실패하면 공개 CI를 기다리지 않고 즉시 `gh run view <id> --log-failed`로 원인을 보고한다. 공개 미러 CI는 게시가 성공해야 생기므로 성공한 뒤에만 그 run 하나를 기다린다. `git_finalize` 결과 안내도 같은 순서를 쓴다.
 - 배포 준비는 Linux 잡만 본다(사용자, 2026-12-01: 「맥쪽 너무한데지금..」): 비공개 CI와 공개 CI의 Linux 잡이 성공하면 배포 준비다. `Upkeep reader (darwin-*)` 잡은 push에서 리더 소스(`native/upkeep-reader/`, `bin/prepare-upkeep-reader.js`, `ci.yml`)가 바뀔 때만 돌고 비push 이벤트는 전부 돈다. darwin 잡이 대기·취소·생략돼도 Linux 배포를 막지 않지만, 실행된 뒤 실패한 darwin 잡은 보고한다. 공개 릴리스 노트(`CHANGELOG.md`·`README.md`) 위반은 `.finalize-checks.json`의 `public-notes` 검사가 push 전에 거절한다.
-- 경로 필터로 생략된 push(사용자 승인, 2026-10-28): private `CI`(`ci.yml`)와 `Publish public mirror`(`publish-public.yml`)는 `on.push` 경로 필터가 있어, 변경 파일이 전부 필터에 걸리는 push(작업 기록 `doc/`, HANDOFF·PC-SETUP, `Tools/*/*.md`, 기억 내보내기, 미러에 가지 않는 비공개 Tools 등)에는 run이 아예 생기지 않는다. run이 없다는 이유만으로 타임아웃까지 기다리거나 실패로 보고하지 않는다. run이 없으면 그 커밋의 변경 파일(`git show --name-only --format= <sha>`)을 그 시점 워크플로 파일의 필터와 대 보고, 모두 걸러지면 「CI 없음」으로 보고하고 통과로 센다. 필터 판정은 `.github/scripts/paths-filter.ts`의 `pushStartsWorkflow`를 쓴다. 이 상태는 코드가 바뀌지 않았다는 뜻일 뿐 배포 결정을 바꾸지 않는다. 배포는 이전처럼 바뀐 파일이 실행본·프로필에 닿을 때만 묻는다. 병합 커밋처럼 변경 파일 목록을 믿을 수 없는 push는 run이 곧 생기는지 따로 확인한다. 워크플로 파일 자체나 `.publicignore`·`.publicdeny`가 바뀌면 필터에 걸리지 않으므로 run이 생긴다.
+- 경로 필터로 생략된 push(사용자 승인, 2026-10-28): private `CI`(`ci.yml`)와 `Publish public mirror`(`publish-public.yml`)는 `on.push` 경로 필터가 있어, 변경 파일이 전부 필터에 걸리는 push(작업 기록 `doc/`, HANDOFF, `Tools/*/*.md`, 기억 내보내기, 미러에 가지 않는 비공개 Tools 등)에는 run이 아예 생기지 않는다. run이 없다는 이유만으로 타임아웃까지 기다리거나 실패로 보고하지 않는다. run이 없으면 그 커밋의 변경 파일(`git show --name-only --format= <sha>`)을 그 시점 워크플로 파일의 필터와 대 보고, 모두 걸러지면 「CI 없음」으로 보고하고 통과로 센다. 필터 판정은 `.github/scripts/paths-filter.ts`의 `pushStartsWorkflow`를 쓴다. 이 상태는 코드가 바뀌지 않았다는 뜻일 뿐 배포 결정을 바꾸지 않는다. 배포는 이전처럼 바뀐 파일이 실행본·프로필에 닿을 때만 묻는다. 병합 커밋처럼 변경 파일 목록을 믿을 수 없는 push는 run이 곧 생기는지 따로 확인한다. 워크플로 파일 자체나 `.publicignore`·`.publicdeny`가 바뀌면 필터에 걸리지 않으므로 run이 생긴다.
 - Linux 작업 결과의 Windows 사본 반영(사용자, 2026-10-11, 모든 세션; 2026-11-18 방향 정정):
   **Linux가 소스 정본이고 Windows가 받는 사본이다.** 대응하는 기존 사본이 확인되면 검증, 커밋과 게시를 마친 소스와 문서를 같은 커밋으로 반영한다.
   대상은 프로젝트 운영 문서의 대응 경로와 실제 origin/branch로 확인하며 새 사본이나 추정 경로는 만들지 않는다.

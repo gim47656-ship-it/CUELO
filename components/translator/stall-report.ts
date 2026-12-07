@@ -6,7 +6,6 @@
 
 export const STALL_PHASES = ["idle", "connecting", "listening", "translating", "reconnecting", "error"] as const;
 export const FACE_TRIGGERS = ["button", "back", "restore"] as const;
-export const STALL_KINDS = ["stall", "face-on", "face-off"] as const;
 
 export type StallPhase = (typeof STALL_PHASES)[number];
 export type FaceTrigger = (typeof FACE_TRIGGERS)[number];

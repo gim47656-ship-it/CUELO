@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import steeringReplyGate from "../agent/extensions/steering-reply-gate";
 import { createSettingsTestScope, mnemopiParentState, settingsLike } from "./core-test-settings";
+import { fixtureStore, loadMnemopiModules, retainFixture } from "./core-test-mnemopi";
 
 // The child closes session/SQLite handles on exit. Its SDK daemons, however, intentionally
 // outlive clients. Keep their private endpoints until shutdown and process exit are observed.
@@ -3104,13 +3105,20 @@ console.log("\n[25] learn — 저장한 기억 id 를 결과에 싣는다");
 	check("learn 결과가 저장된 기억 id 를 알린다", learnedText === "Lesson stored (id: mem-42).", `text=${learnedText}`);
 }
 
+// From 19.4.8 a bank is a store-worker handle: learn waits for opened() and upserts topics through its own connection
+// on dbPath, and lists similar memories through recallEnhanced. An in-process Mnemopi stands in for that handle here.
+const learnBank = (memory: { recall: (...args: never[]) => unknown; recallEnhanced: (...args: never[]) => unknown }, dbPath: string) =>
+	existsSync(`${CORE}/mnemopi/bank.ts`)
+		? { dbPath, opened: async () => {}, recall: memory.recall.bind(memory), recallEnhanced: memory.recallEnhanced.bind(memory) }
+		: memory;
+
 console.log("\n[25a] learn topic — 같은 bank/topic 갱신과 revision, 일반 learn 유지");
 {
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 	const dbPath = csJoin(fixtureRoot, "learn-topic.db");
 	const memory = new Mnemopi({ dbPath, bank: "test-bank", sessionId: "test-bank", embeddings: false, llm: false, reconcile: false });
-	const target = { bank: "test-bank", memory };
+	const target = { bank: "test-bank", memory: learnBank(memory, dbPath) };
 	const state = {
 		sessionId: "topic-session",
 		session: { sessionManager: { getCwd: () => "F:/CUELO" } },
@@ -3148,8 +3156,9 @@ console.log("\n[25a-p] learn topic 정정 — 최초 출처(session/cwd/context/
 {
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
-	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "learn-provenance.db"), bank: "prov-bank", sessionId: "prov-bank", embeddings: false, llm: false, reconcile: false });
-	const target = { bank: "prov-bank", memory };
+	const provenancePath = csJoin(fixtureRoot, "learn-provenance.db");
+	const memory = new Mnemopi({ dbPath: provenancePath, bank: "prov-bank", sessionId: "prov-bank", embeddings: false, llm: false, reconcile: false });
+	const target = { bank: "prov-bank", memory: learnBank(memory, provenancePath) };
 	const toolFor = (sessionId: string, cwd: string) => new LearnTool({
 		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
 		getMnemopiSessionState: () => ({
@@ -3230,8 +3239,9 @@ console.log("\n[25a-e] learn topic 갱신 — 실효 embedding 입력이 같을 
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 	const { redactRememberWrite } = await import(`${CORE}/memory-backend/redact.ts`);
-	const memory = new Mnemopi({ dbPath: csJoin(fixtureRoot, "learn-embedding.db"), bank: "emb-bank", sessionId: "emb-bank", embeddings: false, llm: false, reconcile: false });
-	const target = { bank: "emb-bank", memory };
+	const embeddingPath = csJoin(fixtureRoot, "learn-embedding.db");
+	const memory = new Mnemopi({ dbPath: embeddingPath, bank: "emb-bank", sessionId: "emb-bank", embeddings: false, llm: false, reconcile: false });
+	const target = { bank: "emb-bank", memory: learnBank(memory, embeddingPath) };
 	const tool = new LearnTool({
 		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
 		getMnemopiSessionState: () => ({
@@ -3287,8 +3297,7 @@ console.log("\n[25a-e] learn topic 갱신 — 실효 embedding 입력이 같을 
 console.log("\n[25a-q] 회상 소비 출력 — 범위(global/project)와 정정(revision>1)의 최초·정정 시점이 자동 주입·recall·handler 에서 구분된다");
 {
 	const stateMod = await import(`${CORE}/mnemopi/state.ts`);
-	await stateMod.loadMnemopi();
-	await stateMod.loadMnemopiCore();
+	await loadMnemopiModules(join(CORE, ".."));
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { MemoryProtocolHandler } = await import(`${CORE}/internal-urls/memory-protocol.ts`);
 	const { parseInternalUrl } = await import(`${CORE}/internal-urls/parse.ts`);
@@ -3321,8 +3330,8 @@ console.log("\n[25a-q] 회상 소비 출력 — 범위(global/project)와 정정
 		await learn(A2, { kind: "procedure", memory: "배포 승인 standing approval alpha 정정 본문", topic: "approval" });
 		// 구형 행: revision 2 이지만 최초 시점이 없는 정정 행, metadata 가 전혀 없는 행.
 		const projMem = A.st.memory;
-		const legacyRev = projMem.remember("구형 gamma 정정 행 standing approval", { source: "coding-agent-learn", metadata: { topic_key: "old", revision: 2, session_id: "x" } });
-		const legacyPlain = projMem.remember("구형 delta 평문 행 standing approval", { source: "coding-agent-learn" });
+		const legacyRev = await projMem.remember("구형 gamma 정정 행 standing approval", { source: "coding-agent-learn", metadata: { topic_key: "old", revision: 2, session_id: "x" } });
+		const legacyPlain = await projMem.remember("구형 delta 평문 행 standing approval", { source: "coding-agent-learn" });
 		const query = "standing approval alpha beta gamma delta 승인";
 		const noteOf = (text: string, id: string) => new RegExp(`^- .*?(\\{[^}]*\\})? \\(id: ${id}\\)$`, "m").exec(text)?.[1];
 		const injected = String(await A2.st.recallForContext(query));
@@ -3341,8 +3350,8 @@ console.log("\n[25a-q] 회상 소비 출력 — 범위(global/project)와 정정
 		const toolText = A2.st.formatScopedRecallWithIds(await A2.st.recallResultsScoped(query));
 		check("recall 도구 출력도 같은 범위·정정 표시와 id 를 쓴다",
 			toolText.includes(`{project; corrected r2; first `) && toolText.includes("{global}") && toolText.includes(`(id: ${projId})`), toolText);
-		const stored = A.st.memory.conn.query("SELECT count(*) AS n FROM working_memory WHERE metadata_json LIKE '%recallScope%'").get() as { n: number };
-		const storedG = B.st.globalMemory.conn.query("SELECT count(*) AS n FROM working_memory WHERE metadata_json LIKE '%recallScope%'").get() as { n: number };
+		const stored = retainFixture(A.st).conn.query("SELECT count(*) AS n FROM working_memory WHERE metadata_json LIKE '%recallScope%'").get() as { n: number };
+		const storedG = fixtureStore(B.st.globalMemory, B.st.getGlobalRetainTarget().bank, B.st.config.providerOptions).conn.query("SELECT count(*) AS n FROM working_memory WHERE metadata_json LIKE '%recallScope%'").get() as { n: number };
 		check("일시 범위 표시는 DB metadata 로 저장되지 않는다", stored.n === 0 && storedG.n === 0);
 		const registry = { list: () => [A2, B].map(s => ({ session: s.session })) };
 		const resource = await new MemoryProtocolHandler().resolve(parseInternalUrl(`memory://${projId}`), { sessionId: "sess-B", agentRegistry: registry } as never);
@@ -3350,7 +3359,7 @@ console.log("\n[25a-q] 회상 소비 출력 — 범위(global/project)와 정정
 			resource.content.includes("first_timestamp") && resource.content.includes("PRIVATE-REASON") && resource.content.includes("정정 본문"), resource.content);
 	} finally {
 		for (const s of [A, A2, B]) s.st.unsubscribe?.();
-		for (const m of new Set([A.st.memory, A.st.globalMemory, B.st.memory])) (m as { close(): void } | undefined)?.close();
+		for (const m of new Set([A.st.memory, A.st.globalMemory, B.st.memory])) await (m as { close(): void | Promise<void> } | undefined)?.close();
 	}
 }
 

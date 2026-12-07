@@ -181,7 +181,6 @@ export function WorkspaceDeck({
       turnSlot={turnSlotContent}
       sessionId={selectedSession?.id ?? null}
       sessionPath={selectedSessionPath}
-      sessionName={selectedSession?.name}
       sessionCwd={selectedSession?.cwd ?? effectiveNewSessionCwd ?? undefined}
       liveSubagents={subagents}
       processSlot={processLogSlot}

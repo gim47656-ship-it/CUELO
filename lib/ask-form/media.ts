@@ -92,11 +92,6 @@ export function svgMedia(markup: string): Media {
 	return { bytes: new TextEncoder().encode(sized), mime: SVG_MIME };
 }
 
-/** Whether `media` is an SVG drawing rather than a raster. */
-export function isSvgMedia(media: Media): boolean {
-	return media.mime === SVG_MIME;
-}
-
 async function readSource(src: string, options: MediaOptions): Promise<Uint8Array> {
 	if (/^data:/i.test(src)) return decodeDataUri(src);
 	if (/^https?:\/\//i.test(src)) {

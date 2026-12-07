@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, wri
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { settingsLike } from "./core-test-settings";
+import { closeFixtureStores, loadMnemopiModules, retainFixture } from "./core-test-mnemopi";
 
 function resolveCore(): string {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
@@ -23,8 +24,7 @@ const CORE = resolveCore();
 console.log(`대상 ${CORE}`);
 const stateMod = await import(`${CORE}/mnemopi/state.ts`);
 const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
-await stateMod.loadMnemopi();
-await stateMod.loadMnemopiCore();
+await loadMnemopiModules(join(CORE, ".."));
 
 let pass = 0;
 let fail = 0;
@@ -88,6 +88,38 @@ try {
 		stateMod.setMnemopiSessionState(session as never, st);
 		openStates.push({ st });
 		const tool = new LearnTool(session as never);
+		const learn = (args: Record<string, unknown>) =>
+			tool.execute(name, args as never).then(
+				(result: { content: Array<{ text?: string }> }) => ({ ok: true as const, text: String(result.content[0]?.text) }),
+				(error: Error) => ({ ok: false as const, text: error.message }),
+			);
+		return { st, learn };
+	};
+	// From 19.4.8 a session's banks live on the store worker, and the worker gets no query vector from an in-process JS
+	// provider such as hashProvider (unpatched 19.4.8 MnemopiBank.embedQuery returns null with it too). Section [2] then
+	// runs learn over an in-process Mnemopi exposing only what learn uses of a worker bank: dbPath, opened, recallEnhanced.
+	const workerBanks = existsSync(`${CORE}/mnemopi/bank.ts`);
+	const openLocal = async (name: string, cwd: string, config: ReturnType<typeof makeConfig>) => {
+		const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
+		const bank = config.retainBank;
+		const local = new Mnemopi({ dbPath: config.dbPath, bank, sessionId: bank, authorId: "coding-agent", authorType: "agent", channelId: bank, ...config.providerOptions });
+		const memory: Record<string, unknown> = {
+			dbPath: config.dbPath,
+			opened: async () => {},
+			recallEnhanced: (...args: Parameters<typeof local.recallEnhanced>) => local.recallEnhanced(...args),
+			close: () => local.close(),
+		};
+		const target = { bank, memory };
+		const st = {
+			sessionId: name,
+			config,
+			memory,
+			session: { sessionManager: { getCwd: () => cwd } },
+			getScopedRetainTarget: () => target,
+			rememberScoped: (content: string, options: Parameters<typeof local.remember>[1]) => local.remember(content, options),
+		};
+		openStates.push({ st });
+		const tool = new LearnTool({ settings: settingsLike({ get: (k: string) => (k === "memory.backend" ? "mnemopi" : k === "autolearn.enabled" ? true : undefined) }), getMnemopiSessionState: () => st } as never);
 		const learn = (args: Record<string, unknown>) =>
 			tool.execute(name, args as never).then(
 				(result: { content: Array<{ text?: string }> }) => ({ ok: true as const, text: String(result.content[0]?.text) }),
@@ -162,7 +194,7 @@ try {
 			check(`${label}: 근거 사라짐 안내가 한 번만 붙고 근거 후보 안내도 남는다`,
 				text.split("근거 사라짐 means").length === 2 && text.split("are where a memory says it was recorded").length === 2, text);
 		}
-		const row = st.memory.conn.query("SELECT metadata_json FROM working_memory WHERE id = ?").get(i1) as { metadata_json: string };
+		const row = retainFixture(st).conn.query("SELECT metadata_json FROM working_memory WHERE id = ?").get(i1) as { metadata_json: string };
 		check("표시는 읽기 전용이다: 저장된 citations 는 그대로다", JSON.stringify(JSON.parse(row.metadata_json).citations) === JSON.stringify([{ path: "doc/gone.md" }]), row.metadata_json);
 
 		// 하위 폴더 세션에서 회상해도 같은 판정이다(세션 cwd 가 아니라 기억의 cwd 를 쓴다).
@@ -245,15 +277,16 @@ try {
 
 		const dir = join(root, "mem2");
 		mkdirSync(dir, { recursive: true });
-		const { st, learn } = open("similar", project, makeConfig(dir, { embeddingModel: E5, embeddings: { provider: hashProvider }, debug: false }));
+		const similarConfig = makeConfig(dir, { embeddingModel: E5, embeddings: { provider: hashProvider }, debug: false });
+		const { st, learn } = workerBanks ? await openLocal("similar", project, similarConfig) : open("similar", project, similarConfig);
 		const embedded = async (id: string) => {
 			for (let i = 0; i < 100; i++) {
-				if (Number((st.memory.conn.query("SELECT COUNT(*) n FROM memory_embeddings WHERE memory_id = ?").get(id) as { n: number }).n) > 0) return true;
+				if (Number((retainFixture(st).conn.query("SELECT COUNT(*) n FROM memory_embeddings WHERE memory_id = ?").get(id) as { n: number }).n) > 0) return true;
 				await Bun.sleep(100);
 			}
 			return false;
 		};
-		const recallCount = (id: string) => Number((st.memory.conn.query("SELECT recall_count n FROM working_memory WHERE id = ?").get(id) as { n: number }).n);
+		const recallCount = (id: string) => Number((retainFixture(st).conn.query("SELECT recall_count n FROM working_memory WHERE id = ?").get(id) as { n: number }).n);
 
 		const a = await learn({ memory: L1, kind: "procedure" });
 		const aId = idOf(a.text);
@@ -279,7 +312,7 @@ try {
 		const t1 = await learn({ memory: T1, topic: "release-note-order", kind: "procedure" });
 		check("전제: topic 교훈의 임베딩이 저장됐다", await embedded(idOf(t1.text)));
 		const t2 = await learn({ memory: T1, topic: "release-note-order", kind: "procedure" });
-		const topicEmbedded = Number((st.memory.conn.query("SELECT COUNT(*) n FROM memory_embeddings WHERE memory_id = ?").get(idOf(t1.text)) as { n: number }).n) > 0;
+		const topicEmbedded = Number((retainFixture(st).conn.query("SELECT COUNT(*) n FROM memory_embeddings WHERE memory_id = ?").get(idOf(t1.text)) as { n: number }).n) > 0;
 		check("같은 topic 키로 다시 쓰면 같은 행이고 자기 자신을 비슷한 기억으로 나열하지 않는다(그 행의 임베딩이 남아 있어 후보가 될 수 있는 상태에서)",
 			t2.ok && topicEmbedded && idOf(t1.text) === idOf(t2.text) && !t2.text.includes("비슷한 기존 기억"), t2.text);
 		check("전제: 정정된 topic 행의 임베딩이 다시 저장됐다", await embedded(idOf(t1.text)));
@@ -297,11 +330,12 @@ try {
 		const last = await learn({ memory: D(9), kind: "procedure" });
 		check("비슷한 기억이 많아도 알림은 3줄까지다", last.text.split("\n").filter((l: string) => l.startsWith("비슷한 기존 기억:")).length === 3, last.text);
 
-		// 조회가 실패해도 저장 결과는 그대로다.
-		const original = st.memory.recall.bind(st.memory);
-		st.memory.recall = () => Promise.reject(new Error("조회 실패 시뮬레이션"));
+		// 조회가 실패해도 저장 결과는 그대로다. 19.4.8 부터 은행 핸들에는 recall 이 없고 recallEnhanced 로 찾는다.
+		const lookup = typeof st.memory.recall === "function" ? "recall" : "recallEnhanced";
+		const original = st.memory[lookup];
+		st.memory[lookup] = () => Promise.reject(new Error("조회 실패 시뮬레이션"));
 		const broken = await learn({ memory: L2 + " 셋째", kind: "procedure" });
-		st.memory.recall = original;
+		st.memory[lookup] = original;
 		check("비슷한 기억 조회가 실패해도 저장은 성공하고 알림만 빠진다", broken.ok && broken.text.startsWith("Lesson stored (id: ") && !broken.text.includes("비슷한 기존 기억"), broken.text);
 	}
 
@@ -317,8 +351,9 @@ try {
 } finally {
 	for (const { st } of openStates) {
 		st.unsubscribe?.();
-		for (const m of new Set([st.memory, st.globalMemory])) (m as { close(): void } | undefined)?.close();
+		for (const m of new Set([st.memory, st.globalMemory])) await (m as { close(): void | Promise<void> } | undefined)?.close();
 	}
+	closeFixtureStores();
 	rmSync(root, { recursive: true, force: true });
 }
 

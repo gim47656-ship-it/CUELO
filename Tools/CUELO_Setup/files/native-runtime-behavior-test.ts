@@ -1,5 +1,5 @@
 // CUELO native runtime 행동 테스트: 한 프로세스의 여러 top-level 세션이 각자 async job manager를 갖는 계약.
-// 실행(runtime-transaction.ps1이 stage 코어에 대해 자동 실행한다):
+// 실행(stage 코어에 대해):
 //   $env:OMP_CORE_PATCH_TARGET = '<stage cuelo>\node_modules\@oh-my-pi\pi-coding-agent'
 //   bun run files/native-runtime-behavior-test.ts
 //

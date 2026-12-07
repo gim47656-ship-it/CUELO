@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { corePatchTargetFiles } from "./apply-core-patch.mjs";
 import { memoryBaselineRevision, readMemoryBaseline } from "./core-memory-baseline.mjs";
 import { settingsLike } from "./core-test-settings";
+import { closeFixtureStores, fixtureStore, loadMnemopiModules } from "./core-test-mnemopi";
 
 if (process.argv[2] === "--roundtrip") {
 	roundtrip(process.argv[3] ?? "HEAD", process.argv[4] === "--recall-only");
@@ -117,8 +118,7 @@ const { mnemopiBackend } = await import(`${core}/mnemopi/backend.ts`);
 const { LearnTool } = await import(`${core}/tools/learn.ts`);
 const { MemoryRecallTool } = await import(`${core}/tools/memory-recall.ts`);
 const { MemoryReflectTool } = await import(`${core}/tools/memory-reflect.ts`);
-await stateMod.loadMnemopi();
-await stateMod.loadMnemopiCore();
+await loadMnemopiModules(target);
 
 const transcriptPath = process.argv[3];
 const root = transcriptPath ? dirname(resolve(transcriptPath)) : mkdtempSync(join(tmpdir(), "cuelo-hypothesis-recall-"));
@@ -170,7 +170,7 @@ if (transcriptPath && ["--write-citation-transcript", "--read-citation-transcrip
 			assert.ok(sourceId, learned.content[0]?.text);
 			const direct = await directLines();
 			assert.ok(direct.every(line => line.includes(citation)), JSON.stringify(direct));
-			state.memory.beam.consolidateToEpisodic(`${summaryQuery} valve timing`, [sourceId]);
+			(await fixtureStore(state.memory, config.retainBank, config.providerOptions)).beam.consolidateToEpisodic(`${summaryQuery} valve timing`, [sourceId]);
 			const staged = await mnemopiBackend.beforeAgentStartPrompt(session, summaryQuery);
 			const line = resultLine(staged?.context ?? "", summaryQuery);
 			assert.ok(line && !line.includes(citation) && staged?.commit(), line);
@@ -232,19 +232,23 @@ try {
 	const saved = await learn.execute("test-learn", { memory: "Zephyrcurrent valve timing drifts", kind: "hypothesis" });
 	const id = /id: ([^,)]+)/.exec(saved.content[0]?.text ?? "")?.[1];
 	assert.ok(id, "learn must return a memory id");
-	const meta = JSON.parse(state.memory.conn.query("SELECT metadata_json FROM working_memory WHERE id = ?").get(id).metadata_json);
+	// Fixture SQL and Beam calls go to the retain bank's file (the bank itself before 19.4.8, a main-thread store after).
+	const mem = await fixtureStore(state.memory, config.retainBank, config.providerOptions);
+	check("from 19.4.8 the bank is the store worker's handle, so recall below goes through the worker",
+		!existsSync(resolve(core, "mnemopi/module.ts")) || (state.memory as { beam?: unknown }).beam === undefined);
+	const meta = JSON.parse(mem.conn.query("SELECT metadata_json FROM working_memory WHERE id = ?").get(id).metadata_json);
 	assert.equal(meta.kind, "hypothesis");
 	assert.equal(meta.citations, undefined);
-	assert.ok(state.rememberScoped("Legacyshoal current tuning", { source: "coding-agent-learn", metadata: { kind: "obsolete" }, scope: "bank" }));
-	assert.ok(state.rememberScoped("Basaltpreference current tuning", { source: "coding-agent-learn", metadata: { kind: "preference" }, scope: "bank" }));
+	assert.ok(await state.rememberScoped("Legacyshoal current tuning", { source: "coding-agent-learn", metadata: { kind: "obsolete" }, scope: "bank" }));
+	assert.ok(await state.rememberScoped("Basaltpreference current tuning", { source: "coding-agent-learn", metadata: { kind: "preference" }, scope: "bank" }));
 
 	// Store a deterministic extraction result with the same link used by production facts.
 	// Only the fact matches its query, so a success cannot borrow the label from its original row.
 	const now = new Date().toISOString();
-	const insertFact = state.memory.conn.query("INSERT INTO facts (fact_id, session_id, subject, predicate, object, timestamp, source_msg_id, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-	insertFact.run("fact-hypothesis", state.memory.beam.sessionId, "valve", "timing", "Quarryderived timing drift", now, id, 0.9, now);
-	const summaryId = state.memory.beam.consolidateToEpisodic("Cobaltsettled valve timing drift", [id]);
-	insertFact.run("fact-summary", state.memory.beam.sessionId, "valve", "timing", "Denimderived timing drift", now, summaryId, 0.9, now);
+	const insertFact = mem.conn.query("INSERT INTO facts (fact_id, session_id, subject, predicate, object, timestamp, source_msg_id, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+	insertFact.run("fact-hypothesis", mem.beam.sessionId, "valve", "timing", "Quarryderived timing drift", now, id, 0.9, now);
+	const summaryId = mem.beam.consolidateToEpisodic("Cobaltsettled valve timing drift", [id]);
+	insertFact.run("fact-summary", mem.beam.sessionId, "valve", "timing", "Denimderived timing drift", now, summaryId, 0.9, now);
 
 	const compact = async (query: string): Promise<string> => await mnemopiBackend.preCompactionContext([{ role: "user", content: query }], settings, session) ?? "";
 	const unverified = "[unverified hypothesis] ";
@@ -269,9 +273,9 @@ try {
 		}
 	}
 
-	const outerId = state.memory.beam.consolidateToEpisodic("Outerquartz valve timing", [summaryId]);
-	insertFact.run("fact-outer", state.memory.beam.sessionId, "valve", "timing", "Outerjasper timing drift", now, outerId, 0.9, now);
-	state.memory.conn.query("UPDATE episodic_memory SET metadata_json = ? WHERE id = ?")
+	const outerId = mem.beam.consolidateToEpisodic("Outerquartz valve timing", [summaryId]);
+	insertFact.run("fact-outer", mem.beam.sessionId, "valve", "timing", "Outerjasper timing drift", now, outerId, 0.9, now);
+	mem.conn.query("UPDATE episodic_memory SET metadata_json = ? WHERE id = ?")
 		.run(JSON.stringify({ kind: "evidence" }), summaryId);
 	for (const [surface, render] of [["auto", auto], ["manual", manual]] as const) {
 		const nested = await render("Outerquartz");
@@ -288,17 +292,17 @@ try {
 		learn.execute("history-learn", { memory: topicText, topic: historyTopic, kind });
 	const historyId = /id: ([^,)]+)/.exec((await saveTopic("hypothesis")).content[0]?.text ?? "")?.[1];
 	assert.ok(historyId);
-	const topicRow = () => state.memory.conn.query("SELECT timestamp, metadata_json FROM working_memory WHERE id = ?").get(historyId);
+	const topicRow = () => mem.conn.query("SELECT timestamp, metadata_json FROM working_memory WHERE id = ?").get(historyId);
 	const oldAt = topicRow().timestamp;
 	const initialKindStart = JSON.parse(topicRow().metadata_json).kind_since;
 	check("new topic records its initial kind period before derivation", typeof initialKindStart === "string" && Date.parse(initialKindStart) <= Date.parse(oldAt));
 	// Simulate an existing topic created before kind tracking, then refresh it without changing its kind.
-	state.memory.conn.query("UPDATE working_memory SET metadata_json = json_remove(metadata_json, '$.kind_since') WHERE id = ?").run(historyId);
+	mem.conn.query("UPDATE working_memory SET metadata_json = json_remove(metadata_json, '$.kind_since') WHERE id = ?").run(historyId);
 	const addHistoryFact = (name: string, label: string, at: string | null, source = historyId) =>
-		insertFact.run(name, state.memory.beam.sessionId, "valve", "timing", label + " metric", at, source, 0.9, oldAt);
+		insertFact.run(name, mem.beam.sessionId, "valve", "timing", label + " metric", at, source, 0.9, oldAt);
 	addHistoryFact("history-old", "Historicjasper", oldAt);
 	addHistoryFact("history-legacy-early", "Earlyopal", new Date(Date.parse(oldAt) - 3600_000).toISOString());
-	const historicalSnapshot = () => JSON.stringify(state.memory.conn.query("SELECT * FROM facts WHERE fact_id = 'history-old'").get());
+	const historicalSnapshot = () => JSON.stringify(mem.conn.query("SELECT * FROM facts WHERE fact_id = 'history-old'").get());
 	const originalFact = historicalSnapshot();
 	const expectHistory = async (cases: ReadonlyArray<readonly [string, string]>) => {
 		for (const [surface, render] of [["auto", auto], ["manual", manual]] as const) {
@@ -318,9 +322,9 @@ try {
 	};
 	await expectHistory([["Historicjasper", unverified], ["Topazchronicle", unverified]]);
 	await changeKindAfter("hypothesis", oldAt);
-	const firstSummary = state.memory.beam.consolidateToEpisodic("Garnetage valve timing", [historyId]);
+	const firstSummary = mem.beam.consolidateToEpisodic("Garnetage valve timing", [historyId]);
 	// Put the inner derivation at the known old boundary; the outer summary is made after the change.
-	state.memory.conn.query("UPDATE episodic_memory SET timestamp = ? WHERE id = ?").run(oldAt, firstSummary);
+	mem.conn.query("UPDATE episodic_memory SET timestamp = ? WHERE id = ?").run(oldAt, firstSummary);
 	await changeKindAfter("procedure", topicRow().timestamp);
 	const changedAt = topicRow().timestamp;
 	assert.ok(Date.parse(changedAt) > Date.parse(oldAt));
@@ -331,7 +335,7 @@ try {
 	addHistoryFact("history-zone-boundary", "Utcjasper", withoutZone(changedAt));
 	addHistoryFact("history-invalid", "Invalidjasper", "not-a-timestamp");
 	addHistoryFact("history-missing", "Missingjasper", null);
-	const outerHistoryId = state.memory.beam.consolidateToEpisodic("Sardonyxage valve timing", [firstSummary]);
+	const outerHistoryId = mem.beam.consolidateToEpisodic("Sardonyxage valve timing", [firstSummary]);
 	addHistoryFact("history-nested", "Nestedjasper", afterAt, outerHistoryId);
 	const nonHypothesisId = /id: ([^,)]+)/.exec((await learn.execute("plain-learn", {
 		memory: "Onyxchronicle valve timing", topic: "recall-ordinary-kind", kind: "procedure",
@@ -339,8 +343,8 @@ try {
 	assert.ok(nonHypothesisId);
 	addHistoryFact("history-plain", "Plainjasper", afterAt, nonHypothesisId);
 	const rows = () => JSON.stringify([
-		topicRow(), state.memory.conn.query("SELECT * FROM facts WHERE fact_id LIKE 'history-%' ORDER BY fact_id").all(),
-		state.memory.conn.query("SELECT id, timestamp, summary_of, metadata_json FROM episodic_memory WHERE id IN (?, ?) ORDER BY id").all(firstSummary, outerHistoryId),
+		topicRow(), mem.conn.query("SELECT * FROM facts WHERE fact_id LIKE 'history-%' ORDER BY fact_id").all(),
+		mem.conn.query("SELECT id, timestamp, summary_of, metadata_json FROM episodic_memory WHERE id IN (?, ?) ORDER BY id").all(firstSummary, outerHistoryId),
 	]);
 	const beforeHistoryRecall = rows();
 	const priorTZ = process.env.TZ;
@@ -382,7 +386,7 @@ try {
 		};
 		const sender = makePeer("send");
 		const receiver = makePeer("receive");
-		state.memory.conn.query("VACUUM INTO ?").run(sender.db);
+		mem.conn.query("VACUUM INTO ?").run(sender.db);
 		{
 			using db = new Database(sender.db);
 			db.query("UPDATE working_memory SET metadata_json = json_set(metadata_json, '$.cwd', ?) WHERE id = ?").run(sender.repo, historyId);
@@ -407,11 +411,11 @@ try {
 		learn.execute("history-skew-learn", { memory, topic: peerTopic, kind });
 	const peerId = /id: ([^,)]+)/.exec((await savePeer("procedure", "Skewamber original valve")).content[0]?.text ?? "")?.[1];
 	assert.ok(peerId);
-	const peerRow = () => state.memory.conn.query("SELECT content, timestamp, metadata_json FROM working_memory WHERE id = ?").get(peerId);
+	const peerRow = () => mem.conn.query("SELECT content, timestamp, metadata_json FROM working_memory WHERE id = ?").get(peerId);
 	const peerKindStart = JSON.parse(peerRow().metadata_json).kind_since;
 	const ahead = Date.now() + 600_000;
 	const at = (offset: number) => new Date(ahead + offset).toISOString();
-	state.memory.conn.query("UPDATE working_memory SET timestamp = ?, metadata_json = json_set(metadata_json, '$.updated_at', ?) WHERE id = ?")
+	mem.conn.query("UPDATE working_memory SET timestamp = ?, metadata_json = json_set(metadata_json, '$.updated_at', ?) WHERE id = ?")
 		.run(withoutZone(at(0)), at(0), peerId);
 	await savePeer("procedure");
 	check("ahead-of-clock peer topic accepts a same-kind content correction at its next timestamp",
@@ -419,8 +423,8 @@ try {
 	const unrelated = () => Promise.all([auto("Plainjasper"), manual("Plainjasper")])
 		.then(texts => texts.map(text => resultLine(text, "Plainjasper")));
 	const unrelatedBefore = await unrelated();
-	const peerSummary = state.memory.beam.consolidateToEpisodic("Skewopal valve", [peerId]);
-	state.memory.conn.query("UPDATE episodic_memory SET timestamp = ? WHERE id = ?").run(withoutZone(at(30)), peerSummary);
+	const peerSummary = mem.beam.consolidateToEpisodic("Skewopal valve", [peerId]);
+	mem.conn.query("UPDATE episodic_memory SET timestamp = ? WHERE id = ?").run(withoutZone(at(30)), peerSummary);
 	await savePeer("procedure");
 	check("same-kind refresh advances past the latest direct summary without resetting the period",
 		peerRow().timestamp === at(31) && JSON.parse(peerRow().metadata_json).kind_since === peerKindStart);
@@ -433,12 +437,12 @@ try {
 		peerRow().timestamp === at(61) && peerMeta.updated_at === at(61) && peerMeta.kind_since === at(61) &&
 		peerPeriod.kind === "procedure" && peerPeriod.start === peerKindStart && peerPeriod.end === at(61) &&
 		Date.parse(peerPeriod.changed_at) < Date.parse(peerPeriod.end));
-	state.memory.beam.consolidateToEpisodic("PeerRubySummary valve", [peerId]);
+	mem.beam.consolidateToEpisodic("PeerRubySummary valve", [peerId]);
 	addHistoryFact("history-skew-real", "PeerRubyFact", new Date().toISOString(), peerId);
 	addHistoryFact("history-skew-boundary", "Skewlimit", withoutZone(at(61)), peerId);
 	await expectHistory([["Rollbackjasper", unverified], ["Skewopal", unverified], ["Skewlimit", unverified],
 		["Skewamber", unverified], ["PeerRubySummary", unverified], ["PeerRubyFact", unverified]]);
-	const setPeerMeta = state.memory.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?");
+	const setPeerMeta = mem.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?");
 	const { changed_at: _changed, ...olderPeriod } = peerPeriod;
 	setPeerMeta.run(JSON.stringify({ ...peerMeta, kind_history: [olderPeriod] }), peerId);
 	await expectHistory([["Rollbackjasper", ""], ["Skewopal", ""], ["Skewlimit", unverified]]);
@@ -449,16 +453,16 @@ try {
 	const saveReverse = (kind: "hypothesis" | "procedure") => learn.execute("reverse-learn", { memory: "Reversejade valve", topic: reverseTopic, kind });
 	const reverseId = /id: ([^,)]+)/.exec((await saveReverse("hypothesis")).content[0]?.text ?? "")?.[1];
 	assert.ok(reverseId);
-	const setTimestamp = state.memory.conn.query("UPDATE working_memory SET timestamp = ? WHERE id = ?");
+	const setTimestamp = mem.conn.query("UPDATE working_memory SET timestamp = ? WHERE id = ?");
 	setTimestamp.run(at(100), reverseId);
 	await saveReverse("procedure");
-	state.memory.beam.consolidateToEpisodic("Reverseopal valve", [reverseId]);
+	mem.beam.consolidateToEpisodic("Reverseopal valve", [reverseId]);
 	addHistoryFact("history-skew-reverse", "Reversequartz", new Date().toISOString(), reverseId);
 	await expectHistory([["Reversejade", ""], ["Reverseopal", unverified], ["Reversequartz", unverified]]);
 
 	setTimestamp.run("+275760-09-13T00:00:00.000Z", reverseId);
 	await learn.execute("repair-learn", { memory: "Reversejade corrected valve", topic: reverseTopic, kind: "procedure" });
-	const repaired = state.memory.conn.query("SELECT content, timestamp FROM working_memory WHERE id = ?").get(reverseId);
+	const repaired = mem.conn.query("SELECT content, timestamp FROM working_memory WHERE id = ?").get(reverseId);
 	check("Date maximum row accepts a correction and writes a normal ISO timestamp",
 		repaired.content === "Reversejade corrected valve" && /^\d{4}-\d{2}-\d{2}T/.test(repaired.timestamp) &&
 		Math.abs(Date.parse(repaired.timestamp) - Date.now()) < 10_000);
@@ -485,14 +489,14 @@ try {
 		JSON.stringify(retained.map(({ changed_at: _, ...period }: { changed_at: string }) => period)) === JSON.stringify(closed.slice(-8)));
 	await expectHistory([["Historicjasper", unverified], ["Earlyopal", unverified], ["Missingjasper", ""], ["Invalidjasper", ""]]);
 
-	state.memory.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?").run(JSON.stringify({
+	mem.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?").run(JSON.stringify({
 		kind: "hypothesis", kind_history: [{ start: oldAt, end: changedAt }, { kind: {}, start: oldAt, end: changedAt }],
 	}), historyId);
 	await expectHistory([["Historicjasper", unverified]]);
 
 	const legacyHistoryMeta = { kind: "procedure", topic_key: historyTopic, revision: 4 };
 	for (const metadata of [legacyHistoryMeta, { ...legacyHistoryMeta, kind_history: [null, { kind: "hypothesis", start: [], end: "invalid" }] }]) {
-		state.memory.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?").run(JSON.stringify(metadata), historyId);
+		mem.conn.query("UPDATE working_memory SET metadata_json = ? WHERE id = ?").run(JSON.stringify(metadata), historyId);
 		await expectHistory([["Historicjasper", ""]]);
 	}
 
@@ -509,32 +513,32 @@ try {
 	const second = await cited("Rubyquartz valve timing", ["second.md", "record.md"]);
 	const hasCitation = (line: string, cites: string) => line.includes(`; 근거 후보: ${cites}}`);
 	const directBefore = [resultLine(await auto("Evidquartz"), "Evidquartz"), resultLine(await manual("Evidquartz"), "Evidquartz")];
-	const consolidate = (query: string, sources: string[]) => state.memory.beam.consolidateToEpisodic(`${query} valve timing`, sources);
+	const consolidate = (query: string, sources: string[]) => mem.beam.consolidateToEpisodic(`${query} valve timing`, sources);
 	const citedSummary = consolidate("Sapphirequartz", [first]);
-	insertFact.run("fact-cited-summary", state.memory.beam.sessionId, "valve", "timing", "Diamondquartz timing drift", now, citedSummary, 0.9, now);
+	insertFact.run("fact-cited-summary", mem.beam.sessionId, "valve", "timing", "Diamondquartz timing drift", now, citedSummary, 0.9, now);
 	consolidate("Onyxquartz", [citedSummary]);
 	consolidate("Topazquartz", [first, second]);
 	consolidate("Amberquartz", [first, id]);
 	const cycleId = consolidate("Cyclingquartz", []);
 	const cyclePeer = consolidate("Loopingquartz", [cycleId]);
-	state.memory.conn.query("UPDATE episodic_memory SET summary_of = ? WHERE id = ?").run(cyclePeer, cycleId);
+	mem.conn.query("UPDATE episodic_memory SET summary_of = ? WHERE id = ?").run(cyclePeer, cycleId);
 	consolidate("Missingquartz", ["no-such-origin"]);
 
 	const otherRoot = join(root, "other-project");
 	mkdirSync(otherRoot);
 	writeFileSync(join(otherRoot, "second.md"), "# Other timing evidence\n");
-	const other = state.rememberScoped("Otherrootquartz valve timing", {
+	const other = await state.rememberScoped("Otherrootquartz valve timing", {
 		source: "coding-agent-learn", scope: "bank",
 		metadata: { kind: "evidence", cwd: root, updated_cwd: otherRoot, citations: [{ path: "record.md" }, { path: "second.md", anchor: "Second record" }] },
 	});
-	const unknownRoot = state.rememberScoped("Unknownrootquartz valve timing", {
+	const unknownRoot = await state.rememberScoped("Unknownrootquartz valve timing", {
 		source: "coding-agent-learn", scope: "bank",
 		metadata: { kind: "evidence", cwd: join(root, "missing-project"), citations: [{ path: "unknown.md" }] },
 	});
 	assert.ok(other && unknownRoot);
 	const mixedRoots = consolidate("Rootmixquartz", [first, other, unknownRoot]);
-	insertFact.run("fact-root-mix", state.memory.beam.sessionId, "valve", "timing", "Rootfactquartz timing drift", now, mixedRoots, 0.9, now);
-	const storedMetadata = () => state.memory.conn.query("SELECT metadata_json FROM episodic_memory WHERE id = ?").get(mixedRoots).metadata_json;
+	insertFact.run("fact-root-mix", mem.beam.sessionId, "valve", "timing", "Rootfactquartz timing drift", now, mixedRoots, 0.9, now);
+	const storedMetadata = () => mem.conn.query("SELECT metadata_json FROM episodic_memory WHERE id = ?").get(mixedRoots).metadata_json;
 	const beforeRecall = storedMetadata();
 
 	// The tool and auto-injection put the ID in different places; only the tool adds confidence.
@@ -579,12 +583,12 @@ try {
 	}
 	check("citation enrichment does not modify stored summary metadata", storedMetadata() === beforeRecall);
 
-	const noRootId = state.rememberScoped("Directrootquartz valve timing", {
+	const noRootId = await state.rememberScoped("Directrootquartz valve timing", {
 		source: "coding-agent-learn", scope: "bank",
 		metadata: { kind: "evidence", citations: [{ path: "unknown.md" }] },
 	});
 	assert.ok(noRootId);
-	insertFact.run("fact-direct-root", state.memory.beam.sessionId, "valve", "timing", "Directfactquartz timing drift", now, noRootId, 0.9, now);
+	insertFact.run("fact-direct-root", mem.beam.sessionId, "valve", "timing", "Directfactquartz timing drift", now, noRootId, 0.9, now);
 	// The pinned BEAM adapter supplies no fact metadata. Exercise a fact that already has unrelated root metadata.
 	const originalRecall = state.memory.recallEnhanced;
 	state.memory.recallEnhanced = async (...args: Parameters<typeof originalRecall>) => {
@@ -600,16 +604,16 @@ try {
 		state.memory.recallEnhanced = originalRecall;
 	}
 
-	const capSources = [0, 1].map(group => {
+	const capSources = await Promise.all([0, 1].map(async group => {
 		const citations = Array.from({ length: 5 }, (_, index) => {
 			const path = `cap-record-${group}-${index}.md`;
 			if (index < 3) writeFileSync(join(root, path), "# Cap evidence\n");
 			return { path };
 		});
-		return state.rememberScoped(`Capsourcequartz ${group}`, {
+		return await state.rememberScoped(`Capsourcequartz ${group}`, {
 			source: "coding-agent-learn", scope: "bank", metadata: { kind: "evidence", cwd: root, citations },
 		});
-	});
+	}));
 	assert.ok(capSources.every(Boolean));
 	consolidate("Capquartz", capSources);
 	const capLine = resultLine(await manual("Capquartz"), "Capquartz");
@@ -637,25 +641,26 @@ try {
 	const aged = await learn.execute("age-learn", { memory: "Stormglass processing takes 23 seconds", kind: "hypothesis" });
 	const agedId = /id: ([^,)]+)/.exec(aged.content[0]?.text ?? "")?.[1];
 	assert.ok(agedId);
-	state.memory.conn.query("UPDATE working_memory SET timestamp = ? WHERE id = ?")
+	mem.conn.query("UPDATE working_memory SET timestamp = ? WHERE id = ?")
 		.run(new Date(Date.now() - 48 * 3600_000).toISOString(), agedId);
-	const consolidation = state.memory.beam.sleep();
+	const consolidation = mem.beam.sleep();
 	assert.ok(consolidation.consolidated_ids.includes(agedId));
-	const summary = state.memory.conn.query("SELECT id, timestamp FROM episodic_memory WHERE summary_of = ? AND source = 'sleep_consolidation'").get(agedId);
+	const summary = mem.conn.query("SELECT id, timestamp FROM episodic_memory WHERE summary_of = ? AND source = 'sleep_consolidation'").get(agedId);
 	assert.ok(summary);
-	const derived = state.memory.conn.query("SELECT timestamp FROM facts WHERE source_msg_id = ? AND object = '23seconds'").get(summary.id);
+	const derived = mem.conn.query("SELECT timestamp FROM facts WHERE source_msg_id = ? AND object = '23seconds'").get(summary.id);
 	const isoUtc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 	check("production summary and extracted fact timestamps use ISO UTC",
 		isoUtc.test(summary.timestamp ?? "") && isoUtc.test(derived?.timestamp ?? ""), JSON.stringify([summary.timestamp, derived?.timestamp]));
-	assert.ok(state.rememberScoped("Trigger ordinary working-memory trim", { scope: "bank" }));
+	assert.ok(await state.rememberScoped("Trigger ordinary working-memory trim", { scope: "bank" }));
 	check("real sleep plus TTL trim retains the consolidated origin",
-		!!state.memory.conn.query("SELECT 1 FROM working_memory WHERE id = ? AND consolidated_at IS NOT NULL").get(agedId));
+		!!mem.conn.query("SELECT 1 FROM working_memory WHERE id = ? AND consolidated_at IS NOT NULL").get(agedId));
 	const extractedText = await manual("23seconds");
 	const factLine = extractedText.split("\n").find(line => line.includes(`memory://${summary.id}`)) ?? "";
 	check("the real sleep summary's extracted metric recalls as an unverified hypothesis after TTL trim",
 		factLine.startsWith(`- ${unverified}23seconds`), extractedText);
 } finally {
 	await state.dispose({ consolidate: false });
+	closeFixtureStores();
 	rmSync(root, { recursive: true, force: true });
 }
 assert.deepEqual(failures, []);

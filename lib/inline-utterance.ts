@@ -1,4 +1,4 @@
-import type { AgentMessage, AssistantMessage, SubagentSnapshot } from "./types";
+import type { AgentMessage, SubagentSnapshot } from "./types";
 import { readSpawnBrief } from "../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
 
 /**

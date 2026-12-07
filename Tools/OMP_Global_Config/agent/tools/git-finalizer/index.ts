@@ -76,7 +76,7 @@ const syncCheckoutPath = fileURLToPath(new URL("./sync-checkout.ts", import.meta
 const helperPath = "Tools/CUELO_Setup/files/source-build-helper.js";
 const manifestPath = "Tools/CUELO_Setup/files/source-integrity.json";
 const excludedSourcePaths: Record<string, true> = {
-  "HANDOFF.md": true, "PC-SETUP.md": true, ".publicignore": true, ".publicdeny": true,
+  "HANDOFF.md": true, ".publicignore": true, ".publicdeny": true,
   ".github/workflows/publish-public.yml": true,
 };
 const generatedSourceSegments: Record<string, true> = { ".git": true, ".next": true, ".omp": true, node_modules: true };

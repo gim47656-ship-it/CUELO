@@ -32,7 +32,6 @@ export interface AuxiliaryDeckProps {
   viewLabels: Record<AuxiliaryDeckView, string>;
   sessionId: string | null;
   sessionPath: string | null;
-  sessionName?: string;
   sessionCwd?: string;
   liveSubagents: readonly SubagentSnapshot[];
   subagentClient?: HanseSubagentClient;
@@ -75,7 +74,6 @@ export function AuxiliaryDeck({
   viewLabels,
   sessionId,
   sessionPath,
-  sessionName,
   sessionCwd,
   liveSubagents,
   subagentClient,

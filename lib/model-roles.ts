@@ -28,23 +28,6 @@ export type { ModelRoleAssignment, ModelRoleModelRef, ModelRoleScope };
  * `modelRoles` record in `~/.omp/agent/config.yml`.
  */
 
-/** Description shown under each role in the web selector. */
-const ROLE_DESCRIPTIONS: Record<string, string> = {
-  default: "Model used for ordinary turns.",
-  smol: "Cheap, fast model for subagent and background work.",
-  slow: "Deep-reasoning model for hard problems.",
-  vision: "Model used when a turn carries images.",
-  plan: "Model that drives plan mode.",
-  designer: "Model used for UI and design work.",
-  commit: "Model that writes commit messages and changelogs.",
-  tiny: "Smallest model, used for classification and routing.",
-  task: "Model subagents spawn with by default.",
-};
-
-export function describeModelRole(role: string): string | undefined {
-  return ROLE_DESCRIPTIONS[role];
-}
-
 function toModelRef(model: Model<Api>, thinkingLevel?: string): ModelRoleModelRef {
   return {
     provider: model.provider,

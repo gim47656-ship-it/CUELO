@@ -20,6 +20,7 @@ import { collectPrefixBreaks, type PrefixBreakExport } from "./prefix-breaks";
 import { emptySkillWindow, skillNamesFromPath, type SkillSessionUsage, type SkillWindowUsage } from "./skill-usage";
 import type { UpkeepEvidence } from "./types";
 import { loadUpkeepReader, readSessionEntries } from "./upkeep-reader";
+import { emptyFirstPass, emptyPlanHolds, FileSignals, isRealRequest, type FirstPassCounts, type PlanHoldCounts } from "./review-signals";
 import type { DeployCutover } from "./deploy";
 
 const DAY_MS = 86_400_000;
@@ -144,6 +145,11 @@ export type WindowCounts = {
   tokens: Record<TokenScope, TokenTally>;
   /** 경과 시간이 기록된 git_finalize·git_integrate 실행(진행 중인 것은 없다) */
   finalizeRuns: FinalizeRun[];
+  /** 완료 시간(ms)을 잰 사용자 요청: 실제 요청(`isRealRequest`, 자동 입력 제외)마다 요청부터 다음 실제 요청 전 마지막 어시스턴트 기록까지. 응답이 없는 요청은 뺀다. */
+  requestMs: number[];
+  /** Terra 1차 검토 호출과 발주 계획 보류의 Simplify 반영(세션 파일을 호출 순서대로 본 추정치) */
+  firstPass: FirstPassCounts;
+  planHolds: PlanHoldCounts;
 };
 
 export type TokenScope = "main" | "child" | "aux";
@@ -272,7 +278,7 @@ function emptyWindow(): WindowCounts {
     deployRewrites: { count: 0, cost: 0 },
     gaps: [], purposes: {}, models: {}, errorsBySignature: {},
     tokens: { main: emptyTally(), child: emptyTally(), aux: emptyTally() },
-    finalizeRuns: [],
+    finalizeRuns: [], requestMs: [], firstPass: emptyFirstPass(), planHolds: emptyPlanHolds(),
   };
 }
 
@@ -895,6 +901,12 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     let previousTurnSkills: [string, 0 | 1][] = [];
     let awaiting: { tool: string; signature: string; excerpt: FailureExcerpt | null }[] = [];
     let turn = 0;
+    let request: { start: number; last: number | null; targets: WindowCounts[] } | null = null;
+    const closeRequest = () => {
+      if (request?.last != null) for (const w of request.targets) w.requestMs.push(Math.max(0, request.last - request.start));
+      request = null;
+    };
+    const signals = new FileSignals();
     // 이 세션에서 직전 압축 뒤 모델에 이미 들어간 주입 메시지(종류와 내용의 지문)와 read 결과(`path` 인자 → 받은 결과 지문들).
     // 본문 대신 SHA-256 지문만 쥐어 긴 세션에서도 기억하는 양이 메시지 수에만 비례한다. `readPaths`는 이 파일의 read 호출 id → `path`다.
     const injectedSeen = new Set<string>();
@@ -1157,6 +1169,11 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         if (m.role === "user" && !childSession && (m.attribution === undefined || m.attribution === "user")) {
           each((w) => w.turns++);
           const text = textOf(m.content);
+          // 사용자 요청 하나의 완료 시간: 이 요청부터 다음 실제 요청(자동 입력 제외) 전 마지막 어시스턴트 기록까지.
+          if (isRealRequest(text)) {
+            closeRequest();
+            request = { start: time, last: null, targets: [...targets] };
+          }
           if (isComplaint(text)) {
             each((w) => w.complaints++);
             note("repeat-complaints", maskSecrets(text).slice(0, 120));
@@ -1165,6 +1182,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         }
 
         if (m.role === "assistant") {
+          if (request) request.last = time;
           if (lastResultAt !== null && typeof m.timestamp === "number") {
             const gap = m.timestamp - lastResultAt;
             if (gap >= 0) {
@@ -1220,6 +1238,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               path, sessionId, turn, at: time,
             });
             pendingArgs.set(block.id, block.arguments);
+            signals.onToolCall(block.name ?? "", block.id, block.arguments, targets);
             if (block.name === "recall" || (block.name === "write" && block.arguments?.path === "xd://recall")) each((w) => w.recallCalls++);
             const sendTo = block.name === "hub" && block.arguments?.op === "send" ? block.arguments.to
               : block.name === "write" && typeof block.arguments?.path === "string" && block.arguments.path.startsWith("agent://") ? block.arguments.path.slice(8) : null;
@@ -1264,6 +1283,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           }
           const call = m.toolCallId ? calls.get(m.toolCallId) : undefined;
           if (!call || !m.toolCallId) continue;
+          if (call.name === "task" && nonSuccess === "refused" && (m.details as { refused?: { by?: unknown } } | undefined)?.refused?.by === "command-guard") signals.onTaskRefused(m.toolCallId, call.targets);
           // 동기로 끝난 게시(백그라운드 작업이면 stage pending이고 결과는 작업 알림으로 따로 센다). 경과는 호출부터 결과까지다.
           // 검토·slop 게이트·매니페스트 확인에서 실행 전에 거절됐거나 끼어들기로 실행하지 않은 호출은 게시 실행이 아니라 뺀다.
           if (call.name === "git_finalize" && m.details?.stage !== "pending" && nonSuccess !== "refused" && nonSuccess !== "scriptError" && time >= call.at) {
@@ -1361,6 +1381,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     }
     // 끝까지(또는 읽기 오류까지) session_exit를 보지 못한 보류 간격은 센다.
     abortedGap?.();
+    closeRequest();
+    await signals.finish(path);
     if (finalizeSeen || untrustedSeen) finalizeTrust.sessions++;
     if (untrustedSeen) finalizeTrust.untrustedSessions++;
   }

@@ -123,7 +123,7 @@ test("a blank model row is dropped while a new valid row round-trips", async () 
   expect(reloaded.providers.hive.models!.map((model) => model.id)).toEqual(["deepseek-x", "deepseek-y"]);
 });
 
-// Each draft makes omp reject the whole file, which would drop every provider and override at runtime.
+// omp skips each draft's invalid entry at load and reports it, so saving it would silently lose that provider or model.
 for (const [label, provider, edit] of [
   ["an empty custom provider draft", "new-provider", (config: ModelsBody) => {
     config.providers["new-provider"] = { api: "openai-completions" };

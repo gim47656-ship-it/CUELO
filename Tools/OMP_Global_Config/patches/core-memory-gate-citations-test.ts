@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mnemopiParentState, settingsLike } from "./core-test-settings";
+import { closeFixtureStores, fixtureStore, loadMnemopiModules } from "./core-test-mnemopi";
 
 function resolveCore(): string {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
@@ -25,8 +26,7 @@ const { mnemopiBackend } = await import(`${CORE}/mnemopi/backend.ts`);
 const { loadMnemopiConfig } = await import(`${CORE}/mnemopi/config.ts`);
 const { Settings } = await import(`${CORE}/config/settings.ts`);
 const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
-await stateMod.loadMnemopi();
-await stateMod.loadMnemopiCore();
+await loadMnemopiModules(join(CORE, ".."));
 const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 
 let pass = 0;
@@ -139,14 +139,19 @@ try {
 		session.getMnemopiSessionState = () => st;
 		stateMod.setMnemopiSessionState(session as never, st);
 		const tool = new LearnTool(session as never);
-		const count = () => Number((st.memory.conn.query("SELECT COUNT(*) n FROM working_memory").get() as { n: number }).n);
+		// Fixture SQL goes to a bank's file: the bank itself before 19.4.8, a main-thread store on it after. A bank never
+		// written to has no rows (before 19.4.8, reading it created an empty one).
+		const retain = st.getScopedRetainTarget(), global = st.getGlobalRetainTarget();
+		const fixture = (target: typeof retain) => fixtureStore(target.memory, target.bank, config.providerOptions);
+		const present = () => [retain, global].filter(target => target.exists?.() !== false);
+		const count = () => retain.exists?.() === false ? 0 : Number((fixture(retain).conn.query("SELECT COUNT(*) n FROM working_memory").get() as { n: number }).n);
 		const attempt = (args: Record<string, unknown>) => tool.execute("cite", args as never).then(
 			result => ({ ok: true as const, text: String(result.content[0]?.text) }),
 			(error: Error) => ({ ok: false as const, text: error.message }),
 		);
 		const metaOf = (id: string) => {
-			for (const memory of [st.memory, st.globalMemory]) {
-				const found = memory.conn.query("SELECT metadata_json FROM working_memory WHERE id = ?").get(id) as { metadata_json: string } | null;
+			for (const target of present()) {
+				const found = fixture(target).conn.query("SELECT metadata_json FROM working_memory WHERE id = ?").get(id) as { metadata_json: string } | null;
 				if (found) return JSON.parse(found.metadata_json);
 			}
 			throw new Error("memory not found: " + id);
@@ -266,10 +271,10 @@ try {
 			check("recall 도구 출력도 같은 근거 후보를 보인다", toolText.includes("근거 후보: doc/history/record.md#배포 검증 절차"), toolText);
 			// 증거 교훈에서 뽑힌 fact 줄도 출처 기억의 citations 를 보인다(fact 는 source_memory_id 만 가진다). 출처 기억이 같이 회상되면 fact 는 코어가 뺀다.
 			const factId = "fact-cite-1";
-			const factRowCols = (st.memory.conn.query("PRAGMA table_info(facts)").all() as Array<{ name: string }>).map(c => c.name);
-			const factRow: Record<string, string | number> = { fact_id: factId, session_id: st.memory.beam.sessionId, subject: "배포검증", predicate: "절차", object: "FACTCITE 배포 검증 헬스 확인 절차는 기록을 따른다", timestamp: new Date().toISOString(), source_msg_id: goodId, confidence: 0.9, created_at: new Date().toISOString(), scope: "session" };
+			const factRowCols = (fixture(retain).conn.query("PRAGMA table_info(facts)").all() as Array<{ name: string }>).map(c => c.name);
+			const factRow: Record<string, string | number> = { fact_id: factId, session_id: fixture(retain).beam.sessionId, subject: "배포검증", predicate: "절차", object: "FACTCITE 배포 검증 헬스 확인 절차는 기록을 따른다", timestamp: new Date().toISOString(), source_msg_id: goodId, confidence: 0.9, created_at: new Date().toISOString(), scope: "session" };
 			const usable = Object.keys(factRow).filter(k => factRowCols.includes(k));
-			st.memory.conn.query(`INSERT INTO facts (${usable.join(",")}) VALUES (${usable.map(() => "?").join(",")})`).run(...usable.map(k => factRow[k] as string | number));
+			fixture(retain).conn.query(`INSERT INTO facts (${usable.join(",")}) VALUES (${usable.map(() => "?").join(",")})`).run(...usable.map(k => factRow[k] as string | number));
 			const factText = st.formatScopedRecallWithIds(await st.recallResultsScoped("FACTCITE"));
 			const factLine = factText.split("\n").find(l => l.includes("FACTCITE")) ?? "";
 			check("fact 줄도 출처 기억의 근거 후보를 보인다", factLine.includes("[facts]") && factLine.includes("근거 후보: doc/history/record.md#배포 검증 절차"), factLine || factText);
@@ -285,7 +290,7 @@ try {
 			writeFileSync(join(project, "secret-heading.md"), `# 제목\n\n## ${synthetic}\n\n본문.\n`);
 			const secretNamed = `note-${synthetic}.md`;
 			writeFileSync(join(project, secretNamed), "# 제목\n\n## 정상 절\n");
-			const dump = () => JSON.stringify([st.memory, st.globalMemory].map(m => [m.conn.query("SELECT * FROM working_memory ORDER BY id").all(), m.conn.query("SELECT * FROM memory_embeddings ORDER BY memory_id").all()]));
+			const dump = () => JSON.stringify([retain, global].map(t => t.exists?.() === false ? [[], []] : [fixture(t).conn.query("SELECT * FROM working_memory ORDER BY id").all(), fixture(t).conn.query("SELECT * FROM memory_embeddings ORDER BY memory_id").all()]));
 			const secretCases: Array<[string, Record<string, unknown>]> = [
 				["존재하는 절 제목이 비밀 형태인 anchor", { path: "secret-heading.md", anchor: synthetic }],
 				["## 접두가 붙은 비밀 형태 anchor", { path: "secret-heading.md", anchor: `## ${synthetic}` }],
@@ -296,8 +301,8 @@ try {
 			const topicCreated = await attempt({ memory: "비밀 citation 시험용 topic", topic: "secret-cite-topic", kind: "evidence", citations: [{ path: record, anchor: "SCOPE" }] });
 			const topicBefore = metaOf(idOf(topicCreated.text));
 			// 유료 임베딩 호출 없이 core-patch-test.ts [25] 와 같은 방식으로 고정 벡터를 직접 넣는다.
-			const vectorOf = (id: string) => JSON.stringify(st.memory.conn.query("SELECT embedding_json, model FROM memory_embeddings WHERE memory_id = ?").get(id));
-			st.memory.conn.query("INSERT OR REPLACE INTO memory_embeddings(memory_id, embedding_json, model) VALUES (?, '[0.25,0.5]', 'fixture-model')").run(idOf(topicCreated.text));
+			const vectorOf = (id: string) => JSON.stringify(fixture(retain).conn.query("SELECT embedding_json, model FROM memory_embeddings WHERE memory_id = ?").get(id));
+			fixture(retain).conn.query("INSERT OR REPLACE INTO memory_embeddings(memory_id, embedding_json, model) VALUES (?, '[0.25,0.5]', 'fixture-model')").run(idOf(topicCreated.text));
 			const seeded = vectorOf(idOf(topicCreated.text));
 			check("시험용 topic 행에 고정 임베딩이 들어 있다", seeded === JSON.stringify({ embedding_json: "[0.25,0.5]", model: "fixture-model" }), seeded);
 			const baseline = dump();
@@ -327,7 +332,7 @@ try {
 			check("링크의 실제 경로가 비밀 형태이면 credential 오류로 거절한다", linkOnly === undefined || (!linkOnly.ok && linkOnly.text.includes("contains a credential")), linkOnly?.text);
 			const headingMiss = await attempt({ memory: "누출 시험", kind: "evidence", citations: [{ path: "secret-heading.md", anchor: "없는 절" }] });
 			check("없는 앵커 오류의 제목 목록에서 비밀 제목은 [REDACTED] 로 보인다", !headingMiss.ok && headingMiss.text.includes("was not found") && headingMiss.text.includes("[REDACTED]"), headingMiss.text);
-			check("거절 뒤 기존 topic 행의 id·revision·metadata·내용이 그대로다", dump() === baseline && JSON.stringify(metaOf(idOf(`id: ${(st.memory.conn.query("SELECT id FROM working_memory WHERE json_extract(metadata_json, '$.topic_key') = 'secret-cite-topic'").get() as { id: string }).id}`))) === JSON.stringify(topicBefore));
+			check("거절 뒤 기존 topic 행의 id·revision·metadata·내용이 그대로다", dump() === baseline && JSON.stringify(metaOf(idOf(`id: ${(fixture(retain).conn.query("SELECT id FROM working_memory WHERE json_extract(metadata_json, '$.topic_key') = 'secret-cite-topic'").get() as { id: string }).id}`))) === JSON.stringify(topicBefore));
 			check("거절 뒤에도 기존 topic 의 임베딩 행(고정 벡터·model)이 그대로다", vectorOf(idOf(topicCreated.text)) === seeded, vectorOf(idOf(topicCreated.text)));
 			const sameBody = await attempt({ memory: "비밀 citation 시험용 topic", topic: "secret-cite-topic", kind: "evidence", citations: [{ path: record, anchor: "배포 검증 절차" }] });
 			check("거절 뒤 본문이 같은 정상 정정은 같은 id 로 citations 만 바꾸고 고정 임베딩을 남긴다",
@@ -338,11 +343,11 @@ try {
 
 			// 원자성: topic 근거를 저장하는 쓰기가 DB 에서 실패하면 본문·임베딩·metadata 어느 것도 바뀌지 않고, 새로 만들다 실패하면 행이 남지 않는다.
 			// 실제 SQLite trigger 의 RAISE(ABORT) 로 실패를 만든다(project·global 대상 각각).
-			for (const [mode, target, extra] of [["project", st.memory, {}], ["global", st.globalMemory, { scope: "global" }]] as Array<[string, typeof st.memory, Record<string, unknown>]>) {
-				const conn = target.conn;
+			for (const [mode, target, extra] of [["project", retain, {}], ["global", global, { scope: "global" }]] as Array<[string, typeof retain, Record<string, unknown>]>) {
 				const topic = `atom-${mode}`;
 				const base = await attempt({ memory: `원자성 본문 ${mode}`, topic, kind: "hypothesis", ...extra });
 				const baseId = idOf(base.text);
+				const conn = fixture(target).conn;
 				conn.query("INSERT OR REPLACE INTO memory_embeddings(memory_id, embedding_json, model) VALUES (?, '[0.75,0.125]', 'fixture-model')").run(baseId);
 				const baseline = dump();
 				const quoted = (name: string) => `'%"${name}"%'`;
@@ -372,7 +377,7 @@ try {
 			}
 		} finally {
 			st.unsubscribe?.();
-			for (const m of new Set([st.memory, st.globalMemory])) (m as { close(): void } | undefined)?.close();
+			for (const m of new Set([st.memory, st.globalMemory])) await (m as { close(): void | Promise<void> } | undefined)?.close();
 		}
 	}
 
@@ -385,6 +390,7 @@ try {
 		check("parameters 에 kind 와 citations 가 있다", json.includes('"kind"') && json.includes('"citations"') && json.includes("evidence"), json.slice(0, 400));
 	}
 } finally {
+	closeFixtureStores();
 	rmSync(root, { recursive: true, force: true });
 }
 

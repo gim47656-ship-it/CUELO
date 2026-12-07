@@ -36,6 +36,10 @@ if (!process.env.OMP_CANCELLED_YIELD_ROOT) {
 const target = process.env.OMP_CORE_PATCH_TARGET;
 if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required; never test the live core");
 const CORE = resolve(target, "src").replace(/\\/g, "/");
+// 19.4.8 (upstream #21685) checks the tool signal before a yield records anything, so a yield finishing after the
+// cancellation is rejected outright and its payload never becomes output. Earlier cores accept it, and the CUELO patch
+// keeps the run failed with the payload as diagnostic output.
+const yieldRejectsAfterAbort = readFileSync(`${CORE}/tools/yield.ts`, "utf8").includes("signal?.throwIfAborted();\n\t\tconst result = this.#submit(params);");
 if (!existsSync(join(CORE, "task/executor.ts"))) throw new Error(`core 사본을 찾지 못했다: ${CORE}`);
 // Module roots are runtime-selected by OMP_CORE_PATCH_TARGET (isolated unpatched/patched copies).
 const { YieldTool } = await import(`${CORE}/tools/yield.ts`);
@@ -113,6 +117,16 @@ class FakeSession {
 		this.turnEnd.resolve();
 	}
 	emit(event: unknown) { for (const l of [...this.listeners]) l(event); }
+	/** Like the agent loop: a tool that throws ends as an error result (from 19.4.8 an aborted yield throws). */
+	async runTool(id: string, args: { data: unknown }) {
+		try {
+			const result = await this.yieldTool.execute(id, args, this.toolSignal.signal);
+			this.emit({ type: "tool_execution_end", toolName: "yield", toolCallId: id, isError: false, args, result });
+		} catch (error) {
+			const result = { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+			this.emit({ type: "tool_execution_end", toolName: "yield", toolCallId: id, isError: true, args, result });
+		}
+	}
 	/** The turn body shared by the follow-up prompt and the IRC wake bracket. */
 	async runYield() {
 		this.emit({ type: "message_start", message: { role: "assistant" } });
@@ -123,13 +137,11 @@ class FakeSession {
 		if (this.second) this.emit({ type: "tool_execution_start", toolName: "yield", toolCallId: "y2", args: { data: second } });
 		this.yieldStarted.resolve();
 		await this.yieldGate.promise;
-		const result = await this.yieldTool.execute("y1", { data }, this.toolSignal.signal);
-		this.emit({ type: "tool_execution_end", toolName: "yield", toolCallId: "y1", isError: false, args: { data }, result });
+		await this.runTool("y1", { data });
 		this.yieldEnded.resolve();
 		if (!this.second) return;
 		await this.secondGate.promise;
-		const late = await this.yieldTool.execute("y2", { data: second }, this.toolSignal.signal);
-		this.emit({ type: "tool_execution_end", toolName: "yield", toolCallId: "y2", isError: false, args: { data: second }, result: late });
+		await this.runTool("y2", { data: second });
 		this.secondEnded.resolve();
 	}
 	async prompt() {
@@ -236,7 +248,11 @@ for (const kind of ["caller", "shutdown", "timeout"] as const) {
 	const late = `LATE-${kind}`;
 	check(`${kind}: cancelled late yield stays aborted with a nonzero exit`, result.aborted === true && result.exitCode !== 0, `aborted=${result.aborted} exit=${result.exitCode} reason=${result.abortReason}`);
 	check(`${kind}: accepted <id>.md and <id>.json are not replaced`, files.md === ORIGINAL_MD && files.json === ORIGINAL_JSON && result.outputPath === undefined, `md=${JSON.stringify(files.md)} json=${JSON.stringify(files.json)} outputPath=${result.outputPath}`);
-	check(`${kind}: late payload and usage stay as diagnostics`, result.output.includes(late) && result.usage?.totalTokens === 18 && result.usage?.cost.total === 0.25, `output=${JSON.stringify(result.output)} usage=${result.usage?.totalTokens}`);
+	check(
+		yieldRejectsAfterAbort ? `${kind}: late payload is rejected before acceptance and usage stays` : `${kind}: late payload and usage stay as diagnostics`,
+		result.output.includes(late) !== yieldRejectsAfterAbort && result.usage?.totalTokens === 18 && result.usage?.cost.total === 0.25,
+		`output=${JSON.stringify(result.output)} usage=${result.usage?.totalTokens}`,
+	);
 }
 for (const kind of ["none", "caller-after-yield", "second-yield-after-cancel"] as const) {
 	const { result, files } = await followUp(kind);

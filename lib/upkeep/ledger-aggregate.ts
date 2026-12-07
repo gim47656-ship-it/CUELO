@@ -70,7 +70,15 @@ export interface ReviewStats {
   reviewers: { count: number; medianMs: number; p90Ms: number } | null;
   /** 2회차 이상이거나 HOLD로 끝난 코드 검토 회차 중 마지막 몇 건(근거 링크용) */
   examples: { label: string; sessionId: string; at: string }[];
+  /** 차단 지적(blocker·major, 참고 표시 제외)의 처리. 지적이 처음 나온 검토의 시각이 기간 안인 것을 세고, 처리는 원장 전체에서 정한다. */
+  blockers: BlockerStats;
 }
+
+/** `rejected` 반려(refuted 또는 검토자 철회), `upheld` 인정(fixed 또는 검토자 확인), `limit` 한계로 둠, `other` preexisting·platform, `open` 처리 기록 없음. */
+export type BlockerOutcomes = { rejected: number; upheld: number; limit: number; other: number; open: number };
+/** 자리는 검토 모델로 가른다(openai-codex/*astra*, anthropic/*opus*). 그 밖의 모델 지적은 `otherSeats` 건수로만 센다. */
+export type BlockerStats = { astra: BlockerOutcomes; opus: BlockerOutcomes; otherSeats: number };
+const emptyOutcomes = (): BlockerOutcomes => ({ rejected: 0, upheld: 0, limit: 0, other: 0, open: 0 });
 
 export type LedgerRange = { from: number; to: number };
 
@@ -97,10 +105,113 @@ export async function collectLedgerRanges(agentDir: string, ranges: readonly Led
       unreadable++;
     }
   }
+  const blockers = blockerTable(rows);
   return Promise.all(ranges.map(async (range) => {
     const result = aggregateRows(rows, unreadable, range.from, range.to);
+    result.review.blockers = countBlockers(blockers, range.from, range.to);
     return { ...result, aggregate: { ...result.aggregate, ownershipOutside: await countOwnershipOutside(agentDir, range.from, range.to) } };
   }));
+}
+
+type BlockerRow = { ts: number; seat: "astra" | "opus" | null; outcome: keyof BlockerOutcomes };
+
+/** 검토 체인의 첫 검토 id: `previousReviewId`(없으면 resolve 행의 `chain` 순서)로 거슬러 올라간다. */
+function chainRoots(rows: readonly Row[]): (reviewId: string) => string {
+  const parent = new Map<string, string>();
+  for (const r of rows) {
+    if (r?.type === "cross-review" && typeof r.reviewId === "string" && typeof r.previousReviewId === "string" && r.previousReviewId) parent.set(r.reviewId, r.previousReviewId);
+  }
+  for (const r of rows) {
+    if (r?.type !== "cross-review-resolve" || !Array.isArray(r.chain)) continue;
+    for (let i = 1; i < r.chain.length; i++) {
+      const id = r.chain[i], before = r.chain[i - 1];
+      if (typeof id === "string" && typeof before === "string" && !parent.has(id)) parent.set(id, before);
+    }
+  }
+  return (reviewId) => {
+    const seen = new Set<string>();
+    let cur = reviewId;
+    while (parent.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = parent.get(cur)!;
+    }
+    return cur;
+  };
+}
+
+const seatOf = (reviewer: unknown): "astra" | "opus" | null =>
+  typeof reviewer !== "string" ? null : /^openai-codex\/.*astra/i.test(reviewer) ? "astra" : /^anthropic\/.*opus/i.test(reviewer) ? "opus" : null;
+
+/** 행의 `advisory`가 가리키는 지적 id. 현재 원장은 지적마다 `advisory: true`를 두고 행 `advisory`는 모델 결과 객체지만, 옛 모양(id 배열·`findings` 배열)도 읽는다. */
+function advisoryIds(row: Row): Set<string> {
+  const a = row.advisory;
+  const list = Array.isArray(a) ? a : a && typeof a === "object" && Array.isArray((a as Row).findings) ? (a as Row).findings as unknown[] : [];
+  const ids = new Set<string>();
+  for (const item of list) {
+    const id = typeof item === "string" ? item : (item as Row | null)?.id;
+    if (typeof id === "string") ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * 원장 전체에서 차단 지적(blocker·major, 참고 표시 제외)마다 최종 처리를 정한다. 키는 체인 첫 검토 id와 지적 id다(`root` 필드는 저장소 경로라 쓰지 않는다).
+ * 처리: 검토자가 철회했거나(probe `withdrawn`) 마지막 resolve가 `refuted`면 반려, `fixed`나 검토자 확인(`confirmed`)이면 인정,
+ * `limit`은 한계, `preexisting`·`platform`은 기타, 기록이 없으면 미처리다. resolve·probe는 기간이 끝난 뒤에도 올 수 있어 기간으로 자르지 않고 센다.
+ */
+function blockerTable(rows: readonly Row[]): BlockerRow[] {
+  const rootOf = chainRoots(rows);
+  type Entry = { ts: number; seat: "astra" | "opus" | null; probe: string | null; status: string | null };
+  const entries = new Map<string, Entry>();
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+    if (r.type === "cross-review" && typeof r.reviewId === "string") {
+      if (seen.has(r.reviewId)) continue;
+      seen.add(r.reviewId);
+      const ts = typeof r.ts === "string" ? Date.parse(r.ts) : NaN;
+      const root = rootOf(r.reviewId);
+      const advisory = advisoryIds(r);
+      if (Number.isFinite(ts)) {
+        for (const f of Array.isArray(r.findings) ? r.findings as Row[] : []) {
+          if (!f || typeof f.id !== "string" || (f.severity !== "blocker" && f.severity !== "major") || f.advisory === true || advisory.has(f.id)) continue;
+          const key = `${root}#${f.id}`;
+          if (!entries.has(key)) entries.set(key, { ts, seat: seatOf(f.reviewer), probe: null, status: null });
+        }
+      }
+      for (const v of Array.isArray(r.verdicts) ? r.verdicts as Row[] : []) {
+        const entry = typeof v?.id === "string" ? entries.get(`${root}#${v.id}`) : undefined;
+        if (entry && (v.verdict === "withdrawn" || v.verdict === "confirmed")) entry.probe = v.verdict;
+      }
+    } else if (r.type === "cross-review-resolve" && Array.isArray(r.resolutions)) {
+      const id = typeof r.reviewId === "string" ? r.reviewId : Array.isArray(r.chain) && typeof r.chain[0] === "string" ? r.chain[0] : null;
+      if (id === null) continue;
+      const root = rootOf(id);
+      for (const s of r.resolutions as Row[]) {
+        const entry = typeof s?.id === "string" ? entries.get(`${root}#${s.id}`) : undefined;
+        if (entry && typeof s.status === "string") entry.status = s.status;
+      }
+    }
+  }
+  return [...entries.values()].map((e) => ({
+    ts: e.ts,
+    seat: e.seat,
+    outcome: e.probe === "withdrawn" || e.status === "refuted" ? "rejected"
+      : e.status === "fixed" || e.probe === "confirmed" ? "upheld"
+      : e.status === "limit" ? "limit"
+      : e.status === "preexisting" || e.status === "platform" ? "other"
+      : "open",
+  }));
+}
+
+function countBlockers(table: readonly BlockerRow[], from: number, to: number): BlockerStats {
+  const stats: BlockerStats = { astra: emptyOutcomes(), opus: emptyOutcomes(), otherSeats: 0 };
+  for (const row of table) {
+    if (row.ts < from || row.ts > to) continue;
+    if (row.seat) stats[row.seat][row.outcome]++;
+    else stats.otherSeats++;
+  }
+  return stats;
 }
 
 function aggregateRows(rows: readonly Row[], unreadable: number, from: number, now: number): { aggregate: LedgerAggregateExport; review: ReviewStats } {
@@ -120,7 +231,7 @@ function aggregateRows(rows: readonly Row[], unreadable: number, from: number, n
   const times = new Map<string, number[]>();
   let superseded = 0;
   let resolves = 0, resolveFailures = 0;
-  const review: ReviewStats = { code: 0, repeat: 0, hold: 0, probe: 0, fixCheck: 0, retry: 0, waivers: 0, reviewers: null, examples: [] };
+  const review: ReviewStats = { code: 0, repeat: 0, hold: 0, probe: 0, fixCheck: 0, retry: 0, waivers: 0, reviewers: null, examples: [], blockers: { astra: emptyOutcomes(), opus: emptyOutcomes(), otherSeats: 0 } };
   const allTimes: number[] = [];
   for (const r of rows) {
     if (!r || typeof r !== "object" || Array.isArray(r)) {

@@ -10,10 +10,10 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 - 공개 npm 설치는 `cuelo harness-diff`·`cuelo harness-update`, 공개 소스 설치는 저장소 루트의 `node install.mjs harness-diff`·`node install.mjs harness-update`를 사용한다. 아래의 `setup.ps1`·`export.ps1`·source manifest 절차는 해당 도우미가 있는 유지보수 사본용이며, 공개본에 없는 파일을 실행하거나 개인 프로필을 복사하지 않는다. 앱 SDK 패치는 별도 설치한 `omp` CLI에 적용되지 않는다.
 
 - 미러(`Tools/OMP_Global_Config`)가 기준이다. Windows 원본 설치의 push/pull은 `setup.ps1`과 `export.ps1`,
-  Linux/WSL 프로필 갱신은 아래 호스트 절차를 쓴다. Linux 소스의 Windows 사본 반영은 `rule://deploy-ops`가 정본이다.
+  Linux 프로필 갱신은 아래 호스트 절차를 쓴다. Linux 소스의 Windows 사본 반영은 `rule://deploy-ops`가 정본이다.
   소스 사본 반영과 설치 프로필, 앱 갱신은 구별한다.
 - 집·사무실 모두 같은 적용 계약을 따른다. 대상 PC에서 최신 미러·`HANDOFF.md`와 실제 런타임을 먼저 대조하고, 실제 OS·`HOME`/`USERPROFILE`·설치 경로·버전·저장소 branch/upstream으로 적용 경로를 정한다. 진행 작업을 보존해 해당 branch를 `git pull --ff-only`로 갱신하며 자동 reset·rebase로 우회하지 않는다. 다른 PC의 경로·PID·세션·과거 `READY`는 대상 PC의 증거가 아니다.
-- Windows 원본 설치에서만 pull 뒤 `setup.ps1`로 managed `rules`를 설치하고 `verify.ps1 -StrictRuntime`으로 확인한다. WSL 단일 CUELO의 프로필 갱신·완료 판정은 아래 WSL 항목을 따른다. 런타임 설치·업그레이드는 필요하고 승인된 경우에만 수행하며, 설정만 바뀌면 지원되는 프로필 갱신을 사용하고 웹을 매번 빌드·설치하지 않는다. 두 절차는 같은 PC에서 겹쳐 돌리지 않는다. 로컬 검사가 PC 부하로 timeout에 걸리면 사용자에게 부하를 낮추거나 부하가 내려가길 기다리라고 요청하지 말고 그 검사의 시간 제한을 올린다(2026-12-05 사용자 결정; 로컬 `bin/ci-local.mjs`는 `CUELO_TEST_DEADLINE_SCALE`=4와 `bun test --timeout=60000`을 쓴다). 단언은 약화하지 않고 시간 제한만 올린다. 자원을 다투지 않는 가벼운 읽기·조회는 그대로 병행한다.
+- Windows 원본 설치에서만 pull 뒤 `setup.ps1`로 managed `rules`를 설치하고 `verify.ps1 -StrictRuntime`으로 확인한다. Linux의 프로필 갱신·완료 판정은 아래 Linux 항목을 따른다. 런타임 설치·업그레이드는 필요하고 승인된 경우에만 수행하며, 설정만 바뀌면 지원되는 프로필 갱신을 사용하고 웹을 매번 빌드·설치하지 않는다. 두 절차는 같은 PC에서 겹쳐 돌리지 않는다. 로컬 검사가 PC 부하로 timeout에 걸리면 사용자에게 부하를 낮추거나 부하가 내려가길 기다리라고 요청하지 말고 그 검사의 시간 제한을 올린다(2026-12-05 사용자 결정; 로컬 `bin/ci-local.mjs`는 `CUELO_TEST_DEADLINE_SCALE`=4와 `bun test --timeout=60000`을 쓴다). 단언은 약화하지 않고 시간 제한만 올린다. 자원을 다투지 않는 가벼운 읽기·조회는 그대로 병행한다.
 - Git Bash나 OMP `bash` tool에서 Windows PowerShell을 호출할 때 `-File .\script.ps1`처럼 역슬래시 상대 경로를 넘기지 않는다. Bash가 `\`를 escape로 소비해 `.script.ps1`로 변형한다. 이 경로에서는 `powershell.exe ... -File ./script.ps1`처럼 `/` 상대 경로를 사용하고, PowerShell 셸 안에서 직접 실행할 때만 `.\script.ps1` 표기를 쓴다. WSL의 `bash`는 진짜 `/bin/bash`라 같은 이유가 그대로 적용되며, 거기서는 Windows 프로그램에 넘기는 경로를 `"$(wslpath -w <파일>)"`로 변환한다(`Tools/CUELO_Setup/wsl/APPEND_SYSTEM.md`).
 - 승인된 일회성 유지보수 스크립트는 지원되는 설치 절차의 파라미터와 전제를 먼저 읽고 그 위에서 조율만 한다. `Stop-KnownCueloProcesses`의 무조건 활성 클라이언트 guard처럼 절차가 이미 강제하는 전제를 빼먹지 않는다. `-NoRelaunch`를 지정하지 않으면 새 런타임 기동과 readiness 판정은 설치 transaction이 소유하므로 wrapper가 재시작·`READY` 판정을 다시 구현하지 않는다. cutover 이후 실패 시의 package/shim 복원은 `-NoRelaunch` 여부와 무관하게 transaction이 시도하고 기록하지만 성공이 보장되지는 않으므로, wrapper가 자체 rollback을 만들지 않고 `rollback-errors.txt`를 포함한 transaction 증거를 읽어 실제 복원 결과를 판정한다. 절차에 없는 단계만 wrapper에 남기고, 실패는 원본 오류 문구와 그 증거를 그대로 보존해 보고한다.
 - `export.ps1`은 미러 파일이나 `config.yml` 키가 사라지는 방향이면 대상을 출력하고 중단한다. 프로필이 미러보다 오래된 경우이므로 `setup.ps1`을 먼저 실행한다. 삭제가 의도된 경우에만 `-Force`를 쓴다.
@@ -38,7 +38,7 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
   자동 재개 결과는 재시작 로그의 `RESUME_SENT`와 `RESUME_FAILED`로 확인하고 재시작 전에 사용자에게 알린다.
 - 집과 사무실은 네이티브 Linux Mint다. 첫 설치는 `Tools/CUELO_Setup/linux/setup.sh`, 갱신은 `wsl/update.sh`를 쓴다.
   Windows 설치와 StrictRuntime 검사를 Linux의 완료 증거로 쓰지 않는다. 실행 명령과 완료 기준은 `rule://deploy-ops`가 정본이다.
-  폰과 클라우드 런타임은 이 규칙에서 확인되지 않았다. WSL 지원은 유지하며 WSL에서만 WSL 전용 규칙을 설치한다.
+  폰과 클라우드 런타임은 이 규칙에서 확인되지 않았다.
 - 웹 런타임에 영향 없는 문구 변경만으로 재시작하지 않는다. 무관한 진행 중 작업이나 인증 상태를 자동 변경하지 않는다.
 
 ## CUELO 화면 검증 경로

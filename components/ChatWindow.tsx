@@ -33,7 +33,7 @@ import { QuestionRail, type RailQuestion } from "./QuestionRail";
 import { CompactionBanner, InterruptedRunNotice } from "./RunStatusBanners";
 import { InlineUtterancesProvider } from "./workspace/InlineUtteranceThread";
 import { useInlineUtterances } from "@/hooks/useInlineUtterances";
-import { resolveAccountFace, useAccountFace } from "@/hooks/useAccountFaces";
+import { useAccountFace } from "@/hooks/useAccountFaces";
 import { useLiveOutputRate } from "@/hooks/useLiveOutputRate";
 import { MAIN_PRESETS } from "@/lib/hanse-resource-client";
 import {

@@ -37,7 +37,3 @@ export function getRelativeFilePath(filePath: string, cwd?: string): string {
   }
   return filePath;
 }
-
-export function joinFilePath(parent: string, child: string): string {
-  return `${normalizeFilePathSlashes(parent).replace(/\/$/, "")}/${child}`;
-}

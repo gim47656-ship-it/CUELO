@@ -4,7 +4,7 @@ description: VM, browser, network, runtime updates or troubleshooting, mounted d
 
 # Runtime: native Linux CUELO
 
-Install this file only as `~/.omp/agent/APPEND_SYSTEM.md` for native Linux (home and office Linux Mint), not WSL. `wsl/update.sh` and `linux/setup.sh` select it by runtime; WSL uses `wsl/APPEND_SYSTEM.md`. Installation/migration status: `Tools/CUELO_Setup/HANDOFF.md`, `Tools/CUELO_Setup/LINUX-SETUP.md`.
+Install this file only as `~/.omp/agent/APPEND_SYSTEM.md` for native Linux (home and office Linux Mint). `wsl/update.sh` and `linux/setup.sh` install it. Installation/migration status: `Tools/CUELO_Setup/HANDOFF.md`, `Tools/CUELO_Setup/LINUX-SETUP.md`.
 
 ## Work on this Linux host
 - CUELO and all tools run here. Use `/bin/bash` and Linux Git, Bun, Node, search, build and test binaries. No Windows interop: do not invoke `wsl.exe`, `powershell.exe`, `cmd.exe`, `*.exe` or `wslpath` here. `git_finalize` uses Linux `pwsh`.
