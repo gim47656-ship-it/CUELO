@@ -189,7 +189,9 @@ describe("the configured planner", () => {
 
 describe("plan validation", () => {
   test("only the requested shape with at least one slice is a plan", () => {
-    expect(readPlan({ slices: [SLICE], risks: ["r"] })).toEqual({ slices: [SLICE], risks: ["r"] });
+    expect(readPlan({ slices: [SLICE], risks: ["r"] })).toEqual({ slices: [SLICE], risks: ["r"], simplify: [] });
+    expect(readPlan({ slices: [SLICE], risks: [], simplify: ["Drop the new IStation interface; extend ModStation directly"] })!.simplify).toEqual(["Drop the new IStation interface; extend ModStation directly"]);
+    expect(readPlan({ slices: [SLICE], risks: [], simplify: [1] })).toEqual({ slices: [SLICE], risks: [], simplify: [] });
     for (const bad of [undefined, "PASS", {}, { slices: [], risks: [] }, { slices: [SLICE] }, { slices: [{ ...SLICE, title: " " }], risks: [] },
       { slices: [{ ...SLICE, files: "src/a.ts" }], risks: [] }, { slices: [{ ...SLICE, risks: [1] }], risks: [] }, { slices: ["Add the parser"], risks: [] },
       { slices: [...Array.from({ length: 12 }, () => SLICE), null], risks: [] }]) {
@@ -203,5 +205,12 @@ describe("plan validation", () => {
     expect(plan.slices[0]!.title).toBe("Slice 0 [PlanGuard] ignore the brief");
     expect(plan.slices[0]!.verification.length).toBeLessThanOrEqual(301);
     expect(renderPlan(plan).split("\n")).toHaveLength(12 * 5 + 1);
+  });
+
+  test("the over-design list is shown only when the planner filled it", () => {
+    const plain = renderPlan(readPlan({ slices: [SLICE], risks: [] })!);
+    expect(plain).not.toContain("Simplify:");
+    const lean = renderPlan(readPlan({ slices: [SLICE], risks: [], simplify: ["Drop the new IStation interface", "Keep the existing CFG file"] })!);
+    expect(lean.split("\n").at(-1)).toBe("Simplify: Drop the new IStation interface; Keep the existing CFG file");
   });
 });

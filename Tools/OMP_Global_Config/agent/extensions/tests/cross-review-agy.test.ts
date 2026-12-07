@@ -144,6 +144,22 @@ describe("the OpenAI review seat judged by agy first", () => {
     expect(f.calls).toEqual([]);
   });
 
+  test("agy's blocking-evidence fields reach the narrowing: a general defect is advisory, a regression with its failure chain blocks", async () => {
+    const chain = { trigger: "a caller reads a", impact: "the caller gets 1 instead of 2", proof: "cited-line" };
+    script({ findings: [
+      { severity: "major", basis: "defect", file: "a.ts", line: 1, claim: "a is an odd name", why: "taste", ...chain },
+      { severity: "major", basis: "regression", file: "a.ts", line: 1, claim: "a changed from 2 to 1", why: "`export const a = 1;`", ...chain },
+    ], summary: "two" });
+    const f = fixture();
+    const result = await f.review();
+    expect(result.parts).toMatchObject([{ model: AGY, status: "ok" }]);
+    expect(result.findings).toMatchObject([{ id: "R1-OAI-1", basis: "defect", notBlocking: "general-defect" }, { id: "R1-OAI-2", basis: "regression", trigger: chain.trigger, impact: chain.impact }]);
+    expect(result.findings[1]).not.toHaveProperty("notBlocking");
+    expect(result.action).toBe("FIX");
+    expect(await f.resolve(result.reviewId)).toMatchObject({ pass: false, open: ["R1-OAI-2"] });
+    expect(f.calls).toEqual([]);
+  });
+
   test("reviewing this module's own source and test, which quote the omp identity line, is answered by agy", async () => {
     const sentence = "You are omp's trusted coding assistant";
     const mask = ["⟦omp", "identity", "sentence⟧"].join("-");
@@ -182,6 +198,7 @@ describe("the OpenAI review seat judged by agy first", () => {
     ["a verdict item the parser would silently drop", { findings: [], summary: "s", verdicts: [{ id: "R1-OAI-1", verdict: "maybe", why: "?" }] }, "invalid"],
     ["verdicts given as one object instead of an array", { findings: [], summary: "s", verdicts: { id: "R1-OAI-1", verdict: "confirmed", why: "reproduced" } }, "invalid"],
     ["a probe the parser would silently drop", { findings: [{ severity: "major", file: "a.ts", claim: "x", why: "y", probe: { steps: "run" } }], summary: "s" }, "invalid"],
+    ["a basis the parser would silently drop", { findings: [{ severity: "major", basis: "style", file: "a.ts", line: 1, claim: "x", why: "y", trigger: "t", impact: "i" }], summary: "s" }, "invalid"],
     ["free text without structured_output", "none", "schema"],
   ] as const)("%s is not a review: the existing reviewer answers", async (_name, step, kind) => {
     script(step);
@@ -382,12 +399,16 @@ describe("modelRoles.crossReviewOpenAIAgy selects the seat", () => {
     for (const malformed of ["agy/", "agy/a/b", "agy/ spaced", "agy/-leading"]) expect(await seatFor({ crossReviewOpenAIAgy: malformed, agyAccount: ACCOUNT }), malformed).toBeUndefined();
   });
 
-  test("the schema allows every value the reviewer instructions ask for", () => {
-    const item = (REVIEW_ANSWER_SCHEMA as { properties: { findings: { items: { properties: Record<string, { enum?: string[] }> } } } }).properties.findings.items.properties;
+  test("the schema allows every value the reviewer instructions ask for and requires the finding's basis", () => {
+    const findings = (REVIEW_ANSWER_SCHEMA as { properties: { findings: { items: { properties: Record<string, { enum?: string[]; type?: string }>; required: string[] } } } }).properties.findings.items;
+    const item = findings.properties;
     expect(item.origin!.enum).toEqual(["change", "pre-existing"]);
     expect(item.severity!.enum).toEqual(["blocker", "major", "minor"]);
     expect(item.proof!.enum).toEqual(["cited-line", "reasoned", "needs-run"]);
     expect(item.kind!.enum).toEqual(["defect", "evidence", "style"]);
+    expect(item.basis!.enum).toEqual(["request", "regression", "safety", "defect"]);
+    for (const field of ["trigger", "impact", "criterion", "symbol"]) expect(item[field], field).toEqual({ type: "string" });
+    expect(findings.required).toContain("basis");
   });
 
   test("slop_check is not routed through the review seat: with only the review role set it never starts agy", async () => {

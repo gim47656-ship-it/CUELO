@@ -7,9 +7,10 @@ description: Before cross_review.
 ## 역할과 무엇이 통과를 막는가 (2026-12-07)
 
 교차검수는 독립적인 게시 차단 검증이다. 일반 결함 탐색은 여기서 하지 않는다.
-- Terra: 아래 「1차 검토」의 기존 한 번 자문에서 일반 결함 후보만 낸다. 필수 호출이나 재시도는 없다.
-- Main: 사용자 원문에서 필수 수용 조건을 정해 `acceptance`에 적고, 결함 후보는 실제 실행이나 시험으로 확인한 것만 고치게 하며 최종 resolve를 책임진다.
-- 교차검수 reviewer: 아래 셋만 blocker/major로 낸다. 각 지적은 `basis`, 실패 조건(`trigger`), 이번 변경이 그렇게 만드는 이유(`why`, 바뀐 코드 인용), 사용자나 호출자 영향(`impact`), 검토 파일의 `file`과 `line`을 갖는다.
+- Terra: 아래 「1차 검토」의 기존 한 번 자문에서 계산, 조건문, 예외 처리, 상태 처리, 데이터 누락의 결함 후보만 낸다. 설계 취향, 리팩터링, 확장성, 추측성 위험은 내지 않고 후보마다 실패 조건과 바뀐 코드 위치를 댄다. 필수 호출이나 재시도는 없다.
+- Neon: 교차검수에 참여하지 않는다(2026-12-07 사용자 결정 「교차검수모델을 아스트라 / 오퍼스로 하긴해아할듯」). 신규 설계나 구조 변경 작업은 maker 발주 때 이미 도는 발주 전 플래너가 과설계 후보(`Simplify`)를 같은 답에 낸다(`rule://task-guard`). 따로 부르는 상시 단계는 없고 일반 결함은 다시 보지 않는다.
+- Main: 작업 시작 때 사용자 원문에서 필수 수용 조건, 유지할 기존 동작, 검수 제외 범위를 정해 `acceptance`에 적는다. 업무별 핵심 불변식(PLC 주소·신호 순서, 측정 단위·환산, 판정 기준, 저장 형식 등)은 프로젝트 AGENTS.md와 실제 코드에서 가져온다. Terra·Neon 후보는 사용자 요구와 실행 근거에 대조해 확인된 것만 고치게 하고, 근거가 없거나 범위 밖인 후보는 버린다. 이미 검증한 내용은 다시 검수하지 않으며 최종 resolve를 책임진다.
+- 교차검수 reviewer(OpenAI 자리 Astra, Anthropic 자리 Opus): 아래 셋만 blocker/major로 낸다. 각 지적은 `basis`, 실패 조건(`trigger`), 이번 변경이 그렇게 만드는 이유(`why`, 바뀐 코드 인용), 사용자나 호출자 영향(`impact`), 검토 파일의 `file`과 `line`을 갖는다.
   1. `request`: 명시된 사용자 요청이나 수용 조건의 누락(실패 경로 포함).
   2. `regression`: 이번 변경이 실제 호출자, API, 저장 데이터, 상태가 기대던 계약을 깨는 것.
   3. `safety`: 데이터 손실, 잘못된 대상 변경, 권한이나 신뢰 경계 위반(인증 우회, 비밀 노출), 오류, 시간 초과, 해석 불가 입력을 성공으로 처리하는 것.
@@ -24,7 +25,7 @@ description: Before cross_review.
 
 - authors는 코드를 쓴 모델 selector다. Anthropic·DeepSeek 저자는 OpenAI 자리 `crossReviewOpenAI`, 그 밖은 Anthropic 자리 `crossReviewAnthropic`이 검토한다(2026-11-08). 두 계열에 걸치면 둘 다 돈다. Main은 "main"을 쓸 수 있고, subagent는 자기 모델 selector를 준다. 새 라운드는 필수 자리만 부른다(2026-11-21, 옛 R*-ADV-*·R*-GGL-* 지적은 resolve에서 닫는다).
 - `previousReviewId`를 주는 코드 검토는 직전 코드 검토 뒤 delta만 보며 바뀐 것이 없으면 거절한다. files와 acceptance를 생략하면 체인이 본 파일과 가장 늦은 acceptance를 이어받는다(carriedOver).
-- `modelRoles.crossReviewOpenAIAgy`가 `agy/<model>`이면 OpenAI 자리의 각 호출을 agy headless가 먼저 답하고, 쓸 수 없거나 답이 검증되지 않으면 `crossReviewOpenAI`가 같은 호출을 답한다(2026-12-05). 결과와 원장 `parts[].model`이 실제로 답한 엔진이고 대체에는 `fallback{model, kind}`가 붙는다. 지적은 엔진이 아니라 자리(R*-OAI-*)에 속한다. agy 미설치나 실패는 대체 경로 문제이지 수렴 규칙의 문제가 아니다.
+- `modelRoles.crossReviewOpenAIAgy`가 `agy/<model>`이면 OpenAI 자리의 각 호출을 agy headless가 먼저 답하고, 쓸 수 없거나 답이 검증되지 않으면 `crossReviewOpenAI`가 같은 호출을 답한다(2026-12-05). 결과와 원장 `parts[].model`이 실제로 답한 엔진이고 대체에는 `fallback{model, kind}`가 붙는다. 지적은 엔진이 아니라 자리(R*-OAI-*)에 속한다. 2026-12-07 사용자 결정으로 기본 설정에서 이 줄을 뺐다. agy 답 schema는 근거 칸(`basis`, `trigger`, `impact`, `criterion`, `symbol`)을 싣고 `basis`를 요구하며, 판독기가 버릴 `basis` 값은 해석 불가로 보고 기존 자리가 답한다. 이 칸이 빠졌던 동안(12-07 정책 변경 뒤) 이 자리가 낸 major 2건은 모두 basis 없이 옛 기준으로 막혔다.
 - files는 cwd 기준 상대 경로다. 변경이 한 호출 상한(300KB)을 넘으면 파일·hunk 단위로 자리마다 최대 16번 나눠 같은 라운드로 심사하고(batches), 그래도 모자라면 보내지 않고 거절한다. `base`(1회차 전용)는 HEAD 또는 그 조상 커밋이며 커밋된 변경을 보일 때 쓴다(대상의 작업 트리가 HEAD와 같아야 한다).
 - inputs(최대 10개)는 변경이 지켜야 할 명세·계약·호출자이며 통과에 묶인다(바뀌면 다시 검토). references(최대 10개)는 맥락뿐이다. 둘 다 파일당 200KiB, inputs 우선 합계 200KiB다. 비밀 경로, gitignore, 심볼릭 링크, 바이너리는 빠지고 skipped에 이유가 나온다. 이 경로 확인은 Linux의 /proc/self/fd에 기대므로 다른 OS에서는 읽지 않는다. 검사를 맞추려고 바꿀 시험은 `files`에 넣는다.
 - 첫 라운드는 사용자 메시지(최초 요청 보존, 최근 우선, 32KiB, 비밀 가림)를 USER REQUEST로, 대상 파일을 부르거나 검사인 bash·eval 실행 최신 10건(24KiB)을 OBSERVED RUNS로 싣는다(2026-11-24, 11-25). acceptance가 경로로 부른 미커밋 변경은 맥락으로만 싣는다. 신고 증상 재현은 그 명령을 `checks`에 넣어 한다(2026-11-23).
@@ -61,11 +62,12 @@ description: Before cross_review.
 - 같은 세션의 열린 체인과 파일이 겹치는 새 1회차는 거절되고 거절문이 그 체인과 돌릴 검사를 알린다. 닫을 수 없을 때만 `supersedes[{reviewId, reason}]`로 새 체인을 연다(2026-12-01). 같은 세션·cwd에서 같은 파일 묶음이나 `supersedes` 하나로 이어 연 체인은 앞 체인의 사본과 현재 코드의 차이만 보이고 열린 지적을 R0 ID로 이어받는다. 사본, 입력, 참고, 기준, 검사, 정책, 모델 중 확인할 수 없거나 바뀐 것이 있으면 전체를 다시 본다(2026-12-02, 12-05).
 - 사용자 승인 예외(waiver)로 게시한 경로의 체인은 끝난 것으로 본다. 작업 단위의 PASS나 waiver는 같은 저장소(git 공통 디렉터리)의 같은 경로만 닫는다. waiver는 확인 창 없이 사유가 원장에 남는다(2026-12-05).
 
-## 1차 검토 (Terra 시범, 2026-12-06)
+## 1차 검토 (Terra, 2026-12-06 시범, 12-07 범위 조정)
 
-- 코드 체인의 1회차 review 직전에 저자는 같은 diff를 Terra에 한 번 보인다: `consult --model openai-codex/gpt-6.1-terra --question "First-pass review of this diff: report only real blocker/major defects (wrong result, crash, data loss, broken acceptance or caller contract) with file and why; say NONE if nothing" --context "$(git diff -- <files>)"`. diff가 32KiB를 넘거나 커밋된 변경뿐이면 건너뛴다.
+- 코드 체인의 1회차 review 직전에 저자는 같은 diff를 Terra에 한 번 보인다: `consult --model openai-codex/gpt-6.1-terra --question "First-pass review of this diff: report only real defects in calculations, conditions, exception handling, state handling or dropped data that make the changed code give a wrong result, crash or lose data. For each give file:line, the concrete input or state that triggers it, and the changed code. Report only what the diff itself shows: leave out anything that needs assumptions the diff does not support, and leave out design, refactoring, extensibility and speculative risk. Say NONE if nothing." --context "$(git diff -- <files>)"`. diff가 32KiB를 넘거나 커밋된 변경뿐이면 건너뛴다.
 - 답은 결함 후보다. Main이 실행이나 시험으로 확인한 결함만 고친 뒤 review를 부르고, 확인되지 않는 지적은 버린다. 이 단계는 review·resolve·게이트를 대신하지 않고 두 번 돌리지 않는다.
 - 근거(`doc/history/2026/12/06-first-pass-review`): 과거 1회차에서 고쳐진 blocker/major 102건을 다시 보인 실측에서 Terra가 22건(검토 31건 중 14건에서 하나 이상)을 잡았고 통과 건 15건 중 2건에만 지적을 냈다. Haiku 5.5는 비슷하게 잡았지만 통과 건 13건 중 10건에 헛지적을 냈다.
+- 12-07 범위 조정 근거(`doc/history/2026/12/07-review-role-scope`): 산업 자동화 저장소의 과거 1회차 85건(고쳐진 결함 102건, 통과 35건)에 두 번씩 돌린 평균으로, 위 질문은 예전 질문보다 결함을 11건에서 17건, 결함을 모두 잡은 검토를 0.5건에서 4.5건으로 늘렸다. 잘못된 지적은 14건에서 21.5건(지적의 42%에서 45%, 예전 질문 두 번의 차이 31~51% 안)이고 모든 지적이 코드 위치를 댔다. 범위만 나열하고 엄격함을 뺀 질문은 결함 26.5건을 잡았지만 잘못된 지적이 47.5건(56%)이라 채택하지 않았다.
 
 ## 게시 게이트
 

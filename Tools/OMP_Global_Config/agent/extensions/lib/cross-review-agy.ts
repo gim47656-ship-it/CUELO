@@ -27,7 +27,11 @@ export type AgyReviewLimits = { readonly [K in keyof typeof AGY_REVIEW_LIMITS]: 
 const MAX_DETAIL_CHARS = 200;
 
 const STRING = { type: "string" };
-/** parseReviewerOutput이 읽는 모양 그대로다. 로컬 검증은 이 schema와 무관하게 판독기가 한다. */
+/**
+ * parseReviewerOutput이 읽는 모양 그대로다. 로컬 검증은 이 schema와 무관하게 판독기가 한다.
+ * 2026-12-07: 차단 근거 칸(basis, trigger, impact, criterion, symbol)을 넣었다. 빠지면 구조화 출력이 칸을 떨어뜨려 narrowFinding이 새 답을
+ * 옛 기준으로 판정했다(정책 변경 뒤 이 자리가 낸 major 2건 모두 basis 없음).
+ */
 export const REVIEW_ANSWER_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
@@ -42,8 +46,10 @@ export const REVIEW_ANSWER_SCHEMA: Record<string, unknown> = {
           proof: { type: "string", enum: ["cited-line", "reasoned", "needs-run"] },
           probe: { type: "object", properties: { steps: STRING, expectIfReal: STRING, expectIfNot: STRING }, required: ["steps", "expectIfReal"] },
           origin: { type: "string", enum: ["change", "pre-existing"] },
+          basis: { type: "string", enum: ["request", "regression", "safety", "defect"] },
+          trigger: STRING, impact: STRING, criterion: STRING, symbol: STRING,
         },
-        required: ["severity", "file", "claim", "why"],
+        required: ["severity", "basis", "file", "claim", "why"],
       },
     },
     verdicts: {
@@ -75,7 +81,7 @@ export interface AgyReviewSeat {
   complete(prompt: string, signal: AbortSignal, deadline: number | undefined, existing: () => Promise<ReviewerCompletion>, effort?: string): Promise<ReviewerCompletion>;
 }
 
-/** agy의 구조화 답이 reviewer 답으로 그대로 읽히는가. 판독기가 조용히 버리는 항목(verdict, probe, proof)이 하나라도 있으면 아니다. */
+/** agy의 구조화 답이 reviewer 답으로 그대로 읽히는가. 판독기가 조용히 버리는 항목(verdict, probe, proof, basis)이 하나라도 있으면 아니다. */
 function unreadable(json: unknown, text: string): string | undefined {
   const parsed = parseReviewerOutput(text);
   if (!parsed.ok) return "the structured answer is not a reviewer answer";
@@ -86,6 +92,7 @@ function unreadable(json: unknown, text: string): string | undefined {
     const given = raw.findings[index]!;
     if (given.probe !== undefined && !finding.probe) return "a finding's probe is malformed";
     if (given.proof !== undefined && !finding.proof) return "a finding's proof level is unknown";
+    if (given.basis !== undefined && !finding.basis) return "a finding's basis is unknown";
   }
 }
 
