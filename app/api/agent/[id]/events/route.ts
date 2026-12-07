@@ -66,6 +66,10 @@ export async function GET(
   // 일회성 진단에서만 시각을 전송한다. 서버 구간과 브라우저 시계는 직접 빼지 않는다.
   const includeTiming = new URL(req.url).searchParams.get("timing") === "1";
   const entriesOnly = new URL(req.url).searchParams.get("entries") === "1";
+  // A client that left during the session start above never fires `abort` on a listener added
+  // now, so its subscription would keep the session alive and buffer events nobody reads.
+  if (req.signal?.aborted) return new Response(null, { status: 204 });
+  let cleanup: (closeController?: boolean) => void = () => {};
   const stream = new ReadableStream({
     start(controller) {
       const encoder = new TextEncoder();
@@ -162,17 +166,24 @@ export async function GET(
         }
       }, 2_000);
 
-      // Cleanup when client disconnects
-      const cleanup = () => {
+      // Cleanup when client disconnects; abort and cancel both fire, so run it once. A cancelled
+      // stream is already closed, so only the abort path closes the controller.
+      let closed = false;
+      cleanup = (closeController = true) => {
+        if (closed) return;
+        closed = true;
         clearInterval(heartbeat);
         clearInterval(maintenanceHeartbeat);
         coalescer.close();
         unsubscribe();
-        controller.close();
+        if (closeController) controller.close();
       };
 
       // Detect client disconnect via abort signal
-      req.signal?.addEventListener("abort", cleanup);
+      req.signal?.addEventListener("abort", () => cleanup());
+    },
+    cancel() {
+      cleanup(false);
     },
   });
 
