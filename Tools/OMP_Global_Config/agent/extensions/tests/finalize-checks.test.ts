@@ -215,9 +215,12 @@ test("cleans up the candidate after abort and retains the check's log", async ()
 
 // Checks that meet through marker files in a shared directory: `meet` writes the marker `me` (the run id and pid), then on
 // marker `wait` writes `src/main.txt` when told to, marks `<me>-done` and exits with `code`; `hold` never exits by itself.
+// The marker is renamed into place so a watcher that reacts to its existence never reads it half written (CI 12-07:
+// an abort landed between create and write and left an empty marker).
 const meeting = `const fs = require('node:fs'), path = require('node:path');
 const [dir, me, wait, code, write] = process.argv.slice(1);
-fs.writeFileSync(path.join(dir, me), JSON.stringify([process.env.OMP_FINALIZE_RUN_ID, process.pid]));
+fs.writeFileSync(path.join(dir, me + '.partial'), JSON.stringify([process.env.OMP_FINALIZE_RUN_ID, process.pid]));
+fs.renameSync(path.join(dir, me + '.partial'), path.join(dir, me));
 if (wait === 'hold') setInterval(() => {}, 60_000);
 else {
   let done = false;

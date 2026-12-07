@@ -75,6 +75,9 @@ describe("publicationNote", () => {
     expect(note).toContain("Linux 배포를 막지 않고");
     expect(note).toContain("실패한 darwin 잡은 보고한다");
     expect(note.indexOf("즉시")).toBeLessThan(note.indexOf("성공한 뒤에만"));
+    // 2026-12-07 사무실: 제목으로 공개 CI를 찾다 실패를 놓쳤다. 게시 로그의 공개 커밋으로 찾게 한다.
+    expect(note).toContain("grep -m1 -oE 'PUBLIC_COMMIT=[^[:space:]]+'");
+    expect(note).toContain("--workflow CI --commit <sha>");
   });
 
   test("origin이 GitHub이면 조회 명령에 비공개 저장소를 -R로 적는다", async () => {
