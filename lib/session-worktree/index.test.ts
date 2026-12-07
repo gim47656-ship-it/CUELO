@@ -506,3 +506,22 @@ describe("prepare:worktree convention on selection", () => {
     expect((await selectSessionWorktree(f.main, host, { autoWorktree: true, agentDir: p.agentDir })).created).toBeDefined();
   });
 });
+
+describe("sparse session checkout", () => {
+  test("checks out only the session folder and root files, keeps the main checkout full, and sweeps clean", async () => {
+    const f = fixture();
+    mkdirSync(join(f.main, "2026 KYS", "SJF"), { recursive: true }); mkdirSync(join(f.main, "2012"));
+    writeFileSync(join(f.main, "2026 KYS", "SJF", "a.vb"), "a\n"); writeFileSync(join(f.main, "2012", "old.vb"), "old\n");
+    git(f.main, "add", "."); git(f.main, "commit", "-qm", "folders");
+    const tree = await addWorktree(f.main, "wt/s-20261207-0000abcd", "2026 KYS/SJF");
+    expect(readFileSync(join(tree.path, "2026 KYS", "SJF", "a.vb"), "utf8")).toBe("a\n");
+    expect(existsSync(join(tree.path, "base.txt"))).toBe(true);
+    expect(existsSync(join(tree.path, "2012"))).toBe(false);
+    expect(git(tree.path, "status", "--porcelain", "--untracked-files=all")).toBe("");
+    expect(existsSync(join(f.main, "2012", "old.vb"))).toBe(true);
+    const head = git(tree.path, "rev-parse", "HEAD");
+    for (const [key, value] of [["base", head], ["path", tree.path], ["target", "main"]]) git(f.main, "config", `branch.wt/s-20261207-0000abcd.cuelo-${key}`, value);
+    expect((await sweepSessionWorktrees(f.main, f.host)).find((r) => r.path === tree.path)?.removed).toBe(true);
+    expect(existsSync(tree.path)).toBe(false);
+  });
+});

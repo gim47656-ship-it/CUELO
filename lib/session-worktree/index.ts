@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, userInfo } from "node:os";
 import { promisify } from "node:util";
@@ -120,6 +120,19 @@ function pathIsMissing(path: string): boolean {
   }
 }
 
+/** Repositories at or above this many tracked files get a session-folder-only checkout. */
+const SPARSE_MIN_FILES = 50_000;
+/** Entry count from the main index header (`DIRC`, version, count); 0 when unreadable. */
+function trackedFileCount(common: string): number {
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(common, "index"), "r");
+    const header = Buffer.alloc(12);
+    return readSync(fd, header, 0, 12, 0) === 12 && header.toString("latin1", 0, 4) === "DIRC" ? header.readUInt32BE(8) : 0;
+  } catch { return 0; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
 /** Caller holds the repository lock; reserve runtime use before repairing Git's registration. */
 async function clearMissingRegistration(root: string, tree: WorktreeInfo, host: WorktreeHost) {
   if (tree.isMain || !tree.branch || !autoBranch.test(tree.branch)
@@ -181,6 +194,9 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
   const issue = parseIssue(options.issue, origin);
   if (!issue && options.autoWorktree !== true && !checkoutIsBusy(repo.top, host.live())) return { cwd };
   const subdirectory = relative(repo.top, canonical(cwd));
+  // A session opened in a subfolder of a huge repository only checks out that folder and the root files.
+  const sparse = subdirectory && !subdirectory.startsWith("-") && trackedFileCount(repo.common) >= SPARSE_MIN_FILES
+    ? subdirectory.split(sep).join("/") : undefined;
   const inRequestedDirectory = (selected: Selection): Selection => {
     if (!subdirectory) return selected;
     const nested = join(selected.cwd, subdirectory);
@@ -227,7 +243,7 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
   while (await optionalGit(repo.main, ["show-ref", "--verify", `refs/heads/${branch}`])) {
     // A branch without a checkout can be reused for an issue, but never adopted as auto-owned.
     if (issue && !existing && branch === `wt/issue-${issue}`) {
-      const tree = await addWorktree(repo.main, branch);
+      const tree = await addWorktree(repo.main, branch, sparse);
       return finishSelection({ cwd: tree.path, worktree: { branch, base: "existing branch", fallback: false } }, true);
     }
     branch = issue ? `wt/issue-${issue}-${short()}` : `wt/s-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${short()}`;
@@ -238,7 +254,7 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
   const created = { root: repo.main, branch, path, base: base.base,
     baseRef: base.fallback ? `refs/heads/${base.target}` : `refs/remotes/origin/${base.target}`, pathWasAbsent: !existsSync(path) };
   try {
-    const tree = await addWorktree(repo.main, branch);
+    const tree = await addWorktree(repo.main, branch, sparse);
     await git(repo.main, ["config", configKey(branch, "base"), base.base]);
     await git(repo.main, ["config", configKey(branch, "base-ref"), created.baseRef]);
     await git(repo.main, ["config", configKey(branch, "path"), tree.path]);

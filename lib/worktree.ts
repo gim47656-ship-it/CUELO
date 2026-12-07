@@ -246,7 +246,11 @@ function sanitizeBranchForDir(branch: string): string {
   return branch.replace(/[\/\\:*?"<>|\s]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-export async function addWorktree(cwd: string, branch: string): Promise<{ path: string; branch: string }> {
+/**
+ * `sparse`를 주면 그 하위 폴더(저장소 기준 `/` 경로)와 루트 파일만 풀어 둔다(cone 모드). 파일 22만 개·18 GB인 저장소에서
+ * 하위 폴더 세션 하나를 열 때마다 전체를 풀던 일(2026-12-07 클라우드에서 3분 넘게 걸림)을 막는다.
+ */
+export async function addWorktree(cwd: string, branch: string, sparse?: string): Promise<{ path: string; branch: string }> {
   const trimmed = branch.trim();
   if (!trimmed) throw new Error("Branch name is required");
 
@@ -277,14 +281,25 @@ export async function addWorktree(cwd: string, branch: string): Promise<{ path: 
     }
   }
 
+  const checkout = sparse ? ["--no-checkout"] : [];
   try {
     if (branchExists) {
-      await git(repoRoot, ["worktree", "add", "--", worktreePath, trimmed], undefined, WORKTREE_WRITE_TIMEOUT_MS);
+      await git(repoRoot, ["worktree", "add", ...checkout, "--", worktreePath, trimmed], undefined, WORKTREE_WRITE_TIMEOUT_MS);
     } else {
-      await git(repoRoot, ["worktree", "add", "-b", trimmed, "--", worktreePath], undefined, WORKTREE_WRITE_TIMEOUT_MS);
+      await git(repoRoot, ["worktree", "add", ...checkout, "-b", trimmed, "--", worktreePath], undefined, WORKTREE_WRITE_TIMEOUT_MS);
     }
   } catch (error) {
     throw new Error(extractGitError(error));
+  }
+  if (sparse) {
+    try {
+      // Git keeps the patterns per worktree (extensions.worktreeConfig), so the main checkout stays full.
+      await git(worktreePath, ["sparse-checkout", "set", "--cone", sparse]);
+      await git(worktreePath, ["checkout"], undefined, WORKTREE_WRITE_TIMEOUT_MS);
+    } catch (error) {
+      await git(repoRoot, ["worktree", "remove", "--force", worktreePath], undefined, WORKTREE_WRITE_TIMEOUT_MS).catch(() => {});
+      throw new Error(extractGitError(error));
+    }
   }
 
   allowFileRoot(worktreePath);
