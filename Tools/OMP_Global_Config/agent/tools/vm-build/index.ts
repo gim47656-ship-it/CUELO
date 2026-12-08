@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildOnVm, clampCpu, type BuildAction, type BuildEngine, type VmBuildOptions, type VmBuildRun } from "./build";
 import { cancellable, Cancelled, runProcess, type Runner } from "./remote";
 import { appendVmBuildRecord, vmBuildLedgerPath, type VmBuildRecord } from "./ledger";
-import { Blocked, blocked, findMapping, linuxGit, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig, type VmStatus, vmStatus } from "./sync";
+import { Blocked, blocked, excludePathspecs, findMapping, linuxGit, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig, type VmStatus, vmStatus } from "./sync";
 
 /**
  * Linux 정본 저장소를 SSH로 연결된 Windows VM 사본에 한 방향으로 반영하고, 원하면 그 사본에서 빌드·테스트한다.
@@ -67,8 +67,15 @@ export function parseConfig(text: string, source: string): VmBuildConfig {
   for (const item of config.repos) {
     if (typeof item?.linux !== "string" || !item.linux.startsWith("/")) blocked(`repos.linux는 절대 경로여야 한다(${source})`);
     if (typeof item?.vm !== "string" || !/^[A-Za-z]:\\[^"*?<>|]+$/.test(item.vm)) blocked(`repos.vm은 드라이브 Windows 경로여야 한다(${source}): ${item?.vm}`);
+    if (item.ignoreDirty !== undefined && (!Array.isArray(item.ignoreDirty)
+      || item.ignoreDirty.some((path) => typeof path !== "string" || !/^[^/:!\\]/.test(path) || /\\|(^|\/)\.\.(\/|$)/.test(path)))) {
+      blocked(`repos.ignoreDirty는 저장소 기준 상대 경로(git glob) 목록이어야 한다(${source})`);
+    }
   }
-  return { host: config.host, repos: config.repos.map((item) => ({ linux: item.linux, vm: item.vm.replace(/\\+$/, "") })) };
+  return {
+    host: config.host,
+    repos: config.repos.map((item) => ({ linux: item.linux, vm: item.vm.replace(/\\+$/, ""), ...(item.ignoreDirty?.length ? { ignoreDirty: [...item.ignoreDirty] } : {}) })),
+  };
 }
 
 const LOCK_EX = 2;
@@ -145,7 +152,7 @@ export async function runVmBuild(params: VmBuildParams, deps: RunDeps): Promise<
       const maxErrors = Math.max(1, Math.min(200, Math.trunc(params.maxErrors ?? DEFAULT_MAX_ERRORS)));
       const { repo: _repo, mode: _mode, revision: _revision, branch: _branch, status: _status, timeoutSeconds: _timeout, ...rest } = params;
       const build = await buildOnVm({ run, host: config.host, now: deps.now }, mapping.vm, sync.vmHead,
-        { ...rest, project: params.project, maxCpuCount: clampCpu(params.maxCpuCount) }, timeoutSeconds, maxErrors);
+        { ...rest, project: params.project, maxCpuCount: clampCpu(params.maxCpuCount) }, timeoutSeconds, maxErrors, excludePathspecs(mapping));
       const { logText, ...summary } = build;
       const localLogPath = await deps.saveLog(`${build.logPath.split("\\").at(-1) ?? "build.log"}`, logText);
       const result: VmBuildResult = { ok: build.ok, status: build.ok ? "built" : "build-failed", sync, build: { ...summary, localLogPath } };
@@ -265,6 +272,7 @@ const factory: CustomToolFactory = (pi) => ({
     + "A passing build (exit 0) on a clean synced copy is recorded with its commit and git tree in ~/.omp/vm-build/builds.jsonl; git_integrate accepts that record as the integration check when the integrated tree is identical. "
     + "Transfers only missing objects (thin pack via scp + git index-pack); never resets, cleans, force-checks-out or mirrors, so ignored build outputs in the VM copy stay. "
     + "Stops without changing anything when the VM copy is dirty, detached outside its own snapshot, or (same branch) holds commits Linux lacks. "
+    + "A mapping's optional `ignoreDirty` (repo-relative git glob paths, e.g. a program's runtime cfg) leaves those VM-only changes out of every dirty check; a sync that would change such a file still fails in git checkout/merge. "
     + "With `project` (repo-relative .sln/*proj) it runs MSBuild (default) or `dotnet build|test` in the VM at BelowNormal priority with -m:1 by default, and returns exit code, errors, test summary, the VM HEAD it built and log paths; outputs stay in the VM. "
     + "Build only: Run/Deploy/Publish/Install targets and Pre/PostBuildEvent properties are rejected. Not for CUELO's own server deploy. One run at a time per PC. "
     + "A cancel starts no further command and returns status cancelled, saying whether the VM copy may already have changed.",

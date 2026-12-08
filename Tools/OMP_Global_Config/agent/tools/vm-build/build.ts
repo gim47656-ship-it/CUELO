@@ -96,7 +96,7 @@ $pd = Split-Path -Parent $P.project
 $log = Join-Path $env:LOCALAPPDATA ('cuelo-vm-build\logs\' + $P.logName)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null
 $b = G @('symbolic-ref','--short','-q','HEAD')
-$st = G @('status','--porcelain','--untracked-files=normal')
+$st = St
 $src = @{ head = (G @('rev-parse','HEAD')).out; branch = $(if ($b.code -eq 0) { $b.out } else { '' }); status = $st.out }
 if ($src.head -cne $P.expectHead) { Emit @{ fatal = "VM HEAD ($($src.head)) differs from the revision just synced ($($P.expectHead))" } }
 if ($st.code -ne 0 -or $st.out) { Emit @{ fatal = "VM copy changed after sync; not building (git status exit $($st.code)): $($st.out)" } }
@@ -130,7 +130,7 @@ function ReadTail($p, $max) {
   if ($t.Length -gt $max) { $t.Substring($t.Length - $max) } else { $t }
 }
 Emit @{ exitCode = $code; killed = $killed; tool = "$exe"; version = "$ver"; durationMs = $sw.ElapsedMilliseconds; source = $src
-  statusAfter = (G @('status','--porcelain','--untracked-files=normal')).out; logPath = $log
+  statusAfter = (St).out; logPath = $log
   log = (ReadTail $log 1000000); stdout = (ReadTail $out 200000); stderr = (ReadTail $err 50000) }
 `;
 
@@ -156,7 +156,7 @@ export interface BuildDeps {
   now: () => number;
 }
 
-export async function buildOnVm(deps: BuildDeps, vmRoot: string, expectHead: string, options: VmBuildOptions, timeoutSeconds: number, maxErrors: number): Promise<VmBuildRun> {
+export async function buildOnVm(deps: BuildDeps, vmRoot: string, expectHead: string, options: VmBuildOptions, timeoutSeconds: number, maxErrors: number, exclude: string[] = []): Promise<VmBuildRun> {
   const action = options.action ?? "build";
   const engine = options.engine ?? (action === "test" ? "dotnet" : "msbuild");
   const project = resolveVmProject(vmRoot, options.project);
@@ -165,7 +165,7 @@ export async function buildOnVm(deps: BuildDeps, vmRoot: string, expectHead: str
   const stamp = new Date(deps.now()).toISOString().replace(/\D/g, "").slice(0, 14);
   const logName = `${stamp}-${Math.random().toString(36).slice(2, 8)}.log`;
   const remote = await runRemote<RemoteBuild>(deps.run, deps.host, BUILD, {
-    repo: vmRoot, safe: vmSafeDirectory(vmRoot), project: project.windows, engine, expectHead, logName,
+    repo: vmRoot, safe: vmSafeDirectory(vmRoot), exclude, project: project.windows, engine, expectHead, logName,
     args: args.map(quoteWindowsArg).join(" "), timeoutMs: timeoutSeconds * 1000,
   }, (timeoutSeconds + 180) * 1000);
   if (remote.fatal) blocked(`VM 빌드를 시작하지 못했다: ${remote.fatal}`);

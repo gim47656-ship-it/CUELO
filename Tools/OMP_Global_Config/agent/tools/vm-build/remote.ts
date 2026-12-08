@@ -129,6 +129,10 @@ function G {
   $o = & git -c "safe.directory=$($P.safe)" -c core.quotepath=false -C $P.repo @A 2>&1 | ForEach-Object { "$_" }
   [pscustomobject]@{ code = $LASTEXITCODE; out = ((@($o) -join "` + "`n" + String.raw`").Trim()) }
 }
+# Working tree status without the $P.exclude pathspecs (config ignoreDirty).
+function St {
+  G (@('status','--porcelain','--untracked-files=normal','--','.') + @($P.exclude | Where-Object { $_ }))
+}
 trap { Emit @{ fatal = "$_" } }
 `;
 

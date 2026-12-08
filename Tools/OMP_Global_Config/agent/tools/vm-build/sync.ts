@@ -19,7 +19,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Cancelled, lowPriority, runRemote, type RunResult, type Runner } from "./remote";
 
-export interface RepoMapping { linux: string; vm: string }
+/** `ignoreDirty`: 저장소 기준 git glob 경로. VM에서 실행 중인 프로그램이 고치는 cfg처럼 VM에만 있는 변경을 dirty로 치지 않는다. */
+export interface RepoMapping { linux: string; vm: string; ignoreDirty?: string[] }
+
+/** `ignoreDirty`를 VM `git status`에서 뺄 pathspec으로 바꾼다. 그 파일을 바꾸는 반영은 git checkout이나 merge가 그대로 거절한다. */
+export function excludePathspecs(mapping: RepoMapping): string[] {
+  return (mapping.ignoreDirty ?? []).map((path) => `:(exclude,glob)${path}`);
+}
 export interface VmBuildConfig { host: string; repos: RepoMapping[] }
 export type SyncMode = "commit" | "snapshot";
 
@@ -161,13 +167,13 @@ $t = G @('rev-parse','--verify','-q',"refs/heads/$($P.branch)"); $r.branchTip = 
 $s = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot'); $r.snapshotRef = if ($s.code -eq 0) { $s.out } else { '' }
 $sp = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot@{1}'); $r.snapshotPrev = if ($sp.code -eq 0) { $sp.out } else { '' }
 $rb = G @('symbolic-ref','-q','refs/cuelo-vm/branch'); $r.returnBranch = if ($rb.code -eq 0) { $rb.out -replace '^refs/heads/','' } else { '' }
-$st = G @('status','--porcelain','--untracked-files=normal'); $r.statusCode = $st.code; $r.status = $st.out
+$st = St; $r.statusCode = $st.code; $r.status = $st.out
 foreach ($c in @($P.want)) { if ($c -and (G @('cat-file','-e',"$c^{commit}")).code -eq 0) { $r.has += $c } }
 Emit $r
 `;
 
 const APPLY = String.raw`
-$h = G @('rev-parse','--verify','-q','HEAD'); $st = G @('status','--porcelain','--untracked-files=normal')
+$h = G @('rev-parse','--verify','-q','HEAD'); $st = St
 $hb = G @('symbolic-ref','-q','HEAD'); $nowBranch = if ($hb.code -eq 0) { $hb.out -replace '^refs/heads/','' } else { '' }
 $hs = G @('rev-parse','--verify','-q','refs/cuelo-vm/snapshot'); $nowSnap = if ($hs.code -eq 0) { $hs.out } else { '' }
 $hr = G @('symbolic-ref','-q','refs/cuelo-vm/branch'); $nowReturn = if ($hr.code -eq 0) { $hr.out -replace '^refs/heads/','' } else { '' }
@@ -226,7 +232,7 @@ if ($P.snapshot) {
   }
 }
 $b = G @('symbolic-ref','-q','HEAD')
-Emit @{ head = (G @('rev-parse','HEAD')).out; branch = $(if ($b.code -eq 0) { $b.out -replace '^refs/heads/','' } else { '' }); status = (G @('status','--porcelain','--untracked-files=normal')).out; steps = $steps }
+Emit @{ head = (G @('rev-parse','HEAD')).out; branch = $(if ($b.code -eq 0) { $b.out -replace '^refs/heads/','' } else { '' }); status = (St).out; steps = $steps }
 `;
 
 interface ApplyResult { head?: string; branch?: string; status?: string; steps?: string[]; blocked?: string; failed?: string; fatal?: string }
@@ -316,7 +322,7 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
   const linuxChanges = statusText.split("\n").filter((line) => line.trim());
   const snapshot = mode === "snapshot" && linuxChanges.length > 0 ? await createSnapshot(run, root, commit, branch, deps.now()) : undefined;
 
-  const base = { repo: mapping.vm, safe: vmSafeDirectory(mapping.vm) };
+  const base = { repo: mapping.vm, safe: vmSafeDirectory(mapping.vm), exclude: excludePathspecs(mapping) };
   const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { ...base, branch, want: [commit, snapshot].filter(Boolean) }, 5 * 60 * 1000);
   if (vm.fatal) blocked(`VM 상태 확인 실패: ${vm.fatal}`);
   vm.has = Array.isArray(vm.has) ? vm.has : vm.has ? [String(vm.has)] : [];
@@ -439,7 +445,7 @@ export async function vmStatus(deps: SyncDeps, root: string, mapping: RepoMappin
     return "";
   });
   if (branch && (!/^\w[\w./-]*$/.test(branch) || branch.includes(".."))) blocked(`branch 형식이 올바르지 않다: ${branch}`);
-  const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { repo: mapping.vm, safe: vmSafeDirectory(mapping.vm), branch, want: [] }, 5 * 60 * 1000);
+  const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { repo: mapping.vm, safe: vmSafeDirectory(mapping.vm), exclude: excludePathspecs(mapping), branch, want: [] }, 5 * 60 * 1000);
   if (vm.fatal) blocked(`VM 상태 확인 실패: ${vm.fatal}`);
   const resolveRef = async (ref: string) => {
     if (!branch) return "";
