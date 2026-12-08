@@ -118,7 +118,9 @@ export function listModelRoles(
     const info = getRoleInfo(role, settings);
     const selector = settings.getModelRole(role);
     const candidates = isKindRole(role) ? roleCandidatePool(role, settings, registry) : availableModels;
-    const resolution = selector
+    // `agy/<model>` slots run the agy headless subprocess and `agyAccount` holds Google account
+    // addresses; neither names a registry model, so resolving them would only produce a false warning.
+    const resolution = selector && role !== "agyAccount" && !selector.startsWith("agy/")
       ? resolveModelRoleValue(selector, candidates, { settings })
       : undefined;
     // Core `config/model-resolver.ts` warns only about a malformed thinking
