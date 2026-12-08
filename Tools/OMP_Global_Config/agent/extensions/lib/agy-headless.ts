@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./local-effort";
 
@@ -10,11 +11,16 @@ import { JUDGED_EFFORTS, judgeLocalEffort } from "./local-effort";
  *
  * 호출 형태는 공식 headless 문서의 stdin 형식이다: `agy --input-format stream-json --output-format stream-json`에 프롬프트를 NDJSON
  * user 메시지 한 줄로 넣는다. `-p <prompt>`는 프롬프트를 argv로만 받아(stdin은 읽지 않는다) Linux의 인자 하나 128 KiB 상한에 걸린다.
- * 계정은 agy 단독 로그인의 기본 계정을 쓰되, 호출자가 준 고정 계정과 같은지 실행마다 확인한다. agy는 시작할 때 실행 로그(`--log-file`)에 로그인
+ * 계정은 호출자가 준 고정 계정과 같은지 실행마다 확인한다. agy는 시작할 때 실행 로그(`--log-file`)에 로그인
  * 줄을 남기고 그 뒤에 stdin의 프롬프트를 읽으므로, 그 줄이 고정 계정을 가리킬 때만 프롬프트를 보낸다. 다른 계정이거나 줄 없이 끝나면 아무것도
- * 보내지 않고 `account`로 돌려주며, 실행 뒤에 로그를 다시 읽어 다른 계정 줄이 생겼으면 답을 버린다. 다른 계정을 한 번 본 뒤에는 이
- * 프로세스에서 agy를 다시 띄우지 않는다.
- * 호출마다 프로세스 하나, 재시도 없음, 한 번에 하나만 실행한다. 실패는 던지지 않고 `ok: false`로 돌려주며 호출한 역할이 기존 모델로 대체한다.
+ * 보내지 않고 `account`로 돌려주며, 실행 뒤에 로그를 다시 읽어 다른 계정 줄이 생겼으면 답을 버린다. 다른 계정을 한 번 본 프로필은 이
+ * 프로세스에서 다시 띄우지 않는다.
+ *
+ * 고정 계정은 쉼표로 여러 개를 순서대로 줄 수 있다(2026-12-08 사용자 결정: 두 번째 계정 추가). 앞 계정이 사용량 거절(`quota`)이나
+ * 인증 거절(`auth`)로 답하지 못하면 같은 호출 안에서 다음 계정으로 한 번씩 더 시도한다. 계정마다 프로필이 따로다: `~/.omp/agent/agy-profiles/<계정>`
+ * 폴더가 있으면 그 폴더를 HOME으로 쓰고 시스템 키링을 막아 토큰을 그 폴더의 파일에서만 읽는다(agy는 키링에 계정 하나만 둔다). 폴더가 없으면 첫 계정만
+ * agy 기본 로그인을 쓰고, 두 번째 이후 계정은 건너뛴다. 그래서 순서를 바꿔도 각 계정은 자기 로그인을 쓴다.
+ * 호출마다 계정당 프로세스 하나, 한 번에 하나만 실행한다. 실패는 던지지 않고 `ok: false`로 돌려주며 호출한 역할이 기존 모델로 대체한다.
  */
 
 export const AGY_SELECTOR_PREFIX = "agy/";
@@ -82,13 +88,15 @@ const MAX_DETAIL_CHARS = 400;
  */
 const SIGNED_IN = /OAuth: authenticated successfully as (\S+@\S+)/g;
 const MAX_LOG_BYTES = 8 * 1024 * 1024;
-/** 고정 계정을 담는 설정 slot(`modelRoles.agyAccount`). 역할이 아니라 계정 주소 한 줄이다. */
+/** 고정 계정을 담는 설정 slot(`modelRoles.agyAccount`). 역할이 아니라 계정 주소다. 쉼표로 여러 개면 앞에서부터 쓴다. */
 export const AGY_ACCOUNT_ROLE = "agyAccount";
-/** 이 프로세스에서 고정 계정과 다른 로그인 계정을 본 적이 있다. 그 뒤로는 프롬프트를 보내지 않는다. 로그인 줄이 없던 실행은 세우지 않는다. */
-let foreignAccountSeen = false;
+/** 두 번째 이후 계정의 별도 agy 프로필이 놓이는 폴더. 계정 주소가 하위 폴더 이름이다. */
+const PROFILES_DIR = [".omp", "agent", "agy-profiles"];
+/** 고정 계정과 다른 로그인 계정을 본 프로필(기본 프로필은 ""). 그 프로필로는 이 프로세스에서 프롬프트를 보내지 않는다. 로그인 줄이 없던 실행은 세우지 않는다. */
+const foreignAccountSeen = new Set<string>();
 /** 테스트 사이에 위 표시를 지운다. 실제 세션에서는 로그인을 고친 뒤 세션을 다시 시작해야 풀린다. */
 export function forgetAgyAccountMismatch(): void {
-  foreignAccountSeen = false;
+  foreignAccountSeen.clear();
 }
 
 export type AgyUnavailableKind = "missing" | "refused" | "timeout" | "cancelled" | "exit" | "quota" | "auth" | "account" | "empty" | "schema" | "protocol";
@@ -102,7 +110,7 @@ export interface AgyOptions {
   /** 판별기 표기일 때 판별기가 읽을 요청 글. 비우면 prompt를 읽는다. */
   effortFrom?: string;
   /**
-   * 이 실행이 써야 하는 Google 계정(2026-12-05 사용자 결정: 계정 하나로만 쓴다). 비어 있으면 실행하지 않는다.
+   * 이 실행이 써야 하는 Google 계정. 쉼표로 여러 개를 주면 앞 계정이 사용량·인증 거절일 때 다음 계정으로 넘어간다. 비어 있으면 실행하지 않는다.
    * agy의 실행 로그가 다른 계정을 적었거나 계정을 적지 않았으면 답을 버리고 `account`로 돌려준다.
    */
   account: string | undefined;
@@ -151,9 +159,25 @@ function field(value: unknown, name: string): unknown {
   return value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined;
 }
 
-function childEnv(): NodeJS.ProcessEnv {
+/** 계정의 별도 프로필 폴더. 없으면 agy 기본 로그인을 쓴다. */
+function profileFor(account: string): string | undefined {
+  const dir = join(process.env.HOME || homedir(), ...PROFILES_DIR, account);
+  try {
+    return statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : undefined;
+  } catch {
+    // An unreadable profiles folder is no profile: the first account keeps its default login.
+    return undefined;
+  }
+}
+
+function childEnv(profile: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) if (!DROPPED_ENV.test(name)) env[name] = value;
+  if (profile !== undefined) {
+    env.HOME = profile;
+    // A reachable session bus lets agy load the default login's token from the system keyring; this address never connects, so it reads the profile's file.
+    env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(profile, ".no-keyring")}`;
+  }
   return env;
 }
 
@@ -185,13 +209,13 @@ function abortKind(signal: AbortSignal): "timeout" | "cancelled" {
  */
 interface Spawned { exit: Promise<Exit>; gone: Promise<void>; send(input: string): void; stop(): void }
 
-function spawnAgy(args: string[], cwd: string, signal: AbortSignal, timeoutMs: number): Spawned {
+function spawnAgy(args: string[], cwd: string, signal: AbortSignal, timeoutMs: number, profile: string | undefined): Spawned {
   // An abort that arrived while this call was being prepared must not start agy at all.
   if (signal.aborted) return { exit: Promise.resolve({ code: null, stdout: "", stderr: "", stopped: abortKind(signal) }), gone: Promise.resolve(), send: () => {}, stop: () => {} };
   const win = process.platform === "win32";
   const { promise, resolve } = Promise.withResolvers<Exit>();
   const { promise: gone, resolve: left } = Promise.withResolvers<void>();
-  const child = spawn(process.env.CUELO_AGY_BIN?.trim() || "agy", args, { cwd, env: childEnv(), stdio: ["pipe", "pipe", "pipe"], detached: !win, windowsHide: true });
+  const child = spawn(process.env.CUELO_AGY_BIN?.trim() || "agy", args, { cwd, env: childEnv(profile), stdio: ["pipe", "pipe", "pipe"], detached: !win, windowsHide: true });
   const out: Buffer[] = [];
   const err: Buffer[] = [];
   let bytes = 0;
@@ -260,6 +284,9 @@ async function accountsBeforeSend(logPath: string, exit: Promise<Exit>): Promise
 
 type Fail = (kind: AgyUnavailableKind, message: string, exitCode?: number) => AgyResult;
 
+/** 이 실패면 다음 계정으로 넘어간다: 이 계정이 프롬프트를 받고 사용량이나 인증으로 거절했다. */
+const NEXT_ACCOUNT_KINDS: readonly AgyUnavailableKind[] = ["quota", "auth"];
+
 async function execute(requested: AgyOptions, started: number, fail: Fail, hold: (gone: Promise<void>) => void): Promise<AgyResult> {
   if (!AGY_MODEL.test(requested.model)) return fail("refused", `not an agy model slug: ${JSON.stringify(requested.model)}`);
   if (!requested.prompt.trim()) return fail("refused", "empty prompt");
@@ -267,16 +294,35 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
   // The judge's time counts against the caller's deadline, which started when the caller asked.
   const options = { ...requested, prompt: masked.prompt, model: await agyEffortSlug(requested.model, requested.effortFrom ?? requested.prompt, requested.effort) };
   if (carriesIdentity(options.prompt)) return fail("refused", "the prompt carries an identity sentence Google rejects (omp or Claude Code); nothing was sent");
-  const restore = <T>(value: T): T => (masked.masked.length > 0 ? unmaskIdentity(value, masked.masked) as T : value);
   if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
-  const account = options.account?.trim().toLowerCase();
-  if (!account) return fail("account", `no pinned agy account is configured (modelRoles.${AGY_ACCOUNT_ROLE}); nothing was sent`);
-  if (foreignAccountSeen) return fail("account", "agy was signed in to a different account earlier in this process; nothing was sent. Fix the agy login, then restart the session");
+  const accounts = [...new Set((options.account ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
+  if (accounts.length === 0) return fail("account", `no pinned agy account is configured (modelRoles.${AGY_ACCOUNT_ROLE}); nothing was sent`);
   let schema: string | undefined;
   if (options.jsonSchema !== undefined) {
     try { schema = JSON.stringify(options.jsonSchema); } catch { /* reported below */ }
     if (typeof schema !== "string") return fail("refused", "jsonSchema is not serializable JSON");
   }
+  const restore = <T>(value: T): T => (masked.masked.length > 0 ? unmaskIdentity(value, masked.masked) as T : value);
+  const refusals: string[] = [];
+  let last: AgyResult | undefined;
+  for (const [index, account] of accounts.entries()) {
+    const profile = profileFor(account);
+    // Only the first account may use agy's default login; a later one without its own profile would reach that same login and latch it as foreign.
+    if (index > 0 && profile === undefined) continue;
+    const attempt = foreignAccountSeen.has(profile ?? "")
+      ? fail("account", "agy was signed in to a different account earlier in this process; nothing was sent. Fix the agy login, then restart the session")
+      : await attemptAccount(options, account, profile, schema, restore, started, fail, hold);
+    if (attempt.ok) return attempt;
+    last = attempt;
+    if (!NEXT_ACCOUNT_KINDS.includes(attempt.kind)) break;
+    refusals.push(`${account}: ${attempt.kind}`);
+  }
+  if (!last || last.ok || refusals.length < 2) return last ?? fail("account", "no agy account was tried");
+  return { ...last, message: detail(`every pinned agy account refused (${refusals.join(", ")}); last: ${last.message}`) };
+}
+
+async function attemptAccount(options: AgyOptions, account: string, profile: string | undefined, schema: string | undefined, restore: <T>(value: T) => T,
+  started: number, fail: Fail, hold: (gone: Promise<void>) => void): Promise<AgyResult> {
   // The deadline started when the caller asked, so time spent waiting for the previous run is not granted again.
   const remaining = options.timeoutMs - (Date.now() - started);
   if (remaining <= 0) return fail("timeout", `agy did not start within ${Math.round(options.timeoutMs / 1_000)}s`);
@@ -292,7 +338,7 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
   ];
   try {
     const cwd = options.mode === "plan" ? options.cwd! : scratch;
-    const spawned = spawnAgy(args, cwd, options.signal, remaining);
+    const spawned = spawnAgy(args, cwd, options.signal, remaining, profile);
     hold(spawned.gone);
     // agy names the signed-in account in its run log at start-up and only then reads the prompt from stdin (observed on agy 1.5.25,
     // 2026-12-06). The prompt is written only after that line names the pinned account, so another account never receives it.
@@ -307,8 +353,8 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
         if (AUTH.test(said)) return fail("auth", said, stopped.code ?? undefined);
         return fail("account", "agy's run log did not name the signed-in account before the prompt; nothing was sent");
       }
-      // 다른 계정이 보이면 이 프로세스에서는 agy를 다시 띄우지 않는다.
-      foreignAccountSeen = true;
+      // 다른 계정이 보이면 이 프로세스에서는 그 프로필로 agy를 다시 띄우지 않는다.
+      foreignAccountSeen.add(profile ?? "");
       return fail("account", "agy is signed in to a different account than the pinned one; nothing was sent");
     }
     spawned.send(`${JSON.stringify({ event: "user", message: { content: options.prompt } })}\n`);
@@ -317,7 +363,7 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
     // The log is read again after the run: a second sign-in line for another account still discards the answer.
     const signedIn = await signedInAccounts(logPath);
     if (signedIn.some((email) => email !== account)) {
-      foreignAccountSeen = true;
+      foreignAccountSeen.add(profile ?? "");
       return fail("account", "agy is signed in to a different account than the pinned one; the answer was discarded");
     }
     if (exit.stopped === "cancelled") return fail("cancelled", "cancelled while agy was running");
@@ -338,6 +384,8 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
     if (exit.code !== 0 || status !== "SUCCESS") {
       const text = `${reported} ${exit.stderr}`.trim();
       const kind = QUOTA.test(text) ? "quota" : AUTH.test(text) ? "auth" : result === undefined && exit.code === 0 ? "protocol" : "exit";
+      // The next account starts only after this process is really gone, so two agy runs never overlap.
+      await spawned.gone;
       return fail(kind, text || `agy exited ${exit.code} with status ${String(status ?? "none")}`, exit.code ?? undefined);
     }
     if (signedIn.length === 0) return fail("account", "agy's run log did not name the signed-in account; the answer was discarded");
@@ -383,15 +431,15 @@ export const runAgy: AgyRun = async (options) => {
   const turn = queue;
   const { promise: done, resolve: release } = Promise.withResolvers<void>();
   queue = turn.then(() => done);
-  // The caller gets its answer at its deadline, but the next run waits until this run's process has really gone.
-  const held: { gone?: Promise<void> } = {};
+  // The caller gets its answer at its deadline, but the next run waits until this run's processes have really gone.
+  const held: { gone: Promise<void>[] } = { gone: [] };
   try {
     const waited = await waitTurn(turn, options);
     if (waited !== "go") return fail(waited, `${waited === "timeout" ? "timed out" : "cancelled"} before agy started`);
-    return await execute(options, started, fail, (gone) => { held.gone = gone; });
+    return await execute(options, started, fail, (gone) => { held.gone.push(gone); });
   } catch (error) {
     return fail("protocol", error instanceof Error ? error.message : String(error));
   } finally {
-    if (held.gone) void held.gone.then(release); else release();
+    void Promise.all(held.gone).then(() => release());
   }
 };

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
@@ -11,7 +11,7 @@ import { completeRole, DRAFT_FALLBACK, ROLE_PRIMARY } from "../skim";
 const AGY = "agy/gemini-4-neon-high";
 const TERRA = "openai-codex/gpt-6.1-terra";
 const ACCOUNT = "pinned@example.com";
-const SAVED_ENV = ["CUELO_AGY_BIN", "FAKE_AGY_MODE", "FAKE_AGY_LOG", "FAKE_AGY_ACCOUNT", "GEMINI_API_KEY", "CUELO_PASSWORD"] as const;
+const SAVED_ENV = ["CUELO_AGY_BIN", "FAKE_AGY_MODE", "FAKE_AGY_LOG", "FAKE_AGY_ACCOUNT", "FAKE_AGY_PROFILE_MODE", "GEMINI_API_KEY", "CUELO_PASSWORD", "HOME"] as const;
 const saved = new Map<string, string | undefined>();
 let root = "";
 let log = "";
@@ -26,14 +26,16 @@ let previousAlive = false;
 if (existsSync(pidFile)) { try { process.kill(Number(readFileSync(pidFile, "utf8")), 0); previousAlive = true; } catch {} }
 writeFileSync(pidFile, String(process.pid));
 // agy writes one sign-in line to its run log on every start, before it reads the prompt; "none" stands for a version that no longer writes it.
-const signedIn = process.env.FAKE_AGY_ACCOUNT ?? "${ACCOUNT}";
+// A run under a separate profile HOME (…/agy-profiles/<account>) is signed in to that account and answers in FAKE_AGY_PROFILE_MODE.
+const profileAccount = process.env.HOME?.includes("/agy-profiles/") ? process.env.HOME.split("/").pop() : undefined;
+const signedIn = profileAccount ?? process.env.FAKE_AGY_ACCOUNT ?? "${ACCOUNT}";
 const runLog = args[args.indexOf("--log-file") + 1];
 writeFileSync(runLog, "I1205 17:05:58.1 1 main.go:10] starting\\n" + signedIn.split(",").filter((email) => email !== "none").map((email) => "I1205 17:05:58.2 1 server_oauth.go:226] OAuth: authenticated successfully as " + email + "\\n").join("") + "I1205 17:05:58.3 1 main.go:20] unrelated line with other@example.com\\n");
 const input = await Bun.stdin.text();
-note({ at: "start", args, input, cwd: process.cwd(), env: Object.keys(process.env), previousAlive });
+note({ at: "start", args, input, cwd: process.cwd(), env: Object.keys(process.env), previousAlive, home: process.env.HOME, bus: process.env.DBUS_SESSION_BUS_ADDRESS, profileAccount });
 const emit = (event) => console.log(JSON.stringify(event));
 const result = (extra) => emit({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "", num_turns: 1, ...extra } });
-const mode = process.env.FAKE_AGY_MODE;
+const mode = profileAccount ? process.env.FAKE_AGY_PROFILE_MODE : process.env.FAKE_AGY_MODE;
 emit({ event: "init", conversation_id: "c1", init: { model: args[args.indexOf("--model") + 1], cwd: process.cwd(), tools: [], permission_mode: "strict" } });
 if (mode === "ok") result({ response: "Drafted by agy\\n" });
 else if (mode === "echo") { const said = JSON.parse(input).message.content; result({ response: said, structured_output: { quotes: [said] } }); }
@@ -72,7 +74,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-interface Call { at: string; args: string[]; input: string; cwd: string; env: string[]; previousAlive: boolean }
+interface Call { at: string; args: string[]; input: string; cwd: string; env: string[]; previousAlive: boolean; home?: string; bus?: string; profileAccount?: string }
 const calls = (): Call[] => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Call) : [];
 const starts = () => calls().filter((call) => call.at === "start");
 const run = (mode: string, options: Partial<AgyOptions> = {}) => {
@@ -322,6 +324,41 @@ describe("runAgy", () => {
     expect(await run("ok", { account: undefined })).toMatchObject({ ok: false, kind: "account" });
     expect(await run("ok", { account: "  " })).toMatchObject({ ok: false, kind: "account" });
     expect(starts()).toHaveLength(0);
+  });
+
+  test("a quota refusal moves on to the next pinned account, which runs under its own profile with the keyring cut off", async () => {
+    process.env.HOME = root;
+    const second = join(root, ".omp", "agent", "agy-profiles", "second@example.com");
+    mkdirSync(second, { recursive: true });
+    process.env.FAKE_AGY_PROFILE_MODE = "ok";
+    const accounts = `${ACCOUNT}, Second@Example.com`;
+    expect(await run("quota", { account: accounts })).toMatchObject({ ok: true, text: "Drafted by agy" });
+    const [first, next] = starts();
+    expect(first!.profileAccount).toBeUndefined();
+    expect(first!.home).toBe(root);
+    expect(next!.home).toBe(second);
+    expect(next!.bus).toBe(`unix:path=${join(second, ".no-keyring")}`);
+    expect(calls().map((call) => call.at)).toEqual(["start", "end", "start", "end"]);
+    // When every account is refused, the caller gets one quota failure naming both.
+    process.env.FAKE_AGY_PROFILE_MODE = "quota";
+    const both = await run("quota", { account: accounts });
+    expect(both).toMatchObject({ ok: false, kind: "quota" });
+    expect(JSON.stringify(both)).toContain("second@example.com: quota");
+    // Other failures do not move on: a crash on the first account stays that account's answer.
+    expect(await run("crash", { account: accounts })).toMatchObject({ ok: false, kind: "exit" });
+    expect(starts()).toHaveLength(5);
+    // The order can be swapped: the profiled account first answers on its own.
+    process.env.FAKE_AGY_PROFILE_MODE = "ok";
+    expect(await run("quota", { account: `second@example.com, ${ACCOUNT}` })).toMatchObject({ ok: true });
+    expect(starts().slice(-1).map((call) => call.profileAccount)).toEqual(["second@example.com"]);
+    // A later account without its own profile is skipped, so it never reaches the default login and latches it as foreign.
+    expect(await run("quota", { account: `${ACCOUNT}, third@example.com` })).toMatchObject({ ok: false, kind: "quota" });
+    expect(starts()).toHaveLength(7);
+    expect(await run("ok", { account: ACCOUNT })).toMatchObject({ ok: true });
+    // A regular file where a profile folder belongs is not a profile either.
+    writeFileSync(join(root, ".omp", "agent", "agy-profiles", "file@example.com"), "");
+    expect(await run("quota", { account: `${ACCOUNT}, file@example.com` })).toMatchObject({ ok: false, kind: "quota" });
+    expect(starts()).toHaveLength(9);
   });
 });
 
