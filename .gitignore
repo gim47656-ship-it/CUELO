@@ -53,3 +53,6 @@ next-env.d.ts
 
 # npm lockfile (bun.lock이 정본)
 package-lock.json
+
+# 기억은 cuelo-memory-peer 타이머가 Oracle 릴레이로 맞춘다. 예전 커밋 전송본은 PC마다 남은 사본일 뿐이다.
+Tools/OMP_Global_Config/memory-sync/memories.jsonl

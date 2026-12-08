@@ -649,7 +649,7 @@ describe("git finalizer", () => {
     expect(resumed.output.commitSha).toBe(first);
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(first);
 
-    // 재시도에 새 변경(예: 기억 transport)이 붙으면 그것만 새로 커밋해 함께 보낸다.
+    // 재시도에 새 변경이 붙으면 그것만 새로 커밋해 함께 보낸다.
     const second = await commitButFailPush("b.txt", "push-fails-again");
     await writeFile(join(work, "c.txt"), "new-c\n");
     const mixed = await startFinalizer(root, work, "mixed-retry", ["b.txt", "c.txt"], "add c");

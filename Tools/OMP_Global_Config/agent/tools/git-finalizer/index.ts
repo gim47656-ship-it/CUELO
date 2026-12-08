@@ -1,7 +1,7 @@
 import type { CustomTool, CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
 import { CrossReviewRefusal, currentBlobs, ledgerPath, resolveRepoTargets, runGate, spawnExec } from "../../extensions/lib/cross-review";
@@ -69,57 +69,10 @@ async function unpublishedPaths(exec: Exec, git: string, root: string, target: N
 
 const scriptPath = fileURLToPath(new URL("./finalizer.ps1", import.meta.url));
 const syncCheckoutPath = fileURLToPath(new URL("./sync-checkout.ts", import.meta.url));
-const memorySyncScript = "Tools/OMP_Global_Config/memory-sync/sync.ts";
-const memoryTransport = "Tools/OMP_Global_Config/memory-sync/memories.jsonl";
 const pathKey = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
 const shellArg = (value: string) => /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 type Exec = (command: string, args: string[], options: { cwd: string }) => Promise<{ code: number; stdout: string; stderr?: string }>;
-
-/**
- * 기억 PC 간 동기화의 export를 커밋 경로에 붙인다. 원래 hook은 손으로 돌리는 export.ps1 끝뿐이라
- * 평소 커밋·배포로는 한 번도 내보내지지 않았다(2026-10-02). 같은 저장소 커밋이면 먼저 export하고,
- * 바뀐 transport 파일을 커밋 목록에 더한다. 실패는 커밋을 막지 않고 결과 문구로 알린다.
- */
-async function exportMemories(cwd: string, files: string[], exec: Exec): Promise<{ file?: string; note?: string }> {
-  const top = await exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { cwd });
-  if (top.code !== 0) return {};
-  const root = resolve(top.stdout.trim());
-  try {
-    await access(join(root, ...memorySyncScript.split("/")));
-  } catch {
-    return {};
-  }
-  const inRoot = (path: string) => {
-    const rel = relative(root, resolve(cwd, path));
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-  };
-  if (!files.every(inRoot)) return {};
-  const transport = relative(cwd, join(root, ...memoryTransport.split("/"))).split(sep).join("/");
-  if (transport.startsWith("../")) return { note: "기억 export 생략: 현재 cwd 밖의 파일이라 이 커밋에 넣을 수 없다." };
-  if (files.some((file) => pathKey(file.replace(/\\/g, "/")) === pathKey(transport))) return {};
-  // sync.ts reaches the mnemopi package through <checkout>/node_modules, which a new linked worktree lacks; the main
-  // checkout's copy resolves it. The export argument stays root, so the transport lands in this worktree's commit.
-  let scriptRoot = root;
-  if (!(await exists(join(root, "node_modules")))) {
-    const common = await exec("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root });
-    const commonDir = common.code === 0 ? resolve(root, common.stdout.trim()) : "";
-    const mainRoot = dirname(commonDir);
-    if (basename(commonDir) === ".git" && await exists(join(mainRoot, "node_modules")) && await exists(join(mainRoot, ...memorySyncScript.split("/")))) {
-      scriptRoot = mainRoot;
-    }
-  }
-  const exported = await exec("bun", [join(scriptRoot, ...memorySyncScript.split("/")), "export", root], { cwd: root });
-  if (exported.code !== 0) {
-    // Bun ends a crash with a blank line and its version banner; the cause is the `error: …` (or `…Error: …`) line.
-    const lines = (exported.stderr || exported.stdout).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const reason = lines.find((line) => /^(?:error|[A-Za-z]*Error)\b/.test(line))
-      ?? lines.findLast((line) => !/^Bun v\d/.test(line)) ?? `exit ${exported.code}`;
-    return { note: `기억 export 실패(커밋은 진행): ${reason}` };
-  }
-  const status = await exec("git", ["-C", root, "status", "--porcelain", "--", memoryTransport], { cwd: root });
-  return status.code === 0 && status.stdout.trim() ? { file: transport } : {};
-}
 
 // 문서·그림은 HANDOFF 의무의 대상인 소스·설정 변경이 아니다. 목록 밖의 자산(예: 오디오)은 소스로 보고 알림이 날 수 있다(advisory).
 const nonSourceFile = /\.(md|markdown|rst|adoc|txt|rtf|pdf|docx?|xlsx?|pptx?|odt|ods|odp|hwpx?|png|jpe?g|gif|svg|webp|ico|bmp|tiff?|avif|heic)$/i;
@@ -423,24 +376,13 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     } catch (error) {
       throw await preconditionError(error, "slop-gate");
     }
-    const memory = await exportMemories(pi.cwd, requested, exec);
-    if (memory.file) checkoutChange = [checkoutChange, `Generated memory transport: ${memory.file}.`].filter(Boolean).join(" ");
-    const files = memory.file ? [...requested, memory.file] : requested;
     // 성공 문구 끝에 붙는 안내(HANDOFF 누락, 원자료 csv). 성공 문구 조립부는 그대로 두고 이 값에 합친다.
     const handoffNote = [await missingHandoffNote(pi.cwd, requested), rawDataNote].filter(Boolean).join(" ");
-    if (gateBlobs && memory.file) {
-      // 기억 transport는 게이트 뒤에 방금 만든 생성물(검토 대상 아님)이라 finalizer가 같은 기준으로 비교하도록 지금 blob을 넣는다.
-      const transport = await resolveRepoTargets(pi.cwd, [memory.file], exec);
-      if (!("failure" in transport)) {
-        const blobs = await currentBlobs(spawnExec(signal), (await selectGitExecutor(transport.root)).command, transport.root, transport.targets.map((target) => target.path));
-        for (const [path, blob] of blobs) gateBlobs[path] = blob;
-      }
-    }
 
     const tempDir = await mkdtemp(join(tmpdir(), "omp-git-finalize-"));
     let transferred = false;
     try {
-      const prepared = await prepareFinalizer(tempDir, files);
+      const prepared = await prepareFinalizer(tempDir, requested);
       const { requestPath, request, windows, shell, args, options } = prepared;
       let finalizeChecks: FinalizeChecksResult | undefined;
       const run = spawnExec(signal);
@@ -449,8 +391,8 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       let pathPreflight: { root: string; paths: string[]; target?: FinalizerResult["target"] } | undefined;
       // Pinned: the deferral decision below and the commit transaction must see the same branch and upstream.
       const verifyPaths = async () => pathPreflight ??= await prepared.checkPaths(true);
-      const portableFiles = files.map((file) => file.replaceAll("\\", "/"));
-      const targets = repo && !("failure" in repo) && files.length === repo.targets.length && portableFiles.every((file, index) => file === repo.targets[index].input)
+      const portableFiles = requested.map((file) => file.replaceAll("\\", "/"));
+      const targets = repo && !("failure" in repo) && requested.length === repo.targets.length && portableFiles.every((file, index) => file === repo.targets[index].input)
         ? repo : await resolveRepoTargets(pi.cwd, portableFiles, run);
       const { root, paths } = "failure" in targets
         ? await verifyPaths()
@@ -495,7 +437,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       }
       update?.({
         content: [{ type: "text", text: "Repository finalizer lock을 획득하고 변경 경계를 확인하는 중입니다." }],
-        details: { phase: "preflight", files },
+        details: { phase: "preflight", files: requested },
       });
       // Gate blobs and HEAD bind the checked publication to the commit transaction under the lock.
       if (approvedHead && finalizeChecks?.publicationHead && approvedHead !== finalizeChecks.publicationHead) throw new Error("HEAD changed after waiver confirmation. Call git_finalize again.");
@@ -554,8 +496,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
             text: `Committed and pushed ${parsed.commitSha} to ${parsed.remote} ${parsed.upstreamRef}.`
               + (upstreamNote ? ` ${upstreamNote}` : "")
               + (parsed.resumedPush ? " 이미 커밋돼 있던 미전송 커밋을 함께 다시 보냈다." : "")
-              + (memory.file ? ` 기억 transport(${memory.file})를 함께 커밋했다.` : "")
-              + (memory.note ? ` ${memory.note}` : "")
               + (handoffNote ? ` ${handoffNote}` : "")
               + (reviewSizeNote ? `\n${reviewSizeNote}` : "")
               + (checksNote ? `\n${checksNote}` : "")

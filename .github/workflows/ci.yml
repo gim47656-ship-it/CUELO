@@ -16,7 +16,7 @@ name: CI
 #
 # CUELO-private is billed per minute. Its `private` job runs on Linux for every
 # `main` push except one that touches only files that job cannot read (`paths-ignore`
-# below: work records, handoff and setup notes, memory exports) and checks the files the
+# below: work records, handoff and setup notes) and checks the files the
 # mirror does not carry: policy and generated agents, eval analyzers, setup helpers and the
 # WSL deploy tooling. The mirror runs this same file and
 # has none of the ignored paths, so its pushes always start CI.
@@ -35,7 +35,6 @@ on:
       - "Tools/*/doc/**"
       - "HANDOFF.md"
       - "Tools/*/*.md"
-      - "Tools/OMP_Global_Config/memory-sync/memories.jsonl"
   workflow_dispatch:
 
 permissions:

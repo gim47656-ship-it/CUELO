@@ -138,28 +138,6 @@ describe("cross-family review gate", () => {
     expect(docs.error).toBeUndefined();
   }, TEST_TIMEOUT_MS);
 
-  test("a reviewed code file and the generated memory transport are committed together under the locked blob check", async () => {
-    const { root, work, remote } = await createRepository();
-    const ledger = join(root, "ledger.jsonl");
-    process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
-    const syncDir = join(work, "Tools", "OMP_Global_Config", "memory-sync");
-    await mkdir(syncDir, { recursive: true });
-    await writeFile(join(syncDir, "sync.ts"),
-      "const [mode, root] = process.argv.slice(2);\n"
-      + "if (mode !== 'export') process.exit(2);\n"
-      + "await Bun.write(root + '/Tools/OMP_Global_Config/memory-sync/memories.jsonl', 'lesson-from-this-pc\\n');\n");
-    await writeFile(join(work, "wipe.ts"), wipe);
-    expect((await reviewAndResolve(work, ledger, ["wipe.ts"])).pass).toBe(true);
-
-    const { error, output } = await startTool(work, ["wipe.ts"]);
-    expect(error).toBeUndefined();
-    const sha = git(work, ["rev-parse", "HEAD"]);
-    expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(sha);
-    expect(git(work, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha]).split(/\r?\n/).sort())
-      .toEqual(["Tools/OMP_Global_Config/memory-sync/memories.jsonl", "wipe.ts"]);
-    expect(JSON.stringify(output)).toContain("memories.jsonl");
-  }, TEST_TIMEOUT_MS);
-
   test("declared high-risk code is refused without review, and a stated waiver reason passes it and is recorded", async () => {
     const { root, work } = await createRepository();
     process.env.OMP_CROSS_REVIEW_LEDGER = join(root, "ledger.jsonl");

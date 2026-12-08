@@ -367,35 +367,30 @@ try {
 	check("same-kind upsert preserves the current period start and previous periods",
 		currentStart === changedAt && updatedStart === currentStart && JSON.stringify(historyAfterSameKind) === JSON.stringify(historyBeforeSameKind));
 
-	// The public source filter excludes the sync implementation, not just its stored data.
-	const syncModule = join(import.meta.dirname, "../memory-sync/sync.ts");
-	if (!existsSync(syncModule)) {
+	// The public source filter excludes the peer sync implementation, not just its stored data.
+	const peerBankModule = join(import.meta.dirname, "../memory-sync/peer-bank.ts");
+	if (!existsSync(peerBankModule)) {
 		console.log("SKIP history sync: private sync implementation is not present");
 	} else if (process.argv[2] === undefined) {
-		const { sync } = await import(syncModule) as typeof import("../memory-sync/sync");
+		const { applyPlan, GLOBAL, snapshot } = await import(peerBankModule) as typeof import("../memory-sync/peer-bank");
+		const { merge } = await import(join(import.meta.dirname, "../memory-sync/peer-merge.ts")) as typeof import("../memory-sync/peer-merge");
+		const { session_id: session } = mem.conn.query("SELECT session_id FROM working_memory WHERE id = ?").get(historyId);
 		const makePeer = (name: string) => {
-			const repo = join(root, name);
-			const home = join(repo, "home");
-			const bank = name + "-" + Bun.hash(repo).toString(36);
-			const db = join(home, ".omp/agent/memories/mnemopi/banks", bank, "mnemopi.db");
-			const transport = join(repo, "Tools/OMP_Global_Config/memory-sync/memories.jsonl");
-			mkdirSync(dirname(db), { recursive: true });
-			execFileSync("git", ["init", "-q", repo]);
-			execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/example/mirror-fixture.git"]);
-			return { repo, home, db, transport };
+			const path = join(root, name, "mnemopi.db");
+			mkdirSync(dirname(path), { recursive: true });
+			mem.conn.query("VACUUM INTO ?").run(path);
+			return { path, session };
 		};
 		const sender = makePeer("send");
 		const receiver = makePeer("receive");
-		mem.conn.query("VACUUM INTO ?").run(sender.db);
 		{
-			using db = new Database(sender.db);
-			db.query("UPDATE working_memory SET metadata_json = json_set(metadata_json, '$.cwd', ?) WHERE id = ?").run(sender.repo, historyId);
+			using db = new Database(receiver.path);
+			db.query("DELETE FROM working_memory WHERE id = ?").run(historyId);
 		}
-		assert.equal(sync("export", sender.repo, sender.home).added, 1);
-		mkdirSync(dirname(receiver.transport), { recursive: true });
-		cpSync(sender.transport, receiver.transport);
-		assert.equal(sync("import", receiver.repo, receiver.home).added, 1);
-		using db = new Database(receiver.db, { readonly: true });
+		const { plans } = merge(GLOBAL, [snapshot(sender), snapshot(receiver)]);
+		assert.deepEqual(plans[1].put.map((put) => put.row.id), [historyId]);
+		applyPlan(GLOBAL, receiver, plans[1]);
+		using db = new Database(receiver.path, { readonly: true });
 		const received = db.query<{ metadata_json: string }, [string]>("SELECT metadata_json FROM working_memory WHERE id = ?").get(historyId);
 		assert.ok(received);
 		const { kind_history: transferred, kind_since: transferredStart } = JSON.parse(received.metadata_json);

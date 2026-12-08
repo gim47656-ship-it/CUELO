@@ -67,7 +67,7 @@ suite("push path filters", () => {
   });
 
   test("a push of private records only starts neither workflow, and one more file starts it", () => {
-    const records = ["doc/history/2026/10/28-x/main.md", "HANDOFF.md", "Tools/OMP_Global_Config/HANDOFF.md", "Tools/OMP_Global_Config/doc/history/a.md", "Tools/OMP_Global_Config/memory-sync/memories.jsonl"];
+    const records = ["doc/history/2026/10/28-x/main.md", "HANDOFF.md", "Tools/OMP_Global_Config/HANDOFF.md", "Tools/OMP_Global_Config/doc/history/a.md"];
     expect(pushStartsWorkflow(ci, records)).toBe(false);
     expect(pushStartsWorkflow(publish, records)).toBe(false);
     for (const extra of ["Tools/OMP_Global_Config/agent/rules/subagent.md", "lib/rpc-manager.ts", "AGENTS.md"]) {
