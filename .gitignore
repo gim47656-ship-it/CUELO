@@ -4,6 +4,8 @@
 /node_modules
 /.omp/
 /.runtime-patch-home/
+/.gitnexus/
+/.audit/
 # upkeep reader build output (bin/prepare-upkeep-reader.js); the notices file stays tracked
 /native/upkeep-reader/target/
 /bin/native/upkeep-reader/*.node

@@ -33,7 +33,6 @@ function resolveTarget() {
 	const roots = [join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules")];
 	for (const root of roots) {
 		add(join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
 		add(join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent"));
 		add(join(root, "@oh-my-pi/pi-coding-agent"));
 	}
@@ -42,7 +41,6 @@ function resolveTarget() {
 
 	try {
 		const npmRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8", shell: true }).trim();
-		add(join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
 		add(join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
 		add(join(npmRoot, "omp-web/node_modules/@oh-my-pi/pi-coding-agent"));
 		add(join(npmRoot, "@oh-my-pi/pi-coding-agent"));
