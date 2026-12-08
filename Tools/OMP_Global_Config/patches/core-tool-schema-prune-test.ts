@@ -141,6 +141,10 @@ try {
 				cfgToolsFormat.set(dialectSession.settings, format);
 				cfgInlineToolDescriptors.set(dialectSession.settings, rawPrune ? "on" : "off");
 				agent.setModel({ ...nativeModel, supportsTools: native });
+				// The setting changes queue prompt rebuilds that set the agent's pruning when they finish. A rebuild still
+				// rendering the previous scenario's settings can land after this scenario's value, which under CI load
+				// sent native-full pruned (public CI 48186305223). Wait for the queue before fixing the value.
+				await dialectSession.refreshBaseSystemPrompt();
 				agent.pruneToolDescriptions = rawPrune;
 				agent.clearMessages();
 				await agent.prompt("local wire probe");
