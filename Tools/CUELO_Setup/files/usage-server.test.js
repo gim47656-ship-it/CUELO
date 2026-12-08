@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { createControlFacade, loadControlSdk, matchCredential, startServer, startExpirySweep, claimResetAttempt, usageEntry, MANUAL_UNTIL_MS, shapeStats, modelCatalog, createSampleStore, applyDaySlots, readSdkUsage } = require('./usage-server');
+const { createControlFacade, loadControlSdk, matchCredential, startServer, startExpirySweep, claimResetAttempt, usageEntry, MANUAL_UNTIL_MS, shapeStats, modelCatalog, createSampleStore, applyDaySlots, readSdkUsage, handleUsageRequest } = require('./usage-server');
 
 function fixture(provider = 'openai-codex') {
     const entries = [1, 2].map(id => ({
@@ -991,15 +991,22 @@ test('Hive credit settings reject bad totals and dates', () => {
     for (const [value, code] of cases) assert.throws(() => validateCreditSetting(value, today), { code });
 });
 
-test('credit settings persist through the sidecar as a private file; bad input and foreign Origin leave it unchanged', async t => {
+// Saves go through the usage service the web route calls; the sidecar itself refuses them (see the single-writer test).
+async function postSettings(service, body, origin = 'http://127.0.0.1:30141') {
+    const result = await handleUsageRequest({
+        method: 'POST', url: new URL('http://127.0.0.1/credits/settings'), origin,
+        contentType: 'application/json', body: [JSON.stringify(body)],
+    }, undefined, undefined, service);
+    return new Response(result.body, { status: result.status, headers: result.headers });
+}
+
+test('credit settings persist through the usage service as a private file; bad input and foreign Origin leave it unchanged', async t => {
     const { settingsFile, service } = creditFixture(t);
     const server = startServer(0, undefined, undefined, service);
     await once(server, 'listening');
     t.after(() => new Promise(resolve => server.close(resolve)));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const post = (body, origin = 'http://127.0.0.1:30141') => fetch(`${base}/credits/settings`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) }, body: JSON.stringify(body),
-    });
+    const post = (body, origin) => postSettings(service, body, origin);
 
     let response = await post({ wallet: 'hive', value: { totalUsd: 25, startDate: '2026-10-18' } });
     assert.deepEqual((await response.json()).settings, { hive: { totalUsd: 25, startDate: '2026-10-18' } });
@@ -1051,6 +1058,108 @@ test('credit settings persist through the sidecar as a private file; bad input a
     assert.equal(response.status, 503);
     assert.equal((await response.json()).code, 'settings_unreadable');
     assert.equal(fs.readFileSync(settingsFile, 'utf8'), before);
+});
+
+test('the sidecar refuses every mutation even from the app origin and writes nothing; the web process is the single writer', async t => {
+    const { controls, calls, storage } = fixture();
+    const writes = [];
+    for (const name of ['upsert', 'delete']) {
+        const original = storage.blocks[name];
+        storage.blocks[name] = (...args) => { writes.push(name); return original(...args); };
+    }
+    const { settingsFile, service } = creditFixture(t);
+    const server = startServer(0, controls, undefined, service);
+    await once(server, 'listening');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const before = fs.existsSync(settingsFile) ? fs.readFileSync(settingsFile, 'utf8') : null;
+    const requests = [
+        ['/credential/1/reset', JSON.stringify({ confirm: true, creditId: 'credit-1' })],
+        ['/credential/1/disable', undefined],
+        ['/credential/1/enable', undefined],
+        ['/credits/settings', JSON.stringify({ wallet: 'hive', value: { totalUsd: 25, startDate: '2026-10-18' } })],
+    ];
+    for (const [pathname, body] of requests) {
+        const response = await fetch(base + pathname, { method: 'POST', headers: {
+            Origin: 'http://127.0.0.1:30141', ...(body ? { 'Content-Type': 'application/json' } : {}),
+        }, body });
+        assert.equal(response.status, 403, pathname);
+        assert.equal(await response.text(), '{"error":"untrusted_origin","code":"untrusted_origin"}', pathname);
+    }
+    // A reset claims its ledger record inside redeem, so no control call also means no ledger record.
+    assert.deepEqual(calls, [], 'no credential operation reached the control');
+    assert.deepEqual(writes, [], 'no credential block was written');
+    assert.equal(fs.existsSync(settingsFile) ? fs.readFileSync(settingsFile, 'utf8') : null, before, 'no settings write');
+    const preflight = await fetch(`${base}/usage`, { method: 'OPTIONS' });
+    assert.equal(preflight.status, 204, 'health stays as before');
+});
+
+test('a request target the URL parser rejects ends that request with 500 internal; a foreign Host is still refused first', async t => {
+    const server = startServer(0);
+    await once(server, 'listening');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const port = server.address().port;
+    const rawGet = host => new Promise((resolve, reject) => {
+        const socket = require('node:net').connect(port, '127.0.0.1', () => {
+            socket.end(`GET http://[ HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+        });
+        let text = '';
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { text += chunk; });
+        socket.on('end', () => resolve(text));
+        socket.on('error', reject);
+    });
+    const raw = await rawGet(`127.0.0.1:${port}`);
+    assert.match(raw, /^HTTP\/1\.1 500 /);
+    assert.match(raw, /\{"error":"internal","code":"internal"\}/);
+    const foreign = await rawGet('localhost');
+    assert.match(foreign, /^HTTP\/1\.1 403 /);
+    assert.match(foreign, /\{"error":"untrusted_host","code":"untrusted_host"\}/);
+    const preflight = await fetch(`http://127.0.0.1:${port}/usage`, { method: 'OPTIONS' });
+    assert.equal(preflight.status, 204);
+});
+
+test('two processes sharing the day-slot sample file keep each other\'s observations', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-samples-shared-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'samples.json');
+    const web = createSampleStore(file);
+    const sidecar = createSampleStore(file);
+    const start = Date.now();
+    // One poll each, in turn, as applyDaySlots runs them: refresh, read the series, append, flush.
+    // Every replacement keeps one modification time, as two writes inside one timestamp tick would.
+    const tick = new Date(start);
+    for (const [i, store] of [[1, web], [2, sidecar], [3, web]]) {
+        store.refresh();
+        const record = store.series('k');
+        record.samples.push([start + i, i]);
+        record.at = start + i;
+        store.flush(start + i);
+        fs.utimesSync(file, tick, tick);
+    }
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.series.k.samples.map(sample => sample[1]), [1, 2, 3]);
+    assert.deepEqual(fs.readdirSync(dir), ['samples.json'], 'no temp file is left behind');
+});
+
+test('a poll whose re-read fails keeps the samples it already had instead of flushing an empty history', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-samples-unreadable-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'samples.json');
+    const store = createSampleStore(file);
+    const start = Date.now();
+    const poll = i => {
+        store.refresh();
+        const record = store.series('k');
+        record.samples.push([start + i, i]);
+        record.at = start + i;
+        store.flush(start + i);
+    };
+    poll(1);
+    fs.writeFileSync(file, '{"version":1,"series":');
+    poll(2);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.series.k.samples.map(sample => sample[1]), [1, 2]);
 });
 
 test('a settings file with a UTF-8 BOM is read, so saving one wallet keeps the others', async t => {
@@ -1230,13 +1339,7 @@ test('dashboard balances: zero is a recorded value; saves keep every other entry
     const retired = { totalUsd: 300, startDate: '2026-10-01', expiryDate: '2027-01-24' };
     const hive = { totalUsd: 106, startDate: '2026-10-12' };
     fs.writeFileSync(settingsFile, JSON.stringify({ version: 1, retired, hive, balances: { openrouter: { amountUsd: 4, observedAt: 1 } } }));
-    const server = startServer(0, undefined, undefined, service);
-    await once(server, 'listening');
-    t.after(() => new Promise(resolve => server.close(resolve)));
-    const base = `http://127.0.0.1:${server.address().port}`;
-    const post = body => fetch(`${base}/credits/settings`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:30141' }, body: JSON.stringify(body),
-    });
+    const post = body => postSettings(service, body);
     const exa = { amountUsd: 0, observedAt: CREDIT_NOW - 3_600_000 };
     const typesafe = { amountUsd: 12.5, observedAt: CREDIT_NOW - 60_000 };
     const [first, second] = await Promise.all([

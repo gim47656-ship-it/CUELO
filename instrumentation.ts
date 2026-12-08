@@ -11,6 +11,12 @@ export async function register() {
     ensureAttachmentCleanupScheduler();
     const { ensureSessionBusyStateWriter } = await import("./lib/session-busy-state");
     await ensureSessionBusyStateWriter().catch((error) => console.error("[session-busy-state] startup failed", error));
+    // The usage reset-expiry sweep, the models warmup and the side chat idle sweep have one owner: this
+    // server. The sidecar wrappers no longer start them. Both starters are globalThis-guarded against reloads.
+    void Promise.all([
+      import("./lib/services/usage-runtime").then(({ startUsageBackgroundJobs }) => startUsageBackgroundJobs()),
+      import("./lib/services/sidechat-runtime").then(({ startSidechatBackgroundJobs }) => startSidechatBackgroundJobs()),
+    ]).catch((error) => console.error("[sidecar-services] background jobs failed to start", error));
     // 직전 서버 세대가 갑자기 죽어 끊긴 부모 세션을 기존 복구 대기열에 올린다. 서버 시작을 막지 않는다.
     void import("./lib/update-interrupt")
       .then(({ recoverAbruptStop }) => recoverAbruptStop())

@@ -2,28 +2,53 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 
 export const SIDECAR_MAX_REQUEST_BODY_BYTES = 256 * 1024;
 
-type SidecarFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 type SidecarBodyKind = "none" | "json";
+export type SidecarService = "resource" | "sidechat" | "subagent";
 
 export interface SidecarTarget {
-  url: string;
+  service: SidecarService;
+  /** Path inside the service, e.g. `/usage`. */
+  path: string;
   body: SidecarBodyKind;
-  accept: string;
+  /** Origin the usage service's own mutation check expects; only set for state-changing routes. */
   origin?: string;
 }
 
-// The host is always loopback. Only the port follows the same variables the app (`PORT`, as in
-// bin/cuelo-options.js) and each sidecar listen on, so a second CUELO on other ports stays paired
-// with its own sidecars. Anything but a plain port number keeps the default.
+/** Status, headers and body one in-process service produced, as its sidecar would have sent them. */
+export interface SidecarServiceResult {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface SidecarServiceRequest {
+  method: string;
+  url: URL;
+  origin?: string | null;
+  contentType?: string | null;
+  /** Request bytes, as the sidecar read them from its socket. */
+  body?: Iterable<Uint8Array>;
+}
+
+/** The three in-process services the route calls. The route binds them to this server process. */
+export interface SidecarHandlers {
+  resource(request: SidecarServiceRequest): Promise<SidecarServiceResult>;
+  /** Answers unexpected resource failures exactly as the usage sidecar did (500 internal). */
+  resourceInternalError(): SidecarServiceResult;
+  /** `url` carries the target path and the caller's query, as the forwarded request did. */
+  sidechat(request: { url: URL; bodyText: string; signal: AbortSignal }): Promise<Response>;
+  subagent(request: SidecarServiceRequest): Promise<SidecarServiceResult>;
+}
+
+// The usage service checks that credential and credits mutations carry the app's own loopback
+// origin, as the sidecar did when this route forwarded them. Only the port follows `PORT` (as in
+// bin/cuelo-options.js); anything but a plain port number keeps the default.
 function loopbackOrigin(variable: string, fallback: number): string {
   const raw = process.env[variable]?.trim() ?? "";
   const port = /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
   return `http://127.0.0.1:${port >= 1 && port <= 65535 ? port : fallback}`;
 }
 
-export const RESOURCE_ORIGIN = loopbackOrigin("OMP_USAGE_PORT", 30142);
-const SIDECHAT_ORIGIN = loopbackOrigin("OMP_BTW_PORT", 30143);
-const SUBAGENT_ORIGIN = loopbackOrigin("OMP_SUBAGENT_PORT", 30144);
 const CUELO_LOOPBACK_ORIGIN = loopbackOrigin("PORT", 30141);
 const SAFE_RESPONSE_HEADERS = [
   "content-type",
@@ -46,11 +71,7 @@ export function resolveSidecarTarget(
       && segments.length === 1
       && (segments[0] === "usage" || segments[0] === "models" || segments[0] === "credits")
     ) {
-      return {
-        url: `${RESOURCE_ORIGIN}/${segments[0]}`,
-        body: "none",
-        accept: "application/json",
-      };
+      return { service, path: `/${segments[0]}`, body: "none" };
     }
 
     if (
@@ -63,20 +84,15 @@ export function resolveSidecarTarget(
       const credentialId = Number(segments[1]);
       if (!Number.isSafeInteger(credentialId)) return null;
       return {
-        url: `${RESOURCE_ORIGIN}/credential/${credentialId}/${segments[2]}`,
+        service,
+        path: `/credential/${credentialId}/${segments[2]}`,
         body: segments[2] === "reset" ? "json" : "none",
-        accept: "application/json",
         origin: CUELO_LOOPBACK_ORIGIN,
       };
     }
 
     if (normalizedMethod === "POST" && segments.length === 2 && segments[0] === "credits" && segments[1] === "settings") {
-      return {
-        url: `${RESOURCE_ORIGIN}/credits/settings`,
-        body: "json",
-        accept: "application/json",
-        origin: CUELO_LOOPBACK_ORIGIN,
-      };
+      return { service, path: "/credits/settings", body: "json", origin: CUELO_LOOPBACK_ORIGIN };
     }
     return null;
   }
@@ -87,11 +103,7 @@ export function resolveSidecarTarget(
     && segments.length === 1
     && segments[0] === "ask"
   ) {
-    return {
-      url: `${SIDECHAT_ORIGIN}/ask`,
-      body: "json",
-      accept: "application/x-ndjson, application/json",
-    };
+    return { service, path: "/ask", body: "json" };
   }
 
   if (
@@ -100,11 +112,7 @@ export function resolveSidecarTarget(
     && segments.length === 1
     && (segments[0] === "archive" || segments[0] === "transcript")
   ) {
-    return {
-      url: `${SUBAGENT_ORIGIN}/${segments[0]}`,
-      body: "none",
-      accept: "application/json",
-    };
+    return { service, path: `/${segments[0]}`, body: "none" };
   }
 
   return null;
@@ -129,7 +137,7 @@ function declaredContentLength(request: Request): number | null {
   return length;
 }
 
-async function readRequestBody(request: Request): Promise<ArrayBuffer> {
+export async function readRequestBody(request: Request): Promise<ArrayBuffer> {
   const declaredLength = declaredContentLength(request);
   if (declaredLength !== null && declaredLength > SIDECAR_MAX_REQUEST_BODY_BYTES) {
     throw new RangeError("Request body too large");
@@ -160,20 +168,40 @@ async function readRequestBody(request: Request): Promise<ArrayBuffer> {
   return bytes.buffer;
 }
 
-function responseHeaders(upstream: Response): Headers {
+function safeHeaders(source: Headers): Headers {
   const headers = new Headers();
   for (const name of SAFE_RESPONSE_HEADERS) {
-    const value = upstream.headers.get(name);
+    const value = source.get(name);
     if (value !== null) headers.set(name, value);
   }
   return headers;
 }
 
-export async function proxySidecarRequest(
+function serviceResponse(result: SidecarServiceResult): Response {
+  const empty = result.status === 204 || result.status === 205 || result.status === 304;
+  return new Response(empty ? null : result.body, {
+    status: result.status,
+    headers: safeHeaders(new Headers(result.headers)),
+  });
+}
+
+function resetOutcomeUnknown(): Response {
+  return Response.json({
+    error: "Reset outcome unknown", code: "reset_outcome_unknown", outcomeUnknown: true,
+  }, { status: 502, headers: { "Cache-Control": "no-store" } });
+}
+
+/**
+ * Serve one `/api/sidecars/<service>/<path>` request with the in-process services. The guards and
+ * the response contract are the ones the loopback proxy applied: untrusted 403, unknown route 404,
+ * JSON-only bodies (415), the route body limit (413), no body where none is allowed (400), the
+ * query passed through, and only cache/content headers returned.
+ */
+export async function handleSidecarRequest(
   request: Request,
   service: string,
   segments: readonly string[],
-  fetchImpl: SidecarFetch = fetch,
+  handlers: SidecarHandlers,
 ): Promise<Response> {
   if (!isApiRequestAllowed(request)) {
     return jsonError(403, "Untrusted API request");
@@ -182,14 +210,18 @@ export async function proxySidecarRequest(
   const target = resolveSidecarTarget(request.method, service, segments);
   if (!target) return jsonError(404, "Sidecar route not found");
 
-  let body: ArrayBuffer | undefined;
+  const isReset = target.service === "resource" && segments[2] === "reset";
+  let bodyBytes = new Uint8Array(0);
   if (target.body === "json") {
     if (!hasJsonContentType(request)) {
       return jsonError(415, "Content-Type must be application/json");
     }
     try {
-      body = await readRequestBody(request);
+      bodyBytes = new Uint8Array(await readRequestBody(request));
     } catch (error) {
+      // A reset whose caller went away keeps the one answer a reset gives when its fate is not
+      // confirmed; nothing was dispatched, and the caller is gone in any case.
+      if (isReset && request.signal.aborted) return resetOutcomeUnknown();
       return error instanceof RangeError
         ? jsonError(413, "Request body too large")
         : jsonError(400, "Invalid request body");
@@ -204,31 +236,32 @@ export async function proxySidecarRequest(
     }
   }
 
-  const headers = new Headers({ Accept: target.accept });
-  if (target.body === "json") headers.set("Content-Type", "application/json");
-  if (target.origin) headers.set("Origin", target.origin);
-
-  const query = new URL(request.url).search;
+  const method = request.method.toUpperCase();
+  const url = new URL(`${target.path}${new URL(request.url).search}`, "http://127.0.0.1");
   try {
-    const upstream = await fetchImpl(`${target.url}${query}`, {
-      method: request.method.toUpperCase(),
-      headers,
-      body,
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "manual",
-      signal: request.signal,
-    });
-    return new Response(upstream.body, {
-      status: upstream.status,
-      headers: responseHeaders(upstream),
-    });
-  } catch {
-    if (service === "resource" && segments[2] === "reset") {
-      return Response.json({
-        error: "Reset outcome unknown", code: "reset_outcome_unknown", outcomeUnknown: true,
-      }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    // An aborted request never reached a sidecar either: fetch refused to send it.
+    request.signal.throwIfAborted();
+    if (target.service === "sidechat") {
+      // Decoded as UTF-8 text, as the side chat sidecar's req.json() did.
+      const bodyText = new TextDecoder().decode(bodyBytes);
+      const answer = await handlers.sidechat({ url, bodyText, signal: request.signal });
+      return new Response(answer.body, { status: answer.status, headers: safeHeaders(answer.headers) });
     }
+    if (target.service === "subagent") {
+      return serviceResponse(await handlers.subagent({ method, url }));
+    }
+    // The usage service gets the request bytes, so its 4 KiB mutation limit counts them as the
+    // sidecar did (a BOM or an invalid byte decodes exactly as there).
+    return serviceResponse(await handlers.resource({
+      method,
+      url,
+      origin: target.origin ?? null,
+      contentType: target.body === "json" ? "application/json" : null,
+      body: bodyBytes.byteLength ? [Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)] : [],
+    }));
+  } catch {
+    if (isReset) return resetOutcomeUnknown();
+    if (target.service === "resource") return serviceResponse(handlers.resourceInternalError());
     return jsonError(502, "Sidecar unavailable");
   }
 }

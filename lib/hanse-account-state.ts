@@ -6,7 +6,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/session/codex-auto-reset";
 import { cfgCodexResets } from "@oh-my-pi/pi-coding-agent/session/settings";
 import type { AgentSessionLike } from "./omp-types";
-import { RESOURCE_ORIGIN } from "./sidecar-proxy";
+import { getUsageService } from "./services/usage-runtime";
 
 const ANTHROPIC_RESET_SCOPE_LABELS: Record<string, string> = {
   "anthropic:5h": "5시간",
@@ -60,12 +60,24 @@ type AccountReport = UsageReport & {
 };
 type UsageSnapshot = { brokerOk?: boolean; reports: AccountReport[] };
 
+const USAGE_TIMEOUT_MS = 15_000;
+
+// The usage service runs in this server process; this reads the same `/usage` answer the resource
+// panel gets, with the same 15 s bound the loopback request had.
 async function loadUsage(): Promise<UsageSnapshot> {
-  const response = await fetch(`${RESOURCE_ORIGIN}/usage`, {
-    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) throw new Error("usage_unavailable");
-  return response.json();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      getUsageService().handleUsageRequest({ method: "GET", url: new URL("http://127.0.0.1/usage") }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("usage_unavailable")), USAGE_TIMEOUT_MS);
+      }),
+    ]);
+    if (result.status < 200 || result.status >= 300) throw new Error("usage_unavailable");
+    return JSON.parse(result.body) as UsageSnapshot;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 판정은 코어 pure planner에 맡긴다. blocked trigger의 sibling 경계만 caller가 증명한다.
