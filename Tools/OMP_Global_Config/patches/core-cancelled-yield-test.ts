@@ -46,6 +46,8 @@ const { YieldTool } = await import(`${CORE}/tools/yield.ts`);
 const { runSubagentFollowUpTurn, attachIrcWakeTurnMonitor } = await import(`${CORE}/task/executor.ts`);
 const { AgentRegistry } = await import(`${CORE}/registry/agent-registry.ts`);
 const { ASYNC_JOB_MANAGER_SHUTDOWN_REASON } = await import(`${CORE}/async/job-manager.ts`);
+// 19.4.9 reads task.pendingJobs from the session's settings when a follow-up turn starts; earlier cores do not read it.
+const { Settings } = await import(`${CORE}/config/settings.ts`);
 // CUELO's activity watch hooks the session's real Agent; its disposers are released before exit.
 const { Agent } = await import(`${CORE}/../../pi-agent-core/src/agent.ts`);
 const disposers: (() => void)[] = [];
@@ -71,6 +73,7 @@ class FakeSession {
 	model = undefined;
 	asyncJobManager: unknown = undefined;
 	agent = new Agent();
+	settings = Settings.isolated({});
 	sessionManager = { getSessionId: () => "cyf-fixture" };
 	turnEnd = Promise.withResolvers<void>();
 	yieldStarted = Promise.withResolvers<void>();
