@@ -13,7 +13,7 @@ import { helperAttemptRecorder } from "./lib/helper-usage";
  */
 
 /** question과 context를 합친 UTF-8 상한. 넘으면 잘라 보내지 않고 거절한다(가벼운 상담 전용). */
-export const CONSULT_BYTES = 32 * 1024;
+export const CONSULT_BYTES = 128 * 1024;
 const TIMEOUT_MS = 300_000;
 const EFFORTS: Record<string, true> = { minimal: true, low: true, medium: true, high: true, xhigh: true, max: true };
 
@@ -115,7 +115,7 @@ export default function consult(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
     name: "consult", label: "Consult", loadMode: "discoverable", approval: "read",
-    description: "Tool-free advice from one exact provider/id; no aliases, effort suffixes or fallback. question+context <=32KiB, no secrets; sent to that provider. Advice never approves implementation/review or satisfies gates.",
+    description: "Tool-free advice from one exact provider/id; no aliases, effort suffixes or fallback. question+context <=128KiB, no secrets; sent to that provider. Advice never approves implementation/review or satisfies gates.",
     parameters: z.object({
       model: z.string(),
       question: z.string(),

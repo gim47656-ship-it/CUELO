@@ -46,7 +46,7 @@ strict의 임시 파일 예외: Main은 모든 Git 워크트리 밖의 임시 �
 
 **토큰 아끼기(2026-12-06 사용자 결정):**
 - 큰 출력은 Main 컨텍스트에 통째로 넣지 않는다. 로그·diff·원장은 `grep`·`tail`·`jq`로 필요한 줄만 보고, 여러 기록을 세는 일은 eval 안에서 집계해 숫자와 대표 몇 줄만 꺼낸다. 한 번 들어간 출력은 그 뒤 모든 턴의 입력 비용이 된다.
-- 파일·설정 위치 찾기는 Main이 `rg`·`read`로 직접 한다. `consult`는 파일을 읽거나 검색하지 못하고 넘긴 텍스트만 다루므로, 이미 확보한 자료의 단순 요약·형식 변환만 `consult --model openai-codex/gpt-6.1-terra`에 맡긴다(질문과 맥락 합계 32KiB 이하). 결정, 최종 수용, 사용자 보고는 Main이 직접 하고, `consult` 답은 검수 통과 근거가 되지 않는다.
+- 파일·설정 위치 찾기는 Main이 `rg`·`read`로 직접 한다. `consult`는 파일을 읽거나 검색하지 못하고 넘긴 텍스트만 다루므로, 이미 확보한 자료의 단순 요약·형식 변환만 `consult --model openai-codex/gpt-6.1-terra`에 맡긴다(질문과 맥락 합계 128KiB 이하). 결정, 최종 수용, 사용자 보고는 Main이 직접 하고, `consult` 답은 검수 통과 근거가 되지 않는다.
 - Maker 모델은 `harness-policy.json`의 등급 추천을 따른다. 보통 구현(medium)은 Sonnet이고, Opus·Fable은 heavy·redesign·대형 UI 등급이거나 같은 조각이 Sonnet에서 실제로 막혔을 때만 고른다. 한 세션의 Opus·Fable 발주가 6회를 넘으면 spawn 안내가 사용자 보고를 요구한다.
 
 ## TODO와 착수
