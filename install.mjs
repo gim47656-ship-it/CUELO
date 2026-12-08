@@ -712,14 +712,12 @@ function prepareRuntime() {
   run(bun, ["install", "--frozen-lockfile", "--backend=copyfile"], { cwd: ROOT, env: buildEnv });
   // The unpatched SDK cannot be imported by the build; apply its core patches first.
   run(node, [path.join(ROOT, "bin", "prepare-runtime.js"), "--source"], { cwd: ROOT, env: buildEnv });
-  // The native runtime patch edits the production server chunks, so it runs after the build.
   run(bun, ["run", "build"], { cwd: ROOT, env: buildEnv });
   const env = {
     ...buildEnv,
     OMP_CORE_PATCH_TARGET: path.join(ROOT, "node_modules", "@oh-my-pi", "pi-coding-agent"),
   };
   const patches = [
-    [path.join(ROOT, "Tools", "CUELO_Setup", "files", "native-runtime-patch.js"), ["--target", ROOT]],
     [path.join(ROOT, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"), []],
     [path.join(ROOT, "Tools", "OMP_Global_Config", "patches", "apply-notices.mjs"), []],
   ];

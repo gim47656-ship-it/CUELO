@@ -502,22 +502,7 @@ class Verification {
 
 	private async sdk() {
 		this.checkInstalledVersion();
-		const fixture = join(this.scratch, "native-runtime");
-		const chunks = join(fixture, ".next/server/chunks");
-		const core = join(fixture, scopePath, codingAgent);
-		mkdirSync(chunks, { recursive: true });
-		mkdirSync(join(core, "src/memories"), { recursive: true });
-		const { name, version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-		writeFileSync(join(fixture, "package.json"), JSON.stringify({ name, version, cueloBuild: { distribution: "cuelo", coreVersion: this.options.next } }));
-		writeFileSync(join(chunks, "f.js"), "function show(model){let selected=model.default;if(!selected)return null;return selected}");
-		const pristine = join(this.pristine(this.options.next), codingAgent);
-		for (const file of ["package.json", "src/sdk.ts", "src/memories/index.ts"]) copyFileSync(join(pristine, file), join(core, file));
-		const script = join(setup, "native-runtime-patch.js");
-		await this.runChecks([
-			["sdk-apply", ["node", script, "--target", fixture]],
-			["sdk-check", ["node", script, "--target", fixture, "--check"]],
-			["sdk-behavior", ["bun", join(setup, "native-runtime-behavior-test.ts"), "--target", installedCore]],
-		]);
+		await this.runChecks([["sdk-behavior", ["bun", join(patches, "core-sdk-async-scope-test.ts"), "--target", installedCore]]]);
 	}
 
 	private async app() {
@@ -533,7 +518,7 @@ class Verification {
 				["ci-local", ["node", "bin/ci-local.mjs", "harness-extensions", "app"]],
 				["harness-policy", ["node", "patches/validate-harness-policy.mjs"], harness],
 				["agents-generated", ["node", "patches/build-agents.mjs", "--check"], harness],
-				["setup-tests", ["node", "--test", ...["source-build-helper", "native-runtime-patch", "set-release-version"].map(name => `${name}.test.js`)], setup],
+				["setup-tests", ["node", "--test", ...["source-build-helper", "set-release-version"].map(name => `${name}.test.js`)], setup],
 				["public-notes", ["python3", ".github/scripts/public-notes-scan.py", "."]],
 			], env);
 		} finally {

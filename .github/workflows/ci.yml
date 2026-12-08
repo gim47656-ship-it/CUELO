@@ -110,13 +110,6 @@ jobs:
       - name: Build package
         run: bun run build
 
-      - name: Apply and verify web runtime compatibility
-        timeout-minutes: 3
-        run: |
-          node Tools/CUELO_Setup/files/native-runtime-patch.js --target .
-          node Tools/CUELO_Setup/files/native-runtime-patch.js --target . --check
-          OMP_CORE_PATCH_TARGET="$PWD/node_modules/@oh-my-pi/pi-coding-agent" bun run Tools/CUELO_Setup/files/native-runtime-behavior-test.ts
-
   upkeep-reader:
     name: Upkeep reader (${{ matrix.target }})
     needs: scope
@@ -296,7 +289,7 @@ jobs:
 
       - name: Setup helper tests
         working-directory: Tools/CUELO_Setup
-        run: node --test files/source-build-helper.test.js files/native-runtime-patch.test.js files/set-release-version.test.js
+        run: node --test files/source-build-helper.test.js files/set-release-version.test.js
 
       # The push path filters above decide which pushes start CI and the mirror publish.
       # ci-paths.test.mjs keeps them from ignoring a file the mirror receives or this job

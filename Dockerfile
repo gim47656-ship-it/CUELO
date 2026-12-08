@@ -29,7 +29,6 @@ COPY --from=upkeep-reader /app/bin/native/upkeep-reader ./bin/native/upkeep-read
 ENV NEXT_TELEMETRY_DISABLED=1
 # .next/cache holds only the build-time webpack cache (~750MB); the server does not read it.
 RUN bun bin/prepare-runtime.js --source && bun run build \
- && node Tools/CUELO_Setup/files/native-runtime-patch.js --target /app \
  && rm -rf .next/cache
 
 FROM base AS runtime

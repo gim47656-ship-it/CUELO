@@ -139,9 +139,8 @@ function fixture() {
 	put(`${patches}/build-agents.mjs`, "");
 	put("bin/ci-local.mjs", "");
 	put(".github/scripts/public-notes-scan.py", "");
-	for (const file of ["native-runtime-patch.js", "native-runtime-behavior-test.ts", ...["source-build-helper", "native-runtime-patch", "set-release-version"].map(name => `${name}.test.js`)]) {
-		put(`Tools/CUELO_Setup/files/${file}`, "");
-	}
+	put(`${patches}/core-sdk-async-scope-test.ts`, "");
+	for (const name of ["source-build-helper", "set-release-version"]) put(`Tools/CUELO_Setup/files/${name}.test.js`, "");
 	const start = (name: string, stages: string, ...args: string[]) => Bun.spawn(
 		[process.execPath, verifyPath, "--old", old, "--new", next, "--stages", stages, "--cache", "cache", "--json", name,
 			...(stages.split(",").includes("roundtrip") ? ["--base", base] : []), ...args],
@@ -185,7 +184,7 @@ test("partial and full verification emit different next actions and never overwr
 test("SIGINT writes finished stages and retries only failed or unfinished selections", async () => {
 	const f = fixture();
 	try {
-		const behavior = "Tools/CUELO_Setup/files/native-runtime-behavior-test.ts";
+		const behavior = "Tools/OMP_Global_Config/patches/core-sdk-async-scope-test.ts";
 		const marker = join(f.root, "sdk-started");
 		f.put(behavior, `await Bun.write(${JSON.stringify(marker)}, ""); await Bun.sleep(30000);`);
 		const running = f.start("interrupted.json", "roundtrip,sdk,app");

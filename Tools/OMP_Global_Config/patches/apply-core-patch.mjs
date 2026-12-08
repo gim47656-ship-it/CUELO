@@ -33212,6 +33212,13 @@ ${body}		}).immediate();
 	carry(1286, "../pi-agent-core/src/agent-loop.ts", "const earlierCalls: EarlierToolCall[] = records.map", detach.trim(), text => swap(text, steering, steering + detach));
 }
 
+// Stage-1 memory extraction falls back to the smol role, not the session's default model, when memory names no model
+// of its own. A post-build script made this edit in built installs only; here a source checkout gets it too.
+{
+	const phase1 = role => `\t\tconst phase1Model = await resolveMemoryModel({\n\t\t\tmodelRegistry,\n\t\t\tsession,\n\t\t\tfallbackRole: "${role}",\n\t\t});`;
+	EDITS.push({ file: "src/memories/index.ts", anchor: phase1("default"), patched: phase1("smol"), marker: phase1("smol") });
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

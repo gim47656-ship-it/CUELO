@@ -85,8 +85,6 @@ if (!isCheck) fs.mkdirSync(home, { recursive: true });
 const env = { ...process.env, OMP_CORE_PATCH_TARGET: sdk, HOME: home, USERPROFILE: home };
 const mode = isCheck ? ["--check"] : [];
 const commands = [
-  // The native patch edits the production build, which a source preparation does not have yet.
-  ...(isSource ? [] : [[path.join(pkgDir, "Tools", "CUELO_Setup", "files", "native-runtime-patch.js"), ["--target", pkgDir, ...mode]]]),
   [path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"), mode],
   [path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", "apply-notices.mjs"), mode],
   // An npm package ships its upkeep reader and only checks it; a source checkout gets it before

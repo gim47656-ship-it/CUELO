@@ -368,12 +368,6 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
         run: bun run build
 
-      - name: Apply and verify web runtime compatibility
-        if: steps.registry.outputs.exists != 'true'
-        run: |
-          node Tools/CUELO_Setup/files/native-runtime-patch.js --target .
-          node Tools/CUELO_Setup/files/native-runtime-patch.js --target . --check
-
       - name: Check that the package carries exactly the released upkeep readers
         if: steps.registry.outputs.exists != 'true'
         run: |

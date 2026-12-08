@@ -1,11 +1,9 @@
-// CUELO native runtime 행동 테스트: 한 프로세스의 여러 top-level 세션이 각자 async job manager를 갖는 계약.
-// 실행(stage 코어에 대해):
-//   $env:OMP_CORE_PATCH_TARGET = '<stage cuelo>\node_modules\@oh-my-pi\pi-coding-agent'
-//   bun run files/native-runtime-behavior-test.ts
+// SDK 행동 테스트: 한 프로세스의 여러 top-level 세션이 각자 async job manager를 갖는 계약.
+// 실행: OMP_CORE_PATCH_TARGET=<checkout>/node_modules/@oh-my-pi/pi-coding-agent bun run patches/core-sdk-async-scope-test.ts
+// (또는 `--target <pi-coding-agent dir>`).
 //
-// core 18.8.9까지는 native-runtime-patch.js가 sdk.ts를 고쳐 이 계약을 만들었고, core 18.9.0(#15229)부터는
-// upstream이 같은 계약을 직접 준다(native-runtime-patch.js는 그 줄의 존재만 확인한다). 그래서 여기서는 실제
-// createAgentSession()으로 세션을 세우고 실제 dispose로 정리하며 네 가지 계약을 행동으로 본다. 모델 호출은
+// core 18.9.0(#15229)부터 upstream이 이 계약을 직접 준다. 여기서는 실제 createAgentSession()으로 세션을 세우고
+// 실제 dispose로 정리하며 네 가지 계약을 행동으로 본다. 모델 호출은
 // 하지 않는다(prompt 없음, MCP·LSP·extension 탐색 끔). 프로필·세션 파일은 임시 HOME 아래에만 생긴다.
 //   [1] 두 번째 top-level 세션도 자기 async manager를 가진다(sync fallback 없음).
 //   [2] 첫 세션(A)이 dispose되어도 B의 manager와 job은 살아 있고 등록도 계속된다.
@@ -37,7 +35,7 @@ const WORKER = "--behavior-worker";
 // worker는 보통 몇 초 안에 끝난다. 세션 생성이나 dispose가 멈추면 CI를 붙잡지 말고 실패로 끝낸다(12-06 run 47622105633).
 const WORKER_TIMEOUT_MS = 120_000;
 if (!process.argv.includes(WORKER)) {
-	const root = mkdtempSync(join(tmpdir(), "cuelo-native-behavior-"));
+	const root = mkdtempSync(join(tmpdir(), "cuelo-sdk-async-scope-"));
 	let exitCode = 1;
 	try {
 		const home = join(root, "home");

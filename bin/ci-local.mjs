@@ -264,10 +264,10 @@ async function runExtensions(env, signal, shard) {
   } else {
     console.log("skipped: private inputs absent (public mirror): policy and generated agents checks");
   }
-  // CI step "Setup helper tests" (sub-second). All three are publicignored.
+  // CI step "Setup helper tests" (sub-second). Both are publicignored.
   const setupDir = join(root, "Tools/CUELO_Setup");
-  const helperTests = ["files/source-build-helper.test.js", "files/native-runtime-patch.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
-  if (helperTests.length < 3) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
+  const helperTests = ["files/source-build-helper.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
+  if (helperTests.length < 2) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
   if (helperTests.length) await run([process.execPath, "--test", ...helperTests], setupDir, env, signal);
   await tests();
   await run([process.execPath, "--test", "agent/skills/kill-ai-slop/scripts/scan.test.mjs"], harness, env, signal);
@@ -653,7 +653,7 @@ async function main(args) {
   } finally {
     for (const [name, handler] of handlers) process.removeListener(name, handler);
     if (preparedHarness) rmSync(preparedHarness.scratch, { recursive: true, force: true });
-    console.log("\nCI-only checks not run here: next build, web runtime compatibility, upkeep reader matrix, private-file job.");
+    console.log("\nCI-only checks not run here: next build, upkeep reader matrix, private-file job.");
   }
 }
 

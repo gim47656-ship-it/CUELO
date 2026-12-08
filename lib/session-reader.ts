@@ -653,9 +653,9 @@ function collectCompactedWork(hidden: SessionEntry[], displayed: readonly Reques
   return { messages: hasWork ? messages : [], todoPhases, ...(openRequest ? { openRequest } : {}) };
 }
 
-/** `models.default` as the UI's `{ provider, modelId }` pair. */
+/** `models.fallback ?? models.default` as the UI's `{ provider, modelId }` pair. */
 function parseDefaultModel(models: Record<string, string>): { provider: string; modelId: string } | null {
-  const selector = models.default;
+  const selector = models.fallback ?? models.default;
   if (!selector) return null;
   const slash = selector.indexOf("/");
   if (slash <= 0) return null;
