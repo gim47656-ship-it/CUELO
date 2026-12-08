@@ -125,8 +125,10 @@ export async function inspectDeploy(agentDir: string, repo: string | null): Prom
       ? `배포 리비전 ${deployed.slice(0, 12)}을 저장소 HEAD와 비교하지 못했습니다.`
       : `개발 사본에 배포 리비전 ${deployed.slice(0, 12)}이 없어 HEAD와 비교하지 못했습니다. 다른 곳에서 게시·배포한 커밋을 아직 받지 않았을 수 있습니다(git fetch).`);
   }
+  // 「공개 CI 최근 실행」 행은 main의 CI 워크플로만 본다. 조건 없이 최근 1건을 읽으면 릴리스가 아닌 커밋마다 생기는
+  // `Publish CUELO web release` 건너뜀(skipped) 실행을 CI 실패로 판정했다(12-06 집 묶음).
   let ci: CiRun | null = null;
-  try { const result = await exec("gh", ["run", "list", "--repo", "gim47656-ship-it/CUELO", "--limit", "1", "--json", "status,conclusion,headSha,createdAt,workflowName"], { timeout: 10000 }); ci = JSON.parse(result.stdout)[0] ?? null; } catch { /* reported below */ }
+  try { const result = await exec("gh", ["run", "list", "--repo", "gim47656-ship-it/CUELO", "--workflow", "CI", "--branch", "main", "--limit", "1", "--json", "status,conclusion,headSha,createdAt,workflowName"], { timeout: 10000 }); ci = JSON.parse(result.stdout)[0] ?? null; } catch { /* reported below */ }
   if (!ci) warnings.push("공개 CI 상태를 확인하지 못했습니다.");
   const deployedCi = repo && deployed ? await ciForRevision(repo, deployed) : null;
   if (deployed && !deployedCi) warnings.push(`배포 리비전 ${deployed.slice(0, 12)}의 CI를 조회하지 못했습니다.`);
