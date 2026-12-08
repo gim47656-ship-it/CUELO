@@ -1,6 +1,5 @@
 // Shared fixtures for the finalizer*.test.ts files (split so no single file dominates the parallel test run).
 import { expect } from "bun:test";
-import { createHash } from "node:crypto";
 import { accessSync, constants, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { access, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -110,32 +109,6 @@ export async function createAdditionalRepository(
   git(work, ["remote", "add", "origin", remote]);
   git(work, ["push", "-u", "origin", "main"]);
   return { remote, work };
-}
-
-export async function createManifestRepository() {
-  const repository = await createRepository();
-  const { work } = repository;
-  const helper = join(work, "Tools", "CUELO_Setup", "files");
-  await mkdir(helper, { recursive: true });
-  await writeFile(join(helper, "source-build-helper.js"), "// fixture helper\n");
-  await writeFile(join(work, "package.json"), JSON.stringify({ files: ["Tools/runtime/entry.js"] }));
-  await mkdir(join(work, "Tools", "runtime"), { recursive: true });
-  await writeFile(join(work, "Tools", "runtime", "entry.js"), "runtime\n");
-  const sourceHash = (text: string) =>
-    createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex");
-  const manifestPath = join(helper, "source-integrity.json");
-  await writeFile(manifestPath, JSON.stringify({
-    files: {
-      "a.txt": sourceHash("base-a\n"),
-      "b.txt": sourceHash("base-b\n"),
-      "package.json": sourceHash(JSON.stringify({ files: ["Tools/runtime/entry.js"] })),
-      "Tools/runtime/entry.js": sourceHash("runtime\n"),
-    },
-  }));
-  git(work, ["add", "--", "package.json", "Tools"]);
-  git(work, ["commit", "-m", "manifest fixture"]);
-  git(work, ["push"]);
-  return { ...repository, manifestPath };
 }
 
 // 도구 스키마 선언이 체인(`.optional()`)을 쓰므로 어느 호출이든 자기 자신을 돌려주는 값으로 받는다.

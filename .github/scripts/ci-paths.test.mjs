@@ -22,7 +22,11 @@ suite("push path filters", () => {
   // The same selection publish-public.yml uses to remove private files from the mirror tree.
   const privateOnly = new Set(lines(git("ls-files", "-z", "-ci", "--exclude-from=.publicignore")));
   const mirrored = tracked.filter((path) => !privateOnly.has(path));
-  const manifest = Object.keys(JSON.parse(readFileSync(join(root, "Tools/CUELO_Setup/files/source-integrity.json"), "utf8")).files);
+  // App source: every tracked file outside doc/ and HANDOFF.md, plus only the packaged parts of Tools/.
+  const packagedTools = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).files
+    .filter((entry) => entry.startsWith("Tools/")).map((entry) => entry.replace(/\/+$/, ""));
+  const appSource = tracked.filter((path) => !path.startsWith("doc/") && path !== "HANDOFF.md" &&
+    (!path.startsWith("Tools/") || packagedTools.some((entry) => path === entry || path.startsWith(`${entry}/`))));
   const privateJobInputs = tracked.filter((path) =>
     [
       ".github/",
@@ -42,11 +46,11 @@ suite("push path filters", () => {
     expect(publish?.paths?.length).toBeGreaterThan(0);
   });
 
-  test("CI is never skipped for a file the mirror receives, the source manifest lists, or the private job reads", () => {
+  test("CI is never skipped for a file the mirror receives, app source, or a file the private job reads", () => {
     expect(mirrored.length).toBeGreaterThan(1000);
-    expect(manifest.length).toBeGreaterThan(1000);
+    expect(appSource.length).toBeGreaterThan(1000);
     expect(skippedBy(ci, mirrored)).toEqual([]);
-    expect(skippedBy(ci, manifest)).toEqual([]);
+    expect(skippedBy(ci, appSource)).toEqual([]);
     expect(skippedBy(ci, privateJobInputs)).toEqual([]);
   });
 

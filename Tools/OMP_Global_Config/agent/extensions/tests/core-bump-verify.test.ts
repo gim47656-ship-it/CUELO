@@ -140,7 +140,7 @@ function fixture() {
 	put("bin/ci-local.mjs", "");
 	put(".github/scripts/public-notes-scan.py", "");
 	put(`${patches}/core-sdk-async-scope-test.ts`, "");
-	for (const name of ["source-build-helper", "set-release-version"]) put(`Tools/CUELO_Setup/files/${name}.test.js`, "");
+	put("Tools/CUELO_Setup/files/set-release-version.test.js", "");
 	const start = (name: string, stages: string, ...args: string[]) => Bun.spawn(
 		[process.execPath, verifyPath, "--old", old, "--new", next, "--stages", stages, "--cache", "cache", "--json", name,
 			...(stages.split(",").includes("roundtrip") ? ["--base", base] : []), ...args],

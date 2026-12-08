@@ -5,13 +5,11 @@
  *
  * - start: fetch → rebase(자기 worktree 안에서만) → checks → 잠금 안에서 다시 fetch·push. 대상이 그새 움직였으면 다시 rebase한다.
  * - 충돌: rebase를 멈춘 채 두고 충돌 파일·양쪽 커밋 의도를 돌려준다. 세션이 파일을 고쳐 continue하거나 abort한다.
- * - source manifest(Tools/CUELO_Setup/files/source-integrity.json) 충돌은 합친 추적 내용으로 다시 만들어 자동으로 넘긴다.
  * - 잠금은 fetch와 게시 구간에만 잡는다. rebase·checks 동안 다른 세션의 git_finalize·git_integrate를 막지 않는다.
  */
 import type { CustomTool, CustomToolContext } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
@@ -31,9 +29,6 @@ import { isCheckCommand } from "../../cuelo-plugins/recheck-hint";
 const lockScriptPath = fileURLToPath(new URL("./integrate-lock.ps1", import.meta.url));
 const syncCheckoutPath = fileURLToPath(new URL("./sync-checkout.ts", import.meta.url));
 const powerShell = process.platform === "win32" ? "powershell.exe" : "pwsh";
-export const MANIFEST_PATH = "Tools/CUELO_Setup/files/source-integrity.json";
-const HELPER_PATH = "Tools/CUELO_Setup/files/source-build-helper.js";
-const RUNTIME_MANIFEST_PATH = "Tools/CUELO_Setup/files/runtime-integrity.json";
 const STATE_FILE = "git-integrate.json";
 /** 게시 뒤 로컬 세션 브랜치를 지운 worktree의 기록(그 git dir 안). 같은 세션이 다시 작업하면 이 이름으로 브랜치를 다시 붙인다. */
 const RETIRED_FILE = "git-integrate-retired.json";
@@ -197,8 +192,6 @@ interface State {
   pending: string[];
   /** 이 단계가 멈췄을 때 index가 HEAD와 다르던 경로와 그 blob. continue는 그 뒤 stage가 바뀐 경로도 푼 것으로 본다. */
   stagedAtStop: Record<string, string>;
-  /** 지금 단계에서 source manifest가 충돌했다. continue가 rebase를 잇기 직전에 다시 만든다. */
-  pendingManifest: boolean;
 }
 
 /** index가 HEAD와 다른 경로와 그 index blob. 충돌 중인 경로는 "unmerged"다. */
@@ -358,35 +351,11 @@ async function unmergedPaths(repo: Repo): Promise<Map<string, string>> {
   return kinds;
 }
 
-/**
- * source manifest를 합친 추적 내용으로 다시 만든다. helper의 create-manifest는 작업 폴더의 바이트를 해시하므로 작업 폴더에서 돌리면
- * 추적하지 않는 파일·덜 정리된 변경이 섞일 수 있다. 그래서 index(충돌을 푼 내용)를 임시 폴더로 꺼내 그 트리에서 만든다.
- * 다른 경로의 충돌이 남아 있으면 부르지 않는다(호출자가 확인한다).
- */
-async function regenerateManifest(repo: Repo): Promise<void> {
-  // manifest 자리의 충돌 단계를 하나로 접는다. 내용은 곧 새로 만든 것으로 바꾼다.
-  await gitOk(repo, "manifest", ["add", "--", MANIFEST_PATH]);
-  const tree = await mkdtemp(join(tmpdir(), "omp-git-integrate-tree-"));
-  const outDir = await mkdtemp(join(tmpdir(), "omp-git-integrate-manifest-"));
-  try {
-    await gitOk(repo, "manifest", ["checkout-index", "-a", "-f", `--prefix=${tree}/`]);
-    const output = join(outDir, "source-integrity.json");
-    const helper = join(tree, ...HELPER_PATH.split("/"));
-    const made = await run("node", [helper, "create-manifest", tree, join(tree, ...RUNTIME_MANIFEST_PATH.split("/")), "--output", output],
-      join(tree, "Tools", "CUELO_Setup"), { signal: repo.signal, timeoutMs: GIT_TIMEOUT_MS, env: process.env });
-    if (made.code !== 0) throw new IntegrateFailure("manifest", `source manifest regeneration exited ${made.code}: ${(made.stderr || made.stdout).trim()}`);
-    await copyFile(output, join(repo.root, ...MANIFEST_PATH.split("/")));
-    await gitOk(repo, "manifest", ["add", "--", MANIFEST_PATH]);
-  } finally {
-    await Promise.all([rm(tree, { recursive: true, force: true }), rm(outDir, { recursive: true, force: true })]);
-  }
-}
-
 interface StepResult { done: true } 
 interface ConflictStop { done: false; conflicts: Map<string, string> }
 
 /**
- * 멈춘 rebase를 끝까지 잇는다. manifest만 남은 충돌은 다시 만들어 넘기고, 세션이 풀어야 할 충돌이 나오면 멈춘다.
+ * 멈춘 rebase를 끝까지 잇는다. 세션이 풀어야 할 충돌이 나오면 멈춘다.
  * 이미 푼 단계는 호출자가 stage·게이트를 마친 뒤 `rebase --continue` 한 번을 맡긴다.
  */
 async function driveRebase(repo: Repo, state: State, first: "continue" | "inspect"): Promise<StepResult | ConflictStop> {
@@ -406,19 +375,8 @@ async function driveRebase(repo: Repo, state: State, first: "continue" | "inspec
         throw new IntegrateFailure("rebase", `git rebase could not continue (exit ${next.code}); the resolved step is still staged: ${(next.stderr || next.stdout).trim()}`);
       }
       state.pending = [];
-      state.pendingManifest = false;
     }
     const conflicts = await unmergedPaths(repo);
-    if (conflicts.has(MANIFEST_PATH) && (await exists(join(repo.root, ...HELPER_PATH.split("/"))))) {
-      state.pendingManifest = true;
-      if (conflicts.size === 1) {
-        await regenerateManifest(repo);
-        await saveState(repo, state);
-        step = "continue";
-        continue;
-      }
-      conflicts.delete(MANIFEST_PATH);
-    }
     if (conflicts.size === 0) {
       await saveState(repo, state);
       throw new IntegrateFailure("rebase", "git rebase stopped without conflicts; inspect the worktree, then call git_integrate with action abort.");
@@ -436,7 +394,6 @@ async function startRebase(repo: Repo, state: State, onto: string): Promise<Step
   state.oldBase = await gitOk(repo, "rebase", ["merge-base", "HEAD", onto]);
   state.onto = onto;
   state.pending = [];
-  state.pendingManifest = false;
   await saveState(repo, state);
   // 백엔드를 merge로 정한다(설정 rebase.backend=apply면 멈춘 상태가 rebase-apply에 남아 이 도구가 읽는 자리와 다르다).
   const rebased = await git(repo, ["-c", "core.editor=true", "rebase", "--merge", "--no-autosquash", "--no-autostash", "--no-update-refs", onto]);
@@ -465,7 +422,6 @@ async function conflictResult(repo: Repo, state: State, conflicts: Map<string, s
     ...paths.map((path) => `- ${path} (${conflicts.get(path)})`),
     `Session commit being replayed: ${sha.slice(0, 12)} ${subject}${body?.trim() ? `\n  ${body.trim().replace(/\n/g, "\n  ")}` : ""}`,
     targetCommits.length > 0 ? `Target commits since the old base that touch these paths:\n${targetCommits.map((commit) => `- ${commit.sha.slice(0, 12)} ${commit.subject}`).join("\n")}` : "No target commit since the old base touches these paths by name.",
-    ...(state.pendingManifest ? [`${MANIFEST_PATH} also conflicted; it is regenerated from the resolved content on continue.`] : []),
     "Next: edit each conflicted file so it keeps both intents and has no conflict markers. Rewrite shared notes (HANDOFF.md, doc/README.md, CHANGELOG.md) for the combined state rather than keeping both texts. Run the cross_review/slop_check the resolved files need, then call git_integrate with action continue. To give up, call git_integrate with action abort. Do not run git rebase, merge, add or commit yourself.",
   ];
   return {
@@ -473,7 +429,7 @@ async function conflictResult(repo: Repo, state: State, conflicts: Map<string, s
     details: {
       ok: false, stage: "conflict", branch: state.branch, remote: state.remote, upstreamRef: `refs/heads/${state.target}`,
       conflicts: paths.map((path) => ({ path, kind: conflicts.get(path) })), replaying: { sha, subject, body: body?.trim() ?? "" },
-      targetCommits, step, manifestRegenerates: state.pendingManifest,
+      targetCommits, step,
     },
   };
 }
@@ -925,7 +881,7 @@ async function start(repo: Repo, params: { target?: string; checks?: string[] },
     const upstreamRef = `refs/heads/${target}`;
     const tip = await withLock(repo, remote, upstreamRef, (locked) => fetchTarget(locked, { remote, target }));
     const state: State = {
-      version: 1, branch, origHead, remote, target, oldBase: tip, onto: tip, previousTarget: tip, checks, moves: 0, pending: [], stagedAtStop: {}, pendingManifest: false,
+      version: 1, branch, origHead, remote, target, oldBase: tip, onto: tip, previousTarget: tip, checks, moves: 0, pending: [], stagedAtStop: {},
     };
     if (await isAncestor(repo, origHead, tip)) {
       return {
@@ -956,14 +912,20 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
   const headName = await readRebaseHead(repo);
   if (headName !== `refs/heads/${state.branch}`) throw new IntegrateRefusal("preflight", `the paused rebase belongs to ${headName}, not ${state.branch}; call git_integrate with action abort.`, "repository");
   const conflicts = await unmergedPaths(repo);
-  const manifestHandled = state.pendingManifest || (conflicts.has(MANIFEST_PATH) && (await exists(join(repo.root, ...HELPER_PATH.split("/")))));
+  // 세션에 알리지 않은 충돌이 남아 있으면 stage하지 않고 먼저 보고한다. 옛 도구는 source manifest 충돌을 세션 몫에서 빼고 멈췄다.
+  const unreported = new Map([...conflicts].filter(([path]) => !state.pending.includes(path)));
+  if (unreported.size > 0) {
+    state.pending = [...state.pending, ...unreported.keys()];
+    await saveState(repo, state);
+    return conflictResult(repo, state, unreported);
+  }
   // 충돌 밖에서 함께 고친 추적 파일(호출부 맞춤 등)도 이 단계의 해결이다. stage하지 않고 두면 git이 continue를 거절한다.
   const touched = (await gitOk(repo, "conflict", ["diff", "--name-only", "--no-renames", "-z"])).split("\0").filter(Boolean);
   // 멈춘 뒤 세션(또는 편집기)이 직접 stage한 경로도 푼 것이다. 멈춘 때의 index와 blob이 달라진 경로를 모은다.
   const staged = await stagedBlobs(repo);
   const atStop = state.stagedAtStop ?? {};
   const restaged = Object.keys({ ...staged, ...atStop }).filter((path) => staged[path] !== atStop[path]);
-  const resolved = [...new Set([...state.pending, ...conflicts.keys(), ...touched, ...restaged])].filter((path) => !(manifestHandled && path === MANIFEST_PATH));
+  const resolved = [...new Set([...state.pending, ...conflicts.keys(), ...touched, ...restaged])];
   const marked = await pathsWithMarkers(repo, resolved);
   if (marked.length > 0) throw new IntegrateRefusal("conflict", `conflict markers remain in: ${marked.join(", ")}. Resolve them, then call continue again.`);
   // 지운 것으로 푼 경로(`git rm` 등)는 작업 트리에 없다. `git add`는 그런 경로를 pathspec 오류로 거절하므로 index에서 빼는 것으로 기록한다.
@@ -973,7 +935,6 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
   if (present.length > 0) await gitOk(repo, "conflict", ["add", "-A", "--", ...present]);
   if (absent.length > 0) await gitOk(repo, "conflict", ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...absent]);
   state.pending = resolved;
-  state.pendingManifest = manifestHandled;
   await saveState(repo, state);
   // 푼 내용은 사람이 새로 쓴 코드다. git_finalize와 같은 게이트를 푼 경로에 건다(HEAD = 새 기준 + 앞서 얹은 커밋과의 차이).
   if (resolved.length > 0) {
@@ -1003,7 +964,6 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
       if (staged !== blob) throw new IntegrateRefusal("cross-review", `${path} changed after it was staged; call continue again.`);
     }
   }
-  if (state.pendingManifest) await regenerateManifest(repo);
   const replay = await driveRebase(repo, state, "continue");
   if (!replay.done) return conflictResult(repo, state, replay.conflicts);
   return checkAndPublish(repo, state, configured, false);
@@ -1043,7 +1003,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
   name: "git_integrate",
   label: "Git Integrate",
   description:
-    "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. Tools/CUELO_Setup/files/source-integrity.json conflicts are regenerated from the merged tracked content automatically. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
+    "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
     + " Code or configuration changes need a direct test, lint, build or typecheck command, a matching .finalize-checks.json check, or a passing vm_build record (~/.omp/vm-build/builds.jsonl) whose git tree equals the rebased commit's tree; the refusal names the exact `vm_build` revision to build when the rebase changed the tree. finalizeChecksWaiver also covers this requirement after the user confirms it. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
   parameters: pi.zod.object({
     action: pi.zod.enum(["start", "continue", "abort"]).optional(),

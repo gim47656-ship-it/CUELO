@@ -17,8 +17,8 @@ name: CI
 # CUELO-private is billed per minute. Its `private` job runs on Linux for every
 # `main` push except one that touches only files that job cannot read (`paths-ignore`
 # below: work records, handoff and setup notes, memory exports) and checks the files the
-# mirror does not carry: the setup source manifest, policy and generated agents, eval
-# analyzers, setup helpers and the WSL deploy tooling. The mirror runs this same file and
+# mirror does not carry: policy and generated agents, eval analyzers, setup helpers and the
+# WSL deploy tooling. The mirror runs this same file and
 # has none of the ignored paths, so its pushes always start CI.
 on:
   pull_request:
@@ -27,9 +27,9 @@ on:
       - main
     # A push whose changed files ALL match is skipped; one other file starts the run, and
     # so does a change to this file. Keep every pattern limited to paths that neither the
-    # mirror receives nor the private job reads: the source manifest lists every tracked
-    # file outside doc/, the repository-only names and the unpackaged parts of Tools/.
-    # .github/scripts/ci-paths.test.mjs checks the lists against .publicignore and the manifest.
+    # mirror receives nor the private job reads: app source (every tracked file outside doc/
+    # and HANDOFF.md, plus the packaged parts of Tools/) must never match.
+    # .github/scripts/ci-paths.test.mjs checks the lists against .publicignore and that source set.
     paths-ignore:
       - "doc/**"
       - "Tools/*/doc/**"
@@ -221,8 +221,8 @@ jobs:
           CUELO_CI_CORE_DIR: ${{ runner.temp }}/core
         run: node bin/ci-local.mjs harness-${{ matrix.suite }}
 
-  # The mirror has no agent/config.yml, models.yml, evals/, setup source manifest,
-  # setup helpers or WSL deploy tooling.
+  # The mirror has no agent/config.yml, models.yml, evals/, setup helpers or WSL deploy
+  # tooling.
   private:
     name: Verify private files (Linux)
     if: >-
@@ -236,9 +236,8 @@ jobs:
       run:
         shell: bash
     steps:
-      # doc/ holds about 500 MiB of work records that no step reads: the source manifest
-      # lists only git-tracked files outside doc/ and Tools/*/doc/, and no test opens them.
-      # Skip them in the working tree and, with the blob filter, in the download.
+      # doc/ holds about 500 MiB of work records that no step reads. Skip them in the
+      # working tree and, with the blob filter, in the download.
       - name: Check out repository
         uses: actions/checkout@v7
         with:
@@ -259,12 +258,6 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-
-      # The setup transaction refuses to install when the app source differs from
-      # files/source-integrity.json (git-tracked files, hashed with LF line endings).
-      - name: Setup source manifest
-        working-directory: Tools/CUELO_Setup
-        run: node files/source-build-helper.js verify-source ../.. files/source-integrity.json files/runtime-integrity.json
 
       - name: Policy and generated agents
         working-directory: Tools/OMP_Global_Config
@@ -289,7 +282,7 @@ jobs:
 
       - name: Setup helper tests
         working-directory: Tools/CUELO_Setup
-        run: node --test files/source-build-helper.test.js files/set-release-version.test.js
+        run: node --test files/set-release-version.test.js
 
       # The push path filters above decide which pushes start CI and the mirror publish.
       # ci-paths.test.mjs keeps them from ignoring a file the mirror receives or this job

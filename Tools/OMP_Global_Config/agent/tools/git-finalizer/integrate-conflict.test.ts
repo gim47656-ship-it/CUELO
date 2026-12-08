@@ -1,6 +1,5 @@
-// git_integrate: manifest conflicts, committed range, paused rebase recovery, branch retention and vm_build evidence (split from integrate.test.ts).
+// git_integrate: committed range, paused rebase recovery, branch retention and vm_build evidence (split from integrate.test.ts).
 import { afterAll, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,44 +10,6 @@ import { commitIn, type Fixture, fixture, git, integrate, ledgers, pushOther, re
 useIntegrateEnvironment();
 
 describe("git_integrate", () => {
-  test("a source manifest conflict is regenerated from the merged tracked content", async () => {
-    const helper = [
-      "const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');",
-      "const [command, dir, runtime, flag, output] = process.argv.slice(2);",
-      "if (command !== 'create-manifest' || flag !== '--output') process.exit(2);",
-      "const files = {};",
-      "const walk = (abs, rel) => { for (const entry of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {",
-      "  const name = rel ? rel + '/' + entry.name : entry.name;",
-      "  if (entry.name === '.git' || name === 'Tools/CUELO_Setup/files/source-integrity.json') continue;",
-      "  const full = path.join(abs, entry.name);",
-      "  if (entry.isDirectory()) walk(full, name); else files[name] = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');",
-      "} };",
-      "walk(path.resolve(dir), '');",
-      "fs.writeFileSync(output, JSON.stringify({ runtime: JSON.parse(fs.readFileSync(runtime, 'utf8')).version, files }) + '\\n');",
-    ].join("\n");
-    const manifest = "Tools/CUELO_Setup/files/source-integrity.json";
-    const f = await fixture({
-      "manifest.test.js": `const assert = require("node:assert/strict"); const manifest = require("./${manifest}"); assert.ok(manifest.files["x.txt"] && manifest.files["y.txt"]);`,
-      "Tools/CUELO_Setup/files/source-build-helper.js": `${helper}\n`,
-      "Tools/CUELO_Setup/files/runtime-integrity.json": "{\"version\":\"1.0.0\"}\n",
-      [manifest]: "{\"by\":\"base\"}\n",
-    });
-    await commitIn(f.tree, { "x.txt": "session-x\n", [manifest]: "{\"by\":\"session\"}\n" }, "feat: session x");
-    await pushOther(f, { "y.txt": "target-y\n", [manifest]: "{\"by\":\"target\"}\n" }, "fix: target y");
-    await writeFile(join(f.tree, "scratch.txt"), "untracked\n");
-
-    const { output, error } = await integrate(f.tree, { checks: ["node --test manifest.test.js"] });
-    expect(error).toBeUndefined();
-    expect(output?.details).toMatchObject({ ok: true, stage: "complete" });
-    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-    const published = JSON.parse(remoteFile(f, manifest));
-    expect(published.runtime).toBe("1.0.0");
-    expect(published.files).toMatchObject({ "x.txt": sha("session-x\n"), "y.txt": sha("target-y\n"), "a.txt": sha("base-a\n") });
-    expect(published.files["scratch.txt"]).toBeUndefined();
-    expect(published.files[manifest]).toBeUndefined();
-    expect(git(f.tree, ["status", "--porcelain"])).toBe("?? scratch.txt");
-  }, TIMEOUT);
-
   test("committed range rejects a later declared check failure before publishing", async () => {
     const f = await fixture();
     const wipe = "import { rmSync } from 'node:fs';\nexport const wipe = (path: string) => rmSync(path, { recursive: true });\n";
@@ -255,6 +216,27 @@ describe("git_integrate", () => {
     expect(done.error).toBeUndefined();
     expect(done.output?.details.stage).toBe("complete");
     expect(remoteFile(f, "a.txt")).toBe("target-a\nsession-a");
+  }, TIMEOUT);
+
+  test("continue reports a conflict the paused state never listed instead of staging it", async () => {
+    const f = await fixture({ "m.txt": "base-m\n" });
+    await commitIn(f.tree, { "a.txt": "session-a\n", "m.txt": "session-m\n" }, "feat: session");
+    await pushOther(f, { "a.txt": "target-a\n", "m.txt": "target-m\n" }, "fix: target");
+    expect((await integrate(f.tree, { checks: [] })).output?.details.stage).toBe("conflict");
+    // A rebase paused by the previous tool version kept the source manifest conflict out of the session's list.
+    const path = stateFile(f);
+    await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, "utf8")), pending: ["a.txt"] }));
+    await writeFile(join(f.tree, "a.txt"), "target-a\nsession-a\n");
+    const reported = await integrate(f.tree, { action: "continue" });
+    expect(reported.output?.details).toMatchObject({ ok: false, stage: "conflict", conflicts: [{ path: "m.txt", kind: "both-modified" }] });
+    expect(rebasing(f)).toBe(true);
+    expect(git(f.tree, ["diff", "--name-only", "--diff-filter=U"]).split("\n").sort()).toEqual(["a.txt", "m.txt"]);
+    await writeFile(join(f.tree, "m.txt"), "target-m\n");
+    const done = await integrate(f.tree, { action: "continue" });
+    expect(done.error).toBeUndefined();
+    expect(done.output?.details.stage).toBe("complete");
+    expect(remoteFile(f, "a.txt")).toBe("target-a\nsession-a");
+    expect(remoteFile(f, "m.txt")).toBe("target-m");
   }, TIMEOUT);
 
   test("the session branch's remote copy follows only its own upstream and only when HEAD is the rebased tip", async () => {

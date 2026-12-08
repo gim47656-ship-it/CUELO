@@ -1,4 +1,4 @@
-// git_finalize: waiver, check runner and staging cases, then the publication-check part of "git finalizer". Siblings: finalizer-manifest, finalizer-repository, finalizer-gates.
+// git_finalize: waiver, check runner and staging cases, then the publication-check part of "git finalizer". Siblings: finalizer-boundary, finalizer-repository, finalizer-gates.
 import { afterEach, describe, expect, test } from "bun:test";
 import { watch, writeFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";

@@ -1,7 +1,5 @@
 import type { CustomTool, CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
-import { createHash } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,23 +67,8 @@ async function unpublishedPaths(exec: Exec, git: string, root: string, target: N
   return result.stdout.split("\0").filter(Boolean);
 }
 
-class ManifestRefusal extends Error {}
-
 const scriptPath = fileURLToPath(new URL("./finalizer.ps1", import.meta.url));
 const syncCheckoutPath = fileURLToPath(new URL("./sync-checkout.ts", import.meta.url));
-const helperPath = "Tools/CUELO_Setup/files/source-build-helper.js";
-const manifestPath = "Tools/CUELO_Setup/files/source-integrity.json";
-const excludedSourcePaths: Record<string, true> = {
-  "HANDOFF.md": true, ".publicignore": true, ".publicdeny": true,
-  ".github/workflows/publish-public.yml": true,
-};
-const generatedSourceSegments: Record<string, true> = { ".git": true, ".next": true, ".omp": true, node_modules: true };
-// helper.buildFileMap()은 전체 트리를 검사하므로 무관한 writer의 변경까지 읽는다.
-// 여기서는 helper의 source 경계와 LF 해시 규칙을 선택된 파일에만 적용한다.
-const manifestInstructions = `From cwd Tools/CUELO_Setup, run:
-node files/source-build-helper.js create-manifest ../.. files/runtime-integrity.json --output files/source-integrity.json
-node files/source-build-helper.js verify-source ../.. files/source-integrity.json files/runtime-integrity.json
-Then include Tools/CUELO_Setup/files/source-integrity.json in the same commit.`;
 const memorySyncScript = "Tools/OMP_Global_Config/memory-sync/sync.ts";
 const memoryTransport = "Tools/OMP_Global_Config/memory-sync/memories.jsonl";
 const pathKey = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
@@ -238,194 +221,6 @@ async function missingHandoffNote(cwd: string, files: string[]): Promise<string 
   return `HANDOFF 확인: ${shown}${more}에서 저장소 루트까지 HANDOFF.md가 없다. 같은 저장소의 다른 프로젝트가 HANDOFF.md와 doc/history를 쓰고 있고 바꿀 경로가 제한되지 않았으면 rule://docs-handoff대로 작업한 프로젝트 폴더에 HANDOFF.md·doc/README.md·doc/history 기록을 만들어 이어서 커밋한다. 그 관례가 없거나 경로가 정해진 과제면 새로 만들지 않는다(이번 커밋은 그대로 진행됐다).`;
 }
 
-function isSourcePath(path: string, packagedTools: string[]): boolean {
-  if (path.split("/").some((segment) => generatedSourceSegments[segment] || segment.endsWith(".tsbuildinfo"))) return false;
-  if (path === "doc" || path.startsWith("doc/") || excludedSourcePaths[path]) return false;
-  if (path.startsWith("Tools/")) {
-    return packagedTools.some((entry) => path === entry || path.startsWith(`${entry}/`));
-  }
-  return true;
-}
-
-class StaleManifestError extends ManifestRefusal {
-  constructor(message: string, readonly root: string) {
-    super(message);
-  }
-}
-
-type ManifestExec = (command: string, args: string[], options: { cwd: string }) => Promise<{ code: number; stdout: string; stderr?: string }>;
-interface RegeneratedManifest {
-  file: string;
-  restoreIfUnchanged(): { restored: boolean; note: string };
-}
-
-/**
- * 매니페스트가 낡았으면 안내 문구의 두 명령을 같은 cwd·인자로 직접 실행해 다시 만들고, 매니페스트를 이번 커밋에 넣을 cwd 기준 경로를 돌려준다
- * (2026-11-19: 안내대로 두 명령을 돌리고 매니페스트를 더해 다시 호출하면 늘 통과했다). 명령이 하나라도 실패하면 이전 매니페스트 바이트를 되돌리고
- * 기존 오류에 명령 출력을 붙여 던진다. 헬퍼가 없는 저장소는 verifySourceManifest가 애초에 건너뛰므로 여기까지 오지 않는다.
- * 낡음이 아닌 오류(목록 누락 등)는 그대로 던진다. 요청 파일 일부가 cwd 밖인데 outsideCwdReason이 없으면 finalizer가 거절할 요청이므로
- * 저장소를 건드리지 않고 기존 오류를 그대로 던진다.
- */
-async function checkSourceManifest(cwd: string, files: string[], exec: ManifestExec, outsideAuthorized: boolean): Promise<RegeneratedManifest | undefined> {
-  try {
-    await verifySourceManifest(cwd, files, exec);
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof StaleManifestError)) throw error;
-    const insideCwd = files.every((file) => {
-      const outside = relative(resolve(cwd), resolve(cwd, file));
-      return outside !== ".." && !outside.startsWith(`..${sep}`) && !isAbsolute(outside);
-    });
-    if (!insideCwd && !outsideAuthorized) throw error;
-    const helperCwd = join(error.root, "Tools", "CUELO_Setup");
-    const manifestFile = join(error.root, ...manifestPath.split("/"));
-    let previous: Buffer | undefined;
-    try {
-      previous = await readFile(manifestFile);
-    } catch (readError) {
-      if ((readError as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw new Error(`${error.message}\nThe current manifest could not be read, so it was not regenerated: ${readError instanceof Error ? readError.message : String(readError)}`);
-      }
-    }
-    // 되돌리기가 실패해도 낡음 오류와 헬퍼 출력은 잃지 않도록 결과 문구만 돌려준다.
-    const restore = async (): Promise<string> => {
-      try {
-        if (previous) await writeFile(manifestFile, previous);
-        else await rm(manifestFile, { force: true });
-        return "the previous manifest was restored";
-      } catch (restoreError) {
-        return `restoring the previous manifest FAILED (${restoreError instanceof Error ? restoreError.message : String(restoreError)}); inspect ${manifestPath}`;
-      }
-    };
-    // Only the requested files enter this commit; the helper hashes every other changed path at its HEAD content,
-    // so uncommitted edits elsewhere in the checkout cannot end up in the committed manifest. A whole-tree
-    // verify-source would compare against those edits, so the requested-file recheck below is the verification.
-    const listDir = await mkdtemp(join(tmpdir(), "omp-manifest-files-"));
-    const listFile = join(listDir, "files");
-    const earlierOutputs: string[] = [];
-    try {
-      const published = files.map((file) => relative(error.root, resolve(cwd, file)).split(sep).join("/"));
-      // A path outside the repository would match nothing in the helper and silently keep its HEAD bytes.
-      const outside = published.filter((path) => path === ".." || path.startsWith("../") || isAbsolute(path));
-      if (outside.length) throw new Error(`${error.message}\nNot regenerated: ${outside.join(", ")} is outside ${error.root}.`);
-      await writeFile(listFile, published.join("\0"));
-      const args = ["files/source-build-helper.js", "create-manifest", "../..", "files/runtime-integrity.json", "--output", "files/source-integrity.json", "--publication-files", listFile];
-      let failure: string | undefined;
-      let text = "";
-      try {
-        const result = await exec("node", args, { cwd: helperCwd });
-        text = [result.stdout, result.stderr].map((part) => (part ?? "").trim()).filter(Boolean).join("\n");
-        if (result.code !== 0) failure = `exit ${result.code}: ${text}`;
-      } catch (spawnError) {
-        const attached = spawnError as { stdout?: unknown; stderr?: unknown };
-        text = [attached?.stdout, attached?.stderr].map((part) => (typeof part === "string" ? part.trim() : "")).filter(Boolean).join("\n");
-        failure = `${(spawnError instanceof Error ? spawnError.message : String(spawnError)) || "the command could not be started"}${text ? `: ${text}` : ""}`;
-      }
-      if (failure) {
-        const restored = await restore();
-        throw new Error(`${error.message}\nAutomatic regeneration failed at \`node ${args.slice(0, 2).join(" ")}\` (${failure}); ${restored}.`);
-      }
-      if (text) earlierOutputs.push(text);
-    } finally {
-      await rm(listDir, { recursive: true, force: true });
-    }
-    // 다시 만든 매니페스트로 한 번 더 대조한다. 그래도 어긋나면 되돌리고 원래 오류와 헬퍼 출력을 함께 보인다.
-    try {
-      await verifySourceManifest(cwd, files, exec);
-    } catch (recheckError) {
-      const restored = await restore();
-      const detail = `${error.message}\nThe manifest was regenerated but still does not match (${restored}): ${recheckError instanceof Error ? recheckError.message : String(recheckError)}${earlierOutputs.length ? `\nHelper output: ${earlierOutputs.join(" | ")}` : ""}`;
-      if (recheckError instanceof ManifestRefusal && restored === "the previous manifest was restored") throw new ManifestRefusal(detail);
-      throw new Error(detail);
-    }
-    const generated = await readFile(manifestFile);
-    return {
-      file: relative(cwd, manifestFile).split(sep).join("/"),
-      restoreIfUnchanged: () => {
-        try {
-          const current = readFileSync(manifestFile);
-          if (previous?.equals(current)) return { restored: true, note: "The previous source manifest was restored." };
-          if (!current.equals(generated)) {
-            return { restored: false, note: `The generated ${manifestPath} changed again and was left alone; include it in the retry.` };
-          }
-          if (previous) writeFileSync(manifestFile, previous);
-          else rmSync(manifestFile);
-          return { restored: true, note: "The previous source manifest was restored." };
-        } catch (error) {
-          if (!previous && (error as NodeJS.ErrnoException).code === "ENOENT") {
-            return { restored: true, note: "The generated source manifest no longer exists." };
-          }
-          return { restored: false, note: `Could not restore ${manifestPath}: ${error instanceof Error ? error.message : String(error)}` };
-        }
-      },
-    };
-  }
-}
-
-async function verifySourceManifest(
-  cwd: string,
-  files: string[],
-  exec: (command: string, args: string[], options: { cwd: string }) => Promise<{ code: number; stdout: string }>,
-): Promise<void> {
-  const resolved = await resolveRepoTargets(cwd, files, exec);
-  if ("failure" in resolved) return; // 잘못된 경로·저장소 밖·여러 저장소의 최종 판정은 finalizer.ps1에 둔다.
-  const { root, targets } = resolved;
-  try {
-    await stat(join(root, ...helperPath.split("/")));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  // 매니페스트를 함께 커밋해도 건너뛰지 않는다: 추적 전 새 파일이 빠진 매니페스트가 세 출시 연속 후속 커밋을 낳았다
-  // (2026-11-04, doc/history/2026/11/04-nightly-manifest). 커밋하는 매니페스트는 작업 폴더의 그 파일이므로 같은 대조를 한다.
-
-  let packagedTools: string[] = [];
-  try {
-    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { files?: unknown };
-    if (Array.isArray(pkg.files)) {
-      packagedTools = pkg.files
-        .filter((entry): entry is string => typeof entry === "string" && entry.startsWith("Tools/"))
-        .map((entry) => entry.replace(/\/+$/, ""));
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const sourcePaths = targets.map(({ path }) => path).filter((path) => isSourcePath(path, packagedTools));
-  if (!sourcePaths.length) return;
-
-  let manifest: { files?: Record<string, string> } = {};
-  try {
-    manifest = JSON.parse(await readFile(join(root, ...manifestPath.split("/")), "utf8"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  for (const path of sourcePaths) {
-    let bytes: Buffer | undefined;
-    try {
-      bytes = await readFile(join(root, ...path.split("/")));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    // JSON 객체의 상속 속성(`constructor` 등)을 목록 항목으로 읽지 않는다.
-    const recorded = manifest.files && Object.hasOwn(manifest.files, path) ? manifest.files[path] : undefined;
-    // 지운 파일은 매니페스트에서도 빠져 있어야 한다.
-    if (!bytes) {
-      if (recorded === undefined) continue;
-      throw new ManifestRefusal(`git_finalize: source manifest still lists deleted ${path}. ${manifestInstructions}`);
-    }
-    const content = !bytes.includes(0) && bytes.includes("\r\n")
-      ? Buffer.from(bytes.toString("latin1").replace(/\r\n/g, "\n"), "latin1")
-      : bytes;
-    const hash = createHash("sha256").update(content).digest("hex");
-    if (recorded === undefined) {
-      throw new ManifestRefusal(`git_finalize: source manifest is missing ${path}. create-manifest reads only tracked files, so run \`git add -N ${path}\` first. ${manifestInstructions}`);
-    }
-    if (recorded !== hash) {
-      throw new StaleManifestError(`git_finalize: source manifest is stale for ${path}. ${manifestInstructions}`, root);
-    }
-  }
-}
-
 function parseResult(stdout: string): FinalizerResult | undefined {
   const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -466,7 +261,7 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
   loadMode: "essential",
   description:
     "Returns a background job id after gates; checks can be cancelled before the commit/push transaction. Its result arrives later. Without background-job support the final result is returned synchronously. An overlapping finalize/integrate for this checkout in this process is refused with the running job id; transactions on the same upstream ref still share the repository lock. " +
-    "Main-only commit/push. Before calling: give exact cwd-relative files in one repo (no globs/directories) and message; crossReviewHighRisk uses paths from files. Resolve cross_review for gated code and slop_check for gated visible files at current content. Include the matching source manifest where required; stale hashes are regenerated and committed when possible. Fix known .finalize-checks.json failures; matching checks run after review/slop before publication." +
+    "Main-only commit/push. Before calling: give exact cwd-relative files in one repo (no globs/directories) and message; crossReviewHighRisk uses paths from files. Resolve cross_review for gated code and slop_check for gated visible files at current content. Fix known .finalize-checks.json failures; matching checks run after review/slop before publication." +
     " crossReviewWaiver, slopGateWaiver and finalizeChecksWaiver pass with their stated reason, recorded in the ledger; there is no confirmation dialog. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
   parameters: pi.zod.object({
     files: pi.zod.array(pi.zod.string()),
@@ -486,7 +281,7 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
 
 async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, ctx, signal]: Parameters<CustomTool<any, any>["execute"]>) {
     signal?.throwIfAborted();
-    let requested: string[] = params.files.map((value: string) => value.trim()).filter(Boolean);
+    const requested: string[] = params.files.map((value: string) => value.trim()).filter(Boolean);
     const message = params.message.trim();
     if (requested.length === 0) {
       throw new PublicationRefusal("repository", "git_finalize requires at least one exact file path." + (message ? "" : "\ngit_finalize requires a non-empty commit message."));
@@ -494,14 +289,14 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     if (!message) throw new PublicationRefusal("repository", "git_finalize requires a non-empty commit message.");
 
     const exec: Exec = (command, args, options) => pi.exec(command, args, { ...options, signal });
-    const prepareFinalizer = async (tempDir: string, files: string[], generatedManifest: boolean) => {
+    const prepareFinalizer = async (tempDir: string, files: string[]) => {
       const requestPath = join(tempDir, "request.json");
       const windows = await windowsDrivePaths(pi.cwd, files, [pi.cwd, scriptPath, requestPath], exec);
       const shell = process.platform === "win32" || windows ? "powershell.exe" : "pwsh";
       const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows?.[1] ?? scriptPath, "-Request", windows?.[2] ?? requestPath];
       const options = { cwd: pi.cwd, signal, timeout: 180_000 };
       const outsideCwdReason = params.outsideCwdReason?.trim();
-      const request = { cwd: windows?.[0] ?? pi.cwd, files, message, outsideCwdReason, generatedFiles: generatedManifest ? [manifestPath] : undefined };
+      const request = { cwd: windows?.[0] ?? pi.cwd, files, message, outsideCwdReason };
       return {
         requestPath, request, windows, shell, args, options,
         async checkPaths(pin = false) {
@@ -524,7 +319,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     const authorizeWaiver: AuthorizeWaiver = async scope => {
       const dir = await mkdtemp(join(tmpdir(), "omp-waiver-target-"));
       try {
-        const preflight = await (await prepareFinalizer(dir, requested, Boolean(regeneratedManifest))).checkPaths(true);
+        const preflight = await (await prepareFinalizer(dir, requested)).checkPaths(true);
         if (!preflight.target || pathKey(resolve(preflight.root)) !== pathKey(resolve(scope.root))) return false;
         const head = await exec((await selectGitExecutor(scope.root)).command, ["rev-parse", "--verify", "HEAD"], { cwd: scope.root });
         if (head.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head.stdout.trim())) return false;
@@ -536,7 +331,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         return confirmed;
       } finally { await rm(dir, { recursive: true, force: true }); }
     };
-    const preconditionError = async (error: unknown, stage?: "cross-review" | "slop-gate", generatedManifest = false) => {
+    const preconditionError = async (error: unknown, stage?: "cross-review" | "slop-gate") => {
       const primary = (stage ? `git_finalize failed at ${stage}: ` : "") + (error instanceof Error ? error.message : String(error));
       let pathNote = "";
       let failedDiagnostic = false;
@@ -545,7 +340,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         // Diagnose paths only on rejection. This stops before fetch, staging, or project commands.
         if (!signal?.aborted) {
           dir = await mkdtemp(join(tmpdir(), "omp-git-finalize-"));
-          const prepared = await prepareFinalizer(dir, requested, generatedManifest);
+          const prepared = await prepareFinalizer(dir, requested);
           await prepared.checkPaths();
         }
       } catch (pathError) {
@@ -571,20 +366,14 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       if (failedDiagnostic || signal?.aborted) return new Error(detail);
       if (error instanceof CrossReviewRefusal) return new PublicationRefusal("cross-review", detail);
       if (error instanceof SlopGateRefusal) return new PublicationRefusal("slop-gate", detail);
-      if (error instanceof ManifestRefusal) return new PublicationRefusal("manifest", detail);
       return new Error(detail);
     };
     // 뒤처지기만 한 작업 사본은 원격 커밋을 먼저 받는다(사용자 결정 2026-11-05). 게이트가 받은 뒤의 내용(합친 파일 포함)을 보도록 맨 앞에서 한다.
   let upstreamNote = "";
   let checkoutChange: string | undefined;
-  let regeneratedManifest: RegeneratedManifest | undefined;
-  let canRestoreManifest = true;
   const failedPublication = (error: unknown) => {
-    const recovery = canRestoreManifest ? regeneratedManifest?.restoreIfUnchanged() : undefined;
-    if (!recovery && !checkoutChange) return error;
-    const detail = [error instanceof Error ? error.message : String(error), checkoutChange, recovery?.note].filter(Boolean).join("\n");
-    if (error instanceof PublicationRefusal && !checkoutChange && recovery?.restored) return new PublicationRefusal(error.by, detail, error.stage);
-    return new Error(detail, { cause: error });
+    if (!checkoutChange) return error;
+    return new Error([error instanceof Error ? error.message : String(error), checkoutChange].join("\n"), { cause: error });
   };
   try {
     const repo = await resolveRepoTargets(pi.cwd, requested, exec).catch(() => undefined);
@@ -605,13 +394,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       if (upstreamNote) onUpdate?.({ content: [{ type: "text", text: upstreamNote }], details: { phase: "upstream-sync" } });
       if (reattached.note) upstreamNote = [reattached.note, upstreamNote].filter(Boolean).join(" ");
     }
-    // 낡은 매니페스트는 여기서 다시 만들어 요청 파일에 더한다. 게이트 blob 수집(runGate)보다 앞이라 finalizer의 blob 대조와 어긋나지 않는다.
-    regeneratedManifest = await checkSourceManifest(pi.cwd, requested, exec, Boolean(params.outsideCwdReason?.trim()))
-      .catch(async (error: unknown) => { throw await preconditionError(error); });
-    const generatedFile = regeneratedManifest?.file;
-    if (generatedFile && !requested.some((file) => resolve(pi.cwd, file) === resolve(pi.cwd, generatedFile))) {
-      requested = [...requested, generatedFile];
-    }
     // Review requirements come from lib/cross-review.ts; size is advisory only.
     let gateBlobs: Record<string, string> | undefined;
     let reviewSizeNote: string | undefined;
@@ -625,7 +407,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       if (gate.reviewSize) reviewSizeNote = `Review size (advisory): ${gate.reviewSize.files} gated code file(s), ${gate.reviewSize.lines} changed line(s).`;
     } catch (error) {
       // 게이트가 판정하지 못한 오류(git 실패 등)도 열어 두지 않는다: 확인하지 못한 채 커밋하지 않는다.
-      throw await preconditionError(error, "cross-review", Boolean(regeneratedManifest));
+      throw await preconditionError(error, "cross-review");
     }
     // AI 슬롭 게이트(2026-11-30 경고 전용): 모델 통과는 요구하지 않고, 보이는 산출물(문서·html·Office·pdf·보고 csv·UI 문구, .slop-gate.json이 더한 것)의 추가 줄이 결정론 규칙(가운뎃점)을 어길 때만 막는다.
     // 게이트가 맞춘 바이트의 blob을 gateBlobs에 합쳐, 게이트 뒤에 파일이 바뀌면 finalizer가 잠금 안에서 거절한다.
@@ -639,7 +421,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       // 원자료 csv로 보고 통과를 요구하지 않은 파일도 결과에 남긴다(조용히 빠지지 않게).
       if (slop.rawData?.length) rawDataNote = `slop-gate가 원자료 csv로 보고 심사를 요구하지 않은 파일: ${slop.rawData.map((file) => `${file.path} (${file.reason})`).join("; ")}.`;
     } catch (error) {
-      throw await preconditionError(error, "slop-gate", Boolean(regeneratedManifest));
+      throw await preconditionError(error, "slop-gate");
     }
     const memory = await exportMemories(pi.cwd, requested, exec);
     if (memory.file) checkoutChange = [checkoutChange, `Generated memory transport: ${memory.file}.`].filter(Boolean).join(" ");
@@ -658,7 +440,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
     const tempDir = await mkdtemp(join(tmpdir(), "omp-git-finalize-"));
     let transferred = false;
     try {
-      const prepared = await prepareFinalizer(tempDir, files, Boolean(regeneratedManifest));
+      const prepared = await prepareFinalizer(tempDir, files);
       const { requestPath, request, windows, shell, args, options } = prepared;
       let finalizeChecks: FinalizeChecksResult | undefined;
       const run = spawnExec(signal);
@@ -723,7 +505,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       }), "utf8");
       await protect?.("git_finalize is committing/pushing; cannot cancel. The result will be delivered.");
       tailSignal?.throwIfAborted();
-      canRestoreManifest = false;
       const result = await pi.exec(shell, args, { ...options, signal: protect ? undefined : tailSignal });
       const parsed = parseResult(result.stdout);
       if (result.code !== 0 || !parsed?.ok) {
@@ -731,8 +512,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         const detail = parsed?.error || result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
         const text = `git_finalize failed${parsed?.stage ? ` at ${parsed.stage}` : ""}: ${detail}${upstreamNote ? ` (${upstreamNote})` : ""}${parsed?.stage === "push" ? " The local commit remains; after fixing the push failure, call git_finalize again with the same files to push it without a new commit." : ""}`;
         if (result.code === 1 && parsed?.ok === false && !parsed.commitSha && parsed.refusedBy) {
-          // The script reports a refused transaction only after its staging was restored.
-          canRestoreManifest = true;
           throw new PublicationRefusal(parsed.refusedBy, text, parsed.stage);
         }
         throw new Error(text);
@@ -774,7 +553,6 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
             type: "text" as const,
             text: `Committed and pushed ${parsed.commitSha} to ${parsed.remote} ${parsed.upstreamRef}.`
               + (upstreamNote ? ` ${upstreamNote}` : "")
-              + (regeneratedManifest ? ` 소스 매니페스트(${manifestPath})가 낡아 다시 만들어 이번 커밋에 포함했다.` : "")
               + (parsed.resumedPush ? " 이미 커밋돼 있던 미전송 커밋을 함께 다시 보냈다." : "")
               + (memory.file ? ` 기억 transport(${memory.file})를 함께 커밋했다.` : "")
               + (memory.note ? ` ${memory.note}` : "")
@@ -827,7 +605,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
 
 /**
  * 두 도구는 커밋·rebase·push를 한다. agent loop는 `concurrency`를 선언하지 않은 도구를 "shared"로 보고 같은 응답의
- * 다른 shared 호출(`bash`로 기록 덧붙이기, source manifest 재생성 등)과 동시에 돌린다(2026-10-20·10-29에 실제로 겹쳤다).
+ * 다른 shared 호출(`bash`로 기록 덧붙이기 등)과 동시에 돌린다(2026-10-20·10-29에 실제로 겹쳤다).
  * "exclusive"는 앞선 호출이 모두 끝난 뒤 시작하고 뒤 호출을 붙잡는다. `CustomTool` 타입에는 이 필드가 없지만
  * `CustomToolAdapter`가 도구 객체의 자체 키를 그대로 넘기므로 스케줄러가 여기서 읽는다.
  */

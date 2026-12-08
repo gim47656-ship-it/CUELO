@@ -7,7 +7,7 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 - 저장소는 `gim47656-ship-it/CUELO-private`이며 앱 소스 루트는 저장소 루트, 전역 설정 미러는
   `<repo>/Tools/OMP_Global_Config`다. 관례 경로 `D:/CUELO`는 예시일 뿐이며, 스크립트 경로는
   `$PSScriptRoot`에서 계산한다. 이 규칙의 `Tools/OMP_Global_Config/**` glob은 저장소 루트 기준이다.
-- 공개 npm 설치는 `cuelo harness-diff`·`cuelo harness-update`, 공개 소스 설치는 저장소 루트의 `node install.mjs harness-diff`·`node install.mjs harness-update`를 사용한다. 아래의 `setup.ps1`·`export.ps1`·source manifest 절차는 해당 도우미가 있는 유지보수 사본용이며, 공개본에 없는 파일을 실행하거나 개인 프로필을 복사하지 않는다. 앱 SDK 패치는 별도 설치한 `omp` CLI에 적용되지 않는다.
+- 공개 npm 설치는 `cuelo harness-diff`·`cuelo harness-update`, 공개 소스 설치는 저장소 루트의 `node install.mjs harness-diff`·`node install.mjs harness-update`를 사용한다. 아래의 `setup.ps1`·`export.ps1` 절차는 해당 도우미가 있는 유지보수 사본용이며, 공개본에 없는 파일을 실행하거나 개인 프로필을 복사하지 않는다. 앱 SDK 패치는 별도 설치한 `omp` CLI에 적용되지 않는다.
 
 - 미러(`Tools/OMP_Global_Config`)가 기준이다. Windows 원본 설치의 push/pull은 `setup.ps1`과 `export.ps1`,
   Linux 프로필 갱신은 아래 호스트 절차를 쓴다. Linux 소스의 Windows 사본 반영은 `rule://deploy-ops`가 정본이다.
@@ -18,7 +18,6 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 - 승인된 일회성 유지보수 스크립트는 지원되는 설치 절차의 파라미터와 전제를 먼저 읽고 그 위에서 조율만 한다. `Stop-KnownCueloProcesses`의 무조건 활성 클라이언트 guard처럼 절차가 이미 강제하는 전제를 빼먹지 않는다. `-NoRelaunch`를 지정하지 않으면 새 런타임 기동과 readiness 판정은 설치 transaction이 소유하므로 wrapper가 재시작·`READY` 판정을 다시 구현하지 않는다. cutover 이후 실패 시의 package/shim 복원은 `-NoRelaunch` 여부와 무관하게 transaction이 시도하고 기록하지만 성공이 보장되지는 않으므로, wrapper가 자체 rollback을 만들지 않고 `rollback-errors.txt`를 포함한 transaction 증거를 읽어 실제 복원 결과를 판정한다. 절차에 없는 단계만 wrapper에 남기고, 실패는 원본 오류 문구와 그 증거를 그대로 보존해 보고한다.
 - `export.ps1`은 미러 파일이나 `config.yml` 키가 사라지는 방향이면 대상을 출력하고 중단한다. 프로필이 미러보다 오래된 경우이므로 `setup.ps1`을 먼저 실행한다. 삭제가 의도된 경우에만 `-Force`를 쓴다.
 - `agent/agents/*.md`는 `agent/sop/`에서 생성된 빌드 산출물이다. 직접 고치지 말고 `agent/sop/`를 고친 뒤 `node patches/build-agents.mjs`로 재생성한다. 절차 전체는 `rule://meta-harness`.
-- source manifest(`Tools/CUELO_Setup/files/source-integrity.json`)와 `Tools/CUELO_Setup/files/source-build-helper.js`가 있는 유지보수 사본에서만 다음 절차를 적용한다. manifest가 덮는 파일(앱 코드, `CHANGELOG`·`README`·`docs/`, 이 미러의 규칙·확장 일부)을 고쳤으면 마지막 수정 뒤 `git_finalize` 전에 cwd `Tools/CUELO_Setup`에서 `node files/source-build-helper.js create-manifest ../.. files/runtime-integrity.json --output files/source-integrity.json`과 `node files/source-build-helper.js verify-source ../.. files/source-integrity.json files/runtime-integrity.json`을 돌리고 `source-integrity.json`을 같은 커밋에 넣는다. manifest는 `git ls-files`만 보므로 새 파일이 있으면 `cuelo-release-deploy` 스킬의 manifest 절차를 따른다. 릴리스의 `set-release-version.js`는 이 둘을 함께 돌린다.
 - 검증 소유권과 변경 범위별 종료 조건은 `rule://subagent` 「검증 소유권」이 정본이다.
   브라우저 경로와 사용자 화면 보호는 `rule://surface-verification-procedure`를 따른다.
   cold compile은 로그로 구분하고 같은 navigation이나 재시작을 반복하지 않는다. dev가 실제 환경 교정 뒤에도 불가하면
@@ -80,7 +79,7 @@ upstream이 해결한 workaround를 제거해 patch debt를 줄이는 것이다.
 - `Tools/OMP_Global_Config/agent/config.yml`, `agent/models.yml`, `agent/rules/`, `agent/sop/`
 - `Tools/OMP_Global_Config/patches/apply-core-patch.mjs`, `patches/core-patch-test.ts`
 - `Tools/OMP_Global_Config/evals/`, `HANDOFF.md`
-- `Tools/CUELO_Setup/files/runtime-integrity.json`과 CUELO이 고정한 core version·vendor dependency·관련 테스트
+- 루트 `package.json`의 `coreVersion`과 CUELO이 고정한 vendor dependency·관련 테스트
 
 대상 버전의 공식 release/changelog, 실제 source diff, 관련 GitHub issue/PR, 출시 후 회귀 보고를
 확인한다. 특히 현재 patch가 건드리는 upstream 파일, breaking change, 설정 migration,

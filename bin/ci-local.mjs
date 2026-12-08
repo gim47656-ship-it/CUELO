@@ -264,11 +264,11 @@ async function runExtensions(env, signal, shard) {
   } else {
     console.log("skipped: private inputs absent (public mirror): policy and generated agents checks");
   }
-  // CI step "Setup helper tests" (sub-second). Both are publicignored.
+  // CI step "Setup helper tests" (sub-second). The test is publicignored.
   const setupDir = join(root, "Tools/CUELO_Setup");
-  const helperTests = ["files/source-build-helper.test.js", "files/set-release-version.test.js"].filter((file) => existsSync(join(setupDir, file)));
-  if (helperTests.length < 2) console.log("skipped: private inputs absent (public mirror): some setup helper tests");
-  if (helperTests.length) await run([process.execPath, "--test", ...helperTests], setupDir, env, signal);
+  const helperTest = "files/set-release-version.test.js";
+  if (existsSync(join(setupDir, helperTest))) await run([process.execPath, "--test", helperTest], setupDir, env, signal);
+  else console.log("skipped: private inputs absent (public mirror): setup helper test");
   await tests();
   await run([process.execPath, "--test", "agent/skills/kill-ai-slop/scripts/scan.test.mjs"], harness, env, signal);
 }

@@ -518,7 +518,7 @@ class Verification {
 				["ci-local", ["node", "bin/ci-local.mjs", "harness-extensions", "app"]],
 				["harness-policy", ["node", "patches/validate-harness-policy.mjs"], harness],
 				["agents-generated", ["node", "patches/build-agents.mjs", "--check"], harness],
-				["setup-tests", ["node", "--test", ...["source-build-helper", "set-release-version"].map(name => `${name}.test.js`)], setup],
+				["setup-tests", ["node", "--test", "set-release-version.test.js"], setup],
 				["public-notes", ["python3", ".github/scripts/public-notes-scan.py", "."]],
 			], env);
 		} finally {

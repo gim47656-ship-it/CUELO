@@ -560,9 +560,8 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   rebase를 잇는다. 풀 수 없으면 `abort`로 rebase 전 branch로 되돌린다. 검사나 게이트가 실패하면 push하지
   않고 멈춰 보고한다.
 - 공용 파일은 텍스트로 합치지 않는다. `Tools/OMP_Global_Config/memory-sync/memories.jsonl`은
-  `.gitattributes`의 `merge=union`으로 양쪽 줄을 모두 남긴다. `Tools/CUELO_Setup/files/source-integrity.json`이
-  충돌하면 도구가 합친 index 내용으로 다시 만든다. `HANDOFF.md`·`doc/README.md`·`CHANGELOG.md`가 충돌하면
-  세션이 양쪽 내용을 보고 다시 쓴다.
+  `.gitattributes`의 `merge=union`으로 양쪽 줄을 모두 남긴다. `HANDOFF.md`·`doc/README.md`·`CHANGELOG.md`가
+  충돌하면 세션이 양쪽 내용을 보고 다시 쓴다.
 - 세션 저장소(같은 `git common-dir`의 모든 worktree)의 raw `git rebase`·`git merge`·`git pull`은 guard가
   막는다. 앞선 원격을 따라가기만 하는 `--ff-only`와 멈춘 merge를 되돌리는 `git merge --abort`는 허용한다.
 - 레거시 파일은 브리프에 원래 인코딩과 검증 방법을 명시한다. CP949/BOM 편집은 기존 bytes와

@@ -271,18 +271,16 @@ test("harness-extensions runs the CI policy and helper steps behind a public-mir
   const setup = join(root, "Tools/CUELO_Setup");
   // The policy and agent steps sit inside an existence guard on agent/config.yml and print the skip line otherwise.
   assert.match(body, /if \(existsSync\(join\(harness, "agent\/config\.yml"\)\)\) \{\s*await run\(\[process\.execPath, "patches\/validate-harness-policy\.mjs"\], harness, env, signal\);\s*await run\(\[process\.execPath, "patches\/build-agents\.mjs", "--check"\], harness, env, signal\);\s*\} else \{\s*console\.log\("skipped: private inputs absent \(public mirror\)/);
-  assert.match(body, /\.filter\(\(file\) => existsSync\(join\(setupDir, file\)\)\)/);
-  assert.match(body, /if \(helperTests\.length < 2\) console\.log\("skipped: private inputs absent \(public mirror\)/);
-  assert.match(body, /if \(helperTests\.length\) await run\(\[process\.execPath, "--test", \.\.\.helperTests\], setupDir/);
-  const helperFiles = /const helperTests = \[([^\]]*)\]/.exec(body)?.[1].match(/"([^"]+)"/g)?.map((item) => item.slice(1, -1)) ?? [];
-  assert.deepEqual(helperFiles, ["files/source-build-helper.test.js", "files/set-release-version.test.js"]);
+  assert.match(body, /if \(existsSync\(join\(setupDir, helperTest\)\)\) await run\(\[process\.execPath, "--test", helperTest\], setupDir, env, signal\);\s*else console\.log\("skipped: private inputs absent \(public mirror\)/);
+  const helperFiles = [/const helperTest = "([^"]+)"/.exec(body)?.[1]];
+  assert.deepEqual(helperFiles, ["files/set-release-version.test.js"]);
   // The public mirror lacks .publicignore. Where it is present, a file may be absent only if it is publicignored; where it is not, only
   // the files this guard names as private may be absent.
   const ignoreFile = join(root, ".publicignore");
   const ignored = existsSync(ignoreFile)
     ? new Set(spawnSync("git", ["ls-files", "-z", "-ci", "--exclude-from=.publicignore"], { cwd: root, encoding: "utf8" }).stdout.split("\0").filter(Boolean))
     : undefined;
-  const guarded = new Set(["Tools/OMP_Global_Config/agent/config.yml", "Tools/CUELO_Setup/files/source-build-helper.test.js", "Tools/CUELO_Setup/files/set-release-version.test.js"]);
+  const guarded = new Set(["Tools/OMP_Global_Config/agent/config.yml", "Tools/CUELO_Setup/files/set-release-version.test.js"]);
   const mayBeAbsent = (rel) => ignored ? ignored.has(rel) : guarded.has(rel);
   if (ignored) for (const rel of guarded) assert.ok(ignored.has(rel), `${rel} guarded but not publicignored`);
   const need = (dir, file) => {

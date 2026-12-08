@@ -195,12 +195,7 @@ try {
     # cwd 밖 파일은 사용자의 명시 지시(outsideCwdReason)가 있을 때만 허용한다. 다른 저장소 대상도 같은 규칙이다(2026-11-19).
     # cwd 저장소 루트 바로 아래 파일(HANDOFF, CHANGELOG 같은 루트 문서)만 같은 저장소일 때 예외로 둔다.
     $outsideCwdReason = ([string]$payload.outsideCwdReason).Trim()
-    # index.ts가 낡은 매니페스트를 직접 다시 만들어 더한 파일은 cwd 밖이어도 사용자 지시를 요구하지 않는다. 요청에 무엇이 실려 와도 이 파일 하나만 인정한다.
     $scriptStart = [DateTime]::UtcNow
-    $generatedFiles = [Collections.Generic.HashSet[string]]::new($pathComparer)
-    foreach ($generated in @($payload.generatedFiles)) {
-        if (([string]$generated).Replace('\', '/') -eq 'Tools/CUELO_Setup/files/source-integrity.json') { [void]$generatedFiles.Add('Tools/CUELO_Setup/files/source-integrity.json') }
-    }
     $outsideCwdMessage = $null
     if ($cwdRepoRoot) {
         $targetsBelongToCwdRepository = $commonDir.Equals($cwdCommonDir, $pathComparison)
@@ -209,7 +204,6 @@ try {
         foreach ($file in $resolvedFiles) {
             if ($targetsInCwdLinkedWorktree) { continue }
             if (Test-PathWithin -Path $file.FullPath -Root $cwd) { continue }
-            if ($generatedFiles.Contains((Convert-ToRepoPath -FullPath $file.FullPath -Root $repoRoot))) { continue }
             if ($targetsBelongToCwdRepository) {
                 $parentPath = [IO.Path]::GetDirectoryName($file.FullPath)
                 if ($parentPath -and $parentPath.Equals($cwdRepoRoot, $pathComparison)) { continue }
@@ -219,7 +213,7 @@ try {
         }
     } else {
         foreach ($file in $resolvedFiles) {
-            if (-not (Test-PathWithin -Path $file.FullPath -Root $cwd) -and -not $generatedFiles.Contains((Convert-ToRepoPath -FullPath $file.FullPath -Root $repoRoot))) {
+            if (-not (Test-PathWithin -Path $file.FullPath -Root $cwd)) {
                 $outsideCwdMessage = "File path escapes the session cwd: $($file.Input)"
                 break
             }
