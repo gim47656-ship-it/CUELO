@@ -27,7 +27,7 @@ const ROLES = {
 // 모든 역할이 마지막에 붙이는 조각.
 const CommonFragment = "_common";
 
-// verify.ps1 의 $ThinkingLevels 안의 값만 쓴다. Maker slot은 `:auto`다.
+// 코어가 받는 thinking level 값만 쓴다. Maker slot은 `:auto`다.
 const Efforts = ["minimal", "low", "medium", "high", "xhigh", "max", "auto"];
 const EffortPattern = new RegExp(`:(${Efforts.join("|")})$`);
 
@@ -84,8 +84,7 @@ function log(status, name, note) {
 }
 
 /**
- * `modelRoles:` 블록만 훑는다. verify.ps1 의 Get-ModelRoleMap 과 규칙이 같아야 한다 -
- * 두 코드가 다르게 읽으면 생성은 통과하는데 검사는 떨어지는 상태가 된다.
+ * `modelRoles:` 블록만 훑는다.
  */
 function readModelRoles() {
 	const map = new Map();
@@ -338,5 +337,5 @@ if (mode === "check") {
 	console.log("조각과 산출물이 모두 일치한다.");
 	process.exit(0);
 }
-console.log(changed > 0 ? `완료. ${changed}개를 다시 만들었다. .\\setup.ps1 로 전역에 반영하라.` : "이미 조각과 같다.");
+console.log(changed > 0 ? `완료. ${changed}개를 다시 만들었다. 갱신으로 프로필에 반영한다.` : "이미 조각과 같다.");
 process.exit(0);

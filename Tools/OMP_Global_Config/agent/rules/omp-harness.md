@@ -5,18 +5,13 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 
 # OMP 전역 설정 하네스
 - 저장소는 `gim47656-ship-it/CUELO-private`이며 앱 소스 루트는 저장소 루트, 전역 설정 미러는
-  `<repo>/Tools/OMP_Global_Config`다. 관례 경로 `D:/CUELO`는 예시일 뿐이며, 스크립트 경로는
-  `$PSScriptRoot`에서 계산한다. 이 규칙의 `Tools/OMP_Global_Config/**` glob은 저장소 루트 기준이다.
-- 공개 npm 설치는 `cuelo harness-diff`·`cuelo harness-update`, 공개 소스 설치는 저장소 루트의 `node install.mjs harness-diff`·`node install.mjs harness-update`를 사용한다. 아래의 `setup.ps1`·`export.ps1` 절차는 해당 도우미가 있는 유지보수 사본용이며, 공개본에 없는 파일을 실행하거나 개인 프로필을 복사하지 않는다. 앱 SDK 패치는 별도 설치한 `omp` CLI에 적용되지 않는다.
+  `<repo>/Tools/OMP_Global_Config`다. 이 규칙의 `Tools/OMP_Global_Config/**` glob은 저장소 루트 기준이다.
+- 공개 npm 설치는 `cuelo harness-diff`·`cuelo harness-update`, 공개 소스 설치는 저장소 루트의 `node install.mjs harness-diff`·`node install.mjs harness-update`를 사용한다. 공개본에 없는 파일을 실행하거나 개인 프로필을 복사하지 않는다. 앱 SDK 패치는 별도 설치한 `omp` CLI에 적용되지 않는다.
 
-- 미러(`Tools/OMP_Global_Config`)가 기준이다. Windows 원본 설치의 push/pull은 `setup.ps1`과 `export.ps1`,
-  Linux 프로필 갱신은 아래 호스트 절차를 쓴다. Linux 소스의 Windows 사본 반영은 `rule://deploy-ops`가 정본이다.
+- 미러(`Tools/OMP_Global_Config`)가 기준이다. 프로필 갱신은 아래 Linux 호스트 절차를 쓰고, 프로필에서 시작한 변경은 미러 파일로 옮겨 커밋한다.
   소스 사본 반영과 설치 프로필, 앱 갱신은 구별한다.
 - 집·사무실 모두 같은 적용 계약을 따른다. 대상 PC에서 최신 미러·`HANDOFF.md`와 실제 런타임을 먼저 대조하고, 실제 OS·`HOME`/`USERPROFILE`·설치 경로·버전·저장소 branch/upstream으로 적용 경로를 정한다. 진행 작업을 보존해 해당 branch를 `git pull --ff-only`로 갱신하며 자동 reset·rebase로 우회하지 않는다. 다른 PC의 경로·PID·세션·과거 `READY`는 대상 PC의 증거가 아니다.
-- Windows 원본 설치에서만 pull 뒤 `setup.ps1`로 managed `rules`를 설치하고 `verify.ps1 -StrictRuntime`으로 확인한다. Linux의 프로필 갱신·완료 판정은 아래 Linux 항목을 따른다. 런타임 설치·업그레이드는 필요하고 승인된 경우에만 수행하며, 설정만 바뀌면 지원되는 프로필 갱신을 사용하고 웹을 매번 빌드·설치하지 않는다. 두 절차는 같은 PC에서 겹쳐 돌리지 않는다. 로컬 검사가 PC 부하로 timeout에 걸리면 사용자에게 부하를 낮추거나 부하가 내려가길 기다리라고 요청하지 말고 그 검사의 시간 제한을 올린다(2026-12-05 사용자 결정; 로컬 `bin/ci-local.mjs`는 `CUELO_TEST_DEADLINE_SCALE`=4와 `bun test --timeout=60000`을 쓴다). 단언은 약화하지 않고 시간 제한만 올린다. 자원을 다투지 않는 가벼운 읽기·조회는 그대로 병행한다.
-- Git Bash나 OMP `bash` tool에서 Windows PowerShell을 호출할 때 `-File .\script.ps1`처럼 역슬래시 상대 경로를 넘기지 않는다. Bash가 `\`를 escape로 소비해 `.script.ps1`로 변형한다. 이 경로에서는 `powershell.exe ... -File ./script.ps1`처럼 `/` 상대 경로를 사용하고, PowerShell 셸 안에서 직접 실행할 때만 `.\script.ps1` 표기를 쓴다. WSL의 `bash`는 진짜 `/bin/bash`라 같은 이유가 그대로 적용되며, 거기서는 Windows 프로그램에 넘기는 경로를 `"$(wslpath -w <파일>)"`로 변환한다(`Tools/CUELO_Setup/wsl/APPEND_SYSTEM.md`).
-- 승인된 일회성 유지보수 스크립트는 지원되는 설치 절차의 파라미터와 전제를 먼저 읽고 그 위에서 조율만 한다. `Stop-KnownCueloProcesses`의 무조건 활성 클라이언트 guard처럼 절차가 이미 강제하는 전제를 빼먹지 않는다. `-NoRelaunch`를 지정하지 않으면 새 런타임 기동과 readiness 판정은 설치 transaction이 소유하므로 wrapper가 재시작·`READY` 판정을 다시 구현하지 않는다. cutover 이후 실패 시의 package/shim 복원은 `-NoRelaunch` 여부와 무관하게 transaction이 시도하고 기록하지만 성공이 보장되지는 않으므로, wrapper가 자체 rollback을 만들지 않고 `rollback-errors.txt`를 포함한 transaction 증거를 읽어 실제 복원 결과를 판정한다. 절차에 없는 단계만 wrapper에 남기고, 실패는 원본 오류 문구와 그 증거를 그대로 보존해 보고한다.
-- `export.ps1`은 미러 파일이나 `config.yml` 키가 사라지는 방향이면 대상을 출력하고 중단한다. 프로필이 미러보다 오래된 경우이므로 `setup.ps1`을 먼저 실행한다. 삭제가 의도된 경우에만 `-Force`를 쓴다.
+- Linux의 프로필 갱신·완료 판정은 아래 Linux 항목을 따른다. 런타임 설치·업그레이드는 필요하고 승인된 경우에만 수행하며, 설정만 바뀌면 지원되는 프로필 갱신을 사용하고 웹을 매번 빌드·설치하지 않는다. 로컬 검사가 PC 부하로 timeout에 걸리면 사용자에게 부하를 낮추거나 부하가 내려가길 기다리라고 요청하지 말고 그 검사의 시간 제한을 올린다(2026-12-05 사용자 결정; 로컬 `bin/ci-local.mjs`는 `CUELO_TEST_DEADLINE_SCALE`=4와 `bun test --timeout=60000`을 쓴다). 단언은 약화하지 않고 시간 제한만 올린다. 자원을 다투지 않는 가벼운 읽기·조회는 그대로 병행한다.
 - `agent/agents/*.md`는 `agent/sop/`에서 생성된 빌드 산출물이다. 직접 고치지 말고 `agent/sop/`를 고친 뒤 `node patches/build-agents.mjs`로 재생성한다. 절차 전체는 `rule://meta-harness`.
 - 검증 소유권과 변경 범위별 종료 조건은 `rule://subagent` 「검증 소유권」이 정본이다.
   브라우저 경로와 사용자 화면 보호는 `rule://surface-verification-procedure`를 따른다.
@@ -27,16 +22,13 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
   - 새 모델 ID는 예전 ID의 `modelOverrides`를 상속하지 않는다. 모델을 추가·교체하면 실제 등록된 selector별 `contextWindow`와 core의 압축 발동점을 각각 대조하고, 기존에 승인한 창 정책의 누락인지 새 변경인지 구분한다. 표시 한도를 맞췄다는 사실만으로 제공자의 최대 크기 요청까지 검증했다고 보고하지 않는다.
 - 컨텍스트 창과 압축 시작점은 별개다. 먼저 실제 모델 ID에 적용된 창과 core의 `compaction.thresholdPercent`·`modelThresholds` 해석을 확인한다. 지원되는 core 설정으로 해결할 수 있으면 새 hook·JEV 호출을 붙이지 않는다. 임계값 조정은 같은 기준의 실제 요청·압축 후 재탐색·보고 비용과 품질 근거로 판단하며, cache read/write·압축 뒤 재작성 비용을 구분하고 없는 값은 unknown으로 남긴다. API 가격 환산을 구독 사용 한도로, 외부 개인 사례의 절감률을 이 하네스의 보장으로 바꾸지 않는다.
 - **하네스 동작 변경은 편집 전에 예측을 적는다(2026-10-30 사용자 결정).** 규칙·SOP·가드·extension·도구 설명·설정처럼 세션 행동을 바꾸는 변경은 편집 전에 작업 기록(`doc/history/.../main.md`)에 볼 지표와 현재 값, 기대 방향·크기, 재는 명령, 다시 잴 날짜를 적는다. 마감 때 그 예측을 `HANDOFF.md` 관찰 행의 종료 조건(`rule://docs-handoff`)으로 옮기고, 다시 잰 날 실제 값과 적중·빗나감을 같은 기록에 남긴다. 빗나가면 되돌릴지, 원인을 기록하고 조건을 고칠지 정한다. 근거: 수정마다 반증 가능한 예측을 먼저 적고 다음 관측과 대조한 루프가 하네스 개선을 수렴시켰다(AHE, arXiv 2604.25850). 예측은 관문이 아니며, 측정할 지표가 없는 문구 정리·문서 정합 수정은 해당하지 않는다.
-- omp는 CLI 실행마다 프로필 `config.yml`에 자기 기본값을 덧붙인다. 그래서 `verify.ps1`은 파일 완전일치가 아니라 미러 키·값이 프로필에 반영됐는지만 본다.
+- omp는 CLI 실행마다 프로필 `config.yml`에 자기 기본값을 덧붙인다. 그래서 미러와 프로필의 `config.yml`은 파일 완전일치가 아니라 미러 키·값이 프로필에 반영됐는지만 본다.
 - 인증 정보, 세션, 로그, 캐시, 플러그인 데이터는 미러에 넣지 않는다. 새 PC에서는 manifest로 다시 설치한다.
 - 완료 증거의 범위와 동일 입력 결과 재사용은 `rule://subagent` 「검증 소유권」을 따른다.
-- 환경 전체 `READY`는 과제 수용 조건과 별개 상태다. 과제 범위가 통과해도 남은 `PARTIAL`·`FAIL`·`AUTH REQUIRED`는 상태 그대로 보고하고 PASS로 바꿔 적지 않는다. 과제 범위와 관련된 실패는 계속 완료를 막고, 인증 안내는 실제 `Provider Auth` 결과가 요구할 때만 낸다.
-- 사용자가 승인한 CUELO 영향 설정·런타임 변경은 미러 적용 → 지원되는 reload 또는 프로세스 재시작 → HTTP 200·브라우저 동작과 실제 역할·설정 확인까지 수행한다. 프로필 동기화나 `verify.ps1` 성공만으로 웹 적용을 완료했다고 보고하지 않는다.
-- (앱이 Windows에서 도는 PC) CUELO 재시작은 작업을 보존한 뒤 `CUELO` 프로세스 계보 밖에서 수행한다. Git Bash·OMP `bash` tool 같은 비대화형 자동화는 `powershell.exe ... -File C:/Users/<user>/.omp/restart-ompweb.ps1`처럼 배치된 PowerShell 정본을 `/` 경로로 직접 실행한다. `restart-ompweb.cmd`는 ASCII·CRLF wrapper로 유지하고 Win+R 또는 `CUELO-Restart` 작업 스케줄러에서만 사용한다. 스케줄러의 접수 성공만으로 재시작을 판정하지 말고 재시작 로그와 실제 HTTP·브라우저 응답을 확인한다. PC 재부팅을 기본 해결책으로 요구하지 않는다.
-- Windows 앱에서만 세션 안 재시작과 deploy-live에 `-InitiatorSessionId <현재 session id>`를 넘긴다.
-  자동 재개 결과는 재시작 로그의 `RESUME_SENT`와 `RESUME_FAILED`로 확인하고 재시작 전에 사용자에게 알린다.
-- 집과 사무실은 네이티브 Linux Mint다. 첫 설치는 `Tools/CUELO_Setup/linux/setup.sh`, 갱신은 `wsl/update.sh`를 쓴다.
-  Windows 설치와 StrictRuntime 검사를 Linux의 완료 증거로 쓰지 않는다. 실행 명령과 완료 기준은 `rule://deploy-ops`가 정본이다.
+- 환경 전체 `READY`는 과제 수용 조건과 별개 상태다. 과제 범위가 통과해도 남은 `PARTIAL`·`FAIL`·`AUTH REQUIRED`는 상태 그대로 보고하고 PASS로 바꿔 적지 않는다. 과제 범위와 관련된 실패는 계속 완료를 막고, 인증 안내는 실제 모델 호출이 인증을 요구할 때만 낸다.
+- 사용자가 승인한 CUELO 영향 설정·런타임 변경은 미러 적용 → 지원되는 reload 또는 프로세스 재시작 → HTTP 200·브라우저 동작과 실제 역할·설정 확인까지 수행한다. 프로필 동기화만으로 웹 적용을 완료했다고 보고하지 않는다.
+- 집과 사무실은 네이티브 Linux Mint다. 첫 설치는 `Tools/CUELO_Setup/linux/setup.sh`, 갱신은 `linux/update.sh`를 쓴다.
+  실행 명령과 완료 기준은 `rule://deploy-ops`가 정본이다.
   폰과 클라우드 런타임은 이 규칙에서 확인되지 않았다.
 - 웹 런타임에 영향 없는 문구 변경만으로 재시작하지 않는다. 무관한 진행 중 작업이나 인증 상태를 자동 변경하지 않는다.
 

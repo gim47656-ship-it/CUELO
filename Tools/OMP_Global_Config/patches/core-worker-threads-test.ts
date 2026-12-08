@@ -1,4 +1,4 @@
-// subagent worker thread 배치 회귀(18.17+). CUELO `omp` 래퍼(Tools/CUELO_Setup/wsl/bin/omp)는 패치된 src/cli.ts를 실행해
+// subagent worker thread 배치 회귀(18.17+). CUELO `omp` 래퍼(Tools/CUELO_Setup/linux/bin/omp)는 패치된 src/cli.ts를 실행해
 // worker host가 되지만, CUELO core 패치는 worker 쪽 RPC 대역(registry rootOf, session hasPendingAsyncWork, MCP 상태,
 // IRC send 옵션)이 없어 worker에서 깨진다. 그래서 기본은 18.16처럼 모든 subagent를 main thread에 두고, 명시 설정만
 // upstream worker 배치를 켠다.

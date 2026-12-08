@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkLaunchStatus, detectHostKind, runDeployVerify, type Exec, type ExecResult, type VerifyDeps } from "./index";
+import { checkLaunchStatus, runDeployVerify, type Exec, type ExecResult, type VerifyDeps } from "./index";
 
 const HOME = "/home/user";
 const FULL = "e76beacb5d4507b20d224c11e93b336e74cc4395";
@@ -32,38 +32,26 @@ function nativeDeps(launch: ExecResult | Error = { code: 0, stdout: matchedJson 
     listDir: async () => ["20261101T120000Z.log"],
     get: async () => ({ status: 200, text: JSON.stringify({ roles: [{ role: "default", selector: "anthropic/claude-opus-5-5" }] }) }),
     home: HOME,
-    // 네이티브에는 배포판이 없지만 값이 있어도 무시해야 한다.
-    envDistro: "Ubuntu-24.04",
     portBase: 30141,
-    hostKind: "linux",
   };
   return { deps, calls };
 }
 
-describe("host kind", () => {
-  test("any one WSL signal means wsl; none means native linux", () => {
-    expect(detectHostKind({ WSL_INTEROP: "/run/WSL/1_interop" }, false)).toBe("wsl");
-    expect(detectHostKind({ WSL_DISTRO_NAME: "Ubuntu" }, false)).toBe("wsl");
-    expect(detectHostKind({}, true)).toBe("wsl");
-    expect(detectHostKind({ WSL_INTEROP: "", WSL_DISTRO_NAME: "" }, false)).toBe("linux");
-  });
-});
-
 describe("native launch status", () => {
   test("runs only `bash linux/launch.sh status --port-base`, never wslpath or powershell", async () => {
     const f = nativeDeps();
-    expect(await checkLaunchStatus(f.deps, "Ubuntu-24.04")).toMatchObject({ matched: true, raw: { host: "linux", observedHome: HOME } });
+    expect(await checkLaunchStatus(f.deps)).toMatchObject({ matched: true, raw: { host: "linux", observedHome: HOME } });
     expect(f.calls).toEqual([{ command: "bash", args: [SCRIPT, "status", "--port-base", "30141"] }]);
   });
 
   test("exit 3 with matched:false is a clean mismatch; contradicting codes and spawn errors are errors", async () => {
-    const mismatch = await checkLaunchStatus(nativeDeps({ code: 3, stdout: '{"matched": false, "active": "inactive"}' }).deps, undefined);
+    const mismatch = await checkLaunchStatus(nativeDeps({ code: 3, stdout: '{"matched": false, "active": "inactive"}' }).deps);
     expect(mismatch).toEqual({ matched: false, raw: { matched: false, active: "inactive" } });
-    const contradicts = await checkLaunchStatus(nativeDeps({ code: 0, stdout: '{"matched": false}' }).deps, undefined);
+    const contradicts = await checkLaunchStatus(nativeDeps({ code: 0, stdout: '{"matched": false}' }).deps);
     expect(contradicts).toMatchObject({ matched: false, error: expect.stringContaining("linux/launch.sh status") });
-    const crashed = await checkLaunchStatus(nativeDeps({ code: 2, stdout: "usage: launch.sh" }).deps, undefined);
+    const crashed = await checkLaunchStatus(nativeDeps({ code: 2, stdout: "usage: launch.sh" }).deps);
     expect(crashed).toMatchObject({ matched: false, error: expect.stringContaining("exit 2") });
-    const missing = await checkLaunchStatus(nativeDeps(new Error("spawn bash ENOENT")).deps, undefined);
+    const missing = await checkLaunchStatus(nativeDeps(new Error("spawn bash ENOENT")).deps);
     expect(missing).toMatchObject({ matched: false, error: expect.stringContaining("ENOENT") });
   });
 

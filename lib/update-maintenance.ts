@@ -343,7 +343,7 @@ function normalizeDeploymentCompletion(
     requestId: request.requestId,
     stageHash: command.stageHash,
   };
-  // WSL CUELO(Tools/CUELO_Setup/wsl/update.sh)는 npm 전역 package가 아니라 git checkout을 갱신한다. 되돌릴 근거는
+  // Linux CUELO(Tools/CUELO_Setup/linux/update.sh)는 npm 전역 package가 아니라 git checkout을 갱신한다. 되돌릴 근거는
   // 이전 commit이므로 package·shim 대신 그 revision을 확인한다. 산출물 정리는 이 receipt를 쓴 뒤에 시작해 같은
   // maintenance 폴더의 cleanup.json으로만 알리므로(update-state.mjs cleanupArtifacts) cleanup owner 포인터도 요구하지 않는다.
   if (rollback.kind === "git-revision") {

@@ -25,7 +25,7 @@ function wired(agent: Record<string, unknown>) {
 
 
 const SYSTEMD_RUN =
-  'systemd-run --user --unit=cuelo-update-$(date +%s) --collect --setenv=PATH="$PATH" bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc123 "$PI_SESSION_ID"';
+  'systemd-run --user --unit=cuelo-update-$(date +%s) --collect --setenv=PATH="$PATH" bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh abc123 "$PI_SESSION_ID"';
 
 describe("restart notice gate", () => {
   test("(1) the documented systemd-run command is blocked once, then runs", () => {
@@ -41,6 +41,17 @@ describe("restart notice gate", () => {
     expect(liveRestartTarget("bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBeDefined();
     expect(liveRestartTarget("sh -x /home/user/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBeDefined();
     expect(liveRestartTarget("~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBeDefined();
+  });
+
+  test("the linux path and the old wsl link both name the linux script", () => {
+    const live = "Tools/CUELO_Setup/linux/update.sh";
+    expect(liveRestartTarget("bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh abc")).toBe(live);
+    expect(liveRestartTarget("bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abc")).toBe(live);
+    expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup/linux && ./update.sh r")).toBe(live);
+    expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup && bash linux/update.sh r")).toBe(live);
+    expect(liveRestartTarget("cat Tools/CUELO_Setup/linux/update.sh")).toBeUndefined();
+    expect(liveRestartTarget("bash -n Tools/CUELO_Setup/linux/update.sh")).toBeUndefined();
+    expect(liveRestartTarget("cd /tmp && bash linux/update.sh")).toBeUndefined();
   });
 
   test("(3) reading, searching and testing the paths are not triggers", () => {
@@ -139,7 +150,7 @@ describe("restart notice gate", () => {
   });
 
   test("relative script paths resolve against earlier literal cd/pushd; unknown cd fails toward announcing", () => {
-    const live = "Tools/CUELO_Setup/wsl/update.sh";
+    const live = "Tools/CUELO_Setup/linux/update.sh";
     expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup/wsl && ./update.sh r")).toBe(live);
     expect(liveRestartTarget("cd ~/cuelo-run/Tools/CUELO_Setup && bash wsl/update.sh r")).toBe(live);
     expect(liveRestartTarget("pushd /home/user/cuelo-run/Tools/CUELO_Setup/wsl && ./update.sh r")).toBe(live);

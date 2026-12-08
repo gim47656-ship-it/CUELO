@@ -747,7 +747,7 @@
  "skillScan.updateAnyway": "그래도 업데이트",
  "restart.title": "CUELO 재시작 중",
  "restart.body": "서버가 돌아오면 이 페이지가 자동으로 새로고침됩니다.",
- "restart.slow": "재시작이 2분 넘게 끝나지 않았습니다. 서버 PC의 %USERPROFILE%\\.omp\\restart-ompweb.log에서 READY/FAILED를 확인하세요. 서버가 돌아오면 이 페이지는 그대로 새로고침됩니다.",
+ "restart.slow": "재시작이 2분 넘게 끝나지 않았습니다. 서버 PC의 ~/.omp/wsl-update/ 아래 최신 로그에서 READY/FAILED를 확인하세요. 서버가 돌아오면 이 페이지는 그대로 새로고침됩니다.",
  "restart.returnedTitle": "CUELO 재시작 완료",
  "restart.returnedBody": "서버가 돌아와 이 탭을 같은 대화로 다시 연결했습니다.",
  "restart.returnedDismiss": "재시작 알림 닫기",

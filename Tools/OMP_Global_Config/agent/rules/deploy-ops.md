@@ -11,7 +11,8 @@ description: After publication: CI, deploy, restart, Windows sync.
   예약 작업의 commit/push 승인은 배포나 재시작 승인이 아니다. stage/rollback 삭제, 다른 PC 배포, CLI 갱신과 비용은 별도 승인이다.
   폰과 클라우드 런타임은 이 규칙에서 확인하지 못했으므로 unknown이다. 경로나 옛 READY를 다른 PC의 증거로 쓰지 않는다.
 - Linux 배포(사용자, 2026-10-07, 2026-11-01): 재시작을 먼저 알리고
-  `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh <revision> "$PI_SESSION_ID"`를 쓴다.
+  `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh <revision> "$PI_SESSION_ID"`를 쓴다.
+  `~/cuelo-run`에 `linux/update.sh`가 아직 없는 PC(2026-12-08 이전 트리)는 그 한 번만 옛 경로 `wsl/update.sh`로 부른다.
   현재 세션 id는 반드시 두 번째 인자로 넘긴다. drain, 빌드, 프로필 반영, 재시작과 복귀는 스크립트가 소유한다.
   서비스는 `linux/launch.sh`로 돌아온다.
   Windows 프로필 검사는 배포 증거가 아니다.

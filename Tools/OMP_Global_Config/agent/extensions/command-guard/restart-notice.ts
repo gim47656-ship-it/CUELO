@@ -1,5 +1,5 @@
 /**
- * 라이브 CUELO를 재시작하는 명령(`Tools/CUELO_Setup/wsl/update.sh` 실행, `systemctl --user restart|stop cuelo-30141`)을
+ * 라이브 CUELO를 재시작하는 명령(`Tools/CUELO_Setup/linux/update.sh`나 옛 링크 `wsl/update.sh` 실행, `systemctl --user restart|stop cuelo-30141`)을
  * Main이 사용자 입력 하나당 처음 실행하려 할 때 한 번 막아, 재시작을 먼저 사용자에게 알리게 한다.
  *
  * 근거: 2026-12-01 방향 실패 「배포 전에 재시작을 알리지 않았어요」. 사용자 결정(2026-12-01): 첫 호출만 막고 같은 호출을 다시 하면 실행한다.
@@ -11,7 +11,8 @@ import { posix } from "node:path";
 import { invokedCommandLines } from "./matcher";
 
 const LIVE_UNIT = "cuelo-30141";
-const UPDATE_TARGET = "Tools/CUELO_Setup/wsl/update.sh";
+// 옛 경로 wsl/update.sh는 linux/update.sh를 가리키는 링크로 남아 있어 둘 다 라이브 갱신이다.
+const UPDATE_TARGETS = ["Tools/CUELO_Setup/linux/update.sh", "Tools/CUELO_Setup/wsl/update.sh"];
 const RENOTICE_MS = 10 * 60 * 1000;
 const SHELLS = new Set(["bash", "sh", "dash", "zsh"]);
 const STOPPING_VERBS = new Set(["restart", "stop", "try-restart", "reload-or-restart", "try-reload-or-restart"]);
@@ -20,7 +21,7 @@ const SHELL_OPTIONS_WITH_VALUE = new Set(["-O", "+O", "-o", "+o", "--rcfile", "-
 
 const baseName = (word: string): string => word.replace(/\\/g, "/").split("/").pop() ?? "";
 /** `./`·`//`·`..`로 달리 쓴 같은 경로를 하나로 맞춘 뒤 라이브 update 스크립트인지 본다. */
-const isUpdateScript = (path: string): boolean => /(?:^|\/)Tools\/CUELO_Setup\/wsl\/update\.sh$/.test(posix.normalize(path.replace(/\\/g, "/")));
+const isUpdateScript = (path: string): boolean => /(?:^|\/)Tools\/CUELO_Setup\/(?:linux|wsl)\/update\.sh$/.test(posix.normalize(path.replace(/\\/g, "/")));
 
 const UNKNOWN_DIR = Symbol("unknown-dir");
 const LITERAL = /^[A-Za-z0-9_.~\/+@:,=-]+$/;
@@ -34,16 +35,16 @@ function nextDirectory(current: string | typeof UNKNOWN_DIR | undefined, args: s
   return current === UNKNOWN_DIR ? UNKNOWN_DIR : posix.join(current, target);
 }
 
-/** 스크립트 경로를 앞선 `cd` 위치로 풀어 라이브 update 스크립트인지 본다. 위치를 모르면 `./update.sh`·`wsl/update.sh` 꼴을 알린다. */
+/** 스크립트 경로를 앞선 `cd` 위치로 풀어 라이브 update 스크립트인지 본다. 위치를 모르면 `./update.sh`·`linux/update.sh`·`wsl/update.sh` 꼴을 알린다. */
 function isUpdateScriptFrom(script: string, cwd: string | typeof UNKNOWN_DIR | undefined): boolean {
   if (isUpdateScript(script)) return true;
   if (script.startsWith("/") || script.startsWith("~") || cwd === undefined) return false;
   if (cwd !== UNKNOWN_DIR && !cwd.startsWith("/") && !cwd.startsWith("~")) {
     // 시작 위치를 모르는 상대 위치: 합친 경로가 라이브 스크립트 경로의 끝부분이면 그 위치에서 시작했을 수 있다.
     const joined = posix.join(cwd, script.replace(/\\/g, "/")).replace(/^(?:\.\.\/)+/, "");
-    return `/${UPDATE_TARGET}`.endsWith(`/${joined}`);
+    return UPDATE_TARGETS.some((target) => `/${target}`.endsWith(`/${joined}`));
   }
-  if (cwd === UNKNOWN_DIR) return /^(?:\.\.\/)*(?:wsl\/)?update\.sh$/.test(posix.normalize(script.replace(/\\/g, "/")));
+  if (cwd === UNKNOWN_DIR) return /^(?:\.\.\/)*(?:(?:linux|wsl)\/)?update\.sh$/.test(posix.normalize(script.replace(/\\/g, "/")));
   return isUpdateScript(posix.join(cwd, script));
 }
 
@@ -97,10 +98,10 @@ export function liveRestartTarget(command: string): string | undefined {
       else nested.set(outer.pipeline, nextDirectory(nested.has(outer.pipeline) ? nested.get(outer.pipeline) : cwd, args));
       continue;
     }
-    if (name === "update.sh" && isUpdateScriptFrom(word, here)) return UPDATE_TARGET;
+    if (name === "update.sh" && isUpdateScriptFrom(word, here)) return UPDATE_TARGETS[0];
     if (SHELLS.has(name)) {
       const { script, noExec } = shellScript(args);
-      if (!noExec && script !== undefined && isUpdateScriptFrom(script, here)) return UPDATE_TARGET;
+      if (!noExec && script !== undefined && isUpdateScriptFrom(script, here)) return UPDATE_TARGETS[0];
     }
     if (name === "systemctl" && args.includes("--user")) {
       const [verb, ...units] = args.filter((arg) => !arg.startsWith("-"));

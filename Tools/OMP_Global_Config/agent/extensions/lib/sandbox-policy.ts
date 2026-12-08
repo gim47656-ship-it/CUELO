@@ -165,7 +165,7 @@ export function buildSandboxArgs(policy: SandboxPolicy): string[] {
 /** Deliberately no shell parsing: only these complete, literal spellings bypass the approval dialog. */
 export function standingApprovedCommand(command: string, home: string): boolean {
   const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const deployPath = `(?:~/cuelo-run|${escape(join(home, "cuelo-run"))})/Tools/CUELO_Setup/wsl/update\\.sh`;
+  const deployPath = `(?:~/cuelo-run|${escape(join(home, "cuelo-run"))})/Tools/CUELO_Setup/(?:linux|wsl)/update\\.sh`;
   const deploy = new RegExp(`^systemd-run --user --unit=cuelo-update-[0-9]+ --collect(?: --setenv=WSL_DISTRO_NAME=[A-Za-z0-9_.-]+)? bash ${deployPath} [a-f0-9]{7,40} [A-Za-z0-9_-]+$`);
   const weekly = join(home, "cuelo-run", WEEKLY_RUNNER).replaceAll("'", "'\\''");
   return deploy.test(command) || command === `node '${weekly}' --weekly --budget 2`;

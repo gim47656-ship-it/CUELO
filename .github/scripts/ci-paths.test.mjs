@@ -31,6 +31,7 @@ suite("push path filters", () => {
     [
       ".github/",
       "Tools/CUELO_Setup/files/",
+      "Tools/CUELO_Setup/linux/",
       "Tools/CUELO_Setup/wsl/",
       "Tools/OMP_Global_Config/evals/",
       "Tools/OMP_Global_Config/agent/",

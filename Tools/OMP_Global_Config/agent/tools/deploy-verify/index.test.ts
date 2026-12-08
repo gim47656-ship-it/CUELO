@@ -61,7 +61,6 @@ function fake(overrides: Partial<{
   launch: ExecResult | Error;
   health: ExecResult | Error;
   response: { status: number; text: string } | Error;
-  envDistro: string;
 }> = {}): Fake {
   const calls: Fake["calls"] = [];
   const urls: string[] = [];
@@ -72,9 +71,8 @@ function fake(overrides: Partial<{
   };
   const exec: Exec = async (command, args) => {
     calls.push({ command, args });
-    if (command === "wslpath") return ok("\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\cuelo-run\\launch.ps1\n");
-    if (command === "powershell.exe") {
-      const result = overrides.launch ?? ok(JSON.stringify({ distribution: "Ubuntu-24.04", matched: true }));
+    if (command === "bash") {
+      const result = overrides.launch ?? ok(JSON.stringify({ host: "linux", matched: true }));
       if (result instanceof Error) throw result;
       return result;
     }
@@ -93,7 +91,6 @@ function fake(overrides: Partial<{
       return response;
     },
     home: HOME,
-    envDistro: overrides.envDistro,
     portBase: 30141,
   };
   return { deps, calls, urls };
@@ -144,35 +141,19 @@ describe("launch status", () => {
     expect(parseLaunchStatus("{not json}")).toMatchObject({ matched: false, error: expect.stringContaining("해석") });
   });
 
-  test("always passes -Status, converts the path with wslpath, and adds -Distribution only when known", async () => {
-    const f = fake();
-    expect(await checkLaunchStatus(f.deps, "Ubuntu")).toMatchObject({ matched: true });
-    expect(f.calls[0]).toEqual({ command: "wslpath", args: ["-w", `${HOME}/cuelo-run/Tools/CUELO_Setup/wsl/launch.ps1`] });
-    const ps = f.calls[1];
-    expect(ps.command).toBe("powershell.exe");
-    expect(ps.args).toContain("-Status");
-    expect(ps.args).not.toContain("-Run");
-    expect(ps.args.slice(ps.args.indexOf("-Distribution"))).toEqual(["-Distribution", "Ubuntu"]);
-    expect(ps.args[ps.args.indexOf("-File") + 1]).toBe("\\\\wsl.localhost\\Ubuntu-24.04\\home\\u\\cuelo-run\\launch.ps1");
-
-    const none = fake();
-    await checkLaunchStatus(none.deps, undefined);
-    expect(none.calls[1].args).not.toContain("-Distribution");
-  });
-
-  test("reports matched false for exit 3 JSON and an error when powershell fails to run", async () => {
+  test("reports matched false for exit 3 JSON and an error when the launcher fails to run", async () => {
     const mismatch = fake({ launch: ok('{"matched": false, "observedHome": "/home/example"}', 3) });
-    expect(await checkLaunchStatus(mismatch.deps, undefined)).toMatchObject({ matched: false, raw: { observedHome: "/home/example" } });
-    const broken = fake({ launch: new Error("spawn powershell.exe ENOENT") });
-    expect(await checkLaunchStatus(broken.deps, undefined)).toMatchObject({ matched: false, error: expect.stringContaining("ENOENT") });
+    expect(await checkLaunchStatus(mismatch.deps)).toMatchObject({ matched: false, raw: { observedHome: "/home/example" } });
+    const broken = fake({ launch: new Error("spawn bash ENOENT") });
+    expect(await checkLaunchStatus(broken.deps)).toMatchObject({ matched: false, error: expect.stringContaining("ENOENT") });
   });
 
   test("does not trust status JSON when the run failed, was killed or the exit code contradicts it", async () => {
-    const crashed = await checkLaunchStatus(fake({ launch: ok('{"matched": true}', 1) }).deps, undefined);
+    const crashed = await checkLaunchStatus(fake({ launch: ok('{"matched": true}', 1) }).deps);
     expect(crashed).toMatchObject({ matched: false, error: expect.stringContaining("exit 1") });
-    const killed = await checkLaunchStatus(fake({ launch: { code: 0, stdout: '{"matched": true}', killed: true } }).deps, undefined);
+    const killed = await checkLaunchStatus(fake({ launch: { code: 0, stdout: '{"matched": true}', killed: true } }).deps);
     expect(killed).toMatchObject({ matched: false, error: expect.stringContaining("killed") });
-    const contradicts = await checkLaunchStatus(fake({ launch: ok('{"matched": false}', 0) }).deps, undefined);
+    const contradicts = await checkLaunchStatus(fake({ launch: ok('{"matched": false}', 0) }).deps);
     expect(contradicts).toMatchObject({ matched: false, error: expect.stringContaining("exit 3") });
   });
 });
@@ -266,7 +247,7 @@ describe("roles", () => {
 
 describe("runDeployVerify", () => {
   test("passes when all four sections agree and runs only the three allowed commands", async () => {
-    const f = fake({ envDistro: "Ubuntu-24.04" });
+    const f = fake();
     const result = await runDeployVerify({ revision: "e76beac", cwd: "/home/user" }, f.deps);
     expect(result.pass).toBe(true);
     expect(result.verdict).toStartWith("PASS");
@@ -274,8 +255,8 @@ describe("runDeployVerify", () => {
     expect(result.launchStatus.matched).toBe(true);
     expect(result.health).toMatchObject({ ok: 4, total: 4 });
     expect(result.roles).toEqual({ configured: 4, mismatches: [] });
-    expect(f.calls.map((c) => c.command).sort()).toEqual(["node", "powershell.exe", "wslpath"]);
-    expect(f.calls.find((c) => c.command === "powershell.exe")?.args).toEqual(expect.arrayContaining(["-Status", "-Distribution", "Ubuntu-24.04"]));
+    expect(f.calls.map((c) => c.command).sort()).toEqual(["bash", "node"]);
+    expect(f.calls.find((c) => c.command === "bash")?.args).toEqual([`${HOME}/cuelo-run/Tools/CUELO_Setup/linux/launch.sh`, "status", "--port-base", "30141"]);
     expect(f.calls.find((c) => c.command === "node")?.args).toEqual([`${HOME}/cuelo-run/install.mjs`, "health"]);
   });
 

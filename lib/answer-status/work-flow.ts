@@ -374,10 +374,10 @@ function programIndex(words: readonly string[]): number {
 }
 
 /**
- * CUELO WSL 배포를 실제로 실행하는 명령: 프로그램 자리가 `wsl/update.sh`이거나, 셸이 그 스크립트를 인자나
+ * CUELO 배포를 실제로 실행하는 명령: 프로그램 자리가 `linux/update.sh`(옛 링크 `wsl/update.sh` 포함)이거나, 셸이 그 스크립트를 인자나
  * `-c` 스크립트로 받아 실행한다. `grep`·`sed`처럼 그 파일을 읽기만 하는 명령은 아니다.
  */
-const DEPLOY_SCRIPT = /(?:^|\/)wsl\/update\.sh$/;
+const DEPLOY_SCRIPT = /(?:^|\/)(?:linux|wsl)\/update\.sh$/;
 function runsDeployScript(words: readonly string[], depth = 0): boolean {
   const script = readShellScript(words);
   if (script !== null) return depth < 3 && parseShell(script).commands.some((command) => runsDeployScript(command.words, depth + 1));

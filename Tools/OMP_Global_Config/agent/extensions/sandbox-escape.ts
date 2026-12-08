@@ -24,7 +24,7 @@ export async function approveSandboxEscape(command: string, reason: string, ctx:
     }
     const runtime = join(home, "cuelo-run");
     // The whole deployed tree and its executable dependency roots must remain outside all writable binds.
-    const trusted = [runtime, join(runtime, "Tools/CUELO_Setup"), join(runtime, "node_modules"), join(runtime, "Tools/CUELO_Setup/wsl/update.sh"), join(runtime, "Tools/CUELO_Setup/linux/host.sh"), join(runtime, WEEKLY_RUNNER)].map(canonical);
+    const trusted = [runtime, join(runtime, "Tools/CUELO_Setup"), join(runtime, "node_modules"), join(runtime, "Tools/CUELO_Setup/linux/update.sh"), join(runtime, "Tools/CUELO_Setup/wsl/update.sh"), join(runtime, "Tools/CUELO_Setup/linux/host.sh"), join(runtime, WEEKLY_RUNNER)].map(canonical);
     if (trusted.some(file => writable.some(root => within(file, root) || within(root, file)))) throw new Error("CUELO sandbox: standing-approved runtime is writable from this session. Start from a separate clone or obtain interactive approval for a different explicit command.");
     return true;
   }

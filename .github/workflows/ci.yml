@@ -302,10 +302,10 @@ jobs:
       - name: Finalize check selection tests
         run: bun test ./.github/scripts/finalize-selection.test.ts
 
-      # run-service.sh runs the WSL install's /usr/bin/node by absolute path; the
-      # runner's Node comes from setup-node elsewhere, so point that path at it.
-      - name: WSL deploy tooling tests
+      # run-service.sh runs /usr/bin/node by absolute path; the runner's Node
+      # comes from setup-node elsewhere, so point that path at it.
+      - name: Linux deploy tooling tests
         working-directory: Tools/CUELO_Setup
         run: |
           sudo ln -sf "$(command -v node)" /usr/bin/node
-          bun test ./wsl/migrate-profile.test.mjs ./wsl/run-service.test.mjs ./wsl/update-state.test.mjs ./wsl/update.test.mjs ./wsl/bin/ego-browser.test.mjs ./cloud/update.test.mjs ./linux/cuelo-cloud-sync.test.mjs
+          bun test ./linux/migrate-profile.test.mjs ./linux/run-service.test.mjs ./linux/update-state.test.mjs ./linux/update.test.mjs ./linux/bin/ego-browser.test.mjs ./cloud/update.test.mjs ./linux/cuelo-cloud-sync.test.mjs

@@ -123,7 +123,7 @@ interface DetectInput {
 export function detectInstallMode(input: DetectInput): SelfUpdateModeInfo {
   const exists = input.exists ?? existsSync;
   const serviceRoot = join(input.homeDir, "cuelo-run");
-  const updateScript = join(serviceRoot, "Tools", "CUELO_Setup", "wsl", "update.sh");
+  const updateScript = join(serviceRoot, "Tools", "CUELO_Setup", "linux", "update.sh");
   const inServiceUnit = /(?:^|\/)cuelo-\d+\.service(?:\/|$)/m.test(input.cgroupText);
   if (/(?:^|\/)cuelo\.service(?:\/|$)/m.test(input.cgroupText)
     && resolve(input.appRoot) === "/data/cuelo/app"
@@ -491,7 +491,7 @@ export async function startSelfUpdate(options: StartOptions = {}): Promise<SelfU
     supervisor: trusted,
     wsl: installMode === "wsl"
       ? {
-        script: join(env.HOME?.trim() || homedir(), "cuelo-run", "Tools", "CUELO_Setup", "wsl", "update.sh"),
+        script: join(env.HOME?.trim() || homedir(), "cuelo-run", "Tools", "CUELO_Setup", "linux", "update.sh"),
         distro: env.WSL_DISTRO_NAME ?? null,
         port: Number.parseInt(env.PORT ?? "", 10) || 30141,
       }

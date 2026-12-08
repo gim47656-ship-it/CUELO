@@ -1714,9 +1714,8 @@ check(
 //     계정이 없다. 이때 0/-1/null 을 찍지 않고 필드를 아예 만들지 않아야, 읽는 쪽이
 //     "필드 없음 = 미상"만 알면 되고 어느 sentinel 인지 알 필요가 없다.
 const csPreviousOpenAiKey = process.env.OPENAI_API_KEY;
-// 이 테스트는 값의 형식을 보지 않고 "env 키가 설정돼 있다"만 본다. 그래서 값은
-// `patches/content-scan.ps1` 의 PlaceholderPattern(`<.*>`)에 맞는 모양으로 둔다.
-// 실제 키처럼 생긴 값을 쓰면 Secret Scan 이 credential-like assignment 로 잡아 setup 을 막는다.
+// 이 테스트는 값의 형식을 보지 않고 "env 키가 설정돼 있다"만 본다. 그래서 값은 실제 키처럼 보이지 않는
+// 자리표시자(`<probe>`)로 둔다.
 process.env.OPENAI_API_KEY = "<probe>";
 const { session: csUnknownSession } = await csCreateAgentSession(csSessionOptions("openai"));
 await csUnknownSession.prompt("안녕");

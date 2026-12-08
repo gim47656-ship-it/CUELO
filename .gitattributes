@@ -3,9 +3,6 @@
 # SHA-256이 변경되었다"), so the lockfile is always checked out with LF.
 bun.lock text eol=lf
 
-# WSL entrypoints are also invoked from the Windows checkout.
-Tools/CUELO_Setup/wsl/**/*.sh text eol=lf
-
 # bin/prepare-upkeep-reader.js hashes these bytes to match a native binary to its source; a CRLF
 # checkout on Windows would make every published asset look like it came from other source.
 native/upkeep-reader/** text eol=lf

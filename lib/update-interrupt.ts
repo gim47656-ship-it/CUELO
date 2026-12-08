@@ -2,7 +2,7 @@
  * 업데이트·재시작 때 끝나지 않은 세션을 끊고, 새 서버에서 다시 이어 가게 한다.
  *
  * 흐름(파일 계약, 모두 `<externalUpdateRoot>/interrupts/` 아래):
- * - `request.json` {id, reason}: 외부(업데이트 worker의 drain 시간 초과, `restart-ompweb.ps1`)가 쓴다.
+ * - `request.json` {id, reason}: 외부(업데이트 worker의 drain 시간 초과)가 쓴다.
  * - 이 프로세스가 처음 보는 id면 돌고 있는 세션 id를 `pending-resume.json`에 합쳐 적고,
  *   각 세션에 `abort`를 보내고 background task child·bash까지 멈춘 뒤 `<id>.ack.json`을 쓴다.
  *   감시 전에 턴이 끝난 요청 대상은 남은 작업만 정리해 `settled`로 적는다.

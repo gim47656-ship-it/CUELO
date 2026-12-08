@@ -87,9 +87,9 @@ test("cloud service hands off without GitHub release lookup or a cgroup child", 
   expect(readSelfUpdateJob(dir).job?.phase).toBe("handed-off");
 });
 describe("install mode detection", () => {
-  test("a WSL ops service is recognised from the unit in the cgroup and its update script", () => {
+  test("a Linux ops service is recognised from the unit in the cgroup and its update script", () => {
     const home = tempDir("wsl");
-    touch(home, "cuelo-run/Tools/CUELO_Setup/wsl/update.sh");
+    touch(home, "cuelo-run/Tools/CUELO_Setup/linux/update.sh");
     const info = detectInstallMode({
       appRoot: path.join(home, "cuelo-run"),
       homeDir: home,
@@ -100,7 +100,7 @@ describe("install mode detection", () => {
 
   test("a server outside the service tree is not treated as a service update", () => {
     const home = tempDir("dev-in-service-cgroup");
-    touch(home, "cuelo-run/Tools/CUELO_Setup/wsl/update.sh");
+    touch(home, "cuelo-run/Tools/CUELO_Setup/linux/update.sh");
     const devTree = tempDir("dev-tree");
     for (const relative of [".git/HEAD", "bun.lock", "app/layout.tsx", ".next/BUILD_ID"]) touch(devTree, relative);
     // A development server started from inside a CUELO session shares the unit's cgroup.
@@ -615,7 +615,7 @@ http.createServer((request, response) => response.end("ok")).listen(Number(args[
 
   test("wsl mode hands the update to its own transient unit and never runs update.sh here", async () => {
     const stateDir = tempDir("wsl-state");
-    const script = touch(tempDir("wsl-script"), "cuelo-run/Tools/CUELO_Setup/wsl/update.sh");
+    const script = touch(tempDir("wsl-script"), "cuelo-run/Tools/CUELO_Setup/linux/update.sh");
     const job = JSON.parse(await runWorker({
       schemaVersion: 1,
       mode: "wsl",
@@ -641,7 +641,7 @@ http.createServer((request, response) => response.end("ok")).listen(Number(args[
     const argvLog = path.join(stubDir, "argv.txt");
     fs.writeFileSync(path.join(stubDir, "systemd-run"), `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argvLog)}\n`, { mode: 0o755 });
     const stateDir = tempDir("wsl-real-state");
-    const script = touch(tempDir("wsl-real-script"), "cuelo-run/Tools/CUELO_Setup/wsl/update.sh");
+    const script = touch(tempDir("wsl-real-script"), "cuelo-run/Tools/CUELO_Setup/linux/update.sh");
     const job = JSON.parse(await runWorker({
       schemaVersion: 1,
       mode: "wsl",

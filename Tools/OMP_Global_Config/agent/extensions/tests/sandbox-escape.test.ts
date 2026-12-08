@@ -3,9 +3,9 @@ import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { approveSandboxEscape } from "../sandbox-escape";
 import { standingApprovedCommand, WEEKLY_RUNNER } from "../lib/sandbox-policy";
 
-const deploy = "systemd-run --user --unit=cuelo-update-1794895000 --collect bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh abcdef123456 123abc-def";
+const deploy = "systemd-run --user --unit=cuelo-update-1794895000 --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh abcdef123456 123abc-def";
 test("only complete standing deploy/weekly commands bypass the dialog", () => {
-  for (const command of [deploy, deploy.replace(" --collect", " --collect --setenv=WSL_DISTRO_NAME=Ubuntu-24.04"), deploy.replace("~/", "/home/user/"), `node '/home/user/cuelo-run/${WEEKLY_RUNNER}' --weekly --budget 2`]) expect(standingApprovedCommand(command, "/home/user")).toBe(true);
+  for (const command of [deploy, deploy.replace("/linux/", "/wsl/"), deploy.replace(" --collect", " --collect --setenv=WSL_DISTRO_NAME=Ubuntu-24.04"), deploy.replace("~/", "/home/user/"), `node '/home/user/cuelo-run/${WEEKLY_RUNNER}' --weekly --budget 2`]) expect(standingApprovedCommand(command, "/home/user")).toBe(true);
   for (const command of [deploy + "; true", deploy + "\n", deploy + " && true", deploy.replace("abcdef123456", "$(id)"), deploy.replace("--collect", "--collect --property=ExecStart=/bin/true"), deploy.replace("update.sh", "other.sh"), deploy.replace("cuelo-update-1794895000", "other-1"), `node '/home/user/cuelo-run/${WEEKLY_RUNNER}' --weekly --budget 3`, `node '/repo/${WEEKLY_RUNNER}' --weekly --budget 2`, `node '/home/user/cuelo-run/${WEEKLY_RUNNER}' --weekly --budget 2; true`, `node /home/user/cuelo-run/${WEEKLY_RUNNER} --weekly --budget 2`]) expect(standingApprovedCommand(command, "/home/user")).toBe(false);
 });
 

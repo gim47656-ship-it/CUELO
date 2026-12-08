@@ -8,7 +8,6 @@
 //   node apply-codex-config.mjs --revert  컨텍스트 키 제거(Codex 기본값 272K 복귀)
 //
 // 종료 코드: 0 정상, 1 적용 필요, 2 Codex CLI 설정 없음.
-// setup.ps1 은 2를 실패가 아니라 SKIP 으로 처리한다.
 //
 // TOML 최상위 키는 반드시 첫 `[section]` 헤더보다 앞에 있어야 한다. 뒤에 두면 그
 // 섹션의 키로 해석된다. 삽입 위치를 그 경계 안으로 제한하는 이유다.

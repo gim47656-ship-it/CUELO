@@ -90,7 +90,7 @@ function isLegacyPathPrefix(value: unknown): value is LegacyPathPrefix {
 
 /**
  * Explicit Windows → local prefixes from `<agentDir>/cuelo-legacy-paths.json`, written by the WSL
- * profile migration (Tools/CUELO_Setup/wsl/migrate-profile.mjs). Transcripts from before the move keep
+ * profile migration (Tools/CUELO_Setup/linux/migrate-profile.mjs). Transcripts from before the move keep
  * their Windows paths. Without the file nothing is mapped. Read once per process.
  */
 export function readLegacyPathMap(agentDir = getAgentDir()): LegacyPathPrefix[] {

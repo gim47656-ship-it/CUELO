@@ -4,7 +4,7 @@ import { MEMORY_SECRET_PATTERN } from "./lib/memory-excerpt";
 import { onSessionLifecycle } from "./lib/session-identity";
 
 // 2026-10-17: 저장 교훈은 첫 턴 recall(`<memories>`)과 요청별 docmap-route로만 닿는다. 파일 경로에 묶인 교훈
-// (예: `setup.ps1 -ValidateOnly`는 배포 전에 먼저 돌린다)은 그 파일을 고치는 순간에 필요한데, 그때는 어디서도 다시 오르지 않는다
+// (예: `update.sh`를 고치면 `update.test.mjs`를 함께 돌린다)은 그 파일을 고치는 순간에 필요한데, 그때는 어디서도 다시 오르지 않는다
 // (doc/history/2026/10/05-memory-application, 10/04-memory-followup). 그래서 `edit`·`write`가 호출될 때 대상 경로로 기억을 찾아
 // 검색은 tool_call에서 기다리지 않고 시작하고, 끝난 결과를 이후 edit·write의 tool_result `additionalContext`로 한 번 붙인다(비차단).
 // 안내는 단서일 뿐이다. 도구를 막지 않고, 기억 검색이 없거나 실패하거나 제한 시간을 넘으면 아무것도 붙이지 않는다.

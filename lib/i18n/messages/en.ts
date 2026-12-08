@@ -699,7 +699,7 @@ export const enLocale = {
     "skillScan.updateAnyway": "Update anyway",
     "restart.title": "CUELO is restarting",
     "restart.body": "This page reloads automatically when the server is back.",
-    "restart.slow": "The restart is taking longer than two minutes. Check READY or FAILED in %USERPROFILE%\\.omp\\restart-ompweb.log on the server PC. This page still reloads when the server is back.",
+    "restart.slow": "The restart is taking longer than two minutes. Check READY or FAILED in the newest log under ~/.omp/wsl-update/ on the server PC. This page still reloads when the server is back.",
     "restart.returnedTitle": "CUELO restarted",
     "restart.returnedBody": "The server is back and this tab reconnected to the same conversation.",
     "restart.returnedDismiss": "Dismiss restart notice",

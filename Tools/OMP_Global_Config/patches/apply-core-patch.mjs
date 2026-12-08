@@ -33284,7 +33284,6 @@ function main() {
 	const mode = args.includes("--revert") ? "revert" : args.includes("--check") ? "check" : "apply";
 
 	// 종료 코드: 0 정상, 1 적용 필요 또는 앵커 상실, 2 CUELO 미설치.
-	// setup.ps1 은 2를 실패가 아니라 SKIP 으로 처리한다.
 	// process.exit() 는 파이프로 아직 나가지 않은 출력을 버린다(spawnSync 로 읽은 --check 에서
 	// 마지막 APPLIED 줄이 100회 중 3회 빠졌다). 종료 코드만 정하고 돌아가 출력이 다 나간 뒤 끝낸다.
 	if (!existsSync(join(TARGET, "src/registry/agent-registry.ts"))) {

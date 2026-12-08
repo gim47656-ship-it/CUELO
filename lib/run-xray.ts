@@ -204,7 +204,7 @@ const DEPLOY_LINE_RE =
 const REVISION_RE = /^[0-9a-f]{40}$/;
 
 /**
- * 갱신 스크립트(`Tools/CUELO_Setup/wsl/update.sh`)가 `say`로 남긴 줄만 읽는다. 형식은
+ * 갱신 스크립트(`Tools/CUELO_Setup/linux/update.sh`)가 `say`로 남긴 줄만 읽는다. 형식은
  * `<UTC ISO 초> <단계> ...`이며 빌드 출력처럼 다른 줄은 건너뛴다. 미리 빌드 실패(`FAIL prebuild`)는
  * 실행 중인 버전을 바꾸지 않으므로 사건이 아니다.
  */

@@ -24,15 +24,12 @@
 // 해석한다. omp-web 이 실제로 적재하는 사본만 검증해야 하므로 디스크 경로를 고정한다
 // (core-patch-test.ts 와 같은 모듈 로딩 경계 이유).
 //
-// 종료 코드: 0 통과, 1 실패, 2 CUELO 전역 설치 없음. setup.ps1 / verify.ps1 은
-// 2 를 실패가 아니라 SKIP 으로 읽는다.
+// 종료 코드: 0 통과, 1 실패, 2 CUELO 전역 설치 없음.
 import { existsSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-// 이름이 `...SessionId` 로 끝나면 verify.ps1 의 자격 스캔 heuristic 이 따옴표 값을
-// 자격증명으로 읽는다. 값은 세션 이름일 뿐이므로 이름만 그 형태를 피한다.
 const HARNESS_SESSION = "omp-1811-harness-session";
 const HARNESS_MODEL_ID = "harness-model";
 const PRIMARY_SLOT = "primary-slot-value";
