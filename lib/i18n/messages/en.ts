@@ -434,6 +434,7 @@ export const enLocale = {
     "chat.steerPlaceholder": "Steer now / queue follow-up...",
     "chat.agentPlaceholder": "Agent is running…",
     "chat.messagePlaceholder": "Message… / commands · @ files",
+    "chat.promptSuggestionPlaceholder": "{text}  (Tab to insert)",
     "chat.steer": "Steer",
     "chat.followUp": "Follow-up",
     "chat.send": "Send",

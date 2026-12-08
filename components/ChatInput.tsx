@@ -121,6 +121,8 @@ interface Props {
   startPlace?: React.ReactNode;
   /** The session's one-line usage band, rendered directly above the input field. */
   usageBand?: React.ReactNode;
+  /** Likely next message after a finished turn; shown in the empty composer and inserted (not sent) by Tab. */
+  promptSuggestion?: string;
 }
 
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
@@ -147,6 +149,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onLiveTranscriptPersisted,
   startPlace,
   usageBand,
+  promptSuggestion,
 }: Props, ref) {
   const { t } = useI18n();
   // 사무실 모드에서는 openai-codex 자리의 이름과 얼굴이 바뀐다.
@@ -451,6 +454,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         return;
       }
 
+      // Tab puts the suggested next message into the empty composer without sending it.
+      if (e.key === "Tab" && !e.shiftKey && !isComposing && !isStreaming && promptSuggestion && value.length === 0) {
+        e.preventDefault();
+        valueRef.current = promptSuggestion;
+        setValue(promptSuggestion);
+        return;
+      }
+
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         if (isStreaming && (onSteer || onFollowUp)) {
@@ -461,7 +472,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen]
+    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, promptSuggestion]
   );
 
   const handleInput = useCallback(() => {
@@ -712,6 +723,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               isStreaming && (onSteer || onFollowUp)
                 ? t("chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
+                : promptSuggestion ? t("chat.promptSuggestionPlaceholder", { text: promptSuggestion })
                 : t("chat.messagePlaceholder")
             }
             rows={1}

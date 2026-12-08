@@ -80,6 +80,7 @@ import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
 import { useCueAnchors, useCueTriggers } from "./chat-window/useCharacterCues";
 import { useTranscriptWindow, type ChatJumpRequest } from "./chat-window/useTranscriptWindow";
 import { useLiveProcessLog } from "./chat-window/useLiveProcessLog";
+import { PROMPT_SUGGESTION_STATUS_KEY } from "../Tools/OMP_Global_Config/agent/extensions/lib/prompt-suggestion-status";
 
 export { askSubmissionValue, canSubmitAskAnswers, chooseAskOption, initialAskAnswers, typeAskAnswer, type AskAnswers } from "./chat-window/ExtensionDialog";
 export type { ChatJumpRequest } from "./chat-window/useTranscriptWindow";
@@ -582,6 +583,10 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     return (await sendFromComposer(text)) === "accepted" ? "prompt" : "failed";
   }, [agentRunning, handleFollowUp, sendFromComposer]);
 
+  // The prompt-suggestion extension's status is composer ghost text, not a status-bar line.
+  const promptSuggestion = extensionStatuses.find((status) => status.key === PROMPT_SUGGESTION_STATUS_KEY)?.text;
+  const barStatuses = extensionStatuses.filter((status) => status.key !== PROMPT_SUGGESTION_STATUS_KEY);
+
   const chatInputElement = (
     <div ref={composerRootRef} data-chat-composer="" style={{ display: "contents" }}>
       <ChatInput
@@ -653,6 +658,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             credentialId={answerCredential}
           />
         ) : null}
+        promptSuggestion={promptSuggestion}
       />
     </div>
   );
@@ -1074,7 +1080,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
           </div>
         )}
         {chatInputElement}
-        <ExtensionStatusBar statuses={extensionStatuses} />
+        <ExtensionStatusBar statuses={barStatuses} />
       </div>
       {turnInspectorPortal}
     </div>

@@ -1,0 +1,96 @@
+import { describe, expect, test } from "bun:test";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { PROMPT_SUGGESTION_STATUS_KEY } from "../lib/prompt-suggestion-status";
+import { createPromptSuggestion, parseSuggestion, type suggestNext } from "../prompt-suggestion";
+
+type Handler = (event: Record<string, unknown>, ctx: unknown) => unknown;
+
+function harness(suggest: typeof suggestNext, kind: "main" | "sub" = "main") {
+  const handlers: Record<string, Handler[]> = {};
+  const statuses: (string | undefined)[] = [];
+  createPromptSuggestion(suggest)({ on: (name: string, handler: Handler) => { (handlers[name] ??= []).push(handler); } } as unknown as ExtensionAPI);
+  const ctx = {
+    agent: { kind },
+    sessionManager: { getSessionId: () => "s1" },
+    ui: { setStatus: (key: string, text: string | undefined) => { if (key === PROMPT_SUGGESTION_STATUS_KEY) statuses.push(text); } },
+  };
+  const emit = (name: string, event: Record<string, unknown> = {}) => handlers[name]?.forEach((h) => h(event, ctx));
+  const user = (text: string) => emit("message_start", { message: { role: "user", content: text } });
+  const end = async (text: string, extra: Record<string, unknown> = {}) => {
+    emit("agent_end", { messages: [{ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" }], ...extra });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
+  return { emit, user, end, statuses };
+}
+
+describe("parseSuggestion", () => {
+  test("keeps the first line and strips list markers and wrapping quotes", () => {
+    expect(parseSuggestion("\n\"다시 켜줘\"\n설명")).toBe("다시 켜줘");
+    expect(parseSuggestion("- 테스트 돌려봐")).toBe("테스트 돌려봐");
+  });
+  test("treats a skip, an empty reply or a rambling line as no suggestion", () => {
+    expect(parseSuggestion("SKIP")).toBeUndefined();
+    expect(parseSuggestion("skip.")).toBeUndefined();
+    expect(parseSuggestion(`테스트 돌려봐\n${"설명 ".repeat(70)}`)).toBeUndefined();
+    expect(parseSuggestion("  \n ")).toBeUndefined();
+    expect(parseSuggestion("가".repeat(201))).toBeUndefined();
+  });
+});
+
+describe("prompt-suggestion extension", () => {
+  test("publishes the suggestion after a finished Main turn, built from the user's words and the reply", async () => {
+    const prompts: string[] = [];
+    const h = harness(async (prompt) => { prompts.push(prompt); return "다시 켜줘"; });
+    h.user("리뷰단에서 네온하는거없냐");
+    await h.end("교차검수에는 Neon이 없어.");
+    expect(h.statuses.at(-1)).toBe("다시 켜줘");
+    expect(prompts[0]).toContain("리뷰단에서 네온하는거없냐");
+    expect(prompts[0]).toContain("교차검수에는 Neon이 없어.");
+  });
+
+  test("a new user message clears the shown suggestion and drops an answer still in flight", async () => {
+    let release!: (value: string) => void;
+    const h = harness(() => new Promise<string>((resolve) => { release = resolve; }));
+    h.user("첫 질문");
+    await h.end("답");
+    h.user("다른 질문");
+    release("늦은 제안");
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(h.statuses.at(-1)).toBeUndefined();
+    expect(h.statuses).not.toContain("늦은 제안");
+  });
+
+  test("skips subagents, continuing or aborted runs, and prompts that look like secrets", async () => {
+    let calls = 0;
+    const count = async () => { calls++; return "x"; };
+    const sub = harness(count, "sub");
+    sub.user("질문");
+    await sub.end("답");
+    const main = harness(count);
+    main.user("질문");
+    await main.end("답", { willContinue: true });
+    main.emit("agent_end", { messages: [{ role: "assistant", content: [{ type: "text", text: "중단" }], stopReason: "aborted" }] });
+    main.user("배포 서버 password 바꿔야 해");
+    await main.end("답");
+    expect(calls).toBe(0);
+  });
+
+  test("screens the whole message for secrets, not only the part that fits in the prompt", async () => {
+    let calls = 0;
+    const h = harness(async () => { calls++; return "x"; });
+    h.user(`password: demo-value\n${"x".repeat(1_489)}`);
+    await h.end("OK");
+    expect(calls).toBe(0);
+  });
+
+  test("an image-only message also drops the previous turn's late suggestion", async () => {
+    let release!: (value: string) => void;
+    const h = harness(() => new Promise<string>((resolve) => { release = resolve; }));
+    h.user("첫 질문");
+    await h.end("답");
+    h.emit("message_start", { message: { role: "user", content: [{ type: "image" }] } });
+    release("늦은 제안");
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(h.statuses).not.toContain("늦은 제안");
+  });
+});
