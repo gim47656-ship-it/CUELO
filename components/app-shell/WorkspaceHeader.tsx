@@ -327,7 +327,7 @@ export function WorkspaceHeader({
         title={navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show")}
         aria-label={navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show")}
       >
-        <WorkbenchIcon name={isCompactWorkspace ? "menu" : "panel-left"} />
+        <Icon size="16px" svg={<WorkbenchIcon name={isCompactWorkspace ? "menu" : "panel-left"} />} />
       </ActionButton>
       <div className="workspace-session-identity" title={sessionIdentityTooltip}>
         <div className="workspace-session-where">
@@ -405,7 +405,7 @@ export function WorkspaceHeader({
           title={translate("layout.wideTitle")}
           aria-label={translate("layout.wide")}
         >
-          <WorkbenchIcon name="maximize-2" />
+          <Icon size="16px" svg={<WorkbenchIcon name="maximize-2" />} />
           {!headerNarrow && <span className="workspace-wide-toggle-label">{translate("layout.wide")}</span>}
         </ActionButton>
       )}
@@ -422,7 +422,7 @@ export function WorkspaceHeader({
           title={showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}
           aria-label={showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}
         >
-          <WorkbenchIcon name="panel-right" />
+          <Icon size="16px" svg={<WorkbenchIcon name="panel-right" />} />
         </ActionButton>
       )}
       <Menu.Root
