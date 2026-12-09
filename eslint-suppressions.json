@@ -24,19 +24,6 @@
       "count": 11
     }
   },
-  "components/FileViewer.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 3
-    }
-  },
-  "components/ModelsConfig.tsx": {
-    "react-hooks/refs": {
-      "count": 2
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
   "components/NotificationPermission.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -248,6 +235,36 @@
   "hooks/agent-session/useSessionOverlays.ts": {
     "react-hooks/preserve-manual-memoization": {
       "count": 1
+    }
+  },
+  "components/file-viewer/MediaViewers.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 3
+    }
+  },
+  "components/models-config/ModelDetail.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "components/models-config/OAuthLoginSection.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "components/models-config/fields.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "components/app-shell/maker-focus.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "components/app-shell/shell-preferences.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
     }
   }
 }

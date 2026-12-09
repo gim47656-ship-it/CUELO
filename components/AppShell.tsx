@@ -1,17 +1,15 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useMemo, useReducer, type ReactNode } from "react";
+import { useState, useCallback, useRef, useEffect, useReducer, type ReactNode, type SyntheticEvent } from "react";
 import { useRouter, useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
-import { SessionSidebar, type SessionActivity } from "./SessionSidebar";
+import type { SessionActivity } from "./SessionSidebar";
 import { ChatWindow, type ChatJumpRequest } from "./ChatWindow";
 import { UnansweredQuestionsDialog } from "./UnansweredQuestionsDialog";
-import type { MakerSelection } from "./answer-status/AnswerStatusContext";
 import { SettingsConfig } from "./SettingsConfig";
 import { NotificationPermission, useNotificationPermission } from "./NotificationPermission";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import type { AuxiliaryDeckView } from "./workspace/AuxiliaryDeck";
-import { SessionBesideContext } from "./workspace/session-beside";
 import type { NavigatorMode } from "@/lib/navigator-modes";
 import type { ProcessLogData } from "./workspace/ProcessLogPanel";
 import type { ResourceTab } from "./workspace/ResourcePanel";
@@ -24,45 +22,47 @@ import { useSoftKeyboardOpen, useViewportHeight } from "@/hooks/useViewportHeigh
 import { useAudio } from "@/hooks/useAudio";
 import { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
 import { useSyncedAccountFaces } from "@/hooks/useAccountFaces";
-import { SidebarUsage, createReloginCheck } from "./SidebarUsage";
-import { ModelsConfig, type OAuthReloginOutcome, type OAuthReloginTarget } from "./ModelsConfig";
-import { TranslatorPanel, TranslatorView } from "./translator/TranslatorView";
+import { ModelsConfig } from "./ModelsConfig";
+import { TranslatorView } from "./translator/TranslatorView";
 import { useTranslatorText } from "./translator/i18n";
-import { OmpUpdateIndicator } from "./OmpUpdateIndicator";
-import { RepoSyncIndicator } from "./RepoSyncIndicator";
 import { UpkeepNotice, UpkeepView } from "./upkeep/UpkeepView";
-import { UPKEEP_TEXT } from "./upkeep/text";
-import { copyText } from "@/lib/clipboard";
-import { getDraft, setDraft } from "@/lib/draft-store";
 import { getFileName } from "@/lib/file-paths";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { buildAtMentionText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { getInitialNavigation } from "@/lib/initial-navigation";
 import { createSideChatFlightRegistry, createSideChatHistoryStore } from "@/lib/hanse-sidechat-client";
 import {
   DEFAULT_WORKSPACE_LAYOUT_STATE,
   getDeckPresentation,
-  getWorkspacePinDecision,
   reduceWorkspaceLayout,
   type WorkspaceEfficiencyTab,
   WORKSPACE_VIEW_IDS,
   type WorkspacePanelViewId,
   type WorkspaceViewId,
 } from "@/lib/workspace-layout";
-import { WIDE_SHELL_MIN_WIDTH } from "@/lib/panel-layout";
 import type { ExtensionWidgetItem, SubagentSnapshot } from "@/lib/types";
 import { AgyChat } from "./AgyChat";
 import { isAgyId } from "@/lib/agy-chat";
-import { ComposerStartPlace, type ChatInputHandle, type StartPlaceProject } from "./ChatInput";
+import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/omp-types";
 import { ComposerAttachContext } from "./ComposerAttachContext";
 import { CommandPalette, TRANSIENT_LAYER_FOCUSABLE_SELECTOR } from "./app-shell/CommandPalette";
+import { useCloseTopLayer } from "./app-shell/close-top-layer";
+import { useComposerBridge } from "./app-shell/composer-bridge";
 import { useFileTabs, WorkspaceFileView } from "./app-shell/file-tabs";
+import { useDeckExpansion, useInspectorControls } from "./app-shell/inspector-controls";
 import { InspectorResizeHandle, useInspectorSizing, useLayoutPresets } from "./app-shell/inspector-sizing";
+import { useMakerSelection } from "./app-shell/maker-focus";
 import { ServerRestartOverlay, ShellStatusBanners, useShellMaintenance } from "./app-shell/maintenance";
 import { useNavigator } from "./app-shell/navigator";
 import { useFullScreenPlaces } from "./app-shell/places";
 import { useProjectTrust } from "./app-shell/project-trust";
+import { useRelogin } from "./app-shell/relogin";
+import { SidebarContent } from "./app-shell/SidebarContent";
+import { useInspectorOpen, useShellWidth, useWideChat } from "./app-shell/shell-preferences";
+import { useComposerStartPlace } from "./app-shell/start-place";
+import { useTopPanel } from "./app-shell/top-panel";
+import { useStartUpkeepSession } from "./app-shell/upkeep-session";
+import { getInspectorViewLabels, getViewLabels } from "./app-shell/view-labels";
 import { useMainRunEvents } from "./app-shell/run-events";
 import { useSessionNavigation } from "./app-shell/session-navigation";
 import { ChatPaneHead, orderPanes, useSplitView } from "./app-shell/split-view";
@@ -79,34 +79,12 @@ export interface AppShellProps {
   resourcePanel?: ReactNode;
 }
 
-const WIDE_CHAT_STORAGE_KEY = "omp-web:wide-chat";
-const INSPECTOR_STORAGE_KEY = "omp-web:inspector-open";
 function createAppSideChatStore() {
   try {
     return createSideChatHistoryStore(typeof window === "undefined" ? null : window.localStorage);
   } catch {
     return createSideChatHistoryStore(null);
   }
-}
-
-/**
- * 발주 카드에서 그 Maker 행이 초점을 받을 버튼. 카드가 접혀 다시 그려졌으면 카드의 펼침 버튼이다.
- * 대화가 가려져 행이 화면에 없으면 null이다.
- */
-function findDispatchFocusTarget(origin: string): HTMLElement | null {
-  const row = document.querySelector<HTMLElement>(`[data-dispatch-key="${CSS.escape(origin)}"]`);
-  if (!row || row.getClientRects().length === 0) return null;
-  return row.querySelector<HTMLElement>(".answer-dispatch-open")
-    ?? row.closest(".answer-dispatch")?.querySelector<HTMLElement>(".answer-dispatch-toggle")
-    ?? null;
-}
-
-/** 헤더 위 패널(세션 정보·시스템 프롬프트·분기)을 연 조작부. 메뉴 항목은 메뉴와 함께 사라지므로 더 보기 버튼을 돌려준다. */
-function findTopPanelOpener(): HTMLElement | null {
-  const active = document.activeElement;
-  return active instanceof HTMLElement && active.closest("[data-top-panel-opener]")
-    ? active
-    : document.querySelector<HTMLElement>(".workspace-header-more");
 }
 
 export function AppShell({
@@ -153,36 +131,11 @@ export function AppShell({
   const handleChatJumpHandled = useCallback((id: number) => {
     setChatJump((current) => (current?.id === id ? null : current));
   }, []);
-  // 넓게: on (the default) the reading column widens with the window (960px from a 1440px shell,
-  // 1120px from 1800px); off keeps 720px at every width. Per browser; only "0" turns it off.
-  const [wideChat, setWideChat] = useState(true);
-  useEffect(() => {
-    try {
-      setWideChat(window.localStorage.getItem(WIDE_CHAT_STORAGE_KEY) !== "0");
-    } catch {
-      // Without storage the automatic width stays.
-    }
-  }, []);
-  const toggleWideChat = useCallback(() => {
-    setWideChat((current) => {
-      const next = !current;
-      try {
-        window.localStorage.setItem(WIDE_CHAT_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // The choice lasts for this tab only.
-      }
-      return next;
-    });
-  }, []);
+  const { wideChat, toggleWideChat } = useWideChat();
   const [refreshKey, setRefreshKey] = useState(0);
   const [gitRefreshKey, setGitRefreshKey] = useState(0);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [settingsConfigOpen, setSettingsConfigOpen] = useState(false);
-  // 사이드바 사용량의 「재로그인」이 연 대상 계정과, 로그인 뒤 다시 읽은 사용량으로 확인한 그 계정의 상태.
-  const [reloginTarget, setReloginTarget] = useState<OAuthReloginTarget | null>(null);
-  const [reloginStatus, setReloginStatus] = useState<OAuthReloginOutcome | null>(null);
-  // 재로그인 확인 결과의 소유권. 늦게 끝난 이전 대상의 확인이 지금 열린 다른 대상에 찍히지 않는다.
-  const [reloginCheck] = useState(() => createReloginCheck(setReloginStatus));
   const [workspaceLayout, dispatchWorkspaceLayout] = useReducer(
     reduceWorkspaceLayout,
     DEFAULT_WORKSPACE_LAYOUT_STATE,
@@ -192,9 +145,6 @@ export function AppShell({
   // The `lab:` widgets of the session ChatWindow shows, for the plugin panels. Keyed by session so a
   // panel never shows lines that arrived for another session.
   const [labWidgets, setLabWidgets] = useState<LabWidgetReport>({ sessionId: null, widgets: [] });
-  const [pinDecision, setPinDecision] = useState(() => getWorkspacePinDecision(0));
-  // The shell is wide enough (>= 1440px) for the 넓게 toggle, layout presets and the new-session inspector.
-  const [wideShell, setWideShell] = useState(false);
   const [sideChatStore] = useState(createAppSideChatStore);
   // 진행 중 /btw 요청의 소유권. 덱이 닫히거나 반응형으로 이동해 패널이
   // 언마운트돼도 이 인스턴스는 유지되므로, 다시 열린 패널이 같은 flight에
@@ -245,26 +195,7 @@ export function AppShell({
     translate,
   });
   const { inspectorResizer, formatInspectorWidth, inspectorReadoutRef, setShellNode, inspectorReadoutVisible } = inspectorSizing;
-  useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) return;
-    const updateDecision = (width: number) => {
-      setPinDecision((current) => {
-        const next = getWorkspacePinDecision(width);
-        return current.navigator === next.navigator && current.deck === next.deck
-          ? current
-          : next;
-      });
-      setWideShell(width >= WIDE_SHELL_MIN_WIDTH);
-    };
-    updateDecision(shell.getBoundingClientRect().width);
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width;
-      if (typeof width === "number") updateDecision(width);
-    });
-    observer.observe(shell);
-    return () => observer.disconnect();
-  }, []);
+  const { pinDecision, wideShell } = useShellWidth(shellRef);
   useEffect(() => {
     if (!composerFocusRequest) return;
     let secondFrame = 0;
@@ -312,38 +243,20 @@ export function AppShell({
   // process view inside the single auxiliary panel.
   const [processLog, setProcessLog] = useState<ProcessLogData | null>(null);
 
-  // Single active panel — only one dropdown open at a time
-  const [activeTopPanel, setActiveTopPanel] = useState<"branches" | "system" | "session" | null>(null);
-  const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
-  const topPanelRef = useRef<HTMLDivElement>(null);
-  // 패널을 연 조작부(맥락 미터, 더 보기 메뉴). 닫으면 초점이 여기로 돌아간다. 메뉴 항목은 메뉴와 함께 사라지므로 메뉴 버튼으로 돌린다.
-  const topPanelOpenerRef = useRef<HTMLElement | null>(null);
-  const closeTopPanel = useCallback(() => {
-    const opener = topPanelOpenerRef.current;
-    topPanelOpenerRef.current = null;
-    setActiveTopPanel(null);
-    if (opener?.isConnected) window.requestAnimationFrame(() => opener.focus());
-  }, []);
+  const {
+    activeTopPanel,
+    setActiveTopPanel,
+    topPanelPos,
+    topPanelRef,
+    closeTopPanel,
+    toggleTopPanel,
+    openSessionStatsPanel,
+  } = useTopPanel({ topBarRef, isCompactWorkspace, setCompactDrawerOpen, dispatchWorkspaceLayout });
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [unansweredOpen, setUnansweredOpen] = useState(false);
   // The right inspector stays open on a wide desktop until the operator hides it (per browser).
   // Below its pin width, and on the phone, 이번 턴 opens on request (turn row, peek strip, toggle).
-  const [inspectorOpen, setInspectorOpenState] = useState(true);
-  useEffect(() => {
-    try {
-      setInspectorOpenState(window.localStorage.getItem(INSPECTOR_STORAGE_KEY) !== "0");
-    } catch {
-      // Without storage the inspector stays open.
-    }
-  }, []);
-  const setInspectorOpen = useCallback((open: boolean) => {
-    setInspectorOpenState(open);
-    try {
-      window.localStorage.setItem(INSPECTOR_STORAGE_KEY, open ? "1" : "0");
-    } catch {
-      // The choice lasts for this tab only.
-    }
-  }, []);
+  const { inspectorOpen, setInspectorOpen } = useInspectorOpen();
   const [turnStackOpen, setTurnStackOpen] = useState(false);
   // ChatWindow portals the selected turn into this node while 이번 턴 is on screen.
   const [turnSlot, setTurnSlot] = useState<HTMLDivElement | null>(null);
@@ -357,7 +270,7 @@ export function AppShell({
     if (view === "chat") setTurnStackOpen(false);
     if (restoreFocus || view === "chat") requestComposerFocus();
     if (isCompactWorkspace) setCompactDrawerOpen(false);
-  }, [isCompactWorkspace, requestComposerFocus, setCompactDrawerOpen]);
+  }, [isCompactWorkspace, requestComposerFocus, setActiveTopPanel, setCompactDrawerOpen]);
 
   const fileTabState = useFileTabs({
     dispatchWorkspaceLayout,
@@ -443,55 +356,16 @@ export function AppShell({
     sendProjectTrustAction,
   } = projectTrustState;
 
-  // 넓게 보기/원래 크기를 바꾼 뒤 초점을 새 자리의 같은 토글에 둔다. 덱이 다른 자리로 다시 마운트된다.
-  const expandFocusPendingRef = useRef(false);
-  const toggleDeckExpanded = useCallback(() => {
-    expandFocusPendingRef.current = true;
-    dispatchWorkspaceLayout({ type: "set-deck-expanded", expanded: !workspaceLayout.deckExpanded });
-  }, [workspaceLayout.deckExpanded]);
-  useEffect(() => {
-    if (!expandFocusPendingRef.current) return;
-    expandFocusPendingRef.current = false;
-    const frame = requestAnimationFrame(() => {
-      // 덱은 보기마다 머리줄을 마운트해 두고 지금 보기만 보인다. 보이는 토글 하나에만 초점을 준다.
-      [...document.querySelectorAll<HTMLElement>("#workspace-auxiliary-panel [data-panel-expand]")]
-        .find((toggle) => toggle.getClientRects().length > 0)
-        ?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [workspaceLayout.deckExpanded]);
+  const { expandFocusPendingRef, toggleDeckExpanded } = useDeckExpansion(workspaceLayout.deckExpanded, dispatchWorkspaceLayout);
 
-  // 덱의 Maker 상세에 열린 대상. 발주 카드(대화)와 Subagents 목록(덱)이 이 하나를 같이 본다.
-  const [selectedMaker, setSelectedMaker] = useState<MakerSelection | null>(null);
-  const openMaker = useCallback((selection: MakerSelection, reveal = true) => {
-    setSelectedMaker(selection);
-    if (reveal) selectWorkspaceView("subagents");
-  }, [selectWorkspaceView]);
   const selectedSessionId = selectedSession?.id ?? null;
-  useEffect(() => {
-    setSelectedMaker(null);
-  }, [selectedSessionId]);
-  // 상세에서 뒤로 가면 연 발주 카드 행으로 초점을 돌려보낸다. 그 행이 화면에 없으면(덱이 대화를 대신하는 중)
-  // 먼저 대화를 다시 보이게 한다: 넓게 본 덱은 원래 크기로, 대화 자리를 대신한 덱은 닫는다.
-  const [dispatchFocusTarget, setDispatchFocusTarget] = useState<string | null>(null);
-  const returnToDispatch = useCallback((origin: string) => {
-    if (!findDispatchFocusTarget(origin)) {
-      if (workspaceLayout.deckExpanded && pinDecision.deck === "pinned") {
-        dispatchWorkspaceLayout({ type: "set-deck-expanded", expanded: false });
-      } else {
-        dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-      }
-    }
-    setDispatchFocusTarget(origin);
-  }, [pinDecision.deck, workspaceLayout.deckExpanded]);
-  useEffect(() => {
-    if (!dispatchFocusTarget) return;
-    const frame = requestAnimationFrame(() => {
-      findDispatchFocusTarget(dispatchFocusTarget)?.focus();
-      setDispatchFocusTarget(null);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [dispatchFocusTarget]);
+  const { selectedMaker, setSelectedMaker, openMaker, returnToDispatch } = useMakerSelection({
+    selectedSessionId,
+    selectWorkspaceView,
+    deckExpanded: workspaceLayout.deckExpanded,
+    pinDecision,
+    dispatchWorkspaceLayout,
+  });
 
   const toggleWorkspaceLayer = useCallback((layer: "command-palette") => {
     const closing = workspaceLayout.transientLayer === layer;
@@ -505,49 +379,19 @@ export function AppShell({
     }
     dispatchWorkspaceLayout({ type: "toggle-layer", layer });
     if (closing) requestComposerFocus();
-  }, [isCompactWorkspace, requestComposerFocus, setCompactDrawerOpen, workspaceLayout.transientLayer]);
+  }, [isCompactWorkspace, requestComposerFocus, setActiveTopPanel, setCompactDrawerOpen, workspaceLayout.transientLayer]);
 
-  // The inspector toggle. Pinned beside the conversation it hides and shows the inspector and keeps the
-  // choice; stacked (narrow window, phone) it opens 이번 턴 in the conversation's place and closes back.
-  const toggleAuxiliaryPanel = useCallback(() => {
-    const panelView = workspaceLayout.activeView !== "chat";
-    if (inspectorPinned) {
-      if (inspectorOpen || panelView) {
-        if (panelView) selectWorkspaceView("chat", true);
-        setInspectorOpen(false);
-      } else {
-        setInspectorOpen(true);
-      }
-      return;
-    }
-    if (panelView || turnStackOpen) {
-      setTurnStackOpen(false);
-      selectWorkspaceView("chat", true);
-      return;
-    }
-    setTurnStackOpen(true);
-  }, [inspectorOpen, inspectorPinned, selectWorkspaceView, setInspectorOpen, turnStackOpen, workspaceLayout.activeView]);
-  // A turn row or the phone's peek strip asks for 이번 턴 of that turn.
-  const showTurnInspector = useCallback(() => {
-    if (workspaceLayout.activeView !== "chat") dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-    if (inspectorPinned) setInspectorOpen(true);
-    else setTurnStackOpen(true);
-  }, [inspectorPinned, setInspectorOpen, workspaceLayout.activeView]);
-  const selectInspectorView = useCallback((view: AuxiliaryDeckView) => {
-    if (view !== "turn") {
-      selectWorkspaceView(view);
-      return;
-    }
-    dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-    setActiveTopPanel(null);
-    if (inspectorPinned) setInspectorOpen(true);
-    else setTurnStackOpen(true);
-  }, [inspectorPinned, selectWorkspaceView, setInspectorOpen]);
-  const closeInspector = useCallback(() => {
-    if (inspectorPinned) setInspectorOpen(false);
-    setTurnStackOpen(false);
-    dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-  }, [inspectorPinned, setInspectorOpen]);
+  const { toggleAuxiliaryPanel, showTurnInspector, selectInspectorView, closeInspector } = useInspectorControls({
+    workspaceLayout,
+    inspectorPinned,
+    inspectorOpen,
+    setInspectorOpen,
+    turnStackOpen,
+    setTurnStackOpen,
+    selectWorkspaceView,
+    setActiveTopPanel,
+    dispatchWorkspaceLayout,
+  });
 
   // The phone sheet is a modal dialog: focus moves into it on open so Escape
   // and Tab act inside the sheet, not on the covered chat behind it.
@@ -555,108 +399,34 @@ export function AppShell({
     node?.focus({ preventScroll: true });
   }, []);
 
-  // 재로그인은 설정 진입과 같은 자리를 비우고, 기존 Models 화면의 OAuth 상세를 그 계정 안내와 함께
-  // 연다. 로그인은 사용자가 그 화면에서 직접 시작한다.
-  const openRelogin = useCallback((target: OAuthReloginTarget) => {
-    setActiveTopPanel(null);
-    dispatchWorkspaceLayout({ type: "close-layer" });
-    if (isCompactWorkspace) setCompactDrawerOpen(false);
-    reloginCheck.reset();
-    setReloginTarget(target);
-  }, [isCompactWorkspace, reloginCheck, setCompactDrawerOpen]);
+  const { reloginTarget, reloginStatus, openRelogin, closeRelogin, handleReloginSucceeded } = useRelogin({
+    refreshUsage: usage.refresh,
+    setActiveTopPanel,
+    dispatchWorkspaceLayout,
+    isCompactWorkspace,
+    setCompactDrawerOpen,
+    requestComposerFocus,
+  });
 
-  const closeRelogin = useCallback(() => {
-    reloginCheck.reset();
-    setReloginTarget(null);
-    requestComposerFocus();
-  }, [reloginCheck, requestComposerFocus]);
-
-  // 로그인 성공은 대상 계정의 복구가 아니다. 기존 사용량 갱신으로 다시 읽어, 같은 안정 identity의
-  // 계정이 실제로 켜져 있고 오류가 없을 때만 복구로 본다. 갱신이 실패해 옛 값만 있으면 확인 불가다.
-  const refreshUsage = usage.refresh;
-  const handleReloginSucceeded = useCallback(() => {
-    if (reloginTarget !== null) reloginCheck.check(refreshUsage, reloginTarget);
-  }, [refreshUsage, reloginCheck, reloginTarget]);
-
-  const closeTopWorkspaceLayer = useCallback((): boolean => {
-    if (projectTrustDialogOpen) {
-      if (!projectTrustBusy) {
-        setProjectTrustDialogOpen(false);
-        requestComposerFocus();
-      }
-      return true;
-    }
-    if (reloginTarget !== null) {
-      closeRelogin();
-      return true;
-    }
-    if (settingsConfigOpen) {
-      setSettingsConfigOpen(false);
-      requestComposerFocus();
-      return true;
-    }
-    if (moreMenuOpen) {
-      setMoreMenuOpen(false);
-      requestComposerFocus();
-      return true;
-    }
-    if (activeTopPanel) {
-      closeTopPanel();
-      return true;
-    }
-    if (workspaceLayout.transientLayer) {
-      if (workspaceLayout.transientLayer === "navigator-drawer") setCompactDrawerOpen(false);
-      dispatchWorkspaceLayout({ type: "close-layer" });
-      requestComposerFocus();
-      return true;
-    }
-    // 넓게 본 덱 안에서 누른 Escape는 덱을 닫기 전에 원래 크기로 되돌린다. 안쪽 메뉴·대화상자는 위에서 먼저 받는다.
-    if (
-      workspaceLayout.deckExpanded
-      && pinDecision.deck === "pinned"
-      && document.activeElement?.closest("#workspace-auxiliary-panel")
-    ) {
-      expandFocusPendingRef.current = true;
-      dispatchWorkspaceLayout({ type: "set-deck-expanded", expanded: false });
-      return true;
-    }
-    if (workspaceLayout.activeView !== "chat") {
-      dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-      requestComposerFocus();
-      return true;
-    }
-    return false;
-  }, [
-    closeRelogin,
-    moreMenuOpen,
+  const closeTopWorkspaceLayer = useCloseTopLayer({
+    projectTrustDialogOpen,
+    projectTrustBusy,
+    setProjectTrustDialogOpen,
     reloginTarget,
+    closeRelogin,
+    settingsConfigOpen,
+    setSettingsConfigOpen,
+    moreMenuOpen,
+    setMoreMenuOpen,
     activeTopPanel,
     closeTopPanel,
-    projectTrustBusy,
-    projectTrustDialogOpen,
-    setProjectTrustDialogOpen,
-    requestComposerFocus,
+    workspaceLayout,
+    pinDecision,
+    dispatchWorkspaceLayout,
     setCompactDrawerOpen,
-    settingsConfigOpen,
-    workspaceLayout.activeView,
-    workspaceLayout.transientLayer,
-    workspaceLayout.deckExpanded,
-    pinDecision.deck,
-  ]);
-
-  const toggleTopPanel = useCallback((panel: "branches" | "system" | "session") => {
-    dispatchWorkspaceLayout({ type: "close-layer" });
-    if (isCompactWorkspace) setCompactDrawerOpen(false);
-    topPanelOpenerRef.current = findTopPanelOpener();
-    setActiveTopPanel((current) => current === panel ? null : panel);
-  }, [isCompactWorkspace, setCompactDrawerOpen]);
-
-  const openSessionStatsPanel = useCallback(() => {
-    dispatchWorkspaceLayout({ type: "close-layer" });
-    if (isCompactWorkspace) setCompactDrawerOpen(false);
-    topPanelOpenerRef.current = findTopPanelOpener();
-    setActiveTopPanel("session");
-  }, [isCompactWorkspace, setCompactDrawerOpen]);
+    requestComposerFocus,
+    expandFocusPendingRef,
+  });
 
   const handleSidebarToggle = useCallback(() => {
     setActiveTopPanel(null);
@@ -672,68 +442,16 @@ export function AppShell({
       pinnedSidebarOpenRef.current = next;
       return next;
     });
-  }, [isCompactWorkspace, pinnedSidebarOpenRef, requestComposerFocus, setCompactDrawerOpen, setSidebarOpen, workspaceLayout.transientLayer]);
+  }, [isCompactWorkspace, pinnedSidebarOpenRef, requestComposerFocus, setActiveTopPanel, setCompactDrawerOpen, setSidebarOpen, workspaceLayout.transientLayer]);
 
-  useEffect(() => {
-    if (!activeTopPanel || !topBarRef.current) return;
-    const update = () => {
-      const topBarRect = topBarRef.current!.getBoundingClientRect();
-      setTopPanelPos({ top: topBarRect.bottom, left: topBarRect.left, width: topBarRect.width });
-    };
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(topBarRef.current);
-    // 패널 밖을 누르면 닫는다. 연 조작부를 다시 누르는 경우는 그 조작부의 토글이 맡는다. 초점은 누른 곳에 둔다.
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (topPanelRef.current?.contains(target) || target.closest("[data-top-panel-opener], [role='menu']")) return;
-      topPanelOpenerRef.current = null;
-      setActiveTopPanel(null);
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      ro.disconnect();
-      document.removeEventListener("pointerdown", onPointerDown, true);
-    };
-  }, [activeTopPanel]);
-
-  // Same @mention format as the chat input's @ autocomplete, so the agent's
-  // read tool resolves it the same way (it strips the @ prefix).
-  const returnToComposer = useCallback(() => {
-    if (pinDecision.deck === "view-stack") {
-      dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-    }
-    if (isCompactWorkspace) setCompactDrawerOpen(false);
-    requestComposerFocus();
-  }, [isCompactWorkspace, pinDecision.deck, requestComposerFocus, setCompactDrawerOpen]);
-
-  const handleAtMention = useCallback((relativePath: string, isDir: boolean) => {
-    chatInputRef.current?.insertText(buildAtMentionText(relativePath, isDir));
-    returnToComposer();
-  }, [returnToComposer]);
-
-  const handleFileLineMention = useCallback((relativePath: string, startLine: number, endLine: number) => {
-    chatInputRef.current?.insertText(buildFileLineMentionText(relativePath, startLine, endLine));
-    returnToComposer();
-  }, [returnToComposer]);
-
-  // 스크린샷 확대창의 「이 화면 수정 요청」: 붙여넣기와 같은 첨부 경로로 붙이고, 표시한 구역 설명이 있으면
-  // 커서 자리에 넣은 뒤 입력창으로 돌아간다. 보내지 않는다.
-  const attachToComposer = useCallback((files: File[], text?: string) => {
-    const input = chatInputRef.current;
-    if (!input) return false;
-    input.addAttachments(files);
-    if (text) input.insertText(text);
-    returnToComposer();
-    return true;
-  }, [returnToComposer]);
-
-  // 파일 보기 「이 요소 수정 요청」: 위치 설명을 커서 자리에 넣고 입력창으로 돌아간다(줄 멘션과 같은 길).
-  const insertIntoComposer = useCallback((text: string) => {
-    chatInputRef.current?.insertText(text);
-    returnToComposer();
-  }, [returnToComposer]);
+  const { handleAtMention, handleFileLineMention, attachToComposer, insertIntoComposer } = useComposerBridge({
+    chatInputRef,
+    pinDecision,
+    isCompactWorkspace,
+    setCompactDrawerOpen,
+    requestComposerFocus,
+    dispatchWorkspaceLayout,
+  });
   const handleLabWidgetsChange = useCallback((sessionId: string | null, widgets: ExtensionWidgetItem[]) => {
     setLabWidgets({ sessionId, widgets });
   }, []);
@@ -750,30 +468,14 @@ export function AppShell({
   }, []);
 
 
-  // 보수 점검판의 「작업 프롬프트로 새 세션」. 그 저장소의 새 세션 입력창 초안(`new:<cwd>`, ChatWindow의
-  // draftKey)에 프롬프트를 넣고 새 세션 화면을 연다. 보내지는 않는다. 이미 쓰던 초안은 지우지 않고
-  // 빈 줄 뒤에 붙이며 첨부도 그대로 둔다. 저장소를 못 찾았으면 복사해 두고 사이드바에서 고르게 한다.
-  const startUpkeepSession = useCallback((prompt: string, cwd: string | null) => {
-    setUpkeepOpen(false);
-    if (!cwd) {
-      copyText(prompt).then(
-        () => setUpkeepNotice(UPKEEP_TEXT.noticeNoRepo),
-        () => setUpkeepNotice(UPKEEP_TEXT.noticeNoRepoCopyFailed),
-      );
-      if (isCompactWorkspace) setCompactDrawerOpen(true);
-      return;
-    }
-    const draftKey = `new:${cwd}`;
-    const existing = getDraft(draftKey);
-    setDraft(draftKey, {
-      value: existing?.value.trim() ? `${existing.value.trimEnd()}\n\n${prompt}` : prompt,
-      images: existing?.images ?? [],
-      documents: existing?.documents ?? [],
-    });
-    handleNewSession(`upkeep-${Date.now()}`, cwd, true);
-    requestComposerFocus();
-    setUpkeepNotice(UPKEEP_TEXT.noticeDraft);
-  }, [handleNewSession, isCompactWorkspace, requestComposerFocus, setCompactDrawerOpen, setUpkeepNotice, setUpkeepOpen]);
+  const startUpkeepSession = useStartUpkeepSession({
+    handleNewSession,
+    isCompactWorkspace,
+    requestComposerFocus,
+    setCompactDrawerOpen,
+    setUpkeepNotice,
+    setUpkeepOpen,
+  });
 
   const navigateProjectSession = useCallback((direction: -1 | 1) => {
     const projectRoot = selectedSession?.projectRoot
@@ -792,7 +494,7 @@ export function AppShell({
     dispatchWorkspaceLayout({ type: "close-layer" });
     handleSelectSession(nextSession);
     requestComposerFocus();
-  }, [activeCwd, activeProjectRootRef, fullSessions, handleSelectSession, requestComposerFocus, selectedSession]);
+  }, [activeCwd, activeProjectRootRef, fullSessions, handleSelectSession, requestComposerFocus, selectedSession, setActiveTopPanel]);
 
   const cycleWorkspaceView = useCallback((direction: -1 | 1) => {
     const currentIndex = WORKSPACE_VIEW_IDS.indexOf(workspaceLayout.activeView);
@@ -853,28 +555,13 @@ export function AppShell({
 
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   const overviewCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
-  // 「시작할 곳」: projects the app already knows from its sessions, most recent first.
-  const startPlaceProjects = useMemo<StartPlaceProject[]>(() => {
-    const seen = new Set<string>();
-    const projects: StartPlaceProject[] = [];
-    const ordered = [...fullSessions].sort((a, b) => b.modified.localeCompare(a.modified));
-    for (const session of ordered) {
-      const path = session.projectRoot ?? session.cwd;
-      if (!path || seen.has(path)) continue;
-      seen.add(path);
-      projects.push({ path, name: getFileName(path) || path });
-    }
-    if (effectiveNewSessionCwd && !seen.has(effectiveNewSessionCwd)) {
-      projects.unshift({ path: effectiveNewSessionCwd, name: getFileName(effectiveNewSessionCwd) || effectiveNewSessionCwd });
-    }
-    return projects;
-  }, [effectiveNewSessionCwd, fullSessions]);
-  const startInProject = useCallback((path: string) => {
-    handleNewSession(`start-${Date.now()}`, path);
-  }, [handleNewSession]);
-  const composerStartPlace = wideShell && selectedSession === null && effectiveNewSessionCwd ? (
-    <ComposerStartPlace cwd={effectiveNewSessionCwd} projects={startPlaceProjects} onChoose={startInProject} />
-  ) : undefined;
+  const composerStartPlace = useComposerStartPlace({
+    fullSessions,
+    effectiveNewSessionCwd,
+    selectedSession,
+    wideShell,
+    handleNewSession,
+  });
   // Pinned: the inspector shows while open, or while a panel view was asked for. Stacked: a panel view
   // or 이번 턴 on request takes the conversation's place; on the phone it is the bottom sheet instead.
   const geminiSelected = !!selectedSessionId && isAgyId(selectedSessionId);
@@ -944,10 +631,8 @@ export function AppShell({
   }, [staleDeckExpansion]);
 
   useWindowTitle(windowTitle);
-  const viewLabels: Record<WorkspaceViewId, string> = locale === "ko"
-    ? { chat: "대화", process: "작업 과정", efficiency: "효율", subagents: "서브에이전트", files: "파일", resource: "캐릭터", sidechat: "사이드챗", plugins: "플러그인", memory: "기억 추적" }
-    : { chat: "Chat", process: "Process", efficiency: "Efficiency", subagents: "Subagents", files: "Files", resource: "캐릭터", sidechat: "Side Chat", plugins: "Plugins", memory: "Memory trace" };
-  const inspectorViewLabels: Record<AuxiliaryDeckView, string> = { ...viewLabels, turn: translate("inspector.turn") };
+  const viewLabels = getViewLabels(locale);
+  const inspectorViewLabels = getInspectorViewLabels(viewLabels, translate("inspector.turn"));
   const inspectorShown = showAuxiliaryDeck && !deckPresentation.expanded;
   const fileViewerSlot = (
     <WorkspaceFileView
@@ -1038,10 +723,13 @@ export function AppShell({
   const besidePaneTitle = besideListed?.name?.trim() || besideListed?.firstMessage?.trim() || besideListed?.id.slice(0, 12) || "";
   // Pointer or keyboard focus entering the 옆 창 makes it the pane being typed in; its header
   // (title and close) acts on the pane as it is.
-  const promoteFromEvent = (event: React.SyntheticEvent<HTMLDivElement>) => {
+  const promoteFromEvent = (event: SyntheticEvent<HTMLDivElement>) => {
     if (event.target instanceof Element && event.target.closest(".chat-pane-head")) return;
     promoteBesidePane(besideKey);
   };
+  // Keep this a keyed div with [ChatPaneHead, chat] children, the same shape as the active pane:
+  // promoting the 옆 창 swaps keys, and React keeps its ChatWindow (and focus) only when the
+  // element types match at every level.
   const besidePane = splitShown && besideSession ? (
     <div
       key={`pane-${besideKey}`}
@@ -1051,65 +739,52 @@ export function AppShell({
     >
       <ChatPaneHead title={besidePaneTitle} onClose={closeBesidePane} />
       {isAgyId(besideSession.id) ? <AgyChat key={besideSession.id} session={besideSession} /> : (
-      <ChatWindow
-        session={besideSession}
-        newSessionCwd={null}
-        modelsRefreshKey={modelsRefreshKey}
-        onAgentEnd={handleBesideAgentEnd}
-        onOpenFile={handleOpenLinkedFile}
-        usageSnapshot={usage}
-        soundEnabled={soundEnabled}
-        onSoundToggle={onSoundToggle}
-        playCueSound={playCueSound}
-        preloadCueSound={preloadCueSound}
-        unlockAudio={unlockAudio}
-        turnInspectorFolded={isMobile}
-        shellConnected={false}
-      />
+        <ChatWindow
+          session={besideSession}
+          newSessionCwd={null}
+          modelsRefreshKey={modelsRefreshKey}
+          onAgentEnd={handleBesideAgentEnd}
+          onOpenFile={handleOpenLinkedFile}
+          usageSnapshot={usage}
+          soundEnabled={soundEnabled}
+          onSoundToggle={onSoundToggle}
+          playCueSound={playCueSound}
+          preloadCueSound={preloadCueSound}
+          unlockAudio={unlockAudio}
+          turnInspectorFolded={isMobile}
+          shellConnected={false}
+        />
       )}
     </div>
   ) : null;
 
   const sidebarContent = (
-    <>
-      <SessionBesideContext.Provider value={besideControls}>
-      <SessionSidebar
-        selectedSessionId={pendingSession?.id ?? selectedSession?.id ?? null}
-        optimisticSession={pendingSession ?? selectedSession}
-        onSelectSession={handleSelectSession}
-        onNewSession={handleNewSession}
-        initialSessionId={initialSessionId}
-        skipInitialProjectSelection={initialNavigation.requestedCwd !== null}
-        onInitialRestoreDone={handleInitialRestoreDone}
-        refreshKey={refreshKey}
-        onSessionDeleted={handleSessionDeleted}
-        selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
-        onCwdChange={handleCwdChange}
-        onBackgroundTaskDone={handleBackgroundTaskDone}
-        translatorPanel={(
-          // 넓은 화면에서는 보기를 고르는 순간 가운데가 이미 통역 화면이다. 드로어에서만 드로어를
-          // 닫고 뒤의 통역 화면을 보여 주는 버튼이 필요하다.
-          <TranslatorPanel onOpen={isCompactWorkspace ? () => setCompactDrawerOpen(false) : undefined} />
-        )}
-        translatorActive={translatorOpen}
-        navigatorMode={navigatorMode}
-        onActivityChange={setSessionActivity}
-      />
-      </SessionBesideContext.Provider>
-      {/* 공개 릴리스 알림은 정보만 보여 주며 적용·복구는 CUELO_Setup이 맡는다. 보수·설정은 레일에 있다. */}
-      <div className="navigator-footer">
-        <SidebarUsage
-          usage={usage}
-          onOpen={() => {
-            setResourceTab("usage");
-            selectWorkspaceView("resource", false);
-          }}
-          onRelogin={openRelogin}
-        />
-        <OmpUpdateIndicator />
-        <RepoSyncIndicator />
-      </div>
-    </>
+    <SidebarContent
+      sessionListProps={{
+        selectedSessionId: pendingSession?.id ?? selectedSession?.id ?? null,
+        optimisticSession: pendingSession ?? selectedSession,
+        onSelectSession: handleSelectSession,
+        onNewSession: handleNewSession,
+        initialSessionId,
+        skipInitialProjectSelection: initialNavigation.requestedCwd !== null,
+        onInitialRestoreDone: handleInitialRestoreDone,
+        refreshKey,
+        onSessionDeleted: handleSessionDeleted,
+        selectedCwd: selectedSession?.cwd ?? newSessionCwd ?? null,
+        onCwdChange: handleCwdChange,
+        onBackgroundTaskDone: handleBackgroundTaskDone,
+        translatorActive: translatorOpen,
+        navigatorMode,
+      }}
+      besideControls={besideControls}
+      isCompactWorkspace={isCompactWorkspace}
+      setCompactDrawerOpen={setCompactDrawerOpen}
+      setSessionActivity={setSessionActivity}
+      usage={usage}
+      setResourceTab={setResourceTab}
+      selectWorkspaceView={selectWorkspaceView}
+      openRelogin={openRelogin}
+    />
   );
 
   // The rail names places: the list column's 프로젝트 / 우선순위, the 통역 screen, and the 보수
