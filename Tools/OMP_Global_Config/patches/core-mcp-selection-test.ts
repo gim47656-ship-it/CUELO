@@ -303,6 +303,19 @@ const evidence: Record<string, unknown> = {};
 	);
 	await all.session.dispose();
 	await all.mcpManager?.disconnectAll();
+	// An all-mode stub spawned late under CI load can append its line after disconnectAll returns; clearing the log
+	// then left those lines to the per-request checks ([3a] saw figma-stub three times, public CI 48190162464).
+	// Clear only once the log has stopped growing for a while.
+	let settledLines = -1;
+	let quietSince = Date.now();
+	await until(() => {
+		const lines = spawnLines().length;
+		if (lines !== settledLines) {
+			settledLines = lines;
+			quietSince = Date.now();
+		}
+		return Date.now() - quietSince >= 1500;
+	}, 15000);
 }
 writeFileSync(spawnLog, "");
 
