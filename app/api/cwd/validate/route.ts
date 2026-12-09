@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { realpathSync, statSync } from "fs";
+import { realpath, stat as statPath } from "fs/promises";
 import { allowFileRoot } from "@/lib/file-access";
 import { normalizeDirectory } from "@/lib/directory-browser";
 
@@ -18,11 +18,11 @@ export async function POST(req: Request) {
     const normalizedCwd = normalizeDirectory(cwd);
     let canonicalCwd: string;
     try {
-      const stat = statSync(normalizedCwd);
+      const stat = await statPath(normalizedCwd);
       if (!stat.isDirectory()) {
         return NextResponse.json({ error: `Path is not a directory: ${cwd}` }, { status: 400 });
       }
-      canonicalCwd = realpathSync(normalizedCwd);
+      canonicalCwd = await realpath(normalizedCwd);
     } catch {
       return NextResponse.json({ error: `Directory does not exist: ${cwd}` }, { status: 400 });
     }

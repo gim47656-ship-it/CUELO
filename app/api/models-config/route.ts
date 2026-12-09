@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
+import { access, mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import { ModelsConfigFile, skippedModelsConfigEntries } from "@oh-my-pi/pi-coding-agent/config/models-config";
@@ -31,12 +31,12 @@ type ModelsConfigRead = { config: Record<string, unknown> } | { error: string };
 // Only a file that is not there counts as "no config yet". Anything else that stops the read (no
 // permission, a non-directory in the path, a parse failure) is an error: the editor must never get an
 // empty config it could save over the real file.
-function readModelsConfig(): ModelsConfigRead {
+async function readModelsConfig(): Promise<ModelsConfigRead> {
   const agentDir = getAgentDir();
   for (const name of READ_CANDIDATES) {
     let text: string;
     try {
-      text = readFileSync(join(agentDir, name), "utf8");
+      text = await readFile(join(agentDir, name), "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       return { error: `Unable to read ${name}` };
@@ -83,12 +83,12 @@ function sanitizeModelsConfig(data: Record<string, unknown>): Record<string, unk
 // provider without an endpoint, a model under a provider without a baseUrl) would drop every provider
 // at runtime. Check the exact text with omp's own loader first; on rejection models.yml keeps its
 // bytes and the loader's reason is returned.
-function writeModelsConfig(data: Record<string, unknown>): string | null {
+async function writeModelsConfig(data: Record<string, unknown>): Promise<string | null> {
   const path = getWritePath();
   const dir = dirname(path);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!(await access(dir).then(() => true, () => false))) await mkdir(dir, { recursive: true });
   const text = stringifyYaml(sanitizeModelsConfig(data), { lineWidth: 0 });
-  const rejection = checkModelsYaml(dir, text);
+  const rejection = await checkModelsYaml(dir, text);
   if (rejection === null) {
     writePrivateFileAtomicSync(path, text);
     // omp keeps one parsed models.yml per path and a new ModelRegistry reuses it; drop it so the runtime
@@ -99,9 +99,9 @@ function writeModelsConfig(data: Record<string, unknown>): string | null {
 }
 
 // The loader only reads files, and parses YAML only from a `.yml` name.
-function checkModelsYaml(dir: string, text: string): string | null {
+async function checkModelsYaml(dir: string, text: string): Promise<string | null> {
   const checkPath = join(dir, `.models-check-${randomUUID()}.yml`);
-  writeFileSync(checkPath, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  await writeFile(checkPath, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
   try {
     const result = ModelsConfigFile.relocate(checkPath).tryLoad();
     // omp skips an invalid provider, model or override and reports it instead of rejecting the file.
@@ -113,7 +113,7 @@ function checkModelsYaml(dir: string, text: string): string | null {
     }
     return other?.err instanceof Error ? other.err.message : result.error.message;
   } finally {
-    unlinkSync(checkPath);
+    await unlink(checkPath);
   }
 }
 
@@ -121,7 +121,7 @@ export async function GET(req: Request) {
   if (!isApiRequestAllowed(req)) {
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
-  const read = readModelsConfig();
+  const read = await readModelsConfig();
   if ("error" in read) return NextResponse.json({ error: read.error }, { status: 500 });
   // 접은 공급자(B.AI)의 정의는 현재 설정이 아니므로 편집기에 돌려주지 않는다. 그 편집기로 그대로 저장하면 파일에서 빠진다.
   const { providers } = read.config;
@@ -158,7 +158,7 @@ export async function PUT(req: Request) {
     if (readded.length > 0) {
       return NextResponse.json({ error: `${readded.join(", ")} is no longer offered` }, { status: 400 });
     }
-    const rejection = writeModelsConfig(config);
+    const rejection = await writeModelsConfig(config);
     if (rejection !== null) return NextResponse.json({ error: rejection }, { status: 400 });
     invalidateModelsCache();
     // The registry caches models.yml at construction; drop it so the next

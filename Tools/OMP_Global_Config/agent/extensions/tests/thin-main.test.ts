@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type ToolResultMessage } from "@oh-my-pi/pi-ai";
@@ -78,7 +78,13 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
 }
 
 const lines = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => `export const v${i} = ${i + offset};\n`).join("");
-const gatedLines = (count: number, offset = 0) => `${lines(count, offset)}export const stop = () => process.kill(${offset + 1});\n`;
+// Versions differ only in the gated line, so a later review round stays a fix, not a rewrite (rewrite guard, 2026-12-09).
+const gatedLines = (count: number, offset = 0) => `${lines(count)}export const stop = () => process.kill(${offset + 1});\n`;
+/** The work unit's structural pre-check (round 0, 2026-12-09) that a first highRisk:true review needs. */
+function seedPrecheck(ledger: string, root: string, paths: readonly string[]): void {
+  appendFileSync(ledger, `${JSON.stringify({ type: "cross-review-precheck", ts: new Date().toISOString(), precheckId: `pc-${paths.join("-")}`, sessionId: "fixture",
+    root: realpathSync(root), files: paths.map((path) => ({ path, blob: "0".repeat(40) })), status: "ok" })}\n`);
+}
 
 test("ordinary Main edit and Maker yield skip unnecessary Git probes", async () => {
   const cwd = join(testAgentDir, "git-count");
@@ -321,6 +327,7 @@ test.skipIf(process.platform !== "linux")("Maker completion distinguishes a regu
   const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
   const ledger = join(cwd, "review.jsonl");
   process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  seedPrecheck(ledger, cwd, ["owned.ts"]);
   try {
     const signal = new AbortController().signal;
     const deps = {
@@ -1072,6 +1079,7 @@ test.each(["exhausted", "both exhausted", "deltas", "never reviewed", "already r
   const ledger = join(testAgentDir, "split-ledger.jsonl");
   const previous = process.env.OMP_CROSS_REVIEW_LEDGER;
   process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  seedPrecheck(ledger, cwd, files);
   try {
     const writer = createRoutingLedger(ledger);
     const deps = { cwd, sessionId: child.getSessionId(), exec: spawnExec(), snapshotRoot: join(testAgentDir, "review"), readAll: () => readCrossReviewRecords(ledger), append: writer.append };

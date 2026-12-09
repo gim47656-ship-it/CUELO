@@ -502,6 +502,13 @@ export interface CrossReviewRecord {
   advisory?: CrossReviewAdvisoryOutcome;
   /** A new chain started while this session's earlier chains over the same files were still open: their tips and why they could not close. */
   supersedes?: { reviewId: string; reason: string }[];
+  /** First high-risk round only: the structural pre-check(s) of the same code files it relied on (2026-12-09), whether any of
+   *  those files changed since, and whether the pre-check call failed (then no structural opinion was given). */
+  precheck?: { ids: string[]; contentChanged: boolean; failed: boolean };
+  /** Limits the author declared accepted, shown to the reviewers (2026-12-09). Carried along the chain. */
+  acceptedLimits?: string[];
+  /** The one user-approved full review after the code-review cap of the work unit (2026-12-09). */
+  capExtension?: { reason: string; userQuote: string; userQuoteAt?: string };
 }
 
 export interface CrossReviewResolution {
@@ -530,6 +537,9 @@ export interface CrossReviewResolveRecord {
   files: CrossReviewFile[];
   /** 선택. 체인 마지막 라운드가 본 의존 입력의 blob. pass일 때 게이트가 이 입력이 그대로인 동안만 files를 덮는 것으로 본다. */
   inputs?: CrossReviewFile[];
+  /** Main acceptance after the review budget was spent (2026-12-09): Main closed these blocking findings without a reviewer verdict. */
+  acceptedBy?: "main";
+  mainClosed?: string[];
 }
 
 export interface CrossReviewWaiverRecord {
@@ -556,7 +566,25 @@ export interface CrossReviewAdvisoryRecord {
   verdicts?: CrossReviewVerdict[];
 }
 
-export type CrossReviewLedgerRecord = CrossReviewRecord | CrossReviewResolveRecord | CrossReviewWaiverRecord | CrossReviewAdvisoryRecord;
+/**
+ * One structural pre-check (round 0) of code files before the first high-risk review (2026-12-09). Recorded once the call was
+ * made, also when it failed; at most one per work unit. It is not a review and never covers a pass.
+ */
+export interface CrossReviewPrecheckRecord {
+  type: "cross-review-precheck";
+  ts: string;
+  precheckId: string;
+  sessionId: string;
+  root: string;
+  repo?: string;
+  files: CrossReviewFile[];
+  model?: string;
+  /** started: appended before the call; a pre-check whose last row is still started was spent without an opinion. */
+  status: "started" | "ok" | "failed";
+  error?: string;
+}
+
+export type CrossReviewLedgerRecord = CrossReviewRecord | CrossReviewResolveRecord | CrossReviewWaiverRecord | CrossReviewAdvisoryRecord | CrossReviewPrecheckRecord;
 
 /**
  * 시작 거절 Maker 자동 재발주 기록(2026-11-18 사용자 결정, lib/start-reject-fallback.ts). 같은 child 안에서 첫 요청이 공급자에서
@@ -687,12 +715,12 @@ export function readCrossReviewRecords(path: string, strict = false): CrossRevie
     if (!strict && !line.includes("cross-review") && !line.includes("\\u")) continue;
     try {
       const parsed = JSON.parse(line) as CrossReviewLedgerRecord;
-      if (strict && (parsed?.type === "cross-review" || parsed?.type === "cross-review-resolve") &&
+      if (strict && (parsed?.type === "cross-review" || parsed?.type === "cross-review-resolve" || parsed?.type === "cross-review-precheck") &&
           (!Array.isArray(parsed.files) || parsed.files.some((file) => !file || typeof file.path !== "string" ||
             /^[A-Za-z]:[/\\]|^\\/.test(file.path) || file.path.includes("\0") ||
             file.path.split("/").some((part) => !part || part === "." || part === "..") || typeof file.blob !== "string" || !file.blob ||
             (file.symlink !== undefined && file.symlink !== true)))) throw unreadableLedgerLine(index + 1);
-      if (parsed && (parsed.type === "cross-review" || parsed.type === "cross-review-resolve" || parsed.type === "cross-review-waiver" || parsed.type === "cross-review-advisory")) records.push(parsed);
+      if (parsed && (parsed.type === "cross-review" || parsed.type === "cross-review-resolve" || parsed.type === "cross-review-waiver" || parsed.type === "cross-review-advisory" || parsed.type === "cross-review-precheck")) records.push(parsed);
     } catch {
       if (strict) throw unreadableLedgerLine(index + 1);
     }

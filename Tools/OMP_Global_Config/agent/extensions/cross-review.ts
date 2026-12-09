@@ -190,6 +190,20 @@ function collectReviewRequest(ctx: ExtensionContext, maker: boolean) {
   return { messages, explicit };
 }
 
+/** User-authored messages of this session with their times, for the capExtension grant: agent, IRC, synthetic, custom and notice text never count. */
+function collectUserMessages(ctx: ExtensionContext): { text: string; at: number }[] {
+  const out: { text: string; at: number }[] = [];
+  for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+    if (entry.type !== "message" || entry.message.role !== "user") continue;
+    const message = entry.message;
+    if (message.synthetic || "customType" in message || message.attribution === "agent" || message.parentIrc || !Number.isSafeInteger(message.timestamp)) continue;
+    const text = messageText(message).trim();
+    if (!text || noticePrefixes.some((prefix) => text.startsWith(prefix)) || /^<system-reminder(?:\s[^>]*)?>[\s\S]*<\/system-reminder>$/.test(text)) continue;
+    out.push({ text, at: message.timestamp });
+  }
+  return out;
+}
+
 async function* jsonLines(path: string): AsyncGenerator<string> {
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -458,6 +472,9 @@ export interface CrossReviewParams {
   unreviewedAcknowledgements?: { path: string; evidence: string }[];
   checks?: string[];
   supersedes?: { reviewId: string; reason: string }[];
+  acceptedLimits?: string[];
+  capExtension?: { reason: string; userQuote: string };
+  mainAcceptance?: boolean;
 }
 
 /** 진행 알림을 받는 도구 update 콜백(core의 onUpdate와 같은 모양). review는 reviewer 상태를 보낸다. */
@@ -471,6 +488,8 @@ export async function executeCrossReview(
 ): Promise<ReviewResult | ResolveResult> {
   const sub = ctx.agent?.kind === "sub";
   if (sub && params.action === "resolve") throw new CrossReviewRefusal("cross_review resolve is Main-only: the pass git_finalize trusts is recorded only by Main. Report the reviewId chain with a proposed status (fixed|refuted|limit|preexisting|platform) and evidence for every finding; Main checks it and resolves the chain.");
+  // Like crossReviewWaiver, the user's approval of the one extension is evidenced by the recorded reason (user decision 2026-12-05: no confirmation dialogs).
+  if (sub && params.capExtension !== undefined) throw new CrossReviewRefusal("capExtension refused: only Main may pass it, and only after the user approved the one extension review. Report the capped chain to Main. Nothing was spent.");
   // subagent 세션에서 "main"은 Main이 아니라 이 child의 현재 모델로 풀리므로 뜻이 모호하다. 저자 selector를 직접 받는다.
   if (sub && params.action === "review" && (params.authors ?? []).some((author) => author.trim().toLowerCase() === "main")) {
     throw new CrossReviewRefusal("authors \"main\" is ambiguous in a subagent session; pass your own model selector (the provider/model you run as, e.g. anthropic/claude-sonnet-...) instead.");
@@ -490,6 +509,7 @@ export async function executeCrossReview(
   // reviewer 시작·끝을 도구의 진행 채널로 알린다. runReview는 결과를 돌려준 뒤에는 부르지 않는다.
   const deps: ReviewDeps = onUpdate ? { ...made, onProgress: (progress) => onUpdate({ content: [{ type: "text", text: progress.text }], details: { progress } }) } : made;
   if (params.action === "review") {
+    if (params.mainAcceptance !== undefined) throw new CrossReviewRefusal("mainAcceptance is a resolve-only option.");
     const input: ReviewInput = {
       files: params.files ?? [], acceptance: params.acceptance ?? "", authors: params.authors ?? [],
       highRisk: params.highRisk, previousReviewId: params.previousReviewId, base: params.base, inputs: params.inputs, references: params.references, probeResults: params.probeResults, maker: sub,
@@ -499,17 +519,19 @@ export async function executeCrossReview(
       userRequest: !params.previousReviewId || deps.readAll().some((row) => row.type === "cross-review" && row.reviewId === params.previousReviewId && !row.passable && row.round === 1)
         ? collectReviewRequest(ctx, sub) : undefined,
       sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []), checks: params.checks, supersedes: params.supersedes,
+      acceptedLimits: params.acceptedLimits, capExtension: params.capExtension, userMessages: collectUserMessages(ctx),
     };
     return runReview(input, { ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths) }, signal);
   }
   if (params.action === "resolve") {
     if (params.verifyFixes !== undefined) throw new CrossReviewRefusal("verifyFixes is a review-only option.");
+    if (params.acceptedLimits !== undefined || params.capExtension !== undefined) throw new CrossReviewRefusal("acceptedLimits and capExtension are review-only options.");
     if (!params.reviewId) throw new Error("resolve requires reviewId.");
     const branch = ctx.sessionManager?.getBranch?.() ?? [];
     const review = gateSessionId && gateSessionId === deps.sessionId
       ? deps.readAll().find(record => record.type === "cross-review" && record.reviewId === params.reviewId) : undefined;
     const input: ResolveInput = {
-      reviewId: params.reviewId, resolutions: params.resolutions ?? [], unreviewedAcknowledgements: params.unreviewedAcknowledgements,
+      reviewId: params.reviewId, resolutions: params.resolutions ?? [], unreviewedAcknowledgements: params.unreviewedAcknowledgements, mainAcceptance: params.mainAcceptance === true,
       checks: params.checks, sessionRuns: [...collectSessionRuns(branch), ...(review?.type === "cross-review" && review.root === ctx.cwd
         ? gateRuns(branch, deps.sessionId, review.root) : [])],
     };
@@ -557,7 +579,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   const z = pi.zod;
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
-    description: "Read rule://cross-review-procedure first. action: review|resolve. Use cwd-relative files, acceptance, authors and a declared Bash check run after the last edit. Put editable tests in files, contracts in inputs, and context in references. Resume an incomplete attempt by ID in previousReviewId; repeat probeResults if needed and respect provider retry deadlines. A changed plan cannot reuse answers. A new review over the same open scope may carry its prior findings and review only the delta. For an eligible continuation use previousReviewId, optionally resolutions as author evidence. One verdict-only probe can confirm a needs-run finding; a probe result may add baseline{revision,command,exitCode,output} or a non-Linux platform so the owning reviewer can attest preexisting or platform scope. After the code cap, use verifyFixes:true with previousReviewId, proposed resolutions and passing check evidence for one fixes-only round. base is for a first committed review. Sends code to required reviewer providers. Resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit|preexisting|platform,evidence}]; if no round remains, checked unreviewedAcknowledgements can bind current blobs.",
+    description: "Read rule://cross-review-procedure first. action: review|resolve. Use cwd-relative files, acceptance, authors and a declared Bash check run after the last edit. Put editable tests in files, contracts in inputs, and context in references. A first highRisk:true review needs one recorded lab_preflight with files for the same code files first. Resume an incomplete attempt by ID in previousReviewId; repeat probeResults if needed and respect provider retry deadlines. A changed plan cannot reuse answers. A new review over the same open scope may carry its prior findings and review only the delta. For an eligible continuation use previousReviewId, optionally resolutions as author evidence; a later round that rewrites more than half of a reviewed file is refused. One verdict-only probe can confirm a needs-run finding; a probe result may add baseline{revision,command,exitCode,output} or a non-Linux platform so the owning reviewer can attest preexisting or platform scope. After the code cap, use verifyFixes:true with previousReviewId, proposed resolutions and passing check evidence for one fixes-only round. base is for a first committed review. Sends code to required reviewer providers. Resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit|preexisting|platform,evidence}]; if no round remains, checked unreviewedAcknowledgements can bind current blobs; once the work unit's code reviews are spent, Main closes the chain with mainAcceptance:true.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),
@@ -576,6 +598,9 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       unreviewedAcknowledgements: z.array(z.object({ path: z.string(), evidence: z.string() })).optional(),
       checks: z.array(z.string()).optional(),
       supersedes: z.array(z.object({ reviewId: z.string(), reason: z.string() })).optional(),
+      acceptedLimits: z.array(z.string()).optional().describe("review: up to 12 limits (10-300 chars each) the change accepts; shown to reviewers as not-findings and carried along the chain. Unreleased code has no compatibility duty unless the acceptance names a released format."),
+      capExtension: z.object({ reason: z.string(), userQuote: z.string() }).optional().describe("review: the work unit's one extra full review after its 3 code reviews, for a structural redesign. Main only, after the user approved it once the cap was reached: userQuote is the user's approval copied verbatim (at least 8 characters) from a user message of this session said after the cap. Only on a new review with supersedes naming the capped chain(s); reason of at least 20 characters."),
+      mainAcceptance: z.boolean().optional().describe("resolve, Main only: close a chain whose work unit spent its code reviews. Every open blocking finding needs a resolution with evidence of at least 40 characters; changed files need unreviewedAcknowledgements and a declared check must pass after the last edit. Report each finding closed this way to the user."),
     }).refine((params) => params.verifyFixes === undefined || params.action === "review", { message: "verifyFixes is a review-only option.", path: ["verifyFixes"] }) as never,
     async execute(_id, params, signal, onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;

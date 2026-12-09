@@ -15,8 +15,8 @@ globs: ["Tools/OMP_Global_Config/**"]
   로컬 판정의 하한이 아니다. 첫 발주도 모델이 지원하는 `low`~`xhigh`와 프로필 상한 안에서 판정한다.
   모델·fallback은 `modelRoles`, 모델 분류·추론은 `routing.modelSelection`·`routing.effortSelection`이 정한다.
 - frontmatter 도구는 `read, bash, edit, write, grep, glob, skim, draft, lsp, eval,
-  generate_image, ast_grep, ast_edit, debug, todo, web_search, windows_build, windows_control, ego_browser, checkpoint, cross_review, slop_check`다
-  (`cross_review`와 `slop_check`는 review만 되고 resolve는 Main 전용이다). 고정한 core 18.22.2에도 `hub`는 없다.
+  generate_image, ast_grep, ast_edit, debug, todo, web_search, windows_build, windows_control, vm_exec, vm_serve, ego_browser, checkpoint, cross_review, slop_check`다
+  (`cross_review`와 `slop_check`는 review만 되고 resolve는 Main 전용이다. `vm_exec`와 `vm_serve`는 `~/.omp/agent/vm-build.json`의 빌드 VM에서만 돈다). 고정한 core 18.22.2에도 `hub`는 없다.
   `wait`는 top-level 전용이라 Maker(depth 1)의 frontmatter에 둘 다 넣지 않는다.
   restricted session에서 `checkpoint`를 명시하면 core `createTools`가 `rewind`를 안전 쌍으로
   자동 추가하므로 frontmatter에는 `rewind`를 중복하지 않지만 실제 runtime에는 둘 다 노출된다.

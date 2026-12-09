@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
+import { readdir, stat as statPath } from "fs/promises";
 import path from "path";
 import {
   getAllowedFileRoots,
@@ -78,7 +79,7 @@ async function listWithGit(cwd: string): Promise<FileListing | null> {
   }
 }
 
-function listWithWalk(cwd: string): FileListing {
+async function listWithWalk(cwd: string): Promise<FileListing> {
   const files: string[] = [];
   // BFS so shallow files win when the cap truncates the listing.
   const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: cwd, rel: "", depth: 0 }];
@@ -86,7 +87,7 @@ function listWithWalk(cwd: string): FileListing {
     const { abs, rel, depth } = queue.shift()!;
     let dirents: fs.Dirent[];
     try {
-      dirents = fs.readdirSync(abs, { withFileTypes: true });
+      dirents = await readdir(abs, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -133,7 +134,7 @@ export async function GET(req: NextRequest) {
 
     let stat: fs.Stats;
     try {
-      stat = fs.statSync(cwd);
+      stat = await statPath(cwd);
     } catch {
       return NextResponse.json({ error: "Directory not found" }, { status: 404 });
     }
@@ -148,7 +149,7 @@ export async function GET(req: NextRequest) {
     const now = Date.now();
     let cached = cache.get(cwd);
     if (!cached || cached.expiresAt <= now) {
-      const listing = (await listWithGit(cwd)) ?? listWithWalk(cwd);
+      const listing = (await listWithGit(cwd)) ?? (await listWithWalk(cwd));
       for (const [key, entry] of cache) {
         if (entry.expiresAt <= now) cache.delete(key);
       }

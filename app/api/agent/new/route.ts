@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseConfiguredThinkingLevel as parseOmpThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
-import { existsSync } from "fs";
+import { access } from "fs/promises";
 import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startSessionWithWorktree } from "@/lib/session-worktree/runtime";
@@ -72,7 +72,7 @@ export async function POST(req: Request) {
           : {}),
       }, { status: 400 });
     }
-    if (!existsSync(cwd)) {
+    if (!(await access(cwd).then(() => true, () => false))) {
       return NextResponse.json({
         error: `Directory does not exist: ${cwd}`,
         ...(commandType === "prompt"

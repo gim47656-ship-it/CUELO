@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
+import { access, realpath, stat } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
@@ -57,14 +58,14 @@ export async function PATCH(req: Request) {
 
     let resolvedFilePath: string;
     try {
-      resolvedFilePath = realpathSync(filePath);
+      resolvedFilePath = await realpath(filePath);
     } catch {
       return NextResponse.json({ error: "file not found" }, { status: 404 });
     }
     if (path.basename(resolvedFilePath).toLowerCase() !== "skill.md") {
       return NextResponse.json({ error: "Only SKILL.md files can be changed" }, { status: 400 });
     }
-    if (!statSync(resolvedFilePath).isFile()) {
+    if (!(await stat(resolvedFilePath)).isFile()) {
       return NextResponse.json({ error: "file must be a regular file" }, { status: 400 });
     }
 
@@ -75,11 +76,12 @@ export async function PATCH(req: Request) {
     // the real target sits outside getAgentDir(). Allow the global skills root
     // too (the SDK always treats ~/.agents/skills as trusted).
     const globalSkillsDir = path.join(homedir(), ".agents", "skills");
-    if (existsSync(globalSkillsDir)) allowedRoots.add(globalSkillsDir);
+    if (await access(globalSkillsDir).then(() => true, () => false)) allowedRoots.add(globalSkillsDir);
     if (!isExistingFilePathAllowed(resolvedFilePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
+    // Sync on purpose: read -> write must not interleave with an overlapping request (same reason as app/api/sessions/[id]/route.ts).
     const content = readFileSync(resolvedFilePath, "utf8");
     const key = "disable-model-invocation";
 

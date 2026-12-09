@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildOnVm, clampCpu, type BuildAction, type BuildEngine, type VmBuildOptions, type VmBuildRun } from "./build";
 import { cancellable, Cancelled, runProcess, type Runner } from "./remote";
 import { appendVmBuildRecord, vmBuildLedgerPath, type VmBuildRecord } from "./ledger";
+import { formatVmExecResult, runVmExec, runVmServe, streamProcess, type ExecDeps, type VmExecParams, type VmServeParams } from "./exec";
 import { Blocked, blocked, excludePathspecs, findMapping, linuxGit, resolveLinuxRoot, syncToVm, type SyncMode, type SyncResult, type VmBuildConfig, type VmStatus, vmStatus } from "./sync";
 
 /**
@@ -258,7 +259,7 @@ export const defaultDeps = (cwd: string, run: Runner, signal?: AbortSignal): Run
   },
 });
 
-const factory: CustomToolFactory = (pi) => ({
+const vmBuildTool: CustomToolFactory = (pi) => ({
   name: "vm_build",
   label: "VM Build",
   // VM 빌드 때만 쓰므로 시작 프롬프트에는 명령 목록으로만 제공한다.
@@ -302,7 +303,107 @@ const factory: CustomToolFactory = (pi) => ({
   },
 });
 
+/**
+ * vm_exec and vm_serve run arbitrary scripts, so their target comes only from the installed mapping: the
+ * CUELO_VM_BUILD_CONFIG override vm_build accepts would let a caller point them at another SSH host.
+ */
+export async function readPinnedVmConfig(home: string = homedir()): Promise<VmBuildConfig> {
+  const path = join(home, ".omp", "agent", "vm-build.json");
+  const text = await readFile(path, "utf8").catch(() => blocked(`설정 파일이 없다: ${path}`));
+  return parseConfig(text, path);
+}
+
+const execDeps = (cwd: string, signal: AbortSignal | undefined, onOutput?: (line: string) => void): ExecDeps =>
+  ({ run: runProcess, stream: streamProcess, cwd, readConfig: () => readPinnedVmConfig(), signal, onOutput });
+
+const SCRIPT_RULES = "The script is copied as a file and run with powershell -File (Windows PowerShell 5.1), so multi-line blocks, quotes and Korean text arrive intact; "
+  + "output returns as UTF-8 text with error-stream lines prefixed `[stderr] `. Target is only the build VM named in ~/.omp/agent/vm-build.json; there is no host parameter. "
+  + "Not for production servers, deploys or anything outside that VM.";
+
+const vmExecTool: CustomToolFactory = (pi) => ({
+  name: "vm_exec",
+  label: "VM Exec",
+  loadMode: "discoverable",
+  description:
+    "Run a PowerShell script file (`script`) or inline source (`command`) in the mapped Windows build VM and return its exit code and output. "
+    + SCRIPT_RULES
+    + " Exit code: the script's `exit N`; 1 for an uncaught error; otherwise that of the last native command it ran. On timeout or cancel the script's process tree in the VM is stopped. "
+    + "For a process that must keep running (dev server), use vm_serve as a bash service instead.",
+  parameters: pi.zod.object({
+    script: pi.zod.string().optional().describe("Linux path of a .ps1 file, relative to the session cwd; exactly one of script or command"),
+    command: pi.zod.string().optional().describe("PowerShell source to run; exactly one of script or command"),
+    args: pi.zod.array(pi.zod.string()).optional().describe("Positional arguments for the script"),
+    cwd: pi.zod.string().optional().describe("Working directory in the VM, absolute Windows path"),
+    timeoutSeconds: pi.zod.number().optional().describe("Time limit in seconds (default 300, max 3600)"),
+    maxOutputChars: pi.zod.number().optional().describe("Output characters to return, keeping the end (default 200000, max 2000000)"),
+  }),
+
+  async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
+    const result = await runVmExec(params as VmExecParams, execDeps(pi.cwd, signal));
+    return { content: [{ type: "text", text: formatVmExecResult(result) }], details: result, isError: !result.ok };
+  },
+});
+
+const vmServeTool: CustomToolFactory = (pi) => ({
+  name: "vm_serve",
+  label: "VM Serve",
+  loadMode: "discoverable",
+  description:
+    "Keep a PowerShell script running in the mapped Windows build VM (a dev server) and forward local TCP ports to it. Run it as a bash service "
+    + "(`name` set, e.g. `vm_serve --script serve.ps1 --forward 15076:5076`, with `ready.log` matching the server's own start line): it stays in the foreground, prints the script's output, "
+    + "and when the service is stopped it stops the script's process tree in the VM before exiting. `forward` items are `<port on this PC>:<port in the VM>`, loopback on both sides. "
+    + "A later vm_serve with the same `name` first stops a leftover run. "
+    + SCRIPT_RULES,
+  parameters: pi.zod.object({
+    script: pi.zod.string().optional().describe("Linux path of a .ps1 file, relative to the session cwd; exactly one of script or command"),
+    command: pi.zod.string().optional().describe("PowerShell source to run; exactly one of script or command"),
+    args: pi.zod.array(pi.zod.string()).optional().describe("Positional arguments for the script"),
+    cwd: pi.zod.string().optional().describe("Working directory in the VM, absolute Windows path"),
+    forward: pi.zod.array(pi.zod.string()).optional().describe("Port forwards, each `<local 1024-65535>:<VM port>`"),
+    name: pi.zod.string().optional().describe("Run name (letters, digits, _ and -); default derived from the forwards"),
+  }),
+
+  async execute(_toolCallId, params, onUpdate, _ctx, signal) {
+    const lines: string[] = [];
+    const result = await runVmServe(params as VmServeParams, execDeps(pi.cwd, signal, (line) => {
+      lines.push(line);
+      if (lines.length > 400) lines.splice(0, lines.length - 400);
+      onUpdate?.({ content: [{ type: "text", text: line }], details: { phase: "serve" } });
+    }));
+    return { content: [{ type: "text", text: [...lines, formatVmExecResult(result)].join("\n") }], details: result, isError: !result.ok };
+  },
+});
+
+const factory: CustomToolFactory = async (pi) => [await vmBuildTool(pi), await vmExecTool(pi), await vmServeTool(pi)].flat();
+
 export default factory;
+
+const EXEC_USAGE = "usage: index.ts exec|serve (--script <file> | --command <text>) [--arg <value>]... [--cwd <vm dir>] [--timeout <s>] [--forward <local>:<vm>]... [--name <run name>]";
+
+/** `index.ts exec …` and `index.ts serve …`: the same runs as the vm_exec and vm_serve tools, as a foreground process. */
+async function runExecCli(mode: "exec" | "serve", argv: string[]): Promise<number> {
+  const params: VmExecParams & VmServeParams = {};
+  for (let i = 0; i < argv.length; i++) {
+    const value = () => argv[++i] ?? blocked(EXEC_USAGE);
+    switch (argv[i]) {
+      case "--script": params.script = value(); break;
+      case "--command": params.command = value(); break;
+      case "--arg": (params.args ??= []).push(value()); break;
+      case "--cwd": params.cwd = value(); break;
+      case "--timeout": params.timeoutSeconds = Number(value()); break;
+      case "--forward": (params.forward ??= []).push(value()); break;
+      case "--name": params.name = value(); break;
+      default: blocked(EXEC_USAGE);
+    }
+  }
+  const stop = new AbortController();
+  for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(name, () => stop.abort());
+  const deps = execDeps(process.cwd(), stop.signal, (line) => console.log(line));
+  const result = mode === "exec" ? await runVmExec(params, deps) : await runVmServe(params, deps);
+  if (result.status !== "ran") console.error(result.reason);
+  else if (result.timedOut) console.error(`시간 초과. ${result.stopError ?? "VM의 스크립트 프로세스를 끝냈다."}`);
+  return result.status === "blocked" ? 2 : result.status === "cancelled" ? 130 : result.timedOut ? 124 : result.exitCode ?? 1;
+}
 
 const USAGE = "usage: index.ts [--repo <path>] [--mode commit|snapshot] [--revision <commit>] [--branch <name>] [--status] [--project <rel>] [--action build|test] [--engine msbuild|dotnet] "
   + "[--configuration <c>] [--platform <p>] [--target <t>] [--property Name=Value]... [--restore] [--max-cpu <n>] [--timeout <s>] [--json]";
@@ -344,6 +445,8 @@ export function parseCliArgs(argv: string[]): { params: VmBuildParams; json: boo
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    const mode = process.argv[2];
+    if (mode === "exec" || mode === "serve") process.exit(await runExecCli(mode, process.argv.slice(3)));
     const { params, json } = parseCliArgs(process.argv.slice(2));
     const result = await runVmBuild(params, defaultDeps(process.cwd(), runProcess));
     console.log(json ? JSON.stringify(result) : formatVmBuildResult(result));

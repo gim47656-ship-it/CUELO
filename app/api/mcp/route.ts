@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "fs";
+import { access, readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { NextResponse } from "next/server";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
@@ -84,15 +85,15 @@ function restoreRedactedValues(submitted: unknown, existing: unknown, path: stri
   return submitted;
 }
 
+const pathExists = (target: string) => access(target).then(() => true, () => false);
+
 function configPath(scope: "user" | "project", cwd?: string): string {
   return scope === "user" ? join(getAgentDir(), "mcp.json") : join(cwd!, ".omp", "mcp.json");
 }
 
-function readScope(scope: "user" | "project", cwd?: string): McpScopeConfig {
-  const path = configPath(scope, cwd);
-  if (!existsSync(path)) return { scope, path, servers: [] };
+function scopeFromText(scope: "user" | "project", path: string, text: string): McpScopeConfig {
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as McpDocument;
+    const parsed = JSON.parse(text) as McpDocument;
     const servers = parsed.mcpServers && typeof parsed.mcpServers === "object"
       ? Object.entries(parsed.mcpServers).map(([name, config]) => ({
           name,
@@ -106,6 +107,31 @@ function readScope(scope: "user" | "project", cwd?: string): McpScopeConfig {
   } catch (error) {
     return { scope, path, servers: [], error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+async function readScope(scope: "user" | "project", cwd?: string): Promise<McpScopeConfig> {
+  const path = configPath(scope, cwd);
+  if (!(await pathExists(path))) return { scope, path, servers: [] };
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    return { scope, path, servers: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  return scopeFromText(scope, path, text);
+}
+
+/** The read-back after a save: synchronous, so the response shows what this request wrote, not a later one. */
+function readScopeSync(scope: "user" | "project", cwd?: string): McpScopeConfig {
+  const path = configPath(scope, cwd);
+  if (!existsSync(path)) return { scope, path, servers: [] };
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    return { scope, path, servers: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  return scopeFromText(scope, path, text);
 }
 
 function discoveredConfig(server: MCPServer): McpServerConfig {
@@ -153,12 +179,12 @@ async function addDiscoveredServers(response: McpConfigResponse, cwd?: string): 
   }
 }
 
-function applyEffectiveEnabledState(response: McpConfigResponse): void {
+async function applyEffectiveEnabledState(response: McpConfigResponse): Promise<void> {
   const userPath = configPath("user");
   let document: McpDocument = {};
-  if (existsSync(userPath)) {
+  if (await pathExists(userPath)) {
     try {
-      document = JSON.parse(readFileSync(userPath, "utf8")) as McpDocument;
+      document = JSON.parse(await readFile(userPath, "utf8")) as McpDocument;
     } catch {
       return;
     }
@@ -225,11 +251,11 @@ export async function GET(req: Request) {
   try {
     const cwd = await validatedCwd(req);
     const response: McpConfigResponse = {
-      user: readScope("user"),
-      project: cwd ? readScope("project", cwd) : null,
+      user: await readScope("user"),
+      project: cwd ? await readScope("project", cwd) : null,
     };
     await addDiscoveredServers(response, cwd);
-    applyEffectiveEnabledState(response);
+    await applyEffectiveEnabledState(response);
     return NextResponse.json(response);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -254,6 +280,7 @@ export async function PATCH(req: Request) {
     const projectPath = configPath("project", cwd ?? process.cwd());
     const scopedPath = body.scope === "user" ? userPath : projectPath;
     let sourcePath: string | undefined;
+    // Sync on purpose: overlapping requests must not interleave a read-modify-write (same reason as app/api/sessions/[id]/route.ts).
     if (existsSync(scopedPath)) {
       const document = JSON.parse(readFileSync(scopedPath, "utf8")) as McpDocument;
       if (document.mcpServers?.[body.name]) sourcePath = scopedPath;
@@ -285,6 +312,7 @@ export async function PUT(req: Request) {
 
     const path = configPath(body.scope, cwd);
     let existing: McpDocument = {};
+    // Sync on purpose: read -> mkdir -> write must not interleave with an overlapping request (same reason as app/api/sessions/[id]/route.ts).
     if (existsSync(path)) {
       try {
         existing = JSON.parse(readFileSync(path, "utf8")) as McpDocument;
@@ -303,7 +331,7 @@ export async function PUT(req: Request) {
     };
     mkdirSync(dirname(path), { recursive: true });
     writePrivateFileAtomicSync(path, `${JSON.stringify(document, null, 2)}\n`);
-    return NextResponse.json({ success: true, scope: readScope(body.scope, cwd) });
+    return NextResponse.json({ success: true, scope: readScopeSync(body.scope, cwd) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }

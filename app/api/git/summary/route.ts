@@ -1,4 +1,5 @@
 import fs from "fs";
+import { stat as statPath } from "fs/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
 import { getGitSummary } from "@/lib/git-summary";
@@ -17,7 +18,7 @@ export async function GET(request: NextRequest) {
 
     let stat: fs.Stats;
     try {
-      stat = fs.statSync(cwd);
+      stat = await statPath(cwd);
     } catch {
       return NextResponse.json({ error: "Directory not found" }, { status: 404 });
     }

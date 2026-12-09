@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { completeSimple, type AssistantMessage } from "@oh-my-pi/pi-ai";
@@ -49,9 +49,9 @@ export async function POST(req: Request) {
     const modelId = typeof body.model.id === "string" ? body.model.id.trim() : "";
     if (!modelId) return NextResponse.json({ ok: false, error: "Model ID is required" }, { status: 400 });
 
-    tempDir = mkdtempSync(join(tmpdir(), "cuelo-model-test-"));
+    tempDir = await mkdtemp(join(tmpdir(), "cuelo-model-test-"));
     const modelsPath = join(tempDir, "models.json");
-    writeFileSync(modelsPath, JSON.stringify({
+    await writeFile(modelsPath, JSON.stringify({
       providers: {
         [providerName]: {
           ...body.provider,
@@ -125,6 +125,6 @@ export async function POST(req: Request) {
   } catch (error) {
     return NextResponse.json({ ok: false, error: errorMessage(error) }, { status: 500 });
   } finally {
-    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    if (tempDir) await rm(tempDir, { recursive: true, force: true });
   }
 }

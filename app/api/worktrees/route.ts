@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { existsSync } from "fs";
+import { access } from "fs/promises";
+
+const pathExists = (target: string) => access(target).then(() => true, () => false);
 import { addWorktree, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -36,9 +38,9 @@ export async function GET(req: Request) {
     try {
       // For a removed-worktree cwd (session of a deleted worktree), fall back
       // to the inferred project root so the switcher still shows the project.
-      await sweepUnusedSessionWorktrees(existsSync(cwd) ? cwd : project.projectRoot)
+      await sweepUnusedSessionWorktrees((await pathExists(cwd)) ? cwd : project.projectRoot)
         .catch((error) => console.error("[session-worktree] opportunistic cleanup failed:", error));
-      worktrees = await listWorktrees(existsSync(cwd) ? cwd : project.projectRoot);
+      worktrees = await listWorktrees((await pathExists(cwd)) ? cwd : project.projectRoot);
     } catch {
       isGit = false;
     }
@@ -76,7 +78,7 @@ export async function POST(req: Request) {
     }
     const denied = await checkCwdAllowed(body.cwd);
     if (denied) return denied;
-    if (!existsSync(body.cwd)) {
+    if (!(await pathExists(body.cwd))) {
       return NextResponse.json({ error: `Directory does not exist: ${body.cwd}` }, { status: 400 });
     }
 

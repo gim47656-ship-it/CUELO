@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +11,8 @@ import { integrateTool } from "../../tools/git-finalizer/integrate";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+/** An unchanged tail for the split-round fixtures: a later round may then replace a large part, but under half, of each file (rewrite guard, 2026-12-09). */
+const KEEP = "// keep\n".repeat(8_001);
 const signal = new AbortController().signal;
 const clean = '{"findings":[]}';
 const check = "test -s a.ts";
@@ -1559,22 +1561,22 @@ test("a closed finding raised again on unchanged code is an advisory duplicate a
 
 test("a split fixes-only round sends each batch only the submissions it can verify", async () => {
   const f = fixture();
-  f.put("a.ts", "// a filler\n".repeat(15_000));
-  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.put("a.ts", "// a filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// b filler\n".repeat(8_000) + KEEP);
   const finding = (file: string) => ({ file, line: 1, severity: "major", claim: `Wrong ${file}`, why: "Expected 2" });
   f.data.answer = (lane, prompt) => lane !== "openai" ? clean
     : JSON.stringify({ findings: ["a.ts", "b.ts"].filter((file) => prompt.includes(`path="${file}"`)).map(finding) });
   const first = await f.review({ files: ["a.ts", "b.ts"] });
   const ids = Object.fromEntries(first.findings.map((item) => [item.file, item.id]));
-  f.put("a.ts", "// A filler\n".repeat(15_000));
-  f.put("b.ts", "// B filler\n".repeat(15_000));
+  f.put("a.ts", "// A filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// B filler\n".repeat(8_000) + KEEP);
   f.data.answer = () => clean;
   const delta = await f.retry(first.reviewId);
   expect(delta.batches).toBeGreaterThan(1);
   const resolutions = ["a.ts", "b.ts"].map((file) => ({ id: ids[file]!, status: "fixed", evidence: `Rewrote ${file}; ran ${check}` }));
   // The fixes-only delta itself must be large enough to split.
-  f.put("a.ts", "// A2 filler\n".repeat(15_000));
-  f.put("b.ts", "// B2 filler\n".repeat(15_000));
+  f.put("a.ts", "// A2 filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// B2 filler\n".repeat(8_000) + KEEP);
   await Bun.sleep(5);
   const submitted = (prompt: string, id: string) => prompt.includes(`"submission":{"id":"${id}"`);
   f.calls.length = 0;
@@ -1621,6 +1623,9 @@ test("git_integrate stops on a held attempt without asking for the same review",
   writeFileSync(join(tree, "a.ts"), "import { rmSync } from 'node:fs';\nexport const wipe = (path: string) => rmSync(path, { recursive: true });\n");
   f.deps.cwd = tree;
   f.data.answer = () => new Error("offline");
+  // The work unit's structural pre-check (round 0) precedes this high-risk review.
+  appendFileSync(f.ledger, `${JSON.stringify({ type: "cross-review-precheck", ts: new Date().toISOString(), precheckId: "pc-fixture", sessionId: "fixture",
+    root: realpathSync(tree), files: [{ path: "a.ts", blob: "0".repeat(40) }], status: "ok" })}\n`);
   const first = await f.review({ highRisk: true });
   const held = await f.retry(first.reviewId);
   expect(held.action).toBe("HOLD");
@@ -1898,14 +1903,14 @@ test("fix evidence follows shifted lines, and only lines changed since the previ
 
 test("a split delta round keeps the verdict of the part that saw each fix, and closed findings need no third round", async () => {
   const f = fixture();
-  f.put("a.ts", "// a filler\n".repeat(15_000));
-  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.put("a.ts", "// a filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// b filler\n".repeat(8_000) + KEEP);
   f.data.answer = (lane, prompt) => lane !== "openai" ? clean
     : majors(...["a.ts", "b.ts"].filter((file) => prompt.includes(`path="${file}"`)).map((file) => [file, 1, `Wrong ${file}`] as [string, number, string]));
   const first = await f.review({ files: ["a.ts", "b.ts"] });
   const ids = Object.fromEntries(first.findings.map((item) => [item.file, item.id]));
-  f.put("a.ts", "// A filler\n".repeat(15_000));
-  f.put("b.ts", "// B filler\n".repeat(15_000));
+  f.put("a.ts", "// A filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// B filler\n".repeat(8_000) + KEEP);
   // Each part withdraws the finding whose file it shows and cannot settle the other one.
   f.data.answer = fromOpenai((prompt) => judged(Object.fromEntries(["a.ts", "b.ts"].map((file) => [ids[file]!, prompt.includes(`<delta path="${file}"`) ? "withdrawn" : "unresolved"]))));
   const delta = await f.retry(first.reviewId);
@@ -1919,14 +1924,14 @@ test("a split delta round keeps the verdict of the part that saw each fix, and c
 
 test("a split fixes-only round carries each round-1 fix to the batch that shows it", async () => {
   const f = fixture();
-  f.put("a.ts", "// a filler\n".repeat(15_000));
-  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.put("a.ts", "// a filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// b filler\n".repeat(8_000) + KEEP);
   f.data.answer = (lane, prompt) => lane !== "openai" ? clean
     : majors(...["a.ts", "b.ts"].filter((file) => prompt.includes(`path="${file}"`)).map((file) => [file, 1, `Wrong ${file}`] as [string, number, string]));
   const first = await f.review({ files: ["a.ts", "b.ts"] });
   const ids = Object.fromEntries(first.findings.map((item) => [item.file, item.id]));
-  f.put("a.ts", "// A filler\n".repeat(15_000));
-  f.put("b.ts", "// B filler\n".repeat(15_000));
+  f.put("a.ts", "// A filler\n".repeat(8_000) + KEEP);
+  f.put("b.ts", "// B filler\n".repeat(8_000) + KEEP);
   f.data.answer = () => clean;
   const delta = await f.retry(first.reviewId);
   // Nothing changes after round 2: the only evidence of both fixes is the round-1 to current diff.
@@ -2145,11 +2150,11 @@ test("findings of two rounds on one file: the fixes-only round also shows the ch
 
 test("a split fixes-only round sends a submission to the batch that shows the test its evidence cites", async () => {
   const f = fixture();
-  f.put("a.ts", "// a filler\n".repeat(15_000));
+  f.put("a.ts", "// a filler\n".repeat(8_000) + KEEP);
   f.put("b.test.ts", "// b filler\n".repeat(15_000));
   f.data.answer = fromOpenai((prompt) => prompt.includes('path="a.ts"') ? majors(["a.ts", 1, "Wrong a.ts"]) : clean);
   const first = await f.review({ files: ["a.ts", "b.test.ts"] });
-  f.put("a.ts", "// A filler\n".repeat(15_000));
+  f.put("a.ts", "// A filler\n".repeat(8_000) + KEEP);
   f.put("b.test.ts", "// B filler\n".repeat(15_000));
   f.data.answer = () => clean;
   const delta = await f.retry(first.reviewId);

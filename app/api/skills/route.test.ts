@@ -1,0 +1,100 @@
+import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as realOs from "node:os";
+import { join } from "node:path";
+import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
+
+// Bun caches os.homedir() at startup; stand in a temp home so ~/.agents/skills is controlled by the test.
+const root = realpathSync(mkdtempSync(join(realOs.tmpdir(), "cuelo-skills-")));
+const home = join(root, "home");
+const agentDir = join(root, "agent");
+mock.module("os", () => ({ ...realOs, default: { ...realOs, homedir: () => home }, homedir: () => home }));
+const { PATCH } = await import("./route");
+const previousAgentDir = getAgentDir();
+beforeAll(() => {
+  mkdirSync(home, { recursive: true });
+  setAgentDir(agentDir);
+});
+afterAll(() => {
+  setAgentDir(previousAgentDir);
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function patch(body: unknown) {
+  const response = await PATCH(new Request("http://127.0.0.1:30141/api/skills", {
+    method: "PATCH",
+    headers: { host: "127.0.0.1:30141", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }));
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+
+function skill(dir: string, content = "---\nname: demo\ndescription: d\n---\nbody\n") {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "SKILL.md");
+  writeFileSync(file, content);
+  return file;
+}
+
+test("a missing path is 404 and a wrong file name is 400", async () => {
+  expect(await patch({ filePath: join(agentDir, "none", "SKILL.md"), disableModelInvocation: true })).toEqual({ status: 404, body: { error: "file not found" } });
+  expect(await patch({ filePath: join(agentDir, "x.md"), disableModelInvocation: true })).toEqual({ status: 400, body: { error: "Only SKILL.md files can be changed" } });
+});
+
+test("a directory named SKILL.md is not a regular file", async () => {
+  const dir = join(agentDir, "skills", "dirskill", "SKILL.md");
+  mkdirSync(dir, { recursive: true });
+  expect(await patch({ filePath: dir, disableModelInvocation: true })).toEqual({ status: 400, body: { error: "file must be a regular file" } });
+});
+
+test("a symlink whose target is not named SKILL.md is refused", async () => {
+  const target = join(root, "elsewhere.md");
+  writeFileSync(target, "x");
+  mkdirSync(join(agentDir, "skills", "linked"), { recursive: true });
+  const link = join(agentDir, "skills", "linked", "SKILL.md");
+  symlinkSync(target, link);
+  expect(await patch({ filePath: link, disableModelInvocation: true })).toEqual({ status: 400, body: { error: "Only SKILL.md files can be changed" } });
+});
+
+test("a skill outside the agent dir and global skills dir is denied and left untouched", async () => {
+  const file = skill(join(root, "outside"));
+  expect(await patch({ filePath: file, disableModelInvocation: true })).toEqual({ status: 403, body: { error: "Access denied" } });
+  expect(readFileSync(file, "utf8")).toBe("---\nname: demo\ndescription: d\n---\nbody\n");
+});
+
+test("disabling model invocation inserts the key after the opening frontmatter line", async () => {
+  const file = skill(join(agentDir, "skills", "demo"));
+  expect(await patch({ filePath: file, disableModelInvocation: true })).toEqual({ status: 200, body: { success: true } });
+  expect(readFileSync(file, "utf8")).toBe("---\ndisable-model-invocation: true\nname: demo\ndescription: d\n---\nbody\n");
+});
+
+test("enabling model invocation on a file that does not set the key rewrites the same bytes", async () => {
+  const file = skill(join(agentDir, "skills", "enable"));
+  expect(await patch({ filePath: file, disableModelInvocation: false })).toEqual({ status: 200, body: { success: true } });
+  expect(readFileSync(file, "utf8")).toBe("---\nname: demo\ndescription: d\n---\nbody\n");
+});
+
+
+test("a file without frontmatter gets one created", async () => {
+  const file = skill(join(agentDir, "skills", "bare"), "just text\n");
+  expect((await patch({ filePath: file, disableModelInvocation: true })).status).toBe(200);
+  expect(readFileSync(file, "utf8")).toBe("---\ndisable-model-invocation: true\n---\njust text\n");
+});
+
+test("a globally installed skill reached through a symlink is allowed when ~/.agents/skills exists", async () => {
+  const globalFile = skill(join(home, ".agents", "skills", "shared"));
+  mkdirSync(join(agentDir, "skills"), { recursive: true });
+  symlinkSync(join(home, ".agents", "skills", "shared"), join(agentDir, "skills", "shared"));
+  expect(await patch({ filePath: join(agentDir, "skills", "shared", "SKILL.md"), disableModelInvocation: true })).toEqual({ status: 200, body: { success: true } });
+  expect(readFileSync(globalFile, "utf8")).toContain("disable-model-invocation: true");
+});
+
+test("a read-only skill file surfaces the generic failure message", async () => {
+  const file = skill(join(agentDir, "skills", "ro"));
+  const { chmodSync } = await import("node:fs");
+  chmodSync(file, 0o400);
+  const result = await patch({ filePath: file, disableModelInvocation: true });
+  chmodSync(file, 0o600);
+  if (process.getuid?.() === 0) expect(result.status).toBe(200);
+  else expect(result).toEqual({ status: 500, body: { error: "Unable to update skill metadata" } });
+});
