@@ -17,261 +17,173 @@ export type WorkStage = (typeof WORK_STAGES)[number];
 
 /* ---------- 셸 명령 읽기 ---------- */
 
-/** 따옴표를 벗긴 낱말과 원문 위치. `risky`는 치환·펼침(`$(…)`·`${…}`·백틱)이나 따옴표 밖 `{` `}` `!`가 든 낱말이다. */
-interface ShellWord { value: string; start: number; end: number; risky: boolean }
+/** 따옴표를 벗긴 낱말. `risky`는 치환·펼침(`$(…)`·`${…}`·백틱), 따옴표 밖 `{` `}` `!` `(` `)`, 펼쳐지는 here-document가 닿은 낱말이다. */
+interface ShellWord { value: string; risky: boolean; start: number; end: number }
 type ShellOperator = "&&" | "||" | "|" | ";" | "&";
-type ShellToken = ShellWord | ShellOperator;
-
-/** 파이프와 목록 연산자 사이의 단순 명령 하나. `text`는 원문 그대로다. `uncertain`은 그 명령에 증명 밖 구문이 있다는 뜻이다. */
-interface ShellCommand { words: string[]; text: string; uncertain: boolean }
+/** 파이프와 목록 연산자 사이의 단순 명령 하나. `uncertain`은 그 명령에 증명 밖 구문이 있다는 뜻이다. */
+interface ShellCommand { words: string[]; uncertain: boolean }
 interface ShellPipeline { commands: ShellCommand[]; negated: boolean }
 /** `&&`·`||`로 이어진 파이프라인들. `&`로 끝났으면 배경 실행이다. */
 interface ShellList { pipelines: ShellPipeline[]; operators: ("&&" | "||")[]; background: boolean }
 /** 목록 차례의 구조와, 그 안의 단순 명령을 나온 차례대로 편 것. */
 interface ParsedShell { lists: ShellList[]; commands: ShellCommand[]; uncertain: boolean }
 
-/** `"…"` 안을 읽는다. 역슬래시는 `$` `` ` `` `"` `\` 앞에서만 특별하고, `$(…)`·백틱은 그대로 둔다. */
-function readDoubleQuoted(source: string, from: number): { text: string; end: number } {
-  let text = "";
-  let i = from;
-  while (i < source.length && source[i] !== "\"") {
+/** `open` 자리의 따옴표·`(`·`{`·백틱과 짝이 맞는 닫는 자리 다음. 그 안에서 열리는 따옴표와 `$(…)`·백틱은 통째로 건너뛴다. */
+function skipGroup(source: string, open: number): number {
+  const opener = source[open];
+  const closer = opener === "(" ? ")" : opener === "{" ? "}" : opener;
+  const nested = opener === "(" || opener === "{" ? "'\"`" : opener === "\"" ? "`" : "";
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
     const char = source[i];
-    if (char === "\\" && i + 1 < source.length) {
-      const next = source[i + 1];
+    if (char === "\\" && opener !== "'") i += 1;
+    else if (char === closer && (opener === closer ? i > open : --depth === 0)) return i + 1;
+    else if (char === opener) depth += 1;
+    else if (nested.includes(char)) i = skipGroup(source, i) - 1;
+    else if (opener === "\"" && char === "$" && source[i + 1] === "(") i = skipGroup(source, i + 1) - 1;
+  }
+  return source.length;
+}
+
+/** 큰따옴표 본문을 셸처럼 푼다. 역슬래시는 `$` `` ` `` `"` `\` 앞에서만 빠지고, `$(…)`·백틱 구간은 그 안의 역슬래시까지 그대로 둔다. */
+function decodeDoubleQuoted(body: string): string {
+  let text = "";
+  let i = 0;
+  while (i < body.length) {
+    const char = body[i];
+    if (char === "\\" && i + 1 < body.length) {
+      const next = body[i + 1];
       if (next !== "\n") text += "$`\"\\".includes(next) ? next : char + next;
       i += 2;
-    } else if (char === "$" && source[i + 1] === "(") {
-      const end = skipGroup(source, i + 1);
-      text += source.slice(i, end);
-      i = end;
-    } else if (char === "`") {
-      const end = skipBacktick(source, i + 1);
-      text += source.slice(i, end);
+    } else if ((char === "$" && body[i + 1] === "(") || char === "`") {
+      const end = skipGroup(body, char === "$" ? i + 1 : i);
+      text += body.slice(i, end);
       i = end;
     } else {
       text += char;
       i += 1;
     }
   }
-  return { text, end: Math.min(i + 1, source.length) };
-}
-
-/** `open` 자리의 `(`나 `{`와 짝이 맞는 닫는 괄호 다음 자리. 따옴표 안의 괄호는 세지 않는다. */
-function skipGroup(source: string, open: number): number {
-  const opener = source[open];
-  const closer = opener === "{" ? "}" : ")";
-  let depth = 0;
-  let i = open;
-  while (i < source.length) {
-    const char = source[i];
-    if (char === "\\") {
-      i += 2;
-    } else if (char === "'") {
-      const close = source.indexOf("'", i + 1);
-      i = close < 0 ? source.length : close + 1;
-    } else if (char === "\"") {
-      i = readDoubleQuoted(source, i + 1).end;
-    } else if (char === "`") {
-      i = skipBacktick(source, i + 1);
-    } else {
-      if (char === opener) depth += 1;
-      else if (char === closer && --depth === 0) return i + 1;
-      i += 1;
-    }
-  }
-  return source.length;
-}
-
-function skipBacktick(source: string, from: number): number {
-  let i = from;
-  while (i < source.length && source[i] !== "`") i += source[i] === "\\" ? 2 : 1;
-  return Math.min(i + 1, source.length);
+  return text;
 }
 
 /**
  * 명령 문자열을 낱말과 연산자로 나눈다. 따옴표·`$(…)`·백틱 안의 연산자는 낱말에 남는다. 묶음은 단계 탐색에만
- * 평탄화하며, 그 범위와 치환·부정의 종료 코드는 증명하지 않는다. here-document 본문은 건너뛴다.
- * 증명 밖 구문은 실제로 셸이 해석하는 자리에서만 센다: 낱말의 `risky`, 따옴표 밖 `(`·`)`의 자리(`groups`), 구분자를
- * 따옴표로 감싸지 않은 here-document 본문의 치환(`expandingHeredoc`). 홑따옴표 안, 역슬래시로 막은 글자, 주석은 글자 그대로다.
+ * 평탄화하며, 그 범위와 치환·부정의 종료 코드는 증명하지 않는다. here-document 본문은 건너뛴다. 홑따옴표 안, 역슬래시로 막은
+ * 글자, 주석은 글자 그대로다. `loose`는 증명 밖 구문이 있다는 뜻이다(묶음 괄호, 주인 없는 펼쳐지는 here-document).
  */
-function tokenizeShell(source: string): { tokens: ShellToken[]; groups: number[]; expandingHeredoc: boolean } {
-  const tokens: ShellToken[] = [];
+function tokenizeShell(source: string): { tokens: (ShellWord | ShellOperator)[]; groups: number[]; loose: boolean } {
+  const tokens: (ShellWord | ShellOperator)[] = [];
+  const heredocs: { delimiter: string; stripTabs: boolean; quoted: boolean; at: number }[] = [];
   const groups: number[] = [];
-  let expandingHeredoc = false;
-  // 본문이 펼쳐지면 그 here-document를 받은 명령의 낱말(`owner`)을 증명 밖으로 표시한다. `<<`가 명령 맨 앞이면 다음 낱말이 주인이다.
-  // 그 사이에 연산자(`;`·`&&`·`|`·`&` …)가 끼면 here-document만 있는 빈 명령이라 다음 명령은 주인이 아니다(`at`은 등록 때 토큰 수).
-  type Heredoc = { delimiter: string; stripTabs: boolean; quoted: boolean; owner: ShellWord | null; at: number };
-  const heredocs: Heredoc[] = [];
-  const ownerless: Heredoc[] = [];
-  let value = "";
-  let start = -1;
-  let risky = false;
-  const flush = (end: number) => {
-    if (start < 0) return;
-    const word = { value, start, end, risky };
-    tokens.push(word);
-    for (const heredoc of ownerless.splice(0)) if (heredoc.at === tokens.length - 1) heredoc.owner = word;
-    value = "";
-    start = -1;
-    risky = false;
-  };
+  let loose = false;
+  let word = null as ShellWord | null;
   let i = 0;
+  const add = (text: string, risky = false) => {
+    word ??= { value: "", risky: false, start: i, end: i };
+    word.value += text;
+    word.risky ||= risky;
+  };
+  const flush = (operator?: ShellOperator) => {
+    if (word) {
+      word.end = i;
+      tokens.push(word);
+    }
+    word = null;
+    if (operator) tokens.push(operator);
+  };
   while (i < source.length) {
     const char = source[i];
+    const next = source[i + 1];
+    let end = i + 1;
     if (char === "\\") {
-      if (source[i + 1] !== "\n") {
-        if (start < 0) start = i;
-        value += source[i + 1] ?? "";
-      }
-      i += 2;
+      if (next !== "\n") add(next ?? "");
+      end = i + 2;
     } else if (char === "'") {
-      if (start < 0) start = i;
-      const close = source.indexOf("'", i + 1);
-      const stop = close < 0 ? source.length : close;
-      value += source.slice(i + 1, stop);
-      i = stop + 1;
+      end = source.indexOf("'", i + 1) < 0 ? source.length : source.indexOf("'", i + 1) + 1;
+      add(source.slice(i + 1, source[end - 1] === "'" ? end - 1 : end));
     } else if (char === "\"") {
-      if (start < 0) start = i;
-      const quoted = readDoubleQuoted(source, i + 1);
-      // 큰따옴표 안에서도 `$(…)`·`${…}`·백틱은 펼쳐진다. 역슬래시로 막은 것까지 보수적으로 센다.
-      if (/\$[({]|`/.test(source.slice(i, quoted.end))) risky = true;
-      value += quoted.text;
-      i = quoted.end;
-    } else if (char === "$" && (source[i + 1] === "(" || source[i + 1] === "{")) {
-      if (start < 0) start = i;
-      const end = skipGroup(source, i + 1);
-      value += source.slice(i, end);
-      risky = true;
-      i = end;
-    } else if (char === "`") {
-      if (start < 0) start = i;
-      const end = skipBacktick(source, i + 1);
-      value += source.slice(i, end);
-      risky = true;
-      i = end;
-    } else if (char === "#" && start < 0) {
-      const lineEnd = source.indexOf("\n", i);
-      i = lineEnd < 0 ? source.length : lineEnd;
+      // 큰따옴표 안에서도 `$(…)`·`${…}`·백틱은 펼쳐진다. 역슬래시로 막은 것까지 보수적으로 센다. 역슬래시는 `$` `` ` `` `"` `\` 앞에서만 특별하다.
+      end = skipGroup(source, i);
+      const body = source.slice(i + 1, source[end - 1] === "\"" ? end - 1 : end);
+      add(decodeDoubleQuoted(body), /\$[({]|`/.test(body));
+    } else if ((char === "$" && (next === "(" || next === "{")) || char === "`") {
+      end = skipGroup(source, char === "$" ? i + 1 : i);
+      add(source.slice(i, end), true);
+    } else if (char === "#" && !word) {
+      end = source.indexOf("\n", i) < 0 ? source.length : source.indexOf("\n", i);
     } else if (char === " " || char === "\t" || char === "\r") {
-      flush(i);
-      i += 1;
+      flush();
     } else if (char === "\n") {
-      flush(i);
-      const last = tokens[tokens.length - 1];
-      // `&&`·`||`·`|` 뒤의 줄바꿈은 명령을 잇는다.
-      if (last !== "&&" && last !== "||" && last !== "|") tokens.push(";");
-      i += 1;
-      ownerless.length = 0;
+      flush();
       for (const heredoc of heredocs.splice(0)) {
-        while (i < source.length) {
-          const lineEnd = source.indexOf("\n", i);
-          const stop = lineEnd < 0 ? source.length : lineEnd;
-          const line = source.slice(i, stop);
-          i = stop + 1;
+        while (end < source.length) {
+          const lineEnd = source.indexOf("\n", end) < 0 ? source.length : source.indexOf("\n", end);
+          const line = source.slice(end, lineEnd);
+          end = lineEnd + 1;
           if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) break;
-          // 구분자를 따옴표로 감싸지 않은 본문은 펼쳐진다.
-          if (!heredoc.quoted && /\$[({]|`/.test(line)) {
-            if (heredoc.owner) heredoc.owner.risky = true;
-            else expandingHeredoc = true;
-          }
+          if (heredoc.quoted || !/\$[({]|`/.test(line)) continue;
+          // 구분자를 따옴표로 감싸지 않은 본문은 펼쳐진다. here-document가 닿은 명령의 낱말에 표시하고, 그 명령이 비었으면 `loose`다.
+          let from = heredoc.at;
+          let to = heredoc.at;
+          while (from > 0 && typeof tokens[from - 1] === "object") from -= 1;
+          while (to < tokens.length && typeof tokens[to] === "object") to += 1;
+          loose ||= from === to;
+          for (const token of tokens.slice(from, to)) (token as ShellWord).risky = true;
         }
       }
-    } else if (char === "<" && source[i + 1] === "<" && source[i + 2] !== "<") {
+      // `&&`·`||`·`|` 뒤의 줄바꿈은 명령을 잇는다.
+      if (!["&&", "||", "|"].includes(tokens[tokens.length - 1] as string)) tokens.push(";");
+    } else if (char === "<" && next === "<" && source[i + 2] !== "<") {
       // here-document: 구분자만 읽어 두고, 본문은 줄이 끝난 뒤 건너뛴다.
-      flush(i);
-      let j = i + 2;
-      const stripTabs = source[j] === "-";
-      if (stripTabs) j += 1;
-      while (source[j] === " " || source[j] === "\t") j += 1;
-      let delimiter = "";
-      let quoted = false;
-      while (j < source.length && !/[\s;&|<>()]/.test(source[j])) {
-        const quote = source[j];
-        if (quote === "'" || quote === "\"") {
-          quoted = true;
-          const close = source.indexOf(quote, j + 1);
-          const stop = close < 0 ? source.length : close;
-          delimiter += source.slice(j + 1, stop);
-          j = stop + 1;
-        } else {
-          if (quote === "\\") quoted = true;
-          delimiter += quote === "\\" ? source[j + 1] ?? "" : quote;
-          j += quote === "\\" ? 2 : 1;
-        }
+      flush();
+      const match = /^(-?)[ \t]*((?:'[^']*'|"[^"]*"|\\[\s\S]|[^\s;&|<>()\\'"])+)/.exec(source.slice(i + 2));
+      end = i + 2 + (match?.[0].length ?? 0);
+      const delimiter = match?.[2].replace(/\\([\s\S])|'([^']*)'|"([^"]*)"/g, "$1$2$3") ?? "";
+      // 따옴표를 벗겨 빈 구분자(`<<''`)가 되면 here-document로 세지 않는다(뒤 줄은 명령으로 읽는다).
+      if (match && delimiter) {
+        heredocs.push({
+          delimiter,
+          stripTabs: match[1] === "-",
+          quoted: /['"\\]/.test(match[2]),
+          at: tokens.length,
+        });
       }
-      if (delimiter) {
-        const last = tokens[tokens.length - 1];
-        const heredoc: Heredoc = { delimiter, stripTabs, quoted, owner: last !== undefined && typeof last !== "string" ? last : null, at: tokens.length };
-        heredocs.push(heredoc);
-        if (!heredoc.owner) ownerless.push(heredoc);
-      }
-      i = j;
-    } else if (char === ";") {
-      flush(i);
-      tokens.push(";");
-      i += source[i + 1] === ";" ? 2 : 1;
-    } else if (char === "&") {
-      if (source[i + 1] === "&") {
-        flush(i);
-        tokens.push("&&");
-        i += 2;
-      } else if (source[i + 1] === ">" || /[<>]$/.test(value)) {
-        // `&>file`·`2>&1` 같은 방향 바꾸기는 낱말이다.
-        if (start < 0) start = i;
-        value += char;
-        i += 1;
-      } else {
-        flush(i);
-        tokens.push("&");
-        i += 1;
-      }
-    } else if (char === "|") {
-      if (source[i + 1] === "|") {
-        flush(i);
-        tokens.push("||");
-        i += 2;
-      } else if (value.endsWith(">")) {
-        value += char;
-        i += 1;
-      } else {
-        flush(i);
-        tokens.push("|");
-        i += source[i + 1] === "&" ? 2 : 1;
-      }
+    } else if ((char === "&" && next !== "&" && (next === ">" || /[<>]$/.test(word?.value ?? ""))) || (char === "|" && next !== "|" && word?.value.endsWith(">"))) {
+      add(char); // `&>file`·`2>&1`·`>|file` 같은 방향 바꾸기는 낱말이다.
+    } else if (char === ";" || char === "&" || char === "|") {
+      flush((next === char ? char + char : char) as ShellOperator);
+      end = next === char || (char === "|" && next === "&") ? i + 2 : i + 1;
     } else if (char === "(" || char === ")") {
-      flush(i);
-      groups.push(i);
-      i += 1;
+      flush();
+      groups.push(i); // 묶음 괄호는 증명 밖이다. 그 자리를 품은 명령이 증명 밖이 된다.
     } else {
-      if (start < 0) start = i;
       // 따옴표 밖의 `{` `}`는 묶음이나 중괄호 펼침, `!`는 부정이나 패턴이다.
-      if (char === "{" || char === "}" || char === "!") risky = true;
-      value += char;
-      i += 1;
+      add(char, char === "{" || char === "}" || char === "!");
     }
+    i = end;
   }
-  flush(source.length);
-  return { tokens, groups, expandingHeredoc };
+  flush();
+  return { tokens, groups, loose };
 }
 
 function parseShell(source: string): ParsedShell {
-  const { tokens, groups, expandingHeredoc } = tokenizeShell(source);
+  const { tokens, groups, loose } = tokenizeShell(source);
   const lists: ShellList[] = [];
   const commands: ShellCommand[] = [];
   let list: ShellList = { pipelines: [], operators: [], background: false };
   let pipeline: ShellPipeline = { commands: [], negated: false };
   let words: ShellWord[] = [];
   const endCommand = () => {
-    const values = words.map((word) => word.value).filter((word) => word !== "{" && word !== "}");
-    if (pipeline.commands.length === 0 && values[0] === "!") {
+    const values = words.filter(({ value }) => value !== "{" && value !== "}");
+    if (pipeline.commands.length === 0 && values[0]?.value === "!") {
       pipeline.negated = true;
       values.shift();
     }
     if (values.length > 0) {
-      const start = words[0].start;
-      const end = words[words.length - 1].end;
-      const uncertain = words.some((word) => word.risky) || groups.some((at) => at >= start && at <= end);
-      const command = { words: values, text: source.slice(start, end), uncertain };
+      const [{ start }, { end }] = [words[0], words[words.length - 1]];
+      const uncertain = words.some(({ risky }) => risky) || groups.some((at) => at >= start && at <= end);
+      const command = { words: values.map(({ value }) => value), uncertain };
       pipeline.commands.push(command);
       commands.push(command);
     }
@@ -288,7 +200,7 @@ function parseShell(source: string): ParsedShell {
     list = { pipelines: [], operators: [], background: false };
   };
   for (const token of tokens) {
-    if (typeof token !== "string") words.push(token);
+    if (typeof token === "object") words.push(token);
     else if (token === "|") endCommand();
     else if (token === "&&" || token === "||") {
       endPipeline();
@@ -296,11 +208,8 @@ function parseShell(source: string): ParsedShell {
     } else endList(token === "&");
   }
   endList(false);
-  // This is a display classifier, not a shell interpreter. Grouping, substitution, expansion and negation
-  // are outside its proof subset wherever the shell would interpret them. Quoted, escaped and commented
-  // characters are literal text, so they no longer count.
-  const uncertain = groups.length > 0 || expandingHeredoc || tokens.some((token) => typeof token !== "string" && token.risky);
-  return { lists, commands, uncertain };
+  // 표시용 분류기이지 셸 해석기가 아니다. 셸이 해석하는 묶음·치환·펼침·부정은 증명 밖이다.
+  return { lists, commands, uncertain: loose || groups.length > 0 || tokens.some((token) => typeof token === "object" && token.risky) };
 }
 
 function basename(word: string): string {
@@ -373,20 +282,26 @@ function programIndex(words: readonly string[]): number {
   return -1;
 }
 
+/** 이 명령, 그것이 `sh -c`·`eval` 스크립트면 그 안의 명령들(세 겹까지). */
+function expandScripts(words: readonly string[], depth = 0): (readonly string[])[] {
+  const script = readShellScript(words);
+  return script === null ? [words] : depth < 3 ? parseShell(script).commands.flatMap((command) => expandScripts(command.words, depth + 1)) : [];
+}
+
 /**
  * CUELO 배포를 실제로 실행하는 명령: 프로그램 자리가 `linux/update.sh`(옛 링크 `wsl/update.sh` 포함)이거나, 셸이 그 스크립트를 인자나
  * `-c` 스크립트로 받아 실행한다. `grep`·`sed`처럼 그 파일을 읽기만 하는 명령은 아니다.
  */
 const DEPLOY_SCRIPT = /(?:^|\/)(?:linux|wsl)\/update\.sh$/;
-function runsDeployScript(words: readonly string[], depth = 0): boolean {
-  const script = readShellScript(words);
-  if (script !== null) return depth < 3 && parseShell(script).commands.some((command) => runsDeployScript(command.words, depth + 1));
-  const at = programIndex(words);
-  if (at < 0) return false;
-  if (DEPLOY_SCRIPT.test(words[at])) return true;
-  if (!Object.hasOwn(SHELLS, basename(words[at])) || shellNoExec(words, at)) return false;
-  const target = words.slice(at + 1).find((word) => !word.startsWith("-"));
-  return target !== undefined && DEPLOY_SCRIPT.test(target);
+function runsDeployScript(command: readonly string[]): boolean {
+  return expandScripts(command).some((words) => {
+    const at = programIndex(words);
+    if (at < 0) return false;
+    if (DEPLOY_SCRIPT.test(words[at])) return true;
+    if (!Object.hasOwn(SHELLS, basename(words[at])) || shellNoExec(words, at)) return false;
+    const target = words.slice(at + 1).find((word) => !word.startsWith("-"));
+    return target !== undefined && DEPLOY_SCRIPT.test(target);
+  });
 }
 
 /** systemd-run(기다리는 옵션 없이)·setsid(-w 없이)·`sudo -b`는 프로그램을 띄우고 바로 돌아온다. 그 종료 코드는 띄운 결과뿐이다. */
@@ -504,12 +419,11 @@ function traceStatus(
 /** 검사 이름: test·typecheck·tsc·lint·eslint·vitest·jest·pytest·build·check·verify·smoke 가운데 하나가 단어로 든 것. */
 const CHECK_COMMAND = /(?:^|[^\w-])(?:tests?|typecheck|tsc|lint|eslint|vitest|jest|pytest|build|check|verify|smoke)(?![\w])/i;
 /** CI stage detection only follows executed program positions, including real shell -c scripts. */
-function runsCi(words: readonly string[], depth = 0): boolean {
-  const script = readShellScript(words);
-  if (script !== null) return depth < 3 && parseShell(script).commands.some((command) => runsCi(command.words, depth + 1));
-  const at = programIndex(words);
-  return at >= 0 && basename(words[at]) === "gh" && words[at + 1] === "run"
-    && ["watch", "view", "list"].includes(words[at + 2]);
+function runsCi(words: readonly string[]): boolean {
+  return expandScripts(words).some((leaf) => {
+    const at = programIndex(leaf);
+    return at >= 0 && basename(leaf[at]) === "gh" && leaf[at + 1] === "run" && ["watch", "view", "list"].includes(leaf[at + 2]);
+  });
 }
 
 /** 스크립트나 하위 명령을 실행하는 프로그램. 실행 대상이 검사 이름일 때만 검사다. */
@@ -540,23 +454,18 @@ const INFO_OPTIONS: Record<string, true> = { "--help": true, "-h": true, "--vers
  * Node v24.21.0 `node --help`에서 값이 필수(`--opt=...`)인 옵션 전부에, 도움말에 없는 `--loader`·`--experimental-loader`를 더했다.
  * 값이 선택인 옵션(`--inspect[=port]`)은 다음 낱말을 받지 않는다. 인라인 코드 옵션(`-e`·`--eval`)은 테스트 실행이 아니라 뺐다.
  */
-const NODE_VALUE_OPTIONS: Record<string, true> = Object.fromEntries([
-  "-C", "-r", "--allow-fs-read", "--allow-fs-write", "--build-snapshot-config", "--conditions", "--cpu-prof-dir",
-  "--debug-port", "--inspect-port", "--experimental-config-file", "--experimental-default-config-file",
-  "--experimental-test-isolation", "--test-isolation", "--report-dir", "--report-directory",
-  "--cpu-prof-interval", "--cpu-prof-name", "--diagnostic-dir", "--disable-proto", "--disable-warning", "--dns-result-order",
-  "--env-file", "--env-file-if-exists", "--experimental-loader", "--experimental-package-map",
-  "--experimental-sea-config", "--experimental-test-tag-filter", "--heap-prof-dir", "--heap-prof-interval", "--heap-prof-name",
-  "--heapsnapshot-near-heap-limit", "--heapsnapshot-signal", "--icu-data-dir", "--import", "--input-type",
-  "--inspect-publish-uid", "--loader", "--localstorage-file", "--max-http-header-size", "--max-old-space-size-percentage",
-  "--network-family-autoselection-attempt-timeout", "--openssl-config", "--redirect-warnings", "--report-filename",
-  "--report-signal", "--require", "--run", "--secure-heap", "--secure-heap-min", "--snapshot-blob", "--test-concurrency",
-  "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions", "--test-coverage-include",
-  "--test-coverage-lines", "--test-global-setup", "--test-name-pattern", "--test-random-seed", "--test-reporter",
-  "--test-reporter-destination", "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout", "--title",
-  "--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern", "--trace-require-module",
-  "--unhandled-rejections", "--use-largepages", "--v8-pool-size", "--watch-kill-signal", "--watch-path",
-].map((option) => [option, true]));
+const NODE_VALUE_OPTIONS: Record<string, true> = Object.fromEntries(`-C -r --allow-fs-read --allow-fs-write --build-snapshot-config --conditions --cpu-prof-dir
+  --debug-port --inspect-port --experimental-config-file --experimental-default-config-file --experimental-test-isolation --test-isolation
+  --report-dir --report-directory --cpu-prof-interval --cpu-prof-name --diagnostic-dir --disable-proto --disable-warning --dns-result-order
+  --env-file --env-file-if-exists --experimental-loader --experimental-package-map --experimental-sea-config --experimental-test-tag-filter
+  --heap-prof-dir --heap-prof-interval --heap-prof-name --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --import
+  --input-type --inspect-publish-uid --loader --localstorage-file --max-http-header-size --max-old-space-size-percentage
+  --network-family-autoselection-attempt-timeout --openssl-config --redirect-warnings --report-filename --report-signal --require --run
+  --secure-heap --secure-heap-min --snapshot-blob --test-concurrency --test-coverage-branches --test-coverage-exclude
+  --test-coverage-functions --test-coverage-include --test-coverage-lines --test-global-setup --test-name-pattern --test-random-seed
+  --test-reporter --test-reporter-destination --test-rerun-failures --test-shard --test-skip-pattern --test-timeout --title
+  --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern --trace-require-module --unhandled-rejections
+  --use-largepages --v8-pool-size --watch-kill-signal --watch-path`.split(/\s+/).map((option) => [option, true]));
 
 /**
  * `node --test …`: 실행 대상 앞의 `--test` 옵션은 파일 이름과 관계없이(대상이 없으면 기본 검색으로) 테스트를 실행한다.
@@ -590,10 +499,8 @@ function invokesCheck(words: readonly string[]): boolean {
 }
 
 /** 검사 단계 탐색: 프로그램 자리와 실제 `sh -c` 스크립트 안만 본다. */
-function runsCheck(words: readonly string[], depth = 0): boolean {
-  const script = readShellScript(words);
-  if (script !== null) return depth < 3 && parseShell(script).commands.some((command) => runsCheck(command.words, depth + 1));
-  return invokesCheck(words);
+function runsCheck(words: readonly string[]): boolean {
+  return expandScripts(words).some(invokesCheck);
 }
 
 /** git 전역 옵션 가운데 값을 다음 낱말로 받는 것(`git -C repo commit`). */
@@ -619,13 +526,13 @@ function gitSubcommand(words: readonly string[]): { name: string; at: number } |
 }
 
 /** 커밋을 남기거나 올리는 명령: 프로그램 자리의 `git commit`·`git push`. dry-run·도움말은 아니다. `sh -c` 스크립트 안도 본다. */
-function runsGitCommit(words: readonly string[], depth = 0, only?: "commit" | "push"): boolean {
-  const script = readShellScript(words);
-  if (script !== null) return depth < 3 && parseShell(script).commands.some((command) => runsGitCommit(command.words, depth + 1, only));
-  const sub = gitSubcommand(words);
-  if (!sub || (sub.name !== "commit" && sub.name !== "push") || (only !== undefined && sub.name !== only)) return false;
-  const noWrite = GIT_NO_COMMIT_OPTIONS[sub.name];
-  return !words.slice(sub.at + 1).some((word) => Object.hasOwn(noWrite, word) || (sub.name === "push" && /[nd]/.test(clusteredFlags(word, "o"))));
+function runsGitCommit(command: readonly string[], only?: "commit" | "push"): boolean {
+  return expandScripts(command).some((words) => {
+    const sub = gitSubcommand(words);
+    if (!sub || (sub.name !== "commit" && sub.name !== "push") || (only !== undefined && sub.name !== only)) return false;
+    const noWrite = GIT_NO_COMMIT_OPTIONS[sub.name];
+    return !words.slice(sub.at + 1).some((word) => Object.hasOwn(noWrite, word) || (sub.name === "push" && /[nd]/.test(clusteredFlags(word, "o"))));
+  });
 }
 
 /**
@@ -1183,7 +1090,7 @@ function showsGitWrites(command: string, result: ToolResultMessage): boolean {
   if (toolNonSuccess(result)) return false;
   const { commands } = parseShell(command);
   const text = resultText(result);
-  const runs = (only: "commit" | "push") => commands.some(({ words }) => runsGitCommit(words, 0, only));
+  const runs = (only: "commit" | "push") => commands.some(({ words }) => runsGitCommit(words, only));
   return (!runs("commit") || GIT_COMMIT_LINE.test(text)) && (!runs("push") || GIT_PUSH_LINE.test(text));
 }
 
@@ -1600,11 +1507,11 @@ function readJsonObjects(text: string): Record<string, unknown>[] {
 }
 
 /** 실제로 실행되는 `gh` 명령마다 `gh` 뒤 낱말. `sh -c` 스크립트 안도 본다. */
-function ghInvocations(words: readonly string[], depth = 0): string[][] {
-  const script = readShellScript(words);
-  if (script !== null) return depth < 3 ? parseShell(script).commands.flatMap((command) => ghInvocations(command.words, depth + 1)) : [];
-  const at = programIndex(words);
-  return at >= 0 && basename(words[at]) === "gh" ? [words.slice(at + 1)] : [];
+function ghInvocations(words: readonly string[]): string[][] {
+  return expandScripts(words).flatMap((leaf) => {
+    const at = programIndex(leaf);
+    return at >= 0 && basename(leaf[at]) === "gh" ? [leaf.slice(at + 1)] : [];
+  });
 }
 
 /** `--repo X`·`--repo=X`·`-R X` 같은 옵션 값. */
@@ -2072,19 +1979,14 @@ const DEPLOY_START = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) START old=\S* target=([
 /** 배포 명령이 update.sh에 글자 그대로 넘긴 revision(7~40자리 16진수). 변수·생략(origin/main)이거나 배포 실행이 여럿이면 null. */
 function deployRevision(command: string): string | null {
   const revisions: (string | null)[] = [];
-  const visit = (words: readonly string[], depth: number) => {
-    const script = readShellScript(words);
-    if (script !== null) {
-      if (depth < 3) for (const inner of parseShell(script).commands) visit(inner.words, depth + 1);
-      return;
-    }
+  const visit = (words: readonly string[]) => {
     if (!runsDeployScript(words)) return;
     const at = programIndex(words);
     const scriptAt = DEPLOY_SCRIPT.test(words[at]) ? at : words.findIndex((word, index) => index > at && !word.startsWith("-"));
     const revision = words[scriptAt + 1];
     revisions.push(revision !== undefined && /^[0-9a-f]{7,40}$/i.test(revision) ? revision.toLowerCase() : null);
   };
-  for (const { words } of parseShell(command).commands) visit(words, 0);
+  for (const { words } of parseShell(command).commands) expandScripts(words).forEach(visit);
   return revisions.length === 1 ? revisions[0] : null;
 }
 
