@@ -94,7 +94,7 @@ function projectMessage(m: Obj, line: string): Obj {
           return block;
         })
       : null;
-  } else if (m.role === "user" || resultText) {
+  } else if (m.role === "user" || m.role === "developer" || resultText) {
     out.content = typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => (isObject(b) && has(b, "text") ? { text: b.text } : null)) : null;
   }
   return out;

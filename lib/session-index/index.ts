@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { projectLine } from "./project";
 
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 const CHUNK_BYTES = 4 << 20;
 const LINE_SEPARATORS = [Buffer.from("\u2028"), Buffer.from("\u2029")];
 

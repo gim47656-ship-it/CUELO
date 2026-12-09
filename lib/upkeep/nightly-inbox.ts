@@ -130,6 +130,7 @@ export interface NightlyBundle {
 /**
  * 최근 7일 컨텍스트 사용 집계. `turns`는 같은 기간 사용자 요청(최상위 세션), `partial`은 세션 파일 일부를 읽지 못한 경우다.
  * `injected`는 주입 메시지 종류별로 크기 큰 순 200개까지이고, 그 밖의 종류는 `rest`에 종류 수와 합계로 남는다.
+ * `toolContext`는 도구 결과 뒤 안내(`developer` 메시지)까지 센 판이라는 표시다. 없는 예전 묶음은 그 안내가 빠져 있다.
  */
 export interface ContextLoadExport {
   turns: number;
@@ -138,6 +139,7 @@ export interface ContextLoadExport {
   rest: ContextLoadRow & { kinds: number };
   reads: ContextLoadRow;
   consecutiveReads?: number;
+  toolContext?: true;
 }
 
 function addRows(a: ContextLoadRow, b: ContextLoadRow): ContextLoadRow {
@@ -153,7 +155,7 @@ export function exportContextLoad(scan: Pick<ScanResult, "contextLoad" | "window
   const others = sorted.slice(CONTEXT_KIND_LIMIT);
   const rest = { kinds: others.length, ...others.reduce<ContextLoadRow>(addRows, { count: 0, size: 0, repeats: 0, repeatSize: 0 }) };
   const injected = sorted.slice(0, CONTEXT_KIND_LIMIT).map(({ kind, count, size, repeats, repeatSize }) => ({ kind, count, size, repeats, repeatSize }));
-  return { turns: scan.windows[0].turns, partial: scan.warnings.length > 0, injected, rest, reads: { ...scan.contextLoad.reads }, consecutiveReads: scan.contextLoad.consecutiveReads };
+  return { turns: scan.windows[0].turns, partial: scan.warnings.length > 0, injected, rest, reads: { ...scan.contextLoad.reads }, consecutiveReads: scan.contextLoad.consecutiveReads, toolContext: true };
 }
 
 /** 최근 7일 게시(git_finalize·git_integrate) 결과나 거부를 받은 세션과, 그중 미신뢰 프로젝트 거부가 도착한 세션 수. `partial`은 세션 파일 일부를 읽지 못한 경우다. */
@@ -406,6 +408,7 @@ function parseContextLoad(value: unknown): ContextLoadExport | null {
   if (!reads || reads.size - reads.repeatSize < reads.count - reads.repeats || reads.repeatSize < reads.repeats || !restRow || !isCount(restKinds) || restRow.count < restKinds || (restKinds === 0 && restRow.count > 0)) return null;
   const consecutiveReads = raw.consecutiveReads;
   if (consecutiveReads !== undefined && (!isCount(consecutiveReads) || consecutiveReads > reads.repeats)) return null;
+  if (raw.toolContext !== undefined && raw.toolContext !== true) return null;
   const injected: ContextLoadExport["injected"] = [];
   const kinds = new Set<string>();
   for (const item of raw.injected) {
@@ -415,7 +418,7 @@ function parseContextLoad(value: unknown): ContextLoadExport | null {
     kinds.add(kind);
     injected.push({ kind, ...row });
   }
-  return { turns: raw.turns, partial: raw.partial, injected, rest: { kinds: restKinds, ...restRow }, reads, ...(isCount(consecutiveReads) ? { consecutiveReads } : {}) };
+  return { turns: raw.turns, partial: raw.partial, injected, rest: { kinds: restKinds, ...restRow }, reads, ...(isCount(consecutiveReads) ? { consecutiveReads } : {}), ...(raw.toolContext === true ? { toolContext: true as const } : {}) };
 }
 
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
@@ -1098,6 +1101,17 @@ function loadLine(label: string, row: ContextLoadRow, turns: number, unit: strin
   return `- ${label}: ${group(row.count)}건${per}, ${group(row.size)}${unit}. 그중 반복 ${group(row.repeats)}건, ${group(row.repeatSize)}${unit}`;
 }
 
+/** HANDOFF 「안내 축소와 조건부 블록 실사용」이 한 번 평균 글자 수(기준 1,550자)로 판정하는 안내. 상위 종류에 들지 않아도 따로 보인다. */
+const CONTEXT_KIND_WATCHED = ["edit-lessons"];
+
+function watchedLoadLine(kind: string, load: ContextLoadExport): string {
+  const row = load.injected.find((r) => r.kind === kind);
+  // 도구 결과 뒤 안내를 세지 않은 예전 묶음의 행은 다음 턴 시작 안내만 센 일부라 판정값(평균)으로 보이지 않는다.
+  if (!load.toolContext) return `- \`${kind}\`: 미측정(도구 결과 뒤 안내를 세지 않는 예전 판${row ? `. 다음 턴 시작 안내만 ${group(row.count)}건` : ""})`;
+  if (row) return `- \`${kind}\` 한 번 평균 ${group(Math.round(row.size / row.count))}자(${group(row.count)}건)`;
+  return load.rest.kinds === 0 ? `- \`${kind}\`: 0건` : `- \`${kind}\`: 미측정(종류 목록이 잘린 묶음)`;
+}
+
 /** 출처의 컨텍스트 사용 집계. 묶음에 없으면 0건으로 보이지 않게 미측정이라고 적는다. */
 function contextLoadBlock(source: string, load: ContextLoadExport | undefined): string {
   const head = [
@@ -1115,6 +1129,7 @@ function contextLoadBlock(source: string, load: ContextLoadExport | undefined): 
     `- 같은 경로·범위와 같은 결과의 연속 read: ${load.consecutiveReads === undefined ? "미측정" : `${group(load.consecutiveReads)}건`}`,
     ...load.injected.slice(0, CONTEXT_KIND_SHOWN).map((row) => loadLine(`주입 \`${row.kind}\``, row, load.turns, "자")),
     ...(hiddenKinds ? [loadLine(`그 밖의 주입 ${group(hiddenKinds)}종 합계`, hidden.reduce<ContextLoadRow>(addRows, load.rest), load.turns, "자")] : []),
+    ...CONTEXT_KIND_WATCHED.map((kind) => watchedLoadLine(kind, load)),
     ...(load.injected.length || hiddenKinds ? [] : ["- 주입 메시지 없음"]),
   ].join("\n");
 }

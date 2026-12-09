@@ -224,10 +224,32 @@ export interface FailureExcerpt {
 export type ContextLoadRow = { count: number; size: number; repeats: number; repeatSize: number };
 
 /**
- * 컨텍스트 낭비 후보 집계(비식별 건수와 크기만). `injected`는 `custom_message` 종류별, `reads`는 성공한 read 결과다.
+ * 컨텍스트 낭비 후보 집계(비식별 건수와 크기만). `injected`는 `custom_message` 종류별과 도구 결과 뒤 안내(`developer` 메시지,
+ * 종류는 {@link developerInjections})를 합친 것이고, `reads`는 성공한 read 결과다.
  * read 반복은 같은 세션, 같은 `path` 인자(선택자 포함)에서 직전 압축 뒤 바이트까지 같은 결과를 다시 받은 것이다.
  */
 export type ContextLoad = { injected: Record<string, ContextLoadRow>; reads: ContextLoadRow; consecutiveReads: number };
+
+/**
+ * 도구 결과 뒤 안내(`additionalContext`)는 출처 표시 없이 `developer` 메시지 하나로 이어 붙어 저장된다. 이어진 빈 줄(LF, CRLF,
+ * 공백만 있는 줄 포함)을 한 구분으로 보고 나눈 덩어리의 첫 줄 `[이름] ` 머리로 종류를 가르며, 머리가 없거나 앞과 같은 덩어리는
+ * 원래 구분 글자 그대로 앞 덩어리에 붙인다. 첫 덩어리부터 머리가 없으면 `developer`로 센다. 크기는 원문 글자 수이고 종류가
+ * 바뀌는 자리의 구분과 메시지 앞뒤 끝의 빈 줄만 빠진다.
+ */
+export function developerInjections(text: string): { kind: string; text: string }[] {
+  const out: { kind: string; text: string }[] = [];
+  // 캡처 그룹으로 나눠 짝수 칸은 덩어리, 홀수 칸은 그 앞 구분이다. 구분이 빈 줄 전부를 먹으므로 빈 덩어리는 앞뒤 끝에만 생긴다.
+  const parts = text.split(/(\r?\n(?:[ \t]*\r?\n)+)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const block = parts[i]!;
+    if (block === "") continue;
+    const last = out.at(-1);
+    const tag = /^\[([a-z][a-z0-9-]{0,47})\] /.exec(block)?.[1];
+    if (last && (tag === undefined || tag === last.kind)) last.text += parts[i - 1]! + block;
+    else out.push({ kind: tag ?? "developer", text: block });
+  }
+  return out;
+}
 
 /**
  * 세션 수만 센다. `untrustedSessions`는 `sessions`의 부분집합이다. 백그라운드 게시의 거부는 호출 결과가 아니라 뒤에 오는
@@ -1016,6 +1038,14 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const repeat = injectedSeen.has(key);
           injectedSeen.add(key);
           if (counted && time >= now - 7 * DAY_MS) addLoad((contextLoad.injected[injectionKind(entry.customType)] ??= emptyLoadRow()), textOf(entry.content).length, repeat);
+        }
+        if (entry.type === "message" && entry.message?.role === "developer") {
+          for (const part of developerInjections(textOf(entry.message.content))) {
+            const key = createHash("sha256").update(JSON.stringify(["developer", part.kind, part.text])).digest("base64");
+            const repeat = injectedSeen.has(key);
+            injectedSeen.add(key);
+            if (counted && time >= now - 7 * DAY_MS) addLoad((contextLoad.injected[part.kind] ??= emptyLoadRow()), part.text.length, repeat);
+          }
         }
         // 신뢰 표시 관찰: 게시 결과를 받은 세션과 미신뢰 거부가 도착한 세션을 센다.
         const recentEntry = counted && time >= now - 7 * DAY_MS;
