@@ -60,6 +60,32 @@ test("keeps the model selector visible when a model error leaves no options", ()
   assert.match(html, /title="No available models"/);
 });
 
+test("the send button inserts the suggested next message when the composer is empty", () => {
+  const render = (promptSuggestion: string | undefined, isStreaming: boolean) => renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ChatInput, {
+        onSend() {},
+        onAbort() {},
+        onModelChange() {},
+        isStreaming,
+        promptSuggestion,
+        modelList: [],
+        modelNames: {},
+      }),
+    ),
+  );
+  const sendButton = (html: string) => html.match(/<button class="chat-composer-send"[^>]*>/)?.[0] ?? "";
+
+  const suggested = sendButton(render("run the tests", false));
+  assert.match(suggested, /aria-label="Insert suggestion"/);
+  assert.doesNotMatch(suggested, /disabled/);
+
+  assert.match(sendButton(render(undefined, false)), /disabled/);
+  assert.doesNotMatch(render("run the tests", true), /Insert suggestion/);
+});
+
 test("shows and locks the optimistic model while a switch is pending", () => {
   const html = renderToStaticMarkup(
     React.createElement(

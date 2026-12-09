@@ -478,6 +478,8 @@
  "chat.agentPlaceholder": "Agent 실행 중…",
  "chat.messagePlaceholder": "메시지 입력… / 명령어 · @ 파일",
  "chat.promptSuggestionPlaceholder": "{text}  (Tab으로 넣기)",
+ "chat.promptSuggestionPlaceholderTouch": "{text}  (오른쪽 버튼으로 넣기)",
+ "chat.insertSuggestion": "제안 넣기",
  "chat.steer": "지시",
  "chat.followUp": "후속 메시지",
  "chat.send": "보내기",
