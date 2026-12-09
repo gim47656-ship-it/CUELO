@@ -309,7 +309,7 @@ WSL에서 작업하는 프로젝트에 기존 Windows 사본이 연결되어 있
 
 CUELO는 GitHub 소스와 npm 패키지 [`cuelo`](https://www.npmjs.com/package/cuelo)로 설치합니다. npm의 `omp-web`은 upstream 프로젝트이며 CUELO와 별개입니다. **기존 `omp` CLI만 설치한 PC에도 `omp-web` 없이 CUELO를 추가할 수 있습니다.** 기존 `config.yml`, 계정, 세션을 보존하는 순서는 [대표 설치 경로](./docs/installation.md#대표-경로-omp만-있는-linux-pc)에 있습니다.
 
-> **개발과 검증 환경은 Linux입니다.** 공개 CI는 Linux에서 앱과 하네스를 검사하고, 네이티브 리더는 플랫폼별로 빌드합니다. 네이티브 Windows 서버 설치는 지원하지 않으며 Windows CI와 Windows 릴리스 바이너리를 제공하지 않습니다. Windows 브라우저에서 Linux 서버에 접속하는 사용법과는 별개입니다. macOS는 리더 빌드만 포함하며 전체 앱 동작과 지원은 보장하지 않습니다. 모든 Linux 배포판과 새 OS의 제공자 로그인까지 검증한 것은 아닙니다.
+> **개발과 검증 환경은 Linux입니다.** 공개 CI는 Linux에서 앱과 하네스를 검사합니다. 네이티브 Windows 서버 설치는 지원하지 않으며 Windows CI와 Windows 릴리스 바이너리를 제공하지 않습니다. Windows 브라우저에서 Linux 서버에 접속하는 사용법과는 별개입니다. macOS는 전체 앱 동작과 지원을 보장하지 않습니다. 모든 Linux 배포판과 새 OS의 제공자 로그인까지 검증한 것은 아닙니다.
 
 서버는 **Bun 1.4.4 이상**에서만 실행됩니다(omp SDK가 TypeScript 소스와 `bun:` 내장 모듈을 사용). Node.js 22.19.0 이상도 `install.mjs`와 npm에 필요합니다. Git은 소스 checkout과 Git 작업(worktree·commit 등)에 필요하지만 npm 설치와 기본 대화에는 필요하지 않습니다.
 메모리 패키지가 선언한 선택적 ONNX peer는 `onnxruntime-node:1.21.0`으로 제공합니다. Transformers가 요구하는 별도 버전은 자체 의존성으로 유지하며, 설치 오류를 피하려고 peer 검증을 끄지 않습니다. Mnemopi의 로컬 임베딩은 별도 `fastembed`와 모델을 첫 사용 때 내려받을 수 있습니다.

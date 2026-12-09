@@ -8,7 +8,7 @@
  */
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { readSessionEntries } from "./upkeep-reader";
+import { openSessionIndex, sessionIndexPath, type SessionIndex } from "../session-index";
 
 const DAY_MS = 86_400_000;
 
@@ -64,10 +64,10 @@ async function childDirs(sessionsDir: string, wanted: ReadonlySet<string>): Prom
   return found;
 }
 
-async function readUsages(path: string): Promise<Usage[] | null> {
+async function readUsages(index: SessionIndex, path: string): Promise<Usage[] | null> {
   const out: Usage[] = [];
   try {
-    for await (const entry of readSessionEntries<{ type?: string; timestamp?: string; message?: { role?: string; usage?: { cost?: { total?: unknown } } } }>(path)) {
+    for await (const entry of index.entries<{ type?: string; timestamp?: string; message?: { role?: string; usage?: { cost?: { total?: unknown } } } }>(path)) {
       const usage = entry.message?.usage;
       const time = Date.parse(entry.timestamp ?? "");
       if (entry.type !== "message" || entry.message?.role !== "assistant" || !Number.isFinite(time)) continue;
@@ -120,31 +120,36 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
 
   const byModel = new Map<string, [TaskCostCounts, TaskCostCounts]>();
   const unlinked: [number, number] = [0, 0];
-  for (const list of byFile.values()) {
-    if (!list.some((d) => inWindow(d.time) !== null)) continue;
-    const dir = dirs.get(list[0].sessionId);
-    const usages = dir ? await readUsages(join(dir, `${list[0].agentId}.jsonl`)) : null;
-    for (const [i, d] of list.entries()) {
-      const window = inWindow(d.time);
-      if (window === null) continue;
-      const row = (byModel.get(d.model) ?? byModel.set(d.model, [empty(), empty()]).get(d.model)!)[window];
-      // 하위 세션 파일이 없으면 그 시도의 비용을 알 수 없다. 0원으로 세지 않고 그 모델·기간을 비용 미기록으로 표시한다.
-      if (!usages) {
-        unlinked[window]++;
-        row.missingCost = true;
-      }
-      const end = list[i + 1]?.time ?? Infinity;
-      row.attempts++;
-      const verdict = latestVerdict.get(d.attemptId)?.verdict;
-      if (verdict === "accepted") row.accepted++;
-      else if (verdict === "rework") row.rework++;
-      else if (verdict === "held") row.held++;
-      for (const u of usages ?? []) {
-        if (u.time < d.time || u.time >= end) continue;
-        if (u.cost === null) row.missingCost = true;
-        else row.cost += u.cost;
+  const index = openSessionIndex(sessionIndexPath(agentDir));
+  try {
+    for (const list of byFile.values()) {
+      if (!list.some((d) => inWindow(d.time) !== null)) continue;
+      const dir = dirs.get(list[0].sessionId);
+      const usages = dir ? await readUsages(index, join(dir, `${list[0].agentId}.jsonl`)) : null;
+      for (const [i, d] of list.entries()) {
+        const window = inWindow(d.time);
+        if (window === null) continue;
+        const row = (byModel.get(d.model) ?? byModel.set(d.model, [empty(), empty()]).get(d.model)!)[window];
+        // 하위 세션 파일이 없으면 그 시도의 비용을 알 수 없다. 0원으로 세지 않고 그 모델·기간을 비용 미기록으로 표시한다.
+        if (!usages) {
+          unlinked[window]++;
+          row.missingCost = true;
+        }
+        const end = list[i + 1]?.time ?? Infinity;
+        row.attempts++;
+        const verdict = latestVerdict.get(d.attemptId)?.verdict;
+        if (verdict === "accepted") row.accepted++;
+        else if (verdict === "rework") row.rework++;
+        else if (verdict === "held") row.held++;
+        for (const u of usages ?? []) {
+          if (u.time < d.time || u.time >= end) continue;
+          if (u.cost === null) row.missingCost = true;
+          else row.cost += u.cost;
+        }
       }
     }
+  } finally {
+    index.close();
   }
   return { models: [...byModel].map(([model, windows]) => ({ model, windows })), unlinked };
 }

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classifyChanges, decide, touchesReader, parseRawDiff, pickBaseline, runGit } from "./ci-scope.mjs";
+import { classifyChanges, decide, parseRawDiff, pickBaseline, runGit } from "./ci-scope.mjs";
 
 const H = "Tools/OMP_Global_Config";
 const mod = (...paths) => paths.map((path) => ({ status: "M", path, oldMode: "100644", newMode: "100644" }));
@@ -96,14 +96,6 @@ describe("classifyChanges", () => {
   test("an empty or missing change list is unknown, not docs-only", () => {
     assert.equal(classifyChanges([]).app, true);
     assert.equal(classifyChanges(undefined).app, true);
-  });
-});
-
-describe("touchesReader", () => {
-  const at = (path) => [{ status: "M", path, oldMode: "100644", newMode: "100644" }];
-  test("matches the crate, its builder and the workflow only", () => {
-    for (const p of ["native/upkeep-reader/Cargo.toml", "native/upkeep-reader/src/lib.rs", "bin/prepare-upkeep-reader.js", ".github/workflows/ci.yml"]) assert.equal(touchesReader(at(p)), true, p);
-    for (const p of ["lib/a.ts", "native/other/x.rs", "docs/a.md"]) assert.equal(touchesReader(at(p)), false, p);
   });
 });
 
@@ -219,7 +211,7 @@ function stubApi(baselineSha, jobs = OK_JOBS) {
   };
   return { api, calls };
 }
-const decideIn = (dir, event, api, before) => decide({ event, api, currentRunId: 99, before, git: (args) => run(dir, ...args) });
+const decideIn = (dir, event, api) => decide({ event, api, currentRunId: 99, git: (args) => run(dir, ...args) });
 
 describe("decide against real Git history", () => {
   test("docs and harness-instruction commits since the verified baseline skip the app jobs", async () => {
@@ -229,126 +221,9 @@ describe("decide against real Git history", () => {
     f.write(f.seed, `${H}/agent/prompt-copies/RULES.en.md`, "copy\n");
     const head = f.commit("docs only");
     f.push();
-    const result = await decideIn(f.checkout(head), "push", stubApi(f.base).api, f.base);
+    const result = await decideIn(f.checkout(head), "push", stubApi(f.base).api);
     assert.equal(result.app, false, result.reason);
-    assert.equal(result.reader, false, "a docs-only push skips the macOS reader legs");
     assert.equal(result.baseline, f.base);
-  });
-
-  test("a reader source change sets reader=true, a non-reader code change does not", async () => {
-    const f = fixture();
-    f.write(f.seed, "native/upkeep-reader/src/lib.rs", "// reader\n");
-    const readerHead = f.commit("reader source");
-    f.push();
-    const reader = await decideIn(f.checkout(readerHead), "push", stubApi(f.base).api);
-    assert.equal(reader.reader, true, reader.reason);
-
-    const g = fixture();
-    g.write(g.seed, "lib/a.ts", "export const a = 3;\n");
-    const appHead = g.commit("app code");
-    g.push();
-    const app = await decideIn(g.checkout(appHead), "push", stubApi(g.base).api, g.base);
-    assert.equal(app.app, true);
-    assert.equal(app.reader, false, app.reason);
-  });
-
-  test("a revert after a cancelled reader change still runs the reader (push before..head)", async () => {
-    const f = fixture();
-    f.write(f.seed, "native/upkeep-reader/src/probe.rs", "// b\n");
-    const b = f.commit("reader change, its CI was cancelled");
-    f.push();
-    rmSync(join(f.seed, "native/upkeep-reader/src/probe.rs"));
-    f.write(f.seed, "lib/a.ts", "export const a = 9;\n");
-    const c = f.commit("revert reader change, edit app");
-    f.push();
-    const api = stubApi(f.base).api;
-    const viaBaseline = await decideIn(f.checkout(c), "push", api, f.base);
-    assert.equal(viaBaseline.reader, false, "baseline..head alone cannot see the reader file");
-    const result = await decideIn(f.checkout(c), "push", api, b);
-    assert.equal(result.reader, true, result.reason);
-    for (const before of [undefined, "0".repeat(40), "not-a-sha"]) {
-      assert.equal((await decideIn(f.checkout(c), "push", api, before)).reader, true, String(before));
-    }
-  });
-
-  test("a reader change only in the baseline diff still gives reader=true", async () => {
-    const f = fixture();
-    f.write(f.seed, "native/upkeep-reader/src/probe.rs", "// b\n");
-    const b = f.commit("reader change");
-    f.write(f.seed, "docs/harness.md", "two\n");
-    const h = f.commit("docs only");
-    f.push();
-    const result = await decideIn(f.checkout(h), "push", stubApi(f.base).api, b);
-    assert.equal(result.reader, true, "baseline..head has the reader file; before..head is docs-only");
-  });
-
-  test("an annotated tag as before is not a commit, so reader=true", async () => {
-    const f = fixture();
-    f.write(f.seed, "docs/harness.md", "two\n");
-    const head = f.commit("docs only");
-    run(f.seed, "tag", "-a", "probe", "-m", "probe", f.base);
-    const tag = run(f.seed, "rev-parse", "refs/tags/probe");
-    run(f.seed, "push", "-q", f.origin, "refs/tags/probe");
-    f.push();
-    const result = await decideIn(f.checkout(head), "push", stubApi(f.base).api, tag);
-    assert.equal(result.app, false, result.reason);
-    assert.equal(result.reader, true);
-  });
-
-  test("budget exhaustion in the before lookup keeps app=false", async () => {
-    const f = fixture();
-    f.write(f.seed, "docs/harness.md", "two\n");
-    const head = f.commit("docs only");
-    f.push();
-    const dir = f.checkout(head);
-    const before = "e".repeat(40);
-    const git = (args) => (args.includes(before) ? new Promise(() => {}) : run(dir, ...args));
-    const result = await decide({ event: "push", api: stubApi(f.base).api, currentRunId: 99, before, git, budgetMs: 1500 });
-    assert.equal(result.app, false, result.reason);
-    assert.equal(result.reader, true);
-  });
-
-  test("an unfetchable before keeps app=false and forces reader=true", async () => {
-    const f = fixture();
-    f.write(f.seed, "docs/harness.md", "two\n");
-    const head = f.commit("docs only");
-    f.push();
-    const result = await decideIn(f.checkout(head), "push", stubApi(f.base).api, "f".repeat(40));
-    assert.equal(result.app, false, result.reason);
-    assert.equal(result.reader, true);
-  });
-
-  test("a tree SHA as before is not a commit, so reader=true", async () => {
-    const f = fixture();
-    f.write(f.seed, "docs/harness.md", "two\n");
-    const head = f.commit("docs only");
-    const tree = run(f.seed, "rev-parse", `${f.base}^{tree}`);
-    run(f.seed, "push", "-q", f.origin, `${tree}:refs/tags/test-tree`);
-    f.push();
-    const result = await decideIn(f.checkout(head), "push", stubApi(f.base).api, tree);
-    assert.equal(result.app, false, result.reason);
-    assert.equal(result.reader, true);
-  });
-
-  test("a reader-only revert (app=false, reader=true) is reported for the job condition", async () => {
-    const f = fixture();
-    f.write(f.seed, "native/upkeep-reader/src/probe.rs", "// b\n");
-    const b = f.commit("reader change, CI cancelled");
-    f.push();
-    rmSync(join(f.seed, "native/upkeep-reader/src/probe.rs"));
-    f.write(f.seed, "docs/harness.md", "two\n");
-    const c = f.commit("revert plus docs");
-    f.push();
-    const result = await decideIn(f.checkout(c), "push", stubApi(f.base).api, b);
-    assert.equal(result.app, false, result.reason);
-    assert.equal(result.reader, true);
-  });
-
-  test("non-push events and classifier doubt always run the reader", async () => {
-    const pr = await decide({ event: "pull_request", api: async () => ({}), git: () => "", currentRunId: 1 });
-    assert.equal(pr.reader, true);
-    const doubt = await decide({ event: "push", api: async () => { throw new Error("boom"); }, git: () => "", currentRunId: 1 });
-    assert.equal(doubt.reader, true);
   });
 
   test("a code commit between the baseline and head still runs the app, even when the head commit is docs-only", async () => {
@@ -579,13 +454,9 @@ describe("CLI output", () => {
 
   test("a docs-only push writes app=false with its baseline", async () => {
     const { dir, baseline } = docsOnly();
-    const event = join(mkdtempSync(join(tmpdir(), "ci-scope-event-")), "event.json");
-    roots.push(dirname(event));
-    writeFileSync(event, JSON.stringify({ before: baseline }));
-    const out = await runCli({ cwd: dir, env: { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event, BASELINE: baseline } });
+    const out = await runCli({ cwd: dir, env: { GITHUB_EVENT_NAME: "push", BASELINE: baseline } });
     assert.equal(out.code, 0);
     assert.equal(out.lines.app, "false");
-    assert.equal(out.lines.reader, "false");
     assert.equal(out.lines.baseline, baseline);
   });
 

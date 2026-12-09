@@ -17,7 +17,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { toolNonSuccess, type ToolNonSuccess } from "./tool-outcome";
-import { readSpawnBrief } from "../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
+import { readSpawnBrief } from "./harness-contracts/spawn-brief.mjs";
 import {
   EXPERIMENT_DEFAULT_SESSIONS,
   EXPERIMENT_MAX_SESSIONS,

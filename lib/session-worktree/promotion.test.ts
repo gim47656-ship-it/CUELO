@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createJiti } from "jiti";
-import type { SessionInfo } from "../types";
-import type * as AgentHook from "../../hooks/useAgentSession";
+import type { SessionContext, SessionInfo, SessionTreeNode } from "../types";
+import { useAgentSession } from "../../hooks/useAgentSession";
 
-const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { useAgentSession } = await jiti.import<typeof AgentHook>("../../hooks/useAgentSession.ts");
+interface CreatedPayload { sessionId: string; cwd: string }
+interface BashPayload { success: boolean; data: { output: string; exitCode: number } }
+interface LoadedPayload { sessionId: string; context: Pick<SessionContext, "messages" | "entryIds">; tree: SessionTreeNode[]; leafId: string | null }
+
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
@@ -15,7 +16,7 @@ test("MAIN-2: an automatically moved session retains its requested project durin
     const promoted: SessionInfo[] = [];
     globalThis.fetch = (async (input, init) => {
       const url = String(input);
-      let result: unknown;
+      let result: CreatedPayload | BashPayload | LoadedPayload;
       if (url === "/api/agent/new") result = { sessionId: "created", cwd: effectiveCwd };
       else if (init?.method === "POST") result = { success: true, data: { output: effectiveCwd, exitCode: 0 } };
       else result = { sessionId: "created", context: { messages: [], entryIds: [] }, tree: [], leafId: null };

@@ -6,9 +6,9 @@
 
 - **소스 설치**: checkout 후 `node install.mjs setup`을 실행합니다(아래 절차).
 - **npm 설치**: 패키지명은 [`cuelo`](https://www.npmjs.com/package/cuelo)입니다. production 빌드가 포함되며 설치 때 패키지 자체 SDK를 준비합니다. `cuelo setup`은 빌드를 건너뛰고 준비된 런타임을 검사한 뒤 공개 하네스의 없는 파일만 추가합니다.
-- **개발과 검증 환경**: Linux입니다. 공개 CI는 Linux에서 앱과 하네스를 검사하고 네이티브 리더를 플랫폼별로 빌드합니다. 네이티브 Windows 서버 설치는 지원하지 않으며 Windows CI와 Windows 릴리스 바이너리를 제공하지 않습니다. Windows 브라우저에서 Linux 서버에 접속하는 사용법과는 별개입니다. macOS는 전체 앱 동작과 지원을 보장하지 않습니다. 아래 안내는 Linux 기준이며, 모든 배포판과 새 OS의 제공자 로그인까지 검증한 것은 아닙니다.
+- **개발과 검증 환경**: Linux입니다. 공개 CI는 Linux에서 앱과 하네스를 검사합니다. 네이티브 Windows 서버 설치는 지원하지 않으며 Windows CI와 Windows 릴리스 바이너리를 제공하지 않습니다. Windows 브라우저에서 Linux 서버에 접속하는 사용법과는 별개입니다. macOS는 전체 앱 동작과 지원을 보장하지 않습니다. 아래 안내는 Linux 기준이며, 모든 배포판과 새 OS의 제공자 로그인까지 검증한 것은 아닙니다.
 
-npm 패키지와 공개 릴리스에는 미리 빌드한 네이티브 리더(`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`)가 들어 있어 일반 npm 설치나 공개 릴리스 소스 설치에는 Rust 컴파일러가 필요하지 않습니다. Windows용 파일은 포함하지 않으며, `darwin` 파일이 있다고 macOS 전체 앱 지원을 보장하지는 않습니다. 아직 공개되지 않았거나 직접 수정한 네이티브 소스를 빌드할 때는 로컬 Rust와 Cargo가 필요합니다. 설치기는 컴파일러를 자동으로 내려받지 않으며, 바이너리가 없거나 손상된 경우 설치 오류로 알립니다.
+설치에 Rust 컴파일러나 미리 빌드한 네이티브 바이너리는 필요하지 않습니다. 세션 기록 집계는 Bun에 내장된 SQLite로 만든 색인을 사용하며, 색인 파일(`~/.omp/agent/cuelo-session-index.sqlite`)은 지워도 다음 집계 때 세션 파일에서 다시 만들어집니다.
 
 ## 대표 경로: `omp`만 있는 Linux PC
 

@@ -8,7 +8,7 @@ import {
 } from "../hanse-subagent-client";
 import { isGroupAnchor, type ConversationRenderItem } from "../transcript-plan";
 import { toolNonSuccess } from "../tool-outcome";
-import { readSpawnBrief, readSpawnSteps } from "../../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
+import { readSpawnBrief, readSpawnSteps } from "../harness-contracts/spawn-brief.mjs";
 import type {
   AgentMessage,
   AssistantMessage,

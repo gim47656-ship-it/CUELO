@@ -87,14 +87,11 @@ const mode = isCheck ? ["--check"] : [];
 const commands = [
   [path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"), mode],
   [path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", "apply-notices.mjs"), mode],
-  // An npm package ships its upkeep reader and only checks it; a source checkout gets it before
-  // the build. It runs with the real HOME, where a local cargo keeps its toolchain and registry.
-  [path.join(pkgDir, "bin", "prepare-upkeep-reader.js"), [isSource ? "--ensure" : "--check"], process.env],
 ];
-for (const [script, args, scriptEnv = env] of commands) {
+for (const [script, args] of commands) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: pkgDir,
-    env: scriptEnv,
+    env,
     encoding: "utf8",
     stdio: isCheck ? "pipe" : "inherit",
   });

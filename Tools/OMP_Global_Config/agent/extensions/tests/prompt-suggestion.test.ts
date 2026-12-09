@@ -60,7 +60,14 @@ describe("prompt-suggestion extension", () => {
     expect(h.statuses).not.toContain("늦은 제안");
   });
 
-  test("skips subagents, continuing or aborted runs, and prompts that look like secrets", async () => {
+  test("suggests while the run only waits for background work, since the user can answer then", async () => {
+    const h = harness(async () => "셋 다 해줘");
+    h.user("측정해줘");
+    await h.end("측정 끝. 통합에 무엇을 넣을지 정해 줘.", { willContinue: true, awaitingAsyncWork: true });
+    expect(h.statuses.at(-1)).toBe("셋 다 해줘");
+  });
+
+  test("skips subagents, self-continuing or aborted runs, and prompts that look like secrets", async () => {
     let calls = 0;
     const count = async () => { calls++; return "x"; };
     const sub = harness(count, "sub");

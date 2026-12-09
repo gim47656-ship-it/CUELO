@@ -80,7 +80,7 @@ import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
 import { useCueAnchors, useCueTriggers } from "./chat-window/useCharacterCues";
 import { useTranscriptWindow, type ChatJumpRequest } from "./chat-window/useTranscriptWindow";
 import { useLiveProcessLog } from "./chat-window/useLiveProcessLog";
-import { PROMPT_SUGGESTION_STATUS_KEY } from "../Tools/OMP_Global_Config/agent/extensions/lib/prompt-suggestion-status";
+import { PROMPT_SUGGESTION_STATUS_KEY } from "@/lib/harness-contracts/prompt-suggestion-status";
 
 export { askSubmissionValue, canSubmitAskAnswers, chooseAskOption, initialAskAnswers, typeAskAnswer, type AskAnswers } from "./chat-window/ExtensionDialog";
 export type { ChatJumpRequest } from "./chat-window/useTranscriptWindow";

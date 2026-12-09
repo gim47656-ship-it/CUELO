@@ -8,7 +8,8 @@ import { onSessionLifecycle } from "./lib/session-identity";
 
 /**
  * 다음 프롬프트 제안(2026-12-08 사용자 결정 「자동프롬프트제안같은거 … 키하나눌러서되게」, 같은 날 「대체모델 먼저 쓰게 바꿔줘」로 Terra가 먼저).
- * Main의 턴이 끝나면 사용자가 다음에 보낼 법한 말 한 줄을 받아 확장 상태(PROMPT_SUGGESTION_STATUS_KEY)로 올린다. CUELO 입력창이
+ * Main이 멈추고 사용자의 다음 말을 받을 수 있는 때(턴이 끝났거나, 백그라운드 작업 결과만 기다리며 멈췄을 때. 2026-12-09 사용자 결정
+ * 「턴이안끝나도 사용자 답변기다리는쪽에는 무조건들어가도록」)에 사용자가 다음에 보낼 법한 말 한 줄을 받아 확장 상태(PROMPT_SUGGESTION_STATUS_KEY)로 올린다. CUELO 입력창이
  * 빈 입력창에 흐리게 보이고 Tab이 그 글을 입력창에 넣는다. 보내지는 않는다. 사용자가 새 말을 보내면 지운다.
  * 주 시도는 `modelRoles.promptSuggest`, 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답한다. 두 역할 모두 `agy/<model>`(agy
  * headless 글 전용 실행) 또는 openai-codex나 anthropic의 정확한 selector를 받는다. promptSuggest 줄이 없으면 이 기능은 꺼진다. 실패는 제안 없음으로 끝난다.
@@ -121,7 +122,8 @@ export function createPromptSuggestion(suggest: typeof suggestNext = suggestNext
       if (users.length > RECENT_USER_TURNS) users.shift();
     });
     pi.on("agent_end", (event, ctx) => {
-      if (event.willContinue || ctx.agent.kind !== "main" || users.length === 0) return;
+      // 자동으로 이어지는 멈춤(willContinue만)은 곧 다시 일하므로 건너뛴다. 바깥 작업만 기다리는 멈춤(awaitingAsyncWork)은 사용자가 답할 차례다.
+      if ((event.willContinue && !event.awaitingAsyncWork) || ctx.agent.kind !== "main" || users.length === 0) return;
       const messages = event.messages as Message[];
       if (messages.some((message) => message.role === "assistant" && message.stopReason === "aborted")) return;
       const assistant = [...messages].reverse().map((message) => (message.role === "assistant" ? textOf(message.content).trim() : "")).find(Boolean);

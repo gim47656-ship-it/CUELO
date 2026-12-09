@@ -651,7 +651,7 @@ async function main(args) {
   } finally {
     for (const [name, handler] of handlers) process.removeListener(name, handler);
     if (preparedHarness) rmSync(preparedHarness.scratch, { recursive: true, force: true });
-    console.log("\nCI-only checks not run here: next build, upkeep reader matrix, private-file job.");
+    console.log("\nCI-only checks not run here: next build, private-file job.");
   }
 }
 

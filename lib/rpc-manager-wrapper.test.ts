@@ -1,0 +1,1001 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Settings } from "@oh-my-pi/pi-coding-agent";
+import { spawn } from "node:child_process";
+import { CompactionCancelledError } from "@oh-my-pi/pi-agent-core/compaction";
+import { AsyncJobManager, ASYNC_JOB_MANAGER_SHUTDOWN_REASON } from "@oh-my-pi/pi-coding-agent/async/job-manager";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
+import { GET } from "../app/api/agent/[id]/events/route";
+import type { ExtensionAskDialogQuestion } from "./types";
+import { updateUnansweredQuestions } from "./unanswered-questions";
+import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
+
+type SkillArg = Parameters<typeof buildSkillPromptMessage>[0];
+type SkillInput = Parameters<typeof buildSkillPromptMessage>[1];
+interface SkillMessage {
+  attribution: string;
+  details: { name: string; args: string };
+  content: { text: string }[];
+}
+import type { AgentSessionLike } from "./omp-types";
+import { AgentSessionWrapper, beginGuardedSessionDeletion, resolveForkEntryId, startNewRpcSession } from "./rpc-manager";
+
+/** Unwraps a value the original test dereferenced directly: a missing value fails the test instead of passing silently. */
+function must<T>(value: T | null | undefined, what = "value"): T {
+  if (value === null || value === undefined) throw new Error(`expected ${what} to be present`);
+  return value;
+}
+
+
+type StartedSession = Awaited<ReturnType<typeof startNewRpcSession>>;
+/** Every member optional, nested members included; function members keep their real parameters (checked) while results are the fake's own behaviour. */
+type DeepPartial<T> = T extends (...args: infer A) => unknown
+  ? (...args: A) => unknown
+  : T extends readonly (infer E)[]
+    ? DeepPartial<E>[]
+    : T extends object
+      ? { [K in keyof T]?: DeepPartial<T[K]> | T[K] }
+      : T;
+
+type AgentSessionEvent = Parameters<Parameters<AgentSessionLike["subscribe"]>[0]>[0];
+type PromptOpts = NonNullable<Parameters<AgentSessionLike["prompt"]>[1]>;
+type CompactOpts = NonNullable<Parameters<AgentSessionLike["compact"]>[1]>;
+
+/** The wrapper must hand every prompt an admission callback; the fakes fire it the way the core does. */
+function admit(opts: PromptOpts | undefined): void {
+  assert.ok(opts?.onPromptAdmitted);
+  opts.onPromptAdmitted();
+}
+
+type WrapperEventBus = ConstructorParameters<typeof AgentSessionWrapper>[1];
+
+// The fakes below implement only the members each test exercises.
+function makeEventBus() {
+  return { on: () => () => {} } as DeepPartial<WrapperEventBus> as WrapperEventBus; // the registry only subscribes
+}
+
+/** What a browser client receives for an extension dialog request. */
+interface UiEvent {
+  id: string;
+  method?: string;
+  closed?: boolean;
+  timeout?: number;
+  expiresAt: number;
+  background?: boolean;
+  form: { cards: { name: string }[]; fields: { name: string }[]; hidden?: unknown };
+}
+
+/** The extension UI context the wrapper hands to extensions; the real type marks every dialog optional. */
+interface UiContext {
+  askDialog(questions: unknown, options?: Record<string, unknown>): Promise<unknown>;
+  formDialog(html: string, options?: Record<string, unknown>): Promise<{ timedOut?: boolean } | undefined>;
+  confirm(title: string, message: string): Promise<unknown>;
+  postInboxForm(html: string, name: string, format: (args: { data: unknown }) => unknown): Promise<unknown>;
+}
+
+/** `createExtensionUiContext` is private on the wrapper; the tests drive it the way an extension would. */
+const uiContextOf = (wrapper: AgentSessionWrapper) => wrapper["createExtensionUiContext"]() as UiContext;
+
+const sendReply = async (wrapper: AgentSessionWrapper, command: Record<string, unknown>) =>
+  (await wrapper.send(command)) as Record<string, unknown>;
+interface SubagentCard {
+  status: string;
+  index: number;
+  agent: string;
+  agentSource: string;
+  parentToolCallId: string;
+  assignment: string;
+}
+
+/** `pendingUiRequests` is private on the wrapper; one test inspects the deadline it tracks. */
+const pendingRequestOf = (wrapper: AgentSessionWrapper, id: string) => wrapper["pendingUiRequests"].get(id);
+
+/** The form data object carries no prototype, as the wrapper builds it. */
+const nullPrototype = (values: Record<string, unknown>): Record<string, unknown> =>
+  Object.assign(Object.create(null) as Record<string, unknown>, values);
+
+/** The deadline a pending dialog request tracks; only some request kinds carry one. */
+function expiresAtOf(event: NonNullable<ReturnType<typeof pendingRequestOf>>): unknown {
+  return "expiresAt" in event ? event.expiresAt : undefined;
+}
+
+const getState = (wrapper: AgentSessionWrapper) => sendReply(wrapper, { type: "get_state" });
+
+// asyncJobManager is a core member outside the AgentSessionLike contract.
+function makeInner(overrides: DeepPartial<AgentSessionLike> & { asyncJobManager?: unknown } = {}): AgentSessionLike & { isCompacting: boolean } {
+  return Object.assign({
+    sessionId: "old-session",
+    sessionFile: "/tmp/cuelo-old-session.jsonl",
+    isStreaming: false,
+    isCompacting: false,
+    isBashRunning: false,
+    autoCompactionEnabled: true,
+    autoRetryEnabled: true,
+    configuredThinkingLevel: () => undefined,
+    model: undefined,
+    agent: { state: {} },
+    extensionRunner: undefined,
+    queuedMessageCount: 0,
+    getContextUsage: () => undefined,
+    getQueuedMessages: () => ({ steering: [], followUp: [] }),
+    getTodoPhases: () => [],
+    isFastModeEnabled: () => false,
+    isFastModeActive: () => false,
+    abort: async () => {},
+    abortBash: () => {},
+    dispose: async () => {},
+  }, overrides) as unknown as AgentSessionLike & { isCompacting: boolean };
+}
+
+test("clear_queue preserves queued steering images for composer recall", async () => {
+  const image = { type: "image", data: "AQID", mimeType: "image/png" };
+  const restored = {
+    steering: [{ text: "inspect this", images: [image] }],
+    followUp: [{ text: "then continue" }],
+  };
+  const wrapper = new AgentSessionWrapper(
+    makeInner({ clearQueue: () => restored }),
+    makeEventBus(),
+  );
+
+  assert.deepEqual(await wrapper.send({ type: "clear_queue" }), restored);
+});
+
+test("web MCP reauthentication stays consumed without touching credentials or starting a prompt", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "cuelo-web-reauth-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, ".mcp.json"), JSON.stringify({
+    mcpServers: { "cuelo-reauth-refusal-fixture": { type: "http", url: "http://127.0.0.1:9/mcp" } },
+  }));
+  let credentialReads = 0;
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionManager: { getCwd: () => cwd },
+    settings: Settings.isolated({ "mcp.enableProjectConfig": true }),
+    modelRegistry: {
+      get authStorage(): never {
+        credentialReads += 1;
+        throw new Error("The web client must not enter the OAuth flow");
+      },
+    },
+  }), makeEventBus());
+  t.after(() => wrapper.destroy());
+
+  for (const message of [
+    "/mcp reauth cuelo-reauth-refusal-fixture",
+    "/mcp:REAUTH cuelo-reauth-refusal-fixture",
+  ]) {
+    const result = await sendReply(wrapper, { type: "execute_slash_command", message });
+    assert.equal(result.handled, true);
+    assert.equal(result.prompt, undefined);
+  }
+  for (const message of [
+    " /mcp reauth cuelo-reauth-refusal-fixture",
+    "/MCP reauth cuelo-reauth-refusal-fixture",
+    "\t/mcp reauth cuelo-reauth-refusal-fixture",
+  ]) {
+    const result = await sendReply(wrapper, { type: "execute_slash_command", message });
+    assert.equal(result.prompt, undefined);
+  }
+  assert.equal(credentialReads, 0);
+});
+
+test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {
+  const prompts: { message: unknown; options: unknown }[] = [];
+  const events: string[] = [];
+  const wrapper = new AgentSessionWrapper(
+    makeInner({
+      sessionManager: { getEntries: () => [] },
+      prompt: async (message: unknown, options: unknown) => {
+        prompts.push({ message, options });
+      },
+    }),
+    makeEventBus(),
+  );
+  wrapper.onEvent((event) => events.push(event.type));
+
+  await assert.rejects(
+    wrapper.send({
+      type: "prompt",
+      message: "",
+      images: [{ type: "image", data: "AQI", mimeType: "image/png" }],
+    }),
+    /valid base64 image data/,
+  );
+  assert.equal(prompts.length, 0);
+  assert.equal((await getState(wrapper)).isPromptRunning, false);
+
+  await wrapper.send({ type: "prompt", message: "send this next" });
+  await Promise.resolve();
+
+  assert.deepEqual(prompts, [{
+    message: "send this next",
+    options: { userInitiated: true },
+  }]);
+  assert.equal((await getState(wrapper)).isPromptRunning, false);
+  assert.deepEqual(events.filter((type) => type === "prompt_done"), ["prompt_done"]);
+});
+
+test("dispatches an advertised skill as a user-attributed custom prompt with queued images", async () => {
+  const calls: [string, ...unknown[]][] = [];
+  const userSkillBuilds: string[] = [];
+  const image = { type: "image", data: "AQID", mimeType: "image/png" };
+  const skillFile = new URL("./fixtures/slash-skill/SKILL.md", import.meta.url);
+  let dispatched = undefined as (() => void) | undefined;
+  const dispatchedPromise = new Promise<void>((resolve) => { dispatched = resolve; });
+  const wrapper = new AgentSessionWrapper(
+    makeInner({
+      sessionManager: { getEntries: () => [] },
+      skillsSettings: { enableSkillCommands: true },
+      skills: [{
+        name: "slash-fixture",
+        description: "Focused test skill",
+        filePath: fileURLToPath(skillFile),
+        baseDir: fileURLToPath(new URL("./fixtures/slash-skill/", import.meta.url)),
+      }],
+      // The session's own builder authorizes model tags in the arguments (18.13.0); the fake delegates to the core renderer and counts the call.
+      buildUserSkillPrompt: async (skill: SkillArg, input: SkillInput) => { userSkillBuilds.push(skill.name); return buildSkillPromptMessage(skill, input, "user"); },
+      prompt: async (...args: unknown[]) => { calls.push(["plain", ...args]); },
+      promptCustomMessage: async (message: unknown, options: unknown) => {
+        calls.push(["skill", message, options]);
+        must(dispatched)();
+        return true;
+      },
+    }),
+    makeEventBus(),
+  );
+  await wrapper.send({
+    type: "prompt",
+    message: "/skill:slash-fixture verify",
+    images: [image],
+    streamingBehavior: "steer",
+  });
+  await dispatchedPromise;
+  assert.equal(calls.length, 1);
+  assert.deepEqual(userSkillBuilds, ["slash-fixture"]);
+  const [, message, options] = calls[0] as [string, SkillMessage, unknown];
+  assert.equal(message.attribution, "user");
+  assert.equal(message.details.name, "slash-fixture");
+  assert.equal(message.details.args, "verify");
+  assert.match(message.content[0].text, /Inspect the supplied argument and attached image together/);
+  assert.deepEqual(message.content[1], image);
+  assert.deepEqual(options, { streamingBehavior: "steer", queueChipText: "/skill:slash-fixture verify" });
+});
+
+test("aborting an extension ask closes only its browser request and leaves the session running", async () => {
+  let sessionAborts = 0;
+  const wrapper = new AgentSessionWrapper(
+    makeInner({
+      abort: async () => {
+        sessionAborts += 1;
+      },
+    }),
+    makeEventBus(),
+  );
+  const events: UiEvent[] = [];
+  wrapper.onEvent((event) => events.push(event as unknown as UiEvent));
+  const context = uiContextOf(wrapper);
+  const firstAbort = new AbortController();
+  const secondAbort = new AbortController();
+  const questions = [{
+    id: "direction",
+    question: "Continue?",
+    options: [{ label: "Continue" }],
+  }];
+
+  const first = context.askDialog(questions, { signal: firstAbort.signal });
+  const second = context.askDialog(questions, { signal: secondAbort.signal });
+  const [firstRequest, secondRequest] = events;
+  assert.equal(firstRequest.method, "ask");
+  assert.equal(secondRequest.method, "ask");
+  assert.notEqual(firstRequest.id, secondRequest.id);
+
+  firstAbort.abort();
+  assert.equal(await first, undefined);
+  assert.deepEqual(events[2], { ...firstRequest, closed: true });
+  assert.equal(events[2].id, firstRequest.id);
+  assert.notEqual(events[2].id, secondRequest.id);
+  assert.equal(sessionAborts, 0);
+
+  const replayed: UiEvent[] = [];
+  wrapper.onEvent((event) => replayed.push(event as unknown as UiEvent));
+  assert.deepEqual(replayed, [secondRequest]);
+
+  secondAbort.abort();
+  assert.equal(await second, undefined);
+});
+
+test("an accepted ask closes by ID on both streams and reconnect only replays the newest pending dialog", async (t) => {
+  const id = "ask-sync-fixture";
+  const wrapper = new AgentSessionWrapper(makeInner({ sessionId: id }), makeEventBus());
+  const previous = globalThis.__ompSessions;
+  globalThis.__ompSessions = new Map([[id, wrapper]]);
+  t.after(() => {
+    wrapper.destroy();
+    globalThis.__ompSessions = previous;
+  });
+  const open = async () => {
+    const abort = new AbortController();
+    t.after(() => abort.abort());
+    const response = await GET(new Request(`http://localhost/api/agent/${id}/events`, {
+      headers: { host: "localhost" },
+      signal: abort.signal,
+    }), { params: Promise.resolve({ id }) });
+    assert.equal(response.status, 200);
+    const body = response.body;
+    assert.ok(body);
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    return {
+      next: async (): Promise<UiEvent> => JSON.parse(decoder.decode((await reader.read()).value).slice(6)),
+      close: () => abort.abort(),
+    };
+  };
+  const home = await open();
+  const phone = await open();
+  const snapshot = (...pendingExtensionUiIds: string[]): { type: "connected"; sessionId: string; pendingExtensionUiIds: string[] } => ({ type: "connected", sessionId: id, pendingExtensionUiIds });
+  assert.deepEqual(await home.next(), snapshot());
+  assert.deepEqual(await phone.next(), snapshot());
+  const context = uiContextOf(wrapper);
+  const first = context.askDialog(timedQuestions);
+  const second = context.askDialog(timedQuestions);
+  const firstRequest = await phone.next();
+  const secondRequest = await phone.next();
+  assert.deepEqual(await home.next(), firstRequest);
+  assert.deepEqual(await home.next(), secondRequest);
+
+  home.close();
+  const reconnected = await open();
+  assert.deepEqual(await reconnected.next(), snapshot(firstRequest.id, secondRequest.id));
+  assert.deepEqual(await reconnected.next(), { ...secondRequest, replayed: true });
+  const submitted = {
+    kind: "submit",
+    results: [{ id: timedQuestions[0].id, customInput: "private answer" }],
+  };
+  const command = { type: "extension_ui_response", id: firstRequest.id, value: JSON.stringify(submitted) };
+
+  await wrapper.send(command);
+  assert.deepEqual(await first, submitted);
+  const closed = { type: "extension_ui_closed", id: firstRequest.id };
+  assert.deepEqual(await phone.next(), closed);
+  assert.deepEqual(await reconnected.next(), closed);
+  reconnected.close();
+
+  await wrapper.send(command);
+  assert.deepEqual(wrapper.getPendingExtensionUiIds(), [secondRequest.id]);
+  await wrapper.send({ type: command.type, id: secondRequest.id, cancelled: true });
+  assert.equal(await second, undefined);
+  assert.deepEqual(await phone.next(), { type: "extension_ui_closed", id: secondRequest.id });
+  const missedClosure = await open();
+  assert.deepEqual(await missedClosure.next(), snapshot());
+});
+
+const timedQuestions: ExtensionAskDialogQuestion[] = [{
+  id: "storage",
+  question: "Database?",
+  options: [{ label: "SQLite" }, { label: "Postgres" }],
+  recommended: 1,
+}];
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("a timed ask that nobody answers settles with its recommendation and closes the browser request", async () => {
+  const wrapper = new AgentSessionWrapper(makeInner(), makeEventBus());
+  const events: UiEvent[] = [];
+  wrapper.onEvent((event) => events.push(event as unknown as UiEvent));
+  const context = uiContextOf(wrapper);
+
+  const answer = context.askDialog(timedQuestions, { timeout: 40 });
+  const [request] = events;
+  assert.equal(request.timeout, 40);
+  assert.deepEqual(await answer, {
+    kind: "submit",
+    results: [{
+      id: "storage",
+      question: "Database?",
+      options: ["SQLite", "Postgres"],
+      multi: false,
+      selectedOptions: ["Postgres"],
+      timedOut: true,
+    }],
+  });
+  assert.deepEqual(events.at(-1), { ...request, closed: true });
+  const replayed: UiEvent[] = [];
+  wrapper.onEvent((event) => replayed.push(event as unknown as UiEvent));
+  assert.deepEqual(replayed, []);
+
+  // A late browser answer for the closed request is ignored.
+  await wrapper.send({ type: "extension_ui_response", id: request.id, value: "{}" });
+});
+
+test("choosing or typing in a timed ask restarts its wait so the recommendation never overwrites the answer", async () => {
+  const wrapper = new AgentSessionWrapper(makeInner(), makeEventBus());
+  const events: UiEvent[] = [];
+  wrapper.onEvent((event) => events.push(event as unknown as UiEvent));
+  const context = uiContextOf(wrapper);
+
+  let settled = false;
+  // 여유를 150ms 이상 둔다(11-02 공개 CI: 80ms 제한에 50ms+50ms 대기는 느린 러너에서 첫 대기 중 마감이 지나 실패했다).
+  const answer = context.askDialog(timedQuestions, { timeout: 1000 }).then((value) => {
+    settled = true;
+    return value;
+  });
+  const [request] = events;
+  await delay(300);
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: "activity" });
+  await delay(850);
+  assert.equal(settled, false, "the original deadline passed but activity extended it");
+  assert.equal(events.length, 1, "activity does not re-send the request to the browser");
+  const replayed: UiEvent[] = [];
+  wrapper.onEvent((event) => replayed.push(event as unknown as UiEvent));
+  assert.equal(replayed[0].id, request.id);
+  assert.ok(replayed[0].expiresAt > request.expiresAt, "a reconnect replay carries the extended deadline");
+
+  const submitted = { kind: "submit", results: [{ id: "storage", question: "Database?", options: ["SQLite", "Postgres"], multi: false, selectedOptions: ["SQLite"] }] };
+  await wrapper.send({ type: "extension_ui_response", id: request.id, value: JSON.stringify(submitted) });
+  assert.deepEqual(await answer, submitted);
+  await delay(400);
+  assert.equal(events.some((event) => event.closed), false, "the cleared timer never fires after the answer");
+});
+
+test("an ask without a valid recommendation still cancels at its deadline and ignores activity when untimed", async () => {
+  const wrapper = new AgentSessionWrapper(makeInner(), makeEventBus());
+  const events: UiEvent[] = [];
+  wrapper.onEvent((event) => events.push(event as unknown as UiEvent));
+  const context = uiContextOf(wrapper);
+
+  const noRecommendation = [{ ...timedQuestions[0], recommended: undefined }];
+  assert.equal(await context.askDialog(noRecommendation, { timeout: 20 }), undefined);
+  assert.equal(must(events.at(-1)).closed, true);
+
+  const untimed = context.askDialog(timedQuestions, {});
+  const request = events.at(-1);
+  assert.ok(request);
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: "activity" });
+  await wrapper.send({ type: "extension_ui_response", id: request.id, cancelled: true });
+  assert.equal(await untimed, undefined);
+});
+
+const FORM_HTML = `<form>
+<p>Which database?</p>
+<label><input type="radio" name="db" value="sqlite" checked> SQLite</label>
+<label><input type="radio" name="db" value="pg"> Postgres</label>
+<label>Replicas <input type="number" name="replicas" min="1" max="9" value="3" required></label>
+<input type="hidden" name="ticket" value="T-1">
+</form>`;
+const FORM_DEFAULTS = { ticket: "T-1", db: "sqlite", replicas: 3 };
+const FORM_ACTIVITY = "activity:form:";
+
+function makeFormWrapper(archiveDir?: string) {
+  const wrapper = new AgentSessionWrapper(
+    makeInner({ sessionManager: { getCwd: () => process.cwd() } }),
+    makeEventBus(), undefined, undefined, archiveDir,
+  );
+  const events: UiEvent[] = [];
+  wrapper.onEvent((event) => events.push(event as unknown as UiEvent));
+  return { wrapper, events, context: uiContextOf(wrapper) };
+}
+
+const DECK_HTML = `<form><booldeck>
+  <card name="a">How about this one?</card>
+  <card name="b">And this one?</card>
+  <card name="c">The optional example?</card>
+</booldeck></form>`;
+
+test("a web deck sends cards, rejects a mistyped verdict, and forwards explicit yes/no answers", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  await assert.rejects(context.formDialog(DECK_HTML.replace('name="b"', 'name="a"'), {}), /uniquely named cards/);
+  assert.equal(events.length, 0, "a definition rejected by the host is not emitted");
+  const answer = context.formDialog(DECK_HTML, {});
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+  assert.deepEqual(request.form.cards.map(card => card.name), ["a", "b", "c"]);
+  const response = { type: "extension_ui_response", id: request.id };
+  await assert.rejects(wrapper.send({ ...response, value: '{"a":"yes"}' }), /a: wrong value/);
+  assert.deepEqual(wrapper.getPendingExtensionUiIds(), [request.id]);
+  await wrapper.send({ ...response, value: '{"a":true,"b":false,"unknown":true}' });
+  assert.deepEqual(await answer, { data: { a: true, b: false } });
+});
+
+test("an ordered timed-deck snapshot keeps a false verdict and leaves other cards unanswered", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const answer = context.formDialog(DECK_HTML, { timeout: 200 });
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: `${FORM_ACTIVITY}v2:tab:2:{"b":false}` });
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: `${FORM_ACTIVITY}v2:tab:1:{"a":true,"b":true}` });
+  assert.deepEqual(await answer, { data: { b: false }, timedOut: true });
+});
+
+test("ask archive tracks interruptions, timeout, cancellation, dismiss and close but drops accepted answers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cuelo-archive-events-"));
+  try {
+    const wrapper = new AgentSessionWrapper(makeInner({
+      sessionManager: { getCwd: () => dir }, prompt: async (_: unknown, opts?: PromptOpts) => { admit(opts); return true; },
+    }), makeEventBus(), undefined, undefined, dir);
+    const ui = uiContextOf(wrapper);
+    const records = () => updateUnansweredQuestions(undefined, dir);
+    const controller = new AbortController();
+    const skip = ui.formDialog(FORM_HTML, { askToolCallId: "skip", signal: controller.signal, askInterrupted: () => true });
+    while (!wrapper.getPendingExtensionUiIds().length) await delay(1);
+    controller.abort(); await skip;
+    const timeout = await ui.formDialog(FORM_HTML, { askToolCallId: "auto", timeout: 5 });
+    assert.equal(must(timeout).timedOut, true);
+    for (const [name, fields] of [["cancel", { cancelled: true }], ["done", { value: JSON.stringify(FORM_DEFAULTS) }]] as [string, Record<string, unknown>][]) {
+      const form = ui.formDialog(FORM_HTML, { askToolCallId: name });
+      while (!wrapper.getPendingExtensionUiIds().length) await delay(1);
+      await wrapper.send({ type: "extension_ui_response", id: wrapper.getPendingExtensionUiIds()[0], ...fields });
+      await form;
+    }
+    await ui.postInboxForm(FORM_HTML, "dismiss", () => []);
+    await wrapper.send({ type: "extension_ui_response", id: wrapper.getPendingExtensionUiIds()[0], cancelled: true });
+    await ui.postInboxForm(FORM_HTML, "close", () => []);
+    wrapper.destroy("archive-test");
+    assert.deepEqual(records().map(r => [r.toolCallId, r.reason]), [["skip","interrupted"],["auto","timeout"],["cancel","cancelled"],["dismiss","dismissed"],["close","session-closed"]]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("unwritable archive cannot strand a blocking ask or permit duplicate inbox delivery", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cuelo-archive-disk-"));
+  const dir = join(root, "profile"), saved = join(root, "saved");
+  let calls = 0;
+  const wrapper = new AgentSessionWrapper(makeInner({ sessionManager: { getCwd: () => root },
+    prompt: async (_: unknown, opts?: PromptOpts) => { calls++; admit(opts); return true; } }), makeEventBus(), undefined, undefined, dir);
+  try {
+    const ui = uiContextOf(wrapper);
+    const ac = new AbortController();
+    const blocking = ui.formDialog(FORM_HTML, { askToolCallId: "blocked", signal: ac.signal });
+    while (!wrapper.getPendingExtensionUiIds().length) await delay(1);
+    await ui.postInboxForm(FORM_HTML, "background", async () => [{ type: "text", text: "answer" }]);
+    const [, id] = wrapper.getPendingExtensionUiIds();
+    renameSync(dir, saved); writeFileSync(dir, "not a directory");
+    ac.abort(); assert.equal(await blocking, undefined);
+    const cmd = { type: "extension_ui_response", id, value: JSON.stringify(FORM_DEFAULTS) };
+    await wrapper.send(cmd); await wrapper.send(cmd); assert.equal(calls, 1);
+    const another = ui.formDialog(FORM_HTML, { askToolCallId: "disk-down", timeout: 5 });
+    assert.equal(must(await another).timedOut, true);
+    assert.deepEqual(wrapper.getPendingExtensionUiIds(), []);
+    rmSync(dir); renameSync(saved, dir);
+    assert.deepEqual(updateUnansweredQuestions(undefined, dir).map(q => [q.toolCallId, q.reason]), [["blocked","cancelled"]]);
+  } finally { wrapper.destroy("archive-disk-test"); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("inbox forms stay answerable beside blocking dialogs without keeping the model busy", async () => {
+  const prompts: { text: string; options: PromptOpts | undefined }[] = [];
+  const turn = Promise.withResolvers();
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionManager: { getCwd: () => process.cwd() },
+    prompt: (text: string, options?: PromptOpts) => { prompts.push({ text, options }); admit(options); return turn.promise; },
+  }), makeEventBus());
+  const ui = uiContextOf(wrapper);
+  const format = async ({ data }: { data: unknown }) => [{ type: "text", text: JSON.stringify(data) }];
+  await assert.rejects(ui.postInboxForm('<form><label>Approve deployment?<input name="a"></label></form>', "bad", format), /blocking ask/);
+  await assert.rejects(ui.postInboxForm('<form><booldeck><card name="a">Approve deployment?</card></booldeck></form>', "bad-deck", format), /blocking ask/);
+  await ui.postInboxForm(DECK_HTML, "first", format);
+  await ui.postInboxForm(FORM_HTML, "second", format);
+  assert.equal(wrapper.isWaitingForUser(), false);
+  assert.equal(wrapper.isRunning(), false);
+  const blocking = ui.confirm("Confirm", "Approve?");
+  const replay: UiEvent[] = [];
+  wrapper.onEvent(event => replay.push(event as unknown as UiEvent))();
+  assert.deepEqual(replay.map(e => [e.method, !!e.background]), [["form", true], ["form", true], ["confirm", false]]);
+  const response = { type: "extension_ui_response", id: replay[0].id, value: '{"a":true,"b":false}' };
+  await assert.rejects(wrapper.send({ ...response, value: "bad" }), /Invalid answers/);
+  await Promise.all([wrapper.send(response), wrapper.send(response)]);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].text, /first: the user's answer \(not approval\)/);
+  assert.match(prompts[0].text, /\{"a":true,"b":false\}/);
+  assert.equal(must(prompts[0].options).streamingBehavior, "aside");
+  assert.deepEqual(wrapper.getPendingExtensionUiIds(), replay.slice(1).map(e => e.id));
+  await wrapper.send({ type: "extension_ui_response", id: replay[2].id, confirmed: true });
+  assert.equal(await blocking, true);
+  turn.resolve(true);
+});
+
+test("formDialog shows the form as data and resolves the validated answers", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const answer = context.formDialog(FORM_HTML, {});
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+  assert.equal(request.method, "form");
+  assert.equal(request.timeout, undefined);
+  assert.deepEqual(request.form.fields.map((field) => field.name), ["db", "replicas"]);
+  assert.deepEqual(request.form.hidden, [["ticket", "T-1"]]);
+  assert.equal(JSON.stringify(request).includes("<form"), false, "the browser never receives the agent's markup");
+
+  const picked = { db: "pg", replicas: 5, ticket: "ignored" };
+  await wrapper.send({ type: "extension_ui_response", id: request.id, value: JSON.stringify(picked) });
+  assert.deepEqual(await answer, { data: { ticket: "T-1", db: "pg", replicas: 5 } });
+});
+
+test("formDialog refuses answers that break the form's rules and keeps waiting for a valid one", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const answer = context.formDialog(FORM_HTML, {});
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+
+  await assert.rejects(
+    wrapper.send({ type: "extension_ui_response", id: request.id, value: JSON.stringify({ db: "pg", replicas: 42 }) }),
+    /replicas: Must be at most 9/,
+  );
+  await assert.rejects(wrapper.send({ type: "extension_ui_response", id: request.id, value: "not json" }), /Invalid answers/);
+  const replayed: UiEvent[] = [];
+  wrapper.onEvent((event) => replayed.push(event as unknown as UiEvent));
+  assert.equal(replayed[0]?.id, request.id, "the request is still pending");
+  assert.deepEqual(events, [request], "a rejected response broadcasts no closure");
+
+  await wrapper.send({ type: "extension_ui_response", id: request.id, value: JSON.stringify({ db: "sqlite", replicas: 2 }) });
+  assert.deepEqual(await answer, { data: { ticket: "T-1", db: "sqlite", replicas: 2 } });
+  assert.deepEqual(events.at(-1), { type: "extension_ui_closed", id: request.id });
+});
+
+test("cancelling a form resolves undefined, and an aborted signal closes the card", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const cancelled = context.formDialog(FORM_HTML, {});
+  while (events.length === 0) await delay(5);
+  const cancelledRequest = events[0];
+  await wrapper.send({ type: "extension_ui_response", id: cancelledRequest.id, cancelled: true });
+  assert.equal(await cancelled, undefined);
+  assert.deepEqual(events.at(-1), { type: "extension_ui_closed", id: cancelledRequest.id });
+
+  const abort = new AbortController();
+  const aborted = context.formDialog(FORM_HTML, { signal: abort.signal });
+  while (events.length < 3) await delay(5);
+  const abortedRequest = events[2];
+  abort.abort();
+  assert.equal(await aborted, undefined);
+  assert.deepEqual(events.at(-1), { ...abortedRequest, closed: true });
+  const replayed: UiEvent[] = [];
+  wrapper.onEvent((event) => replayed.push(event as unknown as UiEvent));
+  assert.deepEqual(replayed, []);
+
+  const already = new AbortController();
+  already.abort();
+  const before = events.length;
+  assert.equal(await context.formDialog(FORM_HTML, { signal: already.signal }), undefined);
+  assert.equal(events.length, before, "an already-aborted call never shows a card");
+});
+
+test("a timed form submits the latest reported values with timedOut when nobody answers", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const answer = context.formDialog(FORM_HTML, { timeout: 1000 });
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+  assert.equal(request.timeout, 1000);
+
+  await delay(300);
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: FORM_ACTIVITY + JSON.stringify({ db: "pg", replicas: 4 }) });
+  await delay(300);
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: FORM_ACTIVITY + JSON.stringify({ db: "pg", replicas: 6 }) });
+  assert.deepEqual(await answer, { data: { ticket: "T-1", db: "pg", replicas: 6 }, timedOut: true });
+  assert.deepEqual(events.at(-1), { ...request, closed: true });
+});
+
+test("a timed form nobody touched, or whose snapshot breaks the rules, submits the defaults", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const untouched = await context.formDialog(FORM_HTML, { timeout: 30 });
+  assert.deepEqual(untouched, { data: nullPrototype(FORM_DEFAULTS), timedOut: true });
+
+  const invalid = context.formDialog(FORM_HTML, { timeout: 150 });
+  while (events.length < 2) await delay(5);
+  await wrapper.send({ type: "extension_ui_input", id: events[1].id, data: FORM_ACTIVITY + JSON.stringify({ db: "pg", replicas: 99 }) });
+  assert.deepEqual(await invalid, { data: nullPrototype(FORM_DEFAULTS), timedOut: true });
+});
+
+// Ordered activity: `activity:form:v2:<editor>:<seq>:<values JSON>`, one editor id per open card.
+const orderedActivity = (editor: string, seq: number, values: unknown) => `${FORM_ACTIVITY}v2:${editor}:${seq}:${JSON.stringify(values)}`;
+
+test("a timed form keeps the newest edit when an older report from the same card arrives late (#83)", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const answer = context.formDialog(FORM_HTML, { timeout: 600 });
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: orderedActivity("tab-a", 2, { db: "pg", replicas: 6 }) });
+  const acceptedExpiry = expiresAtOf(must(pendingRequestOf(wrapper, request.id)));
+  await delay(50);
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: orderedActivity("tab-a", 1, { db: "pg", replicas: 4 }) });
+  assert.equal(expiresAtOf(must(pendingRequestOf(wrapper, request.id))), acceptedExpiry, "a stale report does not extend the wait");
+  // A report in the old format after an ordered one cannot roll the values back either.
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: FORM_ACTIVITY + JSON.stringify({ db: "sqlite", replicas: 1 }) });
+  assert.deepEqual(await answer, { data: { ticket: "T-1", db: "pg", replicas: 6 }, timedOut: true });
+});
+
+test("a timed form open in two tabs submits the values of the tab edited last", async () => {
+  const { wrapper, events, context } = makeFormWrapper();
+  const answer = context.formDialog(FORM_HTML, { timeout: 600 });
+  while (events.length === 0) await delay(5);
+  const [request] = events;
+
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: orderedActivity("tab-a", 5, { db: "pg", replicas: 6 }) });
+  // A second tab (or the same card after a reload) starts its own count at 1 and still counts as newer.
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: orderedActivity("tab-b", 1, { db: "sqlite", replicas: 2 }) });
+  await wrapper.send({ type: "extension_ui_input", id: request.id, data: orderedActivity("tab-a", 4, { db: "pg", replicas: 8 }) });
+  assert.deepEqual(await answer, { data: { ticket: "T-1", db: "sqlite", replicas: 2 }, timedOut: true });
+});
+
+test("latest-session fork resolution is atomic and preserves explicit tree targets", () => {
+  const branch = [
+    { id: "user-old", type: "message", message: { role: "user" } },
+    { id: "assistant", type: "message", message: { role: "assistant" } },
+    { id: "custom", type: "custom" },
+    { id: "user-latest", type: "message", message: { role: "user" } },
+  ];
+
+  assert.equal(resolveForkEntryId(branch), "user-latest");
+  assert.equal(resolveForkEntryId(branch, "explicit-entry"), "explicit-entry");
+  assert.equal(resolveForkEntryId([{ id: "assistant", type: "message", message: { role: "assistant" } }]), undefined);
+});
+
+test("RPC handoff reports distinct running state and rejects concurrent mutations", async () => {
+  let finishHandoff = undefined as (() => void) | undefined;
+  const inner = makeInner({
+    compact: () => new Promise<never>((_, reject) => {
+      finishHandoff = () => reject(new CompactionCancelledError());
+    }),
+  });
+  const wrapper = new AgentSessionWrapper(inner, makeEventBus());
+  const handoff = wrapper.send({ type: "handoff", customInstructions: "focus" });
+  await Promise.resolve();
+
+  const state = await getState(wrapper);
+  assert.equal(state.isHandoffRunning, true);
+  assert.equal(state.isCompacting, false);
+  await assert.rejects(
+    wrapper.send({ type: "fork" }),
+    /Cannot modify the session while a handoff is in progress/,
+  );
+  await assert.rejects(
+    wrapper.send({ type: "handoff" }),
+    /Cannot modify the session while a handoff is in progress/,
+  );
+
+  must(finishHandoff)();
+  assert.deepEqual(await handoff, { cancelled: true });
+  assert.equal(wrapper.isAlive(), true);
+  wrapper.destroy();
+});
+
+test("get_state reports how long the compaction in flight has run so a reopened tab keeps counting", async () => {
+  let listener = undefined as ((event: AgentSessionEvent) => void) | undefined;
+  // The wrapper still understands compaction_start/compaction_end, which omp's current event type no longer lists.
+  const emitCompaction = (event: { type: "auto_compaction_start" | "compaction_start" | "compaction_end"; reason?: string }) =>
+    must(listener)(event as unknown as AgentSessionEvent);
+  const inner = makeInner({
+    sessionManager: { getEntries: () => [] },
+    subscribe: (fn: (event: AgentSessionEvent) => void) => {
+      listener = fn;
+      return () => {};
+    },
+  });
+  const wrapper = new AgentSessionWrapper(inner, makeEventBus());
+  wrapper.start();
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    emitCompaction({ type: "auto_compaction_start", reason: "threshold" });
+    inner.isCompacting = true;
+    now += 42_000;
+    // A bare compaction_start of the same run must not restart the clock or drop the trigger.
+    emitCompaction({ type: "compaction_start" });
+    now += 3_000;
+    assert.deepEqual((await getState(wrapper)).compaction, { elapsedMs: 45_000, reason: "threshold" });
+
+    emitCompaction({ type: "compaction_end" });
+    inner.isCompacting = false;
+    assert.equal((await getState(wrapper)).compaction, null);
+
+    emitCompaction({ type: "compaction_start" });
+    inner.isCompacting = true;
+    now += 5_000;
+    assert.deepEqual((await getState(wrapper)).compaction, { elapsedMs: 5_000, reason: null });
+  } finally {
+    Date.now = realNow;
+    wrapper.destroy();
+  }
+});
+
+test("RPC handoff compacts in place and keeps the session serving", async () => {
+  let receivedInstructions: string | undefined;
+  const inner = makeInner({
+    compact: async (instructions?: string, options?: CompactOpts) => {
+      assert.equal(must(options).mode, "handoff");
+      receivedInstructions = instructions;
+      return { document: "handoff context" };
+    },
+  });
+  const wrapper = new AgentSessionWrapper(inner, makeEventBus());
+
+  // omp 18 commits the handoff document as this session's compaction entry
+  // instead of minting a replacement, so there is no id to hand back and the
+  // wrapper must survive to keep serving the same session.
+  assert.deepEqual(
+    await wrapper.send({ type: "handoff", customInstructions: "focus exactly here" }),
+    { cancelled: false },
+  );
+
+  assert.equal(receivedInstructions, "focus exactly here");
+  assert.equal(inner.sessionId, "old-session");
+  assert.equal(inner.sessionFile, "/tmp/cuelo-old-session.jsonl");
+  assert.equal(wrapper.isAlive(), true);
+  wrapper.destroy();
+});
+
+test("drain stop cancels a running background task job as a shutdown, waits for its process to exit, and delivers nothing", async () => {
+  const delivered: string[] = [];
+  const manager = new AsyncJobManager({ maxRunningJobs: 4, onJobComplete: async (jobId: string) => { delivered.push(jobId); } });
+  const started = Promise.withResolvers();
+  let childPid = 0;
+  // task child job과 같은 계약: job signal이 abort되면 그 안에서 돌던 프로세스가 끝나야 job이 끝난다.
+  let abortReason: unknown;
+  const jobId = manager.register("task", "ScalpExitBacktest", async ({ signal }) => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    assert.ok(child.pid);
+    childPid = child.pid;
+    const exited = Promise.withResolvers();
+    child.once("exit", exited.resolve);
+    signal.addEventListener("abort", () => { abortReason = signal.reason; child.kill(); }, { once: true });
+    started.resolve();
+    await exited.promise;
+    return "child finished";
+  });
+  await started.promise;
+  const wrapper = new AgentSessionWrapper(makeInner({ asyncJobManager: manager }), makeEventBus());
+
+  assert.equal(await wrapper.stopBackgroundWorkForDrain(5_000), true);
+  assert.equal(must(manager.getJob(jobId)).status, "cancelled");
+  // 이 이유여야 코어 실행기가 task child를 tombstone 없이 park해 재시작 뒤 되살릴 수 있다.
+  assert.equal(abortReason, ASYNC_JOB_MANAGER_SHUTDOWN_REASON);
+  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+  // 취소된 job은 결과를 배달하지 않아 drain된 세션의 턴을 다시 깨우지 않는다.
+  const settle = Promise.withResolvers();
+  setTimeout(settle.resolve, 50);
+  await settle.promise;
+  assert.deepEqual(delivered, []);
+  wrapper.destroy();
+  await manager.dispose({ timeoutMs: 1_000 });
+});
+
+test("drain stop reports a job that ignores cancellation as unsettled within the deadline", async () => {
+  const manager = new AsyncJobManager({ maxRunningJobs: 4 });
+  const stuck = Promise.withResolvers<string>();
+  manager.register("task", "stuck-child", () => stuck.promise);
+  const wrapper = new AgentSessionWrapper(makeInner({ asyncJobManager: manager }), makeEventBus());
+
+  const startedAt = Date.now();
+  assert.equal(await wrapper.stopBackgroundWorkForDrain(200), false);
+  assert.ok(Date.now() - startedAt < 2_000);
+
+  stuck.resolve("late");
+  wrapper.destroy();
+  await manager.dispose({ timeoutMs: 1_000 });
+});
+
+test("get_subagents keeps a parked Maker's card identity when a cold revive wakes it in the same process", async () => {
+  const bus = new EventBus();
+  const wrapper = new AgentSessionWrapper(makeInner(), bus);
+  const listed = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [card] = (await sendReply(wrapper, { type: "get_subagents" })).subagents as SubagentCard[];
+    return card;
+  };
+  const sessionFile = "/tmp/cuelo-old-session/Maker.jsonl";
+  const dispatch = { id: "Maker", index: 2, agent: "maker", agentSource: "bundled", sessionFile, parentToolCallId: "toolu_A" };
+  const title = "TASK_TITLE: 카드 유지 확인\n본문";
+  bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, { ...dispatch, description: "측정", status: "started" });
+  bus.emit(TASK_SUBAGENT_PROGRESS_CHANNEL, { ...dispatch, task: title, assignment: title, progress: { id: "Maker", status: "running" } });
+  bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, { ...dispatch, description: "측정", status: "completed" });
+  // persisted-revive.ts의 wake 턴 프레임: dispatch tool call·index·description 없이 자식 id를 agent로 싣는다.
+  const cold = { id: "Maker", index: 0, agent: "Maker", agentSource: "user", sessionFile };
+  bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, { ...cold, status: "started" });
+  bus.emit(TASK_SUBAGENT_PROGRESS_CHANNEL, { ...cold, task: "이어서 하세요", progress: { id: "Maker", status: "running" } });
+
+  const running = await listed();
+  assert.equal(running.status, "running");
+  assert.deepEqual(
+    [running.index, running.agent, running.agentSource, running.parentToolCallId, running.assignment],
+    [2, "maker", "bundled", "toolu_A", title],
+  );
+
+  bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, { ...cold, status: "completed" });
+  const settled = await listed();
+  assert.equal(settled.status, "completed");
+  assert.deepEqual([settled.index, settled.agent, settled.parentToolCallId], [2, "maker", "toolu_A"]);
+  wrapper.destroy();
+});
+
+test("a resent create request gets the session its first attempt started instead of starting another", async (t) => {
+  const previous = globalThis.__ompNewSessionRequests;
+  t.after(() => { globalThis.__ompNewSessionRequests = previous; });
+  // 서버는 첫 시도로 세션을 만들었지만 클라이언트가 응답을 받지 못한 상황이다.
+  const created = { session: { isAlive: () => true }, realSessionId: "created-before-response-lost" } as unknown as StartedSession;
+  let finishStart = undefined as ((started: StartedSession) => void) | undefined;
+  const starting = new Promise<StartedSession>((resolve) => { finishStart = resolve; });
+  globalThis.__ompNewSessionRequests = new Map([["create-1", { starting, expiresAt: Date.now() + 60_000 }]]);
+  const locksBefore = [...(globalThis.__ompStartLocks?.keys() ?? [])];
+
+  // 첫 시도가 아직 시작 중일 때 온 재전송도, 끝난 뒤 온 재전송도 같은 세션을 받는다.
+  const resentWhileStarting = startNewRpcSession("create-1", "/tmp");
+  must(finishStart)(created);
+  assert.equal(await resentWhileStarting, created);
+  assert.equal(await startNewRpcSession("create-1", "/tmp"), created);
+  assert.deepEqual([...(globalThis.__ompStartLocks?.keys() ?? [])], locksBefore);
+});
+
+// 입력 hook마다 따로 풀 수 있는 gate를 두고, 삭제 예약이 이 래퍼를 찾도록 registry에 올린다.
+function makeGatedInputSession(t: TestContext, sessionId: string) {
+  const prompts: unknown[] = [];
+  const inputs: { text: string; gate: PromiseWithResolvers<unknown> }[] = [];
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionId,
+    sessionManager: { getEntries: () => [] },
+    extensionRunner: {
+      hasHandlers: (event: string) => event === "input",
+      emitInput: (text: string) => {
+        const gate = Promise.withResolvers();
+        inputs.push({ text, gate });
+        return gate.promise;
+      },
+    },
+    prompt: async (message: unknown) => { prompts.push(message); },
+  }), makeEventBus());
+  const previous = globalThis.__ompSessions;
+  globalThis.__ompSessions = new Map([[sessionId, wrapper]]);
+  t.after(() => {
+    wrapper.destroy();
+    globalThis.__ompSessions = previous;
+  });
+  return { wrapper, prompts, inputs };
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("an accepted prompt still in its input hook counts as running, so idle-only deletion cannot take it", async (t) => {
+  const { wrapper, prompts, inputs } = makeGatedInputSession(t, "admitted-session");
+  const consumed = wrapper.send({ type: "prompt", message: "consumed by an extension" });
+  const dispatched = wrapper.send({ type: "prompt", message: "run this" });
+  await settle();
+  assert.equal(inputs.length, 2);
+  assert.equal(wrapper.isRunning(), true);
+  assert.equal(beginGuardedSessionDeletion("admitted-session", { onlyWhenIdle: true }).reserved, false);
+
+  // 겹친 입력 하나가 끝나도 다른 입력이 아직 전처리 중이면 세션은 실행 중이다.
+  inputs[0].gate.resolve({ handled: true });
+  assert.equal(await consumed, null);
+  assert.equal(wrapper.isRunning(), true);
+
+  inputs[1].gate.resolve(undefined);
+  assert.equal(await dispatched, null);
+  await settle();
+  assert.deepEqual(prompts, ["run this"]);
+  assert.equal(wrapper.isRunning(), false);
+});
+
+test("a forced close during the input hook dispatches no late prompt, and every non-dispatch exit releases the admission", async (t) => {
+  const { wrapper, prompts, inputs } = makeGatedInputSession(t, "closing-session");
+  const late = wrapper.send({ type: "prompt", message: "too late" });
+  await settle();
+  const deletion = beginGuardedSessionDeletion("closing-session");
+  assert.equal(deletion.reserved, true);
+  inputs[0].gate.resolve(undefined);
+  await assert.rejects(late, /Session is closing/);
+  deletion.release();
+  assert.equal(wrapper.isRunning(), false);
+
+  const failed = wrapper.send({ type: "prompt", message: "hook fails" });
+  const emptied = wrapper.send({ type: "prompt", message: "hook empties" });
+  await settle();
+  inputs[1].gate.reject(new Error("input hook failed"));
+  inputs[2].gate.resolve({ text: "   " });
+  await assert.rejects(failed, /input hook failed/);
+  assert.equal(await emptied, null);
+  assert.equal(wrapper.isRunning(), false);
+  const idle = beginGuardedSessionDeletion("closing-session", { onlyWhenIdle: true });
+  assert.equal(idle.reserved, true);
+  idle.release();
+  assert.deepEqual(prompts, []);
+});

@@ -19,7 +19,8 @@ import { buildModelErrors, collectModelErrorCounts, modelErrorFrom, utcDay, type
 import { collectPrefixBreaks, type PrefixBreakExport } from "./prefix-breaks";
 import { emptySkillWindow, skillNamesFromPath, type SkillSessionUsage, type SkillWindowUsage } from "./skill-usage";
 import type { UpkeepEvidence } from "./types";
-import { loadUpkeepReader, readSessionEntries } from "./upkeep-reader";
+import { openSessionIndex, sessionIndexPath } from "../session-index";
+import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
 import { emptyFirstPass, emptyPlanHolds, FileSignals, isRealRequest, type FirstPassCounts, type PlanHoldCounts } from "./review-signals";
 import type { DeployCutover } from "./deploy";
 
@@ -69,7 +70,7 @@ type Entry = {
     toolName?: string;
     isError?: boolean;
     details?: FinalizeDetails & { toolCommands?: unknown; exitCode?: number; jobs?: FinalizeDelivery[] };
-    /** 네이티브 리더가 성공한 read 결과에만 싣는 저장 JSON 값의 UTF-8 바이트 수와 지문(본문 대신) */
+    /** 색인이 성공한 read 결과에만 싣는 저장 JSON 값의 UTF-8 바이트 수와 지문(본문 대신) */
     contentBytes?: number;
     contentHash?: string;
   };
@@ -818,9 +819,10 @@ class SessionCostTable {
 
 /**
  * `splitAt`은 고침 표시 시각들이다. 최근 7일 사건을 표시마다 전·후 묶음에도 함께 세어, 파일은 표시 수와 관계없이
- * 한 번만 읽는다.
+ * 한 번만 읽는다. `indexPath`는 세션 색인 파일이다. 주지 않으면 실제 세션 디렉터리는 에이전트 디렉터리의 색인을 쓰고,
+ * 그 밖의 디렉터리(시험·fixture)는 이번 스캔 동안만 메모리 색인을 써서 실제 색인에 쓰지 않는다.
  */
-export async function scanSessions(dir: string, now: number, splitAt: readonly number[] = [], cutovers: readonly DeployCutover[] = [], includeDreaming = false, ranges: readonly { from: number; to: number }[] = []): Promise<ScanResult> {
+export async function scanSessions(dir: string, now: number, splitAt: readonly number[] = [], cutovers: readonly DeployCutover[] = [], includeDreaming = false, ranges: readonly { from: number; to: number }[] = [], indexPath = dir === getSessionsDir(getAgentDir()) ? sessionIndexPath(getAgentDir()) : undefined): Promise<ScanResult> {
   const rangeCounts = ranges.map(() => emptyWindow());
   const windows: [WindowCounts, WindowCounts] = [emptyWindow(), emptyWindow()];
   const splits = new Map<number, SplitCounts>();
@@ -877,8 +879,6 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const finalizeTrust: FinalizeTrust = { sessions: 0, untrustedSessions: 0 };
   const finish = (): Pick<ScanResult, "skills" | "failureExcerpts" | "recoveries" | "contextLoad" | "finalizeTrust"> => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad, finalizeTrust });
 
-  // 바이너리가 없으면 디렉터리·파일 오류 경고로 바꾸지 않고 스캔 전체가 그 오류로 실패한다.
-  loadUpkeepReader();
   let files: SessionFile[];
   try {
     files = await sessionFiles(dir, now - 14 * DAY_MS);
@@ -887,6 +887,9 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     return { windows, recent: splits.get(recentAt)!.after, scannedFiles: 0, warnings, evidence, topSessions: {}, makerResults, splits, ranges: rangeCounts, cwdActivity, ...finish() };
   }
   const dreaming = includeDreaming ? await collectDreaming(files, now) : null;
+  // 파일마다 바뀐 부분만 다시 읽는 세션 색인(경로를 주지 않으면 이번 스캔 동안만 메모리에 둔다).
+  const index = openSessionIndex(indexPath);
+  index.prune();
 
   for (const { path, child: childSession } of files) {
     await yieldEventLoop();
@@ -963,7 +966,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     let lastYield = performance.now();
 
     try {
-      for await (const entry of readSessionEntries<Entry>(path)) {
+      for await (const entry of index.entries<Entry>(path)) {
         if (performance.now() - lastYield >= YIELD_EVERY_MS) {
           await yieldEventLoop();
           lastYield = performance.now();
@@ -1057,10 +1060,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           if (!serialRead || toolNonSuccess(lm)) previousRead = undefined;
         }
         if (lm?.role === "toolResult" && lm.toolName === "read" && !toolNonSuccess(lm)) {
-          // 네이티브 리더는 본문 대신 저장 JSON 값의 바이트 수와 지문을 준다. 줄을 통째로 넘긴 경우(투영 실패)만 본문이 있어
-          // 다시 직렬화한 값으로 잰다(이 경우 바이트 수는 근삿값이고 네이티브 지문과는 맞대지 못한다). 둘 다 없으면 세지 않는다.
-          const raw = typeof lm.contentHash === "string" || lm.content === undefined ? null : JSON.stringify(lm.content);
-          const print = typeof lm.contentHash === "string" ? `h:${lm.contentHash}` : raw === null ? null : `t:${createHash("sha256").update(raw).digest("base64")}`;
+          // 색인은 본문 대신 저장 JSON 값의 바이트 수와 지문을 준다(lib/session-index/project.ts). 내용이 없는 결과는 세지 않는다.
+          const print = typeof lm.contentHash === "string" ? `h:${lm.contentHash}` : null;
           if (print !== null) {
             let repeat = false;
             if (resultPath !== undefined) {
@@ -1070,7 +1071,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               seen.add(print);
             }
             if (recentEntry) {
-              addLoad(contextLoad.reads, raw === null ? Number(lm.contentBytes) || 0 : Buffer.byteLength(raw), repeat);
+              addLoad(contextLoad.reads, Number(lm.contentBytes) || 0, repeat);
               if (repeat && serialRead && previousRead && previousRead.path === resultPath && previousRead.print === print) contextLoad.consecutiveReads++;
             }
           }
@@ -1386,6 +1387,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     if (finalizeSeen || untrustedSeen) finalizeTrust.sessions++;
     if (untrustedSeen) finalizeTrust.untrustedSessions++;
   }
+  index.close();
 
   evidence["slow-gaps"] = slowGaps.sort((a, b) => b.gap - a.gap).slice(0, EVIDENCE_LIMIT).map((x) => x.row);
   // 피할 수 있었던 다시 쓰기를 먼저, 그 안에서 비싼 순으로 보인다(세션 첫 요청은 판정에서 빠진다).

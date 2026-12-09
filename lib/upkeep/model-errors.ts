@@ -3,7 +3,7 @@
  * 거절 0건)과 Codex 공백 스트림 복구 항목(실제 오류 뒤 다음 사람 요청 전 같은 모델 복구나 `model_change`)을 클라우드가
  * PC 기록으로 판정하려고 둔다(2026-11-21 야간: 두 항목이 PC 자료 없이 거듭 미측정으로 남음).
  *
- * 메트릭 리더(native/upkeep-reader)는 `errorMessage`와 `stopReason`을 넘기지 않으므로, 후보 파일의 바이트를 한 번 더 훑어
+ * 세션 색인(lib/session-index)은 `errorMessage`와 `stopReason`을 담지 않으므로, 후보 파일의 바이트를 한 번 더 훑어
  * 오류 문구가 든 파일만 JSON 줄로 읽는다(192MB 합성 트리 115ms). 분모(날짜별 assistant 응답과 그중 Codex 응답)는
  * scanSessions가 같은 창으로 센다. 날짜는 UTC이고 창은 오늘을 포함한 UTC 14일이다.
  */

@@ -1,5 +1,5 @@
 import type { AgentMessage, SubagentSnapshot } from "./types";
-import { readSpawnBrief } from "../Tools/OMP_Global_Config/agent/extensions/lib/spawn-brief.mjs";
+import { readSpawnBrief } from "./harness-contracts/spawn-brief.mjs";
 
 /**
  * 대화창에 자기 목소리로 끼어드는 발화 하나.

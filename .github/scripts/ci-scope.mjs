@@ -19,7 +19,7 @@
 // app tree identical to the verified baseline, so the release workflow's "CI succeeded"
 // trust still points at a verified build.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const APP_JOBS = ["Verify build (Linux)"];
@@ -58,15 +58,6 @@ export function parseRawDiff(output) {
     changes.push({ oldMode: meta[1], newMode: meta[2], status: meta[3], path: parts[i + 1] });
   }
   return changes;
-}
-
-// Everything the `upkeep-reader` job builds: the crate, its builder and the workflow itself.
-// A push that changes none of these skips the two macOS legs (queued runners are slow).
-const READER_SOURCES = [/^native\/upkeep-reader\//, /^bin\/prepare-upkeep-reader\.js$/, /^\.github\/workflows\/ci\.yml$/];
-
-/** True when any change touches a path the upkeep reader job builds. */
-export function touchesReader(changes) {
-  return changes.some(({ path }) => READER_SOURCES.some((pattern) => pattern.test(path)));
 }
 
 /** `{app, reason}` for a list of changes. Anything not positively known runs everything. */
@@ -122,9 +113,9 @@ export function runGit(args, cwd, timeoutMs) {
  * Only `push` runs can skip: a pull request runs the PR's own copy of this script, so it is
  * never trusted (the workflow also forces its app jobs, independent of this output).
  */
-export async function decide({ event, api, git, currentRunId, before, runLimit = 20, budgetMs = DEFAULT_BUDGET_MS }) {
+export async function decide({ event, api, git, currentRunId, runLimit = 20, budgetMs = DEFAULT_BUDGET_MS }) {
   try {
-    if (event !== "push") return { app: true, reader: true, reason: `${event || "unknown"} event always runs the full checks` };
+    if (event !== "push") return { app: true, reason: `${event || "unknown"} event always runs the full checks` };
     const deadline = Date.now() + budgetMs;
     const bounded = async (work) => {
       const ms = deadline - Date.now();
@@ -149,7 +140,7 @@ export async function decide({ event, api, git, currentRunId, before, runLimit =
       jobsOf: async (id) => (await callApi(`/actions/runs/${id}/jobs?filter=latest&per_page=100`)).jobs ?? [],
     });
     if (!baseline || !/^[0-9a-f]{40}$/.test(baseline)) {
-      return { app: true, reader: true, reason: "no earlier run with passing app jobs to compare against" };
+      return { app: true, reason: "no earlier run with passing app jobs to compare against" };
     }
     try {
       await callGit(["cat-file", "-e", `${baseline}^{commit}`]);
@@ -158,41 +149,11 @@ export async function decide({ event, api, git, currentRunId, before, runLimit =
       await callGit(["fetch", "--no-tags", "--depth=1", "origin", baseline]);
     }
     const head = (await callGit(["rev-parse", "HEAD"])).trim();
-    if (head === baseline) return { app: true, reader: true, reason: "this revision is its own baseline; rerunning everything" };
+    if (head === baseline) return { app: true, reason: "this revision is its own baseline; rerunning everything" };
     const changes = parseRawDiff(await callGit(["diff", "--raw", "--abbrev=40", "--no-renames", "--no-ext-diff", "-z", baseline, "HEAD"]));
-    // The baseline diff can miss a reader change the push itself made (a revert after a cancelled
-    // reader commit), so the push's own before..head range counts too. Any doubt means true.
-    let reader = changes.length === 0 || touchesReader(changes);
-    if (!reader) {
-      if (!/^[0-9a-f]{40}$/.test(before ?? "") || /^0+$/.test(before)) {
-        reader = true;
-      } else {
-        // Trouble with the second range, budget exhaustion included, only forces reader=true;
-        // the app decision from the baseline diff stays. `cat-file -t` must say `commit`: `^{commit}`
-        // would also accept an annotated tag, and `git diff` accepts trees.
-        const isCommit = async () => (await callGit(["cat-file", "-t", before])).trim() === "commit";
-        try {
-          let ok;
-          try {
-            ok = await isCommit();
-          } catch {
-            await callGit(["fetch", "--no-tags", "--depth=1", "origin", before]);
-            ok = await isCommit();
-          }
-          if (ok) {
-            const pushed = parseRawDiff(await callGit(["diff", "--raw", "--abbrev=40", "--no-renames", "--no-ext-diff", "-z", before, "HEAD"]));
-            reader = pushed.length === 0 || touchesReader(pushed);
-          } else {
-            reader = true;
-          }
-        } catch {
-          reader = true;
-        }
-      }
-    }
-    return { ...classifyChanges(changes), reader, baseline };
+    return { ...classifyChanges(changes), baseline };
   } catch (error) {
-    return { app: true, reader: true, reason: `classifier error, running everything: ${String(error?.message ?? error).split("\n")[0]}` };
+    return { app: true, reason: `classifier error, running everything: ${String(error?.message ?? error).split("\n")[0]}` };
   }
 }
 
@@ -212,14 +173,6 @@ export function githubApi(env) {
   };
 }
 
-function pushBefore(env) {
-  try {
-    return JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")).before;
-  } catch {
-    return undefined;
-  }
-}
-
 async function main(env = process.env) {
   const budgetMs = Number(env.CI_SCOPE_BUDGET_MS) > 0 ? Number(env.CI_SCOPE_BUDGET_MS) : DEFAULT_BUDGET_MS;
   const result = await decide({
@@ -227,11 +180,10 @@ async function main(env = process.env) {
     api: githubApi(env),
     git: (args, { timeoutMs }) => runGit(args, process.cwd(), timeoutMs),
     currentRunId: env.GITHUB_RUN_ID,
-    before: pushBefore(env),
     budgetMs,
   });
   const reason = result.reason.replace(/\s+/g, " ").slice(0, 300);
-  const lines = [`app=${result.app}`, `reader=${result.reader}`, `reason=${reason}`, ...(result.baseline ? [`baseline=${result.baseline}`] : [])];
+  const lines = [`app=${result.app}`, `reason=${reason}`, ...(result.baseline ? [`baseline=${result.baseline}`] : [])];
   console.log(lines.join("\n"));
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
   if (env.GITHUB_STEP_SUMMARY) {

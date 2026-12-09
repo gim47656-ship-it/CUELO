@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 "use strict";
 
-// Prepares a fresh git worktree of this repository so tests and typechecks run: dependencies, the
-// native upkeep reader and the core patch are not carried by git. lib/session-worktree starts this
+// Prepares a fresh git worktree of this repository so tests and typechecks run: dependencies and
+// the core patch are not carried by git. lib/session-worktree starts this
 // in the background after it creates an automatic worktree (package.json "prepare:worktree").
 // Steps run in order and the first failure stops the run with that step's name and exit code.
 // When CUELO_WORKTREE_PREPARE_STATUS names a file, the state (running|done|failed, step, finish
@@ -18,7 +18,6 @@ const { spawnSync } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const STEPS = [
   { name: "install", command: "bun", args: ["install", "--frozen-lockfile"] },
-  { name: "upkeep-reader", command: process.execPath, args: ["bin/prepare-upkeep-reader.js", "--ensure"] },
   { name: "prepare-source", command: "bun", args: ["run", "prepare:source"] },
 ];
 const statusPath = process.env.CUELO_WORKTREE_PREPARE_STATUS;

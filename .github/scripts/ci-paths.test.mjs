@@ -86,37 +86,3 @@ suite("push path filters", () => {
     }
   });
 });
-
-describe("upkeep-reader macOS gating", () => {
-  const text = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
-  const job = text.slice(text.indexOf("\n  upkeep-reader:"), text.indexOf("\n  harness-linux:"));
-  test("the job-level if never reads the matrix context, which GitHub rejects there", () => {
-    const condition = job.slice(job.indexOf("    if: >-"), job.indexOf("    strategy:"));
-    expect(condition).not.toContain("matrix");
-  });
-  // Evaluates the workflow's own `if` and matrix expressions for a successful public push.
-  const evaluate = (expr, app, reader) => {
-    const js = expr.replace(/\s+/g, " ").replace(/!cancelled\(\)/g, "true").replace(/fromJSON\(/g, "JSON.parse(");
-    const ctx = { github: { repository: "gim47656-ship-it/CUELO", event_name: "push" }, needs: { scope: { result: "success", outputs: { app, reader } } } };
-    return new Function("github", "needs", `return (${js});`)(ctx.github, ctx.needs);
-  };
-  const jobIf = job.slice(job.indexOf("    if: >-") + "    if: >-".length, job.indexOf("    strategy:")).replace(/^\s*#.*$/gm, "");
-  const matrixExpr = /matrix: \$\{\{ (.*) \}\}\n/.exec(job)[1];
-  const targets = (app, reader) => (evaluate(jobIf, app, reader) ? evaluate(matrixExpr, app, reader).include.map((e) => e.target) : []);
-  test("job and matrix per scope outcome: reader change builds all four, app change Linux only, docs nothing", () => {
-    const all = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
-    expect(targets("false", "true")).toEqual(all);
-    expect(targets("false", "false")).toEqual([]);
-    expect(targets("true", "false")).toEqual(["linux-x64", "linux-arm64"]);
-    expect(targets("true", "true")).toEqual(all);
-  });
-  test("the job runs when either app or reader is not false", () => {
-    expect(job).toContain("needs.scope.outputs.app != 'false' || needs.scope.outputs.reader != 'false'");
-  });
-  test("the darwin legs leave the matrix only when scope reports reader=false", () => {
-    const [skipped, full] = job.match(/'(\{"include":.*?\})'/g).map((m) => JSON.parse(m.slice(1, -1)));
-    expect(skipped.include.map((e) => e.target)).toEqual(["linux-x64", "linux-arm64"]);
-    expect(full.include.map((e) => e.target)).toEqual(["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"]);
-    expect(job).toContain("needs.scope.result == 'success' && needs.scope.outputs.reader == 'false'");
-  });
-});

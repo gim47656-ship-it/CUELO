@@ -29,7 +29,7 @@ import { isThinkingCeiling, latestThinkingCeiling, THINKING_CEILING_ENTRY_TYPE }
 import { AgentSessionLike, ExtensionFormDialogResultLike, ExtensionInputResultLike, ExtensionUiContextLike, OmpImageContent } from "../omp-types";
 import { ExtensionAskDialogResult, ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem, SessionContext, SubagentSnapshot } from "../types";
 import { createHeadlessCustomUi, CUSTOM_UI_THEME } from "../custom-ui-terminal";
-import { requiresBlockingAsk } from "../../Tools/OMP_Global_Config/agent/extensions/ask-autoselect-guard";
+import { requiresBlockingAsk } from "../harness-contracts/ask-autoselect-guard";
 import { archiveFormHtml, finishArchivedQuestion, updateUnansweredQuestions, type UnansweredReason } from "../unanswered-questions";
 import { InvalidAskDeckError, parseAskFormActivity, parseAskFormSnapshot, type PreparedAskForm, prepareAskForm, timedOutAskFormData, validateAskFormSubmission } from "../ask-form/server";
 import { ASK_FORM_ACTIVITY_PREFIX } from "../ask-form/types";
