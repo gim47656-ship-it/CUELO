@@ -35,11 +35,11 @@ try {
   assert.equal(cfgTodoReminders.get(settings), true);
   assert.equal(cfgTtsrBuiltinRules.get(settings), false);
   const entries = await labExtensionEntries(managed);
-  const offPlugins = ["scan-nudge", "recheck-hint", "test-weakening-watch", "requirement-carry", "goal-budget-hint",
+  const offPlugins = ["scan-nudge", "recheck-hint", "requirement-carry", "goal-budget-hint",
     "unreaped-jobs", "screen-fast-path"];
   for (const id of offPlugins) assert.ok(!entries.some(entry => entry.id === id), id);
   for (const id of ["goal-lane", "argon-preflight", "errexit-reset", "vm-memory-guard", "todo-language",
-    "tool-recovery-hint", "scratch-dependency-hint"]) {
+    "tool-recovery-hint", "scratch-dependency-hint", "test-weakening-watch"]) {
     assert.ok(entries.some(entry => entry.id === id), id);
   }
   const paths = await discoverSessionExtensionPaths({ additionalExtensionPaths: entries.map(entry => entry.path) }, root, settings);
