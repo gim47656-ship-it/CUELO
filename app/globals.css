@@ -1,28 +1,32 @@
 /* ---------------------------------------------------------------------------
    @seed-design/css is the single source of colour, radius, dimension and type
-   scale for this app. The default (unlayered) SEED build is used, not the
-   experimental Cascade Layers one.
+   scale for this app. The default SEED build is imported into the `seed`
+   cascade layer (not SEED's own experimental layered build).
 
-   Cascade note: Tailwind v4 emits its utilities inside `@layer utilities`, and
-   unlayered author rules always win over layered ones no matter what order the
-   imports are in. So a Tailwind utility cannot override a SEED recipe
-   declaration here; local corrections have to be plain rules (see the domain
-   selectors below) and any real conflict should be judged from computed style,
-   not assumed from import order.
+   Cascade order (lowest to highest): Tailwind theme and preflight (`base`),
+   SEED, Tailwind `components` and `utilities`, then the unlayered app rules in
+   ./styles. `seed` sits above `base` so preflight's element resets (button,
+   input, ...) do not undo SEED recipes, and below `utilities` so a Tailwind
+   utility can override a SEED recipe declaration. Unlayered app rules beat
+   every layer regardless of specificity, so they need no !important against
+   SEED or Tailwind; !important is only for beating inline styles or another
+   app rule. Normal-vs-!important flips inside layers: SEED's own !important
+   (menu content [hidden]) still beats any unlayered !important.
    --------------------------------------------------------------------------- */
-@import "@seed-design/css/base.css";
+@layer theme, base, seed, components, utilities;
+@import "@seed-design/css/base.css" layer(seed);
 /* Recipe CSS is not imported by @seed-design/react itself, so the app loads
    exactly the recipes it consumes: ActionButton, ToggleButton, Menu(+item),
    Tabs, Badge, SegmentedControl, Switch(+mark). Adding a SEED component means adding its recipe here. */
-@import "@seed-design/css/recipes/action-button.css";
-@import "@seed-design/css/recipes/toggle-button.css";
-@import "@seed-design/css/recipes/menu.css";
-@import "@seed-design/css/recipes/menu-item.css";
-@import "@seed-design/css/recipes/tabs.css";
-@import "@seed-design/css/recipes/badge.css";
-@import "@seed-design/css/recipes/segmented-control.css";
-@import "@seed-design/css/recipes/switch.css";
-@import "@seed-design/css/recipes/switchmark.css";
+@import "@seed-design/css/recipes/action-button.css" layer(seed);
+@import "@seed-design/css/recipes/toggle-button.css" layer(seed);
+@import "@seed-design/css/recipes/menu.css" layer(seed);
+@import "@seed-design/css/recipes/menu-item.css" layer(seed);
+@import "@seed-design/css/recipes/tabs.css" layer(seed);
+@import "@seed-design/css/recipes/badge.css" layer(seed);
+@import "@seed-design/css/recipes/segmented-control.css" layer(seed);
+@import "@seed-design/css/recipes/switch.css" layer(seed);
+@import "@seed-design/css/recipes/switchmark.css" layer(seed);
 @import "tailwindcss" source("../");
 @import "@seed-design/tailwind4-theme";
 

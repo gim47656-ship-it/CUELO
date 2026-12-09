@@ -390,12 +390,12 @@
 }
 
 .sidebar-overlay-backdrop.sidebar-mobile-pending {
-  opacity: 0 !important;
-  pointer-events: none !important;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .sidebar-container {
-  position: fixed !important;
+  position: fixed;
   z-index: 200;
   inset-block: 0 calc(var(--omp-dock-h, 204px) + env(safe-area-inset-bottom));
   inset-inline-start: env(safe-area-inset-left);

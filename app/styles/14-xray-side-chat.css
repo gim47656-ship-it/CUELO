@@ -430,7 +430,7 @@ section[aria-label="Subagent 기록"] .subagent-task-line {
   }
 
   .sidebar-container {
-    position: relative !important;
+    position: relative;
     z-index: auto;
     inset: auto;
     block-size: 100%;
@@ -516,7 +516,7 @@ section[aria-label="Subagent 기록"] .subagent-task-line {
     }
 
     .sidebar-container {
-      position: relative !important;
+      position: relative;
       inset: auto;
       block-size: 100%;
       transform: none !important;
@@ -550,7 +550,7 @@ section[aria-label="Subagent 기록"] .subagent-task-line {
 
 @media (max-width: 640px) {
   .chat-stats-center {
-    display: none !important;
+    display: none;
   }
   .workspace-session-identity {
     flex-basis: 72px;

@@ -42,7 +42,7 @@
 
 .auxiliary-deck-tabbar .seed-tabs__indicator,
 .resource-view-tabs .seed-tabs__indicator {
-  display: none !important;
+  display: none;
 }
 
 .auxiliary-deck-tabbar .seed-tabs__trigger {
