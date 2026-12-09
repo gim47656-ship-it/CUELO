@@ -220,3 +220,30 @@ test("SIGINT writes finished stages and retries only failed or unfinished select
 		expect(missing.stdout).toMatch(/STATE BLOCKED: Live core is missing;.*\nNEXT none\n$/);
 	} finally { f.close(); }
 }, 15_000);
+
+test("live roundtrip accepts only the notice edits after revert", async () => {
+	const f = fixture();
+	try {
+		const pristine = `cache/${next}/pristine/node_modules/@oh-my-pi`;
+		const live = "cuelo-run/node_modules/@oh-my-pi";
+		const notices = ["orchestrate", "ultrathink", "workflow"].map(topic => `pi-coding-agent/src/prompts/system/${topic}-notice.md`);
+		for (const version of [old, next]) {
+			for (const file of notices) f.put(`cache/${version}/pristine/node_modules/@oh-my-pi/${file}`, "upstream\n");
+		}
+		for (const pkg of packageNames) f.put(`${live}/${pkg}/package.json`, JSON.stringify({ version: next }));
+		f.put(`${live}/pi-coding-agent/src/sdk.ts`, "// sdk");
+		f.put(`${live}/pi-coding-agent/src/memories/index.ts`, readFileSync(join(f.root, pristine, "pi-coding-agent/src/memories/index.ts"), "utf8"));
+		for (const file of notices) f.put(`${live}/${file}`, "upstream\n<!-- notice -->\n");
+		const clean = await f.run("live.json", "roundtrip", "--live-copy");
+		expect(clean.stdout).toMatch(/PASS roundtrip: 3\/3 clean/);
+		expect(clean.code).toBe(0);
+
+		// The fixture patch script reverts nothing, so a leftover core edit must still fail.
+		f.put(`${live}/pi-coding-agent/src/memories/index.ts`, "// memories, patched");
+		const leftover = await f.run("leftover.json", "roundtrip", "--live-copy");
+		expect(leftover.code).toBe(1);
+		expect(leftover.stderr).toContain("roundtrip/live-diff");
+		expect(leftover.stderr).toContain("Expected only the three notice edits from apply-notices.mjs to remain");
+		expect(leftover.stderr).toMatch(/pi-coding-agent\/src\/memories\/index\.ts and .* differ/);
+	} finally { f.close(); }
+}, 15_000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE) || 1));

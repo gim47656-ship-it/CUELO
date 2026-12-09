@@ -270,7 +270,9 @@ class Verification {
 		const env = { ...this.env, LC_ALL: "C" };
 		const diff = await this.run(name, ["diff", "-rq", "--exclude=omp-stats", ...(installed ? [`--exclude=${native}`] : []), pristine, work], root, env);
 		if (installed) {
-			const expected = ["src/memories/index.ts", ...["orchestrate", "ultrathink", "workflow"].map(topic => `src/prompts/system/${topic}-notice.md`)]
+			// apply-notices.mjs owns the notice blocks; apply-core-patch.mjs owns every other edit, including
+			// src/memories/index.ts, so --revert restores that file and only the notices may still differ.
+			const expected = ["orchestrate", "ultrathink", "workflow"].map(topic => `src/prompts/system/${topic}-notice.md`)
 				.map(file => `Files ${join(pristine, codingAgent, file)} and ${join(work, codingAgent, file)} differ`).sort();
 			// npm may resolve a dependency below the installed package (Oracle
 			// has a nested yaml); the package tarball cannot contain that tree.
@@ -282,7 +284,7 @@ class Verification {
 			}
 			const actual = logText(diff).trimEnd().split("\n").filter(line => line !== installedDependencies).sort();
 			if (diff.code !== 1 || diff.error || diff.signal || actual.length !== expected.length || actual.some((line, i) => line !== expected[i])) {
-				throw new StageError({ name, outcome: diff, detail: "Expected only the four independent native-runtime and notice edits to remain" });
+				throw new StageError({ name, outcome: diff, detail: "Expected only the three notice edits from apply-notices.mjs to remain" });
 			}
 		} else this.assert(name, diff);
 		await this.checked(`${name}-omp-stats`, ["diff", "-rq", "--exclude=node_modules", join(pristine, "omp-stats"), join(work, "omp-stats")], root, env);
