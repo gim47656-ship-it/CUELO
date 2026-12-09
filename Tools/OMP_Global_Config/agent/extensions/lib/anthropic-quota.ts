@@ -4,10 +4,10 @@ export interface QuotaLimit {
   id: string | null;
   usedFraction: number | null;
   resetsAt: number | null;
-  /** 사이드카가 리셋 시각에서 24시간씩 거꾸로 센 오늘 구간. `usedPct`는 그 구간에서 쓴 양, `quotaPct`는 하루 몫(7d면 100/7%), `slotEnd`는 구간 끝 시각이다.
+  /** 서버가 리셋 시각에서 24시간씩 거꾸로 센 오늘 구간. `usedPct`는 그 구간에서 쓴 양, `quotaPct`는 하루 몫(7d면 100/7%), `slotEnd`는 구간 끝 시각이다.
    * 구간 시작값이 없으면 `quality: "estimate"`이고 `usedPct`는 구간 첫 관측부터 센 최소량, `paceOver`는 창 누적 사용률이 오늘까지의 누적 몫 이상인지다. */
   daySlot: { usedPct: number | null; quotaPct: number | null; slotsLeft: number | null; quality: string | null; slotEnd?: number | null; paceOver?: boolean | null } | null;
-  /** 사이드카 `scope.windowId`(없으면 `window.id`). 예: `5h`, `7d`. */
+  /** `/usage`의 `scope.windowId`(없으면 `window.id`). 예: `5h`, `7d`. */
   windowId: string | null;
   /** 계정의 모든 모델이 함께 쓰는 공유 구간(`scope.shared`). 계열 전용 tier 구간은 false다. */
   shared: boolean;
@@ -23,26 +23,50 @@ export interface QuotaAccount {
 export type QuotaSnapshot =
   | { state: "observed"; observedAt: number; providers: Record<string, QuotaAccount[]> }
   | { state: "unavailable"; observedAt: number; reason: string };
-// 잔량은 참고 정보다. 실측: 사이드카 `/usage` 웜 응답 1-3ms, 콜드 경로가 실행하는
-// `omp usage --json` 0.25-1.3s(4회 실측 1249·246·750·295ms), 사이드카 자체 캐시 60s.
+// 잔량은 참고 정보다. 실측: `/usage` 웜 응답 1-3ms, 콜드 경로가 실행하는
+// `omp usage --json` 0.25-1.3s(4회 실측 1249·246·750·295ms), 서비스 자체 캐시 60s.
 // 이 예산을 넘기면 배치를 더 붙잡지 않고 이번 호출만 unavailable로 두며,
-// 다음 호출은 사이드카 캐시가 채워져 웜으로 답한다.
+// 다음 호출은 서비스 캐시가 채워져 웜으로 답한다.
 const QUOTA_ADVISORY_BUDGET_MS = 2_000;
 const finiteOrNull = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
-/** CUELO usage 사이드카의 `/usage`를 후보 provider만 남겨 요약한다. 실패는 unavailable로 두고 발주를 막지 않는다. */
-export async function readSidecarQuota(providers: string[], signal?: AbortSignal): Promise<QuotaSnapshot> {
+/** CUELO 서버가 자기 프로세스에 걸어 두는 `/usage` 읽기(lib/services/usage-runtime.ts). */
+type InProcessUsageReader = () => Promise<{ status: number; body: string }>;
+
+/** Starts `start` only when `signal` is not aborted yet, and stops waiting for it once `signal` aborts. */
+function untilAborted<T>(start: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  const work = start();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/**
+ * CUELO 사용량 서비스의 `/usage`를 읽는다. CUELO 서버 안(에이전트 세션 확장)에서는 서버가 건 함수를 바로 부르므로
+ * 로그인 비밀번호가 있어도 자격 증명 없이 읽는다. 서버 밖 프로세스는 `PORT`(기본 30141)의 웹 라우트로 묻고,
+ * 비밀번호가 걸린 서버는 401로 답하므로 그때는 unavailable이다.
+ */
+async function readUsageBody(signal: AbortSignal): Promise<{ status: number; body: string }> {
+  const inProcess = (globalThis as { __cueloReadUsage?: InProcessUsageReader }).__cueloReadUsage;
+  if (typeof inProcess === "function") return untilAborted(inProcess, signal);
+  const raw = process.env.PORT ?? "";
+  const port = /^\d{1,5}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535 ? Number(raw) : 30141;
+  const response = await fetch(`http://127.0.0.1:${port}/api/sidecars/resource/usage`, { redirect: "error", signal });
+  return { status: response.status, body: await response.text() };
+}
+
+/** CUELO 사용량 서비스의 `/usage`를 후보 provider만 남겨 요약한다. 실패는 unavailable로 두고 발주를 막지 않는다. */
+export async function readUsageQuota(providers: string[], signal?: AbortSignal): Promise<QuotaSnapshot> {
   const observedAt = Date.now();
-  const port = Number(process.env.OMP_USAGE_PORT || 30142);
   const budget = AbortSignal.timeout(QUOTA_ADVISORY_BUDGET_MS);
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/usage`, {
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, budget]) : budget,
-    });
-    if (!response.ok) return { state: "unavailable", observedAt, reason: `usage sidecar HTTP ${response.status}` };
-    const body = await response.json() as { brokerOk?: boolean; reports?: Record<string, unknown>[] };
-    if (body.brokerOk === false) return { state: "unavailable", observedAt, reason: "usage sidecar brokerOk=false" };
+    const response = await readUsageBody(signal ? AbortSignal.any([signal, budget]) : budget);
+    if (response.status !== 200) return { state: "unavailable", observedAt, reason: `usage HTTP ${response.status}` };
+    const body = JSON.parse(response.body) as { brokerOk?: boolean; reports?: Record<string, unknown>[] };
+    if (body.brokerOk === false) return { state: "unavailable", observedAt, reason: "usage brokerOk=false" };
     const wanted = new Set(providers);
     const byProvider: Record<string, QuotaAccount[]> = Object.fromEntries(providers.map((provider) => [provider, []]));
     for (const report of body.reports ?? []) {
@@ -87,7 +111,7 @@ export async function readSidecarQuota(providers: string[], signal?: AbortSignal
       state: "unavailable",
       observedAt,
       reason: budget.aborted
-        ? `usage sidecar advisory budget 초과 (${QUOTA_ADVISORY_BUDGET_MS}ms)`
+        ? `usage advisory budget 초과 (${QUOTA_ADVISORY_BUDGET_MS}ms)`
         : error instanceof Error ? error.message : String(error),
     };
   }

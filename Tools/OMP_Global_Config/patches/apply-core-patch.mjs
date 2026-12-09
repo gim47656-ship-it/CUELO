@@ -6779,7 +6779,7 @@ import { $env, $envExact, getAgentDir, logger } from "@oh-my-pi/pi-utils";
 	},
 	// --- usage 보고의 저장 행 귀속 (localCredentialId) ---
 	// API 키 계정(opencode-go 등)의 usage 보고에는 email·accountId가 없어 localCredentialId가
-	// 유일한 결합 근거다(CUELO files/usage-server.js matchCredential). 18.3.0 upstream에는 이 필드가
+	// 유일한 결합 근거다(CUELO lib/services/usage-service.mjs matchCredential). 18.3.0 upstream에는 이 필드가
 	// 없다. 옛 판은 fetch 뒤 요청 비밀(access token·해석된 API 키)을 저장 원문과 다시 비교해,
 	// env 이름·`!command` 로 저장한 API 키는 결합되지 않았다. 18.3.0은 수집 단계
 	// (`#collectUsageRequests`, auth/usage.ts:534-615)가 저장 행에서 요청을 직접 만들므로 그 자리에서

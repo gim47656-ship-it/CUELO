@@ -17,7 +17,7 @@ description: After publication: CI, deploy, restart, Windows sync.
   서비스는 `linux/launch.sh`로 돌아온다.
   Windows 프로필 검사는 배포 증거가 아니다.
   완료는 `deploy_verify`에 revision과 세션 cwd를 주어 한 번 확인한다:
-  최신 갱신 로그의 `READY <revision>`, 런처 `matched: true`, `node install.mjs health` 4/4,
+  최신 갱신 로그의 `READY <revision>`, 런처 `matched: true`, `node install.mjs health` 1/1,
   `/api/models?cwd=<세션 cwd>` selector와 해당 프로필 `modelRoles` 일치다. cwd 없이 API를 부르면 403이다.
   런처 조회는 `bash ~/cuelo-run/Tools/CUELO_Setup/linux/launch.sh status`(일치 0, 불일치 3)다. update exit 2와 3은 실패다.
   설정 파일 touch는 실행 중 Settings를 바꾸지 않으므로 프로필만 바꿨어도 지원되는 갱신과 재시작 뒤 역할을 확인한다.

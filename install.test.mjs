@@ -13,6 +13,7 @@ import {
   dropInTreeBunCache,
   portEnv,
   servicePorts,
+  SERVICES,
   copyHarness,
   listHarnessFiles,
   harnessEntries,
@@ -719,25 +720,25 @@ test("start tells an npm install to use `cuelo`, and a source checkout `node ins
   assert.match(packaged, /npm install -g cuelo/);
 });
 
-test("health authenticates only the web service and never leaks the password to sidecars", async () => {
+test("health sends the password to the web service only", async () => {
   const previous = process.env.CUELO_PASSWORD;
   process.env.CUELO_PASSWORD = "health-test-password";
   const expected = `Basic ${Buffer.from("omp:health-test-password").toString("base64")}`;
   const web = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(null, { status: req.headers.get("authorization") === expected ? 200 : 401 }) });
-  const sidecar = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(null, { status: req.headers.has("authorization") ? 400 : 204 }) });
+  const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(null, { status: req.headers.has("authorization") ? 400 : 204 }) });
   try {
     const result = await checkHealth([
       { name: "web", port: web.port, method: "GET", path: "/", expect: 200 },
-      { name: "usage", port: sidecar.port, method: "OPTIONS", path: "/", expect: 204 },
+      { name: "other", port: other.port, method: "OPTIONS", path: "/", expect: 204 },
     ]);
     assert.deepEqual(result.map(({ ok, status }) => ({ ok, status })), [{ ok: true, status: 200 }, { ok: true, status: 204 }]);
   } finally {
     if (previous === undefined) delete process.env.CUELO_PASSWORD; else process.env.CUELO_PASSWORD = previous;
-    web.stop(true); sidecar.stop(true);
+    web.stop(true); other.stop(true);
   }
 });
 
-test("--home moves every profile variable the SDK and sidecars read", () => {
+test("--home moves every profile variable the SDK and the app read", () => {
   const home = path.resolve("fixture-home");
   const profile = resolveProfile(home, { PATH: "p", PI_CODING_AGENT_DIR: "elsewhere" });
   const agentDir = path.join(home, ".omp", "agent");
@@ -745,16 +746,16 @@ test("--home moves every profile variable the SDK and sidecars read", () => {
   assert.deepEqual(profile.env, { PATH: "p", PI_CODING_AGENT_DIR: agentDir, HOME: home, USERPROFILE: home });
 });
 
-test("one port set reaches every service; defaults stay when nothing is named", () => {
+test("the app is the only service: health and start use one port, PORT or the port base", () => {
+  assert.deepEqual(SERVICES.map((service) => service.name), ["web"]);
   const ports = (services) => services.map((service) => service.port);
-  assert.deepEqual(ports(servicePorts(null, {})), [30141, 30142, 30143, 30144]);
-  assert.deepEqual(ports(servicePorts(null, { PORT: "31141", OMP_BTW_PORT: "http://evil:1", OMP_SUBAGENT_PORT: "70000" })), [31141, 30142, 30143, 30144]);
+  assert.deepEqual(ports(servicePorts(null, {})), [30141]);
+  assert.deepEqual(ports(servicePorts(null, { PORT: "31141" })), [31141]);
+  assert.deepEqual(ports(servicePorts(null, { PORT: "http://evil:1" })), [30141]);
   const base = parseArgs(["start", "--port-base", "31141"]).portBase;
-  assert.deepEqual(portEnv(servicePorts(base, { PORT: "1" })), {
-    PORT: "31141", OMP_USAGE_PORT: "31142", OMP_BTW_PORT: "31143", OMP_SUBAGENT_PORT: "31144",
-  });
-  assert.equal(parseArgs(["health", "--port-base", "65532"]).portBase, 65532);
-  for (const bad of ["65533", "0", "abc", "31141.5", "127.0.0.1:31141"]) {
+  assert.deepEqual(portEnv(servicePorts(base, { PORT: "1" })), { PORT: "31141" });
+  assert.equal(parseArgs(["health", "--port-base", "65535"]).portBase, 65535);
+  for (const bad of ["65536", "0", "abc", "31141.5", "127.0.0.1:31141"]) {
     assert.throws(() => parseArgs(["start", "--port-base", bad]), /--port-base takes/);
   }
   assert.throws(() => parseArgs(["setup", "--port-base", "31141"]), /unknown option for setup/);
@@ -770,14 +771,14 @@ test("health reports each service by its own contract and a closed port as a fai
   closed.stop(true);
   try {
     const results = await checkHealth([
-      { name: "usage", port: listening[0].port, method: "OPTIONS", path: "/usage", expect: 204 },
-      { name: "btw", port: listening[1].port, method: "GET", path: "/health", expect: 200 },
-      { name: "subagent", port: closedPort, method: "GET", path: "/health", expect: 200 },
+      { name: "a", port: listening[0].port, method: "OPTIONS", path: "/", expect: 204 },
+      { name: "b", port: listening[1].port, method: "GET", path: "/api/update-maintenance", expect: 200 },
+      { name: "c", port: closedPort, method: "GET", path: "/api/update-maintenance", expect: 200 },
     ], 1000);
     assert.deepEqual(results.map((result) => [result.name, result.ok, result.status]), [
-      ["usage", true, 204],
-      ["btw", false, 500],
-      ["subagent", false, null],
+      ["a", true, 204],
+      ["b", false, 500],
+      ["c", false, null],
     ]);
   } finally {
     for (const server of listening) server.stop(true);

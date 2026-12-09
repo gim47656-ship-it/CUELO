@@ -13,6 +13,8 @@ import * as usage from "./usage-service.mjs";
 
 declare global {
   var __cueloUsageBackground: { stop: () => void } | undefined;
+  /** `/usage` for code running in this process (the agent extensions' quota reader). */
+  var __cueloReadUsage: (() => Promise<{ status: number; body: string }>) | undefined;
 }
 
 async function controlFromRuntime() {
@@ -39,12 +41,25 @@ export function getUsageService(): typeof usage {
 }
 
 /**
- * Start the reset-expiry sweep and the models warmup once per server process. Only
- * instrumentation.ts calls this; the sidecar wrapper no longer starts either job.
+ * Start the reset-expiry sweep and the models warmup once per server process, and let agent
+ * sessions in this process read `/usage` directly. Only instrumentation.ts calls this.
  */
 export function startUsageBackgroundJobs(): void {
+  registerInProcessUsageReader();
   if (globalThis.__cueloUsageBackground) return;
   const service = getUsageService();
-  globalThis.__cueloUsageBackground = service.startExpirySweep(undefined);
+  globalThis.__cueloUsageBackground = service.startExpirySweep();
   void service.warmModels();
+}
+
+/**
+ * Agent sessions run inside this server, and with a login password the web route answers their
+ * anonymous loopback requests with 401. Their quota reader calls this instead: same handler as
+ * GET /api/sidecars/resource/usage, no HTTP and no credential.
+ */
+export function registerInProcessUsageReader(): void {
+  globalThis.__cueloReadUsage = async () => {
+    const result = await getUsageService().handleUsageRequest({ method: "GET", url: new URL("http://127.0.0.1/usage") });
+    return { status: result.status, body: result.body };
+  };
 }

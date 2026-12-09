@@ -1,6 +1,6 @@
 # CUELO 설치와 실행
 
-이 문서는 CUELO 앱, 로컬 사이드카 3개(사용량 `usage`, 사이드채팅 `btw`, Subagent 기록 `subagent`), 공개 하네스의 설치·실행 경계를 설명합니다. `setup`·`start`는 사용자가 직접 명령하거나, 사용자가 업데이트 버튼으로 승인한 갱신에서 서버가 실행합니다. **npm 설치는 패키지의 `postinstall`에서 그 패키지 안의 SDK 패치를 자동으로 준비합니다.** 예약 작업·제공자 로그인은 자동 실행하지 않습니다.
+이 문서는 CUELO 앱(사용량 `usage`, 사이드채팅, Subagent 기록을 같은 프로세스에서 제공)과 공개 하네스의 설치·실행 경계를 설명합니다. `setup`·`start`는 사용자가 직접 명령하거나, 사용자가 업데이트 버튼으로 승인한 갱신에서 서버가 실행합니다. **npm 설치는 패키지의 `postinstall`에서 그 패키지 안의 SDK 패치를 자동으로 준비합니다.** 예약 작업·제공자 로그인은 자동 실행하지 않습니다.
 
 ## 현재 배포 상태
 
@@ -40,13 +40,13 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | 파일·서비스 | 포함/외부/선택 | 설치 뒤 할 일 |
 | --- | --- | --- |
 | `cuelo` 앱(`.next`, `bin/`, `install.mjs`)·고정된 `@oh-my-pi/*` SDK | 앱 파일은 npm 패키지에 포함, SDK는 npm 의존성으로 함께 설치. 소스는 `bun install`·빌드로 생성 | `setup`을 완료하고 `start` 뒤 주소를 엽니다. npm은 해당 패키지의 SDK에 `postinstall` 패치를 적용합니다. |
-| `Tools/CUELO_Setup/files/{usage,btw,subagent}-server.js` | GitHub·npm 모두 포함. `start`가 네 서비스 중 세 사이드카를 함께 시작 | `health`로 네 포트의 응답을 확인합니다. 사이드챗은 모델 인증, 사용량 수치는 계정/SDK 또는 `omp` CLI 경로가 별도로 필요합니다. |
+| `lib/services/{usage,sidechat,subagent-archive}-service.mjs` | GitHub·npm 모두 포함. 앱 서버가 `/api/sidecars/*` 경로로 같은 프로세스 안에서 부릅니다 | 따로 띄울 프로세스는 없습니다. 사이드챗은 모델 인증, 사용량 수치는 계정/SDK 또는 `omp` CLI 경로가 별도로 필요합니다. |
 | `apply-core-patch.mjs`, `apply-notices.mjs`·공개 notices | GitHub·npm 포함. 소스 `setup`은 빌드 전에 적용하고 빌드 뒤 확인, npm `postinstall`은 설치된 패키지 SDK에 적용 | 패치 실패 시 오류를 해결하고 재설치/준비합니다. 독립 설치한 `omp.exe`에는 CUELO의 앱 SDK 패치가 적용되지 않습니다. |
 | 공개 `Tools/OMP_Global_Config/agent/`의 규칙·SOP·확장·도구 | GitHub·npm 포함. `setup`이 없는 파일만 `~/.omp/agent`에 추가 | 기존 프로필에 오래된 동명 파일이 있으면 자동 갱신되지 않습니다. [기존 프로필의 하네스 갱신](#기존-프로필의-하네스-갱신)의 `harness-diff`로 차이를 보고 `harness-update`로 반영합니다. 제공자·역할·Jev 설정은 아래에서 따로 지정합니다. |
 | 개인 `config.yml`·`models.yml`·skills·`agent.db`·세션 | 공개본에 **없음**. `setup`은 빈 프로필의 운영 기본값 `config.yml`만 생성 | 본인 계정으로 로그인하고 본인 모델을 선택합니다. 타인의 프로필·인증·대화는 복사하지 않습니다. |
 | Mnemopi 로컬 임베딩 `fastembed`/모델 | **기능별 외부 첫 사용 다운로드**, npm에 모델 파일을 동봉하지 않음 | 메모리 임베딩을 쓸 PC에서 첫 사용 시 네트워크·다운로드/캐시 공간을 허용합니다. `fastembed`가 없으면 SDK가 Bun으로 별도 런타임 캐시에 설치하고 모델 파일은 내려받습니다. 설치/다운로드 실패를 벡터 검색 성공으로 혼동하지 않습니다. |
 | 큰 음성 처리용 FFmpeg | `ffmpeg-static` 의존성 설치 때 플랫폼 실행 파일 다운로드 | 설치 중 다운로드와 디스크 공간이 필요합니다. 별도 실행 파일로 사용하며 해당 배포물의 GPL-3.0-or-later 라이선스가 적용됩니다. 다운로드·변환 실패는 [음성 첨부 안내](./attachments.md)에서 확인합니다. |
-| Codex live 음성 | **선택**. 외부 브리지/제공자 자격·브라우저 마이크 권한 등 별도 환경이 필요한 기능 | 필요한 경우에만 해당 서비스와 권한을 사용자가 준비합니다. 네 서비스 `health`로 이 연결을 검증하지 않습니다. |
+| Codex live 음성 | **선택**. 외부 브리지/제공자 자격·브라우저 마이크 권한 등 별도 환경이 필요한 기능 | 필요한 경우에만 해당 서비스와 권한을 사용자가 준비합니다. `health`로 이 연결을 검증하지 않습니다. |
 
 Codex live 통화는 버튼으로 끝내거나, “끊어”, “알았어, 끊어봐”, “아니 통화 종료하라고”, “통화 종료해 줘”처럼 종료 요청만 말해 끝낼 수 있습니다. 사용자 발화가 최종 전사로 확정된 뒤 마이크와 연결을 닫습니다. “끊지 마”, “끊어라고 하면…”, “통화 종료가 안 먹네” 같은 말이나 AI의 발화에는 반응하지 않습니다. 이미 에이전트에 맡긴 코딩 작업은 통화 종료로 취소되지 않습니다. 통화 목소리는 설정에서 고르는 Codex 목소리이며 별도 키가 필요 없습니다. 자세한 내용은 [라이브 통화](./live-voice.md)를 확인하세요.
 
@@ -223,22 +223,15 @@ node install.mjs setup --home <dir>
 node install.mjs start
 ```
 
-- 앱(`bin/cuelo.js --no-open --hostname 127.0.0.1`), `usage`, `btw`, `subagent`를 포그라운드로 함께 띄웁니다. 앱 주소는 환경의 `CUELO_HOSTNAME`과 무관하게 기본 `127.0.0.1`입니다. `start --hostname <주소>`를 줄 때만 바뀝니다.
-- 로그는 `[web]`·`[usage]`·`[btw]`·`[subagent]` 접두어를 붙여 출력합니다.
+- 앱(`bin/cuelo.js --no-open --hostname 127.0.0.1`)을 포그라운드로 띄웁니다. 사용량, 사이드채팅, Subagent 기록도 이 프로세스가 제공합니다. 앱 주소는 환경의 `CUELO_HOSTNAME`과 무관하게 기본 `127.0.0.1`입니다. `start --hostname <주소>`를 줄 때만 바뀝니다.
+- 로그는 `[web]` 접두어를 붙여 출력합니다.
 - 브라우저는 자동으로 열지 않습니다. 시작할 때 출력되는 주소(기본 `http://127.0.0.1:30141`)를 직접 엽니다.
-- Ctrl+C를 누르면 네 프로세스를 모두 종료합니다.
+- Ctrl+C를 누르면 앱을 종료합니다.
 - 빌드(`.next/BUILD_ID`)가 없거나 포트가 이미 사용 중이면 시작하지 않고 exit code 1로 끝납니다.
 
-기본 포트는 다음과 같습니다. 세 사이드카는 항상 `127.0.0.1`에서만 listen합니다. 앱도 `--hostname`을 주지 않으면 `127.0.0.1`입니다.
+기본 포트는 30141이고 변수 `PORT`로 바꿀 수 있습니다. 앱은 `--hostname`을 주지 않으면 `127.0.0.1`에서만 listen합니다.
 
-| 서비스 | 포트 | 변수 |
-| --- | --- | --- |
-| 앱 | 30141 | `PORT` |
-| usage | 30142 | `OMP_USAGE_PORT` |
-| btw | 30143 | `OMP_BTW_PORT` |
-| subagent | 30144 | `OMP_SUBAGENT_PORT` |
-
-### 다른 포트 세트로 실행
+### 다른 포트로 실행
 
 이미 CUELO가 기본 포트로 실행 중일 때처럼 다른 포트가 필요하면 시작 포트를 직접 지정합니다.
 
@@ -247,7 +240,7 @@ node install.mjs start --port-base 31141
 node install.mjs health --port-base 31141
 ```
 
-`--port-base n`은 네 서비스를 `n`, `n+1`, `n+2`, `n+3`에 띄우고, 앱의 사이드카 프록시도 같은 포트를 가리키게 합니다. `n`은 1부터 65532까지의 숫자만 받습니다. `--port-base` 없이 위 변수를 직접 설정해도 되고, 둘 다 없으면 기본값을 씁니다. 빈 포트를 자동으로 찾아 주지는 않습니다.
+`--port-base n`은 앱을 `n`에 띄웁니다. `n`은 1부터 65535까지의 숫자만 받습니다. `--port-base` 없이 `PORT`를 직접 설정해도 되고, 둘 다 없으면 기본값을 씁니다. 빈 포트를 자동으로 찾아 주지는 않습니다.
 
 ## 5. 상태 확인 (`health`)
 
@@ -257,16 +250,13 @@ node install.mjs health --port-base 31141
 node install.mjs health
 ```
 
-네 서비스에 요청을 하나씩 보내 응답 여부만 확인합니다. 모델 제공자를 호출하지는 않습니다.
+앱에 요청을 하나 보내 응답 여부만 확인합니다. 모델 제공자를 호출하지는 않습니다.
 
 - 앱: `GET /api/update-maintenance` → 200
-- usage: `OPTIONS /usage` → 204
-- btw: `GET /health` → 200
-- subagent: `GET /health` → 200
 
-모두 응답하면 exit code 0, 하나라도 실패하면 1입니다.
+응답하면 exit code 0, 실패하면 1입니다.
 
-비밀번호 잠금이 켜진 서버(**설정 → 접속 암호**에서 켰거나 `CUELO_PASSWORD`를 지정한 경우)는 앱의 상태 확인 요청에도 비밀번호를 요구합니다. 값이 없거나 틀리면 401을 돌려주어 앱 검사가 실패하고 `health`가 exit code 1로 끝납니다. 사이드카 세 서비스는 영향이 없습니다.
+비밀번호 잠금이 켜진 서버(**설정 → 접속 암호**에서 켰거나 `CUELO_PASSWORD`를 지정한 경우)는 앱의 상태 확인 요청에도 비밀번호를 요구합니다. 값이 없거나 틀리면 401을 돌려주어 앱 검사가 실패하고 `health`가 exit code 1로 끝납니다.
 
 `health`는 앱에 저장된 비밀번호를 읽지 않고, 실행한 셸의 `CUELO_PASSWORD` 값만 사용자 이름 `omp`의 Basic 인증으로 보냅니다. 잠금이 켜진 환경에서는 같은 비밀번호를 환경 변수로 넘겨 실행하세요. 예: `CUELO_PASSWORD='<잠금 비밀번호>' node install.mjs health`(npm 설치는 `CUELO_PASSWORD='<잠금 비밀번호>' cuelo health`).
 

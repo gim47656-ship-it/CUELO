@@ -14,7 +14,7 @@ export interface SidecarTarget {
   origin?: string;
 }
 
-/** Status, headers and body one in-process service produced, as its sidecar would have sent them. */
+/** Status, headers and body one in-process service produced. */
 export interface SidecarServiceResult {
   status: number;
   headers: Record<string, string>;
@@ -26,22 +26,22 @@ export interface SidecarServiceRequest {
   url: URL;
   origin?: string | null;
   contentType?: string | null;
-  /** Request bytes, as the sidecar read them from its socket. */
+  /** Request bytes as received, so the service's own byte limits count them. */
   body?: Iterable<Uint8Array>;
 }
 
 /** The three in-process services the route calls. The route binds them to this server process. */
 export interface SidecarHandlers {
   resource(request: SidecarServiceRequest): Promise<SidecarServiceResult>;
-  /** Answers unexpected resource failures exactly as the usage sidecar did (500 internal). */
+  /** Answers unexpected resource failures as the usage service's 500 internal. */
   resourceInternalError(): SidecarServiceResult;
-  /** `url` carries the target path and the caller's query, as the forwarded request did. */
+  /** `url` carries the target path and the caller's query. */
   sidechat(request: { url: URL; bodyText: string; signal: AbortSignal }): Promise<Response>;
   subagent(request: SidecarServiceRequest): Promise<SidecarServiceResult>;
 }
 
 // The usage service checks that credential and credits mutations carry the app's own loopback
-// origin, as the sidecar did when this route forwarded them. Only the port follows `PORT` (as in
+// origin; this route adds it after its own API guard. Only the port follows `PORT` (as in
 // bin/cuelo-options.js); anything but a plain port number keeps the default.
 function loopbackOrigin(variable: string, fallback: number): string {
   const raw = process.env[variable]?.trim() ?? "";
@@ -192,10 +192,9 @@ function resetOutcomeUnknown(): Response {
 }
 
 /**
- * Serve one `/api/sidecars/<service>/<path>` request with the in-process services. The guards and
- * the response contract are the ones the loopback proxy applied: untrusted 403, unknown route 404,
- * JSON-only bodies (415), the route body limit (413), no body where none is allowed (400), the
- * query passed through, and only cache/content headers returned.
+ * Serve one `/api/sidecars/<service>/<path>` request with the in-process services: untrusted 403,
+ * unknown route 404, JSON-only bodies (415), the route body limit (413), no body where none is
+ * allowed (400), the query passed through, and only cache/content headers returned.
  */
 export async function handleSidecarRequest(
   request: Request,
@@ -208,7 +207,7 @@ export async function handleSidecarRequest(
   }
 
   const target = resolveSidecarTarget(request.method, service, segments);
-  if (!target) return jsonError(404, "Sidecar route not found");
+  if (!target) return jsonError(404, "Route not found");
 
   const isReset = target.service === "resource" && segments[2] === "reset";
   let bodyBytes = new Uint8Array(0);
@@ -239,10 +238,10 @@ export async function handleSidecarRequest(
   const method = request.method.toUpperCase();
   const url = new URL(`${target.path}${new URL(request.url).search}`, "http://127.0.0.1");
   try {
-    // An aborted request never reached a sidecar either: fetch refused to send it.
+    // An aborted request is never dispatched.
     request.signal.throwIfAborted();
     if (target.service === "sidechat") {
-      // Decoded as UTF-8 text, as the side chat sidecar's req.json() did.
+      // Decoded as UTF-8 text; the side chat service parses it as JSON.
       const bodyText = new TextDecoder().decode(bodyBytes);
       const answer = await handlers.sidechat({ url, bodyText, signal: request.signal });
       return new Response(answer.body, { status: answer.status, headers: safeHeaders(answer.headers) });
@@ -250,8 +249,8 @@ export async function handleSidecarRequest(
     if (target.service === "subagent") {
       return serviceResponse(await handlers.subagent({ method, url }));
     }
-    // The usage service gets the request bytes, so its 4 KiB mutation limit counts them as the
-    // sidecar did (a BOM or an invalid byte decodes exactly as there).
+    // The usage service gets the request bytes, so its 4 KiB mutation limit counts them (a BOM or an
+    // invalid byte decodes there).
     return serviceResponse(await handlers.resource({
       method,
       url,
@@ -262,6 +261,6 @@ export async function handleSidecarRequest(
   } catch {
     if (isReset) return resetOutcomeUnknown();
     if (target.service === "resource") return serviceResponse(handlers.resourceInternalError());
-    return jsonError(502, "Sidecar unavailable");
+    return jsonError(502, "Service unavailable");
   }
 }

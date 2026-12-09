@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import characterVoice from "../Tools/OMP_Global_Config/agent/extensions/character-voice";
-import { readSidecarQuota } from "../Tools/OMP_Global_Config/agent/extensions/lib/anthropic-quota";
+import { readUsageQuota } from "../Tools/OMP_Global_Config/agent/extensions/lib/anthropic-quota";
 import { selectNewSessionModel } from "./new-session-model";
 import type { ModelScopeResult } from "./model-scope";
 
@@ -22,32 +22,60 @@ describe("New session model selection", () => {
   });
 
   test("no quota observation can change the start model", () => {
-    // 2026-11-11: the selector no longer reads account usage at all, so nothing a sidecar
+    // 2026-11-11: the selector no longer reads account usage at all, so nothing the usage service
     // reports — over-share, exhausted, disabled or unavailable — moves a fresh session.
     const selected = selectNewSessionModel(scope, fresh);
     expect(selected.model).toBe(opus);
     expect(selected.scopedModels).toEqual([]);
   });
 
-  test("the usage sidecar still parses the reference numbers the panel shows", async () => {
+  test("the quota reader parses the reference numbers the panel shows, in-process first and over the web route otherwise", async () => {
     // Quota display and Maker routing keep reading this adapter; only the model-switch rule is gone.
-    const server = Bun.serve({ port: 0, fetch: () => Response.json({ reports: [9, 11].map((credentialId) => ({
+    const usage = { reports: [9, 11].map((credentialId) => ({
       provider: "anthropic", credentialId,
       limits: [{ id: "anthropic:7d", scope: { windowId: "7d", shared: true },
         daySlot: { usedPct: 15, quotaPct: 14.29, slotsLeft: 7, quality: "exact", paceOver: true } }],
-    })) }) });
-    const previous = process.env.OMP_USAGE_PORT;
-    process.env.OMP_USAGE_PORT = String(server.port);
+    })) };
+    let locked = false;
+    const paths: string[] = [];
+    const server = Bun.serve({ port: 0, fetch: (request) => {
+      paths.push(new URL(request.url).pathname);
+      return locked ? new Response("{}", { status: 401 }) : Response.json(usage);
+    } });
+    const previous = process.env.PORT;
+    const hooks = globalThis as { __cueloReadUsage?: () => Promise<{ status: number; body: string }> };
+    process.env.PORT = String(server.port);
+    const limitsOf = (quota: Awaited<ReturnType<typeof readUsageQuota>>) => (quota.state === "observed"
+      ? quota.providers.anthropic!.map((account) => account.limits[0]!) : [])
+      .map((limit) => [limit.windowId, limit.shared, limit.daySlot?.usedPct, limit.daySlot?.quotaPct,
+        limit.daySlot?.slotsLeft, limit.daySlot?.quality, limit.daySlot?.paceOver]);
+    const expected = [["7d", true, 15, 14.29, 7, "exact", true], ["7d", true, 15, 14.29, 7, "exact", true]];
     try {
-      const quota = await readSidecarQuota(["anthropic"]);
-      expect(quota.state).toBe("observed");
-      const limits = quota.state === "observed" ? quota.providers.anthropic!.map((account) => account.limits[0]!) : [];
-      expect(limits.map((limit) => [limit.windowId, limit.shared, limit.daySlot?.usedPct, limit.daySlot?.quotaPct,
-        limit.daySlot?.slotsLeft, limit.daySlot?.quality, limit.daySlot?.paceOver]))
-        .toEqual([["7d", true, 15, 14.29, 7, "exact", true], ["7d", true, 15, 14.29, 7, "exact", true]]);
+      // Outside the server process the reader asks the web route on PORT.
+      const overHttp = await readUsageQuota(["anthropic"]);
+      expect(overHttp.state).toBe("observed");
+      expect(limitsOf(overHttp)).toEqual(expected);
+      expect(paths).toEqual(["/api/sidecars/resource/usage"]);
+
+      // A password-locked server refuses the anonymous loopback request; the reader reports it as unavailable.
+      locked = true;
+      const refused = await readUsageQuota(["anthropic"]);
+      expect(refused).toMatchObject({ state: "unavailable", reason: "usage HTTP 401" });
+
+      // Inside the server process the reader calls the server's own reader and sends no request.
+      let reads = 0;
+      hooks.__cueloReadUsage = async () => { reads += 1; return { status: 200, body: JSON.stringify(usage) }; };
+      const inProcess = await readUsageQuota(["anthropic"]);
+      expect(limitsOf(inProcess)).toEqual(expected);
+      expect(paths).toHaveLength(2);
+      // A caller that already gave up does not start the server's read.
+      const cancelled = await readUsageQuota(["anthropic"], AbortSignal.abort());
+      expect(cancelled.state).toBe("unavailable");
+      expect(reads).toBe(1);
     } finally {
-      if (previous === undefined) delete process.env.OMP_USAGE_PORT;
-      else process.env.OMP_USAGE_PORT = previous;
+      delete hooks.__cueloReadUsage;
+      if (previous === undefined) delete process.env.PORT;
+      else process.env.PORT = previous;
       server.stop(true);
     }
   });

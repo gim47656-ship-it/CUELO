@@ -398,7 +398,7 @@ export function createHanseSubagentClient(
     } catch (error) {
       if (init.signal?.aborted) throw error;
       const message = unreachableKind === "sidecar-unreachable"
-        ? "Subagent 기록 사이드카(30144)에 연결할 수 없습니다."
+        ? "CUELO 서버에 연결할 수 없어 Subagent 기록을 불러오지 못했습니다."
         : "실시간 Subagent 상태에 연결할 수 없습니다.";
       throw new SubagentClientError(unreachableKind, message);
     }

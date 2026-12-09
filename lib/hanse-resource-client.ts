@@ -20,7 +20,7 @@ export type ResourceLoadState<T> =
   | { status: "error"; data: null; error: ResourceClientError };
 
 /**
- * 리셋 시각에서 24시간씩 거꾸로 센 구간의 실측. 사이드카가 남긴 표본에서 나온다. 구간 시작값이
+ * 리셋 시각에서 24시간씩 거꾸로 센 구간의 실측. 사용량 서비스가 남긴 표본에서 나온다. 구간 시작값이
  * 없으면 `estimate` 로 오고, 그때 `usedPct` 는 구간에서 처음 본 값부터 센 최소량이다. 하루 이하
  * 창은 창 자체가 구간이라 이 값이 아예 오지 않는다.
  */
@@ -901,7 +901,7 @@ export async function loadModelStats(
 
 export const API_CREDITS_TIMEOUT_MS = 60_000;
 
-/** API 크레딧 추정. 지갑별 실패는 본문의 status/error로 오고, 여기서 실패하는 것은 사이드카 자체의 실패다. */
+/** API 크레딧 추정. 지갑별 실패는 본문의 status/error로 오고, 여기서 실패하는 것은 요청 자체의 실패다. */
 export async function loadApiCredits(
   options: ResourceRequestOptions<ApiCreditsSnapshot> = {},
 ): Promise<ResourceLoadState<ApiCreditsSnapshot>> {

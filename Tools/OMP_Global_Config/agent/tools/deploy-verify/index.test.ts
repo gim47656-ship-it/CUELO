@@ -13,15 +13,10 @@ const updateLog = [
   "WSL_CUELO_READY http://127.0.0.1:30141 home=/home/user",
   "2026-10-27T14:23:05Z CLEANUP succeeded removed=20/20 kept=0",
   "2026-10-27T14:23:12Z HELPER rebuilt e76beacb5d45 verified: windows=5",
-  `2026-10-27T14:23:12Z READY ${FULL} OK   web 127.0.0.1:30141 GET /api/update-maintenance -> 200 OK   usage 127.0.0.1:30142 OPTIONS /usage -> 204`,
+  `2026-10-27T14:23:12Z READY ${FULL} OK   web 127.0.0.1:30141 GET /api/update-maintenance -> 200`,
 ].join("\n");
 
-const healthOk = [
-  "OK   web 127.0.0.1:30141 GET /api/update-maintenance -> 200",
-  "OK   usage 127.0.0.1:30142 OPTIONS /usage -> 204",
-  "OK   btw 127.0.0.1:30143 GET /health -> 200",
-  "OK   subagent 127.0.0.1:30144 GET /health -> 200",
-].join("\n");
+const healthOk = "OK   web 127.0.0.1:30141 GET /api/update-maintenance -> 200";
 
 const configYaml = [
   "# comment",
@@ -159,11 +154,13 @@ describe("launch status", () => {
 });
 
 describe("health", () => {
-  test("counts 4/4 and partial results from OK/FAIL lines", async () => {
-    expect(parseHealth(healthOk)).toMatchObject({ ok: 4, total: 4 });
-    const partial = healthOk.replace("OK   btw", "FAIL btw").replace("-> 200\nOK   subagent", "-> ECONNREFUSED\nOK   subagent");
-    expect(await checkHealth(fake({ health: ok(partial, 1) }).deps)).toMatchObject({ ok: 3, total: 4 });
-    expect(await checkHealth(fake().deps)).toMatchObject({ ok: 4, total: 4 });
+  test("counts 1/1 for the single app process and a failed one as 0/1", async () => {
+    expect(parseHealth(healthOk)).toMatchObject({ ok: 1, total: 1 });
+    const failed = "FAIL web 127.0.0.1:30141 GET /api/update-maintenance -> ECONNREFUSED";
+    expect(await checkHealth(fake({ health: ok(failed, 1) }).deps)).toMatchObject({ ok: 0, total: 1 });
+    expect(await checkHealth(fake().deps)).toMatchObject({ ok: 1, total: 1 });
+    // An older install.mjs that still lists more services is counted the same way: every line must be OK.
+    expect(parseHealth(`${healthOk}\nFAIL usage 127.0.0.1:30142 OPTIONS /usage -> ECONNREFUSED`)).toMatchObject({ ok: 1, total: 2 });
   });
 
   test("reports an error when there are no health lines", async () => {
@@ -253,7 +250,7 @@ describe("runDeployVerify", () => {
     expect(result.verdict).toStartWith("PASS");
     expect(result.updateLog.matches).toBe(true);
     expect(result.launchStatus.matched).toBe(true);
-    expect(result.health).toMatchObject({ ok: 4, total: 4 });
+    expect(result.health).toMatchObject({ ok: 1, total: 1 });
     expect(result.roles).toEqual({ configured: 4, mismatches: [] });
     expect(f.calls.map((c) => c.command).sort()).toEqual(["bash", "node"]);
     expect(f.calls.find((c) => c.command === "bash")?.args).toEqual([`${HOME}/cuelo-run/Tools/CUELO_Setup/linux/launch.sh`, "status", "--port-base", "30141"]);
@@ -261,13 +258,13 @@ describe("runDeployVerify", () => {
   });
 
   test("a wrong revision, partial health and a mismatch each surface in the verdict without throwing", async () => {
-    const f = fake({ health: ok(healthOk.replace("OK   btw", "FAIL btw"), 1), launch: ok('{"matched": false}', 3) });
+    const f = fake({ health: ok(healthOk.replace("OK   web", "FAIL web"), 1), launch: ok('{"matched": false}', 3) });
     const result = await runDeployVerify({ revision: "0000000" }, f.deps);
     expect(result.pass).toBe(false);
     expect(result.updateLog.matches).toBe(false);
     expect(result.verdict).toContain("updateLog");
     expect(result.verdict).toContain("launchStatus");
-    expect(result.verdict).toContain("health: 3/4");
+    expect(result.verdict).toContain("health: 0/1");
     expect(result.verdict).toContain("roles: cwd가 필요합니다");
   });
 
@@ -275,7 +272,7 @@ describe("runDeployVerify", () => {
     const { pass, verdict } = buildVerdict({
       updateLog: { readyRevision: FULL, matches: true },
       launchStatus: { matched: true },
-      health: { ok: 4, total: 4 },
+      health: { ok: 1, total: 1 },
       roles: { configured: 4, mismatches: [{ role: "smol", config: "a", live: "b" }] },
     });
     expect(pass).toBe(false);

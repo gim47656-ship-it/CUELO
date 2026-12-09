@@ -6,7 +6,7 @@ import { homedir } from "node:os";
  * CUELO 배포 완료를 읽기 전용으로 검증한다(deploy-ops.md 배포 항목의 완료 기준 네 가지). 네이티브 Linux의 `linux/update.sh` 갱신 기준이다.
  *  1) 가장 최근 `~/.omp/wsl-update/<UTC시각>.log`의 `READY <revision> ...` 줄이 요청한 revision과 같은가(로그 폴더 이름은 옛 이름 그대로다)
  *  2) 런처 상태가 `matched:true`인가 — `linux/launch.sh status`
- *  3) `node ~/cuelo-run/install.mjs health`가 서비스 4개 모두 OK인가
+ *  3) `node ~/cuelo-run/install.mjs health`의 줄이 모두 OK인가(서비스는 웹 서버 하나라 1/1이다)
  *  4) `GET /api/models?cwd=<cwd>`의 `roles`(배열)가 `~/.omp/agent/config.yml` `modelRoles`와 같은가
  * 서버를 띄우거나 내리거나 되돌리거나 배포하지 않는다. 실행하는 외부 명령은 정확히 다음뿐이다:
  *  - `bash <~/cuelo-run>/Tools/CUELO_Setup/linux/launch.sh status --port-base <포트>` (`start`·`register` 금지)
@@ -305,7 +305,7 @@ const factory: CustomToolFactory = (pi) => ({
   loadMode: "discoverable",
   description:
     "Read-only verification that a CUELO deploy (native Linux, via linux/update.sh) finished: (1) newest ~/.omp/wsl-update/*.log has `READY <revision>` matching the given revision (prefix ok), "
-    + "(2) `linux/launch.sh status` reports matched:true, (3) `node ~/cuelo-run/install.mjs health` shows all services OK, "
+    + "(2) `linux/launch.sh status` reports matched:true, (3) `node ~/cuelo-run/install.mjs health` shows every line OK (one web service, 1/1), "
     + "(4) GET /api/models?cwd=<cwd> `roles` equal `modelRoles` in ~/.omp/agent/config.yml (cwd required; without it the route answers 403). "
     + "Returns JSON per section plus a one-line verdict; each section reports its own failure. "
     + "Never starts, stops, restarts, rolls back or deploys anything: the launcher is only ever called in status mode.",

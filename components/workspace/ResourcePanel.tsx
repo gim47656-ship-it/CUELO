@@ -253,7 +253,7 @@ function StateNotice({
       <div className="p-4 text-sm text-text" role="alert">
         <div className="font-medium">{subject}을 불러오지 못했습니다.</div>
         <div className="mt-1 text-xs text-text-muted">{state.error.message}</div>
-        <div className="mt-2 text-xs text-text-dim">사이드카(127.0.0.1:30142)가 실행 중인지 확인하세요.</div>
+        <div className="mt-2 text-xs text-text-dim">CUELO 서버가 실행 중인지 확인하세요.</div>
       </div>
     );
   }
@@ -1003,7 +1003,7 @@ export function UsageView({
 
 type Translate = (key: string, params?: TranslationParams) => string;
 
-// 번역이 있는 사이드카 코드. 목록 밖의 코드는 원문 그대로 보인다(없는 키를 조회하지 않는다).
+// 번역이 있는 사용량 서비스 오류 코드. 목록 밖의 코드는 원문 그대로 보인다(없는 키를 조회하지 않는다).
 const CREDIT_ERROR_CODES: Record<string, true> = {
   invalid_total: true, invalid_start_date: true, start_date_in_future: true,
   session_scan_failed: true, session_scan_partial: true, internal: true, settings_unreadable: true,
@@ -1578,7 +1578,7 @@ export function ApiCreditsCards({
 }) {
   const data = state.data;
   // 잔액 목록은 지금 쓰는 지갑만 담는다. Hive·Anthropic의 기존 추정·사용량 카드는 목록과 상관없이 그대로 두고, 목록에 있을 때만 잔액 기록을 붙인다.
-  // 옛 사이드카이거나 설정 경로를 못 읽었으면 잔액 칸 없이 예전 두 카드만 보인다.
+  // 옛 서버 응답이거나 설정 경로를 못 읽었으면 잔액 칸 없이 예전 두 카드만 보인다.
   const listed = new Map((data?.balances && !data.balancesError ? data.balances : []).map((balance) => [balance.wallet, balance]));
   const balanceOnly = (wallet: "exa" | "typesafe") => {
     const balance = listed.get(wallet);
@@ -1651,7 +1651,7 @@ export function ApiCreditsView({ refreshToken }: { refreshToken: number }) {
 
 function ModelRow({ model }: { model: ModelAggregate }) {
   const width = Math.max(1, Math.min(100, model.costShare * 100));
-  // pricing 이 없는 옛 sidecar 응답은 지금처럼 완전한 비용으로 읽는다.
+  // pricing 이 없는 옛 서버 응답은 지금처럼 완전한 비용으로 읽는다.
   const costComplete = model.pricing !== "unpriced" && model.pricing !== "partial";
   const costLabel = model.pricing === "unpriced"
     ? formatCost(0, false)

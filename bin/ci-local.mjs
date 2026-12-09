@@ -377,8 +377,6 @@ async function runApp(env, signal) {
   for (const script of ["typecheck", "lint"]) await run(["bun", "run", script], root, env, signal);
   const localTimeout = process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
   await run(["bun", "run", "test", ...(largeRunner ? ["--parallel"] : []), ...localTimeout], root, env, signal);
-  await run(["bun", "test", ...localTimeout, "./Tools/CUELO_Setup/files/btw-server.test.mjs",
-    "./Tools/CUELO_Setup/files/subagent-server.test.mjs", "./Tools/CUELO_Setup/files/usage-server.test.js"], root, env, signal);
 }
 
 // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun

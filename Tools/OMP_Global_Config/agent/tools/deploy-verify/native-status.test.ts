@@ -4,12 +4,7 @@ import { checkLaunchStatus, runDeployVerify, type Exec, type ExecResult, type Ve
 const HOME = "/home/user";
 const FULL = "e76beacb5d4507b20d224c11e93b336e74cc4395";
 const SCRIPT = `${HOME}/cuelo-run/Tools/CUELO_Setup/linux/launch.sh`;
-const healthOk = [
-  "OK   web 127.0.0.1:30141 GET /api/update-maintenance -> 200",
-  "OK   usage 127.0.0.1:30142 OPTIONS /usage -> 204",
-  "OK   btw 127.0.0.1:30143 GET /health -> 200",
-  "OK   subagent 127.0.0.1:30144 GET /health -> 200",
-].join("\n");
+const healthOk = "OK   web 127.0.0.1:30141 GET /api/update-maintenance -> 200";
 const matchedJson = JSON.stringify({ host: "linux", unit: "cuelo-30141", port: 30141, active: "active", expectedHome: HOME, observedHome: HOME, matched: true });
 
 function nativeDeps(launch: ExecResult | Error = { code: 0, stdout: matchedJson }) {

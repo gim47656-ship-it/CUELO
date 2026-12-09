@@ -13,7 +13,7 @@ type SidecarRouteContext = {
 const handlers: SidecarHandlers = {
   resource: (request) => getUsageService().handleUsageRequest(request),
   resourceInternalError: () => getUsageService().internalErrorResult(),
-  // The side chat service reads only the JSON body and the abort signal, as its sidecar did.
+  // The side chat service reads only the JSON body and the abort signal.
   sidechat: ({ bodyText, signal }) => getSidechatService().handleAsk(bodyText, signal),
   subagent: (request) => handleSubagentRequest(request),
 };

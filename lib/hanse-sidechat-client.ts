@@ -633,7 +633,7 @@ export function createHanseSideChatClient(
         });
       } catch (error) {
         if (request.signal?.aborted) throw error;
-        throw new SideChatRequestError("unreachable", "사이드채팅 사이드카(30143)에 연결할 수 없습니다.");
+        throw new SideChatRequestError("unreachable", "CUELO 서버에 연결할 수 없어 사이드채팅을 보내지 못했습니다.");
       }
       if (!response.ok) {
         throw new SideChatRequestError("http", await responseErrorMessage(response), response.status);

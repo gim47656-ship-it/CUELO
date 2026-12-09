@@ -148,7 +148,7 @@ export async function getSessionAccountState(
         expirySalvage: cfg.expirySalvage,
       },
       identity: active.length === 1 ? active[0] : undefined,
-      // core planner는 metadata.resetCreditCredentialId로 계정을 식별한다. usage-server는 이 필드를
+      // core planner는 metadata.resetCreditCredentialId로 계정을 식별한다. 사용량 서비스는 이 필드를
       // 내보내지 않으므로 이미 저장 계정과 매칭된 credentialId를 그대로 넘긴다.
       reports: reports.map(report => ({ ...report,
         metadata: { ...report.metadata, resetCreditCredentialId: report.credentialId },

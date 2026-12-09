@@ -11,8 +11,9 @@
 // the SDK patches (same steps as ci.yml and bin/prepare-runtime.js); in an
 // installed npm package it only checks the prepared runtime. Then it copies the
 // public harness into the omp profile without replacing anything already there.
-// start: runs the app and the three local sidecars in the foreground.
-// health: asks the four local services whether they answer, without calling a provider.
+// start: runs the app in the foreground. Usage, side chat and the subagent archive are served by the
+// same process.
+// health: asks the app whether it answers, without calling a provider.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -59,10 +60,6 @@ const HARNESS_PREFIX = "Tools/OMP_Global_Config/agent/";
 export const SERVICES = [
   // The app answers its own maintenance status without a session or a provider.
   { name: "web", env: "PORT", port: 30141, method: "GET", path: "/api/update-maintenance", expect: 200 },
-  // usage-server has no health route; its CORS preflight answers without reading credentials.
-  { name: "usage", env: "OMP_USAGE_PORT", port: 30142, method: "OPTIONS", path: "/usage", expect: 204 },
-  { name: "btw", env: "OMP_BTW_PORT", port: 30143, method: "GET", path: "/health", expect: 200 },
-  { name: "subagent", env: "OMP_SUBAGENT_PORT", port: 30144, method: "GET", path: "/health", expect: 200 },
 ];
 
 const MAX_PORT_BASE = 65535 - (SERVICES.length - 1);
@@ -74,9 +71,8 @@ function parsePort(value, max) {
 }
 
 /**
- * The ports of one CUELO set. `--port-base n` puts the four services on n..n+3; without it each
- * service keeps its own variable (the ones the app and sidecars read) or its default. Nothing is
- * probed or guessed.
+ * The ports of one CUELO set. `--port-base n` puts the app on n; without it the app keeps `PORT`
+ * or its default. Nothing is probed or guessed.
  */
 export function servicePorts(portBase = null, env = process.env) {
   return SERVICES.map((service, index) => ({
@@ -85,7 +81,7 @@ export function servicePorts(portBase = null, env = process.env) {
   }));
 }
 
-/** The variables that point the app, its sidecar proxy and every sidecar at the same port set. */
+/** The variables that point the app at its port. */
 export function portEnv(services) {
   return Object.fromEntries(services.map((service) => [service.env, String(service.port)]));
 }
@@ -137,7 +133,7 @@ export function parseArgs(argv) {
 
 /**
  * The omp profile a command targets. `--home` points the whole process tree at
- * another home, so the SDK, the sidecars and this installer read the same profile.
+ * another home, so the SDK, the app and this installer read the same profile.
  */
 export function resolveProfile(home, env = process.env) {
   if (home) {
@@ -798,8 +794,6 @@ async function start(options) {
   const updateDir = recordSupervisor(options);
 
   const bun = bunPath();
-  const node = process.versions.bun ? "node" : process.execPath;
-  const files = path.join(ROOT, "Tools", "CUELO_Setup", "files");
   // The web server starts the self-update worker and reads its status from this directory; it must
   // be the same one this supervisor recorded, `--home` included.
   const childEnv = {
@@ -814,9 +808,6 @@ async function start(options) {
   const commands = [
     // Only an explicit start flag widens the listener; inherited host settings do not.
     ["web", bun, [path.join(ROOT, "bin", "cuelo.js"), "--no-open", "--hostname", options.hostname]],
-    ["usage", bun, [path.join(files, "usage-server.js")]],
-    ["btw", bun, [path.join(files, "btw-server.js")]],
-    ["subagent", node, [path.join(files, "subagent-server.js")]],
   ];
   const children = commands.map(([name, command, args]) => {
     const child = spawn(command, args, { cwd: ROOT, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
@@ -832,7 +823,7 @@ async function start(options) {
     return { name, child };
   });
   const web = services.find((service) => service.name === "web");
-  console.log(`CUELO is starting at http://${options.hostname}:${web.port} . Press Ctrl+C to stop all four services.`);
+  console.log(`CUELO is starting at http://${options.hostname}:${web.port} . Press Ctrl+C to stop it.`);
 
   let stopping = false;
   const stopAll = () => {
@@ -844,7 +835,7 @@ async function start(options) {
   const exits = await Promise.all(children.map(({ name, child }) => new Promise((resolve) => {
     child.on("exit", (code, signal) => {
       if (!stopping) {
-        console.error(`[${name}] exited (${signal ?? `code ${code}`}); stopping the other services.`);
+        console.error(`[${name}] exited (${signal ?? `code ${code}`}); stopping.`);
         stopAll();
         resolve(1);
         return;
