@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
+
+// The facade composes hooks/agent-session/*; every module goes through the same rewrite so all of
+// them bind to the harness's fake React and absolute "@/" targets (same plumbing as useAgentSession.test.mjs).
+async function writeHarnessSubject(subjectPath, source, rewrite) {
+  await writeFile(subjectPath, rewrite(source));
+  const moduleSourceDir = new URL("./agent-session/", import.meta.url);
+  const moduleDir = join(dirname(subjectPath), "agent-session");
+  await mkdir(moduleDir, { recursive: true });
+  for (const name of await readdir(moduleSourceDir)) {
+    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
+    await writeFile(join(moduleDir, name), rewrite(await readFile(new URL(name, moduleSourceDir), "utf8")));
+  }
+}
 
 // 실제 useAgentSession을 effect 없는 가짜 React로 렌더하고 SSE 이벤트를 직접 넣는다(useAgentSession.test.mjs와 같은 방식).
 // 훅과 테스트가 같은 진행 저장소 인스턴스를 보도록 한 jiti(모듈 캐시 켬)로 둘 다 읽는다. 훅 인스턴스마다 상태 칸을 따로 둬
@@ -27,7 +40,7 @@ export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
 `);
   const sourceRoot = new URL("../", import.meta.url);
   const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, source, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const originalFetch = globalThis.fetch;
@@ -288,7 +301,7 @@ test("a view restored mid-call shows later progress for the restored running cal
   const sourceRoot = new URL("../", import.meta.url);
   const subjectPath = join(directory, "useAgentSession.ts");
   const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, source, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`)
     .replace(/await import\("@\/([^"]+)"\)/g, (_match, path) => `await import(${JSON.stringify(new URL(`${path}.ts`, sourceRoot).href)})`));

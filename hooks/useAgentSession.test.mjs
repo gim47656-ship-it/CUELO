@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import React from "react";
@@ -9,6 +9,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createJiti } from "jiti";
 
 const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
+const agentSessionDir = new URL("./agent-session/", import.meta.url);
+const agentSessionSources = await Promise.all((await readdir(agentSessionDir))
+  .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+  .map(async (name) => [name, await readFile(new URL(name, agentSessionDir), "utf8")]));
+
+// The facade composes hooks/agent-session/*; every module goes through the same rewrite so all
+// of them bind to the harness's fake React and absolute "@/" targets.
+async function writeHarnessSubject(subjectPath, rewrite) {
+  await writeFile(subjectPath, rewrite(source));
+  const moduleDir = join(dirname(subjectPath), "agent-session");
+  await mkdir(moduleDir, { recursive: true });
+  for (const [name, text] of agentSessionSources) await writeFile(join(moduleDir, name), rewrite(text));
+}
 
 const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
@@ -123,12 +136,11 @@ export const useLayoutEffect = () => {};
 `);
   const fakeReactUrl = pathToFileURL(fakeReactPath).href;
   const sourceRoot = new URL("../", import.meta.url);
-  const harnessSource = source
+  await writeHarnessSubject(harnessSubjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(fakeReactUrl)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => (
       `from ${JSON.stringify(new URL(path, sourceRoot).href)};`
-    ));
-  await writeFile(harnessSubjectPath, harnessSource);
+    )));
   const originalHarness = globalThis[harnessKey];
   const originalFetch = globalThis.fetch;
   t.after(async () => {
@@ -364,7 +376,7 @@ export const useEffect = () => {};
 export const useLayoutEffect = () => {};
 `);
   const sourceRoot = new URL("../", import.meta.url);
-  await writeFile(harnessSubjectPath, source
+  await writeHarnessSubject(harnessSubjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const originalFetch = globalThis.fetch;
@@ -775,7 +787,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
   ].join("\n"));
   const sourceRoot = new URL("../", import.meta.url);
   const subjectPath = join(directory, "useAgentSession.ts");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const harnessJiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, moduleCache: false, tsconfigPaths: true });
@@ -1077,7 +1089,7 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
   ].join("\n"));
   const sourceRoot = new URL("../", import.meta.url);
   const subjectPath = join(directory, "useAgentSession.ts");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`)
     .replace(/await import\("@\/([^"]+)"\)/g, (_match, path) => `await import(${JSON.stringify(new URL(`${path}.ts`, sourceRoot).href)})`));
@@ -1538,7 +1550,7 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
   ].join("\n"));
   const sourceRoot = new URL("../", import.meta.url);
   const subjectPath = join(directory, "useAgentSession.ts");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const harnessJiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, moduleCache: false, tsconfigPaths: true });
@@ -1693,7 +1705,7 @@ test("분기 전환 중 늦게 도착한 이전 분기 context는 현재 분기 
   ].join("\n"));
   const sourceRoot = new URL("../", import.meta.url);
   const subjectPath = join(directory, "useAgentSession.ts");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const harnessJiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, moduleCache: false, tsconfigPaths: true });
@@ -1773,7 +1785,7 @@ test("실행 중 세션의 실제 추론 강도는 transcript 재읽기나 기�
   ].join("\n"));
   const sourceRoot = new URL("../", import.meta.url);
   const subjectPath = join(directory, "useAgentSession.ts");
-  await writeFile(subjectPath, source
+  await writeHarnessSubject(subjectPath, (text) => text
     .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match, path) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const harnessJiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, moduleCache: false, tsconfigPaths: true });

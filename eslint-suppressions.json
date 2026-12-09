@@ -229,5 +229,25 @@
     "react-hooks/immutability": {
       "count": 1
     }
+  },
+  "hooks/useAgentSession.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "hooks/agent-session/useSessionStream.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "hooks/agent-session/useSessionState.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "hooks/agent-session/useSessionOverlays.ts": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
   }
 }

@@ -1,0 +1,223 @@
+import { useCallback } from "react";
+import type { CustomMessage, ExtensionUiRequest } from "@/lib/types";
+import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
+import { stripAnsi } from "@/lib/ansi";
+import { sendAgentCommand } from "@/lib/agent-client";
+import { COMMAND_OUTPUT_CUSTOM_TYPE, isLocalCommandEntryId, LOCAL_COMMAND_ENTRY_PREFIX, withLocalCommandOutputs } from "@/lib/transcript-plan";
+import type { ExtensionUiDialogRequest, ExtensionResponseState, NoticeType, InboxForm } from "./types";
+import { createClientId } from "./helpers";
+import type { SessionStateApi } from "./useSessionState";
+import type { SessionLoadingApi } from "./useSessionLoading";
+
+export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
+  const {
+    onAttentionNeeded, dispatchNotice, setExtensionDialog, setInboxQuestions, extensionDialogIdRef,
+    deferredExtensionDialogRef, setExtensionResponse, extensionResponseRef, setExtensionCustomUi,
+    setExtensionStatuses, setExtensionWidgets, sessionIdRef, messagesRef, entryIdsRef, localCommandOutputsRef,
+    updateMessages, updateEntryIds, opts,
+  } = ctx;
+
+  const showExtensionDialog = useCallback((request: ExtensionUiDialogRequest) => {
+    extensionDialogIdRef.current = request.id;
+    setExtensionDialog(request);
+    onAttentionNeeded?.(request);
+  }, [onAttentionNeeded, extensionDialogIdRef, setExtensionDialog]);
+
+  const clearExtensionDialog = useCallback((id: string) => {
+    setInboxQuestions(current => current.some(q => q.id === id) ? current.filter(q => q.id !== id) : current);
+    if (deferredExtensionDialogRef.current?.id === id) deferredExtensionDialogRef.current = null;
+    if (extensionDialogIdRef.current === id) {
+      const deferred = deferredExtensionDialogRef.current;
+      deferredExtensionDialogRef.current = null;
+      if (deferred) {
+        showExtensionDialog(deferred);
+      } else {
+        extensionDialogIdRef.current = null;
+        setExtensionDialog(null);
+      }
+    }
+    if (extensionResponseRef.current?.id === id) {
+      extensionResponseRef.current = null;
+      setExtensionResponse(null);
+    }
+  }, [showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, extensionResponseRef, setExtensionDialog, setExtensionResponse, setInboxQuestions]);
+
+  const respondToExtensionUi = useCallback(async (
+    request: ExtensionUiDialogRequest,
+    response: { value: string } | { confirmed: boolean } | { cancelled: true },
+  ) => {
+    if (extensionDialogIdRef.current !== request.id) return;
+    // The agent is waiting on this request, so the surface stays until the
+    // server accepts the response. Clearing it first loses the only way to
+    // answer when the POST fails.
+    const inFlight = extensionResponseRef.current;
+    if (inFlight?.id === request.id && inFlight.status === "sending") return;
+    const sid = sessionIdRef.current;
+    const publish = (state: ExtensionResponseState | null) => {
+      extensionResponseRef.current = state;
+      setExtensionResponse(state);
+    };
+    if (!sid) {
+      publish({ id: request.id, status: "failed", error: "no session" });
+      return;
+    }
+    publish({ id: request.id, status: "sending" });
+    try {
+      await sendAgentCommand(sid, {
+        type: "extension_ui_response",
+        id: request.id,
+        ...response,
+      });
+    } catch (e) {
+      if (sessionIdRef.current !== sid || extensionDialogIdRef.current !== request.id) return;
+      publish({ id: request.id, status: "failed", error: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    if (sessionIdRef.current === sid) clearExtensionDialog(request.id);
+  }, [clearExtensionDialog, extensionDialogIdRef, extensionResponseRef, sessionIdRef, setExtensionResponse]);
+
+  const respondToInbox = useCallback(async (request: InboxForm, response: { value: string } | { cancelled: true }) => {
+    const sid = sessionIdRef.current;
+    if (!sid) throw new Error("No active session");
+    await sendAgentCommand(sid, { type: "extension_ui_response", id: request.id, ...response });
+    if (sessionIdRef.current === sid) clearExtensionDialog(request.id);
+  }, [clearExtensionDialog, sessionIdRef]);
+
+  const sendExtensionCustomInput = useCallback(async (request: { id: string }, data: string) => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    try {
+      await sendAgentCommand(sid, {
+        type: "extension_ui_input",
+        id: request.id,
+        data,
+      });
+    } catch (e) {
+      console.error("Failed to send extension custom UI input:", e);
+    }
+  }, [sessionIdRef]);
+
+  const addNotice = useCallback((notice: { id?: string; message: string; type?: NoticeType }) => {
+    const message = notice.message.trim();
+    if (!message) return;
+    dispatchNotice({
+      type: "add",
+      notice: {
+        id: notice.id ?? createClientId(),
+        message,
+        type: notice.type ?? "info",
+      },
+    });
+  }, [dispatchNotice]);
+  const appendCommandOutput = useCallback((text: string) => {
+    const content = stripAnsi(text).trim();
+    const message: CustomMessage = {
+      role: "custom",
+      customType: COMMAND_OUTPUT_CUSTOM_TYPE,
+      content,
+      display: true,
+      timestamp: Date.now(),
+    };
+    const store = localCommandOutputsRef.current;
+    const sid = sessionIdRef.current;
+    if (store.sessionId !== sid) {
+      store.sessionId = sid;
+      store.outputs = [];
+    }
+    // 결과가 나온 시점의 마지막 기록 entry. 그 entry가 없는 branch로는 결과가 따라가지 않는다.
+    const tracked = entryIdsRef.current.slice(0, messagesRef.current.length);
+    let baseEntryId: string | null = null;
+    for (let idx = tracked.length - 1; idx >= 0; idx--) {
+      if (isLocalCommandEntryId(tracked[idx])) continue;
+      baseEntryId = tracked[idx];
+      break;
+    }
+    store.seq += 1;
+    store.outputs.push({ entryId: `${LOCAL_COMMAND_ENTRY_PREFIX}${store.seq}`, baseEntryId, message });
+    const transcript = withLocalCommandOutputs(messagesRef.current, entryIdsRef.current, store.outputs);
+    updateMessages(transcript.messages);
+    updateEntryIds(transcript.entryIds);
+  }, [updateMessages, updateEntryIds, entryIdsRef, localCommandOutputsRef, messagesRef, sessionIdRef]);
+
+  const handleExtensionUiRequest = useCallback((request: ExtensionUiRequest, replayed: boolean) => {
+    if (request.method !== "custom" && "closed" in request && request.closed) {
+      clearExtensionDialog(request.id);
+      return;
+    }
+
+    if (request.method === "form" && request.background) {
+      setInboxQuestions(current => current.some(q => q.id === request.id) ? current : [...current, request]);
+      return;
+    }
+
+    if (request.method === "custom" && isBlockingExtensionUiRequest(request)) onAttentionNeeded?.(request);
+
+    switch (request.method) {
+      case "select":
+      case "confirm":
+      case "input":
+      case "editor":
+      case "ask":
+      case "form":
+      case "plan_review": {
+        const previousId = extensionDialogIdRef.current;
+        if (previousId === request.id) break;
+        if (previousId !== null && replayed) {
+          deferredExtensionDialogRef.current = request;
+          break;
+        }
+        deferredExtensionDialogRef.current = null;
+        if (previousId !== null) clearExtensionDialog(previousId);
+        showExtensionDialog(request);
+        break;
+      }
+      case "notify": {
+        addNotice({
+          id: request.id,
+          message: request.message,
+          type: request.notifyType ?? "info",
+        });
+        break;
+      }
+      case "setStatus":
+        setExtensionStatuses((prev) => {
+          const rest = prev.filter((item) => item.key !== request.statusKey);
+          return request.statusText !== undefined
+            ? [...rest, { key: request.statusKey, text: request.statusText }]
+            : rest;
+        });
+        break;
+      case "setWidget":
+        setExtensionWidgets((prev) => {
+          const rest = prev.filter((item) => item.key !== request.widgetKey);
+          return request.widgetLines
+            ? [...rest, {
+                key: request.widgetKey,
+                lines: request.widgetLines,
+                placement: request.widgetPlacement ?? "aboveEditor",
+              }]
+            : rest;
+        });
+        break;
+      case "setTitle":
+        if (request.title) document.title = request.title;
+        break;
+      case "set_editor_text":
+        opts.chatInputRef?.current?.insertText(request.text);
+        break;
+      case "custom":
+        setExtensionCustomUi((current) => {
+          if (request.closed) return current?.id === request.id ? null : current;
+          return request;
+        });
+        break;
+    }
+  }, [addNotice, clearExtensionDialog, onAttentionNeeded, opts.chatInputRef, showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, setExtensionCustomUi, setExtensionStatuses, setExtensionWidgets, setInboxQuestions]);
+
+  return {
+    clearExtensionDialog, respondToExtensionUi, respondToInbox, sendExtensionCustomInput, addNotice,
+    appendCommandOutput, handleExtensionUiRequest,
+  };
+}
+
+export type SessionOverlaysApi = ReturnType<typeof useSessionOverlays>;
