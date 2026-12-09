@@ -4,6 +4,8 @@ Docker 이미지는 CUELO 웹을 실행하며, 사용량·사이드챗·서브�
 
 네이티브 리더는 이미지를 빌드하는 단계에서 준비하며, 컴파일러는 빌드 단계에만 두고 최종 실행 이미지에는 포함하지 않습니다.
 
+런타임 이미지의 `node_modules`는 `dependencies`만 설치하는 별도 단계(`bun install --production`)에서 만들어 복사하므로 ESLint·TypeScript·`@types/*` 같은 개발 도구는 들어 있지 않습니다. `onnxruntime-node`는 앱이 직접 import하지 않고 mnemopi 임베딩이 선택적으로 쓰므로 `optionalDependencies`로 둡니다. PowerShell 7은 Linux의 `git_finalize`(`Tools/OMP_Global_Config/agent/tools/git-finalizer`)가 `pwsh`로 실행되므로 이미지에 유지합니다.
+
 ## Compose로 시작하기
 
 저장소 루트에서 실행합니다.

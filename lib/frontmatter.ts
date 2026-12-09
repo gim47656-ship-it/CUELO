@@ -1,4 +1,4 @@
-import { load as parseYaml } from "js-yaml";
+import { parse as parseYaml } from "yaml";
 
 const FRONTMATTER_OPEN_RE = /^(?:\uFEFF)?---[ \t]*(?:\r\n|\n|\r)/;
 

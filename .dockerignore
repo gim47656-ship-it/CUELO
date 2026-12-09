@@ -32,7 +32,12 @@ Tools/**/doc
 Tools/**/evals
 Tools/OMP_Global_Config/agent/config.yml
 Tools/OMP_Global_Config/agent/models.yml
-Tools/OMP_Global_Config/agent/skills
+Tools/OMP_Global_Config/agent/skills/*
+# Public harness skills listed in package.json `files`; install.mjs copies them at container start.
+!Tools/OMP_Global_Config/agent/skills/humanizer
+!Tools/OMP_Global_Config/agent/skills/stop-slop
+!Tools/OMP_Global_Config/agent/skills/kill-ai-slop
+!Tools/OMP_Global_Config/agent/skills/plugin-lab
 Tools/OMP_Global_Config/memory-sync
 **/*.db
 **/*.db-*

@@ -5,8 +5,7 @@
  * 하루 한 번만 돌고, 지난 세션이 아직 돌면 새로 열지 않는다. 마지막 실행은 agent 디렉터리의 `cuelo-nightly-improve.json`에 남긴다.
  */
 import { mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import { type CoreUpdateLookup, nightlyCoreUpdateBlock } from "./nightly-core";
 import { buildFullPrompt, kstDate, kstDateTime } from "./prompt";
@@ -231,8 +230,11 @@ export const NIGHTLY_SKILL_RULES = [
 ].join("\n");
 
 const posixQuote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
-/** 주간 회귀 비교 실행 파일. 배포 체크아웃 `~/cuelo-run`에만 있고, 공개 설치본만 둔 클라우드에는 `evals/`가 없다. */
-export const REGRESSION_RUNNER = join(homedir(), "cuelo-run/Tools/OMP_Global_Config/evals/outcome/run-revision-compare.mjs");
+/**
+ * 주간 회귀 비교 실행 파일. `CUELO_REGRESSION_RUNNER`로 바꾸고, 없으면 서버가 도는 체크아웃(배포본은 `~/cuelo-run`, `next start`의 작업 폴더)
+ * 기준으로 찾는다. 공개 설치본만 둔 클라우드에는 `evals/`가 없다.
+ */
+export const REGRESSION_RUNNER = resolve(process.env.CUELO_REGRESSION_RUNNER || join(process.cwd(), "Tools/OMP_Global_Config/evals/outcome/run-revision-compare.mjs"));
 const REGRESSION_COMMAND = `node ${posixQuote(REGRESSION_RUNNER)} --weekly --budget 2`;
 
 export const NIGHTLY_REGRESSION_SECTION = [

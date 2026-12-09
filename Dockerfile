@@ -20,6 +20,19 @@ COPY bin/prepare-upkeep-reader.js ./bin/
 COPY native/upkeep-reader ./native/upkeep-reader
 RUN bun bin/prepare-upkeep-reader.js --ensure
 
+# Production-only node_modules (no eslint, typescript or @types) with the core patches applied,
+# so the runtime stage does not carry the build toolchain.
+FROM base AS prod-deps
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production --ignore-scripts --backend=copyfile
+COPY bin ./bin
+COPY Tools/OMP_Global_Config/patches ./Tools/OMP_Global_Config/patches
+COPY Tools/OMP_Global_Config/notices ./Tools/OMP_Global_Config/notices
+COPY native/upkeep-reader ./native/upkeep-reader
+COPY --from=upkeep-reader /app/bin/native/upkeep-reader ./bin/native/upkeep-reader
+RUN bun bin/prepare-runtime.js --source
+
 FROM base AS build
 WORKDIR /app
 COPY package.json bun.lock ./
@@ -38,7 +51,7 @@ ARG GID=1000
 RUN groupmod --gid "${GID}" node && usermod --uid "${UID}" --gid "${GID}" --login omp --home /home/omp --move-home node \
  && mkdir -p /home/omp/.omp/agent /workspace && chown -R omp:node /home/omp /workspace
 WORKDIR /app
-COPY --from=build --chown=omp:node /app/node_modules ./node_modules
+COPY --from=prod-deps --chown=omp:node /app/node_modules ./node_modules
 COPY --from=build --chown=omp:node /app/.next ./.next
 COPY --from=build --chown=omp:node /app/public ./public
 COPY --from=build --chown=omp:node /app/bin ./bin
