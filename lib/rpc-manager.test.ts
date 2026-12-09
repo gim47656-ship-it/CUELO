@@ -217,9 +217,10 @@ test("G5: POST admitted before ack retains the 503 maintenance response if dispa
     expect(wrapper.isAlive()).toBe(true);
     params.resolve({ id: sessionId });
     const response = await pending;
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({
-      error: "CUELO update DRAINING", code: "update_draining", accepted: false, requestId,
+    // One comparison so an unexpected status also shows the error body.
+    expect({ status: response.status, body: await response.json() }).toEqual({
+      status: 503,
+      body: { error: "CUELO update DRAINING", code: "update_draining", accepted: false, requestId },
     });
   }, { startUnlocked: true });
 });

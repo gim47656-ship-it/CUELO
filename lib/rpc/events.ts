@@ -1,0 +1,119 @@
+import { SessionContext } from "../types";
+
+export interface AgentEvent {
+  type: string;
+  [key: string]: unknown;
+}
+
+export type EventListener = (event: AgentEvent) => void;
+
+export interface MessageUpdateCoalescer {
+  push(event: AgentEvent): void;
+  flush(): void;
+  close(): void;
+}
+
+export interface SessionSnapshotEvent extends AgentEvent {
+  type: "session_snapshot";
+  sessionId: string;
+  entryId: string;
+  context: SessionContext;
+}
+
+export interface EventSubscriptionOptions {
+  /** 열린 대화가 이 listener를 소유하는 동안 유휴 wrapper를 유지한다. */
+  keepAlive?: boolean;
+}
+
+const MESSAGE_UPDATE_FRAME_MS = 33;
+
+/** 도구 진행 한 줄의 상한. 화면은 실행 중 카드에 한 줄만 보이므로 bash처럼 누적 출력을 보내는 도구도 이만큼만 나른다. */
+const TOOL_PROGRESS_MAX_CHARS = 240;
+
+/**
+ * core의 tool_execution_update(args 전체와 누적 partialResult를 싣는다)를 화면용 진행 한 줄로 줄인다. 글 내용의 마지막
+ * 비지 않은 줄만 남기고, 글이 없으면(bash 터미널 카드처럼 details만 있는 갱신) 보내지 않는다.
+ */
+export function toToolProgressEvent(event: AgentEvent): AgentEvent | null {
+  const partial = event.partialResult as { content?: unknown } | undefined;
+  const parts = Array.isArray(partial?.content) ? partial.content as { type?: unknown; text?: unknown }[] : [];
+  const text = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n");
+  const line = text.split(/\r?\n/).map((item) => item.trim()).filter(Boolean).at(-1);
+  if (!line || typeof event.toolCallId !== "string") return null;
+  return {
+    type: "tool_execution_update",
+    toolCallId: event.toolCallId,
+    toolName: event.toolName,
+    text: line.length > TOOL_PROGRESS_MAX_CHARS ? `${line.slice(0, TOOL_PROGRESS_MAX_CHARS - 1)}…` : line,
+  };
+}
+
+export function createMessageUpdateCoalescer(emit: EventListener): MessageUpdateCoalescer {
+  let pendingUpdate: AgentEvent | null = null;
+  // 도구마다 마지막 진행만 남긴다. 다른 이벤트(tool_execution_end 포함) 앞에서 먼저 내보내 순서를 지킨다.
+  const pendingTools = new Map<string, AgentEvent>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+
+  const flush = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (closed) return;
+    const event = pendingUpdate;
+    pendingUpdate = null;
+    if (event) emit(event);
+    const tools = [...pendingTools.values()];
+    pendingTools.clear();
+    for (const tool of tools) emit(tool);
+  };
+
+  const push = (event: AgentEvent) => {
+    if (closed) return;
+    if (event.type === "message_update" || (event.type === "tool_execution_update" && typeof event.toolCallId === "string")) {
+      if (event.type === "message_update") pendingUpdate = event;
+      else {
+        pendingTools.delete(event.toolCallId as string);
+        pendingTools.set(event.toolCallId as string, event);
+      }
+      if (!timer) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          flush();
+        }, MESSAGE_UPDATE_FRAME_MS);
+      }
+      return;
+    }
+    flush();
+    emit(event);
+  };
+
+  const close = () => {
+    closed = true;
+    pendingUpdate = null;
+    pendingTools.clear();
+    clearTimeout(timer);
+    timer = undefined;
+  };
+
+  return { push, flush, close };
+}
+
+export const RUNNING_STATE_EVENT_TYPES = new Set([
+  "agent_start",
+  "agent_end",
+  "agent_pause",
+  "agent_settled",
+  "auto_compaction_start",
+  "auto_compaction_end",
+  "compaction_start",
+  "compaction_end",
+]);
+
+export const IDLE_RESET_EVENT_TYPES = new Set([
+  "agent_end",
+  "agent_settled",
+  "auto_compaction_end",
+  "compaction_end",
+]);

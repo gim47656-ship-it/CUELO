@@ -1,0 +1,291 @@
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { existsSync } from "fs";
+import { getDocumentPromptUserMessage } from "../document-attachments";
+import { canonicalProjectKey } from "../project-trust";
+import { isPathWithinRoots } from "../path-security";
+import { reconcileProjectTrust, type ProjectTrustHost } from "../project-trust-lifecycle";
+import { recordRuntimeActivity } from "../update-maintenance";
+import { SessionInfo, SessionMessageEntry } from "../types";
+import type { EventListener } from "./events";
+import { backgroundJobManagerOf } from "./job-manager";
+import { AgentSessionWrapper } from "./wrapper";
+
+declare global {
+  var __ompSessions: Map<string, AgentSessionWrapper> | undefined;
+  var __ompStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
+  var __ompStartingSessionCwds: Map<string, number> | undefined;
+  // 삭제가 진행 중인 세션 id. 프로세스 메모리에만 존재하고 삭제가 끝나거나
+  // 실패하면 즉시 비워진다(영속 tombstone이 아니다).
+  var __ompClosingSessionIds: Set<string> | undefined;
+  // 새 세션 생성 요청의 멱등 키(createRequestId) → 그 요청이 시작한 세션.
+  var __ompNewSessionRequests: Map<string, NewSessionRequestEntry> | undefined;
+  // 삭제 중인 worktree의 canonical 경로. 그 아래 cwd로는 새 세션을 띄우지 않는다.
+  var __ompRemovingWorktrees: Set<string> | undefined;
+  // Plugin Lab restart: session id → stopped wrapper whose open event streams the next start adopts.
+  var __cueloLabListenerHandovers: Map<string, ListenerHandover> | undefined;
+}
+
+type ListenerHandover = { from: AgentSessionWrapper; keepAlive: ReadonlySet<EventListener> };
+
+export function getListenerHandovers(): Map<string, ListenerHandover> {
+  if (!globalThis.__cueloLabListenerHandovers) globalThis.__cueloLabListenerHandovers = new Map();
+  return globalThis.__cueloLabListenerHandovers;
+}
+
+export function getRegistry(): Map<string, AgentSessionWrapper> {
+  if (!globalThis.__ompSessions) {
+    globalThis.__ompSessions = new Map();
+    const cleanup = () => globalThis.__ompSessions?.forEach((s) => s.destroy("process-exit"));
+    process.once("exit", cleanup);
+    process.once("SIGINT", cleanup);
+    process.once("SIGTERM", cleanup);
+  }
+  return globalThis.__ompSessions;
+}
+
+export function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> {
+  if (!globalThis.__ompStartLocks) globalThis.__ompStartLocks = new Map();
+  return globalThis.__ompStartLocks;
+}
+
+export function getClosingSessionIds(): Set<string> {
+  if (!globalThis.__ompClosingSessionIds) globalThis.__ompClosingSessionIds = new Set();
+  return globalThis.__ompClosingSessionIds;
+}
+
+/**
+ * 보호된 세션 삭제의 시작점. 살아 있는 래퍼에는 닫힘을 예약해 새 명령을 막고,
+ * 동시에 같은 id의 재기동(startRpcSession)도 막는다. 삭제 중에 이미 시작 중이던
+ * 기동은 등록 직전에 다시 검사되어 취소되므로, 삭제된 파일 위에 세션이 남지 않는다.
+ *
+ * 예약은 한 번에 한 주인만 가진다. 이미 다른 삭제가 이 id를 잡고 있으면
+ * reserved:false다. 그러지 않으면 먼저 끝난 쪽의 release가 아직 파일을 지우는
+ * 중인 다른 삭제의 보호를 걷어내 버린다.
+ * `onlyWhenIdle`이면 실행 중인 세션도 예약하지 않고 reserved:false를 돌려준다.
+ * release는 성공·실패 어느 쪽이든 삭제가 끝난 뒤 반드시 호출하며, 자기 예약만
+ * 푼다(중복 호출은 무시).
+ */
+export function beginGuardedSessionDeletion(
+  sessionId: string,
+  { onlyWhenIdle = false }: { onlyWhenIdle?: boolean } = {},
+): { reserved: boolean; release: () => void } {
+  const closing = getClosingSessionIds();
+  if (closing.has(sessionId)) return { reserved: false, release: () => {} };
+
+  const session = getRegistry().get(sessionId);
+  const running = session
+    ? !session.beginClose({ onlyWhenIdle })
+    : onlyWhenIdle && getRunningRpcSessionIds().includes(sessionId);
+  if (running) return { reserved: false, release: () => {} };
+
+  closing.add(sessionId);
+  let released = false;
+  return {
+    reserved: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      closing.delete(sessionId);
+      session?.cancelClose();
+    },
+  };
+}
+
+function getStartingSessionCwds(): Map<string, number> {
+  if (!globalThis.__ompStartingSessionCwds) globalThis.__ompStartingSessionCwds = new Map();
+  return globalThis.__ompStartingSessionCwds;
+}
+
+export function trackStartingSession(cwd: string): () => void {
+  const startingCwds = getStartingSessionCwds();
+  // 신뢰 저장소와 같은 키여야 신뢰 적용이 시작 중인 세션을 정확히 기다린다.
+  const key = canonicalProjectKey(cwd);
+  startingCwds.set(key, (startingCwds.get(key) ?? 0) + 1);
+  return () => {
+    const remaining = (startingCwds.get(key) ?? 1) - 1;
+    if (remaining > 0) startingCwds.set(key, remaining);
+    else startingCwds.delete(key);
+  };
+}
+
+export function getRemovingWorktrees(): Set<string> {
+  if (!globalThis.__ompRemovingWorktrees) globalThis.__ompRemovingWorktrees = new Set();
+  return globalThis.__ompRemovingWorktrees;
+}
+
+/**
+ * worktree 삭제를 예약한다. 그 경로 아래에 아직 잃을 작업이 있는 세션(`isSafelyIdle()`이 아닌 세션:
+ * 턴·Maker·background job·배달 대기·active goal)이나 시작 중인 세션이 있으면 예약하지 않고 그 목록을
+ * 돌려준다. 예약이 걸린 동안 `startRpcSession()`은 그 아래 cwd로 세션을 띄우지 않는다. 확인과 예약이
+ * 같은 동기 구간이라 세션 시작과 삭제가 겹쳐도 둘 중 하나만 진행된다.
+ */
+export function reserveWorktreeRemoval(worktreePath: string): { busy: string[]; release: () => void } {
+  const key = canonicalProjectKey(worktreePath);
+  const root = new Set([key]);
+  const busy: string[] = [];
+  for (const [sessionId, session] of getRegistry()) {
+    if (session.isAlive() && !session.isSafelyIdle() && isPathWithinRoots(canonicalProjectKey(session.cwd), root)) {
+      busy.push(session.sessionId || sessionId);
+    }
+  }
+  for (const startingKey of getStartingSessionCwds().keys()) {
+    if (isPathWithinRoots(startingKey, root)) busy.push(`starting:${startingKey}`);
+  }
+  if (busy.length > 0) return { busy, release: () => {} };
+  const removing = getRemovingWorktrees();
+  removing.add(key);
+  let released = false;
+  return {
+    busy,
+    release: () => {
+      if (released) return;
+      released = true;
+      removing.delete(key);
+    },
+  };
+}
+
+export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
+  return getRegistry().get(sessionId);
+}
+
+function runtimeMessageText(entry: SessionMessageEntry): string {
+  if (entry.message.role === "bashExecution") return "";
+  const content = entry.message.content;
+  const text = typeof content === "string"
+    ? content
+    : content
+      .map((block) => block.type === "text" ? block.text : "")
+      .filter(Boolean)
+      .join(" ");
+  return getDocumentPromptUserMessage(text);
+}
+
+function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefined {
+  if (entry.message.role !== "user" && entry.message.role !== "assistant") return undefined;
+  if (typeof entry.message.timestamp === "number") return entry.message.timestamp;
+  const timestamp = new Date(entry.timestamp).getTime();
+  return Number.isNaN(timestamp) ? undefined : timestamp;
+}
+
+/**
+ * Return live sessions that should be visible in the session list. Pi delays
+ * the first JSONL flush until an assistant message exists, so an accepted new
+ * prompt must temporarily be described from its in-memory SessionManager.
+ */
+export function getRpcSessionInfos(): SessionInfo[] {
+  const sessions: SessionInfo[] = [];
+  for (const session of getRegistry().values()) {
+    if (!session.isAlive()) continue;
+
+    const manager = session.inner.sessionManager;
+    const header = manager.getHeader();
+    const entries = manager.getEntries() as unknown as Array<
+      { type: string; timestamp: string } | SessionMessageEntry
+    >;
+    const messages = entries.filter((entry): entry is SessionMessageEntry => entry.type === "message");
+    const firstUserMessage = messages.find((entry) => entry.message.role === "user");
+    const sessionFile = manager.getSessionFile() ?? session.sessionFile;
+    const persisted = Boolean(sessionFile && existsSync(sessionFile));
+
+    // An ensure_session call creates an idle, empty runtime while the composer
+    // loads commands. Do not leak it into history before a prompt is accepted.
+    if (!persisted && (!session.isRunning() || !firstUserMessage)) continue;
+
+    const created = header?.timestamp
+      ?? entries[0]?.timestamp
+      ?? new Date().toISOString();
+    const headerTimestamp = new Date(created).getTime();
+    let lastActivityMs = Number.isNaN(headerTimestamp) ? Date.now() : headerTimestamp;
+    for (const message of messages) {
+      const activityMs = runtimeMessageActivityMs(message);
+      if (activityMs !== undefined) lastActivityMs = Math.max(lastActivityMs, activityMs);
+    }
+
+    sessions.push({
+      path: sessionFile ?? "",
+      id: header?.id ?? session.sessionId,
+      cwd: header?.cwd ?? session.cwd,
+      name: manager.getSessionName(),
+      created,
+      modified: new Date(lastActivityMs).toISOString(),
+      messageCount: messages.length,
+      firstMessage: firstUserMessage ? runtimeMessageText(firstUserMessage) || "(no messages)" : "(no messages)",
+      transient: !persisted,
+    });
+  }
+  return sessions;
+}
+
+/**
+ * 프로젝트 신뢰 변경이 보는 세션 집합. 등록된 wrapper와, 신뢰를 읽은 뒤 아직 등록되지 않은
+ * 시작 중 세션(같은 canonical key)을 그대로 넘긴다.
+ */
+export const projectTrustHost: ProjectTrustHost = {
+  sessions: () => getRegistry().values(),
+  isStarting: (key) => getStartingSessionCwds().has(key),
+};
+
+export function getRunningRpcSessionIds(): string[] {
+  const ids = new Set<string>();
+  for (const [sessionId, session] of getRegistry()) {
+    if (session.isRunning()) ids.add(session.sessionId || sessionId);
+  }
+  return [...ids];
+}
+
+/** Read-only checkout use, including idle live conversations and actual worker/job directories. */
+export function getLiveSessionWorktreeUses(): Array<{ id: string; cwd: string }> {
+  const uses: Array<{ id: string; cwd: string }> = [];
+  for (const [id, session] of getRegistry()) {
+    if (!session.isAlive()) continue;
+    uses.push({ id: session.sessionId || id, cwd: session.cwd });
+    for (const raw of backgroundJobManagerOf(session.inner)?.getRunningJobs() ?? []) {
+      const job = raw as { id?: string; process?: { cwd?: string }; cwd?: string; ownerId?: string };
+      const owner = job.ownerId ? AgentRegistry.global().get(job.ownerId)?.session : undefined;
+      uses.push({ id: job.id ?? id, cwd: job.process?.cwd ?? job.cwd ?? owner?.sessionManager.getCwd() ?? session.cwd });
+    }
+  }
+  for (const agent of AgentRegistry.global().list()) {
+    if (agent.kind !== "sub" || !AgentRegistry.global().isRunning(agent)) continue;
+    const parent = agent.parentId ? AgentRegistry.global().get(agent.parentId)?.session : undefined;
+    const cwd = agent.session?.sessionManager.getCwd() ?? parent?.sessionManager.getCwd();
+    if (cwd) uses.push({ id: agent.id, cwd });
+  }
+  for (const cwd of getStartingSessionCwds().keys()) uses.push({ id: `starting:${cwd}`, cwd });
+  return uses;
+}
+
+/** 사람 답(ask·승인 등 확장 UI)을 기다리며 멈춘 세션. 사이드바 「확인할 결과」와 업데이트 영수증이 쓴다. */
+export function getWaitingRpcSessionIds(): string[] {
+  const ids = new Set<string>();
+  for (const [sessionId, session] of getRegistry()) {
+    if (session.isWaitingForUser()) ids.add(session.sessionId || sessionId);
+  }
+  return [...ids];
+}
+
+/** 실행 중인 세션 목록을 업데이트·롤백 복구용 영수증에 기록한다. */
+export function notifyRunningChange(): void {
+  const restrictTools: Record<string, readonly string[]> = {};
+  for (const sessionId of getRunningRpcSessionIds()) {
+    const tools = getRpcSession(sessionId)?.restrictTools;
+    if (tools !== undefined) restrictTools[sessionId] = tools;
+  }
+  recordRuntimeActivity(getRunningRpcSessionIds(), getWaitingRpcSessionIds(), restrictTools);
+  // 보류된 신뢰 변경이 없으면 map 크기만 보고 돌아온다.
+  reconcileProjectTrust(projectTrustHost);
+}
+
+export type NewSessionRequestEntry = {
+  starting: Promise<{ session: AgentSessionWrapper; realSessionId: string }>;
+  expiresAt: number;
+};
+
+// 래퍼의 idle 종료(10분)와 같은 길이. 그 뒤에는 키가 가리킬 살아 있는 세션이 없다.
+export const NEW_SESSION_REQUEST_TTL_MS = 10 * 60 * 1000;
+
+export function getNewSessionRequests(): Map<string, NewSessionRequestEntry> {
+  if (!globalThis.__ompNewSessionRequests) globalThis.__ompNewSessionRequests = new Map();
+  return globalThis.__ompNewSessionRequests;
+}
