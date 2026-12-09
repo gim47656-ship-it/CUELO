@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { completeReviewer } from "./cross-review";
-import { AGY_ACCOUNT_ROLE, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { ReviewerCallError } from "./lib/cross-review";
 import { modelRoleSelector } from "./lib/model-routes";
 import { onSessionLifecycle } from "./lib/session-identity";
@@ -41,7 +41,7 @@ export function agyJudge(slug: string, account: string | undefined, run: AgyRun 
 /** 이 cwd의 설정이 고른 판정자. `modelRoles.slopJudge`가 `agy/<model>`일 때만 있다. */
 export async function configuredJudge(cwd: string): Promise<Judge | undefined> {
   const slug = agySlug(await modelRoleSelector(cwd, SLOP_JUDGE_ROLE));
-  return slug === undefined ? undefined : agyJudge(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
+  return slug === undefined ? undefined : agyJudge(slug, await agyAccountSetting(cwd));
 }
 
 /** "main" 저자를 풀 이 세션의 현재 모델 selector. */

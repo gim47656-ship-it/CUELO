@@ -193,6 +193,8 @@ export interface ModelRoleAssignment {
   color?: string;
   /** Built-in roles come from omp; anything else was added in config. */
   builtin: boolean;
+  /** A CUELO harness slot (harness policy `harnessModelRoles`) that omp does not define itself. */
+  harness: boolean;
   /** Functional but hidden from omp's own selector UI. */
   hidden: boolean;
   /** Raw configured selector, e.g. `anthropic/claude-sonnet-4-6:high`. */

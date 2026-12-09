@@ -38,7 +38,7 @@ const INTERNAL_SEGMENT: Record<string, true> = {
 const TEST_SEGMENT: Record<string, true> = { test: true, tests: true, __tests__: true, fixtures: true, fixture: true, __fixtures__: true, testdata: true };
 const TEST_FILE = /[.\-_](?:test|spec)\.[^/]+$/i;
 const INTERNAL_NAME = /^(?:HANDOFF|AGENTS|RULES|CLAUDE|SKILL|APPEND_SYSTEM|TITLE_SYSTEM|WATCHDOG)(?:\.[a-z]{2}(?:-[A-Za-z]+)?)?\.md$/i;
-const GENERATED_FILE = /(?:^|\/)(?:source-integrity\.json|runtime-integrity\.json|package-lock\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock|memories\.jsonl)$/i;
+const GENERATED_FILE = /(?:^|\/)(?:package-lock\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock|memories\.jsonl)$/i;
 
 const MARKDOWN = /\.(?:md|mdx|markdown)$/i;
 const MARKUP = /\.(?:html?|xhtml)$/i;

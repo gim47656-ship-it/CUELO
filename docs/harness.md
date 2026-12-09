@@ -544,7 +544,7 @@ OCR(`modelRoles.ocr`)은 `openai-codex/gpt-6.1-terra:low`가 맡고 `ocrFallback
 
 ## agy headless 역할
 
-`modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.dispatchPlanner`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug(`gemini-4-neon-high`)로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 강도 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. 기본값은 모두 `:auto`이고 skim만 Hydrogen, 나머지는 Neon입니다. `modelRoles.agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. `dispatchPlanner` 줄을 지우면 발주 전 계획이 꺼집니다.
+`modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.dispatchPlanner`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug(`gemini-4-neon-high`)로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 강도 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. 기본값은 모두 `:auto`이고 skim만 Hydrogen, 나머지는 Neon입니다. config.yml 최상위 `agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일 안에 둘 다 있으면 최상위 키가 앞서고 프로젝트 설정은 예전처럼 전역 설정보다 앞섭니다. `dispatchPlanner` 줄을 지우면 발주 전 계획이 꺼집니다.
 
 호출마다 agy 프로세스 하나를 실행하며 재시도 없이 한 번에 하나씩 처리합니다. 초안, 조사와 판정은 모든 도구를 거부한 채 빈 임시 폴더에서 실행하고, 계획은 실제 작업 폴더 대신 Git이 추적하는 파일의 임시 사본을 읽기 전용으로 봅니다. 사본에는 비밀로 보이는 이름의 파일, gitignore 경로, 서브모듈, 심볼릭 링크, 큰 파일과 추적하지 않는 파일이 들어가지 않지만, 이름이 평범한 추적 파일 안의 비밀은 걸러내지 못합니다. 계획 프롬프트는 읽을 파일을 12개 안팎으로 제한하고 하위 agent를 띄우지 말라고 지시합니다. agy 권한 규칙으로는 하위 agent 도구를 막을 수 없고, 하위 agent를 기다리던 계획이 상한까지 답하지 못한 일이 있었기 때문입니다.
 

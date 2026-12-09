@@ -88,8 +88,55 @@ const MAX_DETAIL_CHARS = 400;
  */
 const SIGNED_IN = /OAuth: authenticated successfully as (\S+@\S+)/g;
 const MAX_LOG_BYTES = 8 * 1024 * 1024;
-/** 고정 계정을 담는 설정 slot(`modelRoles.agyAccount`). 역할이 아니라 계정 주소다. 쉼표로 여러 개면 앞에서부터 쓴다. */
-export const AGY_ACCOUNT_ROLE = "agyAccount";
+/**
+ * 고정 계정을 담는 config.yml 최상위 키(2026-12-10 P2-3 1단계에서 `modelRoles` 밖으로 옮겼다). 역할이 아니라 계정 주소다. 쉼표로 여러 개면
+ * 앞에서부터 쓴다.
+ */
+export const AGY_ACCOUNT_KEY = "agyAccount";
+
+/** 계정 값의 출처. `legacy`는 SDK가 합친 옛 위치 `modelRoles.agyAccount` 값이고 `legacySource`는 그 값을 낸 층이다. */
+export interface AgyAccountSources {
+  project: Record<string, unknown>;
+  global: Record<string, unknown>;
+  legacy?: string;
+  legacySource?: string;
+}
+
+const account = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
+const topLevelAccount = (layer: Record<string, unknown>): string | undefined => account(layer[AGY_ACCOUNT_KEY]);
+const oldPlaceAccount = (layer: Record<string, unknown>): string | undefined => {
+  const roles = layer.modelRoles;
+  return roles && typeof roles === "object" ? account((roles as Record<string, unknown>)[AGY_ACCOUNT_KEY]) : undefined;
+};
+
+/**
+ * 고정 계정 값을 고른다. 층은 예전 `modelRoles` 순서(실행 중 덮어쓰기, 프로젝트, 전역)를 따르고, 한 층 안에서는 최상위 `agyAccount`가
+ * 옛 위치 `modelRoles.agyAccount`보다 앞선다. 옛 위치는 갱신을 거치지 않은 프로필(공개 설치, 전화 프로필)을 위해 계속 읽는다.
+ * 실행 중 덮어쓰기는 파일 층에 없어서 SDK가 합친 값과 출처로만 알 수 있다. 빈 값은 어느 자리에서든 건너뛴다.
+ */
+export function pickAgyAccount({ project, global, legacy, legacySource }: AgyAccountSources): string | undefined {
+  const merged = account(legacy);
+  return (legacySource === "runtime" || legacySource === "overlay" ? merged : undefined)
+    ?? topLevelAccount(project) ?? oldPlaceAccount(project)
+    ?? topLevelAccount(global) ?? oldPlaceAccount(global)
+    ?? merged;
+}
+
+/**
+ * 세션 설정에서 고정 계정 값을 읽는다. 코어 스키마에 없는 최상위 키라 공개된 두 층(`getProjectSettings`, `getGlobalSettings`)에서 읽고,
+ * 옛 위치는 main과 같이 SDK가 합친 역할 값(`getModelRole`)과 그 출처로 읽는다.
+ */
+export async function agyAccountSetting(cwd: string): Promise<string | undefined> {
+  const { findScopedSettings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
+  const settings = findScopedSettings(cwd);
+  if (!settings) return undefined;
+  return pickAgyAccount({
+    project: settings.getProjectSettings(),
+    global: settings.getGlobalSettings(),
+    legacy: settings.getModelRole(AGY_ACCOUNT_KEY),
+    legacySource: settings.getModelRoleProvenance(AGY_ACCOUNT_KEY),
+  });
+}
 /** 두 번째 이후 계정의 별도 agy 프로필이 놓이는 폴더. 계정 주소가 하위 폴더 이름이다. */
 const PROFILES_DIR = [".omp", "agent", "agy-profiles"];
 /** 고정 계정과 다른 로그인 계정을 본 프로필(기본 프로필은 ""). 그 프로필로는 이 프로세스에서 프롬프트를 보내지 않는다. 로그인 줄이 없던 실행은 세우지 않는다. */
@@ -296,7 +343,7 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
   if (carriesIdentity(options.prompt)) return fail("refused", "the prompt carries an identity sentence Google rejects (omp or Claude Code); nothing was sent");
   if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
   const accounts = [...new Set((options.account ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
-  if (accounts.length === 0) return fail("account", `no pinned agy account is configured (modelRoles.${AGY_ACCOUNT_ROLE}); nothing was sent`);
+  if (accounts.length === 0) return fail("account", `no pinned agy account is configured (top-level ${AGY_ACCOUNT_KEY} in config.yml); nothing was sent`);
   let schema: string | undefined;
   if (options.jsonSchema !== undefined) {
     try { schema = JSON.stringify(options.jsonSchema); } catch { /* reported below */ }

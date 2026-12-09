@@ -528,7 +528,6 @@ export const enLocale = {
     "roles.harness.implAstra": "Maker: repeated failures and large redesigns",
     "roles.harness.implSonnet": "Maker: NORMAL implementation and routine UI",
     "roles.harness.implOpus": "Maker: difficult UI/UX",
-    "roles.harness.implDeepSeek": "Maker: fully specified repetitive work, explicit selection",
     "roles.harness.makerHardUiOpus": "Maker: difficult UI/UX (HARD)",
     "roles.harness.makerHardCodeOpus": "Maker: HARD code, explicit selection",
     "roles.harness.makerHardCodeSonnet": "Maker: routine UI (HARD) or explicit code selection",

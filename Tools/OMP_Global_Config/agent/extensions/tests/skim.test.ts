@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { AgyOptions } from "../lib/agy-headless";
+import { agySettings } from "./agy-settings";
 import { callModel, collect, secretFileName, skimQuestion, withFallback, DRAFT_FALLBACK, ROLE_PRIMARY, HelperCallError, FILE_BYTES, TOTAL_BYTES, type HelperAnswer, type SkimCompletion } from "../skim";
 
 const directories: string[] = [];
@@ -395,7 +396,7 @@ describe("skim", () => {
   test("an agy skim selector answers through the headless runner with the pinned account, and Sonnet answers when agy is unavailable", async () => {
     const cwd = fixture();
     writeFileSync(join(cwd, "guide.md"), "fixture guide");
-    const settings = Settings.isolated({ modelRoles: { skim: "agy/gemini-4-hydrogen:auto", agyAccount: "pinned@example.com" } });
+    const settings = await agySettings({ skim: "agy/gemini-4-hydrogen:auto" }, "pinned@example.com");
     const asked: AgyOptions[] = [];
     const called: unknown[] = [];
     const complete: SkimCompletion = async (_p, _c, _s, model) => { called.push(model); return reply("sonnet answer", "anthropic/claude-sonnet-5-5"); };

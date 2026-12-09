@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { forgetAgyAccountMismatch } from "../lib/agy-headless";
+import { agySettings } from "./agy-settings";
 import { agyPlanner, configuredPlanner, exportPlanSnapshot, PLANNER_TIMEOUT_MS, readPlan, renderPlan } from "../lib/agy-planner";
 
 const ACCOUNT = "pinned@example.com";
@@ -164,11 +165,17 @@ describe("what the planner may read", () => {
 });
 
 describe("the configured planner", () => {
-  test("modelRoles.dispatchPlanner in the agy/ form selects the model and modelRoles.agyAccount the account", async () => {
-    const outcome = await withActiveSettings(Settings.isolated({ modelRoles: { dispatchPlanner: "agy/fixture-alternate", agyAccount: ACCOUNT } }), async () =>
+  test("modelRoles.dispatchPlanner in the agy/ form selects the model and the top-level agyAccount the account", async () => {
+    const outcome = await withActiveSettings(await agySettings({ dispatchPlanner: "agy/fixture-alternate" }, ACCOUNT), async () =>
       (await configuredPlanner(repo))!([{ title: "t", brief: "Add a parser." }], repo, signal));
     expect(outcome).toMatchObject({ ok: true, model: "agy/fixture-alternate", scope: "repo", plan: { slices: [SLICE], risks: [] } });
     expect(calls()[0]!.args).toEqual(expect.arrayContaining(["--model", "fixture-alternate", "--mode", "plan"]));
+  });
+
+  test("an account left at the old modelRoles.agyAccount location still pins the planner", async () => {
+    const outcome = await withActiveSettings(Settings.isolated({ modelRoles: { dispatchPlanner: "agy/fixture-alternate", agyAccount: ACCOUNT } }), async () =>
+      (await configuredPlanner(repo))!([{ title: "t", brief: "Add a parser." }], repo, signal));
+    expect(outcome).toMatchObject({ ok: true, model: "agy/fixture-alternate" });
   });
 
   test("no role or a provider selector means no planner; a missing or different account means no plan", async () => {

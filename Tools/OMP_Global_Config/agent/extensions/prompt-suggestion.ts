@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { AGY_ACCOUNT_ROLE, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { SECRET_PATTERN } from "./lib/interpreter";
 import { beforeModelAbort, directFallbackModel, modelRoleSelector } from "./lib/model-routes";
@@ -73,16 +73,17 @@ async function directSuggestion(role: string, prompt: string, ctx: ExtensionCont
 export interface SuggestDeps {
   agy: AgyRun;
   role: (cwd: string, role: string) => Promise<string | undefined>;
+  account: (cwd: string) => Promise<string | undefined>;
   direct: typeof directSuggestion;
 }
-const DEFAULT_DEPS: SuggestDeps = { agy: runAgy, role: modelRoleSelector, direct: directSuggestion };
+const DEFAULT_DEPS: SuggestDeps = { agy: runAgy, role: modelRoleSelector, account: agyAccountSetting, direct: directSuggestion };
 
 /** 역할 하나로 제안을 받는다. `agy/<model>`이면 agy headless, 아니면 직접 모델. 답하지 못하면(오류 포함) null, 취소는 던진다. */
 async function roleSuggestion(role: string, prompt: string, ctx: ExtensionContext, signal: AbortSignal, deps: SuggestDeps): Promise<string | undefined | null> {
   try {
     const slug = agySlug(await deps.role(ctx.cwd, role));
     if (slug === undefined) return await deps.direct(role, prompt, ctx, signal);
-    const result = await deps.agy({ model: slug, account: await deps.role(ctx.cwd, AGY_ACCOUNT_ROLE), prompt, timeoutMs: TIMEOUT_MS, signal });
+    const result = await deps.agy({ model: slug, account: await deps.account(ctx.cwd), prompt, timeoutMs: TIMEOUT_MS, signal });
     return result.ok ? parseSuggestion(result.text) : null;
   } catch {
     return null;

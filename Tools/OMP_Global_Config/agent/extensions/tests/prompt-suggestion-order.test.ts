@@ -7,6 +7,7 @@ function deps(direct: string | undefined | null, agyText: string | null, primary
   const roles: Record<string, string | undefined> = { promptSuggest: primary, promptSuggestFallback: "agy/gemini-4-neon-low" };
   const d: SuggestDeps = {
     role: async (_cwd, role) => roles[role],
+    account: async () => "pinned@example.com",
     direct: async (role) => { calls.push(`direct:${role}`); return direct; },
     agy: async (options) => {
       calls.push(`agy:${options.model}`);

@@ -571,7 +571,6 @@
  "roles.harness.implAstra": "Maker: 반복 실패와 큰 재설계",
  "roles.harness.implSonnet": "Maker: NORMAL 구현과 보통 UI",
  "roles.harness.implOpus": "Maker: 어려운 UI/UX",
- "roles.harness.implDeepSeek": "Maker: 명세가 확정된 반복 작업, Main이 직접 고를 때만 사용",
  "roles.harness.makerHardUiOpus": "Maker: 어려운 UI/UX (HARD)",
  "roles.harness.makerHardCodeOpus": "Maker: HARD 코드, Main이 직접 고를 때만 사용",
  "roles.harness.makerHardCodeSonnet": "Maker: 보통 UI (HARD), 또는 Main이 직접 고른 코드 작업",

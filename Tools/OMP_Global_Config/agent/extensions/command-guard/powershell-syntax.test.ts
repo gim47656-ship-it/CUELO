@@ -17,26 +17,20 @@ describe("bash PowerShell 문법 사전 차단", () => {
     ["powershell -Command $", 'powershell.exe -NoProfile -Command "$x = 1; $x"', "-Command"],
     ["pwsh -c $", "pwsh -c 'Write-Host $env:PATH'", "-Command"],
   ] as const;
-  // 진짜 bash(Linux·WSL)에서는 작은따옴표 안의 `$`가 그대로 넘어가므로 이 항목만 Windows에서만 막는다.
-
-  for (const platform of ["win32", "linux"] as const) {
-    for (const [label, command, token] of rejected) {
-      if (platform === "linux" && label === "pwsh -c $") continue;
-      test(`차단(${platform}): ${label}`, () => {
-        const reason = matchPowerShellSyntax(command, platform);
-        expect(reason).toBeDefined();
-        expect(reason).toContain(token);
-        expect(reason).toContain("-NoProfile -ExecutionPolicy Bypass -File");
-        expect(reason).toContain("write");
-      });
-    }
+  // 진짜 bash에서는 작은따옴표 안의 `$`가 그대로 넘어가므로 `pwsh -c '…$…'`는 막지 않는다.
+  for (const [label, command, token] of rejected) {
+    if (label === "pwsh -c $") continue;
+    test(`차단: ${label}`, () => {
+      const reason = matchPowerShellSyntax(command);
+      expect(reason).toBeDefined();
+      expect(reason).toContain(token);
+      expect(reason).toContain("-NoProfile -ExecutionPolicy Bypass -File");
+      expect(reason).toContain("write");
+    });
   }
 
-  test("안내문은 실행 OS의 경로 규칙을 따른다", () => {
-    const windows = matchPowerShellSyntax("Set-Content a.txt x", "win32");
-    expect(windows).toContain("C:/절대/슬래시/경로.ps1");
-    expect(windows).not.toContain("wslpath");
-    const linux = matchPowerShellSyntax("Set-Content a.txt x", "linux");
+  test("안내문은 Linux 경로 규칙을 따른다", () => {
+    const linux = matchPowerShellSyntax("Set-Content a.txt x");
     expect(linux).toContain("wslpath -w");
     expect(linux).toContain("UTF-8 BOM");
     expect(linux).toContain("[Console]::OutputEncoding");
@@ -52,9 +46,8 @@ describe("bash PowerShell 문법 사전 차단", () => {
   ] as const;
 
   for (const [label, command] of bashKeepsDollar) {
-    test(`허용(linux)·차단(win32): ${label}`, () => {
-      expect(matchPowerShellSyntax(command, "linux")).toBeUndefined();
-      expect(matchPowerShellSyntax(command, "win32")).toContain("-Command");
+    test(`허용: ${label}`, () => {
+      expect(matchPowerShellSyntax(command)).toBeUndefined();
     });
   }
 
@@ -67,8 +60,8 @@ describe("bash PowerShell 문법 사전 차단", () => {
   ] as const;
 
   for (const [label, command] of bashExpandsDollar) {
-    test(`차단(linux): ${label}`, () => {
-      expect(matchPowerShellSyntax(command, "linux")).toContain("-Command");
+    test(`차단: ${label}`, () => {
+      expect(matchPowerShellSyntax(command)).toContain("-Command");
     });
   }
 
@@ -91,11 +84,9 @@ describe("bash PowerShell 문법 사전 차단", () => {
     ["python", "python -c 'print(1)'"],
   ] as const;
 
-  for (const platform of ["win32", "linux"] as const) {
-    for (const [label, command] of allowed) {
-      test(`허용(${platform}): ${label}`, () => {
-        expect(matchPowerShellSyntax(command, platform)).toBeUndefined();
-      });
-    }
+  for (const [label, command] of allowed) {
+    test(`허용: ${label}`, () => {
+      expect(matchPowerShellSyntax(command)).toBeUndefined();
+    });
   }
 });

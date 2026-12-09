@@ -63,6 +63,7 @@ const expectedTopLevelKeys = [
   "implementationOwnership",
   "industrialHighRisk",
   "mainLane",
+  "harnessModelRoles",
   "maxConcurrencyConfigPath",
   "projectValidation",
   "requiredBriefContext",
@@ -1038,6 +1039,11 @@ if (policy !== null) {
   check(isStringList(policy.approvalBoundaries), "approvalBoundaries는 비지 않은 고유 문자열 목록이어야 한다.");
   check(isStringList(policy.industrialHighRisk), "industrialHighRisk는 비지 않은 고유 문자열 목록이어야 한다.");
   check(isStringList(policy.requiredBriefContext), "requiredBriefContext는 비지 않은 고유 문자열 목록이어야 한다.");
+  // install.mjs `--role` and the app's Model roles panel read this one list. agyAccount is an account key, not a role.
+  check(
+    isStringList(policy.harnessModelRoles) && !policy.harnessModelRoles.includes("agyAccount"),
+    "harnessModelRoles는 비지 않은 고유 문자열 목록이어야 하고 agyAccount를 담지 않는다.",
+  );
   check(
     policy.maxConcurrencyConfigPath === expectedConcurrencyPath,
     `maxConcurrencyConfigPath는 "${expectedConcurrencyPath}"여야 한다.`,

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { AGY_ACCOUNT_ROLE, AGY_MODEL, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, AGY_MODEL, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { judgeLocalEffort } from "./lib/local-effort";
 import { modelRoleSelector, operationalFailure, sameModelRoutes } from "./lib/model-routes";
@@ -561,7 +561,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
     const selector = await modelRoleSelector(ctx.cwd, "skim");
     const named = agySlug(selector);
     const slug = named !== undefined && AGY_MODEL.test(named) ? named : undefined;
-    const account = slug !== undefined ? await modelRoleSelector(ctx.cwd, AGY_ACCOUNT_ROLE) : undefined;
+    const account = slug !== undefined ? await agyAccountSetting(ctx.cwd) : undefined;
     const outcome = await withFallback(async (requested) => {
       let answer: HelperAnswer;
       if (slug !== undefined && requested === ROLE_PRIMARY) {

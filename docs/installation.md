@@ -132,7 +132,7 @@ node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<mo
 ```
 
 - `--model`은 core의 `default` 역할만 설정합니다.
-- `--role <이름>=<provider/model>`은 하네스 역할을 하나씩 지정하며 여러 번 쓸 수 있습니다. Maker 역할은 `implAstra`, `implSol`, `implSonnet`, `implOpus`, `implDeepSeek`, `makerHardUiOpus`, `makerHardCodeOpus`, `makerHardCodeSonnet`이며, [다른 도구 역할](#하네스-도구검토판정-역할)도 같은 옵션으로 지정합니다.
+- `--role <이름>=<provider/model>`은 하네스 역할을 하나씩 지정하며 여러 번 쓸 수 있습니다. Maker 역할은 `implAstra`, `implSol`, `implSonnet`, `implOpus`, `makerHardUiOpus`, `makerHardCodeOpus`, `makerHardCodeSonnet`이며, [다른 도구 역할](#하네스-도구검토판정-역할)도 같은 옵션으로 지정합니다.
 - 역할은 `config.yml`을 새로 만들 때만 기본값과 함께 기록됩니다. 파일이 이미 있으면 절대 고치지 않고, 무시한 역할과 아직 지정되지 않은 역할을 출력합니다.
 - 지정하지 않은 역할은 나중에 CUELO 설정의 Model roles 화면에서 고릅니다. 설치 스크립트는 모델을 추측해서 채우지 않습니다.
 
@@ -141,7 +141,7 @@ node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<mo
 `omp`만 설치했던 프로필에는 `config.yml`이 이미 있을 수 있습니다. `setup` 출력의 `Model roles not set`은 **사용자에게 남은 작업**이지 자동 설정 성공이 아닙니다. 자신의 `~/.omp/agent/config.yml`을 백업하고, 현재 키를 삭제하지 말고 다음을 대조합니다. 다른 `--home`을 썼다면 그 안의 `.omp/agent/config.yml`을 봅니다.
 
 1. 대화용 `modelRoles.default`를 **설정 > 모델·계정 > 모델 역할**에서 현재 로그인한 제공자의 모델로 정합니다. 기존 설정이 올바르면 유지합니다. 앱에서 프로젝트별 역할로 저장할 수도 있으므로, Main/Maker가 읽을 **global** 설정인지 확인하세요.
-2. Maker 후보는 같은 **설정 > 모델·계정 > 모델 역할** 화면에서 고릅니다. 아래 여덟 키는 프로필에 값이 없어도 목록 끝에 `미설정`으로 표시되므로 YAML을 먼저 고칠 필요가 없습니다. 화면을 여는 것만으로는 아무것도 저장되지 않고, 모델을 고른 역할만 선택한 저장 위치(전역 또는 이 프로젝트)의 `modelRoles`에 기록됩니다. 임의 모델을 자동으로 채우지 않습니다. 새 사용자 본인이 로그인·사용 가능 여부, 모델 registry의 지원 추론 단계와 사용 비용을 확인해 `provider/model[:effort]`를 골라야 합니다. 역할을 저장해도 로그인이나 실제 호출 가능 여부를 확인하지는 않습니다. YAML에 직접 적어도 결과는 같습니다.
+2. Maker 후보는 1번과 같은 모델 역할 화면에서 고릅니다. 아래 일곱 키는 프로필에 값이 없어도 목록 끝에 `미설정`으로 표시되므로 YAML을 먼저 고칠 필요가 없습니다. 화면을 여는 것만으로는 아무것도 저장되지 않고, 모델을 고른 역할만 선택한 저장 위치(전역 또는 이 프로젝트)의 `modelRoles`에 기록됩니다. 임의 모델을 자동으로 채우지 않습니다. 새 사용자 본인이 로그인, 사용 가능 여부, 모델 registry의 지원 추론 단계와 사용 비용을 확인해 `provider/model[:effort]`를 골라야 합니다. 역할을 저장해도 로그인이나 실제 호출 가능 여부를 확인하지는 않습니다. YAML에 직접 적어도 결과는 같습니다.
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
@@ -149,7 +149,6 @@ node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<mo
    | `implSol` | 한정된 설계와 실패 재작업, 일반 HARD 구현 | 지원되는 Sol 모델을 지정합니다. |
    | `implSonnet` | NORMAL 구현과 보통 UI 작업 | 지원되는 Sonnet 모델을 지정합니다. |
    | `implOpus` | 어려운 UI 작업의 기본 추천(NORMAL) | 지원되는 Opus 모델과 추론 단계를 지정합니다. |
-   | `implDeepSeek` | 명세가 완전히 정해진 반복 작업에서 Main이 명시적으로 선택하는 후보 (기본 기준에 없음) | `provider/model[:effort]` 형식으로 지원되는 DeepSeek 모델을 설정하고, Main이 직접 선택 |
    | `makerHardUiOpus` | 어려운 UI 작업의 기본 추천(HARD) | 지원되는 Opus 모델과 추론 단계를 지정합니다. |
    | `makerHardCodeOpus` | Main이 명시적으로 선택하는 HARD 코드 후보 | `provider/model[:effort]` 형식으로 지원되는 Opus 모델을 설정하고 선택 이유를 기록 |
    | `makerHardCodeSonnet` | 보통 UI의 기본 추천(HARD) 또는 명시 선택 HARD 코드 | 지원되는 Sonnet 모델을 지정합니다. |
@@ -186,6 +185,8 @@ node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<mo
 | `judge` | 구조화 판정(요청별 MCP 선택, 캐릭터 호출 판정 등) | Jev를 쓰려면 위의 [역할과 Jev 보완](#기존-프로필의-역할과-jev-보완) 절차를 따릅니다. |
 
 코드 교차검토의 필수 검토자는 작성 모델의 반대 계열을 사용합니다. 한 제공자에 로그인했다는 사실만으로 다른 계열의 검토 모델까지 사용할 수 있는 것은 아닙니다.
+
+`draft`, `skim` 같은 역할에 `agy/<모델>`을 지정해 agy headless를 쓰려면 쓸 Google 계정 주소를 `config.yml` 최상위 `agyAccount` 키에 적습니다(`modelRoles` 안이 아닙니다). 이 키는 모델 역할이 아니라서 `--role`이나 모델 역할 화면에서 지정하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일에 둘 다 있으면 최상위 키가 앞섭니다.
 
 ### 기존 프로필의 하네스 갱신
 

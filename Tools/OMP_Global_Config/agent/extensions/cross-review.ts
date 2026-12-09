@@ -36,7 +36,7 @@ import { helperAttemptRecorder } from "./lib/helper-usage";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
-import { AGY_ACCOUNT_ROLE, AGY_MODEL, agySlug } from "./lib/agy-headless";
+import { agyAccountSetting, AGY_MODEL, agySlug } from "./lib/agy-headless";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
 import { agyReviewSeat, CROSS_REVIEW_AGY_ROLE, withAgySeat, type AgyReviewSeat } from "./lib/cross-review-agy";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";
@@ -139,7 +139,7 @@ async function callReviewer(
 /** 이 cwd의 설정이 고른 OpenAI 자리의 agy 판정자. `modelRoles.crossReviewOpenAIAgy`가 `agy/<model>`이고 model이 agy slug 모양일 때만 있고, cross_review 호출마다 새로 만든다. */
 export async function configuredReviewSeat(cwd: string): Promise<AgyReviewSeat | undefined> {
   const slug = agySlug(await modelRoleSelector(cwd, CROSS_REVIEW_AGY_ROLE));
-  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyReviewSeat(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
+  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyReviewSeat(slug, await agyAccountSetting(cwd));
 }
 
 async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<ReviewDeps> {

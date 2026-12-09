@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { outline, parseMarkdown, toHtml } from "./draft/markdown";
 import { docx, parseCsv, parseWorkbook, xlsx } from "./draft/ooxml";
 import { findPdfBackend, renderPdf } from "./draft/pdf";
-import { AGY_ACCOUNT_ROLE, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
 import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, resolveDraftFallback, secretFileName, toolResult, withFallback, type HelperAnswer, type HelperModel, type HelperResult } from "./skim";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 skim.ts 안에서 지연 import한다.
@@ -210,7 +210,7 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
     const selector = await modelRoleSelector(ctx.cwd, "draft");
     // An `agy/<model>` selector names the headless CLI, not a provider model: it never reaches the model resolver.
     const slug = agySlug(selector);
-    const account = slug === undefined ? undefined : await modelRoleSelector(ctx.cwd, AGY_ACCOUNT_ROLE);
+    const account = slug === undefined ? undefined : await agyAccountSetting(ctx.cwd);
     let model: Model<Api> | undefined;
     let resolutionError: HelperCallError | undefined;
     if (selector && slug === undefined) {

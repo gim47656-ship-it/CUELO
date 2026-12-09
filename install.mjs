@@ -28,28 +28,18 @@ const require = createRequire(path.join(ROOT, "package.json"));
 
 /**
  * Model slots used by the public harness; `--model` sets omp's core `default` separately.
- * Keep these available through both the installer and `lib/harness-roles.ts`.
- * The installer cannot import that TypeScript module before dependencies exist.
+ * The list lives in the shipped harness policy, which `lib/harness-roles.ts` reads too, so the
+ * installer and the app's Model roles panel offer the same slots. Plain JSON: the installer runs
+ * before dependencies exist.
  */
-export const HARNESS_ROLES = [
-  "implSol",
-  "implAstra",
-  "implSonnet",
-  "implOpus",
-  "implDeepSeek",
-  "makerHardUiOpus",
-  "makerHardCodeOpus",
-  "makerHardCodeSonnet",
-  "crossReviewOpenAI",
-  "crossReviewAnthropic",
-  "preflightOpenAI",
-  "preflightAnthropic",
-  "skim",
-  "draft",
-  "ocr",
-  "interpreter",
-  "judge",
-];
+let harnessRoleList;
+/** Read on first use, so commands that take no role (harness-update, sync) do not need the policy file. */
+export function harnessRoles() {
+  harnessRoleList ??= JSON.parse(
+    fs.readFileSync(path.join(ROOT, "Tools/OMP_Global_Config/agent/rules/harness-policy.json"), "utf8"),
+  ).harnessModelRoles;
+  return harnessRoleList;
+}
 const SELECTOR = /^[^/\s:]+\/[^\s:]+(?::[a-z]+)?$/;
 
 // The public harness is exactly what package.json `files` ships under this folder, so a
@@ -117,8 +107,8 @@ export function parseArgs(argv) {
     } else if (flag === "--role" && command === "setup") {
       const at = value.indexOf("=");
       const name = value.slice(0, at);
-      if (at <= 0 || !HARNESS_ROLES.includes(name)) {
-        throw new UsageError(`--role takes <name>=<provider/model>, name one of ${HARNESS_ROLES.join(", ")}`);
+      if (at <= 0 || !harnessRoles().includes(name)) {
+        throw new UsageError(`--role takes <name>=<provider/model>, name one of ${harnessRoles().join(", ")}`);
       }
       options.roles[name] = value.slice(at + 1);
     } else {
@@ -611,7 +601,7 @@ export function createProfileConfig(agentDir, roles) {
       configPath,
       written: false,
       ignored: Object.keys(roles),
-      missing: ["default", ...HARNESS_ROLES].filter((name) => typeof assigned[name] !== "string"),
+      missing: ["default", ...harnessRoles()].filter((name) => typeof assigned[name] !== "string"),
     };
   }
   fs.mkdirSync(agentDir, { recursive: true });
@@ -625,7 +615,7 @@ export function createProfileConfig(agentDir, roles) {
     configPath,
     written: true,
     ignored: [],
-    missing: ["default", ...HARNESS_ROLES].filter((name) => roles[name] === undefined),
+    missing: ["default", ...harnessRoles()].filter((name) => roles[name] === undefined),
   };
 }
 

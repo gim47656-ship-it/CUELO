@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { ModelRoleAssignment, ModelRoleScope } from "@/lib/api-types";
-import { HARNESS_ROLES } from "@/lib/harness-roles";
 import {
   formatModelRoleSelector,
   getModelRoleThinkingLevel,
@@ -33,7 +32,6 @@ interface Props {
 }
 
 const SCOPES: ModelRoleScope[] = ["global", "project"];
-const HARNESS_ROLE_IDS: readonly string[] = HARNESS_ROLES;
 
 function selectorFor(model: ModelEntry): string {
   return `${model.provider}/${model.id}`;
@@ -119,7 +117,7 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
   }, [cwd, scope, onRolesChanged]);
 
   const visibleRoles = useMemo(() => roles.filter((role) => !role.hidden), [roles]);
-  const harnessUnset = visibleRoles.some((role) => HARNESS_ROLE_IDS.includes(role.role) && !role.selector);
+  const harnessUnset = visibleRoles.some((role) => role.harness && !role.selector);
 
   if (!cwd) {
     return <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{t("roles.needsProject")}</div>;
@@ -180,7 +178,7 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
             const currentThinkingLevel = getModelRoleThinkingLevel(role.selector);
             const thinkingKey = role.resolved ? `${role.resolved.provider}:${role.resolved.modelId}` : "";
             const thinkingOptions = getModelRoleThinkingOptions(thinkingLevels[thinkingKey]);
-            const harness = HARNESS_ROLE_IDS.includes(role.role);
+            const harness = role.harness;
             return (
               <div
                 key={role.role}

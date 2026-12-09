@@ -16,7 +16,7 @@ description: Authoring prose files, draft, slop_check; not chat.
   2026-11-07과 2026-11-08 사용자 결정의 집과 사무실 역할 경로는 해당 프로필 설정으로 관리한다.
   2026-11-21 사용자 결정(「이 cuelo 에서 구글은 다 걷어낼것」)으로 초안과 OCR의 Google 경로를 없앴다.
   2026-12-05 사용자 결정(B′)으로 `modelRoles.draft`가 `agy/<model>`이면 초안을 공식 `agy` CLI headless 하위 프로세스(Google 소비자 계정)에서 받고, agy를 쓸 수 없으면(한도, 로그인, 시간 초과, 비정상 종료, 빈 답) `draftFallback`으로 한 번 대체한다. 결과의 `model:` 줄이 실제로 답한 쪽을 말한다.
-  agy 역할은 `modelRoles.agyAccount`에 적힌 Google 계정 하나만 쓴다(2026-12-05 사용자 결정: 계정 하나로만 쓴다). agy 실행 로그의 로그인 줄이 그 주소가 아니거나 없으면 답을 버리고 대체 경로로 간다.
+  agy 역할은 config.yml 최상위 `agyAccount`(예전 위치 `modelRoles.agyAccount`도 읽는다)에 적힌 Google 계정 하나만 쓴다(2026-12-05 사용자 결정: 계정 하나로만 쓴다). agy 실행 로그의 로그인 줄이 그 주소가 아니거나 없으면 답을 버리고 대체 경로로 간다.
   `slop_check`가 같은 기준을 자동 적용해 통과했더라도 작성자가 `humanizer`·`kill-ai-slop` 등
   스킬의 직접 읽기와 절차(범위 안 문구 전수 점검, 해당 화면 확인, 수정·의미 보존 확인)를 수행한
   증거로 보지 않는다. 런타임의 읽기 목록도 읽었다는 관측일 뿐이며 수행 범위와 결과는 별도로 확인한다.

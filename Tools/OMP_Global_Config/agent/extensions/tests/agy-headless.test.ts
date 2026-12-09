@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { draftDocument, type DraftCompletion } from "../draft";
-import { agyEffortSlug, agySlug, forgetAgyAccountMismatch, runAgy, type AgyOptions, type AgyRun } from "../lib/agy-headless";
+import { agyAccountSetting, agyEffortSlug, agySlug, forgetAgyAccountMismatch, pickAgyAccount, runAgy, type AgyOptions, type AgyRun } from "../lib/agy-headless";
 import { completeRole, DRAFT_FALLBACK, ROLE_PRIMARY } from "../skim";
 
 const AGY = "agy/gemini-4-neon-high";
@@ -471,5 +471,50 @@ describe("draft on an agy selector", () => {
     await expect(withActiveSettings(Settings.isolated({ modelRoles: { draft: TERRA, draftFallback: AGY } }), () =>
       completeRole("prompt", ctx, signal, DRAFT_FALLBACK, { role: "draft" }))).rejects.toThrow("agy headless selector");
     expect(resolved).toEqual([]);
+  });
+});
+
+describe("where the pinned agy account is read", () => {
+  const OLD = "old@example.com";
+  const NEW = "new@example.com";
+  /** Reads the account through the real settings loader from a global config.yml and, when given, a project one. */
+  async function accountFrom(global: object, project?: object): Promise<string | undefined> {
+    const dir = mkdtempSync(join(tmpdir(), "agy-account-"));
+    const agentDir = join(dir, "agent");
+    const cwd = join(dir, "project");
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(join(cwd, ".omp"), { recursive: true });
+    // JSON is YAML, so the scratch files need no YAML writer.
+    writeFileSync(join(agentDir, "config.yml"), JSON.stringify(global));
+    if (project) writeFileSync(join(cwd, ".omp", "config.yml"), JSON.stringify(project));
+    try {
+      return await withActiveSettings(await Settings.loadReadOnly({ agentDir, cwd }), () => agyAccountSetting(cwd));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("the old modelRoles.agyAccount location alone still pins the account", async () => {
+    expect(await accountFrom({ modelRoles: { agyAccount: OLD } })).toBe(OLD);
+  });
+  test("the top-level agyAccount alone pins the account", async () => {
+    expect(await accountFrom({ agyAccount: NEW })).toBe(NEW);
+  });
+  test("inside one scope the top-level key wins over the old location", async () => {
+    expect(await accountFrom({ agyAccount: NEW, modelRoles: { agyAccount: OLD } })).toBe(NEW);
+    expect(await accountFrom({}, { agyAccount: NEW, modelRoles: { agyAccount: OLD } })).toBe(NEW);
+  });
+  test("a project that still has the old key overrides a migrated global profile", async () => {
+    expect(await accountFrom({ agyAccount: NEW }, { modelRoles: { agyAccount: OLD } })).toBe(OLD);
+  });
+  test("a runtime override of the old key keeps the top priority it had; blank values are skipped", () => {
+    expect(pickAgyAccount({ project: { agyAccount: NEW }, global: {}, legacy: OLD, legacySource: "runtime" })).toBe(OLD);
+    expect(pickAgyAccount({ project: { agyAccount: " " }, global: {}, legacy: OLD, legacySource: "global" })).toBe(OLD);
+    expect(pickAgyAccount({ project: {}, global: {}, legacy: " ", legacySource: "global" })).toBeUndefined();
+  });
+  test("a blank override does not hide the project's old key behind the global account", () => {
+    const project = { modelRoles: { agyAccount: OLD } };
+    expect(pickAgyAccount({ project, global: { agyAccount: NEW }, legacy: " ", legacySource: "overlay" })).toBe(OLD);
+    expect(pickAgyAccount({ project, global: { agyAccount: NEW }, legacy: "", legacySource: "runtime" })).toBe(OLD);
   });
 });

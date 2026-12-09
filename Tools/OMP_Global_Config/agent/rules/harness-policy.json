@@ -85,6 +85,7 @@
     "evidence": ["slice-id", "covered-revision-and-inputs", "exact-command", "cwd", "exit-status", "duration", "concise-observation", "raw-artifact-locator", "reused-evidence-and-basis", "unverified-conditions"]
   },
   "maxConcurrencyConfigPath": "task.maxConcurrency",
+  "harnessModelRoles": ["implSol", "implAstra", "implSonnet", "implOpus", "makerHardUiOpus", "makerHardCodeOpus", "makerHardCodeSonnet", "crossReviewOpenAI", "crossReviewAnthropic", "preflightOpenAI", "preflightAnthropic", "skim", "draft", "ocr", "interpreter", "judge"],
   "mainLane": {
     "ownershipScope": "ordinary-single-tasks-are-done-by-main-directly-investigate-implement-validate-and-finalize-only-delegated-slices-follow-the-maker-contract-see-routineExecution-and-rule-agent-workflow-direct-criterion-a-path-or-check-main-takes-over-from-a-live-maker-follows-implementationOwnership.reworkRouting.mainTakeover",
     "dispatchBehavior": "main-orchestrates-briefs-approves-adjudicates-resolves-finalizes-and-reports-see-routineExecution-and-rule-agent-workflow-direct-criterion-see-implementationOwnership.noOverlap",

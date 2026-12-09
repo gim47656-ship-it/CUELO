@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { CREDENTIAL_DIR, credentialLocation, SECRET_CONTENT, secretFileName } from "../skim";
-import { AGY_ACCOUNT_ROLE, AGY_MODEL, AGY_SELECTOR_PREFIX, agySlug, runAgy, type AgyRun } from "./agy-headless";
+import { agyAccountSetting, AGY_MODEL, AGY_SELECTOR_PREFIX, agySlug, runAgy, type AgyRun } from "./agy-headless";
 import { modelRoleSelector } from "./model-routes";
 
 /**
@@ -242,7 +242,7 @@ export function agyPlanner(slug: string, account: string | undefined, run: AgyRu
 /** 이 cwd의 설정이 고른 플래너. `modelRoles.dispatchPlanner`가 `agy/<model slug>`일 때만 있고, 없거나 다른 형태면 발주 게이트는 계획을 요구하지 않는다. */
 export async function configuredPlanner(cwd: string): Promise<DispatchPlanner | undefined> {
   const slug = agySlug(await modelRoleSelector(cwd, DISPATCH_PLANNER_ROLE));
-  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyPlanner(slug, await modelRoleSelector(cwd, AGY_ACCOUNT_ROLE));
+  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyPlanner(slug, await agyAccountSetting(cwd));
 }
 
 /** 보류 거절문에 넣는 계획 글. */
