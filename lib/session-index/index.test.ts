@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { Database } from "bun:sqlite";
-import { appendFileSync, chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSessionIndex, type SessionIndex } from "./index";
@@ -184,6 +184,51 @@ describe("session index sync", () => {
   });
 });
 
+describe("session index under another process's write lock", () => {
+  const lockHolder = (version: number) => {
+    const raw = new Database(db, { create: true });
+    raw.run("PRAGMA journal_mode = WAL");
+    raw.run(`PRAGMA user_version = ${version}`);
+    raw.run("BEGIN IMMEDIATE");
+    return raw;
+  };
+
+  test("opening while the schema needs a write that is locked falls back to reading the files", { timeout: 30_000 }, async () => {
+    writeFileSync(file, line("a") + line("b"));
+    const raw = lockHolder(0);
+    try {
+      const i = index();
+      assert.deepEqual(ids(await all(i)), ["a", "b"]);
+      i.prune();
+    } finally {
+      raw.run("ROLLBACK");
+      raw.close();
+    }
+  });
+
+  test("a sync or prune that cannot write reads the file directly and keeps going", { timeout: 30_000 }, async () => {
+    writeFileSync(file, line("a"));
+    const gone = join(dir, "gone.jsonl");
+    writeFileSync(gone, line("g"));
+    const i = index();
+    await all(i, gone);
+    rmSync(gone);
+    const raw = new Database(db);
+    raw.run("BEGIN IMMEDIATE");
+    try {
+      assert.deepEqual(ids(await all(i)), ["a"]);
+      appendFileSync(file, line("b"));
+      assert.deepEqual(ids(await all(i)), ["a", "b"]);
+      i.prune();
+    } finally {
+      raw.run("ROLLBACK");
+      raw.close();
+    }
+    i.prune();
+    assert.deepEqual(ids(await all(i)), ["a", "b"]);
+  });
+});
+
 describe("session index projection", () => {
   test("keeps the fields the scan reads and measures a read result from its stored JSON text", async () => {
     // Non-compact spacing, a \u escape and a duplicate key: JSON.stringify of the parsed value would differ from the text.
@@ -198,5 +243,68 @@ describe("session index projection", () => {
     assert.equal(typeof m.contentHash, "string");
     assert.equal(m.content, undefined);
     assert.deepEqual(s, { type: "message", id: "s", timestamp: "2026-12-01T00:00:00.000Z", message: { role: "assistant", usage: { input: 1 }, model: "m", provider: "p", content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "/x" } }] } });
+  });
+});
+
+describe("session index open errors", () => {
+  test("a database file that is not SQLite is an error, not a silent direct read", () => {
+    writeFileSync(db, "not a SQLite database".repeat(100));
+    assert.throws(() => openSessionIndex(db));
+  });
+});
+
+describe("session index damaged after it was opened", () => {
+  test("entries are still served by reading the files, for this file and later ones", async () => {
+    writeFileSync(file, line("a"));
+    const other = join(dir, "o.jsonl");
+    writeFileSync(other, line("o"));
+    const i = index();
+    assert.deepEqual(ids(await all(i)), ["a"]);
+    // Overwrite the database and its WAL files in place while the connection stays open.
+    for (const name of readdirSync(dir).filter((n) => n.startsWith("index.sqlite"))) {
+      const size = Math.max(statSync(join(dir, name)).size, 4096);
+      const fd = openSync(join(dir, name), "r+");
+      writeSync(fd, Buffer.alloc(size, 0x41), 0, size, 0);
+      closeSync(fd);
+    }
+    appendFileSync(file, line("b"));
+    assert.deepEqual(ids(await all(i)), ["a", "b"]);
+    assert.deepEqual(ids(await all(i, other)), ["o"]);
+  });
+});
+
+describe("session index open of a current schema", () => {
+  test("does not write: a database left in rollback-journal mode keeps that mode", () => {
+    openSessionIndex(db).close();
+    const raw = new Database(db);
+    assert.equal(raw.query<{ journal_mode: string }, []>("PRAGMA journal_mode = DELETE").get()?.journal_mode, "delete");
+    raw.close();
+    openSessionIndex(db).close();
+    const after = new Database(db);
+    try {
+      assert.equal(after.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode, "delete");
+    } finally {
+      after.close();
+    }
+  });
+});
+
+describe("session index left in rollback-journal mode", () => {
+  test("reads and prunes without an error while another process holds the database", { timeout: 60_000 }, async () => {
+    writeFileSync(file, line("a"));
+    openSessionIndex(db).close();
+    let raw = new Database(db);
+    raw.exec("PRAGMA journal_mode = DELETE");
+    raw.close();
+    const i = index();
+    raw = new Database(db);
+    raw.exec("BEGIN EXCLUSIVE");
+    try {
+      i.prune();
+      assert.deepEqual(ids(await all(i)), ["a"]);
+    } finally {
+      raw.exec("ROLLBACK");
+      raw.close();
+    }
   });
 });

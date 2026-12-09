@@ -1027,6 +1027,17 @@ test("실패 통지는 살아 있는 idle 세션에 재기동 없이 바로 전�
   });
 });
 
+/** 세션 재기동이 시작 lock을 읽은 시점. setImmediate 한 번은 부하에서 그 전에 끝나, reject가 핸들러보다 먼저 나갈 수 있다. */
+function whenStartLockRead(locks: Map<string, unknown>): Promise<void> {
+  return new Promise((resolve) => {
+    const get = locks.get.bind(locks);
+    locks.get = (key: string) => {
+      resolve();
+      return get(key);
+    };
+  });
+}
+
 function deferred<T = unknown>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -1093,6 +1104,7 @@ test("첫 탭의 세션 재기동이 늦어도 두 번째 복귀 탭은 그 발�
       const session = fakeWakeSession();
       const start = deferred();
       locks.set(WAKE_SESSION, start.promise);
+      const lockRead = whenStartLockRead(locks);
 
       const first = wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, clientId: "client_wake_first_tab_000", sessionId: WAKE_SESSION });
       let runningWhenSecondAnswered = null;
@@ -1101,7 +1113,7 @@ test("첫 탭의 세션 재기동이 늦어도 두 번째 복귀 탭은 그 발�
           runningWhenSecondAnswered = session.running;
           return decision;
         });
-      await new Promise((resolve) => setImmediate(resolve));
+      await lockRead;
       assert.equal(runningWhenSecondAnswered, null, "첫 탭의 세션 재기동이 끝나기 전에는 두 번째 탭에 답하지 않는다");
 
       start.resolve({ session, realSessionId: WAKE_SESSION });
@@ -1124,9 +1136,10 @@ test("첫 탭의 발화가 실패하면 기다리던 탭은 오류 없이 답을
     await withFakeWakeRuntime(root, async ({ sessions, locks }) => {
       const start = deferred();
       locks.set(WAKE_SESSION, start.promise);
+      const lockRead = whenStartLockRead(locks);
       const first = wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, clientId: "client_wake_failed_first0", sessionId: WAKE_SESSION });
       const second = wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, clientId: "client_wake_failed_second", sessionId: WAKE_SESSION });
-      await new Promise((resolve) => setImmediate(resolve));
+      await lockRead;
 
       start.reject(new Error("session start failed"));
       await assert.rejects(first, /session start failed/, "첫 탭은 기존처럼 원래 오류로 실패한다");

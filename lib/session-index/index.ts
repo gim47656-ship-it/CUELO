@@ -9,6 +9,7 @@
  * Lines split on CR and LF bytes, then on U+2028/U+2029 after lossy UTF-8 decoding, as `readline` does. The offset
  * only moves past a line end; an unterminated last line is stored as provisional rows replaced on the next sync.
  * Several processes may share one index file (WAL, busy timeout); each chunk commits in its own write transaction.
+ * When the database cannot be opened or written because another process holds it, reads go straight to the file.
  */
 import { Database, SQLiteError } from "bun:sqlite";
 import { closeSync, fstatSync, openSync, readSync, statSync, type Stats } from "node:fs";
@@ -29,6 +30,9 @@ function lineEnd(bytes: Buffer): number {
   }
   return end;
 }
+
+/** The database is busy or locked by another connection; any other SQLite error (corruption, constraint) is a real failure. */
+const isBusy = (error: unknown): error is SQLiteError => error instanceof SQLiteError && /^SQLITE_(BUSY|LOCKED)/.test(error.code ?? "");
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
@@ -92,22 +96,55 @@ export function sessionIndexPath(agentDir: string): string {
   return join(agentDir, "cuelo-session-index.sqlite");
 }
 
-export function openSessionIndex(path = ":memory:"): SessionIndex {
+/**
+ * Opens the database and brings its schema up to date. A current schema is detected by a plain read, so a connection that
+ * only needs to read or sync never waits for another process's write lock here.
+ */
+function initDatabase(path: string): Database {
   const db = new Database(path, { create: true });
-  db.exec("PRAGMA busy_timeout = 5000");
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA synchronous = NORMAL");
-  db.transaction(() => {
-    if (db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version === INDEX_VERSION) return;
-    db.exec(`
-      DROP TABLE IF EXISTS entries;
-      DROP TABLE IF EXISTS files;
-      CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ms REAL NOT NULL, offset INTEGER NOT NULL, lines INTEGER NOT NULL, checksum TEXT NOT NULL);
-      CREATE TABLE entries (file_id INTEGER NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (file_id, seq)) WITHOUT ROWID;
-      PRAGMA user_version = ${INDEX_VERSION};
-    `);
-  }).immediate();
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("PRAGMA synchronous = NORMAL");
+    const current = () => db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version === INDEX_VERSION;
+    if (!current()) {
+      // WAL is stored in the file, so it is set where the schema is written: switching the mode needs a write lock.
+      db.exec("PRAGMA journal_mode = WAL");
+      db.transaction(() => {
+        if (current()) return;
+        db.exec(`
+          DROP TABLE IF EXISTS entries;
+          DROP TABLE IF EXISTS files;
+          CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ms REAL NOT NULL, offset INTEGER NOT NULL, lines INTEGER NOT NULL, checksum TEXT NOT NULL);
+          CREATE TABLE entries (file_id INTEGER NOT NULL, seq INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (file_id, seq)) WITHOUT ROWID;
+          PRAGMA user_version = ${INDEX_VERSION};
+        `);
+      }).immediate();
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
 
+/** Index stand-in used when the database cannot be opened (busy, locked): every read goes straight to the file. */
+const directIndex: SessionIndex = {
+  async *entries<T extends object>(path: string): AsyncGenerator<T> {
+    closeSync(openSync(path, "r"));
+    for (const entry of readDirect(path)) yield entry as T;
+  },
+  prune() {},
+  close() {},
+};
+
+export function openSessionIndex(path = ":memory:"): SessionIndex {
+  let db: Database;
+  try {
+    db = initDatabase(path);
+  } catch (error) {
+    if (!isBusy(error)) throw error;
+    return directIndex;
+  }
   const getFile = db.query<FileRow, [string]>("SELECT * FROM files WHERE path = ?");
   const insertFile = db.query<FileRow, [string]>("INSERT INTO files (path, ino, size, mtime_ms, offset, lines, checksum) VALUES (?, -1, -1, -1, 0, 0, '') RETURNING *");
   const updateFile = db.query("UPDATE files SET ino = ?, size = ?, mtime_ms = ?, offset = ?, lines = ?, checksum = ? WHERE id = ?");
@@ -206,6 +243,9 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
     }
   };
 
+  // Set once a sync failed inside SQLite (busy, locked, or a damaged or full database): later files skip the index
+  // instead of each failing again. The index is a cache; the session files stay the source.
+  let indexFailed = false;
   return {
     async *entries<T extends object>(path: string): AsyncGenerator<T> {
       // A file that cannot be opened fails before any entry, as the old reader did, even when its rows are current.
@@ -213,20 +253,32 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
       for (;;) {
         let failure: { error: unknown } | undefined;
         try {
-          failure = await sync(path);
+          if (!indexFailed) failure = await sync(path);
         } catch (error) {
           if (!(error instanceof SQLiteError)) throw error;
-          // The index is busy or locked: read the file without it, as the old reader did.
+          indexFailed = true;
+        }
+        if (indexFailed) {
+          // The index cannot be used: read the file without it, as the old reader did.
           for (const entry of readDirect(path)) yield entry as T;
           return;
         }
         // One read transaction: the row and its entries come from the same snapshot. A row another connection is still
         // rewriting (size -1) is finished by the next sync instead of being read half done. After a read error the rows
         // are the lines read before it, which the old reader also yielded before throwing.
-        const snapshot = db.transaction(() => {
+        const read = db.transaction(() => {
           const row = getFile.get(path);
           return row && (failure || row.size !== -1) ? rows.all(row.id) : null;
-        })();
+        });
+        let snapshot: ReturnType<typeof read>;
+        try {
+          snapshot = read();
+        } catch (error) {
+          // A read can be refused too: a database left in rollback-journal mode blocks readers while another process writes.
+          if (!(error instanceof SQLiteError)) throw error;
+          indexFailed = true;
+          continue;
+        }
         if (snapshot) {
           for (const row of snapshot) yield JSON.parse(row.entry) as T;
           if (failure) throw failure.error;
@@ -235,16 +287,31 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
       }
     },
     prune() {
-      db.transaction(() => {
-        for (const { id, path } of db.query<{ id: number; path: string }, []>("SELECT id, path FROM files").all()) {
-          try {
-            statSync(path);
-          } catch {
+      const missing = (path: string) => {
+        try {
+          statSync(path);
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      try {
+        // Listed without a write lock, so a scan with nothing to delete never waits for another process.
+        const gone = db.query<{ id: number; path: string }, []>("SELECT id, path FROM files").all().filter(({ path }) => missing(path));
+        if (!gone.length) return;
+        db.transaction(() => {
+          for (const { id, path } of gone) {
+            // Decided again under the write lock: the file may be back with its row refreshed by another process, or
+            // the row may have been pruned and its id reused since the list was read.
+            if (!missing(path) || getFile.get(path)?.id !== id) continue;
             deleteFrom.run(id, 0);
             db.query("DELETE FROM files WHERE id = ?").run(id);
           }
-        }
-      }).immediate();
+        }).immediate();
+      } catch (error) {
+        // Housekeeping only: rows of deleted files stay until a later scan can read and write.
+        if (!isBusy(error)) throw error;
+      }
     },
     close() {
       db.close();
