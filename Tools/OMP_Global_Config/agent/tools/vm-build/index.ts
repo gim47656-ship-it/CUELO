@@ -350,7 +350,8 @@ const vmServeTool: CustomToolFactory = (pi) => ({
   loadMode: "discoverable",
   description:
     "Keep a PowerShell script running in the mapped Windows build VM (a dev server) and forward local TCP ports to it. Run it as a bash service "
-    + "(`name` set, e.g. `vm_serve --script serve.ps1 --forward 15076:5076`, with `ready.log` matching the server's own start line): it stays in the foreground, prints the script's output, "
+    + "(`name` set, with `ready.log` matching the server's own start line). A service shell has no tool commands, so the service command is the CLI: "
+    + "`bun --no-install ~/.omp/agent/tools/vm-build/index.ts serve --script <absolute path>.ps1 --forward 15076:5076`. It stays in the foreground, prints the script's output, "
     + "and when the service is stopped it stops the script's process tree in the VM before exiting. `forward` items are `<port on this PC>:<port in the VM>`, loopback on both sides. "
     + "A later vm_serve with the same `name` first stops a leftover run. "
     + SCRIPT_RULES,
