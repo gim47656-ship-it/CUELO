@@ -99,10 +99,12 @@ function conditionVisible(field: SettingsField, values: Map<string, SettingsValu
 
 function TextSetting({ field, busy, onSave }: { field: SettingsField; busy: boolean; onSave: (value: SettingsValue) => void }) {
   const [value, setValue] = useState(field.type === "secret" ? "" : String(field.value ?? ""));
-  useEffect(() => {
-    setValue(field.type === "secret" ? "" : String(field.value ?? ""));
-  }, [field.path, field.type, field.value]);
   const persisted = field.type === "secret" ? "" : String(field.value ?? "");
+  const [syncedFrom, setSyncedFrom] = useState({ path: field.path, type: field.type, value: field.value });
+  if (syncedFrom.path !== field.path || syncedFrom.type !== field.type || syncedFrom.value !== field.value) {
+    setSyncedFrom({ path: field.path, type: field.type, value: field.value });
+    setValue(persisted);
+  }
   return (
     <input
       className={styles.textInput}
@@ -121,7 +123,12 @@ function ProviderLimitsSetting({ field, busy, onSave }: { field: SettingsField; 
   const serialized = JSON.stringify(field.value ?? {}, null, 2);
   const [value, setValue] = useState(serialized);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { setValue(serialized); setError(null); }, [serialized]);
+  const [syncedSerialized, setSyncedSerialized] = useState(serialized);
+  if (syncedSerialized !== serialized) {
+    setSyncedSerialized(serialized);
+    setValue(serialized);
+    setError(null);
+  }
   return (
     <div style={{ width: "100%" }}>
       <textarea

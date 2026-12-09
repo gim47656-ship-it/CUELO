@@ -32,9 +32,7 @@ export function DeliveryRows({ rows, removeLabel, onRemove }: {
   const { rows: shown, hidden } = visibleDeliveryRows(rows, expanded);
   const overflow = rows.length > DELIVERY_VISIBLE_ROWS;
   // 행이 다시 기본 개수 안으로 줄면 다음에 늘어날 때도 최근 행만 보이게 접어 둔다.
-  useEffect(() => {
-    if (!overflow) setExpanded(false);
-  }, [overflow]);
+  if (!overflow && expanded) setExpanded(false);
   return (
     <>
       {overflow && (

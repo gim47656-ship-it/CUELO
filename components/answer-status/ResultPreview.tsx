@@ -42,10 +42,11 @@ type LoadState = { kind: "loading" } | { kind: "ready"; content: string } | { ki
  * 오류 화면을 판 안에 그리지 않는다.
  */
 function useCheckedPreview(url: string, read: "json" | "text" | "head"): LoadState {
-  const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const key = `${read}\n${url}`;
+  const [settled, setSettled] = useState<{ key: string; state: LoadState } | null>(null);
+  const state: LoadState = settled !== null && settled.key === key ? settled.state : { kind: "loading" };
   useEffect(() => {
     const controller = new AbortController();
-    setState({ kind: "loading" });
     fetch(url, { method: read === "head" ? "HEAD" : "GET", cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) return null;
@@ -55,13 +56,16 @@ function useCheckedPreview(url: string, read: "json" | "text" | "head"): LoadSta
         return typeof data.content === "string" ? data.content : null;
       })
       .then((content) => {
-        if (!controller.signal.aborted) setState(content === null ? { kind: "failed" } : { kind: "ready", content });
+        if (!controller.signal.aborted) setSettled({ key, state: content === null ? { kind: "failed" } : { kind: "ready", content } });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ kind: "failed" });
+        if (!controller.signal.aborted) setSettled({ key, state: { kind: "failed" } });
       });
-    return () => controller.abort();
-  }, [url, read]);
+    return () => {
+      controller.abort();
+      setSettled(null);
+    };
+  }, [url, read, key]);
   return state;
 }
 

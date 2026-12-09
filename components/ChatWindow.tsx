@@ -386,7 +386,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     ].join("|")
     : null;
   const sessionStatsRef = useRef(sessionStats);
-  sessionStatsRef.current = sessionStats;
+  useLayoutEffect(() => { sessionStatsRef.current = sessionStats; });
   useEffect(() => {
     onSessionStatsChange?.(sessionStatsRef.current);
   }, [statsKey, onSessionStatsChange]);
@@ -397,7 +397,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     ? `${contextUsage.percent ?? "null"}|${contextUsage.contextWindow}|${contextUsage.tokens ?? "null"}`
     : null;
   const contextUsageRef = useRef(contextUsage);
-  contextUsageRef.current = contextUsage;
+  useLayoutEffect(() => { contextUsageRef.current = contextUsage; });
   useEffect(() => {
     onContextUsageChange?.(contextUsageRef.current);
   }, [ctxKey, onContextUsageChange]);

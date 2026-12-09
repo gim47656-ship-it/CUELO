@@ -18,13 +18,13 @@ export function ImageViewer({ filePath, cwd, sourceSessionId }: FileViewerProps)
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
 
+  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
+  const [syncedKey, setSyncedKey] = useState(sourceKey);
+  if (syncedKey !== sourceKey) {
+    setSyncedKey(sourceKey);
+    setBust(0); setSize(null); setNaturalSize(null); setError(null); setWatching(false);
+  }
   useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setNaturalSize(null);
-    setError(null);
-    setWatching(false);
-
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
@@ -120,13 +120,13 @@ export function AudioViewer({ filePath, cwd, sourceSessionId }: FileViewerProps)
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
 
+  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
+  const [syncedKey, setSyncedKey] = useState(sourceKey);
+  if (syncedKey !== sourceKey) {
+    setSyncedKey(sourceKey);
+    setBust(0); setSize(null); setDuration(null); setError(null); setWatching(false);
+  }
   useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setDuration(null);
-    setError(null);
-    setWatching(false);
-
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
@@ -210,12 +210,13 @@ export function DocumentViewer({ filePath, cwd, sourceSessionId }: FileViewerPro
     ? getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined)
     : getFileApiUrl(filePath, "preview", sourceSessionId, bust ? { v: bust } : undefined);
 
+  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
+  const [syncedKey, setSyncedKey] = useState(sourceKey);
+  if (syncedKey !== sourceKey) {
+    setSyncedKey(sourceKey);
+    setBust(0); setSize(null); setError(null); setWatching(false);
+  }
   useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setError(null);
-    setWatching(false);
-
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;

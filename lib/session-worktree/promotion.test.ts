@@ -22,8 +22,9 @@ test("MAIN-2: an automatically moved session retains its requested project durin
       return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
     }) as typeof fetch;
     const fixture: { hook: { handleSend(message: string): Promise<unknown> } | null } = { hook: null };
+    const capture = (hook: { handleSend(message: string): Promise<unknown> }) => { fixture.hook = hook; };
     function Harness() {
-      fixture.hook = useAgentSession({ session: null, newSessionCwd: "/tmp/main-project", onSessionCreated: (session) => promoted.push(session) });
+      capture(useAgentSession({ session: null, newSessionCwd: "/tmp/main-project", onSessionCreated: (session) => promoted.push(session) }));
       return null;
     }
     renderToStaticMarkup(React.createElement(Harness));

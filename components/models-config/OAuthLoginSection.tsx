@@ -65,9 +65,13 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
   }, [loginState.phase]);
 
   // Reset state when provider changes
-  useEffect(() => {
+  const [loginProviderId, setLoginProviderId] = useState(provider.id);
+  if (loginProviderId !== provider.id) {
+    setLoginProviderId(provider.id);
     setLoginState({ phase: "idle" });
     setInputValue("");
+  }
+  useEffect(() => {
     eventSourceRef.current?.close();
     eventSourceRef.current = null;
   }, [provider.id]);

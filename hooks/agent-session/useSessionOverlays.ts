@@ -139,6 +139,7 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
     updateEntryIds(transcript.entryIds);
   }, [updateMessages, updateEntryIds, entryIdsRef, localCommandOutputsRef, messagesRef, sessionIdRef]);
 
+  const chatInputRef = opts.chatInputRef;
   const handleExtensionUiRequest = useCallback((request: ExtensionUiRequest, replayed: boolean) => {
     if (request.method !== "custom" && "closed" in request && request.closed) {
       clearExtensionDialog(request.id);
@@ -203,7 +204,7 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
         if (request.title) document.title = request.title;
         break;
       case "set_editor_text":
-        opts.chatInputRef?.current?.insertText(request.text);
+        chatInputRef?.current?.insertText(request.text);
         break;
       case "custom":
         setExtensionCustomUi((current) => {
@@ -212,7 +213,7 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
         });
         break;
     }
-  }, [addNotice, clearExtensionDialog, onAttentionNeeded, opts.chatInputRef, showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, setExtensionCustomUi, setExtensionStatuses, setExtensionWidgets, setInboxQuestions]);
+  }, [addNotice, clearExtensionDialog, onAttentionNeeded, chatInputRef, showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, setExtensionCustomUi, setExtensionStatuses, setExtensionWidgets, setInboxQuestions]);
 
   return {
     clearExtensionDialog, respondToExtensionUi, respondToInbox, sendExtensionCustomInput, addNotice,

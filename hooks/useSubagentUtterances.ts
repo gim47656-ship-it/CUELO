@@ -90,21 +90,19 @@ function useSubagentArchive(
   client: HanseSubagentClient,
   sessionId: string | undefined,
 ): SubagentArchiveResponse | null {
-  const [archive, setArchive] = useState<SubagentArchiveResponse | null>(null);
+  const [loaded, setLoaded] = useState<{ client: HanseSubagentClient; sessionId: string; archive: SubagentArchiveResponse } | null>(null);
+  const archive = loaded !== null && loaded.client === client && loaded.sessionId === sessionId ? loaded.archive : null;
   useEffect(() => {
-    if (!sessionId) {
-      setArchive(null);
-      return;
-    }
+    if (!sessionId) return;
     let disposed = false;
     const controller = new AbortController();
-    setArchive(null);
     client.getArchive(sessionId, controller.signal)
-      .then((result) => { if (!disposed) setArchive(result); })
+      .then((result) => { if (!disposed) setLoaded({ client, sessionId, archive: result }); })
       .catch(() => { /* 디스크 기록이 없거나 사이드카가 죽어 있으면 실시간 목록만으로 그린다. */ });
     return () => {
       disposed = true;
       controller.abort();
+      setLoaded(null);
     };
   }, [client, sessionId]);
   return archive;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, useLayoutEffect } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { AskFormDeck } from "./AskFormDeck";
 import { MermaidBlock } from "./MermaidBlock";
@@ -426,9 +426,9 @@ export function AskForm({
   const [showErrors, setShowErrors] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const onActivityRef = useRef(onActivity);
-  onActivityRef.current = onActivity;
+  useLayoutEffect(() => { onActivityRef.current = onActivity; });
   const requestRef = useRef(request);
-  requestRef.current = request;
+  useLayoutEffect(() => { requestRef.current = request; });
   const sending = delivery?.status === "sending";
 
   const throttleRef = useRef<ActivityThrottle | null>(null);

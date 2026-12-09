@@ -221,7 +221,7 @@ export function ExtensionDialog({
 }) {
   const { t } = useI18n();
   const [value, setValue] = useState(request.method === "editor" ? request.prefill ?? "" : "");
-  const [askAnswers, setAskAnswers] = useState<AskAnswers>({ selected: {}, custom: {} });
+  const [askAnswers, setAskAnswers] = useState<AskAnswers>(() => (request.method === "ask" ? initialAskAnswers(request.questions) : { selected: {}, custom: {} }));
   const [planFeedback, setPlanFeedback] = useState("");
   const lastActivityRef = useRef(0);
   // Only a timed ask auto-selects; one report per second is enough to keep a 120s wait open.
@@ -233,11 +233,13 @@ export function ExtensionDialog({
     onActivity(request);
   }, [request, onActivity]);
 
-  useEffect(() => {
+  const [answeredRequest, setAnsweredRequest] = useState(request);
+  if (answeredRequest !== request) {
+    setAnsweredRequest(request);
     setValue(request.method === "editor" ? request.prefill ?? "" : "");
     setPlanFeedback("");
     setAskAnswers(request.method === "ask" ? initialAskAnswers(request.questions) : { selected: {}, custom: {} });
-  }, [request]);
+  }
 
   const submitValue = () => {
     if (request.method === "confirm") {

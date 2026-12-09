@@ -28,30 +28,34 @@ function sessionTitle(session: SessionInfo | undefined): string {
  */
 export function PaletteTranscriptSearch({ onPick, t }: Props) {
   const [query, setQuery] = useState("");
-  const [state, setState] = useState<{ kind: "idle" } | { kind: "loading" } | { kind: "error" } | { kind: "done"; data: SearchResponse }>({ kind: "idle" });
+  type SearchState = { kind: "idle" } | { kind: "loading" } | { kind: "error" } | { kind: "done"; data: SearchResponse };
+  // 결과는 어떤 검색어의 것인지 함께 보관한다. 검색어가 바뀐 직후에는 이전 결과 대신 불러오는 중으로 읽는다.
+  const [settled, setSettled] = useState<{ query: string; state: SearchState } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const trimmed = query.trim();
 
+  const state: SearchState = trimmed.length < TRANSCRIPT_SEARCH_MIN_QUERY
+    ? { kind: "idle" }
+    : settled !== null && settled.query === trimmed ? settled.state : { kind: "loading" };
+
   useEffect(() => {
-    if (trimmed.length < TRANSCRIPT_SEARCH_MIN_QUERY) {
-      setState({ kind: "idle" });
-      return;
-    }
+    if (trimmed.length < TRANSCRIPT_SEARCH_MIN_QUERY) return;
     const controller = new AbortController();
-    setState({ kind: "loading" });
     const timer = setTimeout(() => {
       fetch(`/api/sessions/search?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal, cache: "no-store" })
         .then(async (response) => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          setState({ kind: "done", data: await response.json() as SearchResponse });
+          const data = await response.json() as SearchResponse;
+          if (!controller.signal.aborted) setSettled({ query: trimmed, state: { kind: "done", data } });
         })
         .catch(() => {
-          if (!controller.signal.aborted) setState({ kind: "error" });
+          if (!controller.signal.aborted) setSettled({ query: trimmed, state: { kind: "error" } });
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
+      setSettled(null);
     };
   }, [trimmed]);
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useLayoutEffect } from "react";
 import { WORKSPACE_VIEW_IDS, type WorkspaceViewId } from "@/lib/workspace-layout";
 
 // ChatWindow registers the current run's abort action here. AppShell gets the
@@ -146,7 +146,7 @@ export function useGlobalKeyboardShortcuts(
   options: UseGlobalKeyboardShortcutsOptions,
 ): void {
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+  useLayoutEffect(() => { optionsRef.current = options; });
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       handleGlobalKeyboardShortcut(event, optionsRef.current);

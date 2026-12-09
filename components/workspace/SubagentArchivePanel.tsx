@@ -465,13 +465,15 @@ export function SubagentArchivePanel({
   // 목록에서 연 상세에서 돌아오면 그 행 버튼으로 초점을 돌려준다.
   const returnRowRef = useRef<string | null>(null);
 
-  useEffect(() => {
+  const [stateSessionId, setStateSessionId] = useState(sessionId);
+  if (stateSessionId !== sessionId) {
+    setStateSessionId(sessionId);
     setPolledLive([]);
     setLiveState({ kind: "loading" });
     setArchiveState({ kind: "loading" });
     setArchiveTruncated(false);
     setOwnSelection(null);
-  }, [sessionId]);
+  }
 
   useEffect(() => {
     if (!visible || !sessionId) return;

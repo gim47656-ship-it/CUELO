@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { estimateUpdatedTokens, getTokenEstimateText, type TokenEstimateCacheEntry } from "@/lib/message-display";
 import type { AssistantMessage } from "@/lib/types";
 
@@ -33,7 +33,7 @@ export function useLiveOutputRate(message: AssistantMessage | null, answerKey: n
     return total;
   }, [message]);
   const tokensRef = useRef(tokens);
-  tokensRef.current = tokens;
+  useLayoutEffect(() => { tokensRef.current = tokens; });
 
   const streaming = message !== null;
   const requestStart = message?.timestamp;

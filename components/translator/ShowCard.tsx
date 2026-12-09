@@ -119,7 +119,7 @@ export function ShowCard({ card, speech, onClose, renderText }: ShowCardProps) {
     ? card.reading ?? (fetched?.key === readingKey ? fetched.reading : readingCache.get(readingKey) ?? undefined)
     : undefined;
   const cardRef = useRef(card);
-  cardRef.current = card;
+  useLayoutEffect(() => { cardRef.current = card; });
   useEffect(() => {
     const { text, language, reading: given } = cardRef.current;
     if (!READING_LANGUAGES.includes(language.code) || given) return;

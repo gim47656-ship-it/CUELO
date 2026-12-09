@@ -34,7 +34,7 @@ export function useFileTabs({
   const [fileTabs, setFileTabs] = useState<(Tab & { lineRequest?: FileLineRequest; viewerMount?: number })[]>([]);
   const [activeFileTabId, setActiveFileTabId] = useState<string | null>(null);
   // 파일 탭마다 고른 보기(원본·미리보기·비교)와 스크롤. 넓게 보기로 덱이 다시 마운트돼도 이어진다.
-  const fileViewStatesRef = useRef<FileViewStateStore>(new Map());
+  const [fileViewStates] = useState<FileViewStateStore>(() => new Map());
 
   const handleOpenFile = useCallback((
     filePath: string,
@@ -46,7 +46,7 @@ export function useFileTabs({
     const lineRequest = options?.lines ? { id: ++fileLineRequestId.current, ...options.lines } : undefined;
     const tabId = `file:${filePath}`;
     // 비교로 열어 달라는 요청은 그 탭에서 전에 고른 보기보다 앞선다.
-    if (modeHint) fileViewStatesRef.current.delete(tabId);
+    if (modeHint) fileViewStates.delete(tabId);
     setFileTabs((prev) => {
       const existing = prev.find((t) => t.id === tabId);
       if (!existing) {
@@ -74,10 +74,10 @@ export function useFileTabs({
     dispatchWorkspaceLayout({ type: "select-view", view: "files" });
     setActiveTopPanel(null);
     if (isCompactWorkspace) setCompactDrawerOpen(false);
-  }, [dispatchWorkspaceLayout, isCompactWorkspace, setActiveTopPanel, setCompactDrawerOpen]);
+  }, [dispatchWorkspaceLayout, fileViewStates, isCompactWorkspace, setActiveTopPanel, setCompactDrawerOpen]);
 
   const handleCloseFileTab = useCallback((tabId: string) => {
-    fileViewStatesRef.current.delete(tabId);
+    fileViewStates.delete(tabId);
     const remaining = fileTabs.filter((tab) => tab.id !== tabId);
     setFileTabs(remaining);
     setActiveFileTabId((current) => {
@@ -87,14 +87,14 @@ export function useFileTabs({
     if (remaining.length === 0 && workspaceLayout.activeView === "files") {
       selectWorkspaceView("chat", true);
     }
-  }, [fileTabs, selectWorkspaceView, workspaceLayout.activeView]);
+  }, [fileTabs, fileViewStates, selectWorkspaceView, workspaceLayout.activeView]);
   const activeFileTab = fileTabs.find((tab) => tab.id === activeFileTabId) ?? null;
   return {
     fileTabs,
     setFileTabs,
     activeFileTabId,
     setActiveFileTabId,
-    fileViewStatesRef,
+    fileViewStates,
     handleOpenFile,
     handleCloseFileTab,
     activeFileTab,
@@ -105,7 +105,7 @@ export type FileTabState = ReturnType<typeof useFileTabs>;
 
 /** The inspector's 파일 view: the tab strip, the active file, or the project overview when none is open. */
 export function WorkspaceFileView({
-  tabs: { fileTabs, activeFileTabId, setActiveFileTabId, handleCloseFileTab, activeFileTab, fileViewStatesRef, handleOpenFile },
+  tabs: { fileTabs, activeFileTabId, setActiveFileTabId, handleCloseFileTab, activeFileTab, fileViewStates, handleOpenFile },
   activeCwd,
   gitRefreshKey,
   handleFileLineMention,
@@ -147,7 +147,7 @@ export function WorkspaceFileView({
             gitRefreshKey={gitRefreshKey}
             initialDisplayMode={activeFileTab.initialDisplayMode}
             lineRequest={activeFileTab.lineRequest}
-            viewStateStore={fileViewStatesRef.current}
+            viewStateStore={fileViewStates}
             viewStateKey={activeFileTab.id}
             onMentionLines={handleFileLineMention}
             onAtMention={handleAtMention}

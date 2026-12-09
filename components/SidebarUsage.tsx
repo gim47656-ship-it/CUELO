@@ -253,7 +253,7 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
   const [editing, setEditing] = useState(false);
   const [savedOrder, setSavedOrder] = useState<string[]>([]);
   const [announcement, setAnnouncement] = useState("");
-  const [focusRequest, setFocusRequest] = useState<{ orderKey: string; direction: "up" | "down" } | null>(null);
+  const focusRequestRef = useRef<{ orderKey: string; direction: "up" | "down" } | null>(null);
   const groupsRef = useRef<HTMLDivElement>(null);
   // 서버 스냅샷과 첫 페인트는 접힘으로 두고, 펼친 선택이 저장돼 있을 때만 편다.
   const [collapsed, setCollapsed] = useState(true);
@@ -272,14 +272,15 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
   // 순서를 바꾸면 그 계정 묶음이 DOM 안에서 자리를 옮기며 포커스를 잃을 수 있다. 누른 버튼으로
   // 포커스를 돌려 두고, 끝에 닿아 그 버튼이 꺼졌으면 반대쪽 버튼으로 둔다.
   useEffect(() => {
+    const focusRequest = focusRequestRef.current;
     if (focusRequest === null) return;
     const group = [...(groupsRef.current?.querySelectorAll<HTMLElement>("[data-order-key]") ?? [])]
       .find((element) => element.dataset.orderKey === focusRequest.orderKey);
     const pressed = group?.querySelector<HTMLButtonElement>(`[data-direction="${focusRequest.direction}"]`);
     const other = group?.querySelector<HTMLButtonElement>(`[data-direction="${focusRequest.direction === "up" ? "down" : "up"}"]`);
     (pressed && !pressed.disabled ? pressed : other)?.focus();
-    setFocusRequest(null);
-  }, [focusRequest]);
+    focusRequestRef.current = null;
+  }, [savedOrder]);
 
   const move = (index: number, direction: "up" | "down") => {
     const target = direction === "up" ? index - 1 : index + 1;
@@ -294,7 +295,7 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
       // 저장하지 못해도 이번 화면의 순서는 그대로 쓴다.
     }
     setAnnouncement(t("usage.moved", { account: accounts[index].alias, position: target + 1 }));
-    setFocusRequest({ orderKey: accounts[index].orderKey, direction });
+    focusRequestRef.current = { orderKey: accounts[index].orderKey, direction };
   };
 
   // 접힌 스트립은 한도 행 MAX_ROWS개 분량까지만 그린다. 계정 묶음은 쪼개지 않으며, 인증 오류

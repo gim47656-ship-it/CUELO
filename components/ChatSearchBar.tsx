@@ -91,7 +91,7 @@ export function ChatSearchBar({
   const deferredQuery = useDeferredValue(query);
   const needle = open ? deferredQuery.trim().toLowerCase() : "";
   const activeKeyRef = useRef(activeKey);
-  activeKeyRef.current = activeKey;
+  useLayoutEffect(() => { activeKeyRef.current = activeKey; });
   const hitsRef = useRef<ChatSearchKey[]>([]);
   // What the last pass showed; scrolling happens only when the reader moved.
   const shownRef = useRef<{ key: ChatSearchKey | null; needle: string; rendered: boolean }>({ key: null, needle: "", rendered: false });
@@ -107,6 +107,8 @@ export function ChatSearchBar({
     setHighlight(HIGHLIGHT_ACTIVE, []);
   }, []);
 
+  if ((!open || !needle) && (counter.total !== 0 || counter.index !== -1)) setCounter({ index: -1, total: 0 });
+
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!open || !needle || !container) {
@@ -114,8 +116,11 @@ export function ChatSearchBar({
       setHighlight(HIGHLIGHT_ACTIVE, []);
       hitsRef.current = [];
       shownRef.current = { key: null, needle: "", rendered: false };
-      setCounter((current) => (current.total === 0 && current.index === -1 ? current : { index: -1, total: 0 }));
-      return;
+      // The container is gone while a query is open: the old count no longer has hits behind it.
+      const resetFrame = requestAnimationFrame(() => {
+        setCounter((current) => (current.total === 0 && current.index === -1 ? current : { index: -1, total: 0 }));
+      });
+      return () => cancelAnimationFrame(resetFrame);
     }
     const frame = requestAnimationFrame(() => {
       const ranges = collectRanges(container, needle);

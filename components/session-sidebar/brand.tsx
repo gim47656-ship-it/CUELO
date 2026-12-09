@@ -13,10 +13,7 @@ function useScramble(target: string, running: boolean): string {
   const iterRef = useRef(0);
 
   useEffect(() => {
-    if (!running) {
-      setDisplay(target);
-      return;
-    }
+    if (!running) return;
     iterRef.current = 0;
     const totalFrames = target.length * 4;
 
@@ -47,7 +44,7 @@ function useScramble(target: string, running: boolean): string {
     return () => { if (frameRef.current) cancelAnimationFrame(frameRef.current); };
   }, [target, running]);
 
-  return display;
+  return running ? display : target;
 }
 
 export function PiWebTitle() {

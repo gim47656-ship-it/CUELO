@@ -6,22 +6,12 @@
   },
   "components/AskForm.tsx": {
     "react-hooks/refs": {
-      "count": 3
-    }
-  },
-  "components/ChatInput.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "components/ChatSearchBar.tsx": {
-    "react-hooks/refs": {
       "count": 1
     }
   },
   "components/ChatWindow.tsx": {
     "react-hooks/refs": {
-      "count": 11
+      "count": 9
     }
   },
   "components/NotificationPermission.tsx": {
@@ -29,43 +19,13 @@
       "count": 1
     }
   },
-  "components/PaletteTranscriptSearch.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/RunStatusBanners.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/SearchableSelect.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 3
-    }
-  },
-  "components/SettingsConfig.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
   "components/SidebarUsage.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
-  "components/answer-status/DeliveryRows.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
   "components/answer-status/ResultPreview.tsx": {
     "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
-  "components/app-shell/file-tabs.tsx": {
-    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -94,12 +54,7 @@
       "count": 1
     }
   },
-  "components/app-shell/split-view.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "components/chat-input/ModelPicker.tsx": {
+  "components/app-shell/shell-preferences.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 2
     }
@@ -107,14 +62,6 @@
   "components/chat-window/ExtensionDialog.tsx": {
     "react-hooks/refs": {
       "count": 6
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/chat-window/useCharacterCues.ts": {
-    "react-hooks/refs": {
-      "count": 7
     }
   },
   "components/chat-window/useTranscriptWindow.ts": {
@@ -124,7 +71,7 @@
   },
   "components/message-view/AssistantMessage.tsx": {
     "react-hooks/refs": {
-      "count": 6
+      "count": 4
     }
   },
   "components/message-view/ContentBlocks.tsx": {
@@ -132,28 +79,8 @@
       "count": 1
     }
   },
-  "components/session-sidebar/brand.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/session-sidebar/bulk-clear.tsx": {
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
   "components/session-sidebar/display.tsx": {
     "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/translator/MenuScan.tsx": {
-    "react-hooks/refs": {
-      "count": 3
-    }
-  },
-  "components/translator/ShowCard.tsx": {
-    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -174,55 +101,10 @@
   },
   "components/workspace/RunTurnView.tsx": {
     "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
-  "components/workspace/SubagentArchivePanel.tsx": {
-    "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
-  "hooks/useI18n.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "hooks/useKeyboardShortcuts.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "hooks/useLiveOutputRate.ts": {
-    "react-hooks/refs": {
-      "count": 4
-    }
-  },
-  "hooks/useResizablePanel.ts": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "hooks/useRunXray.ts": {
-    "react-hooks/set-state-in-effect": {
-      "count": 3
-    }
-  },
-  "hooks/useSubagentUtterances.ts": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "lib/session-worktree/promotion.test.ts": {
-    "react-hooks/immutability": {
-      "count": 1
-    }
-  },
-  "hooks/useAgentSession.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "hooks/agent-session/useSessionStream.ts": {
+  "components/workspace/resource-panel/ApiCredits.tsx": {
     "react-hooks/refs": {
       "count": 1
     }
@@ -232,37 +114,32 @@
       "count": 1
     }
   },
-  "hooks/agent-session/useSessionOverlays.ts": {
-    "react-hooks/preserve-manual-memoization": {
+  "hooks/agent-session/useSessionStream.ts": {
+    "react-hooks/refs": {
       "count": 1
     }
   },
-  "components/file-viewer/MediaViewers.tsx": {
+  "hooks/useAgentSession.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "hooks/useI18n.tsx": {
     "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "hooks/useLiveOutputRate.ts": {
+    "react-hooks/refs": {
       "count": 3
     }
   },
-  "components/models-config/ModelDetail.tsx": {
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
-  "components/models-config/OAuthLoginSection.tsx": {
+  "hooks/useResizablePanel.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
-  "components/models-config/fields.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/app-shell/maker-focus.ts": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "components/app-shell/shell-preferences.ts": {
+  "hooks/useRunXray.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 2
     }

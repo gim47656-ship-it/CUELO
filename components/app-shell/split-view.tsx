@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionInfo } from "@/lib/types";
 import { WorkbenchIcon } from "../workspace/WorkbenchIcon";
@@ -64,7 +64,7 @@ export function useSplitView({
   const splitAvailable = !isCompactWorkspace && !isMobile && showChat && !deckReplacesTranscript;
   const splitFits = chatLayoutWidth >= SPLIT_PANE_MIN_PX * 2 + SPLIT_GUTTER_PX;
   const splitShown = splitAvailable && splitFits && besideSession !== null;
-  splitShownRef.current = splitShown;
+  useLayoutEffect(() => { splitShownRef.current = splitShown; });
   const besideBlockedReason = splitFits
     ? null
     : translate(showAuxiliaryDeck && inspectorPinned ? "sidebar.openBesideNarrowDeck" : "sidebar.openBesideNarrow");

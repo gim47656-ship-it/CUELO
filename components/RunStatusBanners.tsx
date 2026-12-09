@@ -22,9 +22,12 @@ export function CompactionBanner({ compaction, t }: { compaction: { startedAt: n
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!compaction) return;
-    setNow(Date.now());
+    const first = setTimeout(() => setNow(Date.now()), 0);
     const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
   }, [compaction]);
   if (!compaction) return null;
   const seconds = Math.max(0, Math.floor((now - compaction.startedAt) / 1000));

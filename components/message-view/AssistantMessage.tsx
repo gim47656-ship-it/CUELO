@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
 import type { OpenFileHandler } from "@/lib/file-links";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
@@ -71,7 +71,7 @@ export function AssistantMessageView({
   const streamStartRef = useRef<number | null>(null);
   const [tps, setTps] = useState<number | null>(null);
   const blockItemsRef = useRef(blockItems);
-  blockItemsRef.current = blockItems;
+  useLayoutEffect(() => { blockItemsRef.current = blockItems; });
   const tokenEstimateCacheRef = useRef<Map<number, TokenEstimateCacheEntry>>(new Map());
   const estimatedTokens = useMemo(() => {
     if (!isStreaming) {
@@ -91,7 +91,7 @@ export function AssistantMessageView({
     return total;
   }, [blockItems, isStreaming]);
   const estimatedTokensRef = useRef(estimatedTokens);
-  estimatedTokensRef.current = estimatedTokens;
+  useLayoutEffect(() => { estimatedTokensRef.current = estimatedTokens; });
 
   // Streaming-based timing for thinking blocks
   const blockStartTimesRef = useRef<Map<number, number>>(new Map());

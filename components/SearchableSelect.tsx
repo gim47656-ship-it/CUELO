@@ -82,24 +82,24 @@ export function SearchableSelect({
   }, [open]);
 
   useEffect(() => {
-    if (!open) {
-      setQuery("");
-      return;
-    }
-    requestAnimationFrame(() => inputRef.current?.focus());
+    if (open) requestAnimationFrame(() => inputRef.current?.focus());
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const selectedIndex = filtered.findIndex((option) => option.value === value && !option.disabled);
-    setActiveIndex(selectedIndex >= 0 ? selectedIndex : Math.max(0, filtered.findIndex((option) => !option.disabled)));
-  }, [filtered, open, value]);
+  if (!open && query !== "") setQuery("");
 
-  useEffect(() => {
-    if (activeIndex >= filtered.length || filtered[activeIndex]?.disabled) {
-      setActiveIndex(Math.max(0, filtered.findIndex((option) => !option.disabled)));
+  // Re-aim the highlighted row whenever the list, the open state or the value changes.
+  const [seen, setSeen] = useState({ filtered, open, value });
+  if (seen.filtered !== filtered || seen.open !== open || seen.value !== value) {
+    setSeen({ filtered, open, value });
+    if (open) {
+      const selectedIndex = filtered.findIndex((option) => option.value === value && !option.disabled);
+      setActiveIndex(selectedIndex >= 0 ? selectedIndex : Math.max(0, filtered.findIndex((option) => !option.disabled)));
     }
-  }, [activeIndex, filtered]);
+  }
+  if (activeIndex >= filtered.length || filtered[activeIndex]?.disabled) {
+    const firstEnabled = Math.max(0, filtered.findIndex((option) => !option.disabled));
+    if (firstEnabled !== activeIndex) setActiveIndex(firstEnabled);
+  }
 
   // Arrow keys must be able to walk past the visible slice, otherwise the last
   // options of a long list can only be reached by scrolling with the mouse.

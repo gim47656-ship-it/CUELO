@@ -36,9 +36,11 @@ export function useMakerSelection({
     setSelectedMaker(selection);
     if (reveal) selectWorkspaceView("subagents");
   }, [selectWorkspaceView]);
-  useEffect(() => {
+  const [makerSessionId, setMakerSessionId] = useState(selectedSessionId);
+  if (makerSessionId !== selectedSessionId) {
+    setMakerSessionId(selectedSessionId);
     setSelectedMaker(null);
-  }, [selectedSessionId]);
+  }
   // 상세에서 뒤로 가면 연 발주 카드 행으로 초점을 돌려보낸다. 그 행이 화면에 없으면(덱이 대화를 대신하는 중)
   // 먼저 대화를 다시 보이게 한다: 넓게 본 덱은 원래 크기로, 대화 자리를 대신한 덱은 닫는다.
   const [dispatchFocusTarget, setDispatchFocusTarget] = useState<string | null>(null);

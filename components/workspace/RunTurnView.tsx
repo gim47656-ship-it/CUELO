@@ -233,10 +233,16 @@ function PreludeSection({ runId, role, t }: { runId: string; role: string; t: Tr
   const [error, setError] = useState<string | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const preludeKey = `${runId}\n${role}`;
+  const [loadedKey, setLoadedKey] = useState(preludeKey);
+  if (loadedKey !== preludeKey) {
+    setLoadedKey(preludeKey);
     setPrelude(null);
     setError(null);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
     getJson<RunPrelude>(runUrl(runId, "prelude", { role }), controller.signal)
       .then(setPrelude)
       .catch((reason: unknown) => {

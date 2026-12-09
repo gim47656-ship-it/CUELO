@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties, useLayoutEffect } from "react";
 import { useI18n } from "@/hooks/useI18n";
 
 // Bulk session deletion: the scope being cleared and its confirmation dialog.
@@ -52,9 +52,9 @@ export function BulkClearDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const busyRef = useRef(busy);
-  busyRef.current = busy;
+  useLayoutEffect(() => { busyRef.current = busy; });
   const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
+  useLayoutEffect(() => { onCancelRef.current = onCancel; });
 
   // aria-modal 선언만으로는 초점이 옮겨지지 않는다. 파괴적 확인이므로 안전한
   // 쪽인 취소 버튼에서 시작하고, 배경은 키보드로 조작되지 않게 Tab을 가둔다.

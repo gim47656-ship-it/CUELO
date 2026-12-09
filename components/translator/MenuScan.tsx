@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, useLayoutEffect } from "react";
 import type { ScanItem, ScanResult } from "@/lib/interpreter-scan";
 import type { TranslatorLanguage } from "@/lib/translator-languages";
 import { useTranslatorText } from "./i18n";
@@ -84,18 +84,17 @@ export function MenuScan({ mine, theirs, onShow, onClose }: MenuScanProps) {
   const { tt } = useTranslatorText();
   const copy = useMemo(() => Object.fromEntries(COPY_KEYS.map((key) => [key, tt(`translator.scan.${key}`)])) as Copy, [tt]);
   const [phase, setPhase] = useState<Phase>({ name: "pick" });
-  const [avoid, setAvoid] = useState("");
+  const [avoid, setAvoid] = useState(readAvoid);
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
-  const imageRef = useRef<string | null>(null);
+  const [retryImage, setRetryImage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const closedRef = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useLayoutEffect(() => { onCloseRef.current = onClose; });
 
   useEffect(() => {
     closedRef.current = false;
-    setAvoid(readAvoid());
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     headingRef.current?.focus();
     // 보여주기 카드가 떠 있으면 카드가 먼저 Escape를 받아 멈추므로 여기까지 오지 않는다.
@@ -140,16 +139,18 @@ export function MenuScan({ mine, theirs, onShow, onClose }: MenuScanProps) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    imageRef.current = null;
+    setRetryImage(null);
+    let image: string;
     try {
-      imageRef.current = await resizeImageToDataUrl(file);
+      image = await resizeImageToDataUrl(file);
+      setRetryImage(image);
     } catch {
       if (!closedRef.current) setPhase({ name: "error", auth: false });
       return;
     }
     // 줄이는 동안 덮개가 닫혔으면 사진을 보내지 않는다.
     if (closedRef.current) return;
-    await run(imageRef.current, avoid);
+    await run(image, avoid);
   };
 
   const changeAvoid = (value: string) => {
@@ -170,7 +171,6 @@ export function MenuScan({ mine, theirs, onShow, onClose }: MenuScanProps) {
 
   const items = phase.name === "result" ? phase.result.items : NO_ITEMS;
   const totals = useMemo(() => sumPrices(items, picked), [items, picked]);
-  const retryImage = imageRef.current;
 
   return (
     <div className="translator-phrases" role="dialog" aria-modal="true" aria-labelledby="translator-scan-title">

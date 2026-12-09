@@ -49,9 +49,7 @@ export function SecretTextInput({
   const [visible, setVisible] = useState(false);
   const { t } = useI18n();
 
-  useEffect(() => {
-    if (!value) setVisible(false);
-  }, [value]);
+  if (!value && visible) setVisible(false);
 
   return (
     <div style={{ position: "relative", width: "100%", ...style }}>

@@ -41,15 +41,17 @@ export function useModelPickerState() {
   const [modelFilter, setModelFilter] = useState("");
   // How often this browser picked each model; read when the picker opens.
   const [modelPicks, setModelPicks] = useState<ModelPickCounts>({});
-  useEffect(() => {
-    if (modelDropdownOpen) setModelPicks(readModelPicks());
-  }, [modelDropdownOpen]);
   // Role rows stay folded until this browser opens them once; the choice is remembered locally.
   const [rolesExpanded, setRolesExpanded] = useState(false);
-  useEffect(() => {
-    if (!modelDropdownOpen) return;
-    try { setRolesExpanded(window.localStorage.getItem(ROLES_EXPANDED_STORAGE_KEY) === "1"); } catch { /* default folded */ }
-  }, [modelDropdownOpen]);
+  // Both are read each time the picker opens (the dropdown is never open during SSR, so this stays client-only).
+  const [pickedWhileOpen, setPickedWhileOpen] = useState(false);
+  if (pickedWhileOpen !== modelDropdownOpen) {
+    setPickedWhileOpen(modelDropdownOpen);
+    if (modelDropdownOpen) {
+      setModelPicks(readModelPicks());
+      try { setRolesExpanded(window.localStorage.getItem(ROLES_EXPANDED_STORAGE_KEY) === "1"); } catch { /* default folded */ }
+    }
+  }
   const toggleRolesExpanded = () => {
     setRolesExpanded((prev) => {
       const next = !prev;

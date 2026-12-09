@@ -82,12 +82,16 @@ export function useRunXray({ sessionId, visible, activeTab, client: clientOverri
 
   // 세션이 바뀌면 이전 선택과 상세를 버린다. 목록이 오기 전 낡은 상세를
   // 보여주지 않기 위해서다.
-  useEffect(() => {
-    detailControllerRef.current?.abort();
-    detailControllerRef.current = null;
+  const [stateSessionId, setStateSessionId] = useState(sessionId);
+  if (stateSessionId !== sessionId) {
+    setStateSessionId(sessionId);
     setSelectedRunId(null);
     setDetail({ status: "idle", runId: null, detail: null, error: null });
     setList({ status: "idle", runs: [], error: null });
+  }
+  useEffect(() => {
+    detailControllerRef.current?.abort();
+    detailControllerRef.current = null;
   }, [sessionId]);
 
   const requestRuns = useCallback(() => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect, forwardRef, KeyboardEvent } from "react";
+import React, { useRef, useState, useCallback, useEffect, forwardRef, KeyboardEvent, useLayoutEffect } from "react";
 import { ActionButton } from "@seed-design/react";
 import type { BuiltinSlashCommandResult, CompactResultInfo } from "@/hooks/useAgentSession";
 import type { DeliveryRow } from "@/lib/answer-status/delivery";
@@ -190,7 +190,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
   const valueRef = useRef(value);
-  valueRef.current = value;
+  useLayoutEffect(() => { valueRef.current = value; });
 
   useComposerDraft({ ref, draftKey, draftKeyRef, value, setValue, valueRef, textareaRef, setAtQuery, setHistoryMenuOpen, attachments });
 
@@ -554,9 +554,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return () => document.removeEventListener("mousedown", handler);
   }, [historyMenuRef, setModelDropdownOpen, setModelFilter]);
 
-  useEffect(() => {
-    if (!isMobile) setControlsMenuOpen(false);
-  }, [isMobile]);
+  if (!isMobile && controlsMenuOpen) setControlsMenuOpen(false);
 
 
 

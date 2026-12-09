@@ -181,7 +181,7 @@ export function ModelDetail({
   const { t } = useI18n();
   const [catalogState, setCatalogState] = useState<ModelCatalogState>({ phase: "idle" });
   const catalogRequestIdRef = useRef(0);
-  const catalogUndoRef = useRef<ModelEntry | null>(null);
+  const [catalogUndo, setCatalogUndo] = useState<ModelEntry | null>(null);
   const set = <K extends keyof ModelEntry>(k: K, v: ModelEntry[K]) => onChange({ ...model, [k]: v });
   const costVal = (k: keyof NonNullable<ModelEntry["cost"]>) => model.cost?.[k] !== undefined ? String(model.cost[k]) : "";
   const setCost = (k: keyof NonNullable<ModelEntry["cost"]>, v: string) => {
@@ -201,14 +201,22 @@ export function ModelDetail({
      return [t("i18n.failed"), ...meta, testState.message].filter(Boolean).join(" · ");
   })();
 
-  useEffect(() => {
+  const testKey = `${providerName}\n${provider.baseUrl}\n${provider.api}\n${provider.apiKey}\n${model.id}\n${model.api}`;
+  const [testKeySeen, setTestKeySeen] = useState(testKey);
+  if (testKeySeen !== testKey) {
+    setTestKeySeen(testKey);
     setTestState({ phase: "idle" });
-  }, [providerName, provider.baseUrl, provider.api, provider.apiKey, model.id, model.api]);
+  }
 
+  const catalogKey = `${providerName}\n${provider.baseUrl}\n${model.id}`;
+  const [catalogKeySeen, setCatalogKeySeen] = useState(catalogKey);
+  if (catalogKeySeen !== catalogKey) {
+    setCatalogKeySeen(catalogKey);
+    setCatalogState({ phase: "idle" });
+    setCatalogUndo(null);
+  }
   useEffect(() => {
     catalogRequestIdRef.current += 1;
-    setCatalogState({ phase: "idle" });
-    catalogUndoRef.current = null;
   }, [providerName, provider.baseUrl, model.id]);
 
   const handleTest = useCallback(async () => {
@@ -264,7 +272,7 @@ export function ModelDetail({
       }
       const filled = fillEmptyModelFields(model, data.recommendation.preset);
       if (filled.appliedCount > 0) {
-        catalogUndoRef.current = model;
+        setCatalogUndo(model);
         onChange(filled.model);
       }
       setCatalogState({
@@ -279,9 +287,9 @@ export function ModelDetail({
   }, [catalogState.phase, model, onChange, provider.baseUrl, providerName]);
 
   const undoCatalogFill = () => {
-    const previous = catalogUndoRef.current;
+    const previous = catalogUndo;
     if (!previous) return;
-    catalogUndoRef.current = null;
+    setCatalogUndo(null);
     onChange(previous);
     setCatalogState({ phase: "idle" });
   };
@@ -403,7 +411,7 @@ export function ModelDetail({
           >
             {catalogStatusText}
           </span>
-          {catalogUndoRef.current && (
+          {catalogUndo && (
             <button
               onClick={undoCatalogFill}
               className={shared.btnQuiet}

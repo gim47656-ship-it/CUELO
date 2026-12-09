@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentMessage } from "@/lib/types";
 import { resolveLiveAccountFace } from "@/hooks/useAccountFaces";
 import type { AgentCompletionResult } from "@/hooks/useAgentSession";
@@ -78,15 +78,15 @@ export function useCueTriggers({ playCueSound, preloadCueSound, onAgentEnd }: Cu
   // on every render (it syncs the latest callback), which would blow away an
   // externally-installed wrapper after the first re-render.
   const playCueSoundRef = useRef(playCueSound);
-  playCueSoundRef.current = playCueSound;
+  useLayoutEffect(() => { playCueSoundRef.current = playCueSound; });
   const preloadCueSoundRef = useRef(preloadCueSound);
-  preloadCueSoundRef.current = preloadCueSound;
+  useLayoutEffect(() => { preloadCueSoundRef.current = preloadCueSound; });
 
   // 캐릭터 큐가 화면에 내는 것 — 스티커와 그 대사. 메신저 이모티콘처럼 그 턴의 메시지 뒤에
   // 박혀 남는다. 지우지 않고 쌓으며, 자리가 확정된 큐는 새로고침해도 세션별로 다시 붙는다.
   const [cues, setCues] = useState<LiveCue[]>([]);
   const cuesRef = useRef(cues);
-  cuesRef.current = cues;
+  useLayoutEffect(() => { cuesRef.current = cues; });
   const cueIdRef = useRef(0);
   // 트리거 순간 화면의 메시지·기록 id와 세션. useAgentSession보다 먼저 선언돼야 하므로 아래에서 채운다.
   const cueMessagesRef = useRef<readonly AgentMessage[]>([]);
@@ -200,11 +200,13 @@ export function useCueAnchors(
   { setCues, cuesRef, cueMessagesRef, cueEntryIdsRef, agentSessionIdRef, cueTurnRef }: ReturnType<typeof useCueTriggers>,
   { sessionId, messages, entryIds, sessionIdRef, autoFollowPaused, agentRunning }: CueAnchorOptions,
 ) {
-  cueMessagesRef.current = messages;
-  cueEntryIdsRef.current = entryIds;
-  agentSessionIdRef.current = sessionIdRef;
-  const cueFollowRef = useRef(true);
-  cueFollowRef.current = !autoFollowPaused;
+  useLayoutEffect(() => {
+    cueMessagesRef.current = messages;
+    cueEntryIdsRef.current = entryIds;
+    agentSessionIdRef.current = sessionIdRef;
+  });
+  const cueFollowRef = useRef(!autoFollowPaused);
+  useLayoutEffect(() => { cueFollowRef.current = !autoFollowPaused; });
   // 실행이 새로 시작되면 새 턴이다.
   const cueRunningRef = useRef(false);
   useEffect(() => {
