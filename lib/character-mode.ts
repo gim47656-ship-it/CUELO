@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { resolveContainedAsset, safeAssetSegments as safeSegments } from "./asset-pack/asset-pack";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { COMPLETION_AUDIO_ALIASES, CUE_TAGS, OFFICE_CUE_ROOT } from "./completion-audio";
 
@@ -21,14 +22,6 @@ export const OFFICE_ROSTER_FILE_NAME = "roster.json";
  * 이 순서가 자리 사이 충돌을 가리는 우선순위다 — harness(`character-voice.ts` `OFFICE_SEATS`)와 같아야 한다.
  */
 export const OFFICE_SEAT_ALIASES = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "SHIORI(시오리)"] as const;
-
-/** 사무실 자산으로 내보낼 수 있는 확장자와 content type. */
-const ASSET_CONTENT_TYPES: Readonly<Record<string, string>> = {
-  ".webp": "image/webp",
-  ".png": "image/png",
-  ".wav": "audio/wav",
-  ".json": "application/json; charset=utf-8",
-};
 
 export interface OfficeSeatPayload {
   /** 대신 앉는 기본 자리의 별칭(`YUKI(유키)`). */
@@ -75,33 +68,15 @@ export async function writeCharacterMode(agentDir: string, mode: CharacterMode):
   writePrivateFileAtomicSync(characterModePath(agentDir), `${JSON.stringify({ mode })}\n`);
 }
 
-/** 상대 경로 문자열을 `/` 조각으로 나눈다. 비었거나 절대·역슬래시·`..`·숨김 조각이 있으면 null. */
-function safeSegments(relative: string): string[] | null {
-  if (typeof relative !== "string" || relative === "" || relative.includes("\\") || relative.includes("\0")) return null;
-  const segments = relative.split("/");
-  return segments.every((segment) => segment !== "" && !segment.startsWith(".")) ? segments : null;
-}
-
 /**
  * `characters-office/` 아래 파일의 실제 경로. 조각 검증 뒤 `realpath` 로 풀어 심볼릭 링크가
  * 폴더 밖을 가리키면 거절한다. 허용 확장자가 아니거나 일반 파일이 아니면 null.
  */
-export async function resolveOfficeAsset(
+export function resolveOfficeAsset(
   agentDir: string,
   relative: string,
 ): Promise<{ file: string; contentType: string } | null> {
-  const segments = safeSegments(relative);
-  if (!segments) return null;
-  const contentType = ASSET_CONTENT_TYPES[path.extname(segments[segments.length - 1]).toLowerCase()];
-  if (!contentType) return null;
-  try {
-    const root = await realpath(officeDir(agentDir));
-    const file = await realpath(path.join(root, ...segments));
-    if (file !== root && !file.startsWith(root + path.sep)) return null;
-    return (await stat(file)).isFile() ? { file, contentType } : null;
-  } catch {
-    return null;
-  }
+  return resolveContainedAsset(officeDir(agentDir), relative);
 }
 
 /** `characters-office/` 아래 폴더의 실제 경로. 심볼릭 링크로 폴더 밖을 가리키면 null. */

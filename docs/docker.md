@@ -4,6 +4,8 @@ Docker 이미지는 CUELO 웹을 실행하며, 사용량·사이드챗·서브�
 
 런타임 이미지의 `node_modules`는 `dependencies`만 설치하는 별도 단계(`bun install --production`)에서 만들어 복사하므로 ESLint·TypeScript·`@types/*` 같은 개발 도구는 들어 있지 않습니다. `onnxruntime-node`는 앱이 직접 import하지 않고 mnemopi 임베딩이 선택적으로 쓰므로 `optionalDependencies`로 둡니다. PowerShell 7은 Linux의 `git_finalize`(`Tools/OMP_Global_Config/agent/tools/git-finalizer`)가 `pwsh`로 실행되므로 이미지에 유지합니다.
 
+이미지는 저장소 소스로 빌드하면서 `public/`을 그대로 복사하므로 캐릭터 알림 음성(`public/audio`)과 스티커(`public/stickers`)가 들어 있습니다. npm 패키지와 달리 [음성과 스티커 에셋팩](./asset-pack.md)을 따로 설치할 필요가 없습니다.
+
 ## Compose로 시작하기
 
 저장소 루트에서 실행합니다.

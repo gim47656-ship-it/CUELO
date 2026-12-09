@@ -243,15 +243,43 @@ export function cueSetForId(manifest: CueManifest, characterId: string, tag: Cue
   return manifest.get(characterId)?.get(tag) ?? null;
 }
 
-/** 매니페스트를 읽는다. 실패하면 빈 매니페스트 — 알림은 중립 tone으로 계속 동작한다. */
+/** 서버가 204로 답했을 때 돌려주는 매니페스트: 이 설치에 에셋팩이 없다. 읽기 실패의 빈 매니페스트와 구분하려고 늘 같은 객체다. */
+export const NO_ASSET_PACK: CueManifest = new Map();
+
+/**
+ * 매니페스트를 읽는다. 에셋팩이 없으면 서버가 204로 답하고(`/api/asset-pack`) `NO_ASSET_PACK`을 돌려준다.
+ * 그때 기본 캐릭터 큐는 소리도 스티커도 내지 않는다. 읽기 실패는 빈 매니페스트이고 알림은 중립 tone으로 계속 동작한다.
+ */
 export async function loadCueManifest(fetchImpl: typeof fetch = fetch): Promise<CueManifest> {
   try {
     const response = await fetchImpl(CUE_MANIFEST_PATH);
+    if (response.status === 204) return NO_ASSET_PACK;
     if (!response.ok) return new Map();
     return parseCueManifest(await response.json());
   } catch {
     return new Map();
   }
+}
+
+/**
+ * 마지막으로 읽힌 매니페스트. `useAudio`가 읽은 것을 여기 알리고, 렌더 중에 매니페스트를 기다릴 수 없는
+ * 인라인 스티커가 이것을 본다. 아직 읽기 전이면 null.
+ */
+let publishedManifest: CueManifest | null = null;
+const manifestListeners = new Set<() => void>();
+
+export function publishCueManifest(manifest: CueManifest | null): void {
+  publishedManifest = manifest;
+  for (const listener of manifestListeners) listener();
+}
+
+export function publishedCueManifest(): CueManifest | null {
+  return publishedManifest;
+}
+
+export function subscribeCueManifest(listener: () => void): () => void {
+  manifestListeners.add(listener);
+  return () => manifestListeners.delete(listener);
 }
 
 /** 직전에 쓴 자산만 피해 하나 고른다. 후보가 하나뿐이면 그 하나를 그대로 쓴다. */

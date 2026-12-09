@@ -6,7 +6,7 @@ import type { OpenFileHandler } from "@/lib/file-links";
 import { useAccountFace } from "@/hooks/useAccountFaces";
 import { providerDisplayName } from "@/lib/hanse-resource-client";
 import { MarkdownBody } from "@/components/MarkdownBody";
-import { inlineStickerFor } from "@/lib/inline-sticker";
+import { useInlineSticker } from "@/lib/inline-sticker";
 import { AccountAvatar } from "./AccountAvatar";
 
 /** 접지 않고 보여 주는 줄 수. 이보다 길면 접고 「더보기」를 붙인다. */
@@ -116,7 +116,7 @@ function InlineUtteranceBlock({
   const taskLabel = accountFace && name && name !== accountFace.alias && name !== romanAlias
     ? `작업 · ${name}`
     : null;
-  const sticker = inlineStickerFor(accountFace?.alias, utterance.status, utterance.key);
+  const sticker = useInlineSticker(accountFace?.alias, utterance.status, utterance.key);
   const statusLabel = utterance.status === "failed"
     ? "중단됨"
     : utterance.status === "streaming" && hasText ? "작업 중" : null;

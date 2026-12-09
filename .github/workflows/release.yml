@@ -150,21 +150,62 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the released revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+
+      # The npm package leaves public/audio and public/stickers out; they ship as this
+      # optional pack on the same release (docs/asset-pack.md). Built before the release
+      # exists, so a missing directory stops the run with nothing published.
+      - name: Build the voice and sticker pack
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: bash .github/scripts/build-asset-pack.sh "$VERSION" "$RUNNER_TEMP/asset-pack"
+
       - name: Publish the verified web source release
         uses: actions/github-script@v9
         env:
           TARGET_SHA: ${{ needs.release.outputs.sha }}
           VERSION: ${{ needs.release.outputs.version }}
           BODY: ${{ needs.release.outputs.body }}
+          PACK_DIR: ${{ runner.temp }}/asset-pack
         with:
           script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
             const repo = context.repo;
             const tag = `v${process.env.VERSION}`;
-            const { data: published } = await github.rest.repos.createRelease({
+            const pack = `cuelo-assets-${tag}.tar.gz`;
+            const assets = [
+              { name: pack, contentType: 'application/gzip' },
+              { name: `${pack}.sha256`, contentType: 'text/plain' },
+            ];
+            // The release stays a draft until both pack files are attached, so a failed
+            // upload never leaves a public release without its pack. The draft is removed
+            // on failure and the job fails, so a re-run starts clean.
+            const { data: draft } = await github.rest.repos.createRelease({
               ...repo, tag_name: tag, target_commitish: process.env.TARGET_SHA, name: `CUELO ${tag}`,
-              body: process.env.BODY, draft: false, prerelease: false, generate_release_notes: false, make_latest: 'legacy',
+              body: process.env.BODY, draft: true, prerelease: false, generate_release_notes: false,
             });
-            core.info(`Published: ${published.html_url}`);
+            try {
+              for (const asset of assets) {
+                const data = fs.readFileSync(path.join(process.env.PACK_DIR, asset.name));
+                await github.rest.repos.uploadReleaseAsset({
+                  ...repo, release_id: draft.id, name: asset.name, data,
+                  headers: { 'content-type': asset.contentType, 'content-length': data.length },
+                });
+              }
+              const { data: published } = await github.rest.repos.updateRelease({
+                ...repo, release_id: draft.id, draft: false, make_latest: 'legacy',
+              });
+              core.info(`Published: ${published.html_url}`);
+              core.info(fs.readFileSync(path.join(process.env.PACK_DIR, `${pack}.sha256`), 'utf8').trim());
+            } catch (error) {
+              await github.rest.repos.deleteRelease({ ...repo, release_id: draft.id });
+              throw error;
+            }
 
   pages:
     needs: [release, github-release]

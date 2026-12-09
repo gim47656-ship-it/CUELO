@@ -95,6 +95,18 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // 음성·스티커는 npm 패키지에 없다(docs/asset-pack.md). `public/`에 파일이 있으면(소스 체크아웃·Docker)
+  // Next가 먼저 답하고, 없을 때만 설치된 에셋팩을 읽는 라우트로 넘어간다.
+  async rewrites() {
+    return {
+      beforeFiles: [],
+      afterFiles: [],
+      fallback: [
+        { source: "/audio/:path*", destination: "/api/asset-pack/audio/:path*" },
+        { source: "/stickers/:path*", destination: "/api/asset-pack/stickers/:path*" },
+      ],
+    };
+  },
   env: {
     NEXT_PUBLIC_APP_VERSION: version,
     NEXT_PUBLIC_OMP_VERSION: ompVersion,

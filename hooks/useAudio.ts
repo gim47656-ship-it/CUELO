@@ -5,9 +5,12 @@ import { useOfficeCharacters } from "@/hooks/useAccountFaces";
 import { officeCueManifest, officeSeatForAlias } from "@/lib/hanse-resource-client";
 import {
   CUE_TAGS,
+  NO_ASSET_PACK,
+  characterIdForAlias,
   cueSetFor,
   cueSetForId,
   loadCueManifest,
+  publishCueManifest,
   selectCueAsset,
   NO_TONE_FALLBACK_CUE_TAGS,
   type CueManifest,
@@ -92,7 +95,10 @@ export function useAudio() {
   }, []);
 
   const getManifest = useCallback((): Promise<CueManifest> => {
-    manifestRef.current ??= loadCueManifest();
+    manifestRef.current ??= loadCueManifest().then((manifest) => {
+      publishCueManifest(manifest);
+      return manifest;
+    });
     return manifestRef.current;
   }, []);
 
@@ -199,6 +205,8 @@ export function useAudio() {
    *
    * `tag`가 null이면 태그 없는 중립음이다 — 무슨 일인지 단정하지 못할 때 쓴다.
    * `NO_TONE_FALLBACK_CUE_TAGS`에 든 태그는 음성이 없어도 중립음으로 물러나지 않는다.
+   * 에셋팩이 없으면(매니페스트 204) 기본 캐릭터의 태그 큐는 tone으로 대신하지 않고 조용하다.
+   * 캐릭터가 아닌 화자와 중립음, 매니페스트를 읽지 못한 경우는 지금처럼 tone을 낸다.
    *
    * 화면에 띄울 것(presentation)은 소리를 기다리지 않고 바로 돌려준다. 브라우저는 사용자
    * 제스처 전의 `resume()`을 제스처가 올 때까지 끝내지 않으므로, 소리를 기다리면 새로고침
@@ -240,7 +248,9 @@ export function useAudio() {
     if (!ctx) return presentation;
 
     if (!path) {
-      if (tag === null || !NO_TONE_FALLBACK_CUE_TAGS[tag]) playAttention(isCurrent);
+      const packMissing = manifest === NO_ASSET_PACK && !office && characterIdForAlias(alias) !== null;
+      if (tag !== null && (NO_TONE_FALLBACK_CUE_TAGS[tag] || packMissing)) return presentation;
+      playAttention(isCurrent);
       return presentation;
     }
 

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { setTimeout as settle } from "node:timers/promises";
-import { CUE_MANIFEST_PATH } from "../lib/completion-audio";
+import { CUE_MANIFEST_PATH, publishCueManifest } from "../lib/completion-audio";
 import { applyOfficeCharacters } from "../lib/hanse-resource-client";
 import { useAudio } from "./useAudio";
+
+// useAudio가 읽은 매니페스트는 모듈 전역(인라인 스티커용)에 남는다. 같은 프로세스의 다른 테스트 파일에 새지 않게 비운다.
+afterEach(() => publishCueManifest(null));
 
 interface ManifestClip { file: string; tag: string; ko: string }
 interface ManifestSticker { file: string; tag: string }
@@ -203,6 +206,57 @@ test("음원 fetch 실패와 알 수 없는 캐릭터는 기존 중립 tone으�
     await audio.playCueSound("UNKNOWN");
 
     assert.equal(oscillators.length, 4, "각 fallback은 기존 2음 tone을 한 번 재생한다");
+  } finally {
+    restoreGlobal("AudioContext", previousAudioContext);
+    restoreGlobal("fetch", previousFetch);
+  }
+});
+
+test("에셋팩이 없어 매니페스트가 204면 기본 캐릭터 큐는 소리·스티커·자산 요청 없이 끝나고, 캐릭터가 아닌 화자와 중립음은 tone을 낸다", async () => {
+  const previousAudioContext = globalThis.AudioContext;
+  const previousFetch = globalThis.fetch;
+  const { context, oscillators, sources } = fakeContext();
+  const fetched: string[] = [];
+  globalThis.AudioContext = class { constructor() { return context; } } as unknown as typeof AudioContext;
+  globalThis.fetch = (async (url: string) => {
+    fetched.push(url);
+    if (url === CUE_MANIFEST_PATH) return { ok: true, status: 204, json: async () => { throw new SyntaxError("empty body"); } };
+    throw new Error(`unexpected request ${url}`);
+  }) as unknown as typeof fetch;
+
+  try {
+    const audio = renderAudioHook();
+    await audio.preloadCueSound("YUKI(유키)");
+    for (const tag of ["done", "failed", "approval", "choice", "blocked", "working"] as const) {
+      assert.deepEqual(await audio.playCueSound("YUKI(유키)", tag), { sticker: null, text: null }, tag);
+    }
+    await audio.playCueSound("SHIORI(시오리)", "done");
+    await settle(0);
+    assert.equal(oscillators.length, 0, "팩이 없는 기본 캐릭터 큐는 tone으로 대신하지 않는다");
+    assert.equal(sources.length, 0);
+    assert.deepEqual(fetched, [CUE_MANIFEST_PATH], "음원·스티커 요청이 나가지 않는다");
+
+    await audio.playCueSound("UNKNOWN", "done");
+    await audio.playCueSound(null, "done");
+    await audio.playCueSound("YUKI(유키)", null);
+    assert.equal(oscillators.length, 6, "팩과 무관한 tone(캐릭터 아닌 화자, 중립음)은 그대로다");
+  } finally {
+    restoreGlobal("AudioContext", previousAudioContext);
+    restoreGlobal("fetch", previousFetch);
+  }
+});
+
+test("매니페스트를 읽지 못하면 에셋팩이 없는 것으로 보지 않고 기본 캐릭터 큐도 tone을 낸다", async () => {
+  const previousAudioContext = globalThis.AudioContext;
+  const previousFetch = globalThis.fetch;
+  const { context, oscillators } = fakeContext();
+  globalThis.AudioContext = class { constructor() { return context; } } as unknown as typeof AudioContext;
+  globalThis.fetch = (async () => ({ ok: false, status: 502 })) as unknown as typeof fetch;
+
+  try {
+    const audio = renderAudioHook();
+    await audio.playCueSound("YUKI(유키)", "done");
+    assert.equal(oscillators.length, 2, "분리 전처럼 2음 tone으로 물러난다");
   } finally {
     restoreGlobal("AudioContext", previousAudioContext);
     restoreGlobal("fetch", previousFetch);

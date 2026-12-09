@@ -11,6 +11,7 @@ import type { FinishedTurnSummary } from "@/lib/answer-status/turn-summary";
 import { InlineTurnThreads } from "../workspace/InlineUtteranceThread";
 import type { ProcessLogData } from "../workspace/ProcessLogPanel";
 import { CueBubble } from "../CueBubble";
+import { storedCueSticker, usePublishedCueManifest } from "@/lib/inline-sticker";
 import type { LiveCue } from "./useCharacterCues";
 import type { OpenFileHandler } from "@/lib/file-links";
 
@@ -72,6 +73,8 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
   handleEditContent, sessionId, main, process, turnSummaries, startIndex, endIndex, sentinelRef, laterSentinelRef, flashItem, t,
   onProcessLogChange, cues, cueFollowRef,
 }: HistoricalTranscriptProps) {
+  // 에셋팩이 없는 설치에서는 팩이 있던 때 저장된 알림의 기본 캐릭터 스티커를 띄우지 않는다.
+  const cueManifest = usePublishedCueManifest();
   useEffect(() => {
     onProcessLogChange({
       groups: process,
@@ -204,7 +207,7 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
           return at >= item.idx && at < upper;
         });
         const cueNodes = itemCues.map((cue) => (
-          <CueBubble key={`cue-${cue.id}`} sticker={cue.sticker} text={cue.text} tag={cue.tag} followRef={cueFollowRef} />
+          <CueBubble key={`cue-${cue.id}`} sticker={storedCueSticker(cue.sticker, cueManifest)} text={cue.text} tag={cue.tag} followRef={cueFollowRef} />
         ));
         const turnEnds = nextTurn !== turnIndex;
         const savedNotice = savedLessonNotices.get(position);

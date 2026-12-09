@@ -18,6 +18,7 @@ import {
   cueForOutcome,
   cueVisibleMs,
   loadCueManifest,
+  NO_ASSET_PACK,
   parseCueManifest,
   selectCueAsset,
 } from "./completion-audio";
@@ -170,6 +171,18 @@ test("매니페스트 읽기 실패는 빈 매니페스트로 물러난다", asy
   assert.equal(notOk.size, 0);
   assert.equal(threw.size, 0);
   assert.deepEqual(requireCueSet(served, "YUKI(유키)", "done").voices.length, 2);
+});
+
+test("에셋팩이 없어 서버가 204로 답하면 읽기 실패와 구분되는 NO_ASSET_PACK이다", async () => {
+  const absent = await loadCueManifest((async () => ({
+    ok: true,
+    status: 204,
+    json: async () => { throw new SyntaxError("Unexpected end of JSON input"); },
+  })) as unknown as typeof fetch);
+  const failed = await loadCueManifest((async () => ({ ok: false, status: 500 })) as unknown as typeof fetch);
+  assert.equal(absent, NO_ASSET_PACK);
+  assert.notEqual(failed, NO_ASSET_PACK);
+  assert.equal(failed.size, 0);
 });
 
 test("배포된 매니페스트는 태그 어휘를 지키고 선언한 음원 파일이 실제로 있다", async () => {

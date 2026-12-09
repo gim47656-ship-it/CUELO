@@ -21,7 +21,7 @@ import {
 import { sendAgentCommand } from "@/lib/agent-client";
 import { useAccountFace } from "@/hooks/useAccountFaces";
 import { AccountAvatar } from "@/components/workspace/AccountAvatar";
-import { inlineStickerFor } from "@/lib/inline-sticker";
+import { useInlineSticker } from "@/lib/inline-sticker";
 import { MarkdownBody } from "@/components/MarkdownBody";
 
 export interface SideChatPanelProps {
@@ -95,7 +95,7 @@ function SideChatReply({
   children: React.ReactNode;
 }) {
   const face = useAccountFace(identity?.sessionId, identity?.provider, identity?.credentialId, identity?.model);
-  const sticker = inlineStickerFor(face?.alias, status, utteranceKey);
+  const sticker = useInlineSticker(face?.alias, status, utteranceKey);
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 5 }}>
       {face && identity?.provider && (
