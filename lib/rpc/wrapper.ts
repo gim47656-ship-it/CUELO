@@ -11,7 +11,8 @@ import { readRpcSubagentTranscript, RpcSubagentRegistry } from "@oh-my-pi/pi-cod
 import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { ExtensionCustomFactory, ExtensionCustomOptions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { randomUUID } from "crypto";
-import { appendFileSync, existsSync, writeFileSync } from "fs";
+import { existsSync, writeFileSync } from "fs";
+import { access, appendFile } from "fs/promises";
 import { join } from "path";
 import { validateAgentImages } from "../image-attachments";
 import { invalidateModelsCache } from "../models-cache";
@@ -54,14 +55,13 @@ import { startRpcSession } from "./start";
  * 본문은 남기지 않고 길이만 남긴다. 기록 실패는 스티어링 전달을 막지 않는다.
  */
 function recordSteeringReceived(sessionId: string | undefined, via: "steer" | "prompt", text: unknown): void {
-  try {
-    appendFileSync(
-      join(getAgentDir(), "steering-received.jsonl"),
-      `${JSON.stringify({ ts: Date.now(), sessionId: sessionId ?? null, via, length: typeof text === "string" ? text.length : 0 })}\n`,
-    );
-  } catch {
+  // 요청 경로를 막지 않도록 비동기로 남긴다. 줄마다 ts가 있어 순서는 대조에 영향이 없다.
+  appendFile(
+    join(getAgentDir(), "steering-received.jsonl"),
+    `${JSON.stringify({ ts: Date.now(), sessionId: sessionId ?? null, via, length: typeof text === "string" ? text.length : 0 })}\n`,
+  ).catch(() => {
     // 측정용 기록이다. 실패해도 전달 경로에는 영향이 없어야 한다.
-  }
+  });
 }
 
 /**
@@ -801,7 +801,7 @@ export class AgentSessionWrapper {
     });
     if (entries === null || labSignatureOf(entries) === this.labSignature) return false;
     const sessionFile = this.inner.sessionFile as string | undefined;
-    if (!sessionFile || !existsSync(sessionFile)) {
+    if (!sessionFile || !(await access(sessionFile).then(() => true, () => false))) {
       throw new Error("Plugin Lab changes load once this session has a saved message. Send one or start a new session, then /reload.");
     }
     if (!this.isSafelyIdle()) {

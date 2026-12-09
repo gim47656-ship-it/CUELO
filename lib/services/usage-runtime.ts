@@ -11,12 +11,6 @@ import * as usage from "./usage-service.mjs";
  * runtime and the models cache right away, the same way other auth edits in this server do.
  */
 
-declare global {
-  var __cueloUsageBackground: { stop: () => void } | undefined;
-  /** `/usage` for code running in this process (the agent extensions' quota reader). */
-  var __cueloReadUsage: (() => Promise<{ status: number; body: string }>) | undefined;
-}
-
 async function controlFromRuntime() {
   const runtime = await getOmpRuntime();
   return {

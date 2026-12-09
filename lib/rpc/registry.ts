@@ -4,53 +4,36 @@ import { getDocumentPromptUserMessage } from "../document-attachments";
 import { canonicalProjectKey } from "../project-trust";
 import { isPathWithinRoots } from "../path-security";
 import { reconcileProjectTrust, type ProjectTrustHost } from "../project-trust-lifecycle";
+import { processGlobal } from "../process-globals";
 import { recordRuntimeActivity } from "../update-maintenance";
 import { SessionInfo, SessionMessageEntry } from "../types";
 import type { EventListener } from "./events";
 import { backgroundJobManagerOf } from "./job-manager";
 import { AgentSessionWrapper } from "./wrapper";
 
-declare global {
-  var __ompSessions: Map<string, AgentSessionWrapper> | undefined;
-  var __ompStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
-  var __ompStartingSessionCwds: Map<string, number> | undefined;
-  // 삭제가 진행 중인 세션 id. 프로세스 메모리에만 존재하고 삭제가 끝나거나
-  // 실패하면 즉시 비워진다(영속 tombstone이 아니다).
-  var __ompClosingSessionIds: Set<string> | undefined;
-  // 새 세션 생성 요청의 멱등 키(createRequestId) → 그 요청이 시작한 세션.
-  var __ompNewSessionRequests: Map<string, NewSessionRequestEntry> | undefined;
-  // 삭제 중인 worktree의 canonical 경로. 그 아래 cwd로는 새 세션을 띄우지 않는다.
-  var __ompRemovingWorktrees: Set<string> | undefined;
-  // Plugin Lab restart: session id → stopped wrapper whose open event streams the next start adopts.
-  var __cueloLabListenerHandovers: Map<string, ListenerHandover> | undefined;
-}
-
-type ListenerHandover = { from: AgentSessionWrapper; keepAlive: ReadonlySet<EventListener> };
+export type ListenerHandover = { from: AgentSessionWrapper; keepAlive: ReadonlySet<EventListener> };
 
 export function getListenerHandovers(): Map<string, ListenerHandover> {
-  if (!globalThis.__cueloLabListenerHandovers) globalThis.__cueloLabListenerHandovers = new Map();
-  return globalThis.__cueloLabListenerHandovers;
+  return processGlobal("__cueloLabListenerHandovers", () => new Map());
 }
 
 export function getRegistry(): Map<string, AgentSessionWrapper> {
-  if (!globalThis.__ompSessions) {
-    globalThis.__ompSessions = new Map();
+  return processGlobal("__ompSessions", () => {
+    // Look the map up when the handler runs: tests and hot reload can replace it.
     const cleanup = () => globalThis.__ompSessions?.forEach((s) => s.destroy("process-exit"));
     process.once("exit", cleanup);
     process.once("SIGINT", cleanup);
     process.once("SIGTERM", cleanup);
-  }
-  return globalThis.__ompSessions;
+    return new Map<string, AgentSessionWrapper>();
+  });
 }
 
 export function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> {
-  if (!globalThis.__ompStartLocks) globalThis.__ompStartLocks = new Map();
-  return globalThis.__ompStartLocks;
+  return processGlobal("__ompStartLocks", () => new Map());
 }
 
 export function getClosingSessionIds(): Set<string> {
-  if (!globalThis.__ompClosingSessionIds) globalThis.__ompClosingSessionIds = new Set();
-  return globalThis.__ompClosingSessionIds;
+  return processGlobal("__ompClosingSessionIds", () => new Set());
 }
 
 /**
@@ -92,8 +75,7 @@ export function beginGuardedSessionDeletion(
 }
 
 function getStartingSessionCwds(): Map<string, number> {
-  if (!globalThis.__ompStartingSessionCwds) globalThis.__ompStartingSessionCwds = new Map();
-  return globalThis.__ompStartingSessionCwds;
+  return processGlobal("__ompStartingSessionCwds", () => new Map());
 }
 
 export function trackStartingSession(cwd: string): () => void {
@@ -109,8 +91,7 @@ export function trackStartingSession(cwd: string): () => void {
 }
 
 export function getRemovingWorktrees(): Set<string> {
-  if (!globalThis.__ompRemovingWorktrees) globalThis.__ompRemovingWorktrees = new Set();
-  return globalThis.__ompRemovingWorktrees;
+  return processGlobal("__ompRemovingWorktrees", () => new Set());
 }
 
 /**
@@ -286,6 +267,5 @@ export type NewSessionRequestEntry = {
 export const NEW_SESSION_REQUEST_TTL_MS = 10 * 60 * 1000;
 
 export function getNewSessionRequests(): Map<string, NewSessionRequestEntry> {
-  if (!globalThis.__ompNewSessionRequests) globalThis.__ompNewSessionRequests = new Map();
-  return globalThis.__ompNewSessionRequests;
+  return processGlobal("__ompNewSessionRequests", () => new Map());
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
+import { access, mkdir, readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { promisify } from "util";
@@ -72,7 +72,7 @@ async function getOmpCliPath(): Promise<string | null> {
   );
 
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    if (await access(candidate).then(() => true, () => false)) return candidate;
   }
   return null;
 }
@@ -120,7 +120,7 @@ export async function GET(
     }
 
     const tempDir = join(tmpdir(), "cuelo-export");
-    mkdirSync(tempDir, { recursive: true });
+    await mkdir(tempDir, { recursive: true });
 
     const sessionBase = basename(filePath, ".jsonl");
     const fileName = `pi-session-${sessionBase}.html`;
@@ -129,7 +129,7 @@ export async function GET(
     try {
       await exportSession(filePath, outputPath);
 
-      const html = readFileSync(outputPath, "utf8");
+      const html = await readFile(outputPath, "utf8");
       return new Response(html, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
@@ -141,7 +141,7 @@ export async function GET(
         },
       });
     } finally {
-      rmSync(outputPath, { force: true });
+      await rm(outputPath, { force: true });
     }
   } catch {
     return NextResponse.json({ error: "Unable to export session" }, { status: 500 });

@@ -5,8 +5,9 @@ import {
 } from "@oh-my-pi/pi-coding-agent";
 import { Tokenizer, type AgentMessage as OmpAgentMessage } from "@oh-my-pi/pi-agent-core";
 import { calculatePromptTokens, hasContextTokenUsage } from "@oh-my-pi/pi-agent-core/compaction";
-import { closeSync, existsSync, openSync, readSync, realpathSync } from "fs";
-import { open, stat, type FileHandle } from "fs/promises";
+import { closeSync, openSync, readSync } from "fs";
+import { access, open, realpath, stat, type FileHandle } from "fs/promises";
+import { processGlobal } from "./process-globals";
 import { dirname, join, normalize as normalizePath, resolve, sep } from "path";
 import type { AgentMessage, CompactedWork, SessionEntry, SessionHeader, SessionInfo, SessionContext, TrackerTodoRecords } from "./types";
 import type { TodoPhase } from "./todo-state";
@@ -71,8 +72,7 @@ async function isPlainProjectDir(cwd: string, verdicts: Map<string, Promise<DirV
   if (GIT_DISCOVERY_ENV.some((name) => process.env[name] !== undefined)) return false;
   let dir: string;
   try {
-    if (!existsSync(cwd)) return false;
-    dir = realpathSync(cwd);
+    dir = await realpath(cwd); // a missing cwd rejects and lands in the catch
   } catch {
     return false;
   }
@@ -138,14 +138,9 @@ export function mergeSessionLists(
 const ACTIVITY_TAIL_CHUNK_BYTES = 64 * 1024;
 const ACTIVITY_TAIL_MAX_BYTES = 8 * 1024 * 1024;
 
-interface SessionActivityTimes {
+export interface SessionActivityTimes {
   beforeExit: string | null;
   conversation: string | null;
-}
-
-declare global {
-  var __ompSessionActivityCache: Map<string, { mtimeMs: number; size: number; activity: SessionActivityTimes }> | undefined;
-  var __ompSessionFirstMessageCache: Map<string, { mtimeMs: number; size: number; text: string | null }> | undefined;
 }
 
 /** Read both the legacy list time and the latest conversation result in one backward scan. */
@@ -409,15 +404,6 @@ export async function listAllSessions(options: { force?: boolean } = {}): Promis
 // ============================================================================
 // Session path caches, stored in globalThis for hot-reload safety.
 // ============================================================================
-declare global {
-  var __ompSessionPathCache: Map<string, string> | undefined;
-  var __ompPathToSessionIdCache: Map<string, string> | undefined;
-  var __ompSessionListPromise: Promise<SessionInfo[]> | undefined;
-  var __ompSessionListPromiseGeneration: number | undefined;
-  var __ompSessionListGeneration: number | undefined;
-  var __ompSessionListCache: { data: SessionInfo[]; ts: number } | undefined;
-}
-
 const SESSION_LIST_CACHE_TTL_MS = 30_000;
 
 export function invalidateSessionListCache(): void {
@@ -426,13 +412,11 @@ export function invalidateSessionListCache(): void {
 }
 
 function getPathCache(): Map<string, string> {
-  if (!globalThis.__ompSessionPathCache) globalThis.__ompSessionPathCache = new Map();
-  return globalThis.__ompSessionPathCache;
+  return processGlobal("__ompSessionPathCache", () => new Map());
 }
 
 function getPathToIdCache(): Map<string, string> {
-  if (!globalThis.__ompPathToSessionIdCache) globalThis.__ompPathToSessionIdCache = new Map();
-  return globalThis.__ompPathToSessionIdCache;
+  return processGlobal("__ompPathToSessionIdCache", () => new Map());
 }
 
 export async function resolveSessionPath(sessionId: string): Promise<string | null> {
@@ -440,8 +424,9 @@ export async function resolveSessionPath(sessionId: string): Promise<string | nu
   // A cached path can outlive its file: a transient session that was never
   // persisted, or one deleted behind our back. Trust the cache only while the
   // file is still there, and fall through to a rescan otherwise.
-  if (cached && existsSync(cached)) return cached;
-  if (cached) invalidateSessionPathCache(sessionId);
+  if (cached && await access(cached).then(() => true, () => false)) return cached;
+  // Another request may have re-registered this id while the probe was pending; only drop the entry we tested.
+  if (cached && getPathCache().get(sessionId) === cached) invalidateSessionPathCache(sessionId);
 
   // Cache miss: scan all sessions to populate cache, then retry
   await listAllSessions();

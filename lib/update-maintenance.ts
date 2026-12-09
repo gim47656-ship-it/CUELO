@@ -848,11 +848,16 @@ export function getUpdateMutationBlock(): UpdateMutationBlock | null {
   } : null;
 }
 
-export class UpdateTurnAdmissionError extends Error {
+class UpdateTurnAdmissionErrorImpl extends Error {
   constructor(readonly maintenance: UpdateMutationBlock) {
     super(`CUELO update ${maintenance.phase}`);
   }
 }
+
+// One class per process: a second module copy (split bundles, parallel test loaders) must not
+// mint a different class, or `instanceof` in route handlers misses errors thrown elsewhere.
+export const UpdateTurnAdmissionError = (globalThis.__cueloUpdateTurnAdmissionError ??= UpdateTurnAdmissionErrorImpl);
+export type UpdateTurnAdmissionError = InstanceType<typeof UpdateTurnAdmissionErrorImpl>;
 
 export function getUpdateTurnAdmissionBlock(sessionId: string): UpdateMutationBlock | null {
   const block = getUpdateMutationBlock();
@@ -867,12 +872,6 @@ export function getUpdateTurnAdmissionBlock(sessionId: string): UpdateMutationBl
     || (ack.settled !== undefined
       && (!Array.isArray(ack.settled) || !ack.settled.every((id) => typeof id === "string")))) return null;
   return ack.aborted.includes(sessionId) || ack.settled?.includes(sessionId) ? block : null;
-}
-
-declare global {
-  // Next 번들이 모듈을 나눠 읽어도 한 서버 프로세스는 하나의 식별만 갖는다.
-  var __cueloRuntimeServer: { origin: string; startedAtMs: number } | undefined;
-  var __cueloRuntimeLinuxIdentity: { bootId: string; startTicks: number } | null | undefined;
 }
 
 /**

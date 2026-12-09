@@ -9,12 +9,7 @@ import { createSidechatService } from "./sidechat-service.mjs";
  * `/api/agent/<id>` keeps model sync working when CUELO_PASSWORD locks the HTTP API.
  */
 
-type SidechatService = ReturnType<typeof createSidechatService>;
-
-declare global {
-  var __cueloSidechatService: SidechatService | undefined;
-  var __cueloSidechatSweep: ReturnType<typeof setInterval> | undefined;
-}
+export type SidechatService = ReturnType<typeof createSidechatService>;
 
 export async function readLiveSessionModel(sessionId: string): Promise<{ provider: string; id: string } | undefined> {
   const session = getRpcSession(sessionId);

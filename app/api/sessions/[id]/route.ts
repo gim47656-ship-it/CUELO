@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { readdirSync, readFileSync, writeFileSync } from "fs";
+import { access, stat, unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import {
@@ -52,7 +53,7 @@ export async function GET(
     const totalActiveMs = computeSessionTotalActiveMs(entries);
     const header = sm.getHeader();
     let modified = header?.timestamp ?? new Date().toISOString();
-    try { modified = statSync(filePath).mtime.toISOString(); } catch { /* use header timestamp */ }
+    try { modified = (await stat(filePath)).mtime.toISOString(); } catch { /* use header timestamp */ }
     const parentSessionId = header?.parentSession
       ? await resolveSessionIdByPath(header.parentSession)
       : undefined;
@@ -76,7 +77,7 @@ export async function GET(
       messageCount: context.messages.length,
       firstMessage: getDocumentPromptUserMessage(firstUserText) || "(no messages)",
       parentSessionId,
-      transient: !filePath || !existsSync(filePath),
+      transient: !filePath || !(await access(filePath).then(() => true, () => false)),
     } : null;
 
     return compressedJson(req, {
@@ -170,6 +171,8 @@ export async function DELETE(
       const targetPathKey = sessionPathKey(filePath);
       const dir = dirname(filePath);
       try {
+        // Sync on purpose: each child file is read, modified and rewritten without yielding, so a live child turn
+        // in this process cannot append between the read and the write.
         const files = readdirSync(dir).filter(
           (file) => file.endsWith(".jsonl") && sessionPathKey(join(dir, file)) !== targetPathKey,
         );
@@ -194,7 +197,7 @@ export async function DELETE(
       } catch { /* skip if dir unreadable */ }
 
       await getRpcSession(id)?.shutdown("session-deleted");
-      unlinkSync(filePath);
+      await unlink(filePath);
       invalidateSessionPathCache(id);
       invalidateSessionListCache();
     } finally {
