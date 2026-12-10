@@ -74,6 +74,17 @@ test("enabling model invocation on a file that does not set the key rewrites the
   expect(readFileSync(file, "utf8")).toBe("---\nname: demo\ndescription: d\n---\nbody\n");
 });
 
+test("enabling model invocation removes an existing disable line", async () => {
+  const file = skill(join(agentDir, "skills", "reenable"), "---\nname: demo\ndisable-model-invocation: true\ndescription: d\n---\nbody\n");
+  expect(await patch({ filePath: file, disableModelInvocation: false })).toEqual({ status: 200, body: { success: true } });
+  expect(readFileSync(file, "utf8")).toBe("---\nname: demo\ndescription: d\n---\nbody\n");
+});
+
+test("disabling a skill whose file says false overwrites that line instead of adding a second key", async () => {
+  const file = skill(join(agentDir, "skills", "explicit"), "---\nname: demo\ndisable-model-invocation: false\n---\nbody\n");
+  expect((await patch({ filePath: file, disableModelInvocation: true })).status).toBe(200);
+  expect(readFileSync(file, "utf8")).toBe("---\nname: demo\ndisable-model-invocation: true\n---\nbody\n");
+});
 
 test("a file without frontmatter gets one created", async () => {
   const file = skill(join(agentDir, "skills", "bare"), "just text\n");

@@ -84,21 +84,24 @@ export async function PATCH(req: Request) {
     // Sync on purpose: read -> write must not interleave with an overlapping request (same reason as app/api/sessions/[id]/route.ts).
     const content = readFileSync(resolvedFilePath, "utf8");
     const key = "disable-model-invocation";
+    const keyLine = new RegExp(`^${key}\\s*:.*\\r?\\n`, "m");
 
-    // Use parseFrontmatter to check current value, then do a surgical line edit
-    // to preserve the original YAML formatting of all other fields.
+    // parseFrontmatter camelCases keys, so the YAML key reads back as disableModelInvocation.
+    // Then do a surgical line edit to preserve the original YAML formatting of all other fields.
     const { frontmatter } = parseFrontmatter(content);
-    const alreadySet = Boolean(frontmatter[key]);
+    const alreadySet = frontmatter.disableModelInvocation === true;
 
     let updated = content;
     if (disableModelInvocation && !alreadySet) {
-      // Add key after the opening --- line
-      updated = content.replace(/^---\r?\n/, `---\n${key}: true\n`);
+      // Overwrite an existing `false` line, else add the key after the opening --- line
+      updated = keyLine.test(content)
+        ? content.replace(keyLine, `${key}: true\n`)
+        : content.replace(/^---\r?\n/, `---\n${key}: true\n`);
       // If no frontmatter exists, create one
       if (updated === content) updated = `---\n${key}: true\n---\n${content}`;
     } else if (!disableModelInvocation && alreadySet) {
       // Remove the key line entirely
-      updated = content.replace(new RegExp(`^${key}\\s*:.*\\r?\\n`, "m"), "");
+      updated = content.replace(keyLine, "");
     }
 
     writeFileSync(resolvedFilePath, updated, "utf8");
