@@ -142,17 +142,29 @@ test("a fork package whose files changed after installation stops preparation", 
 
 test("a transitive SDK package supplied through overrides is held to the same commit and files", () => {
   const overrides = { "@oh-my-pi/pi-catalog": tarball("pi-catalog") };
+  const dependencies = { ...forkDependencies, "@oh-my-pi/pi-catalog": tarball("pi-catalog") };
   const installed = { ...forkInstalled, "pi-catalog": fork };
-  const matched = prepare(packageDir({ coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies: forkDependencies, overrides, installed }), "--check");
+  const matched = prepare(packageDir({ coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies, overrides, installed }), "--check");
   assert.equal(matched.status, 0, matched.stderr);
 
   const npmBuild = prepare(packageDir({
-    coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies: forkDependencies, overrides, installed: { ...installed, "pi-catalog": {} },
+    coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies, overrides, installed: { ...installed, "pi-catalog": {} },
   }));
   assert.equal(npmBuild.status, 1);
   assert.match(npmBuild.stderr, /@oh-my-pi\/pi-catalog: installed build is not a fork build/);
   assert.match(npmBuild.stderr, /@oh-my-pi\/pi-catalog: no digest is declared/);
   assert.deepEqual(npmBuild.calls, []);
+});
+
+test("a fork override without the same direct dependency is refused, since npm -g ignores overrides", () => {
+  const overrides = { "@oh-my-pi/pi-catalog": tarball("pi-catalog") };
+  const installed = { ...forkInstalled, "pi-catalog": fork };
+  for (const dependencies of [forkDependencies, { ...forkDependencies, "@oh-my-pi/pi-catalog": "19.4.9" }]) {
+    const result = prepare(packageDir({ coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies, overrides, installed }), "--check");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /dependencies\.@oh-my-pi\/pi-catalog: must equal its fork override; npm ignores overrides outside the install root/);
+    assert.deepEqual(result.calls, []);
+  }
 });
 
 test("a nested override is refused, and a tarball file named like a version is held to the fork build", () => {
@@ -180,7 +192,7 @@ test("a nested override is refused, and a tarball file named like a version is h
 test("an override key with a version selector names the installed package folder", () => {
   const overrides = { "@oh-my-pi/pi-catalog@19.4.9": tarball("pi-catalog") };
   const result = prepare(packageDir({
-    coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies: forkDependencies, overrides,
+    coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies: { ...forkDependencies, "@oh-my-pi/pi-catalog": tarball("pi-catalog") }, overrides,
     installed: { ...forkInstalled, "pi-catalog": fork },
   }), "--check");
   assert.equal(result.status, 0, result.stderr);

@@ -105,6 +105,15 @@ if (coreFork) {
       problems.push(`overrides.${key}: nested overrides of SDK packages are not supported with cueloBuild.coreFork; use a top-level override`);
     }
   }
+  // npm applies overrides only from the root manifest of an install, so a global or nested install of
+  // this package ignores them and fetches the npm build of any fork package that is not a direct
+  // dependency (seen with cuelo@0.10.473 via npm install -g). Each fork package must be a direct
+  // dependency with the same spec; the override only keeps dependents' nested ranges on it.
+  for (const [key, spec] of Object.entries(manifest.overrides ?? {})) {
+    const name = packageName(key);
+    if (typeof spec !== "string" || !name.startsWith("@oh-my-pi/") || spec === npmVersion) continue;
+    if (manifest.dependencies?.[name] !== spec) problems.push(`dependencies.${name}: must equal its fork override; npm ignores overrides outside the install root`);
+  }
   // Every check below reads node_modules/@oh-my-pi/<name>. A second copy installed under some
   // dependent (node_modules/<pkg>/node_modules/@oh-my-pi/...) would be loaded by that dependent
   // unchecked, so any such copy stops preparation.
