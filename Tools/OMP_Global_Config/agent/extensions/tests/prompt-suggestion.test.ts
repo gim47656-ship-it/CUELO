@@ -77,9 +77,17 @@ describe("prompt-suggestion extension", () => {
     main.user("질문");
     await main.end("답", { willContinue: true });
     main.emit("agent_end", { messages: [{ role: "assistant", content: [{ type: "text", text: "중단" }], stopReason: "aborted" }] });
-    main.user("배포 서버 password 바꿔야 해");
+    main.user("배포 서버 password: hunter2 로 바꿔야 해");
     await main.end("답");
     expect(calls).toBe(0);
+  });
+
+  test("a turn that only mentions a secret word still gets a suggestion", async () => {
+    let calls = 0;
+    const h = harness(async () => { calls++; return "x"; });
+    h.user("로그인 해야 함");
+    await h.end("그러면 토큰이 그 폴더 안 파일에 저장돼요.");
+    expect(calls).toBe(1);
   });
 
   test("screens the whole message for secrets, not only the part that fits in the prompt", async () => {

@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
-import { SECRET_PATTERN } from "./lib/interpreter";
+import { TRANSLATION_SECRET_PATTERN } from "./lib/interpreter";
 import { beforeModelAbort, directFallbackModel, modelRoleSelector } from "./lib/model-routes";
 import { PROMPT_SUGGESTION_STATUS_KEY } from "./lib/prompt-suggestion-status";
 import { onSessionLifecycle } from "./lib/session-identity";
@@ -130,7 +130,8 @@ export function createPromptSuggestion(suggest: typeof suggestNext = suggestNext
       const assistant = [...messages].reverse().map((message) => (message.role === "assistant" ? textOf(message.content).trim() : "")).find(Boolean);
       if (!assistant) return;
       // 비밀 검사는 자르기 전 원문에 한다. 끝부분만 남기면 `password:` 같은 이름이 잘려 값만 넘어갈 수 있다.
-      if ([...users, assistant].some((text) => SECRET_PATTERN.test(text))) return;
+      // 답변 통역과 같은 검사로 비밀 "값"처럼 생긴 글만 막는다. 「토큰」 같은 단어만 나와도 막던 SECRET_PATTERN은 로그인 설명 답에서 제안을 끄고 있었다(2026-12-11 사용자 보고).
+      if ([...users, assistant].some((text) => TRANSLATION_SECRET_PATTERN.test(text))) return;
       const prompt = suggestionPrompt(users, assistant);
       clear(ctx);
       const controller = new AbortController();
