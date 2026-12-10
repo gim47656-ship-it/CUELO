@@ -342,39 +342,91 @@ export function diffHarness(sourceDir, agentDir, entries) {
 }
 
 const CODE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-// `import(/* comment */ "./x")` counts too: comments may sit between the parenthesis and the specifier.
-const RELATIVE_IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*["'](\.{1,2}\/[^"']+)["']/g;
+// Whitespace, parentheses and comments may sit between the keyword and the specifier: `import(/* lazy */ "./x")`,
+// `import // lazy` + newline + `("./x.js")`. The text is not parsed: an import inside a comment or a string counts as
+// live, and every file a specifier may name counts, even one a resolver would shadow. Holding a file that is not
+// needed is the safe mistake; deleting one that is needed is not.
+const RELATIVE_IMPORT = /(?:\bfrom|\bimport|\brequire)(?:\s|\(|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*(?:\r?\n|$))*["'](\.{1,2}\/[^"']+)["']/g;
+// Folders of helpers shared by every extension: a kept file here holds only what it imports, not its neighbours.
+const SHARED_FOLDERS = ["extensions/lib", "extensions/tests"];
+// TypeScript ESM writes the emitted name: `./x.js` names x.ts on disk.
+const TS_SOURCE_FOR = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+
+/** The profile paths a relative specifier written in `rel` may name. */
+function importTargets(rel, specifier) {
+  const base = path.posix.join(path.posix.dirname(rel), specifier);
+  const ext = path.posix.extname(base);
+  const stem = base.slice(0, base.length - ext.length);
+  return [
+    base,
+    ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"].map((suffix) => base + suffix),
+    ...(TS_SOURCE_FOR[ext] ?? []).map((suffix) => stem + suffix),
+    ...["ts", "tsx", "js", "mjs"].map((suffix) => `${base}/index.${suffix}`),
+  ];
+}
+
+/** The plain profile file at `rel`, or undefined: a link, a special file, or a name the system cannot look up. */
+function plainProfileFile(agentDir, rel) {
+  if (!isPlainProfilePath(rel) || !isProfilePathSafe(agentDir, rel)) return undefined;
+  const file = path.join(agentDir, ...rel.split("/"));
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() ? { file, stat } : undefined;
+  } catch {
+    // A candidate name too long for the file system (ENAMETOOLONG) or otherwise unreadable is no file.
+    return undefined;
+  }
+}
+
+/** The text of a plain profile file, or null: a link or a special file (a FIFO would block the read) is never followed. */
+function readPlainProfileFile(agentDir, rel) {
+  const found = plainProfileFile(agentDir, rel);
+  if (!found) return null;
+  let fd;
+  try {
+    fd = fs.openSync(found.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    // The opened file must be the one the lstat saw: where O_NOFOLLOW does not exist, a link swapped in between is
+    // followed by the open and shows up here as another file.
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== found.stat.dev || opened.ino !== found.stat.ino) return null;
+    return fs.readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /**
  * The retired `candidates` a kept profile file may still need, since a kept file is not updated. A folder below the
- * top level (extensions/<name>/) is one module: while any file in it is kept, its retired files stay. Elsewhere a kept
- * code file holds what it imports by a relative specifier, and a held file holds what it imports in turn.
+ * top level (extensions/<name>/) is one module: while any file in it is kept, its retired files stay; the shared
+ * helper folders are not modules. A kept plain code file holds what its live imports resolve to, through any profile
+ * file in between (a retired one, or an installed one left as it is), and a held file holds what it imports.
  */
 function heldRetired(agentDir, kept, candidates) {
   const wanted = new Set(candidates);
   const held = new Set();
   if (wanted.size === 0) return held;
-  const keptModules = new Set(kept.map((rel) => path.posix.dirname(rel)).filter((dir) => dir.split("/").length >= 2));
+  const isModule = (dir) => dir.split("/").length >= 2 && !SHARED_FOLDERS.some((shared) => dir === shared || dir.startsWith(`${shared}/`));
+  const keptModules = new Set(kept.map((rel) => path.posix.dirname(rel)).filter(isModule));
   for (const rel of wanted) if (keptModules.has(path.posix.dirname(rel))) held.add(rel);
   const queue = [...kept, ...held];
   const scanned = new Set();
   while (queue.length > 0) {
     const rel = queue.pop();
-    if (scanned.has(rel) || !CODE_FILE.test(rel) || !isProfilePathSafe(agentDir, rel)) continue;
+    if (scanned.has(rel) || !CODE_FILE.test(rel)) continue;
     scanned.add(rel);
-    let text;
-    try {
-      text = fs.readFileSync(path.join(agentDir, ...rel.split("/")), "utf8");
-    } catch {
-      continue;
-    }
+    const text = readPlainProfileFile(agentDir, rel);
+    if (text === null) continue;
     for (const [, specifier] of text.matchAll(RELATIVE_IMPORT)) {
-      const base = path.posix.join(path.posix.dirname(rel), specifier);
-      for (const option of [base, `${base}.ts`, `${base}.js`, `${base}.mjs`, `${base}/index.ts`]) {
-        if (wanted.has(option) && !held.has(option)) {
-          held.add(option);
-          queue.push(option);
-        }
+      for (const option of importTargets(rel, specifier)) {
+        if (wanted.has(option)) held.add(option);
+        // A chain through an unchanged installed file still reaches what it needs; a name with no file reads as null.
+        if (!scanned.has(option)) queue.push(option);
       }
     }
   }
@@ -466,45 +518,74 @@ export function updateHarness(sourceDir, agentDir, entries, version, { dryRun = 
           skipped.untracked.push(file.path);
         }
       }
-      // Every file left as it was, as it reads now, may still need a retired file: such a file stays.
-      const heldNow = heldRetired(agentDir, [...skipped["user-modified"], ...skipped.untracked, ...skipped["backup-unsafe"]], retiredBy("retired").map((file) => file.path));
+      // Every retired file is re-checked before any is removed: one found changed or replaced now is kept, and so is
+      // anything it imports. Only then is it known which retired files no kept file needs.
+      const removable = [];
       for (const file of retiredBy("retired")) {
-        if (heldNow.has(file.path)) {
-          skipped.held.push(file.path);
-          keepRecord.add(file.path);
-          continue;
-        }
         const target = path.join(agentDir, ...file.path.split("/"));
         const safe = isProfilePathSafe(agentDir, file.path);
         const stat = safe ? fs.lstatSync(target, { throwIfNoEntry: false }) : null;
         if (safe && !stat) continue;
         const current = stat?.isFile() ? fs.readFileSync(target) : null;
-        if (current === null) {
-          skipped.untracked.push(file.path);
+        if (current === null) skipped.untracked.push(file.path);
+        else if (hashBytes(current) !== file.recorded) skipped["user-modified"].push(file.path);
+        else if (!isProfilePathSafe(agentDir, `${HARNESS_BACKUP_DIR}/${backupStamp}/${file.path}`)) skipped["backup-unsafe"].push(file.path);
+        else {
+          removable.push({ file, target, stat, current });
+          continue;
+        }
+        keepRecord.add(file.path);
+      }
+      // Every file left as it was, as it reads now, may still need a retired file: such a file stays.
+      const heldNow = heldRetired(agentDir, [...skipped["user-modified"], ...skipped.untracked, ...skipped["backup-unsafe"]], removable.map(({ file }) => file.path));
+      // The file as it is right now, if it is still a plain file in a safe folder holding exactly `bytes`.
+      const unchanged = (file, target, bytes) => {
+        const now = isProfilePathSafe(agentDir, file.path) ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
+        return now?.isFile() && fs.readFileSync(target).equals(bytes) ? now : null;
+      };
+      // Back up every file that is going and re-check them all before the first removal, so one saved meanwhile is
+      // kept together with the retired files it imports.
+      const backedUp = [];
+      const keptLate = [];
+      for (const entry of removable) {
+        const { file, stat, current } = entry;
+        if (heldNow.has(file.path)) {
+          skipped.held.push(file.path);
           keepRecord.add(file.path);
-        } else if (hashBytes(current) !== file.recorded) {
-          skipped["user-modified"].push(file.path);
-          keepRecord.add(file.path);
-        } else if (!isProfilePathSafe(agentDir, `${HARNESS_BACKUP_DIR}/${backupStamp}/${file.path}`)) {
+          continue;
+        }
+        // The backup folder is checked again right before this file's backup: an earlier backup may have been followed
+        // by a link appearing in a folder this one still has to create.
+        if (!isProfilePathSafe(agentDir, `${HARNESS_BACKUP_DIR}/${backupStamp}/${file.path}`)) {
           skipped["backup-unsafe"].push(file.path);
           keepRecord.add(file.path);
+          keptLate.push(file.path);
+          continue;
+        }
+        backupDir ??= path.join(agentDir, HARNESS_BACKUP_DIR, backupStamp);
+        const backup = path.join(backupDir, ...file.path.split("/"));
+        fs.mkdirSync(path.dirname(backup), { recursive: true });
+        writeNewFile(backup, current, stat.mode & 0o7777);
+        backedUp.push({ ...entry, backup });
+      }
+      const saved = backedUp.filter(({ file, target, current }) => !unchanged(file, target, current)).map(({ file }) => file.path);
+      const heldLate = heldRetired(agentDir, [...saved, ...keptLate], backedUp.map(({ file }) => file.path).filter((rel) => !saved.includes(rel)));
+      for (const { file, target, current, backup } of backedUp) {
+        if (heldLate.has(file.path)) {
+          fs.rmSync(backup);
+          skipped.held.push(file.path);
+          keepRecord.add(file.path);
+          continue;
+        }
+        // Same re-check as an overwrite, right before the removal: only a finished removal can be rolled back.
+        const now = saved.includes(file.path) ? null : unchanged(file, target, current);
+        if (!now) {
+          skipped["user-modified"].push(file.path);
+          keepRecord.add(file.path);
         } else {
-          backupDir ??= path.join(agentDir, HARNESS_BACKUP_DIR, backupStamp);
-          const backup = path.join(backupDir, ...file.path.split("/"));
-          fs.mkdirSync(path.dirname(backup), { recursive: true });
-          writeNewFile(backup, current, stat.mode & 0o7777);
-          // Same re-check as an overwrite: the file is deleted only if, right now, it is still a plain file in a safe
-          // folder holding exactly the bytes that were backed up. Only a finished removal can be rolled back.
-          const now = isProfilePathSafe(agentDir, file.path) ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
-          const latest = now?.isFile() ? fs.readFileSync(target) : null;
-          if (latest === null || !latest.equals(current)) {
-            skipped["user-modified"].push(file.path);
-            keepRecord.add(file.path);
-          } else {
-            fs.rmSync(target);
-            undo.push({ rel: file.path, target, backup, done: false, removed: true, bytes: current, mode: now.mode & 0o7777 });
-            removed.push(file.path);
-          }
+          fs.rmSync(target);
+          undo.push({ rel: file.path, target, backup, done: false, removed: true, bytes: current, mode: now.mode & 0o7777 });
+          removed.push(file.path);
         }
       }
       // Records follow what is on disk now: written files and identical tracked files carry the distributed

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, type RefObject } from "react";
+import React, { useState, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { ModelRoleAssignment } from "@/lib/api-types";
 import { FREQUENT_MODEL_MIN_PICKS, modelPickKey, rankFrequentModels, readModelPicks, recordModelPick, writeModelPicks, type ModelPickCounts } from "@/lib/model-picks";

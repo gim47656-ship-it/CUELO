@@ -86,7 +86,10 @@ export async function handleFileRead(
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    const opened = openAllowedPath(filePath, allowedBySessionReference ? null : allowedRoots);
+    // A session-referenced path must be opened as written: a symlink at or along it would let the session's mention
+    // of one path read another file.
+    const check = allowedBySessionReference ? "exact" : allowedRoots;
+    const opened = openAllowedPath(filePath, check);
     if (opened === "not-found") return NextResponse.json({ error: "Not found" }, { status: 404 });
     if (opened === "denied") return NextResponse.json({ error: "Access denied" }, { status: 403 });
     if (opened === "not-regular") {
@@ -180,12 +183,11 @@ export async function handleFileRead(
           return NextResponse.json({ error: "Not a file" }, { status: 400 });
         }
         // Watched by name so replace-on-save keeps working; each change event re-applies this request's check.
-        const roots = allowedBySessionReference ? null : allowedRoots;
-        return watchFile(filePath, stat, () => statAllowedPath(filePath, roots));
+        return watchFile(filePath, stat, () => statAllowedPath(filePath, check));
       }
 
-      // type === "list" (never admitted by session reference, so realPath is set)
-      if (!stat.isDirectory() || !realPath) {
+      // type === "list" (never admitted by session reference)
+      if (!stat.isDirectory()) {
         return NextResponse.json({ error: "Not a directory" }, { status: 400 });
       }
 

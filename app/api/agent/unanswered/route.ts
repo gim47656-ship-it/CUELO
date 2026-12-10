@@ -22,7 +22,7 @@ export async function GET(req: Request) {
       const q = items.find(q => q.id === id);
       return q ? json((await prepareAskForm(q.html, { cwd: q.cwd, omitMedia: true })).model) : json({ error: "gone" }, 404);
     }
-    return json(items.sort((a, b) => b.createdAt - a.createdAt).map(({ html, restrictTools: _policy, ...q }) => ({ ...q, title: fieldQuestions(parseHtmlForm(html)).values().next().value ?? q.toolCallId })));
+    return json(items.sort((a, b) => b.createdAt - a.createdAt).map(({ html, ...q }) => ({ ...q, restrictTools: undefined, title: fieldQuestions(parseHtmlForm(html)).values().next().value ?? q.toolCallId })));
   } catch { return json({ error: "unavailable" }, 503); }
 }
 

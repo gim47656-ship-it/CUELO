@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { DELIVERY_VISIBLE_ROWS, visibleDeliveryRows, type DeliveryKind, type DeliveryRow, type DeliveryStage } from "@/lib/answer-status/delivery";
 import { parseDocumentPrompt } from "@/lib/document-attachments";
 import { useAnswerStatusText, type AnswerStatusMessageKey } from "./i18n";

@@ -25,14 +25,14 @@ test("a socket is not a regular file and an unreadable file is denied, not repor
   if (process.getuid?.() !== 0) expect(openAllowedPath(locked, roots)).toBe("denied");
 });
 
-test("a failing stat during a watch recheck yields null instead of throwing", () => {
+test("a failing stat during a watch recheck is denied instead of throwing", () => {
   const file = path.join(root, "watched.txt");
   fs.writeFileSync(file, "abc");
   const spy = spyOn(fs, "fstatSync").mockImplementationOnce(() => {
     throw Object.assign(new Error("stale"), { code: "ESTALE" });
   });
   try {
-    expect(statAllowedPath(file, roots)).toBeNull();
+    expect(statAllowedPath(file, roots)).toBe("denied");
   } finally {
     spy.mockRestore();
   }
@@ -40,7 +40,7 @@ test("a failing stat during a watch recheck yields null instead of throwing", ()
 
 test("a pseudo-file that reports size 0 is read to end of file, within the limit", () => {
   if (!fs.existsSync("/proc/version")) return;
-  const opened = openAllowedPath("/proc/version", null);
+  const opened = openAllowedPath("/proc/version", "exact");
   if (typeof opened === "string") throw new Error(opened);
   try {
     expect(opened.stat.size).toBe(0);

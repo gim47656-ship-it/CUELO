@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { useRouter } from "next/navigation";
 import type { SessionData } from "@/hooks/useAgentSession";
 import { isAgyId } from "@/lib/agy-chat";
-import type { SideChatSessionCensus } from "@/lib/hanse-sidechat-client";
+import { censusFor, settleCensus, type CensusState } from "./session-census";
 import type { InitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 import { clearLastOpen, getLastOpenSession, setLastOpenSession } from "@/lib/workspace-memory";
@@ -65,6 +65,12 @@ export function useSessionNavigation({
   setActiveFileTabId: FileTabState["setActiveFileTabId"];
 }) {
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
+  // The shown session's id for callbacks that run after a switch. Updated in the layout phase, so a chat's passive
+  // effect that reports branch data in the same commit already sees the new id.
+  const activeSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
+  useLayoutEffect(() => {
+    activeSessionIdRef.current = selectedSession?.id ?? null;
+  }, [selectedSession?.id]);
   const [pendingSession, setPendingSession] = useState<SessionInfo | null>(null);
   const [preloadedSessionData, setPreloadedSessionData] = useState<SessionData | null>(null);
   const sessionPreloadRequestRef = useRef(0);
@@ -72,10 +78,13 @@ export function useSessionNavigation({
   // When user clicks +, we only store the cwd — no fake session id
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   const [newSessionAutoWorktree, setNewSessionAutoWorktree] = useState<boolean | undefined>();
-  const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
-    () => initialNavigation.requestedCwd ? "validating" : "idle",
-  );
-  const [initialCwdError, setInitialCwdError] = useState<string | null>(null);
+  // The answer to the requested cwd's check, for the navigation that asked; until it arrives the cwd is validating.
+  const [cwdCheck, setCwdCheck] = useState<{ navigation: InitialNavigation; error: string | null } | null>(null);
+  const cwdChecked = cwdCheck?.navigation === initialNavigation ? cwdCheck : null;
+  const initialCwdStatus: "idle" | "validating" | "ready" | "error" = !initialNavigation.requestedCwd ? "idle"
+    : !cwdChecked ? "validating"
+    : cwdChecked.error === null ? "ready" : "error";
+  const initialCwdError = cwdChecked?.error ?? null;
   const [sessionKey, setSessionKey] = useState(0);
   const paneKeySequenceRef = useRef(0);
   // 옆 창: a second session laid beside the selected one. The pane being typed in is always the
@@ -86,35 +95,33 @@ export function useSessionNavigation({
   const [mainPaneFirst, setMainPaneFirst] = useState(true);
   // Read by handlers defined above the render-time split decision.
   const splitShownRef = useRef(false);
-  // The beside pane's key while it can be promoted; -1 right after a promotion until the next render,
-  // so a second event from the same gesture cannot trade the roles back.
-  const besideKeyRef = useRef(-1);
-  besideKeyRef.current = besideSession ? besideKey : -1;
+  // The beside pane key promoted last. Promotion changes the beside key, so a second event from the same gesture,
+  // which still holds the promoted key, cannot trade the roles back.
+  const promotedKeyRef = useRef(-1);
   const [fullSessions, setFullSessions] = useState<SessionInfo[]>([]);
-  const [sideChatSessionCensus, setSideChatSessionCensus] = useState<SideChatSessionCensus>({
-    sessions: [],
-    complete: false,
-  });
+  // The census answers one refresh of one selected session; it is complete only once that request's answer arrived.
+  const censusKey = `${refreshKey}:${selectedSession?.id ?? ""}`;
+  const [census, setCensus] = useState<CensusState>({ forKey: censusKey, sessions: [], complete: false });
+  // A new key resets the census during render (React's pattern for state that follows a changed value).
+  const sideChatSessionCensus = censusFor(census, censusKey);
+  if (sideChatSessionCensus !== census) setCensus(sideChatSessionCensus);
   useEffect(() => {
     const controller = new AbortController();
-    setSideChatSessionCensus((current) => ({ ...current, complete: false }));
     void fetch("/api/sessions", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json() as { sessions?: SessionInfo[] };
         if (!Array.isArray(data.sessions)) throw new Error("Invalid session census");
         setFullSessions(data.sessions);
-        setSideChatSessionCensus({
-          sessions: data.sessions.map((session) => ({ id: session.id, modified: session.modified })),
-          complete: true,
-        });
+        const sessions = data.sessions.map((session) => ({ id: session.id, modified: session.modified }));
+        setCensus((current) => settleCensus(current, censusKey, sessions));
       })
       .catch((error) => {
         if (error instanceof DOMException && error.name === "AbortError") return;
         console.error("Failed to load the complete session census:", error);
       });
     return () => controller.abort();
-  }, [refreshKey, selectedSession?.id]);
+  }, [censusKey]);
   const [branchState, setBranchState] = useState<BranchState>({
     sessionId: null,
     tree: [],
@@ -150,8 +157,6 @@ export function useSessionNavigation({
   const handleSystemPromptChange = useCallback((prompt: string | null) => {
     setSystemPrompt(prompt);
   }, []);
-  const activeSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
-  activeSessionIdRef.current = selectedSession?.id ?? null;
   useEffect(() => () => sessionPreloadAbortRef.current?.abort(), []);
 
   const initialSessionId = initialNavigation.sessionId;
@@ -185,8 +190,6 @@ export function useSessionNavigation({
     if (!requestedCwd) return;
 
     const controller = new AbortController();
-    setInitialCwdStatus("validating");
-    setInitialCwdError(null);
 
     void fetch("/api/cwd/validate", {
       method: "POST",
@@ -205,12 +208,11 @@ export function useSessionNavigation({
         suppressCwdBumpRef.current = true;
         setNewSessionCwd(data.cwd);
         setNewSessionAutoWorktree(undefined);
-        setInitialCwdStatus("ready");
+        setCwdCheck({ navigation: initialNavigation, error: null });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setInitialCwdError(error instanceof Error ? error.message : String(error));
-        setInitialCwdStatus("error");
+        setCwdCheck({ navigation: initialNavigation, error: error instanceof Error ? error.message : String(error) });
       });
 
     return () => controller.abort();
@@ -318,9 +320,9 @@ export function useSessionNavigation({
   // trade, so the shell (header, 이번 턴, URL) follows the pane in use.
   const promoteBesidePane = useCallback((fromKey?: number) => {
     const next = besideSession;
-    if (!next || besideKeyRef.current < 0) return;
-    if (fromKey !== undefined && fromKey !== besideKeyRef.current) return;
-    besideKeyRef.current = -1;
+    if (!next || promotedKeyRef.current === besideKey) return;
+    if (fromKey !== undefined && fromKey !== besideKey) return;
+    promotedKeyRef.current = besideKey;
     const previous = selectedSession;
     activeProjectRootRef.current = next.projectRoot ?? next.cwd;
     invalidateWorkspaceRestore();

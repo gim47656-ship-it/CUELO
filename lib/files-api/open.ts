@@ -6,9 +6,16 @@ import { isResolvedPathWithinRoots } from "@/lib/path-security";
 export interface OpenedPath {
   fd: number;
   stat: fs.Stats;
-  /** Symlink-free path checked against the roots; null when the session-reference rule admitted the path. */
-  realPath: string | null;
+  /** Symlink-free path of the opened file, the one that passed the check. */
+  realPath: string;
 }
+
+/**
+ * What the opened file must be: inside one of these roots, or, for a path admitted because a session referenced it
+ * ("exact"), the referenced path itself with no symlink anywhere along it. The session named that path, not
+ * whatever a symlink at it points to now.
+ */
+export type OpenCheck = Set<string> | "exact";
 
 // O_NONBLOCK keeps a FIFO from hanging the request; the caller rejects anything that is not a file or directory.
 const OPEN_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
@@ -20,20 +27,31 @@ export function descriptorPath(fd: number, fallback: string): string {
 }
 
 /**
- * The symlink-free path of the opened file when it lies inside `allowedRoots`, else null. On Linux this is the
- * kernel's path of the descriptor, so no second lookup can be redirected by a swapped path component. Without
- * /proc it is best effort: the requested path resolved again must be the same file (dev and inode) as the descriptor.
+ * The symlink-free path of the opened file when it passes `check`, else null. On Linux this is the kernel's path of
+ * the descriptor, so no second lookup can be redirected by a swapped path component. Without /proc it is best
+ * effort: the requested path resolved again must be the same file (dev and inode) as the descriptor.
  */
-export function authorizeOpened(fd: number, stat: fs.Stats, filePath: string, allowedRoots: Set<string>): string | null {
+export function authorizeOpened(fd: number, stat: fs.Stats, filePath: string, check: OpenCheck): string | null {
   try {
+    let opened: string;
     if (PROC_FD) {
-      const opened = fs.readlinkSync(`/proc/self/fd/${fd}`);
-      return path.isAbsolute(opened) && isResolvedPathWithinRoots(opened, allowedRoots) ? opened : null;
+      opened = fs.readlinkSync(`/proc/self/fd/${fd}`);
+      if (!path.isAbsolute(opened)) return null;
+    } else {
+      opened = fs.realpathSync(filePath);
+      const current = fs.statSync(opened);
+      if (current.dev !== stat.dev || current.ino !== stat.ino) return null;
     }
-    const realPath = fs.realpathSync(filePath);
-    const current = fs.statSync(realPath);
-    if (current.dev !== stat.dev || current.ino !== stat.ino) return null;
-    return isExistingFilePathAllowed(realPath, allowedRoots) ? realPath : null;
+    if (check === "exact") {
+      // A second name for a file (a hard link, or a name deleted since the open, which the kernel path then shows with
+      // " (deleted)") would let the session's mention of one path read a file it never named. So the file has this one
+      // name, and that name, looked up again without following links, is still this file.
+      if (opened !== path.resolve(filePath) || (stat.isFile() && stat.nlink !== 1)) return null;
+      const named = fs.lstatSync(opened);
+      return named.dev === stat.dev && named.ino === stat.ino ? opened : null;
+    }
+    const inside = PROC_FD ? isResolvedPathWithinRoots(opened, check) : isExistingFilePathAllowed(opened, check);
+    return inside ? opened : null;
   } catch {
     return null;
   }
@@ -41,11 +59,10 @@ export function authorizeOpened(fd: number, stat: fs.Stats, filePath: string, al
 
 /**
  * Opens the requested path first and authorizes what was opened, so a path swapped between the check and the read
- * cannot point the read elsewhere; callers then read only through `fd` and own it. With `allowedRoots` null (the
- * session-reference rule) the path is not checked against roots. An existing object that cannot be opened for
- * reading is "not-regular" (a socket: 400) or "denied" (no permission); nothing is read from it either way.
+ * cannot point the read elsewhere; callers then read only through `fd` and own it. An existing object that cannot be
+ * opened for reading is "not-regular" (a socket: 400) or "denied" (no permission); nothing is read from it either way.
  */
-export function openAllowedPath(filePath: string, allowedRoots: Set<string> | null): OpenedPath | "not-found" | "not-regular" | "denied" {
+export function openAllowedPath(filePath: string, check: OpenCheck): OpenedPath | "not-found" | "not-regular" | "denied" {
   let fd: number;
   try {
     fd = fs.openSync(filePath, OPEN_FLAGS);
@@ -53,29 +70,34 @@ export function openAllowedPath(filePath: string, allowedRoots: Set<string> | nu
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return "not-found";
     // Only the status code depends on this path-based check: the object is not read.
-    if (allowedRoots && !isExistingFilePathAllowed(filePath, allowedRoots)) return "denied";
+    if (check !== "exact" && !isExistingFilePathAllowed(filePath, check)) return "denied";
     return code === "ENXIO" || code === "EOPNOTSUPP" ? "not-regular" : "denied";
   }
   let opened: OpenedPath | null = null;
   try {
     const stat = fs.fstatSync(fd);
-    const realPath = allowedRoots ? authorizeOpened(fd, stat, filePath, allowedRoots) : null;
-    if (!allowedRoots || realPath) opened = { fd, stat, realPath };
+    const realPath = authorizeOpened(fd, stat, filePath, check);
+    if (realPath) opened = { fd, stat, realPath };
   } finally {
     if (!opened) fs.closeSync(fd);
   }
   return opened ?? "denied";
 }
 
-/** Stats of whatever `filePath` names now, only if it passes the same check; for change events of a watched path. */
-export function statAllowedPath(filePath: string, allowedRoots: Set<string> | null): fs.Stats | null {
+/**
+ * Stats of whatever `filePath` names now, only if it passes the same check; for change events of a watched path.
+ * "not-found" while the path is missing (an editor between delete and rename); "denied" once it names something the
+ * check refuses or that cannot be checked.
+ */
+export function statAllowedPath(filePath: string, check: OpenCheck): fs.Stats | "not-found" | "denied" {
   try {
-    const opened = openAllowedPath(filePath, allowedRoots);
-    if (typeof opened === "string") return null;
+    const opened = openAllowedPath(filePath, check);
+    if (opened === "not-found") return "not-found";
+    if (typeof opened === "string") return "denied";
     fs.closeSync(opened.fd);
     return opened.stat;
   } catch {
-    return null;
+    return "denied";
   }
 }
 

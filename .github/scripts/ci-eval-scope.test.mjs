@@ -44,7 +44,7 @@ describe("touchesEvalInputs", () => {
     assert.equal(touchesEvalInputs([`${H}/evals/analyze-evals.test.mjs`]), true);
     assert.equal(touchesEvalInputs([`${H}/agent/rules/subagent.md`]), true);
     assert.equal(touchesEvalInputs([`${H}/patches/validate-harness-policy.mjs`]), true);
-    assert.equal(touchesEvalInputs(["lib/rpc-manager.ts", "Tools/CUELO_Setup/files/btw-server.js", `${H}/skill-cost/index.ts`, `${H}/README.md`]), false);
+    assert.equal(touchesEvalInputs(["lib/rpc-manager.ts", "lib/services/sidechat-service.mjs", `${H}/skill-cost/index.ts`, `${H}/README.md`]), false);
     assert.equal(touchesEvalInputs([`${H}/evals-notes.md`, `Other/${H}/evals/x.mjs`]), false);
   });
 });
@@ -66,7 +66,7 @@ describe("pickBaseline", () => {
 
 describe("decide", () => {
   test("skips the step when nothing under evals/, agent/ or patches/ changed since the baseline", async () => {
-    const h = harness({ runs: [run(9)], diff: `lib/a.ts\0Tools/CUELO_Setup/files/btw-server.js\0` });
+    const h = harness({ runs: [run(9)], diff: `lib/a.ts\0lib/services/sidechat-service.mjs\0` });
     const result = await decide({ event: "push", ...h, currentRunId: "10" });
     assert.equal(result.run, false);
     assert.equal(result.baseline, BASE);

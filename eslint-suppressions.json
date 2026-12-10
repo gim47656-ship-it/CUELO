@@ -49,11 +49,6 @@
       "count": 2
     }
   },
-  "components/app-shell/session-navigation.ts": {
-    "react-hooks/immutability": {
-      "count": 1
-    }
-  },
   "components/app-shell/shell-preferences.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 2

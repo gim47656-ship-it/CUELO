@@ -289,7 +289,7 @@ function expandScripts(words: readonly string[], depth = 0): (readonly string[])
 }
 
 /**
- * CUELO 배포를 실제로 실행하는 명령: 프로그램 자리가 `linux/update.sh`(옛 링크 `wsl/update.sh` 포함)이거나, 셸이 그 스크립트를 인자나
+ * CUELO 배포를 실제로 실행하는 명령: 프로그램 자리가 `linux/update.sh`(2026-12-08 이전 설치 트리의 옛 경로 `wsl/update.sh` 포함)이거나, 셸이 그 스크립트를 인자나
  * `-c` 스크립트로 받아 실행한다. `grep`·`sed`처럼 그 파일을 읽기만 하는 명령은 아니다.
  */
 const DEPLOY_SCRIPT = /(?:^|\/)(?:linux|wsl)\/update\.sh$/;

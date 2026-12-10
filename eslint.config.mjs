@@ -5,8 +5,8 @@ const eslintConfig = [
   ...coreWebVitals,
   ...typescript,
   {
-    // Third-party minified bundles kept beside a private report page are not project source.
-    ignores: ["Tools/**", ".omp/**", ".runtime-patch-home/**", ".gitnexus/**", ".next-verify/**", "doc/history/**/*.min.js"],
+    // doc/history holds past work records (evidence scripts, report pages with third-party bundles), not maintained source.
+    ignores: ["Tools/**", ".omp/**", ".runtime-patch-home/**", ".gitnexus/**", ".next-verify/**", "doc/history/**"],
   },
   {
     // Ratchet: new violations fail lint; existing ones are recorded in eslint-suppressions.json.

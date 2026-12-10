@@ -538,12 +538,190 @@ test("a held module keeps what it imports, a commented dynamic import counts, an
     write(agentDir, "extensions/lazy.ts", 'await import(/* load on demand */ "./later/dep.js"); // mine\n');
     write(agentDir, "AGENTS.md", 'Example: import "./extensions/old"\n');
     const status = Object.fromEntries(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]));
-    // adapter.ts shares the kept module folder; helper.ts is imported by the held adapter; dep.js through the comment.
+    // adapter.ts is imported by the kept main.ts; helper.ts by the held adapter; dep.js through the comment.
     assert.deepEqual(status, { "extensions/helpers/helper.ts": "held", "extensions/later/dep.js": "held", "extensions/lib/adapter.ts": "held", "extensions/old.ts": "retired" });
     const report = updateHarness(source, agentDir, entries, "2.0.0");
     assert.deepEqual(report.removed, ["extensions/old.ts"]);
   } finally {
     cleanup();
+  }
+});
+
+test("a kept file that is a link or a FIFO is not read, so it holds nothing and the update does not block", { skip: process.platform === "win32" }, () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  const outside = tempDir("held-outside");
+  try {
+    write(source, "extensions/linked.ts", "linked v1\n");
+    write(source, "extensions/pipe.ts", "pipe v1\n");
+    write(source, "extensions/old.ts", "old\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    fs.rmSync(path.join(source, "extensions/old.ts"));
+    // The link's target, outside the profile, would hold old.ts if it were read.
+    write(outside, "linked.ts", 'import "./old";\n');
+    fs.rmSync(path.join(agentDir, "extensions/linked.ts"));
+    fs.symlinkSync(path.join(outside, "linked.ts"), path.join(agentDir, "extensions/linked.ts"));
+    fs.rmSync(path.join(agentDir, "extensions/pipe.ts"));
+    assert.equal(spawnSync("mkfifo", [path.join(agentDir, "extensions/pipe.ts")]).status, 0);
+    assert.deepEqual(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]), [["extensions/old.ts", "retired"]]);
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    assert.deepEqual([report.removed, report.skipped.held, report.skipped.untracked.sort()], [["extensions/old.ts"], [], ["extensions/linked.ts", "extensions/pipe.ts"]]);
+  } finally {
+    cleanup();
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("a kept file in the shared lib folder holds only what it imports, through a chain, not every retired neighbour", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  try {
+    write(source, "extensions/lib/a.ts", "export const a = 1;\n");
+    write(source, "extensions/lib/b.ts", 'import { m } from "./mid.js";\n');
+    write(source, "extensions/lib/mid.ts", 'export { d as m } from "./deep";\n');
+    write(source, "extensions/lib/deep.ts", "export const d = 1;\n");
+    write(source, "extensions/lib/unused.ts", "export {};\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    for (const rel of ["extensions/lib/mid.ts", "extensions/lib/deep.ts", "extensions/lib/unused.ts"]) fs.rmSync(path.join(source, rel));
+    write(source, "extensions/lib/b.ts", "// no imports\n");
+    write(agentDir, "extensions/lib/a.ts", "export const a = 2; // mine\n");
+    write(agentDir, "extensions/lib/b.ts", 'import { m } from "./mid.js"; // mine\n');
+    const status = Object.fromEntries(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]));
+    assert.deepEqual(status, { "extensions/lib/deep.ts": "held", "extensions/lib/mid.ts": "held", "extensions/lib/unused.ts": "retired" });
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    assert.deepEqual([report.removed, report.skipped.held.sort()], [["extensions/lib/unused.ts"], ["extensions/lib/deep.ts", "extensions/lib/mid.ts"]]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a chain from a kept shared helper through an unchanged installed file still holds the retired file at its end", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  try {
+    write(source, "extensions/lib/a.ts", 'import "./bridge.js";\n');
+    write(source, "extensions/lib/bridge.ts", 'export * from "./deep";\n');
+    write(source, "extensions/lib/deep.ts", "export const d = 1;\n");
+    write(source, "extensions/lib/live.ts", "export {};\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    for (const rel of ["extensions/lib/deep.ts", "extensions/lib/live.ts"]) fs.rmSync(path.join(source, rel));
+    // a.ts is edited (kept), bridge.ts stays as installed; a line comment sits between `import` and its parenthesis.
+    write(agentDir, "extensions/lib/a.ts", 'import "./bridge.js";\nconst m = import // lazy\n  ("./live.js");\n');
+    const status = Object.fromEntries(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]));
+    assert.deepEqual(status, { "extensions/lib/deep.ts": "held", "extensions/lib/live.ts": "held" });
+    assert.deepEqual(updateHarness(source, agentDir, entries, "2.0.0").removed, []);
+  } finally {
+    cleanup();
+  }
+});
+
+test("every file an import may name holds, a `/*` inside a string hides nothing, and an overlong candidate is no file", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  const long = `${"a".repeat(252)}.js`;
+  try {
+    write(source, "extensions/lib/k.cjs", "module.exports = 1;\n");
+    write(source, "extensions/lib/bridge.jsx", "export {};\n");
+    write(source, "extensions/lib/bridge/index.js", "module.exports = {};\n");
+    write(source, "extensions/lib/live.cjs", "module.exports = 2;\n");
+    write(source, "extensions/lib/unused.js", "export {};\n");
+    write(source, "extensions/lib/gone.js", "export {};\n");
+    write(source, `extensions/lib/${long}`, "export {};\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    const retired = ["extensions/lib/bridge/index.js", "extensions/lib/live.cjs", "extensions/lib/unused.js", "extensions/lib/gone.js"];
+    for (const rel of retired) fs.rmSync(path.join(source, rel));
+    // CommonJS loads bridge/index.js here (it adds no .jsx); the `/*` opening a template line is not a comment; a
+    // commented-out import is held too, the safe mistake.
+    write(agentDir, "extensions/lib/k.cjs", `require("./bridge");\nconst patterns = \`*.tmp\n/*.bak\`;\nrequire('./live.cjs');\n/* note */\n// import("./unused.js");\nrequire("./${long}");\n`);
+    const status = Object.fromEntries(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]));
+    assert.deepEqual(status, {
+      "extensions/lib/bridge/index.js": "held",
+      "extensions/lib/live.cjs": "held",
+      "extensions/lib/unused.js": "held",
+      "extensions/lib/gone.js": "retired",
+    });
+    assert.deepEqual(updateHarness(source, agentDir, entries, "2.0.0").removed, ["extensions/lib/gone.js"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a backup folder turned into a link after an earlier backup stops the next backup and keeps that file", { skip: process.platform === "win32" }, () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  const outside = tempDir("backup-outside");
+  const realOpen = fs.openSync;
+  try {
+    write(source, "extensions/a/a.ts", "export {};\n");
+    write(source, "extensions/b/b.ts", "export {};\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    for (const rel of ["extensions/a/a.ts", "extensions/b/b.ts"]) fs.rmSync(path.join(source, rel));
+    // Right after a.ts's backup is created, the folder b.ts's backup still needs becomes a link to a folder outside.
+    fs.openSync = (file, ...rest) => {
+      const fd = realOpen(file, ...rest);
+      if (typeof file === "string" && file.endsWith(path.join("extensions", "a", "a.ts")) && file.includes(".cuelo-harness-backup")) {
+        const backupRoot = file.slice(0, file.length - path.join("extensions", "a", "a.ts").length);
+        fs.symlinkSync(outside, path.join(backupRoot, "extensions", "b"));
+      }
+      return fd;
+    };
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    fs.openSync = realOpen;
+    assert.deepEqual([report.removed, report.skipped["backup-unsafe"]], [["extensions/a/a.ts"], ["extensions/b/b.ts"]]);
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.equal(fs.readFileSync(path.join(agentDir, "extensions/b/b.ts"), "utf8"), "export {};\n");
+  } finally {
+    fs.openSync = realOpen;
+    cleanup();
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("an import names the TypeScript source of an emitted .js or .mjs name, an index file, and survives a line comment", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  try {
+    const retired = ["extensions/later/dep.ts", "extensions/later/view.tsx", "extensions/later/mod.mts", "extensions/pkg/index.js", "extensions/old.ts"];
+    write(source, "extensions/lazy.ts", "lazy v1\n");
+    for (const rel of retired) write(source, rel, "export {};\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    for (const rel of retired) fs.rmSync(path.join(source, rel));
+    write(agentDir, "extensions/lazy.ts", [
+      "await import(",
+      "  // load on demand",
+      '  "./later/dep.js");',
+      'import "./later/view.js";',
+      'import "./later/mod.mjs";',
+      'import "./pkg";',
+      "",
+    ].join("\n"));
+    const status = Object.fromEntries(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]));
+    assert.deepEqual(status, { "extensions/later/dep.ts": "held", "extensions/later/mod.mts": "held", "extensions/later/view.tsx": "held", "extensions/old.ts": "retired", "extensions/pkg/index.js": "held" });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a retired file saved during the update, before or after its backup, keeps the retired file it imports in another folder", () => {
+  // Read 2 of a.ts is the re-check before any backup; read 3 is the re-check of every backed-up file before removals.
+  for (const editAt of [2, 3]) {
+    const { source, agentDir, entries, cleanup } = harnessFixture();
+    const realRead = fs.readFileSync;
+    try {
+      write(source, "extensions/a/a.ts", 'import "../b/b";\n');
+      write(source, "extensions/b/b.ts", "export {};\n");
+      recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+      for (const rel of ["extensions/a/a.ts", "extensions/b/b.ts"]) fs.rmSync(path.join(source, rel));
+      const a = path.join(agentDir, "extensions/a/a.ts");
+      let reads = 0;
+      fs.readFileSync = (file, ...rest) => {
+        if (file === a && ++reads === editAt) fs.writeFileSync(a, 'import "../b/b"; // mine\n');
+        return realRead(file, ...rest);
+      };
+      const report = updateHarness(source, agentDir, entries, "2.0.0");
+      fs.readFileSync = realRead;
+      assert.deepEqual([report.removed, report.skipped["user-modified"], report.skipped.held], [[], ["extensions/a/a.ts"], ["extensions/b/b.ts"]], `edit at read ${editAt}`);
+      assert.equal(fs.readFileSync(path.join(agentDir, "extensions/b/b.ts"), "utf8"), "export {};\n");
+      // A kept file leaves no backup of its own behind.
+      if (report.backupDir) assert.equal(fs.existsSync(path.join(report.backupDir, "extensions/b/b.ts")), false);
+    } finally {
+      fs.readFileSync = realRead;
+      cleanup();
+    }
   }
 });
 

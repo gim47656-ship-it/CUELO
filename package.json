@@ -1,6 +1,6 @@
 {
   "name": "cuelo",
-  "version": "0.10.470",
+  "version": "0.10.471",
   "description": "CUELO — open-source AI coding agent workspace and harness for omp (oh-my-pi)",
   "homepage": "https://github.com/gim47656-ship-it/CUELO#readme",
   "repository": {
@@ -48,9 +48,6 @@
     "!.next/**/*.js.map",
     "public",
     "install.mjs",
-    "lib/services/usage-service.mjs",
-    "lib/services/sidechat-service.mjs",
-    "lib/services/subagent-archive-service.mjs",
     "Tools/OMP_Global_Config/patches/apply-core-patch.mjs",
     "Tools/OMP_Global_Config/patches/apply-notices.mjs",
     "Tools/OMP_Global_Config/effort-judge/",
