@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
+import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { TRANSLATION_SECRET_PATTERN } from "./lib/interpreter";
 import { beforeModelAbort, directFallbackModel, modelRoleSelector } from "./lib/model-routes";
 import { PROMPT_SUGGESTION_STATUS_KEY } from "./lib/prompt-suggestion-status";
@@ -23,7 +24,25 @@ const MAX_SUGGESTION_CHARS = 200;
 const RECENT_USER_TURNS = 3;
 const SKIP = "SKIP";
 
-type Message = { role?: string; content?: unknown; synthetic?: boolean; attribution?: string; stopReason?: string };
+type Message = { role?: string; content?: unknown; synthetic?: boolean; attribution?: string; stopReason?: string; display?: boolean };
+
+/** CUELO가 재시작·업데이트 뒤 user 메시지로 넣는 통지는 사용자의 말이 아니다(goal-lane과 같은 머리말 판별). */
+const { noticePrefixes } = parseAutoEffortConfig(undefined);
+const isHarnessNotice = (text: string): boolean => noticePrefixes.some((prefix) => text.startsWith(prefix));
+
+/** 제안의 재료가 되는 사용자 말: 사용자가 직접 보낸 user 메시지의 글. 하네스 통지는 뺀다. */
+function userWords(message: Message): string | undefined {
+  if (message.role !== "user" || message.synthetic === true || message.attribution === "agent") return undefined;
+  const text = textOf(message.content).trim();
+  return text && !isHarnessNotice(text) ? text : undefined;
+}
+
+/**
+ * 보이지 않는 교정이 시작한 턴인지(system-reminder 같은 developer 메시지, display가 거짓인 custom 메시지: 할 일 알림, 한국어·모델 명단 정정).
+ * 그런 턴의 짧은 답으로 앞 턴의 제안을 바꾸지 않는다(2026-12-11 사용자 보고: 최종 보고 뒤 정정 턴이 제안을 지움). 백그라운드 결과처럼 보이는 custom 메시지로 시작한 턴은 그대로 제안한다.
+ */
+const isHiddenFollowUp = (opener: Message | undefined): boolean =>
+  opener?.role === "developer" || (opener?.role === "custom" && opener.display === false);
 
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
@@ -110,14 +129,24 @@ export function createPromptSuggestion(suggest: typeof suggestNext = suggestNext
       ctx?.ui.setStatus(PROMPT_SUGGESTION_STATUS_KEY, undefined);
     };
 
-    onSessionLifecycle(pi, { start: (ctx) => { users.length = 0; clear(ctx); } });
+    // 세션이 다시 열리면(CUELO 재시작·업데이트 뒤 재개 포함) 기록에서 최근 사용자 말을 되찾는다. 비워 두면 재개 뒤 첫 보고에 제안이 없다.
+    const restore = (ctx: ExtensionContext) => {
+      users.length = 0;
+      const branch = (ctx.sessionManager.getBranch?.() ?? []) as { type?: string; message?: Message }[];
+      for (const entry of branch) {
+        const text = entry.type === "message" && entry.message ? userWords(entry.message) : undefined;
+        if (text) users.push(text);
+      }
+      users.splice(0, Math.max(0, users.length - RECENT_USER_TURNS));
+    };
+    onSessionLifecycle(pi, { start: (ctx) => { restore(ctx); clear(ctx); } });
     pi.on("session_shutdown", () => clear());
     pi.on("message_start", (event, ctx) => {
       const message = event.message as Message;
       if (message.role !== "user" || message.synthetic === true || message.attribution === "agent" || ctx.agent.kind !== "main") return;
-      // 텍스트 없는 메시지(이미지만)도 새 말이다: 지난 제안과 진행 중인 호출을 먼저 버린다.
+      // 텍스트 없는 메시지(이미지만)와 하네스 통지도 새 진행이다: 지난 제안과 진행 중인 호출을 먼저 버린다. 사용자 말로 남기는 것은 직접 쓴 글뿐이다.
       clear(ctx);
-      const text = textOf(message.content).trim();
+      const text = userWords(message);
       if (!text) return;
       users.push(text);
       if (users.length > RECENT_USER_TURNS) users.shift();
@@ -126,6 +155,8 @@ export function createPromptSuggestion(suggest: typeof suggestNext = suggestNext
       // 자동으로 이어지는 멈춤(willContinue만)은 곧 다시 일하므로 건너뛴다. 바깥 작업만 기다리는 멈춤(awaitingAsyncWork)은 사용자가 답할 차례다.
       if ((event.willContinue && !event.awaitingAsyncWork) || ctx.agent.kind !== "main" || users.length === 0) return;
       const messages = event.messages as Message[];
+      // agent_end의 messages는 그 턴을 시작한 프롬프트로 시작한다. 보이지 않는 교정이 연 턴이면 앞 제안(과 진행 중인 호출)을 그대로 둔다.
+      if (isHiddenFollowUp(messages[0])) return;
       if (messages.some((message) => message.role === "assistant" && message.stopReason === "aborted")) return;
       const assistant = [...messages].reverse().map((message) => (message.role === "assistant" ? textOf(message.content).trim() : "")).find(Boolean);
       if (!assistant) return;

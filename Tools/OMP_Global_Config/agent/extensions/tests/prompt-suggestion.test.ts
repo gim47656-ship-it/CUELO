@@ -5,19 +5,23 @@ import { createPromptSuggestion, parseSuggestion, type suggestNext } from "../pr
 
 type Handler = (event: Record<string, unknown>, ctx: unknown) => unknown;
 
-function harness(suggest: typeof suggestNext, kind: "main" | "sub" = "main") {
+const NOTICE = "[하네스 통지] 이 세션이 시작한 CUELO 업데이트가 끝나 런타임이 새 버전으로 교체됐고, 이 세션이 그 위에서 재개됐습니다.\nrequestId=abc stageHash=def";
+
+function harness(suggest: typeof suggestNext, kind: "main" | "sub" = "main", branch: unknown[] = []) {
   const handlers: Record<string, Handler[]> = {};
   const statuses: (string | undefined)[] = [];
   createPromptSuggestion(suggest)({ on: (name: string, handler: Handler) => { (handlers[name] ??= []).push(handler); } } as unknown as ExtensionAPI);
   const ctx = {
     agent: { kind },
-    sessionManager: { getSessionId: () => "s1" },
+    sessionManager: { getSessionId: () => "s1", getBranch: () => branch },
     ui: { setStatus: (key: string, text: string | undefined) => { if (key === PROMPT_SUGGESTION_STATUS_KEY) statuses.push(text); } },
   };
   const emit = (name: string, event: Record<string, unknown> = {}) => handlers[name]?.forEach((h) => h(event, ctx));
   const user = (text: string) => emit("message_start", { message: { role: "user", content: text } });
-  const end = async (text: string, extra: Record<string, unknown> = {}) => {
-    emit("agent_end", { messages: [{ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" }], ...extra });
+  /** A finished run; `opener` is the prompt that started it (agent_end messages begin with it). */
+  const end = async (text: string, extra: Record<string, unknown> = {}, opener?: Record<string, unknown>) => {
+    const reply = { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" };
+    emit("agent_end", { messages: opener ? [opener, reply] : [reply], ...extra });
     for (let i = 0; i < 10; i++) await Promise.resolve();
   };
   return { emit, user, end, statuses };
@@ -107,5 +111,35 @@ describe("prompt-suggestion extension", () => {
     release("늦은 제안");
     for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(h.statuses).not.toContain("늦은 제안");
+  });
+
+  test("a harness resume notice is not the user's words; the user's words come back from the session after a restart", async () => {
+    const prompts: string[] = [];
+    const said = (text: string, extra: Record<string, unknown> = {}) => ({ type: "message", message: { role: "user", content: [{ type: "text", text }], ...extra } });
+    const branch = [said("배포 이어서 끝내놔라"), said(NOTICE), said("숨은 교정", { attribution: "agent" })];
+    const h = harness(async (prompt) => { prompts.push(prompt); return "결과 정리해줘"; }, "main", branch);
+    h.emit("session_start");
+    h.user(NOTICE);
+    await h.end("세 PC 배포까지 끝났어.", {}, { role: "user", content: NOTICE });
+    expect(h.statuses.at(-1)).toBe("결과 정리해줘");
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("배포 이어서 끝내놔라");
+    expect(prompts[0]).not.toContain("[하네스 통지]");
+    expect(prompts[0]).not.toContain("숨은 교정");
+  });
+
+  test("a run opened by a hidden reminder or correction keeps the suggestion of the run before it", async () => {
+    let calls = 0;
+    const h = harness(async () => `제안 ${++calls}`);
+    h.user("끝내놔");
+    await h.end("다 끝났어. 긴 최종 보고.");
+    await h.end("할 일 목록만 고쳤어.", {}, { role: "developer", content: "<system-reminder>todo</system-reminder>", attribution: "agent" });
+    await h.end("정정할게.", {}, { role: "custom", customType: "helper-model-report-guard", display: false, attribution: "agent", content: "x" });
+    expect(calls).toBe(1);
+    expect(h.statuses.at(-1)).toBe("제안 1");
+
+    await h.end("백그라운드 측정 결과야.", {}, { role: "custom", customType: "async-result", display: true, attribution: "agent", content: "done" });
+    expect(calls).toBe(2);
+    expect(h.statuses.at(-1)).toBe("제안 2");
   });
 });
