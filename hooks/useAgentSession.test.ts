@@ -11,6 +11,7 @@ import { summarizeFinishedTurns } from "../lib/answer-status/turn-summary";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "../lib/transcript-plan";
 import { confirmUpdateResume } from "../lib/update-maintenance-client";
 import type { AgentMessage, SessionContext, SessionInfo } from "../lib/types";
+import { holdTestTimers } from "../lib/test-timers";
 import type { ExtensionUiDialogRequest } from "./agent-session/types";
 import { mergeSessionSnapshotEvent, useAgentSession } from "./useAgentSession";
 
@@ -193,7 +194,9 @@ export const useLayoutEffect = () => {};
     )));
   const originalHarness: unknown = Reflect.get(globalThis, harnessKey);
   const originalFetch = globalThis.fetch;
+  const releaseTimers = holdTestTimers();
   t.after(async () => {
+    releaseTimers();
     if (originalHarness === undefined) Reflect.deleteProperty(globalThis, harnessKey);
     else Reflect.set(globalThis, harnessKey, originalHarness);
     globalThis.fetch = originalFetch;
@@ -426,7 +429,9 @@ export const useLayoutEffect = () => {};
     .replace(/from "@\/([^"]+)";/g, (_match: string, path: string) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   const originalFetch = globalThis.fetch;
   const originalEventSource = globalThis.EventSource;
+  const releaseTimers = holdTestTimers();
   t.after(async () => {
+    releaseTimers();
     Reflect.deleteProperty(globalThis, harnessKey);
     globalThis.fetch = originalFetch;
     if (originalEventSource === undefined) Reflect.deleteProperty(globalThis, "EventSource");
@@ -546,13 +551,13 @@ test("the prompt that starts a run never settles a waiting screenshot follow-up"
 test("distinguishes an ambiguous transport failure from an explicit maintenance rejection", async (t) => {
   const originalEventSource = globalThis.EventSource;
   const originalFetch = globalThis.fetch;
-  const originalSetTimeout = globalThis.setTimeout;
   const originalConsoleError = console.error;
+  const releaseTimers = holdTestTimers();
   t.after(() => {
+    releaseTimers();
     if (originalEventSource === undefined) Reflect.deleteProperty(globalThis, "EventSource");
     else globalThis.EventSource = originalEventSource;
     globalThis.fetch = originalFetch;
-    globalThis.setTimeout = originalSetTimeout;
     console.error = originalConsoleError;
   });
 
@@ -586,11 +591,6 @@ test("distinguishes an ambiguous transport failure from an explicit maintenance 
 
   const eventSources: FakeEventSource[] = [];
   globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
-  globalThis.setTimeout = ((callback: (...callbackArgs: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-    const timer = originalSetTimeout(callback, delay, ...args);
-    timer.unref?.();
-    return timer;
-  }) as unknown as typeof setTimeout;
   console.error = () => {};
 
   const sessionData: SessionData = {
@@ -1432,7 +1432,9 @@ function createNewSessionFixture(t: TestContext, options: Partial<Omit<AgentSess
   const originalEventSource = globalThis.EventSource;
   const originalFetch = globalThis.fetch;
   const originalConsoleError = console.error;
+  const releaseTimers = holdTestTimers();
   t.after(() => {
+    releaseTimers();
     if (originalEventSource === undefined) Reflect.deleteProperty(globalThis, "EventSource");
     else globalThis.EventSource = originalEventSource;
     globalThis.fetch = originalFetch;

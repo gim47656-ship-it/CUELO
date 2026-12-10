@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionContext, SessionInfo, SessionTreeNode } from "../types";
+import { holdTestTimers } from "../test-timers";
 import { useAgentSession } from "../../hooks/useAgentSession";
 
 interface CreatedPayload { sessionId: string; cwd: string }
@@ -9,9 +10,14 @@ interface BashPayload { success: boolean; data: { output: string; exitCode: numb
 interface LoadedPayload { sessionId: string; context: Pick<SessionContext, "messages" | "entryIds">; tree: SessionTreeNode[]; leafId: string | null }
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+let releaseTimers = () => {};
+afterEach(() => {
+  releaseTimers();
+  globalThis.fetch = originalFetch;
+});
 
 test("MAIN-2: an automatically moved session retains its requested project during promotion", async () => {
+  releaseTimers = holdTestTimers();
   for (const effectiveCwd of ["/tmp/main-project", "/tmp/main-project-worktrees/wt-s-20261113-abcd1234"]) {
     const promoted: SessionInfo[] = [];
     globalThis.fetch = (async (input, init) => {
