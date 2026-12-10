@@ -45,7 +45,7 @@ description: Mistake corrections, rule changes.
 | R12 | 임시 스크립트의 런타임·의존성 해석 먼저 확인 | 문서 | `cuelo-plugins/scratch-dependency-hint/plugin.json` | 기본으로 켜져 있다(2026-12-06). 일부 Bun 모듈 해석 및 jq 오류가 난 결과에 안내를 붙인다 |
 | R13 | 일회성 산출물 정리·근거 후보 보고 | 문서 | — | |
 | R14 | 연속 테스트는 `test_session`으로 등록·재사용 | 구조 | `extensions/test-session.ts`, `extensions/lib/test-session-store.ts`, `extensions/tests/test-session.test.ts` | 등록할지는 문서. 2026-11-11부터 RULES.md에는 한 줄만 두고 세부는 도구 설명이 정본 |
-| R15 | 도구 평가는 `tool_trial`로 기준·후보 분리 기록 | 구조 | `extensions/tool-trial.ts`(PASS 없음·보수 판정), `extensions/tests/tool-trial.test.ts` | 쓸지는 문서. R14와 같은 한 줄 |
+| R15 | (2026-12-11 폐기) 도구 평가 기록 `tool_trial` | — | — | 30일 호출 0(P2-4 계측)으로 도구를 지웠다. 번호는 비워 둔다 |
 | R16 | 같은 조건의 같은 조치 반복 금지 | 안내(부분) | `evals/cases/security/same-failure-twice.json` | 도구 복구 안내 플러그인은 기본 꺼짐 |
 | R17 | 도구로 할 수 있는 일은 끝까지, "해줘"는 실행 지시 | 안내(부분) | `extensions/vm-only-items.ts` `createVmOnlyItems`, `tools/git-finalizer/vm-handoff-note.ts` `vmHandoffNote` | 2026-12-01 삼보 작업에서 Linux에 없는 설정과 매뉴얼을 과제로 남겼으나 WinBoat 사본에 있었다. 안내만 하며 커밋을 막지 않는다. R25도 참조. |
 | R18 | MCP 설치·인증·권한 변경은 승인 뒤 에이전트가 실행 | 구조(부분) | `extensions/mcp-selection.ts`(허용된 서버만 연결, 설치·활성화 안 함) | 승인 요청·실행 순서는 문서 |
