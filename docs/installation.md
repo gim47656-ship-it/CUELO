@@ -186,6 +186,8 @@ node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<mo
 
 코드 교차검토의 필수 검토자는 작성 모델의 반대 계열을 사용합니다. 한 제공자에 로그인했다는 사실만으로 다른 계열의 검토 모델까지 사용할 수 있는 것은 아닙니다.
 
+이 표와 Maker 역할이 설치기와 모델 역할 화면이 다루는 하네스 칸 전부입니다. 대체 모델 칸(`draftFallback`, `ocrFallback`, `interpreterFallback`, `promptSuggestFallback`), 직접 켜는 기능 칸(`dispatchPlanner`, `slopJudge`, `promptSuggest`), 직접 고를 때만 쓰는 Maker 후보(`implFable`, `implHaiku`)는 일부러 넣지 않았습니다. 이런 칸은 비어 있어도 해당 기능이 꺼지거나 대체 없이 동작할 뿐이므로, 쓰려면 `config.yml`의 `modelRoles`에 직접 적습니다.
+
 `draft`, `skim` 같은 역할에 `agy/<모델>`을 지정해 agy headless를 쓰려면 쓸 Google 계정 주소를 `config.yml` 최상위 `agyAccount` 키에 적습니다(`modelRoles` 안이 아닙니다). 이 키는 모델 역할이 아니라서 `--role`이나 모델 역할 화면에서 지정하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일에 둘 다 있으면 최상위 키가 앞섭니다.
 
 ### 기존 프로필의 하네스 갱신
