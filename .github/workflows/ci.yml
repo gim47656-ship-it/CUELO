@@ -2,9 +2,9 @@ name: CI
 
 # Both live PCs run CUELO under WSL (Linux), and CI runs no Windows jobs: Linux carries the
 # checks. `verify-linux` (install, typecheck, lint, app and sidecar tests, production build,
-# web runtime compatibility) and `harness-linux` (two runners side by side: the extension,
-# guard and finalizer tests, and the core patch tests including the user-shell PTY path,
-# which run several files at once). Public jobs run only on the public mirror, where Actions
+# web runtime compatibility) and `harness-linux` (five runners side by side: three shards of the extension,
+# guard and finalizer tests, and two shards of the core patch tests including the user-shell
+# PTY path, which run several files at once). Public jobs run only on the public mirror, where Actions
 # minutes are free. `scope` runs only for `main` pushes and decides whether the app jobs run:
 # they are skipped only when every path differing from the last revision whose app job
 # passed is a known regular docs or harness-instruction file (see
@@ -106,15 +106,22 @@ jobs:
         run: bun run build
 
   harness-linux:
-    name: Verify harness (Linux, ${{ matrix.suite }})
+    name: Verify harness (Linux, ${{ matrix.suite }} ${{ matrix.shard }})
     if: github.repository == 'gim47656-ship-it/CUELO'
     runs-on: ubuntu-latest
-    # The two suites share the same setup and run on separate runners, so the job's wall
-    # time is the slower suite, not their sum.
+    # The 4-core runner runs the extension suite in one bun process (--parallel timed out there,
+    # 2026-11-27), 7.5 minutes for about 3,900 tests. Shards on separate runners take the
+    # slowest shard's time instead: CUELO_CI_SHARD splits the files, as finalize-candidate.yml
+    # does (3 extension shards took 4 to 4.7 minutes each there).
     strategy:
       fail-fast: false
       matrix:
-        suite: [extensions, core]
+        include:
+          - { suite: extensions, shard: 1/3 }
+          - { suite: extensions, shard: 2/3 }
+          - { suite: extensions, shard: 3/3 }
+          - { suite: core, shard: 1/2 }
+          - { suite: core, shard: 2/2 }
     defaults:
       run:
         shell: bash
@@ -138,6 +145,7 @@ jobs:
       - name: Prepare source SDK and check harness
         env:
           CUELO_CI_CORE_DIR: ${{ runner.temp }}/core
+          CUELO_CI_SHARD: ${{ matrix.shard }}
         run: node bin/ci-local.mjs harness-${{ matrix.suite }}
 
   # The mirror has no agent/config.yml, models.yml, evals/, setup helpers or WSL deploy
