@@ -26,10 +26,9 @@ import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/w
 import { defaultExec as egoBrowserExec, isNativeLinux, linuxHostPath } from "../../tools/ego-browser/index";
 
 import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, type WranglerPathUse } from "./matcher";
-import { interopHint, windowsOutputCommand } from "./interop-hint";
+import { pythonEnvHint } from "./python-env-hint";
 import { createRestartNoticeGate } from "./restart-notice";
 import { hostSystemChangeHint } from "./host-change-hint";
-import { matchPowerShellSyntax } from "./powershell-syntax";
 import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
@@ -87,9 +86,6 @@ import {
   type WriterOwnerView,
 } from "./task-guard";
 
-/** WSL에서 Windows 실행 파일을 부를 수 있는지(binfmt interop 등록). Windows 출력 변환을 이때만 붙인다. */
-const WSL_INTEROP = process.platform === "linux" && existsSync("/proc/sys/fs/binfmt_misc/WSLInterop");
-
 /** 사용자 ego lite 앱(Linux `~/.local/bin/ego-lite`)의 DevTools 포트 파일. 다른 PC에는 없다. */
 const USER_EGO_PORT_PATH = join(homedir(), ".local", "share", "ego-lite-gui", "chromium-profile", "DevToolsActivePort");
 function readUserEgoDevToolsPort(): string | undefined {
@@ -128,7 +124,7 @@ const egoLiteAvailable = isNativeLinux()
     })
   : createEgoLiteProbe(egoBrowserExec);
 
-/** eval이 자동으로 고르는 관리 Python 환경(코어 `getPythonEnvDir()` 기본값). WSL(Linux)에만 안내한다. */
+/** eval이 자동으로 고르는 관리 Python 환경(코어 `getPythonEnvDir()` 기본값). Linux에만 안내한다. */
 function managedPythonPath(): string | undefined {
   if (process.platform !== "linux") return undefined;
   const python = join(homedir(), ".omp", "python-env", "bin", "python");
@@ -1218,8 +1214,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
 
     const ptyReason = matchPtyBash(event.input as { pty?: unknown; name?: unknown });
     if (ptyReason) return { block: true, reason: ptyReason };
-    const powerShellReason = matchPowerShellSyntax(event.input.command);
-    if (powerShellReason) return { block: true, reason: powerShellReason };
     const userEgoAppReason = matchUserEgoAppCdp(event.input.command, readUserEgoDevToolsPort);
     if (userEgoAppReason) return { block: true, reason: userEgoAppReason };
 
@@ -1283,10 +1277,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       const noticeReason = restartNotice.check(ctx.sessionManager?.getSessionId?.(), event.input.command);
       if (noticeReason) return { block: true, reason: noticeReason };
     }
-    // 통과한 명령 중 Windows 실행 파일을 부르는 것은 출력이 UTF-8로 오도록 감싸 실행한다(interop-hint.ts).
-    const pty = (event.input as { pty?: unknown }).pty === true;
-    const command = windowsOutputCommand(event.input.command, { wsl: WSL_INTEROP, pty });
-    return command ? { input: { ...event.input, command } } : undefined;
   });
 
   // 실행된 task 호출(tool_result)과 실행 전에 끝난 호출(tool_execution_end)은 같은 항목 단위 정산을 탄다.
@@ -1324,7 +1314,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       if (outcome === "refused" || outcome === "scriptError") return;
       const command = typeof event.input.command === "string" ? event.input.command : "";
       const output = event.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-      const hints = [interopHint(command, output, { managedPython: managedPythonPath() }), hostSystemChangeHint(command)].filter(
+      const hints = [pythonEnvHint(command, output, managedPythonPath()), hostSystemChangeHint(command)].filter(
         (hint): hint is string => hint !== undefined,
       );
       return hints.length > 0 ? { content: [...event.content, { type: "text", text: hints.join("\n") }] } : undefined;

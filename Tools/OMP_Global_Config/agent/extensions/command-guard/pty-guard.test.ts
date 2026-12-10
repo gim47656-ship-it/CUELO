@@ -48,8 +48,6 @@ test("the registered tool_call handler blocks an unnamed bash pty call before an
     return result as { block?: boolean; reason?: string } | undefined;
   };
   expect(await bash({ command: "bun test", pty: true })).toMatchObject({ block: true, reason: expect.stringContaining("[PtyGuard]") });
-  // PowerShell syntax would otherwise answer first; the pty instruction must come before it.
-  expect(await bash({ command: "$x = 1; echo done", pty: true })).toMatchObject({ block: true, reason: expect.stringContaining("[PtyGuard]") });
   expect(await bash({ command: "bun run dev", pty: true, name: "dev-server" })).toBeUndefined();
   expect(await bash({ command: "bun test" })).toBeUndefined();
 });

@@ -461,6 +461,110 @@ test("harness-update backs up and removes a retired file it installed and leaves
   }
 });
 
+test("a retired file beside a kept user-modified file stays until that file is updated, so its imports still resolve", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  try {
+    write(source, "extensions/guard/index.ts", 'import "./dep";\n');
+    write(source, "extensions/guard/dep.ts", "dep v1\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    // The next release drops dep.ts and stops importing it; the user had edited the installed index.ts.
+    fs.rmSync(path.join(source, "extensions/guard/dep.ts"));
+    write(source, "extensions/guard/index.ts", "// no imports\n");
+    write(agentDir, "extensions/guard/index.ts", 'import "./dep"; // mine\n');
+    assert.deepEqual(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]), [["extensions/guard/dep.ts", "held"]]);
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    assert.deepEqual([report.removed, report.skipped.held, report.skipped["user-modified"]], [[], ["extensions/guard/dep.ts"], ["extensions/guard/index.ts"]]);
+    assert.equal(fs.readFileSync(path.join(agentDir, "extensions/guard/dep.ts"), "utf8"), "dep v1\n");
+    assert.equal(typeof readHarnessManifest(agentDir).files["extensions/guard/dep.ts"], "string");
+    // Once the user's index.ts matches the distribution again, the retired sibling is removed as usual.
+    write(agentDir, "extensions/guard/index.ts", "// no imports\n");
+    assert.deepEqual(updateHarness(source, agentDir, entries, "2.0.0").removed, ["extensions/guard/dep.ts"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("an edited file that does not import a retired neighbour does not keep it", () => {
+  const { source, agentDir, entries, cleanup } = retiredFixture();
+  try {
+    write(agentDir, "extensions/x.ts", "export {}; // local edit\n");
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    assert.deepEqual([report.removed, report.skipped.held], [["extensions/old.ts"], []]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a file saved with its old import while the update runs keeps the retired file it imports", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  const realRead = fs.readFileSync;
+  try {
+    write(source, "extensions/guard/index.ts", 'import { a } from "./dep";\n');
+    write(source, "extensions/guard/dep.ts", "dep v1\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    fs.rmSync(path.join(source, "extensions/guard/dep.ts"));
+    write(source, "extensions/guard/index.ts", "// no imports\n");
+    const index = path.join(agentDir, "extensions/guard/index.ts");
+    // diffHarness reads index.ts unmodified (update-available); the user saves an edit before the overwrite re-check.
+    let reads = 0;
+    fs.readFileSync = (file, ...rest) => {
+      if (file === index && ++reads === 2) fs.writeFileSync(index, 'import { a } from "./dep"; // mine\n');
+      return realRead(file, ...rest);
+    };
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    fs.readFileSync = realRead;
+    assert.deepEqual([report.updated, report.skipped["user-modified"], report.removed, report.skipped.held], [[], ["extensions/guard/index.ts"], [], ["extensions/guard/dep.ts"]]);
+    assert.equal(fs.readFileSync(path.join(agentDir, "extensions/guard/dep.ts"), "utf8"), "dep v1\n");
+  } finally {
+    fs.readFileSync = realRead;
+    cleanup();
+  }
+});
+
+test("a held module keeps what it imports, a commented dynamic import counts, and a document example does not", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  try {
+    write(source, "extensions/lib/main.ts", 'import { a } from "./adapter";\n');
+    write(source, "extensions/lib/adapter.ts", 'export { b } from "../helpers/helper";\n');
+    write(source, "extensions/helpers/helper.ts", "export const b = 1;\n");
+    write(source, "extensions/lazy.ts", 'await import(/* load on demand */ "./later/dep.js");\n');
+    write(source, "extensions/later/dep.js", "export {};\n");
+    write(source, "extensions/old.ts", "old\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    for (const rel of ["extensions/lib/adapter.ts", "extensions/helpers/helper.ts", "extensions/later/dep.js", "extensions/old.ts"]) fs.rmSync(path.join(source, rel));
+    write(source, "extensions/lib/main.ts", "// no imports\n");
+    write(source, "extensions/lazy.ts", "// no imports\n");
+    write(agentDir, "extensions/lib/main.ts", 'import { a } from "./adapter"; // mine\n');
+    write(agentDir, "extensions/lazy.ts", 'await import(/* load on demand */ "./later/dep.js"); // mine\n');
+    write(agentDir, "AGENTS.md", 'Example: import "./extensions/old"\n');
+    const status = Object.fromEntries(diffHarness(source, agentDir, entries).retired.map(({ path: rel, status }) => [rel, status]));
+    // adapter.ts shares the kept module folder; helper.ts is imported by the held adapter; dep.js through the comment.
+    assert.deepEqual(status, { "extensions/helpers/helper.ts": "held", "extensions/later/dep.js": "held", "extensions/lib/adapter.ts": "held", "extensions/old.ts": "retired" });
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    assert.deepEqual(report.removed, ["extensions/old.ts"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a linked file in a module folder keeps the folder's retired files", () => {
+  const { source, agentDir, entries, cleanup } = harnessFixture();
+  try {
+    write(source, "extensions/guard/index.ts", 'import "./dep";\n');
+    write(source, "extensions/guard/dep.ts", "dep v1\n");
+    recordHarnessInstall(agentDir, copyHarness(source, agentDir, entries), "1.0.0");
+    fs.rmSync(path.join(source, "extensions/guard/dep.ts"));
+    write(source, "extensions/guard/index.ts", "// no imports\n");
+    write(agentDir, "extensions/guard/index.local.ts", 'import "./dep";\n');
+    fs.rmSync(path.join(agentDir, "extensions/guard/index.ts"));
+    fs.symlinkSync("index.local.ts", path.join(agentDir, "extensions/guard/index.ts"));
+    const report = updateHarness(source, agentDir, entries, "2.0.0");
+    assert.deepEqual([report.removed, report.skipped.held], [[], ["extensions/guard/dep.ts"]]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("a recorded path that is linked or leads outside the profile is never removed", () => {
   const { source, agentDir, entries, cleanup } = retiredFixture();
   const outside = tempDir("retired-outside");
@@ -540,18 +644,18 @@ test("a retired file saved while it is being backed up is kept, and its backup k
 
 test("a retired file that was recreated before the rollback is not overwritten and is named in the error", () => {
   const { source, agentDir, entries, cleanup } = retiredFixture();
-  const realCopy = fs.copyFileSync;
+  const realRename = fs.renameSync;
   try {
-    write(source, "AGENTS.md", "agents v2\n");
-    fs.copyFileSync = (from, to, ...rest) => {
-      if (to !== path.join(agentDir, "AGENTS.md")) return realCopy(from, to, ...rest);
+    // Retired files are removed last, so the failure comes from the record write that follows the removal.
+    fs.renameSync = (from, to, ...rest) => {
+      if (to !== path.join(agentDir, HARNESS_MANIFEST)) return realRename(from, to, ...rest);
       write(agentDir, "extensions/old.ts", "new work\n");
       throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
     };
     assert.throws(() => updateHarness(source, agentDir, entries, "2.0.0"), /EIO.*not put back: extensions\/old\.ts/);
     assert.equal(fs.readFileSync(path.join(agentDir, "extensions", "old.ts"), "utf8"), "new work\n");
   } finally {
-    fs.copyFileSync = realCopy;
+    fs.renameSync = realRename;
     cleanup();
   }
 });

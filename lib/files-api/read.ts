@@ -3,7 +3,6 @@ import fs from "fs";
 import path from "path";
 import {
   getAllowedFileRoots,
-  isExistingFilePathAllowed,
   isFilePathAllowed,
   mapLegacyWindowsPath,
   readLegacyPathMap,
@@ -21,6 +20,7 @@ import {
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
 import { filePathFromSegments, parseFileRequestType } from "./path";
+import { descriptorPath, openAllowedPath, readWithinLimit, statAllowedPath } from "./open";
 import { streamFile } from "./stream";
 import { wrapDocxPreviewHtml } from "./docx-preview";
 import { watchFile } from "./watch";
@@ -86,128 +86,132 @@ export async function handleFileRead(
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    let stat: fs.Stats;
+    const opened = openAllowedPath(filePath, allowedBySessionReference ? null : allowedRoots);
+    if (opened === "not-found") return NextResponse.json({ error: "Not found" }, { status: 404 });
+    if (opened === "denied") return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    if (opened === "not-regular") {
+      return NextResponse.json({ error: type === "list" ? "Not a directory" : "Not a file" }, { status: 400 });
+    }
+    const { fd, stat, realPath } = opened;
+    // Every read below goes through `fd`, the file that passed the check. streamFile takes the descriptor over.
+    let streaming = false;
     try {
-      stat = fs.statSync(filePath);
-    } catch {
-      return NextResponse.json({ error: "Not found" }, { status: 404 });
-    }
-
-    if (!allowedBySessionReference && !isExistingFilePathAllowed(filePath, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
-
-    if (type === "read") {
-      if (!stat.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
-      const imageMime = getImageMime(filePath);
-      if (imageMime) {
-        if (stat.size > IMAGE_PREVIEW_MAX_BYTES) {
-          return NextResponse.json({ error: "Image too large (>10MB)" }, { status: 413 });
+      if (type === "read") {
+        if (!stat.isFile()) {
+          return NextResponse.json({ error: "Not a file" }, { status: 400 });
         }
-        return streamFile(filePath, stat, imageMime, request.headers.get("range"));
-      }
-      const audioMime = getAudioMime(filePath);
-      if (audioMime) {
-        return streamFile(filePath, stat, audioMime, request.headers.get("range"));
-      }
-      const documentMime = getDocumentMime(filePath);
-      if (documentMime) {
-        return streamFile(filePath, stat, documentMime, request.headers.get("range"));
-      }
-      if (stat.size > TEXT_PREVIEW_MAX_BYTES) {
-        return NextResponse.json({ error: "File too large for preview (>256KB)" }, { status: 413 });
-      }
-      const content = fs.readFileSync(filePath, "utf-8");
-      const language = getLanguage(filePath);
-      return NextResponse.json({ content, language, size: stat.size });
-    }
-
-    if (type === "download") {
-      if (!stat.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
-      const mime = getImageMime(filePath) || getAudioMime(filePath) || getDocumentMime(filePath) || "application/octet-stream";
-      return streamFile(filePath, stat, mime, request.headers.get("range"), true);
-    }
-
-    if (type === "meta") {
-      if (!stat.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
-      const imageMime = getImageMime(filePath);
-      const audioMime = getAudioMime(filePath);
-      const documentMime = getDocumentMime(filePath);
-      return NextResponse.json({
-        size: stat.size,
-        language: getLanguage(filePath),
-        mime: imageMime || audioMime || documentMime || "text/plain",
-        previewKind: documentPreviewKind(filePath),
-      });
-    }
-
-    if (type === "preview") {
-      if (!stat.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
-      if (getFileExt(filePath) !== "docx") {
-        return NextResponse.json({ error: "Preview not available for this file type" }, { status: 400 });
-      }
-      if (stat.size > DOCX_PREVIEW_MAX_BYTES) {
-        return NextResponse.json({ error: "DOCX too large for preview (>10MB)" }, { status: 413 });
-      }
-
-      const mammoth = await import("mammoth");
-      const result = await mammoth.convertToHtml(
-        { path: filePath },
-        {
-          externalFileAccess: false,
-          convertImage: mammoth.images.dataUri,
+        const mediaMime = getImageMime(filePath) || getAudioMime(filePath) || getDocumentMime(filePath);
+        if (mediaMime) {
+          if (getImageMime(filePath) && stat.size > IMAGE_PREVIEW_MAX_BYTES) {
+            return NextResponse.json({ error: "Image too large (>10MB)" }, { status: 413 });
+          }
+          const response = streamFile(filePath, fd, stat, mediaMime, request.headers.get("range"));
+          streaming = true;
+          return response;
         }
-      );
-      const html = wrapDocxPreviewHtml(result.value, path.basename(filePath));
-      return new Response(html, {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-cache",
-          "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
-          "Referrer-Policy": "no-referrer",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
-    }
-
-    if (type === "watch") {
-      if (!stat.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
+        const bytes = readWithinLimit(fd, stat, TEXT_PREVIEW_MAX_BYTES);
+        if (!bytes) {
+          return NextResponse.json({ error: "File too large for preview (>256KB)" }, { status: 413 });
+        }
+        const content = bytes.toString("utf-8");
+        const language = getLanguage(filePath);
+        return NextResponse.json({ content, language, size: stat.size });
       }
-      return watchFile(filePath, stat);
+
+      if (type === "download") {
+        if (!stat.isFile()) {
+          return NextResponse.json({ error: "Not a file" }, { status: 400 });
+        }
+        const mime = getImageMime(filePath) || getAudioMime(filePath) || getDocumentMime(filePath) || "application/octet-stream";
+        const response = streamFile(filePath, fd, stat, mime, request.headers.get("range"), true);
+        streaming = true;
+        return response;
+      }
+
+      if (type === "meta") {
+        if (!stat.isFile()) {
+          return NextResponse.json({ error: "Not a file" }, { status: 400 });
+        }
+        const imageMime = getImageMime(filePath);
+        const audioMime = getAudioMime(filePath);
+        const documentMime = getDocumentMime(filePath);
+        return NextResponse.json({
+          size: stat.size,
+          language: getLanguage(filePath),
+          mime: imageMime || audioMime || documentMime || "text/plain",
+          previewKind: documentPreviewKind(filePath),
+        });
+      }
+
+      if (type === "preview") {
+        if (!stat.isFile()) {
+          return NextResponse.json({ error: "Not a file" }, { status: 400 });
+        }
+        if (getFileExt(filePath) !== "docx") {
+          return NextResponse.json({ error: "Preview not available for this file type" }, { status: 400 });
+        }
+        const docx = readWithinLimit(fd, stat, DOCX_PREVIEW_MAX_BYTES);
+        if (!docx) {
+          return NextResponse.json({ error: "DOCX too large for preview (>10MB)" }, { status: 413 });
+        }
+
+        const mammoth = await import("mammoth");
+        const result = await mammoth.convertToHtml(
+          { buffer: docx },
+          {
+            externalFileAccess: false,
+            convertImage: mammoth.images.dataUri,
+          }
+        );
+        const html = wrapDocxPreviewHtml(result.value, path.basename(filePath));
+        return new Response(html, {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+
+      if (type === "watch") {
+        if (!stat.isFile()) {
+          return NextResponse.json({ error: "Not a file" }, { status: 400 });
+        }
+        // Watched by name so replace-on-save keeps working; each change event re-applies this request's check.
+        const roots = allowedBySessionReference ? null : allowedRoots;
+        return watchFile(filePath, stat, () => statAllowedPath(filePath, roots));
+      }
+
+      // type === "list" (never admitted by session reference, so realPath is set)
+      if (!stat.isDirectory() || !realPath) {
+        return NextResponse.json({ error: "Not a directory" }, { status: 400 });
+      }
+
+      // List the opened directory itself (Linux); elsewhere the checked symlink-free path.
+      const listPath = descriptorPath(fd, realPath);
+      // Avoid per-entry stat calls for normal files and directories. Symlinks and
+      // filesystems without directory type information use the stat fallback.
+      const dirents = fs.readdirSync(listPath, { withFileTypes: true });
+      const entries = dirents
+        .filter((d) => !IGNORED_NAMES.has(d.name) && !IGNORED_SUFFIXES.some((s) => d.name.endsWith(s)))
+        .flatMap((d) => {
+          const isDir = resolveDirentIsDirectory(d, path.join(listPath, d.name));
+          return isDir === null
+            ? []
+            : [{ name: d.name, isDir, size: 0, modified: "" }];
+        })
+        .sort((a, b) => {
+          // Dirs first, then files, both alphabetically
+          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+
+      return NextResponse.json({ entries, path: filePath });
+    } finally {
+      if (!streaming) fs.closeSync(fd);
     }
-
-    // type === "list"
-    if (!stat.isDirectory()) {
-      return NextResponse.json({ error: "Not a directory" }, { status: 400 });
-    }
-
-    // Avoid per-entry stat calls for normal files and directories. Symlinks and
-    // filesystems without directory type information use the stat fallback.
-    const dirents = fs.readdirSync(filePath, { withFileTypes: true });
-    const entries = dirents
-      .filter((d) => !IGNORED_NAMES.has(d.name) && !IGNORED_SUFFIXES.some((s) => d.name.endsWith(s)))
-      .flatMap((d) => {
-        const isDir = resolveDirentIsDirectory(d, path.join(filePath, d.name));
-        return isDir === null
-          ? []
-          : [{ name: d.name, isDir, size: 0, modified: "" }];
-      })
-      .sort((a, b) => {
-        // Dirs first, then files, both alphabetically
-        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
-
-    return NextResponse.json({ entries, path: filePath });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

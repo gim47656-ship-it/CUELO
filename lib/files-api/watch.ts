@@ -1,6 +1,10 @@
 import fs from "fs";
 
-export function watchFile(filePath: string, stat: fs.Stats): Response {
+/**
+ * Watches `filePath` by name, so editors that save by replacing the file keep the stream alive. Every event reports
+ * `statCurrent()`, which re-applies the read check to whatever the path names now and is null when it no longer passes.
+ */
+export function watchFile(filePath: string, stat: fs.Stats, statCurrent: () => fs.Stats | null): Response {
   let watcher: fs.FSWatcher | null = null;
   let lastMtimeMs = stat.mtimeMs;
   let lastSize = stat.size;
@@ -18,17 +22,17 @@ export function watchFile(filePath: string, stat: fs.Stats): Response {
       send("connected", { filePath });
       try {
         watcher = fs.watch(filePath, () => {
-          try {
-            const s = fs.statSync(filePath);
-            // Some platforms emit watch events for file reads/attribute
-            // access. Ignore those or the client's refresh read loops.
-            if (s.mtimeMs === lastMtimeMs && s.size === lastSize) return;
-            lastMtimeMs = s.mtimeMs;
-            lastSize = s.size;
-            send("change", { mtime: s.mtime.toISOString(), size: s.size });
-          } catch {
+          const s = statCurrent();
+          if (!s) {
             send("change", { mtime: new Date().toISOString(), size: 0 });
+            return;
           }
+          // Some platforms emit watch events for file reads/attribute
+          // access. Ignore those or the client's refresh read loops.
+          if (s.mtimeMs === lastMtimeMs && s.size === lastSize) return;
+          lastMtimeMs = s.mtimeMs;
+          lastSize = s.size;
+          send("change", { mtime: s.mtime.toISOString(), size: s.size });
         });
         watcher.on("error", () => {
           try { controller.close(); } catch { /* ignore */ }

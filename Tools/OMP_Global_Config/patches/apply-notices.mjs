@@ -12,8 +12,7 @@
 // 넣거나 갱신한다. 그래서 CUELO를 업데이트해 문구가 바뀌어도 병합 충돌이 없고,
 // 업스트림 개선을 조용히 덮어쓰지도 않는다. 내용은 미러의 `notices/<키워드>.md` 다.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -31,36 +30,22 @@ const NOTICES = [
 const MirrorRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /**
- * 전역 npm 설치 위치는 PC마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다.
+ * 전역 npm 설치 위치는 PC마다 다르다(기본 prefix, nvm, 사용자 지정 prefix). apply-core-patch.mjs 와 같은 순서로 찾는다.
  * 같은 패키지를 두 스크립트가 다르게 고르면 한쪽만 반영돼 원인 찾기가 어려워진다.
  */
 function resolveTarget() {
-	const probe = "src/prompts/system/ultrathink-notice.md";
-	const seen = [];
-	const add = p => {
-		if (p && !seen.includes(p)) seen.push(p);
-	};
-
 	if (process.env.OMP_CORE_PATCH_TARGET) return process.env.OMP_CORE_PATCH_TARGET;
-
-	const roots = [join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules")];
-	for (const root of roots) {
-		add(join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(root, "@oh-my-pi/pi-coding-agent"));
-	}
-	let found = seen.find(p => existsSync(join(p, probe)));
-	if (found) return found;
-
 	try {
-		const npmRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8", shell: true }).trim();
-		add(join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(npmRoot, "omp-web/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(npmRoot, "@oh-my-pi/pi-coding-agent"));
+		const npmRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+		// 상대 경로면 현재 폴더 아래의 다른 사본을 고를 수 있으므로 찾지 못한 것으로 본다.
+		if (!isAbsolute(npmRoot)) return undefined;
+		return [join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(npmRoot, "@oh-my-pi/pi-coding-agent")].find(p =>
+			existsSync(join(p, "src/prompts/system/ultrathink-notice.md")),
+		);
 	} catch {
-		// npm 이 없으면 위 후보만으로 판단한다.
+		// npm 이 없으면 전역 설치를 찾을 수 없다.
+		return undefined;
 	}
-	return seen.find(p => existsSync(join(p, probe)));
 }
 
 /** 미러 파일에서 주석과 공백을 걷어낸 실제 주입 본문. 비면 주입하지 않는다. */

@@ -198,13 +198,13 @@ node install.mjs harness-update --dry-run
 node install.mjs harness-update
 ```
 
-`harness-diff`는 프로필의 하네스 파일을 지금 버전의 배포본과 비교해 다섯 가지로 나눕니다. `update-available`은 설치한 뒤 아무도 고치지 않았고 새 버전이 달라진 파일, `missing`은 프로필에 없는 파일, `user-modified`는 설치 뒤 사용자가 고친 파일, `untracked`는 설치 기록이 없는 파일이고, 나머지는 배포본과 같은 파일입니다. 여기에 더해 `retired` 묶음은 CUELO가 설치했지만 새 버전이 더는 배포하지 않는 파일을 보여 줍니다. `harness-update`는 `update-available` 파일을 `.cuelo-harness-backup/<시각>/`에 백업한 뒤 바꾸고 `missing` 파일을 더합니다. `retired` 파일은 설치한 그대로일 때만 같은 백업 폴더에 옮겨 둔 뒤 지우고, 설치 뒤 고쳤다면 그대로 두고 목록으로 알립니다. 설치 기록이 없거나 설치 전부터 있던 파일, 사용자가 직접 만든 확장은 지우지 않습니다. 배포 목록이 비어 있으면 아무것도 지우지 않습니다. `user-modified`·`untracked` 파일과 `config.yml`·`models.yml`·별도로 설치한 개인 스킬은 바꾸지 않습니다. 배포 목록에 포함된 기본 스킬은 다른 하네스 파일과 같은 기준으로 갱신합니다. `--dry-run`은 무엇이 바뀌고 지워질지만 보여 주며, `--json`은 결과를 JSON으로 냅니다.
+`harness-diff`는 프로필의 하네스 파일을 지금 버전의 배포본과 비교해 다섯 가지로 나눕니다. `update-available`은 설치한 뒤 아무도 고치지 않았고 새 버전이 달라진 파일, `missing`은 프로필에 없는 파일, `user-modified`는 설치 뒤 사용자가 고친 파일, `untracked`는 설치 기록이 없는 파일이고, 나머지는 배포본과 같은 파일입니다. 여기에 더해 `retired` 묶음은 CUELO가 설치했지만 새 버전이 더는 배포하지 않는 파일을 보여 줍니다. `harness-update`는 `update-available` 파일을 `.cuelo-harness-backup/<시각>/`에 백업한 뒤 바꾸고 `missing` 파일을 더합니다. `retired` 파일은 설치한 그대로일 때만 같은 백업 폴더에 옮겨 둔 뒤 지우고, 설치 뒤 고쳤다면 그대로 두고 목록으로 알립니다. 고친 채 남긴 파일이 아직 쓸 수 있는 `retired` 파일(같은 확장 폴더 `extensions/<이름>/` 안의 파일, 또는 남긴 코드 파일이 상대 경로로 불러오는 파일)도 지우지 않고 `held`로 알립니다. 설치 기록이 없거나 설치 전부터 있던 파일, 사용자가 직접 만든 확장은 지우지 않습니다. 배포 목록이 비어 있으면 아무것도 지우지 않습니다. `user-modified`·`untracked` 파일과 `config.yml`·`models.yml`·별도로 설치한 개인 스킬은 바꾸지 않습니다. 배포 목록에 포함된 기본 스킬은 다른 하네스 파일과 같은 기준으로 갱신합니다. `--dry-run`은 무엇이 바뀌고 지워질지만 보여 주며, `--json`은 결과를 JSON으로 냅니다.
 
 `harness-update` 실행 중 예외가 발생하면 이번 갱신 과정에서 작성된 파일을 되돌립니다. 그사이 사용자가 고친 파일과 기존 로컬 설정, 추적되지 않는 파일은 강제로 덮어쓰지 않습니다. 되돌리지 못한 파일은 오류에 경로를 남기며, 이전 내용은 백업 위치에서 확인할 수 있습니다.
 
 설치 기록은 이 기능이 적용된 `setup`과 컨테이너 기동에서 남습니다. 그 전에 설치한 프로필에서 배포본과 같은 파일은 `identical`, 다른 파일은 `untracked`로 나옵니다. `untracked` 파일은 배포본과 직접 대조해 사용자 수정은 보존하면서 반영하세요. 반영한 뒤 CUELO와 `omp`를 다시 시작하고 새 세션에서 역할 목록과 실제 선택 모델을 확인하세요. 설치 성공이나 기존 세션의 표시만으로 전환 완료를 판단하지 마세요.
 
-`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implSol`은 한정된 설계와 재작업 및 일반 HARD 구현(`NORMAL_SOL`, `HARD_BOUNDED_SOL`, `HARD_CODE_SOL`), `implSonnet`은 NORMAL 구현과 보통 UI, `implAstra`는 반복 실패와 큰 재설계에 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
+`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implSol`은 한정된 설계와 재작업 및 일반 HARD 구현(`NORMAL_SOL`, `HARD_BOUNDED_SOL`, `HARD_CODE_SOL`), `implOpus`는 NORMAL 구현과 UI, `makerHardCodeOpus`는 반복 실패와 큰 재설계, `implSonnet`은 조사와 단순 수정에 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
 
 
 ### 다른 프로필에 설치(`--home`)

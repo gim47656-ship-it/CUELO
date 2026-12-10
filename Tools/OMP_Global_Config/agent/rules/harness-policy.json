@@ -590,10 +590,10 @@
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
-        "explorerAndLight": "NORMAL_HAIKU",
-        "medium": "NORMAL_SONNET",
-        "heavy": "HARD_CODE_OPUS-or-NORMAL_OPUS",
-        "redesign": "HARD_FABLE",
+        "explorerAndLight": "NORMAL_SONNET",
+        "medium": "NORMAL_OPUS",
+        "heavy": "HARD_CODE_SOL-or-NORMAL_SOL",
+        "redesign": "HARD_CODE_OPUS",
         "largeVisualUi": "NORMAL_OPUS-or-HARD_UI_OPUS"
       },
       "verifier": {

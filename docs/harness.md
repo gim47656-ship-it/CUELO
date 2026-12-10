@@ -679,7 +679,7 @@ Main이 실행 중인 Maker를 취소하면 그 작업의 상태는 곧바로 `c
 
 취소 요청의 소유권 정산은 같은 작업 ID·시작 시각의 `cancelled` 상태와 종료 시각을 함께 확인합니다. 종료 기록이 남아 있는 동안 로컬 snapshot을 다시 확인하지만, 관측 전에 기록이 사라지면 종료를 추정해 잠금을 풀지 않습니다.
 
-`bash` 도구의 내장 셸은 PowerShell이 아니므로, 명령 위치의 cmdlet(`Test-Path`, `Set-Content` 등), 따옴표 밖의 `$env:NAME`, `$x = ...` 대입, `if (...) { }` 블록, `$`가 든 `powershell -Command` 인자는 실행 전에 막고 `write`로 만든 `.ps1`을 PowerShell 7(`pwsh -NoProfile -ExecutionPolicy Bypass -File`, WSL에서는 Windows `pwsh.exe`)로 실행하라고 안내합니다. 7이 없을 때만 `powershell.exe`(5.1)를 씁니다. 따옴표 안의 값과 heredoc 본문은 데이터로 보고 검사하지 않습니다.
+시스템 `python3`에 모듈이 없어 실패한 `bash` 명령에는, eval이 쓰는 관리 Python 환경(`~/.omp/python-env`)이 있으면 그 경로로 다시 실행하라는 안내(`[Python env]`)를 결과 뒤에 붙입니다.
 
 라이브 CUELO를 재시작하는 `bash` 명령은 Main 세션에서 사용자 입력마다 한 번 막습니다(`[RestartNoticeGuard]`). 대상은 `Tools/CUELO_Setup/linux/update.sh`와 옛 링크 `wsl/update.sh` 실행(직접, `bash`·`sh`, `systemd-run` 경유 모두)과 `systemctl --user restart|try-restart|reload-or-restart|try-reload-or-restart|stop cuelo-30141`입니다(`try-restart`도 실행 중인 유닛을 재시작하므로 대상입니다). 막힌 호출의 안내는 같은 응답에서 사용자에게 라이브 CUELO(유닛 `cuelo-30141`)가 재시작되거나 멈추고 실행 중인 세션이 끊긴다고 먼저 알린 뒤 같은 호출을 다시 하라고 말하고, 다시 한 호출은 실행됩니다. 새 사용자 입력이 오면 다시 한 번 막으며 상태는 세션 메모리에만 둡니다. 파일 읽기·검색·편집·테스트, 실행하지 않는 구문 검사(`bash -n`, `bash -o noexec`), `systemctl --user status`, `cloud/update.sh`, 따옴표·heredoc 안의 언급과 Maker 세션은 대상이 아닙니다. 상대 경로로 부른 업데이트 스크립트도 앞선 `cd`를 따라가 알아보며(이웃한 서브셸의 디렉터리 변경은 잘못 판단할 수 있음), 안내는 사용자에게 알릴 내용을 말해 주고 한 번 준 허용은 10분 뒤 만료됩니다.
 

@@ -62,8 +62,8 @@ async function verifyScopeWorker() {
         // Run an ordinary bun test from inside the fixture; the repository may itself live under the host /tmp.
         const guard = join(import.meta.dir,'../agent/extensions/command-guard');
         mkdirSync(join(f.cwd,'ext'));
-        for (const file of ['powershell-syntax.ts','powershell-syntax.test.ts']) writeFileSync(join(f.cwd,'ext',file),readFileSync(join(guard,file)));
-        expect((await invoke([process.execPath,'test','./ext/powershell-syntax.test.ts'])).code).toBe(0);
+        for (const file of ['python-env-hint.ts','python-env-hint.test.ts']) writeFileSync(join(f.cwd,'ext',file),readFileSync(join(guard,file)));
+        expect((await invoke([process.execPath,'test','./ext/python-env-hint.test.ts'])).code).toBe(0);
         expect((await invoke(['/usr/bin/git','-C','own','init','--quiet'])).code).toBe(0);
         expect((await invoke(['/usr/bin/git','-C','own','status','--porcelain'])).code).toBe(0);
         writeFileSync(join(f.cwd,'own','package.json'),JSON.stringify({name:'scope-regression',private:true,dependencies:{'local-dep':'file:dep'}}));

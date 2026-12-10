@@ -281,6 +281,9 @@ function isPlainProfilePath(rel) {
  *   user-modified  differs from the bytes we installed: left in place
  *   untracked      not a plain file, or behind a link: left in place
  *   gone           already absent: only the record goes
+ *   held           unmodified, but a kept (user-modified or untracked) file still needs it: it sits in the same module
+ *                  folder (extensions/<name>/...), or a kept code file imports it, directly or through another held
+ *                  file. Left in place (set by diffHarness, re-checked by updateHarness)
  *   guarded        the distribution looks empty, so nothing is judged retired and the record stays
  * A file with no record, or a null one (it was there before CUELO), is never listed.
  */
@@ -331,8 +334,51 @@ export function diffHarness(sourceDir, agentDir, entries) {
     return { path: rel, status, distHash, profileHash, recorded };
   });
   const counts = Object.fromEntries(HARNESS_STATES.map((state) => [state, files.filter((file) => file.status === state).length]));
-  const { retired, retiredSkipped } = findRetired(agentDir, manifest, new Set(files.map((file) => file.path)));
-  return { installedVersion: manifest.cuelo, manifest, files, counts, retired, retiredSkipped };
+  const found = findRetired(agentDir, manifest, new Set(files.map((file) => file.path)));
+  const kept = [...files, ...found.retired].filter((file) => file.status === "user-modified" || file.status === "untracked").map((file) => file.path);
+  const held = heldRetired(agentDir, kept, found.retired.filter((file) => file.status === "retired").map((file) => file.path));
+  const retired = found.retired.map((file) => (held.has(file.path) ? { ...file, status: "held" } : file));
+  return { installedVersion: manifest.cuelo, manifest, files, counts, retired, retiredSkipped: found.retiredSkipped };
+}
+
+const CODE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+// `import(/* comment */ "./x")` counts too: comments may sit between the parenthesis and the specifier.
+const RELATIVE_IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*["'](\.{1,2}\/[^"']+)["']/g;
+
+/**
+ * The retired `candidates` a kept profile file may still need, since a kept file is not updated. A folder below the
+ * top level (extensions/<name>/) is one module: while any file in it is kept, its retired files stay. Elsewhere a kept
+ * code file holds what it imports by a relative specifier, and a held file holds what it imports in turn.
+ */
+function heldRetired(agentDir, kept, candidates) {
+  const wanted = new Set(candidates);
+  const held = new Set();
+  if (wanted.size === 0) return held;
+  const keptModules = new Set(kept.map((rel) => path.posix.dirname(rel)).filter((dir) => dir.split("/").length >= 2));
+  for (const rel of wanted) if (keptModules.has(path.posix.dirname(rel))) held.add(rel);
+  const queue = [...kept, ...held];
+  const scanned = new Set();
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (scanned.has(rel) || !CODE_FILE.test(rel) || !isProfilePathSafe(agentDir, rel)) continue;
+    scanned.add(rel);
+    let text;
+    try {
+      text = fs.readFileSync(path.join(agentDir, ...rel.split("/")), "utf8");
+    } catch {
+      continue;
+    }
+    for (const [, specifier] of text.matchAll(RELATIVE_IMPORT)) {
+      const base = path.posix.join(path.posix.dirname(rel), specifier);
+      for (const option of [base, `${base}.ts`, `${base}.js`, `${base}.mjs`, `${base}/index.ts`]) {
+        if (wanted.has(option) && !held.has(option)) {
+          held.add(option);
+          queue.push(option);
+        }
+      }
+    }
+  }
+  return held;
 }
 
 /**
@@ -354,12 +400,15 @@ export function updateHarness(sourceDir, agentDir, entries, version, { dryRun = 
     "user-modified": planned("user-modified").map((file) => file.path),
     untracked: planned("untracked").map((file) => file.path),
     "backup-unsafe": [],
+    held: retiredBy("held").map((file) => file.path),
   };
-  const retiredBy = (...statuses) => diff.retired.filter((file) => statuses.includes(file.status));
+  function retiredBy(...statuses) {
+    return diff.retired.filter((file) => statuses.includes(file.status));
+  }
   skipped["user-modified"].push(...retiredBy("user-modified").map((file) => file.path));
   skipped.untracked.push(...retiredBy("untracked").map((file) => file.path));
   // Records of retired files that stay in the profile are kept; a removed or already absent file's record goes.
-  const keepRecord = new Set(retiredBy("user-modified", "untracked", "guarded").map((file) => file.path));
+  const keepRecord = new Set(retiredBy("user-modified", "untracked", "guarded", "held").map((file) => file.path));
   const removed = [];
   const backupStamp = now.toISOString().replace(/[:.]/g, "-");
   let backupDir = null;
@@ -376,40 +425,8 @@ export function updateHarness(sourceDir, agentDir, entries, version, { dryRun = 
   } else {
     const undo = [];
     try {
-      for (const file of retiredBy("retired")) {
-        const target = path.join(agentDir, ...file.path.split("/"));
-        const safe = isProfilePathSafe(agentDir, file.path);
-        const stat = safe ? fs.lstatSync(target, { throwIfNoEntry: false }) : null;
-        if (safe && !stat) continue;
-        const current = stat?.isFile() ? fs.readFileSync(target) : null;
-        if (current === null) {
-          skipped.untracked.push(file.path);
-          keepRecord.add(file.path);
-        } else if (hashBytes(current) !== file.recorded) {
-          skipped["user-modified"].push(file.path);
-          keepRecord.add(file.path);
-        } else if (!isProfilePathSafe(agentDir, `${HARNESS_BACKUP_DIR}/${backupStamp}/${file.path}`)) {
-          skipped["backup-unsafe"].push(file.path);
-          keepRecord.add(file.path);
-        } else {
-          backupDir ??= path.join(agentDir, HARNESS_BACKUP_DIR, backupStamp);
-          const backup = path.join(backupDir, ...file.path.split("/"));
-          fs.mkdirSync(path.dirname(backup), { recursive: true });
-          writeNewFile(backup, current, stat.mode & 0o7777);
-          // Same re-check as an overwrite: the file is deleted only if, right now, it is still a plain file in a safe
-          // folder holding exactly the bytes that were backed up. Only a finished removal can be rolled back.
-          const now = isProfilePathSafe(agentDir, file.path) ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
-          const latest = now?.isFile() ? fs.readFileSync(target) : null;
-          if (latest === null || !latest.equals(current)) {
-            skipped["user-modified"].push(file.path);
-            keepRecord.add(file.path);
-          } else {
-            fs.rmSync(target);
-            undo.push({ rel: file.path, target, backup, done: false, removed: true, bytes: current, mode: now.mode & 0o7777 });
-            removed.push(file.path);
-          }
-        }
-      }
+      // Overwrites and additions run first, so a file found user-modified only at its re-check is known before any
+      // retired file it may still import is removed.
       for (const file of planned("update-available")) {
         const target = path.join(agentDir, ...file.path.split("/"));
         let current = null;
@@ -447,6 +464,47 @@ export function updateHarness(sourceDir, agentDir, entries, version, { dryRun = 
             throw error;
           }
           skipped.untracked.push(file.path);
+        }
+      }
+      // Every file left as it was, as it reads now, may still need a retired file: such a file stays.
+      const heldNow = heldRetired(agentDir, [...skipped["user-modified"], ...skipped.untracked, ...skipped["backup-unsafe"]], retiredBy("retired").map((file) => file.path));
+      for (const file of retiredBy("retired")) {
+        if (heldNow.has(file.path)) {
+          skipped.held.push(file.path);
+          keepRecord.add(file.path);
+          continue;
+        }
+        const target = path.join(agentDir, ...file.path.split("/"));
+        const safe = isProfilePathSafe(agentDir, file.path);
+        const stat = safe ? fs.lstatSync(target, { throwIfNoEntry: false }) : null;
+        if (safe && !stat) continue;
+        const current = stat?.isFile() ? fs.readFileSync(target) : null;
+        if (current === null) {
+          skipped.untracked.push(file.path);
+          keepRecord.add(file.path);
+        } else if (hashBytes(current) !== file.recorded) {
+          skipped["user-modified"].push(file.path);
+          keepRecord.add(file.path);
+        } else if (!isProfilePathSafe(agentDir, `${HARNESS_BACKUP_DIR}/${backupStamp}/${file.path}`)) {
+          skipped["backup-unsafe"].push(file.path);
+          keepRecord.add(file.path);
+        } else {
+          backupDir ??= path.join(agentDir, HARNESS_BACKUP_DIR, backupStamp);
+          const backup = path.join(backupDir, ...file.path.split("/"));
+          fs.mkdirSync(path.dirname(backup), { recursive: true });
+          writeNewFile(backup, current, stat.mode & 0o7777);
+          // Same re-check as an overwrite: the file is deleted only if, right now, it is still a plain file in a safe
+          // folder holding exactly the bytes that were backed up. Only a finished removal can be rolled back.
+          const now = isProfilePathSafe(agentDir, file.path) ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
+          const latest = now?.isFile() ? fs.readFileSync(target) : null;
+          if (latest === null || !latest.equals(current)) {
+            skipped["user-modified"].push(file.path);
+            keepRecord.add(file.path);
+          } else {
+            fs.rmSync(target);
+            undo.push({ rel: file.path, target, backup, done: false, removed: true, bytes: current, mode: now.mode & 0o7777 });
+            removed.push(file.path);
+          }
         }
       }
       // Records follow what is on disk now: written files and identical tracked files carry the distributed
@@ -535,6 +593,7 @@ function harnessDiff(options) {
   printList("untracked: exists with no install record; never changed automatically", by("untracked"));
   printList("retired: installed by CUELO, no longer distributed, unmodified; `harness-update` backs it up and removes it", diff.retired.filter((file) => file.status === "retired").map((file) => file.path));
   printList("retired and user-modified: no longer distributed, but differs from what was installed; never removed automatically", diff.retired.filter((file) => file.status === "user-modified").map((file) => file.path));
+  printList("retired but held: no longer distributed and unmodified, but a user-modified file beside it is kept and may still import it", diff.retired.filter((file) => file.status === "held").map((file) => file.path));
   if (diff.retiredSkipped) console.log(`Retired files not checked: ${diff.retiredSkipped}.`);
   console.log(`${diff.counts.identical} files identical to the distribution.`);
 }
@@ -555,6 +614,7 @@ function harnessUpdate(options) {
   printList("Left as it is, user-modified", result.skipped["user-modified"]);
   printList("Left as it is, untracked", result.skipped.untracked);
   printList("Left as it is, the backup folder inside the profile is a link or not a folder", result.skipped["backup-unsafe"]);
+  printList("Left as it is, no longer distributed but a kept user-modified file beside it may still import it", result.skipped.held);
   if (result.updated.length + result.added.length + result.removed.length === 0) console.log("Nothing to update.");
   if (result.backupDir) console.log(`Previous versions of the updated and removed files were saved under ${result.backupDir}.`);
   if (result.dryRun) console.log("Dry run: no file was changed.");

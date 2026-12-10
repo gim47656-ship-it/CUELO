@@ -1,8 +1,8 @@
 import fs from "fs";
 import path from "path";
 
-function createFileBodyStream(filePath: string, range?: { start: number; end: number }): ReadableStream<Uint8Array> {
-  const fileStream = fs.createReadStream(filePath, range);
+function createFileBodyStream(fd: number, range?: { start: number; end: number }): ReadableStream<Uint8Array> {
+  const fileStream = fs.createReadStream("", { fd, autoClose: true, ...range });
   let closed = false;
 
   return new ReadableStream<Uint8Array>({
@@ -55,7 +55,8 @@ function getContentDisposition(filePath: string, asDownload = false): string {
   return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encodeHeaderValue(fileName)}`;
 }
 
-export function streamFile(filePath: string, stat: fs.Stats, contentType: string, rangeHeader: string | null, asDownload = false): Response {
+/** Streams the already opened and authorized `fd` and takes ownership of it: it is closed once the body ends or is not sent. */
+export function streamFile(filePath: string, fd: number, stat: fs.Stats, contentType: string, rangeHeader: string | null, asDownload = false): Response {
   const headers: Record<string, string> = {
     "Content-Type": contentType,
     "Cache-Control": "no-cache",
@@ -70,7 +71,7 @@ export function streamFile(filePath: string, stat: fs.Stats, contentType: string
   }
 
   if (!rangeHeader) {
-    return new Response(createFileBodyStream(filePath), {
+    return new Response(createFileBodyStream(fd), {
       headers: {
         ...headers,
         "Content-Length": String(stat.size),
@@ -80,6 +81,7 @@ export function streamFile(filePath: string, stat: fs.Stats, contentType: string
 
   const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
   if (!match) {
+    fs.closeSync(fd);
     return new Response(null, {
       status: 416,
       headers: {
@@ -98,6 +100,7 @@ export function streamFile(filePath: string, stat: fs.Stats, contentType: string
   }
 
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= stat.size) {
+    fs.closeSync(fd);
     return new Response(null, {
       status: 416,
       headers: {
@@ -109,7 +112,7 @@ export function streamFile(filePath: string, stat: fs.Stats, contentType: string
 
   end = Math.min(end, stat.size - 1);
   const chunkSize = end - start + 1;
-  return new Response(createFileBodyStream(filePath, { start, end }), {
+  return new Response(createFileBodyStream(fd, { start, end }), {
     status: 206,
     headers: {
       ...headers,

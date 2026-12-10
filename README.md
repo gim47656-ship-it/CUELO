@@ -20,7 +20,7 @@ For agent-assisted setup and operation, see [docs/agent-guide.md](https://github
 
 - **One agent home, two surfaces**: the terminal `omp` CLI and the browser share the same `~/.omp/agent` sessions, credentials and model settings. Start in one, continue in the other.
 - **Multi-agent work you can inspect**: Main delegates to Makers; each task gets a card with live status, Main's review verdict, a flow graph and the files it changed. Async reports keep the original accessible without repeating a summary already present in a structured summary field.
-- **Maker routing by task shape**: Main picks the model candidate or policy profile for each task and sends it in one `task` call. Repeated failures, large redesigns, bounded design and rework, and general hard implementation go to OpenAI-side candidates; difficult and ordinary UI work and normal implementation go to different Anthropic-side candidates.
+- **Maker routing by task shape**: Main picks the model candidate or policy profile for each task and sends it in one `task` call. Bounded design, rework and hard implementation go to an OpenAI-side candidate; redesigns, UI work and normal implementation go to one Anthropic-side candidate, and research and simple edits to a faster Anthropic-side one.
 - **Accounts and models at a glance**: per-account usage cards with limit windows and reset guidance, plus model roles you switch from the composer.
 - **Voice call and face-to-face interpreter**: a live voice call with the agent, and an interpreter for Korean with English, Chinese, Vietnamese, Japanese or Thai, using your ChatGPT account.
 - **Phone-ready**: install as a PWA, lock it with a password, and reach it over your own HTTPS proxy or VPN.

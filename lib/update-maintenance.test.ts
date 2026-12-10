@@ -73,7 +73,15 @@ assert.ok(maintenanceSource.includes('from "node:child_process"'), "child_proces
 const stubbedPath = join(stubDirectory, "update-maintenance.ts");
 await writeFile(stubbedPath, maintenanceSource.replace('from "node:child_process"', `from ${JSON.stringify(stubPath)}`), "utf8");
 const stubbedMaintenance: typeof import("./update-maintenance") = await import(stubbedPath);
-test.after(() => rm(stubDirectory, { recursive: true, force: true }));
+// 발화 경로는 세션 기록을 코어 SessionManager로 연다. 그 잠금(`sessions/.project-move.lock`)과 세션 파일이 실제 홈에
+// 생기지 않게, 코어를 끌어오기 전에 에이전트 폴더를 임시 폴더로 돌린다.
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = join(stubDirectory, "agent");
+test.after(async () => {
+  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  await rm(stubDirectory, { recursive: true, force: true });
+});
 /* update-wake는 rpc-manager를 통해 pi 런타임을 끌어오므로 Bun에서만 로드된다. */
 const wake: typeof import("./update-wake") | null = typeof Bun === "undefined" ? null : await import("./update-wake");
 const WAKE_MODULE_SKIP = wake ? undefined : "update-wake는 Bun 런타임에서만 import된다";

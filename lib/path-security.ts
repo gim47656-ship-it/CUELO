@@ -26,6 +26,18 @@ export function isPathWithinRoots(target: string, roots: Set<string>): boolean {
   return false;
 }
 
+/** `target` is already free of symlinks (the kernel's path of an open file); only the roots are resolved. */
+export function isResolvedPathWithinRoots(target: string, roots: Set<string>): boolean {
+  for (const root of roots) {
+    try {
+      if (isPathWithinRoot(target, realpathSync(root))) return true;
+    } catch {
+      // Ignore stale roots derived from removed sessions or worktrees.
+    }
+  }
+  return false;
+}
+
 export function isExistingPathWithinRoots(target: string, roots: Set<string>): boolean {
   let realTarget: string;
   try {

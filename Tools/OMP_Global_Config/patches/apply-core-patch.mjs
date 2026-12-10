@@ -12,43 +12,26 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * 전역 npm 설치 위치는 PC마다 다르다(기본 prefix, nvm, 사용자 지정 prefix). 후보를
- * 순서대로 훑어 실제 소스가 있는 곳을 고른다. 기본 경로를 먼저 보므로 대부분의 PC에서
- * `npm root -g` 를 부르지 않는다.
+ * 전역 npm 설치 위치는 PC마다 다르다(기본 prefix, nvm, 사용자 지정 prefix). `npm root -g` 아래에서 실제 소스가
+ * 있는 사본을 고르고, 없으면 첫 후보를 돌려 미설치로 알린다. `npm root -g` 가 실패하면 null: 상대 경로 후보로
+ * 현재 폴더 아래의 다른 사본을 고르지 않는다.
  */
 function resolveTarget() {
-	const probe = "src/registry/agent-registry.ts";
-	const seen = [];
-	const add = p => {
-		if (p && !seen.includes(p)) seen.push(p);
-	};
-
 	// 명시 지정은 엄격하게 따른다. 조용히 다른 사본으로 넘어가면 엉뚱한 설치를 패치한다.
 	if (process.env.OMP_CORE_PATCH_TARGET) return process.env.OMP_CORE_PATCH_TARGET;
-
-	const roots = [join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules")];
-	for (const root of roots) {
-		add(join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(root, "@oh-my-pi/pi-coding-agent"));
-	}
-	let found = seen.find(p => existsSync(join(p, probe)));
-	if (found) return found;
-
+	let npmRoot;
 	try {
-		const npmRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8", shell: true }).trim();
-		add(join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(npmRoot, "omp-web/node_modules/@oh-my-pi/pi-coding-agent"));
-		add(join(npmRoot, "@oh-my-pi/pi-coding-agent"));
+		npmRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
 	} catch {
-		// npm 이 PATH 에 없으면 후보를 더 늘릴 수 없다. 아래에서 미설치로 처리된다.
+		return null;
 	}
-	found = seen.find(p => existsSync(join(p, probe)));
-	return found ?? seen[seen.length - 1];
+	if (!isAbsolute(npmRoot)) return null;
+	const candidates = [join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(npmRoot, "@oh-my-pi/pi-coding-agent")];
+	return candidates.find(p => existsSync(join(p, "src/registry/agent-registry.ts"))) ?? candidates[0];
 }
 
 /**
@@ -33286,9 +33269,9 @@ function main() {
 	// 종료 코드: 0 정상, 1 적용 필요 또는 앵커 상실, 2 CUELO 미설치.
 	// process.exit() 는 파이프로 아직 나가지 않은 출력을 버린다(spawnSync 로 읽은 --check 에서
 	// 마지막 APPLIED 줄이 100회 중 3회 빠졌다). 종료 코드만 정하고 돌아가 출력이 다 나간 뒤 끝낸다.
-	if (!existsSync(join(TARGET, "src/registry/agent-registry.ts"))) {
-		console.error(`NOTFOUND  CUELO 전역 설치를 찾지 못했다: ${TARGET}`);
-		console.error("          CUELO_Setup\\update.ps1 후 다시 실행하거나, OMP_CORE_PATCH_TARGET 로 경로를 지정한다.");
+	if (!TARGET || !existsSync(join(TARGET, "src/registry/agent-registry.ts"))) {
+		console.error(`NOTFOUND  CUELO 전역 설치를 찾지 못했다: ${TARGET ?? "npm root -g 실패"}`);
+		console.error("          CUELO를 설치한 뒤 다시 실행하거나, OMP_CORE_PATCH_TARGET 로 경로를 지정한다.");
 		process.exitCode = 2;
 		return;
 	}
