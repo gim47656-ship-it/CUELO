@@ -1,5 +1,5 @@
 /**
- * 라이브 CUELO를 재시작하는 명령(`Tools/CUELO_Setup/linux/update.sh`나 옛 링크 `wsl/update.sh` 실행, `systemctl --user restart|stop cuelo-30141`)을
+ * 라이브 CUELO를 재시작하는 명령(`Tools/CUELO_Setup/linux/update.sh`나 옛 경로 `wsl/update.sh` 실행, `systemctl --user restart|stop cuelo-30141`)을
  * Main이 사용자 입력 하나당 처음 실행하려 할 때 한 번 막아, 재시작을 먼저 사용자에게 알리게 한다.
  *
  * 근거: 2026-12-01 방향 실패 「배포 전에 재시작을 알리지 않았어요」. 사용자 결정(2026-12-01): 첫 호출만 막고 같은 호출을 다시 하면 실행한다.
@@ -11,7 +11,7 @@ import { posix } from "node:path";
 import { invokedCommandLines } from "./matcher";
 
 const LIVE_UNIT = "cuelo-30141";
-// 옛 경로 wsl/update.sh는 linux/update.sh를 가리키는 링크로 남아 있어 둘 다 라이브 갱신이다.
+// 이 저장소에는 linux/update.sh만 있다. 2026-12-08 전에 설치된 `~/cuelo-run`에는 wsl/update.sh만 있어 그 경로도 라이브 갱신으로 본다.
 const UPDATE_TARGETS = ["Tools/CUELO_Setup/linux/update.sh", "Tools/CUELO_Setup/wsl/update.sh"];
 const RENOTICE_MS = 10 * 60 * 1000;
 const SHELLS = new Set(["bash", "sh", "dash", "zsh"]);
