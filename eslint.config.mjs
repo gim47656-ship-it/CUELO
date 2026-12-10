@@ -1,6 +1,21 @@
 import coreWebVitals from "eslint-config-next/core-web-vitals";
 import typescript from "eslint-config-next/typescript";
 
+// A separate rule id keeps the sync-call baseline in eslint-suppressions.json apart from the Tools import restriction.
+const noSyncCall = {
+  meta: { type: "problem", schema: [], messages: { sync: "Do not block the request handler: use the async form (fs.promises, execFile), or record why the order needs a synchronous call." } },
+  create: (context) => ({
+    CallExpression(node) {
+      const { callee } = node;
+      const name = callee.type === "Identifier" ? callee.name
+        : callee.type !== "MemberExpression" ? undefined
+        : !callee.computed ? callee.property.name
+        : callee.property.type === "Literal" ? callee.property.value : undefined;
+      if (typeof name === "string" && name.endsWith("Sync")) context.report({ node, messageId: "sync" });
+    },
+  }),
+};
+
 const eslintConfig = [
   ...coreWebVitals,
   ...typescript,
@@ -32,6 +47,15 @@ const eslintConfig = [
         `${parent} TemplateLiteral[quasis.0.value.cooked=/(^|\\/)Tools\\//]`,
       ]).map((selector) => ({ selector, message: "Import shared harness contracts from lib/harness-contracts instead." }))],
     },
+  },
+  {
+    // Ratchet for request handlers: a new blocking *Sync call fails lint. The existing ones are recorded in
+    // eslint-suppressions.json; most are a read → modify → save sequence that must not interleave with another request.
+    // Test files are not request handlers and stay out.
+    files: ["app/api/**"],
+    ignores: ["**/*.test.*"],
+    plugins: { cuelo: { rules: { "no-sync-call": noSyncCall } } },
+    rules: { "cuelo/no-sync-call": "error" },
   },
 ];
 

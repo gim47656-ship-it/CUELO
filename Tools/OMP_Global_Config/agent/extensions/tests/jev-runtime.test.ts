@@ -69,23 +69,24 @@ function structuralReports(sent: SentMessage[]): Array<Record<string, unknown>> 
   const lineEnd = content.indexOf("\n", start);
   const end = lineEnd < 0 ? content.length : lineEnd;
   if (start < 0) throw new Error("pre-review structuralSummary가 없습니다.");
+  // 빈 problem·unobserved·evidenceLocators는 advisory에 싣지 않는다.
   const summary = JSON.parse(content.slice(start + startMarker.length, end)) as {
     details: Array<{
       locator: string;
       normalCount: number;
-      problem: Record<string, unknown>;
-      unobserved: string[];
-      evidenceLocators: string[];
+      problem?: Record<string, unknown>;
+      unobserved?: string[];
+      evidenceLocators?: string[];
     }>;
   };
   return summary.details.map((detail) => {
     const report: Record<string, unknown> = {
       jobId: detail.locator,
       normalCount: detail.normalCount,
-      evidenceLocators: detail.evidenceLocators,
+      evidenceLocators: detail.evidenceLocators ?? [],
       ...detail.problem,
     };
-    for (const key of detail.unobserved) report[key] = null;
+    for (const key of detail.unobserved ?? []) report[key] = null;
     return report;
   });
 }
@@ -479,6 +480,11 @@ describe("jev-runtime pre-dispatch", () => {
     // reload(session_start) 뒤에도 같은 session의 scoped 기록으로 복원되어 다시 판정된다.
     await harness.emit("session_start", { type: "session_start" });
     expect((await judge({ verdict: "held" })).details).toMatchObject({ ok: true });
+    // attemptId 하나로도 기록되고(sessionId·assignmentId는 관측값으로 채운다), 다른 assignment를 주면 거절한다.
+    expect((await harness.verdict({ attemptId: identity.attemptId, verdict: "held", reason: "검수" })).details)
+      .toMatchObject({ ok: true, record: { sessionId: fixtureSession, assignmentId: identity.assignmentId } });
+    expect((await harness.verdict({ attemptId: identity.attemptId, assignmentId: "session-1#other#0", verdict: "held", reason: "검수" })).details)
+      .toMatchObject({ ok: false });
 
     const records = readFileSync(harness.ledgerPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     expect(records).toMatchObject([
@@ -491,6 +497,7 @@ describe("jev-runtime pre-dispatch", () => {
       { type: "outcome", status: "completed", durationSec: 61, ...identity },
       { type: "verdict", verdict: "accepted", revision: "rev-1", evidenceLocators: ["artifact://focused"], reason: "검수", appliedLessons: ["mem-1"], ...identity },
       { type: "verdict", verdict: "held", revision: null, evidenceLocators: [], reason: "검수", ...identity },
+      { type: "verdict", verdict: "held", revision: null, evidenceLocators: [], reason: "검수", ...identity },
     ]);
     expect(records.filter((record) => "appliedLessons" in record)).toHaveLength(1);
   });
@@ -498,7 +505,7 @@ describe("jev-runtime pre-dispatch", () => {
   test("새 발주를 잡을 때 이 session에서 마지막 판정이 보류인 발주를 알리고, 다른 판정으로 닫힌 보류는 뺀다", async () => {
     const harness = createHarness();
     const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
-      .filter((text) => text.includes("실제 발주 identity를 spawn에서 캡처했다"));
+      .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
     const lane = { sessionId: fixtureSession, assignmentId: "session-1#call-lane#0", attemptId: "session-1#call-lane#0#a1" };
     await spawnAndSettle(harness, "Lane", "call-lane", "agent-lane");
     expect(spawnNotes().at(-1)).not.toContain("보류(held)");
@@ -506,14 +513,15 @@ describe("jev-runtime pre-dispatch", () => {
 
     // 같은 일을 새 발주로 다시 맡기는 순간 옛 보류가 보인다(2026-10-18 PanelLane 보류가 끝난 일 위에 남은 사례).
     await spawnAndSettle(harness, "View", "call-view", "agent-view");
-    expect(spawnNotes().at(-1)).toContain("보류(held)로 남은 발주 1건: Lane session-1|session-1#call-lane#0|session-1#call-lane#0#a1");
+    expect(spawnNotes().at(-1)).toContain("보류(held)로 남은 발주 1건: Lane attemptId=session-1#call-lane#0#a1");
 
     // 옛 attempt를 다른 판정으로 닫으면 마지막 판정이 보류가 아니므로 다음 발주에는 나오지 않는다.
     expect((await harness.verdict({
       ...lane, verdict: "rework", revision: "r1", reason: "View 발주가 대신 끝냄", evidenceLocators: ["artifact://view"],
     })).details).toMatchObject({ ok: true });
     await spawnAndSettle(harness, "Next", "call-next", "agent-next");
-    expect(spawnNotes().at(-1)).toContain("실제 발주 identity를 spawn에서 캡처했다: Next");
+    expect(spawnNotes().at(-1)).toContain("Next agentId=agent-next");
+    expect(spawnNotes().at(-1)).toContain("attemptId=session-1#call-next#0#a1. routing_verdict에는 이 attemptId를 쓴다.");
     expect(spawnNotes().at(-1)).not.toContain("보류(held)");
   });
 
@@ -531,7 +539,7 @@ describe("jev-runtime pre-dispatch", () => {
     // 다른 session의 교차검수 기록이 앞선 발주를 마지막 1MiB 밖으로 민다.
     appendFileSync(harness.ledgerPath, `${JSON.stringify({ type: "cross-review", sessionId: "session-other", padding: "x".repeat(1 << 20) })}\n`);
     const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
-      .filter((text) => text.includes("실제 발주 identity를 spawn에서 캡처했다"));
+      .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
     await spawnAndSettle(harness, "Seventh", "call-seventh", "agent-seventh", opus);
     expect(spawnNotes().at(-1)).toContain("Opus·Fable Maker 발주가 7회로 상한 6회를 넘었다");
   });
@@ -571,6 +579,9 @@ describe("jev-runtime pre-dispatch", () => {
     // 원 attempt의 dispatch metadata를 정확한 identity로 복사해 모델·effort 관측이 사라지지 않는다.
     expect(resumed.chosenModel).toBe("test/local");
     expect(resumed.chosenEffort).toBe("auto");
+    // 재개 attempt 안내는 새 attemptId를 싣는다(인자 순서가 어긋나 본문 대신 undefined가 나가던 결함).
+    expect(String(harness.sent.at(-1)?.message.content))
+      .toBe("[JevRuntime:rework-attempt] REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=agent-b jobId=job-new attemptId=session-1#call-b#0#a2. 그 실행의 settle이 이 attempt에 연결된다.");
 
     // 새 job 결과보다 먼저 '전송 전에 알던 job'이 정산돼도 재개 attempt를 소비하지 않는다.
     await harness.emit("message_start", {
@@ -2313,14 +2324,14 @@ describe("jev-runtime pre-review", () => {
     expect(harness.sent).toHaveLength(before);
     await harness.emit("message_start", asyncResult("job-Resume", { schema: undefined, completion: { agentId: "agent-Resume", startTime, output } }));
     expect(structuralReports(harness.sent)[0]!.evidenceLocators).toEqual(["artifact://resume-full"]);
-    expect(reviewSources(harness)).toBe("job-Resume request=session:session-1/message:501 brief=session:session-1/tool-call:spawn-Resume/task conversation=/fixture/session-1.jsonl");
+    expect(reviewSources(harness)).toBe("원 요청 위치(session:session-1): job-Resume request=message:501 brief=tool-call:spawn-Resume/task conversation=/fixture/session-1.jsonl");
     expect(String(harness.sent.at(-1)?.message.content)).toContain("session-1#spawn-Resume#0#a2");
   });
 
-  /** pre-review 한 줄의 "원 요청 위치:" 부분. 2026-10-28부터 발췌 없이 위치만 싣는다. */
+  /** pre-review 한 줄의 "원 요청 위치" 부분. 2026-10-28부터 발췌 없이 위치만 싣고, 이 session 접두는 한 번만 적는다. */
   function reviewSources(harness: { sent: SentMessage[] }): string {
     const text = String(harness.sent.at(-1)?.message.content);
-    return text.split(" 원 요청 위치: ")[1]!.split(". structuralSummary=")[0]!;
+    return text.slice(text.indexOf("원 요청 위치"), text.indexOf(". structuralSummary="));
   }
 
   async function beginReviewTask(harness: EventHarness, name: string, task = `${GUARDED_TASK}\n# Acceptance\nDeliver all three requested behaviors.`) {
@@ -2339,9 +2350,9 @@ describe("jev-runtime pre-review", () => {
     const nextTask = await beginReviewTask(harness, "New", task.replace("OWNED_PATHS: a.ts,b.ts", "OWNED_PATHS: c.ts"));
     await finishReviewSpawn(harness, "New", nextTask);
     await harness.emit("message_start", asyncResult("job-Old"));
-    expect(reviewSources(harness)).toBe("job-Old request=session:session-1/message:101 steering=session:session-1/message:102 brief=session:session-1/tool-call:spawn-Old/task conversation=/fixture/session-1.jsonl");
+    expect(reviewSources(harness)).toBe("원 요청 위치(session:session-1): job-Old request=message:101 steering=message:102 brief=tool-call:spawn-Old/task conversation=/fixture/session-1.jsonl");
     await harness.emit("message_start", asyncResult("job-New"));
-    expect(reviewSources(harness)).toStartWith("job-New request=session:session-1/message:103 brief=");
+    expect(reviewSources(harness)).toContain(": job-New request=message:103 brief=");
     expect(readFileSync(harness.ledgerPath, "utf8")).not.toContain("Do all three.");
   });
 
@@ -2359,7 +2370,7 @@ describe("jev-runtime pre-review", () => {
     const task = await beginReviewTask(harness, "Origin");
     await finishReviewSpawn(harness, "Origin", task);
     await harness.emit("message_start", asyncResult("job-Origin"));
-    expect(reviewSources(harness)).toStartWith("job-Origin request=session:session-1/message:201 steering=session:session-1/message:202 brief=");
+    expect(reviewSources(harness)).toContain(": job-Origin request=message:201 steering=message:202 brief=");
   });
 
   test("failed calls and reload never attach a later request to an unobserved origin", async () => {
@@ -2370,10 +2381,10 @@ describe("jev-runtime pre-review", () => {
     await harness.emit("message_start", { message: { role: "user", content: "New private request" } });
     await finishReviewSpawn(harness, "Failed", task);
     await harness.emit("message_start", asyncResult("job-Failed"));
-    expect(reviewSources(harness)).toStartWith("job-Failed request=미관측 ");
+    expect(reviewSources(harness)).toContain(": job-Failed request=미관측 ");
     await harness.emit("session_start", {});
     await harness.emit("message_start", asyncResult("job-restored"));
-    expect(reviewSources(harness)).toStartWith("job-restored request=미관측 brief=미관측");
+    expect(reviewSources(harness)).toBe("원 요청 위치: job-restored request=미관측 brief=미관측");
   });
 
   // 2026-10-28 감사: pre-review 588K자 중 337K자가 요청·수용 조건 발췌였다. 원문은 위치로만 가리킨다.
@@ -2388,7 +2399,7 @@ describe("jev-runtime pre-review", () => {
     expect(content).not.toContain("criterion");
     // 구조 수치는 한 줄이고, 그 밖의 줄은 child별 skill 읽기 관측 한 줄뿐이다(원문 발췌 없음).
     expect(content.split("\n").filter((line) => !line.startsWith("[skill-read] "))).toHaveLength(1);
-    expect(reviewSources(harness)).toBe("job-Long request=session:session-1/message:301 brief=session:session-1/tool-call:spawn-Long/task conversation=/fixture/session-1.jsonl");
+    expect(reviewSources(harness)).toBe("원 요청 위치(session:session-1): job-Long request=message:301 brief=tool-call:spawn-Long/task conversation=/fixture/session-1.jsonl");
   });
 
   test("a REWORK attempt keeps the legacy source attempt's required skills", async () => {

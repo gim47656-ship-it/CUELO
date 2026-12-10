@@ -215,6 +215,7 @@ export async function GET(
       } finally {
         if (detachTimer !== undefined) clearTimeout(detachTimer);
         cleanup();
+        // 화면이 먼저 떠나 이미 닫힌 스트림이면 close가 던진다. 로그인 결과는 위에서 이미 정해졌으므로 무시한다.
         try {
           controller.close();
         } catch {}

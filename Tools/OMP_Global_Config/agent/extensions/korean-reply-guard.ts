@@ -110,6 +110,9 @@ export function createKoreanReplyGuard(translate: TranslateReply = translateRepl
     // 직전 message_end가 이 드리프트 응답이었는지. 사이에 다른 메시지 이벤트가 오면 비우므로, 남아 있을 때 같은
     // hash·timestamp가 다시 오면 같은 메시지의 재전달이다. timestamp 하나만으로 응답을 구별하지 않는다.
     let lastDrift: { key: string; timestamp: number | undefined } | undefined;
+    // 알림은 드리프트가 시작될 때 한 번이다: 사용자 새 요청이나 한국어 답 뒤의 첫 영어 응답에만 낸다. 번역은 응답마다 한다.
+    // 2026-12-11 집 PC 45일 실측: 알림 1,277건 중 697건이 같은 사용자 요청 안의 반복이었고 한 요청에 최대 62번 같은 문장이 들어갔다.
+    let reminded = false;
 
     const reset = () => {
       for (const controller of pending) controller.abort();
@@ -117,6 +120,7 @@ export function createKoreanReplyGuard(translate: TranslateReply = translateRepl
       skipEnglish = false;
       translated.clear();
       lastDrift = undefined;
+      reminded = false;
     };
     // details는 화면이 번역을 원문 말풍선에 붙이는 연결이다. 번역은 순서가 뒤바뀌어 도착할 수 있어 위치로 짝짓지 않는다.
     // sourceHash는 원문 텍스트 블록을 "\n"으로 이은 값의 hash()이며 CUELO lib/reply-translation.ts가 같은 식으로 다시 계산한다.
@@ -130,9 +134,12 @@ export function createKoreanReplyGuard(translate: TranslateReply = translateRepl
     onSessionLifecycle(pi, { start: reset });
     pi.on("session_shutdown", reset);
     pi.on("message_start", (event) => {
-      const message = event.message as Message;
+      const message = event.message as Message & { customType?: string };
+      // 실행 중 사용자가 끼워 넣은 말(collab-prompt)도 새 사용자 입력이라 알림을 다시 낼 수 있게 한다.
+      if (message.role === "custom" && message.customType === "collab-prompt" && message.attribution === "user") reminded = false;
       if (message.role !== "user" || message.synthetic === true || message.attribution === "agent") return;
       lastDrift = undefined;
+      reminded = false;
       const text = textOf(message.content);
       if (text.trim()) skipEnglish = userWroteEnglish(text);
     });
@@ -148,12 +155,17 @@ export function createKoreanReplyGuard(translate: TranslateReply = translateRepl
       lastDrift = undefined;
       if (message.role !== "assistant" || ctx.agent.kind !== "main" || skipEnglish) return;
       const text = textOf(message.content);
-      if (classify(text) !== "drift") return;
+      const kind = classify(text);
+      if (kind === "korean") reminded = false;
+      if (kind !== "drift") return;
       const key = hash(text);
       const timestamp = typeof message.timestamp === "number" ? message.timestamp : undefined;
       lastDrift = { key, timestamp };
       if (previous?.key === key && previous.timestamp === timestamp) return;
-      quiet({ customType: REMINDER_TYPE, content: REMINDER_TEXT, display: false, attribution: "agent" }, ctx);
+      if (!reminded) {
+        reminded = true;
+        quiet({ customType: REMINDER_TYPE, content: REMINDER_TEXT, display: false, attribution: "agent" }, ctx);
+      }
       if (translated.has(key)) return;
       translated.add(key);
       if (translated.size > SEEN_LIMIT) translated.delete(translated.values().next().value as string);

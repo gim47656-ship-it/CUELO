@@ -1,4 +1,34 @@
 {
+  "app/api/mcp/route.ts": {
+    "cuelo/no-sync-call": {
+      "count": 9
+    }
+  },
+  "app/api/models-config/route.ts": {
+    "cuelo/no-sync-call": {
+      "count": 1
+    }
+  },
+  "app/api/sessions/[id]/route.ts": {
+    "cuelo/no-sync-call": {
+      "count": 3
+    }
+  },
+  "app/api/skills/route.ts": {
+    "cuelo/no-sync-call": {
+      "count": 2
+    }
+  },
+  "app/api/tool-image/tool-image-source.ts": {
+    "cuelo/no-sync-call": {
+      "count": 2
+    }
+  },
+  "app/api/upkeep/nightly/route.ts": {
+    "cuelo/no-sync-call": {
+      "count": 2
+    }
+  },
   "components/AppShell.tsx": {
     "react-hooks/refs": {
       "count": 5

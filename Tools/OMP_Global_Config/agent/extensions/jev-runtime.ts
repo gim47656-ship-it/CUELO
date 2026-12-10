@@ -473,12 +473,13 @@ function summarizeStructuralReports(reports: ReviewStructuralReport[]) {
         else normalCount += 1;
       }
 
+      // 빈 칸은 싣지 않는다: 문제·미관측·증거가 없는 보고는 locator와 normalCount만 남는다.
       return {
         locator: report.jobId,
         normalCount,
-        problem,
-        unobserved,
-        evidenceLocators: report.evidenceLocators,
+        ...(Object.keys(problem).length > 0 ? { problem } : {}),
+        ...(unobserved.length > 0 ? { unobserved } : {}),
+        ...(report.evidenceLocators.length > 0 ? { evidenceLocators: report.evidenceLocators } : {}),
       };
     }),
   };
@@ -489,7 +490,14 @@ function summarizeStructuralReports(reports: ReviewStructuralReport[]) {
 // ---------------------------------------------------------------------------
 
 function renderAdvisory(placement: string, note: string): string {
-  return `[JevRuntime:${placement}] ${note}\n이 advisory는 참고용이다. 권한·TaskBudget·최종 수용·guard를 대체하지 않으며, 모델이 이 메시지를 읽는 시점은 다음 continuation이다.`;
+  return `[JevRuntime:${placement}] ${note}`;
+}
+
+/** 원 요청 위치 한 줄. 이 session을 가리키는 접두는 한 번만 적는다. */
+function renderReviewSources(rows: readonly string[], sessionId: string): string {
+  const prefix = `session:${sessionId}/`;
+  const text = rows.join("; ");
+  return sessionId && text.includes(prefix) ? `원 요청 위치(session:${sessionId}): ${text.replaceAll(prefix, "")}` : `원 요청 위치: ${text}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -647,7 +655,11 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     const judgedResumeRuns = new Set<string>();
     const VERDICTS = ["accepted", "rework", "held"] as const;
     type VerdictInput = {
-      sessionId: string; assignmentId: string; attemptId: string; verdict: string;
+      /** 생략하면 현재 session이고, 주면 현재 session과 같아야 한다. */
+      sessionId?: string;
+      /** 생략하면 관측된 attempt의 assignment이고, 주면 그 값과 같아야 한다. */
+      assignmentId?: string;
+      attemptId: string; verdict: string;
       reason: string; revision?: string; integratedFrom?: string; evidenceLocators?: string[]; appliedLessons?: string[];
     };
     /**
@@ -657,16 +669,16 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     function recordVerdict(request: VerdictInput, ctxSessionId: string):
       | { ok: true; record: VerdictRecord }
       | { ok: false; error: string; knownAttemptIds: string[] } {
-      const sessionId = request.sessionId.trim();
-      const assignmentId = request.assignmentId.trim();
       const attemptId = request.attemptId.trim();
+      const sessionId = (request.sessionId ?? "").trim() || ctxSessionId.trim();
+      const assignmentId = (request.assignmentId ?? "").trim() || observedAttempts.get(attemptId)?.assignmentId || "";
       const reason = request.reason.trim();
       const revision = (request.revision ?? "").trim();
       const evidenceLocators = (request.evidenceLocators ?? []).map((value) => value.trim()).filter(Boolean);
       const appliedLessons = [...new Set((request.appliedLessons ?? []).map((value) => value.trim()).filter(Boolean))];
       const integratedFrom = (request.integratedFrom ?? "").trim();
-      if (!sessionId || !assignmentId || !attemptId) {
-        return { ok: false, error: "sessionId, assignmentId, attemptId가 모두 필요합니다. task의 spawn advisory에 있는 실제 triple을 쓰세요.", knownAttemptIds: [] };
+      if (!attemptId) {
+        return { ok: false, error: "attemptId가 필요합니다. task의 spawn advisory에 있는 실제 attemptId를 쓰세요.", knownAttemptIds: [] };
       }
       // 요청 값만 믿지 않고 실제 현재 session과 대조한다.
       if (sessionId !== ctxSessionId.trim()) {
@@ -679,7 +691,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       if (!observed || observed.sessionId !== sessionId || observed.assignmentId !== assignmentId) {
         return {
           ok: false,
-          error: "이 session에서 spawn으로 관측된 attempt가 아닙니다(stale identity이거나 아직 spawn되지 않은 prepared attempt). spawn/pre-review advisory의 실제 triple을 쓰세요.",
+          error: "이 session에서 spawn으로 관측된 attempt가 아닙니다(stale identity이거나 아직 spawn되지 않은 prepared attempt). spawn/pre-review advisory의 실제 attemptId를 쓰세요.",
           knownAttemptIds: [...observedAttempts.values()].map((entry) => entry.attemptId),
         };
       }
@@ -797,10 +809,10 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       pi.registerTool({
         // 수용 기록 때만 쓰므로 시작 프롬프트에는 명령 목록으로만 제공한다.
         name: "routing_verdict", label: "Routing Verdict", loadMode: "discoverable", approval: "read",
-        description: "Main 전용 발주 수용 판정 기록(advisory). 실행 상태와 분리해 accepted, rework, held만 남기며 gate도 LLM 호출도 아니다. identity는 task의 spawn/pre-review advisory에 있는 실제 triple(sessionId, assignmentId, attemptId)을 쓴다. accepted와 rework는 비어 있지 않은 revision과 evidenceLocators 최소 1개, reason이 필요하고 held는 revision과 evidence를 생략할 수 있다. accepted는 완료가 관측된 attempt에만 쓸 수 있다. revision은 Main이 실제로 검수한 revision이다. 원장은 그 attempt의 terminal report revision(sourceRevision, 미관측이면 null)과의 관계를 same, integrated, mismatch, unknown으로 함께 남기고, mismatch와 unknown이면 기록한 뒤 diagnostic으로 알린다. 통합 뒤 새 revision을 검수했다면 선택 integratedFrom에 이 attempt의 원 revision을 적어 연결을 명시한다. integratedFrom은 연결 주장일 뿐이며 검수 근거는 reason과 evidenceLocators가 담당한다. 선택 appliedLessons에는 그 attempt가 실제로 적용한 교훈의 기억 id(`<memories>`, recall, learn 결과의 `id:`)를 넣으며, 적용 근거는 evidenceLocators로 남긴다. spawn으로 관측되지 않은 attempt, stale identity, 현재 session이 아닌 identity는 기록하지 않고 오류와 알려진 attemptId 목록으로 알린다.",
+        description: "Main 전용 발주 수용 판정 기록(advisory). 실행 상태와 분리해 accepted, rework, held만 남기며 gate도 LLM 호출도 아니다. identity는 task의 spawn/pre-review advisory에 있는 실제 attemptId다. sessionId와 assignmentId는 생략할 수 있고, 주면 현재 session과 그 attempt의 값과 같아야 한다. accepted와 rework는 비어 있지 않은 revision과 evidenceLocators 최소 1개, reason이 필요하고 held는 revision과 evidence를 생략할 수 있다. accepted는 완료가 관측된 attempt에만 쓸 수 있다. revision은 Main이 실제로 검수한 revision이다. 원장은 그 attempt의 terminal report revision(sourceRevision, 미관측이면 null)과의 관계를 same, integrated, mismatch, unknown으로 함께 남기고, mismatch와 unknown이면 기록한 뒤 diagnostic으로 알린다. 통합 뒤 새 revision을 검수했다면 선택 integratedFrom에 이 attempt의 원 revision을 적어 연결을 명시한다. integratedFrom은 연결 주장일 뿐이며 검수 근거는 reason과 evidenceLocators가 담당한다. 선택 appliedLessons에는 그 attempt가 실제로 적용한 교훈의 기억 id(`<memories>`, recall, learn 결과의 `id:`)를 넣으며, 적용 근거는 evidenceLocators로 남긴다. spawn으로 관측되지 않은 attempt, stale identity, 현재 session이 아닌 identity는 기록하지 않고 오류와 알려진 attemptId 목록으로 알린다.",
         parameters: z.object({
-          sessionId: z.string(),
-          assignmentId: z.string(),
+          sessionId: z.string().optional(),
+          assignmentId: z.string().optional(),
           attemptId: z.string(),
           verdict: z.string(),
           reason: z.string(),
@@ -1155,10 +1167,10 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           if (!status) {
             statusPending.set(job.jobId, { attemptId: identity.attemptId, ...(runStart !== undefined ? { runStart } : {}), terminalRevision, durationMs, ...(resolvedModel ? { resolvedModel } : {}) });
             unobservedEnds.add(identity.attemptId);
-            identityNotes.push(`${spawned?.name ?? job.label ?? job.jobId} ${identity.sessionId}|${identity.assignmentId}|${identity.attemptId} terminal status 미관측: outcome 보류(완료로 추정하지 않음), 같은 실행으로 확인된 wait·read proc:// 관측으로만 정산`);
+            identityNotes.push(`${spawned?.name ?? job.label ?? job.jobId} attemptId=${identity.attemptId} terminal status 미관측: outcome 보류(완료로 추정하지 않음), 같은 실행으로 확인된 wait·read proc:// 관측으로만 정산`);
           } else {
             const observed = appendOutcome(identity, job.jobId, status, durationMs, terminalRevision, { model: resolvedModel });
-            identityNotes.push(`${spawned?.name ?? observed?.name ?? job.label ?? job.jobId} ${identity.sessionId}|${identity.assignmentId}|${identity.attemptId}`);
+            identityNotes.push(`${spawned?.name ?? observed?.name ?? job.label ?? job.jobId} attemptId=${identity.attemptId}`);
           }
         }
         const reviewKey = identity ? JSON.stringify([identity.sessionId, identity.attemptId]) : undefined;
@@ -1257,7 +1269,10 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       const structuralSummary = summarizeStructuralReports(reports);
       sendAdvisory(
         "pre-review",
-        `[JevRuntime:pre-review] via=${via}, reports=${reports.length}, ${renderStructuralCount("unverified", unverifiedObservations)}, ${renderStructuralCount("unresolved", unresolvedObservations)}, ${renderStructuralCount("TODO gap", todoGapObservations)}, ${renderStructuralCount("Main 수용 후보", todoReadyObservations)}; JEV 판정 없음: 수용·의미 대조는 Main이 원 요청 위치의 원문으로 한다(자동 수용·TODO 완료 아님).${identityNotes.length > 0 ? ` route identity: ${identityNotes.join("; ")}.` : ""} 원 요청 위치: ${reviewSources.join("; ")}. structuralSummary=${JSON.stringify(structuralSummary)}`,
+        renderAdvisory(
+          "pre-review",
+          `via=${via}, reports=${reports.length}, ${renderStructuralCount("unverified", unverifiedObservations)}, ${renderStructuralCount("unresolved", unresolvedObservations)}, ${renderStructuralCount("TODO gap", todoGapObservations)}, ${renderStructuralCount("Main 수용 후보", todoReadyObservations)}; JEV 판정 없음(자동 수용·TODO 완료 아님): 수용·의미 대조는 Main이 원 요청 원문으로 한다.${identityNotes.length > 0 ? ` identity: ${identityNotes.join("; ")}.` : ""} ${renderReviewSources(reviewSources, ctx.sessionManager?.getSessionId?.() ?? "")}. structuralSummary=${JSON.stringify(structuralSummary)}`,
+        ),
       );
     }
 
@@ -1554,9 +1569,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             "rework-attempt",
             renderAdvisory(
               "rework-attempt",
-              undefined,
-              [],
-              `REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=${targetAgentId} jobId=${fresh[0]!} ${identity.sessionId}|${identity.assignmentId}|${identity.attemptId}. 그 실행의 settle이 이 attempt에 연결된다.`,
+              `REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=${targetAgentId} jobId=${fresh[0]!} attemptId=${identity.attemptId}. 그 실행의 settle이 이 attempt에 연결된다.`,
             ),
           );
           } else if (fresh.length === 0) {
@@ -1660,7 +1673,11 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           if (inline && (task.agent === undefined || task.agent === "maker")) {
             appendOutcome(identity, "", inline.status, inline.durationMs, inline.terminalRevision, { model: inline.resolvedModel, isFallback: inline.resolvedModelIsFallback });
           }
-          identities.push(`${task.name ?? "<unnamed>"} agentId=${identity.agentId || "<unobserved>"} jobId=${identity.jobId || "<unobserved>"} ${identity.sessionId}|${identity.assignmentId}|${identity.attemptId}${inline ? ` inline=${inline.status}` : ""}`);
+          // agentId와 jobId는 발주 이름과 다르거나 관측되지 않았을 때만 적는다. 판정 identity는 attemptId 하나다.
+          const label = task.name ?? "<unnamed>";
+          const agentNote = identity.agentId === label ? "" : ` agentId=${identity.agentId || "<unobserved>"}`;
+          const jobNote = identity.jobId === label ? "" : ` jobId=${identity.jobId || "<unobserved>"}`;
+          identities.push(`${label}${agentNote}${jobNote} attemptId=${identity.attemptId}${inline ? ` inline=${inline.status}` : ""}`);
         }
         if (identities.length > 0) {
           // 보류(held)도 기록된 판정이라 최종 정산을 통과한다. 같은 일을 새 발주로 다시 맡기면 옛 보류가 끝난 일 위에 남는다
@@ -1668,7 +1685,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           // 인자 없는 read()는 마지막 1MiB만 읽어 앞선 발주를 놓친다. 이 session 기록 전체를 읽는다.
           const sessionRecords = baseLedger.read(sessionId);
           const openHeld = openHeldVerdicts(sessionRecords, sessionId)
-            .map((entry) => `${entry.name || "<unnamed>"} ${entry.identity.sessionId}|${entry.identity.assignmentId}|${entry.identity.attemptId}`);
+            .map((entry) => `${entry.name || "<unnamed>"} attemptId=${entry.identity.attemptId}`);
           const heldNote = openHeld.length > 0
             ? ` 이 session에서 마지막 판정이 보류(held)로 남은 발주 ${openHeld.length}건: ${openHeld.join("; ")}. 이 발주가 그 일을 대신하거나 이어받으면 옛 attempt를 근거와 함께 rework 또는 accepted로 닫는다. 보류 이유가 그대로면 최종 답변에 열린 보류로 밝힌다.`
             : "";
@@ -1680,7 +1697,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             "spawn-identity",
             renderAdvisory(
               "spawn-identity",
-              `실제 발주 identity를 spawn에서 캡처했다: ${identities.join("; ")}. routing_verdict는 이 triple과 이 session으로만 기록한다.${heldNote}${expensiveNote}`,
+              `발주 identity(agentId·jobId는 이름과 다를 때만 표기): ${identities.join("; ")}. routing_verdict에는 이 attemptId를 쓴다.${heldNote}${expensiveNote}`,
             ),
           );
         }

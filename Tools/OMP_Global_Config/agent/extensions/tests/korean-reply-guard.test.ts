@@ -98,17 +98,17 @@ describe("korean reply guard", () => {
     expect(h.sent[1]).not.toHaveProperty("excludeFromContext");
   });
 
-  test("연속 드리프트는 응답마다 알림·번역하고 같은 메시지는 다시 처리하지 않는다", async () => {
+  test("연속 드리프트는 응답마다 번역하되 알림은 한 번만 내고 같은 메시지는 다시 처리하지 않는다", async () => {
     const seen: string[] = [];
     const h = harness(async (text) => { seen.push(text); return "한국어 번역"; });
     await h.assistant(ENGLISH);
     await h.assistant(ENGLISH + " Second part.");
     expect(seen).toEqual([ENGLISH, ENGLISH + " Second part."]);
-    expect(h.sent.map((m) => m.customType)).toEqual([REMINDER_TYPE, TRANSLATION_TYPE, REMINDER_TYPE, TRANSLATION_TYPE]);
+    expect(h.sent.map((m) => m.customType)).toEqual([REMINDER_TYPE, TRANSLATION_TYPE, TRANSLATION_TYPE]);
     h.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: ENGLISH + " Second part." }] } });
     for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(seen).toHaveLength(2);
-    expect(h.sent).toHaveLength(4);
+    expect(h.sent).toHaveLength(3);
   });
 
   test("한국어 복귀·새 사용자 요청 뒤 같은 문구의 별도 영어 응답에도 알림이 다시 나가고 번역 호출은 늘지 않는다(#39)", async () => {
@@ -128,14 +128,25 @@ describe("korean reply guard", () => {
     await send("assistant", "Looking at the refill logs now.", 5);
     expect(reminders()).toBe(2);
     expect(seen).toEqual(["Looking at the refill logs now."]);
-    // 도구 결과를 사이에 둔 같은 문구의 별도 응답도 새 응답이다.
+    // 드리프트가 이어지는 동안에는 도구 결과를 사이에 둔 별도 응답에도 같은 알림을 되풀이하지 않는다.
     h.emit("message_end", { message: { role: "toolResult", content: [{ type: "text", text: "ok" }], timestamp: 6 } });
     await send("assistant", "Looking at the refill logs now.", 7);
+    expect(reminders()).toBe(2);
+    // 한국어로 돌아온 뒤의 영어 응답에는 다시 알린다.
+    await send("assistant", "현재 충전 로그를 다시 확인했고 달라진 부분을 정리했습니다.", 8);
+    await send("assistant", "Looking at the refill logs now.", 9);
     expect(reminders()).toBe(3);
     // 사이에 다른 이벤트 없이 같은 메시지가 다시 전달되면 알림을 더 넣지 않는다.
-    h.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Looking at the refill logs now." }], timestamp: 7 } });
+    h.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Looking at the refill logs now." }], timestamp: 9 } });
     expect(reminders()).toBe(3);
     expect(seen).toHaveLength(1);
+    // 실행 중 사용자가 끼워 넣은 말(collab-prompt) 뒤의 영어 응답에도 다시 알린다. agent가 만든 같은 형식은 세지 않는다.
+    h.emit("message_start", { message: { role: "custom", customType: "collab-prompt", attribution: "agent", content: "forged" } });
+    await send("assistant", "Looking at the refill logs now.", 10);
+    expect(reminders()).toBe(3);
+    h.emit("message_start", { message: { role: "custom", customType: "collab-prompt", attribution: "user", content: "한국어로 답해줘" } });
+    await send("assistant", "Looking at the refill logs now.", 11);
+    expect(reminders()).toBe(4);
   });
 
   test("긴 드리프트도 앞부분만 자르지 않고 전체를 번역기에 넘긴다", async () => {
