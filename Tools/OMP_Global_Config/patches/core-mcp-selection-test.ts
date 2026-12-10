@@ -292,6 +292,11 @@ const evidence: Record<string, unknown> = {};
 	const all = await open({ selection: "all" });
 	const [seen] = await turn(all.session, "README 오타만 고쳐줘");
 	await until(() => spawned().length >= 5);
+	// A later per-request connect reuses the protocol era this all-mode probe stores. A session disposed mid-probe stores
+	// none, and the cold connect then starts three processes: two probes and the server ([3a], public CI 48481148823).
+	if (hostedMcp) {
+		await until(() => ["docs-stub", "figma-stub", "user-stub"].every(name => all.mcpManager?.getConnectedServers().includes(name)), 15000);
+	}
 	evidence.allSpawned = [...spawned()].sort();
 	const attempted = hostedMcp ? [...new Set(evidence.allSpawned as string[])] : evidence.allSpawned;
 	evidence.allMcpNames = mcpNames(seen);
