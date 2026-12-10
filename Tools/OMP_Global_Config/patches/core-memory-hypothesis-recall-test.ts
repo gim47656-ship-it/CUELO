@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
+import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 import { memoryBaselineRevision, readMemoryBaseline } from "./core-memory-baseline.mjs";
 import { settingsLike } from "./core-test-settings";
 import { closeFixtureStores, fixtureStore, loadMnemopiModules } from "./core-test-mnemopi";
@@ -57,8 +57,16 @@ function roundtrip(base: string, recallOnly: boolean): void {
 		const baselineVersion = baseline?.version ?? installedVersion;
 		const crossCore = baselineVersion !== installedVersion;
 		const baselineScope = crossCore ? process.env.CUELO_MEMORY_BASELINE_SCOPE : undefined;
-		copy(scope, fresh);
-		assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
+		// A fork build has no pristine core to revert to. This roundtrip tests the patcher, so it then starts from the
+		// pristine npm packages the harness run provides (CUELO_CI_CORE_PRISTINE is their pi-coding-agent folder).
+		if (forkBuild(join(scope, "pi-coding-agent"))) {
+			const pristine = process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
+			assert.ok(pristine, "CUELO_CI_CORE_PRISTINE must point to the pristine core when the installed core is a fork build");
+			copy(dirname(pristine), fresh);
+		} else {
+			copy(scope, fresh);
+			assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
+		}
 		const paths = [["fresh", fresh]];
 		if (baseline === undefined) {
 			console.log(`SKIP upgrade roundtrip: baseline ${base.slice(0, 8)} is unavailable in this checkout`);

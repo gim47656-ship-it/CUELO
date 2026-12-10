@@ -53,7 +53,7 @@ function check(label: string, ok: boolean, detail: string): void {
 	ok ? passes++ : failures++;
 }
 
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
+import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 if (!existsSync(join(core, "src/edit/index.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${core}`);
 for (const path of corePatchTargetFiles()) {
@@ -63,6 +63,8 @@ for (const path of corePatchTargetFiles()) {
 	mkdirSync(dirname(target), { recursive: true });
 	copyFileSync(original, target);
 }
+// 포크 빌드의 소스는 이미 변경을 담고 있다. package.json 을 함께 두면 패치 도구가 포크 기록을 보고 할 일 없음으로 끝난다.
+if (forkBuild(core)) copyFileSync(join(core, "package.json"), join(fixture, "package.json"));
 mkdirSync(patchHome, { recursive: true });
 const applied = spawnSync("node", [script], {
 	encoding: "utf8",

@@ -14,7 +14,7 @@ const fixture = join(root, "target");
 const home = join(root, "home");
 const baseline = process.env.TODO_DEPENDENCIES_BASELINE === "1";
 const originalHome = homedir();
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
+import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 try {
   mkdirSync(home);
@@ -25,6 +25,8 @@ try {
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(original, dest);
   }
+  // A fork build already carries the changes; with its package.json beside the copy the patcher sees the fork record and does nothing.
+  if (forkBuild(core)) copyFileSync(join(core, "package.json"), join(fixture, "package.json"));
   for (const args of [[], ["--check"], []]) {
     const result = spawnSync("node", [script, ...args], {
       encoding: "utf8",

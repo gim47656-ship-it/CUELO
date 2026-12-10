@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
+import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 // SHA-256 of sqlite-credential-store.ts from the pristine npm packages.
 const pristineHashes: Record<string, string> = {
@@ -167,13 +167,19 @@ await check("Node CLI upgrades 0.10.403 and preserves the pre-encryption patch v
 	try {
 		mkdirSync(home, { recursive: true });
 		mkdirSync(emptyHome);
+		// A fork build cannot be patched or reverted. This case tests the patcher, so it then starts from the pristine npm core
+		// and applies once to reach the patched state the installed core is in otherwise.
+		const fork = forkBuild(core);
+		const origin = fork ? process.env.OMP_CORE_PATCH_BACKUP : core;
+		assert.ok(origin, "OMP_CORE_PATCH_BACKUP must point to the pristine core when the target is a fork build");
 		for (const relative of corePatchTargetFiles()) {
-			const source = join(core, relative);
+			const source = join(origin, relative);
 			if (!existsSync(source)) continue;
 			const dest = join(target, relative);
 			mkdirSync(dirname(dest), { recursive: true });
 			copyFileSync(source, dest);
 		}
+		if (fork) node([], 0);
 		const patched = readFileSync(file, "utf8");
 		node(["--revert"], 0, emptyHome);
 		const pristine = readFileSync(file);

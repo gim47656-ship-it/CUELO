@@ -8,7 +8,7 @@ OMP 하네스는 코딩 에이전트가 요구를 작업으로 나누고, 변경
 
 공개 저장소에는 역할·검수 절차와 런타임 확장, 정책 규칙, core 패치가 포함됩니다. 반면 계정이나 모델 선택 정보를 담는 `config.yml`·`models.yml`, 개인 skills, 작업 기록은 공개하지 않습니다. npm 패키지도 해당 개인 파일과 제공자 API 키, 독립 `omp` CLI를 동봉하지 않습니다. 설치에 필요한 Node/Bun/Git과 기능별 CLI·메모리 모델의 경계는 [설치 안내](installation.md#새-linux-pc에서-먼저-준비할-것)를 따릅니다.
 
-공개 설치기의 `--role` 옵션과 CUELO 모델 역할 화면에서 Maker 후보뿐 아니라 검토·도구·판정 역할도 지정합니다. 역할별 제공자 조건과 설정 방법은 [설치 안내](installation.md#하네스-도구검토판정-역할)를 따르세요. CUELO 패키지의 SDK 패치는 CUELO 런타임에만 적용되며 사용자가 별도로 설치한 `omp` CLI에는 적용되지 않습니다.
+공개 설치기의 `--role` 옵션과 CUELO 모델 역할 화면에서 Maker 후보뿐 아니라 검토·도구·판정 역할도 지정합니다. 역할별 제공자 조건과 설정 방법은 [설치 안내](installation.md#하네스-도구검토판정-역할)를 따르세요. CUELO 패키지의 SDK 패치는 CUELO 런타임에만 적용되며 사용자가 별도로 설치한 `omp` CLI에는 적용되지 않습니다. 0.10.473부터 CUELO는 이 패치를 담아 미리 빌드한 SDK 패키지 여섯 개를 [oh-my-pi-cuelo 릴리스](https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases)에서 받고, 실행 준비 때 그 커밋과 파일 요약값이 `package.json`의 `cueloBuild.coreFork`와 같은지 확인합니다. 그래서 설치에는 GitHub 릴리스 주소 접속이 필요합니다.
 
 WSL 프로젝트에 기존 Windows 소스 사본이 명시적으로 연결되어 있으면, 작업을 마무리할 때 검증·게시한 커밋을 Windows 사본에도 반영합니다. 이는 한 대화의 임시 선택이 아니라 [전역 규칙](../Tools/OMP_Global_Config/agent/RULES.md)의 공통 세션 정책입니다. Main은 `git_finalize` 뒤 설치된 `tools/git-finalizer/sync-checkout.ts`를 `--source`, `--target`, `--revision`으로 호출합니다. WSL 저장소에서 `git_finalize`가 성공하면 결과 끝에 원본 경로와 커밋을 채운 이 명령이 함께 나오며 `--target` 자리에는 대응하는 Windows 사본의 `/mnt` 경로를 넣습니다. 같은 origin·branch의 깨끗한 사본만 정확한 커밋으로 fast-forward하며 미커밋 수정·미추적 파일·갈라진 이력은 보존하고 알립니다. UNC로 WSL 폴더를 여는 것만으로 Windows 사본을 갱신했다고 보고하지 않습니다. 실시간·양방향 감시나 새 사본 생성은 하지 않으며 설치된 프로필·인증 DB·세션·실행 산출물·독립 CLI도 복사하지 않습니다. WSL 단일 CUELO의 실행본·활성 프로필 배포는 별도 지원 절차를 따릅니다.
 

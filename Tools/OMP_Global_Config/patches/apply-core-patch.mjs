@@ -33245,6 +33245,16 @@ function resolveEdit(entry, target, preflightText = new Map()) {
 	return { ...entry, path: join(target, entry.file), status: "ambiguous" };
 }
 
+/** 대상이 포크 빌드면 그 커밋(앞 12자)을, 아니면 undefined 를 돌려준다. package.json 을 읽지 못하면 포크로 보지 않는다. */
+export function forkBuild(target) {
+	try {
+		const commit = JSON.parse(readFileSync(join(target, "package.json"), "utf8")).cueloFork?.commit;
+		return typeof commit === "string" && commit ? commit.slice(0, 12) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 // 직접 실행일 때만 대상을 찾고 파일을 건드린다. import 는 부작용이 없어야 한다:
 // 2026-09-12 실장애 - 테스트가 이 파일을 import 하는 순간 최상위에서 전역 설치 탐색과
 // 적용이 그대로 돌아 실제 설치·백업이 바뀌었고, process.exit 로 시험 프로세스까지 끝났다.
@@ -33269,6 +33279,19 @@ function main() {
 	// 종료 코드: 0 정상, 1 적용 필요 또는 앵커 상실, 2 CUELO 미설치.
 	// process.exit() 는 파이프로 아직 나가지 않은 출력을 버린다(spawnSync 로 읽은 --check 에서
 	// 마지막 APPLIED 줄이 100회 중 3회 빠졌다). 종료 코드만 정하고 돌아가 출력이 다 나간 뒤 끝낸다.
+	// 포크 빌드(oh-my-pi-cuelo 의 scripts/cuelo-pack.ts 가 package.json 에 cueloFork 를 남긴다)는 이 패치가 넣던 변경을
+	// 소스에 이미 담고 있고 dist 는 그 소스에서 새로 빌드돼 앵커가 없다. 적용·확인은 할 일 없음으로 끝내고, 되돌릴
+	// 순정본은 없으므로 복원은 실패로 알린다. 판정은 package.json 만 보므로 아래 소스 표식 검사보다 먼저 한다.
+	const fork = TARGET ? forkBuild(TARGET) : undefined;
+	if (fork) {
+		if (mode === "revert") {
+			console.error(`FORK  대상은 포크 빌드(${fork})라 되돌릴 순정본이 없다: ${TARGET}`);
+			process.exitCode = 1;
+			return;
+		}
+		console.log(`FORK  대상은 포크 빌드(${fork})다. 패치할 것이 없다: ${TARGET}`);
+		return;
+	}
 	if (!TARGET || !existsSync(join(TARGET, "src/registry/agent-registry.ts"))) {
 		console.error(`NOTFOUND  CUELO 전역 설치를 찾지 못했다: ${TARGET ?? "npm root -g 실패"}`);
 		console.error("          CUELO를 설치한 뒤 다시 실행하거나, OMP_CORE_PATCH_TARGET 로 경로를 지정한다.");

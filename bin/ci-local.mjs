@@ -181,8 +181,8 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal, 
 
 async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   await run(["bash", "-ec", "command -v bash; command -v pwsh"], harness, env, signal);
-  const { dependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const version = dependencies[corePackage];
+  // The dependency may be a fork tarball URL (cueloBuild.coreFork); the npm core it is built on is coreVersion.
+  const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).cueloBuild.coreVersion;
   const explicitDir = coreDir && resolve(root, coreDir);
   const cache = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "cuelo-ci-local");
   const scratch = makeCoreRunDir(explicitDir || join(cache, "runs"));
