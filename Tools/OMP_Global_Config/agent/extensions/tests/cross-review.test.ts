@@ -4123,10 +4123,13 @@ describe("required reviewer through the real cross_review tool", () => {
   type Failure = { status: number; message: string };
   const QUOTA: Failure = { status: 429, message: "You exceeded your current quota. RESOURCE_EXHAUSTED" };
   let failing: Record<string, Failure> = {};
+  let malformed = false;
+  let lastSystem = "";
 
   beforeAll(async () => {
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
       const body = await request.json() as { model: string; messages: { role: string; content: string }[] };
+      lastSystem = body.messages.filter((m) => m.role === "system" || m.role === "developer").map((m) => m.content).join("\n");
       lastUserPrompt = body.messages.find((message) => message.role === "user")?.content;
       const provider = new URL(request.url).pathname.split("/")[1] ?? "";
       hits.push(`${provider}/${body.model}`);
@@ -4138,7 +4141,7 @@ describe("required reviewer through the real cross_review tool", () => {
       }
       const base = { id: "fake", object: "chat.completion.chunk", created: 0, model: body.model };
       const chunks = [
-        { ...base, choices: [{ index: 0, delta: { role: "assistant", content: '{"findings":[],"summary":"clean"}' }, finish_reason: null }] },
+        { ...base, choices: [{ index: 0, delta: { role: "assistant", content: malformed ? '{"findings":[{"claim":"example","severity":"advisory"}]}' : '{"findings":[],"summary":"clean"}' }, finish_reason: null }] },
         { ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
       ];
       return new Response(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
@@ -4147,13 +4150,57 @@ describe("required reviewer through the real cross_review tool", () => {
     registry = new ModelRegistry(await AuthStorage.create(join(modelRoot, "agent.db")), join(modelRoot, "models.yml"));
     const catalog = (id: string) => ({ id, name: id, reasoning: false, input: ["text"] as ("text" | "image")[], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 8192 });
     const provider = (name: string, ids: string[]) => registry.registerProvider(name, { baseUrl: `http://127.0.0.1:${server.port}/${name}/v1`, apiKey: "local", api: "openai-completions", models: ids.map(catalog) });
-    provider("anthropic", ["claude-opus-5-5", "claude-sonnet-5-5"]);
-    provider("openai-codex", ["gpt-6-astra", "gpt-6.1-terra"]);
+    provider("anthropic", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"]);
+    provider("openai-codex", ["gpt-6-astra", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6.2-sol"]);
     provider("hive", ["deepseek-ai/deepseek-v4.1-flash-1017"]);
   });
   afterAll(() => {
     server.stop(true);
     rmSync(modelRoot, { recursive: true, force: true });
+  });
+
+  test.each(["format", "repeated format", "anthropic", "openai", "quota", "policy", "wrong backup"] as const)("review recovery: %s", async scenario => {
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
+    const oai = scenario === "openai";
+    const primary = oai ? "openai-codex/gpt-6.3-astra" : "anthropic/claude-fable-5-2";
+    const backup = oai ? "openai-codex/gpt-6.2-sol" : OPUS;
+    const roles = { crossReviewOpenAI: "openai-codex/gpt-6.3-astra", crossReviewAnthropic: "anthropic/claude-fable-5-2",
+      crossReviewOpenAIFallback: "openai-codex/gpt-6.2-sol", crossReviewAnthropicFallback: scenario === "wrong backup" ? SONNET : OPUS };
+    const saved = [process.env.OMP_CROSS_REVIEW_LEDGER, process.env.OMP_CROSS_REVIEW_DIR];
+    process.env.OMP_CROSS_REVIEW_LEDGER = env.ledger;
+    process.env.OMP_CROSS_REVIEW_DIR = env.snapshots;
+    try {
+      await withActiveSettings(Settings.isolated({ modelRoles: roles }), async () => {
+        const model = registry.find(oai ? "anthropic" : "openai-codex", oai ? "claude-sonnet-5-5" : "gpt-6-astra");
+        const ctx = { cwd: env.work, agent: { kind: "main" }, model, modelRegistry: registry,
+          models: createExtensionModelQuery(registry, findScopedSettings(env.work), () => model),
+          sessionManager: SessionManager.inMemory(env.work) } as never;
+        hits.length = 0;
+        malformed = scenario.endsWith("format");
+        failing = malformed ? {} : { [primary.split("/")[0]!]: scenario === "quota" ? QUOTA : { status: 503, message: scenario === "policy" ? "safety policy refusal" : "Service unavailable" } };
+        const first = await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Protect user files", authors: [oai ? SONNET : ASTRA] }, ctx, signal) as Awaited<ReturnType<typeof runReview>>;
+        expect(first.passable).toBe(false);
+        expect(first.reviewers[0]?.model).toBe(primary);
+        expect(lastSystem).not.toContain("Correct the format");
+        failing = {};
+        hits.length = 0;
+        malformed = scenario === "repeated format";
+        const retry = await executeCrossReview({ action: "review", previousReviewId: first.reviewId }, ctx, signal) as Awaited<ReturnType<typeof runReview>>;
+        const switched = oai || scenario === "anthropic";
+        expect(hits).toEqual([switched ? backup : primary]);
+        if (switched) expect(retry.parts?.[0]).toMatchObject({ model: backup, fallback: { model: primary, kind: "outage" } });
+        expect(lastSystem.includes("Correct the format")).toBe(scenario.endsWith("format"));
+        expect(retry.passable).toBe(!malformed);
+        if (malformed) expect(retry.action).toBe("HOLD");
+      });
+    } finally {
+      failing = {};
+      malformed = false;
+      for (const [i, key] of ["OMP_CROSS_REVIEW_LEDGER", "OMP_CROSS_REVIEW_DIR"].entries()) {
+        if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i];
+      }
+    }
   });
 
   test.each(["unchanged", "changed request", "changed slot", "invalid slot"] as const)(

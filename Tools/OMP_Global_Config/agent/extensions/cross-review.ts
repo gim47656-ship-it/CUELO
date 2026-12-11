@@ -35,7 +35,7 @@ import {
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
-import { beforeModelAbort } from "./lib/model-routes";
+import { beforeModelAbort, directFallbackModel } from "./lib/model-routes";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";
 
@@ -134,6 +134,13 @@ async function callReviewer(
   return { model: name, text, ...(completionUsage ? { usage: completionUsage } : {}), ...(attemptId ? { attemptId } : {}), ...(effort !== undefined ? { effort } : {}) };
 }
 
+const FORMAT_RETRY = REVIEW_SYSTEM + " The previous reply was not usable JSON. Correct the format: return exactly one JSON object with a findings array. Each finding needs a nonempty claim and severity blocker, major or minor (never advisory). Preserve real blockers, all requested verdicts and the original review criteria. Do not use markdown.";
+
+const OUTAGE_ROUTES = {
+  anthropic: ["anthropic/claude-fable-5-2", "anthropic/claude-opus-5-5"],
+  openai: ["openai-codex/gpt-6.3-astra", "openai-codex/gpt-6.2-sol"],
+} as const;
+
 async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<ReviewDeps> {
   const path = ledgerPath();
   const ledger = createRoutingLedger(path);
@@ -149,10 +156,18 @@ async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<R
     prepareReviewer: async (family, picked) => {
       const { selector, model } = await resolveReviewer(family, ctx);
       const effort = reviewerEffort(model, picked);
+      const name = model.provider + "/" + model.id;
+      const [primary, approved] = OUTAGE_ROUTES[family];
+      const alternate = name === primary && selector === primary
+        ? await directFallbackModel(ctx, SLOT[family] + "Fallback").catch(() => undefined) : undefined;
+      const backup = alternate && alternate.provider + "/" + alternate.id === approved ? alternate : undefined;
       return {
-        model: `${model.provider}/${model.id}`, effort,
-        fingerprint: createHash("sha256").update(JSON.stringify([selector, model, effort])).digest("hex"),
-        complete: (prompt, attempt) => callReviewer(family, prompt, ctx, attempt, model, effort),
+        model: name, effort,
+        fingerprint: createHash("sha256").update(JSON.stringify([selector, model, effort, backup, FORMAT_RETRY])).digest("hex"),
+        complete: (prompt, attempt, _deadline, correctFormat) => callReviewer(family, prompt, ctx, attempt, model, effort,
+          correctFormat ? { system: FORMAT_RETRY } : undefined),
+        ...(backup ? { backup: { model: approved, complete: (prompt: string, attempt: AbortSignal) =>
+          callReviewer(family, prompt, ctx, attempt, backup, reviewerEffort(backup, picked)) } } : {}),
       };
     },
   };
