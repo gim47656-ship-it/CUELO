@@ -185,11 +185,14 @@ export function registerMakerRouting(deps: RoutingDeps) {
   // 검사를 통과했지만 spawn 결과를 아직 받지 못한 task 호출의 실행 초안(toolCallId → 그 호출 tasks[]의 itemIndex별 초안).
   // Spawn consumes its own drafts; a call ending without a spawn releases only its own reservation.
   const reservations = new Map<string, { itemIndex: number; key: string; draft: DispatchDraft }[]>();
+  // 승인된 호출에서 :auto로 바꾸며 버린 명시 강도('name' model:high). spawn 알림이 한 번 읽어 Main에게 정상 동작임을 알린다.
+  const droppedEfforts = new Map<string, string[]>();
   let generation = 0;
   let contractLock: DispatchContractLock | undefined;
   const reset = () => {
     generation++;
     reservations.clear();
+    droppedEfforts.clear();
     contractLock = undefined;
   };
   const releaseContractLock = () => {
@@ -223,6 +226,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
     });
     const drafts: [number, DispatchDraft][] = [];
     const ready: { itemIndex: number; item: Record<string, unknown>; contract: DispatchContract }[] = [];
+    const dropped: string[] = [];
     for (const [itemIndex, item] of tasks.entries()) {
       const requested = typeof item.model === "string" ? item.model : "";
       const task = readSpawnBrief(item) ?? "";
@@ -285,6 +289,10 @@ export function registerMakerRouting(deps: RoutingDeps) {
       }
       const canonicalModel = `${selected.model}:auto`;
       if (requested !== canonicalModel || item.effort !== undefined) {
+        const suffix = cut > 0 ? requested.slice(cut + 1) : "";
+        if (/^(?:off|minimal|low|medium|high|xhigh|max)$/.test(suffix) || item.effort !== undefined) {
+          dropped.push(`'${clipped(name, 40)}' ${suffix || String(item.effort)}`);
+        }
         const { effort: _effort, ...normalized } = item;
         normalizedItems.set(itemIndex, { ...normalized, model: canonicalModel });
       }
@@ -347,6 +355,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
       };
     }
     if (callId && drafts.length > 0) reservations.set(callId, drafts.map(([itemIndex, draft]) => ({ itemIndex, key: briefKey(draft.name, contracts[itemIndex]!), draft })));
+    if (callId && dropped.length > 0) droppedEfforts.set(callId, dropped);
     const canonicalInput = normalizedItems.size === 0 ? input : Array.isArray(input.tasks)
       ? { ...input, tasks: tasks.map((item, index) => normalizedItems.get(index) ?? item) }
       : normalizedItems.get(0)!;
@@ -361,6 +370,14 @@ export function registerMakerRouting(deps: RoutingDeps) {
    */
   function releaseCall(callId: string): void {
     reservations.delete(callId);
+    droppedEfforts.delete(callId);
+  }
+
+  /** 그 호출이 :auto로 바꾸며 버린 명시 강도. 한 번 읽으면 지운다. */
+  function takeDroppedEfforts(callId: string): string[] {
+    const list = droppedEfforts.get(callId) ?? [];
+    droppedEfforts.delete(callId);
+    return list;
   }
 
   /**
@@ -419,5 +436,5 @@ export function registerMakerRouting(deps: RoutingDeps) {
     return dispatched;
   }
 
-  return { beforeTask, releaseCall, noteSpawned, reset, releaseContractLock };
+  return { beforeTask, releaseCall, noteSpawned, takeDroppedEfforts, reset, releaseContractLock };
 }

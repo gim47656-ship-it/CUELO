@@ -158,6 +158,7 @@ function fixture() {
 	return { root, put, start, collect, run, report, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+// Three full pipeline runs: 15 s timed out on a loaded laptop during git_integrate (2026-12-11), 36 s alone with scale 8.
 test("partial and full verification emit different next actions and never overwrite a report", async () => {
 	const f = fixture();
 	try {
@@ -179,7 +180,7 @@ test("partial and full verification emit different next actions and never overwr
 		expect(full.report).toMatchObject({ verdict: "full-pass", scope: "full", state: "PASS", nextCommand: null });
 		expect(full.stdout).toMatch(/STATE PASS: all four stages passed\nNEXT none\n$/);
 	} finally { f.close(); }
-}, 15_000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE) || 1));
+}, 60_000 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE) || 1));
 
 test("SIGINT writes finished stages and retries only failed or unfinished selections", async () => {
 	const f = fixture();

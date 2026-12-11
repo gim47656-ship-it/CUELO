@@ -525,6 +525,24 @@ describe("jev-runtime pre-dispatch", () => {
     expect(spawnNotes().at(-1)).not.toContain("보류(held)");
   });
 
+  test("명시 강도가 :auto로 바뀐 발주는 spawn 알림에 정상 동작이라 다시 내지 말라고 적는다", async () => {
+    const harness = createHarness();
+    const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
+      .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
+    await harness.emit("tool_call", taskCall("call-pin", GUARDED_TASK, { name: "Pin", model: "test/local:high" }));
+    await harness.emit("tool_result", {
+      ...taskCall("call-pin", GUARDED_TASK, { name: "Pin", model: "test/local:auto" }),
+      type: "tool_result", content: [{ type: "text", text: "spawned" }], isError: false,
+      details: { async: { jobId: "job-agent-pin" }, progress: [{ index: 0, id: "agent-pin", status: "running" }] },
+    });
+    expect(spawnNotes().at(-1)).toContain("요청한 강도('Pin' high)는 설계대로 :auto로 바뀌어 발주됐다");
+    const plain = createHarness();
+    await spawnAndSettle(plain, "Plain", "call-plain", "agent-plain");
+    const plainNote = plain.sent.map((entry) => String(entry.message.content)).filter((text) => text.startsWith("[JevRuntime:spawn-identity]")).at(-1);
+    expect(plainNote).toContain("Plain agentId=agent-plain");
+    expect(plainNote).not.toContain("요청한 강도");
+  });
+
   test("고가 Maker 발주 경고는 1MiB 밖으로 밀린 이 session의 앞선 발주까지 세고 다른 session·일반 모델은 뺀다", async () => {
     const opus = "anthropic/claude-opus-5-5";
     const harness = createHarness({ settings: { modelRoles: { implSonnet: "test/local:auto", implOpus: `${opus}:auto` } } });

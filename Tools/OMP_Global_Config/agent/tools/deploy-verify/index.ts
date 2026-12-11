@@ -306,17 +306,18 @@ const factory: CustomToolFactory = (pi) => ({
   description:
     "Read-only verification that a CUELO deploy (native Linux, via linux/update.sh) finished: (1) newest ~/.omp/wsl-update/*.log has `READY <revision>` matching the given revision (prefix ok), "
     + "(2) `linux/launch.sh status` reports matched:true, (3) `node ~/cuelo-run/install.mjs health` shows every line OK (one web service, 1/1), "
-    + "(4) GET /api/models?cwd=<cwd> `roles` equal `modelRoles` in ~/.omp/agent/config.yml (cwd required; without it the route answers 403). "
+    + "(4) GET /api/models?cwd=<cwd> `roles` equal `modelRoles` in ~/.omp/agent/config.yml (cwd defaults to the session cwd; the route answers 403 for a cwd it does not accept). "
     + "Returns JSON per section plus a one-line verdict; each section reports its own failure. "
     + "Never starts, stops, restarts, rolls back or deploys anything: the launcher is only ever called in status mode.",
   parameters: pi.zod.object({
     revision: pi.zod.string().describe("Deployed revision to expect: full or prefix (>=7 hex) commit SHA"),
-    cwd: pi.zod.string().optional().describe("A session cwd the CUELO server accepts (required for the roles check; e.g. ~/src/CUELO-private)"),
+    cwd: pi.zod.string().optional().describe("A session cwd the CUELO server accepts for the roles check; defaults to this session's cwd"),
   }),
 
   async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
     const exec: Exec = (command, args, options) => pi.exec(command, args, { ...options, signal });
-    const result = await runDeployVerify(params as DeployVerifyParams, defaultDeps(exec));
+    const given = params as DeployVerifyParams;
+    const result = await runDeployVerify({ ...given, cwd: given.cwd?.trim() || pi.cwd }, defaultDeps(exec));
     return { content: [{ type: "text", text: formatVerifyResult(result) }], details: result };
   },
 });

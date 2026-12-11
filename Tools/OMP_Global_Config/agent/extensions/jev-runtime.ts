@@ -1654,6 +1654,11 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         const startedIndexes = new Set(started.map((task) => task.index));
         for (const task of spawned) if (!startedIndexes.has(task.index)) ids.set(task.index, { agentId: "", jobId: "" });
         const dispatched = routing.noteSpawned(event.input, sessionId, event.toolCallId, ids);
+        // 2026-12-11 벤치: 조용히 :auto로 바뀐 :high를 Main이 오류로 보고 같은 Maker를 최대 5번 다시 냈다.
+        const droppedEfforts = routing.takeDroppedEfforts(event.toolCallId);
+        const effortNote = droppedEfforts.length > 0
+          ? ` 요청한 강도(${droppedEfforts.join("; ")})는 설계대로 :auto로 바뀌어 발주됐다(강도는 판별기가 고른다). 오류가 아니니 같은 일을 다시 발주하지 않는다.`
+          : "";
         const identities: string[] = [];
         const live: SpawnedTaskMeta[] = [];
         for (const task of started) {
@@ -1697,7 +1702,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             "spawn-identity",
             renderAdvisory(
               "spawn-identity",
-              `발주 identity(agentId·jobId는 이름과 다를 때만 표기): ${identities.join("; ")}. routing_verdict에는 이 attemptId를 쓴다.${heldNote}${expensiveNote}`,
+              `발주 identity(agentId·jobId는 이름과 다를 때만 표기): ${identities.join("; ")}. routing_verdict에는 이 attemptId를 쓴다.${effortNote}${heldNote}${expensiveNote}`,
             ),
           );
         }

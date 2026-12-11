@@ -38,6 +38,16 @@ describe("task candidate and reservation admission", () => {
     expect(await h.beforeTask(item("Unknown", "other.ts", "HARD_UNKNOWN_SOL"), "unknown")).toMatchObject({ block: true });
   });
 
+  test("an explicit effort dropped for :auto is reported once for the spawn notice; role selectors are not", async () => {
+    const h = harness();
+    await h.beforeTask({ tasks: [item("Pinned", "p.ts", `${sonnet}:high`), item("Role", "r.ts", "@implSonnet")] }, "pinned");
+    expect(h.routing.takeDroppedEfforts("pinned")).toEqual(["'Pinned' high"]);
+    expect(h.routing.takeDroppedEfforts("pinned")).toEqual([]);
+    await h.beforeTask({ ...item("Field", "f.ts"), effort: "xhigh" }, "field");
+    h.routing.releaseCall("field");
+    expect(h.routing.takeDroppedEfforts("field")).toEqual([]);
+  });
+
   test("same checkout directory collisions reserve atomically across concurrent calls; isolated work is separate", async () => {
     const h = harness();
     const left = item("Left", "src/");
