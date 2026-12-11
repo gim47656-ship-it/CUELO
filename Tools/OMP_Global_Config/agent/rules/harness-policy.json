@@ -591,14 +591,14 @@
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
         "explorerAndLight": "NORMAL_SONNET",
-        "medium": "NORMAL_OPUS",
-        "heavy": "HARD_CODE_SOL-or-NORMAL_SOL",
-        "redesign": "HARD_CODE_OPUS",
+        "medium": "NORMAL_SOL",
+        "heavy": "HARD_ASTRA",
+        "redesign": "HARD_ASTRA",
         "largeVisualUi": "NORMAL_OPUS-or-HARD_UI_OPUS"
       },
       "verifier": {
         "when": "only-for-high-risk-work-a-HIGH_RISK-yes-brief-or-edited-code-matching-routing.high-risk.materialRiskDefinition.codeNatureTriggers-or-trust-boundary-external-side-effect-or-compatibility-break-or-when-a-critical-acceptance-condition-has-no-execution-evidence-never-by-change-size-or-by-default",
-        "family": "opposite-to-the-author-family-a-verifier-for-an-author-on-a-sonnet-opus-or-light-tier-profile-is-NORMAL_ASTRA-and-for-an-author-on-a-sol-or-astra-profile-is-NORMAL_OPUS",
+        "family": "opposite-to-the-author-family-a-verifier-for-an-author-on-an-anthropic-profile-is-NORMAL_ASTRA-and-for-an-author-on-a-sol-or-astra-profile-is-NORMAL_FABLE",
         "role": "additive-read-only-maker-with-its-own-verification-report-file-in-OWNED_PATHS-runs-the-declared-acceptance-checks-on-the-frozen-revision-and-reports-findings",
         "recordOwner": "the-authoring-maker-still-owns-the-required-cross_review-record-main-resolves-and-finalizes"
       },

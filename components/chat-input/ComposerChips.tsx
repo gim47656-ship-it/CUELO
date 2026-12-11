@@ -481,6 +481,48 @@ export function FastChip({ fastMode, fastModeBusy, isStreaming, modelSwitching, 
               );
 }
 
+/**
+ * Super-mode toggle: the user's own opt-in for the next ordinary request only. Local to this composer,
+ * never saved; sending that request clears it. It grants no permission.
+ */
+export function SuperModeChip({ superMode, onToggle }: { superMode: boolean; onToggle: () => void }) {
+  const { t } = useI18n();
+  const label = superMode ? t("chat.superModeOn") : t("chat.superModeOff");
+  return (
+    <button
+      type="button"
+      className={`composer-chip${superMode ? " is-active" : ""}`}
+      onClick={onToggle}
+      aria-pressed={superMode}
+      title={label}
+      style={{
+        display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+        flexShrink: 0,
+        padding: "8px 10px",
+        height: 32,
+        cursor: "pointer",
+        fontSize: 12,
+        fontWeight: superMode ? 600 : 400,
+      }}
+    >
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill={superMode ? "var(--accent)" : "none"}
+        stroke={superMode ? "var(--accent)" : "currentColor"}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+      </svg>
+      <span style={{ whiteSpace: "nowrap" }}>{t("chat.superMode")}</span>
+    </button>
+  );
+}
+
 /** Steer and follow-up buttons that queue the typed message while a run is busy. */
 export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreamingMessage, isExtractingDocument }: {
   onSteer?: QueuedSend;

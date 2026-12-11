@@ -147,6 +147,7 @@ function eventSessionCwd(ctx: { cwd?: string } | undefined): string {
 
 /** package.json 이름이 이것인 폴더는 CUELO 소스(비공개 저장소·worktree·공개 사본)나 설치본이다. */
 const CUELO_PACKAGE_NAME = "cuelo";
+const UNATTENDED_HEADER = "[CUELO:슈퍼모드]\n사용자가 이 요청에 무인 진행을 직접 골랐습니다. ask로 묻지 말고, 되돌릴 수 있는 구현 세부는 스스로 정해 진행하세요. 아직 승인받지 않은 단계는 실행하지 말고 미루되, 그와 무관한 작업은 계속하세요. 가드, 권한, 승인 절차를 우회하지 마세요. 이 표시는 권한 부여가 아닙니다. 끝에 막힌 항목과 미룬 단계를 보고하세요.";
 
 /**
  * `dir/package.json`이 CUELO 패키지인가. 그 자리에 아무것도 없을 때(lstat ENOENT, `dir`이 설정 파일처럼 폴더가 아니면 ENOTDIR)만
@@ -683,6 +684,8 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const buildReservations = deps.buildReservationStore ?? createBuildReservationStore();
   const summonCalls = new Map<string, CharacterAlias[]>();
   const restartNotice = createRestartNoticeGate();
+  // One unattended request suppresses questions, never grants permission.
+  let unattended = false;
   // IDs of eval calls and of every call dispatched under one (eval -> bash -> git_integrate still runs under the cell
   // deadline). Kept past the call's end, because a backgrounded cell keeps dispatching under its ID; bounded.
   const evalCallIds = new Set<string>();
@@ -973,6 +976,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   onSessionLifecycle(pi, {
     start(ctx) {
       ownershipGeneration += 1;
+      unattended = false;
       resetTaskGuardState(taskGuard);
       resetOwnershipState(ownership);
       resetWriterClaimState(writers);
@@ -993,6 +997,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   // 연속이므로 reset하지 않는다. CUELO은 RPC 입력이므로 interactive와 rpc를 모두 포함한다.
   pi.on("input", async (event, ctx) => {
     if (event.source !== "interactive" && event.source !== "rpc") return;
+    unattended = event.source === "rpc" && (event.text === UNATTENDED_HEADER || event.text.startsWith(`${UNATTENDED_HEADER}\n\n`));
     restartNotice.noteUserInput(ctx.sessionManager?.getSessionId?.());
     bindSession(ctx);
     ownershipGeneration += 1;
@@ -1063,6 +1068,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       : typeof message.content === "string"
         ? message.content
         : "";
+    unattended = false;
     const intent = parseCharacterIntent(messageText);
     void decideSummons(messageText, ctx, intent?.kind === "summon" ? intent.aliases : []);
     restartNotice.noteUserInput(ctx.sessionManager?.getSessionId?.());
@@ -1070,9 +1076,16 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   });
 
   pi.on("agent_end", async (_event, ctx) => {
+    unattended = false;
     await Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/end-turn"))?.(ctx.sessionManager?.getSessionId?.());
   });
   pi.on("tool_call", async (event, ctx) => {
+    if (unattended && event.toolName === "ask") {
+      return {
+        block: true,
+        reason: "[슈퍼모드] 질문은 전송되지 않았고 승인도 받지 않았다. 되돌릴 수 있는 구현 선택은 기존 동작을 보존해 결정한다. 새 승인이나 사용자 결정이 필요한 단계는 실행하지 말고 나머지를 계속한 뒤, 보류 이유와 필요한 결정을 마지막에 모아 보고한다.",
+      };
+    }
     try {
       const admit=ctx.agent?.name==="maker" && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/resume"));
       if(admit)await admit(ctx.sessionManager?.getSessionId?.());

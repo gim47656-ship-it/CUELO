@@ -12,13 +12,14 @@ import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
+const PROFILES = "Profiles: light and explorer NORMAL_SONNET; medium NORMAL_SOL; heavy and redesign HARD_ASTRA; large visual UI NORMAL_OPUS / HARD_UI_OPUS. Independent verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors.";
 const SWARM_BODY = `Parallelize only independent slices.
-Profiles: light and explorer NORMAL_SONNET; medium NORMAL_OPUS; heavy HARD_CODE_SOL / NORMAL_SOL; redesign HARD_CODE_OPUS; large visual UI NORMAL_OPUS / HARD_UI_OPUS.
+${PROFILES}
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.
 Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
 type Level = "off" | "small" | "strict";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
-const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence.";
+const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence." + " " + PROFILES;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };

@@ -18,9 +18,9 @@ import { createPreflightCheck } from "../lib/preflight-check";
 import { helperAttemptRecorder } from "../lib/helper-usage";
 import { callModel, ROLE_PRIMARY } from "../skim";
 
-// The 19.4.0 guard reports both attempts. The 19.4.2 through 19.4.11 guards add the cut attempt's spend to the continuation.
+// The 19.4.0 guard reports both attempts. The 19.4.2 through 19.5.1 guards add the cut attempt's spend to the continuation.
 const { version: piAiVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.resolve("@oh-my-pi/pi-ai")), "utf8"));
-assert.ok(["19.4.0", "19.4.2", "19.4.3", "19.4.4", "19.4.6", "19.4.8", "19.4.9", "19.4.11"].includes(piAiVersion), `Set the expected helper usage contract for pi-ai ${piAiVersion}`);
+assert.ok(["19.4.0", "19.4.2", "19.4.3", "19.4.4", "19.4.6", "19.4.8", "19.4.9", "19.4.11", "19.5.1"].includes(piAiVersion), `Set the expected helper usage contract for pi-ai ${piAiVersion}`);
 const legacyAttempts = piAiVersion === "19.4.0";
 const SOURCE = "helper-usage-test";
 const API = "helper-usage-fake-api";

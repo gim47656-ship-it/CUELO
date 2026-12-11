@@ -502,7 +502,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect((await main.call("edit"))?.block).toBe(true);
     const note = main.start() ?? "";
     expect(note.length).toBeLessThan(1500);
-    for (const term of ["STRICT", "ordered steps", "NORMAL_SONNET", "NORMAL_OPUS", "HARD_CODE_SOL", "NORMAL_SOL", "HARD_CODE_OPUS", "HARD_UI_OPUS", "authoring Maker"]) {
+    for (const term of ["STRICT", "ordered steps", "NORMAL_SONNET", "NORMAL_OPUS", "medium NORMAL_SOL", "heavy and redesign HARD_ASTRA", "NORMAL_FABLE for OpenAI authors", "NORMAL_ASTRA for Anthropic authors", "HARD_UI_OPUS", "authoring Maker"]) {
       expect(note).toContain(term);
     }
     expect(harness(dir, manager, true).start()).toBeUndefined();
@@ -514,7 +514,10 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect(await main.call("edit")).toBeUndefined();
     process.env.OMP_THIN_MAIN = "1";
     const legacy = await SessionManager.open(join(dir, "legacy.jsonl"), dir, undefined, { initialCwd: dir });
-    expect(harness(dir, legacy).start()).toBe("Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence.");
+    const small = harness(dir, legacy).start() ?? "";
+    expect(small).toContain("do ordinary single tasks yourself");
+    expect(small).not.toContain("coordinate only");
+    expect(small.slice(small.indexOf("Profiles:"))).toBe(note.slice(note.indexOf("Profiles:"), note.indexOf("\nFor a gate")));
   } finally {
     if (prior === undefined) delete process.env.OMP_THIN_MAIN;
     else process.env.OMP_THIN_MAIN = prior;

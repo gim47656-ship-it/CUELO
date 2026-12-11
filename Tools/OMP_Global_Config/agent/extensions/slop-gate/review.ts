@@ -18,7 +18,7 @@ import { extractVisible, type Extracted, type ScanLead } from "./extract";
  * judge (SlopDeps.judge) as a schema-enforced structured answer. If agy is unavailable or its verdict does not validate, the
  * existing required reviewer below decides that request, as before.
  * The required reviewer is chosen by author family (2026-11-19 user decision: Opus never judges its own text): any Anthropic
- * author → crossReviewOpenAI (Astra); otherwise crossReviewAnthropic (Opus).
+ * author → crossReviewOpenAI (Astra); otherwise crossReviewAnthropic (Fable).
  * Existing R-OAI-n, R-GGL-n and R-ADV-n findings remain resolvable. Scanner leads still aren't verdicts.
  * git이 추적하는 파일은 HEAD 대비 바뀐 글만 보낸다(delta.ts). finding이 없으면 같은 호출에서 sha256 통과를 기록하고, 있으면
  * 고친 뒤 다시 심사하거나 resolve로 반박한다.

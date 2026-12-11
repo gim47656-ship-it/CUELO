@@ -78,7 +78,7 @@ beforeAll(async () => {
   // Fable 5.2's real ladder starts at medium; the fixture carries it so the request options are exercised end to end.
   const fable = { ...catalog("claude-fable-5-2"), reasoning: true, compat: { thinkingFormat: "openai" as const },
     thinking: { mode: "effort" as const, efforts: ["medium", "high", "xhigh"] as const } };
-  const astra = { ...catalog("gpt-6.2-astra"), reasoning: true, compat: { supportsReasoningEffort: true }, thinking: { mode: "effort" as const, efforts: ["low", "medium", "high"] as const } };
+  const astra = { ...catalog("gpt-6.3-astra"), reasoning: true, compat: { supportsReasoningEffort: true }, thinking: { mode: "effort" as const, efforts: ["low", "medium", "high"] as const } };
   const provider = (name: string, models: Array<string | typeof fable | typeof astra>) => registry.registerProvider(name, {
     baseUrl: `http://127.0.0.1:${server.port}/${name}/v1`, apiKey: "local", api: "openai-completions", models: models.map((m) => typeof m === "string" ? catalog(m) : m) as never,
   });
@@ -149,7 +149,7 @@ async function mainSession(restored: string[] = [], mainModel = "openai-codex/gp
 
 const FABLE = "anthropic/claude-fable-5-2";
 const FABLE_ID = "claude-fable-5-2";
-const ASTRA = "openai-codex/gpt-6.2-astra";
+const ASTRA = "openai-codex/gpt-6.3-astra";
 const preflightRoles = { preflightOpenAI: ASTRA, preflightAnthropic: FABLE };
 const withRoles = <T>(modelRoles: Record<string, string>, fn: () => Promise<T>): Promise<T> =>
   withActiveSettings(Settings.isolated({ modelRoles: { ...preflightRoles, ...modelRoles } }), fn);

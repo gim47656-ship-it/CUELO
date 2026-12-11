@@ -29,7 +29,7 @@ test("advertises browser-native fork and SDK handoff with canonical metadata", a
   // through discovery — with the registry's ACP description — rather than the
   // browser-native injection /fork still needs.
   assert.equal(byName.get("handoff")?.source, "builtin");
-  assert.equal(byName.get("handoff")?.input?.hint, "[focus instructions]");
+  assert.equal(byName.get("handoff")?.input?.hint, "[--local | focus instructions]");
   assert.equal(new Set(byName.keys()).size, commands.length);
 });
 

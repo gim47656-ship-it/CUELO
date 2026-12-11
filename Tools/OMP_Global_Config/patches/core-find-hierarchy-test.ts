@@ -71,6 +71,11 @@ function stubJudge(seen: Seen[], options: StubOptions = {}) {
 				await promise;
 			}
 			const answers: Answers = {};
+			const names = new Map<string, string>();
+			if (kind === "name") {
+				for (const match of String(request.state.tree).matchAll(/^#+ (e\d+) (.+) \(.+\)$/gm)) names.set(match[1]!, match[2]!);
+				assert.deepEqual([...names.keys()], keys);
+			}
 			for (const key of keys) {
 				const text = request.questions[key]!.instructions;
 				let p = 0.05;
@@ -78,7 +83,7 @@ function stubJudge(seen: Seen[], options: StubOptions = {}) {
 					const dir = /\("([^"]*)\/"\)/.exec(text)?.[1] ?? "";
 					p = options.folder ? options.folder(dir) : /billing|wide/.test(dir) ? 0.9 : 0.1;
 				} else if (kind === "name") {
-					p = /\("gold/.test(text) ? 0.8 : 0.3;
+					p = names.get(key)!.startsWith("gold") ? 0.8 : 0.3;
 				} else if (kind === "sketch") {
 					const entry = (state.passages as Record<string, [string, string]>)[key];
 					p = entry?.[1].includes("GOLD") ? 0.9 : 0.05;
@@ -278,7 +283,7 @@ try {
 		const nameQuestions = ofKind(seen, "name");
 		const judgedNames: string[] = [];
 		for (const entry of nameQuestions) {
-			for (const match of entry.json.matchAll(/file tagged e\d+ \(\\"([^"\\]+)\\"\)/g)) judgedNames.push(match[1]!);
+			for (const match of JSON.parse(entry.json).state.tree.matchAll(/^#+ e\d+ (.+) \(.+\)$/gm)) judgedNames.push(match[1]!);
 		}
 		const billingJudged = judgedNames.filter(name => name.startsWith("gold_"));
 		assert.equal(billingJudged.length, 128, "상한 밖 후보 이름 판정은 128개까지");

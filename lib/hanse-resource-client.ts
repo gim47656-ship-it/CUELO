@@ -258,7 +258,7 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     seed: 4,
     alias: ACCOUNT_FACES[4].alias,
     provider: "openai-codex",
-    model: "gpt-6.2-astra",
+    model: "gpt-6.3-astra",
     voice: "빠른 판단·선명한 결론·영리한 장난기",
     summonExample: "유키 불러와",
     switchExample: "유키로 교체해",

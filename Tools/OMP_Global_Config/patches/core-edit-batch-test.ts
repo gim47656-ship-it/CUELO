@@ -229,7 +229,7 @@ async function nativeOutcome(name: string, files: Seen, input: (tags: Record<str
 		JSON.stringify(first.text.slice(0, 600)),
 	);
 	check("여러 파일 배치: 거부되면 본 줄을 쓴 a.txt 를 포함해 아무 파일도 쓰지 않는다", ["a.txt", "b.txt", "c.txt"].every((file, i) => ws.disk(file) === before[i]), "디스크가 바뀌었다");
-	check("여러 파일 배치: 모든 파일이 통과할 때만 그대로 재전송 성공을 약속한다", first.text.includes("그대로 재시도해도 이제 성공한다") && !first.text.includes("보장은 없다"), JSON.stringify(first.text.slice(-300)));
+	check("여러 파일 배치: 두 파일의 스냅샷 태그로 재시도를 안내한다", ["b.txt", "c.txt"].every(file => first.text.includes(`[${file}#${ws.tags[file]}] 헤더로 같은 edit를 다시 보낸다`)) && !first.text.includes("보장은 없다"), JSON.stringify(first.text.slice(-300)));
 	check(
 		"여러 파일 배치: 세션 store 에 남는 본 줄이 0.10.26 경로(세션 store 에서 직접 probe)와 같다",
 		JSON.stringify(seenNow) === JSON.stringify(expectedSeen) && seenNow["c.txt"]?.includes(40) === true,
@@ -325,11 +325,11 @@ async function nativeOutcome(name: string, files: Seen, input: (tags: Record<str
 	const first = await ws.edit(input(ws.tags));
 	const seenNow = Object.fromEntries(Object.keys(files).map(file => [file, ws.seen(file)]));
 	check(
-		"본 줄 기록 없는 대상: 두 거부를 모아 성공을 약속하고, 본 줄 기록이 0.10.26 경로와 같다(z.txt 는 null 그대로)",
+		"본 줄 기록 없는 대상: 두 거부를 모아 재시도를 안내하고, 본 줄 기록이 0.10.26 경로와 같다(z.txt 는 null 그대로)",
 		first.refused &&
 			first.text.includes("u1.txt의 30번 줄") &&
 			first.text.includes("u2.txt의 40번 줄") &&
-			first.text.includes("그대로 재시도해도 이제 성공한다") &&
+			["u1.txt", "u2.txt"].every(file => first.text.includes(`[${file}#${ws.tags[file]}] 헤더로 같은 edit를 다시 보낸다`)) &&
 			seenNow["z.txt"] === null &&
 			JSON.stringify(seenNow) === JSON.stringify(expectedSeen),
 		`${JSON.stringify(seenNow)}\n    기대 ${JSON.stringify(expectedSeen)}\n    ${JSON.stringify(first.text.slice(-300))}`,

@@ -203,14 +203,14 @@ describe("probability and load routing settings", () => {
 });
 
 test("a routed Maker uses its own bounds without changing Astra Main's high cap", () => {
-  const config = parseAutoEffortConfig('autoEffort:\n  floorMedium: "*gpt-6.2-astra*"\n  capHigh: "*gpt-6.2-astra*"\n');
-  const astra = input({ provider: "openai-codex", modelId: "gpt-6.2-astra", makerEffort: { start: "high", max: "xhigh" } });
+  const config = parseAutoEffortConfig('autoEffort:\n  floorMedium: "*gpt-6.3-astra*"\n  capHigh: "*gpt-6.3-astra*"\n');
+  const astra = input({ provider: "openai-codex", modelId: "gpt-6.3-astra", makerEffort: { start: "high", max: "xhigh" } });
   expect(decideAutoEffort(astra, config)).toEqual({ floor: "medium", ceiling: "high", ...mainLoad });
   expect(decideAutoEffort({ ...astra, child: true }, config)).toEqual({ floor: "high", ceiling: "xhigh", escalateTools: 100, escalateErrors: 15 });
 });
 
 test("local v7 ignores Main and Maker floors; holds and the ceiling stay in effect", () => {
-  const config = parseAutoEffortConfig('autoEffort:\n  localJudge: true\n  floorHigh: "*gpt-6.2-sol*"\n  capHigh: "*gpt-6.2-astra*"\n');
+  const config = parseAutoEffortConfig('autoEffort:\n  localJudge: true\n  floorHigh: "*gpt-6.2-sol*"\n  capHigh: "*gpt-6.3-astra*"\n');
   const sol = input({ provider: "openai-codex", modelId: "gpt-6.2-sol", request: "yes" });
   expect(decideAutoEffort(sol, config)).toEqual({ floor: "high", hold: true, ...mainLoad });
   const eligible = { ...sol, localRoute: true };

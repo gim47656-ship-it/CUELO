@@ -95,7 +95,7 @@ const { postProcessToolResult } = await import(toUrl(join(core, "src/tools/outpu
 
 const files = join(temp, "files");
 mkdirSync(files, { recursive: true });
-const settings = Settings.isolated({});
+const settings = Settings.isolated({ "edit.mode": "hashline" });
 const artifacts = new Map<string, string>();
 const sessionManager = {
 	saveArtifact: async (text: string) => {

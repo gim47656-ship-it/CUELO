@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ChatInput, ModelErrorBanner, ModelScopeWarningBanner, canRestoreUserMessage, dispatchSlashSubmission, filterModelOptions, getUserMessageText, getUserMessageDraftImages, prepareQueuedSubmission } from "./ChatInput";
+import { ChatInput, ModelErrorBanner, ModelScopeWarningBanner, SUPER_MODE_INSTRUCTION, SUPER_MODE_MARKER, canRestoreUserMessage, dispatchSlashSubmission, filterModelOptions, getUserMessageText, getUserMessageDraftImages, prepareQueuedSubmission, prepareSuperModeSubmission, stripSuperModeHeader } from "./ChatInput";
 import { clearDraft, getDraft, mergeRestoredQueuedMessages, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } from "../lib/draft-store";
 import { describeStoredAttachment } from "../lib/document-attachments";
 import { I18nProvider } from "../hooks/useI18n";
@@ -449,4 +449,64 @@ test("a restored draft keeps the saved-file and audio chip kinds", () => {
   } finally {
     clearDraft(key);
   }
+});
+
+test("super mode prefixes only the selected ordinary request with the visible instruction", () => {
+  const original = "밤새 테스트를 고쳐 줘\n둘째 줄";
+  const selected = prepareSuperModeSubmission(original, true);
+  assert.equal(selected.consumed, true);
+  const lines = selected.message.split("\n");
+  assert.equal(lines[0], "[CUELO:슈퍼모드]");
+  assert.equal(SUPER_MODE_MARKER, "[CUELO:슈퍼모드]");
+  assert.equal(lines[1], SUPER_MODE_INSTRUCTION);
+  assert.match(SUPER_MODE_INSTRUCTION, /ask로 묻지 말고/);
+  assert.match(SUPER_MODE_INSTRUCTION, /미루되/);
+  assert.match(SUPER_MODE_INSTRUCTION, /무관한 작업은 계속/);
+  assert.match(SUPER_MODE_INSTRUCTION, /우회하지 마세요/);
+  assert.match(SUPER_MODE_INSTRUCTION, /권한 부여가 아닙니다/);
+  assert.ok(selected.message.endsWith(`\n\n${original}`));
+
+  assert.deepEqual(prepareSuperModeSubmission(original, false), { message: original, consumed: false });
+  // Attachment-only requests still carry the header alone.
+  assert.deepEqual(prepareSuperModeSubmission("", true), { message: `${SUPER_MODE_MARKER}\n${SUPER_MODE_INSTRUCTION}`, consumed: true });
+  for (const text of [SUPER_MODE_MARKER + "\nWhat does this mean?", `${SUPER_MODE_MARKER}: /docs/mode`, `\\${SUPER_MODE_MARKER}: /docs/mode`]) {
+    assert.deepEqual(prepareSuperModeSubmission(text, false), { message: text, consumed: false });
+    assert.deepEqual(stripSuperModeHeader(text), { text, superMode: false });
+  }
+});
+
+test("super mode never attaches to slash or shell commands and keeps the selection for the next request", () => {
+  for (const command of ["/compact", "!ls", "!!git status", "  !pwd"]) {
+    assert.deepEqual(prepareSuperModeSubmission(command, true), { message: command, consumed: false });
+  }
+});
+
+test("a returned super-mode request loses its header and reports the selection", () => {
+  const original = "first line\n\nsecond paragraph";
+  const { message } = prepareSuperModeSubmission(original, true);
+  assert.deepEqual(stripSuperModeHeader(message), { text: original, superMode: true });
+  assert.deepEqual(stripSuperModeHeader(original), { text: original, superMode: false });
+  assert.deepEqual(stripSuperModeHeader(prepareSuperModeSubmission("", true).message), { text: "", superMode: true });
+});
+
+test("the composer renders super mode as an unselected toggle by default", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ChatInput, {
+        onSend() {},
+        onAbort() {},
+        isStreaming: false,
+        modelList: [],
+        modelNames: {},
+      }),
+    ),
+  );
+  const chip = html.match(/<button[^>]*aria-pressed="(?:true|false)"[^>]*title="Super mode[^"]*"[^>]*>/)?.[0] ?? "";
+  assert.match(chip, /aria-pressed="false"/);
+  assert.match(html, />Super mode</);
+  assert.doesNotMatch(html, /role="status"/);
+  assert.doesNotMatch(html, /Send in super mode/);
+  assert.doesNotMatch(html, /aria-describedby/);
 });

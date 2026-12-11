@@ -14,7 +14,7 @@ WSL 프로젝트에 기존 Windows 소스 사본이 명시적으로 연결되어
 
 `.publicignore`와 공개 미러 게시 워크플로가 있는 저장소에서 `push`가 끝나면, 워크플로와 동일한 `.publicignore` 기준으로 커밋의 공개 미러 반영 여부를 판정해 기다릴 대상을 결과 문구로 안내합니다. 비공개 파일만 수정한 경우 게시와 공개 CI가 실행되지 않는다고 안내하며, 공개 파일이 포함된 경우 공개 미러 CI 하나만 기다리고 게시 실행과 웹 릴리스는 기다리지 않도록 안내합니다. 커밋을 막지는 않습니다.
 
-내장 코어는 OMP **19.4.11**을 사용합니다. CUELO 프로필에서는 `xd://` 도구 장치 대신 도구 명령을 켭니다. `bash`가 활성화되어 있으면 `<도구> --help`로 사용법을 확인한 뒤 `<도구> <인자>`로 실행하고, `bash`가 없으면 일반 도구로 호출합니다. 도구 주제별 문서는 `help://`로 옮겼습니다. 이전 대화 기록은 그대로 표시됩니다.
+내장 코어는 OMP **19.5.1**을 사용합니다. CUELO 프로필에서는 `xd://` 도구 장치 대신 도구 명령을 켭니다. `bash`가 활성화되어 있으면 `<도구> --help`로 사용법을 확인한 뒤 `<도구> <인자>`로 실행하고, `bash`가 없으면 일반 도구로 호출합니다. 도구 주제별 문서는 `help://`로 옮겼습니다. 이전 대화 기록은 그대로 표시됩니다.
 
 19.3.0에서 upstream은 `bash`와 eval `sh`의 `cwd` 인자를 없앴지만, CUELO는 그 인자와 명령 결과 끝의 `Command exited with code N` 줄을 그대로 둡니다. 중단, 취소, 시간 초과 표지는 upstream의 짧은 형식(`[aborted]`, `[cancelled]`, `[timed out after Ns]`)을 따르고, 웹의 실행 기록 분석은 이전 형식과 새 형식을 모두 읽습니다.
 
@@ -272,7 +272,7 @@ Main의 사전 검수 안내에는 요청·수용 조건 발췌를 싣지 않고
 
 사용자가 목적, 범위나 수용 조건을 바꾸면 Main은 기존 담당자가 이어갈지, 새로 맡길지 먼저 판단합니다.
 모델 선택표는 Main이 실제로 새 발주를 고를 때만 적용하며, 국소 수정은 현재 담당자와 모델을 유지합니다. 한정된 구현 실패를 다른 담당자에게 넘길 때는 실패 근거와 명시적인 인계가 필요합니다. 기존의 필수 교차 검토와 승인 절차는 그대로입니다.
-큰 시각·상호작용 설계가 남은 UI의 후보는 Opus 프로필(`NORMAL_OPUS`, HARD면 `HARD_UI_OPUS`)이고, 기존 패턴과 명세가 정한 UI는 Sonnet 프로필입니다. 사용자의 모델 선택과 실행 중인 모델·계정 pin은 바꾸지 않습니다.
+큰 시각·상호작용 설계가 남은 UI의 후보는 Opus 프로필(`NORMAL_OPUS`, HARD면 `HARD_UI_OPUS`)이고, 일반 구현과 기존 패턴에 맞춘 UI는 Sol, 어려운 구현과 재설계는 Astra가 맡습니다. OpenAI 작성물의 독립 검증은 Fable이 맡습니다. 사용자의 모델 선택과 실행 중인 모델·계정 pin은 바꾸지 않습니다.
 Main이 실제 재작업을 지시할 때는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)의
 `REWORK task_id=... role=maker previous_revision=... next_revision=...`와
 `finding_id=... source=...`를 후속 메시지에 넣어야 합니다. 평문 지시만으로 새 attempt가 기록되지는 않습니다.
@@ -552,11 +552,11 @@ Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.dispatchPlanner
 
 실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 계획은 보류 없이 Main의 직접 계획으로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 900초, skim 300초, slop_check 판정 720초, 계획 600초입니다.
 
-코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Opus)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다.
+코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Fable)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다.
 
 발주 브리프에 이 세션에서 발급된 id를 쓰는 `PLAN_RECORD: <id>`나 `PLAN_EXEMPT: <사유>`가 있으면 통과합니다. 계획은 참고용이며 브리프, 소유 경로, 모델과 예산을 바꾸지 않습니다. 신규 설계나 구조 변경 브리프에서는 같은 계획 답이 지금 요구에 필요 없는 클래스, 인터페이스, 추상화, 의존성, 상태 저장, 설정, 중복 검증 계층과 기존 코드로 더 단순하게 하는 방법을 `Simplify:` 줄로 함께 알려 줍니다. 안전장치, 설비 인터록, 데이터 보호, 호환 처리는 이 목록에 넣지 않습니다. 계획은 최대 600초이며 이를 위해 도구 호출 가드의 상한인 `extensionHandlers.toolCallTimeoutMs`를 630초로 둡니다. 이 상한은 모든 도구 호출 가드에 적용되므로 멈춘 가드는 최대 630초 동안 그 호출을 막습니다.
 
-`modelRoles.promptSuggest`가 `agy/<모델>` 형식이면 Main의 턴이 끝날 때마다 사용자가 다음에 보낼 법한 말 한 줄을 agy에 묻습니다(기본 `agy/gemini-4-neon-low`, 상한 60초). 넘기는 글은 최근 사용자 말 세 개와 마지막 답 끝부분뿐이고, 비밀로 보이는 내용이 있으면 보내지 않습니다. agy를 사용할 수 없으면 `modelRoles.promptSuggestFallback`(openai-codex 또는 anthropic의 정확한 모델)이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
+`modelRoles.promptSuggest`는 Haiku 5.5로 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
 
 ## AI 슬롭 게이트 `slop_check`
 
@@ -568,7 +568,7 @@ Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.dispatchPlanner
 
 점검 기준은 공개 저장소에 각 라이선스(MIT, Apache-2.0)와 함께 들어 있는 세 스킬의 원문입니다. 평가 루브릭은 한국어 `humanizer`, 영어 `stop-slop`, HTML·UI 문구·슬라이드 `kill-ai-slop`의 세 가지 스킬 원문을 그대로 사용하며, `kill-ai-slop` 스캐너(`scripts/scan.mjs`)의 탐지 결과는 최종 판정이 아닌 참고 단서로 전달됩니다. 작성자는 `authors`로 지정하며 기본값은 Main입니다. 고정된 루브릭 원문은 시스템 프롬프트로, 검사 대상 산출물 본문만 사용자 메시지로 나눠 보내므로 같은 루브릭 조합의 호출은 제공자 프롬프트 캐시를 다시 쓸 수 있습니다.
 
-필수 판정자는 작성자의 모델 계열로 한 자리를 고릅니다. `authors`에 Anthropic 모델이 하나라도 있으면 `modelRoles.crossReviewOpenAI`(GPT-6.2 Astra)가, 그 밖의 작성자는 `modelRoles.crossReviewAnthropic`(Opus 5.5)이 언어를 확인하고 통과를 판정합니다. 그래서 Opus가 쓴 글을 Opus가 판정하지 않습니다. 필수 판정자가 실패하면 다른 자리로 대체하지 않고 통과도 기록하지 않습니다. 두 자리는 새 모델 심사에만 적용되며 내부 파일 제외와 동일 해시 통과 재사용은 그대로입니다.
+필수 판정자는 작성자의 모델 계열로 한 자리를 고릅니다. `authors`에 Anthropic 모델이 하나라도 있으면 `modelRoles.crossReviewOpenAI`(GPT-6.3 Astra)가, 그 밖의 작성자는 `modelRoles.crossReviewAnthropic`(Fable 5.2)가 언어를 확인하고 통과를 판정합니다. 그래서 Fable이 쓴 글을 Fable이 판정하지 않습니다. 필수 판정자가 실패하면 다른 자리로 대체하지 않고 통과도 기록하지 않습니다. 두 자리는 새 모델 심사에만 적용되며 내부 파일 제외와 동일 해시 통과 재사용은 그대로입니다.
 
 문체 자문과 그 대체 설정 `slopAdvisoryFallback`은 폐지됐습니다. `reviewers`에는 실제로 판정한 모델이 표시됩니다.
 

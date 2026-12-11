@@ -75,7 +75,7 @@ export const CHARACTER_VOICES: Readonly<Record<BuiltinCharacterAlias, CharacterV
 
 export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, CharacterTarget>> = {
   "YUKI(유키)": {
-    model: "openai-codex/gpt-6.2-astra",
+    model: "openai-codex/gpt-6.3-astra",
   },
   "ISANA(이사나)": {
     model: "hive/deepseek-ai/deepseek-v4.1-flash-1017",

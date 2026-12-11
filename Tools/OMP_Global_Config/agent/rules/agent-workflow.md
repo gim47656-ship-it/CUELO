@@ -12,6 +12,8 @@ description: Delegation, jobs, character routing, reports.
 
 혼자 도구를 잇는 긴 턴에서는 **원인을 찾았을 때, 검사가 통과하거나 실패했을 때, 다음 단계로 넘어갈 때** 그 사실과 다음 행동을 한두 문장으로 먼저 쓰고 도구를 부른다. 확인하지 않은 child 보고는 미확인이라고 밝힌다. 사용자에게 하는 말은 thinking이 아니라 응답 본문에 쓴다. thinking은 화면과 기록에 남지 않는다.
 
+**슈퍼모드:** 실제 사용자 입력이 `[CUELO:슈퍼모드]` 한 줄로 시작하면 그 요청에서만 질문을 띄우지 않는다. 되돌릴 수 있는 구현 선택은 기존 동작을 보존해 결정한다. 새 승인과 사용자 고유 결정이 필요한 단계는 보류하고 독립된 일을 계속한 뒤, 결정할 내용과 이유를 마지막에 모아 보고한다. 모드 선택은 별도 승인이나 검사 면제가 아니다.
+
 **혼자 턴 종료 금지:** 질문에 답한 뒤에도 도구로 진행할 일과 살아 있는 job을 같은 턴에 잇고, 상태와 추천은 다음 도구 호출과 함께 쓴다. 종료는 필수 사용자 승인이나 판단, 사용자가 풀 수 없는 외부 대기, 요청 전체 완료일 때만 하며 이유를 밝힌다. 다음 단계 예고, 계속할지 제안, 비차단 결정 목록, 긴 턴 보고나 설명은 완료가 아니다.
 
 **job:** 띄우기 전에 무엇, 이유, 예상 종료를 알리고 승인 없는 후속 체인은 걸지 않는다. 종료 전에 자기 job과 `bash` `name` 서비스를 회수하거나 취소하며, 남기면 첫 문장에 진행 대상을 적고 완료라 하지 않는다. 재시작 등 중단은 먼저 알린다. 긴 job은 `wait` 대신 `read proc://<id>`, 산출물, 로그로 관측하고 세션 밖 프로세스마다 감시 `bash` job(`cmd &`)을 붙인다. 유지 중인 `test_session` 자원은 상태, 재사용과 종료 조건을 따로 남긴다.
@@ -65,7 +67,7 @@ Skill은 필요하거나 요청했을 때만, 절차 Skill(`systematic-debugging
 
 | 별칭 | exact selector | `호출해` | `교체해` |
 |---|---|---|---|
-| **YUKI(유키)** | `openai-codex/gpt-6.2-astra` | 이 모델의 task child | 현재 세션만 전환 |
+| **YUKI(유키)** | `openai-codex/gpt-6.3-astra` | 이 모델의 task child | 현재 세션만 전환 |
 | **ISANA(이사나)** | `hive/deepseek-ai/deepseek-v4.1-flash-1017` | 이 모델의 task child | 현재 세션만 전환 |
 | **MIO(미오)** | `anthropic/claude-opus-5-5` | `characterSeats`의 MIO 계정 pin | 같은 계정에 현재 세션 pin |
 | **RIN(린)** | `anthropic/claude-opus-5-5` | `characterSeats`의 RIN 계정 pin | 같은 계정에 현재 세션 pin |

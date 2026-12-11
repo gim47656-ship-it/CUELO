@@ -87,7 +87,7 @@ function deps(cwd: string, complete: Complete, extra: Partial<SlopDeps> = {}): S
 
 describe("one cross-family judge through registered slop_check", () => {
   const OPUS = "anthropic/claude-opus-5-5";
-  const ASTRA = "openai-codex/gpt-6.2-astra";
+  const ASTRA = "openai-codex/gpt-6.3-astra";
   const SOL = "openai-codex/gpt-6.2-sol";
   type Scenario = "clean" | "opus-error" | "opus-finding";
 

@@ -279,7 +279,7 @@ describe("the registered slop_check tool takes its judge from modelRoles.slopJud
 
   test.each([
     ["no slopJudge role", {}],
-    ["a provider selector in slopJudge", { slopJudge: "openai-codex/gpt-6.2-astra" }],
+    ["a provider selector in slopJudge", { slopJudge: "openai-codex/gpt-6.3-astra" }],
   ] as const)("%s never starts agy: only the existing reviewer lane is asked", async (_name, modelRoles) => {
     process.env.FAKE_AGY_MODE = "clean";
     const result = await runTool({ ...modelRoles });

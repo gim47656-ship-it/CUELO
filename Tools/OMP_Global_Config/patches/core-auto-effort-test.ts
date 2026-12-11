@@ -423,7 +423,7 @@ try {
   ChainJudge.prototype.withCandidate = async (run: (candidate: unknown, kind: string) => unknown) => run({
     judge: async (spec: typeof questions[number]) => { questions.push(spec); return { answers: { answer: { choice: 'work' }, level: { choice: 'medium' } } }; },
   }, 'native');
-  Reflect.set(globalThis, answerKey, () => ({ model: 'openai-codex/gpt-6.2-astra', question: { type: 'choice', question: 'Answer or work?', criteria: { work: 'Work', answer: 'Answer' } } }));
+  Reflect.set(globalThis, answerKey, () => ({ model: 'openai-codex/gpt-6.3-astra', question: { type: 'choice', question: 'Answer or work?', criteria: { work: 'Work', answer: 'Answer' } } }));
   const both = await open('both-judges', true, 'ready');
   assert.deepEqual(wireEfforts(both.payloads), [['low'], ['low', 'xhigh']]);
   assert.deepEqual(questions.map(spec => Object.keys(spec.questions)), [['answer']]);

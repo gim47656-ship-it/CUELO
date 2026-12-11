@@ -325,7 +325,7 @@ describe("planner at the maker dispatch gate", () => {
   });
 
   test("a character summon survives a hold and a refusal: the input is untouched and the summon is used once by the retry", async () => {
-    const marker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.2-astra"]';
+    const marker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]';
     const guard = harness();
     await guard.emit("input", { type: "input", text: "유키 불러와", source: "rpc" });
     const call = dispatch(`${marker}\n${brief("유키에게 맡길 일")}`, "Yuki");
@@ -397,7 +397,7 @@ describe("planner at the maker dispatch gate", () => {
   });
 
   test("with no planner configured, two concurrent calls still cannot both use one character summon", async () => {
-    const marker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.2-astra"]';
+    const marker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]';
     const guard = harness({ configured: true });
     await guard.emit("input", { type: "input", text: "유키 불러와", source: "rpc" });
     const results = await Promise.all(["Yuki1", "Yuki2"].map((name) => guard.emit("tool_call", dispatch(`${marker}\n${brief("유키 인사")}`, name))));

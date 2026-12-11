@@ -29,9 +29,9 @@ const config = parseAutoEffortConfig('autoEffort:\n  holdMaxChars: 0\n  escalate
 // The public mirror has no private profile. Use the policy's default
 // escalation thresholds and configure just the ladders exercised below.
 const routedConfig = parseAutoEffortConfig(`autoEffort:
-  floorMedium: "*gpt-6.2-astra*"
+  floorMedium: "*gpt-6.3-astra*"
   floorHigh: "*gpt-6.2-sol*, *deepseek-v4.1-flash*"
-  capHigh: "*gpt-6.2-astra*"
+  capHigh: "*gpt-6.3-astra*"
   xhighAsMax: "*deepseek-v4.1-flash*"
 `);
 Reflect.set(globalThis, policyKey, (input: Parameters<typeof decideAutoEffort>[0]) => decideAutoEffort(input, config));
@@ -109,7 +109,7 @@ try {
     probabilities = undefined; choice = "xhigh";
     const hard = fixture({ id: "gpt-6.2-sol", makerEffort: { start: "medium", max: "xhigh" } });
     const bounded = fixture({ id: "gpt-6.2-sol", makerEffort: { start: "high", max: "xhigh" } });
-    const astra = fixture({ id: "gpt-6.2-astra", makerEffort: { start: "high", max: "xhigh" } });
+    const astra = fixture({ id: "gpt-6.3-astra", makerEffort: { start: "high", max: "xhigh" } });
     const starting = requests.length;
     await Promise.all([hard.turn("initial ultrathink request"), bounded.turn(), astra.turn()]);
     assert.equal(requests.length, starting, "the first routed request starts at the row floor without classification");
@@ -136,7 +136,7 @@ try {
     }
     for (let n = 0; n < 100; n++) tool(astra.control);
     assert.equal(astra.control.thinkingLevel, "xhigh", "Astra Maker ignores Main's high cap");
-    const main = fixture({ id: "gpt-6.2-astra" });
+    const main = fixture({ id: "gpt-6.3-astra" });
     choice = "low"; await main.turn("Classify the first genuine Main request");
     assert.equal(main.control.thinkingLevel, "medium", "Astra Main retains its floor");
     for (let n = 1; n <= 160; n++) {

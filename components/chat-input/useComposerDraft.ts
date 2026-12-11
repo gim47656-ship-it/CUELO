@@ -23,6 +23,7 @@ import {
   toDraftDocument,
 } from "./attachments";
 import type { useAttachments } from "./useAttachments";
+import { stripSuperModeHeader } from "./super-mode";
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
@@ -43,7 +44,7 @@ export interface ChatInputHandle {
  * implements the imperative handle that inserts text and restores or rekeys drafts.
  */
 export function useComposerDraft({
-  ref, draftKey, draftKeyRef, value, setValue, valueRef, textareaRef, setAtQuery, setHistoryMenuOpen, attachments,
+  ref, draftKey, draftKeyRef, value, setValue, valueRef, textareaRef, setAtQuery, setHistoryMenuOpen, attachments, onSuperModeRestored,
 }: {
   ref: ForwardedRef<ChatInputHandle>;
   draftKey: string | undefined;
@@ -55,6 +56,8 @@ export function useComposerDraft({
   setAtQuery: Dispatch<SetStateAction<AtQueryMatch | null>>;
   setHistoryMenuOpen: Dispatch<SetStateAction<boolean>>;
   attachments: ReturnType<typeof useAttachments>;
+  /** A restored request carried the super-mode header: the header leaves the text and the selection comes back. */
+  onSuperModeRestored: () => void;
 }) {
   const {
     attachedImages, setAttachedImages, attachedImagesRef, pendingImageCountRef,
@@ -86,7 +89,7 @@ export function useComposerDraft({
         attachedDocumentsRef.current.length,
       )) return;
 
-      const restoredText = getUserMessageText(message);
+      const { text: restoredText, superMode: restoredSuperMode } = stripSuperModeHeader(getUserMessageText(message));
       const restoredImages = draftImagesToAttachedImages(getUserMessageDraftImages(message));
       const restoredDocuments = draftDocumentsToComposerDocuments(getUserMessageDraftDocuments(message));
       valueRef.current = restoredText;
@@ -100,6 +103,7 @@ export function useComposerDraft({
         return restoredImages;
       });
       setAttachedDocuments(restoredDocuments);
+      if (restoredSuperMode) onSuperModeRestored();
       requestAnimationFrame(() => {
         if (!ta) return;
         ta.focus();
@@ -159,11 +163,12 @@ export function useComposerDraft({
       setHistoryMenuOpen(false);
     },
     restoreSubmission(
-      text: string,
+      submittedText: string,
       images?: ChatDraftImage[],
       documents?: ChatDraftDocument[],
       targetDraftKey?: string,
     ) {
+      const { text, superMode: restoredSuperMode } = stripSuperModeHeader(submittedText);
       if (!text.trim() && !images?.length && !documents?.length) return;
 
       // clearInput is queued before the submission handler runs. Compose with
@@ -196,6 +201,7 @@ export function useComposerDraft({
       // not lost if this instance is the one being unmounted.
       if (destinationDraftKey) setDraft(destinationDraftKey, restoredDraft);
       if (!targetsCurrentComposer) return;
+      if (restoredSuperMode && !currentText && !attachedImagesRef.current.length && !attachedDocumentsRef.current.length) onSuperModeRestored();
       const restoredImages = images?.length
         ? [
             ...draftImagesToAttachedImages(images).slice(

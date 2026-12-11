@@ -55,20 +55,16 @@ description: Delegation, child review, Git handoff.
 
 | 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|
-| redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_CODE_OPUS` |
+| redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_ASTRA` |
 | 큰 시각 UI | 큰 시각·상호작용 설계가 남은 UI | `NORMAL_OPUS` / `HARD_UI_OPUS` |
-| heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_CODE_SOL` / `NORMAL_SOL` |
-| medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `NORMAL_OPUS` |
+| heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_ASTRA` |
+| medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `NORMAL_SOL` |
 | light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_SONNET` |
 
-- 2026-12-10 사용자 결정(「니가 실사용기준으로 메이커를 다시정리해줘바」에 정리안 적용 선택)으로 위 표가 정해졌다. 근거는 이 PC 원장의 11월 이후 Maker 기록이다(`doc/history/2026/12/10-lean-followup3/main.md`).
-  sol은 수용 78/79·재작업 1이고 OpenAI 한도를 써서 Anthropic 한도를 나눈다(heavy). 같은 검토자(Astra) 아래 1회차 차단 지적은 Opus 검토당 3.41, Sonnet 4.56이다(medium Opus).
-  Sonnet은 가장 빠르고(중앙값 7분) 수용 52/56이다(light). Haiku는 발주 0건이라 근거가 없고, Astra Maker 8건은 모두 1분 남짓의 작은 일이라 재설계 실적이 없어 redesign은 HARD 수용 8/9인 Opus가 맡는다.
-  이전 결정: 2026-12-05(「그리고 6.2sol 이랑 6.2아스트라 모델 메이커가 너무성능이안좋은데」) heavy Opus·redesign Fable, 2026-12-06(「딥시크는 빼버릴생각이라서그래」) DeepSeek 제외와 light Haiku.
-  `NORMAL_HAIKU`, `HARD_ASTRA`, `HARD_FABLE`, `NORMAL_FABLE`, `HARD_BOUNDED_SOL`, `HARD_CODE_SONNET`, `HARD_UI_SONNET`는
-  명시 선택 전용이고 `NORMAL_ASTRA`는 Verifier 전용이다. GLM은 Maker 후보가 아니다.
+- 2026-12-12 사용자 결정: 일반 구현은 Sol 6.2, 어려운 구현·재설계는 Astra 6.3, OpenAI 작성물의 독립 검증은 Fable 5.2가 맡는다.
+  `NORMAL_HAIKU`, `HARD_CODE_OPUS`, `HARD_FABLE`, `HARD_CODE_SOL`, `HARD_BOUNDED_SOL`, `HARD_CODE_SONNET`, `HARD_UI_SONNET`은 명시 선택 전용이다. `NORMAL_ASTRA`는 독립 검증 전용이다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
-- **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 계열(Haiku 포함)이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_OPUS`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
+- **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 계열(Haiku 포함)이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_FABLE`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
 - `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
   보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이

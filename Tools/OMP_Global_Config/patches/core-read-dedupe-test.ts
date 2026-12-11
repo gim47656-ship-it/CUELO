@@ -27,7 +27,7 @@ type Handler = (event: Record<string, unknown>, ctx: unknown) => unknown;
 
 const dir = mkdtempSync(join(tmpdir(), "omp-read-dedupe-"));
 try {
-	const settings = Settings.isolated({});
+	const settings = Settings.isolated({ "edit.mode": "hashline" });
 	const session = new Proxy({ cwd: dir, hasUI: false, settings } as Record<string, unknown>, {
 		get: (target, key) => (key in target ? target[key as string] : undefined),
 	});

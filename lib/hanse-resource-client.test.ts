@@ -105,7 +105,7 @@ test("프리셋 선택 값은 자리의 모델·계정을 그대로 옮긴다", 
   const yuki = presetFor("YUKI(유키)");
   const mio = presetFor("MIO(미오)");
   assert.deepEqual(mainPresetSelection(yuki), {
-    alias: "YUKI(유키)", provider: "openai-codex", modelId: "gpt-6.2-astra",
+    alias: "YUKI(유키)", provider: "openai-codex", modelId: "gpt-6.3-astra",
   });
   assert.deepEqual(mainPresetSelection(mio), {
     alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 1,
@@ -521,7 +521,7 @@ test("office mode replaces only the openai-codex seat, and default mode renders 
     assert.deepEqual(roster.map((entry) => entry.alias), ["KIRI(키리)", ...CHARACTER_ROSTER.slice(1).map((entry) => entry.alias)]);
     const [codex] = roster;
     assert.equal(codex.provider, "openai-codex");
-    assert.equal(codex.model, "gpt-6.2-astra");
+    assert.equal(codex.model, "gpt-6.3-astra");
     assert.equal(codex.summonExample, "키리 불러와");
     assert.equal(codex.switchExample, "키리로 교체해");
     assert.equal(codex.voice, "낙천적인 실무형 동료");

@@ -126,6 +126,7 @@ const fakeModel = (provider: string, id: string, input: string[], api = "anthrop
 });
 const opus = fakeModel("anthropic", "claude-opus-5-5", ["text", "image"]);
 const terra = fakeModel("openai-codex", "gpt-6.1-terra", ["text", "image"], "openai-codex-responses", { ...thinking, mode: "effort" });
+const astra = { ...terra, id: "gpt-6.3-astra" };
 const textOnlyOcr = { ...terra, input: ["text"] };
 const ocrSelector = `${terra.provider}/${terra.id}`;
 const sonnet = fakeModel("anthropic", "claude-sonnet-5-5", ["text", "image"]);
@@ -153,7 +154,7 @@ async function ask(options: {
 	const calls: Call[] = [];
 	const settings = Settings.isolated({ modelRoles: options.roles, ...(options.chains ? { retry: { fallbackChains: options.chains } } : {}) });
 	const caller = new AbortController();
-	const models = options.models ?? [opus, terra];
+	const models = options.models ?? [opus, astra, terra];
 	const modelRegistry = {
 		getAvailable: () => models,
 		getApiKey: async () => "test-key",
@@ -196,7 +197,7 @@ async function ask(options: {
 	}
 }
 
-const split = { vision: "anthropic/claude-opus-5-5:low", ocr: ocrSelector };
+const split = { vision: "openai-codex/gpt-6.3-astra:low", ocr: ocrSelector };
 
 const ocr = await ask({ roles: split, path: "shot.png?ocr=표의 글자를 그대로 옮겨라" });
 check(
@@ -207,26 +208,26 @@ check(
 
 const plain = await ask({ roles: split, path: "shot.png?q=버튼이 잘렸나" });
 check(
-	"?q= 는 그대로 modelRoles.vision 모델(claude-opus-5-5)과 그 selector(:low)를 쓴다",
-	plain.calls.length === 1 && plain.calls[0]!.model === "anthropic/claude-opus-5-5" && plain.calls[0]!.reasoning === "low" && plain.calls[0]!.question === "버튼이 잘렸나",
+	"?q= 는 그대로 modelRoles.vision 모델(gpt-6.3-astra)과 그 selector(:low)를 쓴다",
+	plain.calls.length === 1 && plain.calls[0]!.model === "openai-codex/gpt-6.3-astra" && plain.calls[0]!.reasoning === "low" && plain.calls[0]!.question === "버튼이 잘렸나",
 	JSON.stringify(plain),
 );
 
 const ocrThinking = await ask({ roles: { ...split, ocr: `${ocrSelector}:high` }, path: "shot.png?ocr=글자" });
 check("?ocr= 의 thinking 은 @ocr selector(:high)를 따른다", ocrThinking.calls[0]?.reasoning === "high", JSON.stringify(ocrThinking.calls));
 
-const noSlot = await ask({ roles: { vision: "anthropic/claude-opus-5-5:low" }, path: "shot.png?ocr=글자" });
+const noSlot = await ask({ roles: { vision: "openai-codex/gpt-6.3-astra:low" }, path: "shot.png?ocr=글자" });
 check(
 	"ocr slot 이 없으면 ?ocr= 도 vision 모델과 그 thinking 으로 답한다",
-	noSlot.calls.length === 1 && noSlot.calls[0]!.model === "anthropic/claude-opus-5-5" && noSlot.calls[0]!.reasoning === "low" && noSlot.calls[0]!.question === "글자",
+	noSlot.calls.length === 1 && noSlot.calls[0]!.model === "openai-codex/gpt-6.3-astra" && noSlot.calls[0]!.reasoning === "low" && noSlot.calls[0]!.question === "글자",
 	JSON.stringify(noSlot),
 );
 
-const missingModel = await ask({ roles: split, models: [opus], path: "shot.png?ocr=글자" });
-check("ocr 모델이 사용 가능 목록에 없으면 vision 으로 폴백한다", missingModel.calls[0]?.model === "anthropic/claude-opus-5-5", JSON.stringify(missingModel));
+const missingModel = await ask({ roles: split, models: [astra], path: "shot.png?ocr=글자" });
+check("ocr 모델이 사용 가능 목록에 없으면 vision 으로 폴백한다", missingModel.calls[0]?.model === "openai-codex/gpt-6.3-astra", JSON.stringify(missingModel));
 
-const textOnly = await ask({ roles: split, models: [opus, textOnlyOcr], path: "shot.png?ocr=글자" });
-check("ocr 모델이 이미지 입력을 못 받으면 vision 으로 폴백한다", textOnly.calls[0]?.model === "anthropic/claude-opus-5-5", JSON.stringify(textOnly));
+const textOnly = await ask({ roles: split, models: [astra, textOnlyOcr], path: "shot.png?ocr=글자" });
+check("ocr 모델이 이미지 입력을 못 받으면 vision 으로 폴백한다", textOnly.calls[0]?.model === "openai-codex/gpt-6.3-astra", JSON.stringify(textOnly));
 
 const both = await ask({ roles: split, path: "shot.png?q=a&ocr=b" });
 check("?q= 와 ?ocr= 를 함께 주면 모델을 부르지 않고 오류를 낸다", both.calls.length === 0 && /\?q=.*\?ocr=|\?ocr=.*\?q=/.test(both.error ?? "") && /not both|only one|either/i.test(both.error ?? ""), JSON.stringify(both));
@@ -242,14 +243,14 @@ for (const path of ["shot.png?q=&ocr=transcribe", "shot.png?q=describe&ocr="]) {
 const forged = await ask({ roles: split, path: "shot.png?q=%00ocr%3Adescribe" });
 check(
 	"?q= 질문 안의 NUL 은 OCR 표식으로 읽히지 않는다(vision 모델, 질문에서 NUL 만 제거)",
-	forged.calls.length === 1 && forged.calls[0]!.model === "anthropic/claude-opus-5-5" && forged.calls[0]!.question === "ocr:describe",
+	forged.calls.length === 1 && forged.calls[0]!.model === "openai-codex/gpt-6.3-astra" && forged.calls[0]!.question === "ocr:describe",
 	JSON.stringify(forged),
 );
 const forgedOcr = await ask({ roles: split, path: "shot.png?ocr=%00%00x" });
 check("?ocr= 값 안의 NUL 도 제거되어 모델에는 질문 글자만 간다", forgedOcr.calls[0]?.model === ocrSelector && forgedOcr.calls[0]?.question === "x", JSON.stringify(forgedOcr));
 
 // [후보군] 2026-10-21: `retry.fallbackChains.ocr` 는 OCR 후보 순서다. 고른 모델이 실패하면 다음 후보, 마지막으로 vision 모델에 묻는다.
-const all = [opus, terra, sonnet, hiveDeepseek];
+const all = [astra, terra, sonnet, hiveDeepseek];
 const ocrChain = { ocr: ["anthropic/claude-sonnet-5-5:low", "hive/deepseek-ai/deepseek-v4.1-flash-1017"] };
 const healthy = await ask({ roles: split, chains: ocrChain, models: all, path: "shot.png?ocr=글자" });
 check("후보군이 있어도 ocr 모델이 답하면 한 번만 묻고 안내 줄을 달지 않는다", healthy.calls.length === 1 && healthy.text === `answered by ${ocrSelector}`, JSON.stringify(healthy));
@@ -277,21 +278,21 @@ check("한도 오류는 지정한 OCR 대체 한 곳으로 바로 넘긴다", li
 const network = await ask({ roles: explicitRoles, models: all, fail: failingPair.slice(0, 1), failureMessage: "ECONNREFUSED: Unable to connect. Is the computer able to access the url?", path: "shot.png?ocr=글자" });
 check("Bun 연결 실패 때도 같은 대체를 사용한다", network.calls.map(c => c.model).join() === failingPair.join() && !network.error, JSON.stringify(network));
 
-const exhausted = await ask({ roles: split, chains: ocrChain, models: all, fail: [ocrSelector, "anthropic/claude-sonnet-5-5", "hive/deepseek-ai/deepseek-v4.1-flash-1017", "anthropic/claude-opus-5-5"], path: "shot.png?ocr=글자" });
+const exhausted = await ask({ roles: split, chains: ocrChain, models: all, fail: [ocrSelector, "anthropic/claude-sonnet-5-5", "hive/deepseek-ai/deepseek-v4.1-flash-1017", "openai-codex/gpt-6.3-astra"], path: "shot.png?ocr=글자" });
 check(
 	"후보가 모두 실패하면 ocr → 후보군 순서 → vision 모델까지 한 번씩 묻고, 오류가 모든 후보의 실패를 밝힌다",
-	exhausted.calls.map(call => call.model).join(",") === `${ocrSelector},anthropic/claude-sonnet-5-5,hive/deepseek-ai/deepseek-v4.1-flash-1017,anthropic/claude-opus-5-5` &&
+	exhausted.calls.map(call => call.model).join(",") === `${ocrSelector},anthropic/claude-sonnet-5-5,hive/deepseek-ai/deepseek-v4.1-flash-1017,openai-codex/gpt-6.3-astra` &&
 		/Every OCR candidate failed/.test(exhausted.error ?? "") && (exhausted.error ?? "").split("upstream 503").length === 5,
 	JSON.stringify(exhausted),
 );
 
-const ocrMissing = await ask({ roles: split, chains: ocrChain, models: [opus, sonnet, hiveDeepseek], path: "shot.png?ocr=글자" });
+const ocrMissing = await ask({ roles: split, chains: ocrChain, models: [astra, sonnet, hiveDeepseek], path: "shot.png?ocr=글자" });
 check("ocr 모델을 쓸 수 없으면 vision 이 아니라 후보군 첫 모델이 먼저 답한다", ocrMissing.calls.length === 1 && ocrMissing.calls[0]!.model === "anthropic/claude-sonnet-5-5", JSON.stringify(ocrMissing));
 
 const callerAbort = await ask({ roles: split, chains: ocrChain, models: all, abortOn: ocrSelector, path: "shot.png?ocr=글자" });
 check("호출자가 끊은 요청은 다음 후보로 넘기지 않는다", callerAbort.calls.length === 1 && callerAbort.error !== undefined, JSON.stringify(callerAbort));
 
-const visionFails = await ask({ roles: split, chains: ocrChain, models: all, fail: ["anthropic/claude-opus-5-5"], path: "shot.png?q=버튼이 잘렸나" });
+const visionFails = await ask({ roles: split, chains: ocrChain, models: all, fail: ["openai-codex/gpt-6.3-astra"], path: "shot.png?q=버튼이 잘렸나" });
 check("?q= 질문은 후보군을 쓰지 않고 vision 모델 실패를 그대로 돌려준다", visionFails.calls.length === 1 && /upstream 503/.test(visionFails.error ?? "") && !/OCR/.test(visionFails.error ?? ""), JSON.stringify(visionFails));
 
 const nonImage = await ask({ roles: split, path: "note.txt?ocr=글자" });

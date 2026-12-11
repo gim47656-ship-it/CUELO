@@ -32,7 +32,7 @@ import { SECRET_CONTENT, SECRET_EXTENSION, SECRET_NAME } from "../skim";
 import { beforeModelAbort, operationalFailure } from "./model-routes";
 
 /**
- * 계열 교차검증. Anthropic·DeepSeek 모델이 쓴 코드는 OpenAI reviewer(Astra)가, OpenAI 모델이 쓴 코드는 Anthropic reviewer(Opus)가,
+ * 계열 교차검증. Anthropic·DeepSeek 모델이 쓴 코드는 OpenAI reviewer(Astra)가, OpenAI 모델이 쓴 코드는 Anthropic reviewer(Fable)가,
  * 그 밖의 저자는 Anthropic reviewer가 보고, 지적이 모두 닫혀야 git_finalize가 커밋한다
  * (발동 조건은 cross-review-procedure.md를 따른다).
  *

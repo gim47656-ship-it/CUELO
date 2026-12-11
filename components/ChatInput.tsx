@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect, forwardRef, KeyboardEvent, useLayoutEffect } from "react";
+import React, { useRef, useState, useCallback, useEffect, useId, forwardRef, KeyboardEvent, useLayoutEffect } from "react";
 import { ActionButton } from "@seed-design/react";
 import type { BuiltinSlashCommandResult, CompactResultInfo } from "@/hooks/useAgentSession";
 import type { DeliveryRow } from "@/lib/answer-status/delivery";
@@ -23,7 +23,8 @@ import { useAttachments } from "./chat-input/useAttachments";
 import { useComposerDraft, type ChatInputHandle } from "./chat-input/useComposerDraft";
 import { useCompletion } from "./chat-input/useCompletion";
 import { ModelPicker, compareModelOptions, useModelPickerState, type ModelOption } from "./chat-input/ModelPicker";
-import { AttachButton, CompactChip, FastChip, PresetChip, StopButton, StreamActions, ThinkingChip, ToolPresetChip } from "./chat-input/ComposerChips";
+import { AttachButton, CompactChip, FastChip, PresetChip, StopButton, StreamActions, SuperModeChip, ThinkingChip, ToolPresetChip } from "./chat-input/ComposerChips";
+import { escapeLiteralMarker, isSuperModeEligible, prepareSuperModeSubmission } from "./chat-input/super-mode";
 import { CompletionMenus } from "./chat-input/CompletionMenus";
 import { ComposerNotices } from "./chat-input/ComposerNotices";
 import { AttachmentTray } from "./chat-input/AttachmentTray";
@@ -32,6 +33,7 @@ export type { AttachedImage, ChatInputHandle };
 export { prepareQueuedSubmission, dispatchSlashSubmission };
 export { canRestoreUserMessage, getUserMessageDraftDocuments, getUserMessageDraftImages, getUserMessageText } from "./chat-input/attachments";
 export { buildSlashCommandLayout } from "./chat-input/slash-commands";
+export { SUPER_MODE_INSTRUCTION, SUPER_MODE_MARKER, prepareSuperModeSubmission, stripSuperModeHeader } from "./chat-input/super-mode";
 export { filterModelOptions } from "./chat-input/ModelPicker";
 export { ModelErrorBanner, ModelScopeWarningBanner } from "./chat-input/ComposerNotices";
 export { ComposerStartPlace, type StartPlaceProject } from "./chat-input/StartPlace";
@@ -191,8 +193,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const lastCompositionEndAtRef = useRef(0);
   const valueRef = useRef(value);
   useLayoutEffect(() => { valueRef.current = value; });
+  // 슈퍼모드는 이 입력창의 다음 일반 요청 하나에만 붙는다. 저장하지 않고, 다른 대화로 옮기면 꺼진다.
+  const [superMode, setSuperMode] = useState(false);
+  const [superModeDraftKey, setSuperModeDraftKey] = useState(draftKey);
+  if (superModeDraftKey !== draftKey) {
+    setSuperModeDraftKey(draftKey);
+    setSuperMode(false);
+  }
+  const restoreSuperMode = useCallback(() => setSuperMode(true), []);
+  const superModeNoticeId = useId();
 
-  useComposerDraft({ ref, draftKey, draftKeyRef, value, setValue, valueRef, textareaRef, setAtQuery, setHistoryMenuOpen, attachments });
+  useComposerDraft({ ref, draftKey, draftKeyRef, value, setValue, valueRef, textareaRef, setAtQuery, setHistoryMenuOpen, attachments, onSuperModeRestored: restoreSuperMode });
 
   useEffect(() => {
     const ta = textareaRef.current;
@@ -258,7 +269,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         msg,
         slashCommands,
         onBuiltinCommand,
-        (prompt) => sendHoldingAttachments(documents, () => onSend(prompt, images, documents)),
+        (prompt) => sendHoldingAttachments(documents, () => onSend(escapeLiteralMarker(prompt), images, documents)),
         setAttachmentError,
         Boolean(images || documents),
         onLoadSlashCommands,
@@ -267,7 +278,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     clearInput();
-    sendHoldingAttachments(documents, () => onSend(msg, images, documents));
+    const submission = prepareSuperModeSubmission(msg, superMode);
+    if (submission.consumed) setSuperMode(false);
+    sendHoldingAttachments(documents, () => onSend(submission.message, images, documents));
   }, [
     value,
     commandValue,
@@ -283,6 +296,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     onAudioUnlock,
     sendHoldingAttachments,
     setAttachmentError,
+    superMode,
   ]);
 
   const hasInputText = Boolean(value.trim());
@@ -298,7 +312,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const msg = commandMessage.startsWith("/") || commandMessage.startsWith("!")
       ? commandMessage
       : rawMessage;
-    const submission = prepareQueuedSubmission(msg, attachedImages, readyDocuments, isExtractingDocument);
+    const submission = prepareQueuedSubmission(escapeLiteralMarker(msg), attachedImages, readyDocuments, isExtractingDocument);
     if (!submission) return;
     onAudioUnlock?.();
     const streamingBehavior = mode === "steer" ? "steer" : "followUp";
@@ -309,7 +323,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         onBuiltinCommand,
         (prompt) => {
           if (!onPromptWithStreamingBehavior) throw new Error("Cannot queue this command while the session is busy.");
-          sendHoldingAttachments(submission.documents, () => onPromptWithStreamingBehavior(prompt, streamingBehavior, submission.images, submission.documents));
+          sendHoldingAttachments(submission.documents, () => onPromptWithStreamingBehavior(escapeLiteralMarker(prompt), streamingBehavior, submission.images, submission.documents));
         },
         setAttachmentError,
         Boolean(submission.images?.length || submission.documents?.length),
@@ -456,6 +470,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         return;
       }
 
+      // Esc cancels a selected super mode while idle; the request text stays.
+      if (e.key === "Escape" && !isComposing && !isStreaming && superMode) {
+        e.preventDefault();
+        setSuperMode(false);
+        return;
+      }
+
       // Tab puts the suggested next message into the empty composer without sending it.
       if (e.key === "Tab" && !e.shiftKey && !isComposing && !isStreaming && promptSuggestion && value.length === 0) {
         e.preventDefault();
@@ -474,7 +495,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, promptSuggestion]
+    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, promptSuggestion, superMode]
   );
 
   const handleInput = useCallback(() => {
@@ -608,6 +629,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const fastControl = onFastModeToggle ? (
     <FastChip fastMode={fastMode} fastModeBusy={fastModeBusy} isStreaming={isStreaming} modelSwitching={modelSwitching} onFastModeToggle={onFastModeToggle} />
   ) : null;
+  const superModeControl = <SuperModeChip superMode={superMode} onToggle={() => setSuperMode((on) => !on)} />;
+  // 지금 입력이 실제로 슈퍼모드를 받는지: 실행 중 지시, 후속 메시지와 명령(/, !)에는 붙지 않는다.
+  const superModeApplies = superMode && !isStreaming && isSuperModeEligible(commandValue);
   const streamActions = (
     <StreamActions
       onSteer={onSteer}
@@ -696,6 +720,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             className="chat-composer-textarea"
             ref={textareaRef}
             aria-controls={savedPromptOpen ? "saved-prompt-menu" : undefined}
+            aria-describedby={superMode ? superModeNoticeId : undefined}
             value={value}
             onChange={(e) => {
               valueRef.current = e.target.value;
@@ -760,7 +785,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               } : handleSend}
               disabled={!canSend && !canInsertSuggestion}
               aria-busy={isExtractingDocument || undefined}
-              aria-label={canInsertSuggestion ? t("chat.insertSuggestion") : isMobile ? t("chat.send") : undefined}
+              aria-label={canInsertSuggestion ? t("chat.insertSuggestion") : isMobile ? (superModeApplies ? t("chat.sendSuper") : t("chat.send")) : undefined}
               title={isExtractingDocument ? t("chat.attachExtractingWait") : undefined}
               style={{
                 flexShrink: 0,
@@ -790,7 +815,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   <polyline points="7.5 3 12 7 7.5 11" />
                 </svg>
               )}
-              {isMobile ? null : canInsertSuggestion ? t("chat.insertSuggestion") : t("chat.send")}
+              {isMobile ? null : canInsertSuggestion ? t("chat.insertSuggestion") : superModeApplies ? t("chat.sendSuper") : t("chat.send")}
             </button>
           )}
           </div>
@@ -801,6 +826,29 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         {bashMode && (
           <div className="text-xs px-2 py-1" style={{ color: bashExcluded ? "var(--text-muted)" : "var(--accent)", marginTop: 4 }}>
              {t("chat.shell")} · {bashExcluded ? t("chat.outputLocal") : t("chat.outputModel")}
+          </div>
+        )}
+
+        {/* 슈퍼모드를 고른 동안 보내기 전에 무엇이 달라지는지 알린다. 해제는 칩, 이 줄의 단추, 입력란의 Esc로 한다. */}
+        {superMode && (
+          <div
+            id={superModeNoticeId}
+            role="status"
+            className="text-xs px-2 py-1"
+            style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 4, color: superModeApplies ? "var(--accent)" : "var(--text-muted)" }}
+          >
+            <span style={{ flex: 1, minWidth: 0 }}>
+              {superModeApplies
+                ? t("chat.superModeNotice")
+                : isStreaming ? t("chat.superModeStreamingNotice") : t("chat.superModeCommandNotice")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSuperMode(false)}
+              style={{ flexShrink: 0, background: "none", border: 0, padding: 0, color: "var(--text-muted)", cursor: "pointer", fontSize: 12, textDecoration: "underline" }}
+            >
+              {t("chat.superModeCancel")}
+            </button>
           </div>
         )}
 
@@ -856,6 +904,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 모드와 함께 실행 옵션 안으로 들어가고, 지금 값은 title/aria-label에 남는다. */}
             {!isMobile && thinkingControl}
             {!isMobile && fastControl}
+            {!isMobile && superModeControl}
             {!isMobile && currentReasoningText && (
               <span style={{ flexShrink: 0, padding: "0 6px", fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                 {currentReasoningText}
@@ -949,6 +998,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 {presetControl}
                 {thinkingControl}
                 {fastControl}
+                {superModeControl}
               </>
             )}
             {!isStreaming && onToolPresetChange && (

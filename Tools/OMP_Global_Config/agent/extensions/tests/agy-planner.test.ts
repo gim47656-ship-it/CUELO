@@ -180,7 +180,7 @@ describe("the configured planner", () => {
 
   test("no role or a provider selector means no planner; a missing or different account means no plan", async () => {
     expect(await withActiveSettings(Settings.isolated({ modelRoles: {} }), () => configuredPlanner(repo))).toBeUndefined();
-    expect(await withActiveSettings(Settings.isolated({ modelRoles: { dispatchPlanner: "openai-codex/gpt-6.2-astra" } }), () => configuredPlanner(repo))).toBeUndefined();
+    expect(await withActiveSettings(Settings.isolated({ modelRoles: { dispatchPlanner: "openai-codex/gpt-6.3-astra" } }), () => configuredPlanner(repo))).toBeUndefined();
     for (const malformed of ["agy/", "agy/ ", "agy/has space", "agy/../x"]) {
       expect(await withActiveSettings(Settings.isolated({ modelRoles: { dispatchPlanner: malformed, agyAccount: ACCOUNT } }), () => configuredPlanner(repo))).toBeUndefined();
     }

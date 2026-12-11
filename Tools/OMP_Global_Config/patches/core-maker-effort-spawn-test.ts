@@ -49,7 +49,7 @@ const judge = spyOn(localJudge, "judge").mockResolvedValue({ effort: "low", raw:
 const customData = (entries: readonly FileEntry[], type: string) =>
   entries.findLast((entry): entry is CustomEntry => entry.type === "custom" && entry.customType === type)?.data;
 
-const SOL = "gpt-6.2-sol", ASTRA = "gpt-6.2-astra";
+const SOL = "gpt-6.2-sol", ASTRA = "gpt-6.3-astra";
 const HARNESS_MODEL = "claude-opus-5-5";
 const requests: Record<string, unknown>[] = [];
 let hardSolReads = 0;

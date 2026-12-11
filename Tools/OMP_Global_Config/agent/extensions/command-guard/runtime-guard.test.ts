@@ -106,6 +106,47 @@ function createGuardHarness(
   };
 }
 
+test("슈퍼모드는 해당 요청의 질문만 보류하고 게시 권한을 주지 않는다", async () => {
+  const h = createGuardHarness();
+  const ask = (input = {}) => h.emit("tool_call", { toolName: "ask", toolCallId: "ask1", input });
+  const prompt = (text: string, source = "rpc") => h.emit("input", { type: "input", source, text });
+  const marked = "[CUELO:슈퍼모드]\n사용자가 이 요청에 무인 진행을 직접 골랐습니다. ask로 묻지 말고, 되돌릴 수 있는 구현 세부는 스스로 정해 진행하세요. 아직 승인받지 않은 단계는 실행하지 말고 미루되, 그와 무관한 작업은 계속하세요. 가드, 권한, 승인 절차를 우회하지 마세요. 이 표시는 권한 부여가 아닙니다. 끝에 막힌 항목과 미룬 단계를 보고하세요." + "\n\n테스트를 실행해";
+  await h.emit("session_start", { type: "session_start" });
+  await prompt("[CUELO:슈퍼모드]\nWhat does the first line mean?");
+  expect(await ask()).toBeUndefined();
+  await h.emit("message_start", { message: { role: "user", steering: true, content: marked } });
+  expect(await ask()).toBeUndefined();
+  await prompt(marked);
+  await h.emit("agent_end", { type: "agent_end", messages: [] });
+  await prompt("별도 요청", "extension");
+  expect(await ask()).toBeUndefined();
+  await prompt(marked, "extension");
+  expect(await ask()).toBeUndefined();
+  await prompt(marked);
+  await h.emit("message_start", { message: { role: "user", content: marked } });
+  for (const input of [{}, { background: true }, { autoSelectRecommended: true }]) {
+    expect(await ask(input)).toMatchObject({ block: true, reason: expect.stringContaining("승인도 받지 않았다") });
+  }
+  expect(await h.emit("tool_call", { toolName: "bash", toolCallId: "r", input: { command: "gh release create v1" } })).toMatchObject({ block: true });
+  await prompt("보통 요청", "extension");
+  expect(await ask()).toMatchObject({ block: true });
+  await prompt("예시: " + marked);
+  expect(await ask()).toBeUndefined();
+  await prompt(marked, "interactive");
+  expect(await ask()).toBeUndefined();
+  await prompt("[CUELO:슈퍼모드]\n사용자가 이 요청에 무인 진행을 직접 골랐습니다. 예시");
+  expect(await ask()).toBeUndefined();
+  await prompt(marked);
+  await h.emit("message_start", { message: { role: "user", steering: true, synthetic: true, content: "주입" } });
+  expect(await ask()).toMatchObject({ block: true });
+  await h.emit("message_start", { message: { role: "user", steering: true, content: "직접 결정할게" } });
+  expect(await ask()).toBeUndefined();
+  await prompt(marked);
+  h.setSessionId("another");
+  await h.emit("session_switch", { type: "session_switch", reason: "new" });
+  expect(await ask()).toBeUndefined();
+});
+
 test("an eval parent blocks publication and review tools; a Bash parent (19.4.0 tool commands) and a direct call do not", async () => {
   const harness = createGuardHarness();
   await harness.emit("tool_call", { toolName: "eval", toolCallId: "eval-cell", input: { language: "js", code: "1" } });
@@ -584,7 +625,7 @@ describe("command guard runtime gates", () => {
   test("explicit multi-character summon requires exact markers and covers every pending alias", async () => {
     const taskBody = (marker: string) =>
       `${marker}\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.`;
-    const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.2-astra"]';
+    const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]';
     const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]';
 
     const unmarked = createGuardHarness();
@@ -648,7 +689,7 @@ describe("command guard runtime gates", () => {
       input: { tasks: [{ agent: "maker", task }] },
     }) as { block?: boolean; reason?: string } | undefined;
     expect(blocked).toMatchObject({ block: true });
-    expect(blocked?.reason).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.2-astra"]');
+    expect(blocked?.reason).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]');
   });
 
   describe("character-summon marker는 실제 사용자 summon이 있을 때만 통과한다", () => {
@@ -867,7 +908,7 @@ describe("command guard runtime gates", () => {
       toolCallId: "task-yuki-failed",
       input: {
         agent: "maker",
-        task: '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.2-astra"]\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.',
+        task: '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.',
       },
     })).toMatchObject({ input: expect.anything() });
     await yuki.emit("tool_result", {
@@ -908,7 +949,7 @@ describe("command guard runtime gates", () => {
 
       const accepted = createGuardHarness();
       await accepted.emit("input", { type: "input", text: "테스타 불러와", source: "rpc" });
-      const allowed = await call(accepted, '[character-summon alias="TESTA(테스타)" model="openai-codex/gpt-6.2-astra"]', "office-ok");
+      const allowed = await call(accepted, '[character-summon alias="TESTA(테스타)" model="openai-codex/gpt-6.3-astra"]', "office-ok");
       expect(allowed?.block).toBeUndefined();
       expect(allowed?.input?.task).toContain('alias="TESTA(테스타)"');
       expect(allowed?.input?.task).toContain("느긋한 선배형");
@@ -1011,7 +1052,7 @@ describe("command guard runtime gates", () => {
         type: "tool_call",
         toolName: "task",
         toolCallId: "task-after-reissue",
-        input: { agent: "maker", task: `[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.2-astra"]\n${body}` },
+        input: { agent: "maker", task: `[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]\n${body}` },
       })).toMatchObject({ input: expect.anything() });
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
