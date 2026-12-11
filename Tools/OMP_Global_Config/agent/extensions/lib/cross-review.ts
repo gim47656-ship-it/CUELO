@@ -4169,7 +4169,7 @@ export function precheckRefusal(records: readonly CrossReviewLedgerRecord[], roo
   const unit = workUnitReviews(records, [], { root, paths });
   const existing = pendingPrechecks(records, root, new Set([...paths, ...unit.paths]));
   if (!existing.length) return;
-  return `Round 0 was already used for this work unit: structural pre-check ${existing.map((row) => `${row.precheckId} (${row.ts}, ${row.files.map(({ path }) => path).join(", ")})`).join("; ")}. Only one runs per work unit; it stays valid as evidence for the first high-risk review even after the code changed. Fix what it found and run cross_review review.`;
+  return `Round 0 was already used for this work unit: structural pre-check ${existing.map((row) => `${row.precheckId} (${row.ts}, ${row.files.map(({ path }) => path).join(", ")})`).join("; ")}. Only one runs per work unit; it stays valid as evidence for the first high-risk review even after the code changed. Fix only the structural defects from it that the current code, callers and acceptance confirm, then run cross_review review.`;
 }
 
 export interface PrecheckDeps {

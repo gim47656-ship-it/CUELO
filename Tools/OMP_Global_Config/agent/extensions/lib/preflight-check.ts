@@ -18,6 +18,15 @@ const SYSTEM = [
   "고칠 게 없으면 「빠진 것 없음」 한 줄만 쓴다.",
 ].join("\n");
 
+/** The structural pre-check (round 0) asks about already written code, not about the plan: no ideas, no user questions. */
+export const STRUCTURE_SYSTEM = [
+  "너는 이미 구현된 코드의 구조 건전성을 점검하는 검토자다.",
+  "현재 사용자 요구와 수용 조건 안에서 자원 소유와 해제, 경쟁 상태, 잘못된 대상 변경, 실패·중단·시간 초과 경로의 구체적인 구조 결함만 지적한다.",
+  "각 지적에는 코드 위치(파일과 함수), 실패 조건, 영향을 한두 문장으로 적는다.",
+  "일반 개선 아이디어, 설계 취향, 리팩터링 제안, 사용자에게 물을 질문, 이미 정해진 요구의 재논의는 쓰지 않는다. 모르는 사실을 지어내지 않는다.",
+  "근거가 있는 구조 결함이 없으면 「구조 문제 없음」 한 줄만 쓴다.",
+].join("\n");
+
 type Attempt = { ok: true; text: string; model: string } | { ok: false; why: string; model?: string; usageLimit?: boolean };
 type Opinion = { text: string; model: string; ms: number; fallback?: { from: string; why: string }; partial?: boolean };
 type Advice = { ok: true; opinion: Opinion } | { ok: false; why: string };
@@ -134,7 +143,7 @@ export function createPreflightCheck(pi: ExtensionAPI) {
   };
 
   /** A role or exact route call, bounded by the shared deadline and the caller's cancel signal. */
-  async function attempt(ctx: ExtensionContext, selector: string, prompt: string, deadline: number, signal?: AbortSignal, exact = false): Promise<Attempt> {
+  async function attempt(ctx: ExtensionContext, selector: string, prompt: string, system: string, deadline: number, signal?: AbortSignal, exact = false): Promise<Attempt> {
     if (signal?.aborted) return { ok: false, why: "점검이 취소됐다" };
     if (Date.now() >= deadline) return { ok: false, why: "점검 시간이 끝났다" };
     let target: Model<Api> | undefined;
@@ -169,7 +178,7 @@ export function createPreflightCheck(pi: ExtensionAPI) {
       const callSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       // Classify provider errors below before providerReason clips or scrubs their raw message.
       const complete = () => usage.complete(target!, {
-        systemPrompt: [SYSTEM],
+        systemPrompt: [system],
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, {
         apiKey, sessionId, maxTokens: 8192,
@@ -199,7 +208,8 @@ export function createPreflightCheck(pi: ExtensionAPI) {
   }
 
   /** Ask one model; only usage limits permit retrying the same model on configured other routes. */
-  async function ask(ctx: ExtensionContext, plan: string, extra: string, timeoutMs: number, opts: { signal?: AbortSignal; live?: () => boolean } = {}): Promise<Advice> {
+  async function ask(ctx: ExtensionContext, plan: string, extra: string, timeoutMs: number, opts: { signal?: AbortSignal; live?: () => boolean; system?: string } = {}): Promise<Advice> {
+    const system = opts.system ?? SYSTEM;
     const t0 = Date.now();
     const deadline = t0 + timeoutMs;
     // Screen the whole input before clipping so a secret split by the budget is not sent.
@@ -211,7 +221,7 @@ export function createPreflightCheck(pi: ExtensionAPI) {
     if (SECRET.test(prompt)) return { ok: false, why: "비밀값으로 보이는 내용이 있어 보내지 않았다" };
     const provider = (ctx.models.current() ?? ctx.model)?.provider;
     const slot = provider === "anthropic" ? "preflightOpenAI" : "preflightAnthropic";
-    const first = await attempt(ctx, slot, prompt, deadline, opts.signal);
+    const first = await attempt(ctx, slot, prompt, system, deadline, opts.signal);
     const success = (answer: Extract<Attempt, { ok: true }>, fallback?: Opinion["fallback"]): Advice => ({
       ok: true, opinion: { text: answer.text, model: answer.model, ms: Date.now() - t0, ...(fallback ? { fallback } : {}), ...(partial ? { partial } : {}) },
     });
@@ -221,7 +231,7 @@ export function createPreflightCheck(pi: ExtensionAPI) {
       const routes = await sameModelRoutes(ctx.cwd, first.model);
       for (const route of routes) {
         if (opts.signal?.aborted || (opts.live && !opts.live()) || Date.now() >= deadline) break;
-        const next = await attempt(ctx, route, prompt, deadline, opts.signal, true);
+        const next = await attempt(ctx, route, prompt, system, deadline, opts.signal, true);
         if (next.ok) return success(next, { from: first.model, why });
         why += `; 대체(${next.model ?? route}) 실패: ${next.why}`;
         if (!next.usageLimit) break;

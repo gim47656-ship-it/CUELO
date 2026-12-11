@@ -12,7 +12,7 @@ description: Delegation, child review, Git handoff.
 
 | 역할 | 권한 | 소유 범위 |
 | --- | --- | --- |
-| **Main** | 조율, 작은 일 직접 | 사용자 요구·방향·작업 분할·브리프, 공유 계약·승인, 최종 수용, resolve·마감·배포와 사용자 보고. 작은 일의 직접 처리 범위는 `rule://agent-workflow` 「Main 직접 처리 기준」을 따르고 그보다 큰 구현·검증·기록 작성은 Maker에게 맡긴다. |
+| **Main** | 조율, 보통의 단일 작업 직접 | 사용자 요구·방향·작업 분할·브리프, 공유 계약·승인, 최종 수용, resolve·마감·배포와 사용자 보고. 보통의 단일 작업은 크기와 관계없이 직접 하고, 독립 병렬 조각·복잡한 설계·`HIGH_RISK: yes` 작업만 Maker에게 맡긴다(정본 `rule://agent-workflow` 「Main 직접 처리 기준」). |
 | `maker` | 브리프 경계 안 쓰기 | 조각 하나의 원인 조사, 범위 안 설계, 구현·재작업, 검증·실제 표면 확인. |
 | `phone-operator` | 폰 앱 조작 | 폰 프로필에만 있는 앱 조작 child. 폰 도구와 읽기만 쓰고 파일을 쓰지 않으며 Sonnet 슬롯으로 돈다. `model`·격리 지정 없이 부를 때만 `TASK_GUARD` 없이 `총 child` 한 자리를 쓴다(정본 rule://task-guard). |
 
@@ -40,7 +40,7 @@ description: Delegation, child review, Git handoff.
 
 ## 발주 시점 추론 선택
 
-- Main이 수행 주체와 후보 모델을 직접 고른다. 작은 일은 Main이 직접 하고(기준은 `rule://agent-workflow` 「Main 직접 처리 기준」), 그보다 큰 일은 Maker에게 맡기며 기존 owner의 국소 수정은 같은 담당자에게 잇는다. 새 발주는 독립 조각이나 근거를 갖춘 인계에만 쓴다.
+- Main이 수행 주체와 후보 모델을 직접 고른다. 보통의 단일 작업은 크기와 관계없이 Main이 직접 하고 독립 병렬 조각·복잡한 설계·`HIGH_RISK: yes` 작업만 Maker에게 맡기며(정본 `rule://agent-workflow` 「Main 직접 처리 기준」), 기존 owner의 국소 수정은 같은 담당자에게 잇는다. 새 발주는 독립 조각이나 근거를 갖춘 인계에만 쓴다.
   한 Maker로 충분하면 `steps`로 순서를 나눈 하나만 쓰고, 병렬은 진짜 독립 조각에만 쓴다.
   근거: 다중 에이전트는 토큰을 약 15배, CUELO 측정은 5.9배 쓴다
   (`doc/history/2026/12/01-main-orchestrator-survey/`).

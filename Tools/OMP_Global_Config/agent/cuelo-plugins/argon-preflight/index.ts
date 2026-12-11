@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { createPreflightCheck, opinionText } from "../../extensions/lib/preflight-check";
+import { createPreflightCheck, opinionText, STRUCTURE_SYSTEM } from "../../extensions/lib/preflight-check";
 import { CrossReviewRefusal, ledgerPath, runPrecheck, snapshotRoot, spawnExec } from "../../extensions/lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../../extensions/lib/routing-ledger";
 
@@ -28,8 +28,8 @@ export default function argonPreflight(pi: ExtensionAPI): void {
       const live = () => mySession === state.session && myGen === state.gen;
       const abort = new AbortController();
       state.inflight.add(abort);
-      const askOnce = (extra: string) => ask(ctx, `# 계획\n${plan}`, extra, ASYNC_TIMEOUT_MS, {
-        signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, live,
+      const askOnce = (extra: string, system?: string) => ask(ctx, `# 계획\n${plan}`, extra, ASYNC_TIMEOUT_MS, {
+        signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, live, system,
       });
       try {
         if (files !== undefined) {
@@ -42,7 +42,7 @@ export default function argonPreflight(pi: ExtensionAPI): void {
               readAll: () => readCrossReviewRecords(path), append: (record) => ledger.append(record),
               snapshotRoot: snapshotRoot(), reviewLedgerPath: path,
             }, async (code) => {
-              const advice = await askOnce(`${question ? `# 특히 묻는 것\n${question}\n\n` : ""}${code}`);
+              const advice = await askOnce(`${question ? `# 특히 묻는 것\n${question}\n\n` : ""}${code}`, STRUCTURE_SYSTEM);
               return advice.ok ? { ok: true, text: advice.opinion.text, model: advice.opinion.model } : { ok: false, why: advice.why };
             });
           } catch (error) {
@@ -56,7 +56,7 @@ export default function argonPreflight(pi: ExtensionAPI): void {
             return { content: [{ type: "text", text: `${head}\n점검 호출이 실패했다(${answer.why}). 이 작업 단위의 0회차는 쓴 것으로 기록됐고, 첫 검토 기록에 구조 의견 없음으로 남는다.` }] };
           }
           note(ctx, `구조 사전 점검:\n${answer.model}\n${answer.text}`);
-          return { content: [{ type: "text", text: `${head}\n${answer.model}\n${answer.text}\n\n찾은 구조 문제를 고친 뒤 cross_review review를 부른다.` }] };
+          return { content: [{ type: "text", text: `${head}\n${answer.model}\n${answer.text}\n\n사전 점검 의견은 결함 후보다. 현재 코드·호출자·수용 조건으로 확인된 구조 결함만 최소 수정한 뒤 cross_review review를 부른다. 확인된 결함이 없으면 바로 부른다.` }] };
         }
         const advice = await askOnce(question ? `# 특히 묻는 것\n${question}` : "");
         if (!live()) throw new Error("사전 점검 실패: 사용자 지시나 세션이 바뀌어 이전 답을 버렸다.");
