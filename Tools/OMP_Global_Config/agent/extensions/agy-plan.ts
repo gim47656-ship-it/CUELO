@@ -70,7 +70,7 @@ export function createAgyPlan(findPlanner: (cwd: string) => Promise<DispatchPlan
       const match = /^\/agy-plan(?:[ \t]+([\s\S]*))?$/.exec(event.text.trim());
       if (!match) return;
       void plan(match[1] ?? "", ctx);
-      return { action: "handled" };
+      return { handled: true };
     });
     const stopAll = () => {
       for (const controller of running.values()) controller.abort();

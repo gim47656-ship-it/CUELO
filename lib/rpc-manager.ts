@@ -1,6 +1,4 @@
 // Facade: the RPC session core lives in lib/rpc/*; every consumer keeps importing from here.
-// registry must evaluate first: lib/session-worktree/runtime.ts captures reserveWorktreeRemoval from this facade while
-// the wrapper -> runtime import cycle is still resolving.
 export { beginGuardedSessionDeletion, reserveWorktreeRemoval, getRpcSession, getRpcSessionInfos, projectTrustHost, getRunningRpcSessionIds, getLiveSessionWorktreeUses, getWaitingRpcSessionIds, notifyRunningChange } from "./rpc/registry";
 export { AgentSessionWrapper } from "./rpc/wrapper";
 export { toToolProgressEvent, createMessageUpdateCoalescer } from "./rpc/events";

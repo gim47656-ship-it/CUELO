@@ -436,7 +436,7 @@ test("Main off disables the guard and RPC on aliases small across disk reload", 
   const maker = harness(cwd, child, true);
   expect(await maker.call("write", { path: "unowned.ts" })).toBeUndefined();
   expect(await maker.call("yield", { data: {} })).toBeUndefined();
-  expect(await main.input("/thin-main on")).toEqual({ action: "handled" });
+  expect(await main.input("/thin-main on")).toEqual({ handled: true });
   expect(main.notices.at(-1)).toContain("SMALL");
   const reopened = await SessionManager.open(transcript, cwd, undefined, { throwIfMissing: true });
   const reloaded = harness(cwd, reopened);
@@ -455,7 +455,7 @@ test("default strict denies the first filesystem write without a Git worktree an
     await main.command("strict");
     expect(main.notices.at(-1)).toBe("Thin Main is STRICT for this session.");
     expect(await main.call("write", { path: "first.ts" })).toMatchObject({ block: true });
-    expect(await main.input("/thin-main strict")).toEqual({ action: "handled" });
+    expect(await main.input("/thin-main strict")).toEqual({ handled: true });
     expect(main.notices.at(-1)).toContain("STRICT");
     for (const [toolName, input] of [
       ["write", { path: "first.ts" }], ["edit", {}], ["ast_edit", {}], ["resolve", {}],

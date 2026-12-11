@@ -542,7 +542,7 @@ export default function thinMain(pi: ExtensionAPI): void {
     const match = /^\/thin-main(?:[ \t]+([^\r\n]*))?$/.exec(event.text.trim());
     if (!match) return;
     await toggle(match[1] ?? "", ctx);
-    return { action: "handled" };
+    return { handled: true };
   });
 
   pi.on("before_agent_start", (event, ctx) => {

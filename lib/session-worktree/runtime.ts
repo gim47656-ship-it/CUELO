@@ -16,7 +16,8 @@ const globals = globalThis as typeof globalThis & {
 const pending = globals.__cueloResumeWorktrees ??= new Map<string, string>();
 const host = {
   live: (): LiveUse[] => [...getLiveSessionWorktreeUses(), ...Array.from(pending, ([id, cwd]) => ({ id, cwd }))],
-  reserve: reserveWorktreeRemoval,
+  // Read at call time: inside the rpc-manager -> registry -> wrapper -> runtime cycle the bundled facade export is still undefined here.
+  reserve: (path: string) => reserveWorktreeRemoval(path),
   agentDir: getAgentDir(),
 };
 export async function startSessionWithWorktree(

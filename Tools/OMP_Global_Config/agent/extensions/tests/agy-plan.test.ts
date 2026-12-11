@@ -76,7 +76,7 @@ describe("/agy-plan", () => {
 
   test("the web prompt path is handled for Main RPC input only", async () => {
     const s = session();
-    expect(await Promise.all(s.input("/agy-plan 웹에서 보낸 요청"))).toEqual([{ action: "handled" }]);
+    expect(await Promise.all(s.input("/agy-plan 웹에서 보낸 요청"))).toEqual([{ handled: true }]);
     expect(await Promise.all(s.input("/agy-plan 다른 경로", "extension"))).toEqual([undefined]);
     expect(await Promise.all(s.input("/agy-planner 아님"))).toEqual([undefined]);
     await s.release();
