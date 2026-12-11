@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { onSessionLifecycle } from "../lib/session-identity";
-import { createSteeringReplyGate, type ClassifySteeringReply } from "../steering-reply-gate";
 
 // core는 session_start를 런타임 초기화 때 한 번만 보내고 `/new`·resume·fork·reload는 session_switch로 알린다.
 // reload는 같은 세션 파일을 다시 읽는 switch라 session id가 그대로다. 아래 테스트는 같은 id와 다른 id의 전환을 가르고
@@ -68,37 +67,4 @@ describe("onSessionLifecycle", () => {
     handlers.session_switch!.forEach((handler) => handler({}, ctx));
     expect(calls).toEqual(["start"]);
   });
-});
-
-describe("steering reply gate 세션 전환", () => {
-  const text = (value: string) => [{ type: "text", text: value }, { type: "toolCall" }];
-
-  for (const [label, nextId, reminders] of [["다른 세션", "session-2", 0], ["같은 세션 reload", "session-1", 1]] as const) {
-    test(`${label}: 늦게 도착한 판정은 ${reminders ? "진행 중인 판정이므로 안내를 보낸다" : "이전 세션의 것이라 안내를 보내지 않는다"}`, async () => {
-      const gate = Promise.withResolvers<"unanswered">();
-      const judged = Promise.withResolvers<void>();
-      const classify: ClassifySteeringReply = async () => {
-        const answer = await gate.promise;
-        judged.resolve();
-        return answer;
-      };
-      const { pi, handlers, sent } = fakePi();
-      createSteeringReplyGate(classify)(pi);
-      const session: Session = { id: "session-1", branch: [] };
-      const ctx = contextFor(session, { model: {}, modelRegistry: {} });
-      const emit = (name: string, event: Record<string, unknown> = {}) => Promise.all((handlers[name] ?? []).map((handler) => handler(event, ctx)));
-      await emit("session_start");
-      await emit("message_start", { message: { role: "user", steering: true, content: "측정 결과는 줘야지" } });
-      await emit("message_update", { message: { role: "assistant", content: text("측정 결과를 확인하겠습니다.") } });
-      await emit("tool_call", {});
-      session.id = nextId;
-      await emit("session_switch", { reason: "resume" });
-      gate.resolve("unanswered");
-      await judged.promise;
-      // 판정 결과를 받은 gate의 후속 처리(microtask)를 비운다.
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(sent.filter((message) => message.customType === "steering-reply-gate")).toHaveLength(reminders);
-    });
-  }
 });

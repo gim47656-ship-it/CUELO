@@ -536,15 +536,15 @@ check("[11] handshake 중 dispose: 늦은 연결 없음·stub 프로세스 종�
 
 check("[6d] 수동 재시도 뒤 실패 서버가 끝없이 다시 spawn되지 않는다", count("broken-stub") === brokenAfterManual, { before: brokenAfterManual, now: count("broken-stub") });
 
-// [14] edit-lessons: tool_result additionalContext가 실제 AgentSession에서 모델 요청에 정확히 한 번 들어간다.
+// [14] tool_result additionalContext가 실제 AgentSession에서 모델 요청에 정확히 한 번 들어간다.
 {
-	const { createEditLessons } = await import(resolve(import.meta.dir, "../agent/extensions/edit-lessons.ts").replace(/\\/g, "/"));
+	let delivered = false;
 	const lessonFactory = (pi: { on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => void }) => {
-		const wrapped = { ...pi, on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
-			pi.on(name, (event, ctx) => handler(event, Object.create(ctx as object, {
-				memory: { value: { search: async () => ({ items: [{ id: "uniquelesson1", content: "lesson-target.txt 고유 교훈", source: "coding-agent-learn", score: 1 }] }) } },
-			}))) };
-		return createEditLessons()(wrapped as never);
+		pi.on("tool_result", () => {
+			if (delivered) return;
+			delivered = true;
+			return { additionalContext: "[lesson] lesson-target.txt 고유 교훈 (memory://uniquelesson1)" };
+		});
 	};
 	const lesson = await createAgentSession({
 		cwd: work, agentDir, settings: Settings.isolated({ "mcp.selection": "all", ...(hostedMcp && { "tools.commands": true, "mcp.shared": false }) }),
@@ -557,7 +557,7 @@ check("[6d] 수동 재시도 뒤 실패 서버가 끝없이 다시 spawn되지 �
 		{},
 	]);
 	const next = await turn(lesson.session, "한 번 더 확인해줘");
-	check("[14] edit-lessons 교훈이 tool_result 뒤 다음 provider 요청에 정확히 한 번 들어가고 이후 요청에 다시 붙지 않는다",
+	check("[14] tool_result additionalContext가 다음 provider 요청에 정확히 한 번 들어가고 이후 요청에 다시 붙지 않는다",
 		occurrences(calls[0]) === 0 && occurrences(calls[1]) === 1 && occurrences(next.at(-1)) === 1,
 		{ first: occurrences(calls[0]), second: occurrences(calls[1]), later: occurrences(next.at(-1)) });
 	await lesson.session.dispose();

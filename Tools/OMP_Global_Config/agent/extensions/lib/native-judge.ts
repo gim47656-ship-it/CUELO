@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 /**
- * core의 native JEV를 확장에서 쓰는 공통 틀. mcp-selection과 docmap-route가 같이 쓴다.
+ * core의 native JEV를 확장에서 쓰는 공통 틀.
  * judge 역할의 첫 후보가 native가 아니면 판정하지 않고, 세션 모델 fallback을 붙이지 않으며(sessionModel 미전달),
  * 체인이 native가 아닌 후보를 내면 그 후보에서는 실행하지 않는다.
  */

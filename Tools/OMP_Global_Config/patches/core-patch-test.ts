@@ -6,7 +6,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import steeringReplyGate from "../agent/extensions/steering-reply-gate";
 import { createSettingsTestScope, mnemopiParentState, settingsLike } from "./core-test-settings";
 import { fixtureStore, loadMnemopiModules, retainFixture } from "./core-test-mnemopi";
 
@@ -2285,48 +2284,6 @@ check("사용자 steer 한 번은 큐 변경을 정확히 한 번 알린다", qu
 probeSteer("agent");
 probeSteer("user", { synthetic: true });
 check("agent·synthetic steer 도 각각 정확히 한 번 알린다", queueEmits === 3, `emits=${queueEmits}`);
-
-console.log("\n[21] steering reply extension — 답 없이 시작한 도구는 막지 않고 안내만 끼운다");
-function replyGateHarness() {
-	const listeners = new Map<string, Array<(event: unknown) => unknown>>();
-	const sent: unknown[] = [];
-	steeringReplyGate({
-		on: (name: string, listener: (event: unknown) => unknown) => {
-			listeners.set(name, [...(listeners.get(name) ?? []), listener]);
-		},
-		sendMessage: (message: unknown) => { sent.push(message); },
-	} as never);
-	const emit = (name: string, event: unknown) => listeners.get(name)?.map(listener => listener(event)).at(-1);
-	return { emit, sent };
-}
-for (const content of [[], [{ type: "thinking", thinking: "진행" }], [{ type: "text", text: "   " }]]) {
-	const gate = replyGateHarness();
-	gate.emit("message_start", { message: { role: "user", content: "방향 바꿔", steering: true, attribution: "user" } });
-	gate.emit("message_start", { message: { role: "assistant", content } });
-	const first = gate.emit("tool_call", { toolName: "read", toolCallId: "first", input: {} }) as { block?: boolean } | undefined;
-	gate.emit("tool_call", { toolName: "read", toolCallId: "second", input: {} });
-	check("답 없이 시작한 도구도 막지 않고 안내를 한 번만 끼운다", first?.block !== true && gate.sent.length === 1);
-}
-const replied = replyGateHarness();
-replied.emit("message_start", { message: { role: "user", content: "방향 바꿔", steering: true, attribution: "user" } });
-replied.emit("message_start", { message: { role: "assistant", content: [] } });
-replied.emit("message_update", { message: { role: "assistant", content: [{ type: "text", text: "새 지시를 반영하겠습니다." }] } });
-check("스트리밍 텍스트로 먼저 답하면 도구가 통과한다", replied.emit("tool_call", { toolName: "read", toolCallId: "first", input: {} }) === undefined);
-// 2026-09-25 실사례: 도구가 스트리밍 중 미리 실행돼 message_update 전에 tool_call이 판정되면, 같은 응답의 앞선 답을
-// 못 보고 막았다. core patch가 tool_call 이벤트에 싣는 assistantMessage만으로 통과해야 한다.
-const raced = replyGateHarness();
-raced.emit("message_start", { message: { role: "user", content: "방향 바꿔", steering: true, attribution: "user" } });
-raced.emit("message_start", { message: { role: "assistant", content: [] } });
-check(
-	"이벤트 순서와 무관하게 도구 호출 메시지의 앞선 답을 인정한다",
-	raced.emit("tool_call", {
-		toolName: "read", toolCallId: "first", input: {},
-		assistantMessage: { role: "assistant", content: [{ type: "text", text: "확인할게요." }, { type: "toolCall" }] },
-	}) === undefined,
-);
-const agentGate = replyGateHarness();
-agentGate.emit("message_start", { message: { role: "user", content: "완료 통지", steering: true, attribution: "agent" } });
-check("agent steer는 답변 게이트를 열지 않는다", agentGate.emit("tool_call", { toolName: "read", toolCallId: "first", input: {} }) === undefined);
 
 console.log("\n[22] IRC wake 턴 — yield 없는 산문 답장은 완료된 SubAgent 를 failed 로 뒤집지 않는다");
 // 2026-09-24 실사례(NovaVoice): yield 로 정상 완료한 maker 가 형제의 "고마워요"에 산문으로 답하는

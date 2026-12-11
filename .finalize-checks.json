@@ -42,7 +42,6 @@
         "Tools/OMP_Global_Config/agent/extensions/lib/",
         "Tools/OMP_Global_Config/agent/extensions/mcp-selection.ts",
         "Tools/OMP_Global_Config/agent/extensions/prompt-compact.ts",
-        "Tools/OMP_Global_Config/agent/extensions/steering-reply-gate.ts",
         "Tools/OMP_Global_Config/agent/extensions/todo-nudge.ts",
         "Tools/OMP_Global_Config/notices/",
         "Tools/OMP_Global_Config/patches/"

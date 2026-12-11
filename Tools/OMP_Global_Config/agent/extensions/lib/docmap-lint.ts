@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { buildDocmapCorpus, docmapTokens, findDocmapMaps, findDocmapProject, findDocRoot, mapCodeRecords, type DocmapUnit } from "./docmap-search";
 
-/** docmap-search의 SUPERSEDE_HOPS와 같다. 그보다 긴 사슬은 검색이 끝까지 따라가지 않는다. */
+/** 이보다 긴 `superseded-by` 사슬은 진단에서 알린다. */
 const MAX_SUPERSEDE_HOPS = 3;
 const SYNTHESIS_MIN_RECORDS = 3;
 /** SCOPE에 이 비율을 넘는 기록이 적은 낱말은 너무 흔해서 한 주제로 보지 않는다. */
@@ -139,7 +139,7 @@ function headText(file: string, bad: Unreadable): string {
   return readText(file, bad).slice(0, HEAD_BYTES).split(/\n## /, 1)[0]!;
 }
 
-/** 이 기록들이 가리키는 `superseded-by` 참조. docmap-search의 supersededTarget과 같은 해석(root 기준, 그다음 대표 파일 폴더 기준). */
+/** 이 기록들이 가리키는 `superseded-by` 참조. root 기준, 그다음 대표 파일 폴더 기준으로 푼다. */
 function supersedeRef(unit: DocmapUnit): string | undefined {
   const m = /^superseded-by\s+(\S+)/i.exec(unit.fields.STATUS ?? "");
   return m ? m[1]!.replace(/[`'"]/g, "") : undefined;

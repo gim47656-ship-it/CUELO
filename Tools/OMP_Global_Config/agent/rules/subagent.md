@@ -122,7 +122,6 @@ provider 안전 확인·실제 의미 선택·외부 대기·판정 불가는 �
 |---|---|
 | 미답 질문, 종료 확인과 TODO 없는 혼자 종료 | `extensions/turn-end-guard.ts` |
 | 정리 전 자기 job 점유 차단, Windows 셸 경계와 테스트 재시도 안내 | `extensions/jev-runtime.ts` |
-| 끼어든 말에 실제 답했는지 안내 | `extensions/steering-reply-gate.ts` (2026-09-27 사용자 요청) |
 | todo 없는 도구 호출 횟수 안내 | `extensions/todo-nudge.ts` (2026-10-08 사용자 결정: JEV 제거, 결정론 횟수만 유지) |
 
 2026-10-08 사용자 결정: 미루기 신호가 없는 TODO 없는 턴 끝에는 JEV를 부르지 않는다. 미답 질문과 겹치면 한 번에 묶는다.
