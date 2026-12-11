@@ -94,6 +94,21 @@ describe("prompt-suggestion extension", () => {
     expect(calls).toBe(1);
   });
 
+  test("a Korean heading such as 「토큰: …」 is prose, a Korean secret name with a value is not", async () => {
+    let calls = 0;
+    const h = harness(async () => { calls++; return "x"; });
+    h.user("분석해봐");
+    await h.end("**토큰: 사실상 끝났어요**\n- 주입 글자의 80%는 작업 내용입니다.");
+    expect(calls).toBe(1);
+    h.user("다시");
+    await h.end(`토큰: ${"사실상 끝났어요".normalize("NFD")}`);
+    expect(calls).toBe(2);
+    h.user("다음");
+    await h.end("설정에 비밀번호: hunter2 가 들어 있습니다.");
+    await h.end("인증키 = \"abc-123\" 로 바꿨습니다.");
+    expect(calls).toBe(2);
+  });
+
   test("screens the whole message for secrets, not only the part that fits in the prompt", async () => {
     let calls = 0;
     const h = harness(async () => { calls++; return "x"; });

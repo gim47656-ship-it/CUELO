@@ -21,11 +21,15 @@ export const SECRET_PATTERN = /(?:^|[\s"'`:])(?:password|passwd|api[_ -]?key|bea
  * 그래서 `monkey = banana`처럼 이름 꼬리가 같은 보통 대입도 번역을 생략한다. 그 밖에 `Bearer` 토큰(대소문자 무관),
  * `sk-`·GitHub 토큰(앞에 영숫자가 없으면 `_` 같은 강조 기호 뒤도), 개인키 블록, `eyJ`로 시작하는 JWT(서명 없는 것 포함).
  * 2026-11-22 교차 검토 4라운드가 길이·따옴표·camelCase 경계를 좁힐 때마다 새 빈틈을 찾아 이 모양으로 정했다.
+ * 한국어 이름(`비밀번호`, `토큰`, `인증키`)은 값이 한글로 시작하면 막지 않는다: 보고서의 소제목 「토큰: 사실상 끝났어요」가
+ * 비밀로 잡혀 그 답의 다음 프롬프트 제안이 사라졌다(2026-12-12 사용자 보고). 숫자·영문·기호로 시작하는 값은 그대로 막는다.
  */
-const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:key|secret|token|passw(?:or)?d|pwd|credential|authorization)|비밀번호|토큰|인증키`;
+const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:key|secret|token|passw(?:or)?d|pwd|credential|authorization)`;
+const KOREAN_SECRET_NAME = String.raw`비밀번호|토큰|인증키`;
 export const TRANSLATION_SECRET_PATTERN = new RegExp(
   [
     String.raw`(?:${SECRET_NAME})["']?\s*[:=]\s*(?!["']["'])["']?\S`,
+    String.raw`(?:${KOREAN_SECRET_NAME})["']?\s*[:=]\s*(?!["']["'])["']?[^\s가-힣\u1100-\u11FF\u3130-\u318F"']`,
     String.raw`\bbearer\s+[A-Za-z0-9._~+/=-]{12,}`,
     String.raw`(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}`,
     String.raw`(?<![A-Za-z0-9])(?:gh[opusr]_|github_pat_)[A-Za-z0-9_-]{12,}`,
