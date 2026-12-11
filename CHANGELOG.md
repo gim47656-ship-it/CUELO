@@ -1,5 +1,9 @@
 # 변경 기록
 
+## [0.10.483] - 2026-12-12
+
+- 코드 교차 검토의 OpenAI 자리를 agy가 먼저 답하게 하던 설정 `modelRoles.crossReviewOpenAIAgy`를 없앴습니다. 12월 7일부터 기본 설정에서 빠져 있던 경로이고, 교차 검토는 지금처럼 `crossReviewOpenAI`와 `crossReviewAnthropic`만 답합니다.
+
 ## [0.10.482] - 2026-12-11
 
 - 11월 28일부터 관리 프로필에서 꺼 두었던 확장 다섯 개(`edit-lessons`, `steering-reply-gate`, `report-chart-guard`, `docmap-route`, `draft-coverage`)를 지웠습니다. 켜 둔 기능의 동작은 그대로입니다. 이 확장들은 이제 설정으로 다시 켤 수 없습니다.

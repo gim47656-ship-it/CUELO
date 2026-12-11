@@ -35,10 +35,8 @@ import {
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
-import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
-import { agyAccountSetting, AGY_MODEL, agySlug } from "./lib/agy-headless";
+import { beforeModelAbort } from "./lib/model-routes";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
-import { agyReviewSeat, CROSS_REVIEW_AGY_ROLE, withAgySeat, type AgyReviewSeat } from "./lib/cross-review-agy";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";
 
 /**
@@ -136,20 +134,13 @@ async function callReviewer(
   return { model: name, text, ...(completionUsage ? { usage: completionUsage } : {}), ...(attemptId ? { attemptId } : {}), ...(effort !== undefined ? { effort } : {}) };
 }
 
-/** 이 cwd의 설정이 고른 OpenAI 자리의 agy 판정자. `modelRoles.crossReviewOpenAIAgy`가 `agy/<model>`이고 model이 agy slug 모양일 때만 있고, cross_review 호출마다 새로 만든다. */
-export async function configuredReviewSeat(cwd: string): Promise<AgyReviewSeat | undefined> {
-  const slug = agySlug(await modelRoleSelector(cwd, CROSS_REVIEW_AGY_ROLE));
-  return slug === undefined || !AGY_MODEL.test(slug) ? undefined : agyReviewSeat(slug, await agyAccountSetting(cwd));
-}
-
 async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<ReviewDeps> {
   const path = ledgerPath();
   const ledger = createRoutingLedger(path);
   const current = ctx.models.current() ?? ctx.model;
   mkdirSync(snapshotRoot(), { recursive: true, mode: 0o700 });
   chmodSync(snapshotRoot(), 0o700);
-  // The agy seat wraps only these review calls. slop_check calls completeReviewer itself and keeps its own judge.
-  return withAgySeat({
+  return {
     cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), mainModel: current ? `${current.provider}/${current.id}` : undefined,
     exec: spawnExec(signal), readAll: () => readCrossReviewRecords(path), append: (record) => ledger.append(record),
     snapshotRoot: snapshotRoot(), reviewLedgerPath: path,
@@ -164,7 +155,7 @@ async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<R
         complete: (prompt, attempt) => callReviewer(family, prompt, ctx, attempt, model, effort),
       };
     },
-  }, await configuredReviewSeat(ctx.cwd));
+  };
 }
 
 const { noticePrefixes } = parseAutoEffortConfig(undefined);

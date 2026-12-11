@@ -552,7 +552,7 @@ Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.dispatchPlanner
 
 실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 계획은 보류 없이 Main의 직접 계획으로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 900초, skim 300초, slop_check 판정 720초, 계획 600초입니다.
 
-`modelRoles.crossReviewOpenAIAgy`가 `agy/<모델>` 형식이면 코드 교차 검토의 OpenAI 자리 호출을 agy가 먼저 답합니다. 기본 설정에는 이 줄이 없어서 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Opus)만 답합니다. `:auto` 모델은 그 라운드에서 판별한 검토 강도를 그대로 씁니다. agy 답은 기존 검토 답과 같은 근거 칸(`basis`, `trigger`, `impact`, `criterion`, `symbol`)을 싣고, 답이 기존 검토 답 형식으로 확인되지 않거나 agy를 사용할 수 없으면 같은 호출을 `modelRoles.crossReviewOpenAI` 모델이 답합니다. agy는 호출당 900초, 라운드당 1,080초까지만 쓰며 기존 검토자에게 300초를 남기지 못하면 시작하지 않습니다. 이 자리가 켜져 있으면 라운드 호출 창이 기본 600초에 agy 호출 상한을 더한 만큼 늘어납니다(작업 단위의 남은 검토 시간을 넘지 않습니다).
+코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Opus)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다.
 
 발주 브리프에 이 세션에서 발급된 id를 쓰는 `PLAN_RECORD: <id>`나 `PLAN_EXEMPT: <사유>`가 있으면 통과합니다. 계획은 참고용이며 브리프, 소유 경로, 모델과 예산을 바꾸지 않습니다. 신규 설계나 구조 변경 브리프에서는 같은 계획 답이 지금 요구에 필요 없는 클래스, 인터페이스, 추상화, 의존성, 상태 저장, 설정, 중복 검증 계층과 기존 코드로 더 단순하게 하는 방법을 `Simplify:` 줄로 함께 알려 줍니다. 안전장치, 설비 인터록, 데이터 보호, 호환 처리는 이 목록에 넣지 않습니다. 계획은 최대 600초이며 이를 위해 도구 호출 가드의 상한인 `extensionHandlers.toolCallTimeoutMs`를 630초로 둡니다. 이 상한은 모든 도구 호출 가드에 적용되므로 멈춘 가드는 최대 630초 동안 그 호출을 막습니다.
 
