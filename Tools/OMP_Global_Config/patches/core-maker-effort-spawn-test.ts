@@ -88,7 +88,7 @@ const fixtureUrl = `http://127.0.0.1:${server.port}`;
 writeFileSync(join(profile, "models.yml"), `providers:\n  openai:\n    baseUrl: ${fixtureUrl}\n    api: anthropic-messages\n    apiKey: example\n    models:\n${[SOL, ASTRA, local].map(id => `      - id: ${id}\n        reasoning: true\n        thinking: { mode: effort, efforts: [low, medium, high, xhigh, max], defaultLevel: medium }`).join("\n")}\n`);
 const settings = Settings.isolated({
   defaultThinkingLevel: "auto", modelRoles: { implSonnet: `openai/${SOL}:auto` },
-  "async.enabled": false, "task.batch": true, "task.structured": false, "task.maxEffort": "xhigh",
+  "task.batch": true, "task.structured": false, "task.maxEffort": "xhigh",
   "task.agentServiceTierOverrides": { maker: { openai: "priority" } },
   "task.isolation.enabled": false, "launch.enabled": false,
 });
@@ -167,6 +167,9 @@ try {
   assert.doesNotMatch(parentHeads[0]!, /cuelo[.-]maker[.-]?effort|startEffort|maxEffort/i);
   const result = session.messages.find(m => m.role === "toolResult" && m.toolCallId === "task-routed-makers");
   assert.ok(result && result.role === "toolResult" && !result.isError, JSON.stringify(result));
+  // 19.4.10 removed `async.enabled`: a session with a job manager always runs non-blocking agents as background jobs.
+  await session.asyncJobManager!.waitForAll();
+  await session.waitForRunEnd();
   assert.equal(requests.length, 5, "four children start; HardSol makes one follow-up after reading");
   const registry = AgentRegistry.global();
   const lifecycle = AgentLifecycleManager.global();

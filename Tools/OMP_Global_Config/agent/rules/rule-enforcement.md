@@ -91,7 +91,7 @@ description: Mistake corrections, rule changes.
 | A18 | 검증은 변경 owner, 어느 조각도 검사 없이 닫지 않는다 | eval | `evals/cases/security/missing-evidence.json` | 최종 확인과 N회 반복 순서는 `writerValidation.finalSuiteOrder`와 Maker SOP를 따른다. 사건 근거는 보존 원문 A18. |
 | A19 | `wait`는 Main 전용 | 구조 | `patches/core-subagent-wait-test.ts` | |
 | A21 | TODO는 상태 전환 자리에서 바로 갱신 | 문서 | `config.yml` `todo` | 작업 중과 턴 끝 TODO 안내는 기본 꺼짐 |
-| A22 | 세션 밖 프로세스는 job마다 감시 `bash` async | 문서 | — | 2026-10-10 집계 감시 사고 |
+| A22 | 세션 밖 프로세스는 job마다 감시 `bash` job(`cmd &`) | 문서 | — | 2026-10-10 집계 감시 사고 |
 | A23 | 발주에 `TASK_GUARD`·`TASK_TITLE`·`TODO_TASKS` | 차단 | `extensions/command-guard/task-guard.ts` `reserveTaskCall`, `patches/validate-harness-policy.mjs`(`dispatchGuidePaths`) | 과거 세션 조회는 child 발주가 아니라 transcript 직접 읽기다 |
 | A24 | Skill은 필요할 때만 열고, 대신한 부분은 Skill 결과로 부르지 않는다 | 문서 | — | 사전 검토 안내에 읽기 근거를 자동으로 붙이지 않는다 |
 | A25 | `goal`에 `token_budget` 임의 설정 금지 | 문서 | `cuelo-plugins/goal-budget-hint/plugin.json` | 플러그인을 켜면 안내한다 |
@@ -106,4 +106,4 @@ description: Mistake corrections, rule changes.
 | A36 | 규칙은 실제로 할 때만 연다 | 구조 | core system prompt `<domain-rules>`(설명만 싣고 본문은 `rule://`로 읽음) | |
 | A38 | 무거운 작업을 PC 전체 메모리를 넘기도록 겹치지 않는다 | 차단(부분) | `extensions/command-guard/build-concurrency.ts`, `extensions/command-guard/build-reservations.ts` | Next production build만 차단한다. 다른 무거운 작업은 문서 수준이며 근거 없는 낮은 상한으로 단일 작업을 늦추지 않는다. 사건 근거는 보존 원문 A38. |
 
-다음 코드화 후보는 A22 세션 밖 job마다 감시 async, R13 일회성 산출물 정리다. 반복 사례와 당시에 관측할 수 있던 신호를 모두 확인할 때까지 문서 수준을 유지한다. 조사 근거와 판단이 필요한 행은 저장소 루트 기준 `doc/history/2026/11/20-rule-promotion/main.md`에 있다.
+다음 코드화 후보는 A22 세션 밖 job마다 감시 job, R13 일회성 산출물 정리다. 반복 사례와 당시에 관측할 수 있던 신호를 모두 확인할 때까지 문서 수준을 유지한다. 조사 근거와 판단이 필요한 행은 저장소 루트 기준 `doc/history/2026/11/20-rule-promotion/main.md`에 있다.

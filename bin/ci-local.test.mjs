@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { copyHarnessCores, coreCacheKey, extensionTestCommand, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
+import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
   runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
@@ -150,6 +150,23 @@ test("reuses a complete pristine installation of the exact pinned core", (t) => 
   mkdirSync(join(scope, `pi-natives-${process.platform}-${process.arch}`));
   assert.equal(reusableCore(dir, "19.0.1"), true);
   assert.equal(reusableCore(dir, "19.0.2"), false);
+  const forkPin = "19.0.1-fork.0123456789ab";
+  assert.equal(reusableCore(dir, forkPin), false);
+  writeFileSync(join(target, "package.json"), '{"version":"19.0.1","cueloFork":{"commit":"0123456789abcdef"}}');
+  assert.equal(reusableCore(dir, forkPin), true);
+  assert.equal(reusableCore(dir, "19.0.1-fork.aaaaaaaaaaaa"), false);
+  assert.equal(reusableCore(dir, "19.0.1"), false);
+});
+
+test("only the fork pin installs app-supplied tarballs and dependency overrides", () => {
+  const pkg = "@oh-my-pi/pi-coding-agent";
+  const manifest = { dependencies: { [pkg]: "file:agent.tgz" }, overrides: { "@oh-my-pi/pi-ai": "file:ai.tgz" } };
+  const version = "19.4.11";
+  const fork = harnessCorePin({ cueloBuild: { coreVersion: version, coreFork: { commit: "0123456789abcdef" } } });
+  assert.equal(fork, "19.4.11-fork.0123456789ab");
+  assert.deepEqual(coreInstallManifest(fork, manifest), manifest);
+  assert.equal(harnessCorePin({ cueloBuild: { coreVersion: version } }), version);
+  assert.deepEqual(coreInstallManifest(version, manifest), { dependencies: { [pkg]: version } });
 });
 
 test("keeps the just-installed pin and latest previous pin even after a clock change", () => {
@@ -187,6 +204,20 @@ test("core installs retain both required cache pins in either order", async (t) 
     });
     assert.deepEqual(copies, needsCoreTests ? ["core", "memory-baseline"] : ["core"]);
     assert.deepEqual(readdirSync(cache).sort(), [coreCacheKey(baseline), coreCacheKey(current)].sort());
+  }
+});
+
+test("fork runtime, memory baseline and pristine npm patcher fixture retain distinct pins", async () => {
+  const fork = "19.4.11-fork.649c9a862a0b", baseline = "19.4.0", npm = "19.4.9";
+  for (const needsTests of [true, false]) {
+    const copies = [];
+    await copyHarnessCores(fork, baseline, needsTests, (name, pin, protectedPins) => {
+      assert.deepEqual(protectedPins, [fork, baseline, npm].map(version => coreCacheKey(version)));
+      copies.push([name, pin]);
+    });
+    assert.deepEqual(copies, needsTests
+      ? [["core", fork], ["memory-baseline", baseline], ["patcher-pristine", npm]]
+      : [["core", fork]]);
   }
 });
 

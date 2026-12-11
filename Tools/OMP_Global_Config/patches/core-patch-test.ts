@@ -3546,12 +3546,22 @@ console.log("\n[27] todo — phase 없는 append 는 아직 안 끝난 일이 �
 		[{ op: "append", items: ["new"] }],
 	);
 	check("진행 중인 phase 에 붙고 오류가 없다", active.errors.length === 0 && phaseOf(active.phases, "new") === "P2", JSON.stringify(active));
+	// 포크 19.4.11(649c9a862 "todo append follows the active task"): append 는 다음 할 일(진행 중인 일, 없으면 첫 pending)의
+	// phase 를 따른다.
 	for (const status of ["pending", "blocked"]) {
 		const earlier = applyOpsToPhases(
 			[{ name: "Earlier", tasks: [{ content: "a", status }] }, { name: "Later", tasks: [{ content: "b", status: "in_progress" }] }],
 			[{ op: "append", items: ["new"] }],
 		);
-		check(`first unfinished phase wins even when ${status}`, earlier.errors.length === 0 && phaseOf(earlier.phases, "new") === "Earlier", JSON.stringify(earlier));
+		check(`진행 중인 일의 phase 가 앞선 ${status} phase 보다 먼저다`,
+			earlier.errors.length === 0 && phaseOf(earlier.phases, "new") === "Later", JSON.stringify(earlier));
+	}
+	{
+		const idle = applyOpsToPhases(
+			[{ name: "Blocked", tasks: [{ content: "a", status: "blocked" }] }, { name: "Next", tasks: [{ content: "b", status: "pending" }] }, { name: "Last", tasks: [{ content: "c", status: "pending" }] }],
+			[{ op: "append", items: ["new"] }],
+		);
+		check("진행 중인 일이 없으면 첫 pending 일의 phase 에 붙는다", idle.errors.length === 0 && phaseOf(idle.phases, "new") === "Next", JSON.stringify(idle));
 	}
 	const done = applyOpsToPhases([{ name: "D1", tasks: [{ content: "a", status: "completed" }] }, { name: "D2", tasks: [{ content: "b", status: "completed" }] }], [{ op: "append", items: ["new"] }]);
 	check("모두 끝났으면 마지막 phase 에 붙는다", phaseOf(done.phases, "new") === "D2");
@@ -3974,7 +3984,12 @@ console.log("\n[30] computer — 행동은 표준 결과를 돌려주고, stale 
 	check("readback 실패는 전달된 행동을 오류로 바꾸지 않고 unverified/reobserve 로 남긴다", unread.ok && unreadOut.status === "unverified" && unreadOut.suggestedNext === "reobserve", JSON.stringify(unread));
 	check("호환: 창 drag 는 표준 행동 결과를 돌려준다(delivered 는 unverified)", dragPlain.ok && (dragPlain.payload?.returnValue as ActionOut | undefined)?.action === "drag" && (dragPlain.payload?.returnValue as ActionOut | undefined)?.status === "unverified", JSON.stringify(dragPlain));
 	if (!modernNative) console.log("  (이 판의 native drag 는 선택 결과를 돌려주지 않는다: 선택 검사는 세지 않는다)");
-	else check("18.18.2: native drag 의 { selection } 은 버려지지 않고 행동 결과에 실린다", dragSelected.ok && (dragSelected.payload?.returnValue as { selection?: { text?: string }; action?: string } | undefined)?.selection?.text === "hello" && (dragSelected.payload?.returnValue as { action?: string }).action === "drag", JSON.stringify(dragSelected));
+	else {
+		// 포크 19.4.11(649c9a862 "drag returns its selection"): 선택으로 끝난 drag 는 upstream 처럼 선택 자체를 돌려준다.
+		const dragValue = dragSelected.payload?.returnValue as { start?: number; length?: number; text?: string } | undefined;
+		check("18.18.2: native drag 의 선택은 버려지지 않고 선택 자체로 돌아온다",
+			dragSelected.ok && dragValue?.text === "hello" && dragValue.start === 0 && dragValue.length === 5, JSON.stringify(dragSelected));
+	}
 	check("호환: perform(action) 은 요소 ref 와 받은 이름 그대로 native 에 닿는다", performPlain.ok && performedNames.length === 1 && performedNames[0] === "press", JSON.stringify({ performPlain, performedNames }));
 	if (!modernNative) console.log("  (이 판은 AXraise 철자를 같은 raise 로 보지 않는다: 철자 검사는 세지 않는다)");
 	else check("18.18.2: refuse 설정은 raise 의 어떤 철자도 보내기 전에 막는다", (performRefused.payload?.returnValue as Refused | undefined)?.ok === false && (performRefused.payload?.returnValue as Refused | undefined)?.message.includes(`computer.${setting}`) === true && performed.length === performedBefore + 1, JSON.stringify(performRefused));
@@ -4085,21 +4100,20 @@ console.log("\n[32] extension async job snapshot — options 를 끝까지 전�
 
 // 2026-10-04 실측: Maker 가 async job 을 띄우고 턴을 끝낸 뒤 idle TTL 이 지나자 park() 가 세션을 dispose 해
 // job 완료 알림과 남은 작업이 사라졌다. 진짜 AgentRegistry·AgentLifecycleManager 의 타이머 → park 경로를 태우고,
-// 세션은 park 가 읽는 hasPendingAsyncWork·dispose 만 있는 fixture 다.
+// 세션은 park 가 읽는 hasPendingParkWork·hasPendingWake·dispose 만 있는 fixture 다.
 console.log("\n[33] 서브에이전트 idle TTL — 대기 중인 async 작업이 있으면 park(dispose)하지 않는다");
-for (const shape of ["legacy", "run", "wake"] as const) {
+// 포크 19.4.11 의 park 은 세션의 hasPendingWake(스스로 다시 깨는 일)와 hasPendingParkWork(깨우지는 못해도 남은 job·전달)를 읽는다.
+for (const shape of ["park-work", "pending-wake"] as const) {
 	const { AgentLifecycleManager } = await import(`${CORE}/registry/agent-lifecycle.ts`);
 	const lifeReg = new AgentRegistry();
 	const life = new AgentLifecycleManager(lifeReg);
 	let pendingWork = true;
 	let disposed = 0;
-	const session = shape === "legacy"
-		? { hasPendingAsyncWork: () => pendingWork, dispose: async () => { disposed += 1; } }
-		: {
-			get isRunActive() { return shape === "run" && pendingWork; },
-			get wakeSources() { return pendingWork ? { jobs: ["bg_1"], agents: [], queued: false } : undefined; },
-			dispose: async () => { disposed += 1; },
-		};
+	const session = {
+		get hasPendingParkWork() { return shape === "park-work" && pendingWork; },
+		get hasPendingWake() { return shape === "pending-wake" && pendingWork; },
+		dispose: async () => { disposed += 1; },
+	};
 	const ref = lifeReg.register({ id: "Worker", displayName: "Worker", kind: "sub", parentId: MAIN_AGENT_ID, status: "idle", session });
 	const ttl = 30;
 	life.adopt("Worker", { idleTtlMs: ttl }, ref);
@@ -4430,7 +4444,9 @@ console.log("\n[36] root 경계 읽기 — history://·agent://·proc:// 는 자
 	const { registerArtifactsDir } = await import(`${CORE}/internal-urls/registry-helpers.ts`);
 	const leaseDir = mkdtempSync(join(fixtureRoot, "lease-"));
 	await Bun.write(join(leaseDir, "TempOut.md"), "TEMP-OUTPUT\n");
-	const dropLease = registerArtifactsDir(leaseDir);
+	// 포크 19.4.11(649c9a862 "unsaved roots read only artifact leases registered to their own registry and root")부터
+	// lease 는 등록한 세션의 root 에 묶인다. 그 전 코어는 둘째 인자를 받지 않는다.
+	const dropLease = registerArtifactsDir(leaseDir, ghost.session);
 	const ghostForeign = await read(agent, "agent://ChildA", ghost);
 	const ghostOwn = await read(agent, "agent://TempOut", ghost);
 	dropLease();
@@ -4439,6 +4455,12 @@ console.log("\n[36] root 경계 읽기 — history://·agent://·proc:// 는 자
 		!ghostForeign.includes("A-OUTPUT") && ghostOwn.includes("TEMP-OUTPUT"),
 		`${ghostForeign.slice(0, 160)} / ${ghostOwn.slice(0, 80)}`,
 	);
+	{
+		const dropForeignLease = registerArtifactsDir(leaseDir, kidB.session);
+		const ghostOther = await read(agent, "agent://TempOut", ghost);
+		dropForeignLease();
+		check("(11) 다른 root 의 세션이 등록한 임시 출력은 root transcript 없는 호출자에게 보이지 않는다", !ghostOther.includes("TEMP-OUTPUT"), ghostOther.slice(0, 120));
+	}
 
 	const proc = new ProcProtocolHandler();
 	const procB = await read(proc, "proc://", kidB);

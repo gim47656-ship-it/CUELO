@@ -88,8 +88,8 @@ export default function (pi) {
 		return JSON.parse(readFileSync(out, "utf8")) as string[];
 	};
 	const controller = new AbortController();
-	// A wake source (`async.enabled`) is on, so a missing `wait` can only come from the tool list itself.
-	const settings = Settings.isolated({ "async.enabled": true });
+	// Background jobs are always available (19.4.10 removed `async.enabled`), so a missing `wait` can only come from the tool list itself.
+	const settings = Settings.isolated({});
 	await runSubprocess({
 		cwd: work,
 		agent: { name: "maker", description: "wait probe", systemPrompt: "wait probe", tools, model: "openai/gpt-4o-mini", source: "project" },

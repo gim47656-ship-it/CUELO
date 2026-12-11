@@ -225,6 +225,8 @@ async function open(options: { selection: "all" | "per-request"; hasUI?: boolean
 		rules: [],
 		contextFiles: [],
 		...(options.mcpManager ? { mcpManager: options.mcpManager } : {}),
+		// 19.4.10: `o2ctl services` exists only for a session with the interactive background lifecycle.
+		...(options.launch && { backgroundLifecycle: "interactive" }),
 	});
 }
 /** 한 사용자 요청을 보내고 그 요청의 provider 호출 context를 순서대로 돌려준다. */
@@ -401,7 +403,9 @@ check(
 	evidence.installNotice,
 );
 check("[5c] 요청에 이름이 나온 꺼진 서버는 /mcp enable 수동 경로를 보인다", String(evidence.installNotice).includes("/mcp enable off-stub"), evidence.installNotice);
-// 실제 연결 실패: '연결됨'으로 보고하지 않고, 후보에서 빠져 자동 재시도하지 않으며, 수동 재연결은 동작한다.
+// 실제 연결 실패: '연결됨'으로 보고하지 않고, 스스로 재시도하지 않으며, 수동 재연결은 동작한다.
+// 포크 19.4.11(649c9a862 "deferred MCP servers stay selectable after a failed handshake")부터 실패한 서버는 후보로
+// 남아, 이름을 다시 부른 요청에서만 한 번 더 시도한다. 그 전 코어는 세션이 끝날 때까지 후보에서 뺐다.
 const [brokenTurn] = await turn(a.session, "broken-stub 도구로 확인해줘");
 evidence.brokenNotice = selectionNotice(brokenTurn);
 check(
@@ -409,17 +413,25 @@ check(
 	count("broken-stub") === 1 && evidence.brokenNotice.includes("연결 실패: `broken-stub`") && !evidence.brokenNotice.includes("연결됨: `broken-stub`"),
 	{ spawned: spawned(), notice: evidence.brokenNotice },
 );
-await turn(a.session, "broken-stub 도구로 다시 확인");
+await turn(a.session, "테스트만 한 번 더 돌려줘");
 check(
-	"[6b] 실패한 서버는 다음 요청에서 자동 재선택·재시도되지 않는다",
+	"[6b] 실패한 서버는 이름이 없는 다음 요청에서 스스로 재시도되지 않는다",
 	count("broken-stub") === 1,
 	{ spawned: spawned() },
 );
+const [brokenAgain] = await turn(a.session, "broken-stub 도구로 다시 확인");
+const brokenAgainNotice = selectionNotice(brokenAgain);
+check(
+	"[6b2] 이름을 다시 부른 요청은 실패한 서버를 한 번만 다시 시도하고 또 '연결 실패'로 보고한다",
+	count("broken-stub") === 2 && brokenAgainNotice.includes("연결 실패: `broken-stub`") && !brokenAgainNotice.includes("연결됨: `broken-stub`"),
+	{ spawned: spawned(), notice: brokenAgainNotice },
+);
+const brokenBeforeManual = count("broken-stub");
 const brokenManual = await a.mcpManager.reconnectServer("broken-stub", { manual: true });
 // 수동 재연결은 기존 core reconnect 의미(내부 재시도 포함)를 그대로 쓴다. 선택 기능은 재시도를 더하지 않는다.
 const brokenAfterManual = count("broken-stub");
 evidence.brokenSpawnsAfterManual = brokenAfterManual;
-check("[6c] 실패 서버의 수동 /mcp reconnect 경로는 유지된다(다시 시도, 여전히 실패)", brokenManual === null && brokenAfterManual >= 2, spawned());
+check("[6c] 실패 서버의 수동 /mcp reconnect 경로는 유지된다(다시 시도, 여전히 실패)", brokenManual === null && brokenAfterManual > brokenBeforeManual, spawned());
 
 // 취소: 이미 abort된 신호는 spawn 0, handshake 중 취소는 늦은 연결·고아 프로세스 없이 후보로 복귀.
 await a.mcpManager.connectDeferred(["slow-stub"], AbortSignal.abort());

@@ -53,20 +53,20 @@ function roundtrip(base: string, recallOnly: boolean): void {
 			symlinkSync(join(modules, entry), join(scratch, "node_modules", entry));
 		}
 		const baseline = readMemoryBaseline(repo, base);
-		const installedVersion = JSON.parse(readFileSync(join(scope, "pi-coding-agent/package.json"), "utf8")).version;
-		const baselineVersion = baseline?.version ?? installedVersion;
-		const crossCore = baselineVersion !== installedVersion;
-		const baselineScope = crossCore ? process.env.CUELO_MEMORY_BASELINE_SCOPE : undefined;
 		// A fork build has no pristine core to revert to. This roundtrip tests the patcher, so it then starts from the
-		// pristine npm packages the harness run provides (CUELO_CI_CORE_PRISTINE is their pi-coding-agent folder).
+		// last patchable npm packages, independently of the installed runtime under test.
 		if (forkBuild(join(scope, "pi-coding-agent"))) {
-			const pristine = process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
-			assert.ok(pristine, "CUELO_CI_CORE_PRISTINE must point to the pristine core when the installed core is a fork build");
+			const pristine = process.env.CUELO_CI_PATCHER_PRISTINE || process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
+			assert.ok(pristine && !forkBuild(pristine), "CUELO_CI_PATCHER_PRISTINE must name the patchable npm core for a fork build");
 			copy(dirname(pristine), fresh);
 		} else {
 			copy(scope, fresh);
 			assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
 		}
+		const freshVersion = JSON.parse(readFileSync(join(fresh, "pi-coding-agent/package.json"), "utf8")).version;
+		const baselineVersion = baseline?.version ?? freshVersion;
+		const crossCore = baselineVersion !== freshVersion;
+		const baselineScope = crossCore ? process.env.CUELO_MEMORY_BASELINE_SCOPE : undefined;
 		const paths = [["fresh", fresh]];
 		if (baseline === undefined) {
 			console.log(`SKIP upgrade roundtrip: baseline ${base.slice(0, 8)} is unavailable in this checkout`);

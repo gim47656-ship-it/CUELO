@@ -813,10 +813,6 @@
 			"label": "Bash",
 			"description": "셸 명령 실행을 위한 bash 도구를 활성화한다"
 		},
-		"bash.autoBackground.enabled": {
-			"label": "Bash 자동 백그라운드",
-			"description": "오래 실행되는 bash 명령을 자동으로 백그라운드로 보내고 결과를 나중에 전달한다"
-		},
 		"bashInterceptor.enabled": {
 			"label": "Bash 인터셉터",
 			"description": "전용 도구가 있는 셸 명령을 차단한다"
@@ -1028,10 +1024,6 @@
 		"tools.maxTimeout": {
 			"label": "최대 도구 타임아웃",
 			"description": "에이전트가 임의의 도구에 설정할 수 있는 최대 타임아웃(초, 0 = 무제한)"
-		},
-		"async.enabled": {
-			"label": "비동기 실행",
-			"description": "비동기 bash 명령과 백그라운드 작업 실행을 활성화한다"
 		},
 		"tools.commands": {
 			"label": "도구 명령",

@@ -55,7 +55,7 @@ if (!process.env.OMP_ACCOUNT_ORDER_ROOT) {
 
 const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
 const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(process.env.CUELO_REAL_HOME ?? homedir(), "cuelo-run/node_modules/@oh-my-pi/pi-coding-agent"), join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent")].find(dir => existsSync(dir)) ?? join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent");
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
+import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const characterVoice = resolve(import.meta.dirname, "../agent/extensions/character-voice.ts");
@@ -74,10 +74,12 @@ function check(label: string, ok: boolean, detail: string): void {
 
 if (!existsSync(join(aiRoot, "auth-storage.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${aiRoot}`);
 // Copy only declared patch targets. The source install and its credentials stay untouched.
-const pristine = process.env.OMP_CORE_PATCH_BACKUP;
+const fork = forkBuild(core);
+const pristine = (fork && process.env.CUELO_CI_PATCHER_PRISTINE) || process.env.OMP_CORE_PATCH_BACKUP;
+if (fork && (!pristine || forkBuild(pristine))) throw new Error("CUELO_CI_PATCHER_PRISTINE must name the patchable npm core");
 for (const path of corePatchTargetFiles()) {
 	const backup = pristine ? join(pristine, path) : undefined;
-	const original = backup && existsSync(backup) ? backup : join(core, path);
+	const original = backup && (fork || existsSync(backup)) ? backup : join(core, path);
 	if (!existsSync(original)) continue;
 	const target = join(fixture, path);
 	mkdirSync(dirname(target), { recursive: true });
@@ -154,7 +156,8 @@ console.log(`격리 패치 exit ${applied.status}${baseline ? " (기준선: 설�
 // .ts files that the fixture patched come from the throwaway copy.
 // The fixture mirrors the patch layout: <fixture>/src/... is pi-coding-agent, <fixture>/../<pkg>/... the siblings.
 const corePackage = basename(core);
-Bun.plugin({
+// In fork runs the fixture above is only for legacy patch migration; exercise the actual fork modules below.
+if (!fork) Bun.plugin({
 	name: "account-order-fixture",
 	setup(build) {
 		build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {

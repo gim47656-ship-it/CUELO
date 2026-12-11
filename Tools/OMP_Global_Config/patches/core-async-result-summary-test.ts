@@ -176,10 +176,11 @@ try {
  const { AsyncJobManager } = await import(`${core}/async/job-manager.ts`);
  const manager = new AsyncJobManager({ onJobComplete: () => {} });
  try {
-  const settings: Record<string, unknown> = { "task.batch": false, "async.enabled": true, "task.isolation.enabled": false };
+  const settings: Record<string, unknown> = { "task.batch": false, "task.isolation.enabled": false };
   const tool = await TaskTool.create({
    cwd: fixture, settings: createSettingsTestScope(key => settings[key]),
-   getSessionSpawns: () => "*", getPlanModeState: () => undefined, taskDepth: 0, suppressSpawnAdvisory: true, asyncJobManager: manager,
+   // 19.4.11 reads the session file when it registers a background spawn; a session without one answers null.
+   getSessionSpawns: () => "*", getPlanModeState: () => undefined, getSessionFile: () => null, taskDepth: 0, suppressSpawnAdvisory: true, asyncJobManager: manager,
   } as never);
   await tool.execute("summary-async-call", { name: "AsyncSummary", task: "fixture", solutionSpace: "one consumer change" });
   await manager.waitForAll();

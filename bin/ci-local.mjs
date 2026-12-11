@@ -84,12 +84,30 @@ function coreTarget(directory) {
 // 코어는 이 기계용 네이티브 패키지만 받는다. x64로 고정하면 arm64(Oracle)에서는 받은 코어를 매번 없다고 읽었다(11-21 야간).
 const nativePackage = `pi-natives-${process.platform}-${process.arch}`;
 
-export function reusableCore(directory, version) {
+// A fork-supplied SDK (package.json cueloBuild.coreFork) has no npm release to patch: the harness core is installed
+// from the app's own fork tarball dependency and overrides, under a pin naming the fork commit, so a cached npm core of
+// the same version is never taken for it (and the reverse).
+const forkPin = /^(.+)-fork\.([0-9a-f]{12})$/;
+
+export function harnessCorePin({ cueloBuild: { coreVersion: version, coreFork } }) {
+  return coreFork ? `${version}-fork.${coreFork.commit.slice(0, 12)}` : version;
+}
+
+export function coreInstallManifest(pin, manifest) {
+  if (!forkPin.test(pin)) return { dependencies: { [corePackage]: pin } };
+  return { dependencies: { [corePackage]: manifest.dependencies[corePackage] }, overrides: manifest.overrides };
+}
+
+export function reusableCore(directory, pin) {
   const target = coreTarget(directory);
   const manifest = join(target, "package.json");
   if (!statSync(manifest, { throwIfNoEntry: false })?.isFile()) return false;
+  const fork = forkPin.exec(pin);
   try {
-    return JSON.parse(readFileSync(manifest, "utf8"))?.version === version &&
+    const installed = JSON.parse(readFileSync(manifest, "utf8"));
+    const commit = installed?.cueloFork?.commit;
+    return installed?.version === (fork ? fork[1] : pin) &&
+      (fork ? typeof commit === "string" && commit.startsWith(fork[2]) : commit === undefined) &&
       statSync(join(target, "src/registry/agent-registry.ts"), { throwIfNoEntry: false })?.isFile() === true &&
       statSync(join(target, "..", nativePackage), { throwIfNoEntry: false })?.isDirectory() === true;
   } catch (error) {
@@ -119,14 +137,15 @@ export function linkHarness(checkout, target = harness) {
   symlinkSync(target, join(checkout, "Tools", "OMP_Global_Config"), "junction");
 }
 
-async function installCore(directory, version, env, signal) {
+async function installCore(directory, pin, env, signal) {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "ci-core", private: true }), { flag: "wx" });
-  console.log(`Installing pristine core ${version}: ${directory}`);
+  const manifest = coreInstallManifest(pin, JSON.parse(readFileSync(join(root, "package.json"), "utf8")));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "ci-core", private: true, ...manifest }), { flag: "wx" });
+  console.log(`Installing core ${pin}: ${directory}`);
   // The shared Bun cache may already contain in-place SDK patches from older tools.
   const downloadEnv = { ...env, BUN_INSTALL_CACHE_DIR: join(directory, "..", "bun-download") };
-  await run(["bun", "add", "--backend=copyfile", `${corePackage}@${version}`], directory, downloadEnv, signal);
-  if (!reusableCore(directory, version)) throw new Error(`Core ${version} or ${nativePackage} is missing: ${directory}`);
+  await run(["bun", "install", "--backend=copyfile"], directory, downloadEnv, signal);
+  if (!reusableCore(directory, pin)) throw new Error(`Core ${pin} or ${nativePackage} is missing: ${directory}`);
 }
 
 export function obsoleteCorePins(entries, ...protectedPins) {
@@ -140,9 +159,12 @@ export function obsoleteCorePins(entries, ...protectedPins) {
 
 export async function copyHarnessCores(version, baselineVersion, needsCoreTests, copy) {
   const historical = baselineVersion && baselineVersion !== version;
-  const protectedPins = historical ? [coreCacheKey(version), coreCacheKey(baselineVersion)] : [coreCacheKey(version)];
+  // Last npm release supported by the text patcher. Fork releases carry their changes in source.
+  const patcherVersion = forkPin.test(version) ? "19.4.9" : undefined;
+  const protectedPins = [...new Set([version, baselineVersion, patcherVersion].filter(Boolean))].map(pin => coreCacheKey(pin));
   await copy("core", version, protectedPins);
   if (historical && needsCoreTests) await copy("memory-baseline", baselineVersion, protectedPins);
+  if (patcherVersion && needsCoreTests) await copy("patcher-pristine", patcherVersion, protectedPins);
 }
 
 async function copyPristineCore(cache, scratch, checkout, version, env, signal, protectedPins) {
@@ -181,8 +203,7 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal, 
 
 async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   await run(["bash", "-ec", "command -v bash; command -v pwsh"], harness, env, signal);
-  // The dependency may be a fork tarball URL (cueloBuild.coreFork); the npm core it is built on is coreVersion.
-  const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).cueloBuild.coreVersion;
+  const version = harnessCorePin(JSON.parse(readFileSync(join(root, "package.json"), "utf8")));
   const explicitDir = coreDir && resolve(root, coreDir);
   const cache = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "cuelo-ci-local");
   const scratch = makeCoreRunDir(explicitDir || join(cache, "runs"));
@@ -208,6 +229,7 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
       cpSync(dirname(target), pristineScope, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
       testEnv.CUELO_CI_CORE_PRISTINE = join(pristineScope, basename(target));
       testEnv.OMP_CORE_PATCH_BACKUP = testEnv.CUELO_CI_CORE_PRISTINE;
+      if (forkPin.test(version)) testEnv.CUELO_CI_PATCHER_PRISTINE = coreTarget(join(scratch, "patcher-pristine"));
       testEnv.CUELO_CI_LOCAL = "true";
       if (baselineStart !== undefined) {
         const baselineTarget = coreTarget(join(scratch, "memory-baseline"));

@@ -55,7 +55,7 @@ if (process.argv[2] !== '--worker') {
   const toolPath = resolve(import.meta.dir, '../agent/tools/git-finalizer/index.ts');
   let firstCall: { type: 'toolCall'; id: string; name: string; arguments: object } | undefined;
   const { session } = await createAgentSession({ cwd: work, agentDir: profile, agentId: 'Main', model, getApiKey: () => 'fixture',
-    settings: Settings.isolated({ 'async.enabled': true, 'launch.enabled': false }), preloadedCustomToolPaths: [{ path: toolPath }],
+    settings: Settings.isolated({ 'launch.enabled': false }), preloadedCustomToolPaths: [{ path: toolPath }],
     bindProcessState: false, enableMCP: false, enableLsp: false, skipPythonPreflight: true, disableExtensionDiscovery: true, skills: [], rules: [], contextFiles: [], toolNames: ['read', 'write', 'wait', 'git_finalize', 'git_integrate'] });
   let reply = '', seenUser = false, counter = 0;
   session.agent.streamFn = (_: unknown, context: { messages: unknown[] }) => {

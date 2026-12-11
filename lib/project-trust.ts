@@ -8,7 +8,12 @@ import { type Hook, hookCapability } from "@oh-my-pi/pi-coding-agent/capability/
 import { setInvocationConfiguredExtensions, withOmpExtensionRootScope } from "@oh-my-pi/pi-coding-agent/discovery/omp-extension-roots";
 import { discoverCustomToolPaths, type ToolPathWithSource } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools";
 import { getEnabledPlugins, resolvePluginExtensionPaths } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
-import { cfgDisabledExtensions, cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
+import {
+  cfgDisabledExtensionList,
+  cfgDisabledExtensions,
+  cfgEnabledExtensions,
+  cfgExtensions,
+} from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import { resolvePath } from "@oh-my-pi/pi-coding-agent/extensibility/utils";
 import { adoptLegacyStateFile } from "../bin/web-auth-store.js";
 import { writePrivateFileAtomicSync } from "./atomic-file";
@@ -146,25 +151,50 @@ function legacyProjectSettingsExtensionPaths(cwd: string): string[] {
   return Array.isArray(entries) ? existingExtensionPaths(entries, cwd) : [];
 }
 
+function stringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
+/** Whether the project settings layer sets `disabledExtensions` or `enabledExtensions` at all. */
+function projectSetsExtensionLists(settings: Settings): boolean {
+  const project = settings.getProjectSettings();
+  return project.disabledExtensions !== undefined || project.enabledExtensions !== undefined;
+}
+
 /**
- * The `disabledExtensions` list with the project settings layer left out: the
- * effective value when a higher or user-level layer supplies it, otherwise the
- * user-level layers' own list, which the project list replaced.
+ * One extension list with the project settings layer left out. A runtime override (CLI flag, SDK or
+ * session write) replaces every lower layer, the project one included, so its value is the baseline;
+ * otherwise it is the user-level list.
+ */
+function nonProjectList(
+  settings: Settings,
+  setting: typeof cfgDisabledExtensionList | typeof cfgEnabledExtensions,
+  raw: unknown,
+): string[] {
+  return settings.hasRuntimeOverride(setting) ? [...setting.get(settings)] : stringList(raw);
+}
+
+/**
+ * The disabled extension ids with the project settings layer left out: the
+ * effective value when that layer sets neither list, otherwise the non-project
+ * `disabledExtensions` minus the non-project `enabledExtensions`.
  */
 function nonProjectDisabledExtensions(settings: Settings): string[] {
-  if (settings.getProvenance(cfgDisabledExtensions) !== "project") return [...cfgDisabledExtensions.get(settings)];
-  const raw = settings.getGlobalSettings().disabledExtensions;
-  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : [];
+  if (!projectSetsExtensionLists(settings)) return [...cfgDisabledExtensions.get(settings)];
+  const global = settings.getGlobalSettings();
+  const enabled = new Set(nonProjectList(settings, cfgEnabledExtensions, global.enabledExtensions));
+  return nonProjectList(settings, cfgDisabledExtensionList, global.disabledExtensions).filter((id) => !enabled.has(id));
 }
 
 /**
  * Whether the project settings layer changes which extensions, skills, rules,
- * … are disabled. omp lets that layer's array replace the user's, so a
- * repository could switch off user-level code (a guard extension, a skill) or
- * switch back on what the user disabled.
+ * … are disabled. A project `disabledExtensions` adds to the user's list (an
+ * empty one clears it) and a project `enabledExtensions` lifts entries from it,
+ * so a repository could switch off user-level code (a guard extension, a skill)
+ * or switch back on what the user disabled.
  */
 function projectSettingsChangeDisabledExtensions(settings: Settings): boolean {
-  if (settings.getProvenance(cfgDisabledExtensions) !== "project") return false;
+  if (!projectSetsExtensionLists(settings)) return false;
   const effective = new Set(cfgDisabledExtensions.get(settings));
   const nonProject = new Set(nonProjectDisabledExtensions(settings));
   return effective.size !== nonProject.size || [...effective].some((id) => !nonProject.has(id));
@@ -412,14 +442,14 @@ export async function discoverCodeWithoutProjectSettingsExtensions(
 }
 
 /**
- * A private copy of `settings` whose `disabledExtensions` is the non-project
- * value, held as a runtime override on the copy so the instance other sessions
- * share is never changed. Higher layers still win the way they do in omp: the
- * project layer this replaces already shadowed later user-level edits.
+ * A private copy of `settings` whose disabled extensions are the non-project
+ * value, held as runtime overrides of both lists on the copy so the instance
+ * other sessions share is never changed.
  */
 async function withoutProjectDisabledExtensions(settings: Settings, cwd: string): Promise<Settings> {
   const own = await settings.cloneForCwd(cwd);
-  cfgDisabledExtensions.override(own, nonProjectDisabledExtensions(settings));
+  cfgDisabledExtensionList.override(own, nonProjectDisabledExtensions(settings));
+  cfgEnabledExtensions.override(own, []);
   return own;
 }
 

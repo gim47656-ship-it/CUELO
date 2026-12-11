@@ -53,8 +53,9 @@ const spec={cwd,profile,daemonDir,owned:['own/']};
 const aliasCwd=join(dir,'workspace-alias');
 symlinkSync(cwd,aliasCwd);
 const record=await rt.bindScope(id,{...spec,cwd:aliasCwd,parent:parent.register('MakerA',cwd,spec.owned)},ac.signal);
-const settings=Settings.isolated({'scopeWorker.enabled':true,'tools.approvalMode':'yolo','eval.autoBackground.enabled':false,'bash.autoBackground.enabled':false,'launch.enabled':true,'launch.persist':false,'python.interpreter':'/usr/bin/python3'});
-const main={cwd,settings,taskDepth:0,getSessionId:()=>'main-fixture',getSessionFile:()=>null};const maker={...main,scopeMaker:true,taskDepth:1,getSessionId:()=>id};
+const settings=Settings.isolated({'scopeWorker.enabled':true,'tools.approvalMode':'yolo','launch.enabled':true,'launch.persist':false,'python.interpreter':'/usr/bin/python3'});
+// 19.4.10: `o2ctl services` exists only for an interactive background lifecycle (CUELO Main sessions); older cores ignore the field.
+const main={cwd,settings,taskDepth:0,backgroundLifecycle:'interactive' as const,getSessionId:()=>'main-fixture',getSessionFile:()=>null};const maker={...main,scopeMaker:true,taskDepth:1,getSessionId:()=>id};
 const daemon=Bun.spawn([process.execPath,join(source,'cli.ts'),'__omp_worker_daemon'],{cwd:daemonDir,env:process.env,stdin:'ignore',stdout:'ignore',stderr:'inherit'});
 let session:Awaited<ReturnType<typeof createAgentSession>>['session'],client,sleeper,sibling;
 try {
@@ -90,7 +91,9 @@ try {
     assert.equal(existsSync(join(dir,'home/.npm')),false);
     console.log('independent cache fallbacks writable; failed and exited runners replaced without replay');
   } finally {worker.launch=launch}
-  ({session}=await createAgentSession({cwd,agentDir:profile,settings,model:getBundledModel('openai','gpt-4o-mini'),getApiKey:()=>'fixture',sessionManager:sm,taskDepth:1,agentName:'maker',agentId:'MakerA',parentAgentId:'FixtureRoot',enableLsp:false,enableMCP:false,enableIrc:false,skipPythonPreflight:true,hasUI:false,disableExtensionDiscovery:true,additionalExtensionPaths:[join(repo,'Tools/OMP_Global_Config/agent/extensions/command-guard/index.ts')],skills:[],rules:[],contextFiles:[]}));
+  // 19.4.10 promotes a cell whose deadline is inside the 60 s foreground window to a background job; the timeout
+  // assertions below need the foreground timeout the removed eval.autoBackground switch used to give.
+  ({session}=await createAgentSession({cwd,agentDir:profile,settings,model:getBundledModel('openai','gpt-4o-mini'),getApiKey:()=>'fixture',sessionManager:sm,taskDepth:1,agentName:'maker',agentId:'MakerA',parentAgentId:'FixtureRoot',enableLsp:false,enableMCP:false,enableIrc:false,skipPythonPreflight:true,hasUI:false,timedPromotion:false,disableExtensionDiscovery:true,additionalExtensionPaths:[join(repo,'Tools/OMP_Global_Config/agent/extensions/command-guard/index.ts')],skills:[],rules:[],contextFiles:[]}));
   let sequence=0;
   const cell=async(language:string,code:string,options={})=>{
     const result=await session.getToolByName('eval').execute(`scope-cell-${++sequence}`,{language,code,...options});

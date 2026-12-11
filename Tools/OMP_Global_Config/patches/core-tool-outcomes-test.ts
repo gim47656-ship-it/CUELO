@@ -31,9 +31,10 @@ const { createAssistantMessageEventStream } = await import(`${packages}/pi-ai/sr
 const { getBundledModel } = await import(`${packages}/pi-catalog/src/models.ts`);
 const model = getBundledModel("openai", "gpt-4o-mini");
 process.env.OPENAI_API_KEY = "test-only-fake-transport";
-const settings = Settings.isolated({ "eval.autoBackground.enabled": false, "tools.approvalMode": "yolo", "computer.enabled": true });
+const settings = Settings.isolated({ "tools.approvalMode": "yolo", "computer.enabled": true });
 const { session } = await createAgentSession({
-  cwd: root, agentDir, settings, model, getApiKey: () => "test", hasUI: false,
+  // 19.4.10 removed `eval.autoBackground.*`; without timed promotion a cell that outlives its timeout fails in the foreground.
+  cwd: root, agentDir, settings, model, getApiKey: () => "test", hasUI: false, timedPromotion: false,
   disableExtensionDiscovery: true, additionalExtensionPaths: [guardPath],
   enableLsp: false, enableMCP: false, skipPythonPreflight: true, skills: [], rules: [], contextFiles: [],
   customTools: [{ name: "computer_probe", label: "computer_probe", description: "Test tool-side failures", parameters: { type: "object", properties: {} },

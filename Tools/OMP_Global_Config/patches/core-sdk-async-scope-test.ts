@@ -9,8 +9,9 @@
 //   [2] 첫 세션(A)이 dispose되어도 B의 manager와 job은 살아 있고 등록도 계속된다.
 //   [3] B의 자식(과 손자)은 부모가 넘긴 B의 manager를 쓰고, 자식 dispose가 그 manager를 닫지 않는다.
 //   [4] 첫 process singleton은 뒤에 만든 top-level이 덮어쓰지 않고, owner dispose 때 비워진다.
-// 18.9.1 의미 변화(의도된 것): 부모 manager를 받지 않은 자식은 manager가 없다(18.8.9 CUELO 패치는 singleton
-// 으로 폴백했다). core·CUELO 어디에도 그렇게 자식을 만드는 호출 자리는 없다.
+// 19.4.10 의미 변화(upstream c1bd7059c0, bash async 제거): 부모 manager를 받지 않은 자식은 자기 manager를 새로
+// 갖고 dispose 때 닫는다(18.9.1~19.4.9는 manager 없음, 18.8.9 CUELO 패치는 singleton 폴백). singleton이나 남의
+// manager로는 가지 않는다. core·CUELO 어디에도 그렇게 자식을 만드는 호출 자리는 없다.
 //
 // 동적 import 예외: 정적 import는 `@oh-my-pi/pi-coding-agent`를 bun 전역 캐시의 미패치
 // 사본으로 해석한다. CUELO이 실제로 적재하는 사본만 검증해야 하므로 디스크 경로를 고정한다.
@@ -144,10 +145,15 @@ try {
 	const grandB = await make("B-grand", { parentAgentId: "B-child", asyncJobManager: childB.asyncJobManager });
 	check("B의 손자도 B의 manager를 본다", grandB.asyncJobManager === bManager);
 	const orphan = await make("orphan", { parentAgentId: "ghost", asyncJobManager: undefined });
-	check("부모 manager를 받지 않은 자식은 manager가 없다(18.9.1 upstream 의미)", orphan.asyncJobManager === undefined);
+	const orphanManager = orphan.asyncJobManager;
+	check("부모 manager를 받지 않은 자식은 자기 manager를 갖는다(19.4.10 upstream 의미)",
+		orphanManager !== undefined && orphanManager !== bManager && orphanManager !== AsyncJobManager.instance());
 	await grandB.dispose();
 	await childB.dispose();
 	await orphan.dispose();
+	let orphanClosed = false;
+	try { orphanManager?.register("bash", "after-dispose", async () => "late"); } catch { orphanClosed = true; }
+	check("자기 manager를 가진 자식은 dispose 때 그 manager를 닫는다", orphanClosed);
 	check("자식 dispose 뒤에도 B의 manager는 열려 있다", bManager !== undefined && bManager.atCapacity === false && !b.isDisposed);
 
 	console.log("\n[2] A dispose 뒤에도 B의 manager와 job은 정상이다");

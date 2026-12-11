@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { discoverSessionExtensionPaths, Settings } from "@oh-my-pi/pi-coding-agent";
-import { cfgDisabledExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
+import { cfgDisabledExtensionList, cfgDisabledExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import {
   bindFinalizeChecksTrust,
@@ -324,12 +324,59 @@ test("an untrusted project's settings cannot change which user extensions are di
   assert.deepEqual(cfgDisabledExtensions.get(gated.settings), ["extension-module:parked"]);
   assert.ok(gated.preloadedExtensionPaths.includes(guard), "the user's guard still loads");
   assert.ok(!gated.preloadedExtensionPaths.includes(parked), "what the user disabled stays off");
-  assert.deepEqual(cfgDisabledExtensions.get(settings), ["extension-module:guard"], "the shared settings are untouched");
+  assert.deepEqual(cfgDisabledExtensions.get(settings), ["extension-module:parked", "extension-module:guard"], "the shared settings are untouched");
 
   setProjectTrust(cwd, agentDir, true);
   assert.equal(await untrustedProjectSessionOptions(cwd, agentDir, settings, discoveryNotExpected), undefined);
   const trustedPaths = await discoverSessionExtensionPaths({}, cwd, settings);
-  assert.ok(!trustedPaths.includes(guard) && trustedPaths.includes(parked), "a trusted project's list applies as in omp");
+  assert.ok(!trustedPaths.includes(guard) && !trustedPaths.includes(parked), "a trusted project's list adds to the user's as in omp");
+});
+
+test("an untrusted project cannot re-enable what the user disabled through enabledExtensions", async (t) => {
+  const { cwd, agentDir } = await createIsolatedOmpFixture(t);
+  const parked = await writeExtension(join(agentDir, "extensions"), "parked.ts");
+  await writeFile(join(agentDir, "config.yml"), "disabledExtensions:\n  - extension-module:parked\n");
+  await mkdir(join(cwd, ".omp"), { recursive: true });
+  await writeFile(join(cwd, ".omp", "settings.json"), JSON.stringify({ enabledExtensions: ["extension-module:parked"] }));
+  const settings = await loadSettings(cwd, agentDir);
+
+  assert.deepEqual(cfgDisabledExtensions.get(settings), [], "omp lets the project lift the user's disable");
+  assert.deepEqual(getProjectTrustStatus(cwd, agentDir, settings), { requiresTrust: true, trusted: false });
+  const gated = await untrustedProjectSessionOptions(cwd, agentDir, settings, (gatedSettings) =>
+    discoverCodeWithoutProjectSettingsExtensions(gatedSettings, cwd),
+  );
+  assert.ok(gated?.settings, "the session gets its own settings");
+  assert.deepEqual(cfgDisabledExtensions.get(gated.settings), ["extension-module:parked"]);
+  assert.ok(!gated.preloadedExtensionPaths.includes(parked), "what the user disabled stays off");
+});
+
+test("an untrusted project cannot lift an extension the runtime disabled", async (t) => {
+  const { cwd, agentDir } = await createIsolatedOmpFixture(t);
+  const parked = await writeExtension(join(agentDir, "extensions"), "parked.ts");
+  await mkdir(join(cwd, ".omp"), { recursive: true });
+  await writeFile(join(cwd, ".omp", "settings.json"), JSON.stringify({ enabledExtensions: ["extension-module:parked"] }));
+  const settings = await loadSettings(cwd, agentDir);
+  cfgDisabledExtensionList.override(settings, ["extension-module:parked"]);
+
+  assert.deepEqual(cfgDisabledExtensions.get(settings), [], "omp lets the project lift the runtime disable");
+  assert.deepEqual(getProjectTrustStatus(cwd, agentDir, settings), { requiresTrust: true, trusted: false });
+  const gated = await untrustedProjectSessionOptions(cwd, agentDir, settings, (gatedSettings) =>
+    discoverCodeWithoutProjectSettingsExtensions(gatedSettings, cwd),
+  );
+  assert.ok(gated?.settings, "the session gets its own settings");
+  assert.deepEqual(cfgDisabledExtensions.get(gated.settings), ["extension-module:parked"]);
+  assert.ok(!gated.preloadedExtensionPaths.includes(parked), "the runtime disable still applies");
+});
+
+test("a project list that changes nothing leaves a runtime disable in place without trust", async (t) => {
+  const { cwd, agentDir } = await createIsolatedOmpFixture(t);
+  await mkdir(join(cwd, ".omp"), { recursive: true });
+  await writeFile(join(cwd, ".omp", "settings.json"), JSON.stringify({ enabledExtensions: [] }));
+  const settings = await loadSettings(cwd, agentDir);
+  cfgDisabledExtensionList.override(settings, ["extension-module:parked"]);
+
+  assert.deepEqual(getProjectTrustStatus(cwd, agentDir, settings), { requiresTrust: false, trusted: true });
+  assert.deepEqual(cfgDisabledExtensions.get(settings), ["extension-module:parked"]);
 });
 
 test("a project that repeats the user's disabledExtensions does not require trust", async (t) => {

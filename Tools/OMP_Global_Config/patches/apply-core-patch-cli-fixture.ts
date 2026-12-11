@@ -22,9 +22,9 @@ function resolveCore(): string {
 	if (!hit) throw new Error(`CUELO 전역 설치를 찾지 못했다: ${candidates.join(", ")}`);
 	// 포크 빌드는 패치 대상이 아니다(패치 도구가 할 일 없음으로 끝난다). 이 시험은 패치 도구 자체를 보므로 순정 npm 사본에서 돈다.
 	if (!forkBuild(hit)) return hit;
-	const pristine = process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
-	if (!pristine || !existsSync(join(pristine, "src/registry/agent-registry.ts"))) {
-		throw new Error(`대상이 포크 빌드다: ${hit}. 패치 도구 시험에는 순정 npm 코어가 필요하다(CUELO_CI_CORE_PRISTINE).`);
+	const pristine = process.env.CUELO_CI_PATCHER_PRISTINE || process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
+	if (!pristine || !existsSync(join(pristine, "src/registry/agent-registry.ts")) || forkBuild(pristine)) {
+		throw new Error(`대상이 포크 빌드다: ${hit}. 패치 도구 시험에는 순정 npm 코어가 필요하다(CUELO_CI_PATCHER_PRISTINE).`);
 	}
 	return pristine;
 }

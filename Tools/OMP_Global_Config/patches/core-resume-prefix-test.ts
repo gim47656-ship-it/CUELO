@@ -25,7 +25,7 @@ if (!process.env.OMP_RESUME_TEST_ROOT) {
   const core = resolve(process.env.OMP_CORE_PATCH_TARGET ?? "node_modules/@oh-my-pi/pi-coding-agent");
   const fixture = join(root, "target");
   const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
-  for (const file of corePatchTargetFiles()) {
+  for (const file of ["package.json", ...corePatchTargetFiles()]) {
     const backup = process.env.OMP_CORE_PATCH_BACKUP && join(process.env.OMP_CORE_PATCH_BACKUP, file);
     const original = backup && existsSync(backup) ? backup : join(core, file);
     if (!existsSync(original)) continue;

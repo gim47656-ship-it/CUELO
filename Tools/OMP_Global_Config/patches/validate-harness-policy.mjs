@@ -1642,20 +1642,6 @@ if (rawConfig === "") {
   }
 
 
-  // 배경 실행은 PC별 기본값에 맡기지 않는다. 이 둘이 꺼지면 SubAgent 와 긴 명령이 다시 Main 의
-  // 턴을 붙잡아 MAIN LANE 계약이 문서에만 남는다.
-  for (const [path, label] of [
-    ["async.enabled", "SubAgent·async job 배경 실행"],
-    ["bash.autoBackground.enabled", "긴 bash 명령 자동 background"],
-    ["eval.autoBackground.enabled", "긴 eval 셀 자동 background·스티어링 조기 전환"],
-  ]) {
-    try {
-      check(readYamlScalarAtPath(rawConfig, path) === true, `${configPath}의 ${path}는 true여야 한다(${label}).`);
-    } catch (error) {
-      errors.push(`${configPath}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
   // 2026-11-29 사용자 결정: 경량화(11-28)로 꺼졌다가 되살린 todo 안내·한국어 답변 가드와, 재읽기 참조 확장은
   // 켜진 채로 둔다(할 일 목록 누락과 번역되지 않은 영어 답변이 다시 나오지 않게).
   // Read the whole block up to the next top-level key: comments, blank lines, quotes, trailing comments,

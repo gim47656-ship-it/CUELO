@@ -42,7 +42,7 @@ if (process.argv[2] !== "--worker") {
 	const model = getBundledModel("openai", "gpt-4o-mini");
 	const { session } = await createAgentSession({
 		cwd: root, agentDir: root, agentId: "ReplyTranslationLive", model, getApiKey: () => "fixture",
-		settings: Settings.isolated({ "async.enabled": false, "bash.autoBackground.enabled": false, "launch.enabled": false }),
+		settings: Settings.isolated({ "launch.enabled": false }),
 		bindProcessState: false, enableMCP: false, enableLsp: false, skipPythonPreflight: true,
 		disableExtensionDiscovery: true, skills: [], rules: [], contextFiles: [], toolNames: ["read"],
 		extensions: [

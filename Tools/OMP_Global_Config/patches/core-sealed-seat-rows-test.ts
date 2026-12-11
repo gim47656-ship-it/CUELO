@@ -170,8 +170,8 @@ await check("Node CLI upgrades 0.10.403 and preserves the pre-encryption patch v
 		// A fork build cannot be patched or reverted. This case tests the patcher, so it then starts from the pristine npm core
 		// and applies once to reach the patched state the installed core is in otherwise.
 		const fork = forkBuild(core);
-		const origin = fork ? process.env.OMP_CORE_PATCH_BACKUP : core;
-		assert.ok(origin, "OMP_CORE_PATCH_BACKUP must point to the pristine core when the target is a fork build");
+		const origin = fork ? process.env.CUELO_CI_PATCHER_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP : core;
+		assert.ok(origin && !forkBuild(origin), "CUELO_CI_PATCHER_PRISTINE must name the patchable npm core for a fork build");
 		for (const relative of corePatchTargetFiles()) {
 			const source = join(origin, relative);
 			if (!existsSync(source)) continue;
@@ -201,12 +201,12 @@ await check("Node CLI upgrades 0.10.403 and preserves the pre-encryption patch v
 		node(["--revert"], 0, emptyHome);
 		const restored = readFileSync(file);
 		assert.deepEqual(restored, pristine);
-		const { version } = JSON.parse(readFileSync(join(core, "package.json"), "utf8")) as { version: string };
+		const { version } = JSON.parse(readFileSync(join(origin, "package.json"), "utf8")) as { version: string };
 		const expectedHash = pristineHashes[version];
 		if (expectedHash) {
 			assert.equal(createHash("sha256").update(restored).digest("hex"), expectedHash, `pristine npm ${version} credential-store hash`);
 		} else {
-			const backup = process.env.OMP_CORE_PATCH_BACKUP;
+			const backup = fork ? origin : process.env.OMP_CORE_PATCH_BACKUP;
 			assert.ok(backup, `OMP_CORE_PATCH_BACKUP must point to pristine core ${version}`);
 			assert.deepEqual(restored, readFileSync(join(backup, storePath)));
 		}

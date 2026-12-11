@@ -70,7 +70,8 @@ await check("an overdue Bash job settles once through the existing wait/async de
   let jobId = "";
   // One scripted assistant step per provider request, in order.
   const script: Array<() => ToolUse | undefined> = [
-    () => ({ id: "start-job", name: "bash", input: { command: `printf 'observation-step-1\\n'; while [ ! -f '${gate}' ]; do sleep 0.05; done; printf 'observation-step-2\\n'`, async: true } }),
+    // 19.4.10 removed Bash `async`; `cmd &` is the background form and gets a job id.
+    () => ({ id: "start-job", name: "bash", input: { command: `{ printf 'observation-step-1\\n'; while [ ! -f '${gate}' ]; do sleep 0.05; done; printf 'observation-step-2\\n'; } &` } }),
     () => {
       const job = session!.asyncJobManager!.getRunningJobs({ ownerId: "Main" }).find(job => job.type === "bash")!;
       jobId = job.id;
@@ -88,7 +89,7 @@ await check("an overdue Bash job settles once through the existing wait/async de
     const { session: active } = await createAgentSession({
       model: { ...getBundledModel("anthropic", "claude-opus-5-5"), provider: "observation-fixture", baseUrl: `http://127.0.0.1:${server.port}` },
       getApiKey: async () => "example", cwd: root, agentDir: profile, agentId: "Main", thinkingLevel: "off",
-      settings: Settings.isolated({ "async.enabled": true, "launch.enabled": false }),
+      settings: Settings.isolated({ "launch.enabled": false }),
       disableExtensionDiscovery: true, enableLsp: false, enableMCP: false, skipPythonPreflight: true,
       toolNames: ["bash", "wait"], requireYieldTool: false,
       extensions: [createJevRuntime({

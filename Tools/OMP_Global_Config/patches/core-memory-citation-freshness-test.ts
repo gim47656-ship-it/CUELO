@@ -222,12 +222,20 @@ try {
 		writeFileSync(join(dangling, "d.md"), "# d\n");
 		const worktree = join(root, "gone-worktree");
 		mkdirSync(worktree, { recursive: true });
-		writeFileSync(join(worktree, ".git"), "gitdir: " + join(root, "no-such-worktree-gitdir") + "\n");
 		writeFileSync(join(worktree, "w.md"), "# w\n");
 		const m10 = await open("fresh-plain", plain, config).learn({ memory: "zebra-m10 저장소가 아닌 폴더의 교훈", kind: "evidence", citations: [{ path: "p.md" }] });
 		const m11 = await open("fresh-broken", broken, config).learn({ memory: "zebra-m11 git 이 못 읽는 저장소의 교훈", kind: "evidence", citations: [{ path: "b.md" }] });
 		const m12 = await open("fresh-dangling", dangling, config).learn({ memory: "zebra-m12 끊어진 .git 링크 폴더의 교훈", kind: "evidence", citations: [{ path: "d.md" }] });
-		const m13 = await open("fresh-worktree", worktree, config).learn({ memory: "zebra-m13 gitdir 포인터가 끊어진 폴더의 교훈", kind: "evidence", citations: [{ path: "w.md" }] });
+		// 포크 19.4.11(649c9a862 "local learn ... refuses an indeterminate git ignore check")부터 learn 은 git 이 ignore 규칙을
+		// 읽지 못한 폴더의 근거를 거부한다. 그래서 포인터가 끊어지기 전에 저장하고, 끊어진 뒤의 learn 은 거부를 확인한다.
+		const worktreeSession = open("fresh-worktree", worktree, config);
+		const m13 = await worktreeSession.learn({ memory: "zebra-m13 gitdir 포인터가 끊어진 폴더의 교훈", kind: "evidence", citations: [{ path: "w.md" }] });
+		writeFileSync(join(worktree, ".git"), "gitdir: " + join(root, "no-such-worktree-gitdir") + "\n");
+		{
+			const refused = await worktreeSession.learn({ memory: "zebra-m13b 끊어진 포인터 폴더에서 남기려는 교훈", kind: "evidence", citations: [{ path: "w.md" }] });
+			check("gitdir 포인터가 끊어진 폴더에서는 learn 이 ignore 규칙을 확인할 수 없어 근거를 거부한다",
+				!refused.ok && refused.text.includes("could not be checked against git ignore rules"), JSON.stringify(refused));
+		}
 		check("전제: git 실패 시험용 기억 다섯이 저장됐다", [m9, m10, m11, m12, m13].every(r => r.ok), JSON.stringify([m9, m10, m11, m12, m13]));
 		const [i9, i10, i11, i12, i13] = [m9, m10, m11, m12, m13].map(r => idOf(r.text));
 		const query2 = "zebra-m9 zebra-m10 zebra-m11 zebra-m12 zebra-m13";

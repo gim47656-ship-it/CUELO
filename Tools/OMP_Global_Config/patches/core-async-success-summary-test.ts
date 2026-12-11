@@ -34,18 +34,20 @@ if (process.argv[2] !== "--worker") {
  const newSpills = typeof spillUrl === "function";
  const spillPattern = newSpills ? /full output at (local:\/\/(\d+)\.log)/ : /full output at (artifact:\/\/(\d+))/;
  const model = getBundledModel("openai", "gpt-4o-mini");
- const { session } = await createAgentSession({
+ // 19.4.10 removed `async.enabled` and `bash.autoBackground.*`: background jobs are always available and a call is
+ // promoted to one when its foreground window (60 s, or its timeout minus 1 s) ends.
+ const sessionOptions = {
   cwd: fixture, agentDir: fixture, agentId: "AsyncSuccess", model, getApiKey: () => "fixture",
-  settings: Settings.isolated({
-   "async.enabled": true, "bash.autoBackground.enabled": false,
-   "launch.enabled": false, "bashInterceptor.enabled": true,
-  }),
+  settings: Settings.isolated({ "launch.enabled": false, "bashInterceptor.enabled": true }),
   bindProcessState: false, enableMCP: false, enableLsp: false, skipPythonPreflight: true,
   disableExtensionDiscovery: true, skills: [], rules: [], contextFiles: [], toolNames: ["read", "bash"],
- });
+ };
+ const { session } = await createAgentSession(sessionOptions);
+ // Without timed promotion (print mode) a command that outlives its timeout still fails in the foreground.
+ const { session: foregroundOnly } = await createAgentSession({ ...sessionOptions, agentId: "ForegroundOnly", timedPromotion: false });
  let pendingCall: { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> } | undefined;
  const transportContexts: string[] = [];
- session.agent.streamFn = ((_model: unknown, context: { messages: unknown[] }) => {
+ session.agent.streamFn = foregroundOnly.agent.streamFn = ((_model: unknown, context: { messages: unknown[] }) => {
   transportContexts.push(JSON.stringify(context.messages));
   const stream = createAssistantMessageEventStream();
   const call = pendingCall;
@@ -183,9 +185,10 @@ if (process.argv[2] !== "--worker") {
    ["intercept", { command: "cat missing" }, /Use the `read` tool instead of cat/],
    ["foreground-timeout", { command: "sleep 3", timeout: 1 }, conciseTimeout ? /\[timed out after 1s\]/ : /Command timed out/],
   ] as const) {
+   const target = id === "foreground-timeout" ? foregroundOnly : session;
    pendingCall = { type: "toolCall", id, name: "bash", arguments: args };
-   await session.prompt(`Run the local ${id} fixture.`);
-   const rejected = session.messages.find((message) => message.role === "toolResult" && message.toolCallId === id);
+   await target.prompt(`Run the local ${id} fixture.`);
+   const rejected = target.messages.find((message) => message.role === "toolResult" && message.toolCallId === id);
    assert.ok(rejected && rejected.role === "toolResult");
    assert.equal(rejected.isError, true, id);
    assert.match(JSON.stringify(rejected.content), expected);
@@ -197,13 +200,14 @@ if (process.argv[2] !== "--worker") {
    /aborted|cancelled/i,
   );
   console.log("real BashTool foreground abort: threw a cancellation error");
-  for (const [name, command, timeout] of [
-   ["success", "seq 1 1200", 10],
-   ["nonzero", "seq 1 3000; exit 7", 10],
-   ["timeout", "seq 1 3000; sleep 3", 1],
+  // 19.4.10 removed Bash `async`. A 1 s timeout leaves no foreground window, so the call is promoted to a job at once.
+  for (const [name, command] of [
+   ["success", "seq 1 1200"],
+   ["nonzero", "seq 1 3000; exit 7"],
+   ["timeout", "seq 1 3000; sleep 3"],
   ] as const) {
    const before = new Set(manager.getAllJobs().map((job: AsyncJob) => job.id));
-   pendingCall = { type: "toolCall", id: `real-${name}`, name: "bash", arguments: { command, timeout, async: true } };
+   pendingCall = { type: "toolCall", id: `real-${name}`, name: "bash", arguments: { command, timeout: 1 } };
    await session.prompt(`Run local ${name} bash fixture.`);
    await ("waitForRunEnd" in session ? session.waitForRunEnd() : session.settleAsyncWork());
    const job = manager.getAllJobs().find((job: AsyncJob) => !before.has(job.id) && job.type === "bash");
@@ -238,8 +242,10 @@ if (process.argv[2] !== "--worker") {
   assert.deepEqual(errors, []);
   console.log(`async-success summary: ${cases} behavioral cases passed; real SDK owner sink, artifact storage, batch template and model transport exercised; no network provider used`);
  } finally {
+  await foregroundOnly.dispose();
   await session.dispose();
   session.modelRegistry.authStorage.close();
+  foregroundOnly.modelRegistry.authStorage.close();
   closeModelCache();
  }
 }

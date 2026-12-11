@@ -52,7 +52,7 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
 } });
 writeFileSync(join(profile, 'models.yml'), `providers:\n  scope-test:\n    baseUrl: http://127.0.0.1:${server.port}/v1\n    api: openai-completions\n    apiKey: fixture\n    models:\n      - id: offline\n        contextWindow: 64000\n        maxTokens: 4096\n`);
 const settings = Settings.isolated({ 'scopeWorker.enabled': true, 'tools.approvalMode': 'yolo', 'launch.enabled': false,
-  'eval.autoBackground.enabled': false, 'bash.autoBackground.enabled': false, 'task.workerThreads': 0 });
+  'task.workerThreads': 0 });
 const rootManager = await SessionManager.open(parentFile, undefined, undefined, { initialCwd: cwd, suppressBreadcrumb: true });
 const parentSessionId = rootManager.getSessionId();
 const state = createTaskGuardState();

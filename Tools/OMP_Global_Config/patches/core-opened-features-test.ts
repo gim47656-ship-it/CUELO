@@ -67,18 +67,19 @@ if (Bun.semver.order(version, "19.4.0") >= 0) {
 		assert.equal(settings.getProvenance(cfgActEnabled), "global", "act.enabled must come from the mirror, not the schema default");
 		assert.equal(cfgActEnabled.get(settings), "auto");
 	});
-	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP mirror config enables task.steps, crossInstance, reapBackground and shared MCP: ${mirrorConfig} is absent (public mirror)`);
-	else await test("mirror config enables task.steps, crossInstance, reapBackground and shared MCP", async () => {
+	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP mirror config enables task.steps, crossInstance, background reaping and shared MCP: ${mirrorConfig} is absent (public mirror)`);
+	else await test("mirror config enables task.steps, crossInstance, background reaping and shared MCP", async () => {
 		const { Settings } = await import(`${core}/config/settings.ts`);
 		const { cfgTaskSteps, cfgTaskCrossInstance } = await import(`${core}/task/settings.ts`);
 		const { cfgBashReapBackground } = await import(`${core}/exec/settings.ts`);
 		const { cfgMcpShared } = await import(`${core}/mcp/settings.ts`);
 		const settings = await Settings.loadReadOnly({ agentDir: resolve(import.meta.dir, "../agent"), cwd: tmpdir() });
 		assert.equal(settings.getProvenance(cfgTaskSteps), "global", "task.steps must come from the mirror, not the schema default");
-		assert.deepEqual(
-			[cfgTaskSteps, cfgTaskCrossInstance, cfgBashReapBackground, cfgMcpShared].map(setting => setting.get(settings)),
-			[true, true, true, true],
-		);
+		// 19.4.10 removed `bash.reapBackground`: interactive sessions always stop unregistered shell children at session
+		// end, so the pinned core has no such setting and the mirror must not carry the key.
+		assert.equal(cfgBashReapBackground, undefined, "the pinned core must not define bash.reapBackground");
+		assert.deepEqual([cfgTaskSteps, cfgTaskCrossInstance, cfgMcpShared].map(setting => setting.get(settings)), [true, true, true]);
+		assert.doesNotMatch(await Bun.file(mirrorConfig).text(), /^\s*reapBackground\s*:/m, "the mirror must not carry the removed bash.reapBackground");
 	});
 	await test("ask prompt offers <booldeck> decks and no longer forbids them", async () => {
 		const prompt = await Bun.file(resolve(core, "prompts/tools/ask.md")).text();
