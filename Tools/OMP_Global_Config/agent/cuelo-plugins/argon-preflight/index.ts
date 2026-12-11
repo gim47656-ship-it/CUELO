@@ -56,7 +56,7 @@ export default function argonPreflight(pi: ExtensionAPI): void {
             return { content: [{ type: "text", text: `${head}\n점검 호출이 실패했다(${answer.why}). 이 작업 단위의 0회차는 쓴 것으로 기록됐고, 첫 검토 기록에 구조 의견 없음으로 남는다.` }] };
           }
           note(ctx, `구조 사전 점검:\n${answer.model}\n${answer.text}`);
-          return { content: [{ type: "text", text: `${head}\n${answer.model}\n${answer.text}\n\n찾은 구조 문제를 고친 뒤 cross_review review를 부른다.` }] };
+          return { content: [{ type: "text", text: `${head}\n${answer.model}\n${answer.text}\n\n지금 고치지 말고 바로 cross_review review를 부른다. 이 구조 의견은 첫 검토의 지적과 함께 FIX 라운드에서 한 번에 처리하고, 첫 검토가 지적 없이 끝나면 시험이나 실행으로 확인한 구조 결함만 고친다.` }] };
         }
         const advice = await askOnce(question ? `# 특히 묻는 것\n${question}` : "");
         if (!live()) throw new Error("사전 점검 실패: 사용자 지시나 세션이 바뀌어 이전 답을 버렸다.");
