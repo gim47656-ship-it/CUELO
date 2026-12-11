@@ -4169,7 +4169,7 @@ export function precheckRefusal(records: readonly CrossReviewLedgerRecord[], roo
   const unit = workUnitReviews(records, [], { root, paths });
   const existing = pendingPrechecks(records, root, new Set([...paths, ...unit.paths]));
   if (!existing.length) return;
-  return `Round 0 was already used for this work unit: structural pre-check ${existing.map((row) => `${row.precheckId} (${row.ts}, ${row.files.map(({ path }) => path).join(", ")})`).join("; ")}. Only one runs per work unit; it stays valid as evidence for the first high-risk review even after the code changed. Run cross_review review now and handle what it found together with the review findings in the FIX round.`;
+  return `Round 0 was already used for this work unit: structural pre-check ${existing.map((row) => `${row.precheckId} (${row.ts}, ${row.files.map(({ path }) => path).join(", ")})`).join("; ")}. Only one runs per work unit; it stays valid as evidence for the first high-risk review even after the code changed. Fix what it found and run cross_review review.`;
 }
 
 export interface PrecheckDeps {
@@ -5583,7 +5583,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     if (code.length && !row) {
       const missing = code.map(({ path }) => path);
       const cwdPaths = code.map(({ path }) => relative(deps.cwd, join(root, ...path.split("/"))).split(sep).join("/"));
-      throw new CrossReviewRefusal(`Round 0 first: this first review is high-risk (highRisk:true) and no structural pre-check of ${missing.join(", ")} is recorded for this work unit. Main runs lab_preflight {plan:"<the design: processes and resources it owns, concurrency and interleavings, what it changes and where, failure paths>", files:${JSON.stringify(cwdPaths)}} once (one opposite-family model call; a Maker asks Main to run it), then calls this review again right away without fixing first: the structural problems it lists are handled together with the review findings in the FIX round. Nothing was spent.`);
+      throw new CrossReviewRefusal(`Round 0 first: this first review is high-risk (highRisk:true) and no structural pre-check of ${missing.join(", ")} is recorded for this work unit. Main runs lab_preflight {plan:"<the design: processes and resources it owns, concurrency and interleavings, what it changes and where, failure paths>", files:${JSON.stringify(cwdPaths)}} once (one opposite-family model call; a Maker asks Main to run it), fixes the structural problems it lists, then calls this review again. Nothing was spent.`);
     }
     if (row) {
       const covered = (path: string) => row.files.find((file) => file.path === path);
