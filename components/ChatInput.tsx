@@ -195,6 +195,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useLayoutEffect(() => { valueRef.current = value; });
   // 슈퍼모드는 이 입력창의 다음 일반 요청 하나에만 붙는다. 저장하지 않고, 다른 대화로 옮기면 꺼진다.
   const [superMode, setSuperMode] = useState(false);
+  const [persistent, setPersistent] = useState(false);
+  const supportsPersistent = model?.provider === "openai-codex" && model.modelId === "gpt-6.3-astra";
+  const manualPersistent = /^\+persistent[ \t]*(?:\r?\n|$)/.test(value.trimStart());
+  if (persistent && (!superMode || !supportsPersistent || manualPersistent)) setPersistent(false);
   const [superModeDraftKey, setSuperModeDraftKey] = useState(draftKey);
   if (superModeDraftKey !== draftKey) {
     setSuperModeDraftKey(draftKey);
@@ -278,7 +282,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     clearInput();
-    const submission = prepareSuperModeSubmission(msg, superMode);
+    const request = persistent && msg && isSuperModeEligible(msg) ? `+persistent\n${msg}` : msg;
+    const submission = prepareSuperModeSubmission(request, superMode);
     if (submission.consumed) setSuperMode(false);
     sendHoldingAttachments(documents, () => onSend(submission.message, images, documents));
   }, [
@@ -297,6 +302,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     sendHoldingAttachments,
     setAttachmentError,
     superMode,
+    persistent,
   ]);
 
   const hasInputText = Boolean(value.trim());
@@ -837,11 +843,34 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             className="text-xs px-2 py-1"
             style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 4, color: superModeApplies ? "var(--accent)" : "var(--text-muted)" }}
           >
-            <span style={{ flex: 1, minWidth: 0 }}>
-              {superModeApplies
-                ? t("chat.superModeNotice")
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {superModeApplies ? t("chat.superModeNotice")
                 : isStreaming ? t("chat.superModeStreamingNotice") : t("chat.superModeCommandNotice")}
-            </span>
+              {superModeApplies && (
+                <div className="flex flex-wrap items-center gap-2 mt-1">
+                  <button
+                    type="button"
+                    className={`composer-chip${persistent || manualPersistent ? " is-active" : ""}`}
+                    aria-pressed={persistent || manualPersistent}
+                    aria-describedby={`${superModeNoticeId}-persistent`}
+                    disabled={!supportsPersistent && !manualPersistent}
+                    onClick={() => {
+                      if (manualPersistent) setValue(value.trimStart().replace(/^\+persistent[ \t]*(?:\r?\n|$)/, ""));
+                      else setPersistent(!persistent);
+                    }}
+                    style={{ minHeight: 36, paddingInline: 10, opacity: supportsPersistent || manualPersistent ? 1 : 0.6 }}
+                  >
+                    <span aria-hidden="true">∞</span> {t("chat.persistent")}
+                    {(persistent || manualPersistent) && <span aria-hidden="true">✓</span>}
+                  </button>
+                  <span id={`${superModeNoticeId}-persistent`} style={{ flex: "1 1 160px", color: "var(--text-muted)" }}>
+                    {!supportsPersistent ? t("chat.persistentModel")
+                      : (persistent || manualPersistent) && !value.trim().replace(/^\+persistent(?:\s|$)/, "").trim()
+                        ? t("chat.persistentText") : t("chat.persistentUsage")}
+                  </span>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setSuperMode(false)}
