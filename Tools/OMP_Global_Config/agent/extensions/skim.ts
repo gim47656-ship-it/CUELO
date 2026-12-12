@@ -44,7 +44,7 @@ export const DRAFT_FALLBACK = "@draftFallback";
  */
 export type HelperModel = typeof ROLE_PRIMARY | typeof FIXED_FALLBACK_MODEL | typeof DRAFT_FALLBACK | { route: string };
 
-export interface SkimInput { paths: string[]; question: string }
+export interface SkimInput { paths: string[]; question: string; deep?: boolean }
 /** 응답이 돌아온 모델의 실제 `provider/id`와 답. 표시·비용 귀속은 요청이 아니라 이 값을 따른다. */
 export interface HelperAnswer { text: string; model: string }
 export type SkimCompletion = (prompt: string, ctx: ExtensionContext, signal: AbortSignal, model: HelperModel, effortFrom?: string) => Promise<HelperAnswer>;
@@ -558,7 +558,8 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
       ...gathered.chunks,
     ].join("\n\n");
     const suffix = notes.map((note) => `건너뜀/잘림: ${note}`);
-    const selector = await modelRoleSelector(ctx.cwd, "skim");
+    const deep = input.deep ? await modelRoleSelector(ctx.cwd, "slow") : undefined;
+    const selector = deep || await modelRoleSelector(ctx.cwd, "skim");
     const named = agySlug(selector);
     const slug = named !== undefined && AGY_MODEL.test(named) ? named : undefined;
     const account = slug !== undefined ? await agyAccountSetting(ctx.cwd) : undefined;
@@ -569,11 +570,12 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
         if (!result.ok) throw new HelperCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
         answer = { model: result.model, text: result.text };
       } else {
-        answer = await complete(prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), requested, input.question);
+        const target = deep && requested === ROLE_PRIMARY ? { route: deep } : requested;
+        answer = await complete(prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), target, input.question);
       }
       if (!answer.text.trim()) throw new HelperCallError(`${answer.model}가 빈 답을 반환했습니다.`, answer.model);
       return { model: answer.model, value: answer.text };
-    }, signal, FIXED_FALLBACK, { ctx, role: "skim", ...(slug !== undefined ? { primary: selector } : {}) });
+    }, signal, FIXED_FALLBACK, { ctx, role: "skim", primary: deep || (slug !== undefined ? selector : undefined) });
     if (outcome.status === "done") return { text: [`model: ${outcome.model}`, ...outcome.failures, outcome.value, ...suffix].join("\n\n"), isError: false };
     return { text: ["model: none", ...outcome.failures, ...suffix].join("\n\n"), isError: outcome.status === "failed" };
   } catch (error) {
@@ -586,7 +588,10 @@ export default function skim(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "skim", label: "Skim", loadMode: "discoverable", approval: "read",
     description: "Survey filtered text files/directories/globs with skim; sent to model provider. paths: cwd-relative, absolute or ~/, not cwd itself; directory/glob scans skip node_modules/dist, named files do not. Read exact lines before editing.",
-    parameters: z.object({ paths: z.array(z.string()), question: z.string() }) as never,
+    parameters: z.object({
+      paths: z.array(z.string()), question: z.string(),
+      deep: z.boolean().optional().describe("Use the slow role for complex cross-source analysis or root-cause investigation, not ordinary summaries."),
+    }) as never,
     async execute(_id, params, signal, _onUpdate, ctx) {
       return toolResult(await skimQuestion(params as SkimInput, ctx, signal ?? new AbortController().signal));
     },

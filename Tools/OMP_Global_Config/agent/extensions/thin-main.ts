@@ -12,7 +12,7 @@ import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
-const PROFILES = "Profiles: light and explorer NORMAL_SONNET; medium NORMAL_SOL; heavy and redesign HARD_ASTRA; large visual UI NORMAL_OPUS / HARD_UI_OPUS. Independent verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors.";
+const PROFILES = "Profiles: light and explorer NORMAL_SONNET; routine medium NORMAL_SOL; heavy and redesign HARD_ASTRA (also coupled multi-file changes, API + UI, behavior-preserving refactors, unclear root causes and interaction-heavy UI); large visual UI NORMAL_OPUS / HARD_UI_OPUS. Independent verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors. Set deep:true for skim on complex cross-source analysis and draft on demanding technical reports, not routine summaries or prose.";
 const SWARM_BODY = `Parallelize only independent slices.
 ${PROFILES}
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.

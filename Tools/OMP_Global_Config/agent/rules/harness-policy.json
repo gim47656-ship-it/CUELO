@@ -592,6 +592,8 @@
       "tiers": {
         "explorerAndLight": "NORMAL_SONNET",
         "medium": "NORMAL_SOL",
+        "coupledImplementation": "HARD_ASTRA",
+        "interactionHeavyUi": "HARD_ASTRA",
         "heavy": "HARD_ASTRA",
         "redesign": "HARD_ASTRA",
         "largeVisualUi": "NORMAL_OPUS-or-HARD_UI_OPUS"

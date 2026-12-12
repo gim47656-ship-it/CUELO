@@ -31,7 +31,7 @@ const FORMAT_RULES: Record<Format, string> = {
   pdf: `A4 PDF로 인쇄할 Markdown으로 작성하세요. ${MARKDOWN_SUBSET}`,
 };
 
-export interface DraftInput { instruction: string; output: string; paths?: string[]; overwrite?: boolean }
+export interface DraftInput { instruction: string; output: string; paths?: string[]; overwrite?: boolean; deep?: boolean }
 export type DraftCompletion = (prompt: string, ctx: ExtensionContext, signal: AbortSignal, model: HelperModel) => Promise<HelperAnswer>;
 interface Target { root: string; rel: string; absolute: string; format: Format; exists: boolean }
 /** 모델 응답을 형식 규칙으로 검증한 결과. PDF는 인쇄 전 HTML만 담는다. */
@@ -207,7 +207,8 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
       ...chunks,
     ].join("\n\n");
     // Format validation remains part of the attempt; malformed content is never saved.
-    const selector = await modelRoleSelector(ctx.cwd, "draft");
+    const deep = input.deep ? await modelRoleSelector(ctx.cwd, "slow") : undefined;
+    const selector = deep || await modelRoleSelector(ctx.cwd, "draft");
     // An `agy/<model>` selector names the headless CLI, not a provider model: it never reaches the model resolver.
     const slug = agySlug(selector);
     const account = slug === undefined ? undefined : await agyAccountSetting(ctx.cwd);
@@ -215,7 +216,7 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
     let resolutionError: HelperCallError | undefined;
     if (selector && slug === undefined) {
       try {
-        model = ctx.models?.resolve("@draft");
+        model = ctx.models?.resolve(deep ? "@slow" : "@draft");
       } catch (error) {
         // This is the synchronous catalog lookup; credential challenges happen in the model call.
         resolutionError = new HelperCallError(message(error), selector, { cause: error });
@@ -280,6 +281,7 @@ export default function draft(pi: ExtensionAPI): void {
     name: "draft", label: "Draft", loadMode: "discoverable", approval: "write",
     description: "Draft prose with configured role; output extension sets format. paths text goes to provider. Overwrite needs overwrite:true. Open/review result. Use edit/write for code/config/rules/exact-line edits.",
     parameters: z.object({
+      deep: z.boolean().optional().describe("Use the slow role for demanding technical reports, impact analysis or synthesis of conflicting evidence, not routine prose."),
       instruction: z.string().describe("Purpose, audience, structure, length, language, facts"),
       output: z.string().describe("Save inside the session cwd. Prefer a relative path like report.draft.md; no /tmp or other path outside the session cwd. .md .txt .csv .xlsx .docx .pdf"),
       paths: z.array(z.string()).optional().describe("reference files/directories/globs: cwd-relative, absolute or ~/"),

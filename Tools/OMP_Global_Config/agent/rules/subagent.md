@@ -56,7 +56,8 @@ description: Delegation, child review, Git handoff.
 | 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|
 | redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_ASTRA` |
-| 큰 시각 UI | 큰 시각·상호작용 설계가 남은 UI | `NORMAL_OPUS` / `HARD_UI_OPUS` |
+| 중상급 구현과 기능형 UI | 여러 파일의 동작을 함께 바꾸는 구현, API와 화면 동시 변경, 동작 보존 리팩터링, 원인 미상 버그, 복잡한 상태 전환과 상호작용 | `HARD_ASTRA` |
+| 큰 시각 UI | 레이아웃과 시각 디자인이 주된 과제인 UI | `NORMAL_OPUS` / `HARD_UI_OPUS` |
 | heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_ASTRA` |
 | medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `NORMAL_SOL` |
 | light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_SONNET` |
