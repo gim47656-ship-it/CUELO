@@ -568,7 +568,7 @@ Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.dispatchPlanner
 
 발주 브리프에 이 세션에서 발급된 id를 쓰는 `PLAN_RECORD: <id>`나 `PLAN_EXEMPT: <사유>`가 있으면 통과합니다. 계획은 참고용이며 브리프, 소유 경로, 모델과 예산을 바꾸지 않습니다. 신규 설계나 구조 변경 브리프에서는 같은 계획 답이 지금 요구에 필요 없는 클래스, 인터페이스, 추상화, 의존성, 상태 저장, 설정, 중복 검증 계층과 기존 코드로 더 단순하게 하는 방법을 `Simplify:` 줄로 함께 알려 줍니다. 안전장치, 설비 인터록, 데이터 보호, 호환 처리는 이 목록에 넣지 않습니다. 계획은 최대 600초이며 이를 위해 도구 호출 가드의 상한인 `extensionHandlers.toolCallTimeoutMs`를 630초로 둡니다. 이 상한은 모든 도구 호출 가드에 적용되므로 멈춘 가드는 최대 630초 동안 그 호출을 막습니다.
 
-`modelRoles.promptSuggest`는 Haiku 5.5로 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
+`modelRoles.promptSuggest`는 Astra 6.3 `low`로 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
 
 ## AI 슬롭 게이트 `slop_check`
 

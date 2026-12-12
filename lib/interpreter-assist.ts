@@ -1,6 +1,5 @@
 import { streamSimple } from "@oh-my-pi/pi-ai";
-import { getOmpRuntime } from "./omp-runtime";
-import { InterpreterTextError } from "./interpreter-travel";
+import { InterpreterTextError, interpreterModel } from "./interpreter-travel";
 import { cleanInterpreterAssist, parseInterpreterContext, INTERPRETER_TEXT_MAX_CHARS, INTERPRETER_TEXT_OUTPUT_MAX_CHARS, HISTORY_MAX_LINES, type InterpreterContext, type InterpreterAssistParts, type InterpreterAssistResult } from "./translator-context";
 import { findTranslatorLanguage, type TranslatorLanguage } from "./translator-languages";
 
@@ -50,17 +49,11 @@ export function interpreterAssistPrompt(request: InterpreterAssistRequest): stri
 
 export async function fetchInterpreterAssist(request: InterpreterAssistRequest, signal?: AbortSignal): Promise<InterpreterAssistResult> {
   if (!request.parts.nuance && !request.parts.check) return {};
-  const { modelRegistry } = await getOmpRuntime();
-  // User decision 2026-11-16: optional help runs on the faster Luna (reasoning cannot be turned off on Sol;
-  // measured 4 runs each, median 3.3 s on Luna vs 7.9 s on Sol). Interpretation itself stays on Sol.
-  const model = modelRegistry.find("openai-codex", "gpt-6-luna");
-  if (!model) throw new InterpreterTextError("Codex text model unavailable", "live-upstream", 502);
-  const auth = await modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok || !auth.apiKey) throw new InterpreterTextError("Codex sign-in required", "live-auth", 401);
+  const { model, options } = await interpreterModel("assist");
   const stream = streamSimple(model, {
     systemPrompt: [interpreterAssistPrompt(request)],
     messages: [{ role: "user", content: JSON.stringify({ text: request.text, interpretation: request.interpretation, ...request.context }), timestamp: Date.now() }],
-  }, { apiKey: auth.apiKey, headers: auth.headers, disableReasoning: true, maxTokens: 3072, cacheRetention: "none", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000) });
+  }, { ...options, maxTokens: 3072, cacheRetention: "none", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000) });
   for await (const event of stream) {
     if (event.type === "done") {
       if (event.reason !== "stop") return {};

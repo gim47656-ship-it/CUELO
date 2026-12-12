@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseInterpreterTextRequest } from "./interpreter-travel";
+import { interpreterModel, parseInterpreterTextRequest } from "./interpreter-travel";
 import { INTERPRETER_TEXT_MAX_CHARS, INTERPRETER_TEXT_HISTORY_LINES } from "./translator-context";
 import { POST } from "../app/api/live/interpret/text/route";
 import { registerCustomApi, unregisterCustomApis, createAssistantMessageEventStream, type AssistantMessage, type CustomStreamSimpleFn } from "@oh-my-pi/pi-ai";
@@ -54,18 +54,37 @@ test("typed route enforces trusted JSON before any provider invocation", async (
   expect((await POST(request({ ...input, source: "zh" }))).status).toBe(400);
 });
 
+test("interpreter needs image input and medium for scans; unavailable routes retain subscription controls", async () => {
+  const saved = globalThis.__ompRuntimePromise;
+  const astra = { id: "gpt-6.3-astra", input: ["text"], reasoning: true, thinking: { efforts: ["low"] } };
+  globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
+    find: (provider: string, id: string) => id === astra.id ? astra : { provider, id },
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
+  } } as never);
+  try {
+    expect((await interpreterModel("assist")).options).toMatchObject({ reasoning: "low" });
+    expect((await interpreterModel("scan")).model.id).toBe("gpt-6.2-sol");
+    astra.input.push("image");
+    expect((await interpreterModel("scan")).model.id).toBe("gpt-6.2-sol");
+    astra.thinking.efforts = ["medium"];
+    expect((await interpreterModel("scan")).options).toMatchObject({ reasoning: "medium" });
+    expect(await interpreterModel("voice")).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { forceReasoningOff: true } });
+    expect(await interpreterModel("assist")).toMatchObject({ model: { id: "gpt-6-luna" }, options: { disableReasoning: true } });
+  } finally { globalThis.__ompRuntimePromise = saved; }
+});
+
 test("missing subscription credentials return auth failure without paid fallback", async () => {
   const saved = globalThis.__ompRuntimePromise;
   let selected: string[] = [];
   globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
-    find: (provider: string, id: string) => { selected = [provider, id]; return { provider, id }; },
+    find: (provider: string, id: string) => { selected = [provider, id]; return { provider, id, input: ["text"], reasoning: true, thinking: { efforts: ["low"] } }; },
     getApiKeyAndHeaders: async () => ({ ok: false, error: "unavailable" }),
   } } as never);
   try {
     const response = await POST(request(input));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: "live-auth" });
-    expect(selected).toEqual(["openai-codex", "gpt-6.2-sol"]);
+    expect(selected).toEqual(["openai-codex", "gpt-6.3-astra"]);
   } finally { globalThis.__ompRuntimePromise = saved; }
 });
 
@@ -74,7 +93,7 @@ async function withProviderStream(createStream: CustomStreamSimpleFn, check: (re
   const api = "interpreter-stream-unit";
   registerCustomApi(api, createStream, api);
   globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
-    find: (provider: string, id: string) => ({ api, provider, id, identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+    find: (provider: string, id: string) => ({ api, provider, id, identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: true, thinking: { mode: "effort", efforts: ["low", "medium"] }, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
     getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
   } } as never);
   try {
@@ -143,19 +162,19 @@ test("the translation is announced as soon as the Hangul reading starts, before 
   });
 });
 
-test("voice direction is explicit, selects Terra and rejects arbitrary model controls", async () => {
+test("voice direction is explicit, uses Astra and rejects arbitrary model controls", async () => {
   const voice = { ...input, mode: "voice", source: "vi", text: "Cái 김치찌개 này không cay." };
   expect(parseInterpreterTextRequest(voice).target.code).toBe("ko");
   expect(() => parseInterpreterTextRequest({ ...voice, mode: "other" })).toThrow();
   const saved = globalThis.__ompRuntimePromise;
   let selected: string[] = [];
   globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
-    find: (provider: string, id: string) => { selected = [provider, id]; return { provider, id }; },
+    find: (provider: string, id: string) => { selected = [provider, id]; return { provider, id, input: ["text"], reasoning: true, thinking: { efforts: ["low"] } }; },
     getApiKeyAndHeaders: async () => ({ ok: false }),
   } } as never);
   try {
     expect((await POST(request(voice))).status).toBe(401);
-    expect(selected).toEqual(["openai-codex", "gpt-6.1-terra"]);
+    expect(selected).toEqual(["openai-codex", "gpt-6.3-astra"]);
   } finally { globalThis.__ompRuntimePromise = saved; }
 });
 
@@ -174,7 +193,8 @@ test("voice suppresses the observed wrong-language final and retries once with f
   let calls = 0, retryPrompt = "", firstAborted = false;
   await withProviderStream((_model, context, options) => {
     calls++;
-    expect(options?.forceReasoningOff).toBe(true);
+    expect(options).toMatchObject({ reasoning: "low" });
+    expect(options?.forceReasoningOff).not.toBe(true);
     if (calls === 1) options?.signal?.addEventListener("abort", () => { firstAborted = true; }, { once: true });
     if (calls === 2) retryPrompt = JSON.stringify(context.systemPrompt);
     return providerText(calls === 1 ? "辛くしないでください。감사합니다." : "맵지 않게 해 주세요. 감사합니다.");
@@ -219,9 +239,10 @@ test("voice releases a confidently Korean prefix before provider completion", as
   }, voiceBody);
 });
 
-test("typed interpretation retains its existing reasoning control", async () => {
+test("typed interpretation uses low reasoning", async () => {
   await withProviderStream((_model, _context, options) => {
-    expect(options?.disableReasoning).toBe(true);
+    expect(options).toMatchObject({ reasoning: "low" });
+    expect(options?.disableReasoning).not.toBe(true);
     expect(options?.forceReasoningOff).not.toBe(true);
     return providerText("Không cho đậu phộng.");
   }, async (response) => {

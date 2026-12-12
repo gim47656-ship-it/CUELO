@@ -1,6 +1,5 @@
 import { streamSimple } from "@oh-my-pi/pi-ai";
-import { InterpreterTextError } from "./interpreter-travel";
-import { getOmpRuntime } from "./omp-runtime";
+import { InterpreterTextError, interpreterModel } from "./interpreter-travel";
 import { findTranslatorLanguage, type TranslatorLanguage } from "./translator-languages";
 
 /** 사진 한 장의 디코드 뒤 최대 크기. 화면에서 1600px JPEG로 줄여 보내므로 보통 1MB 안쪽이다. */
@@ -155,15 +154,11 @@ function scanInstructions(request: ScanRequest): string {
 
 /** One bounded subscription request with an image. No work session, tools or paid-provider fallback. */
 export async function scanImage(request: ScanRequest, signal?: AbortSignal): Promise<ScanResult> {
-  const { modelRegistry } = await getOmpRuntime();
-  const model = modelRegistry.find("openai-codex", "gpt-6.2-sol");
-  if (!model) throw new InterpreterTextError("Codex text model unavailable", "live-upstream", 502);
-  const auth = await modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok || !auth.apiKey) throw new InterpreterTextError("Codex sign-in required", "live-auth", 401);
+  const { model, options } = await interpreterModel("scan");
   const stream = streamSimple(model, {
     systemPrompt: [scanInstructions(request)],
     messages: [{ role: "user", content: [{ type: "image", mimeType: request.mimeType, data: request.data }], timestamp: Date.now() }],
-  }, { apiKey: auth.apiKey, headers: auth.headers, disableReasoning: true, maxTokens: 8192, cacheRetention: "none", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
+  }, { ...options, maxTokens: 8192, cacheRetention: "none", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
   for await (const event of stream) {
     if (event.type === "done") {
       if (event.reason !== "stop") throw new InterpreterTextError("Incomplete scan result", "live-upstream", 502);

@@ -15,6 +15,7 @@ import { readCrossReviewRecords } from "../lib/routing-ledger";
 import { consultModel } from "../consult";
 import { interpret } from "../lib/interpreter";
 import { createPreflightCheck } from "../lib/preflight-check";
+import { suggestNext } from "../prompt-suggestion";
 import { helperAttemptRecorder } from "../lib/helper-usage";
 import { callModel, ROLE_PRIMARY } from "../skim";
 
@@ -141,6 +142,19 @@ describe("helper per-attempt usage ledger", () => {
     const entries = ledger();
     expectGuardedUsage(entries, "skim", leaf);
     expect(entries.map((entry) => entry.role)).toEqual(legacyAttempts ? ["skim", "skim"] : ["skim"]);
+  });
+
+  test("prompt suggestions resolve the exact model and transmit the selected depth", async () => {
+    const { ctx, ledger } = fixture("openai-codex", ["low", "medium"]);
+    for (const depth of ["low", "medium", ""]) {
+      const promptSuggest = "openai-codex/fake-m" + (depth ? ":" + depth : "");
+      expect(await roles({ promptSuggest })(() => suggestNext("next", ctx, signal))).toBe("final answer");
+      expect(sentEffort).toBe(depth || undefined);
+    }
+    for (const promptSuggest of ["openai-codex/other:low", "openai-codex/fake-m:unknown", "openai-codex/fake-m:low:medium"]) {
+      expect(await roles({ promptSuggest })(() => suggestNext("next", ctx, signal))).toBeUndefined();
+    }
+    expect(ledger().map(row => row.role)).toEqual(["promptSuggest", "promptSuggest", "promptSuggest"]);
   });
 
   test("skim sends the judged effort only for an :auto slot whose model supports it", async () => {

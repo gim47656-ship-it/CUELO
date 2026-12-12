@@ -9,7 +9,10 @@ export async function modelRoleSelector(cwd: string, role: string): Promise<stri
 }
 
 export async function directFallbackModel(ctx: ExtensionContext, role: string): Promise<Model<Api> | undefined> {
-  const selector = await modelRoleSelector(ctx.cwd, role);
+  return resolveExactDirectModel(ctx, await modelRoleSelector(ctx.cwd, role));
+}
+
+export function resolveExactDirectModel(ctx: ExtensionContext, selector: string | undefined): Model<Api> | undefined {
   if (!selector || !/^(?:openai-codex|anthropic)\/[^:\s*?]+$/.test(selector)) return;
   const model = ctx.models.resolve(selector);
   if (model && `${model.provider}/${model.id}` === selector) return model;
