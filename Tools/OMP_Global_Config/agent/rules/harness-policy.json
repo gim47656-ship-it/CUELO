@@ -511,8 +511,8 @@
     },
     "effortSelection": {
       "owner": "2026-11-30 사용자 결정: 「그거 최소하한은 지금부터 다없애주는 패치가들어가야할것같은데」 「믹스독하고 똑같이구현해주지?」 「교차 검토 리뷰어도 마찬가지.」",
-      "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-normalizes-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
-      "range": "web-main-and-code-reviewers-top-class-uses-max-when-supported-respect-session-ceiling-maker-keeps-profile-ceiling",
+      "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-light-astra-pins-low-or-medium-others-normalize-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
+      "range": "web-main-and-code-reviewers-top-class-uses-max-when-supported-respect-session-ceiling-light-maker-low-or-medium-others-keep-profile-ceiling",
       "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-reasoning-session-and-code-reviewer-routes-with-selectable-effort-jev-never-judges-effort-legacy-session-floors-and-caps-and-reviewer-high-only-outside-local-v7-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
       "decidedAt": "local-turn-on-human-messages-and-first-maker-task-local-rejudgment-can-raise-or-lower-holds-other-agent-deliveries-local-step-only-on-official-responses-with-configuration-update-waits-up-to-300-ms-for-in-flight-verdict-code-review-judges-once-per-round-before-lanes-and-batches-without-displacing-session-judgments",
       "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-code-review-acceptance-jev-answer-routing-never-receives-tool-content",
@@ -568,6 +568,7 @@
       "defaultMakerModelConfigPath": "modelRoles.implAstra",
       "profiles": {
         "HARD_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
+        "LIGHT_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
         "NORMAL_SONNET": { "modelConfigPath": "modelRoles.implSonnet", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_OPUS": { "modelConfigPath": "modelRoles.implOpus", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "HARD_UI_OPUS": { "modelConfigPath": "modelRoles.makerHardUiOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
@@ -590,7 +591,7 @@
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
-        "explorerAndLight": "NORMAL_SOL",
+        "explorerAndLight": "LIGHT_ASTRA",
         "medium": "HARD_ASTRA",
         "coupledImplementation": "HARD_ASTRA",
         "interactionHeavyUi": "HARD_ASTRA",

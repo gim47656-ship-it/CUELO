@@ -4,7 +4,7 @@ import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routi
 const effortRange = Symbol.for("cuelo.makerEffort");
 const sonnet = "anthropic/test-sonnet";
 const sol = "openai-codex/test-sol";
-const registryModel = { thinking: { efforts: ["medium", "high", "xhigh"] } };
+const registryModel = { thinking: { efforts: ["low", "medium", "high", "xhigh"] } };
 
 function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }) {
   const routing = registerMakerRouting({
@@ -23,8 +23,14 @@ describe("task candidate and reservation admission", () => {
   test("omitted model uses the configured Astra role but an invalid selector is never substituted", async () => {
     const h = harness();
     const omitted = { ...item("Default", "default.ts"), model: undefined };
-    const result = await h.beforeTask({ tasks: [omitted, item("Light", "research.ts", "NORMAL_SOL")] }, "default");
-    expect(result?.input?.tasks).toMatchObject([{ model: "openai-codex/test-astra:auto" }, { model: `${sol}:auto` }]);
+    const result = await h.beforeTask({ tasks: [omitted, item("Light", "research.ts", "LIGHT_ASTRA")] }, "default");
+    expect(result?.input?.tasks).toMatchObject([{ model: "openai-codex/test-astra:auto" }, { model: "openai-codex/test-astra:low" }]);
+    const light = (result?.input?.tasks as Record<string, unknown>[])[1]!;
+    expect(Reflect.has(light, effortRange)).toBe(false);
+    const limited = harness({ find: () => ({ thinking: { efforts: ["medium", "high"] } }), refreshDiscoverableProviders: async () => {} });
+    expect((await limited.beforeTask(item("Small", "s.ts", "LIGHT_ASTRA"), "small"))?.input?.model).toBe("openai-codex/test-astra:medium");
+    const unsupported = harness({ find: () => ({ thinking: { efforts: ["high"] } }), refreshDiscoverableProviders: async () => {} });
+    expect(await unsupported.beforeTask(item("Unsupported", "x.ts", "LIGHT_ASTRA"), "bad")).toMatchObject({ block: true });
     expect(await h.beforeTask(item("Invalid", "bad.ts", ""), "bad")).toMatchObject({ block: true });
   });
 

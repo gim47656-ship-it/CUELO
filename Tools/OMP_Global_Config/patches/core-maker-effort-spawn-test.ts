@@ -100,6 +100,8 @@ const task = {
     { name: "BoundedSol", agent: "maker", task: "Implement fixture bounded Sol", model: `openai/${SOL}:auto`, solutionSpace: "bounded choice" },
     { name: "Astra", agent: "maker", task: "Implement fixture Astra", model: `openai/${ASTRA}:auto`, solutionSpace: "open design" },
     { name: "LocalSol", agent: "maker", task: "Implement fixture local Sol", model: `openai/${local}:auto`, solutionSpace: "fixed contract" },
+    { name: "Research", agent: "maker", task: "Read fixture notes", model: `openai/${ASTRA}:low`, solutionSpace: "known source" },
+    { name: "Documentation", agent: "maker", task: "Compare fixture notes", model: `openai/${ASTRA}:medium`, solutionSpace: "compare evidence" },
   ],
 };
 let routedTask = "";
@@ -120,7 +122,7 @@ try {
         // Routing resolves the profile name to the canonical model and attaches each range
         // before returning its revision, as beforeTask does.
         const items = (event.input.tasks as typeof task.tasks).map(item => item.model === "NORMAL_SOL" ? { ...item, model: `openai/${SOL}:auto` } : item);
-        items.forEach((item, i) => Reflect.set(item, rangeKey, { start: i === 0 ? "medium" : "high", max: "xhigh" }));
+        items.filter(item => item.model.endsWith(":auto")).forEach((item, i) => Reflect.set(item, rangeKey, { start: i === 0 ? "medium" : "high", max: "xhigh" }));
         return { input: { ...event.input, tasks: items } };
       }),
       (pi: ExtensionAPI) => pi.on("tool_call", event => {
@@ -128,7 +130,7 @@ try {
         // A later guard rebuilds the task from the input it receives; the routed model and range must survive.
         routedTask = JSON.stringify(event.input);
         const items = event.input.tasks as typeof task.tasks;
-        assert.ok(items.every(item => Reflect.has(item, rangeKey)), "the guard receives routing's ranged items");
+        assert.ok(items.every(item => Reflect.has(item, rangeKey) === item.model.endsWith(":auto")), "the guard receives routing's ranged items");
         return { input: { ...event.input, tasks: items.map(item => ({ ...item })) } };
       }),
     ],
@@ -157,7 +159,7 @@ try {
     return stream;
   }) as typeof session.agent.streamFn;
   await initializeExtensions(session, { reportSendError: (_action: string, error: unknown) => runtimeErrors.push(error), reportRuntimeError: (error: unknown) => runtimeErrors.push(error) });
-  await session.prompt("Dispatch the four fixture Makers.");
+  await session.prompt("Dispatch the six fixture Makers.");
   assert.deepEqual(runtimeErrors, []);
   const taskCall = session.messages.flatMap(m => m.role === "assistant" ? m.content : []).find(block => block.type === "toolCall" && block.id === "task-routed-makers");
   assert.ok(taskCall && taskCall.type === "toolCall");
@@ -170,7 +172,7 @@ try {
   // 19.4.10 removed `async.enabled`: a session with a job manager always runs non-blocking agents as background jobs.
   await session.asyncJobManager!.waitForAll();
   await session.waitForRunEnd();
-  assert.equal(requests.length, 5, "four children start; HardSol makes one follow-up after reading");
+  assert.equal(requests.length, 7, "six children start; HardSol makes one follow-up after reading");
   const registry = AgentRegistry.global();
   const lifecycle = AgentLifecycleManager.global();
   for (const [index, item] of task.tasks.entries()) {
@@ -186,12 +188,14 @@ try {
       assert.equal(results.length, 3);
       console.log(`HardSol persisted read tools: ${starts.length} tool_execution_start entries; ${results.length} successful toolResult messages`);
     }
-    assert.deepEqual(customData(entries, "cuelo-maker-effort"), expected);
+    const fixed = item.name === "Research" ? "low" : item.name === "Documentation" ? "medium" : undefined;
+    assert.deepEqual(customData(entries, "cuelo-maker-effort"), fixed ? undefined : expected);
     const localRoute = item.name === "LocalSol";
     const initial = localRoute ? entries.find((entry): entry is CustomEntry =>
       entry.type === "custom" && entry.customType === "auto-thinking-decision")?.data : customData(entries, "auto-thinking-decision");
     const decision = initial as { applied?: string; classifier?: string } | undefined;
-    assert.equal(decision?.applied, localRoute ? "low" : expected.start);
+    if (fixed) assert.equal(ref.session.thinkingLevel, fixed);
+    else assert.equal(decision?.applied, localRoute ? "low" : expected.start);
     if (localRoute) assert.equal(decision?.classifier, "low");
     const tiers = ref.session.serviceTierByFamily;
     assert.equal(tiers?.openai, "priority");
@@ -200,7 +204,7 @@ try {
     const codex = { ...getBundledModel("openai-codex", "gpt-5.6-sol"), id: item.model.includes(ASTRA) ? ASTRA : SOL, serviceTiers: undefined };
     const body = await buildTransformedCodexRequestBody(codex, { messages: [{ role: "user", content: "tier check", timestamp: 0 }] }, { serviceTier: resolveModelServiceTier(tiers, codex) });
     assert.equal(body.service_tier, "priority", item.name);
-    console.log(`${item.name}: first applied ${decision?.applied}, max ${expected.max}, Codex wire tier ${body.service_tier}`);
+    console.log(`${item.name}: first applied ${fixed ?? decision?.applied}, ${fixed ? "fixed" : `max ${expected.max}`}, Codex wire tier ${body.service_tier}`);
     await lifecycle.park(ref.id);
     const parked = registry.get(ref.id)!;
     assert.equal(parked.session, null);
@@ -213,13 +217,15 @@ try {
       subagentEventBus: active.subagentEventBus,
     }, parked);
     try {
-      assert.equal(revived.configuredThinkingLevel(), "auto");
+      assert.equal(revived.configuredThinkingLevel(), fixed ?? "auto");
       await revived.prompt("Continue this shared assignment.", { attribution: "agent" });
       const resumed: FileEntry[] = revived.sessionManager.getEntries();
       const latest = customData(resumed, "auto-thinking-decision") as {
         floor?: string; ceiling?: string; skipped?: string; counters?: { tools: number; errors: number };
       } | undefined;
-      if (localRoute) {
+      if (fixed) {
+        assert.equal(revived.thinkingLevel, fixed);
+      } else if (localRoute) {
         assert.equal(latest?.skipped, "agent");
         assert.equal(revived.thinkingLevel, "low");
       } else {
@@ -234,10 +240,10 @@ try {
         }
       }
       assert.equal(revived.serviceTierByFamily.openai, "priority");
-      console.log(`${item.name}: cold revive restored Auto ${revived.thinkingLevel} and Fast`);
+      console.log(`${item.name}: cold revive restored ${fixed ? "fixed" : "Auto"} ${revived.thinkingLevel} and Fast`);
     } finally { await revived.dispose(); }
   }
-  assert.equal(requests.length, 10, "all revived sessions requested; HardSol also continued after its fourth read");
+  assert.equal(requests.length, 14, "all revived sessions requested; HardSol also continued after its fourth read");
   assert.equal(judge.mock.calls.length, 1, "the first local Maker assignment, not its later parent delivery, was judged");
   for (const request of requests) assert.doesNotMatch(JSON.stringify(request), /cuelo[.-]maker[.-]?effort|startEffort|maxEffort/i);
   console.log("Admission, parallel child startup, persisted revival, Fast, and request-head isolation verified.");

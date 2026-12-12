@@ -5,6 +5,7 @@ import { parseCharacterSummonMarker } from "../character-voice";
 import { assignmentsByName, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type RoutingLedger } from "./routing-ledger";
 import type { MakerEffortRange } from "./auto-effort-policy";
 import { readSpawnBrief } from "./spawn-brief.mjs";
+import { judgeLocalEffort } from "./local-effort";
 
 export interface Owner {
   name: string | null;
@@ -18,7 +19,10 @@ export interface Owner {
 interface RoutingPolicy {
   modelSelection: {
     defaultMakerModelConfigPath: string;
-    profiles: Record<string, { modelConfigPath: string; startEffort: MakerEffortRange["start"]; maxEffort: MakerEffortRange["max"] }>;
+    profiles: Record<string, { modelConfigPath: string } & (
+      | { startEffort: MakerEffortRange["start"]; maxEffort: MakerEffortRange["max"] }
+      | { startEffort: "low"; maxEffort: "medium" }
+    )>;
   };
 }
 
@@ -162,8 +166,6 @@ function sharedOwnedPaths(left: DispatchOwnership, right: DispatchOwnership): st
 const isRetired = (model: string) => /(?:^|\/)swe-2(?:[:/]|$)|^devin\//i.test(model);
 
 const MAKER_EFFORT = Symbol.for("cuelo.makerEffort");
-const effortRangeOf = (profile: RoutingPolicy["modelSelection"]["profiles"][string]): MakerEffortRange =>
-  ({ start: profile.startEffort, max: profile.maxEffort });
 
 /** 한 세션의 Opus·Fable Maker 발주가 이 수를 넘으면 Main에게 사용자 보고를 권한다(2026-12-06, 막지 않는다). */
 export const EXPENSIVE_MAKER_WARN_ABOVE = 6;
@@ -291,7 +293,20 @@ export function registerMakerRouting(deps: RoutingDeps) {
       if (!model?.thinking?.efforts?.length) {
         return { block: true, reason: `Maker 후보 '${clipped(selected.model)}'의 auto 추론 강도를 registry에서 확인할 수 없습니다.` };
       }
-      const canonicalModel = `${selected.model}:auto`;
+      // The SDK persists only ordinary auto ranges. Pin light jobs at admission so a
+      // resumed Maker cannot silently regain the xhigh ceiling.
+      const profile = selected.profile;
+      let effort = "auto";
+      if (profile.maxEffort === "medium") {
+        const supported: readonly string[] = model.thinking.efforts;
+        const verdict = await judgeLocalEffort(String(item.solutionSpace)).catch(() => undefined);
+        effort = verdict === "low" || verdict === undefined ? profile.startEffort : profile.maxEffort;
+        if (!supported.includes(effort)) effort = supported.includes("medium") ? "medium" : "low";
+        if (!supported.includes(effort)) return { block: true, reason: "Light Maker requires low or medium effort." };
+      } else {
+        ranges.push([itemIndex, { start: profile.startEffort, max: profile.maxEffort }]);
+      }
+      const canonicalModel = `${selected.model}:${effort}`;
       if (requested !== canonicalModel || item.effort !== undefined) {
         const suffix = cut > 0 ? requested.slice(cut + 1) : "";
         if (/^(?:off|minimal|low|medium|high|xhigh|max)$/.test(suffix) || item.effort !== undefined) {
@@ -300,7 +315,6 @@ export function registerMakerRouting(deps: RoutingDeps) {
         const { effort: _effort, ...normalized } = item;
         normalizedItems.set(itemIndex, { ...normalized, model: canonicalModel });
       }
-      ranges.push([itemIndex, effortRangeOf(selected.profile)]);
       drafts.push([itemIndex, {
         type: "dispatch",
         name,
@@ -310,7 +324,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
         recommendedModel: null,
         recommendedEffort: null,
         chosenModel: selected.model,
-        chosenEffort: "auto",
+        chosenEffort: effort,
         routingReason: false,
         routingReasonText: null,
         workClassConfidence: null,

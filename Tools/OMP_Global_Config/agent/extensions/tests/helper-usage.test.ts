@@ -157,6 +157,8 @@ describe("helper per-attempt usage ledger", () => {
       Reflect.set(globalThis, policyKey, () => ({ localJudge: true }));
       await ask("fakeprov/fake-m:auto");
       expect(sentEffort).toBe("high");
+      await ask("fakeprov/fake-m:medium");
+      expect(sentEffort).toBe("medium");
       await ask("fakeprov/fake-m");
       expect(sentEffort).toBeUndefined();
       await ask("fakeprov/fake-m:auto", fixture("fakeprov").ctx);
@@ -254,6 +256,12 @@ describe("helper per-attempt usage ledger", () => {
       if (oldPolicy === undefined) Reflect.deleteProperty(globalThis, policyKey); else Reflect.set(globalThis, policyKey, oldPolicy);
       judge.mockRestore(); warmup.mockRestore();
     }
+  });
+
+  test("interpreter sends the primary low depth", async () => {
+    const { ctx } = fixture("fakeprov", ["low", "medium"]);
+    await roles({ interpreter: "fakeprov/fake-m:low" })(() => interpret("translate", "korean-reply-translation", ctx, signal));
+    expect(sentEffort).toBe("low");
   });
 
   test("interpreter records all guarded usage once", async () => {

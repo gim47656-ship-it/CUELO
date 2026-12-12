@@ -145,8 +145,8 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
-   | `implAstra` | 기본 구현, UI 설계와 개발, 재설계, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
-   | `implSol` | 조사, 단순 수정, 문서와 기록 | 지원되는 Sol 모델을 지정합니다. |
+   | `implAstra` | 조사와 문서, 기본 구현, UI 설계와 개발, 재설계, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
+   | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
    | `implSonnet` | 직접 선택하는 일반 작업 | 지원되는 Sonnet 모델을 지정합니다. |
    | `implOpus` | 직접 선택하는 일반 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardUiOpus` | 직접 선택하는 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
@@ -206,7 +206,7 @@ node install.mjs harness-update
 
 설치 기록은 이 기능이 적용된 `setup`과 컨테이너 기동에서 남습니다. 그 전에 설치한 프로필에서 배포본과 같은 파일은 `identical`, 다른 파일은 `untracked`로 나옵니다. `untracked` 파일은 배포본과 직접 대조해 사용자 수정은 보존하면서 반영하세요. 반영한 뒤 CUELO와 `omp`를 다시 시작하고 새 세션에서 역할 목록과 실제 선택 모델을 확인하세요. 설치 성공이나 기존 세션의 표시만으로 전환 완료를 판단하지 마세요.
 
-`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implSol`은 조사, 단순 수정과 문서에, `implAstra`는 나머지 구현과 UI에 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
+`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implAstra`는 조사부터 구현까지 맡고 `implSol`은 직접 지정할 때만 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
 
 
 ### 다른 프로필에 설치(`--home`)

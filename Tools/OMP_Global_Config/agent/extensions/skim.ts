@@ -312,11 +312,13 @@ export interface RoleCall {
 
 const AUTO_EFFORT_SUFFIX = ":auto";
 
-/** slot 값이 `:auto`이고 요청 글이 있으면 판별기가 고른 강도, 모델이 그 강도를 지원할 때만 돌려준다. */
+/** A fixed supported depth wins. Only :auto consults the local classifier. */
 async function slotEffort(selector: string, model: Model<Api>, effortFrom: string | undefined): Promise<string | undefined> {
-  if (!selector.endsWith(AUTO_EFFORT_SUFFIX) || !effortFrom?.trim()) return undefined;
   const supported: readonly string[] = model.reasoning ? model.thinking?.efforts ?? [] : [];
   if (supported.length === 0) return undefined;
+  const fixed = /:(minimal|low|medium|high|xhigh|max)$/.exec(selector)?.[1];
+  if (fixed) return supported.includes(fixed) ? fixed : undefined;
+  if (!selector.endsWith(AUTO_EFFORT_SUFFIX) || !effortFrom?.trim()) return undefined;
   const effort = (await judgeLocalEffort(effortFrom).catch(() => undefined)) ?? "medium";
   return supported.includes(effort) ? effort : undefined;
 }

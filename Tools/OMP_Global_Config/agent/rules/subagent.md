@@ -60,19 +60,19 @@ description: Delegation, child review, Git handoff.
 | 큰 시각 UI | 레이아웃과 시각 디자인이 주된 과제인 UI | `HARD_ASTRA` |
 | heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_ASTRA` |
 | medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `HARD_ASTRA` |
-| light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_SOL` |
+| light·explorer | 조사, 단순 수정, 문서·기록 작성 | `LIGHT_ASTRA` |
 
-- 2026-12-12 사용자 결정: 조사, 단순 수정, 문서와 기록만 Sol 6.2에 맡긴다. 나머지 구현과 모든 UI, 재설계의 기본은 Astra 6.3이다.
+- 2026-12-12 사용자 결정: 조사, 단순 수정, 문서와 기록은 `LIGHT_ASTRA`로 발주한다. 일반 구현과 모든 UI, 재설계는 `HARD_ASTRA`다.
   `NORMAL_ASTRA`와 `NORMAL_FABLE`은 독립 검증에 쓴다. 표 밖의 구현 후보는 사용자가 명시적으로 고를 때만 쓴다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
 - **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 계열(Haiku 포함)이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_FABLE`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
 - `tasks[].model`에는 후보 역할(`@implAstra`), `provider/model` 또는 위 표의 정확한 프로필 ID를
-  쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
-  보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이
+  쓴다. 역할과 모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. `LIGHT_ASTRA`는 발주 시 로컬 판정으로 `low` 또는 `medium`을 선택해 유지한다.
+  그 밖에는 `:auto`로 보정하고 별도 `effort`를 제거한다. Maker의 첫 발주도 Mixdog 로컬 판정이
   모델이 지원하는 `low`~`xhigh`에서 고른다. 프로필의 시작값은 로컬 하한이 아니며 상한은 유지한다.
   가중치가 없으면 `medium`, 다른 사유로 판정을 못 하면 마지막 적용값이 있을 때 유지한다. 그 밖의
   에이전트 주입과 명시 강도는 건드리지 않는다. 강도 정본은 `routing.effortSelection`이다.
-  재작업도 auto다. `solutionSpace`에는 원인·설계 중 열려 있는 판단과 주어진 제약을 구분해 적고
+  일반 구현 재작업도 auto다. `solutionSpace`에는 원인·설계 중 열려 있는 판단과 주어진 제약을 구분해 적고
   모델·등급·강도·형제 조정은 넣지 않는다.
 - 첫 모델 요청이 공급자 거절로 끝났고 도구 호출·파일 변경이 없으면 같은 child가
   `retry.fallbackChains`의 다음 모델로 한 번만 이어간다. 실행 중인 자동 대체와 중복되는 수동

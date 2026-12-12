@@ -284,7 +284,7 @@ Main의 사전 검수 안내에는 요청·수용 조건 발췌를 싣지 않고
 
 사용자가 목적, 범위나 수용 조건을 바꾸면 Main은 기존 담당자가 이어갈지, 새로 맡길지 먼저 판단합니다.
 모델 선택표는 Main이 실제로 새 발주를 고를 때만 적용하며, 국소 수정은 현재 담당자와 모델을 유지합니다. 한정된 구현 실패를 다른 담당자에게 넘길 때는 실패 근거와 명시적인 인계가 필요합니다. 기존의 필수 교차 검토와 승인 절차는 그대로입니다.
-조사, 단순 수정, 문서 작업은 Sol(`NORMAL_SOL`)이 맡습니다. 그 밖의 일반 구현, UI 디자인과 개발, 재설계는 Astra(`HARD_ASTRA`)가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
+조사, 단순 수정, 문서 작업은 Astra(`LIGHT_ASTRA`)가 `low` 또는 `medium`으로 맡습니다. 그 밖의 일반 구현, UI 디자인과 개발, 재설계는 Astra(`HARD_ASTRA`)가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
 Main이 실제 재작업을 지시할 때는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)의
 `REWORK task_id=... role=maker previous_revision=... next_revision=...`와
 `finding_id=... source=...`를 후속 메시지에 넣어야 합니다. 평문 지시만으로 새 attempt가 기록되지는 않습니다.
@@ -524,13 +524,13 @@ Main과 Maker는 [`skim.ts`](../Tools/OMP_Global_Config/agent/extensions/skim.ts
 
 `skim`은 별도 대화 세션을 만들지 않고 수집한 텍스트를 모델 호출에 넣습니다. agy는 도구 없이 글만 받고 강도는 질문을 읽은 로컬 판별기가 고릅니다. 대체 모델 호출에는 `disableReasoning: true`를 요청합니다.
 
-글자 전사가 실패하면 `retry.fallbackChains.ocr`의 후보에 차례로 묻습니다. `modelRoles.tiny`와 `modelRoles.memory`는 Claude Haiku 5.5입니다. 세션 제목 생성은 코어의 `tiny → commit → smol` 순서를 써서 실패 시 `commit`으로 넘어가고, 기억 정리(memory)는 실패하면 `retry.fallbackChains.memory`의 Sonnet으로 넘어갑니다. `tts/speech-enhancer`는 단일 `@tiny` 호출에 실패하면 모델을 바꾸지 않고 기존의 기계적 음성 텍스트 정규화로 돌아갑니다. 같은 모델을 쓰는 다른 slot이 함께 바뀌지 않도록 모델 키에는 retry 체인을 걸지 않습니다.
+제목 생성과 짧은 작업에는 `tiny`, 커밋 메시지에는 `commit`, 간단한 보조 작업에는 `smol`을 씁니다. 세 역할 모두 Astra `low`이며 제목 생성에서 같은 모델은 한 번만 시도한 뒤 기존 모델별 대체 순서를 따릅니다. 기억 정리는 Astra `medium`이 맡고 실패하면 Sonnet으로 넘어갑니다.
 
 세션 제목 프롬프트는 `agent/TITLE_SYSTEM.md`가 정본입니다. [`TITLE_SYSTEM.md`](../Tools/OMP_Global_Config/agent/TITLE_SYSTEM.md)는 요청이 쓰인 언어로 제목을 쓰고(한국어 요청은 한국어, 영어 요청은 영어) 식별자는 원문으로 두며, 인사처럼 이름 붙일 수 없는 입력은 거절하도록 지시합니다. 코어 기본 제목 프롬프트에는 이 언어 지시가 없고, CUELO는 세션을 만들 때 `TITLE_SYSTEM.md`를 코어에 전달하지 않아 CLI와 달리 사용자 파일이 적용되지 않았습니다. 그 둘이 겹쳐 한국어 요청에도 영어 제목이 나올 수 있었고, 그래서 기본 프롬프트가 항상 영어를 강제한다고 단정할 수는 없습니다. 이제 `lib/session-system-prompt.ts`가 세션 cwd 기준으로 코어의 `discoverTitleSystemPromptFile`·`resolvePromptInput`을 호출하고, 결과를 `createAgentSession`의 `titleSystemPrompt`로 넘깁니다. 자동 제목과 수동 이름 짓기(`lib/session-title.ts`)가 그 세션의 같은 값을 씁니다. 탐색 순서는 `SYSTEM.md`와 같습니다: 프로젝트(`.omp/`, `.claude/` 등)가 사용자 수준(`~/.omp/agent/`)보다 먼저이고, 파일이 없으면 코어 기본 동작을 유지합니다. `setup.ps1`/`export.ps1`/`verify.ps1`은 이 파일을 다른 필수 프로필 파일과 같게 설치·내보내기·검사하고, 공개 설치(`install.mjs`)는 `package.json`의 `files`에 있는 이 파일을 `~/.omp/agent`에 없을 때만 추가합니다. 기존 세션의 제목은 일괄 변경하지 않습니다.
 
 ## 문서 초안 작성 `draft`
 
-Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단 이상 다시 쓸 때 먼저 [`draft.ts`](../Tools/OMP_Global_Config/agent/extensions/draft.ts)의 `draft(instruction, output, paths?, overwrite?)`로 `modelRoles.draft`의 모델에 쓰게 합니다. 하네스 미러는 Codex 직결 GPT-6.1 Terra(`openai-codex/gpt-6.1-terra`)를 주 모델로, Claude Haiku 5.5(`anthropic/claude-haiku-5-5`)를 대체 모델로 지정합니다. README·CHANGELOG·문서·보고서·소개 글, 인계 문서와 작업 기록의 서술, Markdown·CSV·Excel·Word·PDF 보고서와 표, PPT 슬라이드 문구, HTML·화면 문구가 모두 대상입니다. 사실·수치·경로·커밋은 지시나 참고 파일로 넘겨 모델이 지어내지 않게 하고, 만들어진 파일은 직접 열어 사실을 검토한 뒤 AI 슬롭 점검(한국어 `humanizer`, 영어 `stop-slop`, 화면 문구 `kill-ai-slop` 스킬)을 거쳐 반영합니다. 코드·설정·규칙 파일, 몇 줄 이하의 정확한 수정, 대화 답변은 대상이 아니어서 계속 `edit`/`write`를 씁니다.
+Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단 이상 다시 쓸 때 먼저 [`draft.ts`](../Tools/OMP_Global_Config/agent/extensions/draft.ts)의 `draft(instruction, output, paths?, overwrite?)`로 `modelRoles.draft`의 모델에 쓰게 합니다. 기본 초안은 Gemini 4 Neon High가 쓰고 대체 모델은 Terra입니다. README·CHANGELOG·문서·보고서·소개 글, 인계 문서와 작업 기록의 서술, Markdown·CSV·Excel·Word·PDF 보고서와 표, PPT 슬라이드 문구, HTML·화면 문구가 모두 대상입니다. 사실·수치·경로·커밋은 지시나 참고 파일로 넘겨 모델이 지어내지 않게 하고, 만들어진 파일은 직접 열어 사실을 검토한 뒤 AI 슬롭 점검(한국어 `humanizer`, 영어 `stop-slop`, 화면 문구 `kill-ai-slop` 스킬)을 거쳐 반영합니다. 코드·설정·규칙 파일, 몇 줄 이하의 정확한 수정, 대화 답변은 대상이 아니어서 계속 `edit`/`write`를 씁니다.
 
 `draft` 적용 범위는 호출 횟수가 아니라 새로 작성하거나 문단 단위로 다시 쓰는 각 블록을 기준으로 판단합니다. 소개문만 `draft`를 거치고 나머지 설명·표·슬라이드를 직접 작성해서는 안 되며, 내용을 나누어 편집하거나 HTML 한 줄로 처리하는 경우에도 적용됩니다. 정확한 사실·오탈자·슬롭 교정과 문구 변경이 없는 코드·레이아웃 수정은 직접 편집할 수 있습니다. 기존 초안과 적용할 문구를 대조하여 빠진 블록만 `draft`로 작성합니다. `slop_check`는 문체 검사이며 초안 작성 여부를 증명하지 않습니다.
 
@@ -550,7 +550,7 @@ Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단
 
 각 모델 시도는 최대 4분입니다. 출력은 모델 자체의 한도를 쓰며, 잘린 응답은 저장하지 않습니다.
 
-OCR(`modelRoles.ocr`)은 `openai-codex/gpt-6.1-terra:low`가 맡고 `ocrFallback`은 Haiku 5.5입니다. 실제 이미지 호출로 두 모델이 모두 글자를 읽는 것을 확인했습니다.
+OCR, 답변 통역과 웹 검색에는 Astra `low`를 씁니다. OCR과 통역의 대체 모델은 Haiku입니다. 웹 검색은 Luna, 세션 모델의 검색, DuckDuckGo 순으로 대체합니다. `skim`은 Astra `medium`으로 여러 파일을 읽습니다.
 
 첨부 음성 받아쓰기는 기존 ChatGPT(Codex) OAuth 로그인으로만 처리합니다. 파일마다 이 PC에서 미디어를 확인한 뒤 사용자가 시작이나 건너뛰기를 고르고, 시작하면 최대 15초 MP3 조각을 순서대로 보내며 보내는 곳과 보관 안내를 화면에 보여 줍니다. 건너뛰거나 오래된 대체 토큰이면 음성을 보내지 않습니다(옛 토큰 POST는 409). 원본 파일은 그대로 남습니다. 파일 크기별 자동 전송과 별도 대체 제안은 없어졌습니다.
 

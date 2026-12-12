@@ -60,6 +60,8 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
     signal.throwIfAborted();
     try {
       const usage = helperAttemptRecorder(ctx, { purpose, role: model === fallback ? "interpreterFallback" : role, model });
+      const effort = model === primary && selector?.endsWith(":low")
+        ? model.thinking?.efforts.find(level => level === "low") : undefined;
       const response = await beforeModelAbort(signal, async () => {
         if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal }))) {
           throw new Error(`${model.provider}/${model.id} 모델 자격을 찾지 못했습니다.`);
@@ -67,7 +69,8 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
         signal.throwIfAborted();
         return usage.complete(model, {
           messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-        }, { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined, disableReasoning: true, signal });
+        }, { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined,
+          ...(effort ? { reasoning: effort } : { disableReasoning: true }), signal });
       });
       usage.assertSaved();
       signal.throwIfAborted();

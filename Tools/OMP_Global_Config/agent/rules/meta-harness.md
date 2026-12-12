@@ -11,7 +11,7 @@ globs: ["Tools/OMP_Global_Config/**"]
 - `agent/agents/maker.md`는 `agent/sop/` 조각에서 `patches/build-agents.mjs`가 생성한다.
 - 위임 정의는 `maker` 하나이며 `_writer.md`와 `_common.md`를 합친다.
 - `thinking-level`은 SOP에 쓰지 않는다. 생성 기본값은 추론 `auto`, 모델 `model:"@implAstra"`이다.
-  발주 때 `tasks[].model`의 `:auto`가 child auto를 켠다. 2026-11-30 사용자 결정에 따라 프로필의 시작값은
+  발주 때 `LIGHT_ASTRA`는 `low` 또는 `medium`으로 고정한다. 다른 프로필은 `:auto`가 child auto를 켜며 시작값은
   로컬 판정의 하한이 아니다. 첫 발주도 모델이 지원하는 `low`~`xhigh`와 프로필 상한 안에서 판정한다.
   모델·fallback은 `modelRoles`, 모델 분류·추론은 `routing.modelSelection`·`routing.effortSelection`이 정한다.
 - frontmatter 도구는 `read, bash, edit, write, grep, glob, skim, draft, lsp, eval,
