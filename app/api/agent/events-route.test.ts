@@ -36,6 +36,12 @@ test("tool progress reaches the client as one compact line without args or cumul
     toToolProgressEvent({ type: "tool_execution_update", toolCallId: "call-1", toolName: "bash", args: { command: "x".repeat(10_000) }, partialResult: { content: [{ type: "text", text: `${output}\n\n` }], details: { output } } }),
     { type: "tool_execution_update", toolCallId: "call-1", toolName: "bash", text: "line 1999" },
   );
+  const blocks = [
+    { type: "text", text: "first\r\n   last line  \r\n \n" },
+    { type: "image", data: "not progress" },
+    { type: "text", text: "\t\n  " },
+  ];
+  assert.equal(toToolProgressEvent({ type: "tool_execution_update", toolCallId: "c", partialResult: { content: blocks } })?.text, "last line");
   const long = toToolProgressEvent({ type: "tool_execution_update", toolCallId: "call-2", toolName: "cross_review", partialResult: { content: [{ type: "text", text: "w".repeat(1000) }] } });
   const longText = long?.text;
   if (typeof longText !== "string") assert.fail("tool progress carries text");

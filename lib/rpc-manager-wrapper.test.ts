@@ -11,6 +11,7 @@ import { AsyncJobManager, ASYNC_JOB_MANAGER_SHUTDOWN_REASON } from "@oh-my-pi/pi
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { GET } from "../app/api/agent/[id]/events/route";
+import { GET as getAgentState } from "../app/api/agent/[id]/route";
 import { prepareSuperModeSubmission } from "../components/chat-input/super-mode";
 import type { ExtensionAskDialogQuestion } from "./types";
 import { updateUnansweredQuestions } from "./unanswered-questions";
@@ -365,6 +366,47 @@ test("aborting an extension ask closes only its browser request and leaves the s
 
   secondAbort.abort();
   assert.equal(await second, undefined);
+});
+
+test("chat receives one complete tool result and no replay data; other subscribers keep the full events", async (t) => {
+  const id = "transport-fixture";
+  const usage = { tokens: 3000, contextWindow: 6000, percent: 50 };
+  const wrapper = new AgentSessionWrapper(makeInner({ sessionId: id, getContextUsage: () => usage }), makeEventBus());
+  const previous = globalThis.__ompSessions;
+  globalThis.__ompSessions = new Map([[id, wrapper]]);
+  const abort = new AbortController();
+  t.after(() => {
+    abort.abort();
+    wrapper.destroy();
+    globalThis.__ompSessions = previous;
+  });
+  const req = (suffix: string) => new Request(`http://localhost/api/agent/${id}${suffix}`, {
+    headers: { host: "localhost" }, signal: abort.signal,
+  });
+  const params = { params: Promise.resolve({ id }) };
+  const full = await (await getAgentState(req(""), params)).json();
+  assert.equal(full.state.sessionId, id);
+  assert.deepEqual(full.state.contextUsage, usage);
+  assert.deepEqual(await (await getAgentState(req("?view=context"), params)).json(), { running: true, state: { contextUsage: usage } });
+
+  const chat = await GET(req("/events?view=chat"), params);
+  const original = await GET(req("/events"), params);
+  const end = { type: "tool_execution_end", toolCallId: "c", toolName: "bash", isError: true };
+  const result = { content: [{ type: "text", text: "failed" }], details: { exitCode: 1 } };
+  const message = { role: "toolResult", toolCallId: "c", ...result, isError: true };
+  const answer = { role: "assistant", content: [{ type: "text", text: "retry", textSignature: "signature" }], providerPayload: "opaque" };
+  const events = [
+    { ...end, result }, { type: "message_start", message }, { type: "message_end", message },
+    { type: "message_end", message: answer },
+  ];
+  for (const event of events) wrapper["emit"](event);
+  abort.abort();
+  const frames = async (res: Response) => (await res.text()).trim().split("\n\n").slice(1).map((line) => JSON.parse(line.slice(6)));
+  assert.deepEqual(await frames(chat), [
+    end, { type: "message_end", message },
+    { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "retry" }] } },
+  ]);
+  assert.deepEqual(await frames(original), events);
 });
 
 test("an accepted ask closes by ID on both streams and reconnect only replays the newest pending dialog", async (t) => {

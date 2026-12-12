@@ -1,4 +1,5 @@
-import { buildSessionContext, resolveSessionPath } from "@/lib/session-reader";
+import { buildSessionContext, omitOpaqueReplayData, resolveSessionPath } from "@/lib/session-reader";
+import type { AgentMessage } from "@/lib/types";
 import { createMessageUpdateCoalescer, getRpcSession, startRpcSession, toToolProgressEvent, type AgentEvent } from "@/lib/rpc-manager";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock, UpdateTurnAdmissionError } from "@/lib/update-maintenance";
@@ -63,9 +64,10 @@ export async function GET(
     }
   }
 
-  // 일회성 진단에서만 시각을 전송한다. 서버 구간과 브라우저 시계는 직접 빼지 않는다.
-  const includeTiming = new URL(req.url).searchParams.get("timing") === "1";
-  const entriesOnly = new URL(req.url).searchParams.get("entries") === "1";
+  const searchParams = new URL(req.url).searchParams;
+  const includeTiming = searchParams.get("timing") === "1";
+  const entriesOnly = searchParams.get("entries") === "1";
+  const chatView = searchParams.get("view") === "chat";
   // A client that left during the session start above never fires `abort` on a listener added
   // now, so its subscription would keep the session alive and buffer events nobody reads.
   if (req.signal?.aborted) return new Response(null, { status: 204 });
@@ -74,6 +76,19 @@ export async function GET(
     start(controller) {
       const encoder = new TextEncoder();
       const encode = (data: AgentEvent) => {
+        // The chat consumes results at message_end, not at the two earlier
+        // notifications. Project only emitted frames, never the SDK originals.
+        if (chatView) {
+          if (data.type === "tool_execution_end") {
+            data = { ...data, result: undefined };
+          } else if (data.type === "message_start" || data.type === "message_update" || data.type === "message_end") {
+            const message = data.message as AgentMessage | undefined;
+            if (data.type === "message_start" && message?.role !== "assistant") return;
+            if (message?.role === "assistant" && Array.isArray(message.content)) {
+              data = { ...data, message: omitOpaqueReplayData(message) };
+            }
+          }
+        }
         if (includeTiming) data = { ...data, serverEmittedAt: Date.now() };
         const text = `data: ${JSON.stringify(data)}\n\n`;
         controller.enqueue(encoder.encode(text));

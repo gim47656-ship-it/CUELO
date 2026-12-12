@@ -35,17 +35,25 @@ const TOOL_PROGRESS_MAX_CHARS = 240;
  * 비지 않은 줄만 남기고, 글이 없으면(bash 터미널 카드처럼 details만 있는 갱신) 보내지 않는다.
  */
 export function toToolProgressEvent(event: AgentEvent): AgentEvent | null {
+  if (typeof event.toolCallId !== "string") return null;
   const partial = event.partialResult as { content?: unknown } | undefined;
-  const parts = Array.isArray(partial?.content) ? partial.content as { type?: unknown; text?: unknown }[] : [];
-  const text = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n");
-  const line = text.split(/\r?\n/).map((item) => item.trim()).filter(Boolean).at(-1);
-  if (!line || typeof event.toolCallId !== "string") return null;
-  return {
-    type: "tool_execution_update",
-    toolCallId: event.toolCallId,
-    toolName: event.toolName,
-    text: line.length > TOOL_PROGRESS_MAX_CHARS ? `${line.slice(0, TOOL_PROGRESS_MAX_CHARS - 1)}…` : line,
-  };
+  if (!Array.isArray(partial?.content)) return null;
+  // Each update can contain the entire log. Only inspect its tail, including
+  // earlier blocks when the last block contains nothing but whitespace.
+  for (let i = partial.content.length - 1; i >= 0; i--) {
+    const block = partial.content[i];
+    if (block?.type !== "text" || typeof block.text !== "string") continue;
+    const text = block.text.trimEnd();
+    if (!text) continue;
+    const line = text.slice(text.lastIndexOf("\n") + 1).trimStart();
+    return {
+      type: "tool_execution_update",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      text: line.length > TOOL_PROGRESS_MAX_CHARS ? `${line.slice(0, TOOL_PROGRESS_MAX_CHARS - 1)}…` : line,
+    };
+  }
+  return null;
 }
 
 export function createMessageUpdateCoalescer(emit: EventListener): MessageUpdateCoalescer {

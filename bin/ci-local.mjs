@@ -17,7 +17,12 @@ const suites = ["harness-extensions", "harness-core", "public-notes", "public-sc
 const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
 // Keep small runners serial. On larger hosts, overlapping many disk-backed SDK and git
 // fixtures can exhaust the five-second test budget even with no other suite running.
-const largeRunner = availableParallelism() >= 8;
+// Local publication starts the app, extension and core suites together. On a
+// 12-core host with a running VM, their workers and tmpfs exhausted RAM. Leave
+// room for the candidate install and the desktop before enabling nested workers.
+const sharedLowMemory = Boolean(process.env.OMP_FINALIZE_RUN_ID) &&
+  process.env.GITHUB_ACTIONS !== "true" && process.availableMemory() < 20 * 1024 ** 3;
+const largeRunner = availableParallelism() >= 8 && !sharedLowMemory;
 
 export function parseSuites(args) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return [];
@@ -357,7 +362,8 @@ async function runCore(env, signal, shard) {
   // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
   // (2026-11-29: a 1.1 s test took 6.9 s). GitHub runners keep every core.
   const cores = Number(execFileSync("nproc", { encoding: "utf8", env }));
-  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : Math.max(1, Math.floor(cores / 2));
+  const localWidth = Math.max(1, Math.floor(cores / 2));
+  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : sharedLowMemory ? Math.min(2, localWidth) : localWidth;
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
   // The long CLI parts are last in report order; start them first, then run the sorted core files.

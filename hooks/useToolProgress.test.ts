@@ -391,10 +391,12 @@ test("a view restored mid-call shows later progress for the restored running cal
   const transcript: AgentMessage[] = [{ role: "user", content: "리뷰해 줘", timestamp: 1 }, assistant(["old"], 2), result("old", 3), assistant(["run"], 4)];
   const sessionData: SessionData = { sessionId: SESSION, filePath: `/tmp/${SESSION}.jsonl`, totalActiveMs: 0, tree: [], leafId: `${SESSION}-4`, context: { messages: transcript, entryIds: transcript.map((_message, index) => `${SESSION}-${index + 1}`), thinkingLevel: "off", model: null } };
   const liveState = { running: true, state: { isStreaming: true, isPromptRunning: true, isBashRunning: false, isCompacting: false, isHandoffRunning: false, pendingToolCalls: ["run"] } };
+  const usage = { percent: 25, tokens: 5000, contextWindow: 20000 };
   const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
   globalThis.fetch = (async (input: URL | RequestInfo) => {
     const url = String(input);
     if (/^\/api\/sessions\/[^/?]+\?deferThinking=1&deferMedia=1$/.test(url)) return json(sessionData);
+    if (url === `/api/agent/${SESSION}?view=context`) return json({ running: true, state: { contextUsage: usage } });
     if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+)$/.test(url)) return json(liveState);
     return json({ success: true, data: {} });
   }) as unknown as typeof fetch;
@@ -406,7 +408,8 @@ test("a view restored mid-call shows later progress for the restored running cal
   });
   for (let round = 0; round < 30; round += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(hook.agentRunning, true, "새로 고친 화면이 도는 run에 다시 붙는다");
-  const stream = sources.find((source) => source.url === `/api/agent/${SESSION}/events`);
+  assert.deepEqual(hook.contextUsage, usage);
+  const stream = sources.find((source) => source.url === `/api/agent/${SESSION}/events?view=chat`);
   assert.ok(stream, "agent event stream is open");
   stream.emit({ type: "connected", sessionId: SESSION });
   const read = (id: string) => readToolProgress(toolProgressKey(SESSION, id));

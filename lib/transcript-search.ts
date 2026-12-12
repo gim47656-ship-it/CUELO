@@ -98,6 +98,11 @@ interface FileScan {
 }
 
 const ID_PATTERN = /"id":"([^"]+)"/;
+const ID_PREFIX_CHARS = 200;
+const ID_PREFIX_BYTES = 3 * ID_PREFIX_CHARS; // At most three UTF-8 bytes per UTF-16 code unit.
+const MESSAGE_START = Buffer.from('{"type":"message"');
+const USER_ROLE = '"role":"user"';
+const ASSISTANT_ROLE = '"role":"assistant"';
 type Entry = { type?: string; id?: unknown; timestamp?: unknown; message?: { role?: unknown; content?: unknown } };
 
 /** The searchable hit on one raw JSONL line, or null when the line is not a matching user/assistant message. */
@@ -109,7 +114,7 @@ function parseHit(
   pattern: RegExp,
 ): (TranscriptSearchHit & { line: number }) | null {
   if (!raw.includes('"type":"message"')) return null;
-  if (!raw.includes('"role":"user"') && !raw.includes('"role":"assistant"')) return null;
+  if (!raw.includes(USER_ROLE) && !raw.includes(ASSISTANT_ROLE)) return null;
   if (!pattern.test(raw)) return null;
   let entry: Entry;
   try {
@@ -169,7 +174,16 @@ async function scanFile(
         const chunk = buffer.subarray(0, bytesRead);
         let start = 0;
         for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
-          const raw = pending + decoder.decode(chunk.subarray(start, end));
+          let bytes = chunk.subarray(start, end);
+          // A complete message without either ASCII role marker only needs its
+          // ID for compaction. Leave split lines to the streaming decoder.
+          if (
+            bytes.length > ID_PREFIX_BYTES && offset === position + start &&
+            bytes.indexOf(MESSAGE_START) === 0 && !bytes.includes(USER_ROLE) && !bytes.includes(ASSISTANT_ROLE)
+          ) {
+            bytes = bytes.subarray(0, ID_PREFIX_BYTES);
+          }
+          const raw = pending + decoder.decode(bytes);
           if (visit(raw, offset) === false) return;
           pending = "";
           start = end + 1;
@@ -211,7 +225,7 @@ async function scanFile(
         return;
       }
       if (!raw.includes('"type":"message"')) return;
-      const id = ID_PATTERN.exec(raw.slice(0, 200))?.[1];
+      const id = ID_PATTERN.exec(raw.slice(0, ID_PREFIX_CHARS))?.[1];
       if (id) entryById.set(id, { line: lineNo, offset });
       const hit = parseHit(raw, lineNo, session.id, needle, pattern);
       if (!hit) return;

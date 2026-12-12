@@ -329,7 +329,6 @@ async function unchangedSince(path: string, before: FileIdentity): Promise<boole
 
 interface FileIndex {
   nodes: IndexNode[];
-  byId: Map<string, IndexNode>;
   identity: FileIdentity;
   /** Bytes of the file snapshot the index covers. */
   size: number;
@@ -354,7 +353,7 @@ async function indexSessionFile(
 ): Promise<FileIndex> {
   const identity = await identityOf(path);
   const size = Number(identity.size);
-  const index: FileIndex = { nodes: [], byId: new Map(), identity, size, malformed: 0, incomplete: null };
+  const index: FileIndex = { nodes: [], identity, size, malformed: 0, incomplete: null };
   if (size > budget.bytesLeft()) {
     index.incomplete = "bytes";
     return index;
@@ -366,14 +365,12 @@ async function indexSessionFile(
     (raw: unknown) => {
       const entry = storedEntryOf(raw);
       if (!entry) return;
-      const node: IndexNode = {
+      index.nodes.push({
         id: entry.id,
         parentId: entry.parentId ?? null,
         type: entry.type,
-        ...(entry.type === "compaction" && entry.firstKeptEntryId ? { firstKeptEntryId: entry.firstKeptEntryId } : {}),
-      };
-      index.nodes.push(node);
-      index.byId.set(node.id, node);
+        firstKeptEntryId: entry.type === "compaction" && entry.firstKeptEntryId ? entry.firstKeptEntryId : undefined,
+      });
       visit?.(entry);
     },
     {
@@ -447,15 +444,20 @@ async function coreCountedUnterminatedTail(path: string, identity: FileIdentity)
 interface BranchView {
   /** Current-branch nodes, root first. */
   branch: IndexNode[];
+  byId: Map<string, IndexNode>;
   onBranch: Set<string>;
   /** Branch entries the latest compaction replaced. */
   compacted: Set<string>;
 }
 
 function branchView(index: FileIndex): BranchView {
-  const branch = collectBranchPath(index.nodes, index.byId);
+  // Defer the lookup table and branch walk until a search has a candidate to verify.
+  const byId = new Map<string, IndexNode>();
+  for (const node of index.nodes) byId.set(node.id, node);
+  const branch = collectBranchPath(index.nodes, byId);
   return {
     branch,
+    byId,
     onBranch: new Set(branch.map((node) => node.id)),
     compacted: new Set(collectDisplayEntries(branch).hidden.map((node) => node.id)),
   };
@@ -658,6 +660,8 @@ async function resolveScope(
   const excluded = { archived: currentExcluded ? 1 : 0, otherProjects: 0 };
   const sessions = all
     .filter((session) => {
+      // Reads need only this id. Keep all copies so the newest eligible file still wins.
+      if (request.mode === "read" && session.id !== request.sessionId) return false;
       if (!session.path || session.id === currentId || sessionPathKey(session.path) === currentFileKey) return false;
       if (!request.includeArchived && archived.has(session.id)) {
         excluded.archived++;
@@ -858,6 +862,7 @@ export async function recallSearch(
       markGap(result, "changed");
       continue;
     }
+    if (candidates.length === 0) continue;
     const view = branchView(index);
     const onBranch = candidates.filter((candidate) => {
       if (view.onBranch.has(candidate.hit.entryId)) return true;
@@ -1086,7 +1091,7 @@ async function readOther(
   const view = branchView(index);
   if (!view.onBranch.has(request.entryId)) {
     throw new SessionRecallError(
-      index.byId.has(request.entryId)
+      view.byId.has(request.entryId)
         ? "That entry is on an abandoned branch of that session, so it is not returned."
         : "entry_id was not found in that session.",
     );

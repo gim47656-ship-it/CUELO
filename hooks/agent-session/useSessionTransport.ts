@@ -61,7 +61,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
 
   const connectEvents = useCallback((sid: string): Promise<EventStreamConnectionResult> => {
     closeEvents();
-    const es = new EventSource(`/api/agent/${encodeURIComponent(sid)}/events`);
+    const es = new EventSource(`/api/agent/${encodeURIComponent(sid)}/events?view=chat`);
     eventSourceRef.current = es;
     eventSourceSessionIdRef.current = sid;
 
@@ -456,7 +456,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     const requestId = contextUsageRequestIdRef.current + 1;
     contextUsageRequestIdRef.current = requestId;
     try {
-      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
+      const res = await fetch(`/api/agent/${encodeURIComponent(sid)}?view=context`);
       if (!res.ok) return;
       const data = await res.json() as { state?: AgentStateResponse };
       if (
@@ -464,7 +464,11 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
         || sessionIdRef.current !== sid
         || promptRunIdRef.current !== runId
       ) return;
-      if (data.state?.contextUsage !== undefined) setContextUsage(data.state.contextUsage ?? null);
+      const next = data.state?.contextUsage;
+      if (next === undefined) return;
+      // Reusing the same reading avoids recounting the transcript on every idle tick.
+      setContextUsage((prev) => prev && next && prev.tokens === next.tokens &&
+        prev.contextWindow === next.contextWindow && prev.percent === next.percent ? prev : next);
     } catch {
       // The next refresh retries; state reconciliation owns error recovery.
     }

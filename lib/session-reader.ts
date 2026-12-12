@@ -871,10 +871,11 @@ function omitToolResultBase64Images(message: AgentMessage): AgentMessage {
 // ciphertext the provider needs on the next request; the browser never shows
 // it. It was over 60% of one session's history payload and barely compresses,
 // so the UI projection drops it. The session file and the live agent keep it.
-function omitOpaqueReplayData(message: AgentMessage): AgentMessage {
+export function omitOpaqueReplayData(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant") return message;
   const { providerPayload: _payload, ...rest } = message as AgentMessage & { providerPayload?: unknown };
   const content = message.content.map((block) => {
+    if (!block || typeof block !== "object") return block;
     if (!("thinkingSignature" in block) && !("textSignature" in block)) return block;
     const { thinkingSignature: _thinking, textSignature: _text, ...kept } = block as typeof block & {
       thinkingSignature?: unknown;

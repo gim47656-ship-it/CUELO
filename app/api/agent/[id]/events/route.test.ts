@@ -34,6 +34,7 @@ if (process.env.EVENTS_ROUTE_CASE) {
   mock.module("@/lib/session-reader", () => ({
     resolveSessionPath: async (id: string) => `/fake/${id}.jsonl`,
     buildSessionContext: () => ({ messages: [] }),
+    omitOpaqueReplayData: () => { throw new Error("Unexpected chat frame on entries-only stream"); },
   }));
   mock.module("@/lib/request-security", () => ({ isApiRequestAllowed: () => true }));
   mock.module("@/lib/update-maintenance", () => ({

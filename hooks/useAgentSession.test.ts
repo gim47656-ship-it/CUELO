@@ -928,7 +928,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
       await server.gates.get(id);
       return json(sessionData(id, server.staleTranscripts.get(id)?.shift() ?? server.transcripts.get(id) ?? []));
     }
-    const state = url.match(/^\/api\/(?:sessions\/([^/?]+)\/state|agent\/([^/?]+))$/);
+    const state = url.match(/^\/api\/(?:sessions\/([^/?]+)\/state|agent\/([^/?]+)(?:\?view=context)?)$/);
     if (state) return json(server.states.get(decodeURIComponent(state[1] ?? state[2])) ?? { running: false });
     return json({ error: "not found" }, 404);
   }) as unknown as typeof fetch;
@@ -960,7 +960,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
   });
   const SESSION = "11111111-2222-4333-8444-555555555555";
   const OTHER_SESSION = "99999999-8888-4777-8666-555555555555";
-  const mainStream = (id: string) => sources.find((source) => source.url === `/api/agent/${id}/events`);
+  const mainStream = (id: string) => sources.find((source) => source.url === `/api/agent/${id}/events?view=chat`);
   const history: AgentMessage[] = [
     { role: "user", content: "업데이트 해 줘", timestamp: 1 },
     { role: "assistant", content: [{ type: "text", text: "업데이트를 시작했어요" }], provider: "openai-codex", model: "gpt", stopReason: "stop", timestamp: 2 },
@@ -1058,7 +1058,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
     assert.ok(stream, "entries stream is open");
     return stream;
   };
-  const mainStreams = (id: string) => sources.filter((source) => source.url === `/api/agent/${id}/events`);
+  const mainStreams = (id: string) => sources.filter((source) => source.url === `/api/agent/${id}/events?view=chat`);
   const followPrompt: AgentMessage = { role: "user", content: "[백그라운드 결과] 작업이 끝났습니다.", timestamp: 6 };
   const followReply: AgentMessage = {
     role: "assistant", content: [{ type: "text", text: "결과를 받아 이어서 정리할게요" }], provider: "openai-codex", model: "gpt", stopReason: "stop", timestamp: 7,
@@ -1232,7 +1232,7 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
       if (command.type === "execute_slash_command") return json({ success: true, data: { handled: true, output: server.slashOutput } });
       return json({ success: true, data: command.type === "get_tools" ? [] : {} });
     }
-    if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+)$/.test(url)) return json(server.state);
+    if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+(?:\?view=context)?)$/.test(url)) return json(server.state);
     return json({ success: true, data: {} });
   }) as unknown as typeof fetch;
 
@@ -1276,7 +1276,7 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
       hook = harnessedAgentSession(props);
     });
   };
-  const mainStream = () => sources.find((source) => source.url === `/api/agent/${SESSION}/events`);
+  const mainStream = () => sources.find((source) => source.url === `/api/agent/${SESSION}/events?view=chat`);
   const openMainStream = () => {
     const stream = mainStream();
     assert.ok(stream, "main stream is open");
@@ -1697,7 +1697,7 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
     const url = String(input);
     const transcript = url.match(/^\/api\/sessions\/([^/?]+)\?/);
     if (transcript) return json(sessionData(decodeURIComponent(transcript[1])));
-    const live = url.match(/^\/api\/(?:sessions\/([^/?]+)\/state|agent\/([^/?]+))$/);
+    const live = url.match(/^\/api\/(?:sessions\/([^/?]+)\/state|agent\/([^/?]+)(?:\?view=context)?)$/);
     if (!live) return json({ error: "not found" }, 404);
     const id = decodeURIComponent(live[1] ?? live[2]);
     const state = (): { fastModeEnabled: boolean; fastModeActive: boolean } => ({ fastModeEnabled: fastOf(id).enabled, fastModeActive: fastOf(id).active });
@@ -1853,7 +1853,7 @@ test("분기 전환 중 늦게 도착한 이전 분기 context는 현재 분기 
       await gates.get(leaf);
       return json({ context: branch(leaf) });
     }
-    if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+)$/.test(url)) return json({ running: false });
+    if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+(?:\?view=context)?)$/.test(url)) return json({ running: false });
     return json({ success: true, data: null });
   }) as unknown as typeof fetch;
 
@@ -1936,7 +1936,7 @@ test("실행 중 세션의 실제 추론 강도는 transcript 재읽기나 기�
     const url = String(input);
     const transcript = url.match(/^\/api\/sessions\/([^/?]+)\?/);
     if (transcript) return json(sessionData(decodeURIComponent(transcript[1])));
-    if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+)$/.test(url)) {
+    if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+(?:\?view=context)?)$/.test(url)) {
       // 요청 시점의 스냅샷을 잡고, gate가 있으면 응답만 늦춘다.
       const body = server.running
         ? { running: true, state: { isStreaming: true, isPromptRunning: true, isBashRunning: false, isCompacting: false, isHandoffRunning: false, extensionStatuses: [], ...server.live } }

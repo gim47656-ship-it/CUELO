@@ -1015,8 +1015,12 @@ export class AgentSessionWrapper {
         return null;
 
       case "get_state": {
+        const usage = this.inner.getContextUsage();
+        const contextUsage = usage
+          ? { percent: usage.percent, contextWindow: usage.contextWindow, tokens: usage.tokens }
+          : null;
+        if (command.contextOnly === true) return { contextUsage };
         const model = this.inner.model;
-        const contextUsage = this.inner.getContextUsage();
         return {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
@@ -1042,9 +1046,7 @@ export class AgentSessionWrapper {
             steering: [...this.inner.getQueuedMessages().steering],
             followUp: [...this.inner.getQueuedMessages().followUp],
           },
-          contextUsage: contextUsage
-            ? { percent: contextUsage.percent, contextWindow: contextUsage.contextWindow, tokens: contextUsage.tokens }
-            : null,
+          contextUsage,
           systemPrompt: [this.inner.agent.state?.systemPrompt ?? ""].flat().join("\n"),
           thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off",
           configuredThinkingLevel: this.inner.configuredThinkingLevel() ?? "off",
