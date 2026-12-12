@@ -517,7 +517,6 @@ test("environment strict opts in and injects bounded guidance only into strict M
     const small = harness(dir, legacy).start() ?? "";
     expect(small).toContain("do ordinary single tasks yourself");
     expect(small).not.toContain("coordinate only");
-    expect(small.slice(small.indexOf("Profiles:"))).toBe(note.slice(note.indexOf("Profiles:"), note.indexOf("\nFor a gate")));
   } finally {
     if (prior === undefined) delete process.env.OMP_THIN_MAIN;
     else process.env.OMP_THIN_MAIN = prior;

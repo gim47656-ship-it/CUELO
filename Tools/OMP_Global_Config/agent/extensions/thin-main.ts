@@ -20,7 +20,7 @@ Makers return concise results, evidence and artifact paths. Judge those without 
 type Level = "off" | "small" | "strict";
 const FINISH = "Reuse passing checks on unchanged inputs. Fill evidence gaps for each user requirement and required gate, then stop. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
-const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself at any size. Makers only for independent parallel slices, complex design or `HIGH_RISK: yes`. Run `cross_review` when `git_finalize` or a gate marker requires it. Separate Verifier only for high risk, trust boundaries, external effects, compatibility breaks or critical criteria lacking execution evidence. " + FINISH + " " + PROFILES;
+const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself. Before delegating, use rule://subagent for eligibility, profiles and independent verification. Run cross_review when required. " + FINISH;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };

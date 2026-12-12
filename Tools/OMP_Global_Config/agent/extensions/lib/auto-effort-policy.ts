@@ -89,12 +89,29 @@ export function parseAutoEffortConfig(raw: unknown): AutoEffortConfig {
   return config;
 }
 
+// Reuse compiled globs across tool batches, without retaining old profiles indefinitely.
+const patterns = new Map<string, RegExp>();
+function modelPattern(pattern: string): RegExp {
+  const cached = patterns.get(pattern);
+  if (cached) return cached;
+  const escaped = pattern.split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  const compiled = new RegExp(`^${escaped}$`, "isu");
+  if (patterns.size >= 128) patterns.clear();
+  patterns.set(pattern, compiled);
+  return compiled;
+}
+
+function withinLimit(text: string, limit: number): boolean {
+  if (text.length <= limit) return true;
+  if (text.length > 2 * limit) return false;
+  // Only surrogate pairs can make the code point count smaller than the UTF-16 length.
+  for (const _ of text) if (--limit < 0) return false;
+  return true;
+}
+
 export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfig): AutoEffortDecision {
   const selector = `${input.provider}/${input.modelId}`;
-  const matches = (pattern: string) => {
-    const escaped = pattern.split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
-    return new RegExp(`^${escaped}$`, "isu").test(selector);
-  };
+  const matches = (pattern: string) => modelPattern(pattern).test(selector);
   const localJudge = config.localJudge === true && input.localRoute === true;
   const range = input.child ? input.makerEffort : undefined;
   const floor = localJudge ? "low" : range?.start ?? config.tiers.find(tier => tier.models.some(matches))?.floor;
@@ -112,7 +129,7 @@ export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfi
   const holdSource = input.agentOrigin ? "agent" : !fromSolution && config.holdPrefixes?.some(prefix => evidence.startsWith(prefix)) ? "prefix" :
     notice && (!fromSolution || localJudge) ? "notice" : undefined;
   const hold = holdSource !== undefined || onlyOneLevel || notice ||
-    (!localJudge && !fromSolution && [...evidence].length <= config.holdMaxChars);
+    (!localJudge && !fromSolution && withinLimit(evidence, config.holdMaxChars));
   return {
     ...(localJudge ? { localJudge: true } : {}),
     ...(floor === undefined ? {} : { floor }), ...(ceiling === undefined ? {} : { ceiling }),
