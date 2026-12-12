@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CUE_TAG_MEANING, type CueTag } from "@/lib/completion-audio";
 
 interface Props {
@@ -21,7 +21,9 @@ interface Props {
  * 글자는 이미지에 굽지 않고 여기서 CSS로 그린다. 생성 모델이 한글을 제대로 못 그리기도 하고,
  * 화면에서 그려야 테마·폰트 크기·줄바꿈이 나머지 UI와 같은 규칙을 따른다.
  */
-export function CueBubble({ sticker, text, tag, followRef }: Props) {
+export function CueBubble({ sticker: src, text, tag, followRef }: Props) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const sticker = failed === src ? null : src;
   const ref = useRef<HTMLDivElement>(null);
   // 새로 박힌 스티커만 보이는 자리로 끌어온다. 다시 붙는 옛 스티커는 "nearest"라 움직이지 않는다.
   useEffect(() => {
@@ -37,6 +39,9 @@ export function CueBubble({ sticker, text, tag, followRef }: Props) {
         <img
           className="cue-bubble-sticker"
           src={sticker}
+          key={sticker}
+          decoding="async"
+          onError={() => setFailed(sticker)}
           alt={CUE_TAG_MEANING[tag]}
         />
       )}

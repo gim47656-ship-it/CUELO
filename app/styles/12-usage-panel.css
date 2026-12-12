@@ -48,9 +48,14 @@
   line-height: 0;
 }
 
-.account-avatar-dialog {
-  max-width: none;
-  max-height: none;
+.account-avatar-dialog,
+.tool-image-dialog {
+  box-sizing: border-box;
+  max-inline-size: calc(100dvw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  max-block-size: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   /* Tailwind preflight 가 모든 요소의 margin 을 0 으로 지우므로 dialog 의 기본 가운데
      정렬(margin: auto)도 함께 사라진다. 여기서 되돌려 놓지 않으면 창이 왼쪽 위에 붙는다. */
   margin: auto;
@@ -63,23 +68,24 @@
   text-align: center;
 }
 
-.account-avatar-dialog::backdrop {
+.account-avatar-dialog::backdrop,
+.tool-image-dialog::backdrop {
   background: var(--seed-color-bg-overlay);
 }
 
-/* 원본이 256px 이다. 그보다 키우면 뭉개지므로 원본 크기가 곧 상한이고, 좁은 화면에서만
-   줄어든다. */
 .account-avatar-full {
   display: block;
-  inline-size: min(256px, 70vw);
+  inline-size: min(384px, 100%, max(96px, 100dvh - 166px));
+  margin-inline: auto;
   block-size: auto;
   border: 0;
   background: var(--bg-selected);
-  border-radius: 50%;
+  border-radius: var(--radius-control);
 }
 
 .account-avatar-caption {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: center;
   gap: 6px;
@@ -88,7 +94,7 @@
 
 .account-avatar-caption-alias {
   color: var(--text);
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
 }
 
@@ -99,17 +105,19 @@
 
 .account-avatar-close {
   margin-block-start: 10px;
-  padding: 5px 14px;
+  min-block-size: 44px;
+  inline-size: 100%;
+  padding: 6px 14px;
   border: 0;
   border-radius: var(--radius-control);
   background: var(--bg-hover);
-  color: var(--text-muted);
+  color: var(--text);
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .account-avatar-close:hover {
-  background: var(--bg-hover);
+  background: var(--bg-selected);
 }
 
 /* 도구가 만들거나 확인한 이미지. 대화 흐름에서는 답 사이의 썸네일이고, 누르면 원본을 연다.
@@ -143,25 +151,12 @@
 }
 
 .tool-image-dialog {
-  max-width: none;
-  max-height: none;
-  margin: auto;
   padding: 12px;
-  border: 0;
-  border-radius: var(--radius-surface);
-  background: var(--bg-raised);
-  color: var(--text);
-  box-shadow: var(--shadow-float);
-  text-align: center;
-}
-
-.tool-image-dialog::backdrop {
-  background: var(--seed-color-bg-overlay);
 }
 
 .tool-image-full {
   display: block;
-  max-inline-size: min(1024px, 90vw);
+  max-inline-size: min(1024px, 100%);
   /* 아래 행동 줄과 창 여백이 화면 안에 남도록 높이에서 뺀다. */
   max-block-size: min(80vh, calc(100dvh - 140px));
   object-fit: contain;

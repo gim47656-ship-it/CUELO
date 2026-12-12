@@ -51,6 +51,7 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { TodoStrip } from "./TodoStrip";
 import { OmpWordmark } from "./OmpWordmark";
+import { StudioArt } from "./StudioArt";
 import { useI18n } from "@/hooks/useI18n";
 import {
   useAgentSession,
@@ -847,22 +848,9 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         // 입력란과 도구 줄을 밀어냈다. 여백은 안쪽에 두고 my-auto로 가운데 맞춘다(넘치면 이 칸 안에서 스크롤된다).
         <div className="flex flex-1 flex-col items-center overflow-y-auto px-4">
           <div className="chat-empty-start my-auto w-full max-w-[var(--reading-measure)] py-8">
-            <div
-              className="mb-3"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                marginLeft: 16,
-                marginRight: 52,
-                fontFamily: "var(--font-mono)",
-              }}
-            >
-              <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
-                <OmpWordmark />
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2, flexShrink: 0 }}>
+            <div className="chat-start-heading">
+              <OmpWordmark markSize={30} gap={7} labelStyle={{ fontSize: 21 }} />
+              <div className="chat-start-versions">
                 <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                   web <span style={{ color: "var(--text)" }}>v{process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0"}</span>
                 </span>
@@ -871,6 +859,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
                 </span>
               </div>
             </div>
+            <StudioArt />
             {messageCwd && !composerStartPlace && (
               <section className="empty-workspace-context" aria-label={t("chat.emptyProjectLabel")}>
                 <div className="empty-workspace-context-text">

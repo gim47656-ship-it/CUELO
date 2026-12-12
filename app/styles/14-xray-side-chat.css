@@ -738,24 +738,21 @@ section[aria-label="Subagent 기록"] .subagent-task-line {
     --seed-menu-max-height: calc(var(--app-viewport-height, 100dvh) - 16px);
   }
 
-  /* 보조 패널 시트의 탭은 360px 폭에서 넷째 탭이 혼자 둘째 줄로 내려갔다. 한 줄로 두고 가로로 밀게 하며,
-     넘친다는 것은 오른쪽 끝을 흐리게 해 알린다(설정 창 메뉴와 같은 방식). 탭과 아이콘 표적은 44px. */
+  /* 가운데 정렬하면 넘친 첫 탭의 앞부분까지 밀려 스크롤로도 볼 수 없다. */
   .auxiliary-deck-tabbar .seed-tabs__list {
     flex-wrap: nowrap;
+    justify-content: flex-start;
+    scroll-snap-type: x proximity;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   }
 
   .auxiliary-deck-tabbar .seed-tabs__trigger {
     flex: 1 0 auto;
+    scroll-snap-align: start;
+    min-inline-size: 44px;
     min-block-size: 44px;
-  }
-
-  .auxiliary-deck-tabbar .seed-tabs__trigger:last-child {
-    margin-inline-end: 16px;
   }
 
   .auxiliary-deck-tabbar .auxiliary-deck-more,

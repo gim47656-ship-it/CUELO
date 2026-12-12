@@ -94,7 +94,7 @@ export function PiWebTitle() {
     >
       <OmpWordmark
         label={display}
-        labelStyle={showVersion ? { fontFamily: "var(--font-mono)", fontSize: 12, letterSpacing: "-0.02em", textOverflow: "ellipsis" } : undefined}
+        labelStyle={showVersion ? { fontFamily: "var(--font-mono)", fontSize: 12, letterSpacing: "-0.02em", whiteSpace: "normal", overflowWrap: "anywhere" } : undefined}
       />
     </button>
   );

@@ -109,6 +109,10 @@ function SideChatReply({
         {sticker && (
           <img
             src={sticker.src}
+            key={sticker.src}
+            decoding="async"
+            loading="lazy"
+            onError={(event) => { event.currentTarget.hidden = true; }}
             alt={sticker.alt}
             width={52}
             height={52}

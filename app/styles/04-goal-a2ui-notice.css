@@ -623,6 +623,8 @@ span.linenumber {
    글자는 이미지가 아니라 여기서 그리므로 테마·글자 크기·줄바꿈이 나머지 UI를 따른다. */
 .cue-bubble-dock {
   display: flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   /* 말풍선은 스티커 세로 가운데에 붙는다 — 상반신 스티커에서 발치가 아니라 얼굴 옆이다. */
   align-items: center;
   justify-content: flex-start;
@@ -637,13 +639,13 @@ span.linenumber {
   /* 가운데보다 조금 위(입 높이)로 올리고, 스티커 가장자리의 투명 여백만큼 겹쳐 붙인다. */
   margin: 0 0 min(28px, 6vw) -4px;
   min-width: 0;
-  max-width: min(320px, 58vw);
+  max-width: min(320px, 100%);
   padding: 8px 12px;
   border: 0;
   border-radius: 12px;
   background: var(--bg-panel);
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
   /* 한국어는 어절 단위로 끊어야 읽힌다. 한 어절이 폭보다 길 때만 글자에서 자른다. */
   word-break: keep-all;
@@ -670,9 +672,9 @@ span.linenumber {
 
 .cue-bubble-sticker {
   flex: none;
-  width: min(148px, 34vw);
+  width: min(148px, 36%);
   height: auto;
-  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.35));
+  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 18%));
 }
 
 @keyframes cue-bubble-in {

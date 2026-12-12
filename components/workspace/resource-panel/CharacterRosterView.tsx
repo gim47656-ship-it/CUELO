@@ -45,7 +45,7 @@ export function CharacterRosterView({ reports, providerConnections }: {
               aria-describedby={unavailable ? statusId : undefined}
             >
               <div className="character-roster-identity">
-                <AccountAvatar seed={character.seed} size={48} provider={character.provider} />
+                <AccountAvatar seed={character.seed} size={76} provider={character.provider} />
                 <div>
                   <h3 id={headingId}>{character.alias}</h3>
                   {unavailable ? (

@@ -30,8 +30,8 @@ import { aliasForSeed, avatarSrcForSeed, providerDisplayName } from "../../lib/h
 /** 대체 타일 색의 가짓수. 실제 색은 `globals.css` 가 SEED 팔레트 토큰으로 정한다. */
 const TILE_TONES = 6;
 
-/** 아바타 원본의 한 변. 확대 보기는 이 크기가 상한이다. */
-const FULL_SIZE = 256;
+/** 확대 보기의 기본 표시 크기. 작은 창에서는 남은 높이와 폭에 맞춘다. */
+const FULL_SIZE = 384;
 
 export function AccountAvatar({ seed, size, provider }: { seed: number; size: number; provider?: string }) {
   // 사무실 모드가 켜지면 같은 seed 가 다른 그림을 가리킨다. 실패는 그림 경로별로 기억해 바뀐 그림은 다시 시도한다.
@@ -86,11 +86,7 @@ export function AccountAvatar({ seed, size, provider }: { seed: number; size: nu
   );
 }
 
-/**
- * 원본 한 장을 띄우는 확대 보기. 원본이 256px 한 장뿐이라 배율 조작은 두지 않는다 — 그
- * 이상은 뭉갠 그림이고, 그보다 작게 볼 이유는 화면 폭 말고는 없다. 캡션은 이 얼굴이 누구인지
- * 확인하러 연 창이라는 뜻에서 별칭과 provider 를 함께 적는다.
- */
+/** 확대 보기에서는 둥근 마스크 없이 그림 전체와 별칭, provider를 보여 준다. */
 function AccountAvatarDialog({ seed, provider, onClose }: { seed: number; provider?: string; onClose: () => void }) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);

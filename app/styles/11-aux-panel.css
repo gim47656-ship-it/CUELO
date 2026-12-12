@@ -489,6 +489,13 @@
 
 .character-roster-identity > div {
   min-inline-size: 0;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.character-roster-identity .account-avatar-button,
+.character-roster-identity .account-avatar {
+  border-radius: var(--radius-surface);
 }
 
 .character-roster-identity h3 {
@@ -560,6 +567,18 @@
   grid-template-columns: 72px minmax(0, 1fr);
   gap: var(--seed-dimension-x2);
   min-inline-size: 0;
+}
+
+@container character-roster (max-width: 300px) {
+  .character-roster-item {
+    padding: var(--seed-dimension-x3);
+  }
+
+  .character-roster-model > div,
+  .character-roster-examples > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
 }
 
 .character-roster-model > div {

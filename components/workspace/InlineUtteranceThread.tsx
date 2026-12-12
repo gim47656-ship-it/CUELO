@@ -206,6 +206,10 @@ function InlineUtteranceBlock({
           <img
             className="inline-utterance-sticker"
             src={sticker.src}
+            key={sticker.src}
+            decoding="async"
+            loading="lazy"
+            onError={(event) => { event.currentTarget.style.display = "none"; }}
             alt={sticker.alt}
             style={{ display: "block", width: "min(148px, 34vw)", maxWidth: "100%", height: "auto" }}
           />
