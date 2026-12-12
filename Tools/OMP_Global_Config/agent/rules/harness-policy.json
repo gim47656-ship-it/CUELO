@@ -565,7 +565,7 @@
       "mechanism": "main-chooses-a-candidate-slot-or-exact-profile-id-per-item-and-dispatches-the-full-task-guard-brief-in-one-task-call",
       "decidedAt": "by-main-before-task-admission",
       "admission": "task-checks-the-candidate-model-task-guard-and-shared-ownership-conflicts-with-active-batch-and-pending-owners",
-      "defaultMakerModelConfigPath": "modelRoles.implSonnet",
+      "defaultMakerModelConfigPath": "modelRoles.implAstra",
       "profiles": {
         "HARD_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_SONNET": { "modelConfigPath": "modelRoles.implSonnet", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
@@ -590,13 +590,13 @@
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
-        "explorerAndLight": "NORMAL_SONNET",
-        "medium": "NORMAL_SOL",
+        "explorerAndLight": "NORMAL_SOL",
+        "medium": "HARD_ASTRA",
         "coupledImplementation": "HARD_ASTRA",
         "interactionHeavyUi": "HARD_ASTRA",
         "heavy": "HARD_ASTRA",
         "redesign": "HARD_ASTRA",
-        "largeVisualUi": "NORMAL_OPUS-or-HARD_UI_OPUS"
+        "largeVisualUi": "HARD_ASTRA"
       },
       "verifier": {
         "when": "only-for-high-risk-work-a-HIGH_RISK-yes-brief-or-edited-code-matching-routing.high-risk.materialRiskDefinition.codeNatureTriggers-or-trust-boundary-external-side-effect-or-compatibility-break-or-when-a-critical-acceptance-condition-has-no-execution-evidence-never-by-change-size-or-by-default",

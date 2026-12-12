@@ -57,16 +57,16 @@ description: Delegation, child review, Git handoff.
 |---|---|---|
 | redesign | 반복 실패 또는 공유 경계를 넘는 재설계 | `HARD_ASTRA` |
 | 중상급 구현과 기능형 UI | 여러 파일의 동작을 함께 바꾸는 구현, API와 화면 동시 변경, 동작 보존 리팩터링, 원인 미상 버그, 복잡한 상태 전환과 상호작용 | `HARD_ASTRA` |
-| 큰 시각 UI | 레이아웃과 시각 디자인이 주된 과제인 UI | `NORMAL_OPUS` / `HARD_UI_OPUS` |
+| 큰 시각 UI | 레이아웃과 시각 디자인이 주된 과제인 UI | `HARD_ASTRA` |
 | heavy | 기존 계약 안의 설계, 근거 있는 한정 재작업, 어려운 구현 | `HARD_ASTRA` |
-| medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `NORMAL_SOL` |
-| light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_SONNET` |
+| medium | 일반 구현, 기존 패턴과 명세가 정한 UI | `HARD_ASTRA` |
+| light·explorer | 조사, 단순 수정, 문서·기록 작성 | `NORMAL_SOL` |
 
-- 2026-12-12 사용자 결정: 일반 구현은 Sol 6.2, 어려운 구현·재설계는 Astra 6.3, OpenAI 작성물의 독립 검증은 Fable 5.2가 맡는다.
-  `NORMAL_HAIKU`, `HARD_CODE_OPUS`, `HARD_FABLE`, `HARD_CODE_SOL`, `HARD_BOUNDED_SOL`, `HARD_CODE_SONNET`, `HARD_UI_SONNET`은 명시 선택 전용이다. `NORMAL_ASTRA`는 독립 검증 전용이다. GLM은 Maker 후보가 아니다.
+- 2026-12-12 사용자 결정: 조사, 단순 수정, 문서와 기록만 Sol 6.2에 맡긴다. 나머지 구현과 모든 UI, 재설계의 기본은 Astra 6.3이다.
+  `NORMAL_ASTRA`와 `NORMAL_FABLE`은 독립 검증에 쓴다. 표 밖의 구현 후보는 사용자가 명시적으로 고를 때만 쓴다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
 - **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 계열(Haiku 포함)이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_FABLE`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
-- `tasks[].model`에는 후보 역할(`@implSonnet`), `provider/model` 또는 위 표의 정확한 프로필 ID를
+- `tasks[].model`에는 후보 역할(`@implAstra`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할·모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. hook은 해석된 모델을 `:auto`로
   보정하고 coarse `effort`를 제거한다. 2026-11-30 사용자 결정: Maker의 첫 발주도 Mixdog 로컬 판정이
   모델이 지원하는 `low`~`xhigh`에서 고른다. 프로필의 시작값은 로컬 하한이 아니며 상한은 유지한다.

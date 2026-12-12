@@ -8,7 +8,7 @@ const registryModel = { thinking: { efforts: ["medium", "high", "xhigh"] } };
 
 function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }) {
   const routing = registerMakerRouting({
-    settings: async () => ({ getModelRoles: () => ({ implSonnet: `${sonnet}:high`, implSol: `${sol}:auto` }) }),
+    settings: async () => ({ getModelRoles: () => ({ implAstra: "openai-codex/test-astra:auto", implSonnet: `${sonnet}:high`, implSol: `${sol}:auto` }) }),
     owners: () => [],
   });
   const ctx = { sessionManager: { getSessionId: () => "dispatch-test" }, modelRegistry: registry } as never;
@@ -20,6 +20,14 @@ function item(name: string, path: string, model = `${sonnet}:auto`) {
 }
 
 describe("task candidate and reservation admission", () => {
+  test("omitted model uses the configured Astra role but an invalid selector is never substituted", async () => {
+    const h = harness();
+    const omitted = { ...item("Default", "default.ts"), model: undefined };
+    const result = await h.beforeTask({ tasks: [omitted, item("Light", "research.ts", "NORMAL_SOL")] }, "default");
+    expect(result?.input?.tasks).toMatchObject([{ model: "openai-codex/test-astra:auto" }, { model: `${sol}:auto` }]);
+    expect(await h.beforeTask(item("Invalid", "bad.ts", ""), "bad")).toMatchObject({ block: true });
+  });
+
   test("exact profile IDs preserve the selected effort range for slots sharing one model", async () => {
     const h = harness();
     const { task, ...spec } = item("Hard", "hard.ts", "HARD_CODE_SOL");

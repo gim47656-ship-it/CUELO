@@ -128,7 +128,7 @@ retry: { fallbackOn: "usage-limit", fallbackRevertPolicy: "never" }
 ### 모델 역할 지정(선택)
 
 ```sh
-node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<model>[:effort]
+node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<model>[:effort]
 ```
 
 - `--model`은 core의 `default` 역할만 설정합니다.
@@ -145,13 +145,13 @@ node install.mjs setup --model <provider>/<model> --role implOpus=<provider>/<mo
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
-   | `implAstra` | 반복 실패 및 큰 재설계 | 지원되는 Astra 모델을 지정합니다. |
-   | `implSol` | 한정된 설계와 실패 재작업, 일반 HARD 구현 | 지원되는 Sol 모델을 지정합니다. |
-   | `implSonnet` | NORMAL 구현과 보통 UI 작업 | 지원되는 Sonnet 모델을 지정합니다. |
-   | `implOpus` | 어려운 UI 작업의 기본 추천(NORMAL) | 지원되는 Opus 모델과 추론 단계를 지정합니다. |
-   | `makerHardUiOpus` | 어려운 UI 작업의 기본 추천(HARD) | 지원되는 Opus 모델과 추론 단계를 지정합니다. |
+   | `implAstra` | 기본 구현, UI 설계와 개발, 재설계, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
+   | `implSol` | 조사, 단순 수정, 문서와 기록 | 지원되는 Sol 모델을 지정합니다. |
+   | `implSonnet` | 직접 선택하는 일반 작업 | 지원되는 Sonnet 모델을 지정합니다. |
+   | `implOpus` | 직접 선택하는 일반 작업 | 지원되는 Opus 모델을 지정합니다. |
+   | `makerHardUiOpus` | 직접 선택하는 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardCodeOpus` | Main이 명시적으로 선택하는 HARD 코드 후보 | `provider/model[:effort]` 형식으로 지원되는 Opus 모델을 설정하고 선택 이유를 기록 |
-   | `makerHardCodeSonnet` | 보통 UI의 기본 추천(HARD) 또는 명시 선택 HARD 코드 | 지원되는 Sonnet 모델을 지정합니다. |
+   | `makerHardCodeSonnet` | 직접 선택하는 고난도 UI 또는 코드 작업 | 지원되는 Sonnet 모델을 지정합니다. |
 
    일부만 쓰면 빠진 후보로는 발주가 거절되며, 후보가 하나도 없으면 발주할 수 없습니다. `default`는 이 자리를 대신 채우지 않습니다. 기존 프로필에는 위 YAML 기본값이 자동 주입되지 않습니다. 필요한 키만 기존 설정과 비교해 병합하세요. 자동 제공자 호출 옵션은 사용자 판단 없이 켜지 마세요.
 3. Jev는 판정 전용 모델이라 판정 한 번이 1초 안에 끝납니다. 기본 경로는 [TypeSafe API 키](https://console.typesafe.ai/)를 발급받아 `typesafe/jev-1.14.0`을 직접 지정하는 것이고, 그 키가 없으면 요청은 OpenRouter의 `typesafe/jev-1.14`로 넘어갑니다. OpenRouter를 쓰려면 본인의 [OpenRouter API 키](https://openrouter.ai/settings/keys)를 발급받아(키별 금액 한도 설정 권장) CUELO **설정 > 모델·계정 > OpenRouter > API Key**에 입력합니다. 어느 쪽이든 같은 프로필의 `config.yml`에서 기존 키를 보존하면서 다음을 **추가하거나 변경**합니다.
@@ -206,7 +206,7 @@ node install.mjs harness-update
 
 설치 기록은 이 기능이 적용된 `setup`과 컨테이너 기동에서 남습니다. 그 전에 설치한 프로필에서 배포본과 같은 파일은 `identical`, 다른 파일은 `untracked`로 나옵니다. `untracked` 파일은 배포본과 직접 대조해 사용자 수정은 보존하면서 반영하세요. 반영한 뒤 CUELO와 `omp`를 다시 시작하고 새 세션에서 역할 목록과 실제 선택 모델을 확인하세요. 설치 성공이나 기존 세션의 표시만으로 전환 완료를 판단하지 마세요.
 
-`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implSol`은 한정된 설계와 재작업 및 일반 HARD 구현(`NORMAL_SOL`, `HARD_BOUNDED_SOL`, `HARD_CODE_SOL`), `implOpus`는 NORMAL 구현과 UI, `makerHardCodeOpus`는 반복 실패와 큰 재설계, `implSonnet`은 조사와 단순 수정에 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
+`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implSol`은 조사, 단순 수정과 문서에, `implAstra`는 나머지 구현과 UI에 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
 
 
 ### 다른 프로필에 설치(`--home`)

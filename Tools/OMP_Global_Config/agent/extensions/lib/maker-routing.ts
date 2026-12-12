@@ -17,6 +17,7 @@ export interface Owner {
 }
 interface RoutingPolicy {
   modelSelection: {
+    defaultMakerModelConfigPath: string;
     profiles: Record<string, { modelConfigPath: string; startEffort: MakerEffortRange["start"]; maxEffort: MakerEffortRange["max"] }>;
   };
 }
@@ -257,7 +258,8 @@ export function registerMakerRouting(deps: RoutingDeps) {
     } catch {
       return { block: true, reason: "Maker 모델 후보 설정을 읽을 수 없습니다." };
     }
-    const profiles = Object.entries(loadRoutingPolicy().modelSelection.profiles).flatMap(([profileId, profile]) => {
+    const { profiles: candidates, defaultMakerModelConfigPath } = loadRoutingPolicy().modelSelection;
+    const profiles = Object.entries(candidates).flatMap(([profileId, profile]) => {
       const role = profile.modelConfigPath.slice("modelRoles.".length);
       const model = modelRoles[role]?.replace(/:(?:off|minimal|low|medium|high|xhigh|max|auto)$/, "");
       return model && !isRetired(model) ? [{ profileId, role: `@${role}`, model, profile }] : [];
@@ -269,7 +271,9 @@ export function registerMakerRouting(deps: RoutingDeps) {
       const requested = typeof item.model === "string" ? item.model : "";
       const cut = requested.lastIndexOf(":");
       const base = cut > 0 ? requested.slice(0, cut) : requested;
-      const selected = profiles.find((candidate) => requested === candidate.profileId || base === candidate.role || base === candidate.model);
+      const selected = item.model === undefined
+        ? profiles.find(candidate => candidate.profile.modelConfigPath === defaultMakerModelConfigPath)
+        : profiles.find(candidate => requested === candidate.profileId || base === candidate.role || base === candidate.model);
       if (!selected) return { block: true, reason: `'${clipped(name, 40)}': task의 model에 Maker 후보 역할, 모델 또는 프로필 ID를 지정하세요(rule://agent-workflow).` };
       const slash = selected.model.indexOf("/");
       const provider = selected.model.slice(0, slash), id = selected.model.slice(slash + 1);
