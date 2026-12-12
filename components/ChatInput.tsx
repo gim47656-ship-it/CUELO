@@ -49,7 +49,7 @@ interface Props {
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
   modelNames?: Record<string, string>;
-  modelList?: { id: string; name: string; provider: string }[];
+  modelList?: { id: string; name: string; provider: string; codexPersistent?: boolean }[];
   modelError?: string | null;
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   modelScopeWarnings?: string[];
@@ -197,8 +197,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [superMode, setSuperMode] = useState(false);
   const [persistent, setPersistent] = useState<"openai" | "openai-codex">();
   // The document manifest precedes the Super Mode header, so the extension cannot authenticate its position.
-  const persistentProvider = attachedDocuments.length === 0 && model?.modelId === "gpt-6.3-astra" && (model.provider === "openai" || model.provider === "openai-codex")
-    ? model.provider : undefined;
+  const codexUnavailable = model?.provider === "openai-codex" && model.modelId === "gpt-6.3-astra" &&
+    modelList?.some((m) => m.provider === model.provider && m.id === model.modelId && m.codexPersistent === false);
+  const persistentProvider = attachedDocuments.length === 0 && !codexUnavailable && model?.modelId === "gpt-6.3-astra" &&
+    (model.provider === "openai" || model.provider === "openai-codex") ? model.provider : undefined;
   const manualPersistent = /^\+persistent[ \t]*(?:\r?\n|$)/.test(value.trimStart());
   if (persistent && (!superMode || persistent !== persistentProvider || manualPersistent)) setPersistent(undefined);
   const [superModeDraftKey, setSuperModeDraftKey] = useState(draftKey);
@@ -866,9 +868,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   </button>
                   <span id={`${superModeNoticeId}-persistent`} style={{ flex: "1 1 160px", color: "var(--text-muted)" }}>
                     {attachedDocuments.length > 0 ? t("chat.persistentDocument")
+                      : codexUnavailable ? t("chat.persistentUnavailable")
                       : manualPersistent && persistentProvider !== "openai-codex" ? t("chat.persistentMismatch")
                       : !persistentProvider ? t("chat.persistentModel")
-                      : persistentProvider === "openai-codex" ? t("chat.persistentClock")
+                      : persistentProvider === "openai-codex" ? t("chat.persistentCodex")
                       : `${t("chat.persistentApi")} ${t("chat.persistentUsage")}`}
                     {attachedDocuments.length === 0 && (persistent || manualPersistent) && !value.trim().replace(/^\+persistent(?:\s|$)/, "").trim() && ` ${t("chat.persistentText")}`}
                   </span>

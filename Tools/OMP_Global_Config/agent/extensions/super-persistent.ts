@@ -8,7 +8,6 @@ function requested(text: string) {
   if (!text.startsWith(unattended)) return;
   const rest = text.slice(unattended.length);
   if (/^\n\n프로젝트 자율 진행: [^\n]+\n\+persistent openai\n\n\s*\S/.test(rest)) return "openai";
-  if (/^\n\n프로젝트 자율 진행: [^\n]+\n\n\+persistent[ \t]*\r?\n\s*\S/.test(rest)) return "openai-codex";
 }
 const astra = "gpt-6.3-astra";
 const day = 24 * 60 * 60 * 1000;
@@ -59,8 +58,7 @@ export default function superPersistent(pi: ExtensionAPI): void {
       ctx.ui.notify(`Persistent: ${reason} 일반 추론 설정을 사용합니다.`, "warning");
     };
     if (Date.now() >= expires) return stop("24시간이 지났습니다.");
-    const direct = selected === "openai";
-    if (direct ? !official(ctx.model) : ctx.model?.provider !== "openai-codex" || ctx.model.id !== astra || ctx.model.api !== "openai-codex-responses") {
+    if (!official(ctx.model)) {
       return stop("선택한 지속 추론 연결과 현재 모델이 다릅니다.");
     }
     if (!record(payload) || payload.model !== astra || !Array.isArray(payload.input) ||
@@ -69,8 +67,6 @@ export default function superPersistent(pi: ExtensionAPI): void {
     }
     const tools = payload.tools ?? [];
     const hasClock = tools.some(tool => record(tool) && tool.type === "clock");
-    // Codex rejected a manually added clock. Only direct Responses supports adding one.
-    if (!direct && !hasClock) return stop("현재 Codex 연결에는 지속 추론에 필요한 clock 도구가 없습니다.");
     // A prior task's deadline is not proof of continuity for this task.
     const linked = typeof payload.previous_response_id === "string" && payload.previous_response_id.trim() !== "";
     let replayDeadline: number | undefined;
@@ -93,7 +89,7 @@ export default function superPersistent(pi: ExtensionAPI): void {
     reasoning.experimental = { ...experimental, persistent: { deadline: "24h" } };
     // Stateless Responses replays encrypted reasoning alongside the timing items.
     const include = Array.isArray(payload.include) ? payload.include : [];
-    const replay = direct && payload.store === false && !include.includes("reasoning.encrypted_content")
+    const replay = payload.store === false && !include.includes("reasoning.encrypted_content")
       ? { include: [...include, "reasoning.encrypted_content"] } : {};
     sent = true;
     return { ...payload, ...replay, tools: hasClock ? tools : [...tools, { type: "clock" }], reasoning };

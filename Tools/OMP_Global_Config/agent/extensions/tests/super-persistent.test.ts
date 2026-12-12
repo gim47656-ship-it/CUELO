@@ -1,5 +1,4 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { transformRequestBody } from "@oh-my-pi/pi-ai/providers/openai-codex/request-transformer";
 import { buildTransformedCodexRequestBody } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { buildResponsesDeltaInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
@@ -29,22 +28,19 @@ function harness(kind = "main", selected = model) {
   }, send(fields = {}) { return emit("before_provider_request", { payload: { ...base, ...fields } }); } };
 }
 
-test("Codex without a hosted clock keeps ordinary reasoning and warns once", () => {
+test("the direct API extension leaves Codex requests untouched with or without a clock", () => {
   const h = harness();
   h.start();
   expect(h.send()).toBeUndefined();
-  expect(h.send({ previous_response_id: "resp_1" })).toBeUndefined();
-  expect(h.notices).toHaveLength(1);
-  expect(h.notices[0]).toContain("clock");
-  expect(base.reasoning).toEqual({ effort: "high", summary: "auto" });
-  expect(base.tools).toEqual([{ type: "function", name: "read" }]);
+  expect(h.send({ tools: [{ type: "clock" }] })).toBeUndefined();
+  expect(h.notices).toEqual([]);
 });
 
 const hosted = { tools: [...base.tools, { type: "clock" }] };
 
-test("Astra Super Mode opts in for one request including linked tool calls", () => {
-  const h = harness();
-  h.start();
+test("direct Astra Super Mode opts in for one request including linked tool calls", () => {
+  const h = harness("main", direct);
+  h.start(apiRequest);
   const expected = { ...base, reasoning: { summary: "auto", experimental: { persistent: { deadline: "24h" } } }, tools: [...base.tools, { type: "clock" }] };
   expect(h.send(hosted)).toEqual(expected);
   const delta = { previous_response_id: "resp_1", input: [{ type: "function_call_output", output: "ok", call_id: "c" }] };
@@ -58,82 +54,30 @@ test("Astra Super Mode opts in for one request including linked tool calls", () 
   expect(h.send({ ...hosted, ...delta })).toBeUndefined();
 });
 
-test("no opt-in from ordinary, pasted, partial, queued or non-main requests", () => {
-  for (const text of ["+persistent\nwork", prepareSuperModeSubmission(marked, false).message, marked.replace("+persistent", "example\n+persistent"), marked.replace("+persistent", "+persistent?"), marked.replace("ask", "ASK"), marked.split("+persistent")[0] + "+persistent\n "]) {
-    const h = harness(); h.start(text); expect(h.send(hosted)).toBeUndefined();
+test("direct API rejects partial headers, child runs and mismatched request formats", () => {
+  for (const text of [apiRequest.replace("ask", "ASK"), apiRequest.replace("verify", " "),
+    apiRequest.replace("+persistent openai", "+persistent openai?")]) {
+    const h = harness("main", direct);
+    h.start(text);
+    expect(h.send(hosted)).toBeUndefined();
   }
-  for (const source of ["interactive", "extension"]) {
-    const h = harness(); h.start(marked, source); expect(h.send(hosted)).toBeUndefined();
-  }
-  const child = harness("sub"); child.start(); expect(child.send(hosted)).toBeUndefined();
-  const other = harness("main", { ...model, provider: "other" }); other.start(); expect(other.send(hosted)).toBeUndefined();
-  const h = harness(); h.start(); expect(h.send({ ...hosted, model: "gpt-6-astra" })).toBeUndefined();
-  h.start(); expect(h.send({ ...hosted, truncation: "auto" })).toBeUndefined();
+  const child = harness("sub", direct);
+  child.start(apiRequest);
+  expect(child.send(hosted)).toBeUndefined();
+  const h = harness("main", direct);
+  h.start(apiRequest);
+  expect(h.send({ ...hosted, model: "gpt-6-astra" })).toBeUndefined();
+  h.start(apiRequest);
+  expect(h.send({ ...hosted, truncation: "auto" })).toBeUndefined();
 });
 
 test("cancel, new request, session switch and real steering clear the selection", () => {
   for (const event of ["agent_end", "session_shutdown", "session_switch", "input", "message_start"]) {
-    const h = harness(); h.start();
+    const h = harness("main", direct); h.start(apiRequest);
     h.emit("message_start", { message: { role: "user", steering: true, synthetic: true } });
     expect(h.send(hosted)).toHaveProperty("reasoning.experimental.persistent.deadline", "24h");
     h.emit(event, { source: "rpc", text: "next", message: { role: "user", steering: true } });
     expect(h.send({ ...hosted, previous_response_id: "resp_1" })).toBeUndefined();
-  }
-});
-
-test("SDK: only a linked Astra continuation before the original cutoff stays persistent", async () => {
-  const cwd = process.cwd();
-  const loaded = await loadExtensions([import.meta.resolveSync("../super-persistent.ts")], cwd);
-  expect(loaded.errors).toEqual([]);
-  const runner = new ExtensionRunner(loaded.extensions, loaded.runtime, cwd, SessionManager.inMemory(cwd), {} as never);
-  runner.onError(error => { throw new Error(error.error); });
-  const astra = {
-    ...model, reasoning: true, compat: { supportsReasoningSummary: true },
-    thinking: { mode: "effort", efforts: ["low", "medium", "high", "xhigh", "max"], requiresEffort: true },
-  } as Parameters<typeof transformRequestBody>[1];
-  const start = async (text: string) => {
-    await runner.emitInput(text, undefined, "rpc");
-    await runner.emitBeforeAgentStart(text, undefined, []);
-  };
-  const send = async (text: string, tools: unknown[], previous_response_id?: string) => {
-    const user = { type: "message", role: "user", content: text };
-    const input = previous_response_id ? [
-      user,
-      { type: "function_call", name: "read", arguments: "{}", call_id: "call_1" },
-      { type: "function_call_output", call_id: "call_1", output: "ok" },
-    ] : [user];
-    const body = await transformRequestBody({ model: model.id, input, tools }, astra, { reasoningEffort: "high" });
-    // The SDK repairs tool pairs on full history before the linked frame sends just the delta.
-    const frame = previous_response_id ? { ...body, previous_response_id, input: body.input?.slice(-1) } : body;
-    return runner.emitBeforeProviderRequest(frame, astra);
-  };
-  const ordinary = { effort: "high", summary: "auto" };
-  const persistent = { experimental: { persistent: { deadline: "24h" } }, summary: "auto" };
-  const t0 = Date.now();
-  const cutoff = t0 + 86_400_000;
-  try {
-    setSystemTime(t0);
-    await start(marked);
-    expect(await send(marked, base.tools)).toMatchObject({ reasoning: ordinary, tools: base.tools });
-    expect(await send(marked, hosted.tools, "resp_0")).toHaveProperty("reasoning", ordinary);
-
-    // A hosted clock is a capability fixture, not evidence of Codex support.
-    await start(marked);
-    expect(await send(marked, hosted.tools)).toHaveProperty("reasoning", persistent);
-    setSystemTime(cutoff - 1);
-    const linked = await send(marked, hosted.tools, "resp_1");
-    expect(linked).toHaveProperty("previous_response_id", "resp_1");
-    expect(linked).toHaveProperty("input", [{ type: "function_call_output", call_id: "call_1", output: "ok" }]);
-    expect(linked).toHaveProperty("reasoning", persistent);
-    setSystemTime(cutoff);
-    expect(await send(marked, hosted.tools, "resp_2")).toHaveProperty("reasoning", ordinary);
-
-    await start(marked);
-    expect(await send(marked, hosted.tools)).toHaveProperty("reasoning", persistent);
-    await start("next");
-    expect(await send("next", hosted.tools)).toHaveProperty("reasoning", ordinary);
-  } finally {
-    setSystemTime();
   }
 });
 

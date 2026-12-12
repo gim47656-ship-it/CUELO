@@ -16,6 +16,7 @@ import { randomUUID } from "crypto";
 import { existsSync, writeFileSync } from "fs";
 import { access, appendFile } from "fs/promises";
 import { join } from "path";
+import { requestsCodexPersistent } from "../../components/chat-input/super-mode";
 import { validateAgentImages } from "../image-attachments";
 import { invalidateModelsCache } from "../models-cache";
 import { cacheSessionPath, invalidateSessionListCache } from "../session-reader";
@@ -976,6 +977,9 @@ export class AgentSessionWrapper {
             : this.inner.prompt(promptMessage, {
                 ...(promptImages?.length ? { images: promptImages } : {}),
                 ...(streamingBehavior ? { streamingBehavior } : {}),
+                ...(genuine && this.inner.model?.provider === "openai-codex" && this.inner.model.id === "gpt-6.3-astra" &&
+                  requestsCodexPersistent(command.message as string) && requestsCodexPersistent(promptMessage)
+                  ? { codexPersistent: true } : {}),
                 userInitiated: true,
               });
           this.promptRunning = true;

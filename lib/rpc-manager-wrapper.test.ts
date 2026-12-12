@@ -11,6 +11,7 @@ import { AsyncJobManager, ASYNC_JOB_MANAGER_SHUTDOWN_REASON } from "@oh-my-pi/pi
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { GET } from "../app/api/agent/[id]/events/route";
+import { prepareSuperModeSubmission } from "../components/chat-input/super-mode";
 import type { ExtensionAskDialogQuestion } from "./types";
 import { updateUnansweredQuestions } from "./unanswered-questions";
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
@@ -205,6 +206,40 @@ test("concurrent auto turns respect the current session and model ceilings", asy
   };
   assert.deepEqual(await Promise.all([run("xhigh"), run(undefined), run("max")]), [false, true, true]);
   assert.equal(allowed("fixture", "test"), false);
+});
+
+test("only a genuine, marked Codex Astra prompt opts into native persistent reasoning", async (t) => {
+  const marked = prepareSuperModeSubmission("work", true, "openai-codex").message;
+  const calls: boolean[] = [];
+  const model = { provider: "openai-codex", id: "gpt-6.3-astra" };
+  let replacement: string | undefined;
+  const wrapper = new AgentSessionWrapper(makeInner({
+    model, sessionManager: { getEntries: () => [] },
+    extensionRunner: { hasHandlers: (event: string) => event === "input", emitInput: async () => ({ text: replacement }) },
+    prompt: async (_: string, options?: { codexPersistent?: boolean }) => { calls.push(options?.codexPersistent === true); return true; },
+  }), makeEventBus());
+  t.after(() => { wrapper.destroy(); });
+  const send = (message: string, streamingBehavior?: string, internal = false) =>
+    wrapper.send({ type: "prompt", message, streamingBehavior }, internal);
+  await send(marked);
+  await send("ordinary");
+  await send(prepareSuperModeSubmission("+persistent\r\nwork", true).message);
+  assert.deepEqual(calls.splice(0), [true, false, true]);
+  for (const task of ["+persistent\nwork", prepareSuperModeSubmission(marked, false).message,
+    marked.replace("+persistent", "example\n+persistent"), marked.replace("work", " "),
+    marked.replace("ask", "ASK"), marked.replace("+persistent", "+persistent?"),
+    prepareSuperModeSubmission("work", true, "openai").message]) await send(task);
+  await send(marked, "steer");
+  await send(marked, "followUp");
+  await send(marked, undefined, true);
+  replacement = marked;
+  await send("ordinary");
+  replacement = "ordinary";
+  await send(marked);
+  replacement = undefined;
+  model.provider = "openai";
+  await send(marked);
+  assert.deepEqual(calls, Array(13).fill(false));
 });
 
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {

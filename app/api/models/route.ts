@@ -1,7 +1,7 @@
 import { cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { stat } from "fs/promises";
 import { resolve } from "path";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { getSupportedEfforts, supportsCodexPersistent } from "@oh-my-pi/pi-catalog/model-thinking";
 import {
   loadModelsWithCache,
   withModelRuntimeError,
@@ -46,6 +46,7 @@ async function loadModels(cwd: string): Promise<ModelsData> {
     id: m.id,
     name: m.name,
     provider: m.provider,
+    ...(m.provider === "openai-codex" && m.id === "gpt-6.3-astra" ? { codexPersistent: supportsCodexPersistent(m) } : {}),
   })).sort(compareModelEntries);
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;

@@ -18,6 +18,11 @@ const SUPER_MODE_HEADER = `${SUPER_MODE_MARKER}\n${SUPER_MODE_INSTRUCTION}`;
 // first line in the user's task must never opt in to this route.
 const OPENAI_PERSISTENT_HEADER = `${SUPER_MODE_HEADER}\n+persistent openai`;
 
+/** Only the current generated header and a nonempty task opt into the subscription route. */
+export function requestsCodexPersistent(text: string): boolean {
+  return text.startsWith(SUPER_MODE_HEADER) && /^\n\n\+persistent[ \t]*\r?\n\s*\S/.test(text.slice(SUPER_MODE_HEADER.length));
+}
+
 /** 슬래시 명령과 셸(!) 입력은 슈퍼모드를 받지 않는다. */
 export function isSuperModeEligible(message: string): boolean {
   const trimmed = message.trimStart();
