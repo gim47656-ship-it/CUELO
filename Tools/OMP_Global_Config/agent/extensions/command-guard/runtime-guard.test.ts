@@ -150,7 +150,7 @@ test("슈퍼모드는 해당 요청의 질문만 보류하고 게시 권한을 �
 test("an eval parent blocks publication and review tools; a Bash parent (19.4.0 tool commands) and a direct call do not", async () => {
   const harness = createGuardHarness();
   await harness.emit("tool_call", { toolName: "eval", toolCallId: "eval-cell", input: { language: "js", code: "1" } });
-  for (const toolName of ["git_finalize", "git_integrate", "cross_review", "slop_check", "deploy_verify"]) {
+  for (const toolName of ["git_finalize", "git_integrate", "cross_review", "slop_check", "deploy_verify", "cuelo_fork_release"]) {
     const call = { toolName, toolCallId: "shell:cmd:0", input: {} };
     expect(await harness.emit("tool_call", { ...call, parentToolCallId: "eval-cell" })).toMatchObject({
       block: true, reason: expect.stringContaining("[EvalGateGuard]"),
