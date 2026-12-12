@@ -75,7 +75,7 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
     { url, nonce }), 'did not reach the owned fixture');
     await page.waitForFunction(() => !!document.querySelector('.translator-call-button:not(:disabled)'), undefined, { timeout: 9000 });
     await page.evaluate(() => {
-      const trace = window.__geminiFastSmoke = { audio: [], turn: [], acks: [], playback: [], feedback: [], tracks: [] };
+      const trace = window.__geminiFastSmoke = { audio: [], received: [], turn: [], acks: [], playback: [], feedback: [], tracks: [] };
       const media = navigator.mediaDevices;
       const open = media.getUserMedia.bind(media);
       const permission = new Promise((resolve) => { trace.releaseMic = resolve; });
@@ -162,6 +162,10 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
             trace.target = this.target;
             if (event.setupComplete) trace.acks.push(this.target);
             const content = event.serverContent;
+            if (content?.modelTurn?.parts?.some(({ inlineData }) =>
+              inlineData?.mimeType === 'audio/pcm;rate=24000' && inlineData.data)) {
+              trace.received.push({ target: this.target, at: performance.now() });
+            }
             for (const [kind, transcript] of [['input', content?.inputTranscription], ['output', content?.outputTranscription]]) {
               if (transcript?.text?.trim()) trace.turn.push({ target: this.target, kind, text: transcript.text, language: transcript.languageCode, at: performance.now() });
             }
@@ -241,6 +245,7 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
             (i === 1 || x.at < framesByClip[1][0]?.at);
           const output = wire('output').filter(belongsToClip);
           const audio = trace.playback.find((x) => x.target === target && belongsToClip(x));
+          const received = trace.received.find((x) => x.target === target && belongsToClip(x));
           const stream = (language) => frames.filter((x) => x.target === language).map((x) => x.pcm);
           return { target, input: wire('input').map((x) => x.text).join(''), output: output.map((x) => x.text).join(''),
             inputLanguages: languageCodes(wire('input')), outputLanguages: languageCodes(output),
@@ -249,6 +254,8 @@ async function scenario(task, url, nonce, durations, leadMs, gapMs, marker, matc
             frames: frames.length / 2, fanoutMatches: JSON.stringify(stream('ja')) === JSON.stringify(stream('ko')),
             feedbackSamples: trace.feedback.filter((x) => x.target === target).length,
             firstTextMs: output.length ? Math.round(output[0].at - frames[0].at) : null,
+            firstAudioPacketMs: received ? Math.round(received.at - frames[0].at) : null,
+            packetToPlaybackMs: received && audio && audio.at >= received.at ? Math.round(audio.at - received.at) : null,
             firstPlaybackMs: audio && frames.length ? Math.round(audio.at - frames[0].at) : null };
         }),
       };

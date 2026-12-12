@@ -16,7 +16,7 @@ function loadProcessor(cancelPlayback = true, chunkSamples = 256) {
 
 const frame = (amplitude: number) => new Float32Array(128).fill(amplitude);
 
-test("subtracts 80 ms feedback and preserves a new speaker over active playback", () => {
+test.each([1280, 1284])("subtracts feedback delayed by %i samples and preserves overlapping speech", (delay) => {
   const processor = loadProcessor(true, 128);
   const ref = new Float32Array(12_800);
   const talk = new Float32Array(128);
@@ -33,7 +33,7 @@ test("subtracts 80 ms feedback and preserves a new speaker over active playback"
   for (let at = 0; at < ref.length; at += 128) {
     const talking = at >= 6400;
     for (let i = 0; i < mic.length; i++) {
-      const echo = 0.65 * (ref[at + i - 1280] ?? 0);
+      const echo = 0.65 * (ref[at + i - delay] ?? 0);
       talk[i] = talking ? 0.32 * noise() : 0;
       mic[i] = echo + talk[i];
       if (talking) echoEnergy += echo ** 2;

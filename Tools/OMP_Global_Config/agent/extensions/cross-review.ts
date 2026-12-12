@@ -586,7 +586,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
     // 요청마다 실리는 정의라 짧게 둔다(2026-12-11: 0.10.462의 3,027B가 0.10.475에서 4,527B로 늘었다). 필드별 규칙과 한도의 정본은 rule://cross-review-procedure다.
-    description: "Read rule://cross-review-procedure first: it defines every field, the rounds and the caps. action: review|resolve. review: cwd-relative files, acceptance, authors and a declared Bash check run after the last edit (editable tests in files, contracts in inputs, context in references); previousReviewId continues or retries a chain. Sends code to the required reviewer providers. resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit|preexisting|platform,evidence}]. A refusal names the next step.",
+    description: "Read rule://cross-review-procedure first: it defines every field, the rounds and the caps. action: review|resolve. Omit unused options or use null where allowed, not false or an empty capExtension. review: cwd-relative files, acceptance, authors and a declared Bash check run after the last edit (editable tests in files, contracts in inputs, context in references); previousReviewId continues or retries a chain. Sends code to the required reviewer providers. resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit|preexisting|platform,evidence}]. A refusal names the next step.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),
@@ -599,15 +599,15 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       references: z.array(z.string()).optional(),
       probeResults: z.array(z.object({ findingId: z.string(), command: z.string(), exitCode: z.number(), output: z.string(),
         baseline: z.object({ revision: z.string(), command: z.string(), exitCode: z.number(), output: z.string() }).optional(), platform: z.string().optional() })).optional(),
-      verifyFixes: z.boolean().optional(),
+      verifyFixes: z.boolean().nullable().optional().transform(value => value ?? undefined),
       reviewId: z.string().optional(),
       resolutions: z.array(z.object({ id: z.string(), status: z.string(), evidence: z.string() })).optional(),
       unreviewedAcknowledgements: z.array(z.object({ path: z.string(), evidence: z.string() })).optional(),
       checks: z.array(z.string()).optional(),
       supersedes: z.array(z.object({ reviewId: z.string(), reason: z.string() })).optional(),
-      acceptedLimits: z.array(z.string()).optional(),
-      capExtension: z.object({ reason: z.string(), userQuote: z.string() }).optional(),
-      mainAcceptance: z.boolean().optional(),
+      acceptedLimits: z.array(z.string()).nullable().optional().transform(value => value ?? undefined),
+      capExtension: z.object({ reason: z.string(), userQuote: z.string() }).nullable().optional().transform(value => value ?? undefined),
+      mainAcceptance: z.boolean().nullable().optional().transform(value => value ?? undefined),
     }).refine((params) => params.verifyFixes === undefined || params.action === "review", { message: "verifyFixes is a review-only option.", path: ["verifyFixes"] }) as never,
     async execute(_id, params, signal, onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;

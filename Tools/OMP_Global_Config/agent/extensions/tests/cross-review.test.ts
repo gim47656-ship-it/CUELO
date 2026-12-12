@@ -3210,6 +3210,26 @@ describe("Maker(subagent) 세션", () => {
   const as = (env: RepoEnv, sessionId: string, answers: Partial<Record<Lane, string>> = {}) => () => ({ ...deps(env, answers), sessionId, mainModel: undefined });
   type Reviewed = { reviewId: string; findings: { id: string }[] };
 
+  test("nullable tool arguments leave action-only options absent without granting approval", async () => {
+    let tool!: Parameters<ExtensionAPI["registerTool"]>[0];
+    crossReview({ zod, registerTool: (value: typeof tool) => { tool = value; }, on: () => {} } as unknown as ExtensionAPI);
+    const schema = tool.parameters as unknown as zod.ZodType;
+    const unused = { mainAcceptance: null, verifyFixes: null, capExtension: null, acceptedLimits: null };
+    const env = repo();
+    writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
+    const args = { action: "review", files: ["a.ts"], acceptance: "Check value", authors: [OPUS], checks: ["./acceptance-check"], ...unused };
+    const parse = (input: unknown) => schema.parse(input) as CrossReviewParams;
+    const maker = as(env, "maker-null");
+    for (const mainAcceptance of [false, true]) {
+      await expect(executeCrossReview(parse({ ...args, mainAcceptance }), sub, signal, maker)).rejects.toThrow("resolve-only");
+    }
+    await expect(executeCrossReview(parse({ ...args, capExtension: { reason: "", userQuote: "" } }), sub, signal, maker)).rejects.toThrow("only Main");
+    const review = await executeCrossReview(parse(args), sub, signal, maker) as Reviewed;
+    const resolve = parse({ action: "resolve", reviewId: review.reviewId, resolutions: [], ...unused });
+    await expect(executeCrossReview(resolve, sub, signal, maker)).rejects.toThrow("Main-only");
+    expect(await executeCrossReview(resolve, CHECKED_SESSION, signal, as(env, "main-null"))).toMatchObject({ pass: true });
+  });
+
   test("Maker cannot resolve and a check alone does not refute its blocking finding", async () => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);

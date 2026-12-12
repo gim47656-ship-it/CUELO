@@ -1631,7 +1631,11 @@ export function readCiSuccessHeads(block: AssistantContentBlock, result: ToolRes
   if (block?.type !== "toolCall") return [];
   const command = readBashCommand(block);
   if (command === null) return [];
-  return readRunRecords(command, result).flatMap((run): CiSuccessHead[] => (
+  return ciSuccessHeads(readRunRecords(command, result));
+}
+
+function ciSuccessHeads(runs: RunRecord[]): CiSuccessHead[] {
+  return runs.flatMap((run): CiSuccessHead[] => (
     run.repo && run.sha && run.branch && run.workflow && run.status === "completed" && run.conclusion === "success" && Object.hasOwn(CI_WORKFLOWS, run.workflow)
       ? [{ repo: run.repo, sha: run.sha, branch: run.branch, workflow: run.workflow }]
       : []
@@ -1769,12 +1773,13 @@ function observePublication(trail: PublicationTrail, block: ToolCallContent, res
     const known = trail.publishRuns.get(id);
     if (!known || (run.sha !== null && known.sha === null)) trail.publishRuns.set(id, { ...run, order: known?.order ?? order });
   };
-  for (const run of readRunRecords(command, result)) {
+  const runs = readRunRecords(command, result);
+  for (const run of runs) {
     trail.runs.push({ ...run, order });
     if (run.id && run.sha && run.workflow && Object.hasOwn(PUBLISH_WORKFLOWS, run.workflow)) record(run.id, { sha: run.sha, repo: run.repo });
   }
   for (const run of readPublishRunLines(command, result)) record(run.id, run);
-  for (const head of readCiSuccessHeads(block, result)) trail.ciHeads.push({ ...head, order });
+  for (const head of ciSuccessHeads(runs)) trail.ciHeads.push({ ...head, order });
   for (const head of readPublicHeads(command, result)) trail.heads.push({ ...head, order });
   const unpublished = readNothingToPublish(command, result);
   if (unpublished) trail.nothingToPublish.push({ sha: unpublished, order });

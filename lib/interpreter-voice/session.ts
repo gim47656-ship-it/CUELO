@@ -30,6 +30,8 @@ interface Job { item: VoiceUtterance; revision: number; sequence: number; abort:
 /** Source is immediate; completed translations and playback release in audio order, not network order. */
 export class VoiceInterpreterSession {
   readonly utterances = new Map<number, VoiceUtterance>();
+  // Server items bind in capture order, even when their transcripts finish out of order.
+  private readonly captureOrder: number[] = [];
   private serverItems = new Map<string, number>();
   private revisions = new Map<number, number>();
   private manualSides = new Map<number, SpeakerSide>();
@@ -45,6 +47,7 @@ export class VoiceInterpreterSession {
     onUpdate(item: VoiceUtterance): void; onFinal(item: VoiceUtterance): void;
   }) {}
   open(turn: { id: number; startMs: number; endMs: number; side?: SpeakerSide }) {
+    if (!this.utterances.has(turn.id)) this.captureOrder.push(turn.id);
     this.utterances.set(turn.id, { ...turn, text: "", closed: false, translation: "", final: false });
     this.reservations.set(turn.id, this.sequence++);
   }
@@ -63,8 +66,7 @@ export class VoiceInterpreterSession {
   private bind(serverId: string): VoiceUtterance | undefined {
     let id = this.serverItems.get(serverId);
     if (id === undefined) {
-      const assigned = new Set(this.serverItems.values());
-      id = [...this.utterances.keys()].find((key) => !assigned.has(key));
+      id = this.captureOrder[this.serverItems.size];
       if (id !== undefined) this.serverItems.set(serverId, id);
     }
     return id === undefined ? undefined : this.utterances.get(id);
@@ -109,9 +111,21 @@ export class VoiceInterpreterSession {
     this.jobs.push(job); this.pump();
   }
   private previousSide(id: number) {
-    let side: SpeakerSide | undefined;
-    for (const item of this.utterances.values()) if (item.id < id && item.side) side = item.side;
-    return side;
+    for (let i = this.captureOrder.length - 1; i >= 0; i--) {
+      const key = this.captureOrder[i];
+      if (key >= id) continue;
+      const side = this.utterances.get(key)?.side;
+      if (side) return side;
+    }
+  }
+  private previousText({ id, side }: VoiceUtterance): string[] {
+    for (let i = this.captureOrder.length - 1; i >= 0; i--) {
+      const key = this.captureOrder[i];
+      if (key >= id) continue;
+      const item = this.utterances.get(key);
+      if (item?.closed && item.side === side && item.text.trim()) return [item.text];
+    }
+    return [];
   }
   private valid(job: Job) { return !this.stopped && !job.abort.signal.aborted && job.revision === (this.revisions.get(job.item.id) ?? 0); }
   private pump() {
@@ -120,7 +134,7 @@ export class VoiceInterpreterSession {
       this.active.add(job);
       const source = job.item.side === "me" ? this.options.mine : this.options.theirs;
       const target = job.item.side === "me" ? this.options.theirs : this.options.mine;
-      const previous = [...this.utterances.values()].filter((item) => item.id < job.item.id && item.side === job.item.side && item.closed && item.text.trim()).slice(-1).map((item) => item.text);
+      const previous = this.previousText(job.item);
       const run = this.valid(job) && job.item.text.trim() ? this.options.translate({ text: job.item.text, source: source.code, target: target.code, previous, signal: job.abort.signal,
         onDelta: (text) => { if (this.valid(job)) { const item = this.utterances.get(job.item.id)!; item.translation = text; this.options.onUpdate({ ...item }); } },
       }).then((text) => ({ job, text }), () => ({ job, error: true as const })) : Promise.resolve({ job, text: "" });

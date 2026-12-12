@@ -13,7 +13,8 @@ interface Options {
   onTurn(turn: GeminiTurn, side: GeminiSpeaker, connection: string, clockBase: number, pair: Pair): void;
 }
 
-const CHUNK_SAMPLES = GEMINI_INPUT_RATE / 10;
+const CHUNK_SAMPLES = GEMINI_INPUT_RATE / 50; // 20 ms of live PCM
+const KEEPALIVE_MS = 100;
 const SPEECH_GAP_MS = 300;
 const SOURCE_IDLE_MS = 3_000;
 const MAX_PENDING_MESSAGES = 48;
@@ -209,11 +210,11 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
   // An acknowledged Translate socket closes after a few seconds without input.
   // Idle and not-yet-armed sockets get zero PCM until the microphone is connected.
   const silence = audioPacket(btoa("\0".repeat(CHUNK_SAMPLES * 2)));
+  const keepalive = audioPacket(btoa("\0".repeat(GEMINI_INPUT_RATE * KEEPALIVE_MS / 1000 * 2)));
   const keepalives: ReturnType<typeof setInterval>[] = [];
   const stopKeepalives = () => { for (const id of keepalives.splice(0)) clearInterval(id); };
-  const chunkMs = CHUNK_SAMPLES / GEMINI_INPUT_RATE * 1000;
-  // Several chunks of slack so worklet jitter never splices silence into live speech.
-  const keepaliveGapMs = chunkMs * 3;
+  // Keep the idle clock independent of mic framing so jitter never inserts silence.
+  const keepaliveGapMs = KEEPALIVE_MS * 3;
   const lastSent = [-Infinity, -Infinity];
 
   const close = (publish = true) => {
@@ -289,9 +290,9 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
             keepalives.push(setInterval(() => {
               if (socket.readyState !== WebSocket.OPEN || performance.now() - lastSent[index] < keepaliveGapMs) return;
               if (socket.bufferedAmount > MAX_SOCKET_BUFFER) { fail("upstream"); return; }
-              socket.send(silence);
+              socket.send(keepalive);
               lastSent[index] = performance.now();
-            }, chunkMs));
+            }, KEEPALIVE_MS));
             resolve();
           } else if (reply.serverContent) {
             if (reply.serverContent.interrupted) cancel(index);
@@ -361,7 +362,11 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
           if (speaking) lastSpeech = now;
           if (chosen !== undefined) directions[chosen].sentAudio(now, speaking);
         }
-        const packet = power > 0 ? audioPacket(btoa(String.fromCharCode(...new Uint8Array(event.data)))) : silence;
+        let packet = silence;
+        if (power > 0) {
+          const bytes = new Uint8Array(event.data) as Uint8Array & { toBase64?: () => string };
+          packet = audioPacket(bytes.toBase64?.() ?? btoa(String.fromCharCode(...bytes)));
+        }
         for (const socket of sockets) socket.send(packet);
         lastSent[0] = lastSent[1] = now;
       };

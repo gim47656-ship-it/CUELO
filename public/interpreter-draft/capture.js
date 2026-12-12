@@ -55,7 +55,8 @@ class PlaybackReference {
     this.bestScore = 0;
     this.fit(fitStart, this.delay, energy);
     if (!this.gain && this.bestScore < MATCH_SCORE && (this.blocks++ & 3) === 0) {
-      for (let delay = 0; delay <= this.maxDelay; delay += 8) this.fit(fitStart, delay, energy);
+      // Wider steps can lock onto a neighboring pitch period before refinement.
+      for (let delay = 0; delay <= this.maxDelay; delay += 4) this.fit(fitStart, delay, energy);
       const coarse = this.bestDelay ?? this.delay;
       for (let delay = Math.max(0, coarse - 7); delay <= Math.min(this.maxDelay, coarse + 7); delay++) this.fit(fitStart, delay, energy);
     }

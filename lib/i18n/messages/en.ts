@@ -569,7 +569,7 @@ export const enLocale = {
     "chat.superMode": "Super mode",
     "chat.superModeOff": "Super mode off: click to send only the next ordinary request as unattended work",
     "chat.superModeOn": "Super mode on for the next ordinary request only. Click to cancel",
-    "chat.superModeNotice": "Super mode for this request only: the agent picks reversible implementation details itself, defers steps that need a new approval, and lists blocked items at the end. Permissions and guards stay the same. Esc cancels.",
+    "chat.superModeNotice": "For this request, the agent can edit files, run tests and isolated builds, and choose reversible layouts, wording and defaults while preserving existing features. Steps that need new approval stay on hold. Esc cancels.",
     "chat.superModeCommandNotice": "Super mode is not added to commands (/ or !). It stays selected for the next ordinary request.",
     "chat.superModeStreamingNotice": "Super mode is not added to steer or follow-up messages. It stays selected for the next ordinary request.",
     "chat.superModeCancel": "Cancel",

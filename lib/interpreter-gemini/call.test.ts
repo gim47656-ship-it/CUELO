@@ -53,13 +53,13 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
     port = { onmessage: null as ((event: { data: ArrayBuffer }) => void) | null };
     constructor(_context: Context, _name: string, { numberOfInputs, processorOptions }: { numberOfInputs: number; processorOptions: { chunkSamples: number; cancelPlayback: boolean } }) {
       expect(numberOfInputs).toBe(2);
-      expect(processorOptions).toEqual({ chunkSamples: 1600, cancelPlayback: true });
+      expect(processorOptions).toEqual({ chunkSamples: 320, cancelPlayback: true });
       worklets.push(this);
     }
     disconnect() {}
-    feed(at = now + 100, value = 1000) {
+    feed(at = now + 20, value = 1000) {
       now = at;
-      this.port.onmessage?.({ data: new Int16Array(1600).fill(value).buffer });
+      this.port.onmessage?.({ data: new Int16Array(320).fill(value).buffer });
     }
   }
   class Socket {
@@ -148,16 +148,16 @@ test("fans out identical PCM, keeps native echo cancellation, and turns off tran
     const socket = t.sockets[1];
     const speech = socket.lastAudio;
     expect(speech.mimeType).toBe("audio/pcm;rate=16000");
-    expect(atob(speech.data)).toHaveLength(3200);
-    expect(atob(speech.data)).not.toBe("\0".repeat(3200));
+    expect(atob(speech.data)).toHaveLength(640);
+    expect(atob(speech.data)).not.toBe("\0".repeat(640));
     expect(t.sockets[0].lastAudio).toEqual(speech);
     socket.receive(translated);
     expect(t.rates).toEqual([16000, 24000]);
     expect(t.queued).toBe(1);
     t.worklet.feed(200, 0); // The capture feed supplies only mic PCM, not scheduled output.
-    for (const channel of t.sockets) expect(atob(channel.lastAudio.data)).toBe("\0".repeat(3200));
+    for (const channel of t.sockets) expect(atob(channel.lastAudio.data)).toBe("\0".repeat(640));
     t.worklet.feed(300, 2000); // A new speaker starts while first translation is still queued.
-    expect(atob(socket.lastAudio.data)).toBe("\xd0\x07".repeat(1600));
+    expect(atob(socket.lastAudio.data)).toBe("\xd0\x07".repeat(320));
     expect(t.sockets[0].lastAudio).toEqual(socket.lastAudio);
     t.options.playVoice = false;
     socket.receive(translated);
@@ -423,7 +423,7 @@ test("has no capture MessagePort to queue stale chunks before both sockets are r
     t.worklet.feed(300, 4096);
     expect(t.sockets.map((socket) => socket.sent.length)).toEqual([2, 2]);
     expect(t.sockets[0].lastAudio).toEqual(t.sockets[1].lastAudio);
-    expect(atob(t.sockets[1].lastAudio.data)).toBe("\0\x10".repeat(1600));
+    expect(atob(t.sockets[1].lastAudio.data)).toBe("\0\x10".repeat(320));
   } finally { t.call.close(); }
 });
 
@@ -488,7 +488,7 @@ test("keepalive never splices silence into live speech with normal worklet jitte
     await Bun.sleep(120);
     t.worklet.feed();
     const speech = t.sockets[1].sent.slice(-2).map((frame) => atob(JSON.parse(frame).realtimeInput.audio.data));
-    for (const chunk of speech) expect(chunk).not.toBe("\0".repeat(3200));
+    for (const chunk of speech) expect(chunk).toBe("\xe8\x03".repeat(320));
   } finally { t.call.close(); }
 });
 

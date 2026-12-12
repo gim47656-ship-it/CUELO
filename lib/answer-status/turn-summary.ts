@@ -103,10 +103,15 @@ export function collectJobNotices(messages: readonly AgentMessage[], from: numbe
  * 연다. 재개 통지와 비슷한 말을 쓴 사용자 입력도 새 요청이다.
  */
 export function findRequestStart(messages: readonly AgentMessage[], idx: number): number {
+  return traceRequestStart(messages, idx, -1, -1);
+}
+
+function traceRequestStart(messages: readonly AgentMessage[], idx: number, knownUser: number, knownStart: number): number {
   let start = idx;
   while (start >= 0 && continuesRequest(messages[start])) {
     let previous = start - 1;
     while (previous >= 0 && messages[previous].role !== "user") previous -= 1;
+    if (previous === knownUser) return knownStart;
     start = previous;
   }
   return start;
@@ -160,18 +165,33 @@ export function placeTurnSummaries(
   liveTurnAnchor: number | null,
 ): Map<number, { from: number; to: number }> {
   const places = new Map<number, { from: number; to: number }>();
-  const requestStarts = main
-    .filter((item) => item.kind === "message" && messages[item.idx]?.role === "user" && findRequestStart(messages, item.idx) === item.idx)
-    .map((item) => item.idx);
+  const requestStarts: number[] = [];
   const liveRequest = liveTurnAnchor === null ? null : findRequestStart(messages, liveTurnAnchor);
   const lastAnswerByRequest = new Map<number, number>();
+  // Consecutive steering fragments share the whole chain back to the original user.
+  let knownUser = -1;
+  let knownStart = -1;
   main.forEach((item, position) => {
-    if (item.kind === "answer") lastAnswerByRequest.set(findRequestStart(messages, item.anchorIdx), position);
+    if (item.kind === "message" && messages[item.idx]?.role === "user" && !continuesRequest(messages[item.idx])) {
+      requestStarts.push(item.idx);
+    }
+    if (item.kind === "answer") {
+      const anchor = item.anchorIdx;
+      const start = traceRequestStart(messages, anchor, knownUser, knownStart);
+      if (messages[anchor]?.role === "user") {
+        knownUser = anchor;
+        knownStart = start;
+      }
+      lastAnswerByRequest.set(start, position);
+    }
   });
+  // Answers normally follow transcript order. Rewind if a later card refers to an earlier request.
+  let next = 0;
   for (const [anchor, position] of lastAnswerByRequest) {
     if (anchor === liveRequest) continue;
-    const next = requestStarts.find((idx) => idx > anchor);
-    places.set(position, { from: anchor + 1, to: next ?? messages.length });
+    if (next > 0 && requestStarts[next - 1] > anchor) next = 0;
+    while (next < requestStarts.length && requestStarts[next] <= anchor) next++;
+    places.set(position, { from: anchor + 1, to: requestStarts[next] ?? messages.length });
   }
   return places;
 }

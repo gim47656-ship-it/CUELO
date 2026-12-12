@@ -705,10 +705,13 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
       jobNotices: collectJobNotices(messages, start + 1, messages.length),
     };
   }, [messages, toolResultsMap]);
+  // Text and thinking deltas cannot change the workflow. Keep its memo stable until a tool appears.
+  const streamingTools = streamingAssistant?.content?.some((block) => block.type === "toolCall")
+    ? streamingAssistant : null;
   const stripFlow = useMemo(() => {
-    const blocks = streamingAssistant ? [...stripRequest.blocks, ...(streamingAssistant.content ?? [])] : stripRequest.blocks;
+    const blocks = streamingTools ? [...stripRequest.blocks, ...streamingTools.content] : stripRequest.blocks;
     return deriveWorkFlow(blocks, toolResultsMap, sessionBusy, stripRequest.priorCiHeads, messageCwd, stripRequest.jobNotices);
-  }, [stripRequest, streamingAssistant, toolResultsMap, sessionBusy, messageCwd]);
+  }, [stripRequest, streamingTools, toolResultsMap, sessionBusy, messageCwd]);
   // 실행 중인 요청의 카드. 끝난 요청 카드처럼 답 아래(흐르는 답까지 지난 기록 끝)에 두고, 단계는 입력창 위 줄과 같은 흐름이다.
   // 흐르는 글이 기록으로 넘어가도 카드 위에 있던 자리 그대로라 글이 카드 아래에서 위로 건너뛰지 않는다.
   // 파일·검사·발주는 기록된 호출에서만 센다. 끝나면 사라지고 그 요청의 마지막 답 아래 끝난 카드가 이어받는다.

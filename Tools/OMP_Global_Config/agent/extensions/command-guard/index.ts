@@ -1083,7 +1083,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     if (unattended && event.toolName === "ask") {
       return {
         block: true,
-        reason: "[슈퍼모드] 질문은 전송되지 않았고 승인도 받지 않았다. 되돌릴 수 있는 구현 선택은 기존 동작을 보존해 결정한다. 새 승인이나 사용자 결정이 필요한 단계는 실행하지 말고 나머지를 계속한 뒤, 보류 이유와 필요한 결정을 마지막에 모아 보고한다.",
+        reason: "[슈퍼모드] 질문은 전송되지 않았고 승인도 받지 않았다. 사용자가 이번 요청에서 맡긴 결정은 직접 내린다. 새 승인이나 위임 밖의 결정이 필요한 단계는 보류하고 나머지를 계속한 뒤 이유를 보고한다.",
       };
     }
     try {

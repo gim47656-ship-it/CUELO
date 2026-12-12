@@ -458,12 +458,7 @@ test("super mode prefixes only the selected ordinary request with the visible in
   const lines = selected.message.split("\n");
   assert.equal(lines[0], "[CUELO:슈퍼모드]");
   assert.equal(SUPER_MODE_MARKER, "[CUELO:슈퍼모드]");
-  assert.equal(lines[1], SUPER_MODE_INSTRUCTION);
-  assert.match(SUPER_MODE_INSTRUCTION, /ask로 묻지 말고/);
-  assert.match(SUPER_MODE_INSTRUCTION, /미루되/);
-  assert.match(SUPER_MODE_INSTRUCTION, /무관한 작업은 계속/);
-  assert.match(SUPER_MODE_INSTRUCTION, /우회하지 마세요/);
-  assert.match(SUPER_MODE_INSTRUCTION, /권한 부여가 아닙니다/);
+  assert.equal(selected.message, `${SUPER_MODE_MARKER}\n${SUPER_MODE_INSTRUCTION}\n\n${original}`);
   assert.ok(selected.message.endsWith(`\n\n${original}`));
 
   assert.deepEqual(prepareSuperModeSubmission(original, false), { message: original, consumed: false });
@@ -487,6 +482,13 @@ test("a returned super-mode request loses its header and reports the selection",
   assert.deepEqual(stripSuperModeHeader(message), { text: original, superMode: true });
   assert.deepEqual(stripSuperModeHeader(original), { text: original, superMode: false });
   assert.deepEqual(stripSuperModeHeader(prepareSuperModeSubmission("", true).message), { text: "", superMode: true });
+  const legacy = message.split("\n\n")[0] + "\n\n" + original;
+  assert.deepEqual(stripSuperModeHeader(legacy), { text: original, superMode: false });
+  for (const literal of [message, legacy, `\\${message}`]) {
+    const pasted = prepareSuperModeSubmission(literal, false);
+    assert.equal(pasted.message, `\\${literal}`);
+    assert.deepEqual(stripSuperModeHeader(pasted.message), { text: literal, superMode: false });
+  }
 });
 
 test("the composer renders super mode as an unselected toggle by default", () => {
