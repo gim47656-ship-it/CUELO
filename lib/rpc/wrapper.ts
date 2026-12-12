@@ -10,6 +10,8 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { readRpcSubagentTranscript, RpcSubagentRegistry } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
 import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { ExtensionCustomFactory, ExtensionCustomOptions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { cfgProvidersAutoThinkingMaxEffort } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { randomUUID } from "crypto";
 import { existsSync, writeFileSync } from "fs";
 import { access, appendFile } from "fs/promises";
@@ -82,6 +84,16 @@ const MAX_SUBAGENT_HISTORY = 128;
 export function labSignatureOf(entries: readonly LabExtensionEntry[]): string {
   return entries.map((entry) => entry.signature).join("|");
 }
+
+// The SDK's local classifier sees the model ladder but not the user's ceiling.
+// Share only a scoped predicate with the separately loaded harness extension.
+const effortScope = new AsyncLocalStorage<WeakRef<AgentSessionLike>>();
+Reflect.set(globalThis, Symbol.for("cuelo.webAutoMax"), (provider: string, id: string) => {
+  const session = effortScope.getStore()?.deref();
+  if (!session || session.model?.provider !== provider || session.model.id !== id) return false;
+  return (session.thinkingLevelCeiling ?? "max") === "max" &&
+    cfgProvidersAutoThinkingMaxEffort.get(session.settings) === "max";
+});
 
 export class AgentSessionWrapper {
   private listeners: EventListener[] = [];
@@ -865,6 +877,10 @@ export class AgentSessionWrapper {
    * 열 수 없다.
    */
   async send(command: Record<string, unknown>, internalPrompt = false): Promise<unknown> {
+    return effortScope.run(new WeakRef(this.inner), () => this.dispatchCommand(command, internalPrompt));
+  }
+
+  private async dispatchCommand(command: Record<string, unknown>, internalPrompt: boolean): Promise<unknown> {
     this.resetIdleTimer();
     const type = command.type as string;
     if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();

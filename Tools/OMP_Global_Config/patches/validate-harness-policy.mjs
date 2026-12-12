@@ -1096,8 +1096,8 @@ if (policy !== null) {
   check(valueAt(policy, "roles.main.thinkingMode") === "auto", 'roles.main.thinkingMode는 "auto"여야 한다.');
   check(valueAt(policy, "roles.main.autoThinkingFloor") === "low", "roles.main.autoThinkingFloor는 레거시 경로의 low여야 한다.");
   check(valueAt(policy, "roles.main.cacheSafeAutoThinkingDefault") === "medium", "로컬 Auto의 판정 실패 기본값은 medium이어야 한다.");
-  check(JSON.stringify(valueAt(policy, "roles.main.cacheSafeAutoThinkingRange")) === '["low","medium","high","xhigh"]',
-    "로컬 Auto는 모델이 지원하는 low~xhigh 범위를 써야 한다.");
+  check(JSON.stringify(valueAt(policy, "roles.main.cacheSafeAutoThinkingRange")) === '["low","medium","high","xhigh","max"]',
+    "웹 Main Auto는 모델이 지원하는 low~max 범위를 써야 한다.");
   // 2026-10-08 사용자 결정: Maker는 발주 selector의 `:auto`로 그 모델의 전체 단계를 오간다.
   check(valueAt(policy, "roles.maker.thinkingMode") === "auto", 'roles.maker.thinkingMode는 "auto"여야 한다.');
   check(

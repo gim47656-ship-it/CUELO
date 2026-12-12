@@ -55,6 +55,7 @@ function reviewerEffort(model: Model, picked: Effort | undefined): Effort | unde
   if (!model.reasoning) return undefined;
   const supported = model.thinking?.efforts;
   if (picked === undefined || !supported?.length) return LEGACY_REVIEWER_EFFORT;
+  if ((picked === "xhigh" || picked === "max") && supported.includes("max" as Effort)) return "max" as Effort;
   const index = REVIEW_EFFORTS.indexOf(picked as typeof REVIEW_EFFORTS[number]);
   let lowest: Effort | undefined;
   for (let i = REVIEW_EFFORTS.length - 1; i >= 0; i--) {

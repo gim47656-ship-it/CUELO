@@ -12,7 +12,7 @@
       "thinkingMode": "auto",
       "autoThinkingFloor": "low",
       "autoThinkingFloorConfigPath": "providers.autoThinkingMinEffort",
-      "cacheSafeAutoThinkingRange": ["low", "medium", "high", "xhigh"],
+      "cacheSafeAutoThinkingRange": ["low", "medium", "high", "xhigh", "max"],
       "cacheSafeAutoThinkingDefault": "medium",
       "frontier": "user-decision-2026-11-10-the-frontier-configured-in-modelRoles.default-thinks-prepares-and-accepts-work-an-explicit-session-model-or-alias-choice-is-never-overridden-and-a-running-main-or-child-is-never-switched"
     },
@@ -512,7 +512,7 @@
     "effortSelection": {
       "owner": "2026-11-30 사용자 결정: 「그거 최소하한은 지금부터 다없애주는 패치가들어가야할것같은데」 「믹스독하고 똑같이구현해주지?」 「교차 검토 리뷰어도 마찬가지.」",
       "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-normalizes-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
-      "range": "main-maker-and-code-cross-reviewers-local-low-through-xhigh-with-no-policy-floor-clamped-to-model-support-maker-start-is-provisional-or-legacy-only-maker-max-remains-its-ceiling",
+      "range": "web-main-and-code-reviewers-top-class-uses-max-when-supported-respect-session-ceiling-maker-keeps-profile-ceiling",
       "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-reasoning-session-and-code-reviewer-routes-with-selectable-effort-jev-never-judges-effort-legacy-session-floors-and-caps-and-reviewer-high-only-outside-local-v7-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
       "decidedAt": "local-turn-on-human-messages-and-first-maker-task-local-rejudgment-can-raise-or-lower-holds-other-agent-deliveries-local-step-only-on-official-responses-with-configuration-update-waits-up-to-300-ms-for-in-flight-verdict-code-review-judges-once-per-round-before-lanes-and-batches-without-displacing-session-judgments",
       "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-code-review-acceptance-jev-answer-routing-never-receives-tool-content",

@@ -35,7 +35,7 @@ export interface AutoEffortConfig {
 
 export interface AutoEffortDecision {
   floor?: AutoEffortFloor;
-  ceiling?: AutoEffortFloor;
+  ceiling?: AutoEffortFloor | "max";
   hold?: boolean;
   localJudge?: true;
   xhighAsMax?: true;
@@ -115,12 +115,16 @@ export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfi
   const localJudge = config.localJudge === true && input.localRoute === true;
   const range = input.child ? input.makerEffort : undefined;
   const floor = localJudge ? "low" : range?.start ?? config.tiers.find(tier => tier.models.some(matches))?.floor;
-  const ceiling = range?.max ?? (localJudge ? "xhigh" : config.capHigh?.some(matches) ? "high" : undefined);
-  const xhighAsMax = config.xhighAsMax?.some(matches) === true;
+  const webMax = localJudge && !input.child && input.supportedEfforts.includes("max") &&
+    Reflect.get(globalThis, Symbol.for("cuelo.webAutoMax"))?.(input.provider, input.modelId) === true;
+  // The SDK aliases max to the fourth class on ladders without xhigh.
+  const ceiling = range?.max ?? (localJudge ? webMax && input.supportedEfforts.includes("xhigh") ? "max" : "xhigh"
+    : config.capHigh?.some(matches) ? "high" : undefined);
+  const xhighAsMax = (webMax && ceiling === "xhigh") || config.xhighAsMax?.some(matches) === true;
   const promoteMax = xhighAsMax && input.supportedEfforts.includes("max") && !input.supportedEfforts.includes("xhigh");
   const fromSolution = input.added === undefined && Boolean(input.solutionSpace?.trim());
   const evidence = (input.added ?? (fromSolution ? input.solutionSpace! : input.request)).trim();
-  const ceilingIndex = ceiling === undefined ? FLOORS.length : FLOORS.indexOf(ceiling);
+  const ceilingIndex = ceiling === undefined || ceiling === "max" ? FLOORS.length : FLOORS.indexOf(ceiling);
   const floorIndex = floor === undefined ? 0 : Math.min(FLOORS.indexOf(floor), ceilingIndex);
   const onlyOneLevel = (floor !== undefined || ceiling !== undefined) && input.supportedEfforts.filter(level =>
     (FLOORS.includes(level) && FLOORS.indexOf(level) >= floorIndex && FLOORS.indexOf(level) <= ceilingIndex) ||

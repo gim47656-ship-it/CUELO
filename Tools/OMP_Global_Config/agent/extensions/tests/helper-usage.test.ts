@@ -192,6 +192,8 @@ describe("helper per-attempt usage ledger", () => {
       () => completeReviewer("anthropic", "full review prompt", reviewCtx, signal, options));
     expect((await call({ effort: Effort.Low })).effort).toBe(Effort.Medium);
     expect(sentEffort).toBe("medium");
+    expect((await call({ effort: Effort.XHigh })).effort).toBe(Effort.Max);
+    expect(sentEffort).toBe("max");
     await call({ system: "slop fixture", purpose: "slop-gate", effort: Effort.Medium });
     expect(sentEffort).toBe("high");
     expect((await call(undefined, fixture("anthropic", undefined, true).ctx)).effort).toBe(Effort.High);

@@ -7,7 +7,7 @@
  */
 export const THINKING_CEILING_ENTRY_TYPE = "cuelo-thinking-ceiling";
 
-/** omp `Effort` 값 — 서버가 받는 상한. 화면은 이 중 모델이 지원하는 low~xhigh만 내놓는다. */
+/** omp `Effort` 값 — 서버가 받는 상한. 화면은 이 중 모델이 지원하는 low~max만 내놓는다. */
 export const THINKING_CEILING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingCeiling = (typeof THINKING_CEILING_LEVELS)[number];
 

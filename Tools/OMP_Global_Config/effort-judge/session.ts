@@ -73,6 +73,6 @@ export function stepInput(request: string, step: number, content: readonly (Bloc
 
 export type SessionJudge = (input: Input, bounds: Bounds) => Promise<{
   raw: Effort;
-  effort: Effort;
+  effort: Effort | 'max';
   probabilities: readonly number[];
 } | null>;

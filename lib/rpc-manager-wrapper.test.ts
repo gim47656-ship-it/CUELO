@@ -184,6 +184,29 @@ test("web MCP reauthentication stays consumed without touching credentials or st
   assert.equal(credentialReads, 0);
 });
 
+test("concurrent auto turns respect the current session and model ceilings", async (t) => {
+  const allowed = Reflect.get(globalThis, Symbol.for("cuelo.webAutoMax"));
+  const run = async (ceiling: "xhigh" | "max" | undefined) => {
+    let result: boolean | undefined;
+    const wrapper = new AgentSessionWrapper(makeInner({
+      model: { provider: "fixture", id: "test" },
+      settings: Settings.isolated({ "providers.autoThinkingMaxEffort": "max" }),
+      thinkingLevelCeiling: ceiling,
+      sessionManager: { getEntries: () => [] },
+      prompt: async () => {
+        await Promise.resolve();
+        result = allowed("fixture", "test");
+        assert.equal(allowed("fixture", "other"), false);
+      },
+    }), makeEventBus());
+    t.after(() => wrapper.destroy());
+    await wrapper.send({ type: "prompt", message: "test" });
+    return result;
+  };
+  assert.deepEqual(await Promise.all([run("xhigh"), run(undefined), run("max")]), [false, true, true]);
+  assert.equal(allowed("fixture", "test"), false);
+});
+
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {
   const prompts: { message: unknown; options: unknown }[] = [];
   const events: string[] = [];

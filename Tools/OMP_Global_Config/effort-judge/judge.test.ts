@@ -15,6 +15,14 @@ const full = { floor: 'low', cap: 'xhigh' } as const;
 const request = 'Fix the failing parser test';
 const step = { request, step: 1, plan: '', calls: [{ name: 'read', args: '{"path": "parser.py"}', result: 'def parse(text):' }] };
 
+test('only the strongest class reaches max on an eligible session', () => {
+  const bounds = { floor: 'low', cap: 'max' } as const;
+  expect(decide([0,0,0,1], bounds)?.effort).toBe('max');
+  expect(decide([0,0,1,0], bounds)?.effort).toBe('high');
+  expect(decide([0,0,0,1], full)?.effort).toBe('xhigh');
+  expect(decide([0,0,0,1], { ...bounds, supported: ['medium','high'] })?.effort).toBe('high');
+});
+
 test('Mixdog expected cost, ties, sparse levels, floor and cap', () => {
   expect(decide([0.55,0,0.45,0], full)?.raw).toBe('medium'); // not argmax
   expect(decide([0.5,0.5,0,0], full)?.level).toBe(1);
@@ -79,13 +87,13 @@ test('download aborts a stalled body and removes staging', async () => {
   } finally { controller.abort(); await outcome; deadline.mockRestore(); net.mockRestore(); await rm(root, { recursive: true }); }
 });
 
-function updaterSuccessScript(host: 'wsl' | 'cloud', source: string) {
-  const fragment = host === 'wsl'
+function updaterSuccessScript(host: 'linux' | 'cloud', source: string) {
+  const fragment = host === 'linux'
     ? source.match(/^swapped=\n[\s\S]+?(?=^say "FAIL \$failure)/m)?.[0]
     : source.match(/^step=sync\n[\s\S]+?^echo "READY \$target"\n/m)?.[0];
   if (!fragment) throw Error(`Missing ${host} updater success path`);
   const common = 'target=fixture request_id=request stage_hash=hash port=9000 marker=marker\n';
-  return common + (host === 'wsl' ? `
+  return common + (host === 'linux' ? `
     unset app
     root=$FIXTURE
     swap_in() { :; }
@@ -93,9 +101,8 @@ function updaterSuccessScript(host: 'wsl' | 'cloud', source: string) {
     start() { [[ "$*" == identity ]]; }
     state() { [[ "$*" == 'complete --request request --port 9000' ]] && echo COMPLETE; }
     cleanup_artifacts() { :; }
-    import_memories() { :; }
+    sync_memories() { :; }
     ensure_skillspector() { :; }
-    rebuild_helper() { :; }
     say() { printf '%s\\n' "$*"; }
     timeout() {
       if [[ "$*" == "5s bash $root/Tools/CUELO_Setup/linux/repo-sync.sh --background" ]]; then return; fi
@@ -122,7 +129,7 @@ function updaterSuccessScript(host: 'wsl' | 'cloud', source: string) {
     systemctl() { [[ "$*" == 'start cuelo' ]]; }
     healthy() { :; }
     maintenance() { [[ "$*" == 'complete request' ]] && echo COMPLETE; }
-  `) + fragment + (host === 'wsl' ? '\nexit 99\n' : '');
+  `) + fragment + (host === 'linux' ? '\nexit 99\n' : '');
 }
 
 test('both real updater success paths install after sync and complete despite failure or stall', async () => {
@@ -130,7 +137,7 @@ test('both real updater success paths install after sync and complete despite fa
   try {
     for (const program of ['sleep', 'timeout', 'tr']) await symlink(Bun.which(program)!, join(bin, program));
     await writeFile(join(bin, 'bun'), '#!/bin/sh\nprintf "INSTALL %s\\n" "$1"\n[ "$FAKE_BUN" = stall ] && exec sleep 30\nexit 81\n', { mode: 0o755 });
-    for (const host of ['wsl', 'cloud'] as const) {
+    for (const host of ['linux', 'cloud'] as const) {
       const script = readFileSync(join(import.meta.dirname, `../../CUELO_Setup/${host}/update.sh`), 'utf8');
       const success = updaterSuccessScript(host, script);
       const timeout = 'timeout --kill-after=10s 180s bun ';
@@ -145,7 +152,7 @@ test('both real updater success paths install after sync and complete despite fa
         expect(output.trim().split('\n')).toEqual([
           'SYNC', 'COMPLETE', `INSTALL ${bin}/Tools/OMP_Global_Config/effort-judge/install.ts`,
           'WARN local effort judge install failed; retaining current reasoning effort when unavailable',
-          ...(host === 'wsl' ? ['READY fixture healthy'] : ['JOB done', 'READY fixture']),
+          ...(host === 'linux' ? ['READY fixture healthy'] : ['JOB done', 'READY fixture']),
         ]);
       }
     }

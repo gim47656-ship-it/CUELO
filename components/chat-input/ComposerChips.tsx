@@ -19,7 +19,7 @@ const FULL_TOOL_ADDITIONS = PRESET_FULL.filter((name) => !PRESET_DEFAULT.include
 
 const THINKING_LEVELS = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 /** 「Auto, 최대 X」로 내놓는 상한. 모델이 지원하는 것만 보인다. */
-const THINKING_CEILING_CHOICES = ["low", "medium", "high", "xhigh"] as const satisfies readonly ThinkingCeiling[];
+const THINKING_CEILING_CHOICES = ["low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingCeiling[];
 const THINKING_LEVEL_DESC_KEYS: Record<typeof THINKING_LEVELS[number], string> = {
   auto: "chat.thinkingAuto", off: "chat.thinkingOff", minimal: "chat.thinkingMinimal", low: "chat.thinkingLow",
   medium: "chat.thinkingMedium", high: "chat.thinkingHigh", xhigh: "chat.thinkingXhigh", max: "chat.thinkingMax",
