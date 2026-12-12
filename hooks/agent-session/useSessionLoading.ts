@@ -16,7 +16,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
     newSessionCwd, onSessionCreated, isNew, setData, setLoading, setError, setActiveLeafId, setCompactedWork,
     setNewSessionDefaultModel, toolPreset, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     contextGenRef, setContextUsage, setSystemPrompt, setCurrentModelOverride, setPendingModel,
-    setSlashCommands, setSlashCommandsLoading, setExtensionStatuses, setExtensionWidgets, setQueuedMessages,
+    setSlashCommands, setSlashCommandsLoading, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages,
     setSubagents, sessionIdRef, sessionSnapshotEntryIdRef, localCommandOutputsRef, ensuringNewSessionRef,
     pendingNewSessionRequestRef, newSessionPromotedRef, effectiveNewSessionCwdRef, newSessionModelOverrideRef,
     newSessionAccountRef, thinkingLevelOverrideRef, newSessionRunningModelRef, newSessionModelSyncRef,
@@ -101,6 +101,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
 
       try {
         const stateToken = todoSeqRef.current;
+        const statusSeq = statusEventSeqRef.current;
         const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
@@ -116,7 +117,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
             setEffectiveThinkingLevel(liveState.thinkingLevel);
           }
           if (liveState.thinkingCeiling !== undefined) setThinkingCeiling((liveState.thinkingCeiling ?? null) as ThinkingCeiling | null);
-          if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
+          if (statusSeq === statusEventSeqRef.current && liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
           if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
           if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
           if (liveState.subagents !== undefined) setSubagents((current) => mergeSubagentSnapshots(current, liveState.subagents ?? []));
@@ -135,7 +136,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
     } finally {
       if (showLoading && !messagesLoaded) setLoading(false);
     }
-  }, [applyTodoSnapshot, updateEntryIds, updateMessages, liveThinkingSessionRef, localCommandOutputsRef, modelSwitchPendingRef, sessionIdRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage, setCurrentModelOverride, setData, setEffectiveThinkingLevel, setError, setExtensionStatuses, setExtensionWidgets, setLoading, setQueuedMessages, setSubagents, setSystemPrompt, setThinkingCeiling, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
+  }, [applyTodoSnapshot, updateEntryIds, updateMessages, liveThinkingSessionRef, localCommandOutputsRef, modelSwitchPendingRef, sessionIdRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage, setCurrentModelOverride, setData, setEffectiveThinkingLevel, setError, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setLoading, setQueuedMessages, setSubagents, setSystemPrompt, setThinkingCeiling, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
 
   /**
    * Final live turns arrive only after their session append is flushed. Keep

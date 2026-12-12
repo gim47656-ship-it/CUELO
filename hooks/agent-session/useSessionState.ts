@@ -86,6 +86,8 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const [extensionResponse, setExtensionResponse] = useState<ExtensionResponseState | null>(null);
   const extensionResponseRef = useRef<ExtensionResponseState | null>(null);
   const [extensionCustomUi, setExtensionCustomUi] = useState<ExtensionUiCustomRequest | null>(null);
+  // A delayed state read must not undo a more recent setStatus (including clears).
+  const statusEventSeqRef = useRef(0);
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
@@ -305,7 +307,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     slashCommandsLoading, setSlashCommandsLoading, noticeState, dispatchNotice, setSessionStatsOverride,
     extensionDialog, setExtensionDialog, inboxQuestions, setInboxQuestions, extensionDialogIdRef,
     deferredExtensionDialogRef, extensionResponse, setExtensionResponse, extensionResponseRef,
-    extensionCustomUi, setExtensionCustomUi, extensionStatuses, setExtensionStatuses, extensionWidgets,
+    extensionCustomUi, setExtensionCustomUi, extensionStatuses, statusEventSeqRef, setExtensionStatuses, extensionWidgets,
     setExtensionWidgets, queuedMessages, setQueuedMessages, subagents, setSubagents, dispatchDelivery,
     nextDeliveryIdRef, deliveryRows, todoSnapshot, eventSourceRef, eventSourceSessionIdRef,
     eventConnectionAttemptRef, sessionSnapshotSourceRef, eventStreamGraceTimerRef,

@@ -12,7 +12,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   const {
     onAgentEnd, dispatch, agentRunning, setAgentRunning, setBashRunning, setPendingBash, setRetryInfo,
     setContextUsage, setSystemPrompt, isCompacting, setIsCompacting, setCompaction, compactionReasonRef,
-    setAgentPhase, extensionDialogIdRef, deferredExtensionDialogRef, setExtensionStatuses,
+    setAgentPhase, extensionDialogIdRef, deferredExtensionDialogRef, statusEventSeqRef, setExtensionStatuses,
     setExtensionWidgets, setQueuedMessages, setSubagents, eventSourceRef, eventSourceSessionIdRef,
     eventConnectionAttemptRef, sessionSnapshotSourceRef, eventStreamGraceTimerRef,
     eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, messagesRef, entryIdsRef,
@@ -395,6 +395,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     const runId = promptRunIdRef.current;
     try {
       const stateToken = todoSeqRef.current;
+      const statusSeq = statusEventSeqRef.current;
       const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
       if (!res.ok) return;
       const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
@@ -417,14 +418,14 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       if (busy || !agentRunningRef.current) return;
       if (state) {
         if (state.systemPrompt !== undefined) setSystemPrompt(state.systemPrompt ?? null);
-        if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
+        if (statusSeq === statusEventSeqRef.current && state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
       }
       await finishPromptWithoutStream(sid, runId);
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [applyTodoSnapshot, finishPromptWithoutStream, agentRunningRef, promptRunIdRef, setCompaction, setContextUsage, setExtensionStatuses, setExtensionWidgets, setIsCompacting, setQueuedMessages, setSubagents, setSystemPrompt, todoSeqRef]);
+  }, [applyTodoSnapshot, finishPromptWithoutStream, agentRunningRef, promptRunIdRef, setCompaction, setContextUsage, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setIsCompacting, setQueuedMessages, setSubagents, setSystemPrompt, todoSeqRef]);
   /**
    * 이 화면 밖에서 이미 시작된 run에 다시 붙는다. 업데이트 자동 Wake처럼 서버만 아는 run은
    * 유휴 화면에 아무 신호도 주지 않는다 — 초기 snapshot은 한 번뿐이고 주 스트림은 화면이

@@ -49,6 +49,10 @@ export default function superPersistent(pi: ExtensionAPI): void {
     if (ctx.model?.provider !== "openai-codex" || ctx.model.id !== astra || ctx.model.api !== "openai-codex-responses" ||
         !record(payload) || payload.model !== astra || !Array.isArray(payload.input) || !Array.isArray(payload.tools) ||
         "truncation" in payload || "conversation" in payload) return stop("Codex의 GPT-6.3 Astra 요청에서만 지원합니다.");
+    // The Codex endpoint rejected a manually injected Responses API clock.
+    if (!payload.tools.some(tool => record(tool) && tool.type === "clock")) {
+      return stop("현재 Codex 연결에는 지속 추론에 필요한 clock 도구가 없습니다.");
+    }
     // Never silently start a fresh 24h window after a transport reset or compaction.
     if (sent && !payload.previous_response_id && !payload.input.some(item =>
       record(item) && item.type === "reasoning_deadline" && typeof item.deadline === "string" && Date.parse(item.deadline) > Date.now())) {
@@ -58,8 +62,7 @@ export default function superPersistent(pi: ExtensionAPI): void {
     delete reasoning.effort;
     const experimental = record(reasoning.experimental) ? reasoning.experimental : {};
     reasoning.experimental = { ...experimental, persistent: { deadline: "24h" } };
-    const tools = payload.tools.some(tool => record(tool) && tool.type === "clock") ? payload.tools : [...payload.tools, { type: "clock" }];
     sent = true;
-    return { ...payload, reasoning, tools };
+    return { ...payload, reasoning };
   });
 }

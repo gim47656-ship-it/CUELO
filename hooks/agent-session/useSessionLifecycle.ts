@@ -16,7 +16,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     session, onBranchDataChange, onSystemPromptChange, seededData, data, activeLeafId, dispatch,
     setAgentRunning, setBashRunning, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     setContextUsage, systemPrompt, setSystemPrompt, setIsCompacting, setCompaction, setRunStateKnown,
-    setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef, setExtensionStatuses,
+    setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
     setExtensionWidgets, setQueuedMessages, setSubagents, sessionIdRef, localCommandOutputsRef,
     agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, bashRunningRef,
     bashRecoveryIdRef, setGoalStatus, liveThinkingSessionRef, loadSession, loadTools, clearExtensionDialog,
@@ -75,7 +75,6 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
             setEffectiveThinkingLevel(state.thinkingLevel);
           }
           if (state.thinkingCeiling !== undefined) setThinkingCeiling((state.thinkingCeiling ?? null) as ThinkingCeiling | null);
-          if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
           if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
           if (state.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(state.queuedMessages));
           if (state.subagents !== undefined) setSubagents((current) => mergeSubagentSnapshots(current, state.subagents ?? []));

@@ -1939,7 +1939,7 @@ test("실행 중 세션의 실제 추론 강도는 transcript 재읽기나 기�
     if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+)$/.test(url)) {
       // 요청 시점의 스냅샷을 잡고, gate가 있으면 응답만 늦춘다.
       const body = server.running
-        ? { running: true, state: { isStreaming: true, isPromptRunning: true, isBashRunning: false, isCompacting: false, isHandoffRunning: false, ...server.live } }
+        ? { running: true, state: { isStreaming: true, isPromptRunning: true, isBashRunning: false, isCompacting: false, isHandoffRunning: false, extensionStatuses: [], ...server.live } }
         : { running: false };
       await server.gate;
       return json(body);
@@ -2003,6 +2003,15 @@ test("실행 중 세션의 실제 추론 강도는 transcript 재읽기나 기�
   await settle();
   assert.equal(hook.thinkingLevel, "low", "수동 선택도 재읽기에 덮이지 않는다");
 
+  const pending = deferred(); server.gate = pending.promise;
+  events.onmessage({ data: JSON.stringify({ type: "agent_end" }) });
+  await settle();
+  events.onmessage({ data: JSON.stringify({ type: "extension_ui_request", method: "setStatus", statusKey: "cuelo:prompt-suggestion", statusText: "다음 단계 진행" }) });
+  await settle();
+  assert.equal(hook.extensionStatuses[0]?.text, "다음 단계 진행");
+  server.gate = undefined; pending.resolve();
+  await settle();
+  assert.equal(hook.extensionStatuses[0]?.text, "다음 단계 진행", "늦은 조회 응답이 제안을 지우지 않는다");
   // 4) 실행이 끝난 세션(live 없음)은 기존대로 파일 context가 정본이다.
   server.running = false;
   await hook.refreshLiveTranscript("think-1");
