@@ -20,7 +20,10 @@ Makers return concise results, evidence and artifact paths. Judge those without 
 type Level = "off" | "small" | "strict";
 const FINISH = "Reuse passing checks on unchanged inputs. Fill evidence gaps for each user requirement and required gate, then stop. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
-const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself. Before delegating, use rule://subagent for eligibility, profiles and independent verification. Run cross_review when required. " + FINISH;
+const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself. A localized fix and its regression check are one unit of work. Batch relevant reads, then make the smallest complete change. Avoid process commentary.
+Favor simple, readable code and compact checks at the changed boundary. Reuse a focused reproduction with real dependencies as the regression test. Don't duplicate coverage in another script or service. For larger changes, share validation logic across entry points and check edge cases together.
+Consult rule://subagent before delegation. When independent verification is required, launch it as soon as its implementation snapshot is fixed. Overlap it with writing and running your own checks on separate paths. Assign a concrete risk not already covered; ask for the smallest decisive probe and a brief result. Incorporate findings before required cross_review; don't reopen an unchanged PASS.
+${FINISH}`;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };
