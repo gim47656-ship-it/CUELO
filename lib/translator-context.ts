@@ -40,6 +40,8 @@ export interface InterpreterProfile {
 export interface InterpreterLine {
   role: "user" | "assistant";
   text: string;
+  /** Only paired voice input can identify the speaker independently of the script. */
+  side?: "me" | "them";
 }
 
 export interface InterpreterContext {

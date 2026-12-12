@@ -43,9 +43,10 @@ function ReadingLine({ line, className, only, priority, renderText, load }: {
   </>;
 }
 
-export function ConversationBubble({ turn, latest, visible, speech, onShow, onCorrect, renderText, children }: {
+export function ConversationBubble({ turn, latest, visible, speech, onShow, onCorrect, onRetry, translating, renderText, children }: {
   turn: ConversationTurn; latest: boolean; visible: boolean; speech: Speech; onShow: (card: ShowCardContent) => void;
-  onCorrect?: () => void; renderText: (text: string) => ReactNode; children?: ReactNode;
+  onCorrect?: () => void; onRetry?: () => void; translating?: boolean;
+  renderText: (text: string) => ReactNode; children?: ReactNode;
 }) {
   const { tt, locale } = useTranslatorText();
   const voiceCopy = VOICE_COPY[locale === "ko" ? "ko" : "en"];
@@ -56,14 +57,19 @@ export function ConversationBubble({ turn, latest, visible, speech, onShow, onCo
   const speaking = speech.speakingKey === turn.key;
   const failed = speech.failedKey === turn.key;
   const showAction = latest || !!onCorrect;
-  return <article className="translator-entry" data-side={turn.side} data-latest={latest ? "true" : undefined} data-speaker-start={turn.speakerStart ? "true" : undefined} aria-busy={turn.pending || undefined}>
+  const delayed = turn.voiceLines.some(({ segment }) => segment.recognitionDelayed);
+  const delayNotice = delayed ? <p className="translator-pending" role="status">{voiceCopy.recognitionDelayed}</p> : null;
+  if (delayed && !content?.text.trim()) return delayNotice;
+  return <article className="translator-entry" data-side={turn.side} data-latest={latest ? "true" : undefined} data-speaker-start={turn.speakerStart ? "true" : undefined} aria-busy={turn.pending || translating || undefined}>
     {turn.speakerStart ? <span className="translator-speaker">{tt(turn.side === "me" ? "translator.me" : "translator.them")}</span> : null}
     <button type="button" className="translator-bubble" title={onCorrect ? voiceCopy.correctSpeaker : tt("translator.cardTitle")} onClick={() => { if (onCorrect) onCorrect(); else if (card) onShow(card); }}>
       <span className="sr-only">{onCorrect ? voiceCopy.correctSpeaker : tt("translator.cardTitle")}</span>
       {turn.translations.map((line) => <ReadingLine key={line.key} line={line} className="translator-translation" priority="background" renderText={renderText} load={visible} />)}
       {turn.originals.map((line) => <ReadingLine key={line.key} line={line} className="translator-original" only={!turn.translations.length} priority="later" renderText={renderText} load={visible} />)}
     </button>
-    {onCorrect && turn.voiceLines.some((line) => line.segment.translationError) ? <button type="button" className="translator-voice-retry" onClick={onCorrect}>{voiceCopy.translationFailed}</button> : null}
+    {delayNotice}
+    {onRetry ? <button type="button" className="translator-voice-retry" onClick={onRetry}>{voiceCopy.translationFailed}</button> : null}
+    {translating && !translation ? <p className="translator-pending" role="status">{tt("translator.translationPending")}</p> : null}
     {children}
     {translation && card && (showAction || translation.final) ? <div className="translator-bubble-controls">
       <div className="translator-bubble-actions">

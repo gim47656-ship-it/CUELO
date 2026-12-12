@@ -32,6 +32,8 @@ export interface TranscriptSegment {
   language?: TranslatorLanguage;
   utterance?: string;
   translationError?: boolean;
+  recognitionDelayed?: boolean;
+  translationPending?: boolean;
 }
 
 export interface TranscriptUpdate {

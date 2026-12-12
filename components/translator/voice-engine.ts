@@ -11,6 +11,7 @@ export interface VoiceEngineOptions {
   mine: TranslatorLanguage; theirs: TranslatorLanguage; profile: InterpreterProfile;
   onUpdate(item: VoiceUtterance): void;
   onState(state: "connecting" | "live" | "working" | "idle" | "error", failure?: string): void;
+  onReconnecting(active: boolean): void;
   onModels(state: "loading" | "ready" | "failed", percent: number): void;
   onEnrollment(side: SpeakerSide | null, seconds: number, failed?: boolean): void;
   onOverlap(): void;
@@ -33,6 +34,8 @@ function resample16(samples: Int16Array): Float32Array {
 /** Correction re-enrollment reads at most 3 s of the corrected turn; only recent turns stay correctable. */
 const CORRECTION_AUDIO_SAMPLES = AUDIO_RATE * 3;
 const CORRECTION_TURNS = 20;
+const RETRY_DELAYS = [500, 1500, 3000];
+const FINAL_TIMEOUT = 15000;
 /** Owns one microphone, transcription socket and local workers; no work session is created. */
 export class VoiceEngine {
   readonly session: VoiceInterpreterSession;
@@ -43,8 +46,15 @@ export class VoiceEngine {
   private context?: AudioContext;
   private node?: AudioWorkletNode;
   private source?: MediaStreamAudioSourceNode;
-  private abort = new AbortController();
-  private disposed = false;
+  private playback = new AbortController();
+  private transport?: AbortController;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private attempts = 0;
+  private liveSince?: number;
+  private hasBeenLive = false;
+  private drainFailure?: string;
+  private muted = false;
+  disposed = false;
   private stopping = false;
   private speakerReady = false;
   private workerBusy = false;
@@ -61,16 +71,15 @@ export class VoiceEngine {
   private enrollmentFailed = false;
   private audio = new Map<number, { chunks: Int16Array[]; size: number }>();
   private playbackQueue = Promise.resolve();
-  private pendingFinals = new Set<number>();
-  private finalWaiters: (() => void)[] = [];
+  private pendingFinals = new Map<number, ReturnType<typeof setTimeout>>();
+  private finishDrain?: () => void;
   private guardTimer?: number;
-  private stopFailure?: string;
   constructor(private options: VoiceEngineOptions) {
     this.session = new VoiceInterpreterSession({ ...options,
       translate: async ({ text, source, previous, signal, onDelta }) => {
         const response = await fetch("/api/live/interpret/text", { method: "POST", headers: { "Content-Type": "application/json" }, signal,
           body: JSON.stringify({ mine: options.mine.code, theirs: options.theirs.code, source, text, mode: "voice", profile: options.profile,
-            history: previous.map((part) => ({ role: "user", text: part })) }),
+            history: previous }),
         });
         if (!response.ok || !response.body) throw new Error(response.status === 401 ? "auth" : "upstream");
         let partial = "";
@@ -85,18 +94,23 @@ export class VoiceEngine {
         const text = item.translation;
         if (!text || item.translationError || !options.playback().enabled) return;
         const language = item.side === "me" ? options.theirs : options.mine;
+        const { signal } = this.playback;
         this.playbackQueue = this.playbackQueue.then(async () => {
-          if (this.disposed || !options.playback().enabled || !this.context) return;
+          if (signal.aborted || !options.playback().enabled || !this.context) return;
           let guarded = false;
           try {
-            await readAloud(text, language, this.abort.signal, () => this.context!, () => {
+            await readAloud(text, language, signal, () => this.context!, () => {
               clearTimeout(this.guardTimer);
               guarded = options.playback().echoGuard;
+              this.muted = guarded;
               this.node?.port.postMessage({ muted: guarded });
             }, options.playback().natural);
           } catch { /* Keep the translation readable and allow the next utterance to play. */ }
           finally {
-            if (guarded && !this.disposed) this.guardTimer = window.setTimeout(() => this.node?.port.postMessage({ muted: false }), 250);
+            if (guarded && !signal.aborted) this.guardTimer = window.setTimeout(() => {
+              this.muted = false;
+              this.node?.port.postMessage({ muted: false });
+            }, 250);
           }
         });
       },
@@ -112,8 +126,13 @@ export class VoiceEngine {
         if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "input_audio_buffer.append", audio: pcmBase64(samples) }));
       },
       commit: (turn) => {
-        this.session.commit(turn); this.pendingFinals.add(turn.id);
-        if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+        this.session.commit(turn);
+        if (this.socket?.readyState !== WebSocket.OPEN || this.session.utterances.get(turn.id)?.closed) return;
+        this.pendingFinals.set(turn.id, setTimeout(() => {
+          this.retireFinal(turn.id);
+          if (!this.stopping) this.session.expireRecognition(turn.id);
+        }, FINAL_TIMEOUT));
+        this.socket.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
       },
     });
   }
@@ -141,61 +160,142 @@ export class VoiceEngine {
       });
       const [stream] = await Promise.all([media, resume]);
       if (this.stopping || this.disposed) return;
-      // A permission dialog may stay open for minutes; mint the 60-second secret only afterwards.
-      const response = await fetch("/api/live/transcribe-secret", { method: "POST", headers: { "Content-Type": "application/json" }, signal: this.abort.signal,
-        body: JSON.stringify({ mine: this.options.mine.code, theirs: this.options.theirs.code }) });
-      if (this.stopping || this.disposed) return;
-      if (!response.ok) throw new Error(response.status === 401 ? "auth" : "upstream");
-      const { secret } = await response.json();
-      if (this.stopping || this.disposed) return;
-      await this.connect(secret);
-      await resume;
-      await context.audioWorklet.addModule("/interpreter-draft/capture.js");
-      if (this.stopping) return;
-      if (this.disposed) return;
-      this.node = new AudioWorkletNode(context, "interpreter-draft-capture", { numberOfOutputs: 0, processorOptions: { chunkSamples: 2400 } });
-      this.node.port.onmessage = ({ data }) => this.capture(new Int16Array(data));
-      this.source = context.createMediaStreamSource(stream);
-      this.source.connect(this.node);
-      this.options.onState("live");
+      for (const track of stream.getTracks()) {
+        track.onended = () => { if (!this.stopping && !this.disposed) void this.stop("mic-unavailable"); };
+      }
+      await this.connect();
     } catch (error) {
       if (this.disposed || this.stopping) return;
-      const failure = error instanceof Error && ["auth", "mic-denied", "mic-unavailable"].includes(error.message) ? error.message : "upstream";
-      this.options.onState("error", failure);
-      this.dispose();
+      this.connectionFailed(error);
     }
   }
-  private async connect(secret: string) {
+  private retireFinal(id: number) {
+    clearTimeout(this.pendingFinals.get(id));
+    this.pendingFinals.delete(id);
+    if (!this.pendingFinals.size) this.finishDrain?.();
+  }
+  private detach() {
+    clearTimeout(this.retryTimer);
+    this.transport?.abort();
+    this.transport = undefined;
+    const socket = this.socket;
+    this.socket = undefined;
+    socket?.close(1000);
+    this.source?.disconnect();
+    this.source = undefined;
+    if (this.node) {
+      this.node.port.onmessage = null;
+      this.node.disconnect();
+      this.node = undefined;
+    }
+    for (const id of this.pendingFinals.keys()) this.retireFinal(id);
+    this.finishDrain?.();
+  }
+  private resetCapture() {
+    this.turns.discard();
+    this.identityEpoch++;
+    this.lastAnalysis = undefined;
+    this.analysisRing.fill(0);
+    this.analysisSize = 0;
+    this.nextAnalysis = this.turns.now + 1000;
+  }
+  private connectionFailed(error: unknown) {
+    if (this.disposed || this.stopping) return;
+    const reason = error instanceof Error ? error.message : "";
+    if (reason === "network" && this.stream) {
+      this.reconnect(false);
+      return;
+    }
+    void this.stop(["auth", "mic-denied", "mic-unavailable"].includes(reason) ? reason : "upstream");
+  }
+  private reconnect(clearing: boolean) {
+    if (this.liveSince !== undefined && performance.now() - this.liveSince >= 30000) this.attempts = 0;
+    this.liveSince = undefined;
+    this.detach();
+    if (!clearing) {
+      this.resetCapture();
+      this.session.resetTransport();
+    }
+    if (this.attempts >= RETRY_DELAYS.length && !clearing) { void this.stop("upstream"); return; }
+    this.options.onReconnecting(true);
+    this.retryTimer = setTimeout(() => {
+      void this.connect().catch((error) => this.connectionFailed(error));
+    }, clearing ? 0 : RETRY_DELAYS[this.attempts++]);
+  }
+  private async connect() {
+    const context = this.context!, stream = this.stream!;
+    const micEnded = () => stream.getTracks().some((track) => track.readyState === "ended");
+    if (micEnded()) throw new Error("mic-unavailable");
+    // Mint only after permission; the secret expires in 60 seconds.
+    const attempt = this.transport = new AbortController();
+    const timeout = setTimeout(() => attempt.abort(), 15000);
+    attempt.signal.onabort = () => clearTimeout(timeout);
+    let secret: string;
+    try {
+      const response = await fetch("/api/live/transcribe-secret", { method: "POST", headers: { "Content-Type": "application/json" }, signal: attempt.signal,
+        body: JSON.stringify({ mine: this.options.mine.code, theirs: this.options.theirs.code }) });
+      if (!response.ok) {
+        if ([401, 403].includes(response.status)) throw new Error("auth");
+        throw new Error(response.status >= 500 || response.status === 408 ? "network" : "upstream");
+      }
+      ({ secret } = await response.json());
+    } catch (error) {
+      if (this.transport !== attempt) return;
+      if (attempt.signal.aborted || error instanceof TypeError) throw new Error("network");
+      throw error;
+    } finally { clearTimeout(timeout); }
+    if (this.transport !== attempt) return;
+    if (attempt.signal.aborted) throw new Error("network");
+    if (!secret) throw new Error("upstream");
     const ready = Promise.withResolvers<void>();
     const socket = new WebSocket("wss://api.openai.com/v1/realtime?intent=transcription", ["realtime", `openai-insecure-api-key.${secret}`]);
     this.socket = socket;
-    const timeout = setTimeout(() => ready.reject(new Error("upstream")), 15000);
+    const handshake = setTimeout(() => ready.reject(new Error("network")), 15000);
+    attempt.signal.onabort = () => { clearTimeout(handshake); ready.resolve(); };
+    const lost = (reason: string) => {
+      if (socket !== this.socket) return;
+      if (this.stopping) {
+        this.drainFailure = reason === "auth" ? "auth" : "upstream";
+        this.finishDrain?.();
+        return;
+      }
+      this.connectionFailed(new Error(reason));
+    };
     socket.onmessage = ({ data }) => {
-      const event = JSON.parse(String(data));
+      if (socket !== this.socket) return;
+      let event;
+      try { event = JSON.parse(String(data)); } catch { lost("upstream"); return; }
+      if (typeof event?.type !== "string") { lost("upstream"); return; }
       if (event.type === "session.created" || event.type === "session.updated") ready.resolve();
       else if (event.type === "input_audio_buffer.committed") this.session.committed(event.item_id);
       else if (event.type === "conversation.item.input_audio_transcription.delta") this.session.transcript(event.item_id, event.delta ?? "", false);
       else if (event.type === "conversation.item.input_audio_transcription.completed" || event.type === "conversation.item.input_audio_transcription.failed") {
         // A failed item closes with its partial source; only that utterance ends, not the session.
         const item = event.type.endsWith(".failed") ? this.session.failed(event.item_id) : this.session.transcript(event.item_id, event.transcript ?? "", true);
-        if (item) {
-          this.pendingFinals.delete(item.id);
-        }
-        if (!this.pendingFinals.size) for (const resolve of this.finalWaiters.splice(0)) resolve();
+        if (item) this.retireFinal(item.id);
       } else if (event.type === "error") {
-        ready.reject(new Error("upstream"));
-        this.stopFailure = "upstream";
-        for (const resolve of this.finalWaiters.splice(0)) resolve();
-        if (!this.disposed) void this.stop("upstream");
+        const code = event.error?.code ?? event.error?.type;
+        lost(/auth|api_key|permission/.test(code) ? "auth" : /server_error|session_expired/.test(code) ? "network" : "upstream");
       }
     };
-    socket.onerror = () => { ready.reject(new Error("upstream")); this.stopFailure = "upstream"; for (const resolve of this.finalWaiters.splice(0)) resolve(); if (!this.disposed) void this.stop("upstream"); };
-    socket.onclose = () => {
-      ready.reject(new Error("upstream"));
-      for (const resolve of this.finalWaiters.splice(0)) resolve();
-      if (!this.disposed && !this.stopping) void this.stop("upstream");
-    };
-    try { await ready.promise; } finally { clearTimeout(timeout); }
+    socket.onerror = () => lost("network");
+    socket.onclose = ({ code }) => lost([4001, 4003, 4401, 4403].includes(code) ? "auth" : code === 1008 ? "upstream" : "network");
+    try { await ready.promise; } finally { clearTimeout(handshake); }
+    if (socket !== this.socket || this.stopping) return;
+    await context.audioWorklet.addModule("/interpreter-draft/capture.js").catch((error) => {
+      if (socket === this.socket) throw error;
+    });
+    if (socket !== this.socket || this.stopping) return;
+    if (micEnded()) throw new Error("mic-unavailable");
+    const node = this.node = new AudioWorkletNode(context, "interpreter-draft-capture", { numberOfOutputs: 0, processorOptions: { chunkSamples: 2400 } });
+    node.port.onmessage = ({ data }) => { if (node === this.node) this.capture(new Int16Array(data)); };
+    if (this.muted) node.port.postMessage({ muted: true });
+    this.source = context.createMediaStreamSource(stream);
+    this.source.connect(node);
+    this.liveSince = performance.now();
+    this.hasBeenLive = true;
+    this.options.onReconnecting(false);
+    this.options.onState("live");
   }
   private capture(samples: Int16Array) {
     if (this.disposed || this.stopping || this.socket?.readyState !== WebSocket.OPEN) return;
@@ -292,42 +392,66 @@ export class VoiceEngine {
     this.identityEpoch++; this.turns.correct(id, side); this.lastAnalysis = undefined;
     this.session.correct(id, side); this.enrollAudio(id, side);
   }
+  retryTranslation(id: number) {
+    this.session.retryTranslation(id);
+  }
+  clear() {
+    if (this.disposed) return;
+    this.playback.abort();
+    this.playback = new AbortController();
+    this.playbackQueue = Promise.resolve();
+    clearTimeout(this.guardTimer);
+    this.muted = false;
+    this.resetCapture();
+    this.audio.clear();
+    this.enrollmentAudio = [];
+    this.enrollmentSize = 0;
+    if (this.enrollment && !this.stopping) this.options.onEnrollment(this.enrollment, 0, this.enrollmentFailed);
+    this.session.clear();
+    if (this.stopping) this.detach();
+    else if (this.node) this.reconnect(true);
+  }
   async stop(failure?: string) {
     if (this.disposed || this.stopping) return;
     this.stopping = true;
-    this.stopFailure ??= failure;
-    if (!this.socket) { this.dispose(); this.options.onState(failure ? "error" : "idle", failure); return; }
+    this.options.onReconnecting(false);
+    // During reconnect the node is gone, but the session may still own translations and playback.
+    if (!this.hasBeenLive) {
+      this.dispose();
+      this.options.onEnrollment(null, 0);
+      this.options.onState(failure ? "error" : "idle", failure);
+      return;
+    }
     this.stream?.getTracks().forEach((track) => track.stop());
     this.source?.disconnect(); this.node?.disconnect();
     this.turns.finish();
     this.options.onEnrollment(null, 0);
     this.options.onState(failure ? "error" : "working", failure);
     if (this.pendingFinals.size && !failure) {
-      const done = Promise.withResolvers<void>(); this.finalWaiters.push(done.resolve);
-      const timeout = setTimeout(done.resolve, 15000);
-      await done.promise; clearTimeout(timeout);
+      const done = Promise.withResolvers<void>();
+      this.finishDrain = done.resolve;
+      await done.promise;
+      this.finishDrain = undefined;
     }
     if (this.disposed) return;
-    if (this.socket) this.socket.onmessage = null;
+    this.detach();
     this.session.completeInput();
     await this.session.whenIdle();
     if (this.disposed) return;
-    this.stream?.getTracks().forEach((track) => track.stop());
-    this.source?.disconnect(); this.node?.disconnect();
+    this.worker?.terminate();
     void this.playbackQueue.then(() => { if (!this.disposed) void this.context?.close().catch(() => {}); });
-    this.socket?.close(1000); this.worker?.terminate(); clearTimeout(this.guardTimer);
+    clearTimeout(this.guardTimer);
     this.audio.clear(); this.enrollmentAudio = []; this.analysisRing.fill(0);
-    this.options.onState(this.stopFailure ? "error" : "idle", this.stopFailure);
+    const reason = failure ?? this.drainFailure;
+    this.options.onState(reason ? "error" : "idle", reason);
   }
   dispose() {
     if (this.disposed) return;
-    this.disposed = true; this.abort.abort(); this.session.close();
+    this.disposed = true; this.playback.abort(); this.session.close();
     this.stream?.getTracks().forEach((track) => track.stop());
-    this.source?.disconnect(); this.node?.disconnect();
+    this.detach();
     void this.context?.close().catch(() => {});
-    if (this.socket) this.socket.onmessage = null;
-    this.socket?.close(1000); this.worker?.terminate(); clearTimeout(this.guardTimer);
+    this.worker?.terminate(); clearTimeout(this.guardTimer);
     this.audio.clear(); this.enrollmentAudio = []; this.analysisRing.fill(0);
-    for (const resolve of this.finalWaiters.splice(0)) resolve();
   }
 }

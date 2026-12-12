@@ -12,10 +12,12 @@ export function upsertVoiceUtterance(log: TranscriptLog, utterance: VoiceUtteran
   let nextId = log.nextId;
   const update = (role: "user" | "assistant", text: string, final: boolean, language: TranslatorLanguage | undefined) => {
     const index = segments.findIndex((segment) => segment.utterance === key && segment.role === role);
-    if (!text.trim() && index === -1) return;
+    const delayed = role === "user" && utterance.recognitionDelayed;
+    if (!text.trim() && index === -1 && !delayed) return;
     const segment: TranscriptSegment = { id: index === -1 ? nextId++ : segments[index].id, role, text, final,
       ...pair, call: log.call, at: startedAt + utterance.startMs + (role === "assistant" ? 0.01 : 0),
-      utterance: key, side: utterance.side, language, translationError: utterance.translationError };
+      utterance: key, side: utterance.side, language, translationError: utterance.translationError,
+      recognitionDelayed: delayed, translationPending: role === "user" && !delayed && !utterance.final && !!text.trim() };
     if (index === -1) segments.push(segment); else segments[index] = segment;
   };
   update("user", utterance.text, utterance.closed, source);

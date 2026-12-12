@@ -9,7 +9,7 @@ import { AudioTurns, type AudioTurn } from "./audio-turns";
 const mine = TRANSLATOR_LANGUAGES[0], theirs = TRANSLATOR_LANGUAGES[3];
 test("R1-ANT-1 / ADV-1: noise's empty final never becomes invalid translation history", async () => {
   const session = new VoiceInterpreterSession({ mine, theirs, onUpdate() {}, onFinal() {}, translate: async (r) => {
-    parseInterpreterTextRequest({ mine: "ko", theirs: "ja", source: r.source, text: r.text, mode: "voice", history: r.previous.map((text) => ({ role: "user", text })) });
+    parseInterpreterTextRequest({ mine: "ko", theirs: "ja", source: r.source, text: r.text, mode: "voice", history: r.previous });
     return "translated";
   } });
   session.open({ id: 0, startMs: 0, endMs: 500, side: "me" }); session.transcript("0", "", true);

@@ -49,6 +49,9 @@ export class GeminiDirection {
   #provisionalOnset: number | undefined;
   #nextAudioAt: number | undefined;
   #providerComplete = false;
+  // Remember what had settled before any late text arrived. A first late chunk
+  // does not by itself turn a source-only boundary into a translated one.
+  #sealed: "source" | "translated" | undefined;
   #quiet: ReturnType<typeof setTimeout> | undefined;
   #discard = false;
   #sent = false;
@@ -72,6 +75,7 @@ export class GeminiDirection {
     const turn = this.#turn;
     clearTimeout(this.#quiet);
     if (!turn || turn.final) return;
+    this.#sealed = turn.output.trim() ? "translated" : "source";
     turn.final = true;
     if (!this.#discard) this.#publish(turn);
   }
@@ -86,6 +90,8 @@ export class GeminiDirection {
   }
 
   #begin(now: number) {
+    if (this.#sealed) this.#settle();
+    this.#sealed = undefined;
     this.#turn = { id: 0, startedAt: now, input: "", output: "", final: false };
     this.#nextOnset = undefined;
     this.#provisionalOnset = undefined;
@@ -98,7 +104,7 @@ export class GeminiDirection {
 
   sentAudio(now: number, speaking: boolean, newWindow = false) {
     this.#sent = true;
-    if (this.#turn?.final && !this.#discard) {
+    if (this.#sealed && !this.#discard) {
       // sentAudio is only called for nonzero PCM. Quiet speech can start another turn too.
       if (newWindow || this.#nextAudioAt === undefined || now - this.#nextAudioAt >= TRANSCRIPT_IDLE_MS) this.#nextOnset = undefined;
       this.#nextAudioAt = now;
@@ -136,9 +142,10 @@ export class GeminiDirection {
       // Before provider completion, retain the existing test for fresh audio. A
       // distinct window can replace its stale timestamp but cannot create a split alone.
       const hasFreshAudio = this.#nextAudioAt !== undefined || (newerWindow !== undefined && this.#providerComplete);
-      const next = turn?.final && !this.#discard && hasFreshAudio &&
+      // A provider completion or a previously translated turn can precede an output-first reply.
+      const next = turn && this.#sealed && !this.#discard && hasFreshAudio &&
         ((isSource && input?.trim()) || (translated &&
-          (this.#providerComplete || !turn.id || (turn.output.trim() && this.#nextOnset !== undefined))));
+          (this.#providerComplete || !turn.id || (this.#sealed === "translated" && this.#nextOnset !== undefined))));
       if (!turn || next) {
         this.#begin((confirmOnset ? newerWindow : undefined) ?? this.#nextOnset ?? this.#nextAudioAt
           ?? (newerWindow !== undefined ? turn?.startedAt : undefined) ?? now);
@@ -159,6 +166,9 @@ export class GeminiDirection {
           if (isSource) this.#knownInput += input;
         }
         if (output) current.output += output;
+        if (current.final && !content.turnComplete && (output?.trim() || (current.output && /[\p{L}\p{N}]/u.test(input ?? "")))) {
+          current.final = false;
+        }
         this.#touch();
         if ((this.#confirmed || current.final) && (input?.trim() || output?.trim())) this.#publish(current);
         if (voice && !content.interrupted) for (const pcm of audio) this.play(pcm);
@@ -172,8 +182,7 @@ export class GeminiDirection {
   }
 
   seal() {
-    // Only close a visible translation when the sibling claims a new turn. Keep this socket's
-    // turn for any late deltas; its ID and final flag must survive the switch.
+    // Late deltas keep their ID without claiming the next acoustic window.
     if (this.#confirmed) this.#settle();
   }
 
@@ -182,6 +191,7 @@ export class GeminiDirection {
     const turn = this.#turn;
     if (publish && !this.#discard && turn && !turn.final) this.#publish({ ...turn, final: true });
     this.#turn = undefined;
+    this.#sealed = undefined;
     this.#nextOnset = undefined;
     this.#provisionalOnset = undefined;
     this.#nextAudioAt = undefined;

@@ -89,3 +89,10 @@ test("R4-ANT-2: single-profile score crossing rewinds the boundary in both direc
   expect(speakerBoundary({ endMs: 3000, matches: [{ side: "me", score: .8 }] }, { endMs: 3250, matches: [{ side: "me", score: .1 }] }, "me", "them")).toBe(2625);
   expect(speakerBoundary({ endMs: 3000, matches: [{ side: "me", score: .1 }] }, { endMs: 3250, matches: [{ side: "me", score: .8 }] }, "them", "me")).toBe(2625);
 });
+test("discard drops buffered speech without reusing ids or committing an old turn", () => {
+  const { turns, sent, committed } = capture(SPEAKER_BUFFER_MS);
+  turns.push(voiced(), "me"); turns.discard();
+  turns.push(voiced()); turns.finish();
+  expect(sent).toEqual([{ id: 1, samples: 2400 }]);
+  expect(committed).toEqual([{ id: 1, startMs: 100, endMs: 200, side: undefined }]);
+});

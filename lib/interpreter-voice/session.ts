@@ -1,5 +1,6 @@
 import { languageSide, type SpeakerSide } from "./speakers";
 import type { TranslatorLanguage } from "../translator-languages";
+import { INTERPRETER_TEXT_MAX_CHARS } from "../translator-context";
 export interface VoiceUtterance {
   id: number;
   text: string;
@@ -10,9 +11,11 @@ export interface VoiceUtterance {
   translation: string;
   final: boolean;
   translationError?: boolean;
+  recognitionDelayed?: boolean;
 }
 export interface DirectedTranslation {
-  text: string; source: string; target: string; previous: string[]; signal: AbortSignal;
+  text: string; source: string; target: string; signal: AbortSignal;
+  previous: { role: "user"; text: string; side: SpeakerSide }[];
   onDelta(text: string): void;
 }
 export type FinalTranslator = (request: DirectedTranslation) => Promise<string>;
@@ -26,28 +29,41 @@ export class OrderedOutput<T> {
     return result;
   }
 }
-interface Job { item: VoiceUtterance; revision: number; sequence: number; abort: AbortController }
+interface Job {
+  item: VoiceUtterance;
+  revision: number;
+  sequence?: number;
+  abort: AbortController;
+  timer?: ReturnType<typeof setTimeout>;
+}
+interface Result { job: Job; text: string }
 /** Source is immediate; completed translations and playback release in audio order, not network order. */
 export class VoiceInterpreterSession {
   readonly utterances = new Map<number, VoiceUtterance>();
   // Server items bind in capture order, even when their transcripts finish out of order.
   private readonly captureOrder: number[] = [];
+  private unbound: number[] = [];
   private serverItems = new Map<string, number>();
+  private retiredIds = new Set<string>();
+  private requireCommit = false;
   private revisions = new Map<number, number>();
   private manualSides = new Map<number, SpeakerSide>();
   private jobs: Job[] = [];
   private active = new Set<Job>();
-  private output = new OrderedOutput<{ job: Job; text?: string; error?: boolean }>();
+  private output = new OrderedOutput<Result | null>();
   private sequence = 0;
   private reservations = new Map<number, number>();
   private stopped = false;
   private idleResolvers: (() => void)[] = [];
   constructor(private options: {
     mine: TranslatorLanguage; theirs: TranslatorLanguage; translate: FinalTranslator;
+    translationTimeoutMs?: number;
     onUpdate(item: VoiceUtterance): void; onFinal(item: VoiceUtterance): void;
   }) {}
   open(turn: { id: number; startMs: number; endMs: number; side?: SpeakerSide }) {
-    if (!this.utterances.has(turn.id)) this.captureOrder.push(turn.id);
+    if (this.stopped || this.utterances.has(turn.id)) return;
+    this.captureOrder.push(turn.id);
+    this.unbound.push(turn.id);
     this.utterances.set(turn.id, { ...turn, text: "", closed: false, translation: "", final: false });
     this.reservations.set(turn.id, this.sequence++);
   }
@@ -63,22 +79,42 @@ export class VoiceInterpreterSession {
     const corrected = this.manualSides.get(turn.id);
     if (corrected) item.side = corrected;
   }
-  private bind(serverId: string): VoiceUtterance | undefined {
+  private bind(serverId: string, committed = false): VoiceUtterance | undefined {
+    if (this.stopped) return;
     let id = this.serverItems.get(serverId);
     if (id === undefined) {
-      id = this.captureOrder[this.serverItems.size];
-      if (id !== undefined) this.serverItems.set(serverId, id);
+      if (!committed && (this.requireCommit || this.retiredIds.has(serverId))) return;
+      id = this.unbound.shift();
+      if (id === undefined) return;
+      this.serverItems.set(serverId, id);
     }
-    return id === undefined ? undefined : this.utterances.get(id);
+    return this.utterances.get(id);
   }
-  committed(serverId: string) { this.bind(serverId); }
+  committed(serverId: string) { this.bind(serverId, true); }
+  expireRecognition(id: number) {
+    const item = this.utterances.get(id);
+    const sequence = this.reservations.get(id);
+    if (!item || this.stopped || item.closed || sequence === undefined) return;
+    const index = this.unbound.indexOf(id);
+    if (index !== -1) {
+      this.unbound.splice(index, 1);
+      // Without a commit, an unknown final could belong to either side of the gap.
+      this.requireCommit = true;
+    }
+    this.reservations.delete(id);
+    item.recognitionDelayed = true;
+    this.options.onUpdate({ ...item });
+    this.release(sequence, null);
+  }
   transcript(serverId: string, text: string, final: boolean) {
     const item = this.bind(serverId);
     if (!item || this.stopped || item.closed) return;
-    item.text = final ? text : item.text + text;
+    if (!final) item.text += text;
+    else if (text.trim() || !item.recognitionDelayed) item.text = text;
     // First recognizable source locks this utterance; code switching cannot flip it later.
     item.side ??= languageSide(item.text, this.options.mine, this.options.theirs) ?? (final ? this.previousSide(item.id) : undefined);
     item.closed = final;
+    if (final && item.text.trim()) item.recognitionDelayed = false;
     this.options.onUpdate({ ...item });
     if (final) this.schedule(item);
     return item;
@@ -92,10 +128,20 @@ export class VoiceInterpreterSession {
     const item = this.utterances.get(id);
     if (!item || this.stopped) return;
     this.manualSides.set(id, side);
+    item.side = side;
+    this.retranslate(item);
+  }
+  retryTranslation(id: number) {
+    const item = this.utterances.get(id);
+    if (this.stopped || !item?.final || !item.translationError || !item.text.trim()) return;
+    this.retranslate(item);
+  }
+  private retranslate(item: VoiceUtterance) {
+    const id = item.id;
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
     for (const job of [...this.jobs, ...this.active]) if (job.item.id === id) job.abort.abort();
     if (item.closed) this.reservations.set(id, this.sequence++);
-    item.side = side; item.translation = ""; item.final = false; item.translationError = false;
+    item.translation = ""; item.final = false; item.translationError = false;
     this.options.onUpdate({ ...item });
     if (item.closed) this.schedule(item);
   }
@@ -107,7 +153,9 @@ export class VoiceInterpreterSession {
   private schedule(item: VoiceUtterance) {
     // Even ambiguous/numeric text must be interpreted; mine is the deterministic initial language rule.
     item.side ??= this.previousSide(item.id) ?? "me";
-    const job = { item: { ...item }, revision: this.revisions.get(item.id) ?? 0, sequence: this.reservations.get(item.id)!, abort: new AbortController() };
+    // An expired turn has already released its slot. Recovery is display-only.
+    const job = { item, revision: this.revisions.get(item.id) ?? 0, sequence: this.reservations.get(item.id), abort: new AbortController() };
+    this.reservations.delete(item.id);
     this.jobs.push(job); this.pump();
   }
   private previousSide(id: number) {
@@ -118,39 +166,63 @@ export class VoiceInterpreterSession {
       if (side) return side;
     }
   }
-  private previousText({ id, side }: VoiceUtterance): string[] {
-    for (let i = this.captureOrder.length - 1; i >= 0; i--) {
-      const key = this.captureOrder[i];
-      if (key >= id) continue;
-      const item = this.utterances.get(key);
-      if (item?.closed && item.side === side && item.text.trim()) return [item.text];
+  private previousText(id: number): DirectedTranslation["previous"] {
+    const previous: DirectedTranslation["previous"] = [];
+    for (let i = this.captureOrder.lastIndexOf(id) - 1; i >= 0 && previous.length < 4; i--) {
+      const item = this.utterances.get(this.captureOrder[i]);
+      if (!item?.closed || !item.side || !item.text.trim() || item.text.length > INTERPRETER_TEXT_MAX_CHARS) continue;
+      previous.push({ role: "user", text: item.text, side: item.side });
     }
-    return [];
+    return previous.reverse();
   }
-  private valid(job: Job) { return !this.stopped && !job.abort.signal.aborted && job.revision === (this.revisions.get(job.item.id) ?? 0); }
+  private valid(job: Job) {
+    return !this.stopped && this.utterances.get(job.item.id) === job.item &&
+      job.revision === (this.revisions.get(job.item.id) ?? 0);
+  }
+  private publish({ job, text }: Result) {
+    if (!this.valid(job)) return;
+    const item = job.item;
+    item.translation = text;
+    item.translationError = !!item.text.trim() && !text.trim();
+    item.final = true;
+    this.options.onUpdate({ ...item });
+    if (job.sequence !== undefined && this.valid(job)) this.options.onFinal({ ...item });
+  }
+  private release(sequence: number, result: Result | null) {
+    for (const ready of this.output.ready(sequence, result)) if (ready) this.publish(ready);
+  }
+  private finish(job: Job, text: string) {
+    if (!this.active.delete(job)) return;
+    clearTimeout(job.timer);
+    if (job.sequence === undefined) this.publish({ job, text });
+    else this.release(job.sequence, { job, text });
+    this.pump();
+    if (!this.active.size && !this.jobs.length) for (const resolve of this.idleResolvers.splice(0)) resolve();
+  }
+  private async translate(job: Job) {
+    const { item, abort } = job;
+    if (!this.valid(job) || !item.text.trim()) return "";
+    const { mine, theirs } = this.options;
+    job.timer = setTimeout(() => {
+      abort.abort();
+      this.finish(job, "");
+    }, this.options.translationTimeoutMs ?? 30000);
+    return this.options.translate({
+      text: item.text, source: item.side === "me" ? mine.code : theirs.code,
+      target: item.side === "me" ? theirs.code : mine.code,
+      previous: this.previousText(item.id), signal: abort.signal,
+      onDelta: (text) => {
+        if (!this.active.has(job) || !this.valid(job)) return;
+        item.translation = text;
+        this.options.onUpdate({ ...item });
+      },
+    });
+  }
   private pump() {
     while (!this.stopped && this.active.size < 2 && this.jobs.length) {
       const job = this.jobs.shift()!;
       this.active.add(job);
-      const source = job.item.side === "me" ? this.options.mine : this.options.theirs;
-      const target = job.item.side === "me" ? this.options.theirs : this.options.mine;
-      const previous = this.previousText(job.item);
-      const run = this.valid(job) && job.item.text.trim() ? this.options.translate({ text: job.item.text, source: source.code, target: target.code, previous, signal: job.abort.signal,
-        onDelta: (text) => { if (this.valid(job)) { const item = this.utterances.get(job.item.id)!; item.translation = text; this.options.onUpdate({ ...item }); } },
-      }).then((text) => ({ job, text }), () => ({ job, error: true as const })) : Promise.resolve({ job, text: "" });
-      void run.then((result) => {
-        for (const ready of this.output.ready(job.sequence, result)) {
-          if (!this.valid(ready.job)) continue;
-          const item = this.utterances.get(ready.job.item.id)!;
-          item.translation = "text" in ready ? ready.text ?? "" : "";
-          item.translationError = "error" in ready || (!!item.text.trim() && !item.translation.trim());
-          item.final = true;
-          this.options.onUpdate({ ...item });
-          this.options.onFinal({ ...item });
-        }
-        this.active.delete(job); this.pump();
-        if (!this.active.size && !this.jobs.length) for (const resolve of this.idleResolvers.splice(0)) resolve();
-      });
+      void this.translate(job).then((text) => this.finish(job, text), () => this.finish(job, ""));
     }
   }
   whenIdle() {
@@ -164,9 +236,43 @@ export class VoiceInterpreterSession {
     for (const item of this.utterances.values()) {
       if (item.closed) continue;
       item.closed = true;
+      if (item.text.trim()) item.recognitionDelayed = false;
       this.options.onUpdate({ ...item });
       this.schedule(item);
     }
   }
-  close() { this.stopped = true; for (const job of [...this.active, ...this.jobs]) job.abort.abort(); this.jobs = []; for (const resolve of this.idleResolvers.splice(0)) resolve(); }
+  private resetBindings() {
+    this.retiredIds = new Set(this.serverItems.keys());
+    this.serverItems.clear();
+    this.unbound.length = 0;
+    this.requireCommit = false;
+  }
+  resetTransport() {
+    this.resetBindings();
+    this.completeInput();
+  }
+  private cancelJobs() {
+    for (const job of this.active) {
+      clearTimeout(job.timer);
+      job.abort.abort();
+    }
+    this.active.clear();
+    this.jobs.length = 0;
+    this.output = new OrderedOutput();
+    for (const resolve of this.idleResolvers.splice(0)) resolve();
+  }
+  clear() {
+    this.resetBindings();
+    this.utterances.clear();
+    this.captureOrder.length = 0;
+    this.manualSides.clear();
+    this.revisions.clear();
+    this.reservations.clear();
+    this.sequence = 0;
+    this.cancelJobs();
+  }
+  close() {
+    this.stopped = true;
+    this.cancelJobs();
+  }
 }

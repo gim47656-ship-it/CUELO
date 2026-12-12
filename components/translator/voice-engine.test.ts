@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { VoiceEngine } from "./voice-engine";
 import { TRANSLATOR_LANGUAGES } from "@/lib/translator-languages";
 
@@ -8,21 +8,24 @@ function environment(media?: Promise<MediaStream>, moduleFailure?: Error) {
   const sockets: Socket[] = [], workers: LocalWorker[] = [], nodes: Node[] = [], states: { state: string; failure?: string }[] = [];
   const spoken: { text: string; lang: string; onstart?: () => void; onend?: () => void }[] = [];
   const updates: string[] = [];
+  const reconnecting: boolean[] = [], translations: { text: string; history: unknown[] }[] = [];
+  const failures = { translation: false, mint: 0 };
   const modelStates: string[] = [];
   const enrollmentStates: { side: string | null; seconds: number; failed?: boolean }[] = [];
   let requests = 0, stops = 0, cancels = 0;
-  const stream = { getTracks: () => [{ stop: () => { stops++; } }] } as unknown as MediaStream;
+  const track = { onended: null as (() => void) | null, readyState: "live", stop: () => { stops++; } };
+  const stream = { getTracks: () => [track] } as unknown as MediaStream;
   class Socket {
     static OPEN = 1;
     readyState = 0;
     onmessage: ((event: { data: string }) => void) | null = null;
     onerror: (() => void) | null = null;
-    onclose: (() => void) | null = null;
+    onclose: ((event: { code: number }) => void) | null = null;
     constructor() { sockets.push(this); }
     send() {}
     event(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
     ready() { this.readyState = 1; this.event({ type: "session.created" }); }
-    close() { this.readyState = 3; this.onclose?.(); }
+    close(code = 1006) { this.readyState = 3; this.onclose?.({ code }); }
   }
   class LocalWorker {
     onmessage: ((event: { data: object }) => void) | null = null;
@@ -48,17 +51,24 @@ function environment(media?: Promise<MediaStream>, moduleFailure?: Error) {
     navigator: { mediaDevices: { getUserMedia: () => media ?? Promise.resolve(stream) } },
     window: { setTimeout, clearTimeout, speechSynthesis: { getVoices: () => [{ lang: "ja-JP" }, { lang: "ko-KR" }], speak: (utterance: typeof spoken[number]) => spoken.push(utterance), cancel: () => { cancels++; } } },
     SpeechSynthesisUtterance: class { lang = ""; constructor(readonly text: string) {} },
-    fetch: async (url: string) => {
+    fetch: async (url: string, init: RequestInit) => {
       requests++;
+      if (url.includes("transcribe-secret") && failures.mint) return new Response(null, { status: failures.mint });
+      if (url.includes("/interpret/text")) {
+        translations.push(JSON.parse(String(init.body)));
+        if (failures.translation) return new Response(null, { status: 503 });
+      }
       return url.includes("transcribe-secret") ? Response.json({ secret: "test-secret" }) : new Response(`data: ${JSON.stringify({ type: "done", text: "translated", source: "ko", target: "ja" })}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
     },
   };
   for (const [key, value] of Object.entries(values)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   const engine = new VoiceEngine({ mine: TRANSLATOR_LANGUAGES[0], theirs: TRANSLATOR_LANGUAGES[3], profile: {},
+    onReconnecting: (active) => reconnecting.push(active),
     onUpdate: (item) => updates.push(item.text), onState: (state, failure) => states.push({ state, failure }),
     onModels: (state) => modelStates.push(state), onEnrollment: (side, seconds, failed) => enrollmentStates.push({ side, seconds, failed }), onOverlap() {}, playback: () => ({ enabled: true, echoGuard: true, natural: false }),
   });
   return { engine, sockets, workers, nodes, states, updates, spoken, stream, modelStates, enrollmentStates, requests: () => requests, stops: () => stops, cancels: () => cancels,
+    reconnecting, translations, track, failures,
     restore() { engine.dispose(); for (const [key, descriptor] of descriptors) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } },
   };
 }
@@ -267,3 +277,170 @@ test("chain2 R1-ADV-1: dispose while the secret response is read opens no transc
     expect(env.sockets).toHaveLength(0);
   } finally { env.restore(); }
 });
+
+async function withLive(run: (env: ReturnType<typeof environment>) => Promise<void>) {
+  jest.useFakeTimers();
+  const env = environment();
+  try {
+    const starting = env.engine.start(); await tick(); env.sockets[0].ready(); await starting;
+    await run(env);
+  } finally { env.restore(); jest.useRealTimers(); }
+}
+async function advance(ms: number) { jest.advanceTimersByTime(ms); await tick(); }
+const complete = (item_id: string, transcript: string) => ({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
+
+test("commit deadline releases a missing final once; late recovery does not replay", () => withLive(async (env) => {
+  const socket = env.sockets[0];
+  speech(env.nodes[0]); socket.event({ type: "input_audio_buffer.committed", item_id: "a" });
+  speech(env.nodes[0]); socket.event(complete("b", "두 번째")); await tick();
+  expect(env.spoken).toHaveLength(0);
+  await advance(15000);
+  expect(env.spoken).toHaveLength(1);
+  expect(env.engine.session.utterances.get(0)?.recognitionDelayed).toBe(true);
+  socket.event(complete("a", "첫 번째")); await tick();
+  env.spoken[0].onend?.(); await tick();
+  expect(env.engine.session.utterances.get(0)?.translation).toBe("translated");
+  expect(env.spoken).toHaveLength(1);
+  await env.engine.stop();
+  expect(env.states.at(-1)?.state).toBe("idle");
+}));
+test("retry preserves voice identity, correction enrolls and history carries both directions", () => withLive(async (env) => {
+  const socket = env.sockets[0];
+  env.engine.skipEnrollment();
+  speech(env.nodes[0]); socket.event(complete("a", "첫 번째")); await tick();
+  speech(env.nodes[0]); socket.event(complete("b", "こんにちは")); await tick();
+  env.failures.translation = true;
+  speech(env.nodes[0]); socket.event(complete("c", "세 번째")); await tick();
+  env.failures.translation = false;
+  env.engine.retryTranslation(2); await tick();
+  expect(env.engine.session.utterances.get(2)?.translation).toBe("translated");
+  expect(env.translations.at(-1)?.history).toEqual([{ role: "user", text: "첫 번째", side: "me" }, { role: "user", text: "こんにちは", side: "them" }]);
+  const enrolls = () => env.workers[0].messages.filter(m => m.type === "enroll");
+  expect(enrolls()).toHaveLength(0);
+  env.engine.correct(2, "them"); await tick();
+  expect(enrolls()).toHaveLength(1);
+}));
+test("live clear cancels playing and queued speech and fences old socket and worklet", () => withLive(async (env) => {
+  const old = env.sockets[0], worker = env.workers[0], node = env.nodes[0];
+  worker.onmessage?.({ data: { type: "speaker-ready" } });
+  speech(node); env.engine.nextEnrollment(); worker.onmessage?.({ data: { type: "enrolled", side: "me", ok: true } });
+  env.engine.skipEnrollment();
+  old.event(complete("a", "첫 번째")); await tick(); env.spoken[0].onstart?.();
+  speech(node); old.event(complete("b", "두 번째")); await tick();
+  const delayed = old.onmessage!, frame = node.port.onmessage!;
+  frame({ data: new Int16Array(2400).fill(8000).buffer });
+  env.engine.clear(); await advance(0);
+  env.sockets[1].ready(); await tick();
+  frame({ data: new Int16Array(2400).fill(8000).buffer });
+  delayed({ data: JSON.stringify(complete("old", "stale")) });
+  expect(env.engine.session.utterances.size).toBe(0);
+  expect(env.cancels()).toBe(1); expect(env.spoken).toHaveLength(1);
+  expect(env.stops()).toBe(0); expect(env.workers).toHaveLength(1);
+  expect(worker.messages.filter(m => m.type === "reset")).toHaveLength(0);
+  speech(env.nodes[1]); env.sockets[1].event(complete("new", "새 문장")); await tick();
+  expect(env.translations.at(-1)).toMatchObject({ text: "새 문장", history: [] });
+  expect(env.spoken).toHaveLength(2);
+}));
+test("reconnect keeps partial source, retires unacknowledged slots and rejects old callbacks", () => withLive(async (env) => {
+  const old = env.sockets[0], delayed = old.onmessage!;
+  speech(env.nodes[0]); old.event({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "첫 번째" });
+  speech(env.nodes[0]);
+  old.close(); expect(env.reconnecting.at(-1)).toBe(true);
+  await advance(500); env.sockets[1].ready(); await tick();
+  expect(env.reconnecting.at(-1)).toBe(false);
+  expect(env.engine.session.utterances.get(0)).toMatchObject({ text: "첫 번째", closed: true });
+  speech(env.nodes[1]); delayed({ data: JSON.stringify(complete("old", "stale")) });
+  env.sockets[1].event(complete("new", "새 문장")); await tick();
+  expect(env.engine.session.utterances.get(2)).toMatchObject({ text: "새 문장", final: true });
+  expect(env.stops()).toBe(0);
+}));
+for (const mode of ["flapping", "unavailable"]) test(`reconnect budget bounds ${mode} transports`, () => withLive(async (env) => {
+  if (mode === "unavailable") env.failures.mint = 503;
+  env.sockets[0].close();
+  for (const delay of [500, 1500, 3000]) {
+    await advance(delay);
+    if (mode === "flapping") { env.sockets.at(-1)!.ready(); await tick(); env.sockets.at(-1)!.close(); }
+  }
+  await advance(60000);
+  expect(env.requests()).toBe(4);
+  expect(env.states.at(-1)).toEqual({ state: "error", failure: "upstream" });
+  expect(env.reconnecting.at(-1)).toBe(false);
+}));
+for (const stage of ["backoff", "mint", "handshake", "dispose"]) test(`cancel during ${stage} prevents reconnect`, () => withLive(async (env) => {
+  const mint = Promise.withResolvers<Response>();
+  const signals: AbortSignal[] = [];
+  env.sockets[0].close();
+  if (stage === "mint") Object.defineProperty(globalThis, "fetch", { value: (_: string, init: RequestInit) => {
+    signals.push(init.signal!); return mint.promise;
+  } });
+  if (stage !== "backoff") await advance(500);
+  if (stage === "dispose") env.engine.dispose();
+  else await env.engine.stop();
+  if (stage === "mint") expect(signals[0].aborted).toBe(true);
+  mint.resolve(Response.json({ secret: "ignored" }));
+  const count = env.states.length;
+  env.sockets.at(-1)?.ready(); await advance(60000);
+  expect(env.states).toHaveLength(count);
+  expect(env.sockets.length).toBe(["dispose", "handshake"].includes(stage) ? 2 : 1);
+  if (stage !== "dispose") expect(env.states.at(-1)?.state).toBe("idle");
+}));
+for (const failure of ["auth", "mic-unavailable"]) test(`no reconnect loop on ${failure}`, () => withLive(async (env) => {
+  env.failures.mint = 401;
+  env.sockets[0].close();
+  if (failure === "mic-unavailable") env.track.onended?.();
+  await advance(500); await advance(30000);
+  expect(env.requests()).toBe(failure === "auth" ? 2 : 1);
+  expect(env.states.at(-1)).toEqual({ state: "error", failure });
+}));
+test("a clean stop drains its last source and still permits translation retry", () => withLive(async (env) => {
+  env.failures.translation = true;
+  speech(env.nodes[0]);
+  const stopping = env.engine.stop();
+  env.sockets[0].event(complete("a", "마지막 문장"));
+  await stopping;
+  expect(env.engine.session.utterances.get(0)?.translationError).toBe(true);
+  env.failures.translation = false;
+  env.engine.retryTranslation(0); await tick();
+  expect(env.engine.session.utterances.get(0)?.translation).toBe("translated");
+  expect(env.reconnecting).not.toContain(true);
+}));
+test("an unbound expiry cannot absorb the next acknowledged utterance", () => withLive(async (env) => {
+  speech(env.nodes[0]); await advance(15000);
+  speech(env.nodes[0]);
+  env.sockets[0].event({ type: "input_audio_buffer.committed", item_id: "next" });
+  env.sockets[0].event(complete("next", "새 문장")); await tick();
+  expect(env.engine.session.utterances.get(0)?.text).toBe("");
+  expect(env.engine.session.utterances.get(1)?.translation).toBe("translated");
+}));
+for (const exit of ["stop", "exhaustion", "mic"]) test(`${exit} during reconnect preserves accepted translations and retry`, () => withLive(async (env) => {
+  const pending = Promise.withResolvers<Response>(), original = globalThis.fetch;
+  const signals: AbortSignal[] = [];
+  Object.defineProperty(globalThis, "fetch", { value: (url: string, init: RequestInit) => {
+    if (url.includes("transcribe-secret")) return new Response(null, { status: 503 });
+    signals.push(init.signal!);
+    return pending.promise;
+  } });
+  speech(env.nodes[0]);
+  env.sockets[0].event({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "등록한 문장" });
+  env.sockets[0].close();
+  if (exit === "exhaustion") for (const ms of [500, 1500, 3000]) await advance(ms);
+  else if (exit === "mic") env.track.onended?.();
+  else void env.engine.stop();
+  expect(env.stops()).toBeGreaterThan(0);
+  expect(env.reconnecting.at(-1)).toBe(false);
+  expect(signals[0].aborted).toBe(false);
+  pending.resolve(new Response(null, { status: 503 })); await tick();
+  expect(env.engine.session.utterances.get(0)?.translationError).toBe(true);
+  Object.defineProperty(globalThis, "fetch", { value: original });
+  env.engine.retryTranslation(0); await tick();
+  expect(env.engine.session.utterances.get(0)?.translation).toBe("translated");
+  expect(env.states.at(-1)?.state).toBe(exit === "stop" ? "idle" : "error");
+}));
+test("socket error during normal stop reports upstream after draining partial text", () => withLive(async (env) => {
+  speech(env.nodes[0]);
+  env.sockets[0].event({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "마지막 문장" });
+  const stopping = env.engine.stop();
+  env.sockets[0].onerror?.(); await stopping;
+  expect(env.states.at(-1)).toEqual({ state: "error", failure: "upstream" });
+  expect(env.engine.session.utterances.get(0)?.translation).toBe("translated");
+}));

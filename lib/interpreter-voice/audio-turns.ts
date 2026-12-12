@@ -89,6 +89,13 @@ export class AudioTurns {
     this.pending = [];
     this.silence = 0;
   }
+  /** Discard unsent frames without recycling a displayed id or rewinding the capture clock. */
+  discard() {
+    this.turn = undefined;
+    this.pending = [];
+    this.silence = 0;
+    this.releaseIdentity();
+  }
   releaseIdentity() {
     this.previous = undefined;
     this.continuation = undefined;

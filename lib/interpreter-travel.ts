@@ -37,7 +37,10 @@ export function parseInterpreterTextRequest(value: unknown): InterpreterTextRequ
     for (const line of raw.history) {
       if (!line || typeof line !== "object" || (line.role !== "user" && line.role !== "assistant") || typeof line.text !== "string" || !line.text.trim() || line.text.length > (line.role === "assistant" ? INTERPRETER_TEXT_OUTPUT_MAX_CHARS : INTERPRETER_TEXT_MAX_CHARS)) return bad();
       // Encode prompt delimiters without deleting comparison or literal entity meaning.
-      history.push({ role: line.role, text: line.text.replace(/[&<>]/g, (char: string) => char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;").replace(/\s+/g, " ").trim() });
+      const side = raw.mode === "voice" && line.role === "user" ? line.side : undefined;
+      if (side !== undefined && side !== "me" && side !== "them") return bad();
+      const text = line.text.replace(/[&<>]/g, (char: string) => char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;").replace(/\s+/g, " ").trim();
+      history.push({ role: line.role, text, ...(side ? { side } : {}) });
     }
   }
   return { mine, theirs, source, target: source.code === mine.code ? theirs : mine, text: raw.text.trim(), context: { profile: parseInterpreterProfile(raw.profile), history }, ...(raw.mode === "voice" ? { mode: "voice" as const } : {}) };

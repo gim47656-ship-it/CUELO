@@ -1,5 +1,6 @@
 import type { DisplayLine } from "@/lib/translator-draft";
 import type { TranslatorLanguage } from "@/lib/translator-languages";
+import { hasNumericMismatch } from "@/lib/translator-numbers";
 import { conversationOrder, segmentLanguage, segmentSpeaker, speakerOf, type TranscriptSegment } from "./transcript-log";
 import type { TypedTurn } from "./TypedInterpreter";
 
@@ -18,6 +19,16 @@ export interface ConversationTurn {
   pending?: boolean;
   /** The first bubble after the other person spoke (or the first bubble at all): it carries the speaker label. */
   speakerStart?: boolean;
+}
+
+/** Never infer a numeric mismatch from adjacent, provisional or restored lines. */
+export function voiceNumericMismatch(turn: ConversationTurn, original: ConversationLine): boolean {
+  const source = original.segment;
+  if (!source.utterance || source.role !== "user" || !source.final || original.draft || source.restored ||
+    source.translationPending || source.recognitionDelayed || source.translationError) return false;
+  const paired = turn.voiceLines.find(({ segment, draft }) => !draft && segment.role === "assistant" && segment.final &&
+    !segment.restored && !segment.translationError && segment.call === source.call && segment.side === source.side && segment.utterance === source.utterance);
+  return !!paired && hasNumericMismatch(source.text, paired.segment.text);
 }
 
 interface FaceLine {
@@ -40,6 +51,7 @@ export function faceConversationLines(voice: readonly ConversationLine[], typed:
     if (turn.translation) result.push({ key: `typed-translation-${turn.id}`, text: turn.translation, language: turn.target, reading: turn.reading, side, draft: turn === provisional });
   };
   for (const line of voice) {
+    if (!line.segment.text.trim()) continue;
     while (next < keyboard.length && keyboard[next].at < line.segment.at) appendTyped(keyboard[next++]);
     result.push({ key: line.key, text: line.segment.text, language: lineLanguage(line), side: lineSpeaker(line) ?? "them", draft: line.draft });
   }
@@ -93,6 +105,7 @@ export function conversationTurns(lines: readonly ConversationLine[], typed: rea
       if (id) byUtterance.set(id, turn);
     }
     turn.voiceLines.push(line);
+    if (line.segment.recognitionDelayed && !line.segment.text.trim()) continue;
     const text = { key: line.key, text: line.segment.text, language: lineLanguage(line), fallbackLanguage: line.segment.theirs, final: line.segment.final && !line.draft, loadReading: true };
     (translation ? turn.translations : turn.originals).push(text);
   }
@@ -103,6 +116,11 @@ export function conversationTurns(lines: readonly ConversationLine[], typed: rea
       voiceLines: [], pending: turn === provisional });
   }
   turns.sort((a, b) => a.at - b.at);
-  turns.forEach((turn, index) => { turn.speakerStart = index === 0 || turns[index - 1].side !== turn.side; });
+  let lastSpeaker: ConversationTurn["side"] | undefined;
+  for (const turn of turns) {
+    if (!turn.originals.length && !turn.translations.length) continue;
+    turn.speakerStart = lastSpeaker !== turn.side;
+    lastSpeaker = turn.side;
+  }
   return turns;
 }

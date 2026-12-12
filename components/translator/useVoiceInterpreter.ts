@@ -11,6 +11,7 @@ export function useVoiceInterpreter(options: { onUtterance(item: VoiceUtterance,
   const latest = useRef(options); latest.current = options;
   const engine = useRef<VoiceEngine | null>(null);
   const [state, setState] = useState<LiveState>("idle");
+  const [reconnecting, setReconnecting] = useState(false);
   const [connectionId, setConnectionId] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
   const [supported, setSupported] = useState<boolean | null>(null);
@@ -23,9 +24,15 @@ export function useVoiceInterpreter(options: { onUtterance(item: VoiceUtterance,
     engine.current?.dispose(); window.clearTimeout(overlapTimer.current); setOverlap(false); setFailure(null);
     const connection = crypto.randomUUID(), startedAt = Date.now();
     setConnectionId(connection);
+    setReconnecting(false);
     const next = new VoiceEngine({ mine, theirs, profile,
       onUpdate: (item) => latest.current.onUtterance(item, connection, startedAt, { mine, theirs }),
-      onState: (nextState, reason) => { setState(nextState); if (reason) setFailure(reason); },
+      onState: (nextState, reason) => {
+        setState(nextState);
+        if (reason) setFailure(reason);
+        if (next.disposed) setConnectionId("");
+      },
+      onReconnecting: setReconnecting,
       onModels: (nextState, percent) => setModels({ state: nextState, percent }),
       onEnrollment: (side, seconds, failed) => setEnrollment({ side, seconds, failed }),
       onOverlap: () => { setOverlap(true); window.clearTimeout(overlapTimer.current); overlapTimer.current = window.setTimeout(() => setOverlap(false), 5000); },
@@ -34,11 +41,19 @@ export function useVoiceInterpreter(options: { onUtterance(item: VoiceUtterance,
     engine.current = next; void next.start();
   }, []);
   const stop = useCallback(() => { void engine.current?.stop(); }, []);
-  const shutdown = useCallback(() => { engine.current?.dispose(); setState("idle"); setEnrollment({ side: null, seconds: 0 }); setOverlap(false); window.clearTimeout(overlapTimer.current); }, []);
+  const shutdown = useCallback(() => {
+    engine.current?.dispose(); engine.current = null;
+    setConnectionId(""); setReconnecting(false); setState("idle"); setEnrollment({ side: null, seconds: 0 });
+    setOverlap(false); window.clearTimeout(overlapTimer.current);
+  }, []);
+  const clear = useCallback(() => {
+    engine.current?.clear(); setOverlap(false); window.clearTimeout(overlapTimer.current);
+  }, []);
+  const retryTranslation = useCallback((id: number) => engine.current?.retryTranslation(id), []);
   const correct = useCallback((id: number, side: SpeakerSide) => engine.current?.correct(id, side), []);
   const nextEnrollment = useCallback(() => engine.current?.nextEnrollment(), []);
   const skipEnrollment = useCallback(() => engine.current?.skipEnrollment(), []);
-  return { state, failure, detail: null, supported, start, stop, shutdown, correct, models, enrollment, nextEnrollment, skipEnrollment, overlap, connectionId,
-    reconnecting: false, ended: null, skipped: false, prepare: undefined,
+  return { state, failure, detail: null, supported, start, stop, shutdown, correct, clear, retryTranslation, models, enrollment, nextEnrollment, skipEnrollment, overlap, connectionId,
+    reconnecting, ended: null, skipped: false, prepare: undefined,
   };
 }

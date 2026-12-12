@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { GeminiDirection, type GeminiTurn } from "./direction";
 import { MissedGeminiTranslations } from "@/components/translator/gemini-missed";
 
@@ -159,4 +159,51 @@ test("late source ASR updates the same final fallback turn when there is no fres
   direction.receive(original(" 주세요"), false, 300);
   direction.finish(true);
   expect(rows.map(({ id, fallbackInput, final }) => [id, fallbackInput, final])).toEqual([[1, "물", true], [1, "물 주세요", true]]);
+});
+
+test("late output streams on the sealed id until completion, idle or a new utterance", () => {
+  jest.useFakeTimers();
+  try {
+    for (const end of ["complete", "fresh-mic", "idle", "next", "stop"]) {
+      const rows: GeminiTurn[] = [];
+      let id = 0;
+      const channel = new GeminiDirection("ja", () => ++id, (turn) => rows.push(turn), noop, noop);
+      channel.sentAudio(0, true);
+      channel.receive(original("15,000", "ja"), false, 1);
+      jest.advanceTimersByTime(3001);
+      expect(rows.at(-1)).toMatchObject({ id: 1, final: true, fallbackInput: "15,000" });
+      if (end === "fresh-mic") channel.sentAudio(3005, true);
+      channel.receive({ outputTranscription: { text: "15" } }, false, 3010);
+      expect(rows.at(-1)).toMatchObject({ id: 1, output: "15", final: false });
+      channel.receive({ outputTranscription: { text: ",000" }, turnComplete: end === "complete" || end === "fresh-mic" }, false, 3020);
+      expect(rows.some((turn) => turn.final && turn.output === "15")).toBe(false);
+      if (end === "idle") jest.advanceTimersByTime(3001);
+      if (end === "next") {
+        channel.sentAudio(3100, true);
+        channel.receive({ ...original("はい", "ja"), outputTranscription: { text: "네" }, turnComplete: true }, false, 3200);
+        expect(rows.at(-1)).toMatchObject({ id: 2, output: "네", final: true });
+      }
+      if (end === "stop") channel.finish(true);
+      expect(rows.findLast((turn) => turn.id === 1)).toMatchObject({ input: "15,000", output: "15,000", final: true });
+      channel.finish(false);
+    }
+  } finally { jest.useRealTimers(); }
+});
+
+test.each([true, false])("a late original does not absorb the next output-first reply (provider completion: %s)", (providerComplete) => {
+  const rows = new Map<number, GeminiTurn>();
+  let id = 0;
+  const channel = new GeminiDirection("ko", () => ++id, (turn) => rows.set(turn.id, turn), noop, noop);
+  try {
+    channel.sentAudio(0, true);
+    channel.receive({ outputTranscription: { text: "こんにちは" }, turnComplete: providerComplete }, false, 10);
+    if (!providerComplete) channel.seal();
+    channel.receive(original("안녕"), false, 100);
+    channel.sentAudio(400, true, true);
+    channel.receive({ outputTranscription: { text: "ありがとう" } }, false, 410);
+    channel.receive({ ...original("고마워"), turnComplete: true }, false, 430);
+    expect([...rows.values()].map(({ input, output, final }) => [input, output, final])).toEqual([
+      ["안녕", "こんにちは", true], ["고마워", "ありがとう", true],
+    ]);
+  } finally { channel.finish(false); }
 });

@@ -14,6 +14,7 @@ export const VOICE_COPY = {
     enrollWaiting: "모델을 불러오는 중이지만 통역은 바로 시작됩니다.",
     modelLoading: "음성 모델 불러오는 중 {percent}%", modelFailed: "음성 구분을 사용할 수 없어 언어 규칙으로 동작합니다.", modelReady: "음성 모델 준비 완료",
     correctSpeaker: "말풍선을 눌러 화자를 수정하고 다시 번역하세요.", translationFailed: "번역 실패. 눌러서 다시 시도",
+    recognitionDelayed: "이 말을 아직 인식하지 못했어요. 다시 말씀해도 됩니다.",
   },
   en: {
     engineLabel: "Engine", engineVoice: "Voice + text", engineCodex: "Codex Live",
@@ -29,6 +30,7 @@ export const VOICE_COPY = {
     enrollNext: "Next", enrollDone: "Done", enrollSkip: "Skip", enrollWaiting: "Loading models, but interpreting now.",
     modelLoading: "Loading voice model {percent}%", modelFailed: "Voice matching unavailable; using language rules.", modelReady: "Voice model ready",
     correctSpeaker: "Tap a bubble to fix the speaker and retranslate.", translationFailed: "Translation failed. Tap to retry",
+    recognitionDelayed: "We couldn’t catch that yet. You can say it again.",
   },
 };
 export const OVERLAP_COPY: Record<string, string> = {

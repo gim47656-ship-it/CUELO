@@ -36,7 +36,7 @@ import { useInterpreterCall, type InterpreterTranscript } from "./useInterpreter
 import { useDraftCaptions } from "./useDraftCaptions";
 import { useTypedInterpreter } from "./TypedInterpreter";
 import { ConversationBubble } from "./ConversationBubble";
-import { conversationTurns, faceConversationLines, type ConversationTurn } from "./conversation-display";
+import { conversationTurns, faceConversationLines, voiceNumericMismatch, type ConversationTurn } from "./conversation-display";
 import type { Speech } from "./useSpeech";
 import { CONVERSATION_KEY, formatConversation, restoreConversation, serializeConversation } from "./conversation-store";
 import type { OverlayMarker } from "./overlay-history";
@@ -341,8 +341,7 @@ interface ConversationLogProps {
   onShow: (card: ShowCardContent) => void;
   speech: Speech;
   renderAssist: (turn: ConversationTurn) => ReactNode;
-  onCorrect?: (turn: ConversationTurn) => void;
-  correctionConnection?: string;
+  actions: (turn: ConversationTurn) => { onCorrect?: () => void; onRetry?: () => void; translating?: boolean };
 }
 
 /**
@@ -351,7 +350,7 @@ interface ConversationLogProps {
  * 새 글이 오면 맨 아래를 보고 있을 때만 따라 내려가고, 위로 올려 읽는 중이면 자리를 지키고 「최근 말로」
  * 단추를 보인다.
  */
-function ConversationLog({ label, turns, visible, pending, jumpLabel, layoutKey, onShow, speech, renderAssist, onCorrect, correctionConnection }: ConversationLogProps) {
+function ConversationLog({ label, turns, visible, pending, jumpLabel, layoutKey, onShow, speech, renderAssist, actions }: ConversationLogProps) {
   const logRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [behind, setBehind] = useState(false);
@@ -379,7 +378,7 @@ function ConversationLog({ label, turns, visible, pending, jumpLabel, layoutKey,
     <section className="translator-conversation" aria-label={label}>
       <div ref={logRef} className="translator-log" role="log" aria-label={label} onScroll={onScroll}>
         {turns.map((turn, index) => <ConversationBubble key={turn.key} turn={turn} latest={index === turns.length - 1}
-          visible={visible} speech={speech} onShow={onShow} onCorrect={onCorrect && turn.voiceLines.some((line) => line.segment.utterance?.startsWith(`${correctionConnection}:`) && !line.segment.restored) ? () => onCorrect(turn) : undefined} renderText={(text) => <NumberMarked text={text} />}>
+          visible={visible} speech={speech} onShow={onShow} {...actions(turn)} renderText={(text) => <NumberMarked text={text} />}>
           {renderAssist(turn)}
         </ConversationBubble>)}
         {pending ? <p className="translator-pending">{pending}</p> : null}
@@ -478,7 +477,9 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   }, []);
   const voiceCall = useVoiceInterpreter({ onUtterance: handleVoiceUtterance, playVoice: voice, echoGuard, naturalVoice });
   const [missedTranslations] = useState(() => new MissedGeminiTranslations());
+  useEffect(() => () => missedTranslations.clear(), [missedTranslations]);
   const handleGeminiTurn = useCallback((turn: GeminiTurn, side: GeminiSpeaker, connection: string, clockBase: number, pair: DraftPair) => {
+    const profile = pairRef.current.profile;
     const write = (translation: string, final: boolean, translationError?: boolean) => {
       transcriptRef.current = upsertVoiceUtterance(transcriptRef.current, {
         id: turn.id, text: turn.input, startMs: turn.startedAt, endMs: turn.startedAt, side,
@@ -487,7 +488,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
       setSegments(transcriptRef.current.segments);
     };
     missedTranslations.update(`${connection}:${turn.id}`, turn, write,
-      (heard) => translateMissed(pair, side === "me" ? pair.mine.code : pair.theirs.code, heard, pairRef.current.profile));
+      (heard, signal) => translateMissed(pair, side === "me" ? pair.mine.code : pair.theirs.code, heard, profile, { signal }));
   }, [missedTranslations]);
   const geminiCall = useGeminiInterpreter({ playVoice: voice, onTurn: handleGeminiTurn });
   const call = selectEngineCall(engine, { codex: codexCall, voice: voiceCall, gemini: geminiCall });
@@ -549,14 +550,12 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   }, [visible]);
 
   // 대화는 조용해진 뒤, 그리고 앱이 가려지거나 닫힐 때 이 폰에 남긴다.
-  const segmentsRef = useRef(segments);
-  segmentsRef.current = segments;
   useEffect(() => {
-    const timer = window.setTimeout(() => writeConversation(segments), CONVERSATION_SAVE_DELAY_MS);
+    const timer = window.setTimeout(() => writeConversation(transcriptRef.current.segments), CONVERSATION_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [segments]);
   useEffect(() => {
-    const flush = () => writeConversation(segmentsRef.current);
+    const flush = () => writeConversation(transcriptRef.current.segments);
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
     };
@@ -620,9 +619,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   const latest = segments.at(-1);
   const awaitingTranslation = active && (engine === "codex"
     ? latest !== undefined && latest.call === currentCall && latest.role === "user"
-    : segments.some((segment) => segment.call === currentCall && segment.role === "user"
-      && (engine === "voice" ? !segment.translationError : !segment.final)
-      && !segments.some((other) => other.utterance === segment.utterance && other.role === "assistant" && (engine === "fast" || other.final))));
+    : segments.some((segment) => segment.call === currentCall && segment.translationPending));
   const phase: Phase = call.state === "error"
     ? "error"
     : call.reconnecting ? "reconnecting"
@@ -640,8 +637,8 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   const scaleStyle = { "--translator-scale": String(TEXT_SCALES[size] ?? 1) } as CSSProperties;
   const sizeGlyph = locale === "ko" ? "가" : "A";
   const canStart = active || !(unsupported || insecure || call.supported === null);
-  const displayLines = useMemo(() => mergeDisplay(segments.filter((segment) => segment.text.trim()), drafts.state), [segments, drafts.state]);
-  // Voice streams have no reliable pairing: help only known other-person originals.
+  const displayLines = useMemo(() => mergeDisplay(segments.filter((segment) => segment.text.trim() || segment.recognitionDelayed), drafts.state), [segments, drafts.state]);
+  // Only nuance needs a model request. Numeric checks use a known pair locally.
   const voiceAssistLines = segments.filter((segment) => segment.role === "user" && segment.text.trim() && segment.final && !segment.restored
     && !segment.utterance?.startsWith("fast-") && segmentSpeaker(segment) === "them")
     .slice(-HISTORY_MAX_LINES).map((segment) => ({ id: String(segment.id), mine: segment.mine.code, theirs: segment.theirs.code, speaker: "theirs" as const, text: segment.text }));
@@ -702,6 +699,9 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   }, [card, faceOn, recordFace, visible]);
 
   const clearConversation = () => {
+    voiceCall.clear();
+    cancelSpeech();
+    setCard(null);
     missedTranslations.clear();
     transcriptRef.current = clearTranscripts(transcriptRef.current);
     setSegments([]);
@@ -709,6 +709,23 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
     geminiCall.clear();
     writeConversation([]);
     typed.clear();
+  };
+
+  const voiceActions = (turn: ConversationTurn) => {
+    const source = turn.voiceLines.find(({ segment, draft }) => segment.role === "user" && !draft)?.segment;
+    const key = source?.utterance;
+    if (!key || source.restored || source.call !== currentCall || !source.text.trim()) return {};
+    const translating = source.final && source.translationPending;
+    if (engine === "fast" && key.startsWith("fast-gemini-")) {
+      return { translating, onRetry: source.translationError ? () => missedTranslations.retry(key) : undefined };
+    }
+    if (engine !== "voice" || !voiceCall.connectionId || !key.startsWith(`${voiceCall.connectionId}:`)) return {};
+    const id = Number(key.slice(voiceCall.connectionId.length + 1));
+    return {
+      translating,
+      onCorrect: () => voiceCall.correct(id, turn.side === "me" ? "them" : "me"),
+      onRetry: source.translationError ? () => voiceCall.retryTranslation(id) : undefined,
+    };
   };
 
   const shareConversation = async () => {
@@ -1075,17 +1092,14 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
       ) : null}
       {turns.length === 0 && !active ? <div className="translator-log"><p className="translator-empty">{tt("translator.empty")}</p></div> : (
         <ConversationLog label={tt("translator.conversation")} turns={turns} visible={visible}
-          pending={phase === "translating" ? tt("translator.translationPending") : null}
+          pending={engine === "codex" && phase === "translating" ? tt("translator.translationPending") : null}
           jumpLabel={tt("translator.jumpLatest")} layoutKey={layoutKey} onShow={setCard} speech={speech}
-          correctionConnection={voiceCall.connectionId}
-          onCorrect={engine === "voice" ? (turn) => {
-            const segment = turn.voiceLines.find((line) => line.segment.utterance?.startsWith(`${voiceCall.connectionId}:`))?.segment;
-            if (segment?.utterance) voiceCall.correct(Number(segment.utterance.split(":").at(-1)), segment.translationError ? turn.side : turn.side === "me" ? "them" : "me");
-          } : undefined}
+          actions={voiceActions}
           renderAssist={(turn) => turn.typed ? <LineAssist result={typed.assists.get(String(turn.typed.id))}
             meaning={assistMeaning} mine={mine} numericMismatch={assistMeaning && !turn.pending && turn.side === "me" && hasNumericMismatch(turn.typed.original, turn.typed.translation)} />
             : turn.voiceLines.filter((line) => line.segment.role === "user" && !line.draft && line.segment.final).map((line) =>
-              <LineAssist key={line.key} result={voiceAssists.get(String(line.segment.id))} meaning={assistMeaning} mine={line.segment.mine} />)}
+              <LineAssist key={line.key} result={voiceAssists.get(String(line.segment.id))} meaning={assistMeaning} mine={line.segment.mine}
+                numericMismatch={assistMeaning && voiceNumericMismatch(turn, line)} />)}
         />
       )}
       {typed.composer}
