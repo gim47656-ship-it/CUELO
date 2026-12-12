@@ -9,8 +9,8 @@ export function ModelRow({ model }: { model: ModelAggregate }) {
   // pricing 이 없는 옛 서버 응답은 지금처럼 완전한 비용으로 읽는다.
   const costComplete = model.pricing !== "unpriced" && model.pricing !== "partial";
   const costLabel = model.pricing === "unpriced"
-    ? formatCost(0, false)
-    : `${formatCost(model.cost, costComplete)} · ${formatPercent(model.costShare)}`;
+    ? model.tokens === 0 ? "토큰 미보고" : model.model === "gpt-image-2-codex" ? "이미지 단가 구분 불가" : formatCost(0, false)
+    : `${model.referenceCost ? "≈" : ""}${formatCost(model.cost, costComplete)} · ${formatPercent(model.costShare)}`;
   return (
     <section className={groupClass}>
       <div className="flex items-baseline gap-2">
@@ -23,7 +23,7 @@ export function ModelRow({ model }: { model: ModelAggregate }) {
       </div>
       <dl className="m-0 grid grid-cols-2 gap-x-4">
         <Metric label="요청" value={formatNumber(model.requests)} />
-        <Metric label="요청당" value={formatCost(model.costPerRequest, costComplete)} />
+        <Metric label="요청당" value={model.pricing === "unpriced" ? "—" : formatCost(model.costPerRequest, costComplete)} />
         <Metric label="토큰/요청" value={formatTokens(model.tokensPerRequest)} />
         <Metric label="출력/요청" value={formatTokens(model.outputPerRequest)} />
         <Metric label="캐시율" value={formatCacheRate(model.cacheRate, model.cacheStatus)} />
@@ -69,11 +69,15 @@ export function ModelsView({ state, loading }: { state: PanelState<ModelStatsSna
   const data = state.data;
   const unpricedModels = data?.overall.unpricedModels ?? 0;
   const cacheExcludedModels = data?.overall.cacheExcludedModels ?? 0;
+  const hasReferenceCosts = data?.models.some(model => model.referenceCost);
   return (
     <>
       <StateNotice state={state} loading={loading} subject="모델 집계" />
       {data ? (
         <>
+          {hasReferenceCosts && (
+            <p className="m-0 px-4 py-2 text-xs leading-5 text-text-dim">≈는 기록에 없는 비용을 공개 단가로 추정한 금액입니다. 실제 청구액이 아닙니다.</p>
+          )}
           <section aria-labelledby="resource-overall-heading">
             <h2 id="resource-overall-heading" className={groupHeadingClass}>전체</h2>
             <dl className={classNames("m-0 grid grid-cols-2 gap-x-4", groupClass)}>
@@ -81,7 +85,7 @@ export function ModelsView({ state, loading }: { state: PanelState<ModelStatsSna
               <Metric label="추정 비용" value={formatCost(data.overall.cost, data.overall.costComplete)} />
               <Metric label="토큰" value={formatTokens(data.overall.tokens)} />
               <Metric label={cacheExcludedModels > 0 ? "캐시율(일부)" : "캐시율"} value={formatPercent(data.overall.cacheRate, 1)} />
-              <Metric label={unpricedModels > 0 ? "캐시 절감(일부)" : "캐시 절감"} value={formatPercent(data.overall.cacheSavings, 1)} />
+              <Metric label={unpricedModels > 0 || hasReferenceCosts ? "캐시 절감(일부)" : "캐시 절감"} value={formatPercent(data.overall.cacheSavings, 1)} />
               <Metric label="평균 TTFT" value={formatSeconds(data.overall.avgTtft)} />
             </dl>
           </section>

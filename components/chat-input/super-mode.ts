@@ -14,6 +14,9 @@ const PREVIOUS_HEADER = `${SUPER_MODE_MARKER}\n${PROJECT_SCOPE} 삭제, 비용 �
 export const SUPER_MODE_INSTRUCTION = `${PROJECT_SCOPE} 이 프로젝트에 이미 부여된 상시 승인과 이번 요청의 승인은 정해진 대상과 조건 안에서 그대로 적용하세요. 배포 대상 변경이라면 승인 범위에서 검토, 커밋·푸시, CI 통과, 배포, 운영 환경 확인까지 진행하세요. 삭제, 비용 발생, 설치, 계정·권한 변경, 외부 전송, 배포 등에서 기존 승인이 없거나 범위를 벗어나는 단계만 보류하세요.`;
 
 const SUPER_MODE_HEADER = `${SUPER_MODE_MARKER}\n${SUPER_MODE_INSTRUCTION}`;
+// Keep the separately billed API selection inside the generated header. A pasted
+// first line in the user's task must never opt in to this route.
+const OPENAI_PERSISTENT_HEADER = `${SUPER_MODE_HEADER}\n+persistent openai`;
 
 /** 슬래시 명령과 셸(!) 입력은 슈퍼모드를 받지 않는다. */
 export function isSuperModeEligible(message: string): boolean {
@@ -37,11 +40,14 @@ export function escapeLiteralMarker(text: string): string {
  * 보낼 일반 요청에 슈퍼모드 지시를 붙인다. `consumed`가 참이면 선택은 이 요청에서 끝난다.
  * 명령이면 그대로 두고 선택도 남긴다.
  */
-export function prepareSuperModeSubmission(message: string, superMode: boolean): { message: string; consumed: boolean } {
+export function prepareSuperModeSubmission(message: string, superMode: boolean, persistent?: "openai" | "openai-codex"): { message: string; consumed: boolean } {
   if (!superMode || !isSuperModeEligible(message)) {
     return { message: escapeLiteralMarker(message), consumed: false };
   }
-  return { message: message ? `${SUPER_MODE_HEADER}\n\n${message}` : SUPER_MODE_HEADER, consumed: true };
+  if (!message.trim()) return { message: message ? `${SUPER_MODE_HEADER}\n\n${message}` : SUPER_MODE_HEADER, consumed: true };
+  const header = persistent === "openai" ? OPENAI_PERSISTENT_HEADER : SUPER_MODE_HEADER;
+  const task = persistent === "openai-codex" ? `+persistent\n${message}` : message;
+  return { message: `${header}\n\n${task}`, consumed: true };
 }
 
 /** Older unattended requests did not delegate project choices. Restore their text without opting in. */
@@ -49,6 +55,6 @@ export function stripSuperModeHeader(text: string): { text: string; superMode: b
   if (!isHeader(text, UNATTENDED_HEADER)) {
     return { text: text.startsWith("\\") && quotesHeader(text) ? text.slice(1) : text, superMode: false };
   }
-  const header = [SUPER_MODE_HEADER, PREVIOUS_HEADER].find((candidate) => isHeader(text, candidate));
+  const header = [OPENAI_PERSISTENT_HEADER, SUPER_MODE_HEADER, PREVIOUS_HEADER].find((candidate) => isHeader(text, candidate));
   return { text: text.slice((header ?? UNATTENDED_HEADER).length).replace(/^\n\n/, ""), superMode: !!header };
 }

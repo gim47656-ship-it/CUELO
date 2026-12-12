@@ -684,6 +684,7 @@ export interface ModelAggregate {
   requests: number;
   cost: number;
   pricing?: CostPricing;
+  referenceCost?: boolean;
   costShare: number;
   costPerRequest: number | null;
   tokens: number;

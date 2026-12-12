@@ -109,7 +109,10 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
           <p className="palette-search-status" aria-live="polite">
             {state.kind === "loading" && t("palette.searching")}
             {state.kind === "error" && t("palette.searchFailed")}
-            {data && (data.hits.length === 0 ? t("palette.searchEmpty") : t("palette.searchHits", { count: data.hits.length }))}
+            {data && (data.failedSessions > 0 && data.failedSessions === data.scannedSessions
+              ? t("palette.searchFailed")
+              : data.hits.length === 0 ? t("palette.searchEmpty") : t("palette.searchHits", { count: data.hits.length }))}
+            {data && data.failedSessions > 0 ? ` · ${t("palette.searchUnreadable", { count: data.failedSessions })}` : ""}
             {truncationNote ? ` · ${truncationNote}` : ""}
             {data && data.compactedHits > 0 ? ` · ${t("palette.searchCompacted", { count: data.compactedHits })}` : ""}
           </p>

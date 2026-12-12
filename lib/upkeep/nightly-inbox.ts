@@ -38,6 +38,8 @@ export const CLOUD_CHECK_MARKER = "클라우드 점검";
 const DAY_MS = 86_400_000;
 /** 이보다 오래된 묶음은 그 PC가 오래 꺼져 있었다는 뜻이라 판정에 쓰지 않는다. */
 const STALE_DAYS = 8;
+/** 출처 PC의 작은 시계 오차는 허용한다. 5분을 넘으면 경고만 하고 묶음은 남긴다. */
+const FUTURE_SKEW_MS = 5 * 60_000;
 const FAILURE_LIMIT = 20;
 const SAMPLE_LIMIT = 200;
 const SUMMARY_LIMIT = 300;
@@ -701,12 +703,15 @@ export interface InboxRead {
   bundles: NightlyBundle[];
   /** 건너뛴 파일과 이유(`unreadable`·`invalid`·`stale`) */
   skipped: { file: string; reason: string }[];
+  futureDated: { file: string; generatedAt: string; aheadMs: number }[];
 }
 
 /** 받은편지함의 `<출처>.json`을 모두 읽는다. 읽지 못하거나 모양이 틀리거나 8일보다 오래된 묶음은 건너뛴다. */
 export function readNightlyInbox(dir: string, now: Date): InboxRead {
   const bundles: NightlyBundle[] = [];
   const skipped: InboxRead["skipped"] = [];
+  const futureDated: InboxRead["futureDated"] = [];
+  const nowMs = now.getTime();
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".json")).sort()) {
     const source = sanitizeSource(basename(file, ".json"));
     if (!source || `${source}.json` !== file) {
@@ -721,11 +726,19 @@ export function readNightlyInbox(dir: string, now: Date): InboxRead {
       continue;
     }
     const bundle = parseBundle(parsed, source);
-    if (!bundle) skipped.push({ file, reason: "invalid" });
-    else if (now.getTime() - Date.parse(bundle.generatedAt) > STALE_DAYS * DAY_MS) skipped.push({ file, reason: "stale" });
-    else bundles.push(bundle);
+    if (!bundle) {
+      skipped.push({ file, reason: "invalid" });
+      continue;
+    }
+    const aheadMs = Date.parse(bundle.generatedAt) - nowMs;
+    if (aheadMs < -STALE_DAYS * DAY_MS) {
+      skipped.push({ file, reason: "stale" });
+      continue;
+    }
+    bundles.push(bundle);
+    if (aheadMs > FUTURE_SKEW_MS) futureDated.push({ file, generatedAt: bundle.generatedAt, aheadMs });
   }
-  return { bundles, skipped };
+  return { bundles, skipped, futureDated };
 }
 
 export interface CloudHandoffs {

@@ -46,6 +46,7 @@ const TRANSCRIPT_IDLE_MS = 3_000;
 export class GeminiDirection {
   #turn: GeminiTurn | undefined;
   #nextOnset: number | undefined;
+  #provisionalOnset: number | undefined;
   #nextAudioAt: number | undefined;
   #providerComplete = false;
   #quiet: ReturnType<typeof setTimeout> | undefined;
@@ -87,6 +88,7 @@ export class GeminiDirection {
   #begin(now: number) {
     this.#turn = { id: 0, startedAt: now, input: "", output: "", final: false };
     this.#nextOnset = undefined;
+    this.#provisionalOnset = undefined;
     this.#nextAudioAt = undefined;
     this.#providerComplete = false;
     this.#discard = false;
@@ -94,11 +96,11 @@ export class GeminiDirection {
     this.#knownInput = "";
   }
 
-  sentAudio(now: number, speaking: boolean) {
+  sentAudio(now: number, speaking: boolean, newWindow = false) {
     this.#sent = true;
     if (this.#turn?.final && !this.#discard) {
       // sentAudio is only called for nonzero PCM. Quiet speech can start another turn too.
-      if (this.#nextAudioAt === undefined || now - this.#nextAudioAt >= TRANSCRIPT_IDLE_MS) this.#nextOnset = undefined;
+      if (newWindow || this.#nextAudioAt === undefined || now - this.#nextAudioAt >= TRANSCRIPT_IDLE_MS) this.#nextOnset = undefined;
       this.#nextAudioAt = now;
       if (speaking) this.#nextOnset ??= now;
       return;
@@ -108,7 +110,7 @@ export class GeminiDirection {
     this.#touch();
   }
 
-  receive(content: GeminiContent, voice: boolean, now: number) {
+  receive(content: GeminiContent, voice: boolean, now: number, windowOnset?: number, confirmOnset = true) {
     if (!this.#sent) return;
     const transcript = content.inputTranscription;
     // Only positively matched ASR can establish a source for the fallback. Untagged deltas
@@ -128,12 +130,26 @@ export class GeminiDirection {
     if (input?.trim() || translated) {
       // ASR can lag its translation. With no fresh mic input, late deltas keep their old ID.
       const turn = this.#turn;
-      const next = turn?.final && !this.#discard && this.#nextAudioAt !== undefined &&
+      const sameProvisional = windowOnset !== undefined && windowOnset === this.#provisionalOnset;
+      const newerWindow = turn && !sameProvisional && windowOnset !== undefined && windowOnset > turn.startedAt
+        ? windowOnset : undefined;
+      // Before provider completion, retain the existing test for fresh audio. A
+      // distinct window can replace its stale timestamp but cannot create a split alone.
+      const hasFreshAudio = this.#nextAudioAt !== undefined || (newerWindow !== undefined && this.#providerComplete);
+      const next = turn?.final && !this.#discard && hasFreshAudio &&
         ((isSource && input?.trim()) || (translated &&
           (this.#providerComplete || !turn.id || (turn.output.trim() && this.#nextOnset !== undefined))));
-      if (!turn || next) this.#begin(this.#nextOnset ?? this.#nextAudioAt ?? now);
+      if (!turn || next) {
+        this.#begin((confirmOnset ? newerWindow : undefined) ?? this.#nextOnset ?? this.#nextAudioAt
+          ?? (newerWindow !== undefined ? turn?.startedAt : undefined) ?? now);
+        if (!confirmOnset) this.#provisionalOnset = newerWindow;
+      }
       const current = this.#turn!;
       if (!this.#discard) {
+        if (sameProvisional && confirmOnset && windowOnset !== undefined) {
+          current.startedAt = windowOnset;
+          this.#provisionalOnset = undefined;
+        }
         if (translated && !this.#confirmed) {
           this.#confirmed = true;
           this.startTranslation();
@@ -167,6 +183,7 @@ export class GeminiDirection {
     if (publish && !this.#discard && turn && !turn.final) this.#publish({ ...turn, final: true });
     this.#turn = undefined;
     this.#nextOnset = undefined;
+    this.#provisionalOnset = undefined;
     this.#nextAudioAt = undefined;
     this.#providerComplete = false;
     this.#discard = this.#sent = false;
@@ -178,6 +195,7 @@ export class GeminiDirection {
     // Retire this result without creating a new row for its late provider deltas.
     this.#discard = !!this.#turn;
     this.#nextOnset = undefined;
+    this.#provisionalOnset = undefined;
     this.#nextAudioAt = undefined;
     this.#providerComplete = false;
   }

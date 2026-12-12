@@ -470,6 +470,19 @@ test("super mode prefixes only the selected ordinary request with the visible in
   }
 });
 
+test("direct API opt-in belongs to one generated header, never to the restored or pasted task", () => {
+  const direct = prepareSuperModeSubmission("work", true, "openai");
+  assert.equal(direct.message, `${SUPER_MODE_MARKER}\n${SUPER_MODE_INSTRUCTION}\n+persistent openai\n\nwork`);
+  assert.deepEqual(stripSuperModeHeader(direct.message), { text: "work", superMode: true });
+  assert.equal(prepareSuperModeSubmission("work", true, "openai-codex").message, prepareSuperModeSubmission("+persistent\nwork", true).message);
+  assert.notEqual(prepareSuperModeSubmission("+persistent openai\n\nwork", true).message, direct.message);
+  assert.equal(prepareSuperModeSubmission(direct.message, false).message, `\\${direct.message}`);
+  for (const text of ["/compact", "!ls", ""]) {
+    assert.deepEqual(prepareSuperModeSubmission(text, true, "openai"), prepareSuperModeSubmission(text, true));
+  }
+  assert.deepEqual(prepareSuperModeSubmission("work", false, "openai"), { message: "work", consumed: false });
+});
+
 test("super mode never attaches to slash or shell commands and keeps the selection for the next request", () => {
   for (const command of ["/compact", "!ls", "!!git status", "  !pwd"]) {
     assert.deepEqual(prepareSuperModeSubmission(command, true), { message: command, consumed: false });

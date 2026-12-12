@@ -32,6 +32,8 @@ export type TranscriptSearchTruncation = "time" | "bytes" | "results";
 export interface TranscriptSearchResult {
   hits: TranscriptSearchHit[];
   scannedSessions: number;
+  /** Failed reads are included in scannedSessions (attempts). */
+  failedSessions: number;
   totalSessions: number;
   scannedBytes: number;
   /** Hits dropped because they sit in history the latest compaction replaced. */
@@ -88,7 +90,6 @@ export function buildSnippet(text: string, needle: string): { snippet: string; m
 
 interface FileScan {
   hits: (TranscriptSearchHit & { line: number })[];
-  bytes: number;
   stoppedBy: "time" | "bytes" | null;
   /** Line of the entry the latest compaction kept first; earlier hits are hidden history. */
   keptFromLine: number | null;
@@ -137,20 +138,52 @@ async function scanFile(
   pattern: RegExp,
   limits: TranscriptSearchLimits,
   deadline: number,
-  bytesLeft: number,
+  result: TranscriptSearchResult,
   now: () => number,
 ): Promise<FileScan> {
-  const scan: FileScan = { hits: [], bytes: 0, stoppedBy: null, keptFromLine: null, prunedHits: 0 };
+  const scan: FileScan = { hits: [], stoppedBy: null, keptFromLine: null, prunedHits: 0 };
   const handle = await open(session.path, "r");
   try {
-    const buffer = Buffer.alloc(READ_CHUNK_BYTES);
-    const decoder = new TextDecoder();
+    const buffer = Buffer.alloc(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
+    // Both passes seek by file bytes. Decoding can strip a BOM or replace damaged UTF-8.
+    const readLines = async (position: number, visit: (raw: string, offset: number) => boolean | void) => {
+      const decoder = new TextDecoder();
+      let offset = position;
+      let pending = "";
+      for (;;) {
+        if (now() >= deadline) {
+          scan.stoppedBy = "time";
+          return;
+        }
+        const remaining = limits.maxBytes - result.scannedBytes;
+        if (remaining <= 0) {
+          if (position < (await handle.stat()).size) {
+            scan.stoppedBy = "bytes";
+            return;
+          }
+          break;
+        }
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, remaining), position);
+        if (!bytesRead) break;
+        result.scannedBytes += bytesRead;
+        const chunk = buffer.subarray(0, bytesRead);
+        let start = 0;
+        for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+          const raw = pending + decoder.decode(chunk.subarray(start, end));
+          if (visit(raw, offset) === false) return;
+          pending = "";
+          start = end + 1;
+          offset = position + start;
+        }
+        if (start < bytesRead) pending += decoder.decode(chunk.subarray(start), { stream: true });
+        position += bytesRead;
+      }
+      pending += decoder.decode();
+      if (pending) visit(pending, offset);
+    };
     const entryById = new Map<string, { line: number; offset: number }>();
     let latestFirstKept: string | null = null;
-    let pending = "";
     let line = 0;
-    let lineOffset = 0;
-    let position = 0;
     // Quota is spent on visible hits only: a compaction marker frees what the
     // history it replaced had taken. A match skipped while the quota was full,
     // or pruned by an earlier marker that the final one does not cover, may sit
@@ -159,10 +192,8 @@ async function scanFile(
     let lastSkippedLine = -1;
     let maxPrunedLine = -1;
     const prunedLines: number[] = [];
-    const handleLine = (raw: string): void => {
+    await readLines(0, (raw, offset) => {
       const lineNo = line++;
-      const offset = lineOffset;
-      lineOffset += Buffer.byteLength(raw) + 1;
       if (raw.startsWith('{"type":"compaction"') || (raw.includes('"type":"compaction"') && !raw.includes('"type":"message"'))) {
         try {
           const entry = JSON.parse(raw) as { type?: string; firstKeptEntryId?: unknown };
@@ -190,26 +221,7 @@ async function scanFile(
         return;
       }
       scan.hits.push(hit);
-    };
-    for (;;) {
-      if (now() >= deadline) {
-        scan.stoppedBy = "time";
-        break;
-      }
-      if (scan.bytes >= bytesLeft) {
-        scan.stoppedBy = "bytes";
-        break;
-      }
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
-      if (bytesRead <= 0) break;
-      position += bytesRead;
-      scan.bytes += bytesRead;
-      pending += decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
-      const lines = pending.split("\n");
-      pending = lines.pop() ?? "";
-      for (const raw of lines) handleLine(raw);
-    }
-    if (scan.stoppedBy === null && pending) handleLine(pending);
+    });
     const kept = latestFirstKept === null ? undefined : entryById.get(latestFirstKept);
     if (kept) scan.keptFromLine = kept.line;
     const finalKeptLine = scan.keptFromLine ?? 0;
@@ -224,35 +236,13 @@ async function scanFile(
     if (needsReread) {
       const from = kept ?? { line: 0, offset: 0 };
       const hits: FileScan["hits"] = [];
-      const rereadDecoder = new TextDecoder();
-      let tail = "";
+      // Start at the first retained entry, even when it spans multiple chunks.
       let rereadLine = from.line;
-      let at = from.offset;
-      reread: for (;;) {
-        if (now() >= deadline) {
-          scan.stoppedBy = "time";
-          break;
-        }
-        if (scan.bytes >= bytesLeft) {
-          scan.stoppedBy = "bytes";
-          break;
-        }
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, at);
-        if (bytesRead <= 0) break;
-        at += bytesRead;
-        scan.bytes += bytesRead;
-        tail += rereadDecoder.decode(buffer.subarray(0, bytesRead), { stream: true });
-        const lines = tail.split("\n");
-        tail = lines.pop() ?? "";
-        for (const raw of lines) {
-          const hit = parseHit(raw, rereadLine++, session.id, needle, pattern);
-          if (hit && hits.push(hit) >= limits.maxHitsPerSession) break reread;
-        }
-      }
-      if (scan.stoppedBy === null && hits.length < cap && tail) {
-        const hit = parseHit(tail, rereadLine, session.id, needle, pattern);
+      await readLines(from.offset, (raw) => {
+        const hit = parseHit(raw, rereadLine++, session.id, needle, pattern);
         if (hit) hits.push(hit);
-      }
+        return hits.length < cap;
+      });
       // An interrupted re-read keeps what it recovered next to the first pass.
       const merged = new Map<number, FileScan["hits"][number]>();
       for (const hit of [...scan.hits, ...hits]) if (hit.line >= finalKeptLine) merged.set(hit.line, hit);
@@ -274,6 +264,7 @@ export async function searchTranscripts(
   const result: TranscriptSearchResult = {
     hits: [],
     scannedSessions: 0,
+    failedSessions: 0,
     totalSessions: sessions.length,
     scannedBytes: 0,
     compactedHits: 0,
@@ -300,16 +291,14 @@ export async function searchTranscripts(
       result.truncated = "bytes";
       break;
     }
+    result.scannedSessions += 1;
     let scan: FileScan;
     try {
-      scan = await scanFile(session, needle, pattern, limits, deadline, bytesLeft, now);
+      scan = await scanFile(session, needle, pattern, limits, deadline, result, now);
     } catch {
-      // A session deleted or locked mid-scan is simply not searched.
-      result.scannedSessions += 1;
+      result.failedSessions += 1;
       continue;
     }
-    result.scannedBytes += scan.bytes;
-    result.scannedSessions += 1;
     result.compactedHits += scan.prunedHits;
     for (const { line, ...hit } of scan.hits) {
       if (scan.keptFromLine !== null && line < scan.keptFromLine) {

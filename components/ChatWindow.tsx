@@ -80,6 +80,7 @@ import { ExtensionWidgets, GoalBar, NoticeShelf } from "./chat-window/DockBands"
 import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
 import { useCueAnchors, useCueTriggers } from "./chat-window/useCharacterCues";
 import { useTranscriptWindow, type ChatJumpRequest } from "./chat-window/useTranscriptWindow";
+import { trackTranscriptBottom } from "./chat-window/transcriptResize";
 import { useLiveProcessLog } from "./chat-window/useLiveProcessLog";
 import { PROMPT_SUGGESTION_STATUS_KEY } from "@/lib/harness-contracts/prompt-suggestion-status";
 
@@ -548,29 +549,31 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     // The pane's own value keeps its transcript padding right when two panes have different
     // composer heights; the shell value (read by layers outside the panes) follows the connected chat.
     const pane = dock.closest<HTMLElement>(".chat-pane");
-    let transcriptHeight = scrollContainerRef.current?.clientHeight ?? 0;
     const syncDockHeight = () => {
       const height = Math.ceil(dock.getBoundingClientRect().height);
       if (height > 0) {
         pane?.style.setProperty("--omp-dock-h", `${height}px`);
         if (shellConnected) shell.style.setProperty("--omp-dock-h", `${height}px`);
       }
-      // 입력창이 커지면 대화 영역이 아래에서 줄어든다. 바닥에 붙어 있던 대화는
-      // 다음 스크롤까지 마지막 줄을 가리지 않도록 그대로 바닥에 두고, 위로
-      // 스크롤한 대화는 건드리지 않는다.
-      const container = scrollContainerRef.current;
-      if (!container) return;
-      const shrink = transcriptHeight - container.clientHeight;
-      transcriptHeight = container.clientHeight;
-      if (shrink <= 0) return;
-      const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-      if (distanceFromBottom - shrink <= 1) container.scrollTop += shrink;
     };
     syncDockHeight();
     const observer = new ResizeObserver(syncDockHeight);
     observer.observe(dock);
     return () => observer.disconnect();
-  }, [loading, scrollContainerRef, shellConnected]);
+  }, [loading, shellConnected]);
+
+  const trackBottom = !loading && !isEmptyNew && !transcriptReplacement && !detached && !(sessionBusy && autoFollowPaused);
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    const content = messagesEndRef.current?.parentElement;
+    if (!trackBottom || !container || !content) return;
+    // The transcript can grow after the initial scroll without a new message
+    // (e.g. the interrupted-run notice), independently of the composer.
+    const observer = new ResizeObserver(trackTranscriptBottom(container));
+    observer.observe(content);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [trackBottom, messagesEndRef, scrollContainerRef]);
 
   // Sending from a detached window brings the reader back to the latest, where the new turn appears.
   const sendFromComposer = useCallback((...args: Parameters<typeof handleSend>) => {

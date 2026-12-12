@@ -113,6 +113,9 @@ async function planAndRun(dryRun: boolean, recovery: string | null) {
       const inbox = readNightlyInbox(inboxDir, now);
       if (recovery && !inbox.bundles.length) return NextResponse.json({ error: "No current inbox sources to recover" }, { status: 409 });
       for (const { file, reason } of inbox.skipped) log(`inbox skipped ${file}: ${reason}`);
+      for (const { file, generatedAt, aheadMs } of inbox.futureDated) {
+        log(`inbox warning ${file}: generatedAt ${generatedAt} is ${aheadMs} ms ahead of collector time (bundle kept)`);
+      }
       // 저장소 HANDOFF의 「클라우드 점검」 항목은 세션이 고칠 origin/main에서 읽는다. 받아 오지 못하면 HEAD로 돌아간다.
       const handoffs = repoOverride ? await readCloudHandoffs(repoOverride, now) : null;
       for (const warning of handoffs?.warnings ?? []) log(`handoff: ${warning}`);

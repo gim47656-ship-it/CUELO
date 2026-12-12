@@ -24,6 +24,7 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
   const worklets: Worklet[] = [];
   let timers = 0;
   let startupDeadline: (() => void) | undefined;
+  let latestIdleTimer: (() => void) | undefined;
   const micGranted = Promise.withResolvers<void>();
   let stopped = 0;
   let queued = 0;
@@ -105,6 +106,7 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
       startupDeadline = args[0] as () => void;
       micGranted.resolve();
     }
+    if (args[1] === 3_000) latestIdleTimer = args[0] as () => void;
     return realSetTimeout(...args);
   };
   const bindings = { AudioContext: Context, AudioWorkletNode: Worklet, WebSocket: Socket, fetch, setTimeout, performance: { now: () => now }, navigator: { mediaDevices: {
@@ -119,6 +121,7 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
   return { call, sockets, reasons, options, rows, rates, get context() { return contexts[0]; }, get worklet() { return worklets[0]; },
     get stopped() { return stopped; }, get queued() { return queued; }, get timers() { return timers; },
     opened: opened.promise, armed: connected.promise, micGranted: micGranted.promise, expireStartup: () => startupDeadline!(),
+    expireIdle: () => latestIdleTimer!(),
     advance: (ms: number) => { now += ms; },
     releaseMic: () => permission.resolve(tracks), connect: async () => {
       await opened.promise;
@@ -338,6 +341,124 @@ test("binds a delayed original to the old bubble without claiming the next acous
     expect(t.rows.at(-1)).toMatchObject({ id: 1, side: "me", input: "안녕하세요!" });
     ko.receive({ serverContent: { inputTranscription: { text: "おはよう", languageCode: "ja" } } });
     expect(t.rows.at(-1)).toMatchObject({ id: 2, side: "them", startedAt: 600, input: "おはよう", output: "좋은 아침" });
+  } finally { t.call.close(); }
+});
+
+test.each([true, false])("uses the new onset after provider completion (audio first: %s)", async (audioFirst) => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive(translated);
+    ja.receive({ serverContent: { turnComplete: true } });
+    t.worklet.feed(140); // Residual speech in the first window, after early provider completion.
+    ja.receive({ serverContent: { inputTranscription: { text: "!" } } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, startedAt: 100, input: "안녕하세요!", final: true });
+
+    t.worklet.feed(600);
+    const audio = { serverContent: { modelTurn: translated.serverContent.modelTurn } };
+    const input = { serverContent: { inputTranscription: { text: "잘 가세요.", languageCode: "ko" } } };
+    ja.receive(audioFirst ? audio : input);
+    ja.receive(audioFirst ? input : audio);
+    ja.receive({ serverContent: { outputTranscription: { text: "さようなら。" }, turnComplete: true } });
+    expect(t.queued).toBe(2);
+    expect(new Set(t.rows.map((row) => row.id))).toEqual(new Set([1, 2]));
+    expect(t.rows.at(-1)).toMatchObject({ id: 2, side: "me", startedAt: 600, input: "잘 가세요.", output: "さようなら。", final: true });
+  } finally { t.call.close(); }
+});
+
+test("separates three same-speaker windows when completion arrives after the next onset", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(600);
+    t.worklet.feed(620, 0);
+    ja.receive({ serverContent: { turnComplete: true } });
+    ja.receive({ serverContent: {
+      inputTranscription: { text: "잘 가세요.", languageCode: "ko" },
+      outputTranscription: { text: "さようなら。" }, modelTurn: translated.serverContent.modelTurn, turnComplete: true,
+    } });
+    t.worklet.feed(1100);
+    ja.receive({ serverContent: {
+      inputTranscription: { text: "물 주세요.", languageCode: "ko" },
+      outputTranscription: { text: "お水をください。" }, modelTurn: translated.serverContent.modelTurn, turnComplete: true,
+    } });
+    expect(t.rows.filter((row) => row.final).map(({ id, input, startedAt }) => [id, input, startedAt])).toEqual([
+      [1, "안녕하세요", 100], [2, "잘 가세요.", 600], [3, "물 주세요.", 1100],
+    ]);
+    expect(t.queued).toBe(3);
+  } finally { t.call.close(); }
+});
+
+test.each(["turnComplete", "timer"] as const)("keeps the pending packet's capture window at %s", async (drain) => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive(translated);
+    ja.receive({ serverContent: { turnComplete: true } });
+    t.worklet.feed(140);
+    t.worklet.feed(600);
+    ja.receive({ serverContent: { inputTranscription: { text: "2" }, outputTranscription: { text: "二" },
+      modelTurn: translated.serverContent.modelTurn } });
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, startedAt: 100, final: true });
+    t.worklet.feed(1100); // Another acoustic window starts while the pending packet awaits delivery.
+    if (drain === "turnComplete") ja.receive({ serverContent: { turnComplete: true } });
+    else t.expireIdle();
+    expect(t.rows.at(-1)).toMatchObject({ id: 2, startedAt: 600, input: "2", output: "二", final: true });
+    expect(t.queued).toBe(2);
+  } finally { t.call.close(); }
+});
+
+test.each(["labelled punctuation", "unlabelled audio"] as const)("keeps a late prior tail out of the other speaker's window (%s)", async (tail) => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    ja.receive({ serverContent: { turnComplete: true } });
+    t.worklet.feed(140);
+    t.worklet.feed(600);
+    ja.receive({ serverContent: tail === "labelled punctuation" ? { inputTranscription: { text: "!", languageCode: "ko" } }
+      : { outputTranscription: { text: "！" }, modelTurn: translated.serverContent.modelTurn } });
+    ko.receive({ serverContent: { inputTranscription: { text: "おはよう", languageCode: "ja" },
+      outputTranscription: { text: "좋은 아침" }, turnComplete: true } });
+    ja.receive({ serverContent: { turnComplete: true } });
+    expect(t.rows.find((row) => row.side === "them")).toMatchObject({ startedAt: 600 });
+    t.call.close(); // A retired socket's ASR-only tail publishes when the call closes.
+    const late = t.rows.find((row) => row.input === "!" || row.output === "！");
+    expect(late).toMatchObject({ startedAt: 140 });
+    expect(t.queued).toBe(tail === "unlabelled audio" ? 2 : 1);
+  } finally { t.call.close(); }
+});
+
+test.each(["alternate", "source idle", "transcript idle"] as const)("does not reuse stale PCM onset after %s", async (boundary) => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    if (boundary === "transcript idle") t.expireIdle();
+    else ja.receive({ serverContent: { turnComplete: true } });
+    t.worklet.feed(140);
+    if (boundary === "alternate") {
+      t.worklet.feed(600);
+      ko.receive({ serverContent: { inputTranscription: { text: "はい", languageCode: "ja" },
+        outputTranscription: { text: "네" }, turnComplete: true } });
+    }
+    if (boundary === "source idle") for (let at = 160; at < 3400; at += 20) t.worklet.feed(at, 50);
+    const startedAt = boundary === "alternate" ? 1200 : boundary === "source idle" ? 3400 : 600;
+    t.worklet.feed(startedAt);
+    ja.receive({ serverContent: { inputTranscription: { text: "잘 가세요.", languageCode: "ko" },
+      outputTranscription: { text: "さようなら。" }, turnComplete: true } });
+    expect(t.rows.at(-1)).toMatchObject({ startedAt, input: "잘 가세요.", final: true });
   } finally { t.call.close(); }
 });
 

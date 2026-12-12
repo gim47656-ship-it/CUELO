@@ -195,10 +195,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useLayoutEffect(() => { valueRef.current = value; });
   // 슈퍼모드는 이 입력창의 다음 일반 요청 하나에만 붙는다. 저장하지 않고, 다른 대화로 옮기면 꺼진다.
   const [superMode, setSuperMode] = useState(false);
-  const [persistent, setPersistent] = useState(false);
-  const supportsPersistent = model?.provider === "openai-codex" && model.modelId === "gpt-6.3-astra";
+  const [persistent, setPersistent] = useState<"openai" | "openai-codex">();
+  // The document manifest precedes the Super Mode header, so the extension cannot authenticate its position.
+  const persistentProvider = attachedDocuments.length === 0 && model?.modelId === "gpt-6.3-astra" && (model.provider === "openai" || model.provider === "openai-codex")
+    ? model.provider : undefined;
   const manualPersistent = /^\+persistent[ \t]*(?:\r?\n|$)/.test(value.trimStart());
-  if (persistent && (!superMode || !supportsPersistent || manualPersistent)) setPersistent(false);
+  if (persistent && (!superMode || persistent !== persistentProvider || manualPersistent)) setPersistent(undefined);
   const [superModeDraftKey, setSuperModeDraftKey] = useState(draftKey);
   if (superModeDraftKey !== draftKey) {
     setSuperModeDraftKey(draftKey);
@@ -282,8 +284,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     clearInput();
-    const request = persistent && msg && isSuperModeEligible(msg) ? `+persistent\n${msg}` : msg;
-    const submission = prepareSuperModeSubmission(request, superMode);
+    const submission = prepareSuperModeSubmission(msg, superMode, persistent);
     if (submission.consumed) setSuperMode(false);
     sendHoldingAttachments(documents, () => onSend(submission.message, images, documents));
   }, [
@@ -851,22 +852,25 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   <button
                     type="button"
                     className={`composer-chip${persistent || manualPersistent ? " is-active" : ""}`}
-                    aria-pressed={persistent || manualPersistent}
+                    aria-pressed={!!persistent || manualPersistent}
                     aria-describedby={`${superModeNoticeId}-persistent`}
-                    disabled={!supportsPersistent && !manualPersistent}
+                    disabled={!persistentProvider && !manualPersistent}
                     onClick={() => {
                       if (manualPersistent) setValue(value.trimStart().replace(/^\+persistent[ \t]*(?:\r?\n|$)/, ""));
-                      else setPersistent(!persistent);
+                      else setPersistent(persistent ? undefined : persistentProvider);
                     }}
-                    style={{ minHeight: 36, paddingInline: 10, opacity: supportsPersistent || manualPersistent ? 1 : 0.6 }}
+                    style={{ minHeight: 36, paddingInline: 10, opacity: persistentProvider || manualPersistent ? 1 : 0.6 }}
                   >
                     <span aria-hidden="true">∞</span> {t("chat.persistent")}
                     {(persistent || manualPersistent) && <span aria-hidden="true">✓</span>}
                   </button>
                   <span id={`${superModeNoticeId}-persistent`} style={{ flex: "1 1 160px", color: "var(--text-muted)" }}>
-                    {!supportsPersistent ? t("chat.persistentModel")
-                      : (persistent || manualPersistent) && !value.trim().replace(/^\+persistent(?:\s|$)/, "").trim()
-                        ? t("chat.persistentText") : t("chat.persistentUsage")}
+                    {attachedDocuments.length > 0 ? t("chat.persistentDocument")
+                      : manualPersistent && persistentProvider !== "openai-codex" ? t("chat.persistentMismatch")
+                      : !persistentProvider ? t("chat.persistentModel")
+                      : persistentProvider === "openai-codex" ? t("chat.persistentClock")
+                      : `${t("chat.persistentApi")} ${t("chat.persistentUsage")}`}
+                    {attachedDocuments.length === 0 && (persistent || manualPersistent) && !value.trim().replace(/^\+persistent(?:\s|$)/, "").trim() && ` ${t("chat.persistentText")}`}
                   </span>
                 </div>
               )}

@@ -91,11 +91,12 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
   // Output is not proof of a direction: Translate can emit same-language audio and text
   // despite echoTargetLanguage:false. Only deliver the stream opposite the recognized source.
   const targets = [geminiLanguage(pair.mine.code), geminiLanguage(pair.theirs.code)];
-  const pending: { content: GeminiContent; at: number }[][] = [[], []];
+  const pending: { content: GeminiContent; at: number; priorOnset?: number }[][] = [[], []];
   let onset: number | undefined;
   let lastSpeech: number | undefined;
   let chosen: number | undefined;
   let prior: number | undefined;
+  let priorOnset: number | undefined;
   let retired: number | undefined;
   let choiceSpeech: number | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,13 +105,15 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     pendingTimer = undefined;
     pending[0].length = pending[1].length = 0;
   };
-  const deliver = (index: number, content: GeminiContent, at: number, voice = options().playVoice) =>
-    directions[index].receive(content, voice, at);
+  const deliver = (index: number, content: GeminiContent, at: number, voice = options().playVoice,
+    windowOnset?: number, confirmOnset = true) =>
+    directions[index].receive(content, voice, at, windowOnset, confirmOnset);
   const flush = (index: number, voice = options().playVoice, outputOnly = false) => {
     const entries = pending[index];
     pending[index] = [];
-    for (const { content, at } of entries) {
-      deliver(index, outputOnly ? { ...content, inputTranscription: undefined } : content, at, voice);
+    for (const { content, at, priorOnset } of entries) {
+      deliver(index, outputOnly ? { ...content, inputTranscription: undefined } : content, at, voice,
+        outputOnly ? undefined : priorOnset);
     }
   };
   const settlePending = (voice: boolean) => {
@@ -122,7 +125,7 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     } finally { clearPending(); }
   };
   const hold = (index: number, content: GeminiContent, at: number) => {
-    pending[index].push({ content, at });
+    pending[index].push({ content, at, priorOnset: index === prior ? priorOnset : undefined });
     if (pending[index].length > MAX_PENDING_MESSAGES) pending[index].shift();
     pendingTimer ??= setTimeout(() => {
       try { settlePending(options().playVoice); } catch { fail("upstream"); }
@@ -132,6 +135,7 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     clearPending();
     chosen = retired = choiceSpeech = undefined;
     prior = previous;
+    priorOnset = previous === undefined ? undefined : now;
     onset = now;
   };
   const choose = (next: number, at: number) => {
@@ -140,10 +144,11 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     // to the old turn, which has not received new audio for this acoustic window.
     if (prior !== undefined && prior !== next) flush(prior, options().playVoice, true);
     prior = undefined;
+    priorOnset = undefined;
     retired = previous !== next ? previous : undefined;
     chosen = next;
     choiceSpeech = lastSpeech;
-    directions[next].sentAudio(at, true);
+    directions[next].sentAudio(at, true, true);
     flush(next);
     clearPending();
   };
@@ -174,14 +179,15 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
         // cannot claim an acoustic window whose first new speaker is still unknown.
         if (index === prior) {
           flush(prior);
-          deliver(prior, content, at);
+          deliver(prior, content, at, undefined, /[\p{L}\p{N}]/u.test(text ?? "") ? priorOnset : undefined);
         }
         return;
       }
       if (index === prior && owner === undefined &&
         (content.turnComplete || (!transcript?.text && pending[index].length === 0))) {
         if (content.turnComplete) flush(index);
-        deliver(index, content, at);
+        // Play an early packet now, but do not date it in a window the other speaker may claim.
+        deliver(index, content, at, undefined, priorOnset, false);
         return;
       }
       if (source !== index) hold(index, content, at);
@@ -358,7 +364,11 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
           else if (speaking && quiet >= SOURCE_IDLE_MS) {
             settlePending(options().playVoice);
             resetSource(now);
-          } else if (speaking && quiet >= SPEECH_GAP_MS && chosen !== undefined) resetSource(now, chosen);
+          } else if (speaking && quiet >= SPEECH_GAP_MS) {
+            if (chosen !== undefined) resetSource(now, chosen);
+            // Same-source packets can advance turns without claiming this routing window.
+            else if (prior !== undefined) priorOnset = now;
+          }
           if (speaking) lastSpeech = now;
           if (chosen !== undefined) directions[chosen].sentAudio(now, speaking);
         }
