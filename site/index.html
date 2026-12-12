@@ -28,6 +28,7 @@
 <link rel="icon" type="image/png" href="assets/icon-64.png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/evals.css">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -191,6 +192,17 @@ node install.mjs health    <span class="c"># checks that all four services answe
   <section aria-labelledby="bench">
     <div class="wrap">
       <h2 id="bench">Harness comparison</h2>
+      <p>On December 12, 2026, all four setups passed 293 checks across three coding tasks in every run. Compared with one run of 0.10.496, median output fell by 44.9% and median time by 33.7% in CUELO 0.10.497.</p>
+      <figure class="chart">
+        <figcaption>Total time, shorter is faster. First two rows: one run each. Last two: median of three.</figcaption>
+        <dl class="bars">
+          <div class="bar-row"><dt>CUELO 0.10.496</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100.00%"></span></span><span class="val">791 s</span></dd></div>
+          <div class="bar-row"><dt>omp 19.5.1</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:78.76%"></span></span><span class="val">623 s</span></dd></div>
+          <div class="bar-row"><dt>Codex CLI 0.177.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:71.92%"></span></span><span class="val">569 s</span></dd></div>
+          <div class="bar-row"><dt>CUELO 0.10.497</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:66.28%"></span></span><span class="val">524 s</span></dd></div>
+        </dl>
+      </figure>
+      <p>Codex CLI fixed the cart bug faster and cost less on this workload. The time ranges overlap. <a href="evals/#coding-497">See every run and how we measured it</a></p>
       <p>A separate page by the CUELO maintainer records a September 2026 comparison of tools and delegation configurations (CUELO, Claude Code and Codex) on the same coding tasks with the same model. Its conditions, caveats and weak spots are stated on that page. These are historical measurements, not a guarantee of current performance.</p>
       <p><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/" hreflang="ko">Open the CUELO harness benchmark</a> (Korean).</p>
     </div>

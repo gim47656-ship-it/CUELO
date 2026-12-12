@@ -38,6 +38,7 @@
       <h1>CUELO Evals</h1>
       <p class="lede">These pages collect measurements the CUELO maintainer ran while building CUELO. Each study answers one question under stated conditions.</p>
       <nav class="jump" aria-label="Studies">
+        <a href="#coding-497">Three coding tasks</a>
         <a href="#study-terra">Terra, Sol &amp; Opus</a><a href="#study-skim">Skim models</a>
         <a href="#study-maker">Maker code quality</a><a href="#study-harness">Harnesses</a>
       </nav>
@@ -47,7 +48,42 @@
   <section aria-labelledby="howto">
     <div class="wrap">
       <h2 id="howto">How to read them</h2>
-      <p>These are historical records of September and October 2026 versions and model setups, not current role recommendations or performance claims. Tasks, models, tool versions and run counts differ between studies, so numbers do not compare across studies and there is no overall ranking. Each entry lists its question, setup, finding and limits. Raw run logs, accounts and machine details stay private.</p>
+      <p>These are historical records of 2026 versions and model setups, not current role recommendations or performance claims. Tasks, models, tool versions and run counts differ between studies, so numbers do not compare across studies and there is no overall ranking. Each entry lists its question, setup, finding and limits. Raw run logs, accounts and machine details stay private.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="coding-497">
+    <div class="wrap">
+      <h2 id="coding-497">Three coding tasks (2026-12-12)</h2>
+      <p>CUELO 0.10.497 took a median 524 seconds, 7.8% less than Codex CLI and 15.8% less than the single stock omp run. Codex fixed the cart bug faster (36 vs 52 seconds) and had a lower median estimated cost ($1.58 vs $2.38).</p>
+      <table class="data-table">
+        <caption>Seconds per task and per run. USD estimates are not subscription charges.</caption>
+        <thead><tr><th scope="col">Harness</th><th scope="col">Cart</th><th scope="col">Notifications</th><th scope="col">Sheet</th><th scope="col">Total</th><th scope="col">Output tokens</th><th scope="col">USD</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">CUELO 0.10.496</th><td data-label="Cart">74.000</td><td data-label="Notifications">327.000</td><td data-label="Sheet">390.000</td><td data-label="Total">791.000</td><td data-label="Output tokens">45,360</td><td data-label="USD">4.29+</td></tr>
+          <tr><th scope="row">omp 19.5.1</th><td data-label="Cart">52.000</td><td data-label="Notifications">161.000</td><td data-label="Sheet">410.000</td><td data-label="Total">623.000</td><td data-label="Output tokens">24,171</td><td data-label="USD">1.69</td></tr>
+          <tr><th scope="row">Codex CLI 0.177.3 #1</th><td data-label="Cart">35.795</td><td data-label="Notifications">131.818</td><td data-label="Sheet">376.125</td><td data-label="Total">543.738</td><td data-label="Output tokens">22,113</td><td data-label="USD">1.51</td></tr>
+          <tr><th scope="row">CUELO 0.10.497 #1</th><td data-label="Cart">39.045</td><td data-label="Notifications">151.416</td><td data-label="Sheet">323.655</td><td data-label="Total">514.116</td><td data-label="Output tokens">24,983</td><td data-label="USD">2.49</td></tr>
+          <tr><th scope="row">Codex CLI 0.177.3 #2</th><td data-label="Cart">30.769</td><td data-label="Notifications">173.952</td><td data-label="Sheet">410.114</td><td data-label="Total">614.835</td><td data-label="Output tokens">24,990</td><td data-label="USD">1.69</td></tr>
+          <tr><th scope="row">CUELO 0.10.497 #2</th><td data-label="Cart">51.947</td><td data-label="Notifications">142.867</td><td data-label="Sheet">391.932</td><td data-label="Total">586.746</td><td data-label="Output tokens">26,000</td><td data-label="USD">2.38</td></tr>
+          <tr><th scope="row">Codex CLI 0.177.3 #3</th><td data-label="Cart">36.427</td><td data-label="Notifications">147.563</td><td data-label="Sheet">384.883</td><td data-label="Total">568.873</td><td data-label="Output tokens">23,067</td><td data-label="USD">1.58</td></tr>
+          <tr><th scope="row">CUELO 0.10.497 #3</th><td data-label="Cart">63.560</td><td data-label="Notifications">146.289</td><td data-label="Sheet">314.457</td><td data-label="Total">524.306</td><td data-label="Output tokens">23,188</td><td data-label="USD">2.29</td></tr>
+        </tbody>
+      </table>
+      <p>Every run passed 274 functional checks and 19 additional checks. The additional checks cover robustness for the first two tasks and source layout for the third.</p>
+      <table class="data-table">
+        <caption>Initial run only. Later runs did not retain the full input breakdown.</caption>
+        <thead><tr><th scope="col">Harness</th><th scope="col">New input</th><th scope="col">Cache reads</th><th scope="col">Cache writes</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">CUELO 0.10.496</th><td data-label="New input">123,403</td><td data-label="Cache reads">2,012,108</td><td data-label="Cache writes">43,532</td></tr>
+          <tr><th scope="row">omp 19.5.1</th><td data-label="New input">64,313</td><td data-label="Cache reads">528,640</td><td data-label="Cache writes">0</td></tr>
+          <tr><th scope="row">Codex CLI 0.177.3</th><td data-label="New input">37,538</td><td data-label="Cache reads">813,056</td><td data-label="Cache writes">0</td></tr>
+        </tbody>
+      </table>
+      <h3>Method and limits</h3>
+      <p>We requested GPT-6.3 Astra high at standard speed in fresh Linux CLI sessions. Both CUELO versions used the 19.5.1 fork. Stock omp ran without extensions, rules, skills or context files. Codex did not report effective reasoning effort. CUELO reused regression checks and could start independent verification while writing its own tests. Fable verified the notification task separately. Only the old run also invoked cross-review.</p>
+      <p>To repeat the protocol, use identical Bun projects and prompts per task. Run sequentially: fix quantities shared across carts (shop-bugfix, 40+9 checks), implement batch notifications (trap-review, 37+9), then build a formula engine in at least five modules (lean2-sheet, 197+1). Limits: 4, 10 and 30 minutes. Grade after timing. Take the median of run totals, not the sum of task medians. The private fixtures and hidden tests prevent exact external reproduction.</p>
+      <p>We selected the seventh candidate after tuning on these tasks, then alternated Codex and CUELO twice. For repeat runs we timed from output file creation to last write because shell timestamps varied in precision. CUELO (514–587 s) and Codex (544–615 s) overlap. This small sample cannot establish a general ranking. Estimates use $8/$0.40/$40 per million new input, cached input and output tokens plus recorded helper costs. The + excludes an unmetered precheck.</p>
     </div>
   </section>
 

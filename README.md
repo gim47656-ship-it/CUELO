@@ -25,6 +25,21 @@ CUELO는 터미널에서 쓰던 omp 세션·계정·모델 설정을 브라우�
 
 For agent-assisted setup and operation, see [docs/agent-guide.md](https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md).
 
+## Coding benchmark (2026-12-12)
+
+Each run covered a cart bug, a notification library and a spreadsheet engine. All four setups passed every check. The last two rows show medians across three runs. Codex CLI fixed the cart bug faster and had a lower estimated total cost. The time ranges overlap.
+
+| Harness | Runs | Total time | Output tokens |
+|---|---:|---:|---:|
+| CUELO 0.10.496 | 1 | 791 s | 45,360 |
+| Stock omp 19.5.1 | 1 | 623 s | 24,171 |
+| Codex CLI 0.177.3 | 3 | 569 s | 23,067 |
+| CUELO 0.10.497 | 3 | 524 s | 24,983 |
+
+모든 환경이 세 과제의 검사를 전부 통과했습니다. CUELO 0.10.497의 총시간 중앙값은 이전 버전 1회보다 33.7% 짧았고 출력 토큰은 44.9% 줄었습니다. 장바구니 버그 수정은 Codex CLI가 더 빨랐고 세 과제의 환산 비용도 낮았습니다. 측정 범위가 겹쳐 일반적인 우열을 판단하기에는 표본이 적습니다.
+
+[회차별 결과와 한계](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-497) / [Runs, costs and limitations](https://gim47656-ship-it.github.io/CUELO/evals/#coding-497)
+
 ## Why CUELO
 
 - **One agent home, two surfaces**: the terminal `omp` CLI and the browser share the same `~/.omp/agent` sessions, credentials and model settings. Start in one, continue in the other.
