@@ -11,6 +11,7 @@ import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { classifyToolError } from "../run-xray";
+import { ToolObserver, type ToolObservations } from "./tool-observations";
 import { toolNonSuccess } from "../tool-outcome";
 import { maskSecrets as sharedMaskSecrets } from "../session-recall";
 import { CACHE_TTL_LONG_MS, CACHE_TTL_SHORT_MS, isComplaint, RECENT_WINDOW_MS, REWRITE_MIN_WRITE, REWRITE_READ_SHARE, SLOW_GAP_MS } from "./criteria";
@@ -200,6 +201,7 @@ export type ScanResult = {
   recoveries: Recovery[];
   /** 최근 7일 게시(git_finalize·git_integrate) 결과나 미신뢰 거부를 받은 세션과, 그중 미신뢰 거부가 도착한 세션 수(fork 사본 제외, 하위 세션 포함) */
   finalizeTrust: FinalizeTrust;
+  toolObservations?: ToolObservations;
   /** Included only for the PC export. */
   dreaming?: DreamingEvidence;
   /** PC export only: per-day assistant replies and Codex model errors over 14 days (model-errors.ts). */
@@ -899,7 +901,9 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const assistantDays: AssistantDays = {};
   const modelFrom = modelErrorFrom(now);
   const finalizeTrust: FinalizeTrust = { sessions: 0, untrustedSessions: 0 };
-  const finish = (): Pick<ScanResult, "skills" | "failureExcerpts" | "recoveries" | "contextLoad" | "finalizeTrust"> => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad, finalizeTrust });
+  const observer = includeDreaming ? new ToolObserver() : undefined;
+  const finish = () => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad, finalizeTrust,
+    ...(observer && files?.length && !warnings.length ? { toolObservations: observer.counts } : {}) });
 
   let files: SessionFile[];
   try {
@@ -923,6 +927,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     // 지금 턴(사용자 요청 사이)에 연 스킬(→ 연 호출의 기간)과, 같은 도구의 다음 성공을 기다리는 실패. 지난 턴에 연 스킬은
     // 지적 표현 판정에 쓰고, 지적은 연 쪽 기간에 센다. 턴 번호는 앞 턴 호출의 늦은 결과를 이 턴 일로 보지 않게 한다.
     const openedThisTurn = new Map<string, 0 | 1>();
+    observer?.resetSequence();
     let previousTurnSkills: [string, 0 | 1][] = [];
     let awaiting: { tool: string; signature: string; excerpt: FailureExcerpt | null }[] = [];
     let turn = 0;
@@ -1024,6 +1029,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         // 사용자 요청이 새 턴을 연다. 지난 턴에 연 스킬은 이 요청의 지적 표현 판정에 쓴다(복사된 entry도 턴 경계로는 본다).
         if (entry.type === "message" && entry.message?.role === "user") {
           previousTurnSkills = [...openedThisTurn];
+          observer?.resetSequence();
           openedThisTurn.clear();
           awaiting = [];
           turn++;
@@ -1040,7 +1046,9 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           if (counted && time >= now - 7 * DAY_MS) addLoad((contextLoad.injected[injectionKind(entry.customType)] ??= emptyLoadRow()), textOf(entry.content).length, repeat);
         }
         if (entry.type === "message" && entry.message?.role === "developer") {
-          for (const part of developerInjections(textOf(entry.message.content))) {
+          const messageText = textOf(entry.message.content);
+          if (counted && time >= now - 7 * DAY_MS) observer?.developer(messageText);
+          for (const part of developerInjections(messageText)) {
             const key = createHash("sha256").update(JSON.stringify(["developer", part.kind, part.text])).digest("base64");
             const repeat = injectedSeen.has(key);
             injectedSeen.add(key);
@@ -1261,6 +1269,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           for (const block of Array.isArray(m.content) ? (m.content as ContentBlock[]) : []) {
             if (block?.type !== "toolCall" || !block.id || seenCalls.has(block.id)) continue;
             seenCalls.add(block.id);
+            if (index === 0) observer?.call(block.id, block.name ?? "");
             each((w) => w.calls++);
             calls.set(block.id, {
               name: block.name ?? "", command: block.arguments?.command ?? null, index, targets,
@@ -1350,6 +1359,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             harnessNotice = cause.startsWith("RuntimeError: ") && HARNESS_NOTICE.test(cause.slice("RuntimeError: ".length));
           }
           const failed = m.isError === true && !INTENDED_ERROR.test(text) && !harnessNotice && classifyToolError(call.name, call.command, text) === "failed";
+          observer?.result(m.toolCallId, failed, m.details?.exitCode, text, args);
 
           // 스킬 계기판: 세션 합계와, 같은 턴에서 먼저 연 스킬마다 연 뒤 호출로 센다. 성공한 스킬 읽기는 열람이다.
           const totals = sessionTotals[call.index].get(call.path) ?? { calls: 0, failures: 0 };

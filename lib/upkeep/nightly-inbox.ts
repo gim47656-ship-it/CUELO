@@ -28,6 +28,7 @@ import { ISSUE_LIMIT, type IssueLookup, type OpenIssue } from "./nightly-issues"
 import { formatUpkeepValue, kstDate, kstDateTime } from "./prompt";
 import { OBSERVED_LIMIT, OBSERVED_MIN_SESSIONS, type SkillCandidate } from "./skill-candidates";
 import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type FinalizeTrust, type ScanResult } from "./sessions";
+import { parseToolObservations, toolObservationBlock, type ToolObservations } from "./tool-observations";
 import { emptySkillWindow, skillAssociationStatus, type SkillUsageReport, type SkillUsageRow, type SkillWindowUsage, type UnusedSkill } from "./skill-usage";
 import { OBSERVE_ONLY_SECTIONS, type UpkeepDueItem, type UpkeepReport, type UpkeepStatus } from "./types";
 
@@ -127,6 +128,7 @@ export interface NightlyBundle {
   rowStatuses?: BundleRowStatus[];
   /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
   finalizeTrust?: FinalizeTrustExport;
+  toolObservations?: ToolObservations;
 }
 
 /**
@@ -261,6 +263,7 @@ export function buildNightlyExport(input: {
   helperLimits?: HelperLimitExport | null;
   workspaceAge?: WorkspaceAgeExport | null;
   finalizeTrust?: FinalizeTrustExport;
+  toolObservations?: ToolObservations;
 }): NightlyBundle {
   const toolFailures = rankToolFailures(input.errorsBySignature);
   // 관찰 후보의 실패 묶음을 먼저 싣는다(순위 20개 밖이거나 직전 7일 실패여도 후보 근거가 빠지지 않게). 같은 묶음은 한 번만.
@@ -288,6 +291,7 @@ export function buildNightlyExport(input: {
     helperLimits: input.helperLimits ?? undefined,
     workspaceAge: input.workspaceAge ?? undefined,
     finalizeTrust: input.finalizeTrust,
+    toolObservations: parseToolObservations(input.toolObservations),
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
       const excerpts = input.failureExcerpts?.[signature];
       const split = signature.indexOf(": ");
@@ -666,6 +670,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
   const helperLimits = raw.version === 2 ? parseHelperLimits(raw.helperLimits, isoInstant(raw.generatedAt)) : null;
   const workspaceAge = raw.version === 2 ? parseWorkspaceAge(raw.workspaceAge) : null;
   const finalizeTrust = raw.version === 2 ? parseFinalizeTrust(raw.finalizeTrust) : null;
+  const toolObservations = raw.version === 2 ? parseToolObservations(raw.toolObservations) : undefined;
   const rowStatuses = raw.version === 2 ? parseRowStatuses(raw.rowStatuses) : null;
   return {
     version: raw.version,
@@ -695,6 +700,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(helperLimits ? { helperLimits } : {}),
     ...(workspaceAge ? { workspaceAge } : {}),
     ...(finalizeTrust ? { finalizeTrust } : {}),
+    ...(toolObservations ? { toolObservations } : {}),
     ...(rowStatuses ? { rowStatuses } : {}),
   };
 }
@@ -1479,6 +1485,7 @@ export function planInboxRun(
     block.push("", helperLimitBlock(bundle.source, bundle.helperLimits));
     block.push("", workspaceAgeBlock(bundle.source, bundle.workspaceAge));
     block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
+    block.push("", toolObservationBlock(bundle.toolObservations, bundle.generatedAt));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts));
     if (bundle.skillUsage.rows.length || bundle.skillUsage.unused.length) block.push("", skillHealthBlock(bundle.source, bundle.skillUsage));
