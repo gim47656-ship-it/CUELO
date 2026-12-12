@@ -12,14 +12,15 @@ import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
-const PROFILES = "Profiles: light and explorer NORMAL_SONNET; routine medium NORMAL_SOL; heavy and redesign HARD_ASTRA (also coupled multi-file changes, API + UI, behavior-preserving refactors, unclear root causes and interaction-heavy UI); large visual UI NORMAL_OPUS / HARD_UI_OPUS. Independent verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors. Set deep:true for skim on complex cross-source analysis and draft on demanding technical reports, not routine summaries or prose.";
+const PROFILES = "Profiles: light/explorer NORMAL_SONNET; routine medium NORMAL_SOL; heavy and redesign HARD_ASTRA (coupled files, API + UI, behavior-preserving refactors, unclear causes, interaction-heavy UI); large visual UI NORMAL_OPUS / HARD_UI_OPUS. Verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors. deep:true only for complex cross-source skim or demanding technical draft.";
 const SWARM_BODY = `Parallelize only independent slices.
 ${PROFILES}
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.
 Makers return concise results, evidence and artifact paths. Judge those without re-reading their work.`;
 type Level = "off" | "small" | "strict";
-const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${SWARM_BODY}`;
-const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself, whatever their size. Dispatch Makers only for independent parallel slices, complex design, or declared high-risk work (`HIGH_RISK: yes` in the brief). Review is separate from delegation: run `cross_review` when `git_finalize` or a gate marker asks for it, and dispatch a separate Verifier only for high-risk, trust-boundary, external-side-effect or compatibility-breaking changes, or when a critical acceptance condition has no execution evidence." + " " + PROFILES;
+const FINISH = "Reuse passing checks on unchanged inputs. Fill evidence gaps for each user requirement and required gate, then stop. Report blockers; skip speculative upgrades.";
+const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
+const SMALL_GUIDANCE = "Thin Main: do ordinary single tasks yourself at any size. Makers only for independent parallel slices, complex design or `HIGH_RISK: yes`. Run `cross_review` when `git_finalize` or a gate marker requires it. Separate Verifier only for high risk, trust boundaries, external effects, compatibility breaks or critical criteria lacking execution evidence. " + FINISH + " " + PROFILES;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };

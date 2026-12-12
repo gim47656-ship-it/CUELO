@@ -111,7 +111,7 @@ export function helpersFromLedger(lines: readonly LedgerLine[], sessionId: strin
   }
 }
 
-export function readLedgerLines(path: string): LedgerLine[] {
+export function readLedgerLines(path: string, scope?: { sessionId: string; reviewIds: ReadonlySet<string> }): LedgerLine[] {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -119,7 +119,12 @@ export function readLedgerLines(path: string): LedgerLine[] {
     return [];
   }
   const out: LedgerLine[] = [];
+  // Decode only candidate rows. Keep escaped identifiers and child reviews for the exact match in helpersFromLedger.
+  const session = scope && JSON.stringify(scope.sessionId);
+  const reviews = scope && [...scope.reviewIds].map(id => JSON.stringify(id));
   for (const line of text.split("\n")) {
+    if (session && !line.includes(session) && !line.includes("\\u") && !line.includes("\\/") &&
+        !(reviews?.length && line.includes('"type":"cross-review"') && reviews.some(id => line.includes(id)))) continue;
     if (!line.includes('"type":"dispatch"') && !line.includes('"type":"outcome"') && !line.includes('"type":"cross-review"')) continue;
     try {
       out.push(JSON.parse(line) as LedgerLine);
@@ -283,7 +288,6 @@ export interface HelperModelReportGuardDeps {
 type Message = { role?: string; content?: unknown; synthetic?: boolean; attribution?: string };
 
 export function createHelperModelReportGuard(deps: HelperModelReportGuardDeps = {}) {
-  const readLedger = deps.readLedger ?? (() => readLedgerLines(process.env.OMP_CROSS_REVIEW_LEDGER || DEFAULT_LEDGER_PATH));
   return function helperModelReportGuard(pi: ExtensionAPI): void {
     let reminded = false;
     const reset = () => { reminded = false; };
@@ -303,7 +307,9 @@ export function createHelperModelReportGuard(deps: HelperModelReportGuardDeps = 
       if (!(Object.values(ROLE_CUE) as RegExp[]).some((cue) => cue.test(text))) return;
       const helpers: HelperModels = { review: new Set(), slop: new Set(), maker: new Set() };
       const reviewIds = scanBranch(ctx.sessionManager.getBranch() as readonly BranchEntry[], helpers);
-      helpersFromLedger(readLedger(), ctx.sessionManager.getSessionId(), reviewIds, helpers);
+      const sessionId = ctx.sessionManager.getSessionId();
+      const lines = deps.readLedger ? deps.readLedger() : readLedgerLines(process.env.OMP_CROSS_REVIEW_LEDGER || DEFAULT_LEDGER_PATH, { sessionId, reviewIds });
+      helpersFromLedger(lines, sessionId, reviewIds, helpers);
       const found = findings(text, helpers);
       if (found.length === 0) return;
       reminded = true;

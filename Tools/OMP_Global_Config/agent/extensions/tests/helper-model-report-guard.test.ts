@@ -196,6 +196,22 @@ describe("helper-model-report-guard", () => {
     expect(findings(`${GUARD_REPORT}\n\n- 코드 교차 검토: GPT 쪽 검토자`, real)).toEqual([{ kind: "family-only", phrase: "GPT 쪽" }]);
   });
 
+  test("세션 후보를 좁혀도 child 검토와 이스케이프된 세션 ID는 남긴다", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hmrg-"));
+    try {
+      const path = join(dir, "ledger");
+      const rows = LEDGER.map(row => JSON.stringify(row));
+      rows[0] = rows[0].replace(SESSION, "\\u0030" + SESSION.slice(1));
+      writeFileSync(path, rows.join("\n"));
+      const reviewIds = new Set(["xr-20261114055840-0c4aa7"]);
+      expect(readLedgerLines(path, { sessionId: SESSION, reviewIds })).toEqual(
+        LEDGER.filter(row => row.sessionId === SESSION || row.sessionId === "vm-maker-session"),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("실행 중 대체 모델로 넘어간 Maker는 원장 outcome의 실제 응답 모델로 판정한다", () => {
     // dispatch는 Sonnet으로 남고, 같은 attempt의 outcome resolvedModel이 Opus면 실제로 답한 Maker는 Opus다.
     // 예전에는 outcome 줄을 읽지 않아 맞게 적은 「Opus」를 다른 모델로 잡고 Sonnet으로 정정하게 했다.
