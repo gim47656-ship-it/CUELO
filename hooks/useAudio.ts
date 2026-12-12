@@ -46,8 +46,12 @@ async function fetchAudioBytes(path: string): Promise<ArrayBuffer> {
 export function useAudio() {
   const [enabled, setEnabled] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
-    const stored = localStorage.getItem("omp-sound-enabled");
-    return stored === null ? true : stored === "true";
+    try {
+      const stored = localStorage.getItem("omp-sound-enabled");
+      return stored === null || stored === "true";
+    } catch {
+      return true;
+    }
   });
 
   const enabledRef = useRef(enabled);
@@ -59,6 +63,7 @@ export function useAudio() {
   const ctxRef = useRef<AudioContext | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const playRequestRef = useRef(0);
+  const cueSequenceRef = useRef(0);
   // 태그마다 직전에 쓴 자산만 기억한다. 완료 대사가 실패 대사에 밀려나지 않도록
   // 캐릭터·태그 조합별로 따로 센다.
   const previousVoicePathsRef = useRef(new Map<string, string>());
@@ -114,10 +119,13 @@ export function useAudio() {
    */
   const preloadCue = useCallback(async (alias: string | null | undefined) => {
     if (!alias || typeof window === "undefined") return;
-    const manifest = await getManifest();
-    const office = officeSeatForAlias(alias);
+    const current = officeSeatForAlias(alias);
+    const defaults = current ? null : await getManifest();
+    const office = current ?? officeSeatForAlias(alias);
+    const manifest = office ? officeCueManifest(office) : defaults;
+    if (!manifest) return;
     for (const tag of CUE_TAGS) {
-      const set = office ? cueSetForId(officeCueManifest(office), office.id, tag) : cueSetFor(manifest, alias, tag);
+      const set = office ? cueSetForId(manifest, office.id, tag) : cueSetFor(manifest, alias, tag);
       if (!set) continue;
       for (const url of set.stickers) {
         if (preloadedImagesRef.current.has(url)) continue;
@@ -170,7 +178,11 @@ export function useAudio() {
       stopVoice();
     }
     enabledRef.current = next;
-    localStorage.setItem("omp-sound-enabled", String(next));
+    try {
+      localStorage.setItem("omp-sound-enabled", String(next));
+    } catch {
+      // 설정을 저장할 수 없어도 현재 탭에서는 음소거를 유지한다.
+    }
     setEnabled(next);
   }, [stopVoice, unlockAudio]);
 
@@ -219,12 +231,15 @@ export function useAudio() {
     tag: CueTag | null = "done",
     isCurrent?: () => boolean,
   ): Promise<CuePresentation> => {
-    const manifest = await getManifest();
-
-    const office = officeSeatForAlias(alias);
+    // 사무실 명단에 큐 목록이 이미 있다. 기본 팩을 기다린 경우에만 모드를 다시 확인한다.
+    const sequence = ++cueSequenceRef.current;
+    const current = officeSeatForAlias(alias);
+    const manifest = current ? null : await getManifest();
+    const office = current ?? officeSeatForAlias(alias);
     const set = tag === null
       ? null
-      : office ? cueSetForId(officeCueManifest(office), office.id, tag) : cueSetFor(manifest, alias, tag);
+      : office ? cueSetForId(officeCueManifest(office), office.id, tag)
+      : manifest ? cueSetFor(manifest, alias, tag) : null;
     const cueKey = `${office?.alias ?? alias ?? ""}\u0000${tag ?? ""}`;
     const sticker = set
       ? selectCueAsset(set.stickers, previousStickerPathsRef.current.get(cueKey) ?? null)
@@ -243,7 +258,7 @@ export function useAudio() {
     }
     const presentation: CuePresentation = { sticker, text };
 
-    if (!enabledRef.current || (isCurrent && !isCurrent())) return presentation;
+    if (sequence !== cueSequenceRef.current || !enabledRef.current || (isCurrent && !isCurrent())) return presentation;
     const ctx = getCtx();
     if (!ctx) return presentation;
 

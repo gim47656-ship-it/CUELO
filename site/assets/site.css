@@ -152,6 +152,25 @@ code, pre { font-family: var(--font-mono); font-size: 0.9em; }
 .hero-figure img { width: 100%; border-radius: 8px; background: #11101f; aspect-ratio: 1600 / 686; }
 .hero-figure figcaption { margin-top: 0.6rem; font-size: 0.875rem; color: var(--muted); }
 
+.bench-link { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.hero { background: var(--panel); }
+.hero .what, .page-head h1 { text-wrap: balance; }
+@media (min-width: 960px) {
+  .hero .wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    column-gap: clamp(2rem, 4vw, 4rem);
+  }
+  .hero-figure { grid-area: 1 / 2 / 5 / 3; margin: 0; align-self: center; }
+  .hero .word { font-size: 4rem; }
+}
+
+@media (max-width: 520px) {
+  .hero-figure { margin-top: 1.5rem; }
+  .actions { gap: 0.5rem 0.8rem; }
+  .actions .btn { padding-inline: 0.75rem; }
+}
+
 /* Sections */
 section { padding: 3rem 0; border-top: 1px solid var(--rule); }
 section h2 {

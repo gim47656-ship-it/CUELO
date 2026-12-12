@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import { GRAPHITE_BOOTSTRAP, applyGraphiteWallpaper, isGraphiteEnabled, setGraphiteEnabled, subscribeGraphite } from "./graphite-theme";
 
 // The graphite look is applied twice per page load: the inline <head> script
@@ -9,6 +9,15 @@ import { GRAPHITE_BOOTSTRAP, applyGraphiteWallpaper, isGraphiteEnabled, setGraph
 // pins the wallpaper rule: office mode shows the office wallpaper and nothing
 // else, and a disabled look leaves no attribute even when a wallpaper is stored.
 
+const browserGlobals = ["window", "document", "localStorage"] as const;
+const originals = browserGlobals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+afterEach(() => {
+  browserGlobals.forEach((key, index) => {
+    const descriptor = originals[index];
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else Reflect.deleteProperty(globalThis, key);
+  });
+});
 
 /** The storage members the graphite scripts call; a fake lists only these, each checked against the real Storage. */
 type FakeStorage = Partial<Pick<Storage, "getItem" | "setItem" | "removeItem">>;

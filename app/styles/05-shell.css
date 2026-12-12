@@ -228,9 +228,34 @@
   background: var(--bg-subtle) url("/wallpapers/studio.webp") 83% 47% / cover;
 }
 
-.studio-art[data-mode="office"] {
+/* 프로젝트 선택 전에는 팀 전체, 새 세션에서는 한 사람의 작업실을 보여 준다. */
+.workspace-start-guide .studio-art[data-mode="default"] {
+  position: relative;
+  background-position: left center;
+}
+
+.workspace-start-guide .studio-art[data-mode="default"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: url("/wallpapers/graphite-default.webp") right center / auto 100% no-repeat;
+  mask-image: linear-gradient(to left, black 36%, transparent 62%);
+}
+
+.studio-art:not([data-mode="default"]) {
+  position: relative;
   background-image: url("/wallpapers/canal.webp");
   background-position: center;
+}
+
+.studio-art[data-mode="office"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: url("/api/office-characters/wallpaper.webp") right center / auto 110% no-repeat;
+  mask-image: linear-gradient(to left, black 40%, transparent 68%);
 }
 
 .chat-start-heading {

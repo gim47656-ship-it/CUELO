@@ -85,11 +85,11 @@ html.dark[data-cuelo-look="graphite"][data-cuelo-wallpaper="default"] {
   --gt-wallpaper: url("/wallpapers/graphite-default.webp");
 }
 
-/* Served from the PC profile (lib/character-mode.ts), never from public/. On a
-   PC without the file the request 404s and only the wall colour shows. */
+/* Keep the canal visible if the private office portrait is unavailable. */
 html.dark[data-cuelo-look="graphite"][data-cuelo-wallpaper="office"] {
   --gt-wall: #1e2022;
-  --gt-wallpaper: url("/api/office-characters/wallpaper.webp");
+  --gt-wallpaper: url("/api/office-characters/wallpaper.webp") center / cover no-repeat,
+    url("/wallpapers/canal.webp");
 }
 
 html.dark[data-cuelo-look="graphite"] body {
@@ -98,8 +98,7 @@ html.dark[data-cuelo-look="graphite"] body {
 
 /* The 3:2 image is anchored right at full height, so its characters (right
    ~45%) land in the margin beside the transcript column; its left edge fades
-   into the wall colour. The dim is a filter on the image itself, so a missing
-   office file paints nothing and leaves the plain wall. */
+   into the wall colour. Dim the image without dimming the conversation. */
 html.dark[data-cuelo-look="graphite"] body::before,
 html.dark[data-cuelo-look="graphite"] .upkeep-view::before {
   content: "";

@@ -22,6 +22,7 @@
       "tempoDynamicsScale": 1.05,
       "pitchScale": 0,
       "clips": [
+        {"file": "yuki/approval/02.wav", "tag": "blocked", "text": "ちょっと止まってる。見てくれる?", "ko": "잠깐 멈췄어. 봐줄래?", "bytes": 233066},
         {
           "file": "yuki/01.wav",
           "tag": "done",
@@ -150,6 +151,7 @@
         }
       ],
       "stickers": [
+        {"file": "yuki/approval/02.webp", "tag": "blocked"},
         {
           "file": "yuki/done/01.webp",
           "tag": "done"
@@ -221,6 +223,7 @@
       "tempoDynamicsScale": 1.08,
       "pitchScale": 0,
       "clips": [
+        {"file": "isana/approval/02.wav", "tag": "blocked", "text": "入力が要るみたい。見てみて!", "ko": "입력이 필요한 것 같아. 한번 봐!", "bytes": 204364},
         {
           "file": "isana/01.wav",
           "tag": "done",
@@ -349,6 +352,7 @@
         }
       ],
       "stickers": [
+        {"file": "isana/approval/02.webp", "tag": "blocked"},
         {
           "file": "isana/done/01.webp",
           "tag": "done"
@@ -421,6 +425,7 @@
       "tempoDynamicsScale": 0.95,
       "pitchScale": 0,
       "clips": [
+        {"file": "mio/approval/02.wav", "tag": "blocked", "text": "ここで止まっています。ご確認ください。", "ko": "여기서 멈춰 있어요. 확인해 주세요.", "bytes": 308480},
         {
           "file": "mio/01.wav",
           "tag": "done",
@@ -549,6 +554,7 @@
         }
       ],
       "stickers": [
+        {"file": "mio/approval/03.webp", "tag": "blocked"},
         {
           "file": "mio/done/01.webp",
           "tag": "done"
@@ -617,6 +623,7 @@
       "tempoDynamicsScale": 0.9,
       "pitchScale": 0,
       "clips": [
+        {"file": "rin/approval/03.wav", "tag": "blocked", "text": "入力が必要だ。見てくれ。", "ko": "입력이 필요해. 봐줘.", "bytes": 272164},
         {
           "file": "rin/01.wav",
           "tag": "done",
@@ -745,6 +752,7 @@
         }
       ],
       "stickers": [
+        {"file": "rin/approval/03.webp", "tag": "blocked"},
         {
           "file": "rin/done/01.webp",
           "tag": "done"
@@ -814,6 +822,7 @@
       "tempoDynamicsScale": 1.12,
       "pitchScale": 0,
       "clips": [
+        {"file": "mitsu/approval/01.wav", "tag": "blocked", "text": "ここでいったんストップ！進めていい？", "ko": "여기서 잠깐 스톱! 진행해도 돼?", "bytes": 205520},
         {
           "file": "mitsu/01.wav",
           "tag": "done",
@@ -942,6 +951,7 @@
         }
       ],
       "stickers": [
+        {"file": "mitsu/approval/02.webp", "tag": "blocked"},
         {
           "file": "mitsu/done/01.webp",
           "tag": "done"
@@ -1013,6 +1023,7 @@
       "tempoDynamicsScale": 0.92,
       "pitchScale": 0,
       "clips": [
+        {"file": "hikari/approval/01.wav", "tag": "blocked", "text": "ねえ、ここだけ見てくれる？決めるのは君だから。", "ko": "저기, 여기만 봐 줄래? 정하는 건 너니까.", "bytes": 379838},
         {"file": "hikari/01.wav", "tag": "done", "text": "ふふ、終わったよ。…ほら、ちゃんと見えてる。", "ko": "후후, 끝났어. …봐, 제대로 보이지.", "bytes": 331078},
         {"file": "hikari/02.wav", "tag": "done", "text": "はい、完了。思ったとおりだったね。", "ko": "자, 완료. 생각한 대로였네.", "bytes": 287770},
         {"file": "hikari/03.wav", "tag": "done", "text": "…うん、片づいた。急がなくても、ちゃんと届くでしょ。", "ko": "…응, 정리됐어. 서두르지 않아도 제대로 닿잖아.", "bytes": 399634},
@@ -1033,6 +1044,7 @@
         {"file": "hikari/choice/03.wav", "tag": "choice", "text": "君ならどっち？…ゆっくりでいいよ。", "ko": "너라면 어느 쪽? …천천히 해도 돼.", "bytes": 244816}
       ],
       "stickers": [
+        {"file": "hikari/approval/02.webp", "tag": "blocked"},
         {"file": "hikari/done/01.webp", "tag": "done"},
         {"file": "hikari/done/02.webp", "tag": "done"},
         {"file": "hikari/done/03.webp", "tag": "done"},

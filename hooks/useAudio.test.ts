@@ -127,6 +127,24 @@ function restoreGlobal(name: string, value: unknown) {
   }
 }
 
+test("저장소가 막혀도 현재 탭에서 소리를 끄고 다시 켤 수 있다", () => {
+  const previousWindow = globalThis.window;
+  const previousStorage = globalThis.localStorage;
+  const blocked = () => { throw new Error("blocked"); };
+  Object.assign(globalThis, { window: {}, localStorage: { getItem: blocked, setItem: blocked } });
+  try {
+    const audio = renderAudioHook();
+    assert.equal(audio.soundEnabled, true);
+    audio.onSoundToggle();
+    assert.equal(audio.soundEnabledRef.current, false);
+    audio.onSoundToggle();
+    assert.equal(audio.soundEnabledRef.current, true);
+  } finally {
+    restoreGlobal("window", previousWindow);
+    restoreGlobal("localStorage", previousStorage);
+  }
+});
+
 test("suspended AudioContext를 재개하고 같은 태그의 직전 음원·스티커를 연속으로 쓰지 않는다", async () => {
   const previousAudioContext = globalThis.AudioContext;
   const previousFetch = globalThis.fetch;
@@ -371,7 +389,7 @@ test("사무실 모드에서는 YUKI 자리의 큐가 비공개 프로필 라우
     const office = await audio.playCueSound("YUKI(유키)");
     await settle(0);
     assert.deepEqual(office, { sticker: "/api/office-characters/kiri/stickers/done/01.webp", text: "끝났어. 한번 봐." });
-    assert.deepEqual(fetched.filter((url) => url !== CUE_MANIFEST_PATH), ["/api/office-characters/kiri/audio/01.wav"]);
+    assert.deepEqual(fetched, ["/api/office-characters/kiri/audio/01.wav"]);
     assert.equal(sources.length, 1);
 
     const other = await audio.playCueSound("MIO(미오)");

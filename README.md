@@ -8,6 +8,15 @@
   <a href="https://bun.sh"><img src="https://img.shields.io/badge/runtime-Bun-f472b6?style=flat&colorA=222222" alt="Bun"></a>
 </p>
 
+<p align="center">
+  <a href="https://gim47656-ship-it.github.io/CUELO/ko/">한국어 소개</a> ·
+  <a href="https://gim47656-ship-it.github.io/CUELO/">Overview</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#실행하기">설치와 실행</a> ·
+  <a href="https://gim47656-ship-it.github.io/CUELO/ko/evals/">벤치마크</a> ·
+  <a href="https://gim47656-ship-it.github.io/CUELO/evals/">Benchmarks</a>
+</p>
+
 # CUELO — Browser workspace and multi-agent harness for omp (oh-my-pi)
 
 CUELO is an open-source browser workspace and harness for [omp (oh-my-pi)](https://github.com/can1357/oh-my-pi) coding agents: shared terminal sessions, multi-agent work you can inspect, account usage, and voice.
@@ -414,7 +423,7 @@ bun run test:coverage  # 앱·설치기 테스트 + 커버리지 표
 
 참고 문서: [OMP 하네스](./docs/harness.md) · [인증](./docs/authentication.md) · [프로젝트 신뢰](./docs/project-trust.md) · [스킬 설치와 업데이트](./docs/skills.md) · [worktree](./docs/worktrees.md) · [다국어](./docs/i18n.md) · [Docker](./docs/docker.md) · [Maker 코드 품질 평가](./docs/maker-quality.md)
 
-평가 자료: [한국어 소개 페이지](https://gim47656-ship-it.github.io/CUELO/ko/evals/) · [English Evals](https://gim47656-ship-it.github.io/CUELO/evals/) · [skim 후보 비교](./docs/evals/skim-2026-10-27.md)
+평가 자료: [한국어 벤치마크](https://gim47656-ship-it.github.io/CUELO/ko/evals/) · [English Evals](https://gim47656-ship-it.github.io/CUELO/evals/) · [skim 후보 비교](./docs/evals/skim-2026-10-27.md)
 
 ## 계보와 라이선스
 

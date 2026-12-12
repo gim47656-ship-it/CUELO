@@ -677,6 +677,13 @@ span.linenumber {
   filter: drop-shadow(0 4px 6px rgb(0 0 0 / 18%));
 }
 
+.cue-bubble-sticker[src^="/stickers/"],
+.inline-utterance-sticker[src^="/stickers/"] {
+  filter: drop-shadow(1px 0 0 #fffaf0) drop-shadow(-1px 0 0 #fffaf0)
+    drop-shadow(0 1px 0 #fffaf0) drop-shadow(0 -1px 0 #fffaf0)
+    drop-shadow(0 4px 5px rgb(0 0 0 / 20%));
+}
+
 @keyframes cue-bubble-in {
   from { opacity: 0; transform: translateY(6px); }
   to   { opacity: 1; transform: translateY(0); }
