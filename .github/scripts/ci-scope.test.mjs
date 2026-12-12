@@ -119,11 +119,11 @@ describe("pickBaseline", () => {
   const sha = (c) => c.repeat(40);
   // Job names as ci.yml reports them; Windows smoke is retired and no longer required.
   const LINUX = "Verify build (Linux)";
-  const ok = [{ name: LINUX, conclusion: "success" }];
+  const ok = [{ name: LINUX, conclusion: "success" }, { name: "Verify app (Linux)", conclusion: "success" }];
   const run = (id, over = {}) => ({ id, head_sha: sha(String(id)), head_branch: "main", event: "push", conclusion: "success", ...over });
   const jobsFor = (table) => async (id) => table[id] ?? [];
 
-  test("takes the newest run whose Linux app job succeeded", async () => {
+  test("takes the newest run where both Linux jobs succeeded", async () => {
     const jobs = { 3: ok, 2: ok };
     assert.equal(await pickBaseline({ runs: [run(3), run(2)], currentRunId: 9, jobsOf: jobsFor(jobs) }), sha("3"));
   });
@@ -138,6 +138,12 @@ describe("pickBaseline", () => {
     };
     const runs = [5, 4, 3, 2, 1].map((id) => run(id));
     assert.equal(await pickBaseline({ runs, currentRunId: 9, jobsOf: jobsFor(jobs) }), sha("1"));
+  });
+
+  test("a partial run or an old build alone is not a verified app baseline", async () => {
+    for (const partial of [[ok[0]], [ok[1]], [ok[0], { ...ok[1], conclusion: "skipped" }]]) {
+      assert.equal(await pickBaseline({ runs: [run(2), run(1)], currentRunId: 9, jobsOf: jobsFor({ 2: partial, 1: ok }) }), sha("1"));
+    }
   });
 
   test("ignores the current run, unsuccessful runs and runs from other branches or events", async () => {
@@ -199,7 +205,7 @@ function fixture() {
 }
 
 // A verified baseline run as the jobs API reports it now that Linux is the only app job.
-const OK_JOBS = [{ name: "Verify build (Linux)", conclusion: "success" }, { name: "Verify harness (Linux, core)", conclusion: "success" }];
+const OK_JOBS = [{ name: "Verify app (Linux)", conclusion: "success" }, { name: "Verify build (Linux)", conclusion: "success" }, { name: "Verify harness (Linux, core)", conclusion: "success" }];
 function stubApi(baselineSha, jobs = OK_JOBS) {
   const calls = [];
   const api = async (path) => {

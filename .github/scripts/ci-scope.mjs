@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-// Decides whether the public CI app job (`Verify build (Linux)`) and the jobs that share its
-// condition must run for this revision. The `harness-linux` job never depends on this decision.
+// Decides whether the public app checks and build must run for this revision. The `harness-linux` job never depends on this decision.
 //
 // The app jobs are skipped only when BOTH hold:
 //   1. A baseline exists: the newest successful `push` run of this workflow on `main`
-//      whose app job finished with `success` (a skipped, failed, cancelled or missing app
+//      whose app jobs both finished with `success` (a skipped, failed, cancelled or missing app
 //      job does not count, so an earlier unverified or cancelled commit can never be
 //      skipped past).
 //   2. Every path that differs between that baseline tree and this checkout is an added or
@@ -22,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-export const APP_JOBS = ["Verify build (Linux)"];
+export const APP_JOBS = ["Verify app (Linux)", "Verify build (Linux)"];
 
 // Files no app job reads. Evidence: app tests and the build read harness files only
 // through temp fixtures or `.ts`/`.js` modules; `prepare:source` reads patches/ and
