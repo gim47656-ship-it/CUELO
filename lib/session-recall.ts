@@ -11,18 +11,20 @@
  * only through explicit arguments, and every hit says where it came from.
  *
  * Sessions are never opened through `SessionManager.open` (it writes a header into
- * a missing or empty file). Files are streamed through the SDK's JSONL visitor into
- * a skinny index; the read mode streams once more for the few entries it returns.
- * The calling session is read from its in-memory branch. Text is masked with the
+ * a missing or empty file). Search reuses small verified conversation projections
+ * for unchanged files in this tool instance. Anchored reads always stream the file
+ * twice. The calling session is read from its in-memory branch. Text is masked with the
  * core credential patterns before it is cut to the character limits.
  */
-import { open, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, open, stat } from "node:fs/promises";
 import {
   visitEntriesFromFileStream,
   z,
   type CustomTool,
   type ReadonlySessionManager,
 } from "@oh-my-pi/pi-coding-agent";
+import { isRecord } from "@oh-my-pi/pi-utils";
 import { redactMemorySecrets } from "@oh-my-pi/pi-coding-agent/memory-backend/redact";
 import { CREDENTIAL_PATTERNS } from "@oh-my-pi/pi-coding-agent/secrets/patterns";
 import { compileSecretRegex } from "@oh-my-pi/pi-coding-agent/secrets/regex";
@@ -108,6 +110,7 @@ const PARAMETERS = z.object({
     .string()
     .describe("Search mode: words to find; every word must appear in the same message (case-insensitive, not a phrase).")
     .optional(),
+  offset: z.number().int().nonnegative().describe("Search only: pass nextOffset to continue with older sessions.").optional(),
   scope: z
     .enum(["project", "all_projects"])
     .describe('Which sessions: "project" (default: this project and its worktrees) or "all_projects".')
@@ -122,7 +125,7 @@ const PARAMETERS = z.object({
     .optional(),
 });
 
-type SearchRequest = { mode: "search"; terms: string[]; scope: RecallScope; includeArchived: boolean };
+type SearchRequest = { mode: "search"; terms: string[]; scope: RecallScope; includeArchived: boolean; offset?: number };
 type ReadRequest = {
   mode: "read";
   sessionId: string;
@@ -138,6 +141,7 @@ export function parseRecallRequest(raw: unknown, limits: SessionRecallLimits = S
   if (!parsed.success) throw new SessionRecallError(`Invalid session_recall arguments: ${parsed.error.message}`);
   const { query, scope = "project", include_archived: includeArchived = false, session_id, entry_id, radius } = parsed.data;
   const reading = session_id !== undefined || entry_id !== undefined || radius !== undefined;
+  if (reading && parsed.data.offset !== undefined) throw new SessionRecallError("offset is for search only.");
   if (query !== undefined && reading) {
     throw new SessionRecallError("Pass either query (search) or session_id with entry_id (read), not both.");
   }
@@ -170,7 +174,7 @@ export function parseRecallRequest(raw: unknown, limits: SessionRecallLimits = S
   if (terms.length > limits.maxQueryTerms) {
     throw new SessionRecallError(`query is limited to ${limits.maxQueryTerms} words.`);
   }
-  return { mode: "search", terms, scope, includeArchived };
+  return { mode: "search", terms, scope, includeArchived, offset: parsed.data.offset };
 }
 
 // ---------------------------------------------------------------------------
@@ -216,16 +220,10 @@ export function maskSecrets(text: string): { text: string; count: number } {
 // Entries
 // ---------------------------------------------------------------------------
 
-/** The fields this tool reads from a stored JSONL record; other fields are kept and ignored. */
-const StoredEntry = z.object({
-  type: z.string(),
-  id: z.string(),
-  parentId: z.string().nullable().optional(),
-  timestamp: z.string().optional(),
-  firstKeptEntryId: z.string().optional(),
-  message: z.object({ role: z.unknown().optional(), content: z.unknown().optional() }).optional(),
-});
-type StoredEntry = z.infer<typeof StoredEntry>;
+interface StoredEntry extends EntryView {
+  parentId?: string | null;
+  firstKeptEntryId?: string;
+}
 
 /** What both a stored record and a live branch entry offer. */
 interface EntryView {
@@ -264,10 +262,14 @@ interface IndexNode {
   firstKeptEntryId?: string;
 }
 
-/** A session record from the stream, or null for the header and records without an id. */
-function storedEntryOf(raw: unknown): StoredEntry | null {
-  const parsed = StoredEntry.safeParse(raw);
-  return parsed.success && parsed.data.type !== "session" ? parsed.data : null;
+// Validate the SDK's decoded record in place. Most entries are tool results;
+// cloning each record and its message just to read the branch links is costly.
+function isStoredEntry(raw: unknown): raw is StoredEntry {
+  return isRecord(raw) && typeof raw.type === "string" && raw.type !== "session" && typeof raw.id === "string"
+    && (raw.parentId == null || typeof raw.parentId === "string")
+    && (raw.timestamp === undefined || typeof raw.timestamp === "string")
+    && (raw.firstKeptEntryId === undefined || typeof raw.firstKeptEntryId === "string")
+    && (raw.message === undefined || isRecord(raw.message));
 }
 
 // ---------------------------------------------------------------------------
@@ -310,18 +312,20 @@ interface FileIdentity {
   ino: bigint;
   size: bigint;
   mtimeNs: bigint;
+  ctimeNs: bigint;
 }
 
 async function identityOf(path: string): Promise<FileIdentity> {
-  const { dev, ino, size, mtimeNs } = await stat(path, { bigint: true });
-  return { dev, ino, size, mtimeNs };
+  const { dev, ino, size, mtimeNs, ctimeNs } = await stat(path, { bigint: true });
+  return { dev, ino, size, mtimeNs, ctimeNs };
 }
 
 /** Whether `path` is still the file `before` describes; a vanished file is not. */
 async function unchangedSince(path: string, before: FileIdentity): Promise<boolean> {
   try {
     const now = await identityOf(path);
-    return now.dev === before.dev && now.ino === before.ino && now.size === before.size && now.mtimeNs === before.mtimeNs;
+    return now.dev === before.dev && now.ino === before.ino && now.size === before.size
+      && now.mtimeNs === before.mtimeNs && now.ctimeNs === before.ctimeNs;
   } catch {
     return false;
   }
@@ -349,7 +353,7 @@ function isMissingFile(error: unknown): boolean {
 async function indexSessionFile(
   path: string,
   budget: Budget,
-  visit?: (entry: StoredEntry) => void,
+  visit?: (entry: StoredEntry, size: number) => void,
 ): Promise<FileIndex> {
   const identity = await identityOf(path);
   const size = Number(identity.size);
@@ -362,16 +366,15 @@ async function indexSessionFile(
   let timedOut = false;
   await visitEntriesFromFileStream(
     path,
-    (raw: unknown) => {
-      const entry = storedEntryOf(raw);
-      if (!entry) return;
+    (entry: unknown) => {
+      if (!isStoredEntry(entry)) return;
       index.nodes.push({
         id: entry.id,
         parentId: entry.parentId ?? null,
         type: entry.type,
         firstKeptEntryId: entry.type === "compaction" && entry.firstKeptEntryId ? entry.firstKeptEntryId : undefined,
       });
-      visit?.(entry);
+      visit?.(entry, size);
     },
     {
       throwIfMissing: true,
@@ -402,7 +405,7 @@ async function indexSessionFile(
  * Whether the snapshot's bytes after the last newline are a record core 18.11.3 counted as malformed when
  * its input ended: non-whitespace payload (the core's tab/LF/CR/space test) that does not parse as one JSON
  * value. A complete record without its newline parses, so the core counted nothing for it. The tail counts
- * only when it was read in full and the open file still has the loader's identity (dev, inode, size, mtime)
+ * only when it was read in full and the open file still has the loader's identity (dev, inode, size, mtime, ctime)
  * after the read, so a change before or during the read is caught (the same-size same-tick rewrite limit
  * above still applies). Any failure keeps the core's count; the unchanged-snapshot check then reports a
  * changed file.
@@ -423,7 +426,8 @@ async function coreCountedUnterminatedTail(path: string, identity: FileIdentity)
       end = start;
     }
     const now = await handle.stat({ bigint: true });
-    if (now.dev !== identity.dev || now.ino !== identity.ino || now.size !== identity.size || now.mtimeNs !== identity.mtimeNs) {
+    if (now.dev !== identity.dev || now.ino !== identity.ino || now.size !== identity.size ||
+      now.mtimeNs !== identity.mtimeNs || now.ctimeNs !== identity.ctimeNs) {
       return false;
     }
     const tail = Buffer.concat(parts).toString("utf8");
@@ -471,9 +475,9 @@ function branchView(index: FileIndex): BranchView {
  * Why a result may be missing something. `time`/`bytes`: a budget stopped the call;
  * `results`/`per_session`: matches beyond the hit limits; `output`: items dropped to
  * fit the response; `changed`: a session moved under the read, so it was withheld;
- * `unreadable`: a session could not be read at all.
+ * `unreadable`: a session could not be read at all; `offset`: earlier sessions were skipped.
  */
-export type RecallGap = "time" | "bytes" | "results" | "per_session" | "output" | "changed" | "unreadable";
+export type RecallGap = "time" | "bytes" | "results" | "per_session" | "output" | "changed" | "unreadable" | "offset";
 
 export interface RecallHit {
   sessionId: string;
@@ -498,6 +502,8 @@ export interface RecallSearchResult {
   hits: RecallHit[];
   scannedSessions: number;
   totalSessions: number;
+  /** Position of the next saved session in the current ordering, not a file path. */
+  nextOffset?: number;
   scannedBytes: number;
   /** Matches on abandoned branches; their text is never returned. */
   offBranchHits: number;
@@ -608,6 +614,42 @@ interface Candidate {
   redacted: number;
 }
 
+interface SearchRow {
+  id: string;
+  timestamp?: string;
+  role: Role;
+  text: string;
+  compacted: boolean;
+}
+
+interface SearchSnapshot {
+  identity: FileIdentity;
+  malformed: number;
+  rows: SearchRow[];
+  weight: number;
+}
+
+// Owned by one live session's tool, never shared or written to disk. Budget for
+// UTF-16 strings and per-row overhead. Oversized or sensitive files stay streaming.
+class SearchCache {
+  readonly files = new Map<string, SearchSnapshot>();
+  remaining = 4 * 1024 * 1024;
+
+  drop(path: string): void {
+    const previous = this.files.get(path);
+    if (!previous) return;
+    this.files.delete(path);
+    this.remaining += previous.weight;
+  }
+
+  store(path: string, snapshot: SearchSnapshot): void {
+    this.drop(path);
+    if (snapshot.weight > this.remaining) return;
+    this.remaining -= snapshot.weight;
+    this.files.set(path, snapshot);
+  }
+}
+
 function matchSnippet(text: string, terms: readonly string[]): { snippet: string; redacted: number } | null {
   const lower = text.toLowerCase();
   if (!terms.every((term) => lower.includes(term))) return null;
@@ -700,6 +742,7 @@ export async function recallSearch(
   request: SearchRequest,
   deps: SessionRecallDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
+  cache?: SearchCache,
 ): Promise<{ result: RecallSearchResult; text: string }> {
   const { limits } = deps;
   const budget = createBudget(deps, signal);
@@ -725,6 +768,10 @@ export async function recallSearch(
     excludedSessions: scope.excluded,
     note: "",
   };
+  // Slot 0 is the caller's compacted history. A new page always resolves scope
+  // and archive membership afresh; offsets are relative to that live list.
+  const offset = request.offset ?? 0;
+  if (offset) markGap(result, "offset");
   // A time, byte or result stop ends the scan; the other gaps let it go on.
   let stopped = false;
   const stop = (gap: RecallGap): void => {
@@ -770,7 +817,7 @@ export async function recallSearch(
   if (budget.expired()) stop("time");
 
   // The calling session: only what its latest compaction replaced is recallable.
-  if (!stopped && !scope.currentExcluded) {
+  if (!offset && !stopped && !scope.currentExcluded) {
     const currentLabels = labels(request, scope.currentRoot, scope.currentArchived);
     const currentHits: Candidate[] = [];
     // Newest first, so a budget stop keeps the messages nearest the compaction.
@@ -809,7 +856,10 @@ export async function recallSearch(
     admit(currentHits.reverse());
   }
 
-  for (const session of scope.sessions) {
+  let position = Math.max(1, offset);
+  let oversized = false;
+  for (; position <= scope.sessions.length; position++) {
+    const session = scope.sessions[position - 1];
     if (stopped) break;
     if (result.hits.length >= limits.maxResults) {
       stop("results");
@@ -820,29 +870,70 @@ export async function recallSearch(
       break;
     }
     const candidates: Candidate[] = [];
+    const consider = (row: SearchRow) => {
+      const match = matchSnippet(row.text, request.terms);
+      if (!match) return;
+      candidates.push({
+        key: copyKey(row.id, row.timestamp, row.role),
+        redacted: match.redacted,
+        hit: {
+          sessionId: session.id,
+          entryId: row.id,
+          role: row.role,
+          ...(row.timestamp ? { timestamp: row.timestamp } : {}),
+          snippet: match.snippet,
+          compacted: row.compacted,
+          ...labels(request, projectOf(session), scope.archived.has(session.id)),
+        },
+      });
+    };
     let index: FileIndex;
+    let rows: SearchRow[] | undefined = cache ? [] : undefined;
+    let weight = 256 + 2 * session.path.length;
     try {
-      index = await indexSessionFile(session.path, budget, (entry) => {
+      const prior = cache?.files.get(session.path);
+      if (prior && Number(prior.identity.size) <= budget.bytesLeft() && await unchangedSince(session.path, prior.identity)) {
+        // A stat alone does not imply read permission. Charge the same logical
+        // bytes and run current-context dedup and result limits on every lookup.
+        await access(session.path, constants.R_OK);
+        for (const row of prior.rows) {
+          if (budget.expired()) break;
+          consider(row);
+        }
+        budget.spend(Number(prior.identity.size));
+        result.malformedRecords += prior.malformed;
+        if (budget.expired()) {
+          result.scannedSessions++;
+          result.unverifiedHits += candidates.length;
+          stop("time");
+          break;
+        }
+        result.scannedSessions++;
+        if (await unchangedSince(session.path, prior.identity)) admit(candidates);
+        else {
+          result.unverifiedHits += candidates.length;
+          markGap(result, "changed");
+          cache?.drop(session.path);
+        }
+        continue;
+      }
+      if (prior) cache?.drop(session.path);
+      index = await indexSessionFile(session.path, budget, (entry, size) => {
         const talk = conversationOf(entry);
         if (!talk) return;
-        const match = matchSnippet(talk.text, request.terms);
-        if (!match) return;
-        candidates.push({
-          key: copyKey(entry.id, entry.timestamp, talk.role),
-          redacted: match.redacted,
-          hit: {
-            sessionId: session.id,
-            entryId: entry.id,
-            role: talk.role,
-            ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
-            snippet: match.snippet,
-            compacted: false,
-            ...labels(request, projectOf(session), scope.archived.has(session.id)),
-          },
-        });
+        const row = { id: entry.id, timestamp: entry.timestamp, role: talk.role, text: talk.text, compacted: false };
+        consider(row);
+        if (rows && cache) {
+          weight += 160 + 2 * (row.id.length + (row.timestamp?.length ?? 0) + row.text.length);
+          // Don't retain a dense transcript just to discover it is too expensive
+          // to cache. Keep small files, or projections at most 1/8 of the source.
+          if (weight > cache.remaining || weight > Math.max(16_384, size / 8)) rows = undefined;
+          else rows.push(row);
+        }
       });
     } catch {
       // Deleted, replaced by a directory, or unreadable: nothing from it is returned.
+      cache?.drop(session.path);
       result.scannedSessions++;
       result.unreadableSessions++;
       markGap(result, "unreadable");
@@ -852,6 +943,11 @@ export async function recallSearch(
     if (index.incomplete === "bytes" || index.incomplete === "time") {
       result.unverifiedHits += candidates.length;
       if (index.incomplete === "time") result.scannedSessions++;
+      // A file larger than a whole page cannot fit on the next page either.
+      if (index.size > limits.maxBytes) {
+        oversized = true;
+        position++;
+      }
       stop(index.incomplete);
       break;
     }
@@ -862,8 +958,12 @@ export async function recallSearch(
       markGap(result, "changed");
       continue;
     }
-    if (candidates.length === 0) continue;
+    if (!candidates.length && !rows) continue;
     const view = branchView(index);
+    if (cache && rows && rows.every(row => view.onBranch.has(row.id) && !budget.expired() && maskSecrets(row.text).text === row.text)) {
+      for (const row of rows) row.compacted = view.compacted.has(row.id);
+      cache.store(session.path, { identity: index.identity, malformed: index.malformed, rows, weight });
+    }
     const onBranch = candidates.filter((candidate) => {
       if (view.onBranch.has(candidate.hit.entryId)) return true;
       result.offBranchHits++;
@@ -873,9 +973,13 @@ export async function recallSearch(
     admit(onBranch);
   }
 
+  if (stopped && position <= scope.sessions.length) result.nextOffset = position;
   result.scannedBytes = budget.spent;
   if (signal?.aborted) throw new SessionRecallError("session_recall was cancelled.");
   const extra: string[] = [];
+  if (offset) extra.push("This page skips newer sessions. Offsets can shift if the session list changes.");
+  if (oversized) extra.push("A session exceeds the entire byte limit and cannot be verified. Continuation skips that session.");
+  if (result.nextOffset === offset) extra.push("Time ran out before this page advanced. Retry this offset or increase it by one to skip that session.");
   if (result.unverifiedHits > 0) {
     extra.push("Matches in a session that was not read whole and unchanged are withheld because their branch could not be checked.");
   }
@@ -1115,9 +1219,8 @@ async function readOther(
   try {
     await visitEntriesFromFileStream(
       session.path,
-      (raw: unknown) => {
-        const entry = storedEntryOf(raw);
-        if (!entry || !wanted.has(entry.id) || found.has(entry.id)) return;
+      (entry: unknown) => {
+        if (!isStoredEntry(entry) || !wanted.has(entry.id) || found.has(entry.id)) return;
         const talk = conversationOf(entry);
         if (talk) {
           found.set(entry.id, {
@@ -1198,7 +1301,8 @@ const chars = (count: number) => count.toLocaleString("en-US");
 const DESCRIPTION = [
   "Find what the user or assistant said before this session's compaction or in another saved session of this project, then read that exchange.",
   "Use it when an earlier correction, decision or instruction is no longer in your context.",
-  `Search: {query, scope?, include_archived?}. Every whitespace-separated word must appear in one message (case-insensitive; not a phrase search). Up to ${maxResults} hits, at most ${maxPerSession} per session (the latest); this session's compacted history first, then other sessions newest first.`,
+  `Search: {query, scope?, include_archived?, offset?}. Every whitespace-separated word must appear in one message (case-insensitive; not a phrase search). Up to ${maxResults} hits, at most ${maxPerSession} per session (the latest); this session's compacted history first, then other sessions newest first.`,
+  "To search older sessions repeat the query and scope with offset: nextOffset when returned. This pages sessions, not omitted hits within a session.",
   `Read: {session_id, entry_id, radius?} from a hit. Returns the anchor and up to radius (0-${maxRadius}, default ${defaultRadius}) user/assistant messages before and after it on that session's current branch.`,
   "Only user text and assistant text are searched or returned: no thinking, tool calls, tool output or compaction summaries. Abandoned branches and messages still in your context are never returned. Archived sessions, this one included, need include_archived: true; other projects need scope: \"all_projects\", and those hits carry their project.",
   `Limits are characters, not tokens: ${chars(entryChars)} per message (${chars(anchorChars)} for the anchor), ${chars(responseChars)} per response; about ${maxMs / 1000} s per call, checked between steps. Credential-shaped text is masked. status "partial" lists in incomplete what stopped or withheld something (time, bytes, results, per_session, output, changed, unreadable), so an empty result then is not proof that nothing was said.`,
@@ -1214,6 +1318,7 @@ function summarize(result: RecallResult): Record<string, unknown> {
 }
 
 export function createSessionRecallTool(deps: SessionRecallDeps = DEFAULT_DEPS): CustomTool<typeof PARAMETERS> {
+  const cache = new SearchCache();
   return {
     name: SESSION_RECALL_TOOL_NAME,
     label: "Session Recall",
@@ -1224,7 +1329,7 @@ export function createSessionRecallTool(deps: SessionRecallDeps = DEFAULT_DEPS):
       const request = parseRecallRequest(params, deps.limits);
       const { result, text } =
         request.mode === "search"
-          ? await recallSearch(ctx.sessionManager, request, deps, signal)
+          ? await recallSearch(ctx.sessionManager, request, deps, signal, cache)
           : await recallRead(ctx.sessionManager, request, deps, signal);
       // The tool result is saved in the caller's transcript; details stay metadata-only.
       return { content: [{ type: "text", text }], details: summarize(result) };

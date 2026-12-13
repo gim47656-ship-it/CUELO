@@ -10,6 +10,7 @@ import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { toolCommandDispatches } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
 import { clipMasked, maskSecrets, type Recovery } from "./sessions";
 
 export interface SkillCandidate {
@@ -75,6 +76,23 @@ function argumentsOf(block: { arguments?: unknown }): Record<string, unknown> | 
   return args && typeof args === "object" && !Array.isArray(args) ? args as Record<string, unknown> : null;
 }
 
+function* learnCalls(message: { role?: string; content?: unknown; toolName?: string; toolCallId?: string }) {
+  if (message.role === "assistant" && Array.isArray(message.content)) {
+    for (const [index, block] of message.content.entries()) {
+      if (block?.type === "toolCall" && block.name === "learn") {
+        yield { id: block.id ?? `#${index}`, args: argumentsOf(block) };
+      }
+    }
+  } else if (message.role === "toolResult") {
+    // 한 bash 안의 명령마다 종료 코드가 다르다. 출력이나 bash 전체의 성공 여부로 판단하지 않는다.
+    for (const [index, command] of toolCommandDispatches(message.toolName ?? "", message).entries()) {
+      if (command.tool === "learn" && command.mode === "execute" && command.exitCode === 0) {
+        yield { id: `${message.toolCallId ?? ""}#${index}`, args: command.args };
+      }
+    }
+  }
+}
+
 /** `since` 뒤(초과)·`now` 이하에 남긴 절차 후보. 새것부터 최대 40개. fork 사본의 같은 호출은 한 번만 센다. */
 export async function collectSkillCandidates(sessionsDir: string, since: number, now: number): Promise<SkillCandidate[]> {
   const found: { at: number; candidate: SkillCandidate }[] = [];
@@ -97,15 +115,12 @@ export async function collectSkillCandidates(sessionsDir: string, since: number,
           continue;
         }
         const at = Date.parse(entry.timestamp);
-        const content = entry.type === "message" && entry.message?.role === "assistant" ? entry.message.content : null;
-        if (!Number.isFinite(at) || at <= since || at > now || !Array.isArray(content)) continue;
-        for (const [index, block] of content.entries()) {
-          if (block?.type !== "toolCall" || block.name !== "learn") continue;
-          const args = argumentsOf(block);
+        if (!Number.isFinite(at) || at <= since || at > now || entry.type !== "message" || !entry.message) continue;
+        for (const { id, args } of learnCalls(entry.message)) {
           if (!args || args.kind !== "procedure" || typeof args.memory !== "string") continue;
           if (args.skill && typeof args.skill === "object") continue;
           // fork 사본은 entry id·시각·메시지 안 호출 순서·본문까지 그대로 복사한다. id가 없는 원본 호출도 순서나 본문으로 갈린다.
-          const key = `${entry.id ?? ""}|${entry.timestamp}|${block.id ?? `#${index}`}|${args.memory}`;
+          const key = `${entry.id ?? ""}|${entry.timestamp}|${id}|${args.memory}`;
           if (seen.has(key)) continue;
           seen.add(key);
           const memory = maskSecrets(args.memory).trim();

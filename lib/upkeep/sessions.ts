@@ -862,8 +862,9 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const seenEntries = new Set<string>();
   // fork 사본은 원래 호출 entry를 건너뛰므로 호출 표는 파일마다가 아니라 스캔 전체에서 하나로 둔다.
   // `skills`는 그 호출 전에 같은 턴에서 연 스킬, `opens`는 이 호출이 여는 스킬들(`read skill://…`, `;`로 이은 경로 포함)이다. `turn`은 파일 안 턴 번호다.
-  type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; skills: readonly string[]; opens: readonly string[]; path: string; sessionId: string; turn: number; at: number };
+  type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; skills: readonly string[]; opens: readonly string[]; path: string; sessionId: string; turn: number; order: number; at: number };
   const calls = new Map<string, Call>();
+  let order = 0;
   const makerResults: MakerResult[] = [];
   /** `<세션>#<Maker>`별로 아직 결과를 받지 못한 턴 종료 지시 */
   const endTurnDirected = new Set<string>();
@@ -929,7 +930,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     const openedThisTurn = new Map<string, 0 | 1>();
     observer?.resetSequence();
     let previousTurnSkills: [string, 0 | 1][] = [];
-    let awaiting: { tool: string; signature: string; excerpt: FailureExcerpt | null }[] = [];
+    const awaiting = new Set<{ tool: string; signature: string; excerpt: FailureExcerpt; order: number }>();
     let turn = 0;
     let request: { start: number; last: number | null; targets: WindowCounts[] } | null = null;
     const closeRequest = () => {
@@ -994,6 +995,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
 
     try {
       for await (const entry of index.entries<Entry>(path)) {
+        order++;
         if (performance.now() - lastYield >= YIELD_EVERY_MS) {
           await yieldEventLoop();
           lastYield = performance.now();
@@ -1031,7 +1033,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           previousTurnSkills = [...openedThisTurn];
           observer?.resetSequence();
           openedThisTurn.clear();
-          awaiting = [];
+          awaiting.clear();
           turn++;
         }
         // 압축은 그 앞 내용을 요약으로 바꾸므로 다시 들어온 같은 내용은 반복이 아니다. 복사된 entry도 이 세션 문맥으로 기억한다.
@@ -1275,7 +1277,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               name: block.name ?? "", command: block.arguments?.command ?? null, index, targets,
               skills: openedThisTurn.size ? [...openedThisTurn.keys()] : NO_SKILLS,
               opens: block.name === "read" ? skillNamesFromPath(block.arguments?.path) : NO_SKILLS,
-              path, sessionId, turn, at: time,
+              path, sessionId, turn, order, at: time,
             });
             pendingArgs.set(block.id, block.arguments);
             signals.onToolCall(block.name ?? "", block.id, block.arguments, targets);
@@ -1384,15 +1386,17 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             }
           }
 
-          // 같은 턴에서 실패를 기다리던 같은 도구의 성공: 넘긴 방법으로 남긴다.
-          if (!nonSuccess && call.turn === turn && awaiting.some((a) => a.tool === call.name)) {
-            const shape = argumentShape(call.name, args);
-            const summary = summarizeArgs(args);
-            for (const a of awaiting.filter((x) => x.tool === call.name)) {
-              if (a.excerpt) a.excerpt.recovery = summary;
+          // 실패 결과를 받은 뒤 호출한 것만 넘김으로 본다. 병렬 호출의 늦은 성공은 그 실패를 해소하지 않는다.
+          if (!nonSuccess && call.turn === turn && awaiting.size) {
+            let shape: string | undefined, summary: string | undefined;
+            for (const a of awaiting) {
+              if (a.tool !== call.name || a.order >= call.order) continue;
+              shape ??= argumentShape(call.name, args);
+              summary ??= summarizeArgs(args);
+              a.excerpt.recovery = summary;
               recoveries.push({ signature: a.signature, shape, sessionId, sessionPath: path, at: time });
+              awaiting.delete(a);
             }
-            awaiting = awaiting.filter((a) => a.tool !== call.name);
           }
           if (!failed) continue;
           // A failed command can echo an unlabeled value from credentials in its own arguments.
@@ -1414,7 +1418,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const rows = (failureExcerpts[signature] ??= []);
           rows.push(excerpt);
           if (rows.length > EXCERPTS_PER_SIGNATURE) rows.shift();
-          if (call.turn === turn) awaiting.push({ tool: call.name, signature, excerpt });
+          if (call.turn === turn) awaiting.add({ tool: call.name, signature, excerpt, order });
         }
       }
     } catch {

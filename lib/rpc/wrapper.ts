@@ -16,7 +16,7 @@ import { randomUUID } from "crypto";
 import { existsSync, writeFileSync } from "fs";
 import { access, appendFile } from "fs/promises";
 import { join } from "path";
-import { requestsCodexPersistent } from "../../components/chat-input/super-mode";
+import { requestsCodexPersistent, stripSuperModeHeader, SUPER_MODE_MARKER } from "../../components/chat-input/super-mode";
 import { validateAgentImages } from "../image-attachments";
 import { invalidateModelsCache } from "../models-cache";
 import { cacheSessionPath, invalidateSessionListCache } from "../session-reader";
@@ -77,6 +77,23 @@ function recordSteeringReceived(sessionId: string | undefined, via: "steer" | "p
  */
 function isGenuineUserRequest(internalPrompt: boolean, streamingBehavior: string | undefined): boolean {
   return !internalPrompt && streamingBehavior === undefined;
+}
+
+// The SDK prepares memory before before_agent_start and otherwise uses the entire
+// RPC message as its query. Decorate only this session's first-turn lookup: guards,
+// the model and the transcript must still receive the original request.
+const focusedRecall = new WeakSet<NonNullable<ReturnType<AgentSession["getMnemopiSessionState"]>>>();
+function focusSuperModeRecall(session: AgentSessionLike): void {
+  const state = (session as Partial<Pick<AgentSession, "getMnemopiSessionState">>).getMnemopiSessionState?.();
+  if (!state || state.hasRecalledForFirstTurn || focusedRecall.has(state)) return;
+  const prepare = state.beforeAgentStartPrompt.bind(state);
+  state.beforeAgentStartPrompt = (prompt, ...args) => {
+    if (!prompt.startsWith(SUPER_MODE_MARKER)) return prepare(prompt, ...args);
+    const { text } = stripSuperModeHeader(prompt);
+    const task = requestsCodexPersistent(prompt) ? text.slice(text.indexOf("\n") + 1) : text;
+    return prepare(task.trim() ? task : prompt, ...args);
+  };
+  focusedRecall.add(state);
 }
 
 const MAX_SUBAGENT_HISTORY = 128;
@@ -959,6 +976,7 @@ export class AgentSessionWrapper {
             // 잡혔거나 세션이 끝났으면 늦은 모델 턴을 열지 않는다.
             if (this.closing || !this._alive) throw new Error("Session is closing");
             assertUpdateTurnAdmission(this.sessionId);
+            if (promptMessage.startsWith(SUPER_MODE_MARKER)) focusSuperModeRecall(this.inner);
           }
           const skill = resolveRpcSkillInvocation(this.inner, promptMessage);
           promptRun = skill

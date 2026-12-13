@@ -243,6 +243,32 @@ test("only a genuine, marked Codex Astra prompt opts into native persistent reas
   assert.deepEqual(calls, Array(13).fill(false));
 });
 
+test("first-turn memory searches the task without changing the prompt or a quoted super-mode example", async (t) => {
+  const task = "교차 검토 실패 후 재시도 방법";
+  const examples = [
+    prepareSuperModeSubmission(task, true).message,
+    prepareSuperModeSubmission(task, true, "openai").message,
+    prepareSuperModeSubmission(task, true, "openai-codex").message,
+    prepareSuperModeSubmission(`+persistent \r\n${task}`, true).message,
+  ];
+  const literal = prepareSuperModeSubmission(examples[0], false).message;
+  const other = ["ordinary", literal, examples[0].replace("ask", "ASK"), "+persistent\nplain"];
+  const sent: string[] = [], queries: string[] = [];
+  const state = { beforeAgentStartPrompt: async (query: string) => { queries.push(query); } };
+  const inner = makeInner({
+    sessionManager: { getEntries: () => [] },
+    prompt: async (message: string) => {
+      sent.push(message);
+      await state.beforeAgentStartPrompt(message);
+    },
+  });
+  const wrapper = new AgentSessionWrapper(Object.assign(inner, { getMnemopiSessionState: () => state }), makeEventBus());
+  t.after(() => wrapper.destroy("recall-test"));
+  for (const message of [...examples, ...other]) await wrapper.send({ type: "prompt", message });
+  assert.deepEqual(sent, [...examples, ...other]);
+  assert.deepEqual(queries, [...examples.map(() => task), ...other]);
+});
+
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {
   const prompts: { message: unknown; options: unknown }[] = [];
   const events: string[] = [];
