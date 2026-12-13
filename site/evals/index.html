@@ -38,6 +38,7 @@
       <h1>CUELO Evals</h1>
       <p class="lede">These pages collect measurements the CUELO maintainer ran while building CUELO. Each study answers one question under stated conditions.</p>
       <nav class="jump" aria-label="Studies">
+        <a href="#coding-1213">Progress updates</a>
         <a href="#coding-497">Three coding tasks</a>
         <a href="#study-terra">Terra, Sol &amp; Opus</a><a href="#study-skim">Skim models</a>
         <a href="#study-maker">Maker code quality</a><a href="#study-harness">Harnesses</a>
@@ -49,6 +50,25 @@
     <div class="wrap">
       <h2 id="howto">How to read them</h2>
       <p>These are historical records of 2026 versions and model setups, not current role recommendations or performance claims. Tasks, models, tool versions and run counts differ between studies, so numbers do not compare across studies and there is no overall ranking. Each entry lists its question, setup, finding and limits. Raw run logs, accounts and machine details stay private.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="coding-1213">
+    <div class="wrap">
+      <h2 id="coding-1213">Grouping progress updates with the next action (2026-12-13)</h2>
+      <p>Responses devoted solely to progress updates fell from 8 to 3, taking 10.3 seconds instead of 42.2. Responses that wrote tests took 155.0 seconds instead of 106.3. The full run took longer. We shipped neither experiment.</p>
+      <table class="data-table">
+        <caption>One run per setup. Times in seconds. Output tokens and estimated USD cover the main agent only, not the verifier or actual charges.</caption>
+        <thead><tr><th scope="col">Setup</th><th scope="col">Cart</th><th scope="col">Notifications</th><th scope="col">Sheet</th><th scope="col">Total</th><th scope="col">Output tokens</th><th scope="col">USD</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">CUELO 0.10.529</th><td data-label="Cart">60.201</td><td data-label="Notifications">157.636</td><td data-label="Sheet">313.074</td><td data-label="Total">530.911</td><td data-label="Output tokens">21,154</td><td data-label="USD">2.205</td></tr>
+          <tr><th scope="row">Type guidance</th><td data-label="Cart">83.013</td><td data-label="Notifications">150.087</td><td data-label="Sheet">355.417</td><td data-label="Total">588.517</td><td data-label="Output tokens">23,040</td><td data-label="USD">2.233</td></tr>
+          <tr><th scope="row">Grouped updates</th><td data-label="Cart">61.151</td><td data-label="Notifications">185.641</td><td data-label="Sheet">400.814</td><td data-label="Total">647.606</td><td data-label="Output tokens">25,394</td><td data-label="USD">2.356</td></tr>
+        </tbody>
+      </table>
+      <p>Each setup passed 293 checks: 49 for the cart, 46 for notifications and 198 for the spreadsheet. We requested Astra high at standard speed on Linux with omp 19.6.0. Fable medium independently verified notifications. Totals add the elapsed times of completed tasks, excluding grading and counting concurrent work once.</p>
+      <p>Updates interrupted two tasks. We reran only those tasks and excluded the partial attempts. Type guidance started on 0.10.529 and finished the spreadsheet on 0.10.530 (interrupted attempt: $0.21). Grouped updates started on 0.10.530 and finished notifications and the spreadsheet on 0.10.531 (interrupted notifications attempt: $0.38).</p>
+      <p>These results do not measure 0.10.531 on its own. One run per setup cannot establish what caused the difference.</p>
     </div>
   </section>
 

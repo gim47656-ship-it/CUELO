@@ -25,6 +25,12 @@ CUELO는 터미널에서 쓰던 omp 세션·계정·모델 설정을 브라우�
 
 For agent-assisted setup and operation, see [docs/agent-guide.md](https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md).
 
+## Coding benchmark (2026-12-13)
+
+The three tasks took 530.9 seconds on CUELO 0.10.529 and 647.6 seconds when we grouped progress updates with the next action. We did not ship the change. [Results and limits](https://gim47656-ship-it.github.io/CUELO/evals/#coding-1213)
+
+세 과제를 마치는 데 CUELO 0.10.529에서는 530.9초, 진행표 갱신과 다음 작업을 묶은 실험에서는 647.6초가 걸렸습니다. 이 변경은 배포하지 않았습니다. [실측 결과와 한계](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-1213)
+
 ## Coding benchmark (2026-12-12)
 
 Each run covered a cart bug, a notification library and a spreadsheet engine. All four setups passed every check. The last two rows show medians across three runs. Codex CLI fixed the cart bug faster and had a lower estimated total cost. The time ranges overlap.

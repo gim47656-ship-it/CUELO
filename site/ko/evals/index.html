@@ -38,6 +38,7 @@
       <h1>CUELO 평가 자료</h1>
       <p class="lede">CUELO 관리자가 CUELO를 만들면서 직접 측정한 자료를 모았습니다. 각 자료는 명시된 조건에서 질문 하나에 답합니다.</p>
       <nav class="jump" aria-label="평가 주제">
+        <a href="#coding-1213">진행표 갱신</a>
         <a href="#coding-497">코딩 과제 3개</a>
         <a href="#study-terra">Terra, Sol, Opus</a><a href="#study-skim">skim 모델</a>
         <a href="#study-maker">Maker 코드 품질</a><a href="#study-harness">하네스 비교</a>
@@ -49,6 +50,25 @@
     <div class="wrap">
       <h2 id="howto">읽는 법</h2>
       <p>이 자료는 2026년 측정 당시의 버전과 모델 구성을 기록한 것이며 현재의 역할 추천이나 성능을 뜻하지 않습니다. 자료마다 과제와 모델, 도구 버전, 실행 횟수가 달라서 숫자를 서로 비교할 수 없고 전체 순위도 없습니다. 각 항목에 질문과 조건, 결과, 한계를 함께 적었습니다. 원본 실행 기록과 계정, 기기 정보는 공개하지 않습니다.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="coding-1213">
+    <div class="wrap">
+      <h2 id="coding-1213">진행표 갱신과 다음 작업을 묶은 실험 (2026-12-13)</h2>
+      <p>진행표만 갱신한 응답은 8회에서 3회로 줄었고 걸린 시간도 42.2초에서 10.3초로 짧아졌습니다. 반면 테스트를 작성한 응답은 106.3초에서 155.0초로 늘었고 전체 작업도 더 오래 걸렸습니다. 두 실험 모두 배포하지 않았습니다.</p>
+      <table class="data-table">
+        <caption>조건별 1회 측정한 시간입니다(초). 출력 토큰과 달러 환산액은 검증을 맡은 에이전트를 제외한 메인 에이전트 기준입니다. 환산액은 실제 청구액이 아닙니다.</caption>
+        <thead><tr><th scope="col">환경</th><th scope="col">장바구니</th><th scope="col">알림</th><th scope="col">시트</th><th scope="col">합계</th><th scope="col">출력 토큰</th><th scope="col">USD</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">CUELO 0.10.529</th><td data-label="장바구니">60.201</td><td data-label="알림">157.636</td><td data-label="시트">313.074</td><td data-label="합계">530.911</td><td data-label="출력 토큰">21,154</td><td data-label="USD">2.205</td></tr>
+          <tr><th scope="row">타입 선언 안내</th><td data-label="장바구니">83.013</td><td data-label="알림">150.087</td><td data-label="시트">355.417</td><td data-label="합계">588.517</td><td data-label="출력 토큰">23,040</td><td data-label="USD">2.233</td></tr>
+          <tr><th scope="row">진행표 갱신 묶기</th><td data-label="장바구니">61.151</td><td data-label="알림">185.641</td><td data-label="시트">400.814</td><td data-label="합계">647.606</td><td data-label="출력 토큰">25,394</td><td data-label="USD">2.356</td></tr>
+        </tbody>
+      </table>
+      <p>세 조건 모두 장바구니 49개, 알림 46개, 스프레드시트 198개로 총 293개 검사를 통과했습니다. Linux와 omp 19.6.0에서 Astra high를 표준 속도로 요청했고 Fable medium이 알림 과제를 별도로 검증했습니다. 완료한 과제별 경과 시간을 합산할 때 채점 시간은 뺐고 동시에 진행한 작업은 한 번만 셌습니다.</p>
+      <p>업데이트로 중단된 과제만 다시 실행하고 중단된 시도는 합계에서 뺐습니다. 타입 선언 안내 실험은 0.10.529에서 시작해 시트를 0.10.530에서 마쳤습니다(중단분 $0.21). 진행표 실험은 0.10.530에서 시작해 알림과 시트를 0.10.531에서 마쳤습니다(알림 중단분 $0.38).</p>
+      <p>0.10.531만 따로 측정한 결과는 아닙니다. 조건별로 한 번씩 실행했으므로 시간 차이의 원인을 단정할 수 없습니다.</p>
     </div>
   </section>
 
