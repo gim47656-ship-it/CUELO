@@ -22,7 +22,8 @@ function environment(media?: Promise<MediaStream>, moduleFailure?: Error) {
     onerror: (() => void) | null = null;
     onclose: ((event: { code: number }) => void) | null = null;
     constructor() { sockets.push(this); }
-    send() {}
+    sent: string[] = [];
+    send(data: string) { this.sent.push(JSON.parse(data).type); }
     event(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
     ready() { this.readyState = 1; this.event({ type: "session.created" }); }
     close(code = 1006) { this.readyState = 3; this.onclose?.({ code }); }
@@ -404,13 +405,43 @@ test("a clean stop drains its last source and still permits translation retry", 
   expect(env.engine.session.utterances.get(0)?.translation).toBe("translated");
   expect(env.reconnecting).not.toContain(true);
 }));
-test("an unbound expiry cannot absorb the next acknowledged utterance", () => withLive(async (env) => {
+for (const ack of [true, false]) test(`unbound expiry fences late ACKs before the next utterance (ack=${ack})`, () => withLive(async (env) => {
   speech(env.nodes[0]); await advance(15000);
   speech(env.nodes[0]);
+  await advance(500); env.sockets[1].ready(); await tick();
   env.sockets[0].event({ type: "input_audio_buffer.committed", item_id: "next" });
-  env.sockets[0].event(complete("next", "새 문장")); await tick();
+  env.sockets[0].event(complete("next", "stale"));
+  if (ack) env.sockets[1].event({ type: "input_audio_buffer.committed", item_id: "next" });
+  env.sockets[1].event(complete("next", "새 문장")); await tick();
+  expect(env.translations.map(t => t.text)).toEqual(["새 문장"]);
   expect(env.engine.session.utterances.get(0)?.text).toBe("");
   expect(env.engine.session.utterances.get(1)?.translation).toBe("translated");
+}));
+test("an unbound timeout keeps known text and asks to repeat overlapping unacknowledged commits", () => withLive(async (env) => {
+  const socket = env.sockets[0];
+  speech(env.nodes[0]); socket.event({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "부분" });
+  speech(env.nodes[0]); await advance(100); speech(env.nodes[0]);
+  await advance(14900);
+  expect(env.engine.session.utterances.get(0)).toMatchObject({ text: "부분", translation: "translated" });
+  for (const id of [1, 2]) expect(env.engine.session.utterances.get(id)).toMatchObject({ final: true, recognitionDelayed: true });
+  await advance(500); env.sockets[1].ready(); await tick();
+  expect(env.sockets[1].sent).toEqual([]);
+  expect(env.translations.map(t => t.text)).toEqual(["부분"]);
+}));
+for (const action of ["clear", "stop", "auth"] as const) test(`unbound deadline respects ${action}`, () => withLive(async (env) => {
+  speech(env.nodes[0]); await advance(14999);
+  if (action === "auth") env.failures.mint = 401;
+  else void env.engine[action]();
+  await advance(1); await advance(500);
+  expect(env.reconnecting.includes(true)).toBe(action !== "stop");
+  if (action === "clear") {
+    env.sockets[1].ready(); await tick();
+    expect(env.engine.session.utterances.size).toBe(0);
+    expect(env.sockets).toHaveLength(2);
+  } else {
+    expect(env.states.at(-1)).toEqual(action === "auth" ? { state: "error", failure: "auth" } : { state: "idle", failure: undefined });
+    expect(env.sockets).toHaveLength(1);
+  }
 }));
 for (const exit of ["stop", "exhaustion", "mic"]) test(`${exit} during reconnect preserves accepted translations and retry`, () => withLive(async (env) => {
   const pending = Promise.withResolvers<Response>(), original = globalThis.fetch;
@@ -443,4 +474,172 @@ test("socket error during normal stop reports upstream after draining partial te
   env.sockets[0].onerror?.(); await stopping;
   expect(env.states.at(-1)).toEqual({ state: "error", failure: "upstream" });
   expect(env.engine.session.utterances.get(0)?.translation).toBe("translated");
+}));
+
+for (const ack of [true, false]) test(`fresh socket after clear accepts reused ID (ack=${ack})`, () => withLive(async (env) => {
+  const old = env.sockets[0];
+  speech(env.nodes[0]); old.event(complete("a", "지운 문장")); await tick();
+  env.engine.clear(); await advance(0);
+  const socket = env.sockets[1]; socket.ready(); await tick();
+  speech(env.nodes[1]); old.event(complete("a", "stale"));
+  if (ack) socket.event({ type: "input_audio_buffer.committed", item_id: "a" });
+  socket.event({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "새" });
+  expect(env.engine.session.utterances.get(1)?.text).toBe("새");
+  socket.event(complete("a", "새 문장")); socket.event(complete("a", "duplicate")); await advance(15000);
+  expect(env.translations.map(t => t.text)).toEqual(["지운 문장", "새 문장"]);
+  expect(env.engine.session.utterances.get(1)).toMatchObject({ final: true, recognitionDelayed: false });
+  expect(env.spoken).toHaveLength(2);
+}));
+
+function frames(node: ReturnType<typeof environment>["nodes"][number], count: number, amplitude = 8000) {
+  for (let i = 0; i < count; i++) node.port.onmessage?.({ data: new Int16Array(2400).fill(amplitude).buffer });
+}
+const commit = "input_audio_buffer.commit";
+const append = "input_audio_buffer.append";
+for (const models of [false, true]) test(`retry retains one unfinished turn and new speech across a failed mint (models=${models})`, () => withLive(async (env) => {
+  if (models) env.workers[0].onmessage?.({ data: { type: "speaker-ready" } });
+  env.engine.skipEnrollment();
+  const old = env.sockets[0], node = env.nodes[0];
+  speech(node); old.event({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "먼저" });
+  frames(node, 5); env.engine.correct(1, "them"); old.close();
+  frames(node, 5); frames(node, 7, 0);
+  env.failures.mint = 503; await advance(500);
+  speech(node); env.failures.mint = 0; await advance(1500);
+  const socket = env.sockets[1]; socket.ready(); await tick();
+  expect(socket.sent).toEqual([...Array(17).fill(append), commit]);
+  old.event(complete("a", "stale"));
+  socket.event(complete("a", "123")); socket.event(complete("b", "마지막")); await tick();
+  expect(socket.sent).toEqual([...Array(17).fill(append), commit, ...Array(17).fill(append), commit]);
+  expect(env.engine.session.utterances.get(1)).toMatchObject({ side: "them", final: true, text: "123" });
+  expect(env.translations.map(t => t.text)).toEqual(["먼저", "123", "마지막"]);
+  for (let i = 0; i < 3; i++) { env.spoken[i].onend?.(); await tick(); }
+  expect(env.spoken).toHaveLength(3);
+}));
+
+test("outage overflow keeps complete speech, marks the truncated turn and waits for silence", () => withLive(async (env) => {
+  env.sockets[0].close();
+  speech(env.nodes[0]); frames(env.nodes[0], 36);
+  await advance(500); const socket = env.sockets[1]; socket.ready(); await tick();
+  expect(socket.sent).toEqual([...Array(17).fill(append), commit]);
+  expect(env.engine.session.utterances.get(1)?.recognitionDelayed).toBe(true);
+  socket.event(complete("a", "첫 문장"));
+  speech(env.nodes[1]); expect(socket.sent).toHaveLength(18);
+  speech(env.nodes[1]); socket.event(complete("b", "다음 문장")); await tick();
+  expect(env.engine.session.utterances.get(2)).toMatchObject({ final: true, text: "다음 문장" });
+}));
+
+test("silence beyond the cap can finish five seconds of fully buffered speech", () => withLive(async (env) => {
+  env.sockets[0].close();
+  frames(env.nodes[0], 50); frames(env.nodes[0], 7, 0);
+  await advance(500); env.sockets[1].ready(); await tick();
+  expect(env.sockets[1].sent).toEqual([...Array(50).fill(append), commit]);
+}));
+test("muted outage input never reaches a new socket", () => withLive(async (env) => {
+  speech(env.nodes[0]); env.sockets[0].event(complete("a", "첫 문장")); await tick();
+  env.spoken[0].onstart?.(); env.sockets[0].close(); speech(env.nodes[0]);
+  await advance(500); env.sockets[1].ready(); await tick();
+  expect(env.sockets[1].sent).toEqual([]);
+  expect(env.engine.session.utterances.size).toBe(1);
+}));
+for (const action of ["clear", "stop", "dispose"] as const) test(`${action} during mint discards buffered frames and closes the old capture`, () => withLive(async (env) => {
+  const mint = Promise.withResolvers<Response>();
+  Object.defineProperty(globalThis, "fetch", { value: () => mint.promise });
+  env.sockets[0].close(); speech(env.nodes[0]); await advance(500);
+  await env.engine[action]();
+  expect(env.nodes[0].port.onmessage).toBeNull();
+  mint.resolve(Response.json({ secret: "test" })); await tick();
+  if (action === "clear") {
+    env.sockets[1].ready(); await tick();
+    expect(env.sockets[1].sent).toEqual([]);
+    expect(env.engine.session.utterances.size).toBe(0);
+  } else expect(env.sockets).toHaveLength(1);
+}));
+
+test("silence across a truncated prefix still separates the following speaker", () => withLive(async (env) => {
+  const node = env.nodes[0];
+  frames(node, 31); frames(node, 6, 0); env.sockets[0].close();
+  frames(node, 1, 0); speech(node); await advance(500); env.sockets[1].ready(); await tick();
+  expect(env.sockets[1].sent).toEqual([...Array(17).fill(append), commit]);
+  expect(env.engine.session.utterances.get(0)?.recognitionDelayed).toBe(true);
+}));
+test("overload reports each missed utterance, never silence", () => withLive(async (env) => {
+  env.sockets[0].close();
+  frames(env.nodes[0], 100, 0); speech(env.nodes[0]); speech(env.nodes[0]); frames(env.nodes[0], 100, 0);
+  expect([...env.engine.session.utterances.values()].map(t => t.recognitionDelayed)).toEqual([true, true]);
+}));
+test("live speech queues behind recovered commits until each binding, not until each final", () => withLive(async (env) => {
+  env.engine.skipEnrollment(); env.sockets[0].close();
+  speech(env.nodes[0]); speech(env.nodes[0]); await advance(500);
+  const socket = env.sockets[1]; socket.ready(); await tick();
+  speech(env.nodes[1]);
+  const commits = () => socket.sent.filter(type => type === commit).length;
+  expect(commits()).toBe(1);
+  socket.event({ type: "input_audio_buffer.committed", item_id: "a" });
+  expect(commits()).toBe(2);
+  socket.event({ type: "conversation.item.input_audio_transcription.delta", item_id: "b", delta: "はい" });
+  expect(commits()).toBe(3);
+  socket.event(complete("c", "끝")); socket.event(complete("b", "はい")); socket.event(complete("a", "시작"));
+  await env.engine.session.whenIdle();
+  expect([...env.engine.session.utterances.values()].map(t => t.text)).toEqual(["시작", "はい", "끝"]);
+}));
+
+test("the retained prefix does not consume the outage capture budget", () => withLive(async (env) => {
+  const node = env.nodes[0];
+  frames(node, 30); env.sockets[0].close(); frames(node, 21); frames(node, 7, 0);
+  await advance(500); env.sockets[1].ready(); await tick();
+  expect(env.sockets[1].sent).toEqual([...Array(58).fill(append), commit]);
+}));
+for (const action of ["continue", "stop", "clear"] as const) test(`${action} while live speech waits for a recovered binding`, () => withLive(async (env) => {
+  env.engine.skipEnrollment(); env.sockets[0].close();
+  speech(env.nodes[0]); speech(env.nodes[0]); await advance(500);
+  const socket = env.sockets[1]; socket.ready(); await tick();
+  frames(env.nodes[1], 50, 0); speech(env.nodes[1]);
+  const stopping = action === "stop" ? env.engine.stop() : undefined;
+  if (action === "clear") env.engine.clear();
+  socket.event(complete("a", "첫 번째"));
+  if (action === "clear") {
+    await advance(0); env.sockets[2].ready(); await tick();
+    expect(socket.sent).toHaveLength(18);
+    expect(env.sockets[2].sent).toEqual([]);
+    expect(env.engine.session.utterances.size).toBe(0);
+    return;
+  }
+  if (action === "continue") socket.event(complete("b", "두 번째"));
+  else expect(env.engine.session.utterances.get(1)?.recognitionDelayed).toBe(true);
+  expect(socket.sent.filter(t => t === commit)).toHaveLength(action === "stop" ? 2 : 3);
+  await tick();
+  socket.event(complete("c", "연결된 뒤")); await stopping; await tick();
+  expect(env.engine.session.utterances.get(2)).toMatchObject({ text: "연결된 뒤", final: true });
+}));
+for (const mode of ["prefix", "sent", "held", "released"] as const) test(`clean stop of a recovered open turn: ${mode}`, () => withLive(async (env) => {
+  const hold = mode === "held" || mode === "released";
+  if (hold) env.workers[0].onmessage?.({ data: { type: "speaker-ready" } });
+  env.engine.skipEnrollment();
+  frames(env.nodes[0], 5); env.sockets[0].close();
+  if (mode !== "prefix") frames(env.nodes[0], 2);
+  await advance(500); const socket = env.sockets[1]; socket.ready(); await tick();
+  frames(env.nodes[1], mode === "released" ? 15 : 5);
+  const stopping = env.engine.stop();
+  if (mode === "held") {
+    expect(socket.sent).toEqual([]);
+    expect(env.engine.session.utterances.get(0)?.recognitionDelayed).toBe(true);
+  } else {
+    expect(socket.sent.filter(type => type === commit)).toHaveLength(1);
+    socket.event(complete("a", "마지막"));
+  }
+  await stopping;
+  expect(env.translations.map(t => t.text)).toEqual(mode === "held" ? [] : ["마지막"]);
+}));
+test("a late speaker cut cannot turn held outage audio into a live stop commit", () => withLive(async (env) => {
+  const worker = env.workers[0];
+  worker.onmessage?.({ data: { type: "speaker-ready" } }); env.engine.skipEnrollment();
+  env.sockets[0].close(); frames(env.nodes[0], 12);
+  await advance(500); const socket = env.sockets[1]; socket.ready(); await tick();
+  worker.onmessage?.({ data: { type: "analysis", endMs: 1000, matches: [{ side: "me", score: 0.9 }] } });
+  worker.onmessage?.({ data: { type: "analysis", endMs: 1200, matches: [{ side: "them", score: 0.9 }] } });
+  expect(socket.sent.filter(type => type === commit)).toHaveLength(1);
+  const stopping = env.engine.stop();
+  socket.event(complete("a", "첫 번째")); await stopping;
+  expect(socket.sent.filter(type => type === commit)).toHaveLength(1);
+  expect(env.engine.session.utterances.get(1)?.recognitionDelayed).toBe(true);
 }));

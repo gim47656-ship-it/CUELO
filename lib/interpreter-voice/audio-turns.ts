@@ -4,6 +4,11 @@ export const ENDPOINT_MS = 700;
 export const SPEAKER_BUFFER_MS = 1500;
 export interface AudioTurn { id: number; startMs: number; endMs: number; side?: SpeakerSide }
 interface Frame { samples: Int16Array; startMs: number; endMs: number }
+function isSpeech(samples: Int16Array) {
+  let sum = 0;
+  for (const sample of samples) sum += (sample / 32768) ** 2;
+  return Math.sqrt(sum / samples.length) >= 0.012;
+}
 /** Audio still in the rolling buffer can be cut at a worker's estimated boundary, never retroactively. */
 export class AudioTurns {
   private pending: Frame[] = [];
@@ -17,6 +22,7 @@ export class AudioTurns {
   private continuation?: SpeakerSide;
   private identified = false;
   private manualTurn?: number;
+  private skippedSilence = ENDPOINT_MS;
   holdMs = 0;
   constructor(private callbacks: {
     append(samples: Int16Array, turn: AudioTurn): void;
@@ -28,9 +34,7 @@ export class AudioTurns {
   push(samples: Int16Array, side?: SpeakerSide) {
     const startMs = this.clock, duration = samples.length / AUDIO_RATE * 1000;
     this.clock += duration;
-    let sum = 0;
-    for (const sample of samples) sum += (sample / 32768) ** 2;
-    const speech = Math.sqrt(sum / samples.length) >= 0.012;
+    const speech = isSpeech(samples);
     if (!this.turn && !speech) { this.continuation = undefined; return; }
     if (!this.turn) {
       const confirmed = side ?? this.continuation;
@@ -89,11 +93,30 @@ export class AudioTurns {
     this.pending = [];
     this.silence = 0;
   }
+  /** After losing speech, wait for an endpoint rather than transcribing its tail as a new turn. */
+  get skipping() { return this.skippedSilence < ENDPOINT_MS; }
+  get pendingSamples() { return this.pending.reduce((count, frame) => count + frame.samples.length, 0); }
+  get quietBeforeLoss() { return this.turn ? this.silence : this.skippedSilence; }
+  skipUntilQuiet(quiet = 0) { this.skippedSilence = quiet; }
+  skip(samples: Int16Array): AudioTurn | undefined {
+    const startMs = this.clock, duration = samples.length / AUDIO_RATE * 1000;
+    this.clock += duration;
+    if (!isSpeech(samples)) {
+      this.skippedSilence += duration;
+      // Silence beyond the cap can still prove the preceding buffered speech was complete.
+      if (this.turn && (this.silence += duration) >= ENDPOINT_MS) this.finish();
+      return;
+    }
+    const missed = this.turn ?? (!this.skipping ? { id: this.nextId++, startMs, endMs: this.clock } : undefined);
+    this.skipUntilQuiet();
+    return missed;
+  }
   /** Discard unsent frames without recycling a displayed id or rewinding the capture clock. */
   discard() {
     this.turn = undefined;
     this.pending = [];
     this.silence = 0;
+    this.skippedSilence = ENDPOINT_MS;
     this.releaseIdentity();
   }
   releaseIdentity() {

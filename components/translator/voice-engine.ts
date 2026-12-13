@@ -36,11 +36,21 @@ const CORRECTION_AUDIO_SAMPLES = AUDIO_RATE * 3;
 const CORRECTION_TURNS = 20;
 const RETRY_DELAYS = [500, 1500, 3000];
 const FINAL_TIMEOUT = 15000;
+const GAP_SAMPLES = AUDIO_RATE * 5;
+interface Gap {
+  samples: number;
+  awaiting?: number;
+  turns: Map<number, { chunks: Int16Array[]; committed: boolean; live: boolean }>;
+}
 /** Owns one microphone, transcription socket and local workers; no work session is created. */
 export class VoiceEngine {
   readonly session: VoiceInterpreterSession;
   private turns: AudioTurns;
   private socket?: WebSocket;
+  private socketNumber = 0;
+  private gap?: Gap;
+  private recoveredOpen?: number;
+  private heldThroughOutage = 0;
   private worker?: Worker;
   private stream?: MediaStream;
   private context?: AudioContext;
@@ -69,7 +79,7 @@ export class VoiceEngine {
   private pendingEnrollment?: SpeakerSide;
   private confirmedSides = new Set<SpeakerSide>();
   private enrollmentFailed = false;
-  private audio = new Map<number, { chunks: Int16Array[]; size: number }>();
+  private audio = new Map<number, { chunks: Int16Array[]; size: number; truncated?: boolean }>();
   private playbackQueue = Promise.resolve();
   private pendingFinals = new Map<number, ReturnType<typeof setTimeout>>();
   private finishDrain?: () => void;
@@ -118,23 +128,67 @@ export class VoiceEngine {
     this.turns = new AudioTurns({
       open: (turn) => {
         this.session.open(turn); this.audio.set(turn.id, { chunks: [], size: 0 });
+        this.gap?.turns.set(turn.id, { chunks: [], committed: false, live: this.liveSince !== undefined && !this.heldThroughOutage });
         if (this.audio.size > CORRECTION_TURNS) this.audio.delete(this.audio.keys().next().value!);
       },
       append: (samples, turn) => {
+        this.heldThroughOutage = Math.max(0, this.heldThroughOutage - samples.length);
         const kept = this.audio.get(turn.id);
+        if (kept && kept.size + samples.length > CORRECTION_AUDIO_SAMPLES) kept.truncated = true;
         if (kept && kept.size < CORRECTION_AUDIO_SAMPLES) { const part = samples.slice(0, CORRECTION_AUDIO_SAMPLES - kept.size); kept.chunks.push(part); kept.size += part.length; }
-        if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "input_audio_buffer.append", audio: pcmBase64(samples) }));
+        if (this.gap) this.gap.turns.get(turn.id)?.chunks.push(samples);
+        else this.sendAudio(samples);
       },
       commit: (turn) => {
         this.session.commit(turn);
-        if (this.socket?.readyState !== WebSocket.OPEN || this.session.utterances.get(turn.id)?.closed) return;
-        this.pendingFinals.set(turn.id, setTimeout(() => {
-          this.retireFinal(turn.id);
-          if (!this.stopping) this.session.expireRecognition(turn.id);
-        }, FINAL_TIMEOUT));
-        this.socket.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+        if (this.gap) {
+          const queued = this.gap.turns.get(turn.id);
+          if (queued) queued.committed = true;
+        } else this.sendCommit(turn.id);
+        if (this.recoveredOpen === turn.id) {
+          this.recoveredOpen = undefined;
+          if (this.session.awaitingBinding(turn.id)) this.gap = { samples: 0, turns: new Map(), awaiting: turn.id };
+        }
       },
     });
+  }
+  private sendAudio(samples: Int16Array) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: "input_audio_buffer.append", audio: pcmBase64(samples) }));
+  }
+  private sendCommit(id: number) {
+    if (this.socket?.readyState !== WebSocket.OPEN || this.session.utterances.get(id)?.closed) return;
+    this.pendingFinals.set(id, setTimeout(() => {
+      this.retireFinal(id);
+      if (this.stopping || this.disposed) return;
+      this.session.expireRecognition(id);
+      // An unknown late ACK could otherwise consume the next utterance on this socket.
+      if (this.session.needsTransportReset) this.reconnect(false);
+    }, FINAL_TIMEOUT));
+    this.socket.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+  }
+  private queuedSamples(gap: Gap) {
+    let count = this.turns.pendingSamples;
+    for (const turn of gap.turns.values()) for (const chunk of turn.chunks) count += chunk.length;
+    return count;
+  }
+  /** Without ACKs the first transcript is the only binding evidence. Never race two recovery commits. */
+  private drainGap() {
+    const gap = this.gap;
+    if (!gap || this.liveSince === undefined || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (gap.awaiting !== undefined && this.session.awaitingBinding(gap.awaiting)) return;
+    const next = gap.turns.entries().next().value;
+    if (next) {
+      const [id, turn] = next;
+      gap.turns.delete(id);
+      for (const samples of turn.chunks) this.sendAudio(samples);
+      if (turn.committed) {
+        gap.awaiting = id;
+        this.sendCommit(id);
+        return;
+      }
+      this.recoveredOpen = id;
+    }
+    this.gap = undefined;
   }
   async start() {
     this.options.onState("connecting");
@@ -174,13 +228,18 @@ export class VoiceEngine {
     this.pendingFinals.delete(id);
     if (!this.pendingFinals.size) this.finishDrain?.();
   }
-  private detach() {
+  private detach(keepCapture = false) {
     clearTimeout(this.retryTimer);
     this.transport?.abort();
     this.transport = undefined;
     const socket = this.socket;
     this.socket = undefined;
     socket?.close(1000);
+    if (!keepCapture) this.disconnectCapture();
+    for (const id of this.pendingFinals.keys()) this.retireFinal(id);
+    this.finishDrain?.();
+  }
+  private disconnectCapture(keepDrain = false) {
     this.source?.disconnect();
     this.source = undefined;
     if (this.node) {
@@ -188,11 +247,12 @@ export class VoiceEngine {
       this.node.disconnect();
       this.node = undefined;
     }
-    for (const id of this.pendingFinals.keys()) this.retireFinal(id);
-    this.finishDrain?.();
+    if (!keepDrain) this.gap = undefined;
+    this.recoveredOpen = undefined;
   }
   private resetCapture() {
     this.turns.discard();
+    this.heldThroughOutage = 0;
     this.identityEpoch++;
     this.lastAnalysis = undefined;
     this.analysisRing.fill(0);
@@ -211,10 +271,31 @@ export class VoiceEngine {
   private reconnect(clearing: boolean) {
     if (this.liveSince !== undefined && performance.now() - this.liveSince >= 30000) this.attempts = 0;
     this.liveSince = undefined;
-    this.detach();
-    if (!clearing) {
-      this.resetCapture();
-      this.session.resetTransport();
+    this.detach(!clearing);
+    this.recoveredOpen = undefined;
+    if (!clearing && this.gap?.awaiting !== undefined) {
+      this.gap.awaiting = undefined;
+      this.gap.samples = this.queuedSamples(this.gap);
+      for (const turn of this.gap.turns.values()) turn.live = false;
+      this.session.resetTransport(this.gap.turns.keys().next().value);
+    } else if (!clearing && !this.gap) {
+      const turn = this.turns.current;
+      const kept = turn && this.audio.get(turn.id);
+      const item = turn && this.session.utterances.get(turn.id);
+      const gap: Gap = { samples: 0, turns: new Map() };
+      // Only a complete, uncommitted prefix may be sent again. Pending frames stay in AudioTurns.
+      if (turn && kept && !kept.truncated && item && !item.closed && !item.text) {
+        gap.turns.set(turn.id, { chunks: kept.chunks.slice(), committed: false, live: false });
+        this.identityEpoch++;
+        this.session.resetTransport(turn.id);
+      } else {
+        const quiet = this.turns.quietBeforeLoss;
+        const skipping = this.turns.skipping || (turn && kept?.truncated && !item?.text);
+        this.resetCapture();
+        if (skipping) this.turns.skipUntilQuiet(quiet);
+        this.session.resetTransport();
+      }
+      if (this.node) this.gap = gap;
     }
     if (this.attempts >= RETRY_DELAYS.length && !clearing) { void this.stop("upstream"); return; }
     this.options.onReconnecting(true);
@@ -250,6 +331,7 @@ export class VoiceEngine {
     const ready = Promise.withResolvers<void>();
     const socket = new WebSocket("wss://api.openai.com/v1/realtime?intent=transcription", ["realtime", `openai-insecure-api-key.${secret}`]);
     this.socket = socket;
+    const socketNumber = ++this.socketNumber;
     const handshake = setTimeout(() => ready.reject(new Error("network")), 15000);
     attempt.signal.onabort = () => { clearTimeout(handshake); ready.resolve(); };
     const lost = (reason: string) => {
@@ -266,17 +348,24 @@ export class VoiceEngine {
       let event;
       try { event = JSON.parse(String(data)); } catch { lost("upstream"); return; }
       if (typeof event?.type !== "string") { lost("upstream"); return; }
+      // Item IDs are unique only within one socket. The callback fence above proves its origin.
+      const itemId = `${socketNumber}:${event.item_id}`;
+      let finished: number | undefined;
       if (event.type === "session.created" || event.type === "session.updated") ready.resolve();
-      else if (event.type === "input_audio_buffer.committed") this.session.committed(event.item_id);
-      else if (event.type === "conversation.item.input_audio_transcription.delta") this.session.transcript(event.item_id, event.delta ?? "", false);
+      else if (this.liveSince === undefined && event.type !== "error") return;
+      else if (event.type === "input_audio_buffer.committed") this.session.committed(itemId);
+      else if (event.type === "conversation.item.input_audio_transcription.delta") this.session.transcript(itemId, event.delta ?? "", false);
       else if (event.type === "conversation.item.input_audio_transcription.completed" || event.type === "conversation.item.input_audio_transcription.failed") {
         // A failed item closes with its partial source; only that utterance ends, not the session.
-        const item = event.type.endsWith(".failed") ? this.session.failed(event.item_id) : this.session.transcript(event.item_id, event.transcript ?? "", true);
-        if (item) this.retireFinal(item.id);
+        const item = event.type.endsWith(".failed") ? this.session.failed(itemId) : this.session.transcript(itemId, event.transcript ?? "", true);
+        finished = item?.id;
       } else if (event.type === "error") {
         const code = event.error?.code ?? event.error?.type;
         lost(/auth|api_key|permission/.test(code) ? "auth" : /server_error|session_expired/.test(code) ? "network" : "upstream");
       }
+      if (socket === this.socket && this.gap?.awaiting !== undefined) this.drainGap();
+      // Register a newly released live commit before deciding that a clean stop has drained.
+      if (finished !== undefined) this.retireFinal(finished);
     };
     socket.onerror = () => lost("network");
     socket.onclose = ({ code }) => lost([4001, 4003, 4401, 4403].includes(code) ? "auth" : code === 1008 ? "upstream" : "network");
@@ -287,18 +376,39 @@ export class VoiceEngine {
     });
     if (socket !== this.socket || this.stopping) return;
     if (micEnded()) throw new Error("mic-unavailable");
+    const gap = this.gap;
+    this.disconnectCapture();
     const node = this.node = new AudioWorkletNode(context, "interpreter-draft-capture", { numberOfOutputs: 0, processorOptions: { chunkSamples: 2400 } });
     node.port.onmessage = ({ data }) => { if (node === this.node) this.capture(new Int16Array(data)); };
     if (this.muted) node.port.postMessage({ muted: true });
     this.source = context.createMediaStreamSource(stream);
     this.source.connect(node);
+    this.gap = gap;
     this.liveSince = performance.now();
+    this.drainGap();
     this.hasBeenLive = true;
     this.options.onReconnecting(false);
     this.options.onState("live");
   }
   private capture(samples: Int16Array) {
-    if (this.disposed || this.stopping || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (this.disposed || this.stopping) return;
+    const gap = this.gap;
+    if (!gap && this.socket?.readyState !== WebSocket.OPEN) return;
+    if (gap && this.muted) samples.fill(0);
+    // The pre-loss correction prefix is already bounded. On a live socket idle time costs no PCM.
+    if (gap) gap.samples = (this.liveSince === undefined ? gap.samples : this.queuedSamples(gap)) + samples.length;
+    if (this.turns.skipping || (gap && gap.samples > GAP_SAMPLES)) {
+      const skipped = this.turns.skip(samples);
+      if (gap && skipped) {
+        gap.turns.delete(skipped.id);
+        this.audio.delete(skipped.id);
+        this.resetCapture();
+        this.turns.skipUntilQuiet();
+        this.session.open(skipped);
+        this.session.missed(skipped.id);
+      }
+      return;
+    }
     const floats = resample16(samples);
     let energy = 0; for (const value of floats) energy += value * value;
     if (this.enrollment && !this.pendingEnrollment && energy / floats.length >= 0.000144 && this.enrollmentSize < 48000) {
@@ -306,6 +416,8 @@ export class VoiceEngine {
       this.options.onEnrollment(this.enrollment, this.enrollmentSize / 16000, this.enrollmentFailed);
     }
     this.turns.push(samples, this.speakerReady ? this.enrollment ?? undefined : undefined);
+    // The speaker hold drains FIFO. A stop must not flush a still-local outage frame.
+    if (gap && this.liveSince === undefined) this.heldThroughOutage = this.turns.pendingSamples;
     const current = this.turns.current;
     if (current && shouldChunkMonologue(this.session.utterances.get(current.id)?.text ?? "", this.turns.now - current.startMs)) this.turns.finish();
     this.analysisRing.copyWithin(0, floats.length);
@@ -409,13 +521,14 @@ export class VoiceEngine {
     if (this.enrollment && !this.stopping) this.options.onEnrollment(this.enrollment, 0, this.enrollmentFailed);
     this.session.clear();
     if (this.stopping) this.detach();
+    else if (this.gap && this.liveSince === undefined) this.disconnectCapture();
     else if (this.node) this.reconnect(true);
   }
   async stop(failure?: string) {
     if (this.disposed || this.stopping) return;
     this.stopping = true;
     this.options.onReconnecting(false);
-    // During reconnect the node is gone, but the session may still own translations and playback.
+    // A reconnect may still own translations and playback even without a live socket.
     if (!this.hasBeenLive) {
       this.dispose();
       this.options.onEnrollment(null, 0);
@@ -423,17 +536,33 @@ export class VoiceEngine {
       return;
     }
     this.stream?.getTracks().forEach((track) => track.stop());
-    this.source?.disconnect(); this.node?.disconnect();
-    this.turns.finish();
+    const drainLive = !failure && this.liveSince !== undefined && this.socket?.readyState === WebSocket.OPEN;
+    if (this.gap) {
+      if (drainLive && this.turns.current && this.gap.turns.get(this.turns.current.id)?.live) this.turns.finish();
+      else this.resetCapture();
+      for (const [id, turn] of this.gap.turns) {
+        if (drainLive && turn.live && turn.committed) continue;
+        this.gap.turns.delete(id);
+        this.session.missed(id);
+      }
+    } else if (this.turns.current && (this.heldThroughOutage > 0 || (this.recoveredOpen !== undefined && !drainLive))) {
+      this.session.missed(this.turns.current.id);
+      this.resetCapture();
+    } else this.turns.finish();
+    this.disconnectCapture(drainLive && !!this.gap?.turns.size);
+    this.audio.clear(); this.enrollmentAudio = []; this.enrollmentSize = 0; this.analysisRing.fill(0);
     this.options.onEnrollment(null, 0);
     this.options.onState(failure ? "error" : "working", failure);
     if (this.pendingFinals.size && !failure) {
       const done = Promise.withResolvers<void>();
       this.finishDrain = done.resolve;
+      const deadline = this.gap ? setTimeout(done.resolve, FINAL_TIMEOUT) : undefined;
       await done.promise;
+      clearTimeout(deadline);
       this.finishDrain = undefined;
     }
     if (this.disposed) return;
+    if (this.gap) for (const id of this.gap.turns.keys()) this.session.missed(id);
     this.detach();
     this.session.completeInput();
     await this.session.whenIdle();
@@ -441,7 +570,6 @@ export class VoiceEngine {
     this.worker?.terminate();
     void this.playbackQueue.then(() => { if (!this.disposed) void this.context?.close().catch(() => {}); });
     clearTimeout(this.guardTimer);
-    this.audio.clear(); this.enrollmentAudio = []; this.analysisRing.fill(0);
     const reason = failure ?? this.drainFailure;
     this.options.onState(reason ? "error" : "idle", reason);
   }
@@ -450,6 +578,7 @@ export class VoiceEngine {
     this.disposed = true; this.playback.abort(); this.session.close();
     this.stream?.getTracks().forEach((track) => track.stop());
     this.detach();
+    this.turns.discard();
     void this.context?.close().catch(() => {});
     this.worker?.terminate(); clearTimeout(this.guardTimer);
     this.audio.clear(); this.enrollmentAudio = []; this.analysisRing.fill(0);

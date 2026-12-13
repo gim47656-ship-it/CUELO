@@ -893,7 +893,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
             <button type="button" className="translator-setup-close translator-icon-button" aria-label={tt("translator.cardClose")} onClick={() => setSetupOpen(false)}><CloseIcon /></button>
             <label className="translator-language">
               <span>{voiceCopy.engineLabel}</span>
-              <select value={engine} aria-describedby={engine === "fast" ? "translator-fast-hint" : undefined}
+              <select value={engine} aria-describedby={engine === "fast" ? "translator-fast-hint" : engine === "voice" ? "translator-recovery-hint" : undefined}
                 onChange={(event) => changeCallSettings({ ...settings, engine: readEngine(event.target.value) })}>
                 <option value="voice">{voiceCopy.engineVoice}</option>
                 <option value="codex">{voiceCopy.engineCodex}</option>
@@ -901,6 +901,7 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
               </select>
             </label>
             <p className="translator-options-note" id={engine === "fast" ? "translator-fast-hint" : undefined}>{engine === "fast" ? voiceCopy.fastHint : voiceCopy.engineHint}</p>
+            {engine === "voice" ? <p className="translator-options-note" id="translator-recovery-hint">{voiceCopy.recoveryHint}</p> : null}
             <div className="translator-languages">
               <label className="translator-language">
                 <span>{tt("translator.me")}</span>

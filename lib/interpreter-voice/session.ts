@@ -91,6 +91,8 @@ export class VoiceInterpreterSession {
     return this.utterances.get(id);
   }
   committed(serverId: string) { this.bind(serverId, true); }
+  get needsTransportReset() { return this.requireCommit; }
+  awaitingBinding(id: number) { return this.unbound.includes(id); }
   expireRecognition(id: number) {
     const item = this.utterances.get(id);
     const sequence = this.reservations.get(id);
@@ -232,9 +234,17 @@ export class VoiceInterpreterSession {
     return done.promise;
   }
   completeInput() {
+    this.finishInput();
+  }
+  private finishInput(disconnected = false, preserveFrom?: number) {
     if (this.stopped) return;
     for (const item of this.utterances.values()) {
       if (item.closed) continue;
+      if (preserveFrom !== undefined && item.id >= preserveFrom) {
+        this.unbound.push(item.id);
+        continue;
+      }
+      if (disconnected && !item.text.trim()) { this.missed(item.id); continue; }
       item.closed = true;
       if (item.text.trim()) item.recognitionDelayed = false;
       this.options.onUpdate({ ...item });
@@ -247,9 +257,21 @@ export class VoiceInterpreterSession {
     this.unbound.length = 0;
     this.requireCommit = false;
   }
-  resetTransport() {
+  /** No more server results can arrive for this dropped turn. Release its slot without playback. */
+  missed(id: number) {
+    const item = this.utterances.get(id);
+    if (!item || item.closed || this.stopped || item.text.trim()) return;
+    const index = this.unbound.indexOf(id);
+    if (index !== -1) this.unbound.splice(index, 1);
+    item.closed = item.final = item.recognitionDelayed = true;
+    this.options.onUpdate({ ...item });
+    const sequence = this.reservations.get(id);
+    this.reservations.delete(id);
+    if (sequence !== undefined) this.release(sequence, null);
+  }
+  resetTransport(preserveFrom?: number) {
     this.resetBindings();
-    this.completeInput();
+    this.finishInput(true, preserveFrom);
   }
   private cancelJobs() {
     for (const job of this.active) {

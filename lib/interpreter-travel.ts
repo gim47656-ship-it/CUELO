@@ -180,7 +180,7 @@ export async function streamInterpreterText(request: InterpreterTextRequest, sig
       } finally { attemptAbort.abort(); }
     })();
   };
-  return request.mode === "voice" ? guardVoiceTranslation(attempt, request.source, request.target) : attempt(false);
+  return request.mode === "voice" ? guardVoiceTranslation(attempt, request.source, request.target, request.text) : attempt(false);
 }
 
 /** 발음만 따로 받는 요청 하나(보여주기 카드에서 발음이 없는 줄). 번역하지 않고 읽는 소리만 한글로 받는다. */

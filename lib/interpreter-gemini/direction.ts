@@ -46,12 +46,13 @@ const TRANSCRIPT_IDLE_MS = 3_000;
 export class GeminiDirection {
   #turn: GeminiTurn | undefined;
   #nextOnset: number | undefined;
+  #speechSinceContent: number | undefined;
   #provisionalOnset: number | undefined;
   #nextAudioAt: number | undefined;
   #providerComplete = false;
   // Remember what had settled before any late text arrived. A first late chunk
   // does not by itself turn a source-only boundary into a translated one.
-  #sealed: "source" | "translated" | undefined;
+  #sealed: "source" | "translated" | "switched" | undefined;
   #quiet: ReturnType<typeof setTimeout> | undefined;
   #discard = false;
   #sent = false;
@@ -76,6 +77,7 @@ export class GeminiDirection {
     clearTimeout(this.#quiet);
     if (!turn || turn.final) return;
     this.#sealed = turn.output.trim() ? "translated" : "source";
+    this.#speechSinceContent = undefined;
     turn.final = true;
     if (!this.#discard) this.#publish(turn);
   }
@@ -90,10 +92,10 @@ export class GeminiDirection {
   }
 
   #begin(now: number) {
-    if (this.#sealed) this.#settle();
     this.#sealed = undefined;
     this.#turn = { id: 0, startedAt: now, input: "", output: "", final: false };
     this.#nextOnset = undefined;
+    this.#speechSinceContent = undefined;
     this.#provisionalOnset = undefined;
     this.#nextAudioAt = undefined;
     this.#providerComplete = false;
@@ -113,6 +115,7 @@ export class GeminiDirection {
     }
     if (!speaking) return;
     if (!this.#turn || this.#discard) this.#begin(now);
+    else if (this.#confirmed) this.#speechSinceContent ??= now;
     this.#touch();
   }
 
@@ -123,6 +126,27 @@ export class GeminiDirection {
     // may be displayed with a confirmed translation, but never used to choose a direction.
     const isSource = !!transcript?.languageCode && geminiLanguage(transcript.languageCode) === this.source;
     const input = isSource || !transcript?.languageCode ? transcript?.text : undefined;
+    // An interruption ends the previous response, not a new original bundled with it.
+    // Fresh PCM and a source label favor a new original; a bundled late ASR tail has no distinct ID.
+    if (content.interrupted && isSource && /[\p{L}\p{N}]/u.test(input ?? "") && this.#turn && !this.#discard) {
+      const fresh = windowOnset !== undefined && windowOnset > this.#turn.startedAt && windowOnset !== this.#provisionalOnset
+        ? windowOnset : this.#nextOnset ?? this.#nextAudioAt ?? this.#speechSinceContent;
+      if (fresh !== undefined) {
+        // The canceled response can still finish its text (e.g. the last digit), never its audio.
+        const tail = content.outputTranscription?.text;
+        if (tail?.trim()) {
+          this.#turn.output += tail;
+          this.#turn.final = false;
+        }
+        this.#settle();
+        if (!this.#sent) return;
+        this.#begin(fresh);
+        content = { inputTranscription: transcript };
+      }
+    }
+    // Speech can precede a standalone cancellation and its ASR can follow it.
+    if (content.interrupted && !input?.trim()) this.#nextAudioAt ??= this.#speechSinceContent;
+    const ended = content.turnComplete === true || content.interrupted === true;
     const output = content.outputTranscription?.text;
     const parts = content.modelTurn?.parts;
     const audio: Int16Array[] = [];
@@ -134,6 +158,7 @@ export class GeminiDirection {
     }
     const translated = !!output?.trim() || audio.length > 0;
     if (input?.trim() || translated) {
+      this.#speechSinceContent = undefined;
       // ASR can lag its translation. With no fresh mic input, late deltas keep their old ID.
       const turn = this.#turn;
       const sameProvisional = windowOnset !== undefined && windowOnset === this.#provisionalOnset;
@@ -145,7 +170,11 @@ export class GeminiDirection {
       // A provider completion or a previously translated turn can precede an output-first reply.
       const next = turn && this.#sealed && !this.#discard && hasFreshAudio &&
         ((isSource && input?.trim()) || (translated &&
-          (this.#providerComplete || !turn.id || (this.#sealed === "translated" && this.#nextOnset !== undefined))));
+          (this.#providerComplete || !turn.id || (this.#sealed !== "source" && this.#nextOnset !== undefined))));
+      if (next) {
+        this.#settle();
+        if (!this.#sent) return; // Publishing the old turn may synchronously close or clear the call.
+      }
       if (!turn || next) {
         this.#begin((confirmOnset ? newerWindow : undefined) ?? this.#nextOnset ?? this.#nextAudioAt
           ?? (newerWindow !== undefined ? turn?.startedAt : undefined) ?? now);
@@ -160,30 +189,44 @@ export class GeminiDirection {
         if (translated && !this.#confirmed) {
           this.#confirmed = true;
           this.startTranslation();
+          if (!this.#sent) return;
         }
         if (input) {
           current.input += input;
           if (isSource) this.#knownInput += input;
         }
         if (output) current.output += output;
-        if (current.final && !content.turnComplete && (output?.trim() || (current.output && /[\p{L}\p{N}]/u.test(input ?? "")))) {
+        if (current.final && !ended && (output?.trim() || (current.output && /[\p{L}\p{N}]/u.test(input ?? "")))) {
           current.final = false;
         }
         this.#touch();
         if ((this.#confirmed || current.final) && (input?.trim() || output?.trim())) this.#publish(current);
+        if (!this.#sent) return;
         if (voice && !content.interrupted) for (const pcm of audio) this.play(pcm);
       }
     }
-    if (content.turnComplete === true && this.#turn) {
+    if (ended && this.#turn) {
       this.#providerComplete = true;
       clearTimeout(this.#quiet);
       this.#settle();
     }
   }
 
+  hasSourceAt(onset: number | undefined) {
+    return onset !== undefined && this.#turn?.startedAt === onset && !!this.#knownInput.trim();
+  }
+
   seal() {
     // Late deltas keep their ID without claiming the next acoustic window.
     if (this.#confirmed) this.#settle();
+  }
+
+  otherSpeaker() {
+    // Only positive evidence on the opposite stream retires an untranslated original.
+    // A return must still have its own mic frames, not residual PCM from before the switch.
+    if (this.#confirmed || this.#knownInput.trim()) this.#settle();
+    if (this.#sealed === "source") this.#sealed = "switched";
+    this.#nextAudioAt = this.#nextOnset = undefined;
   }
 
   finish(publish: boolean) {
@@ -203,6 +246,7 @@ export class GeminiDirection {
 
   clear() {
     // Retire this result without creating a new row for its late provider deltas.
+    this.#sent = false;
     this.#discard = !!this.#turn;
     this.#nextOnset = undefined;
     this.#provisionalOnset = undefined;

@@ -462,6 +462,226 @@ test.each(["alternate", "source idle", "transcript idle"] as const)("does not re
   } finally { t.call.close(); }
 });
 
+test.each(["complete", "speaking", "pause"] as const)("interruption before a new original ends only the previous response (%s)", async (boundary) => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive({ serverContent: { ...translated.serverContent, turnComplete: boundary === "complete" } });
+    const start = boundary === "pause" ? 600 : 140;
+    t.worklet.feed(start);
+    ja.receive({ serverContent: { interrupted: true, inputTranscription: { text: "둘", languageCode: "ko" } } });
+    t.worklet.feed(start + 20);
+    ja.receive({ serverContent: { outputTranscription: { text: "二" }, turnComplete: true } });
+    expect(t.rows.filter((r) => r.final).map((r) => [r.startedAt, r.input, r.output])).toEqual([
+      [100, "안녕하세요", "こんにちは"], [start, "둘", "二"],
+    ]);
+  } finally { t.call.close(); }
+});
+
+test("a source-only turn consumes its onset before fallback publication", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive({ serverContent: { ...translated.serverContent, turnComplete: true } });
+    t.worklet.feed(600);
+    ja.receive({ serverContent: { inputTranscription: { text: "둘", languageCode: "ko" } } });
+    t.worklet.feed(1100);
+    ko.receive({ serverContent: { inputTranscription: { text: "はい", languageCode: "ja" },
+      outputTranscription: { text: "네" }, turnComplete: true } });
+    expect(t.rows.filter((r) => r.final).map((r) => [r.startedAt, r.input])).toEqual([
+      [100, "안녕하세요"], [600, "둘"], [1100, "はい"],
+    ]);
+  } finally { t.call.close(); }
+});
+
+test("a synchronous clear during pending output publication cancels its PCM", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive({ serverContent: { outputTranscription: { text: "一" }, modelTurn: translated.serverContent.modelTurn } });
+    t.options.onTurn = () => t.call.clear();
+    ja.receive({ serverContent: { inputTranscription: { text: "하나", languageCode: "ko" } } });
+    expect(t.queued).toBe(0);
+  } finally { t.call.close(); }
+});
+
+test("a pause alone cannot distinguish a continuation from two unmarked utterances", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive(translated);
+    t.worklet.feed(600);
+    ja.receive({ serverContent: { outputTranscription: { text: "二" } } });
+    ja.receive({ serverContent: { inputTranscription: { text: "둘", languageCode: "ko" } } });
+    t.call.close();
+    expect(t.rows.filter((r) => r.final).map((r) => [r.input, r.output])).toEqual([["안녕하세요둘", "こんにちは二"]]);
+  } finally { t.call.close(); }
+});
+
+test.each(["interrupt", "clear", "mute", "tail", "playing"] as const)("limits echo suppression to audible playback and its tail (%s)", async (mode) => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    for (let i = 0; i < 5; i++) ja.receive({ serverContent: { modelTurn: translated.serverContent.modelTurn } });
+    expect(t.queued).toBe(6); // 1.5 seconds scheduled.
+    t.context.currentTime = 0.1;
+    if (mode === "clear") t.call.clear();
+    else if (mode === "mute") t.call.mute();
+    else if (mode !== "playing") ja.receive({ serverContent: { interrupted: true } });
+    t.context.currentTime = mode === "tail" ? 0.2 : 0.7;
+    t.worklet.feed(800);
+    ko.receive({ serverContent: { inputTranscription: { text: "こんにちは", languageCode: "ja" },
+      outputTranscription: { text: "안녕" }, turnComplete: true } });
+    expect(t.rows.some((r) => r.side === "them" && r.output === "안녕")).toBe(mode !== "tail" && mode !== "playing");
+  } finally { t.call.close(); }
+});
+
+test("closing while finalizing a late original prevents a new publication and timer", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed(100);
+    const ja = t.sockets[1];
+    ja.receive({ serverContent: { ...translated.serverContent, turnComplete: true } });
+    ja.receive({ serverContent: { inputTranscription: { text: " 여러분", languageCode: "ko" } } });
+    t.worklet.feed(140);
+    const timers = t.timers;
+    const ids: number[] = [];
+    t.options.onTurn = (turn) => { ids.push(turn.id); if (turn.id === 1) throw new Error("final"); };
+    ja.receive(translated);
+    expect(t.reasons).toEqual(["upstream"]);
+    expect(ids).toEqual([1]);
+    expect(t.timers).toBe(timers);
+    expect(t.queued).toBe(1);
+  } finally { t.call.close(); }
+});
+
+test.each([true, false])("an interruption cannot complete the original that identifies the new owner (old output: %s)", async (oldOutput) => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed(100);
+    const ja = t.sockets[1];
+    ja.receive({ serverContent: { ...(oldOutput ? translated.serverContent : {}), interrupted: true,
+      inputTranscription: translated.serverContent.inputTranscription } });
+    t.worklet.feed(120);
+    ja.receive({ serverContent: { outputTranscription: { text: "こんにちは" }, turnComplete: true } });
+    expect(t.queued).toBe(0);
+    expect(t.rows.filter((r) => r.final).map((r) => [r.input, r.output, r.fallbackInput])).toEqual([
+      ["안녕하세요", "こんにちは", undefined],
+    ]);
+  } finally { t.call.close(); }
+});
+
+test("a throwing source-only consumer closes without arming the next speaker's idle timer", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed(100);
+    t.sockets[1].receive({ serverContent: { inputTranscription: { text: "하나", languageCode: "ko" } } });
+    t.worklet.feed(600);
+    let atFailure = 0;
+    t.options.onTurn = () => { atFailure = t.timers; throw new Error("switch"); };
+    t.sockets[0].receive({ serverContent: { inputTranscription: { text: "はい", languageCode: "ja" }, outputTranscription: { text: "네" } } });
+    expect(t.reasons).toEqual(["upstream"]);
+    expect(t.context.state).toBe("closed");
+    expect(t.timers).toBe(atFailure);
+  } finally { t.call.close(); }
+});
+
+test.each([[true, false], [false, false], [true, true]] as const)(
+  "returning to a source-only speaker keeps the old fallback separate (middle output: %s, output first: %s)", async (middleOutput, outputFirst) => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive({ serverContent: { inputTranscription: { text: "하나", languageCode: "ko" } } });
+    t.worklet.feed(600);
+    ko.receive({ serverContent: { inputTranscription: { text: "はい", languageCode: "ja" },
+      outputTranscription: middleOutput ? { text: "네" } : undefined, turnComplete: true } });
+    t.worklet.feed(1100);
+    if (outputFirst) ja.receive({ serverContent: { outputTranscription: { text: "二" } } });
+    ja.receive({ serverContent: { inputTranscription: { text: "둘", languageCode: "ko" },
+      outputTranscription: outputFirst ? undefined : { text: "二" }, turnComplete: true } });
+    t.call.close();
+    expect(t.rows.filter((r) => r.final).map((r) => [r.side, r.startedAt, r.input, r.output, r.fallbackInput])).toEqual([
+      ["me", 100, "하나", "", "하나"], ["them", 600, "はい", middleOutput ? "네" : "", middleOutput ? undefined : "はい"],
+      ["me", 1100, "둘", "二", undefined],
+    ]);
+  } finally { t.call.close(); }
+});
+
+test("a confirmed same-speaker reply does not lend its onset to the next speaker", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive({ serverContent: { ...translated.serverContent, turnComplete: true } });
+    t.worklet.feed(600);
+    ja.receive({ serverContent: { outputTranscription: { text: "二" }, turnComplete: true } });
+    ja.receive({ serverContent: { inputTranscription: { text: "둘", languageCode: "ko" }, turnComplete: true } });
+    t.worklet.feed(1100);
+    ko.receive({ serverContent: { inputTranscription: { text: "はい", languageCode: "ja" },
+      outputTranscription: { text: "네" }, turnComplete: true } });
+    const latest = [...new Map(t.rows.map((r) => [r.id, r])).values()];
+    expect(latest.map((r) => [r.startedAt, r.input, r.output, r.final])).toEqual([
+      [100, "안녕하세요", "こんにちは", true], [600, "둘", "二", true], [1100, "はい", "네", true],
+    ]);
+  } finally { t.call.close(); }
+});
+
+test.each(["interrupt", "other", "clear"] as const)("does not replay abandoned pending PCM after %s", async (mode) => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    const modelTurn = translated.serverContent.modelTurn;
+    ja.receive({ serverContent: { outputTranscription: { text: "一" }, modelTurn } });
+    ko.receive({ serverContent: { outputTranscription: { text: "네" }, modelTurn } });
+    if (mode === "clear") t.call.clear();
+    else ja.receive({ serverContent: { interrupted: true } });
+    t.worklet.feed(150);
+    if (mode === "other") ko.receive({ serverContent: { inputTranscription: { text: "はい", languageCode: "ja" }, turnComplete: true } });
+    else ja.receive({ serverContent: { ...translated.serverContent, turnComplete: true } });
+    expect(t.queued).toBe(1);
+    expect(t.rows.filter((r) => r.final).map((r) => [r.input, r.output])).toEqual([
+      mode === "other" ? ["はい", "네"] : ["안녕하세요", "こんにちは"],
+    ]);
+  } finally { t.call.close(); }
+});
+
+test("local source idle keeps delayed numeric chunks together before the next source", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const ja = t.sockets[1];
+    t.worklet.feed(100);
+    ja.receive({ serverContent: { inputTranscription: { text: "15,000", languageCode: "ko" } } });
+    t.expireIdle();
+    t.worklet.feed(3300);
+    ja.receive({ serverContent: { outputTranscription: { text: "15" } } });
+    ja.receive({ serverContent: { outputTranscription: { text: ",000" }, turnComplete: true } });
+    ja.receive({ serverContent: { ...translated.serverContent, turnComplete: true } });
+    expect(t.rows.filter((r) => r.final).map((r) => [r.id, r.input, r.output])).toEqual([
+      [1, "15,000", ""], [1, "15,000", "15,000"], [2, "안녕하세요", "こんにちは"],
+    ]);
+  } finally { t.call.close(); }
+});
+
 test("a malformed setup ack fails closed without arming mic capture", async () => {
   const t = install();
   await t.opened;

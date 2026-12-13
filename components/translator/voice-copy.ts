@@ -2,6 +2,7 @@ export const VOICE_COPY = {
   ko: {
     engineLabel: "통역 엔진", engineVoice: "음성 + 텍스트", engineCodex: "Codex Live",
     engineHint: "말하는 동안 원문이 표시되며, 등록된 목소리로 번역 방향을 고정합니다.",
+    recoveryHint: "연결이 끊기면 최대 5초 분량의 음성을 이 기기에 잠시 보관했다가 다시 연결되면 보냅니다. 지우거나 통역을 끝내면 보내지 않고 버립니다.",
     engineFast: "빠른 통역",
     fastHint: "통역을 시작하고 각자 설정한 언어로 번갈아 말하세요.",
     geminiAuth: "서버의 Gemini API 키가 없거나 유효하지 않습니다.",
@@ -19,6 +20,7 @@ export const VOICE_COPY = {
   en: {
     engineLabel: "Engine", engineVoice: "Voice + text", engineCodex: "Codex Live",
     engineHint: "Originals appear while speaking. Registered voices lock translation direction.",
+    recoveryHint: "If the connection drops, this device holds up to 5 seconds of audio and sends it when you reconnect. Clear the conversation or end the call to discard unsent audio.",
     engineFast: "Fast interpretation",
     fastHint: "Start the call, then take turns speaking in your selected languages.",
     geminiAuth: "The server’s Gemini API key is missing or invalid.",

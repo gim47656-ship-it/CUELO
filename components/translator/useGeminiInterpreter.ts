@@ -49,6 +49,8 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
         playbackEnd = Math.max(playbackEnd, entry.end);
         continue;
       }
+      // Keep the echo tail of the sound already played, not the canceled queue.
+      if (context) playbackUntil[entry.index] = Math.min(playbackUntil[entry.index], context.currentTime);
       playback.delete(node);
       node.onended = null;
       node.stop();
@@ -143,6 +145,8 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     // Pending original text is ambiguous; any previously queued translation tail belongs
     // to the old turn, which has not received new audio for this acoustic window.
     if (prior !== undefined && prior !== next) flush(prior, options().playVoice, true);
+    directions[1 - next].otherSpeaker();
+    if (closed) return; // Publishing the previous speaker can end the call.
     prior = undefined;
     priorOnset = undefined;
     retired = previous !== next ? previous : undefined;
@@ -301,7 +305,16 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
             }, KEEPALIVE_MS));
             resolve();
           } else if (reply.serverContent) {
-            if (reply.serverContent.interrupted) cancel(index);
+            if (reply.serverContent.interrupted) {
+              cancel(index);
+              pending[index].length = 0;
+              if (index !== chosen && index !== prior) {
+                // ASR can identify a new speaker, but the cancellation belongs to the old response.
+                const { inputTranscription } = reply.serverContent;
+                if (inputTranscription) route(index, { inputTranscription }, performance.now());
+                return;
+              }
+            }
             route(index, reply.serverContent, performance.now());
           }
         } catch { fail("upstream"); }
@@ -367,7 +380,10 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
           } else if (speaking && quiet >= SPEECH_GAP_MS) {
             if (chosen !== undefined) resetSource(now, chosen);
             // Same-source packets can advance turns without claiming this routing window.
-            else if (prior !== undefined) priorOnset = now;
+            else if (prior !== undefined) {
+              if (directions[prior].hasSourceAt(priorOnset)) onset = now;
+              priorOnset = now;
+            }
           }
           if (speaking) lastSpeech = now;
           if (chosen !== undefined) directions[chosen].sentAudio(now, speaking);

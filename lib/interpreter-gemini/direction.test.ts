@@ -26,12 +26,12 @@ test("plays before ASR, skips silence, and keeps the transcript if voice is off"
   expect(rows.at(-1)).toEqual({ id: 1, startedAt: 100, input: "주세요.", output: "ください。", final: true });
 });
 
-test("clearing discards the old result rather than rendering its tail again", () => {
+test.each([true, false])("clearing discards the old result rather than rendering its tail again (speaking: %s)", (speaking) => {
   let id = 0;
   const rows: GeminiTurn[] = [];
   const played: Int16Array[] = [];
   const direction = new GeminiDirection("ko", () => ++id, (turn) => rows.push(turn), (pcm) => played.push(pcm), noop);
-  direction.sentAudio(100, true);
+  direction.sentAudio(100, speaking);
   direction.clear();
   direction.receive({ ...audio, inputTranscription: { text: "오래된 말" } }, true, 200);
   expect(rows).toEqual([]);
@@ -206,4 +206,80 @@ test.each([true, false])("a late original does not absorb the next output-first 
       ["안녕", "こんにちは", true], ["고마워", "ありがとう", true],
     ]);
   } finally { channel.finish(false); }
+});
+
+test("speech preceding a standalone interruption belongs to the next original", () => {
+  let id = 0;
+  const rows = new Map<number, GeminiTurn>();
+  const channel = new GeminiDirection("ko", () => ++id, turn => rows.set(turn.id, turn), noop, noop);
+  try {
+    channel.sentAudio(100, true);
+    channel.receive({ ...original("하나"), outputTranscription: { text: "一" } }, true, 120);
+    channel.sentAudio(140, true);
+    channel.receive({ interrupted: true }, true, 150);
+    channel.receive({ ...original("둘"), outputTranscription: { text: "二" }, turnComplete: true }, true, 160);
+    expect([...rows.values()].map(t => [t.startedAt, t.input, t.output])).toEqual([[100, "하나", "一"], [140, "둘", "二"]]);
+  } finally { channel.finish(false); }
+});
+
+test("interruption retains attributed text and separates the next speaking window", () => {
+  let id = 0;
+  const rows = new Map<number, GeminiTurn>();
+  const played: Int16Array[] = [];
+  const channel = new GeminiDirection("ko", () => ++id, (turn) => rows.set(turn.id, turn), (pcm) => played.push(pcm), noop);
+  try {
+    channel.sentAudio(100, true);
+    channel.receive({ ...original("하나"), outputTranscription: { text: "一" }, ...audio }, true, 120);
+    channel.receive({ interrupted: true, ...audio }, true, 150);
+    channel.receive(original("!"), true, 200);
+    channel.receive({ ...original("셋"), outputTranscription: { text: "三" }, turnComplete: true, ...audio }, true, 850, 800);
+    expect([...rows.values()]).toEqual([
+      { id: 1, startedAt: 100, input: "하나!", output: "一", final: true },
+      { id: 2, startedAt: 800, input: "셋", output: "三", final: true },
+    ]);
+    expect(played).toHaveLength(2);
+  } finally { channel.finish(false); }
+});
+
+test.each(["quiet", "speaking", "completed"] as const)("interrupted output stays with its old row before a new original (%s)", (mode) => {
+  let id = 0;
+  const rows = new Map<number, GeminiTurn>();
+  const played: Int16Array[] = [];
+  const channel = new GeminiDirection("ko", () => ++id, (turn) => rows.set(turn.id, turn), (pcm) => played.push(pcm), noop);
+  try {
+    channel.sentAudio(100, true);
+    channel.receive({ ...original("합계 12"), outputTranscription: { text: mode === "quiet" ? "合計は12" : "合計は1" },
+      turnComplete: mode !== "speaking" }, true, 120);
+    channel.sentAudio(140, mode !== "quiet");
+    channel.receive({ ...original("둘"), interrupted: true, ...audio,
+      outputTranscription: mode === "quiet" ? undefined : { text: "2" } }, true, 150);
+    channel.sentAudio(160, true);
+    channel.receive({ outputTranscription: { text: "二" }, turnComplete: true }, true, 180);
+    expect([...rows.values()]).toEqual([
+      { id: 1, startedAt: 100, input: "합계 12", output: "合計は12", final: true },
+      { id: 2, startedAt: 140, input: "둘", output: "二", final: true },
+    ]);
+    expect(played).toHaveLength(0);
+  } finally { channel.finish(false); }
+});
+
+test.each(["no PCM", "idle"] as const)("late numeric continuation stays on the same row (%s)", (mode) => {
+  jest.useFakeTimers();
+  const rows: GeminiTurn[] = [];
+  let id = 0;
+  const channel = new GeminiDirection("ko", () => ++id, (turn) => rows.push(turn), noop, noop);
+  try {
+    channel.sentAudio(100, true);
+    channel.receive({ ...original("합계 12"), turnComplete: mode === "no PCM" }, false, 120);
+    if (mode === "idle") {
+      jest.advanceTimersByTime(3001);
+      channel.sentAudio(3200, false);
+    }
+    channel.receive({ outputTranscription: { text: "合計は1" } }, false, 3250);
+    channel.receive({ interrupted: true, outputTranscription: { text: "2" },
+      ...(mode === "no PCM" ? original("개") : {}) }, false, 3300);
+    expect(rows.filter((r) => r.final && r.output).map((r) => [r.id, r.input, r.output])).toEqual([
+      [1, mode === "no PCM" ? "합계 12개" : "합계 12", "合計は12"],
+    ]);
+  } finally { channel.finish(false); jest.useRealTimers(); }
 });
