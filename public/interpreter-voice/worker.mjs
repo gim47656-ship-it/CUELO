@@ -40,7 +40,7 @@ function changeAt(pcm, endMs, startMs) {
 // 4/5/6 are the pairs 1+2, 1+3, 2+3. Never compare IDs across windows.
 function overlapHandoff(labels, pcm, endMs, startMs, spanMs) {
   const frameMs = spanMs / labels.length;
-  const solo = 10; // roughly 170 ms of uninterrupted speech on either side
+  const solo = 10; // roughly 170 ms on either side
   for (let i = solo; i < labels.length - solo; i++) {
     const pair = labels[i];
     if (pair < 4 || labels[i - 1] >= 4) continue;
@@ -50,8 +50,14 @@ function overlapHandoff(labels, pcm, endMs, startMs, spanMs) {
     const left = labels[i - 1], right = labels[end];
     const absent = 7 - pair;
     if (!left || !right || right >= 4 || left === absent || right === absent) continue;
-    if (!labels.subarray(i - solo, i).every(v => v === left) ||
-        !labels.subarray(end, end + solo).every(v => v === right)) continue;
+    if (!labels.subarray(end, end + solo).every(v => v === right)) continue;
+    const onset = labels.subarray(i - solo, i);
+    if (!onset.every(v => v === left)) {
+      // A pause can leave only a short solo onset before both speakers
+      // talk. Require a longer pair and a distinct, stable incoming voice.
+      if (left === right || end - i < 6 || !onset.subarray(-3).every(v => v === left) ||
+          !onset.every(v => v === 0 || v === left)) continue;
+    }
     const age = Math.round(spanMs - (i + end) * frameMs / 2);
     if (age < 600 || age > 1300 || endMs - age < startMs + 600) continue;
     const region = { midpoint: endMs - age, duration: Math.round((end - i) * frameMs) };
