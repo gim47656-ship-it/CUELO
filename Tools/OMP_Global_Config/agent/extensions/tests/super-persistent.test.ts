@@ -1,4 +1,8 @@
 import { expect, setSystemTime, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { supportsCodexPersistent } from "@oh-my-pi/pi-catalog/model-thinking";
+import { applyModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-patch";
 import { buildTransformedCodexRequestBody } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { buildResponsesDeltaInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
@@ -15,6 +19,22 @@ const model = { provider: "openai-codex", api: "openai-codex-responses", id: "gp
 const direct = { provider: "openai", api: "openai-responses", id: model.id, baseUrl: "https://api.openai.com/v1" };
 const apiRequest = prepareSuperModeSubmission("verify", true, "openai").message;
 const base = { model: model.id, input: [], reasoning: { effort: "high", summary: "auto" }, tools: [{ type: "function", name: "read" }] };
+
+// The public mirror omits the installed model overrides.
+const profile = new URL("../../models.yml", import.meta.url);
+test.skipIf(!existsSync(profile))("Astra profile preserves one-turn Persistent without overriding a provider denial", async () => {
+  const astra = getBundledModel("openai-codex", model.id);
+  const { providers } = Bun.YAML.parse(await Bun.file(profile).text());
+  const override = providers[astra.provider].modelOverrides[astra.id];
+  const configured = applyModelOverride(astra, override);
+  expect(configured.contextWindow).toBe(500_000);
+  expect(supportsCodexPersistent(configured)).toBe(true);
+  expect(configured.thinking?.effortMap?.persistent).toBe("disabled");
+  const denied = applyModelOverride({ ...astra, supportsPersistentThinking: false }, override);
+  expect(supportsCodexPersistent(denied)).toBe(false);
+  expect(denied.thinking?.efforts).not.toContain("persistent");
+});
+
 function harness(kind = "main", selected = model) {
   type Handler = (event: unknown, ctx: unknown) => unknown;
   const handlers = new Map<string, Handler>();
