@@ -706,7 +706,7 @@ function offerPlan(draft: Proposal, outcome: PlanOutcome): string {
   return [
     `[PlanGuard] Held. Review this advisory plan from ${outcome.model} (${outcome.scope}) against the repo before dispatch. Nothing dispatched.`,
     renderPlan(outcome.plan),
-    `After review, reuse the original task and shared contract with ${shortcut(`PLAN_USE: ${draft.offered}`, "reuse")}. For an additive implementation detail only, replace "reuse" in steps with "NOTE: <one line>". For other changes send the full task.`,
+    `Review now. If the contract still fits, dispatch next with ${shortcut(`PLAN_USE: ${draft.offered}`, "reuse")} without another collection. For one additive implementation detail replace the step with "NOTE: <one line>". For other changes send the full task.`,
   ].join("\n");
 }
 
@@ -1306,7 +1306,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
               preview = { key: first.key, cwd: at, result, draft };
               planForRouting.set(ctx.sessionManager, routingCopy);
               void result.then(outcome => { draft.ready = outcome; });
-              return { block: true, reason: `[PlanGuard] Planning in background; no Maker dispatched. Keep working outside OWNED_PATHS, including integration tests against the shared contract. The plan arrives with a tool result. Only when blocked, collect with ${shortcut(`PLAN_WAIT: ${draft.waitId}`, "wait")}. Review before dispatch.` };
+              return { block: true, reason: `[PlanGuard] Planning in background; no Maker dispatched. Start a short independent batch outside OWNED_PATHS. Review the plan on arrival before starting the next long batch. Only if blocked before delivery, collect with ${shortcut(`PLAN_WAIT: ${draft.waitId}`, "wait")}.` };
             }
             preview = { key: first.key, cwd: at, result };
             return { block: true, reason: "[PlanGuard] Planning in background; no Maker dispatched. Do one independent Main work batch outside OWNED_PATHS now. Then call task with the same TASK_TITLE and brief to collect the plan (it waits if needed). Review it before dispatch. Prepare independent integration tests while the Maker works." };

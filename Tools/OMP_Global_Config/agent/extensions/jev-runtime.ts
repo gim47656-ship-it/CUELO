@@ -201,6 +201,8 @@ interface SettledJobMeta {
   unverifiedCount?: number;
   /** data.unresolved 배열 길이. */
   unresolvedCount?: number;
+  validationRows?: number;
+  unresolvedNote?: boolean;
   hasError: boolean;
   terminalRevision?: string;
   /** 정산 job 행(core job snapshot)의 resolvedModel. 실행 끝에 실제로 응답한 모델이며 없으면 미관측이다. */
@@ -211,6 +213,8 @@ interface SettledJobMeta {
 interface TerminalReportMeta {
   revision?: string;
   validation: Record<string, TerminalValidationItem>;
+  validationRows?: number;
+  unresolvedNote?: boolean;
   /** 보고의 unresolved 배열 길이. schema.data든 완결된 본문 JSON이든 같은 규칙으로 읽는다. */
   unresolvedCount?: number;
 }
@@ -218,6 +222,8 @@ interface TerminalReportMeta {
 interface ReviewStructuralReport {
   jobId: string;
   evidenceLocators: string[];
+  validationRows?: number;
+  unresolvedNote?: boolean;
   schemaStatus: string | null;
   hasData: boolean;
   unverifiedCount: number | null;
@@ -272,7 +278,11 @@ function readTerminalReport(data: unknown, resultText: string): TerminalReportMe
     return {
       ...(pickReportRevision(record) ? { revision: pickReportRevision(record) } : {}),
       validation: readTerminalValidation(record),
-      ...(Array.isArray(record.unresolved) ? { unresolvedCount: record.unresolved.length } : {}),
+      // A list has no exact acceptance keys. Point to the original rows for
+      // inspection without inventing bindings or marking TODOs as verified.
+      ...(Array.isArray(record.validation) && record.validation.length ? { validationRows: record.validation.length } : {}),
+      ...(Array.isArray(record.unresolved) ? { unresolvedCount: record.unresolved.length }
+        : typeof record.unresolved === "string" && record.unresolved.trim() ? { unresolvedNote: true } : {}),
     };
   }
   const revisionMatch = /"revision"\s*:\s*("(?:\\.|[^"\\])*")/.exec(trimmed);
@@ -343,6 +353,8 @@ function readSettledTaskJobs(
       ...(terminal.revision ? { terminalRevision: terminal.revision } : {}),
       ...(typeof record.resolvedModel === "string" && record.resolvedModel.trim() ? { resolvedModel: record.resolvedModel.trim() } : {}),
       validation: terminal.validation,
+      validationRows: terminal.validationRows,
+      unresolvedNote: terminal.unresolvedNote,
     };
     const validationEntries = Object.values(terminal.validation);
     if (validationEntries.length > 0) {
@@ -478,6 +490,8 @@ function summarizeStructuralReports(reports: ReviewStructuralReport[]) {
       return {
         locator: report.jobId,
         normalCount,
+        ...(report.validationRows ? { inspect: `validation[0..${report.validationRows - 1}] (unmapped)` } : {}),
+        ...(report.unresolvedNote ? { inspectUnresolved: "unresolved (text, count unknown)" } : {}),
         ...(Object.keys(problem).length > 0 ? { problem } : {}),
         ...(unobserved.length > 0 ? { unobserved } : {}),
         ...(report.evidenceLocators.length > 0 ? { evidenceLocators: report.evidenceLocators } : {}),
@@ -1207,6 +1221,8 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           : undefined;
         return {
           jobId: job.jobId,
+          validationRows: job.validationRows,
+          unresolvedNote: job.unresolvedNote,
           evidenceLocators: [...new Set(
             Object.values(job.validation).flatMap((item) => item.evidenceLocators),
           )],

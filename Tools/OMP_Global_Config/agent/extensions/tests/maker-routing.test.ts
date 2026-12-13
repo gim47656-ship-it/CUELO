@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { loadExtensionFromFactory, loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { createCommandGuard } from "../command-guard";
-import { createJevRuntime } from "../jev-runtime";
+import { loadLegacyPiModule } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat";
 import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routing";
 
 const effortRange = Symbol.for("cuelo.makerEffort");
@@ -118,6 +117,9 @@ test.each([true, false])("SDK: held input reaches ownership and model admission 
   const dir = mkdtempSync(join(tmpdir(), "plan-admission-"));
   try {
     const { eventBus, runtime } = await loadExtensions([], dir);
+    // Static imports collapse the two graphs and hide broken handoffs in the CLI.
+    const { createJevRuntime } = await loadLegacyPiModule(join(import.meta.dir, "../jev-runtime.ts")) as typeof import("../jev-runtime");
+    const { createCommandGuard } = await loadLegacyPiModule(join(import.meta.dir, "../command-guard/index.ts")) as typeof import("../command-guard");
     const session = SessionManager.inMemory(dir);
     let moveOnAdmission = false;
     const route = await loadExtensionFromFactory(createJevRuntime({
@@ -147,11 +149,13 @@ test.each([true, false])("SDK: held input reaches ownership and model admission 
     const delivered = await runner.emitToolResult({ type: "tool_result", toolName: "read", toolCallId: "independent",
       input: { path: "main.ts" }, content: [{ type: "text", text: "public API" }], isError: false, details: undefined });
     expect(delivered?.additionalContext).toContain("1. Parse");
-    const held = await call("collect", wait);
-    expect(held?.block).toBe(true);
-    const use = JSON.parse(held!.reason!.match(/\{"context":"PLAN_USE: .+?\]\}/)![0]);
-    expect(delivered?.additionalContext).toContain(use.context);
-    await finish("collect");
+    const use = JSON.parse(delivered!.additionalContext!.match(/\{"context":"PLAN_USE: .+?\]\}/)![0]);
+    if (!routingFirst) {
+      const held = await call("collect", wait);
+      expect(held?.block).toBe(true);
+      expect(held?.reason).toContain(use.context);
+      await finish("collect");
+    }
     if (routingFirst) {
       moveOnAdmission = true;
       expect((await call("move", use))?.reason).toContain("Expired plan");

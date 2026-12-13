@@ -1879,6 +1879,33 @@ describe("jev-runtime pre-review", () => {
     expect(report.unverifiedCount).toBeNull();
     expect(report.unresolvedCount).toBeNull();
   });
+
+  test("list-shaped evidence points to the original rows without granting acceptance", async () => {
+    const harness = createHarness();
+    await harness.emit("message_start", asyncResult("contract", {
+      schema: { status: "valid", data: {
+        revision: "r1",
+        validation: [{ acceptance: 1, state: "met", evidence: "not a verified locator" }, { acceptance: 2, state: "met" }],
+        unresolved: "Run the completed implementation against the contract.",
+      } },
+    }));
+    const report = structuralReports(harness.sent)[0]!;
+    expect(report.unverifiedCount).toBeNull();
+    expect(report.unresolvedCount).toBeNull();
+    expect(String(harness.sent[0]!.message.content)).toContain("unresolved (text, count unknown)");
+    expect(report.evidenceLocators).toEqual([]);
+    expect(String(harness.sent[0]!.message.content)).toContain("validation[0..1] (unmapped)");
+    expect(String(harness.sent[0]!.message.content)).not.toContain("not a verified locator");
+  });
+
+  test("free-form absence is neither an open issue nor evidence of zero issues", async () => {
+    const harness = createHarness();
+    await harness.emit("message_start", asyncResult("note", {
+      schema: { status: "valid", data: { unresolved: "none" } },
+    }));
+    expect(structuralReports(harness.sent)[0]!.unresolvedCount).toBeNull();
+    expect(String(harness.sent[0]!.message.content)).toContain("unresolved (text, count unknown)");
+  });
   test("구조 요약은 관측된 0과 미관측 null을 구분하고 job detail locator를 보존한다", async () => {
     const unobserved = createHarness();
     await unobserved.emit("message_start", asyncResult("job-null"));

@@ -33,8 +33,19 @@ export type PlanGateItem = { brief: string; name?: string };
 // order. Both see the same session manager and the previous hook's revised input.
 // Neither a session id from a transcript nor a model-supplied property is a key.
 type Input = Record<string, unknown>;
-export const planForRouting = new WeakMap<object, (context: string) => Input | undefined>();
-export const planRouting = new WeakMap<Input, { raw: Input; routed: Input }>();
+// The SDK tags the dependency graph separately for every extension entry.
+// Share only the two object-identity indexes, never a session's gate or tickets.
+const routingKey = Symbol.for("@cuelo/plan-routing/v1");
+const host = globalThis as typeof globalThis & {
+  [routingKey]?: {
+    planForRouting: WeakMap<object, (context: string) => Input | undefined>;
+    planRouting: WeakMap<Input, { raw: Input; routed: Input }>;
+  };
+};
+export const { planForRouting, planRouting } = host[routingKey] ??= {
+  planForRouting: new WeakMap(),
+  planRouting: new WeakMap(),
+};
 
 // Optional estimate, in seconds from the same split point. The two observed
 // submit-to-start intervals were 112.3s and 112.6s; round up, not down.
