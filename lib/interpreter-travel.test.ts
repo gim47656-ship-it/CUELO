@@ -203,6 +203,38 @@ const providerText = (text: string) => {
   return stream;
 };
 
+test("voice retries the original order once and never streams an unsafe price, ingredient or dish condition", async () => {
+  for (const [theirs, text, wrong, fixed] of [
+    ["en", "설탕을 빼 주세요.", "Please add sugar.", "Please leave out the sugar."],
+    ["vi", "커피는 3천 원, 차는 5천 원입니다.", "Cà phê 3.000 đồng, trà 5.000 đồng.", "Trà 5.000 won, cà phê 3.000 won."],
+    ["ja", "김치찌개는 맵지 않게, 라면은 맵게 해 주세요.", "キムチチゲは辛くして、ラーメンは辛くしないでください。", "ラーメンは辛くして、キムチチゲは辛くしないでください。"],
+  ]) {
+    const attempts: unknown[] = [];
+    await withProviderStream((_model, context) => {
+      attempts.push(context.messages[0].content);
+      return providerText(attempts.length === 1 ? wrong : fixed);
+    }, async (response) => {
+      const events = [];
+      for await (const event of readInterpreterTextEvents(response.body!)) events.push(event);
+      expect(attempts).toEqual([text, text]);
+      expect(events).toEqual([{ type: "delta", text: fixed }, { type: "done", text: fixed, source: "ko", target: theirs }]);
+    }, { ...input, theirs, text, mode: "voice" });
+  }
+});
+
+test("a second failed ingredient check yields only a failure to the voice client", async () => {
+  let attempts = 0;
+  await withProviderStream(() => {
+    attempts++;
+    return providerText("Please add peanuts to this dish.");
+  }, async response => {
+    const events = [];
+    for await (const event of readInterpreterTextEvents(response.body!)) events.push(event);
+    expect(attempts).toBe(2);
+    expect(events).toEqual([{ type: "error", error: "live-upstream" }]);
+  }, { ...input, theirs: "en", mode: "voice" });
+});
+
 test("voice suppresses the observed wrong-language final and retries once with fixed direction", async () => {
   let calls = 0, retryPrompt = "", firstAborted = false;
   await withProviderStream((_model, context, options) => {

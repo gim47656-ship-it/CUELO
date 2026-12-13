@@ -1,4 +1,4 @@
-import { priceMismatch } from "./interpreter-voice/meaning";
+import { priceMismatch } from "./interpreter-voice/prices";
 
 /**
  * 통역 자막에서 숫자와 거기 붙은 단위(`125,000동`, `010-0000-0000`, `5만 동`, `50 nghìn đồng`)를 찾아

@@ -82,11 +82,15 @@ export async function* guardVoiceTranslation(attempt: (retry: boolean) => AsyncG
   for (const retry of [false, true]) {
     const suppressDeltas = published || !!missing;
     let buffer = "", shown = 0, rejected = false;
+    // Protected captions use the final text. Check the prefix once for an early
+    // wrong-direction abort, then wait for done instead of rescanning every token.
+    let waitForFinal = published || (!!missing && latinSource);
+    let prefixLetters = 0;
     for await (const event of attempt(retry)) {
       if (event.type === "delta") {
-        if (published && suppressDeltas) continue;
+        if (waitForFinal) continue;
         buffer += event.text;
-        if (!shown && letters(buffer) < VOICE_LANGUAGE_LETTERS) continue;
+        if (!shown && (prefixLetters += letters(event.text)) < VOICE_LANGUAGE_LETTERS) continue;
         // A target-language prefix must not carry the start of a new source sentence with it.
         const tail = latinSource && !latinTarget ? /[.!?。！？\n]\s*([\p{Pi}\p{Ps}"']*\p{Script=Latin}[\p{Script=Latin}\s\p{P}\d]*)$/u.exec(buffer) : null;
         const visible = tail ? buffer.slice(0, -tail[1].length) : buffer;
@@ -96,7 +100,7 @@ export async function* guardVoiceTranslation(attempt: (retry: boolean) => AsyncG
           rejected = true;
           break;
         }
-        if (missing) continue;
+        if (missing) { waitForFinal = true; continue; }
         published = true;
         yield { type: "delta", text: visible.slice(shown) };
         shown = visible.length;
