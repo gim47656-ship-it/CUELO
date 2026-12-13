@@ -88,17 +88,18 @@ function presetFor(alias: string) {
 test("Main 프리셋 후보는 호출 가능한 캐릭터 전부이고 계정 자리를 보존한다", () => {
   assert.deepEqual(
     MAIN_PRESETS.map((entry) => entry.alias),
-    ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)", "SHIORI(시오리)"],
+    ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)"],
   );
   // 계정이 여럿인 provider는 자리 번호까지 남아야 화면이 계정을 구분할 수 있다.
   assert.deepEqual(
     MAIN_PRESETS.filter((entry) => entry.provider === "anthropic").map((entry) => entry.oauthPosition),
-    [0, 1, 2],
+    [0, 1],
   );
-  assert.deepEqual(MAIN_PRESETS.map((entry) => entry.switchExample), ["유키로 교체해", "이사나로 교체해", "린으로 교체해", "미오로 교체해", "미츠로 교체해", "시오리로 교체해"]);
-  const shiori = presetFor("SHIORI(시오리)");
-  assert.deepEqual(mainPresetSelection(shiori), { alias: "SHIORI(시오리)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 2 });
-  assert.equal(shiori.summonExample, "시오리 불러와");
+  assert.deepEqual(MAIN_PRESETS.map((entry) => entry.switchExample), ["유키로 교체해", "이사나로 교체해", "린으로 교체해", "미오로 교체해", "미츠로 교체해"]);
+  for (const entry of MAIN_PRESETS) {
+    assert.equal(aliasForSeed(entry.seed), entry.alias);
+    assert.equal(avatarSrcForSeed(entry.seed), `/avatars/${entry.alias.split("(")[0].toLowerCase()}.webp`);
+  }
 });
 
 test("프리셋 선택 값은 자리의 모델·계정을 그대로 옮긴다", () => {
@@ -176,7 +177,8 @@ test("Anthropic accounts take their faces in account order, not by local credent
     { provider: "anthropic", credentialId: 3 },
     { provider: "anthropic", credentialId: 4 },
   ]);
-  assert.deepEqual(overflow.map((account) => account.alias), ["RIN(린)", "MIO(미오)", "SHIORI(시오리)", "RIN(린)4"]);
+  assert.deepEqual(overflow.map((account) => account.alias), ["RIN(린)", "MIO(미오)", "RIN(린)3", "MIO(미오)4"]);
+  assert.ok(overflow.slice(2).every(({ alias }) => !MAIN_PRESETS.some((entry) => entry.alias === alias)));
 });
 
 test("Anthropic faces follow the core account seat, so an auth-failed account or display reorder never moves MIO", () => {
@@ -505,13 +507,13 @@ test("office mode replaces only the openai-codex seat, and default mode renders 
   try {
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [OFFICE_SEAT] });
 
-    // The openai-codex seat (slot 4) shows the roster character; every face, name and card elsewhere is untouched.
-    assert.equal(aliasForSeed(4), "KIRI(키리)");
-    assert.equal(avatarSrcForSeed(4), "/api/office-characters/kiri/face.webp");
-    assert.deepEqual(providerAccountFace("openai-codex"), { seed: 4, alias: "KIRI(키리)" });
+    // The openai-codex seat (slot 3) shows the roster character; every face, name and card elsewhere is untouched.
+    assert.equal(aliasForSeed(3), "KIRI(키리)");
+    assert.equal(avatarSrcForSeed(3), "/api/office-characters/kiri/face.webp");
+    assert.deepEqual(providerAccountFace("openai-codex"), { seed: 3, alias: "KIRI(키리)" });
     assert.equal(providerAccountFace("openai-codex"), providerAccountFace("openai-codex"), "face object is stable for useSyncExternalStore");
     assert.deepEqual(accountIdentities([{ provider: "openai-codex" }, { provider: "hive" }, { provider: "anthropic", oauthPosition: 0 }]).map((a) => a.alias), ["KIRI(키리)", "ISANA(이사나)", "RIN(린)"]);
-    for (const seed of [0, 1, 2, 3, 5, 6]) {
+    for (const seed of [0, 1, 2, 4, 5, 6]) {
       assert.deepEqual([aliasForSeed(seed), avatarSrcForSeed(seed)], before.faces[seed], `seat ${seed} stays default`);
     }
     assert.equal(providerAccountFace("hive"), providerAccountFace("hive"));
@@ -575,13 +577,13 @@ test("office aliases replace shared-provider account names without changing thei
   try {
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats });
     const actual = accountIdentities(reports);
-    assert.deepEqual(actual.map(({ alias }) => alias), ["NORTH(노스)", "SOUTH(사우스)", "SHIORI(시오리)", "NORTH(노스)4"]);
+    assert.deepEqual(actual.map(({ alias }) => alias), ["NORTH(노스)", "SOUTH(사우스)", "NORTH(노스)3", "SOUTH(사우스)4"]);
     assert.deepEqual(
       actual.map(({ seed, masked, raw }) => ({ seed, masked, raw })),
       before.map(({ seed, masked, raw }) => ({ seed, masked, raw })),
     );
     assert.deepEqual(actual.map(({ seed }) => avatarSrcForSeed(seed)), [
-      seats[0].faceUrl, seats[1].faceUrl, "/avatars/shiori.webp", seats[0].faceUrl,
+      seats[0].faceUrl, seats[1].faceUrl, seats[0].faceUrl, seats[1].faceUrl,
     ]);
   } finally {
     applyOfficeCharacters({ mode: "default", rosterAvailable: false, seats: [] });
@@ -592,22 +594,22 @@ test("office aliases replace shared-provider account names without changing thei
 test("office seats are ignored unless the mode is office, and a failed load keeps the current state", async () => {
   try {
     applyOfficeCharacters({ mode: "default", rosterAvailable: true, seats: [OFFICE_SEAT] });
-    assert.equal(aliasForSeed(4), "YUKI(유키)", "default mode never shows an office seat even if the server sent one");
+    assert.equal(aliasForSeed(3), "YUKI(유키)", "default mode never shows an office seat even if the server sent one");
 
     const respond = (body: OfficeCharactersState | ErrorBody | string, status = 200) => fakeFetch(async (url: RequestInfo | URL) => {
       assert.equal(url, "/api/character-mode");
       return jsonResponse(body, status);
     });
     await loadOfficeCharacters(respond({ mode: "office", rosterAvailable: true, seats: [OFFICE_SEAT] }));
-    assert.equal(aliasForSeed(4), "KIRI(키리)");
+    assert.equal(aliasForSeed(3), "KIRI(키리)");
 
     await loadOfficeCharacters(respond({ error: "boom" }, 500));
     await loadOfficeCharacters(fakeFetch(async () => { throw new Error("offline"); }));
     await loadOfficeCharacters(respond("not an object"));
-    assert.equal(aliasForSeed(4), "KIRI(키리)", "a failed or malformed answer changes nothing");
+    assert.equal(aliasForSeed(3), "KIRI(키리)", "a failed or malformed answer changes nothing");
 
     await loadOfficeCharacters(respond({ mode: "office", rosterAvailable: false, seats: [] }));
-    assert.equal(aliasForSeed(4), "YUKI(유키)", "office mode with no roster is the default");
+    assert.equal(aliasForSeed(3), "YUKI(유키)", "office mode with no roster is the default");
   } finally {
     applyOfficeCharacters({ mode: "default", rosterAvailable: false, seats: [] });
   }
@@ -616,7 +618,7 @@ test("office seats are ignored unless the mode is office, and a failed load keep
 test("a seat that claims a built-in alias is dropped on the client too, so no other seat is hijacked", () => {
   try {
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{ ...OFFICE_SEAT, alias: "RIN(린)" }] });
-    assert.equal(aliasForSeed(4), "YUKI(유키)");
+    assert.equal(aliasForSeed(3), "YUKI(유키)");
     assert.equal(officeSeatForAlias("RIN(린)"), null);
     assert.equal(officeSeatForAlias("YUKI(유키)"), null);
   } finally {
@@ -641,24 +643,24 @@ test("open clients pick up a server-side mode change on focus, and a failed firs
     answer = () => jsonResponse({ mode: "office", rosterAvailable: true, seats: [OFFICE_SEAT] } satisfies OfficeCharactersState);
     await ensureOfficeCharactersLoaded();
     assert.equal(calls, afterFailure + 1);
-    assert.equal(aliasForSeed(4), "KIRI(키리)");
+    assert.equal(aliasForSeed(3), "KIRI(키리)");
 
     // Another window switched the server back to default; focus brings this client along.
     answer = () => jsonResponse({ mode: "default", rosterAvailable: true, seats: [] } satisfies OfficeCharactersState);
     windowTarget.dispatchEvent(new Event("focus"));
     await settle(); await settle();
-    assert.equal(aliasForSeed(4), "YUKI(유키)");
+    assert.equal(aliasForSeed(3), "YUKI(유키)");
 
     // A hidden tab does not poll; becoming visible does.
     answer = () => jsonResponse({ mode: "office", rosterAvailable: true, seats: [OFFICE_SEAT] } satisfies OfficeCharactersState);
     documentTarget.visibilityState = "hidden";
     documentTarget.dispatchEvent(new Event("visibilitychange"));
     await settle(); await settle();
-    assert.equal(aliasForSeed(4), "YUKI(유키)");
+    assert.equal(aliasForSeed(3), "YUKI(유키)");
     documentTarget.visibilityState = "visible";
     documentTarget.dispatchEvent(new Event("visibilitychange"));
     await settle(); await settle();
-    assert.equal(aliasForSeed(4), "KIRI(키리)");
+    assert.equal(aliasForSeed(3), "KIRI(키리)");
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) Reflect.deleteProperty(globalThis, key); else Reflect.set(globalThis, key, value);

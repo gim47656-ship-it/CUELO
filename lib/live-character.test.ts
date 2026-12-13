@@ -64,6 +64,15 @@ test("자리 0 계정이 인증 실패로 빠져도 자리 1 계정은 계속 MI
   assert.equal(await resolve(session), "MIO(미오)");
 });
 
+test("자리 2가 유일한 활성 계정이어도 캐릭터를 배정하지 않는다", async () => {
+  assert.equal(await resolve({
+    model: { provider: "anthropic", id: "claude-opus-5-5" },
+    async listCurrentProviderOAuthAccounts() {
+      return { provider: "anthropic", accounts: [{ position: 2, credentialId: 33, active: true }] };
+    },
+  }), null);
+});
+
 test("첫 요청 전 통화는 이 세션의 계정을 먼저 정해 기본 음성으로 떨어지지 않는다", async () => {
   let pinned: number | undefined;
   let pins = 0;

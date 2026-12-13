@@ -973,12 +973,12 @@ describe("command guard runtime gates", () => {
     const previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = dir;
     try {
-      await writeFile(join(dir, "config.yml"), 'characterSeats:\n  "RIN(린)": 0\n  "MIO(미오)": 1\n  "SHIORI(시오리)": 2\n', "utf8");
+      await writeFile(join(dir, "config.yml"), 'characterSeats:\n  "RIN(린)": 0\n  "MIO(미오)": 1\n', "utf8");
       await writeFile(join(dir, "cuelo-character-mode.json"), JSON.stringify({ mode: "office" }));
       await mkdir(join(dir, "characters-office"));
       const voice = { temperament: "느긋한 선배형", expression: "낮은 반말" };
       const seats: Record<string, unknown> = {};
-      for (const [seat, id, alias, name] of [["MIO(미오)", "alder", "ALDER(앨더)", "앨더"], ["SHIORI(시오리)", "cedar", "CEDAR(시더)", "시더"]]) {
+      for (const [seat, id, alias, name] of [["MIO(미오)", "alder", "ALDER(앨더)", "앨더"], ["RIN(린)", "cedar", "CEDAR(시더)", "시더"]]) {
         await writeFile(join(dir, "characters-office", `${id}.png`), "png");
         seats[seat] = { id, face: `${id}.png`, alias, names: [id, name], voice };
       }
@@ -1005,7 +1005,7 @@ describe("command guard runtime gates", () => {
 
       const cedar = createGuardHarness();
       await cedar.emit("input", { type: "input", text: "시더 불러와", source: "rpc" });
-      const cedarMarker = '[character-summon alias="CEDAR(시더)" model="anthropic/claude-opus-5-5" oauth-position="2"]';
+      const cedarMarker = '[character-summon alias="CEDAR(시더)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
       expect((await call(cedar, cedarMarker, "cedar-task"))?.input?.task).toContain(cedarMarker);
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;

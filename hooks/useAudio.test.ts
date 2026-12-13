@@ -248,7 +248,7 @@ test("에셋팩이 없어 매니페스트가 204면 기본 캐릭터 큐는 소�
     for (const tag of ["done", "failed", "approval", "choice", "blocked", "working"] as const) {
       assert.deepEqual(await audio.playCueSound("YUKI(유키)", tag), { sticker: null, text: null }, tag);
     }
-    await audio.playCueSound("SHIORI(시오리)", "done");
+    await audio.playCueSound("MIO(미오)", "done");
     await settle(0);
     assert.equal(oscillators.length, 0, "팩이 없는 기본 캐릭터 큐는 tone으로 대신하지 않는다");
     assert.equal(sources.length, 0);

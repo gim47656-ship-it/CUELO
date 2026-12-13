@@ -135,7 +135,7 @@ const seatEntry = (id: string, alias: string, names: string[]): RosterSeat => ({
   voice: { temperament: `${id} temperament`, expression: `${id} expression` },
 });
 
-test("five seats are read in fixed order; MITSU and unknown seats are ignored", async (t) => {
+test("four seats are read in fixed order; retired, model and unknown seats are ignored", async (t) => {
   const roster = {
     seats: {
       "SHIORI(시오리)": seatEntry("cedar", "CEDAR(시더)", ["cedar", "시더"]),
@@ -155,11 +155,10 @@ test("five seats are read in fixed order; MITSU and unknown seats are ignored", 
     ["ISANA(이사나)", "ELM(엘름)"],
     ["MIO(미오)", "ALDER(앨더)"],
     ["RIN(린)", "BIRCH(버치)"],
-    ["SHIORI(시오리)", "CEDAR(시더)"],
   ]);
   // A seat that is invalid on its own leaves only that seat default.
   const partial = agentDirWith(t, { roster: { seats: { ...roster.seats, "MIO(미오)": { ...roster.seats["MIO(미오)"], face: "kiri/missing.webp" } } } });
-  assert.deepEqual((await readOfficeSeats(partial)).map((seat) => seat.seat), ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "SHIORI(시오리)"]);
+  assert.deepEqual((await readOfficeSeats(partial)).map((seat) => seat.seat), ["YUKI(유키)", "ISANA(이사나)", "RIN(린)"]);
 });
 
 test("a later seat colliding with an earlier one on alias, call name or id stays default; the earlier seat wins", async (t) => {
@@ -174,11 +173,11 @@ test("a later seat colliding with an earlier one on alias, call name or id stays
     const dir = agentDirWith(t, { roster: { seats: { "RIN(린)": later, "MIO(미오)": alder } } });
     assert.deepEqual((await readOfficeSeats(dir)).map((seat) => seat.seat), ["MIO(미오)"], label);
   }
-  // Roster key order never decides the winner: RIN precedes SHIORI in seat order.
+  // Roster key order never decides the winner: ISANA precedes RIN in seat order.
   const reversed = agentDirWith(t, {
-    roster: { seats: { "SHIORI(시오리)": seatEntry("cedar", "CEDAR(시더)", ["cedar", "birch"]), "RIN(린)": seatEntry("birch", "BIRCH(버치)", ["birch"]) } },
+    roster: { seats: { "RIN(린)": seatEntry("cedar", "CEDAR(시더)", ["cedar", "birch"]), "ISANA(이사나)": seatEntry("birch", "BIRCH(버치)", ["birch"]) } },
   });
-  assert.deepEqual((await readOfficeSeats(reversed)).map((seat) => seat.seat), ["RIN(린)"]);
+  assert.deepEqual((await readOfficeSeats(reversed)).map((seat) => seat.seat), ["ISANA(이사나)"]);
   // The built-in rules still hold per seat: another seat's default call name is taken, the seat's own is not.
   const builtins = agentDirWith(t, {
     roster: { seats: { "MIO(미오)": seatEntry("alder", "ALDER(앨더)", ["alder", "린"]), "RIN(린)": seatEntry("birch", "BIRCH(버치)", ["birch", "린", "rin"]) } },

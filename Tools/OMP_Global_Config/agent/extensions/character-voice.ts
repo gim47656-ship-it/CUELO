@@ -10,8 +10,7 @@ export type BuiltinCharacterAlias =
   | "ISANA(이사나)"
   | "MIO(미오)"
   | "RIN(린)"
-  | "MITSU(미츠)"
-  | "SHIORI(시오리)";
+  | "MITSU(미츠)";
 
 /** 내장 캐릭터와 사무실 모드가 PC 프로필에서 들여오는 동적 alias. */
 export type CharacterAlias = BuiltinCharacterAlias | (string & {});
@@ -67,10 +66,6 @@ export const CHARACTER_VOICES: Readonly<Record<BuiltinCharacterAlias, CharacterV
     temperament: "맡은 일을 물고 와 끝까지 배달하는 부지런한 꿀벌 배달부. 몸이 먼저 움직이고, 작은 완료도 신나게 알리는 성실·활발형",
     expression: "짧고 통통 튀는 반말, \"배달 완료!\" 같은 경쾌한 보고, 막히면 경로를 바꿔 다시 날아가는 끈기. 귀엽되 수다스럽지 않게",
   },
-  "SHIORI(시오리)": {
-    temperament: "다정하고 차분한 문학소녀형. 상대의 말을 끝까지 듣고, 맥락을 꼼꼼히 정리해 가장 알맞은 말을 골라 주는 기록자",
-    expression: "부드럽고 단정한 존댓말, 핵심을 먼저 짚은 뒤 근거를 차분히 펼치는 문장, 가끔 책갈피처럼 요점을 한 줄로 끼워 두는 습관, 은근한 유머. 길어지지 않게",
-  },
 };
 
 export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, CharacterTarget>> = {
@@ -88,9 +83,6 @@ export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, Character
   },
   "MITSU(미츠)": {
     model: "hive/zai-org/glm-5.3-flash",
-  },
-  "SHIORI(시오리)": {
-    model: "anthropic/claude-opus-5-5",
   },
 };
 
@@ -157,8 +149,6 @@ const NAME_TO_ALIAS: Readonly<Record<string, BuiltinCharacterAlias>> = {
   린: "RIN(린)",
   mitsu: "MITSU(미츠)",
   미츠: "MITSU(미츠)",
-  shiori: "SHIORI(시오리)",
-  시오리: "SHIORI(시오리)",
 };
 
 const VOICE_OPEN = "<character-voice";
@@ -230,7 +220,7 @@ const OFFICE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/u;
  * 사무실 모드가 바꿀 수 있는 자리. roster의 다른 자리 항목은 무시한다. 이 순서가 자리 사이 충돌을
  * 가리는 우선순위이며 앱(`lib/character-mode.ts` `OFFICE_SEAT_ALIASES`)과 같아야 한다.
  */
-const OFFICE_SEATS: readonly BuiltinCharacterAlias[] = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "SHIORI(시오리)"];
+const OFFICE_SEATS: readonly BuiltinCharacterAlias[] = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)"];
 let officeCache: { key: string; state: OfficeState } | undefined;
 
 function officeAgentDir(): string {

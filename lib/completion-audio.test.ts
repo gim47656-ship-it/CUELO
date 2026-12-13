@@ -33,7 +33,6 @@ function requireCueSet(manifest: CueManifest, alias: string, tag: CueTag): CueSe
 
 
 const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-// SHIORI(시오리)는 음성·스티커 자산이 아직 없다 — 매니페스트에 없으면 알림 소리·그림 없이 동작한다.
 const voiced = { "YUKI(유키)": "yuki", "ISANA(이사나)": "isana", "MIO(미오)": "mio", "RIN(린)": "rin", "MITSU(미츠)": "mitsu", "HIKARI(히카리)": "hikari" };
 
 /** The manifest JSON as served: every cue list is optional per character. */
@@ -191,7 +190,7 @@ test("배포된 매니페스트는 태그 어휘를 지키고 선언한 음원 �
 
   assert.equal(manifest.size, Object.keys(voiced).length);
   assert.equal(cueSetFor(manifest, "SHIORI(시오리)", "done"), null);
-  assert.deepEqual([...COMPLETION_AUDIO_ALIASES].sort(), [...Object.keys(voiced), "SHIORI(시오리)"].sort());
+  assert.deepEqual([...COMPLETION_AUDIO_ALIASES].sort(), Object.keys(voiced).sort());
   Object.entries(voiced).forEach(([alias, directory]) => {
     const sets = manifest.get(directory);
     assert.ok(sets, `${alias}의 태그 세트가 있어야 한다`);

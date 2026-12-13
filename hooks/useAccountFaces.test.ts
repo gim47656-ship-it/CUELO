@@ -95,9 +95,9 @@ test("a session that switches provider re-asks instead of answering from the sta
     syncAccountFaces([{ provider: "hive", credentialId: 31, metadata: { email: "hive@example.com" } }]);
     assert.equal(resolveAccountFace("switch", "hive", 31)?.alias, "ISANA(이사나)");
     assert.equal(resolveAccountFace("switch", "hive", 31, "zai-org/glm-5.3-flash")?.alias, "MITSU(미츠)");
-    // 세 번째 Anthropic 계정(OAuth 자리 2)은 SHIORI다.
+    // 세 번째 계정은 별도 캐릭터가 아니라 번호를 붙인 초과 계정이다.
     syncAccountFaces([...REPORTS, { provider: "anthropic", credentialId: 13, oauthPosition: 2, metadata: { email: "third@example.com" } }]);
-    assert.equal(resolveAccountFace("switch", "anthropic", 13)?.alias, "SHIORI(시오리)");
+    assert.equal(resolveAccountFace("switch", "anthropic", 13)?.alias, "RIN(린)3");
   } finally {
     route.restore();
   }

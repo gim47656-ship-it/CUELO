@@ -77,13 +77,12 @@ test("소스 체크아웃의 매니페스트가 첫 렌더 뒤에 도착해도 �
       for (const status of ["settled", "failed"] as const) {
         for (const key of KEYS) {
           const actual = inlineStickerFor(alias, status, key)?.src ?? null;
-          // SHIORI는 스티커 파일이 없다. 분리 전에는 없는 경로를 그려 깨진 이미지가 떴고, 매니페스트가 오면 붙이지 않는다.
-          if (alias === "SHIORI(시오리)") assert.equal(actual, null);
-          else assert.equal(actual, previousStickerSrc(alias, status === "failed" ? "failed" : "done", key), `${alias} ${status} ${key}`);
+          assert.equal(actual, previousStickerSrc(alias, status === "failed" ? "failed" : "done", key), `${alias} ${status} ${key}`);
         }
       }
     }
     assert.equal(inlineStickerFor("YUKI(유키)", "streaming", "a"), null);
+    assert.equal(inlineStickerFor("SHIORI(시오리)", "settled", "a"), null);
     assert.equal(inlineStickerFor("UNKNOWN", "settled", "a"), null);
   } finally {
     publishCueManifest(null);

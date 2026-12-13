@@ -202,7 +202,7 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
 
 describe("character voice identity", () => {
   test("builtin targets and voices agree on the character roster", () => {
-    const aliases = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "MITSU(미츠)", "SHIORI(시오리)"];
+    const aliases = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "MITSU(미츠)"];
     expect(Object.keys(CHARACTER_TARGETS)).toEqual(aliases);
     expect(Object.keys(CHARACTER_VOICES)).toEqual(aliases);
     expect(characterForProvider("openai-codex")).toBe("YUKI(유키)");
@@ -214,7 +214,7 @@ describe("character voice identity", () => {
     expect(characterForProvider("google-antigravity")).toBeUndefined();
   });
 
-  test("Anthropic stable storage positions map 0 to RIN, 1 to MIO, and 2 to SHIORI", () => {
+  test("Anthropic positions map 0 to RIN and 1 to MIO, ignoring a stale SHIORI seat in config", () => {
     expect(anthropicCharacterForAccounts([
       { position: 0, credentialId: 11, active: true },
       { position: 1, credentialId: 13, active: false },
@@ -223,7 +223,8 @@ describe("character voice identity", () => {
       { position: 0, credentialId: 11, active: false },
       { position: 1, credentialId: 13, active: true },
     ])).toBe("MIO(미오)");
-    expect(anthropicCharacterForAccounts([{ position: 2, credentialId: 17, active: true }])).toBe("SHIORI(시오리)");
+    expect(anthropicCharacterForAccounts([{ position: 2, credentialId: 17, active: true }])).toBe("RIN(린)");
+    expect(characterTarget("SHIORI(시오리)")).toBeUndefined();
   });
 
   test("an unmapped Anthropic account seat uses the default character", () => {
@@ -286,9 +287,10 @@ describe("character voice identity", () => {
     expect(parseCharacterIntent("린으로 교체해")).toEqual({ kind: "switch", alias: "RIN(린)" });
     expect(parseCharacterIntent("장난치지말고 교체해봐 미오로")).toEqual({ kind: "switch", alias: "MIO(미오)" });
     expect(parseCharacterIntent("메인을 MIO로 지금 교체해 주세요.")).toEqual({ kind: "switch", alias: "MIO(미오)" });
-    expect(parseCharacterIntent("시오리 불러와")).toEqual({ kind: "summon", aliases: ["SHIORI(시오리)"] });
-    expect(parseCharacterIntent("시오리로 교체해")).toEqual({ kind: "switch", alias: "SHIORI(시오리)" });
-    expect(parseCharacterIntent("shiori로 교체해")).toEqual({ kind: "switch", alias: "SHIORI(시오리)" });
+    expect(parseCharacterIntent("시오리 불러와")).toBeUndefined();
+    expect(parseCharacterIntent("시오리로 교체해")).toBeUndefined();
+    expect(parseCharacterIntent("shiori로 교체해")).toBeUndefined();
+    expect(parseCharacterIntent("SHIORI 호출해")).toBeUndefined();
     expect(parseCharacterIntent("이사나로 교체해")).toEqual({ kind: "switch", alias: "ISANA(이사나)" });
     expect(parseCharacterIntent("미츠 불러와")).toEqual({ kind: "summon", aliases: ["MITSU(미츠)"] });
     expect(parseCharacterIntent("시온 불러와")).toBeUndefined();
@@ -327,10 +329,10 @@ describe("character voice identity", () => {
     expect(parseCharacterIntent("미오 호출은 프록시로 바꿔")).toBeUndefined();
     expect(parseCharacterIntent("미오 소환이 안 돼")).toBeUndefined();
     expect(parseCharacterIntent("린 호출을 막아줘")).toBeUndefined();
-    expect(parseCharacterIntent("시오리 호출가")).toBeUndefined();
+    expect(parseCharacterIntent("미오 호출가")).toBeUndefined();
     // 명령형·청유형 어미는 그대로 소환이다.
-    expect(parseCharacterIntent("시오리 호출해")).toEqual({ kind: "summon", aliases: ["SHIORI(시오리)"] });
-    expect(parseCharacterIntent("시오리호출해")).toEqual({ kind: "summon", aliases: ["SHIORI(시오리)"] });
+    expect(parseCharacterIntent("미오 호출해")).toEqual({ kind: "summon", aliases: ["MIO(미오)"] });
+    expect(parseCharacterIntent("미오호출해")).toEqual({ kind: "summon", aliases: ["MIO(미오)"] });
     expect(parseCharacterIntent("미오 소환")).toEqual({ kind: "summon", aliases: ["MIO(미오)"] });
     expect(parseCharacterIntent("린 호출하자")).toEqual({ kind: "summon", aliases: ["RIN(린)"] });
   });
@@ -376,14 +378,14 @@ describe("character voice identity", () => {
   });
 
   test("multi-summon routing names every intent and each exact marker", () => {
-    const routing = renderCharacterSummonRouting(["YUKI(유키)", "MIO(미오)", "SHIORI(시오리)"]);
+    const routing = renderCharacterSummonRouting(["YUKI(유키)", "MIO(미오)", "RIN(린)"]);
     expect(routing).toContain('[character-summon-intent alias="YUKI(유키)"]');
     expect(routing).toContain('[character-summon-intent alias="MIO(미오)"]');
-    expect(routing).toContain('[character-summon-intent alias="SHIORI(시오리)"]');
+    expect(routing).toContain('[character-summon-intent alias="RIN(린)"]');
     expect(routing).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]');
     expect(routing).toContain('[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]');
-    expect(routing).toContain('[character-summon alias="SHIORI(시오리)" model="anthropic/claude-opus-5-5" oauth-position="2"]');
-    expect(parseCharacterSummonDirectives(routing)).toEqual(["YUKI(유키)", "MIO(미오)", "SHIORI(시오리)"]);
+    expect(routing).toContain('[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]');
+    expect(parseCharacterSummonDirectives(routing)).toEqual(["YUKI(유키)", "MIO(미오)", "RIN(린)"]);
   });
 
   test("multi-summon rewrite claims marked tasks and rejects unmarked or partial dispatch", () => {
@@ -466,19 +468,20 @@ describe("character voice identity", () => {
     expect(renderCharacterSummonRouting("RIN(린)")).toContain("Main은 그 본문을 다시 인용·요약·재집계하지 않고");
   });
 
-  test("SHIORI switches Main and summons a child with the same exact seat 2 identity", async () => {
+  test("retired SHIORI commands and stale summon markers never switch or pin an account", async () => {
     const main = createRuntimeHarness();
     await main.emit("input", { type: "input", text: "시오리로 교체해", source: "rpc" });
-    expect(main.calls).toEqual(["reload", "set:anthropic/claude-opus-5-5", "pin:17:exact:SHIORI(시오리)"]);
-    const summon = await main.emit("input", { type: "input", text: "시오리 불러와", source: "rpc" }) as { text?: string } | undefined;
-    expect(summon?.text).toContain('[character-summon-intent alias="SHIORI(시오리)"]');
+    const summon = await main.emit("input", { type: "input", text: "시오리 불러와", source: "rpc" });
+    expect(summon).toBeUndefined();
+    expect(main.calls).toEqual([]);
+    expect(parseCharacterSummonDirectives('[character-summon-intent alias="SHIORI(시오리)"]')).toEqual([]);
     const child = createRuntimeHarness();
     await child.emit("before_agent_start", {
       type: "before_agent_start",
-      prompt: buildCharacterSummonBrief("인사한다.", "SHIORI(시오리)"),
+      prompt: '[character-summon alias="SHIORI(시오리)" model="anthropic/claude-opus-5-5" oauth-position="2"]\n인사한다.',
       systemPrompt: ["base"],
     });
-    expect(child.calls).toEqual(main.calls);
+    expect(child.calls).toEqual([]);
   });
 
   test("RIN switch pins OAuth position 0 as an exact identity after changing only the live session model", async () => {
@@ -1408,7 +1411,7 @@ describe("office mode character seat", () => {
     },
   };
 
-  test("all five office seats change independently while MITSU stays builtin", async () => {
+  test("four office seats change independently, MITSU stays builtin and a retired seat is ignored", async () => {
     await withOfficeProfile({ mode: "office", roster: MULTI_ROSTER }, (dir) => {
       writeFaces(dir, ["cedar", "birch", "alder", "elm", "tiber"]);
       expect(characterForProvider("openai-codex")).toBe(OFFICE_ALIAS);
@@ -1416,17 +1419,19 @@ describe("office mode character seat", () => {
       expect(characterForProvider("hive", [], "zai-org/glm-5.3-flash")).toBe("MITSU(미츠)");
       expect(anthropicCharacterForAccounts([{ active: true, position: 0 }])).toBe("BIRCH(버치)");
       expect(anthropicCharacterForAccounts([{ active: true, position: 1 }])).toBe("ALDER(앨더)");
-      expect(anthropicCharacterForAccounts([{ active: true, position: 2 }])).toBe("CEDAR(시더)");
-      expect(characterTarget("CEDAR(시더)")).toEqual({ ...CHARACTER_TARGETS["SHIORI(시오리)"], oauthPosition: 2 });
+      expect(anthropicCharacterForAccounts([{ active: true, position: 2 }])).toBe("BIRCH(버치)");
+      expect(characterTarget("CEDAR(시더)")).toBeUndefined();
       expect(characterTarget("BIRCH(버치)")).toEqual({ ...CHARACTER_TARGETS["RIN(린)"], oauthPosition: 0 });
       expect(characterTarget("ALDER(앨더)")).toEqual({ ...CHARACTER_TARGETS["MIO(미오)"], oauthPosition: 1 });
       expect(characterTarget("TIBER(티버)")).toBeUndefined();
-      for (const [alias, id] of [["ELM(엘름)", "elm"], ["CEDAR(시더)", "cedar"], ["BIRCH(버치)", "birch"]]) {
+      for (const [alias, id] of [["ELM(엘름)", "elm"], ["ALDER(앨더)", "alder"], ["BIRCH(버치)", "birch"]]) {
         expect(renderCharacterVoice(alias)).toContain(`FIXTURE-${id} 성향`);
       }
       expect(renderCharacterVoice("MITSU(미츠)")).toContain(CHARACTER_VOICES["MITSU(미츠)"].temperament);
       expect(parseCharacterIntent("앨더랑 버치 불러와")).toEqual({ kind: "summon", aliases: ["ALDER(앨더)", "BIRCH(버치)"] });
-      expect(parseCharacterIntent("시더로 교체해")).toEqual({ kind: "switch", alias: "CEDAR(시더)" });
+      expect(parseCharacterIntent("시더로 교체해")).toBeUndefined();
+      expect(parseCharacterIntent("cedar 불러와")).toBeUndefined();
+      expect(parseCharacterIntent("버치로 교체해")).toEqual({ kind: "switch", alias: "BIRCH(버치)" });
       expect(parseCharacterIntent("미오 불러와")).toEqual({ kind: "summon", aliases: ["ALDER(앨더)"] });
       expect(parseCharacterIntent("mitsu 불러와")).toEqual({ kind: "summon", aliases: ["MITSU(미츠)"] });
       expect(parseCharacterIntent("티버 불러와")).toBeUndefined();
@@ -1454,17 +1459,17 @@ describe("office mode character seat", () => {
         expect(anthropicCharacterForAccounts([{ active: true, position: 0 }]), label).toBe("RIN(린)");
       });
     }
-    // The roster lists SHIORI before RIN, but RIN comes first in seat order, so RIN keeps the shared name.
+    // The roster lists RIN before MIO, but MIO comes first in seat order, so MIO keeps the shared name.
     const reversed = {
       seats: {
-        "SHIORI(시오리)": officeSeat("cedar", "CEDAR(시더)", ["cedar", "birch"]),
-        "RIN(린)": officeSeat("birch", "BIRCH(버치)", ["birch"]),
+        "RIN(린)": officeSeat("cedar", "CEDAR(시더)", ["cedar", "birch"]),
+        "MIO(미오)": officeSeat("birch", "BIRCH(버치)", ["birch"]),
       },
     };
     await withOfficeProfile({ mode: "office", roster: reversed }, (dir) => {
       writeFaces(dir, ["cedar", "birch"]);
-      expect(anthropicCharacterForAccounts([{ active: true, position: 2 }])).toBe("SHIORI(시오리)");
-      expect(anthropicCharacterForAccounts([{ active: true, position: 0 }])).toBe("BIRCH(버치)");
+      expect(anthropicCharacterForAccounts([{ active: true, position: 0 }])).toBe("RIN(린)");
+      expect(anthropicCharacterForAccounts([{ active: true, position: 1 }])).toBe("BIRCH(버치)");
       expect(parseCharacterIntent("birch 불러와")).toEqual({ kind: "summon", aliases: ["BIRCH(버치)"] });
     });
   });

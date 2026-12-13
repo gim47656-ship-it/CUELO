@@ -237,7 +237,7 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 
 **알림과 표현**
 
-- 완료·실패·승인 요청·선택 요청 등 상황에 맞는 캐릭터 스티커와 음성으로 알립니다(RIN · MIO · YUKI · ISANA · MITSU). SHIORI는 아직 스티커·음성 자산이 없어 얼굴만 표시합니다.
+- 완료·실패·승인 요청·선택 요청 등 상황에 맞는 캐릭터 스티커와 음성으로 알립니다(RIN · MIO · YUKI · ISANA · MITSU).
 - npm 설치에는 이 음성과 스티커가 들어 있지 않습니다. [음성과 스티커 에셋팩](./docs/asset-pack.md)을 따로 설치하기 전까지 기본 캐릭터 알림은 소리와 스티커 없이 지나갑니다. 소스 체크아웃과 Docker 이미지는 저장소의 파일을 그대로 씁니다.
 - Anthropic 캐릭터를 아직 알 수 없으면 기본 모드에서는 RIN을, 사무실 모드에서는 PC 캐릭터 설정에서 RIN에 연결한 캐릭터를 표시합니다.
 - 브라우저 알림과 PWA 설치를 지원합니다.
