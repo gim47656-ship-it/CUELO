@@ -98,6 +98,45 @@ test("equal fundamentals with different harmonics retain the matching voice in b
   }
 });
 
+test("close pitches with matching timbre need a directional handoff", () => {
+  for (const incomingHz of [150, 155]) {
+    const tracks: number[][] = [[], []];
+    const turns = new AudioTurns({
+      open() {}, commit() {}, append(chunk, turn) { tracks[turn.id].push(...chunk); },
+    });
+    turns.holdMs = SPEAKER_BUFFER_MS;
+    const wave = (i: number, hz: number) => {
+      const p = 2 * Math.PI * hz * i / 24000;
+      return 4000 * Math.sin(p) + 2100 * Math.sin(2 * p) + 1100 * Math.sin(3 * p);
+    };
+    const mix = Int16Array.from({ length: 60000 }, (_, i) => {
+      const t = Math.min(1, Math.max(0, (i - 36000) / 7200));
+      return Math.round((1 - t) * wave(i, 150) + t * wave(i, incomingHz));
+    });
+    for (let i = 0; i < mix.length; i += 2400) turns.push(mix.slice(i, i + 2400));
+    turns.separate(1650, 300);
+    turns.finish();
+    if (incomingHz === 150) {
+      expect(tracks.map(track => track.length)).toEqual([39600, 20400]);
+      continue;
+    }
+    const offset = mix.length - tracks[1].length;
+    expect(offset).toBeLessThanOrEqual(36000);
+    expect(tracks[0].length).toBeGreaterThanOrEqual(43200);
+    expect(mix.every((v, i) => (tracks[0][i] ?? 0) + (tracks[1][i - offset] ?? 0) === v)).toBe(true);
+    for (const side of [0, 1]) {
+      let error = 0, mixedError = 0;
+      for (let i = 36000; i < 43200; i++) {
+        const t = (i - 36000) / 7200;
+        const target = side ? t * wave(i, incomingHz) : (1 - t) * wave(i, 150);
+        error += (tracks[side][i - side * offset] - target) ** 2;
+        mixedError += (mix[i] - target) ** 2;
+      }
+      expect(error).toBeLessThan(mixedError / 2);
+    }
+  }
+});
+
 test("a clipped margin cannot supply a timbre reference from inside the mixture", () => {
   const { turns, committed } = capture(SPEAKER_BUFFER_MS);
   const raw = Int16Array.from({ length: 69600 }, (_, i) => {
