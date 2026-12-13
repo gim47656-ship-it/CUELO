@@ -175,8 +175,23 @@ type LedgerRow = {
   sessionId?: string;
   chosenModel?: string;
   verdict?: string;
+  reason?: unknown;
 };
 const UNKNOWN_MODEL = "모델 미확인";
+
+// 메모용 추정치다. 실행이 중단됐어도 구현 결함을 고친 기록이 명확하면 구현에 한 번만 센다.
+function reworkReason(reason: unknown): "implementation" | "execution" | "unknown" {
+  if (typeof reason !== "string") return "unknown";
+  const defect = /\b(?:regressed|regression|bug|defect|incorrect (?:result|output|logic)|(?:change|implementation|code) (?:loses|breaks|omits)|missing requirement)\b|회귀|버그|(?:구현|코드|로직|계산)\s*(?:결함|오류|누락)|요구사항\s*누락/i;
+  const execution = /\b(?:eacces|permission denied|timed? out|timeout|shutdown|delivery failure|handoff|failed to (?:deliver|apply|merge)|ended without code|transfer requires integration)\b|시간\s*초과|타임아웃|권한\s*거부|(?:실행|세션|작업)\s*(?:중단|종료)|(?:인계|전달|병합)\s*실패/i;
+  const corrected = /\b(?:corrected|fixed)\b[^.!?\n]{0,80}\b(?:loss|bug|defect|regression)\b|(?:버그|결함|회귀).{0,30}수정/i;
+  if (/\b(?:possibly|unclear|maybe|no|not a) (?:implementation )?(?:bug|defect|regression|timeout)\b|(?:버그|결함|회귀|시간 초과)\s*(?:아님|없음|의심)/i.test(reason)) return "unknown";
+  if (corrected.test(reason)) return "implementation";
+  const implementation = defect.test(reason);
+  const runtime = execution.test(reason);
+  if (implementation === runtime) return "unknown";
+  return implementation ? "implementation" : "execution";
+}
 
 /** `openai-codex/gpt-6.1-sol:auto` → `gpt-6.1-sol` */
 function shortModel(selector: string): string {
@@ -220,7 +235,7 @@ export async function makerMetrics(
   // 원장은 한 번만 훑고, 줄마다 모양을 확인해 이상한 행 하나가 보고서 전체를 멈추지 않게 한다.
   const modelByName: Record<string, string> = {};
   let parsed = 0;
-  const latest = new Map<string, { time: number; verdict: string; evidence: UpkeepEvidence }>();
+  const latest = new Map<string, { time: number; verdict: string; reason: ReturnType<typeof reworkReason>; evidence: UpkeepEvidence }>();
   let lastYield = performance.now();
   for (const line of text.split("\n")) {
     if (performance.now() - lastYield >= 8) {
@@ -242,20 +257,27 @@ export async function makerMetrics(
       const attempt = r.attemptId ?? r.assignmentId;
       // 기간 밖 판정은 고르기 전에 뺀다. 고침 전 집계는 표시 뒤에 다시 받은 판정이 아니라 표시 전에 서 있던 판정을 센다.
       if (attempt && Number.isFinite(time) && windowOf(r.ts) !== null && time >= (latest.get(attempt)?.time ?? -Infinity)) {
-        latest.set(attempt, { time, verdict: r.verdict, evidence: { label: `${r.agentId ?? r.name ?? "Maker"} ${r.verdict}`, sessionId: r.sessionId, timestamp: r.ts } });
+        latest.set(attempt, {
+          time, verdict: r.verdict, reason: r.verdict === "rework" ? reworkReason(r.reason) : "unknown",
+          evidence: { label: `${r.agentId ?? r.name ?? "Maker"} ${r.verdict}`, sessionId: r.sessionId, timestamp: r.ts },
+        });
       }
     }
   }
   if (!parsed && text.trim()) return { exits: m, verdicts, warning: "Maker 원장을 해석할 수 없습니다.", samples: { exits: 0, verdicts: 0 } };
 
   const tally = [{ accepted: 0, rework: 0, held: 0, other: 0 }, { accepted: 0, rework: 0, held: 0, other: 0 }];
+  const reasons = tally.map(() => ({ implementation: 0, execution: 0, unknown: 0 }));
   const flaggedCurrent: { time: number; evidence: UpkeepEvidence }[] = [];
   for (const x of latest.values()) {
     const window = windowOf(x.evidence.timestamp);
     if (window === null) continue;
     const kind = x.verdict === "accepted" || x.verdict === "rework" || x.verdict === "held" ? x.verdict : "other";
     tally[window][kind]++;
-    if (window === 0 && kind === "rework") flaggedCurrent.push(x);
+    if (kind === "rework") {
+      reasons[window][x.reason]++;
+      if (window === 0) flaggedCurrent.push(x);
+    }
   }
   const judged = (t: (typeof tally)[0]) => t.accepted + t.rework + t.other;
   const share = (t: (typeof tally)[0]) => (judged(t) ? t.rework / judged(t) : null);
@@ -264,7 +286,9 @@ export async function makerMetrics(
   // 직전 0건이면 배수가 무한대라 몇 건으로 「문제」가 된다. 다른 비율 행처럼 원 건수 하한을 둔다(2026-11-14 사용자 결정).
   verdicts.status = compare(verdicts.current, verdicts.previous, judged(tally[0]), judged(tally[1]), "higher", [tally[0].rework, tally[1].rework]);
   const counts = (t: (typeof tally)[0]) => `${t.accepted}/${t.rework}/${t.held}${t.other ? ` (그 밖 ${t.other})` : ""}`;
-  verdicts.note = `accepted/rework/held ${period.label} ${counts(tally[0])}, 직전 7일 ${counts(tally[1])}건. held는 검증을 마치지 못한 판정이라 비율에서 뺍니다.`;
+  const breakdown = reasons.map((r) => `${r.implementation}/${r.execution}/${r.unknown}`);
+  verdicts.note = `accepted/rework/held ${period.label} ${counts(tally[0])}, 직전 7일 ${counts(tally[1])}건. held는 검증을 마치지 못한 판정이라 비율에서 뺍니다. ` +
+    `재작업 사유 추정(구현/실행 또는 인계/미분류): ${period.label} ${breakdown[0]}, 직전 7일 ${breakdown[1]}건.`;
   verdicts.evidence = flaggedCurrent.sort((x, y) => y.time - x.time).slice(0, 10).map((x) => x.evidence);
 
   type Finished = { model: string; window: 0 | 1; early: boolean; evidence: UpkeepEvidence };

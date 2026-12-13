@@ -1178,8 +1178,10 @@ test("isolated worktree Maker skips the review requirement; shared checkout and 
     const parent = await SessionManager.open(parentFile, dir, undefined, { initialCwd: main });
     await harness(main, parent).command("on");
     await parent.ensureOnDisk();
-    const attempt = async (cwd: string, flag: string) => {
-      const child = await SessionManager.open(join(dir, `c${Math.random()}.jsonl`), dir, undefined, { initialCwd: cwd, parentSession: parentFile });
+    const attempt = async (cwd: string, flag: string, taskId?: string) => {
+      const child = await SessionManager.open(join(dir, `${taskId ?? Math.random()}.jsonl`), dir, undefined, {
+        initialCwd: cwd, parentSession: parentFile, forkTrigger: taskId ? "task" : undefined,
+      });
       child.appendMessage({ role: "user", content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: owned.ts${flag}`, attribution: "agent", timestamp: Date.now() });
       const maker = harness(cwd, child, true);
       expect(await maker.call("write", { path: "owned.ts" })).toBeUndefined();
@@ -1192,6 +1194,21 @@ test("isolated worktree Maker skips the review requirement; shared checkout and 
     expect((await attempt(main, ""))?.reason).toContain("Completion requires a cross_review chain");
     rmSync(join(iso, "owned.ts"));
     expect((await attempt(iso, ""))?.reason).toContain("Completion requires a cross_review chain");
+
+    const detached = join(dir, "m");
+    mkdirSync(detached);
+    git(detached, "init", "-q");
+    const alternates = join(detached, ".git/objects/info/alternates");
+    const owner = join(dir, ".omp-isolation-owner.json");
+    writeFileSync(alternates, `${join(main, ".git/objects")}\n${join(detached, ".git/objects/info")}\n`);
+    writeFileSync(owner, JSON.stringify({ pid: process.pid, id: "Writer" }));
+    expect(await attempt(detached, "\nISOLATED: yes\nHIGH_RISK: yes", "Writer")).toBeUndefined();
+    rmSync(join(detached, "owned.ts"));
+    expect((await attempt(detached, "\nISOLATED: yes", "Other"))?.reason).toContain("Completion requires a cross_review chain");
+    rmSync(join(detached, "owned.ts"));
+    writeFileSync(owner, JSON.stringify({ pid: process.pid, id: "Foreign" }));
+    writeFileSync(alternates, `${join(detached, ".git/objects/info")}\n${join(main, ".git/objects")}\n`);
+    expect((await attempt(detached, "\nISOLATED: yes", "Foreign"))?.reason).toContain("Completion requires a cross_review chain");
   } finally {
     if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
     else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;

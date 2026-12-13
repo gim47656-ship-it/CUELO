@@ -118,8 +118,8 @@ async function worktree(cwd: string, owned: readonly string[], scan = true) {
   return { root, realCwd, git: git.command, exec, changes };
 }
 
-// Brief text alone is forgeable. An isolated Maker is a different Git worktree of the same repository
-// than the parent Main session; a shared-checkout Maker resolves to the parent's root and never qualifies.
+// A brief alone is not proof: require a separate linked worktree or the core's
+// detached task sandbox borrowing the parent's Git objects.
 async function isolatedFromParent(manager: Manager, tree: Worktree): Promise<boolean> {
   const parentFile = manager.getHeader()?.parentSession;
   if (!parentFile || !isAbsolute(parentFile)) return false;
@@ -136,7 +136,19 @@ async function isolatedFromParent(manager: Manager, tree: Worktree): Promise<boo
       gitOut(parentCwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
       gitOut(tree.root, "rev-parse", "--path-format=absolute", "--git-common-dir"),
     ]);
-    return !!parentRoot && !!parentCommon && parentCommon === common && parentRoot !== resolve(tree.root);
+    if (!parentRoot || !parentCommon || !common || parentRoot === resolve(tree.root)) return false;
+    if (parentCommon === common) return true;
+
+    // detachGitDir gives the native sandbox its own HEAD, index and common dir.
+    const header = manager.getHeader();
+    const file = manager.getSessionFile();
+    if (header?.forkTrigger !== "task" || !file || basename(tree.root) !== "m" ||
+        common !== join(tree.root, ".git") || realpathSync(header.cwd) !== realpathSync(tree.root)) return false;
+    const owner = await Bun.file(join(dirname(tree.root), ".omp-isolation-owner.json")).json();
+    if (owner?.pid !== process.pid || !owner.id || owner.id !== basename(file, ".jsonl")) return false;
+    // The direct source comes first, followed by any alternates it inherited.
+    const [objects] = (await Bun.file(join(common, "objects/info/alternates")).text()).split(/\r?\n/, 1);
+    return isAbsolute(objects) && realpathSync(objects) === realpathSync(join(parentCommon, "objects"));
   } catch { return false; }
 }
 

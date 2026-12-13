@@ -99,7 +99,7 @@ const EXPORT_FAILURE = "기억 export 실패";
 
 /**
  * 청구분에서 빼는 provider. 로그인 계정으로만 쓰고 토큰당 청구가 없는 provider와, 사용자가 청구분에서 빼기로 한 provider다.
- * 다른 provider는 기록의 `credentialKind`로 가린다(10-29부터 기록됨).
+ * 다른 provider는 기록의 `credentialKind`와 아래 isSubscription의 검색 예외로 가린다.
  * `aistudio`는 Google 계정 로그인 상태로 AI Studio Playground를 부르는 로컬 AIStudio2API 중계기(`UPSTREAM_CHANNELS=playground`)라
  * Google API 키 청구가 생기지 않는다(2026-11-12 확인, doc/history/2026/11/12-upkeep-draft-billing).
  * `hive`는 2026-12-06 사용자 결정(「hive분은 빼는게맞을듯한데」)으로 뺀다(doc/history/2026/12/06-upkeep-hive-billing).
@@ -755,12 +755,14 @@ async function collectDreaming(files: readonly SessionFile[], now: number): Prom
   return collector.finish(partial);
 }
 
-/** 청구분에서 뺄 사용인지: SUBSCRIPTION_PROVIDERS의 provider이거나 기록된 인증 종류가 `oauth`면 뺀다. */
-function isSubscription(usage: Usage, provider: string | undefined): boolean {
+/** 검색 엔진은 openai-codex를 codex로 기록하고 인증 종류를 생략한다. 색인에는 api가 없으므로
+ * 웹 검색에 한해 구독으로 추정한다. 별도 엔드포인트의 키도 인증 종류가 없으면 구별할 수 없다. */
+function isSubscription(usage: Usage, provider: string | undefined, purpose?: string): boolean {
+  if (provider === "codex" && purpose === "web-search" && usage.credentialKind === undefined) return true;
   return (provider !== undefined && Object.hasOwn(SUBSCRIPTION_PROVIDERS, provider)) || usage.credentialKind === "oauth";
 }
 
-function addUsage(target: Record<string, UsageTotal>, key: string, usage: Usage, provider: string | undefined) {
+function addUsage(target: Record<string, UsageTotal>, key: string, usage: Usage, provider: string | undefined, subscription: boolean) {
   const row = target[key] ??= { cost: 0, input: 0, write: 0, calls: 0, subscription: 0, unknownAuth: 0, missingCost: false, missingCache: false, providers: [] };
   if (provider && !row.providers.includes(provider)) row.providers.push(provider);
   row.missingCost ||= typeof usage.cost?.total !== "number";
@@ -768,7 +770,7 @@ function addUsage(target: Record<string, UsageTotal>, key: string, usage: Usage,
   const cost = Number(usage.cost?.total) || 0;
   row.cost += cost;
   row.calls++;
-  if (isSubscription(usage, provider)) row.subscription += cost;
+  if (subscription) row.subscription += cost;
   else if (provider === "anthropic" && usage.credentialKind === undefined) row.unknownAuth += cost;
   row.input += (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
   row.write += Number(usage.cacheWrite) || 0;
@@ -1191,16 +1193,17 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         if (entry.type === "model_usage" && entry.usage) {
           const purpose = String(entry.purpose ?? "unknown");
           const usage = entry.usage;
+          const subscription = isSubscription(usage, entry.provider, purpose);
           const cost = Number(usage.cost?.total) || 0;
           each((w) => {
             addTokens(w.tokens.aux, usage);
-            addUsage(w.purposes, purpose, usage, entry.provider);
+            addUsage(w.purposes, purpose, usage, entry.provider, subscription);
             w.missingCost ||= typeof usage.cost?.total !== "number";
             w.cost += cost;
           });
           if (index === 0) {
             // 요청당 청구분의 근거: 구독 사용을 뺀 금액으로 세션을 고른다(11-21 점검에서 총비용 순 근거가 청구분을 설명하지 못했다).
-            if (cost > 0 && !isSubscription(usage, entry.provider)) costs.add("billed", sessionId, path, cost, time);
+            if (cost > 0 && !subscription) costs.add("billed", sessionId, path, cost, time);
             costs.add(`purpose:${purpose}`, sessionId, path, cost, time);
           }
           billed(usage, cost);
@@ -1248,13 +1251,14 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             // 같은 모델은 제공자가 달라도 한 행으로 모은다(제공자는 UsageTotal.providers에 남는다).
             const key = m.model ?? "unknown";
             const usage = m.usage;
+            const subscription = isSubscription(usage, m.provider);
             const cost = Number(usage.cost?.total) || 0;
             const writeCost = Number(usage.cost?.cacheWrite) || 0;
             const prompt = (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
             each((w) => {
               addTokens(w.tokens[childSession ? "child" : "main"], usage);
               if (prompt > 0) w.requests++;
-              addUsage(w.models, key, usage, m.provider);
+              addUsage(w.models, key, usage, m.provider, subscription);
               w.missingCost ||= typeof usage.cost?.total !== "number";
               w.cost += cost;
               w.cacheWriteCost += writeCost;
@@ -1269,7 +1273,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               }
             });
             if (index === 0) {
-              if (cost > 0 && !isSubscription(usage, m.provider)) costs.add("billed", sessionId, path, cost, time);
+              if (cost > 0 && !subscription) costs.add("billed", sessionId, path, cost, time);
               costs.add(`model:${key}`, sessionId, path, cost, time);
               if (rewrite) rewriteRows.push({ first: rewrite.cause === "first", cost: rewrite.cost, row: example(`캐시 다시 쓰기 $${rewrite.cost.toFixed(2)} · ${REWRITE_CAUSE_LABELS[rewrite.cause]}${rewrite.deploy ? " · 배포 직후" : ""}`) });
             }
