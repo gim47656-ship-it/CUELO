@@ -4,6 +4,89 @@ import { guardVoiceTranslation, wrongVoiceLanguage } from "./output-language";
 import type { InterpreterTextEvent } from "../translator-context";
 const language = (code: string) => findTranslatorLanguage(code)!;
 
+test("withhold unsafe details and retry from the original only once", async () => {
+  for (const [from, to, original, bad, good] of [
+    ["ko", "vi", "두 개 사면 만 원 빼 주세요.", "Bớt mười nghìn đồng nhé.", "Mua hai cái thì giảm 10.000 won nhé."],
+    ["ko", "vi", "만 원 빼주세요.", "Bớt mười nghìn nhé.", "Giảm 10.000 KRW nhé."],
+    ["ko", "vi", "죄송하지만 10,000원 깎아 주세요.", "Giảm 10.000 đồng giúp tôi nhé.", "Giảm 10.000 won nhé."],
+    ["ko", "vi", "김치찌개 두 개 주세요.", "Cho tôi 12 phần canh kim chi.", "Cho tôi hai phần canh kim chi."],
+    ["ko", "vi", "가격은 125,000동입니다.", "Giá là 125.000 won.", "Giá là 125.000 đồng."],
+    ["ko", "vi", "500동 깎아 주세요.", "Giảm 500 won.", "Giảm 500 đồng."],
+    ["ko", "vi", "14만 동이지.", "140.000 won.", "140.000 đồng."],
+    ["ko", "vi", "김치찌개 두 개 주세요.", "Cho tôi mười hai phần canh kim chi.", "Cho tôi hai phần canh kim chi."],
+    ["ko", "vi", "AM123 항공편이에요.", "Chuyến bay KE999.", "Chuyến bay AM123."],
+    ["ko", "vi", "KE123: 탑승구가 어디예요?", "Cổng KE999 ở đâu?", "Cổng KE123 ở đâu?"],
+    ["ko", "vi", "AM12 항공편이에요.", "Chuyến bay KE999.", "Chuyến bay AM12."],
+    ["ko", "vi", "500동에 팔아요.", "Giá 500 won.", "Giá 500 đồng."],
+    ["ko", "vi", "김치찌개 두 개 주세요.", "Cho tôi mười  hai phần canh kim chi.", "Cho tôi hai phần canh kim chi."],
+    ["ko", "en", "설탕 빼고 만들어 주세요.", "Please make it with sugar.", "Please make it without sugar."],
+    ["ko", "vi", "만 원 빼주세요.", "Giảm won nhé.", "Giảm 10.000 KRW nhé."],
+    ["ko", "vi", "만 원 빼주세요.", "Giảm 20.000 won và 30.000 won.", "Giảm 10.000 KRW nhé."],
+    ["ko", "vi", "설탕 없이 주세요.", "Có đường, không cay.", "Không đường nhé."],
+    ["ja", "ko", "キムチチゲを二つ。", "김치찌개 하나와 물 두 개 주세요.", "김치찌개 두 개 주세요."],
+    ["ja", "ko", "キムチチゲを二つ。辛くしないで。", "김치찌개 두 개 주세요.", "김치찌개 두 개, 맵지 않게 주세요."],
+    ["ja", "ko", "キムチチゲを二つ。", "추천 메뉴 두 개 주세요.", "김치찌개 두 개 주세요."],
+    ["ko", "vi", "설탕 없이 주세요.", "Cho đường vào nhé.", "Không đường nhé."],
+    ["ko", "vi", "호안끼엠 호수로 가 주세요.", "Đến hồ nhé.", "Đến hồ Hoàn Kiếm nhé."],
+    ["ko", "vi", "KE123 항공편이에요.", "Chuyến bay KE124.", "Chuyến bay KE123."],
+  ]) {
+    const seen: string[] = [];
+    const attempt = async function* (retry: boolean): AsyncGenerator<InterpreterTextEvent> {
+      const text = retry ? good : bad;
+      yield { type: "delta", text };
+      yield { type: "done", text, source: from, target: to };
+    };
+    for await (const event of guardVoiceTranslation(attempt, language(from), language(to), original)) {
+      if ("text" in event) seen.push(event.text);
+    }
+    expect(seen).toEqual([good, good]);
+  }
+});
+
+test("preserve valid place transliterations and compound prices", async () => {
+  for (const [from, to, original, good] of [
+    ["vi", "ko", "50.000 đồng", "5만 동입니다."],
+    ["vi", "ko", "125.000 đồng", "12만 5천 동"],
+    ["vi", "ko", "Món này không cay.", "이 음식은 안 매워요."],
+    ["ko", "en", "설탕 빼지 마세요.", "Please keep the sugar in."],
+    ["ko", "en", "내일 AM 10:30에 로비에서 만나요.", "Meet me in the lobby tomorrow at 10:30 AM."],
+    ["ko", "en", "설탕 빼면 안 돼요.", "Please keep the sugar in."],
+    ["vi", "ko", "50.000 đồng", "5만 동이면 될까요?"],
+    ["vi", "ko", "Giảm 500 đồng nhé.", "500동 깎아 주세요."],
+    ["ko", "vi", "1203동에 가 주세요.", "Cho tôi đến tòa 1203."],
+    ["ko", "vi", "백이십만 오천 원입니다.", "Là 1.205.000 won."],
+    ["ko", "en", "설탕 빼 주지 마세요.", "Please keep the sugar in."],
+    ["ko", "en", "내일 KST 10:30에 만나요.", "Let's meet tomorrow at 10:30 KST."],
+    ["ko", "vi", "101동 3층으로 와 주세요.", "Đến tầng 3 tòa 101 nhé."],
+    ["ko", "vi", "101동 입구에서 내려 주세요.", "Cho tôi xuống ở lối vào tòa 101."],
+    ["ja", "ko", "砂糖抜きでお願いします。", "설탕 빼고 부탁드립니다."],
+    ["vi", "ko", "125.000 đồng", "가격은 125,000동일 거예요."],
+    ["vi", "ko", "Đến hồ Hoàn Kiếm nhé.", "호안끼엠 호수로 가 주세요."],
+    ["ko", "vi", "12만 5천 원입니다.", "Giá là 125.000 won."],
+    ["vi", "ko", "hai trăm năm mươi nghìn đồng", "25만 동입니다."],
+  ]) {
+    const attempt = async function* (retry: boolean): AsyncGenerator<InterpreterTextEvent> {
+      expect(retry).toBe(false);
+      yield { type: "done", text: good, source: from, target: to };
+    };
+    const events = [];
+    for await (const event of guardVoiceTranslation(attempt, language(from), language(to), original)) events.push(event);
+    expect(events.at(-1)).toMatchObject({ type: "done", text: good });
+  }
+});
+
+test("a second missing price fails without publishing the rejected text", async () => {
+  let calls = 0;
+  const attempt = async function* (): AsyncGenerator<InterpreterTextEvent> {
+    calls++;
+    const text = "Tôi sẽ giảm giá cho bạn ngay bây giờ.";
+    yield { type: "delta", text };
+    yield { type: "done", text, source: "ko", target: "vi" };
+  };
+  await expect(guardVoiceTranslation(attempt, language("ko"), language("vi"), "만 원 빼주세요.").next()).rejects.toThrow("preserve");
+  expect(calls).toBe(2);
+});
+
 test("the observed Japanese answer with a Korean closing is rejected for a Korean target", () => {
   expect(wrongVoiceLanguage("辛くしないでください。감사합니다.", language("ja"), language("ko"))).toBe(true);
 });

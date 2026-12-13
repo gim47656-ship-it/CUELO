@@ -1,3 +1,4 @@
+import { meaningCheck } from "./meaning";
 import { guessTranslatorLanguage, isChineseCode, type TranslatorLanguage } from "../translator-languages";
 import type { InterpreterTextEvent } from "../translator-context";
 
@@ -76,13 +77,14 @@ export async function* guardVoiceTranslation(attempt: (retry: boolean) => AsyncG
     }
     return false;
   };
+  const missing = meaningCheck(original, source.code, target.code);
   let published = false;
   for (const retry of [false, true]) {
-    const suppressDeltas = published;
+    const suppressDeltas = published || !!missing;
     let buffer = "", shown = 0, rejected = false;
     for await (const event of attempt(retry)) {
       if (event.type === "delta") {
-        if (suppressDeltas) continue;
+        if (published && suppressDeltas) continue;
         buffer += event.text;
         if (!shown && letters(buffer) < VOICE_LANGUAGE_LETTERS) continue;
         // A target-language prefix must not carry the start of a new source sentence with it.
@@ -94,6 +96,7 @@ export async function* guardVoiceTranslation(attempt: (retry: boolean) => AsyncG
           rejected = true;
           break;
         }
+        if (missing) continue;
         published = true;
         yield { type: "delta", text: visible.slice(shown) };
         shown = visible.length;
@@ -103,6 +106,12 @@ export async function* guardVoiceTranslation(attempt: (retry: boolean) => AsyncG
           rejected = true;
           break;
         }
+        if (missing?.(event.text)) {
+          if (retry) throw new Error("Voice translation did not preserve the request");
+          rejected = true;
+          break;
+        }
+        if (missing && !published) yield { type: "delta", text: event.text };
         if (!suppressDeltas && shown < event.text.length && event.text.startsWith(buffer.slice(0, shown))) {
           yield { type: "delta", text: event.text.slice(shown) };
         }
