@@ -52,6 +52,9 @@ export class VoiceEngine {
   private recoveredOpen?: number;
   private heldThroughOutage = 0;
   private worker?: Worker;
+  private separator?: Worker;
+  private separatorReady = false;
+  private resolveSources?: (left?: Int16Array) => void;
   private stream?: MediaStream;
   private context?: AudioContext;
   private node?: AudioWorkletNode;
@@ -126,6 +129,15 @@ export class VoiceEngine {
       },
     });
     this.turns = new AudioTurns({
+      separateSources: (pcm, half) => {
+        if (!this.separatorReady || !this.separator || this.resolveSources) return;
+        const worker = this.separator;
+        return new Promise<Int16Array | undefined>(resolve => {
+          this.resolveSources = resolve;
+          try { worker.postMessage({ pcm, half }, [pcm.buffer]); }
+          catch { this.closeSeparator(); }
+        });
+      },
       open: (turn) => {
         this.session.open(turn); this.audio.set(turn.id, { chunks: [], size: 0 });
         this.gap?.turns.set(turn.id, { chunks: [], committed: false, live: this.liveSince !== undefined && !this.heldThroughOutage });
@@ -297,6 +309,8 @@ export class VoiceEngine {
       }
       if (this.node) this.gap = gap;
     }
+    // Route the midpoint cut through the recovery queue, not the lost socket.
+    if (this.gap) this.turns.settleHandoff();
     if (this.attempts >= RETRY_DELAYS.length && !clearing) { void this.stop("upstream"); return; }
     this.options.onReconnecting(true);
     this.retryTimer = setTimeout(() => {
@@ -490,7 +504,29 @@ export class VoiceEngine {
     this.enrollmentAudio = []; this.enrollmentSize = 0;
     this.options.onEnrollment(this.enrollment, 0);
   }
+  private closeSeparator() {
+    this.separator?.terminate();
+    this.separator = undefined;
+    this.separatorReady = false;
+    this.resolveSources?.();
+    this.resolveSources = undefined;
+  }
+  private startSeparator() {
+    if (this.separator || this.disposed || this.stopping || this.confirmedSides.size) return;
+    try {
+      const worker = this.separator = new Worker("/interpreter-voice/separator.mjs", { type: "module" });
+      worker.onmessage = ({ data }) => {
+        if (worker !== this.separator) return;
+        if (data.failed) return this.closeSeparator();
+        if (data.ready) { this.separatorReady = true; return; }
+        this.resolveSources?.(data.left);
+        this.resolveSources = undefined;
+      };
+      worker.onerror = worker.onmessageerror = () => { if (worker === this.separator) this.closeSeparator(); };
+    } catch { this.closeSeparator(); }
+  }
   skipEnrollment() {
+    this.startSeparator();
     const currentId = this.turns.current?.id;
     this.identityEpoch++; this.lastAnalysis = undefined;
     if (!this.confirmedSides.size) this.worker?.postMessage({ type: "reset" });
@@ -537,6 +573,7 @@ export class VoiceEngine {
   async stop(failure?: string) {
     if (this.disposed || this.stopping) return;
     this.stopping = true;
+    this.closeSeparator();
     this.options.onReconnecting(false);
     // A reconnect may still own translations and playback even without a live socket.
     if (!this.hasBeenLive) {
@@ -586,6 +623,7 @@ export class VoiceEngine {
   dispose() {
     if (this.disposed) return;
     this.disposed = true; this.playback.abort(); this.session.close();
+    this.closeSeparator();
     this.stream?.getTracks().forEach((track) => track.stop());
     this.detach();
     this.turns.discard();

@@ -13,6 +13,7 @@ function isSpeech(samples: Int16Array) {
 /** Audio still in the rolling buffer can be cut at a worker's estimated boundary, never retroactively. */
 export class AudioTurns {
   private pending: Frame[] = [];
+  private deferred?: { midpoint: number; startMs: number };
   private clock = 0;
   private nextId = 0;
   private lastOverlapEnd = 0;
@@ -31,6 +32,7 @@ export class AudioTurns {
     append(samples: Int16Array, turn: AudioTurn): void;
     commit(turn: AudioTurn): void;
     open(turn: AudioTurn): void;
+    separateSources?(pcm: Int16Array, half: number): Promise<Int16Array | undefined> | undefined;
   }) {}
   get current() { return this.turn; }
   // A separated turn includes a lead-in shared with its predecessor, but
@@ -39,6 +41,8 @@ export class AudioTurns {
   get now() { return this.clock; }
   push(samples: Int16Array, side?: SpeakerSide) {
     const startMs = this.clock, duration = samples.length / AUDIO_RATE * 1000;
+    // Don't let asynchronous inference extend the normal rolling buffer.
+    if (this.deferred && (side || this.clock + duration - this.holdMs > this.deferred.startMs)) this.settleHandoff();
     this.clock += duration;
     const speech = isSpeech(samples);
     if (!this.turn && !speech) { this.continuation = undefined; return; }
@@ -60,6 +64,7 @@ export class AudioTurns {
     else this.flush(this.clock - this.holdMs);
   }
   identify(side: SpeakerSide, boundaryMs: number) {
+    this.settleHandoff();
     if (!this.turn) { this.previous = side; return; }
     if (this.manualTurn === this.turn.id) return;
     if (!this.identified || !this.turn.side) { this.turn.side = side; this.previous = side; this.identified = true; return; }
@@ -68,6 +73,10 @@ export class AudioTurns {
   }
   /** An anonymous change only separates audio. The new transcript determines direction. */
   separate(boundaryMs: number, overlapMs?: number) {
+    if (this.deferred) {
+      if (!Number.isFinite(boundaryMs) || boundaryMs < this.deferred.midpoint + 600 || boundaryMs > this.clock - 600) return;
+      this.settleHandoff();
+    }
     if (!this.turn || this.identified || this.manualTurn === this.turn.id || !Number.isFinite(boundaryMs) ||
       boundaryMs < this.sentUntil || boundaryMs < Math.max(this.turn.startMs, this.lastHandoff) + 600 || boundaryMs > this.clock - 600) return;
     if (overlapMs !== undefined && overlapMs >= 50 && overlapMs <= 650 && this.unmixPending(boundaryMs, overlapMs)) return;
@@ -91,19 +100,44 @@ export class AudioTurns {
     }
     const skip = Math.round((first - this.sentUntil) * AUDIO_RATE / 1000);
     const tracks = unmix(pcm.subarray(skip), start - skip, end - skip);
-    if (!tracks) return false;
+    if (!tracks) {
+      // Run Conv-TasNet only on fresh, untouched audio when the cheaper
+      // separator abstains. Keep both 450 ms context windows in this turn.
+      const center = Math.round((midpoint - this.sentUntil) * 24);
+      if (center - skip < 10800 || pcm.length - center < 10800 || center - start !== end - center) return false;
+      const job = this.callbacks.separateSources?.(pcm.slice(center - 10800, center + 10800), center - start);
+      if (!job) return false;
+      const cut = this.deferred = { midpoint, startMs };
+      void job.then(left => {
+        if (this.deferred !== cut) return;
+        if (!left || left.length !== end - start) return this.settleHandoff();
+        this.deferred = undefined;
+        const right = new Int16Array(left.length);
+        for (let i = 0; i < left.length; i++) right[i] = pcm[start + i] - left[i];
+        this.applyTracks(midpoint, startMs, endMs, { left, right });
+      }, () => { if (this.deferred === cut) this.settleHandoff(); });
+      return true;
+    }
+    this.applyTracks(midpoint, startMs, endMs, tracks);
+    return true;
+  }
+  settleHandoff() {
+    if (!this.deferred) return;
+    const { midpoint } = this.deferred;
+    this.deferred = undefined;
+    this.split(midpoint);
+  }
+  private applyTracks(midpoint: number, startMs: number, endMs: number, tracks: { left: Int16Array; right: Int16Array }) {
+    if (!this.turn) return;
     // Both turns cover the overlap in capture time. Only the second estimate
     // remains in the FIFO; neither turn receives the raw mixture as well.
     this.flush(startMs);
     this.callbacks.append(tracks.left, this.turn);
-    this.pending = [
-      { samples: tracks.right, startMs, endMs },
-      { samples: pcm.subarray(end), startMs: endMs, endMs: this.clock },
-    ];
+    this.flush(endMs, false);
+    this.pending.unshift({ samples: tracks.right, startMs, endMs });
     this.lastOverlapEnd = endMs;
     this.lastHandoff = midpoint;
     this.openNext(startMs, endMs);
-    return true;
   }
   private split(boundaryMs: number, side?: SpeakerSide) {
     if (!this.turn) return;
@@ -125,19 +159,20 @@ export class AudioTurns {
     this.voiced = this.clock - boundary;
     this.callbacks.open(this.turn);
   }
-  private flush(until: number) {
+  private flush(until: number, emit = true) {
     if (!this.turn) return;
     while (this.pending.length && this.pending[0].startMs < until) {
       const frame = this.pending[0];
       const count = Math.min(frame.samples.length, Math.round((until - frame.startMs) * AUDIO_RATE / 1000));
       if (count <= 0) break;
-      this.callbacks.append(frame.samples.subarray(0, count), this.turn);
+      if (emit) this.callbacks.append(frame.samples.subarray(0, count), this.turn);
       this.sentUntil = frame.startMs + count / AUDIO_RATE * 1000;
       if (count === frame.samples.length) this.pending.shift();
       else { frame.samples = frame.samples.subarray(count); frame.startMs = this.sentUntil; break; }
     }
   }
   finish() {
+    this.settleHandoff();
     if (!this.turn) return;
     this.flush(this.clock);
     this.previous = this.turn.side ?? this.previous;
@@ -166,6 +201,7 @@ export class AudioTurns {
   }
   /** Discard unsent frames without recycling a displayed id or rewinding the capture clock. */
   discard() {
+    this.deferred = undefined;
     this.turn = undefined;
     this.pending = [];
     this.silence = 0;
@@ -173,12 +209,18 @@ export class AudioTurns {
     this.releaseIdentity();
   }
   releaseIdentity() {
+    this.settleHandoff();
     this.previous = undefined;
     this.continuation = undefined;
     if (this.turn && this.manualTurn !== this.turn.id) { this.turn.side = undefined; this.identified = false; }
   }
   correct(id: number, side: SpeakerSide) {
-    if (this.turn?.id === id) { this.turn.side = side; this.identified = true; this.manualTurn = id; }
+    if (this.turn?.id === id) this.settleHandoff();
+    if (this.turn?.id === id) {
+      this.turn.side = side;
+      this.identified = true;
+      this.manualTurn = id;
+    }
     if (this.turn?.id === id || (!this.turn && id === this.nextId - 1)) this.previous = side;
   }
 }

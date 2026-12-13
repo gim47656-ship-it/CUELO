@@ -158,6 +158,58 @@ test("identical or unavailable references keep a single midpoint cut", () => {
   expect(sent.reduce((n, x) => n + x.samples, 0)).toBe(60000);
 });
 
+test("asynchronous separation preserves later frames and ignores stale estimates", async () => {
+  for (const mode of ["ready", "late", "clear", "offline", "uncertain", "failed"]) {
+    const job = Promise.withResolvers<Int16Array | undefined>();
+    const audio: number[][] = [[], []];
+    const committed: AudioTurn[] = [];
+    const turns = new AudioTurns({
+      open() {}, commit(turn) { committed.push(turn); },
+      append(samples, turn) { audio[turn.id].push(...samples); },
+      separateSources() { return job.promise; },
+    });
+    turns.holdMs = SPEAKER_BUFFER_MS;
+    for (let i = 0; i < 25; i++) turns.push(voiced());
+    turns.separate(1650, 300);
+    expect(committed).toHaveLength(0);
+    if (mode === "clear") turns.discard();
+    if (mode === "offline") turns.settleHandoff();
+    const extra = mode === "late" ? 5 : 2;
+    for (let i = 0; i < extra; i++) turns.push(voiced().fill(9000 + i));
+    if (mode === "failed") job.reject(new Error("inference failed"));
+    else job.resolve(mode === "uncertain" ? undefined : new Int16Array(11520).fill(3000));
+    await Promise.resolve();
+    turns.finish();
+    if (mode === "clear") {
+      expect(committed.map(t => t.id)).toEqual([1]);
+      expect(audio[1].length).toBe(4800);
+    } else {
+      const split = mode === "ready";
+      expect(audio[0].length).toBe(split ? 45360 : 39600);
+      const offset = split ? 33840 : 39600;
+      expect(audio[1].length).toBe(60000 + extra * 2400 - offset);
+      expect(audio[1].every((v, i) => i + offset < 60000
+        ? v + (audio[0][i + offset] ?? 0) === 8000
+        : v === 9000 + Math.floor((i + offset - 60000) / 2400))).toBe(true);
+    }
+  }
+});
+
+test("a slow separator preserves two consecutive confirmed handoffs", () => {
+  const starts: number[] = [];
+  const turns = new AudioTurns({
+    open() {}, append() {}, commit(turn) { starts.push(turn.startMs); },
+    separateSources: () => new Promise<Int16Array>(() => {}),
+  });
+  turns.holdMs = SPEAKER_BUFFER_MS;
+  for (let i = 0; i < 25; i++) turns.push(voiced());
+  turns.separate(1470, 100);
+  for (let i = 0; i < 3; i++) turns.push(voiced());
+  turns.separate(2150, 100);
+  turns.finish();
+  expect(starts).toEqual([0, 1470, 2150]);
+});
+
 test("a correction to the previous short turn cannot label an anonymous split", () => {
   const { turns, committed } = capture(SPEAKER_BUFFER_MS);
   turns.push(voiced());
