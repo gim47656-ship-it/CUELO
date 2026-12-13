@@ -29,6 +29,25 @@ export type PlanGateState = {
 
 export type PlanGateItem = { brief: string; name?: string };
 
+// The SDK runs the model/owner admission hook and command-guard in discovery
+// order. Both see the same session manager and the previous hook's revised input.
+// Neither a session id from a transcript nor a model-supplied property is a key.
+type Input = Record<string, unknown>;
+export const planForRouting = new WeakMap<object, (context: string) => Input | undefined>();
+export const planRouting = new WeakMap<Input, { raw: Input; routed: Input }>();
+
+// Optional estimate, in seconds from the same split point. The two observed
+// submit-to-start intervals were 112.3s and 112.6s; round up, not down.
+export function overlapChoice(brief: string): "ordinary" | "main" | "overlap" {
+  const value = /^TASK_TITLE:[^\r\n]+\r?\nPLAN_OVERLAP: ([^\r\n]*)/m.exec(brief)?.[1]?.trim();
+  if (value === "yes") return "overlap";
+  if (!value?.match(/^auto\b/)) return "ordinary";
+  const times = /^auto independent ([1-9]\d{0,5}) ([1-9]\d{0,5}) ([1-9]\d{0,5}) ([1-9]\d{0,5})$/.exec(value);
+  if (!times) return "main";
+  const [, solo, main, maker, merge] = times;
+  return Number(solo) > Math.max(Number(main), 120 + Number(maker)) + Number(merge) ? "overlap" : "main";
+}
+
 /** 세션 로그에 남기는 기록. 보류는 id가 있고, 플래너를 건너뛴 기록은 키만 있다. */
 export type PlanRecord = { sessionId: string; keys: string[]; id?: string };
 
@@ -103,6 +122,13 @@ export function planNeed(state: PlanGateState, items: readonly PlanGateItem[]): 
   return pending.length === 0 && joined.size === 0 ? { kind: "none" } : { kind: "plan", pending, joined: [...joined] };
 }
 
+export function recordPlanHold(state: PlanGateState, keys: string[]): PlanRecord & { id: string } {
+  const id = `plan-${randomBytes(4).toString("hex")}`;
+  state.records.add(id);
+  for (const key of keys) state.settled.add(key);
+  return { sessionId: state.sessionId, id, keys };
+}
+
 async function planOnce(state: PlanGateState, pending: Array<PlanBrief & { key: string }>, planner: DispatchPlanner, cwd: string, signal: AbortSignal): Promise<PlanGateDecision> {
   const keys = pending.map((item) => item.key);
   let outcome: Awaited<ReturnType<DispatchPlanner>>;
@@ -111,19 +137,19 @@ async function planOnce(state: PlanGateState, pending: Array<PlanBrief & { key: 
   } catch (error) {
     outcome = { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
-  for (const key of keys) { state.settled.add(key); state.inflight.delete(key); }
+  for (const key of keys) state.inflight.delete(key);
   if (!outcome.ok) {
+    for (const key of keys) state.settled.add(key);
     return { kind: "skip", record: { sessionId: state.sessionId, keys }, advisory: `[PlanGuard] Planner step skipped, Main plans this dispatch directly: ${outcome.reason}` };
   }
-  const id = `plan-${randomBytes(4).toString("hex")}`;
-  state.records.add(id);
+  const record = recordPlanHold(state, keys);
   return {
     kind: "hold",
-    record: { sessionId: state.sessionId, id, keys },
+    record,
     reason: [
       `[PlanGuard] This dispatch is held once. ${outcome.model} drafted the plan below${outcome.scope === "brief-only" ? " from the brief alone (it read no files)" : " from a read-only copy of the repository's tracked files"}.`,
       "It is advisory model output: check it against the repo, finalise the brief yourself, then call task again. Nothing was dispatched and the brief, OWNED_PATHS, model and budget are unchanged.",
-      `PLAN_RECORD: ${id}`,
+      `PLAN_RECORD: ${record.id}`,
       "The same TASK_TITLE passes without that line. Add it to each brief when you rename or split the work.",
       "Plan:",
       renderPlan(outcome.plan),

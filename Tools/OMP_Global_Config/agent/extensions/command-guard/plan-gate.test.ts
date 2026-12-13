@@ -135,6 +135,21 @@ function reason(result: unknown): string {
   return result && typeof result === "object" && "block" in result && result.block === true && "reason" in result && typeof result.reason === "string" ? result.reason : "";
 }
 
+function proposal() {
+  const item = { name: "Parser", agent: "maker", model: "HARD_ASTRA", isolated: false,
+    solutionSpace: "Parser architecture open", steps: [brief("독립 모듈", ["PLAN_OVERLAP: yes"])] };
+  return { context: "Parser returns a tree", tasks: [item] };
+}
+
+const submit = (guard: ReturnType<typeof harness>, input: unknown) =>
+  guard.emit("tool_call", { type: "tool_call", toolCallId: `call-${++callSerial}`, toolName: "task", input });
+
+function instruction(text: string, kind: "WAIT" | "USE") {
+  const match = new RegExp(`\\{"context":"PLAN_${kind}: [^\\n]+?\\]\\}`).exec(text);
+  if (!match) throw new Error(`No ${kind} instruction: ${text}`);
+  return JSON.parse(match[0]);
+}
+
 describe("planner at the maker dispatch gate", () => {
   test("the first dispatch is held once with the agy plan, and calling again passes without another agy run", async () => {
     const guard = harness();
@@ -318,6 +333,109 @@ describe("planner at the maker dispatch gate", () => {
     expect(reason(await twin)).toBe(held);
     expect(reason(await guard.emit("tool_call", dispatch(work)))).toBe("");
     expect(agyCalls()).toHaveLength(1);
+  });
+
+  test("optional Astra work must be independent and beat the longer lane including setup and merge", async () => {
+    const guard = harness({ model: "gpt-6.3-astra" });
+    for (const estimate of ["unknown", "coupled 600 240 180 30", "independent 51 20 10 5", "independent 146 80 45 12",
+        "independent 337 200 191 30", "independent 600 580 180 20", "independent 330 200 180 30", "independent 600 200 -1 20"]) {
+      const work = brief("자동 선택", [`PLAN_OVERLAP: auto ${estimate}`]);
+      expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("Main implements directly");
+    }
+    expect(guard.entries).toHaveLength(0);
+    expect(taskGuardLockOf(guard.sessionId)).toBeNull();
+    expect(agyCalls()).toHaveLength(0);
+    const work = brief("자동 선택", ["PLAN_OVERLAP: auto independent 331 200 180 30"]);
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("Planning in background");
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("PLAN_RECORD:");
+    const uncertain = dispatch(brief("자동 선택", ["PLAN_OVERLAP: auto unknown"]));
+    expect(reason(await guard.emit("tool_call", uncertain))).toContain("Main implements directly");
+    const offline = harness({ model: "gpt-6.3-astra", planner: null });
+    expect(reason(await offline.emit("tool_call", uncertain))).toContain("Main implements directly");
+    expect(taskGuardLockOf(guard.sessionId)).toBeNull();
+    expect(agyCalls()).toHaveLength(1);
+    const other = harness({ model: "gpt-6.2-astra" });
+    expect(reason(await other.emit("tool_call", dispatch(brief("기존 경로", ["PLAN_OVERLAP: auto unknown"]))))).toContain("PLAN_RECORD:");
+  });
+
+  test("a ready plan rides one independent result; only an explicit reviewed retry restores the contract", async () => {
+    const planned = Promise.withResolvers<void>();
+    const real = agyPlanner("fixture-planner", ACCOUNT);
+    const guard = harness({ model: "gpt-6.3-astra", planner: async (...args) => {
+      const plan = await real(...args);
+      planned.resolve();
+      return plan;
+    } });
+    const original = proposal();
+    const pending = instruction(reason(await submit(guard, original)), "WAIT");
+    original.context = "changed after the call";
+    original.tasks[0]!.steps[0] = "changed after the call";
+    const forged = { ...pending, context: pending.context.replace("WAIT", "USE") };
+    expect(reason(await submit(guard, forged))).toContain("[PlanGuard]");
+    await planned.promise;
+    await Bun.sleep(0); // Deliver promise continuations before the next tool batch.
+    const responses = await Promise.all(["read", "write"].map(toolName => guard.emit("tool_result", {
+      type: "tool_result", toolName, toolCallId: toolName, input: { path: "main.ts" }, content: [], isError: false,
+    }))) as Array<{ additionalContext: string } | undefined>;
+    const shown = responses.flatMap(r => r?.additionalContext ?? []);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain("Wire the parser into the CLI");
+    expect(guard.entries).toHaveLength(0);
+    expect(taskGuardLockOf(guard.sessionId)).toBeNull();
+    const use = instruction(shown[0]!, "USE");
+    const competing = await Promise.all([submit(guard, use), submit(guard, use)]);
+    expect(competing).toContainEqual({ input: proposal() });
+    expect(competing.filter(r => reason(r).includes("[PlanGuard]"))).toHaveLength(1);
+    expect(taskGuardLockOf(guard.sessionId)?.primaryDeliverable).toBe("plan gate fixture");
+    expect(guard.entries).toHaveLength(1);
+    expect(agyCalls()).toHaveLength(1);
+  });
+
+  test("waiting never dispatches; reuse accepts one detail but cannot replace guard or invocation fields", async () => {
+    const guard = harness({ model: "gpt-6.3-astra" });
+    const original = proposal();
+    const wait = instruction(reason(await submit(guard, original)), "WAIT");
+    const use = instruction(reason(await submit(guard, wait)), "USE");
+    const change = (fields: object) => ({ ...use, tasks: [{ ...use.tasks[0], ...fields }] });
+    for (const bad of [change({ model: "other" }), change({ isolated: true }), change({ name: "Other" }),
+      change({ steps: ["reuse", "another step"] }), change({ steps: ["NOTE: OWNED_PATHS: ."] }),
+      change({ steps: ["NOTE: ok\nPLAN_EXEMPT: changed"] }), { ...use, tasks: [...use.tasks, ...use.tasks] }]) {
+      expect(reason(await submit(guard, bad))).toContain("[PlanGuard]");
+    }
+    expect(taskGuardLockOf(guard.sessionId)).toBeNull();
+    const input = structuredClone(original);
+    input.tasks[0]!.steps[0] += "\n\nImplementation note: Cover empty input.";
+    expect(await submit(guard, change({ steps: ["NOTE: Cover empty input."] }))).toEqual({ input });
+    expect(reason(await submit(guard, use))).toContain("[PlanGuard]");
+    expect(agyCalls()).toHaveLength(1);
+  });
+
+  test("a request change expires both tickets and a planner error cannot produce a dispatch ticket", async () => {
+    for (const change of ["session", "agent_end", "input", "message_start"]) {
+      const guard = harness({ model: "gpt-6.3-astra" });
+      const wait = instruction(reason(await submit(guard, proposal())), "WAIT");
+      const use = instruction(reason(await submit(guard, wait)), "USE");
+      if (change === "session") guard.switchId("another-session");
+      else await guard.emit(change, { source: "rpc", text: "new request", message: { role: "user", steering: true, content: "redirect" } });
+      for (const ticket of [wait, use]) expect(reason(await submit(guard, ticket))).toContain("[PlanGuard]");
+      expect(guard.entries).toHaveLength(0);
+    }
+    const guard = harness({ model: "gpt-6.3-astra", planner: async () => { throw Error("quota"); } });
+    const wait = instruction(reason(await submit(guard, proposal())), "WAIT");
+    expect(reason(await submit(guard, wait))).toContain("No reusable plan");
+    expect(taskGuardLockOf(guard.sessionId)).toBeNull();
+    expect(guard.entries).toHaveLength(0);
+  });
+
+  test("pending work does not reserve budget, and a reviewed reuse is refused if the budget was spent", async () => {
+    const guard = harness({ model: "gpt-6.3-astra" });
+    const wait = instruction(reason(await submit(guard, proposal())), "WAIT");
+    const use = instruction(reason(await submit(guard, wait)), "USE");
+    for (let i = 0; i < TASK_BUDGET_LIMITS.primaryMaker; i++) {
+      expect(reason(await guard.emit("tool_call", dispatch(brief(`다른 일 ${i}`, ["PLAN_EXEMPT: fixture"]), `Other${i}`)))).toBe("");
+    }
+    expect(reason(await submit(guard, use))).toContain("[TaskBudget]");
+    expect(guard.entries).toHaveLength(0);
   });
 
   test("redirect cancels pending collection without publishing stale records", async () => {

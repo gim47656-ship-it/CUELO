@@ -1,4 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadExtensionFromFactory, loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { createCommandGuard } from "../command-guard";
+import { createJevRuntime } from "../jev-runtime";
 import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routing";
 
 const effortRange = Symbol.for("cuelo.makerEffort");
@@ -104,6 +112,68 @@ describe("task candidate and reservation admission", () => {
     expect(await h.beforeTask(phone, "phone")).toBeUndefined();
     expect(await h.beforeTask({ ...phone, model: `${sonnet}:auto` }, "overridden")).toMatchObject({ block: true });
   });
+});
+
+test.each([true, false])("SDK: held input reaches ownership and model admission (routing first: %s)", async (routingFirst) => {
+  const dir = mkdtempSync(join(tmpdir(), "plan-admission-"));
+  try {
+    const { eventBus, runtime } = await loadExtensions([], dir);
+    const session = SessionManager.inMemory(dir);
+    let moveOnAdmission = false;
+    const route = await loadExtensionFromFactory(createJevRuntime({
+      ledgerPath: join(dir, "ledger"),
+      findScopedSettings: () => {
+        if (moveOnAdmission) session.getCwd = () => join(dir, "moved");
+        return { getModelRoles: () => ({ implAstra: "openai-codex/test-astra:auto" }) };
+      },
+    }), dir, eventBus, runtime, "jev-runtime");
+    const guard = await loadExtensionFromFactory(createCommandGuard({ dispatchPlanner: async () => ({
+      ok: true, scope: "brief-only", model: "planner",
+      plan: { slices: [{ title: "Parse", files: ["a.ts"], dependsOn: [], verification: "bun test", risks: [] }], risks: [], simplify: [] },
+    }) }), dir, eventBus, runtime, "command-guard");
+    const runner = new ExtensionRunner(routingFirst ? [route, guard] : [guard, route], runtime, dir, session,
+      { find: () => registryModel } as never);
+    runner.initialize(runtime, { getModel: () => ({ provider: "openai-codex", id: "gpt-6.3-astra" }) } as never);
+    await runner.emit({ type: "session_start" });
+    const call = (toolCallId: string, input: Record<string, unknown>) =>
+      runner.emitToolCall({ type: "tool_call", toolName: "task", toolCallId, input } as never);
+    const finish = (toolCallId: string) => runner.emit({ type: "tool_execution_end", toolName: "task",
+      toolCallId, isError: true, result: { details: { refused: { by: "command-guard" } } } } as never);
+    const brief = "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Export\nOWNED_PATHS: a.ts\nTASK_TITLE: 파서 구현\nPLAN_OVERLAP: yes\n\nImplement parser.";
+    const original = { context: "Fixed public API", tasks: [{ model: "HARD_ASTRA", name: "Parser", steps: [brief], solutionSpace: "Grammar" }] };
+    const plan = await call("start", original);
+    const wait = JSON.parse(plan!.reason!.match(/\{"context":"PLAN_WAIT: .+?\]\}/)![0]);
+    await finish("start");
+    const delivered = await runner.emitToolResult({ type: "tool_result", toolName: "read", toolCallId: "independent",
+      input: { path: "main.ts" }, content: [{ type: "text", text: "public API" }], isError: false, details: undefined });
+    expect(delivered?.additionalContext).toContain("1. Parse");
+    const held = await call("collect", wait);
+    expect(held?.block).toBe(true);
+    const use = JSON.parse(held!.reason!.match(/\{"context":"PLAN_USE: .+?\]\}/)![0]);
+    expect(delivered?.additionalContext).toContain(use.context);
+    await finish("collect");
+    if (routingFirst) {
+      moveOnAdmission = true;
+      expect((await call("move", use))?.reason).toContain("Expired plan");
+      await finish("move");
+      moveOnAdmission = false;
+      session.getCwd = () => dir;
+    }
+    const other = { ...item("Other", "a.ts", "HARD_ASTRA"), task: item("Other", "a.ts").task + "\nPLAN_EXEMPT: one edit" };
+    expect((await call("reserve", { tasks: [other] }))?.block).not.toBe(true);
+    const conflict = await call("conflict", use);
+    expect(conflict?.block).toBe(true);
+    expect(conflict?.reason).toContain("OWNED_PATHS");
+    await finish("conflict");
+    await finish("reserve");
+    // A downstream refusal may consume the ticket. A full retry still uses normal admission.
+    const admitted = await call("retry", routingFirst ? use : original);
+    expect(admitted?.input).toMatchObject({ context: original.context, tasks: [{ name: "Parser",
+      model: "openai-codex/test-astra:auto", steps: [expect.stringContaining("OWNED_PATHS: a.ts")] }] });
+    const [task] = admitted!.input!.tasks as Record<string, unknown>[];
+    expect(Reflect.get(task!, effortRange)).toEqual({ start: "high", max: "xhigh" });
+    await runner.emit({ type: "session_shutdown" } as never);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 describe("expensive Maker dispatch warning", () => {

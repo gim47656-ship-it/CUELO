@@ -19,7 +19,7 @@ import {
   type CharacterAlias,
 } from "../character-voice";
 import { onSessionLifecycle } from "../lib/session-identity";
-import { configuredPlanner, type DispatchPlanner } from "../lib/agy-planner";
+import { configuredPlanner, renderPlan, type DispatchPlanner, type PlanOutcome } from "../lib/agy-planner";
 import { readSpawnBrief, readSpawnSteps } from "../lib/spawn-brief.mjs";
 import { didNotSucceed, toolNonSuccess } from "../lib/tool-outcome";
 import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/wsl-git";
@@ -32,7 +32,7 @@ import { hostSystemChangeHint } from "./host-change-hint";
 import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
-import { PLAN_RECORD_ENTRY, planNeed, restorePlanGateState, runPlan, type PlanGateDecision, type PlanGateState, type PlanNeed } from "./plan-gate";
+import { overlapChoice, PLAN_RECORD_ENTRY, planForRouting, planNeed, planRouting, recordPlanHold, restorePlanGateState, runPlan, type PlanGateDecision, type PlanGateState, type PlanNeed } from "./plan-gate";
 import {
   bindSpawnAliases,
   bindTaskGuardSession,
@@ -672,6 +672,44 @@ async function takeTreeSnapshot(directory: string): Promise<TreeSnapshot | undef
   }
 }
 
+// A shortcut carries no authority. Only Main can consume a single, held, in-memory
+// proposal; the restored input goes through the entire normal admission path.
+type Proposal = { input: TaskCallInput; gate: PlanGateState; waitId: string; offered?: string; ready?: PlanOutcome };
+type Preview = {
+  key: string;
+  cwd: string;
+  result: ReturnType<DispatchPlanner>;
+  draft?: Proposal;
+};
+
+function astraMain(ctx: ExtensionContext): boolean {
+  return ctx.agent?.kind === "main" && ctx.model?.provider === "openai-codex" && ctx.model.id === "gpt-6.3-astra";
+}
+
+function shortcutStep(input: TaskCallInput): string | undefined {
+  if (!Array.isArray(input.tasks) || input.tasks.length !== 1 ||
+      Object.keys(input).some(key => key !== "context" && key !== "tasks" && key !== "i")) return;
+  const item = input.tasks[0];
+  const steps = readSpawnSteps(item);
+  if (steps?.length !== 1 || item.solutionSpace !== "reuse" ||
+      Object.keys(item).some(key => key !== "steps" && key !== "solutionSpace")) return;
+  return steps[0];
+}
+
+function shortcut(context: string, step: string): string {
+  return JSON.stringify({ context, tasks: [{ steps: [step], solutionSpace: "reuse" }] });
+}
+
+function offerPlan(draft: Proposal, outcome: PlanOutcome): string {
+  if (!outcome.ok) return `[PlanGuard] No reusable plan (${outcome.reason}). Finalise the full task yourself. Nothing dispatched.`;
+  draft.offered ??= crypto.randomUUID();
+  return [
+    `[PlanGuard] Held. Review this advisory plan from ${outcome.model} (${outcome.scope}) against the repo before dispatch. Nothing dispatched.`,
+    renderPlan(outcome.plan),
+    `After review, reuse the original task and shared contract with ${shortcut(`PLAN_USE: ${draft.offered}`, "reuse")}. For an additive implementation detail only, replace "reuse" in steps with "NOTE: <one line>". For other changes send the full task.`,
+  ].join("\n");
+}
+
 /**
  * genuine 입력과 사람의 steering으로 캐릭터를 호출하면 첫 관련 행동은 exact marker를 단 task child다.
  *
@@ -930,7 +968,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   let planGate: PlanGateState | undefined;
   // Prefetch only the read-only computation. No record, admission or ownership until a fresh task call.
   let planning = new AbortController();
-  let preview: { key: string; cwd: string; result: ReturnType<DispatchPlanner> } | undefined;
+  let preview: Preview | undefined;
   function resetPlanning() {
     planning.abort();
     planning = new AbortController();
@@ -966,6 +1004,29 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       }
     });
   };
+
+  // ctx.cwd is captured before the first handler. A move during admission is
+  // visible only through the session manager's live cwd.
+  const sameScope = (pending: Preview, ctx: ExtensionContext) =>
+    pending.draft?.gate === planGate && pending.draft?.gate.sessionId === ctx.sessionManager.getSessionId() &&
+    pending.cwd === eventSessionCwd(ctx) && pending.cwd === resolve(ctx.sessionManager.getCwd?.() ?? ctx.cwd) &&
+    astraMain(ctx) && !pendingSummons.length;
+  const currentPreview = (pending: Preview | undefined, ctx: ExtensionContext): pending is Preview & { draft: Proposal } =>
+    !!pending?.draft && pending === preview && sameScope(pending, ctx);
+  const routingCopy = (token: string) => {
+    const draft = preview?.draft;
+    if (draft && (token === `PLAN_WAIT: ${draft.waitId}` || (draft.offered && token === `PLAN_USE: ${draft.offered}`))) {
+      return structuredClone(draft.input);
+    }
+  };
+
+  // Showing advice never settles a title, issues a PLAN_RECORD or wakes a session.
+  // Only a fresh, explicit task call may collect the held plan at the gate.
+  pi.on("tool_result", (event, ctx) => {
+    const pending = preview;
+    if (!pending?.draft?.ready?.ok || pending.draft.offered || event.toolName === "task" || !currentPreview(pending, ctx)) return;
+    return { additionalContext: offerPlan(pending.draft, pending.draft.ready) };
+  });
 
   // Bind the canonical Task Guard lock that the task admission hook reads.
   // 사본을 만들지 않으므로 취소 환불·정산이 lock을 풀면 준비 쪽도 같은 순간 푼 상태를 본다.
@@ -1124,7 +1185,37 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       const planner = ctx.agent?.kind === "sub" ? undefined
         : deps.dispatchPlanner === undefined ? await configuredPlanner(eventSessionCwd(ctx)) : deps.dispatchPlanner;
       if (lookup.signal.aborted) return { block: true, reason: "[PlanGuard] Request changed. Call task again." };
-      const canonicalInput = event.input;
+      let canonicalInput = event.input;
+      const route = planRouting.get(canonicalInput);
+      const raw = route?.raw ?? canonicalInput;
+      let reviewed: (Preview & { draft: Proposal }) | undefined;
+      const context = raw.context;
+      const short = typeof context === "string" && /^PLAN_(?:WAIT|USE):/.test(context);
+      if (short) {
+        const step = shortcutStep(raw);
+        const pending = preview;
+        if (!planner || !currentPreview(pending, ctx)) {
+          return { block: true, reason: "[PlanGuard] Expired plan. Send the full task for review." };
+        }
+        const { draft } = pending;
+        if (step === "wait" && context === `PLAN_WAIT: ${draft.waitId}`) {
+          const result = await pending.result;
+          return { block: true, reason: currentPreview(pending, ctx) ? offerPlan(draft, result) : "[PlanGuard] Request changed. Call task again." };
+        }
+        if (!draft.offered || context !== `PLAN_USE: ${draft.offered}` || !step ||
+            (step !== "reuse" && (!/^NOTE: [^\r\n\u2028\u2029]{1,500}$/u.test(step) ||
+              /(?:\b[A-Z][A-Z_]+:|character-summon)/i.test(step.slice(6))))) {
+          return { block: true, reason: "[PlanGuard] Invalid, changed or expired shortcut. Send the full task for review." };
+        }
+        // No await between checking the request, consuming the ticket and
+        // recording the hold. PLAN_USE is issued only with the successful plan.
+        canonicalInput = route?.routed ?? draft.input;
+        reviewed = pending;
+        if (step !== "reuse") {
+          const item = (canonicalInput.tasks as [{ steps: [string] }])[0];
+          canonicalInput = { ...canonicalInput, tasks: [{ ...item, steps: [`${item.steps[0]}\n\nImplementation note: ${step.slice(6)}`] }] };
+        }
+      }
       // Summon authorization is read from the first instruction, including in a mixed batch.
       const items = Array.isArray(canonicalInput.tasks) ? canonicalInput.tasks : [canonicalInput];
       for (const item of items) {
@@ -1164,6 +1255,18 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       let decision = reserveTaskCall(taskGuard, event.toolCallId, guardedInput);
       if (!decision.ok) return { block: true, reason: decision.reason };
       let makers = reservedMakers(taskGuard, event.toolCallId);
+      const choice = items.length === 1 && makers?.length === 1 && astraMain(ctx) && !claimedAliases.length
+        ? overlapChoice(readSpawnBrief(items[0]) ?? "") : "ordinary";
+      if (choice === "main") {
+        settleTaskCall(taskGuard, event.toolCallId, { executed: false, isError: true, details: undefined });
+        taskGuard.lock = lockBefore;
+        return { block: true, reason: "[PlanGuard] No clear saving from independent implementation. Main implements directly; keep required verification and review. No planner or Maker started." };
+      }
+      if (reviewed) {
+        preview = undefined;
+        const record = recordPlanHold(reviewed.draft.gate, [reviewed.key]);
+        try { pi.appendEntry?.(PLAN_RECORD_ENTRY, record); } catch { /* In-memory record still applies. */ }
+      }
       if (planner && makers && makers.length > 0) {
         const gate = planGateFor(ctx);
         const need = planNeed(gate, makers.map((maker) => ({ brief: readSpawnBrief(items[maker.index]) ?? "", ...(maker.name ? { name: maker.name } : {}) })));
@@ -1186,13 +1289,25 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
             const { result } = preview;
             preview = undefined;
             selected = () => result;
-          } else if (single && !preview && ctx.agent?.kind === "main" && ctx.model?.provider === "openai-codex" && ctx.model.id === "gpt-6.3-astra" &&
-              /^TASK_TITLE:[^\r\n]+\r?\nPLAN_OVERLAP: yes[ \t]*\r?$/m.test(first.brief)) {
+          } else if (choice === "overlap" && single && !preview) {
             const result = Promise.resolve().then(() => {
               request.signal.throwIfAborted();
               return planner(need.pending, at, request.signal);
             })
               .catch((error: unknown) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
+            const item = items[0];
+            if (Array.isArray(guardedInput.tasks) && readSpawnSteps(item)?.length === 1 && !claimedAliases.length &&
+                !containsCharacterSummonMarker(first.brief) && typeof item.model === "string" && typeof item.solutionSpace === "string") {
+              const input = structuredClone(decision.input ?? guardedInput);
+              // Restore the role selector, not a normalized :auto model whose
+              // first matching profile could have a different effort ceiling.
+              if (Array.isArray(raw.tasks) && Array.isArray(input.tasks)) input.tasks[0].model = raw.tasks[0].model;
+              const draft: Proposal = { input, gate, waitId: crypto.randomUUID() };
+              preview = { key: first.key, cwd: at, result, draft };
+              planForRouting.set(ctx.sessionManager, routingCopy);
+              void result.then(outcome => { draft.ready = outcome; });
+              return { block: true, reason: `[PlanGuard] Planning in background; no Maker dispatched. Keep working outside OWNED_PATHS, including integration tests against the shared contract. The plan arrives with a tool result. Only when blocked, collect with ${shortcut(`PLAN_WAIT: ${draft.waitId}`, "wait")}. Review before dispatch.` };
+            }
             preview = { key: first.key, cwd: at, result };
             return { block: true, reason: "[PlanGuard] Planning in background; no Maker dispatched. Do one independent Main work batch outside OWNED_PATHS now. Then call task with the same TASK_TITLE and brief to collect the plan (it waits if needed). Review it before dispatch. Prepare independent integration tests while the Maker works." };
           }
@@ -1220,6 +1335,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         const snapshot = await takeTreeSnapshot(eventSessionCwd(ctx));
         const currentMakers = reservedMakers(taskGuard, event.toolCallId);
         if (
+          (reviewed && (lookup.signal.aborted || !sameScope(reviewed, ctx))) ||
           generation !== ownershipGeneration ||
           !sameMakerReservation(makers, currentMakers)
         ) {

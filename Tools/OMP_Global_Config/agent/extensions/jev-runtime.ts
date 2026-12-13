@@ -1,6 +1,7 @@
 
 import type { AsyncJobSnapshot, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { extractGuardBlock, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
+import { planForRouting, planRouting } from "./command-guard/plan-gate";
 import { EXPENSIVE_MAKER_WARN_ABOVE, expensiveMakerOverflow, registerMakerRouting, workspaceOf, type Owner } from "./lib/maker-routing";
 import { createQuietDelivery } from "./lib/quiet-delivery";
 import { registerStartRejectFallback } from "./lib/start-reject-fallback";
@@ -1387,15 +1388,31 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
 
     pi.on("tool_call", async (event, ctx) => {
       if (event.toolName === "task") {
-        const duplicate = replayingDuplicate(event.input);
+        // Admission must inspect the original model selector, scope and name
+        // even when it runs before command-guard. Only the guard redeems a ticket.
+        const raw = event.input as Record<string, unknown>;
+        const draft = typeof raw.context === "string" && /^PLAN_(?:WAIT|USE):/.test(raw.context)
+          ? planForRouting.get(ctx.sessionManager)?.(raw.context) : undefined;
+        const input = draft ?? raw;
+        const duplicate = replayingDuplicate(input);
         if (duplicate) return { block: true, reason: duplicate };
         pendingReviewOrigins.set(event.toolCallId, {
           request: currentReviewRequest,
           conversationSource: ctx.sessionManager.getSessionFile?.(),
           briefSource: `session:${ctx.sessionManager.getSessionId()}/tool-call:${event.toolCallId}`,
         });
-        const result = await routing.beforeTask(event.input, ctx, event.toolCallId);
-        if (result?.block) pendingReviewOrigins.delete(event.toolCallId);
+        const result = await routing.beforeTask(input, ctx, event.toolCallId);
+        if (result?.block) {
+          pendingReviewOrigins.delete(event.toolCallId);
+          return result;
+        }
+        const routed = result?.input ?? input;
+        // Leave a short request inert until command-guard checks and redeems it.
+        if (draft) {
+          planRouting.set(raw, { raw, routed });
+          return;
+        }
+        if (routed !== raw) planRouting.set(routed, { raw, routed });
         return result;
       }
 
