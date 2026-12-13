@@ -209,6 +209,24 @@ test("a routed Maker uses its own bounds without changing Astra Main's high cap"
   expect(decideAutoEffort({ ...astra, child: true }, config)).toEqual({ floor: "high", ceiling: "xhigh", escalateTools: 100, escalateErrors: 15 });
 });
 
+test("Astra Main caps auto at high even when the web session permits max; Maker and Opus keep their ranges", () => {
+  const key = Symbol.for("cuelo.webAutoMax");
+  const previous = Reflect.get(globalThis, key);
+  const config = { ...defaults, localJudge: true };
+  const astra = input({ localRoute: true, provider: "openai-codex", modelId: "gpt-6.3-astra",
+    supportedEfforts: ["low", "medium", "high", "xhigh", "max"] });
+  try {
+    Reflect.set(globalThis, key, () => true);
+    expect(decideAutoEffort(astra, config)).toMatchObject({ floor: "low", ceiling: "high", localJudge: true });
+    expect(decideAutoEffort({ ...astra, provider: "openai" }, config).ceiling).toBe("high");
+    expect(decideAutoEffort({ ...astra, child: true }, config).ceiling).toBe("xhigh");
+    expect(decideAutoEffort({ ...astra, provider: "anthropic", modelId: "claude-opus-5-5" }, config).ceiling).toBe("max");
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, key);
+    else Reflect.set(globalThis, key, previous);
+  }
+});
+
 test("local v7 ignores Main and Maker floors; holds and the ceiling stay in effect", () => {
   const config = parseAutoEffortConfig('autoEffort:\n  localJudge: true\n  floorHigh: "*gpt-6.2-sol*"\n  capHigh: "*gpt-6.3-astra*"\n');
   const sol = input({ provider: "openai-codex", modelId: "gpt-6.2-sol", request: "yes" });

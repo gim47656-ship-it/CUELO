@@ -109,16 +109,21 @@ function withinLimit(text: string, limit: number): boolean {
   return true;
 }
 
+export function isAstra63(provider: string, id: string): boolean {
+  return (provider === "openai-codex" || provider === "openai") && id === "gpt-6.3-astra";
+}
+
 export function decideAutoEffort(input: AutoEffortInput, config: AutoEffortConfig): AutoEffortDecision {
   const selector = `${input.provider}/${input.modelId}`;
   const matches = (pattern: string) => modelPattern(pattern).test(selector);
   const localJudge = config.localJudge === true && input.localRoute === true;
   const range = input.child ? input.makerEffort : undefined;
   const floor = localJudge ? "low" : range?.start ?? config.tiers.find(tier => tier.models.some(matches))?.floor;
-  const webMax = localJudge && !input.child && input.supportedEfforts.includes("max") &&
+  const astraMain = !input.child && isAstra63(input.provider, input.modelId);
+  const webMax = localJudge && !input.child && !astraMain && input.supportedEfforts.includes("max") &&
     Reflect.get(globalThis, Symbol.for("cuelo.webAutoMax"))?.(input.provider, input.modelId) === true;
   // The SDK aliases max to the fourth class on ladders without xhigh.
-  const ceiling = range?.max ?? (localJudge ? webMax && input.supportedEfforts.includes("xhigh") ? "max" : "xhigh"
+  const ceiling = astraMain ? "high" : range?.max ?? (localJudge ? webMax && input.supportedEfforts.includes("xhigh") ? "max" : "xhigh"
     : config.capHigh?.some(matches) ? "high" : undefined);
   const xhighAsMax = (webMax && ceiling === "xhigh") || config.xhighAsMax?.some(matches) === true;
   const promoteMax = xhighAsMax && input.supportedEfforts.includes("max") && !input.supportedEfforts.includes("xhigh");

@@ -33,7 +33,7 @@ import {
   recordCheckouts,
 } from "./lib/cross-review";
 import { helperAttemptRecorder } from "./lib/helper-usage";
-import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
+import { isAstra63, parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { beforeModelAbort, directFallbackModel } from "./lib/model-routes";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
@@ -55,7 +55,8 @@ function reviewerEffort(model: Model, picked: Effort | undefined): Effort | unde
   if (!model.reasoning) return undefined;
   const supported = model.thinking?.efforts;
   if (picked === undefined || !supported?.length) return LEGACY_REVIEWER_EFFORT;
-  if ((picked === "xhigh" || picked === "max") && supported.includes("max" as Effort)) return "max" as Effort;
+  if (picked === "max" && supported.includes("max" as Effort)) return picked;
+  if (picked === "xhigh" && !isAstra63(model.provider, model.id) && supported.includes("max" as Effort)) return "max" as Effort;
   const index = REVIEW_EFFORTS.indexOf(picked as typeof REVIEW_EFFORTS[number]);
   let lowest: Effort | undefined;
   for (let i = REVIEW_EFFORTS.length - 1; i >= 0; i--) {
