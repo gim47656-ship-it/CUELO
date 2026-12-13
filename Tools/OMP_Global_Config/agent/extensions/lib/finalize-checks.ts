@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CustomToolContext } from "@oh-my-pi/pi-coding-agent";
@@ -53,7 +53,7 @@ type Options = {
   onProgress?: (text: string) => void;
   /** Remote run polling interval (tests shorten it). */
   remotePollMs?: number;
-  /** Checks run at once. Defaults to all of them on a PC with LOCAL_CHECK_CORES or more cores (finalize-remote.ts), else one. */
+  /** Override the CPU and memory based local check width. */
   concurrency?: number;
 };
 
@@ -467,16 +467,37 @@ async function excludedPaths(git: ReadGit, files: readonly string[], checkIndexF
   return [...paths].filter((path) => !matches(files, path));
 }
 
+// A checkout with installed dependencies occupied 2.9 GiB of unswappable /tmp during a global OOM.
+// Keep an explicit temp location and the small index-only path. Never stage inside the source tree.
+async function candidateDirectory(root: string, checkout: boolean): Promise<string> {
+  const outside = (parent: string) => {
+    const path = relative(root, parent);
+    return isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`);
+  };
+  const parent = await realpath(tmpdir());
+  if (!outside(parent)) throw new Error("The temporary directory for publication candidates must be outside the repository.");
+  const create = (dir: string) => mkdtemp(join(dir, "omp-publication-"));
+  if (checkout && process.platform === "linux" && parent === "/tmp" && !process.env.TMPDIR && !process.env.TMP && !process.env.TEMP) {
+    const tmpfs = 0x01021994;
+    try {
+      if ((await statfs(parent)).type === tmpfs) {
+        const disk = await realpath("/var/tmp");
+        const { type, bavail, bsize } = await statfs(disk);
+        if (outside(disk) && type !== tmpfs && bavail * bsize >= 4 * 1024 ** 3) return await create(disk);
+      }
+    } catch {
+      // /var/tmp may be absent or read-only in a sandbox. The normal temp directory must still work.
+    }
+  }
+  return create(parent);
+}
+
 async function withCandidate<T>(
   options: Options, root: string, head: string, files: readonly string[], git: ReadGit,
   run: (cwd: string, git: ReadGit, tree: string, cache: string, stageTree: () => Promise<string>) => Promise<T>,
   checkout = true,
 ): Promise<T> {
-  const parent = await realpath(tmpdir());
-  const fromRepo = relative(root, parent);
-  if (!isAbsolute(fromRepo) && fromRepo !== ".." && !fromRepo.startsWith(`..${sep}`)) {
-    throw new Error("The temporary directory for publication candidates must be outside the repository.");
-  }
+  // Resolve the source gitdir before allocating a directory that needs cleanup.
   // Repository-local overrides would redirect writes away from the private index.
   for (const name of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"]) {
     if (process.env[name] !== undefined) throw new Error(`Unset ${name} before constructing the publication candidate.`);
@@ -485,7 +506,7 @@ async function withCandidate<T>(
   const wslWindowsGit = options.git === "git.exe" && process.platform === "linux";
   const gitDir = (await gitOutput(git, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
   const commonDir = wslWindowsGit ? windowsPathToPosix(gitDir) : gitDir;
-  const temp = await mkdtemp(join(parent, "omp-publication-"));
+  const temp = await candidateDirectory(root, checkout);
   const cwd = join(temp, "candidate");
   const exec = options.exec ?? spawnExec(options.signal);
   const command = wslWindowsGit ? "git" : options.git ?? "git";
@@ -805,7 +826,11 @@ async function runSelectedChecks(
   // Fresh per run and outside the environment key, so ledger passes stay reusable. ci-local installs and prepares the shared
   // checkout once per run under this value, so concurrent checks neither repeat nor race that install.
   env.OMP_FINALIZE_RUN_ID = randomUUID();
-  const width = Math.min(selected.length, Math.max(1, options.concurrency ?? (availableParallelism() >= LOCAL_CHECK_CORES ? selected.length : 1)));
+  // Match ci-local's worker budget. Limiting workers within a suite alone still allows several
+  // independent compilers and test runners to peak at the same time on a busy desktop.
+  const parallel = availableParallelism() >= LOCAL_CHECK_CORES &&
+    (process.platform !== "linux" || process.availableMemory() >= 20 * 1024 ** 3);
+  const width = Math.min(selected.length, Math.max(1, options.concurrency ?? (parallel ? selected.length : 1)));
   const results: CheckResult[] = [];
   const seenNames = new Set<string>();
   const verified: { check: Check; fingerprint: string }[] = [];

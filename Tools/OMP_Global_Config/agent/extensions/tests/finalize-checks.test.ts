@@ -151,6 +151,27 @@ test("the receipt follows candidate content across excluded edits, not the dirty
   expect(f.git("diff", "--cached", "--name-only")).toBe("");
 });
 
+test("an explicit temp directory controls the isolated checkout and cannot put it in the source tree", async () => {
+  const f = await fixture();
+  const marker = join(f.scratch, "cwd.txt");
+  await f.config([{ name: "cwd", paths: ["src/"], command: bun(`require("node:fs").writeFileSync(process.argv[1], process.cwd())`, marker) }]);
+  await writeFile(join(f.root, "peer.txt"), "excluded");
+  const options = { publicationCandidate: true, files: [FINALIZE_CHECKS_CONFIG, "src/main.txt"] };
+  const previous = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = f.scratch;
+    await f.run(options);
+    const candidate = await readFile(marker, "utf8");
+    expect(candidate.startsWith(join(f.scratch, "omp-publication-"))).toBe(true);
+    expect(existsSync(candidate)).toBe(false);
+    process.env.TMPDIR = join(f.root, "src");
+    await expect(f.run(options)).rejects.toThrow("must be outside the repository");
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+});
+
 test.skipIf(process.platform !== "linux")("WSL candidate stages with the source Git's CRLF policy", async () => {
   const f = await fixture();
   f.git("config", "core.autocrlf", "false");
