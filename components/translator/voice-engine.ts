@@ -71,6 +71,7 @@ export class VoiceEngine {
   private stopping = false;
   private speakerReady = false;
   private workerBusy = false;
+  private analysisEndMs?: number;
   private nextAnalysis = 1000;
   private analysisRing = new Float32Array(4 * 16000);
   private analysisSize = 0;
@@ -429,6 +430,11 @@ export class VoiceEngine {
       this.enrollmentAudio.push(floats); this.enrollmentSize += floats.length;
       this.options.onEnrollment(this.enrollment, this.enrollmentSize / 16000, this.enrollmentFailed);
     }
+    const adaptive = this.speakerReady && !gap && !this.heldThroughOutage && this.recoveredOpen === undefined &&
+      !this.enrollment && !this.confirmedSides.size;
+    this.turns.holdMs = !this.speakerReady ? 0 : adaptive
+      ? this.turns.adaptiveHold(samples.length, this.workerBusy ? this.analysisEndMs : undefined)
+      : SPEAKER_BUFFER_MS;
     this.turns.push(samples, this.speakerReady ? this.enrollment ?? undefined : undefined);
     // The speaker hold drains FIFO. A stop must not flush a still-local outage frame.
     if (gap && this.liveSince === undefined) this.heldThroughOutage = this.turns.pendingSamples;
@@ -440,6 +446,7 @@ export class VoiceEngine {
     if (this.turns.now >= this.nextAnalysis && this.analysisSize >= 16000 && !this.workerBusy && this.worker) {
       this.nextAnalysis = this.turns.now + 250; this.workerBusy = true;
       const anonymousStart = this.speakerReady && !this.enrollment && !this.confirmedSides.size ? this.turns.analysisStart : undefined;
+      this.analysisEndMs = anonymousStart === undefined ? undefined : this.turns.now;
       const size = Math.min(this.analysisSize, anonymousStart === undefined ? 24000 :
         Math.max(24000, Math.round((this.turns.now - anonymousStart) * 16)));
       const window = this.analysisRing.slice(-size);
@@ -472,6 +479,7 @@ export class VoiceEngine {
     }
     else if (data.type === "analysis" || data.type === "analysis-error") {
       this.workerBusy = false;
+      this.analysisEndMs = undefined;
       if (data.epoch !== undefined && data.epoch !== this.identityEpoch) return;
       if (data.type === "analysis-error") return;
       const overlapping = overlapDetected(data.overlapFrames ?? 0, data.speechFrames ?? 0);

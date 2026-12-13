@@ -158,6 +158,41 @@ test("identical or unavailable references keep a single midpoint cut", () => {
   expect(sent.reduce((n, x) => n + x.samples, 0)).toBe(60000);
 });
 
+test("a late analysis protects its boundary only while in flight and within the cap", () => {
+  for (const packets of [2, 5, 7, 8]) {
+    const { turns, committed } = capture(SPEAKER_BUFFER_MS);
+    for (let i = 0; i < 25; i++) turns.push(voiced());
+    const end = turns.now;
+    for (let i = 0; i < packets; i++) {
+      turns.holdMs = turns.adaptiveHold(2400, end);
+      turns.push(voiced());
+    }
+    expect(turns.pendingSamples).toBe((packets > 7 ? 15 : 13 + packets) * 2400);
+    turns.separate(end - 1300);
+    turns.holdMs = turns.adaptiveHold(2400);
+    turns.push(voiced());
+    turns.finish();
+    expect(committed.map(t => t.startMs)).toEqual(packets > 7 ? [0] : [0, 1200]);
+  }
+});
+
+test("a delayed source estimate can finish before the adaptive deadline", async () => {
+  const job = Promise.withResolvers<Int16Array | undefined>();
+  const committed: AudioTurn[] = [];
+  const turns = new AudioTurns({ open() {}, append() {}, commit(t) { committed.push(t); }, separateSources: () => job.promise });
+  turns.holdMs = SPEAKER_BUFFER_MS;
+  for (let i = 0; i < 25; i++) turns.push(voiced());
+  turns.separate(1650, 300);
+  for (let i = 0; i < 7; i++) {
+    turns.holdMs = turns.adaptiveHold(2400);
+    turns.push(voiced());
+  }
+  job.resolve(new Int16Array(11520).fill(3000));
+  await job.promise;
+  turns.finish();
+  expect(committed.map(t => [t.startMs, t.endMs])).toEqual([[0, 1890], [1410, 3200]]);
+});
+
 test("asynchronous separation preserves later frames and ignores stale estimates", async () => {
   for (const mode of ["ready", "late", "clear", "offline", "uncertain", "failed"]) {
     const job = Promise.withResolvers<Int16Array | undefined>();

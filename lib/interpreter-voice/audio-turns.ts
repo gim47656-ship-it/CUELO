@@ -28,6 +28,16 @@ export class AudioTurns {
   private manualTurn?: number;
   private skippedSilence = ENDPOINT_MS;
   holdMs = 0;
+  /** Only retain extra PCM while a live, anonymous decision needs it. */
+  adaptiveHold(incomingSamples: number, analysisEndMs?: number) {
+    const next = this.clock + incomingSamples * 1000 / AUDIO_RATE;
+    // Detection looks back up to 1300 ms. Consume the normal 200 ms
+    // slack first, then protect that window for at most 500 ms more.
+    const elapsed = analysisEndMs === undefined ? 0 : next - analysisEndMs;
+    const analysis = elapsed <= 700 ? elapsed + 1300 : 0;
+    const separation = this.deferred ? next - this.deferred.startMs : 0;
+    return Math.min(2000, Math.max(SPEAKER_BUFFER_MS, analysis, separation));
+  }
   constructor(private callbacks: {
     append(samples: Int16Array, turn: AudioTurn): void;
     commit(turn: AudioTurn): void;
@@ -41,7 +51,7 @@ export class AudioTurns {
   get now() { return this.clock; }
   push(samples: Int16Array, side?: SpeakerSide) {
     const startMs = this.clock, duration = samples.length / AUDIO_RATE * 1000;
-    // Don't let asynchronous inference extend the normal rolling buffer.
+    // Past the selected deadline, commit the midpoint before flushing.
     if (this.deferred && (side || this.clock + duration - this.holdMs > this.deferred.startMs)) this.settleHandoff();
     this.clock += duration;
     const speech = isSpeech(samples);
