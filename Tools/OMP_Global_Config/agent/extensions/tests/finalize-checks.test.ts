@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Process } from "@oh-my-pi/pi-natives";
-import { FINALIZE_CHECKS_CONFIG, finalizeChecksNote, matches, runFinalizeChecks } from "../lib/finalize-checks";
+import { FINALIZE_CHECKS_CONFIG, finalizeChecksNote, localCheckSlots, matches, runFinalizeChecks } from "../lib/finalize-checks";
 import { spawnExec } from "../lib/cross-review";
 
 // Most cases take ~0.1 s alone, but spawn many git processes; under parallel ci-local load one `git add` took 5 s and bun's
@@ -259,6 +259,67 @@ const meet = (dir: string, name: string, paths: string[], wait: string, code = 0
   ({ name, paths, timeoutSeconds: 20, command: bun(meeting, dir, name, wait, String(code), write ? "write" : "") });
 const marker = async (dir: string, name: string) => JSON.parse(await readFile(join(dir, name), "utf8")) as [string, number];
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+test("physical RAM boundaries for heavy local checks", () => {
+  const gib = 1024 ** 3;
+  expect([0, 5*gib - 1, 5*gib, 10*gib - 1, 10*gib, 16*gib - 1, 16*gib, 48*gib].map(localCheckSlots))
+    .toEqual([0, 0, 1, 1, 2, 2, 4, 4]);
+});
+
+const suite = (name: string) => ({ name, paths: ["src/"], command: ["node", "bin/ci-local.mjs", name], timeoutSeconds: 5 });
+
+test.skipIf(process.platform !== "linux")("low RAM admits a light check, then resumes two heavy checks without losing order", async () => {
+  const f = await fixture();
+  const ready = join(f.scratch, "light");
+  await mkdir(join(f.root, "bin"));
+  await writeFile(join(f.root, "bin", "ci-local.mjs"), `
+    import fs from "node:fs";
+    import { join } from "node:path";
+    const dir = ${JSON.stringify(f.scratch)};
+    if (!fs.existsSync(join(dir, "light"))) process.exit(1);
+    const me = process.argv[2];
+    fs.writeFileSync(join(dir, me), "");
+    const other = join(dir, me === "app" ? "harness-core" : "app");
+    if (!fs.existsSync(other)) {
+      const timer = setInterval(() => { if (fs.existsSync(other)) clearInterval(timer); }, 10);
+    }
+  `);
+  await f.config([
+    { ...suite("app"), name: "renamed" },
+    suite("harness-core"),
+    { name: "app", paths: ["src/"], command: bun(`require("fs").writeFileSync(process.argv[1], "ok")`, ready) },
+  ]);
+  const options = { root: f.root, files: ["src/main.txt"], ledgerDir: join(f.scratch, "ledger"), sessionManager: f.sessionManager as never,
+    localResources: { cores: 12, availableBytes: () => (existsSync(ready) ? 10 : 4) * 1024 ** 3 } };
+  expect((await runFinalizeChecks(options))?.checks.map(c => c.name)).toEqual(["renamed", "harness-core", "app"]);
+  expect((await runFinalizeChecks(options))?.checks.every(c => c.reused)).toBe(true);
+});
+
+test.each(process.platform === "linux" ? [1, 2] : [])("cancels a memory wait with %i pending checks", async count => {
+  const f = await fixture();
+  const controller = new AbortController();
+  await f.config([suite("app"), suite("harness-core")].slice(0, count));
+  await expect(runFinalizeChecks({ root: f.root, files: ["src/main.txt"], ledgerDir: join(f.scratch, "ledger"),
+    localResources: { cores: 12, availableBytes: () => 0 }, signal: controller.signal, onProgress: () => controller.abort() }))
+    .rejects.toThrow(/abort/i);
+  expect(controller.signal.aborted).toBe(true);
+});
+
+test.skipIf(process.platform !== "linux")("persistent memory pressure refuses publication instead of skipping a required check", async () => {
+  const f = await fixture();
+  await f.config([suite("private-files")]);
+  const now = performance.now.bind(performance);
+  const clock = spyOn(performance, "now");
+  try {
+    await expect(runFinalizeChecks({ root: f.root, files: ["src/main.txt"], ledgerDir: join(f.scratch, "ledger"),
+      localResources: { cores: 12, availableBytes: () => 0 },
+      onProgress: () => { clock.mockReturnValue(now() + 121_000); } }))
+      .rejects.toThrow(/Less than 5 GiB/);
+    expect(existsSync(join(f.scratch, "ledger"))).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 test("concurrent checks run together under one run id, keep their order and reuse their passes", async () => {
   const f = await fixture();

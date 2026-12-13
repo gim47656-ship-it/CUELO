@@ -4,6 +4,7 @@ import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { CustomToolContext } from "@oh-my-pi/pi-coding-agent";
 import { Process } from "@oh-my-pi/pi-natives";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
@@ -55,6 +56,7 @@ type Options = {
   remotePollMs?: number;
   /** Override the CPU and memory based local check width. */
   concurrency?: number;
+  localResources?: { cores: number; availableBytes: () => number };
 };
 
 function objectWithKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -797,6 +799,18 @@ async function inCandidate<T>(options: Options, root: string, git: ReadGit, path
   });
 }
 
+const heavySuites = new Set(["app", "harness-core", "harness-extensions", "private-files"]);
+
+function heavyLocalCheck({ command }: Check): boolean {
+  return command[0] === "node" && command[1] === "bin/ci-local.mjs" && command.some(arg => heavySuites.has(arg));
+}
+
+// The Linux reading is available physical memory, not free pages or spare swap.
+export function localCheckSlots(bytes: number): number {
+  const gib = bytes / 1024 ** 3;
+  return gib >= 16 ? 4 : gib >= 10 ? 2 : gib >= 5 ? 1 : 0;
+}
+
 async function runSelectedChecks(
   options: Options, root: string, files: readonly string[], source: string | undefined, selected: readonly Check[],
   cwd: string, git: ReadGit, candidateContext?: string, candidateTree?: string, bunCache?: string,
@@ -826,11 +840,11 @@ async function runSelectedChecks(
   // Fresh per run and outside the environment key, so ledger passes stay reusable. ci-local installs and prepares the shared
   // checkout once per run under this value, so concurrent checks neither repeat nor race that install.
   env.OMP_FINALIZE_RUN_ID = randomUUID();
-  // Match ci-local's worker budget. Limiting workers within a suite alone still allows several
-  // independent compilers and test runners to peak at the same time on a busy desktop.
-  const parallel = availableParallelism() >= LOCAL_CHECK_CORES &&
-    (process.platform !== "linux" || process.availableMemory() >= 20 * 1024 ** 3);
-  const width = Math.min(selected.length, Math.max(1, options.concurrency ?? (parallel ? selected.length : 1)));
+  const cores = options.localResources?.cores ?? availableParallelism();
+  const memory = options.concurrency === undefined && process.platform === "linux" && cores >= LOCAL_CHECK_CORES
+    ? options.localResources?.availableBytes ?? (() => process.availableMemory()) : undefined;
+  const ceiling = cores < LOCAL_CHECK_CORES ? 1 : memory ? 4 : selected.length;
+  const width = Math.min(selected.length, Math.max(1, options.concurrency ?? ceiling));
   const results: CheckResult[] = [];
   const seenNames = new Set<string>();
   const verified: { check: Check; fingerprint: string }[] = [];
@@ -921,10 +935,56 @@ async function runSelectedChecks(
       } catch { /* An unwritable cache must not turn a successful check into a failed one. */ }
     }
   };
+  // Reserve a slot synchronously with dequeue. A lower reading never stops an admitted check.
+  const active = new Set<Planned>();
+  const overlapped = new Set<number>();
+  let idleSince: number | undefined;
+  let wake: AbortController | undefined;
+  const take = async (queue: Planned[], signal?: AbortSignal) => {
+    while (queue.length) {
+      signal?.throwIfAborted();
+      const slots = memory ? localCheckSlots(memory()) : width;
+      const index = slots === 0 ? queue.findIndex(p => !heavyLocalCheck(p.check)) : 0;
+      if (index >= 0 && active.size < Math.max(1, slots)) {
+        idleSince = undefined;
+        const [entry] = queue.splice(index, 1);
+        if (active.size) {
+          overlapped.add(entry.index);
+          for (const other of active) overlapped.add(other.index);
+        }
+        active.add(entry);
+        return entry;
+      }
+      if (!active.size) {
+        if (idleSince === undefined) {
+          idleSince = performance.now();
+          options.onProgress?.("Waiting for 5 GiB of available RAM before starting heavy checks.");
+        }
+        if (performance.now() - idleSince >= 120_000) {
+          throw new FinalizeChecksRefusal("Less than 5 GiB of RAM available for 2 minutes. Retry when memory is available.");
+        }
+      }
+      // Recheck periodically during long jobs, but release idle workers immediately on completion.
+      wake ??= new AbortController();
+      const tick = signal ? AbortSignal.any([signal, wake.signal]) : wake.signal;
+      await delay(1_000, undefined, { signal: tick }).catch(error => {
+        if (!tick.aborted) throw error;
+      });
+    }
+    return undefined;
+  };
+  const runAlone = async (entry: Planned, attempt = "") => {
+    await take([entry], options.signal);
+    try {
+      return await execute(entry, options.signal, attempt);
+    } finally {
+      active.delete(entry);
+    }
+  };
   if (width === 1) {
     for (const [index, check] of selected.entries()) {
       const planned = await plan(check, index);
-      if (planned) await settle(await execute(planned, options.signal), false);
+      if (planned) await settle(await runAlone(planned), false);
     }
   } else {
     // Every snapshot is taken before any check starts, so no check's writes reach another check's starting state.
@@ -941,17 +1001,25 @@ async function runSelectedChecks(
     options.signal?.addEventListener("abort", forward, { once: true });
     if (options.signal?.aborted) forward();
     let ran: Ran[];
-    let next = 0;
     try {
       const done: Ran[] = [];
       const workers = await Promise.allSettled(Array.from({ length: Math.min(width, pending.length) }, async () => {
-        while (next < pending.length && !stop.signal.aborted) {
-          try {
-            done.push(await execute(pending[next++], stop.signal));
-          } catch (error) {
-            stop.abort();
-            throw error;
+        try {
+          while (pending.length && !stop.signal.aborted) {
+            const entry = await take(pending, stop.signal);
+            if (!entry) return;
+            try {
+              done.push(await execute(entry, stop.signal));
+            } finally {
+              active.delete(entry);
+              wake?.abort();
+              wake = undefined;
+            }
           }
+        } catch (error) {
+          if (stop.signal.aborted) return;
+          stop.abort();
+          throw error;
         }
       }));
       const broken = workers.find((worker) => worker.status === "rejected");
@@ -962,14 +1030,15 @@ async function runSelectedChecks(
     }
     // A check that failed beside others runs once more alone, one at a time. On a loaded PC, timing tests failed under concurrency
     // and passed alone (2026-12-06: four runs, a different test each time). One that fails again alone still refuses publication.
-    if (!options.signal?.aborted && ran.some((entry) => entry.failure)) {
+    const retry = ran.filter(entry => entry.failure && (!memory || overlapped.has(entry.index)));
+    if (!options.signal?.aborted && retry.length) {
       const again: Ran[] = [];
-      for (const entry of ran.filter((entry) => entry.failure)) {
-        const result = await execute(entry, options.signal, "-alone");
+      for (const entry of retry) {
+        const result = await runAlone(entry, "-alone");
         again.push(result);
         if (result.failure) break;
       }
-      ran = [...ran.filter((entry) => !entry.failure), ...again].sort((a, b) => a.index - b.index);
+      ran = [...ran.filter(entry => !retry.includes(entry)), ...again].sort((a, b) => a.index - b.index);
     }
     const failed = ran.find((entry) => entry.failure);
     // Passing checks are settled and recorded for reuse even when another check failed; that failure is still what is reported.
