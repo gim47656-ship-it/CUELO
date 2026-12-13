@@ -54,7 +54,8 @@ function overlapHandoff(labels, pcm, endMs, startMs, spanMs) {
         !labels.subarray(end, end + solo).every(v => v === right)) continue;
     const age = Math.round(spanMs - (i + end) * frameMs / 2);
     if (age < 600 || age > 1300 || endMs - age < startMs + 600) continue;
-    if (left !== right) return endMs - age;
+    const region = { midpoint: endMs - age, duration: Math.round((end - i) * frameMs) };
+    if (left !== right) return region;
     // A brief interjection can return to the same voice. Require independent
     // acoustic evidence before splitting when the local labels agree.
     const cut = pcm.length - age * 16;
@@ -62,7 +63,7 @@ function overlapHandoff(labels, pcm, endMs, startMs, spanMs) {
     const before = pcm.subarray(cut - 16000, cut);
     const after = pcm.subarray(cut, cut + 16000);
     if (before.some(v => Math.abs(v) >= 0.012) && after.some(v => Math.abs(v) >= 0.012) &&
-        similarity(extractor.extract(before, 16000), extractor.extract(after, 16000)) < 0.4) return endMs - age;
+        similarity(extractor.extract(before, 16000), extractor.extract(after, 16000)) < 0.4) return region;
   }
 }
 function enroll(side, samples) {
@@ -134,7 +135,8 @@ self.onmessage = async ({ data }) => {
         }
         overlapMs = performance.now() - at;
       }
-      postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, boundary, handoff, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
+      postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, boundary, handoff: handoff?.midpoint,
+        handoffDurationMs: handoff?.duration, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
     } catch { postMessage({ type: "analysis-error" }); }
     finally { running = false; }
   }

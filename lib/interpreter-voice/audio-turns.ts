@@ -1,4 +1,5 @@
 import type { SpeakerSide } from "./speakers";
+import { unmix } from "./unmix";
 export const AUDIO_RATE = 24000;
 export const ENDPOINT_MS = 700;
 export const SPEAKER_BUFFER_MS = 1500;
@@ -14,6 +15,8 @@ export class AudioTurns {
   private pending: Frame[] = [];
   private clock = 0;
   private nextId = 0;
+  private lastOverlapEnd = 0;
+  private lastHandoff = 0;
   private sentUntil = 0;
   private silence = 0;
   private voiced = 0;
@@ -30,6 +33,9 @@ export class AudioTurns {
     open(turn: AudioTurn): void;
   }) {}
   get current() { return this.turn; }
+  // A separated turn includes a lead-in shared with its predecessor, but
+  // detection should still start at the original handoff to avoid recutting it.
+  get analysisStart() { return this.turn && Math.max(this.turn.startMs, this.lastHandoff); }
   get now() { return this.clock; }
   push(samples: Int16Array, side?: SpeakerSide) {
     const startMs = this.clock, duration = samples.length / AUDIO_RATE * 1000;
@@ -61,10 +67,43 @@ export class AudioTurns {
     this.split(boundaryMs, side);
   }
   /** An anonymous change only separates audio. The new transcript determines direction. */
-  separate(boundaryMs: number) {
+  separate(boundaryMs: number, overlapMs?: number) {
     if (!this.turn || this.identified || this.manualTurn === this.turn.id || !Number.isFinite(boundaryMs) ||
-      boundaryMs < this.sentUntil || boundaryMs < this.turn.startMs + 600 || boundaryMs > this.clock - 600) return;
+      boundaryMs < this.sentUntil || boundaryMs < Math.max(this.turn.startMs, this.lastHandoff) + 600 || boundaryMs > this.clock - 600) return;
+    if (overlapMs !== undefined && overlapMs >= 50 && overlapMs <= 650 && this.unmixPending(boundaryMs, overlapMs)) return;
     this.split(boundaryMs);
+  }
+  private unmixPending(midpoint: number, duration: number) {
+    // Leave clean reference audio at both ends and a margin for the model's
+    // coarse frame boundaries. Never reuse a previously separated region.
+    const first = Math.max(this.lastOverlapEnd, this.sentUntil);
+    const half = Math.min(325, duration / 2 + 90);
+    const startMs = Math.max(midpoint - half, first + 100);
+    const endMs = Math.min(midpoint + half, this.clock - 100);
+    if (!this.turn || startMs > midpoint - duration / 2 || endMs < midpoint + duration / 2) return false;
+    const start = Math.round((startMs - this.sentUntil) * AUDIO_RATE / 1000);
+    const end = Math.round((endMs - this.sentUntil) * AUDIO_RATE / 1000);
+    const pcm = new Int16Array(this.pendingSamples);
+    let pos = 0;
+    for (const frame of this.pending) {
+      pcm.set(frame.samples, pos);
+      pos += frame.samples.length;
+    }
+    const skip = Math.round((first - this.sentUntil) * AUDIO_RATE / 1000);
+    const tracks = unmix(pcm.subarray(skip), start - skip, end - skip);
+    if (!tracks) return false;
+    // Both turns cover the overlap in capture time. Only the second estimate
+    // remains in the FIFO; neither turn receives the raw mixture as well.
+    this.flush(startMs);
+    this.callbacks.append(tracks.left, this.turn);
+    this.pending = [
+      { samples: tracks.right, startMs, endMs },
+      { samples: pcm.subarray(end), startMs: endMs, endMs: this.clock },
+    ];
+    this.lastOverlapEnd = endMs;
+    this.lastHandoff = midpoint;
+    this.openNext(startMs, endMs);
+    return true;
   }
   private split(boundaryMs: number, side?: SpeakerSide) {
     if (!this.turn) return;
@@ -72,8 +111,12 @@ export class AudioTurns {
     // The next item may be empty at detection time; it is not committed until it has audio.
     if (boundary - this.turn.startMs < 100) return;
     this.flush(boundary);
+    this.openNext(boundary, boundary, side);
+  }
+  private openNext(boundary: number, oldEnd: number, side?: SpeakerSide) {
+    if (!this.turn) return;
     const old = this.turn;
-    this.callbacks.commit({ ...old, side: this.identified ? old.side : undefined, endMs: boundary });
+    this.callbacks.commit({ ...old, side: this.identified ? old.side : undefined, endMs: oldEnd });
     this.previous = side;
     if (!this.pending.length) { this.turn = undefined; this.continuation = side; this.silence = 0; return; }
     this.turn = { id: this.nextId++, startMs: boundary, endMs: this.clock, side };

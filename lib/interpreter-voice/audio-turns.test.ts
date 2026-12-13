@@ -33,6 +33,50 @@ test("an anonymous change splits buffered speech once without assigning either l
   expect(sent.reduce((n, x) => n + x.samples, 0)).toBe(60000);
 });
 
+test("a mixed interval reaches both turns with distinct harmonics and no missing samples", () => {
+  const audio = [new Int16Array(60000), new Int16Array(60000)], lengths = [0, 0];
+  const turns = new AudioTurns({
+    open() {}, commit() {},
+    append(chunk, turn) {
+      audio[turn.id].set(chunk, lengths[turn.id]);
+      lengths[turn.id] += chunk.length;
+    },
+  });
+  turns.holdMs = SPEAKER_BUFFER_MS;
+  const voice = (hz: number, i: number) => {
+    const phase = 2 * Math.PI * hz * i / 24000;
+    return Math.round(6500 * Math.sin(phase) + 3200 * Math.sin(2 * phase) + 1200 * Math.sin(3 * phase));
+  };
+  const mix = Int16Array.from({ length: 60000 }, (_, i) =>
+    (i < 43200 ? voice(110, i) : 0) + (i >= 36000 ? voice(183, i) : 0));
+  for (let i = 0; i < mix.length; i += 2400) turns.push(mix.slice(i, i + 2400));
+  turns.separate(1650, 300);
+  turns.separate(1650, 300);
+  turns.finish();
+  expect(lengths).toEqual([45360, 26160]);
+  const offset = mix.length - lengths[1];
+  const restored = mix.map((_, i) => audio[0][i] + (audio[1][i - offset] ?? 0));
+  expect(restored.every((v, i) => v === mix[i])).toBe(true);
+  for (const side of [0, 1]) {
+    let own = 0, other = 0;
+    for (let i = 36000; i < 43200; i++) {
+      const sample = audio[side][i - (side ? offset : 0)];
+      own += sample * voice(side ? 183 : 110, i);
+      other += sample * voice(side ? 110 : 183, i);
+    }
+    expect(own).toBeGreaterThan(3 * Math.abs(other));
+  }
+});
+
+test("identical or unavailable references keep a single midpoint cut", () => {
+  const { turns, committed, sent } = capture(SPEAKER_BUFFER_MS);
+  for (let i = 0; i < 25; i++) turns.push(voiced());
+  turns.separate(1650, 300);
+  turns.finish();
+  expect(committed.map(t => [t.startMs, t.endMs])).toEqual([[0, 1650], [1650, 2500]]);
+  expect(sent.reduce((n, x) => n + x.samples, 0)).toBe(60000);
+});
+
 test("a correction to the previous short turn cannot label an anonymous split", () => {
   const { turns, committed } = capture(SPEAKER_BUFFER_MS);
   turns.push(voiced());

@@ -425,14 +425,14 @@ export class VoiceEngine {
     this.analysisSize = Math.min(this.analysisRing.length, this.analysisSize + floats.length);
     if (this.turns.now >= this.nextAnalysis && this.analysisSize >= 16000 && !this.workerBusy && this.worker) {
       this.nextAnalysis = this.turns.now + 250; this.workerBusy = true;
-      const anonymousStart = this.speakerReady && !this.enrollment && !this.confirmedSides.size ? this.turns.current?.startMs : undefined;
+      const anonymousStart = this.speakerReady && !this.enrollment && !this.confirmedSides.size ? this.turns.analysisStart : undefined;
       const size = Math.min(this.analysisSize, anonymousStart === undefined ? 24000 :
         Math.max(24000, Math.round((this.turns.now - anonymousStart) * 16)));
       const window = this.analysisRing.slice(-size);
       this.worker.postMessage({ type: "analyze", samples: window, endMs: this.turns.now, epoch: this.identityEpoch, anonymousStart }, [window.buffer]);
     }
   }
-  private workerMessage(data: { type: string; percent?: number; matches?: VoiceMatch[]; endMs?: number; epoch?: number; overlapFrames?: number; speechFrames?: number; side?: SpeakerSide; ok?: boolean; boundary?: number; handoff?: number }) {
+  private workerMessage(data: { type: string; percent?: number; matches?: VoiceMatch[]; endMs?: number; epoch?: number; overlapFrames?: number; speechFrames?: number; side?: SpeakerSide; ok?: boolean; boundary?: number; handoff?: number; handoffDurationMs?: number }) {
     if (this.disposed || this.stopping) return;
     if (data.type === "progress") this.options.onModels("loading", data.percent ?? 0);
     else if (data.type === "speaker-ready") { this.speakerReady = true; this.turns.holdMs = SPEAKER_BUFFER_MS; this.options.onModels("ready", 100); }
@@ -465,7 +465,8 @@ export class VoiceEngine {
       const boundary = data.handoff ?? (overlapping ? undefined : data.boundary);
       if (boundary !== undefined && data.epoch === this.identityEpoch && this.speakerReady &&
           !this.enrollment && !this.confirmedSides.size && !data.matches?.length) {
-        this.turns.separate(boundary);
+        const live = !this.gap && !this.heldThroughOutage && this.recoveredOpen === undefined;
+        this.turns.separate(boundary, live && data.handoff !== undefined ? data.handoffDurationMs : undefined);
       }
       const analysis = { endMs: data.endMs ?? this.turns.now, matches: data.matches ?? [] };
       const duration = this.turns.current ? (analysis.endMs - this.turns.current.startMs) / 1000 : 0;
