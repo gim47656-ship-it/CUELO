@@ -22,6 +22,28 @@ test("700 ms silence commits once, flushes rolling audio and never commits idle 
   turns.finish();
   expect(committed).toHaveLength(1);
 });
+test("an anonymous change splits buffered speech once without assigning either language", () => {
+  const { turns, committed, sent } = capture(SPEAKER_BUFFER_MS);
+  for (let i = 0; i < 25; i++) turns.push(voiced());
+  turns.separate(800); // already sent
+  turns.separate(1650);
+  turns.separate(1650);
+  turns.finish();
+  expect(committed.map(t => [t.startMs, t.endMs, t.side])).toEqual([[0, 1650, undefined], [1650, 2500, undefined]]);
+  expect(sent.reduce((n, x) => n + x.samples, 0)).toBe(60000);
+});
+
+test("a correction to the previous short turn cannot label an anonymous split", () => {
+  const { turns, committed } = capture(SPEAKER_BUFFER_MS);
+  turns.push(voiced());
+  turns.finish();
+  turns.correct(0, "them");
+  for (let i = 0; i < 25; i++) turns.push(voiced());
+  turns.separate(1400);
+  turns.finish();
+  expect(committed.slice(1).map(t => t.side)).toEqual([undefined, undefined]);
+});
+
 test("buffered speaker boundary rewinds detection lag without losing or duplicating samples", () => {
   const { turns, committed, sent } = capture(SPEAKER_BUFFER_MS);
   for (let i = 0; i < 30; i++) turns.push(voiced(), "me");

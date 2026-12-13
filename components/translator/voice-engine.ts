@@ -69,7 +69,7 @@ export class VoiceEngine {
   private speakerReady = false;
   private workerBusy = false;
   private nextAnalysis = 1000;
-  private analysisRing = new Float32Array(24000);
+  private analysisRing = new Float32Array(4 * 16000);
   private analysisSize = 0;
   private lastAnalysis?: { endMs: number; matches: VoiceMatch[] };
   private identityEpoch = 0;
@@ -425,11 +425,14 @@ export class VoiceEngine {
     this.analysisSize = Math.min(this.analysisRing.length, this.analysisSize + floats.length);
     if (this.turns.now >= this.nextAnalysis && this.analysisSize >= 16000 && !this.workerBusy && this.worker) {
       this.nextAnalysis = this.turns.now + 250; this.workerBusy = true;
-      const window = this.analysisRing.slice(this.analysisRing.length - this.analysisSize);
-      this.worker.postMessage({ type: "analyze", samples: window, endMs: this.turns.now, epoch: this.identityEpoch }, [window.buffer]);
+      const anonymousStart = this.speakerReady && !this.enrollment && !this.confirmedSides.size ? this.turns.current?.startMs : undefined;
+      const size = Math.min(this.analysisSize, anonymousStart === undefined ? 24000 :
+        Math.max(24000, Math.round((this.turns.now - anonymousStart) * 16)));
+      const window = this.analysisRing.slice(-size);
+      this.worker.postMessage({ type: "analyze", samples: window, endMs: this.turns.now, epoch: this.identityEpoch, anonymousStart }, [window.buffer]);
     }
   }
-  private workerMessage(data: { type: string; percent?: number; matches?: VoiceMatch[]; endMs?: number; epoch?: number; overlapFrames?: number; speechFrames?: number; side?: SpeakerSide; ok?: boolean }) {
+  private workerMessage(data: { type: string; percent?: number; matches?: VoiceMatch[]; endMs?: number; epoch?: number; overlapFrames?: number; speechFrames?: number; side?: SpeakerSide; ok?: boolean; boundary?: number }) {
     if (this.disposed || this.stopping) return;
     if (data.type === "progress") this.options.onModels("loading", data.percent ?? 0);
     else if (data.type === "speaker-ready") { this.speakerReady = true; this.turns.holdMs = SPEAKER_BUFFER_MS; this.options.onModels("ready", 100); }
@@ -458,6 +461,10 @@ export class VoiceEngine {
       if (data.epoch !== undefined && data.epoch !== this.identityEpoch) return;
       if (data.type === "analysis-error") return;
       if (overlapDetected(data.overlapFrames ?? 0, data.speechFrames ?? 0)) this.options.onOverlap();
+      else if (data.boundary !== undefined && data.epoch === this.identityEpoch && this.speakerReady &&
+          !this.enrollment && !this.confirmedSides.size && !data.matches?.length) {
+        this.turns.separate(data.boundary);
+      }
       const analysis = { endMs: data.endMs ?? this.turns.now, matches: data.matches ?? [] };
       const duration = this.turns.current ? (analysis.endMs - this.turns.current.startMs) / 1000 : 0;
       const side = this.speakerReady ? this.enrollment ?? confidentSide(analysis.matches, duration)

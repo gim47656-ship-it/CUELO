@@ -6,6 +6,36 @@ function similarity(a, b) {
   for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; }
   return aa && bb ? dot / Math.sqrt(aa * bb) : 0;
 }
+// Compare anonymous speech on either side of a pause, without retaining a voice profile.
+function changeAt(pcm, endMs, startMs) {
+  const frame = 320; // 20 ms at 16 kHz, finer than the 100 ms capture packets
+  const first = Math.max(0, pcm.length - Math.round((endMs - startMs) * 16));
+  const second = 16000;
+  // One complete second on each side. A 300 ms search band covers the
+  // analysis cadence while leaving time to cut inside the 1.5 s audio hold.
+  // Scan in conversation order so a pause after the new speaker's first
+  // syllable cannot hide the actual handoff at the start of that syllable.
+  let lastSpeech;
+  for (let i = Math.max(first + second - frame, pcm.length - 2 * second); i <= pcm.length - second; i += frame) {
+    let energy = 0;
+    for (let j = i; j < i + frame; j++) energy += pcm[j] * pcm[j];
+    if (energy / frame < 0.000144) continue;
+    const previousEnd = lastSpeech;
+    lastSpeech = i + frame;
+    const age = pcm.length - i;
+    if (previousEnd === undefined || i - previousEnd < 4 * frame || age >= second + 4800) continue;
+    const before = extractor.extract(pcm.subarray(previousEnd - second, previousEnd), second);
+    const after = extractor.extract(pcm.subarray(i, i + second), second);
+    if (similarity(before, after) >= 0.4) continue;
+    // Veto a cut if the opening of this turn matches the returning voice.
+    if (previousEnd - first > second) {
+      const earlier = pcm.subarray(first, first + second);
+      if (earlier.some(value => Math.abs(value) >= 0.012) &&
+          similarity(extractor.extract(earlier, second), after) >= 0.7) continue;
+    }
+    return endMs - age / 16;
+  }
+}
 function enroll(side, samples) {
   if (!extractor || samples.length < 16000) return false;
   const next = extractor.extract(samples.subarray(0, 48000), 16000);
@@ -34,16 +64,21 @@ self.onmessage = async ({ data }) => {
     running = true;
     const start = performance.now();
     try {
-      const samples = data.samples;
+      const samples = data.samples.subarray(-24000);
+      let boundary;
       const matches = [];
       let speakerMs = 0, overlapMs = 0, overlapFrames = 0, speechFrames = 0;
       let recentEnergy = 0;
       for (let i = Math.max(0, samples.length - 6400); i < samples.length; i++) recentEnergy += samples[i] * samples[i];
       if (extractor && samples.length >= 16000 && recentEnergy / 6400 >= 0.000144) {
         const at = performance.now();
-        const embedding = extractor.extract(samples.subarray(samples.length - 16000), 16000);
+        if (vectors.size) {
+          const embedding = extractor.extract(samples.subarray(samples.length - 16000), 16000);
+          for (const [side, vector] of vectors) matches.push({ side, score: similarity(embedding, vector) });
+        } else if (data.anonymousStart !== undefined) {
+          boundary = changeAt(data.samples, data.endMs, data.anonymousStart);
+        }
         speakerMs = performance.now() - at;
-        for (const [side, vector] of vectors) matches.push({ side, score: similarity(embedding, vector) });
       }
       if (overlap && samples.length >= 16000) {
         const at = performance.now();
@@ -58,7 +93,7 @@ self.onmessage = async ({ data }) => {
         }
         overlapMs = performance.now() - at;
       }
-      postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
+      postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, boundary, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
     } catch { postMessage({ type: "analysis-error" }); }
     finally { running = false; }
   }

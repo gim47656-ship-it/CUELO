@@ -290,6 +290,25 @@ async function withLive(run: (env: ReturnType<typeof environment>) => Promise<vo
 async function advance(ms: number) { jest.advanceTimersByTime(ms); await tick(); }
 const complete = (item_id: string, transcript: string) => ({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
 
+test("skipping both voices lets a local change separate audio without guessing either direction", () => withLive(async env => {
+  const worker = env.workers[0], socket = env.sockets[0];
+  worker.onmessage?.({ data: { type: "speaker-ready" } });
+  env.engine.skipEnrollment();
+  frames(env.nodes[0], 25);
+  const analysis = { type: "analysis", matches: [], endMs: 2500, boundary: 1300 };
+  worker.onmessage?.({ data: { ...analysis, epoch: 0 } });
+  worker.onmessage?.({ data: { ...analysis, epoch: 1, overlapFrames: 10, speechFrames: 50 } });
+  expect(socket.sent).not.toContain("input_audio_buffer.commit");
+  worker.onmessage?.({ data: { ...analysis, epoch: 1 } });
+  frames(env.nodes[0], 7, 0);
+  expect(socket.sent.filter(type => type === "input_audio_buffer.commit")).toHaveLength(2);
+  socket.event(complete("first", "駅までお願いします。"));
+  socket.event(complete("second", "네, 출발할게요."));
+  await tick();
+  expect([...env.engine.session.utterances.values()].map(t => t.side)).toEqual(["them", "me"]);
+  expect(worker.messages.some(m => m.type === "enroll")).toBe(false);
+}));
+
 test("commit deadline releases a missing final once; late recovery does not replay", () => withLive(async (env) => {
   const socket = env.sockets[0];
   speech(env.nodes[0]); socket.event({ type: "input_audio_buffer.committed", item_id: "a" });

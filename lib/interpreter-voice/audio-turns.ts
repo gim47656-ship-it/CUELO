@@ -58,16 +58,26 @@ export class AudioTurns {
     if (this.manualTurn === this.turn.id) return;
     if (!this.identified || !this.turn.side) { this.turn.side = side; this.previous = side; this.identified = true; return; }
     if (this.turn.side === side) return;
+    this.split(boundaryMs, side);
+  }
+  /** An anonymous change only separates audio. The new transcript determines direction. */
+  separate(boundaryMs: number) {
+    if (!this.turn || this.identified || this.manualTurn === this.turn.id || !Number.isFinite(boundaryMs) ||
+      boundaryMs < this.sentUntil || boundaryMs < this.turn.startMs + 600 || boundaryMs > this.clock - 600) return;
+    this.split(boundaryMs);
+  }
+  private split(boundaryMs: number, side?: SpeakerSide) {
+    if (!this.turn) return;
     const boundary = Math.max(this.sentUntil, Math.min(boundaryMs, this.clock));
     // The next item may be empty at detection time; it is not committed until it has audio.
     if (boundary - this.turn.startMs < 100) return;
     this.flush(boundary);
     const old = this.turn;
-    this.callbacks.commit({ ...old, endMs: boundary });
+    this.callbacks.commit({ ...old, side: this.identified ? old.side : undefined, endMs: boundary });
     this.previous = side;
     if (!this.pending.length) { this.turn = undefined; this.continuation = side; this.silence = 0; return; }
     this.turn = { id: this.nextId++, startMs: boundary, endMs: this.clock, side };
-    this.identified = true;
+    this.identified = side !== undefined;
     this.sentUntil = boundary;
     this.voiced = this.clock - boundary;
     this.callbacks.open(this.turn);
