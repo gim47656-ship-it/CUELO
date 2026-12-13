@@ -36,6 +36,29 @@ function changeAt(pcm, endMs, startMs) {
     return endMs - age / 16;
   }
 }
+// Compare two one-second views per side, shifted by 100 ms. A change
+// must persist across all four cross-comparisons, not just one syllable.
+function contextChange(input) {
+  const pcm = input.subarray(-35200);
+  function voice(start) {
+    const clip = pcm.subarray(start, start + 16000);
+    let power = 0;
+    for (let i = 0; i < clip.length; i++) power += clip[i] * clip[i];
+    if (power / clip.length >= 0.000144) return extractor.extract(clip, 16000);
+  }
+  const first = voice(0), last = voice(19200);
+  if (!first || !last || similarity(first, last) >= 0.13) return false;
+  const before = voice(1600), after = voice(17600);
+  if (!before || !after || similarity(first, before) < 0.8 || similarity(after, last) < 0.8 ||
+      similarity(first, after) >= 0.13 || similarity(before, last) >= 0.13 || similarity(before, after) >= 0.13) return false;
+  // A change in pronunciation can make one speaker look like two. Veto
+  // the cut if the later voice already matches an earlier part of the turn.
+  if (input.length === 48000) {
+    const earlier = input.subarray(0, 16000);
+    if (earlier.some(v => Math.abs(v) >= 0.012) && similarity(extractor.extract(earlier, 16000), last) >= 0.3) return false;
+  }
+  return true;
+}
 // Pyannote powerset labels are local to one window: 1/2/3 are solos,
 // 4/5/6 are the pairs 1+2, 1+3, 2+3. Never compare IDs across windows.
 function overlapHandoff(labels, pcm, endMs, startMs, spanMs) {
@@ -140,6 +163,14 @@ self.onmessage = async ({ data }) => {
           catch { /* Optional speaker comparison must not suppress an overlap warning. */ }
         }
         overlapMs = performance.now() - at;
+        // Only infer a boundary, never invent an overlap or a speaker side.
+        if (labels && !handoff && boundary === undefined && overlapFrames < 3 &&
+            input.length >= 35200 && data.endMs - data.anonymousStart >= 2400) {
+          const contextStart = performance.now();
+          try { if (contextChange(input)) boundary = data.endMs - 1100; }
+          catch { /* Keep the existing analysis if a context embedding fails. */ }
+          speakerMs += performance.now() - contextStart;
+        }
       }
       postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, boundary, handoff: handoff?.midpoint,
         handoffDurationMs: handoff?.duration, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
