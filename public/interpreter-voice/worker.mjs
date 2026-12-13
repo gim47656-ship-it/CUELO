@@ -36,6 +36,35 @@ function changeAt(pcm, endMs, startMs) {
     return endMs - age / 16;
   }
 }
+// Pyannote powerset labels are local to one window: 1/2/3 are solos,
+// 4/5/6 are the pairs 1+2, 1+3, 2+3. Never compare IDs across windows.
+function overlapHandoff(labels, pcm, endMs, startMs, spanMs) {
+  const frameMs = spanMs / labels.length;
+  const solo = 10; // roughly 170 ms of uninterrupted speech on either side
+  for (let i = solo; i < labels.length - solo; i++) {
+    const pair = labels[i];
+    if (pair < 4 || labels[i - 1] >= 4) continue;
+    let end = i + 1;
+    while (labels[end] === pair) end++;
+    if (end - i < 3 || (end - i) * frameMs > 650 || end + solo > labels.length) continue;
+    const left = labels[i - 1], right = labels[end];
+    const absent = 7 - pair;
+    if (!left || !right || right >= 4 || left === absent || right === absent) continue;
+    if (!labels.subarray(i - solo, i).every(v => v === left) ||
+        !labels.subarray(end, end + solo).every(v => v === right)) continue;
+    const age = Math.round(spanMs - (i + end) * frameMs / 2);
+    if (age < 600 || age > 1300 || endMs - age < startMs + 600) continue;
+    if (left !== right) return endMs - age;
+    // A brief interjection can return to the same voice. Require independent
+    // acoustic evidence before splitting when the local labels agree.
+    const cut = pcm.length - age * 16;
+    if (age < 1000 || cut < 16000 || endMs - age < startMs + 1000) continue;
+    const before = pcm.subarray(cut - 16000, cut);
+    const after = pcm.subarray(cut, cut + 16000);
+    if (before.some(v => Math.abs(v) >= 0.012) && after.some(v => Math.abs(v) >= 0.012) &&
+        similarity(extractor.extract(before, 16000), extractor.extract(after, 16000)) < 0.4) return endMs - age;
+  }
+}
 function enroll(side, samples) {
   if (!extractor || samples.length < 16000) return false;
   const next = extractor.extract(samples.subarray(0, 48000), 16000);
@@ -65,7 +94,7 @@ self.onmessage = async ({ data }) => {
     const start = performance.now();
     try {
       const samples = data.samples.subarray(-24000);
-      let boundary;
+      let boundary, handoff;
       const matches = [];
       let speakerMs = 0, overlapMs = 0, overlapFrames = 0, speechFrames = 0;
       let recentEnergy = 0;
@@ -83,17 +112,29 @@ self.onmessage = async ({ data }) => {
       if (overlap && samples.length >= 16000) {
         const at = performance.now();
         const { session, ort } = overlap;
-        const outputs = await session.run({ [session.inputNames[0]]: new ort.Tensor("float32", samples, [1, 1, samples.length]) });
+        // More context helps the model distinguish the two solo stretches.
+        // Keep the warning on the recent 1.5 s, even with the longer input.
+        const anonymous = data.anonymousStart !== undefined && extractor && !vectors.size;
+        const input = anonymous ? data.samples.subarray(-48000) : samples;
+        const outputs = await session.run({ [session.inputNames[0]]: new ort.Tensor("float32", input, [1, 1, input.length]) });
         const value = outputs[session.outputNames[0]], scores = value.data, classes = value.dims.at(-1);
+        const labels = anonymous && classes === 7 && input.length >= 24000 ? new Uint8Array(scores.length / classes) : undefined;
+        const recentStart = scores.length - Math.round(scores.length / classes * samples.length / input.length) * classes;
         for (let offset = 0; offset < scores.length; offset += classes) {
           let best = 0;
           for (let i = 1; i < classes; i++) if (scores[offset + i] > scores[offset + best]) best = i;
+          if (labels) labels[offset / classes] = best;
+          if (offset < recentStart) continue;
           if (best !== 0) speechFrames++;
           if (best >= 4) overlapFrames++;
         }
+        if (labels && overlapFrames >= 3) {
+          try { handoff = overlapHandoff(labels, data.samples, data.endMs, data.anonymousStart, input.length / 16); }
+          catch { /* Optional speaker comparison must not suppress an overlap warning. */ }
+        }
         overlapMs = performance.now() - at;
       }
-      postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, boundary, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
+      postMessage({ type: "analysis", endMs: data.endMs, epoch: data.epoch, boundary, handoff, matches, overlapFrames, speechFrames, speakerMs, overlapMs, ms: performance.now() - start });
     } catch { postMessage({ type: "analysis-error" }); }
     finally { running = false; }
   }

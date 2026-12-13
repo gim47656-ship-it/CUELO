@@ -290,6 +290,21 @@ async function withLive(run: (env: ReturnType<typeof environment>) => Promise<vo
 async function advance(ms: number) { jest.advanceTimersByTime(ms); await tick(); }
 const complete = (item_id: string, transcript: string) => ({ type: "conversation.item.input_audio_transcription.completed", item_id, transcript });
 
+test("a confirmed handoff during overlap splits once, but a stale result cannot split", () => withLive(async env => {
+  const worker = env.workers[0], socket = env.sockets[0];
+  worker.onmessage?.({ data: { type: "speaker-ready" } });
+  env.engine.skipEnrollment();
+  frames(env.nodes[0], 25);
+  const analysis = { type: "analysis", endMs: 2500, handoff: 1650, overlapFrames: 20, speechFrames: 86 };
+  worker.onmessage?.({ data: { ...analysis, epoch: 0 } });
+  expect(socket.sent).not.toContain("input_audio_buffer.commit");
+  worker.onmessage?.({ data: { ...analysis, epoch: 1 } });
+  worker.onmessage?.({ data: { ...analysis, epoch: 1 } });
+  frames(env.nodes[0], 7, 0);
+  expect(socket.sent.filter(t => t === "input_audio_buffer.commit")).toHaveLength(2);
+  expect([...env.engine.session.utterances.values()].map(t => t.startMs)).toEqual([0, 1650]);
+}));
+
 test("skipping both voices lets a local change separate audio without guessing either direction", () => withLive(async env => {
   const worker = env.workers[0], socket = env.sockets[0];
   worker.onmessage?.({ data: { type: "speaker-ready" } });

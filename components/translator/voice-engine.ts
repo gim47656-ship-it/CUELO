@@ -432,7 +432,7 @@ export class VoiceEngine {
       this.worker.postMessage({ type: "analyze", samples: window, endMs: this.turns.now, epoch: this.identityEpoch, anonymousStart }, [window.buffer]);
     }
   }
-  private workerMessage(data: { type: string; percent?: number; matches?: VoiceMatch[]; endMs?: number; epoch?: number; overlapFrames?: number; speechFrames?: number; side?: SpeakerSide; ok?: boolean; boundary?: number }) {
+  private workerMessage(data: { type: string; percent?: number; matches?: VoiceMatch[]; endMs?: number; epoch?: number; overlapFrames?: number; speechFrames?: number; side?: SpeakerSide; ok?: boolean; boundary?: number; handoff?: number }) {
     if (this.disposed || this.stopping) return;
     if (data.type === "progress") this.options.onModels("loading", data.percent ?? 0);
     else if (data.type === "speaker-ready") { this.speakerReady = true; this.turns.holdMs = SPEAKER_BUFFER_MS; this.options.onModels("ready", 100); }
@@ -460,10 +460,12 @@ export class VoiceEngine {
       this.workerBusy = false;
       if (data.epoch !== undefined && data.epoch !== this.identityEpoch) return;
       if (data.type === "analysis-error") return;
-      if (overlapDetected(data.overlapFrames ?? 0, data.speechFrames ?? 0)) this.options.onOverlap();
-      else if (data.boundary !== undefined && data.epoch === this.identityEpoch && this.speakerReady &&
+      const overlapping = overlapDetected(data.overlapFrames ?? 0, data.speechFrames ?? 0);
+      if (overlapping) this.options.onOverlap();
+      const boundary = data.handoff ?? (overlapping ? undefined : data.boundary);
+      if (boundary !== undefined && data.epoch === this.identityEpoch && this.speakerReady &&
           !this.enrollment && !this.confirmedSides.size && !data.matches?.length) {
-        this.turns.separate(data.boundary);
+        this.turns.separate(boundary);
       }
       const analysis = { endMs: data.endMs ?? this.turns.now, matches: data.matches ?? [] };
       const duration = this.turns.current ? (analysis.endMs - this.turns.current.startMs) / 1000 : 0;
