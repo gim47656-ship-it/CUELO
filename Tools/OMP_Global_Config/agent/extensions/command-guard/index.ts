@@ -928,9 +928,19 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
 
   // 발주 전 계획 게이트(2026-12-05 사용자 결정). 기록은 세션 로그에 남기고, 세션이 바뀌면 그 세션이 남긴 기록만 다시 읽는다.
   let planGate: PlanGateState | undefined;
+  // Prefetch only the read-only computation. No record, admission or ownership until a fresh task call.
+  let planning = new AbortController();
+  let preview: { key: string; cwd: string; result: ReturnType<DispatchPlanner> } | undefined;
+  function resetPlanning() {
+    planning.abort();
+    planning = new AbortController();
+    preview = undefined;
+    if (planGate?.inflight.size) planGate = undefined;
+  }
   const planGateFor = (ctx: ExtensionContext): PlanGateState => {
     const sessionId = (ctx.sessionManager?.getSessionId?.() ?? "").trim();
     if (!planGate || planGate.sessionId !== sessionId) {
+      if (planGate) resetPlanning();
       let branch: readonly unknown[] = [];
       try { branch = ctx.sessionManager?.getBranch?.() ?? []; } catch { /* 기록을 못 읽으면 빈 상태로 시작한다 */ }
       planGate = restorePlanGateState(branch, sessionId);
@@ -947,8 +957,9 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         try { ctx.ui?.setStatus?.("plan-guard", undefined); } catch { /* 상태 줄 없는 실행 */ }
       }
     };
-    // 코어는 tool_call 핸들러에 중단 신호를 주지 않는다. 플래너는 자기 상한(PLANNER_TIMEOUT_MS)으로 끝난다.
-    return runPlan(state, need, shown, eventSessionCwd(ctx), new AbortController().signal, (decision) => {
+    const signal = planning.signal;
+    return runPlan(state, need, shown, eventSessionCwd(ctx), signal, (decision) => {
+      if (signal.aborted || state !== planGate) return;
       try { pi.appendEntry?.(PLAN_RECORD_ENTRY, decision.record); } catch { /* 재시작 뒤 같은 일이 플래너를 한 번 더 거칠 뿐이다 */ }
       if (decision.kind === "skip") {
         pi.sendMessage({ customType: "plan-guard", content: decision.advisory, display: true, attribution: "agent" }, { deliverAs: "aside" });
@@ -975,6 +986,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   // 같은 요청의 연속이므로 비우지 않는다(요청 경계는 아래 input 이벤트가 이미 소유한다).
   onSessionLifecycle(pi, {
     start(ctx) {
+      resetPlanning();
       ownershipGeneration += 1;
       unattended = false;
       resetTaskGuardState(taskGuard);
@@ -987,6 +999,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     },
   });
   pi.on("session_shutdown", () => {
+    resetPlanning();
     if (boundSessionId) unbindTaskGuardSession(boundSessionId, taskGuard);
     boundSessionId = "";
     if (boundOwnerId) unbindWriterOwners(boundOwnerId, writerView);
@@ -1001,6 +1014,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     restartNotice.noteUserInput(ctx.sessionManager?.getSessionId?.());
     bindSession(ctx);
     ownershipGeneration += 1;
+    resetPlanning();
     resetTaskGuardState(taskGuard);
     resetOwnershipState(ownership);
     summonCalls.clear();
@@ -1029,6 +1043,8 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       customType?: string;
       details?: unknown;
     };
+    const redirect = message.role === "user" && message.steering === true && message.synthetic !== true && message.attribution !== "agent";
+    if (redirect) resetPlanning();
     // 취소를 요청한 child는 core가 async-result를 보내지 않는다. 메시지 경계마다 실행이 끝났는지 다시 보고, 끝난 child를 한 번 보고한다.
     const cancelWaiting = cancelRequestedKeys(ownership);
     if (cancelWaiting.length > 0) {
@@ -1047,8 +1063,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       sendOwnershipLines(lines);
       return;
     }
-    if (message.role !== "user" || message.steering !== true) return;
-    if (message.synthetic === true || message.attribution === "agent") return;
+    if (!redirect) return;
     const messageText = Array.isArray(message.content)
       ? message.content
           .flatMap((part) => {
@@ -1076,6 +1091,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   });
 
   pi.on("agent_end", async (_event, ctx) => {
+    resetPlanning();
     unattended = false;
     await Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/end-turn"))?.(ctx.sessionManager?.getSessionId?.());
   });
@@ -1086,6 +1102,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         reason: "[슈퍼모드] 질문은 전송되지 않았고 승인도 받지 않았다. 사용자가 이번 요청에서 맡긴 결정은 직접 내린다. 새 승인이나 위임 밖의 결정이 필요한 단계는 보류하고 나머지를 계속한 뒤 이유를 보고한다.",
       };
     }
+    const lookup = planning;
     try {
       const admit=ctx.agent?.name==="maker" && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/resume"));
       if(admit)await admit(ctx.sessionManager?.getSessionId?.());
@@ -1106,6 +1123,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       // 계획이 필요 없는 한 await 없이 이어져야 같은 summon을 두 호출이 함께 쓰지 못한다.
       const planner = ctx.agent?.kind === "sub" ? undefined
         : deps.dispatchPlanner === undefined ? await configuredPlanner(eventSessionCwd(ctx)) : deps.dispatchPlanner;
+      if (lookup.signal.aborted) return { block: true, reason: "[PlanGuard] Request changed. Call task again." };
       const canonicalInput = event.input;
       // Summon authorization is read from the first instruction, including in a mixed batch.
       const items = Array.isArray(canonicalInput.tasks) ? canonicalInput.tasks : [canonicalInput];
@@ -1155,8 +1173,31 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
           settleTaskCall(taskGuard, event.toolCallId, { executed: false, isError: true, details: undefined });
           taskGuard.lock = lockBefore;
           if (need.kind === "refuse") return { block: true, reason: need.reason };
+          const request = planning;
           const generation = ownershipGeneration;
-          const planned = await awaitPlan(gate, need, planner, ctx);
+          const at = eventSessionCwd(ctx);
+          const first = need.pending[0];
+          const single = items.length === 1 && first && !need.joined.length;
+          let selected = planner;
+          if (preview && need.pending.some(item => item.key === preview?.key)) {
+            if (!single || preview.cwd !== at) {
+              return { block: true, reason: "[PlanGuard] Collect the pending plan with its original single task and workspace before regrouping." };
+            }
+            const { result } = preview;
+            preview = undefined;
+            selected = () => result;
+          } else if (single && !preview && ctx.agent?.kind === "main" && ctx.model?.provider === "openai-codex" && ctx.model.id === "gpt-6.3-astra" &&
+              /^TASK_TITLE:[^\r\n]+\r?\nPLAN_OVERLAP: yes[ \t]*\r?$/m.test(first.brief)) {
+            const result = Promise.resolve().then(() => {
+              request.signal.throwIfAborted();
+              return planner(need.pending, at, request.signal);
+            })
+              .catch((error: unknown) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
+            preview = { key: first.key, cwd: at, result };
+            return { block: true, reason: "[PlanGuard] Planning in background; no Maker dispatched. Do one independent Main work batch outside OWNED_PATHS now. Then call task with the same TASK_TITLE and brief to collect the plan (it waits if needed). Review it before dispatch. Prepare independent integration tests while the Maker works." };
+          }
+          const planned = await awaitPlan(gate, need, selected, ctx);
+          if (request.signal.aborted || gate !== planGate) return { block: true, reason: "[PlanGuard] Request changed. Call task again." };
           if (planned.kind === "hold" || planned.kind === "refuse") return { block: true, reason: planned.reason };
           // 플래너를 건너뛴 발주는 여기서 다시 예약한다. 기다리는 사이 요청이나 summon이 바뀌었으면 낡은 입력으로 진행하지 않는다.
           if (generation !== ownershipGeneration || claimedAliases.some((alias) => !pendingSummons.includes(alias))) {

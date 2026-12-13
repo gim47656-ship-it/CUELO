@@ -138,7 +138,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   대화 이력과 저장소 `AGENTS.md`를 받지 않는다. 첫 단계에 사용자 요구 원문, 목표, 관측된 증상·근거, 보존 동작,
   허용 범위(`OWNED_PATHS`), 수용 조건을 적는다. 공유 계약, 승인 경계, 필수 Skill과 필요한 검사
   환경만 덧붙이고, 원인 조사부터 범위 안 설계·구현·검증까지 Maker에게 맡긴다.
-  2026-12-05 사용자 결정(B′ 플래너): 계획 기록 없는 첫 maker 발주는 `[PlanGuard]` 거절문과 agy 계획 초안으로 한 번 보류된다. 초안을 검토해 브리프를 확정한 뒤 다시 발주하며, 면제와 `PLAN_RECORD`는 `rule://task-guard`를 따른다.
+  2026-12-05 사용자 결정(B′ 플래너): 계획 기록 없는 maker 발주는 `[PlanGuard]`가 돌려준 agy 계획 초안을 검토해 브리프를 확정한 뒤 다시 발주한다. Astra Main과 Maker 한 명이 독립 모듈을 나눠 구현할 때는 `rule://task-guard`의 `PLAN_OVERLAP: yes`로 계획과 Main 작업을 겹친다. 면제와 `PLAN_RECORD`도 같은 규칙을 따른다.
 - 문서·코드는 이번 조각의 작업 프로젝트와 실제 의존 프로젝트에서만 고른다. 같은 저장소의 다른
   프로젝트 history를 관성적으로 싣지 않는다. 현행 계약은 현재 설정·소스·HANDOFF를 우선하고,
   과거 memory/history는 결정 배경용이다.

@@ -83,7 +83,7 @@ const agyCalls = (): AgyCall[] => existsSync(log) ? readFileSync(log, "utf8").tr
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
-function harness(options: { planner?: DispatchPlanner | null; agent?: Record<string, unknown>; branch?: unknown[]; cwd?: string; sessionId?: string; configured?: boolean; running?: Array<Record<string, unknown>> } = {}) {
+function harness(options: { planner?: DispatchPlanner | null; model?: string; agent?: Record<string, unknown>; branch?: unknown[]; cwd?: string; sessionId?: string; configured?: boolean; running?: Array<Record<string, unknown>> } = {}) {
   const handlers: Record<string, Handler[]> = {};
   const sent: string[] = [];
   const entries: unknown[] = [...(options.branch ?? [])];
@@ -101,12 +101,14 @@ function harness(options: { planner?: DispatchPlanner | null; agent?: Record<str
   })(pi as never);
   const ctx = {
     cwd: options.cwd ?? repo,
+    model: { provider: "openai-codex", id: options.model },
     sessionManager: { getSessionId: () => sessionId, getBranch: () => entries },
     ui: { setStatus: (_key: string, text: string | undefined) => { statuses.push(text); } },
     agent: options.agent ?? { kind: "main", id: `Main-${serial}`, name: "main", depth: 0 },
     ...(options.running ? { getAsyncJobSnapshot: () => ({ running: [...options.running!], recent: [] }) } : {}),
   };
   return {
+    switchId: (id: string) => { ctx.sessionManager.getSessionId = () => id; },
     sent, entries, statuses, sessionId,
     async emit(name: string, event: unknown) {
       let result: unknown;
@@ -295,6 +297,69 @@ describe("planner at the maker dispatch gate", () => {
     // A session that only inherited the history (a fork) did not issue that id.
     const fork = harness({ sessionId: "plan-gate-fork", branch: first.entries });
     expect(reason(await fork.emit("tool_call", dispatch(brief("나눈 조각", [`PLAN_RECORD: ${id}`]), "Split")))).toContain("was not issued in this session");
+  });
+
+  test("overlap leaves Main free, joins once and still requires the plan hold before admission", async () => {
+    const ready = Promise.withResolvers<void>();
+    const real = agyPlanner("fixture-planner", ACCOUNT);
+    const guard = harness({ model: "gpt-6.3-astra", planner: async (...args) => { await ready.promise; return real(...args); } });
+    const work = brief("독립 모듈", ["PLAN_OVERLAP: yes"]);
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("Planning in background");
+    expect(taskGuardLockOf(guard.sessionId)).toBeNull();
+    expect(guard.entries).toHaveLength(0);
+    const regroup = { ...dispatch(work), input: { tasks: [dispatch(work).input, dispatch(brief("다른 작업").replace("owned/", "other/"), "Other").input] } };
+    expect(reason(await guard.emit("tool_call", regroup))).toContain("original single task");
+    expect(reason(await guard.emit("tool_call", { type: "tool_call", toolName: "write", toolCallId: "local", input: { path: "main.ts" } }))).toBe("");
+    const collect = guard.emit("tool_call", dispatch(work));
+    const twin = guard.emit("tool_call", dispatch(work));
+    ready.resolve();
+    const held = reason(await collect);
+    expect(held).toContain("PLAN_RECORD:");
+    expect(reason(await twin)).toBe(held);
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toBe("");
+    expect(agyCalls()).toHaveLength(1);
+  });
+
+  test("redirect cancels pending collection without publishing stale records", async () => {
+    const done = Promise.withResolvers<void>();
+    let signal!: AbortSignal;
+    const guard = harness({ model: "gpt-6.3-astra", planner: async (_, __, current) => {
+      signal = current;
+      await done.promise;
+      return { ok: false, reason: "aborted" };
+    } });
+    const work = brief("이전 작업", ["PLAN_OVERLAP: yes"]);
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("Planning in background");
+    const collecting = guard.emit("tool_call", dispatch(work));
+    await guard.emit("message_start", { message: { role: "user", steering: true, content: "중지" } });
+    expect(signal.aborted).toBe(true);
+    done.resolve();
+    expect(reason(await collecting)).toContain("Request changed");
+    expect(guard.entries).toHaveLength(0);
+    expect(guard.sent).toHaveLength(0);
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("Planning in background");
+  });
+
+  test("a changed session id without a lifecycle event still receives the new plan", async () => {
+    const guard = harness();
+    const work = brief("세션 변경");
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("PLAN_RECORD:");
+    guard.switchId("other-session");
+    expect(reason(await guard.emit("tool_call", dispatch(work)))).toContain("PLAN_RECORD:");
+    expect(agyCalls()).toHaveLength(2);
+  });
+
+  test("failed preview falls back only on collection and other models use the synchronous gate", async () => {
+    const work = brief("쿼터", ["PLAN_OVERLAP: yes"]);
+    const planner: DispatchPlanner = async () => { throw new Error("quota"); };
+    const astra = harness({ model: "gpt-6.3-astra", planner });
+    expect(reason(await astra.emit("tool_call", dispatch(work)))).toContain("Planning in background");
+    expect(astra.sent).toHaveLength(0);
+    expect(reason(await astra.emit("tool_call", dispatch(work)))).toBe("");
+    expect(astra.sent[0]).toContain("quota");
+    const other = harness({ model: "gpt-6.2-astra", planner });
+    expect(reason(await other.emit("tool_call", dispatch(work)))).toBe("");
+    expect(other.sent[0]).toContain("quota");
   });
 
   test("a second dispatch of the same work while agy is still planning is held with the same plan", async () => {
