@@ -1,3 +1,5 @@
+import { neuralMask } from "./neural-mask";
+
 // 24 kHz mono. Estimate each speaker's spectrum from the solo material
 // immediately outside a detected overlap. No persistent speaker profiles.
 const N = 2048, HOP = N / 2;
@@ -81,9 +83,8 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
   const usePitch = pa > 0 && pb > 0 && Math.max(pa, pb) >= 1.3 * Math.min(pa, pb);
   // For similar pitches use the two 85 ms margins around the detected
   // overlap. Distant syllables are poor predictors of the sounds at the cut.
-  function spectrum(offset: number, interior?: Float64Array) {
-    analyze(offset);
-    const bands = interior ? interior.fill(0) : new Float64Array(HOP + 1);
+  function bandsOfFrame(bands: Float64Array, reference = false) {
+    bands.fill(0);
     let total = 0;
     for (let k = 1; k < HOP; k++) {
       const power = re[k] ** 2 + im[k] ** 2;
@@ -92,16 +93,22 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
       bands[k + 1] += power;
       total += power;
     }
-    if (total < (N * 32768 * 0.012) ** 2 / 4) return;
+    if (!total || (reference && total < (N * 32768 * 0.012) ** 2 / 4)) return 0;
     let peak = 0;
     for (let k = 0; k <= HOP; k++) {
       peak = Math.max(peak, bands[k]);
       bands[k] = Math.sqrt(bands[k] / (3 * total));
     }
-    // References must be voiced. Interior frames can contain two peaks.
-    if (!interior && peak < 0.15 * total) return;
+    return peak / total;
+  }
+  function spectrum(offset: number, interior = false) {
+    analyze(offset);
+    const bands = new Float64Array(HOP + 1);
+    const peak = bandsOfFrame(bands, true);
+    if (!peak || (!interior && peak < 0.15)) return;
     return bands;
   }
+  let neural: { first: Float64Array; early: Float64Array; late: Float64Array; last: Float64Array; current: Float64Array } | undefined;
   if (!usePitch) {
     // Require two interior frames beyond the two margins. AudioTurns
     // clamps the span to 650 ms and leaves 100 ms outside either edge.
@@ -115,7 +122,7 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
       // Similar voices need evidence in both directions: energy in the
       // mixture must move from the first spectrum towards the last.
       if (similarity > 0.99) return;
-      const early = spectrum(start + N, a), late = spectrum(end - 2 * N, b);
+      const early = spectrum(start + N, true), late = spectrum(end - 2 * N, true);
       if (!early || !late) return;
       let leaving = 0, arriving = 0;
       for (let k = 0; k <= HOP; k++) {
@@ -123,17 +130,16 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
         leaving += early[k] * contrast;
         arriving -= late[k] * contrast;
       }
-      // Require a third of the reference contrast, with a noise floor.
-      if (Math.min(leaving, arriving) < Math.max(0.035, 0.35 * (1 - similarity))) return;
-      for (let k = 0; k <= HOP; k++) {
-        first[k] = Math.sqrt(first[k] * early[k]);
-        last[k] = Math.sqrt(last[k] * late[k]);
-      }
+      // One strong edge can compensate for a weaker one, but neither
+      // direction may fall below the noise floor.
+      const weaker = Math.min(leaving, arriving);
+      if (weaker < 0.035 || (weaker < 0.35 * (1 - similarity) && leaving + arriving < 1 - similarity)) return;
+      neural = { first, early, late, last, current: new Float64Array(HOP + 1) };
     }
     // Compress the contrast to limit damage when partials are shared.
     for (let k = 0; k <= HOP; k++) {
-      a[k] = (first[k] ** 2 + 0.00001) ** 0.15;
-      b[k] = (last[k] ** 2 + 0.00001) ** 0.15;
+      a[k] = (first[k] * (neural ? neural.early[k] : first[k]) + 0.00001) ** 0.15;
+      b[k] = (last[k] * (neural ? neural.late[k] : last[k]) + 0.00001) ** 0.15;
     }
   } else {
     for (let k = 0; k <= HOP; k++) {
@@ -153,6 +159,7 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
       lagA = period(magnitude, Math.round(pa * 0.82), Math.round(pa * 1.18));
       lagB = period(magnitude, Math.round(pb * 0.82), Math.round(pb * 1.18));
     }
+    if (neural) bandsOfFrame(neural.current);
     const weightA = usePitch ? 1.1 - t : 1.65 - t;
     const weightB = usePitch ? 0.1 + t : 0.65 + t;
     // Real PCM has conjugate symmetry: each frequency pair shares a mask.
@@ -160,7 +167,12 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
       const pitched = lagA && lagB && lagA !== lagB && k < N / 8;
       const left = a[k] * weightA * (pitched ? harmonic(k, lagA) : 1);
       const right = b[k] * weightB * (pitched ? harmonic(k, lagB) : 1);
-      const gain = left / (left + right);
+      let gain = left / (left + right);
+      if (neural) {
+        // Keep part of the spectral estimate for abrupt onsets.
+        const estimate = neuralMask(1 - 2 * t, neural.first[k], neural.early[k], neural.late[k], neural.last[k], neural.current[k]);
+        gain = 0.65 * estimate + 0.35 * gain;
+      }
       re[k] *= gain; im[k] *= gain;
       if (k > 0 && k < HOP) {
         re[N - k] *= gain;
