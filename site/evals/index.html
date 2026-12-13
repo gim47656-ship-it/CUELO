@@ -56,7 +56,7 @@
   <section aria-labelledby="coding-1213">
     <div class="wrap">
       <h2 id="coding-1213">Grouping progress updates with the next action (2026-12-13)</h2>
-      <p>Responses devoted solely to progress updates fell from 8 to 3, taking 10.3 seconds instead of 42.2. Responses that wrote tests took 155.0 seconds instead of 106.3. The full run took longer. We shipped neither experiment.</p>
+      <p>Responses devoted solely to progress updates fell from 8 to 3, taking 10.3 seconds instead of 42.2. Responses that changed only test files took 42.6 seconds instead of 106.3. Those that changed both implementation and tests took 140.5 seconds instead of 13.5. We counted each response once. The full run took longer. We shipped neither experiment.</p>
       <table class="data-table">
         <caption>One run per setup. Times in seconds. Output tokens and estimated USD cover the main agent only, not the verifier or actual charges.</caption>
         <thead><tr><th scope="col">Setup</th><th scope="col">Cart</th><th scope="col">Notifications</th><th scope="col">Sheet</th><th scope="col">Total</th><th scope="col">Output tokens</th><th scope="col">USD</th></tr></thead>
