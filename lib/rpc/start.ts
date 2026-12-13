@@ -18,6 +18,7 @@ import { resolveSessionSystemPrompts } from "../session-system-prompt";
 import { registerA2uiAgentPrompt, withA2uiAgentPrompt } from "../a2ui/agent-prompt";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
 import { getOmpRuntime, getSettingsForCwd, recoverMissingModelRefs } from "../omp-runtime";
+import { withOpusBuildBudget } from "./opus-budget";
 import { registerRootReviver } from "../subagent-revive";
 import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
@@ -242,6 +243,7 @@ export async function startRpcSession(
       const session = inner as unknown as AgentSessionLike;
       restoreThinkingCeiling(session);
       const stopResumeToolReplay = await restoreRpcSessionTools(inner, toolNames, restrictTools);
+      inner.agent.streamFn = withOpusBuildBudget(inner.agent.streamFn);
 
       // If specific tool names were requested (non-empty), set the active tools to the
       // requested builtin coding tools PLUS all extension/package tools, so installed
