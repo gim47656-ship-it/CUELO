@@ -77,23 +77,64 @@ export function unmix(pcm: Int16Array, start: number, end: number) {
   const b = profile(end, Math.min(pcm.length, end + 7200));
   if (!a || !b) return;
   const pa = period(a), pb = period(b);
-  // Close or unvoiced references give no reliable basis for assigning harmonics.
-  if (!pa || !pb || Math.max(pa, pb) < 1.3 * Math.min(pa, pb)) return;
-  const magnitude = new Float64Array(N / 8);
   const size = end - start;
+  const usePitch = pa > 0 && pb > 0 && Math.max(pa, pb) >= 1.3 * Math.min(pa, pb);
+  // For similar pitches use the two 85 ms margins around the detected
+  // overlap. Distant syllables are poor predictors of the sounds at the cut.
+  function edge(offset: number) {
+    analyze(offset);
+    const bands = new Float64Array(HOP + 1);
+    let total = 0;
+    for (let k = 1; k < HOP; k++) {
+      const power = re[k] ** 2 + im[k] ** 2;
+      bands[k - 1] += power;
+      bands[k] += power;
+      bands[k + 1] += power;
+      total += power;
+    }
+    if (total < (N * 32768 * 0.012) ** 2 / 4) return;
+    let peak = 0;
+    for (let k = 0; k <= HOP; k++) {
+      peak = Math.max(peak, bands[k]);
+      bands[k] = Math.sqrt(bands[k] / (3 * total));
+    }
+    // Reject diffuse spectra (e.g. breathing) without a distinct peak.
+    if (peak < 0.15 * total) return;
+    return bands;
+  }
+  if (!usePitch) {
+    // Require two interior frames beyond the two margins. AudioTurns
+    // clamps the span to 650 ms and leaves 100 ms outside either edge.
+    // At any of these bounds the margin may contain the mixture itself.
+    if (size < 4 * N || size >= 650 * 24 || start <= 100 * 24 || pcm.length - end <= 100 * 24) return;
+    const first = edge(start), last = edge(end - N);
+    if (!first || !last) return;
+    let similarity = 0;
+    for (let k = 0; k <= HOP; k++) similarity += first[k] * last[k];
+    if (similarity >= 0.8) return;
+    // Compress the contrast to limit damage when partials are shared.
+    for (let k = 0; k <= HOP; k++) {
+      a[k] = (first[k] ** 2 + 0.00001) ** 0.15;
+      b[k] = (last[k] ** 2 + 0.00001) ** 0.15;
+    }
+  }
+  const magnitude = usePitch ? new Float64Array(N / 8) : undefined;
   const signal = new Float64Array(size);
   // Sine analysis/synthesis windows sum to unity in squared overlap-add.
   for (let offset = -HOP; offset < size; offset += HOP) {
     analyze(start + offset);
     const t = Math.min(1, Math.max(0, (offset + HOP) / size));
-    for (let k = 0; k < magnitude.length; k++) magnitude[k] = Math.sqrt(re[k] ** 2 + im[k] ** 2);
-    const lagA = period(magnitude, Math.round(pa * 0.82), Math.round(pa * 1.18));
-    const lagB = period(magnitude, Math.round(pb * 0.82), Math.round(pb * 1.18));
+    let lagA = 0, lagB = 0;
+    if (magnitude) {
+      for (let k = 0; k < magnitude.length; k++) magnitude[k] = Math.sqrt(re[k] ** 2 + im[k] ** 2);
+      lagA = period(magnitude, Math.round(pa * 0.82), Math.round(pa * 1.18));
+      lagB = period(magnitude, Math.round(pb * 0.82), Math.round(pb * 1.18));
+    }
     for (let k = 0; k < N; k++) {
       const bin = Math.min(k, N - k);
-      const pitched = lagA && lagB && lagA !== lagB && bin < magnitude.length;
-      const left = Math.sqrt(a[bin] + 0.0001) * (1.1 - t) * (pitched ? harmonic(bin, lagA) : 1);
-      const right = Math.sqrt(b[bin] + 0.0001) * (0.1 + t) * (pitched ? harmonic(bin, lagB) : 1);
+      const pitched = lagA && lagB && lagA !== lagB && bin < N / 8;
+      const left = usePitch ? Math.sqrt(a[bin] + 0.0001) * (1.1 - t) * (pitched ? harmonic(bin, lagA) : 1) : a[bin] * (1.65 - t);
+      const right = usePitch ? Math.sqrt(b[bin] + 0.0001) * (0.1 + t) * (pitched ? harmonic(bin, lagB) : 1) : b[bin] * (0.65 + t);
       const gain = left / (left + right);
       re[k] *= gain; im[k] *= gain;
     }

@@ -68,6 +68,48 @@ test("a mixed interval reaches both turns with distinct harmonics and no missing
   }
 });
 
+test("equal fundamentals with different harmonics retain the matching voice in both turns", () => {
+  const tracks: number[][] = [[], []];
+  const turns = new AudioTurns({
+    open() {}, commit() {}, append(chunk, turn) { tracks[turn.id].push(...chunk); },
+  });
+  turns.holdMs = SPEAKER_BUFFER_MS;
+  const wave = (i: number, harmonic: number) => {
+    const phase = 2 * Math.PI * 135 * i / 24000;
+    return Math.round(2000 * Math.sin(phase) + 6500 * Math.sin(harmonic * phase));
+  };
+  const raw = Int16Array.from({ length: 60000 }, (_, i) =>
+    (i < 43200 ? wave(i, 3) : 0) + (i >= 36000 ? wave(i, 7) : 0));
+  for (let i = 0; i < raw.length; i += 2400) turns.push(raw.slice(i, i + 2400));
+  turns.separate(1650, 300);
+  turns.finish();
+  const offset = raw.length - tracks[1].length;
+  expect(offset).toBeLessThanOrEqual(36000);
+  expect(tracks[0].length).toBeGreaterThanOrEqual(43200);
+  expect(raw.every((v, i) => (tracks[0][i] ?? 0) + (tracks[1][i - offset] ?? 0) === v)).toBe(true);
+  for (const side of [0, 1]) {
+    let own = 0, other = 0;
+    for (let i = 36000; i < 43200; i++) {
+      const sample = tracks[side][i - (side ? offset : 0)];
+      own += sample * wave(i, side ? 7 : 3);
+      other += sample * wave(i, side ? 3 : 7);
+    }
+    expect(own).toBeGreaterThan(2 * Math.abs(other));
+  }
+});
+
+test("a clipped margin cannot supply a timbre reference from inside the mixture", () => {
+  const { turns, committed } = capture(SPEAKER_BUFFER_MS);
+  const raw = Int16Array.from({ length: 69600 }, (_, i) => {
+    const phase = 2 * Math.PI * 187.5 * i / 24000;
+    return Math.round(3000 * Math.sin(phase) + (i >= 36000 && i < 43200 ? 11000 * Math.sin(5 * phase) : 0));
+  });
+  for (let i = 0; i < raw.length; i += 2400) turns.push(raw.slice(i, i + 2400));
+  turns.separate(1650, 300);
+  turns.finish();
+  expect(committed.map(t => [t.startMs, t.endMs])).toEqual([[0, 1650], [1650, 2900]]);
+});
+
 test("identical or unavailable references keep a single midpoint cut", () => {
   const { turns, committed, sent } = capture(SPEAKER_BUFFER_MS);
   for (let i = 0; i < 25; i++) turns.push(voiced());
