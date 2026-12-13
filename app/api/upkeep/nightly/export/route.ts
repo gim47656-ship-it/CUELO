@@ -10,7 +10,7 @@ import { collectAccountStart } from "@/lib/upkeep/account-start";
 import { collectLedgerAggregate } from "@/lib/upkeep/ledger-aggregate";
 import { collectPluginEvents } from "@/lib/upkeep/plugin-events";
 import { scanSessions } from "@/lib/upkeep/sessions";
-import { collectSkillCandidates, observedCandidates } from "@/lib/upkeep/skill-candidates";
+import { collectSkillCandidates, observedCandidates, recoveryStats } from "@/lib/upkeep/skill-candidates";
 import { buildSkillUsage, installedSkills } from "@/lib/upkeep/skill-usage";
 
 export const dynamic = "force-dynamic";
@@ -48,6 +48,7 @@ export async function GET(req: Request) {
       now,
       report,
       skillCandidates: [...observedCandidates(scan.recoveries, since), ...learned],
+      recoveryStats: recoveryStats(scan),
       errorsBySignature: scan.windows[0].errorsBySignature,
       // 세션 기록을 다 읽지 못했으면 열지 않은 스킬을 내보내지 않는다(삭제 제안의 근거가 되지 않게).
       skillUsage: buildSkillUsage(scan.skills.windows, {}, installed.skills, now.getTime(), !scan.warnings.length),

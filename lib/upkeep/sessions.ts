@@ -284,6 +284,9 @@ export function injectionKind(customType: unknown): string {
 
 /** 실패 뒤 같은 턴에서 같은 도구가 성공한 기록. `shape`는 성공한 호출의 인자 모양(키 이름·명령 첫 단어·경로 종류)이다. */
 export interface Recovery {
+  recalled: boolean;
+  skillOpened: boolean;
+  repeated: boolean;
   signature: string;
   shape: string;
   sessionId: string;
@@ -931,6 +934,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     observer?.resetSequence();
     let previousTurnSkills: [string, 0 | 1][] = [];
     const awaiting = new Set<{ tool: string; signature: string; excerpt: FailureExcerpt; order: number }>();
+    let firstRecallOrder = Infinity;
+    const followups = new Map<string, { order: number; row: Recovery }[]>();
     let turn = 0;
     let request: { start: number; last: number | null; targets: WindowCounts[] } | null = null;
     const closeRequest = () => {
@@ -1034,6 +1039,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           observer?.resetSequence();
           openedThisTurn.clear();
           awaiting.clear();
+          followups.clear();
           turn++;
         }
         // 압축은 그 앞 내용을 요약으로 바꾸므로 다시 들어온 같은 내용은 반복이 아니다. 복사된 entry도 이 세션 문맥으로 기억한다.
@@ -1158,6 +1164,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           if (kind === "mnemopi-recall" && Array.isArray(entry.data?.ids)) {
             each((w) => w.recalls++);
             if (!entry.data.ids.length) each((w) => w.emptyRecalls++);
+            if (entry.data.ids.some((id: unknown) => typeof id === "string" && id.trim())) firstRecallOrder = Math.min(firstRecallOrder, order);
           }
           if (kind === "mnemopi-recall-gated" && typeof entry.data?.dense === "number" && typeof entry.data.gate === "number") {
             const dense = entry.data.dense, gate = entry.data.gate;
@@ -1394,7 +1401,14 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               shape ??= argumentShape(call.name, args);
               summary ??= summarizeArgs(args);
               a.excerpt.recovery = summary;
-              recoveries.push({ signature: a.signature, shape, sessionId, sessionPath: path, at: time });
+              const row: Recovery = {
+                signature: a.signature, shape, sessionId, sessionPath: path, at: time,
+                recalled: firstRecallOrder < call.order, skillOpened: call.skills.length > 0, repeated: false,
+              };
+              recoveries.push(row);
+              const pending = followups.get(a.signature) ?? [];
+              pending.push({ order, row });
+              followups.set(a.signature, pending);
               awaiting.delete(a);
             }
           }
@@ -1403,6 +1417,16 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const safeResult = call.command && maskSecrets(call.command) !== call.command ? "[가림]" : text;
           // 호출이 일어난 기간(고침 표시 전·후 포함)으로 센다(결과가 경계를 넘어 와도 호출 쪽 묶음).
           const signature = `${call.name}: ${normalizeError(call.name, safeResult)}`;
+          // An already-running call cannot test a later recovery.
+          if (call.turn === turn) {
+            const pending = followups.get(signature);
+            if (pending) {
+              for (const item of pending) if (item.order < call.order) item.row.repeated = true;
+              const remaining = pending.filter((item) => !item.row.repeated);
+              if (remaining.length) followups.set(signature, remaining);
+              else followups.delete(signature);
+            }
+          }
           const reject = call.name === "task" || call.name === "maker_route";
           for (const target of call.targets) {
             target.errors++;
