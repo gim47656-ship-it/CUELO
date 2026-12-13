@@ -55,6 +55,22 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n…(${text.length - max}자 생략)`;
 }
 
+// Work only inside the screened, budgeted plan. Neither user turns nor file evidence can define a plan reference.
+function foldPlan(plan: string, screenedPrompt: string): string {
+  if (plan.length < 512 || screenedPrompt.includes("[계획 문단 ")) return plan;
+  const heading = plan.startsWith("# 계획\n") ? "# 계획\n" : "";
+  const paragraphs = plan.slice(heading.length).split("\n\n");
+  const first = new Map<string, number>();
+  for (const [index, text] of paragraphs.entries()) {
+    if (text.length < 256) continue;
+    const source = first.get(text);
+    if (source === undefined) { first.set(text, index); continue; }
+    paragraphs[source] = `[계획 문단 ${source + 1}]\n${text}`;
+    paragraphs[index] = `[계획 문단 ${source + 1}과 동일]`;
+  }
+  return heading + paragraphs.join("\n\n");
+}
+
 /** Keep the head and the end of a long text, cutting the middle, so a closing instruction survives the budget. */
 function clipEnds(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -217,8 +233,13 @@ export function createPreflightCheck(pi: ExtensionAPI) {
     const recent = recentTurns(userTurns, MAX_USER);
     const user = recent.text;
     const partial = recent.partial || plan.length > MAX_PLAN;
-    const prompt = `${partial ? "[부분 입력: 아래 내용 일부가 생략 부호(…)로 잘려 있다. 보지 못한 부분이 있으니 전체를 점검한 것처럼 말하지 말고 부분 점검임을 밝혀라.]\n\n" : ""}# 사용자의 최근 말\n${user || "(기록 없음)"}\n\n${clip(plan, MAX_PLAN)}${extra ? `\n\n${extra}` : ""}`;
-    if (SECRET.test(prompt)) return { ok: false, why: "비밀값으로 보이는 내용이 있어 보내지 않았다" };
+    const prefix = `${partial ? "[부분 입력: 아래 내용 일부가 생략 부호(…)로 잘려 있다. 보지 못한 부분이 있으니 전체를 점검한 것처럼 말하지 말고 부분 점검임을 밝혀라.]\n\n" : ""}# 사용자의 최근 말\n${user || "(기록 없음)"}\n\n`;
+    const shown = clip(plan, MAX_PLAN);
+    const suffix = extra ? `\n\n${extra}` : "";
+    const screened = prefix + shown + suffix;
+    if (SECRET.test(screened)) return { ok: false, why: "비밀값으로 보이는 내용이 있어 보내지 않았다" };
+    const compact = foldPlan(shown, screened);
+    const prompt = compact === shown ? screened : prefix + compact + suffix;
     const provider = (ctx.models.current() ?? ctx.model)?.provider;
     const slot = provider === "anthropic" ? "preflightOpenAI" : "preflightAnthropic";
     const first = await attempt(ctx, slot, prompt, system, deadline, opts.signal);

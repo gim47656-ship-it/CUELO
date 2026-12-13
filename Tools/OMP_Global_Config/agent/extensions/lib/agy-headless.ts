@@ -3,6 +3,8 @@ import { statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import type {} from "@oh-my-pi/pi-coding-agent/tools/context";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./local-effort";
 
 /**
@@ -148,6 +150,14 @@ export function forgetAgyAccountMismatch(): void {
 
 export type AgyUnavailableKind = "missing" | "refused" | "timeout" | "cancelled" | "exit" | "quota" | "auth" | "account" | "empty" | "schema" | "protocol";
 
+interface AgyTiming {
+  queueMs?: number;
+  attempts: number;
+  sends: number;
+  inputBytes: number;
+  usage?: Record<string, number>;
+}
+
 export interface AgyOptions {
   /** `agy models`가 내는 slug(`gemini-4-hydrogen-high`) 또는 판별기 표기(`gemini-4-hydrogen:auto`). selector의 `agy/` 접두는 agySlug가 뗀다. */
   model: string;
@@ -170,6 +180,7 @@ export interface AgyOptions {
   jsonSchema?: Record<string, unknown>;
   timeoutMs: number;
   signal: AbortSignal;
+  timing?: AgyTiming;
 }
 
 export type AgyResult =
@@ -177,6 +188,31 @@ export type AgyResult =
   | { ok: false; kind: AgyUnavailableKind; message: string; exitCode?: number; durationMs: number };
 
 export type AgyRun = (options: AgyOptions) => Promise<AgyResult>;
+
+/** CLI usage is optional. Keep unreported tokens out of the billed SDK ledger. */
+export function journalAgy(ctx: ExtensionContext, purpose: string, run: AgyRun = runAgy): AgyRun {
+  const manager = ctx.sessionManager as Partial<SessionManager>;
+  const sessionId = manager?.getSessionId?.();
+  if (!sessionId || !manager.appendCustomEntry) return run;
+  const call = ctx.toolContext?.toolCall;
+  const toolCallId = call?.toolCalls[call.index]?.id;
+  return async (options) => {
+    const timing: AgyTiming = { attempts: 0, sends: 0, inputBytes: 0 };
+    const startedAt = Date.now();
+    const result = await run({ ...options, timing });
+    try {
+      if (manager.getSessionId?.() === sessionId) {
+        const model = result.ok ? result.model : `${AGY_SELECTOR_PREFIX}${options.model}`;
+        manager.appendCustomEntry?.("cuelo-agy-usage", {
+          purpose, toolCallId, startedAt, duration: result.durationMs, ...timing,
+          model: model.startsWith(AGY_SELECTOR_PREFIX) && AGY_MODEL.test(model.slice(AGY_SELECTOR_PREFIX.length)) ? model : undefined,
+          status: result.ok ? "ok" : result.kind,
+        });
+      }
+    } catch { /* Timing must not trigger a second paid call or change an accepted result. */ }
+    return result;
+  };
+}
 
 /** `agy/<model>` selector면 모델 slug를, 아니면 undefined를 돌려준다. 이 형태는 공급자 모델 해석기에 넘기지 않는다. */
 export function agySlug(selector: string | undefined): string | undefined {
@@ -385,6 +421,7 @@ async function attemptAccount(options: AgyOptions, account: string, profile: str
   ];
   try {
     const cwd = options.mode === "plan" ? options.cwd! : scratch;
+    if (options.timing) options.timing.attempts++;
     const spawned = spawnAgy(args, cwd, options.signal, remaining, profile);
     hold(spawned.gone);
     // agy names the signed-in account in its run log at start-up and only then reads the prompt from stdin (observed on agy 1.5.25,
@@ -405,6 +442,10 @@ async function attemptAccount(options: AgyOptions, account: string, profile: str
       return fail("account", "agy is signed in to a different account than the pinned one; nothing was sent");
     }
     spawned.send(`${JSON.stringify({ event: "user", message: { content: options.prompt } })}\n`);
+    if (options.timing) {
+      options.timing.sends++;
+      options.timing.inputBytes += Buffer.byteLength(options.prompt);
+    }
     const exit = await spawned.exit;
     if (exit.startError) return fail(exit.startError.code === "ENOENT" ? "missing" : "exit", `agy could not start: ${exit.startError.message}`);
     // The log is read again after the run: a second sign-in line for another account still discards the answer.
@@ -427,6 +468,15 @@ async function attemptAccount(options: AgyOptions, account: string, profile: str
       else if (kind === "result") result = field(event, "result");
     }
     const status = field(result, "status");
+    if (options.timing) {
+      const usage = field(result, "usage");
+      for (const key of ["input_tokens", "output_tokens", "total_tokens", "cached_tokens", "reasoning_tokens"]) {
+        const value = field(usage, key);
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) continue;
+        const counters = options.timing.usage ??= {};
+        counters[key] = (counters[key] ?? 0) + value;
+      }
+    }
     const reported = typeof field(result, "error") === "string" ? (field(result, "error") as string) : "";
     if (exit.code !== 0 || status !== "SUCCESS") {
       const text = `${reported} ${exit.stderr}`.trim();
@@ -482,6 +532,7 @@ export const runAgy: AgyRun = async (options) => {
   const held: { gone: Promise<void>[] } = { gone: [] };
   try {
     const waited = await waitTurn(turn, options);
+    if (options.timing) options.timing.queueMs = Math.max(0, Date.now() - started);
     if (waited !== "go") return fail(waited, `${waited === "timeout" ? "timed out" : "cancelled"} before agy started`);
     return await execute(options, started, fail, (gone) => { held.gone.push(gone); });
   } catch (error) {

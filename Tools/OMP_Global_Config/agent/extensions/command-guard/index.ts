@@ -1183,7 +1183,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       // Main의 maker 발주만 계획 게이트를 거친다. 플래너 설정은 맨 먼저 읽는다: 아래 summon 확인부터 예약, claim까지는
       // 계획이 필요 없는 한 await 없이 이어져야 같은 summon을 두 호출이 함께 쓰지 못한다.
       const planner = ctx.agent?.kind === "sub" ? undefined
-        : deps.dispatchPlanner === undefined ? await configuredPlanner(eventSessionCwd(ctx)) : deps.dispatchPlanner;
+        : deps.dispatchPlanner === undefined ? await configuredPlanner(eventSessionCwd(ctx), ctx) : deps.dispatchPlanner;
       if (lookup.signal.aborted) return { block: true, reason: "[PlanGuard] Request changed. Call task again." };
       let canonicalInput = event.input;
       const route = planRouting.get(canonicalInput);

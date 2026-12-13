@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { completeReviewer } from "./cross-review";
-import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { ReviewerCallError } from "./lib/cross-review";
 import { modelRoleSelector } from "./lib/model-routes";
 import { onSessionLifecycle } from "./lib/session-identity";
@@ -39,9 +39,9 @@ export function agyJudge(slug: string, account: string | undefined, run: AgyRun 
 }
 
 /** 이 cwd의 설정이 고른 판정자. `modelRoles.slopJudge`가 `agy/<model>`일 때만 있다. */
-export async function configuredJudge(cwd: string): Promise<Judge | undefined> {
+export async function configuredJudge(cwd: string, run: AgyRun = runAgy): Promise<Judge | undefined> {
   const slug = agySlug(await modelRoleSelector(cwd, SLOP_JUDGE_ROLE));
-  return slug === undefined ? undefined : agyJudge(slug, await agyAccountSetting(cwd));
+  return slug === undefined ? undefined : agyJudge(slug, await agyAccountSetting(cwd), run);
 }
 
 /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
@@ -135,7 +135,7 @@ export default function slopGate(pi: ExtensionAPI): void {
     }) as never,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;
-      const judge = await configuredJudge(ctx.cwd);
+      const judge = await configuredJudge(ctx.cwd, journalAgy(ctx, "slop-gate"));
       const result = await executeSlopCheck(params as SlopCheckParams, ctx, {
         cwd: ctx.cwd, ledgerPath: slopLedgerPath(), mainModel: currentModel(ctx),
         complete: (lane, system, prompt, attempt) => completeReviewer(lane, prompt, ctx, attempt, { system, purpose: "slop-gate" }),

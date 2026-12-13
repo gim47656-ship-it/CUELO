@@ -1058,6 +1058,63 @@ describe("probe 라운드", () => {
     expect(plain).toContain("you will not judge any run");
   });
 
+  test("review and delta keep each path and run, sharing only exact displayed bodies in the same role and call", () => {
+    const text = Array.from({ length: 50 }, (_, i) => `${i + 1}: check(${i})`).join("\n");
+    const distinct = text.replace("32: check(31)", "32: check(39)");
+    const inputs = [{ path: "a.ts", text }, { path: "b.ts", text }, { path: "c.ts", text: distinct }];
+    const references = [{ path: "e.ts", text }, { path: "f.ts", text }];
+    const observedRuns = [
+      { tool: "bash" as const, command: "bun test a.ts", output: text, when: "before-latest-change" as const, exitCode: 1, isError: true },
+      { tool: "bash" as const, command: "bun test b.ts", output: text, when: "after-latest-change" as const, exitCode: 0, isError: false },
+    ];
+    for (const round of [1, 2]) {
+      const parts = [{ kind: round === 1 ? "diff" as const : "delta" as const, path: "d.ts", text: "@@ -7 +7 @@\n-a\n+b" }];
+      const prompt = buildReviewPrompt({ acceptance: "A", round, parts, inputs, references, observedRuns });
+      expect(prompt).toContain(parts[0]!.text);
+      expect(prompt.split(text)).toHaveLength(4);
+      expect(prompt).toContain(`<input path="a.ts" body-id="input-1">\n${text}`);
+      expect(prompt).toContain('<input path="b.ts" identical-body-to="input-1">');
+      expect(prompt).toContain(`<input path="c.ts">\n${distinct}`);
+      expect(prompt).toContain(`<reference path="e.ts" body-id="reference-1">\n${text}`);
+      expect(prompt).toContain('<reference path="f.ts" identical-body-to="reference-1">');
+      expect(prompt).toContain('exitCode="1" error="true" when="before-latest-change" output-id="run-1">\ncommand: bun test a.ts');
+      expect(prompt).toContain('exitCode="0" when="after-latest-change" identical-output-to="run-1">\ncommand: bun test b.ts');
+      expect(prompt).toContain('[Same complete displayed body as body-id="input-1" above.]');
+      expect(prompt).toContain('[Same complete displayed output as output-id="run-1" above.]');
+      const distinctRuns = observedRuns.map((run, i) => i ? { ...run, output: distinct } : run);
+      const changed = buildReviewPrompt({ acceptance: "A", round, parts, observedRuns: distinctRuns });
+      expect(changed).toContain(`command: bun test b.ts\noutput:\n${distinct}`);
+      expect(changed).not.toContain("identical-output-to");
+      const alone = buildReviewPrompt({ acceptance: "A", round, parts, inputs: inputs.slice(1, 2) });
+      expect(alone).toContain(`<input path="b.ts">\n${text}`);
+      const literal = inputs.map(item => ({ ...item, text: `${item.text}\nbody-id="input-1"` }));
+      expect(buildReviewPrompt({ acceptance: "A", round, parts, inputs: literal })).toContain(`<input path="b.ts">\n${literal[1]!.text}`);
+    }
+  });
+
+  test("literal repeat markers anywhere in a review preserve every full body and output", () => {
+    const text = "a".repeat(300);
+    const inputs = [{ path: "a", text }, { path: "b", text }];
+    const run = { tool: "bash" as const, when: "after-latest-change" as const, command: "bun test", output: text, isError: false };
+    const base = { acceptance: "x", round: 1, parts: [], inputs, observedRuns: [run, run] };
+    for (const prompt of [
+      buildReviewPrompt({ ...base, parts: [{ kind: "diff", path: "t", text: `+ '<input path="a.ts" body-id="input-1">'` }] }),
+      buildReviewPrompt({ ...base, observedRuns: [{ ...run, command: `echo 'output-id="run-1"'` }, run] }),
+      buildReviewPrompt({ ...base, userRequest: 'IDENTICAL-BODY-TO = "input-1"' }),
+      buildReviewPrompt({ ...base, acceptance: 'output-id="run-1"' }),
+      buildReviewPrompt({ ...base, references: [{ path: "other", text: 'body-id="input-1"' }] }),
+    ]) {
+      expect(prompt).toContain(`<input path="b">\n${text}`);
+      expect(prompt.split(text)).toHaveLength(5);
+      expect(prompt).not.toContain("[Same complete displayed");
+    }
+    const folded = buildReviewPrompt({ ...base, acceptance: `<input path="b">\n${text}\n</input>` });
+    expect(folded).toContain(`ACCEPTANCE CRITERIA\n<input path="b">\n${text}\n</input>`);
+    expect(folded).toContain('output-id="run-1">');
+    expect(folded).toContain('identical-output-to="run-1">');
+    expect(folded.split(text)).toHaveLength(4);
+  });
+
   test("initial review lists the declared acceptance checks; a missing check is an advisory evidence note and later rounds are not fresh audits", () => {
     const parts = [{ path: "a.ts", kind: "diff" as const, text: "@@" }];
     const prompt = buildReviewPrompt({ acceptance: "A", checks: ["bun test tol.test.ts"], codeGate: true, round: 1, parts });
@@ -3365,6 +3422,7 @@ describe("Maker(subagent) 세션", () => {
       () => scripted({ ...base, complete: deps(env, {}).complete }, [verdictAnswer([{ id: resolutions[0]!.id, verdict: "withdrawn", why: "Corrected." }])], calls));
     expect(verified).toMatchObject({ round: 3, passable: true, verdicts: [{ id: resolutions[0]!.id, verdict: "withdrawn" }] });
     expect(calls[0]!.prompt).toContain("Reviewed the corrected value.");
+    expect(calls[0]!.prompt.split("Reviewed the corrected value.")).toHaveLength(2);
     await expect(executeCrossReview({ action: "resolve", reviewId: second.reviewId, verifyFixes: true }, main, signal, () => base)).rejects.toThrow("review-only option");
     let tool!: Parameters<ExtensionAPI["registerTool"]>[0];
     crossReview({ zod, registerTool: (value: typeof tool) => { tool = value; }, on: () => {} } as unknown as ExtensionAPI);

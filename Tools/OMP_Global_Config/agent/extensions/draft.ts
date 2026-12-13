@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { outline, parseMarkdown, toHtml } from "./draft/markdown";
 import { docx, parseCsv, parseWorkbook, xlsx } from "./draft/ooxml";
 import { findPdfBackend, renderPdf } from "./draft/pdf";
-import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
 import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, resolveDraftFallback, secretFileName, toolResult, withFallback, type HelperAnswer, type HelperModel, type HelperResult } from "./skim";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 skim.ts 안에서 지연 import한다.
@@ -228,7 +228,7 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
       if (resolutionError && requested === DRAFT_PRIMARY) throw resolutionError;
       const attempt = AbortSignal.any([signal, AbortSignal.timeout(slug !== undefined && requested === DRAFT_PRIMARY ? AGY_TIMEOUT_MS : TIMEOUT_MS)]);
       const answer = await beforeModelAbort(attempt, () => slug !== undefined && requested === DRAFT_PRIMARY
-        ? completeAgy(agy, slug, account, prompt, input.instruction, attempt)
+        ? completeAgy(journalAgy(ctx, "draft", agy), slug, account, prompt, input.instruction, attempt)
         : complete
           ? complete(prompt, ctx, attempt, requested)
           : completeRole(prompt, ctx, attempt, requested, { role: "draft", primary: { selector, model } }));

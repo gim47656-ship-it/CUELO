@@ -45,6 +45,7 @@ registerCustomApi(API, ((model: { provider: string; id: string }, _context: unkn
     ? { role: "assistant", api: API, provider: model.provider, model: model.id, timestamp: Date.now(), usage: usage(100), content: [],
       stopReason: "error", errorMessage: "thinking loop", errorId: AIError.create(AIError.Flag.ThinkingLoop) }
     : { role: "assistant", api: API, provider: model.provider, model: routedModel ?? model.id, timestamp: Date.now(),
+      duration: 48, ttft: 13,
       usage: step === "no-usage" ? usage(0) : { input: 200, output: 5, cacheRead: 17, cacheWrite: 3, totalTokens: 225, cost: { ...usage(0).cost, total: 0.125 } },
       content: [{ type: "text", text: step === "review" ? '{"findings":[]}' : "final answer" }], stopReason: "stop" };
   queueMicrotask(() => {
@@ -94,6 +95,13 @@ function expectGuardedUsage(entries: LedgerEntry[], purpose: string, leaf: strin
 }
 
 describe("helper per-attempt usage ledger", () => {
+  test("journal links the helper to its batch slot and retains the SDK timing, not the batch time", async () => {
+    const { ctx, ledger } = fixture("fakeprov");
+    Object.assign(ctx, { toolContext: { toolCall: { index: 1, toolCalls: [{ id: "other" }, { id: "this" }] } } });
+    await consultModel({ model: "fakeprov/fake-m", question: "q" }, ctx, signal);
+    expect(ledger()).toMatchObject([{ toolCallId: "this", duration: 48, ttft: 13 }]);
+  });
+
   test("a dispatched stream rejection keeps its error and leaves the usage ledger empty", async () => {
     plan = ["reject"];
     const { ctx, ledger } = fixture("fakeprov");

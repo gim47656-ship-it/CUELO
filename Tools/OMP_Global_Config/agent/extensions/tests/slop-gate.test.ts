@@ -805,6 +805,23 @@ describe("큰 산출물: 겹치는 조각으로 나눠 빠짐없이 심사한다
   const bigHtml = (count: number, head = "", tail = "") => `<html><head><style>.hero{background:linear-gradient(90deg,#111,#222)}</style></head><body>${head}${Array.from({ length: count }, (_, i) => line(i)).join("")}${tail}<p>마지막 안내 TAILMARK 문장입니다.</p></body><style>.tail{background:linear-gradient(135deg,#6366f1,#8b5cf6)}</style></html>`;
   const ledgerPasses = (cwd: string) => readSlopRecords(join(cwd, "ledger.jsonl")).filter((record) => record.type === "slop-pass");
 
+  test("split reviews keep repeated and unlocated leads but omit other parts' leads", async () => {
+    const cwd = scratch();
+    const text = `첫 단서\n공통 단서\n${"저장한 내용을 확인합니다.\n".repeat(15000)}공통 단서\n끝 단서`;
+    writeFileSync(join(cwd, "guide.md"), text);
+    const leads = ["첫 단서", "공통 단서", "끝 단서", "위치 불명"].map((text, i) => ({ id: `lead${i}`, name: "pattern", fix: "", line: i + 1, text }));
+    const reviewer = partReviewer();
+    const out = await reviewFiles(["guide.md"], undefined, deps(cwd, reviewer.complete, { extract: async () => ({ text, kind: "prose", leads }) }), signal);
+    expect(out.files[0]!.status).toBe("pass");
+    expect(reviewer.calls.length).toBeGreaterThan(2);
+    for (const { prompt } of reviewer.calls) {
+      const [body, hints] = prompt.split("<scanner-leads");
+      expect(hints).toContain("[lead3]");
+      for (const lead of leads.slice(0, 3)) expect(hints!.includes(`[${lead.id}]`)).toBe(body!.includes(lead.text));
+    }
+    expect(reviewer.calls.filter(({ prompt }) => prompt.includes("[lead1]"))).toHaveLength(2);
+  });
+
   test("200만 자를 넘는 HTML도 보이는 글과 원문 끝까지 심사한 뒤 파일에 통과를 남긴다", async () => {
     const cwd = scratch();
     const html = bigHtml(24_000);

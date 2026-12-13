@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { agyAccountSetting, AGY_MODEL, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, AGY_MODEL, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { judgeLocalEffort } from "./lib/local-effort";
 import { modelRoleSelector, operationalFailure, sameModelRoutes } from "./lib/model-routes";
@@ -257,6 +257,7 @@ export async function collect(input: Pick<SkimInput, "paths">, cwd: string, sign
   }
   if (capped) notes.push(`발견 파일이 입력당 ${MAX_MATCHES}개를 초과해 나머지는 탐색하지 않음`);
   const chunks: string[] = [];
+  const originals = new Map<string, { path: string; lines: number }>();
   let used = 0;
   for (const [full, { label, base }] of [...found].sort(([, a], [, b]) => a.label.localeCompare(b.label))) {
     if (signal.aborted) throw signal.reason;
@@ -282,8 +283,21 @@ export async function collect(input: Pick<SkimInput, "paths">, cwd: string, sign
         notes.push(`${label}: 바이너리 또는 빈 파일 제외`); continue;
       }
       if (SECRET_CONTENT.test(raw)) { notes.push(`${label}: 비밀 내용 제외`); continue; }
-      const numbered = raw.split(/\r?\n/).map((line, index) => `${index + 1}: ${line}`).join("\n");
-      chunks.push(`<file path="${label}">\n${numbered}\n</file>`);
+      // Only whole, screened files can share a body. Every path still consumes its original byte allowance.
+      const shareable = size === bytesRead && raw.length >= 512;
+      const original = shareable ? originals.get(raw) : undefined;
+      let body: string;
+      if (original) {
+        body = `[Lines 1-${original.lines} are identical to the same numbered lines of ${original.path}. This is a separate file.]`;
+      } else {
+        const lines = raw.split(/\r?\n/);
+        body = lines.map((line, index) => `${index + 1}: ${line}`).join("\n");
+        if (shareable) {
+          const path = JSON.stringify(label);
+          if (path.length <= raw.length / 2) originals.set(raw, { path, lines: lines.length });
+        }
+      }
+      chunks.push(`<file path="${label}">\n${body}\n</file>`);
       used += bytesRead;
       if (size > bytesRead) notes.push(`${label}: ${size}바이트 중 ${bytesRead}바이트까지만 전송(잘림)`);
     } catch (error) {
@@ -568,7 +582,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
     const outcome = await withFallback(async (requested) => {
       let answer: HelperAnswer;
       if (slug !== undefined && requested === ROLE_PRIMARY) {
-        const result = await agy({ model: slug, account, prompt, effortFrom: input.question, timeoutMs: AGY_TIMEOUT_MS, signal });
+        const result = await journalAgy(ctx, "skim", agy)({ model: slug, account, prompt, effortFrom: input.question, timeoutMs: AGY_TIMEOUT_MS, signal });
         if (!result.ok) throw new HelperCallError(`agy unavailable (${result.kind}): ${result.message}`, `agy/${slug}`);
         answer = { model: result.model, text: result.text };
       } else {

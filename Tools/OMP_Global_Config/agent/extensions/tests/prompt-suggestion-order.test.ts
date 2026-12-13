@@ -42,6 +42,17 @@ describe("suggestNext order", () => {
 });
 
 describe("suggestNext failures", () => {
+  test("cancellation during role or account lookup prevents model dispatch", async () => {
+    for (const stage of ["role", "account"]) {
+      const c = new AbortController();
+      const { d, calls } = deps(null, "fallback");
+      if (stage === "role") d.role = async () => { c.abort(); return "openai-codex/gpt-6.1-terra"; };
+      else d.account = async () => { c.abort(); return undefined; };
+      await expect(suggestNext("p", ctx, c.signal, d)).rejects.toBeDefined();
+      expect(calls).toEqual(stage === "role" ? [] : ["direct:promptSuggest"]);
+    }
+  });
+
   test("a primary that throws still reaches the fallback", async () => {
     const { d, calls } = deps(null, "fallback");
     d.direct = async () => { throw new Error("model lookup failed"); };

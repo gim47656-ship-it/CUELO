@@ -117,6 +117,33 @@ describe("skim", () => {
     expect(output).toContain("ignored.md: gitignore로 건너뜀");
   });
 
+  test("skim and draft reference exact complete copies without losing paths, repeated lines or exclusions", async () => {
+    const cwd = fixture();
+    const body = "입고 날짜와 품번을 확인합니다.\n".repeat(100) + "End";
+    for (const file of ["original.md", "replica.md"]) writeFileSync(join(cwd, file), body);
+    writeFileSync(join(cwd, "revision.md"), `${body}!`);
+    writeFileSync(join(cwd, "unsafe.md"), `${body}\n${["api", "key"].join("_")} = not-a-real-key`);
+    for (const tool of ["skim", "draft"]) {
+      const { chunks, notes } = await collect({ paths: ["*.md"] }, cwd, signal, tool);
+      expect(chunks).toHaveLength(3);
+      expect(chunks[0]).toContain("100: 입고 날짜와 품번을 확인합니다.\n101: End");
+      expect(chunks[1]).toContain('<file path="replica.md">');
+      expect(chunks[1]).toContain('Lines 1-101 are identical to the same numbered lines of "original.md"');
+      expect(chunks[1]!.length).toBeLessThan(body.length / 4);
+      expect(chunks[2]).toContain("101: End!");
+      expect(notes).toEqual(["unsafe.md: 비밀 내용 제외"]);
+    }
+  });
+
+  test("complete copies still count toward the raw byte budget", async () => {
+    const cwd = fixture();
+    for (let i = 0; i < 5; i++) writeFileSync(join(cwd, `${i}.md`), "z".repeat(FILE_BYTES));
+    const { chunks, notes } = await collect({ paths: ["*.md"] }, cwd, signal);
+    expect(chunks).toHaveLength(4);
+    expect(chunks.join("").length).toBeLessThan(FILE_BYTES * 2);
+    expect(notes).toEqual(["4.md: 총량 상한으로 빠짐"]);
+  });
+
   test("파일별·총량 상한을 알리고 빠진 경로를 보여 주며 비UTF·바이너리는 전송하지 않는다", async () => {
     const cwd = fixture();
     mkdirSync(join(cwd, "docs"));

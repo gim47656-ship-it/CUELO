@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { draftDocument, type DraftCompletion } from "../draft";
-import { agyAccountSetting, agyEffortSlug, agySlug, forgetAgyAccountMismatch, pickAgyAccount, runAgy, type AgyOptions, type AgyRun } from "../lib/agy-headless";
+import { agyAccountSetting, agyEffortSlug, agySlug, forgetAgyAccountMismatch, journalAgy, pickAgyAccount, runAgy, type AgyOptions, type AgyRun } from "../lib/agy-headless";
 import { completeRole, DRAFT_FALLBACK, ROLE_PRIMARY } from "../skim";
 
 const AGY = "agy/gemini-4-neon-high";
@@ -38,6 +38,7 @@ const result = (extra) => emit({ event: "result", result: { conversation_id: "c1
 const mode = profileAccount ? process.env.FAKE_AGY_PROFILE_MODE : process.env.FAKE_AGY_MODE;
 emit({ event: "init", conversation_id: "c1", init: { model: args[args.indexOf("--model") + 1], cwd: process.cwd(), tools: [], permission_mode: "strict" } });
 if (mode === "ok") result({ response: "Drafted by agy\\n" });
+else if (mode === "usage") result({ response: "reply", usage: { input_tokens: 22, output_tokens: 6, cached_tokens: -1, extra: "private" } });
 else if (mode === "echo") { const said = JSON.parse(input).message.content; result({ response: said, structured_output: { quotes: [said] } }); }
 else if (mode === "echo-key") result({ response: "", structured_output: { [JSON.parse(input).message.content.split("\\n")[0]]: 1 } });
 else if (mode === "slow") { await Bun.sleep(150); result({ response: "slow\\n" }); }
@@ -270,6 +271,28 @@ describe("runAgy", () => {
   test("concurrent calls run one agy process at a time", async () => {
     await Promise.all([run("slow"), run("slow")]);
     expect(calls().map((call) => call.at)).toEqual(["start", "end", "start", "end"]);
+  });
+
+  test("CLI timing separates queue and send, keeps optional counters, and never records text or a switched session", async () => {
+    const entries: unknown[] = [];
+    let active = "one";
+    const ctx = { sessionManager: {
+      getSessionId: () => active,
+      appendCustomEntry: (type: string, data: unknown) => entries.push({ type, data }),
+    } } as unknown as ExtensionContext;
+    const tracked = journalAgy(ctx, "draft");
+    const options = { model: "gemini-4-neon-high", account: ACCOUNT, prompt: "비공개", timeoutMs: 10_000, signal: new AbortController().signal };
+    process.env.FAKE_AGY_MODE = "usage";
+    await Promise.all([tracked(options), tracked(options)]);
+    expect(entries[1]).toMatchObject({ type: "cuelo-agy-usage", data: {
+      purpose: "draft", model: AGY, attempts: 1, sends: 1, status: "ok", inputBytes: 9,
+      queueMs: expect.any(Number), usage: { input_tokens: 22, output_tokens: 6 },
+    } });
+    expect(JSON.stringify(entries)).not.toMatch(/비공개|example.com|reply|private|cached_tokens/);
+    const pending = tracked(options);
+    active = "two";
+    expect((await pending).ok).toBe(true);
+    expect(entries).toHaveLength(2);
   });
 
   test("the run log goes to a per-run temp file and the pinned account in it lets the answer through", async () => {

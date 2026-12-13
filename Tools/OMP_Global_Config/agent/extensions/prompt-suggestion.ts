@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { agyAccountSetting, agySlug, runAgy, type AgyRun } from "./lib/agy-headless";
+import { agyAccountSetting, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { TRANSLATION_SECRET_PATTERN } from "./lib/interpreter";
@@ -84,6 +84,7 @@ async function directSuggestion(role: string, prompt: string, ctx: ExtensionCont
   const usage = helperAttemptRecorder(ctx, { purpose: "prompt-suggestion", role, model });
   const response = await beforeModelAbort(signal, async () => {
     if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal }))) throw new Error(`${model.provider}/${model.id} 모델 자격을 찾지 못했습니다.`);
+    signal.throwIfAborted();
     return usage.complete(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
       { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: 256, ...(reasoning ? { reasoning } : { disableReasoning: true }), signal });
   });
@@ -105,7 +106,9 @@ async function roleSuggestion(role: string, prompt: string, ctx: ExtensionContex
   try {
     const slug = agySlug(selector);
     if (slug === undefined) return await deps.direct(role, prompt, ctx, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]), selector);
-    const result = await deps.agy({ model: slug, account: await deps.account(ctx.cwd), prompt, timeoutMs: TIMEOUT_MS, signal });
+    const account = await deps.account(ctx.cwd);
+    signal.throwIfAborted();
+    const result = await journalAgy(ctx, "prompt-suggestion", deps.agy)({ model: slug, account, prompt, timeoutMs: TIMEOUT_MS, signal });
     return result.ok ? parseSuggestion(result.text) : null;
   } catch {
     return null;
@@ -117,6 +120,7 @@ async function roleSuggestion(role: string, prompt: string, ctx: ExtensionContex
 /** 제안 한 줄을 만든다. promptSuggest가 답하지 못했을 때만 promptSuggestFallback을 부른다. SKIP 답은 그대로 제안 없음이다. */
 export async function suggestNext(prompt: string, ctx: ExtensionContext, signal: AbortSignal, deps: SuggestDeps = DEFAULT_DEPS): Promise<string | undefined> {
   const selector = await deps.role(ctx.cwd, PROMPT_SUGGEST_ROLE);
+  signal.throwIfAborted();
   if (!selector) return undefined;
   const primary = await roleSuggestion(PROMPT_SUGGEST_ROLE, prompt, ctx, signal, deps, selector);
   if (primary !== null) return primary;
@@ -129,9 +133,11 @@ export function createPromptSuggestion(suggest: typeof suggestNext = suggestNext
   return function promptSuggestion(pi: ExtensionAPI): void {
     const users: string[] = [];
     let current: AbortController | undefined;
+    let activePrompt: string | undefined;
     const clear = (ctx?: ExtensionContext) => {
       current?.abort();
       current = undefined;
+      activePrompt = undefined;
       ctx?.ui.setStatus(PROMPT_SUGGESTION_STATUS_KEY, undefined);
     };
 
@@ -163,24 +169,37 @@ export function createPromptSuggestion(suggest: typeof suggestNext = suggestNext
       const messages = event.messages as Message[];
       // agent_end의 messages는 그 턴을 시작한 프롬프트로 시작한다. 보이지 않는 교정이 연 턴이면 앞 제안(과 진행 중인 호출)을 그대로 둔다.
       if (isHiddenFollowUp(messages[0])) return;
-      if (messages.some((message) => message.role === "assistant" && message.stopReason === "aborted")) return;
-      const assistant = [...messages].reverse().map((message) => (message.role === "assistant" ? textOf(message.content).trim() : "")).find(Boolean);
+      if (messages.some((message) => message.role === "assistant" && message.stopReason === "aborted")) return clear(ctx);
+      let assistant = "";
+      for (let i = messages.length - 1; i >= 0 && !assistant; i--) {
+        const message = messages[i]!;
+        if (message.role === "assistant") assistant = textOf(message.content).trim();
+      }
       if (!assistant) return;
       // 비밀 검사는 자르기 전 원문에 한다. 끝부분만 남기면 `password:` 같은 이름이 잘려 값만 넘어갈 수 있다.
       // 답변 통역과 같은 검사로 비밀 "값"처럼 생긴 글만 막는다. 「토큰」 같은 단어만 나와도 막던 SECRET_PATTERN은 로그인 설명 답에서 제안을 끄고 있었다(2026-12-11 사용자 보고).
-      if ([...users, assistant].some((text) => TRANSLATION_SECRET_PATTERN.test(text))) return;
+      if ([...users, assistant].some((text) => TRANSLATION_SECRET_PATTERN.test(text))) return clear(ctx);
       const prompt = suggestionPrompt(users, assistant);
+      // Repeated end notifications can share an in-flight or displayed suggestion, never a failure.
+      if (prompt === activePrompt) return;
       clear(ctx);
       const controller = new AbortController();
       current = controller;
+      activePrompt = prompt;
       void (async () => {
         try {
           const text = await suggest(prompt, ctx, controller.signal);
-          if (text && current === controller) ctx.ui.setStatus(PROMPT_SUGGESTION_STATUS_KEY, text);
+          if (text && current === controller) {
+            ctx.ui.setStatus(PROMPT_SUGGESTION_STATUS_KEY, text);
+            current = undefined;
+          }
         } catch {
           // 제안은 보조 기능이다. 실패하면 아무것도 보이지 않는다.
         } finally {
-          if (current === controller) current = undefined;
+          if (current === controller) {
+            current = undefined;
+            activePrompt = undefined;
+          }
         }
       })();
     });

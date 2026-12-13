@@ -192,7 +192,7 @@ export function buildReviewRequest(items: readonly Item[], names: readonly strin
 }
 
 /** 나눈 파일의 조각이 든 요청에만 system에 붙는다(나누지 않은 요청의 system 바이트·캐시는 그대로다). */
-const SPLIT_NOTE = "Some artifacts are one part of a larger file (part=\"k/m\"; text=\"a-b of n\" or source=\"a-b of n\" is the character range of the reader-visible text or of the raw html source that this part shows). Every part of the file is reviewed in its own call and together the parts cover the whole file. A part may begin with a few lines repeated from the end of the previous part so that a tell crossing the boundary is seen whole. Review the part as given (the scanner leads cover the whole file) and report its tells under the part's own artifact id.";
+const SPLIT_NOTE = "Some artifacts are one part of a larger file (part=\"k/m\"; text=\"a-b of n\" or source=\"a-b of n\" is the character range of the reader-visible text or of the raw html source that this part shows). Every part of the file is reviewed in its own call and together the parts cover the whole file. A part may begin with a few lines repeated from the end of the previous part so that a tell crossing the boundary is seen whole. Review the part as given (unlocated scanner leads may refer to another part) and report its tells under the part's own artifact id.";
 const SOURCE_PART_TEXT = "(this part shows only a piece of the raw html source below; the reader-visible text of this file is reviewed in other parts)";
 
 /**
@@ -227,7 +227,7 @@ export function segmentText(text: string, budget: number, overlap = SEGMENT_OVER
 export const PRIOR_PART_CHARS = 8_000;
 
 /**
- * SPLIT_CHARS를 넘는 파일을 조각 item으로 나눈다. 보이는 글을 먼저, html 원문을 그 뒤에 나누고 단서는 모든 조각에 싣는다(파일 전체의 단서).
+ * SPLIT_CHARS를 넘는 파일은 보이는 글, html 원문 순으로 나눈다. 단서는 일치하는 모든 조각에, 위치가 불명확하면 전체에 싣는다.
  * 앞 라운드 지적은 인용이 그 조각 글에 있는 것만(어디에도 없는 것은 첫 조각에) PRIOR_PART_CHARS까지 싣는다. 넘친 지적은 그 조각에 보이지 않을 뿐
  * 본문은 그대로 심사되므로 통과를 만들지 않는다(같은 지적이 다시 나올 수는 있다).
  */
@@ -236,7 +236,16 @@ function splitItem(item: Item): Item[] {
   const budget = Math.max(MAX_BATCH_CHARS / 2, MAX_BATCH_CHARS - leadChars - (item.prior ? PRIOR_PART_CHARS : 0));
   const layers: ["text" | "source", string][] = [["text", item.shown.text], ...(item.shown.source ? [["source", item.shown.source] as ["source", string]] : [])];
   const pieces = layers.flatMap(([layer, value]) => (value ? segmentText(value, budget).map((segment) => ({ layer, value, ...segment })) : []));
-  const bodies = pieces.map((piece) => squash(piece.value.slice(piece.start, piece.end)));
+  const slices = pieces.map((piece) => piece.value.slice(piece.start, piece.end));
+  const bodies = item.prior ? slices.map(squash) : [];
+  const leads = pieces.map(() => [] as ScanLead[]);
+  for (const lead of item.shown.leads) {
+    const matches = slices.map((slice) => slice.includes(lead.text));
+    const located = matches.some(Boolean);
+    for (const [index, list] of leads.entries()) {
+      if (!located || matches[index]) list.push(lead);
+    }
+  }
   const priorOf = (index: number): Prior | undefined => {
     if (!item.prior) return undefined;
     const picked: SlopFindingRecord[] = [];
@@ -255,7 +264,7 @@ function splitItem(item: Item): Item[] {
   return pieces.map((piece, index) => ({
     ...item,
     id: `${item.id}p${index + 1}`,
-    shown: { ...item.shown, text: piece.layer === "text" ? piece.value.slice(piece.start, piece.end) : "", source: piece.layer === "source" ? piece.value.slice(piece.start, piece.end) : undefined },
+    shown: { scope: item.shown.scope, leads: leads[index]!, text: piece.layer === "text" ? slices[index]! : "", source: piece.layer === "source" ? slices[index] : undefined },
     prior: priorOf(index),
     part: { index: index + 1, count: pieces.length, layer: piece.layer, start: piece.start, end: piece.end, total: piece.value.length },
   }));

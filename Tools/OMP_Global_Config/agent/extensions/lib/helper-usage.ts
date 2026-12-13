@@ -1,5 +1,7 @@
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import type { ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
+// The SDK declares the optional batch metadata via module augmentation, not its root barrel.
+import type {} from "@oh-my-pi/pi-coding-agent/tools/context";
 
 /**
  * 도구 없는 helper 모델 호출(preflight·skim·cross_review 리뷰어·통역·consult)의 시도별 비용 장부 기록기.
@@ -37,14 +39,20 @@ export function helperAttemptRecorder(ctx: ExtensionContext, meta: HelperAttempt
     ? { sessionId: manager.getSessionId(), parentId: manager.getLeafId?.() ?? null }
     : undefined;
   let failure: { error: unknown } | undefined;
+  const call = ctx.toolContext?.toolCall;
+  const toolCallId = call?.toolCalls[call.index]?.id;
   let lastAttemptId: string | undefined;
-  function onAttempt(attempt: AssistantMessage) {
+  function onAttempt(attempt: AssistantMessage, elapsed?: number) {
     if (!owner) return;
     try {
       lastAttemptId = manager.appendModelUsage!({
         purpose: meta.purpose, role: meta.role,
         api: attempt.api ?? meta.model.api, provider: attempt.provider ?? meta.model.provider, model: attempt.model ?? meta.model.id,
         usage: attempt.usage, stopReason: attempt.stopReason,
+        duration: attempt.duration, ttft: attempt.ttft,
+        // Time between callbacks can include retry backoff, unlike the SDK's per-attempt duration.
+        ...(attempt.duration === undefined && elapsed !== undefined ? { callbackElapsedMs: elapsed } : {}),
+        ...(toolCallId ? { toolCallId } : {}),
         errorMessage: attempt.errorMessage === undefined || !meta.scrub ? attempt.errorMessage : meta.scrub(attempt.errorMessage),
       }, owner);
     } catch (error) {
@@ -56,13 +64,16 @@ export function helperAttemptRecorder(ctx: ExtensionContext, meta: HelperAttempt
     async complete(model, context, options) {
       const { completeSimple } = await import("@oh-my-pi/pi-ai");
       let observed = false;
+      let start = performance.now();
       const request = { ...options, onAttempt: (attempt: AssistantMessage) => {
         observed = true;
-        onAttempt(attempt);
+        const now = performance.now();
+        onAttempt(attempt, now - start);
+        start = now;
       } };
       const result = await completeSimple(model, context, request);
       if (!observed) {
-        onAttempt(result);
+        onAttempt(result, performance.now() - start);
       }
       return result;
     },

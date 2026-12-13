@@ -24,7 +24,7 @@ function harness(suggest: typeof suggestNext, kind: "main" | "sub" = "main", bra
     emit("agent_end", { messages: opener ? [opener, reply] : [reply], ...extra });
     for (let i = 0; i < 10; i++) await Promise.resolve();
   };
-  return { emit, user, end, statuses };
+  return { emit, user, end, statuses, sessionManager: ctx.sessionManager };
 }
 
 describe("parseSuggestion", () => {
@@ -50,6 +50,66 @@ describe("prompt-suggestion extension", () => {
     expect(h.statuses.at(-1)).toBe("다시 켜줘");
     expect(prompts[0]).toContain("리뷰단에서 네온하는거없냐");
     expect(prompts[0]).toContain("교차검수에는 Neon이 없어.");
+  });
+
+  test("coalesces only pending or displayed duplicates until the next user message", async () => {
+    const calls: string[] = [];
+    let release!: (value: string) => void;
+    const h = harness((prompt) => {
+      calls.push(prompt);
+      return new Promise<string>((resolve) => { release = resolve; });
+    });
+    h.user("계속");
+    await h.end("결과 확인", { willContinue: true, awaitingAsyncWork: true });
+    await h.end("결과 확인");
+    release("보여줘");
+    await Promise.resolve();
+    expect(h.statuses.at(-1)).toBe("보여줘");
+    await h.end("결과 확인");
+    expect(calls).toHaveLength(1);
+    expect(h.statuses.at(-1)).toBe("보여줘");
+    h.user("계속");
+    await h.end("결과 확인");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.match(/<user>\n계속/g)).toHaveLength(2);
+    h.emit("session_shutdown");
+    release("늦은 제안");
+    await Promise.resolve();
+    expect(h.statuses).not.toContain("늦은 제안");
+  });
+
+  test("switching sessions aborts the old request even when the restored conversation is identical", async () => {
+    const signals: AbortSignal[] = [];
+    let release!: (value: string) => void;
+    const h = harness((_prompt, _ctx, signal) => {
+      signals.push(signal);
+      return signals.length === 1 ? new Promise<string>((resolve) => { release = resolve; }) : Promise.resolve("new");
+    }, "main", [{ type: "message", message: { role: "user", content: "check" } }]);
+    h.emit("session_start");
+    await h.end("done");
+    h.sessionManager.getSessionId = () => "s2";
+    h.emit("session_switch");
+    await h.end("done");
+    release("old");
+    await Promise.resolve();
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    expect(h.statuses.at(-1)).toBe("new");
+    expect(h.statuses).not.toContain("old");
+  });
+
+  test("failed or absent replies can retry; a secret outside an identical tail cancels stale output", async () => {
+    let calls = 0;
+    const h = harness(async () => {
+      if (++calls === 1) throw new Error("offline");
+      return calls === 2 ? undefined : "다음";
+    });
+    h.user("확인해줘");
+    const reply = "a".repeat(4100);
+    for (let i = 0; i < 3; i++) await h.end(reply);
+    expect(h.statuses.at(-1)).toBe("다음");
+    await h.end(`password: demo-value\n${reply}`);
+    expect(calls).toBe(3);
+    expect(h.statuses.at(-1)).toBeUndefined();
   });
 
   test("a new user message clears the shown suggestion and drops an answer still in flight", async () => {

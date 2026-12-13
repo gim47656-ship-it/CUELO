@@ -10,7 +10,7 @@ export const AGY_PLAN_TYPE = "agy-plan";
 const USAGE = "사용법: /agy-plan <계획을 받을 할 일>";
 
 /** 플래너를 찾는 방법만 바꿔 끼우는 팩토리(시험용). 확장으로는 기본 export가 설정의 플래너를 쓴다. */
-export function createAgyPlan(findPlanner: (cwd: string) => Promise<DispatchPlanner | undefined>) {
+export function createAgyPlan(findPlanner: (cwd: string, ctx: ExtensionContext) => Promise<DispatchPlanner | undefined>) {
   return function agyPlan(pi: ExtensionAPI): void {
     const running = new Map<string, AbortController>();
 
@@ -29,7 +29,7 @@ export function createAgyPlan(findPlanner: (cwd: string) => Promise<DispatchPlan
       const controller = new AbortController();
       running.set(key, controller);
       try {
-        const planner = await findPlanner(ctx.cwd);
+        const planner = await findPlanner(ctx.cwd, ctx);
         // 플래너를 찾는 사이 세션이 바뀌었거나 닫혔으면 알리지도, agy를 띄우지도 않는다.
         if (controller.signal.aborted) return;
         if (!planner) {

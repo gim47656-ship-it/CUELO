@@ -222,6 +222,24 @@ describe("argon-preflight selects one dedicated slot", () => {
 });
 
 describe("argon-preflight recent user turns", () => {
+  test("only repeated plan paragraphs fold, after screening and without sharing user or question text", async () => {
+    const block = Array.from({ length: 40 }, (_, i) => `Verify row ${i} in export.csv.`).join("\n");
+    const changed = block.replace("row 13", "row 43");
+    const plan = [block, changed, block, block].join("\n\n");
+    await withPreflightRole(async () => {
+      const s = await mainSession([block]);
+      await s.preflight({ plan, question: block });
+      await s.preflight({ plan: `[계획 문단 1]\n\n${plan}` });
+      const hidden = ["sk", "a".repeat(30)].join("-");
+      await expect(s.preflight({ plan: plan.repeat(10) + hidden })).rejects.toThrow("비밀값");
+    });
+    expect(prompts).toHaveLength(2);
+    const folded = `[계획 문단 1]\n${block}\n\n${changed}\n\n[계획 문단 1과 동일]\n\n[계획 문단 1과 동일]`;
+    expect(prompts[0]).toBe(`# 사용자의 최근 말\n(1) ${block}\n\n# 계획\n${folded}\n\n# 특히 묻는 것\n${block}`);
+    expect(folded.length).toBeLessThan(plan.length);
+    expect(prompts[1]).toContain(plan);
+  });
+
   test("a short history reaches the model whole, oldest first, with nothing marked as left out", async () => {
     await withPreflightRole(async () => {
       const s = await mainSession();
