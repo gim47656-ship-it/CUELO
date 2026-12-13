@@ -28,6 +28,7 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
   const micGranted = Promise.withResolvers<void>();
   let stopped = 0;
   let queued = 0;
+  const cancelled: number[] = [];
   let now = 0;
   let live = false;
   const track = { readyState: "live", addEventListener() {}, stop() { stopped++; } };
@@ -48,7 +49,10 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
       rates.push(sampleRate);
       return { getChannelData: () => new Float32Array(length), duration: length / sampleRate };
     }
-    createBufferSource() { return { start: () => { queued++; }, stop() {}, connect() {}, disconnect() {} }; }
+    createBufferSource() {
+      let id: number;
+      return { start: () => { id = ++queued; }, stop: () => cancelled.push(id), connect() {}, disconnect() {} };
+    }
   }
   class Worklet {
     port = { onmessage: null as ((event: { data: ArrayBuffer }) => void) | null };
@@ -118,7 +122,7 @@ function install(deferMic = false, stallModule = false, autoStart = true) {
   for (const [key, value] of Object.entries(bindings)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   const call = openGeminiCall({ mine, theirs }, () => options, () => { live = true; connected.resolve(); }, (reason) => reasons.push(reason));
   if (autoStart) call.start();
-  return { call, sockets, reasons, options, rows, rates, get context() { return contexts[0]; }, get worklet() { return worklets[0]; },
+  return { call, sockets, reasons, options, rows, rates, cancelled, get context() { return contexts[0]; }, get worklet() { return worklets[0]; },
     get stopped() { return stopped; }, get queued() { return queued; }, get timers() { return timers; },
     opened: opened.promise, armed: connected.promise, micGranted: micGranted.promise, expireStartup: () => startupDeadline!(),
     expireIdle: () => latestIdleTimer!(),
@@ -142,6 +146,82 @@ const translated = { serverContent: {
   outputTranscription: { text: "こんにちは", languageCode: "ja" },
   modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: btoa("\0\x10".repeat(6000)) } }] },
 } };
+
+const order = { ...translated.serverContent,
+  inputTranscription: { text: "물 두 잔 주세요.", languageCode: "ko" },
+  outputTranscription: { text: "水を二杯ください。", languageCode: "ja" },
+};
+
+test.each(["complete", "idle", "mute", "clear", "stop", "interrupt", "disabled", "mute-pending"] as const)(
+  "only releases checked voice at a live boundary (%s)", async (end) => {
+    const t = install();
+    try {
+      await t.connect();
+      t.worklet.feed(100);
+      const ja = t.sockets[1];
+      if (end === "disabled") t.options.playVoice = false;
+      if (end === "mute-pending") {
+        ja.receive({ serverContent: { modelTurn: order.modelTurn } });
+        t.call.mute();
+        ja.receive({ serverContent: { inputTranscription: order.inputTranscription, outputTranscription: order.outputTranscription } });
+      } else ja.receive({ serverContent: order });
+      expect(t.queued).toBe(0);
+      expect(t.rows.at(-1)).toMatchObject({ input: "물 두 잔 주세요.", output: "", final: false });
+      if (end === "clear") t.call.clear();
+      if (end === "stop") t.call.close();
+      if (end === "mute") t.call.mute();
+      if (end === "idle") t.expireIdle();
+      else ja.receive({ serverContent: end === "interrupt" ? { interrupted: true } : { turnComplete: true } });
+      if (end !== "clear") expect(t.rows.at(-1)).toMatchObject({ output: "水を二杯ください。", final: true });
+      expect(t.queued).toBe(end === "complete" || end === "idle" ? 1 : 0);
+    } finally { t.call.close(); }
+  });
+
+test("a late quantity mismatch retracts just this response, not the preceding greeting", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    t.worklet.feed(100);
+    const ja = t.sockets[1];
+    ja.receive({ serverContent: { ...translated.serverContent, turnComplete: true } });
+    t.worklet.feed(700);
+    ja.receive({ serverContent: { ...translated.serverContent, inputTranscription: { text: "물", languageCode: "ko" },
+      outputTranscription: { text: "水を" } } });
+    expect(t.queued).toBe(2);
+    ja.receive({ serverContent: { ...order, inputTranscription: { text: " 두 잔 주세요.", languageCode: "ko" },
+      outputTranscription: { text: "三杯ください。" }, turnComplete: true } });
+    expect(t.queued).toBe(2);
+    expect(t.cancelled).toEqual([2]);
+    expect(t.rows.at(-1)).toMatchObject({ input: "물 두 잔 주세요.", output: "", fallbackInput: "물 두 잔 주세요.", final: true });
+  } finally { t.call.close(); }
+});
+
+test("canceling an unconfirmed amount leaves earlier same-direction playback protected against echo", async () => {
+  const t = install();
+  try {
+    await t.connect();
+    const [ko, ja] = t.sockets;
+    t.worklet.feed(100);
+    ja.receive(translated);
+    for (let i = 0; i < 3; i++) ja.receive({ serverContent: { modelTurn: order.modelTurn } });
+    ja.receive({ serverContent: { turnComplete: true } });
+    t.context.currentTime = 0.1;
+    t.worklet.feed(600);
+    ja.receive({ serverContent: { ...translated.serverContent, inputTranscription: { text: "물 주세요.", languageCode: "ko" },
+      outputTranscription: { text: "水を" } } });
+    ja.receive({ serverContent: { outputTranscription: { text: "三杯ください。" }, turnComplete: true } });
+    expect(t.queued).toBe(5);
+    expect(t.cancelled).toEqual([5]);
+    t.context.currentTime = 0.7;
+    t.worklet.feed(1200);
+    const reply = (text: string) => ko.receive({ serverContent: { inputTranscription: { text, languageCode: "ja" },
+      outputTranscription: { text: "안녕" }, turnComplete: true } });
+    reply("こんにちは");
+    expect(t.rows.some(r => r.side === "them")).toBe(false);
+    reply("さようなら");
+    expect(t.rows.at(-1)).toMatchObject({ side: "them", input: "さようなら", output: "안녕" });
+  } finally { t.call.close(); }
+});
 
 test("fans out identical PCM, keeps native echo cancellation, and turns off translation playback", async () => {
   const t = install();
@@ -224,6 +304,7 @@ test("replays the observed Gemini sequence without publishing or playing same-la
     output(ja, "これ1つ");
     original(ko, " 예요?", "ko");
     output(ja, "いくらですか？");
+    t.expireIdle(); // The recorded pause exceeds the transcript idle deadline.
     t.worklet.feed(6000);
     original(ko, "お 水 を 2"); // No language tag: kana provides source evidence.
     original(ja, "お 水 を 2");
@@ -233,6 +314,8 @@ test("replays the observed Gemini sequence without publishing or playing same-la
     original(ko, "杯 ください 。");
     output(ko, " 두 잔 주세요.");
     output(ja, "杯ください。");
+    expect(t.queued).toBe(2);
+    ko.receive({ serverContent: { turnComplete: true } });
     expect(t.queued).toBe(4); // two audio deltas for each real translation; no two echo deltas
     const latest = [...new Map(t.rows.map((row) => [row.id, row])).values()];
     expect(latest.map(({ side, startedAt, input, output }) => [side, startedAt, input, output])).toEqual([
@@ -255,6 +338,8 @@ test("ignores ASR that matches the current playback but translates distinct spee
     expect(t.queued).toBe(1);
     expect(t.rows.map((row) => row.side)).toEqual(["me"]);
     ko.receive({ serverContent: { ...translated.serverContent, ...original("お水を二杯ください。"), outputTranscription: { text: "물 두 잔 주세요." } } });
+    expect(t.queued).toBe(1);
+    ko.receive({ serverContent: { turnComplete: true } });
     expect(t.queued).toBe(2);
     expect(t.rows.at(-1)).toMatchObject({ side: "them", input: "お水を二杯ください。", output: "물 두 잔 주세요." });
   } finally { t.call.close(); }
@@ -273,12 +358,14 @@ test("holds output and untagged clauses through pauses until their source is kno
     expect(t.rows).toEqual([]);
     t.worklet.feed(500);
     input("잔");
-    expect(t.rows.at(-1)).toMatchObject({ startedAt: 100, input: "2 잔", output: "2 " });
+    expect(t.rows.at(-1)).toMatchObject({ startedAt: 100, input: "2 잔", output: "" });
     t.worklet.feed(900);
     input(", 3 ");
     output("杯、3杯");
-    expect(t.rows.at(-1)).toMatchObject({ input: "2 잔", output: "2 " });
+    expect(t.rows.at(-1)).toMatchObject({ input: "2 잔", output: "" });
     input("잔");
+    expect(t.rows.at(-1)).toMatchObject({ id: 1, input: "2 잔, 3 잔", output: "" });
+    ja.receive({ serverContent: { turnComplete: true } });
     expect(t.rows.at(-1)).toMatchObject({ id: 1, startedAt: 100, input: "2 잔, 3 잔", output: "2 杯、3杯" });
   } finally { t.call.close(); }
 });
@@ -434,7 +521,7 @@ test.each(["labelled punctuation", "unlabelled audio"] as const)("keeps a late p
     t.call.close(); // A retired socket's ASR-only tail publishes when the call closes.
     const late = t.rows.find((row) => row.input === "!" || row.output === "！");
     expect(late).toMatchObject({ startedAt: 140 });
-    expect(t.queued).toBe(tail === "unlabelled audio" ? 2 : 1);
+    expect(t.queued).toBe(1); // An unpaired punctuation tail is text only.
   } finally { t.call.close(); }
 });
 

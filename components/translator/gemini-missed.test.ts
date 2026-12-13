@@ -19,6 +19,21 @@ test("a sentence Gemini heard but never translated gets the text path's translat
   expect(bodies).toMatchObject([{ mine: "ko", theirs: "ja", source: "ja", mode: "voice", text: "焼きそばを二つください。" }]);
 });
 
+test("the recovery must preserve the source quantity and return in the requested direction", async () => {
+  const recover = (text: string, source = "ko", target = "ja") => translateMissed(pair, "ko", "물 두 잔 주세요.", {}, {
+    fetcher: (async () => stream({ type: "done", text, source, target })) as unknown as typeof fetch,
+  });
+  expect(await recover("水を三杯ください。")).toBe("");
+  expect(await recover("水を二杯ください。", "ja", "ko")).toBe("");
+  expect(await recover("水を二杯ください。")).toBe("水を二杯ください。");
+});
+
+test("an invented price in a recovered order does not reach the caption", async () => {
+  const fetcher = (async () => stream({ type: "done", text: "Hai ly nước 60.000 đồng.", source: "ko", target: "vi" })) as unknown as typeof fetch;
+  const vi = { ...pair, theirs: { ...pair.theirs, code: "vi" } };
+  expect(await translateMissed(vi, "ko", "물 두 잔 주세요.", {}, { fetcher })).toBe("");
+});
+
 test("failure, an error event, blank or overlong input give no translation", async () => {
   let calls = 0;
   const fail = (async () => { calls++; throw new Error("offline"); }) as unknown as typeof fetch;

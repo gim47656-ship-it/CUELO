@@ -1,10 +1,11 @@
+import { fastTranslationCheck, unconfirmedFastDetail } from "@/lib/interpreter-gemini/accuracy";
 import type { DraftPair } from "@/lib/translator-draft";
 import type { GeminiTurn } from "@/lib/interpreter-gemini/direction";
 import { INTERPRETER_TEXT_MAX_CHARS, type InterpreterProfile } from "@/lib/translator-context";
 import { readInterpreterTextEvents } from "./read-text-stream";
 
 /**
- * The text translation of a sentence Gemini heard but never translated, through the voice engine's text path.
+ * Recover missing or rejected translations through the voice engine's text path.
  * Empty when it fails or when the sentence is longer than the text path takes: a prefix would pass for the whole.
  */
 export async function translateMissed(pair: DraftPair, source: DraftPair["mine"]["code"], heard: string, profile: InterpreterProfile,
@@ -19,7 +20,13 @@ export async function translateMissed(pair: DraftPair, source: DraftPair["mine"]
     });
     if (!response.ok || !response.body) return "";
     for await (const event of readInterpreterTextEvents(response.body)) {
-      if (event.type === "translation" || event.type === "done") return event.text.trim() === text ? "" : event.text;
+      if (event.type === "translation" || event.type === "done") {
+        const target = source === pair.mine.code ? pair.theirs.code : pair.mine.code;
+        if (event.source !== source || event.target !== target || event.text.trim() === text ||
+          fastTranslationCheck(text, source, target)?.(event.text) ||
+          unconfirmedFastDetail(text, event.text, source, target)) return "";
+        return event.text;
+      }
       if (event.type === "error") return "";
     }
   } catch {

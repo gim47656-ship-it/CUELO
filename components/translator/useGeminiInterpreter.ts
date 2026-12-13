@@ -28,7 +28,7 @@ const hasAudio = () => typeof WebSocket === "function" && typeof AudioContext ==
 export function openGeminiCall(pair: Pair, options: () => Options, ready: () => void, ended: (reason: Failure) => void) {
   const abort = new AbortController();
   const sockets: WebSocket[] = [];
-  const playback = new Map<AudioBufferSourceNode, { index: number; end: number }>();
+  const playback = new Map<AudioBufferSourceNode, { index: number; turnId: number; end: number }>();
   const connection = `fast-gemini-${crypto.randomUUID()}`;
   const clockBase = Date.now() - performance.now();
   let context: AudioContext | undefined;
@@ -39,18 +39,23 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
   let started = false;
   let playbackEnd = 0;
   let nextTurnId = 0;
-  const recentOutput = ["", ""];
-  const playbackUntil = [-Infinity, -Infinity];
+  const echoes = new Map<number, { index: number; start: number; end: number; text: string }>();
+  const echoText = (text: string) => text.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 
-  const cancel = (index?: number) => {
+  const cancel = (index?: number, turnId?: number) => {
     playbackEnd = 0;
     for (const [node, entry] of playback) {
-      if (index !== undefined && entry.index !== index) {
+      if ((index !== undefined && entry.index !== index) || (turnId !== undefined && entry.turnId !== turnId)) {
         playbackEnd = Math.max(playbackEnd, entry.end);
         continue;
       }
-      // Keep the echo tail of the sound already played, not the canceled queue.
-      if (context) playbackUntil[entry.index] = Math.min(playbackUntil[entry.index], context.currentTime);
+      // A rejected turn may have been queued behind another from the same side.
+      // Shorten only its own echo tail, and never count audio that did not start.
+      const echo = echoes.get(entry.turnId);
+      if (echo && context) {
+        if (echo.start > context.currentTime) echoes.delete(entry.turnId);
+        else echo.end = Math.min(echo.end, context.currentTime);
+      }
       playback.delete(node);
       node.onended = null;
       node.stop();
@@ -58,8 +63,8 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     }
   };
 
-  const play = (pcm: Int16Array, index: number) => {
-    if (!options().playVoice || context?.state !== "running") return;
+  const play = (pcm: Int16Array, index: number, turnId: number, output: string) => {
+    if (closed || !options().playVoice || context?.state !== "running") return;
     const buffer = context.createBuffer(1, pcm.length, GEMINI_OUTPUT_RATE);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = pcm[i] / 32_768;
@@ -70,30 +75,41 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     node.onended = () => { playback.delete(node); node.disconnect(); };
     const start = Math.max(playbackEnd, context.currentTime);
     playbackEnd = start + buffer.duration;
-    playbackUntil[index] = playbackEnd;
-    playback.set(node, { index, end: playbackEnd });
+    const echo = echoes.get(turnId);
+    if (echo) echo.end = playbackEnd;
+    else {
+      for (const [id, previous] of echoes) if (previous.end + 0.25 <= context.currentTime) echoes.delete(id);
+      echoes.set(turnId, { index, start, end: playbackEnd, text: echoText(output) });
+    }
+    playback.set(node, { index, turnId, end: playbackEnd });
     node.start(start);
   };
 
   const directions: GeminiDirection[] = (["them", "me"] as const).map((side, index) => new GeminiDirection(
     geminiLanguage((side === "me" ? pair.mine : pair.theirs).code),
+    (side === "me" ? pair.theirs : pair.mine).code,
     () => ++nextTurnId,
     (turn) => {
-      if (options().playVoice && turn.output) recentOutput[index] = turn.output.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+      const echo = echoes.get(turn.id);
+      if (echo && turn.output) echo.text = echoText(turn.output);
       // Turns also publish from the direction's idle timer; a throwing consumer there must end the call.
       try { options().onTurn(turn, side, connection, clockBase, pair); } catch (error) {
         if (closed) throw error;
         fail("upstream");
       }
     },
-    (pcm) => play(pcm, index),
+    (pcm, id, output) => {
+      // Idle finalization can release buffered audio outside the socket handler.
+      try { play(pcm, index, id, output); } catch { fail("upstream"); }
+    },
     () => directions[1 - index].seal(),
+    (id) => cancel(index, id),
   ));
 
   // Output is not proof of a direction: Translate can emit same-language audio and text
   // despite echoTargetLanguage:false. Only deliver the stream opposite the recognized source.
   const targets = [geminiLanguage(pair.mine.code), geminiLanguage(pair.theirs.code)];
-  const pending: { content: GeminiContent; at: number; priorOnset?: number }[][] = [[], []];
+  const pending: { content: GeminiContent; at: number; voice: boolean; priorOnset?: number }[][] = [[], []];
   let onset: number | undefined;
   let lastSpeech: number | undefined;
   let chosen: number | undefined;
@@ -113,8 +129,8 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
   const flush = (index: number, voice = options().playVoice, outputOnly = false) => {
     const entries = pending[index];
     pending[index] = [];
-    for (const { content, at, priorOnset } of entries) {
-      deliver(index, outputOnly ? { ...content, inputTranscription: undefined } : content, at, voice,
+    for (const { content, at, priorOnset, voice: audible } of entries) {
+      deliver(index, outputOnly ? { ...content, inputTranscription: undefined } : content, at, voice && audible,
         outputOnly ? undefined : priorOnset);
     }
   };
@@ -122,12 +138,12 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     try {
       if (chosen === undefined && prior !== undefined) {
         flush(prior, voice);
-        directions[prior].seal();
+        directions[prior].seal("idle");
       }
     } finally { clearPending(); }
   };
   const hold = (index: number, content: GeminiContent, at: number) => {
-    pending[index].push({ content, at, priorOnset: index === prior ? priorOnset : undefined });
+    pending[index].push({ content, at, voice: options().playVoice, priorOnset: index === prior ? priorOnset : undefined });
     if (pending[index].length > MAX_PENDING_MESSAGES) pending[index].shift();
     pendingTimer ??= setTimeout(() => {
       try { settlePending(options().playVoice); } catch { fail("upstream"); }
@@ -167,9 +183,11 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
     const source = language ? targets.indexOf(language) : -1;
     if (inferred) content = { ...content, inputTranscription: { ...transcript, languageCode: inferred } };
 
-    if (source >= 0 && text && context && context.currentTime < playbackUntil[source] + 0.25) {
-      const heard = text.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
-      if (heard.length >= 4 && recentOutput[source].includes(heard)) {
+    if (source >= 0 && text && context && echoes.size) {
+      const heard = echoText(text);
+      if (heard.length >= 4) for (const echo of echoes.values()) {
+        if (echo.index !== source || context.currentTime < echo.start ||
+          context.currentTime >= echo.end + 0.25 || !echo.text.includes(heard)) continue;
         // The hardware/browser may let part of our playback through before the subtractor locks.
         // Do not treat a recognized copy of a playing phrase as the other person speaking.
         pending[1 - source].length = 0;
@@ -307,6 +325,7 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
           } else if (reply.serverContent) {
             if (reply.serverContent.interrupted) {
               cancel(index);
+              directions[index].silence();
               pending[index].length = 0;
               if (index !== chosen && index !== prior) {
                 // ASR can identify a new speaker, but the cancellation belongs to the old response.
@@ -411,7 +430,11 @@ export function openGeminiCall(pair: Pair, options: () => Options, ready: () => 
       resetSource();
       lastSpeech = undefined;
     },
-    mute: () => cancel(),
+    mute: () => {
+      for (const entries of pending) for (const entry of entries) entry.voice = false;
+      for (const direction of directions) direction.silence();
+      cancel();
+    },
   };
 }
 
