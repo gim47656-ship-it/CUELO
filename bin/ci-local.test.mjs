@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  harnessWidth, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, harnessWidth, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -31,6 +31,14 @@ test("shards cover every core test file exactly once and reject malformed specs"
   assert.equal(parseShard(undefined), undefined);
   assert.deepEqual(shardFiles(files, undefined), files);
   for (const bad of ["0/2", "3/2", "1/0", "1-2", "a/b", "1/2/3"]) assert.throws(() => parseShard(bad), /CUELO_CI_SHARD/);
+});
+
+test("app tests keep the low-memory and small-host serial paths", () => {
+  assert.deepEqual(appTestFlags(12, 11.99), []);
+  assert.deepEqual(appTestFlags(7, 32), []);
+  assert.deepEqual(appTestFlags(8, 12), ["--parallel=2"]);
+  assert.deepEqual(appTestFlags(12, 19.99), ["--parallel=2"]);
+  assert.deepEqual(appTestFlags(12, 20), ["--parallel"]);
 });
 
 test("shared memory limits nested workers without changing extension coverage", () => {

@@ -20,12 +20,16 @@ const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
 // Local publication starts the app, extension and core suites together. On a
 // 12-core host with a running VM, their workers and tmpfs exhausted RAM. Leave
 // room for the candidate install and the desktop before enabling nested workers.
-const sharedGiB = process.env.OMP_FINALIZE_RUN_ID && process.env.GITHUB_ACTIONS !== "true"
+const availableGiB = () => process.env.OMP_FINALIZE_RUN_ID && process.env.GITHUB_ACTIONS !== "true"
   ? process.availableMemory() / 1024 ** 3 : Infinity;
-const largeRunner = availableParallelism() >= 8 && sharedGiB >= 20;
+const sharedGiB = availableGiB();
 
-// Keep app tests serial on mid-size machines. Budget one extra worker for each
-// of the two longer harness suites instead of enabling full nested parallelism.
+// Keep small hosts serial and bound app workers separately from the SDK suites.
+export function appTestFlags(cores, gib) {
+  if (cores < 8 || gib < 12) return [];
+  return [gib >= 20 ? "--parallel" : "--parallel=2"];
+}
+
 export function harnessWidth(cores, gib) {
   const half = Math.max(1, Math.floor(cores / 2));
   if (gib >= 20) return { extensions: cores >= 8 ? 4 : 1, core: half };
@@ -412,7 +416,8 @@ async function runCore(env, signal, shard) {
 async function runApp(env, signal) {
   for (const script of ["typecheck", "lint"]) await run(["bun", "run", script], root, env, signal);
   const localTimeout = process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
-  await run(["bun", "run", "test", ...(largeRunner ? ["--parallel"] : []), ...localTimeout], root, env, signal);
+  const flags = appTestFlags(availableParallelism(), Math.min(sharedGiB, availableGiB()));
+  await run(["bun", "run", "test", ...flags, ...localTimeout], root, env, signal);
 }
 
 // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
