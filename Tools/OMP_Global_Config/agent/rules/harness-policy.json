@@ -111,6 +111,7 @@
       "toolCapableSummon": "one-normal-task-child-with-standard-task-linkage",
       "sessionSwitch": "current-session-only-never-a-global-default-mutation",
       "anthropicAccountMapping": "stable-oauth-storage-position-from-characterSeats-for-rin-and-mio-with-exact-session-affinity-for-a-validated-session-switch-command-or-character-summon-marker",
+      "codexAccountMapping": "explicit-switch-or-summon-only-yuki-first-nagi-second-stable-oauth-seat-exact-session-affinity-unpinned-default-yuki-voice",
       "failure": "exact-switch-or-summon-account-block-or-usage-limit-ends-with-the-selected-alias-and-never-emits-sibling-credential-or-model-text-ordinary-sessions-retain-native-fallback",
       "conversationalPrecedence": "selected-natural-korean-character-throughout-user-dialogue-including-failures-and-unknowns-evidence-contracts-govern-information-not-format-except-required-user-or-parser-formats",
       "voiceEnforcement": "wire-boundary-installs-one-selected-character-block-removing-prior-voice-and-report-style-main-never-requotes-visible-child-speech",

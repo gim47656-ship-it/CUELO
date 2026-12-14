@@ -1059,6 +1059,214 @@
         {"file": "hikari/failed/03.webp", "tag": "failed"},
         {"file": "hikari/working/01.webp", "tag": "working"}
       ]
+    },
+    {
+      "id": "nagi",
+      "speaker": "まい",
+      "style": "ノーマル",
+      "styleId": 1431611904,
+      "modelId": "e9339137-2ae3-4d41-9394-fb757a7e61e6",
+      "modelVersion": "1.0.0",
+      "engineVersion": "1.2.0",
+      "source": "https://hub.aivis-project.com/aivm-models/e9339137-2ae3-4d41-9394-fb757a7e61e6",
+      "license": "# Aivis Common Model License (ACML) 1.0",
+      "creators": [],
+      "speedScale": 0.97,
+      "tempoDynamicsScale": 0.9,
+      "pitchScale": -0.018,
+      "clips": [
+        {
+          "file": "nagi/approval/01.wav",
+          "tag": "blocked",
+          "text": "ここから先、進めてもいい？",
+          "ko": "여기서 더 진행해도 될까?",
+          "bytes": 263952
+        },
+        {
+          "file": "nagi/01.wav",
+          "tag": "done",
+          "text": "うん、終わったよ。",
+          "ko": "응, 끝났어.",
+          "bytes": 173602
+        },
+        {
+          "file": "nagi/02.wav",
+          "tag": "done",
+          "text": "最後の一行まで、見届けたよ。",
+          "ko": "마지막 한 줄까지 지켜봤어.",
+          "bytes": 269932
+        },
+        {
+          "file": "nagi/03.wav",
+          "tag": "done",
+          "text": "これで完了。お茶、まだ温かいかな。",
+          "ko": "이걸로 끝. 차가 아직 따뜻하려나.",
+          "bytes": 328090
+        },
+        {
+          "file": "nagi/04.wav",
+          "tag": "done",
+          "text": "片付いたよ。次は何を見ようか。",
+          "ko": "정리됐어. 다음엔 뭘 볼까?",
+          "bytes": 280144
+        },
+        {
+          "file": "nagi/05.wav",
+          "tag": "done",
+          "text": "できたよ。静かな勝利だね。",
+          "ko": "다 됐어. 조용한 승리네.",
+          "bytes": 242472
+        },
+        {
+          "file": "nagi/06.wav",
+          "tag": "done",
+          "text": "おしまい。少し目を休めよう。",
+          "ko": "끝이야. 잠깐 눈 좀 쉬자.",
+          "bytes": 258062
+        },
+        {
+          "file": "nagi/working/01.wav",
+          "tag": "working",
+          "text": "順番に見てるよ。",
+          "ko": "순서대로 보고 있어.",
+          "bytes": 152746
+        },
+        {
+          "file": "nagi/working/02.wav",
+          "tag": "working",
+          "text": "もう少しだけ、確かめさせて。",
+          "ko": "조금만 더 확인할게.",
+          "bytes": 260232
+        },
+        {
+          "file": "nagi/working/03.wav",
+          "tag": "working",
+          "text": "細かいところほど、気になるんだ。",
+          "ko": "난 사소한 게 더 신경 쓰이더라.",
+          "bytes": 278804
+        },
+        {
+          "file": "nagi/approval/01.wav",
+          "tag": "approval",
+          "text": "ここから先、進めてもいい？",
+          "ko": "여기서 더 진행해도 될까?",
+          "bytes": 263952
+        },
+        {
+          "file": "nagi/approval/02.wav",
+          "tag": "approval",
+          "text": "ここで待つね。確認、お願い。",
+          "ko": "여기서 기다릴게. 확인 부탁해.",
+          "bytes": 298724
+        },
+        {
+          "file": "nagi/approval/03.wav",
+          "tag": "approval",
+          "text": "一度止めたよ。続けていいかな。",
+          "ko": "일단 멈췄어. 계속해도 될까?",
+          "bytes": 270218
+        },
+        {
+          "file": "nagi/failed/01.wav",
+          "tag": "failed",
+          "text": "うまくいかなかった。どこでずれたかな。",
+          "ko": "뜻대로 안 됐어. 어디서 어긋났을까?",
+          "bytes": 330902
+        },
+        {
+          "file": "nagi/failed/02.wav",
+          "tag": "failed",
+          "text": "途中で止まったよ。原因を見てみよう。",
+          "ko": "중간에 멈췄어. 원인을 살펴보자.",
+          "bytes": 280910
+        },
+        {
+          "file": "nagi/failed/03.wav",
+          "tag": "failed",
+          "text": "失敗だね。手がかりを探そう。",
+          "ko": "실패했네. 단서를 찾아보자.",
+          "bytes": 255886
+        },
+        {
+          "file": "nagi/choice/01.wav",
+          "tag": "choice",
+          "text": "どれにする？ゆっくりでいいよ。",
+          "ko": "뭘로 할래? 천천히 골라도 돼.",
+          "bytes": 239506
+        },
+        {
+          "file": "nagi/choice/02.wav",
+          "tag": "choice",
+          "text": "ここは、君に選んでほしいな。",
+          "ko": "여긴 네가 골라 줬으면 해.",
+          "bytes": 238180
+        },
+        {
+          "file": "nagi/choice/03.wav",
+          "tag": "choice",
+          "text": "分かれ道だね。どっちに行こうか。",
+          "ko": "갈림길이네. 어느 쪽으로 갈까?",
+          "bytes": 264606
+        }
+      ],
+      "stickers": [
+        {
+          "file": "nagi/approval/02.webp",
+          "tag": "blocked"
+        },
+        {
+          "file": "nagi/done/01.webp",
+          "tag": "done"
+        },
+        {
+          "file": "nagi/done/02.webp",
+          "tag": "done"
+        },
+        {
+          "file": "nagi/done/03.webp",
+          "tag": "done"
+        },
+        {
+          "file": "nagi/approval/01.webp",
+          "tag": "approval"
+        },
+        {
+          "file": "nagi/approval/02.webp",
+          "tag": "approval"
+        },
+        {
+          "file": "nagi/approval/03.webp",
+          "tag": "approval"
+        },
+        {
+          "file": "nagi/choice/01.webp",
+          "tag": "choice"
+        },
+        {
+          "file": "nagi/choice/02.webp",
+          "tag": "choice"
+        },
+        {
+          "file": "nagi/choice/03.webp",
+          "tag": "choice"
+        },
+        {
+          "file": "nagi/failed/01.webp",
+          "tag": "failed"
+        },
+        {
+          "file": "nagi/failed/02.webp",
+          "tag": "failed"
+        },
+        {
+          "file": "nagi/failed/03.webp",
+          "tag": "failed"
+        },
+        {
+          "file": "nagi/working/01.webp",
+          "tag": "working"
+        }
+      ]
     }
   ]
 }

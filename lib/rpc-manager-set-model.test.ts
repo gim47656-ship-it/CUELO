@@ -182,6 +182,7 @@ test("set_model passes the role through when one is given", async () => {
 // 거절 여부로 한다 — 오류 문구나 mock 호출 기록을 고정하지 않는다.
 interface AccountWrapperOptions {
   accounts: Account[];
+  exactLabel?: string;
   pinAccepted?: boolean;
   restorePinAccepted?: boolean;
   pinTakesEffect?: boolean;
@@ -196,6 +197,7 @@ interface AccountWrapperOptions {
 
 function createAccountWrapper(modelRegistry: DeepPartial<AgentSessionLike["modelRegistry"]>, {
   accounts,
+  exactLabel,
   pinAccepted = true,
   restorePinAccepted,
   pinTakesEffect = true,
@@ -232,16 +234,21 @@ function createAccountWrapper(modelRegistry: DeepPartial<AgentSessionLike["model
           },
         },
         sessions: {
-          pin(_provider: string, _sessionId: string, credentialId: number) {
+          exactLabel: () => exactLabel,
+          pin(_provider: string, _sessionId: string, credentialId: number, options?: { exactLabel?: string }) {
             pinCalls.push(credentialId);
             // 첫 pin은 요청한 자리, 그 뒤(복원)는 별도 정책으로 본다.
             const accepted = pinCalls.length === 1 ? pinAccepted : (restorePinAccepted ?? pinAccepted);
             if (!accepted) return false;
-            if (pinTakesEffect) activeCredentialId = credentialId;
+            if (pinTakesEffect) {
+              activeCredentialId = credentialId;
+              exactLabel = options?.exactLabel;
+            }
             if (failListingAfterPin && pinCalls.length === 1) failNextListing = true;
             return true;
           },
           release() {
+            if (exactLabel) return false;
             activeCredentialId = undefined;
             return true;
           },
@@ -267,6 +274,7 @@ function createAccountWrapper(modelRegistry: DeepPartial<AgentSessionLike["model
     inner,
     thinkingCalls,
     activeAccount: () => activeCredentialId,
+    label: () => exactLabel,
   };
 }
 
@@ -276,6 +284,37 @@ const ANTHROPIC_ACCOUNTS: Account[] = [
 ];
 const OPUS: Model = { provider: "anthropic", id: "claude-opus-5" };
 const DEEPSEEK: Model = { provider: "hive", id: "deepseek-v4.1-flash" };
+const ASTRA: Model = { provider: "openai-codex", id: "gpt-6.3-astra" };
+
+test("explicit Codex switches pin both the seat and exact alias, ordinary model selection does not", async () => {
+  const { registry } = createRegistry({ models: [ASTRA] });
+  const { wrapper, activeAccount, label } = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
+  const command = { type: "set_model", provider: ASTRA.provider, modelId: ASTRA.id };
+  await wrapper.send(command);
+  assert.equal(label(), undefined);
+  for (const [oauthPosition, id, alias] of [[0, 7, "YUKI(유키)"], [1, 9, "NAGI(나기)"]] as const) {
+    await wrapper.send({ ...command, oauthPosition });
+    assert.deepEqual([activeAccount(), label()], [id, alias]);
+  }
+});
+
+test("an unavailable Codex seat cannot use its sibling or soften a previous exact pin", async () => {
+  const { registry } = createRegistry({ models: [ASTRA] });
+  const { wrapper, activeAccount, label } = createAccountWrapper(registry, {
+    accounts: [{ credentialId: 9, position: 1, active: true }], exactLabel: "NAGI(나기)", model: ASTRA,
+  });
+  await assert.rejects(wrapper.send({ type: "set_model", provider: ASTRA.provider, modelId: ASTRA.id, oauthPosition: 0 }));
+  assert.deepEqual([activeAccount(), label()], [9, "NAGI(나기)"]);
+});
+
+test("a failed Codex preset restores an unpinned session", async () => {
+  const { registry } = createRegistry({ models: [ASTRA] });
+  const { wrapper, activeAccount, label, inner } = createAccountWrapper(registry, {
+    accounts: [{ credentialId: 9, position: 1, active: false }], model: DEEPSEEK, failThinkingLevel: "auto",
+  });
+  await assert.rejects(wrapper.send({ type: "set_model", provider: ASTRA.provider, modelId: ASTRA.id, oauthPosition: 1, thinkingLevel: "auto" }));
+  assert.deepEqual([activeAccount(), label(), inner.model], [undefined, undefined, DEEPSEEK]);
+});
 
 test("set_model pins the stored account named by its position", async () => {
   const { registry } = createRegistry({ models: [OPUS] });

@@ -101,9 +101,21 @@ test("조회 중 세션이 다른 provider로 갈아타면 옛 목록을 쓰지 
   assert.equal(await resolve(session), null);
 });
 
+test("Codex uses the active seat even when the other account is unavailable", async () => {
+  const provider = "openai-codex";
+  for (const [position, expected] of [[0, "YUKI(유키)"], [1, "NAGI(나기)"], [2, null]] as const) {
+    assert.equal(await resolve({
+      model: { provider, id: "gpt-6.3-astra" },
+      async listCurrentProviderOAuthAccounts() {
+        return { provider, accounts: [{ position, credentialId: 11, active: true }] };
+      },
+    }), expected);
+  }
+});
+
 test("계정이 하나뿐인 provider는 예약 얼굴, 모르는 provider는 없음", async () => {
   const plain = (provider: string, id?: string) => ({ model: { provider, id }, listCurrentProviderOAuthAccounts: async () => undefined });
-  assert.equal(await resolve(plain("openai-codex")), "YUKI(유키)");
+  assert.equal(await resolve(plain("openai-codex")), null);
   assert.equal(await resolve(plain("hive")), "ISANA(이사나)");
   assert.equal(await resolve(plain("hive", "deepseek-ai/deepseek-v4.1-flash-1017")), "ISANA(이사나)");
   assert.equal(await resolve(plain("hive", "zai-org/glm-5.3-flash")), "MITSU(미츠)");

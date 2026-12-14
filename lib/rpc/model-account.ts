@@ -1,3 +1,4 @@
+import { CHARACTER_ROSTER } from "../hanse-resource-client";
 import { AgentSessionLike, SessionOAuthAccountList } from "../omp-types";
 
 type ProviderOAuthAccount = SessionOAuthAccountList["accounts"][number];
@@ -30,6 +31,7 @@ async function readProviderAccounts(
 export interface ProviderAccountSnapshot {
   provider: string;
   credentialId: number | undefined;
+  exactLabel?: string;
 }
 
 /** 스냅샷 조회 결과. 조회 실패를 "되돌릴 것 없음"으로 뭉개지 않는다. */
@@ -43,7 +45,14 @@ export async function snapshotProviderAccount(
 ): Promise<ProviderAccountSnapshotResult> {
   const listing = await readProviderAccounts(session, provider);
   if (!listing.ok) return { ok: false, reason: listing.reason };
-  return { ok: true, snapshot: { provider, credentialId: listing.accounts.find((account) => account.active)?.credentialId } };
+  const credentialId = listing.accounts.find((account) => account.active)?.credentialId;
+  const exactLabel = provider === "openai-codex"
+    ? session.modelRegistry.authStorage?.sessions?.exactLabel?.(provider, session.sessionId)
+    : undefined;
+  if (exactLabel && credentialId === undefined) {
+    return { ok: false, reason: "고정된 Codex 계정을 확인할 수 없습니다." };
+  }
+  return { ok: true, snapshot: { provider, credentialId, ...(exactLabel ? { exactLabel } : {}) } };
 }
 
 /** 스냅샷 상태로 되돌린다. 이전 선호가 없었으면 pin을 풀어 다음 요청이 다시 고르게 한다. */
@@ -56,7 +65,15 @@ export async function restoreProviderAccount(
   if (!authStorage) return false;
   try {
     if (snapshot.credentialId !== undefined) {
-      return authStorage.sessions?.pin(snapshot.provider, session.sessionId, snapshot.credentialId) ?? false;
+      return authStorage.sessions?.pin(snapshot.provider, session.sessionId, snapshot.credentialId,
+        snapshot.exactLabel ? { exactLabel: snapshot.exactLabel } : undefined) ?? false;
+    }
+    // release는 고정 계정을 보호한다. 이전에 pin이 없던 세션은 방금 고정한 계정을 일반 선호로 되돌린 뒤 푼다.
+    if (snapshot.provider === "openai-codex") {
+      const current = authStorage.oauth.accounts(snapshot.provider, session.sessionId).find((account) => account.active);
+      if (!current) return !authStorage.sessions.exactLabel?.(snapshot.provider, session.sessionId);
+      if (authStorage.sessions.exactLabel?.(snapshot.provider, session.sessionId)
+        && !authStorage.sessions.pin(snapshot.provider, session.sessionId, current.credentialId)) return false;
     }
     return authStorage.sessions?.release(snapshot.provider, session.sessionId) ?? false;
   } catch {
@@ -70,8 +87,7 @@ export async function restoreProviderAccount(
  * durable credential id를 받으므로 화면이 읽는 것과 같은 목록에서 자리를 해석한다. 그 자리가
  * 없거나 설정되지 않으면 실패로 끝내고 다른 계정으로 대체하지 않는다.
  *
- * 이 확인이 보증하는 것은 **세션에 설정된 선호**뿐이다. 코어의 정상 재시도·사용량 한도
- * 폴백은 선호를 쓸 수 없을 때 다른 계정으로 넘어갈 수 있고, 그 정책은 여기서 바꾸지 않는다.
+ * Codex 캐릭터는 코어가 재시도할 때도 다른 계정으로 넘어가지 않도록 별칭까지 고정한다.
  */
 export async function pinProviderAccount(
   session: AgentSessionLike,
@@ -87,15 +103,23 @@ export async function pinProviderAccount(
   const listing = await readProviderAccounts(session, provider);
   if (!listing.ok) return { ok: false, reason: listing.reason };
   if (listing.accounts.length === 0) return { ok: false, reason: "저장된 OAuth 계정이 없습니다." };
-  const account = listing.accounts.find(
-    (candidate, index) => (Number.isInteger(candidate.position) ? candidate.position : index) === oauthPosition,
-  );
+  const sessions = session.modelRegistry.authStorage.sessions;
+  const exactLabel = provider === "openai-codex"
+    ? CHARACTER_ROSTER.find((entry) => entry.provider === provider && entry.oauthPosition === oauthPosition)?.alias
+    : undefined;
+  if (provider === "openai-codex" && (!exactLabel || typeof sessions.exactLabel !== "function")) {
+    return { ok: false, reason: `Codex OAuth 저장 위치 ${oauthPosition}에 캐릭터를 고정할 수 없습니다.` };
+  }
+  const matchesSeat = (candidate: ProviderOAuthAccount, index: number) =>
+    (exactLabel || Number.isInteger(candidate.position) ? candidate.position : index) === oauthPosition;
+  const account = listing.accounts.find(matchesSeat);
   if (!account) {
     return { ok: false, reason: `${provider} OAuth 저장 위치 ${oauthPosition}의 계정이 없습니다.` };
   }
   let pinned = false;
   try {
-    pinned = session.modelRegistry.authStorage.sessions.pin(provider, session.sessionId, account.credentialId);
+    pinned = sessions.pin(provider, session.sessionId, account.credentialId, exactLabel ? { exactLabel } : undefined)
+      && (!exactLabel || sessions.exactLabel(provider, session.sessionId) === exactLabel);
   } catch {
     pinned = false;
   }
@@ -106,12 +130,8 @@ export async function pinProviderAccount(
     };
   }
   const applied = await readProviderAccounts(session, provider);
-  const appliedAccount = applied.ok
-    ? applied.accounts.find(
-        (candidate, index) => (Number.isInteger(candidate.position) ? candidate.position : index) === oauthPosition,
-      )
-    : undefined;
-  if (appliedAccount?.active !== true) {
+  const appliedAccount = applied.ok ? applied.accounts.find(matchesSeat) : undefined;
+  if (appliedAccount?.active !== true || appliedAccount.credentialId !== account.credentialId) {
     return {
       ok: false,
       reason: `${provider} OAuth 저장 위치 ${oauthPosition}이 이 세션의 선호 계정으로 설정되지 않았습니다.`,

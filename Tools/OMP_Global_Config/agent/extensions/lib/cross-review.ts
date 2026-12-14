@@ -116,6 +116,23 @@ export function continuedLanes(previous: readonly { family: string }[]): Lane[] 
   return previous.map((reviewer) => reviewer.family).filter((family): family is Lane => family === "openai" || family === "anthropic");
 }
 
+/**
+ * 2026-12-15 사용자 결정(「지금 gpt 한도거의없어서 그런건수정해줘야할듯한데」, 「한도에 걸린 쪽은 건너뛰고, 남은 검토자 한 명이 통과하면 통과로 처리」):
+ * 재시도는 모든 호출이 공급자 한도로만 실패한 자리를 건너뛴다(한 배치라도 답한 자리는 남는다). 남는 자리가 없으면 다른 계열 자리가 대신 본다.
+ */
+export function limitRetryLanes(families: readonly Lane[], failed: {
+  reviewers: readonly { family: string; status: string; providerLimit?: true }[];
+  parts?: readonly { family: string; status: string }[];
+}): Lane[] {
+  const limited = new Set(failed.reviewers.filter((reviewer) => reviewer.status === "error" && reviewer.providerLimit
+    && !(failed.parts ?? []).some((part) => part.family === reviewer.family && part.status === "ok")).map((reviewer) => reviewer.family));
+  if (limited.size === 0) return [...families];
+  const kept = families.filter((lane) => !limited.has(lane));
+  if (kept.length > 0) return kept;
+  const other = (["anthropic", "openai"] as const).filter((lane) => !limited.has(lane));
+  return other.length > 0 ? [...other] : [...families];
+}
+
 // ── 파일 분류와 marker ───────────────────────────────────────────────────────
 
 const DOC_FILE = /\.(?:md|txt)$/i;
@@ -3038,6 +3055,8 @@ type CheckedRecord = CrossReviewRecord & {
   acceptanceRuns?: AcceptanceRun[];
   checkOutcomes?: CheckOutcome[];
   attempt?: RetryAttempt;
+  /** 공급자 한도로만 실패해 건너뛴 자리. 다른 자리가 모두 답했을 때만 통과로 남는다(2026-12-15). */
+  limitSkipped?: Lane[];
   retryOf?: string;
   planFingerprint?: string;
   materialPlan?: string;
@@ -4532,7 +4551,7 @@ function describeNext(state: NextState): string {
       : "This decision is Main's: the user's standing limit waiver covers only the rate or usage limit."}`;
   }
   if (!state.passable && state.limitFailures.length > 0) {
-    return `${state.limitFailures.join("; ")}. This attempt cannot pass. Under ${LIMIT_WAIVER_DECISION}: ${state.maker
+    return `${state.limitFailures.join("; ")}. This attempt cannot pass yet. Retry with previousReviewId: the retry skips a reviewer whose every call hit the limit and, when no other required reviewer is left, the other family reviews instead; when every family is limited it waits for the provider deadline (2026-12-15). Under ${LIMIT_WAIVER_DECISION}: ${state.maker
       ? "report this reviewId and the raw errors to Main; Main may commit with a crossReviewWaiver stating the reason."
       : "fix the cause and retry, or commit with a crossReviewWaiver stating the reason (recorded for these files)."}`;
   }
@@ -5853,6 +5872,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const settledBlobs = await currentBlobs(deps.exec, git, root, reviewedFiles.map((file) => file.path));
   const moved = reviewedFiles.filter((file) => settledBlobs.get(file.path) !== file.blob).map((file) => file.path);
   if (moved.length > 0) throw new CrossReviewRefusal(`${moved.join(", ")} changed while the review input was being prepared; run the review again once the files are stable.`);
+  const lanesBeforeLimit = families;
+  if (retry) families = limitRetryLanes(families, failed!);
+  const droppedOnRetry = lanesBeforeLimit.filter((lane) => !families.includes(lane));
   const { configs: prepared, roundEffort } = carryContext ?? await prepare(families);
   const stamp = reviewerStamp(families, prepared);
   const currentCarryScope = contextForCarry(stamp, references, inputEntries, checks, carryRequest);
@@ -6110,7 +6132,12 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     ...(result.baseline ? { baseline: { revision: result.baseline.revision, command: result.baseline.command, exitCode: result.baseline.exitCode, outputBytes: result.baseline.outputBytes, truncated: result.baseline.truncated } } : {}),
     ...(result.platform ? { platform: result.platform } : {}) }));
   const partsResult = settled.flatMap(({ results }) => results);
-  const passable = !signal.aborted && partsResult.every(({ meta }) => meta.status === "ok");
+  // A lane whose every call hit a provider limit is skipped when every other lane answered completely (2026-12-15).
+  const limitSkipped = signal.aborted ? [] : settled.flatMap(({ outcome, results }) =>
+    results.every((item) => item.error !== undefined && item.limit) ? [outcome.family] : []);
+  const answered = settled.filter(({ results }) => results.every(({ meta }) => meta.status === "ok"));
+  const passable = !signal.aborted && answered.length > 0
+    && settled.every((run) => answered.includes(run) || limitSkipped.includes(run.outcome.family));
   const recordedParts: RecordedPart[] = partsResult.map(({ meta, text }) => {
     if (passable || !fingerprint || meta.status !== "ok") return meta;
     writeFileSync(partFile(snapshotDir, meta.family, meta.batch - 1), text, { mode: 0o600 });
@@ -6125,6 +6152,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     ...(carryScope ? { carryScope, carryRequest, carryCwd } : {}),
     ...(passable && inheritChains.length ? { ...(carrying ? { carriedFrom: carryCandidate!.reviewId } : {}), carriedBindings, carriedResolutions: [...carriedResolutions.values()] } : {}),
     ...(verifyFixes ? { verifyFixes: { submissions: submittedFixes }, verdicts } : {}),
+    ...(passable && (droppedOnRetry.length || limitSkipped.length) ? { limitSkipped: [...new Set([...droppedOnRetry, ...limitSkipped])].sort() } : {}),
     ...(!verifyFixes && verdicts.length && !probeRound ? { verdicts } : {}),
     ...(submittedFixes.length ? { submittedResolutions: submittedFixes } : {}),
     authors, ...(deps.mainModel && authors.some((author) => author.trim().toLowerCase() === "main") ? { mainModel: deps.mainModel } : {}),

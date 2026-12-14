@@ -29,17 +29,19 @@ function render(props: Partial<ComponentProps<typeof ResourcePanel>> = {}) {
   })));
 }
 
-test("캐릭터가 기본 선택되고 다섯 얼굴과 호출 안내가 보인다", () => {
+test("캐릭터가 기본 선택되고 여섯 얼굴과 호출 안내가 보인다", () => {
   const html = render();
   assert.match(html, /class="[^"]*resource-panel/);
   assert.match(html, /role="tablist"/);
   assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>캐릭터</);
   assert.match(html, /role="tab"[^>]*tabindex="-1"[^>]*>계정 한도</);
   assert.match(html, /role="tab"[^>]*tabindex="-1"[^>]*>모델 통계</);
-  for (const alias of ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)"]) {
+  for (const alias of ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)", "NAGI(나기)"]) {
     assert.match(html, new RegExp(alias.replace(/[()]/g, "\\$&")));
   }
-  assert.equal(html.match(/class="account-avatar"/g)?.length, 5);
+  assert.equal(html.match(/class="account-avatar"/g)?.length, 6);
+  assert.match(html, /나기 불러와/);
+  assert.match(html, /나기로 교체해/);
   assert.match(html, /호출·불러·소환/);
   assert.match(html, /SubAgent로 이 대화에 부릅니다/);
   assert.match(html, /미오 불러와/);
@@ -59,7 +61,17 @@ test("연결 해제로 사용량 행이 없어져도 미연결 캐릭터 상태�
   assert.match(mitsu, /is-unavailable/);
   assert.match(mitsu, /aria-describedby="character-roster-2-status"/);
   assert.match(mitsu, /연결 안 됨/);
-  assert.equal(html.match(/is-unavailable/g)?.length, 2);
+  assert.match(html, /aria-describedby="character-roster-5-status"/);
+  assert.doesNotMatch(html, /aria-describedby="character-roster-3-status"/);
+  assert.equal(html.match(/is-unavailable/g)?.length, 3);
+});
+
+test("Codex 연결 상태는 같은 모델의 다른 계정을 따르지 않는다", () => {
+  const html = renderToStaticMarkup(createElement(CharacterRosterView, {
+    reports: [{ provider: "openai-codex", credentialId: 8, oauthPosition: 1, disabled: false }],
+  }));
+  assert.match(html, /aria-describedby="character-roster-3-status"/);
+  assert.doesNotMatch(html, /aria-describedby="character-roster-5-status"/);
 });
 
 test("패널은 자체 레이어를 만들지 않고 셸의 배치와 닫기 동작을 따른다", () => {

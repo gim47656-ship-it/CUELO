@@ -208,6 +208,28 @@ test("unselected Anthropic defaults to its roster seat but live B still wins", a
   }
 });
 
+test("Codex live seat 1 follows its office alias without changing seat 0", async () => {
+  const route = stubSessionAccount();
+  const provider = "openai-codex";
+  try {
+    syncAccountFaces([...REPORTS, { provider, credentialId: 12, oauthPosition: 1 }]);
+    assert.equal(resolveAccountFace("codex-live", provider, undefined)?.alias, "YUKI(유키)");
+    route.answer({ state: "resolved", provider, credentialId: 12 });
+    assert.equal((await resolveLiveAccountFace("codex-live", provider, undefined))?.alias, "NAGI(나기)");
+    applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{
+      seat: "NAGI(나기)", id: "second", alias: "SECOND(두번째)", names: ["second"],
+      faceUrl: "/api/office-characters/second/face.webp",
+      voice: { temperament: "fixture", expression: "fixture" },
+      manifest: { characters: [] },
+    }] });
+    assert.equal(resolveAccountFace("codex-live", provider, undefined)?.alias, "SECOND(두번째)");
+    assert.equal(resolveAccountFace("codex-live", provider, 8)?.alias, "YUKI(유키)");
+  } finally {
+    applyOfficeCharacters({ mode: "default", rosterAvailable: false, seats: [] });
+    route.restore();
+  }
+});
+
 test("known Anthropic credentials missing from usage never become the default character", async () => {
   const route = stubSessionAccount();
   try {

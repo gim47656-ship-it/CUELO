@@ -33,7 +33,7 @@ function requireCueSet(manifest: CueManifest, alias: string, tag: CueTag): CueSe
 
 
 const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const voiced = { "YUKI(유키)": "yuki", "ISANA(이사나)": "isana", "MIO(미오)": "mio", "RIN(린)": "rin", "MITSU(미츠)": "mitsu", "HIKARI(히카리)": "hikari" };
+const voiced = { "YUKI(유키)": "yuki", "ISANA(이사나)": "isana", "MIO(미오)": "mio", "RIN(린)": "rin", "MITSU(미츠)": "mitsu", "HIKARI(히카리)": "hikari", "NAGI(나기)": "nagi" };
 
 /** The manifest JSON as served: every cue list is optional per character. */
 interface RawCueManifest {

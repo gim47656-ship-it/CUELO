@@ -88,14 +88,14 @@ function presetFor(alias: string) {
 test("Main 프리셋 후보는 호출 가능한 캐릭터 전부이고 계정 자리를 보존한다", () => {
   assert.deepEqual(
     MAIN_PRESETS.map((entry) => entry.alias),
-    ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)"],
+    ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)", "NAGI(나기)"],
   );
   // 계정이 여럿인 provider는 자리 번호까지 남아야 화면이 계정을 구분할 수 있다.
   assert.deepEqual(
     MAIN_PRESETS.filter((entry) => entry.provider === "anthropic").map((entry) => entry.oauthPosition),
     [0, 1],
   );
-  assert.deepEqual(MAIN_PRESETS.map((entry) => entry.switchExample), ["유키로 교체해", "이사나로 교체해", "린으로 교체해", "미오로 교체해", "미츠로 교체해"]);
+  assert.deepEqual(MAIN_PRESETS.map((entry) => entry.switchExample), ["유키로 교체해", "이사나로 교체해", "린으로 교체해", "미오로 교체해", "미츠로 교체해", "나기로 교체해"]);
   for (const entry of MAIN_PRESETS) {
     assert.equal(aliasForSeed(entry.seed), entry.alias);
     assert.equal(avatarSrcForSeed(entry.seed), `/avatars/${entry.alias.split("(")[0].toLowerCase()}.webp`);
@@ -106,7 +106,10 @@ test("프리셋 선택 값은 자리의 모델·계정을 그대로 옮긴다", 
   const yuki = presetFor("YUKI(유키)");
   const mio = presetFor("MIO(미오)");
   assert.deepEqual(mainPresetSelection(yuki), {
-    alias: "YUKI(유키)", provider: "openai-codex", modelId: "gpt-6.3-astra",
+    alias: "YUKI(유키)", provider: "openai-codex", modelId: "gpt-6.3-astra", oauthPosition: 0,
+  });
+  assert.deepEqual(mainPresetSelection(presetFor("NAGI(나기)")), {
+    alias: "NAGI(나기)", provider: "openai-codex", modelId: "gpt-6.3-astra", oauthPosition: 1,
   });
   assert.deepEqual(mainPresetSelection(mio), {
     alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 1,
@@ -115,7 +118,6 @@ test("프리셋 선택 값은 자리의 모델·계정을 그대로 옮긴다", 
 
 test("account faces stay in their intended provider lanes", () => {
   const expectedReserved = [
-    ["openai-codex", "YUKI(유키)", "/avatars/yuki.webp"],
     ["hive", "ISANA(이사나)", "/avatars/isana.webp"],
   ];
   for (const [provider, alias, avatar] of expectedReserved) {
@@ -124,6 +126,7 @@ test("account faces stay in their intended provider lanes", () => {
     assert.equal(face && avatarSrcForSeed(face.seed), avatar);
   }
   assert.equal(providerAccountFace("anthropic"), null);
+  assert.equal(providerAccountFace("openai-codex"), null);
   assert.equal(providerAccountFace("opencode-go"), null);
   assert.equal(providerModelFace("localproxy", "other-model"), null);
   assert.equal(providerAccountFace("localproxy"), null);
@@ -142,7 +145,12 @@ test("account faces stay in their intended provider lanes", () => {
     { provider: "openai-codex", credentialId: 21 },
     { provider: "openai-codex", credentialId: 22 },
   ]);
-  assert.deepEqual(codex.map((account) => account.alias), ["YUKI(유키)", "YUKI(유키)"]);
+  assert.deepEqual(codex.map((account) => account.alias), ["YUKI(유키)", "NAGI(나기)"]);
+  const reversed = accountIdentities([
+    { provider: "openai-codex", credentialId: 22, oauthPosition: 1 },
+    { provider: "openai-codex", credentialId: 21, oauthPosition: 0, accountRole: "auth-error" },
+  ]);
+  assert.deepEqual(reversed.map(({ seed, alias }) => [seed, alias]), [[5, "NAGI(나기)"], [3, "YUKI(유키)"]]);
 });
 
 test("Anthropic accounts take their faces in account order, not by local credential id", () => {
@@ -510,8 +518,8 @@ test("office mode replaces only the openai-codex seat, and default mode renders 
     // The openai-codex seat (slot 3) shows the roster character; every face, name and card elsewhere is untouched.
     assert.equal(aliasForSeed(3), "KIRI(키리)");
     assert.equal(avatarSrcForSeed(3), "/api/office-characters/kiri/face.webp");
-    assert.deepEqual(providerAccountFace("openai-codex"), { seed: 3, alias: "KIRI(키리)" });
-    assert.equal(providerAccountFace("openai-codex"), providerAccountFace("openai-codex"), "face object is stable for useSyncExternalStore");
+    assert.equal(providerAccountFace("openai-codex"), null);
+    assert.equal(accountIdentities([{ provider: "openai-codex", oauthPosition: 1 }])[0].alias, "NAGI(나기)");
     assert.deepEqual(accountIdentities([{ provider: "openai-codex" }, { provider: "hive" }, { provider: "anthropic", oauthPosition: 0 }]).map((a) => a.alias), ["KIRI(키리)", "ISANA(이사나)", "RIN(린)"]);
     for (const seed of [0, 1, 2, 4, 5, 6]) {
       assert.deepEqual([aliasForSeed(seed), avatarSrcForSeed(seed)], before.faces[seed], `seat ${seed} stays default`);

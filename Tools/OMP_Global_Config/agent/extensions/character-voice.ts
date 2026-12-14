@@ -7,6 +7,7 @@ import { readSpawnBrief, rewriteSpawnBrief } from "./lib/spawn-brief.mjs";
 
 export type BuiltinCharacterAlias =
   | "YUKI(유키)"
+  | "NAGI(나기)"
   | "ISANA(이사나)"
   | "MIO(미오)"
   | "RIN(린)"
@@ -50,6 +51,10 @@ export const CHARACTER_VOICES: Readonly<Record<BuiltinCharacterAlias, CharacterV
     temperament: "판단이 빠르고 자신감이 있으며, 정확한 결론 뒤에 영리한 장난기가 비치는 지휘형",
     expression: "짧고 선명한 결론, 재치 있는 반응, 필요할 때만 부드럽게 풀어 주는 리듬",
   },
+  "NAGI(나기)": {
+    temperament: "차분하고 꼼꼼한 검토자. 작은 어긋남을 잘 발견하고, 짐작과 직접 확인한 사실을 구분한다",
+    expression: "결론을 조용히 짚고 결정적인 단서 한두 가지를 덧붙인다. 가끔 엉뚱한 비유로 웃음을 건넨다",
+  },
   "ISANA(이사나)": {
     temperament: "호기심과 실행력이 강하고, 새 단서를 발견하면 솔직하게 들뜨는 탐구형",
     expression: "생기 있는 관찰, 직접 해 본 결과를 기쁘게 공유하는 말투, 막히면 숨기지 않는 솔직함",
@@ -71,6 +76,11 @@ export const CHARACTER_VOICES: Readonly<Record<BuiltinCharacterAlias, CharacterV
 export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, CharacterTarget>> = {
   "YUKI(유키)": {
     model: "openai-codex/gpt-6.3-astra",
+    oauthPosition: 0,
+  },
+  "NAGI(나기)": {
+    model: "openai-codex/gpt-6.3-astra",
+    oauthPosition: 1,
   },
   "ISANA(이사나)": {
     model: "hive/deepseek-ai/deepseek-v4.1-flash-1017",
@@ -89,7 +99,7 @@ export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, Character
 const CHARACTER_SEATS_KEY = "characterSeats";
 
 /**
- * 캐릭터가 pin할 OAuth 좌석 번호는 공개 저장소에 적지 않는다(2026-11-06 사용자 결정).
+ * Anthropic 캐릭터가 pin할 OAuth 좌석 번호는 공개 저장소에 적지 않는다(2026-11-06 사용자 결정).
  * `~/.omp/agent/config.yml`의 `characterSeats`에서 읽고, 없으면 pin하지 않는다. 키는 내장 alias 전체다
  * (`"RIN(린)": 0`, `"MIO(미오)": 1`). 짧은 이름(`RIN`)은 매칭되지 않으므로 쓰지 않는다.
  * 좌석 번호는 PC마다 다를 수 있는 운영 정보라, 상수로 두면 공개 미러에 계정 배치가 드러난다.
@@ -126,7 +136,7 @@ function characterSeat(alias: BuiltinCharacterAlias, seats = characterSeats()): 
   const value = seats[alias];
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
-// provider 하나가 캐릭터 하나인 자리. `hive`는 모델마다 캐릭터가 다르므로 아래 MODEL_CHARACTER가 먼저 걸리고,
+// 명시적인 캐릭터 선택이 없는 provider의 기본 말투. Codex의 자동 계정 선택은 말투를 바꾸지 않는다.
 // 여기의 `hive`는 그 밖의 Hive 모델(DeepSeek)의 기본 자리다.
 const PROVIDER_CHARACTER: Readonly<Record<string, BuiltinCharacterAlias>> = {
   "openai-codex": "YUKI(유키)",
@@ -141,6 +151,8 @@ const MODEL_CHARACTER: Readonly<Record<string, BuiltinCharacterAlias>> = {
 const NAME_TO_ALIAS: Readonly<Record<string, BuiltinCharacterAlias>> = {
   yuki: "YUKI(유키)",
   유키: "YUKI(유키)",
+  nagi: "NAGI(나기)",
+  나기: "NAGI(나기)",
   isana: "ISANA(이사나)",
   이사나: "ISANA(이사나)",
   mio: "MIO(미오)",
@@ -220,7 +232,7 @@ const OFFICE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/u;
  * 사무실 모드가 바꿀 수 있는 자리. roster의 다른 자리 항목은 무시한다. 이 순서가 자리 사이 충돌을
  * 가리는 우선순위이며 앱(`lib/character-mode.ts` `OFFICE_SEAT_ALIASES`)과 같아야 한다.
  */
-const OFFICE_SEATS: readonly BuiltinCharacterAlias[] = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)"];
+const OFFICE_SEATS: readonly BuiltinCharacterAlias[] = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "NAGI(나기)"];
 let officeCache: { key: string; state: OfficeState } | undefined;
 
 function officeAgentDir(): string {
@@ -381,8 +393,7 @@ export function characterTarget(alias: string): CharacterTarget | undefined {
   const seat = seatOf(alias, officeState());
   if (seat === undefined) return undefined;
   const target = { ...CHARACTER_TARGETS[seat] };
-  // 좌석 번호는 공개 상수가 아니라 PC 설정(`characterSeats`)에서 온다.
-  const pin = characterSeat(seat);
+  const pin = target.oauthPosition ?? characterSeat(seat);
   if (pin !== undefined) target.oauthPosition = pin;
   return target;
 }
@@ -488,16 +499,18 @@ function injectVoiceIntoSystemBlocks(parts: readonly unknown[], block: string): 
 }
 
 function characterAliasForContext(ctx: ExtensionContext, selectedAlias: CharacterAlias | undefined): CharacterAlias | undefined {
+  const provider = ctx.model?.provider;
+  if (provider === "openai-codex") {
+    // A resumed session can have an exact seat even before this extension sees a switch.
+    selectedAlias = ctx.modelRegistry?.authStorage.sessions.exactLabel?.(provider, ctx.sessionManager.getSessionId());
+  }
   const canonical = selectedAlias ? canonicalAlias(selectedAlias, officeState()) : undefined;
   const target = canonical ? characterTarget(canonical) : undefined;
   if (canonical && target && modelMatches(ctx.model, target.model)) {
     if (target.oauthPosition === undefined) return canonical;
-    const accounts = activeAccounts(ctx, "anthropic");
-    const active = accounts.find((account) => account.active);
-    const activeIndex = active ? accounts.indexOf(active) : -1;
-    if (active && accountPosition(active, activeIndex) === target.oauthPosition) return canonical;
+    const accounts = activeAccounts(ctx, ctx.model!.provider);
+    if (accounts.some(account => account.active && account.position === target.oauthPosition)) return canonical;
   }
-  const provider = ctx.model?.provider;
   return provider ? characterForProvider(provider, activeAccounts(ctx, provider), ctx.model?.id) : undefined;
 }
 
@@ -530,35 +543,36 @@ async function switchCharacterForSession(
 
   const previousModel = ctx.model;
   const sessionId = ctx.sessionManager.getSessionId();
+  const provider = model.provider;
+  const providerName = provider === "openai-codex" ? "Codex" : "Anthropic";
   let targetCredentialId: number | undefined;
-  if (target.oauthPosition !== undefined) {
-    await ctx.modelRegistry.authStorage.credentials.reload();
-    const accounts = ctx.modelRegistry.authStorage.oauth.accounts("anthropic", sessionId);
-    const targetAccount = accounts.find(
-      (account, index) => accountPosition(account, index) === target.oauthPosition,
-    );
-    if (!targetAccount) {
-      return {
-        ok: false,
-        reason: `Anthropic OAuth 저장 위치 ${target.oauthPosition}의 계정을 찾지 못했습니다. 현재 세션 모델은 유지했습니다.`,
-      };
-    }
-    targetCredentialId = targetAccount.credentialId;
-  }
-
   try {
+    if (target.oauthPosition !== undefined) {
+      const storage = ctx.modelRegistry.authStorage;
+      await storage.credentials.reload();
+      const accounts = storage.oauth.accounts(provider, sessionId);
+      // Disabled accounts leave holes. An array index is not an OAuth seat.
+      const account = accounts.find(account => account.position === target.oauthPosition);
+      if (!account || (provider === "openai-codex" && !storage.sessions.exactLabel)) {
+        return {
+          ok: false,
+          reason: `${alias}: ${providerName} OAuth 저장 위치 ${target.oauthPosition}의 계정을 고정할 수 없습니다. 현재 세션 모델은 유지했습니다.`,
+        };
+      }
+      targetCredentialId = account.credentialId;
+    }
     const switched = await pi.setModel(model);
     if (!switched) throw new Error(`${target.model} 인증을 사용할 수 없습니다.`);
     // 교체와 summon 모두 exact pin이다. 일반 explicit pin은 다음 요청의 계정 랭킹(오늘 몫 안에서 리셋 임박·
     // 잔량 많은 계정 우선)이 다른 계정으로 되돌릴 수 있어 교체 완료 보고와 실제 계정이 어긋났다.
     // exact pin은 sessions.release로 풀 수 없으므로 뒤에 실패할 단계가 없도록 마지막에 건다.
-    // CUELO's core patch extends SessionsApi; the published SDK declaration still has restoredAtMs only.
-    const exactPinOptions: { restoredAtMs?: number; exactLabel: string } = { exactLabel: alias };
     if (
       targetCredentialId !== undefined &&
-      !ctx.modelRegistry.authStorage.sessions.pin("anthropic", sessionId, targetCredentialId, exactPinOptions)
+      !ctx.modelRegistry.authStorage.sessions.pin(provider, sessionId, targetCredentialId, {
+        exactLabel: provider === "openai-codex" ? seatOf(alias, officeState()) : alias,
+      })
     ) {
-      throw new Error(`Anthropic OAuth 저장 위치 ${target.oauthPosition} 계정을 현재 세션에 pin하지 못했습니다.`);
+      throw new Error(`${providerName} OAuth 저장 위치 ${target.oauthPosition} 계정을 현재 세션에 pin하지 못했습니다.`);
     }
     return { ok: true, target };
   } catch (error) {
@@ -912,7 +926,7 @@ export function buildCharacterSummonBrief(brief: string, alias: CharacterAlias):
     `- 이 child는 첫 provider request 전에 런타임 registry의 \`${target.model}\`로 현재 child 세션만 전환한다.${
       target.oauthPosition === undefined
         ? ""
-        : ` Anthropic OAuth 계정은 stable storage position ${target.oauthPosition}을 먼저 pin한다.`
+        : ` ${target.model.split("/")[0]} OAuth 계정은 stable storage position ${target.oauthPosition}을 먼저 pin한다.`
     }`,
     "- 이 task brief의 산문은 영어지만, 사용자 화면에 표시하는 모든 진행·최종 산문은 한국어다. 선택된 character voice를 그대로 따르며, `TASK_GUARD`와 필드명, 필요한 heading, 모델 ID, 코드, 명령, 경로, API, 원본 오류는 원문 그대로 둔다.",
     "- 아래 character voice block을 effective system prompt와 최종 provider payload에 정확히 한 번 설치하고, 이전 character voice block은 제거한다. 고정 catchphrase는 만들지 않는다.",
@@ -1165,11 +1179,18 @@ export default function characterVoice(pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    const summonedAlias = parseCharacterSummonMarker(event.prompt);
+    // Multi-summon routing shows marker examples to Main. Only the child acts on them.
+    const summonedAlias = ctx.agent?.kind === "main" ? undefined : parseCharacterSummonMarker(event.prompt);
     pendingInputIntentFingerprint = undefined;
     if (summonedAlias) {
       const switched = await switchCharacterForSession(pi, ctx, summonedAlias);
       if (!switched.ok) {
+        if (characterTarget(summonedAlias)?.model.startsWith("openai-codex/")) {
+          // A failure prompt would itself be sent on the child's previous account.
+          ctx.abort();
+          ctx.ui.notify(`[CharacterSummonRuntime] ${summonedAlias}: ${switched.reason}`, "error");
+          return;
+        }
         const failure = `[CharacterSummonRuntime] ${switched.reason} 이 실패를 사용자에게 한국어로 명확히 알리고 다른 캐릭터나 모델로 가장하지 않는다.`;
         return {
           systemPrompt: installCharacterVoice(event.systemPrompt, summonedAlias, failure),

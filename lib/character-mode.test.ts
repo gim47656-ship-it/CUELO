@@ -135,9 +135,10 @@ const seatEntry = (id: string, alias: string, names: string[]): RosterSeat => ({
   voice: { temperament: `${id} temperament`, expression: `${id} expression` },
 });
 
-test("four seats are read in fixed order; retired, model and unknown seats are ignored", async (t) => {
+test("five seats are read in fixed order; retired, model and unknown seats are ignored", async (t) => {
   const roster = {
     seats: {
+      "NAGI(나기)": seatEntry("altman", "ALTMAN(알트만)", ["altman", "알트만"]),
       "SHIORI(시오리)": seatEntry("cedar", "CEDAR(시더)", ["cedar", "시더"]),
       "NOVA(노바)": seatEntry("tiber", "TIBER(티버)", ["tiber"]),
       "RIN(린)": seatEntry("birch", "BIRCH(버치)", ["birch", "버치"]),
@@ -155,10 +156,11 @@ test("four seats are read in fixed order; retired, model and unknown seats are i
     ["ISANA(이사나)", "ELM(엘름)"],
     ["MIO(미오)", "ALDER(앨더)"],
     ["RIN(린)", "BIRCH(버치)"],
+    ["NAGI(나기)", "ALTMAN(알트만)"],
   ]);
   // A seat that is invalid on its own leaves only that seat default.
   const partial = agentDirWith(t, { roster: { seats: { ...roster.seats, "MIO(미오)": { ...roster.seats["MIO(미오)"], face: "kiri/missing.webp" } } } });
-  assert.deepEqual((await readOfficeSeats(partial)).map((seat) => seat.seat), ["YUKI(유키)", "ISANA(이사나)", "RIN(린)"]);
+  assert.deepEqual((await readOfficeSeats(partial)).map((seat) => seat.seat), ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "NAGI(나기)"]);
 });
 
 test("a later seat colliding with an earlier one on alias, call name or id stays default; the earlier seat wins", async (t) => {

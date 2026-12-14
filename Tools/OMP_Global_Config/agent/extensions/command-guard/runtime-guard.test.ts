@@ -625,7 +625,7 @@ describe("command guard runtime gates", () => {
   test("explicit multi-character summon requires exact markers and covers every pending alias", async () => {
     const taskBody = (marker: string) =>
       `${marker}\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.`;
-    const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]';
+    const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]';
     const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]';
 
     const unmarked = createGuardHarness();
@@ -689,7 +689,7 @@ describe("command guard runtime gates", () => {
       input: { tasks: [{ agent: "maker", task }] },
     }) as { block?: boolean; reason?: string } | undefined;
     expect(blocked).toMatchObject({ block: true });
-    expect(blocked?.reason).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]');
+    expect(blocked?.reason).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]');
   });
 
   describe("character-summon marker는 실제 사용자 summon이 있을 때만 통과한다", () => {
@@ -908,7 +908,7 @@ describe("command guard runtime gates", () => {
       toolCallId: "task-yuki-failed",
       input: {
         agent: "maker",
-        task: '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.',
+        task: '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.',
       },
     })).toMatchObject({ input: expect.anything() });
     await yuki.emit("tool_result", {
@@ -949,7 +949,7 @@ describe("command guard runtime gates", () => {
 
       const accepted = createGuardHarness();
       await accepted.emit("input", { type: "input", text: "테스타 불러와", source: "rpc" });
-      const allowed = await call(accepted, '[character-summon alias="TESTA(테스타)" model="openai-codex/gpt-6.3-astra"]', "office-ok");
+      const allowed = await call(accepted, '[character-summon alias="TESTA(테스타)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]', "office-ok");
       expect(allowed?.block).toBeUndefined();
       expect(allowed?.input?.task).toContain('alias="TESTA(테스타)"');
       expect(allowed?.input?.task).toContain("느긋한 선배형");
@@ -1052,7 +1052,7 @@ describe("command guard runtime gates", () => {
         type: "tool_call",
         toolName: "task",
         toolCallId: "task-after-reissue",
-        input: { agent: "maker", task: `[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]\n${body}` },
+        input: { agent: "maker", task: `[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]\n${body}` },
       })).toMatchObject({ input: expect.anything() });
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;

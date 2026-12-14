@@ -74,24 +74,33 @@ function fixture() {
 
 for (const [kind, failure] of [
   ["timeout", new Error("TimeoutError: operation timed out")],
-  ["rate limit", new Error("429 rate_limit_error")],
+  ["rate limit on a sole lane", new Error("429 rate_limit_error")],
   ["unparsable output", "PASS but no JSON"],
 ] as const) {
   test(`${kind}: only the failed lane runs again; the completed round alone can pass`, async () => {
     const f = fixture();
+    const limit = kind === "rate limit on a sole lane";
     f.data.answer = (lane) => lane === "openai" ? failure : clean;
-    const first = await f.review();
+    // Two lanes with one limited would already pass (2026-12-15); a limit is only retried when nothing else answered.
+    const first = await f.review(limit ? { authors: ["anthropic/author"] } : {});
     expect(first.passable).toBe(false);
     expect((await f.resolve(first.reviewId)).pass).toBe(false);
     expect(coveredBlobs(f.deps.readAll(), f.cwd).size).toBe(0);
     f.calls.length = 0;
     f.data.answer = () => clean;
     const done = await f.retry(first.reviewId);
-    expect(f.calls.map(({ lane }) => lane)).toEqual(["openai"]);
-    expect(done).toMatchObject({ round: 1, retryOf: first.reviewId, passable: true, parts: [
-      { family: "anthropic", batch: 1, status: "ok", reused: true },
-      { family: "openai", batch: 1, status: "ok", reused: false },
-    ] });
+    if (limit) {
+      // The limited lane is skipped at once and the other family reviews instead.
+      expect(f.calls.map(({ lane }) => lane)).toEqual(["anthropic"]);
+      expect(done).toMatchObject({ round: 1, retryOf: first.reviewId, passable: true, parts: [{ family: "anthropic", batch: 1, status: "ok", reused: false }] });
+      expect(f.deps.readAll().at(-1)).toMatchObject({ passable: true, limitSkipped: ["openai"] });
+    } else {
+      expect(f.calls.map(({ lane }) => lane)).toEqual(["openai"]);
+      expect(done).toMatchObject({ round: 1, retryOf: first.reviewId, passable: true, parts: [
+        { family: "anthropic", batch: 1, status: "ok", reused: true },
+        { family: "openai", batch: 1, status: "ok", reused: false },
+      ] });
+    }
     expect(chainOf(f.deps.readAll(), done.reviewId)?.map(({ reviewId }) => reviewId)).toEqual([done.reviewId]);
     expect((await f.resolve(done.reviewId)).pass).toBe(true);
     expect(coveredBlobs(f.deps.readAll(), f.cwd).get("a.ts")?.size).toBe(1);
@@ -395,35 +404,65 @@ test("a prompt-only change invalidates reuse even when the reviewed blobs and ba
   expect(rows[1]!.files).toEqual(rows[0]!.files);
 });
 
-test.each(["serialized", "structured", "raw map"] as const)("a %s provider retry deadline blocks premature calls and then allows reuse", async (kind) => {
+test.each(["serialized", "structured", "raw map"] as const)("a %s provider limit on one of two lanes passes now and records the skipped lane", async (kind) => {
   const f = fixture();
   const start = new Date(2026, 11, 2, 16, 6).getTime();
-  let now = start;
-  f.deps.now = () => new Date(now);
+  f.deps.now = () => new Date(start);
   const limit = kind === "serialized" ? new Error('429 rate_limit_error headers={"retry-after":"600"}')
     : Object.assign(new Error("429 rate_limit_error"), {
       headers: kind === "structured" ? new Headers({ "Retry-After": "600" }) : { "retry-after": ["600"] },
     });
   f.data.answer = (lane) => lane === "openai" ? limit : clean;
   const first = await f.review();
-  expect(first.nextStep).toContain("retry after 16:16 local time (600s remaining)");
+  expect(first).toMatchObject({ passable: true, action: "RESOLVE" });
   expect(first.parts.find((part) => part.family === "openai")?.retryAfter).toBe(start + 600_000);
-  now += 53_000;
+  expect(f.deps.readAll().at(-1)).toMatchObject({ passable: true, limitSkipped: ["openai"] });
+  expect((await f.resolve(first.reviewId)).pass).toBe(true);
+});
+
+test("a limited lane beside a malformed answer still cannot pass", async () => {
+  const f = fixture();
+  f.data.answer = (lane) => lane === "openai" ? new Error("429 rate_limit_error") : "PASS but no JSON";
+  const first = await f.review();
+  expect(first.passable).toBe(false);
   f.calls.length = 0;
-  await expect(f.review({ acceptance: "Try again now" })).rejects.toThrow("547s remaining");
   f.data.answer = () => clean;
-  await expect(f.retry(first.reviewId)).rejects.toThrow("retry after 16:16 local time (547s remaining)");
-  expect(f.calls).toHaveLength(0);
-  expect(f.deps.readAll()).toHaveLength(1);
-  const originalModel = f.model.openai;
-  f.model.openai = "openai/changed";
+  // The retry skips the limited lane and asks only the lane that failed for another reason.
+  const done = await f.retry(first.reviewId);
+  expect(f.calls.map(({ lane }) => lane)).toEqual(["anthropic"]);
+  expect(done.passable).toBe(true);
+  expect(f.deps.readAll().at(-1)).toMatchObject({ passable: true, limitSkipped: ["openai"] });
+});
+
+test("when every lane is limited the retry still waits for the provider deadline", async () => {
+  const f = fixture();
+  const start = new Date(2026, 11, 2, 16, 6).getTime();
+  const limit = new Error('429 rate_limit_error headers={"retry-after":"600"}');
+  f.deps.now = () => new Date(start);
+  f.data.answer = () => limit;
+  const first = await f.review();
+  expect(first.passable).toBe(false);
+  f.deps.now = () => new Date(start + 53_000);
+  f.calls.length = 0;
+  f.data.answer = () => clean;
   await expect(f.retry(first.reviewId)).rejects.toThrow("547s remaining");
   expect(f.calls).toHaveLength(0);
-  f.model.openai = originalModel;
-  now = start + 600_000;
+});
+
+test("a lane that answered one batch and hit a limit on another is not skipped", async () => {
+  const f = fixture();
+  f.put("a.ts", "// a filler\n".repeat(15_000));
+  f.put("b.ts", "// b filler\n".repeat(15_000));
+  f.data.answer = (lane, prompt) => lane === "openai" && prompt.includes('path="a.ts"') ? new Error("429 rate_limit_error") : clean;
+  const first = await f.review({ files: ["a.ts", "b.ts"] });
+  expect(first).toMatchObject({ batches: 2, passable: false });
+  f.calls.length = 0;
+  f.data.answer = () => clean;
   const done = await f.retry(first.reviewId);
+  // Only the limited openai batch runs again; anthropic and the answered openai batch are reused.
   expect(f.calls.map(({ lane }) => lane)).toEqual(["openai"]);
-  expect(done).toMatchObject({ round: 1, passable: true });
+  expect(done.passable).toBe(true);
+  expect(f.deps.readAll().at(-1)).not.toHaveProperty("limitSkipped");
 });
 
 test("a stale read before the lock cannot recreate an already completed initial retry", async () => {

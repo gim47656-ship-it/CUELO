@@ -445,7 +445,9 @@ describe("runReview", () => {
         expect(result.nextStep).toContain(maker ? "Report this reviewId, both raw errors" : "covers only the rate or usage limit");
         const resolved = await runResolve({ reviewId: result.reviewId, resolutions: [] }, { exec: spawnExec(), readAll: d.readAll, append: d.append });
         expect(resolved.pass).toBe(false);
-        await expect(runReview({ ...both, previousReviewId: result.reviewId }, d, signal)).rejects.toThrow("retry after");
+        // 2026-12-15: 재시도는 한도 자리(openai)를 기다리지 않고 건너뛰며, 다른 이유로 실패한 자리만 다시 묻는다.
+        const retried = await runReview({ ...both, previousReviewId: result.reviewId }, d, signal);
+        expect(retried.reviewers.map((reviewer) => reviewer.family)).toEqual(["anthropic"]);
       }
     }
     // 해석 불가 답(문자열)도 같은 혼합 실패 분기다: 한도가 아닌 필수 자리는 예외 밖이다.
@@ -457,12 +459,11 @@ describe("runReview", () => {
     // 두 필수 자리가 모두 한도로 실패하면 기존 waiver 안내를 유지한다.
     const allLimit = deps(limitScenario(), { openai: new Error(limit), anthropic: new Error("usage limit reached for this plan") });
     expect((await runReview(both, allLimit, signal)).nextStep).toContain("commit with a crossReviewWaiver stating the reason");
-    // 한도 실패 자리 + 성공 자리도 성공 자리가 안내를 막지 않는다.
+    // 2026-12-15: 한도 실패 자리 + 성공 자리는 남은 자리만으로 통과한다.
     const limitPlusOk = deps(limitScenario(), { openai: new Error(limit), anthropic: finding("minor nit", "minor") });
     const kept = await runReview(both, limitPlusOk, signal);
-    expect(kept.passable).toBe(false);
-    expect(kept.nextStep).toContain("commit with a crossReviewWaiver stating the reason");
-    expect(kept.nextStep).not.toContain("does not cover this review");
+    expect(kept.passable).toBe(true);
+    expect(kept.nextStep).not.toContain("crossReviewWaiver");
   });
 
   test("a provider denial mentioning 429 is not eligible for a waiver", async () => {
@@ -4265,8 +4266,10 @@ describe("required reviewer through the real cross_review tool", () => {
         hits.length = 0;
         malformed = scenario === "repeated format";
         const retry = await executeCrossReview({ action: "review", previousReviewId: first.reviewId }, ctx, signal) as Awaited<ReturnType<typeof runReview>>;
+        // 2026-12-15: a sole limited lane is skipped and the other family reviews instead.
+        const otherFamily = scenario === "quota";
         const switched = oai || scenario === "anthropic";
-        expect(hits).toEqual([switched ? backup : primary]);
+        expect(hits).toEqual([otherFamily ? "openai-codex/gpt-6.3-astra" : switched ? backup : primary]);
         if (switched) expect(retry.parts?.[0]).toMatchObject({ model: backup, fallback: { model: primary, kind: "outage" } });
         expect(lastSystem.includes("Correct the format")).toBe(scenario.endsWith("format"));
         expect(retry.passable).toBe(!malformed);
@@ -4287,7 +4290,8 @@ describe("required reviewer through the real cross_review tool", () => {
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
     hits.length = 0;
     promptsByReviewer.clear();
-    failing = { [scenario === "changed slot" ? "anthropic" : "openai-codex"]: QUOTA };
+    // A non-limit failure: a provider limit on one of two lanes would already pass (2026-12-15).
+    failing = { [scenario === "changed slot" ? "anthropic" : "openai-codex"]: { status: 500, message: "internal server error" } };
     const saved = { ledger: process.env.OMP_CROSS_REVIEW_LEDGER, dir: process.env.OMP_CROSS_REVIEW_DIR };
     process.env.OMP_CROSS_REVIEW_LEDGER = env.ledger;
     process.env.OMP_CROSS_REVIEW_DIR = env.snapshots;
@@ -4314,7 +4318,7 @@ describe("required reviewer through the real cross_review tool", () => {
           { family: "anthropic", model: OPUS, status: scenario === "changed slot" ? "error" : "ok" },
           { family: "openai", model: ASTRA, status: scenario === "changed slot" ? "ok" : "error" },
         ]);
-        expect(review.nextStep).toContain("crossReviewWaiver");
+        expect(review.nextStep).not.toContain("crossReviewWaiver");
         expect(review).not.toHaveProperty("advisory");
         expect([...hits].sort()).toEqual([OPUS, ASTRA]);
         for (const reviewer of [OPUS, ASTRA]) expect(promptsByReviewer.get(reviewer)).toContain("ORIGINAL review request");

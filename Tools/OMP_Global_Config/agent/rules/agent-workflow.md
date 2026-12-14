@@ -67,13 +67,14 @@ Skill은 필요하거나 요청했을 때만, 절차 Skill(`systematic-debugging
 
 | 별칭 | exact selector | `호출해` | `교체해` |
 |---|---|---|---|
-| **YUKI(유키)** | `openai-codex/gpt-6.3-astra` | 이 모델의 task child | 현재 세션만 전환 |
+| **YUKI(유키)** | `openai-codex/gpt-6.3-astra` | 첫 번째 Codex 계정으로 child 호출 | 현재 세션을 첫 번째 계정에 고정 |
+| **NAGI(나기)** | `openai-codex/gpt-6.3-astra` | 두 번째 Codex 계정으로 child 호출 | 현재 세션을 두 번째 계정에 고정 |
 | **ISANA(이사나)** | `hive/deepseek-ai/deepseek-v4.1-flash-1017` | 이 모델의 task child | 현재 세션만 전환 |
 | **MIO(미오)** | `anthropic/claude-opus-5-5` | `characterSeats`의 MIO 계정 pin | 같은 계정에 현재 세션 pin |
 | **RIN(린)** | `anthropic/claude-opus-5-5` | `characterSeats`의 RIN 계정 pin | 같은 계정에 현재 세션 pin |
 | **MITSU(미츠)** | `hive/zai-org/glm-5.3-flash` | 이 모델의 task child | 현재 세션만 전환 |
 
-Anthropic 캐릭터의 OAuth 계정은 세션 단위 정확한 pin이며 쓸 수 없으면 다른 계정이나 모델로 조용히 대체하지 않는다. `교체`가 실패하면 이전 세션 모델을 유지한다. 정본은 `harness-policy.json` `characterRouting`과 `extensions/character-voice.ts`다.
+Codex와 Anthropic 캐릭터를 직접 호출하거나 교체할 때 지정된 OAuth 계정을 쓸 수 없으면 다른 계정이나 모델로 대체하지 않는다. `교체`가 실패하면 이전 세션 모델을 유지한다. 직접 선택하지 않은 Codex 세션은 유키 말투를 쓰되 계정은 고정하지 않는다. 정본은 `harness-policy.json` `characterRouting`과 `extensions/character-voice.ts`다.
 
 ## 문서와 인코딩
 

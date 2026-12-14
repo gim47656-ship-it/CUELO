@@ -21,7 +21,7 @@ export const OFFICE_ROSTER_FILE_NAME = "roster.json";
  * 사무실 캐릭터가 대신 앉을 수 있는 자리(MITSU 제외). 나머지 자리는 두 모드 모두 기본이다.
  * 이 순서가 자리 사이 충돌을 가리는 우선순위다 — harness(`character-voice.ts` `OFFICE_SEATS`)와 같아야 한다.
  */
-export const OFFICE_SEAT_ALIASES = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)"] as const;
+export const OFFICE_SEAT_ALIASES = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "NAGI(나기)"] as const;
 
 export interface OfficeSeatPayload {
   /** 대신 앉는 기본 자리의 별칭(`YUKI(유키)`). */

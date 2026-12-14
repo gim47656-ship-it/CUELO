@@ -1,5 +1,5 @@
 import { useOfficeCharacters } from "@/hooks/useAccountFaces";
-import { characterRoster, type UsageReport } from "@/lib/hanse-resource-client";
+import { accountIdentities, characterRoster, type UsageReport } from "@/lib/hanse-resource-client";
 import { AccountAvatar } from "../AccountAvatar";
 import { classNames } from "./styles";
 
@@ -8,6 +8,7 @@ export function CharacterRosterView({ reports, providerConnections }: {
   providerConnections?: ReadonlyMap<string, boolean> | null;
 }) {
   useOfficeCharacters();
+  const identities = accountIdentities(reports ?? []);
   return (
     <>
       <section className="character-roster-intro" aria-labelledby="character-roster-heading">
@@ -25,9 +26,11 @@ export function CharacterRosterView({ reports, providerConnections }: {
           let providerObserved = false;
           let providerEnabled = false;
           if (reports) {
-            for (const report of reports) {
+            for (const [index, report] of reports.entries()) {
               if (report.provider !== character.provider) continue;
               providerObserved = true;
+              if (character.provider === "openai-codex" && (report.accountRole === "auth-error"
+                || identities[index].alias !== character.alias)) continue;
               if (report.disabled !== true) {
                 providerEnabled = true;
                 break;

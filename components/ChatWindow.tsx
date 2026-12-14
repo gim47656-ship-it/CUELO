@@ -256,7 +256,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     if (!displayModelValue) return null;
     const accountPosition = isNew
       ? newSessionAccount
-      : MAIN_PRESETS.find((entry) => entry.alias === sessionAccountFace?.alias)?.oauthPosition;
+      : MAIN_PRESETS.find((entry) => entry.seed === sessionAccountFace?.seed)?.oauthPosition;
     // provider 하나가 모델마다 다른 캐릭터를 가질 때(hive: ISANA·MITSU)는 세션 얼굴(모델로 정한다)의 자리와 같은 항목만 고른다.
     return MAIN_PRESETS.find(
       (entry) =>

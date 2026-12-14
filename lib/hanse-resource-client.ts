@@ -228,12 +228,11 @@ export interface AccountIdentity extends AccountFace {
 export const ACCOUNT_FACES = [
   { alias: "RIN(린)", file: "rin.webp" },
   { alias: "MIO(미오)", file: "mio.webp" },
-  // Codex 모델은 계정·모델과 무관하게 YUKI로 표시한다. hive는 API 키 하나를 읽는 custom provider이고
-  // (2026-10-18 ISANA가 b-ai에서 옮겨 왔다) 모델마다 얼굴이 다르다 — `model` 이 붙은 MITSU는 그 모델만, provider
-  // 예약인 ISANA는 그 밖의 hive 모델(DeepSeek)과 계정 보고서(모델이 없다)를 맡는다.
+  // hive는 한 계정에서 모델별로 얼굴을 고르고 Codex는 같은 모델에서 계정 자리로 고른다.
   { alias: "MITSU(미츠)", file: "mitsu.webp", provider: "hive", model: "zai-org/glm-5.3-flash" },
-  { alias: "YUKI(유키)", file: "yuki.webp", provider: "openai-codex" },
+  { alias: "YUKI(유키)", file: "yuki.webp", provider: "openai-codex", oauthPosition: 0 },
   { alias: "ISANA(이사나)", file: "isana.webp", provider: "hive" },
+  { alias: "NAGI(나기)", file: "nagi.webp", provider: "openai-codex", oauthPosition: 1 },
 ] as const;
 
 export interface CharacterRosterEntry {
@@ -257,6 +256,7 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     alias: ACCOUNT_FACES[3].alias,
     provider: "openai-codex",
     model: "gpt-6.3-astra",
+    oauthPosition: ACCOUNT_FACES[3].oauthPosition,
     voice: "빠른 판단·선명한 결론·영리한 장난기",
     summonExample: "유키 불러와",
     switchExample: "유키로 교체해",
@@ -299,11 +299,21 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     summonExample: "미츠 불러와",
     switchExample: "미츠로 교체해",
   },
+  {
+    seed: 5,
+    alias: ACCOUNT_FACES[5].alias,
+    provider: "openai-codex",
+    model: "gpt-6.3-astra",
+    oauthPosition: ACCOUNT_FACES[5].oauthPosition,
+    voice: "차분하고 꼼꼼한 검토자, 가끔 엉뚱한 농담을 건네요.",
+    summonExample: "나기 불러와",
+    switchExample: "나기로 교체해",
+  },
 ];
 
 /**
  * Main 프리셋 후보. 호출 가능한 캐릭터는 모두 이 대화의 Main이 될 수 있다. 같은 모델·다른 계정 자리
- * (RIN, MIO)는 계정까지 지정해야 구분되므로 그대로 남긴다.
+ * (RIN과 MIO, YUKI와 NAGI)는 계정까지 지정해야 구분된다.
  */
 export const MAIN_PRESETS: readonly CharacterRosterEntry[] = CHARACTER_ROSTER;
 
@@ -403,8 +413,8 @@ export function applyOfficeCharacters(next: OfficeCharactersState): void {
   }));
   officeProviderFaces = new Map([...officeBySlot].flatMap(([slot, seat]) => {
     const face = ACCOUNT_FACES[slot];
-    // 모델이 붙은 자리는 provider 전체의 얼굴이 아니다.
-    return "provider" in face && !("model" in face) ? [[face.provider, { seed: slot, alias: seat.alias }] as const] : [];
+    return "provider" in face && reservedSlot(face.provider) === slot
+      ? [[face.provider, { seed: slot, alias: seat.alias }] as const] : [];
   }));
   officeRoster = officeBySlot.size === 0
     ? CHARACTER_ROSTER
@@ -498,12 +508,16 @@ export function characterRoster(): readonly CharacterRosterEntry[] {
   return officeRoster;
 }
 
-/** 순서대로 나눠 쓰는 자리의 수. 예약 얼굴을 뺀 앞쪽 풀이다. */
-const POOL_SIZE = ACCOUNT_FACES.filter((face) => !("provider" in face)).length;
+const DEFAULT_SLOTS = ACCOUNT_FACES.flatMap((face, slot) => "provider" in face ? [] : [slot]);
+const CODEX_SLOTS = CHARACTER_ROSTER.filter((entry) => entry.provider === "openai-codex")
+  .sort((a, b) => a.oauthPosition! - b.oauthPosition!)
+  .map((entry) => entry.seed);
 
-/** provider 예약 자리. 목록을 한 번만 훑어 둔다. 모델이 붙은 자리는 그 모델 하나만의 얼굴이라 뺀다. */
+/** 모델이나 계정에 따라 달라지지 않는 provider 기본 얼굴. */
 const RESERVED_SLOTS: ReadonlyMap<string, number> = new Map(
-  ACCOUNT_FACES.flatMap((face, slot) => ("provider" in face && !("model" in face) ? [[face.provider, slot] as const] : [])),
+  ACCOUNT_FACES.flatMap((face, slot) => (
+    "provider" in face && !("model" in face) && !("oauthPosition" in face) ? [[face.provider, slot] as const] : []
+  )),
 );
 
 /** 같은 provider 안에서 모델이 얼굴을 가르는 자리. 키는 `provider/model id`. */
@@ -646,10 +660,11 @@ export function accountIdentities(reports: readonly UsageReport[]): AccountIdent
       taken.add(position);
       seated.set(report.provider, taken);
     }
-    const slot = position % POOL_SIZE;
+    const slots = report.provider === "openai-codex" ? CODEX_SLOTS : DEFAULT_SLOTS;
+    const slot = slots[position % slots.length];
     // 계정이 자산보다 많으면 자리가 돌아 같은 얼굴을 다시 쓴다. 그때만 뒤에 번호를 붙여
     // 이름만은 갈라 둔다.
-    const alias = position < POOL_SIZE
+    const alias = position < slots.length
       ? aliasForSeed(slot)
       : `${aliasForSeed(slot)}${position + 1}`;
     return { seed: slot, alias, masked, raw };

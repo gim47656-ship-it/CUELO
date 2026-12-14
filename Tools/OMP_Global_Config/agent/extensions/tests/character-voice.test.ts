@@ -98,6 +98,11 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
     { position: 1, credentialId: 13, active: true },
     { position: 2, credentialId: 17, active: false },
   ];
+  const codexAccounts = [
+    { position: 1, credentialId: 23, active: true },
+    { position: 0, credentialId: 21, active: false },
+    { position: 2, credentialId: 29, active: false },
+  ];
   let currentModel = models[0]!;
   let discovered = false;
 
@@ -111,20 +116,25 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
       },
     },
     oauth: {
-      accounts() {
+      accounts(provider: string) {
+        if (provider === "openai-codex") return codexAccounts;
         return accounts;
       },
     },
     sessions: {
+      exactLabel(provider: string) {
+        return provider === currentModel.provider ? exactPinLabel : undefined;
+      },
       pin(
-        _provider: string,
+        provider: string,
         _sessionId: string,
         credentialId: number,
         pinOptions?: { restoredAtMs?: number; exactLabel?: string },
       ) {
-        const account = accounts.find((candidate) => candidate.credentialId === credentialId);
+        const pool = provider === "openai-codex" ? codexAccounts : accounts;
+        const account = pool.find((candidate) => candidate.credentialId === credentialId);
         if (options.pinRefused || !account) return false;
-        for (const candidate of accounts) candidate.active = candidate === account;
+        for (const candidate of pool) candidate.active = candidate === account;
         exactPinLabel = pinOptions?.exactLabel;
         calls.push(`pin:${credentialId}${exactPinLabel ? `:exact:${exactPinLabel}` : ""}`);
         return true;
@@ -138,6 +148,9 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
     },
   };
   const ctx = {
+    agent: { kind: "sub" },
+    abort() { calls.push("abort"); },
+    ui: { notify(message: string) { calls.push(message); } },
     get model() {
       return currentModel;
     },
@@ -183,6 +196,7 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
     sent,
     ctx,
     accounts,
+    codexAccounts,
     /** `/model` 같은 선택 밖의 model 변경을 흉내 낸다. */
     selectModel(selector: string) {
       const next = models.find((model) => `${model.provider}/${model.id}` === selector);
@@ -202,7 +216,7 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
 
 describe("character voice identity", () => {
   test("builtin targets and voices agree on the character roster", () => {
-    const aliases = ["YUKI(유키)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "MITSU(미츠)"];
+    const aliases = ["YUKI(유키)", "NAGI(나기)", "ISANA(이사나)", "MIO(미오)", "RIN(린)", "MITSU(미츠)"];
     expect(Object.keys(CHARACTER_TARGETS)).toEqual(aliases);
     expect(Object.keys(CHARACTER_VOICES)).toEqual(aliases);
     expect(characterForProvider("openai-codex")).toBe("YUKI(유키)");
@@ -296,7 +310,7 @@ describe("character voice identity", () => {
     expect(parseCharacterIntent("시온 불러와")).toBeUndefined();
     expect(parseCharacterIntent("미오와 린을 교체해")).toBeUndefined();
     expect(buildCharacterSummonBrief("인사한다.", "YUKI(유키)").startsWith(
-      '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]',
+      '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]',
     )).toBe(true);
     // 이미 일어난 전환을 설명하는 과거·수동형은 명령이 아니다(2026-09-29 오전환 재현 문장 포함).
     expect(parseCharacterIntent("아까 유키로 교체됐었어")).toBeUndefined();
@@ -382,14 +396,14 @@ describe("character voice identity", () => {
     expect(routing).toContain('[character-summon-intent alias="YUKI(유키)"]');
     expect(routing).toContain('[character-summon-intent alias="MIO(미오)"]');
     expect(routing).toContain('[character-summon-intent alias="RIN(린)"]');
-    expect(routing).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]');
+    expect(routing).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]');
     expect(routing).toContain('[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]');
     expect(routing).toContain('[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]');
     expect(parseCharacterSummonDirectives(routing)).toEqual(["YUKI(유키)", "MIO(미오)", "RIN(린)"]);
   });
 
   test("multi-summon rewrite claims marked tasks and rejects unmarked or partial dispatch", () => {
-    const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]';
+    const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]';
     const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]';
     const pending = ["YUKI(유키)", "MIO(미오)"] as const;
 
@@ -1221,6 +1235,55 @@ describe("configured seat identity through runtime hooks", () => {
     expect(wire?.system.match(/<character-voice alias="([^"]+)">/u)?.[1]).toBe(alias);
   }
 
+  for (const [alias, name, position, id] of [["YUKI(유키)", "유키", 0, 21], ["NAGI(나기)", "나기", 1, 23]] as const) {
+    test(`${alias} switch and summon pin only the stable Codex seat, including after resume`, async () => {
+      expect(parseCharacterIntent(`${name} 호출해`)).toEqual({ kind: "summon", aliases: [alias] });
+      const prompt = buildCharacterSummonBrief("Check it.", alias);
+      expect(prompt).toContain(`oauth-position="${position}"`);
+      expect(parseCharacterSummonMarker(prompt.replace(`oauth-position="${position}"`, 'oauth-position="2"'))).toBeUndefined();
+      for (const action of ["switch", "summon"]) {
+        const h = createRuntimeHarness();
+        if (action === "switch") await h.emit("input", { text: `${name}로 교체해`, source: "rpc" });
+        else await h.emit("before_agent_start", { prompt, systemPrompt: ["base"] });
+        expect(h.calls).toEqual(["reload", "set:openai-codex/gpt-6.3-astra", `pin:${id}:exact:${alias}`]);
+        await h.emit("session_start", {});
+        await expectHookVoice(h, alias);
+      }
+    });
+
+    test(`${alias} never substitutes a sibling for a missing seat`, async () => {
+      const h = createRuntimeHarness();
+      h.codexAccounts.splice(h.codexAccounts.findIndex(a => a.position === position), 1);
+      const previous = h.ctx.model;
+      const result = await h.emit("input", { text: `${name}로 교체해`, source: "rpc" });
+      expect(JSON.stringify(result)).toContain(`Codex OAuth 저장 위치 ${position}`);
+      expect(h.calls).toEqual(["reload"]);
+      await h.emit("before_agent_start", { prompt: buildCharacterSummonBrief("Check it.", alias), systemPrompt: [] });
+      expect(h.calls).toEqual(["reload", "reload", "abort", expect.stringContaining(alias)]);
+      expect(h.ctx.model).toBe(previous);
+    });
+  }
+
+  test("ordinary Codex and multi-summon instructions leave the parent unpinned", async () => {
+    const h = createRuntimeHarness();
+    h.ctx.agent.kind = "main";
+    h.selectModel("openai-codex/gpt-6.3-astra");
+    await h.emit("before_agent_start", { prompt: renderCharacterSummonRouting(["NAGI(나기)", "YUKI(유키)"]), systemPrompt: [] });
+    await expectHookVoice(h, "YUKI(유키)");
+    expect(h.calls).toEqual([]);
+  });
+
+  test("NAGI office alias keeps its exact Codex seat and restores the roster voice", async () => {
+    const roster = { seats: { "NAGI(나기)": OFFICE_ROSTER.seats["YUKI(유키)"] } };
+    await withOfficeProfile({ mode: "office", roster }, async () => {
+      expect(parseCharacterIntent("nagi 호출해")).toEqual({ kind: "summon", aliases: [OFFICE_ALIAS] });
+      const h = createRuntimeHarness();
+      await h.emit("input", { text: "테스타로 교체해", source: "rpc" });
+      expect(h.calls).toContain("pin:23:exact:NAGI(나기)");
+      await expectHookVoice(h, OFFICE_ALIAS);
+    });
+  });
+
   test.each([[1, 0], [4, 7]])("unique positions %i/%i round trip without selecting a character", async (rin, mio) => {
     await withOfficeProfile({}, async (dir) => {
       writeFileSync(join(dir, "config.yml"), `characterSeats:\n  "RIN(린)": ${rin}\n  "MIO(미오)": ${mio}\n`);
@@ -1356,7 +1419,7 @@ describe("office mode character seat", () => {
       const intent = parseCharacterIntent("테스타 불러와");
       expect(intent).toEqual({ kind: "summon", aliases: [OFFICE_ALIAS] });
       expect(parseCharacterIntent("testa 호출해")).toEqual({ kind: "summon", aliases: [OFFICE_ALIAS] });
-      const marker = `[character-summon alias="${OFFICE_ALIAS}" model="openai-codex/gpt-6.3-astra"]`;
+      const marker = `[character-summon alias="${OFFICE_ALIAS}" model="openai-codex/gpt-6.3-astra" oauth-position="0"]`;
       const routing = renderCharacterSummonRouting([OFFICE_ALIAS]);
       expect(routing).toContain(`[character-summon-intent alias="${OFFICE_ALIAS}"]`);
       expect(routing).toContain("FIXTURE-TEMPERAMENT");
@@ -1576,7 +1639,7 @@ describe("office mode character seat", () => {
       expect(parseCharacterIntent("테스타 불러와")).toBeUndefined();
       expect(renderCharacterVoice("YUKI(유키)")).toContain(CHARACTER_VOICES["YUKI(유키)"].temperament);
       expect(buildCharacterSummonBrief("인사한다.", "YUKI(유키)").startsWith(
-        '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]',
+        '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]',
       )).toBe(true);
     });
   });
