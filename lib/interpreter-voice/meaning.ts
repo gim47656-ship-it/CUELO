@@ -18,6 +18,28 @@ const itemName = new RegExp(menu.map(pattern => pattern.source).join("|"), "giu"
 const separator = /(?<!\d)[,.]|[,.](?!\d)|[、，。;!?]|그리고|하고|(?<!っ)と|(?<!\p{L})(?:and|but|while|whereas|và|còn|nhưng)(?!\p{L})/giu;
 const joint = /^(?:와|과|하고|이랑|랑|및|と|や|and|và)$/iu;
 
+// In a menu list the final currency can also apply to earlier prices.
+// Require a price-sized number immediately after each dish, not a serving count.
+const menuPrice = /^(?:은|는요?|가| (?:có )?giá| là)?\s*(?:\d+\s*(?:천|만|억|nghìn|ngàn|triệu)|\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*((?:원|동)(?=$|[^\p{L}]|입니다|이에요|이고|이요|씩)|(?:won|đồng|krw|vnd)(?!\p{L}))?/iu;
+const priceLink = /^(?:이고|이며|하고)?\s*[,、;]?\s*(?:그리고|và|còn)?\s*$/iu;
+export function expandMenuPrices(text: string) {
+  if (!/원|동|won|đồng|krw|vnd/iu.test(text)) return text;
+  const dishes = [...text.matchAll(itemName)];
+  let unit: string | undefined;
+  for (let i = dishes.length - 1; i >= 0; i--) {
+    const start = dishes[i].index + dishes[i][0].length;
+    const clause = text.slice(start, dishes[i + 1]?.index);
+    const match = menuPrice.exec(clause);
+    if (unit && match && !match[1] && priceLink.test(clause.slice(match[0].length))) {
+      const end = start + match[0].trimEnd().length;
+      text = `${text.slice(0, end)} ${unit}${text.slice(end)}`;
+    } else {
+      unit = match?.[1];
+    }
+  }
+  return text;
+}
+
 function portions(text: string, comparePrices: boolean) {
   const matches = [...text.matchAll(itemName)];
   const parts = [];
@@ -77,7 +99,7 @@ function matchesQuantity(expected: number | undefined, part: ReturnType<typeof p
 }
 
 function heat(text: string) {
-  if (/맵지\s*않|안\s*(?:맵|매워|매운)|맵게\s*(?:하지|만들지)\s*[마말]|순한\s*맛|辛く(?:しない|せず|ない|なく|ならない)|辛さ控えめ/iu.test(text)) return "mild";
+  if (/맵지\s*않|안\s*(?:맵|매워|매운)|맵게\s*(?:하지|만들지)\s*[마말]|순한\s*맛|辛く(?:しない|しません(?!か)|せず|ない|なく|ならない|ありません)|辛さ控えめ/iu.test(text)) return "mild";
   if (/(?:không|đừng)\s+(?:làm\s+)?(?:quá\s+)?cay|not\s+(?:too\s+)?spicy|non[- ]?spicy|\bmild\b|no\s+spice|(?:do not|don['’]t) make (?:[\p{L}-]+ ){0,5}spicy/iu.test(text)) return "mild";
   if (/맵게|매운|매워|辛く|辛い|(?<!\p{L})(?:spicy|cay)(?!\p{L})/iu.test(text)) return "spicy";
 }
@@ -85,7 +107,7 @@ function heat(text: string) {
 function orderCheck(original: string, comparePrices: boolean) {
   const ingredients = ingredientCheck(original);
   const parts = portions(original, comparePrices);
-  const mild = /맵지\s*않|안\s*맵|辛くしない|không\s+cay|not\s+spicy|non[- ]?spicy/iu.test(original);
+  const mild = /맵지\s*않|안\s*맵|辛く(?:しない|しません(?!か)|ありません)|không\s+cay|not\s+spicy|non[- ]?spicy/iu.test(original);
   const orders = parts.map(part => ({
     item: part.item,
     count: quantity(part),
@@ -111,6 +133,8 @@ function orderCheck(original: string, comparePrices: boolean) {
 
 export function meaningCheck(original: string, source: string, target: string) {
   original = original.normalize("NFKC").replace(/\s+/gu, " ");
+  const sharedCurrency = (source === "ko" && target === "vi") || (source === "vi" && target === "ko");
+  if (sharedCurrency) original = expandMenuPrices(original);
   const prices = voicePriceCheck(original, source, target);
   const menuLanguage = ["ko", "vi", "ja", "en"].includes(target);
   const order = menuLanguage && orderCheck(original, !!prices);
@@ -125,6 +149,7 @@ export function meaningCheck(original: string, source: string, target: string) {
   if (!required.length && !codes.length && !prices && !order) return;
   return (text: string) => {
     text = text.normalize("NFKC").replace(/\s+/gu, " ");
+    if (sharedCurrency) text = expandMenuPrices(text);
     if (required.some(pattern => !pattern.test(text)) || prices?.(text) || (order && order(text))) return true;
     const outputCodes = text.toUpperCase().match(/[A-Z]{2,3}[- ]?\d{2,6}(?![A-Z0-9])/g) ?? [];
     return codes.some(code => !outputCodes.some(out => out.replace(/[- ]/g, "") === code.replace(/[- ]/g, "")));

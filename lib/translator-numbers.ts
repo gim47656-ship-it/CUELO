@@ -1,3 +1,4 @@
+import { expandMenuPrices } from "./interpreter-voice/meaning";
 import { priceMismatch } from "./interpreter-voice/prices";
 
 /**
@@ -165,6 +166,8 @@ function matchSymbol(symbols: Map<string, number[]>, explicit: Map<string, numbe
 
 /** Compare complete multisets: reordering is harmless; missing facts may be spoken as words. */
 export function hasNumericMismatch(original: string, translation: string): boolean {
+  original = expandMenuPrices(original);
+  translation = expandMenuPrices(translation);
   if (priceMismatch(original, translation)) return true;
   const left = numericFacts(original);
   const right = numericFacts(translation);

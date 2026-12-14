@@ -18,14 +18,15 @@ function intent(before: string, name: string, after: string) {
     if (/^(?:빼|빼내|제외하)(?:\s*주)?\s*(?:지\s*(?:마|말|않)|면\s*안)/u.test(tail)) return "keep";
     if (/^(?:넣|넣어\s*주|추가하|추가해\s*주)지\s*(?:마|말|않)|^(?:안\s*넣|넣으면\s*안|들어가면\s*안)/u.test(tail)) return "omit";
     if (/^(?:없(?:이|는|게)|빼(?:\s*(?:주|줘|고|서|세요|달라)|$|[.!?])|뺀|제외해|제외하(?:고|세요))/u.test(tail)) return "omit";
-    if (/^(?:넣어|넣고|넣으세요|추가해|그대로|있는|들어간|넣은)/u.test(tail)) return "keep";
+    if (/^(?:넣어|넣고|넣으세요|넣습니다|추가해|그대로|있는|들어간|넣은)/u.test(tail)) return "keep";
     return;
   }
   if (/^[\p{Script=Katakana}\p{Script=Han}]/u.test(name)) {
     const tail = after.replace(/^(?:を|は|も|だけ|\s)+/u, "");
-    if (/^(?:抜かない|除かない|入り|あり|有り|入った|そのまま)/u.test(tail)) return "keep";
-    if (/^(?:抜き|ぬき|抜いて|なし|無し|入れない|入れず|入れては(?:いけ|だめ)|除いて|使わない)/u.test(tail)) return "omit";
-    if (/^入れて/u.test(tail)) return "keep";
+    if (/^(?:抜き|除き|使い|入れ)ませんか/u.test(tail)) return;
+    if (/^(?:抜かない|除かない|抜きません|除きません|入り|あり|有り|入った|そのまま)/u.test(tail)) return "keep";
+    if (/^(?:抜き|ぬき|抜いて|なし|無し|入れない|入れず|入れては(?:いけ|だめ)|除いて|使わない|(?:入れ|使い)ません)/u.test(tail)) return "omit";
+    if (/^(?:入れて|入れます)/u.test(tail)) return "keep";
     return;
   }
   const prefix = before.replace(/(?:\b(?:any|the|some|all|added|extra)|một chút|bất kỳ)$/iu, "").trimEnd();

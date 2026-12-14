@@ -3878,7 +3878,7 @@ type RoundBinding = (index: number, finding: CrossReviewFinding) => boolean;
  * The texts that decide "may depend" are read once here and accepted only when their bytes hash to the recorded blob the
  * way the rounds hash them, git's conversions included, so a CRLF or filtered file is judged like any other.
  */
-async function roundBinding(exec: Exec, git: string, chain: readonly CrossReviewRecord[], current: readonly CrossReviewFile[], inputs: readonly CrossReviewFile[] | undefined, acceptance: string | undefined): Promise<RoundBinding> {
+async function roundBinding(exec: Exec, git: string, chain: readonly CrossReviewRecord[], current: readonly CrossReviewFile[], inputs: readonly CrossReviewFile[] | undefined, acceptance: string | undefined) {
   const root = chain[0]?.root ?? "";
   const reviewed = chainPaths(chain);
   const paths = current.map(({ path }) => path);
@@ -3920,21 +3920,11 @@ async function roundBinding(exec: Exec, git: string, chain: readonly CrossReview
     }
   }
   const relations = new Map<number, ReturnType<typeof relatedFiles>>();
-  return (index, finding) => {
-    const row = chain[index];
-    if (!row?.passable || inputBinding === undefined || acceptance === undefined || fileBinding(row.inputs ?? []) !== inputBinding) return false;
-    if (!sameAcceptance.has(index)) {
-      let same = false;
-      try { same = readFileSync(join(row.snapshotDir, ACCEPTANCE_FILE), "utf8").trim() === acceptance.trim(); } catch { /* No saved criteria: not provably the same. */ }
-      sameAcceptance.set(index, same);
-    }
-    if (!sameAcceptance.get(index)) return false;
+  const relatedChanges = (index: number, own: readonly string[]) => {
     const seen = seenAt(index);
     const same = (path: string) => sameIn(seen, path);
-    const own = probeBinding(finding.file, reviewed, root, paths);
-    if (!own.every(same)) return false;
     const changed = paths.filter((path) => !same(path) && isCodeFile(path));
-    if (!changed.length) return true;
+    if (!changed.length) return [];
     if (!relations.has(index)) {
       // Each file's text now and, where it differs, the copy that round saw: a caller edited to drop its reference is still a caller.
       const texts = new Map<string, string[] | undefined>();
@@ -3947,8 +3937,22 @@ async function roundBinding(exec: Exec, git: string, chain: readonly CrossReview
       relations.set(index, relatedFiles(texts));
     }
     const related = relations.get(index)!;
-    return !changed.some((path) => own.some((file) => related(path, file)));
+    return changed.filter((path) => own.some((file) => related(path, file)));
   };
+  const stands: RoundBinding = (index, finding) => {
+    const row = chain[index];
+    if (!row?.passable || inputBinding === undefined || acceptance === undefined || fileBinding(row.inputs ?? []) !== inputBinding) return false;
+    if (!sameAcceptance.has(index)) {
+      let same = false;
+      try { same = readFileSync(join(row.snapshotDir, ACCEPTANCE_FILE), "utf8").trim() === acceptance.trim(); } catch { /* No saved criteria: not provably the same. */ }
+      sameAcceptance.set(index, same);
+    }
+    if (!sameAcceptance.get(index)) return false;
+    const seen = seenAt(index);
+    const own = probeBinding(finding.file, reviewed, root, paths);
+    return own.every((path) => sameIn(seen, path)) && relatedChanges(index, own).length === 0;
+  };
+  return { stands, relatedChanges };
 }
 
 /**
@@ -5317,7 +5321,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     const inputsNow = boundInputs.length ? await currentInputBlobs(deps.exec, git, root, boundInputs.map(({ path }) => path)) : new Map<string, string>();
     const binding = await roundBinding(deps.exec, git, chain, filesNow.map((path) => ({ path, blob: blobsNow.get(path)!, ...(kindsNow.get(path) === "link" ? { symlink: true as const } : {}) })),
       inputPlan!.paths.length === boundInputs.length ? boundInputs.map(({ path }) => ({ path, blob: inputsNow.get(path) ?? "" })) : undefined, acceptance);
-    for (const [id, index] of reviewerClosures(chain, chainFindings, binding)) standing.set(id, index);
+    for (const [id, index] of reviewerClosures(chain, chainFindings, binding.stands)) standing.set(id, index);
     // The owner's probe withdrawal on the current content stands the same way unless the owner confirmed the finding afterwards.
     const probed = probeWithdrawals(chain, new Map(chainFindings.map((finding) => [finding.id, finding])), chainPaths(chain), root, blobsNow, filesNow,
       await staleProbeRounds(deps.exec, git, root, chain));
@@ -5336,9 +5340,13 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
         // A file named only inside a declared check command is where the check runs, not where the fix is. A test file named
         // there is the evidence itself.
         const prose = declared.reduce((text, command) => text.split(command).join(" "), evidence);
-        const named = filesNow.filter((path) => names(prose, path) || (isTestFile(path) && names(evidence, path)));
-        evidencePaths.set(id, named);
-        for (const path of new Set([...probeBinding(finding.file, chainPaths(chain), root, chainFiles), ...named])) {
+        // Include reviewed dependencies that changed with the fix, even when the submission
+        // names only the caller. The last-round delta still controls fresh finding anchors.
+        const own = probeBinding(finding.file, chainPaths(chain), root, chainFiles);
+        const named = new Set(filesNow.filter((path) => names(prose, path) || (isTestFile(path) && names(evidence, path))));
+        for (const path of binding.relatedChanges(raised, own)) if (chainFiles.includes(path)) named.add(path);
+        evidencePaths.set(id, [...named]);
+        for (const path of new Set([...own, ...named])) {
           const row = chain.slice(0, raised + 1).findLast((item) => item.files.some((file) => file.path === path && file.blob !== DELETED_BLOB));
           const from = row?.round ?? chain[raised]!.round;
           const had = evidenceFrom.get(path);
@@ -6487,7 +6495,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   // 2026-12-06: a code-round verdict binds per finding (its files, related code, inputs and criteria), not to every reviewed file.
   let headAcceptance: string | undefined;
   try { headAcceptance = readFileSync(join(codeHead.snapshotDir, ACCEPTANCE_FILE), "utf8"); } catch { /* No saved criteria: no code-round verdict carries. */ }
-  const roundStands = await roundBinding(deps.exec, git, chain, files, staleInputs ? undefined : candidateInputs, headAcceptance);
+  const { stands: roundStands } = await roundBinding(deps.exec, git, chain, files, staleInputs ? undefined : candidateInputs, headAcceptance);
   const closures = reviewerClosures(chain, findings, roundStands);
   const evidenceFix = (index: number, evidence: string): boolean => {
     if (index < 0 || staleInputs) return false;

@@ -1817,6 +1817,25 @@ test("12-05 ba14c5 replay: a fixes-only round shows the fix of a round-1 finding
   expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
 });
 
+test("fix verification shows an imported module changed with its caller, but not unrelated edits", async () => {
+  const f = seatRepo();
+  f.data.answer = fromOpenai(majors(["wiring.ts", 2, "Wrong value reaches the caller"]));
+  const first = await f.review({ files: f.files });
+  const id = first.findings[0]!.id;
+  f.put("seat.ts", "export const seat = 2;\nexport const origin = 'chang';\n");
+  f.put("wiring.ts", 'import { seat } from "./seat";\nexport const wired = seat + 1;\n');
+  f.put("notes.ts", "export const memo = 2;\n");
+  f.data.answer = () => clean;
+  const second = await f.retry(first.reviewId);
+  await Bun.sleep(5);
+  const resolutions = [{ id, status: "fixed", evidence: `Corrected wiring.ts; ran ${check}` }];
+  f.data.answer = fromOpenai((prompt) => judged({ [id]: prompt.includes("+export const seat = 2;") ? "withdrawn" : "unresolved" }));
+  const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
+  expect(f.openaiPrompt()).toContain('<delta path="seat.ts" since-round="1" changed-since-round-2="none">');
+  expect(f.openaiPrompt()).not.toContain('<delta path="notes.ts"');
+  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ pass: true, open: [] });
+});
+
 test.each([
   ["keeps its import", 'import { seat } from "./seat";\nexport const wired = seat * 2;\n'],
   ["drops its import", "export const wired = 0;\n"],

@@ -6,6 +6,11 @@ const language = (code: string) => findTranslatorLanguage(code)!;
 
 test("withhold unsafe details and retry from the original only once", async () => {
   for (const [from, to, original, bad, good] of [
+    ["ko", "vi", "커피 1만, 차 2만 원입니다.", "Cà phê 30.000, trà 20.000 won.", "Cà phê 10.000 won, trà 20.000 won."],
+    ["vi", "ko", "Cà phê 10.000, trà 20.000 won.", "커피 2만, 차 1만 원입니다.", "차 2만, 커피 1만 원입니다."],
+    ["ko", "ja", "라면을 맵게 해 주세요.", "ラーメンは辛くしません。", "ラーメンは辛くしてください。"],
+    ["ja", "ko", "砂糖を入れません。", "설탕을 넣어요.", "설탕을 안 넣어요."],
+    ["ja", "ko", "砂糖を抜きません。", "설탕을 빼 주세요.", "설탕을 넣어 주세요."],
     ["ko", "vi", "설탕은 넣지 말고 땅콩은 넣어 주세요.", "Thêm đường, không đậu phộng.", "Thêm đậu phộng, không đường."],
     ["ko", "en", "설탕을 빼지 마세요.", "Please leave out the sugar.", "Please keep the sugar in."],
     ["ko", "en", "설탕은 빼 주지 마세요.", "Without sugar, please.", "Please don't remove the sugar."],

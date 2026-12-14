@@ -25,6 +25,10 @@ function verify(from: string, to: string, text: string, good: string, ...wrong: 
 }
 
 test("price tiers, denominations, totals and omissions survive reordering", () => {
+  verify("ko", "vi", "커피 1만, 차 2만 원입니다.", "Trà 20.000, cà phê 10.000 won.",
+    "Cà phê 30.000, trà 20.000 won.", "Trà 10.000, cà phê 20.000 won.");
+  verify("ko", "vi", "커피 1만, 차 2만 원입니다.", "Cà phê 10.000 và trà 20.000 won.", "Cà phê 30.000 và trà 20.000 won.");
+  verify("vi", "ko", "Cà phê 10.000, còn trà 20.000 won.", "커피 1만이고 차 2만 원입니다.", "커피 3만이고 차 2만 원입니다.");
   verify("ko", "vi", "이건 하나에 3천 원이고 두 개에 5천 원이라는 거죠?",
     "Mua hai cái 5.000 won, một cái 3.000 won.", "Mua hai cái 3.000 won, một cái 5.000 won.", "Mua hai cái 5.000 won.");
   verify("vi", "ko", "Mua hai cái 5.000 won, một cái 3.000 won.", "한 개에 3천 원, 두 개에 5천 원.", "두 개에 3천 원, 한 개에 5천 원.");
@@ -34,6 +38,8 @@ test("price tiers, denominations, totals and omissions survive reordering", () =
 });
 
 test("item quantities, heat and exclusions stay attached without prices", () => {
+  verify("ko", "ja", "라면을 맵게 해 주세요.", "ラーメンは辛くしてください。", "ラーメンは辛くしません。");
+  verify("ja", "ko", "砂糖を入れません。", "설탕을 안 넣어요.", "설탕을 넣어요.");
   verify("ko", "vi", "커피 두 잔, 차 한 잔 주세요.", "Cho tôi một ly trà và hai ly cà phê.", "Cho tôi hai ly trà và một ly cà phê.");
   verify("ko", "en", "김치찌개 두 개는 맵지 않게 해주시고, 라면 하나는 맵게 해주세요. 땅콩은 빼주세요.",
     "One spicy ramen without peanuts and two mild kimchi stews.", "One mild ramen without peanuts and two spicy kimchi stews.", "One spicy ramen with peanuts and two mild kimchi stews.");
