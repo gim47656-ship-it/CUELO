@@ -60,6 +60,22 @@ function Invoke-Git {
     return [pscustomobject]@{ Code = $code; Output = $text }
 }
 
+function Get-BranchName {
+    $ref = (Invoke-Git $repoRoot @('symbolic-ref', '-q', 'HEAD') @(0, 1)).Output
+    if ($ref -cnotmatch '^refs/heads/(.+)$') { Stop-Finalizer 'repository' 'Detached HEAD is not supported.' }
+    return $Matches[1]
+}
+
+function Get-PublicationHead {
+    $head = Invoke-Git $repoRoot @('rev-parse', '--verify', '-q', 'HEAD^{commit}') @(0, 1)
+    if ($head.Code -eq 0) { return $head.Output }
+    $refs = Invoke-Git $repoRoot @('show-ref', '--head', '--quiet') @(0, 1)
+    if ($head.Output -or $refs.Code -ne 1 -or $refs.Output) {
+        Stop-Finalizer 'repository' 'Cannot make an initial commit in a repository with existing or invalid refs.'
+    }
+    return 'unborn'
+}
+
 function Get-Sha256Hex([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -246,8 +262,8 @@ try {
     }
 
     $stage = 'remote'
-    $branch = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', '--abbrev-ref', 'HEAD')).Output
-    if (-not $branch -or $branch -eq 'HEAD') { Stop-Finalizer 'repository' 'Detached HEAD is not supported.' }
+    $branch = Get-BranchName
+    $unborn = (Get-PublicationHead) -ceq 'unborn'
     $configuredRemote = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', '--get', "branch.$branch.remote") -AllowedExitCodes @(0, 1)).Output
     $configuredUpstreamRef = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', '--get', "branch.$branch.merge") -AllowedExitCodes @(0, 1)).Output
     $configuredRemotes = @((Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('remote')).Output -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -274,7 +290,7 @@ try {
     }
     $trackingConfigured = [bool]$configuredRemote -and [bool]$configuredUpstreamRef
     if ($PreflightOnly) {
-        $target = @{ branch = $branch; remote = $remote; upstreamRef = $upstreamRef; commonDir = $commonDir }
+        $target = @{ branch = $branch; remote = $remote; upstreamRef = $upstreamRef; commonDir = $commonDir; unborn = $unborn }
         [Console]::Out.WriteLine((@{ ok = $true; stage = 'preflight'; repositoryRoot = $repoRoot; repositoryFiles = @($repoPaths); target = $target } | ConvertTo-Json -Compress))
         exit 0
     }
@@ -293,13 +309,13 @@ try {
 
     $stage = 'locked-preflight'
     $lockedCommonDir = Normalize-FullPath (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', '--path-format=absolute', '--git-common-dir')).Output
-    $lockedBranch = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', '--abbrev-ref', 'HEAD')).Output
+    $lockedBranch = Get-BranchName
     if (-not $lockedCommonDir.Equals($commonDir, $pathComparison) -or $lockedBranch -cne $branch) {
         Stop-Finalizer 'repository' 'Repository or branch changed while acquiring the finalizer lock.'
     }
     if ($payload.target) {
         $target = $payload.target
-        if ($lockedBranch -cne $target.branch -or $remote -cne $target.remote -or $upstreamRef -cne $target.upstreamRef -or
+        if ($unborn -ne [bool]$target.unborn -or $lockedBranch -cne $target.branch -or $remote -cne $target.remote -or $upstreamRef -cne $target.upstreamRef -or
             -not $lockedCommonDir.Equals([string]$target.commonDir, $pathComparison) -or
             (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', '--get', "branch.$branch.remote") -AllowedExitCodes @(0, 1)).Output -cne $configuredRemote -or
             (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', '--get', "branch.$branch.merge") -AllowedExitCodes @(0, 1)).Output -cne $configuredUpstreamRef) {
@@ -308,16 +324,27 @@ try {
     }
 
     $stage = 'fetch'
-    $headSha = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', 'HEAD')).Output
+    # A queued publisher can follow a normal commit, but must not switch into or out of first publication.
+    $headSha = Get-PublicationHead
+    if (($headSha -ceq 'unborn') -ne $unborn) { Stop-Finalizer 'repository' 'Initial commit state changed while acquiring the finalizer lock.' }
     if ($payload.finalizeChecksHead -and $payload.finalizeChecksHead -cne $headSha) {
         $stage = 'finalize-checks'
         Stop-Finalizer 'finalize-checks' 'HEAD changed after running the repository checks. Call git_finalize again.'
     }
     # The upstream almost always exists, so one fetch answers both whether it exists and where it is. Only a failed
     # fetch asks ls-remote: a missing upstream (first push) continues, an existing one turns the fetch failure into an error.
-    $fetched = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('fetch', '--no-tags', $remote, $upstreamRef) -AllowedExitCodes (0..255)
-    $upstreamExists = $fetched.Code -eq 0
-    if (-not $upstreamExists) {
+    $upstreamExists = $false
+    if ($unborn) {
+        $fetchUrl = (Invoke-Git $repoRoot @('remote', 'get-url', $remote)).Output
+        $pushUrls = (Invoke-Git $repoRoot @('remote', 'get-url', '--push', '--all', $remote)).Output
+        if ($pushUrls -cne $fetchUrl) { Stop-Finalizer 'repository' 'Initial publication requires one matching fetch and push URL.' }
+        $probe = Invoke-Git $repoRoot @('ls-remote', '--exit-code', $remote) @(0, 2)
+        if ($probe.Code -ne 2) { Stop-Finalizer 'fetch' 'Initial publication requires an empty remote.' }
+    } else {
+        $fetched = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('fetch', '--no-tags', $remote, $upstreamRef) -AllowedExitCodes (0..255)
+        $upstreamExists = $fetched.Code -eq 0
+    }
+    if (-not $unborn -and -not $upstreamExists) {
         $stage = 'remote-probe'
         $probe = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('ls-remote', '--exit-code', '--refs', $remote, $upstreamRef) -AllowedExitCodes @(0, 2)
         $stage = 'fetch'
@@ -387,7 +414,7 @@ try {
     $alreadyCommitted = @($repoPaths | Where-Object { -not $cachedSet.Contains($_) })
     $resumedPush = $false
     if ($alreadyCommitted.Count -gt 0) {
-        if ($upstreamSha -eq $headSha) {
+        if ($unborn -or $upstreamSha -eq $headSha) {
             Assert-ExactPathSet -Actual $cachedPaths -Expected $repoPaths -Label 'Staged path set'
         }
         $pendingRange = if ($upstreamSha) { "${upstreamSha}..${headSha}" } else { "${headSha} not in refs/remotes/$remote" }
@@ -415,11 +442,11 @@ try {
         $stagedByFinalizer = $false
 
         $stage = 'commit-verify'
-        $parentSha = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', "$createdCommit^" )).Output
-        if ($parentSha -ne $headSha) {
+        $parentSha = (Invoke-Git $repoRoot @('show', '-s', '--format=%P', $createdCommit)).Output
+        if (($unborn -and $parentSha) -or (-not $unborn -and $parentSha -cne $headSha)) {
             throw "Created commit parent does not match the captured HEAD. parent=$parentSha head=$headSha"
         }
-        $committedPaths = Get-GitPaths -WorkingDirectory $repoRoot -GitArgs @('-c', 'core.quotepath=false', 'diff-tree', '--no-commit-id', '--no-renames', '--name-only', '-r', $createdCommit)
+        $committedPaths = Get-GitPaths -WorkingDirectory $repoRoot -GitArgs @('-c', 'core.quotepath=false', 'diff-tree', '--root', '--no-commit-id', '--no-renames', '--name-only', '-r', $createdCommit)
         Assert-ExactPathSet -Actual $committedPaths -Expected $cachedPaths -Label 'Committed path set'
         if ($payload.finalizeChecksTree) {
             $committedTree = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('rev-parse', "$createdCommit^{tree}")).Output
@@ -541,7 +568,12 @@ try {
 } finally {
     if ($stagedByFinalizer -and $repoRoot -and $repoPaths.Count -gt 0) {
         try {
-            [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs (@('--literal-pathspecs', 'restore', '--staged', '--') + $repoPaths))
+            if ($unborn) {
+                if ((Get-PublicationHead) -cne 'unborn') { throw 'HEAD changed after staging.' }
+                [void](Invoke-Git $repoRoot (@('--literal-pathspecs', 'rm', '--cached', '--ignore-unmatch', '--') + $repoPaths))
+            } else {
+                [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs (@('--literal-pathspecs', 'restore', '--staged', '--') + $repoPaths))
+            }
             if ($intentToAdd.Count -gt 0) {
                 [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs (@('--literal-pathspecs', 'add', '-N', '--') + $intentToAdd))
             }

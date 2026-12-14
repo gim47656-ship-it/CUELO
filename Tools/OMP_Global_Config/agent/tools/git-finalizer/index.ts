@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
 import { CrossReviewRefusal, currentBlobs, ledgerPath, resolveRepoTargets, runGate, spawnExec } from "../../extensions/lib/cross-review";
-import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
+import { FinalizeChecksRefusal, finalizeChecksNote, publicationBase, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { vmHandoffNote } from "./vm-handoff-note";
@@ -41,7 +41,7 @@ interface FinalizerResult {
   leftoverFiles?: string[];
   repositoryRoot?: string;
   repositoryFiles?: string[];
-  target?: { branch: string; remote: string; upstreamRef: string; commonDir: string };
+  target?: { branch: string; remote: string; upstreamRef: string; commonDir: string; unborn?: boolean };
 }
 
 /**
@@ -274,13 +274,13 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       try {
         const preflight = await (await prepareFinalizer(dir, requested)).checkPaths(true);
         if (!preflight.target || pathKey(resolve(preflight.root)) !== pathKey(resolve(scope.root))) return false;
-        const head = await exec((await selectGitExecutor(scope.root)).command, ["rev-parse", "--verify", "HEAD"], { cwd: scope.root });
-        if (head.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head.stdout.trim())) return false;
+        const git = (await selectGitExecutor(scope.root)).command;
+        const head = await publicationBase(args => exec(git, args, { cwd: scope.root }));
         const target = preflight.target;
         if (approvedTarget && (approvedTarget.branch !== target.branch || approvedTarget.remote !== target.remote ||
-          approvedTarget.commonDir !== target.commonDir || approvedTarget.upstreamRef !== target.upstreamRef || approvedHead !== head.stdout.trim())) return false;
+          approvedTarget.commonDir !== target.commonDir || approvedTarget.upstreamRef !== target.upstreamRef || approvedHead !== head)) return false;
         const confirmed = await acceptWaiver(signal)(scope);
-        if (confirmed) { approvedTarget = target; approvedHead = head.stdout.trim(); }
+        if (confirmed) { approvedTarget = target; approvedHead = head; }
         return confirmed;
       } finally { await rm(dir, { recursive: true, force: true }); }
     };
@@ -410,7 +410,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       };
       const finish = async (tailSignal: AbortSignal | undefined, update: typeof onUpdate, protect?: ProtectPublication) => {
       const { target } = await verifyPaths();
-      const deferred = checksDeferredToIntegrate(target);
+      const deferred = !target?.unborn && checksDeferredToIntegrate(target);
       try {
         if (deferred) {
           if (!startJob) await authorize(); // Gate blobs still bind the committed bytes.

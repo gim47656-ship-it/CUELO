@@ -55,7 +55,9 @@ export async function syncBehindUpstream(exec: Exec, git: string, root: string, 
   const skip = (note: string): UpstreamSync => ({ pulled: 0, merged: [], note });
 
   // finalizer.ps1의 remote·upstream 선택과 같은 기준.
-  const branch = (await run(["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim();
+  const current = await run(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (current.code !== 0) return skip("기준 커밋을 찾지 못해 원격 변경을 미리 받지 않았다.");
+  const branch = current.stdout.trim();
   if (!branch || branch === "HEAD") return skip("분리된 HEAD라 원격 커밋을 확인하지 않았다.");
   const config = async (key: string) => { const r = await run(["config", "--get", key]); return r.code === 0 ? r.stdout.trim() : ""; };
   const remotes = (await run(["remote"])).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);

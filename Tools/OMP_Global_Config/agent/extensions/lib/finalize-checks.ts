@@ -275,6 +275,16 @@ async function installedDependencies(root: string, inputs: Iterable<string>, sig
 }
 
 type ReadGit = (args: string[]) => ReturnType<Exec>;
+
+/** The transaction independently verifies that no refs exist before accepting an unborn HEAD. */
+export async function publicationBase(git: ReadGit): Promise<string> {
+  const head = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+  if (head.code === 0 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head.stdout.trim())) return head.stdout.trim();
+  if (head.code === 1 && !head.stdout.trim() && !head.stderr?.trim() &&
+      (await gitOutput(git, ["symbolic-ref", "-q", "HEAD"])).startsWith("refs/heads/")) return "unborn";
+  throw new Error(`Cannot resolve publication HEAD: ${head.stderr || head.stdout || head.code}`);
+}
+
 type Snapshot = { hash: string; sourceHash: string; sourceComplete: boolean; receiptHash?: string };
 
 /** Hash raw working bytes rather than `git diff`, which can hide changes behind clean filters and index flags. */
@@ -283,24 +293,24 @@ async function fingerprint(
   signal?: AbortSignal, publication = false, collectReceipt = false, cache?: HashCache,
 ): Promise<Snapshot | undefined> {
   try {
-    const [head, branch, tracked, committed, untracked] = await Promise.all([
-      git(["rev-parse", "--verify", "HEAD"]),
+    const head = await publicationBase(git);
+    const [branch, tracked, committed, untracked] = await Promise.all([
       git(["symbolic-ref", "-q", "HEAD"]),
       git(["ls-files", "-v", "--stage", "-z"]),
-      git(["ls-tree", "--full-tree", "--name-only", "-r", "-z", "HEAD"]),
+      head === "unborn" ? undefined : git(["ls-tree", "--full-tree", "--name-only", "-r", "-z", head]),
       git(["-c", "core.untrackedCache=false", "ls-files", "--others", "--exclude-standard", "-z"]),
     ]);
-    for (const [index, result] of [head, branch, tracked, committed, untracked].entries()) {
-      if (result.code === 0 || (index === 1 && result.code === 1 && !result.stderr?.trim())) continue;
+    for (const [index, result] of [branch, tracked, committed, untracked].entries()) {
+      if (!result || result.code === 0 || (index === 0 && result.code === 1 && !result.stderr?.trim())) continue;
       if (!publication) return undefined;
-      const command = ["rev-parse HEAD", "symbolic-ref HEAD", "ls-files --stage", "ls-tree HEAD", "ls-files --others"][index];
+      const command = ["symbolic-ref HEAD", "ls-files --stage", "ls-tree HEAD", "ls-files --others"][index];
       throw new Error(`Could not verify publication candidate: git ${command}: ${(result.stderr || result.stdout).trim() || `exit ${result.code}`}`);
     }
     // Include HEAD paths even when a deletion is already staged and the path is absent from the index.
     const inputs = new Set([FINALIZE_CHECKS_CONFIG, ...files]);
     let complete = true;
     let sourceComplete = true;
-    for (const path of committed.stdout.split("\0")) if (path) inputs.add(path);
+    if (committed) for (const path of committed.stdout.split("\0")) if (path) inputs.add(path);
     for (const entry of tracked.stdout.split("\0")) {
       if (!entry) continue;
       const tab = entry.indexOf("\t");
@@ -319,7 +329,7 @@ async function fingerprint(
     }
     const dependencyState = collectReceipt ? installedDependencies(root, [...inputs, ...extraInputs], signal) : undefined;
     const extraHash = collectReceipt ? createHash("sha256") : undefined;
-    const hash = createHash("sha256").update(JSON.stringify([head.stdout.trim(), branch.stdout.trim(), tracked.stdout, files]));
+    const hash = createHash("sha256").update(JSON.stringify([head, branch.stdout.trim(), tracked.stdout, files]));
     const sourceHash = outputs.size ? hash.copy() : undefined;
     const update = (path: string, value: string | null) => {
       const data = JSON.stringify([path, value]);
@@ -523,7 +533,8 @@ async function withCandidate<T>(
   try {
     // No checkout/hook sees the wrong tree. Git stages from the source under
     // the same repository config, but only in the candidate's private index.
-    await gitOutput(worktreeGit, ["worktree", "add", "--detach", "--no-checkout", cwd, head]);
+    const start = head === "unborn" ? ["--orphan", "-b", `candidate-${randomUUID()}`, cwd] : ["--detach", "--no-checkout", cwd, head];
+    await gitOutput(worktreeGit, ["worktree", "add", ...start]);
     registered = true;
     options.signal?.throwIfAborted();
     let stage: () => Promise<string>;
@@ -542,7 +553,7 @@ async function withCandidate<T>(
       stage = () => gitOutput(candidateGit, [`--work-tree=${root}`, "--literal-pathspecs", "add", "-A", "--", ...files]);
     }
     const stageTree = async () => {
-      await gitOutput(candidateGit, ["read-tree", head]);
+      await gitOutput(candidateGit, ["read-tree", head === "unborn" ? "--empty" : head]);
       await stage();
       return (await gitOutput(candidateGit, ["write-tree"])).trim();
     };
@@ -604,10 +615,10 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   const configPath = join(options.root, FINALIZE_CHECKS_CONFIG);
   const exec = options.exec ?? spawnExec(options.signal);
   const git: ReadGit = (args) => exec(options.git ?? "git", args, { cwd: options.root });
-  const publicationHead = options.publicationCandidate ? (await gitOutput(git, ["rev-parse", "--verify", "HEAD"])).trim() : undefined;
+  const publicationHead = options.publicationCandidate ? await publicationBase(git) : undefined;
   const source = await readConfigSource(configPath);
   const base = publicationHead ?? options.configBase;
-  const committed = base === undefined ? undefined : await committedConfig(git, base);
+  const committed = base === undefined || base === "unborn" ? undefined : await committedConfig(git, base);
   // Integration runs on a checked-out commit, never on an untracked local config.
   if (options.configBase && !publicationHead && (!options.configHead || !sameConfig(await committedConfig(git, options.configHead), source))) {
     throw new Error(`${configPath} differs from the publication candidate. Restore its committed version.`);
@@ -642,7 +653,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     if (publicationHead) {
       return withCandidate(options, root, publicationHead, paths, git, async (_cwd, candidateGit, tree, _cache, stageTree) => {
         await confirmConfiguredWaiver(confirm, root, waiver, paths, selected, candidateGit, tree, source, options.signal);
-        if (await stageTree() !== tree || (await gitOutput(git, ["rev-parse", "--verify", "HEAD"])).trim() !== publicationHead) {
+        if (await stageTree() !== tree || await publicationBase(git) !== publicationHead) {
           throw new FinalizeChecksRefusal("The candidate changed during waiver confirmation.");
         }
         return { checks: [], waiver, publicationHead, candidateTree: tree };
@@ -741,7 +752,7 @@ type Delegation = { commit: string; tree: string; handle: RemoteHandle };
  */
 async function planDelegation(options: Options, git: ReadGit, selected: readonly Check[], publicationHead: string | undefined) {
   const target = options.remoteTarget;
-  if (!target || (!publicationHead && !options.configHead)) return undefined;
+  if (!target || publicationHead === "unborn" || (!publicationHead && !options.configHead)) return undefined;
   return planRemoteChecks({
     git, remote: target.remote, branch: target.branch, trustedBase: target.trustedBase, selected,
     trustedChecks: async (base) => {

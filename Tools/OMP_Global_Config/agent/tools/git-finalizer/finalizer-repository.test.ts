@@ -9,6 +9,91 @@ import { cleanTempRoots, createAdditionalRepository, createRepository, git, refu
 
 afterEach(cleanTempRoots);
 
+describe("first publication", () => {
+  async function fresh(remote?: string) {
+    const work = await mkdtemp(join(tmpdir(), "first-publication-"));
+    tempRoots.push(work);
+    git(work, ["init", "--initial-branch=main"]);
+    git(work, ["config", "user.name", "Finalizer Test"]);
+    git(work, ["config", "user.email", "test@example.invalid"]);
+    if (!remote) git(work, ["init", "--bare", ".git/remote.git"]);
+    git(work, ["remote", "add", "origin", remote ?? join(work, ".git/remote.git")]);
+    await writeFile(join(work, "app.txt"), "first\n");
+    await writeFile(join(work, "private.txt"), "excluded\n");
+    return work;
+  }
+
+  test("publishes just the requested root and tracks the empty remote", async () => {
+    const work = await fresh();
+    const result = await startTool(work, ["app.txt"]);
+    expect(result.error).toBeUndefined();
+    const head = git(work, ["rev-parse", "HEAD"]);
+    expect(git(work, ["rev-list", "--parents", "HEAD"])).toBe(head);
+    expect(git(work, ["rev-parse", "@{upstream}"])).toBe(head);
+    expect(git(work, ["ls-remote", "origin", "refs/heads/main"])).toBe(`${head}\trefs/heads/main`);
+    expect(git(work, ["ls-tree", "-r", "--name-only", head])).toBe("app.txt");
+    expect(git(work, ["status", "--porcelain"])).toBe("?? private.txt");
+  }, TEST_TIMEOUT_MS);
+
+  test("runs configured checks on an isolated first tree before publishing", async () => {
+    const work = await fresh();
+    const config = ".finalize-checks.json";
+    const files = [config, "app.txt"];
+    await writeFile(join(work, config), JSON.stringify({ version: 1, checks: [
+      { name: "initial", paths: ["app.txt"], command: [process.execPath, "-e",
+        'if (await Bun.file("private.txt").exists() || await Bun.file("app.txt").text() !== "ready") process.exit(1)'] },
+    ] }));
+    const savedLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+    process.env.OMP_CROSS_REVIEW_LEDGER = join(work, ".git", "ledger.jsonl");
+    try {
+      expect(refusalText(await startTool(work, files), "cross-review")).toContain(config);
+      const review = { crossReviewWaiver: "Temporary fixture exercising the configured check after the review gate" };
+      expect(refusalText(await startTool(work, files, review), "finalize-checks")).toContain("initial exited 1");
+      expect(git(work, ["ls-files"])).toBe("");
+      await writeFile(join(work, "app.txt"), "ready");
+      expect((await startTool(work, files, review)).error).toBeUndefined();
+      expect(git(work, ["show", "@{upstream}:app.txt"])).toBe("ready");
+    } finally {
+      if (savedLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+      else process.env.OMP_CROSS_REVIEW_LEDGER = savedLedger;
+    }
+  }, TEST_TIMEOUT_MS);
+
+  test("refuses an existing remote before staging, even on a different branch", async () => {
+    const { remote } = await createRepository();
+    const work = await fresh(remote);
+    git(work, ["branch", "-m", "other"]);
+    const before = git(work, ["ls-remote", "origin"]);
+    expect(refusalText(await startTool(work, ["app.txt"]), "fetch")).toContain("empty remote");
+    expect(git(work, ["ls-remote", "origin"])).toBe(before);
+    expect(git(work, ["ls-files"])).toBe("");
+    git(work, ["rev-parse", "-q", "--verify", "HEAD"], 1);
+  }, TEST_TIMEOUT_MS);
+
+  test("refuses a racing first commit instead of publishing it as a retry", async () => {
+    const work = await fresh();
+    let raced = "";
+    const result = await startTool(work, ["app.txt"], {}, undefined, undefined, (_cmd, args) => {
+      if (!args.includes("-Request") || args.includes("-PreflightOnly")) return;
+      git(work, ["add", "--", "app.txt", "private.txt"]);
+      git(work, ["commit", "-m", "another publisher"]);
+      raced = git(work, ["rev-parse", "HEAD"]);
+    });
+    expect(refusalText(result, "repository")).toContain("Publication target changed");
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(raced);
+    expect(git(work, ["ls-remote", "origin"])).toBe("");
+  }, TEST_TIMEOUT_MS);
+
+  test("restores the unborn index after a gate refusal without removing the file", async () => {
+    const work = await fresh();
+    const { output } = await startFinalizer(work, work, "gate", ["app.txt"], "first", { gateBlobs: { "app.txt": "wrong" } });
+    expect(output).toMatchObject({ ok: false, refusedBy: "cross-review" });
+    expect(git(work, ["ls-files"])).toBe("");
+    expect(await Bun.file(join(work, "app.txt")).text()).toBe("first\n");
+    expect(git(work, ["ls-remote", "origin"])).toBe("");
+  }, TEST_TIMEOUT_MS);
+});
+
 describe("git finalizer", () => {
   describe("leftover file notice", () => {
     async function seedDocs(work: string) {
