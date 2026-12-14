@@ -385,7 +385,7 @@ upstream 18.3.3부터 코어는 `task`·`bash`를 가진 SubAgent에 `wait`를 �
 
 SubAgent의 service tier는 `tier.subagent: inherit`으로 Main을 따르되, 패치된 내장 코어는 Main의 OpenAI Fast(`priority`)만 새 SubAgent에 넘깁니다. Main의 Anthropic Fast와 Ultrafast·flex는 SubAgent로 자동 상속하지 않습니다. `tier.subagent`에 값을 직접 적거나 agent별 override를 두면 그 값이 그대로 적용됩니다. Fast를 지원하지 않는 모델에는 요청에 싣지 않습니다.
 
-에이전트별 재정의 설정인 `task.agentServiceTierOverrides`에는 단일 티어 대신 제공자 계열별 값 맵을 지정할 수 있습니다. 패치된 내장 코어에서는 `maker: { openai: priority }`와 같이 작성하면 해당 에이전트가 OpenAI 모델에서 실행될 때만 `priority`를 전송하며, 목록에 없는 계열(Anthropic 모델에서 실행되는 Maker)은 재정의가 없을 때와 동일한 상속 규칙을 따릅니다. CUELO 기본 프로필은 이 설정을 사용하여 Sol Maker만 Fast로 실행되도록 하며, 그만큼 Codex 측 사용량이 표준 처리보다 빠르게 소모됩니다.
+기본 프로필은 구현과 테스트를 맡은 Maker 모두 Main의 설정을 따릅니다. Main에서 Fast를 켜지 않으면 둘 다 표준 처리입니다. `task.agentServiceTierOverrides`로 별도 설정을 지정하면 상속보다 우선합니다. 예를 들어 `maker: { openai: priority }`를 지정하면 Main에서 Fast를 꺼도 OpenAI Maker가 Fast를 요청해 사용량이 더 빨리 소모될 수 있습니다.
 
 Maker는 자기 변경을 집중 검사하고 실제로 바뀐 동작도 실행해 원문 증거를 남깁니다. 일반 작업에서 Main은 같은 검사를 반복하지 않고 현재 변경본의 증거를 수용 조건과 대조해 최종 수용을 판단합니다. 필요한 공통 환경과 통합 검사는 Main이 맡습니다. 독립 교차검토는 그대로입니다. 자세한 경계는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)에 있습니다.
 
