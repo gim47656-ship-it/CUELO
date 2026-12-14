@@ -509,15 +509,22 @@ function billedApiKeyMetric(scan: ScanResult): UpkeepMetric {
  */
 function costCandidates(scan: ScanResult, handoffs: UpkeepDueItem[], keyWindows: readonly WindowCounts[] = scan.windows): { fixed: UpkeepMetric[]; rows: CostRow[] } {
   const [a, b] = scan.windows;
-  // 기간 전체 구독 사용분: 기간 비용은 목적·모델 행을 더한 값이라 그 행들의 구독 사용분을 더하면 된다.
-  const billedPerTurn = (w: WindowCounts) => {
+  const billed = (w: WindowCounts) => {
     if (w.missingCost || !w.turns) return null;
     const subscription = [...Object.values(w.purposes), ...Object.values(w.models)].reduce((n, u) => n + u.subscription, 0);
-    return Math.max(0, w.cost - subscription) / w.turns;
+    return Math.max(0, w.cost - subscription);
   };
-  const perTurn = metric("cost-per-turn", "요청당 청구분", "usd", billedPerTurn(a), billedPerTurn(b), "unknown");
+  const currentTotal = billed(a);
+  const previousTotal = billed(b);
+  const perTurn = metric("cost-per-turn", "요청당 청구분", "usd",
+    currentTotal === null ? null : currentTotal / a.turns, previousTotal === null ? null : previousTotal / b.turns,
+    "unknown", `최근 7일 청구 추정액이 $${COST_FLOOR_USD} 이상일 때만 경고합니다. ${GENERIC_CRITERION}`);
   perTurn.status = compare(perTurn.current, perTurn.previous, a.turns, b.turns);
   perTurn.note = `토큰 단가 환산 추정치에서 OAuth(구독)과 Hive 사용분을 뺀 금액입니다. 구독 포함 추정치는 요청당 ${a.missingCost || !a.turns ? "기록 없음" : usd(a.cost / a.turns)} / ${b.missingCost || !b.turns ? "기록 없음" : usd(b.cost / b.turns)}입니다.`;
+  if (currentTotal !== null) {
+    perTurn.note = `최근 7일 청구 추정액 $${currentTotal.toFixed(4)}. ${perTurn.note}`;
+    if (currentTotal < COST_FLOOR_USD && perTurn.status !== "unknown") perTurn.status = "ok";
+  }
   perTurn.evidence = sessionRows(scan.topSessions.billed, "세션 청구분");
 
   const rows: CostRow[] = [];
@@ -545,6 +552,20 @@ function costCandidates(scan: ScanResult, handoffs: UpkeepDueItem[], keyWindows:
   }
   for (const key of new Set(keyWindows.flatMap((w) => Object.keys(w.models)))) {
     add(`model:${key}`, `모델 ${key}`, a.models[key], b.models[key], scan.topSessions[`model:${key}`]);
+  }
+  // 접힌 항목도 포함해 같은 요청 수 기준으로 비교한다.
+  if (perTurn.current !== null && perTurn.previous !== null && perTurn.current > perTurn.previous) {
+    let largest = 0;
+    let source = "";
+    for (const { label, metric: m } of rows) {
+      if (m.current === null || m.previous === null) continue;
+      const increase = m.current - m.previous;
+      if (increase > largest) {
+        largest = increase;
+        source = label;
+      }
+    }
+    if (source) perTurn.note += ` 요청 100건당 가장 많이 늘어난 항목: ${source} (+$${largest.toFixed(4)}).`;
   }
   return { fixed: [perTurn, cacheRewriteMetric(scan), billedApiKeyMetric(scan)], rows };
 }
