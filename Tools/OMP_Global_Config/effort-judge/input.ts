@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Port of Mixdog v1.5.0 effort_judge/input.rs for v7's calibrated `rp` layout.
+import { OPENAI_PERSISTENT_HEADER, superModeTask } from '../agent/extensions/lib/super-mode';
+
+// Allow for the longest generated envelope before applying either request window.
+export const REQUEST_OVERHEAD = OPENAI_PERSISTENT_HEADER.length + 2;
 export type Turn = { request: string; prev?: string };
 export type Step = { request: string; step: number; plan: string; calls: readonly { name: string; args: string; result: string }[] };
 export type Input = Turn | Step;
@@ -25,7 +29,10 @@ export const MAX_TOOL_NAME = 1024;
 export const packable = (input: Input) =>
   !('step' in input) || input.calls.slice(0, 3).every(call => call.name.length <= MAX_TOOL_NAME);
 export function judgeText(input: Input): string {
-  if (!('step' in input)) return `request: ${input.request.slice(0, 1500).toWellFormed()}\nprevious reply: ${(input.prev ?? '').slice(-1000).toWellFormed()}`;
+  if (!('step' in input)) {
+    const request = superModeTask(input.request.slice(0, 1500 + REQUEST_OVERHEAD));
+    return `request: ${request.slice(0, 1500).toWellFormed()}\nprevious reply: ${(input.prev ?? '').slice(-1000).toWellFormed()}`;
+  }
   const parts = [`step ${input.step}`, `request: ${clean(head(input.request, 300))}`];
   const plan = clean(tail(input.plan, 300));
   if (plan) parts.push(`plan: ${plan}`);

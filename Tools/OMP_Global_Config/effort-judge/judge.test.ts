@@ -5,6 +5,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, readdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { prepareSuperModeSubmission } from '../../../components/chat-input/super-mode';
+import { stepInput, visibleText } from './session';
 import { createJudge } from './index';
 import { judgeText } from './input';
 import { decide } from './ladder';
@@ -38,6 +40,37 @@ test('turns preserve markup and clip UTF-16; steps use code points and at most t
   expect(judgeText({request: 'a'.repeat(1499)+'🧪', prev: '🧪'+'b'.repeat(999)})).toBe(`request: ${'a'.repeat(1499)}�\nprevious reply: �${'b'.repeat(999)}`);
   const call = { name:'t', args:' \u001b[31m123456789ABCD\u001b[0m', result:'<a hi>gone</a> ```source``` \n\n  end' };
   expect(judgeText({step:3, request:'🧪'.repeat(301), plan:'  go  ', calls:Array(4).fill(call)})).toBe(`step 3\nrequest: ${'🧪'.repeat(300)}\nplan: go` + '\ncall: t 1234567\nresult: [code] \nend'.repeat(3));
+});
+
+test('the local judge sees the same task before and after tools regardless of super mode', () => {
+  const task = '확인할 대상은 ' + '가'.repeat(120) + ' 두 번째 파일입니다. ' + '나'.repeat(1600);
+  const prev = prepareSuperModeSubmission('previous', true).message;
+  for (const mode of [undefined, 'openai-codex', 'openai'] as const) {
+    const { message } = prepareSuperModeSubmission(task, true, mode);
+    expect(judgeText({ request: message, prev })).toBe(judgeText({ request: task, prev }));
+    const content = [{ type: 'image' }, { type: 'text', text: message }];
+    expect(visibleText(content, 600)).toBe(task.slice(0, 600));
+    expect(visibleText(message, 600, true)).toBe(message.slice(-600));
+    const calls = [{ type: 'toolCall' as const, name: 'read', id: '1', arguments: {} }];
+    const results = [{ toolCallId: '1', toolName: 'read', content: prev }];
+    const input = stepInput(visibleText(message, 600), 1, calls, results);
+    expect(judgeText(input)).toBe(judgeText({ request: task, step: 1, plan: '', calls: [{ name: 'read', args: '{}', result: prev }] }));
+  }
+});
+
+test('a quoted header, standalone directive and edited example are still user text', () => {
+  const { message } = prepareSuperModeSubmission('work', true, 'openai-codex');
+  for (const literal of [
+    prepareSuperModeSubmission(message, false).message, '+persistent\nwork',
+    message.replace('ask', 'ASK'), message.replace('격리 빌드', '격리 TEST'),
+  ]) {
+    expect(visibleText(literal, 600)).toBe(literal);
+    expect(judgeText({ request: literal })).toContain(literal);
+  }
+  expect(visibleText(prepareSuperModeSubmission(message, true).message, 600)).toBe(message);
+  const empty = prepareSuperModeSubmission('', true).message;
+  expect(judgeText({ request: empty })).toBe(judgeText({ request: '' }));
+  expect(visibleText(empty, 600)).toBe('');
 });
 
 test('incomplete downloads never publish; a corrupt local set stays unavailable', async () => {

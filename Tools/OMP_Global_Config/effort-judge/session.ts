@@ -1,3 +1,5 @@
+import { SUPER_MODE_MARKER, superModeTask } from '../agent/extensions/lib/super-mode';
+import { REQUEST_OVERHEAD } from './input';
 import { createJudge, type Bounds, type Input } from './index';
 import type { Effort } from './ladder';
 
@@ -8,6 +10,13 @@ export const { judge, warmup, startStep, hasWeights } = host;
 type Block = { type: string; text?: string };
 type Content = string | readonly Block[];
 export function visibleText(content: Content, limit: number, tail = false): string {
+  // The SDK asks for the head of a user request or the tail of the prior reply.
+  const text = boundedText(content, limit, tail);
+  if (tail || !text.startsWith(SUPER_MODE_MARKER)) return text;
+  return superModeTask(boundedText(content, limit + REQUEST_OVERHEAD)).slice(0, limit);
+}
+
+function boundedText(content: Content, limit: number, tail = false): string {
   if (typeof content === 'string') return tail ? content.slice(-limit) : content.slice(0, limit);
   let text = '';
   for (let i = tail ? content.length - 1 : 0; i >= 0 && i < content.length && text.length < limit; i += tail ? -1 : 1) {
@@ -63,12 +72,12 @@ export function stepInput(request: string, step: number, content: readonly (Bloc
     if (block.type !== 'toolCall' || !('id' in block)) continue;
     const result = results.find(item => item.toolCallId === block.id);
     if (!result) continue;
-    const front = visibleText(result.content, 4000);
-    const tail = front.length === 4000 ? '\n…\n' + visibleText(result.content, 2000, true) : '';
+    const front = boundedText(result.content, 4000);
+    const tail = front.length === 4000 ? '\n…\n' + boundedText(result.content, 2000, true) : '';
     calls.push({ name: result.toolName, args: argumentPrefix(block.arguments), result: front + tail });
     if (calls.length === 3) break;
   }
-  return { request, step, plan: visibleText(content as readonly Block[], 600, true), calls };
+  return { request, step, plan: boundedText(content as readonly Block[], 600, true), calls };
 }
 
 export type SessionJudge = (input: Input, bounds: Bounds) => Promise<{

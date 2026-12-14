@@ -252,7 +252,7 @@ test("first-turn memory searches the task without changing the prompt or a quote
     prepareSuperModeSubmission(`+persistent \r\n${task}`, true).message,
   ];
   const literal = prepareSuperModeSubmission(examples[0], false).message;
-  const other = ["ordinary", literal, examples[0].replace("ask", "ASK"), "+persistent\nplain"];
+  const other = ["ordinary", literal, examples[0].replace("ask", "ASK"), examples[0].replace("격리 빌드", "격리 TEST"), "+persistent\nplain"];
   const sent: string[] = [], queries: string[] = [];
   const state = { beforeAgentStartPrompt: async (query: string) => { queries.push(query); } };
   const inner = makeInner({
@@ -265,8 +265,10 @@ test("first-turn memory searches the task without changing the prompt or a quote
   const wrapper = new AgentSessionWrapper(Object.assign(inner, { getMnemopiSessionState: () => state }), makeEventBus());
   t.after(() => wrapper.destroy("recall-test"));
   for (const message of [...examples, ...other]) await wrapper.send({ type: "prompt", message });
-  assert.deepEqual(sent, [...examples, ...other]);
-  assert.deepEqual(queries, [...examples.map(() => task), ...other]);
+  const empty = prepareSuperModeSubmission("", true).message;
+  await wrapper.send({ type: "prompt", message: empty });
+  assert.deepEqual(sent, [...examples, ...other, empty]);
+  assert.deepEqual(queries, [...examples.map(() => task), ...other, ""]);
 });
 
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {

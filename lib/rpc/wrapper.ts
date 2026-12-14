@@ -16,7 +16,7 @@ import { randomUUID } from "crypto";
 import { existsSync, writeFileSync } from "fs";
 import { access, appendFile } from "fs/promises";
 import { join } from "path";
-import { requestsCodexPersistent, stripSuperModeHeader, SUPER_MODE_MARKER } from "../../components/chat-input/super-mode";
+import { requestsCodexPersistent, superModeTask, SUPER_MODE_MARKER } from "../harness-contracts/super-mode";
 import { validateAgentImages } from "../image-attachments";
 import { invalidateModelsCache } from "../models-cache";
 import { cacheSessionPath, invalidateSessionListCache } from "../session-reader";
@@ -87,12 +87,7 @@ function focusSuperModeRecall(session: AgentSessionLike): void {
   const state = (session as Partial<Pick<AgentSession, "getMnemopiSessionState">>).getMnemopiSessionState?.();
   if (!state || state.hasRecalledForFirstTurn || focusedRecall.has(state)) return;
   const prepare = state.beforeAgentStartPrompt.bind(state);
-  state.beforeAgentStartPrompt = (prompt, ...args) => {
-    if (!prompt.startsWith(SUPER_MODE_MARKER)) return prepare(prompt, ...args);
-    const { text } = stripSuperModeHeader(prompt);
-    const task = requestsCodexPersistent(prompt) ? text.slice(text.indexOf("\n") + 1) : text;
-    return prepare(task.trim() ? task : prompt, ...args);
-  };
+  state.beforeAgentStartPrompt = (prompt, ...args) => prepare(superModeTask(prompt), ...args);
   focusedRecall.add(state);
 }
 

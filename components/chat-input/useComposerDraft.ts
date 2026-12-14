@@ -23,7 +23,7 @@ import {
   toDraftDocument,
 } from "./attachments";
 import type { useAttachments } from "./useAttachments";
-import { stripSuperModeHeader } from "./super-mode";
+import { stripSuperModeHeader } from "../../lib/harness-contracts/super-mode";
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;

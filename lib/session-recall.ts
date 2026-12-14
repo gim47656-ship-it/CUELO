@@ -28,6 +28,7 @@ import { isRecord } from "@oh-my-pi/pi-utils";
 import { redactMemorySecrets } from "@oh-my-pi/pi-coding-agent/memory-backend/redact";
 import { CREDENTIAL_PATTERNS } from "@oh-my-pi/pi-coding-agent/secrets/patterns";
 import { compileSecretRegex } from "@oh-my-pi/pi-coding-agent/secrets/regex";
+import { OPENAI_PERSISTENT_HEADER, stripSuperModeHeader, SUPER_MODE_MARKER } from "./harness-contracts/super-mode";
 import { readArchivedIdsReadOnly } from "./session-archive";
 import { sessionPathKey } from "./session-path";
 import { collectBranchPath, collectDisplayEntries, listAllSessions } from "./session-reader";
@@ -650,7 +651,18 @@ class SearchCache {
   }
 }
 
-function matchSnippet(text: string, terms: readonly string[]): { snippet: string; redacted: number } | null {
+// Keep the user's mode selection searchable, not the stock instructions. The
+// original text still determines scan budgets, cache weight and file identity.
+function recallText({ role, text }: { role: Role; text: string }): string {
+  if (role !== "user" || !text.startsWith(SUPER_MODE_MARKER)) return text;
+  const body = stripSuperModeHeader(text);
+  if (!body.superMode) return text;
+  const selection = text.startsWith(OPENAI_PERSISTENT_HEADER) ? "\n+persistent openai" : "";
+  return `${SUPER_MODE_MARKER}${selection}${body.text ? `\n${body.text}` : ""}`;
+}
+
+function matchSnippet(message: { role: Role; text: string }, terms: readonly string[]): { snippet: string; redacted: number } | null {
+  const text = recallText(message);
   const lower = text.toLowerCase();
   if (!terms.every((term) => lower.includes(term))) return null;
   const masked = maskSecrets(text);
@@ -835,7 +847,7 @@ export async function recallSearch(
         break;
       }
       budget.spend(bytes);
-      const match = matchSnippet(talk.text, request.terms);
+      const match = matchSnippet(talk, request.terms);
       if (!match) continue;
       currentHits.push({
         key: copyKey(entry.id, entry.timestamp, talk.role),
@@ -871,7 +883,7 @@ export async function recallSearch(
     }
     const candidates: Candidate[] = [];
     const consider = (row: SearchRow) => {
-      const match = matchSnippet(row.text, request.terms);
+      const match = matchSnippet(row, request.terms);
       if (!match) return;
       candidates.push({
         key: copyKey(row.id, row.timestamp, row.role),
@@ -1015,7 +1027,7 @@ function buildRead(
 ): { result: RecallReadResult; text: string } {
   let redacted = 0;
   const entries: RecallEntry[] = items.map((item) => {
-    const masked = maskSecrets(item.text);
+    const masked = maskSecrets(recallText(item));
     redacted += masked.count;
     const anchor = item.id === anchorId;
     const cut = clip(masked.text, anchor ? limits.anchorChars : limits.entryChars);
