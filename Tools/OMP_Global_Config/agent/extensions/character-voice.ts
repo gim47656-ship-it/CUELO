@@ -1061,10 +1061,21 @@ function activeAccounts(ctx: ExtensionContext, provider: string): OAuthAccountLi
 export default function characterVoice(pi: ExtensionAPI): void {
   let selectedAlias: CharacterAlias | undefined;
   let pendingInputIntentFingerprint: string | undefined;
+  let pendingVoice: string | undefined;
+  let carried: { id: string; voice: string } | undefined;
 
   pi.on("session_start", () => {
     selectedAlias = undefined;
     pendingInputIntentFingerprint = undefined;
+    pendingVoice = undefined;
+    carried = undefined;
+  });
+
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant") return;
+    carried = pendingVoice && message.responseId && message.stopReason === "toolUse"
+      ? { id: message.responseId, voice: pendingVoice } : undefined;
+    pendingVoice = undefined;
   });
 
   const switchForContext = async (
@@ -1175,8 +1186,21 @@ export default function characterVoice(pi: ExtensionAPI): void {
   // 모든 provider의 최종 wire boundary에서 Main과 task child에 같은 선택 voice를 강제한다.
   // provider별 payload shape(system/instructions/messages)는 injector가 보존하며 stale style만 제거한다.
   pi.on("before_provider_request", (event, ctx) => {
+    pendingVoice = undefined;
     const alias = characterAliasForContext(ctx, selectedAlias);
     if (!alias) return;
+    // Codex constructs its websocket delta before this hook. The previous
+    // response already carries the developer message; send only new input.
+    const body = event.payload;
+    if (ctx.model?.provider === "openai-codex" && body && typeof body === "object" &&
+        "type" in body && body.type === "response.create" && "input" in body && Array.isArray(body.input) &&
+        !("instructions" in body) && !("messages" in body) && !("system" in body)) {
+      pendingVoice = renderCharacterVoice(alias);
+      if (carried && carried.voice === pendingVoice && "previous_response_id" in body &&
+          body.previous_response_id === carried.id && body.input.every(item => item?.type === "function_call_output")) {
+        return;
+      }
+    }
     return injectCharacterVoice(event.payload, alias);
   });
 }

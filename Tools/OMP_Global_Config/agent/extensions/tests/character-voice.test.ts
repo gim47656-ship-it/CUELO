@@ -972,6 +972,22 @@ describe("character voice identity", () => {
     expect(serialized).not.toContain("RIN(린)");
   });
 
+  test("Codex reuses voice only on a matching tool-result continuation", async () => {
+    const h = createRuntimeHarness();
+    const send = (payload: unknown) => h.emit("before_provider_request", { payload });
+    const frame = { type: "response.create", input: [{ type: "function_call_output", output: "ok" }] };
+    const next = { ...frame, previous_response_id: "resp_1" };
+    expect(await send(frame)).toBeDefined();
+    await h.emit("message_end", { message: { role: "assistant", responseId: "resp_1", stopReason: "toolUse" } });
+    expect(await send(next)).toBeUndefined();
+    await h.emit("message_end", { message: { role: "assistant", responseId: "resp_2", stopReason: "toolUse" } });
+    expect(await send({ ...next, previous_response_id: "resp_2" })).toBeUndefined();
+    expect(await send(next)).toBeDefined();
+    expect(await send({ ...next, previous_response_id: "resp_2", input: [{ role: "developer", content: "changed" }] })).toBeDefined();
+    await h.emit("session_start", {});
+    expect(await send(next)).toBeDefined();
+  });
+
   // core 18.22부터 Codex 본문은 instructions 없이 base instructions를 input 첫 developer 항목으로 싣는다.
   // 이때 바깥 system 필드가 생겨 Codex가 `Unsupported parameter: system`으로 모든 요청을 거절했다(2026-11-18).
   test("Codex payload without instructions gets the voice after the base-instructions item and no system field", async () => {

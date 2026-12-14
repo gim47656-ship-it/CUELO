@@ -257,6 +257,24 @@ describe("prompt prefix ledger", () => {
     expect(found!.cur).toContain("재시작 뒤 달라짐");
   });
 
+  test("Codex detects edits in reused message objects and snapshots the changed history", () => {
+    const h = harness();
+    const message = { role: "user", content: big("before") };
+    const body = codex([message]);
+    h.send(body);
+    h.send(body);
+    message.content = big("after");
+    h.send(body);
+    expect(h.breaks()).toEqual([expect.objectContaining({ kind: "rewrite", index: 1 })]);
+    h.shutdown();
+    const resumed = harness([...h.branch]);
+    resumed.send(body);
+    expect(resumed.breaks()).toHaveLength(1);
+    message.content = big("before");
+    resumed.send(body);
+    expect(resumed.breaks()).toHaveLength(2);
+  });
+
   test("Codex 이어 보내기가 끊겨 전체를 다시 보내면 chain-reset을, instructions가 바뀌면 head 끊김을 남긴다", () => {
     const h = harness();
     const history = [{ role: "user", content: big("질문") }];

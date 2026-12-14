@@ -238,8 +238,11 @@ export interface PromptPrefixBreak {
 
 interface Digests { head: string; items: string[]; chars: number[] }
 
-function digests(units: WireUnits): Digests {
-  return { head: digest(units.head), items: units.items.map(digest), chars: units.items.map((item) => item.length) };
+function digests(units: WireUnits, last?: LastRequest): Digests {
+  // Compare serialized values, not object identity: providers can mutate a message in place.
+  const head = last?.headText === units.head ? last.head : digest(units.head);
+  const items = units.items.map((text, i) => last?.texts?.[i] === text ? last.digests[i]! : digest(text));
+  return { head, items, chars: units.items.map((item) => item.length) };
 }
 
 /** 직전 요청과 지금 요청을 비교해 큰 앞부분 끊김이면 기록 내용을 돌려준다. 모델이나 전송 형식이 다르면 비교하지 않는다. */
@@ -342,7 +345,7 @@ export default function promptPrefixLedger(pi: ExtensionAPI, clock: () => number
     }
     const baseline = last ?? (restored ? undefined : lastSnapshot(ctx));
     const restart = last === undefined;
-    const current = digests(units);
+    const current = digests(units, last);
     const found = baseline ? comparePrefix(baseline, units, current, now, restart) : undefined;
     const entry: PromptPrefixBreak | undefined = found
       ? { ...found, ...(chained > 0 ? { chained } : {}) }
