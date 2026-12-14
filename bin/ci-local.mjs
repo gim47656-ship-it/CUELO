@@ -20,9 +20,18 @@ const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
 // Local publication starts the app, extension and core suites together. On a
 // 12-core host with a running VM, their workers and tmpfs exhausted RAM. Leave
 // room for the candidate install and the desktop before enabling nested workers.
-const sharedLowMemory = Boolean(process.env.OMP_FINALIZE_RUN_ID) &&
-  process.env.GITHUB_ACTIONS !== "true" && process.availableMemory() < 20 * 1024 ** 3;
-const largeRunner = availableParallelism() >= 8 && !sharedLowMemory;
+const sharedGiB = process.env.OMP_FINALIZE_RUN_ID && process.env.GITHUB_ACTIONS !== "true"
+  ? process.availableMemory() / 1024 ** 3 : Infinity;
+const largeRunner = availableParallelism() >= 8 && sharedGiB >= 20;
+
+// Keep app tests serial on mid-size machines. Budget one extra worker for each
+// of the two longer harness suites instead of enabling full nested parallelism.
+export function harnessWidth(cores, gib) {
+  const half = Math.max(1, Math.floor(cores / 2));
+  if (gib >= 20) return { extensions: cores >= 8 ? 4 : 1, core: half };
+  if (cores >= 8 && gib >= 14) return { extensions: 2, core: 3 };
+  return { extensions: 1, core: Math.min(2, half) };
+}
 
 export function parseSuites(args) {
   if (args.length === 1 && ["--help", "-h"].includes(args[0])) return [];
@@ -265,8 +274,8 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
  * Local width 4: on a 12-core PC the whole suite took 89 s at --parallel=4 and 135 s at --parallel=2 (2026-12-06,
  * after splitting the long git-finalizer files so none exceeds about 18 s).
  */
-export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", parallel = largeRunner) {
-  return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(parallel ? ["--parallel=4"] : []),
+export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", width = harnessWidth(availableParallelism(), sharedGiB).extensions) {
+  return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(width > 1 ? [`--parallel=${width}`] : []),
     ...(shard && shard.count > 1 ? ["--isolate", `--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
@@ -362,8 +371,7 @@ async function runCore(env, signal, shard) {
   // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
   // (2026-11-29: a 1.1 s test took 6.9 s). GitHub runners keep every core.
   const cores = Number(execFileSync("nproc", { encoding: "utf8", env }));
-  const localWidth = Math.max(1, Math.floor(cores / 2));
-  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : sharedLowMemory ? Math.min(2, localWidth) : localWidth;
+  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : harnessWidth(cores, sharedGiB).core;
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
   // The long CLI parts are last in report order; start them first, then run the sorted core files.

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  harnessWidth, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -33,16 +33,27 @@ test("shards cover every core test file exactly once and reject malformed specs"
   for (const bad of ["0/2", "3/2", "1/0", "1-2", "a/b", "1/2/3"]) assert.throws(() => parseShard(bad), /CUELO_CI_SHARD/);
 });
 
+test("shared memory limits nested workers without changing extension coverage", () => {
+  const serial = extensionTestCommand(undefined, false, 1);
+  for (const [cores, gib, extensions, core] of [[12, 13.99, 1, 2], [12, 14, 2, 3], [12, 19.99, 2, 3], [12, 20, 4, 6], [4, 16, 1, 2], [1, 16, 1, 1]]) {
+    const width = harnessWidth(cores, gib);
+    assert.deepEqual(width, { extensions, core });
+    const argv = extensionTestCommand(undefined, false, width.extensions);
+    assert.deepEqual(argv.filter(arg => !arg.startsWith("--parallel")), serial);
+    assert.deepEqual(argv.filter(arg => arg.startsWith("--parallel")), extensions === 1 ? [] : [`--parallel=${extensions}`]);
+  }
+});
+
 test("extension shards run the same bun test directories, differ only in --isolate --shard, and only the first runs the fixed steps", () => {
-  const unsharded = extensionTestCommand(undefined, true, false);
+  const unsharded = extensionTestCommand(undefined, true, 1);
   assert.ok(!unsharded.some((arg) => arg.startsWith("--shard") || arg === "--isolate"));
   for (let index = 1; index <= 3; index++) {
-    const argv = extensionTestCommand(parseShard(`${index}/3`), true, false);
+    const argv = extensionTestCommand(parseShard(`${index}/3`), true, 1);
     assert.deepEqual(argv.filter((arg) => !arg.startsWith("--shard=") && arg !== "--isolate"), unsharded);
     assert.deepEqual(argv.filter((arg) => arg.startsWith("--shard=") || arg === "--isolate"), ["--isolate", `--shard=${index}/3`]);
   }
-  assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, false), unsharded);
-  assert.ok(extensionTestCommand(undefined, false, false).includes("--timeout=60000"));
+  assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, 1), unsharded);
+  assert.ok(extensionTestCommand(undefined, false, 1).includes("--timeout=60000"));
   assert.deepEqual([undefined, "1/3", "2/3", "3/3"].map((spec) => runsFixedExtensionSteps(parseShard(spec))), [true, true, false, false]);
 });
 
