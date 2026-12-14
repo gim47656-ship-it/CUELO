@@ -55,7 +55,7 @@
     <a class="brand" href="./">CUELO</a>
     <nav class="site-nav" aria-label="주요 메뉴">
       <ul>
-        <li class="nav-run"><a href="#run">소스에서 실행</a></li>
+        <li class="nav-run"><a href="#run">설치와 실행</a></li>
         <li><a href="evals/">평가 자료</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">하네스 문서</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO">GitHub</a></li>
@@ -72,9 +72,9 @@
         <span class="word">CUELO</span>
         <span class="what">omp 터미널 세션을 브라우저에서 이어 가고 다시 돌아오기</span>
       </h1>
-      <p class="lede"><a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a> CLI와 브라우저 사이에서 기록, 계정, 모델 설정이 그대로 공유됩니다. 작업 중 겪은 실수와 막힘을 기억, 규칙, 절차로 남겨 다음 작업에 반영하는 것도 목표로 합니다.</p>
+      <p class="lede">터미널의 <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a>에서 시작한 코드 수정 대화를 브라우저에서 이어 가세요. 같은 계정과 모델 설정으로 어떤 파일이 바뀌었고 어떤 검사를 통과했는지 확인할 수 있습니다.</p>
       <div class="actions">
-        <a class="btn primary" href="#run">소스에서 실행하기</a>
+        <a class="btn primary" href="#run">설치와 실행</a>
         <a class="btn" href="https://github.com/gim47656-ship-it/CUELO">GitHub</a>
         <a class="bench-link" href="evals/">벤치마크</a>
       </div>
@@ -172,7 +172,13 @@
 
   <section id="run" aria-labelledby="run-h">
     <div class="wrap">
-      <h2 id="run-h">소스에서 설치하고 실행하기</h2>
+      <h2 id="run-h">설치와 실행</h2>
+      <p>Linux에서 Node.js 22.19 이상과 Bun 1.4.4 이상을 준비한 뒤 아래 명령을 실행하세요.</p>
+<pre tabindex="0" aria-label="npm 설치와 실행"><code>npm install -g cuelo
+cuelo setup
+cuelo start</code></pre>
+      <p>브라우저에서 <a href="http://127.0.0.1:30141">CUELO를 열고</a> 본인의 모델 제공자 계정으로 로그인하세요.</p>
+      <h3>소스에서 직접 설치하려면</h3>
       <p>CUELO의 개발과 검증 환경은 Linux입니다. 네이티브 Windows 서버 설치는 지원하지 않으며 Windows CI와 Windows 릴리스 바이너리를 제공하지 않습니다. 공개 CI는 Linux에서 앱과 하네스를 검사하고 네이티브 리더를 플랫폼별로 빌드합니다. 모든 Linux 배포판의 지원이나 macOS 동작과 지원을 보장하지는 않습니다. <strong>Node.js 22.19.0 이상</strong>, <strong>Bun 1.4.4 이상</strong>이 필요하며, 소스 설치에는 Git도 필요합니다.</p>
 <pre tabindex="0" aria-label="설치와 실행 명령"><code>git clone https://github.com/gim47656-ship-it/CUELO.git
 cd CUELO
@@ -191,7 +197,10 @@ node install.mjs health    <span class="c"># 네 서비스가 응답하는지 �
 
   <section aria-labelledby="bench">
     <div class="wrap">
-      <h2 id="bench">하네스 비교</h2>
+      <h2 id="bench">코딩 과제에 얼마나 걸렸나요?</h2>
+      <h3>12월 14일: 스프레드시트 한 과제</h3>
+      <p>검토한 계획을 다시 쓰도록 고친 뒤 수식 엔진을 만드는 시간이 5분 9초에서 4분 20초로 줄었습니다. 전후 한 번씩 실행했고 두 구현 모두 추가 순환 참조 검사에 실패했습니다. <a href="evals/#coding-1214">시간과 검사 결과 보기</a></p>
+      <h3>12월 13일과 12일: 세 과제 합계</h3>
       <p>2026년 12월 13일 세 과제를 마치는 데 CUELO 0.10.529에서는 530.9초, 진행표 갱신과 다음 작업을 묶은 실험에서는 647.6초가 걸렸습니다. 이 변경은 배포하지 않았습니다. <a href="evals/#coding-1213">12월 13일 실측 결과 보기</a></p>
       <p>2026년 12월 12일 코딩 과제 3개를 비교했습니다. 네 환경 모두 매회 검사 293개를 통과했습니다. CUELO 0.10.497의 중앙값을 0.10.496의 1회 기록과 비교하면 출력 토큰은 44.9%, 소요 시간은 33.7% 줄었습니다.</p>
       <figure class="chart">

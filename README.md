@@ -19,11 +19,38 @@
 
 # CUELO — Browser workspace and multi-agent harness for omp (oh-my-pi)
 
-CUELO is an open-source browser workspace and harness for [omp (oh-my-pi)](https://github.com/can1357/oh-my-pi) coding agents: shared terminal sessions, multi-agent work you can inspect, account usage, and voice.
+Start a coding task in [omp (oh-my-pi)](https://github.com/can1357/oh-my-pi) in your terminal. Continue the same conversation in CUELO and review changed files and test results in your browser.
 
-CUELO는 터미널에서 쓰던 omp 세션·계정·모델 설정을 브라우저에서 그대로 이어 쓰고, 여러 에이전트의 작업과 검수를 한 화면에서 보는 오픈소스 작업 공간이자 하네스입니다.
+터미널의 `omp`에서 시작한 코드 수정 대화를 브라우저에서 이어 가세요. CUELO에서 어떤 파일이 바뀌었고 어떤 검사를 통과했는지 확인할 수 있습니다.
+
+## Quick start
+
+```bash
+npm install -g cuelo
+cuelo setup
+cuelo start
+```
+
+Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installation is unsupported; macOS operation and support are not guaranteed. Open http://127.0.0.1:30141 and sign in with your own provider account. For a source install, see [실행하기](#실행하기) and [docs/installation.md](./docs/installation.md).
+
+**한국어:** 웹 앱은 omp SDK를 서버 안에서 실행하고, `omp` CLI와 같은 `~/.omp/agent` 디렉터리를 씁니다. 하네스의 세부 동작은 [하네스 세부 동작](#하네스-세부-동작)과 [하네스 안내](./docs/harness.md)에 있습니다.
+
+설치 직후 또는 기존 프로필에서 Maker·검수·보조 도구 모델 역할을 지정하는 방법은 [설치 안내의 모델 역할 설정](docs/installation.md#기존-프로필의-역할과-jev-보완)을 참고하세요.
+
+Linux에서 Node.js 22.19 이상과 Bun 1.4.4 이상을 준비하세요. 위 세 명령을 실행한 뒤 http://127.0.0.1:30141 에서 본인의 모델 제공자 계정으로 로그인하세요.
+
+[설치 안내](docs/installation.md) | [기능별 설명](#cuelo에서-할-수-있는-것) | [하네스란?](docs/harness.md) | [Docker](docs/docker.md)
 
 For agent-assisted setup and operation, see [docs/agent-guide.md](https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md).
+
+## Spreadsheet task / 스프레드시트 과제 (2026-12-14)
+
+We ran the spreadsheet task once before and once after fixing plan reuse. Time fell from 5m 09s to 4m 20s on CUELO 0.10.534. Both versions passed the standard checks but failed an extra test for nested circular references. [Results for this task only](https://gim47656-ship-it.github.io/CUELO/evals/#coding-1214)
+
+검토한 계획을 다시 쓰도록 고친 뒤 스프레드시트 수식 엔진을 만드는 시간이 **5분 9초에서 4분 20초**로 줄었습니다. 전후 한 번씩 실행했고, 둘 다 기본 검사는 통과했지만 여러 수식이 서로를 참조해 순환하는 추가 검사에는 실패했습니다. [한 과제의 측정 결과](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-1214)
+
+<details>
+<summary>Earlier experiments / 이전 실험과 Codex CLI, 순정 omp 비교</summary>
 
 ## Coding benchmark (2026-12-13)
 
@@ -46,7 +73,16 @@ Each run covered a cart bug, a notification library and a spreadsheet engine. Al
 
 [회차별 결과와 한계](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-497) / [Runs, costs and limitations](https://gim47656-ship-it.github.io/CUELO/evals/#coding-497)
 
+</details>
+
 ## Why CUELO
+
+The harness gives the lead agent (Main) rules and tools to assign work to another agent (Maker) when needed and check the result.
+
+하네스는 주 담당 에이전트(Main)가 필요할 때 다른 에이전트(Maker)에게 일을 맡기고 결과를 검수할 때 쓰는 규칙과 도구입니다.
+
+<details>
+<summary>Features / 주요 기능과 작업 방식</summary>
 
 - **One agent home, two surfaces**: the terminal `omp` CLI and the browser share the same `~/.omp/agent` sessions, credentials and model settings. Start in one, continue in the other.
 - **Multi-agent work you can inspect**: Main delegates to Makers; each task gets a card with live status, Main's review verdict, a flow graph and the files it changed. Async reports keep the original accessible without repeating a summary already present in a structured summary field.
@@ -67,19 +103,7 @@ Each run covered a cart bug, a notification library and a spreadsheet engine. Al
 - **실패에서 배우는 하네스**: 작업 중 확인한 실패를 규칙과 기억에 반영해 같은 실수를 줄입니다. 일반 세션은 백그라운드에서 프로젝트를 스스로 고치지 않습니다. 직접 마련한 머신에서 선택적으로 돌리는 예약 야간 세션은 열린 이슈와 근거 있는 개선을 검토해 릴리스로 게시하고, 각 PC는 아침 세션에 새 릴리스를 설치합니다.
   - 야간 점검은 같은 출처의 최근 절차 기록에서 중복을 묶고 같은 주제의 다른 내용을 대조합니다. 서로 다른 두 세션에서 해결을 확인한 뒤에만 관리 스킬에 반영합니다.
 
-## Quick start
-
-```bash
-npm install -g cuelo
-cuelo setup
-cuelo start
-```
-
-Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installation is unsupported; macOS operation and support are not guaranteed. Open http://127.0.0.1:30141 and sign in with your own provider account. For a source install, see [실행하기](#실행하기) and [docs/installation.md](./docs/installation.md).
-
-**한국어:** 웹 앱은 omp SDK를 서버 안에서 실행하고, `omp` CLI와 같은 `~/.omp/agent` 디렉터리를 씁니다. 하네스의 세부 동작은 [하네스 세부 동작](#하네스-세부-동작)과 [하네스 안내](./docs/harness.md)에 있습니다.
-
-설치 직후 또는 기존 프로필에서 Maker·검수·보조 도구 모델 역할을 지정하는 방법은 [설치 안내의 모델 역할 설정](docs/installation.md#기존-프로필의-역할과-jev-보완)을 참고하세요.
+</details>
 
 ## 이 저장소로 되는 것과 따로 필요한 것
 
@@ -95,7 +119,8 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 
 ## CUELO에서 할 수 있는 것
 
-**세션과 대화**
+<details>
+<summary>세션과 대화</summary>
 
 - 프로젝트별로 지난 omp 세션을 찾아 이어 가고, 실시간으로 스트리밍되는 대화에서 도구 호출·비용·컨텍스트 사용량을 봅니다.
 - 지난 세션의 대화를 원본 변경 없이 읽기 전용으로 대조할 수 있습니다. 자세한 내용은 [하네스 안내](docs/harness.md#이전-세션-원문-회수)를 참고하세요.
@@ -121,7 +146,10 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 - 자동 제목과 수동 「이름 짓기」는 요청 언어를 따릅니다. 한국어 요청에는 한국어 제목을 붙이고 파일명·명령·제품명은 원문을 유지합니다. 이미 붙은 제목은 바꾸지 않습니다.
 - 클라우드에서는 GitHub 저장소를 선택하거나 URL을 입력해 가져온 뒤 프로젝트로 열 수 있습니다. GitHub 연결과 서버 폴더 열기를 한 화면에서 제공하며, 클라우드 기능을 켜지 않은 인스턴스의 화면은 그대로입니다. 설정·인증·작업물 보존과 이전 방법은 [Docker 안내](./docs/docker.md)를 확인하세요.
 
-**계정과 자원**
+</details>
+
+<details>
+<summary>계정과 자원</summary>
 
 - 계정별 사용량 카드: 한도 창, 이번 구간 실측, 리셋 권장을 한 화면에 보여 줍니다. 구간 시작 기록이 없으면 그 구간에서 처음 본 값부터 센 최소량과 주간 진도 초과 여부를 「추정」으로 표시합니다.
 - API 크레딧 카드: Hive·Exa·TypeSafe·Anthropic API의 결제 화면에서 확인한 USD 잔액과 확인 시각을 기록하고, 미확인 상태와 0달러를 구분해 봅니다. 서버 전역 설정에 있고 최근 30일 내 유료 사용 기록이 있는 제공자를 대상으로 하며, 잔액을 자동 조회하지는 않습니다.
@@ -176,7 +204,10 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
   - "화면 조작 빠른 경로" 플러그인은 화면 글자 위치를 1~2초 만에 찾아 클릭하고 느린 좌표 질문을 막아 원격과 데스크톱 조작을 빠르게 합니다. 기본으로 꺼져 있으며 플러그인 화면에서 켭니다.
   - 사이드챗 뒤에 위치한 오른쪽 덱의 "플러그인" 화면에서 온·오프 스위치, 문제 문구, 도구 목록, 패널 열기, 새 플러그인 만들기 동작을 지원합니다. 새 플러그인 만들기 버튼을 누르면 입력창에 시작 요청 문구만 채워지며 자동으로 전송되지는 않습니다. 플러그인 패널은 네트워크가 차단되고 스크립트만 허용되는 샌드박스 프레임에서 실행되며, 최대 4000자의 초안을 입력창에 넣을 수만 있을 뿐 자동 전송은 불가능하고 세션의 실시간 상태 줄을 수신하여 표시합니다.
 
-**여러 에이전트와 함께 일하기**
+</details>
+
+<details>
+<summary>여러 에이전트와 함께 일하기</summary>
 
 - 코드 작업에 명시 선택용 대안 후보를 지정할 수 있습니다. 기본 추천과 UI 작업 담당은 그대로 두고, 다른 후보가 필요한 이유를 남겨 선택합니다. 설정은 [하네스 안내](./docs/harness.md)를 따릅니다.
 - 캐릭터를 고르는 동작과 응답의 정체성 판정은 같은 현재 설정을 따릅니다.
@@ -212,7 +243,10 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 - 답변 카드(A2UI): 웹 채팅에서 에이전트가 작성한 `a2ui` 코드 블록을 입력과 버튼을 지원하는 카드로 표시합니다. 버튼 동작은 에이전트에게 전달하며, 후속 답변으로 기존 카드를 갱신합니다.
 - 실시간 음성: 브라우저 마이크로 Codex live 음성 세션을 엽니다. “끊어”, “알았어, 끊어봐”, “아니 통화 종료하라고”처럼 단독 종료 요청을 말하면 최종 전사를 받은 뒤 마이크와 통화를 종료합니다. **설정 → 통화 음성**에서 에이전트 통화와 Codex Live 통역이 쓰는 목소리를 고를 수 있습니다(한국어 햇살·하늘 포함). 통화 답변은 통화를 시작할 때의 Main 캐릭터 얼굴과 이름으로 표시되고 「기본 음성」이라고 함께 보입니다. 입력창에는 통화 시작·종료 버튼만 남으며, 좁은 화면에서는 모델 선택 등 다른 조작부와 겹치지 않게 줄바꿈합니다. 자세한 내용은 [라이브 통화](./docs/live-voice.md)를 확인하세요.
 
-**통역**
+</details>
+
+<details>
+<summary>통역</summary>
 
 - 사이드바의 「통역」을 고르면 작업 화면 위에 통역 화면이 열립니다. 한국어·영어·중국어·베트남어·일본어·태국어 가운데 내 언어와 상대 언어를 고르고 「통역 시작」을 누르면, 휴대폰을 두 사람 사이에 두고 각자 말하기만 하면 됩니다. 누가 말하든 상대 언어로 바로 옮겨 자막으로 보여 줍니다(음성 켜기 가능). 버튼을 번갈아 누를 필요가 없습니다.
 - **음성 + 텍스트** 기본 엔진: 기존 ChatGPT 로그인으로 동작하며, 말하는 동안 원문을 먼저 보여 준 뒤 같은 말풍선에 최종 번역을 채웁니다. 두 사람이 나눈 최근 네 문장까지 참고합니다. 앞 문장의 인식 결과가 늦어져도 다음 말을 통역합니다. 뒤늦게 받은 결과는 원래 자리에 글로만 표시합니다.
@@ -247,7 +281,10 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 - 홈 화면에 설치한 앱에서는 `/?view=translator` 주소로 열면 처음부터 통역 화면이 열립니다. Android에서는 앱 아이콘을 길게 눌러 「통역」 바로가기를 고를 수 있습니다.
 - 작업 화면으로 돌아가도 선택한 세션·작성 중인 초안·진행 중인 작업은 그대로입니다.
 
-**알림과 표현**
+</details>
+
+<details>
+<summary>알림과 표현</summary>
 
 - 완료·실패·승인 요청·선택 요청 등 상황에 맞는 캐릭터 스티커와 음성으로 알립니다(RIN · MIO · YUKI · ISANA · MITSU).
 - npm 설치에는 이 음성과 스티커가 들어 있지 않습니다. [음성과 스티커 에셋팩](./docs/asset-pack.md)을 따로 설치하기 전까지 기본 캐릭터 알림은 소리와 스티커 없이 지나갑니다. 소스 체크아웃과 Docker 이미지는 저장소의 파일을 그대로 씁니다.
@@ -260,7 +297,10 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 - 하위 작업의 응답·도구 진행·사용자 입력 대기를 구분하고, 진행이 오래 확인되지 않으면 Main에게 점검 알림을 보냅니다. Maker가 자기 빌드·검사를 기다리며 응답을 마친 경우도 관측을 유지합니다. 알림만으로 작업을 실패 처리하거나 자동 중단하지 않습니다.
 - 한국어가 기본인 인터페이스입니다(영어도 선택 가능).
 
-**omp-web에서 이어받은 기반 기능**
+</details>
+
+<details>
+<summary>omp-web에서 이어받은 기반 기능</summary>
 
 - 모델 역할(`default`, `smol`, `slow`, `plan`, `commit`, `task` 등)별 모델 지정·전환 — TUI의 `/model`과 같은 `config.yml`을 씁니다.
 - 입력창의 `/` 명령은 대기 중뿐 아니라 실행 중에도 Enter·Steer·Follow-up으로 실행할 수 있습니다. 내장 명령은 즉시 처리하고, 발견된 확장·스킬·프롬프트 템플릿 명령은 해당 명령 경로로 전달합니다. 사용할 수 없거나 실행 중 허용되지 않는 명령은 안내하며 일반 채팅으로 전송하지 않습니다.
@@ -276,7 +316,12 @@ Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installat
 - 프로젝트 신뢰: 설정에서 프로젝트별 승인을 관리·해제하고, 실행 중에는 작업을 끊지 않고 신뢰 승인을 예약합니다. 신뢰하지 않은 저장소의 확장·훅·도구·MCP는 실행하지 않으며, 프로젝트 설정으로 사용자 확장을 비활성화할 수도 없습니다([docs/project-trust.md](./docs/project-trust.md)).
 - 비밀번호 잠금(HTTP Basic Auth, scrypt 해시 저장)과 `/recover` 복구([docs/authentication.md](./docs/authentication.md)).
 
+</details>
+
 ## 하네스 세부 동작
+
+<details>
+<summary>작업 배정과 검수 규칙</summary>
 
 웹의 메인 에이전트는 명세에 따라 구현하거나 여러 파일을 만드는 요청에서 일부 모델의 `high` 설정에 35,000토큰을 작업 목표로 전달합니다. 출력 상한은 아니며, 이미 지정한 작업 예산은 바꾸지 않습니다.
 
@@ -358,6 +403,8 @@ WSL에서 작업하는 프로젝트에 기존 Windows 사본이 연결되어 있
 컨텍스트 창과 압축 시작점은 따로 관리합니다. 실제 요청·압축 뒤 재탐색·보고 비용을 근거로 설정을 조정하고, 누락된 값은 미상으로 남기는 운영을 따릅니다. 외부 사례의 절감률을 보장하지 않으며 압축 뒤 기존 결정과 검증 증거를 이어받습니다. 설정과 해석은 [하네스 안내](./docs/harness.md#컨텍스트와-압축-운용)를 참고하세요.
 
 큰 도구 출력에서 필요한 부분만 찾는 `artifact_search`를 제공합니다. 저장된 원문을 로컬 키워드로 검색하고, 찾은 구간을 원래 `read`로 다시 확인합니다. 기존 명령 실행과 파일 읽기를 대체하거나 다른 세션의 출력을 섞지 않습니다. 사용 범위와 한계는 [큰 출력 검색](./docs/harness.md#큰-출력-검색)을 참고하세요.
+
+</details>
 
 ## 실행하기
 

@@ -55,7 +55,7 @@
     <a class="brand" href="./">CUELO</a>
     <nav class="site-nav" aria-label="Primary">
       <ul>
-        <li class="nav-run"><a href="#run">Run from source</a></li>
+        <li class="nav-run"><a href="#run">Install and run</a></li>
         <li><a href="evals/">Evals</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">Harness docs</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO">GitHub</a></li>
@@ -72,9 +72,9 @@
         <span class="word">CUELO</span>
         <span class="what">Continue omp terminal sessions in the browser and back</span>
       </h1>
-      <p class="lede">History, accounts and model settings stay shared between the <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a> CLI and the browser. CUELO also aims to turn mistakes and blockers from real work into memory, rules and procedures for the next task.</p>
+      <p class="lede">Start a coding task in <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a> in your terminal. Continue the same conversation in your browser with the same accounts and model settings. Review changed files and test results there.</p>
       <div class="actions">
-        <a class="btn primary" href="#run">Run from source</a>
+        <a class="btn primary" href="#run">Install and run</a>
         <a class="btn" href="https://github.com/gim47656-ship-it/CUELO">GitHub</a>
         <a class="bench-link" href="evals/">Benchmarks</a>
       </div>
@@ -172,7 +172,13 @@
 
   <section id="run" aria-labelledby="run-h">
     <div class="wrap">
-      <h2 id="run-h">Install and run from source</h2>
+      <h2 id="run-h">Install and run</h2>
+      <p>On Linux with Node.js 22.19 or later and Bun 1.4.4 or later, run:</p>
+<pre tabindex="0" aria-label="Install and run with npm"><code>npm install -g cuelo
+cuelo setup
+cuelo start</code></pre>
+      <p><a href="http://127.0.0.1:30141">Open CUELO</a> in your browser and sign in with your model provider account.</p>
+      <h3>Alternative: build from source</h3>
       <p>CUELO is developed and verified on Linux. Native Windows server installation is unsupported, with no Windows CI or Windows release binaries. Public CI runs app and harness checks on Linux alongside a native reader build matrix; this does not guarantee support across all Linux distributions or on macOS. You need <strong>Node.js 22.19.0 or newer</strong>, <strong>Bun 1.4.4 or newer</strong> and Git for a source installation.</p>
 <pre tabindex="0" aria-label="Install and start commands"><code>git clone https://github.com/gim47656-ship-it/CUELO.git
 cd CUELO
@@ -191,7 +197,10 @@ node install.mjs health    <span class="c"># checks that all four services answe
 
   <section aria-labelledby="bench">
     <div class="wrap">
-      <h2 id="bench">Harness comparison</h2>
+      <h2 id="bench">How long did the coding tasks take?</h2>
+      <h3>December 14: spreadsheet task only</h3>
+      <p>After we fixed plan reuse, building the formula engine took 4m 20s instead of 5m 09s. We ran each version once. Both failed an extra circular reference test. <a href="evals/#coding-1214">See timings and test results</a></p>
+      <h3>December 13 and 12: totals for three tasks</h3>
       <p>On December 13, 2026, the three tasks took 530.9 seconds on CUELO 0.10.529 and 647.6 seconds when we grouped progress updates with the next action. We did not ship the change. <a href="evals/#coding-1213">See the December 13 results</a></p>
       <p>On December 12, 2026, all four setups passed 293 checks across three coding tasks in every run. Compared with one run of 0.10.496, median output fell by 44.9% and median time by 33.7% in CUELO 0.10.497.</p>
       <figure class="chart">

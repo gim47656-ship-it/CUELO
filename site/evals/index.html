@@ -38,6 +38,7 @@
       <h1>CUELO Evals</h1>
       <p class="lede">These pages collect measurements the CUELO maintainer ran while building CUELO. Each study answers one question under stated conditions.</p>
       <nav class="jump" aria-label="Studies">
+        <a href="#coding-1214">Spreadsheet task</a>
         <a href="#coding-1213">Progress updates</a>
         <a href="#coding-497">Three coding tasks</a>
         <a href="#study-terra">Terra, Sol &amp; Opus</a><a href="#study-skim">Skim models</a>
@@ -53,9 +54,32 @@
     </div>
   </section>
 
+  <section aria-labelledby="coding-1214">
+    <div class="wrap">
+      <h2 id="coding-1214">Building the formula engine took 49 seconds less (2026-12-14)</h2>
+      <p>We ran the spreadsheet task once before and once after the fix. We did not repeat the full three-task benchmark.</p>
+      <figure class="chart">
+        <figcaption>Time to build the formula engine: 5m 09s to 4m 20s</figcaption>
+        <dl class="bars">
+          <div class="bar-row"><dt>Before</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">309.252 s</span></dd></div>
+          <div class="bar-row"><dt>0.10.534</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:84.13%"></span></span><span class="val">260.166 s</span></dd></div>
+        </dl>
+      </figure>
+      <p>Both implementations passed all 198 standard checks. Both failed an extra test for nested circular references, where a chain of formulas points back to itself.</p>
+      <details>
+        <summary>Task assignment, timing and estimated cost</summary>
+        <p>We fixed how the lead agent reuses a reviewed plan. It took two requests instead of four to assign the work. The second agent started after 105.6 seconds instead of 145.9. Finishing the task after receiving the result took slightly longer: 83.5 seconds instead of 81.1.</p>
+        <p>Both runs used Astra (Main high, Maker medium). Estimated cost excluding planning fell from $2.1963 to $1.9781. These estimates are not actual charges.</p>
+      </details>
+    </div>
+  </section>
+
   <section aria-labelledby="coding-1213">
     <div class="wrap">
       <h2 id="coding-1213">Grouping progress updates with the next action (2026-12-13)</h2>
+      <p>With grouped progress updates, the three tasks took 647.6 seconds instead of 530.9. We ran each setup once and did not ship the change.</p>
+      <details>
+        <summary>Task times, interruptions and retries</summary>
       <p>Responses devoted solely to progress updates fell from 8 to 3, taking 10.3 seconds instead of 42.2. Responses that changed only test files took 42.6 seconds instead of 106.3. Those that changed both implementation and tests took 140.5 seconds instead of 13.5. We counted each response once. The full run took longer. We shipped neither experiment.</p>
       <table class="data-table">
         <caption>One run per setup. Times in seconds. Output tokens and estimated USD cover the main agent only, not the verifier or actual charges.</caption>
@@ -69,6 +93,7 @@
       <p>Each setup passed 293 checks: 49 for the cart, 46 for notifications and 198 for the spreadsheet. We requested Astra high at standard speed on Linux with omp 19.6.0. Fable medium independently verified notifications. Totals add the elapsed times of completed tasks, excluding grading and counting concurrent work once.</p>
       <p>Updates interrupted two tasks. We reran only those tasks and excluded the partial attempts. Type guidance started on 0.10.529 and finished the spreadsheet on 0.10.530 (interrupted attempt: $0.21). Grouped updates started on 0.10.530 and finished notifications and the spreadsheet on 0.10.531 (interrupted notifications attempt: $0.38).</p>
       <p>These results do not measure 0.10.531 on its own. One run per setup cannot establish what caused the difference.</p>
+      </details>
     </div>
   </section>
 
@@ -76,6 +101,9 @@
     <div class="wrap">
       <h2 id="coding-497">Three coding tasks (2026-12-12)</h2>
       <p>CUELO 0.10.497 took a median 524 seconds, 7.8% less than Codex CLI and 15.8% less than the single stock omp run. Codex fixed the cart bug faster (36 vs 52 seconds) and had a lower median estimated cost ($1.58 vs $2.38).</p>
+      <p>Every setup passed the checks. The time ranges for the three CUELO and three Codex CLI runs overlap, so these results do not establish a general winner.</p>
+      <details>
+        <summary>Individual runs, costs, checks and methods</summary>
       <table class="data-table">
         <caption>Seconds per task and per run. USD estimates are not subscription charges.</caption>
         <thead><tr><th scope="col">Harness</th><th scope="col">Cart</th><th scope="col">Notifications</th><th scope="col">Sheet</th><th scope="col">Total</th><th scope="col">Output tokens</th><th scope="col">USD</th></tr></thead>
@@ -104,6 +132,7 @@
       <p>We requested GPT-6.3 Astra high at standard speed in fresh Linux CLI sessions. Both CUELO versions used the 19.5.1 fork. Stock omp ran without extensions, rules, skills or context files. Codex did not report effective reasoning effort. CUELO reused regression checks and could start independent verification while writing its own tests. Fable verified the notification task separately. Only the old run also invoked cross-review.</p>
       <p>To repeat the protocol, use identical Bun projects and prompts per task. Run sequentially: fix quantities shared across carts (shop-bugfix, 40+9 checks), implement batch notifications (trap-review, 37+9), then build a formula engine in at least five modules (lean2-sheet, 197+1). Limits: 4, 10 and 30 minutes. Grade after timing. Take the median of run totals, not the sum of task medians. The private fixtures and hidden tests prevent exact external reproduction.</p>
       <p>We selected the seventh candidate after tuning on these tasks, then alternated Codex and CUELO twice. For repeat runs we timed from output file creation to last write because shell timestamps varied in precision. CUELO (514–587 s) and Codex (544–615 s) overlap. This small sample cannot establish a general ranking. Estimates use $8/$0.40/$40 per million new input, cached input and output tokens plus recorded helper costs. The + excludes an unmetered precheck.</p>
+      </details>
     </div>
   </section>
 

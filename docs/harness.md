@@ -1,5 +1,11 @@
 # CUELO가 사용하는 공개 OMP 하네스
 
+터미널에서 시작한 대화를 브라우저에서 이어 가고 변경 파일을 보는 곳이 **CUELO 앱**입니다. **하네스**는 에이전트가 일을 나누고 결과를 확인할 때 쓰는 규칙과 도구입니다.
+
+요청을 받은 에이전트(Main)는 필요할 때 다른 에이전트(Maker)에게 일부를 맡깁니다. Maker가 작업을 끝내면 Main이 변경 파일과 검사 결과를 보고 요청대로 고쳤는지 판단합니다.
+
+## 구현 파일
+
 OMP 하네스는 코딩 에이전트가 요구를 작업으로 나누고, 변경을 검증하고, 증거로 검수하는 작업 규칙·SOP·확장·core 패치의 묶음입니다. 공개 트리는 [`Tools/OMP_Global_Config/agent/`](../Tools/OMP_Global_Config/agent/)와 [`Tools/OMP_Global_Config/patches/`](../Tools/OMP_Global_Config/patches/)에 있습니다. CUELO 앱과 구분되는 omp 작업 환경용 자료입니다.
 
 ## 설치와 공개 범위
