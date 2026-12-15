@@ -1,8 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { createNewRelease, releaseTag, repository, ticketPath, verifiedBundle, verifyReview, type Ticket } from "./command-guard/fork-release";
-import { passedResolvesInRoot } from "./lib/cross-review";
+import { createNewRelease, releaseTag, repository, ticketApproved, ticketPath, verifiedBundle, verifyReview, type Ticket } from "./command-guard/fork-release";
 import { readCrossReviewRecords } from "./lib/routing-ledger";
 
 const home = homedir();
@@ -18,7 +17,7 @@ async function run(cwd: string, cmd: string[], signal: AbortSignal, input?: Buff
   return text;
 }
 
-// Only the deployed, independently reviewed ticket grants authority. No working-tree paths, tokens,
+// Only the deployed, reviewed ticket grants authority. No working-tree paths, tokens,
 // targets, release IDs, asset lists or GitHub flags are accepted from the caller.
 export default function forkRelease(pi: ExtensionAPI) {
   const z = pi.zod;
@@ -37,10 +36,7 @@ export default function forkRelease(pi: ExtensionAPI) {
       if ((await git(ctx.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim() !== repo) throw Error("Not a CUELO source session");
       const blob = (await git(install, "rev-parse", `HEAD:${ticketPath}`)).trim();
       const ledger = readCrossReviewRecords(join(home, ".omp/agent/routing-ledger.jsonl"), true);
-      const approved = ledger.some(r => r.type === "cross-review" && r.highRisk && "repo" in r && r.repo === repo &&
-        r.files.some(f => f.path === ticketPath && f.blob === blob) && passedResolvesInRoot(ledger, r.root).some(pass =>
-          pass.reviewId === r.reviewId && !pass.acceptedBy && !pass.inputs?.length && pass.files.some(f => f.path === ticketPath && f.blob === blob && !f.symlink)));
-      if (!approved) throw Error("Installed release ticket has no high-risk review PASS");
+      if (!ticketApproved(ledger, repo, blob)) throw Error("Installed release ticket has no high-risk review PASS");
       const ticket: Ticket = JSON.parse(await git(install, "cat-file", "blob", blob));
       if (tag !== releaseTag(ticket) || commit !== ticket.commit) throw Error("Release does not match installed ticket");
       await verifyReview(ticket, home, git);

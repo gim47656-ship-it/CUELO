@@ -3,11 +3,45 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createNewRelease, releaseTag, repository, verifiedBundle, verifyReview } from "./fork-release";
+import { readCrossReviewRecords } from "../lib/routing-ledger";
+import { createNewRelease, releaseTag, repository, ticketApproved, ticketPath, verifiedBundle, verifyReview } from "./fork-release";
 
 const ticket = {version: "1.2.3", revision: 2, commit: "a".repeat(40), parent: "b".repeat(40), manifest: "c".repeat(64), review: "absent", data: {}};
 const tag = releaseTag(ticket);
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+
+test("post-cap Main PASS covers the installed ticket and fork tip, not HOLD or other blobs", async () => {
+  const home = await mkdtemp(join(tmpdir(), "fork-cap-"));
+  try {
+    const root = join(home, "src/oh-my-pi-cuelo");
+    const repo = join(home, "src/CUELO-private/.git");
+    const ledger = join(home, ".omp/agent/routing-ledger.jsonl");
+    await mkdir(join(home, ".omp/agent"), {recursive:true});
+    const files = [{path:"src/index.ts", blob:"d".repeat(40)}];
+    const installed = [{path:ticketPath, blob:"e".repeat(40)}];
+    const first = {type:"cross-review", root, reviewId:"first", highRisk:true, diffBase:ticket.parent, files};
+    const tip = {type:"cross-review", root, reviewId:"tip", highRisk:true, previousReviewId:"first", files};
+    const approval = {type:"cross-review", root:home, repo, reviewId:"ticket", highRisk:true, files:installed};
+    const candidate = {...ticket, review:"tip"};
+    const git = async (_dir:string, cmd:string) => cmd === "show" ? ticket.parent :
+      `:100644 100644 ${ticket.parent} ${files[0].blob} M\0${files[0].path}\0`;
+    for (const pass of [false, true]) {
+      const resolve = {type:"cross-review-resolve", acceptedBy:"main", pass};
+      const rows = [first, tip, approval, {...resolve, reviewId:"tip", files}, {...resolve, reviewId:"ticket", files:installed}];
+      await writeFile(ledger, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      const records = readCrossReviewRecords(ledger, true);
+      expect(ticketApproved(records, repo, installed[0].blob)).toBe(pass);
+      expect(ticketApproved(records, repo, files[0].blob)).toBe(false);
+      if (!pass) await expect(verifyReview(candidate, home, git)).rejects.toThrow("review PASS");
+      else {
+        await verifyReview(candidate, home, git);
+        await expect(verifyReview({...candidate, parent:ticket.commit}, home, git)).rejects.toThrow("review PASS");
+        files[0].blob = ticket.commit;
+        await expect(verifyReview(candidate, home, git)).rejects.toThrow("Unreviewed fork change");
+      }
+    }
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
 
 test("missing review and substitutions of equal length fail before publication", async () => {
   const home = await mkdtemp(join(tmpdir(), "fork-check-"));

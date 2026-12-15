@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-import { passedResolvesInRoot } from "../lib/cross-review";
-import { readCrossReviewRecords } from "../lib/routing-ledger";
+import { chainOf, passedResolvesInRoot } from "../lib/cross-review";
+import { readCrossReviewRecords, type CrossReviewLedgerRecord } from "../lib/routing-ledger";
 
 export const repository = "gim47656-ship-it/oh-my-pi-cuelo";
 export const ticketPath = "Tools/CUELO_Setup/files/fork-release.json";
@@ -24,15 +24,28 @@ export function releaseTag(t: Ticket): string {
   return `v${t.version}-cuelo.${t.revision}`;
 }
 
+// A post-cap Main resolution is a PASS, not a waiver. Keep the same live coverage checks.
+function releasePasses(records: CrossReviewLedgerRecord[], root: string) {
+  return passedResolvesInRoot(records, root).filter(pass =>
+    !pass.inputs?.length && (pass.acceptedBy === undefined || pass.acceptedBy === "main"));
+}
+
+export function ticketApproved(records: CrossReviewLedgerRecord[], repo: string, blob: string) {
+  return records.some(r => r.type === "cross-review" && r.highRisk && "repo" in r && r.repo === repo &&
+    r.files.some(f => f.path === ticketPath && f.blob === blob) && releasePasses(records, r.root).some(pass =>
+      pass.reviewId === r.reviewId && pass.files.some(f => f.path === ticketPath && f.blob === blob && !f.symlink)));
+}
+
 // The trusted host provides both the installed ticket and the ledger, never tool arguments.
 export async function verifyReview(t: Ticket, home: string, git: (dir: string, ...args: string[]) => Promise<string>) {
   releaseTag(t);
   const root = join(home, "src/oh-my-pi-cuelo");
   const records = readCrossReviewRecords(join(home, ".omp/agent/routing-ledger.jsonl"), true);
-  const review = records.find(r => r.type === "cross-review" && r.reviewId === t.review);
-  const pass = passedResolvesInRoot(records, root).find(r => r.reviewId === t.review);
-  if (review?.type !== "cross-review" || !review.highRisk || review.root !== root || !("diffBase" in review) || review.diffBase !== t.parent ||
-      !pass?.files.length || pass.inputs?.length || pass.acceptedBy) throw Error("No matching fork review PASS");
+  const chain = chainOf(records, t.review);
+  const first = chain?.[0];
+  const pass = releasePasses(records, root).find(r => r.reviewId === t.review);
+  if (!first?.highRisk || !("diffBase" in first) || first.diffBase !== t.parent ||
+      !chain?.every(r => r.root === root) || !pass?.files.length) throw Error("No matching fork review PASS");
   if ((await git(root, "show", "-s", "--format=%P", t.commit)).trim() !== t.parent) throw Error("Unexpected fork parent");
   const diff = await git(root, "diff", "--raw", "--no-ext-diff", "--no-renames", "--no-abbrev", "-z", t.parent, t.commit, "--");
   const entries = diff.split("\0");
