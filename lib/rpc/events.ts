@@ -30,30 +30,48 @@ const MESSAGE_UPDATE_FRAME_MS = 33;
 /** 도구 진행 한 줄의 상한. 화면은 실행 중 카드에 한 줄만 보이므로 bash처럼 누적 출력을 보내는 도구도 이만큼만 나른다. */
 const TOOL_PROGRESS_MAX_CHARS = 240;
 
+// wait reports job changes in details, with an empty text block. Never forward the
+// command (label/step), widget, or accumulated output to the progress strip.
+function waitProgress(details: unknown): string {
+  const data = details as { op?: unknown; jobs?: unknown } | undefined;
+  if (data?.op !== "wait" || !Array.isArray(data.jobs)) return "";
+  const lines: string[] = [];
+  for (const job of data.jobs) {
+    if (typeof job?.id !== "string" || !job.id || !["running", "completed", "failed", "cancelled"].includes(job.status)) continue;
+    const stage = job.stage || job.intent;
+    const percent = job.status === "running" && Number.isFinite(job.completionPercent)
+      && job.completionPercent >= 0 && job.completionPercent <= 100 ? ` ${job.completionPercent}%` : "";
+    const note = typeof stage === "string" ? stage.slice(0, TOOL_PROGRESS_MAX_CHARS).trim() : "";
+    lines.push(`${job.id}: ${job.status}${percent}${note ? ` · ${note}` : ""}`);
+    if (lines.length === 3) break;
+  }
+  return lines.join(" / ").replace(/\s+/g, " ");
+}
+
 /**
  * core의 tool_execution_update(args 전체와 누적 partialResult를 싣는다)를 화면용 진행 한 줄로 줄인다. 글 내용의 마지막
  * 비지 않은 줄만 남기고, 글이 없으면(bash 터미널 카드처럼 details만 있는 갱신) 보내지 않는다.
  */
 export function toToolProgressEvent(event: AgentEvent): AgentEvent | null {
   if (typeof event.toolCallId !== "string") return null;
-  const partial = event.partialResult as { content?: unknown } | undefined;
-  if (!Array.isArray(partial?.content)) return null;
-  // Each update can contain the entire log. Only inspect its tail, including
-  // earlier blocks when the last block contains nothing but whitespace.
-  for (let i = partial.content.length - 1; i >= 0; i--) {
-    const block = partial.content[i];
+  const partial = event.partialResult as { content?: unknown; details?: unknown } | undefined;
+  const content = Array.isArray(partial?.content) ? partial.content : [];
+  let line = "";
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i];
     if (block?.type !== "text" || typeof block.text !== "string") continue;
     const text = block.text.trimEnd();
     if (!text) continue;
-    const line = text.slice(text.lastIndexOf("\n") + 1).trimStart();
-    return {
-      type: "tool_execution_update",
-      toolCallId: event.toolCallId,
-      toolName: event.toolName,
-      text: line.length > TOOL_PROGRESS_MAX_CHARS ? `${line.slice(0, TOOL_PROGRESS_MAX_CHARS - 1)}…` : line,
-    };
+    line = text.slice(text.lastIndexOf("\n") + 1).trimStart();
+    break;
   }
-  return null;
+  if (!line && event.toolName === "wait") line = waitProgress(partial?.details);
+  return line ? {
+    type: "tool_execution_update",
+    toolCallId: event.toolCallId,
+    toolName: event.toolName,
+    text: line.length > TOOL_PROGRESS_MAX_CHARS ? `${line.slice(0, TOOL_PROGRESS_MAX_CHARS - 1)}…` : line,
+  } : null;
 }
 
 export function createMessageUpdateCoalescer(emit: EventListener): MessageUpdateCoalescer {

@@ -55,7 +55,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       try {
         const event = JSON.parse(message.data) as AgentEvent;
         if (event.type === "session_snapshot") handleAgentEventRef.current?.(event);
-        else if (event.type === "agent_start") serverRunStartRef.current?.(sid);
+        else if (event.type === "agent_start" || (event.type === "connected" && event.streaming)) serverRunStartRef.current?.(sid);
       } catch {
         // EventSource reconnect와 다음 persisted snapshot이 복구를 맡는다.
       }
@@ -70,6 +70,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
 
     const promise = new Promise<EventStreamConnectionResult>((resolve) => {
       let settled = false;
+      let connected = false;
       const settle = (status: EventStreamConnectionStatus) => {
         if (settled) return;
         settled = true;
@@ -86,6 +87,12 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
           const event = JSON.parse(e.data) as AgentEvent;
           if (event.type === "connected") settle("connected");
           if (eventSourceRef.current !== es) return;
+          if (event.type === "connected") {
+            // A native retry of just the chat stream misses persisted messages
+            // even if the separate entries socket stayed healthy.
+            if (connected && sessionSnapshotSourceRef.current) connectSessionSnapshots(sid);
+            connected = true;
+          }
           if (event.type === "update_maintenance") {
             window.dispatchEvent(new CustomEvent("ompweb:update-maintenance", { detail: event }));
           }
@@ -123,7 +130,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     });
     eventConnectionAttemptRef.current = { source: es, promise, pending: true };
     return promise;
-  }, [closeEvents, agentRunningRef, eventConnectionAttemptRef, eventSourceRef, eventSourceSessionIdRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, handleAgentEventRef]);
+  }, [closeEvents, connectSessionSnapshots, sessionSnapshotSourceRef, agentRunningRef, eventConnectionAttemptRef, eventSourceRef, eventSourceSessionIdRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, handleAgentEventRef]);
 
   const ensureEventsConnected = useCallback(async (sid: string) => {
     const current = eventSourceRef.current;

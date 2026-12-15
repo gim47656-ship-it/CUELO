@@ -229,7 +229,12 @@ export interface AgentSessionLike {
   /** The session's `TITLE_SYSTEM.md` override; `undefined` keeps omp's bundled title prompt. */
   readonly titleSystemPrompt?: string;
   readonly agent: {
-    state?: { systemPrompt?: string | string[]; thinkingLevel?: string };
+    state?: {
+      systemPrompt?: string | string[];
+      thinkingLevel?: string;
+      pendingToolCalls?: ReadonlySet<string>;
+      streamMessage?: AgentMessage | null;
+    };
     appendMessage(message: AgentMessage): void;
   };
   readonly extensionRunner: ExtensionRunnerLike | undefined;
@@ -242,6 +247,7 @@ export interface AgentSessionLike {
   reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void>;
   refreshSkills?(): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
+  activeToolExecutionUpdates?: AgentSession["activeToolExecutionUpdates"];
   prompt: AgentSession["prompt"];
   /**
    * Inject a message the user did not type, optionally running a turn for it.

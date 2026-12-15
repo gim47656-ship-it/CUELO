@@ -48,7 +48,6 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
             setAgentPhase(agentState.state.isStreaming ? { kind: "waiting_model" } : { kind: "running_command" });
             dispatch({ type: "start" });
             registerRestoredToolProgress(liveToolKeysRef.current, session.id, agentState.state.pendingToolCalls);
-            void connectEvents(session.id);
             if (!agentState.state.isStreaming && agentState.state.isPromptRunning) {
               void waitForPromptSettlement(session.id);
             }
@@ -58,12 +57,11 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
             setBashRunning(true);
             void waitForBashSettlement(session.id);
           }
-          if ((agentState.state?.subagents?.length ?? 0) > 0) {
-            void connectEvents(session.id);
-          }
         }
         const state = agentState?.state;
-        if (state?.pendingExtensionUiIds?.length) void connectEvents(session.id);
+        if (agentRunningRef.current || state?.subagents?.length || state?.pendingExtensionUiIds?.length) {
+          void connectEvents(session.id);
+        }
         if (state) {
           if (state.isCompacting !== undefined) setIsCompacting(state.isCompacting);
           setCompaction(adoptServerCompaction(state));

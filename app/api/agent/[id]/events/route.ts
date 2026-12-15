@@ -134,11 +134,43 @@ export async function GET(
 
       // Take the pending-ID snapshot after subscribing, then replay the latest
       // dialog. Both operations are synchronous.
+      const inner = session.inner;
+      const chat = chatView && !entriesOnly;
+      const pending = chat ? inner.agent.state?.pendingToolCalls : undefined;
       encode({
         type: "connected",
         sessionId: id,
+        ...(chat ? { pendingToolCalls: [...(pending ?? [])], streaming: inner.isStreaming } : {}),
+        ...(entriesOnly && inner.isStreaming ? { streaming: true } : {}),
         ...(!entriesOnly ? { pendingExtensionUiIds: session.getPendingExtensionUiIds() } : {}),
       });
+      if (chat && inner.isStreaming) {
+        const message = inner.agent.state?.streamMessage;
+        if (message?.role === "assistant") encode({ type: "message_update", message });
+        if (pending?.size) {
+          // The SDK also retains updates for returned background calls. Only
+          // replay calls still in flight, including quiet tools with no update.
+          const updates = new Map(inner.activeToolExecutionUpdates?.().map(update => [update.toolCallId, update]));
+          const names = new Map<string, string>();
+          const messages = inner.messages;
+          for (let i = messages.length - 1; i >= 0 && names.size < pending.size; i--) {
+            const item = messages[i];
+            if (item.role !== "assistant") continue;
+            for (const block of item.content) {
+              if (block.type === "toolCall" && pending.has(block.id) && !names.has(block.id)) names.set(block.id, block.name);
+            }
+          }
+          for (const toolCallId of pending) {
+            const update = updates.get(toolCallId);
+            const toolName = update?.toolName ?? names.get(toolCallId);
+            if (toolName) encode({ type: "tool_execution_start", toolCallId, toolName });
+            if (update) {
+              const progress = toToolProgressEvent(update);
+              if (progress) encode(progress);
+            }
+          }
+        }
+      }
       for (const question of replayedInbox) forward({ ...question, replayed: true });
       if (replayedDialog) forward({ ...replayedDialog, replayed: true });
       if (entriesOnly) {

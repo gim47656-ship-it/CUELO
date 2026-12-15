@@ -8,7 +8,7 @@ import { userMessageDeliveryKind, userMessageImageCount, userMessageText } from 
 import { mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
 import { withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { AgentEvent, AgentStateResponse, ThinkingLevelOption } from "./types";
-import { normalizeQueuedMessages, completionOutcomeFor, readCompactResult, releaseToolProgress } from "./helpers";
+import { normalizeQueuedMessages, completionOutcomeFor, readCompactResult, registerRestoredToolProgress, releaseToolProgress } from "./helpers";
 import { userMessageKey, mergeSessionSnapshotEvent } from "./session-snapshot";
 import type { SessionStateApi } from "./useSessionState";
 import type { SessionLoadingApi } from "./useSessionLoading";
@@ -33,6 +33,23 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     switch (event.type) {
       case "connected": {
+        if (event.sessionId === sessionIdRef.current && sessionIdRef.current && Array.isArray(event.pendingToolCalls)) {
+          if (event.streaming && !agentRunningRef.current) {
+            cancelEventStreamGrace();
+            resetCompletion();
+            agentRunningRef.current = true;
+            setAgentRunning(true);
+          }
+          // Replace the pre-connect reading: starts and ends can both fall in
+          // the gap. The following frames restore the active names and lines.
+          releaseToolProgress(liveToolKeysRef.current);
+          registerRestoredToolProgress(liveToolKeysRef.current, sessionIdRef.current, event.pendingToolCalls);
+          if (event.streaming) {
+            sdkAgentActiveRef.current = true;
+            dispatch({ type: "start" });
+            setAgentPhase({ kind: "waiting_model" });
+          }
+        }
         const pending = event.pendingExtensionUiIds;
         const id = extensionDialogIdRef.current;
         if (Array.isArray(pending)) {

@@ -437,6 +437,36 @@ test("chat receives one complete tool result and no replay data; other subscribe
   assert.deepEqual(await frames(original), events);
 });
 
+test("chat reconnect restores only current calls, structured wait progress and the partial reply", async (t) => {
+  const id = "progress-reconnect";
+  const job = { id: "bg_1", status: "running", intent: "Checking\nbuild", label: "command", resultText: "output" };
+  const update = { type: "tool_execution_update", toolName: "wait", toolCallId: "w", args: { x: 1 },
+    partialResult: { content: [{ type: "text", text: "" }], details: { op: "wait", jobs: [job] } } };
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionId: id, isStreaming: true,
+    agent: { state: { pendingToolCalls: new Set(["w", "b"]),
+      streamMessage: { role: "assistant", content: [{ type: "text", text: "partial", textSignature: "opaque" }] } } },
+    messages: [{ role: "assistant", content: [{ type: "toolCall", id: "b", name: "bash", arguments: {} }] }],
+    activeToolExecutionUpdates: () => [update, { ...update, toolCallId: "ended" }],
+  }), makeEventBus());
+  const previous = globalThis.__ompSessions;
+  globalThis.__ompSessions = new Map([[id, wrapper]]);
+  const abort = new AbortController();
+  t.after(() => { abort.abort(); wrapper.destroy(); globalThis.__ompSessions = previous; });
+  const res = await GET(new Request(`http://localhost/api/agent/${id}/events?view=chat`, {
+    headers: { host: "localhost" }, signal: abort.signal,
+  }), { params: Promise.resolve({ id }) });
+  abort.abort();
+  const frames = (await res.text()).trim().split("\n\n").map(line => JSON.parse(line.slice(6)));
+  assert.deepEqual(frames[0].pendingToolCalls, ["w", "b"]);
+  assert.deepEqual(frames.slice(1), [
+    { type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "partial" }] } },
+    { type: "tool_execution_start", toolCallId: "w", toolName: "wait" },
+    { type: "tool_execution_update", toolCallId: "w", toolName: "wait", text: "bg_1: running · Checking build" },
+    { type: "tool_execution_start", toolCallId: "b", toolName: "bash" },
+  ]);
+});
+
 test("an accepted ask closes by ID on both streams and reconnect only replays the newest pending dialog", async (t) => {
   const id = "ask-sync-fixture";
   const wrapper = new AgentSessionWrapper(makeInner({ sessionId: id }), makeEventBus());

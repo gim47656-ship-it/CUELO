@@ -421,6 +421,16 @@ test("a view restored mid-call shows later progress for the restored running cal
   update("old", "late from an ended call");
   assert.equal(read("unknown"), null);
   assert.equal(read("old"), null);
+  stream.emit({ type: "connected", sessionId: SESSION, streaming: true, pendingToolCalls: ["new"] });
+  stream.emit({ type: "tool_execution_start", toolCallId: "new", toolName: "wait" });
+  update("new", "bg_1: running");
+  update("run", "finished during disconnect");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(read("run"), null);
+  assert.equal(read("new"), "bg_1: running");
+  assert.deepEqual(hook.agentPhase?.kind === "running_tools" && hook.agentPhase.tools.map(tool => tool.name), ["wait"]);
+  stream.emit(end("new"));
+  assert.equal(read("new"), null);
 
   stream.emit({ type: "tool_execution_end", toolCallId: "run", toolName: "cross_review", result: {}, isError: false });
   assert.equal(read("run"), null);
