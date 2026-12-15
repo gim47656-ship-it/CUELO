@@ -3235,9 +3235,16 @@ function chainPaths(chain: readonly CrossReviewRecord[]): Set<string> {
  */
 function checkProblem(check: string): string | undefined {
   if (redactSecrets(check).text !== check) return "contains a secret-looking value; checks are sent to the reviewer and stored in the ledger. Read the value from the environment instead.";
-  if (/[|;&\n\r]/.test(check.replaceAll("&&", ""))) return "can hide its own exit code: use one command or an && chain, without |, ;, &, || or newlines (put a pipeline in a script and declare the script).";
+  // Only treat quotes as data for direct checks, never shell wrappers such as sh -c.
+  const masked = check.replace(/'[^'\r\n]*'|"(?:[^"\\$`\r\n]|\$[A-Za-z_])*"/g, "ARG");
+  const plain = /['"`\\$#()]/.test(masked) ? check : masked;
+  const steps = plain.trim().split(/\s*&&\s*/);
+  const shell = steps.every(step => /^(?:python3? -c |(?:bun|node) -e |bun test(?:\s|$)|grep\s)/.test(step)) ? plain : check;
+  // In `test ! -e path`, ! is a predicate argument, not shell negation.
+  const controls = shell.replace(/(^|&&)([ \t]*test[ \t]+)!(?=[ \t])/g, "$1$2");
+  if (/(?:^|[\s('"&])!(?=[\s()<>]|$)/.test(controls)) return "cannot negate a check: ! also turns execution errors into success.";
+  if (/[|;&\n\r]/.test(shell.replaceAll("&&", ""))) return "can hide its own exit code: use one command or an && chain, without |, ;, &, || or newlines (put a pipeline in a script and declare the script).";
   if (!check.trim()) return;
-  const steps = check.trim().split(/\s*&&\s*/);
   // Recognise simple, unambiguous non-checks. A project script's semantics still require review.
   if (steps.some((step) => /^(?:exit|return)(?:\s|$)/.test(step)) ||
       steps.every((step) => /^(?:(?:true|:|pwd)(?:\s*)|(?:echo|printf|cd|pushd)(?:\s.*)?|[\w./-]+\s+(?:--version|--help|-V|-h))$/.test(step)))
@@ -4272,7 +4279,7 @@ export async function runPrecheck(files: readonly string[], deps: PrecheckDeps, 
   const { root } = targets;
   const code = [...new Set(targets.targets.map(({ path }) => path))].filter((path) => isCodeFile(path) && !hardSecretPath(path));
   if (!code.length) throw new CrossReviewRefusal("A structural pre-check needs at least one code file; tests, documents and secret paths are not code.");
-  const release = acquireReviewLock(deps as ReviewDeps, `precheck\0${pathKey(root)}`, "Another structural pre-check of this repository is still running. Wait for its result.");
+  const release = acquirePrecheckLock(deps as ReviewDeps, root);
   try {
     const refused = precheckRefusal(deps.readAll(), root, new Set(code));
     if (refused) throw new CrossReviewRefusal(refused);
@@ -4978,6 +4985,10 @@ function readReviewerOutcome(item: ReviewerOutcome, round: number, snapshotDir: 
 const ACCEPTANCE_FILE = "acceptance.txt";
 
 /** Hold admissions until the completed or incomplete attempt is visible in the shared ledger. */
+function acquirePrecheckLock(deps: ReviewDeps, root: string) {
+  return acquireReviewLock(deps, `precheck\0${pathKey(root)}`, "Another structural pre-check of this repository is still running. Wait for its result.");
+}
+
 function acquireReviewLock(deps: ReviewDeps, key: string, busy: string): () => void {
   const dir = deps.reviewLedgerPath ? dirname(deps.reviewLedgerPath) : deps.snapshotRoot;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -5646,7 +5657,11 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   // Only the review's own highRisk (the boolean it records and reports); trigger markers alone do not require it.
   if (!previous && !probeRound && input.highRisk === true) {
     const code = reviewedFiles.filter(({ path, blob }) => isCodeFile(path) && blob !== DELETED_BLOB);
-    const found = pendingPrechecks(records, root, new Set(code.map(({ path }) => path)));
+    const paths = new Set(code.map(({ path }) => path));
+    const release = acquirePrecheckLock(deps, root);
+    let found: CrossReviewPrecheckRecord[];
+    try { found = pendingPrechecks(deps.readAll(), root, paths); }
+    finally { release(); }
     if (found.length > 1) throw new CrossReviewRefusal(`Round 0 covers one review: this high-risk review spans structural pre-checks ${found.map(({ precheckId, files }) => `${precheckId} (${files.map(({ path }) => path).join(", ")})`).join("; ")}. Review those file groups as separate reviews, each with its own pre-check. Nothing was spent.`);
     const row = found[0];
     if (code.length && !row) {
@@ -6228,7 +6243,10 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     ...(checks.length > 0 ? { checks } : {}), ...(acceptanceRuns.length > 0 ? { acceptanceRuns } : {}),
     ...(advisoryFindings.length ? { advisoryFindings } : {}),
     ...(preExistingFindings.length ? { preExistingFindings } : {}),
-    nextStep: [`ACTION ${action}:`, withInputWarning(stop ?? describeNext({
+    nextStep: [`ACTION ${action}:`,
+      ...(action === "RESOLVE" && checks.length && !acceptanceRuns.length && !rerunNeeded
+        ? [`Before resolve, run one declared Bash check exactly as given and wait for exit 0. For example:\n    ${checks[0]}\n`] : []),
+      withInputWarning(stop ?? describeNext({
       canProbe: canProbe && !slot?.hold, deltaBlocked: slot?.next === "delta" ? undefined : slot?.reason, maker: input.maker === true,
       limitFailures,
       passable, findings: blocking.length, runFindings: findings.filter((finding) => needsRun(finding) && potentialBlockerOf(allPaths, root)(finding)).map((finding) => finding.id), recipeFindings: round === 1 ? blocking.filter((finding) => finding.probe).length : 0, probeRound, verdicts,

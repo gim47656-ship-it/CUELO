@@ -609,7 +609,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       supersedes: z.array(z.object({ reviewId: z.string(), reason: z.string() })).optional(),
       acceptedLimits: z.array(z.string()).nullable().optional().transform(value => value ?? undefined),
       capExtension: z.object({ reason: z.string(), userQuote: z.string() }).nullable().optional().transform(value => value ?? undefined),
-      mainAcceptance: z.boolean().nullable().optional().transform(value => value ?? undefined),
+      mainAcceptance: z.boolean().nullable().optional().transform(value => value ?? undefined).describe("Omit for normal resolve. Only true when HOLD explicitly offers Main takeover after the code review cap."),
     }).refine((params) => params.verifyFixes === undefined || params.action === "review", { message: "verifyFixes is a review-only option.", path: ["verifyFixes"] }) as never,
     async execute(_id, params, signal, onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;

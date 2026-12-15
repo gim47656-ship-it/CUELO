@@ -4492,6 +4492,7 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     const elsewhere = { ...ACCEPTANCE_RUN, dirs: [currentWork, env.dir] };
     const review = await runReview(input({ sessionRuns: [stale, failed, masked, prefixed, elsewhere] }), d, signal);
     expect(review.acceptanceRuns).toBeUndefined();
+    expect(review.nextStep).toContain("./acceptance-check");
     const refused = await runResolve({ reviewId: review.reviewId, resolutions: [], sessionRuns: [stale, failed, masked, prefixed, elsewhere] }, rd(d));
     expect(refused).toMatchObject({ pass: false, open: [] });
     expect(refused.acceptanceMissing).toContain("Run `./acceptance-check`");
@@ -4588,6 +4589,23 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     ]).toEqual([true, true, true, true, true, false, false, false, false]);
     expect(parseReviewerOutput('{"findings":[{"severity":"major","kind":"weird","claim":"c"}]}')).toMatchObject({ ok: true, findings: [{ kind: "defect" }] });
     expect(acceptedChecks([" make && ./c ", "make && ./c", ""])).toEqual(["make && ./c"]);
+    for (const script of ["python3 -c 'import sys; assert sys.version_info'", "bun -e 'if (1 || 0) process.exit(1);'",
+      "bun test -t 'one|two' --timeout 60000", "grep -q 'a' f && grep -E 'b|c' g",
+      `grep -F 'is_ready && ! is_stopped' "health checks.sh"`,
+      `grep -F 'is_ready && ! is_stopped' "$PWD/health checks.sh"`, `grep -F "build && time ! ./check" < ci.sh`,
+      "bun test && grep -Eq 'ready|complete' result.txt", "grep -Eq 'ready|complete' result.txt && bun test"]) {
+      expect(acceptedChecks([script])).toEqual([script]);
+      for (const suffix of ["; true", " | tail", " || true", " &", "\ntrue"])
+        expect(() => acceptedChecks([script + suffix])).toThrow(CrossReviewRefusal);
+    }
+    for (const mixed of ["./c \\' ; true '", "echo 'a && b'", `./c "'" ; true "'"`, "./c 'a|b' && exit 0",
+      "time ! grep -q ok missing.txt", "time -p ! grep -q ok missing.txt",
+      `bash -c "cd . && ! ./check"`, "!</dev/null grep -q ok missing.txt",
+      "( ! grep -q ok missing.txt )", "!(grep -q ok missing.txt)",
+      "! grep -E 'a|b' missing.txt", "grep -q 'a' f && ! grep -E 'b|c' g", "! grep -q ok missing.txt",
+      "grep -q 'ok' <(bash -c 'false || true; echo ok')",
+      "bash -c 'false; true'", "bun test -t 'a|b' && sh -c 'false; true'"])
+      expect(() => acceptedChecks([mixed])).toThrow(CrossReviewRefusal);
     for (const masked of ["./c || true", "./c | tail", "exit 0; ./c", "./c &", "a\n./c"]) expect(() => acceptedChecks([masked])).toThrow(CrossReviewRefusal);
     // 공개 미러의 .publicdeny가 키 모양 리터럴을 막으므로 가짜 키를 실행 시 조립한다.
     const secret = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123456789"].join("-");

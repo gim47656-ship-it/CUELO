@@ -448,8 +448,16 @@ describe("round 1 findings of xr-20261209124348-63d257", () => {
     let asked = 0;
     const pdeps = (append: (record: never) => boolean) => ({ cwd: env.work, sessionId: "main-session", exec: spawnExec(), snapshotRoot: env.snapshots,
       reviewLedgerPath: env.ledger, readAll: () => readCrossReviewRecords(env.ledger), append, newId: () => `pc-rt-${++ids}` });
-    const ask = async () => { asked++; return { ok: true as const, text: "구조 문제 없음", model: ASTRA }; };
+    let concurrent: unknown;
+    const ask = async () => {
+      asked++;
+      concurrent = await runReview(input(), deps(env, "s1"), signal).catch(error => error);
+      return { ok: true as const, text: "구조 문제 없음", model: ASTRA };
+    };
     await expect(runPrecheck(["a.ts"], pdeps((record) => ++appends === 1 && ledger.append(record)), ask)).rejects.toThrow("could not be recorded");
+    expect(concurrent).toBeInstanceOf(Error);
+    expect(String(concurrent)).toContain("pre-check of this repository is still running");
+    expect(env.calls).toEqual([]);
     expect(asked).toBe(1);
     expect(readCrossReviewRecords(env.ledger)).toMatchObject([{ type: "cross-review-precheck", status: "started" }]);
     await expect(runPrecheck(["a.ts"], pdeps((record) => ledger.append(record)), ask)).rejects.toThrow("Round 0 was already used");
