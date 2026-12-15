@@ -95,7 +95,7 @@ test("missing review and substitutions of equal length fail before publication",
   } finally { await rm(home,{recursive:true,force:true}); }
 });
 
-function scenario(failure = "") {
+function scenario(failure = "", branch?: string) {
   const writes: string[] = [];
   const asset = {name:"file",bytes:Buffer.from("one"),hash:hash("one")};
   const ref = {ref:`refs/tags/${tag}`,object:{sha:ticket.commit}};
@@ -103,7 +103,7 @@ function scenario(failure = "") {
   const request = async (path: string, method?: string, body?: object) => {
     if (method) writes.push(`${method} ${path}`);
     if (!path) return {id:1489572708,full_name:failure === "repo" ? "other" : repository,permissions:{push:true}};
-    if (path === "git/ref/heads/cuelo-1.2.3") return failure === "head" ? {object:{sha:ticket.parent}} : ref;
+    if (path === `git/ref/heads/${branch ?? "cuelo-1.2.3"}`) return failure === "head" ? {object:{sha:ticket.parent}} : ref;
     if (path.startsWith("git/matching-refs/")) return failure === "tag" ? [ref] : [];
     if (path.startsWith("releases?")) return failure === "draft" ? [release] : [];
     if (path === "git/refs") {
@@ -125,8 +125,21 @@ function scenario(failure = "") {
     if (path === `git/ref/tags/${tag}`) return failure === "moved" ? {object:{sha:ticket.parent}} : ref;
     throw Error(`unexpected ${path}`);
   };
-  return {writes, run:(publish=true) => createNewRelease(ticket,[asset],request,publish)};
+  return {writes, run:(publish=true) => createNewRelease({...ticket, branch},[asset],request,publish)};
 }
+
+test("a reviewed release branch must match the version and exact remote tip", async () => {
+  const branch = "cuelo-1.2.3-release";
+  expect(await scenario("", branch).run(false)).toContain("READY");
+  const moved = scenario("head", branch);
+  await expect(moved.run()).rejects.toThrow("Remote fork branch moved");
+  expect(moved.writes).toEqual([]);
+  for (const wrong of ["main", "cuelo-1.2.4-release", `${branch}/other`]) {
+    const s = scenario("", wrong);
+    await expect(s.run()).rejects.toThrow("Invalid fork release ticket");
+    expect(s.writes).toEqual([]);
+  }
+});
 
 test("wrong target, existing tag or draft and check-only cause no writes", async () => {
   for (const failure of ["repo","head","tag","draft"]) {

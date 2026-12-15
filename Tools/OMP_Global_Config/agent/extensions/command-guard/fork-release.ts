@@ -16,10 +16,12 @@ const supplemental = new Set([
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 export interface Ticket {
   version: string; revision: number; commit: string; parent: string; review: string | [string, string];
+  branch?: string;
   manifest: string; data: Record<string, string>;
 }
 export function releaseTag(t: Ticket): string {
   if (!/^\d+\.\d+\.\d+$/.test(t.version) || !Number.isSafeInteger(t.revision) || t.revision < 1 ||
+      (t.branch !== undefined && t.branch !== `cuelo-${t.version}-release`) ||
       ![t.commit, t.parent].every(s => /^[a-f0-9]{40}$/.test(s)) || !/^[a-f0-9]{64}$/.test(t.manifest)) throw Error("Invalid fork release ticket");
   return `v${t.version}-cuelo.${t.revision}`;
 }
@@ -110,7 +112,8 @@ export async function createNewRelease(t: Ticket, assets: Awaited<ReturnType<typ
   const tag = releaseTag(t);
   const repo = await request("") as {id: number; full_name: string; permissions: {push: boolean}};
   if (repo.id !== 1489572708 || repo.full_name !== repository || repo.permissions?.push !== true) throw Error("Unexpected fork or missing write access");
-  const branch = await request(`git/ref/heads/cuelo-${t.version}`) as {object: {sha: string}};
+  const head = t.branch ?? `cuelo-${t.version}`;
+  const branch = await request(`git/ref/heads/${head}`) as {object: {sha: string}};
   if (branch.object.sha !== t.commit) throw Error("Remote fork branch moved");
   const tags = await request(`git/matching-refs/tags/${tag}`);
   if (!Array.isArray(tags) || tags.length) throw Error("Tag already exists or cannot be checked");
