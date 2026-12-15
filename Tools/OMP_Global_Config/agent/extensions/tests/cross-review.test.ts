@@ -4573,6 +4573,21 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     });
   });
 
+  test("quoted filename is literal data and the receipt still requires the exact command", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "xr-literal-")));
+    roots.push(root);
+    const command = `test -f "! report.txt"`;
+    const checks = acceptedChecks([command], [], { root, cwd: root });
+    expect(checks).toEqual([command]);
+    const run = () => Bun.spawnSync(["bash", "-c", command], { cwd: root }).exitCode;
+    expect(run()).toBe(1);
+    writeFileSync(join(root, "! report.txt"), "ok");
+    const receipt = { ...ACCEPTANCE_RUN, command, exitCode: run(), dirs: [root] };
+    expect(receipt.exitCode).toBe(0);
+    expect(passingCheckRuns([receipt], checks, 0, root)).toHaveLength(1);
+    expect(passingCheckRuns([receipt], ["test -f '! report.txt'"], 0, root)).toHaveLength(0);
+  });
+
   test("통과를 막는 지적은 검토 파일의 blocker·major defect와 파일을 모르는 지적이다(모르는 kind는 defect)", () => {
     const reviewed = new Set(["src/a.ts"]);
     const base = { id: "R1-OAI-1", claim: "c", why: "w", reviewer: "m" };
@@ -4590,6 +4605,7 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     expect(parseReviewerOutput('{"findings":[{"severity":"major","kind":"weird","claim":"c"}]}')).toMatchObject({ ok: true, findings: [{ kind: "defect" }] });
     expect(acceptedChecks([" make && ./c ", "make && ./c", ""])).toEqual(["make && ./c"]);
     for (const script of ["python3 -c 'import sys; assert sys.version_info'", "bun -e 'if (1 || 0) process.exit(1);'",
+      `test -f "! report.txt" && ./check`, `./check && test -f 'a && ! b'`, `test ! -e "! report.txt"`,
       "bun test -t 'one|two' --timeout 60000", "grep -q 'a' f && grep -E 'b|c' g",
       `grep -F 'is_ready && ! is_stopped' "health checks.sh"`,
       `grep -F 'is_ready && ! is_stopped' "$PWD/health checks.sh"`, `grep -F "build && time ! ./check" < ci.sh`,
@@ -4599,7 +4615,10 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
         expect(() => acceptedChecks([script + suffix])).toThrow(CrossReviewRefusal);
     }
     for (const mixed of ["./c \\' ; true '", "echo 'a && b'", `./c "'" ; true "'"`, "./c 'a|b' && exit 0",
+      "'node' --version", `"bun" --help`,
       "time ! grep -q ok missing.txt", "time -p ! grep -q ok missing.txt",
+      `eval 'false || true'`, `"bash" -c '! false'`, `test -f "! report.txt" && 'sh' -c 'false; true'`,
+      `test -f "! report.txt" && !<input ./check`, `test -f <(eval 'false || true')`,
       `bash -c "cd . && ! ./check"`, "!</dev/null grep -q ok missing.txt",
       "( ! grep -q ok missing.txt )", "!(grep -q ok missing.txt)",
       "! grep -E 'a|b' missing.txt", "grep -q 'a' f && ! grep -E 'b|c' g", "! grep -q ok missing.txt",

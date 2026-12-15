@@ -1,5 +1,4 @@
-// .finalize-checks.json selects checks by path with the finalize runner's own `matches`; this test calls that
-// function (not a copy of its rule) to prove which checks a push selects.
+// Exercise the finalize runner's selection rule on the committed path configuration.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -7,11 +6,39 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
-import { matches } from "../../Tools/OMP_Global_Config/agent/extensions/lib/finalize-checks.ts";
+import { matches, selectsCheck } from "../../Tools/OMP_Global_Config/agent/extensions/lib/finalize-checks.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const checks: { name: string; paths: string[]; command: string[] }[] = JSON.parse(readFileSync(join(root, ".finalize-checks.json"), "utf8")).checks;
-const selected = (file: string) => checks.filter((check) => matches(check.paths, file)).map((check) => check.name);
+const selected = (...files: string[]) => checks.filter(check => files.some(file => selectsCheck(check.paths, file))).map(check => check.name);
+
+test("preflight alone skips app and core without losing shared or mixed inputs", () => {
+  const lib = "Tools/OMP_Global_Config/agent/extensions/lib/";
+  const preflight = `${lib}preflight-check.ts`;
+  const core = "Tools/OMP_Global_Config/patches/core-finalize-background-test.ts";
+  const shared = ["harness-extensions", "harness-core", "app", "public-scan", "private-files"];
+  const withCore = shared.filter(name => name !== "app");
+  expect(selected(preflight)).toEqual(["harness-extensions", "public-scan", "private-files"]);
+  expect(selected(preflight, core)).toEqual(withCore);
+  expect(selected("lib/new-session-model.test.ts", preflight)).toEqual(shared.filter(name => name !== "harness-core"));
+  expect(selected(preflight, core, "lib/new-session-model.test.ts")).toEqual(shared);
+  // The core background fixture loads git-finalizer; install.test.mjs loads slop-gate/review, which imports cross-review.
+  for (const file of ["finalize-checks.ts", "finalize-remote.ts"]) expect(selected(lib + file)).toEqual(withCore);
+  for (const file of ["cross-review.ts", "native-judge.ts", "unknown.ts", "preflight-check.ts.bak"]) {
+    expect(selected(lib + file)).toEqual(shared);
+  }
+  expect(selected(preflight, ".finalize-checks.json")).toEqual(checks.map(check => check.name));
+  expect(checks.filter(check => matches(check.paths, preflight)).map(check => check.name)).toEqual(shared);
+});
+
+test("exact exclusions narrow only directory selection, never explicit files, wildcards or candidate matching", () => {
+  const paths = ["lib/", "!exclude-file:lib/a.ts", "!exclude-file:lib/sub/"];
+  expect(selectsCheck(paths, "lib/a.ts")).toBe(false);
+  expect(matches(paths, "lib/a.ts")).toBe(true);
+  expect(selectsCheck(paths, "lib/sub/a.ts")).toBe(true);
+  expect(selectsCheck([...paths, "lib/a.ts"], "lib/a.ts")).toBe(true);
+  expect(selectsCheck([...paths, "."], "lib/a.ts")).toBe(true);
+});
 
 test("public-scan and private-files run the ci-local suites of the same name", () => {
   expect(checks.find((check) => check.name === "public-scan")?.command).toEqual(["node", "bin/ci-local.mjs", "public-scan"]);

@@ -50,12 +50,12 @@ export default function argonPreflight(pi: ExtensionAPI): void {
             throw error;
           }
           const { record, answer, omitted } = result;
-          const head = `구조 사전 점검 ${record.precheckId} (${record.files.map(({ path: file }) => file).join(", ")})${omitted.length ? `\n일부 생략: ${omitted.join(", ")}` : ""}`;
+          const head = `구조 사전 점검 ${record.precheckId} (${record.files.map(({ path: file }) => file).join(", ")})${omitted.length ? `\n부분 입력: ${omitted.join(", ")}` : ""}`;
           if (!answer.ok) {
             note(ctx, `구조 사전 점검 실패: ${answer.why}`);
             return { content: [{ type: "text", text: `${head}\n점검 호출이 실패했다(${answer.why}). 이 작업 단위의 0회차는 쓴 것으로 기록됐고, 첫 검토 기록에 구조 의견 없음으로 남는다.` }] };
           }
-          note(ctx, `구조 사전 점검:\n${answer.model}\n${answer.text}`);
+          note(ctx, `${head}\n${answer.model}\n${answer.text}`);
           return { content: [{ type: "text", text: `${head}\n${answer.model}\n${answer.text}\n\n사전 점검 의견은 결함 후보다. 현재 코드·호출자·수용 조건으로 확인된 구조 결함만 최소 수정한 뒤 cross_review review를 부른다. 확인된 결함이 없으면 바로 부른다.` }] };
         }
         const advice = await askOnce(question ? `# 특히 묻는 것\n${question}` : "");

@@ -121,6 +121,15 @@ export function matches(paths: readonly string[], file: string): boolean {
   });
 }
 
+// Older v1 runners treat the marker as another literal path and still run the
+// directory's check. Only selection interprets it, never candidate or receipt
+// matching. A marker cannot override an explicit file or the all-files rule.
+export function selectsCheck(paths: readonly string[], file: string): boolean {
+  if (!matches(paths, file)) return false;
+  if (!paths.includes(`!exclude-file:${file}`) || file.endsWith("/")) return true;
+  return paths.includes(".") || paths.some(path => !path.endsWith("/") && matches([path], file));
+}
+
 /**
  * Content hashes remembered for one finalize run (real path → full stat identity and hash). A hit needs the same dev, inode,
  * mode, size, ctime and mtime, and only files last changed at least RACY_MARGIN_NS before their read started are stored, the
@@ -635,7 +644,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   const known = new Set(prior.map(check => JSON.stringify(check)));
   const selectBy = options.selectionPaths?.length ? [...paths, ...options.selectionPaths] : paths;
   const selected = [...prior, ...checks.filter(check => !known.has(JSON.stringify(check)))]
-    .filter(check => selectBy.some(file => matches(check.paths, file)));
+    .filter(check => selectBy.some(file => selectsCheck(check.paths, file)));
   if (!selected.length) return noChecks;
   const waiver = options.waiver?.trim();
   const trust = options.sessionManager && Reflect.get(options.sessionManager, Symbol.for("cuelo.finalizeChecksProjectTrust"));

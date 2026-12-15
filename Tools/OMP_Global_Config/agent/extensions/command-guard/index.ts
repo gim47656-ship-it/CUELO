@@ -1269,7 +1269,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       }
       if (planner && makers && makers.length > 0) {
         const gate = planGateFor(ctx);
-        const need = planNeed(gate, makers.map((maker) => ({ brief: readSpawnBrief(items[maker.index]) ?? "", ...(maker.name ? { name: maker.name } : {}) })));
+        const need = planNeed(gate, makers.map((maker) => ({ brief: readSpawnBrief(items[maker.index]) ?? "", ...(maker.name ? { name: maker.name } : {}) })), preview?.key);
         if (need.kind !== "none") {
           // 계획이 필요한 발주는 방금 잡은 예약을 그 자리에서 되돌린 뒤에 기다린다. 기다리는 동안과 보류된 뒤에
           // budget, 완료물 lock, 소유권, summon은 발주 전 그대로이고 입력도 바꾸지 않는다.

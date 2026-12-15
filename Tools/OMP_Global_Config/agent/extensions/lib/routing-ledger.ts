@@ -504,7 +504,7 @@ export interface CrossReviewRecord {
   supersedes?: { reviewId: string; reason: string }[];
   /** First high-risk round only: the structural pre-check(s) of the same code files it relied on (2026-12-09), whether any of
    *  those files changed since, and whether the pre-check call failed (then no structural opinion was given). */
-  precheck?: { ids: string[]; contentChanged: boolean; failed: boolean };
+  precheck?: { ids: string[]; contentChanged: boolean; failed: boolean; omitted?: string[] };
   /** Limits the author declared accepted, shown to the reviewers (2026-12-09). Carried along the chain. */
   acceptedLimits?: string[];
   /** The one user-approved full review after the code-review cap of the work unit (2026-12-09). */
@@ -581,6 +581,7 @@ export interface CrossReviewPrecheckRecord {
   model?: string;
   /** started: appended before the call; a pre-check whose last row is still started was spent without an opinion. */
   status: "started" | "ok" | "failed";
+  omitted?: string[];
   error?: string;
 }
 

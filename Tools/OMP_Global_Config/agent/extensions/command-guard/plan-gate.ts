@@ -3,8 +3,8 @@ import { renderPlan, type DispatchPlanner, type PlanBrief } from "../lib/agy-pla
 import { extractGuardBlock, readGuardField } from "./task-guard";
 
 /**
- * Maker 발주 전 계획 게이트(2026-12-05 사용자 결정, B′ 플래너). Main이 계획 기록 없는 maker 발주를 내면 플래너에게 계획을 한 번
- * 받아 그 발주를 한 번만 보류한다. 같은 일의 재발주는 통과한다.
+ * Maker 발주 전 계획 게이트. 설계나 구조 변경, 고위험 작업과 범위가 불분명한 발주는 계획을 한 번 받아 보류한다.
+ * 단순 수정과 읽기 전용 조사는 계획 기록을 남기지 않고 통과한다.
  *
  * - 발주 키는 `TASK_TITLE`이다(rule://task-guard가 조각마다 다른 stable 업무 정체성으로 정한 값). 없으면 PRIMARY_DELIVERABLE과
  *   항목 이름, 그것도 없으면 브리프 글 자체다. 한 세션에서 키 하나는 플래너를 한 번만 거친다(보류든 생략이든). 그래서 보류가
@@ -111,11 +111,23 @@ function isRework(brief: string): boolean {
   return Boolean(readGuardField(block, "FINDING_ID")) || readGuardField(block, "PURPOSE")?.toLowerCase() === "rework";
 }
 
+function routineWork(brief: string): boolean {
+  if (overlapChoice(brief) !== "ordinary" || /^\s*HIGH_RISK\s*:\s*yes\b/im.test(brief)) return false;
+  // The shared deliverable and TODO list can describe other makers' work.
+  const work = brief.replace(/^[ \t]*(?:PRIMARY_DELIVERABLE|OWNED_PATHS|TODO_TASKS)\s*:[^\r\n]*/gim, "");
+  // A routine fix may share a brief with a separate implementation request.
+  if (/\b(?:add|introduce|implement|create|replace)\s+(?!(?:a |an )?(?:tests?|assertions?|regression tests?)\b)|(?:^|[,.;:]\s*|\b(?:then|and|to)\s+)build\s+|추가|구현|신설|도입|교체/im.test(work)) return false;
+  if (/\b(?:re)?design(?:s|ed|ing)?\b|\bsplit(?:ting)?\s+|\b(?:architectur\w*|structural|restructur\w*|refactor\w*|migrat\w*|new\s+(?:feature|module|interface|api)s?|breaking change)\b/i.test(work) ||
+      /설계|아키텍처|구조\s*(?:를\s*)?(?:변경|개편|개선|재편|전환|수정|분리|변환|바꾸)|리팩터링|리팩토링|마이그레이션|(?:신규|새로운|새)\s*(?:기능|모듈|인터페이스|API)|호환성\s*파괴/i.test(work)) return false;
+  return /^\s*WORK_CLASS\s*:\s*diagnostic\b/im.test(work) ||
+    /\b(?:read[- ]only|no edits|bugfix(?:es)?|fix(?:es|ing)?|typos?)\b|읽기\s*전용|수정\s*없이|조사만|분석만|오타|버그\s*수정|오류\s*수정|고쳐|수정해/i.test(work);
+}
+
 /**
  * maker 항목들에 계획이 필요한지 본다(동기). 이미 플래너를 거친 키, 면제, 유효한 PLAN_RECORD, rework는 필요 없다.
  * 같은 키로 플래너가 돌고 있으면 그 결과를 함께 기다릴 대상으로 돌려준다.
  */
-export function planNeed(state: PlanGateState, items: readonly PlanGateItem[]): PlanNeed {
+export function planNeed(state: PlanGateState, items: readonly PlanGateItem[], previewKey?: string): PlanNeed {
   const pending: Array<PlanBrief & { key: string }> = [];
   const joined = new Set<Promise<PlanGateDecision>>();
   for (const item of items) {
@@ -128,7 +140,9 @@ export function planNeed(state: PlanGateState, items: readonly PlanGateItem[]): 
     const key = dispatchKey(item);
     const running = state.inflight.get(key);
     if (running) joined.add(running);
-    else if (!state.settled.has(key) && !pending.some((other) => other.key === key)) pending.push({ key, title: field(item.brief, "TASK_TITLE") ?? item.name ?? "", brief: item.brief });
+    else if (!state.settled.has(key) && !pending.some((other) => other.key === key) && (key === previewKey || !routineWork(item.brief))) {
+      pending.push({ key, title: field(item.brief, "TASK_TITLE") ?? item.name ?? "", brief: item.brief });
+    }
   }
   return pending.length === 0 && joined.size === 0 ? { kind: "none" } : { kind: "plan", pending, joined: [...joined] };
 }

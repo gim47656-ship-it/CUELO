@@ -146,6 +146,55 @@ describe("M0 hard total", () => {
 });
 
 describe("M1 structural pre-check", () => {
+  test("a large tracked file shows its middle edit and records partial input", async () => {
+    const env = repo();
+    const padding = "// unchanged 한글\n".repeat(14000);
+    put(env, "a.ts", padding + "const middle = 1;\n" + padding);
+    git(env.work, "add", "a.ts");
+    git(env.work, "commit", "-qm", "large");
+    put(env, "a.ts", padding + "const middle = 2;\n" + padding);
+    const { record } = await precheck(env, ["a.ts"]);
+    expect(env.prechecks[0]).toContain("+const middle = 2;");
+    expect(Buffer.byteLength(env.prechecks[0]!)).toBeLessThan(160 * 1024);
+    expect(record.omitted).toEqual(["a.ts (changed hunks with context)"]);
+    const review = await runReview(input(), deps(env, "s1"), signal);
+    expect(review.precheck?.omitted).toEqual(record.omitted);
+  });
+
+  test("locks exclude intersecting requests only and unwind a failed multi-file acquisition", async () => {
+    const env = repo();
+    for (const path of ["a.ts", "b.ts", "c.ts"]) put(env, path, PLAIN);
+    const d = deps(env, "other");
+    const result = await runPrecheck(["b.ts"], d, async () => {
+      await expect(precheck(env, ["b.ts", "a.ts"])).rejects.toThrow("still running");
+      await precheck(env, ["a.ts"]);
+      const review = await runReview(input(), d, signal);
+      expect(review.precheck?.failed).toBe(false);
+      await expect(runReview(input({ files: ["b.ts"] }), d, signal)).rejects.toThrow("still running");
+      return { ok: true, text: "ok", model: ASTRA };
+    });
+    expect(result.answer.ok).toBe(true);
+    expect(env.calls).toHaveLength(1);
+  });
+
+  test("a delta cannot invent a request; bound requirements, regression and safety remain blocking", async () => {
+    const env = repo();
+    put(env, "a.ts", body("base"));
+    const d = deps(env, "s1");
+    env.answer = () => BLOCKER;
+    const first = await runReview(low(), d, signal);
+    put(env, "a.ts", body("base").replace("rmSync(p,", "rmSync(p.trim(),"));
+    const finding = { severity: "major", file: "a.ts", line: 2, trigger: "empty path", impact: "wrong path", why: "trim()", claim: "unsafe target" };
+    env.answer = () => JSON.stringify({ findings: [
+      { ...finding, basis: "request", criterion: "Add an unrelated mode" },
+      { ...finding, basis: "request", criterion: "Never delete user files." },
+      { ...finding, basis: "regression" }, { ...finding, basis: "safety" },
+    ], verdicts: [{ id: "R1-OAI-1", verdict: "withdrawn", why: "fixed" }] });
+    const next = await runReview(low({ previousReviewId: first.reviewId, files: [] }), d, signal);
+    expect(next.findings.map(f => f.notBlocking)).toEqual(["unbound-request", undefined, undefined, undefined]);
+    expect(next.action).toBe("FIX");
+  });
+
   test("(a) a declared high-risk first review without a pre-check is refused and spends nothing; trigger markers alone need none", async () => {
     const env = repo();
     put(env, "a.ts", PLAIN);
@@ -456,7 +505,7 @@ describe("round 1 findings of xr-20261209124348-63d257", () => {
     };
     await expect(runPrecheck(["a.ts"], pdeps((record) => ++appends === 1 && ledger.append(record)), ask)).rejects.toThrow("could not be recorded");
     expect(concurrent).toBeInstanceOf(Error);
-    expect(String(concurrent)).toContain("pre-check of this repository is still running");
+    expect(String(concurrent)).toContain("pre-check of a.ts is still running");
     expect(env.calls).toEqual([]);
     expect(asked).toBe(1);
     expect(readCrossReviewRecords(env.ledger)).toMatchObject([{ type: "cross-review-precheck", status: "started" }]);
@@ -472,15 +521,41 @@ describe("round 1 findings of xr-20261209124348-63d257", () => {
     expect(asked).toBe(1);
   });
 
+  test.each(["rewrite", "symlink"])("a concurrent %s before the pinned read does not spend round zero", async mode => {
+    const env = repo();
+    put(env, "a.ts", PLAIN);
+    const d = deps(env, "main");
+    const exec = d.exec;
+    let changed = false;
+    d.exec = async (command, args, opts) => {
+      const result = await exec(command, args, opts);
+      if (!changed && args.includes("hash-object")) {
+        changed = true;
+        if (mode === "symlink") {
+          rmSync(join(env.work, "a.ts"));
+          symlinkSync("other.ts", join(env.work, "a.ts"));
+        } else put(env, "a.ts", body("replacement"));
+      }
+      return result;
+    };
+    await expect(runPrecheck(["a.ts"], d, async () => ({ ok: true, text: "ok", model: ASTRA }))).rejects.toThrow("Nothing was spent");
+    expect(d.readAll()).toEqual([]);
+    if (mode === "symlink") {
+      rmSync(join(env.work, "a.ts"));
+      put(env, "a.ts", PLAIN);
+    }
+    expect((await precheck(env, ["a.ts"])).record.status).toBe("ok");
+  });
+
   test("R1-OAI-6: a symlink to a file outside the repository is not read; it is reported omitted", async () => {
     const env = repo();
     const outside = join(env.work, "..", "outside.ts");
     writeFileSync(outside, "export const leaked = \"OUTSIDE-MARKER-7f3a\";\n");
     work = env.work;
     symlinkSync(outside, join(env.work, "a.ts"));
-    const { omitted } = await precheck(env, ["a.ts"]);
-    expect(env.prechecks[0]).not.toContain("OUTSIDE-MARKER-7f3a");
-    expect(env.prechecks[0]).toContain('<file path="a.ts">(omitted:');
+    const { omitted, record } = await precheck(env, ["a.ts"]);
+    expect(record.status).toBe("failed");
+    expect(env.prechecks).toEqual([]);
     expect(omitted).toEqual([expect.stringMatching(/^a\.ts \(/)]);
   });
 
