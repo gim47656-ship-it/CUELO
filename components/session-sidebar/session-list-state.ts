@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import type { SessionInfo } from "@/lib/types";
+import type { SessionList } from "@/lib/session-list-client";
 import { PRIORITY_REFRESH_MS, type NavigatorMode } from "@/lib/navigator-modes";
 import {
   forgetSessions,
@@ -22,6 +23,17 @@ import {
   useRunningSessionPoll,
 } from "./session-activity";
 
+function loadResultReview() {
+  if (typeof window === "undefined") return null;
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(RESULT_REVIEW_STORAGE_KEY);
+  } catch {
+    // Storage can be blocked; keep this tab's review state in memory.
+  }
+  return parseResultReviewState(raw, Date.now());
+}
+
 /**
  * The session list and everything derived from it per browser: the fetched list, the running / waiting
  * snapshot (the lightweight poll is authoritative once it has delivered), unread and pinned markers, and
@@ -30,7 +42,7 @@ import {
 export function useSessionListState({
   optimisticSession,
   selectedSessionId,
-  refreshKey,
+  sessionList,
   navigatorMode,
   onSessionDeleted,
   onBackgroundTaskDone,
@@ -38,45 +50,36 @@ export function useSessionListState({
 }: {
   optimisticSession: SessionInfo | null | undefined;
   selectedSessionId: string | null;
-  refreshKey: number | undefined;
+  sessionList: SessionList;
   navigatorMode: NavigatorMode;
   onSessionDeleted?: (sessionId: string) => void;
   onBackgroundTaskDone?: () => void;
   onActivityChange?: (activity: SessionActivity) => void;
 }) {
-  const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  const { sessions: allSessions, pending, error, refresh, runningSessionIds: initialRunning } = sessionList;
   const sessionsForDisplay = useMemo(
     () => (optimisticSession && !allSessions.some((session) => session.id === optimisticSession.id)
       ? [optimisticSession, ...allSessions]
       : allSessions),
     [allSessions, optimisticSession],
   );
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const loading = pending && allSessions.length === 0;
   const [sessionRefreshDone, setSessionRefreshDone] = useState(false);
-  const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const [polledRunning, setPolledRunning] = useState<Set<string> | null>(null);
+  const runningSessionIds = useMemo(() => polledRunning ?? new Set(initialRunning), [polledRunning, initialRunning]);
+  const setRunningSessionIds = useCallback((action: SetStateAction<Set<string>>) => {
+    setPolledRunning(prev => typeof action === "function" ? action(prev ?? runningSessionIds) : action);
+  }, [runningSessionIds]);
   // 사람 답(ask·승인)을 기다리며 멈춘 세션. 실행 중이지만 「확인할 결과」에 들고 줄에 「답 기다림」으로 보인다.
   const [waitingSessionIds, setWaitingSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
-  const [pinnedSessionIds, setPinnedSessionIds] = useState<Set<string>>(() => new Set());
-  // 「확인할 결과」 필터: 세션마다 이 브라우저에서 마지막으로 연 때. 저장소는 hydration 뒤에 읽는다.
-  const [resultReview, setResultReview] = useState<ResultReviewState | null>(null);
+  const [pinnedSessionIds, setPinnedSessionIds] = useState(loadPinnedSessionIds);
+  const [resultReview, setResultReview] = useState<ResultReviewState | null>(loadResultReview);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   // Once polling has delivered a snapshot it is the source of truth for
   // running state; late /api/sessions responses must not overwrite it.
   const runningPollAuthoritativeRef = useRef(false);
-  const sessionRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    setPinnedSessionIds(loadPinnedSessionIds());
-  }, []);
-  useEffect(() => {
-    let raw: string | null = null;
-    try {
-      raw = window.localStorage.getItem(RESULT_REVIEW_STORAGE_KEY);
-    } catch {
-      // 저장소를 못 쓰면 이 탭에서만 센다.
-    }
-    setResultReview(parseResultReviewState(raw, Date.now()));
     // 다른 탭이 연 세션도 이 탭의 판정에 바로 반영한다. 더할 것이 없으면 같은 객체라 다시 쓰지 않는다.
     const onStorage = (event: StorageEvent) => {
       if (event.key !== RESULT_REVIEW_STORAGE_KEY || event.newValue === null) return;
@@ -87,32 +90,7 @@ export function useSessionListState({
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  const loadSessions = useCallback(async (showLoading = false, force = false) => {
-    try {
-      if (showLoading) setLoading(true);
-      const res = await fetch(force ? "/api/sessions?force=1" : "/api/sessions", {
-        cache: "no-store",
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[] };
-      setAllSessions(data.sessions);
-      // Treat the fetched running set as an initial fallback only. Once the
-      // lightweight poll is live, a slow session-list fetch cannot overwrite it.
-      if (!runningPollAuthoritativeRef.current) {
-        setRunningSessionIds(new Set(data.runningSessionIds ?? []));
-      }
-      setError(null);
-      if (!showLoading) {
-        setSessionRefreshDone(true);
-        if (sessionRefreshTimerRef.current) clearTimeout(sessionRefreshTimerRef.current);
-        sessionRefreshTimerRef.current = setTimeout(() => setSessionRefreshDone(false), 2000);
-      }
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      if (showLoading) setLoading(false);
-    }
-  }, []);
+  const loadSessions = useCallback((_showLoading?: boolean, force = false) => refresh(force), [refresh]);
 
   // Local markers belong to a session's identity, so drop them only when the
   // session itself is deleted.
@@ -142,22 +120,37 @@ export function useSessionListState({
     loadSessions();
   }, [loadSessions]);
 
-  const initialLoadDone = useRef(false);
+  const loaded = !pending && !error;
+  const [hasLoaded, setHasLoaded] = useState(loaded);
+  const [wasLoaded, setWasLoaded] = useState(loaded);
+  if (loaded !== wasLoaded) {
+    setWasLoaded(loaded);
+    setSessionRefreshDone(hasLoaded && loaded);
+    if (loaded && !hasLoaded) setHasLoaded(true);
+  }
   useEffect(() => {
-    const isFirst = !initialLoadDone.current;
-    initialLoadDone.current = true;
-    loadSessions(isFirst, !isFirst);
-  }, [loadSessions, refreshKey]);
+    if (!sessionRefreshDone) return;
+    const timer = setTimeout(() => setSessionRefreshDone(false), 2000);
+    return () => clearTimeout(timer);
+  }, [sessionRefreshDone]);
 
+  const previousMode = useRef(navigatorMode);
   useEffect(() => {
-    if (navigatorMode !== "priority") return;
+    // Startup also restores the saved mode. Its in-flight list already covers that transition.
+    if (pending && hasLoaded) return;
+    if (!pending && navigatorMode === "priority" && previousMode.current !== navigatorMode && document.visibilityState === "visible") {
+      void refresh(true);
+    }
+    previousMode.current = navigatorMode;
+  }, [navigatorMode, pending, refresh, hasLoaded]);
+  useEffect(() => {
+    if (navigatorMode !== "priority" || pending) return;
     const refreshPriority = () => {
       if (document.visibilityState === "visible") void loadSessions(false, true);
     };
-    refreshPriority();
     const timer = window.setInterval(refreshPriority, PRIORITY_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [loadSessions, navigatorMode]);
+  }, [loadSessions, navigatorMode, pending]);
 
   useEffect(() => {
     onActivityChange?.({
@@ -195,11 +188,16 @@ export function useSessionListState({
     });
   }, []);
 
-  useRunningSessionPoll(runningPollAuthoritativeRef, setRunningSessionIds, setWaitingSessionIds);
+  // The poll always sends a full snapshot; keep its subscription stable across list responses.
+  const applyPoll = useCallback((action: SetStateAction<Set<string>>) => {
+    setPolledRunning(prev => typeof action === "function" ? action(prev ?? new Set<string>()) : action);
+  }, []);
+  useRunningSessionPoll(runningPollAuthoritativeRef, applyPoll, setWaitingSessionIds);
 
   // The session open in the 옆 창 is on screen like the selected one: finishing there is not a
   // background completion and leaves nothing unread.
   const besideSessionId = useSessionBeside()?.besideSessionId ?? null;
+  const checkRunning = useRef(new Set<string>());
   useEffect(() => {
     const previous = previousRunningSessionIdsRef.current;
     const completedInBackground = [...previous].filter((id) => !runningSessionIds.has(id) && id !== selectedSessionId && id !== besideSessionId);
@@ -213,10 +211,19 @@ export function useSessionListState({
         return next;
       });
     }
-    const hasUnlistedRunningSession = newlyRunning.some(
-      (id) => !allSessions.some((session) => session.id === id),
-    );
-    if (completedInBackground.length > 0 || hasUnlistedRunningSession) {
+    // A poll may get ahead of the list. Check these IDs once the full response is available.
+    for (const id of newlyRunning) checkRunning.current.add(id);
+    let missing = false;
+    if (!pending) {
+      for (const id of checkRunning.current) {
+        if (runningSessionIds.has(id) && !allSessions.some(session => session.id === id)) {
+          missing = true;
+          break;
+        }
+      }
+      checkRunning.current.clear();
+    }
+    if (completedInBackground.length > 0 || missing) {
       loadSessions(false, true);
     }
     if (completedInBackground.length > 0) {
@@ -224,29 +231,27 @@ export function useSessionListState({
     }
 
     previousRunningSessionIdsRef.current = runningSessionIds;
-  }, [runningSessionIds, selectedSessionId, besideSessionId, allSessions, loadSessions, onBackgroundTaskDone]);
+  }, [runningSessionIds, selectedSessionId, besideSessionId, allSessions, loadSessions, onBackgroundTaskDone, pending]);
 
-  useEffect(() => {
-    const onScreen = [selectedSessionId, besideSessionId].filter((id): id is string => id !== null);
-    if (onScreen.length === 0) return;
-    setUnreadSessionIds((prev) => {
-      if (!onScreen.some((id) => prev.has(id))) return prev;
-      const next = new Set(prev);
-      onScreen.forEach((id) => next.delete(id));
-      return next;
-    });
-  }, [selectedSessionId, besideSessionId]);
+  if ((selectedSessionId && unreadSessionIds.has(selectedSessionId)) || (besideSessionId && unreadSessionIds.has(besideSessionId))) {
+    const next = new Set(unreadSessionIds);
+    if (selectedSessionId) next.delete(selectedSessionId);
+    if (besideSessionId) next.delete(besideSessionId);
+    setUnreadSessionIds(next);
+  }
 
   // 열어 둔 세션은 본 것이다. 연 동안 활동이 늘어도(그 세션이 끝나도) 다시 남긴다.
   const selectedReviewSession = selectedSessionId
     ? sessionsForDisplay.find((session) => session.id === selectedSessionId)
     : undefined;
   const selectedActivity = selectedReviewSession?.conversationModified ?? selectedReviewSession?.modified;
-  const resultReviewReady = resultReview !== null;
-  useEffect(() => {
-    if (!selectedSessionId || selectedActivity === undefined || !resultReviewReady) return;
-    setResultReview((prev) => prev && markSessionOpened(prev, { id: selectedSessionId, modified: selectedActivity }, Date.now()));
-  }, [selectedSessionId, selectedActivity, resultReviewReady]);
+  const [opened, setOpened] = useState<{ id: string | null; activity?: string }>({ id: null });
+  if (opened.id !== selectedSessionId || opened.activity !== selectedActivity) {
+    setOpened({ id: selectedSessionId, activity: selectedActivity });
+    if (selectedSessionId && selectedActivity !== undefined) {
+      setResultReview(prev => prev && markSessionOpened(prev, { id: selectedSessionId, modified: selectedActivity }, Date.now()));
+    }
+  }
 
   return {
     allSessions,

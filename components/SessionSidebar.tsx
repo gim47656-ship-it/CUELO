@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
+import type { SessionList } from "@/lib/session-list-client";
 import { type NavigatorMode } from "@/lib/navigator-modes";
 import { mergeProjectOrder, normalizeProjectKey, recentProjectPaths } from "@/lib/project-ordering";
 import { useI18n } from "@/hooks/useI18n";
@@ -24,6 +25,7 @@ import { SidebarHeader } from "./session-sidebar/SidebarHeader";
 import { useWorktrees } from "./session-sidebar/worktrees";
 
 interface Props {
+  sessionList: SessionList;
   selectedSessionId: string | null;
   optimisticSession?: SessionInfo | null;
   onSelectSession: (session: SessionInfo, isRestore?: boolean) => void;
@@ -53,7 +55,7 @@ export interface SessionActivity {
   waiting: readonly SessionInfo[];
 }
 
-export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onBackgroundTaskDone, translatorPanel, translatorActive = false, navigatorMode = "projects", onActivityChange }: Props) {
+export function SessionSidebar({ sessionList, selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onBackgroundTaskDone, translatorPanel, translatorActive = false, navigatorMode = "projects", onActivityChange }: Props) {
   const { t } = useI18n();
   const {
     allSessions,
@@ -79,7 +81,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
   } = useSessionListState({
     optimisticSession,
     selectedSessionId,
-    refreshKey,
+    sessionList,
     navigatorMode,
     onSessionDeleted,
     onBackgroundTaskDone,
@@ -108,6 +110,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
     onCwdChange,
     worktreeState,
     allSessions,
+    complete: sessionList.complete,
     sessionsForDisplay,
     initialSessionId,
     skipInitialProjectSelection,
@@ -285,7 +288,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
 
   const bulkClearTargets = resolveBulkClearTargets(bulkClearScope, sessionsByProject, priorityGroups);
   const bulkClearEligible = bulkClearTargets.filter((session) => !runningSessionIds.has(session.id));
-  const countClearable = (sessions: readonly SessionInfo[]) => countClearableSessions(sessions, runningSessionIds);
+  const countClearable = (sessions: readonly SessionInfo[]) => sessionList.complete ? countClearableSessions(sessions, runningSessionIds) : 0;
   // 통역 보기는 프로젝트·우선 보기 위에 얹힌다. 그 두 보기의 선택(과 저장값)은 그대로 남아,
   // 통역에서 돌아오면 떠나기 전 보기로 돌아간다.
   const translatorOn = translatorPanel !== undefined && translatorActive;
@@ -428,7 +431,7 @@ export function SessionSidebar({ selectedSessionId, optimisticSession, onSelectS
             {normalizedProjectFilter ? t("sidebar.noMatchingProjects") : t("sidebar.noSessions")}
           </div>
         )}
-        {!loading && projectRegistryLoaded && !error && projectSections.map((entry) => (
+        {!loading && projectRegistryLoaded && projectSections.map((entry) => (
           entry.kind === "temporary" ? (
             <TemporaryProjectsRow
               key="navigator-temporary-projects"

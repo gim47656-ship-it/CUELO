@@ -49,6 +49,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     const source = new EventSource(`/api/agent/${encodeURIComponent(sid)}/events?entries=1`);
     sessionSnapshotSourceRef.current = source;
     source.onmessage = (message) => {
+      if (sessionSnapshotSourceRef.current !== source) return;
       try {
         const event = JSON.parse(message.data) as AgentEvent;
         if (event.type === "session_snapshot") handleAgentEventRef.current?.(event);
@@ -500,9 +501,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   }, [agentRunning, isCompacting, refreshContextUsage, sessionIdRef]);
 
 
-  // Recovery net for missed SSE events: while the agent is running, verify
-  // against the server periodically and whenever the tab returns to the
-  // foreground or the network comes back.
+  // Periodic settlement is independent of the visible-tab connection check.
   useEffect(() => {
     if (!agentRunning) return;
     const reconcile = () => {
@@ -511,32 +510,32 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       const sid = sessionIdRef.current;
       if (sid) void reconcileAgentState(sid);
     };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") reconcile();
-    };
     const interval = setInterval(reconcile, AGENT_STATE_RECONCILE_MS);
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", reconcile);
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", reconcile);
-    };
+    return () => clearInterval(interval);
   }, [agentRunning, reconcileAgentState, sessionIdRef]);
 
+  // A suspended phone can retain OPEN sockets that no longer deliver events.
+  // Wait for the shared running poll to succeed before replacing them in place.
+  useEffect(() => {
+    const resume = (event: Event) => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      if (sessionSnapshotSourceRef.current) connectSessionSnapshots(sid);
+      if (agentRunningRef.current) {
+        if (!eventConnectionAttemptRef.current?.pending) void connectEvents(sid);
+        void reconcileAgentState(sid);
+      } else if ((event as CustomEvent<{ runningSessionIds?: string[] }>).detail.runningSessionIds?.includes(sid)) {
+        void adoptRunningSession(sid);
+      } else if (eventSourceRef.current && !eventConnectionAttemptRef.current?.pending) {
+        void connectEvents(sid);
+      }
+    };
+    window.addEventListener("cuelo:connection-restored", resume);
+    return () => window.removeEventListener("cuelo:connection-restored", resume);
+  }, [adoptRunningSession, agentRunningRef, connectEvents, connectSessionSnapshots, eventConnectionAttemptRef, eventSourceRef, reconcileAgentState, sessionIdRef, sessionSnapshotSourceRef]);
 
-  // 유휴 화면은 서버에서 시작된 run을 스스로 알 수 없다. 탭이 다시 보이거나 네트워크가
-  // 돌아올 때, 그리고 업데이트 복귀 확인이 이 세션의 run을 알릴 때 한 번만 확인해 그 run에
-  // 다시 붙는다 — 상시 폴링은 두지 않는다.
   useEffect(() => {
     if (agentRunning) return;
-    const catchUp = () => {
-      const sid = sessionIdRef.current;
-      if (sid && !agentRunningRef.current) void adoptRunningSession(sid);
-    };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") catchUp();
-    };
     // 복귀 확인 응답은 그 run이 실행 중으로 세워진 뒤(또는 발화 준비가 실패로 끝난 뒤)에만 온다.
     // 그런데도 idle이면 run은 이미 끝났고, 붙기 전에 읽은 transcript는 끝나기 전 것일 수 있으므로
     // 한 번 더 읽는다.
@@ -548,12 +547,8 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
         if (!attached && sessionIdRef.current === sid && !agentRunningRef.current) void loadSession(sid);
       });
     };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("online", catchUp);
     window.addEventListener(UPDATE_WAKE_EVENT, onUpdateWake);
     return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("online", catchUp);
       window.removeEventListener(UPDATE_WAKE_EVENT, onUpdateWake);
     };
   }, [agentRunning, adoptRunningSession, loadSession, agentRunningRef, sessionIdRef]);

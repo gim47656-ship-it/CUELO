@@ -5,6 +5,7 @@ import type { useRouter } from "next/navigation";
 import type { SessionData } from "@/hooks/useAgentSession";
 import { isAgyId } from "@/lib/agy-chat";
 import { censusFor, settleCensus, type CensusState } from "./session-census";
+import { createSessionListClient, initialSessionList } from "@/lib/session-list-client";
 import type { InitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 import { clearLastOpen, getLastOpenSession, setLastOpenSession } from "@/lib/workspace-memory";
@@ -98,30 +99,29 @@ export function useSessionNavigation({
   // The beside pane key promoted last. Promotion changes the beside key, so a second event from the same gesture,
   // which still holds the promoted key, cannot trade the roles back.
   const promotedKeyRef = useRef(-1);
-  const [fullSessions, setFullSessions] = useState<SessionInfo[]>([]);
+  const [snapshot, setSnapshot] = useState(initialSessionList);
+  const [listClient] = useState(() => createSessionListClient(setSnapshot));
+  const sessionList = { ...snapshot, refresh: listClient.refresh };
+  const fullSessions = snapshot.sessions;
+  const restoredId = useRef<string | null>(null);
   // The census answers one refresh of one selected session; it is complete only once that request's answer arrived.
   const censusKey = `${refreshKey}:${selectedSession?.id ?? ""}`;
   const [census, setCensus] = useState<CensusState>({ forKey: censusKey, sessions: [], complete: false });
   // A new key resets the census during render (React's pattern for state that follows a changed value).
-  const sideChatSessionCensus = censusFor(census, censusKey);
+  let sideChatSessionCensus = censusFor(census, censusKey);
+  if (snapshot.key === censusKey && snapshot.complete) {
+    if (sideChatSessionCensus.sessions !== fullSessions || !sideChatSessionCensus.complete) {
+      sideChatSessionCensus = settleCensus(sideChatSessionCensus, censusKey, fullSessions);
+    }
+  } else if (sideChatSessionCensus.complete) {
+    sideChatSessionCensus = { ...sideChatSessionCensus, complete: false };
+  }
   if (sideChatSessionCensus !== census) setCensus(sideChatSessionCensus);
+  const selectedId = selectedSession?.id;
   useEffect(() => {
-    const controller = new AbortController();
-    void fetch("/api/sessions", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json() as { sessions?: SessionInfo[] };
-        if (!Array.isArray(data.sessions)) throw new Error("Invalid session census");
-        setFullSessions(data.sessions);
-        const sessions = data.sessions.map((session) => ({ id: session.id, modified: session.modified }));
-        setCensus((current) => settleCensus(current, censusKey, sessions));
-      })
-      .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        console.error("Failed to load the complete session census:", error);
-      });
-    return () => controller.abort();
-  }, [censusKey]);
+    listClient.select(censusKey, refreshKey, selectedId === restoredId.current);
+    restoredId.current = null;
+  }, [censusKey, refreshKey, selectedId, listClient]);
   const [branchState, setBranchState] = useState<BranchState>({
     sessionId: null,
     tree: [],
@@ -222,20 +222,16 @@ export function useSessionNavigation({
   // from handleCwdChange once the outgoing context has been reset. The session
   // is looked up against the live list so a deleted or drifted session falls
   // back to the default welcome page instead of erroring.
-  const restoreWorkspaceContext = useCallback((projectKey: string) => {
+  const restoreWorkspaceContext = useCallback((projectKey: string, initial: boolean) => {
     const token = ++workspaceRestoreTokenRef.current;
     const lastOpenSessionId = getLastOpenSession(projectKey);
     if (!lastOpenSessionId) return;
-    void fetch("/api/sessions")
-      .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionInfo[] }>) : null))
-      .then((d) => {
-        if (token !== workspaceRestoreTokenRef.current) return; // stale switch
-        const s = d?.sessions.find((x) => x.id === lastOpenSessionId);
+    const sessions = initial ? listClient.currentSessions() : listClient.refresh().then(listClient.currentSessions);
+    void sessions.then((rows) => {
+        if (token !== workspaceRestoreTokenRef.current || !rows) return;
+        const s = rows.find((x) => x.id === lastOpenSessionId);
         if (!s) {
-          // The list loaded but the remembered session is gone — forget it.
-          // When the list itself failed (d === null) keep the memory so a
-          // later switch retries the restore.
-          if (d) clearLastOpen(projectKey);
+          clearLastOpen(projectKey);
           return;
         }
         if ((s.projectRoot ?? s.cwd) !== projectKey) {
@@ -247,6 +243,7 @@ export function useSessionNavigation({
         // present: useAgentSession loads content in a mount-only effect, so
         // the null-session welcome mount from the switch would never load
         // the restored session's messages.
+        restoredId.current = s.id;
         setSelectedSession(s);
         setSessionKey(nextPaneKey(paneKeySequenceRef));
         if (new URLSearchParams(window.location.search).get("session") !== s.id) {
@@ -256,7 +253,7 @@ export function useSessionNavigation({
       .catch(() => {
         // Network hiccup: keep the remembered session for a later retry.
       });
-  }, [router]);
+  }, [router, listClient]);
 
   const handleCwdChange = useCallback((cwd: string | null, projectRoot?: string | null) => {
     // A pending session preload is aborted only when the project really changes
@@ -312,7 +309,7 @@ export function useSessionNavigation({
     dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
     // Restore the workspace we switched to: its last open session, or keep
     // the default welcome page when none is remembered.
-    restoreWorkspaceContext(newProject);
+    restoreWorkspaceContext(newProject, currentProject === null);
     router.replace(homePath, { scroll: false });
   }, [homePath, router, selectedSession, invalidateWorkspaceRestore, restoreWorkspaceContext, dispatchWorkspaceLayout, setActiveFileTabId, setActiveTopPanel, setFileTabs]);
 
@@ -384,6 +381,7 @@ export function useSessionNavigation({
       dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
     }
     if (isRestore) {
+      restoredId.current = session.id;
       // Suppress the redundant sessionKey bump that would come from the
       // onCwdChange effect firing after setSelectedCwd in the sidebar.
       suppressCwdBumpRef.current = true;
@@ -567,6 +565,7 @@ export function useSessionNavigation({
     besideKey,
     mainPaneFirst,
     splitShownRef,
+    sessionList,
     fullSessions,
     sideChatSessionCensus,
     branchState,

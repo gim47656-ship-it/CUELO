@@ -236,7 +236,7 @@ export function PriorityPanel({
           {reviewFilterActive ? t("navigator.resultsToCheckEmpty") : t("sidebar.noSessions")}
         </div>
       )}
-      {!loading && !error && priorityStateGroups.map((group, index) => (
+      {!loading && priorityStateGroups.map((group, index) => (
         <section key={group.key} aria-labelledby={`priority-group-${group.key}`} className="priority-group" data-group={group.kind}>
           {group.heading && (
             <h2 className="priority-group-heading" data-first={index === 0 ? "" : undefined}>{group.heading}</h2>

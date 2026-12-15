@@ -114,7 +114,7 @@ export function AppShell({
   // Audio ownership lives here (not in ChatWindow) so a neutral attention tone can
   // also fire for tasks settling in a non-active workspace whose outcome and Main
   // identity are not available. ChatWindow receives the audio callbacks as props.
-  const { soundEnabled, onSoundToggle, playCueSound, preloadCueSound, unlockAudio, soundEnabledRef } = useAudio();
+  const { soundEnabled, onSoundToggle, playCueSound, unlockAudio, soundEnabledRef } = useAudio();
   const usage = useUsageSnapshot();
   // 대화 기록의 계정 얼굴은 사용량 탭과 같은 목록에서 배정돼야 같은 계정이 같은 얼굴로
   // 보인다. 앱의 단일 사용량 구독을 여기서 한 번 흘려 넣고, 메시지들은 읽기만 한다.
@@ -296,6 +296,7 @@ export function AppShell({
     mainPaneFirst,
     splitShownRef,
     fullSessions,
+    sessionList,
     sideChatSessionCensus,
     branchState,
     handleBranchDataChange,
@@ -749,7 +750,6 @@ export function AppShell({
           soundEnabled={soundEnabled}
           onSoundToggle={onSoundToggle}
           playCueSound={playCueSound}
-          preloadCueSound={preloadCueSound}
           unlockAudio={unlockAudio}
           turnInspectorFolded={isMobile}
           shellConnected={false}
@@ -761,6 +761,7 @@ export function AppShell({
   const sidebarContent = (
     <SidebarContent
       sessionListProps={{
+        sessionList,
         selectedSessionId: pendingSession?.id ?? selectedSession?.id ?? null,
         optimisticSession: pendingSession ?? selectedSession,
         onSelectSession: handleSelectSession,
@@ -1006,7 +1007,6 @@ export function AppShell({
               soundEnabled={soundEnabled}
               onSoundToggle={onSoundToggle}
               playCueSound={playCueSound}
-              preloadCueSound={preloadCueSound}
               unlockAudio={unlockAudio}
               jumpRequest={chatJump}
               onJumpHandled={handleChatJumpHandled}

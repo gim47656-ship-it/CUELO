@@ -4,7 +4,6 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { useOfficeCharacters } from "@/hooks/useAccountFaces";
 import { officeCueManifest, officeSeatForAlias } from "@/lib/hanse-resource-client";
 import {
-  CUE_TAGS,
   NO_ASSET_PACK,
   characterIdForAlias,
   cueSetFor,
@@ -74,21 +73,6 @@ export function useAudio() {
   // 모드가 바뀔 때 갱신하려고 이 훅이 상태를 구독하고, 그 덕에 앱 전체가 다시 그려진다.
   useOfficeCharacters();
   const bufferCacheRef = useRef(new Map<string, Promise<AudioBuffer>>());
-  // 미리 받아 둔 음원 바이트. 디코딩은 AudioContext가 필요해 재생 때 한다.
-  const bytesCacheRef = useRef(new Map<string, Promise<ArrayBuffer>>());
-  // 미리 받은 스티커가 GC로 캐시에서 빠지지 않도록 붙잡아 둔다.
-  const preloadedImagesRef = useRef(new Map<string, HTMLImageElement>());
-  const getBytes = useCallback((path: string): Promise<ArrayBuffer> => {
-    let bytes = bytesCacheRef.current.get(path);
-    if (!bytes) {
-      bytes = fetchAudioBytes(path).catch((error) => {
-        bytesCacheRef.current.delete(path);
-        throw error;
-      });
-      bytesCacheRef.current.set(path, bytes);
-    }
-    return bytes;
-  }, []);
   const getCtx = useCallback((): AudioContext | null => {
     if (ctxRef.current && ctxRef.current.state !== "closed") return ctxRef.current;
     try {
@@ -112,31 +96,6 @@ export function useAudio() {
   useEffect(() => {
     void getManifest();
   }, [getManifest]);
-
-  /**
-   * 이 캐릭터의 스티커·음성을 미리 받는다. 턴이 끝난 뒤에야 받으면 폰에서 스티커가 늦게 뜬다.
-   * 음소거면 음성은 받지 않는다.
-   */
-  const preloadCue = useCallback(async (alias: string | null | undefined) => {
-    if (!alias || typeof window === "undefined") return;
-    const current = officeSeatForAlias(alias);
-    const defaults = current ? null : await getManifest();
-    const office = current ?? officeSeatForAlias(alias);
-    const manifest = office ? officeCueManifest(office) : defaults;
-    if (!manifest) return;
-    for (const tag of CUE_TAGS) {
-      const set = office ? cueSetForId(manifest, office.id, tag) : cueSetFor(manifest, alias, tag);
-      if (!set) continue;
-      for (const url of set.stickers) {
-        if (preloadedImagesRef.current.has(url)) continue;
-        const image = new Image();
-        image.decoding = "async";
-        image.src = url;
-        preloadedImagesRef.current.set(url, image);
-      }
-      if (enabledRef.current) for (const url of set.voices) void getBytes(url).catch(() => {});
-    }
-  }, [getManifest, getBytes]);
 
   const stopVoice = useCallback(() => {
     playRequestRef.current += 1;
@@ -280,9 +239,8 @@ export function useAudio() {
       try {
         let buffered = bufferCacheRef.current.get(path);
         if (!buffered) {
-          buffered = getBytes(path)
-            // decodeAudioData는 넘긴 버퍼를 떼어 가므로 캐시 원본 대신 사본을 넘긴다.
-            .then((bytes) => ctx.decodeAudioData(bytes.slice(0)))
+          buffered = fetchAudioBytes(path)
+            .then((bytes) => ctx.decodeAudioData(bytes))
             .catch((error) => {
               bufferCacheRef.current.delete(path);
               throw error;
@@ -315,13 +273,12 @@ export function useAudio() {
       }
     })();
     return presentation;
-  }, [getCtx, playAttention, stopVoice, getManifest, getBytes]);
+  }, [getCtx, playAttention, stopVoice, getManifest]);
 
   return {
     soundEnabled: enabled,
     onSoundToggle: toggle,
     playCueSound: playCue,
-    preloadCueSound: preloadCue,
     unlockAudio,
     soundEnabledRef: enabledRef,
   };

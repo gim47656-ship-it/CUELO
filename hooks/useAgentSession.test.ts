@@ -976,6 +976,13 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
   mount(SESSION, history);
   await settle();
   assert.equal(hook.agentRunning, false);
+  const suspended = sources.at(-1)!;
+  suspended.emit({ type: "connected" });
+  window.dispatchEvent(new CustomEvent("cuelo:connection-restored", { detail: { runningSessionIds: [] } }));
+  await settle();
+  assert.equal(suspended.readyState, 2, "복귀하면 열린 채 멈춘 스트림을 교체한다");
+  assert.equal(sources.at(-1)?.url, suspended.url);
+  assert.deepEqual(hook.messages, history);
   server.transcripts.set(SESSION, [...history, wakePrompt]);
   server.states.set(SESSION, liveState({ isPromptRunning: true }));
   server.wake = { wake: true, requestId, stageHash, sessionId: SESSION };

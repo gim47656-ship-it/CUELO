@@ -64,6 +64,7 @@ export function useRunningSessionPoll(
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let controller: AbortController | null = null;
+    let recovering = false;
 
     const clearTimer = () => {
       if (timer) clearTimeout(timer);
@@ -79,30 +80,48 @@ export function useRunningSessionPoll(
     const poll = async () => {
       if (stopped || document.visibilityState !== "visible") return;
       const current = new AbortController();
+      clearTimer();
       controller?.abort();
+      const timeout = setTimeout(() => current.abort(), 5000);
       controller = current;
       try {
         const res = await fetch("/api/agent/running", {
           cache: "no-store",
           signal: current.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json() as { runningSessionIds?: string[]; waitingSessionIds?: string[] };
-        if (stopped || controller !== current) return;
+        if (!Array.isArray(data.runningSessionIds)) throw new Error("Missing running session list");
+        if (stopped || controller !== current || current.signal.aborted) return;
         authoritativeRef.current = true;
         setRunningSessionIds(new Set(data.runningSessionIds ?? []));
         setWaitingSessionIds(new Set(data.waitingSessionIds ?? []));
+        if (recovering) {
+          recovering = false;
+          window.dispatchEvent(new CustomEvent("cuelo:connection-restored", { detail: data }));
+        }
       } catch {
-        // Keep the last known state; the next visible-tab poll retries.
+        if (controller === current) recovering = true;
       } finally {
-        if (controller === current) controller = null;
-        schedule();
+        clearTimeout(timeout);
+        if (controller === current) {
+          controller = null;
+          schedule();
+        }
       }
     };
 
+    const resume = () => {
+      if (document.visibilityState !== "visible" || (recovering && controller)) return;
+      recovering = true;
+      void poll();
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) resume();
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        void poll();
+        resume();
         return;
       }
       clearTimer();
@@ -112,11 +131,15 @@ export function useRunningSessionPoll(
 
     void poll();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("online", resume);
     return () => {
       stopped = true;
       clearTimer();
       controller?.abort();
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("online", resume);
     };
   }, [authoritativeRef, setRunningSessionIds, setWaitingSessionIds]);
 }

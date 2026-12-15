@@ -118,6 +118,24 @@ test("navigation shows the recovery page when the server cannot be reached", asy
   assert.deepEqual(result, { status: 200, body: "OFFLINE_RECOVERY", cacheLookups: ["/offline.html"] });
 });
 
+test("a stalled navigation aborts and serves the automatic recovery page", async () => {
+  const original = globalThis.setTimeout;
+  let deadline;
+  globalThis.setTimeout = (callback, ms) => {
+    deadline = ms;
+    return original(callback, 0);
+  };
+  try {
+    const result = await navigateWith((_request, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    assert.equal(deadline, 6000);
+    assert.equal(result.body, "OFFLINE_RECOVERY");
+  } finally {
+    globalThis.setTimeout = original;
+  }
+});
+
 test("navigation shows the recovery page for gateway errors from a proxy in front of CUELO", async () => {
   for (const status of [502, 504]) {
     const result = await navigateWith(async () => new Response(`GATEWAY_${status}`, { status }));

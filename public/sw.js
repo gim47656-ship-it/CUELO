@@ -113,10 +113,14 @@ async function focusOrOpenWindow(targetUrl) {
 
 async function navigateWithRecovery(request) {
   let response;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    response = await fetch(request);
+    response = await fetch(request, { signal: controller.signal });
   } catch {
     return (await caches.match(OFFLINE_URL)) ?? Response.error();
+  } finally {
+    clearTimeout(timeout);
   }
   if (!GATEWAY_ERROR_STATUSES.has(response.status)) return response;
   return (await caches.match(OFFLINE_URL)) ?? response;

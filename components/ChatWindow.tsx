@@ -138,8 +138,6 @@ interface Props {
   /** 캐릭터 큐를 재생하고 화면에 띄울 스티커·대사를 돌려준다. 음소거여도 대사는 온다.
    *  `isCurrent`가 false를 돌려주면 그 사이 트리거가 낡은 것이라 소리를 내지 않는다. */
   playCueSound?: (alias?: string | null, tag?: CueTag | null, isCurrent?: () => boolean) => Promise<CuePresentation>;
-  /** 이 캐릭터의 스티커·음성을 미리 받는다. 턴이 끝난 뒤 받으면 폰에서 늦게 뜬다. */
-  preloadCueSound?: (alias: string | null | undefined) => Promise<void>;
   unlockAudio?: () => void;
   /** Open this session at a message found by the palette's transcript search. */
   jumpRequest?: ChatJumpRequest | null;
@@ -196,15 +194,15 @@ function writeDismissedInterruption(sessionId: string, entryId: string): void {
 }
 
 
-export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), preloadCueSound, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
   const { t } = useI18n();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
   const isMobile = useIsMobile();
   const keyboardCompact = softKeyboardOpen && isMobile;
 
-  const characterCues = useCueTriggers({ playCueSound, preloadCueSound, onAgentEnd });
-  const { cues, cueMessagesRef, workingCueTurnRef, priorityCueTurnRef, preloadCueSoundRef, currentCueTrigger, requestCue, wrappedOnAgentEnd } = characterCues;
+  const characterCues = useCueTriggers({ playCueSound, onAgentEnd });
+  const { cues, cueMessagesRef, workingCueTurnRef, priorityCueTurnRef, currentCueTrigger, requestCue, wrappedOnAgentEnd } = characterCues;
   const soundedExtensionDialogIdRef = useRef<string | null>(null);
 
   // 稳定化 onEditContent 引用，配合 React.memo 防止历史消息重渲染
@@ -247,11 +245,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // 세션에서는 런타임이 답한 실제 계정 자리를, 새 대화에서는 이 대화에 대기 중인 선택만 본다 —
   // 브라우저 전역 기억이나 「유일한 활성 계정」 추측으로 계정 자리를 메우지 않는다.
   const sessionAccountFace = useAccountFace(session?.id, displayModelValue?.provider, undefined, displayModelValue?.modelId);
-  // 세션 캐릭터가 정해지면 그 캐릭터의 스티커·음성을 미리 받아 둔다. 턴이 끝난 뒤 받으면 늦다.
-  const sessionCueAlias = sessionAccountFace?.alias;
-  useEffect(() => {
-    if (sessionCueAlias) void preloadCueSoundRef.current?.(sessionCueAlias);
-  }, [sessionCueAlias, preloadCueSoundRef]);
   const mainPresetActiveAlias = useMemo(() => {
     if (!displayModelValue) return null;
     const accountPosition = isNew

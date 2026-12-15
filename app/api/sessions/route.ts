@@ -13,8 +13,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
-    const force = new URL(req.url).searchParams.get("force") === "1";
-    const showArchived = new URL(req.url).searchParams.get("archived") === "1";
+    const params = new URL(req.url).searchParams;
+    const force = params.get("force") === "1";
+    const showArchived = params.get("archived") === "1";
     const [persistedSessions, runtimeSessions] = await Promise.all([
       listAllSessions({ force }),
       attachSessionProjectInfo([...getRpcSessionInfos(), ...agyList()]),
@@ -22,9 +23,10 @@ export async function GET(req: Request) {
     const archived = readArchivedIds();
     const sessions = mergeSessionLists(persistedSessions, runtimeSessions)
       .filter((s) => (showArchived ? archived.has(s.id) : !archived.has(s.id)));
+    const partial = params.get("recent") === "1" && sessions.length > 40;
     return compressedJson(
       req,
-      { sessions, runningSessionIds: getRunningRpcSessionIds() },
+      { sessions: partial ? sessions.slice(0, 40) : sessions, runningSessionIds: getRunningRpcSessionIds(), ...(partial && { partial }) },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

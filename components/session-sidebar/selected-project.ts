@@ -18,6 +18,7 @@ export function useSelectedProject({
   onCwdChange,
   worktreeState,
   allSessions,
+  complete,
   sessionsForDisplay,
   initialSessionId,
   skipInitialProjectSelection,
@@ -32,6 +33,7 @@ export function useSelectedProject({
   onCwdChange?: (cwd: string | null, projectRoot?: string | null) => void;
   worktreeState: Worktrees["worktreeState"];
   allSessions: SessionInfo[];
+  complete: boolean;
   sessionsForDisplay: SessionInfo[];
   initialSessionId?: string | null;
   skipInitialProjectSelection?: boolean;
@@ -76,13 +78,14 @@ export function useSelectedProject({
 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
-    if (allSessions.length === 0 || skipInitialProjectSelection) return;
+    if (skipInitialProjectSelection) return;
 
     if (selectedCwd === null) {
       // If restoring a session, set cwd to match that session
       if (initialSessionId && !restoredRef.current) {
-        restoredRef.current = true;
         const target = allSessions.find((s) => s.id === initialSessionId);
+        if (!target && !complete) return;
+        restoredRef.current = true;
         if (target) {
           setSelectedCwd(target.cwd);
           onSelectSession(target, true);
@@ -91,13 +94,13 @@ export function useSelectedProject({
         // Session not found — notify parent so it can show the placeholder
         onInitialRestoreDone?.();
       }
-      if (!projectRegistryLoaded) return;
+      if (!complete || !projectRegistryLoaded || allSessions.length === 0) return;
       const registryByKey = new Map(projectRegistry.projects.map((entry) => [entry.key, entry]));
       const projects = mergeProjectOrder(allSessions.length > 0 ? recentProjectPaths(allSessions) : [], projectRegistry.projects)
         .filter((project) => !registryByKey.get(normalizeProjectKey(project))?.hidden);
       if (projects.length > 0) setSelectedCwd(projects[0]);
     }
-  }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, projectRegistry, projectRegistryLoaded, setSelectedCwd]);
+  }, [allSessions, complete, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, projectRegistry, projectRegistryLoaded, setSelectedCwd]);
 
   return { projectRootFor };
 }

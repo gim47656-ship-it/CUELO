@@ -145,6 +145,44 @@ test("저장소가 막혀도 현재 탭에서 소리를 끄고 다시 켤 수 �
   }
 });
 
+test("첫 조작은 오디오만 잠금 해제하고 첫 큐에서 고른 음원만 받아 재사용한다", async () => {
+  const previousAudioContext = globalThis.AudioContext;
+  const previousFetch = globalThis.fetch;
+  const previousImage = globalThis.Image;
+  const { context, sources } = fakeContext("suspended");
+  const fetched: string[] = [];
+  globalThis.AudioContext = class { constructor() { return context; } } as unknown as typeof AudioContext;
+  globalThis.fetch = manifestFetch(fetched);
+  globalThis.Image = class { set src(url: string) { fetched.push(url); } } as unknown as typeof Image;
+
+  try {
+    const audio = renderAudioHook();
+    audio.unlockAudio();
+    await settle(0);
+    assert.equal(context.resumeCalls, 1);
+    assert.deepEqual(fetched.filter((url) => url !== CUE_MANIFEST_PATH), []);
+
+    const first = await audio.playCueSound("YUKI(유키)", "done");
+    await settle(0);
+    const clip = MANIFEST.characters[0].clips.find((item) => item.ko === first.text);
+    assert.equal(clip?.tag, "done");
+    assert.match(first.sticker ?? "", /^\/stickers\/yuki\/completed\/0[12]\.png$/);
+    assert.deepEqual(fetched, [CUE_MANIFEST_PATH, `/audio/completion/${clip?.file}`]);
+    assert.equal(sources[0].started, true);
+
+    for (let i = 0; i < 2; i++) {
+      await audio.playCueSound("YUKI(유키)", "done");
+      await settle(0);
+    }
+    assert.equal(sources.length, 3);
+    assert.equal(fetched.length, 3, "매니페스트 한 번과 서로 다른 음원 두 개만 받는다");
+  } finally {
+    restoreGlobal("AudioContext", previousAudioContext);
+    restoreGlobal("fetch", previousFetch);
+    restoreGlobal("Image", previousImage);
+  }
+});
+
 test("suspended AudioContext를 재개하고 같은 태그의 직전 음원·스티커를 연속으로 쓰지 않는다", async () => {
   const previousAudioContext = globalThis.AudioContext;
   const previousFetch = globalThis.fetch;
@@ -244,7 +282,6 @@ test("에셋팩이 없어 매니페스트가 204면 기본 캐릭터 큐는 소�
 
   try {
     const audio = renderAudioHook();
-    await audio.preloadCueSound("YUKI(유키)");
     for (const tag of ["done", "failed", "approval", "choice", "blocked", "working"] as const) {
       assert.deepEqual(await audio.playCueSound("YUKI(유키)", tag), { sticker: null, text: null }, tag);
     }

@@ -67,20 +67,17 @@ function writeStoredCues(sessionId: string, cues: readonly LiveCue[]): void {
 
 interface CueTriggerOptions {
   playCueSound: (alias?: string | null, tag?: CueTag | null, isCurrent?: () => boolean) => Promise<CuePresentation>;
-  preloadCueSound?: (alias: string | null | undefined) => Promise<void>;
   onAgentEnd?: (completion: AgentCompletionResult) => void;
 }
 
 /** Character cues: the turn they belong to, the sound, and the sticker that stays after the turn. */
-export function useCueTriggers({ playCueSound, preloadCueSound, onAgentEnd }: CueTriggerOptions) {
+export function useCueTriggers({ playCueSound, onAgentEnd }: CueTriggerOptions) {
   // Wrap onAgentEnd to play the completion sound. This is more reliable than
   // wrapping handleAgentEventRef because useAgentSession overwrites that ref
   // on every render (it syncs the latest callback), which would blow away an
   // externally-installed wrapper after the first re-render.
   const playCueSoundRef = useRef(playCueSound);
   useLayoutEffect(() => { playCueSoundRef.current = playCueSound; });
-  const preloadCueSoundRef = useRef(preloadCueSound);
-  useLayoutEffect(() => { preloadCueSoundRef.current = preloadCueSound; });
 
   // 캐릭터 큐가 화면에 내는 것 — 스티커와 그 대사. 메신저 이모티콘처럼 그 턴의 메시지 뒤에
   // 박혀 남는다. 지우지 않고 쌓으며, 자리가 확정된 큐는 새로고침해도 세션별로 다시 붙는다.
@@ -138,23 +135,14 @@ export function useCueTriggers({ playCueSound, preloadCueSound, onAgentEnd }: Cu
       .catch(() => {});
   }, [isCueTriggerCurrent, showCue]);
 
-  /**
-   * 큐를 낼 캐릭터. 메시지가 기록한 계정이 없으면(스트리밍 중 착수·대화상자) 런타임에 지금 계정을
-   * 묻는다 — 계정이 회전한 턴에서 직전 턴의 pin 으로 얼굴을 고르지 않게.
-   */
-  const resolveCueAlias = useCallback(async (sessionId: string, provider: string | undefined, credentialId: number | undefined, model: string | undefined): Promise<string | null> => {
-    const alias = (await resolveLiveAccountFace(sessionId, provider, credentialId, model))?.alias ?? null;
-    if (alias) void preloadCueSoundRef.current?.(alias);
-    return alias;
-  }, []);
-
   /** 지금 화면의 마지막 메시지 뒤를 자리로 잡고, 캐릭터를 정한 뒤 큐를 낸다. */
   const requestCue = useCallback((tag: CueTag | null, trigger: CueTrigger, provider: string | undefined, credentialId: number | undefined, model?: string) => {
     const capture = captureCueAnchor(cueMessagesRef.current, cueEntryIdsRef.current);
-    void resolveCueAlias(trigger.sessionId, provider, credentialId, model).then((alias) => {
-      playCue(alias, tag, trigger, capture);
+    // 메시지에 계정이 없으면 직전 턴의 pin 대신 런타임의 현재 계정을 쓴다.
+    void resolveLiveAccountFace(trigger.sessionId, provider, credentialId, model).then((face) => {
+      playCue(face?.alias ?? null, tag, trigger, capture);
     });
-  }, [playCue, resolveCueAlias]);
+  }, [playCue]);
 
   // 턴 종료는 이벤트 처리 중에 불려 화면이 아직 마지막 메시지를 받기 전일 수 있다. 여기서는
   // 트리거만 잡아 두고, 다음 커밋에서 그 메시지까지 본 뒤 자리를 정한다.
@@ -182,7 +170,7 @@ export function useCueTriggers({ playCueSound, preloadCueSound, onAgentEnd }: Cu
 
   return {
     cues, setCues, cuesRef, cueMessagesRef, cueEntryIdsRef, agentSessionIdRef, cueTurnRef,
-    workingCueTurnRef, priorityCueTurnRef, preloadCueSoundRef, currentCueTrigger, requestCue, wrappedOnAgentEnd,
+    workingCueTurnRef, priorityCueTurnRef, currentCueTrigger, requestCue, wrappedOnAgentEnd,
   };
 }
 
