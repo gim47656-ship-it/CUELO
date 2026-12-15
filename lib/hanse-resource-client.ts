@@ -264,8 +264,8 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
   {
     seed: 4,
     alias: ACCOUNT_FACES[4].alias,
-    provider: "hive",
-    model: "deepseek-ai/deepseek-v4.1-flash-1017",
+    provider: "deepseek",
+    model: "deepseek-flash",
     voice: "호기심과 실행력·생기 있는 관찰·솔직함",
     summonExample: "이사나 불러와",
     switchExample: "이사나로 교체해",
@@ -535,9 +535,14 @@ const PROVIDER_FACES: ReadonlyMap<string, AccountFace> = new Map(
   [...RESERVED_SLOTS].map(([provider, slot]) => [provider, { seed: slot, alias: ACCOUNT_FACES[slot].alias }]),
 );
 
+// 공식 DeepSeek와 수동 선택한 Hive DeepSeek는 같은 캐릭터 자리를 쓴다.
+function faceProvider(provider: string): string {
+  return provider === "deepseek" ? "hive" : provider;
+}
+
 /** 그 provider 전용으로 예약된 자리. 없으면 -1. */
 function reservedSlot(provider: string): number {
-  return RESERVED_SLOTS.get(provider) ?? -1;
+  return RESERVED_SLOTS.get(faceProvider(provider)) ?? -1;
 }
 
 /** 자리를 가리키는 값에서 실제 자리로. 배정이 이미 자리를 고르므로 여기서 다시 섞지 않는다. */
@@ -561,7 +566,8 @@ export function providerModelFace(provider: string, model: string | undefined): 
  * 모델이 없는 호출(사용량 보고서)은 provider 기본 얼굴(hive → ISANA)을 받는다.
  */
 export function providerAccountFace(provider: string): AccountFace | null {
-  return officeProviderFaces.get(provider) ?? PROVIDER_FACES.get(provider) ?? null;
+  const key = faceProvider(provider);
+  return officeProviderFaces.get(key) ?? PROVIDER_FACES.get(key) ?? null;
 }
 
 /** 그 자리의 별칭. 배정된 seed 로 부르면 화면에 보이는 이름과 항상 같다. */

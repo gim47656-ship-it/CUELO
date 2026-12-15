@@ -83,7 +83,7 @@ export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, Character
     oauthPosition: 1,
   },
   "ISANA(이사나)": {
-    model: "hive/deepseek-ai/deepseek-v4.1-flash-1017",
+    model: "deepseek/deepseek-flash",
   },
   "MIO(미오)": {
     model: "anthropic/claude-opus-5-5",
@@ -141,6 +141,7 @@ function characterSeat(alias: BuiltinCharacterAlias, seats = characterSeats()): 
 const PROVIDER_CHARACTER: Readonly<Record<string, BuiltinCharacterAlias>> = {
   "openai-codex": "YUKI(유키)",
   hive: "ISANA(이사나)",
+  deepseek: "ISANA(이사나)",
 };
 
 /** provider 안에서 특정 모델이 다른 캐릭터를 갖는 자리. 키는 `provider/model id` 선택자다. */

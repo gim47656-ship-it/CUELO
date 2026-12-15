@@ -53,9 +53,9 @@ test("캐릭터가 기본 선택되고 여섯 얼굴과 호출 안내가 보인�
 test("연결 해제로 사용량 행이 없어져도 미연결 캐릭터 상태를 표시한다", () => {
   const html = renderToStaticMarkup(createElement(CharacterRosterView, {
     reports: [{ provider: "openai-codex", credentialId: 8, disabled: false }],
-    providerConnections: new Map([["hive", false], ["openai-codex", true]]),
+    providerConnections: new Map([["hive", false], ["deepseek", false], ["openai-codex", true]]),
   }));
-  // hive 하나가 ISANA(DeepSeek)와 MITSU(GLM)를 모두 돌리므로 둘 다 미연결로 표시된다. 카드 번호는 얼굴 자리(seed)다.
+  assert.match(html, /aria-describedby="character-roster-4-status"/);
   const mitsu = html.match(/<article[^>]*aria-labelledby="character-roster-2"[\s\S]*?<\/article>/)?.[0];
   assert.ok(mitsu, "MITSU 카드가 남아 있어야 한다");
   assert.match(mitsu, /is-unavailable/);
@@ -64,6 +64,15 @@ test("연결 해제로 사용량 행이 없어져도 미연결 캐릭터 상태�
   assert.match(html, /aria-describedby="character-roster-5-status"/);
   assert.doesNotMatch(html, /aria-describedby="character-roster-3-status"/);
   assert.equal(html.match(/is-unavailable/g)?.length, 3);
+});
+
+test("Hive가 연결돼 있어도 공식 DeepSeek가 끊기면 이사나만 미연결로 표시한다", () => {
+  const html = renderToStaticMarkup(createElement(CharacterRosterView, {
+    reports: [{ provider: "hive", credentialId: 8, disabled: false }],
+    providerConnections: new Map([["hive", true], ["deepseek", false]]),
+  }));
+  assert.match(html, /aria-describedby="character-roster-4-status"/);
+  assert.doesNotMatch(html, /aria-describedby="character-roster-2-status"/);
 });
 
 test("Codex 연결 상태는 같은 모델의 다른 계정을 따르지 않는다", () => {

@@ -90,6 +90,7 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
     { provider: "openai-codex", id: "gpt-6.1-sol" },
     { provider: "anthropic", id: "claude-opus-5-5" },
     { provider: "hive", id: "deepseek-ai/deepseek-v4.1-flash-1017" },
+    { provider: "deepseek", id: "deepseek-flash" },
     { provider: "hive", id: "zai-org/glm-5.3-flash" },
     { provider: "openai-codex", id: "gpt-6.3-astra" },
   ];
@@ -163,7 +164,7 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
     },
     modelRegistry: {
       authStorage,
-      hasProvider: (provider: string) => provider === "hive",
+      hasProvider: (provider: string) => provider === "hive" || provider === "deepseek",
       async refreshDiscoverableProviders(providers: Iterable<string>) {
         calls.push(`discover:${[...providers].join(",")}`);
         if (options.discoveryError) throw new Error(options.discoveryError);
@@ -1074,7 +1075,7 @@ describe("character voice identity", () => {
     expect(await voiceOf()).toBe("MITSU(미츠)");
     // 선택 기록이 없는 새 세션에서도 모델만으로 같은 캐릭터가 나온다.
     await harness.emit("input", { type: "input", text: "이사나로 교체해", source: "rpc" });
-    expect(harness.ctx.model).toEqual({ provider: "hive", id: "deepseek-ai/deepseek-v4.1-flash-1017" });
+    expect(harness.ctx.model).toEqual({ provider: "deepseek", id: "deepseek-flash" });
     expect(await voiceOf()).toBe("ISANA(이사나)");
     harness.selectModel("hive/zai-org/glm-5.3-flash");
     await harness.emit("session_switch", { type: "session_switch", reason: "new", previousSessionFile: "old.jsonl" });
@@ -1114,14 +1115,14 @@ describe("character voice identity", () => {
   });
 
   test("ISANA summon recovers its discovery model without a helper role assignment", async () => {
-    const harness = createRuntimeHarness({ recoverableSelector: "hive/deepseek-ai/deepseek-v4.1-flash-1017" });
+    const harness = createRuntimeHarness({ recoverableSelector: "deepseek/deepseek-flash" });
     await harness.emit("before_agent_start", {
       type: "before_agent_start",
       prompt: buildCharacterSummonBrief("인사한다.", "ISANA(이사나)"),
       systemPrompt: ["base"],
     });
-    expect(harness.ctx.model).toEqual({ provider: "hive", id: "deepseek-ai/deepseek-v4.1-flash-1017" });
-    expect(harness.calls.filter((call) => call.startsWith("discover:"))).toEqual(["discover:hive"]);
+    expect(harness.ctx.model).toEqual({ provider: "deepseek", id: "deepseek-flash" });
+    expect(harness.calls.filter((call) => call.startsWith("discover:"))).toEqual(["discover:deepseek"]);
     const result = await harness.emit("before_provider_request", {
       type: "before_provider_request",
       payload: { messages: [], instructions: "base" },
@@ -1132,7 +1133,7 @@ describe("character voice identity", () => {
 
   test("failed ISANA discovery preserves the previous model and does not switch providers", async () => {
     const harness = createRuntimeHarness({
-      recoverableSelector: "hive/deepseek-ai/deepseek-v4.1-flash-1017",
+      recoverableSelector: "deepseek/deepseek-flash",
       discoveryError: "discovery unavailable",
     });
     const result = await harness.emit("input", {
@@ -1141,7 +1142,7 @@ describe("character voice identity", () => {
       source: "rpc",
     });
     expect(harness.ctx.model).toEqual({ provider: "openai-codex", id: "gpt-6.1-sol" });
-    expect(harness.calls).toEqual(["discover:hive"]);
+    expect(harness.calls).toEqual(["discover:deepseek"]);
     expect(JSON.stringify(result)).toContain("discovery unavailable");
   });
 
