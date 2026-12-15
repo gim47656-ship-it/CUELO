@@ -24,10 +24,22 @@ import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
 import { assertUpdateTurnAdmission } from "./commands";
 import { pinProviderAccount } from "./model-account";
-import { restoreRpcSessionTools, withExtensionTools, restoreThinkingCeiling } from "./tools";
+import { TOOL_SELECTION_ENTRY_TYPE, restoreRpcSessionTools, withExtensionTools, restoreThinkingCeiling } from "./tools";
+import { PRESET_FULL } from "../tool-presets";
 import { labSignatureOf, AgentSessionWrapper } from "./wrapper";
 import { getListenerHandovers, getRegistry, getLocks, getClosingSessionIds, trackStartingSession, getRemovingWorktrees, NEW_SESSION_REQUEST_TTL_MS, getNewSessionRequests } from "./registry";
 import type { NewSessionRequestEntry } from "./registry";
+
+const STARTUP_PRESET = "cuelo-startup-preset";
+
+// Only the coding preset is durable. Plugins and MCP tools come from the current registry.
+function resumedPreset(manager: SessionManager): string[] | undefined {
+  const entry = manager.getEntriesView().findLast((item) => item.type === "custom" &&
+    (item.customType === STARTUP_PRESET || item.customType === TOOL_SELECTION_ENTRY_TYPE));
+  if (entry?.type !== "custom" || entry.customType !== STARTUP_PRESET || manager.getCueloToolSelection()) return;
+  if (!Array.isArray(entry.data) || !entry.data.every((name) => PRESET_FULL.includes(name))) return;
+  return entry.data;
+}
 
 export interface RpcSessionStartOptions {
   /** A late reply must never mint a replacement transcript at a stale path. */
@@ -58,7 +70,7 @@ export async function startRpcSession(
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   const { initialModel, thinkingLevel, accountOauthPosition } = options;
-  const toolNames = sessionFile ? undefined : options.toolNames;
+  const initialTools = sessionFile ? undefined : options.toolNames;
   const restrictTools = options.restrictTools === undefined ? undefined : [...new Set(options.restrictTools)];
   if (restrictTools?.some((name) => !(BUILTIN_TOOL_NAMES as readonly string[]).includes(name))) {
     throw new Error("restrictTools accepts builtin tool names only");
@@ -117,6 +129,7 @@ export async function startRpcSession(
         throw new Error("Worktree is being removed");
       }
       const runtime = await getOmpRuntime();
+      const toolNames = sessionFile ? resumedPreset(sessionManager) : initialTools;
       const settings = await getSettingsForCwd(sessionCwd);
 
       // Determine which tools to pass based on requested toolNames.
@@ -242,14 +255,29 @@ export async function startRpcSession(
 
       const session = inner as unknown as AgentSessionLike;
       restoreThinkingCeiling(session);
-      const stopResumeToolReplay = await restoreRpcSessionTools(inner, toolNames, restrictTools);
+      const stopResumeToolReplay = await restoreRpcSessionTools(inner, initialTools, restrictTools);
       inner.agent.streamFn = withOpusBuildBudget(inner.agent.streamFn);
 
       // If specific tool names were requested (non-empty), set the active tools to the
       // requested builtin coding tools PLUS all extension/package tools, so installed
       // extensions stay usable in CUELO just like in the `omp` CLI.
-      if (restrictTools === undefined && toolNames && toolNames.length > 0) {
-        await session.setActiveToolsByName(withExtensionTools(session, toolNames));
+      if (toolNames && !stopResumeToolReplay && (sessionFile || restrictTools === undefined)) {
+        if (toolNames.length > 0 || restrictTools !== undefined) {
+          let active = withExtensionTools(session, toolNames);
+          if (sessionFile) {
+            const enabled = new Set(inner.getEnabledToolNames());
+            const mode = sessionManager.getEntriesView().findLast((entry) => entry.type === "mode_change");
+            active = active.filter((name) => {
+              if (restrictTools !== undefined) return restrictTools.includes(name) && enabled.has(name);
+              if (name === "goal" && (mode?.mode === "none" || mode?.mode === "goal_paused")) return false;
+              return enabled.has(name) || (inner.hasBuiltInTool(name) && (name === "find" || name === "grep" || name === "goal"));
+            });
+          }
+          await session.setActiveToolsByName(active);
+        }
+        if (!sessionFile && toolNames.every((name) => PRESET_FULL.includes(name))) {
+          sessionManager.appendCustomEntry(STARTUP_PRESET, [...toolNames]);
+        }
       }
 
       const wrapper = new AgentSessionWrapper(session, eventBus, stopResumeToolReplay, restrictTools, agentDir);

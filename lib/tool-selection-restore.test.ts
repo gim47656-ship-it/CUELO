@@ -197,6 +197,47 @@ test.each(models)("cold resume preserves %s explicit tool selection", async (api
     expect(await activeSchemas()).toContain(fresh.name);
 
     await stop(session);
+    const presetSettings = Settings.isolated({
+      "tools.commands": true, "tools.commandDocs": "catalog", "find.enabled": "on",
+      "mcp.selection": "per-request", "mcp.shared": false, "lsp.shared": false,
+      "memory.backend": "off", "skills.enabled": false, "includeWorkspaceTree": false,
+      "providers.cacheWarming": "off", "providers.openaiWebsockets": "off",
+    });
+    globalThis.__ompRuntimePromise = Promise.resolve({ agentDir, settings: presetSettings, authStorage, modelRegistry });
+    for (const preset of [["read", "bash", "edit", "write"], ["read", "bash", "edit", "write", "grep", "glob"], []]) {
+      const fresh = await startNewRpcSession(undefined, cwd, { initialModel: { provider, modelId }, toolNames: preset });
+      session = fresh.session;
+      await session.waitUntilReady();
+      const before = await sdk().agent.buildSideRequestContext([]);
+      const mounts = sdk().getMountedToolCommandNames();
+      if (preset.length) expect(modelTools()).toContain("find");
+      else expect(modelTools()).toEqual([]);
+      const file = session.sessionFile!;
+      // The SDK does not write a message-free session on flush alone.
+      await sdk().sessionManager.ensureOnDisk();
+      await stop(session);
+      const reopened = await startRpcSession(fresh.realSessionId, file, undefined, { requireExistingSession: true });
+      expect(reopened.realSessionId).toBe(fresh.realSessionId);
+      session = reopened.session;
+      await session.waitUntilReady();
+      const after = await sdk().agent.buildSideRequestContext([]);
+      expect(after.tools).toEqual(before.tools);
+      expect(sdk().getMountedToolCommandNames()).toEqual(mounts);
+      if (!preset.length) expect(session.inner.agent.state?.systemPrompt).toEqual([]);
+      if (preset.length === 4) {
+        await session.send({ type: "set_tools", toolNames: ["read"] });
+        await stop(session);
+        ({ session } = await startRpcSession(fresh.realSessionId, file, undefined));
+        expect(await toolNames(session)).not.toContain("bash");
+      }
+      if (!preset.length) {
+        await stop(session);
+        ({ session } = await startRpcSession(fresh.realSessionId, file, undefined, { restrictTools: ["read"] }));
+        expect(await toolNames(session)).toEqual([]);
+      }
+      await stop(session);
+    }
+    globalThis.__ompRuntimePromise = Promise.resolve({ agentDir, settings, authStorage, modelRegistry });
     const restrictTools = ["read", "bash"];
     const draft = await startNewRpcSession(undefined, cwd, { initialModel: { provider, modelId }, restrictTools });
     session = draft.session;
