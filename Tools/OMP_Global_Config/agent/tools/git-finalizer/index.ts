@@ -213,7 +213,7 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
   label: "Git Finalize",
   loadMode: "essential",
   description:
-    "For final publication of a verified CUELO wt/ session to main, set publishTarget:'main' to synchronously run git_integrate with configured checks after the session push. Omit for checkpoints, holds, nightly, or separate integration with custom checks. " +
+    "For final publication of a verified CUELO wt/ session to main, set publishTarget:'main' to synchronously run git_integrate with configured checks after the session push. For ordinary commit/push without integration, omit publishTarget or pass the empty string (''). Whitespace is invalid. " +
     "Returns a background job id after gates; checks can be cancelled before the commit/push transaction. Its result arrives later. Without background-job support the final result is returned synchronously. An overlapping finalize/integrate for this checkout in this process is refused with the running job id; transactions on the same upstream ref still share the repository lock. " +
     "Main-only commit/push. Before calling: give exact cwd-relative files in one repo (no globs/directories) and message; crossReviewHighRisk uses paths from files. Resolve cross_review for gated code and slop_check for gated visible files at current content. Fix known .finalize-checks.json failures; matching checks run after review/slop before publication." +
     " crossReviewWaiver, slopGateWaiver and finalizeChecksWaiver pass with their stated reason, recorded in the ledger; there is no confirmation dialog. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
@@ -237,7 +237,9 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
 async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, ctx, signal]: Parameters<CustomTool<any, any>["execute"]>) {
     signal?.throwIfAborted();
     const publish = params.publishTarget === "main";
-    if (params.publishTarget !== undefined && !publish) throw new PublicationRefusal("repository", "publishTarget must be main or omitted.");
+    if (params.publishTarget !== undefined && params.publishTarget !== "" && !publish) {
+      throw new PublicationRefusal("repository", "publishTarget must be 'main', the empty string, or omitted.");
+    }
     if (publish && (params.crossReviewWaiver?.trim() || params.slopGateWaiver?.trim() || params.finalizeChecksWaiver?.trim())) {
       throw new PublicationRefusal("repository", "Automatic main publication does not accept waivers. Use separate finalize and integrate steps.");
     }

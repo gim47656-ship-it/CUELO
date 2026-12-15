@@ -44,8 +44,27 @@ test("mandatory check failure preserves the session push but not on main", async
   expect(remoteRef(f)).toBe(main);
 }, TIMEOUT);
 
+test("empty publication target pushes only the session branch", async () => {
+  const f = await fixture();
+  const main = remoteRef(f);
+  expect(await publish(f, "")).toMatchObject({ ok: true });
+  expect(remoteRef(f, "refs/heads/wt/x")).toBe(git(f.tree, ["rev-parse", "HEAD"]));
+  expect(remoteRef(f, "refs/heads/wt/x")).not.toBe(main);
+  expect(remoteRef(f)).toBe(main);
+}, TIMEOUT);
+
+test("explicit main refuses a non-session branch before commit", async () => {
+  const f = await fixture();
+  const main = remoteRef(f);
+  expect(await publish({ ...f, tree: f.work }, "main")).toMatchObject({ ok: false, refused: { by: "repository" } });
+  expect(git(f.work, ["rev-parse", "HEAD"])).toBe(main);
+  expect(remoteRef(f)).toBe(main);
+}, TIMEOUT);
+
 test("unexpected publication target stops before commit", async () => {
   const f = await fixture();
-  expect(await publish(f, "release")).toMatchObject({ ok: false, refused: { by: "repository" } });
+  for (const target of ["release", " ", " main", "main "]) {
+    expect(await publish(f, target)).toMatchObject({ ok: false, refused: { by: "repository" } });
+  }
   expect(git(f.tree, ["rev-parse", "HEAD"])).toBe(remoteRef(f));
 }, TIMEOUT);
