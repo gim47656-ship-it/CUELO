@@ -51,14 +51,19 @@ const CAPTURE_PREFIX = "Automated capture turn — not a user reply; user has no
 function hasCapturePrompt(content: unknown): boolean {
   if (typeof content === "string") return content.startsWith(CAPTURE_PREFIX);
   return Array.isArray(content) && content.some((block: unknown) =>
-    block !== null && typeof block === "object" && "type" in block && block.type === "text"
+    block !== null && typeof block === "object" && "type" in block && (block.type === "text" || block.type === "input_text")
     && "text" in block && typeof block.text === "string" && block.text.startsWith(CAPTURE_PREFIX));
 }
 
 function isAutoLearnCapture(payload: unknown, ctx: ExtensionContext): boolean {
-  if (!payload || typeof payload !== "object" || !("messages" in payload) || !Array.isArray(payload.messages)) return false;
-  if (!payload.messages.some((message: unknown) =>
-    message !== null && typeof message === "object" && "role" in message && (message.role === "user" || message.role === "system")
+  if (!payload || typeof payload !== "object") return false;
+  // Responses carries the detached nudge as developer input, also on capture tool follow-ups.
+  const input = "input" in payload ? payload.input : undefined;
+  const responses = Array.isArray(input);
+  const messages = responses ? input : "messages" in payload ? payload.messages : undefined;
+  if (!Array.isArray(messages) || !messages.findLast((message: unknown) =>
+    message !== null && typeof message === "object" && "role" in message
+    && (responses ? message.role === "developer" : message.role === "user" || message.role === "system")
     && "content" in message && hasCapturePrompt(message.content))) return false;
   // A real user can quote the template, and older sessions can persist it. Only a detached, unpersisted nudge identifies a capture.
   return !ctx.sessionManager.getBranch().some((entry) =>

@@ -257,6 +257,24 @@ describe("prompt prefix ledger", () => {
     expect(found!.cur).toContain("재시작 뒤 달라짐");
   });
 
+  test("Codex capture and its follow-up leave the main restart snapshot intact", () => {
+    const h = harness();
+    const question = { role: "user", content: big("primary") };
+    const nudge = { role: "developer", content: [{ type: "input_text",
+      text: "Automated capture turn — not a user reply; user has not responded to your previous turn." }] };
+    h.send(codex([question]));
+    const capture = codex([question, nudge]);
+    capture.tools.push({ type: "function", name: "manage_skill" });
+    h.send(capture);
+    h.send({ ...capture, input: [...capture.input, { type: "function_call_output", output: "saved" }] });
+    h.shutdown();
+    const resumed = harness([...h.branch]);
+    resumed.send(codex([question]));
+    expect(resumed.breaks()).toEqual([]);
+    resumed.send(codex([{ ...question, content: big("edited") }, { ...nudge, role: "user" }]));
+    expect(resumed.breaks()).toEqual([expect.objectContaining({ kind: "rewrite", index: 1 })]);
+  });
+
   test("Codex detects edits in reused message objects and snapshots the changed history", () => {
     const h = harness();
     const message = { role: "user", content: big("before") };
