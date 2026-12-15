@@ -357,6 +357,21 @@ const t = setInterval(() => { if (!fs.existsSync(p.join(dir, 'held'))) return; c
   expect(await readFile(join(f.scratch, "held-runs"), "utf8")).toBe("x");
 });
 
+test("only the isolated core retry receives the earlier failed filename", async () => {
+  const f = await fixture();
+  const script = `const fs = require('node:fs');
+    fs.appendFileSync(process.argv[1], (process.env.CUELO_CI_CORE_FIRST || 'initial') + '\\n');
+    console.error('=== harness-core: failed (249.7s): Failed: core-account-order-test.ts (exit 1) ===');
+    process.exit(1);`;
+  const seen = join(f.scratch, "attempts");
+  await f.config([
+    { name: "harness-core", paths: ["src/"], command: bun(script, seen) },
+    { name: "other", paths: ["src/"], command: bun("process.exit(0)", f.scratch) },
+  ]);
+  await expect(f.run({ concurrency: 2 })).rejects.toThrow(/harness-core exited 1/);
+  expect(await readFile(seen, "utf8")).toBe("initial\ncore-account-order-test.ts\n");
+});
+
 test("a check that fails beside others passes when it runs once more alone; the others run once", async () => {
   const f = await fixture();
   // Fails the first time only, like a timing test on a loaded PC; the second, solo run passes.

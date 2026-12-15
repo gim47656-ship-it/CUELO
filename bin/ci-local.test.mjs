@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  appTestFlags, harnessWidth, runApp, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -19,6 +19,23 @@ function fixture(t) {
 test("suite selection preserves order and runs each suite at most once", () => {
   assert.deepEqual(parseSuites(["app", "harness-core", "app", "harness-extensions"]),
     ["app", "harness-core", "harness-extensions"]);
+});
+
+test("a persistent core failure stops its retry, but a recovered or unknown hint cannot skip tests", async (t) => {
+  const log = join(fixture(t), "failure.log");
+  writeFileSync(log, "fixture failure\n");
+  for (const [first, fails] of [["b.ts", true], ["b.ts", false], ["../other.ts", false], [undefined, false]]) {
+    const queue = ["a.ts", "b.ts", "c.ts"].map(name => ({ name, log }));
+    const seen = [];
+    const result = runCoreQueue(queue, 2, new AbortController().signal, first, async test => {
+      seen.push(test.name);
+      if (fails && test.name === first) test.failure = "exit 1";
+    });
+    if (fails) await assert.rejects(result, /Failed: b\.ts \(exit 1\)/);
+    else await result;
+    if (first === "b.ts") assert.equal(seen[0], first);
+    assert.deepEqual(seen.sort(), fails ? ["b.ts"] : ["a.ts", "b.ts", "c.ts"]);
+  }
 });
 
 test("shards cover every core test file exactly once and reject malformed specs", () => {

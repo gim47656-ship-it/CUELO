@@ -364,6 +364,27 @@ export async function withPrivateCache(env, body, parent = tmpdir()) {
   }
 }
 
+export async function runCoreQueue(queue, parallel, signal, first, execute) {
+  const priority = first && queue.find(test => test.name === first);
+  if (priority) {
+    signal.throwIfAborted();
+    await execute(priority);
+    signal.throwIfAborted();
+    if (priority.failure) {
+      process.stdout.write(readFileSync(priority.log, "utf8"));
+      throw new Error(`Failed: ${priority.name} (${priority.failure})`);
+    }
+  }
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, async () => {
+    while (!signal.aborted && next < queue.length) {
+      const test = queue[next++];
+      if (test !== priority) await execute(test);
+    }
+  }));
+  signal.throwIfAborted();
+}
+
 async function runCore(env, signal, shard) {
   const all = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
   // apply-core-patch-cli-test.ts runs these parts together; here each part is its own file so the width limit and shards apply.
@@ -380,18 +401,15 @@ async function runCore(env, signal, shard) {
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
   // The long CLI parts are last in report order; start them first, then run the sorted core files.
   const startOrder = [...runs.filter((test) => cliParts.includes(test.file)), ...runs.filter((test) => !cliParts.includes(test.file))];
-  let next = 0;
   try {
     console.log(`Running ${runs.length} core test files (bun run, up to ${parallel} at once)`);
-    await Promise.all(Array.from({ length: Math.min(parallel, runs.length) }, async () => {
-      while (!signal.aborted && next < runs.length) {
-        const test = startOrder[next++];
-        const started = performance.now();
-        test.failure = await withTestScratch(env, test.name, (testEnv) => coreTest(test.file, test.log, testEnv, signal));
-        test.seconds = ((performance.now() - started) / 1000).toFixed(1);
-      }
-    }));
-    signal.throwIfAborted();
+    const first = !shard && env.GITHUB_ACTIONS !== "true" && process.env.OMP_FINALIZE_RUN_ID
+      ? process.env.CUELO_CI_CORE_FIRST : undefined;
+    await runCoreQueue(startOrder, parallel, signal, first, async test => {
+      const started = performance.now();
+      test.failure = await withTestScratch(env, test.name, (testEnv) => coreTest(test.file, test.log, testEnv, signal));
+      test.seconds = ((performance.now() - started) / 1000).toFixed(1);
+    });
     const failed = [];
     let ptyPassed = false;
     for (const test of runs) {

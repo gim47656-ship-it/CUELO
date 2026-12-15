@@ -906,7 +906,10 @@ async function runSelectedChecks(
     let failure: CommandFailure | undefined;
     let tail = "";
     try {
-      failure = await runCommand(planned.check, cwd, env, handle.fd, signal)
+      // An ordering hint only: a successful retry must still pass the whole suite.
+      const first = attempt === "-alone" && planned.check.name === "harness-core" && "tail" in planned
+        ? /^=== harness-core: failed .*?: Failed: ([\w.-]+\.ts) \(/m.exec(String(planned.tail))?.[1] : undefined;
+      failure = await runCommand(planned.check, cwd, first ? { ...env, CUELO_CI_CORE_FIRST: first } : env, handle.fd, signal)
         .catch((error: Error) => ({ reason: `could not start: ${error.message}`, refused: false }));
       if (failure) {
         const size = (await handle.stat()).size;
