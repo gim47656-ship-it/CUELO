@@ -7,7 +7,7 @@ description: Before cross_review.
 ## 역할과 무엇이 통과를 막는가 (2026-12-07)
 
 교차검수는 독립적인 게시 차단 검증이다. 일반 결함 탐색은 여기서 하지 않는다.
-- Sol 6.2: 코드 체인마다 1회차 review 직전에 아래 「1차 검토」 자문을 한 번 한다. 계산, 조건문, 예외 처리, 상태 처리, 데이터 누락의 결함 후보만 받고 설계 취향이나 추측은 제외한다. 추가 호출이나 재시도는 없다.
+- 일반 작업은 변경 경로를 실행해 확인한다. 게시 게이트나 명시된 검토 요구가 없으면 여기서 끝낸다. 게이트 대상도 `highRisk:true`가 아니면 Sol 자문 없이 독립 검토로 바로 간다. 인증·권한, 데이터 손실, 게시·배포 등 실질적 고위험은 기존 사전점검과 검토를 유지한다.
 - Neon: 교차검수에 참여하지 않는다(2026-12-07 사용자 결정 「교차검수모델을 아스트라 / 오퍼스로 하긴해아할듯」). 신규 설계나 구조 변경 작업은 maker 발주 때 이미 도는 발주 전 플래너가 과설계 후보(`Simplify`)를 같은 답에 낸다(`rule://task-guard`). 따로 부르는 상시 단계는 없고 일반 결함은 다시 보지 않는다.
 - Main: 사용자 원문에서 필수 수용 조건, 유지할 기존 동작, 검수 제외 범위를 정해 `acceptance`에 적는다. 업무별 핵심 불변식(PLC 주소·신호 순서, 측정 단위·환산, 판정 기준, 저장 형식 등)은 프로젝트 AGENTS.md와 실제 코드에서 가져온다. Sol·Neon 후보는 사용자 요구와 실행 근거로 확인된 것만 고친다. 이미 검증한 내용은 다시 검수하지 않으며 최종 resolve를 책임진다.
 - 교차검수 reviewer(OpenAI 자리 Astra, Anthropic 자리 Fable): 아래 셋만 blocker/major로 낸다. 각 지적은 `basis`, 실패 조건(`trigger`), 이번 변경이 그렇게 만드는 이유(`why`, 바뀐 코드 인용), 사용자나 호출자 영향(`impact`), 검토 파일의 `file`과 `line`을 갖는다.
@@ -84,7 +84,7 @@ description: Before cross_review.
 
 ## 1차 검토 (2026-12-15, Sol 6.2)
 
-- 코드 체인의 첫 review 직전, 같은 diff를 한 번 보인다. 커밋된 변경뿐이거나 질문과 diff 합계가 128KiB를 넘으면 건너뛴다. 새 파일이나 이동처럼 빠진 변경은 이전 내용과 비교해 포함한다.
+- `highRisk:true`인 코드 체인의 첫 review 직전에만 같은 diff를 한 번 보인다. 커밋된 변경뿐이거나 질문과 diff 합계가 128KiB를 넘으면 건너뛴다. 새 파일이나 이동처럼 빠진 변경은 이전 내용과 비교해 포함한다.
 - `set -o pipefail; diff=$(git diff HEAD -- <files> | iconv -f UTF-8 -t UTF-8) && test -n "$diff" && consult --model openai-codex/gpt-6.2-sol --question "First-pass review of this diff: report only real defects in calculations, conditions, exception handling, state handling or dropped data that make the changed code give a wrong result, crash or lose data. For each give file:line, the concrete input or state that triggers it, and the changed code. Report only what the diff itself shows: leave out anything that needs assumptions the diff does not support, and leave out design, refactoring, extensibility and speculative risk. Say NONE if nothing." --context "$diff"`
 - `-f`는 실제 원본 인코딩으로 지정한다. 인코딩이 섞이면 파일별로 변환하고 모두 성공한 뒤 합친다. diff 생성·변환 실패, 빈 입력, 일부만 읽은 결과로는 호출하지 않는다. `--context` 안에 변환 명령을 직접 넣거나 오류를 무시하지 않는다. 입력을 복구할 수 없으면 미검토로 보고한다.
 - 답은 결함 후보다. Main이 실행이나 시험으로 확인한 결함만 고친 뒤 review를 부르고, 확인되지 않는 지적은 버린다. 이 단계는 review·resolve·게이트를 대신하지 않고 두 번 돌리지 않는다.

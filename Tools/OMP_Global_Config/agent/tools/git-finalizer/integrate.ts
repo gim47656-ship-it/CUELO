@@ -849,11 +849,16 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
   }
 }
 
-async function start(repo: Repo, params: { target?: string; checks?: string[] }, configured: ConfiguredChecksOptions) {
+type SessionPush = { root: string; branch: string; remote: string; head: string };
+
+async function start(repo: Repo, params: { target?: string; checks?: string[] }, configured: ConfiguredChecksOptions, session?: SessionPush) {
   if (await rebaseInProgress(repo)) throw new IntegrateRefusal("preflight", "a rebase is already in progress in this worktree; call git_integrate with action continue or abort.", "repository");
   const branchStatus = await git(repo, ["symbolic-ref", "--short", "-q", "HEAD"]);
   if (branchStatus.code !== 0 && branchStatus.code !== 1) throw new IntegrateFailure("preflight", branchStatus.stderr.trim() || `git symbolic-ref exited ${branchStatus.code}`);
   let branch = branchStatus.stdout.trim();
+  if (session && (!samePath(repo.root, session.root) || branch !== session.branch)) {
+    throw new IntegrateRefusal("preflight", "Worktree or branch changed after session push.", "repository");
+  }
   let attached = false;
   if (!branch) {
     // 앞선 git_integrate가 로컬 세션 브랜치를 지운 worktree다. 새 커밋이 있으면 같은 이름으로 다시 붙이고, 없으면 올릴 것이 없다.
@@ -879,7 +884,14 @@ async function start(repo: Repo, params: { target?: string; checks?: string[] },
     const remote = await resolveRemote(repo, branch);
     const origHead = await gitOk(repo, "preflight", ["rev-parse", "HEAD"]);
     const upstreamRef = `refs/heads/${target}`;
+    if (session && (remote !== session.remote || origHead !== session.head)) {
+      throw new IntegrateRefusal("preflight", "Session remote or HEAD changed after push.", "repository");
+    }
     const tip = await withLock(repo, remote, upstreamRef, (locked) => fetchTarget(locked, { remote, target }));
+    if (session && (await gitOk(repo, "preflight", ["symbolic-ref", "HEAD"]) !== `refs/heads/${session.branch}` ||
+      await gitOk(repo, "preflight", ["rev-parse", "HEAD"]) !== session.head)) {
+      throw new IntegrateRefusal("preflight", "Session branch or HEAD changed during fetch.", "repository");
+    }
     const state: State = {
       version: 1, branch, origHead, remote, target, oldBase: tip, onto: tip, previousTarget: tip, checks, moves: 0, pending: [], stagedAtStop: {},
     };
@@ -999,7 +1011,7 @@ async function abort(repo: Repo) {
   };
 }
 
-export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
+export const integrateTool = (pi: ToolApi, session?: SessionPush): CustomTool<any, any> => ({
   name: "git_integrate",
   label: "Git Integrate",
   description:
@@ -1025,7 +1037,7 @@ export const integrateTool = (pi: ToolApi): CustomTool<any, any> => ({
       const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
         sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
         forTarget: () => acceptWaiver(signal), startJob: (pi as ToolApi & { startBackgroundJob?: StartVmJob }).startBackgroundJob };
-      return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured));
+      return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured, session));
     } catch (error) {
       if (signal?.aborted && error instanceof PublicationRefusal) signal.throwIfAborted();
       return publicationRefusalResult(error);

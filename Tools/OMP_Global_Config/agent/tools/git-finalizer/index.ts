@@ -213,12 +213,14 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
   label: "Git Finalize",
   loadMode: "essential",
   description:
+    "For final publication of a verified CUELO wt/ session to main, set publishTarget:'main' to synchronously run git_integrate with configured checks after the session push. Omit for checkpoints, holds, nightly, or separate integration with custom checks. " +
     "Returns a background job id after gates; checks can be cancelled before the commit/push transaction. Its result arrives later. Without background-job support the final result is returned synchronously. An overlapping finalize/integrate for this checkout in this process is refused with the running job id; transactions on the same upstream ref still share the repository lock. " +
     "Main-only commit/push. Before calling: give exact cwd-relative files in one repo (no globs/directories) and message; crossReviewHighRisk uses paths from files. Resolve cross_review for gated code and slop_check for gated visible files at current content. Fix known .finalize-checks.json failures; matching checks run after review/slop before publication." +
     " crossReviewWaiver, slopGateWaiver and finalizeChecksWaiver pass with their stated reason, recorded in the ledger; there is no confirmation dialog. outsideCwdReason: user's explicit instruction for files outside session cwd, except in its own linked worktree or for direct children of the cwd repo root. Result lists leftover files under the committed folder (advisory). Behind-only copies fast-forward/merge before gates; divergence/conflict stops. Never bypass locks/ancestry.",
   parameters: pi.zod.object({
     files: pi.zod.array(pi.zod.string()),
     message: pi.zod.string(),
+    publishTarget: pi.zod.string().optional(),
     crossReviewHighRisk: pi.zod.array(pi.zod.string()).optional(),
     crossReviewWaiver: pi.zod.string().optional(),
     slopGateWaiver: pi.zod.string().optional(),
@@ -234,6 +236,11 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
 
 async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, ctx, signal]: Parameters<CustomTool<any, any>["execute"]>) {
     signal?.throwIfAborted();
+    const publish = params.publishTarget === "main";
+    if (params.publishTarget !== undefined && !publish) throw new PublicationRefusal("repository", "publishTarget must be main or omitted.");
+    if (publish && (params.crossReviewWaiver?.trim() || params.slopGateWaiver?.trim() || params.finalizeChecksWaiver?.trim())) {
+      throw new PublicationRefusal("repository", "Automatic main publication does not accept waivers. Use separate finalize and integrate steps.");
+    }
     const requested: string[] = params.files.map((value: string) => value.trim()).filter(Boolean);
     const message = params.message.trim();
     if (requested.length === 0) {
@@ -386,8 +393,8 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const { requestPath, request, windows, shell, args, options } = prepared;
       let finalizeChecks: FinalizeChecksResult | undefined;
       const run = spawnExec(signal);
-      // Interactive waiver decisions must stay in the invocation that requested them.
-      const startJob = params.finalizeChecksWaiver?.trim() ? undefined : (pi as ToolApi & { startBackgroundJob?: StartBackgroundJob }).startBackgroundJob;
+      // Rebase must stay in the exclusive invocation, not race subsequent edits in a background job.
+      const startJob = publish || params.finalizeChecksWaiver?.trim() ? undefined : (pi as ToolApi & { startBackgroundJob?: StartBackgroundJob }).startBackgroundJob;
       let pathPreflight: { root: string; paths: string[]; target?: FinalizerResult["target"] } | undefined;
       // Pinned: the deferral decision below and the commit transaction must see the same branch and upstream.
       const verifyPaths = async () => pathPreflight ??= await prepared.checkPaths(true);
@@ -397,6 +404,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const { root, paths } = "failure" in targets
         ? await verifyPaths()
         : { root: targets.root, paths: targets.targets.map((target) => target.path) };
+      if (publish) refuseRunningFinalize(root);
       const git = (await selectGitExecutor(root)).command;
       const authorize = async () => {
         const authoritative = await verifyPaths();
@@ -411,6 +419,10 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const finish = async (tailSignal: AbortSignal | undefined, update: typeof onUpdate, protect?: ProtectPublication) => {
       const { target } = await verifyPaths();
       const deferred = !target?.unborn && checksDeferredToIntegrate(target);
+      if (publish && (!deferred || !target || target.branch.startsWith("wt/nightly-") || target.remote !== "origin" ||
+        pathKey(resolve(root)) !== pathKey(resolve(pi.cwd)))) {
+        throw new PublicationRefusal("repository", "publishTarget requires the session root and its own non-nightly origin/wt/ branch.");
+      }
       try {
         if (deferred) {
           if (!startJob) await authorize(); // Gate blobs still bind the committed bytes.
@@ -457,6 +469,27 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
           throw new PublicationRefusal(parsed.refusedBy, text, parsed.stage);
         }
         throw new Error(text);
+      }
+      if (publish && target) {
+        const note = [
+          `Session pushed to ${target.remote} ${target.upstreamRef} at ${parsed.commitSha}.`,
+          upstreamNote, handoffNote, reviewSizeNote,
+          parsed.leftoverTotal ? `Not committed (${parsed.leftoverTotal}): ${parsed.leftoverFiles?.join(", ")}` : "",
+        ].filter(Boolean).join("\n");
+        if (!parsed.commitSha || parsed.remote !== target.remote || parsed.upstreamRef !== target.upstreamRef) {
+          throw new Error("Session push returned an unexpected target or missing commit; main integration stopped.");
+        }
+        const integrate = integrateTool(pi, { root, branch: target.branch, remote: target.remote, head: parsed.commitSha });
+        try {
+          const result = await integrate.execute(_toolCallId, { checks: [] }, update, ctx, tailSignal);
+          return {
+            ...result,
+            content: [{ type: "text" as const, text: `${note}\nMain integration: ${result.content[0].text}` }],
+            details: { ...result.details, sessionCommitSha: parsed.commitSha },
+          };
+        } catch (error) {
+          throw new Error(`${note}\nMain integration: ${error instanceof Error ? error.message : error}`, { cause: error });
+        }
       }
       // 게시 뒤 Windows 대응 사본 반영(deploy-ops)에 붙여 넣을 명령: 손으로 40자 리비전을 옮기던 일을 덜어 준다(10-25~27 54회).
       // 대응 사본은 PC·저장소마다 달라 정본이 없으므로 대상만 자리표시로 두고, 짝이 있는지는 Main이 운영 문서로 정한다.
