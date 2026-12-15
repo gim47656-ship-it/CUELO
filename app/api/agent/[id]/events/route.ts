@@ -90,7 +90,10 @@ export async function GET(
           }
         }
         if (includeTiming) data = { ...data, serverEmittedAt: Date.now() };
-        const text = `data: ${JSON.stringify(data)}\n\n`;
+        // Native EventSource retries reuse the original URL even after newer snapshots.
+        const cursor = entriesOnly && data.type === "session_snapshot" && typeof data.entryId === "string"
+          ? `id: ${encodeURIComponent(data.entryId)}\n` : "";
+        const text = `${cursor}data: ${JSON.stringify(data)}\n\n`;
         controller.enqueue(encoder.encode(text));
       };
 
@@ -141,7 +144,11 @@ export async function GET(
       if (entriesOnly) {
         const manager = session.inner.sessionManager;
         const entryId = manager.getLeafId();
-        if (entryId) {
+        const lastEventId = req.headers.get("last-event-id");
+        const unchanged = lastEventId
+          ? entryId !== null && encodeURIComponent(entryId) === lastEventId
+          : entryId === searchParams.get("knownEntry");
+        if (entryId && !unchanged) {
           encode({
             type: "session_snapshot",
             sessionId: id,

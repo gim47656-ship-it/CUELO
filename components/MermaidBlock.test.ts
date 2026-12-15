@@ -55,7 +55,10 @@ function renderCode(props: ComponentProps<typeof CodeBlock>) {
   );
 }
 
-test("CodeBlock highlights code when not streaming", () => {
+test("CodeBlock keeps code readable before Prism loads and then highlights it", async () => {
+  assert.match(renderCode({ code: "const x = 1;", lang: "javascript" }), /const/);
+  const { default: prism } = await import("react-syntax-highlighter/dist/esm/prism-async");
+  await (prism as typeof prism & { preload(): Promise<void> }).preload();
   const html = renderCode({ code: "const x = 1;", lang: "javascript" });
 
   assert.match(html, /class="token/);

@@ -5,15 +5,20 @@
 import { expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 
-const CASES = ["left-during-start", "abort-then-cancel", "cancel-only"] as const;
+const CASES = ["left-during-start", "abort-then-cancel", "cancel-only", "same-entry", "changed-entry", "retry-entry"] as const;
 
 if (process.env.EVENTS_ROUTE_CASE) {
   const state = { subscribed: 0, unsubscribed: 0, onStart: () => {} };
+  const scenario = process.env.EVENTS_ROUTE_CASE;
+  let reads = 0;
   const session = {
     cwd: "/tmp",
     isAlive: () => true,
     getPendingExtensionUiIds: () => [],
-    inner: { sessionManager: { getLeafId: () => null } },
+    inner: { sessionManager: {
+      getLeafId: () => scenario.endsWith("-entry") ? "current" : null,
+      getEntries: () => { reads++; return []; },
+    } },
     onEvent: () => {
       state.subscribed++;
       return () => {
@@ -44,7 +49,11 @@ if (process.env.EVENTS_ROUTE_CASE) {
 
   const { GET } = await import("./route");
   const client = new AbortController();
-  const req = new Request("http://127.0.0.1/api/agent/s1/events?entries=1", { signal: client.signal });
+  const known = scenario === "changed-entry" ? "previous" : "current";
+  const req = new Request(`http://127.0.0.1/api/agent/s1/events?entries=1&knownEntry=${known}`, {
+    signal: client.signal,
+    headers: scenario === "retry-entry" ? { "Last-Event-ID": "newer" } : {},
+  });
   const ctx = { params: Promise.resolve({ id: "s1" }) };
 
   if (process.env.EVENTS_ROUTE_CASE === "left-during-start") {
@@ -56,6 +65,12 @@ if (process.env.EVENTS_ROUTE_CASE) {
     const res = await GET(req, ctx);
     const reader = res.body!.getReader();
     await reader.read();
+    if (scenario === "same-entry" && reads !== 0) throw new Error("Rebuilt identical transcript");
+    if (scenario === "changed-entry" || scenario === "retry-entry") {
+      if (reads !== 1) throw new Error("Missed changed transcript");
+      const frame = new TextDecoder().decode((await reader.read()).value);
+      if (!frame.includes("id: current\n") || !frame.includes("session_snapshot")) throw new Error(frame);
+    }
     if (process.env.EVENTS_ROUTE_CASE === "abort-then-cancel") client.abort();
     await reader.cancel();
     if (state.subscribed !== 1 || state.unsubscribed !== 1) throw new Error(`subscribed ${state.subscribed}, unsubscribed ${state.unsubscribed}`);

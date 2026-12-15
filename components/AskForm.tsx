@@ -511,7 +511,9 @@ export function AskForm({
           // Plain Enter stays inside the control: a form this long must not submit on a stray key.
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter") submit();
         }}
-        style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: 16 }}
+        style={request.background
+          ? { padding: 16 }
+          : { flex: "1 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: 16 }}
       >
         <div style={{ display: "grid", gap: 24, minWidth: 0 }}>
           {model.sections.map((section, sectionIndex) => {
@@ -557,7 +559,10 @@ export function AskForm({
         </div>
       </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "12px 16px" }}>
+      <div style={{
+        display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "12px 16px",
+        ...(request.background && { position: "sticky", bottom: 0, background: "var(--bg-panel)" }),
+      }}>
         {hasErrors && (
           <p role="alert" style={{ margin: 0, marginRight: "auto", color: "var(--danger)", fontSize: "var(--seed-font-size-t3-static)" }}>
             {t("chat.formInvalid")}
@@ -571,7 +576,7 @@ export function AskForm({
           aria-disabled={sending || undefined}
           onClick={submit}
           style={{
-            minHeight: 36,
+            minHeight: request.background ? 44 : 36,
             padding: "0 14px",
             borderRadius: "var(--radius-control)",
             background: sending ? "var(--seed-color-bg-disabled)" : "var(--seed-color-bg-neutral-inverted)",

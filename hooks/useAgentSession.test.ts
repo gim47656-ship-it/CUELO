@@ -977,6 +977,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
   await settle();
   assert.equal(hook.agentRunning, false);
   const suspended = sources.at(-1)!;
+  assert.equal(new URL(suspended.url, "http://localhost").searchParams.get("knownEntry"), `${SESSION}-2`);
   suspended.emit({ type: "connected" });
   window.dispatchEvent(new CustomEvent("cuelo:connection-restored", { detail: { runningSessionIds: [] } }));
   await settle();
@@ -1059,7 +1060,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
 
   // 2026-09-26 사용자 관측: 턴이 끝나고(스티커가 뜬 뒤) 서버가 이어서 시작한 run이 F5 전까지 안 보였다.
   // 주 스트림은 idle grace 뒤 닫히고, 선택된 화면에 남는 것은 entries 스트림뿐이다.
-  const entriesStream = (id: string) => sources.find((source) => source.url === `/api/agent/${id}/events?entries=1`);
+  const entriesStream = (id: string) => sources.find((source) => source.url.startsWith(`/api/agent/${id}/events?entries=1`));
   const openEntriesStream = (id: string) => {
     const stream = entriesStream(id);
     assert.ok(stream, "entries stream is open");

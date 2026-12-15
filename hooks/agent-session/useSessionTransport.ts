@@ -14,7 +14,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     setContextUsage, setSystemPrompt, isCompacting, setIsCompacting, setCompaction, compactionReasonRef,
     setAgentPhase, extensionDialogIdRef, deferredExtensionDialogRef, statusEventSeqRef, setExtensionStatuses,
     setExtensionWidgets, setQueuedMessages, setSubagents, eventSourceRef, eventSourceSessionIdRef,
-    eventConnectionAttemptRef, sessionSnapshotSourceRef, eventStreamGraceTimerRef,
+    eventConnectionAttemptRef, sessionSnapshotSourceRef, sessionSnapshotEntryIdRef, eventStreamGraceTimerRef,
     eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, messagesRef, entryIdsRef,
     agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, notifiedPromptRunIdRef,
     completionOutcomeRef, completionAssistantRef, completionBaselineRef, completionGenerationRef,
@@ -46,7 +46,9 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
 
   const connectSessionSnapshots = useCallback((sid: string) => {
     closeSessionSnapshots();
-    const source = new EventSource(`/api/agent/${encodeURIComponent(sid)}/events?entries=1`);
+    const params = new URLSearchParams({ entries: "1" });
+    if (sessionSnapshotEntryIdRef.current) params.set("knownEntry", sessionSnapshotEntryIdRef.current);
+    const source = new EventSource(`/api/agent/${encodeURIComponent(sid)}/events?${params}`);
     sessionSnapshotSourceRef.current = source;
     source.onmessage = (message) => {
       if (sessionSnapshotSourceRef.current !== source) return;
@@ -58,7 +60,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
         // EventSource reconnect와 다음 persisted snapshot이 복구를 맡는다.
       }
     };
-  }, [closeSessionSnapshots, handleAgentEventRef, serverRunStartRef, sessionSnapshotSourceRef]);
+  }, [closeSessionSnapshots, handleAgentEventRef, serverRunStartRef, sessionSnapshotEntryIdRef, sessionSnapshotSourceRef]);
 
   const connectEvents = useCallback((sid: string): Promise<EventStreamConnectionResult> => {
     closeEvents();
