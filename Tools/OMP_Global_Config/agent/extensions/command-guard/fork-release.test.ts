@@ -43,6 +43,37 @@ test("post-cap Main PASS covers the installed ticket and fork tip, not HOLD or o
   } finally { await rm(home,{recursive:true,force:true}); }
 });
 
+test("paired reviews require disjoint complete passes on the same fork parent", async () => {
+  const home = await mkdtemp(join(tmpdir(), "fork-pair-"));
+  try {
+    const root = join(home, "src/oh-my-pi-cuelo");
+    const ledger = join(home, ".omp/agent/routing-ledger.jsonl");
+    await mkdir(join(home, ".omp/agent"), {recursive:true});
+    const files = ["auth", "affinity", "test", "sqlite"].map((name, i) => ({
+      path: `src/${name}.ts`, blob: String(i + 1).repeat(40),
+    }));
+    const candidate = {...ticket, review: ["main", "store"] as [string, string]};
+    const git = async (_dir:string, cmd:string) => cmd === "show" ? ticket.parent :
+      files.map(f => `:100644 100644 ${ticket.parent} ${f.blob} M\0${f.path}\0`).join("");
+    for (const fault of ["none", "parent", "root", "risk", "hold", "overlap", "missing", "blob"]) {
+      const rows = candidate.review.flatMap((reviewId, i) => {
+        const part = i === 0 ? files.slice(0, fault === "missing" ? 2 : 3) :
+          fault === "overlap" ? files.slice(2) : fault === "blob" ? [{...files[3], blob:ticket.commit}] : files.slice(3);
+        return [
+          {type:"cross-review", root:i && fault === "root" ? home : root, reviewId,
+            highRisk:!(i && fault === "risk"), diffBase:i && fault === "parent" ? ticket.commit : ticket.parent, files:part},
+          {type:"cross-review-resolve", reviewId, pass:!(i && fault === "hold"), files:part},
+        ];
+      });
+      await writeFile(ledger, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      if (fault === "none") await verifyReview(candidate, home, git);
+      else await expect(verifyReview(candidate, home, git)).rejects.toThrow();
+    }
+    await expect(verifyReview({...candidate, review:["main", "main"]}, home, git)).rejects.toThrow("paired");
+    await expect(verifyReview({...candidate, data:{"packages/catalog/src/models.json":ticket.commit}}, home, git)).rejects.toThrow("paired");
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
+
 test("missing review and substitutions of equal length fail before publication", async () => {
   const home = await mkdtemp(join(tmpdir(), "fork-check-"));
   try {

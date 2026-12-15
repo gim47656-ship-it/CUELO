@@ -15,7 +15,7 @@ const supplemental = new Set([
 ]);
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 export interface Ticket {
-  version: string; revision: number; commit: string; parent: string; review: string;
+  version: string; revision: number; commit: string; parent: string; review: string | [string, string];
   manifest: string; data: Record<string, string>;
 }
 export function releaseTag(t: Ticket): string {
@@ -41,15 +41,26 @@ export async function verifyReview(t: Ticket, home: string, git: (dir: string, .
   releaseTag(t);
   const root = join(home, "src/oh-my-pi-cuelo");
   const records = readCrossReviewRecords(join(home, ".omp/agent/routing-ledger.jsonl"), true);
-  const chain = chainOf(records, t.review);
-  const first = chain?.[0];
-  const pass = releasePasses(records, root).find(r => r.reviewId === t.review);
-  if (!first?.highRisk || !("diffBase" in first) || first.diffBase !== t.parent ||
-      !chain?.every(r => r.root === root) || !pass?.files.length) throw Error("No matching fork review PASS");
+  const ids = typeof t.review === "string" ? [t.review] : t.review;
+  if (typeof t.review !== "string" && (!Array.isArray(ids) || ids.length !== 2 ||
+      ids[0] === ids[1] || Object.keys(t.data).length !== 0)) throw Error("Invalid paired fork reviews");
+  const passes = releasePasses(records, root);
+  const approved = new Map<string, string>();
+  for (const id of ids) {
+    if (typeof id !== "string" || !id.trim()) throw Error("Invalid fork review ID");
+    const chain = chainOf(records, id);
+    const first = chain?.[0];
+    const pass = passes.find(r => r.reviewId === id);
+    if (!first?.highRisk || !("diffBase" in first) || first.diffBase !== t.parent ||
+        !chain?.every(r => r.root === root) || !pass?.files.length) throw Error("No matching fork review PASS");
+    for (const file of pass.files) {
+      if (file.symlink || approved.has(file.path)) throw Error(`Invalid fork review coverage: ${file.path}`);
+      approved.set(file.path, file.blob);
+    }
+  }
   if ((await git(root, "show", "-s", "--format=%P", t.commit)).trim() !== t.parent) throw Error("Unexpected fork parent");
   const diff = await git(root, "diff", "--raw", "--no-ext-diff", "--no-renames", "--no-abbrev", "-z", t.parent, t.commit, "--");
   const entries = diff.split("\0");
-  const approved = new Map(pass.files.map(file => [file.path, file.blob]));
   for (const [name, blob] of Object.entries(t.data)) {
     if (!supplemental.has(name) || approved.has(name)) throw Error("Unexpected supplemental file");
     approved.set(name, blob);
