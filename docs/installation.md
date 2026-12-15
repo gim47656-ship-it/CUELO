@@ -159,12 +159,12 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
-   | `implAstra` | 조사와 문서, 기본 구현, UI 설계와 개발, 재설계, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
-   | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
+   | `implAstra` | 단순 수정과 문서, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
+   | `implSol` | 조사와 일반 구현 | 지원되는 Sol 모델을 지정합니다. |
    | `implSonnet` | 직접 선택하는 일반 작업 | 지원되는 Sonnet 모델을 지정합니다. |
    | `implOpus` | 직접 선택하는 일반 작업 | 지원되는 Opus 모델을 지정합니다. |
-   | `makerHardUiOpus` | 직접 선택하는 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
-   | `makerHardCodeOpus` | Main이 명시적으로 선택하는 HARD 코드 후보 | `provider/model[:effort]` 형식으로 지원되는 Opus 모델을 설정하고 선택 이유를 기록 |
+   | `makerHardUiOpus` | 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
+   | `makerHardCodeOpus` | 복잡한 구현과 재설계 | `provider/model[:effort]` 형식으로 지원되는 Opus 모델을 설정하고 선택 이유를 기록 |
    | `makerHardCodeSonnet` | 직접 선택하는 고난도 UI 또는 코드 작업 | 지원되는 Sonnet 모델을 지정합니다. |
 
    일부만 쓰면 빠진 후보로는 발주가 거절되며, 후보가 하나도 없으면 발주할 수 없습니다. `default`는 이 자리를 대신 채우지 않습니다. 기존 프로필에는 위 YAML 기본값이 자동 주입되지 않습니다. 필요한 키만 기존 설정과 비교해 병합하세요. 자동 제공자 호출 옵션은 사용자 판단 없이 켜지 마세요.
@@ -220,7 +220,7 @@ node install.mjs harness-update
 
 설치 기록은 이 기능이 적용된 `setup`과 컨테이너 기동에서 남습니다. 그 전에 설치한 프로필에서 배포본과 같은 파일은 `identical`, 다른 파일은 `untracked`로 나옵니다. `untracked` 파일은 배포본과 직접 대조해 사용자 수정은 보존하면서 반영하세요. 반영한 뒤 CUELO와 `omp`를 다시 시작하고 새 세션에서 역할 목록과 실제 선택 모델을 확인하세요. 설치 성공이나 기존 세션의 표시만으로 전환 완료를 판단하지 마세요.
 
-`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). `implAstra`는 조사부터 구현까지 맡고 `implSol`은 직접 지정할 때만 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
+`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). 일반 구현 기본값은 `implSol`입니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
 
 
 ### 다른 프로필에 설치(`--home`)

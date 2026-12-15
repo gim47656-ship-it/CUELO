@@ -22,16 +22,16 @@ export function groupModelRoles(roles: readonly ModelRoleAssignment[], ko: boole
   return [
     group("Main", ["default"]),
     group("Light", [], shared && (ko
-      ? `Maker와 같은 모델을 씁니다. 작업마다 low 또는 medium을 고릅니다. (${shared})`
-      : `Uses the Maker model with low or medium effort per task (${shared}).`)),
-    group("Maker", ["implAstra"]),
+      ? `implAstra를 씁니다. 작업마다 low 또는 medium을 고릅니다. (${shared})`
+      : `Uses implAstra with low or medium effort per task (${shared}).`)),
+    group("Maker", ["implAstra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]),
     group("Verifier", ["implFable"], shared && (ko
-      ? `OpenAI 작업은 implFable로 검증합니다. Anthropic 작업은 Maker 설정을 씁니다. (${shared})`
-      : `implFable verifies OpenAI work. Anthropic work uses the Maker setting (${shared}).`)),
+      ? `OpenAI 작업은 implFable로 검증합니다. Anthropic 작업은 implAstra 설정을 씁니다. (${shared})`
+      : `implFable verifies OpenAI work. Anthropic work uses implAstra (${shared}).`)),
     group("Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]),
     group("Writer", ["draft"]),
     group(ko ? "직접 선택하는 Maker" : "Manual Maker choices", [
-      "implSol", "implSonnet", "implOpus", "implHaiku", "makerHardUiOpus", "makerHardCodeOpus", "makerHardCodeSonnet",
+      "implSonnet", "implOpus", "implHaiku", "makerHardCodeSonnet",
     ], undefined, true),
     group(ko ? "비상 대체 모델" : "Emergency fallbacks", [...remaining.keys()].filter((id) => id.endsWith("Fallback")), undefined, true),
     group(ko ? "평가용 검토" : "Evaluation review", ["review"], undefined, true),

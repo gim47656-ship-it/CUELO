@@ -27,11 +27,11 @@ function item(name: string, path: string, model = `${sonnet}:auto`) {
 }
 
 describe("task candidate and reservation admission", () => {
-  test("omitted model uses the configured Astra role but an invalid selector is never substituted", async () => {
+  test("omitted model uses the configured Sol role but an invalid selector is never substituted", async () => {
     const h = harness();
     const omitted = { ...item("Default", "default.ts"), model: undefined };
     const result = await h.beforeTask({ tasks: [omitted, item("Light", "research.ts", "LIGHT_ASTRA")] }, "default");
-    expect(result?.input?.tasks).toMatchObject([{ model: "openai-codex/test-astra:auto" }, { model: "openai-codex/test-astra:low" }]);
+    expect(result?.input?.tasks).toMatchObject([{ model: `${sol}:high` }, { model: "openai-codex/test-astra:low" }]);
     const light = (result?.input?.tasks as Record<string, unknown>[])[1]!;
     expect(Reflect.has(light, effortRange)).toBe(false);
     const limited = harness({ find: () => ({ thinking: { efforts: ["medium", "high"] } }), refreshDiscoverableProviders: async () => {} });
@@ -53,8 +53,8 @@ describe("task candidate and reservation admission", () => {
     expect(tasks[0]).not.toHaveProperty("task");
     expect(tasks[0]).not.toHaveProperty("effort");
     expect(Reflect.get(tasks[0]!, effortRange)).toEqual({ start: "medium", max: "xhigh" });
-    expect(tasks[1]).toMatchObject({ model: `${sol}:auto` });
-    expect(Reflect.get(tasks[1]!, effortRange)).toEqual({ start: "high", max: "xhigh" });
+    expect(tasks[1]).toMatchObject({ model: `${sol}:high` });
+    expect(Reflect.has(tasks[1]!, effortRange)).toBe(false);
     expect(hard).toMatchObject({ model: "HARD_CODE_SOL", effort: "high" });
     expect(await h.beforeTask(item("Unknown", "other.ts", "HARD_UNKNOWN_SOL"), "unknown")).toMatchObject({ block: true });
   });

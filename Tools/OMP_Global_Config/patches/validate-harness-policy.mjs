@@ -1445,13 +1445,13 @@ if (policy !== null) {
     isNonEmptyString(structuralPlacements) && structuralPlacements.includes("without-a-judge-call"),
     "routing.typedJudgmentRouting.observation.localStructuralPlacements는 외부 judge 없이 로컬에서 처리해야 한다.",
   );
-  // Only the light profile pins a bounded depth; other Makers use the SDK Auto range.
   {
     const profiles = valueAt(policy, "routing.modelSelection.profiles");
     check(isPlainObject(profiles) && Object.keys(profiles).length > 0, "routing.modelSelection.profiles가 비어 있다.");
     check(isPlainObject(profiles) && Object.hasOwn(profiles, "LIGHT_ASTRA") &&
-      valueAt(policy, "routing.swarmDefault.tiers.explorerAndLight") === "LIGHT_ASTRA",
-      "조사와 단순 수정에는 LIGHT_ASTRA 프로필을 지정해야 한다.");
+      valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_ASTRA" &&
+      valueAt(policy, "routing.swarmDefault.tiers.explorer") === "NORMAL_SOL",
+      "조사에는 NORMAL_SOL, 단순 수정에는 LIGHT_ASTRA 프로필을 지정해야 한다.");
     for (const [profile, entry] of Object.entries(isPlainObject(profiles) ? profiles : {})) {
       const where = `routing.modelSelection.profiles.${profile}`;
       check(
@@ -1463,6 +1463,8 @@ if (policy !== null) {
         check(entry?.modelConfigPath === "modelRoles.implAstra" && entry?.workClass === "NORMAL" &&
           entry?.startEffort === "low" && entry?.maxEffort === "medium",
           `${where}는 implAstra의 NORMAL 작업이며 low 또는 medium만 허용한다.`);
+      } else if (["NORMAL_SOL", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
+        check(entry?.startEffort === "high" && entry?.maxEffort === "high", `${where}는 high 고정이다.`);
       } else {
         check(["medium", "high"].includes(entry?.startEffort) && entry?.maxEffort === "xhigh",
           `${where}는 시작값으로 medium 또는 high를, 상한으로 xhigh를 써야 한다.`);

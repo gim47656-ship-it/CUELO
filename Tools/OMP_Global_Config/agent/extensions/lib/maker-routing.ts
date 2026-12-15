@@ -21,6 +21,7 @@ interface RoutingPolicy {
     defaultMakerModelConfigPath: string;
     profiles: Record<string, { modelConfigPath: string } & (
       | { startEffort: MakerEffortRange["start"]; maxEffort: MakerEffortRange["max"] }
+      | { startEffort: "high"; maxEffort: "high" }
       | { startEffort: "low"; maxEffort: "medium" }
     )>;
   };
@@ -297,7 +298,10 @@ export function registerMakerRouting(deps: RoutingDeps) {
       // resumed Maker cannot silently regain the xhigh ceiling.
       const profile = selected.profile;
       let effort = "auto";
-      if (profile.maxEffort === "medium") {
+      if (profile.maxEffort === "high") {
+        if (!model.thinking.efforts.includes("high")) return { block: true, reason: `${selected.profileId} requires high effort.` };
+        effort = "high";
+      } else if (profile.maxEffort === "medium") {
         const supported: readonly string[] = model.thinking.efforts;
         const verdict = await judgeLocalEffort(String(item.solutionSpace)).catch(() => undefined);
         effort = verdict === "low" || verdict === undefined ? profile.startEffort : profile.maxEffort;
