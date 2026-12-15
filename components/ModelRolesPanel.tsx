@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { ModelRoleAssignment, ModelRoleScope } from "@/lib/api-types";
+import { groupModelRoles } from "@/lib/model-role-groups";
 import {
   formatModelRoleSelector,
   getModelRoleThinkingLevel,
@@ -47,7 +48,9 @@ function selectorFor(model: ModelEntry): string {
  * made here is what the next terminal session uses too.
  */
 export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const [search, setSearch] = useState("");
+  const ko = locale === "ko";
   const isMobile = useIsMobile();
   const [roles, setRoles] = useState<ModelRoleAssignment[]>([]);
   const [models, setModels] = useState<ModelEntry[]>([]);
@@ -116,8 +119,9 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
     }
   }, [cwd, scope, onRolesChanged]);
 
-  const visibleRoles = useMemo(() => roles.filter((role) => !role.hidden), [roles]);
-  const harnessUnset = visibleRoles.some((role) => role.harness && !role.selector);
+  const groups = useMemo(() => groupModelRoles(roles, ko, search), [roles, ko, search]);
+  const harnessUnset = roles.some((role) => !role.hidden && role.harness && !role.selector);
+  const searchLabel = ko ? "역할 또는 모델 검색" : "Search roles or models";
 
   if (!cwd) {
     return <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{t("roles.needsProject")}</div>;
@@ -166,8 +170,13 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
       {loading ? (
         <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{t("i18n.loading")}</div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {visibleRoles.map((role, rowIndex) => {
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, overflowWrap: "anywhere" }}>
+          <input className={shared.search} type="search" aria-label={searchLabel} placeholder={searchLabel}
+            value={search} onChange={(event) => setSearch(event.target.value)}
+            style={{ paddingLeft: 10, minHeight: isMobile ? 44 : 32, boxSizing: "border-box" }} />
+          {!groups.length && !error && <span role="status">{t("i18n.noResults")}</span>}
+          {groups.map(({ title, note, rows, advanced }, index) => {
+            const editors = rows.map((role, rowIndex) => {
             // A saved selector the current model list cannot resolve must still
             // read as that selector instead of as "not set". Only the effort
             // suffix is dropped here: the picker lists models, and the thinking
@@ -193,7 +202,8 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
               >
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, rowGap: 6 }}>
                   <span className={shared.badge} style={{
-                    flexShrink: 0,
+                    maxWidth: "100%",
+                    whiteSpace: "normal",
                     minWidth: 62,
                     justifyContent: "center",
                     padding: "2px 6px",
@@ -207,7 +217,7 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
                     {role.tag ?? role.role.toUpperCase()}
                   </span>
 
-                  <div style={{ minWidth: 0, flex: "0 0 auto", width: 128 }}>
+                  <div style={{ minWidth: 0, flex: "0 1 128px" }}>
                     <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>{role.name}</div>
                     {harness && (
                       <div style={{ fontSize: 10, color: "var(--text-muted)", lineHeight: 1.35 }}>
@@ -258,7 +268,7 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
                 </div>
 
                 {role.resolved && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingLeft: 72 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingLeft: isMobile ? 0 : 72 }}>
                     <span style={{ color: "var(--text-dim)", fontSize: 10, whiteSpace: "nowrap" }}>
                       {t("roles.thinking")}
                     </span>
@@ -298,6 +308,28 @@ export function ModelRolesPanel({ cwd, onRolesChanged }: Props) {
                   </div>
                 )}
               </div>
+            );
+            });
+            const heading = { fontSize: 13, color: "var(--text)", fontWeight: 600, margin: "4px 0" };
+            if (advanced) {
+              return (
+                <React.Fragment key={title}>
+                  {!groups[index - 1]?.advanced && <h3 style={heading}>{ko ? "고급 설정" : "Advanced"}</h3>}
+                  <details open={Boolean(search.trim())}>
+                    <summary style={{ ...heading, cursor: "pointer", lineHeight: isMobile ? "44px" : "32px" }}>
+                      {title} ({rows.length})
+                    </summary>
+                    {editors}
+                  </details>
+                </React.Fragment>
+              );
+            }
+            return (
+              <section key={title} aria-label={title}>
+                <h3 style={heading}>{title}</h3>
+                {note && <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 4 }}>{note}</div>}
+                {editors}
+              </section>
             );
           })}
         </div>

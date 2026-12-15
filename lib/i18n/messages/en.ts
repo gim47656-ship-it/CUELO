@@ -526,6 +526,8 @@ export const enLocale = {
     "roles.harnessUnset": "not set",
     "roles.harness.implSol": "Maker: manual selection (Sol)",
     "roles.harness.implAstra": "Maker: research, documentation, implementation, UI and redesign",
+    "roles.harness.implFable": "Independent verification (Fable)",
+    "roles.harness.implHaiku": "Maker: manual selection (Haiku)",
     "roles.harness.implSonnet": "Maker: manually selected general work (Sonnet)",
     "roles.harness.implOpus": "Maker: manually selected general work (Opus)",
     "roles.harness.makerHardUiOpus": "Maker: manually selected complex UI work",

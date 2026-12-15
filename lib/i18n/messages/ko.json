@@ -569,6 +569,8 @@
  "roles.harnessUnset": "미설정",
  "roles.harness.implSol": "Maker: 직접 선택 (Sol)",
  "roles.harness.implAstra": "Maker: 조사, 문서, 구현, UI와 재설계",
+ "roles.harness.implFable": "독립 검증 (Fable)",
+ "roles.harness.implHaiku": "Maker: 직접 선택 (Haiku)",
  "roles.harness.implSonnet": "Maker: 일반 작업 직접 선택 (Sonnet)",
  "roles.harness.implOpus": "Maker: 일반 작업 직접 선택 (Opus)",
  "roles.harness.makerHardUiOpus": "Maker: 고난도 UI 직접 선택",

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  appTestFlags, harnessWidth, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, harnessWidth, runApp, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -39,6 +39,36 @@ test("app tests keep the low-memory and small-host serial paths", () => {
   assert.deepEqual(appTestFlags(8, 12), ["--parallel=2"]);
   assert.deepEqual(appTestFlags(12, 19.99), ["--parallel=2"]);
   assert.deepEqual(appTestFlags(12, 20), ["--parallel"]);
+});
+
+test("app waits for both independent checks and blocks tests on either failure", async (t) => {
+  const dir = fixture(t);
+  const calls = join(dir, "calls");
+  const scripts = Object.fromEntries(["typecheck", "lint", "test"].map(name => [name, `bun check.js ${name}`]));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts }));
+  writeFileSync(join(dir, "check.js"), `
+    const name = process.argv[2];
+    require("node:fs").appendFileSync("calls", name + "\\n");
+    if (name === "test") require("node:fs").writeFileSync("args", process.argv.slice(3).join(" "));
+    if (process.env.FAIL_CHECKS.split(",").includes(name)) process.exit(name === "lint" ? 22 : 21);
+  `);
+  const run = (gib, failures) => {
+    writeFileSync(calls, "");
+    return runApp({ ...process.env, GITHUB_ACTIONS: "false", FAIL_CHECKS: failures }, new AbortController().signal,
+      { cwd: dir, cores: 8, gib });
+  };
+  const steps = () => readFileSync(calls, "utf8").trim().split("\n");
+  await assert.rejects(run(11, "typecheck"), /typecheck: exit 21/);
+  assert.deepEqual(steps(), ["typecheck"]);
+  await run(11, "");
+  assert.doesNotMatch(readFileSync(join(dir, "args"), "utf8"), /--parallel/);
+  await assert.rejects(run(12, "typecheck,lint"), /typecheck: exit 21; bun run lint: exit 22/);
+  assert.deepEqual(steps().sort(), ["lint", "typecheck"]);
+  await assert.rejects(run(12, "lint"), /lint: exit 22/);
+  assert.deepEqual(steps().sort(), ["lint", "typecheck"]);
+  await run(12, "");
+  assert.equal(steps().at(-1), "test");
+  assert.deepEqual(steps().sort(), ["lint", "test", "typecheck"]);
 });
 
 test("shared memory limits nested workers without changing extension coverage", () => {

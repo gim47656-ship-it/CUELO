@@ -323,13 +323,14 @@ export function registerMakerRouting(deps: RoutingDeps) {
         recommendedProfile: null,
         recommendedModel: null,
         recommendedEffort: null,
+        chosenProfile: selected.profileId,
         chosenModel: selected.model,
         chosenEffort: effort,
         routingReason: false,
         routingReasonText: null,
         workClassConfidence: null,
         workClassProbabilities: null,
-        purpose: guardFields(task)?.("PURPOSE").toLowerCase() || null,
+        purpose: guardFields(task)?.("PURPOSE").toLowerCase() || (contract.findingId ? "rework" : "primary"),
         ownership: { primaryDeliverable: contract.primaryDeliverable, ownedPaths: contract.ownedPaths, workspace: workspaceOf(input, item) },
       }]);
     }

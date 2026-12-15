@@ -633,6 +633,8 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       ownership: DispatchOwnership | null;
       restored: boolean;
       sourceRevision: string | null;
+      hasVerdict?: true;
+      verdictReminded?: true;
     };
     const observedAttempts = new Map<string, ObservedAttempt>();
     /** outcome을 이미 기록한 attempt. 같은 attempt를 두 번 소비하지 않는다. */
@@ -746,6 +748,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       if (!baseLedger.append(record)) {
         return { ok: false, error: "원장 기록에 실패했습니다(저장 오류). 판정은 남지 않았습니다.", knownAttemptIds: [] };
       }
+      observed.hasVerdict = true;
       return { ok: true, record, ...(diagnostic ? { diagnostic } : {}) };
     }
     const routing = registerMakerRouting({
@@ -1133,13 +1136,14 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
               recommendedProfile: sourceDispatch?.recommendedProfile ?? null,
               recommendedModel: sourceDispatch?.recommendedModel ?? null,
               recommendedEffort: sourceDispatch?.recommendedEffort ?? null,
+              chosenProfile: sourceDispatch?.chosenProfile ?? null,
               chosenModel: sourceDispatch?.chosenModel ?? "",
               chosenEffort: sourceDispatch?.chosenEffort ?? "",
               routingReason: sourceDispatch?.routingReason ?? false,
               routingReasonText: sourceDispatch?.routingReasonText ?? null,
               workClassConfidence: sourceDispatch?.workClassConfidence ?? null,
               workClassProbabilities: sourceDispatch?.workClassProbabilities ?? null,
-              purpose: sourceDispatch?.purpose ?? null,
+              purpose: "rework",
               // 재개 attempt는 원 attempt의 소유 계약과 필수 스킬 기대값을 그대로 잇는다. 미상이면 필드를 만들지 않는다.
               ...(source.ownership ? { ownership: source.ownership } : {}),
               ...(sourceDispatch?.requiredSkills ? { requiredSkills: sourceDispatch.requiredSkills } : {}),
@@ -1313,7 +1317,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       pendingResume.clear();
       const sessionRecords = typeof sessionId === "string" ? baseLedger.read(sessionId) : [];
       for (const entry of scopedAttempts(sessionRecords, typeof sessionId === "string" ? sessionId : "")) {
-        observedAttempts.set(entry.identity.attemptId, { ...entry.identity, name: entry.name, status: entry.status, ownership: entry.ownership, restored: true, sourceRevision: entry.sourceRevision });
+        observedAttempts.set(entry.identity.attemptId, { ...entry.identity, name: entry.name, status: entry.status, ownership: entry.ownership, restored: true, sourceRevision: entry.sourceRevision, hasVerdict: entry.hasVerdict });
         if (entry.status !== "running") settledAttempts.add(entry.identity.attemptId);
       }
       // Restore job deduplication from durable outcomes.
@@ -1403,6 +1407,17 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     }
 
     pi.on("tool_call", async (event, ctx) => {
+      if (event.toolName === "git_finalize" || (event.toolName === "cross_review" && event.input.action === "resolve")) {
+        const sessionId = ctx.sessionManager.getSessionId();
+        const missing = [...observedAttempts.values()].filter((entry) =>
+          entry.sessionId === sessionId && entry.status === "completed" && !entry.hasVerdict && !entry.verdictReminded);
+        if (missing.length) {
+          const ids = missing.map((entry) => `attemptId=${entry.attemptId}`).join("; ");
+          sendAdvisory("pending-verdict", renderAdvisory("pending-verdict",
+            `완료 후 판정이 없는 작업 ${missing.length}건: ${ids}. Main이 검수한 뒤 routing_verdict로 accepted, rework, held 중 하나를 기록한다.`));
+          for (const entry of missing) entry.verdictReminded = true;
+        }
+      }
       if (event.toolName === "task") {
         // Admission must inspect the original model selector, scope and name
         // even when it runs before command-guard. Only the guard redeems a ticket.
@@ -1582,13 +1597,14 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             recommendedProfile: source?.recommendedProfile ?? null,
             recommendedModel: source?.recommendedModel ?? null,
             recommendedEffort: source?.recommendedEffort ?? null,
+            chosenProfile: source?.chosenProfile ?? null,
             chosenModel: source?.chosenModel ?? "",
             chosenEffort: source?.chosenEffort ?? "",
             routingReason: source?.routingReason ?? false,
             routingReasonText: source?.routingReasonText ?? null,
             workClassConfidence: source?.workClassConfidence ?? null,
             workClassProbabilities: source?.workClassProbabilities ?? null,
-            purpose: source?.purpose ?? null,
+            purpose: "rework",
             // 지연 바인딩과 같이 원 attempt의 소유 계약과 필수 스킬 기대값을 잇는다. 빠지면 재작업 attempt의 [skill-read]가 기대 세트 없이 나간다.
             ...(previous.ownership ? { ownership: previous.ownership } : {}),
             ...(source?.requiredSkills ? { requiredSkills: source.requiredSkills } : {}),

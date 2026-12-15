@@ -270,9 +270,10 @@ TODO_TASKS: ["stable title 구현","focused 검증"]
 describe("jev-runtime pre-dispatch", () => {
   test("direct dispatch normalizes a candidate and spawns without invoking Jev", async () => {
     const harness = createHarness();
-    const task = taskCall("direct", GUARDED_TASK, { name: "Direct", model: "@implOpus:low", effort: "medium" });
+    const brief = GUARDED_TASK.replace("PURPOSE: primary\n", "");
+    const task = taskCall("direct", brief, { name: "Direct", model: "@implOpus:low", effort: "medium" });
     const result = await harness.emit("tool_call", task) as { input: Record<string, unknown> };
-    expect(result.input).toMatchObject({ name: "Direct", task: GUARDED_TASK, model: "test/broad:auto" });
+    expect(result.input).toMatchObject({ name: "Direct", task: brief, model: "test/broad:auto" });
     expect(result.input).not.toHaveProperty("effort");
     await harness.emit("tool_result", {
       ...task, type: "tool_result", input: result.input, isError: false,
@@ -280,6 +281,7 @@ describe("jev-runtime pre-dispatch", () => {
     });
     const dispatch = JSON.parse(readFileSync(harness.ledgerPath, "utf8").trim());
     expect(dispatch).toMatchObject({ type: "dispatch", attemptId: "session-1#direct#0#a1", agentId: "agent-direct", chosenModel: "test/broad" });
+    expect(dispatch).toMatchObject({ chosenProfile: "NORMAL_OPUS", recommendedProfile: null, purpose: "primary" });
   });
 
   test("task rejects non-candidates, missing paths, and overlapping shared items in one batch", async () => {
@@ -389,6 +391,30 @@ describe("jev-runtime pre-dispatch", () => {
     });
   }
 
+  test("resolve and finalize quietly remind once per completed attempt without recording a verdict", async () => {
+    const harness = createHarness();
+    await spawnAndSettle(harness, "Closed", "closed", "closed-agent");
+    expect((await harness.verdict({ attemptId: "session-1#closed#0#a1", verdict: "held", reason: "waiting" })).details.ok).toBe(true);
+    await spawnAndSettle(harness, "Open", "open", "open-agent");
+    const restored = createHarness({ ledgerPath: harness.ledgerPath });
+    await restored.emit("session_start", {});
+    const reminders = () => restored.sent.map(row => String(row.message.content)).filter(text => text.includes("[JevRuntime:pending-verdict]"));
+    const finalize = () => restored.emit("tool_call", { toolName: "git_finalize", input: {} });
+    const before = readFileSync(restored.ledgerPath, "utf8");
+    expect(await restored.emit("tool_call", { toolName: "cross_review", input: { action: "resolve" } })).toBeUndefined();
+    expect(reminders()).toHaveLength(1);
+    expect(reminders()[0]).toContain("attemptId=session-1#open#0#a1");
+    expect(reminders()[0]).not.toContain("#closed#");
+    expect(await finalize()).toBeUndefined();
+    expect(reminders()).toHaveLength(1);
+    expect(readFileSync(restored.ledgerPath, "utf8")).toBe(before);
+    await spawnAndSettle(restored, "Next", "next", "next-agent");
+    await finalize();
+    expect(reminders()).toHaveLength(2);
+    expect(reminders()[1]).toContain("attemptId=session-1#next#0#a1");
+    expect(reminders()[1]).not.toContain("#open#");
+  });
+
   for (const mode of ["restart", "spawn-rework", "spawn-rework-lower", "spawn-rework-spaced", "immediate-dm", "delayed-dm"] as const) {
     test(`old dispatch beyond 1MiB retains ${mode} binding`, async () => {
       const jobs: Array<{ id: string; agentId: string }> = [];
@@ -409,7 +435,7 @@ describe("jev-runtime pre-dispatch", () => {
       if (mode.startsWith("spawn-rework")) {
         const finding = mode === "spawn-rework-lower" ? "finding_id: F-old"
           : mode === "spawn-rework-spaced" ? "FINDING_ID:   F-old  " : "FINDING_ID: F-old";
-        const task = GUARDED_TASK.replace("PURPOSE: primary", `PURPOSE: rework\n${finding}`);
+        const task = GUARDED_TASK.replace("PURPOSE: primary", mode === "spawn-rework" ? `PURPOSE: rework\n${finding}` : finding);
         const call = taskCall("new-rework", task, { name: "Fix", model: "test/local:auto" });
         expect(await harness.emit("tool_call", call)).toBeUndefined();
         await harness.emit("tool_result", { ...call, type: "tool_result", isError: false,
@@ -430,6 +456,7 @@ describe("jev-runtime pre-dispatch", () => {
       const resumed = rows.filter((row) => row.type === "dispatch").at(-1);
       expect(resumed).toMatchObject({
         assignmentId: original.assignmentId, attempt: 2,
+        chosenProfile: "NORMAL_SONNET", recommendedProfile: null, purpose: "rework",
         recommendedModel: original.recommendedModel, chosenModel: original.chosenModel,
         chosenEffort: original.chosenEffort, ownership: original.ownership,
       });

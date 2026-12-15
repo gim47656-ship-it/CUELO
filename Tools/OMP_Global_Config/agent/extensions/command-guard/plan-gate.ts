@@ -114,7 +114,8 @@ function isRework(brief: string): boolean {
 function routineWork(brief: string): boolean {
   if (overlapChoice(brief) !== "ordinary" || /^\s*HIGH_RISK\s*:\s*yes\b/im.test(brief)) return false;
   // The shared deliverable and TODO list can describe other makers' work.
-  const work = brief.replace(/^[ \t]*(?:PRIMARY_DELIVERABLE|OWNED_PATHS|TODO_TASKS)\s*:[^\r\n]*/gim, "");
+  const work = brief.replace(/^[ \t]*(?:PRIMARY_DELIVERABLE|OWNED_PATHS|TODO_TASKS)\s*:[^\r\n]*/gim, "")
+    .replace(/회귀\s*(?:테스트|시험)(?:를|을)?\s*추가(?:한다)?[.!]?\s*$/gm, "");
   // A routine fix may share a brief with a separate implementation request.
   if (/\b(?:add|introduce|implement|create|replace)\s+(?!(?:a |an )?(?:tests?|assertions?|regression tests?)\b)|(?:^|[,.;:]\s*|\b(?:then|and|to)\s+)build\s+|추가|구현|신설|도입|교체/im.test(work)) return false;
   if (/\b(?:re)?design(?:s|ed|ing)?\b|\bsplit(?:ting)?\s+|\b(?:architectur\w*|structural|restructur\w*|refactor\w*|migrat\w*|new\s+(?:feature|module|interface|api)s?|breaking change)\b/i.test(work) ||

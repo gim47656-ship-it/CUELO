@@ -907,6 +907,8 @@ test("harness-diff and harness-update take --home, --json and (update only) --dr
 test("a new profile accepts explicitly selected review and document tool roles", () => {
   const agentDir = tempDir("tool-roles");
   const selected = {
+    implFable: "anthropic/fixture-verifier",
+    implHaiku: "anthropic/fixture-light",
     crossReviewOpenAI: "openai/fixture-review",
     crossReviewAnthropic: "anthropic/fixture-review",
     preflightOpenAI: "openai/fixture-plan-advice",

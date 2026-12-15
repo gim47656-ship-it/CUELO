@@ -155,6 +155,7 @@ describe("planner at the maker dispatch gate", () => {
   test("routine parallel fixes and read-only work bypass planning without settling titles", async () => {
     const guard = harness();
     const tasks = ["Fix the CLI typo.", "빈 값 오류 수정", "Read-only: inspect logs.", "읽기 전용으로 원인 조사", "Read-only: inspect build logs. No edits.",
+      "빈 값 오류 수정 및 회귀 테스트 추가", "버그 수정 후 회귀 시험을 추가한다.",
       "Fix a spelling typo in the help text in src/split.ts.", "Read-only: check public API documentation for spelling mistakes. No edits."].map((work, i) => ({
       agent: "maker", name: `Worker${i}`, task: brief(`작업 ${i}`).replace("Add a parser and wire it into the CLI.", work),
     }));
@@ -171,12 +172,13 @@ describe("planner at the maker dispatch gate", () => {
     const tasks = ["Fix by redesigning the parser.", "파서 구조 변경으로 오류 수정", "HIGH_RISK: yes\nFix parser.", "Fix typo.",
       "Fix parser errors by splitting the parser into two new modules with separate public APIs.",
       "Correct the README typo, then build two independent services out of the monolith, each with its own database.",
-      "Fix the CLI typo, then add a parser and wire it into the CLI.", "오타 수정 후 파서 추가"].map((work, i) => ({
+      "Fix the CLI typo, then add a parser and wire it into the CLI.", "오타 수정 후 파서 추가",
+      "오류 수정 후 회귀 테스트 추가 및 신규 API 구현", "오류 수정 및 회귀 테스트 추가 화면 작성"].map((work, i) => ({
       agent: "maker", name: `Worker${i}`, task: brief(`혼합 ${i}`).replace("Add a parser and wire it into the CLI.", work),
     }));
     expect(reason(await submit(guard, { tasks }))).toContain("Simplify: Reuse the existing parser");
     const [call] = agyCalls();
-    for (const index of [0, 1, 2, 4, 5, 6, 7]) expect(call!.prompt).toContain(`TASK_TITLE: 혼합 ${index}`);
+    for (const index of [0, 1, 2, 4, 5, 6, 7, 8, 9]) expect(call!.prompt).toContain(`TASK_TITLE: 혼합 ${index}`);
     expect(call!.prompt).not.toContain("TASK_TITLE: 혼합 3");
   });
 

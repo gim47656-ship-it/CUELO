@@ -413,11 +413,27 @@ async function runCore(env, signal, shard) {
   }
 }
 
-async function runApp(env, signal) {
-  for (const script of ["typecheck", "lint"]) await run(["bun", "run", script], root, env, signal);
-  const localTimeout = process.env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
-  const flags = appTestFlags(availableParallelism(), Math.min(sharedGiB, availableGiB()));
-  await run(["bun", "run", "test", ...flags, ...localTimeout], root, env, signal);
+export async function runApp(env, signal, {
+  cwd = root, cores = availableParallelism(), gib = Math.min(sharedGiB, process.availableMemory() / 1024 ** 3),
+} = {}) {
+  // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
+  // Even outside finalize, only overlap within the local app's two-worker budget.
+  const parallel = env.GITHUB_ACTIONS !== "true" && appTestFlags(cores, gib).length > 0;
+  const check = (script) => run(["bun", "run", script], cwd, env, signal);
+  const scripts = ["typecheck", "lint"];
+  if (parallel) {
+    // Drain both children before the next suite or cleanup, including on failure.
+    const results = await Promise.allSettled(scripts.map(check));
+    signal.throwIfAborted();
+    const errors = results.filter(result => result.status === "rejected").map(result => result.reason);
+    if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join("; "));
+  } else {
+    for (const script of scripts) await check(script);
+  }
+  const localTimeout = env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
+  const flags = appTestFlags(cores, env.GITHUB_ACTIONS === "true" ? Infinity
+    : Math.min(gib, sharedGiB, process.availableMemory() / 1024 ** 3));
+  await run(["bun", "run", "test", ...flags, ...localTimeout], cwd, env, signal);
 }
 
 // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
