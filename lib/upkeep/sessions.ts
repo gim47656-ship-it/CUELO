@@ -12,6 +12,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { classifyToolError } from "../run-xray";
 import { ToolObserver, type ToolObservations } from "./tool-observations";
+import { childObserver, makerCounts, type MakerObservations } from "./maker-observations";
 import { toolNonSuccess } from "../tool-outcome";
 import { maskSecrets as sharedMaskSecrets } from "../session-recall";
 import { CACHE_TTL_LONG_MS, CACHE_TTL_SHORT_MS, isComplaint, RECENT_WINDOW_MS, REWRITE_MIN_WRITE, REWRITE_READ_SHARE, SLOW_GAP_MS } from "./criteria";
@@ -50,6 +51,8 @@ type Entry = {
   parentId?: string | null;
   timestamp: string;
   customType?: string;
+  blockDigest?: string;
+  makerModel?: string;
   purpose?: string;
   provider?: string;
   content?: unknown;
@@ -203,6 +206,7 @@ export type ScanResult = {
   /** 최근 7일 게시(git_finalize·git_integrate) 결과나 미신뢰 거부를 받은 세션과, 그중 미신뢰 거부가 도착한 세션 수(fork 사본 제외, 하위 세션 포함) */
   finalizeTrust: FinalizeTrust;
   toolObservations?: ToolObservations;
+  makerObservations?: MakerObservations;
   /** Included only for the PC export. */
   dreaming?: DreamingEvidence;
   /** PC export only: per-day assistant replies and Codex model errors over 14 days (model-errors.ts). */
@@ -951,8 +955,11 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const modelFrom = modelErrorFrom(now);
   const finalizeTrust: FinalizeTrust = { sessions: 0, untrustedSessions: 0 };
   const observer = includeDreaming ? new ToolObserver() : undefined;
+  const makers = includeDreaming ? makerCounts() : undefined;
+  const pendingTasks = new Set<string>();
   const advisories = includeDreaming ? advisoryObserver() : undefined;
   const finish = () => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad, finalizeTrust,
+    ...(makers && files?.length && !warnings.length ? { makerObservations: makers } : {}),
     ...(advisories?.counts.replies && !warnings.length ? { advisoryWakes: advisories.counts } : {}),
     ...(observer && files?.length && !warnings.length ? { toolObservations: observer.counts } : {}) });
 
@@ -971,6 +978,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   for (const { path, child: childSession } of files) {
     await yieldEventLoop();
     const observeAdvisory = childSession ? undefined : advisories?.session();
+    const observeChild = childSession && makers ? childObserver(makers) : undefined;
     let sessionId = "";
     let cwd = "";
     let lastResultAt: number | null = null;
@@ -1069,6 +1077,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           else seenEntries.add(copyKey);
         }
         const rewrite = observeCache(entry, time);
+        observeChild?.(entry, counted, counted && time >= now - 7 * DAY_MS, rewrite?.cause === "prompt" && !rewrite.deploy);
         // 재시작 drain이 요청을 끊으면 토큰 없는 응답이 요청 시작이 아니라 끊긴 시각으로 남는다(출력 도중 끊긴 응답은 요청 시작
         // 시각 그대로다). 그 뒤 다음 메시지보다 session_exit가 먼저 오면 그 간격은 세지 않고, 사용자가 멈춘 경우처럼 그렇지 않으면
         // 센다(2026-11-12 사용자 결정).
@@ -1330,6 +1339,15 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             if (block?.type !== "toolCall" || !block.id || seenCalls.has(block.id)) continue;
             seenCalls.add(block.id);
             if (index === 0) observer?.call(block.id, block.name ?? "");
+            if (makers && !childSession) {
+              makers.mainCalls++;
+              if (block.name === "maker_route") makers.routes++;
+              if (block.name === "lab_goal") makers.directGoals++;
+              if (block.name === "task") {
+                makers.tasks++;
+                pendingTasks.add(block.id);
+              }
+            }
             each((w) => w.calls++);
             calls.set(block.id, {
               name: block.name ?? "", command: block.arguments?.command ?? null, index, targets,
@@ -1383,6 +1401,15 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           }
           const call = m.toolCallId ? calls.get(m.toolCallId) : undefined;
           if (!call || !m.toolCallId) continue;
+          if (makers && !childSession && call.path === path && m.toolName === call.name) {
+            if (call.name === "task" && pendingTasks.delete(m.toolCallId) && typeof m.isError === "boolean") {
+              makers.results++;
+              if (nonSuccess) makers.errors++;
+            }
+            if (call.name === "bash" && Array.isArray(m.details?.toolCommands)) {
+              for (const command of m.details.toolCommands) if (command?.tool === "lab_goal" && command.mode === "execute") makers.shellGoals++;
+            }
+          }
           if (call.name === "task" && nonSuccess === "refused" && (m.details as { refused?: { by?: unknown } } | undefined)?.refused?.by === "command-guard") signals.onTaskRefused(m.toolCallId, call.targets);
           // 동기로 끝난 게시(백그라운드 작업이면 stage pending이고 결과는 작업 알림으로 따로 센다). 경과는 호출부터 결과까지다.
           // 검토·slop 게이트·매니페스트 확인에서 실행 전에 거절됐거나 끼어들기로 실행하지 않은 호출은 게시 실행이 아니라 뺀다.

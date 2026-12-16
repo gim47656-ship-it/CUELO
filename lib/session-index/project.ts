@@ -15,7 +15,7 @@ const copy = (from: Obj, to: Obj, keys: readonly string[]) => {
 const ENTRY_KEYS = ["type", "id", "timestamp", "customType", "purpose", "provider", "usage", "cwd"] as const;
 const MESSAGE_KEYS = ["role", "attribution", "timestamp", "usage", "model", "provider", "toolCallId", "credentialId", "toolName", "isError"] as const;
 const DATA_TYPES = new Set(["mnemopi-recall", "mnemopi-recall-gated", "system-prompt-digest"]);
-const COMMAND_TOOLS = new Set(["recall", "git_finalize", "git_integrate"]);
+const COMMAND_TOOLS = new Set(["recall", "git_finalize", "git_integrate", "lab_goal"]);
 const RESULT_TEXT_TOOLS = new Set(["wait", "hub", "git_finalize"]);
 
 const refusedBy = (v: unknown) => isObject(v) && typeof v.by === "string";
@@ -120,6 +120,12 @@ export function projectLine(line: string): unknown {
   if (e.type === "custom_message" || asyncResult) copy(e, out, ["content"]);
   if (asyncResult) copy(e, out, ["details"]);
   if (custom && DATA_TYPES.has(e.customType as string)) copy(e, out, ["data"]);
+  if (e.type === "session_init" || (e.type === "custom" && e.customType === "memory_recall")) {
+    const block = e.type === "session_init" ? (Array.isArray(e.systemPrompt) ? e.systemPrompt.at(-1) : undefined)
+      : isObject(e.data) ? e.data.text : undefined;
+    if (typeof block === "string" && block) out.blockDigest = Bun.SHA256.hash(block, "hex");
+    if (e.type === "session_init" && e.agent === "maker") out.makerModel = typeof e.resolvedModel === "string" ? e.resolvedModel : "";
+  }
   if (isObject(message)) out.message = projectMessage(message, line);
   return out;
 }

@@ -29,6 +29,7 @@ import { formatUpkeepValue, kstDate, kstDateTime } from "./prompt";
 import { OBSERVED_LIMIT, OBSERVED_MIN_SESSIONS, type SkillCandidate } from "./skill-candidates";
 import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type FinalizeTrust, type ScanResult } from "./sessions";
 import { parseToolObservations, toolObservationBlock, type ToolObservations } from "./tool-observations";
+import { makerObservationBlock, parseMakerObservations, type MakerObservations } from "./maker-observations";
 import { emptySkillWindow, skillAssociationStatus, type SkillUsageReport, type SkillUsageRow, type SkillWindowUsage, type UnusedSkill } from "./skill-usage";
 import { OBSERVE_ONLY_SECTIONS, type UpkeepDueItem, type UpkeepReport, type UpkeepStatus } from "./types";
 
@@ -135,6 +136,7 @@ export interface NightlyBundle {
   /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
   finalizeTrust?: FinalizeTrustExport;
   toolObservations?: ToolObservations;
+  makerObservations?: MakerObservations;
 }
 
 /**
@@ -273,6 +275,7 @@ export function buildNightlyExport(input: {
   workspaceAge?: WorkspaceAgeExport | null;
   finalizeTrust?: FinalizeTrustExport;
   toolObservations?: ToolObservations;
+  makerObservations?: MakerObservations;
 }): NightlyBundle {
   const toolFailures = rankToolFailures(input.errorsBySignature);
   // 관찰 후보의 실패 묶음을 먼저 싣는다(순위 20개 밖이거나 직전 7일 실패여도 후보 근거가 빠지지 않게). 같은 묶음은 한 번만.
@@ -304,6 +307,7 @@ export function buildNightlyExport(input: {
     workspaceAge: input.workspaceAge ?? undefined,
     finalizeTrust: input.finalizeTrust,
     toolObservations: parseToolObservations(input.toolObservations),
+    makerObservations: parseMakerObservations(input.makerObservations),
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
       const excerpts = input.failureExcerpts?.[signature];
       const split = signature.indexOf(": ");
@@ -748,6 +752,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(workspaceAge ? { workspaceAge } : {}),
     ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(toolObservations ? { toolObservations } : {}),
+    makerObservations: raw.version === 2 ? parseMakerObservations(raw.makerObservations) : undefined,
     ...(rowStatuses ? { rowStatuses } : {}),
   };
 }
@@ -1544,6 +1549,7 @@ export function planInboxRun(
     block.push("", workspaceAgeBlock(bundle.source, bundle.workspaceAge));
     block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", toolObservationBlock(bundle.toolObservations, bundle.generatedAt));
+    block.push(makerObservationBlock(bundle.makerObservations, b?.covered === true));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts, bundle.skillCandidates));
     if (bundle.skillUsage.rows.length || bundle.skillUsage.unused.length) block.push("", skillHealthBlock(bundle.source, bundle.skillUsage));
