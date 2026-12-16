@@ -7,7 +7,7 @@ import { decide, type Bounds, type Verdict } from './ladder';
 export type { Input, Step, Turn } from './input';
 export type { Bounds, Effort, Verdict } from './ladder';
 
-/** No I/O at construction. An ask on a cold/busy host immediately yields null.
+/** No I/O at construction. Only session turns wait for a cold host.
  * Call warmup() in the background ahead of the first request, dispose() on close. */
 export function createJudge(root = cache) {
   let child: ChildProcess | undefined, ready = false, closed = false, retryAt = 0;
@@ -75,7 +75,19 @@ export function createJudge(root = cache) {
   }
   async function judge(input: Input, bounds: Bounds, timeoutMs = 500): Promise<Verdict | null> {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) return null;
-    if (!ready) { void warmup(); return null; }
+    if (!ready) {
+      const startup = warmup();
+      // Session turns include prev even on the first message. Stateless
+      // reviewers omit it and must never wait behind a session or cold start.
+      if (!('prev' in input) || queued) return null;
+      let limit: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const expired = new Promise<false>(resolve => { limit = setTimeout(() => resolve(false), 2000); });
+        if (!await Promise.race([startup, expired])) return null;
+      } finally {
+        clearTimeout(limit);
+      }
+    }
     if (queued) return null;
     return infer(input, bounds, timeoutMs) ?? null;
   }

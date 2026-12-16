@@ -501,9 +501,8 @@ try {
     askStep.mockRestore();
     warmup.mockRestore();
     atGrace = undefined;
-    if (!await runtime.warmup()) assert.fail(await startup.failure());
     const onnx = await open('onnx', true, 'ready');
-    assert.ok(onnx.decisions.some(entry => entry.phase === 'local-turn' && entry.raw));
+    if (!onnx.decisions.some(entry => entry.phase === 'local-turn' && entry.raw)) assert.fail(await startup.failure());
     assert.ok(onnx.decisions.some(entry => entry.phase === 'local-step' && entry.raw));
     const hot = await open('hot-onnx', true, 'ready');
     const steps = hot.decisions.filter(entry => entry.phase === 'local-step');
