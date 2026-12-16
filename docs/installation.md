@@ -159,8 +159,8 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
-   | `implAstra` | 단순 수정과 문서, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
-   | `implDeepSeekFlash` | 일반 구현 | high를 지원하는 모델을 지정합니다. |
+   | `implAstra` | Anthropic과 DeepSeek 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
+   | `implDeepSeekFlash` | 단순 수정, 문서와 일반 구현 | low와 high를 지원하는 모델을 지정합니다. |
    | `implTerra` | 읽기 전용 조사 | low와 medium을 지원하는 모델을 지정합니다. |
    | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
    | `implSonnet` | 직접 선택하는 일반 작업 | 지원되는 Sonnet 모델을 지정합니다. |

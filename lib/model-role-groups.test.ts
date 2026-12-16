@@ -20,7 +20,8 @@ test("shared Light and Verifier settings point at one editable Maker assignment"
     ["Main", ["default"]], ["Light", []], ["Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
     ["Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]], ["Writer", ["draft"]],
   ]);
-  for (const group of [groups[1], groups[3]]) assert.match(group.note!, /local\/own-model/);
+  assert.match(groups[1].note!, /implDeepSeekFlash/);
+  assert.match(groups[3].note!, /local\/own-model/);
   assert.deepEqual(groups.filter((group) => group.advanced).map(({ rows }) => rows.map((r) => r.role)), [
     ["implHaiku", "makerHardCodeSonnet"], ["draftFallback"], ["review"], ["custom", "skim"],
   ]);

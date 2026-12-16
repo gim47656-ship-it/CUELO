@@ -49,6 +49,26 @@ async function fixture() {
   };
 }
 
+test("a pinned release bump keeps public checks and any suite with a matching source change", async () => {
+  const f = await fixture();
+  const pkg = join(f.root, "package.json");
+  const manifest = (version: string, extra = {}) => JSON.stringify({ name: "cuelo", version, ...extra }, null, 2) + "\n";
+  await writeFile(pkg, manifest("1.0.0"));
+  await f.config(["src/", "lib/", "public"].map(name => ({ name, command: bun("console.log('checked')"),
+    paths: name === "public" ? ["package.json"] : [name, "package.json", "!version-only:package.json"] })));
+  f.git("add", "."); f.git("commit", "-qm", "release base");
+  const configBase = f.git("rev-parse", "HEAD");
+  const files = ["package.json", "src/main.txt"];
+  await writeFile(pkg, manifest("1.0.1"));
+  await writeFile(join(f.root, "src/main.txt"), "changed");
+  const names = (result: Awaited<ReturnType<typeof f.run>>) => result?.checks.map(check => check.name);
+  expect(names(await f.run({ publicationCandidate: true, files }))).toEqual(["src/", "public"]);
+  f.git("commit", "-qam", "version and source");
+  expect(names(await f.run({ configBase, configHead: f.git("rev-parse", "HEAD"), files }))).toEqual(["src/", "public"]);
+  await writeFile(pkg, manifest("1.0.2", { scripts: { test: "bun test" } }));
+  expect(names(await f.run({ publicationCandidate: true, files: ["package.json"] }))).toEqual(["src/", "lib/", "public"]);
+});
+
 test("matches only exact files and directory prefixes, keeps order, and passes literal argv/env in the root", async () => {
   const f = await fixture();
   const marker = join(f.scratch, "runs.txt");

@@ -165,6 +165,13 @@ describe("what the planner may read", () => {
 });
 
 describe("the configured planner", () => {
+  test("manual planning does not hold Maker dispatch", async () => {
+    await withActiveSettings(await agySettings({ manualPlanner: "agy/fixture-alternate" }, ACCOUNT), async () => {
+      expect(await configuredPlanner(repo)).toBeUndefined();
+      expect(await configuredPlanner(repo, undefined, true)).toBeFunction();
+    });
+  });
+
   test("modelRoles.dispatchPlanner in the agy/ form selects the model and the top-level agyAccount the account", async () => {
     const outcome = await withActiveSettings(await agySettings({ dispatchPlanner: "agy/fixture-alternate" }, ACCOUNT), async () =>
       (await configuredPlanner(repo))!([{ title: "t", brief: "Add a parser." }], repo, signal));

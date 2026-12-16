@@ -1448,14 +1448,14 @@ if (policy !== null) {
   {
     const profiles = valueAt(policy, "routing.modelSelection.profiles");
     check(isPlainObject(profiles) && Object.keys(profiles).length > 0, "routing.modelSelection.profiles가 비어 있다.");
-    check(isPlainObject(profiles) && Object.hasOwn(profiles, "LIGHT_ASTRA") &&
+    check(isPlainObject(profiles) && Object.hasOwn(profiles, "LIGHT_DEEPSEEK") &&
       Object.hasOwn(profiles, "LIGHT_TERRA") && Object.hasOwn(profiles, "NORMAL_DEEPSEEK") &&
       profiles.NORMAL_DEEPSEEK?.modelConfigPath === "modelRoles.implDeepSeekFlash" &&
       valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implDeepSeekFlash" &&
-      valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_ASTRA" &&
+      valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_DEEPSEEK" &&
       valueAt(policy, "routing.swarmDefault.tiers.explorer") === "LIGHT_TERRA" &&
       valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_DEEPSEEK",
-      "조사에는 LIGHT_TERRA, 일반 구현에는 NORMAL_DEEPSEEK, 단순 수정에는 LIGHT_ASTRA를 지정해야 한다.");
+      "조사에는 LIGHT_TERRA, 일반 구현에는 NORMAL_DEEPSEEK, 단순 수정에는 LIGHT_DEEPSEEK를 지정해야 한다.");
     for (const [profile, entry] of Object.entries(isPlainObject(profiles) ? profiles : {})) {
       const where = `routing.modelSelection.profiles.${profile}`;
       check(
@@ -1467,6 +1467,9 @@ if (policy !== null) {
         check(entry?.modelConfigPath === (profile === "LIGHT_ASTRA" ? "modelRoles.implAstra" : "modelRoles.implTerra") && entry?.workClass === "NORMAL" &&
           entry?.startEffort === "low" && entry?.maxEffort === "medium",
           `${where}는 NORMAL 작업이며 low 또는 medium만 허용한다.`);
+      } else if (profile === "LIGHT_DEEPSEEK") {
+        check(entry?.modelConfigPath === "modelRoles.implDeepSeekFlash" && entry?.workClass === "NORMAL" &&
+          entry?.startEffort === "low" && entry?.maxEffort === "low", `${where}는 Flash low 고정이다.`);
       } else if (["NORMAL_DEEPSEEK", "NORMAL_SOL", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
         check(entry?.startEffort === "high" && entry?.maxEffort === "high", `${where}는 high 고정이다.`);
       } else {

@@ -60,7 +60,7 @@ description: Delegation, child review, Git handoff.
 | heavy·redesign | 구조 변경, 여러 경계를 넘는 구현, 원인 미상 버그 | `HARD_CODE_OPUS` |
 | medium | 일반 구현, 기존 패턴의 UI | `NORMAL_DEEPSEEK` |
 | explorer | 독립적인 읽기 전용 조사 | `LIGHT_TERRA` |
-| light | 단순 수정, 문서·기록 작성 | `LIGHT_ASTRA` |
+| light | 단순 수정, 문서·기록 작성 | `LIGHT_DEEPSEEK` |
 
 - 모델을 생략하면 `NORMAL_DEEPSEEK`을 쓴다. 발주문에 결과와 테스트의 정확한 상대 경로를 적는다. 단순 검색은 Main이 직접 하고 구현에 딸린 조사는 같은 Maker가 한다.
   `NORMAL_ASTRA`와 `NORMAL_FABLE`은 독립 검증에 쓴다. 표 밖의 구현 후보는 사용자가 명시적으로 고를 때만 쓴다. GLM은 Maker 후보가 아니다.
@@ -68,6 +68,7 @@ description: Delegation, child review, Git handoff.
 - **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_FABLE`). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
 - `tasks[].model`에는 후보 역할(`@implAstra`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할과 모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. `LIGHT_ASTRA`와 `LIGHT_TERRA`는 발주 시 로컬 판정으로 `low` 또는 `medium`을 선택해 유지한다.
+  `LIGHT_DEEPSEEK`은 같은 공식 Flash 역할을 low로 고정한다. 산출물 경로를 명시한다.
   `NORMAL_DEEPSEEK`, `NORMAL_SOL`, `HARD_CODE_OPUS`, `HARD_UI_OPUS`는 high로 고정한다. 나머지는 `:auto`로 보정하고 별도 `effort`를 제거한다. Maker의 첫 발주도 Mixdog 로컬 판정이
   모델이 지원하는 `low`~`xhigh`에서 고른다. 프로필의 시작값은 로컬 하한이 아니며 상한은 유지한다.
   가중치가 없으면 `medium`, 다른 사유로 판정을 못 하면 마지막 적용값이 있을 때 유지한다. 그 밖의
@@ -138,7 +139,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   대화 이력과 저장소 `AGENTS.md`를 받지 않는다. 첫 단계에 사용자 요구 원문, 목표, 관측된 증상·근거, 보존 동작,
   허용 범위(`OWNED_PATHS`), 수용 조건을 적는다. 공유 계약, 승인 경계, 필수 Skill과 필요한 검사
   환경만 덧붙이고, 원인 조사부터 범위 안 설계·구현·검증까지 Maker에게 맡긴다.
-  2026-12-05 사용자 결정(B′ 플래너): 계획 기록 없는 maker 발주는 `[PlanGuard]`가 돌려준 agy 계획 초안을 검토해 브리프를 확정한 뒤 다시 발주한다. Astra Main과 Maker 한 명이 독립 모듈을 나눠 구현할 때는 `rule://task-guard`의 `PLAN_OVERLAP`으로 계획과 Main 작업을 겹친다. 면제와 `PLAN_RECORD`도 같은 규칙을 따른다.
+  발주 전 자동 계획을 기다리지 않는다. Main이 작업 범위와 검증 조건을 확정하고 발주한다.
 - 문서·코드는 이번 조각의 작업 프로젝트와 실제 의존 프로젝트에서만 고른다. 같은 저장소의 다른
   프로젝트 history를 관성적으로 싣지 않는다. 현행 계약은 현재 설정·소스·HANDOFF를 우선하고,
   과거 memory/history는 결정 배경용이다.

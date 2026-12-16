@@ -3,7 +3,7 @@ import { configuredPlanner, renderPlan, type DispatchPlanner } from "./lib/agy-p
 
 /**
  * `/agy-plan <할 일>`: Main 세션에서 Antigravity에게 계획만 받아 대화에 붙인다(2026-12-10 사용자 결정). `agy acp`로는 읽기 전용을
- * 강제할 수 없어서, 발주 게이트가 쓰는 headless 플래너(`modelRoles.dispatchPlanner`, 추적 파일의 읽기 전용 사본, plan 모드)를 그대로 쓴다.
+ * 강제할 수 없어서 headless 플래너를 추적 파일의 읽기 전용 사본에서 plan 모드로 실행한다.
  * 계획은 화면과 다음 턴의 맥락에 들어갈 뿐 턴을 시작하지 않고, 재시도, 수정, 커밋은 하지 않는다.
  */
 export const AGY_PLAN_TYPE = "agy-plan";
@@ -33,7 +33,7 @@ export function createAgyPlan(findPlanner: (cwd: string, ctx: ExtensionContext) 
         // 플래너를 찾는 사이 세션이 바뀌었거나 닫혔으면 알리지도, agy를 띄우지도 않는다.
         if (controller.signal.aborted) return;
         if (!planner) {
-          ctx.ui.notify("modelRoles.dispatchPlanner가 agy/<모델>로 설정되어 있지 않아 /agy-plan을 쓸 수 없습니다.", "warning");
+          ctx.ui.notify("modelRoles.manualPlanner 또는 modelRoles.dispatchPlanner가 agy/<모델>로 설정되어 있지 않아 /agy-plan을 쓸 수 없습니다.", "warning");
           return;
         }
         ctx.ui.notify("agy에게 계획을 묻는 중입니다(최대 10분).", "info");
@@ -81,4 +81,4 @@ export function createAgyPlan(findPlanner: (cwd: string, ctx: ExtensionContext) 
   };
 }
 
-export default createAgyPlan(configuredPlanner);
+export default createAgyPlan((cwd, ctx) => configuredPlanner(cwd, ctx, true));

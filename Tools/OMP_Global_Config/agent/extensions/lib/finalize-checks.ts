@@ -771,9 +771,45 @@ async function planDelegation(options: Options, git: ReadGit, selected: readonly
   });
 }
 
+// Compare pinned regular blobs only. Unknown input keeps the full selection.
+async function packageVersionOnly(git: ReadGit, base: string, tree: string): Promise<boolean> {
+  const load = async (ref: string) => {
+    const entry = await gitOutput(git, ["ls-tree", "-l", ref, "--", "package.json"]);
+    const match = /^100644 blob ([a-f0-9]+)\s+(\d+)\tpackage\.json\n?$/.exec(entry);
+    if (!match || Number(match[2]) > 128 * 1024) return;
+    const text = await gitOutput(git, ["cat-file", "blob", match[1]!]);
+    if (text.includes("\uFFFD") || Buffer.byteLength(text) !== Number(match[2])) return;
+    const version = JSON.parse(text)?.version;
+    if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) return;
+    const line = `  "version": "${version}"`;
+    const prefix = `{\n  "name": "cuelo",\n${line}`;
+    if (!text.startsWith(`${prefix}\n`) && !text.startsWith(`${prefix},\n`)) return;
+    return { version, rest: text.replace(line, "") };
+  };
+  try {
+    const [a, b] = await Promise.all([load(base), load(tree)]);
+    return !!a && !!b && a.version !== b.version && a.rest === b.rest;
+  } catch { return false; }
+}
+
 async function runLocalChecks(options: Options, root: string, git: ReadGit, paths: readonly string[], source: string | undefined,
   selected: readonly Check[], configPath: string, publicationHead: string | undefined): Promise<FinalizeChecksResult> {
-  if (!publicationHead) return runSelectedChecks(options, root, paths, source, selected, root, git);
+  const inputs = [...paths, ...(options.selectionPaths ?? [])];
+  const scoped = selected.filter(check => !check.paths.includes("!version-only:package.json") ||
+    inputs.some(file => file !== "package.json" && selectsCheck(check.paths, file)));
+  // Never narrow an unpublished manifest from a different base or eliminate the last check.
+  const narrow = scoped.length > 0 && scoped.length < selected.length && paths.includes("package.json") &&
+    !options.selectionPaths?.includes("package.json");
+  if (!publicationHead) {
+    if (narrow && options.configBase && options.configHead && await packageVersionOnly(git, options.configBase, options.configHead)) selected = scoped;
+    return runSelectedChecks(options, root, paths, source, selected, root, git);
+  }
+  if (narrow && publicationHead !== "unborn") {
+    return inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, tree) => {
+      const versionOnly = await packageVersionOnly(git, publicationHead, tree);
+      return run(versionOnly ? scoped : selected, versionOnly ? "Isolated candidate: version-only package.json; other inputs selected suites." : "Checks ran on the isolated candidate.");
+    });
+  }
   const excluded = await excludedPaths(git, paths, true);
   if (!excluded.length) {
     const result = await runSelectedChecks(options, root, paths, source, selected, root, git, "The checks ran on the publication candidate in place; no dirty paths were excluded.");

@@ -5,6 +5,7 @@ export function groupModelRoles(roles: readonly ModelRoleAssignment[], ko: boole
   const remaining = new Map(roles.filter((role) => !role.hidden).map((role) => [role.role, role]));
   const astra = remaining.get("implAstra");
   const shared = astra?.selector ?? astra?.name;
+  const flash = remaining.get("implDeepSeekFlash");
   const query = search.trim().toLowerCase();
 
   function group(title: string, ids: string[], note?: string, advanced = false) {
@@ -21,9 +22,9 @@ export function groupModelRoles(roles: readonly ModelRoleAssignment[], ko: boole
 
   return [
     group("Main", ["default"]),
-    group("Light", [], shared && (ko
-      ? `implAstra를 씁니다. 작업마다 low 또는 medium을 고릅니다. (${shared})`
-      : `Uses implAstra with low or medium effort per task (${shared}).`)),
+    group("Light", [], flash && (ko
+      ? `단순 수정과 문서는 ${flash.role}의 모델을 low로 씁니다.`
+      : `Simple edits and documentation use the ${flash.role} model at low effort.`)),
     group("Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]),
     group("Verifier", ["implFable"], shared && (ko
       ? `OpenAI 작업은 implFable로 검증합니다. Anthropic과 DeepSeek 작업은 implAstra 설정을 씁니다. (${shared})`

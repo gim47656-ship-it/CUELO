@@ -297,7 +297,7 @@ Main의 사전 검수 안내에는 요청·수용 조건 발췌를 싣지 않고
 
 사용자가 목적, 범위나 수용 조건을 바꾸면 Main은 기존 담당자가 이어갈지, 새로 맡길지 먼저 판단합니다.
 모델 선택표는 Main이 실제로 새 발주를 고를 때만 적용하며, 국소 수정은 현재 담당자와 모델을 유지합니다. 한정된 구현 실패를 다른 담당자에게 넘길 때는 실패 근거와 명시적인 인계가 필요합니다. 기존의 필수 교차 검토와 승인 절차는 그대로입니다.
-단순 수정과 문서는 Astra, 독립 조사는 Terra low 또는 medium, 일반 구현은 DeepSeek Flash high, 복잡한 구현과 UI 및 재설계는 Opus high가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
+단순 수정과 문서는 DeepSeek Flash low, 독립 조사는 Terra low 또는 medium, 일반 구현은 DeepSeek Flash high, 복잡한 구현과 UI 및 재설계는 Opus high가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
 Main이 실제 재작업을 지시할 때는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)의
 `REWORK task_id=... role=maker previous_revision=... next_revision=...`와
 `finding_id=... source=...`를 후속 메시지에 넣어야 합니다. 평문 지시만으로 새 attempt가 기록되지는 않습니다.
@@ -579,17 +579,17 @@ OCR, 답변 통역과 웹 검색에는 Astra `low`를 씁니다. OCR과 통역�
 
 ## agy headless 역할
 
-`modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.dispatchPlanner`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug(`gemini-4-neon-high`)로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 강도 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. 기본값은 모두 `:auto`이고 skim만 Hydrogen, 나머지는 Neon입니다. config.yml 최상위 `agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일 안에 둘 다 있으면 최상위 키가 앞서고 프로젝트 설정은 예전처럼 전역 설정보다 앞섭니다. `dispatchPlanner` 줄을 지우면 발주 전 계획이 꺼집니다.
+`modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.manualPlanner`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug(`gemini-4-neon-high`)로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 강도 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. config.yml 최상위 `agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일 안에 둘 다 있으면 최상위 키가 앞서고 프로젝트 설정은 예전처럼 전역 설정보다 앞섭니다. 기본 설정은 자동 발주 계획을 사용하지 않습니다.
 
-Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.dispatchPlanner`의 agy 모델에게 계획만 받아 대화에 붙입니다. agy는 저장소 추적 파일의 읽기 전용 사본을 plan 모드로 읽고, 파일을 고치거나 명령을 실행하지 않습니다. 사본에는 커밋된 파일과 커밋 전에 staged 된 파일이 들어가고, agy의 하위 에이전트는 권한으로 막을 수 없어 프롬프트로만 금지합니다. 계획은 턴을 시작하지 않으며, Main이 일하는 중이면 그 턴을 끊지 않고 다음 턴에 들어갑니다. 한 세션에서 한 번에 하나만 돌고 최대 10분을 기다리며, `dispatchPlanner`가 agy 모델이 아니면 쓸 수 없다고 알립니다.
+Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.manualPlanner`의 agy 모델에게 계획만 받아 대화에 붙입니다. agy는 저장소 추적 파일의 읽기 전용 사본을 plan 모드로 읽고, 파일을 고치거나 명령을 실행하지 않습니다. 사본에는 커밋된 파일과 커밋 전에 staged 된 파일이 들어가고, agy의 하위 에이전트는 권한으로 막을 수 없어 프롬프트로만 금지합니다. 계획은 턴을 시작하지 않으며, Main이 일하는 중이면 그 턴을 끊지 않고 다음 턴에 들어갑니다. 한 세션에서 한 번에 하나만 돌고 최대 10분을 기다리며, `manualPlanner`가 agy 모델이 아니면 쓸 수 없다고 알립니다.
 
 호출마다 agy 프로세스 하나를 실행하며 재시도 없이 한 번에 하나씩 처리합니다. 초안, 조사와 판정은 모든 도구를 거부한 채 빈 임시 폴더에서 실행하고, 계획은 실제 작업 폴더 대신 Git이 추적하는 파일의 임시 사본을 읽기 전용으로 봅니다. 사본에는 비밀로 보이는 이름의 파일, gitignore 경로, 서브모듈, 심볼릭 링크, 큰 파일과 추적하지 않는 파일이 들어가지 않지만, 이름이 평범한 추적 파일 안의 비밀은 걸러내지 못합니다. 계획 프롬프트는 읽을 파일을 12개 안팎으로 제한하고 하위 agent를 띄우지 말라고 지시합니다. agy 권한 규칙으로는 하위 agent 도구를 막을 수 없고, 하위 agent를 기다리던 계획이 상한까지 답하지 못한 일이 있었기 때문입니다.
 
-실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 계획은 보류 없이 Main의 직접 계획으로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 900초, skim 300초, slop_check 판정 720초, 계획 600초입니다.
+실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 수동 계획은 실패 이유를 표시합니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 900초, skim 300초, slop_check 판정 720초, 계획 600초입니다.
 
 코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Fable)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다.
 
-발주 브리프에 이 세션에서 발급된 id를 쓰는 `PLAN_RECORD: <id>`나 `PLAN_EXEMPT: <사유>`가 있으면 통과합니다. 계획은 참고용이며 브리프, 소유 경로, 모델과 예산을 바꾸지 않습니다. 신규 설계나 구조 변경 브리프에서는 같은 계획 답이 지금 요구에 필요 없는 클래스, 인터페이스, 추상화, 의존성, 상태 저장, 설정, 중복 검증 계층과 기존 코드로 더 단순하게 하는 방법을 `Simplify:` 줄로 함께 알려 줍니다. 안전장치, 설비 인터록, 데이터 보호, 호환 처리는 이 목록에 넣지 않습니다. 계획은 최대 600초이며 이를 위해 도구 호출 가드의 상한인 `extensionHandlers.toolCallTimeoutMs`를 630초로 둡니다. 이 상한은 모든 도구 호출 가드에 적용되므로 멈춘 가드는 최대 630초 동안 그 호출을 막습니다.
+`/agy-plan`은 직접 요청할 때만 실행합니다. 기존에 `modelRoles.dispatchPlanner`를 직접 설정한 프로필에서는 자동 발주 계획을 계속 사용하며, 이 값을 지우면 자동 호출을 끌 수 있습니다.
 
 `modelRoles.promptSuggest`는 Astra 6.3 `low`로 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
 

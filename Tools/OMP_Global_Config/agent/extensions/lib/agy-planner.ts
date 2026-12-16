@@ -241,10 +241,11 @@ export function agyPlanner(slug: string, account: string | undefined, run: AgyRu
 }
 
 /** 이 cwd의 설정이 고른 플래너. `modelRoles.dispatchPlanner`가 `agy/<model slug>`일 때만 있고, 없거나 다른 형태면 발주 게이트는 계획을 요구하지 않는다. */
-export async function configuredPlanner(cwd: string, ctx?: ExtensionContext): Promise<DispatchPlanner | undefined> {
-  const slug = agySlug(await modelRoleSelector(cwd, DISPATCH_PLANNER_ROLE));
+export async function configuredPlanner(cwd: string, ctx?: ExtensionContext, manual = false): Promise<DispatchPlanner | undefined> {
+  const selector = manual ? await modelRoleSelector(cwd, "manualPlanner") : undefined;
+  const slug = agySlug(selector ?? await modelRoleSelector(cwd, DISPATCH_PLANNER_ROLE));
   if (slug === undefined || !AGY_MODEL.test(slug)) return undefined;
-  return agyPlanner(slug, await agyAccountSetting(cwd), ctx && journalAgy(ctx, "dispatch-planner"));
+  return agyPlanner(slug, await agyAccountSetting(cwd), ctx && journalAgy(ctx, manual ? "manual-plan" : "dispatch-planner"));
 }
 
 /** 보류 거절문에 넣는 계획 글. */
