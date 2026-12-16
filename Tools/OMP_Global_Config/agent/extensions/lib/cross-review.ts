@@ -2897,6 +2897,10 @@ async function reviewerOutage(error: ReviewerCallError): Promise<boolean> {
 export interface ReviewDeps {
   cwd: string;
   sessionId: string;
+  /** Host only, never a tool parameter. Valid for this invocation under the retry lock. */
+  confirmRecovery?: (reviewId: string, failures: string) => Promise<boolean>;
+  promptEntries?: number;
+  promptAt?: (entries: number | undefined, before: number) => { request: ReviewUserRequest; runs: SessionRun[] };
   /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
   mainModel?: string;
   observedAuthors?: (absolutePaths: ReadonlySet<string>) => Promise<{ authors: string[]; unresolved: boolean }>;
@@ -3031,6 +3035,8 @@ type ReviewPartResult = {
   family: Lane; batch: number; model: string; status: "ok" | "error" | "unparsable"; reused: boolean;
   notCalled?: true;
   outage?: true;
+  /** Legacy rows only kept one diagnostic per lane. false explicitly rules out recovery. */
+  interruption?: "abort" | "timeout" | false;
   /** Absolute provider retry deadline (milliseconds since epoch), if announced. */
   retryAfter?: number;
   /** The first engine did not answer this batch, so `model` (the existing reviewer) was called. */
@@ -3059,6 +3065,8 @@ type CheckedRecord = CrossReviewRecord & {
   /** 공급자 한도로만 실패해 건너뛴 자리. 다른 자리가 모두 답했을 때만 통과로 남는다(2026-12-15). */
   limitSkipped?: Lane[];
   retryOf?: string;
+  approvedRecovery?: true;
+  promptEntries?: number;
   planFingerprint?: string;
   materialPlan?: string;
   repo?: string;
@@ -3640,6 +3648,17 @@ function reviewPolicyIdentity(): string | undefined {
 }
 const loadedReviewPolicy = reviewPolicyIdentity();
 
+// Immediately preceding installation, for held reviews only. Recompute the full digest with
+// current harness policy, model configuration and prompt bytes, never just the material key.
+function priorRecoveryPolicy(policy: string): string {
+  return [
+    "2ab2ce8a1013265730e0dc8305f99dd1b5ab576b33b27dbe0250e1e4a82b607c",
+    "a185deeb57921e99e6d65f7f652f90ce6ca680ce2f7b61b7898ceacb1aca1355",
+    policy.split(":")[2],
+    "9d4bbae1039ba233a20f2cc8eff28b41aedece5b18bb5936cd2e5b953598604d",
+  ].join(":");
+}
+
 function attemptOf(record: CrossReviewRecord | undefined): RetryAttempt | undefined {
   return record && !record.passable ? (record as CheckedRecord).attempt : undefined;
 }
@@ -3655,17 +3674,55 @@ function sameFailure(retried: CheckedRecord, original: CheckedRecord | undefined
   return !!original && !original.passable && !retried.passable && failureShape(retried) === failureShape(original);
 }
 
-/**
- * HOLD reason when a failed attempt may not be retried: it retried an attempt and failed on the same calls, it was already
- * the second retry, or its work unit spent the budget. Review admission, the failed result and resolve all ask this.
- */
-function retryHold(records: readonly CrossReviewLedgerRecord[], attempt: CheckedRecord): string | undefined {
-  if (attempt.retryOf) {
-    const original = findReview(records, attempt.retryOf) as CheckedRecord | undefined;
-    if (sameFailure(attempt, original)) return `HOLD: ${attempt.reviewId} retried ${attempt.retryOf} and failed on the same calls. ${HOLD_STEP}`;
-    if (original?.retryOf) return `HOLD: ${attempt.reviewId} was already the second retry of a failed review. ${HOLD_STEP}`;
+function interruption(message: string) {
+  if (/^(?:AbortError: )?(?:the )?operation (?:was )?aborted\.?$/i.test(message)) return "abort";
+  if (/^(?:TimeoutError: )?(?:timeout|(?:(?:the )?(?:operation|request) )?timed out)\.?$/i.test(message)) return "timeout";
+  return false;
+}
+
+function interruptedCalls(row: CheckedRecord): string[] | undefined {
+  const failed = row.parts?.filter(part => part.status !== "ok");
+  if (!failed?.length || !row.planFingerprint || row.capExtension || row.approvedRecovery) return;
+  const calls: string[] = [];
+  for (const part of failed) {
+    const reviewer = row.reviewers.find(r => r.family === part.family);
+    if (part.status !== "error" || part.notCalled || part.reused || part.outage || part.retryAfter !== undefined ||
+        reviewer?.status !== "error" || reviewer.providerLimit || reviewer.model !== part.model) return;
+    // A legacy lane with multiple failures recorded just one error. Don't infer the other causes.
+    const cause = part.interruption ?? (failed.filter(p => p.family === part.family).length === 1 && interruption(reviewer.error ?? ""));
+    if (!cause) return;
+    calls.push(`${part.model} #${part.batch}: ${cause === "abort" ? "호출 중단" : "시간 초과"}`);
   }
-  return workUnitHold(records, [attempt.reviewId], { root: attempt.root, paths: new Set(attempt.files.map(({ path }) => path)) }, !attempt.probeResults?.length, !!attempt.capExtension);
+  return calls;
+}
+
+/** All HOLD surfaces and admission use the same decision. Only admission can request user consent. */
+function retryDecision(records: readonly CrossReviewLedgerRecord[], attempt: CheckedRecord): { hold?: string; recovery?: string } {
+  const unit = workUnitReviews(records, [attempt.reviewId], { root: attempt.root, paths: new Set(attempt.files.map(({ path }) => path)) });
+  const original = attempt.retryOf ? findReview(records, attempt.retryOf) as CheckedRecord | undefined : undefined;
+  const repeated = original && sameFailure(attempt, original);
+  // An ordinary retry may change the plan. Only the latest attempt binds recovery; it must
+  // not have carried answers across different plans.
+  const failures = repeated && !original.retryOf && original.sessionId && original.sessionId === attempt.sessionId &&
+    (original.planFingerprint === attempt.planFingerprint || !attempt.parts?.some(part => part.reused)) &&
+    interruptedCalls(original) && interruptedCalls(attempt);
+  const spent = unitSpent(unit, !attempt.probeResults?.length, failures ? failures.length : 1, !!attempt.capExtension);
+  if (spent) return { hold: holdText(unit, spent) };
+  if (attempt.approvedRecovery) return { hold: `HOLD: ${attempt.reviewId} used its one approved retry. ${HOLD_STEP}` };
+  if (repeated) {
+    const reason = `HOLD: ${attempt.reviewId} retried ${attempt.retryOf} and failed on the same calls.`;
+    if (failures && unfinishedAttempt(records, attempt)) {
+      const recovery = failures.join(", ");
+      return { recovery, hold: `${reason} ${recovery}. Only Main in the original session can request one interactive retry of these calls with action:"review", previousReviewId:"${attempt.reviewId}"${attempt.probeResults?.length ? " and the same probeResults" : ""}. Keep the plan unchanged. Approval is not PASS or permission to publish.` };
+    }
+    return { hold: `${reason} ${HOLD_STEP}` };
+  }
+  if (original?.retryOf) return { hold: `HOLD: ${attempt.reviewId} was already the second retry of a failed review. ${HOLD_STEP}` };
+  return {};
+}
+
+function retryHold(records: readonly CrossReviewLedgerRecord[], attempt: CheckedRecord): string | undefined {
+  return retryDecision(records, attempt).hold;
 }
 
 function pendingReview(records: readonly CrossReviewLedgerRecord[], parent: string, probe: boolean): CheckedRecord | undefined {
@@ -5082,6 +5139,8 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const retry = attemptOf(failed);
   const requestedId = retry ? failed!.reviewId : requested;
   const logicalParent = retry?.parent ?? requestedId;
+  let recovery: string | undefined;
+  let promptRuns = input.sessionRuns ?? [];
   if (logicalParent) {
     admission.push(acquireReviewLock(deps, logicalParent, `The next review of ${logicalParent} is still running. Wait for its result instead of continuing twice.`));
     // Serialize the ledger successor read and append across processes.
@@ -5097,8 +5156,20 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     if (records.some((record) => record.type === "cross-review" && (record as CheckedRecord).retryOf === requestedId)) {
       throw new CrossReviewRefusal("That attempt already has a retry. Use its latest reviewId.");
     }
-    const stop = retryHold(records, failed!);
-    if (stop) throw new CrossReviewRefusal(`${stop} A provider-limit failure falls under the standing limit waiver (crossReviewWaiver with the reason).`);
+    const decision = retryDecision(records, findReview(records, requestedId!) as CheckedRecord);
+    if (decision.hold) {
+      if (!decision.recovery || requested !== requestedId || input.maker || !deps.confirmRecovery ||
+          failed!.sessionId !== deps.sessionId || (retry.parent && findReview(records, retry.parent)?.sessionId !== deps.sessionId))
+        throw new CrossReviewRefusal(decision.hold);
+      recovery = decision.recovery;
+      // Freeze only the evidence sent to reviewers. All later checks still count for resolve.
+      if (deps.promptAt) {
+        const before = Date.parse(failed!.ts) - Math.max(0, ...failed!.reviewers.map(r => r.elapsedMs));
+        const prompt = deps.promptAt(failed!.promptEntries, before);
+        if (failed!.round === 1) input = { ...input, userRequest: prompt.request };
+        promptRuns = prompt.runs;
+      }
+    }
     if (!!failed!.probeResults?.length !== !!input.probeResults?.length) {
       throw new CrossReviewRefusal(failed!.probeResults?.length
         ? "To retry a verdict-only probe, submit probeResults again."
@@ -5811,8 +5882,8 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   // check is recognised the way acceptance recognises it, so `cd sub && ./verify` run as `./verify` in sub counts.
   const roundStart = codePrevious && !firstRound ? Date.parse(codePrevious.ts) : undefined;
   const declaredRun = (run: SessionRun) => checks.includes(run.command) || checkOutcomes([run], checks, -1, root, undefined, checkCwds).length > 0;
-  const candidateRuns = probeRound ? [] : roundStart === undefined ? (firstRound ? input.sessionRuns ?? [] : [])
-    : (input.sessionRuns ?? []).filter((run) => declaredRun(run) || (run.startedAt !== undefined && run.startedAt >= roundStart));
+  const candidateRuns = probeRound ? [] : roundStart === undefined ? (firstRound ? promptRuns : [])
+    : promptRuns.filter((run) => declaredRun(run) || (run.startedAt !== undefined && run.startedAt >= roundStart));
   const observedRuns = selectObservedRuns(candidateRuns, [...reviewedFiles, ...changedVerifyInputs].map(({ path }) => ({ path, mtimeMs: mtimeOf(path) })), root, deps.cwd, declaredRun);
   const namedChanges = firstRound
     ? await collectNamedChanges(deps.exec, git, root, deps.cwd, acceptance, new Set([...paths, ...inputPaths, ...referencePaths, ...references.map((reference) => reference.path)]), contextBudget)
@@ -5967,28 +6038,32 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       `Required reviewer ${part.model}, batch ${part.batch}: ${retryTime(part.retryAfter!, time)}.`).join(" "));
   }
   const policy = reviewPolicyIdentity();
-  const fingerprint = loadedReviewPolicy && policy && prepared.every((entry) => entry.reviewer?.fingerprint)
-    ? digest(JSON.stringify({
-      policy: [loadedReviewPolicy, policy, REVIEW_SYSTEM, deps.policyFingerprint?.()], round, parent: previous?.reviewId, root,
+  const fingerprintFor = (loaded: string, active: string) => digest(JSON.stringify({
+      policy: [loaded, active, REVIEW_SYSTEM, deps.policyFingerprint?.()], round, parent: previous?.reviewId, root,
       base: resolvedBase, highRisk: input.highRisk === true, authors: [...new Set(concreteAuthors(authors, deps.mainModel))].sort(),
       reviewers: families.map((family, index) => [family, prepared[index]!.reviewer!.fingerprint]),
       files: reviewedFiles, inputs: probeRound ? previous?.inputs : inputEntries.map(({ path, blob }) => [path, blob]),
       references: references.map(({ path, blob }) => [path, blob]), checks, checkCwds,
       probe: preparedProbes.map(({ finding, command, exitCode, output, outputBytes, truncated }) => [finding.id, command, exitCode, output, outputBytes, truncated]),
       batches: prompts.map(digest),
-    })) : undefined;
+    }));
+  const fingerprint = loadedReviewPolicy && policy && prepared.every((entry) => entry.reviewer?.fingerprint)
+    ? fingerprintFor(loadedReviewPolicy, policy) : undefined;
+  const priorPolicy = policy && loadedReviewPolicy === policy ? priorRecoveryPolicy(policy) : undefined;
   // Unlike the answer cache, admission ignores acceptance prose, session and prompt partition.
   const materialFields = [root, resolvedBase, fileBinding(reviewedFiles), fileBinding(inputEntries),
-    fileBinding(references), checks, checkCwds, input.highRisk === true, loadedReviewPolicy, policy, deps.policyFingerprint?.()];
-  const materialKey = (legacy: boolean) => digest(JSON.stringify([...materialFields, families.map((lane, i) => {
+    fileBinding(references), checks, checkCwds, input.highRisk === true];
+  const materialKey = (legacy: boolean, loaded = loadedReviewPolicy, active = policy) => digest(JSON.stringify([...materialFields, loaded, active, deps.policyFingerprint?.(), families.map((lane, i) => {
     const reviewer = prepared[i]?.reviewer;
     return legacy ? [lane, reviewer?.model] : [lane, reviewer?.model, reviewer?.fingerprint, reviewer?.effort];
   })]));
   const materialPlan = materialKey(false);
   if (!requested) {
     const legacyPlan = materialKey(true);
+    const priorPlan = priorPolicy && materialKey(false, priorPolicy, priorPolicy);
     const latest = records.findLast((row): row is CheckedRecord => row.type === "cross-review" && row.root === root &&
       ((row as CheckedRecord).materialPlan === materialPlan || (row as CheckedRecord).materialPlan === legacyPlan ||
+        (!!priorPlan && (row as CheckedRecord).materialPlan === priorPlan && !!(row as CheckedRecord).retryOf) ||
         (!!fingerprint && (row as CheckedRecord).planFingerprint === fingerprint)));
     if (latest && unfinishedAttempt(records, latest)) {
       const stop = retryHold(records, latest);
@@ -5997,7 +6072,8 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       throw new CrossReviewRefusal(stop ?? `Retry the existing incomplete attempt with previousReviewId "${latest.reviewId}".${deadline > time ? ` ${retryTime(deadline, time)}.` : ""}`);
     }
   }
-  const samePlan = retry && fingerprint !== undefined && fingerprint === failed!.planFingerprint;
+  const samePlan = retry && fingerprint !== undefined && (fingerprint === failed!.planFingerprint ||
+    (!!recovery && !!priorPolicy && fingerprintFor(priorPolicy, priorPolicy) === failed!.planFingerprint));
   const sameSession = failed?.sessionId === deps.sessionId;
   const owner = previous?.sessionId;
   const mixedHandoff = retry && owner !== undefined && (owner !== deps.sessionId || owner !== failed!.sessionId);
@@ -6013,6 +6089,25 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const planned = savedAnswers.reduce((sum, lane, index) => sum + ("error" in prepared[index]! ? 0 : lane.filter(text => text === undefined).length), 0);
   const spent = unitSpent(unit, !probeRound, planned, extension);
   if (spent) throw new CrossReviewRefusal(holdText(unit, spent));
+  if (recovery) {
+    const parts = failed!.parts!;
+    if (!reusable || !policy || policy !== loadedReviewPolicy || !planned || parts.length !== families.length * prompts.length ||
+        families.some((family, i) => savedAnswers[i]!.some((saved, j) => {
+          const part = parts.find(p => p.family === family && p.batch === j + 1);
+          return !part || (part.status === "ok" ? !saved : part.model !== prepared[i]!.reviewer?.model);
+        }))) throw new CrossReviewRefusal(`HOLD: ${requestedId} requires the identical review plan and every successful saved answer. No reviewer was called.`);
+    signal.throwIfAborted();
+    const approved = await deps.confirmRecovery!(requestedId!, recovery);
+    signal.throwIfAborted();
+    if (approved !== true) throw new CrossReviewRefusal(`HOLD: Retry of ${requestedId} was not approved. No reviewer was called.`);
+    const bound = [...reviewedFiles, ...inputEntries, ...references];
+    const current = await currentBlobs(deps.exec, git, root, bound.map(file => file.path));
+    const latest = deps.readAll();
+    const held = findReview(latest, requestedId!) as CheckedRecord | undefined;
+    if (!held || retryDecision(latest, held).recovery !== recovery || held.planFingerprint !== failed!.planFingerprint ||
+        reviewPolicyIdentity() !== policy || bound.some(file => current.get(file.path) !== file.blob))
+      throw new CrossReviewRefusal(`HOLD: ${requestedId} changed during confirmation. No reviewer was called.`);
+  }
   const repo = await repositoryId(deps.exec, git, root);
   const reviewId = deps.newId?.() ?? `xr-${now().toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
   const snapshotDir = join(deps.snapshotRoot, reviewId);
@@ -6099,8 +6194,12 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
         const limit = !signal.aborted && await isReviewerLimit(error);
         const outage = startedCall && !backup && !limit && !callSignal.aborted && called && await reviewerOutage(called);
         const retryAfter = limit ? reviewerRetryDeadline(error, message, observedAt) : undefined;
+        const cause = called?.cause;
+        const restricted = cause && typeof cause === "object" && (("stopDetails" in cause && cause.stopDetails) ||
+          ("errorStatus" in cause && cause.errorStatus !== undefined && cause.errorStatus !== 408));
+        const interrupted = !signal.aborted && !limit && !restricted && interruption(message);
         return {
-          meta: { family, batch, model: called?.model ?? backup?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, ...(!startedCall ? { notCalled: true as const } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}), ...(outage ? { outage: true as const } : {}), ...(fallback ? { fallback } : called?.fallback ? { fallback: called.fallback } : {}) } satisfies ReviewPartResult,
+          meta: { family, batch, model: called?.model ?? backup?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, interruption: interrupted, ...(!startedCall ? { notCalled: true as const } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}), ...(outage ? { outage: true as const } : {}), ...(fallback ? { fallback } : called?.fallback ? { fallback: called.fallback } : {}) } satisfies ReviewPartResult,
           text: called?.partial ?? "", error: message, limit,
         };
       }
@@ -6233,7 +6332,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     type: "cross-review", ts: now().toISOString(), reviewId, sessionId: deps.sessionId, root, repo, materialPlan, round,
     ...(passable && previous ? { previousReviewId: previous.reviewId } : {}),
     ...(!passable ? { attempt: { parent: previous?.reviewId, cwd: deps.cwd, files, inputs: explicitInputs, references: explicitReferences, base: resolvedBase, supersedes } } : {}),
+    ...(!passable && deps.promptEntries !== undefined ? { promptEntries: deps.promptEntries } : {}),
     ...(retry ? { retryOf: requestedId } : {}), ...(fingerprint ? { planFingerprint: fingerprint } : {}), parts: recordedParts,
+    ...(recovery ? { approvedRecovery: true } : {}),
     ...(carryScope ? { carryScope, carryRequest, carryCwd } : {}),
     ...(passable && inheritChains.length ? { ...(carrying ? { carriedFrom: carryCandidate!.reviewId } : {}), carriedBindings, carriedResolutions: [...carriedResolutions.values()] } : {}),
     ...(verifyFixes ? { verifyFixes: { submissions: submittedFixes }, verdicts } : {}),

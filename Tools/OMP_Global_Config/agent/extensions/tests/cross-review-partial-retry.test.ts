@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
 import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, MAX_WORK_UNIT_REVIEW_SECONDS, nextReview, openSessionChains, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
+import { executeCrossReview } from "../cross-review";
 import { integrateTool } from "../../tools/git-finalizer/integrate";
 
 const roots: string[] = [];
@@ -173,6 +174,141 @@ test("a failed split batch does not cancel or discard its sibling; the same fail
   expect(f.calls).toHaveLength(0);
   f.model.openai = "openai/replacement";
   expect((await f.review({ files: ["a.ts", "b.ts"], authors: ["anthropic/author"] })).passable).toBe(true);
+});
+
+async function heldReview(error = "The operation was aborted.", sibling: string | Error = clean) {
+  const f = fixture();
+  f.data.answer = lane => lane === "anthropic" ? new Error(error) : sibling;
+  const first = await f.review({ userRequest: { messages: [] } });
+  f.deps.promptEntries = 0;
+  const held = await f.retry(first.reviewId, { userRequest: { messages: [] } });
+  expect(held.action).toBe("HOLD");
+  f.calls.length = 0;
+  f.data.answer = () => clean;
+  const dialogs: string[] = [];
+  const resume = (answer: () => Promise<number | undefined>, kind = "main", hasUI = true) =>
+    executeCrossReview({ action: "review", previousReviewId: held.reviewId }, {
+      cwd: f.cwd, agent: { kind }, hasUI,
+      sessionManager: { getSessionId: () => f.deps.sessionId, getBranch: () => [
+        { type: "message", role: "user", message: { role: "user", content: "What happened?" } },
+        { type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "bash", id: "late", arguments: { command: check } }] } },
+        { type: "message", message: { role: "toolResult", toolCallId: "late", details: { exitCode: 0 }, content: [{ type: "text", text: "later check" }] } },
+      ] },
+      ui: { select: async (title: string, options: string[]) => {
+        dialogs.push(title);
+        expect(options[0]).toBe("거부");
+        const selected = await answer();
+        return selected === undefined ? undefined : options[selected];
+      } },
+    } as unknown as Parameters<typeof executeCrossReview>[1], signal, () => f.deps);
+  return { ...f, first, held, dialogs, resume };
+}
+
+test("HOLD recovery: only interactive Main in the original session can grant one call, not PASS", async () => {
+  const f = await heldReview();
+  expect(f.held.nextStep).toContain(`previousReviewId:"${f.held.reviewId}"`);
+  expect(await f.resolve(f.first.reviewId)).toMatchObject({ action: "HOLD", pass: false, hold: expect.stringContaining("호출 중단") });
+  const grant = async () => 1;
+  await expect(f.review()).rejects.toThrow(f.held.reviewId);
+  await expect(f.resume(grant, "sub")).rejects.toThrow("HOLD");
+  await expect(f.resume(grant, "main", false)).rejects.toThrow("HOLD");
+  const session = f.deps.sessionId;
+  f.deps.sessionId = "replacement";
+  await expect(f.resume(grant)).rejects.toThrow("HOLD");
+  f.deps.sessionId = session;
+  expect(f.dialogs).toEqual([]);
+  for (const answer of [0, undefined]) await expect(f.resume(async () => answer)).rejects.toThrow("not approved");
+  expect(f.calls).toEqual([]);
+  const result = await f.resume(async () => {
+    await expect(f.resume(grant)).rejects.toThrow("still running");
+    return 1;
+  });
+  expect(f.dialogs).toHaveLength(3);
+  expect(f.dialogs[2]).toContain(f.held.reviewId);
+  expect(f.dialogs[2]).toContain("호출 중단");
+  expect(f.calls.map(c => c.lane)).toEqual(["anthropic"]);
+  expect(result).toMatchObject({ action: "RESOLVE", retryOf: f.held.reviewId });
+  expect(coveredBlobs(f.deps.readAll(), f.cwd).size).toBe(0);
+  await expect(f.resume(grant)).rejects.toThrow("already has a retry");
+  expect((await f.resolve(result.reviewId)).pass).toBe(true);
+});
+
+test("HOLD recovery: another timeout exhausts the grant even on its new ID", async () => {
+  const f = await heldReview("TimeoutError: The operation timed out");
+  f.data.answer = () => new Error("timeout");
+  const again = await f.resume(async () => 1);
+  expect(again.action).toBe("HOLD");
+  expect(f.dialogs[0]).toContain("시간 초과");
+  f.deps.confirmRecovery = async () => { throw Error("unexpected dialog"); };
+  await expect(f.retry(again.reviewId)).rejects.toThrow("used its one approved retry");
+  expect(f.calls).toHaveLength(1);
+});
+
+test("HOLD recovery: preserved findings still block resolve", async () => {
+  const f = await heldReview("timeout", defect);
+  const result = await f.resume(async () => 1);
+  expect(result.action).toBe("FIX");
+  expect((await f.resolve(result.reviewId)).pass).toBe(false);
+  expect(f.calls.map(c => c.lane)).toEqual(["anthropic"]);
+});
+
+test("HOLD recovery binds only the latest plan and its answers after a changed ordinary retry", async () => {
+  const f = fixture();
+  const abort = new Error("The operation was aborted.");
+  f.data.answer = lane => lane === "anthropic" ? abort : clean;
+  const first = await f.review();
+  f.put("a.ts", "export const a = 2;\n");
+  f.data.answer = lane => lane === "anthropic" ? abort : defect;
+  const held = await f.retry(first.reviewId, { references: ["context.md"] });
+  expect(held.action).toBe("HOLD");
+  expect(held.parts.every(part => !part.reused)).toBe(true);
+  expect((await f.resolve(first.reviewId)).hold).toContain(`previousReviewId:"${held.reviewId}"`);
+  const prompt = f.calls.findLast(call => call.lane === "anthropic")!.prompt;
+  f.calls.length = 0;
+  let dialogs = 0;
+  f.deps.confirmRecovery = async () => { dialogs++; return true; };
+  f.data.answer = () => clean;
+  f.put("a.ts", "export const a = 1;\n");
+  await expect(f.retry(held.reviewId)).rejects.toThrow("identical review plan");
+  f.put("a.ts", "export const a = 2;\n");
+  const recovered = await f.retry(held.reviewId);
+  expect(dialogs).toBe(1);
+  expect(f.calls).toEqual([{ lane: "anthropic", prompt }]);
+  expect(recovered.action).toBe("FIX");
+  expect((await f.resolve(recovered.reviewId)).pass).toBe(false);
+});
+
+test("HOLD recovery: changed plan, lost sibling, or edit during consent never widens the grant", async () => {
+  const f = await heldReview();
+  f.deps.confirmRecovery = async () => { throw Error("unexpected dialog"); };
+  await expect(f.retry(f.held.reviewId, { acceptance: "different" })).rejects.toThrow("identical review plan");
+  f.data.policy = "other";
+  await expect(f.resume(async () => 1)).rejects.toThrow("identical review plan");
+  f.data.policy = "v1";
+  await expect(f.resume(async () => { f.put("a.ts", "changed"); return 1; })).rejects.toThrow("changed during confirmation");
+  f.put("a.ts", "export const a = 1;\n");
+  writeFileSync(join(f.held.snapshotDir, "answer-openai-1.txt"), "damaged");
+  await expect(f.resume(async () => 1)).rejects.toThrow("successful saved answer");
+  expect(f.dialogs).toHaveLength(1);
+  expect(f.calls).toEqual([]);
+});
+
+test.each(["401 unauthorized", "policy refusal", "429 rate_limit_error", "gateway offline"])("HOLD recovery excludes %s", async error => {
+  const f = await heldReview(error, new Error(error));
+  await expect(f.resume(async () => 1)).rejects.toThrow("HOLD");
+  expect(f.dialogs).toEqual([]);
+  expect(f.calls).toEqual([]);
+});
+
+test.each(["calls", "time"])("HOLD recovery cannot extend the %s budget", async budget => {
+  const f = await heldReview();
+  const row = f.deps.readAll()[0]!;
+  if (row.type !== "cross-review") throw Error("missing attempt");
+  f.deps.append({ ...row, reviewId: "spent", parts: Array(budget === "calls" ? MAX_WORK_UNIT_CALLS : 1).fill(f.first.parts[0]),
+    reviewers: row.reviewers.map(r => ({ ...r, elapsedMs: budget === "time" ? MAX_WORK_UNIT_REVIEW_SECONDS * 1000 : 1 })) } as typeof row);
+  await expect(f.resume(async () => 1)).rejects.toThrow(/reviewer (calls|minutes)/);
+  expect(f.dialogs).toEqual([]);
+  expect(f.calls).toEqual([]);
 });
 
 test("split usage ids belong only to the row that incurred the charge", async () => {

@@ -177,10 +177,10 @@ async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<R
 
 const { noticePrefixes } = parseAutoEffortConfig(undefined);
 
-function collectReviewRequest(ctx: ExtensionContext, maker: boolean) {
+function collectReviewRequest(branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, maker: boolean) {
   const messages: string[] = [];
   let explicit: string[] | undefined;
-  for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+  for (const entry of branch) {
     if (entry.type === "custom" && entry.customType === "goal-lane") {
       const conditions = (entry.data as { explicit?: unknown } | undefined)?.explicit;
       explicit = Array.isArray(conditions) ? conditions.filter((item): item is string => typeof item === "string") : undefined;
@@ -518,6 +518,7 @@ export async function executeCrossReview(
   const deps: ReviewDeps = onUpdate ? { ...made, onProgress: (progress) => onUpdate({ content: [{ type: "text", text: progress.text }], details: { progress } }) } : made;
   if (params.action === "review") {
     if (params.mainAcceptance !== undefined) throw new CrossReviewRefusal("mainAcceptance is a resolve-only option.");
+    const branch = ctx.sessionManager?.getBranch?.() ?? [];
     const input: ReviewInput = {
       files: params.files ?? [], acceptance: params.acceptance ?? "", authors: params.authors ?? [],
       highRisk: params.highRisk, previousReviewId: params.previousReviewId, base: params.base, inputs: params.inputs, references: params.references, probeResults: params.probeResults, maker: sub,
@@ -525,11 +526,27 @@ export async function executeCrossReview(
       // Round-one retries read the current branch. A changed request changes the
       // exact batch prompts, so no reviewer answer from the old branch is reused.
       userRequest: !params.previousReviewId || deps.readAll().some((row) => row.type === "cross-review" && row.reviewId === params.previousReviewId && !row.passable && row.round === 1)
-        ? collectReviewRequest(ctx, sub) : undefined,
-      sessionRuns: collectSessionRuns(ctx.sessionManager?.getBranch?.() ?? []), checks: params.checks, supersedes: params.supersedes,
+        ? collectReviewRequest(branch, sub) : undefined,
+      sessionRuns: collectSessionRuns(branch), checks: params.checks, supersedes: params.supersedes,
       acceptedLimits: params.acceptedLimits, capExtension: params.capExtension, userMessages: collectUserMessages(ctx),
     };
-    return runReview(input, { ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths) }, signal);
+    return runReview(input, {
+      ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths),
+      promptEntries: branch.length,
+      promptAt: (entries, before) => {
+        // Older attempts didn't store the branch boundary. The full prompt digest must still match.
+        const original = entries === undefined ? branch.filter(e => Date.parse(e.timestamp) < before) : branch.slice(0, entries);
+        return { request: collectReviewRequest(original, sub), runs: collectSessionRuns(original) };
+      },
+      confirmRecovery: ctx.agent?.kind === "main" && ctx.hasUI && ctx.ui?.select ? async (id, failures) => {
+        const active = () => ctx.agent?.kind === "main" && ctx.hasUI && ctx.sessionManager.getSessionId() === deps.sessionId;
+        if (!active()) return false;
+        // The terminal's confirm dialog puts Yes first. Put refusal first on every host instead.
+        const grant = "실패한 호출만 1회 재시도";
+        const answer = await ctx.ui.select(`검토 ${id} · ${failures}\n같은 내용으로 한 번 더 요청할까? 검토 통과나 게시 승인은 아니야.`, ["거부", grant], { signal });
+        return answer === grant && active();
+      } : undefined,
+    }, signal);
   }
   if (params.action === "resolve") {
     if (params.verifyFixes !== undefined) throw new CrossReviewRefusal("verifyFixes is a review-only option.");
