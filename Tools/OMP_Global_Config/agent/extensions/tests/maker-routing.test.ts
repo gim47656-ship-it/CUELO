@@ -15,7 +15,7 @@ const registryModel = { thinking: { efforts: ["low", "medium", "high", "xhigh"] 
 
 function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }) {
   const routing = registerMakerRouting({
-    settings: async () => ({ getModelRoles: () => ({ implAstra: "openai-codex/test-astra:auto", implSonnet: `${sonnet}:high`, implSol: `${sol}:auto` }) }),
+    settings: async () => ({ getModelRoles: () => ({ implDeepSeekFlash: "deepseek/deepseek-v4-flash:high", implTerra: "openai-codex/test-terra:auto", implAstra: "openai-codex/test-astra:auto", implSonnet: `${sonnet}:high`, implSol: `${sol}:auto` }) }),
     owners: () => [],
   });
   const ctx = { sessionManager: { getSessionId: () => "dispatch-test" }, modelRegistry: registry } as never;
@@ -27,11 +27,11 @@ function item(name: string, path: string, model = `${sonnet}:auto`) {
 }
 
 describe("task candidate and reservation admission", () => {
-  test("omitted model uses the configured Sol role but an invalid selector is never substituted", async () => {
+  test("omitted model uses the configured DeepSeek role but an invalid selector is never substituted", async () => {
     const h = harness();
     const omitted = { ...item("Default", "default.ts"), model: undefined };
     const result = await h.beforeTask({ tasks: [omitted, item("Light", "research.ts", "LIGHT_ASTRA")] }, "default");
-    expect(result?.input?.tasks).toMatchObject([{ model: `${sol}:high` }, { model: "openai-codex/test-astra:low" }]);
+    expect(result?.input?.tasks).toMatchObject([{ model: "deepseek/deepseek-v4-flash:high" }, { model: "openai-codex/test-astra:low" }]);
     const light = (result?.input?.tasks as Record<string, unknown>[])[1]!;
     expect(Reflect.has(light, effortRange)).toBe(false);
     const limited = harness({ find: () => ({ thinking: { efforts: ["medium", "high"] } }), refreshDiscoverableProviders: async () => {} });

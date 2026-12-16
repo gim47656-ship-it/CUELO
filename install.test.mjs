@@ -924,7 +924,7 @@ test("a new profile accepts explicitly selected review and document tool roles",
     const result = createProfileConfig(agentDir, parseArgs(args).roles);
     const config = YAML.parse(fs.readFileSync(result.configPath, "utf8"));
     assert.deepEqual(config.modelRoles, selected);
-    assert.deepEqual(result.missing, ["default", "implSol", "implAstra", "implSonnet", "implOpus", "makerHardUiOpus", "makerHardCodeOpus", "makerHardCodeSonnet"]);
+    assert.deepEqual(result.missing, ["default", "implDeepSeekFlash", "implTerra", "implSol", "implAstra", "implSonnet", "implOpus", "makerHardUiOpus", "makerHardCodeOpus", "makerHardCodeSonnet"]);
   } finally {
     fs.rmSync(agentDir, { recursive: true, force: true });
   }
@@ -935,6 +935,9 @@ test("the installer and the app read the same harness role list, which names no 
   assert.deepEqual(harnessRoles(), policy.harnessModelRoles);
   for (const name of ["implDeepSeek", "agyAccount"]) assert.equal(harnessRoles().includes(name), false, name);
   assert.throws(() => parseArgs(["setup", "--role", "implDeepSeek=hive/x"]), /--role takes/);
+  const roles = parseArgs(["setup", "--role", "implDeepSeekFlash=deepseek/deepseek-v4-flash:high", "--role", "implTerra=openai-codex/gpt-6.1-terra:auto"]).roles;
+  assert.equal(roles.implDeepSeekFlash, "deepseek/deepseek-v4-flash:high");
+  assert.equal(roles.implTerra, "openai-codex/gpt-6.1-terra:auto");
 });
 
 test("a new profile gets the safe defaults and exactly the named model roles; an existing config is never touched", () => {

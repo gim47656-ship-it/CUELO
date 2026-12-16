@@ -24,10 +24,10 @@ export function groupModelRoles(roles: readonly ModelRoleAssignment[], ko: boole
     group("Light", [], shared && (ko
       ? `implAstra를 씁니다. 작업마다 low 또는 medium을 고릅니다. (${shared})`
       : `Uses implAstra with low or medium effort per task (${shared}).`)),
-    group("Maker", ["implAstra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]),
+    group("Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]),
     group("Verifier", ["implFable"], shared && (ko
-      ? `OpenAI 작업은 implFable로 검증합니다. Anthropic 작업은 implAstra 설정을 씁니다. (${shared})`
-      : `implFable verifies OpenAI work. Anthropic work uses implAstra (${shared}).`)),
+      ? `OpenAI 작업은 implFable로 검증합니다. Anthropic과 DeepSeek 작업은 implAstra 설정을 씁니다. (${shared})`
+      : `implFable verifies OpenAI work. Anthropic and DeepSeek work uses implAstra (${shared}).`)),
     group("Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]),
     group("Writer", ["draft"]),
     group(ko ? "직접 선택하는 Maker" : "Manual Maker choices", [

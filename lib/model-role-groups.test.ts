@@ -9,7 +9,7 @@ function role(id: string): ModelRoleAssignment {
 
 const roles = [
   ...["review", "implFable", "implHaiku", "draftFallback", "default", "draft", "crossReviewAnthropic",
-    "custom", "implSol", "makerHardCodeOpus", "makerHardUiOpus", "crossReviewOpenAI", "skim", "makerHardCodeSonnet"].map(role),
+    "custom", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus", "crossReviewOpenAI", "skim", "makerHardCodeSonnet"].map(role),
   { ...role("implAstra"), selector: "local/own-model:high" },
   { ...role("private"), hidden: true },
 ];
@@ -17,7 +17,7 @@ const roles = [
 test("shared Light and Verifier settings point at one editable Maker assignment", () => {
   const groups = groupModelRoles(roles, false, "");
   assert.deepEqual(groups.filter((group) => !group.advanced).map(({ title, rows }) => [title, rows.map((r) => r.role)]), [
-    ["Main", ["default"]], ["Light", []], ["Maker", ["implAstra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
+    ["Main", ["default"]], ["Light", []], ["Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
     ["Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]], ["Writer", ["draft"]],
   ]);
   for (const group of [groups[1], groups[3]]) assert.match(group.note!, /local\/own-model/);

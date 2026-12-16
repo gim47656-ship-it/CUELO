@@ -297,7 +297,7 @@ Main의 사전 검수 안내에는 요청·수용 조건 발췌를 싣지 않고
 
 사용자가 목적, 범위나 수용 조건을 바꾸면 Main은 기존 담당자가 이어갈지, 새로 맡길지 먼저 판단합니다.
 모델 선택표는 Main이 실제로 새 발주를 고를 때만 적용하며, 국소 수정은 현재 담당자와 모델을 유지합니다. 한정된 구현 실패를 다른 담당자에게 넘길 때는 실패 근거와 명시적인 인계가 필요합니다. 기존의 필수 교차 검토와 승인 절차는 그대로입니다.
-단순 수정과 문서는 Astra, 조사와 일반 구현은 Sol high, 복잡한 구현과 UI 및 재설계는 Opus high가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
+단순 수정과 문서는 Astra, 독립 조사는 Terra low 또는 medium, 일반 구현은 DeepSeek Flash high, 복잡한 구현과 UI 및 재설계는 Opus high가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
 Main이 실제 재작업을 지시할 때는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)의
 `REWORK task_id=... role=maker previous_revision=... next_revision=...`와
 `finding_id=... source=...`를 후속 메시지에 넣어야 합니다. 평문 지시만으로 새 attempt가 기록되지는 않습니다.

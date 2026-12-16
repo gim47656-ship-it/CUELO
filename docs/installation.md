@@ -146,7 +146,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 ```
 
 - `--model`은 core의 `default` 역할만 설정합니다.
-- `--role <이름>=<provider/model>`은 하네스 역할을 하나씩 지정하며 여러 번 쓸 수 있습니다. Maker 역할은 `implAstra`, `implSol`, `implSonnet`, `implOpus`, `makerHardUiOpus`, `makerHardCodeOpus`, `makerHardCodeSonnet`이며, [다른 도구 역할](#하네스-도구검토판정-역할)도 같은 옵션으로 지정합니다.
+- `--role <이름>=<provider/model>`은 하네스 역할을 하나씩 지정하며 여러 번 쓸 수 있습니다. Maker 역할은 `implAstra`, `implDeepSeekFlash`, `implTerra`, `implSol`, `implSonnet`, `implOpus`, `makerHardUiOpus`, `makerHardCodeOpus`, `makerHardCodeSonnet`이며, [다른 도구 역할](#하네스-도구검토판정-역할)도 같은 옵션으로 지정합니다.
 - 역할은 `config.yml`을 새로 만들 때만 기본값과 함께 기록됩니다. 파일이 이미 있으면 절대 고치지 않고, 무시한 역할과 아직 지정되지 않은 역할을 출력합니다.
 - 지정하지 않은 역할은 나중에 CUELO 설정의 Model roles 화면에서 고릅니다. 설치 스크립트는 모델을 추측해서 채우지 않습니다.
 
@@ -155,12 +155,14 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 `omp`만 설치했던 프로필에는 `config.yml`이 이미 있을 수 있습니다. `setup` 출력의 `Model roles not set`은 **사용자에게 남은 작업**이지 자동 설정 성공이 아닙니다. 자신의 `~/.omp/agent/config.yml`을 백업하고, 현재 키를 삭제하지 말고 다음을 대조합니다. 다른 `--home`을 썼다면 그 안의 `.omp/agent/config.yml`을 봅니다.
 
 1. 대화용 `modelRoles.default`를 **설정 > 모델·계정 > 모델 역할**에서 현재 로그인한 제공자의 모델로 정합니다. 기존 설정이 올바르면 유지합니다. 앱에서 프로젝트별 역할로 저장할 수도 있으므로, Main/Maker가 읽을 **global** 설정인지 확인하세요.
-2. Maker 후보는 1번과 같은 모델 역할 화면에서 고릅니다. 아래 일곱 키는 프로필에 값이 없어도 목록 끝에 `미설정`으로 표시되므로 YAML을 먼저 고칠 필요가 없습니다. 화면을 여는 것만으로는 아무것도 저장되지 않고, 모델을 고른 역할만 선택한 저장 위치(전역 또는 이 프로젝트)의 `modelRoles`에 기록됩니다. 임의 모델을 자동으로 채우지 않습니다. 새 사용자 본인이 로그인, 사용 가능 여부, 모델 registry의 지원 추론 단계와 사용 비용을 확인해 `provider/model[:effort]`를 골라야 합니다. 역할을 저장해도 로그인이나 실제 호출 가능 여부를 확인하지는 않습니다. YAML에 직접 적어도 결과는 같습니다.
+2. Maker 후보는 1번과 같은 모델 역할 화면에서 고릅니다. 아래 아홉 키는 프로필에 값이 없어도 목록 끝에 `미설정`으로 표시되므로 YAML을 먼저 고칠 필요가 없습니다. 화면을 여는 것만으로는 아무것도 저장되지 않고, 모델을 고른 역할만 선택한 저장 위치(전역 또는 이 프로젝트)의 `modelRoles`에 기록됩니다. 임의 모델을 자동으로 채우지 않습니다. 새 사용자 본인이 로그인, 사용 가능 여부, 모델 registry의 지원 추론 단계와 사용 비용을 확인해 `provider/model[:effort]`를 골라야 합니다. 역할을 저장해도 로그인이나 실제 호출 가능 여부를 확인하지는 않습니다. YAML에 직접 적어도 결과는 같습니다.
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
    | `implAstra` | 단순 수정과 문서, Anthropic 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
-   | `implSol` | 조사와 일반 구현 | 지원되는 Sol 모델을 지정합니다. |
+   | `implDeepSeekFlash` | 일반 구현 | high를 지원하는 모델을 지정합니다. |
+   | `implTerra` | 읽기 전용 조사 | low와 medium을 지원하는 모델을 지정합니다. |
+   | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
    | `implSonnet` | 직접 선택하는 일반 작업 | 지원되는 Sonnet 모델을 지정합니다. |
    | `implOpus` | 직접 선택하는 일반 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardUiOpus` | 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
@@ -220,7 +222,7 @@ node install.mjs harness-update
 
 설치 기록은 이 기능이 적용된 `setup`과 컨테이너 기동에서 남습니다. 그 전에 설치한 프로필에서 배포본과 같은 파일은 `identical`, 다른 파일은 `untracked`로 나옵니다. `untracked` 파일은 배포본과 직접 대조해 사용자 수정은 보존하면서 반영하세요. 반영한 뒤 CUELO와 `omp`를 다시 시작하고 새 세션에서 역할 목록과 실제 선택 모델을 확인하세요. 설치 성공이나 기존 세션의 표시만으로 전환 완료를 판단하지 마세요.
 
-`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). 일반 구현 기본값은 `implSol`입니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
+`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). 일반 구현 기본값은 `implDeepSeekFlash`입니다. 이 역할이 없는 기존 설정에서는 모델 생략 시 `implSol`을 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
 
 
 ### 다른 프로필에 설치(`--home`)

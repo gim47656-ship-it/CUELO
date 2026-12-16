@@ -276,6 +276,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
       const base = cut > 0 ? requested.slice(0, cut) : requested;
       const selected = item.model === undefined
         ? profiles.find(candidate => candidate.profile.modelConfigPath === defaultMakerModelConfigPath)
+          ?? (modelRoles.implDeepSeekFlash === undefined ? profiles.find(candidate => candidate.profileId === "NORMAL_SOL") : undefined)
         : profiles.find(candidate => requested === candidate.profileId || base === candidate.role || base === candidate.model);
       if (!selected) return { block: true, reason: `'${clipped(name, 40)}': task의 model에 Maker 후보 역할, 모델 또는 프로필 ID를 지정하세요(rule://agent-workflow).` };
       const slash = selected.model.indexOf("/");
