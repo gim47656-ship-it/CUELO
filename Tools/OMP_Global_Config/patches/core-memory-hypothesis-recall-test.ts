@@ -120,6 +120,8 @@ function roundtrip(base: string, recallOnly: boolean): void {
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 assert.ok(target, "OMP_CORE_PATCH_TARGET must name an isolated patched core");
+// Direct Beam fixture calls bypass the facade's scoped noEmbeddings option on older cores.
+process.env.MNEMOPI_NO_EMBEDDINGS = "1";
 const core = resolve(target, "src");
 const stateMod = await import(`${core}/mnemopi/state.ts`);
 const { mnemopiBackend } = await import(`${core}/mnemopi/backend.ts`);

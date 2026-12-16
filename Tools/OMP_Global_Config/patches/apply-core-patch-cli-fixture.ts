@@ -12,7 +12,7 @@ import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 export const SCRIPT = resolve(import.meta.dirname, "apply-core-patch.mjs");
 
 /** 전역 npm 위치는 PC마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다. */
-function resolveCore(): string {
+function resolveCore(): { path: string; pristine: boolean } {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
 	const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
 	const candidates = env
@@ -21,12 +21,13 @@ function resolveCore(): string {
 	const hit = candidates.find(p => existsSync(join(p, "src/registry/agent-registry.ts")));
 	if (!hit) throw new Error(`CUELO 전역 설치를 찾지 못했다: ${candidates.join(", ")}`);
 	// 포크 빌드는 패치 대상이 아니다(패치 도구가 할 일 없음으로 끝난다). 이 시험은 패치 도구 자체를 보므로 순정 npm 사본에서 돈다.
-	if (!forkBuild(hit)) return hit;
-	const pristine = process.env.CUELO_CI_PATCHER_PRISTINE || process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
+	if (!forkBuild(hit)) return { path: hit, pristine: false };
+	const patcherPristine = process.env.CUELO_CI_PATCHER_PRISTINE;
+	const pristine = patcherPristine || process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
 	if (!pristine || !existsSync(join(pristine, "src/registry/agent-registry.ts")) || forkBuild(pristine)) {
 		throw new Error(`대상이 포크 빌드다: ${hit}. 패치 도구 시험에는 순정 npm 코어가 필요하다(CUELO_CI_PATCHER_PRISTINE).`);
 	}
-	return pristine;
+	return { path: pristine, pristine: Boolean(patcherPristine) };
 }
 
 let pass = 0;
@@ -41,8 +42,8 @@ export function check(name: string, cond: boolean, detail = ""): void {
 	}
 }
 
-const CORE = resolveCore();
-console.log(`원본 ${CORE}`);
+const core = resolveCore();
+console.log(`원본 ${core.path}`);
 
 export const tmpRoot = mkdtempSync(join(tmpdir(), "omp-core-patch-cli-"));
 export const fixture = join(tmpRoot, "target");
@@ -54,13 +55,16 @@ mkdirSync(emptyTarget, { recursive: true });
 // Include version alternates (some targets exist only on one release).
 const editFiles = corePatchTargetFiles();
 if (editFiles.length === 0) throw new Error("apply-core-patch.mjs 에서 EDITS 대상 파일을 하나도 뽑지 못했다");
-for (const rel of editFiles) {
-	const src = join(CORE, rel);
-	if (!existsSync(src)) continue;
-	const dest = join(fixture, rel);
-	mkdirSync(dirname(dest), { recursive: true });
-	copyFileSync(src, dest);
+export function copyTargets(from: string, to: string): void {
+	for (const rel of editFiles) {
+		const src = join(from, rel);
+		if (!existsSync(src)) continue;
+		const dest = join(to, rel);
+		mkdirSync(dirname(dest), { recursive: true });
+		copyFileSync(src, dest);
+	}
 }
+copyTargets(core.path, fixture);
 export const baseEnv = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, OMP_CORE_PATCH_TARGET: fixture };
 
 type Run = { code: number | null; out: string };
@@ -73,10 +77,12 @@ export function run(args: string[], opts: { env?: NodeJS.ProcessEnv; cwd?: strin
 	return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
-// 살아 있는 설치가 이미 적용된 상태일 수도, 아닐 수도 있다. 사본을 먼저 되돌려
-// "미적용" 기준선을 만든다(이 한 번은 준비 단계라 판정하지 않는다).
-const baseline = run(["--revert"]);
-if (baseline.code !== 0) throw new Error(`사본 기준선을 만들지 못했다: code=${baseline.code}\n${baseline.out}`);
+// CI's explicit patcher input is a pristine npm install. Live installs and fallback
+// sources may already be patched; normalize only those on the private copy.
+if (!core.pristine) {
+	const baseline = run(["--revert"]);
+	if (baseline.code !== 0) throw new Error(`사본 기준선을 만들지 못했다: code=${baseline.code}\n${baseline.out}`);
+}
 export const snapshot = new Map(
 	editFiles.filter(rel => existsSync(join(fixture, rel))).map(rel => [rel, readFileSync(join(fixture, rel))] as const),
 );

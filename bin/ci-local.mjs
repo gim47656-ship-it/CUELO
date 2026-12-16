@@ -33,10 +33,11 @@ export function appTestFlags(cores, gib) {
 export function harnessWidth(cores, gib) {
   const half = Math.max(1, Math.floor(cores / 2));
   if (gib >= 20) return { extensions: cores >= 8 ? 4 : 1, core: half };
-  // On larger hosts leave the SDK pool capped, but keep short extension
-  // fixtures moving while the long git and PowerShell fixtures wait on I/O.
+  // One more core worker costs about 0.5 GiB on a 16-thread host. Keep
+  // the extension pool and the budgets on smaller machines unchanged.
+  if (cores >= 16 && gib >= 16) return { extensions: 3, core: 4 };
   if (cores >= 8 && gib >= 14) return { extensions: cores >= 12 ? 3 : 2, core: 3 };
-  if (cores >= 12 && gib >= 12) return { extensions: 2, core: 2 };
+  if (cores >= 12 && gib >= 12) return { extensions: 2, core: cores >= 16 ? 3 : 2 };
   return { extensions: 1, core: Math.min(2, half) };
 }
 
@@ -367,6 +368,17 @@ export async function withPrivateCache(env, body, parent = tmpdir()) {
   }
 }
 
+// Rank only the selected shard. Preserve the CLI-first order on small pools
+// and leave the original array in report order.
+function coreRank(name, parallel) {
+  if (parallel >= 3) {
+    if (name === "core-memory-hypothesis-recall-test.ts") return 0;
+    if (name === "core-patch-test.ts") return 1;
+    if (name === "core-relay-regression-test.ts" || name === "core-sealed-seat-rows-test.ts") return 3;
+  }
+  return name.startsWith("apply-core-patch-cli-part-") ? 2 : 4;
+}
+
 export async function runCoreQueue(queue, parallel, signal, first, execute) {
   const priority = first && queue.find(test => test.name === first);
   if (priority) {
@@ -378,10 +390,11 @@ export async function runCoreQueue(queue, parallel, signal, first, execute) {
       throw new Error(`Failed: ${priority.name} (${priority.failure})`);
     }
   }
+  const ordered = queue.toSorted((a, b) => coreRank(a.name, parallel) - coreRank(b.name, parallel));
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, async () => {
     while (!signal.aborted && next < queue.length) {
-      const test = queue[next++];
+      const test = ordered[next++];
       if (test !== priority) await execute(test);
     }
   }));
@@ -399,16 +412,14 @@ async function runCore(env, signal, shard) {
   // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
   // (2026-11-29: a 1.1 s test took 6.9 s). GitHub runners keep every core.
   const cores = Number(execFileSync("nproc", { encoding: "utf8", env }));
-  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : harnessWidth(cores, sharedGiB).core;
+  const parallel = process.env.GITHUB_ACTIONS === "true" ? cores : harnessWidth(cores, Math.min(sharedGiB, availableGiB())).core;
   const logs = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-core-tests-"));
   const runs = files.map((file) => ({ file, name: basename(file), log: join(logs, `${basename(file)}.log`) }));
-  // The long CLI parts are last in report order; start them first, then run the sorted core files.
-  const startOrder = [...runs.filter((test) => cliParts.includes(test.file)), ...runs.filter((test) => !cliParts.includes(test.file))];
   try {
     console.log(`Running ${runs.length} core test files (bun run, up to ${parallel} at once)`);
     const first = !shard && env.GITHUB_ACTIONS !== "true" && process.env.OMP_FINALIZE_RUN_ID
       ? process.env.CUELO_CI_CORE_FIRST : undefined;
-    await runCoreQueue(startOrder, parallel, signal, first, async test => {
+    await runCoreQueue(runs, parallel, signal, first, async test => {
       const started = performance.now();
       test.failure = await withTestScratch(env, test.name, (testEnv) => coreTest(test.file, test.log, testEnv, signal));
       test.seconds = ((performance.now() - started) / 1000).toFixed(1);

@@ -13,8 +13,15 @@ const invocations: Array<[string, string, string | undefined]> = [
 	["상대 경로", "./apply-core-patch.mjs", dirname(SCRIPT)],
 	["드라이브 문자 소문자", SCRIPT.charAt(0).toLowerCase() + SCRIPT.slice(1), undefined],
 ];
+// On Linux some Windows spellings are identical, including the working directory.
+const checksByInvocation = new Map<string, ReturnType<typeof run>>();
 for (const [label, scriptPath, cwd] of invocations) {
-	const r = run(["--check"], { script: scriptPath, cwd });
+	const key = JSON.stringify([scriptPath, cwd]);
+	let r = checksByInvocation.get(key);
+	if (!r) {
+		r = run(["--check"], { script: scriptPath, cwd });
+		checksByInvocation.set(key, r);
+	}
 	check(`${label} 호출도 실제로 실행된다`, r.out.includes("대상 ") && r.code !== null, `code=${r.code} out=${r.out.slice(0, 200)}`);
 }
 

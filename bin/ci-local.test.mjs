@@ -38,6 +38,17 @@ test("a persistent core failure stops its retry, but a recovered or unknown hint
   }
 });
 
+test("long core jobs start early without changing the report or displacing a retry", async () => {
+  const names = ["a.ts", "core-memory-hypothesis-recall-test.ts", "core-patch-test.ts", "b.ts", "apply-core-patch-cli-part-1.ts"];
+  const runs = names.map(name => ({ name }));
+  for (const [width, expected] of [[2, [3, 4, 0, 1, 2]], [4, [3, 1, 2, 4, 0]]]) {
+    const started = [];
+    await runCoreQueue(runs, width, new AbortController().signal, "b.ts", async job => started.push(job.name));
+    assert.deepEqual(started, expected.map(i => names[i]));
+    assert.deepEqual(runs.map(job => job.name), names);
+  }
+});
+
 test("shards cover every core test file exactly once and reject malformed specs", () => {
   const files = Array.from({ length: 23 }, (_, index) => `patches/core-${index}-test.ts`);
   for (const count of [1, 2, 3, 9]) {
@@ -92,7 +103,8 @@ test("shared memory limits nested workers without changing extension coverage", 
   const serial = extensionTestCommand(undefined, false, 1);
   for (const [cores, gib, extensions, core] of [
     [12, 11.99, 1, 2], [12, 12, 2, 2], [12, 13.99, 2, 2], [12, 14, 3, 3],
-    [16, 19.99, 3, 3], [12, 20, 4, 6], [8, 14, 2, 3], [8, 12, 1, 2], [4, 16, 1, 2], [1, 16, 1, 1],
+    [16, 11.99, 1, 2], [16, 12, 2, 3], [16, 15.99, 3, 3], [16, 16, 3, 4], [16, 19.99, 3, 4],
+    [12, 20, 4, 6], [8, 14, 2, 3], [8, 12, 1, 2], [4, 16, 1, 2], [1, 16, 1, 1],
   ]) {
     const width = harnessWidth(cores, gib);
     assert.deepEqual(width, { extensions, core });

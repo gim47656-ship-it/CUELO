@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { SCRIPT, baseEnv, check, emptyTarget, fakeHome, finish, fixture, fixtureUnchanged, run, tmpRoot } from "./apply-core-patch-cli-fixture";
+import { SCRIPT, baseEnv, check, copyTargets, emptyTarget, fakeHome, finish, fixture, fixtureUnchanged, run, tmpRoot } from "./apply-core-patch-cli-fixture";
 
 console.log("\n[1] import 는 대상을 찾지도, 쓰지도, 프로세스를 끝내지도 않는다");
 // 자식 프로세스로 import 한다. 가드가 깨져 있으면 여기서 실제 적용이 돌아 사본이 바뀌고
@@ -33,6 +33,14 @@ check("미적용 사본의 --check 는 MISSING 과 1 이다", checkBefore.code =
 check("--check 는 대상 경로를 밝힌다", checkBefore.out.includes(fixture), checkBefore.out.slice(0, 200));
 check("--check 는 아무것도 쓰지 않는다", fixtureUnchanged());
 
+const recoveryRel = "src/session/turn-recovery.ts";
+const pristineRecovery = readFileSync(join(fixture, recoveryRel), "utf8");
+const cleanTail = "if (accountPolicyDenial && currentModel) {";
+const deployedTail = "if (!switchedModel && accountPolicyDenial && currentModel) {";
+const legacyTarget = pristineRecovery.includes("kUsageLimitRequestProvider") && pristineRecovery.includes(cleanTail)
+	? join(tmpRoot, "legacy-tail", "target")
+	: undefined;
+
 const applied = run([]);
 check("기본 실행은 적용하고 0 으로 끝난다", applied.code === 0 && applied.out.includes("적용 완료"), `code=${applied.code} out=${applied.out.slice(-2_000)}`);
 check("적용은 실제로 파일을 바꾼다", !fixtureUnchanged());
@@ -42,6 +50,9 @@ check(
 	"eval completion retains the explicit effort integration on the normal tier path",
 	completionBridgeAfterApply.split("const effectiveCandidates =").length - 1 === 1,
 );
+
+// Both revert cases start from the same real CLI apply without running it twice.
+if (legacyTarget !== undefined) copyTargets(fixture, legacyTarget);
 
 const checkAfter = run(["--check"]);
 check("적용 뒤 --check 는 APPLIED 와 0 이다", checkAfter.code === 0 && checkAfter.out.includes("APPLIED"), `code=${checkAfter.code} out=${checkAfter.out.slice(-200)}`);
@@ -54,23 +65,18 @@ check("--revert 는 복원 완료와 0 으로 끝난다", reverted.code === 0 &&
 check("--revert 는 원본 바이트로 되돌린다", fixtureUnchanged());
 
 // The obsolete provider patch once changed the tail of a retained account-pin body.
-const recovery = join(fixture, "src/session/turn-recovery.ts");
-const pristineRecovery = readFileSync(recovery, "utf8");
-const cleanTail = "if (accountPolicyDenial && currentModel) {";
-const deployedTail = "if (!switchedModel && accountPolicyDenial && currentModel) {";
-if (pristineRecovery.includes("kUsageLimitRequestProvider") && pristineRecovery.includes(cleanTail)) {
-	const result = run([]);
-	if (result.code !== 0) throw new Error(result.out);
+if (legacyTarget !== undefined) {
+	const env = { ...baseEnv, OMP_CORE_PATCH_TARGET: legacyTarget };
+	const recovery = join(legacyTarget, recoveryRel);
 	const cleanApplied = readFileSync(recovery, "utf8");
 	check("fresh apply keeps the account-policy tail clean", cleanApplied.includes(cleanTail) && !cleanApplied.includes(deployedTail));
 	const deployed = cleanApplied.replace(cleanTail, deployedTail);
 	writeFileSync(recovery, deployed);
-	const legacyCheck = run(["--check"]);
+	const legacyCheck = run(["--check"], { env });
 	check("old account-policy tail passes read-only --check", legacyCheck.code === 0 && readFileSync(recovery, "utf8") === deployed, legacyCheck.out.slice(-500));
-	const legacyRevert = run(["--revert"]);
+	const legacyRevert = run(["--revert"], { env });
 	check("old account-policy tail reverts the account pin, leaving the original tail", legacyRevert.code === 0 &&
 		readFileSync(recovery, "utf8") === pristineRecovery.replace(cleanTail, deployedTail), legacyRevert.out.slice(-500));
-	writeFileSync(recovery, pristineRecovery);
 }
 
 const notFound = run(["--check"], { env: { ...baseEnv, OMP_CORE_PATCH_TARGET: emptyTarget } });
