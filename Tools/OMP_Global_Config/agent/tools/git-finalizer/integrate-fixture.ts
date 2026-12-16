@@ -100,13 +100,13 @@ export const stateFile = (f: Fixture) => resolve(f.tree, git(f.tree, ["rev-parse
 export const schemaNode: object = new Proxy(function node() {}, { get: () => schemaNode, apply: () => schemaNode });
 export interface Outcome { error?: Error; output?: { content: { text: string }[]; details: Record<string, any> } }
 
-export async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string, confirm?: (title: string, body: string) => Promise<boolean>, branch?: readonly unknown[]): Promise<Outcome> {
+export async function integrate(cwd: string, params: Record<string, unknown> = {}, artifactsDir?: string, confirm?: (title: string, body: string) => Promise<boolean>, branch?: readonly unknown[], signal = new AbortController().signal): Promise<Outcome> {
   const pi = { cwd, zod: { object: () => ({}), array: () => schemaNode, string: () => schemaNode, enum: () => schemaNode } };
   const tool = integrateTool(pi as never);
   try {
     const sessionManager = { ...(artifactsDir ? { getArtifactManager: () => ({ dir: artifactsDir }) } : {}), ...(confirm ? { getSessionId: () => "session-1" } : {}), ...(branch ? { getBranch: () => branch } : {}) };
     const ctx = artifactsDir || confirm || branch ? { sessionManager, ...(confirm ? { hasUI: true, ui: { confirm } } : {}) } : {};
-    return { output: await tool.execute("fixture", params, undefined, ctx as never, new AbortController().signal) };
+    return { output: await tool.execute("fixture", params, undefined, ctx as never, signal) };
   } catch (error) {
     return { error: error as Error };
   }
@@ -136,11 +136,11 @@ export async function readLockReply(stdout: ReadableStream<Uint8Array>) {
   }
 }
 
-/** integrate-lock.ps1을 직접 띄워 잠금을 쥔다. 첫 줄(잡았는지)과 놓기 함수를 돌려준다. */
-export async function holdLock(repository: string, options: { wait?: number; maxHold?: number } = {}) {
+/** integrate-lock.ps1을 직접 띄워 잠금을 쥔다. 첫 줄(잡았는지)과 놓기 함수를 돌려준다. purpose turn은 git_integrate의 로컬 차례다. */
+export async function holdLock(repository: string, options: { wait?: number; maxHold?: number; purpose?: "finalize" | "turn" } = {}) {
   const child = Bun.spawn({
     cmd: [powerShell, "-NoProfile", "-File", lockScript, "-Repository", repository, "-Remote", "origin", "-UpstreamRef", "refs/heads/main",
-      "-WaitSeconds", String(options.wait ?? 30), "-MaxHoldSeconds", String(options.maxHold ?? 100)],
+      "-WaitSeconds", String(options.wait ?? 30), "-MaxHoldSeconds", String(options.maxHold ?? 100), "-Purpose", options.purpose ?? "finalize"],
     stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
   return { reply: await readLockReply(child.stdout), child, release: async () => { child.stdin.end(); return child.exited; } };

@@ -33,7 +33,10 @@ export function appTestFlags(cores, gib) {
 export function harnessWidth(cores, gib) {
   const half = Math.max(1, Math.floor(cores / 2));
   if (gib >= 20) return { extensions: cores >= 8 ? 4 : 1, core: half };
-  if (cores >= 8 && gib >= 14) return { extensions: 2, core: 3 };
+  // On larger hosts leave the SDK pool capped, but keep short extension
+  // fixtures moving while the long git and PowerShell fixtures wait on I/O.
+  if (cores >= 8 && gib >= 14) return { extensions: cores >= 12 ? 3 : 2, core: 3 };
+  if (cores >= 12 && gib >= 12) return { extensions: 2, core: 2 };
   return { extensions: 1, core: Math.min(2, half) };
 }
 

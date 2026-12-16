@@ -120,6 +120,12 @@ function fixture() {
 		put(`cache/${version}/pristine/node_modules/@oh-my-pi/pi-coding-agent/src/sdk.ts`, "// sdk");
 		put(`cache/${version}/pristine/node_modules/@oh-my-pi/pi-coding-agent/src/memories/index.ts`, "// memories");
 	}
+	// The matrix compares both SDKs. Give its old checkout a private dependency
+	// cache so this state-machine test never has to install an SDK from npm.
+	const platform = `${process.platform}-${process.arch}`;
+	for (const pkg of ["pi-coding-agent", `pi-natives-${platform}`]) {
+		put(`.cache/cuelo-ci-local/pristine/${platform}-${old}/node_modules/@oh-my-pi/${pkg}/package.json`, JSON.stringify({ version: old }));
+	}
 	put("node_modules/@oh-my-pi/pi-coding-agent/package.json", JSON.stringify({ version: next }));
 	put(`${patches}/apply-core-patch.mjs`, 'console.log("  applied   fixture");');
 	// An inherited GIT_DIR or index would redirect Git in the fixture and in the verifier it starts to the caller's repository.
@@ -144,7 +150,7 @@ function fixture() {
 	const start = (name: string, stages: string, ...args: string[]) => Bun.spawn(
 		[process.execPath, verifyPath, "--old", old, "--new", next, "--stages", stages, "--cache", "cache", "--json", name,
 			...(stages.split(",").includes("roundtrip") ? ["--base", base] : []), ...args],
-		{ cwd: root, env: { ...gitEnv, HOME: root }, stdout: "pipe", stderr: "pipe" },
+		{ cwd: root, env: { ...gitEnv, HOME: root, XDG_CACHE_HOME: join(root, ".cache") }, stdout: "pipe", stderr: "pipe" },
 	);
 	const report = (name: string) => JSON.parse(readFileSync(join(root, name), "utf8"));
 	const collect = async (proc: ReturnType<typeof start>) => {
@@ -158,7 +164,6 @@ function fixture() {
 	return { root, put, start, collect, run, report, close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-// Three full pipeline runs: 15 s timed out on a loaded laptop during git_integrate (2026-12-11), 36 s alone with scale 8.
 test("partial and full verification emit different next actions and never overwrite a report", async () => {
 	const f = fixture();
 	try {
@@ -177,6 +182,8 @@ test("partial and full verification emit different next actions and never overwr
 
 		const full = await f.run("full.json", "roundtrip,core-matrix,sdk,app");
 		expect(full.code).toBe(0);
+		const matrix = full.report.stages.find(({ stage }: { stage: string }) => stage === "core-matrix");
+		expect(matrix.commands).toContainEqual(expect.objectContaining({ name: "baseline-dependencies-copy" }));
 		expect(full.report).toMatchObject({ verdict: "full-pass", scope: "full", state: "PASS", nextCommand: null });
 		expect(full.stdout).toMatch(/STATE PASS: all four stages passed\nNEXT none\n$/);
 	} finally { f.close(); }

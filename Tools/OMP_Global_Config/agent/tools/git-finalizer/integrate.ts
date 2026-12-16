@@ -5,7 +5,9 @@
  *
  * - start: fetch → rebase(자기 worktree 안에서만) → checks → 잠금 안에서 다시 fetch·push. 대상이 그새 움직였으면 다시 rebase한다.
  * - 충돌: rebase를 멈춘 채 두고 충돌 파일·양쪽 커밋 의도를 돌려준다. 세션이 파일을 고쳐 continue하거나 abort한다.
- * - 잠금은 fetch와 게시 구간에만 잡는다. rebase·checks 동안 다른 세션의 git_finalize·git_integrate를 막지 않는다.
+ * - 잠금은 fetch와 게시 구간에만 잡는다. rebase와 checks 동안 다른 세션의 git_finalize, git_integrate를 막지 않는다.
+ * - 같은 저장소(git common dir), 원격, 대상으로 가는 로컬 git_integrate는 별도 mutex인 차례(turn)를 첫 fetch부터 게시까지 쥐어
+ *   한 줄로 선다. 뒤에 선 세션은 앞 세션이 게시한 tip 위에서 한 번만 검사한다. git_finalize는 차례를 기다리지 않는다.
  */
 import type { CustomTool, CustomToolContext } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
@@ -37,6 +39,13 @@ const LOCK_MAX_HOLD_SECONDS = 100;
 /** 잠금 안의 fetch·push는 보유자가 놓기 10초 전에 끊는다. 잠금이 풀린 뒤에 게시가 이어지지 않게 한다. */
 const LOCKED_WORK_MS = (LOCK_MAX_HOLD_SECONDS - 10) * 1000;
 const LOCK_WAIT_SECONDS = 300;
+/** 차례는 앞 세션의 rebase, 검사, 게시가 끝날 때까지 기다린다. 넘으면 기다림을 실패로 알린다(차례 없이 진행하지 않는다). */
+const TURN_WAIT_SECONDS = 60 * 60;
+/** 멈춘 호출이 차례를 영영 쥐지 않게 하는 상한. 검사 하나가 30분까지 돌 수 있어 짧은 잠금보다 훨씬 길다. */
+const TURN_MAX_HOLD_SECONDS = 4 * 60 * 60;
+type LockKind = { purpose: "finalize" | "turn"; waitSeconds: number; maxHoldSeconds: number };
+const FINALIZE_LOCK: LockKind = { purpose: "finalize", waitSeconds: LOCK_WAIT_SECONDS, maxHoldSeconds: LOCK_MAX_HOLD_SECONDS };
+const INTEGRATE_TURN: LockKind = { purpose: "turn", waitSeconds: TURN_WAIT_SECONDS, maxHoldSeconds: TURN_MAX_HOLD_SECONDS };
 /** 게시 직전 대상이 움직여 다시 rebase하는 횟수 상한. 넘으면 rebase된 브랜치를 두고 멈춘다. */
 const MAX_TARGET_MOVES = 3;
 const GIT_TIMEOUT_MS = 10 * 60_000;
@@ -247,14 +256,14 @@ const saveState = (repo: Repo, state: State) => writeFile(repo.statePath, `${JSO
 const clearState = (repo: Repo) => rm(repo.statePath, { force: true });
 
 /**
- * integrate-lock.ps1을 띄워 finalizer와 같은 mutex를 잡는다. `release`가 놓는다. 부모가 죽으면 입력이 닫혀 보유자가 놓는다.
- * `lost`는 놓기 전에 보유자가 끝났을 때(상한 초과·외부 종료) 끊긴다.
+ * integrate-lock.ps1을 띄워 kind의 mutex(finalize: finalizer와 같은 짧은 잠금, turn: git_integrate 차례)를 잡는다. `release`가 놓는다.
+ * 부모가 죽으면 입력이 닫혀 보유자가 놓는다. `lost`는 놓기 전에 보유자가 끝났을 때(상한 초과, 외부 종료) 끊긴다.
  */
-async function acquireLock(repo: Repo, remote: string, upstreamRef: string): Promise<{ release: () => Promise<void>; lost: AbortSignal }> {
+async function acquireLock(repo: Repo, remote: string, upstreamRef: string, kind: LockKind): Promise<{ release: () => Promise<void>; lost: AbortSignal; waitedSeconds: number }> {
   repo.signal?.throwIfAborted();
   const child = spawn(powerShell, [
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", lockScriptPath, "-Repository", repo.root, "-Remote", remote,
-    "-UpstreamRef", upstreamRef, "-WaitSeconds", String(LOCK_WAIT_SECONDS), "-MaxHoldSeconds", String(LOCK_MAX_HOLD_SECONDS),
+    "-UpstreamRef", upstreamRef, "-WaitSeconds", String(kind.waitSeconds), "-MaxHoldSeconds", String(kind.maxHoldSeconds), "-Purpose", kind.purpose,
   ], { cwd: repo.root, env: gitEnv(), stdio: ["pipe", "pipe", "pipe"] });
   const kill = () => child.kill("SIGKILL");
   repo.signal?.addEventListener("abort", kill, { once: true });
@@ -280,7 +289,7 @@ async function acquireLock(repo: Repo, remote: string, upstreamRef: string): Pro
   child.on("close", () => gotLine(buffer));
   child.on("error", (error) => gotLine(JSON.stringify({ locked: false, error: error.message })));
   const first = await firstLine;
-  let reply: { locked?: boolean; error?: string } | undefined;
+  let reply: { locked?: boolean; error?: string; waitedMs?: number } | undefined;
   try { reply = JSON.parse(first.trim()); } catch {}
   if (reply?.locked !== true || repo.signal?.aborted) {
     kill();
@@ -297,7 +306,7 @@ async function acquireLock(repo: Repo, remote: string, upstreamRef: string): Pro
     await closed;
     clearTimeout(timer);
   };
-  return { release, lost: lost.signal };
+  return { release, lost: lost.signal, waitedSeconds: Math.round((reply.waitedMs ?? 0) / 100) / 10 };
 }
 
 /**
@@ -306,7 +315,7 @@ async function acquireLock(repo: Repo, remote: string, upstreamRef: string): Pro
  * 잠금 없이도 다른 세션의 커밋을 덮지 못한다).
  */
 async function withLock<T>(repo: Repo, remote: string, upstreamRef: string, body: (locked: Repo) => Promise<T>): Promise<T> {
-  const lock = await acquireLock(repo, remote, upstreamRef);
+  const lock = await acquireLock(repo, remote, upstreamRef, FINALIZE_LOCK);
   const deadline = AbortSignal.timeout(LOCKED_WORK_MS);
   const signal = AbortSignal.any([deadline, lock.lost, ...(repo.signal ? [repo.signal] : [])]);
   try {
@@ -320,6 +329,29 @@ async function withLock<T>(repo: Repo, remote: string, upstreamRef: string, body
   } finally {
     await lock.release();
   }
+}
+
+/**
+ * 같은 대상으로 가는 로컬 git_integrate의 차례 안에서 body를 돌린다. 짧은 게시 잠금과 다른 mutex라 차례를 쥔 동안에도
+ * git_finalize는 막히지 않고, 차례 보유자만 짧은 잠금을 잡으므로 서로 기다리는 일이 없다. body가 돌아오거나(완료, 충돌 멈춤)
+ * 던지면 놓고, 취소하면 보유자를 끝내 놓는다. 기다림 상한을 넘거나 보유자가 먼저 끝나면(body가 그대로 돌아와도) 실패로 알린다.
+ */
+async function withTurn<T extends { content: { text: string }[] }>(repo: Repo, remote: string, upstreamRef: string, body: (turned: Repo, waitedSeconds: number) => Promise<T>): Promise<T> {
+  const turn = await acquireLock(repo, remote, upstreamRef, INTEGRATE_TURN);
+  const signal = AbortSignal.any([turn.lost, ...(repo.signal ? [repo.signal] : [])]);
+  const lost = () => !repo.signal?.aborted && turn.lost.aborted;
+  const lostFailure = (detail: string) => new IntegrateFailure("lock", `the local git_integrate turn holder exited early (held past ${TURN_MAX_HOLD_SECONDS}s or killed), so another local git_integrate may have run alongside; a push already in flight may or may not have reached ${remote} ${upstreamRef}. Call git_integrate again (it starts from the remote state). ${detail}`);
+  let result: T;
+  try {
+    result = await body({ ...repo, signal }, turn.waitedSeconds);
+  } catch (error) {
+    if (lost()) throw lostFailure(error instanceof Error ? error.message : String(error));
+    throw error;
+  } finally {
+    await turn.release();
+  }
+  if (lost()) throw lostFailure(`What the run reported: ${result.content.map((part) => part.text).join("\n")}`);
+  return result;
 }
 
 async function fetchTarget(repo: Repo, state: Pick<State, "remote" | "target">): Promise<string> {
@@ -631,6 +663,19 @@ async function ensureCleanTracked(repo: Repo, stage: string): Promise<void> {
   throw new IntegrateFailure(stage, detail);
 }
 
+/**
+ * 차례를 기다리는 동안 이 worktree가 바뀌었으면(브랜치 전환, 새 커밋이나 reset, 추적 파일 수정, 새로 시작된 rebase) 기다리기 전에
+ * 읽은 시작점으로 rebase하거나 게시하지 않는다. 차례를 잡은 직후, 첫 fetch와 rebase보다 먼저 부른다.
+ */
+async function ensureUnchangedSinceWait(repo: Repo, branch: string, head: string): Promise<void> {
+  const changed = (found: string) => new IntegrateRefusal("preflight", `the worktree changed while waiting for the local git_integrate turn (expected refs/heads/${branch} at ${head}; found ${found}); nothing was rebased or pushed. Call git_integrate again.`, "repository");
+  if (await rebaseInProgress(repo)) throw changed("a rebase in progress");
+  const ref = (await git(repo, ["symbolic-ref", "-q", "HEAD"])).stdout.trim();
+  const now = await gitOk(repo, "preflight", ["rev-parse", "HEAD"]);
+  if (ref !== `refs/heads/${branch}` || now !== head) throw changed(`${ref || "a detached HEAD"} at ${now}`);
+  await ensureCleanTracked(repo, "preflight");
+}
+
 type ConfiguredChecksOptions = { sessionManager?: CustomToolContext["sessionManager"]; sessionRuns: readonly SessionRun[]; waiver?: string; reviewWaiver?: string;
   forTarget: (state: State, head: string) => AuthorizeWaiver; startJob?: StartVmJob };
 
@@ -724,8 +769,32 @@ async function restoreAfterConfiguredFailure(repo: Repo, state: State, tested: s
   }
 }
 
-/** rebase가 끝난 브랜치를 검사하고 잠금 안에서 게시한다. 대상이 그새 움직였으면 다시 rebase한다. */
-async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredChecksOptions, canRefuse: boolean) {
+/**
+ * 움직인 대상(tip) 위로 다시 rebase한다. 다시 rebase한 실행은 이동으로 센다(abort가 시작 전 HEAD까지 되돌리는 근거).
+ * 이동이 MAX_TARGET_MOVES를 넘으면 rebase된 브랜치(head)를 두고 실패로 멈춘다.
+ */
+async function replayOntoMoved(repo: Repo, state: State, head: string, tip: string): Promise<StepResult | ConflictStop> {
+  state.moves += 1;
+  if (state.moves > MAX_TARGET_MOVES) {
+    const note = await syncSessionBranch(repo, state, head).catch((syncError) => `branch sync failed: ${String(syncError)}`);
+    await clearState(repo);
+    throw new IntegrateFailure("target-moved", `${state.remote} refs/heads/${state.target} moved ${state.moves} times while publishing (now ${tip}); the branch is left rebased on ${state.onto} and nothing was pushed. Call git_integrate again. Session branch: ${note}.`);
+  }
+  return startRebase(repo, state, tip);
+}
+
+/**
+ * rebase가 끝난 브랜치를 검사하고 잠금 안에서 게시한다. 대상이 그새 움직였으면 다시 rebase한다. 차례 안에서만 부른다.
+ * `refresh`면 검사 전에 대상을 다시 받아 움직였으면 먼저 rebase한다(멈춘 충돌을 푸는 동안 낡은 기준을 검사하지 않게).
+ */
+async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredChecksOptions, canRefuse: boolean, turn: { waitedSeconds: number; refresh: boolean }) {
+  if (turn.refresh) {
+    const tip = await withLock(repo, state.remote, `refs/heads/${state.target}`, (locked) => fetchTarget(locked, state));
+    if (tip !== state.onto) {
+      const replay = await replayOntoMoved(repo, state, await gitOk(repo, "rebase", ["rev-parse", "HEAD"]), tip);
+      if (!replay.done) return conflictResult(repo, state, replay.conflicts);
+    }
+  }
   for (;;) {
     const tested = await gitOk(repo, "checks", ["rev-parse", "HEAD"]);
     const authorizeWaiver = configured.forTarget(state, tested);
@@ -802,13 +871,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       return { pushed: tested };
     }).catch(async (error) => { await clearState(repo); throw error; });
     if ("moved" in outcome) {
-      state.moves += 1;
-      if (state.moves > MAX_TARGET_MOVES) {
-        const note = await syncSessionBranch(repo, state, tested).catch((syncError) => `branch sync failed: ${String(syncError)}`);
-        await clearState(repo);
-        throw new IntegrateFailure("target-moved", `${state.remote} ${upstreamRef} moved ${state.moves} times while publishing (now ${outcome.moved}); the branch is left rebased on ${state.onto} and nothing was pushed. Call git_integrate again. Session branch: ${note}.`);
-      }
-      const replay = await startRebase(repo, state, outcome.moved);
+      const replay = await replayOntoMoved(repo, state, tested, outcome.moved);
       if (!replay.done) return conflictResult(repo, state, replay.conflicts);
       continue;
     }
@@ -830,7 +893,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       content: [{
         type: "text" as const,
         text: `Integrated ${state.branch} and pushed ${outcome.pushed} to ${state.remote} ${upstreamRef}.`
-          + (state.moves > 0 ? ` The target moved ${state.moves} time(s) before the push; the branch was rebased and checked again.` : "")
+          + (turn.waitedSeconds >= 1 ? ` Waited ${turn.waitedSeconds}s for another local git_integrate to ${state.target} to finish first.` : "")
+          + (state.moves > 0 ? ` The target moved ${state.moves} time(s) before the push; the branch was rebased onto it and checked on the commit that was pushed.` : "")
           + ` Session branch: ${branchNote}.` + ` Local branch: ${localNote}.` + ` Main checkout: ${mainNote}.`
           + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "")
           + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
@@ -839,7 +903,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       }],
       details: {
         ok: true, stage: "complete", commitSha: outcome.pushed, remote: state.remote, upstreamRef, branch: state.branch,
-        previousTarget: state.previousTarget, moves: state.moves, checks: ran, branchSync: branchNote, localBranch: localNote, mainCheckout: mainNote,
+        previousTarget: state.previousTarget, moves: state.moves, turnWaitSeconds: turn.waitedSeconds, checks: ran, branchSync: branchNote, localBranch: localNote, mainCheckout: mainNote,
         ...(finalizeChecks ? { finalizeChecks } : {}),
         ...(vmBuild ? { vmBuild } : {}),
         ...(integrationWaiver ? { integrationWaiver } : {}),
@@ -887,27 +951,31 @@ async function start(repo: Repo, params: { target?: string; checks?: string[] },
     if (session && (remote !== session.remote || origHead !== session.head)) {
       throw new IntegrateRefusal("preflight", "Session remote or HEAD changed after push.", "repository");
     }
-    const tip = await withLock(repo, remote, upstreamRef, (locked) => fetchTarget(locked, { remote, target }));
-    if (session && (await gitOk(repo, "preflight", ["symbolic-ref", "HEAD"]) !== `refs/heads/${session.branch}` ||
-      await gitOk(repo, "preflight", ["rev-parse", "HEAD"]) !== session.head)) {
-      throw new IntegrateRefusal("preflight", "Session branch or HEAD changed during fetch.", "repository");
-    }
-    const state: State = {
-      version: 1, branch, origHead, remote, target, oldBase: tip, onto: tip, previousTarget: tip, checks, moves: 0, pending: [], stagedAtStop: {},
-    };
-    if (await isAncestor(repo, origHead, tip)) {
-      return {
-        content: [{ type: "text" as const, text: `${branch} has no commit that ${remote} ${upstreamRef} (${tip}) lacks; nothing was pushed.` }],
-        details: { ok: true, stage: "up-to-date", remote, upstreamRef, branch, target: tip },
+    // 첫 fetch부터 게시까지 차례를 쥔다. 앞선 로컬 git_integrate가 게시한 뒤에 받아 그 tip 위에서 한 번만 검사한다.
+    return await withTurn(repo, remote, upstreamRef, async (turned, waitedSeconds) => {
+      await ensureUnchangedSinceWait(turned, branch, origHead);
+      const tip = await withLock(turned, remote, upstreamRef, (locked) => fetchTarget(locked, { remote, target }));
+      if (session && (await gitOk(turned, "preflight", ["symbolic-ref", "HEAD"]) !== `refs/heads/${session.branch}` ||
+        await gitOk(turned, "preflight", ["rev-parse", "HEAD"]) !== session.head)) {
+        throw new IntegrateRefusal("preflight", "Session branch or HEAD changed during fetch.", "repository");
+      }
+      const state: State = {
+        version: 1, branch, origHead, remote, target, oldBase: tip, onto: tip, previousTarget: tip, checks, moves: 0, pending: [], stagedAtStop: {},
       };
-    }
-    if (!(await isAncestor(repo, tip, origHead))) {
-      const replay = await startRebase(repo, state, tip);
-      if (!replay.done) return conflictResult(repo, state, replay.conflicts);
-    } else {
-      await saveState(repo, state);
-    }
-    return await checkAndPublish(repo, state, configured, !attached);
+      if (await isAncestor(turned, origHead, tip)) {
+        return {
+          content: [{ type: "text" as const, text: `${branch} has no commit that ${remote} ${upstreamRef} (${tip}) lacks; nothing was pushed.` }],
+          details: { ok: true, stage: "up-to-date", remote, upstreamRef, branch, target: tip },
+        };
+      }
+      if (!(await isAncestor(turned, tip, origHead))) {
+        const replay = await startRebase(turned, state, tip);
+        if (!replay.done) return conflictResult(turned, state, replay.conflicts);
+      } else {
+        await saveState(turned, state);
+      }
+      return await checkAndPublish(turned, state, configured, !attached, { waitedSeconds, refresh: false });
+    });
   } catch (error) {
     if (attached && error instanceof IntegrateRefusal) throw new Error(`${error.message}\nThe retired branch ${branch} was reattached before the block.`, { cause: error });
     throw error;
@@ -978,7 +1046,13 @@ async function resume(repo: Repo, params: { crossReviewHighRisk?: string[]; cros
   }
   const replay = await driveRebase(repo, state, "continue");
   if (!replay.done) return conflictResult(repo, state, replay.conflicts);
-  return checkAndPublish(repo, state, configured, false);
+  const rebased = await gitOk(repo, "rebase", ["rev-parse", "HEAD"]);
+  // 차례 기다림, 기다림 취소, 검사 전 fetch가 실패해도 rebase는 이미 끝났다. 다음 호출이 start로 처음부터 시작하게 상태를 지운다.
+  // 검사 전 다시 시작한 rebase가 중간에 끊겨 남아 있으면 continue와 abort가 쓸 기록(origHead, moves)을 남긴다.
+  return withTurn(repo, state.remote, `refs/heads/${state.target}`, async (turned, waitedSeconds) => {
+    await ensureUnchangedSinceWait(turned, state.branch, rebased);
+    return checkAndPublish(turned, state, configured, false, { waitedSeconds, refresh: true });
+  }).catch(async (error) => { if (!(await rebaseInProgress(repo))) await clearState(repo); throw error; });
 }
 
 async function abort(repo: Repo) {
