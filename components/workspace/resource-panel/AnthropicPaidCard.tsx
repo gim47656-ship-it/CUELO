@@ -16,8 +16,8 @@ export function localDate(ms: number): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** 지금 가진 키로는 잔액을 읽는 공식 API가 없다(2026-11-03 확인). 실제 잔액은 각 콘솔의 결제 화면에서만 볼 수 있다. */
 export const BILLING_URLS = {
+  deepseek: "https://platform.deepseek.com/usage",
   hive: "https://portal.deploy.com/",
   exa: "https://dashboard.exa.ai/billing",
   typesafe: "https://console.typesafe.ai/billing",

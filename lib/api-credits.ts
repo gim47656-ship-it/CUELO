@@ -102,8 +102,8 @@ export interface AnthropicPaidWallet {
   spentComplete: boolean;
 }
 
-/** 이 PC가 선불 크레딧으로 쓰는 API. 사용량 서비스가 이 중 지금 설정된 경로와 유료 사용 기록이 있는 것만 순서대로 보낸다. */
-export type BalanceWallet = "hive" | "exa" | "typesafe" | "anthropic";
+/** 공식 DeepSeek는 키를 등록한 직후부터 잔액을 기록할 수 있다. */
+export type BalanceWallet = "deepseek" | "hive" | "exa" | "typesafe" | "anthropic";
 
 /** 결제 화면에서 확인해 적어 둔 잔액. observedAt은 결제 화면을 본 시각(ms)이고 저장한 시각이 아니다. */
 export interface RecordedBalance {
@@ -114,8 +114,9 @@ export interface RecordedBalance {
 export interface WalletBalance {
   wallet: BalanceWallet;
   source: "dashboard-record";
-  /** recent-paid-use: 사용 기간 안에 유료 사용 기록이 있다. unverified: 경로는 있지만 기록을 다 읽지 못해 확인하지 못했다. */
-  evidence: "recent-paid-use" | "unverified";
+  evidence: "recent-paid-use" | "no-recent-use" | "unverified";
+  /** 공식 DeepSeek의 최근 요청 수. 기록을 모두 읽지 못하면 null. */
+  requests?: number | null;
   /** 이 PC 기록에서 본 마지막 유료 사용 시각(ms). 없으면 null. */
   lastPaidUseAt: number | null;
   /** 아직 적지 않았으면 null(잔액 미상). 0은 확인한 잔액 0이다. */

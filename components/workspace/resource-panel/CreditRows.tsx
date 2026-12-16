@@ -37,7 +37,7 @@ export function CreditRowLine({
 }) {
   return (
     <li className="flex min-w-0 items-start gap-2 py-1.5">
-      {face ? <AccountAvatar seed={face.seed} size={28} provider={provider} /> : <span className="w-7 shrink-0" aria-hidden="true" />}
+      {face ? <AccountAvatar seed={face.seed} size={28} provider={provider} billingProvider={provider} /> : <span className="w-7 shrink-0" aria-hidden="true" />}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
           {title ? <span className="shrink-0 text-[13px] font-medium text-text">{title}</span> : null}

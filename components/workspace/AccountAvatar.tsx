@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useOfficeCharacters } from "@/hooks/useAccountFaces";
 import { useI18n } from "@/hooks/useI18n";
-import { aliasForSeed, avatarSrcForSeed, providerDisplayName } from "../../lib/hanse-resource-client";
+import { aliasForSeed, avatarSrcForSeed, MAIN_PRESETS, providerDisplayName } from "../../lib/hanse-resource-client";
 
 /**
  * 계정 아바타.
@@ -33,7 +33,7 @@ const TILE_TONES = 6;
 /** 확대 보기의 기본 표시 크기. 작은 창에서는 남은 높이와 폭에 맞춘다. */
 const FULL_SIZE = 384;
 
-export function AccountAvatar({ seed, size, provider }: { seed: number; size: number; provider?: string }) {
+export function AccountAvatar({ seed, size, provider, billingProvider }: { seed: number; size: number; provider?: string; billingProvider?: string }) {
   // 사무실 모드가 켜지면 같은 seed 가 다른 그림을 가리킨다. 실패는 그림 경로별로 기억해 바뀐 그림은 다시 시도한다.
   useOfficeCharacters();
   const src = avatarSrcForSeed(seed);
@@ -81,13 +81,13 @@ export function AccountAvatar({ seed, size, provider }: { seed: number; size: nu
           onError={() => setFailedSrc(src)}
         />
       </button>
-      {zoomed && <AccountAvatarDialog seed={seed} provider={provider} onClose={() => setZoomed(false)} />}
+      {zoomed && <AccountAvatarDialog seed={seed} provider={provider} billingProvider={billingProvider} onClose={() => setZoomed(false)} />}
     </>
   );
 }
 
 /** 확대 보기에서는 둥근 마스크 없이 그림 전체와 별칭, provider를 보여 준다. */
-function AccountAvatarDialog({ seed, provider, onClose }: { seed: number; provider?: string; onClose: () => void }) {
+function AccountAvatarDialog({ seed, provider, billingProvider, onClose }: { seed: number; provider?: string; billingProvider?: string; onClose: () => void }) {
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -105,6 +105,7 @@ function AccountAvatarDialog({ seed, provider, onClose }: { seed: number; provid
     };
   }, []);
 
+  const preset = MAIN_PRESETS.find((entry) => entry.seed === seed && entry.provider === "deepseek");
   const alias = aliasForSeed(seed);
 
   // 사이드바 스트립은 그 자체가 버튼이다. 포털로 DOM 을 옮겨도 React 이벤트는 부모
@@ -138,7 +139,16 @@ function AccountAvatarDialog({ seed, provider, onClose }: { seed: number; provid
       />
       <p className="account-avatar-caption">
         <span className="account-avatar-caption-alias">{alias}</span>
-        {provider ? <span className="account-avatar-caption-provider">{providerDisplayName(provider)}</span> : null}
+        {preset ? (
+          <span className="account-avatar-caption-provider">
+            {t("credits.defaultModel", { model: `DeepSeek · ${preset.model}` })}
+          </span>
+        ) : provider ? <span className="account-avatar-caption-provider">{providerDisplayName(provider)}</span> : null}
+        {preset && billingProvider ? (
+          <span className="account-avatar-caption-provider w-full text-center">
+            {t("credits.billedBy", { provider: providerDisplayName(billingProvider) })}
+          </span>
+        ) : null}
       </p>
       <button type="button" className="account-avatar-close" onClick={onClose}>
         {t("i18n.close")}

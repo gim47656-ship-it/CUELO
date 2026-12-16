@@ -31,12 +31,13 @@ export function ApiCreditsCards({
   // 잔액 목록은 지금 쓰는 지갑만 담는다. Hive·Anthropic의 기존 추정·사용량 카드는 목록과 상관없이 그대로 두고, 목록에 있을 때만 잔액 기록을 붙인다.
   // 옛 서버 응답이거나 설정 경로를 못 읽었으면 잔액 칸 없이 예전 두 카드만 보인다.
   const listed = new Map((data?.balances && !data.balancesError ? data.balances : []).map((balance) => [balance.wallet, balance]));
-  const balanceOnly = (wallet: "exa" | "typesafe") => {
+  const balanceOnly = (wallet: "deepseek" | "exa" | "typesafe") => {
     const balance = listed.get(wallet);
     return balance ? <BalanceOnlyCard balance={balance as WalletBalance & { wallet: typeof wallet }} now={now} onSaveBalance={onSaveBalance} t={t} /> : null;
   };
   const cards = data ? (
     <>
+      {balanceOnly("deepseek")}
       <CreditWalletCard wallet={data.hive} setting={data.settings.hive} balance={listed.get("hive") ?? null} now={now} onSave={onSave} onSaveBalance={onSaveBalance} t={t} />
       {balanceOnly("exa")}
       {balanceOnly("typesafe")}

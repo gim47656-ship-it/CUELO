@@ -1,7 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionButton } from "@seed-design/react";
 import { balanceFromForm, localDateTimeInput, type BalanceInput, type BalanceWallet, type RecordedBalance, type WalletBalance } from "@/lib/api-credits";
-import { ResourceClientError } from "@/lib/hanse-resource-client";
+import { MAIN_PRESETS, ResourceClientError } from "@/lib/hanse-resource-client";
+import { AccountAvatar } from "../AccountAvatar";
 import type { Translate } from "./types";
 import { buttonClass, touchTargetClass, groupClass, classNames } from "./styles";
 import { creditReason } from "./CreditRows";
@@ -167,6 +168,7 @@ export function BalanceRecord({
     <div data-balance-source={balance.source} data-balance-state={recorded ? "recorded" : "unknown"}>
       <p className="m-0 mt-0.5 text-xs text-text-muted" data-balance-evidence={balance.evidence}>
         {t(`credits.route.${balance.wallet}`)}
+        {balance.requests != null ? <> · {t("credits.requests", { count: balance.requests })}</> : null}
         {evidence ? <><br />{evidence}</> : null}
       </p>
       <div className="mt-2 flex min-w-0 items-baseline justify-between gap-2">
@@ -202,18 +204,20 @@ export function BalanceRecord({
   );
 }
 
-/** 사용량 추정이 없는 지갑(Exa·TypeSafe). 결제 화면 잔액 기록만 보인다. */
+/** 잔액은 결제 화면에서 확인한 값만 표시한다. */
 export function BalanceOnlyCard({ balance, now, onSaveBalance, t }: {
-  balance: WalletBalance & { wallet: "exa" | "typesafe" };
+  balance: WalletBalance & { wallet: "deepseek" | "exa" | "typesafe" };
   now: number;
   onSaveBalance: (wallet: BalanceWallet, value: BalanceInput | null) => Promise<void>;
   t: Translate;
 }) {
   const headingId = useId();
   const walletName = t(`credits.wallet.${balance.wallet}`);
+  const preset = MAIN_PRESETS.find((entry) => entry.provider === balance.wallet);
   return (
     <section className={groupClass} aria-labelledby={headingId} data-credit-wallet={balance.wallet}>
       <div className="flex min-w-0 items-center gap-2">
+        {preset ? <AccountAvatar seed={preset.seed} size={28} provider={preset.provider} /> : null}
         <h3 id={headingId} className="m-0 min-w-0 flex-1 text-sm font-semibold text-text">{walletName}</h3>
         <BillingLink wallet={balance.wallet} walletName={walletName} t={t} />
       </div>
