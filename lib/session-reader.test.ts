@@ -19,6 +19,7 @@ import {
   cacheSessionPath,
   invalidateSessionListCache,
   invalidateSessionPathCache,
+  readFirstUserMessage,
   readSessionHeader,
   readSessionActivity,
   resolveSessionIdByPath,
@@ -28,6 +29,26 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { invalidateProjectCache, resolveProject } from "./worktree";
 import { isResultToCheck, markSessionOpened, parseResultReviewState, serializeResultReviewState } from "./result-review";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "./transcript-plan";
+
+test("first prompt survives split role markers and UTF-8, but requires a complete line within 1 MiB", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cuelo-prompt-"));
+  const path = join(dir, "session.jsonl");
+  try {
+    const row = JSON.stringify({ type: "message", message: { role: "user", content: "한글" } }) + "\n";
+    for (const split of [row.indexOf('"role"') + 3, row.indexOf("한") + 1]) {
+      const prefix = '{"role":"user",\n'.padEnd(65536 - split);
+      writeFileSync(path, prefix + row);
+      assert.equal(readFirstUserMessage(path), "한글");
+    }
+    const limit = " ".repeat(1024 * 1024 - Buffer.byteLength(row));
+    writeFileSync(path, limit + row);
+    assert.equal(readFirstUserMessage(path), "한글");
+    writeFileSync(path, " " + limit + row);
+    assert.equal(readFirstUserMessage(path), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 type BuildContextArgs = Parameters<typeof buildSessionContext> extends [unknown, ...infer Rest] ? Rest : never;
 /**

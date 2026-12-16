@@ -244,6 +244,7 @@ const NO_MESSAGES = "(no messages)";
 const SDK_LIST_PREFIX_BYTES = 4096;
 const FIRST_MESSAGE_SCAN_CHUNK_BYTES = 64 * 1024;
 const FIRST_MESSAGE_SCAN_MAX_BYTES = 1024 * 1024;
+const USER_ROLE_MARKER = Buffer.from('"role":"user"');
 
 function userMessageText(content: unknown): string {
   if (typeof content === "string") return content.trim();
@@ -268,22 +269,34 @@ export function readFirstUserMessage(filePath: string): string | null {
   let fd: number | undefined;
   try {
     fd = openSync(filePath, "r");
-    const decoder = new TextDecoder();
-    const chunk = Buffer.alloc(FIRST_MESSAGE_SCAN_CHUNK_BYTES);
-    let pending = "";
+    let buffer = Buffer.allocUnsafe(FIRST_MESSAGE_SCAN_CHUNK_BYTES);
+    let lineStart = 0;
     let read = 0;
     while (read < FIRST_MESSAGE_SCAN_MAX_BYTES) {
-      const length = readSync(fd, chunk, 0, chunk.length, read);
+      if (read === buffer.length) {
+        const larger = Buffer.allocUnsafe(Math.min(read * 2, FIRST_MESSAGE_SCAN_MAX_BYTES));
+        buffer.copy(larger);
+        buffer = larger;
+      }
+      const size = Math.min(FIRST_MESSAGE_SCAN_CHUNK_BYTES, buffer.length - read);
+      const length = readSync(fd, buffer, read, size, read);
       if (length <= 0) break;
+      let cursor = read;
       read += length;
-      pending += decoder.decode(chunk.subarray(0, length), { stream: true });
-      const lines = pending.split("\n");
-      pending = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.includes('"role":"user"')) continue;
+      // Keep partial lines as bytes across reads. Only decode complete candidate records.
+      const bytes = buffer.subarray(0, read);
+      for (;;) {
+        const end = bytes.indexOf(0x0a, cursor);
+        if (end < 0) break;
+        const start = lineStart;
+        cursor = end + 1;
+        lineStart = cursor;
+        const line = bytes.subarray(start, end);
+        if (!line.includes(USER_ROLE_MARKER)) continue;
         let entry: unknown;
         try {
-          entry = JSON.parse(line);
+          const text = line.toString("utf8");
+          entry = JSON.parse(start === 0 && text.startsWith("\uFEFF") ? text.slice(1) : text);
         } catch {
           continue;
         }
