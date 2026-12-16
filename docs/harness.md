@@ -48,7 +48,7 @@ Main과 Maker의 computer 전문은 필요할 때 `help://eval/computer`에서 �
 
 사용자가 켜고 끄고 싶은 사용자용 기능은 항상 켜지는 일반 확장이 아니라 별도 플러그인으로 만듭니다.
 
-Main은 고위험 작업이나 여러 경계에 걸친 큰 설계에만 `argon-preflight`의 `lab_preflight`를 `bash` 명령으로 직접 실행합니다. Main의 반대 계열 모델 하나에 조언을 구하며, 승인이나 독립 검토를 대신하지 않습니다.
+고위험 변경도 구조 사전 점검 없이 교차 검토를 시작할 수 있습니다. 설계에 별도 의견이 필요하면 Main이 `argon-preflight`의 `lab_preflight`를 `bash` 명령으로 실행합니다. 반대 계열 모델의 조언은 승인이나 독립 검토를 대신하지 않습니다.
 
 2026-10~11월 연구를 근거로 한 안내 전용 플러그인 세 개가 있습니다. `test-weakening-watch`는 기본으로 켜져 있고 나머지 둘은 꺼져 있습니다. 켜도 모델을 호출하거나 실행을 막지 않습니다. 관찰 기록은 `~/.omp/agent/cuelo-<플러그인 id>-events.jsonl`에 남고, 환경 변수 `CUELO_REQUIREMENT_CARRY_EVENTS_PATH`, `CUELO_TEST_WEAKENING_WATCH_EVENTS_PATH`, `CUELO_RECHECK_HINT_EVENTS_PATH`로 경로를 바꿀 수 있습니다.
 
@@ -936,7 +936,7 @@ worktree 세션은 메인 checkout과 프로젝트 기억(Mnemopi 은행)을 공
 CUELO 하네스에서 지키려는 장점은 네 가지입니다.
 
 - **S1 다중 공급자 팀:** Main은 Maker 후보를 골라 `task`로 발주합니다. 기존 대체 체인은 유지합니다.
-- **S2 교차 계열 검토:** 반대 계열 모델이 `cross_review`와 `slop_check`를 맡습니다. 고위험 작업이나 여러 경계에 걸친 큰 설계는 Main이 `lab_preflight`로 별도 조언을 구합니다.
+- **S2 교차 계열 검토:** 반대 계열 모델이 `cross_review`와 `slop_check`를 맡습니다. 고위험 작업이나 여러 경계에 걸친 큰 설계는 Main이 `lab_preflight`로 별도 조언을 구할 수 있습니다.
 - **S3 근거와 승인에 따른 운영:** 승인 경계, 근거에 기반한 완료 판단, 소유권 보호를 지킵니다. `git_finalize`로 변경을 마감하고 HANDOFF와 작업 이력에 다음 행동과 근거를 남깁니다.
 - **S4 범용성:** 코딩뿐 아니라 문서, 브라우저, 데스크톱과 PC, 음성과 번역, 루틴에도 씁니다.
 

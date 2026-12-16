@@ -102,7 +102,7 @@ test("app waits for both independent checks and blocks tests on either failure",
 test("shared memory limits nested workers without changing extension coverage", () => {
   const serial = extensionTestCommand(undefined, false, 1);
   for (const [cores, gib, extensions, core] of [
-    [12, 11.99, 1, 2], [12, 12, 2, 2], [12, 13.99, 2, 2], [12, 14, 3, 3],
+    [12, 11.99, 1, 2], [12, 12, 2, 2], [12, 12.49, 2, 2], [12, 12.5, 2, 3], [12, 13.99, 2, 3], [12, 14, 3, 3],
     [16, 11.99, 1, 2], [16, 12, 2, 3], [16, 15.99, 3, 3], [16, 16, 3, 4], [16, 19.99, 3, 4],
     [12, 20, 4, 6], [8, 14, 2, 3], [8, 12, 1, 2], [4, 16, 1, 2], [1, 16, 1, 1],
   ]) {

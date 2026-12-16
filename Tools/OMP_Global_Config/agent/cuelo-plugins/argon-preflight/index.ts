@@ -14,7 +14,7 @@ export default function argonPreflight(pi: ExtensionAPI): void {
     name: "lab_preflight",
     label: "사전 점검",
     loadMode: "discoverable",
-    description: "Main-only check by one model from the opposite-family preflight slot. Without files: optional advice on a plan for high-risk or large cross-boundary design changes, never approval or a review gate. With files: the structural pre-check (round 0) a first high-risk cross_review requires, asking only whether the design of those code files is sound (resource ownership, races, wrong-target effects, failure paths); it runs once per review work unit and is recorded. Content goes to that provider: no secrets.",
+    description: "Optional Main-only advice from one opposite-family model. Without files: advice on a high-risk or large cross-boundary plan. With files: a structural check before a first high-risk review (resource ownership, races, wrong-target effects, failure paths), recorded at most once per work unit. Not required for cross_review and never a substitute for it. Content goes to that provider: no secrets.",
     parameters: z.object({
       plan: z.string().describe("Full plan/brief, or for a structural pre-check the design of the code"),
       question: z.string().optional().describe("Specific question (optional)"),

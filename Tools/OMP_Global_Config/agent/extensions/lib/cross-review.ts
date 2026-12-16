@@ -5788,9 +5788,8 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     const pathHint = suggestions.length ? ` The paths below include the session cwd's repository prefix twice. If these are the intended files, use their cwd-relative spelling: ${suggestions.join("; ")}.` : "";
     throw new CrossReviewRefusal(`Nothing to review (${why}).${pathHint}${policyExcluded.length > 0 ? ` ${policyGuidance(policyExcluded)}` : ""}`);
   }
-  // 2026-12-09 M1: the first high-risk round needs the work unit's structural pre-check (round 0) of the same code files first.
+  // Round 0 is optional. Preserve the scope and result of an explicit structural check.
   let precheck: CrossReviewRecord["precheck"];
-  // Only the review's own highRisk (the boolean it records and reports); trigger markers alone do not require it.
   if (!previous && !probeRound && input.highRisk === true) {
     const code = reviewedFiles.filter(({ path, blob }) => isCodeFile(path) && blob !== DELETED_BLOB);
     const paths = new Set(code.map(({ path }) => path));
@@ -5800,11 +5799,6 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     finally { release(); }
     if (found.length > 1) throw new CrossReviewRefusal(`Round 0 covers one review: this high-risk review spans structural pre-checks ${found.map(({ precheckId, files }) => `${precheckId} (${files.map(({ path }) => path).join(", ")})`).join("; ")}. Review those file groups as separate reviews, each with its own pre-check. Nothing was spent.`);
     const row = found[0];
-    if (code.length && !row) {
-      const missing = code.map(({ path }) => path);
-      const cwdPaths = code.map(({ path }) => relative(deps.cwd, join(root, ...path.split("/"))).split(sep).join("/"));
-      throw new CrossReviewRefusal(`Round 0 first: this first review is high-risk (highRisk:true) and no structural pre-check of ${missing.join(", ")} is recorded for this work unit. Main runs lab_preflight {plan:"<the design: processes and resources it owns, concurrency and interleavings, what it changes and where, failure paths>", files:${JSON.stringify(cwdPaths)}} once (one opposite-family model call; a Maker asks Main to run it), fixes the structural problems it lists, then calls this review again. Nothing was spent.`);
-    }
     if (row) {
       const covered = (path: string) => row.files.find((file) => file.path === path);
       const uncovered = code.filter(({ path }) => !covered(path)).map(({ path }) => path);

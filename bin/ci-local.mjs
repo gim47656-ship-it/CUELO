@@ -33,11 +33,10 @@ export function appTestFlags(cores, gib) {
 export function harnessWidth(cores, gib) {
   const half = Math.max(1, Math.floor(cores / 2));
   if (gib >= 20) return { extensions: cores >= 8 ? 4 : 1, core: half };
-  // One more core worker costs about 0.5 GiB on a 16-thread host. Keep
-  // the extension pool and the budgets on smaller machines unchanged.
+  // Reserve half a GiB for the extra core worker on 12–15 threads.
   if (cores >= 16 && gib >= 16) return { extensions: 3, core: 4 };
   if (cores >= 8 && gib >= 14) return { extensions: cores >= 12 ? 3 : 2, core: 3 };
-  if (cores >= 12 && gib >= 12) return { extensions: 2, core: cores >= 16 ? 3 : 2 };
+  if (cores >= 12 && gib >= 12) return { extensions: 2, core: cores >= 16 || gib >= 12.5 ? 3 : 2 };
   return { extensions: 1, core: Math.min(2, half) };
 }
 

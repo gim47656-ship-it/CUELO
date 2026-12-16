@@ -195,17 +195,24 @@ describe("M1 structural pre-check", () => {
     expect(next.action).toBe("FIX");
   });
 
-  test("(a) a declared high-risk first review without a pre-check is refused and spends nothing; trigger markers alone need none", async () => {
+  test("(a) without a pre-check a high-risk review still calls the reviewer and blocks on a finding", async () => {
     const env = repo();
-    put(env, "a.ts", PLAIN);
-    await expect(runReview(input(), deps(env, "s1"), signal)).rejects.toThrow(/Round 0 first: this first review is high-risk \(highRisk:true\)[\s\S]*lab_preflight \{plan:[\s\S]*files:\["a.ts"\]/);
-    expect(env.calls).toHaveLength(0);
-    expect(readCrossReviewRecords(env.ledger)).toEqual([]);
+    env.answer = () => BLOCKER;
+    put(env, "a.ts", body("v1"));
+    const result = await runReview(input(), deps(env, "s1"), signal);
+    expect(result).toMatchObject({ action: "FIX", highRisk: true });
+    expect(result).not.toHaveProperty("precheck");
+    expect(env.calls.map(call => call.family)).toEqual(["openai"]);
+    expect(env.prechecks).toEqual([]);
+    expect(reviews(env)[0]?.highRisk).toBe(true);
+  });
+
+  test("trigger markers alone need no pre-check", async () => {
+    const env = repo();
     put(env, "a.ts", body("v1"));
     const marked = await runReview(low(), deps(env, "s2"), signal);
     expect(marked).toMatchObject({ passable: true, highRisk: false, triggers: ["deletion"] });
     expect(marked).not.toHaveProperty("precheck");
-    await expect(runReview(input(), deps(env, "s3"), signal)).rejects.toThrow("Round 0 first");
   });
 
   test("(b) with the pre-check the review runs and records it, also when the file changed since or the pre-check failed", async () => {
@@ -233,8 +240,10 @@ describe("M1 structural pre-check", () => {
     put(env, "a.ts", body("v1"));
     put(env, "b.ts", PLAIN);
     await precheck(env, ["b.ts"]);
-    await expect(runReview(input(), deps(env, "s1"), signal)).rejects.toThrow("no structural pre-check of a.ts");
-    expect(env.calls).toHaveLength(0);
+    const result = await runReview(input(), deps(env, "s1"), signal);
+    expect(result).toMatchObject({ highRisk: true, passable: true });
+    expect(result).not.toHaveProperty("precheck");
+    expect(env.calls).toHaveLength(1);
   });
 
   test("(d) a review that is not high-risk needs no pre-check", async () => {
