@@ -8,6 +8,7 @@ import type { Effort } from "@oh-my-pi/pi-ai";
 import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, MAX_WORK_UNIT_REVIEW_SECONDS, nextReview, openSessionChains, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 import { executeCrossReview } from "../cross-review";
+import { bindWriterOwners, claimSharedWriters, createWriterClaimState, unbindWriterOwners } from "../command-guard/task-guard";
 import { integrateTool } from "../../tools/git-finalizer/integrate";
 
 const roots: string[] = [];
@@ -186,9 +187,10 @@ async function heldReview(error = "The operation was aborted.", sibling: string 
   f.calls.length = 0;
   f.data.answer = () => clean;
   const dialogs: string[] = [];
+  const agentId = "Main-held-review";
   const resume = (answer: () => Promise<number | undefined>, kind = "main", hasUI = true) =>
     executeCrossReview({ action: "review", previousReviewId: held.reviewId }, {
-      cwd: f.cwd, agent: { kind }, hasUI,
+      cwd: f.cwd, agent: { kind, id: agentId }, hasUI,
       sessionManager: { getSessionId: () => f.deps.sessionId, getBranch: () => [
         { type: "message", role: "user", message: { role: "user", content: "What happened?" } },
         { type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "bash", id: "late", arguments: { command: check } }] } },
@@ -201,7 +203,7 @@ async function heldReview(error = "The operation was aborted.", sibling: string 
         return selected === undefined ? undefined : options[selected];
       } },
     } as unknown as Parameters<typeof executeCrossReview>[1], signal, () => f.deps);
-  return { ...f, first, held, dialogs, resume };
+  return { ...f, first, held, dialogs, resume, agentId };
 }
 
 test("HOLD recovery: only interactive Main in the original session can grant one call, not PASS", async () => {
@@ -287,9 +289,18 @@ test("HOLD recovery: changed plan, lost sibling, or edit during consent never wi
   f.data.policy = "v1";
   await expect(f.resume(async () => { f.put("a.ts", "changed"); return 1; })).rejects.toThrow("changed during confirmation");
   f.put("a.ts", "export const a = 1;\n");
+  const state = createWriterClaimState();
+  const view = { cwd: f.cwd, state, running: () => [] };
+  bindWriterOwners(f.agentId, view);
+  try {
+    await expect(f.resume(async () => {
+      claimSharedWriters(state, "dispatch", [{ name: "Maker", index: 0, ownedPaths: ["a.ts"] }]);
+      return 1;
+    })).rejects.toThrow('active shared Maker "Maker"');
+  } finally { unbindWriterOwners(f.agentId, view); }
   writeFileSync(join(f.held.snapshotDir, "answer-openai-1.txt"), "damaged");
   await expect(f.resume(async () => 1)).rejects.toThrow("successful saved answer");
-  expect(f.dialogs).toHaveLength(1);
+  expect(f.dialogs).toHaveLength(2);
   expect(f.calls).toEqual([]);
 });
 

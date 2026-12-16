@@ -7,7 +7,7 @@ import { AuthStorage, createAgentSession, ModelRegistry, SessionManager, Setting
 import { runSubagentRunRequest, subagentRunRequest } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
-import { createTaskGuardState, reserveTaskCall } from "../command-guard/task-guard";
+import { bindWriterOwners, claimSharedWriters, createTaskGuardState, createWriterClaimState, reserveTaskCall, settleSharedWriters, unbindWriterOwners } from "../command-guard/task-guard";
 import { executeCrossReview, type CrossReviewParams } from "../cross-review";
 import thinMain from "../thin-main";
 import { ReviewerCallError, runResolve, runReview, spawnExec, type ReviewDeps } from "../lib/cross-review";
@@ -718,6 +718,106 @@ test.each(["ack", "hold", "split"] as const)("a spent work unit gives the Maker 
     if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
     else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("active shared Maker keeps review ownership without blocking Main's legitimate reviews or resolve", async () => {
+  const root = realpathSync(testAgentDir);
+  const cwd = join(root, "workspace");
+  mkdirSync(join(cwd, "owned"), { recursive: true });
+  mkdirSync(join(cwd, "owned-sibling"));
+  git(root, "init", "-q");
+  git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  process.env.OMP_THIN_MAIN = "small";
+  const main = SessionManager.inMemory(cwd);
+  const child = SessionManager.inMemory(cwd);
+  child.appendMessage({ role: "user", content: "TASK_GUARD:\nWORK_CLASS: maintenance\nOWNED_PATHS: owned/", attribution: "agent", timestamp: Date.now() });
+  const maker = harness(cwd, child, true);
+  expect(await maker.call("write", { path: "owned/a.ts" })).toBeUndefined();
+  writeFileSync(join(cwd, "owned/a.ts"), gatedLines(50));
+  writeFileSync(join(cwd, "owned-sibling/a.ts"), gatedLines(50));
+  writeFileSync(join(cwd, "isolated.ts"), gatedLines(50));
+
+  const state = createWriterClaimState();
+  claimSharedWriters(state, "dispatch", [
+    { name: "Shared", index: 0, ownedPaths: ["owned/"] },
+    { name: "Isolated", index: 1, ownedPaths: ["isolated.ts"], isolated: true },
+  ]);
+  const shared = { id: "shared-job", agentId: "Shared-2" };
+  const isolated = { id: "isolated-job", agentId: "Isolated" };
+  const jobs = [shared, isolated];
+  const view = { cwd, state, running: () => jobs };
+  const mainId = "Main-review-owner-fixture";
+  bindWriterOwners(mainId, view);
+  const mainCtx = { cwd, sessionManager: main, agent: { kind: "main", id: mainId } } as ExtensionContext;
+  const makerCtx = { cwd, sessionManager: child, agent: { kind: "sub", id: "Shared-2" },
+    model: { provider: "anthropic", id: "author-fixture" } } as ExtensionContext;
+  const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+  const ledger = join(root, "review-ledger.jsonl");
+  process.env.OMP_CROSS_REVIEW_LEDGER = ledger;
+  const writer = createRoutingLedger(ledger);
+  let calls = 0;
+  let answer = '{"findings":[]}';
+  const execute = (params: CrossReviewParams, ctx = mainCtx) => executeCrossReview(params, ctx, new AbortController().signal, () => ({
+    cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), exec: spawnExec(), snapshotRoot: join(root, "review"),
+    readAll: () => readCrossReviewRecords(ledger), append: writer.append,
+    complete: async () => {
+      calls++;
+      return { model: "openai-codex/reviewer-fixture", text: answer };
+    },
+  }));
+  const check = "test -s owned/a.ts";
+  const review = (files: string[], ctx = mainCtx) => execute({
+    action: "review", files, acceptance: "Check current changes", authors: ["anthropic/author-fixture"], checks: [check],
+  }, ctx);
+  try {
+    await expect(review(["owned/a.ts"])).rejects.toThrow('active shared Maker "Shared"');
+    settleSharedWriters(state, "dispatch", [{ index: 0, id: shared.agentId }, { index: 1, id: isolated.agentId }]);
+    await expect(review([" ./owned/../owned/a.ts ", "owned-sibling/a.ts"])).rejects.toThrow("reversing any earlier instruction not to review");
+    expect(calls).toBe(0);
+    expect(readCrossReviewRecords(ledger)).toEqual([]);
+    expect((await maker.call("yield", { data: {} }))?.reason).toContain("Main's review cannot replace yours");
+
+    expect(await review(["owned-sibling/a.ts", "isolated.ts"])).toMatchObject({ passable: true });
+    const own = await review(["owned/a.ts"], makerCtx);
+    expect(own).toMatchObject({ passable: true });
+
+    const startedAt = Date.now();
+    const run = Bun.spawnSync(["bash", "-c", check], { cwd });
+    expect(run.exitCode).toBe(0);
+    const id = "owner-check";
+    const branch = [...main.getBranch(),
+      { type: "message", timestamp: new Date(startedAt).toISOString(), message: { role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command: check } }] } },
+      { type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: id, dirs: [cwd] } },
+      { type: "message", message: { role: "toolResult", toolCallId: id, timestamp: Date.now(), isError: false, details: { exitCode: run.exitCode } } },
+    ] as ReturnType<SessionManager["getBranch"]>;
+    const session = spyOn(main, "getBranch").mockReturnValue(branch);
+    try {
+      expect(await execute({ action: "resolve", reviewId: own.reviewId, resolutions: [] })).toMatchObject({ pass: true });
+    } finally { session.mockRestore(); }
+    expect(await maker.call("yield", { data: {} })).toBeUndefined();
+
+    const nested = join(cwd, "owned/isolated-checkout");
+    git(root, "worktree", "add", "-qb", "isolated-review", nested);
+    writeFileSync(join(nested, "a.ts"), gatedLines(50));
+    expect(await execute({
+      action: "review", files: ["a.ts"], acceptance: "Check isolated changes", authors: ["anthropic/author-fixture"], checks: ["test -s a.ts"],
+    }, { ...mainCtx, cwd: nested })).toMatchObject({ passable: true });
+
+    jobs.shift();
+    writeFileSync(join(cwd, "owned/a.ts"), gatedLines(50, 1));
+    answer = '{"findings":[{"severity":"major","file":"workspace/owned/a.ts","line":51,"claim":"Incorrect exit target","why":"Changed stop target"}]}';
+    const completed = await review(["owned/a.ts"]);
+    expect(completed).toMatchObject({ passable: true, findings: [expect.objectContaining({ severity: "major" })] });
+    jobs.push({ ...shared, id: "shared-rework" });
+    writeFileSync(join(cwd, "owned/a.ts"), gatedLines(50, 2));
+    const before = calls;
+    await expect(execute({ action: "review", previousReviewId: completed.reviewId })).rejects.toThrow('active shared Maker "Shared"');
+    expect(calls).toBe(before);
+  } finally {
+    unbindWriterOwners(mainId, view);
+    if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
   }
 });
 

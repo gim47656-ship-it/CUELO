@@ -15,6 +15,7 @@
  */
 import path from "node:path";
 import { AgentRegistry, type AgentRegistryApi, type AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import {
   AgentLifecycleManager,
@@ -83,9 +84,28 @@ export function createRootDispatchFactory(roots: Revivers): PersistedSubagentRev
 function ensureOwnershipRepair(registry: AgentRegistryApi): void {
   const repairs = (globalThis.__cueloOwnershipRepairs ??= new WeakMap());
   if (repairs.has(registry)) return;
+  const observed = new WeakSet<NonNullable<AgentRef["session"]>>();
   const agentIds = rootAgentIds();
   repairs.set(registry, registry.onChange((event) => {
     if (event.type === "registered") adoptRestoredChild(event.ref, agentIds);
+    // The SDK registers the ref before attaching its session.
+    const { ref } = event;
+    const session = ref.session;
+    if (event.type === "removed" || ref.kind !== "sub" || !session || observed.has(session) ||
+        !isLocalAgentSession(session) || !session.subscribe) return;
+    observed.add(session);
+    session.subscribe((pause) => {
+      if (pause.type !== "agent_pause" || !pause.awaiting || !pause.yielded) return;
+      const last = pause.messages.at(-1);
+      if (last?.role !== "toolResult" || last.toolName !== "yield" || last.isError) return;
+      if (registry.get(ref.id)?.session !== session || !session.wakeSources?.queued || !session.queuedIrcSenders().length) return;
+      // Terminal yield suppresses the SDK's idle IRC drain. A broadcast queued
+      // during yield then holds the run open, but its driver releases peer wakes
+      // only after the run ends. Release just our hold to run the SDK drain:
+      // the driver's own hold parks peers until the original result is delivered.
+      const release = session.holdIrcWakes();
+      release();
+    });
   }));
 }
 

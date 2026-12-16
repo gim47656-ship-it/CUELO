@@ -1,7 +1,7 @@
 import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { open, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Effort, Model } from "@oh-my-pi/pi-ai";
@@ -38,6 +38,7 @@ import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carr
 import { beforeModelAbort, directFallbackModel } from "./lib/model-routes";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";
+import { decideOwnerWrite, writerOwnersOf } from "./command-guard/task-guard";
 
 /**
  * 계열 교차검증 도구. review(probe·delta 라운드 포함)는 Main과 Maker child(agents/maker.md tools 목록) 모두 부를 수 있고,
@@ -485,6 +486,26 @@ export interface CrossReviewParams {
   mainAcceptance?: boolean;
 }
 
+function assertMainReviewOwnership(ctx: ExtensionContext, root: string, paths: ReadonlySet<string>): void {
+  const id = ctx.agent.id;
+  const ownerView = id ? writerOwnersOf(id) : undefined;
+  if (!ownerView?.cwd) return;
+  const base = realpathSync(ownerView.cwd);
+  const checkout = realpathSync(root);
+  const outside = (path: string) => path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path);
+  if (outside(relative(checkout, base))) return;
+  const targets = [...paths].map((path) => relative(base, join(checkout, path))).filter((path) => !outside(path));
+  if (!targets.length) return;
+  const conflict = decideOwnerWrite(ownerView, null, targets)?.conflict;
+  if (conflict) {
+    throw new CrossReviewRefusal(
+      `[Thin Main] ${JSON.stringify(conflict.path)} belongs to active shared Maker ${JSON.stringify(conflict.owner)}. ` +
+      "No reviewer was called. Tell that Maker to run its own cross_review review, explicitly reversing any earlier instruction not to review. " +
+      "Then resolve the reviewId it reports. To review Main's own changes now, list only files outside the active Maker's scope.",
+    );
+  }
+}
+
 /** 진행 알림을 받는 도구 update 콜백(core의 onUpdate와 같은 모양). review는 reviewer 상태를 보낸다. */
 export type CrossReviewUpdate = (partial: { content: { type: "text"; text: string }[]; details: { progress: ReviewProgress } }) => void;
 
@@ -532,6 +553,7 @@ export async function executeCrossReview(
     };
     return runReview(input, {
       ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths),
+      ...(ctx.agent?.kind === "main" ? { assertReviewScope: (root, paths) => assertMainReviewOwnership(ctx, root, paths) } : {}),
       promptEntries: branch.length,
       promptAt: (entries, before) => {
         // Older attempts didn't store the branch boundary. The full prompt digest must still match.

@@ -572,12 +572,23 @@ await check("actual SDK task producer preserves long terminal evidence through a
   // 18.13.0 (#16599) hands a result up to 11,500 chars to the parent whole; 18.12.x cut the preview at 5,000. 13.5k chars exceed both caps.
   const report = { revision: "completion-fixture", padding: "evidence ".repeat(1500), validation: { smoke: "observed" } };
   let parentRequests = 0;
+  let broadcastSent = false;
+  const broadcastSeen = Promise.withResolvers<void>();
+  const broadcast = "Freeze edits before submitting the report.";
   // 18.22.1 gives `yield` only with a resolved schema (CUELO's maker declares `output: {}`); older cores keep the schema-less yield path.
   const schemaGatedYield = (await Bun.file(`${core}/task/executor.ts`).text()).includes("export function usesYield(");
   const childSchema = schemaGatedYield ? { outputSchema: {} } : {};
   const local = Bun.serve({ port: 0, async fetch(request) {
-    const input = await request.json() as { tools?: { name: string }[] };
+    const input = await request.json() as { tools?: { name: string }[]; messages: unknown[] };
     const yieldName = input.tools?.find(tool => tool.name === "yield" || tool.name === "_yield")?.name;
+    if (yieldName && runLifecycle) {
+      if (!broadcastSent) {
+        const child = AgentRegistry.global().list().find(ref => ref.kind === "sub")!;
+        const receipt = await IrcBus.global().send({ from: "Main", to: child.id, body: broadcast, broadcast: true });
+        assert.equal(receipt.outcome, "injected");
+        broadcastSent = true;
+      } else if (JSON.stringify(input.messages).includes(broadcast)) broadcastSeen.resolve();
+    }
     const call = yieldName ? { id: "long-yield", name: yieldName, input: { data: report } }
       // 18.11.3 upstream (seance) rejects `model` on a non-maker agent; the child inherits the parent's fixture model.
       : parentRequests++ === 0 ? { id: "spawn-long", name: "task", input: { context: "Local completion fixture", tasks: [
@@ -605,6 +616,11 @@ await check("actual SDK task producer preserves long terminal evidence through a
     disableExtensionDiscovery: true, enableLsp: false, enableMCP: false, skipPythonPreflight: true, toolNames: ["task"],
   });
   session.modelRegistry.authStorage.keys.setConfig("activity-fixture", "example");
+  const unregister = runLifecycle
+    ? (await import("../../../lib/subagent-revive")).registerRootReviver(
+      session.sessionFile!, "Main", async () => { throw new Error("Unexpected cold revive"); },
+      () => 0, { registry: AgentRegistry.global() })
+    : undefined;
   try {
     await within(session.prompt("Produce the local completion fixture."), "parent spawns evidence child");
     const job = session.asyncJobManager?.getAllJobs({ ownerId: "Main" }).find(job => job.type === "task" && job.agentId?.startsWith("EvidenceChild"));
@@ -612,6 +628,10 @@ await check("actual SDK task producer preserves long terminal evidence through a
     await within(job.promise, "actual child terminal yield");
     assert.equal(job.status, "completed", job.errorText);
     assert.deepEqual(JSON.parse(job.completion.output), report);
+    if (runLifecycle) {
+      await within(broadcastSeen.promise, "queued broadcast delivered after accepted yield");
+      await within(AgentRegistry.global().get(job.agentId).session.waitForIdle(), "broadcast wake settled");
+    }
     assert.equal(job.completion.startTime, job.startTime);
     assert.equal(job.completion.agentId, job.agentId);
     assert.ok(Object.isFrozen(job.completion));
@@ -656,11 +676,12 @@ await check("actual SDK task producer preserves long terminal evidence through a
     assert.deepEqual(staleView.completion, job.completion, "old row never reads replacement run evidence");
     assert.equal(buildAsyncResultBatchMessage([{ jobId: "unknown", result: "preview", durationMs: 1 }]).details.jobs[0].completion, undefined);
     await session.agent.waitForIdle();
+    const priorJobs = new Set(session.asyncJobManager.getAllJobs({ ownerId: "Main" }));
     const receipt = await IrcBus.global().send({ from: "Main", to: job.agentId, body: "Return the fixture once more." });
     assert.notEqual(receipt.outcome, "failed");
     const child = AgentRegistry.global().get(job.agentId)?.session;
     if (child?.waitForIdle) await within(child.waitForIdle(), "idle IRC wake delivered");
-    const wake = session.asyncJobManager.getAllJobs({ ownerId: "Main" }).find(candidate => candidate.id !== job.id && candidate.agentId === job.agentId);
+    const wake = session.asyncJobManager.getAllJobs({ ownerId: "Main" }).find(candidate => !priorJobs.has(candidate) && candidate.agentId === job.agentId);
     assert.ok(wake, "IRC wake registered a distinct collision-safe job");
     await within(wake.promise, "IRC re-yield completes");
     assert.deepEqual(JSON.parse(wake.completion.output), report);
@@ -670,7 +691,8 @@ await check("actual SDK task producer preserves long terminal evidence through a
     assert.equal(job.completion.startTime, job.startTime, "original completion is untouched");
     console.log(`SDK terminal evidence: ${job.completion.output.length} chars; exact identity; preview truncated; async/wait/proc preserve validation; other owner denied`);
   } finally {
-    await ("waitForRunEnd" in session ? session.waitForRunEnd() : session.settleAsyncWork());
+    unregister?.();
+    await within("waitForRunEnd" in session ? session.waitForRunEnd() : session.settleAsyncWork(), "parent settles");
     for (const ref of AgentRegistry.global().list()) if (ref.session && ref.session !== session) await ref.session.dispose();
     await session.dispose(); session.modelRegistry.authStorage.close(); closeModelCache(); local.stop(true);
   }

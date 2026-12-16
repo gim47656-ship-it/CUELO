@@ -1792,22 +1792,26 @@ export type OwnerWriteDecision = {
 };
 
 /**
- * child `selfId`가 부모 cwd 기준 상대경로 `targets`에 쓰려 할 때 다른 활성 owner와 충돌하는지 본다. 부모의 job snapshot을
- * 읽지 못하면 undefined(소유자 미상)다. 활성 owner는 spawn 호출이 아직 끝나지 않은 주장과, canonical id의 job이 지금
- * 실행 중인 주장(REWORK 재개 포함)이다. 자기 소유 경로는 겹쳐도 허용하고, 자기일 수 있는 주장은 다른 owner로 보지 않는다.
+ * `selfId` is the calling Maker, or null for Main reviewing another writer's paths. Main cannot be
+ * mistaken for an in-flight Maker. An in-flight spawn is known even without a running-job snapshot.
+ * After spawn, only a currently running canonical agent ID establishes ownership.
  */
 export function decideOwnerWrite(
   view: WriterOwnerView,
-  selfId: string,
+  selfId: string | null,
   targets: readonly string[],
 ): OwnerWriteDecision | undefined {
   const running = view.running();
-  if (!running) return undefined;
+  if (!running && selfId !== null) return undefined;
   const own: WriterClaim[] = [];
   const others: WriterClaim[] = [];
   const unknown: string[] = [];
   for (const claim of view.state.claims.values()) {
     if (!claim.inFlight) continue;
+    if (selfId === null) {
+      others.push(claim);
+      continue;
+    }
     if (!claim.name) {
       unknown.push(`in-flight:${claim.callId}#${claim.index}`);
       continue;
@@ -1816,7 +1820,7 @@ export function decideOwnerWrite(
     const suffix = selfId.startsWith(`${claim.name}-`) ? selfId.slice(claim.name.length + 1) : "";
     (selfId === claim.name || /^\d+$/.test(suffix) ? own : others).push(claim);
   }
-  for (const job of running) {
+  for (const job of running ?? []) {
     // job id는 실행 handle이라 agent id와 다를 수 있다(충돌 시 `이름-2` 등). 주장과 자기 판정은 canonical agent id로만 하고,
     // snapshot에 agentId가 없는 옛 행만 job id를 대신 쓴다.
     const agentId = job.agentId ?? job.id;

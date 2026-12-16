@@ -2904,6 +2904,8 @@ export interface ReviewDeps {
   /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
   mainModel?: string;
   observedAuthors?: (absolutePaths: ReadonlySet<string>) => Promise<{ authors: string[]; unresolved: boolean }>;
+  /** Apply the caller's ownership policy to the resolved review scope, including carried files. */
+  assertReviewScope?: (root: string, paths: ReadonlySet<string>) => void;
   exec: Exec;
   gitFor?: (root: string) => Promise<string>;
   readAll(): CrossReviewLedgerRecord[];
@@ -5858,6 +5860,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     Object.fromEntries(checks.filter(check => !inheritedChecks.includes(check))
       .map(check => [check, relative(root, realOf(deps.cwd) ?? deps.cwd)])));
   const allPaths = new Set([...chainPaths(chain), ...reviewedFiles.map((file) => file.path)]);
+  deps.assertReviewScope?.(root, allPaths);
   const observed = carryContext ? carryContext.observed : await deps.observedAuthors?.(new Set([...allPaths].map((path) => resolve(root, path))));
   const authors = [...new Set([...input.authors, ...(observed?.authors ?? [])])];
   if (observed?.unresolved || observed?.authors.length) {
@@ -6107,6 +6110,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     if (!held || retryDecision(latest, held).recovery !== recovery || held.planFingerprint !== failed!.planFingerprint ||
         reviewPolicyIdentity() !== policy || bound.some(file => current.get(file.path) !== file.blob))
       throw new CrossReviewRefusal(`HOLD: ${requestedId} changed during confirmation. No reviewer was called.`);
+    deps.assertReviewScope?.(root, allPaths);
   }
   const repo = await repositoryId(deps.exec, git, root);
   const reviewId = deps.newId?.() ?? `xr-${now().toISOString().replace(/\D/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;

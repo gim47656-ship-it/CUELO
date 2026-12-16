@@ -680,6 +680,9 @@ export default function thinMain(pi: ExtensionAPI): void {
       instructions.push(...missing.retries);
       if (missing.held.length) instructions.push(`${missing.heldReason} Report this HOLD, the paths ${JSON.stringify(missing.held)} and their open findings to Main instead of running another review on them.`);
       if (missing.fresh.length) instructions.push(`Run cross_review with action:"review", files:${localPaths(missing.fresh)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
+      if (missing.fresh.length || missing.retries.length || missing.groups.some(({ action }) => action === "delta")) {
+        instructions.push("If Main previously told you not to review, tell Main this gate requires your own review and follow the review steps above. Main's review cannot replace yours.");
+      }
       const repeated = lastReviewRefusal.get(manager) === missing.state;
       // HOLD is final: after one refusal that told the Maker to report it, an unchanged yield completes instead of looping.
       // Publication stays blocked by the git_finalize gate.
