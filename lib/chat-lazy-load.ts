@@ -1,6 +1,8 @@
-export const VISIBLE_PAGE_SIZE = 50;
+// A page is mounted synchronously, including markdown and code highlighting.
+// Short rows that don't fill the viewport pull in another page via the sentinel.
+export const VISIBLE_PAGE_SIZE = 12;
 /** Items kept above a jump target so it does not land on the very first row. */
-const JUMP_CONTEXT_BEFORE = 10;
+const JUMP_CONTEXT_BEFORE = 4;
 
 /**
  * Which conversation items are in the DOM. `end: null` follows the tail - the

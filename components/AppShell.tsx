@@ -69,6 +69,7 @@ import { ChatPaneHead, orderPanes, useSplitView } from "./app-shell/split-view";
 import { TopPanelLayer } from "./app-shell/TopPanelLayer";
 import { TranscriptPlaceholder } from "./app-shell/TranscriptPlaceholder";
 import { WorkspaceDeck } from "./app-shell/WorkspaceDeck";
+import { WorkspaceDock, usePreviousSession } from "./app-shell/WorkspaceDock";
 import { describeSession, useAutoName, useSubagentCap, useWindowTitle, WorkspaceHeader } from "./app-shell/WorkspaceHeader";
 import { WorkspaceRail } from "./app-shell/WorkspaceRail";
 
@@ -239,9 +240,9 @@ export function AppShell({
     setContextUsage(usage);
   }, []);
 
-  // Work log behind the transcript - published by ChatWindow, rendered by the
-  // process view inside the single auxiliary panel.
+  // Only the selected session may publish into the visible log, wherever it is docked.
   const [processLog, setProcessLog] = useState<ProcessLogData | null>(null);
+  const [bottomLogOpen, setBottomLogOpen] = useState(false);
 
   const {
     activeTopPanel,
@@ -503,6 +504,28 @@ export function AppShell({
     selectWorkspaceView(WORKSPACE_VIEW_IDS[nextIndex], true);
   }, [selectWorkspaceView, workspaceLayout.activeView]);
 
+  const previousSession = usePreviousSession(selectedSession, fullSessions);
+  const geminiSelected = !!selectedSessionId && isAgyId(selectedSessionId);
+  const showDock = wideShell && inspectorPinned && !!selectedSession && !geminiSelected
+    && !workspaceLayout.deckExpanded && !translatorOpen && !auxiliaryDeck;
+  const changesOpen = workspaceLayout.activeView === "files" && !activeFileTab;
+  const logAtRight = workspaceLayout.activeView === "process";
+  if (bottomLogOpen && logAtRight) setBottomLogOpen(false);
+  const logBelow = showDock && bottomLogOpen && !logAtRight;
+  const currentLog = (processLog?.sessionId ?? null) === selectedSessionId ? processLog : null;
+  const dockActions = {
+    previous: previousSession && !pendingSession ? () => handleSelectSession(previousSession) : undefined,
+    changes: () => {
+      if (!changesOpen) setActiveFileTabId(null);
+      selectWorkspaceView(changesOpen ? "chat" : "files");
+    },
+    log: () => {
+      if (logAtRight) selectWorkspaceView("chat");
+      setBottomLogOpen(!logBelow);
+    },
+    composer: requestComposerFocus,
+  };
+
   useGlobalKeyboardShortcuts({
     onNewSession: (cwd: string) => handleNewSession(`kb-${Date.now()}`, cwd),
     onToggleCommandPalette: () => toggleWorkspaceLayer("command-palette"),
@@ -514,7 +537,15 @@ export function AppShell({
     onSelectView: (view) => selectWorkspaceView(view, true),
     onCycleView: cycleWorkspaceView,
     onNavigateSession: navigateProjectSession,
-    onEscape: closeTopWorkspaceLayer,
+    dockActions: showDock && !workspaceLayout.transientLayer && !activeTopPanel && !moreMenuOpen
+      && !unansweredOpen && !upkeepOpen ? dockActions : undefined,
+    onEscape: () => {
+      if (closeTopWorkspaceLayer()) return true;
+      if (!logBelow) return false;
+      setBottomLogOpen(false);
+      requestComposerFocus();
+      return true;
+    },
     enabled: !settingsConfigOpen && !projectTrustDialogOpen && reloginTarget === null,
     activeCwd,
   });
@@ -565,7 +596,6 @@ export function AppShell({
   });
   // Pinned: the inspector shows while open, or while a panel view was asked for. Stacked: a panel view
   // or 이번 턴 on request takes the conversation's place; on the phone it is the bottom sheet instead.
-  const geminiSelected = !!selectedSessionId && isAgyId(selectedSessionId);
   const showAuxiliaryDeck = !geminiSelected && (inspectorPinned
     ? inspectorOpen || workspaceLayout.activeView !== "chat"
     : workspaceLayout.activeView !== "chat" || turnStackOpen);
@@ -597,16 +627,17 @@ export function AppShell({
   const openWorkspaceView = useCallback((view: "subagents" | "process") => selectWorkspaceView(view, true), [selectWorkspaceView]);
   // A bash card in the conversation asks for its run in 작업 과정: the inspector opens (pinned, the
   // stacked view or the phone sheet) on the process view, which scrolls to that run.
-  const [processFocusRequest, setProcessFocusRequest] = useState<{ toolCallId: string; nonce: number } | null>(null);
+  const [processFocusRequest, setProcessFocusRequest] = useState<{ sessionId: string | null; toolCallId: string; nonce: number } | null>(null);
   // A request is spent once the process view is left: a later plain reopen must not replay that reveal.
-  if (processFocusRequest && workspaceLayout.activeView !== "process") setProcessFocusRequest(null);
-  // The process panel stays mounted across tabs and remembers the last nonce it handled, so nonces never restart.
+  if (processFocusRequest && (workspaceLayout.activeView !== "process" || processFocusRequest.sessionId !== selectedSessionId)) {
+    setProcessFocusRequest(null);
+  }
   const revealNonceRef = useRef(0);
   const revealToolCallInLog = useCallback((toolCallId: string) => {
-    setProcessFocusRequest({ toolCallId, nonce: ++revealNonceRef.current });
+    setProcessFocusRequest({ sessionId: selectedSessionId, toolCallId, nonce: ++revealNonceRef.current });
     selectWorkspaceView("process");
     if (inspectorPinned) setInspectorOpen(true);
-  }, [inspectorPinned, selectWorkspaceView, setInspectorOpen]);
+  }, [inspectorPinned, selectWorkspaceView, selectedSessionId, setInspectorOpen]);
   const deckPresentation = getDeckPresentation({
     deckVisible: showAuxiliaryDeck,
     pinDecision,
@@ -640,6 +671,7 @@ export function AppShell({
       tabs={fileTabState}
       activeCwd={activeCwd}
       gitRefreshKey={gitRefreshKey}
+      visible={inspectorView === "files"}
       handleFileLineMention={handleFileLineMention}
       handleAtMention={handleAtMention}
       insertIntoComposer={insertIntoComposer}
@@ -663,7 +695,8 @@ export function AppShell({
       labWidgets={labWidgets}
       showChat={showChat}
       insertIntoComposer={insertIntoComposer}
-      processLog={processLog}
+      processLog={currentLog}
+      logBelow={logBelow}
       handleOpenLinkedFile={handleOpenLinkedFile}
       processFocusRequest={processFocusRequest}
       sessionStats={sessionStats}
@@ -1039,6 +1072,18 @@ export function AppShell({
           ) : null}
           </div>
         </div>
+        {showDock && (
+          <WorkspaceDock
+            actions={dockActions}
+            previous={previousSession}
+            changesOpen={changesOpen}
+            logOpen={logBelow}
+            log={currentLog}
+            logTitle={viewLabels.process}
+            onOpenFile={handleOpenLinkedFile}
+            translate={translate}
+          />
+        )}
       </div>
       {inspectorPinned && inspectorShown && !sidePlaceOpen && (
         <>

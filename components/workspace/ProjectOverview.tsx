@@ -10,7 +10,10 @@ import styles from "./ProjectOverview.module.css";
 
 export interface ProjectOverviewProps {
   cwd: string;
+  visible: boolean;
+  gitRefreshKey: number;
   onOpenFile: (absolutePath: string) => void;
+  onOpenChange: (absolutePath: string) => void;
 }
 
 interface FileListEntry {
@@ -108,7 +111,7 @@ function SkeletonRows({ count }: { count: number }) {
  * 새 세션 인스펙터의 프로젝트 개요: 이름과 경로, 브랜치와 원격 대비 앞섬·뒤처짐, 변경 파일, 최근 커밋, 맨 위 파일.
  * 스스로 읽어 오며 cwd가 바뀌거나 창이 다시 초점을 받으면 새로 읽는다. 지난 요청은 취소한다.
  */
-export function ProjectOverview({ cwd, onOpenFile }: ProjectOverviewProps) {
+export function ProjectOverview({ cwd, visible, gitRefreshKey, onOpenFile, onOpenChange }: ProjectOverviewProps) {
   const { t, locale } = useI18n();
   const [git, setGit] = useState<Loaded<GitSnapshot> | null>(null);
   const [files, setFiles] = useState<Loaded<FileListEntry[]> | null>(null);
@@ -117,6 +120,7 @@ export function ProjectOverview({ cwd, onOpenFile }: ProjectOverviewProps) {
   const showAllFiles = showAllFilesFor === cwd;
 
   useEffect(() => {
+    if (!visible) return;
     let controller: AbortController | null = null;
     const encodedCwd = encodeURIComponent(cwd);
     const load = () => {
@@ -142,7 +146,7 @@ export function ProjectOverview({ cwd, onOpenFile }: ProjectOverviewProps) {
       window.removeEventListener("focus", load);
       controller?.abort();
     };
-  }, [cwd]);
+  }, [cwd, visible, gitRefreshKey]);
 
   const gitValue = git?.cwd === cwd ? git.value : null;
   const filesValue = files?.cwd === cwd ? files.value : null;
@@ -166,7 +170,7 @@ export function ProjectOverview({ cwd, onOpenFile }: ProjectOverviewProps) {
       ) : (
         <>
           <BranchGroup summary={gitValue.summary} />
-          <ChangesGroup key={cwd} cwd={cwd} files={gitValue.status.files} onOpenFile={onOpenFile} />
+          <ChangesGroup key={cwd} cwd={cwd} files={gitValue.status.files} onOpenFile={onOpenChange} />
           {gitValue.summary.commits.length > 0 && (
             <div className={styles.group}>
               <h3 className={styles.heading}>{t("projectOverview.recentCommits")}</h3>

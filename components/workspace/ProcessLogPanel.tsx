@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActionButton } from "@seed-design/react";
 import { useI18n } from "@/hooks/useI18n";
 import type { OpenFileHandler } from "@/lib/file-links";
@@ -32,6 +32,8 @@ export interface ProcessLogData {
 export interface ProcessLogPanelProps {
   title: string;
   data: ProcessLogData | null;
+  /** Keep visited tabs mounted, but release the rows while the lower dock owns the log. */
+  placement?: "active" | "inactive" | "detached";
   onOpenFile?: OpenFileHandler;
   /** 채팅의 bash 카드가 보낸 이동 요청. nonce가 바뀔 때마다 그 실행을 펼치고 보이게 하고 잠시 강조한다. */
   focusRequest?: { toolCallId: string; nonce: number } | null;
@@ -112,7 +114,7 @@ function promptSnippet(message: AgentMessage | undefined): string | null {
   return text.length > 72 ? `${text.slice(0, 72)}…` : text;
 }
 
-export function ProcessLogPanel({ title, data, onOpenFile, focusRequest }: ProcessLogPanelProps) {
+export function ProcessLogPanel({ title, data, onOpenFile, focusRequest, placement = "active" }: ProcessLogPanelProps) {
   const { t } = useI18n();
   const groups = data?.groups ?? [];
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set());
@@ -120,6 +122,16 @@ export function ProcessLogPanel({ title, data, onOpenFile, focusRequest }: Proce
   const rootRef = useRef<HTMLElement>(null);
   const [handledNonce, setHandledNonce] = useState<number | null>(null);
   const [activeFocus, setActiveFocus] = useState<ToolCallFocus | null>(null);
+  // Keep the right panel's selections and nonce even when the lower dock takes
+  // over. Only one copy of the potentially large tool history lives in the DOM.
+  const [mounted, setMounted] = useState(placement === "active");
+  const showRows = placement === "active" || (placement === "inactive" && mounted);
+  if (showRows !== mounted) setMounted(showRows);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const lastTop = useRef(0);
+  useLayoutEffect(() => {
+    if (bodyRef.current && lastTop.current) bodyRef.current.scrollTop = lastTop.current;
+  }, [showRows]);
 
   // 새 이동 요청은 그리기 중에 받는다: 접힌 턴을 펴고 대상 카드를 같은 그리기에서 펼치게 한다.
   // 그 실행이 아직 기록에 없으면(기록이 채팅보다 늦게 오는 경우) 요청을 남겨 두고 들어오는 대로 처리한다.
@@ -152,6 +164,7 @@ export function ProcessLogPanel({ title, data, onOpenFile, focusRequest }: Proce
     return () => window.clearTimeout(timer);
   }, [activeFocus]);
 
+  if (!showRows) return null;
   return (
     <ToolCallRevealContext.Provider value={null}>
     <ToolCallFocusContext.Provider value={activeFocus}>
@@ -169,7 +182,13 @@ export function ProcessLogPanel({ title, data, onOpenFile, focusRequest }: Proce
           onChange: writeOutputWrap,
         }}
       />
-      <div className="process-log-body">
+      <div
+        ref={bodyRef}
+        className="process-log-body"
+        onScroll={({ currentTarget }) => {
+          if (currentTarget.clientHeight) lastTop.current = currentTarget.scrollTop;
+        }}
+      >
         {data?.status ? (
           <p className="process-log-status" role="status">
             <span className="process-log-status-pulse" aria-hidden="true" />

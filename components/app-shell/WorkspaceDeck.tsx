@@ -39,6 +39,7 @@ export function WorkspaceDeck({
   showChat,
   insertIntoComposer,
   processLog,
+  logBelow,
   handleOpenLinkedFile,
   processFocusRequest,
   sessionStats,
@@ -80,6 +81,7 @@ export function WorkspaceDeck({
   showChat: boolean;
   insertIntoComposer: (text: string) => void;
   processLog: ProcessLogData | null;
+  logBelow: boolean;
   handleOpenLinkedFile: OpenFileHandler;
   processFocusRequest: { toolCallId: string; nonce: number } | null;
   sessionStats: SessionStatsInfo | null;
@@ -144,6 +146,8 @@ export function WorkspaceDeck({
   );
   const processLogSlot = (
     <ProcessLogPanel
+      key={selectedSession?.id}
+      placement={logBelow ? "detached" : inspectorView === "process" ? "active" : "inactive"}
       title={viewLabels.process}
       data={processLog}
       onOpenFile={handleOpenLinkedFile}

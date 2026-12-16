@@ -226,6 +226,7 @@
 .question-rail-list {
   display: flex;
   flex-direction: column;
+  inline-size: 100%;
   max-block-size: 100%;
   overflow-y: auto;
   scrollbar-width: none;
@@ -237,10 +238,10 @@
 
 .question-rail-tick {
   display: grid;
-  flex-shrink: 0;
+  position: absolute;
+  inset-inline-start: 0;
   place-items: center end;
   inline-size: 12px;
-  block-size: 24px;
   padding: 0;
   border: 0;
   background: transparent;

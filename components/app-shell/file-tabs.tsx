@@ -108,6 +108,7 @@ export function WorkspaceFileView({
   tabs: { fileTabs, activeFileTabId, setActiveFileTabId, handleCloseFileTab, activeFileTab, fileViewStates, handleOpenFile },
   activeCwd,
   gitRefreshKey,
+  visible,
   handleFileLineMention,
   handleAtMention,
   insertIntoComposer,
@@ -119,6 +120,7 @@ export function WorkspaceFileView({
   tabs: FileTabState;
   activeCwd: string | null;
   gitRefreshKey: number;
+  visible: boolean;
   handleFileLineMention: (relativePath: string, startLine: number, endLine: number) => void;
   handleAtMention: (relativePath: string, isDir: boolean) => void;
   insertIntoComposer: (text: string) => void;
@@ -160,7 +162,15 @@ export function WorkspaceFileView({
           />
         ) : (
           <div className="workspace-file-empty" data-overview={wideShell && overviewCwd ? "true" : undefined}>
-            {wideShell && overviewCwd && <ProjectOverview cwd={overviewCwd} onOpenFile={handleOpenLinkedFile} />}
+            {wideShell && overviewCwd && (
+              <ProjectOverview
+                cwd={overviewCwd}
+                visible={visible}
+                gitRefreshKey={gitRefreshKey}
+                onOpenFile={handleOpenLinkedFile}
+                onOpenChange={(path) => handleOpenFile(path, getFileName(path), { modeHint: "diff", sourceSessionId: selectedSession?.id })}
+              />
+            )}
             <FileDocShortcuts cwd={selectedSession?.cwd ?? activeCwd} onOpenFile={handleOpenLinkedFile} />
           </div>
         )}

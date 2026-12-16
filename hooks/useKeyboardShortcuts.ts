@@ -40,6 +40,14 @@ export function registerAbortHandler(handler: (() => void) | null): void {
   globalAbortHandler = handler;
 }
 
+export const DOCK_SHORTCUTS = [
+  { action: "previous", key: "J" },
+  { action: "changes", key: "G" },
+  { action: "log", key: "T" },
+  { action: "composer", key: "I" },
+] as const;
+export type DockActions = Partial<Record<typeof DOCK_SHORTCUTS[number]["action"], () => void>>;
+
 export interface UseGlobalKeyboardShortcutsOptions {
   onNewSession?: (cwd: string) => void;
   onToggleCommandPalette?: () => void;
@@ -48,6 +56,7 @@ export interface UseGlobalKeyboardShortcutsOptions {
   onSelectView?: (view: WorkspaceViewId) => void;
   onCycleView?: (direction: -1 | 1) => void;
   onNavigateSession?: (direction: -1 | 1) => void;
+  dockActions?: DockActions;
   /** Return true when an application layer or non-chat view was dismissed. */
   onEscape?: () => boolean;
   activeCwd?: string | null;
@@ -126,6 +135,22 @@ export function handleGlobalKeyboardShortcut(
     event.preventDefault();
     options.onCycleView(event.code === "Period" ? 1 : -1);
     return true;
+  }
+  if (
+    options.dockActions && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+    && !event.getModifierState?.("AltGraph") && !targetElement?.closest(`${DIALOG_SELECTOR}, ${ESCAPE_LAYER_SELECTOR}`)
+    && (!editable || targetElement?.closest("[data-chat-composer]"))
+  ) {
+    // Option may produce a symbol or a dead key. Only use physical codes for
+    // uncomposed Korean keys; otherwise respect the character being typed.
+    const shortcut = DOCK_SHORTCUTS.find((entry) => /^[ㄱ-ㅎㅏ-ㅣ]$/.test(key)
+      ? event.code === `Key${entry.key}` : key === entry.key.toLowerCase());
+    const action = shortcut && options.dockActions[shortcut.action];
+    if (action) {
+      event.preventDefault();
+      if (!event.repeat) action();
+      return true;
+    }
   }
   if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
     if (!options.onNavigateSession) return false;

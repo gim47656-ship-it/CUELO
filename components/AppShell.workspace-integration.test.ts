@@ -157,6 +157,33 @@ test("palette, navigator, and project-session shortcuts dispatch their actions",
   assert.deepEqual(actions, ["palette", "navigator", "session:-1", "session:1"]);
 });
 
+test("desktop actions respect Korean input, unavailable commands and other modifiers", () => {
+  const actions: string[] = [];
+  const options = { dockActions: {
+    previous: () => actions.push("previous"),
+    changes: () => actions.push("changes"),
+    log: () => actions.push("log"),
+    composer: () => actions.push("composer"),
+  } };
+  for (const [code, key] of [["KeyJ", "ㅓ"], ["KeyG", "g"], ["KeyT", "t"], ["KeyI", "i"]]) {
+    const event = keyboardEvent({ altKey: true, code, key });
+    assert.equal(handleGlobalKeyboardShortcut(event, options), true);
+    assert.equal(event.prevented, true);
+  }
+  for (const [code, key] of [["KeyJ", "∆"], ["KeyG", "©"], ["KeyT", "†"], ["KeyI", "Dead"]]) {
+    const event = keyboardEvent({ altKey: true, code, key });
+    assert.equal(handleGlobalKeyboardShortcut(event, options), false);
+    assert.equal(event.prevented, false);
+  }
+  const chord = { altKey: true, code: "KeyJ", key: "j" };
+  for (const override of [{ isComposing: true }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { keyCode: 229 }]) {
+    assert.equal(handleGlobalKeyboardShortcut(keyboardEvent({ ...chord, ...override }), options), false);
+  }
+  assert.equal(handleGlobalKeyboardShortcut(keyboardEvent(chord), { dockActions: {} }), false);
+  assert.equal(handleGlobalKeyboardShortcut(keyboardEvent(chord), { ...options, enabled: false }), false);
+  assert.deepEqual(actions, ["previous", "changes", "log", "composer"]);
+});
+
 test("global shortcuts stay inert throughout IME composition and its debounce", () => {
   let paletteToggles = 0;
   const options: Parameters<typeof handleGlobalKeyboardShortcut>[1] = {

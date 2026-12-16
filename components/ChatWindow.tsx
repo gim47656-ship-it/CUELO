@@ -562,10 +562,15 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     if (!trackBottom || !container || !content) return;
     // The transcript can grow after the initial scroll without a new message
     // (e.g. the interrupted-run notice), independently of the composer.
-    const observer = new ResizeObserver(trackTranscriptBottom(container));
+    const { scroll, resize } = trackTranscriptBottom(container);
+    container.addEventListener("scroll", scroll, { passive: true });
+    const observer = new ResizeObserver(resize);
     observer.observe(content);
     observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      container.removeEventListener("scroll", scroll);
+    };
   }, [trackBottom, messagesEndRef, scrollContainerRef]);
 
   // Sending from a detached window brings the reader back to the latest, where the new turn appears.

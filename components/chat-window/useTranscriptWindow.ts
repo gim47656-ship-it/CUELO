@@ -45,21 +45,20 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     if (renderWindow.end !== null && renderWindow.end >= main.length) setRenderWindow((current) => ({ count: current.count, end: null }));
   }, [renderWindow.end, main.length]);
 
-  // IntersectionObserver on the sentinel div at the top of the message list.
-  // When it becomes visible, load the next page of older messages.
+  // Start the next small page just before the reader reaches the edge.
   useEffect(() => {
     const sentinel = sentinelRef.current;
     const container = scrollContainerRef.current;
     if (!sentinel || !container) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) {
+        if (entries[0]?.isIntersecting && sentinel.isConnected) {
           // Save distance from top before prepending to restore scroll later
           prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
           setRenderWindow((current) => loadEarlier(current));
         }
       },
-      { root: container, threshold: 0 }
+      { root: container, rootMargin: "320px 0px 0px" }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
@@ -67,7 +66,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
 
   // After more messages are prepended, restore the scroll position so the
   // viewport doesn't jump.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevScrollDistanceRef.current == null) return;
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -82,9 +81,9 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     if (!sentinel || !container) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) setRenderWindow((current) => loadLater(mainLengthRef.current, current));
+        if (entries[0]?.isIntersecting && sentinel.isConnected) setRenderWindow((current) => loadLater(mainLengthRef.current, current));
       },
-      { root: container, threshold: 0 },
+      { root: container, rootMargin: "0px 0px 320px" },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();

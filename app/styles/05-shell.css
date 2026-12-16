@@ -722,6 +722,71 @@
   max-inline-size: var(--reading-measure) !important;
 }
 
+/* Wide workspace: commands stay with the composer, the optional log gets its own row. */
+.workspace-dock {
+  container: workspace-dock / inline-size;
+  flex: none;
+  background: var(--seed-color-bg-layer-basement);
+}
+
+.workspace-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x1);
+  max-inline-size: calc(var(--reading-measure) + 32px);
+  margin-inline: auto;
+  padding: 2px var(--seed-dimension-x2);
+}
+
+.workspace-dock-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--seed-dimension-x1_5);
+  min-block-size: 32px;
+  padding-inline: var(--seed-dimension-x2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--seed-color-fg-neutral);
+  font-size: var(--seed-font-size-t3-static);
+  font-weight: 500;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  cursor: pointer;
+}
+
+.workspace-dock-actions button:first-child { margin-inline-end: auto; }
+.workspace-dock-actions button:disabled { color: var(--seed-color-fg-neutral-subtle); cursor: default; }
+.workspace-dock-actions button:enabled:hover { background: var(--seed-color-bg-layer-default-pressed); }
+.workspace-dock-actions button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--seed-color-bg-layer-default);
+  font-weight: 700;
+}
+.workspace-dock-actions button:focus-visible {
+  background: var(--seed-color-bg-transparent-selected);
+  outline-offset: -2px;
+}
+.workspace-dock-actions kbd {
+  color: var(--seed-color-fg-neutral-muted);
+  font: var(--seed-font-size-t2-static) var(--font-mono);
+}
+
+.workspace-dock-output {
+  display: flex;
+  block-size: min(26dvh, 360px);
+  max-inline-size: var(--reading-measure);
+  margin-inline: auto;
+  background: var(--seed-color-bg-layer-default);
+}
+
+@container workspace-dock (max-width: 760px) {
+  .workspace-dock-actions kbd { display: none; }
+}
+@media (pointer: coarse) {
+  .workspace-dock-actions button { min-block-size: 44px; }
+}
+
 /* The inspector is its own zone: the panel fill against the centre, no seam line. */
 .workspace-auxiliary-deck-slot {
   display: none;

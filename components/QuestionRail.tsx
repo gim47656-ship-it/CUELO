@@ -1,6 +1,9 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+
+const TICK_HEIGHT = 24;
+const OVERSCAN = 5;
 
 export interface RailQuestion {
   /** Index of the question in the conversation items. */
@@ -28,7 +31,10 @@ export function QuestionRail({ questions, containerRef, layoutKey, onJump, label
   const listRef = useRef<HTMLDivElement>(null);
   // The question the reader is at, or -1. Tracked here so scrolling re-renders
   // only the rail, never the transcript.
-  const [activeItem, setActiveItem] = useState(-1);
+  const [activePosition, setActivePosition] = useState(-1);
+  const [focusedPosition, setFocusedPosition] = useState(-1);
+  const [range, setRange] = useState({ start: 0, end: 0 });
+  const count = questions.length;
   // The strip is secondary: it mounts in its own task after the transcript's
   // first render instead of lengthening it.
   const [mounted, setMounted] = useState(false);
@@ -64,12 +70,14 @@ export function QuestionRail({ questions, containerRef, layoutKey, onJump, label
         }
       }
       const visibleItem = first >= 0 ? Number(holders[first].dataset.chatItem) : -1;
-      let active = -1;
-      for (const question of questions) {
-        if (question.item > visibleItem) break;
-        active = question.item;
+      low = 0;
+      high = questions.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (questions[mid].item <= visibleItem) low = mid + 1;
+        else high = mid;
       }
-      setActiveItem(active);
+      setActivePosition(low - 1);
     };
     const onScroll = () => {
       if (!frame) frame = requestAnimationFrame(update);
@@ -82,18 +90,36 @@ export function QuestionRail({ questions, containerRef, layoutKey, onJump, label
     };
   }, [questions, tracking, layoutKey, containerRef]);
 
-  // Keep the active tick visible inside a scrolling strip.
-  useEffect(() => {
+  // The track represents every question. Only visible ticks and the two keyboard
+  // anchors need buttons, including when the rail is scrolled independently.
+  useLayoutEffect(() => {
     const list = listRef.current;
-    const active = list?.querySelector<HTMLElement>("[aria-current='true']");
-    if (!list || !active) return;
-    const top = active.offsetTop - list.scrollTop;
-    if (top < 0 || top + active.offsetHeight > list.clientHeight) {
-      list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
-    }
-  }, [activeItem]);
+    if (!tracking || !list) return;
+    const update = () => {
+      const start = Math.max(0, Math.floor(list.scrollTop / TICK_HEIGHT) - OVERSCAN);
+      const end = Math.min(count, Math.ceil((list.scrollTop + list.clientHeight) / TICK_HEIGHT) + OVERSCAN);
+      setRange((old) => old.start === start && old.end === end ? old : { start, end });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    list.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      list.removeEventListener("scroll", update);
+    };
+  }, [tracking, count]);
 
-  const count = questions.length;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || activePosition < 0) return;
+    const top = activePosition * TICK_HEIGHT;
+    if (top < list.scrollTop || top + TICK_HEIGHT > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top - (list.clientHeight - TICK_HEIGHT) / 2;
+    }
+  }, [activePosition, tracking]);
+
+  const pendingFocus = useRef<number | null>(null);
   const moveFocus = useCallback((event: KeyboardEvent<HTMLButtonElement>, position: number) => {
     const target = event.key === "ArrowUp" ? position - 1
       : event.key === "ArrowDown" ? position + 1
@@ -103,27 +129,46 @@ export function QuestionRail({ questions, containerRef, layoutKey, onJump, label
     if (target === null) return;
     event.preventDefault();
     const clamped = Math.max(0, Math.min(count - 1, target));
-    listRef.current?.querySelectorAll<HTMLButtonElement>("button")[clamped]?.focus();
+    if (clamped === position) return;
+    pendingFocus.current = clamped;
+    setFocusedPosition(clamped);
   }, [count]);
+  useLayoutEffect(() => {
+    if (pendingFocus.current === null) return;
+    listRef.current?.querySelector<HTMLButtonElement>(`[data-tick="${pendingFocus.current}"]`)?.focus();
+    pendingFocus.current = null;
+  }, [focusedPosition]);
 
   if (!tracking) return null;
   // One tab stop for the whole strip: the active tick, or the first one.
-  const focusItem = questions.some((question) => question.item === activeItem) ? activeItem : questions[0].item;
+  const focusPosition = activePosition >= 0 && activePosition < count ? activePosition : 0;
+  const positions: number[] = [];
+  for (let i = range.start; i < Math.min(range.end, count); i++) positions.push(i);
+  for (const position of [focusPosition, focusedPosition]) {
+    if (position >= 0 && position < count && !positions.includes(position)) positions.push(position);
+  }
   return (
     <nav className="question-rail" aria-label={label}>
-      <div ref={listRef} className="question-rail-list">
-        {questions.map((question, position) => (
-          <RailTick
-            key={question.item}
-            question={question}
-            position={position}
-            count={count}
-            active={question.item === activeItem}
-            focusable={question.item === focusItem}
-            onJump={onJump}
-            onMoveFocus={moveFocus}
-          />
-        ))}
+      <div
+        ref={listRef}
+        className="question-rail-list"
+        onFocus={(event) => setFocusedPosition(Number(event.target.dataset.tick))}
+        onBlur={() => setFocusedPosition(-1)}
+      >
+        <div style={{ position: "relative", flex: "none", height: count * TICK_HEIGHT }}>
+          {positions.map((position) => (
+            <RailTick
+              key={questions[position].item}
+              question={questions[position]}
+              position={position}
+              count={count}
+              active={position === activePosition}
+              focusable={position === focusPosition}
+              onJump={onJump}
+              onMoveFocus={moveFocus}
+            />
+          ))}
+        </div>
       </div>
     </nav>
   );
@@ -146,6 +191,8 @@ const RailTick = memo(function RailTick({ question, position, count, active, foc
     <button
       type="button"
       className="question-rail-tick"
+      data-tick={position}
+      style={{ top: position * TICK_HEIGHT, height: TICK_HEIGHT }}
       tabIndex={focusable ? 0 : -1}
       aria-current={active ? "true" : undefined}
       aria-label={`${position + 1}/${count} ${preview}`}
