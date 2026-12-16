@@ -65,6 +65,11 @@ if (!mode) {
       const { promise: finished, resolve: swept } = Promise.withResolvers<void>();
       mock.module("../attachment-cleanup", () => ({ ensureAttachmentCleanupScheduler() {} }));
       mock.module("../session-busy-state", () => ({ ensureSessionBusyStateWriter: async () => {} }));
+      // Do not warm real models or load the RPC manager against the partial worktree runtime below.
+      const usage = Promise.withResolvers<void>();
+      const sidechat = Promise.withResolvers<void>();
+      mock.module("../services/usage-runtime", () => ({ startUsageBackgroundJobs: usage.resolve }));
+      mock.module("../services/sidechat-runtime", () => ({ startSidechatBackgroundJobs: sidechat.resolve }));
       mock.module("../update-interrupt", () => ({ recoverAbruptStop: async () => { events.push("recovery-start"); await gate; events.push("recovery-done"); return { queued: [id] }; } }));
       mock.module("./runtime", () => ({ maintainRecordedSessionWorktrees: async () => { events.push("sweep"); swept(); } }));
       process.env.NEXT_RUNTIME = "nodejs";
@@ -73,6 +78,7 @@ if (!mode) {
       expect(events).not.toContain("sweep"); // Readiness is not blocked by recovery or cleanup.
       release(); await finished;
       expect(events).toEqual(["recovery-start", "recovery-done", "sweep"]);
+      await Promise.all([usage.promise, sidechat.promise]);
       console.log("register returned before recovery; sweep followed recovery completion");
     }
     console.log(`BOUNDARY OK ${mode}`);

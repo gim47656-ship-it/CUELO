@@ -3,7 +3,8 @@ import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
 import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { collectUpkeep, findRepo } from "@/lib/upkeep/collect";
-import { buildNightlyExport, exportContextLoad, exportFinalizeTrust, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
+import { deployCutovers } from "@/lib/upkeep/deploy";
+import { buildNightlyExport, exportContextLoad, exportDeployBudget, exportFinalizeTrust, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
 import { collectHelperLimits } from "@/lib/upkeep/helper-limits";
 import { inspectWorkspace, workspaceAge } from "@/lib/upkeep/workspace";
 import { collectAccountStart } from "@/lib/upkeep/account-start";
@@ -35,7 +36,9 @@ export async function GET(req: Request) {
     const [report, learned, scan, installed, pluginEvents, ledgerAggregate, accountStart] = await Promise.all([
       collectUpkeep(true),
       collectSkillCandidates(sessionsDir, since, now.getTime()),
-      scanSessions(sessionsDir, now.getTime(), [], [], true),
+      deployCutovers(agentDir).then(async ({ cutovers, coveredFrom }) => ({
+        ...await scanSessions(sessionsDir, now.getTime(), [], cutovers, true), coveredFrom,
+      })),
       installedSkills(agentDir),
       collectPluginEvents(agentDir, now),
       collectLedgerAggregate(agentDir, now.getTime()),
@@ -61,6 +64,8 @@ export async function GET(req: Request) {
       ledgerAggregate,
       accountStart,
       helperLimits,
+      advisoryWakes: scan.advisoryWakes,
+      deployBudget: exportDeployBudget(scan, scan.coveredFrom, now.getTime()),
       workspaceAge: workspace ? workspaceAge(workspace, now.getTime()) : null,
       finalizeTrust: exportFinalizeTrust(scan),
       toolObservations: scan.toolObservations,

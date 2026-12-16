@@ -125,6 +125,9 @@ export interface NightlyBundle {
   accountStart?: AccountStartExport;
   /** Optional v2 field; bundles without it leave the helper-tool limit recovery counts unmeasured. */
   helperLimits?: HelperLimitExport;
+  advisoryWakes?: ScanResult["advisoryWakes"];
+  deployBudget?: { covered: boolean; count: number; cents: number };
+  smallVerifier?: { withVerifier: number; withoutVerifier: number };
   /** Optional v2 field; bundles without it leave the leftover-worktree age counts unmeasured. */
   workspaceAge?: WorkspaceAgeExport;
   /** Optional v2 field; bundles without it leave the row status checks of HANDOFF items unmeasured. */
@@ -265,6 +268,8 @@ export function buildNightlyExport(input: {
   ledgerAggregate?: LedgerAggregateExport | null;
   accountStart?: AccountStartExport | null;
   helperLimits?: HelperLimitExport | null;
+  advisoryWakes?: ScanResult["advisoryWakes"];
+  deployBudget?: NightlyBundle["deployBudget"];
   workspaceAge?: WorkspaceAgeExport | null;
   finalizeTrust?: FinalizeTrustExport;
   toolObservations?: ToolObservations;
@@ -294,6 +299,8 @@ export function buildNightlyExport(input: {
     ledgerAggregate: input.ledgerAggregate ?? undefined,
     accountStart: input.accountStart ?? undefined,
     helperLimits: input.helperLimits ?? undefined,
+    advisoryWakes: input.advisoryWakes,
+    deployBudget: input.deployBudget,
     workspaceAge: input.workspaceAge ?? undefined,
     finalizeTrust: input.finalizeTrust,
     toolObservations: parseToolObservations(input.toolObservations),
@@ -567,6 +574,28 @@ function parseWorkspaceAge(value: unknown): WorkspaceAgeExport | null {
   return { detected: raw.detected, younger: raw.younger };
 }
 
+export function exportDeployBudget(scan: ScanResult, coveredFrom: number | null, now: number): NightlyBundle["deployBudget"] {
+  const w = scan.windows[0];
+  if (coveredFrom === null || scan.warnings.length || !w.turns || w.missingRewriteCost) return undefined;
+  return { covered: coveredFrom <= now - 7 * DAY_MS, count: w.deployRewrites.count, cents: Math.round(w.deployRewrites.cost * 100) };
+}
+
+function parseObservations(raw: Record<string, unknown>) {
+  if (raw.version !== 2) return {};
+  const a = rows([raw.advisoryWakes])[0], b = rows([raw.deployBudget])[0], v = rows([raw.smallVerifier])[0];
+  const advisoryWakes = a && Object.keys(a).sort().join() === "chartGuard,cuts,goal,replies,turnGuard,wakes" &&
+    isCount(a.replies) && a.replies > 0 && isCount(a.cuts) && isCount(a.wakes) && isCount(a.goal) &&
+    isCount(a.turnGuard) && isCount(a.chartGuard) && Math.max(a.goal, a.turnGuard, a.chartGuard) <= a.replies && a.wakes <= 7 * a.replies
+    ? { replies: a.replies, cuts: a.cuts, wakes: a.wakes, goal: a.goal, turnGuard: a.turnGuard, chartGuard: a.chartGuard } : undefined;
+  const deployBudget = b && Object.keys(b).sort().join() === "cents,count,covered" && typeof b.covered === "boolean" &&
+    isCount(b.count) && isCount(b.cents) && (b.count || !b.cents)
+    ? { covered: b.covered, count: b.count, cents: b.cents } : undefined;
+  const smallVerifier = v && Object.keys(v).sort().join() === "withVerifier,withoutVerifier" &&
+    isCount(v.withVerifier) && isCount(v.withoutVerifier) && (v.withVerifier || v.withoutVerifier)
+    ? { withVerifier: v.withVerifier, withoutVerifier: v.withoutVerifier } : undefined;
+  return { advisoryWakes, deployBudget, smallVerifier };
+}
+
 const LEDGER_FIELDS = ["completedAttempts", "from", "limitSwitches", "malformed", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
 const LEDGER_FIELDS_WITH_RESOLVES = ["completedAttempts", "from", "limitSwitches", "malformed", "ownershipOutside", "resolveFailures", "resolves", "reviewSlots", "supersededChains", "to", "verdicts", "withoutVerdict"].join();
 const LEDGER_SLOT_FIELDS = ["count", "medianMs", "p90Ms", "slot"].join();
@@ -715,6 +744,7 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(ledgerAggregate ? { ledgerAggregate } : {}),
     ...(accountStart ? { accountStart } : {}),
     ...(helperLimits ? { helperLimits } : {}),
+    ...parseObservations(raw),
     ...(workspaceAge ? { workspaceAge } : {}),
     ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(toolObservations ? { toolObservations } : {}),
@@ -1506,6 +1536,11 @@ export function planInboxRun(
     block.push("", ledgerAggregateBlock(bundle.source, bundle.ledgerAggregate));
     block.push("", accountStartBlock(bundle.source, bundle.accountStart));
     block.push("", helperLimitBlock(bundle.source, bundle.helperLimits));
+    const { advisoryWakes: a, deployBudget: b, smallVerifier: v } = bundle;
+    block.push("", `## ${bundle.source} 인계 관찰 (묶음 생성 직전 7일)`,
+      a ? `Main 응답 ${a.replies}건. 대상 안내의 wait 끊김 ${a.cuts}건, 턴 재개 ${a.wakes}건(종류별 합계). goal-lane ${a.goal}건, turn-end-guard ${a.turnGuard}건, report-chart-guard ${a.chartGuard}건 재개.` : "안내 깨움 미측정",
+      b ? `배포 로그 7일 포함: ${b.covered ? "예" : "아니요"}. 배포 직후 예산 제외 ${b.count}건 $${(b.cents / 100).toFixed(2)}.` : "배포 직후 예산 제외 미측정",
+      v ? `SMALL 요청 중 Maker 사용: Verifier 있음 ${v.withVerifier}건, 없음 ${v.withoutVerifier}건.` : "SMALL 검증자 미측정");
     block.push("", workspaceAgeBlock(bundle.source, bundle.workspaceAge));
     block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", toolObservationBlock(bundle.toolObservations, bundle.generatedAt));

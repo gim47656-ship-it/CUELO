@@ -431,6 +431,15 @@ export async function runVmExec(params: VmExecParams, deps: ExecDeps): Promise<V
   let truncated = false;
   const trim = () => { if (output.length > max) { output = output.slice(-max); truncated = true; } };
   try {
+    // Tool clients can send empty strings for unused optional fields. Never choose between two real sources.
+    if (params.script === "" || params.command === "" || params.cwd === "") {
+      params = {
+        ...params,
+        script: params.script === "" ? undefined : params.script,
+        command: params.command === "" ? undefined : params.command,
+        cwd: params.cwd === "" ? undefined : params.cwd,
+      };
+    }
     const started = await runInVm(params, deps, {
       timeoutMs: clamp(params.timeoutSeconds, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000,
       onLine: (kind, text) => {

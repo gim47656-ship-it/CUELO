@@ -197,6 +197,7 @@ export type ScanResult = {
   failureExcerpts: Record<string, FailureExcerpt[]>;
   /** 최근 7일 모델에 들어간 주입 메시지와 read 결과의 크기, 그중 같은 세션에서 되풀이된 몫(야간 묶음) */
   contextLoad: ContextLoad;
+  advisoryWakes?: AdvisoryWakes;
   /** 14일 안에 실패 뒤 같은 턴에서 같은 도구가 성공한 기록 */
   recoveries: Recovery[];
   /** 최근 7일 게시(git_finalize·git_integrate) 결과나 미신뢰 거부를 받은 세션과, 그중 미신뢰 거부가 도착한 세션 수(fork 사본 제외, 하위 세션 포함) */
@@ -613,6 +614,48 @@ function isNewInput(entry: Entry): boolean {
   return entry.type === "custom" && entry.customType === "session_exit";
 }
 
+type AdvisoryWakes = { replies: number; cuts: number; wakes: number; goal: number; turnGuard: number; chartGuard: number };
+const quietKinds = new Set(["user-input-translation", "korean-reply-translation", "korean-reply-guard",
+  "todo-nudge", "preflight-advice", "jev-runtime-advisory", "autolearn-saved"]);
+
+// Match the quiet-delivery baseline: deduplicate copied replies and waits by timestamp,
+// but replay the sequence within each file so a fork keeps its own predecessor.
+function advisoryObserver() {
+  const counts: AdvisoryWakes = { replies: 0, cuts: 0, wakes: 0, goal: 0, turnGuard: 0, chartGuard: 0 };
+  const replies = new Set<string>(), waits = new Set<string>();
+  function session() {
+    let stopped = false, interrupted = false;
+    const between = new Set<string>();
+    return (e: Entry) => {
+      const m = e.type === "message" ? e.message : undefined;
+      if (e.type === "custom_message") {
+        const kind = e.customType ?? "";
+        if (interrupted && quietKinds.has(kind)) counts.cuts++;
+        interrupted = false;
+        if (stopped) between.add(kind);
+      } else if (m?.role === "toolResult" && m.toolName === "wait" && textOf(m.content).startsWith("Wait interrupted")) {
+        interrupted = !waits.has(e.timestamp);
+        waits.add(e.timestamp);
+      } else if (m?.role === "assistant" || m?.role === "user") {
+        if (m.role === "assistant" && !replies.has(e.timestamp)) {
+          replies.add(e.timestamp);
+          counts.replies++;
+          for (const kind of between) {
+            if (quietKinds.has(kind)) counts.wakes++;
+            else if (kind === "goal-lane") counts.goal++;
+            else if (kind === "turn-end-guard") counts.turnGuard++;
+            else if (kind === "report-chart-guard") counts.chartGuard++;
+          }
+        }
+        stopped = m.role === "assistant" && !(Array.isArray(m.content) && m.content.some(b => b?.type === "toolCall"));
+        interrupted = false;
+        between.clear();
+      }
+    };
+  }
+  return { counts, session };
+}
+
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -908,7 +951,9 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const modelFrom = modelErrorFrom(now);
   const finalizeTrust: FinalizeTrust = { sessions: 0, untrustedSessions: 0 };
   const observer = includeDreaming ? new ToolObserver() : undefined;
+  const advisories = includeDreaming ? advisoryObserver() : undefined;
   const finish = () => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad, finalizeTrust,
+    ...(advisories?.counts.replies && !warnings.length ? { advisoryWakes: advisories.counts } : {}),
     ...(observer && files?.length && !warnings.length ? { toolObservations: observer.counts } : {}) });
 
   let files: SessionFile[];
@@ -925,6 +970,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
 
   for (const { path, child: childSession } of files) {
     await yieldEventLoop();
+    const observeAdvisory = childSession ? undefined : advisories?.session();
     let sessionId = "";
     let cwd = "";
     let lastResultAt: number | null = null;
@@ -1014,6 +1060,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         }
         const time = Date.parse(entry.timestamp);
         if (!Number.isFinite(time) || time > now) continue;
+        if (observeAdvisory && time >= now - 7 * DAY_MS) observeAdvisory(entry);
         // fork·fixture 세션은 원본 entry를 그대로 복사하므로 같은 id+시각은 한 번만 센다.
         let counted = time >= now - 14 * DAY_MS;
         if (counted && entry.id) {

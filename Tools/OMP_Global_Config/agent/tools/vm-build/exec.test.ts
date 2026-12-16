@@ -110,9 +110,25 @@ describe("vm_exec", () => {
     expect(sshEnded).toBe(false);
   });
 
+  test("empty optional fields leave the selected source and default directory intact", async () => {
+    const vm = fakeVm(async (_command, _args, events) => { events.onLine(done(0)); return { code: 0, stderr: "" }; });
+    const command = "  Write-Output '확인'  ";
+    expect((await runVmExec({ script: "", command, cwd: "" }, vm.deps)).ok).toBe(true);
+    expect(vm.uploaded()).toBe(command);
+    expect(vm.calls[1]!.params?.cwd).toBeNull();
+    const dir = await mkdtemp(join(tmpdir(), "vm-exec-source-"));
+    try {
+      await writeFile(join(dir, "a.ps1"), command);
+      expect((await runVmExec({ script: "a.ps1", command: "" }, { ...vm.deps, cwd: dir })).ok).toBe(true);
+      expect(vm.uploaded()).toBe(command);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("refuses bad input before touching the VM", async () => {
     const vm = fakeVm(async () => { throw new Error("must not run"); });
-    for (const params of [{}, { script: "a.ps1", command: "x" }, { command: "  " }, { command: "x", cwd: "relative\\dir" }, { script: "missing-file.ps1" }]) {
+    for (const params of [{}, { script: "", command: "" }, { script: "a.ps1", command: "x" }, { command: "  " }, { command: "x", cwd: "relative\\dir" }, { script: "missing-file.ps1" }]) {
       expect((await runVmExec(params, vm.deps)).status).toBe("blocked");
     }
     expect(vm.calls).toEqual([]);
