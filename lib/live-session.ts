@@ -132,13 +132,19 @@ function liveCalls(): Map<string, LiveCall> {
   return globalThis.__liveCalls;
 }
 
+// CUELO defaults to Sol. Older profiles saved display names such as Sol and Arbor as ids.
+function liveVoiceId(voice: string): string {
+  const name = voice.trim() || "Sol";
+  return LIVE_VOICE_OPTIONS.find(({ label }) => label.localeCompare(name, "en", { sensitivity: "base" }) === 0)?.value ?? name;
+}
+
 /**
  * The Codex voice a call uses when the request names none: `live.voice` as the
  * scope sees it now. Read per call rather than from the session's own settings
  * so a change saved from Settings applies to the next call of an open session.
  */
 export async function configuredLiveVoice(cwd: string | undefined): Promise<string> {
-  return cfgLiveVoice.get(await getSettingsForCwd(cwd));
+  return liveVoiceId(cfgLiveVoice.get(await getSettingsForCwd(cwd)));
 }
 
 export async function getLiveVoices(): Promise<LiveVoices> {
@@ -617,7 +623,7 @@ export interface LiveSignalingRequest {
 
 /** The `session` object of the signaling body. */
 function liveSessionPayload(request: LiveSignalingRequest): Record<string, unknown> {
-  const session: Record<string, unknown> = { ...buildLiveSessionPayload(request.instructions, request.voice) };
+  const session: Record<string, unknown> = { ...buildLiveSessionPayload(request.instructions, { voice: request.voice }) };
   if (request.developerInstructions) {
     session.initial_items = [
       { type: "message", role: "developer", content: [{ type: "input_text", text: request.instructions }] },
@@ -691,7 +697,7 @@ export async function createLiveCall(request: LiveOfferRequest): Promise<LiveOff
   const { answer, callId, headers } = await signalLiveCall({
     sdp: request.sdp,
     instructions: liveInstructions(request.locale, await readLivePace()),
-    voice: request.voice?.trim() || await configuredLiveVoice(wrapper.cwd),
+    voice: request.voice?.trim() ? liveVoiceId(request.voice) : await configuredLiveVoice(wrapper.cwd),
     threadId: request.sessionId,
     credentialSessionId: request.sessionId,
   });

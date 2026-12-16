@@ -46,7 +46,7 @@ try {
 	const prunedClaude = await open("anthropic", "claude-opus-5-5");
 	try {
 		cfgInlineToolDescriptors.set(prunedClaude.settings, "on");
-		prunedClaude.agent.pruneToolDescriptions = true;
+		await prunedClaude.proposeHeadRefresh();
 		const tokenizer = prunedClaude.agent.tokenizer;
 		const tools = prunedClaude.agent.state.tools;
 		const rev = prunedClaude.settings.revision;
@@ -81,7 +81,8 @@ try {
 		assert.ok(full > wirePruned);
 
 		// A model switch that turns pruning off must not reuse the pruned non-message total.
-		prunedClaude.agent.pruneToolDescriptions = false;
+		cfgInlineToolDescriptors.set(prunedClaude.settings, "off");
+		await prunedClaude.forceHeadFold();
 		assert.equal(usage.computeNonMessageBreakdown(prunedClaude, tokenizer, rev).toolsTokens, full, "prune flag change invalidates the cached breakdown");
 		assert.equal(usage.computeNonMessageTokens(prunedClaude, tokenizer, rev), tokenizer.countTokens(prunedClaude.systemPrompt) + full);
 		console.log(JSON.stringify({ model: "anthropic/claude-opus-5-5", pruned: wirePruned, full }));
@@ -141,11 +142,7 @@ try {
 				cfgToolsFormat.set(dialectSession.settings, format);
 				cfgInlineToolDescriptors.set(dialectSession.settings, rawPrune ? "on" : "off");
 				agent.setModel({ ...nativeModel, supportsTools: native });
-				// The setting changes queue prompt rebuilds that set the agent's pruning when they finish. A rebuild still
-				// rendering the previous scenario's settings can land after this scenario's value, which under CI load
-				// sent native-full pruned (public CI 48186305223). Wait for the queue before fixing the value.
-				await dialectSession.refreshBaseSystemPrompt();
-				agent.pruneToolDescriptions = rawPrune;
+				await dialectSession.forceHeadFold();
 				agent.clearMessages();
 				await agent.prompt("local wire probe");
 				const pruned = rawPrune && !owned;

@@ -230,7 +230,13 @@ test("통화는 설정한 live.voice(haetsal)로 Codex 신호를 보내고, 설�
   assert.equal("initial_items" in configured.signaled[0].body.session, false, "일반 음성 통화는 developer 항목 없이 지시문만 보낸다");
 
   const unset = await offer({ settings: Settings.isolated() });
-  assert.equal(unset.signaled[0].body.session.audio.output.voice, "sol");
+  assert.equal(unset.signaled[0].body.session.audio.output.voice, "glimmer");
+});
+
+test("이전 목소리 이름도 통화용 ID로 보낸다", async () => {
+  const settings = Settings.isolated({ "live.voice": "arbor" });
+  assert.equal((await offer({ settings })).signaled[0].body.session.audio.output.voice, "fathom");
+  assert.equal((await offer({ settings, voice: "spruce" })).signaled[0].body.session.audio.output.voice, "orbit");
 });
 
 test("요청이 목소리를 직접 고르면 설정보다 앞선다", async () => {

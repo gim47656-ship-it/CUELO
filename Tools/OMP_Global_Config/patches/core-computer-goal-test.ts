@@ -5,7 +5,7 @@
 // 간격 기본값은 Playwright pollAgainstDeadline([100, 250, 500, 1000]) 을 따른다:
 // https://github.com/microsoft/playwright/blob/main/packages/isomorphic/timeoutRunner.ts
 import { mock } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -50,12 +50,13 @@ const state = {
 	windowLists: 0,
 	captures: 0,
 	slowMs: 0,
+	slowReads: 0,
 	windowClicks: [] as Array<[number, number]>,
 	keys: 0,
 	nativeFailure: "",
 };
 const reset = (goalDelay: number) => {
-	Object.assign(state, { clicks: 0, goalDelay, goalVisible: false, rowProbes: [], afterSlowReads: 0, windowLists: 0, captures: 0, slowMs: 0, windowClicks: [], keys: 0, nativeFailure: "" });
+	Object.assign(state, { clicks: 0, goalDelay, goalVisible: false, rowProbes: [], afterSlowReads: 0, windowLists: 0, captures: 0, slowMs: 0, slowReads: 0, windowClicks: [], keys: 0, nativeFailure: "" });
 };
 type FakeNode = { ref: string; role: string; nativeRole: string; title: string; enabled: boolean; focused: boolean; childCount: number; x: number; y: number; width: number; height: number; actions: string[] };
 const node = (ref: string, role: string, title: string): FakeNode => ({ ref, role, nativeRole: role, title, enabled: true, focused: false, childCount: 0, x: 0, y: 0, width: 80, height: 20, actions: ["press"] });
@@ -79,6 +80,7 @@ const session = {
 	setRunDeadline: () => {},
 	holdDisplayUntilReleased: () => {},
 	releaseDisplayAwake: () => {},
+	releaseControl: () => {},
 	listDisplays: async () => [],
 	listWindows: async () => {
 		state.windowLists++;
@@ -88,19 +90,17 @@ const session = {
 		state.captures++;
 		return { data: new Uint8Array(4), width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, target: "w1" };
 	},
-	axQuery: async (_target: string, query: { title?: string }) => {
-		if (query.title === "Save") return [nodes.e1];
-		if (query.title === "Saved row 1") {
-			state.rowProbes.push(performance.now());
-			return state.goalVisible ? [nodes.e2] : [];
-		}
-		if (query.title === "Slow status") return [nodes.e3];
-		if (query.title === "Broken") return [nodes.e4];
+	axFind: async (_target: string, query: { title?: string }) => {
+		if (query.title === "Saved row 1") state.rowProbes.push(performance.now());
 		if (query.title === "after-slow") state.afterSlowReads++;
-		return [];
+		const visible = Object.values(nodes).filter(item => item !== nodes.e2 || state.goalVisible);
+		return { nodes: visible.filter(item => item.title === query.title), complete: true, visited: visible.length, truncated: false, unread: 0 };
 	},
 	axNode: async (ref: string) => {
-		if (ref === "e3" && state.slowMs > 0) await Bun.sleep(state.slowMs);
+		if (ref === "e3" && state.slowMs > 0) {
+			state.slowReads++;
+			await Bun.sleep(state.slowMs);
+		}
 		if (ref === "e4") throw new Error("Internal: UIA element not available");
 		return nodes[ref]!;
 	},
@@ -128,7 +128,7 @@ const session = {
 };
 
 type RunError = { message: string; isAbort?: boolean; isToolError?: boolean };
-type RunResult = { ok: boolean; payload?: { returnValue: unknown; displays?: unknown[] }; error?: RunError; ms: number };
+type RunResult = { ok: boolean; payload?: { returnValue: unknown; displays?: unknown[] }; output?: { displays: Array<{ type: string; text?: string }> }; error?: RunError; ms: number };
 const waiters = new Map<string, (result: Omit<RunResult, "ms">) => void>();
 const toolCalls: string[] = [];
 let deliver: (message: unknown) => void = () => {};
@@ -162,6 +162,8 @@ const run = (code: string, options: { abortAfter?: number; timeoutMs?: number } 
 	return done;
 };
 const show = (result: RunResult) => JSON.stringify({ ok: result.ok, value: result.payload?.returnValue, error: result.error?.message, isAbort: result.error?.isAbort, ms: Math.round(result.ms) });
+const abandoned = (result: RunResult, timeout: number) => !result.ok && result.error?.isAbort === false && result.error.isToolError === true &&
+	result.error.message.startsWith(`wait(predicate) timed out after ${timeout}ms: the probe still running at the deadline was abandoned.`);
 const prologue = `const win = await desktop.window({ title: "Goal Fixture" });
 const [save] = await win.find({ title: "Save" });
 const rowTitle = async () => (await win.find({ title: "Saved row 1" }))[0]?.title;`;
@@ -196,12 +198,22 @@ realConsole.log("[2] 잘못된 화면·timeout: 목표 미달은 timeout 오류�
 	const wrong = await run(`${prologue}
 await save.press();
 return await wait(rowTitle, { timeout: 700 });`);
-	check("목표 미달은 이름 붙은 timeout ToolError 다(취소 아님)", !wrong.ok && /^wait\(predicate\) timed out after 700ms — predicate never returned truthy \(\d+ probes(; the probe still running at the deadline was abandoned)?\)$/.test(wrong.error?.message ?? "") && wrong.error?.isAbort === false && wrong.error?.isToolError === true, show(wrong));
+	const polls = /^wait\(predicate\) timed out after 700ms: the predicate stayed false through (\d+) polls over \d+ms\./.exec(wrong.error?.message ?? "");
+	check("목표 미달은 이름 붙은 timeout ToolError 다(취소 아님)", !wrong.ok && Number(polls?.[1]) === state.rowProbes.length && state.rowProbes.length > 0 && wrong.error?.isAbort === false && wrong.error?.isToolError === true, show(wrong));
 	check("목표 미달이어도 클릭은 1회뿐이다", state.clicks === 1, `clicks=${state.clicks}`);
 	check("deadline 직전까지 읽는다(700ms 창에서 600ms 이상)", wrong.ms >= 600 && wrong.ms < 2000, show(wrong));
 	// 동기 predicate 는 timer 보다 늦게 끝날 수 있다. deadline 을 넘겨 끝난 probe 는 truthy 여도 성공이 아니다.
-	const late = await run(`return await wait(() => { const until = Date.now() + 300; while (Date.now() < until); return "late"; }, { timeout: 100 });`);
-	check("deadline 을 넘겨 끝난 probe 의 truthy 값은 성공으로 치지 않는다", !late.ok && /^wait\(predicate\) timed out after 100ms — predicate never returned truthy \(1 probe; the probe still running at the deadline was abandoned\)$/.test(late.error?.message ?? ""), show(late));
+	const late = await run(`let probes = 0;
+try {
+	return await wait(() => {
+		probes++;
+		const until = Date.now() + 300;
+		while (Date.now() < until);
+		return "late";
+	}, { timeout: 100 });
+} finally { console.log("late probes:", probes); }`);
+	const lateOutput = (late.output?.displays ?? []).filter(item => item.type === "text").map(item => item.text?.trim());
+	check("deadline 을 넘겨 끝난 probe 의 truthy 값은 성공으로 치지 않는다", abandoned(late, 100) && JSON.stringify(lateOutput) === '["late probes: 1"]', `${show(late)} output=${JSON.stringify(lateOutput)}`);
 }
 
 realConsole.log("[3] 취소: 실행 전 취소는 클릭 0회, 대기 중 취소는 클릭 1회이고 뒤이은 읽기가 없다");
@@ -235,7 +247,7 @@ return await wait(async () => {
 	await save.press();
 	return true;
 }, { timeout: 400 });`);
-	check("deadline 에 바로 timeout 으로 끝나고 진행 중 probe 를 버렸다고 말한다", !slow.ok && /timed out after 400ms .*\(1 probe; the probe still running at the deadline was abandoned\)/.test(slow.error?.message ?? "") && slow.ms < 1200, show(slow));
+	check("deadline 에 바로 timeout 으로 끝나고 진행 중 probe 를 버렸다고 말한다", abandoned(slow, 400) && state.slowReads === 1 && slow.ms < 1200, `${show(slow)} slowReads=${state.slowReads}`);
 	await Bun.sleep(1600);
 	check("늦게 끝난 read 뒤의 읽기·클릭이 실행되지 않는다", state.afterSlowReads === 0 && state.clicks === 1, `afterSlowReads=${state.afterSlowReads} clicks=${state.clicks}`);
 
@@ -347,7 +359,7 @@ try { await ${call}; await win.press("enter"); return { ok: true }; } catch (e) 
 	check("숫자 좌표의 다른 native 실패는 문구를 바꾸지 않는다", unrelated.ok === false && unrelated.message === "Internal: window is gone" && state.windowClicks.length === 0, JSON.stringify(unrelated));
 }
 
-if (readFileSync(`${core}/tools/computer/worker.ts`, "utf8").includes("const inputOptionsKeys:")) {
+{
 	realConsole.log("[9] upstream unknown-option refusals precede every native input");
 	for (const call of ["win.click(1, 1, { bogus: 1 })", "win.type('x', { bogus: 1 })", "save.press('a', { bogus: 1 })", "win.move(1, 1, { bogus: 1 })", "win.find({ bogus: 1 })"]) {
 		reset(0);

@@ -13,6 +13,7 @@
 	},
 	"groups": {
 		"Theme": "테마",
+		"Composer": "입력창",
 		"Status Line": "상태 표시줄",
 		"Display": "표시",
 		"Images": "이미지",
@@ -97,6 +98,10 @@
 		"requires a project": "프로젝트가 필요하다"
 	},
 	"fields": {
+		"composer.bar": {
+			"label": "기본 입력창 항목",
+			"description": "Tern 기본 입력창에 표시할 항목과 순서를 설정한다."
+		},
 		"theme.dark": {
 			"label": "다크 테마",
 			"description": "터미널 배경이 어두울 때 사용하는 테마이다"
@@ -1189,9 +1194,33 @@
 			"label": "Fireworks 티어",
 			"description": "Fireworks 요청의 서빙 경로이다. Priority는 `service_tier: \"priority\"`를 전송해 트래픽이 몰릴 때 더 높은 신뢰성을 더 높은 가격에 제공하고, Standard는 이를 생략한다. Fast(`-fast`) 모델은 이 설정을 무시하며, Fast는 별도의 서빙 경로이다."
 		},
+		"live.inputDevice": {
+			"label": "음성 통화 마이크",
+			"description": "서버 컴퓨터에서 음성 통화에 사용할 마이크를 지정한다. 비워 두면 시스템 기본값을 사용한다."
+		},
+		"live.outputDevice": {
+			"label": "음성 통화 스피커",
+			"description": "서버 컴퓨터에서 음성 통화에 사용할 스피커를 지정한다. 비워 두면 시스템 기본값을 사용한다."
+		},
+		"live.echoCancellation": {
+			"label": "에코 제거",
+			"description": "서버 컴퓨터에서 통화할 때 마이크로 들어오는 상대방 목소리를 제거한다."
+		},
+		"live.noiseSuppression": {
+			"label": "배경 소음 억제",
+			"description": "서버 컴퓨터에서 통화할 때 지속적인 배경 소음을 억제한다."
+		},
+		"live.autoGain": {
+			"label": "마이크 음량 자동 조정",
+			"description": "서버 컴퓨터에서 통화할 때 마이크 음량을 자동으로 조정한다."
+		},
 		"live.voice": {
 			"label": "Live 음성",
 			"description": "Codex 기반 realtime 음성 세션에서 사용하는 음성이다"
+		},
+		"providers.geminiStreamToolArguments": {
+			"label": "Gemini 도구 인자 스트리밍",
+			"description": "Gemini 3 이상에서 도구 인자 생성 과정을 보여 주지만 형식 오류가 잦아진다."
 		},
 		"providers.tts": {
 			"label": "TTS 제공자",
@@ -1265,9 +1294,17 @@
 			"label": "Codex 리셋 자동 사용",
 			"description": "저장된 Codex rate-limit 리셋을 자동으로 사용한다: 턴이 멈추고 다른 계정이 대체할 수 없을 때 5h 또는 weekly 창을 소진해 차단된 계정을 복구하고, 곧 만료될 크레딧을 회수한다. unset은 첫 사용 전에 확인하고, yes는 확인 없이 사용하며, no는 두 검사 모두 비활성화한다."
 		},
-		"provider.appendOnlyContext": {
-			"label": "추가 전용 컨텍스트",
-			"description": "시스템 프롬프트 + 도구 명세를 캐시하고 추가 전용 메시지 로그를 유지해 provider prefix 캐시(DeepSeek, Xiaomi/SGLang, Anthropic) 적중률을 최대화한다. auto는 prefix 캐시가 알려진 제공자에 대해 활성화한다."
+		"computer.agentCursor": {
+			"label": "에이전트 커서",
+			"description": "에이전트가 가리키거나 클릭하고 드래그하는 위치를 별도 커서로 표시한다. 스크린샷에는 나오지 않으며 다음 데스크톱 세션부터 적용한다."
+		},
+		"images.evictionStep": {
+			"label": "이미지 정리 단위",
+			"description": "이미지 수나 용량이 제공자 한도를 넘으면 한도의 지정 비율만큼 오래된 이미지부터 제외한다. 0%는 초과분만 제외한다."
+		},
+		"context.applyToolChangesImmediately": {
+			"label": "도구 변경 즉시 적용",
+			"description": "도구나 MCP 서버 구성을 바꿀 때마다 프롬프트 캐시를 새로 쓴다. 끄면 캐시가 유효한 동안 변경을 보류하고 다음 갱신이나 압축 때 적용한다. 캐시가 만료되지 않는 모델에는 항상 즉시 적용한다."
 		},
 		"exa.enabled": {
 			"label": "Exa",

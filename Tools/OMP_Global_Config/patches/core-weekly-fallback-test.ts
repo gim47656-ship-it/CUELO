@@ -767,7 +767,7 @@ try {
 	scheduler.wait = realWait;
 }
 {
-	// Any bearer other than the fallback key file's key keeps the upstream classification: no retry for a credit 400.
+	// Credit exhaustion now asks for another credential. Returning the same key must not retry the wire request.
 	const other = "fake-other-api-key";
 	reject.set(other, BILLING["credit-400"]);
 	const resolves: string[] = [];
@@ -775,7 +775,7 @@ try {
 		resolves.push(error === undefined ? "initial" : "retry");
 		return other;
 	});
-	check("non-fallback api key: a credit-balance 400 is not retried", result.stopReason === "error" && result.sent.length === 1 && resolves.join() === "initial", `stop=${result.stopReason} sent=${show(result.sent)} resolves=${show(resolves)}`);
+	check("non-fallback api key: credit 400 requests rotation without resending the same key", result.stopReason === "error" && result.sent.length === 1 && result.sent[0] === other && resolves.join() === "initial,retry", `stop=${result.stopReason} sent=${show(result.sent)} resolves=${show(resolves)}`);
 	reject.delete(other);
 }
 disposeSink();

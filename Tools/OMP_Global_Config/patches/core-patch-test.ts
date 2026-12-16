@@ -3574,8 +3574,8 @@ console.log("\n[28] edit — 성공한 edit 뒤에도 전에 읽은 바뀌지 �
 	else process.env.PI_EDIT_VARIANT = savedVariant;
 }
 
-// 2026-09-28 도구 오류 집계: 숫자 창 id가 모든 창과 일치했고, 정규식 title은 TypeError로 죽었다. 실제 worker run 경로로 본다.
-console.log("\n[29] computer — 숫자 창 id는 그 창을 찾고, 문자열이 아닌 필터 값은 이유를 대며 거절한다");
+// 실제 worker run에서 숫자 창 id와 정규식 제목은 일치하는 창만 고르고, 지원하지 않는 필터는 거절한다.
+console.log("\n[29] computer — 숫자 창 id와 정규식 제목으로 창을 찾고, 잘못된 필터는 거절한다");
 {
 	const { ComputerWorkerCore } = await import(`${CORE}/tools/computer/worker.ts`);
 	const realConsole = globalThis.console; // worker run 이 전역 console 을 run 출력으로 돌려놓는다
@@ -3592,6 +3592,7 @@ console.log("\n[29] computer — 숫자 창 id는 그 창을 찾고, 문자열�
 		setRunDeadline: () => {},
 		holdDisplayUntilReleased: () => {},
 		releaseDisplayAwake: () => {},
+		releaseControl: () => {},
 		listDisplays: async () => [],
 		listWindows: async () => windows,
 		close: async () => {},
@@ -3626,7 +3627,8 @@ console.log("\n[29] computer — 숫자 창 id는 그 창을 찾고, 문자열�
 	const numericList = await run("return (await desktop.windows({ id: 131644 })).map(w => w.id);");
 	const aliasList = await run("return (await desktop.windows.list({ id: 131644 })).map(w => w.id);");
 	const fractionalId = await run("return (await desktop.window({ id: 1.5 })).id;");
-	const regex = await run("return (await desktop.windows({ title: /PLUTO/ })).length;");
+	const regex = await run("return (await desktop.windows({ title: /PLUTO/ })).map(w => w.id);");
+	const invalidTitle = await run("return (await desktop.windows({ title: 42 })).length;");
 	const regexOne = await run("return (await desktop.window({ app: /PLUTO/ })).id;");
 	const substring = await run('return (await desktop.windows({ app: "pluto" })).map(w => w.id);');
 	clearInterval(keepAlive);
@@ -3636,7 +3638,8 @@ console.log("\n[29] computer — 숫자 창 id는 그 창을 찾고, 문자열�
 	check("windows() 의 숫자 id 필터도 그 창 하나다", numericList.ok && JSON.stringify(numericList.payload?.returnValue) === '["131644"]', JSON.stringify(numericList));
 	check("windows.list uses the same filter and result as windows()", aliasList.ok && JSON.stringify(aliasList.payload?.returnValue) === JSON.stringify(numericList.payload?.returnValue), JSON.stringify(aliasList));
 	check("정수가 아닌 id 는 이유를 대며 거절한다", !fractionalId.ok && /window filter id must be a string.*integer/.test(fractionalId.error?.message ?? ""), JSON.stringify(fractionalId));
-	check("windows() 의 정규식 title 은 문자열이 필요하다고 거절한다", !regex.ok && /window filter title must be a string.*RegExp/.test(regex.error?.message ?? ""), JSON.stringify(regex));
+	check("windows() 의 정규식 title 은 일치하는 창만 고른다", regex.ok && JSON.stringify(regex.payload?.returnValue) === '["329350"]', JSON.stringify(regex));
+	check("문자열이나 정규식이 아닌 title 은 이유를 대며 거절한다", !invalidTitle.ok && /window filter title must be a string.*number/.test(invalidTitle.error?.message ?? ""), JSON.stringify(invalidTitle));
 	check("window() 의 정규식 app 도 같은 이유로 거절한다", !regexOne.ok && /window filter app must be a string/.test(regexOne.error?.message ?? ""), JSON.stringify(regexOne));
 	check("문자열 필터는 전처럼 대소문자 무시 부분 일치다", substring.ok && JSON.stringify(substring.payload?.returnValue) === '["329350"]', JSON.stringify(substring));
 }
@@ -3720,10 +3723,12 @@ console.log("\n[30] computer — 행동은 표준 결과를 돌려주고, stale 
 			visit(items.get("win")!, 0);
 			return { text: lines.join("\n") };
 		},
-		axQuery: async (_target: string, query: { role?: string; title?: string }) =>
-			[...items.values()]
-				.filter(item => item.role !== "window" && (!query.role || item.role === query.role) && (!query.title || (item.title ?? "").toLowerCase().includes(query.title.toLowerCase())))
-				.map(item => nodeOf(item)),
+		axFind: async (_target: string, query: { role?: string; title?: string; limit?: number }) => {
+			const candidates = [...items.values()].filter(item => item.role !== "window");
+			const matches = candidates.filter(item => (!query.role || item.role === query.role) && (!query.title || (item.title ?? "").toLowerCase().includes(query.title.toLowerCase())));
+			const nodes = matches.slice(0, query.limit ?? matches.length).map(item => nodeOf(item));
+			return { nodes, complete: true, visited: candidates.length, truncated: false, unread: 0 };
+		},
 		axNode: async (ref: string) => {
 			if (readbackBroken) throw new Error("Internal: readback failed");
 			return nodeOf(live(ref), ref);
@@ -4113,37 +4118,16 @@ console.log("\n[33b] 수명주기 dispose — root 범위 정리는 남의 root 
 
 // 2026-10-16 Codex 라이브 v3 목소리: core 의 v1 목록만으로는 `live.voice: haetsal` 이 거절돼 CUELO 통화가 늘 기본 `sol` 로 돌았다.
 // 동적 import 는 파일 머리의 예외와 같다(실행 시점에 고른 대상 SDK 사본을 읽어야 한다).
-console.log("\n[34] live.voice — Codex v3 목소리(haetsal·hanul 등)를 받고, 목록 밖 값은 계속 거절한다");
+console.log("\n[34] live.voice — Codex 음성 이름과 세션 ID");
 {
-	const { cfgLiveVoice } = await import(`${CORE}/live/settings.ts`);
-	const { DEFAULT_LIVE_VOICE, LIVE_VOICE_OPTIONS } = await import(`${CORE}/live/voices.ts`);
-	// 18.22.1: live.voice became a free string; the list is still offered as suggestions.
-	const voicesSource = await Bun.file(`${CORE}/live/voices.ts`).text();
-	const freeVoice = !voicesSource.includes("LIVE_VOICE_VALUES");
-	const upstreamV3 = voicesSource.includes('{ value: "marin", label: "Marin" }');
-	const values = LIVE_VOICE_OPTIONS.map(({ value }: { value: string }) => value);
-	const v1 = ["arbor", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale"];
-	const v3Only = ["aube", "bubbie", "haetsal", "hanul", "himari", "leher", "miko", "neer", "porto", "rindo", "rio", "rivage", "selva", "sonna", "tinta", "viola"];
-	const expected = upstreamV3 ? [...v1, ...v3Only, "marin"].sort() : [...v1, ...v3Only];
-	check("버전별 목소리 목록과 기본값 sol 을 유지한다",
-		DEFAULT_LIVE_VOICE === "sol" && JSON.stringify(values) === JSON.stringify(expected), JSON.stringify(values));
-	check("haetsal·hanul 의 한국어 표기를 유지한다",
-		LIVE_VOICE_OPTIONS.find(({ value }: { value: string }) => value === "haetsal")?.label === "Haetsal (햇살)" &&
-		LIVE_VOICE_OPTIONS.find(({ value }: { value: string }) => value === "hanul")?.label === "Hanul (하늘)");
-	check("live.voice 는 haetsal·hanul 을 포함한 v3 값을 모두 받는다", [...v1, ...v3Only].every(value => cfgLiveVoice.accepts(value)));
-	check("live.voice 는 haetsal 을 텍스트로도 받는다", cfgLiveVoice.parse("haetsal") === "haetsal");
-	if (!freeVoice) {
-		let rejected = 0;
-		for (const bad of ["nova", "Haetsal", "marin", ""]) {
-			if (!cfgLiveVoice.accepts(bad)) rejected += 1;
-		}
-		let parseRejected = false;
-		try {
-			cfgLiveVoice.parse("nova");
-		} catch {
-			parseRejected = true;
-		}
-		check("옛 판: 목록 밖 값(nova·대문자 Haetsal·v2 marin·빈 값)은 계속 거절한다", rejected === 4 && parseRejected, `rejected=${rejected} parse=${parseRejected}`);
+	const { Settings } = await import(`${CORE}/config/settings.ts`);
+	const { cfgLiveVoice, resolveLiveVoice } = await import(`${CORE}/live/settings.ts`);
+	const { LIVE_VOICE_OPTIONS, matchLiveVoice } = await import(`${CORE}/live/voices.ts`);
+	const voices = LIVE_VOICE_OPTIONS.map(({ value, label }: { value: string; label: string }) => ({ voice: value, name: label }));
+	check("설정이 없으면 계정의 목소리를 쓴다", resolveLiveVoice(Settings.isolated()) === undefined);
+	check("기존 표시 이름을 세션 ID로 변환한다", matchLiveVoice("sol", voices) === "glimmer" && matchLiveVoice("Arbor", voices) === "fathom" && matchLiveVoice("Spruce", voices) === "orbit");
+	for (const [id, label] of [["haetsal", "Haetsal (햇살)"], ["hanul", "Hanul (하늘)"]]) {
+		check(id + "의 한국어 표기와 설정값을 유지한다", voices.some((v: { voice: string; name: string }) => v.voice === id && v.name === label) && matchLiveVoice(cfgLiveVoice.parse(id), voices) === id);
 	}
 }
 

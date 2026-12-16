@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { orderedSettings } from "@oh-my-pi/pi-coding-agent/config/all-settings";
 import { type AnySetting, lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { SETTING_TABS, TAB_GROUPS } from "@oh-my-pi/pi-coding-agent/config/settings-defs";
+import { liveDeviceSettingOptions } from "@oh-my-pi/pi-coding-agent/live/devices";
 import { SETTINGS_PAGES } from "@oh-my-pi/pi-coding-agent/ui/overlays/settings/pages";
 import { getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
@@ -119,6 +120,7 @@ export async function GET(req: Request) {
       getWebThemeConfig(settings),
     ]);
     const themeNames = availableThemes.map(({ name }) => name);
+    const deviceOptions = new Map(liveDeviceSettingOptions());
     const fields: SettingsField[] = [];
 
     for (const tab of SETTING_TABS) {
@@ -138,7 +140,7 @@ export async function GET(req: Request) {
           value: secret ? null : serializableValue(setting.layered(settings)),
           defaultValue: secret ? null : serializableValue(setting.default),
           configured: settings.isConfigured(setting),
-          options: optionsFor(setting, themeNames),
+          options: deviceOptions.get(setting.id) ?? optionsFor(setting, themeNames),
           ordered: ui.ordered === true,
           condition: ui.condition,
         });

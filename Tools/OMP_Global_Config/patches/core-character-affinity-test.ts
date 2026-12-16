@@ -134,12 +134,14 @@ interface RecoveryHarness {
 	continues: string[];
 	events: Array<{ type: string; [key: string]: unknown }>;
 	model: { provider: string; id: string; api: string };
+	headModel(): string;
 }
 
 function makeRecoveryHarness(registry: InstanceType<typeof ModelRegistry>, sessionId: string, usageAware = false): RecoveryHarness {
 	const anthropic = registry.find("anthropic", "claude-opus-5");
 	if (!anthropic) throw new Error("fixture registry에서 anthropic/claude-opus-5를 찾지 못했다");
 	let current = anthropic;
+	let head = current;
 	const switches: string[] = [];
 	const continues: string[] = [];
 	const events: Array<{ type: string; [key: string]: unknown }> = [];
@@ -195,11 +197,21 @@ function makeRecoveryHarness(registry: InstanceType<typeof ModelRegistry>, sessi
 		resetCurrentResponsesProviderSession: () => {},
 		maybeAutoRedeemReset: async () => false,
 		resolveActiveEditMode: () => "replace",
-		syncAfterModelChange: async () => {},
+		reconcileHead: async () => {
+			head = current;
+		},
 		runAutoCompaction: async () => ({ deferredHandoff: false, continuationScheduled: false }),
 		withBashBranchTransition: (operation: () => unknown) => operation(),
 	};
-	return { recovery: new TurnRecovery(host as never), agent, switches, continues, events, model: anthropic };
+	return {
+		recovery: new TurnRecovery(host as never),
+		agent,
+		switches,
+		continues,
+		events,
+		model: anthropic,
+		headModel: () => `${head.provider}/${head.id}`,
+	};
 }
 
 function seedError(harness: RecoveryHarness, errorMessage: string, errorId: number) {
@@ -342,6 +354,7 @@ try {
 			ordinaryRecovery.switches[0] === "b-ai/deepseek-v4.1-flash",
 			`switches=${ordinaryRecovery.switches.join(",")}`,
 		);
+		check("request heads follow the exact pin and the ordinary fallback", exactRecovery.headModel() === "anthropic/claude-opus-5" && ordinaryRecovery.headModel() === "b-ai/deepseek-v4.1-flash");
 	}
 
 	console.log("\n[5] model fallback — 요청 중 usage-limit 은 alias terminal error 로 끝난다");

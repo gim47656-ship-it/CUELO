@@ -133,7 +133,8 @@ async function restoreAfterCooldown(revertPolicy: string, suppressedUntilMs: num
 	const fallback = registry.find(FALLBACK.provider, FALLBACK.id);
 	if (!fallback) throw new Error("fixture fallback 모델을 registry 에서 찾지 못했다");
 	registry.suppressSelector(PRIMARY_SELECTOR, suppressedUntilMs);
-	let current: unknown = fallback;
+	let current = fallback;
+	let head = current;
 	const switches: string[] = [];
 	const host = {
 		sessionManager: {
@@ -150,8 +151,10 @@ async function restoreAfterCooldown(revertPolicy: string, suppressedUntilMs: num
 		configuredThinkingLevel: () => "max",
 		setThinkingLevel: () => {},
 		resolveActiveEditMode: () => "replace",
-		syncAfterModelChange: async () => {},
-		setModelWithProviderSessionReset: async (model: { provider: string; id: string }) => {
+		reconcileHead: async () => {
+			head = current;
+		},
+		setModelWithProviderSessionReset: async (model: typeof fallback) => {
 			current = model;
 			switches.push(`${model.provider}/${model.id}`);
 		},
@@ -165,7 +168,7 @@ async function restoreAfterCooldown(revertPolicy: string, suppressedUntilMs: num
 		},
 	});
 	const restored = await recovery.maybeRestoreRetryFallbackPrimary();
-	return { restored, switches };
+	return { restored, switches, headSelector: `${head.provider}/${head.id}` };
 }
 
 try {
@@ -243,6 +246,7 @@ try {
 			cooling.switches.length === 0,
 			`switches=${cooling.switches.join(",")}`,
 		);
+		check("automatic restoration reconciles the request head only when the model changes", control.headSelector === PRIMARY_SELECTOR && expired.headSelector === FALLBACK_SELECTOR && cooling.headSelector === FALLBACK_SELECTOR);
 	}
 
 	console.log(`\n결과 ${pass} pass / ${fail} fail`);

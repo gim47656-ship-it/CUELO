@@ -15,7 +15,7 @@ if (!process.env.OMP_RESUME_TEST_ROOT) {
   try {
     // ci-local runs up to 12 core test files at once; this file took 27.8 s there versus 3.1 s alone, so Bun's 5 s per-test default timed out.
     const child = spawnSync(process.execPath, ["test", "--timeout", "20000", import.meta.path], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".omp/agent"), OMP_RESUME_TEST_ROOT: root },
+      env: { ...process.env, ANTHROPIC_API_KEY: "test-key-not-used", HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".omp/agent"), OMP_RESUME_TEST_ROOT: root },
       stdio: "inherit",
     });
     process.exitCode = child.status ?? 1;
@@ -64,9 +64,9 @@ if (!process.env.OMP_RESUME_TEST_ROOT) {
       pi.on("before_agent_start", event => ({ systemPrompt: event.systemPrompt.map(block => compactSkills(block, triggers)), messages: [{ customType: "fixture-notice", content: "must not duplicate", display: false }] }));
     };
     const before = await f.create(SessionManager.inMemory(f.cwd), { systemPrompt: base, extensions: [extension], taskDepth: 1, agentName: "maker", requireYieldTool: false });
-    // The original prompt preparation applies the hook result to the effective prompt.
-    before.agent.setSystemPrompt(expected);
-    const sent = await capture(before);
+    // Run normal turn preparation so the hook commits the effective session head.
+    const sent = await capture(before, { prepareTurn: true });
+    assert.deepEqual(sent.prompt, expected);
     const resumed = await f.create(SessionManager.inMemory(f.cwd), { systemPrompt: base, extensions: [extension], taskDepth: 1, agentName: "maker", requireYieldTool: false });
     await replayRevivedAgentStart(resumed);
     const next = await capture(resumed);

@@ -50,13 +50,12 @@ const session = {
 	listDisplays: async () => [],
 	listWindows: async () => [{ id: "w1", app: "Fixture", title: "Live Role Fixture", x: 0, y: 0, width: 400, height: 300, focused: false }],
 	capture: async () => ({ data: new Uint8Array(4), width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, target: "w1" }),
-	axQuery: async (_target: string, query: { title?: string; role?: string }) => {
-		if (query.title === "Field") return [nodes.f1];
-		if (query.title === "Other") return [nodes.g1];
-		if (query.title === "Go") return [nodes.b1];
-		// 다시 찾기는 제목 없이 같은 종류로 찾는다.
-		if (state.live === "moved" && query.role) return [nodes.f2, nodes.g2];
-		return [];
+	axFind: async (_target: string, query: { title?: string; role?: string }) => {
+		// A stale ref is re-found by role, not title; the replacement refs keep their original fingerprints.
+		const candidates = state.live === "moved" && query.role ? [nodes.f2, nodes.g2, nodes.b1] : [nodes.f1, nodes.g1, nodes.b1];
+		const matches = candidates.filter(item => (!query.title || item.title === query.title) && (!query.role || item.role === query.role));
+		state.armed = true;
+		return { nodes: matches, complete: true, visited: candidates.length, truncated: false, unread: 0 };
 	},
 	axNode: async (ref: string) => {
 		const base = nodes[ref]!;
@@ -126,13 +125,6 @@ const attempt = async (title: string, action: string) => {
 const [el] = await win.find({ title: ${JSON.stringify(title)} });
 ${action};
 return "sent";`);
-};
-// run 코드에서 arm 할 방법이 없으므로, 요소를 찾은 뒤 첫 live 읽기부터 바뀌도록 axQuery 뒤에 arm 한다.
-const originalQuery = session.axQuery;
-session.axQuery = async (...args: Parameters<typeof originalQuery>) => {
-	const found = await originalQuery(...args);
-	queueMicrotask(() => (state.armed = true));
-	return found;
 };
 
 realConsole.log("[1] 같은 role이면 입력이 한 번 간다(대조)");
