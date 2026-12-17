@@ -324,10 +324,13 @@ describe("helper per-attempt usage ledger", () => {
     }
   });
 
-  test("interpreter sends the primary low depth", async () => {
-    const { ctx } = fixture("fakeprov", ["low", "medium"]);
-    await roles({ interpreter: "fakeprov/fake-m:low" })(() => interpret("translate", "korean-reply-translation", ctx, signal));
-    expect(sentEffort).toBe("low");
+  test("interpreter sends each supported primary depth", async () => {
+    const depths = ["minimal", "low", "medium", "high", "xhigh"];
+    const { ctx } = fixture("fakeprov", depths);
+    for (const depth of depths) {
+      await roles({ interpreter: `fakeprov/fake-m:${depth}` })(() => interpret("translate", "korean-reply-translation", ctx, signal));
+      expect(sentEffort).toBe(depth);
+    }
   });
 
   test("interpreter honors a medium suffix and never disables a mandatory-reasoning model", async () => {
@@ -357,17 +360,19 @@ describe("helper per-attempt usage ledger", () => {
     plan = ["stall", "stall", "answer"];
     expect((await run()).text).toBe("final answer");
     expect(plan).toEqual([]);
-    // The fallback's own :medium suffix is honored on the failure path.
-    const deep = fixture("openai-codex", ["low", "medium"], true, true);
+    const deep = fixture("openai-codex", ["low", "medium", "high", "xhigh"], true, true);
     const deepBackup = { ...deep.ctx.model!, provider: "anthropic", id: "fake-backup" };
     (deep.ctx.models as unknown as { resolve: (selector: string) => unknown }).resolve = (selector: string) =>
       selector === "@interpreter" ? deep.ctx.model : selector === "anthropic/fake-backup" ? deepBackup : undefined;
     (deep.ctx.modelRegistry as unknown as { getApiKey: (model: { provider: string }) => Promise<string | undefined> }).getApiKey =
       async (model) => model.provider === "openai-codex" ? undefined : "key";
-    sentEffort = undefined;
-    expect((await roles({ interpreter: "openai-codex/fake-m:low", interpreterFallback: "anthropic/fake-backup:medium" })(
-      () => interpret("translate", "korean-reply-translation", deep.ctx, signal))).text).toBe("final answer");
-    expect(sentEffort).toBe("medium");
+    for (const depth of ["medium", "high", "xhigh"]) {
+      const interpreterFallback = `anthropic/fake-backup:${depth}`;
+      const answer = await roles({ interpreter: "openai-codex/fake-m:low", interpreterFallback })(
+        () => interpret("translate", "korean-reply-translation", deep.ctx, signal));
+      expect(answer.text).toBe("final answer");
+      expect(sentEffort).toBe(depth);
+    }
     // A provider denial is not an outage: no fallback call.
     registry.getApiKey = async (model) => { if (model.id === "fake-m") throw new Error("safety policy refusal"); return "key"; };
     await expect(run()).rejects.toThrow("safety policy refusal");

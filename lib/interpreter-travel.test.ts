@@ -89,6 +89,16 @@ test("interpreter follows modelRoles.interpreter and scans follow modelRoles.vis
       expect(await interpreterModel(task)).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { reasoning: "low" } });
     }
     expect(await interpreterModel("scan")).toMatchObject({ model: { id: "gpt-6.3-astra" }, options: { reasoning: "medium" } });
+    const depths = ["minimal", "low", "medium", "high", "xhigh"];
+    models["gpt-6.1-terra"].thinking = { efforts: depths };
+    for (const depth of depths) {
+      roles = { interpreter: `openai-codex/gpt-6.1-terra:${depth}` };
+      expect(await interpreterModel("text")).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { reasoning: depth } });
+    }
+    roles = { interpreter: "openai-codex/gpt-6.1-terra:auto" };
+    expect((await interpreterModel("text")).options).toMatchObject({ reasoning: "low" });
+    roles = { get interpreter(): string { throw new Error("unreadable profile"); } };
+    await expect(interpreterModel("text")).rejects.toThrow("unreadable profile");
     // An unset profile uses the harness defaults.
     roles = undefined;
     expect(await interpreterModel("text")).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { reasoning: "low" } });
@@ -125,7 +135,7 @@ test("interpreter follows modelRoles.interpreter and scans follow modelRoles.vis
 test("missing subscription credentials return auth failure without paid fallback", async () => {
   const saved = globalThis.__ompRuntimePromise;
   let selected: string[] = [];
-  globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
+  globalThis.__ompRuntimePromise = Promise.resolve({ settings: { getModelRole: () => undefined }, modelRegistry: {
     find: (provider: string, id: string) => { selected = [provider, id]; return { provider, id, input: ["text"], reasoning: true, thinking: { efforts: ["low"] } }; },
     getApiKeyAndHeaders: async () => ({ ok: false, error: "unavailable" }),
   } } as never);
@@ -141,7 +151,7 @@ async function withProviderStream(createStream: CustomStreamSimpleFn, check: (re
   const saved = globalThis.__ompRuntimePromise;
   const api = "interpreter-stream-unit";
   registerCustomApi(api, createStream, api);
-  globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
+  globalThis.__ompRuntimePromise = Promise.resolve({ settings: { getModelRole: () => undefined }, modelRegistry: {
     find: (provider: string, id: string) => ({ api, provider, id, identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: true, thinking: { mode: "effort", efforts: ["low", "medium"] }, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
     getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
   } } as never);
@@ -217,7 +227,7 @@ test("voice direction is explicit, uses the interpreter role and rejects arbitra
   expect(() => parseInterpreterTextRequest({ ...voice, mode: "other" })).toThrow();
   const saved = globalThis.__ompRuntimePromise;
   let selected: string[] = [];
-  globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
+  globalThis.__ompRuntimePromise = Promise.resolve({ settings: { getModelRole: () => undefined }, modelRegistry: {
     find: (provider: string, id: string) => { selected = [provider, id]; return { provider, id, input: ["text"], reasoning: true, thinking: { efforts: ["low"] } }; },
     getApiKeyAndHeaders: async () => ({ ok: false }),
   } } as never);

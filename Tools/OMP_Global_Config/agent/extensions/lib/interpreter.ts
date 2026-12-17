@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { helperAttemptRecorder } from "./helper-usage";
+import { interpreterSelector } from "./interpreter-selector";
 import { beforeModelAbort, modelRoleSelector, operationalFailure, resolveExactDirectModel, sameModelRoutes } from "./model-routes";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 
@@ -50,9 +51,9 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
   const selector = await modelRoleSelector(ctx.cwd, INTERPRETER_ROLE);
   const role = selector ? INTERPRETER_ROLE : "tiny";
   const primary = ctx.models.resolve(`@${role}`);
-  // The fallback selector may carry its own :low or :medium depth; the model itself must still resolve exactly.
-  const fallbackSelector = await modelRoleSelector(ctx.cwd, "interpreterFallback");
-  const configured = resolveExactDirectModel(ctx, fallbackSelector?.replace(/:(low|medium)$/, ""));
+  const primaryEffort = interpreterSelector(selector)?.effort;
+  const fallbackSelector = interpreterSelector(await modelRoleSelector(ctx.cwd, "interpreterFallback"));
+  const configured = resolveExactDirectModel(ctx, fallbackSelector?.model);
   const fallback = configured && !(primary && configured.provider === primary.provider && configured.id === primary.id) ? configured : undefined;
   if (!primary && !fallback) throw new Error(`modelRoles.${role} 모델을 해석하지 못했습니다.`);
   const sessionId = ctx.sessionManager.getSessionId();
@@ -65,12 +66,12 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
     let cause: unknown;
     try {
       const usage = helperAttemptRecorder(ctx, { purpose, role: model === fallback ? "interpreterFallback" : role, model });
-      const supported: readonly string[] = model.reasoning ? model.thinking?.efforts ?? [] : [];
-      const pinned = /:(low|medium)$/.exec((model === fallback ? fallbackSelector : selector) ?? "")?.[1];
-      let effort = pinned && supported.includes(pinned) ? pinned : undefined;
+      const supported = model.reasoning ? model.thinking?.efforts ?? [] : [];
+      const pinned = model === fallback ? fallbackSelector?.effort : primaryEffort;
+      let effort = supported.find(level => level === pinned);
       // Mandatory-reasoning models reject disabled reasoning: use their lowest practical depth instead.
       if (!effort && model.thinking?.requiresEffort) {
-        effort = supported.includes("low") ? "low" : supported[0];
+        effort = supported.find(level => level === "low") ?? supported[0];
         if (!effort) throw new Error(`${model.provider}/${model.id}은 추론을 끌 수 없지만 지원 강도를 알리지 않습니다.`);
       }
       const response = await beforeModelAbort(signal, async () => {
@@ -82,7 +83,7 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
         return usage.complete(model, {
           messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
         }, { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined,
-          ...(effort ? { reasoning: effort as never } : { disableReasoning: true }), signal });
+          ...(effort ? { reasoning: effort } : { disableReasoning: true }), signal });
       });
       usage.assertSaved();
       signal.throwIfAborted();
