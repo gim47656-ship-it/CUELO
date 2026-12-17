@@ -1,3 +1,4 @@
+import { createSseStream } from "@/lib/rpc/sse";
 import { buildSessionContext, omitOpaqueReplayData, resolveSessionPath } from "@/lib/session-reader";
 import type { AgentMessage } from "@/lib/types";
 import { createMessageUpdateCoalescer, getRpcSession, startRpcSession, toToolProgressEvent, type AgentEvent } from "@/lib/rpc-manager";
@@ -71,10 +72,8 @@ export async function GET(
   // A client that left during the session start above never fires `abort` on a listener added
   // now, so its subscription would keep the session alive and buffer events nobody reads.
   if (req.signal?.aborted) return new Response(null, { status: 204 });
-  let cleanup: (closeController?: boolean) => void = () => {};
-  const stream = new ReadableStream({
-    start(controller) {
-      const encoder = new TextEncoder();
+  const stream = createSseStream(req.signal, {
+    start(sse) {
       const encode = (data: AgentEvent) => {
         // The chat consumes results at message_end, not at the two earlier
         // notifications. Project only emitted frames, never the SDK originals.
@@ -93,11 +92,11 @@ export async function GET(
         // Native EventSource retries reuse the original URL even after newer snapshots.
         const cursor = entriesOnly && data.type === "session_snapshot" && typeof data.entryId === "string"
           ? `id: ${encodeURIComponent(data.entryId)}\n` : "";
-        const text = `${cursor}data: ${JSON.stringify(data)}\n\n`;
-        controller.enqueue(encoder.encode(text));
+        sse.send(data, cursor);
       };
 
-      const coalescer = createMessageUpdateCoalescer(encode);
+      const coalescer = createMessageUpdateCoalescer(encode, sse.end);
+      sse.onClose(coalescer.close);
       let replaying = true;
       let replayedDialog: AgentEvent | undefined;
       const replayedInbox: AgentEvent[] = [];
@@ -129,7 +128,8 @@ export async function GET(
         }
         coalescer.push(clientEvent);
       };
-      const unsubscribe = session.onEvent(forward, { keepAlive: entriesOnly });
+      sse.onClose(session.onEvent(forward, { keepAlive: entriesOnly }));
+      if (sse.closed) return;
       replaying = false;
 
       // Take the pending-ID snapshot after subscribing, then replay the latest
@@ -195,13 +195,9 @@ export async function GET(
       }
 
       // Heartbeat every 30s to prevent server/proxy timeout (Next.js default ~120-150s)
-      const heartbeat = setInterval(() => {
-        try {
-          controller.enqueue(encoder.encode(":\n\n"));
-        } catch {
-          // controller already closed
-        }
-      }, 30_000);
+      if (sse.closed) return;
+      const heartbeat = setInterval(sse.heartbeat, 30_000);
+      sse.onClose(() => clearInterval(heartbeat));
       let lastMaintenanceFrame = "";
       const maintenanceHeartbeat = setInterval(() => {
         try {
@@ -219,25 +215,7 @@ export async function GET(
           // 공유 receipt를 읽지 못하면 ordinary SSE를 유지하고 worker 쪽 fail-closed 판정에 맡긴다.
         }
       }, 2_000);
-
-      // Cleanup when client disconnects; abort and cancel both fire, so run it once. A cancelled
-      // stream is already closed, so only the abort path closes the controller.
-      let closed = false;
-      cleanup = (closeController = true) => {
-        if (closed) return;
-        closed = true;
-        clearInterval(heartbeat);
-        clearInterval(maintenanceHeartbeat);
-        coalescer.close();
-        unsubscribe();
-        if (closeController) controller.close();
-      };
-
-      // Detect client disconnect via abort signal
-      req.signal?.addEventListener("abort", () => cleanup());
-    },
-    cancel() {
-      cleanup(false);
+      sse.onClose(() => clearInterval(maintenanceHeartbeat));
     },
   });
 

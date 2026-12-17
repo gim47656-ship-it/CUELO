@@ -10,6 +10,7 @@ import { withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { AgentEvent, AgentStateResponse, ThinkingLevelOption } from "./types";
 import { normalizeQueuedMessages, completionOutcomeFor, readCompactResult, registerRestoredToolProgress, releaseToolProgress } from "./helpers";
 import { userMessageKey, mergeSessionSnapshotEvent } from "./session-snapshot";
+import { beginSessionLoad } from "./session-load-guard";
 import type { SessionStateApi } from "./useSessionState";
 import type { SessionLoadingApi } from "./useSessionLoading";
 import type { SessionOverlaysApi } from "./useSessionOverlays";
@@ -21,7 +22,7 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
     setContextUsage, setSystemPrompt, setIsCompacting, setCompactError, setCompactResult, setCompaction,
     compactionReasonRef, setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
     statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages, setSubagents, dispatchDelivery,
-    sessionIdRef, sessionSnapshotEntryIdRef, messagesRef, entryIdsRef, localCommandOutputsRef,
+    sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, messagesRef, entryIdsRef, localCommandOutputsRef,
     agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, notifiedPromptRunIdRef,
     completionOutcomeRef, completionAssistantRef, handleAgentEventRef, setGoalStatus, liveThinkingSessionRef,
     thinkingEventSeqRef, promptRunIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoChange,
@@ -105,13 +106,14 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         dispatch({ type: "end" });
         if (sessionIdRef.current) {
           const sid = sessionIdRef.current;
+          const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
           loadSession(sid);
           const stateToken = todoSeqRef.current;
           const statusSeq = statusEventSeqRef.current;
           fetch(`/api/agent/${encodeURIComponent(sid)}`)
             .then((r) => r.json())
             .then((d: { state?: AgentStateResponse }) => {
-              if (sessionIdRef.current !== sid) return;
+              if (!load.isCurrent()) return;
               if (d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
               if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
               if (statusSeq === statusEventSeqRef.current && d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
@@ -421,6 +423,6 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         handleExtensionUiRequest(event as ExtensionUiRequest, event.replayed === true);
         break;
     }
-  }, [addNotice, applyTodoChange, applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, handleExtensionUiRequest, loadSession, notifyAgentEnd, notifyPromptStage, refreshContextUsage, resetCompletion, scheduleEventStreamClose, settleUiStage, updateEntryIds, updateMessages, agentRunningRef, compactionReasonRef, completionAssistantRef, completionOutcomeRef, deferredExtensionDialogRef, dispatch, dispatchDelivery, entryIdsRef, extensionDialogIdRef, liveThinkingSessionRef, liveToolKeysRef, localCommandOutputsRef, messagesRef, notifiedPromptRunIdRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef, sessionSnapshotEntryIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setCompactedWork, setCompaction, setContextUsage, setEffectiveThinkingLevel, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setGoalStatus, setInboxQuestions, setIsCompacting, setQueuedMessages, setRetryInfo, setSubagents, setSystemPrompt, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
+  }, [addNotice, applyTodoChange, applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, handleExtensionUiRequest, loadSession, notifyAgentEnd, notifyPromptStage, refreshContextUsage, resetCompletion, scheduleEventStreamClose, settleUiStage, updateEntryIds, updateMessages, agentRunningRef, compactionReasonRef, completionAssistantRef, completionOutcomeRef, deferredExtensionDialogRef, dispatch, dispatchDelivery, entryIdsRef, extensionDialogIdRef, liveThinkingSessionRef, liveToolKeysRef, localCommandOutputsRef, messagesRef, notifiedPromptRunIdRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setCompactedWork, setCompaction, setContextUsage, setEffectiveThinkingLevel, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setGoalStatus, setInboxQuestions, setIsCompacting, setQueuedMessages, setRetryInfo, setSubagents, setSystemPrompt, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
   handleAgentEventRef.current = handleAgentEvent;
 }

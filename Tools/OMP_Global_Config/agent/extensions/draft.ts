@@ -231,7 +231,7 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
         ? completeAgy(journalAgy(ctx, "draft", agy), slug, account, prompt, input.instruction, attempt)
         : complete
           ? complete(prompt, ctx, attempt, requested)
-          : completeRole(prompt, ctx, attempt, requested, { role: "draft", primary: { selector, model } }));
+          : completeRole(prompt, ctx, attempt, requested, { role: "draft", primary: { selector, model }, effortFrom: input.instruction }));
       if (!answer.text.trim()) throw new HelperCallError(`${answer.model}가 빈 답을 반환했습니다.`, answer.model, { providerFailure: true });
       try {
         return { model: answer.model, value: prepare(target.format, unwrap(answer.text), title) };
@@ -240,7 +240,7 @@ export async function draftDocument(input: DraftInput, ctx: ExtensionContext, si
       }
     }, signal, fallback, { ctx, role: "draft", primary });
     if (outcome.status !== "done") {
-      return { text: ["model: none", ...outcome.failures, ...skipped()].join("\n\n"), isError: true };
+      return { text: ["model: none", ...outcome.failures, ...skipped()].join("\n\n"), isError: outcome.status === "failed" };
     }
     const { model: used, value: prepared, failures } = outcome;
     let bytes = prepared.bytes;

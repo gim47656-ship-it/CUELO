@@ -115,6 +115,10 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const eventStreamGraceGenerationRef = useRef(0);
   const eventStreamGraceActiveRef = useRef(false);
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
+  // 세션 전환(같은 ID로 되돌아오는 A→B→A 포함)마다 올라가, 이전 전환에서 시작한 비동기 복귀를 버린다.
+  const sessionGenRef = useRef(0);
+  // ensureNewSession가 만든 ID. 렌더 중 ref를 읽지 않도록 state로도 들고 있는다.
+  const [createdSessionId, setCreatedSessionId] = useState<string | null>(null);
   // 현재 화면에 적용한 영속 transcript leaf. 같은 초기/reconnect snapshot을 한 번만 쓴다.
   const sessionSnapshotEntryIdRef = useRef<string | null>(seededData?.leafId ?? null);
   const messagesRef = useRef<AgentMessage[]>(messages);
@@ -311,7 +315,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     setExtensionWidgets, queuedMessages, setQueuedMessages, subagents, setSubagents, dispatchDelivery,
     nextDeliveryIdRef, deliveryRows, todoSnapshot, eventSourceRef, eventSourceSessionIdRef,
     eventConnectionAttemptRef, sessionSnapshotSourceRef, eventStreamGraceTimerRef,
-    eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, sessionSnapshotEntryIdRef,
+    eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, sessionGenRef, createdSessionId, setCreatedSessionId, sessionSnapshotEntryIdRef,
     messagesRef, entryIdsRef, localCommandOutputsRef, agentRunningRef, liveToolKeysRef, sdkAgentActiveRef,
     rpcPromptPendingRef, notifiedPromptRunIdRef, completionOutcomeRef, completionAssistantRef,
     completionBaselineRef, completionGenerationRef, bashRunningRef, bashRecoveryIdRef, handleAgentEventRef,

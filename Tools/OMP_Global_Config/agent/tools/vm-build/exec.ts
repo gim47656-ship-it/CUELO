@@ -425,22 +425,20 @@ async function runInVm(params: VmScriptParams, deps: ExecDeps, options: { timeou
 const clamp = (value: number | undefined, fallback: number, max: number) =>
   Math.min(max, Math.max(1, Math.floor(Number.isFinite(value) ? value! : fallback)));
 
+const filled = (value: string | undefined) => value === "" ? undefined : value;
+
+/** Tool clients can send empty strings for unused optional fields. Never choose between two real sources. */
+function normalizeVm<T extends VmScriptParams>(params: T): Omit<T, keyof VmScriptParams> & VmScriptParams {
+  return { ...params, script: filled(params.script), command: filled(params.command), cwd: filled(params.cwd) };
+}
+
 export async function runVmExec(params: VmExecParams, deps: ExecDeps): Promise<VmExecResult> {
   const max = clamp(params.maxOutputChars, DEFAULT_MAX_OUTPUT_CHARS, MAX_OUTPUT_CHARS);
   let output = "";
   let truncated = false;
   const trim = () => { if (output.length > max) { output = output.slice(-max); truncated = true; } };
   try {
-    // Tool clients can send empty strings for unused optional fields. Never choose between two real sources.
-    if (params.script === "" || params.command === "" || params.cwd === "") {
-      params = {
-        ...params,
-        script: params.script === "" ? undefined : params.script,
-        command: params.command === "" ? undefined : params.command,
-        cwd: params.cwd === "" ? undefined : params.cwd,
-      };
-    }
-    const started = await runInVm(params, deps, {
+    const started = await runInVm(normalizeVm(params), deps, {
       timeoutMs: clamp(params.timeoutSeconds, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000,
       onLine: (kind, text) => {
         const line = kind === "E" ? `[stderr] ${text}` : text;
@@ -467,14 +465,15 @@ export async function runVmExec(params: VmExecParams, deps: ExecDeps): Promise<V
 /** Runs until the script ends or `deps.signal` aborts; on abort the VM process tree is stopped before this returns. */
 export async function runVmServe(params: VmServeParams, deps: ExecDeps): Promise<VmExecResult> {
   try {
-    const sshExtra = forwardArgs(params.forward);
-    if (params.name !== undefined && !/^[A-Za-z0-9_-]{1,40}$/.test(params.name)) blocked("name은 영문, 숫자, _, - 1~40자여야 한다");
-    const name = params.name ?? ((params.forward ?? []).join("_").replaceAll(":", "-") || "default");
-    for (const item of params.forward ?? []) {
+    const input = { ...normalizeVm(params), name: filled(params.name) };
+    const sshExtra = forwardArgs(input.forward);
+    if (input.name !== undefined && !/^[A-Za-z0-9_-]{1,40}$/.test(input.name)) blocked("name은 영문, 숫자, _, - 1~40자여야 한다");
+    const name = input.name ?? ((input.forward ?? []).join("_").replaceAll(":", "-") || "default");
+    for (const item of input.forward ?? []) {
       const [local, remote] = item.split(":");
       deps.onOutput?.(`FORWARD 127.0.0.1:${local} -> VM 127.0.0.1:${remote}`);
     }
-    const started = await runInVm(params, deps, {
+    const started = await runInVm(input, deps, {
       sshExtra: sshExtra.length ? ["-o", "ExitOnForwardFailure=yes", ...sshExtra] : [],
       runName: `serve-${name}`,
       onLine: (kind, text) => deps.onOutput?.(kind === "E" ? `[stderr] ${text}` : text),

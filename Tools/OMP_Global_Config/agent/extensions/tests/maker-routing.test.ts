@@ -163,26 +163,21 @@ describe("task candidate and reservation admission", () => {
   });
 });
 
-test.each([true, false])("SDK: held input reaches ownership and model admission (routing first: %s)", async (routingFirst) => {
-  const dir = mkdtempSync(join(tmpdir(), "plan-admission-"));
+test.each([true, false])("SDK: task reaches ownership and model admission directly (routing first: %s)", async (routingFirst) => {
+  const dir = mkdtempSync(join(tmpdir(), "task-admission-"));
   try {
     const { eventBus, runtime } = await loadExtensions([], dir);
     // Static imports collapse the two graphs and hide broken handoffs in the CLI.
     const { createJevRuntime } = await loadLegacyPiModule(join(import.meta.dir, "../jev-runtime.ts")) as typeof import("../jev-runtime");
     const { createCommandGuard } = await loadLegacyPiModule(join(import.meta.dir, "../command-guard/index.ts")) as typeof import("../command-guard");
     const session = SessionManager.inMemory(dir);
-    let moveOnAdmission = false;
     const route = await loadExtensionFromFactory(createJevRuntime({
       ledgerPath: join(dir, "ledger"),
       findScopedSettings: () => {
-        if (moveOnAdmission) session.getCwd = () => join(dir, "moved");
         return { getModelRoles: () => ({ implAstra: "openai-codex/test-astra:auto" }) };
       },
     }), dir, eventBus, runtime, "jev-runtime");
-    const guard = await loadExtensionFromFactory(createCommandGuard({ dispatchPlanner: async () => ({
-      ok: true, scope: "brief-only", model: "planner",
-      plan: { slices: [{ title: "Parse", files: ["a.ts"], dependsOn: [], verification: "bun test", risks: [] }], risks: [], simplify: [] },
-    }) }), dir, eventBus, runtime, "command-guard");
+    const guard = await loadExtensionFromFactory(createCommandGuard(), dir, eventBus, runtime, "command-guard");
     const runner = new ExtensionRunner(routingFirst ? [route, guard] : [guard, route], runtime, dir, session,
       { find: () => registryModel } as never);
     runner.initialize(runtime, { getModel: () => ({ provider: "openai-codex", id: "gpt-6.3-astra" }) } as never);
@@ -191,37 +186,16 @@ test.each([true, false])("SDK: held input reaches ownership and model admission 
       runner.emitToolCall({ type: "tool_call", toolName: "task", toolCallId, input } as never);
     const finish = (toolCallId: string) => runner.emit({ type: "tool_execution_end", toolName: "task",
       toolCallId, isError: true, result: { details: { refused: { by: "command-guard" } } } } as never);
-    const brief = "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Export\nOWNED_PATHS: a.ts\nTASK_TITLE: 파서 구현\nPLAN_OVERLAP: yes\n\nImplement parser.";
+    const brief = "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Export\nOWNED_PATHS: a.ts\nTASK_TITLE: 파서 구현\n\nImplement parser.";
     const original = { context: "Fixed public API", tasks: [{ model: "NORMAL_ASTRA", name: "Parser", steps: [brief], solutionSpace: "Grammar" }] };
-    const plan = await call("start", original);
-    const wait = JSON.parse(plan!.reason!.match(/\{"context":"PLAN_WAIT: .+?\]\}/)![0]);
-    await finish("start");
-    const delivered = await runner.emitToolResult({ type: "tool_result", toolName: "read", toolCallId: "independent",
-      input: { path: "main.ts" }, content: [{ type: "text", text: "public API" }], isError: false, details: undefined });
-    expect(delivered?.additionalContext).toContain("1. Parse");
-    const use = JSON.parse(delivered!.additionalContext!.match(/\{"context":"PLAN_USE: .+?\]\}/)![0]);
-    if (!routingFirst) {
-      const held = await call("collect", wait);
-      expect(held?.block).toBe(true);
-      expect(held?.reason).toContain(use.context);
-      await finish("collect");
-    }
-    if (routingFirst) {
-      moveOnAdmission = true;
-      expect((await call("move", use))?.reason).toContain("Expired plan");
-      await finish("move");
-      moveOnAdmission = false;
-      session.getCwd = () => dir;
-    }
-    const other = { ...item("Other", "a.ts", "NORMAL_ASTRA"), task: item("Other", "a.ts").task + "\nPLAN_EXEMPT: one edit" };
+    const other = item("Other", "a.ts", "NORMAL_ASTRA");
     expect((await call("reserve", { tasks: [other] }))?.block).not.toBe(true);
-    const conflict = await call("conflict", use);
+    const conflict = await call("conflict", original);
     expect(conflict?.block).toBe(true);
     expect(conflict?.reason).toContain("OWNED_PATHS");
     await finish("conflict");
     await finish("reserve");
-    // A downstream refusal may consume the ticket. A full retry still uses normal admission.
-    const admitted = await call("retry", routingFirst ? use : original);
+    const admitted = await call("retry", original);
     expect(admitted?.input).toMatchObject({ context: original.context, tasks: [{ name: "Parser",
       model: "openai-codex/test-astra:auto", steps: [expect.stringContaining("OWNED_PATHS: a.ts")] }] });
     const [task] = admitted!.input!.tasks as Record<string, unknown>[];

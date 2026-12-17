@@ -9,11 +9,6 @@
       "count": 1
     }
   },
-  "components/ChatWindow.tsx": {
-    "react-hooks/refs": {
-      "count": 9
-    }
-  },
   "components/NotificationPermission.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -110,11 +105,6 @@
     }
   },
   "hooks/agent-session/useSessionStream.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "hooks/useAgentSession.ts": {
     "react-hooks/refs": {
       "count": 1
     }

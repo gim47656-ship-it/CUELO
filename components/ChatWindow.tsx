@@ -74,7 +74,6 @@ import {
   type CuePresentation,
   type CueTag,
 } from "@/lib/completion-audio";
-import { agyAction } from "./AgyChat";
 import { ExtensionCustomPanel, ExtensionDialog, InboxQuestion } from "./chat-window/ExtensionDialog";
 import { ExtensionWidgets, GoalBar, NoticeShelf } from "./chat-window/DockBands";
 import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
@@ -157,8 +156,6 @@ interface Props {
   usageSnapshot?: UsageSnapshotController;
 }
 
-// Flip to true to show the agy preset in the Main picker again (discarded-hidden 2026-12-01).
-const AGY_PRESET_VISIBLE = false;
 const CHAT_COLUMN_PADDING = 16;
 
 function getUserInputText(message: AgentMessage): string | null {
@@ -225,7 +222,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     isNew,
     autoFollowPaused, resumeAutoFollow, pauseAutoFollow,
     goalStatus,
-    sessionIdRef, messagesEndRef, scrollContainerRef,
+    activeSessionId, sessionIdRef, messagesEndRef, scrollContainerRef,
     handleSend, handleAbort, handleFork, handleNavigate, handleModelChange, handleRoleModelChange,
     handleMainPresetChange,
     newSessionAccount,
@@ -346,18 +343,17 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // arrives. It re-sends nothing.
   const lastEntryId = entryIds.length > 0 ? entryIds[entryIds.length - 1] : null;
   const [interruptedAt, setInterruptedAt] = useState<string | null>(null);
-  const interruptionCheckedRef = useRef(false);
-  useEffect(() => {
-    if (interruptionCheckedRef.current || !runStateKnown || loading || !session?.id) return;
-    interruptionCheckedRef.current = true;
-    if (sessionBusy || !lastEntryId || !isRunInterrupted(messages)) return;
-    if (readDismissedInterruption(session.id) === lastEntryId) return;
-    setInterruptedAt(lastEntryId);
-  }, [runStateKnown, loading, session?.id, sessionBusy, lastEntryId, messages]);
+  const [interruptionChecked, setInterruptionChecked] = useState(false);
+  if (!interruptionChecked && runStateKnown && !loading && session?.id) {
+    setInterruptionChecked(true);
+    if (!sessionBusy && lastEntryId && isRunInterrupted(messages) && readDismissedInterruption(session.id) !== lastEntryId) {
+      setInterruptedAt(lastEntryId);
+    }
+  }
   const dismissInterrupted = useCallback(() => {
     if (session?.id && interruptedAt) writeDismissedInterruption(session.id, interruptedAt);
     setInterruptedAt(null);
-  }, [session?.id, interruptedAt]);
+  }, [session, interruptedAt]);
   const showInterrupted = interruptedAt !== null && interruptedAt === lastEntryId && !sessionBusy && !detached;
   // Push session stats up to AppShell for the top bar.
   // Compare scalar fields to avoid loops from new object identity each render.
@@ -493,7 +489,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     ),
     [messages, entryIds, streamingTaskKey, streamingCharacterSummonKey, streamingPeerSendKey],
   );
-  const inlineSessionId = session?.id ?? sessionIdRef.current ?? undefined;
+  const inlineSessionId = activeSessionId ?? undefined;
   const inlineContext = useMemo<InlineUtteranceContext>(() => ({
     sessionId: inlineSessionId,
     sessionProvider: displayModelValue?.provider,
@@ -593,7 +589,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     <div ref={composerRootRef} data-chat-composer="" style={{ display: "contents" }}>
       <ChatInput
         ref={chatInputRef}
-        sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+        sessionId={activeSessionId ?? undefined}
         onEnsureSession={isNew && newSessionCwd ? ensureNewSession : undefined}
         onLiveTranscriptPersisted={refreshLiveTranscript}
         onSend={sendFromComposer}
@@ -610,9 +606,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         modelScopeWarnings={modelScopeWarnings}
         onModelChange={handleModelChange}
         onMainPresetChange={session || isNew ? handleMainPresetChange : undefined}
-        onOpenGemini={AGY_PRESET_VISIBLE && onSessionCreated && (newSessionCwd || session?.cwd) ? async () => {
-          onSessionCreated(await agyAction({ action: "create", cwd: newSessionCwd || session?.cwd }));
-        } : undefined}
         mainPresetActiveAlias={mainPresetActiveAlias}
         modelRoles={modelRoles}
         onRoleModelChange={handleRoleModelChange}
@@ -735,11 +728,13 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   }, [main, messages, toolResultsMap, messageCwd, sessionBusy, compactedWork, entryIds]);
   // 이번 턴 follows the running turn, else the latest finished one, until a turn row picks another turn.
   // A pick that no longer exists (other session, edited history) falls back the same way.
-  const [pickedTurn, setPickedTurn] = useState<TurnKey | null>(null);
   const currentSessionId = session?.id ?? null;
-  useEffect(() => {
+  const [pickedTurn, setPickedTurn] = useState<TurnKey | null>(null);
+  const [pickScope, setPickScope] = useState(currentSessionId);
+  if (pickScope !== currentSessionId) {
+    setPickScope(currentSessionId);
     setPickedTurn(null);
-  }, [currentSessionId]);
+  }
   let latestTurn: number | null = null;
   for (const position of turnSummaries.keys()) if (latestTurn === null || position > latestTurn) latestTurn = position;
   const pickedValid = pickedTurn === "live" ? liveSummary !== null : pickedTurn !== null && turnSummaries.has(pickedTurn);
@@ -950,7 +945,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
                 forkingEntryId={forkingEntryId}
                 handleNavigate={handleNavigate}
                 handleEditContent={handleEditContent}
-                sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+                sessionId={activeSessionId ?? undefined}
                 main={main}
                 turnSummaries={turnSummaries}
                 process={processGroups}
@@ -969,7 +964,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             {!detached && streamState.isStreaming && streamState.streamingMessage && liveAnswerBlocks.length > 0 && (
               <MessageView
                 message={withAssistantBlocks(streamState.streamingMessage as AssistantMessage, liveAnswerBlocks)}
-                sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+                sessionId={activeSessionId ?? undefined}
                 isStreaming
                 modelNames={modelNames}
                 cwd={messageCwd}

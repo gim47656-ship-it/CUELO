@@ -1034,10 +1034,15 @@ test("health sends the password to the web service only", async () => {
 
 test("--home moves every profile variable the SDK and the app read", () => {
   const home = path.resolve("fixture-home");
-  const profile = resolveProfile(home, { PATH: "p", PI_CODING_AGENT_DIR: "elsewhere" });
+  const inherited = { PATH: "p", PI_CODING_AGENT_DIR: "elsewhere", CUELO_EXTERNAL_UPDATE_ROOT: "live" };
+  const profile = resolveProfile(home, inherited);
   const agentDir = path.join(home, ".omp", "agent");
   assert.equal(profile.agentDir, agentDir);
-  assert.deepEqual(profile.env, { PATH: "p", PI_CODING_AGENT_DIR: agentDir, HOME: home, USERPROFILE: home });
+  assert.deepEqual(profile.env, {
+    PATH: "p", PI_CODING_AGENT_DIR: agentDir, HOME: home, USERPROFILE: home,
+    CUELO_EXTERNAL_UPDATE_ROOT: path.join(home, ".omp", "external-update"),
+  });
+  assert.equal(resolveProfile(null, inherited).env.CUELO_EXTERNAL_UPDATE_ROOT, "live");
 });
 
 test("the app is the only service: health and start use one port, PORT or the port base", () => {

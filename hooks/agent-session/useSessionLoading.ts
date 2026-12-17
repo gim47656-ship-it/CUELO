@@ -1,4 +1,5 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
+import { beginSessionLoad } from "./session-load-guard";
 import type { AgentMessage, CompactedWork } from "@/lib/types";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { getToolNamesForPreset, type ToolEntry } from "@/lib/tool-presets";
@@ -17,7 +18,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
     setNewSessionDefaultModel, toolPreset, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     contextGenRef, setContextUsage, setSystemPrompt, setCurrentModelOverride, setPendingModel,
     setSlashCommands, setSlashCommandsLoading, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages,
-    setSubagents, sessionIdRef, sessionSnapshotEntryIdRef, localCommandOutputsRef, ensuringNewSessionRef,
+    setSubagents, sessionIdRef, sessionGenRef, setCreatedSessionId, sessionSnapshotEntryIdRef, localCommandOutputsRef, ensuringNewSessionRef,
     pendingNewSessionRequestRef, newSessionPromotedRef, effectiveNewSessionCwdRef, newSessionModelOverrideRef,
     newSessionAccountRef, thinkingLevelOverrideRef, newSessionRunningModelRef, newSessionModelSyncRef,
     liveThinkingSessionRef, thinkingEventSeqRef, thinkingCeilingOverrideRef, pendingCeilingSessionRef,
@@ -25,16 +26,23 @@ export function useSessionLoading(ctx: SessionStateApi) {
     updateMessages, updateEntryIds, opts,
   } = ctx;
 
+  const loadSeqRef = useRef(0);
+  const stateSeqRef = useRef(0);
+
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, prefetchedData?: SessionData | null) => {
+    if (sessionIdRef.current !== sid) return null;
     let messagesLoaded = false;
+    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid, loadSeqRef);
+    const stateLoad = includeState ? beginSessionLoad(sessionIdRef, sessionGenRef, sid, stateSeqRef) : null;
     try {
       if (showLoading) setLoading(true);
       let d = prefetchedData ?? null;
       if (!d) {
         const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
         const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+        if (!load.isCurrent()) return null;
         if (res.status === 404) {
-          if (showLoading) {
+          if (showLoading && load.isLatest()) {
             setData(null);
             setActiveLeafId(null);
             updateMessages([]);
@@ -46,41 +54,46 @@ export function useSessionLoading(ctx: SessionStateApi) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         d = await res.json() as SessionData;
       }
-      if (sessionIdRef.current !== sid) return null;
-      setData(d);
-      setActiveLeafId(d.leafId);
-      sessionSnapshotEntryIdRef.current = d.leafId ?? null;
-      const transcript = withLocalCommandOutputs(
-        d.context.messages,
-        d.context.entryIds ?? [],
-        localCommandOutputsRef.current.sessionId === sid ? localCommandOutputsRef.current.outputs : [],
-      );
-      updateMessages(transcript.messages);
-      updateEntryIds(transcript.entryIds);
-      setCompactedWork(d.context.compactedWork ?? null);
-      setContextUsage(d.contextUsage ?? null);
-      setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
-      setError(null);
+      if (!load.isCurrent()) return null;
+      // 같은 세션에서 더 늦게 시작한 호출이 있으면 이 응답은 옛 스냅샷이라 화면에 쓰지 않는다. 상태 조회는 그대로 이어 간다.
+      const applyData = load.isLatest();
       // includeState는 아래에서 live 상태를 직접 읽으므로 이전 관측값에 기대지 않는다.
       const liveThinking = !includeState && liveThinkingSessionRef.current === sid;
-      if (!liveThinking) {
-        setThinkingLevel((d.context.configuredThinkingLevel ?? d.context.thinkingLevel ?? "off") as ThinkingLevelOption);
-        setEffectiveThinkingLevel(d.context.thinkingLevel);
-      }
-      setThinkingCeiling((d.context.thinkingCeiling ?? null) as ThinkingCeiling | null);
+      if (applyData) {
+        setData(d);
+        setActiveLeafId(d.leafId);
+        sessionSnapshotEntryIdRef.current = d.leafId ?? null;
+        const transcript = withLocalCommandOutputs(
+          d.context.messages,
+          d.context.entryIds ?? [],
+          localCommandOutputsRef.current.sessionId === sid ? localCommandOutputsRef.current.outputs : [],
+        );
+        updateMessages(transcript.messages);
+        updateEntryIds(transcript.entryIds);
+        setCompactedWork(d.context.compactedWork ?? null);
+        setContextUsage(d.contextUsage ?? null);
+        setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
+        setError(null);
+        if (!liveThinking) {
+          setThinkingLevel((d.context.configuredThinkingLevel ?? d.context.thinkingLevel ?? "off") as ThinkingLevelOption);
+          setEffectiveThinkingLevel(d.context.thinkingLevel);
+        }
+        setThinkingCeiling((d.context.thinkingCeiling ?? null) as ThinkingCeiling | null);
 
-      messagesLoaded = true;
-      if (showLoading) setLoading(false);
-      if (!includeState) {
+        messagesLoaded = true;
+        setLoading(false);
+      }
+      if (!stateLoad) {
+        if (!applyData) return null;
         if (liveThinking) {
           // 실행 중이던 세션은 파일 대신 live 상태로 강도를 다시 읽는다. 읽기 실패는 마지막 관측값을 유지한다.
           try {
             const eventSeq = thinkingEventSeqRef.current;
             const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
-            if (res.ok && sessionIdRef.current === sid) {
+            if (res.ok && load.isLatest()) {
               const live = await res.json() as { running: boolean; state?: AgentStateResponse };
               // 읽는 사이 더 새로운 thinking_level_changed가 왔다면 이 응답은 옛 스냅샷이다.
-              if (sessionIdRef.current === sid && thinkingEventSeqRef.current === eventSeq) {
+              if (load.isLatest() && thinkingEventSeqRef.current === eventSeq) {
                 if (live.state?.thinkingLevel !== undefined) {
                   setThinkingLevel((live.state.configuredThinkingLevel ?? live.state.thinkingLevel) as ThinkingLevelOption);
                   setEffectiveThinkingLevel(live.state.thinkingLevel);
@@ -100,12 +113,13 @@ export function useSessionLoading(ctx: SessionStateApi) {
       }
 
       try {
+        if (!stateLoad.isLatest()) return null;
         const stateToken = todoSeqRef.current;
         const statusSeq = statusEventSeqRef.current;
         const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
-        if (sessionIdRef.current !== sid) return null;
+        if (!stateLoad.isLatest()) return null;
 
         const liveState = agentState.state;
         if (liveState) {
@@ -131,12 +145,12 @@ export function useSessionLoading(ctx: SessionStateApi) {
         return null;
       }
     } catch (e) {
-      setError(String(e));
+      if (load.isLatest()) setError(String(e));
       return null;
     } finally {
-      if (showLoading && !messagesLoaded) setLoading(false);
+      if (!messagesLoaded && load.isLatest()) setLoading(false);
     }
-  }, [applyTodoSnapshot, updateEntryIds, updateMessages, liveThinkingSessionRef, localCommandOutputsRef, modelSwitchPendingRef, sessionIdRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage, setCurrentModelOverride, setData, setEffectiveThinkingLevel, setError, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setLoading, setQueuedMessages, setSubagents, setSystemPrompt, setThinkingCeiling, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
+  }, [applyTodoSnapshot, updateEntryIds, updateMessages, liveThinkingSessionRef, localCommandOutputsRef, modelSwitchPendingRef, sessionIdRef, sessionGenRef, loadSeqRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage, setCurrentModelOverride, setData, setEffectiveThinkingLevel, setError, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setLoading, setQueuedMessages, setSubagents, setSystemPrompt, setThinkingCeiling, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
 
   /**
    * Final live turns arrive only after their session append is flushed. Keep
@@ -144,17 +158,19 @@ export function useSessionLoading(ctx: SessionStateApi) {
    * assistant-turn snapshot when both finish close together.
    */
   const refreshLiveTranscript = useCallback((sid: string): Promise<void> => {
+    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
     const refresh = liveTranscriptRefreshTailRef.current.then(async () => {
-      if (sessionIdRef.current !== sid) return;
+      if (!load.isCurrent()) return;
       await loadSession(sid);
     });
     liveTranscriptRefreshTailRef.current = refresh.catch(() => {});
     return refresh;
-  }, [loadSession, liveTranscriptRefreshTailRef, sessionIdRef]);
+  }, [loadSession, liveTranscriptRefreshTailRef, sessionGenRef, sessionIdRef]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null) => {
     // Branch switches can overlap; only the last requested view may land.
     const gen = ++contextGenRef.current;
+    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
     try {
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
       if (leafId) params.set("leafId", leafId);
@@ -165,7 +181,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
         context: { messages: AgentMessage[]; entryIds: string[]; compactedWork?: CompactedWork | null };
         contextUsage?: ContextUsage;
       };
-      if (contextGenRef.current !== gen || sessionIdRef.current !== sid) return;
+      if (contextGenRef.current !== gen || !load.isCurrent()) return;
       sessionSnapshotEntryIdRef.current = leafId;
       const transcript = withLocalCommandOutputs(
         d.context.messages,
@@ -180,19 +196,20 @@ export function useSessionLoading(ctx: SessionStateApi) {
     } catch (e) {
       console.error("Failed to load context:", e);
     }
-  }, [updateEntryIds, updateMessages, contextGenRef, localCommandOutputsRef, sessionIdRef, sessionSnapshotEntryIdRef, setCompactedWork, setContextUsage]);
+  }, [updateEntryIds, updateMessages, contextGenRef, localCommandOutputsRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setCompactedWork, setContextUsage]);
 
   const loadTools = useCallback(async (sid: string) => {
+    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
     try {
       const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
-      if (tools) {
+      if (tools && load.isCurrent()) {
         const { getPresetFromTools } = await import("@/lib/tool-presets");
-        setToolPresetState(getPresetFromTools(tools));
+        if (load.isCurrent()) setToolPresetState(getPresetFromTools(tools));
       }
     } catch (e) {
       console.error("Failed to load tools:", e);
     }
-  }, [setToolPresetState]);
+  }, [sessionGenRef, sessionIdRef, setToolPresetState]);
 
   const promoteNewSession = useCallback((messageCount = 0, firstMessage = "(no messages)") => {
     const sid = sessionIdRef.current;
@@ -221,6 +238,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
     if (existingId && pendingCeilingSessionRef.current !== existingId) return existingId;
     if (!existingId && (!isNew || !newSessionCwd)) return existingId;
 
+    const creation = beginSessionLoad(sessionIdRef, sessionGenRef, existingId);
     const promise = (async () => {
       let realId = existingId;
       if (!realId) {
@@ -263,9 +281,12 @@ export function useSessionLoading(ctx: SessionStateApi) {
           thinkingLevel?: ThinkingLevelOption;
           configuredThinkingLevel?: ThinkingLevelOption;
         };
+        // 만드는 사이 다른 세션으로 옮겨 갔다면 이 결과가 지금 세션의 ID를 덮으면 안 된다.
+        if (!creation.isCurrent()) throw new Error("Session changed while creating a new session");
         pendingNewSessionRequestRef.current = null;
         realId = result.sessionId;
         sessionIdRef.current = realId;
+        setCreatedSessionId(realId);
         newSessionRunningModelRef.current = result.model ?? null;
         effectiveNewSessionCwdRef.current = result.cwd ?? newSessionCwd ?? null;
         if (effectiveNewSessionCwdRef.current) rememberWorktreeNotice(effectiveNewSessionCwdRef.current, result.worktree);
@@ -285,9 +306,11 @@ export function useSessionLoading(ctx: SessionStateApi) {
       }
       // 상한은 생성 본문이 아니라 세션 명령으로 건다. 첫 전송보다 먼저 끝나야 첫 턴부터 적용된다.
       // 요청이 나가는 사이 사용자가 선택을 바꿀 수 있으므로, 적용한 값이 최신 선택과 같아질 때까지 같은 세션에 다시 건다.
+      const initialized = beginSessionLoad(sessionIdRef, sessionGenRef, realId);
       while (pendingCeilingSessionRef.current === realId) {
         const target = thinkingCeilingOverrideRef.current;
         await sendAgentCommand(realId, { type: "set_thinking_ceiling", ceiling: target });
+        if (!initialized.isCurrent()) throw new Error("Session changed during initialization");
         if (thinkingCeilingOverrideRef.current === target && pendingCeilingSessionRef.current === realId) {
           pendingCeilingSessionRef.current = null;
         }
@@ -299,9 +322,10 @@ export function useSessionLoading(ctx: SessionStateApi) {
     try {
       return await promise;
     } finally {
-      ensuringNewSessionRef.current = null;
+      // 세션이 바뀌어 새 초기화가 이미 들어섰다면 그 약속을 지우지 않는다.
+      if (ensuringNewSessionRef.current === promise) ensuringNewSessionRef.current = null;
     }
-  }, [isNew, newSessionCwd, toolPreset, opts.newSessionAutoWorktree, effectiveNewSessionCwdRef, ensuringNewSessionRef, newSessionAccountRef, newSessionModelOverrideRef, newSessionRunningModelRef, pendingCeilingSessionRef, pendingNewSessionRequestRef, sessionIdRef, setEffectiveThinkingLevel, setNewSessionDefaultModel, setPendingModel, setThinkingLevel, thinkingCeilingOverrideRef, thinkingLevelOverrideRef]);
+  }, [isNew, newSessionCwd, toolPreset, opts.newSessionAutoWorktree, sessionGenRef, effectiveNewSessionCwdRef, ensuringNewSessionRef, newSessionAccountRef, newSessionModelOverrideRef, newSessionRunningModelRef, pendingCeilingSessionRef, pendingNewSessionRequestRef, sessionIdRef, setCreatedSessionId, setEffectiveThinkingLevel, setNewSessionDefaultModel, setPendingModel, setThinkingLevel, thinkingCeilingOverrideRef, thinkingLevelOverrideRef]);
 
   /**
    * 새 세션이 마지막으로 고른 모델로 돌게 맞춘다. 서버가 다른 모델로 세션을 만들었거나, 세션이 먼저 만들어진 뒤
@@ -323,25 +347,29 @@ export function useSessionLoading(ctx: SessionStateApi) {
   }, [newSessionModelOverrideRef, newSessionModelSyncRef, newSessionRunningModelRef]);
 
   const loadSlashCommands = useCallback(async () => {
+    const generation = sessionGenRef.current;
     const sid = sessionIdRef.current ?? await ensureNewSession();
+    if (sessionGenRef.current !== generation || sessionIdRef.current !== sid) return [] as SlashCommandInfo[];
     if (!sid) {
       setSlashCommands([]);
       return [] as SlashCommandInfo[];
     }
+    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
     setSlashCommandsLoading(true);
     try {
       const data = await sendAgentCommand<SlashCommandsResponse>(sid, { type: "get_commands" });
       const commands = data?.commands ?? [];
+      if (!load.isCurrent()) return [] as SlashCommandInfo[];
       setSlashCommands(commands);
       return commands;
     } catch (e) {
       console.error("Failed to load slash commands:", e);
-      setSlashCommands([]);
+      if (load.isCurrent()) setSlashCommands([]);
       return [] as SlashCommandInfo[];
     } finally {
-      setSlashCommandsLoading(false);
+      if (load.isCurrent()) setSlashCommandsLoading(false);
     }
-  }, [ensureNewSession, sessionIdRef, setSlashCommands, setSlashCommandsLoading]);
+  }, [ensureNewSession, sessionGenRef, sessionIdRef, setSlashCommands, setSlashCommandsLoading]);
 
   return {
     loadSession, refreshLiveTranscript, loadContext, loadTools, promoteNewSession, ensureNewSession,

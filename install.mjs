@@ -128,7 +128,13 @@ export function parseArgs(argv) {
 export function resolveProfile(home, env = process.env) {
   if (home) {
     const agentDir = path.join(home, ".omp", "agent");
-    return { agentDir, env: { ...env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir } };
+    return {
+      agentDir,
+      env: {
+        ...env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir,
+        CUELO_EXTERNAL_UPDATE_ROOT: path.join(home, ".omp", "external-update"),
+      },
+    };
   }
   return { agentDir: env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".omp", "agent"), env: { ...env } };
 }

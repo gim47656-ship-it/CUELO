@@ -581,17 +581,13 @@ OCR은 Haiku `low`가 먼저 읽고, 실패하면 Astra `low`가 한 번 받습�
 
 ## agy headless 역할
 
-`modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.manualPlanner`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug(`gemini-4-neon-high`)로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 강도 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. config.yml 최상위 `agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일 안에 둘 다 있으면 최상위 키가 앞서고 프로젝트 설정은 예전처럼 전역 설정보다 앞섭니다. 기본 설정은 자동 발주 계획을 사용하지 않습니다.
+외부 `agy` ADE에서 `cuelo-bridge` MCP로 작업을 넘기면 CUELO가 구현하고 검증합니다. CUELO 내부의 `agy` CLI는 초안 작성, 조사, 문구 검토, 입력 제안에 필요한 글만 처리합니다. 빈 임시 폴더에서 실행하고 도구 사용을 거부하지만 내장 검색이 작동할 수 있으므로 민감한 글은 보내지 마세요.
 
-Main 세션에서 `/agy-plan <할 일>`을 보내면 `modelRoles.manualPlanner`의 agy 모델에게 계획만 받아 대화에 붙입니다. agy는 저장소 추적 파일의 읽기 전용 사본을 plan 모드로 읽고, 파일을 고치거나 명령을 실행하지 않습니다. 사본에는 커밋된 파일과 커밋 전에 staged 된 파일이 들어가고, agy의 하위 에이전트는 권한으로 막을 수 없어 프롬프트로만 금지합니다. 계획은 턴을 시작하지 않으며, Main이 일하는 중이면 그 턴을 끊지 않고 다음 턴에 들어갑니다. 한 세션에서 한 번에 하나만 돌고 최대 10분을 기다리며, `manualPlanner`가 agy 모델이 아니면 쓸 수 없다고 알립니다.
+`modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.promptSuggestFallback`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. `config.yml` 최상위 `agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일 안에 둘 다 있으면 최상위 키가 앞서고 프로젝트 설정은 전역 설정보다 앞섭니다.
 
-호출마다 agy 프로세스 하나를 실행하며 재시도 없이 한 번에 하나씩 처리합니다. 초안, 조사와 판정은 모든 도구를 거부한 채 빈 임시 폴더에서 실행하고, 계획은 실제 작업 폴더 대신 Git이 추적하는 파일의 임시 사본을 읽기 전용으로 봅니다. 사본에는 비밀로 보이는 이름의 파일, gitignore 경로, 서브모듈, 심볼릭 링크, 큰 파일과 추적하지 않는 파일이 들어가지 않지만, 이름이 평범한 추적 파일 안의 비밀은 걸러내지 못합니다. 계획 프롬프트는 읽을 파일을 12개 안팎으로 제한하고 하위 agent를 띄우지 말라고 지시합니다. agy 권한 규칙으로는 하위 agent 도구를 막을 수 없고, 하위 agent를 기다리던 계획이 상한까지 답하지 못한 일이 있었기 때문입니다.
-
-실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 수동 계획은 실패 이유를 표시합니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 480초, skim 300초, slop_check 판정 300초, 계획 600초입니다. Google 내장 공급자는 꺼 두며, 예외는 이 공식 `agy` CLI headless 역할과 CUELO 실시간 통역의 `gemini-4-live-translate`입니다.
+실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 480초, skim 300초, slop_check 판정 300초입니다. Google 내장 공급자는 꺼 두며, 예외는 이 공식 `agy` CLI headless 역할과 CUELO 실시간 통역의 `gemini-4-live-translate`입니다.
 
 코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Fable)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다. 검토 서비스 장애로 답이 없으면 첫 재시도는 `crossReviewOpenAIFallback`(기본 Sol)과 `crossReviewAnthropicFallback`(기본 Opus)이 받습니다. 그 값이 같은 계열이면서 주 검토 모델과 다를 때만 쓰고, 그렇지 않으면 재시도 백업을 두지 않습니다. 한 자리의 호출이 모두 사용 한도로 실패하고 다른 자리가 모두 답했으면 그 자리는 결과의 `limitSkipped`에 남고 다른 계열의 답으로 판정합니다.
-
-자동 발주 계획은 기본 설정에서 없어졌고, `/agy-plan`(`modelRoles.manualPlanner`)은 직접 요청할 때만 실행합니다. 예전에 `modelRoles.dispatchPlanner`를 직접 적은 프로필은 그 값을 지울 때까지 자동 계획을 씁니다. 기본 프로필의 tool_call 핸들러 상한은 이에 맞춰 630초에서 120초로 줄었습니다.
 
 `modelRoles.promptSuggest`는 Terra `low`로 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
 

@@ -1,4 +1,5 @@
-import { createAgentSession, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { join } from "node:path";
+import { createAgentSession, getAgentDir, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { getRpcSession } from "../rpc-manager";
 import { createSidechatService } from "./sidechat-service.mjs";
@@ -25,6 +26,7 @@ export async function readLiveSessionModel(sessionId: string): Promise<{ provide
 export function getSidechatService(): SidechatService {
   globalThis.__cueloSidechatService ??= createSidechatService({
     sdk: { createAgentSession, SessionManager, AgentRegistry },
+    sessionsRoot: join(process.env.PI_CODING_AGENT_DIR?.trim() || getAgentDir(), "sessions"),
     readLiveModel: readLiveSessionModel,
   });
   return globalThis.__cueloSidechatService;

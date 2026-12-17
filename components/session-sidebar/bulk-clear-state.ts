@@ -2,15 +2,14 @@
 
 import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { SessionInfo } from "@/lib/types";
-import { isAgyId } from "@/lib/agy-chat";
 import { forgetSessions, type ResultReviewState } from "@/lib/result-review";
 import { normalizeProjectKey } from "@/lib/project-ordering";
 import { useI18n } from "@/hooks/useI18n";
 import type { BulkClearScope } from "./bulk-clear";
 
-/** A bulk clear skips what cannot be deleted from the list: transient and Agy sessions, and repeats. */
+/** A bulk clear skips what cannot be deleted from the list: transient sessions and repeats. */
 function isClearable(session: SessionInfo, seen: Set<string>) {
-  return !(session.transient || isAgyId(session.id) || seen.has(session.id));
+  return !(session.transient || seen.has(session.id));
 }
 
 /** 프로젝트 범위는 화면에 보이는 5개나 검색 결과가 아니라 그 프로젝트의 전체 세션이다. */
@@ -78,7 +77,7 @@ export function useBulkClear({
     const skippedRunning: string[] = [];
     const failed: string[] = [];
     for (const session of targets) {
-      if (session.transient || isAgyId(session.id)) continue;
+      if (session.transient) continue;
       try {
         const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}?skipRunning=1`, { method: "DELETE" });
         if (response.status === 409) {

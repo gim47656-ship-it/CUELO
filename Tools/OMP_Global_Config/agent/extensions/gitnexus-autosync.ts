@@ -38,6 +38,8 @@ const ANALYZE_ARGS = ["analyze", "--index-only"];
 const HEALTH_NAME = "autosync-health.json";
 /** 살아 있는 pid라도 이보다 오래된 잠금은 pid 재사용·고착으로 보고 회수한다. */
 const LOCK_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+// O_EXCL publishes the name before the owner has finished writing the record.
+const LOCK_WRITE_GRACE_MS = 30_000;
 const GIT_TIMEOUT_MS = 10_000;
 const LOG_ROTATE_BYTES = 512 * 1024;
 
@@ -293,14 +295,19 @@ function acquireLock(lockPath: string, token: string, deps: AutoSyncDeps, logPat
     }
     if (attempt > 0) return false;
     const holder = readLock(lockPath);
-    const stale = !holder || !deps.isAlive(holder.pid) || deps.now() - holder.startedAt > LOCK_MAX_AGE_MS;
-    if (!stale) return false;
+    const now = deps.now();
+    if (holder && deps.isAlive(holder.pid) && now - holder.startedAt <= LOCK_MAX_AGE_MS) return false;
     // 회수 직전에 같은 잠금인지 다시 확인해 방금 다른 세션이 새로 잡은 잠금을 지우지 않는다.
     const again = readLock(lockPath);
-    if (holder && again?.token !== holder.token) return false;
-    appendLog(logPath, deps.now(), `reclaim stale lock (pid ${holder?.pid ?? "unreadable"})`);
+    if (again?.token !== holder?.token) return false;
+    if (!again) {
+      const info = fs.statSync(lockPath, { throwIfNoEntry: false });
+      if (!info) continue;
+      if (now - info.mtimeMs < LOCK_WRITE_GRACE_MS) return false;
+    }
     try {
       fs.unlinkSync(lockPath);
+      appendLog(logPath, now, `reclaim stale lock (pid ${holder?.pid ?? "unreadable"})`);
     } catch (error) {
       if (errnoCode(error) !== "ENOENT") throw error;
     }

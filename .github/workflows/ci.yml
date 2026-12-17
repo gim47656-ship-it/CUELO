@@ -215,7 +215,7 @@ jobs:
 
       - name: Setup helper tests
         working-directory: Tools/CUELO_Setup
-        run: node --test files/set-release-version.test.js
+        run: node --test files/set-release-version.test.js files/core-bump-pins.test.js
 
       # The push path filters above decide which pushes start CI and the mirror publish.
       # ci-paths.test.mjs keeps them from ignoring a file the mirror receives or this job
@@ -241,4 +241,4 @@ jobs:
         working-directory: Tools/CUELO_Setup
         run: |
           sudo ln -sf "$(command -v node)" /usr/bin/node
-          bun test --timeout=30000 ./linux/*.test.mjs ./linux/bin/*.test.mjs ./cloud/*.test.mjs
+          bun test --timeout=30000 ./linux/*.test.mjs ./linux/bin/*.test.mjs ./cloud/*.test.mjs ./cloud/parity/parity.test.mjs ./cloud/root-action/root-action.test.mjs

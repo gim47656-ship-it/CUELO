@@ -2,6 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
+import { writePrivateFileAtomicSync } from "@/lib/atomic-file";
 import type { CueloUpdateResponse } from "@/lib/api-types";
 import { canonicalVersion, getCueloUpdateStatus } from "@/lib/omp-updates";
 
@@ -73,6 +75,7 @@ const LOCK_FILE = "update.lock";
 const PLAN_FILE = "plan.json";
 const LOG_FILE = "update.log";
 const SUPERVISOR_FILE = "supervisor.json";
+const CLOUD_REQUEST = "cloud-request";
 
 /** `~/.cuelo/self-update`, or `CUELO_SELF_UPDATE_DIR` (tests and isolated trees). */
 export function resolveSelfUpdateDir(env: Record<string, string | undefined> = process.env): string {
@@ -257,7 +260,8 @@ export function readSelfUpdateJob(
 } {
   const job = normalizeJob(readJson<unknown>(join(dir, JOB_FILE)));
   if (!job) return { job: null, running: false };
-  if (job.mode === "cloud" && !isTerminalPhase(job.phase) || job.mode === "cloud" && job.phase === "handed-off") {
+  if (job.mode === "cloud" && (!isTerminalPhase(job.phase) || job.phase === "handed-off")) {
+    if (existsSync(join(dir, CLOUD_REQUEST))) return { job, running: true };
     const result = spawnSync("systemctl", ["is-active", "cuelo-cloud-update.service"], { encoding: "utf8", timeout: 3000 });
     const state = (result.stdout ?? "").trim();
     return { job, running: ["active", "activating", "deactivating"].includes(state) || Date.now() - Date.parse(job.updatedAt) < 60_000 };
@@ -320,8 +324,14 @@ function writeLock(dir: string): (() => void) | null {
   const file = join(dir, LOCK_FILE);
   try {
     const fd = openSync(file, "wx");
-    writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
-    closeSync(fd);
+    try {
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+    } catch (error) {
+      rmSync(file, { force: true });
+      throw error;
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     return null;
@@ -338,20 +348,24 @@ function writeLock(dir: string): (() => void) | null {
  * lock, and a second worker taking it there would run beside the first. A WSL hand-off keeps its
  * lock through `update.sh` because the job still reports running.
  */
-function clearStaleLock(dir: string, unitRunning?: (unit: string, updatedAt: string) => boolean): void {
-  if (readSelfUpdateJob(dir, isAlive, unitRunning).running) return;
+function clearStaleLock(dir: string, unitRunning: StartOptions["unitRunning"]): SelfUpdateJob | null {
   const file = join(dir, LOCK_FILE);
   const holder = readJson<{ pid?: unknown }>(file);
   if (!holder || typeof holder.pid !== "number") {
     // Unreadable or malformed: the live holder may be mid-write, so this is not provably gone. Only
     // an old lock is treated as abandoned.
-    const age = Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-    if (age < LOCK_ABANDON_MS) return;
+    const stat = statSync(file, { throwIfNoEntry: false });
+    if (!stat || Date.now() - stat.mtimeMs < LOCK_ABANDON_MS) return null;
   } else if (holder.pid === process.pid || isAlive(holder.pid)) {
     // Our own server between `writeLock` and the worker's claim, or a worker still running.
-    return;
+    return null;
   }
+  // A worker can publish its WSL handoff and exit between the first job read and
+  // the pid probe. Only after proving the process is gone is its last phase stable.
+  const latest = readSelfUpdateJob(dir, isAlive, unitRunning);
+  if (latest.running) return latest.job;
   rmSync(file, { force: true });
+  return null;
 }
 
 interface StartOptions {
@@ -402,48 +416,32 @@ export async function startSelfUpdate(options: StartOptions = {}): Promise<SelfU
   const installMode = mode.mode;
 
   mkdirSync(dir, { recursive: true });
-  const existing = readSelfUpdateJob(dir, isAlive, options.unitRunning);
-  if (existing.running && existing.job) return { state: "running", job: existing.job };
-  clearStaleLock(dir, options.unitRunning);
-
-  // The root runner selects the newest remote tag itself, without the GitHub API rate limit.
-  if (installMode === "cloud") {
-    const now = new Date().toISOString();
-    const job: SelfUpdateJob = {
-      schemaVersion: 1, mode: "cloud", phase: "handed-off",
-      currentVersion: env.NEXT_PUBLIC_APP_VERSION ?? "unknown", targetVersion: "latest",
-      targetRef: "cuelo-cloud-update.service", pid: null, supervisorPid: null, relaunchedPid: null,
-      startedAt: now, updatedAt: now, error: null, logPath: join(dir, LOG_FILE),
-    };
-    writeFileSync(join(dir, JOB_FILE), `${JSON.stringify(job)}\n`);
-    writeFileSync(join(dir, "cloud-request"), "");
-    return { state: "started", job };
-  }
-  const currentAppVersion = env.NEXT_PUBLIC_APP_VERSION ?? "";
-  let status: CueloUpdateResponse;
-  try {
-    status = options.status
-      ? await options.status({ currentAppVersion })
-      : await getCueloUpdateStatus();
-  } catch (error) {
-    return { state: "error", error: error instanceof Error ? error.message : String(error) };
-  }
-  if (!status.updateAvailable || !status.latestRelease) {
-    return { state: "up-to-date", currentVersion: status.currentAppVersion };
-  }
-
-  const releaseLock = writeLock(dir);
-  if (!releaseLock) {
-    // Someone holds the lock. Report the job only when it is actually running; a finished job next to
-    // a live lock means a worker is between writing its outcome and releasing, and calling that
-    // "running" would leave the button disabled on nothing.
-    const held = readSelfUpdateJob(dir, isAlive, options.unitRunning);
-    if (held.running && held.job) return { state: "running", job: held.job };
-    return { state: "error", error: `another update holds ${join(dir, LOCK_FILE)}` };
+  // The cloud runner picks the newest remote tag itself. Other modes check before taking
+  // the lock, so a network lookup never excludes another request from reading a live job.
+  let currentVersion = env.NEXT_PUBLIC_APP_VERSION ?? "unknown";
+  let targetVersion = "latest";
+  let tagName: string | undefined;
+  if (installMode !== "cloud") {
+    const existing = readSelfUpdateJob(dir, isAlive, options.unitRunning);
+    if (existing.running && existing.job) return { state: "running", job: existing.job };
+    let status: CueloUpdateResponse;
+    try {
+      status = options.status
+        ? await options.status({ currentAppVersion: env.NEXT_PUBLIC_APP_VERSION ?? "" })
+        : await getCueloUpdateStatus();
+    } catch (error) {
+      return { state: "error", error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!status.updateAvailable || !status.latestRelease) {
+      return { state: "up-to-date", currentVersion: status.currentAppVersion };
+    }
+    currentVersion = status.currentAppVersion;
+    targetVersion = status.latestRelease.version;
+    tagName = status.latestRelease.tagName;
   }
 
   const appRoot = resolveAppRoot(env);
-  const supervisor = installMode === "wsl" ? null : readSupervisor(dir);
+  const supervisor = installMode === "wsl" || installMode === "cloud" ? null : readSupervisor(dir);
   // R1-ANT-1: only the process that started *this* server may be stopped. `install.mjs start` exports
   // its own pid as CUELO_SUPERVISOR_PID; a record naming anything else belongs to another instance
   // (or a stale file), so the update reports instead of killing an unrelated process.
@@ -451,15 +449,14 @@ export async function startSelfUpdate(options: StartOptions = {}): Promise<SelfU
   const trusted = supervisor !== null && Number.isInteger(ownSupervisorPid) && supervisor.pid === ownSupervisorPid
     ? supervisor
     : null;
-  const targetVersion = status.latestRelease.version;
   const now = new Date().toISOString();
   const job: SelfUpdateJob = {
     schemaVersion: 1,
     mode: installMode,
-    phase: "starting",
-    currentVersion: status.currentAppVersion,
+    phase: installMode === "cloud" ? "handed-off" : "starting",
+    currentVersion,
     targetVersion,
-    targetRef: null,
+    targetRef: installMode === "cloud" ? "cuelo-cloud-update.service" : null,
     pid: null,
     supervisorPid: supervisor?.pid ?? null,
     relaunchedPid: null,
@@ -468,15 +465,14 @@ export async function startSelfUpdate(options: StartOptions = {}): Promise<SelfU
     error: null,
     logPath: join(dir, LOG_FILE),
   };
-  writeFileSync(join(dir, JOB_FILE), `${JSON.stringify(job, null, 2)}\n`);
   const plan = {
     schemaVersion: 1,
     mode: installMode,
     appRoot,
     selfUpdateDir: dir,
-    currentVersion: status.currentAppVersion,
+    currentVersion,
     targetVersion,
-    tagName: status.latestRelease.tagName,
+    tagName,
     logPath: join(dir, LOG_FILE),
     nodeBin: env.CUELO_SELF_UPDATE_NODE?.trim() || "node",
     distDir: env.CUELO_DIST_DIR?.trim() || null,
@@ -497,19 +493,51 @@ export async function startSelfUpdate(options: StartOptions = {}): Promise<SelfU
       }
       : null,
   };
-  const planPath = join(dir, PLAN_FILE);
-  writeFileSync(planPath, `${JSON.stringify(plan, null, 2)}\n`);
+  // Serialize the stale-lock check and publication across server processes. The OS lease ends
+  // here; update.lock outlives this call only when a detached worker takes ownership.
+  const jobPath = join(dir, JOB_FILE);
+  return withFileLock<SelfUpdateStartResult>(jobPath, async () => {
+    const held = readSelfUpdateJob(dir, isAlive, options.unitRunning);
+    if (held.running && held.job) return { state: "running", job: held.job };
+    const handoff = clearStaleLock(dir, options.unitRunning);
+    if (handoff) return { state: "running", job: handoff };
+    const releaseLock = writeLock(dir);
+    if (!releaseLock) return { state: "error", error: `another update holds ${join(dir, LOCK_FILE)}` };
 
-  try {
-    const spawnWorker = options.spawnWorker ?? ((planFile: string, jobDir: string) => defaultSpawnWorker(planFile, jobDir, env));
-    const pid = spawnWorker(planPath, dir);
-    const started: SelfUpdateJob = { ...job, pid, updatedAt: new Date().toISOString() };
-    writeFileSync(join(dir, JOB_FILE), `${JSON.stringify(started, null, 2)}\n`);
-    return { state: "started", job: started };
-  } catch (error) {
-    releaseLock();
-    const message = error instanceof Error ? error.message : String(error);
-    writeFileSync(join(dir, JOB_FILE), `${JSON.stringify({ ...job, phase: "failed", error: message, updatedAt: new Date().toISOString() }, null, 2)}\n`);
-    return { state: "error", error: message };
-  }
+    let pid: number | undefined;
+    let published = false;
+    try {
+      const request = join(dir, CLOUD_REQUEST);
+      if (existsSync(request)) {
+        return { state: "error", error: "a cloud update request is already pending" };
+      }
+      writePrivateFileAtomicSync(jobPath, `${JSON.stringify(job, null, 2)}\n`);
+      published = true;
+      if (installMode === "cloud") {
+        writeFileSync(request, "", { flag: "wx" });
+        return { state: "started", job };
+      }
+      const planPath = join(dir, PLAN_FILE);
+      writeFileSync(planPath, `${JSON.stringify(plan, null, 2)}\n`);
+      pid = options.spawnWorker
+        ? options.spawnWorker(planPath, dir)
+        : defaultSpawnWorker(planPath, dir, env);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (published) {
+        const failed = { ...job, phase: "failed", error: message, updatedAt: new Date().toISOString() };
+        try {
+          writePrivateFileAtomicSync(jobPath, `${JSON.stringify(failed, null, 2)}\n`);
+        } catch (writeError) {
+          return { state: "error", error: `${message}; failed to record update failure: ${String(writeError)}` };
+        }
+      }
+      return { state: "error", error: message };
+    } finally {
+      if (pid === undefined) releaseLock();
+    }
+    // The worker alone publishes after spawn, even if it already reached a terminal phase.
+    const latest = normalizeJob(readJson<unknown>(jobPath));
+    return { state: "started", job: latest?.phase === "starting" || !latest ? { ...job, pid } : latest };
+  });
 }

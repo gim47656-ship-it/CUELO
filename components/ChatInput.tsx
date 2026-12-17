@@ -12,8 +12,6 @@ import { clearDraft, getDraft, holdSubmittedAttachments, type SubmissionOutcome 
 import { getClipboardFiles, type AttachedDocument } from "@/lib/document-attachments";
 import type { AtQueryMatch } from "@/lib/file-fuzzy";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { useOfficeCharacters } from "@/hooks/useAccountFaces";
-import { agyFace } from "@/lib/agy-chat";
 import { useI18n } from "@/hooks/useI18n";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
 import { MAIN_PRESETS, type MainPresetSelection } from "@/lib/hanse-resource-client";
@@ -61,7 +59,6 @@ interface Props {
    * 돌려주며, 화면 표시는 그 값이 아니라 아래 `mainPresetActiveAlias`가 정한다.
    */
   onMainPresetChange?: (preset: MainPresetSelection) => Promise<boolean>;
-  onOpenGemini?: () => Promise<void>;
   /**
    * 지금 대화에 실제로 적용된 프리셋 자리. 세션은 모델 + 런타임이 답한 계정 자리 + Auto 설정,
    * 새 대화는 그 대화에 대기 중인 선택에서 계산해 넘긴다 — 화면에서 계정 자리를 추측하지 않는다.
@@ -133,7 +130,6 @@ const COMPOSITION_END_ENTER_GRACE_MS = 100;
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings, onModelChange,
   onMainPresetChange,
-  onOpenGemini,
   mainPresetActiveAlias,
   modelRoles, onRoleModelChange, modelSwitching,
   onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
@@ -155,9 +151,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   promptSuggestion,
 }: Props, ref) {
   const { t } = useI18n();
-  // 사무실 모드에서는 openai-codex 자리의 이름과 얼굴이 바뀐다.
-  const geminiFace = agyFace(useOfficeCharacters().mode === "office");
-  const [openingGemini, setOpeningGemini] = useState(false);
   const isMobile = useIsMobile();
   const [value, setValue] = useState(() => (draftKey ? getDraft(draftKey)?.value ?? "" : ""));
   const picker = useModelPickerState();
@@ -609,11 +602,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       modelSwitching={modelSwitching}
       activePresetAlias={activePresetAlias}
       onMainPresetChange={onMainPresetChange}
-      onOpenGemini={onOpenGemini}
-      openingGemini={openingGemini}
-      setOpeningGemini={setOpeningGemini}
-      setAttachmentError={setAttachmentError}
-      geminiFace={geminiFace}
     />
   ) : null;
   const thinkingControl = onThinkingLevelChange ? (

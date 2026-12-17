@@ -7,6 +7,8 @@
 .factory
 
 node_modules
+bin/native
+native
 .next
 .next-*
 .omp

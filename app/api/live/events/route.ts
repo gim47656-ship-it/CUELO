@@ -1,7 +1,7 @@
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { subscribeLiveCall } from "@/lib/live-session";
 import { subscribeInterpreterCall } from "@/lib/translator-live";
-import type { LiveEvent } from "@/lib/live-types";
+import { createSseStream } from "@/lib/rpc/sse";
 
 export const dynamic = "force-dynamic";
 
@@ -15,48 +15,20 @@ export function GET(req: Request) {
   const callId = new URL(req.url).searchParams.get("callId");
   if (!callId) return new Response("bad-request", { status: 400 });
 
-  const encoder = new TextEncoder();
-  let detach: (() => void) | null = null;
-
-  const stream = new ReadableStream({
-    start(controller) {
-      const send = (event: LiveEvent) => {
-        try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-        } catch {
-          // The reader is gone; cleanup runs from the abort listener.
-        }
-      };
+  if (req.signal?.aborted) return new Response(null, { status: 204 });
+  const stream = createSseStream(req.signal, {
+    start(sse) {
       // Session calls first; an interpreter call is looked up only when no session call has the id.
-      detach = subscribeLiveCall(callId, send) ?? subscribeInterpreterCall(callId, send);
+      const detach = subscribeLiveCall(callId, sse.send) ?? subscribeInterpreterCall(callId, sse.send);
       if (!detach) {
-        send({ type: "error", message: "not-found" });
-        controller.close();
+        sse.send({ type: "error", message: "not-found" });
+        sse.end();
         return;
       }
-
-      const heartbeat = setInterval(() => {
-        try {
-          controller.enqueue(encoder.encode(":\n\n"));
-        } catch {
-          // controller already closed
-        }
-      }, HEARTBEAT_MS);
-
-      req.signal?.addEventListener("abort", () => {
-        clearInterval(heartbeat);
-        detach?.();
-        detach = null;
-        try {
-          controller.close();
-        } catch {
-          // already closed
-        }
-      });
-    },
-    cancel() {
-      detach?.();
-      detach = null;
+      sse.onClose(detach);
+      if (sse.closed) return;
+      const heartbeat = setInterval(sse.heartbeat, HEARTBEAT_MS);
+      sse.onClose(() => clearInterval(heartbeat));
     },
   });
 

@@ -554,6 +554,20 @@ describe("command guard runtime gates", () => {
     expect(judge.calls()).toBe(1);
   });
 
+  test("a task waiting for intent cannot reserve the next request's budget", async () => {
+    const judge = gatedIntentJudge();
+    const harness = createGuardHarness();
+    await harness.emit("message_start", {
+      type: "message_start", message: { role: "user", content: "어제 이사나 호출했을 때 왜 실패했어?", steering: true },
+    });
+    const pending = harness.emit("tool_call", makerTaskEvent("old-request", "OldRequest"));
+    await harness.emit("input", { type: "input", source: "rpc", text: "다른 작업을 시작해" });
+    judge.release("about-character");
+    expect(judge.calls()).toBe(1);
+    expect(await pending).toMatchObject({ block: true, reason: expect.stringContaining("Request changed") });
+    expect((await harness.emit("tool_call", makerTaskEvent("new-request", "NewRequest")))?.block).not.toBe(true);
+  });
+
   test("JEV가 지금 부르는 요청이라고 하면 steering·input 호출 경계를 그대로 지킨다", async () => {
     for (const event of ["message_start", "input"] as const) {
       const judge = gatedIntentJudge();

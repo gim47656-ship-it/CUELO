@@ -399,6 +399,92 @@ describe("skim", () => {
     expect(out.failures).toEqual(["@primary 실패: boom", "x/terra 실패: boom"]);
   });
 
+  test("withFallback keeps a resolved literal colon-tagged model id for cooldowns and exact retry chains", async () => {
+    const cwd = fixture();
+    const primary = "local/foo:high";
+    const quota = "429 RESOURCE_EXHAUSTED You've reached your usage limit retry-after-ms=60000";
+    const makeCtx = (session: string) => ({
+      cwd,
+      modelRegistry: {},
+      sessionManager: { getSessionId: () => session },
+    } as unknown as ExtensionContext);
+    const run = async (ctx: ExtensionContext, chains: Record<string, string[]>) => {
+      const calls: unknown[] = [];
+      const out = await withActiveSettings(Settings.isolated({ retry: { fallbackChains: chains } }), () =>
+        withFallback(async (requested) => {
+          calls.push(requested);
+          if (requested === ROLE_PRIMARY) throw new HelperCallError(quota, primary, { providerFailure: true });
+          return { model: primary, value: "ok" };
+        }, signal, null, { ctx, role: "skim", primary }));
+      return { calls, out };
+    };
+    const unrelated = await run(makeCtx("session-unrelated"), { "local/foo": ["other/foo"] });
+    expect(unrelated.calls).toEqual([ROLE_PRIMARY]);
+    expect(unrelated.out.status).toBe("failed");
+    const exactCtx = makeCtx("session-exact");
+    const exact = await run(exactCtx, { [primary]: ["proxy/foo:high"] });
+    expect(exact.calls).toEqual([ROLE_PRIMARY, { route: "proxy/foo:high" }]);
+    expect(exact.out).toMatchObject({ status: "done", value: "ok" });
+    const untaggedCalls: unknown[] = [];
+    await withActiveSettings(Settings.isolated(), () => withFallback(async (requested) => {
+      untaggedCalls.push(requested);
+      return { model: "local/foo", value: "ok" };
+    }, signal, null, { ctx: exactCtx, role: "skim", primary: "local/foo" }));
+    expect(untaggedCalls).toEqual([ROLE_PRIMARY]);
+  });
+
+  test("skim deep 경로의 effort 접미사는 쿨다운과 같은 모델 대체 경로를 bare provider/id로 맞춘다", async () => {
+    const cwd = fixture();
+    writeFileSync(join(cwd, "guide.md"), "fact");
+    const primary = "openai-codex/gpt-6.1-terra";
+    const alternate = "local-proxy/gpt-6.1-terra";
+    const quota = "429 RESOURCE_EXHAUSTED You've reached your usage limit retry-after-ms=60000";
+    const settings = Settings.isolated({
+      modelRoles: { skim: primary, slow: `${primary}:high` },
+      retry: { fallbackChains: { [primary]: [alternate] } },
+    });
+    const ctx = {
+      cwd,
+      modelRegistry: {},
+      sessionManager: { getSessionId: () => "session-deep" },
+      models: { resolve: () => ({ provider: "openai-codex", id: "gpt-6.1-terra" }) },
+    } as unknown as ExtensionContext;
+    const calls: string[] = [];
+    const complete: SkimCompletion = async (_prompt, _ctx, _signal, model) => {
+      const target = typeof model === "object" ? model.route : model === ROLE_PRIMARY ? primary : model;
+      calls.push(target);
+      if (target === `${primary}:high`) throw new HelperCallError(quota, primary, { providerFailure: true });
+      return reply("route answer", target);
+    };
+    const run = () => skimQuestion({ paths: ["guide.md"], question: "?", deep: true }, ctx, signal, complete);
+    const first = await withActiveSettings(settings, run);
+    expect(first.isError).toBe(false);
+    expect(first.text).toContain(`model: ${alternate}`);
+    const second = await withActiveSettings(settings, run);
+    expect(second.isError).toBe(false);
+    expect(second.text).toContain(`model: ${alternate}`);
+    expect(second.text).toContain("건너뜀");
+    expect(calls).toEqual([`${primary}:high`, alternate, alternate]);
+  });
+
+  test("deep 경로 호출 중 사용자 취소는 대체 모델을 부르지 않고 오류로 세지 않는다", async () => {
+    const cwd = fixture();
+    writeFileSync(join(cwd, "guide.md"), "fact");
+    const primary = "openai-codex/gpt-6.1-terra";
+    const settings = Settings.isolated({ modelRoles: { skim: primary, slow: `${primary}:high` } });
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const complete: SkimCompletion = async (_prompt, _ctx, _signal, model) => {
+      calls.push(typeof model === "object" ? model.route : model);
+      controller.abort();
+      throw new HelperCallError("aborted by user", primary, { providerFailure: true });
+    };
+    const result = await withActiveSettings(settings, () => skimQuestion({ paths: ["guide.md"], question: "?", deep: true }, context(cwd), controller.signal, complete));
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("model: none");
+    expect(calls).toEqual([`${primary}:high`]);
+  });
+
   test("skim: 계정 확인·정책 거절은 다른 모델로 다시 보내지 않고, 일시적 운영 장애는 기존대로 대체 모델을 부른다", async () => {
     const cwd = fixture();
     writeFileSync(join(cwd, "guide.md"), "fact");

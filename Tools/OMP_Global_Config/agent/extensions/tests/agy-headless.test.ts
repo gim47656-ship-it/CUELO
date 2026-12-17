@@ -255,19 +255,6 @@ describe("runAgy", () => {
     expect(starts()).toHaveLength(1);
   });
 
-  test("plan mode runs in the given cwd with read tools, slash expansion on and every write path denied", async () => {
-    const cwd = mkdtempSync(join(root, "repo-"));
-    expect(await run("ok", { mode: "plan", cwd, denyRead: ["/home/user/.omp"] })).toMatchObject({ ok: true });
-    const [call] = starts();
-    expect(call!.cwd).toBe(cwd);
-    expect(call!.args).toEqual(expect.arrayContaining(["--mode", "plan"]));
-    expect(call!.args).not.toContain("--disable-slash-commands");
-    const settings = JSON.parse(call!.args[call!.args.indexOf("--settings") + 1]!);
-    expect(settings).toEqual({ toolPermission: "request-review", permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "read_file(/home/user/.omp)"] } });
-    expect(readdirSync(cwd)).toEqual([]);
-    expect(await run("ok", { mode: "plan" })).toMatchObject({ ok: false, kind: "refused" });
-  });
-
   test("concurrent calls run one agy process at a time", async () => {
     await Promise.all([run("slow"), run("slow")]);
     expect(calls().map((call) => call.at)).toEqual(["start", "end", "start", "end"]);

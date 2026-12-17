@@ -183,7 +183,7 @@ export async function handleFileRead(
           return NextResponse.json({ error: "Not a file" }, { status: 400 });
         }
         // Watched by name so replace-on-save keeps working; each change event re-applies this request's check.
-        return watchFile(filePath, stat, () => statAllowedPath(filePath, check));
+        return watchFile(filePath, stat, () => statAllowedPath(filePath, check), request.signal);
       }
 
       // type === "list" (never admitted by session reference)

@@ -96,7 +96,7 @@ export function readConfiguredModelRoleRefs(settings: Settings): { provider: str
  * `harnessModelRoles` list (install.mjs), but the panel still offers them on a profile that never set them.
  */
 export const OPTIONAL_HARNESS_ROLES = [
-  "slopJudge", "manualPlanner", "promptSuggest", "promptSuggestFallback", "ocrFallback", "draftFallback",
+  "slopJudge", "promptSuggest", "promptSuggestFallback", "ocrFallback", "draftFallback",
   "interpreterFallback", "crossReviewAnthropicFallback", "crossReviewOpenAIFallback",
 ] as const;
 

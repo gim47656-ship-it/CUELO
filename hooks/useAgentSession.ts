@@ -40,7 +40,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     fastModeBusy, retryInfo, contextUsage, systemPrompt, forkingEntryId, setForkingEntryId, modelSwitching,
     isCompacting, compactError, compactResult, compaction, runStateKnown, agentPhase, slashCommands,
     slashCommandsLoading, noticeState, extensionDialog, inboxQuestions, extensionResponse, extensionCustomUi,
-    extensionStatuses, extensionWidgets, queuedMessages, subagents, deliveryRows, todoSnapshot,
+    extensionStatuses, extensionWidgets, queuedMessages, subagents, deliveryRows, todoSnapshot, createdSessionId,
     eventSourceRef, sessionIdRef, handleAgentEventRef, autoFollowPaused, goalStatus, messagesEndRef,
     scrollContainerRef, currentModel, displayModel, sessionStats, refreshLiveTranscript, loadTools,
     ensureNewSession, loadSlashCommands, respondToExtensionUi, respondToInbox, sendExtensionCustomInput,
@@ -50,6 +50,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleThinkingLevelChange, fastMode, handleFastModeToggle, handleToolPresetChange, resumeAutoFollow,
     pauseAutoFollow,
   } = ctx6;
+  const activeSessionId = opts.session?.id ?? createdSessionId;
 
   return {
     // State
@@ -63,7 +64,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // The tracker's own list for the open session, when a state refresh has reported one. It can
     // carry changes no tool record does; the transcript remains the fallback and the newer answer
     // whenever a todo record is what changed last.
-    todoPhases: todoSnapshot && todoSnapshot.sid === sessionIdRef.current ? todoSnapshot.phases : null,
+    todoPhases: todoSnapshot && todoSnapshot.sid === activeSessionId ? todoSnapshot.phases : null,
     compactedWork,
     notices: noticeState.visible, extensionDialog, extensionResponse, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     inboxQuestions, respondToInbox,
@@ -72,6 +73,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     isNew,
     autoFollowPaused, resumeAutoFollow, pauseAutoFollow,
     goalStatus,
+    activeSessionId,
     // Refs
     sessionIdRef, eventSourceRef, messagesEndRef, scrollContainerRef,
     // Actions

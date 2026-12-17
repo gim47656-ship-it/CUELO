@@ -40,8 +40,6 @@ import {
   type WorkspaceViewId,
 } from "@/lib/workspace-layout";
 import type { ExtensionWidgetItem, SubagentSnapshot } from "@/lib/types";
-import { AgyChat } from "./AgyChat";
-import { isAgyId } from "@/lib/agy-chat";
 import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/omp-types";
 import { ComposerAttachContext } from "./ComposerAttachContext";
@@ -505,8 +503,7 @@ export function AppShell({
   }, [selectWorkspaceView, workspaceLayout.activeView]);
 
   const previousSession = usePreviousSession(selectedSession, fullSessions);
-  const geminiSelected = !!selectedSessionId && isAgyId(selectedSessionId);
-  const showDock = wideShell && inspectorPinned && !!selectedSession && !geminiSelected
+  const showDock = wideShell && inspectorPinned && !!selectedSession
     && !workspaceLayout.deckExpanded && !translatorOpen && !auxiliaryDeck;
   const changesOpen = workspaceLayout.activeView === "files" && !activeFileTab;
   const logAtRight = workspaceLayout.activeView === "process";
@@ -596,9 +593,9 @@ export function AppShell({
   });
   // Pinned: the inspector shows while open, or while a panel view was asked for. Stacked: a panel view
   // or 이번 턴 on request takes the conversation's place; on the phone it is the bottom sheet instead.
-  const showAuxiliaryDeck = !geminiSelected && (inspectorPinned
+  const showAuxiliaryDeck = inspectorPinned
     ? inspectorOpen || workspaceLayout.activeView !== "chat"
-    : workspaceLayout.activeView !== "chat" || turnStackOpen);
+    : workspaceLayout.activeView !== "chat" || turnStackOpen;
   const deckAsSheet = isMobile && showAuxiliaryDeck;
   const inspectorView: AuxiliaryDeckView = workspaceLayout.activeView === "chat"
     ? "turn"
@@ -772,7 +769,6 @@ export function AppShell({
       onFocusCapture={promoteFromEvent}
     >
       <ChatPaneHead title={besidePaneTitle} onClose={closeBesidePane} />
-      {isAgyId(besideSession.id) ? <AgyChat key={besideSession.id} session={besideSession} /> : (
         <ChatWindow
           session={besideSession}
           newSessionCwd={null}
@@ -787,7 +783,6 @@ export function AppShell({
           turnInspectorFolded={isMobile}
           shellConnected={false}
         />
-      )}
     </div>
   ) : null;
 
@@ -927,7 +922,6 @@ export function AppShell({
             boundedSessionTitle={boundedSessionTitle}
             mainStatusSummary={mainStatusSummary}
             sessionActivity={sessionActivity}
-            geminiSelected={geminiSelected}
             autoName={autoName}
             showChat={showChat}
             trust={projectTrustState}
@@ -997,7 +991,6 @@ export function AppShell({
               {orderPanes(mainPaneFirst, besidePane, (
                 <div key={`pane-${sessionKey}`} className="chat-pane is-active">
                   {splitShown && <ChatPaneHead title={sessionTitle} onClose={closeMainPane} />}
-            {selectedSession && isAgyId(selectedSession.id) ? <AgyChat key={selectedSession.id} session={selectedSession} /> : (
             <ChatWindow
               session={selectedSession}
               usageSnapshot={usage}
@@ -1047,7 +1040,6 @@ export function AppShell({
               onShowTurnInspector={showTurnInspector}
               turnInspectorFolded={isMobile}
             />
-            )}
                 </div>
               ))}
             </div>

@@ -1,6 +1,5 @@
 import React, { type Dispatch, type RefObject, type SetStateAction } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import type { agyFace } from "@/lib/agy-chat";
 import type { AttachedDocument } from "@/lib/document-attachments";
 import type { SubmissionOutcome } from "@/lib/draft-store";
 import { MAIN_PRESETS, avatarSrcForSeed, displayAlias, mainPresetSelection, type MainPresetSelection } from "@/lib/hanse-resource-client";
@@ -73,7 +72,7 @@ export function AttachButton({ hasAttachments, fileInputRef }: {
 export function PresetChip({
   presetDropdownRef, presetDropdownPanelRef, presetDropdownOpen, setPresetDropdownOpen, presetDropdownRect, setPresetDropdownRect,
   setModelDropdownOpen, setModelFilter, isMobile, isStreaming, modelSwitching, activePresetAlias,
-  onMainPresetChange, onOpenGemini, openingGemini, setOpeningGemini, setAttachmentError, geminiFace,
+  onMainPresetChange,
 }: {
   presetDropdownRef: RefObject<HTMLDivElement | null>;
   presetDropdownPanelRef: RefObject<HTMLDivElement | null>;
@@ -88,11 +87,6 @@ export function PresetChip({
   modelSwitching?: boolean;
   activePresetAlias: string | null;
   onMainPresetChange: (preset: MainPresetSelection) => Promise<boolean>;
-  onOpenGemini?: () => Promise<void>;
-  openingGemini: boolean;
-  setOpeningGemini: Dispatch<SetStateAction<boolean>>;
-  setAttachmentError: Dispatch<SetStateAction<string | null>>;
-  geminiFace: ReturnType<typeof agyFace>;
 }) {
   const { t } = useI18n();
   return (
@@ -232,18 +226,6 @@ export function PresetChip({
                             </button>
                           );
                         })}
-                        {onOpenGemini && <button type="button" role="menuitemradio" aria-checked={false}
-                          disabled={openingGemini || isStreaming} className="flex w-full items-center gap-2 text-left hover:bg-[var(--bg-hover)]"
-                          style={{ padding: "7px 12px", fontSize: 12, color: "var(--text-muted)" }}
-                          onClick={async () => {
-                            setOpeningGemini(true);
-                            try { await onOpenGemini(); }
-                            catch (error) { setAttachmentError(error instanceof Error ? error.message : String(error)); }
-                            finally { setOpeningGemini(false); setPresetDropdownOpen(false); }
-                          }}>
-                          <span style={{ width: 10 }} /><img src={geminiFace.src} className="account-avatar" width={20} height={20} alt="" />
-                          {geminiFace.name}<span style={{ marginLeft: "auto", paddingLeft: 12, fontSize: 11, color: "var(--text-dim)" }}>Gemini</span>
-                        </button>}
                       </div>
                     </div>
                   );

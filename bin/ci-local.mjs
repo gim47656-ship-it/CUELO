@@ -292,6 +292,13 @@ export function extensionTestCommand(shard, githubActions = process.env.GITHUB_A
 /** Only the first shard (or an unsharded run) runs the fixed extension steps, so each runs exactly once per suite. */
 export const runsFixedExtensionSteps = (shard) => !shard || shard.index === 1;
 
+export function setupTestCommands(privateCheckout) {
+  return privateCheckout ? [
+    [process.execPath, "--test", "files/set-release-version.test.js", "files/core-bump-pins.test.js"],
+    ["bun", "test", "--timeout=30000", "./cloud/parity/parity.test.mjs", "./cloud/root-action/root-action.test.mjs"],
+  ] : [];
+}
+
 async function runExtensions(env, signal, shard) {
   const tests = () => withPrivateCache(env, (testEnv) => run(extensionTestCommand(shard), harness, testEnv, signal));
   if (!runsFixedExtensionSteps(shard)) {
@@ -307,11 +314,11 @@ async function runExtensions(env, signal, shard) {
   } else {
     console.log("skipped: private inputs absent (public mirror): policy and generated agents checks");
   }
-  // CI step "Setup helper tests" (sub-second). The test is publicignored.
+  // Setup and cloud helpers are private; missing tests in a private checkout must fail.
   const setupDir = join(root, "Tools/CUELO_Setup");
-  const helperTest = "files/set-release-version.test.js";
-  if (existsSync(join(setupDir, helperTest))) await run([process.execPath, "--test", helperTest], setupDir, env, signal);
-  else console.log("skipped: private inputs absent (public mirror): setup helper test");
+  for (const command of setupTestCommands(existsSync(join(root, ".publicignore")))) {
+    await run(command, setupDir, env, signal);
+  }
   await tests();
   await run([process.execPath, "--test", "agent/skills/kill-ai-slop/scripts/scan.test.mjs"], harness, env, signal);
 }

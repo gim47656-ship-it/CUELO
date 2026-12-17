@@ -2,15 +2,17 @@
  * SSE 구독 정리 계약. module mock은 프로세스 전역이라 케이스마다 이 파일을 자식 프로세스로 띄워
  * 그 안에서만 rpc-manager 등을 대체한다(lib/update-interrupt.test.ts와 같은 격리 규약).
  */
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
+import { createMessageUpdateCoalescer, type EventListener } from "@/lib/rpc/events";
 import { spawnSync } from "node:child_process";
 
-const CASES = ["left-during-start", "abort-then-cancel", "cancel-only", "same-entry", "changed-entry", "retry-entry"] as const;
+const CASES = ["left-during-start", "abort-then-cancel", "cancel-only", "same-entry", "changed-entry", "retry-entry", "sync-failure", "delayed-failure"] as const;
 
 if (process.env.EVENTS_ROUTE_CASE) {
   const state = { subscribed: 0, unsubscribed: 0, onStart: () => {} };
   const scenario = process.env.EVENTS_ROUTE_CASE;
   let reads = 0;
+  let forward: EventListener | undefined;
   const session = {
     cwd: "/tmp",
     isAlive: () => true,
@@ -19,7 +21,9 @@ if (process.env.EVENTS_ROUTE_CASE) {
       getLeafId: () => scenario.endsWith("-entry") ? "current" : null,
       getEntries: () => { reads++; return []; },
     } },
-    onEvent: () => {
+    onEvent: (listener: EventListener) => {
+      forward = listener;
+      if (scenario === "sync-failure") listener({ type: "session_snapshot" });
       state.subscribed++;
       return () => {
         state.unsubscribed++;
@@ -33,7 +37,7 @@ if (process.env.EVENTS_ROUTE_CASE) {
       await new Promise((resolve) => setTimeout(resolve, 10));
       return { session };
     },
-    createMessageUpdateCoalescer: (encode: (event: unknown) => void) => ({ push: encode, close() {}, flush() {} }),
+    createMessageUpdateCoalescer,
     toToolProgressEvent: () => null,
   }));
   mock.module("@/lib/session-reader", () => ({
@@ -50,7 +54,8 @@ if (process.env.EVENTS_ROUTE_CASE) {
   const { GET } = await import("./route");
   const client = new AbortController();
   const known = scenario === "changed-entry" ? "previous" : "current";
-  const req = new Request(`http://127.0.0.1/api/agent/s1/events?entries=1&knownEntry=${known}`, {
+  const entries = scenario === "delayed-failure" ? "0" : "1";
+  const req = new Request(`http://127.0.0.1/api/agent/s1/events?entries=${entries}&knownEntry=${known}`, {
     signal: client.signal,
     headers: scenario === "retry-entry" ? { "Last-Event-ID": "newer" } : {},
   });
@@ -61,6 +66,27 @@ if (process.env.EVENTS_ROUTE_CASE) {
     const res = await GET(req, ctx);
     if (state.subscribed !== state.unsubscribed) throw new Error(`leaked ${state.subscribed - state.unsubscribed} subscription(s)`);
     await res.body?.cancel();
+  } else if (scenario.endsWith("-failure")) {
+    const intervals = spyOn(globalThis, "setInterval");
+    const cleared = spyOn(globalThis, "clearInterval");
+    const fail = () => { throw new TypeError("Controller is already closed"); };
+    const enqueue = spyOn(ReadableStreamDefaultController.prototype, "enqueue");
+    if (scenario === "sync-failure") enqueue.mockImplementation(fail);
+    const res = await GET(req, ctx);
+    const reader = res.body!.getReader();
+    if (scenario === "delayed-failure") {
+      await reader.read();
+      enqueue.mockImplementation(fail);
+      if (!forward) throw new Error("No event subscriber");
+      forward({ type: "message_update" });
+      if (state.unsubscribed) throw new Error("Expected a deferred update");
+    }
+    if (!(await reader.read()).done || state.unsubscribed !== 1) throw new Error("Failed delivery leaked subscriber");
+    const timers = intervals.mock.results;
+    if (timers.length !== (scenario === "sync-failure" ? 0 : 2)) throw new Error("Unexpected heartbeat count");
+    for (const timer of timers) {
+      if (!cleared.mock.calls.some(([handle]) => handle === timer.value)) throw new Error("Heartbeat leaked");
+    }
   } else {
     const res = await GET(req, ctx);
     const reader = res.body!.getReader();
@@ -83,6 +109,7 @@ if (process.env.EVENTS_ROUTE_CASE) {
       const result = spawnSync(process.execPath, ["run", import.meta.path], {
         env: { ...process.env, EVENTS_ROUTE_CASE: name },
         encoding: "utf8",
+        timeout: 5000,
       });
       expect(`${result.stdout}${result.stderr}`).toContain("CASE OK");
       expect(result.status).toBe(0);

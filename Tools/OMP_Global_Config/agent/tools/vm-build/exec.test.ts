@@ -266,6 +266,15 @@ describe("vm_serve", () => {
     expect(stopCall!.params).toEqual({ id: run!.params!.id, upload: run!.params!.upload });
   });
 
+  test("empty optional fields keep the selected command and default run name", async () => {
+    const vm = fakeVm(async (_command, _args, events) => { events.onLine(done(0)); return { code: 0, stderr: "" }; });
+    const command = "  dotnet run  ";
+    const result = await runVmServe({ script: "", command, cwd: "", name: "" }, vm.deps);
+    expect(result.ok).toBe(true);
+    expect(vm.uploaded()).toBe(command);
+    expect(vm.calls[1]!.params).toMatchObject({ cwd: null, runName: "serve-default" });
+  });
+
   test("a stop that arrives before the script reports its start still stops the run, again after ssh has ended", async () => {
     const stop = new AbortController();
     const vm = fakeVm(async (_command, _args, events) => {

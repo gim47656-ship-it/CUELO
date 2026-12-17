@@ -94,6 +94,17 @@ function vanished(error: unknown): boolean {
   return code === "ENOENT" || code === "ESRCH";
 }
 
+// Other users' cwd and environ can be private even on a healthy procfs.
+function pidMetadata(readers: BuildResourceReaders, root: string, name: "cwd" | "environ"): string | undefined {
+  try {
+    return name === "cwd" ? readers.readLink(`${root}/cwd`) : readers.readFile(`${root}/environ`);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "EACCES" || code === "EPERM") return undefined;
+    throw error;
+  }
+}
+
 /** Read-only machine-wide snapshot. Inaccessible procfs fails open; processes exiting during the scan are normal. */
 export function readBuildResources(readers: BuildResourceReaders = procReaders): BuildResources | undefined {
   if (readers === procReaders && process.platform !== "linux") return undefined;
@@ -108,7 +119,8 @@ export function readBuildResources(readers: BuildResourceReaders = procReaders):
       try {
         const argv = readers.readFile(`${root}/cmdline`).split("\0").filter(Boolean);
         if (!isRunningBuild(argv)) continue;
-        const cwd = readers.readLink(`${root}/cwd`);
+        const cwd = pidMetadata(readers, root, "cwd");
+        if (cwd === undefined) continue;
         const stat = readers.readFile(`${root}/stat`);
         // comm may contain spaces and ')'; fields following its final ')' start at field 3.
         const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19]);
@@ -120,7 +132,9 @@ export function readBuildResources(readers: BuildResourceReaders = procReaders):
         }
         // Linux procfs exposes starttime in USER_HZ (100 ticks/second), including WSL.
         const startedAt = new Date((bootSeconds + ticks / 100) * 1000).toISOString();
-        const distDir = readers.readFile(`${root}/environ`).split("\0")
+        const environ = pidMetadata(readers, root, "environ");
+        if (environ === undefined) continue;
+        const distDir = environ.split("\0")
           .find((value) => /^(?:CUELO_DIST_DIR|NEXT_DIST_DIR)=/.test(value))?.split("=").slice(1).join("=");
         builds.push({ pid: Number(entry), command: argv.join(" "), cwd, startedAt, ...(distDir ? { distDir } : {}) });
       } catch (error) {

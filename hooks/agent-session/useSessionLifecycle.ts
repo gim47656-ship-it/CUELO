@@ -17,7 +17,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     setAgentRunning, setBashRunning, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     setContextUsage, systemPrompt, setSystemPrompt, setIsCompacting, setCompaction, setRunStateKnown,
     setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
-    setExtensionWidgets, setQueuedMessages, setSubagents, sessionIdRef, localCommandOutputsRef,
+    setExtensionWidgets, setQueuedMessages, setSubagents, ensuringNewSessionRef, setLoading, setSlashCommandsLoading, sessionIdRef, sessionGenRef, setCreatedSessionId, localCommandOutputsRef,
     agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, bashRunningRef,
     bashRecoveryIdRef, setGoalStatus, liveThinkingSessionRef, loadSession, loadTools, clearExtensionDialog,
     cancelEventStreamGrace, closeEvents, closeSessionSnapshots, connectSessionSnapshots, connectEvents,
@@ -27,12 +27,19 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
   // Load session on mount
   useEffect(() => {
     sessionIdRef.current = session?.id ?? null;
+    const generation = ++sessionGenRef.current;
+    setCreatedSessionId(null);
+    // 이전 세션의 대기 요청은 완료 때 플래그를 내리지 못하므로 전환 때 내린다.
+    setLoading(false);
+    setSlashCommandsLoading(false);
+    // 이전 세션의 새 세션 초기화 약속을 다음 세션이 물려받지 않게 한다.
+    ensuringNewSessionRef.current = null;
     if (localCommandOutputsRef.current.sessionId !== sessionIdRef.current) {
       localCommandOutputsRef.current = { sessionId: sessionIdRef.current, outputs: [], seq: 0 };
     }
     if (session) {
       loadSession(session.id, !seededData, true, seededData).then((agentState) => {
-        if (sessionIdRef.current !== session.id) return;
+        if (sessionIdRef.current !== session.id || sessionGenRef.current !== generation) return;
         connectSessionSnapshots(session.id);
         if (agentState?.running) {
           loadTools(session.id);

@@ -112,19 +112,36 @@ export async function PATCH(
   try {
     const { name, archived } = await req.json() as { name?: string; archived?: boolean };
     const hasName = typeof name === "string";
+    const trimmedName = hasName ? name.trim() : "";
     const hasArchived = typeof archived === "boolean";
     if (!hasName && !hasArchived) {
       return NextResponse.json({ error: "name or archived is required" }, { status: 400 });
     }
-    const filePath = await resolveSessionPath(id);
-    if (!filePath) {
+    if (hasName && !trimmedName) {
+      return NextResponse.json({ error: "Session name cannot be empty" }, { status: 400 });
+    }
+    const rpc = getRpcSession(id);
+    const liveRpc = rpc?.isAlive() ? rpc : undefined;
+    let filePath = liveRpc ? null : await resolveSessionPath(id);
+    if (!liveRpc && !filePath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
-    if (hasName) {
-      const sm = await SessionManager.open(filePath);
-      await sm.setSessionName(name.trim(), "user");
-    }
     if (hasArchived) {
+      const liveFile = liveRpc?.sessionFile || liveRpc?.inner.sessionManager.getSessionFile() || null;
+      filePath = filePath ?? liveFile;
+      if (!filePath || !(await access(filePath).then(() => true, () => false))) {
+        return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      }
+    }
+    if (hasName) {
+      if (liveRpc) {
+        await liveRpc.send({ type: "set_session_name", name: trimmedName });
+      } else if (filePath) {
+        const sm = await SessionManager.open(filePath);
+        await sm.setSessionName(trimmedName, "user");
+      }
+    }
+    if (hasArchived && filePath) {
       // Key the registry by the header id (what /api/sessions lists), not by
       // whatever alias the client addressed the session with.
       setSessionArchived(readSessionHeader(filePath)?.id ?? id, archived);

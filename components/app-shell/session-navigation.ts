@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { useRouter } from "next/navigation";
 import type { SessionData } from "@/hooks/useAgentSession";
-import { isAgyId } from "@/lib/agy-chat";
 import { censusFor, settleCensus, type CensusState } from "./session-census";
 import { createSessionListClient, initialSessionList } from "@/lib/session-list-client";
 import type { InitialNavigation } from "@/lib/initial-navigation";
@@ -426,7 +425,7 @@ export function useSessionNavigation({
     sessionPreloadAbortRef.current?.abort();
 
     // Initial restore/welcome transitions have no outgoing transcript to keep.
-    if (isRestore || !selectedSession || isAgyId(session.id)) {
+    if (isRestore || !selectedSession) {
       sessionPreloadAbortRef.current = null;
       setPendingSession(null);
       commitSessionSelection(session, isRestore, null);

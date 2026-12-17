@@ -326,6 +326,8 @@ export interface RoleCall {
 
 const AUTO_EFFORT_SUFFIX = ":auto";
 const EFFORT_SUFFIX = /:(?:off|minimal|low|medium|high|xhigh|max|auto)$/;
+/** The model key without an effort suffix; cooldowns and retry chains are stored under this bare `provider/id`. */
+function bareModel(name: string): string { return name.replace(EFFORT_SUFFIX, ""); }
 
 /** A fixed supported depth wins. Only :auto consults the local classifier. */
 async function slotEffort(selector: string, model: Model<Api>, effortFrom: string | undefined): Promise<string | undefined> {
@@ -444,7 +446,7 @@ export const FIXED_FALLBACK: FallbackTarget = { marker: FIXED_FALLBACK_MODEL, na
 export async function resolveDraftFallback(ctx: ExtensionContext): Promise<FallbackTarget> {
   const selector = await modelRoleSelector(ctx.cwd, "draftFallback");
   if (selector === undefined) return FIXED_FALLBACK;
-  let name = selector;
+  let name = bareModel(selector);
   try {
     const model = ctx.models.resolve("@draftFallback");
     if (model) name = `${model.provider}/${model.id}`;
@@ -507,6 +509,7 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
   const failures: string[] = [];
   if (signal.aborted) return { status: "cancelled", failures };
   const primary = scope ? scope.primary ?? requestedModelName(scope.ctx, ROLE_PRIMARY, scope.role) : undefined;
+  const fallbackName = fallback?.name;
   const slot = scope && primary ? cooldownSlot(scope.ctx, primary) : undefined;
   const now = Date.now();
   const ready = slot ? slot.map.get(slot.key) ?? 0 : 0;
@@ -517,16 +520,16 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
   const requests: HelperModel[] = waiting ? [] : [ROLE_PRIMARY];
   if (waiting && scope && primary) {
     for (const route of await sameModelRoutes(scope.ctx.cwd, primary)) {
-      if (route !== fallback?.name) requests.push({ route });
+      if (route !== fallbackName) requests.push({ route });
     }
   }
   if (fallback) requests.push(fallback.marker);
   for (let index = 0; index < requests.length; index++) {
     const requested = requests[index]!;
     if (signal.aborted) return { status: "cancelled", failures };
-    const name = typeof requested === "object" ? requested.route : requested === ROLE_PRIMARY ? primary ?? requested : fallback?.name ?? requested;
+    const name = typeof requested === "object" ? requested.route : requested === ROLE_PRIMARY ? primary ?? requested : fallbackName ?? requested;
     if (tried.has(name)) {
-      if (fallback && name === fallback.name) failures.push(`${displayName(name)}는 ${fallback.label} 모델과 같아 다시 호출하지 않았습니다.`);
+      if (fallback && name === fallbackName) failures.push(`${displayName(name)}는 ${fallback.label} 모델과 같아 다시 호출하지 않았습니다.`);
       continue;
     }
     if (requested !== ROLE_PRIMARY) tried.add(name);
@@ -557,7 +560,7 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
         }
         if (scope) {
           const routes = await sameModelRoutes(scope.ctx.cwd, model);
-          requests.splice(index + 1, 0, ...routes.filter((route) => route !== fallback?.name).map((route) => ({ route })));
+          requests.splice(index + 1, 0, ...routes.filter((route) => route !== fallbackName).map((route) => ({ route })));
         }
       }
       if (signal.aborted) return { status: "cancelled", failures };
@@ -589,6 +592,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
     const named = agySlug(selector);
     const slug = named !== undefined && AGY_MODEL.test(named) ? named : undefined;
     const account = slug !== undefined ? await agyAccountSetting(ctx.cwd) : undefined;
+    const primary = deep ? bareModel(deep) : slug !== undefined ? bareModel(selector) : undefined;
     const outcome = await withFallback(async (requested) => {
       let answer: HelperAnswer;
       if (slug !== undefined && requested === ROLE_PRIMARY) {
@@ -601,7 +605,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
       }
       if (!answer.text.trim()) throw new HelperCallError(`${answer.model}가 빈 답을 반환했습니다.`, answer.model);
       return { model: answer.model, value: answer.text };
-    }, signal, FIXED_FALLBACK, { ctx, role: "skim", primary: deep || (slug !== undefined ? selector : undefined) });
+    }, signal, FIXED_FALLBACK, { ctx, role: "skim", primary });
     if (outcome.status === "done") return { text: [`model: ${outcome.model}`, ...outcome.failures, outcome.value, ...suffix].join("\n\n"), isError: false };
     return { text: ["model: none", ...outcome.failures, ...suffix].join("\n\n"), isError: outcome.status === "failed" };
   } catch (error) {

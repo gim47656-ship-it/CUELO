@@ -73,7 +73,6 @@ function unmaskIdentity(value: unknown, masked: RejectedIdentity[]): unknown {
 }
 
 const TEXT_ONLY_DENY = ["read_file(*)", "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
-const PLAN_DENY = ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
 /** agy가 다른 계정·키·엔드포인트로 가게 하는 변수와 비밀로 보이는 이름은 넘기지 않는다. 키링 접근에 쓰는 세션 변수(DBUS_*, GNOME_KEYRING_*)는 남긴다. */
 const DROPPED_ENV = /^(?:GEMINI|GOOGLE|ANTIGRAVITY|AGY|CLOUDSDK)_|(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)$/i;
 const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|too many requests|limit (?:reached|exceeded)/i;
@@ -171,11 +170,6 @@ export interface AgyOptions {
    * agy의 실행 로그가 다른 계정을 적었거나 계정을 적지 않았으면 답을 버리고 `account`로 돌려준다.
    */
   account: string | undefined;
-  /** "plan"은 읽기 전용 계획 모드(cwd 필수, 읽기 도구 허용). 비우면 도구가 전부 거부된 글 전용 실행이며 빈 임시 폴더에서 돈다. */
-  mode?: "plan";
-  cwd?: string;
-  /** plan 모드에서 읽기를 막을 경로. 쓰기·명령·MCP·URL은 항상 거부한다. */
-  denyRead?: readonly string[];
   /** 주면 `--json-schema`로 강제하고 `structured_output`을 json으로 돌려준다. */
   jsonSchema?: Record<string, unknown>;
   timeoutMs: number;
@@ -264,11 +258,7 @@ function childEnv(profile: string | undefined): NodeJS.ProcessEnv {
   return env;
 }
 
-function settingsFor(options: AgyOptions): string {
-  return JSON.stringify(options.mode === "plan"
-    ? { toolPermission: "request-review", permissions: { deny: [...PLAN_DENY, ...(options.denyRead ?? []).map((path) => `read_file(${path})`)] } }
-    : { agentMode: "", toolPermission: "strict", permissions: { deny: TEXT_ONLY_DENY } });
-}
+const TEXT_SETTINGS = JSON.stringify({ agentMode: "", toolPermission: "strict", permissions: { deny: TEXT_ONLY_DENY } });
 
 /** 이 실행의 로그가 적은 로그인 계정들(소문자). 로그의 다른 내용은 읽어 내지 않는다. */
 async function signedInAccounts(logPath: string): Promise<string[]> {
@@ -377,7 +367,6 @@ async function execute(requested: AgyOptions, started: number, fail: Fail, hold:
   // The judge's time counts against the caller's deadline, which started when the caller asked.
   const options = { ...requested, prompt: masked.prompt, model: await agyEffortSlug(requested.model, requested.effortFrom ?? requested.prompt, requested.effort) };
   if (carriesIdentity(options.prompt)) return fail("refused", "the prompt carries an identity sentence Google rejects (omp or Claude Code); nothing was sent");
-  if (options.mode === "plan" && (!options.cwd || options.prompt.trimStart().startsWith("/"))) return fail("refused", "plan mode needs a cwd and a prompt that is not a slash command");
   const accounts = [...new Set((options.account ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
   if (accounts.length === 0) return fail("account", `no pinned agy account is configured (top-level ${AGY_ACCOUNT_KEY} in config.yml); nothing was sent`);
   let schema: string | undefined;
@@ -414,15 +403,13 @@ async function attemptAccount(options: AgyOptions, account: string, profile: str
   const logPath = join(scratch, "agy.log");
   const args = [
     "--input-format", "stream-json", "--output-format", "stream-json", "--model", options.model,
-    "--print-timeout", `${Math.max(1, Math.ceil(remaining / 1_000))}s`, "--settings", settingsFor(options), "--log-file", logPath,
-    // `--mode plan`은 slash 명령 확장이 켜져 있어야 동작한다. 글 전용 실행은 프롬프트를 적힌 그대로 보낸다.
-    ...(options.mode === "plan" ? ["--mode", "plan"] : ["--disable-slash-commands"]),
+    "--print-timeout", `${Math.max(1, Math.ceil(remaining / 1_000))}s`, "--settings", TEXT_SETTINGS, "--log-file", logPath,
+    "--disable-slash-commands",
     ...(schema === undefined ? [] : ["--json-schema", schema]),
   ];
   try {
-    const cwd = options.mode === "plan" ? options.cwd! : scratch;
     if (options.timing) options.timing.attempts++;
-    const spawned = spawnAgy(args, cwd, options.signal, remaining, profile);
+    const spawned = spawnAgy(args, scratch, options.signal, remaining, profile);
     hold(spawned.gone);
     // agy names the signed-in account in its run log at start-up and only then reads the prompt from stdin (observed on agy 1.5.25,
     // 2026-12-06). The prompt is written only after that line names the pinned account, so another account never receives it.

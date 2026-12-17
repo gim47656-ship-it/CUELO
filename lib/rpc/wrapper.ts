@@ -734,7 +734,10 @@ export class AgentSessionWrapper {
 
 
   private emit(event: AgentEvent): void {
-    for (const l of this.listeners) l(event);
+    // A failed SSE write can unsubscribe itself while this event is being dispatched.
+    for (const listener of this.listeners.slice()) {
+      try { listener(event); } catch (error) { console.error("[pi-web] event listener failed", error); }
+    }
   }
 
   private resetIdleTimer(): void {
@@ -995,7 +998,7 @@ export class AgentSessionWrapper {
                   ? { codexPersistent: true } : {}),
                 userInitiated: true,
               });
-          this.promptRunning = true;
+          if (!streamingBehavior) this.promptRunning = true;
         } finally {
           if (genuine) {
             this.pendingInputAdmissions -= 1;
@@ -1003,14 +1006,16 @@ export class AgentSessionWrapper {
           }
         }
         notifyRunningChange();
-        promptRun.then(() => {
-          this.promptRunning = false;
+        const finish = () => {
+          if (!streamingBehavior) this.promptRunning = false;
           this.resetIdleTimer();
+        };
+        promptRun.then(() => {
+          finish();
           if (!streamingBehavior) this.emit({ type: "prompt_done" });
           notifyRunningChange();
-        }).catch((error) => {
-          this.promptRunning = false;
-          this.resetIdleTimer();
+        }, (error) => {
+          finish();
           invalidateSessionListCache();
           this.emit({
             type: "prompt_error",

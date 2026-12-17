@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 // Xenova/paraphrase-multilingual-MiniLM-L12-v2, 2c4055b12046f11709e9df2c122e59ffbdc2f900.
 async function asset(dir: string, name: string, digest: string) {
@@ -71,11 +72,33 @@ const examples = {
 
 type Ort = typeof import('onnxruntime-node');
 
-// Resolve beside this file first, then the installed runtime. Never from the working directory:
-// an untrusted checkout must not supply executable native code to the router.
+/** The installed CUELO tree this module belongs to, or undefined outside one. */
+function appRoot(): string | undefined {
+  const configured = process.env.CUELO_APP_DIR?.trim();
+  if (configured) return configured;
+  for (let dir = import.meta.dir; ; dir = dirname(dir)) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
+      if (pkg.name === 'cuelo') return dir;
+    } catch {}
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+function runtimeRoots(): string[] {
+  const roots = [process.env.CUELO_DIR, appRoot(), '/data/cuelo/app', join(homedir(), 'cuelo-run')];
+  return [...new Set(roots.map((root) => root?.trim()).filter((root): root is string => !!root))];
+}
+
+// Search the configured and installed CUELO trees first, then beside this module. Never from an
+// arbitrary working directory: an untrusted checkout must not supply executable native code.
 async function runtime(): Promise<Ort> {
-  try { return await import('onnxruntime-node'); } catch {}
-  return require(Bun.resolveSync('onnxruntime-node', join(homedir(), 'cuelo-run')));
+  let lastError: unknown;
+  for (const root of runtimeRoots()) {
+    try { return require(Bun.resolveSync('onnxruntime-node', root)); } catch (error) { lastError = error; }
+  }
+  try { return await import('onnxruntime-node'); } catch (error) { lastError ??= error; }
+  throw lastError ?? new Error('onnxruntime-node not found');
 }
 
 async function load(dir: string) {

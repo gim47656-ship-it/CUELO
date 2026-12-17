@@ -417,7 +417,53 @@ describe("draft", () => {
     expect(existsSync(join(cwd, "summary.md"))).toBe(false);
   });
 
-  test("xlsx는 숫자·문자·불리언 셀과 고친 시트 이름을 담은 유효한 OOXML ZIP이다", async () => {
+  test("draft passes the instruction as effort input for an auto role and treats user cancellation as not an error", async () => {
+    const cwd = fixture();
+    const bodies: Record<string, unknown>[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      bodies.push(await request.json() as Record<string, unknown>);
+      const base = { id: "local-draft", object: "chat.completion.chunk", created: 0, model: "claude-sonnet-5-5" };
+      const chunks = [
+        { ...base, choices: [{ index: 0, delta: { role: "assistant", content: "# Fact\n\nVisible fact." }, finish_reason: null }] },
+        { ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { ...base, choices: [], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } },
+      ];
+      return new Response(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
+        { headers: { "content-type": "text/event-stream" } });
+    } });
+    try {
+      const model = { id: "claude-sonnet-5-5", name: "local", api: "openai-completions", provider: "anthropic",
+        baseUrl: `http://127.0.0.1:${server.port}/v1`, reasoning: true, input: ["text"],
+        compat: { thinkingFormat: "openai", supportsReasoningEffort: true, supportsReasoningParams: true }, thinking: { mode: "effort", efforts: ["low", "medium", "high"] },
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 };
+      const ctx = { cwd, sessionManager: { getSessionId: () => "draft-effort" },
+        models: { resolve: (selector: string) => selector === "@draft" ? model : undefined },
+        modelRegistry: { getApiKey: async () => "local", resolver: () => "local" } } as unknown as ExtensionContext;
+      const result = await withActiveSettings(Settings.isolated({ modelRoles: { draft: "anthropic/claude-sonnet-5-5:auto" } }), () =>
+        draftDocument({ instruction: "Write the visible fact.", output: "effort.md" }, ctx, signal));
+      expect(result).toMatchObject({ isError: false, savedPath: join(cwd, "effort.md") });
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]!.reasoning_effort).toBe("medium");
+
+      const controller = new AbortController();
+      const called: string[] = [];
+      const cancelled = await draftDocument({ instruction: "write", output: "cancelled.md" }, context(cwd), controller.signal,
+        async (_prompt, _ctx, _signal, marker) => {
+          called.push(typeof marker === "object" ? marker.route : marker);
+          controller.abort();
+          throw new Error("aborted by user");
+        });
+      expect(called).toEqual([PRIMARY_ROLE]);
+      expect(cancelled.isError).toBe(false);
+      expect(cancelled.text).toContain("model: none");
+      expect(cancelled.savedPath).toBeUndefined();
+      expect(existsSync(join(cwd, "cancelled.md"))).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+test("xlsx는 숫자·문자·불리언 셀과 고친 시트 이름을 담은 유효한 OOXML ZIP이다", async () => {
     const cwd = fixture();
     const workbook = { sheets: [
       { name: "구매/계획", header: true, rows: [["품목", "수량", "합격"], ["장갑 <L> & \"M\"", 200, true], ["비고", null, "없음"]] },

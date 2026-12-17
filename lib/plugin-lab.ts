@@ -7,7 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { appendFile, lstat, mkdir, readFile, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -346,12 +346,30 @@ export async function getLabPlugin(id: string, agentDir = getAgentDir()): Promis
   return (await activePlugin(id, agentDir))?.plugin;
 }
 
-/** One state write at a time in this process, so concurrent toggles cannot drop each other's change. */
+/** One state write at a time in this process, so concurrent updates cannot drop each other's change. */
 let stateWrites: Promise<unknown> = Promise.resolve();
+
+function serializeStateWrite<T>(write: () => Promise<T>): Promise<T> {
+  const next = stateWrites.then(write);
+  stateWrites = next.catch(() => undefined);
+  return next;
+}
+
+async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
 /** Turn a plugin on or off for new sessions and `/reload`. Returns the updated plugin, or `undefined` for an unknown id. */
 export async function setLabPluginEnabled(id: string, enabled: boolean, agentDir = getAgentDir()): Promise<LabPlugin | undefined> {
-  const write = stateWrites.then(async () => {
+  return serializeStateWrite(async () => {
     if (!isLabPluginId(id) || !(await activePlugin(id, agentDir))) return undefined;
     const state = await readLabState(agentDir);
     // Rewriting an unreadable file could silently discard a user choice.
@@ -365,15 +383,9 @@ export async function setLabPluginEnabled(id: string, enabled: boolean, agentDir
       disabled.add(id);
       explicitlyEnabled.delete(id);
     }
-    await mkdir(labStateRoot(agentDir), { recursive: true });
-    const file = statePath(agentDir);
-    const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify({ disabled: [...disabled].sort(), enabled: [...explicitlyEnabled].sort() }, null, 2)}\n`, "utf8");
-    await rename(temp, file);
+    await writeJsonAtomic(statePath(agentDir), { disabled: [...disabled].sort(), enabled: [...explicitlyEnabled].sort() });
     return (await activePlugin(id, agentDir))?.plugin;
   });
-  stateWrites = write.catch(() => undefined);
-  return write;
 }
 
 /**
@@ -423,23 +435,24 @@ export async function labExtensionEntries(agentDir = getAgentDir()): Promise<Lab
 export async function recordLabLoadResults(results: Record<string, string | null>, agentDir = getAgentDir()): Promise<void> {
   const ids = Object.keys(results).filter(isLabPluginId);
   if (ids.length === 0) return;
-  const current = await readLoadProblems(agentDir);
-  let changed = false;
-  for (const id of ids) {
-    const error = results[id];
-    if (error === null) {
-      if (id in current) {
-        delete current[id];
+  await serializeStateWrite(async () => {
+    const current = await readLoadProblems(agentDir);
+    let changed = false;
+    for (const id of ids) {
+      const error = results[id];
+      if (error === null) {
+        if (id in current) {
+          delete current[id];
+          changed = true;
+        }
+      } else if (current[id] !== error) {
+        current[id] = error.slice(0, 2000);
         changed = true;
       }
-    } else if (current[id] !== error) {
-      current[id] = error.slice(0, 2000);
-      changed = true;
     }
-  }
-  if (!changed) return;
-  await mkdir(labStateRoot(agentDir), { recursive: true });
-  await writeFile(loadProblemsPath(agentDir), `${JSON.stringify(current, null, 2)}\n`, "utf8");
+    if (!changed) return;
+    await writeJsonAtomic(loadProblemsPath(agentDir), current);
+  });
 }
 
 export async function recordLabEvent(id: string, event: LabEvent, agentDir = getAgentDir()): Promise<void> {

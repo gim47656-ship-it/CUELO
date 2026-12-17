@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, setupTestCommands, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -383,16 +383,17 @@ test("harness-extensions runs the CI policy and helper steps behind a public-mir
   const setup = join(root, "Tools/CUELO_Setup");
   // The policy and agent steps sit inside an existence guard on agent/config.yml and print the skip line otherwise.
   assert.match(body, /if \(existsSync\(join\(harness, "agent\/config\.yml"\)\)\) \{\s*await run\(\[process\.execPath, "patches\/validate-harness-policy\.mjs"\], harness, env, signal\);\s*await run\(\[process\.execPath, "patches\/build-agents\.mjs", "--check"\], harness, env, signal\);\s*\} else \{\s*console\.log\("skipped: private inputs absent \(public mirror\)/);
-  assert.match(body, /if \(existsSync\(join\(setupDir, helperTest\)\)\) await run\(\[process\.execPath, "--test", helperTest\], setupDir, env, signal\);\s*else console\.log\("skipped: private inputs absent \(public mirror\)/);
-  const helperFiles = [/const helperTest = "([^"]+)"/.exec(body)?.[1]];
-  assert.deepEqual(helperFiles, ["files/set-release-version.test.js"]);
+  assert.deepEqual(setupTestCommands(false), []);
+  const helperFiles = setupTestCommands(true).flat().filter(arg => arg.includes(".test.")).map(file => file.replace(/^\.\//, ""));
+  assert.deepEqual(helperFiles, ["files/set-release-version.test.js", "files/core-bump-pins.test.js",
+    "cloud/parity/parity.test.mjs", "cloud/root-action/root-action.test.mjs"]);
   // The public mirror lacks .publicignore. Where it is present, a file may be absent only if it is publicignored; where it is not, only
   // the files this guard names as private may be absent.
   const ignoreFile = join(root, ".publicignore");
   const ignored = existsSync(ignoreFile)
     ? new Set(spawnSync("git", ["ls-files", "-z", "-ci", "--exclude-from=.publicignore"], { cwd: root, encoding: "utf8" }).stdout.split("\0").filter(Boolean))
     : undefined;
-  const guarded = new Set(["Tools/OMP_Global_Config/agent/config.yml", "Tools/CUELO_Setup/files/set-release-version.test.js"]);
+  const guarded = new Set(["Tools/OMP_Global_Config/agent/config.yml", ...helperFiles.map(file => `Tools/CUELO_Setup/${file}`)]);
   const mayBeAbsent = (rel) => ignored ? ignored.has(rel) : guarded.has(rel);
   if (ignored) for (const rel of guarded) assert.ok(ignored.has(rel), `${rel} guarded but not publicignored`);
   const need = (dir, file) => {

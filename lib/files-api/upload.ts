@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import fs from "fs";
 import path from "path";
 import {
@@ -61,6 +62,44 @@ async function getUploadDirectory(segments: string[]): Promise<
 function parseUploadFileNames(value: unknown): string[] | null {
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return null;
   return value;
+}
+
+const UNSUPPORTED_LINK_CODES = new Set(["EOPNOTSUPP", "ENOTSUP", "ENOSYS", "EPERM", "EACCES", "EINVAL", "EXDEV", "EMLINK"]);
+
+function isUnsupportedLinkError(error: unknown): boolean {
+  return UNSUPPORTED_LINK_CODES.has((error as NodeJS.ErrnoException)?.code ?? "");
+}
+
+function writeExclusiveFile(destination: string, bytes: Buffer): void {
+  const fd = fs.openSync(destination, "wx");
+  let info: fs.Stats | undefined;
+  try {
+    info = fs.fstatSync(fd);
+    fs.writeFileSync(fd, bytes);
+    fs.closeSync(fd);
+  } catch (error) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The descriptor may already be closed after a failed write.
+    }
+    if (info) {
+      try {
+        const current = fs.lstatSync(destination);
+        if (current.isFile() && current.dev === info.dev && current.ino === info.ino) {
+          const partial = fs.readFileSync(destination);
+          // Only remove bytes that are our own incomplete prefix; leave a file
+          // another writer changed alone.
+          if (partial.length <= bytes.length && bytes.subarray(0, partial.length).equals(partial)) {
+            fs.unlinkSync(destination);
+          }
+        }
+      } catch {
+        // Keep any file whose ownership or contents are unclear.
+      }
+    }
+    throw error;
+  }
 }
 
 export async function handleFileUpload(
@@ -156,19 +195,52 @@ export async function handleFileUpload(
         continue;
       }
 
-      if (conflictSet.has(file.name)) {
+      const overwrite = conflictSet.has(file.name);
+      const temp = path.join(directory, `.cuelo-upload-${process.pid}-${randomUUID()}.tmp`);
+      if (overwrite) {
         try {
-          fs.unlinkSync(destination);
+          fs.writeFileSync(temp, bytes, { flag: "wx" });
+          fs.renameSync(temp, destination);
+          uploaded.push(file.name);
         } catch (error) {
+          try {
+            fs.unlinkSync(temp);
+          } catch {
+            // The temp file was never created or was already renamed.
+          }
           errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
-          continue;
         }
+        continue;
       }
 
       try {
-        fs.writeFileSync(destination, bytes, { flag: "wx" });
-        uploaded.push(file.name);
+        fs.writeFileSync(temp, bytes, { flag: "wx" });
+        try {
+          fs.linkSync(temp, destination);
+        } catch (linkError) {
+          if (!isUnsupportedLinkError(linkError)) throw linkError;
+          // No hard links on this filesystem: remove the temp file and write
+          // the destination exclusively, refusing concurrent writers.
+          fs.unlinkSync(temp);
+          writeExclusiveFile(destination, bytes);
+          uploaded.push(file.name);
+          continue;
+        }
+        try {
+          fs.unlinkSync(temp);
+          uploaded.push(file.name);
+        } catch (cleanupError) {
+          errors.push({
+            name: file.name,
+            error: `Uploaded file, but temporary file cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
+          });
+        }
       } catch (error) {
+        try {
+          fs.unlinkSync(temp);
+        } catch {
+          // The temp file was never created or was already committed.
+        }
         errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
       }
     }

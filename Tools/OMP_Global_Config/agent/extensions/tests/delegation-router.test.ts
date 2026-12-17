@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { fork } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +10,8 @@ const cleanEnv = () => {
   delete env.PI_CODING_AGENT_DIR;
   delete env.OMP_AGENT_DIR;
   delete env.OMP_DELEGATION_MODEL_DIR;
+  delete env.CUELO_DIR;
+  delete env.CUELO_APP_DIR;
   return env;
 };
 const run = (cwd: string, script: string, env: Record<string, string | undefined>, timeout = 8000) => {
@@ -76,6 +79,111 @@ test('busy, abstaining, over-long and timed-out classification inject nothing in
       first: 'owner', busy: ['owner', null], long: null, abstain: null, timeout: null,
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a cold turn abstains after 1.2s without killing warmup, and a later turn reuses the worker', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cuelo-router-cold-'));
+  try {
+    const cache = join(dir, 'cache');
+    mkdirSync(cache);
+    for (const file of ['model_quantized.onnx', 'tokenizer.json']) writeFileSync(join(cache, file), 'x');
+    copyFileSync(join(lib, 'delegation-router.ts'), join(dir, 'delegation-router.ts'));
+    writeFileSync(join(dir, 'delegation-model.ts'), `
+      const fs = require('node:fs');
+      fs.appendFileSync(process.argv[2] + '/starts', 'x');
+      process.on('disconnect', () => process.exit(0));
+      process.on('message', (text: string) => setTimeout(() => process.send!(text.startsWith('abstain') ? 'abstain' : 'owner'), 30));
+      setTimeout(() => process.send!('ready'), 1800);`);
+    const script = `import {delegationHint} from './delegation-router';
+      const route = async (text: string) => (await delegationHint(text))?.details.route ?? null;
+      const out: Record<string, unknown> = {};
+      const started = performance.now();
+      out.cold = await route('owner cold');
+      out.coldMs = performance.now() - started;
+      await Bun.sleep(900);
+      out.reused = await route('owner warm');
+      out.starts = require('node:fs').readFileSync(${JSON.stringify(join(cache, 'starts'))}, 'utf8').length;
+      console.log(JSON.stringify(out));`;
+    const out = JSON.parse(run(dir, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: cache }, 8000));
+    expect(out.cold).toBeNull();
+    expect(out.coldMs).toBeGreaterThanOrEqual(1100);
+    expect(out.coldMs).toBeLessThan(2500);
+    expect(out.reused).toBe('owner');
+    expect(out.starts).toBe(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const fakeOnnxRuntime = (marks: string, root: string, mark: string) => {
+  const pkg = join(root, 'node_modules', 'onnxruntime-node');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'onnxruntime-node', main: 'index.js' }));
+  writeFileSync(join(pkg, 'index.js'), `require('node:fs').appendFileSync(${JSON.stringify(marks)}, ${JSON.stringify(mark)} + '\\n');`);
+};
+
+const runModelChild = (modelFile: string, modelDir: string, cwd: string, env: Record<string, string | undefined>) => new Promise<void>((resolve, reject) => {
+  const proc = fork(modelFile, [modelDir], {
+    execPath: process.execPath, execArgv: ['--no-install'], cwd, env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  proc.once('error', reject);
+  proc.once('exit', () => resolve());
+});
+
+test('runtime resolution orders CUELO_DIR, app root, /data/cuelo/app and ~/cuelo-run, and ignores an untrusted cwd', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'cuelo-router-runtime-'));
+  try {
+    const dir = join(base, 'lib');
+    mkdirSync(dir);
+    const modelFile = join(dir, 'delegation-model.ts');
+    copyFileSync(join(lib, 'delegation-model.ts'), modelFile);
+    const modelDir = join(base, 'model');
+    mkdirSync(modelDir);
+    for (const file of ['model_quantized.onnx', 'tokenizer.json']) writeFileSync(join(modelDir, file), 'invalid');
+    const marks = join(base, 'marks');
+    const cueloDir = join(base, 'cuelo-dir');
+    fakeOnnxRuntime(marks, cueloDir, 'cuelo');
+    const appDir = join(base, 'app-dir');
+    fakeOnnxRuntime(marks, appDir, 'app');
+    fakeOnnxRuntime(marks, dir, 'beside');
+    const home = join(base, 'home');
+    fakeOnnxRuntime(marks, join(home, 'cuelo-run'), 'home');
+    const untrusted = join(base, 'untrusted');
+    mkdirSync(untrusted);
+    writeFileSync(join(untrusted, 'package.json'), JSON.stringify({ name: 'cuelo' }));
+    fakeOnnxRuntime(marks, untrusted, 'untrusted');
+    await runModelChild(modelFile, modelDir, untrusted, { ...cleanEnv(), CUELO_DIR: cueloDir, HOME: home });
+    expect(readFileSync(marks, 'utf8')).toBe('cuelo\n');
+    rmSync(marks);
+    await runModelChild(modelFile, modelDir, untrusted, { ...cleanEnv(), CUELO_APP_DIR: appDir, HOME: home });
+    expect(readFileSync(marks, 'utf8')).toBe('app\n');
+    rmSync(marks);
+    await runModelChild(modelFile, modelDir, untrusted, { ...cleanEnv(), HOME: home });
+    expect(readFileSync(marks, 'utf8')).toBe('home\n');
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('the CUELO app root is found from the module tree before installed fallbacks', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'cuelo-router-approot-'));
+  try {
+    const appRoot = join(base, 'app');
+    const dir = join(appRoot, 'Tools/OMP_Global_Config/agent/extensions/lib');
+    mkdirSync(dir, { recursive: true });
+    const modelFile = join(dir, 'delegation-model.ts');
+    copyFileSync(join(lib, 'delegation-model.ts'), modelFile);
+    writeFileSync(join(appRoot, 'package.json'), JSON.stringify({ name: 'cuelo' }));
+    const modelDir = join(base, 'model');
+    mkdirSync(modelDir);
+    for (const file of ['model_quantized.onnx', 'tokenizer.json']) writeFileSync(join(modelDir, file), 'invalid');
+    const marks = join(base, 'marks');
+    fakeOnnxRuntime(marks, appRoot, 'tree');
+    const home = join(base, 'home');
+    fakeOnnxRuntime(marks, join(home, 'cuelo-run'), 'home');
+    const other = join(base, 'other');
+    mkdirSync(other);
+    writeFileSync(join(other, 'package.json'), JSON.stringify({ name: 'cuelo' }));
+    fakeOnnxRuntime(marks, other, 'cwd');
+    await runModelChild(modelFile, modelDir, other, { ...cleanEnv(), HOME: home });
+    expect(readFileSync(marks, 'utf8')).toBe('tree\n');
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
 const realModel = join(homedir(), '.omp/cache/delegation-router/minilm-2c4055b');

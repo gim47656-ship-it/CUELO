@@ -74,12 +74,21 @@ export function toToolProgressEvent(event: AgentEvent): AgentEvent | null {
   } : null;
 }
 
-export function createMessageUpdateCoalescer(emit: EventListener): MessageUpdateCoalescer {
+export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: () => void): MessageUpdateCoalescer {
   let pendingUpdate: AgentEvent | null = null;
   // 도구마다 마지막 진행만 남긴다. 다른 이벤트(tool_execution_end 포함) 앞에서 먼저 내보내 순서를 지킨다.
   const pendingTools = new Map<string, AgentEvent>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+
+  const deliver = (event: AgentEvent) => {
+    if (closed) return;
+    try { emit(event); } catch (error) {
+      close();
+      onFailure?.();
+      console.error("[pi-web] event delivery failed", error);
+    }
+  };
 
   const flush = () => {
     if (timer) {
@@ -89,10 +98,10 @@ export function createMessageUpdateCoalescer(emit: EventListener): MessageUpdate
     if (closed) return;
     const event = pendingUpdate;
     pendingUpdate = null;
-    if (event) emit(event);
+    if (event) deliver(event);
     const tools = [...pendingTools.values()];
     pendingTools.clear();
-    for (const tool of tools) emit(tool);
+    for (const tool of tools) deliver(tool);
   };
 
   const push = (event: AgentEvent) => {
@@ -112,7 +121,7 @@ export function createMessageUpdateCoalescer(emit: EventListener): MessageUpdate
       return;
     }
     flush();
-    emit(event);
+    deliver(event);
   };
 
   const close = () => {

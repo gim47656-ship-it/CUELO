@@ -232,7 +232,6 @@ export function WorkspaceHeader({
   boundedSessionTitle,
   mainStatusSummary,
   sessionActivity,
-  geminiSelected,
   autoName: { autoNameStatus, handleAutoName, autoNameDisabledReason, autoNameLabel, autoNameHint },
   showChat,
   trust: { projectTrust, setProjectTrustError, setProjectTrustDialogOpen, setProjectTrustRefreshKey },
@@ -274,7 +273,6 @@ export function WorkspaceHeader({
   boundedSessionTitle: string;
   mainStatusSummary: string;
   sessionActivity: SessionActivity;
-  geminiSelected: boolean;
   autoName: ReturnType<typeof useAutoName>;
   showChat: boolean;
   trust: ReturnType<typeof useProjectTrust>;
@@ -343,12 +341,12 @@ export function WorkspaceHeader({
         </div>
         <strong className="workspace-session-title">{boundedSessionTitle}</strong>
       </div>
-      <span className="workspace-session-status" aria-live="polite">{geminiSelected ? "Gemini" : mainStatusSummary}</span>
+      <span className="workspace-session-status" aria-live="polite">{mainStatusSummary}</span>
       {/* Title generation reports through the menu label; keep one live region mounted. */}
       <span className="sr-only" role="status">
         {autoNameStatus.kind === "error" ? autoNameStatus.message : ""}
       </span>
-      {showChat && !geminiSelected && projectTrust?.requiresTrust && !projectTrust.trusted && (
+      {showChat && projectTrust?.requiresTrust && !projectTrust.trusted && (
         <ActionButton
           className="workspace-header-action"
           variant="ghost"
@@ -374,10 +372,10 @@ export function WorkspaceHeader({
           {!isCompactWorkspace && <span>{translate("trust.resourcesNotLoaded")}</span>}
         </ActionButton>
       )}
-      {showChat && selectedSessionId && !geminiSelected && (
+      {showChat && selectedSessionId && (
         <ComputerTakeoverControl sessionId={selectedSessionId} refreshKey={String(sessionBusy)} compact={isCompactWorkspace} />
       )}
-      {showChat && !geminiSelected && wideShell && inspectorPinned && (
+      {showChat && wideShell && inspectorPinned && (
         <div className="workspace-layout-presets" role="group" aria-label={translate("layout.presets")}>
           {LAYOUT_PRESETS.map((preset) => (
             <button
@@ -409,7 +407,7 @@ export function WorkspaceHeader({
           {!headerNarrow && <span className="workspace-wide-toggle-label">{translate("layout.wide")}</span>}
         </ActionButton>
       )}
-      {showChat && !geminiSelected && (
+      {showChat && (
         <ActionButton
           className="workspace-panel-toggle"
           variant="ghost"
@@ -461,14 +459,13 @@ export function WorkspaceHeader({
                 <Menu.Item onClick={() => setUnansweredOpen(true)}>
                   <Menu.ItemBody><Menu.ItemLabel>{translate("unanswered.title")}</Menu.ItemLabel></Menu.ItemBody>
                 </Menu.Item>
-                {showChat && !geminiSelected && (
+                {showChat && (
                   <Menu.Item onClick={toggleAuxiliaryPanel}>
                     <Menu.ItemBody>
                       <Menu.ItemLabel>{showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}</Menu.ItemLabel>
                     </Menu.ItemBody>
                   </Menu.Item>
                 )}
-                {!geminiSelected && <>
                 <Menu.Item onClick={openSessionStatsPanel}>
                   <Menu.ItemBody><Menu.ItemLabel>{translate("session.title")}</Menu.ItemLabel></Menu.ItemBody>
                 </Menu.Item>
@@ -500,7 +497,6 @@ export function WorkspaceHeader({
                 <Menu.Item onClick={() => toggleTopPanel("system")}>
                   <Menu.ItemBody><Menu.ItemLabel>{translate("system.label")}</Menu.ItemLabel></Menu.ItemBody>
                 </Menu.Item>
-                </>}
               </Menu.Group>
               <Menu.Group>
                 <Menu.GroupLabel>{locale === "ko" ? "환경" : "Environment"}</Menu.GroupLabel>

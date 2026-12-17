@@ -40,6 +40,7 @@ async function fixture(options: { checks?: unknown[]; remote?: Record<string, nu
   await mkdir(join(root, ".github", "workflows"), { recursive: true });
   Bun.spawnSync(["git", "init", "-q", "--bare", bare]);
   await writeFile(join(root, "src", "main.txt"), "base\n");
+  await writeFile(join(root, "eslint-suppressions.json"), "{}\n");
   await writeFile(join(root, "bin", "ci-local.mjs"), `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(marker)}, process.argv[2] + "\\n");\nappendFileSync(${JSON.stringify(`${marker}.cwd`)}, process.cwd() + "\\n");\n`);
   await writeFile(join(root, ".finalize-checks.json"), JSON.stringify({ version: 1, checks: options.checks ?? [check("suite-a"), check("suite-b", ["other/"])] }));
   await writeFile(join(root, ".finalize-remote.json"), policy(options.remote ?? { "suite-a": 2 }));
@@ -467,7 +468,7 @@ test("the workflow's own plan and verify steps accept only the exact candidate",
   // actions/checkout cannot fetch a custom ref at full depth, so the candidate is always fetched at depth 1.
   expect(checkout).toMatchObject({ ref: "${{ inputs.ref }}", "persist-credentials": false, "fetch-depth": 1,
     filter: "${{ matrix.filter }}", "sparse-checkout": "${{ matrix.sparse }}" });
-  // The token reaches only the core history fetch, which runs before the suite: the whole file names a credential
+  // The token reaches only the history/baseline fetch, which runs before the suite: the whole file names a credential
   // exactly once, and no workflow- or job-level env (inherited by every step) carries one.
   expect(source.match(/github\.token|secrets\.|GITHUB_TOKEN/g)).toEqual(["github.token"]);
   for (const env of [workflow.env, ...Object.values(workflow.jobs).map((job) => job.env)]) {
@@ -475,8 +476,8 @@ test("the workflow's own plan and verify steps accept only the exact candidate",
   }
   const steps = workflow.jobs.check.steps as { name?: string; if?: string; env?: Record<string, string> }[];
   const tokenSteps = steps.filter((item) => Object.values(item.env ?? {}).some((value) => String(value).includes("github.token")));
-  expect(tokenSteps.map((item) => [item.name, item.if])).toEqual([["Fetch full history for the core suite", "matrix.full"]]);
-  expect(steps.findIndex((item) => item.name === "Fetch full history for the core suite")).toBeLessThan(steps.findIndex((item) => item.name === "Run the check"));
+  expect(tokenSteps.map((item) => [item.name, item.if])).toEqual([["Fetch core history or app lint baseline", "matrix.full || matrix.suite == 'app'"]]);
+  expect(steps.indexOf(tokenSteps[0])).toBeLessThan(steps.findIndex((item) => item.name === "Run the check"));
   const f = await fixture();
   const commit = f.base;
   const tree = f.git("rev-parse", "HEAD^{tree}");
@@ -522,7 +523,16 @@ test("the workflow's own plan and verify steps accept only the exact candidate",
   inClone("fetch", "-q", "--depth=1", "origin", `refs/cuelo-candidates/${candidateCommit}/abc123`);
   inClone("checkout", "-q", "--detach", "FETCH_HEAD");
   expect(existsSync(join(clone, ".git", "shallow"))).toBe(true);
-  const history = Bun.spawnSync(["bash", "-c", step("check", "Fetch full history for the core suite").run!], { cwd: clone, env: { ...process.env, TOKEN: "dummy-token" } });
+  const fetchStep = step("check", "Fetch core history or app lint baseline").run!;
+  const githubEnv = join(f.scratch, "github-env");
+  const fetchFor = (suite: string) => Bun.spawnSync(["bash", "-c", fetchStep], {
+    cwd: clone, env: { ...process.env, TOKEN: "dummy-token", SUITE: suite, GITHUB_ENV: githubEnv },
+  });
+  const app = fetchFor("app");
+  expect(app.exitCode, app.stderr.toString()).toBe(0);
+  expect(await readFile(githubEnv, "utf8")).toBe(`ESLINT_BASE_SHA=${f.base}\n`);
+  expect(inClone("rev-parse", "HEAD")).toBe(candidateCommit);
+  const history = fetchFor("harness-core");
   expect(history.exitCode, history.stderr.toString()).toBe(0);
   expect(existsSync(join(clone, ".git", "shallow"))).toBe(false);
   expect(inClone("rev-list", "HEAD")).toBe(`${candidateCommit}\n${f.base}`);

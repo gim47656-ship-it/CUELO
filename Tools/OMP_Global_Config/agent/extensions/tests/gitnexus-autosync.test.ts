@@ -159,7 +159,25 @@ describe("gitnexus autosync 판정", () => {
     expect(readLog(r)).toContain("reclaim stale lock (pid 778)");
 
     fs.writeFileSync(r.lockPath, "{broken");
+    expect(await syncGitNexusIndex(r.root, deps(r).value)).toBe("locked");
+    fs.utimesSync(r.lockPath, 0, 0);
     expect(await syncGitNexusIndex(r.root, deps(r).value)).toBe("started");
+  });
+
+  test("an owner completing its lock between reads cannot be displaced", async () => {
+    const r = repo();
+    fs.writeFileSync(r.lockPath, "");
+    const now = Date.now();
+    const owner = JSON.stringify({ pid: 777, token: "new", startedAt: now });
+    const d = deps(r, { now: () => {
+      fs.writeFileSync(r.lockPath, owner);
+      // Even an old mtime cannot override a valid record seen on the second read.
+      fs.utimesSync(r.lockPath, 0, 0);
+      return now;
+    } });
+    expect(await syncGitNexusIndex(r.root, d.value)).toBe("locked");
+    expect(d.jobs).toHaveLength(0);
+    expect(fs.readFileSync(r.lockPath, "utf8")).toBe(owner);
   });
 
   test("실패는 세션으로 올라가지 않고 로그에만 남으며 잠금을 남기지 않는다", async () => {

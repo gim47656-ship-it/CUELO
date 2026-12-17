@@ -18,11 +18,13 @@ const assignment = /메이커|(?:서브|하위)\s*에이전트|에이전트\s*\d
 let child: ChildProcess | undefined;
 let ready = false, retryAt = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let turnTimer: ReturnType<typeof setTimeout> | undefined;
 let pending: ((route: Route | undefined) => void) | undefined;
 let onReady: (() => void) | undefined;
 
 function stop(failed = true) {
   clearTimeout(timer);
+  clearTimeout(turnTimer);
   const proc = child;
   child = undefined;
   ready = false;
@@ -47,6 +49,7 @@ export function warmDelegationRouter() {
     proc.on('message', value => {
       if (child !== proc) return;
       clearTimeout(timer);
+      clearTimeout(turnTimer);
       if (!ready && value === 'ready') {
         ready = true;
         if (onReady) {
@@ -74,15 +77,23 @@ export async function delegationHint(text: string) {
   if (!pending && text.length <= 2048) {
     route = await new Promise<Route | undefined>(resolve => {
       pending = resolve;
-      clearTimeout(timer);
       const send = () => {
+        clearTimeout(turnTimer);
         timer = setTimeout(() => stop(true), 150);
         try { child!.send(text); } catch { stop(); }
       };
-      if (ready) send();
-      else {
+      if (ready) {
+        clearTimeout(timer);
+        send();
+      } else {
         onReady = send;
-        timer = setTimeout(() => stop(true), 1200);
+        // A turn that arrives during warmup gives up without killing the worker, whose 10 s warmup may still finish.
+        turnTimer = setTimeout(() => {
+          if (pending !== resolve) return;
+          pending = undefined;
+          onReady = undefined;
+          resolve(undefined);
+        }, 1200);
       }
     });
   }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -85,6 +85,143 @@ test("cloud service hands off without GitHub release lookup or a cgroup child", 
   expect(result.state).toBe("started");
   expect(fs.existsSync(path.join(dir, "cloud-request"))).toBe(true);
   expect(readSelfUpdateJob(dir).job?.phase).toBe("handed-off");
+});
+
+const CLOUD_MODE = { mode: "cloud" as const, supported: true, reason: null };
+
+test("competing cloud starts share one request, even after the grace period while it is pending", async () => {
+  const dir = tempDir("cloud-race");
+  const options = { dir, mode: CLOUD_MODE, env: {} };
+  const results = await Promise.all([startSelfUpdate(options), startSelfUpdate(options)]);
+  expect(results.map(result => result.state).sort()).toEqual(["running", "started"]);
+  expect(fs.existsSync(path.join(dir, "update.lock"))).toBe(false);
+  const jobFile = path.join(dir, "job.json");
+  const { job } = readSelfUpdateJob(dir);
+  if (!job) throw Error("cloud job missing");
+  const old = { ...job, updatedAt: new Date(0).toISOString() };
+  fs.writeFileSync(jobFile, JSON.stringify(old));
+  expect(await startSelfUpdate(options)).toEqual({ state: "running", job: old });
+  expect(JSON.parse(fs.readFileSync(jobFile, "utf8"))).toEqual(old);
+});
+
+test("cloud handoff respects an existing lock and never truncates a pending request", async () => {
+  const dir = tempDir("cloud-held");
+  const options = { dir, mode: CLOUD_MODE, env: {} };
+  const lock = path.join(dir, "update.lock");
+  const request = path.join(dir, "cloud-request");
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+  expect((await startSelfUpdate(options)).state).toBe("error");
+  expect(fs.existsSync(request)).toBe(false);
+  expect(fs.existsSync(path.join(dir, "job.json"))).toBe(false);
+  expect(JSON.parse(fs.readFileSync(lock, "utf8")).pid).toBe(process.pid);
+  fs.unlinkSync(lock);
+  fs.writeFileSync(request, "pending");
+  expect((await startSelfUpdate(options)).state).toBe("error");
+  let spawned = 0;
+  const source = await startSelfUpdate({
+    dir, mode: SOURCE_MODE, env: {}, status: async () => release("0.10.95"),
+    spawnWorker: () => { spawned++; return process.pid; },
+  });
+  expect(source.state).toBe("error");
+  expect(spawned).toBe(0);
+  expect(fs.existsSync(path.join(dir, "job.json"))).toBe(false);
+  expect(fs.readFileSync(request, "utf8")).toBe("pending");
+  expect(fs.existsSync(lock)).toBe(false);
+});
+
+test("a blocked atomic cloud job publish releases the lock without triggering an update", async () => {
+  const dir = tempDir("cloud-blocked");
+  fs.mkdirSync(path.join(dir, "job.json"));
+  const result = await startSelfUpdate({ dir, mode: CLOUD_MODE, env: {} });
+  expect(result.state).toBe("error");
+  expect(fs.existsSync(path.join(dir, "update.lock"))).toBe(false);
+  expect(fs.existsSync(path.join(dir, "cloud-request"))).toBe(false);
+  expect(fs.readdirSync(dir).filter(file => file.endsWith(".tmp"))).toEqual([]);
+});
+
+test("cloud handoff during release lookup stops a competing worker start", async () => {
+  const dir = tempDir("cloud-lookup");
+  const pending = Promise.withResolvers<CueloUpdateResponse>();
+  let spawned = 0;
+  const source = startSelfUpdate({
+    dir, mode: SOURCE_MODE, env: {}, status: () => pending.promise,
+    spawnWorker: () => { spawned++; return process.pid; },
+  });
+  const cloud = await startSelfUpdate({ dir, mode: CLOUD_MODE, env: {} });
+  if (cloud.state !== "started") throw Error(`cloud handoff returned ${cloud.state}`);
+  pending.resolve(release("0.10.95"));
+  expect(await source).toEqual({ ...cloud, state: "running" });
+  expect(spawned).toBe(0);
+});
+
+test("a worker handing off during the pid check keeps its lock and WSL unit", async () => {
+  const dir = tempDir("late-handoff");
+  const lock = path.join(dir, "update.lock");
+  const job = path.join(dir, "job.json");
+  const fetching = { mode: "wsl", phase: "fetching", pid: 999_999_997 };
+  const handedOff = { ...fetching, phase: "handed-off", targetRef: "cuelo-update-test" };
+  let spawned = 0;
+  const kill = process.kill;
+  const probe = spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== fetching.pid || signal !== 0) return kill(pid, signal);
+    fs.writeFileSync(job, JSON.stringify(handedOff));
+    throw Object.assign(Error("worker exited"), { code: "ESRCH" });
+  });
+  try {
+    const result = await startSelfUpdate({
+      dir, env: {}, mode: { mode: "wsl", supported: true, reason: null },
+      status: async () => {
+        fs.writeFileSync(job, JSON.stringify(fetching));
+        fs.writeFileSync(lock, JSON.stringify({ pid: fetching.pid }));
+        return release("0.10.95");
+      },
+      spawnWorker: () => { spawned++; return process.pid; },
+      unitRunning: (unit) => unit === handedOff.targetRef,
+    });
+    expect(result).toMatchObject({ state: "running", job: handedOff });
+    expect(spawned).toBe(0);
+    expect(JSON.parse(fs.readFileSync(lock, "utf8")).pid).toBe(fetching.pid);
+    expect(JSON.parse(fs.readFileSync(job, "utf8"))).toEqual(handedOff);
+  } finally {
+    probe.mockRestore();
+  }
+});
+
+test("worker terminal transition before spawn returns survives atomic publication", async () => {
+  const dir = tempDir("fast-worker");
+  const jobFile = path.join(dir, "job.json");
+  const previous = touch(dir, "previous");
+  fs.linkSync(previous, jobFile);
+  const result = await startSelfUpdate({
+    dir, mode: SOURCE_MODE, env: {}, status: async () => release("0.10.95"),
+    spawnWorker: (plan) => {
+      // Without a supervisor the real source worker refuses before it can touch the checkout.
+      const child = spawnSync(process.execPath, [path.join(import.meta.dir, "..", "bin", "self-update.js"), plan], { cwd: dir });
+      if (child.status !== 0) throw Error(child.stderr.toString());
+      return child.pid;
+    },
+  });
+  expect(fs.readFileSync(previous, "utf8")).toBe("");
+  const { job, running } = readSelfUpdateJob(dir);
+  if (!job) throw Error("worker job missing");
+  expect(job.phase).toBe("failed");
+  expect(job.error).toContain("not started by");
+  expect(result).toEqual({ state: "started", job });
+  expect(running).toBe(false);
+  expect(fs.existsSync(path.join(dir, "update.lock"))).toBe(false);
+});
+
+test("a failed spawn atomically publishes failure before releasing its lock", async () => {
+  const dir = tempDir("no-worker");
+  const starting = path.join(dir, "starting");
+  const result = await startSelfUpdate({
+    dir, mode: SOURCE_MODE, env: {}, status: async () => release("0.10.95"),
+    spawnWorker: () => { fs.linkSync(path.join(dir, "job.json"), starting); throw Error("spawn refused"); },
+  });
+  expect(result).toEqual({ state: "error", error: "spawn refused" });
+  expect(JSON.parse(fs.readFileSync(starting, "utf8")).phase).toBe("starting");
+  expect(readSelfUpdateJob(dir).job?.phase).toBe("failed");
+  expect(fs.existsSync(path.join(dir, "update.lock"))).toBe(false);
 });
 describe("install mode detection", () => {
   test("a Linux ops service is recognised from the unit in the cgroup and its update script", () => {

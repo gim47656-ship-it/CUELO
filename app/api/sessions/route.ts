@@ -7,7 +7,6 @@ import {
 import { getRpcSessionInfos, getRunningRpcSessionIds } from "@/lib/rpc-manager";
 import { readArchivedIds } from "@/lib/session-archive";
 import { compressedJson } from "@/lib/compressed-json";
-import { agyList } from "@/lib/agy-sessions";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +17,7 @@ export async function GET(req: Request) {
     const showArchived = params.get("archived") === "1";
     const [persistedSessions, runtimeSessions] = await Promise.all([
       listAllSessions({ force }),
-      attachSessionProjectInfo([...getRpcSessionInfos(), ...agyList()]),
+      attachSessionProjectInfo(getRpcSessionInfos()),
     ]);
     const archived = readArchivedIds();
     const sessions = mergeSessionLists(persistedSessions, runtimeSessions)

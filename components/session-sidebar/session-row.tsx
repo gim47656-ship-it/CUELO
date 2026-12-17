@@ -2,11 +2,11 @@
 
 import { useEffect, useState, useCallback, useRef, type ReactNode } from "react";
 import type { SessionInfo } from "@/lib/types";
-import { isAgyId } from "@/lib/agy-chat";
 import { prioritySessionProjectName, prioritySessionTitle } from "@/lib/navigator-modes";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { useI18n } from "@/hooks/useI18n";
+import { deleteSession, setSessionArchived } from "./session-actions";
 import { SESSION_DRAG_TYPE, useSessionBeside } from "../workspace/session-beside";
 import { SessionRowMenu, type SessionRowMenuItem } from "../workspace/SessionRowMenu";
 import { WorkbenchIcon } from "../workspace/WorkbenchIcon";
@@ -397,6 +397,7 @@ export function SessionItem({
   const [renameValue, setRenameValue] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Select the whole name once the rename input is mounted (startRename's
@@ -416,7 +417,7 @@ export function SessionItem({
 
   const beginRename = useCallback(() => {
     // Transient sessions have no file yet, so renaming would fail.
-    if (session.transient || isAgyId(session.id)) return;
+    if (session.transient) return;
     setRenameValue(session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12));
     setRenaming(true);
   }, [session.name, session.transient, displayFirstMessage, session.id]);
@@ -450,27 +451,24 @@ export function SessionItem({
     if (session.transient) return;
     setConfirmDelete(false);
     setDeleting(true);
-    try {
-      await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-      onDeleted?.(session.id);
-    } catch {
+    const result = await deleteSession(session.id);
+    if (!result.ok) {
       setDeleting(false);
+      setActionError(result.error);
+      return;
     }
+    onDeleted?.(session.id);
   }, [session.id, session.transient, onDeleted]);
 
   const performArchive = useCallback(async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (session.transient) return;
-    try {
-      await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ archived: true }),
-      });
-      onArchived?.(session.id);
-    } catch {
-      // ignore
+    const result = await setSessionArchived(session.id, true);
+    if (!result.ok) {
+      setActionError(result.error);
+      return;
     }
+    onArchived?.(session.id);
   }, [session.id, session.transient, onArchived]);
 
   const handleDeleteClick = useCallback((e: React.MouseEvent) => {
@@ -522,7 +520,7 @@ export function SessionItem({
     if (canOfferBeside && beside) {
       rowMenuItems.push({ id: "beside", label: t("sidebar.openBeside"), disabledReason: beside.blockedReason, onSelect: () => beside.openBeside(session) });
     }
-    if (!isAgyId(session.id)) rowMenuItems.push({ id: "rename", label: t("sidebar.rename"), onSelect: beginRename });
+    rowMenuItems.push({ id: "rename", label: t("sidebar.rename"), onSelect: beginRename });
     if (onTogglePin) {
       rowMenuItems.push({ id: "pin", label: isPinned ? t("sidebar.unpin") : t("sidebar.pin"), onSelect: onTogglePin });
     }
@@ -600,6 +598,24 @@ export function SessionItem({
               {t("sidebar.cancel")}
             </button>
           </div>
+        </>
+      ) : actionError !== null ? (
+        /* ── Failed delete/archive: the row stays, the reason is shown until dismissed ── */
+        <>
+          <div role="alert" style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--danger)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {t("sidebar.actionFailed", { error: actionError })}
+          </div>
+          <button
+            onClick={(e) => { e.stopPropagation(); setActionError(null); }}
+            style={{
+              height: 30, padding: "0 11px", flexShrink: 0,
+              background: "var(--bg-hover)", border: 0,
+              borderRadius: "var(--radius-control)", color: "var(--text-muted)",
+              cursor: "pointer", fontSize: 12, fontWeight: 500, whiteSpace: "nowrap",
+            }}
+          >
+            {t("sidebar.dismiss")}
+          </button>
         </>
       ) : renaming ? (
         /* ── Rename: input fills the same row ── */
@@ -757,7 +773,6 @@ export function SessionItem({
               >
                 <PinIcon filled={isPinned} />
               </button>
-              {!isAgyId(session.id) && <>
               <button
                 className="navigator-session-action"
                 onClick={startRename}
@@ -844,7 +859,6 @@ export function SessionItem({
                   <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
                 </svg>
               </button>
-              </>}
             </div>
           )}
         </>

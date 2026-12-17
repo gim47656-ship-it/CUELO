@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { useI18n } from "@/hooks/useI18n";
+import { setSessionArchived } from "./session-actions";
 
 // The collapsible 보관함 section: archived sessions and their restore action.
 
@@ -21,6 +22,7 @@ export function ArchivedSessionsSection({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -39,16 +41,13 @@ export function ArchivedSessionsSection({
 
   const restore = useCallback(async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    try {
-      await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ archived: false }),
-      });
-      onRestored(id);
-    } catch {
-      // ignore
+    const result = await setSessionArchived(id, false);
+    if (!result.ok) {
+      setRestoreError(result.error);
+      return;
     }
+    setRestoreError(null);
+    onRestored(id);
   }, [onRestored]);
 
   if (sessions.length === 0 && !open) return null;
@@ -80,6 +79,11 @@ export function ArchivedSessionsSection({
           {sessions.length === 0 && (
             <div style={{ padding: "4px 12px 8px 20px", color: "var(--text-dim)", fontSize: 11 }}>
               {t("sidebar.noArchivedSessions")}
+            </div>
+          )}
+          {restoreError !== null && (
+            <div role="alert" style={{ padding: "4px 12px 8px 20px", color: "var(--danger)", fontSize: 11 }}>
+              {t("sidebar.actionFailed", { error: restoreError })}
             </div>
           )}
           {sessions.map((s) => {

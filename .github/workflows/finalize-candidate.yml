@@ -124,15 +124,24 @@ jobs:
 
       # The same branches, tags and depth ci.yml's core job gets from fetch-depth 0. The token
       # exists only in this step, before any candidate code runs.
-      - name: Fetch full history for the core suite
-        if: matrix.full
+      - name: Fetch core history or app lint baseline
+        if: matrix.full || matrix.suite == 'app'
         env:
           TOKEN: ${{ github.token }}
+          SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
           auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
-          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --unshallow --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+          if [[ "$SUITE" == app ]]; then
+            git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --depth=1 --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main'
+            base="$(git rev-parse refs/remotes/origin/main)"
+            # Materialize the blob before credentials disappear from the partial clone.
+            git -c http.extraheader="AUTHORIZATION: basic $auth" cat-file blob "$base:eslint-suppressions.json" >/dev/null
+            echo "ESLINT_BASE_SHA=$base" >> "$GITHUB_ENV"
+          else
+            git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --unshallow --prune origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+          fi
 
       - name: Verify the exact candidate
         env:

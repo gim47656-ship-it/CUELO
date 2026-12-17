@@ -202,7 +202,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 
 코드 교차검토의 필수 검토자는 작성 모델의 반대 계열을 사용합니다. 한 제공자에 로그인했다는 사실만으로 다른 계열의 검토 모델까지 사용할 수 있는 것은 아닙니다.
 
-이 표와 Maker 역할이 설치기의 `--role`이 다루는 하네스 칸입니다. 대체 모델 칸(`draftFallback`, `ocrFallback`, `interpreterFallback`, `promptSuggestFallback`, `crossReviewOpenAIFallback`, `crossReviewAnthropicFallback`)과 직접 켜는 기능 칸(`manualPlanner`, `slopJudge`, `promptSuggest`)은 설치기가 묻지 않지만, 모델 역할 화면에는 미설정 칸으로 보여 바로 고를 수 있습니다. 저장하기 전에는 `config.yml`에 아무것도 쓰지 않습니다. 직접 고를 때만 쓰는 Maker 후보(`implFable`, `implHaiku`)도 설치기에 넣지 않았습니다. 이런 칸은 비어 있어도 해당 기능이 꺼지거나 대체 없이 동작할 뿐입니다.
+이 표와 Maker 역할이 설치기의 `--role`이 다루는 하네스 칸입니다. 대체 모델 칸(`draftFallback`, `ocrFallback`, `interpreterFallback`, `promptSuggestFallback`, `crossReviewOpenAIFallback`, `crossReviewAnthropicFallback`)과 직접 켜는 기능 칸(`slopJudge`, `promptSuggest`)은 설치기가 묻지 않지만, 모델 역할 화면에는 미설정 칸으로 보여 바로 고를 수 있습니다. 저장하기 전에는 `config.yml`에 아무것도 쓰지 않습니다. 직접 고를 때만 쓰는 Maker 후보(`implFable`, `implHaiku`)도 설치기에 넣지 않았습니다. 이런 칸은 비어 있어도 해당 기능이 꺼지거나 대체 없이 동작할 뿐입니다.
 
 `draft`, `skim` 같은 역할에 `agy/<모델>`을 지정해 agy headless를 쓰려면 쓸 Google 계정 주소를 `config.yml` 최상위 `agyAccount` 키에 적습니다(`modelRoles` 안이 아닙니다). 이 키는 모델 역할이 아니라서 `--role`이나 모델 역할 화면에서 지정하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일에 둘 다 있으면 최상위 키가 앞섭니다.
 

@@ -271,6 +271,38 @@ test("first-turn memory searches the task without changing the prompt or a quote
   assert.deepEqual(queries, [...examples.map(() => task), ...other, ""]);
 });
 
+test("queued success and failure leave the main turn busy, even if a listener disconnects", async (t) => {
+  const turn = Promise.withResolvers<boolean>();
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionManager: { getEntries: () => [] },
+    prompt: (_message, opts) => {
+      if (opts?.streamingBehavior === "steer") return Promise.resolve(true);
+      if (opts?.streamingBehavior === "followUp") return Promise.reject(new Error("queue rejected"));
+      return turn.promise;
+    },
+  }), makeEventBus());
+  t.after(() => wrapper.destroy("queued-prompt-test"));
+  const events: string[] = [];
+  const detach = wrapper.onEvent(() => {
+    detach();
+    throw new Error("controller closed");
+  });
+  wrapper.onEvent(event => events.push(event.type));
+  await wrapper.send({ type: "prompt", message: "main" });
+  for (const streamingBehavior of ["steer", "followUp"]) {
+    await wrapper.send({ type: "prompt", message: "queued", streamingBehavior });
+    assert.equal((await getState(wrapper)).isPromptRunning, true);
+    assert.equal(wrapper.isRunning(), true);
+    assert.equal(wrapper.isSafelyIdle(), false);
+    for (const type of ["handoff", "bash"]) await assert.rejects(wrapper.send({ type }), /session is busy/);
+  }
+  assert.deepEqual(events, ["prompt_error"]);
+  turn.resolve(true);
+  await turn.promise;
+  assert.equal((await getState(wrapper)).isPromptRunning, false);
+  assert.deepEqual(events, ["prompt_error", "prompt_done"]);
+});
+
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {
   const prompts: { message: unknown; options: unknown }[] = [];
   const events: string[] = [];

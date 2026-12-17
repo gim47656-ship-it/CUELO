@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createBuildReservationStore } from "./build-reservations";
 import {
   buildConcurrencyBlockReason,
   MIN_BUILD_AVAILABLE_BYTES,
@@ -6,7 +10,8 @@ import {
   type BuildResourceReaders,
 } from "./build-concurrency";
 
-function fakeProc(options: { bytes?: number; argv?: string[][]; fail?: string; currentPid?: number } = {}) {
+function fakeProc(options: { bytes?: number; argv?: string[][]; fail?: string; code?: string; currentPid?: number } = {}) {
+  const denied = Object.assign(new Error("proc read failed"), { code: options.code ?? "EACCES" });
   const files = new Map<string, string>([
     ["/proc/meminfo", `MemTotal: 32000000 kB\nMemAvailable: ${(options.bytes ?? MIN_BUILD_AVAILABLE_BYTES) / 1024} kB\n`],
     ["/proc/stat", "cpu 1 2 3\nbtime 1700000000\n"],
@@ -28,13 +33,13 @@ function fakeProc(options: { bytes?: number; argv?: string[][]; fail?: string; c
     },
     readFile: (path) => {
       reads += 1;
-      if (path === options.fail) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      if (path === options.fail) throw denied;
       const value = files.get(path);
       if (value === undefined) throw Object.assign(new Error("exited"), { code: "ENOENT" });
       return value;
     },
     readLink: (path) => {
-      if (path === options.fail) throw new Error("cwd unreadable");
+      if (path === options.fail) throw denied;
       return "/work/other-maker";
     },
     log: (message) => logs.push(message),
@@ -160,10 +165,30 @@ describe("machine-wide production build guard", () => {
     expect(reason).toContain("pid=101");
   });
 
+  test("private PID metadata does not disable later builds, memory checks or reservations", () => {
+    for (const fail of ["/proc/100/cwd", "/proc/100/environ"]) for (const code of ["EPERM", "EACCES"]) {
+      const proc = fakeProc({ argv: [buildArgv, buildArgv], fail, code });
+      expect(buildConcurrencyBlockReason("next build", proc.readers)).toContain("pid=101");
+      expect(proc.logs).toEqual([]);
+      const low = fakeProc({ argv: [buildArgv], fail, code, bytes: 5 * 1024 ** 3 });
+      expect(buildConcurrencyBlockReason("next build", low.readers)).toContain("MemAvailable=5.00 GiB");
+      const dir = mkdtempSync(join(tmpdir(), "build-guard-"));
+      try {
+        const reservation = { cwd: dir, sessionId: "first", store: createBuildReservationStore(dir) };
+        const { readers } = fakeProc({ argv: [buildArgv], fail, code });
+        expect(buildConcurrencyBlockReason("next build", readers, reservation)).toBeUndefined();
+        expect(buildConcurrencyBlockReason("next build", readers, { ...reservation, sessionId: "second" })).toContain("session=first");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("proc listing, meminfo, cmdline or metadata failure logs and allows", () => {
     expect(buildConcurrencyBlockReason("next build", fakeProc({ argv: [buildArgv] }).readers)).toContain("pid=100");
     for (const fail of ["/proc", "/proc/meminfo", "/proc/100/cmdline", "/proc/100/cwd", "/proc/100/stat", "/proc/stat", "/proc/100/environ"]) {
-      const proc = fakeProc({ argv: [buildArgv], fail });
+      const code = fail.endsWith("/cwd") || fail.endsWith("/environ") ? "EIO" : "EACCES";
+      const proc = fakeProc({ argv: [buildArgv], fail, code });
       expect(buildConcurrencyBlockReason("next build", proc.readers), fail).toBeUndefined();
       expect(proc.logs).toHaveLength(1);
       expect(proc.logs[0]).toContain("/proc 조회 실패");
