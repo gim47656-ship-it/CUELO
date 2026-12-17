@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 const file = 'eslint-suppressions.json';
@@ -9,12 +9,19 @@ const bases = new Set(['HEAD']);
 if (process.env.GITHUB_EVENT_PATH) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   const base = event.pull_request?.base?.sha ?? event.before;
-  if (base && !/^0+$/.test(base)) bases.add(base);
+  if (base && !/^0+$/.test(base)) {
+    const check = spawnSync('git', ['cat-file', '-e', `${base}:${file}`], { encoding: 'utf8' });
+    if (check.error) throw check.error;
+    if (check.status === 0) bases.add(base);
+    else console.warn(`Unavailable event baseline ${base}:${file}; checking HEAD and the absolute cap only.`);
+  }
 } else if (git('branch', '-r', '--list', 'origin/main')) {
   bases.add(git('merge-base', 'origin/main', 'HEAD'));
 }
 for (const base of bases) {
   const previous = JSON.parse(git('show', `${base}:${file}`));
+  const previousTotal = Object.values(previous).flatMap(Object.values).reduce((sum, rule) => sum + rule.count, 0);
+  const cap = Math.min(56, previousTotal);
   let total = 0;
   for (const [path, rules] of Object.entries(current)) {
     if (!Object.hasOwn(previous, path)) throw new Error(`New suppression file: ${path}`);
@@ -26,5 +33,5 @@ for (const base of bases) {
       total += count;
     }
   }
-  if (total > 56) throw new Error(`ESLint suppressions: ${total} (limit 56)`);
+  if (total > cap) throw new Error(`ESLint suppressions: ${total} (limit ${cap})`);
 }

@@ -130,7 +130,14 @@ export async function readToolImage(source: ToolImageSource): Promise<ToolImageB
   const imagePath = source.path;
   if (!path.isAbsolute(imagePath) || !GENERATED_IMAGE_NAME.test(path.basename(imagePath))) return NOT_FOUND;
   if (!isExistingPathWithinRoots(imagePath, new Set([tmpdir()]))) return NOT_FOUND;
-  const file = await open(imagePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let file;
+  try {
+    file = await open(imagePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ELOOP") return NOT_FOUND;
+    throw error;
+  }
   let bytes: Buffer;
   try {
     const stat = await file.stat();

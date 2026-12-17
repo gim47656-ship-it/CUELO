@@ -367,3 +367,20 @@ test("deletion reparents children without changing the JSONL body when the heade
     assert.equal(content.slice(content.indexOf("\n")), body + '{"type":"message","text":"before"}\n{"type":"message","text":"after"}\n', suffix);
   }
 });
+
+test("deletion preserves non-UTF-8 child bytes after a multibyte title and session header", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "reparent-bytes-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const id = "delete-damaged-child";
+  const path = join(dir, `${id}.jsonl`);
+  const child = join(dir, "child.jsonl");
+  const parentSession = join(dir, "상위.jsonl");
+  const title = '{"type":"title","title":"대화"}\n';
+  const body = Buffer.from([10, 0xff, 0xc0, 10]);
+  await writeFile(path, JSON.stringify({ type: "session", id, parentSession }) + "\n");
+  await writeFile(child, Buffer.concat([Buffer.from(title + JSON.stringify({ type: "session", parentSession: path })), body]));
+  cacheSessionPath(id, path);
+  const response = await deleteSession(new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE", headers: { host: "localhost" } }), { params: Promise.resolve({ id }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await readFile(child), Buffer.concat([Buffer.from(title + JSON.stringify({ type: "session", parentSession })), body]));
+});

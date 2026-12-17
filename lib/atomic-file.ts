@@ -34,7 +34,7 @@ export function writePrivateFileAtomicSync(path: string, contents: string): void
   }
 }
 
-export async function writePrivateFileAtomic(path: string, contents: string, publish: (temp: string, path: string) => Promise<void> | void = rename): Promise<void> {
+export async function writePrivateFileAtomic(path: string, contents: string | Buffer, publish: (temp: string, path: string) => Promise<void> | void = rename): Promise<void> {
   const temp = join(dirname(path), `.${basename(path)}-${randomUUID()}.tmp`);
   const file = await open(temp, "wx", 0o600);
   try {

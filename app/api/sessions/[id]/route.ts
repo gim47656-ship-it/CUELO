@@ -142,22 +142,22 @@ export async function PATCH(
 // survive the rewrite, so retry from its new snapshot on a size conflict.
 async function reparentChild(path: string, target: string, parent: string | undefined, buffer: Buffer) {
   const file = await open(path, "r");
-  let prefix: string;
+  let prefix: Buffer;
   try {
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    prefix = buffer.toString("utf8", 0, bytesRead);
+    prefix = buffer.subarray(0, bytesRead);
   } finally {
     await file.close();
   }
-  const parse = (text: string) => {
+  const parse = (raw: Buffer) => {
     let start = 0;
-    let end = text.indexOf("\n");
+    let end = raw.indexOf(10);
     try {
-      let header = JSON.parse(text.slice(start, end < 0 ? undefined : end));
+      let header = JSON.parse(raw.toString("utf8", start, end < 0 ? raw.length : end));
       if (header?.type === "title" && end >= 0) {
         start = end + 1;
-        end = text.indexOf("\n", start);
-        header = JSON.parse(text.slice(start, end < 0 ? undefined : end));
+        end = raw.indexOf(10, start);
+        header = JSON.parse(raw.toString("utf8", start, end < 0 ? raw.length : end));
       }
       if (header?.type === "session" && typeof header.parentSession === "string" && sessionPathKey(header.parentSession) === target) {
         return { start, end, header };
@@ -166,13 +166,14 @@ async function reparentChild(path: string, target: string, parent: string | unde
   };
   if (!parse(prefix)) return;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const content = await readFile(path, "utf8");
-    const current = parse(content);
+    const raw = await readFile(path);
+    const current = parse(raw);
     if (!current) return;
     const { header, start, end } = current;
     header.parentSession = parent;
-    const updated = content.slice(0, start) + JSON.stringify(header) + (end < 0 ? "" : content.slice(end));
-    if (await publishSessionRewrite(path, updated, Buffer.byteLength(content))) return;
+    // Never round-trip the transcript through UTF-8 decoding: it may contain damaged bytes.
+    const updated = Buffer.concat([raw.subarray(0, start), Buffer.from(JSON.stringify(header)), raw.subarray(end < 0 ? raw.length : end)]);
+    if (await publishSessionRewrite(path, updated, raw.length)) return;
   }
   throw new Error("Child session changed repeatedly while reparenting");
 }

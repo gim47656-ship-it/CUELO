@@ -231,26 +231,39 @@ function maintenanceCounts(rows: readonly Row[], from: number, to: number) {
   for (const r of rows) {
     if (typeof r?.reviewId !== "string" || !r.reviewId || typeof r.ts !== "string") continue;
     const ts = Date.parse(r.ts);
-    if (!(ts >= from && ts <= to)) continue;
+    // The window selects first reviews, not the time their chains eventually pass.
+    if (!Number.isFinite(ts) || ts < from) continue;
     const root = rootOf(r.reviewId);
     if (r.type === "cross-review-resolve" && r.pass === true) {
       const previous = passes.get(root);
       if (!previous || ts >= Date.parse(String(previous.ts))) passes.set(root, r);
-    } else if (r.type === "cross-review" && r.round === 1 && !r.probeResults && !r.verifyFixes && r.passable !== false && !first.has(root)) {
+    } else if (ts <= to && r.type === "cross-review" && r.round === 1 && !r.probeResults && !r.verifyFixes && r.passable !== false && !first.has(root)) {
       first.set(root, r);
     }
   }
   let total = 0, addressedBeforePass = 0;
   for (const [root, review] of first) {
-    const findings = Array.isArray(review.findings) ? review.findings.filter(f => f?.severity === "minor" && f.basis === "defect" && !f.outsideChange) : [];
-    total += findings.length;
+    if (!Array.isArray(review.findings)) continue;
+    const prefix = typeof review.root === "string" ? review.root + "/" : null;
+    const pathOf = (file: unknown) => typeof file !== "string" ? null
+      : prefix && file.startsWith(prefix) ? file.slice(prefix.length) : file.replace(/^\.\//, "");
+    // A required fix on the same file makes the blob change ambiguous. Exclude
+    // those notes from both numerator and denominator, not just the former.
+    const blocked = new Set<string>();
+    for (const f of review.findings) {
+      if ((f?.severity === "blocker" || f?.severity === "major") && !f.outsideChange && !f.notBlocking) {
+        const path = pathOf(f.file);
+        if (path) blocked.add(path);
+      }
+    }
+    const findings = review.findings.filter(f => f?.severity === "minor" && f.basis === "defect" && !f.outsideChange && !f.duplicateOf);
+    const targets = findings.map(f => pathOf(f.file)).filter(path => !path || !blocked.has(path));
+    total += targets.length;
     const pass = passes.get(root);
-    if (!pass || !findings.length || Date.parse(String(pass.ts)) < Date.parse(String(review.ts))) continue;
+    if (!pass || !targets.length || Date.parse(String(pass.ts)) < Date.parse(String(review.ts))) continue;
     const before = fileBlobs(review), after = fileBlobs(pass);
-    for (const { file } of findings) {
-      if (typeof file !== "string") continue;
-      const path = file.startsWith(review.root + "/") ? file.slice(String(review.root).length + 1) : file.replace(/^\.\//, "");
-      if (before.has(path) && after.has(path) && before.get(path) !== after.get(path)) addressedBeforePass++;
+    for (const path of targets) {
+      if (path && before.has(path) && after.has(path) && before.get(path) !== after.get(path)) addressedBeforePass++;
     }
   }
   return { total, addressedBeforePass, tasteBlockingCount: null };
