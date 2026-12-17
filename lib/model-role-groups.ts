@@ -25,14 +25,14 @@ export function groupModelRoles(roles: readonly ModelRoleAssignment[], ko: boole
     group("Light", [], flash && (ko
       ? `단순 수정과 문서는 ${flash.role}의 모델을 low로 씁니다.`
       : `Simple edits and documentation use the ${flash.role} model at low effort.`)),
-    group("Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]),
+    group("Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSonnet", "makerHardUiOpus"]),
     group("Verifier", ["implFable"], shared && (ko
       ? `OpenAI 작업은 implFable로 검증합니다. Anthropic과 DeepSeek 작업은 implAstra 설정을 씁니다. (${shared})`
       : `implFable verifies OpenAI work. Anthropic and DeepSeek work uses implAstra (${shared}).`)),
     group("Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]),
     group("Writer", ["draft"]),
     group(ko ? "직접 선택하는 Maker" : "Manual Maker choices", [
-      "implSonnet", "implOpus", "implHaiku", "makerHardCodeSonnet",
+      "implSol", "implOpus", "implHaiku", "makerHardCodeOpus", "makerHardCodeSonnet",
     ], undefined, true),
     group(ko ? "비상 대체 모델" : "Emergency fallbacks", [...remaining.keys()].filter((id) => id.endsWith("Fallback")), undefined, true),
     group(ko ? "평가용 검토" : "Evaluation review", ["review"], undefined, true),

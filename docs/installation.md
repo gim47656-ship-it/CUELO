@@ -159,14 +159,14 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
-   | `implAstra` | Anthropic과 DeepSeek 작성물 독립 검증 | 지원되는 Astra 모델을 지정합니다. |
+   | `implAstra` | 모듈 연동, 고난도 구현, 재설계와 독립 검증 | medium, high, xhigh를 지원하는 Astra 모델을 지정합니다. |
    | `implDeepSeekFlash` | 단순 수정, 문서와 일반 구현 | low와 high를 지원하는 모델을 지정합니다. |
    | `implTerra` | 읽기 전용 조사 | low와 medium을 지원하는 모델을 지정합니다. |
    | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
-   | `implSonnet` | 직접 선택하는 일반 작업 | 지원되는 Sonnet 모델을 지정합니다. |
+   | `implSonnet` | 일반 UI 구현 | 지원되는 Sonnet 모델을 지정합니다. |
    | `implOpus` | 직접 선택하는 일반 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardUiOpus` | 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
-   | `makerHardCodeOpus` | 복잡한 구현과 재설계 | `provider/model[:effort]` 형식으로 지원되는 Opus 모델을 설정하고 선택 이유를 기록 |
+   | `makerHardCodeOpus` | 직접 선택하는 고난도 코드 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardCodeSonnet` | 직접 선택하는 고난도 UI 또는 코드 작업 | 지원되는 Sonnet 모델을 지정합니다. |
 
    일부만 쓰면 빠진 후보로는 발주가 거절되며, 후보가 하나도 없으면 발주할 수 없습니다. `default`는 이 자리를 대신 채우지 않습니다. 기존 프로필에는 위 YAML 기본값이 자동 주입되지 않습니다. 필요한 키만 기존 설정과 비교해 병합하세요. 자동 제공자 호출 옵션은 사용자 판단 없이 켜지 마세요.

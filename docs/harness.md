@@ -227,7 +227,7 @@ Codex에서는 첫 줄에 `+persistent`를 쓰고 다음 줄에 작업을 적어
 
 ## 발주와 검수 계약
 
-Main은 `TASK_GUARD`로 시작하는 브리프 전체와 직접 고른 후보 모델, `solutionSpace`를 `task` 한 번에 넘깁니다. `tasks[].model`에는 후보 역할, `provider/model` 또는 `HARD_CODE_SOL` 같은 프로필 ID를 지정합니다. 역할이나 모델은 첫 일치 프로필의 추론 범위를 따르고, 프로필 ID는 지정한 범위를 적용합니다. 하네스는 해석한 모델을 `:auto`로 보정하고 별도 `effort` 값은 제거합니다. 후보 밖 모델, 활성 소유권이나 예약과 겹치는 범위, 자동 대체 중의 중복 수동 발주는 거절합니다. 발주와 실제 시도는 원장에 남깁니다.
+Main은 `TASK_GUARD`로 시작하는 브리프 전체와 직접 고른 후보 모델, `solutionSpace`를 `task` 한 번에 넘깁니다. `tasks[].model`에는 후보 역할, `provider/model` 또는 `HARD_CODE_ASTRA` 같은 프로필 ID를 지정합니다. 역할이나 모델은 첫 일치 프로필의 추론 범위를 따르고, 프로필 ID는 지정한 범위를 적용합니다. 하네스는 프로필에 따라 강도를 고정하거나 `:auto`를 적용하고 별도 `effort` 값은 제거합니다. 후보 밖 모델, 활성 소유권이나 예약과 겹치는 범위, 자동 대체 중의 중복 수동 발주는 거절합니다. 발주와 실제 시도는 원장에 남깁니다.
 `WORK_CLASS`를 생략하면 같은 요청의 lock을 따르고, lock이 없는 첫 발주는 `feature`로 채웁니다. `PRIMARY_DELIVERABLE`도 lock이 없으면 `TASK_TITLE` 값(없으면 작업 이름)으로 채웁니다. `feat`처럼 정식 값의 유일한 앞부분은 정식 값으로 고치고, 어느 값인지 정할 수 없는 값만 오류로 알립니다.
 비동기 결과의 요약 문장이 구조화된 요약 필드와 같으면 Main은 그 필드에서 한 번만 읽습니다. 별도의 설명, 실패 사유, 검증 근거와 원문 링크는 유지합니다.
 Main은 직접 읽지 않았더라도 필수 Skill을 브리프에 적습니다. 선택 Skill은 직접 읽고 적용한 것 중 해당 조각에 필요한 것만 넘깁니다. 이름과 필요한 절, 적용한 판단만 적고 원문은 복사하지 않습니다. Maker는 착수 전에 필수 Skill을 직접 읽고 Main의 요약과 현재 코드가 어긋나면 필요한 절을 다시 확인합니다. 완료 보고에는 실제 적용한 판단과 근거를 남깁니다.
@@ -297,7 +297,7 @@ Main의 사전 검수 안내에는 요청·수용 조건 발췌를 싣지 않고
 
 사용자가 목적, 범위나 수용 조건을 바꾸면 Main은 기존 담당자가 이어갈지, 새로 맡길지 먼저 판단합니다.
 모델 선택표는 Main이 실제로 새 발주를 고를 때만 적용하며, 국소 수정은 현재 담당자와 모델을 유지합니다. 한정된 구현 실패를 다른 담당자에게 넘길 때는 실패 근거와 명시적인 인계가 필요합니다. 기존의 필수 교차 검토와 승인 절차는 그대로입니다.
-단순 수정과 문서는 DeepSeek Flash low, 독립 조사는 Terra low 또는 medium, 일반 구현은 DeepSeek Flash high, 복잡한 구현과 UI 및 재설계는 Opus high가 맡습니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
+단순 수정과 문서는 DeepSeek Flash low, 독립 조사는 Terra low 또는 medium, 일반 구현은 DeepSeek Flash high가 맡습니다. 모듈 연동, 고난도 구현, 구조 재설계는 각각 Astra medium, high, xhigh에 맡깁니다. 일반 UI는 Sonnet auto, 복잡한 UI는 Opus high를 씁니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
 Main이 실제 재작업을 지시할 때는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)의
 `REWORK task_id=... role=maker previous_revision=... next_revision=...`와
 `finding_id=... source=...`를 후속 메시지에 넣어야 합니다. 평문 지시만으로 새 attempt가 기록되지는 않습니다.

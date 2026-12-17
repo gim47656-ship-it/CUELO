@@ -1470,6 +1470,10 @@ if (policy !== null) {
       } else if (profile === "LIGHT_DEEPSEEK") {
         check(entry?.modelConfigPath === "modelRoles.implDeepSeekFlash" && entry?.workClass === "NORMAL" &&
           entry?.startEffort === "low" && entry?.maxEffort === "low", `${where}는 Flash low 고정이다.`);
+      } else if (["COUPLED_ASTRA", "HARD_CODE_ASTRA", "REDESIGN_ASTRA"].includes(profile)) {
+        const effort = profile === "COUPLED_ASTRA" ? "medium" : profile === "HARD_CODE_ASTRA" ? "high" : "xhigh";
+        check(entry?.modelConfigPath === "modelRoles.implAstra" && entry?.workClass === "HARD" &&
+          entry?.startEffort === effort && entry?.maxEffort === effort, `${where}는 Astra ${effort} 고정이다.`);
       } else if (["NORMAL_DEEPSEEK", "NORMAL_SOL", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
         check(entry?.startEffort === "high" && entry?.maxEffort === "high", `${where}는 high 고정이다.`);
       } else {

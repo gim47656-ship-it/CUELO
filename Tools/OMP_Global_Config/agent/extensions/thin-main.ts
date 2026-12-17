@@ -12,7 +12,7 @@ import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
-const PROFILES = "Profiles: simple edits and docs LIGHT_DEEPSEEK with exact paths; independent read-only research LIGHT_TERRA; routine implementation NORMAL_DEEPSEEK with explicit output and test paths; complex implementation and redesign HARD_CODE_OPUS; complex or visual UI HARD_UI_OPUS. On older profiles without the corresponding new slot use LIGHT_ASTRA for light work, NORMAL_SOL for research or omit the model for routine work. Verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors and DeepSeek authors. deep:true only for complex cross-source skim or demanding technical draft.";
+const PROFILES = "Profiles: simple edits/docs LIGHT_DEEPSEEK; read-only research LIGHT_TERRA; routine code NORMAL_DEEPSEEK; coupled implementation COUPLED_ASTRA; complex code HARD_CODE_ASTRA; architectural redesign REDESIGN_ASTRA; routine UI NORMAL_SONNET; complex or visual UI HARD_UI_OPUS. Give exact output and test paths. On legacy installs missing Flash or Terra use LIGHT_ASTRA for affected light work/research and omit the model for routine code without Flash. Verifier: NORMAL_FABLE for OpenAI authors, NORMAL_ASTRA for Anthropic authors and DeepSeek authors. deep:true only for complex cross-source skim or demanding technical draft.";
 const SWARM_BODY = `Parallelize only independent slices.
 ${PROFILES}
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.

@@ -569,6 +569,9 @@
       "defaultMakerModelConfigPath": "modelRoles.implDeepSeekFlash",
       "profiles": {
         "HARD_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
+        "COUPLED_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "medium", "maxEffort": "medium" },
+        "HARD_CODE_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
+        "REDESIGN_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "xhigh", "maxEffort": "xhigh" },
         "LIGHT_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
         "NORMAL_SONNET": { "modelConfigPath": "modelRoles.implSonnet", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_OPUS": { "modelConfigPath": "modelRoles.implOpus", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
@@ -598,10 +601,11 @@
         "explorer": "LIGHT_TERRA",
         "light": "LIGHT_DEEPSEEK",
         "medium": "NORMAL_DEEPSEEK",
-        "coupledImplementation": "HARD_CODE_OPUS",
+        "coupledImplementation": "COUPLED_ASTRA",
+        "routineUi": "NORMAL_SONNET",
         "interactionHeavyUi": "HARD_UI_OPUS",
-        "heavy": "HARD_CODE_OPUS",
-        "redesign": "HARD_CODE_OPUS",
+        "heavy": "HARD_CODE_ASTRA",
+        "redesign": "REDESIGN_ASTRA",
         "largeVisualUi": "HARD_UI_OPUS"
       },
       "verifier": {

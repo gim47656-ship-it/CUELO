@@ -57,8 +57,11 @@ description: Delegation, child review, Git handoff.
 | 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|
 | 복잡한 UI | 시각 설계, 복잡한 상태 전환과 상호작용 | `HARD_UI_OPUS` |
-| heavy·redesign | 구조 변경, 여러 경계를 넘는 구현, 원인 미상 버그 | `HARD_CODE_OPUS` |
-| medium | 일반 구현, 기존 패턴의 UI | `NORMAL_DEEPSEEK` |
+| 일반 UI | 기존 패턴을 따르는 화면 구현 | `NORMAL_SONNET` |
+| redesign | 계약이 충돌하는 초고난도 구조 재설계 | `REDESIGN_ASTRA` |
+| heavy | 복잡한 구현, 원인 미상 버그 | `HARD_CODE_ASTRA` |
+| coupledImplementation | 설계가 정해진 여러 모듈 연동 | `COUPLED_ASTRA` |
+| medium | 일반 구현 | `NORMAL_DEEPSEEK` |
 | explorer | 독립적인 읽기 전용 조사 | `LIGHT_TERRA` |
 | light | 단순 수정, 문서·기록 작성 | `LIGHT_DEEPSEEK` |
 
@@ -69,11 +72,12 @@ description: Delegation, child review, Git handoff.
 - `tasks[].model`에는 후보 역할(`@implAstra`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할과 모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. `LIGHT_ASTRA`와 `LIGHT_TERRA`는 발주 시 로컬 판정으로 `low` 또는 `medium`을 선택해 유지한다.
   `LIGHT_DEEPSEEK`은 같은 공식 Flash 역할을 low로 고정한다. 산출물 경로를 명시한다.
+  `COUPLED_ASTRA`, `HARD_CODE_ASTRA`, `REDESIGN_ASTRA`는 각각 medium, high, xhigh로 고정한다.
   `NORMAL_DEEPSEEK`, `NORMAL_SOL`, `HARD_CODE_OPUS`, `HARD_UI_OPUS`는 high로 고정한다. 나머지는 `:auto`로 보정하고 별도 `effort`를 제거한다. Maker의 첫 발주도 Mixdog 로컬 판정이
   모델이 지원하는 `low`~`xhigh`에서 고른다. 프로필의 시작값은 로컬 하한이 아니며 상한은 유지한다.
   가중치가 없으면 `medium`, 다른 사유로 판정을 못 하면 마지막 적용값이 있을 때 유지한다. 그 밖의
   에이전트 주입과 명시 강도는 건드리지 않는다. 강도 정본은 `routing.effortSelection`이다.
-  일반 구현 재작업도 auto다. `solutionSpace`에는 원인·설계 중 열려 있는 판단과 주어진 제약을 구분해 적고
+  `solutionSpace`에는 원인·설계 중 열려 있는 판단과 주어진 제약을 구분해 적고
   모델·등급·강도·형제 조정은 넣지 않는다.
 - 첫 모델 요청이 공급자 거절로 끝났고 도구 호출·파일 변경이 없으면 같은 child가
   `retry.fallbackChains`의 다음 모델로 한 번만 이어간다. 실행 중인 자동 대체와 중복되는 수동

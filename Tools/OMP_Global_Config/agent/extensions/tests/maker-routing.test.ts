@@ -6,6 +6,7 @@ import { loadExtensionFromFactory, loadExtensions } from "@oh-my-pi/pi-coding-ag
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { loadLegacyPiModule } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat";
+import policy from "../../rules/harness-policy.json";
 import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routing";
 
 const effortRange = Symbol.for("cuelo.makerEffort");
@@ -15,7 +16,7 @@ const registryModel = { thinking: { efforts: ["low", "medium", "high", "xhigh"] 
 
 function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }) {
   const routing = registerMakerRouting({
-    settings: async () => ({ getModelRoles: () => ({ implDeepSeekFlash: "deepseek/deepseek-v4-flash:high", implTerra: "openai-codex/test-terra:auto", implAstra: "openai-codex/test-astra:auto", implSonnet: `${sonnet}:high`, implSol: `${sol}:auto` }) }),
+    settings: async () => ({ getModelRoles: () => ({ implDeepSeekFlash: "deepseek/deepseek-v4-flash:high", implTerra: "openai-codex/test-terra:auto", implAstra: "openai-codex/test-astra:auto", implSonnet: `${sonnet}:high`, implSol: `${sol}:auto`, makerHardUiOpus: "anthropic/test-opus:high" }) }),
     owners: () => [],
   });
   const ctx = { sessionManager: { getSessionId: () => "dispatch-test" }, modelRegistry: registry } as never;
@@ -39,6 +40,20 @@ describe("task candidate and reservation admission", () => {
     const unsupported = harness({ find: () => ({ thinking: { efforts: ["high"] } }), refreshDiscoverableProviders: async () => {} });
     expect(await unsupported.beforeTask(item("Unsupported", "x.ts", "LIGHT_ASTRA"), "bad")).toMatchObject({ block: true });
     expect(await h.beforeTask(item("Invalid", "bad.ts", ""), "bad")).toMatchObject({ block: true });
+  });
+
+  test("code tiers pin Astra effort while routine and complex UI use separate roles", async () => {
+    const { tiers } = policy.routing.swarmDefault;
+    const profiles = [tiers.coupledImplementation, tiers.heavy, tiers.redesign, tiers.routineUi, tiers.interactionHeavyUi, tiers.largeVisualUi];
+    const tasks = profiles.map((profile, i) => item(`Maker${i}`, `${i}.ts`, profile));
+    const result = await harness().beforeTask({ tasks }, "tiers");
+    expect(result?.input?.tasks).toMatchObject([
+      { model: "openai-codex/test-astra:medium" }, { model: "openai-codex/test-astra:high" },
+      { model: "openai-codex/test-astra:xhigh" }, { model: `${sonnet}:auto` },
+      { model: "anthropic/test-opus:high" }, { model: "anthropic/test-opus:high" },
+    ]);
+    const limited = harness({ find: () => ({ thinking: { efforts: ["high"] } }), refreshDiscoverableProviders: async () => {} });
+    expect(await limited.beforeTask(item("Redesign", "main.ts", tiers.redesign), "limited")).toMatchObject({ block: true });
   });
 
   test("exact profile IDs preserve the selected effort range for slots sharing one model", async () => {

@@ -9,7 +9,7 @@ function role(id: string): ModelRoleAssignment {
 
 const roles = [
   ...["review", "implFable", "implHaiku", "draftFallback", "default", "draft", "crossReviewAnthropic",
-    "custom", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus", "crossReviewOpenAI", "skim", "makerHardCodeSonnet"].map(role),
+    "custom", "implDeepSeekFlash", "implTerra", "implSol", "implSonnet", "makerHardCodeOpus", "makerHardUiOpus", "crossReviewOpenAI", "skim", "makerHardCodeSonnet"].map(role),
   { ...role("implAstra"), selector: "local/own-model:high" },
   { ...role("private"), hidden: true },
 ];
@@ -17,13 +17,13 @@ const roles = [
 test("shared Light and Verifier settings point at one editable Maker assignment", () => {
   const groups = groupModelRoles(roles, false, "");
   assert.deepEqual(groups.filter((group) => !group.advanced).map(({ title, rows }) => [title, rows.map((r) => r.role)]), [
-    ["Main", ["default"]], ["Light", []], ["Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSol", "makerHardCodeOpus", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
+    ["Main", ["default"]], ["Light", []], ["Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSonnet", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
     ["Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]], ["Writer", ["draft"]],
   ]);
   assert.match(groups[1].note!, /implDeepSeekFlash/);
   assert.match(groups[3].note!, /local\/own-model/);
   assert.deepEqual(groups.filter((group) => group.advanced).map(({ rows }) => rows.map((r) => r.role)), [
-    ["implHaiku", "makerHardCodeSonnet"], ["draftFallback"], ["review"], ["custom", "skim"],
+    ["implSol", "implHaiku", "makerHardCodeOpus", "makerHardCodeSonnet"], ["draftFallback"], ["review"], ["custom", "skim"],
   ]);
 });
 

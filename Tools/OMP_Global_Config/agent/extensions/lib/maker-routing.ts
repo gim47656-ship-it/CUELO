@@ -21,6 +21,8 @@ interface RoutingPolicy {
     defaultMakerModelConfigPath: string;
     profiles: Record<string, { modelConfigPath: string } & (
       | { startEffort: MakerEffortRange["start"]; maxEffort: MakerEffortRange["max"] }
+      | { startEffort: "medium"; maxEffort: "medium" }
+      | { startEffort: "xhigh"; maxEffort: "xhigh" }
       | { startEffort: "high"; maxEffort: "high" }
       | { startEffort: "low"; maxEffort: "low" }
       | { startEffort: "low"; maxEffort: "medium" }
@@ -296,21 +298,20 @@ export function registerMakerRouting(deps: RoutingDeps) {
       if (!model?.thinking?.efforts?.length) {
         return { block: true, reason: `Maker 후보 '${clipped(selected.model)}'의 auto 추론 강도를 registry에서 확인할 수 없습니다.` };
       }
-      // The SDK persists only ordinary auto ranges. Pin light jobs at admission so a
-      // resumed Maker cannot silently regain the xhigh ceiling.
+      // Only ordinary auto ranges survive a resume. Pin all other efforts at admission.
       const profile = selected.profile;
       let effort = "auto";
-      if (profile.maxEffort === "high" || profile.maxEffort === "low") {
-        if (!model.thinking.efforts.includes(profile.maxEffort)) return { block: true, reason: `${selected.profileId} requires ${profile.maxEffort} effort.` };
-        effort = profile.maxEffort;
-      } else if (profile.maxEffort === "medium") {
+      if (profile.maxEffort === "xhigh" && profile.startEffort !== "xhigh") {
+        ranges.push([itemIndex, { start: profile.startEffort, max: profile.maxEffort }]);
+      } else if (profile.maxEffort === "medium" && profile.startEffort === "low") {
         const supported: readonly string[] = model.thinking.efforts;
         const verdict = await judgeLocalEffort(String(item.solutionSpace)).catch(() => undefined);
         effort = verdict === "low" || verdict === undefined ? profile.startEffort : profile.maxEffort;
         if (!supported.includes(effort)) effort = supported.includes("medium") ? "medium" : "low";
         if (!supported.includes(effort)) return { block: true, reason: "Light Maker requires low or medium effort." };
       } else {
-        ranges.push([itemIndex, { start: profile.startEffort, max: profile.maxEffort }]);
+        if (!model.thinking.efforts.includes(profile.maxEffort)) return { block: true, reason: `${selected.profileId} requires ${profile.maxEffort} effort.` };
+        effort = profile.maxEffort;
       }
       const canonicalModel = `${selected.model}:${effort}`;
       if (requested !== canonicalModel || item.effort !== undefined) {

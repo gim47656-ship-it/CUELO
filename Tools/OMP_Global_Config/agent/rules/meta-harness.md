@@ -11,6 +11,7 @@ globs: ["Tools/OMP_Global_Config/**"]
 - `agent/agents/maker.md`는 `agent/sop/` 조각에서 `patches/build-agents.mjs`가 생성한다.
 - 위임 정의는 `maker` 하나이며 `_writer.md`와 `_common.md`를 합친다.
 - `thinking-level`은 SOP에 쓰지 않는다. 생성 기본값은 추론 `auto`, 모델 `model:"@implDeepSeekFlash"`이다.
+  코드 연동, 고난도 구현, 구조 재설계는 각각 Astra medium, high, xhigh로 고정한다. 일반 UI는 Sonnet auto, 복잡한 UI는 Opus high다.
   발주 때 `LIGHT_ASTRA`와 `LIGHT_TERRA`는 `low` 또는 `medium`으로 고정한다. `LIGHT_DEEPSEEK`은 low, 일반 DeepSeek와 Sol, 고난도 Opus는 high다. 다른 프로필은 `:auto`가 child auto를 켜며 시작값은
   로컬 판정의 하한이 아니다. 첫 발주도 모델이 지원하는 `low`~`xhigh`와 프로필 상한 안에서 판정한다.
   모델·fallback은 `modelRoles`, 모델 분류·추론은 `routing.modelSelection`·`routing.effortSelection`이 정한다.
