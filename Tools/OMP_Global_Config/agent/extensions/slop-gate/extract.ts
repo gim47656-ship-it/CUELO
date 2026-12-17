@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 
@@ -98,8 +98,15 @@ async function officeText(abs: string): Promise<string> {
 async function scanLeads(name: string, content: string | Uint8Array, markup: boolean): Promise<ScanLead[]> {
   const dir = mkdtempSync(join(tmpdir(), "slop-scan-"));
   try {
-    writeFileSync(join(dir, markup ? name : "artifact.md"), content);
-    const result = await run([process.execPath, SCAN, dir, "--json", "--no-color"]);
+    writeFileSync(join(dir, markup || /\.(?:md|mdx|markdown)$/i.test(name) ? name : "artifact.md"), content);
+    const args = [process.execPath, SCAN, dir, "--json", "--no-color"];
+    if (markup) {
+      for (const file of ["rules.lines.mjs", "rules.defaults.mjs"]) {
+        const path = join(SKILLS_DIR, "kill-ai-slop", "scripts", file);
+        if (existsSync(path)) args.push(`--rules=${path}`);
+      }
+    }
+    const result = await run(args);
     if (result.code !== 0 && !result.stdout.trim()) return [];
     const parsed = JSON.parse(result.stdout) as { findings?: { id: string; name: string; fix: string; hits: { line: number; text: string }[] }[] };
     return (parsed.findings ?? []).flatMap((group) => group.hits.map((hit) => ({ id: group.id, name: group.name, fix: group.fix, line: hit.line, text: hit.text.slice(0, 160) }))).slice(0, MAX_LEADS);
@@ -124,5 +131,5 @@ export async function extractVisible(abs: string): Promise<Extracted> {
     const text = literalStrings(source).join("\n");
     return { text, kind: "copy", leads: await scanLeads(name, text, false) };
   }
-  return { text: source, kind: "prose", leads: ext === ".md" || ext === ".mdx" || ext === ".markdown" ? await scanLeads(name, raw, true) : await scanLeads(name, source, false) };
+  return { text: source, kind: "prose", leads: await scanLeads(name, source, false) };
 }

@@ -522,6 +522,18 @@ describe("resolve: 반박으로만 닫고, 심사한 바이트에서만 통과",
 });
 
 describe("추출", () => {
+  test("테두리와 기본 팔레트 단서는 HTML에서만 수집한다", async () => {
+    const cwd = scratch();
+    for (const ext of ["html", "md", "mdx", "markdown"]) {
+      const path = join(cwd, `sample.${ext}`);
+      writeFileSync(path, "<style>\n.tab.active { border-bottom: 2px solid red; color: #3b82f6; }\n</style>");
+      const { leads } = await extractVisible(path);
+      for (const prefix of ["ln-", "df-"]) {
+        expect(leads.some(lead => lead.id.startsWith(prefix))).toBe(ext === "html");
+      }
+    }
+  });
+
   test("html은 태그·script·style을 걷고 alt·placeholder는 더하며, 언어 팩은 문자열 값만 읽는다", () => {
     const text = htmlText("<html><style>a{color:red}</style><body><h1>제목</h1><p>본문 &amp; 설명</p><img alt=\"로고 그림\"><script>var x='코드'</script></body></html>");
     expect(text).toContain("제목");
