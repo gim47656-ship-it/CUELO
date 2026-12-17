@@ -28,7 +28,7 @@ description: Designing/restyling UI, design reviews.
     {
       "id": "web-ui",
       "when": "새 웹 UI·운영 목업 제작, 리디자인, 기존 웹 화면 분석처럼 시각·상호작용 판단이 있는 작업",
-      "skills": ["frontend-design", "frontend-project-fit", "kill-ai-slop"]
+      "skills": ["frontend-design", "frontend-project-fit", "stageshow", "kill-ai-slop"]
     },
     {
       "id": "ui-polish",
