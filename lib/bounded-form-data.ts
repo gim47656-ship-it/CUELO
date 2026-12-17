@@ -4,7 +4,7 @@ export class RequestBodyTooLargeError extends Error {
   }
 }
 
-function declaredContentLength(request: Request): number | null {
+export function declaredContentLength(request: Request): number | null {
   const value = request.headers.get("content-length");
   if (!value || !/^\d+$/.test(value)) return null;
   const length = Number(value);

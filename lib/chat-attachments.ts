@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { attachmentUploadLimitBytes, type AttachmentSettings } from "./attachment-settings";
 import type { AttachmentStore } from "./attachment-store";
 import { MultipartFormError, UploadTooLargeError, receiveMultipartUpload } from "./attachment-upload-stream";
+import { declaredContentLength } from "./bounded-form-data";
 import { getAudioMimeType, isAttachmentDraftId, type UploadedAttachment } from "./document-attachments";
 import { validateUploadFileNames } from "./file-upload";
 import { isValidSessionId } from "./session-file-references-core";
@@ -15,13 +16,6 @@ function errorResponse(status: number, code: string, error: string, extra: Recor
 
 function tooLarge(limitBytes: number): Response {
   return errorResponse(413, "file_too_large", `Attachments must be ${limitBytes / 1024 / 1024}MB or smaller`, { limitBytes });
-}
-
-function declaredContentLength(request: Request): number | null {
-  const value = request.headers.get("content-length");
-  if (!value || !/^\d+$/.test(value)) return null;
-  const length = Number(value);
-  return Number.isSafeInteger(length) ? length : null;
 }
 
 /**

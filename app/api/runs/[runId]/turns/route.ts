@@ -1,18 +1,14 @@
 import { NextResponse } from "next/server";
-import { RunXrayError, locateRunTranscripts, parseRunId } from "@/lib/run-xray";
-import { loadRunWindow, maskedErrorMessage, pageRunTurns, resolveRunRoleTranscript, runEntryText } from "@/lib/run-xray-turns";
+import { RunXrayError } from "@/lib/run-xray";
+import { pageRunTurns, runEntryText } from "@/lib/run-xray-turns";
 import { RUN_TURN_PAGE_DEFAULT } from "@/lib/run-xray-types";
 import { isApiRequestAllowed } from "@/lib/request-security";
+import { loadRoleTranscript, transcriptFailure } from "../transcript";
 
 export const dynamic = "force-dynamic";
 
 /** transcript 항목 id·도구 호출 id 모양. 다른 문자는 받지 않는다. */
 const ID_RE = /^[\w-]{1,128}$/;
-
-function failure(error: unknown): NextResponse {
-  const status = error instanceof RunXrayError ? error.status : 500;
-  return NextResponse.json({ error: maskedErrorMessage(error) }, { status });
-}
 
 function intParam(value: string | null, fallback: number): number {
   const parsed = value === null ? Number.NaN : Number.parseInt(value, 10);
@@ -29,16 +25,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
   try {
-    const { sessionId, entryId } = parseRunId((await params).runId);
-    const url = new URL(req.url);
-    const role = url.searchParams.get("role") || "main";
-    const location = locateRunTranscripts(sessionId, entryId);
-    const { file, window, roles } = resolveRunRoleTranscript(location, role);
-    const data = loadRunWindow(file, window);
+    const { runId, role, roles, data, searchParams } = loadRoleTranscript((await params).runId, req.url);
 
-    const entry = url.searchParams.get("entry");
+    const entry = searchParams.get("entry");
     if (entry !== null) {
-      const call = url.searchParams.get("call");
+      const call = searchParams.get("call");
       if (!ID_RE.test(entry) || (call !== null && !ID_RE.test(call))) {
         throw new RunXrayError("항목 id 형식이 올바르지 않습니다.", 400);
       }
@@ -49,12 +40,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
 
     return NextResponse.json(pageRunTurns(
       data.built,
-      { runId: location.detail.runId, role, roles },
-      intParam(url.searchParams.get("offset"), 0),
-      intParam(url.searchParams.get("limit"), RUN_TURN_PAGE_DEFAULT),
-      url.searchParams.get("injectedOnly") === "1",
+      { runId, role, roles },
+      intParam(searchParams.get("offset"), 0),
+      intParam(searchParams.get("limit"), RUN_TURN_PAGE_DEFAULT),
+      searchParams.get("injectedOnly") === "1",
     ));
   } catch (error) {
-    return failure(error);
+    return transcriptFailure(error);
   }
 }

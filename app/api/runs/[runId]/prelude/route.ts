@@ -1,15 +1,9 @@
 import { NextResponse } from "next/server";
 import type { SessionDumpToolInfo } from "@oh-my-pi/pi-coding-agent/session/session-dump-format";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { RunXrayError, locateRunTranscripts, parseRunId } from "@/lib/run-xray";
-import {
-  buildRunPrelude,
-  loadRunWindow,
-  maskedErrorMessage,
-  resolveRunRoleTranscript,
-  type LivePromptSource,
-} from "@/lib/run-xray-turns";
+import { buildRunPrelude, type LivePromptSource } from "@/lib/run-xray-turns";
 import { isApiRequestAllowed } from "@/lib/request-security";
+import { loadRoleTranscript, transcriptFailure } from "../transcript";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +27,8 @@ interface LiveAgentState {
 function livePromptSource(sessionId: string): LivePromptSource | null {
   const wrapper = getRpcSession(sessionId);
   if (!wrapper?.isAlive()) return null;
-  const state = (wrapper.inner as unknown as LiveAgentState).agent?.state;
+  const { agent } = wrapper.inner as unknown as LiveAgentState;
+  const state = agent?.state;
   if (!state) return null;
   const blocks = [state.systemPrompt ?? []].flat().filter((block) => typeof block === "string");
   const model = state.model;
@@ -44,13 +39,8 @@ function livePromptSource(sessionId: string): LivePromptSource | null {
       ? { provider: model.provider, id: model.id }
       : null,
     thinkingLevel: state.thinkingLevel ?? null,
-    inlineToolDescriptors: (wrapper.inner as unknown as LiveAgentState).agent?.pruneToolDescriptions === true,
+    inlineToolDescriptors: agent.pruneToolDescriptions === true,
   };
-}
-
-function failure(error: unknown): NextResponse {
-  const status = error instanceof RunXrayError ? error.status : 500;
-  return NextResponse.json({ error: maskedErrorMessage(error) }, { status });
 }
 
 /**
@@ -62,16 +52,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
   try {
-    const { sessionId, entryId } = parseRunId((await params).runId);
-    const url = new URL(req.url);
-    const role = url.searchParams.get("role") || "main";
-    const location = locateRunTranscripts(sessionId, entryId);
-    const { file, window } = resolveRunRoleTranscript(location, role);
-    const data = loadRunWindow(file, window);
+    const { sessionId, runId, role, data, searchParams } = loadRoleTranscript((await params).runId, req.url);
     const live = role === "main" ? livePromptSource(sessionId) : null;
-    const render = url.searchParams.get("rebuild") === "1";
-    return NextResponse.json(buildRunPrelude(data, { runId: location.detail.runId, role }, live, render));
+    const render = searchParams.get("rebuild") === "1";
+    return NextResponse.json(buildRunPrelude(data, { runId, role }, live, render));
   } catch (error) {
-    return failure(error);
+    return transcriptFailure(error);
   }
 }
