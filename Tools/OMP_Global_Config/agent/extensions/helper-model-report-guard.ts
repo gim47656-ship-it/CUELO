@@ -11,7 +11,8 @@ import { readFileSync } from "node:fs";
  * 턴을 끝내는 Main 답(도구 호출 없는 assistant 메시지)이 역할 말(교차 검토·문구 점검·Maker)을 담으면, 이 세션에서 그 역할을
  * 실제로 맡아 답한 모델을 원장(routing-ledger.jsonl)과 세션 도구 결과에서 모아 본문과 대 본다. 제공사 계열만 적었거나("GPT 쪽"),
  * 역할에 맞는 실제 모델 이름이 하나도 없거나, 그 역할에서 답하지 않은 모델 이름을 적었으면 사용자 입력 하나에 한 번 일깨운다.
- * 알림은 차단이 아니다: 답은 이미 화면에 나갔으므로 틀린 이름이 있었으면 짧게 정정하게 한다.
+ * 알림은 차단이 아니다: 답은 이미 화면에 나갔으므로 기록된 실제 명단을 사용자 화면에만 표시한다. 모델 턴과 문맥 토큰은 쓰지 않는다
+ * (2026-12-14 실측 추가 턴 비율 30/8,359가 종료 기준 0.3%를 넘어 2026-12-17 표시 전용으로 바꿨다).
  */
 
 export const REMINDER_TYPE = "helper-model-report-guard";
@@ -31,7 +32,7 @@ const ROLE_CUE: Readonly<Record<Role, RegExp>> = {
 const FAMILY_ONLY = /(?:GPT|OpenAI|오픈\s?AI|지피티|Anthropic|앤트로픽|Claude|클로드|DeepSeek|딥시크)\s?(?:쪽|계열|측)/gi;
 
 // 모델 id 조각 중 이름이 아닌 것(계열·크기·버전 꼬리). 남는 조각이 모델의 이름이다(gpt-6-astra → astra).
-const GENERIC_TOKENS: Readonly<Record<string, true>> = { gpt: true, claude: true, flash: true, pro: true, mini: true, ai: true, preview: true, latest: true, exp: true, instruct: true, chat: true };
+const GENERIC_TOKENS: Readonly<Record<string, true>> = { gpt: true, claude: true, flash: true, pro: true, mini: true, ai: true, preview: true, latest: true, exp: true, instruct: true, chat: true, low: true, medium: true, high: true, xhigh: true, max: true };
 // 사용자가 부르는 한글 이름과 캐릭터 별칭. 없으면 라틴 이름만 본다.
 const KOREAN_NAMES: Readonly<Record<string, readonly string[]>> = {
   astra: ["아스트라", "유키"],
@@ -44,11 +45,14 @@ const KOREAN_NAMES: Readonly<Record<string, readonly string[]>> = {
   fable: ["페이블"],
   deepseek: ["딥시크", "이사나"],
   glm: ["미츠"],
+  neon: ["네온"],
+  gemini: ["제미나이"],
 };
 
 /** 모델 id에서 본문에 나올 수 있는 이름들(라틴 이름과 한글 이름). */
 export function namesOf(modelId: string): string[] {
-  const tail = modelId.split("/").pop() ?? modelId;
+  // Drop a selector effort suffix (`astra:high`, `neon:medium`) so the name itself survives tokenizing.
+  const tail = (modelId.split("/").pop() ?? modelId).replace(/:[a-z]+$/i, "");
   const tokens = tail.toLowerCase().split(/[-_]/).filter((token) => /^[a-z]+$/.test(token));
   const named = tokens.filter((token) => !GENERIC_TOKENS[token]);
   const primary = named.length > 0 ? named : tokens.slice(0, 1);
@@ -277,8 +281,8 @@ export function reminderText(found: readonly Finding[], helpers: HelperModels): 
     .filter((role) => helpers[role].size > 0)
     .map((role) => `- ${ROLE_LABEL[role]}: ${rosterLine(helpers[role])}`)
     .join("\n");
-  return `직전 보고의 도움 모델 명단이 기록과 다르다: ${problems.join("; ")}. 원장과 도구 결과에 남은, 이 세션에서 실제로 답한 모델은 다음과 같다(보조 검토자는 제때 답한 경우만):\n${roster}\n`
-    + "보고한 역할에 해당하는 모델을 이 이름으로 바로잡아 한두 문장으로 정정한다. 이 세션 밖(다른 세션, 이전 작업)의 검토나 Maker를 말한 것이라 이 명단과 다른 게 맞다면 아무 문장도 덧붙이지 말고 끝낸다. 어느 경우든 이 알림을 사용자에게 언급하지 않는다.";
+  return `도움 모델 명단 확인: 직전 보고가 기록과 다르다(${problems.join("; ")}). 원장과 도구 결과에 남은, 이 세션에서 실제로 답한 모델은 다음과 같다(보조 검토자는 제때 답한 경우만):\n${roster}\n`
+    + "보고가 이 세션 밖(다른 세션, 이전 작업)의 검토나 Maker를 말한 것이면 이 명단과 달라도 맞다.";
 }
 
 export interface HelperModelReportGuardDeps {
@@ -313,9 +317,10 @@ export function createHelperModelReportGuard(deps: HelperModelReportGuardDeps = 
       const found = findings(text, helpers);
       if (found.length === 0) return;
       reminded = true;
+      // Display only: the user sees the recorded roster, and no model turn or context tokens are spent on it.
       pi.sendMessage(
-        { customType: REMINDER_TYPE, content: reminderText(found, helpers), display: false, attribution: "agent" },
-        { deliverAs: "nextTurn", triggerTurn: true },
+        { customType: REMINDER_TYPE, content: reminderText(found, helpers), display: true, excludeFromContext: true, attribution: "agent" },
+        { triggerTurn: false },
       );
     });
   };

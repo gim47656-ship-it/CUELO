@@ -68,22 +68,57 @@ test("typed route enforces trusted JSON before any provider invocation", async (
   expect((await POST(request({ ...input, source: "zh" }))).status).toBe(400);
 });
 
-test("interpreter needs image input and medium for scans; unavailable routes retain subscription controls", async () => {
+test("interpreter follows modelRoles.interpreter and scans follow modelRoles.vision, keeping the Codex subscription boundary", async () => {
   const saved = globalThis.__ompRuntimePromise;
-  const astra = { id: "gpt-6.3-astra", input: ["text"], reasoning: true, thinking: { efforts: ["low"] } };
-  globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
-    find: (provider: string, id: string) => id === astra.id ? astra : { provider, id },
-    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
-  } } as never);
+  const models: Record<string, { provider: string; id: string; input: string[]; reasoning: boolean; thinking?: { efforts: string[]; requiresEffort?: boolean } }> = {
+    "gpt-6.1-terra": { provider: "openai-codex", id: "gpt-6.1-terra", input: ["text"], reasoning: true, thinking: { efforts: ["low", "medium"] } },
+    "gpt-6.3-astra": { provider: "openai-codex", id: "gpt-6.3-astra", input: ["text", "image"], reasoning: true, thinking: { efforts: ["low", "medium"] } },
+    "gpt-6.2-sol": { provider: "openai-codex", id: "gpt-6.2-sol", input: ["text", "image"], reasoning: true, thinking: { efforts: ["high"] } },
+    "gpt-6-luna": { provider: "openai-codex", id: "gpt-6-luna", input: ["text"], reasoning: true, thinking: { efforts: ["low"] } },
+  };
+  let roles: Record<string, string> | undefined = { interpreter: "openai-codex/gpt-6.1-terra:low", vision: "openai-codex/gpt-6.3-astra:medium" };
+  globalThis.__ompRuntimePromise = Promise.resolve({
+    settings: { getModelRole: (role: string) => roles?.[role] },
+    modelRegistry: {
+      find: (provider: string, id: string) => provider === "openai-codex" ? models[id] : undefined,
+      getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "unit-test" }),
+    },
+  } as never);
   try {
-    expect((await interpreterModel("assist")).options).toMatchObject({ reasoning: "low" });
-    expect((await interpreterModel("scan")).model.id).toBe("gpt-6.2-sol");
-    astra.input.push("image");
-    expect((await interpreterModel("scan")).model.id).toBe("gpt-6.2-sol");
-    astra.thinking.efforts = ["medium"];
-    expect((await interpreterModel("scan")).options).toMatchObject({ reasoning: "medium" });
+    for (const task of ["voice", "text", "assist"] as const) {
+      expect(await interpreterModel(task)).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { reasoning: "low" } });
+    }
+    expect(await interpreterModel("scan")).toMatchObject({ model: { id: "gpt-6.3-astra" }, options: { reasoning: "medium" } });
+    // An unset profile uses the harness defaults.
+    roles = undefined;
+    expect(await interpreterModel("text")).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { reasoning: "low" } });
+    expect(await interpreterModel("scan")).toMatchObject({ model: { id: "gpt-6.3-astra" }, options: { reasoning: "medium" } });
+    // Non-Codex or image-less settings fall back to the fixed Codex light and scan models.
+    roles = { interpreter: "anthropic/claude-haiku-5-5", vision: "openai-codex/gpt-6.1-terra:medium" };
     expect(await interpreterModel("voice")).toMatchObject({ model: { id: "gpt-6.1-terra" }, options: { forceReasoningOff: true } });
     expect(await interpreterModel("assist")).toMatchObject({ model: { id: "gpt-6-luna" }, options: { disableReasoning: true } });
+    expect(await interpreterModel("text")).toMatchObject({ model: { id: "gpt-6.2-sol" }, options: { disableReasoning: true } });
+    expect(await interpreterModel("scan")).toMatchObject({ model: { id: "gpt-6.2-sol" }, options: { disableReasoning: true } });
+    roles = { interpreter: "agy/gemini-4-neon-low", vision: "openai-codex/gpt-6.3-astra:xhigh" };
+    expect((await interpreterModel("text")).model.id).toBe("gpt-6.2-sol");
+    // A depth the configured model does not offer is not silently changed.
+    expect((await interpreterModel("scan")).model.id).toBe("gpt-6.2-sol");
+    // A non-reasoning model with an explicit depth falls back; without a depth it runs as configured.
+    models["gpt-6-luna"].reasoning = false;
+    roles = { interpreter: "openai-codex/gpt-6-luna:medium" };
+    expect((await interpreterModel("text")).model.id).toBe("gpt-6.2-sol");
+    roles = { interpreter: "openai-codex/gpt-6-luna" };
+    expect(await interpreterModel("text")).toMatchObject({ model: { id: "gpt-6-luna" }, options: { disableReasoning: true } });
+    roles = { interpreter: "anthropic/claude-haiku-5-5", vision: "openai-codex/gpt-6.2-sol:medium" };
+    const sol = models["gpt-6.2-sol"];
+    sol.thinking = { requiresEffort: true, efforts: ["high"] };
+    sol.input = ["text"];
+    const fallback = await interpreterModel("text");
+    expect(fallback.options).toMatchObject({ reasoning: "high" });
+    expect(fallback.options).not.toHaveProperty("disableReasoning");
+    await expect(interpreterModel("scan")).rejects.toThrow("unavailable for this input");
+    sol.thinking.efforts = [];
+    await expect(interpreterModel("text")).rejects.toThrow("reasoning effort unavailable");
   } finally { globalThis.__ompRuntimePromise = saved; }
 });
 
@@ -98,7 +133,7 @@ test("missing subscription credentials return auth failure without paid fallback
     const response = await POST(request(input));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: "live-auth" });
-    expect(selected).toEqual(["openai-codex", "gpt-6.3-astra"]);
+    expect(selected).toEqual(["openai-codex", "gpt-6.1-terra"]);
   } finally { globalThis.__ompRuntimePromise = saved; }
 });
 
@@ -176,7 +211,7 @@ test("the translation is announced as soon as the Hangul reading starts, before 
   });
 });
 
-test("voice direction is explicit, uses Astra and rejects arbitrary model controls", async () => {
+test("voice direction is explicit, uses the interpreter role and rejects arbitrary model controls", async () => {
   const voice = { ...input, mode: "voice", source: "vi", text: "Cái 김치찌개 này không cay." };
   expect(parseInterpreterTextRequest(voice).target.code).toBe("ko");
   expect(() => parseInterpreterTextRequest({ ...voice, mode: "other" })).toThrow();
@@ -188,7 +223,7 @@ test("voice direction is explicit, uses Astra and rejects arbitrary model contro
   } } as never);
   try {
     expect((await POST(request(voice))).status).toBe(401);
-    expect(selected).toEqual(["openai-codex", "gpt-6.3-astra"]);
+    expect(selected).toEqual(["openai-codex", "gpt-6.1-terra"]);
   } finally { globalThis.__ompRuntimePromise = saved; }
 });
 

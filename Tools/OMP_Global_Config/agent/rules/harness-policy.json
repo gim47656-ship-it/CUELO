@@ -18,11 +18,11 @@
     },
     "maker": {
       "kind": "delegated-end-to-end-implementation-owner",
-      "modelConfigPath": "modelRoles.implSonnet",
+      "modelConfigPath": "modelRoles.implDeepSeekFlash",
       "thinkingMode": "auto",
       "defaultThinkingLevel": "auto",
       "definition": "agent/agents/maker.md",
-      "dispatchBy": "agent-maker-with-per-item-model-selector-with-the-auto-suffix-without-coarse-task-effort",
+      "dispatchBy": "agent-maker-with-per-item-candidate-role-model-or-exact-profile-id-fixed-effort-profiles-pin-their-effort-others-run-auto-without-coarse-task-effort",
       "effortConfigPath": "task.enableEffort",
       "effortLevels": "local-v7-no-floor-low-through-xhigh-within-model-supported-levels-and-profile-ceiling"
     },
@@ -78,7 +78,7 @@
     "strategySelection": {
       "choose": "choose-the-cheapest-uncertainty-reducing-check-order-from-current-evidence-see-rule://subagent"
     },
-    "modelConfigPath": "modelRoles.implSonnet",
+    "modelConfigPath": "modelRoles.implDeepSeekFlash",
     "sourceAccess": "owner-writable-inside-its-brief-boundary-only",
     "allowedWrites": "its-own-slice-sources-plus-ordinary-build-cache-temp-artifacts",
     "forbidden": ["other-owners-files", "install", "deploy", "commit", "verdict"],
@@ -512,7 +512,7 @@
     },
     "effortSelection": {
       "owner": "2026-11-30 사용자 결정: 「그거 최소하한은 지금부터 다없애주는 패치가들어가야할것같은데」 「믹스독하고 똑같이구현해주지?」 「교차 검토 리뷰어도 마찬가지.」",
-      "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-light-astra-pins-low-or-medium-others-normalize-to-selector-auto-and-drops-coarse-effort-with-a-non-blocking-notice",
+      "mechanism": "tasks-item-model-accepts-a-candidate-role-model-selector-or-exact-profile-id-exact-id-first-then-the-fixed-profile-matching-an-explicit-effort-suffix-then-the-first-profile-of-that-model-profiles-whose-startEffort-equals-maxEffort-pin-that-effort-low-to-medium-profiles-judge-low-or-medium-once-at-admission-others-normalize-to-selector-auto-and-a-corrected-effort-gets-a-non-blocking-notice-naming-the-applied-effort",
       "range": "web-main-and-code-reviewers-top-class-uses-max-when-supported-respect-session-ceiling-light-maker-low-or-medium-others-keep-profile-ceiling",
       "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-reasoning-session-and-code-reviewer-routes-with-selectable-effort-jev-never-judges-effort-legacy-session-floors-and-caps-and-reviewer-high-only-outside-local-v7-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
       "decidedAt": "local-turn-on-human-messages-and-first-maker-task-local-rejudgment-can-raise-or-lower-holds-other-agent-deliveries-local-step-only-on-official-responses-with-configuration-update-waits-up-to-300-ms-for-in-flight-verdict-code-review-judges-once-per-round-before-lanes-and-batches-without-displacing-session-judgments",
@@ -568,27 +568,22 @@
       "admission": "task-checks-the-candidate-model-task-guard-and-shared-ownership-conflicts-with-active-batch-and-pending-owners",
       "defaultMakerModelConfigPath": "modelRoles.implDeepSeekFlash",
       "profiles": {
-        "HARD_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
+        "LIGHT_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeekFlash", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "low" },
+        "LIGHT_TERRA": { "modelConfigPath": "modelRoles.implTerra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
+        "NORMAL_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeekFlash", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "high" },
         "COUPLED_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "medium", "maxEffort": "medium" },
         "HARD_CODE_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
         "REDESIGN_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "xhigh", "maxEffort": "xhigh" },
-        "LIGHT_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
         "NORMAL_SONNET": { "modelConfigPath": "modelRoles.implSonnet", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
-        "NORMAL_OPUS": { "modelConfigPath": "modelRoles.implOpus", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "HARD_UI_OPUS": { "modelConfigPath": "modelRoles.makerHardUiOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
-        "HARD_CODE_OPUS": { "modelConfigPath": "modelRoles.makerHardCodeOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
-        "HARD_CODE_SONNET": { "modelConfigPath": "modelRoles.makerHardCodeSonnet", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
-        "HARD_UI_SONNET": { "modelConfigPath": "modelRoles.makerHardCodeSonnet", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
-        "NORMAL_HAIKU": { "modelConfigPath": "modelRoles.implHaiku", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
-        "NORMAL_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeekFlash", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "high" },
-        "LIGHT_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeekFlash", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "low" },
-        "LIGHT_TERRA": { "modelConfigPath": "modelRoles.implTerra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
-        "NORMAL_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "high" },
-        "HARD_CODE_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "HARD", "startEffort": "medium", "maxEffort": "xhigh" },
-        "HARD_BOUNDED_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_FABLE": { "modelConfigPath": "modelRoles.implFable", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
-        "HARD_FABLE": { "modelConfigPath": "modelRoles.implFable", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" }
+        "LIGHT_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
+        "NORMAL_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "high" },
+        "HARD_CODE_OPUS": { "modelConfigPath": "modelRoles.makerHardCodeOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
+        "NORMAL_OPUS": { "modelConfigPath": "modelRoles.implOpus", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
+        "HARD_CODE_SONNET": { "modelConfigPath": "modelRoles.makerHardCodeSonnet", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
+        "NORMAL_HAIKU": { "modelConfigPath": "modelRoles.implHaiku", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" }
       }
     },
     "swarmDefault": {

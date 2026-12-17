@@ -562,7 +562,18 @@ describe("jev-runtime pre-dispatch", () => {
       type: "tool_result", content: [{ type: "text", text: "spawned" }], isError: false,
       details: { async: { jobId: "job-agent-pin" }, progress: [{ index: 0, id: "agent-pin", status: "running" }] },
     });
-    expect(spawnNotes().at(-1)).toContain("요청한 강도('Pin' high)는 설계대로 :auto로 바뀌어 발주됐다");
+    expect(spawnNotes().at(-1)).toContain("요청한 강도('Pin' high→:auto)는 설계대로 :auto로 바뀌어 발주됐다");
+    // A fixed profile corrects the requested effort to its pinned one; the notice names that, not :auto.
+    const fixed = createHarness();
+    await fixed.emit("tool_call", taskCall("call-fixed", GUARDED_TASK, { name: "Fixed", model: "test/interaction:low" }));
+    await fixed.emit("tool_result", {
+      ...taskCall("call-fixed", GUARDED_TASK, { name: "Fixed", model: "test/interaction:high" }),
+      type: "tool_result", content: [{ type: "text", text: "spawned" }], isError: false,
+      details: { async: { jobId: "job-agent-fixed" }, progress: [{ index: 0, id: "agent-fixed", status: "running" }] },
+    });
+    const fixedNote = fixed.sent.map((entry) => String(entry.message.content)).filter((text) => text.startsWith("[JevRuntime:spawn-identity]")).at(-1);
+    expect(fixedNote).toContain("요청한 강도('Fixed' low→:high)는 프로필 계약대로 확정 강도로 보정되어 발주됐다");
+    expect(fixedNote).not.toContain("설계대로 :auto");
     const plain = createHarness();
     await spawnAndSettle(plain, "Plain", "call-plain", "agent-plain");
     const plainNote = plain.sent.map((entry) => String(entry.message.content)).filter((text) => text.startsWith("[JevRuntime:spawn-identity]")).at(-1);
@@ -586,7 +597,8 @@ describe("jev-runtime pre-dispatch", () => {
     const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
       .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
     await spawnAndSettle(harness, "Seventh", "call-seventh", "agent-seventh", opus);
-    expect(spawnNotes().at(-1)).toContain("Opus·Fable Maker 발주가 7회로 상한 6회를 넘었다");
+    expect(spawnNotes().at(-1)).toContain("고비용(Opus·Fable·Astra) Maker 발주가 7회로 상한 6회를 넘었다");
+    expect(spawnNotes().at(-1)).toContain("NORMAL_DEEPSEEK·LIGHT_DEEPSEEK·LIGHT_TERRA");
   });
 
   test("같은 이름의 새 발주는 새 assignment이고, 성공한 REWORK write가 실제 새 jobId로만 재개 attempt를 연다", async () => {

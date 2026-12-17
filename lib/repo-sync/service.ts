@@ -62,6 +62,10 @@ export function originName(url: string): string | null {
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)gim47656-ship-it\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(url);
   return match && validName(match[1]) ? match[1] : null;
 }
+function installPaths(home: string) {
+  return [resolve(home, "cuelo-run"), resolve(home, "app"), process.env.CUELO_APP_DIR, ...readBusySnapshots(join(home, ".omp/agent")).map((s) => s.appDir)]
+    .filter((p): p is string => !!p).map((p) => { try { return realpathSync(p); } catch { return resolve(p); } });
+}
 /**
  * Clones this PC already has under ~/src. A clone a running CUELO serves from
  * (`install: true`) still counts as present, so it is never offered for a fresh clone, but runSync must
@@ -71,8 +75,7 @@ export async function discover(o: Options = {}): Promise<{ name: string; path: s
   const home = homeOf(o), src = join(home, "src");
   const entries = exists(src) ? readdirSync(src).map((n) => join(src, n)) : [];
   const found: { name: string; path: string; install?: true }[] = [];
-  const installs = [resolve(home, "cuelo-run"), resolve(home, "app"), process.env.CUELO_APP_DIR, ...readBusySnapshots(join(home, ".omp/agent")).map((s) => s.appDir)]
-    .filter((p): p is string => !!p).map((p) => { try { return realpathSync(p); } catch { return resolve(p); } });
+  const installs = installPaths(home);
   for (const path of entries) {
     // A .git file is a linked worktree/submodule, not an independently owned clone.
     if (!exists(path) || !lstatSync(path).isDirectory() || !exists(join(path, ".git")) || !lstatSync(join(path, ".git")).isDirectory()) continue;
@@ -133,6 +136,22 @@ function hasGitLock(dir: string): boolean {
   return readdirSync(dir, { withFileTypes: true }).some((e) => e.name.endsWith(".lock") || (e.isDirectory() && hasGitLock(join(dir, e.name))));
 }
 export async function syncClone(repo: { name: string; path: string }, defaultBranch: string | undefined, o: Options = {}): Promise<Result> {
+  return advanceClone(repo, defaultBranch, o);
+}
+
+// Reuse the fresh session fetch, but only for an independently managed source checkout.
+export async function syncSessionSource(path: string, fetched?: { target: string; base: string }, o: Options = {}) {
+  const home = homeOf(o);
+  if (dirname(path) !== join(home, "src") || !lstatSync(join(path, ".git")).isDirectory()
+    || realpathSync(path) !== path || installPaths(home).includes(path)) return;
+  const name = originName(await command(["git", "remote", "get-url", "origin"], path));
+  if (!name) return;
+  const branch = readState(o).repos.find(r => r.name.toLowerCase() === name.toLowerCase())?.defaultBranchRef?.name;
+  if (!branch || (fetched && fetched.target !== branch)) return;
+  return withLock(o, () => advanceClone({ name, path }, branch, o, fetched?.base));
+}
+
+async function advanceClone(repo: { name: string; path: string }, defaultBranch: string | undefined, o: Options, fetched?: string): Promise<Result> {
   const result: Result = { ...repo, outcome: "skipped", skipCount: 0 };
   const skip = (reason: Reason) => ({ ...result, reason });
   const git = (...args: string[]) => command(["git", ...args], repo.path);
@@ -141,7 +160,8 @@ export async function syncClone(repo: { name: string; path: string }, defaultBra
     const busy = await busyState(o);
     if (busy.cwds.some((cwd) => inside(realpathSync(repo.path), cwd))) return "busy";
     if (!busy.known) return busy.reason ?? "unknown-idle";
-    if (await git("status", "--porcelain")) return "dirty";
+    // Git checks untracked path collisions at checkout. Never stash tracked or staged edits.
+    if (await git("status", "--porcelain", "--untracked-files=no")) return "dirty";
     const branch = await git("symbolic-ref", "--quiet", "--short", "HEAD").catch(() => "");
     if (!branch) return "detached";
     if (!defaultBranch || branch !== defaultBranch) return "other-branch";
@@ -150,18 +170,24 @@ export async function syncClone(repo: { name: string; path: string }, defaultBra
   };
   const first = await safety();
   if (first) return skip(first);
-  try { await git("fetch", "origin"); } catch { return skip("fetch-error"); }
-  const again = await safety();
-  if (again) return skip(again);
+  if (!fetched) {
+    try { await git("fetch", "origin"); } catch { return skip("fetch-error"); }
+  }
+  const target = await git("rev-parse", "--verify", `refs/remotes/origin/${defaultBranch}^{commit}`);
+  if (fetched && fetched !== target) return skip("fetch-error");
   result.before = await git("rev-parse", "HEAD");
-  const [ahead, behind] = (await git("rev-list", "--left-right", "--count", "HEAD...@{upstream}")).split(/\s+/).map(Number);
+  const [ahead, behind] = (await git("rev-list", "--left-right", "--count", `HEAD...${target}`)).split(/\s+/).map(Number);
   if (ahead && behind) return skip("diverged");
   if (ahead) return skip("ahead");
+  const again = await safety();
+  if (again) return skip(again);
   if (behind) {
-    try { await command(["git", "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-edit", "@{upstream}"], repo.path, 0); }
+    if (await git("rev-parse", "HEAD") !== result.before) return skip("ff-error");
+    try { await command(["git", "-c", "core.hooksPath=/dev/null", "-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", target], repo.path, 0); }
     catch { return skip("ff-error"); }
   }
   result.after = await git("rev-parse", "HEAD");
+  if (result.after !== target) return skip("ff-error");
   return { ...result, outcome: behind ? "updated" : "current", lastSuccess: new Date().toISOString() };
 }
 async function refreshAccount(state: SyncState) {

@@ -92,6 +92,20 @@ export function readConfiguredModelRoleRefs(settings: Settings): { provider: str
 }
 
 /**
+ * Optional harness helper and fallback slots. They are not part of the installer's required
+ * `harnessModelRoles` list (install.mjs), but the panel still offers them on a profile that never set them.
+ */
+export const OPTIONAL_HARNESS_ROLES = [
+  "slopJudge", "manualPlanner", "promptSuggest", "promptSuggestFallback", "ocrFallback", "draftFallback",
+  "interpreterFallback", "crossReviewAnthropicFallback", "crossReviewOpenAIFallback",
+] as const;
+
+/** Harness slots the panel lists: the installer's required roles, then the optional ones. */
+function panelHarnessRoles(): string[] {
+  return [...new Set([...harnessRoles(), ...OPTIONAL_HARNESS_ROLES])];
+}
+
+/**
  * Every role omp knows about, with its configured selector and what that
  * selector resolves to against the currently available models.
  *
@@ -113,7 +127,8 @@ export function listModelRoles(
   // The advisor role is not offered: the core advisor stays off (2026-11-28 user decision).
   const known = getKnownRoleIds(settings).filter((role) => role !== "advisor");
   const listed = new Set(known);
-  const roleIds = [...known, ...harnessRoles().filter((role) => !listed.has(role))];
+  const harness = panelHarnessRoles();
+  const roleIds = [...known, ...harness.filter((role) => !listed.has(role))];
   return roleIds.map((role) => {
     const info = getRoleInfo(role, settings);
     const selector = settings.getModelRole(role);
@@ -138,7 +153,7 @@ export function listModelRoles(
       name: info.name,
       ...(info.color ? { color: String(info.color) } : {}),
       builtin: builtinIds.has(role),
-      harness: !builtinIds.has(role) && harnessRoles().includes(role),
+      harness: !builtinIds.has(role) && harness.includes(role),
       hidden: Boolean(MODEL_ROLES[role as ModelRole]?.hidden),
       ...(selector ? { selector } : {}),
       source: settings.getModelRoleSource(role),

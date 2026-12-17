@@ -108,19 +108,36 @@ export function createReadingSplitter() {
   };
 }
 
-/** Resolve capabilities before authentication. Never retry a denied or failed request on another account. */
+// Defaults mirror the harness config.yml when a profile leaves the role unset.
+const ROLE_DEFAULTS = { interpreter: "openai-codex/gpt-6.1-terra:low", vision: "openai-codex/gpt-6.3-astra:medium" } as const;
+const LIGHT_FALLBACK = { voice: "gpt-6.1-terra", text: "gpt-6.2-sol", assist: "gpt-6-luna", scan: "gpt-6.2-sol" } as const;
+
+/**
+ * Resolve capabilities before authentication. Never retry a denied or failed request on another account.
+ * Voice, text and assist follow modelRoles.interpreter; scan follows modelRoles.vision. Only a Codex subscription model
+ * with the needed input is used; anything else (agy, paid APIs) keeps the fixed Codex light model.
+ */
 export async function interpreterModel(task: "voice" | "text" | "assist" | "scan") {
-  const { modelRegistry } = await getOmpRuntime();
-  const astra = modelRegistry.find("openai-codex", "gpt-6.3-astra");
-  const depth = task === "scan" ? "medium" : "low";
-  const reasoning = astra?.reasoning && astra.input.includes(task === "scan" ? "image" : "text")
-    ? astra.thinking?.efforts.find(level => level === depth) : undefined;
-  const previous = task === "voice" ? "gpt-6.1-terra" : task === "assist" ? "gpt-6-luna" : "gpt-6.2-sol";
-  const model = reasoning ? astra : modelRegistry.find("openai-codex", previous);
-  if (!model) throw new InterpreterTextError("Codex text model unavailable", "live-upstream", 502);
+  const { modelRegistry, settings } = await getOmpRuntime();
+  const role = task === "scan" ? "vision" : "interpreter";
+  let selector: string | undefined;
+  try { selector = settings?.getModelRole?.(role); } catch { selector = undefined; }
+  const match = /^openai-codex\/([^:\s]+)(?::(minimal|low|medium|high|xhigh|auto))?$/.exec(selector ?? ROLE_DEFAULTS[role]);
+  const configured = match ? modelRegistry.find("openai-codex", match[1]) : undefined;
+  const explicit = match?.[2] && match[2] !== "auto" ? match[2] : undefined;
+  const depth = explicit ?? (task === "scan" ? "medium" : "low");
+  const input = task === "scan" ? "image" : "text";
+  const usable = configured?.input?.includes(input);
+  const reasoning = usable && configured?.reasoning ? configured.thinking?.efforts.find(level => level === depth) : undefined;
+  // A non-reasoning configured model runs as is only when no depth was requested; otherwise a missing depth falls back.
+  const model = usable && (reasoning || (!configured?.reasoning && !explicit)) ? configured : modelRegistry.find("openai-codex", LIGHT_FALLBACK[task]);
+  if (!model?.input?.includes(input)) throw new InterpreterTextError("Codex model unavailable for this input", "live-upstream", 502);
+  const efforts = model.thinking?.efforts ?? [];
+  const effort = reasoning ?? (model.thinking?.requiresEffort ? efforts.find(level => level === "low") ?? efforts[0] : undefined);
+  if (model.thinking?.requiresEffort && !effort) throw new InterpreterTextError("Codex reasoning effort unavailable", "live-upstream", 502);
   const auth = await modelRegistry.getApiKeyAndHeaders(model);
   if (!auth.ok || !auth.apiKey) throw new InterpreterTextError("Codex sign-in required", "live-auth", 401);
-  const control = reasoning ? { reasoning } : task === "voice" ? { forceReasoningOff: true } : { disableReasoning: true };
+  const control = effort ? { reasoning: effort } : task === "voice" ? { forceReasoningOff: true } : { disableReasoning: true };
   return { model, options: { apiKey: auth.apiKey, headers: auth.headers, ...control } };
 }
 

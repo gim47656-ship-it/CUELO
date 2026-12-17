@@ -58,26 +58,61 @@ describe("task candidate and reservation admission", () => {
 
   test("exact profile IDs preserve the selected effort range for slots sharing one model", async () => {
     const h = harness();
-    const { task, ...spec } = item("Hard", "hard.ts", "HARD_CODE_SOL");
+    const { task, ...spec } = item("Hard", "hard.ts", "NORMAL_ASTRA");
     const steps = [task, " \r\nVerify without changing ownership.  "];
     const hard = { ...spec, steps, effort: "high" };
-    const normal = item("Normal", "normal.ts", "NORMAL_SOL");
+    const normal = item("Normal", "normal.ts", "HARD_CODE_ASTRA");
     const set = await h.beforeTask({ tasks: [hard, normal] }, "profiles");
     const tasks = set?.input?.tasks as Record<string, unknown>[];
-    expect(tasks[0]).toMatchObject({ model: `${sol}:auto`, steps });
+    expect(tasks[0]).toMatchObject({ model: "openai-codex/test-astra:auto", steps });
     expect(tasks[0]).not.toHaveProperty("task");
     expect(tasks[0]).not.toHaveProperty("effort");
-    expect(Reflect.get(tasks[0]!, effortRange)).toEqual({ start: "medium", max: "xhigh" });
-    expect(tasks[1]).toMatchObject({ model: `${sol}:high` });
+    expect(Reflect.get(tasks[0]!, effortRange)).toEqual({ start: "high", max: "xhigh" });
+    expect(tasks[1]).toMatchObject({ model: "openai-codex/test-astra:high" });
     expect(Reflect.has(tasks[1]!, effortRange)).toBe(false);
-    expect(hard).toMatchObject({ model: "HARD_CODE_SOL", effort: "high" });
+    expect(hard).toMatchObject({ model: "NORMAL_ASTRA", effort: "high" });
     expect(await h.beforeTask(item("Unknown", "other.ts", "HARD_UNKNOWN_SOL"), "unknown")).toMatchObject({ block: true });
+  });
+
+  test("a model with an explicit effort picks the fixed profile pinned to it instead of the first profile", async () => {
+    const h = harness();
+    const tasks = [
+      item("Light", "l.ts", "deepseek/deepseek-v4-flash:low"), item("Normal", "n.ts", "deepseek/deepseek-v4-flash:high"),
+      item("Coupled", "c.ts", "openai-codex/test-astra:medium"), item("Hard", "h.ts", "@implAstra:high"),
+      item("Redesign", "r.ts", "openai-codex/test-astra:xhigh"),
+    ];
+    const result = await h.beforeTask({ tasks }, "fixed");
+    expect(result?.input?.tasks).toMatchObject([
+      { model: "deepseek/deepseek-v4-flash:low" }, { model: "deepseek/deepseek-v4-flash:high" },
+      { model: "openai-codex/test-astra:medium" }, { model: "openai-codex/test-astra:high" }, { model: "openai-codex/test-astra:xhigh" },
+    ]);
+    // Matching efforts are not corrections, so no notice is queued.
+    expect(h.routing.takeDroppedEfforts("fixed")).toEqual([]);
+    // No fixed low Astra profile exists: the first Astra profile pins medium and the notice names the real effort.
+    await h.beforeTask(item("Low", "x.ts", "openai-codex/test-astra:low"), "low");
+    expect(h.routing.takeDroppedEfforts("low")).toEqual(["'Low' low→:medium"]);
+    // An explicit :auto corrected to a fixed effort is reported too, so a mixed batch is never described as all :auto.
+    await h.beforeTask({ tasks: [item("A", "a.ts", `${sonnet}:high`), item("B", "b.ts", "openai-codex/test-astra:auto")] }, "mixed");
+    expect(h.routing.takeDroppedEfforts("mixed")).toEqual(["'A' high→:auto", "'B' auto→:medium"]);
+  });
+
+  test("the omitted-model default stays NORMAL_DEEPSEEK although LIGHT_DEEPSEEK comes first in the profile list", async () => {
+    const order = Object.keys(policy.routing.modelSelection.profiles);
+    expect(order.slice(0, 3)).toEqual(["LIGHT_DEEPSEEK", "LIGHT_TERRA", "NORMAL_DEEPSEEK"]);
+    expect(policy.routing.swarmDefault.tiers.medium).toBe("NORMAL_DEEPSEEK");
+    const h = harness();
+    const tasks = [{ ...item("Omitted", "o.ts"), model: undefined }, item("Role", "r.ts", "@implDeepSeekFlash"), item("Bare", "b.ts", "deepseek/deepseek-v4-flash"), item("Light", "l.ts", "LIGHT_DEEPSEEK")];
+    const result = await h.beforeTask({ tasks }, "default-order");
+    expect(result?.input?.tasks).toMatchObject([
+      { model: "deepseek/deepseek-v4-flash:high" }, { model: "deepseek/deepseek-v4-flash:low" },
+      { model: "deepseek/deepseek-v4-flash:low" }, { model: "deepseek/deepseek-v4-flash:low" },
+    ]);
   });
 
   test("an explicit effort dropped for :auto is reported once for the spawn notice; role selectors are not", async () => {
     const h = harness();
     await h.beforeTask({ tasks: [item("Pinned", "p.ts", `${sonnet}:high`), item("Role", "r.ts", "@implSonnet")] }, "pinned");
-    expect(h.routing.takeDroppedEfforts("pinned")).toEqual(["'Pinned' high"]);
+    expect(h.routing.takeDroppedEfforts("pinned")).toEqual(["'Pinned' high→:auto"]);
     expect(h.routing.takeDroppedEfforts("pinned")).toEqual([]);
     await h.beforeTask({ ...item("Field", "f.ts"), effort: "xhigh" }, "field");
     h.routing.releaseCall("field");
@@ -157,7 +192,7 @@ test.each([true, false])("SDK: held input reaches ownership and model admission 
     const finish = (toolCallId: string) => runner.emit({ type: "tool_execution_end", toolName: "task",
       toolCallId, isError: true, result: { details: { refused: { by: "command-guard" } } } } as never);
     const brief = "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Export\nOWNED_PATHS: a.ts\nTASK_TITLE: 파서 구현\nPLAN_OVERLAP: yes\n\nImplement parser.";
-    const original = { context: "Fixed public API", tasks: [{ model: "HARD_ASTRA", name: "Parser", steps: [brief], solutionSpace: "Grammar" }] };
+    const original = { context: "Fixed public API", tasks: [{ model: "NORMAL_ASTRA", name: "Parser", steps: [brief], solutionSpace: "Grammar" }] };
     const plan = await call("start", original);
     const wait = JSON.parse(plan!.reason!.match(/\{"context":"PLAN_WAIT: .+?\]\}/)![0]);
     await finish("start");
@@ -178,7 +213,7 @@ test.each([true, false])("SDK: held input reaches ownership and model admission 
       moveOnAdmission = false;
       session.getCwd = () => dir;
     }
-    const other = { ...item("Other", "a.ts", "HARD_ASTRA"), task: item("Other", "a.ts").task + "\nPLAN_EXEMPT: one edit" };
+    const other = { ...item("Other", "a.ts", "NORMAL_ASTRA"), task: item("Other", "a.ts").task + "\nPLAN_EXEMPT: one edit" };
     expect((await call("reserve", { tasks: [other] }))?.block).not.toBe(true);
     const conflict = await call("conflict", use);
     expect(conflict?.block).toBe(true);
@@ -197,12 +232,16 @@ test.each([true, false])("SDK: held input reaches ownership and model admission 
 
 describe("expensive Maker dispatch warning", () => {
   const dispatch = (sessionId: string, chosenModel: string) => ({ type: "dispatch", sessionId, chosenModel });
-  test("counts only this session's Opus and Fable dispatches and warns above six", () => {
+  test("counts only this session's Opus, Fable and Astra dispatches and warns above six", () => {
     const six = [...Array(4)].map(() => dispatch("s", "anthropic/claude-opus-5-5")).concat(
       dispatch("s", "anthropic/claude-fable-5-2"), dispatch("s", "anthropic/claude-fable-5-2"),
       dispatch("s", "anthropic/claude-sonnet-5-5"), dispatch("other", "anthropic/claude-opus-5-5"),
       { type: "verdict", sessionId: "s", chosenModel: "anthropic/claude-opus-5-5" });
     expect(expensiveMakerOverflow(six, "s")).toBeNull();
     expect(expensiveMakerOverflow([...six, dispatch("s", "anthropic/claude-opus-5-5")], "s")).toBe(7);
+    const astra = [...Array(7)].map(() => dispatch("s", "openai-codex/gpt-6.3-astra"));
+    expect(expensiveMakerOverflow(astra.slice(1), "s")).toBeNull();
+    expect(expensiveMakerOverflow(astra, "s")).toBe(7);
+    expect(expensiveMakerOverflow([...Array(7)].map(() => dispatch("s", "openai-codex/gpt-6.1-terra")), "s")).toBeNull();
   });
 });

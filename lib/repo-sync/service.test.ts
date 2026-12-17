@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { busyState, decide, discover, getState, originName, readState, resolveBusy, runSync, syncClone, withLock } from "./service";
+import { busyState, decide, discover, getState, originName, readState, resolveBusy, runSync, syncClone, syncSessionSource, withLock } from "./service";
 import { GET, POST } from "../../app/api/repo-sync/route";
 import { rejectUnauthorizedRequest } from "../api-request-guard";
 
@@ -42,10 +42,50 @@ test("clean behind clone fast-forwards, then stays current", async () => {
   assert.equal(result.after, git(f.seed, "rev-parse", "HEAD"));
   assert.equal((await syncClone({ name: "Example", path: f.path }, "main", f)).outcome, "current");
 });
+test("session source sync uses the fetched default branch only and keeps the local plan", async () => {
+  const f = fixture(), before = git(f.path, "rev-parse", "HEAD");
+  advance(f.seed);
+  git(f.path, "fetch", "origin");
+  const base = git(f.seed, "rev-parse", "HEAD");
+  git(f.path, "remote", "set-url", "origin", "https://github.com/gim47656-ship-it/Example.git");
+  mkdirSync(join(f.home, ".omp/agent"), { recursive: true });
+  writeFileSync(join(f.home, ".omp/agent/repo-sync.json"), JSON.stringify({ repos: [{ name: "Example", defaultBranchRef: { name: "main" } }] }));
+  writeFileSync(join(f.path, "plan.md"), "keep");
+  git(f.path, "config", "branch.main.merge", "refs/heads/dev");
+  assert.equal((await syncSessionSource(f.path, { target: "main", base }, f))?.reason, "untracked");
+  git(f.path, "config", "branch.main.merge", "refs/heads/main");
+  assert.equal((await syncSessionSource(f.path, { target: "main", base: before }, f))?.reason, "fetch-error");
+  assert.equal(git(f.path, "rev-parse", "HEAD"), before);
+  assert.equal((await syncSessionSource(f.path, { target: "main", base }, f))?.outcome, "updated");
+  assert.equal(git(f.path, "rev-parse", "HEAD"), base);
+  assert.equal(readFileSync(join(f.path, "plan.md"), "utf8"), "keep");
+});
+test("unrelated local notes survive a fast-forward and the next sync", async () => {
+  const f = fixture();
+  writeFileSync(join(f.path, "plan.md"), "keep");
+  advance(f.seed);
+  for (const outcome of ["updated", "current"]) {
+    assert.equal((await syncClone({ name: "Example", path: f.path }, "main", f)).outcome, outcome);
+    assert.equal(readFileSync(join(f.path, "plan.md"), "utf8"), "keep");
+    assert.equal(git(f.path, "rev-parse", "HEAD"), git(f.seed, "rev-parse", "HEAD"));
+  }
+});
+for (const ignored of [false, true]) {
+  test(`preserves a colliding ${ignored ? "ignored" : "untracked"} file`, async () => {
+    const f = fixture(), before = git(f.path, "rev-parse", "HEAD");
+    if (ignored) writeFileSync(join(f.path, ".git/info/exclude"), "plan.md\n");
+    writeFileSync(join(f.path, "plan.md"), "keep");
+    writeFileSync(join(f.seed, "plan.md"), "remote");
+    git(f.seed, "add", "plan.md"); git(f.seed, "commit", "-m", "publish plan");
+    assert.equal((await syncClone({ name: "Example", path: f.path }, "main", f)).reason, "ff-error");
+    assert.equal(readFileSync(join(f.path, "plan.md"), "utf8"), "keep");
+    assert.equal(git(f.path, "rev-parse", "HEAD"), before);
+  });
+}
 for (const reason of ["dirty", "detached", "other-branch", "untracked", "git-lock", "busy", "unknown-idle", "ahead", "diverged", "fetch-error", "ff-error"] as const) {
   test(`skips ${reason} without changing HEAD`, async () => {
     const f = fixture();
-    if (reason === "dirty") writeFileSync(join(f.path, "untracked"), "keep");
+    if (reason === "dirty") { advance(f.seed); writeFileSync(join(f.path, "a"), "keep"); }
     if (reason === "detached") git(f.path, "checkout", "--detach");
     if (reason === "other-branch") git(f.path, "checkout", "-b", "work");
     if (reason === "untracked") git(f.path, "branch", "--unset-upstream");
@@ -100,7 +140,7 @@ test("busy ID mapping uses root cwd and unknown IDs fail closed", async () => {
 test("cached account list survives gh failure; repeated skips retain success time", async () => {
   const f = fixture();
   git(f.path, "remote", "set-url", "origin", "https://github.com/gim47656-ship-it/Example.git");
-  writeFileSync(join(f.path, "dirty"), "keep");
+  writeFileSync(join(f.path, "a"), "keep");
   mkdirSync(join(f.home, ".omp/agent"), { recursive: true });
   const saved = { version: 1, accountStatus: "ok", repos: [{ name: "Example", defaultBranchRef: { name: "main" } }], decisions: {}, clones: {}, results: [{ name: "Example", path: f.path, outcome: "current", skipCount: 0, lastSuccess: "2026-11-01T00:00:00.000Z" }], unresolvedRunningIds: 0 };
   writeFileSync(join(f.home, ".omp/agent/repo-sync.json"), JSON.stringify(saved));

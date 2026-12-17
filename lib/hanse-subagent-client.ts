@@ -150,13 +150,13 @@ export function readExplicitTaskTitle(task: string | undefined): string | null {
     const lead = marker[0].length - marker[0].trimStart().length;
     body = `${task.slice(0, marker.index + lead)}${task.slice(blockEnd)}`;
   }
-  const values = [...body.matchAll(/^\s*TASK_TITLE\s*:\s*(.*?)\s*$/gim)]
+  const values = [...body.matchAll(/^[ \t]*TASK_TITLE[ \t]*:[ \t]*(.*?)[ \t]*$/gim)]
     .map((match) => match[1] ?? "");
   if (
     values.length !== 1 ||
     !values[0] ||
     values[0] !== values[0].trim() ||
-    !/[가-힣]/u.test(values[0])
+    !/\p{L}/u.test(values[0])
   ) return null;
   return values[0];
 }

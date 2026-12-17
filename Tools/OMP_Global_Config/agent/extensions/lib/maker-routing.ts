@@ -28,6 +28,8 @@ interface RoutingPolicy {
       | { startEffort: "low"; maxEffort: "medium" }
     )>;
   };
+  /** `tiers.medium` is the omitted-model default profile (validated as NORMAL_DEEPSEEK on the default role). */
+  swarmDefault: { tiers: { medium: string } };
 }
 
 interface RoutingDeps {
@@ -171,11 +173,11 @@ const isRetired = (model: string) => /(?:^|\/)swe-2(?:[:/]|$)|^devin\//i.test(mo
 
 const MAKER_EFFORT = Symbol.for("cuelo.makerEffort");
 
-/** 한 세션의 Opus·Fable Maker 발주가 이 수를 넘으면 Main에게 사용자 보고를 권한다(2026-12-06, 막지 않는다). */
+/** 한 세션의 Opus·Fable·Astra Maker 발주가 이 수를 넘으면 Main에게 사용자 보고를 권한다(2026-12-06, 막지 않는다). */
 export const EXPENSIVE_MAKER_WARN_ABOVE = 6;
-const isExpensiveMaker = (model: unknown) => typeof model === "string" && /claude-(?:opus|fable)-/.test(model);
+const isExpensiveMaker = (model: unknown) => typeof model === "string" && /claude-(?:opus|fable)-|gpt-6(?:\.\d+)?-astra/.test(model);
 
-/** 이 세션의 Opus·Fable 발주 수가 상한을 넘었으면 그 수를, 아니면 null을 돌려준다. */
+/** 이 세션의 고비용(Opus·Fable·Astra) 발주 수가 상한을 넘었으면 그 수를, 아니면 null을 돌려준다. */
 export function expensiveMakerOverflow(records: readonly unknown[], sessionId: string): number | null {
   let count = 0;
   for (const record of records) {
@@ -192,7 +194,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
   // 검사를 통과했지만 spawn 결과를 아직 받지 못한 task 호출의 실행 초안(toolCallId → 그 호출 tasks[]의 itemIndex별 초안).
   // Spawn consumes its own drafts; a call ending without a spawn releases only its own reservation.
   const reservations = new Map<string, { itemIndex: number; key: string; draft: DispatchDraft }[]>();
-  // 승인된 호출에서 :auto로 바꾸며 버린 명시 강도('name' model:high). spawn 알림이 한 번 읽어 Main에게 정상 동작임을 알린다.
+  // 승인된 호출에서 프로필 계약 강도로 바꾼 명시 강도('name' high→:auto). spawn 알림이 한 번 읽어 Main에게 정상 동작임을 알린다.
   const droppedEfforts = new Map<string, string[]>();
   let generation = 0;
   let contractLock: DispatchContractLock | undefined;
@@ -264,7 +266,9 @@ export function registerMakerRouting(deps: RoutingDeps) {
     } catch {
       return { block: true, reason: "Maker 모델 후보 설정을 읽을 수 없습니다." };
     }
-    const { profiles: candidates, defaultMakerModelConfigPath } = loadRoutingPolicy().modelSelection;
+    const routing = loadRoutingPolicy();
+    const { profiles: candidates, defaultMakerModelConfigPath } = routing.modelSelection;
+    const defaultProfileId = routing.swarmDefault.tiers.medium;
     const profiles = Object.entries(candidates).flatMap(([profileId, profile]) => {
       const role = profile.modelConfigPath.slice("modelRoles.".length);
       const model = modelRoles[role]?.replace(/:(?:off|minimal|low|medium|high|xhigh|max|auto)$/, "");
@@ -277,10 +281,18 @@ export function registerMakerRouting(deps: RoutingDeps) {
       const requested = typeof item.model === "string" ? item.model : "";
       const cut = requested.lastIndexOf(":");
       const base = cut > 0 ? requested.slice(0, cut) : requested;
+      const suffix = cut > 0 ? requested.slice(cut + 1) : "";
+      const sameModel = (candidate: (typeof profiles)[number]) => base === candidate.role || base === candidate.model;
+      // Only omitted models use the policy default, independently of profile order.
+      const isDefault = (candidate: (typeof profiles)[number]) =>
+        candidate.profileId === defaultProfileId && candidate.profile.modelConfigPath === defaultMakerModelConfigPath;
+      // Explicit selectors prefer an exact ID, then a matching fixed effort, then the first matching profile.
       const selected = item.model === undefined
-        ? profiles.find(candidate => candidate.profile.modelConfigPath === defaultMakerModelConfigPath)
+        ? profiles.find(isDefault)
           ?? (modelRoles.implDeepSeekFlash === undefined ? profiles.find(candidate => candidate.profileId === "NORMAL_SOL") : undefined)
-        : profiles.find(candidate => requested === candidate.profileId || base === candidate.role || base === candidate.model);
+        : profiles.find(candidate => requested === candidate.profileId)
+          ?? (suffix ? profiles.find(candidate => sameModel(candidate) && candidate.profile.startEffort === suffix && candidate.profile.maxEffort === suffix) : undefined)
+          ?? profiles.find(sameModel);
       if (!selected) return { block: true, reason: `'${clipped(name, 40)}': task의 model에 Maker 후보 역할, 모델 또는 프로필 ID를 지정하세요(rule://agent-workflow).` };
       const slash = selected.model.indexOf("/");
       const provider = selected.model.slice(0, slash), id = selected.model.slice(slash + 1);
@@ -315,10 +327,8 @@ export function registerMakerRouting(deps: RoutingDeps) {
       }
       const canonicalModel = `${selected.model}:${effort}`;
       if (requested !== canonicalModel || item.effort !== undefined) {
-        const suffix = cut > 0 ? requested.slice(cut + 1) : "";
-        if (/^(?:off|minimal|low|medium|high|xhigh|max)$/.test(suffix) || item.effort !== undefined) {
-          dropped.push(`'${clipped(name, 40)}' ${suffix || String(item.effort)}`);
-        }
+        const asked = /^(?:off|minimal|low|medium|high|xhigh|max|auto)$/.test(suffix) ? suffix : item.effort !== undefined ? String(item.effort) : "";
+        if (asked && asked !== effort) dropped.push(`'${clipped(name, 40)}' ${asked}→:${effort}`);
         const { effort: _effort, ...normalized } = item;
         normalizedItems.set(itemIndex, { ...normalized, model: canonicalModel });
       }

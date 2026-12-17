@@ -71,6 +71,11 @@ test("카드는 최초 TASK_TITLE과 현재 follow-up 단계를 별도 행으로
   assert.match(html, /aria-label="[^"]*업무 서브카드 실제 담당업무 표시, 현재 단계 focused 검증 실행 · bash/);
 });
 
+test("an English assignment title stays visible on the card", () => {
+  const html = renderCard({ assignment: "TASK_TITLE: Implement revised model audit P0 through P3\nTASK_GUARD:\nOWNED_PATHS: lib/" });
+  assert.match(html, /class="subagent-task-line"[^>]*>Implement revised model audit P0 through P3</);
+});
+
 test("stable 제목 근거가 없으면 raw guard나 후속 지시 대신 미확인으로 표시한다", () => {
   const html = renderCard({
     assignment: "TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: TASK_TITLE: guard 가짜\nOWNED_PATHS: components/",

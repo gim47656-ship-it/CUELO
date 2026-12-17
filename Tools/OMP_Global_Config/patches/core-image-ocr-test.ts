@@ -265,6 +265,14 @@ check(
 	JSON.stringify(failover),
 );
 
+const haiku = fakeModel("anthropic", "claude-haiku-5-5", ["text", "image"]);
+const lightOcr = await ask({
+	roles: { ocr: "anthropic/claude-haiku-5-5:low", ocrFallback: "openai-codex/gpt-6.3-astra:low" },
+	models: [haiku, astra], fail: ["anthropic/claude-haiku-5-5"], failureStatus: 503, path: "shot.png?ocr=글자",
+});
+check("OCR uses Haiku low then Astra low after a service failure",
+	!lightOcr.error && lightOcr.calls.map(c => `${c.model}:${c.reasoning}`).join() === "anthropic/claude-haiku-5-5:low,openai-codex/gpt-6.3-astra:low", JSON.stringify(lightOcr));
+
 const explicitRoles = { ...split, ocrFallback: "anthropic/claude-sonnet-5-5:low" };
 const failingPair = [ocrSelector, "anthropic/claude-sonnet-5-5"];
 const noThird = await ask({ roles: explicitRoles, models: all, fail: failingPair, failureStatus: 503, path: "shot.png?ocr=글자" });

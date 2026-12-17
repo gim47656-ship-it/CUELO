@@ -42,15 +42,17 @@ const GUARD_REPORT = "장치를 만들어 0.10.256으로 집 PC에 배포했어�
 
 function harness(kind: "main" | "sub" = "main", ledger: readonly object[] = LEDGER) {
   const handlers: Record<string, ((event: Record<string, unknown>, ctx: unknown) => unknown)[]> = {};
-  const sent: { customType: string; content: string }[] = [];
+  const sent: { customType: string; content: string; display?: boolean; excludeFromContext?: boolean }[] = [];
+  const options: unknown[] = [];
   createHelperModelReportGuard({ readLedger: () => ledger as never })({
     on: (name: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { (handlers[name] ??= []).push(handler); },
-    sendMessage: (message: { customType: string; content: string }) => { sent.push(message); },
+    sendMessage: (message: { customType: string; content: string }, option: unknown) => { sent.push(message); options.push(option); },
   } as unknown as ExtensionAPI);
   const ctx = { agent: { kind }, sessionManager: { getBranch: () => BRANCH, getSessionId: () => SESSION } };
   const emit = (name: string, event: Record<string, unknown>) => { for (const handler of handlers[name] ?? []) handler(event, ctx); };
   return {
     sent,
+    options,
     user: (text: string) => emit("message_start", { message: { role: "user", content: text } }),
     assistant: (text: string, tools: string[] = []) => emit("message_end", { message: { role: "assistant", content: [{ type: "text", text }, ...tools.map((name) => ({ type: "toolCall", name }))] } }),
   };
@@ -66,6 +68,17 @@ describe("helper-model-report-guard", () => {
     expect(namesOf("anthropic/claude-opus-5-5")).toEqual(["opus", "오퍼스", "오푸스"]);
     expect(namesOf("openai-codex/gpt-6.1-sol")).toEqual(["sol", "솔"]);
     expect(namesOf("hive/deepseek-ai/deepseek-v4.1-flash-1017")).toEqual(["deepseek", "딥시크", "이사나"]);
+    expect(namesOf("agy/gemini-4-neon-medium")).toEqual(["gemini", "제미나이", "neon", "네온"]);
+    // A colon effort suffix is dropped, not the whole name token.
+    expect(namesOf("openai-codex/gpt-6.3-astra:high")).toEqual(namesOf("openai-codex/gpt-6.3-astra"));
+    expect(namesOf("agy/gemini-4-neon:medium")).toEqual(["gemini", "제미나이", "neon", "네온"]);
+  });
+
+  test("Neon 문구 점검 모델은 이름으로 통과하고 강도 꼬리(medium)만으로는 통과하지 않는다", () => {
+    const slop = helpers([], ["agy/gemini-4-neon-medium"]);
+    expect(findings("- 문구 점검(slop_check): 네온", slop)).toEqual([]);
+    expect(findings("- slop_check: gemini-4-neon", slop)).toEqual([]);
+    expect(findings("- 문구 점검(slop_check): medium", slop)).toMatchObject([{ kind: "missing", role: "slop" }]);
   });
 
   test("계열만 적거나 답하지 않은 모델을 적으면 실제 명단을 알려 준다", () => {
@@ -74,6 +87,9 @@ describe("helper-model-report-guard", () => {
     h.assistant(WRONG);
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0].customType).toBe(REMINDER_TYPE);
+    // Display only: shown to the user, kept out of model context, and never starts a turn.
+    expect(h.sent[0]).toMatchObject({ display: true, excludeFromContext: true });
+    expect(h.options[0]).toEqual({ triggerTurn: false });
     expect(h.sent[0].content).toContain("「GPT 쪽」");
     expect(h.sent[0].content).toContain("코드 교차 검토의 실제 모델 이름이 없다");
     expect(h.sent[0].content).toContain("아스트라(openai-codex/gpt-6-astra)");

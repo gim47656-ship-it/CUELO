@@ -69,7 +69,7 @@ Skill은 필요하거나 요청했을 때만, 절차 Skill(`systematic-debugging
 |---|---|---|---|
 | **YUKI(유키)** | `openai-codex/gpt-6.3-astra` | 첫 번째 Codex 계정으로 child 호출 | 현재 세션을 첫 번째 계정에 고정 |
 | **NAGI(나기)** | `openai-codex/gpt-6.3-astra` | 두 번째 Codex 계정으로 child 호출 | 현재 세션을 두 번째 계정에 고정 |
-| **ISANA(이사나)** | `hive/deepseek-ai/deepseek-v4.1-flash-1017` | 이 모델의 task child | 현재 세션만 전환 |
+| **ISANA(이사나)** | `deepseek/deepseek-flash` | 이 모델의 task child | 현재 세션만 전환 |
 | **MIO(미오)** | `anthropic/claude-opus-5-5` | `characterSeats`의 MIO 계정 pin | 같은 계정에 현재 세션 pin |
 | **RIN(린)** | `anthropic/claude-opus-5-5` | `characterSeats`의 RIN 계정 pin | 같은 계정에 현재 세션 pin |
 | **MITSU(미츠)** | `hive/zai-org/glm-5.3-flash` | 이 모델의 task child | 현재 세션만 전환 |

@@ -172,8 +172,8 @@ const SUMMON_MARKER = /\[character-summon\s+alias="([^"]+)"\s+model="([^"]+)"(?:
 const SUMMON_MARKER_GLOBAL = /\n?\[character-summon\s+alias="[^"]+"\s+model="[^"]+"(?:\s+oauth-position="\d+")?\]\n?/gu;
 const SUMMON_DIRECTIVE = /^\[character-summon-intent alias="([^"]+)"\]/gmu;
 const CHARACTER_NAME_PATTERN = `(${Object.keys(NAME_TO_ALIAS).join("|")})`;
-// 호출·불러·소환 바로 뒤에 조사(도·은·는·을·를·이·가)가 오면 동사가 아니라 명사다("미오호출도 프록시로 바꿔").
-const SUMMON_ACTION = /(?:호출|불러|소환)(?![도은는을를이가])/u;
+// 조사나 조건절("모델명으로 호출하면")은 캐릭터에게 내리는 지시가 아니다.
+const SUMMON_ACTION = /(?:호출|소환)(?![도은는을를이가]|\s*(?:하면(?!서)|할\s*(?:때|경우)|한다면|되면(?!서)|하지\s*마))|불러(?![도은는을를이가]|오면(?!서)|주면(?!서))/u;
 // 교체 명령은 명령·청유형 어미 뒤에서 절이 끝나는 직접 발화만 인정한다. 어미 뒤에는 문장 부호·줄 끝이나
 // 대상·강조 단어("…교체해봐 미오로", "…교체해 메인을", "…교체해 지금")만 올 수 있다. 그래서
 // "교체됐었어"(과거·수동), "안 교체해"·"못 교체해"·"교체하지 마"·"교체해 주지 마"(부정), "교체하는 방법"·
@@ -597,16 +597,14 @@ async function switchCharacterForSession(
 
 export function parseCharacterIntent(text: string): CharacterIntent | undefined {
   const state = officeState();
-  const aliases = aliasesFromCommand(text, state);
+  const command = text.replace(QUOTED_SPAN, " ");
+  const aliases = aliasesFromCommand(command, state);
   if (aliases.length === 0) return undefined;
-  if (text.includes("교체")) {
-    // alias도 인용 밖에서만 뽑아 인용 속 이름과 인용 밖 명령어가 결합되지 않게 한다.
-    const command = text.replace(QUOTED_SPAN, " ");
-    const switchAliases = aliasesFromCommand(command, state);
-    if (!state.switchCommand.test(command) || switchAliases.length !== 1) return undefined;
-    return { kind: "switch", alias: switchAliases[0]! };
+  if (command.includes("교체")) {
+    if (!state.switchCommand.test(command) || aliases.length !== 1) return undefined;
+    return { kind: "switch", alias: aliases[0]! };
   }
-  return SUMMON_ACTION.test(text) ? { kind: "summon", aliases } : undefined;
+  return SUMMON_ACTION.test(command) ? { kind: "summon", aliases } : undefined;
 }
 
 // 2026-10-31 사용자 지시("판단이 필요한 부분은 JEV를 적극적으로"): 정규식은 후보만 찾고, 지금 이 턴에 부르는/바꾸는 요청인지는
@@ -824,6 +822,7 @@ export function renderCharacterSummonRouting(aliases: CharacterAlias | readonly 
     `먼저 사용자에게 자연스러운 한국어와 ${alias}의 성격·표현으로 ${target.model}을(를) 호출한다고 짧고 자연스럽게 답한다.`,
     "그 다음 첫 관련 행동은 반드시 task child 호출이어야 한다. Main이 대신 답하거나 다른 도구로 우회하지 않는다.",
     "task brief와 후속 지시의 산문은 영어로 쓰고, child가 사용자 화면에 표시하는 진행·최종 산문은 모두 한국어다. 선택된 character voice를 그대로 따르며, `TASK_GUARD`와 필드명, 필요한 heading, 모델 ID, 코드, 명령, 경로, API, 원본 오류는 원문 그대로 둔다.",
+    "카드에 표시할 TASK_TITLE은 steps[0]의 마지막 guard 필드 다음에 한국어 한 줄로 한 번만 적는다.",
     "command guard가 steps[0]에 선택된 모델과 아래 voice 계약을 넣는다. child는 첫 provider request 전에 그 모델로 세션 한정 전환하고, 이전 voice block을 제거한 뒤 이 block을 effective system prompt에 정확히 한 번 설치한다.",
     renderCharacterVoice(alias),
     "호출된 캐릭터 child의 terminal 발화는 이미 사용자 화면에 표시되는 정본이다. Main은 그 본문을 다시 인용·요약·재집계하지 않고, child가 실패하거나 미완료일 때만 자기 말로 그 상태를 알린다.",
@@ -847,6 +846,7 @@ function renderMultiCharacterSummonRouting(aliases: readonly CharacterAlias[]): 
     "한 번의 task 호출의 tasks[]에 캐릭터마다 항목 하나씩을 언급 순서대로 넣는다. 각 항목의 steps[0]에 아래 exact marker를 그대로 쓴다. marker가 없거나 pending과 다른 alias이면 command guard가 차단한다. 일반 task를 같은 호출에 섞지 않는다.",
     ...aliases.map((alias) => `- ${alias}: \`${summonMarkerFor(alias)}\``),
     "task brief와 후속 지시의 산문은 영어로 쓰고, child가 사용자 화면에 표시하는 진행·최종 산문은 모두 한국어다. `TASK_GUARD`와 필드명, 필요한 heading, 모델 ID, 코드, 명령, 경로, API, 원본 오류는 원문 그대로 둔다.",
+    "캐릭터마다 카드에 표시할 TASK_TITLE을 steps[0]의 마지막 guard 필드 다음에 한국어 한 줄로 한 번만 적는다.",
     "호출된 캐릭터 child의 terminal 발화는 이미 사용자 화면에 표시되는 정본이다. Main은 그 본문을 다시 인용·요약·재집계하지 않고, child가 실패하거나 미완료일 때만 자기 말로 그 상태를 알린다.",
   ].join("\n\n");
 }

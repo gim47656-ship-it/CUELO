@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { homedir, userInfo } from "node:os";
 import { promisify } from "node:util";
 import { hasExplicitProjectTrust, inheritCheckoutTrust } from "../project-trust";
+import { syncSessionSource } from "../repo-sync/service";
 import { addWorktree, listWorktrees, removeWorktree, type WorktreeInfo } from "../worktree";
 import { hasPrepareScript, holdWorktreePrepare, isWorktreePrepareHeld, startWorktreePrepare } from "./prepare";
 
@@ -186,13 +187,30 @@ export async function resumeHeldWorktreePrepare(worktree: string, agentDir: stri
 /** Caller holds the repo lock through runtime registration, not just checkout creation. */
 export async function selectSessionWorktree(cwd: string, host: WorktreeHost, options: { issue?: unknown; autoWorktree?: boolean; agentDir?: string } = {}): Promise<Selection> {
   const repo = await repository(cwd);
-  if (!repo || repo.linked || options.autoWorktree === false) {
+  if (!repo || repo.linked) {
     if (options.issue !== undefined && options.issue !== "") throw new Error("Issue starts require a main Git checkout with automatic worktrees enabled");
+    return { cwd };
+  }
+  const busy = checkoutIsBusy(repo.top, host.live());
+  const syncSource = async (fetched?: { target: string; base: string }) => {
+    // Updating the parent could remove the requested directory or change its trust boundary.
+    if (busy || canonical(cwd) !== repo.main || !options.agentDir || !hasExplicitProjectTrust(repo.main, options.agentDir)) return;
+    try {
+      const result = await syncSessionSource(repo.main, fetched);
+      if (result?.outcome === "skipped") console.warn("[session-worktree] source sync skipped", repo.main, result.reason);
+    } catch (error) { console.warn("[session-worktree] source sync failed", repo.main, error); }
+  };
+  if (options.autoWorktree === false) {
+    if (options.issue !== undefined && options.issue !== "") throw new Error("Issue starts require a main Git checkout with automatic worktrees enabled");
+    await syncSource();
     return { cwd };
   }
   const origin = await optionalGit(cwd, ["remote", "get-url", "origin"]) ?? "";
   const issue = parseIssue(options.issue, origin);
-  if (!issue && options.autoWorktree !== true && !checkoutIsBusy(repo.top, host.live())) return { cwd };
+  if (!issue && options.autoWorktree !== true && !busy) {
+    await syncSource();
+    return { cwd };
+  }
   const subdirectory = relative(repo.top, canonical(cwd));
   // A session opened in a subfolder of a huge repository only checks out that folder and the root files.
   const sparse = subdirectory && !subdirectory.startsWith("-") && trackedFileCount(repo.common) >= SPARSE_MIN_FILES
@@ -249,6 +267,7 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
     branch = issue ? `wt/issue-${issue}-${short()}` : `wt/s-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${short()}`;
   }
   const base = await freshBase(repo.main);
+  if (!base.fallback) await syncSource(base);
   await git(repo.main, ["branch", "--no-track", branch, base.base]);
   const path = join(`${repo.main}-worktrees`, branch.replaceAll("/", "-"));
   const created = { root: repo.main, branch, path, base: base.base,

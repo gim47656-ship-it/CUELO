@@ -325,6 +325,7 @@ export interface RoleCall {
 }
 
 const AUTO_EFFORT_SUFFIX = ":auto";
+const EFFORT_SUFFIX = /:(?:off|minimal|low|medium|high|xhigh|max|auto)$/;
 
 /** A fixed supported depth wins. Only :auto consults the local classifier. */
 async function slotEffort(selector: string, model: Model<Api>, effortFrom: string | undefined): Promise<string | undefined> {
@@ -369,11 +370,13 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
   // 호출 예외, 비용 장부 저장 실패) 같은 이름을 단 오류로 다시 던져 요청 표지와 구별한다.
   let identity = selector;
   try {
-    const model = pinned ? pinned.model : ctx.models.resolve(slotName ? `@${slotName}` : selector);
+    // A route such as modelRoles.slow may carry an effort suffix; the model itself is the bare provider/id.
+    const route = selector.replace(EFFORT_SUFFIX, "");
+    const model = pinned ? pinned.model : ctx.models.resolve(slotName ? `@${slotName}` : route);
     if (!model) throw new HelperCallError(`${typeof requested === "object" ? selector : `modelRoles.${slotName}`} 모델을 해석하지 못했습니다: ${selector}`, selector);
     const name = `${model.provider}/${model.id}`;
     // 고정 대체와 명시 경로는 이름이 정확히 같을 때만 부른다. slot은 해석된 모델을 부른다.
-    if (!slotName && name !== selector) throw new HelperCallError(`${selector} 모델을 해석하지 못했습니다: ${name}`, typeof requested === "object" ? selector : name);
+    if (!slotName && name !== route) throw new HelperCallError(`${selector} 모델을 해석하지 못했습니다: ${name}`, typeof requested === "object" ? selector : name);
     identity = name;
     if (!model.input.includes("text")) throw new HelperCallError(`${name}은 텍스트 입력을 지원하지 않아 ${call.role} 도구에 쓸 수 없습니다.`, name);
     const sessionId = ctx.sessionManager.getSessionId();
@@ -385,7 +388,13 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
     signal.throwIfAborted();
     const maxTokens = call.maxTokens ?? model.maxTokens;
     const apiKey = ctx.modelRegistry.resolver(model, sessionId);
-    const effort = slotName ? await slotEffort(selector, model, call.effortFrom) : undefined;
+    let effort = await slotEffort(selector, model, call.effortFrom);
+    // Mandatory-reasoning models never get reasoning disabled: use their lowest practical depth.
+    if (effort === undefined && model.reasoning && model.thinking?.requiresEffort) {
+      const supported: readonly string[] = model.thinking.efforts ?? [];
+      effort = supported.includes("low") ? "low" : supported[0];
+      if (!effort) throw new HelperCallError(`${name}은 추론을 끌 수 없지만 지원 강도를 알리지 않아 부를 수 없습니다.`, name);
+    }
     let response: AssistantMessage;
     try {
       response = await usage.complete(model, {
@@ -558,8 +567,9 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
 }
 
 /**
- * modelRoles.skim이 `agy/<model>`이면(2026-12-06 사용자 결정 「tiny·memory·skim 제미나이의 하이드로젠이 맡았으면좋겠고」) 주 시도는 agy headless
- * 글 전용 실행이다. 파일 내용은 프롬프트에 실리고 agy는 도구를 쓰지 않는다. 쓸 수 없으면 오류로 바꿔 고정 Sonnet 대체가 잇는다.
+ * 기본 modelRoles.skim은 provider 모델(현재 DeepSeek V4 Flash)이고, `deep`은 modelRoles.slow의 강도 접미사까지 따른다.
+ * skim이 `agy/<model>`이면 주 시도는 agy headless 글 전용 실행이다. 파일 내용은 프롬프트에 실리고 agy는 도구를 쓰지 않는다.
+ * 쓸 수 없으면 오류로 바꿔 고정 Sonnet 대체가 잇는다.
  */
 export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, signal: AbortSignal, complete: SkimCompletion = callModel, agy: AgyRun = runAgy): Promise<HelperResult> {
   if (!input.question.trim() || input.paths.length === 0) return { text: "model: none\n질문과 경로를 하나 이상 지정해 주세요.", isError: false };

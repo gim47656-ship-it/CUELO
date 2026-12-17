@@ -47,23 +47,39 @@ function tokenizer(bytes: Buffer) {
 }
 
 const examples = {
-  solo: ['이 오류가 왜 생기는지 설명해줘', '작은 버그 하나 고치고 테스트해줘', '문구와 오타만 바꿔줘', '파일 전체를 검색해서 개수를 집계해줘', '하나의 모듈에서 순서대로 수정해줘'],
+  solo: [
+    '이 오류가 왜 생기는지 설명해줘', '작은 버그 하나 고치고 테스트해줘', '문구와 오타만 바꿔줘', '파일 전체를 검색해서 개수를 집계해줘', '하나의 모듈에서 순서대로 수정해줘',
+    'Explain why this error happens', 'Fix this small typo and run the test',
+  ],
   owner: [
     '복잡한 동시성 버그의 원인을 추적하고 수정부터 검증까지 한 사람이 맡아줘',
     '여러 모듈에 걸친 설계 충돌을 분석하고 전체 구조를 재설계해서 회귀 테스트까지 끝내줘',
     '서로 얽힌 시스템 장애를 처음부터 끝까지 조사하고 복구 설계를 구현해줘',
     '데이터 저장 장애의 원인 분석과 복구 검증까지 한 담당자가 책임져줘',
+    'Trace the root cause of this complex concurrency bug and own the fix through verification',
+    'Analyze the design conflict across several modules, redesign the structure and finish the regression tests',
   ],
   parallel: [
     '서로 독립된 두 기능을 나눠서 동시에 구현하고 따로 검증해줘',
     '프론트엔드 화면과 백엔드 서비스를 각각 병렬 개발해줘',
     '의존 관계 없는 여러 모듈의 개선 작업을 분리해서 진행해줘',
     '독립적인 API의 성능 개선과 별개인 웹 화면 개편을 각각 개발해서 테스트해줘',
+    'Implement two independent features separately and verify each one on its own',
+    'Build the frontend screen and the backend service in parallel as separate tracks',
   ],
 };
 
+type Ort = typeof import('onnxruntime-node');
+
+// Resolve beside this file first, then the installed runtime. Never from the working directory:
+// an untrusted checkout must not supply executable native code to the router.
+async function runtime(): Promise<Ort> {
+  try { return await import('onnxruntime-node'); } catch {}
+  return require(Bun.resolveSync('onnxruntime-node', join(homedir(), 'cuelo-run')));
+}
+
 async function load(dir: string) {
-  const ort: typeof import('onnxruntime-node') = require(Bun.resolveSync('onnxruntime-node', join(homedir(), 'cuelo-run')));
+  const ort = await runtime();
   const encode = tokenizer(await asset(dir, 'tokenizer.json', 'b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441'));
   const bytes = await asset(dir, 'model_quantized.onnx', '66fc00f5f29afcaff34092e1bdd20008ca3918265a82fb9695a551e510cc4ebc');
   const model = await ort.InferenceSession.create(bytes, { executionProviders: ['cpu'], intraOpNumThreads: 2, interOpNumThreads: 1 });
@@ -89,9 +105,10 @@ async function load(dir: string) {
     }
     groups.push({ route, vectors });
   }
+  // Over-long input is not classified from a truncated prefix: abstain and keep the original Auto decision.
   return async (text: string) => {
     const query = await embed(text);
-    if (!query) return 'solo';
+    if (!query) return 'abstain';
     const scores = groups.map(({ route, vectors }) => ({ route, score: Math.max(...vectors.map(v => v.reduce((s, x, i) => s + x * query[i], 0))) }));
     scores.sort((a, b) => b.score - a.score);
     const [best, next] = scores;

@@ -4238,14 +4238,16 @@ describe("required reviewer through the real cross_review tool", () => {
     rmSync(modelRoot, { recursive: true, force: true });
   });
 
-  test.each(["format", "repeated format", "anthropic", "openai", "quota", "policy", "wrong backup"] as const)("review recovery: %s", async scenario => {
+  test.each(["format", "repeated format", "anthropic", "openai", "quota", "policy", "configured backup", "cross-family backup"] as const)("review recovery: %s", async scenario => {
     const env = repo();
     writeFileSync(join(env.work, "a.ts"), MARKER_BASE);
     const oai = scenario === "openai";
     const primary = oai ? "openai-codex/gpt-6.3-astra" : "anthropic/claude-fable-5-2";
-    const backup = oai ? "openai-codex/gpt-6.2-sol" : OPUS;
+    // Any configured fallback of the same family backs up an outage; a fallback from the other family never does.
+    const anthropicFallback = scenario === "configured backup" ? SONNET : scenario === "cross-family backup" ? "openai-codex/gpt-6.2-sol" : OPUS;
+    const backup = oai ? "openai-codex/gpt-6.2-sol" : anthropicFallback;
     const roles = { crossReviewOpenAI: "openai-codex/gpt-6.3-astra", crossReviewAnthropic: "anthropic/claude-fable-5-2",
-      crossReviewOpenAIFallback: "openai-codex/gpt-6.2-sol", crossReviewAnthropicFallback: scenario === "wrong backup" ? SONNET : OPUS };
+      crossReviewOpenAIFallback: "openai-codex/gpt-6.2-sol", crossReviewAnthropicFallback: anthropicFallback };
     const saved = [process.env.OMP_CROSS_REVIEW_LEDGER, process.env.OMP_CROSS_REVIEW_DIR];
     process.env.OMP_CROSS_REVIEW_LEDGER = env.ledger;
     process.env.OMP_CROSS_REVIEW_DIR = env.snapshots;
@@ -4268,7 +4270,7 @@ describe("required reviewer through the real cross_review tool", () => {
         const retry = await executeCrossReview({ action: "review", previousReviewId: first.reviewId }, ctx, signal) as Awaited<ReturnType<typeof runReview>>;
         // 2026-12-15: a sole limited lane is skipped and the other family reviews instead.
         const otherFamily = scenario === "quota";
-        const switched = oai || scenario === "anthropic";
+        const switched = oai || scenario === "anthropic" || scenario === "configured backup";
         expect(hits).toEqual([otherFamily ? "openai-codex/gpt-6.3-astra" : switched ? backup : primary]);
         if (switched) expect(retry.parts?.[0]).toMatchObject({ model: backup, fallback: { model: primary, kind: "outage" } });
         expect(lastSystem.includes("Correct the format")).toBe(scenario.endsWith("format"));

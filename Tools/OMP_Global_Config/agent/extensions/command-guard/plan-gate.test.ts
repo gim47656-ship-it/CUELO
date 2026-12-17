@@ -137,7 +137,7 @@ function reason(result: unknown): string {
 }
 
 function proposal() {
-  const item = { name: "Parser", agent: "maker", model: "HARD_ASTRA", isolated: false,
+  const item = { name: "Parser", agent: "maker", model: "NORMAL_ASTRA", isolated: false,
     solutionSpace: "Parser architecture open", steps: [brief("독립 모듈", ["PLAN_OVERLAP: yes"])] };
   return { context: "Parser returns a tree", tasks: [item] };
 }

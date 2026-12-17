@@ -1,9 +1,11 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
-const dir = join(homedir(), '.omp/cache/delegation-router/minilm-2c4055b');
+const agentDir = process.env.PI_CODING_AGENT_DIR || process.env.OMP_AGENT_DIR;
+const dir = process.env.OMP_DELEGATION_MODEL_DIR
+  || join(agentDir ? dirname(agentDir) : join(homedir(), '.omp'), 'cache/delegation-router/minilm-2c4055b');
 const guidance = {
   solo: 'Use Main alone for optional work.',
   owner: 'Consider one Maker owning the full eligible scope, only if Auto savings justify it. Otherwise stay solo.',
@@ -19,14 +21,14 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let pending: ((route: Route | undefined) => void) | undefined;
 let onReady: (() => void) | undefined;
 
-function stop(failed = true, fallback?: Route) {
+function stop(failed = true) {
   clearTimeout(timer);
   const proc = child;
   child = undefined;
   ready = false;
   onReady = undefined;
   if (failed) retryAt = performance.now() + 60000;
-  pending?.(fallback);
+  pending?.(undefined);
   pending = undefined;
   proc?.kill('SIGKILL');
 }
@@ -53,8 +55,8 @@ export function warmDelegationRouter() {
           send();
           return;
         }
-      } else if (pending && (value === 'solo' || value === 'owner' || value === 'parallel')) {
-        pending(value);
+      } else if (pending && (value === 'solo' || value === 'owner' || value === 'parallel' || value === 'abstain')) {
+        pending(value === 'abstain' ? undefined : value);
         pending = undefined;
       } else { stop(); return; }
       timer = setTimeout(() => stop(false), 300000);
@@ -67,19 +69,20 @@ export async function delegationHint(text: string) {
   if (assignment.test(text)) return undefined;
   warmDelegationRouter();
   if (!child) return undefined;
-  let route: Route | undefined = 'solo';
+  // Busy, over-long, timed-out or failed classification injects nothing: the original Auto decision stays.
+  let route: Route | undefined;
   if (!pending && text.length <= 2048) {
     route = await new Promise<Route | undefined>(resolve => {
       pending = resolve;
       clearTimeout(timer);
       const send = () => {
-        timer = setTimeout(() => stop(true, 'solo'), 150);
+        timer = setTimeout(() => stop(true), 150);
         try { child!.send(text); } catch { stop(); }
       };
       if (ready) send();
       else {
         onReady = send;
-        timer = setTimeout(() => stop(true, 'solo'), 1200);
+        timer = setTimeout(() => stop(true), 1200);
       }
     });
   }

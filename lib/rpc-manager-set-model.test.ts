@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import type { AgentSessionLike } from "./omp-types";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentSessionWrapper } from "./rpc-manager";
+import { characterSeat } from "./rpc/model-account";
 
 interface Model {
   provider: string;
@@ -278,6 +282,15 @@ function createAccountWrapper(modelRegistry: DeepPartial<AgentSessionLike["model
   };
 }
 
+// Seat lookups read PI_CODING_AGENT_DIR/config.yml: point it at an empty folder so the developer's profile never decides a result.
+const seatsDir = mkdtempSync(join(tmpdir(), "cuelo-seats-"));
+const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = seatsDir;
+after(() => {
+  if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
+  rmSync(seatsDir, { recursive: true, force: true });
+});
+
 const ANTHROPIC_ACCOUNTS: Account[] = [
   { credentialId: 7, position: 0, active: false },
   { credentialId: 9, position: 1, active: true },
@@ -313,6 +326,53 @@ test("a failed Codex preset restores an unpinned session", async () => {
     accounts: [{ credentialId: 9, position: 1, active: false }], model: DEEPSEEK, failThinkingLevel: "auto",
   });
   await assert.rejects(wrapper.send({ type: "set_model", provider: ASTRA.provider, modelId: ASTRA.id, oauthPosition: 1, thinkingLevel: "auto" }));
+  assert.deepEqual([activeAccount(), label(), inner.model], [undefined, undefined, DEEPSEEK]);
+});
+
+test("unverifiable Anthropic character pins leave the previous account and model untouched", async () => {
+  const { registry } = createRegistry({ models: [OPUS] });
+  const { wrapper, activeAccount, inner } = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
+  const sessions = inner.modelRegistry?.authStorage?.sessions;
+  assert.ok(sessions);
+  assert.equal(Reflect.deleteProperty(sessions, "exactLabel"), true);
+  await assert.rejects(wrapper.send({ type: "set_model", provider: OPUS.provider, modelId: OPUS.id, oauthPosition: 0 }), /캐릭터를 고정/);
+  assert.deepEqual([activeAccount(), inner.model], [9, DEEPSEEK]);
+});
+
+test("Anthropic character presets pin the exact alias and follow the harness characterSeats", async () => {
+  const { registry } = createRegistry({ models: [OPUS] });
+  const config = join(seatsDir, "config.yml");
+  try {
+    // No config: the roster slot is the seat.
+    const plain = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
+    for (const [oauthPosition, id, alias] of [[0, 7, "RIN(린)"], [1, 9, "MIO(미오)"]] as const) {
+      await plain.wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition });
+      assert.deepEqual([plain.activeAccount(), plain.label()], [id, alias]);
+    }
+    // Swapped seats in config.yml remap the account but keep the character alias.
+    writeFileSync(config, '\uFEFFmodelRoles: {}\ncharacterSeats:\n  "RIN(린)": 1\n  "MIO(미오)": 0\n');
+    assert.deepEqual([characterSeat("RIN(린)", config), characterSeat("MIO(미오)", config), characterSeat("NAGI(나기)", config)], [1, 0, undefined]);
+    const swapped = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
+    await swapped.wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition: 0 });
+    assert.deepEqual([swapped.activeAccount(), swapped.label()], [9, "RIN(린)"]);
+    // An unreadable seat setting never falls back to the roster slot: the pin fails and the account is kept.
+    for (const broken of ["characterSeats: [\n", 'characterSeats:\n  "RIN(린)": -1\n']) {
+      writeFileSync(config, broken);
+      assert.throws(() => characterSeat("RIN(린)", config));
+      const kept = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
+      await assert.rejects(kept.wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition: 0 }));
+      assert.deepEqual([kept.activeAccount(), kept.label(), kept.inner.model], [9, undefined, DEEPSEEK]);
+    }
+    assert.equal(characterSeat("RIN(린)", join(seatsDir, "missing.yml")), undefined);
+  } finally { rmSync(config, { force: true }); }
+});
+
+test("an exact Anthropic alias pin is released back to an unpinned session when the preset fails", async () => {
+  const { registry } = createRegistry({ models: [OPUS] });
+  const { wrapper, activeAccount, label, inner } = createAccountWrapper(registry, {
+    accounts: ANTHROPIC_ACCOUNTS.map((account) => ({ ...account, active: false })), model: DEEPSEEK, failThinkingLevel: "auto",
+  });
+  await assert.rejects(wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition: 1, thinkingLevel: "auto" }));
   assert.deepEqual([activeAccount(), label(), inner.model], [undefined, undefined, DEEPSEEK]);
 });
 

@@ -1,5 +1,32 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
+import { parse as parseYaml } from "yaml";
 import { CHARACTER_ROSTER } from "../hanse-resource-client";
 import { AgentSessionLike, SessionOAuthAccountList } from "../omp-types";
+
+/**
+ * Anthropic 캐릭터(RIN·MIO)의 실제 OAuth 좌석. 하네스와 같은 `config.yml` `characterSeats`를 읽고,
+ * 파일이나 그 캐릭터 키가 없으면 화면 roster의 자리를 그대로 쓴다(undefined). 좌석 번호는 공개 저장소에 적지 않는 운영 정보다.
+ * 파일을 읽거나 해석하지 못하거나 좌석 값이 올바르지 않으면 다른 계정을 고정하지 않도록 던진다.
+ */
+export function characterSeat(alias: string, configPath = join(process.env.PI_CODING_AGENT_DIR || getAgentDir(), "config.yml")): number | undefined {
+  let text: string;
+  try {
+    text = readFileSync(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const parsed = parseYaml(text.replace(/^\uFEFF/u, "")) as { characterSeats?: unknown } | null;
+  const seats = parsed?.characterSeats;
+  if (seats === undefined || seats === null) return undefined;
+  if (typeof seats !== "object" || Array.isArray(seats)) throw new Error("config.yml characterSeats가 올바르지 않습니다.");
+  const value = (seats as Record<string, unknown>)[alias];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error(`config.yml characterSeats의 ${alias} 좌석이 올바르지 않습니다.`);
+  return value;
+}
 
 type ProviderOAuthAccount = SessionOAuthAccountList["accounts"][number];
 
@@ -46,11 +73,11 @@ export async function snapshotProviderAccount(
   const listing = await readProviderAccounts(session, provider);
   if (!listing.ok) return { ok: false, reason: listing.reason };
   const credentialId = listing.accounts.find((account) => account.active)?.credentialId;
-  const exactLabel = provider === "openai-codex"
+  const exactLabel = provider === "openai-codex" || provider === "anthropic"
     ? session.modelRegistry.authStorage?.sessions?.exactLabel?.(provider, session.sessionId)
     : undefined;
   if (exactLabel && credentialId === undefined) {
-    return { ok: false, reason: "고정된 Codex 계정을 확인할 수 없습니다." };
+    return { ok: false, reason: `고정된 ${provider === "openai-codex" ? "Codex" : "Anthropic"} 계정을 확인할 수 없습니다.` };
   }
   return { ok: true, snapshot: { provider, credentialId, ...(exactLabel ? { exactLabel } : {}) } };
 }
@@ -69,7 +96,7 @@ export async function restoreProviderAccount(
         snapshot.exactLabel ? { exactLabel: snapshot.exactLabel } : undefined) ?? false;
     }
     // release는 고정 계정을 보호한다. 이전에 pin이 없던 세션은 방금 고정한 계정을 일반 선호로 되돌린 뒤 푼다.
-    if (snapshot.provider === "openai-codex") {
+    if (snapshot.provider === "openai-codex" || authStorage.sessions?.exactLabel?.(snapshot.provider, session.sessionId)) {
       const current = authStorage.oauth.accounts(snapshot.provider, session.sessionId).find((account) => account.active);
       if (!current) return !authStorage.sessions.exactLabel?.(snapshot.provider, session.sessionId);
       if (authStorage.sessions.exactLabel?.(snapshot.provider, session.sessionId)
@@ -87,7 +114,8 @@ export async function restoreProviderAccount(
  * durable credential id를 받으므로 화면이 읽는 것과 같은 목록에서 자리를 해석한다. 그 자리가
  * 없거나 설정되지 않으면 실패로 끝내고 다른 계정으로 대체하지 않는다.
  *
- * Codex 캐릭터는 코어가 재시도할 때도 다른 계정으로 넘어가지 않도록 별칭까지 고정한다.
+ * Codex 캐릭터는 코어가 재시도할 때도 다른 계정으로 넘어가지 않도록 별칭까지 고정한다. Anthropic 캐릭터(RIN·MIO)는
+ * 하네스처럼 `characterSeats`의 좌석과 별칭으로 고정한다. 캐릭터 별칭을 검증할 수 없으면 변경하지 않는다.
  */
 export async function pinProviderAccount(
   session: AgentSessionLike,
@@ -104,17 +132,27 @@ export async function pinProviderAccount(
   if (!listing.ok) return { ok: false, reason: listing.reason };
   if (listing.accounts.length === 0) return { ok: false, reason: "저장된 OAuth 계정이 없습니다." };
   const sessions = session.modelRegistry.authStorage.sessions;
-  const exactLabel = provider === "openai-codex"
+  const character = provider === "openai-codex" || provider === "anthropic"
     ? CHARACTER_ROSTER.find((entry) => entry.provider === provider && entry.oauthPosition === oauthPosition)?.alias
     : undefined;
-  if (provider === "openai-codex" && (!exactLabel || typeof sessions.exactLabel !== "function")) {
-    return { ok: false, reason: `Codex OAuth 저장 위치 ${oauthPosition}에 캐릭터를 고정할 수 없습니다.` };
+  if ((provider === "openai-codex" && !character) || (character && typeof sessions.exactLabel !== "function")) {
+    return { ok: false, reason: `${provider === "openai-codex" ? "Codex" : "Anthropic"} OAuth 저장 위치 ${oauthPosition}에 캐릭터를 고정할 수 없습니다.` };
+  }
+  const exactLabel = character;
+  // The screen names the character by its roster slot; the harness seat in config.yml decides the real account.
+  let seat = oauthPosition;
+  if (provider === "anthropic" && character) {
+    try {
+      seat = characterSeat(character) ?? oauthPosition;
+    } catch (error) {
+      return { ok: false, reason: `캐릭터 좌석 설정을 읽지 못해 ${character} 계정을 고정하지 않았습니다: ${error instanceof Error ? error.message : String(error)}` };
+    }
   }
   const matchesSeat = (candidate: ProviderOAuthAccount, index: number) =>
-    (exactLabel || Number.isInteger(candidate.position) ? candidate.position : index) === oauthPosition;
+    (exactLabel || Number.isInteger(candidate.position) ? candidate.position : index) === seat;
   const account = listing.accounts.find(matchesSeat);
   if (!account) {
-    return { ok: false, reason: `${provider} OAuth 저장 위치 ${oauthPosition}의 계정이 없습니다.` };
+    return { ok: false, reason: `${provider} OAuth 저장 위치 ${seat}의 계정이 없습니다.` };
   }
   let pinned = false;
   try {

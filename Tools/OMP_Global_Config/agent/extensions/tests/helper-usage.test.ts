@@ -17,7 +17,8 @@ import { interpret } from "../lib/interpreter";
 import { createPreflightCheck } from "../lib/preflight-check";
 import { suggestNext } from "../prompt-suggestion";
 import { helperAttemptRecorder } from "../lib/helper-usage";
-import { callModel, ROLE_PRIMARY } from "../skim";
+import { callModel, ROLE_PRIMARY, skimQuestion } from "../skim";
+import { draftDocument } from "../draft";
 
 // The 19.4.0 guard reports both attempts. Later supported guards add the cut attempt's spend to the continuation.
 const { version: piAiVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.resolve("@oh-my-pi/pi-ai")), "utf8"));
@@ -30,11 +31,13 @@ const dispatchRejection = new Error("fixture stream rejected after dispatch");
 let plan: Array<"stall" | "answer" | "no-usage" | "review" | "reject"> = [];
 let routedModel: string | undefined;
 let sentEffort: string | undefined;
+let sentDisabled: boolean | undefined;
 
 const usage = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 registerCustomApi(API, ((model: { provider: string; id: string }, _context: unknown, options: { reasoning?: string }) => {
   sentEffort = options.reasoning;
+  sentDisabled = (options as { disableReasoning?: boolean }).disableReasoning;
   const stream = createAssistantMessageEventStream();
   const step = plan.shift() ?? "answer";
   if (step === "reject") {
@@ -61,13 +64,13 @@ afterAll(() => {
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture(provider: string, efforts?: readonly string[], reasoning = Boolean(efforts)) {
+function fixture(provider: string, efforts?: readonly string[], reasoning = Boolean(efforts), requiresEffort = false) {
   const cwd = mkdtempSync(join(tmpdir(), "helper-usage-"));
   directories.push(cwd);
   const model = { id: "fake-m", name: "fake", api: API, provider, baseUrl: "http://127.0.0.1:1", reasoning, input: ["text"],
     identity: { class: "unknown" },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 512,
-    ...(efforts ? { thinking: { mode: "effort", efforts, defaultLevel: "medium" } } : {}) };
+    ...(efforts ? { thinking: { mode: "effort", efforts, defaultLevel: "medium", ...(requiresEffort ? { requiresEffort } : {}) } } : {}) };
   const sessionManager = SessionManager.inMemory(cwd);
   sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "request" }], timestamp: Date.now() });
   const ctx = {
@@ -191,6 +194,39 @@ describe("helper per-attempt usage ledger", () => {
     }
   });
 
+  test("deep skim and deep draft send the slow role's suffix effort instead of disabling reasoning", async () => {
+    const { ctx } = fixture("fakeprov", ["low", "medium", "high", "xhigh"], true, true);
+    writeFileSync(join(ctx.cwd, "notes.txt"), "fact");
+    const slow = "fakeprov/fake-m:high";
+    sentEffort = undefined;
+    const skimmed = await roles({ skim: "other/model", slow })(() => skimQuestion({ paths: ["notes.txt"], question: "q", deep: true }, ctx, signal));
+    expect(skimmed.isError).toBe(false);
+    expect(skimmed.text).toStartWith("model: fakeprov/fake-m");
+    expect(sentEffort).toBe("high");
+    expect(sentDisabled).not.toBe(true);
+    sentEffort = undefined;
+    const drafted = await roles({ draft: "other/model", slow })(() => draftDocument({ instruction: "write", output: "out.md", deep: true }, ctx, signal));
+    expect(drafted.isError).toBe(false);
+    expect(sentEffort).toBe("high");
+  });
+
+  test("a mandatory-reasoning model without a fixed effort gets its lowest practical depth, never disabled reasoning", async () => {
+    const { ctx } = fixture("fakeprov", ["low", "medium", "high"], true, true);
+    sentEffort = undefined;
+    await roles({ skim: "fakeprov/fake-m" })(() => callModel("prompt", ctx, signal, ROLE_PRIMARY));
+    expect(sentEffort).toBe("low");
+    expect(sentDisabled).not.toBe(true);
+    await roles({ skim: "fakeprov/fake-m" })(() => callModel("prompt", ctx, signal, { route: "fakeprov/fake-m:medium" }));
+    expect(sentEffort).toBe("medium");
+    // No advertised depth: refuse before dispatch instead of sending disableReasoning.
+    const empty = fixture("fakeprov", [], true, true).ctx;
+    sentDisabled = undefined;
+    sentEffort = "untouched";
+    await expect(roles({ skim: "fakeprov/fake-m" })(() => callModel("prompt", empty, signal, ROLE_PRIMARY))).rejects.toThrow("지원 강도");
+    expect(sentEffort).toBe("untouched");
+    expect(sentDisabled).toBeUndefined();
+  });
+
   test("cross_review reviewer records all guarded usage once", async () => {
     plan = ["stall", "answer"];
     const { ctx, ledger, leaf } = fixture("anthropic");
@@ -292,6 +328,49 @@ describe("helper per-attempt usage ledger", () => {
     const { ctx } = fixture("fakeprov", ["low", "medium"]);
     await roles({ interpreter: "fakeprov/fake-m:low" })(() => interpret("translate", "korean-reply-translation", ctx, signal));
     expect(sentEffort).toBe("low");
+  });
+
+  test("interpreter honors a medium suffix and never disables a mandatory-reasoning model", async () => {
+    const { ctx } = fixture("fakeprov", ["low", "medium"], true, true);
+    await roles({ interpreter: "fakeprov/fake-m:medium" })(() => interpret("translate", "korean-reply-translation", ctx, signal));
+    expect(sentEffort).toBe("medium");
+    sentEffort = undefined;
+    await roles({ interpreter: "fakeprov/fake-m" })(() => interpret("translate", "korean-reply-translation", ctx, signal));
+    expect(sentEffort).toBe("low");
+    expect(sentDisabled).not.toBe(true);
+  });
+
+  test("interpreterFallback takes over once on an operational primary failure but not on a provider denial", async () => {
+    const { ctx } = fixture("openai-codex");
+    const primary = ctx.model!;
+    const backup = { ...primary, provider: "anthropic", id: "fake-backup" };
+    const models = ctx.models as unknown as { resolve: (selector: string) => unknown };
+    models.resolve = (selector: string) => selector === "@interpreter" ? primary : selector === "anthropic/fake-backup" ? backup : undefined;
+    const registry = ctx.modelRegistry as unknown as { getApiKey: (model: { id: string }) => Promise<string | undefined> };
+    const run = () => roles({ interpreter: "openai-codex/fake-m", interpreterFallback: "anthropic/fake-backup" })(
+      () => interpret("translate", "korean-reply-translation", ctx, signal));
+    // Missing credential on the primary.
+    registry.getApiKey = async (model) => model.id === "fake-m" ? undefined : "key";
+    expect((await run()).text).toBe("final answer");
+    registry.getApiKey = async () => "key";
+    // An errored primary answer (the core guard retries once), then the fallback answers.
+    plan = ["stall", "stall", "answer"];
+    expect((await run()).text).toBe("final answer");
+    expect(plan).toEqual([]);
+    // The fallback's own :medium suffix is honored on the failure path.
+    const deep = fixture("openai-codex", ["low", "medium"], true, true);
+    const deepBackup = { ...deep.ctx.model!, provider: "anthropic", id: "fake-backup" };
+    (deep.ctx.models as unknown as { resolve: (selector: string) => unknown }).resolve = (selector: string) =>
+      selector === "@interpreter" ? deep.ctx.model : selector === "anthropic/fake-backup" ? deepBackup : undefined;
+    (deep.ctx.modelRegistry as unknown as { getApiKey: (model: { provider: string }) => Promise<string | undefined> }).getApiKey =
+      async (model) => model.provider === "openai-codex" ? undefined : "key";
+    sentEffort = undefined;
+    expect((await roles({ interpreter: "openai-codex/fake-m:low", interpreterFallback: "anthropic/fake-backup:medium" })(
+      () => interpret("translate", "korean-reply-translation", deep.ctx, signal))).text).toBe("final answer");
+    expect(sentEffort).toBe("medium");
+    // A provider denial is not an outage: no fallback call.
+    registry.getApiKey = async (model) => { if (model.id === "fake-m") throw new Error("safety policy refusal"); return "key"; };
+    await expect(run()).rejects.toThrow("safety policy refusal");
   });
 
   test("interpreter records all guarded usage once", async () => {

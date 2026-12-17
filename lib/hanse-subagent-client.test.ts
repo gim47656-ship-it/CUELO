@@ -189,7 +189,9 @@ test("ignores TASK_TITLE lookalikes inside TASK_GUARD and uses archive metadata"
     "OWNED_PATHS: src/",
   ].join("\n");
   assert.equal(readExplicitTaskTitle(guardOnly), null);
-  assert.equal(readExplicitTaskTitle("TASK_TITLE: English title"), null);
+  assert.equal(readExplicitTaskTitle("TASK_TITLE: English title"), "English title");
+  assert.equal(readExplicitTaskTitle("TASK_TITLE:\nDo not display this instruction"), null);
+  assert.equal(readExplicitTaskTitle("TASK_TITLE: A\nTASK_TITLE: B"), null);
   const presentation = resolveSubagentTaskPresentation({
     key: "live-archive:stable",
     identity: "live-archive",

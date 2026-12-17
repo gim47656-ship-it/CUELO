@@ -640,19 +640,26 @@ export async function reattachRetiredBranch(cwd: string, options: { signal?: Abo
  * 커밋 안 한 수정은 충돌 없을 때만 3-way)으로 따라가게 한다(2026-11-14 사용자 목표: 합친 뒤 메인 체크아웃이 main을 받는다).
  * 다른 브랜치·분리된 HEAD·갈라진 이력이면 건드리지 않고 그 이유만 돌려준다.
  */
-async function followMainCheckout(repo: Repo, state: State): Promise<string> {
+async function followMainCheckout(repo: Repo, state: State, pushed: string) {
+  const blocked = (note: string) => ({ synced: false, note });
   // -z: 탭·줄바꿈 같은 문자가 든 경로를 git이 따옴표로 감싸 바꾸지 않게 NUL 구분 출력으로 읽는다. 첫 빈 필드까지가 첫 항목(메인 체크아웃)이다.
   const listed = await git(repo, ["worktree", "list", "--porcelain", "-z"]);
-  if (listed.code !== 0) return `could not list worktrees: ${(listed.stderr || listed.stdout).trim()}`;
+  if (listed.code !== 0) return blocked(`could not list worktrees: ${(listed.stderr || listed.stdout).trim()}`);
   const fields = listed.stdout.split("\0");
   const main = fields.slice(0, Math.max(0, fields.indexOf("")));
   const path = main.find((field) => field.startsWith("worktree "))?.slice("worktree ".length);
-  if (!path || main.includes("bare")) return "the repository has no main checkout";
+  if (!path || main.includes("bare")) return blocked("the repository has no main checkout");
   const branch = main.find((field) => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
-  if (branch !== state.target) return `${path} is on ${branch ?? "a detached HEAD"}, not ${state.target}; left unchanged`;
+  if (branch !== state.target) return blocked(`${path} is on ${branch ?? "a detached HEAD"}, not ${state.target}; left unchanged`);
   const sync = await syncBehindUpstream(spawnExec(), "git", path);
-  if (sync.pulled === 0) return `${path}: ${sync.note ?? "already up to date"}`;
-  return `fast-forwarded ${path} by ${sync.pulled} commit(s)` + (sync.merged.length ? `; merged uncommitted edits in ${sync.merged.join(", ")}` : "");
+  const note = sync.pulled === 0 ? `${path}: ${sync.note ?? "already up to date"}`
+    : `fast-forwarded ${path} by ${sync.pulled} commit(s)` + (sync.merged.length ? `; merged uncommitted edits in ${sync.merged.join(", ")}` : "");
+  const ref = await git(repo, ["-C", path, "symbolic-ref", "-q", "HEAD"]);
+  const included = await git(repo, ["-C", path, "merge-base", "--is-ancestor", pushed, "HEAD"]);
+  if (ref.code !== 0 || ref.stdout.trim() !== `refs/heads/${state.target}` || included.code !== 0) {
+    return blocked(`${path}: ${sync.note ?? `could not verify ${pushed} on ${state.target}`}`);
+  }
+  return { synced: true, note };
 }
 
 async function ensureCleanTracked(repo: Repo, stage: string): Promise<void> {
@@ -882,7 +889,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       : retired.gone
         ? await retireLocalBranch(repo, state, outcome.pushed).catch((retireError) => `local branch cleanup failed: ${String(retireError)}`)
         : "the local branch was kept because its remote copy was kept";
-    const mainNote = await followMainCheckout(repo, state).catch((syncError) => `main checkout follow failed: ${String(syncError)}`);
+    const { synced, note: mainNote } = await followMainCheckout(repo, state, outcome.pushed)
+      .catch((error) => ({ synced: false, note: `main checkout follow failed: ${String(error)}` }));
     const files = (await gitOk(repo, "complete", ["diff", "--name-only", "-z", "--no-renames", state.previousTarget, outcome.pushed])).split("\0").filter(Boolean);
     await clearState(repo);
     const syncHint = process.platform === "win32" ? "" : `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
@@ -892,10 +900,11 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
     return {
       content: [{
         type: "text" as const,
-        text: `Integrated ${state.branch} and pushed ${outcome.pushed} to ${state.remote} ${upstreamRef}.`
+        text: (synced ? "" : `WARNING: Main checkout not synchronized. ${mainNote}. Report this separately; the push succeeded. Do not push again.\n`)
+          + `Integrated ${state.branch} and pushed ${outcome.pushed} to ${state.remote} ${upstreamRef}.`
           + (turn.waitedSeconds >= 1 ? ` Waited ${turn.waitedSeconds}s for another local git_integrate to ${state.target} to finish first.` : "")
           + (state.moves > 0 ? ` The target moved ${state.moves} time(s) before the push; the branch was rebased onto it and checked on the commit that was pushed.` : "")
-          + ` Session branch: ${branchNote}.` + ` Local branch: ${localNote}.` + ` Main checkout: ${mainNote}.`
+          + ` Session branch: ${branchNote}. Local branch: ${localNote}.` + (synced ? ` Main checkout: ${mainNote}.` : "")
           + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "")
           + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
           + (integrationWaiver ? `\nIntegration check waived after user confirmation: ${integrationWaiver}` : "")
@@ -904,6 +913,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       details: {
         ok: true, stage: "complete", commitSha: outcome.pushed, remote: state.remote, upstreamRef, branch: state.branch,
         previousTarget: state.previousTarget, moves: state.moves, turnWaitSeconds: turn.waitedSeconds, checks: ran, branchSync: branchNote, localBranch: localNote, mainCheckout: mainNote,
+        mainCheckoutSynced: synced,
         ...(finalizeChecks ? { finalizeChecks } : {}),
         ...(vmBuild ? { vmBuild } : {}),
         ...(integrationWaiver ? { integrationWaiver } : {}),

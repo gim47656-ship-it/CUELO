@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { helperAttemptRecorder } from "./helper-usage";
-import { beforeModelAbort, directFallbackModel, modelRoleSelector, sameModelRoutes } from "./model-routes";
+import { beforeModelAbort, modelRoleSelector, operationalFailure, resolveExactDirectModel, sameModelRoutes } from "./model-routes";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 
 /**
@@ -42,14 +42,17 @@ export const TRANSLATION_SECRET_PATTERN = new RegExp(
 
 /**
  * 통역 모델로 한 번 호출해 텍스트 답을 돌려준다. 출력 한도에서 끊기면 끊긴 답과 `truncated`를 함께 준다.
- * An explicit alternate takes over on a usage limit, within the caller's deadline.
+ * The explicit interpreterFallback takes over once when the primary hits a usage limit or an operational failure (5xx,
+ * timeout, missing credential, empty answer), never on cancellation or a provider denial, within the caller's deadline. Without one, only a usage limit tries the same model's routes.
  */
 export async function interpret(prompt: string, purpose: string, ctx: ExtensionContext, signal: AbortSignal): Promise<{ text: string; truncated: boolean }> {
   const { isUsageLimitOutcome } = await import("@oh-my-pi/pi-ai");
   const selector = await modelRoleSelector(ctx.cwd, INTERPRETER_ROLE);
   const role = selector ? INTERPRETER_ROLE : "tiny";
   const primary = ctx.models.resolve(`@${role}`);
-  const configured = await directFallbackModel(ctx, "interpreterFallback");
+  // The fallback selector may carry its own :low or :medium depth; the model itself must still resolve exactly.
+  const fallbackSelector = await modelRoleSelector(ctx.cwd, "interpreterFallback");
+  const configured = resolveExactDirectModel(ctx, fallbackSelector?.replace(/:(low|medium)$/, ""));
   const fallback = configured && !(primary && configured.provider === primary.provider && configured.id === primary.id) ? configured : undefined;
   if (!primary && !fallback) throw new Error(`modelRoles.${role} 모델을 해석하지 못했습니다.`);
   const sessionId = ctx.sessionManager.getSessionId();
@@ -58,37 +61,52 @@ export async function interpret(prompt: string, purpose: string, ctx: ExtensionC
   for (let index = 0; index < models.length; index++) {
     const model = models[index]!;
     signal.throwIfAborted();
+    // The stopped response, missing credential or empty answer behind a thrown error, so the fallback decision sees the real cause.
+    let cause: unknown;
     try {
       const usage = helperAttemptRecorder(ctx, { purpose, role: model === fallback ? "interpreterFallback" : role, model });
-      const effort = model === primary && selector?.endsWith(":low")
-        ? model.thinking?.efforts.find(level => level === "low") : undefined;
+      const supported: readonly string[] = model.reasoning ? model.thinking?.efforts ?? [] : [];
+      const pinned = /:(low|medium)$/.exec((model === fallback ? fallbackSelector : selector) ?? "")?.[1];
+      let effort = pinned && supported.includes(pinned) ? pinned : undefined;
+      // Mandatory-reasoning models reject disabled reasoning: use their lowest practical depth instead.
+      if (!effort && model.thinking?.requiresEffort) {
+        effort = supported.includes("low") ? "low" : supported[0];
+        if (!effort) throw new Error(`${model.provider}/${model.id}은 추론을 끌 수 없지만 지원 강도를 알리지 않습니다.`);
+      }
       const response = await beforeModelAbort(signal, async () => {
         if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal }))) {
+          cause = "credential";
           throw new Error(`${model.provider}/${model.id} 모델 자격을 찾지 못했습니다.`);
         }
         signal.throwIfAborted();
         return usage.complete(model, {
           messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
         }, { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined,
-          ...(effort ? { reasoning: effort } : { disableReasoning: true }), signal });
+          ...(effort ? { reasoning: effort as never } : { disableReasoning: true }), signal });
       });
       usage.assertSaved();
       signal.throwIfAborted();
       const truncated = response.stopReason === "length";
       if (response.stopReason !== "stop" && !truncated) {
+        cause = response;
         throw new Error(response.errorMessage ?? `Model stopped: ${response.stopReason}`);
       }
       const text = response.content.filter((part) => part.type === "text").map((part) => part.text).join("").trim();
-      if (!text) throw new Error(`${role} 모델이 빈 답을 반환했습니다.`);
+      if (!text) {
+        cause = "empty";
+        throw new Error(`${role} 모델이 빈 답을 반환했습니다.`);
+      }
       return { text, truncated };
     } catch (error) {
       lastError = error;
       if (signal.aborted) throw error;
-      if (index === 0 && primary && isUsageLimitOutcome(undefined, error instanceof Error ? error.message : String(error))) {
-        if (fallback) {
-          models.push(fallback);
-          continue;
-        }
+      if (index !== 0 || !primary) continue;
+      const limited = isUsageLimitOutcome(undefined, error instanceof Error ? error.message : String(error));
+      if (fallback) {
+        if (limited || cause === "empty" || cause === "credential" || await operationalFailure(cause ?? error)) models.push(fallback);
+        continue;
+      }
+      if (limited) {
         for (const route of await sameModelRoutes(ctx.cwd, `${primary.provider}/${primary.id}`)) {
           const next = ctx.models.resolve(route);
           if (next) models.push(next);

@@ -338,6 +338,14 @@ describe("character voice identity", () => {
     expect(parseCharacterIntent("린으로 교체하자")).toEqual({ kind: "switch", alias: "RIN(린)" });
   });
 
+  test("audit conditionals and quoted examples are not summon requests", () => {
+    expect(parseCharacterIntent("모델명+강도로 호출하면 자동 승격\n웹 UI RIN/MIO 좌석 정합화")).toBeUndefined();
+    expect(parseCharacterIntent("린을 소환할 때 어떤 화면이 떠?")).toBeUndefined();
+    expect(parseCharacterIntent("`미오 호출해`라는 예시를 수정해")).toBeUndefined();
+    expect(parseCharacterIntent("`미오 호출해`가 아니라 린 호출해서 검토해")).toEqual({ kind: "summon", aliases: ["RIN(린)"] });
+    expect(parseCharacterIntent("미오 호출하면서 감사 시작해")).toEqual({ kind: "summon", aliases: ["MIO(미오)"] });
+  });
+
   test("a summon verb followed by a particle is a noun, not a summon command", () => {
     // 2026-10-26: `미오호출도 프록시로바꿔임마`가 소환으로 읽혔다.
     expect(parseCharacterIntent("미오호출도 프록시로바꿔임마")).toBeUndefined();

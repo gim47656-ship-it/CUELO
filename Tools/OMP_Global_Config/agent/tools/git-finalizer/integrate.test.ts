@@ -230,6 +230,9 @@ describe("git_integrate", () => {
     expect(git(f.work, ["rev-parse", "HEAD"])).toBe(before);
     expect(await readFile(join(f.work, "b.txt"), "utf8")).toBe("local-b\n");
     expect(output?.details.mainCheckout).not.toContain("fast-forwarded");
+    expect(output?.details.mainCheckoutSynced).toBe(false);
+    expect(output?.content[0].text).toStartWith("WARNING: Main checkout not synchronized.");
+    expect(remoteRef(f)).toBe(output?.details.commitSha);
   }, TIMEOUT);
 
   test("follows a main checkout whose path contains a tab (read with -z, never git's quoted form)", async () => {
@@ -240,6 +243,7 @@ describe("git_integrate", () => {
     const pushed = remoteRef(f);
     expect(git(f.work, ["rev-parse", "HEAD"])).toBe(pushed);
     expect(output?.details.mainCheckout).toBe(`fast-forwarded ${f.work} by 1 commit(s)`);
+    expect(output?.details.mainCheckoutSynced).toBe(true);
   }, TIMEOUT);
 
   test("stops on a conflict with both intents, refuses leftover markers, then publishes the resolution", async () => {

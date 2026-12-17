@@ -139,11 +139,6 @@ async function callReviewer(
 
 const FORMAT_RETRY = REVIEW_SYSTEM + " The previous reply was not usable JSON. Correct the format: return exactly one JSON object with a findings array. Each finding needs a nonempty claim and severity blocker, major or minor (never advisory). Preserve real blockers, all requested verdicts and the original review criteria. Do not use markdown.";
 
-const OUTAGE_ROUTES = {
-  anthropic: ["anthropic/claude-fable-5-2", "anthropic/claude-opus-5-5"],
-  openai: ["openai-codex/gpt-6.3-astra", "openai-codex/gpt-6.2-sol"],
-} as const;
-
 async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<ReviewDeps> {
   const path = ledgerPath();
   const ledger = createRoutingLedger(path);
@@ -160,10 +155,10 @@ async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<R
       const { selector, model } = await resolveReviewer(family, ctx);
       const effort = reviewerEffort(model, picked);
       const name = model.provider + "/" + model.id;
-      const [primary, approved] = OUTAGE_ROUTES[family];
-      const alternate = name === primary && selector === primary
-        ? await directFallbackModel(ctx, SLOT[family] + "Fallback").catch(() => undefined) : undefined;
-      const backup = alternate && alternate.provider + "/" + alternate.id === approved ? alternate : undefined;
+      // The configured crossReview*Fallback slot backs up an outage when it is another model of the same family.
+      const alternate = await directFallbackModel(ctx, SLOT[family] + "Fallback").catch(() => undefined);
+      const approved = alternate ? alternate.provider + "/" + alternate.id : "";
+      const backup = alternate && approved !== name && authorFamily(approved) === family ? alternate : undefined;
       return {
         model: name, effort,
         fingerprint: createHash("sha256").update(JSON.stringify([selector, model, effort, backup, FORMAT_RETRY])).digest("hex"),
