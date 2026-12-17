@@ -31,7 +31,7 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
   예상 분은 조사, 구현과 검증을 합친 벽시계 시간으로 정직하게 적고 줄 첫머리의 `EXPECTED_MINUTES: <1~1440 정수>`로 쓴다.
   `DONE_WHEN`에는 통과하면 끝인 조건을 적는다. 둘 다 timeout이나 취소 근거가 아니다.
 - 선택 `REPLAN_WHEN`의 가정이 깨졌으면 Maker가 추가 편집 전에 근거를 보내고, Main이 범위를 조정해 같은 담당자에게 잇게 한다(2026-11-13 사용자 결정).
-- 선택적 위임은 Main 단독보다 작업 분담과 통합 검증이 빠를 때만 한다. 기본 발주에 계획 보류나 재발주 단계는 없다. 모델, 작업 계약, 소유권과 예산 검사는 그대로 적용한다.
+- 선택적 위임은 발주 전에 `rule://subagent`의 기본 Auto 기준으로 시간과 모델별 환산액을 비교한다. 기본 발주에 계획 보류나 재발주 단계는 없다. 모델, 작업 계약, 소유권과 예산 검사는 그대로 적용한다.
 - Main이 정할 값은 완료물(`WORK_CLASS`, `PRIMARY_DELIVERABLE`)과 범위(`OWNED_PATHS`)다.
   기본값, lock 상속과 추가 완료물 advisory, enum 보정과 파생 값의 child 전달은 `extensions/command-guard/task-guard.ts`가 정본이다.
   다른 완료물을 명시해도 누적 budget은 유지된다. `USER_REQUEST` 인용은 선택이다.
