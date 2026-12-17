@@ -119,8 +119,6 @@ export function readBuildResources(readers: BuildResourceReaders = procReaders):
       try {
         const argv = readers.readFile(`${root}/cmdline`).split("\0").filter(Boolean);
         if (!isRunningBuild(argv)) continue;
-        const cwd = pidMetadata(readers, root, "cwd");
-        if (cwd === undefined) continue;
         const stat = readers.readFile(`${root}/stat`);
         // comm may contain spaces and ')'; fields following its final ')' start at field 3.
         const ticks = Number(stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19]);
@@ -132,9 +130,11 @@ export function readBuildResources(readers: BuildResourceReaders = procReaders):
         }
         // Linux procfs exposes starttime in USER_HZ (100 ticks/second), including WSL.
         const startedAt = new Date((bootSeconds + ticks / 100) * 1000).toISOString();
+        const directory = pidMetadata(readers, root, "cwd");
         const environ = pidMetadata(readers, root, "environ");
-        if (environ === undefined) continue;
-        const distDir = environ.split("\0")
+        const inaccessible = directory === undefined || environ === undefined;
+        const cwd = inaccessible ? "<inaccessible>" : directory;
+        const distDir = inaccessible ? undefined : environ.split("\0")
           .find((value) => /^(?:CUELO_DIST_DIR|NEXT_DIST_DIR)=/.test(value))?.split("=").slice(1).join("=");
         builds.push({ pid: Number(entry), command: argv.join(" "), cwd, startedAt, ...(distDir ? { distDir } : {}) });
       } catch (error) {

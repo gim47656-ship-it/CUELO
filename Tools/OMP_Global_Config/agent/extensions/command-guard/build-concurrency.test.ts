@@ -165,7 +165,7 @@ describe("machine-wide production build guard", () => {
     expect(reason).toContain("pid=101");
   });
 
-  test("private PID metadata does not disable later builds, memory checks or reservations", () => {
+  test("private metadata still blocks builds without taking a reservation or skipping memory checks", () => {
     for (const fail of ["/proc/100/cwd", "/proc/100/environ"]) for (const code of ["EPERM", "EACCES"]) {
       const proc = fakeProc({ argv: [buildArgv, buildArgv], fail, code });
       expect(buildConcurrencyBlockReason("next build", proc.readers)).toContain("pid=101");
@@ -175,12 +175,25 @@ describe("machine-wide production build guard", () => {
       const dir = mkdtempSync(join(tmpdir(), "build-guard-"));
       try {
         const reservation = { cwd: dir, sessionId: "first", store: createBuildReservationStore(dir) };
-        const { readers } = fakeProc({ argv: [buildArgv], fail, code });
-        expect(buildConcurrencyBlockReason("next build", readers, reservation)).toBeUndefined();
-        expect(buildConcurrencyBlockReason("next build", readers, { ...reservation, sessionId: "second" })).toContain("session=first");
+        const active = fakeProc({ argv: [buildArgv], fail, code });
+        const reason = buildConcurrencyBlockReason("next build", active.readers, reservation);
+        expect(reason).toContain("pid=100 cwd=<inaccessible>");
+        expect(reason).not.toContain(" dist=");
+        const next = { ...reservation, sessionId: "second" };
+        const idle = fakeProc().readers;
+        expect(buildConcurrencyBlockReason("next build", idle, next)).toBeUndefined();
+        expect(buildConcurrencyBlockReason("next build", idle, reservation)).toContain("session=second");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+
+  test("vanished PID metadata does not block a new build", () => {
+    for (const fail of ["/proc/100/cwd", "/proc/100/environ"]) for (const code of ["ENOENT", "ESRCH"]) {
+      const proc = fakeProc({ argv: [buildArgv], fail, code });
+      expect(buildConcurrencyBlockReason("next build", proc.readers)).toBeUndefined();
+      expect(proc.logs).toEqual([]);
     }
   });
 

@@ -13,6 +13,8 @@
         "bun.lock",
         "package.json",
         "!version-only:package.json",
+        "Tools/CUELO_Setup/cloud/parity/",
+        "Tools/CUELO_Setup/cloud/root-action/",
         "Tools/CUELO_Setup/files/",
         "Tools/CUELO_Setup/linux/install-sandbox.mjs",
         "Tools/CUELO_Setup/linux/sandbox-run.mjs",
