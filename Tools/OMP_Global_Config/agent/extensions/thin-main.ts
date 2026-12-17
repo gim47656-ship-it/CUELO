@@ -6,6 +6,7 @@ import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
 import { collectSessionRuns } from "./cross-review";
+import { delegationHint, warmDelegationRouter } from "./lib/delegation-router";
 import { chainOf, collectChanges, collectStatus, currentInputBlobs, isCodeFile, isGateTarget, isTestFile, ledgerPath, nextReview, passedResolvesInRoot, publicationHold, retainReviewObligations, reviewRequirements, type Exec, type NextReview } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } from "./lib/routing-ledger";
 
@@ -565,12 +566,17 @@ export default function thinMain(pi: ExtensionAPI): void {
     return { handled: true };
   });
 
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.agent.kind === "main" && mainLevel(ctx.sessionManager) === "small") warmDelegationRouter();
+  });
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const level = mainLevel(ctx.sessionManager);
     if (level === "off") return;
     if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level);
-    return { systemPrompt: [...event.systemPrompt, level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE] };
+    const systemPrompt = [...event.systemPrompt, level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE];
+    if (level !== "small" || event.reason !== "prompt" || !event.prompt.trim()) return { systemPrompt };
+    return delegationHint(event.prompt).then(message => ({ systemPrompt, message }));
   });
 
   pi.on("tool_call", async (event, ctx) => {
