@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "fs";
-import { access, readFile } from "fs/promises";
+import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
+import { access, mkdir, readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { NextResponse } from "next/server";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
@@ -7,7 +7,7 @@ import { loadCapability } from "@oh-my-pi/pi-coding-agent/capability";
 import type { MCPServer } from "@oh-my-pi/pi-coding-agent/capability/mcp";
 import { setMcpServerEnabled } from "@oh-my-pi/pi-coding-agent/mcp/config-writer";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { writePrivateFileAtomicSync } from "@/lib/atomic-file";
+import { writePrivateFileAtomic } from "@/lib/atomic-file";
 import type { McpConfigResponse, McpScopeConfig, McpServerConfig, McpServerEntry } from "@/lib/settings-api";
 
 export const dynamic = "force-dynamic";
@@ -115,19 +115,6 @@ async function readScope(scope: "user" | "project", cwd?: string): Promise<McpSc
   let text: string;
   try {
     text = await readFile(path, "utf8");
-  } catch (error) {
-    return { scope, path, servers: [], error: error instanceof Error ? error.message : String(error) };
-  }
-  return scopeFromText(scope, path, text);
-}
-
-/** The read-back after a save: synchronous, so the response shows what this request wrote, not a later one. */
-function readScopeSync(scope: "user" | "project", cwd?: string): McpScopeConfig {
-  const path = configPath(scope, cwd);
-  if (!existsSync(path)) return { scope, path, servers: [] };
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
   } catch (error) {
     return { scope, path, servers: [], error: error instanceof Error ? error.message : String(error) };
   }
@@ -263,6 +250,12 @@ export async function GET(req: Request) {
   }
 }
 
+async function withMutationLock<T>(action: () => Promise<T>) {
+  const dir = getAgentDir();
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  return withFileLock(join(dir, ".mcp-mutation"), action);
+}
+
 export async function PATCH(req: Request) {
   try {
     const cwd = await validatedCwd(req);
@@ -276,24 +269,26 @@ export async function PATCH(req: Request) {
     if (typeof body.name !== "string" || !SERVER_NAME.test(body.name)) throw new Error("Invalid MCP server name");
     if (typeof body.enabled !== "boolean") throw new Error("enabled must be a boolean");
 
+    const { name, enabled } = body;
     const userPath = configPath("user");
     const projectPath = configPath("project", cwd ?? process.cwd());
     const scopedPath = body.scope === "user" ? userPath : projectPath;
-    let sourcePath: string | undefined;
-    // Sync on purpose: overlapping requests must not interleave a read-modify-write (same reason as app/api/sessions/[id]/route.ts).
-    if (existsSync(scopedPath)) {
-      const document = JSON.parse(readFileSync(scopedPath, "utf8")) as McpDocument;
-      if (document.mcpServers?.[body.name]) sourcePath = scopedPath;
-    }
+    return await withMutationLock(async () => {
+      let sourcePath: string | undefined;
+      if (await pathExists(scopedPath)) {
+        const document = JSON.parse(await readFile(scopedPath, "utf8")) as McpDocument;
+        if (document.mcpServers?.[name]) sourcePath = scopedPath;
+      }
 
-    await setMcpServerEnabled({
-      userPath,
-      projectPath,
-      sourcePath,
-      name: body.name,
-      enabled: body.enabled,
+      await setMcpServerEnabled({
+        userPath,
+        projectPath,
+        sourcePath,
+        name,
+        enabled,
+      });
+      return NextResponse.json({ success: true });
     });
-    return NextResponse.json({ success: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: message === "Access denied" ? 403 : 400 });
@@ -310,28 +305,32 @@ export async function PUT(req: Request) {
     const servers = body.servers.map(validateServer);
     if (new Set(servers.map(({ name }) => name)).size !== servers.length) throw new Error("MCP server names must be unique");
 
-    const path = configPath(body.scope, cwd);
-    let existing: McpDocument = {};
-    // Sync on purpose: read -> mkdir -> write must not interleave with an overlapping request (same reason as app/api/sessions/[id]/route.ts).
-    if (existsSync(path)) {
-      try {
-        existing = JSON.parse(readFileSync(path, "utf8")) as McpDocument;
-      } catch {
-        throw new Error(`Cannot overwrite invalid JSON: ${path}`);
+    const scope = body.scope;
+    const path = configPath(scope, cwd);
+    await mkdir(dirname(path), { recursive: true });
+    // Serialize the entire PATCH lookup and update with PUT, not just the SDK write.
+    return await withMutationLock(() => withFileLock(path, async () => {
+      let existing: McpDocument = {};
+      if (await pathExists(path)) {
+        try {
+          existing = JSON.parse(await readFile(path, "utf8")) as McpDocument;
+        } catch {
+          throw new Error(`Cannot overwrite invalid JSON: ${path}`);
+        }
       }
-    }
-    const restoredServers = servers.map(({ name, config }) => ({
-      name,
-      config: restoreRedactedValues(config, existing.mcpServers?.[name], name) as McpServerConfig,
+      const restoredServers = servers.map(({ name, config }) => ({
+        name,
+        config: restoreRedactedValues(config, existing.mcpServers?.[name], name) as McpServerConfig,
+      }));
+      const document: McpDocument = {
+        ...existing,
+        $schema: existing.$schema ?? "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
+        mcpServers: Object.fromEntries(restoredServers.map(({ name, config }) => [name, config])),
+      };
+      const text = JSON.stringify(document, null, 2) + "\n";
+      await writePrivateFileAtomic(path, text);
+      return NextResponse.json({ success: true, scope: scopeFromText(scope, path, text) });
     }));
-    const document: McpDocument = {
-      ...existing,
-      $schema: existing.$schema ?? "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
-      mcpServers: Object.fromEntries(restoredServers.map(({ name, config }) => [name, config])),
-    };
-    mkdirSync(dirname(path), { recursive: true });
-    writePrivateFileAtomicSync(path, `${JSON.stringify(document, null, 2)}\n`);
-    return NextResponse.json({ success: true, scope: readScopeSync(body.scope, cwd) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }

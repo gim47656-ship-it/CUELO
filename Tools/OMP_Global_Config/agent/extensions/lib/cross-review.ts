@@ -2324,7 +2324,7 @@ export function buildReviewPrompt(input: { acceptance: string; acceptedLimits?: 
     ...(!probeRound ? [
       ...BLOCKING, NOT_BLOCKING, BASIS_RULE, scopeRule(inputs.length > 0, references.length > 0),
       ...(input.codeGate && input.round === 1 ? [
-        'Maintenance check: look for new duplicated decisions, tangled branches, needless layers, unchecked casts or swallowed errors. If one makes a specific change harder or a failure harder to diagnose, cite the lines, concrete cost and smallest remedy in a minor finding (basis="defect"). Skip taste and speculation. Report actual BLOCKING defects under the rules above instead.',
+        'Maintenance check: look for new duplicated decisions, tangled branches, needless layers, unjustified casts or error wrapping that drops diagnostic context without changing the outcome. Hiding failure as success or a misleading default is BLOCKING safety, never maintenance. If one makes a specific change harder or a failure harder to diagnose, cite the lines, concrete cost and smallest remedy in a minor finding (basis="defect"). Skip taste and speculation. Report actual BLOCKING defects under the rules above instead.',
       ] : []),
       ...(input.round > 1 ? [DELTA_FOCUS, FIX_SCOPE] : []),
       input.codeGate ? CHECKS_ITEM : SYMPTOM_ITEM,

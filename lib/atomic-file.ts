@@ -1,3 +1,4 @@
+import { open, rename, unlink } from "fs/promises";
 import { randomUUID } from "crypto";
 import { renameSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
@@ -30,5 +31,22 @@ export function writePrivateFileAtomicSync(path: string, contents: string): void
         throw error;
       }
     }
+  }
+}
+
+export async function writePrivateFileAtomic(path: string, contents: string, publish: (temp: string, path: string) => Promise<void> | void = rename): Promise<void> {
+  const temp = join(dirname(path), `.${basename(path)}-${randomUUID()}.tmp`);
+  const file = await open(temp, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(contents);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await publish(temp, path);
+  } catch (error) {
+    await unlink(temp).catch(() => {}); // Preserve the write or rename error.
+    throw error;
   }
 }

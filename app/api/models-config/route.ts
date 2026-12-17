@@ -5,7 +5,7 @@ import { dirname, join } from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import { ModelsConfigFile, skippedModelsConfigEntries } from "@oh-my-pi/pi-coding-agent/config/models-config";
 import { YAMLParseError, parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { writePrivateFileAtomicSync } from "@/lib/atomic-file";
+import { writePrivateFileAtomic } from "@/lib/atomic-file";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { invalidateOmpRuntime } from "@/lib/omp-runtime";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -90,7 +90,7 @@ async function writeModelsConfig(data: Record<string, unknown>): Promise<string 
   const text = stringifyYaml(sanitizeModelsConfig(data), { lineWidth: 0 });
   const rejection = await checkModelsYaml(dir, text);
   if (rejection === null) {
-    writePrivateFileAtomicSync(path, text);
+    await writePrivateFileAtomic(path, text);
     // omp keeps one parsed models.yml per path and a new ModelRegistry reuses it; drop it so the runtime
     // rebuilt after this save loads what was just written instead of the providers from before.
     ModelsConfigFile.relocate(path).invalidate();

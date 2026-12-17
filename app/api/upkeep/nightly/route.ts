@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { access } from "node:fs/promises";
 import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
 import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -84,6 +84,7 @@ async function planAndRun(dryRun: boolean, recovery: string | null) {
   let coreUpdate: CoreUpdateLookup | undefined;
   try {
     state = readNightlyState(agentDir);
+    const regressionAvailable = await access(REGRESSION_RUNNER).then(() => true, () => false);
     const now = new Date();
     const repoOverride = process.env.CUELO_NIGHTLY_REPO || null;
     const inboxDir = process.env.CUELO_NIGHTLY_INBOX_DIR;
@@ -141,13 +142,13 @@ async function planAndRun(dryRun: boolean, recovery: string | null) {
       const issues = await collectOpenIssues();
       log(`issues: ${issues.status === "ok" ? `${issues.issues.length} open${issues.partial ? " (partial)" : ""}` : `unavailable (${issues.reason})`}`);
       coreUpdate = await collectNightlyCoreUpdate(repoOverride, handoffs?.base ? [handoffs.base.sha] : [`refs/heads/${nightlyBranch(kstDate(now.toISOString()))}`, "HEAD"]);
-      plan = planInboxRun(inbox.bundles, state, now, getRunningRpcSessionIds(), repoOverride, process.env.CUELO_NIGHTLY_OUTBOX_DIR || null, issues, handoffs, coreUpdate, recovery, existsSync(REGRESSION_RUNNER));
+      plan = planInboxRun(inbox.bundles, state, now, getRunningRpcSessionIds(), repoOverride, process.env.CUELO_NIGHTLY_OUTBOX_DIR || null, issues, handoffs, coreUpdate, recovery, regressionAvailable);
     } else {
       const candidates = await collectSkillCandidates(getSessionsDir(agentDir), skillScanSince(state, now), now.getTime());
       const report = await collectUpkeep(true);
       const repoCwd = repoOverride ?? report.repoCwd;
       coreUpdate = await collectNightlyCoreUpdate(repoCwd, [`refs/heads/${nightlyBranch(kstDate(now.toISOString()))}`, "HEAD"]);
-      plan = planNightlyRun({ ...report, repoCwd }, state, now, getRunningRpcSessionIds(), candidates, coreUpdate, existsSync(REGRESSION_RUNNER));
+      plan = planNightlyRun({ ...report, repoCwd }, state, now, getRunningRpcSessionIds(), candidates, coreUpdate, regressionAvailable);
     }
     log(`core discovery: ${JSON.stringify(coreUpdate)}`);
   } catch (error) {

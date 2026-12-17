@@ -84,6 +84,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          # Compare committed ESLint suppressions to the push or PR base.
+          fetch-depth: ${{ matrix.task == 'app' && '0' || '1' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

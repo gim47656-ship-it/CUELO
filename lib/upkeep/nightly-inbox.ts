@@ -607,7 +607,13 @@ const LEDGER_SLOT_FIELDS = ["count", "medianMs", "p90Ms", "slot"].join();
 /** routing-ledger 집계. 키 집합, 7일 기간, 건수 관계(판정 없는 수 <= 끝난 시도 수 등)가 PC 집계로 나올 수 없는 모양이면 전체를 미측정(null)으로 읽는다. */
 function parseLedgerAggregate(value: unknown, generatedAt: number | null): LedgerAggregateExport | null {
   const raw = rows([value])[0];
-  const keys = raw ? Object.keys(raw).sort().join() : "";
+  const keys = raw ? Object.keys(raw).filter(k => k !== "maintenanceMinor").sort().join() : "";
+  let maintenanceMinor: LedgerAggregateExport["maintenanceMinor"];
+  if (raw && "maintenanceMinor" in raw) {
+    const m = rows([raw.maintenanceMinor])[0];
+    if (!m || Object.keys(m).sort().join() !== "addressedBeforePass,tasteBlockingCount,total" || !isCount(m.total) || !isCount(m.addressedBeforePass) || m.addressedBeforePass > m.total || (m.tasteBlockingCount !== null && !isCount(m.tasteBlockingCount))) return null;
+    maintenanceMinor = { total: m.total, addressedBeforePass: m.addressedBeforePass, tasteBlockingCount: m.tasteBlockingCount };
+  }
   if (generatedAt === null || !raw || (keys !== LEDGER_FIELDS && keys !== LEDGER_FIELDS_WITH_RESOLVES) || raw.limitSwitches !== null) return null;
   const withResolves = keys === LEDGER_FIELDS_WITH_RESOLVES;
   if (withResolves && (!isCount(raw.resolves) || !isCount(raw.resolveFailures) || raw.resolveFailures > raw.resolves || (raw.ownershipOutside !== null && !isCount(raw.ownershipOutside)))) return null;
@@ -644,6 +650,7 @@ function parseLedgerAggregate(value: unknown, generatedAt: number | null): Ledge
   }
   return {
     from: raw.from as string, to: raw.to as string, malformed: raw.malformed, completedAttempts: raw.completedAttempts, withoutVerdict: raw.withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: raw.supersededChains,
+    ...(maintenanceMinor ? { maintenanceMinor } : {}),
     ...(withResolves ? { resolves: raw.resolves as number, resolveFailures: raw.resolveFailures as number, ownershipOutside: raw.ownershipOutside as number | null } : {}),
   };
 }

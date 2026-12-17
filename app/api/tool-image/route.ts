@@ -42,7 +42,7 @@ export async function GET(req: Request) {
     const source = sources[index];
     if (!source) return NextResponse.json({ error: "Image not found" }, { status: 404 });
 
-    const body = readToolImage(source);
+    const body = await readToolImage(source);
     if (!body.ok) return NextResponse.json({ error: body.error }, { status: body.status });
     return new Response(new Uint8Array(body.bytes), {
       headers: {

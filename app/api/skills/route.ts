@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { readFileSync, writeFileSync } from "fs";
-import { access, realpath, stat } from "fs/promises";
+import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
+import { access, readFile, realpath, stat, writeFile } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
@@ -81,31 +81,32 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    // Sync on purpose: read -> write must not interleave with an overlapping request (same reason as app/api/sessions/[id]/route.ts).
-    const content = readFileSync(resolvedFilePath, "utf8");
-    const key = "disable-model-invocation";
-    const keyLine = new RegExp(`^${key}\\s*:.*\\r?\\n`, "m");
+    return await withFileLock(resolvedFilePath, async () => {
+      const content = await readFile(resolvedFilePath, "utf8");
+      const key = "disable-model-invocation";
+      const keyLine = new RegExp(`^${key}\\s*:.*\\r?\\n`, "m");
 
-    // parseFrontmatter camelCases keys, so the YAML key reads back as disableModelInvocation.
-    // Then do a surgical line edit to preserve the original YAML formatting of all other fields.
-    const { frontmatter } = parseFrontmatter(content);
-    const alreadySet = frontmatter.disableModelInvocation === true;
+      // parseFrontmatter camelCases keys, so the YAML key reads back as disableModelInvocation.
+      // Then do a surgical line edit to preserve the original YAML formatting of all other fields.
+      const { frontmatter } = parseFrontmatter(content);
+      const alreadySet = frontmatter.disableModelInvocation === true;
 
-    let updated = content;
-    if (disableModelInvocation && !alreadySet) {
-      // Overwrite an existing `false` line, else add the key after the opening --- line
-      updated = keyLine.test(content)
-        ? content.replace(keyLine, `${key}: true\n`)
-        : content.replace(/^---\r?\n/, `---\n${key}: true\n`);
-      // If no frontmatter exists, create one
-      if (updated === content) updated = `---\n${key}: true\n---\n${content}`;
-    } else if (!disableModelInvocation && alreadySet) {
-      // Remove the key line entirely
-      updated = content.replace(keyLine, "");
-    }
+      let updated = content;
+      if (disableModelInvocation && !alreadySet) {
+        // Overwrite an existing `false` line, else add the key after the opening --- line
+        updated = keyLine.test(content)
+          ? content.replace(keyLine, `${key}: true\n`)
+          : content.replace(/^---\r?\n/, `---\n${key}: true\n`);
+        // If no frontmatter exists, create one
+        if (updated === content) updated = `---\n${key}: true\n---\n${content}`;
+      } else if (!disableModelInvocation && alreadySet) {
+        // Remove the key line entirely
+        updated = content.replace(keyLine, "");
+      }
 
-    writeFileSync(resolvedFilePath, updated, "utf8");
-    return NextResponse.json({ success: true });
+      await writeFile(resolvedFilePath, updated, "utf8");
+      return NextResponse.json({ success: true });
+    });
   } catch {
     return NextResponse.json({ error: "Unable to update skill metadata" }, { status: 500 });
   }

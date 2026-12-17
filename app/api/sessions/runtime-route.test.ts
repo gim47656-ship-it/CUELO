@@ -1,6 +1,7 @@
+import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -334,4 +335,35 @@ test("a second delete of the same session is refused while the first still holds
   assert.equal(deleted.status, 200);
   assert.equal(existsSync(filePath), false);
   assert.equal(globalThis.__ompClosingSessionIds?.has(id) ?? false, false);
+});
+
+test("deletion reparents children without changing the JSONL body when the header grows or shrinks", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "reparent-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const previous = globalThis.__ompSessions;
+  t.after(() => { globalThis.__ompSessions = previous; });
+  for (const suffix of ["a", "long-grandparent-session-name", "running-with-long-grandparent"]) {
+    const id = `delete-${suffix}`.slice(0, 13);
+    const path = join(dir, `${id}.jsonl`);
+    const child = join(dir, `child-${id}.jsonl`);
+    const parentSession = join(dir, `${suffix}.jsonl`);
+    const body = '\n{"type":"message","text":"기록"}\n';
+    await writeFile(path, JSON.stringify({ type: "session", id, parentSession }) + body);
+    await writeFile(child, JSON.stringify({ type: "session", id: `child-${id}`, parentSession: path }) + body);
+    const childId = `child-${id}`;
+    const { inner, wrapper } = createTestWrapper({ dir, id: childId, filePath: child, prompts: [] });
+    inner.isStreaming = suffix.startsWith("running");
+    globalThis.__ompSessions = new Map([[childId, wrapper]]) as unknown as SessionsRegistry;
+    const writer = new FileSessionStorage().openWriter(child, { managed: true });
+    await writer.append('{"type":"message","text":"before"}\n');
+    t.after(() => writer.close());
+    cacheSessionPath(id, path);
+    const response = await deleteSession(new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE", headers: { host: "localhost" } }), { params: Promise.resolve({ id }) });
+    assert.equal(response.status, 200, suffix);
+    await writer.append('{"type":"message","text":"after"}\n');
+    if (process.platform !== "win32") assert.equal((await stat(child)).mode & 0o777, 0o600);
+    const content = await readFile(child, "utf8");
+    assert.equal(JSON.parse(content.split("\n")[0]).parentSession, parentSession);
+    assert.equal(content.slice(content.indexOf("\n")), body + '{"type":"message","text":"before"}\n{"type":"message","text":"after"}\n', suffix);
+  }
 });

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { readdirSync, readFileSync, writeFileSync } from "fs";
-import { access, stat, unlink } from "fs/promises";
+import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
+import { access, open, readdir, readFile, stat, unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import {
@@ -12,6 +12,7 @@ import {
   getHistoricalContextUsage,
   readSessionHeader,
 } from "@/lib/session-reader";
+import { publishSessionRewrite } from "@/lib/session-rewrite";
 import { sessionPathKey } from "@/lib/session-path";
 import { beginGuardedSessionDeletion, getRpcSession } from "@/lib/rpc-manager";
 import { setSessionArchived } from "@/lib/session-archive";
@@ -135,7 +136,47 @@ export async function PATCH(
   }
 }
 
-// DELETE /api/sessions/[id]
+
+
+// Publish under the SDK append lock. A turn that landed during staging must
+// survive the rewrite, so retry from its new snapshot on a size conflict.
+async function reparentChild(path: string, target: string, parent: string | undefined, buffer: Buffer) {
+  const file = await open(path, "r");
+  let prefix: string;
+  try {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    prefix = buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await file.close();
+  }
+  const parse = (text: string) => {
+    let start = 0;
+    let end = text.indexOf("\n");
+    try {
+      let header = JSON.parse(text.slice(start, end < 0 ? undefined : end));
+      if (header?.type === "title" && end >= 0) {
+        start = end + 1;
+        end = text.indexOf("\n", start);
+        header = JSON.parse(text.slice(start, end < 0 ? undefined : end));
+      }
+      if (header?.type === "session" && typeof header.parentSession === "string" && sessionPathKey(header.parentSession) === target) {
+        return { start, end, header };
+      }
+    } catch { /* Ignore malformed session headers. */ }
+  };
+  if (!parse(prefix)) return;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const content = await readFile(path, "utf8");
+    const current = parse(content);
+    if (!current) return;
+    const { header, start, end } = current;
+    header.parentSession = parent;
+    const updated = content.slice(0, start) + JSON.stringify(header) + (end < 0 ? "" : content.slice(end));
+    if (await publishSessionRewrite(path, updated, Buffer.byteLength(content))) return;
+  }
+  throw new Error("Child session changed repeatedly while reparenting");
+}
+
 export async function DELETE(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -162,40 +203,17 @@ export async function DELETE(
     }
 
     try {
-      // Read only the bounded header before deleting.
-      const header = readSessionHeader(filePath);
-      const parentSessionPath = header?.parentSession;
-
-      // Re-attach all direct children to this session's parent (cascade re-parent)
-      // Scan sibling files in the same directory
-      const targetPathKey = sessionPathKey(filePath);
       const dir = dirname(filePath);
-      try {
-        // Sync on purpose: each child file is read, modified and rewritten without yielding, so a live child turn
-        // in this process cannot append between the read and the write.
-        const files = readdirSync(dir).filter(
-          (file) => file.endsWith(".jsonl") && sessionPathKey(join(dir, file)) !== targetPathKey,
-        );
-        for (const file of files) {
-          const childPath = join(dir, file);
-          try {
-            const content = readFileSync(childPath, "utf8");
-            const lines = content.split("\n");
-            const header = JSON.parse(lines[0]) as { type?: string; parentSession?: string };
-            if (
-              header.type === "session" &&
-              header.parentSession &&
-              sessionPathKey(header.parentSession) === targetPathKey
-            ) {
-              // Rewrite header with new parentSession
-              header.parentSession = parentSessionPath;
-              lines[0] = JSON.stringify(header);
-              writeFileSync(childPath, lines.join("\n"));
-            }
-          } catch { /* skip malformed */ }
+      await withFileLock(join(dir, ".reparent"), async () => {
+        const parent = readSessionHeader(filePath)?.parentSession;
+        const target = sessionPathKey(filePath);
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        for (const file of await readdir(dir, { withFileTypes: true })) {
+          const path = join(dir, file.name);
+          if (!file.isFile() || !file.name.endsWith(".jsonl") || sessionPathKey(path) === target) continue;
+          await reparentChild(path, target, parent, buffer);
         }
-      } catch { /* skip if dir unreadable */ }
-
+      });
       await getRpcSession(id)?.shutdown("session-deleted");
       await unlink(filePath);
       invalidateSessionPathCache(id);

@@ -21,6 +21,8 @@ export interface LedgerReviewSlot {
 }
 
 export interface LedgerAggregateExport {
+  /** File changes are a proxy. Taste blocking needs manual review. */
+  maintenanceMinor?: { total: number; addressedBeforePass: number; tasteBlockingCount: number | null };
   from: string;
   to: string;
   /** 읽지 못한 줄 수(0이 아니면 실제보다 작을 수 있다) */
@@ -214,6 +216,46 @@ function countBlockers(table: readonly BlockerRow[], from: number, to: number): 
   return stats;
 }
 
+function fileBlobs(row: Row) {
+  const blobs = new Map<string, string>();
+  for (const f of Array.isArray(row.files) ? row.files : []) {
+    if (typeof f?.path === "string" && typeof f.blob === "string" && f.blob) blobs.set(f.path, f.blob);
+  }
+  return blobs;
+}
+
+function maintenanceCounts(rows: readonly Row[], from: number, to: number) {
+  const rootOf = chainRoots(rows);
+  const passes = new Map<string, Row>();
+  const first = new Map<string, Row>();
+  for (const r of rows) {
+    if (typeof r?.reviewId !== "string" || !r.reviewId || typeof r.ts !== "string") continue;
+    const ts = Date.parse(r.ts);
+    if (!(ts >= from && ts <= to)) continue;
+    const root = rootOf(r.reviewId);
+    if (r.type === "cross-review-resolve" && r.pass === true) {
+      const previous = passes.get(root);
+      if (!previous || ts >= Date.parse(String(previous.ts))) passes.set(root, r);
+    } else if (r.type === "cross-review" && r.round === 1 && !r.probeResults && !r.verifyFixes && r.passable !== false && !first.has(root)) {
+      first.set(root, r);
+    }
+  }
+  let total = 0, addressedBeforePass = 0;
+  for (const [root, review] of first) {
+    const findings = Array.isArray(review.findings) ? review.findings.filter(f => f?.severity === "minor" && f.basis === "defect" && !f.outsideChange) : [];
+    total += findings.length;
+    const pass = passes.get(root);
+    if (!pass || !findings.length || Date.parse(String(pass.ts)) < Date.parse(String(review.ts))) continue;
+    const before = fileBlobs(review), after = fileBlobs(pass);
+    for (const { file } of findings) {
+      if (typeof file !== "string") continue;
+      const path = file.startsWith(review.root + "/") ? file.slice(String(review.root).length + 1) : file.replace(/^\.\//, "");
+      if (before.has(path) && after.has(path) && before.get(path) !== after.get(path)) addressedBeforePass++;
+    }
+  }
+  return { total, addressedBeforePass, tasteBlockingCount: null };
+}
+
 function aggregateRows(rows: readonly Row[], unreadable: number, from: number, now: number): { aggregate: LedgerAggregateExport; review: ReviewStats } {
   const inWindow = (ts: unknown) => {
     const t = typeof ts === "string" ? Date.parse(ts) : NaN;
@@ -329,7 +371,7 @@ function aggregateRows(rows: readonly Row[], unreadable: number, from: number, n
   return {
     aggregate: {
       from: new Date(from).toISOString(), to: new Date(now).toISOString(), malformed, completedAttempts: completed.length, withoutVerdict, verdicts, limitSwitches: null, reviewSlots, supersededChains: superseded,
-      resolves, resolveFailures,
+      resolves, resolveFailures, maintenanceMinor: maintenanceCounts(rows, from, now),
     },
     review,
   };

@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from "fs";
+import { open } from "fs/promises";
+import { constants } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
@@ -113,7 +114,7 @@ export function sniffImageMime(bytes: Uint8Array): string | null {
 const GENERATED_IMAGE_NAME = /^omp-image-[A-Za-z0-9]+\.(?:png|jpe?g|gif|webp)$/i;
 const NOT_FOUND: ToolImageBody = { ok: false, status: 404, error: "Image not found" };
 
-export function readToolImage(source: ToolImageSource): ToolImageBody {
+export async function readToolImage(source: ToolImageSource): Promise<ToolImageBody> {
   if (source.kind === "data") {
     // base64 네 글자가 세 바이트다. 풀기 전에 크기를 막는다.
     if (Math.floor(source.data.length * 3 / 4) > IMAGE_PREVIEW_MAX_BYTES + 3) {
@@ -129,10 +130,16 @@ export function readToolImage(source: ToolImageSource): ToolImageBody {
   const imagePath = source.path;
   if (!path.isAbsolute(imagePath) || !GENERATED_IMAGE_NAME.test(path.basename(imagePath))) return NOT_FOUND;
   if (!isExistingPathWithinRoots(imagePath, new Set([tmpdir()]))) return NOT_FOUND;
-  const stat = statSync(imagePath);
-  if (!stat.isFile()) return NOT_FOUND;
-  if (stat.size > IMAGE_PREVIEW_MAX_BYTES) return { ok: false, status: 413, error: "Image too large" };
-  const bytes = readFileSync(imagePath);
+  const file = await open(imagePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let bytes: Buffer;
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) return NOT_FOUND;
+    if (stat.size > IMAGE_PREVIEW_MAX_BYTES) return { ok: false, status: 413, error: "Image too large" };
+    bytes = await file.readFile();
+  } finally {
+    await file.close();
+  }
   const mime = sniffImageMime(bytes);
   // 확장자와 실제 바이트가 같은 형식이어야 한다.
   if (!mime || mime !== getImageMime(imagePath)) return { ok: false, status: 415, error: "Not an image" };
