@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as realOs from "node:os";
 import { join } from "node:path";
 
@@ -10,7 +10,17 @@ mock.module("os", () => ({ ...realOs, default: { ...realOs, homedir: () => home 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const { POST } = await import("./route");
 
+test("uses the existing workspace root without creating dated folders", async () => {
+  const workspace = join(home, "src", "ai-workspace");
+  mkdirSync(workspace, { recursive: true });
+  const response = await POST();
+  expect(await response.json()).toEqual({ cwd: workspace });
+  expect(readdirSync(home)).toEqual(["src"]);
+  expect(readdirSync(workspace)).toEqual([]);
+});
+
 test("creates the dated directory under the home folder and is idempotent", async () => {
+  home = join(root, "without-workspace");
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   const expected = join(home, `omp-cwd-${date}`);
   expect(existsSync(expected)).toBe(false);

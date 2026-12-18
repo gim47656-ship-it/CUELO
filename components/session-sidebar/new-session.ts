@@ -76,8 +76,6 @@ export function useNewSession({
     onNewSession?.(tempId, project);
   }, [selectedCwd, onNewSession, setSelectedCwd]);
 
-  // The priority view has no project context, so a session started from it runs in the
-  // dated scratch folder that `/api/default-cwd` creates (and allow-lists) on demand.
   const [scratchSessionBusy, setScratchSessionBusy] = useState(false);
   const [scratchSessionError, setScratchSessionError] = useState<string | null>(null);
   const handleNewScratchSession = useCallback(async () => {
