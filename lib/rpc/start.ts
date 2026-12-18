@@ -1,6 +1,6 @@
 import { cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
-import { applyResolvedSystemPromptInputs, createAgentSession, type CreateAgentSessionOptions, getAgentDir, initTheme, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { createAgentSession, type CreateAgentSessionOptions, getAgentDir, initTheme, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools/builtin-names";
 import { MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
@@ -229,14 +229,13 @@ export async function startRpcSession(
         ...(toolsOption === undefined ? { topLevelExtensions: [registerA2uiAgentPrompt] } : {}),
         ...(untrusted ?? {}),
         ...(!untrusted && labPaths.length > 0 ? { additionalExtensionPaths: labPaths } : {}),
+        // Keep the SDK's templates and place the card instructions after APPEND_SYSTEM.md.
+        customSystemPrompt: systemPrompts.systemPrompt,
+        appendSystemPrompt: withA2uiAgentPrompt(systemPrompts.appendPrompt, toolsOption === undefined),
         // The CLI hands `TITLE_SYSTEM.md` to the session the same way; without it the
         // core's automatic title uses its bundled prompt without language guidance.
         ...(systemPrompts.titlePrompt ? { titleSystemPrompt: systemPrompts.titlePrompt } : {}),
       };
-      // omp's own applier, so a prompt file goes through the same templates the
-      // CLI renders it with instead of overwriting the whole system prompt. The web
-      // chat's card instructions follow APPEND_SYSTEM.md. Restricted sessions do not load inline extensions.
-      applyResolvedSystemPromptInputs(sessionOptions, systemPrompts.systemPrompt, withA2uiAgentPrompt(systemPrompts.appendPrompt, toolsOption === undefined));
       // The SDK exposes its agent to IRC before createAgentSession returns.
       // Recheck after startup awaits, before it can publish that raw agent.
       assertUpdateTurnAdmission(sessionManager.getSessionId());
