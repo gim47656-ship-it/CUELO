@@ -7,7 +7,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { settingsLike } from "./core-test-settings";
+import { mnemopiParentState, settingsLike } from "./core-test-settings";
 import { closeFixtureStores, loadMnemopiModules, retainFixture } from "./core-test-mnemopi";
 
 function resolveCore(): string {
@@ -97,7 +97,7 @@ try {
 	};
 	// From 19.4.8 a session's banks live on the store worker, and the worker gets no query vector from an in-process JS
 	// provider such as hashProvider (unpatched 19.4.8 MnemopiBank.embedQuery returns null with it too). Section [2] then
-	// runs learn over an in-process Mnemopi exposing only what learn uses of a worker bank: dbPath, opened, recallEnhanced.
+	// uses the real session state with an in-process bank so the custom embedding provider stays on this thread.
 	const workerBanks = existsSync(`${CORE}/mnemopi/bank.ts`);
 	const openLocal = async (name: string, cwd: string, config: ReturnType<typeof makeConfig>) => {
 		const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
@@ -106,18 +106,14 @@ try {
 		const memory: Record<string, unknown> = {
 			dbPath: config.dbPath,
 			opened: async () => {},
+			remember: local.remember.bind(local),
 			recallEnhanced: (...args: Parameters<typeof local.recallEnhanced>) => local.recallEnhanced(...args),
 			close: () => local.close(),
 		};
-		const target = { bank, memory };
-		const st = {
+		const st = mnemopiParentState(stateMod, config, memory, {
 			sessionId: name,
-			config,
-			memory,
 			session: { sessionManager: { getCwd: () => cwd } },
-			getScopedRetainTarget: () => target,
-			rememberScoped: (content: string, options: Parameters<typeof local.remember>[1]) => local.remember(content, options),
-		};
+		});
 		openStates.push({ st });
 		const tool = new LearnTool({ settings: settingsLike({ get: (k: string) => (k === "memory.backend" ? "mnemopi" : k === "autolearn.enabled" ? true : undefined) }), getMnemopiSessionState: () => st } as never);
 		const learn = (args: Record<string, unknown>) =>

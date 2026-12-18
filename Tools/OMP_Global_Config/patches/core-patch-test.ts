@@ -3061,32 +3061,33 @@ console.log("\n[25] learn — 저장한 기억 id 를 결과에 싣는다");
 	check("learn 결과가 저장된 기억 id 를 알린다", learnedText === "Lesson stored (id: mem-42).", `text=${learnedText}`);
 }
 
-// From 19.4.8 a bank is a store-worker handle: learn waits for opened() and upserts topics through its own connection
-// on dbPath, and lists similar memories through recallEnhanced. An in-process Mnemopi stands in for that handle here.
-const learnBank = (memory: { recall: (...args: never[]) => unknown; recallEnhanced: (...args: never[]) => unknown }, dbPath: string) =>
-	existsSync(`${CORE}/mnemopi/bank.ts`)
-		? { dbPath, opened: async () => {}, recall: memory.recall.bind(memory), recallEnhanced: memory.recallEnhanced.bind(memory) }
-		: memory;
+// Topic writes now run on the session state. Keep the store in process for the SQL and embedding checks.
+const learnStateModule = await import(`${CORE}/mnemopi/state.ts`);
+await loadMnemopiModules(join(CORE, ".."));
+const { LearnTool: TopicLearnTool } = await import(`${CORE}/tools/learn.ts`);
+const { Mnemopi: TopicStore } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
+function topicTool(memory: InstanceType<typeof TopicStore>, dbPath: string, bank: string, sessionId: string, cwd: string) {
+	const store = existsSync(`${CORE}/mnemopi/bank.ts`) ? {
+		dbPath,
+		opened: async () => {},
+		remember: memory.remember.bind(memory),
+		recallEnhanced: memory.recallEnhanced.bind(memory),
+	} : memory;
+	const state = mnemopiParentState(learnStateModule, { bank, retainBank: bank, recallBanks: [bank], dbPath }, store, {
+		sessionId, session: { sessionManager: { getCwd: () => cwd } },
+	});
+	return new TopicLearnTool({
+		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
+		getMnemopiSessionState: () => state,
+	});
+}
 
 console.log("\n[25a] learn topic — 같은 bank/topic 갱신과 revision, 일반 learn 유지");
 {
-	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
-	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 	const dbPath = csJoin(fixtureRoot, "learn-topic.db");
-	const memory = new Mnemopi({ dbPath, bank: "test-bank", sessionId: "test-bank", embeddings: false, llm: false, reconcile: false });
-	const target = { bank: "test-bank", memory: learnBank(memory, dbPath) };
-	const state = {
-		sessionId: "topic-session",
-		session: { sessionManager: { getCwd: () => "F:/CUELO" } },
-		getScopedRetainTarget: () => target,
-		rememberScoped: (content: string, options: Parameters<typeof memory.remember>[1]) => memory.remember(content, options),
-	};
-	const session = {
-		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
-		getMnemopiSessionState: () => state,
-	} as never;
+	const memory = new TopicStore({ dbPath, bank: "test-bank", sessionId: "test-bank", embeddings: false, llm: false, reconcile: false });
 	try {
-		const tool = new LearnTool(session);
+		const tool = topicTool(memory, dbPath, "test-bank", "topic-session", "F:/CUELO");
 		const first = await tool.execute("topic-1", { kind: "procedure", memory: "old topic lesson", topic: "  Deploy  " });
 		const fakeCredential = "gh" + "p_" + "1".repeat(36);
 		const second = await tool.execute("topic-2", { kind: "procedure", memory: "new topic lesson", topic: "deploy", context: fakeCredential });
@@ -3110,20 +3111,9 @@ console.log("\n[25a] learn topic — 같은 bank/topic 갱신과 revision, 일�
 
 console.log("\n[25a-p] learn topic 정정 — 최초 출처(session/cwd/context/시점)와 최신 정정 출처를 함께 남긴다");
 {
-	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
-	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
 	const provenancePath = csJoin(fixtureRoot, "learn-provenance.db");
-	const memory = new Mnemopi({ dbPath: provenancePath, bank: "prov-bank", sessionId: "prov-bank", embeddings: false, llm: false, reconcile: false });
-	const target = { bank: "prov-bank", memory: learnBank(memory, provenancePath) };
-	const toolFor = (sessionId: string, cwd: string) => new LearnTool({
-		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
-		getMnemopiSessionState: () => ({
-			sessionId,
-			session: { sessionManager: { getCwd: () => cwd } },
-			getScopedRetainTarget: () => target,
-			rememberScoped: (content: string, options: Parameters<typeof memory.remember>[1]) => memory.remember(content, options),
-		}),
-	} as never);
+	const memory = new TopicStore({ dbPath: provenancePath, bank: "prov-bank", sessionId: "prov-bank", embeddings: false, llm: false, reconcile: false });
+	const toolFor = (sessionId: string, cwd: string) => topicTool(memory, provenancePath, "prov-bank", sessionId, cwd);
 	type Row = { id: string; content: string; timestamp: string; session_id: string; scope: string; source: string; metadata_json: string };
 	const rowOf = (id: string) => memory.conn.query("SELECT id, content, timestamp, session_id, scope, source, metadata_json FROM working_memory WHERE id = ?").get(id) as Row;
 	const metaOf = (id: string) => JSON.parse(rowOf(id).metadata_json) as Record<string, unknown>;
@@ -3192,22 +3182,9 @@ console.log("\n[25a-p] learn topic 정정 — 최초 출처(session/cwd/context/
 
 console.log("\n[25a-e] learn topic 갱신 — 실효 embedding 입력이 같을 때만 벡터를 남긴다(공개 이슈 #30)");
 {
-	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
-	const { Mnemopi } = await import(`${CORE}/../../pi-mnemopi/src/core/memory.ts`);
-	const { redactRememberWrite } = await import(`${CORE}/memory-backend/redact.ts`);
 	const embeddingPath = csJoin(fixtureRoot, "learn-embedding.db");
-	const memory = new Mnemopi({ dbPath: embeddingPath, bank: "emb-bank", sessionId: "emb-bank", embeddings: false, llm: false, reconcile: false });
-	const target = { bank: "emb-bank", memory: learnBank(memory, embeddingPath) };
-	const tool = new LearnTool({
-		settings: settingsLike({ get: (key: string) => (key === "memory.backend" ? "mnemopi" : key === "autolearn.enabled" ? true : undefined) }),
-		getMnemopiSessionState: () => ({
-			sessionId: "emb-session",
-			session: { sessionManager: { getCwd: () => "F:/E" } },
-			getScopedRetainTarget: () => target,
-			// 실제 state.rememberScoped 처럼 저장 전에 redactRememberWrite 를 거친다(redaction 케이스가 실제 저장 본문과 비교되게).
-			rememberScoped: (content: string, options: Parameters<typeof memory.remember>[1]) => memory.remember(...redactRememberWrite(content, options)),
-		}),
-	} as never);
+	const memory = new TopicStore({ dbPath: embeddingPath, bank: "emb-bank", sessionId: "emb-bank", embeddings: false, llm: false, reconcile: false });
+	const tool = topicTool(memory, embeddingPath, "emb-bank", "emb-session", "F:/E");
 	type Row = { content: string; embed_text: string | null; timestamp: string; metadata_json: string };
 	const rowOf = (id: string) => memory.conn.query("SELECT content, embed_text, timestamp, metadata_json FROM working_memory WHERE id = ?").get(id) as Row;
 	const vectorOf = (id: string) => memory.conn.query("SELECT embedding_json, model FROM memory_embeddings WHERE memory_id = ?").get(id) as { embedding_json: string; model: string } | null;
@@ -3253,7 +3230,6 @@ console.log("\n[25a-e] learn topic 갱신 — 실효 embedding 입력이 같을 
 console.log("\n[25a-q] 회상 소비 출력 — 범위(global/project)와 정정(revision>1)의 최초·정정 시점이 자동 주입·recall·handler 에서 구분된다");
 {
 	const stateMod = await import(`${CORE}/mnemopi/state.ts`);
-	await loadMnemopiModules(join(CORE, ".."));
 	const { LearnTool } = await import(`${CORE}/tools/learn.ts`);
 	const { MemoryProtocolHandler } = await import(`${CORE}/internal-urls/memory-protocol.ts`);
 	const { parseInternalUrl } = await import(`${CORE}/internal-urls/parse.ts`);
