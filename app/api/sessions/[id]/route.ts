@@ -1,3 +1,4 @@
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { NextResponse } from "next/server";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { access, open, readdir, readFile, stat, unlink } from "fs/promises";
@@ -31,6 +32,7 @@ export async function GET(
   }
 
   const { id } = await params;
+  let opened: SessionManager | undefined;
   try {
     const rpc = getRpcSession(id);
     const liveRpc = rpc?.isAlive() ? rpc : undefined;
@@ -39,7 +41,7 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    const sm = liveRpc?.inner.sessionManager ?? await SessionManager.open(resolvedPath!);
+    const sm = liveRpc?.inner.sessionManager ?? (opened = await SessionManager.open(resolvedPath!));
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
     const entries = sm.getEntries() as never;
     const leafId = sm.getLeafId();
@@ -59,7 +61,8 @@ export async function GET(
       ? await resolveSessionIdByPath(header.parentSession)
       : undefined;
     const firstUserMessage = context.messages.find((message) => message.role === "user");
-    const firstUserContent = firstUserMessage?.content;
+    // A compaction during the awaits above may have stowed a live message.
+    const firstUserContent = readColdTransiently(() => firstUserMessage?.content);
     const firstUserText = typeof firstUserContent === "string"
       ? firstUserContent
       : Array.isArray(firstUserContent)
@@ -81,7 +84,7 @@ export async function GET(
       transient: !filePath || !(await access(filePath).then(() => true, () => false)),
     } : null;
 
-    return compressedJson(req, {
+    return readColdTransiently(() => compressedJson(req, {
       sessionId: id,
       filePath,
       info,
@@ -90,9 +93,11 @@ export async function GET(
       context,
       totalActiveMs,
       ...(contextUsage ? { contextUsage } : {}),
-    });
+    }));
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
+  } finally {
+    await opened?.close();
   }
 }
 
@@ -138,7 +143,11 @@ export async function PATCH(
         await liveRpc.send({ type: "set_session_name", name: trimmedName });
       } else if (filePath) {
         const sm = await SessionManager.open(filePath);
-        await sm.setSessionName(trimmedName, "user");
+        try {
+          await sm.setSessionName(trimmedName, "user");
+        } finally {
+          await sm.close();
+        }
       }
     }
     if (hasArchived && filePath) {

@@ -1,3 +1,4 @@
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import type { BranchPreview } from "@/lib/types";
 import { getDocumentPromptUserMessage } from "@/lib/document-attachments";
 
@@ -40,7 +41,8 @@ function previewForEntry(entry: ProjectableEntry): BranchPreview | undefined {
     return undefined;
   }
 
-  const content = entry.message.content;
+  const { message } = entry;
+  const content = readColdTransiently(() => message.content);
   let text = "";
   let hasImage = false;
   if (typeof content === "string") {

@@ -1,3 +1,4 @@
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { NextResponse } from "next/server";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { resolveSessionPath, buildSessionContext, getHistoricalContextUsage } from "@/lib/session-reader";
@@ -14,6 +15,7 @@ export async function GET(
   const deferThinking = url.searchParams.has("deferThinking");
   const deferToolResultImages = url.searchParams.has("deferMedia");
 
+  let opened: SessionManager | undefined;
   try {
     const rpc = getRpcSession(id);
     const liveRpc = rpc?.isAlive() ? rpc : undefined;
@@ -22,7 +24,7 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    const sm = liveRpc?.inner.sessionManager ?? await SessionManager.open(filePath!);
+    const sm = liveRpc?.inner.sessionManager ?? (opened = await SessionManager.open(filePath!));
     const entries = sm.getEntries() as never;
     const context = buildSessionContext(entries, leafId, {
       deferThinking,
@@ -31,11 +33,13 @@ export async function GET(
     });
     const contextUsage = await getHistoricalContextUsage(entries, leafId);
 
-    return compressedJson(req, {
+    return readColdTransiently(() => compressedJson(req, {
       context,
       ...(contextUsage ? { contextUsage } : {}),
-    });
+    }));
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
+  } finally {
+    await opened?.close();
   }
 }

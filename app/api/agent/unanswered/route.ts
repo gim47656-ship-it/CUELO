@@ -1,3 +1,4 @@
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { formAnswers, fieldQuestions } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
 import { parseHtmlForm } from "@oh-my-pi/pi-coding-agent/tools/html-form/parse";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
@@ -53,11 +54,12 @@ export async function POST(req: Request) {
       if (session.sessionId !== q.sessionId) return json({ error: "missing-session" }, 404);
       if (q.restrictTools && (q.restrictTools.length !== session.restrictTools?.length || q.restrictTools.some(n => !session.restrictTools?.includes(n)))) return json({ error: "policy-changed" }, 409);
       const identity = `Late answer to earlier question ${q.toolCallId} [${q.id}].`;
-      const delivered = session.inner.sessionManager.getEntries().some(e => {
+      const manager = session.inner.sessionManager;
+      const delivered = readColdTransiently(() => manager.getEntries().some(e => {
         if (e.type !== "message" || e.message.role !== "user") return false;
         const content = e.message.content;
         return typeof content === "string" ? content.startsWith(identity) : content.some(b => b.type === "text" && b.text.startsWith(identity));
-      });
+      }));
       if (!delivered) await session.admitQuestionAnswer(identity + " This is not approval unless the user explicitly grants it. Circumstances may have changed; re-check current state before acting.\n" + JSON.stringify(answers.map(({ question, answer }) => ({ question, answer }))));
     }
     finishArchivedQuestion(q.id, "answered", getAgentDir(), input.action === "delete");

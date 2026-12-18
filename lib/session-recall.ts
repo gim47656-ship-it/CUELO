@@ -16,6 +16,7 @@
  * twice. The calling session is read from its in-memory branch. Text is masked with the
  * core credential patterns before it is cut to the character limits.
  */
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { constants } from "node:fs";
 import { access, open, stat } from "node:fs/promises";
 import {
@@ -244,7 +245,7 @@ function messageRole(entry: EntryView): Role | null {
 function conversationOf(entry: EntryView): { role: Role; text: string } | null {
   const role = messageRole(entry);
   if (!role) return null;
-  const text = textOf(entry.message?.content, role);
+  const text = readColdTransiently(() => textOf(entry.message?.content, role));
   return text.trim() ? { role, text } : null;
 }
 

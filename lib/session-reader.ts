@@ -15,6 +15,7 @@ import { reduceDispatchRecord } from "./answer-status/dispatch";
 import { readOpenRequest, type RequestItem } from "./answer-status/open-request";
 import type { ContextUsage } from "./omp-types";
 import type { SessionEntry as OmpSessionEntry, SessionInfo as OmpSessionInfo } from "@oh-my-pi/pi-coding-agent";
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { SESSION_EXIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
 import { getLatestTodoPhasesFromEntries, getLatestTodoSnapshotIdentity, USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { getOmpRuntime } from "./omp-runtime";
@@ -536,7 +537,12 @@ export function readSessionHeader(filePath: string): SessionHeader | null {
 
 export async function getSessionEntries(filePath: string): Promise<SessionEntry[]> {
   const manager = await SessionManager.open(filePath);
-  return manager.getEntries() as unknown as SessionEntry[];
+  try {
+    // Cold getters hold their spill store independently of the append writer.
+    return manager.getEntries() as unknown as SessionEntry[];
+  } finally {
+    await manager.close();
+  }
 }
 
 /** What the branch walk reads: full entries and a streamed skinny index both carry it. */
@@ -660,12 +666,18 @@ function parseDefaultModel(models: Record<string, string>): { provider: string; 
   return { provider: selector.slice(0, slash), modelId: selector.slice(slash + 1) };
 }
 
+type ContextOptions = { deferThinking?: boolean; deferToolResultImages?: boolean; omitBashTrace?: boolean; cwd?: string };
+
 export function buildSessionContext(
   entries: SessionEntry[],
   leafId?: string | null,
   /** `cwd`: the session working folder; the hidden open request's write paths resolve against it like the screen's cards. */
-  options: { deferThinking?: boolean; deferToolResultImages?: boolean; omitBashTrace?: boolean; cwd?: string } = {},
+  options: ContextOptions = {},
 ): SessionContext {
+  return readColdTransiently(() => projectSessionContext(entries, leafId, options));
+}
+
+function projectSessionContext(entries: SessionEntry[], leafId: string | null | undefined, options: ContextOptions): SessionContext {
   const byId = new Map<string, SessionEntry>();
   for (const e of entries) byId.set(e.id, e);
 
@@ -745,7 +757,7 @@ export async function getHistoricalContextUsage(
 
   const ompEntries = entries as unknown as OmpSessionEntry[];
   const ompById = byId as unknown as Map<string, OmpSessionEntry>;
-  const ompContext = ompBuildSessionContext(ompEntries, leafId, ompById);
+  const ompContext = readColdTransiently(() => ompBuildSessionContext(ompEntries, leafId, ompById));
   const modelSelector = parseDefaultModel(ompContext.models);
   if (!modelSelector) return undefined;
 
@@ -766,7 +778,14 @@ export async function getHistoricalContextUsage(
     return undefined;
   }
 
-  const branch = collectBranchPath(entries, byId, leafId);
+  return readColdTransiently(() => estimateHistoricalUsage(
+    collectBranchPath(entries, byId, leafId), ompContext.messages, tokenizer, contextWindow,
+  ));
+}
+
+function estimateHistoricalUsage(
+  branch: SessionEntry[], activeMessages: readonly OmpAgentMessage[], tokenizer: Tokenizer, contextWindow: number,
+): ContextUsage | undefined {
   let latestCompactionIndex = -1;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     if (branch[index].type === "compaction") {
@@ -802,7 +821,6 @@ export async function getHistoricalContextUsage(
 
   if (!Number.isFinite(promptTokens) || promptTokens < 0) return undefined;
 
-  const activeMessages = ompContext.messages as OmpAgentMessage[];
   let anchorIndex = -1;
   for (let index = activeMessages.length - 1; index >= 0; index -= 1) {
     const message = activeMessages[index];
@@ -946,14 +964,16 @@ function entryToUiMessage(
   entry: SessionEntry,
   options: { deferThinking?: boolean; deferToolResultImages?: boolean },
 ): AgentMessage | null {
-  // Supported message roles: user, assistant, toolResult, bashExecution.
-  // bashExecution messages enter the case "message" branch (entry.type === "message").
-  // The early return at line below ("!options.deferThinking || message.role !== "assistant"")
-  // passes non-assistant messages — including bashExecution — through unchanged.
-  // normalizeToolCalls is a secondary guard (returns non-assistant messages as-is).
   switch (entry.type) {
     case "message": {
-      const normalized = omitOpaqueReplayData(normalizeToolCalls(entry.message));
+      // A historical leaf can display stowed records. Preserve ordinary
+      // message identity; omitOpaqueReplayData already copies assistants.
+      const source = entry.message;
+      const stowed = (source.role === "user" || source.role === "toolResult") &&
+        (Object.getOwnPropertyDescriptor(source, "content")?.get ||
+          (source.role === "toolResult" && Object.getOwnPropertyDescriptor(source, "details")?.get));
+      const snapshot = stowed ? { ...source } : source;
+      const normalized = omitOpaqueReplayData(normalizeToolCalls(snapshot));
       const message = options.deferToolResultImages
         ? omitToolResultBase64Images(normalized)
         : normalized;

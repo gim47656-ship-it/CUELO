@@ -1,3 +1,4 @@
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { existsSync } from "fs";
 import { getDocumentPromptUserMessage } from "../document-attachments";
@@ -131,8 +132,9 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
 }
 
 function runtimeMessageText(entry: SessionMessageEntry): string {
-  if (entry.message.role === "bashExecution") return "";
-  const content = entry.message.content;
+  const { message } = entry;
+  if (message.role === "bashExecution") return "";
+  const content = readColdTransiently(() => message.content);
   const text = typeof content === "string"
     ? content
     : content

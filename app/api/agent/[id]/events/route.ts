@@ -67,7 +67,7 @@ export async function GET(
 
   const searchParams = new URL(req.url).searchParams;
   const includeTiming = searchParams.get("timing") === "1";
-  const entriesOnly = searchParams.get("entries") === "1";
+  const entriesOnly = searchParams.get("entries") === "1" || searchParams.get("entriesOnly") === "1";
   const chatView = searchParams.get("view") === "chat";
   // A client that left during the session start above never fires `abort` on a listener added
   // now, so its subscription would keep the session alive and buffer events nobody reads.

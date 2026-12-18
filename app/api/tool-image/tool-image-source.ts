@@ -2,10 +2,10 @@ import { open } from "fs/promises";
 import { constants } from "fs";
 import { tmpdir } from "os";
 import path from "path";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { toolCommandDispatches } from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { resolveSessionPath } from "@/lib/session-reader";
+import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 import { isExistingPathWithinRoots } from "@/lib/path-security";
 import { IMAGE_PREVIEW_MAX_BYTES, getImageMime } from "@/lib/file-types";
 import type { SessionEntry, ToolResultMessage } from "@/lib/types";
@@ -39,11 +39,13 @@ export async function findToolResult(sessionId: string, toolCallId: string): Pro
   } else {
     const filePath = await resolveSessionPath(sessionId);
     if (!filePath) return null;
-    entries = (await SessionManager.open(filePath)).getEntries() as unknown as SessionEntry[];
+    entries = await getSessionEntries(filePath);
   }
   for (const entry of entries) {
     if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === toolCallId) {
-      return entry.message;
+      const result = entry.message;
+      // The route also checks the outcome before extracting image sources.
+      return readColdTransiently(() => ({ ...result }));
     }
   }
   return undefined;
@@ -58,6 +60,10 @@ function imagePathsOf(details: unknown): string[] {
 
 /** 이 도구 결과가 대화창에 내놓는 이미지. 순서가 곧 `index` 다. */
 export function toolImageSources(result: ToolResultMessage): ToolImageSource[] {
+  return readColdTransiently(() => extractImageSources(result));
+}
+
+function extractImageSources(result: ToolResultMessage): ToolImageSource[] {
   const details = result.details;
   const xdev = typeof details === "object" && details !== null && "xdev" in details ? details.xdev : undefined;
   const commands = result.toolName === "bash" ? toolCommandDispatches("bash", result) : [];

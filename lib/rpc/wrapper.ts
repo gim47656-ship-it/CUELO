@@ -1,3 +1,4 @@
+import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { CompactionCancelledError } from "@oh-my-pi/pi-agent-core/compaction";
 import { type AgentSession, getAgentDir, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { executeAcpBuiltinSlashCommand, type AcpBuiltinSlashCommandResult } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
@@ -761,9 +762,9 @@ export class AgentSessionWrapper {
     const header = manager.getHeader();
     if (!header) return;
 
-    const content = [header, ...manager.getEntries()]
+    const content = readColdTransiently(() => [header, ...manager.getEntries()]
       .map((entry) => JSON.stringify(entry))
-      .join("\n") + "\n";
+      .join("\n") + "\n");
     writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
 
     // omp normally delays the first flush until an assistant message exists.
@@ -1227,18 +1228,32 @@ export class AgentSessionWrapper {
         if (!entry.parentId) {
           // Fork before the first message: create an empty session linked to this one
           const newManager = SessionManager.create(sessionManager.getCwd(), sessionDir);
-          await newManager.newSession({ parentSession: currentSessionFile });
-          await newManager.ensureOnDisk();
-          newSessionFile = newManager.getSessionFile() as string;
+          try {
+            await newManager.newSession({ parentSession: currentSessionFile });
+            await newManager.ensureOnDisk();
+            newSessionFile = newManager.getSessionFile() as string;
+          } finally {
+            await newManager.close();
+          }
         } else {
           // Fork after some history: copy path up to (but not including) the fork point
           const sourceManager = await SessionManager.open(currentSessionFile, sessionDir);
-          const forkedPath = sourceManager.createBranchedSession(entry.parentId);
-          if (!forkedPath) throw new Error("Failed to create forked session");
-          newSessionFile = forkedPath;
+          try {
+            const forkedPath = sourceManager.createBranchedSession(entry.parentId);
+            if (!forkedPath) throw new Error("Failed to create forked session");
+            newSessionFile = forkedPath;
+          } finally {
+            await sourceManager.close();
+          }
         }
 
-        const newSessionId = (await SessionManager.open(newSessionFile, sessionDir)).getSessionId();
+        const fork = await SessionManager.open(newSessionFile, sessionDir);
+        let newSessionId: string;
+        try {
+          newSessionId = fork.getSessionId();
+        } finally {
+          await fork.close();
+        }
         cacheSessionPath(newSessionId, newSessionFile);
         invalidateSessionListCache();
         await this.shutdownAfterCommittedFork(newSessionId);
