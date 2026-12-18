@@ -23,7 +23,7 @@ import { registerRootReviver } from "../subagent-revive";
 import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
 import { assertUpdateTurnAdmission } from "./commands";
-import { pinProviderAccount } from "./model-account";
+import { AccountPinError, pinProviderAccount } from "./model-account";
 import { TOOL_SELECTION_ENTRY_TYPE, restoreRpcSessionTools, withExtensionTools, restoreThinkingCeiling } from "./tools";
 import { PRESET_FULL } from "../tool-presets";
 import { labSignatureOf, AgentSessionWrapper } from "./wrapper";
@@ -54,6 +54,7 @@ export interface RpcSessionStartOptions {
    * pin이 걸리므로 첫 명령이 provider에 닿을 때부터 그 계정이 쓰인다.
    */
   accountOauthPosition?: number;
+  requireRecommendedModel?: boolean;
 }
 
 /**
@@ -290,17 +291,17 @@ export async function startRpcSession(
       // 계정 지정은 세션 등록·기동 전에 끝난다. 실패하면 이 세션을 올리지 않고 요청을
       // 실패시킨다 — 첫 명령이 provider에 닿기 전에 정해지고, 다른 계정으로 대체하지 않는다.
       if (accountOauthPosition !== undefined) {
-        // pin 대상 provider는 지금 이 세션이 실제로 쓸 모델의 provider다 — 요청이 모델을
-        // 지정하지 않았으면 기본 모델이 정해져 있고, 그 provider의 목록에서 자리를 해석한다.
-        const pinProvider = session.model?.provider;
-        if (!pinProvider) {
+        try {
+          const pinProvider = session.model?.provider;
+          if (!pinProvider) throw new Error("이 세션의 provider를 알 수 없어 OAuth 계정을 지정하지 못했습니다.");
+          if (options.requireRecommendedModel && initialModel && (pinProvider !== initialModel.provider || session.model?.id !== initialModel.modelId)) {
+            throw new Error("요청한 모델이 아니어서 OAuth 계정을 지정하지 못했습니다.");
+          }
+          const pinned = await pinProviderAccount(session, pinProvider, accountOauthPosition);
+          if (!pinned.ok) throw new Error(pinned.reason);
+        } catch (error) {
           wrapper.destroy("start-aborted");
-          throw new Error("이 세션의 provider를 알 수 없어 OAuth 계정을 지정하지 못했습니다.");
-        }
-        const pinned = await pinProviderAccount(session, pinProvider, accountOauthPosition);
-        if (!pinned.ok) {
-          wrapper.destroy("start-aborted");
-          throw new Error(pinned.reason);
+          throw new AccountPinError(error instanceof Error ? error.message : String(error), { cause: error });
         }
       }
       // When all tools are disabled, clear the system prompt entirely.

@@ -34,3 +34,11 @@ test("a missing directory is rejected before any session starts, marking prompts
 test("an existing directory outside the allowed roots is denied", async () => {
   expect(await create({ cwd: "/proc", type: "ensure_session" })).toEqual({ status: 403, body: { error: "Access denied" } });
 });
+
+test("invalid guard flags reject the prompt before startup", async () => {
+  for (const useQuotaGuard of ["true", 1, null]) {
+    expect(await create({ cwd: process.cwd(), type: "prompt", message: "hi", useQuotaGuard })).toMatchObject({
+      status: 400, body: { accepted: false, error: "useQuotaGuard must be boolean" },
+    });
+  }
+});

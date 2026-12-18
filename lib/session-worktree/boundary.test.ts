@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const mode = process.env.CUELO_WORKTREE_BOUNDARY_CASE;
 if (!mode) {
-  for (const name of ["route", "queue", "startup"]) test(`worktree boundary ${name}`, () => {
+  for (const name of ["route", "quota", "queue", "startup"]) test(`worktree boundary ${name}`, () => {
     const result = spawnSync(process.execPath, ["run", import.meta.filename], {
       cwd: process.cwd(), env: { ...process.env, CUELO_WORKTREE_BOUNDARY_CASE: name }, encoding: "utf8", timeout: 30_000,
     });
@@ -32,6 +32,7 @@ if (!mode) {
       mock.module("../session-reader", () => ({ invalidateSessionListCache() {}, listAllSessions: async () => [] }));
       mock.module("../file-access", () => ({ allowFileRoot() {}, getAllowedFileRoots: async () => [root], isExistingFilePathAllowed: () => true }));
       mock.module("../omp-runtime", () => ({ findModelWithRecovery() {}, getOmpRuntime() {}, getSettingsForCwd: async () => ({}) }));
+      mock.module("../services/usage-runtime", () => ({ readUsageSnapshot() { throw new Error("unexpected usage read"); } }));
       mock.module("../update-maintenance", () => ({ getUpdateMutationBlock: () => null }));
       const { POST } = await import("../../app/api/agent/new/route");
       for (const flag of [true, undefined, false]) {
@@ -45,6 +46,79 @@ if (!mode) {
         else expect(body.cwd).toBe(root);
         console.log(`POST autoWorktree=${flag}: ${flag === true ? "fresh wt/s" : "main"}`);
       }
+    } else if (mode === "quota") {
+      const { AccountPinError } = await import("../rpc/model-account");
+      const starts: Record<string, unknown>[] = [];
+      const prompts: unknown[] = [];
+      let reads = 0;
+      let scenario = "tight";
+      mock.module("../rpc-manager", () => ({
+        getLiveSessionWorktreeUses: () => [], reserveWorktreeRemoval: () => ({ busy: [], release() {} }),
+        startNewRpcSession: async (_key: unknown, cwd: string, options: Record<string, unknown>) => {
+          starts.push(options);
+          if (scenario === "pin" && options.accountOauthPosition !== undefined) throw new AccountPinError("not available");
+          return { realSessionId: id, session: { cwd, isAlive: () => true, send: async (command: { type: string }) => {
+            if (command.type === "prompt") prompts.push(command);
+            return {};
+          } } };
+        },
+      }));
+      mock.module("../session-reader", () => ({ invalidateSessionListCache() {}, listAllSessions: async () => [] }));
+      mock.module("../file-access", () => ({ allowFileRoot() {}, getAllowedFileRoots: async () => [root], isExistingFilePathAllowed: () => true }));
+      mock.module("../update-maintenance", () => ({ getUpdateMutationBlock: () => null }));
+      mock.module("../omp-runtime", () => ({
+        getOmpRuntime: async () => ({}), getSettingsForCwd: async () => ({}),
+        findModelWithRecovery: async () => scenario === "missing" ? { miss: { provider: "anthropic", selector: "missing", providerKnown: false } } : {},
+      }));
+      mock.module("../services/usage-runtime", () => ({ readUsageSnapshot: async () => {
+        reads++;
+        if (scenario === "error") throw new Error("offline");
+        if (scenario === "timeout") return new Promise(() => {});
+        const limits = (usedFraction: number) => [{ id: "7d", scope: { windowId: "7d" }, amount: { usedFraction } }];
+        return { status: 200, body: JSON.stringify({ reports: [
+          { provider: "openai-codex", limits: limits(scenario === "ample" ? 0 : 1) },
+          { provider: "anthropic", oauthPosition: 1, limits: limits(0.4) },
+        ] }) };
+      } }));
+      const { POST } = await import("../../app/api/agent/new/route");
+      const create = async (extra: Record<string, unknown>, status = 200) => {
+        const response = await POST(new Request("http://localhost:30141/api/agent/new", {
+          method: "POST", headers: { "Content-Type": "application/json", Host: "localhost:30141" },
+          body: JSON.stringify({ cwd: root, type: "ensure_session", autoWorktree: false, ...extra }),
+        }));
+        const body = await response.json();
+        expect(response.status, JSON.stringify(body)).toBe(status);
+        return body;
+      };
+      for (const useQuotaGuard of [undefined, false]) {
+        expect((await create({ useQuotaGuard })).quotaGuard).toBeUndefined();
+        expect(starts.pop()).toEqual({});
+      }
+      const explicit = { provider: "custom", modelId: "chosen" };
+      const opt = { useQuotaGuard: true };
+      expect(await create({ ...opt, ...explicit, oauthPosition: 0 })).toMatchObject({ oauthPosition: 0, quotaGuard: { applied: false } });
+      expect(starts.pop()).toEqual({ initialModel: explicit, accountOauthPosition: 0 });
+      expect(reads).toBe(0);
+      const model = { provider: "anthropic", modelId: "claude-opus-5-5" };
+      const first = await create({ ...opt, createRequestId: id });
+      expect(first).toMatchObject({ oauthPosition: 1, quotaGuard: { ...model, applied: true, alias: "MIO(미오)", left: 60, count: 1, total: 1, max: 0 } });
+      expect(starts.pop()).toMatchObject({ initialModel: model, accountOauthPosition: 1, thinkingLevel: "auto" });
+      await create({ ...opt, thinkingLevel: "high" });
+      expect(starts.pop()?.thinkingLevel).toBe("high");
+      for (scenario of ["ample", "error", "timeout", "missing", "pin"]) {
+        const result = await create({ ...opt, type: "prompt", message: scenario });
+        expect(result.quotaGuard.applied).toBe(false);
+        expect(result.oauthPosition).toBeUndefined();
+        expect(starts.pop()).toEqual({});
+        expect(prompts.splice(0)).toEqual([{ type: "prompt", message: scenario }]);
+        if (scenario === "pin") expect(starts.pop()?.accountOauthPosition).toBe(1);
+        expect(starts).toEqual([]);
+      }
+      await create({ ...explicit, oauthPosition: 0 }, 500);
+      expect(starts.splice(0)).toEqual([{ initialModel: explicit, accountOauthPosition: 0 }]);
+      scenario = "ample";
+      expect((await create({ ...opt, createRequestId: id })).quotaGuard).toEqual(first.quotaGuard);
+      expect(starts).toEqual([]);
     } else if (mode === "queue") {
       mock.module("../rpc-manager", () => ({
         getRunningRpcSessionIds: () => [id], getRpcSession: () => ({ send: async () => {}, stopBackgroundWorkForDrain: async () => true }), startRpcSession() {},

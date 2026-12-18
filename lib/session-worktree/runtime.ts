@@ -8,7 +8,13 @@ import { removedAutoWorktreeRoot, rollbackUnstartedWorktree, selectSessionWorktr
 import { findStaleAutoWorktrees, runWorktreeMaintenance, sessionWorktreeRoots } from "./maintenance";
 import { listAllSessions } from "../session-reader";
 
-type Started = { session: AgentSessionWrapper; realSessionId: string } & Selection;
+import { AccountPinError } from "../rpc/model-account";
+import type { MainPresetSelection } from "../hanse-resource-client";
+
+export type QuotaGuardResult = { applied: false; reason: string } | (MainPresetSelection & {
+  applied: true; oauthPosition: number; displayAlias: string; left: number; total: number; count: number; max: number | null;
+});
+type Started = { session: AgentSessionWrapper; realSessionId: string; oauthPosition?: number; quotaGuard?: QuotaGuardResult } & Selection;
 const globals = globalThis as typeof globalThis & {
   __cueloWorktreeRequests?: Map<string, { result: Promise<Started>; expires: number }>;
   __cueloResumeWorktrees?: Map<string, string>;
@@ -25,6 +31,7 @@ export async function startSessionWithWorktree(
   cwd: string,
   options: RpcSessionStartOptions,
   selection: { issue?: unknown; autoWorktree?: boolean },
+  quotaGuard?: QuotaGuardResult,
 ): Promise<Started> {
   const requests = globals.__cueloWorktreeRequests ??= new Map();
   for (const [key, entry] of requests) if (entry.expires <= Date.now()) requests.delete(key);
@@ -42,11 +49,28 @@ export async function startSessionWithWorktree(
     const selected = await selectSessionWorktree(cwd, host, { ...selection, agentDir: getAgentDir() });
     const selectedAt = Date.now();
     try {
-      const started = await startNewRpcSession(requestId, selected.cwd, options);
+      // Keep both attempts inside one worktree reservation and cache the winning decision with the session.
+      let started;
+      if (quotaGuard?.applied) {
+        const { provider, modelId, oauthPosition } = quotaGuard;
+        try {
+          started = await startNewRpcSession(requestId, selected.cwd, {
+            ...options, initialModel: { provider, modelId }, accountOauthPosition: oauthPosition,
+            requireRecommendedModel: true,
+            thinkingLevel: options.thinkingLevel ?? "auto",
+          });
+        } catch (error) {
+          if (!(error instanceof AccountPinError)) throw error;
+          console.warn("[quota-guard] recommended account pin failed; using default", error.message);
+          quotaGuard = { applied: false, reason: "pin_failed" };
+        }
+      }
+      started ??= await startNewRpcSession(requestId, selected.cwd, options);
       // lockMs covers the repository lookup and waiting behind another holder of this repository's lock.
       console.info("[session-worktree] start timing", { cwd: started.session.cwd, lockMs: lockedAt - requestedAt,
         selectMs: selectedAt - lockedAt, startMs: Date.now() - selectedAt, createdWorktree: selected.created !== undefined });
-      return { ...started, ...selected, cwd: started.session.cwd };
+      const oauthPosition = quotaGuard?.applied ? quotaGuard.oauthPosition : options.accountOauthPosition;
+      return { ...started, ...selected, cwd: started.session.cwd, quotaGuard, oauthPosition };
     } catch (error) {
       await rollbackUnstartedWorktree(selected);
       throw error;

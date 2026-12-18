@@ -52,8 +52,10 @@ export function startUsageBackgroundJobs(): void {
  * GET /api/sidecars/resource/usage, no HTTP and no credential.
  */
 export function registerInProcessUsageReader(): void {
-  globalThis.__cueloReadUsage = async () => {
-    const result = await getUsageService().handleUsageRequest({ method: "GET", url: new URL("http://127.0.0.1/usage") });
-    return { status: result.status, body: result.body };
-  };
+  globalThis.__cueloReadUsage = readUsageSnapshot;
+}
+
+export async function readUsageSnapshot() {
+  const { status, body } = await getUsageService().handleUsageRequest({ method: "GET", url: new URL("http://127.0.0.1/usage") });
+  return { status, body };
 }

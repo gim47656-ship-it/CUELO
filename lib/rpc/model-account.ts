@@ -5,6 +5,8 @@ import { parse as parseYaml } from "yaml";
 import { CHARACTER_ROSTER } from "../hanse-resource-client";
 import { AgentSessionLike, SessionOAuthAccountList } from "../omp-types";
 
+export class AccountPinError extends Error {}
+
 /**
  * Anthropic 캐릭터(RIN·MIO)의 실제 OAuth 좌석. 하네스와 같은 `config.yml` `characterSeats`를 읽고,
  * 파일이나 그 캐릭터 키가 없으면 화면 roster의 자리를 그대로 쓴다(undefined). 좌석 번호는 공개 저장소에 적지 않는 운영 정보다.

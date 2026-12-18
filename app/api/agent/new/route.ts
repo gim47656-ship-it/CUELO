@@ -9,6 +9,43 @@ import { describeMissingModel } from "@/lib/model-discovery-recovery";
 import { findModelWithRecovery, getOmpRuntime } from "@/lib/omp-runtime";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
+import { readUsageSnapshot } from "@/lib/services/usage-runtime";
+import { evaluateNewSessionQuotaGuard } from "@/lib/new-session-quota-guard";
+import type { QuotaGuardResult } from "@/lib/session-worktree/runtime";
+
+async function requireModel(provider: string, modelId: string) {
+  const { modelRegistry } = await getOmpRuntime();
+  const lookup = await findModelWithRecovery(modelRegistry, provider, modelId, { forceDiscovery: true });
+  if (lookup.miss) throw new Error(describeMissingModel(lookup.miss));
+}
+
+async function recommend(): Promise<QuotaGuardResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reason = "usage_unavailable";
+  try {
+    const snapshot = await Promise.race([
+      readUsageSnapshot(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("usage timeout")), 1500);
+      }),
+    ]);
+    if (snapshot.status !== 200) throw new Error(`usage status ${snapshot.status}`);
+    const { reports } = JSON.parse(snapshot.body);
+    if (!Array.isArray(reports)) throw new Error("missing usage reports");
+    const choice = evaluateNewSessionQuotaGuard(reports, Date.now());
+    if (!choice) return { applied: false, reason: "no_recommendation" };
+    const { preset, displayAlias, left, total, count, max } = choice;
+    reason = "model_unavailable";
+    if (preset.oauthPosition === undefined) throw new Error("missing account position");
+    await requireModel(preset.provider, preset.modelId);
+    return { applied: true, ...preset, oauthPosition: preset.oauthPosition, displayAlias, left, total, count, max };
+  } catch (error) {
+    console.warn("[quota-guard] using default", reason, error instanceof Error ? error.message : "unknown error");
+    return { applied: false, reason };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 // omp owns the selector grammar (including abbreviations like "med"); reuse its
 // parser so the browser and the CLI accept exactly the same values.
 function parseThinkingLevel(value: unknown): ConfiguredThinkingLevel | undefined {
@@ -63,6 +100,12 @@ export async function POST(req: Request) {
     const body = await req.json() as { cwd?: string; [key: string]: unknown };
     const { cwd, ...command } = body;
     commandType = typeof command.type === "string" ? command.type : undefined;
+    const { provider, modelId, toolNames, thinkingLevel, oauthPosition, createRequestId, issue, autoWorktree, useQuotaGuard, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; [key: string]: unknown };
+    if (useQuotaGuard !== undefined && typeof useQuotaGuard !== "boolean") {
+      return NextResponse.json({ error: "useQuotaGuard must be boolean",
+        ...(commandType === "prompt" ? { code: "prompt_rejected", accepted: false } : {}),
+      }, { status: 400 });
+    }
 
     if (!cwd || typeof cwd !== "string") {
       return NextResponse.json({
@@ -85,7 +128,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    const { provider, modelId, toolNames, thinkingLevel, oauthPosition, createRequestId, issue, autoWorktree, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; oauthPosition?: unknown; createRequestId?: unknown; issue?: unknown; autoWorktree?: unknown; [key: string]: unknown };
     if ((provider && !modelId) || (!provider && modelId)) {
       throw new Error("provider and modelId must be provided together");
     }
@@ -100,17 +142,17 @@ export async function POST(req: Request) {
     // `initialModel` came directly from this request, unlike configured role
     // references recovered during session startup. Give only this explicit
     // selection one forced discovery pass before the normal role-ref flow.
-    if (provider && modelId) {
-      const { modelRegistry } = await getOmpRuntime();
-      const lookup = await findModelWithRecovery(modelRegistry, provider, modelId, { forceDiscovery: true });
-      if (lookup.miss) throw new Error(describeMissingModel(lookup.miss));
-    }
-    const { session, realSessionId, cwd: effectiveCwd, worktree } = await startSessionWithWorktree(explicitCreateRequestId, cwd, {
+    if (provider && modelId) await requireModel(provider, modelId);
+    const guard = useQuotaGuard === true
+      ? provider && modelId ? { applied: false as const, reason: "explicit_model" } : await recommend()
+      : undefined;
+    const { session, realSessionId, cwd: effectiveCwd, worktree, quotaGuard, oauthPosition: pinned } = await startSessionWithWorktree(explicitCreateRequestId, cwd, {
       ...(toolNames ? { toolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
       ...(explicitOauthPosition !== undefined ? { accountOauthPosition: explicitOauthPosition } : {}),
-    }, { issue, autoWorktree: autoWorktree as boolean | undefined });
+    }, { issue, autoWorktree: autoWorktree as boolean | undefined }, guard);
+    const selection = { oauthPosition: pinned, quotaGuard: useQuotaGuard === true ? quotaGuard : undefined };
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
     // in sync so the new cwd is immediately readable via /api/files. Without this,
@@ -129,6 +171,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         sessionId: realSessionId,
+        ...selection,
         cwd: effectiveCwd,
         worktree,
         data: null,
@@ -149,6 +192,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       sessionId: realSessionId,
+      ...selection,
       cwd: effectiveCwd,
       worktree,
       data: result,
