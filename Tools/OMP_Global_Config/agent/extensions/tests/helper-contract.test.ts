@@ -91,6 +91,7 @@ async function callTool(name: "skim" | "draft", args: Record<string, unknown>, r
   registry.registerProvider("test-alternate", { ...provider, baseUrl: `http://127.0.0.1:${server.port}/test-alternate/v1`, models: [spec("routed-model")] });
   registry.registerProvider("test-primary", { ...provider, baseUrl: `http://127.0.0.1:${server.port}/test-primary/v1`, models: [spec("routed-model"), spec("fallback-model")] });
   registry.registerProvider("anthropic", { ...provider, models: [spec("claude-sonnet-5-5")] });
+  registry.registerProvider("openai-codex", { ...provider, models: [spec("gpt-6.1-terra")] });
   const model = registry.find("fakeparent", "parent")!;
   const getApiKey = registry.getApiKey.bind(registry);
   registry.getApiKey = (async (target: { id: string }, ...rest: unknown[]) => {
@@ -193,42 +194,42 @@ describe("helper tool result contract through the SDK", () => {
     expect(out.usage).toEqual([["skim", "skim", "fakeglm", "glm-fake"]]);
   });
 
-  test("slot 모델 실패 뒤 고정 대체(Sonnet) 성공은 오류가 아니며 실패 경위와 두 시도의 사용량이 남는다", async () => {
+  test("slot 모델 실패 뒤 고정 대체(Terra) 성공은 오류가 아니며 실패 경위와 두 시도의 사용량이 남는다", async () => {
     behavior["glm-fake"] = "fail";
     const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: GLM });
     expect(out.isError).toBe(false);
     expect(out.text.startsWith(`model: ${FIXED_FALLBACK_MODEL}`)).toBe(true);
     expect(out.text).toContain(`${GLM} 실패:`);
     expect(out.text).toContain("synthetic outage");
-    expect(requested).toEqual(["glm-fake", "claude-sonnet-5-5"]);
-    expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-5"]);
+    expect(requested).toEqual(["glm-fake", "gpt-6.1-terra"]);
+    expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "gpt-6.1-terra"]);
   });
 
   test("두 모델이 모두 실패하면 세션 toolResult.isError가 true이고 본문에 두 원인이 남는다", async () => {
     behavior["glm-fake"] = "fail";
-    behavior["claude-sonnet-5-5"] = "fail";
+    behavior["gpt-6.1-terra"] = "fail";
     const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: GLM });
     expect(out.isError).toBe(true);
     expect(out.text).toContain("model: none");
     expect(out.text).toContain(`${GLM} 실패:`);
-    expect(out.text).toContain("Sonnet 실패:");
-    expect(requested).toEqual(["glm-fake", "claude-sonnet-5-5"]);
+    expect(out.text).toContain("Terra 실패:");
+    expect(requested).toEqual(["glm-fake", "gpt-6.1-terra"]);
   });
 
-  test("slot이 고정 대체와 같은 Sonnet으로 해석돼 실패하면 같은 모델을 다시 부르지 않고 오류로 끝난다", async () => {
-    behavior["claude-sonnet-5-5"] = "fail";
+  test("slot이 고정 대체와 같은 Terra로 해석돼 실패하면 같은 모델을 다시 부르지 않고 오류로 끝난다", async () => {
+    behavior["gpt-6.1-terra"] = "fail";
     const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: FIXED_FALLBACK_MODEL });
     expect(out.isError).toBe(true);
     expect(out.text).toContain("다시 호출하지 않았습니다");
-    expect(requested).toEqual(["claude-sonnet-5-5"]);
+    expect(requested).toEqual(["gpt-6.1-terra"]);
   });
 
-  test("텍스트 입력이 없는 모델로 설정되면 호출 없이 그 모델 이름으로 실패하고 고정 대체(Sonnet)로 이어진다", async () => {
+  test("텍스트 입력이 없는 모델로 설정되면 호출 없이 그 모델 이름으로 실패하고 고정 대체(Terra)로 이어진다", async () => {
     const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: IMAGE_ONLY });
     expect(out.isError).toBe(false);
     expect(out.text).toContain(`${IMAGE_ONLY} 실패: ${IMAGE_ONLY}은 텍스트 입력을 지원하지 않아`);
     expect(out.text.startsWith(`model: ${FIXED_FALLBACK_MODEL}`)).toBe(true);
-    expect(requested).toEqual(["claude-sonnet-5-5"]);
+    expect(requested).toEqual(["gpt-6.1-terra"]);
   });
 
   test("보낼 텍스트가 없는 입력은 모델을 부르지 않고 오류도 아니다", async () => {
@@ -268,7 +269,7 @@ describe("helper tool result contract through the SDK", () => {
     const out = await callTool("draft", { instruction: "보고서", output: "out.md" }, { draft: GLM }, root);
     expect(out.isError).toBe(true);
     expect(out.text).toContain(`${GLM} 실패:`);
-    expect(out.text).toContain(`${FIXED_FALLBACK_MODEL}의 초안은 받았지만 out.md 저장에 실패했습니다:`);
+    expect(out.text).toContain(`anthropic/claude-sonnet-5-5의 초안은 받았지만 out.md 저장에 실패했습니다:`);
     expect(readFileSync(join(root, "out.md"), "utf8")).toBe("RACED");
     expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-5"]);
   });
@@ -284,7 +285,7 @@ describe("helper tool result contract through the SDK", () => {
       const out = await callTool("draft", { instruction: "보고서", output: "out.pdf" }, { draft: GLM }, root);
       expect(out.isError).toBe(true);
       expect(out.text).toContain(`${GLM} 실패:`);
-      expect(out.text).toContain(`${FIXED_FALLBACK_MODEL}의 초안은 받았지만 PDF 변환에 실패해 저장하지 않았습니다: mock PDF print failed`);
+      expect(out.text).toContain(`anthropic/claude-sonnet-5-5의 초안은 받았지만 PDF 변환에 실패해 저장하지 않았습니다: mock PDF print failed`);
       expect(existsSync(join(root, "out.pdf"))).toBe(false);
       expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-5"]);
     } finally {
@@ -359,7 +360,7 @@ describe("helper tool result contract through the SDK", () => {
     expect(out.isError).toBe(true);
     expect(out.text).toContain(`${GLM} 실패:`);
     expect(out.text).toContain(`${TERRA} 실패:`);
-    expect(out.text).not.toContain("Sonnet");
+    expect(out.text).not.toContain("Sonnet 실패");
     expect(requested).toEqual(["glm-fake", "terra-fake"]);
     expect(existsSync(join(root, "out.md"))).toBe(false);
   });
@@ -376,7 +377,7 @@ describe("helper tool result contract through the SDK", () => {
       const out = await callTool("draft", { instruction: "보고서", output: "out.md" }, { draft: GLM, draftFallback: selector }, root);
       expect(out.isError).toBe(true);
       expect(out.text).toContain(expected);
-      expect(out.text).not.toContain("Sonnet");
+      expect(out.text).not.toContain("Sonnet 실패");
       expect(requested).toEqual(["glm-fake"]);
       requested.length = 0;
     }
@@ -392,30 +393,30 @@ describe("helper tool result contract through the SDK", () => {
     expect(requested).toEqual(["glm-fake"]);
   });
 
-  test("skim: draftFallback이 있어도 skim의 대체는 고정 Sonnet이다", async () => {
+  test("skim: draftFallback이 있어도 skim의 대체는 고정 Terra다", async () => {
     behavior["glm-fake"] = "fail";
     const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: GLM, draftFallback: TERRA });
     expect(out.isError).toBe(false);
     expect(out.text.startsWith(`model: ${FIXED_FALLBACK_MODEL}`)).toBe(true);
-    expect(requested).toEqual(["glm-fake", "claude-sonnet-5-5"]);
+    expect(requested).toEqual(["glm-fake", "gpt-6.1-terra"]);
   });
 
-  test("slot 모델의 자격 갱신이 던져도 실패는 그 모델 이름으로 남고 고정 대체(Sonnet)는 한 번 이어진다", async () => {
+  test("slot 모델의 자격 갱신이 던져도 실패는 그 모델 이름으로 남고 고정 대체(Terra)는 한 번 이어진다", async () => {
     const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: GLM }, undefined, { apiKeyThrows: "glm-fake" });
     expect(out.isError).toBe(false);
     expect(out.text).toContain(`${GLM} 실패: credential refresh down`);
     expect(out.text).not.toContain("Gemini 실패");
     expect(out.text.startsWith(`model: ${FIXED_FALLBACK_MODEL}`)).toBe(true);
-    expect(requested).toEqual(["claude-sonnet-5-5"]);
+    expect(requested).toEqual(["gpt-6.1-terra"]);
   });
 
-  test("slot이 고정 대체(Sonnet)일 때 비용 장부 저장이 던지면 실제 저장 실패를 그 이름으로 알리고 같은 모델을 다시 부르지 않는다", async () => {
-    const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: FIXED_FALLBACK_MODEL }, undefined, { usageThrows: "claude-sonnet-5-5" });
+  test("slot이 고정 대체(Terra)일 때 비용 장부 저장이 던지면 실제 저장 실패를 그 이름으로 알리고 같은 모델을 다시 부르지 않는다", async () => {
+    const out = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: FIXED_FALLBACK_MODEL }, undefined, { usageThrows: "gpt-6.1-terra" });
     expect(out.isError).toBe(true);
-    expect(out.text).toContain("Sonnet 실패: ledger write failed");
+    expect(out.text).toContain("Terra 실패: ledger write failed");
     expect(out.text).toContain("다시 호출하지 않았습니다");
     expect(out.text).not.toContain("Gemini 실패");
-    expect(requested).toEqual(["claude-sonnet-5-5"]);
+    expect(requested).toEqual(["gpt-6.1-terra"]);
   });
 
 });
@@ -431,9 +432,9 @@ describe.skipIf(!analyzersPresent)("비공개 evals 분석기가 SDK 세션 tran
     const { analyzeGuardEffects } = await import(pathToFileURL(guardPath).href);
     const { analyzeLessonRecurrence } = await import(pathToFileURL(recurrencePath).href);
     behavior["glm-fake"] = "fail";
-    behavior["claude-sonnet-5-5"] = "fail";
+    behavior["gpt-6.1-terra"] = "fail";
     const failed = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: GLM });
-    behavior["claude-sonnet-5-5"] = "ok";
+    behavior["gpt-6.1-terra"] = "ok";
     const fallback = await callTool("skim", { paths: ["guide.md"], question: "?" }, { skim: GLM });
     expect([failed.isError, fallback.isError]).toEqual([true, false]);
     const lesson = { id: "helper-final-failure", since: "2000-01-01T00:00:00Z", pattern: "model: none", callPattern: "guide\\.md" };

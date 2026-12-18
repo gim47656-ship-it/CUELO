@@ -18,7 +18,7 @@
     },
     "maker": {
       "kind": "delegated-end-to-end-implementation-owner",
-      "modelConfigPath": "modelRoles.implDeepSeekFlash",
+      "modelConfigPath": "modelRoles.implSonnet",
       "thinkingMode": "auto",
       "defaultThinkingLevel": "auto",
       "definition": "agent/agents/maker.md",
@@ -78,7 +78,7 @@
     "strategySelection": {
       "choose": "choose-the-cheapest-uncertainty-reducing-check-order-from-current-evidence-see-rule://subagent"
     },
-    "modelConfigPath": "modelRoles.implDeepSeekFlash",
+    "modelConfigPath": "modelRoles.implSonnet",
     "sourceAccess": "owner-writable-inside-its-brief-boundary-only",
     "allowedWrites": "its-own-slice-sources-plus-ordinary-build-cache-temp-artifacts",
     "forbidden": ["other-owners-files", "install", "deploy", "commit", "verdict"],
@@ -566,7 +566,7 @@
       "mechanism": "main-chooses-a-candidate-slot-or-exact-profile-id-per-item-and-dispatches-the-full-task-guard-brief-in-one-task-call",
       "decidedAt": "by-main-before-task-admission",
       "admission": "task-checks-the-candidate-model-task-guard-and-shared-ownership-conflicts-with-active-batch-and-pending-owners",
-      "defaultMakerModelConfigPath": "modelRoles.implDeepSeekFlash",
+      "defaultMakerModelConfigPath": "modelRoles.implSonnet",
       "profiles": {
         "LIGHT_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeekFlash", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "low" },
         "LIGHT_TERRA": { "modelConfigPath": "modelRoles.implTerra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
@@ -575,6 +575,7 @@
         "HARD_CODE_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
         "REDESIGN_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "HARD", "startEffort": "xhigh", "maxEffort": "xhigh" },
         "NORMAL_SONNET": { "modelConfigPath": "modelRoles.implSonnet", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
+        "LIGHT_SONNET": { "modelConfigPath": "modelRoles.implSonnet", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
         "HARD_UI_OPUS": { "modelConfigPath": "modelRoles.makerHardUiOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
         "NORMAL_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_FABLE": { "modelConfigPath": "modelRoles.implFable", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" },
@@ -593,10 +594,10 @@
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
       "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
-        "explorer": "LIGHT_TERRA",
-        "light": "LIGHT_DEEPSEEK",
-        "medium": "NORMAL_DEEPSEEK",
-        "coupledImplementation": "COUPLED_ASTRA",
+        "explorer": "LIGHT_SONNET",
+        "light": "LIGHT_SONNET",
+        "medium": "NORMAL_SONNET",
+        "coupledImplementation": "HARD_CODE_OPUS",
         "routineUi": "NORMAL_SONNET",
         "interactionHeavyUi": "HARD_UI_OPUS",
         "heavy": "HARD_CODE_ASTRA",

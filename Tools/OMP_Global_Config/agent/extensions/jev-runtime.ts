@@ -1735,7 +1735,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           const expensive = expensiveMakerOverflow(sessionRecords, sessionId);
           const expensiveNote = expensive === null
             ? ""
-            : ` 이 session의 고비용(Opus·Fable·Astra) Maker 발주가 ${expensive}회로 상한 ${EXPENSIVE_MAKER_WARN_ABOVE}회를 넘었다. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 일은 NORMAL_DEEPSEEK·LIGHT_DEEPSEEK·LIGHT_TERRA 등 더 가벼운 후보로 낼 수 있는지 먼저 본다.`;
+            : ` 이 session의 고비용(Opus·Fable·Astra) Maker 발주가 ${expensive}회로 상한 ${EXPENSIVE_MAKER_WARN_ABOVE}회를 넘었다. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 일은 NORMAL_SONNET·LIGHT_SONNET 등 더 가벼운 후보로 낼 수 있는지 먼저 본다.`;
           sendAdvisory(
             "spawn-identity",
             renderAdvisory(

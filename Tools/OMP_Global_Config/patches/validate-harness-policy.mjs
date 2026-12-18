@@ -1448,14 +1448,18 @@ if (policy !== null) {
   {
     const profiles = valueAt(policy, "routing.modelSelection.profiles");
     check(isPlainObject(profiles) && Object.keys(profiles).length > 0, "routing.modelSelection.profiles가 비어 있다.");
-    check(isPlainObject(profiles) && Object.hasOwn(profiles, "LIGHT_DEEPSEEK") &&
-      Object.hasOwn(profiles, "LIGHT_TERRA") && Object.hasOwn(profiles, "NORMAL_DEEPSEEK") &&
+    check(isPlainObject(profiles) && Object.hasOwn(profiles, "LIGHT_SONNET") &&
+      Object.hasOwn(profiles, "NORMAL_SONNET") &&
+      Object.hasOwn(profiles, "LIGHT_DEEPSEEK") && Object.hasOwn(profiles, "LIGHT_TERRA") &&
       profiles.NORMAL_DEEPSEEK?.modelConfigPath === "modelRoles.implDeepSeekFlash" &&
-      valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implDeepSeekFlash" &&
-      valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_DEEPSEEK" &&
-      valueAt(policy, "routing.swarmDefault.tiers.explorer") === "LIGHT_TERRA" &&
-      valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_DEEPSEEK",
-      "조사에는 LIGHT_TERRA, 일반 구현에는 NORMAL_DEEPSEEK, 단순 수정에는 LIGHT_DEEPSEEK를 지정해야 한다.");
+      profiles.HARD_CODE_OPUS?.modelConfigPath === "modelRoles.makerHardCodeOpus" &&
+      profiles.NORMAL_SONNET?.modelConfigPath === "modelRoles.implSonnet" &&
+      valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implSonnet" &&
+      valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_SONNET" &&
+      valueAt(policy, "routing.swarmDefault.tiers.explorer") === "LIGHT_SONNET" &&
+      valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_SONNET" &&
+      valueAt(policy, "routing.swarmDefault.tiers.coupledImplementation") === "HARD_CODE_OPUS",
+      "조사·단순 수정에는 LIGHT_SONNET, 일반 구현에는 NORMAL_SONNET, 결합 구현에는 HARD_CODE_OPUS를 지정해야 한다.");
     for (const [profile, entry] of Object.entries(isPlainObject(profiles) ? profiles : {})) {
       const where = `routing.modelSelection.profiles.${profile}`;
       check(
@@ -1463,8 +1467,8 @@ if (policy !== null) {
         `${where}는 modelConfigPath, workClass, startEffort와 maxEffort를 가져야 한다.`,
       );
       check(["NORMAL", "HARD"].includes(entry?.workClass), `${where}.workClass는 NORMAL 또는 HARD여야 한다.`);
-      if (profile === "LIGHT_ASTRA" || profile === "LIGHT_TERRA") {
-        check(entry?.modelConfigPath === (profile === "LIGHT_ASTRA" ? "modelRoles.implAstra" : "modelRoles.implTerra") && entry?.workClass === "NORMAL" &&
+      if (profile === "LIGHT_ASTRA" || profile === "LIGHT_TERRA" || profile === "LIGHT_SONNET") {
+        check(entry?.modelConfigPath === (profile === "LIGHT_ASTRA" ? "modelRoles.implAstra" : profile === "LIGHT_SONNET" ? "modelRoles.implSonnet" : "modelRoles.implTerra") && entry?.workClass === "NORMAL" &&
           entry?.startEffort === "low" && entry?.maxEffort === "medium",
           `${where}는 NORMAL 작업이며 low 또는 medium만 허용한다.`);
       } else if (profile === "LIGHT_DEEPSEEK") {

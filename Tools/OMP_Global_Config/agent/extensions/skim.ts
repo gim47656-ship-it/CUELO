@@ -17,7 +17,7 @@ const MAX_MATCHES = 2000;
 const MAX_FILE_SIZE = 1024 * 1024;
 // 큰 입력과 긴 답(아래 SKIM_MAX_TOKENS)을 한 번에 받을 시간이다. 45초에서는 대조 질문이 시간 초과로 버려졌다.
 const TIMEOUT_MS = 180_000;
-// agy headless 답 상한(2026-12-06 사용자 결정 「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」). 같은 파일 묶음을 Sonnet 대체가
+// agy headless 답 상한(2026-12-06 사용자 결정 「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」). 같은 파일 묶음을 Terra 대체가
 // 다시 받을 TIMEOUT_MS는 이와 따로 준다.
 const AGY_TIMEOUT_MS = 300_000;
 // 이름만으로 비밀을 가린다. auth·token은 단어로 떨어질 때만 본다(auth.json, oauth-token.txt). "authentic"·
@@ -34,7 +34,8 @@ export const SECRET_CONTENT = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-
 const decoder = new TextDecoder("utf-8", { fatal: true });
 export const ROLE_PRIMARY = "@primary";
 // 조사 도구의 다른 모델 대체는 고정이다. 같은 모델의 다른 공급자 경로만 retry.fallbackChains에서 읽는다.
-export const FIXED_FALLBACK_MODEL = "anthropic/claude-sonnet-5-5";
+export const FIXED_FALLBACK_MODEL = "openai-codex/gpt-6.1-terra";
+const DEFAULT_DRAFT_MODEL = "anthropic/claude-sonnet-5-5";
 /** draft 전용 선택 대체 slot(modelRoles.draftFallback)을 부르라는 요청 표지. skim은 이 표지를 쓰지 않는다. */
 export const DRAFT_FALLBACK = "@draftFallback";
 /**
@@ -42,7 +43,7 @@ export const DRAFT_FALLBACK = "@draftFallback";
  * slot이 가리키는 실제 모델은 응답의 `model`이 말한다. FIXED_FALLBACK_MODEL은 고정 대체이며 항상 정확히 그 모델만 부른다.
  * DRAFT_FALLBACK은 modelRoles.draftFallback이 해석한 모델을, route 표지는 정확한 provider/id를 부른다.
  */
-export type HelperModel = typeof ROLE_PRIMARY | typeof FIXED_FALLBACK_MODEL | typeof DRAFT_FALLBACK | { route: string };
+export type HelperModel = typeof ROLE_PRIMARY | typeof FIXED_FALLBACK_MODEL | typeof DEFAULT_DRAFT_MODEL | typeof DRAFT_FALLBACK | { route: string };
 
 export interface SkimInput { paths: string[]; question: string; deep?: boolean }
 /** 응답이 돌아온 모델의 실제 `provider/id`와 답. 표시·비용 귀속은 요청이 아니라 이 값을 따른다. */
@@ -65,7 +66,7 @@ export class HelperCallError extends Error {
     this.providerFailure = options?.providerFailure === true;
   }
 }
-const DISPLAY_NAME: Readonly<Record<string, string>> = { [FIXED_FALLBACK_MODEL]: "Sonnet" };
+const DISPLAY_NAME: Readonly<Record<string, string>> = { [FIXED_FALLBACK_MODEL]: "Terra", [DEFAULT_DRAFT_MODEL]: "Sonnet" };
 /** 기본 모델은 짧은 이름으로, 설정으로 바뀐 모델은 provider/id 그대로 표시한다. */
 export function displayName(model: string): string { return DISPLAY_NAME[model] ?? model; }
 /** 실패한 모델의 이름. 호출이 모델을 밝히지 못한 오류(주입 함수 등)는 요청한 모델 이름을 따른다. */
@@ -346,7 +347,7 @@ async function slotEffort(selector: string, model: Model<Api>, effortFrom: strin
  */
 function requestedModelName(ctx: ExtensionContext, requested: HelperModel, role: RoleCall["role"]): string {
   const slot = requested === ROLE_PRIMARY ? role : requested === DRAFT_FALLBACK ? "draftFallback" : undefined;
-  if (!slot) return typeof requested === "object" ? requested.route : FIXED_FALLBACK_MODEL;
+  if (!slot) return typeof requested === "object" ? requested.route : requested;
   try {
     const model = ctx.models.resolve(`@${slot}`);
     if (model) return `${model.provider}/${model.id}`;
@@ -356,7 +357,7 @@ function requestedModelName(ctx: ExtensionContext, requested: HelperModel, role:
 
 /**
  * 역할 slot(modelRoles.skim·draft), 문서 전용 대체 slot(modelRoles.draftFallback) 또는
- * 고정 Sonnet 대체로 한 번 호출한다.
+ * 도구별 고정 대체로 한 번 호출한다.
  * 응답이 돌아온 시도는 비용 장부에 남긴다. slot은 설정이 해석한 모델을 그대로 부르며
  * 다른 모델로 바꾸지 않는다. 해석·자격·입력 능력이 맞지 않으면 그 모델 이름을 단 오류로 멈춘다.
  */
@@ -364,7 +365,7 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
   const { findScopedSettings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
   const slotName = requested === ROLE_PRIMARY ? call.role : requested === DRAFT_FALLBACK ? "draftFallback" : undefined;
   const pinned = requested === ROLE_PRIMARY ? call.primary : undefined;
-  const selector = pinned ? pinned.selector : slotName ? findScopedSettings(ctx.cwd)?.getModelRole(slotName) : typeof requested === "object" ? requested.route : FIXED_FALLBACK_MODEL;
+  const selector = pinned ? pinned.selector : slotName ? findScopedSettings(ctx.cwd)?.getModelRole(slotName) : typeof requested === "object" ? requested.route : requested;
   if (!selector) throw new HelperCallError(`modelRoles.${slotName ?? call.role} 설정을 찾지 못했습니다.`, `@${slotName ?? call.role}`);
   // `agy/<model>` is the headless CLI selector that only the skim and draft primary attempts understand; it is never resolved as a provider model.
   if (agySlug(selector) !== undefined) throw new HelperCallError(`${selector}는 agy headless selector라 modelRoles.skim·draft의 주 시도에서만 쓸 수 있습니다.`, selector);
@@ -375,7 +376,7 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
     // A route such as modelRoles.slow may carry an effort suffix; the model itself is the bare provider/id.
     const route = selector.replace(EFFORT_SUFFIX, "");
     const model = pinned ? pinned.model : ctx.models.resolve(slotName ? `@${slotName}` : route);
-    if (!model) throw new HelperCallError(`${typeof requested === "object" ? selector : `modelRoles.${slotName}`} 모델을 해석하지 못했습니다: ${selector}`, selector);
+    if (!model) throw new HelperCallError(`${slotName ? `modelRoles.${slotName}` : selector} 모델을 해석하지 못했습니다: ${selector}`, selector);
     const name = `${model.provider}/${model.id}`;
     // 고정 대체와 명시 경로는 이름이 정확히 같을 때만 부른다. slot은 해석된 모델을 부른다.
     if (!slotName && name !== route) throw new HelperCallError(`${selector} 모델을 해석하지 못했습니다: ${name}`, typeof requested === "object" ? selector : name);
@@ -436,7 +437,7 @@ export type FallbackOutcome<T> =
 
 /** withFallback의 두 번째 시도 대상. name은 같은 모델 재호출을 가르는 실제 `provider/id`(해석 전이면 설정 selector)다. */
 export interface FallbackTarget { marker: HelperModel; name: string; label: string }
-/** 기본 대체: 고정 Sonnet. skim과 draftFallback이 없는 draft가 쓴다. */
+/** skim의 고정 대체. 초안의 기본 대체와 독립이다. */
 export const FIXED_FALLBACK: FallbackTarget = { marker: FIXED_FALLBACK_MODEL, name: FIXED_FALLBACK_MODEL, label: "고정 대체" };
 
 /**
@@ -445,7 +446,7 @@ export const FIXED_FALLBACK: FallbackTarget = { marker: FIXED_FALLBACK_MODEL, na
  */
 export async function resolveDraftFallback(ctx: ExtensionContext): Promise<FallbackTarget> {
   const selector = await modelRoleSelector(ctx.cwd, "draftFallback");
-  if (selector === undefined) return FIXED_FALLBACK;
+  if (selector === undefined) return { marker: DEFAULT_DRAFT_MODEL, name: DEFAULT_DRAFT_MODEL, label: "고정 대체" };
   let name = bareModel(selector);
   try {
     const model = ctx.models.resolve("@draftFallback");
@@ -570,9 +571,9 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
 }
 
 /**
- * 기본 modelRoles.skim은 provider 모델(현재 DeepSeek V4 Flash)이고, `deep`은 modelRoles.slow의 강도 접미사까지 따른다.
+ * 기본 modelRoles.skim은 provider 모델(현재 Sonnet 5.5 low)이고, `deep`은 modelRoles.slow의 강도 접미사까지 따른다.
  * skim이 `agy/<model>`이면 주 시도는 agy headless 글 전용 실행이다. 파일 내용은 프롬프트에 실리고 agy는 도구를 쓰지 않는다.
- * 쓸 수 없으면 오류로 바꿔 고정 Sonnet 대체가 잇는다.
+ * 쓸 수 없으면 오류로 바꿔 고정 Terra 대체가 잇는다.
  */
 export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, signal: AbortSignal, complete: SkimCompletion = callModel, agy: AgyRun = runAgy): Promise<HelperResult> {
   if (!input.question.trim() || input.paths.length === 0) return { text: "model: none\n질문과 경로를 하나 이상 지정해 주세요.", isError: false };

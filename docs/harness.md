@@ -297,8 +297,8 @@ Main의 사전 검수 안내에는 요청·수용 조건 발췌를 싣지 않고
 
 사용자가 목적, 범위나 수용 조건을 바꾸면 Main은 기존 담당자가 이어갈지, 새로 맡길지 먼저 판단합니다.
 모델 선택표는 Main이 실제로 새 발주를 고를 때만 적용하며, 국소 수정은 현재 담당자와 모델을 유지합니다. 한정된 구현 실패를 다른 담당자에게 넘길 때는 실패 근거와 명시적인 인계가 필요합니다. 기존의 필수 교차 검토와 승인 절차는 그대로입니다.
-단순 수정과 문서는 DeepSeek Flash low, 독립 조사는 Terra low 또는 medium, 일반 구현은 DeepSeek Flash high가 맡습니다. 모듈 연동, 고난도 구현, 구조 재설계는 각각 Astra medium, high, xhigh에 맡깁니다. 일반 UI는 Sonnet auto, 복잡한 UI는 Opus high를 씁니다. 독립 검증은 OpenAI 작성물에 Fable을, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
-프로필은 16개입니다. 추천 순서대로 `LIGHT_DEEPSEEK`, `LIGHT_TERRA`, `NORMAL_DEEPSEEK`, `COUPLED_ASTRA`, `HARD_CODE_ASTRA`, `REDESIGN_ASTRA`, `NORMAL_SONNET`, `HARD_UI_OPUS`, `NORMAL_ASTRA`, `NORMAL_FABLE`이 쓰이고, `LIGHT_ASTRA`, `NORMAL_SOL`, `HARD_CODE_OPUS`, `NORMAL_OPUS`, `HARD_CODE_SONNET`, `NORMAL_HAIKU`는 직접 고를 때만 씁니다. 발주에서 모델을 생략하면 목록 순서와 관계없이 정책의 일반 구현 티어(`NORMAL_DEEPSEEK`)를 씁니다. 예전의 `HARD_ASTRA`, `HARD_UI_SONNET`, `HARD_CODE_SOL`, `HARD_BOUNDED_SOL`, `HARD_FABLE`은 같은 모델의 다른 프로필과 겹쳐 2026-12-17에 없앴습니다.
+단순 수정, 문서 작성과 독립 조사는 Sonnet low 또는 medium, 일반 구현은 Sonnet auto가 맡습니다. 설계가 정해진 모듈 연동은 Opus high, 고난도 구현과 원인 미상 버그는 Astra high, 구조 재설계는 Astra xhigh에 맡깁니다. 일반 UI는 Sonnet auto, 복잡한 UI는 Opus high를 씁니다. 독립 검증은 OpenAI 작성물에 Opus 5.5(`implFable`)를, Anthropic과 DeepSeek 작성물에 Astra를 씁니다. 사용자가 직접 고른 모델이나 실행 중인 작업의 모델과 계정은 바꾸지 않습니다.
+프로필은 17개입니다. 기본 배정에는 `LIGHT_SONNET`, `NORMAL_SONNET`, `HARD_CODE_OPUS`, `HARD_CODE_ASTRA`, `REDESIGN_ASTRA`, `HARD_UI_OPUS`를 쓰고 독립 검증에는 `NORMAL_ASTRA`와 `NORMAL_FABLE`을 씁니다. `LIGHT_DEEPSEEK`, `LIGHT_TERRA`, `NORMAL_DEEPSEEK`, `COUPLED_ASTRA`, `LIGHT_ASTRA`, `NORMAL_SOL`, `NORMAL_OPUS`, `HARD_CODE_SONNET`, `NORMAL_HAIKU`는 직접 고를 수 있습니다. 발주에서 모델을 생략하면 목록 순서와 관계없이 정책의 일반 구현 티어(`NORMAL_SONNET`)를 씁니다. 예전의 `HARD_ASTRA`, `HARD_UI_SONNET`, `HARD_CODE_SOL`, `HARD_BOUNDED_SOL`, `HARD_FABLE`은 같은 모델의 다른 프로필과 겹쳐 2026-12-17에 없앴습니다.
 설치된 PC에서는 로컬 다국어 MiniLM 위임 라우터가 선택적 발주 전에 요청을 단독, 한 명 전담 후보, 독립 병렬 후보로 나눠 Main에게 힌트를 줍니다. 후보는 위임 승인이 아니며 분류가 모호하면 단독입니다. 모델이 없거나, 126토큰 또는 2,048자를 넘는 긴 요청이거나, 분류기가 바쁘거나 시간 초과나 오류가 나면 힌트를 넣지 않고 원래의 Auto 판단을 그대로 둡니다. 모델 파일은 에이전트 폴더 옆 `cache/delegation-router/minilm-2c4055b/`(`OMP_DELEGATION_MODEL_DIR`로 바꿀 수 있습니다)에서 읽고, 실행 모듈 `onnxruntime-node`는 확장 옆이나 설치된 런타임에서만 찾으며 작업 폴더에서는 찾지 않습니다.
 Main이 실제 재작업을 지시할 때는 [검수와 수용](../Tools/OMP_Global_Config/agent/rules/subagent.md#검수와-수용)의
 `REWORK task_id=... role=maker previous_revision=... next_revision=...`와
@@ -320,7 +320,7 @@ WSL 갱신은 진행 기록의 서버 세대를 Linux 부팅 ID와 프로세스 
 
 일일 사용 비중에 따른 YUKI 시작 예외 처리가 제거되었습니다. 고정 설정이 없는 신규 세션은 설정된 Main 기본값을 사용하며, 명시적 지정, 재개, 분기 및 하위 작업의 선택 사항은 그대로 유지됩니다. 문맥 창과 압축 시점 설정은 구독 사용 한도를 늘려 주지 않습니다. 모델 품질 비교는 [평가 조건과 결과](./maker-quality.md)의 한계와 함께 봅니다.
 
-고정 강도 프로필은 그 강도로 발주합니다. `LIGHT_DEEPSEEK`은 `low`, `NORMAL_DEEPSEEK`, `HARD_CODE_ASTRA`, `NORMAL_SOL`, `HARD_UI_OPUS`, `HARD_CODE_OPUS`는 `high`, `COUPLED_ASTRA`는 `medium`, `REDESIGN_ASTRA`는 `xhigh`이고, `LIGHT_TERRA`와 `LIGHT_ASTRA`는 발주할 때 한 번 `low`나 `medium`을 고릅니다. 나머지 프로필은 `:auto`로 발주하며, 프로필의 시작값은 로컬 판정 전이나 로컬 판정을 끈 경로에서 쓰고 상한은 `xhigh`입니다. 발주의 `model`은 정확한 프로필 ID를 먼저 찾고, 그다음 `deepseek/deepseek-v4-flash:low`나 `@implAstra:high`처럼 강도를 붙인 모델이면 그 강도로 고정된 프로필을, 그것도 없으면 기본 역할 모델은 `NORMAL_DEEPSEEK`, 그 밖의 모델은 그 모델의 첫 프로필을 고릅니다. 요청한 강도가 실제 강도와 다르면 발주 알림이 실제로 적용한 강도(`'이름' low→:medium`)를 알려 주므로 같은 일을 다시 발주하지 않습니다. 한 세션의 Opus, Fable, Astra Maker 발주가 6회를 넘으면 막지 않고 사용자에게 횟수와 이유를 알리라고 안내합니다.
+고정 강도 프로필은 그 강도로 발주합니다. `LIGHT_DEEPSEEK`은 `low`, `NORMAL_DEEPSEEK`, `HARD_CODE_ASTRA`, `NORMAL_SOL`, `HARD_UI_OPUS`, `HARD_CODE_OPUS`는 `high`, `COUPLED_ASTRA`는 `medium`, `REDESIGN_ASTRA`는 `xhigh`이고, `LIGHT_SONNET`, `LIGHT_TERRA`, `LIGHT_ASTRA`는 발주할 때 한 번 `low`나 `medium`을 고릅니다. 나머지 프로필은 `:auto`로 발주하며, 프로필의 시작값은 로컬 판정 전이나 로컬 판정을 끈 경로에서 쓰고 상한은 `xhigh`입니다. 발주의 `model`은 정확한 프로필 ID를 먼저 찾고, 그다음 `deepseek/deepseek-v4-flash:low`나 `@implAstra:high`처럼 강도를 붙인 모델이면 그 강도로 고정된 프로필을, 그것도 없으면 기본 역할 모델은 `NORMAL_SONNET`, 그 밖의 모델은 그 모델의 첫 프로필을 고릅니다. 요청한 강도가 실제 강도와 다르면 발주 알림이 실제로 적용한 강도(`'이름' low→:medium`)를 알려 주므로 같은 일을 다시 발주하지 않습니다. 한 세션의 Opus, Fable, Astra Maker 발주가 6회를 넘으면 막지 않고 사용자에게 횟수와 이유를 알리라고 안내합니다.
 
 `solutionSpace`에는 작업량이 아니라 해결 방법이나 설계가 이미 정해졌는지, 어떤 원인·설계 후보가 아직 열려 있는지 등 남은 판단이 얼마나 열려 있는지를 적으며, 모델·등급·강도나 다른 작업과의 조정은 적지 않습니다. 열린 항목에는 타당한 설계가 여럿이거나 원인을 모르는 판단과 증거로 확인된 계약 충돌만 적고, 기존 패턴·명세·Main 방향이 이미 정한 열 너비·배치·문구 같은 국소 세부는 주어진 제약으로 적습니다. 이 기준은 정확한 서술을 위한 것이고 모델이나 강도를 올리고 내리는 수단이 아니며, 같은 전역 프로필을 쓰는 모든 프로젝트의 새 발주에 적용합니다.
 
@@ -541,21 +541,21 @@ Main 승인이 작업을 막고 있다면 관계없는 문서 정리나 새 발�
 
 문자열이나 파일명을 알면 먼저 로컬에서 검색합니다. 동작으로 찾을 때는 `find`의 `path`에 알고 있는 범위를 지정하고, 결과가 불충분하면 범위를 넓힙니다. `skim`과 `draft`는 한 요청 안에서 내용이 완전히 같은 긴 파일의 본문을 한 번만 보내고 다른 경로에는 같은 본문을 가리키는 설명을 붙입니다.
 
-Main과 Maker는 [`skim.ts`](../Tools/OMP_Global_Config/agent/extensions/skim.ts)의 `skim(paths, question)`으로 파일, 디렉터리 또는 glob에 해당하는 텍스트를 `modelRoles.skim`에 지정한 모델(기본 `deepseek/deepseek-v4-flash:high`)에 묻고 근거 경로가 붙은 답을 받습니다. cwd 기준 상대 경로, 절대 경로, `~/` 경로를 받습니다. cwd 밖도 가리킬 수 있지만 cwd 자체는 받지 않습니다. 첫 시도가 실패하면 같은 안전 필터를 거친 입력으로 `anthropic/claude-sonnet-5-5`에 한 번 대체하며, 실제 응답 모델과 앞 시도의 실패 이유를 표시합니다. 처음 지정한 모델이 이미 대체 모델이면 같은 모델을 다시 부르지 않습니다. 허용 파일 내용은 **지정한 모델의 제공자**(기본은 agy를 거쳐 Google), 대체 시에는 Anthropic으로 전송되므로 역할 변경 시 전송 대상도 확인해야 합니다. 각 제공자의 유효한 인증과 텍스트 입력 지원이 필요하며 실제 모델 품질은 별도 확인 대상입니다.
+Main과 Maker는 [`skim.ts`](../Tools/OMP_Global_Config/agent/extensions/skim.ts)의 `skim(paths, question)`으로 파일, 디렉터리 또는 glob에 해당하는 텍스트를 `modelRoles.skim`에 지정한 모델(기본 `anthropic/claude-sonnet-5-5:low`)에 묻고 근거 경로가 붙은 답을 받습니다. cwd 기준 상대 경로, 절대 경로, `~/` 경로를 받습니다. cwd 밖도 가리킬 수 있지만 cwd 자체는 받지 않습니다. 첫 시도가 실패하면 같은 안전 필터를 거친 입력으로 `openai-codex/gpt-6.1-terra`에 한 번 대체하며, 실제 응답 모델과 앞 시도의 실패 이유를 표시합니다. 처음 지정한 모델이 이미 대체 모델이면 같은 모델을 다시 부르지 않습니다. 허용 파일 내용은 **지정한 모델의 제공자**(기본은 agy를 거쳐 Google), 대체 시에는 Anthropic으로 전송되므로 역할 변경 시 전송 대상도 확인해야 합니다. 각 제공자의 유효한 인증과 텍스트 입력 지원이 필요하며 실제 모델 품질은 별도 확인 대상입니다.
 
 인증 정보를 보관하는 경로인 `.git`, `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `~/.omp/agent`, `.config/gh`는 제외합니다. `.env*`처럼 이름이 비밀을 나타내거나 내용에 비밀 값이 있는 파일, 바이너리, 1 MiB 초과 파일도 제외합니다. 비밀 이름은 파일 이름에서만 검사하므로 `29-token-saving/` 같은 폴더 이름만으로는 그 아래 파일이 빠지지 않습니다. `.ts` 같은 소스 파일은 이름에 `auth`나 `token`이 있다는 이유만으로 제외하지 않되 내용은 검사합니다. `node_modules` 같은 생성물이나 의존성 폴더는 탐색 중에 건너뜁니다. 그 폴더나 그 안의 파일 또는 하위 폴더를 직접 지정하면 `gitignore`는 적용하지 않고 나머지 안전 검사는 거칩니다. 그 밖의 경로는 직접 지정해도 `gitignore` 대상이면 제외합니다. 파일은 입력마다 탐색 시작 폴더 아래에서만 찾으며, 그 위의 저장소에 있는 `.gitignore`도 적용합니다. 탐색이 10초를 넘으면 그 경로만 건너뛰고 결과에 표시합니다.
 
 전송량은 파일당 256 KiB, 요청당 1 MiB로 제한하며 빠지거나 잘린 파일을 결과에 표시합니다. `skim`에 agy를 지정한 경우 agy 답은 5분, 대체 모델 답은 최대 8,192토큰이고 3분 안에 받습니다. 대체 모델 답이 그 상한에 닿으면 버리지 않고 받은 데까지 돌려주며 끊겼다고 표시합니다. 두 시도 모두 실패한 결과에는 오류 상태가 붙지만, 성공한 대체·유용한 잘린 답·보낼 자료 없음·사용자 취소를 같은 모델 실패로 세지 않습니다. 정확한 편집 줄은 `read`로 확인합니다. 이미지 `vision`·`ocr`과 Jev 기반 `find`는 바꾸지 않습니다.
 
-`skim`은 별도 대화 세션을 만들지 않고 수집한 텍스트를 모델 호출에 넣습니다. 역할에 붙은 강도 접미사(기본 `high`)를 그대로 보내고, `deep: true`는 `modelRoles.slow`(기본 `openai-codex/gpt-6.3-astra:high`)의 모델과 강도를 씁니다. 추론을 끌 수 없는 모델은 가장 낮은 지원 강도로 부르며, 강도 접미사가 없는 고정 대체 모델 호출에는 `disableReasoning: true`를 요청합니다. agy를 지정하면 agy는 도구 없이 글만 받습니다.
+`skim`은 별도 대화 세션을 만들지 않고 수집한 텍스트를 모델 호출에 넣습니다. 역할에 붙은 강도 접미사(기본 `low`)를 그대로 보내고, `deep: true`는 `modelRoles.slow`(기본 `openai-codex/gpt-6.3-astra:high`)의 모델과 강도를 씁니다. 추론을 끌 수 없는 모델은 가장 낮은 지원 강도로 부르며, 강도 접미사가 없는 고정 대체 모델 호출에는 `disableReasoning: true`를 요청합니다. agy를 지정하면 agy는 도구 없이 글만 받습니다.
 
-제목 생성과 짧은 작업에는 `tiny`, 커밋 메시지에는 `commit`, 간단한 보조 작업에는 `smol`을 씁니다. `tiny`와 `commit`은 Terra `low`, `smol`은 Terra `medium`이며 제목 생성에서 같은 모델은 한 번만 시도한 뒤 기존 모델별 대체 순서를 따릅니다. 기억 정리(`memory`)는 Terra `low`가 맡고 실패하면 Sonnet으로 넘어갑니다.
+제목 생성과 짧은 작업에는 `tiny`, 커밋 메시지에는 `commit`, 간단한 보조 작업에는 `smol`을 씁니다. `tiny`와 `commit`은 Haiku `low`, `smol`은 Sonnet `low`이며 제목 생성에서 같은 모델은 한 번만 시도한 뒤 기존 모델별 대체 순서를 따릅니다. 기억 정리(`memory`)는 Sonnet `low`가 맡고 실패하면 Terra로 넘어갑니다.
 
 세션 제목 프롬프트는 `agent/TITLE_SYSTEM.md`가 정본입니다. [`TITLE_SYSTEM.md`](../Tools/OMP_Global_Config/agent/TITLE_SYSTEM.md)는 요청이 쓰인 언어로 제목을 쓰고(한국어 요청은 한국어, 영어 요청은 영어) 식별자는 원문으로 두며, 인사처럼 이름 붙일 수 없는 입력은 거절하도록 지시합니다. 코어 기본 제목 프롬프트에는 이 언어 지시가 없고, CUELO는 세션을 만들 때 `TITLE_SYSTEM.md`를 코어에 전달하지 않아 CLI와 달리 사용자 파일이 적용되지 않았습니다. 그 둘이 겹쳐 한국어 요청에도 영어 제목이 나올 수 있었고, 그래서 기본 프롬프트가 항상 영어를 강제한다고 단정할 수는 없습니다. 이제 `lib/session-system-prompt.ts`가 세션 cwd 기준으로 코어의 `discoverTitleSystemPromptFile`·`resolvePromptInput`을 호출하고, 결과를 `createAgentSession`의 `titleSystemPrompt`로 넘깁니다. 자동 제목과 수동 이름 짓기(`lib/session-title.ts`)가 그 세션의 같은 값을 씁니다. 탐색 순서는 `SYSTEM.md`와 같습니다: 프로젝트(`.omp/`, `.claude/` 등)가 사용자 수준(`~/.omp/agent/`)보다 먼저이고, 파일이 없으면 코어 기본 동작을 유지합니다. `setup.ps1`/`export.ps1`/`verify.ps1`은 이 파일을 다른 필수 프로필 파일과 같게 설치·내보내기·검사하고, 공개 설치(`install.mjs`)는 `package.json`의 `files`에 있는 이 파일을 `~/.omp/agent`에 없을 때만 추가합니다. 기존 세션의 제목은 일괄 변경하지 않습니다.
 
 ## 문서 초안 작성 `draft`
 
-Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단 이상 다시 쓸 때 먼저 [`draft.ts`](../Tools/OMP_Global_Config/agent/extensions/draft.ts)의 `draft(instruction, output, paths?, overwrite?)`로 `modelRoles.draft`의 모델에 쓰게 합니다. 기본 초안은 Gemini 4 Neon Medium이 쓰고 대체 모델은 Terra `low`입니다. README·CHANGELOG·문서·보고서·소개 글, 인계 문서와 작업 기록의 서술, Markdown·CSV·Excel·Word·PDF 보고서와 표, PPT 슬라이드 문구, HTML·화면 문구가 모두 대상입니다. 사실·수치·경로·커밋은 지시나 참고 파일로 넘겨 모델이 지어내지 않게 하고, 만들어진 파일은 직접 열어 사실을 검토한 뒤 AI 슬롭 점검(한국어 `humanizer`, 영어 `stop-slop`, 화면 문구 `kill-ai-slop` 스킬)을 거쳐 반영합니다. 코드·설정·규칙 파일, 몇 줄 이하의 정확한 수정, 대화 답변은 대상이 아니어서 계속 `edit`/`write`를 씁니다.
+Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단 이상 다시 쓸 때 먼저 [`draft.ts`](../Tools/OMP_Global_Config/agent/extensions/draft.ts)의 `draft(instruction, output, paths?, overwrite?)`로 `modelRoles.draft`의 모델에 쓰게 합니다. 기본 초안은 Gemini 4 Neon Medium이 쓰고 대체 모델은 Sonnet `medium`입니다. README·CHANGELOG·문서·보고서·소개 글, 인계 문서와 작업 기록의 서술, Markdown·CSV·Excel·Word·PDF 보고서와 표, PPT 슬라이드 문구, HTML·화면 문구가 모두 대상입니다. 사실·수치·경로·커밋은 지시나 참고 파일로 넘겨 모델이 지어내지 않게 하고, 만들어진 파일은 직접 열어 사실을 검토한 뒤 AI 슬롭 점검(한국어 `humanizer`, 영어 `stop-slop`, 화면 문구 `kill-ai-slop` 스킬)을 거쳐 반영합니다. 코드·설정·규칙 파일, 몇 줄 이하의 정확한 수정, 대화 답변은 대상이 아니어서 계속 `edit`/`write`를 씁니다.
 
 `draft` 적용 범위는 호출 횟수가 아니라 새로 작성하거나 문단 단위로 다시 쓰는 각 블록을 기준으로 판단합니다. 소개문만 `draft`를 거치고 나머지 설명·표·슬라이드를 직접 작성해서는 안 되며, 내용을 나누어 편집하거나 HTML 한 줄로 처리하는 경우에도 적용됩니다. 정확한 사실·오탈자·슬롭 교정과 문구 변경이 없는 코드·레이아웃 수정은 직접 편집할 수 있습니다. 기존 초안과 적용할 문구를 대조하여 빠진 블록만 `draft`로 작성합니다. `slop_check`는 문체 검사이며 초안 작성 여부를 증명하지 않습니다.
 
@@ -575,7 +575,7 @@ Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단
 
 각 모델 시도는 최대 4분입니다. 출력은 모델 자체의 한도를 쓰며, 잘린 응답은 저장하지 않습니다.
 
-OCR은 Haiku `low`가 먼저 읽고, 실패하면 Astra `low`가 한 번 받습니다. 이미지 판단(`vision`)은 Astra `medium`입니다. 답변 통역은 Terra `low`가 맡고 한도, 서비스 오류, 시간 초과, 자격 누락, 빈 답이면 Haiku로 한 번 넘깁니다. 취소나 제공자 거부는 넘기지 않습니다. 웹 검색은 Terra `medium`이 맡고 Luna, 세션 모델의 검색, DuckDuckGo 순으로 대체합니다. `skim`은 DeepSeek V4 Flash `high`로 여러 파일을 읽습니다. CUELO 여행 통역의 음성, 글, 도움말은 `modelRoles.interpreter`를, 메뉴판 사진은 `modelRoles.vision`을 따르며, 그 값이 Codex 구독 모델이 아니거나 필요한 입력을 받지 못하면 고정 Codex 경량 모델을 씁니다.
+OCR은 Haiku `low`가 먼저 읽고, 실패하면 Astra `low`가 한 번 받습니다. 이미지 판단(`vision`)은 Sonnet `medium`입니다. 답변 통역은 Sonnet `low`가 맡고 한도, 서비스 오류, 시간 초과, 자격 누락, 빈 답이면 Terra `low`로 한 번 넘깁니다. 취소나 제공자 거부는 넘기지 않습니다. 웹 검색은 Terra `medium`이 맡고 Luna, 세션 모델의 검색, DuckDuckGo 순으로 대체합니다. `skim`은 Sonnet `low`로 여러 파일을 읽습니다. CUELO 여행 통역의 음성, 글, 도움말은 `modelRoles.interpreter`를, 메뉴판 사진은 `modelRoles.vision`을 따르며, 그 값이 Codex 구독 모델이 아니거나 필요한 입력을 받지 못하면 고정 Codex 경량 모델을 씁니다.
 
 첨부 음성 받아쓰기는 기존 ChatGPT(Codex) OAuth 로그인으로만 처리합니다. 파일마다 이 PC에서 미디어를 확인한 뒤 사용자가 시작이나 건너뛰기를 고르고, 시작하면 최대 15초 MP3 조각을 순서대로 보내며 보내는 곳과 보관 안내를 화면에 보여 줍니다. 건너뛰거나 오래된 대체 토큰이면 음성을 보내지 않습니다(옛 토큰 POST는 409). 원본 파일은 그대로 남습니다. 파일 크기별 자동 전송과 별도 대체 제안은 없어졌습니다.
 
@@ -587,9 +587,9 @@ OCR은 Haiku `low`가 먼저 읽고, 실패하면 Astra `low`가 한 번 받습�
 
 실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 480초, skim 300초, slop_check 판정 300초입니다. Google 내장 공급자는 꺼 두며, 예외는 이 공식 `agy` CLI headless 역할과 CUELO 실시간 통역의 `gemini-4-live-translate`입니다.
 
-코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Fable)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다. 검토 서비스 장애로 답이 없으면 첫 재시도는 `crossReviewOpenAIFallback`(기본 Sol)과 `crossReviewAnthropicFallback`(기본 Opus)이 받습니다. 그 값이 같은 계열이면서 주 검토 모델과 다를 때만 쓰고, 그렇지 않으면 재시도 백업을 두지 않습니다. 한 자리의 호출이 모두 사용 한도로 실패하고 다른 자리가 모두 답했으면 그 자리는 결과의 `limitSkipped`에 남고 다른 계열의 답으로 판정합니다.
+코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Opus 5.5)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다. 검토 서비스 장애로 답이 없으면 첫 재시도는 `crossReviewOpenAIFallback`(기본 Sol)과 `crossReviewAnthropicFallback`(기본 Fable 5.2)이 받습니다. 그 값이 같은 계열이면서 주 검토 모델과 다를 때만 쓰고, 그렇지 않으면 재시도 백업을 두지 않습니다. 한 자리의 호출이 모두 사용 한도로 실패하고 다른 자리가 모두 답했으면 그 자리는 결과의 `limitSkipped`에 남고 다른 계열의 답으로 판정합니다.
 
-`modelRoles.promptSuggest`는 Terra `low`로 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
+`modelRoles.promptSuggest`는 Haiku 5.5에 추론을 끄도록 요청해 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
 
 ## AI 슬롭 게이트 `slop_check`
 
@@ -601,7 +601,7 @@ OCR은 Haiku `low`가 먼저 읽고, 실패하면 Astra `low`가 한 번 받습�
 
 점검 기준은 공개 저장소에 각 라이선스(MIT, Apache-2.0)와 함께 들어 있는 세 스킬의 원문입니다. 평가 루브릭은 한국어 `humanizer`, 영어 `stop-slop`, HTML·UI 문구·슬라이드 `kill-ai-slop`의 세 가지 스킬 원문을 그대로 사용하며, `kill-ai-slop` 스캐너(`scripts/scan.mjs`)의 탐지 결과는 최종 판정이 아닌 참고 단서로 전달됩니다. 작성자는 `authors`로 지정하며 기본값은 Main입니다. 고정된 루브릭 원문은 시스템 프롬프트로, 검사 대상 산출물 본문만 사용자 메시지로 나눠 보내므로 같은 루브릭 조합의 호출은 제공자 프롬프트 캐시를 다시 쓸 수 있습니다.
 
-필수 판정자는 작성자의 모델 계열로 한 자리를 고릅니다. `authors`에 Anthropic 모델이 하나라도 있으면 `modelRoles.crossReviewOpenAI`(GPT-6.3 Astra)가, 그 밖의 작성자는 `modelRoles.crossReviewAnthropic`(Fable 5.2)가 언어를 확인하고 통과를 판정합니다. 그래서 Fable이 쓴 글을 Fable이 판정하지 않습니다. 필수 판정자가 실패하면 다른 자리로 대체하지 않고 통과도 기록하지 않습니다. 두 자리는 새 모델 심사에만 적용되며 내부 파일 제외와 동일 해시 통과 재사용은 그대로입니다.
+필수 판정자는 작성자의 모델 계열로 한 자리를 고릅니다. `authors`에 Anthropic 모델이 하나라도 있으면 `modelRoles.crossReviewOpenAI`(GPT-6.3 Astra)가, 그 밖의 작성자는 `modelRoles.crossReviewAnthropic`(Opus 5.5)가 언어를 확인하고 통과를 판정합니다. 그래서 Opus가 쓴 글을 Opus가 판정하지 않습니다. 필수 판정자가 실패하면 다른 자리로 대체하지 않고 통과도 기록하지 않습니다. 두 자리는 새 모델 심사에만 적용되며 내부 파일 제외와 동일 해시 통과 재사용은 그대로입니다.
 
 문체 자문과 그 대체 설정 `slopAdvisoryFallback`은 폐지됐습니다. `reviewers`에는 실제로 판정한 모델이 표시됩니다.
 
@@ -728,7 +728,7 @@ Main이 실행 중인 Maker를 취소하면 그 작업의 상태는 곧바로 `c
 
 ## Jev와 런타임 안내
 
-Jev 판정이 필요한 확장은 SDK의 `resolveJudge`를 호출합니다. API 키 파일이나 비공개 `models.yml`을 복사해서 활성화하지 않습니다. 설정 기본값 `auto`는 자격 있는 `modelRoles.judge` 체인으로 해석되고 첫 native 판정 후보 뒤로는 chat/local 후보와 세션 모델을 붙이지 않습니다. CUELO는 `judge`에 TypeSafe 콘솔에서 받은 직통 키로 `typesafe/jev-1.14.0`을 두고, 판정 한 번은 1초 안에 끝납니다. 2026-12-08부터 OpenRouter 공급자를 꺼 두어 그 키가 없는 PC에는 대체 판정 후보가 없습니다. Maker 후보는 이 Jev 역할과 별도로 `modelRoles.implDeepSeekFlash` 등 각 후보의 역할에서 읽습니다. 가입·키 입력·역할 지정은 [기존 프로필의 역할과 Jev 보완](installation.md#기존-프로필의-역할과-jev-보완)에서 사용자가 직접 마칩니다. 실제 판정의 외부 요청/과금과 미검증 경계는 `setup`·`health` 성공으로 넘기지 않습니다.
+Jev 판정이 필요한 확장은 SDK의 `resolveJudge`를 호출합니다. API 키 파일이나 비공개 `models.yml`을 복사해서 활성화하지 않습니다. 설정 기본값 `auto`는 자격 있는 `modelRoles.judge` 체인으로 해석되고 첫 native 판정 후보 뒤로는 chat/local 후보와 세션 모델을 붙이지 않습니다. CUELO는 `judge`에 TypeSafe 콘솔에서 받은 직통 키로 `typesafe/jev-1.14.0`을 두고, 판정 한 번은 1초 안에 끝납니다. 2026-12-08부터 OpenRouter 공급자를 꺼 두어 그 키가 없는 PC에는 대체 판정 후보가 없습니다. Maker 후보는 이 Jev 역할과 별도로 `modelRoles.implSonnet` 등 각 후보의 역할에서 읽습니다. 가입·키 입력·역할 지정은 [기존 프로필의 역할과 Jev 보완](installation.md#기존-프로필의-역할과-jev-보완)에서 사용자가 직접 마칩니다. 실제 판정의 외부 요청/과금과 미검증 경계는 `setup`·`health` 성공으로 넘기지 않습니다.
 
 판정 후보의 계정이 인증·결제·한도 문제(401·402·403)로 거절하면, 그 후보는 1분 동안 건너뛰고 다음 후보로 갑니다. 판정마다 같은 키로 다시 요청하지 않게 하려는 것입니다. 1분이 지나면 다시 요청하므로, 한도를 올리거나 키를 바꾼 뒤 판정이 오래 막혀 있지 않습니다(상류 기본값은 5분).
 

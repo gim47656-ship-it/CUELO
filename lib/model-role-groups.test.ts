@@ -17,13 +17,13 @@ const roles = [
 test("shared Light and Verifier settings point at one editable Maker assignment", () => {
   const groups = groupModelRoles(roles, false, "");
   assert.deepEqual(groups.filter((group) => !group.advanced).map(({ title, rows }) => [title, rows.map((r) => r.role)]), [
-    ["Main", ["default"]], ["Light", []], ["Maker", ["implAstra", "implDeepSeekFlash", "implTerra", "implSonnet", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
+    ["Main", ["default"]], ["Light", []], ["Maker", ["implSonnet", "makerHardCodeOpus", "implAstra", "makerHardUiOpus"]], ["Verifier", ["implFable"]],
     ["Reviewer", ["crossReviewOpenAI", "crossReviewAnthropic"]], ["Writer", ["draft"]],
   ]);
-  assert.match(groups[1].note!, /implDeepSeekFlash/);
+  assert.match(groups[1].note!, /implSonnet/);
   assert.match(groups[3].note!, /local\/own-model/);
   assert.deepEqual(groups.filter((group) => group.advanced).map(({ rows }) => rows.map((r) => r.role)), [
-    ["implSol", "implHaiku", "makerHardCodeOpus", "makerHardCodeSonnet"], ["draftFallback"], ["review"], ["custom", "skim"],
+    ["implSol", "implHaiku", "implDeepSeekFlash", "implTerra", "makerHardCodeSonnet"], ["draftFallback"], ["review"], ["custom", "skim"],
   ]);
 });
 

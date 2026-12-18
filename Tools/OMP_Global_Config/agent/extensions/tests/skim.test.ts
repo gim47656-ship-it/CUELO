@@ -163,7 +163,7 @@ describe("skim", () => {
     expect(result).toContain("docs/oversize.md: 거대 파일 제외");
   });
 
-  test("주 모델 실패 뒤 고정 대체(Sonnet)에 같은 비밀 제외 prompt를 한 번만 재사용하고 실제 모델·원문 오류를 표시한다", async () => {
+  test("주 모델 실패 뒤 고정 대체(Terra)에 같은 비밀 제외 prompt를 한 번만 재사용하고 실제 모델·원문 오류를 표시한다", async () => {
     const cwd = fixture();
     writeFileSync(join(cwd, "guide.md"), "Public fact");
     writeFileSync(join(cwd, ".env.local"), "PRIVATE_MARKER");
@@ -174,10 +174,10 @@ describe("skim", () => {
         if (model === ROLE_PRIMARY) throw new Error("primary original 429");
         return reply("Public fact (guide.md:L1)", model);
       });
-    expect(calls.map(({ model }) => model)).toEqual([ROLE_PRIMARY, "anthropic/claude-sonnet-5-5"]);
+    expect(calls.map(({ model }) => model)).toEqual([ROLE_PRIMARY, "openai-codex/gpt-6.1-terra"]);
     expect(calls[0]!.prompt).toBe(calls[1]!.prompt);
     expect(calls[0]!.prompt).not.toContain("PRIVATE_MARKER");
-    expect(result.startsWith("model: anthropic/claude-sonnet-5-5")).toBe(true);
+    expect(result.startsWith("model: openai-codex/gpt-6.1-terra")).toBe(true);
     expect(result).toContain("@skim 실패: primary original 429");
     expect(result).toContain("Public fact (guide.md:L1)");
     expect(result).toContain(".env.local: 비밀 경로 제외");
@@ -190,12 +190,12 @@ describe("skim", () => {
     const result = await skimText({ paths: ["guide.md"], question: "?" }, context(cwd), signal,
       async (_prompt, _ctx, _signal, model) => {
         called.push(model);
-        throw new Error(model === ROLE_PRIMARY ? "primary original timeout" : "Sonnet original 403");
+        throw new Error(model === ROLE_PRIMARY ? "primary original timeout" : "Terra original 403");
       });
-    expect(called).toEqual([ROLE_PRIMARY, "anthropic/claude-sonnet-5-5"]);
+    expect(called).toEqual([ROLE_PRIMARY, "openai-codex/gpt-6.1-terra"]);
     expect(result).toContain("model: none");
     expect(result).toContain("@skim 실패: primary original timeout");
-    expect(result).toContain("Sonnet 실패: Sonnet original 403");
+    expect(result).toContain("Terra 실패: Terra original 403");
   });
 
   test("cwd 밖 파일·폴더는 절대 경로 이름으로 보내되 인증 폴더와 비밀은 빼고, cwd 자체는 호출 없이 거절한다", async () => {
@@ -286,23 +286,23 @@ describe("skim", () => {
         { headers: { "content-type": "text/event-stream" } });
     } });
     try {
-      const model = { id: "claude-sonnet-5-5", name: "local", api: "openai-completions", provider: "anthropic",
+      const model = { id: "gpt-6.1-terra", name: "local", api: "openai-completions", provider: "openai-codex", identity: { class: "unknown" },
         baseUrl: `http://127.0.0.1:${server.port}/v1`, reasoning: false, input: ["text"],
         cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 };
       const sessionManager = SessionManager.inMemory(cwd);
       sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: "질문" }], timestamp: Date.now() });
-      const ctx = { cwd, sessionManager, models: { resolve: (selector: string) => selector === "anthropic/claude-sonnet-5-5" ? model : undefined },
+      const ctx = { cwd, sessionManager, models: { resolve: (selector: string) => selector === "openai-codex/gpt-6.1-terra" ? model : undefined },
         modelRegistry: { getApiKey: async () => "local", resolver: () => "local" } } as unknown as ExtensionContext;
       const viaFallback: SkimCompletion = (prompt, ctx, attempt, requested) =>
         requested === ROLE_PRIMARY ? Promise.reject(new Error("no response")) : callModel(prompt, ctx, attempt, requested);
       const ok = await skimText({ paths: ["guide.md"], question: "?" }, ctx, signal, viaFallback);
       const empty = await skimText({ paths: ["guide.md"], question: "?" }, ctx, signal, viaFallback);
-      expect(ok).toContain("model: anthropic/claude-sonnet-5-5");
-      expect(empty).toContain("Sonnet 실패: anthropic/claude-sonnet-5-5가 빈 답을 반환했습니다.");
+      expect(ok).toContain("model: openai-codex/gpt-6.1-terra");
+      expect(empty).toContain("Terra 실패: openai-codex/gpt-6.1-terra가 빈 답을 반환했습니다.");
       const usage = sessionManager.getEntries().filter((entry) => entry.type === "model_usage");
       expect(usage.map((entry) => [entry.purpose, entry.role, entry.provider, entry.model, entry.stopReason])).toEqual([
-        ["skim", undefined, "anthropic", "claude-sonnet-5-5", "stop"],
-        ["skim", undefined, "anthropic", "claude-sonnet-5-5", "stop"],
+        ["skim", undefined, "openai-codex", "gpt-6.1-terra", "stop"],
+        ["skim", undefined, "openai-codex", "gpt-6.1-terra", "stop"],
       ]);
       expect(usage.map((entry) => [entry.usage.input, entry.usage.output, entry.usage.cacheRead])).toEqual([[1000, 80, 200], [1000, 80, 200]]);
       expect(usage[0].usage.cost.total).toBeGreaterThan(0);
@@ -327,18 +327,18 @@ describe("skim", () => {
         { headers: { "content-type": "text/event-stream" } });
     } });
     try {
-      const model = { id: "claude-sonnet-5-5", name: "local", api: "openai-completions", provider: "anthropic",
+      const model = { id: "gpt-6.1-terra", name: "local", api: "openai-completions", provider: "openai-codex", identity: { class: "unknown" },
         baseUrl: `http://127.0.0.1:${server.port}/v1`, reasoning: false, input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 150000 };
-      const ctx = { cwd, sessionManager: SessionManager.inMemory(cwd), models: { resolve: (selector: string) => selector === "anthropic/claude-sonnet-5-5" ? model : undefined },
+      const ctx = { cwd, sessionManager: SessionManager.inMemory(cwd), models: { resolve: (selector: string) => selector === "openai-codex/gpt-6.1-terra" ? model : undefined },
         modelRegistry: { getApiKey: async () => "local", resolver: () => "local" } } as unknown as ExtensionContext;
       const viaFallback: SkimCompletion = (prompt, ctx, attempt, requested) =>
         requested === ROLE_PRIMARY ? Promise.reject(new Error("no response")) : callModel(prompt, ctx, attempt, requested);
       const result = await skimText({ paths: ["guide.md"], question: "?" }, ctx, signal, viaFallback);
-      expect(result).toContain("model: anthropic/claude-sonnet-5-5");
+      expect(result).toContain("model: openai-codex/gpt-6.1-terra");
       expect(result).toContain("긴 답의 앞부분 (guide.md:L1)");
       expect(result).toContain("[출력 상한 8192토큰에서 답이 끊겼습니다.");
-      expect(result).not.toContain("Sonnet 실패");
+      expect(result).not.toContain("Terra 실패");
       expect(JSON.stringify(bodies[0])).toMatch(/"max_(?:completion_)?tokens":8192/);
     } finally {
       server.stop(true);
@@ -492,7 +492,7 @@ describe("skim", () => {
       const called: string[] = [];
       const result = skimQuestion({ paths: ["guide.md"], question: "?" }, context(cwd), signal, async (_p, _c, _s, model) => {
         called.push(model);
-        if (model === ROLE_PRIMARY) throw new HelperCallError("provider refused", TEST_MODEL, { cause, providerFailure: true });
+        if (model === ROLE_PRIMARY) throw new HelperCallError("provider refused", "x/primary", { cause, providerFailure: true });
         return reply("ok", model);
       }).then((out) => ({ out, called }));
       return result;
@@ -502,17 +502,17 @@ describe("skim", () => {
     expect(refused.out.isError).toBe(true);
     expect(refused.out.text).toContain("model: none");
     const transient = await run({ stopReason: "error", errorStatus: 503, errorMessage: "Unavailable" });
-    expect(transient.called).toEqual([ROLE_PRIMARY, "anthropic/claude-sonnet-5-5"]);
+    expect(transient.called).toEqual([ROLE_PRIMARY, "openai-codex/gpt-6.1-terra"]);
     expect(transient.out.isError).toBe(false);
   });
 
-  test("an agy skim selector answers through the headless runner with the pinned account, and Sonnet answers when agy is unavailable", async () => {
+  test("an agy skim selector answers through the headless runner with the pinned account, and Terra answers when agy is unavailable", async () => {
     const cwd = fixture();
     writeFileSync(join(cwd, "guide.md"), "fixture guide");
     const settings = await agySettings({ skim: "agy/gemini-4-hydrogen:auto" }, "pinned@example.com");
     const asked: AgyOptions[] = [];
     const called: unknown[] = [];
-    const complete: SkimCompletion = async (_p, _c, _s, model) => { called.push(model); return reply("sonnet answer", "anthropic/claude-sonnet-5-5"); };
+    const complete: SkimCompletion = async (_p, _c, _s, model) => { called.push(model); return reply("terra answer", "openai-codex/gpt-6.1-terra"); };
     const ok = await withActiveSettings(settings, () => skimQuestion({ paths: ["guide.md"], question: "What is it?" }, context(cwd), signal, complete,
       async (options) => { asked.push(options); return { ok: true, model: "agy/gemini-4-hydrogen-high", text: "agy answer", durationMs: 1 }; }));
     expect(ok).toMatchObject({ isError: false, text: expect.stringContaining("model: agy/gemini-4-hydrogen-high") });
@@ -522,9 +522,9 @@ describe("skim", () => {
     expect(called).toEqual([]);
     const down = await withActiveSettings(settings, () => skimQuestion({ paths: ["guide.md"], question: "?" }, context(cwd), signal, complete,
       async () => ({ ok: false, kind: "quota", message: "limit", durationMs: 1 })));
-    expect(down.text).toContain("model: anthropic/claude-sonnet-5-5");
+    expect(down.text).toContain("model: openai-codex/gpt-6.1-terra");
     expect(down.text).toContain("agy unavailable (quota)");
-    expect(called).toEqual(["anthropic/claude-sonnet-5-5"]);
+    expect(called).toEqual(["openai-codex/gpt-6.1-terra"]);
   });
 
   test("core Settings가 별도 skim 슬롯을 그대로 해석한다", () => {

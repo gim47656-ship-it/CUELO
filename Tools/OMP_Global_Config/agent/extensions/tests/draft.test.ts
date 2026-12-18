@@ -401,7 +401,7 @@ describe("draft", () => {
     expect(calls[0]!.prompt).toContain("재고 12개");
     expect(calls[0]!.prompt).not.toContain("PRIVATE_MARKER");
     expect(csv.startsWith(`model: ${SONNET}`)).toBe(true);
-    expect(csv).toContain(`${TEST_MODEL} 실패: CSV: 닫히지 않은 따옴표가 있습니다.`);
+    expect(csv).toContain("Terra 실패: CSV: 닫히지 않은 따옴표가 있습니다.");
     expect(csv).toContain(".env.local: 비밀 경로 제외");
     expect(readFileSync(join(cwd, "stock.csv"), "utf8")).toBe("\uFEFF품목,수량\n장갑,12\n");
 

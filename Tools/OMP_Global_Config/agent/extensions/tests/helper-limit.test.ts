@@ -24,11 +24,14 @@ function fixture() {
 }
 
 test("skim keeps successful fallback and skips an explicitly cooling primary on the next tool call", async () => {
-  const { ctx } = fixture();
+  const { ctx, model } = fixture();
+  model.provider = "anthropic";
+  model.id = "claude-sonnet-5-5";
+  const skimPrimary = `${model.provider}/${model.id}`;
   const calls: string[] = [];
   const complete = async (_prompt: string, _ctx: ExtensionContext, _signal: AbortSignal, model: HelperModel) => {
     calls.push(model);
-    if (model === ROLE_PRIMARY) throw new HelperCallError(quota, primary, { providerFailure: true });
+    if (model === ROLE_PRIMARY) throw new HelperCallError(quota, skimPrimary, { providerFailure: true });
     return { model: FIXED_FALLBACK_MODEL, text: "Visible fact (input.md:L1)" };
   };
   const input = { paths: ["input.md"], question: "What is the fact?" };
@@ -183,7 +186,7 @@ test("draft tries the same model route after a raw provider limit, then its exac
     expect(calls).toEqual(routeFails ? [primary, alternate, target.name] : [primary, alternate]);
     expect(out.isError).toBe(false);
     expect(out.text).toStartWith(`model: ${routeFails ? target.name : alternate}`);
-    expect(out.text).toContain(`${primary} 실패: ${quota}`);
+    expect(out.text).toContain(`Terra 실패: ${quota}`);
     if (routeFails) expect(out.text).toContain(`${alternate} 실패: ${quota}`);
   }
 });
@@ -236,7 +239,7 @@ test("R1-ANT-4 an unnamed no-chain failure keeps the original failure label and 
     if (marker === ROLE_PRIMARY) throw new Error("boom");
     return { model: target.name, value: "document" };
   }, new AbortController().signal, target, { ctx, role: "draft" });
-  expect(out).toMatchObject({ status: "done", failures: [`${primary} 실패: boom`] });
+  expect(out).toMatchObject({ status: "done", failures: ["Terra 실패: boom"] });
 });
 
 test("R1-ADV-1 a rejected route resolution does not mark the uncalled fallback as tried", async () => {

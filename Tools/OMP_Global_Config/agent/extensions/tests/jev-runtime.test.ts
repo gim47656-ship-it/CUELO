@@ -598,7 +598,7 @@ describe("jev-runtime pre-dispatch", () => {
       .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
     await spawnAndSettle(harness, "Seventh", "call-seventh", "agent-seventh", opus);
     expect(spawnNotes().at(-1)).toContain("고비용(Opus·Fable·Astra) Maker 발주가 7회로 상한 6회를 넘었다");
-    expect(spawnNotes().at(-1)).toContain("NORMAL_DEEPSEEK·LIGHT_DEEPSEEK·LIGHT_TERRA");
+    expect(spawnNotes().at(-1)).toContain("NORMAL_SONNET·LIGHT_SONNET");
   });
 
   test("같은 이름의 새 발주는 새 assignment이고, 성공한 REWORK write가 실제 새 jobId로만 재개 attempt를 연다", async () => {
