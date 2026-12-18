@@ -143,7 +143,10 @@ export function parseModelRoles(yamlText: string): Record<string, string> {
   if (typeof modelRoles !== "object" || Array.isArray(modelRoles)) throw new Error("modelRoles가 매핑이 아닙니다.");
   const roles: Record<string, string> = {};
   for (const [role, selector] of Object.entries(modelRoles)) {
-    if (typeof selector !== "string" || !selector.trim()) throw new Error(`modelRoles.${role} 값이 selector 문자열이 아닙니다.`);
+    const clearedJudge = role === "slopJudge" && selector === "";
+    if (typeof selector !== "string" || (!clearedJudge && !selector.trim())) {
+      throw new Error(`modelRoles.${role} 값이 selector 문자열이 아닙니다.`);
+    }
     roles[role] = selector.trim();
   }
   return roles;
@@ -157,7 +160,12 @@ export function liveRoleSelectors(body: unknown): Record<string, string> {
   for (const entry of roles) {
     const role = field(entry, "role");
     const selector = field(entry, "selector");
-    if (typeof role === "string" && typeof selector === "string") map[role] = selector;
+    // listModelRoles omits selector for an unset judge. A missing row is still a mismatch.
+    if (role === "slopJudge" && (selector === undefined || selector === "")) {
+      if (!field(entry, "warning") && !field(entry, "resolved")) map[role] = "";
+    } else if (typeof role === "string" && typeof selector === "string") {
+      map[role] = selector;
+    }
   }
   return map;
 }

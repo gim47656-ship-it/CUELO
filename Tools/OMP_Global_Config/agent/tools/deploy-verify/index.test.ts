@@ -180,6 +180,19 @@ describe("health", () => {
 });
 
 describe("roles", () => {
+  test("an explicitly cleared slopJudge requires a present, unset, warning-free row", () => {
+    const config = parseModelRoles('modelRoles:\n  slopJudge: ""\n');
+    const compare = (roles: unknown[]) => compareRoles(config, liveRoleSelectors({ roles }));
+    const unset = { role: "slopJudge" };
+    expect(compare([unset])).toEqual({ configured: 1, mismatches: [] });
+    for (const rows of [[], [{ ...unset, selector: "agy/old" }], [{ ...unset, warning: "invalid" }],
+      [{ ...unset, selector: "", warning: "invalid" }], [{ ...unset, resolved: {} }]]) {
+      expect(compare(rows).mismatches).toHaveLength(1);
+    }
+    expect(() => parseModelRoles('modelRoles:\n  default: ""\n')).toThrow("modelRoles.default");
+    expect(() => parseModelRoles('modelRoles:\n  slopJudge: " "\n')).toThrow("modelRoles.slopJudge");
+  });
+
   test("parses only the modelRoles block, dropping comments and quotes", () => {
     expect(parseModelRoles(configYaml)).toEqual({
       default: "anthropic/claude-opus-5-5",
