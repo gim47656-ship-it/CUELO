@@ -99,7 +99,8 @@ export async function GET(
       sse.onClose(coalescer.close);
       let replaying = true;
       let replayedDialog: AgentEvent | undefined;
-      const replayedInbox: AgentEvent[] = [];
+      const replayAll = searchParams.get("view") === "pending";
+      const replayedRequests: AgentEvent[] = [];
       const forward = (event: AgentEvent) => {
         // The entries stream stays open for the selected view after the main stream's idle
         // grace, so it also carries a bare run start that lets that view re-attach.
@@ -111,10 +112,10 @@ export async function GET(
           encode(clientEvent);
           return;
         }
-        // The client has one dialog slot. Replaying an older request first
-        // would replace the newer card and discard edits to it.
+        // The web client has one dialog slot. Only explicit pending-request readers
+        // need every foreground dialog alongside the inbox forms.
         if (replaying && event.type === "extension_ui_request" && event.method !== "custom") {
-          if (event.method === "form" && event.background === true) replayedInbox.push(event);
+          if (replayAll || (event.method === "form" && event.background === true)) replayedRequests.push(event);
           else replayedDialog = event;
           return;
         }
@@ -171,7 +172,7 @@ export async function GET(
           }
         }
       }
-      for (const question of replayedInbox) forward({ ...question, replayed: true });
+      for (const question of replayedRequests) forward({ ...question, replayed: true });
       if (replayedDialog) forward({ ...replayedDialog, replayed: true });
       if (entriesOnly) {
         const manager = session.inner.sessionManager;

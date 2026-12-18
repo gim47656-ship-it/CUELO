@@ -6,23 +6,25 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { createMessageUpdateCoalescer, type EventListener } from "@/lib/rpc/events";
 import { spawnSync } from "node:child_process";
 
-const CASES = ["left-during-start", "abort-then-cancel", "cancel-only", "same-entry", "changed-entry", "retry-entry", "sync-failure", "delayed-failure"] as const;
+const CASES = ["left-during-start", "abort-then-cancel", "cancel-only", "same-entry", "changed-entry", "retry-entry", "sync-failure", "delayed-failure", "pending", "chat"] as const;
 
 if (process.env.EVENTS_ROUTE_CASE) {
   const state = { subscribed: 0, unsubscribed: 0, onStart: () => {} };
   const scenario = process.env.EVENTS_ROUTE_CASE;
+  const dialogs = scenario === "pending" || scenario === "chat" ? ["first", "last"] : [];
   let reads = 0;
   let forward: EventListener | undefined;
   const session = {
     cwd: "/tmp",
     isAlive: () => true,
-    getPendingExtensionUiIds: () => [],
-    inner: { sessionManager: {
+    getPendingExtensionUiIds: () => dialogs,
+    inner: { agent: {}, sessionManager: {
       getLeafId: () => scenario.endsWith("-entry") ? "current" : null,
       getEntries: () => { reads++; return []; },
     } },
     onEvent: (listener: EventListener) => {
       forward = listener;
+      for (const id of dialogs) listener({ type: "extension_ui_request", id, method: "confirm", title: id });
       if (scenario === "sync-failure") listener({ type: "session_snapshot" });
       state.subscribed++;
       return () => {
@@ -54,8 +56,8 @@ if (process.env.EVENTS_ROUTE_CASE) {
   const { GET } = await import("./route");
   const client = new AbortController();
   const known = scenario === "changed-entry" ? "previous" : "current";
-  const entries = scenario === "delayed-failure" ? "0" : "1";
-  const req = new Request(`http://127.0.0.1/api/agent/s1/events?entries=${entries}&knownEntry=${known}`, {
+  const entries = scenario === "delayed-failure" || dialogs.length ? "0" : "1";
+  const req = new Request(`http://127.0.0.1/api/agent/s1/events?entries=${entries}&knownEntry=${known}&view=${scenario}`, {
     signal: client.signal,
     headers: scenario === "retry-entry" ? { "Last-Event-ID": "newer" } : {},
   });
@@ -91,6 +93,12 @@ if (process.env.EVENTS_ROUTE_CASE) {
     const res = await GET(req, ctx);
     const reader = res.body!.getReader();
     await reader.read();
+    if (dialogs.length) {
+      for (const id of scenario === "pending" ? dialogs : ["last"]) {
+        const frame = new TextDecoder().decode((await reader.read()).value);
+        if (!frame.includes(`"title":"${id}"`) || !frame.includes('"replayed":true')) throw new Error(frame);
+      }
+    }
     if (scenario === "same-entry" && reads !== 0) throw new Error("Rebuilt identical transcript");
     if (scenario === "changed-entry" || scenario === "retry-entry") {
       if (reads !== 1) throw new Error("Missed changed transcript");
