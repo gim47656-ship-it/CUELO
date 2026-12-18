@@ -1,15 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { appendFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { allowingFailure, asksCoordinates, blockReason, displayProblem, imageQuestion, SYSTEM_BLOCK, type FindFailure } from "./policy";
-import { ensureReady, realSetupDeps, runProcess, type Ready, type Run } from "./setup";
+import { ensureReady, realSetupDeps, type Ready } from "./setup";
+import { ScreenWorker } from "./worker";
 
-// 다른 앱 창 조작을 빠른 경로로 돌린다(2026-11-15 실측: AnyDesk 원격 명령 하나에 원격 vision 좌표 찾기 8회 61초,
-// 로컬 OCR은 화면 전체 약 1초). lab_screen_find 도구, 좌표를 vision에 묻는 이미지 read 차단, 짧은 경로 안내.
-
-const SCRIPT = join(import.meta.dir, "screen_find.py");
 const MAX_LINES = 150;
 export const EVENTS_FILE = "cuelo-screen-fast-path-events.jsonl";
 const GUIDE_TYPE = "screen-fast-path-guide";
@@ -46,28 +41,40 @@ export interface ScreenFastPathOptions {
   platform?: string;
   /** OCR 실행 환경 준비. 기본은 ~/.omp 아래 실제 설치·다운로드다. */
   prepare?: (signal?: AbortSignal) => Promise<Ready>;
-  /** screen_find.py 실행. 테스트가 바꿔 끼운다. */
-  find?: (ready: Ready, args: string[], signal?: AbortSignal) => Promise<Run>;
+  find?: ScreenWorker["run"];
   log?: Log;
-}
-
-interface Params {
-  window?: string;
-  png?: string;
-  find?: string;
-  click?: string;
-  nth?: number;
 }
 
 export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const log = options.log ?? defaultLog;
-  const runFind = options.find ?? ((ready: Ready, args: string[], signal?: AbortSignal) =>
-    runProcess(ready.python, [SCRIPT, "--models", ready.modelsDir, ...args], { env: env as NodeJS.ProcessEnv, timeoutMs: 120_000, signal }));
 
   return function screenFastPath(pi: ExtensionAPI): void {
     const z = pi.zod;
+    const worker = new ScreenWorker(env);
+    const runFind = options.find ?? worker.run.bind(worker);
+    const text = z.string().trim().min(1);
+    const roi = z.object({
+      x: z.number().int().nonnegative(), y: z.number().int().nonnegative(),
+      width: z.number().int().positive(), height: z.number().int().positive(),
+    }).strict();
+    const action = {
+      find: text.optional(), click: text.optional(),
+      nth: z.number().int().positive().optional(), roi: roi.optional(),
+    };
+    const step = z.object({
+      ...action, verify: text.optional(), waitMs: z.number().int().min(1).max(30_000).optional(),
+      timeoutMs: z.number().int().min(1).max(30_000).optional(),
+      type: z.string().regex(/^[a-z0-9 ]{1,64}$/).optional(),
+    }).strict();
+    const parameters = z.object({
+      window: z.string().min(1).optional(), png: z.string().min(1).optional(),
+      ...action, steps: z.array(step).min(1).max(16).optional(),
+    }).strict();
+    let closed = false;
+    pi.on("session_shutdown", () => { closed = true; worker.close(); });
+    pi.on("session_start", () => { closed = false; });
     const failures = new Map<string, FindFailure[]>();
     let preparing: Promise<Ready> | undefined;
     const sessionOf = (ctx: ExtensionContext | undefined) => ctx?.sessionManager?.getSessionId?.() ?? "";
@@ -108,27 +115,37 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       label: "Screen find (local OCR)",
       loadMode: "discoverable",
       description:
-        "Local Korean/English OCR for pixel-only windows; optional XTEST click brings target forward and restores mouse. window: title regex (largest match; default screen); png: existing image, no click. find/click: case-insensitive substring, spaces ignored; nth: 1-based match. Returns x y score text (screen coordinates, image pixels for png). Narrow find/click to avoid private text. First use installs OCR dependencies/model under ~/.omp. X11 required except png.",
-      parameters: z.object({
-        window: z.string().optional().describe("Window title regex; default whole screen"),
-        png: z.string().optional().describe("Existing image to OCR instead of capturing; no click"),
-        find: z.string().optional().describe("Only boxes containing this text"),
-        click: z.string().optional().describe("Click the box containing this text"),
-        nth: z.number().int().min(1).optional().describe("Which match to click, 1-based (default 1)"),
-      }),
+        "Resident Linux X11 Korean/English OCR. Prefer ONE steps batch for the whole approved workflow. window: largest visible title regex (default screen); png: static read only. find/click: substring ignoring case and spaces; x y score text. roi {x,y,width,height} window pixels, full fallback. Steps: find, verify (optional timeoutMs), click or waitMs. Add type (1-64 lowercase ASCII letters/digits/spaces) to verify with explicit window + step roi: exact guard in roi, send to already focused field, no submit; follow with verify. Never type secrets. Click activates target; nth (1-based) required for duplicates. Mouse intervention stops batch. First use prepares OCR.",
+      parameters,
       async execute(_callId, rawParams, signal, _onUpdate, ctx) {
-        const params = rawParams as Params;
+        const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
+        const parsed = parameters.safeParse(rawParams);
+        if (!parsed.success) return reply(`lab_screen_find: ${parsed.error.message}`);
+        const params = parsed.data;
+        if (params.steps && (params.find || params.click || params.nth || params.png)) {
+          return reply("lab_screen_find: steps accepts only window and roi at the top level");
+        }
+        for (const item of params.steps ?? []) {
+          if ((item.timeoutMs && !item.verify) || (item.type && (!item.verify || !params.window || !item.roi))) {
+            return reply("lab_screen_find: timeoutMs needs verify; type needs window, verify and step roi");
+          }
+          if ([item.find, item.verify, item.click, item.waitMs].filter(Boolean).length !== 1 ||
+              (item.nth && !item.click) || (item.waitMs && item.roi)) {
+            return reply("lab_screen_find: one action per step; nth requires click");
+          }
+        }
         const target: FindFailure = {
           ...(params.window ? { window: params.window } : {}),
           ...(params.click ?? params.find ? { find: params.click ?? params.find } : {}),
           ...(params.png ? { png: params.png } : {}),
         };
-        const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
         if (platform !== "linux") {
           recordFailure(ctx, { ...target, environment: true });
           return reply(`lab_screen_find: 이 PC(${platform})는 지원하지 않는다. 화면 캡처, XTEST 클릭, OCR 실행 환경 준비가 모두 Linux 기준이다.`);
         }
         if (params.png && params.click) return reply("lab_screen_find: png 좌표는 이미지 픽셀이라 click과 함께 쓸 수 없다. 화면에서 누르려면 window를 준다.");
+        if (params.png && params.roi) return reply("lab_screen_find: roi requires live capture");
+        if (signal?.aborted || closed) return reply("lab_screen_find: cancelled");
         if (!params.png) {
           const problem = displayProblem(env);
           if (problem) {
@@ -147,42 +164,40 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
           log({ event: "setup-failed", error: error instanceof Error ? error.message : String(error) });
           return reply(`lab_screen_find: OCR 실행 환경 준비에 실패했다. ${error instanceof Error ? error.message : String(error)}`);
         }
-        // `--name=value`로 넘겨 `-`로 시작하는 글자도 옵션으로 읽히지 않게 한다.
-        const args: string[] = [];
-        if (params.window) args.push(`--window=${params.window}`);
-        if (params.png) args.push(`--png=${params.png}`);
-        if (params.click) args.push(`--click=${params.click}`, `--nth=${params.nth ?? 1}`);
-        else if (params.find) args.push(`--find=${params.find}`);
-        // 캡처는 이 폴더에 두고 여기서 지운다. 파이썬이 시간 초과(SIGKILL)로 죽어도 화면 사진이 남지 않는다.
-        const scratch = params.png ? undefined : await mkdtemp(join(tmpdir(), "screen-find-"));
-        if (scratch) args.push(`--tmpdir=${scratch}`);
-        const started = Date.now();
-        let run: Run;
-        try {
-          run = await runFind(ready, args, signal);
-        } finally {
-          if (scratch) await rm(scratch, { recursive: true, force: true });
-        }
-        const seconds = ((Date.now() - started) / 1000).toFixed(1);
+        if (signal?.aborted || closed) return reply("lab_screen_find: cancelled");
+        const started = performance.now();
+        const run = await runFind(ready, params, signal);
+        const seconds = ((performance.now() - started) / 1000).toFixed(3);
         const prepared = ready.steps.length ? `\n(처음 사용 준비: ${ready.steps.join(", ")})` : "";
         ready.steps = [];
         const lines = run.stdout.trim().split("\n").filter(Boolean);
+        const shown: string[] = [];
+        let remaining = MAX_LINES;
+        for (const line of lines) {
+          if (line.startsWith("step ")) remaining = MAX_LINES;
+          if (/^(?:step \d+:|clicked )/.test(line) || remaining-- > 0) shown.push(line);
+        }
+        const more = lines.length > shown.length ? `\n… ${lines.length - shown.length}개 더 있음. find로 좁힌다.` : "";
         if (run.code !== 0) {
+          if (run.code === 5 || signal?.aborted || closed) {
+            return reply([`lab_screen_find: stopped (${seconds}s). ${run.stderr.trim().slice(-400)}`,
+              ...shown].join("\n") + more + prepared);
+          }
+          const failed = run.failedStep === undefined ? undefined : params.steps?.[run.failedStep];
+          if (failed) target.find = failed.click ?? failed.find ?? failed.verify;
           recordFailure(ctx, target);
           const why = run.code === 3 ? "결과 없음" : "실패";
           const narrowed = Boolean(target.window || target.find || target.png);
           return reply([
             `lab_screen_find: ${why} (${seconds}s). ${run.stderr.trim().slice(-400)}`,
-            ...lines.slice(0, MAX_LINES),
+            ...shown,
             narrowed
               ? "이 대상의 좌표는 이제 `read <이미지>?q=` 질문으로도 물을 수 있다."
               : "대상을 좁히지 않은 실패라 좌표 질문은 열리지 않는다. window나 find로 대상을 정해 다시 찾는다.",
-          ].join("\n") + prepared);
+          ].join("\n") + more + prepared);
         }
-        const shown = lines.slice(0, MAX_LINES);
-        const more = lines.length > shown.length ? `\n… ${lines.length - shown.length}개 더 있음. find로 좁힌다.` : "";
-        const privacy = params.find || params.click ? "" : "\n(화면의 모든 글자가 담길 수 있다. 다음에는 find나 click으로 좁힌다.)";
-        const boxes = lines.filter((line) => !line.startsWith("clicked ")).length;
+        const privacy = params.steps || params.find || params.click ? "" : "\n(화면의 모든 글자가 담길 수 있다. 다음에는 find나 click으로 좁힌다.)";
+        const boxes = lines.filter((line) => /^-?\d+ -?\d+ /.test(line)).length;
         return reply(`lab_screen_find: ${boxes}개 (${seconds}s, x y score text)\n${shown.join("\n")}${more}${privacy}${prepared}`);
       },
     });

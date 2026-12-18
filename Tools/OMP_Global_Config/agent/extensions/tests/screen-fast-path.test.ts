@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
@@ -34,25 +36,18 @@ type HookResult = { block?: boolean; reason?: string; additionalContext?: string
 type Handler = (event: unknown, ctx?: unknown) => HookResult;
 type ToolDef = { execute: (id: string, params: unknown, signal: unknown, update: unknown, ctx: unknown) => Promise<{ content: { text: string }[] }> };
 
-function harness(options: { env?: Record<string, string | undefined>; finds?: Run[]; prepare?: () => Promise<Ready>; platform?: string } = {}) {
+function harness(options: { env?: Record<string, string | undefined>; finds?: Run[]; prepare?: () => Promise<Ready>; platform?: string; live?: boolean } = {}) {
   const handlers = new Map<string, Handler>();
   let tool: ToolDef | undefined;
   const logs: Record<string, unknown>[] = [];
-  const calls: string[][] = [];
-  const scratchDirs: string[] = [];
+  const calls: object[] = [];
   const queue = [...(options.finds ?? [])];
   createScreenFastPath({
     env: options.env ?? X11,
     platform: options.platform ?? "linux",
     prepare: options.prepare ?? (async () => ({ python: "/fake/python", modelsDir: "/fake/models", steps: [] })),
-    find: async (_ready, args) => {
+    find: options.live ? undefined : async (_ready, args) => {
       calls.push(args);
-      // 파이썬이 캡처를 남긴 채 죽은 경우를 흉내 낸다: 도구가 폴더째 지워야 한다.
-      const dir = args.find((arg) => arg.startsWith("--tmpdir="))?.slice("--tmpdir=".length);
-      if (dir) {
-        writeFileSync(join(dir, "screen-find-left.png"), "pixels");
-        scratchDirs.push(dir);
-      }
       return queue.shift() ?? { code: 0, stdout: "", stderr: "" };
     },
     log: (record) => logs.push(record),
@@ -71,7 +66,7 @@ function harness(options: { env?: Record<string, string | undefined>; finds?: Ru
   return {
     logs,
     calls,
-    get leftovers() { return scratchDirs.map((dir) => existsSync(dir)); },
+    shutdown: () => handlers.get("session_shutdown")!({}),
     read: (path: string, session: unknown = ctx) => handlers.get("tool_call")!({ toolName: "read", input: { path } }, session),
     find: async (params: Record<string, unknown>, session: unknown = ctx) =>
       (await tool!.execute("c1", params, undefined, undefined, session)).content[0].text,
@@ -81,6 +76,15 @@ function harness(options: { env?: Record<string, string | undefined>; finds?: Ru
       handlers.get("tool_result")!({ toolName, input }, branchContext(branch)),
   };
 }
+
+test("preserves step and click receipts beyond the match display limit", async () => {
+  const stdout = "1 2 1 OK\n".repeat(151) + "step 2: full 4ms\n3 4 1 Next\nclicked 3 4";
+  const h = harness({ finds: [{ code: 0, stderr: "", stdout }] });
+  const result = await h.find({ steps: [{ find: "OK" }, { click: "Next" }] });
+  expect(result).toContain("152개");
+  expect(result).toContain("clicked 3 4");
+  expect(result).toContain("1개 더 있음");
+});
 
 describe("screen-fast-path read guard", () => {
   test("blocks image questions that ask a vision model for click coordinates", () => {
@@ -138,14 +142,48 @@ describe("screen-fast-path read guard", () => {
     expect(h.read("/tmp/shot.png?q=AnyDesk 창의 확인 버튼 좌표")).toHaveProperty("additionalContext");
   });
 
-  test("a successful find does not unlock coordinate questions and the capture folder is always removed", async () => {
+  test("a successful find forwards leading dashes and does not unlock coordinate questions", async () => {
     const h = harness({ finds: [{ code: 0, stdout: "100 200 0.98 서버 시작\n", stderr: "" }] });
     expect(await h.find({ window: "AnyDesk", find: "-서버 시작" })).toContain("100 200 0.98 서버 시작");
-    const [window, find, scratch] = h.calls[0];
-    expect([window, find]).toEqual(["--window=AnyDesk", "--find=-서버 시작"]);
-    expect(scratch).toStartWith("--tmpdir=");
-    expect(h.leftovers).toEqual([false]);
+    expect(h.calls).toEqual([{ window: "AnyDesk", find: "-서버 시작" }]);
     expect(h.read("/tmp/a.png?q=서버 시작 버튼 좌표")?.block).toBe(true);
+  });
+
+  test("validates the entire batch before input and preserves omitted nth", async () => {
+    const h = harness();
+    for (const params of [
+      { window: "demo", steps: [{ type: "abc", verify: "Guard" }] },
+      { window: "demo", steps: [{ type: "a\n", verify: "Guard", roi: { x: 0, y: 0, width: 10, height: 20 } }] },
+      { png: "a.png", steps: [{ click: "GO" }] },
+      { steps: [{ click: "GO" }, { find: "x", waitMs: 4 }] },
+      { steps: [{ click: "GO" }, { click: " " }] },
+      { steps: [{ click: "GO", nth: 0 }] },
+      { steps: [{ verify: "OK" }], click: "GO" },
+      { steps: Array(17).fill({ click: "GO" }) },
+    ]) await h.find(params);
+    expect(h.calls).toHaveLength(0);
+    const params = { window: "demo", steps: [{ click: "GO" }, { waitMs: 5 }, { verify: "OK" }] };
+    await h.find(params);
+    expect(h.calls).toEqual([params]);
+  });
+
+  test("capture failure unlocks only the failed target", async () => {
+    const h = harness({ finds: [{ code: 4, stderr: "MIT-SHM unavailable", stdout: "" }] });
+    await h.find({ find: "Alpha" });
+    expect(h.read("a.png?q=Alpha coordinates")).toHaveProperty("additionalContext");
+    expect(h.read("a.png?q=Other coordinates")?.block).toBe(true);
+  });
+
+  test("an unlocated crash cannot unlock the first successful label", async () => {
+    const h = harness({ finds: [{ code: -1, stderr: "worker exited", stdout: "" }] });
+    await h.find({ steps: [{ find: "Alpha" }, { verify: "Beta" }] });
+    expect(h.read("a.png?q=Alpha coordinates")?.block).toBe(true);
+  });
+
+  test("safety stops never open the coordinate fallback", async () => {
+    const h = harness({ finds: [{ code: 5, stderr: "ambiguous", stdout: "11 22 1 OK" }] });
+    expect(await h.find({ click: "OK" })).toContain("11 22 1 OK");
+    expect(h.read("a.png?q=OK coordinates")?.block).toBe(true);
   });
 
   test("adds the guide as a hidden message for screen requests, never as system text", () => {
@@ -185,6 +223,170 @@ describe("screen-fast-path read guard", () => {
     expect(h.toolResult("read", image, [promptGuide, { type: "reset_boundary" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
   });
 });
+
+// Never send test input to the caller's desktop. Only the X server we start
+// can supply the display number. Use already installed models, never download.
+const python = join(homedir(), ".omp/python-env/bin/python");
+const modelsDir = join(homedir(), ".omp/ocr-models");
+const native = process.platform === "linux" && Bun.which("Xvfb") && Bun.which("xdotool")
+  && existsSync(python) && MODEL_FILES.every(({ name }) => existsSync(join(modelsDir, name)));
+
+test.skipIf(!native)("registered tool: isolated X11 OCR, batch safety and pointer restoration", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screen-live-"));
+  scratch.push(dir);
+  const server = spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1024x768x24", "-nolisten", "tcp"]);
+  try {
+    const display = String((await once(server.stdout, "data"))[0]).trim();
+    expect(display).toMatch(/^\d+$/);
+    const env = { ...process.env, DISPLAY: `:${display}`, XDG_SESSION_TYPE: "x11", GDK_BACKEND: "x11", TMPDIR: dir };
+    const run = (...args: string[]) => execFileSync("xdotool", args, { env, encoding: "utf8" }).trim();
+    const pointer = () => run("getmouselocation", "--shell").split("\n").slice(0, 2);
+    const app = spawn("/usr/bin/python3", ["-u", "-c", `
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+w = Gtk.Window(title="IsolatedOCR")
+w.move(40, 30)
+box = Gtk.Box(spacing=36)
+layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+layout.add(box)
+entry = Gtk.Entry()
+entry.connect("changed", lambda e: open("typed", "w").write(e.get_text()))
+layout.add(entry)
+w.add(layout)
+def hit(button, index):
+    with open("hits", "a") as f:
+        f.write(str(index))
+for i, text in enumerate(["ALPHA", "BRAVO", "RESET", "RESET"]):
+    b = Gtk.Button()
+    b.set_size_request(175, 100)
+    label = Gtk.Label()
+    label.set_markup('<span font="Sans Bold 24">' + text + '</span>')
+    b.add(label)
+    b.connect("clicked", hit, i)
+    box.add(b)
+w.show_all()
+entry.grab_focus()
+GLib.timeout_add(150, lambda: print("ready"))
+Gtk.main()
+`], { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"] });
+    const h = harness({ live: true, env, prepare: async () => ({ python, modelsDir, steps: [] }) });
+    const query = (steps: object[]) => h.find({ window: "^IsolatedOCR$", steps });
+    const hits = () => readFileSync(join(dir, "hits"), "utf8");
+    try {
+      await once(app.stdout, "data");
+      const id = run("search", "--onlyvisible", "--name", "^IsolatedOCR$");
+      run("windowfocus", id);
+      run("mousemove", "5", "500");
+      const before = pointer();
+      const nativePath = join(import.meta.dir, "../../cuelo-plugins/screen-fast-path");
+      const probe = execFileSync(python, ["-B", "-c", `
+from screen_x11 import Screen
+import sys, os
+def segments():
+    with open('/proc/sysvipc/shm') as f:
+        return [s.split()[1] for s in list(f)[1:] if s.split()[4] == str(os.getpid())]
+with Screen(int(sys.argv[1]), True) as screen:
+    rect = (0, 0, *screen.geometry()[2:])
+    pixels = screen.capture(rect)
+    pixels[0, 0] ^= 255
+    try:
+        screen.click(70, 50, rect, pixels)
+    except RuntimeError as e:
+        assert 'pixels' in str(e), e
+    else:
+        raise AssertionError('accepted stale pixels')
+    import screen_x11 as x
+    other = x._XOpenDisplay(None)
+    assert x._grab_pointer(other, x._XDefaultRootWindow(other), 0, 12, 1, 1, 0, 0, 0) == 0
+    try:
+        screen.click(70, 50, rect, screen.capture(rect))
+    except RuntimeError as e:
+        assert 'already grabbed' in str(e), e
+        x._XSync(other, 0)
+        assert x._XPending(other) == 0
+    else:
+        raise AssertionError('foreign grab accepted')
+    finally:
+        x._ungrab_pointer(other, 0)
+        x._grab_key(other, x._keycode(other, ord('7')), 0, x._XDefaultRootWindow(other), 0, 1, 1)
+        x._XSync(other, 0)
+    try:
+        screen.type_text("7", rect, screen.capture(rect))
+    except RuntimeError as e:
+        assert 'passive key grab' in str(e), e
+        x._XSync(other, 0)
+        assert x._XPending(other) == 0
+    else:
+        raise AssertionError('passive key grab accepted')
+    finally:
+        x._XCloseDisplay(other)
+assert not segments(), segments()
+print("released")
+`, id], { cwd: nativePath, env, encoding: "utf8" });
+      expect(probe.trim()).toBe("released");
+      const first = await query([{ find: "ALPHA", roi: { x: 200, y: 0, width: 190, height: 100 } }]);
+      expect(first).toContain("full");
+      expect(first).toContain("ALPHA");
+      const warm = await query([{ verify: "ALPHA" }]);
+      expect(warm).toContain("cache");
+      expect(await query([{ find: "BRAVO", roi: { x: 200, y: 0, width: 190, height: 100 } }])).toContain("roi");
+      expect(await query([{ verify: "BRAVO", roi: { x: 200, y: 0, width: 190, height: 100 },
+        timeoutMs: 1, type: "7" }])).toContain("verification timeout");
+      expect(existsSync(join(dir, "typed"))).toBe(false);
+      const typed = await query([
+        { verify: "BRAVO", type: "7214", roi: { x: 200, y: 0, width: 190, height: 100 } },
+        { verify: "7214", timeoutMs: 1800, roi: { x: 0, y: 100, width: 160, height: 34 } },
+      ]);
+      expect(typed).toContain("7214");
+      expect(readFileSync(join(dir, "typed"), "utf8")).toBe("7214");
+      run("key", "Tab");
+      const ambiguous = await query([{ click: "RESET", roi: { x: 420, y: 0, width: 175, height: 100 } }]);
+      expect(ambiguous).toContain("ambiguous");
+      expect(ambiguous.match(/RESET/g)).toHaveLength(2);
+      expect(existsSync(join(dir, "hits"))).toBe(false);
+      const delivered = async (expected: string) => {
+        const until = performance.now() + 800;
+        while (performance.now() < until && (!existsSync(join(dir, "hits")) || hits().length < expected.length)) {
+          await Bun.sleep(10);
+        }
+        expect(hits()).toBe(expected);
+      };
+      const batch = await query([{ click: "ALPHA" }, { click: "BRAVO" }, { click: "RESET", nth: 2 }]);
+      expect(batch.match(/clicked /g)).toHaveLength(3);
+      await delivered("013");
+      expect(pointer()).toEqual(before);
+      const interrupted = query([{ waitMs: 1500 }, { click: "ALPHA" }]);
+      await Bun.sleep(250);
+      run("mousemove", "30", "540");
+      expect(await interrupted).toContain("intervention");
+      expect(pointer()).toEqual(before);
+      expect(hits()).toBe("013");
+      expect(await query([{ verify: "MISSING" }, { click: "ALPHA" }])).toContain("step 1");
+      const observing = query([{ waitMs: 1000 }, { verify: "ALPHA" }]);
+      await Bun.sleep(180);
+      execFileSync(python, ["-B", "-c", `
+import screen_x11 as x
+d = x._XOpenDisplay(None)
+x._XTestFakeMotionEvent(d, 0, 25, 540, 0)
+x._XTestFakeMotionEvent(d, 0, 5, 500, 0)
+x._XSync(d, 0)
+x._XCloseDisplay(d)
+`], { cwd: nativePath, env });
+      expect(await observing).toContain("intervention");
+      expect(hits()).toBe("013");
+      expect(Array.from(new Bun.Glob("**/*.png").scanSync(dir))).toEqual([]);
+      console.log({ first, warm, batch });
+      expect(await h.find({ click: "BRAVO" })).toContain("clicked ");
+      await delivered("0131");
+    } finally {
+      h.shutdown();
+      app.kill();
+    }
+  } finally {
+    server.kill();
+  }
+}, 30_000);
 
 describe("lab_screen_find without a screen", () => {
   test("says there is no screen path on a display-less or Wayland PC and unlocks coordinate reads", async () => {

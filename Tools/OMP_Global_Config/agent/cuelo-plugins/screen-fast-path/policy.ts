@@ -61,7 +61,7 @@ export function asksCoordinates(question: string): boolean {
 export const FAST_PATHS = [
   "1. 리눅스 앱(이 PC의 GTK/Qt/Electron 창): eval의 `computer` AX(AT-SPI)로 요소를 찾고 누른다.",
   "2. WinBoat VM 안 Windows 앱: skill winboat-desktop의 `scripts/vm-desktop.sh`(UIA)로 요소를 찾고 누른다.",
-  "3. 그림뿐인 창(AnyDesk, RDP 캔버스, 게임): `lab_screen_find`(window, find, click)로 로컬 OCR 좌표를 받거나 바로 누른다. 약 1초.",
+  "3. 그림뿐인 창(AnyDesk, RDP, 게임): `lab_screen_find`의 `steps` 한 번으로 승인된 동작과 결과 확인을 끝낸다. `verify`에 `timeoutMs`를 주고, 문자 입력은 초점이 확인된 창에서만 `roi`와 `type`을 함께 쓴다.",
   "4. 원격 PC의 셸 작업: 아이콘을 클릭해 가지 말고 키보드 경로(Ctrl+Esc → powershell → 한 줄 붙여넣기)로 실행한다.",
 ];
 
@@ -131,7 +131,7 @@ export function allowingFailure(failures: readonly FindFailure[], question: Imag
 export const SYSTEM_BLOCK = `# Screen work fast path
 Bundle act-wait-check in one call:
 1. Local Linux app: \`computer\` AX (AT-SPI) in eval.
-2. WinBoat Windows app: skill winboat-desktop \`scripts/vm-desktop.sh\` (UIA).
-3. Pixel-only window (AnyDesk/RDP/game): \`lab_screen_find\`; \`click\` presses the match.
+2. WinBoat Windows app: skill winboat-desktop, scripts/vm-desktop.sh steps (UIA batch).
+3. Pixel-only window: ONE lab_screen_find steps batch per safe workflow, not a turn per click. Use click, verify with timeoutMs, guarded type and final verify. Stop on ambiguity or intervention.
 4. Remote shell: open console, paste one line; not icon clicks.
 Never ask vision for click coordinates: \`read <image>?q=\` coordinates stay blocked until \`lab_screen_find\` fails on that target. \`?ocr=\` and non-coordinate questions remain allowed.`;
