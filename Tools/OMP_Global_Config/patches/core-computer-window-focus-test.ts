@@ -89,13 +89,13 @@ try {
 		const systemPrompt = await import(`${resolve(target)}/src/system-prompt.ts`);
 		const append = await systemPrompt.resolvePromptInput(appendPath, "append system prompt", { expandAtImports: true });
 		assert.ok(append, "APPEND_SYSTEM resolves to rendered prompt text");
-		assert.match(append, /system-wide software installs \(`apt`, services, drivers, network, registry\)/);
-		assert.match(append, /one-off run in an isolated temporary folder \(`\/tmp` etc\.\) that downloads a hash-verified official distribution, tests it and cleans up needs no approval/);
+		// System-wide installs and the isolated /tmp exception live once in the global rules (prompt-compact.test.ts), not here.
+		assert.doesNotMatch(append, /isolated temporary folder/);
 		assert.match(append, /User-designated task window \(AnyDesk, WinBoat, test app, etc\.\)/);
 		assert.match(append, /restore the previous window and pointer/);
 		assert.match(append, /Alt\+Tab/);
 		assert.match(append, /60-second foreground wait/);
-		assert.match(append, /already-open AnyDesk\/VM\/test windows proceed without a fresh confirmation form/);
+		assert.match(append, /already-open AnyDesk\/VM\/test windows need no fresh confirmation form/);
 		assert.match(append, /Explicit `refuse`, physical intervention \(`UserIntervened`\) and hard safety gates remain/);
 		for (const risk of ["deletion", "production server stop/restart", "payment", "external transmission", "account/security/system-settings changes", "sensitive screens to external models"]) {
 			assert.ok(append.includes(risk), `APPEND_SYSTEM keeps hard gate: ${risk}`);

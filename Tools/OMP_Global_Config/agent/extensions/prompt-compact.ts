@@ -74,7 +74,7 @@ export const SKILL_CATALOG_POINTER = "Unlisted skills: `skill://__catalog__`.";
 export const COMPUTER_USE_HEADING = /^# Computer Use\r?\n/m;
 export const BLANKET_RAISE_BAN = "Never `raise()` or activate an app just to make input work.";
 export const DESIGNATED_WINDOW_RAISE_RULE =
-  "Never `raise()` or activate an app just to make input work outside a user-designated task window; for a user-designated task window (AnyDesk, WinBoat, test app, etc.) in a session where the user requested the work, focus it directly (`xdotool windowactivate`, `raise()`, `takeover`), operate, then restore the previous window and pointer. Explicit `refuse` still forbids takeover/raise/acquire; `UserIntervened` and the hard safety gates are never overridden.";
+  "Never `raise()` or activate an app just to make input work, except a user-designated task window in a session where the user requested the work: focus it (`xdotool windowactivate`, `raise()`, `takeover`), operate, then restore the previous window and pointer. Explicit `refuse` still forbids takeover/raise/acquire; `UserIntervened` and hard safety gates are never overridden.";
 
 /** Narrowly replace the blanket raise/activate ban inside the exact computer-use guide heading; other blocks stay untouched. */
 export function applyComputerWindowRule(block: string): string {

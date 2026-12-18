@@ -85,7 +85,7 @@ describe("prompt-compact", () => {
     const out = handler!({ systemPrompt: ["<generic-rules>\n# 한국어 전역 규칙\n</generic-rules>"] })!.systemPrompt[0]!;
     expect(out).toContain("Get user approval before deletion, deployment, cost, compatibility breaks, MCP install/auth, permission changes");
     expect(out).toContain("system-wide installs (`apt`, etc.)");
-    expect(out).toContain("Silence, UAC and advice are not approval.");
+    expect(out).toContain("silence, UAC and advice are not approval.");
     expect(out).toContain("A one-off run in an isolated temporary folder (`/tmp`, etc.) that downloads a hash-verified official distribution, tests it and cleans up needs no approval.");
   });
 
@@ -105,11 +105,11 @@ describe("prompt-compact", () => {
       const out = handler({ systemPrompt: [block] })!.systemPrompt[0]!;
       expect(out).toBe(block.replace(BLANKET_RAISE_BAN, () => DESIGNATED_WINDOW_RAISE_RULE));
       expect(out).not.toContain(BLANKET_RAISE_BAN);
-      expect(out).toContain("outside a user-designated task window");
+      expect(out).toContain("except a user-designated task window in a session where the user requested the work");
       expect(out).toContain("xdotool windowactivate");
       expect(out).toContain("restore the previous window and pointer");
       expect(out).toContain("Explicit `refuse` still forbids takeover/raise/acquire");
-      expect(out).toContain("`UserIntervened` and the hard safety gates are never overridden");
+      expect(out).toContain("`UserIntervened` and hard safety gates are never overridden");
       // Unrelated prompt text and every existing refusal/intervention/safety gate stay byte for byte.
       expect(out).toContain("After `UserIntervened`, keep the user's edits and re-read the window.");
       expect(out).toContain("refuse sent NOTHING, forbids takeover/raise/acquire: use relay/AX or hand off");
