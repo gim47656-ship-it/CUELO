@@ -131,7 +131,7 @@ export function allowingFailure(failures: readonly FindFailure[], question: Imag
 export const SYSTEM_BLOCK = `# Screen work fast path
 Bundle act-wait-check in one call:
 1. Local Linux app: \`computer\` AX (AT-SPI) in eval.
-2. WinBoat Windows app: skill winboat-desktop, scripts/vm-desktop.sh steps (UIA batch).
-3. Pixel-only window: ONE lab_screen_find steps batch per safe workflow, not a turn per click. Use click, verify with timeoutMs, guarded type and final verify. Stop on ambiguity or intervention.
+2. WinBoat Windows app: skill winboat-desktop for direct edit controls or vm-desktop.sh steps (UIA).
+3. Pixel-only window: one lab_screen_find steps batch. For remote context menus or a viewer holding the keyboard, in Python eval import screen_find from the screen-fast-path plugin directory; await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=viewer_label). Use Target((x,y,w,h), exact_text_or_local_BGR_patch), BoundStep(target, 'right'|'left'|'type'|'verify', guard, text). Guard typing with the selected field and verify its value next. End with positive verification. Stop on ambiguity or intervention.
 4. Remote shell: open console, paste one line; not icon clicks.
 Never ask vision for click coordinates: \`read <image>?q=\` coordinates stay blocked until \`lab_screen_find\` fails on that target. \`?ocr=\` and non-coordinate questions remain allowed.`;

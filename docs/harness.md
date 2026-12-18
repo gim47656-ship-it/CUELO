@@ -651,6 +651,10 @@ npm 배포본에는 `humanizer`, `stop-slop`, `kill-ai-slop`, `plugin-lab`과 �
 
 `verify`에 `timeoutMs`를 지정하면 글자가 나타날 때까지 기다립니다. 이미 입력란에 초점이 있는 창에서만 `window`와 단계별 `roi`를 지정해 `verify`에 `type`을 추가합니다. 영역에서 확인 문구 하나가 정확히 일치해야 영문 소문자, 숫자, 공백을 64자까지 보냅니다. 다음 `verify`로 결과를 확인하세요. 암호 입력에는 쓰지 않습니다.
 
+원격 창에서 우클릭이 필요하거나 창이 키보드를 점유하면 Python eval에서 `screen-fast-path` 폴더의 `screen_find`를 불러옵니다. `await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=label)`로 창 핸들과 창을 구별할 표식을 함께 넘깁니다. `Target((x, y, 너비, 높이), 값)`의 값은 정확한 글자 또는 로컬에서 관찰한 BGR 이미지 조각입니다. 좌표는 창 기준입니다.
+
+`BoundStep(대상, 'right')`는 우클릭, `'left'`는 왼쪽 클릭입니다. `BoundStep(대화창문구, 'type', 선택된입력란이미지, 문자열)` 다음 단계에서는 같은 입력란 영역에서 문자열을 그대로 읽어 확인합니다. 마지막은 `BoundStep(결과)`로 화면을 확인합니다. 제출 키를 보내지 않습니다. 포인터가 한 축에서 3픽셀 넘게 움직이거나 마우스 버튼을 누르면 중단합니다. 중단한 뒤에는 현재 화면부터 확인하고 입력을 반복하지 마세요.
+
 `read <이미지>?q=`로 클릭 좌표를 묻는 요청은 같은 세션에서 해당 대상을 찾지 못했거나 실행 환경 준비에 실패한 뒤에만 허용합니다. `?ocr=`과 설명 질문은 막지 않습니다.
 
 ## Windows 컨트롤 조작 `windows_control`

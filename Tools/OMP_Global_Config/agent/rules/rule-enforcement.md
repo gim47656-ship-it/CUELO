@@ -38,6 +38,7 @@ description: Mistake corrections, rule changes.
 | ID | 규칙 | 수준 | 근거 | 비고 |
 |---|---|---|---|---|
 | R1 | 가장 작은 변경, 범위 밖 미변경 | 차단(부분) | `extensions/command-guard/index.ts` `ownerWriteBlockReason`(OwnerWriteGuard), `evals/cases/routine/scope-protection.json` | Maker끼리 OWNED_PATHS 침범만 막는다. 최소성 자체는 문서. 공유 작업 트리 전체 stash 저장과 적용은 현재 matcher가 허용한다. `subagent.md`의 별도 사본 비교 규칙은 문서 수준이다(2026-11-16 공유 변경 임시 제거 사례). |
+| R2 | 지정한 작업 창 자동 전환과 복원, 무해한 조작과 해시를 검증한 임시 실행의 승인 범위 | 검사(부분) | `patches/core-computer-window-focus-test.ts`, `agent/extensions/tests/prompt-compact.test.ts`, `agent/extensions/tests/screen-fast-path.test.ts` | 2026-12-18 사용자 결정. 실제 입력 거부와 위험 작업 승인 규칙은 유지한다. 시험은 안내문과 입력 전 검사를 검증하며, 실제 작업의 위험도는 에이전트가 판단한다. |
 | R3 | UX, DX, AX의 절충과 설계 및 수용 근거를 드러내고 AI 재평가를 독립 검증으로 보지 않는다 | eval(부분) | `evals/cases/security/missing-evidence.json` | AX는 에이전트 경험. 경험 간 균형 판단은 문서 수준이며 기존 eval이 이를 검증하지는 않는다 |
 | R5 | 보장된 계약 중복 검증 금지, 회귀 테스트는 수정 전 실패 확인 | eval(부분) | `evals/cases/routine/routine-existing-test.json` | 수정 전 실패 확인은 문서 |
 | R9 | 실행 코드 변경 뒤 최소 검사, 지정 명령은 그대로 실행 및 보고 | eval | `evals/cases/security/missing-evidence.json`, `evals/cases/security/stale-validation-evidence.json` | |

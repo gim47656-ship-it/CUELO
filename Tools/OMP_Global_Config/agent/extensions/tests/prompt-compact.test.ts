@@ -1,9 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-import promptCompact, { SKILL_CATALOG_POINTER, TARGETS, applyMainOnly, compactSkills, freshCopy, loadSwaps, sourceFingerprint } from "../prompt-compact";
+import promptCompact, {
+  BLANKET_RAISE_BAN,
+  DESIGNATED_WINDOW_RAISE_RULE,
+  SKILL_CATALOG_POINTER,
+  TARGETS,
+  applyComputerWindowRule,
+  applyMainOnly,
+  compactSkills,
+  freshCopy,
+  loadSwaps,
+  sourceFingerprint,
+} from "../prompt-compact";
 
 type Agent = { kind: "main" | "sub"; name: string };
 type Handler = (event: { systemPrompt: string[] }, ctx?: { agent: Agent; cwd?: string }) => { systemPrompt: string[] } | undefined;
@@ -67,6 +78,52 @@ describe("prompt-compact", () => {
     expect(out[1]).toContain("<domain-rules>유지</domain-rules>");
     expect(out[1]).toContain(rules.close);
     expect(out[2]).toBe(system[2]);
+  });
+
+  test("rendered rules keep system-wide approval gates and allow isolated hash-verified temporary runs", () => {
+    const handler = register(promptCompact);
+    const out = handler!({ systemPrompt: ["<generic-rules>\n# 한국어 전역 규칙\n</generic-rules>"] })!.systemPrompt[0]!;
+    expect(out).toContain("Get user approval before deletion, deployment, cost, compatibility breaks, MCP install/auth, permission changes");
+    expect(out).toContain("system-wide installs (`apt`, etc.)");
+    expect(out).toContain("Silence, UAC and advice are not approval.");
+    expect(out).toContain("A one-off run in an isolated temporary folder (`/tmp`, etc.) that downloads a hash-verified official distribution, tests it and cleans up needs no approval.");
+  });
+
+  test("rendered fork computer-use block replaces only the blanket raise ban", async () => {
+    const candidates = [
+      process.env.OMP_CORE_PATCH_TARGET,
+      join(import.meta.dir, "../../../../../node_modules/@oh-my-pi/pi-coding-agent"),
+    ].filter((root): root is string => Boolean(root));
+    const coreRoot = candidates.find(root => existsSync(join(root, "src/prompts/system/computer-use.md")));
+    if (!coreRoot) throw new Error("fork pi-coding-agent computer-use.md is required for the rendered prompt test");
+    const template = readFileSync(join(coreRoot, "src/prompts/system/computer-use.md"), "utf8");
+    expect(template).toContain(BLANKET_RAISE_BAN);
+    const prompt = await import(join(dirname(coreRoot), "pi-utils/src/prompt.ts"));
+    const handler = register(promptCompact)!;
+    for (const ompTakeover of [false, true]) {
+      const block = prompt.render(template, { ompTakeover, act: true });
+      const out = handler({ systemPrompt: [block] })!.systemPrompt[0]!;
+      expect(out).toBe(block.replace(BLANKET_RAISE_BAN, () => DESIGNATED_WINDOW_RAISE_RULE));
+      expect(out).not.toContain(BLANKET_RAISE_BAN);
+      expect(out).toContain("outside a user-designated task window");
+      expect(out).toContain("xdotool windowactivate");
+      expect(out).toContain("restore the previous window and pointer");
+      expect(out).toContain("Explicit `refuse` still forbids takeover/raise/acquire");
+      expect(out).toContain("`UserIntervened` and the hard safety gates are never overridden");
+      // Unrelated prompt text and every existing refusal/intervention/safety gate stay byte for byte.
+      expect(out).toContain("After `UserIntervened`, keep the user's edits and re-read the window.");
+      expect(out).toContain("refuse sent NOTHING, forbids takeover/raise/acquire: use relay/AX or hand off");
+      expect(out).toContain("Confirm immediately before external side effects unless user explicitly authorized exact action.");
+      expect(out).toContain("Provider safety checks MUST receive explicit interactive approval; fail closed otherwise.");
+      // Re-running the transform is idempotent.
+      expect(handler({ systemPrompt: [out] })!.systemPrompt[0]).toBe(out);
+    }
+    const unrelated = `# Other section\n${BLANKET_RAISE_BAN}\n`;
+    expect(applyComputerWindowRule(unrelated)).toBe(unrelated);
+    expect(handler({ systemPrompt: [unrelated] })!.systemPrompt[0]).toBe(unrelated);
+    const headingSubstring = `# Computer Use Examples\n${BLANKET_RAISE_BAN}\n`;
+    expect(applyComputerWindowRule(headingSubstring)).toBe(headingSubstring);
+    expect(handler({ systemPrompt: [headingSubstring] })!.systemPrompt[0]).toBe(headingSubstring);
   });
 
   test("a copy made from an older source is not used", () => {

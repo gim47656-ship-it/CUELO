@@ -1,14 +1,17 @@
 """Local JSON-lines OCR worker. Only coordinates, text and frame digests survive requests."""
 import argparse
+import asyncio
 import ctypes
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import time
 from contextlib import redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -50,6 +53,38 @@ def region(roi, width, height):
     return x, y, min(width-x, roi['width']), min(height-y, roi['height'])
 
 
+@dataclass(frozen=True)
+class Target:
+    """Window-relative text or a previously observed local BGR patch, never sent over JSON."""
+    rect: tuple
+    expected: object
+
+    def crop(self, frame):
+        x, y, w, h = self.rect
+        return frame[y:y+h, x:x+w]
+
+    def validate(self, width, height):
+        import numpy as np
+        x, y, w, h = self.rect
+        if not (all(type(v) is int for v in self.rect) and min(x, y) >= 0
+                and min(w, h) >= 8 and x+w <= width and y+h <= height):
+            raise ValueError('invalid target region')
+        if isinstance(self.expected, str):
+            if not normal(self.expected):
+                raise ValueError('empty target')
+        elif (not isinstance(self.expected, np.ndarray) or self.expected.dtype != np.uint8
+              or self.expected.shape != (h, w, 3) or self.expected.mean(axis=2).std() < 10):
+            raise ValueError('expected distinctive BGR patch matching region')
+
+
+@dataclass(frozen=True)
+class BoundStep:
+    target: Target
+    action: str = 'verify'
+    guard: Target | None = None
+    text: str = ''
+
+
 class Reader:
     def __init__(self, models):
         self.models = models
@@ -71,6 +106,97 @@ class Reader:
             boxes.append((cy, cx, float(score), text))
         return sorted(boxes)
 
+    def read_region(self, pixels, x, y):
+        h, w = pixels.shape[:2]
+        scale = 3 if h < 48 and w < 512 else 1
+        if scale > 1:
+            import cv2
+            pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        return [(y+cy//scale, x+cx//scale, s, t) for cy, cx, s, t in self.read(pixels)]
+
+    def match_target(self, target, pixels):
+        from screen_x11 import target_matches
+        x, y, w, h = target.rect
+        if not isinstance(target.expected, str):
+            return (x+w//2, y+h//2) if target_matches(pixels, target.expected) else None
+        hits = [(cx, cy, score) for cy, cx, score, text in self.read_region(pixels, x, y)
+                if text == target.expected and x <= cx < x+w and y <= cy < y+h]
+        if len(hits) > 1:
+            raise Stop('ambiguous target in region')
+        if hits and hits[0][2] >= .90:
+            return hits[0][:2]
+        return None
+
+    async def run_bound(self, computer, win, steps, timeout_ms=2000, *, identity):
+        """One in-process eval batch. Only computer owns takeover and input restoration."""
+        from screen_x11 import Screen, target_matches
+        if not win.pid or not 1 <= len(steps) <= 16 or steps[-1].action != 'verify':
+            raise ValueError('need a bound PID and 1-16 steps ending in verification')
+        if not 1 <= timeout_ms <= 30000:
+            raise ValueError('invalid step timeout')
+        geometry = tuple(win.bounds[k] for k in ('x', 'y', 'width', 'height'))
+        identity.validate(*geometry[2:])
+        for i, step in enumerate(steps):
+            step.target.validate(*geometry[2:])
+            if step.guard:
+                step.guard.validate(*geometry[2:])
+            if step.action == 'type':
+                if (not step.guard or isinstance(step.guard.expected, str)
+                        or not isinstance(step.target.expected, str)
+                        or not re.fullmatch('[a-z0-9 ]{1,64}', step.text)):
+                    raise ValueError('typing needs exact text, a field guard and safe input')
+                follow = steps[i+1]
+                if not any(t.rect == step.guard.rect and t.expected == step.text
+                           for t in (follow.target, follow.guard) if t and isinstance(t.expected, str)):
+                    raise ValueError('next step must check typed text in the guarded field')
+            elif step.action not in ('left', 'right', 'verify') or step.text:
+                raise ValueError('invalid bound action')
+        original = await computer.focusedWindow()
+        if not original:
+            raise Stop('no original focus')
+        timings = []
+        with Screen(int(win.id), True) as screen:
+            for index, step in enumerate(steps):
+                start = time.monotonic()
+                deadline = start + timeout_ms/1000
+                targets = [step.target, identity]
+                if step.guard:
+                    targets.append(step.guard)
+                full = (0, 0, *geometry[2:])
+                while time.monotonic() < deadline:
+                    screen.check()
+                    frame = screen.capture(full)
+                    points = [self.match_target(t, t.crop(frame)) for t in targets]
+                    if not points[1]:
+                        raise Stop(f'step {index+1}: identity changed')
+                    if all(points):
+                        if step.action == 'type':
+                            readback = Target(step.guard.rect, step.text)
+                            if self.match_target(readback, readback.crop(frame)):
+                                raise Stop(f'step {index+1}: text already present')
+                        current = await computer.window(win.id)
+                        focus = await computer.focusedWindow()
+                        if (not focus or focus.id != original.id or current.pid != win.pid
+                                or current.title != win.title or screen.geometry() != geometry):
+                            raise Stop(f'step {index+1}: focus or target changed')
+                        # Compare all guards from a single fresh frame after OCR and focus checks.
+                        fresh = screen.capture(full)
+                        if all(target_matches(t.crop(fresh), t.crop(frame)) for t in targets):
+                            break
+                    # The dialog may still be animating. Repeat observations only.
+                    await asyncio.sleep(.04)
+                screen.check()
+                if time.monotonic() >= deadline:
+                    raise Stop(f'step {index+1}: verification timeout')
+                if step.action != 'verify':
+                    if step.action == 'type':
+                        await win.type(step.text)
+                    else:
+                        await win.click(*points[0], button=step.action)
+                    screen.check_after_input()
+                timings.append(round((time.monotonic()-start)*1000))
+        return timings
+
     def locate(self, screen, xid, step, roi):
         _, _, width, height = screen.geometry()
         full = (0, 0, width, height)
@@ -84,14 +210,9 @@ class Reader:
             x, y, w, h = region(roi, width, height)
             if w > 0 and h > 0:
                 pixels = screen.capture((x, y, w, h))
-                original = pixels
-                scale = 3 if h < 48 and w < 512 else 1
-                if scale > 1:
-                    import cv2
-                    pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-                hits = [(y+cy//scale, x+cx//scale, s, t) for cy, cx, s, t in matches(self.read(pixels))]
+                hits = matches(self.read_region(pixels, x, y))
                 if hits:
-                    return hits, 'roi', original
+                    return hits, 'roi', pixels
         pixels = screen.capture(full)
         key = (xid, full, hashlib.sha256(pixels).digest())
         if self.last and key == self.last[0] and matches(self.last[1]):

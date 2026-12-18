@@ -4,10 +4,15 @@
   geometry() -> (global_x, global_y, width, height)
   capture((x, y, w, h)) -> independent HxWx3 uint8 BGR numpy array (window-local)
   check() -> raises RuntimeError (message contains "intervention") if the user
-             moved the pointer or pressed a mouse button since Screen() began
+             intentionally moved the pointer (more than 3 px, or out and back),
+             pressed a mouse button, or injected input from an untrusted source
+  check_after_input() -> authorize the immediately preceding computer-input call:
+             drain only our known XTest pointer events, update the pointer anchor,
+             and enforce the same physical intervention limits
   click(x, y, rect, expected) -> verify window visibility/focus/topmost and that
-             the pixels in local rect equal expected, then click local (x, y)
-             through XTest, compensating for window movement, and restore the pointer.
+             the pixels in local rect match expected within codec tolerance, then
+             click local (x, y) through XTest, compensating for window movement,
+             and restore the pointer.
 
 MIT-SHM uses anonymous file descriptors. Closing the X connection also drops
 server references after an abnormal exit. The X server grab
@@ -55,6 +60,16 @@ _RAW_POINTER_EVENTS = (_XI_RAW_BUTTON_PRESS, _XI_RAW_BUTTON_RELEASE, _XI_RAW_MOT
 _GENERIC_EVENT = 35
 _ZPIXMAP = 2
 _IS_VIEWABLE = 2
+
+# Physical pointer jitter (px, per axis) tolerated between checks.
+_JITTER_PX = 3
+_BUTTON_MASK = 0x1F00
+# Visible compression/cursor noise tolerance for target pixel verification.
+_TARGET_MAX_MEAN_DIFF = 6.0
+_TARGET_PIXEL_CHANGE = 16
+_TARGET_MAX_CHANGED_FRACTION = 0.005
+_TARGET_STRONG_CHANGE = 64
+_TARGET_LOCAL_RADIUS = 48
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +158,14 @@ class _XGenericEventCookie(ctypes.Structure):
     ]
 
 
+class _XIValuatorState(ctypes.Structure):
+    _fields_ = [
+        ("num_masks", ctypes.c_int),
+        ("masks", ctypes.POINTER(ctypes.c_ubyte)),
+        ("values", ctypes.c_void_p),
+    ]
+
+
 class _XIRawEvent(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
@@ -155,7 +178,8 @@ class _XIRawEvent(ctypes.Structure):
         ("deviceid", ctypes.c_int),
         ("sourceid", ctypes.c_int),
         ("detail", ctypes.c_int),
-        ("valuators", ctypes.c_void_p),
+        ("flags", ctypes.c_int),
+        ("valuators", _XIValuatorState),
         ("raw_values", ctypes.c_void_p),
     ]
 
@@ -168,6 +192,14 @@ class _XIEventMask(ctypes.Structure):
     ]
 
 
+class _XIValuatorClassInfo(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int), ("sourceid", ctypes.c_int), ("number", ctypes.c_int),
+        ("label", ctypes.c_ulong), ("min", ctypes.c_double), ("max", ctypes.c_double),
+        ("value", ctypes.c_double), ("resolution", ctypes.c_int), ("mode", ctypes.c_int),
+    ]
+
+
 class _XIDeviceInfo(ctypes.Structure):
     _fields_ = [
         ("deviceid", ctypes.c_int),
@@ -176,7 +208,7 @@ class _XIDeviceInfo(ctypes.Structure):
         ("attachment", ctypes.c_int),
         ("enabled", ctypes.c_int),
         ("num_classes", ctypes.c_int),
-        ("classes", ctypes.c_void_p),
+        ("classes", ctypes.POINTER(ctypes.POINTER(_XIValuatorClassInfo))),
     ]
 
 
@@ -332,6 +364,70 @@ def _take_errors():
     return []
 
 
+def target_matches(current, expected):
+    """True when captured pixels match expected within codec/cursor noise.
+
+    Compression artifacts (measured mean drift about 2.4/255 on AnyDesk) pass,
+    including low-contrast regions. A localized changed target (color swap with
+    the same luminance, disappearance, or shifted control) leaves enough
+    per-pixel difference to fail, and any strong pixel change fails.
+    """
+    cur = np.asarray(current)
+    exp = np.asarray(expected)
+    if cur.shape != exp.shape or cur.size == 0:
+        return False
+    diff = np.abs(cur.astype(np.int16) - exp.astype(np.int16))
+    if float(diff.mean()) > _TARGET_MAX_MEAN_DIFF:
+        return False
+    pixel_diff = diff.max(axis=2)
+    if int(np.count_nonzero(pixel_diff > _TARGET_STRONG_CHANGE)):
+        return False
+    pixels = diff.shape[0] * diff.shape[1]
+    changed = int(np.count_nonzero(pixel_diff > _TARGET_PIXEL_CHANGE))
+    return changed / pixels <= _TARGET_MAX_CHANGED_FRACTION
+
+
+def _read_motion_axes(mask, vals):
+    """Decode present pointer axes from an XI2 raw motion valuator mask.
+
+    XI2 raw values are ordered by set mask bits, so a y-only report stores y
+    at index 0.
+    """
+    m = int(mask) & 0x03
+    if not m:
+        return None
+    if m == 0x03:
+        return float(vals[0]), float(vals[1])
+    value = float(vals[0])
+    return (value, None) if m == 0x01 else (None, value)
+
+
+def _frame_matches(current, expected, x, y):
+    """Whole-frame mean check plus an independent strict local target check.
+
+    Large frames avoid full-frame float copies; unrelated blinking carets far
+    from (x, y) only move the mean by a negligible amount, while a small change
+    at the click target is caught locally.
+    """
+    cur = np.asarray(current)
+    exp = np.asarray(expected)
+    if cur.shape != exp.shape or cur.size == 0:
+        return False
+    diff = np.abs(cur.astype(np.int16) - exp.astype(np.int16))
+    if float(diff.sum(dtype=np.int64)) / diff.size > _TARGET_MAX_MEAN_DIFF:
+        return False
+    h, w = diff.shape[:2]
+    if not (0 <= x < w and 0 <= y < h) or diff[y, x].max() > _TARGET_PIXEL_CHANGE:
+        return False
+    x0 = max(0, int(x) - _TARGET_LOCAL_RADIUS)
+    x1 = min(w, int(x) + _TARGET_LOCAL_RADIUS + 1)
+    y0 = max(0, int(y) - _TARGET_LOCAL_RADIUS)
+    y1 = min(h, int(y) + _TARGET_LOCAL_RADIUS + 1)
+    if x0 >= x1 or y0 >= y1:
+        return False
+    return target_matches(cur[y0:y1, x0:x1], exp[y0:y1, x0:x1])
+
+
 def _block_term_signals():
     """Return old mask after blocking SIGTERM/SIGINT on this thread, or None."""
     try:
@@ -375,6 +471,7 @@ class Screen:
         self._xtest_sourceid = None
         self._event_buf = (ctypes.c_ulong * 24)()
         self._pointer_ref = (0, 0)
+        self._track_pos = (0, 0)
         self._home_pointer = None
         self._saved_pointer = (0, 0)
         self._pointer_dirty = False
@@ -382,6 +479,7 @@ class Screen:
         self._active_grabbed = False
         self._intervened = False
         self._intervention_reason = "user intervention detected"
+        self._source_modes = {}
 
     # -- context manager ---------------------------------------------------
 
@@ -431,6 +529,7 @@ class Screen:
 
             # Baseline pointer position after event selection is active.
             self._pointer_ref = self._query_pointer_locked()
+            self._track_pos = self._pointer_ref
             self._home_pointer = self._pointer_ref
             self._saved_pointer = self._pointer_ref
             self._pointer_dirty = False
@@ -554,11 +653,16 @@ class Screen:
                 for i in range(int(n.value)):
                     d = devs[i]
                     name = d.name or b""
-                    if b"XTEST" in name and int(d.use) == 3:  # slave pointer
+                    if int(d.use) != 3:  # XISlavePointer
+                        continue
+                    if name == b"Virtual core XTEST pointer":
                         sid = int(d.deviceid)
-                        break
-                    if b"XTEST" in name and sid is None:
-                        sid = int(d.deviceid)
+                    # XI2 declares each axis mode. Never infer it from the final
+                    # pointer location: takeover can warp back before we drain.
+                    for j in range(d.num_classes):
+                        axis = d.classes[j].contents
+                        if axis.type == 2 and axis.number in (0, 1) and axis.mode in (0, 1):
+                            self._source_modes[d.deviceid, axis.number] = axis.mode
             finally:
                 _XIFreeDeviceInfo(devs)
             _take_errors()
@@ -782,27 +886,39 @@ class Screen:
         x, y, _ = self._query_pointer_state_locked()
         return (x, y)
 
-    def _drain_events_locked(self, ignore_sources=None):
-        """Drain queued X events; return list of raw pointer event sourceids.
+    def _drain_raw_events_locked(self, ignore_sources=None):
+        """Drain queued raw pointer events as (sourceid, evtype, position).
 
-        If ignore_sources is a collection, events from those sourceids are
-        discarded silently; otherwise every raw pointer event is returned.
+        Motion contains the device's processed valuators, in mask order.
         """
         _XSync(self._dpy, 0)
-        sources = []
+        events = []
         buf = self._event_buf
         while _XPending(self._dpy) > 0:
             _XNextEvent(self._dpy, buf)
             g = ctypes.cast(buf, ctypes.POINTER(_XGenericEventCookie)).contents
             if int(g.type) != _GENERIC_EVENT or not self._xi2:
                 continue
-            if int(g.extension) != self._xi_opcode or int(g.evtype) not in _RAW_POINTER_EVENTS:
+            evtype = int(g.evtype)
+            if int(g.extension) != self._xi_opcode or evtype not in _RAW_POINTER_EVENTS:
                 continue
             sourceid = None
+            pos = None
             if _xi is not None and _XGetEventData(self._dpy, ctypes.cast(buf, ctypes.c_void_p)):
                 try:
                     raw = ctypes.cast(g.data, ctypes.POINTER(_XIRawEvent)).contents
                     sourceid = int(raw.sourceid)
+                    if evtype == _XI_RAW_MOTION:
+                        try:
+                            vs = raw.valuators
+                            if vs.masks and int(vs.num_masks) >= 1:
+                                mask = int(vs.masks[0])
+                                ptr = vs.values
+                                if mask & 0x03 and ptr:
+                                    vals = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_double))
+                                    pos = _read_motion_axes(mask, vals)
+                        except Exception:
+                            pos = None
                 except Exception:
                     pass
                 finally:
@@ -815,35 +931,94 @@ class Screen:
                 sourceid = -1
             if ignore_sources is not None and sourceid in ignore_sources:
                 continue
-            sources.append(sourceid)
+            events.append((sourceid, evtype, pos))
         _take_errors()
-        return sources
+        return events
+
+    def _drain_events_locked(self, ignore_sources=None):
+        """Drain queued X events; return list of raw pointer event sourceids."""
+        return [sourceid for sourceid, _, _ in self._drain_raw_events_locked(ignore_sources)]
 
     def _latched_intervention(self, reason):
         self._intervened = True
         self._intervention_reason = reason
 
-    def _check_locked(self):
+    def _moved_beyond_jitter_locked(self, pos, ref=None):
+        rx, ry = self._pointer_ref if ref is None else ref
+        return abs(pos[0] - rx) > _JITTER_PX or abs(pos[1] - ry) > _JITTER_PX
+
+    def _evaluate_raw_events_locked(self, events, ignore_sources=None):
+        ignored = ignore_sources or ()
+        anchor = list(self._pointer_ref)
+        state = list(self._track_pos)
+        xtest = self._xtest_sourceid
+        for sourceid, evtype, pos in events:
+            if sourceid in ignored:
+                if evtype == _XI_RAW_MOTION and pos is not None:
+                    for i, value in enumerate(pos):
+                        if value is not None:
+                            anchor[i] = value
+                continue
+            if evtype in (_XI_RAW_BUTTON_PRESS, _XI_RAW_BUTTON_RELEASE):
+                return f"user mouse button intervention detected (raw button event from source {sourceid})"
+            if sourceid < 0 or (xtest is not None and sourceid == xtest):
+                return f"user input intervention detected from untrusted source {sourceid} (raw pointer event)"
+            if evtype == _XI_RAW_MOTION and pos is None:
+                return f"user pointer movement intervention detected (raw motion without coordinates from source {sourceid})"
+            if evtype != _XI_RAW_MOTION:
+                continue
+            for i, value in enumerate(pos):
+                if value is None:
+                    continue
+                mode = self._source_modes.get((sourceid, i))
+                if mode is None or not np.isfinite(value):
+                    return "user pointer intervention detected (unknown motion axis)"
+                if mode == 0:  # XIModeRelative; retain subpixel motion across drains
+                    state[i] += value
+                else:
+                    state[i] = self._pointer_ref[i] + value - anchor[i]
+            if self._moved_beyond_jitter_locked(state):
+                return "user pointer movement intervention detected (raw motion exceeded jitter budget)"
+        self._track_pos = tuple(state)
+        return None
+
+    def _check_locked(self, ignore_sources=None):
         if not self.clicking:
             return
         if self._intervened:
             raise RuntimeError(self._intervention_reason)
+        events = self._drain_raw_events_locked() if self._xi2 else []
+        x, y, mask = self._query_pointer_state_locked()
+        pos = (x, y)
         if self._xi2:
-            sources = self._drain_events_locked()
-            if sources:
-                self._latched_intervention("user input intervention detected (raw pointer event)")
-                raise RuntimeError(self._intervention_reason)
-        pos = self._query_pointer_locked()
-        if pos != self._pointer_ref:
+            reason = self._evaluate_raw_events_locked(events, ignore_sources)
+            if reason:
+                self._latched_intervention(reason)
+                raise RuntimeError(reason)
+        if self._moved_beyond_jitter_locked(pos):
             self._latched_intervention(
                 f"user pointer movement intervention detected ({self._pointer_ref} -> {pos})"
             )
+            raise RuntimeError(self._intervention_reason)
+        if mask & _BUTTON_MASK:
+            self._latched_intervention("user mouse button intervention detected (button held)")
             raise RuntimeError(self._intervention_reason)
 
     def check(self):
         with _X_LOCK:
             self._ensure_open_locked()
             self._check_locked()
+
+    def _check_after_input_locked(self):
+        # Ignore our injected events, not physical events. The computer tool
+        # restores the pointer, so the original displacement limit still applies.
+        xtest = self._xtest_sourceid
+        self._check_locked({xtest} if xtest is not None else None)
+
+    def check_after_input(self):
+        with _X_LOCK:
+            self._ensure_open_locked()
+            self._check_after_input_locked()
 
     # -- focus / stacking verification ------------------------------------
 
@@ -1016,7 +1191,7 @@ class Screen:
                     raise RuntimeError("keyboard already grabbed")
                 _ungrab_keyboard(self._dpy, 0)
                 self._check_key_route(focus, codes if i == 0 else [code], state)
-                if not np.array_equal(self._capture_locked(rect), expected):
+                if not target_matches(self._capture_locked(rect), expected):
                     raise RuntimeError("text guard changed")
                 self._check_locked()
                 if self._query_pointer_state_locked()[2] != state:
@@ -1089,7 +1264,7 @@ class Screen:
                 self._verify_topmost_locked(gx, gy, x, y)
 
                 current = self._capture_locked((rx, ry, rw, rh))
-                if current.shape != exp.shape or not np.array_equal(current, exp):
+                if not _frame_matches(current, exp, x - rx, y - ry):
                     raise RuntimeError("target pixels do not match expected image")
 
                 # Content/focus/stacking cannot change from other clients while
@@ -1139,6 +1314,7 @@ class Screen:
                 if pos == saved:
                     self._pointer_dirty = False
                     self._pointer_ref = saved
+                    self._track_pos = saved
                 else:
                     restore_error = RuntimeError(f"pointer restore failed (at {pos}, wanted {saved})")
             finally:
@@ -1161,14 +1337,19 @@ class Screen:
                         if pos == saved:
                             self._pointer_dirty = False
                         self._pointer_ref = saved
+                        self._track_pos = saved
                     except Exception:
                         pass
                 if moved or old_mask is not None or self._pointer_dirty:
                     # Discard the raw events generated by our own XTest input.
                     # A different sourceid (physical device) still counts.
                     try:
-                        if self._drain_events_locked(ignore_sources={self._xtest_sourceid}):
-                            self._latched_intervention("user input intervention detected during click")
+                        ignored = {self._xtest_sourceid} if self._xtest_sourceid is not None else None
+                        reason = self._evaluate_raw_events_locked(
+                            self._drain_raw_events_locked(), ignore_sources=ignored,
+                        )
+                        if reason:
+                            self._latched_intervention(reason)
                             restore_error = restore_error or RuntimeError(self._intervention_reason)
                     except Exception as exc:
                         restore_error = restore_error or RuntimeError(f"pointer monitor failed: {exc}")

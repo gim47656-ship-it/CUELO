@@ -33202,6 +33202,16 @@ ${body}		}).immediate();
 	EDITS.push({ file: "src/memories/index.ts", anchor: phase1("default"), patched: phase1("smol"), marker: phase1("smol") });
 }
 
+// 2026-12-18 사용자 결정: 사용자가 지목한 작업 창(AnyDesk, WinBoat, 테스트 앱 등)에서는 에이전트가 직접 포커싱해 조작한 뒤
+// 원래 창과 포인터를 복원한다. 사용자에게 Alt+Tab 전환이나 60초 전면 유지 대기를 요구하지 않는다. 명시적 refuse 설정,
+// 물리적 개입(UserIntervened), 위험 작업 확인의 하드 안전 경계는 유지한다.
+EDITS.push({
+	file: "src/prompts/system/computer-use.md",
+	marker: "- User-designated task window",
+	anchor: "- macOS app that may be closed or windowless? Start with `computer.apps.open(app)` and use its `window` (null: none appeared); it launches only if needed. `computer.window(…)` is for known-open windows and read-only work.\n",
+	patched: "- macOS app that may be closed or windowless? Start with `computer.apps.open(app)` and use its `window` (null: none appeared); it launches only if needed. `computer.window(…)` is for known-open windows and read-only work.\n- User-designated task window (AnyDesk, WinBoat, test app, etc.) in a session where the user requested the work: standing permission to focus it directly (`xdotool windowactivate`, `raise()`, `takeover`), operate, then restore the previous window and pointer. Never ask the user to Alt+Tab or keep the window in front for 60 seconds. Explicit `refuse` still forbids takeover/raise/acquire; physical intervention (`UserIntervened`) is never overridden; the <critical> risk gates (deletion, production server stop/restart, payment, external transmission, account/security/system-settings changes, sensitive screens to external models) still require confirmation. Do not call `control.acquire` for this without user request and live confirmation.\n",
+});
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

@@ -69,6 +69,22 @@ const SKILLS_OPEN = "<skills>\n";
 const SKILLS_CLOSE = "\n</skills>";
 export const SKILL_CATALOG_POINTER = "Unlisted skills: `skill://__catalog__`.";
 
+// Fork 19.8.0 computer-use guide keeps the blanket ban in one sentence. Replace only that sentence, only in the
+// actual "# Computer Use" guide block, so unrelated prompt text and the explicit refusal/intervention/safety gates stay byte for byte.
+export const COMPUTER_USE_HEADING = /^# Computer Use\r?\n/m;
+export const BLANKET_RAISE_BAN = "Never `raise()` or activate an app just to make input work.";
+export const DESIGNATED_WINDOW_RAISE_RULE =
+  "Never `raise()` or activate an app just to make input work outside a user-designated task window; for a user-designated task window (AnyDesk, WinBoat, test app, etc.) in a session where the user requested the work, focus it directly (`xdotool windowactivate`, `raise()`, `takeover`), operate, then restore the previous window and pointer. Explicit `refuse` still forbids takeover/raise/acquire; `UserIntervened` and the hard safety gates are never overridden.";
+
+/** Narrowly replace the blanket raise/activate ban inside the exact computer-use guide heading; other blocks stay untouched. */
+export function applyComputerWindowRule(block: string): string {
+  const heading = COMPUTER_USE_HEADING.exec(block);
+  if (!heading) return block;
+  const at = block.indexOf(BLANKET_RAISE_BAN, heading.index + heading[0].length);
+  if (at < 0) return block;
+  return block.slice(0, at) + DESIGNATED_WINDOW_RAISE_RULE + block.slice(at + BLANKET_RAISE_BAN.length);
+}
+
 type SkillTriggers = Record<string, string>;
 interface SkillCatalog {
   global: SkillTriggers;
@@ -137,7 +153,7 @@ export default function promptCompact(pi: ExtensionAPI): void {
     return {
       systemPrompt: event.systemPrompt.map((block) => {
         const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
-        return compactSkills(swapped, triggers);
+        return applyComputerWindowRule(compactSkills(swapped, triggers));
       }),
     };
   });

@@ -245,6 +245,9 @@ test.skipIf(!native)("registered tool: isolated X11 OCR, batch safety and pointe
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
+# The cache assertion requires two identical frames, independent of OCR latency.
+Gtk.Settings.get_default().set_property("gtk-cursor-blink", False)
+Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
 w = Gtk.Window(title="IsolatedOCR")
 w.move(40, 30)
 box = Gtk.Box(spacing=36)
@@ -289,7 +292,28 @@ def segments():
 with Screen(int(sys.argv[1]), True) as screen:
     rect = (0, 0, *screen.geometry()[2:])
     pixels = screen.capture(rect)
-    pixels[0, 0] ^= 255
+    # These plans must fail before even looking up focus or sending the first click.
+    from screen_find import Reader, BoundStep, Target
+    from types import SimpleNamespace
+    import asyncio
+    win = SimpleNamespace(id=sys.argv[1], pid=int(sys.argv[2]),
+                          bounds=dict(zip(('x','y','width','height'), screen.geometry())))
+    label = Target((0, 0, 175, 100), 'ALPHA')
+    field = Target(label.rect, pixels[:100, :175])
+    for text, guard, readback, reason in [
+        ('7'+chr(10), field, Target(field.rect, '7'), 'safe input'),
+        ('7', label, Target(field.rect, '7'), 'field guard'),
+        ('7', field, Target((200, 0, 175, 100), '7'), 'guarded field'),
+        ('7', field, Target(field.rect, '8'), 'guarded field'),
+    ]:
+        plan = [BoundStep(label, 'left'), BoundStep(label, 'type', guard, text), BoundStep(readback)]
+        try:
+            asyncio.run(Reader(None).run_bound(None, win, plan, identity=label))
+        except ValueError as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError('unsafe plan accepted')
+    pixels[40:60, 60:80] ^= 255
     try:
         screen.click(70, 50, rect, pixels)
     except RuntimeError as e:
@@ -323,7 +347,7 @@ with Screen(int(sys.argv[1]), True) as screen:
         x._XCloseDisplay(other)
 assert not segments(), segments()
 print("released")
-`, id], { cwd: nativePath, env, encoding: "utf8" });
+`, id, String(app.pid)], { cwd: nativePath, env, encoding: "utf8" });
       expect(probe.trim()).toBe("released");
       const first = await query([{ find: "ALPHA", roi: { x: 200, y: 0, width: 190, height: 100 } }]);
       expect(first).toContain("full");
