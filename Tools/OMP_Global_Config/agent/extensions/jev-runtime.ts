@@ -1,7 +1,7 @@
 
 import type { AsyncJobSnapshot, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { extractGuardBlock, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
-import { EXPENSIVE_MAKER_WARN_ABOVE, expensiveMakerOverflow, registerMakerRouting, workspaceOf, type Owner } from "./lib/maker-routing";
+import { CLAUDE_HIGH_MAKER_WARN_ABOVE, EXPENSIVE_MAKER_WARN_ABOVE, expensiveMakerOverflow, registerMakerRouting, workspaceOf, type Owner } from "./lib/maker-routing";
 import { createQuietDelivery } from "./lib/quiet-delivery";
 import { registerStartRejectFallback } from "./lib/start-reject-fallback";
 import { onSessionLifecycle } from "./lib/session-identity";
@@ -1735,7 +1735,9 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           const expensive = expensiveMakerOverflow(sessionRecords, sessionId);
           const expensiveNote = expensive === null
             ? ""
-            : ` 이 session의 고비용(Opus·Fable·Astra) Maker 발주가 ${expensive}회로 상한 ${EXPENSIVE_MAKER_WARN_ABOVE}회를 넘었다. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 일은 NORMAL_SONNET·LIGHT_SONNET 등 더 가벼운 후보로 낼 수 있는지 먼저 본다.`;
+            : ` 이 session의 고비용 Maker 발주가 상한을 넘었다: ${expensive.exceeded.map((side) => side === "astra"
+              ? `Astra ${expensive.astra}회(상한 ${EXPENSIVE_MAKER_WARN_ABOVE}회)`
+              : `Opus·Fable ${expensive.claude}회(상한 ${CLAUDE_HIGH_MAKER_WARN_ABOVE}회)`).join(", ")}. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 일은 NORMAL_SONNET·LIGHT_SONNET 등 더 가벼운 후보로 낼 수 있는지 먼저 본다.`;
           sendAdvisory(
             "spawn-identity",
             renderAdvisory(

@@ -173,18 +173,36 @@ const isRetired = (model: string) => /(?:^|\/)swe-2(?:[:/]|$)|^devin\//i.test(mo
 
 const MAKER_EFFORT = Symbol.for("cuelo.makerEffort");
 
-/** 한 세션의 Opus·Fable·Astra Maker 발주가 이 수를 넘으면 Main에게 사용자 보고를 권한다(2026-12-06, 막지 않는다). */
+/**
+ * 한 세션의 Maker 발주가 상한을 넘으면 Main에게 사용자 보고를 권한다(2026-12-06, 막지 않는다).
+ * 2026-12-18 사용자 결정(Phase 3): 한도가 빠듯한 Codex(Astra)와 정액 Claude(Opus·Fable)의 상한을 나눈다.
+ */
 export const EXPENSIVE_MAKER_WARN_ABOVE = 6;
-const isExpensiveMaker = (model: unknown) => typeof model === "string" && /claude-(?:opus|fable)-|gpt-6(?:\.\d+)?-astra/.test(model);
+export const CLAUDE_HIGH_MAKER_WARN_ABOVE = 12;
+const isAstraMaker = (model: unknown) => typeof model === "string" && /gpt-6(?:\.\d+)?-astra/.test(model);
+const isClaudeHighMaker = (model: unknown) => typeof model === "string" && /claude-(?:opus|fable)-/.test(model);
 
-/** 이 세션의 고비용(Opus·Fable·Astra) 발주 수가 상한을 넘었으면 그 수를, 아니면 null을 돌려준다. */
-export function expensiveMakerOverflow(records: readonly unknown[], sessionId: string): number | null {
-  let count = 0;
+export interface ExpensiveMakerOverflow {
+  astra: number;
+  claude: number;
+  /** 상한을 넘은 쪽. 어느 쪽도 넘지 않으면 이 객체 대신 null이다. */
+  exceeded: ("astra" | "claude")[];
+}
+
+/** 이 세션의 Astra 발주가 6회 또는 Opus·Fable 발주가 12회를 넘었으면 두 수와 넘은 쪽을, 아니면 null을 돌려준다. */
+export function expensiveMakerOverflow(records: readonly unknown[], sessionId: string): ExpensiveMakerOverflow | null {
+  let astra = 0;
+  let claude = 0;
   for (const record of records) {
     const r = record as { type?: unknown; sessionId?: unknown; chosenModel?: unknown };
-    if (r.type === "dispatch" && r.sessionId === sessionId && isExpensiveMaker(r.chosenModel)) count++;
+    if (r.type !== "dispatch" || r.sessionId !== sessionId) continue;
+    if (isAstraMaker(r.chosenModel)) astra++;
+    else if (isClaudeHighMaker(r.chosenModel)) claude++;
   }
-  return count > EXPENSIVE_MAKER_WARN_ABOVE ? count : null;
+  const exceeded: ExpensiveMakerOverflow["exceeded"] = [];
+  if (astra > EXPENSIVE_MAKER_WARN_ABOVE) exceeded.push("astra");
+  if (claude > CLAUDE_HIGH_MAKER_WARN_ABOVE) exceeded.push("claude");
+  return exceeded.length > 0 ? { astra, claude, exceeded } : null;
 }
 
 export function registerMakerRouting(deps: RoutingDeps) {

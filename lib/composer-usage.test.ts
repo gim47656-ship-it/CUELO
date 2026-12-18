@@ -91,7 +91,10 @@ describe("accountWindows", () => {
         limit("anthropic:7d", 0.2, { window: { durationMs: WEEK }, scope: { windowId: "7d", shared: true } }),
       ],
     };
-    expect(accountWindows(report)).toEqual({ fiveHour: { percent: 63 }, weekly: { percent: 80 } });
+    expect(accountWindows(report)).toEqual({
+      fiveHour: { percent: 63, limit: report.limits![1] },
+      weekly: { percent: 80, limit: report.limits![2] },
+    });
   });
 
   test("model-scoped meters never stand in for the account window", () => {
@@ -111,7 +114,7 @@ describe("accountWindows", () => {
         limit("c", 0.4, { scope: { windowId: "7d" } }),
       ],
     };
-    expect(accountWindows(report)).toEqual({ fiveHour: null, weekly: { percent: 60 } });
+    expect(accountWindows(report)).toEqual({ fiveHour: null, weekly: { percent: 60, limit: report.limits![2] } });
   });
 
   test("a stated duration outranks the window id, even an invalid one", () => {
@@ -131,7 +134,7 @@ describe("accountWindows", () => {
 
   test("over-limit clamps to 0% left; no report means no windows", () => {
     const report: UsageReport = { provider: "x", limits: [limit("a", 1.2, { window: { durationMs: 5 * HOUR } })] };
-    expect(accountWindows(report).fiveHour).toEqual({ percent: 0 });
+    expect(accountWindows(report).fiveHour).toEqual({ percent: 0, limit: report.limits![0] });
     expect(accountWindows(null)).toEqual({ fiveHour: null, weekly: null });
   });
 });

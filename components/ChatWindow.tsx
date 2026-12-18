@@ -1,4 +1,5 @@
 "use client";
+import { useNewSessionQuotaGuard } from "./chat-input/NewSessionQuotaGuard";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -500,6 +501,14 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   const inlineUtterances = useInlineUtterances(inlineContext);
 
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
+  const quota = useNewSessionQuotaGuard({
+    eligible: isEmptyNew && !transcriptReplacement && !transitioning && session === null && !activeSessionId,
+    codex: displayModelValue?.provider === "openai-codex",
+    reports: usageSnapshot?.state.data?.reports,
+    receivedAt: usageSnapshot?.receivedAt,
+    automaticModel: isAutoModelSelection,
+    select: handleMainPresetChange,
+  });
   // 입력창 위 사용량 줄의 tok/s: 답이 흐르는 동안은 받은 글로 어림한 실시간 값, 아니면 마지막으로 끝난 답의 실제 값.
   // 실시간 값의 답 구분 키는 끝난 assistant 답의 수다 — 답이 끝날 때만 늘고, 생성 중 끼어든 사용자 메시지로는 바뀌지 않는다.
   const finishedAnswers = useMemo(() => messages.filter((message) => message.role === "assistant").length, [messages]);
@@ -604,8 +613,14 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         modelList={modelList}
         modelError={modelError}
         modelScopeWarnings={modelScopeWarnings}
-        onModelChange={handleModelChange}
-        onMainPresetChange={session || isNew ? handleMainPresetChange : undefined}
+        onModelChange={(provider, model) => {
+          quota.manual();
+          return handleModelChange(provider, model);
+        }}
+        onMainPresetChange={session || isNew ? (preset) => {
+          quota.manual();
+          return handleMainPresetChange(preset);
+        } : undefined}
         mainPresetActiveAlias={mainPresetActiveAlias}
         modelRoles={modelRoles}
         onRoleModelChange={handleRoleModelChange}
@@ -641,7 +656,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined)}
         cwd={session?.cwd ?? newSessionCwd}
         sessionTitle={session?.name}
-        startPlace={isEmptyNew && !transcriptReplacement ? composerStartPlace : undefined}
+        startPlace={isEmptyNew && !transcriptReplacement ? <>{quota.banner}{composerStartPlace}</> : undefined}
         usageBand={session ? (
           <ComposerUsageBand
             contextUsage={contextUsage ?? sessionStats?.contextUsage}

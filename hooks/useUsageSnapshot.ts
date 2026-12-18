@@ -15,6 +15,7 @@ export type UsageState =
 
 export interface UsageSnapshotController {
   state: UsageState;
+  receivedAt?: number;
   loading: boolean;
   /** Forces a read now; the same poller answers, so no second polling loop exists. */
   refresh: () => Promise<ResourceLoadState<UsageSnapshot>>;
@@ -29,12 +30,14 @@ export interface UsageSnapshotController {
  */
 export function useUsageSnapshot(): UsageSnapshotController {
   const [state, setState] = useState<UsageState>({ status: "idle", data: null, error: null });
+  const [receivedAt, setReceivedAt] = useState<number>();
   const [loading, setLoading] = useState(true);
   const pollerRef = useRef<UsagePoller | null>(null);
 
   useEffect(() => {
     const poller = createUsagePoller({
       onResult(result) {
+        setReceivedAt(Date.now());
         setState(result);
         setLoading(false);
       },
@@ -66,5 +69,5 @@ export function useUsageSnapshot(): UsageSnapshotController {
     pollerRef.current?.setPaused(paused);
   }, []);
 
-  return { state, loading, refresh, setPaused };
+  return { state, receivedAt, loading, refresh, setPaused };
 }

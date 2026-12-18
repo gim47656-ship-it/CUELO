@@ -1,4 +1,4 @@
-import type { UsageLimit, UsageReport } from "@/lib/hanse-resource-client";
+import { limitExhausted, type UsageLimit, type UsageReport } from "@/lib/hanse-resource-client";
 
 /**
  * Pure rules behind the composer usage band: which session numbers exist and which provider account
@@ -85,6 +85,7 @@ export function sessionUsageReport(
 export interface WindowRemaining {
   /** Whole percent left, 0-100: 100 minus the rounded used percent the sidebar shows. */
   percent: number;
+  limit: UsageLimit;
 }
 
 export interface AccountWindows {
@@ -94,25 +95,31 @@ export interface AccountWindows {
 
 /** The window length from the report's own data: `durationMs` when stated, the window id only without it. */
 function windowMatches(limit: UsageLimit, durationMs: number, windowId: string): boolean {
+  if (limit.scope?.tier !== undefined || limit.scope?.modelId !== undefined) return false;
   const duration = limit.window?.durationMs;
   if (duration !== undefined) return duration === durationMs;
   const id = limit.scope?.windowId;
   return typeof id === "string" && id.toLowerCase() === windowId;
 }
 
+export function hasAccountFiveHour(report: UsageReport): boolean {
+  return report.limits?.some(limit => windowMatches(limit, FIVE_HOUR_MS, "5h")) ?? false;
+}
+
 function remainingOf(limits: readonly UsageLimit[], durationMs: number, windowId: string): WindowRemaining | null {
   const matches = limits.filter((limit) => {
     const used = limit.amount?.usedFraction;
     // Account-wide meters only: tier- or model-scoped ones (Opus weekly, Codex Spark) cap one family.
-    return typeof used === "number" && Number.isFinite(used)
-      && limit.scope?.tier === undefined && limit.scope?.modelId === undefined
+    return ((typeof used === "number" && Number.isFinite(used)) || limitExhausted(limit))
       && windowMatches(limit, durationMs, windowId);
   });
   const shared = matches.filter((limit) => limit.scope?.shared === true);
   const pick = matches.length === 1 ? matches[0] : shared.length === 1 ? shared[0] : null;
   if (!pick) return null;
-  const usedPercent = Math.round((pick.amount!.usedFraction as number) * 100);
-  return { percent: Math.min(100, Math.max(0, 100 - usedPercent)) };
+  const used = pick.amount?.usedFraction;
+  // A status-only exhausted meter has no remaining capacity.
+  const usedPercent = typeof used === "number" && Number.isFinite(used) ? Math.round(used * 100) : 100;
+  return { percent: Math.min(100, Math.max(0, 100 - usedPercent)), limit: pick };
 }
 
 /** 5-hour and weekly remaining of one account report; a window the report lacks is `null`. */

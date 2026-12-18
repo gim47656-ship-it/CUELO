@@ -95,7 +95,10 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
    * rolls the model back when the pin fails, so a failed preset keeps the previous
    * model, account affinity, and Auto selection instead of reporting success.
    */
-  const handleMainPresetChange = useCallback(async (preset: MainPresetSelection): Promise<boolean> => {
+  const handleMainPresetChange = useCallback(async (preset: MainPresetSelection, automatic = false): Promise<boolean> => {
+    if (automatic && (!isNew || sessionIdRef.current || ensuringNewSessionRef.current || newSessionModelOverrideRef.current)) {
+      return false;
+    }
     // 모델·계정·Auto를 **한 명령**으로 보낸다. 서버가 세 단계를 한 동작으로 수행하고, 어느
     // 단계든 실패하면 스냅샷으로 복원한 뒤 오류를 던지므로 여기서는 성공 여부만 본다 —
     // 성공으로 보고한 선택만 화면에 표시된다.

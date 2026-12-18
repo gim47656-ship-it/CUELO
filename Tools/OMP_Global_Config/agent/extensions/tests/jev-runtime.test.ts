@@ -589,15 +589,16 @@ describe("jev-runtime pre-dispatch", () => {
       assignmentId: `${sessionId}#old#${i}`, attemptId: `${sessionId}#old#${i}#a1`,
     });
     mkdirSync(join(harness.ledgerPath, ".."), { recursive: true });
-    const seeded = [...Array(6)].map((_, i) => row(fixtureSession, i < 4 ? opus : "anthropic/claude-fable-5-2", i))
-      .concat(row(fixtureSession, "anthropic/claude-sonnet-5-5", 6), row("session-other", opus, 7), row("session-other", opus, 8));
+    const seeded = [...Array(12)].map((_, i) => row(fixtureSession, i < 10 ? opus : "anthropic/claude-fable-5-2", i))
+      .concat(row(fixtureSession, "anthropic/claude-sonnet-5-5", 12), row("session-other", opus, 13), row("session-other", opus, 14));
     appendFileSync(harness.ledgerPath, `${seeded.join("\n")}\n`);
     // 다른 session의 교차검수 기록이 앞선 발주를 마지막 1MiB 밖으로 민다.
     appendFileSync(harness.ledgerPath, `${JSON.stringify({ type: "cross-review", sessionId: "session-other", padding: "x".repeat(1 << 20) })}\n`);
     const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
       .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
-    await spawnAndSettle(harness, "Seventh", "call-seventh", "agent-seventh", opus);
-    expect(spawnNotes().at(-1)).toContain("고비용(Opus·Fable·Astra) Maker 발주가 7회로 상한 6회를 넘었다");
+    await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", opus);
+    expect(spawnNotes().at(-1)).toContain("고비용 Maker 발주가 상한을 넘었다: Opus·Fable 13회(상한 12회)");
+    expect(spawnNotes().at(-1)).not.toContain("Astra");
     expect(spawnNotes().at(-1)).toContain("NORMAL_SONNET·LIGHT_SONNET");
   });
 

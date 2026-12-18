@@ -207,16 +207,17 @@ test.each([true, false])("SDK: task reaches ownership and model admission direct
 
 describe("expensive Maker dispatch warning", () => {
   const dispatch = (sessionId: string, chosenModel: string) => ({ type: "dispatch", sessionId, chosenModel });
-  test("counts only this session's Opus, Fable and Astra dispatches and warns above six", () => {
-    const six = [...Array(4)].map(() => dispatch("s", "anthropic/claude-opus-5-5")).concat(
-      dispatch("s", "anthropic/claude-fable-5-2"), dispatch("s", "anthropic/claude-fable-5-2"),
-      dispatch("s", "anthropic/claude-sonnet-5-5"), dispatch("other", "anthropic/claude-opus-5-5"),
-      { type: "verdict", sessionId: "s", chosenModel: "anthropic/claude-opus-5-5" });
-    expect(expensiveMakerOverflow(six, "s")).toBeNull();
-    expect(expensiveMakerOverflow([...six, dispatch("s", "anthropic/claude-opus-5-5")], "s")).toBe(7);
+  test("Astra warns above six while this session's Opus and Fable dispatches warn only above twelve", () => {
+    const opus = (count: number) => [...Array(count)].map(() => dispatch("s", "anthropic/claude-opus-5-5"));
+    const noise = [dispatch("s", "anthropic/claude-sonnet-5-5"), dispatch("other", "anthropic/claude-opus-5-5"),
+      { type: "verdict", sessionId: "s", chosenModel: "anthropic/claude-opus-5-5" }];
+    const twelve = [...opus(10), dispatch("s", "anthropic/claude-fable-5-2"), dispatch("s", "anthropic/claude-fable-5-2"), ...noise];
+    expect(expensiveMakerOverflow(twelve, "s")).toBeNull();
+    expect(expensiveMakerOverflow([...twelve, ...opus(1)], "s")).toEqual({ astra: 0, claude: 13, exceeded: ["claude"] });
     const astra = [...Array(7)].map(() => dispatch("s", "openai-codex/gpt-6.3-astra"));
-    expect(expensiveMakerOverflow(astra.slice(1), "s")).toBeNull();
-    expect(expensiveMakerOverflow(astra, "s")).toBe(7);
-    expect(expensiveMakerOverflow([...Array(7)].map(() => dispatch("s", "openai-codex/gpt-6.1-terra")), "s")).toBeNull();
+    expect(expensiveMakerOverflow([...astra.slice(1), ...twelve], "s")).toBeNull();
+    expect(expensiveMakerOverflow(astra, "s")).toEqual({ astra: 7, claude: 0, exceeded: ["astra"] });
+    expect(expensiveMakerOverflow([...astra, ...twelve, ...opus(1)], "s")).toEqual({ astra: 7, claude: 13, exceeded: ["astra", "claude"] });
+    expect(expensiveMakerOverflow([...Array(13)].map(() => dispatch("s", "openai-codex/gpt-6.1-terra")), "s")).toBeNull();
   });
 });

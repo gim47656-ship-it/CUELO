@@ -1,0 +1,27 @@
+.guard {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.guard span { flex: 1 1 290px; }
+.guard label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.guard button {
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-control);
+  padding: 4px 7px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.guard button:first-of-type, .guard button:hover { background: var(--warning-soft); }
+.guard button:last-child { margin-left: auto; font-size: 18px; line-height: 1.1; }

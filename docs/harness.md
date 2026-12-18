@@ -344,6 +344,8 @@ Maker 세션은 승인 경계·삭제 승인·인코딩·소유 경로·검증·
 
 웹 입력창의 Auto 선택·상한과 「현재 추론 강도」는 서로 다른 값입니다. 선택기는 자동 선택에 허용한 상한을 보여 주고, 별도 표시는 코어가 보고한 실효값을 보여 줍니다. 새 대화에서는 상한 적용을 마치기 전까지 첫 메시지와 내장 명령 실행을 기다리며, 연결 실패 뒤 다시 보내면 같은 세션에서 미완 적용을 재시도합니다.
 
+웹에서 빈 새 대화를 열 때 Codex 한도가 임박하면 입력창 위에 주간 한도가 남은 Claude 프리셋을 추천합니다. 자동 선택은 기본으로 꺼져 있습니다. 켜면 다음 새 대화부터 적용되며 안내에서 되돌리거나 끌 수 있습니다. 직접 고른 모델이나 프리셋은 덮어쓰지 않습니다.
+
 하위 작업 에이전트(Maker)에게는 첫 과제 메시지에 "Time matters here"로 시작하는 영어 안내 문장이 한 번 붙고, 이후 요청마다 새로 들어온 사용자 메시지나 도구 결과 끝에 `[elapsed Ns]` 형식의 경과 초가 붙습니다. 시각은 대화 기록에 있는 각 메시지의 도착 시각으로 다시 계산하므로 다시 불러오거나 압축한 뒤에도 이미 보낸 내용은 바이트 그대로 유지되며 별도의 새 기록을 남기지 않습니다. 새 메시지 없이 이어지는 재요청은 직전 메시지의 시각을 그대로 사용합니다. 이 안내는 메인 대화나 교차 검토 같은 단발 보조 호출에는 붙지 않습니다.
 
 사용자가 직접 Steer를 보내면 패치된 내장 코어는 도구 호출이 아직 나오지 않은 모델 요청을 교체하고, 같은 실행 안에서 새 지시로 다시 요청합니다. 제공자가 실시간 주입을 수락했더라도 응답 종료 신호를 기다리지 않습니다. 본문이 이미 표시됐다면 그 본문과 완료된 서명 추론은 보존하고, 작성 중인 추론은 세션 기록과 다음 요청에서 제외합니다. 아직 보인 본문이 없다면 기존 부분 응답을 버립니다. 도구 호출이 나온 요청, 내부 메시지와 Follow-up은 기존 전환 경계를 따릅니다. 세션 중단·목표 일시정지·추론 상한 변경은 하지 않습니다. 재계산에 따른 사용량이 발생할 수 있으며, 요청을 바로 전환해도 새 답변 생성 시간까지 보장하지는 않습니다. 공식 standalone `omp` 실행 파일에는 이 로컬 패치가 포함되지 않습니다.
@@ -555,7 +557,7 @@ Main과 Maker는 [`skim.ts`](../Tools/OMP_Global_Config/agent/extensions/skim.ts
 
 ## 문서 초안 작성 `draft`
 
-Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단 이상 다시 쓸 때 먼저 [`draft.ts`](../Tools/OMP_Global_Config/agent/extensions/draft.ts)의 `draft(instruction, output, paths?, overwrite?)`로 `modelRoles.draft`의 모델에 쓰게 합니다. 기본 초안은 Gemini 4 Neon Medium이 쓰고 대체 모델은 Sonnet `medium`입니다. README·CHANGELOG·문서·보고서·소개 글, 인계 문서와 작업 기록의 서술, Markdown·CSV·Excel·Word·PDF 보고서와 표, PPT 슬라이드 문구, HTML·화면 문구가 모두 대상입니다. 사실·수치·경로·커밋은 지시나 참고 파일로 넘겨 모델이 지어내지 않게 하고, 만들어진 파일은 직접 열어 사실을 검토한 뒤 AI 슬롭 점검(한국어 `humanizer`, 영어 `stop-slop`, 화면 문구 `kill-ai-slop` 스킬)을 거쳐 반영합니다. 코드·설정·규칙 파일, 몇 줄 이하의 정확한 수정, 대화 답변은 대상이 아니어서 계속 `edit`/`write`를 씁니다.
+Main과 Maker는 글씨가 들어가는 콘텐츠를 새로 쓰거나 한 문단 이상 다시 쓸 때 먼저 [`draft.ts`](../Tools/OMP_Global_Config/agent/extensions/draft.ts)의 `draft(instruction, output, paths?, overwrite?)`로 `modelRoles.draft`의 모델에 쓰게 합니다. 기본 초안은 Opus 5.5 `medium`이 쓰고 대체 모델은 Terra `medium`입니다. `deep: true`는 `slow` 역할인 Astra 6.3 `high`를 씁니다. README·CHANGELOG·문서·보고서·소개 글, 인계 문서와 작업 기록의 서술, Markdown·CSV·Excel·Word·PDF 보고서와 표, PPT 슬라이드 문구, HTML·화면 문구가 모두 대상입니다. 사실·수치·경로·커밋은 지시나 참고 파일로 넘겨 모델이 지어내지 않게 하고, 만들어진 파일은 직접 열어 사실을 검토한 뒤 AI 슬롭 점검(한국어 `humanizer`, 영어 `stop-slop`, 화면 문구 `kill-ai-slop` 스킬)을 거쳐 반영합니다. 코드·설정·규칙 파일, 몇 줄 이하의 정확한 수정, 대화 답변은 대상이 아니어서 계속 `edit`/`write`를 씁니다.
 
 `draft` 적용 범위는 호출 횟수가 아니라 새로 작성하거나 문단 단위로 다시 쓰는 각 블록을 기준으로 판단합니다. 소개문만 `draft`를 거치고 나머지 설명·표·슬라이드를 직접 작성해서는 안 되며, 내용을 나누어 편집하거나 HTML 한 줄로 처리하는 경우에도 적용됩니다. 정확한 사실·오탈자·슬롭 교정과 문구 변경이 없는 코드·레이아웃 수정은 직접 편집할 수 있습니다. 기존 초안과 적용할 문구를 대조하여 빠진 블록만 `draft`로 작성합니다. `slop_check`는 문체 검사이며 초안 작성 여부를 증명하지 않습니다.
 
@@ -583,13 +585,15 @@ OCR은 Haiku `low`가 먼저 읽고, 실패하면 Astra `low`가 한 번 받습�
 
 외부 `agy` ADE에서 `cuelo-bridge` MCP로 작업을 넘기면 CUELO가 구현하고 검증합니다. CUELO 내부의 `agy` CLI는 초안 작성, 조사, 문구 검토, 입력 제안에 필요한 글만 처리합니다. 빈 임시 폴더에서 실행하고 도구 사용을 거부하지만 내장 검색이 작동할 수 있으므로 민감한 글은 보내지 마세요.
 
+기본 설정은 `modelRoles.slopJudge: ""`입니다. Anthropic 작성자가 있으면 Astra가, 그 밖에는 Opus 5.5가 판정합니다. `agy/<모델>`을 직접 지정한 경우에만 agy를 먼저 시도합니다.
+
 `modelRoles.draft`, `modelRoles.skim`, `modelRoles.slopJudge`, `modelRoles.promptSuggestFallback`의 값이 `agy/<모델>` 형식일 때만 각 역할이 agy를 사용합니다. 모델은 `agy models`의 slug로 고정하거나 `:auto`(`agy/gemini-4-neon:auto`)로 두어 실행할 때마다 로컬 판별기가 고른 강도(low, medium, high, xhigh, 판별기를 쓸 수 없으면 medium)를 붙입니다. `config.yml` 최상위 `agyAccount`에 계정 주소를 적어야 하며 비어 있으면 agy를 실행하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일 안에 둘 다 있으면 최상위 키가 앞서고 프로젝트 설정은 전역 설정보다 앞섭니다.
 
 실행 파일 없음, 한도, 로그인 문제, 계정 불일치, 시간 초과, 빈 답 또는 형식에 맞지 않는 답으로 agy를 사용할 수 없으면 draft는 `modelRoles.draftFallback`으로, skim은 `anthropic/claude-sonnet-5-5`로, slop_check는 기존 필수 검토자 자리로 넘어갑니다. 넘긴 글은 Google 소비자 약관 아래로 전송됩니다. agy를 기다리는 상한은 draft 480초, skim 300초, slop_check 판정 300초입니다. Google 내장 공급자는 꺼 두며, 예외는 이 공식 `agy` CLI headless 역할과 CUELO 실시간 통역의 `gemini-4-live-translate`입니다.
 
 코드 교차 검토는 `crossReviewOpenAI`(Astra)와 `crossReviewAnthropic`(Opus 5.5)만 답합니다. OpenAI 자리를 agy가 먼저 답하던 `modelRoles.crossReviewOpenAIAgy` 설정은 없어졌습니다. 검토 서비스 장애로 답이 없으면 첫 재시도는 `crossReviewOpenAIFallback`(기본 Sol)과 `crossReviewAnthropicFallback`(기본 Fable 5.2)이 받습니다. 그 값이 같은 계열이면서 주 검토 모델과 다를 때만 쓰고, 그렇지 않으면 재시도 백업을 두지 않습니다. 한 자리의 호출이 모두 사용 한도로 실패하고 다른 자리가 모두 답했으면 그 자리는 결과의 `limitSkipped`에 남고 다른 계열의 답으로 판정합니다.
 
-`modelRoles.promptSuggest`는 Haiku 5.5에 추론을 끄도록 요청해 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
+`modelRoles.promptSuggest`는 Haiku 5.5에 추론을 끄도록 요청해 다음 입력 한 줄을 제안합니다. 최근 사용자 말 세 개와 마지막 답 끝부분만 보내고, 비밀로 보이는 내용이 있으면 보내지 않습니다. 첫 모델이 답하지 못하면 `modelRoles.promptSuggestFallback`(기본 Terra `low`)이 한 번 답합니다. 이어질 말이 뚜렷하지 않으면 제안하지 않습니다. 결과는 확장 상태 키 `cuelo:prompt-suggestion`으로 올라가고, CUELO 입력창은 비어 있을 때 이 글을 흐리게 보여 주며 Tab을 누르면 입력창에 넣습니다. 전송은 하지 않습니다. 사용자가 새 말을 보내면 제안을 지웁니다. `promptSuggest` 줄을 지우면 이 기능이 꺼집니다.
 
 ## AI 슬롭 게이트 `slop_check`
 
