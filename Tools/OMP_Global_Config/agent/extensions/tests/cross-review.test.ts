@@ -50,7 +50,7 @@ import {
   type GateOutcome,
 } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords, type CrossReviewLedgerRecord, type CrossReviewRecord } from "../lib/routing-ledger";
-import crossReview, { collectSessionRuns, executeCrossReview, RUN_DIRS_ENTRY, type CrossReviewParams } from "../cross-review";
+import crossReview, { collectSessionRuns, executeCrossReview, reviewerEffort, RUN_DIRS_ENTRY, type CrossReviewParams } from "../cross-review";
 
 const OPUS = "anthropic/claude-opus-5-5";
 const ASTRA = "openai-codex/gpt-6-astra";
@@ -4236,6 +4236,21 @@ describe("required reviewer through the real cross_review tool", () => {
   afterAll(() => {
     server.stop(true);
     rmSync(modelRoot, { recursive: true, force: true });
+  });
+
+  test("Opus review caps xhigh and max at high without raising lower efforts", () => {
+    const opus = registry.find("anthropic", "claude-opus-5-5");
+    if (!opus) throw new Error("Missing Opus fixture");
+    const efforts = [Effort.Low, Effort.Medium, Effort.High, Effort.Max];
+    const model = { ...opus, reasoning: true, thinking: { efforts } };
+    expect(reviewerEffort(model, Effort.XHigh)).toBe(Effort.High);
+    expect(reviewerEffort(model, Effort.Max)).toBe(Effort.High);
+    expect(reviewerEffort(model, Effort.Medium)).toBe(Effort.Medium);
+    const extended = { ...model, thinking: { efforts: [...efforts, Effort.XHigh] } };
+    expect(reviewerEffort(extended, Effort.XHigh)).toBe(Effort.High);
+    const openai = { ...extended, provider: "openai-codex", id: "gpt-6.3-astra" };
+    expect(reviewerEffort(openai, Effort.XHigh)).toBe(Effort.XHigh);
+    expect(reviewerEffort(openai, Effort.Max)).toBe(Effort.Max);
   });
 
   test.each(["format", "repeated format", "anthropic", "openai", "quota", "policy", "configured backup", "cross-family backup"] as const)("review recovery: %s", async scenario => {
