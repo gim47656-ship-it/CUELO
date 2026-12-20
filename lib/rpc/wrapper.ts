@@ -52,6 +52,7 @@ import type { RestoredRpcTools } from "./tools";
 import { DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay, settlesBefore } from "./job-manager";
 import { getListenerHandovers, notifyRunningChange } from "./registry";
 import { startRpcSession } from "./start";
+import { workCard, continueWork } from "./work-card";
 
 /**
  * 서버가 받은 사용자 스티어링을 한 줄씩 남긴다. 세션 기록(steering:true)과 대조해
@@ -528,6 +529,8 @@ export class AgentSessionWrapper {
       || type === "steer"
       || type === "follow_up"
       || type === "handoff"
+      || type === "get_work_card"
+      || type === "continue_work"
       || type === "get_commands"
       || type === "execute_slash_command"
       || type === "goal"
@@ -1205,6 +1208,28 @@ export class AgentSessionWrapper {
         }
       }
 
+      case "get_work_card":
+      case "continue_work": {
+        if (this.restrictTools !== undefined || this.forceEmptySystemPrompt || !this.isSafelyIdle()) throw new Error("Work handoff unavailable");
+        const manager = this.inner.sessionManager;
+        const leaf = manager.getLeafId();
+        const card = await workCard(manager);
+        if (!this.isSafelyIdle() || manager.getLeafId() !== leaf) throw new Error("Session changed during handoff");
+        if (type === "get_work_card") return { card, leaf };
+        if (!card || !leaf || command.leaf !== leaf) throw new Error("Refresh the work card before continuing");
+        assertUpdateTurnAdmission(this.sessionId);
+        this.handoffRunning = true;
+        notifyRunningChange();
+        try {
+          const { target, file } = await continueWork(manager, card);
+          cacheSessionPath(target, file);
+          invalidateSessionListCache();
+          return { newSessionId: target };
+        } finally {
+          this.handoffRunning = false;
+          notifyRunningChange();
+        }
+      }
       case "fork": {
         if (this.inner.isBashRunning) {
           throw new Error("Cannot fork while a shell command is running");

@@ -26,6 +26,7 @@ export const CLOSING_REJECTED_COMMAND_TYPES: Record<string, true> = {
   compact: true,
   follow_up: true,
   fork: true,
+  continue_work: true,
   handoff: true,
   prompt: true,
   steer: true,
@@ -34,6 +35,7 @@ export const CLOSING_REJECTED_COMMAND_TYPES: Record<string, true> = {
 export const UPDATE_TURN_COMMAND_TYPES: Record<string, true> = {
   bash: true,
   compact: true,
+  continue_work: true,
   execute_slash_command: true,
   follow_up: true,
   goal: true,

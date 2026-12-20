@@ -16,6 +16,8 @@ import { isPathWithinRoots } from "../path-security";
 import { isProjectTrustRevokedFor } from "../project-trust-lifecycle";
 import { resolveSessionSystemPrompts } from "../session-system-prompt";
 import { registerA2uiAgentPrompt, withA2uiAgentPrompt } from "../a2ui/agent-prompt";
+import { workContext } from "./work-card";
+import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
 import { getOmpRuntime, getSettingsForCwd, recoverMissingModelRefs } from "../omp-runtime";
 import { withOpusBuildBudget } from "./opus-budget";
@@ -131,7 +133,8 @@ export async function startRpcSession(
       }
       const runtime = await getOmpRuntime();
       const toolNames = sessionFile ? resumedPreset(sessionManager) : initialTools;
-      const settings = await getSettingsForCwd(sessionCwd);
+      const scoped = await getSettingsForCwd(sessionCwd);
+      const settings = scoped === runtime.settings ? await scoped.cloneForCwd(sessionCwd) : scoped;
 
       // Determine which tools to pass based on requested toolNames.
       let toolsOption: string[] | undefined;
@@ -227,7 +230,7 @@ export async function startRpcSession(
         // drops explicit custom tools when the tool list is restricted (tools off), and
         // subagents and revived children never inherit them.
         customTools: [createSessionRecallTool()],
-        ...(toolsOption === undefined ? { topLevelExtensions: [registerA2uiAgentPrompt] } : {}),
+        ...(toolsOption === undefined ? { topLevelExtensions: [registerA2uiAgentPrompt, workContext(sessionManager)] } : {}),
         ...(untrusted ?? {}),
         ...(!untrusted && labPaths.length > 0 ? { additionalExtensionPaths: labPaths } : {}),
         // Keep the SDK's templates and place the card instructions after APPEND_SYSTEM.md.
@@ -257,6 +260,7 @@ export async function startRpcSession(
       restoreThinkingCeiling(session);
       const stopResumeToolReplay = await restoreRpcSessionTools(inner, initialTools, restrictTools);
       inner.agent.streamFn = withOpusBuildBudget(inner.agent.streamFn);
+      if (restrictTools === undefined) deferTerminalCompaction(inner);
 
       // If specific tool names were requested (non-empty), set the active tools to the
       // requested builtin coding tools PLUS all extension/package tools, so installed

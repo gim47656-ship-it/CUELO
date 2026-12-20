@@ -1002,6 +1002,7 @@ export function AppShell({
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
+              onNewTask={cwd => handleNewSession(`new-${Date.now()}`, cwd)}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onBranchDataChange={handleBranchDataChange}

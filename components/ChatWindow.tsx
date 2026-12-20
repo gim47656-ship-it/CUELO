@@ -76,6 +76,7 @@ import {
   type CueTag,
 } from "@/lib/completion-audio";
 import { ExtensionCustomPanel, ExtensionDialog, InboxQuestion } from "./chat-window/ExtensionDialog";
+import { WorkHandoff } from "./chat-window/WorkHandoff";
 import { ExtensionWidgets, GoalBar, NoticeShelf } from "./chat-window/DockBands";
 import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
 import { useCueAnchors, useCueTriggers } from "./chat-window/useCharacterCues";
@@ -97,6 +98,7 @@ interface Props {
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   onSessionCreated?: (session: SessionInfo) => void;
   onSessionForked?: (newSessionId: string) => void;
+  onNewTask?: (cwd: string) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
@@ -192,7 +194,7 @@ function writeDismissedInterruption(sessionId: string, entryId: string): void {
 }
 
 
-export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewTask, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
   const { t } = useI18n();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
@@ -658,6 +660,11 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         sessionTitle={session?.name}
         startPlace={isEmptyNew && !transcriptReplacement ? <>{quota.banner}{composerStartPlace}</> : undefined}
         usageBand={session ? (
+          <>
+          {onNewTask && onSessionForked && !transitioning && !sessionBusy && !isCompacting && (
+            <WorkHandoff key={session.id} sessionId={session.id} usage={contextUsage ?? sessionStats?.contextUsage}
+              onContinue={onSessionForked} onNewTask={() => onNewTask(session.projectRoot ?? session.cwd)} />
+          )}
           <ComposerUsageBand
             contextUsage={contextUsage ?? sessionStats?.contextUsage}
             sessionTokens={sessionStats?.tokens}
@@ -667,6 +674,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             provider={displayModelValue?.provider}
             credentialId={answerCredential}
           />
+          </>
         ) : null}
         promptSuggestion={promptSuggestion}
       />
