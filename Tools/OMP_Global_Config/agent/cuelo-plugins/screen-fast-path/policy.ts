@@ -92,6 +92,8 @@ export interface FindFailure {
   window?: string;
   find?: string;
   png?: string;
+  template?: string;
+  localOnly?: boolean;
 }
 
 const norm = (text: string) => text.replace(/\s+/g, "").toLowerCase();
@@ -101,6 +103,7 @@ export function allowingFailure(failures: readonly FindFailure[], question: Imag
   const asked = norm(question.question);
   const target = norm(question.target);
   return failures.find((failure) => {
+    if (failure.localOnly) return false;
     if (failure.environment) return true;
     // 경로는 Linux에서 대소문자, 공백, 역슬래시까지 다른 파일이므로 그대로 비교한다.
     if (failure.png && failure.png === question.target) return true;
@@ -132,6 +135,6 @@ export const SYSTEM_BLOCK = `# Screen work fast path
 Bundle act-wait-check in one call:
 1. Local Linux app: \`computer\` AX (AT-SPI) in eval.
 2. WinBoat Windows app: skill winboat-desktop for direct edit controls or vm-desktop.sh steps (UIA).
-3. Pixel-only window: one lab_screen_find steps batch. For remote context menus or a viewer holding the keyboard, in Python eval import screen_find from the screen-fast-path plugin directory; await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=viewer_label). Use Target((x,y,w,h), exact_text_or_local_BGR_patch), BoundStep(target, 'right'|'left'|'type'|'verify', guard, text). Guard typing with the selected field and verify its value next. End with positive verification. Stop on ambiguity or intervention.
+3. Pixel-only window: one lab_screen_find steps batch. Use local findTemplate/clickTemplate/verifyTemplate for icons, waitChange for transitions. Never send remote pixels. For remote menus or keyboard capture, import screen_find from the plugin directory in Python eval; await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=viewer_label). Use Target((x,y,w,h), exact_text_or_local_BGR_patch), BoundStep(target, 'right'|'left'|'type'|'verify', guard, text). Guard the selected field and verify its value next. End with verification. Stop on ambiguity or intervention.
 4. Remote shell: open console, paste one line; not icon clicks.
 Never ask vision for click coordinates: \`read <image>?q=\` coordinates stay blocked until \`lab_screen_find\` fails on that target. \`?ocr=\` and non-coordinate questions remain allowed.`;

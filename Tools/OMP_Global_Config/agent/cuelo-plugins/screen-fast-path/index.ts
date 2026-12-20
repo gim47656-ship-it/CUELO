@@ -61,10 +61,13 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     }).strict();
     const action = {
       find: text.optional(), click: text.optional(),
+      findTemplate: text.optional(), clickTemplate: text.optional(),
+      threshold: z.number().min(0.5).max(0.99).optional(),
       nth: z.number().int().positive().optional(), roi: roi.optional(),
     };
     const step = z.object({
       ...action, verify: text.optional(), waitMs: z.number().int().min(1).max(30_000).optional(),
+      verifyTemplate: text.optional(), waitChange: z.boolean().optional(),
       timeoutMs: z.number().int().min(1).max(30_000).optional(),
       type: z.string().regex(/^[a-z0-9 ]{1,64}$/).optional(),
     }).strict();
@@ -112,38 +115,48 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
 
     pi.registerTool({
       name: "lab_screen_find",
-      label: "Screen find (local OCR)",
+      label: "Screen find (local OCR / icons)",
       loadMode: "discoverable",
       description:
-        "Resident Linux X11 Korean/English OCR. Prefer ONE steps batch for the whole approved workflow. window: largest visible title regex (default screen); png: static read only. find/click: substring ignoring case and spaces; x y score text. roi {x,y,width,height} window pixels, full fallback. Steps: find, verify (optional timeoutMs), click or waitMs. Add type (1-64 lowercase ASCII letters/digits/spaces) to verify with explicit window + step roi: exact guard in roi, send to already focused field, no submit; follow with verify. Never type secrets. Click activates target; nth (1-based) required for duplicates. Mouse intervention stops batch. First use prepares OCR.",
+        "Linux X11 local OCR (KO/EN) and icons. window: largest visible title regex (default screen); png: read only. find/click: substring ignoring case/spaces. findTemplate/clickTemplate: local image path (threshold .5-.99, default .90). Returns x y score text. roi {x,y,width,height}: window pixels, full fallback; clicks always full, activate window, require nth (1-based) for duplicates. Batch approved steps: one action each, also waitMs, waitChange:true (roi or full, 5s), verify, verifyTemplate; timeoutMs for change/verification. Add type (1-64 lowercase ASCII letters/digits/spaces) to verify with window + step roi: exact guard, focused field, no submit; verify next. Never type secrets. Mouse intervention stops batch.",
       parameters,
       async execute(_callId, rawParams, signal, _onUpdate, ctx) {
         const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
         const parsed = parameters.safeParse(rawParams);
         if (!parsed.success) return reply(`lab_screen_find: ${parsed.error.message}`);
         const params = parsed.data;
-        if (params.steps && (params.find || params.click || params.nth || params.png)) {
+        const template = params.findTemplate ?? params.clickTemplate;
+        if (params.steps && (params.find || params.click || params.nth || params.png || template || params.threshold)) {
           return reply("lab_screen_find: steps accepts only window and roi at the top level");
         }
+        if ((params.threshold && !template) || (template && (params.find || params.click ||
+            (params.findTemplate && params.clickTemplate) || (params.nth && !params.clickTemplate)))) {
+          return reply("lab_screen_find: one template action; threshold requires template; nth requires click");
+        }
         for (const item of params.steps ?? []) {
-          if ((item.timeoutMs && !item.verify) || (item.type && (!item.verify || !params.window || !item.roi))) {
-            return reply("lab_screen_find: timeoutMs needs verify; type needs window, verify and step roi");
+          if ((item.timeoutMs && !item.verify && !item.verifyTemplate && !item.waitChange) ||
+              (item.type && (!item.verify || !params.window || !item.roi))) {
+            return reply("lab_screen_find: timeoutMs needs verification or waitChange; type needs window, verify and step roi");
           }
-          if ([item.find, item.verify, item.click, item.waitMs].filter(Boolean).length !== 1 ||
-              (item.nth && !item.click) || (item.waitMs && item.roi)) {
-            return reply("lab_screen_find: one action per step; nth requires click");
+          const templates = [item.findTemplate, item.verifyTemplate, item.clickTemplate];
+          if ([item.find, item.verify, item.click, item.waitMs, item.waitChange, ...templates].filter(Boolean).length !== 1 ||
+              item.waitChange === false || (item.nth && !item.click && !item.clickTemplate) ||
+              (item.waitMs && item.roi) || (item.threshold && !templates.some(Boolean))) {
+            return reply("lab_screen_find: one action per step; nth requires click; threshold requires template");
           }
         }
+        const localOnly = template || params.steps?.some(s => s.findTemplate || s.clickTemplate || s.verifyTemplate || s.waitChange);
         const target: FindFailure = {
           ...(params.window ? { window: params.window } : {}),
           ...(params.click ?? params.find ? { find: params.click ?? params.find } : {}),
           ...(params.png ? { png: params.png } : {}),
+          ...(localOnly ? { localOnly: true } : {}),
         };
         if (platform !== "linux") {
           recordFailure(ctx, { ...target, environment: true });
           return reply(`lab_screen_find: 이 PC(${platform})는 지원하지 않는다. 화면 캡처, XTEST 클릭, OCR 실행 환경 준비가 모두 Linux 기준이다.`);
         }
-        if (params.png && params.click) return reply("lab_screen_find: png 좌표는 이미지 픽셀이라 click과 함께 쓸 수 없다. 화면에서 누르려면 window를 준다.");
+        if (params.png && (params.click || params.clickTemplate)) return reply("lab_screen_find: png 좌표는 이미지 픽셀이라 click과 함께 쓸 수 없다. 화면에서 누르려면 window를 준다.");
         if (params.png && params.roi) return reply("lab_screen_find: roi requires live capture");
         if (signal?.aborted || closed) return reply("lab_screen_find: cancelled");
         if (!params.png) {
@@ -185,18 +198,20 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
           }
           const failed = run.failedStep === undefined ? undefined : params.steps?.[run.failedStep];
           if (failed) target.find = failed.click ?? failed.find ?? failed.verify;
+          const icon = failed?.clickTemplate ?? failed?.findTemplate ?? failed?.verifyTemplate ?? template;
+          if (icon) target.template = icon;
           recordFailure(ctx, target);
           const why = run.code === 3 ? "결과 없음" : "실패";
           const narrowed = Boolean(target.window || target.find || target.png);
           return reply([
             `lab_screen_find: ${why} (${seconds}s). ${run.stderr.trim().slice(-400)}`,
             ...shown,
-            narrowed
+            localOnly ? "원격 화면은 전송하지 않는다. 로컬 이미지와 검색 영역을 확인한다." : narrowed
               ? "이 대상의 좌표는 이제 `read <이미지>?q=` 질문으로도 물을 수 있다."
               : "대상을 좁히지 않은 실패라 좌표 질문은 열리지 않는다. window나 find로 대상을 정해 다시 찾는다.",
           ].join("\n") + more + prepared);
         }
-        const privacy = params.steps || params.find || params.click ? "" : "\n(화면의 모든 글자가 담길 수 있다. 다음에는 find나 click으로 좁힌다.)";
+        const privacy = params.steps || params.find || params.click || template ? "" : "\n(화면의 모든 글자가 담길 수 있다. 다음에는 find나 click으로 좁힌다.)";
         const boxes = lines.filter((line) => /^-?\d+ -?\d+ /.test(line)).length;
         return reply(`lab_screen_find: ${boxes}개 (${seconds}s, x y score text)\n${shown.join("\n")}${more}${privacy}${prepared}`);
       },

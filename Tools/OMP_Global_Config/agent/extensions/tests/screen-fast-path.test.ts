@@ -160,6 +160,13 @@ describe("screen-fast-path read guard", () => {
       { steps: [{ click: "GO", nth: 0 }] },
       { steps: [{ verify: "OK" }], click: "GO" },
       { steps: Array(17).fill({ click: "GO" }) },
+      { png: "a.png", clickTemplate: "x" }, { findTemplate: "x", click: "y" },
+      { threshold: .9, find: "x" }, { clickTemplate: "x", threshold: .49 },
+      { steps: [{ verifyTemplate: "x", threshold: 1 }] }, { steps: [{ waitChange: false }] },
+      { steps: [{ waitChange: true, waitMs: 1 }] }, { steps: [{ waitChange: true, timeoutMs: 30001 }] },
+      { steps: [{ waitChange: true, nth: 2 }] }, { steps: [{ findTemplate: "x", timeoutMs: 100 }] },
+      { steps: [{ verify: "x", threshold: .9 }] }, { steps: [{ verifyTemplate: "x", clickTemplate: "y" }] },
+      { steps: [{ waitChange: true }], findTemplate: "x" },
     ]) await h.find(params);
     expect(h.calls).toHaveLength(0);
     const params = { window: "demo", steps: [{ click: "GO" }, { waitMs: 5 }, { verify: "OK" }] };
@@ -231,6 +238,73 @@ const modelsDir = join(homedir(), ".omp/ocr-models");
 const native = process.platform === "linux" && Bun.which("Xvfb") && Bun.which("xdotool")
   && existsSync(python) && MODEL_FILES.every(({ name }) => existsSync(join(modelsDir, name)));
 
+test.skipIf(process.platform !== "linux" || !existsSync(python))("unchanged verify misses, codec noise and local templates", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screen-icons-"));
+  scratch.push(dir);
+  const env = { ...process.env, DISPLAY: "", PYTHONPATH: join(import.meta.dir, "../../cuelo-plugins/screen-fast-path") };
+  execFileSync(python, ["-B", "-c", `
+import cv2, numpy as np
+import screen_x11
+from screen_find import Reader, execute
+from unittest.mock import patch
+from contextlib import nullcontext
+
+icon = np.zeros((32, 32, 3), np.uint8)
+cv2.circle(icon, (16, 16), 10, (220, 220, 220), -1)
+frame = np.zeros((80, 160, 3), np.uint8)
+frame[10:42, 4:36] = frame[10:42, 90:122] = icon
+for name, image in [('icon', icon), ('frame', frame), ('flat', icon*0), ('tiny', icon[:7]), ('big', np.tile(icon, (4, 1, 1)))]:
+    assert cv2.imwrite(name+'.png', image)
+assert execute(Reader(None), {'png':'frame.png', 'clickTemplate':'icon.png'})['code'] == 2
+
+class Frames:
+    def __init__(self, images):
+        self.images = iter(images)
+    def geometry(self):
+        return (0, 0, 160, 80)
+    def check(self):
+        pass
+    def capture(self, rect):
+        x, y, w, h = rect
+        return next(self.images)[y:y+h, x:x+w].copy()
+
+def poll(step, images, reader):
+    with patch.object(screen_x11, 'Screen', return_value=nullcontext(Frames(images))):
+        result = execute(reader, {'steps':[step]})
+        assert result['code'] == 0, result
+        return result['stdout']
+
+blank = frame*0
+roi = dict(x=0, y=0, width=50, height=50)
+r = Reader(None)
+def recognize(pixels):
+    return [(20, 20, 1., 'ready')] if pixels.any() else []
+with patch.object(r, 'read', side_effect=recognize) as full, patch.object(r, 'read_region', side_effect=lambda p,x,y: recognize(p)) as part:
+    assert 'ready' in poll(dict(verify='ready', timeoutMs=1500, roi=roi), [blank]*6+[frame], r)
+    assert (full.call_count, part.call_count) == (1, 2)
+    assert 'roi-cache' in poll(dict(verify='ready', roi=roi), [frame], r)
+    assert 'ready' in poll(dict(verify='ready', timeoutMs=1500), [blank]*3+[frame], r)
+    assert full.call_count == 2
+with patch.object(cv2, 'matchTemplate', wraps=cv2.matchTemplate) as match:
+    assert '20 26' in poll(dict(verifyTemplate='icon.png', timeoutMs=1500), [blank]*3+[frame], r)
+    assert match.call_count == 2
+frames = iter([blank, blank+2, frame])
+assert 'changed' in poll(dict(waitChange=True, roi=roi), frames, r)
+assert next(frames, None) is None, 'codec noise passed as a change'
+`], { cwd: dir, env, timeout: 5000 });
+  const h = harness({ live: true, env, prepare: async () => ({ python, modelsDir, steps: [] }) });
+  const png = join(dir, "frame.png");
+  const find = (name: string) => h.find({ png, findTemplate: join(dir, `${name}.png`), threshold: .88 });
+  try {
+    expect((await find("icon")).split("\n").slice(1)).toEqual(["20 26 1.00 template", "106 26 1.00 template"]);
+    writeFileSync(join(dir, "bad.png"), "not an image");
+    for (const name of ["bad", "missing", "flat", "tiny", "big"]) expect(await find(name)).toContain("실패");
+    expect(h.read(`${png}?q=coordinates`)?.block).toBe(true);
+  } finally {
+    h.shutdown();
+  }
+});
+
 test.skipIf(!native)("registered tool: isolated X11 OCR, batch safety and pointer restoration", async () => {
   const dir = mkdtempSync(join(tmpdir(), "screen-live-"));
   scratch.push(dir);
@@ -270,6 +344,13 @@ for i, text in enumerate(["ALPHA", "BRAVO", "RESET", "RESET"]):
     box.add(b)
 w.show_all()
 entry.grab_focus()
+def change():
+    import os
+    if not os.path.exists("change"):
+        return True
+    entry.set_progress_fraction(0.8)
+    return False
+GLib.timeout_add(30, change)
 GLib.timeout_add(150, lambda: print("ready"))
 Gtk.main()
 `], { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"] });
@@ -403,6 +484,32 @@ x._XCloseDisplay(d)
       console.log({ first, warm, batch });
       expect(await h.find({ click: "BRAVO" })).toContain("clicked ");
       await delivered("0131");
+      const icon = join(dir, "reset.png");
+      execFileSync(python, ["-B", "-c", `
+from screen_x11 import Screen
+import cv2, sys
+with Screen(int(sys.argv[1]), False) as screen:
+    assert cv2.imwrite(sys.argv[2], screen.capture((448, 25, 120, 50)))
+`, id, icon], { cwd: nativePath, env });
+      const roi = { x: 422, y: 0, width: 175, height: 100 };
+      expect(await query([{ clickTemplate: icon, roi }])).toContain("ambiguous");
+      expect(await query([{ clickTemplate: icon, nth: 3 }])).toContain("nth outside matches");
+      expect(await query([{ waitChange: true, roi, timeoutMs: 100 }, { clickTemplate: icon, nth: 1 }])).toContain("change timeout");
+      expect(hits()).toBe("0131");
+      const changing = query([{ waitChange: true, roi: { x: 0, y: 100, width: 160, height: 34 } },
+        { verifyTemplate: icon, timeoutMs: 1000 }, { clickTemplate: icon, roi, nth: 2 }]);
+      await Bun.sleep(200);
+      writeFileSync(join(dir, "change"), "");
+      const changed = await changing;
+      expect(changed).toMatch(/step 1: changed \d+ms/);
+      expect(changed).toContain("clicked ");
+      await delivered("01313");
+      expect(pointer()).toEqual(before);
+      const stop = query([{ waitChange: true, timeoutMs: 1500 }, { clickTemplate: icon, nth: 1 }]);
+      await Bun.sleep(200);
+      run("mousemove", "42", "510");
+      expect(await stop).toContain("intervention");
+      expect(hits()).toBe("01313");
     } finally {
       h.shutdown();
       app.kill();

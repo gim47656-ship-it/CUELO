@@ -77,6 +77,66 @@ class Target:
             raise ValueError('expected distinctive BGR patch matching region')
 
 
+def load_image(path):
+    import cv2
+    try:
+        if Path(path).is_file():
+            image = cv2.imread(path, cv2.IMREAD_COLOR)
+            if image is not None:
+                return image
+    except (OSError, cv2.error):
+        pass
+    raise ValueError('expected a readable local image file')
+
+
+def template_hits(frame, template, threshold, x=0, y=0):
+    import cv2
+    import numpy as np
+    h, w = template.shape[:2]
+    if h > frame.shape[0] or w > frame.shape[1]:
+        raise ValueError('template larger than search region')
+    scores = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+    # Keep local maxima, then suppress nearby peaks in descending score order.
+    ys, xs = np.nonzero((scores >= threshold) & (scores == cv2.dilate(scores, None)))
+    hits = []
+    for i in np.argsort(-scores[ys, xs], kind='stable'):
+        row, col = int(ys[i]), int(xs[i])
+        score = float(scores[row, col])
+        if score < threshold:
+            continue
+        hits.append((y+row+h//2, x+col+w//2, score, 'template'))
+        scores[max(0, row-h//2):row+h//2+1, max(0, col-w//2):col+w//2+1] = -1
+    return sorted(hits)
+
+
+def wait_change(screen, xid, pattern, roi, deadline):
+    from screen_x11 import target_matches
+    geometry = screen.geometry()
+    rect = region(roi, *geometry[2:]) if roi else (0, 0, *geometry[2:])
+    if min(rect[2:]) <= 0:
+        raise ValueError('invalid change region')
+
+    def check_target():
+        screen.check()
+        if screen.geometry() != geometry or (xid and (
+                command('getwindowfocus') != str(xid) or window(pattern) != xid)):
+            raise Stop('focus or target changed')
+
+    check_target()
+    baseline = screen.capture(rect)
+    while time.monotonic() < deadline:
+        time.sleep(min(.025, max(0, deadline-time.monotonic())))
+        check_target()
+        if time.monotonic() >= deadline:
+            break
+        current = screen.capture(rect)
+        if not target_matches(current, baseline):
+            check_target()
+            if time.monotonic() < deadline:
+                return
+    raise Stop('change timeout')
+
+
 @dataclass(frozen=True)
 class BoundStep:
     target: Target
@@ -89,7 +149,7 @@ class Reader:
     def __init__(self, models):
         self.models = models
         self.engine = None
-        self.last = None
+        self.last = {}
 
     def read(self, pixels, x=0, y=0):
         if self.engine is None:
@@ -197,40 +257,66 @@ class Reader:
                 timings.append(round((time.monotonic()-start)*1000))
         return timings
 
-    def locate(self, screen, xid, step, roi):
+    def locate(self, screen, xid, step, roi, template=None, cache=None):
         _, _, width, height = screen.geometry()
         full = (0, 0, width, height)
         want = normal(step.get('click') or step.get('find') or step.get('verify') or '')
 
-        def matches(boxes):
-            return [box for box in boxes if want in normal(box[3])]
-
-        # A partial match can never establish uniqueness for input.
-        if roi and 'click' not in step:
-            x, y, w, h = region(roi, width, height)
-            if w > 0 and h > 0:
-                pixels = screen.capture((x, y, w, h))
-                hits = matches(self.read_region(pixels, x, y))
-                if hits:
-                    return hits, 'roi', pixels
-        pixels = screen.capture(full)
-        key = (xid, full, hashlib.sha256(pixels).digest())
-        if self.last and key == self.last[0] and matches(self.last[1]):
-            boxes, source = self.last[1], 'cache'
-        else:
-            boxes, source = self.read(pixels), 'full'
-            self.last = key, boxes
-        return matches(boxes), source, pixels
+        # Keep separate slots: a failed ROI falls back to full on every poll.
+        # Template results live for only this step, bound to its image and threshold.
+        if template is None:
+            cache = self.last
+        elif cache is None:
+            cache = {}
+        regions = [('full', full)]
+        if roi and 'click' not in step and 'clickTemplate' not in step:
+            rect = region(roi, width, height)
+            if min(rect[2:]) > 0 or template is not None:
+                regions.insert(0, ('roi', rect))
+        for source, rect in regions:
+            x, y, w, h = rect
+            if template is not None and (template.shape[0] > h or template.shape[1] > w):
+                raise ValueError('template larger than search region')
+            pixels = screen.capture(rect)
+            key = (xid, rect, hashlib.sha256(pixels).digest())
+            if source in cache and cache[source][0] == key:
+                boxes = cache[source][1]
+                label = 'roi-cache' if source == 'roi' else 'cache'
+            else:
+                if template is not None:
+                    boxes = template_hits(pixels, template, step.get('threshold', .90), x, y)
+                elif source == 'roi':
+                    boxes = self.read_region(pixels, x, y)
+                else:
+                    boxes = self.read(pixels)
+                cache[source] = key, boxes
+                label = source
+            hits = boxes if not want else [box for box in boxes if want in normal(box[3])]
+            if hits or source == 'full':
+                return hits, label, pixels
 
     def run(self, request, lines, progress):
         steps = request.get('steps') or [request]
-        clicking = 'steps' in request or 'click' in request
+        clicking = 'steps' in request or 'click' in request or 'clickTemplate' in request
         png = request.get('png')
         pattern = request.get('window')
+        if png and (clicking or not Path(png).is_file()):
+            raise ValueError('expected a readable static image; input is disabled')
+        templates = {}
+        for i, step in enumerate(steps):
+            path = step.get('findTemplate') or step.get('verifyTemplate') or step.get('clickTemplate')
+            if path:
+                progress['failedStep'] = i
+                image = load_image(path)
+                h, w = image.shape[:2]
+                Target((0, 0, w, h), image).validate(w, h)
+                templates[i] = image
+        progress.clear()
         if png:
-            if clicking or 'steps' in request or not Path(png).is_file():
-                raise ValueError('expected a readable static image; input is disabled')
-            hits = [b for b in self.read(png) if normal(request.get('find', '')) in normal(b[3])]
+            if templates:
+                hits = template_hits(load_image(png), templates[0], request.get('threshold', .90))
+            else:
+                hits = [b for b in self.read(png) if normal(request.get('find', '')) in normal(b[3])]
             lines.extend(format_hits(hits, 0, 0))
             return 0 if hits else 3
 
@@ -250,18 +336,26 @@ class Reader:
                         time.sleep(min(0.01, max(0, deadline-time.monotonic())))
                     lines.append(f'step {i+1}: waited {step["waitMs"]}ms')
                     continue
-                click = 'click' in step
+                roi = step.get('roi', request.get('roi'))
+                if step.get('waitChange'):
+                    try:
+                        wait_change(screen, xid, pattern, roi, start + step.get('timeoutMs', 5000)/1000)
+                    except (RuntimeError, subprocess.SubprocessError) as exc:
+                        raise Stop(str(exc)) from exc
+                    lines.append(f'step {i+1}: changed {round((time.monotonic()-start)*1000)}ms')
+                    continue
+                click = 'click' in step or 'clickTemplate' in step
                 if click and xid and window(pattern) != xid:
                     raise Stop('target window changed')
                 if click and xid and command('getwindowfocus') != str(xid):
                     command('windowactivate', '--sync', str(xid))
                     screen.check()
-                roi = step.get('roi', request.get('roi'))
+                cache = {}
                 deadline = start + step['timeoutMs']/1000 if 'timeoutMs' in step else None
                 while True:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
-                    hits, source, frame = self.locate(screen, xid, step, roi)
+                    hits, source, frame = self.locate(screen, xid, step, roi, templates.get(i), cache)
                     screen.check()
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
@@ -276,10 +370,12 @@ class Reader:
                 if not hits:
                     return 3
                 if 'type' in step:
-                    if not pattern or source != 'roi' or len(hits) != 1 or normal(hits[0][3]) != normal(step['verify']):
+                    if not pattern or source not in ('roi', 'roi-cache') or len(hits) != 1 or normal(hits[0][3]) != normal(step['verify']):
                         raise Stop('typing requires one exact guard inside roi')
                     if window(pattern) != xid:
                         raise Stop('target window changed')
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise Stop('verification timeout')
                     try:
                         screen.type_text(step['type'], region(roi, width, height), frame)
                     except RuntimeError as exc:
@@ -315,7 +411,10 @@ def execute(reader, request):
     meta = {}
     try:
         code = reader.run(request, lines, meta)
-        error = 'no text matches' if code == 3 else ''
+        error = ''
+        if code == 3:
+            failed = request['steps'][meta['failedStep']] if 'steps' in request else request
+            error = 'no template matches' if any(k.endswith('Template') for k in failed) else 'no text matches'
     except Exception as exc:
         code = 2 if isinstance(exc, ValueError) else 4
         if isinstance(exc, Stop) or 'intervention' in str(exc):
