@@ -24,6 +24,7 @@ export interface FileViewerProps {
 
 export interface FileData {
   content: string;
+  preview?: string;
   language: string;
   size: number;
 }

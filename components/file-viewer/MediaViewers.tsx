@@ -196,6 +196,112 @@ export function AudioViewer({ filePath, cwd, sourceSessionId }: FileViewerProps)
   );
 }
 
+export function VideoViewer({ filePath, cwd, sourceSessionId }: FileViewerProps) {
+  const [watching, setWatching] = useState(false);
+  const [bust, setBust] = useState(0);
+  const [size, setSize] = useState<number | null>(null);
+  const [duration, setDuration] = useState<number | null>(null);
+  const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const esRef = useRef<EventSource | null>(null);
+
+  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
+
+  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
+  const [syncedKey, setSyncedKey] = useState(sourceKey);
+  if (syncedKey !== sourceKey) {
+    setSyncedKey(sourceKey);
+    setBust(0); setSize(null); setDuration(null); setVideoSize(null); setError(null); setWatching(false);
+  }
+  // A video is not read whole, so its size comes from the meta request; watch changes update it after.
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(getFileApiUrl(filePath, "meta", sourceSessionId), { cache: "no-store", signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { size?: unknown } | null) => {
+        if (typeof data?.size === "number") setSize((current) => current ?? (data.size as number));
+      })
+      .catch(() => { /* the header simply omits the size */ });
+    return () => controller.abort();
+  }, [filePath, sourceSessionId]);
+  useEffect(() => {
+    if (esRef.current) {
+      esRef.current.close();
+      esRef.current = null;
+    }
+
+    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
+    esRef.current = es;
+
+    es.addEventListener("connected", () => setWatching(true));
+    es.addEventListener("change", (e) => {
+      try {
+        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
+        if (typeof d.size === "number") setSize(d.size);
+      } catch { /* ignore */ }
+      setDuration(null);
+      setVideoSize(null);
+      setError(null);
+      setBust((b) => b + 1);
+    });
+    es.addEventListener("error", () => setWatching(false));
+    es.onerror = () => setWatching(false);
+
+    return () => {
+      es.close();
+      esRef.current = null;
+    };
+  }, [filePath, sourceSessionId]);
+
+  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <FileHeader
+        filePath={filePath}
+        cwd={cwd}
+        sourceSessionId={sourceSessionId}
+        watching={watching}
+        meta={[
+          ext || "video",
+          videoSize ? `${videoSize.w} × ${videoSize.h}` : null,
+          duration != null ? formatDuration(duration) : null,
+          size != null ? formatSize(size) : null,
+        ].filter(Boolean).join(" · ")}
+      />
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 12,
+          padding: 16,
+          background: "var(--bg-panel)",
+        }}
+      >
+        {error && <div style={{ color: "var(--danger)", fontSize: 13, textAlign: "center" }}>{error}</div>}
+        <video
+          key={src}
+          controls
+          preload="metadata"
+          playsInline
+          src={src}
+          onLoadedMetadata={(e) => {
+            const video = e.currentTarget;
+            setDuration(video.duration);
+            if (video.videoWidth && video.videoHeight) setVideoSize({ w: video.videoWidth, h: video.videoHeight });
+          }}
+          onError={() => setError("Failed to load video")}
+          style={{ maxWidth: "100%", maxHeight: "100%", minHeight: 0, background: "#000" }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function DocumentViewer({ filePath, cwd, sourceSessionId }: FileViewerProps) {
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);

@@ -47,12 +47,14 @@ function useCheckedPreview(url: string, read: "json" | "text" | "head"): LoadSta
   const state: LoadState = settled !== null && settled.key === key ? settled.state : { kind: "loading" };
   useEffect(() => {
     const controller = new AbortController();
-    fetch(url, { method: read === "head" ? "HEAD" : "GET", cache: "no-store", signal: controller.signal })
+    const headers = read === "json" ? { "X-Cuelo-Preview-Origin": window.location.origin } : undefined;
+    fetch(url, { method: read === "head" ? "HEAD" : "GET", headers, cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) return null;
         if (read === "head") return "";
         if (read === "text") return response.text();
-        const data = (await response.json()) as { content?: unknown };
+        const data = (await response.json()) as { content?: unknown; preview?: unknown };
+        if (typeof data.preview === "string") return data.preview;
         return typeof data.content === "string" ? data.content : null;
       })
       .then((content) => {
@@ -75,9 +77,10 @@ function FrameNote({ messageKey }: { messageKey: "result.previewLoading" | "resu
 }
 
 /** 사용자가 받은 것을 파일 이름 없이 알 수 있게 부르는 이름. */
-function kindLabelKey(deliverable: Deliverable): "result.kind.html" | "result.kind.pdf" | "result.kind.document" | "result.kind.image" {
+function kindLabelKey(deliverable: Deliverable): "result.kind.html" | "result.kind.pdf" | "result.kind.document" | "result.kind.image" | "result.kind.video" {
   if (deliverable.kind === "html") return "result.kind.html";
   if (deliverable.kind === "image") return "result.kind.image";
+  if (deliverable.kind === "video") return "result.kind.video";
   return deliverable.filePath.toLowerCase().endsWith(".pdf") ? "result.kind.pdf" : "result.kind.document";
 }
 
@@ -87,6 +90,10 @@ function PreviewMedia({ deliverable, sessionId, title }: { deliverable: Delivera
   if (kind === "image") {
     const src = fileUrl(filePath, "read", sessionId);
     return <ImagePreview key={src} src={src} title={title} />;
+  }
+  if (kind === "video") {
+    const src = fileUrl(filePath, "read", sessionId);
+    return <VideoPreview key={src} src={src} title={title} />;
   }
   if (kind === "html") {
     const url = fileUrl(filePath, "read", sessionId);
@@ -130,6 +137,18 @@ function ImagePreview({ src, title }: { src: string; title: string }) {
       {state === "loading" ? <FrameNote messageKey="result.previewLoading" /> : null}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="answer-result-media" data-fit="contain" src={src} alt={title} draggable={false} hidden={state === "loading"} onLoad={() => setState("ready")} onError={() => setState("failed")} />
+    </>
+  );
+}
+
+/** 메타데이터만 받아 첫 장면을 보인다. 재생은 덮개와 「결과 보기」로 여는 파일 보기에서 한다. */
+function VideoPreview({ src, title }: { src: string; title: string }) {
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  if (state === "failed") return <FrameNote messageKey="result.previewFailed" />;
+  return (
+    <>
+      {state === "loading" ? <FrameNote messageKey="result.previewLoading" /> : null}
+      <video className="answer-result-media" data-fit="contain" src={src} aria-label={title} preload="metadata" muted playsInline hidden={state === "loading"} onLoadedMetadata={() => setState("ready")} onError={() => setState("failed")} inert />
     </>
   );
 }

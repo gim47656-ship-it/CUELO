@@ -12,10 +12,9 @@ import {
   IMAGE_PREVIEW_MAX_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
   documentPreviewKind,
-  getAudioMime,
-  getDocumentMime,
   getFileExt,
   getImageMime,
+  getMediaMime,
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
@@ -23,6 +22,7 @@ import { filePathFromSegments, parseFileRequestType } from "./path";
 import { descriptorPath, openAllowedPath, readWithinLimit, statAllowedPath } from "./open";
 import { streamFile } from "./stream";
 import { wrapDocxPreviewHtml } from "./docx-preview";
+import { htmlMediaPreview, validMediaTicket } from "./html-media";
 import { watchFile } from "./watch";
 
 const IGNORED_NAMES = new Set([
@@ -75,6 +75,10 @@ export async function handleFileRead(
       return NextResponse.json({ error: "Invalid file request type" }, { status: 400 });
     }
     const sessionId = request.nextUrl.searchParams.get("sessionId");
+    const ticket = request.nextUrl.searchParams.get("mediaTicket");
+    if (ticket !== null && (type !== "read" || !validMediaTicket(ticket, requestedPath, sessionId))) {
+      return NextResponse.json({ error: "Invalid media ticket" }, { status: 403 });
+    }
 
     const allowedRoots = await getAllowedFileRoots();
     const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);
@@ -103,7 +107,7 @@ export async function handleFileRead(
         if (!stat.isFile()) {
           return NextResponse.json({ error: "Not a file" }, { status: 400 });
         }
-        const mediaMime = getImageMime(filePath) || getAudioMime(filePath) || getDocumentMime(filePath);
+        const mediaMime = getMediaMime(filePath);
         if (mediaMime) {
           if (getImageMime(filePath) && stat.size > IMAGE_PREVIEW_MAX_BYTES) {
             return NextResponse.json({ error: "Image too large (>10MB)" }, { status: 413 });
@@ -118,6 +122,11 @@ export async function handleFileRead(
         }
         const content = bytes.toString("utf-8");
         const language = getLanguage(filePath);
+        const origin = request.headers.get("x-cuelo-preview-origin");
+        if (origin && language === "html") {
+          const preview = htmlMediaPreview(content, requestedPath, sessionId, origin);
+          return NextResponse.json({ content, language, size: stat.size, preview }, { headers: { "Cache-Control": "no-store" } });
+        }
         return NextResponse.json({ content, language, size: stat.size });
       }
 
@@ -125,7 +134,7 @@ export async function handleFileRead(
         if (!stat.isFile()) {
           return NextResponse.json({ error: "Not a file" }, { status: 400 });
         }
-        const mime = getImageMime(filePath) || getAudioMime(filePath) || getDocumentMime(filePath) || "application/octet-stream";
+        const mime = getMediaMime(filePath) || "application/octet-stream";
         const response = streamFile(filePath, fd, stat, mime, request.headers.get("range"), true);
         streaming = true;
         return response;
@@ -135,13 +144,10 @@ export async function handleFileRead(
         if (!stat.isFile()) {
           return NextResponse.json({ error: "Not a file" }, { status: 400 });
         }
-        const imageMime = getImageMime(filePath);
-        const audioMime = getAudioMime(filePath);
-        const documentMime = getDocumentMime(filePath);
         return NextResponse.json({
           size: stat.size,
           language: getLanguage(filePath),
-          mime: imageMime || audioMime || documentMime || "text/plain",
+          mime: getMediaMime(filePath) || "text/plain",
           previewKind: documentPreviewKind(filePath),
         });
       }

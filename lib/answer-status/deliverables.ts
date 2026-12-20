@@ -1,8 +1,8 @@
-import { getFileExt, isDocumentPreviewPath, isImagePath } from "@/lib/file-types";
+import { getFileExt, isDocumentPreviewPath, isImagePath, isVideoPath } from "@/lib/file-types";
 import type { WrittenFile } from "@/lib/turn-written-files";
 
 /** 결과 카드가 미리보기로 앞세우는 결과물 종류. 파일 보기(`FileViewer`)가 화면으로 그려 주는 것만이다. */
-export type DeliverableKind = "html" | "document" | "image";
+export type DeliverableKind = "html" | "document" | "video" | "image";
 
 export interface Deliverable {
   filePath: string;
@@ -40,15 +40,16 @@ function deliverableKind(filePath: string): DeliverableKind | null {
   const ext = getFileExt(filePath);
   if (ext === "html" || ext === "htm") return "html";
   if (isDocumentPreviewPath(filePath)) return "document";
+  if (isVideoPath(filePath)) return "video";
   if (isImagePath(filePath)) return "image";
   return null;
 }
 
-const KIND_ORDER: Record<DeliverableKind, number> = { html: 0, document: 1, image: 2 };
+const KIND_ORDER: Record<DeliverableKind, number> = { html: 0, document: 1, video: 2, image: 3 };
 
 /**
  * 한 턴이 쓴 파일 중 완성 결과물로 앞세울 것. 소스·설정·Markdown 기록은 빼고, 화면(HTML)·문서
- * (PDF·DOCX)·이미지 순으로, 같은 종류 안에서는 쓴 순서대로 둔다. 첫 항목이 미리보기 대상이다.
+ * (PDF·DOCX)·동영상·이미지 순으로, 같은 종류 안에서는 쓴 순서대로 둔다. 첫 항목이 미리보기 대상이다.
  */
 export function pickDeliverables(files: readonly WrittenFile[]): Deliverable[] {
   const picked: Deliverable[] = [];

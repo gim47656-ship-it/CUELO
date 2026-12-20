@@ -2,14 +2,18 @@
 
 import { useMemo, type MouseEvent } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import { rehypeFileLineLinks, resolveLocalFileHref, resolveLocalFileLink, type OpenFileHandler } from "@/lib/file-links";
+import { resolveLocalFileHref, resolveLocalFileLink, type OpenFileHandler } from "@/lib/file-links";
 import { encodeFilePathForApi } from "@/lib/file-paths";
-import { markdownRehypePlugins, markdownRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
+import {
+  markdownFileLinkRehypePlugins,
+  markdownFileLinkUrlTransform,
+  markdownRehypePlugins,
+  markdownRemarkPlugins,
+  normalizeDisplayMath,
+} from "@/lib/markdown";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 import { A2uiFence, A2uiMarkdownSource } from "./a2ui/A2uiSession";
 import { A2UI_LANG } from "@/lib/a2ui/blocks";
-
-const fileLinkRehypePlugins = [rehypeFileLineLinks, ...(markdownRehypePlugins ?? [])];
 
 interface MarkdownBodyProps {
   children: string;
@@ -55,7 +59,8 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
       const openFile = onOpenFile;
       if (!linkedFile || !openFile) {
         return (
-          <a href={href} {...props} target="_blank" rel="noopener noreferrer">
+          // A `file:` target that did not resolve to a local file never opens in a new tab.
+          <a href={href?.startsWith("file:") ? undefined : href} {...props} target="_blank" rel="noopener noreferrer">
             {children}
           </a>
         );
@@ -100,7 +105,8 @@ export function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile
       <A2uiMarkdownSource.Provider value={normalizedMarkdown}>
         <ReactMarkdown
           remarkPlugins={markdownRemarkPlugins}
-          rehypePlugins={onOpenFile ? fileLinkRehypePlugins : markdownRehypePlugins}
+          rehypePlugins={onOpenFile ? markdownFileLinkRehypePlugins : markdownRehypePlugins}
+          urlTransform={onOpenFile ? markdownFileLinkUrlTransform : undefined}
           components={components}
         >
           {normalizedMarkdown}

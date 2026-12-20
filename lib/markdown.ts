@@ -1,10 +1,11 @@
-import type { Options as ReactMarkdownOptions } from "react-markdown";
+import { defaultUrlTransform, type Options as ReactMarkdownOptions, type UrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { rehypeFileLineLinks } from "./file-links";
 
 const markdownSanitizeSchema = {
   ...defaultSchema,
@@ -14,6 +15,19 @@ const markdownSanitizeSchema = {
   },
   strip: [...(defaultSchema.strip || []), "iframe", "object", "style", "form"],
 };
+
+// Only renderers that intercept local file links may keep `file:` link targets.
+const markdownFileLinkSanitizeSchema = {
+  ...markdownSanitizeSchema,
+  protocols: {
+    ...defaultSchema.protocols,
+    href: [...(defaultSchema.protocols?.href ?? []), "file"],
+  },
+};
+
+/** Keeps `file:` link targets for local file opening; every other URL uses react-markdown's default filter. */
+export const markdownFileLinkUrlTransform: UrlTransform = (url, key) =>
+  key === "href" && url.startsWith("file:") ? url : defaultUrlTransform(url);
 
 export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
@@ -343,5 +357,12 @@ export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
 export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,
   [rehypeSanitize, markdownSanitizeSchema],
+  [rehypeKatex, { throwOnError: false, strict: false }],
+];
+
+export const markdownFileLinkRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
+  rehypeFileLineLinks,
+  rehypeRaw,
+  [rehypeSanitize, markdownFileLinkSanitizeSchema],
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];

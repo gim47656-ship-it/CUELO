@@ -57,3 +57,18 @@ test("a folder merely named like a process folder inside a name does not exclude
     { filePath: "/w/contest/poster.webp", kind: "image" },
   ]);
 });
+
+test("videos are deliverables placed after documents and before images", () => {
+  assert.deepEqual(pickDeliverables(files(
+    "/w/out/shot.png",
+    "/w/out/개선 영상.mp4",
+    "/w/out/report.pdf",
+    "/w/out/before.webm",
+    "/w/tests/recording.mov",
+  )), [
+    { filePath: "/w/out/report.pdf", kind: "document" },
+    { filePath: "/w/out/개선 영상.mp4", kind: "video" },
+    { filePath: "/w/out/before.webm", kind: "video" },
+    { filePath: "/w/out/shot.png", kind: "image" },
+  ]);
+});

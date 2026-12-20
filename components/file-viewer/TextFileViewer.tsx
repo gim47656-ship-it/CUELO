@@ -56,7 +56,9 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
 
   const fetchContent = useCallback((filePath: string) => {
-    return fetch(getFileApiUrl(filePath, "read", sourceSessionId))
+    return fetch(getFileApiUrl(filePath, "read", sourceSessionId), {
+      headers: { "X-Cuelo-Preview-Origin": window.location.origin },
+    })
       .then((r) => r.json())
       .then((d: FileData & { error?: string }) => {
         if (d.error) {
@@ -438,7 +440,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
           <DiffView patch={gitDiff.patch!} />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
           <HtmlElementPicker
-            content={content}
+            content={data?.preview ?? content}
             title={t("i18n.htmlPreview")}
             picking={picking}
             onExitPick={stopPicking}

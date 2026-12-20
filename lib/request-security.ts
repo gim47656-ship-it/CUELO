@@ -102,12 +102,26 @@ export function shouldCheckApiRequestOrigin(request: Request): boolean {
   return request.headers.has("origin") || request.headers.has("sec-fetch-site");
 }
 
+// Sandboxed srcdoc loads have no referrer and are cross-site even on localhost.
+// Only pass native media loads to the file handler for mandatory ticket verification.
+// No CORS, fetch(), document navigation or authentication exception.
+function isSandboxMediaLoad(request: Request) {
+  const headers = request.headers;
+  if (request.method !== "GET" || headers.get("sec-fetch-site") !== "cross-site"
+    || headers.get("sec-fetch-mode") !== "no-cors"
+    || !["image", "video", "audio"].includes(headers.get("sec-fetch-dest") ?? "")
+    || (headers.has("origin") && headers.get("origin") !== "null")) return false;
+  const url = new URL(request.url);
+  return url.pathname.startsWith("/api/files/") && url.searchParams.get("type") === "read"
+    && url.searchParams.has("mediaTicket");
+}
+
 export function isApiRequestAllowed(
   request: Request,
   configuredHostnames = configuredHostnamesFromEnvironment(),
 ): boolean {
   if (!isApiRequestHostAllowed(request, configuredHostnames)) return false;
-  if (isUserInitiatedSessionExportNavigation(request)) return true;
+  if (isUserInitiatedSessionExportNavigation(request) || isSandboxMediaLoad(request)) return true;
   return !shouldCheckApiRequestOrigin(request) || isApiRequestOriginAllowed(request);
 }
 

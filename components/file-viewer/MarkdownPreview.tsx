@@ -3,14 +3,12 @@
 import { useMemo, type MouseEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { getFileDirectory } from "@/lib/file-paths";
-import { rehypeFileLineLinks, resolveLocalFileHref, resolveLocalFileLink, type OpenFileHandler } from "@/lib/file-links";
+import { resolveLocalFileHref, resolveLocalFileLink, type OpenFileHandler } from "@/lib/file-links";
 import { parseFrontmatter } from "@/lib/frontmatter";
-import { markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
+import { markdownFileLinkRehypePlugins, markdownFileLinkUrlTransform, markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, normalizeDisplayMath } from "@/lib/markdown";
 import { CodeBlock, MermaidBlock } from "../MermaidBlock";
 import { FrontmatterCard } from "../FrontmatterCard";
 import { getFileApiUrl } from "./file-api";
-
-const previewFileLinkRehypePlugins = [rehypeFileLineLinks, ...(markdownPreviewRehypePlugins ?? [])];
 
 /** Rendered markdown file: frontmatter card, mermaid/code blocks, local file links and images through the file API. */
 export function MarkdownPreview({ content, filePath, cwd, sourceSessionId, onOpenFile }: {
@@ -32,7 +30,8 @@ export function MarkdownPreview({ content, filePath, cwd, sourceSessionId, onOpe
       {frontmatter?.data && <FrontmatterCard data={frontmatter.data} />}
       <ReactMarkdown
         remarkPlugins={markdownPreviewRemarkPlugins}
-        rehypePlugins={onOpenFile ? previewFileLinkRehypePlugins : markdownPreviewRehypePlugins}
+        rehypePlugins={onOpenFile ? markdownFileLinkRehypePlugins : markdownPreviewRehypePlugins}
+        urlTransform={onOpenFile ? markdownFileLinkUrlTransform : undefined}
         components={{
           code({ className, children, ...props }) {
             const lang = className?.replace("language-", "").toLowerCase() ?? "";
@@ -61,7 +60,7 @@ export function MarkdownPreview({ content, filePath, cwd, sourceSessionId, onOpe
               ? resolveLocalFileLink(href, markdownDirectory, cwd ?? markdownDirectory)
               : null;
             if (!linkedFile || !onOpenFile) {
-              return <a href={href} {...props}>{children}</a>;
+              return <a href={href?.startsWith("file:") ? undefined : href} {...props}>{children}</a>;
             }
 
             const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {

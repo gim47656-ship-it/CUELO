@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MarkdownBody } from "./MarkdownBody";
 import { normalizeDisplayMath } from "../lib/markdown";
+import { resolveLocalFileLink } from "../lib/file-links";
 
 
 function renderMarkdown(markdown: string) {
@@ -50,6 +51,54 @@ test("does not change Markdown handling for other URL schemes", () => {
   assert.match(html, /<a target="_blank" rel="noopener noreferrer">unknown<\/a>/);
   assert.match(html, /<a href="mailto:user@example\.com" target="_blank"/);
   assert.match(html, /<a href="https:\/\/example\.com\/file\.ts:10-25" target="_blank"/);
+});
+
+test("keeps local video and file URL links in the app with their source locations", () => {
+  const cases = [
+    ["file:///home/me/project/out.mp4", { filePath: "/home/me/project/out.mp4" }],
+    ["./out.mp4", { filePath: "/home/me/project/out.mp4" }],
+    ["/home/me/project/out.mp4", { filePath: "/home/me/project/out.mp4" }],
+    ["file:///home/me/project/file.ts#L10", { filePath: "/home/me/project/file.ts", lines: { startLine: 10, endLine: 10 } }],
+    ["file:///home/me/project/file.ts:10", { filePath: "/home/me/project/file.ts", lines: { startLine: 10, endLine: 10 } }],
+    ["file:///C:/Users/me/out.mp4#L10-L12", { filePath: "C:/Users/me/out.mp4", lines: { startLine: 10, endLine: 12 } }],
+    ["file://server/share/out.mp4:10", { filePath: "//server/share/out.mp4", lines: { startLine: 10, endLine: 10 } }],
+  ] as const;
+
+  for (const [href, expected] of cases) {
+    const html = renderMarkdown(`[개선 영상 바로 열기](${href})`);
+    const rendered = /<a href="([^"]*)">개선 영상 바로 열기<\/a>/.exec(html)?.[1];
+    assert.equal(rendered?.replaceAll("&amp;", "&"), href, html);
+    // The click handler opens exactly what the resolver returns for the rendered href.
+    assert.deepEqual(resolveLocalFileLink(rendered, "/home/me/project"), expected, href);
+  }
+});
+
+test("still strips dangerous link schemes when file URLs are allowed", () => {
+  const html = renderMarkdown([
+    "[js](javascript:alert(1)) [data](data:text/html,x) [vb](vbscript:msgbox) [upper](FILE:///etc/passwd)",
+    '<a href="javascript:alert(1)">rawjs</a> <a href="data:text/html,x">rawdata</a> <a href="vbscript:x">rawvb</a>',
+    "[bad](file://[x/y)",
+  ].join("\n\n"));
+
+  for (const label of ["js", "data", "vb", "upper", "rawjs", "rawdata", "rawvb", "bad"]) {
+    assert.match(html, new RegExp(`<a target="_blank" rel="noopener noreferrer">${label}</a>`), label);
+  }
+  assert.doesNotMatch(html, /javascript:|data:|vbscript:|file:/i);
+});
+
+test("does not keep file URL links when no file opener is attached", () => {
+  const html = renderToStaticMarkup(
+    // eslint-disable-next-line react/no-children-prop -- MarkdownBodyProps requires children, so the typed createElement overload only accepts it in props
+    React.createElement(MarkdownBody, {
+      cwd: "/home/me/project",
+      children: "[video](file:///home/me/project/out.mp4) [js](javascript:alert(1)) [rel](./out.mp4)",
+    }),
+  );
+
+  assert.match(html, /<a target="_blank" rel="noopener noreferrer">video<\/a>/);
+  assert.match(html, /<a target="_blank" rel="noopener noreferrer">js<\/a>/);
+  assert.match(html, /<a href="\.\/out\.mp4" target="_blank" rel="noopener noreferrer">rel<\/a>/);
+  assert.doesNotMatch(html, /file:|javascript:/);
 });
 
 test("keeps single-tilde CJK numeric ranges literal instead of striking them", () => {

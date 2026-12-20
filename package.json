@@ -1,6 +1,6 @@
 {
   "name": "cuelo",
-  "version": "0.10.584",
+  "version": "0.10.585",
   "description": "CUELO — open-source AI coding agent workspace and harness for omp (oh-my-pi)",
   "homepage": "https://github.com/gim47656-ship-it/CUELO#readme",
   "repository": {
@@ -133,6 +133,7 @@
     "mammoth": "^1.12.2",
     "mermaid": "^11.17.2",
     "next": "16.2.12",
+    "parse5": "7.3.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-markdown": "^10.1.0",
