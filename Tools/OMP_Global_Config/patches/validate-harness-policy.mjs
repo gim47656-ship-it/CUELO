@@ -1454,12 +1454,14 @@ if (policy !== null) {
       profiles.NORMAL_DEEPSEEK?.modelConfigPath === "modelRoles.implDeepSeekFlash" &&
       profiles.HARD_CODE_OPUS?.modelConfigPath === "modelRoles.makerHardCodeOpus" &&
       profiles.NORMAL_SONNET?.modelConfigPath === "modelRoles.implSonnet" &&
-      valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implSonnet" &&
+      profiles.NORMAL_OPUS?.modelConfigPath === "modelRoles.implOpus" &&
+      valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implOpus" &&
       valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_SONNET" &&
       valueAt(policy, "routing.swarmDefault.tiers.explorer") === "LIGHT_SONNET" &&
-      valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_SONNET" &&
+      valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_OPUS" &&
+      valueAt(policy, "routing.swarmDefault.tiers.routineUi") === "NORMAL_OPUS" &&
       valueAt(policy, "routing.swarmDefault.tiers.coupledImplementation") === "HARD_CODE_OPUS",
-      "조사·단순 수정에는 LIGHT_SONNET, 일반 구현에는 NORMAL_SONNET, 결합 구현에는 HARD_CODE_OPUS를 지정해야 한다.");
+      "조사·단순 수정에는 LIGHT_SONNET, 일반 구현에는 NORMAL_OPUS, 결합 구현에는 HARD_CODE_OPUS를 지정해야 한다.");
     for (const [profile, entry] of Object.entries(isPlainObject(profiles) ? profiles : {})) {
       const where = `routing.modelSelection.profiles.${profile}`;
       check(
@@ -1475,10 +1477,10 @@ if (policy !== null) {
         check(entry?.modelConfigPath === "modelRoles.implDeepSeekFlash" && entry?.workClass === "NORMAL" &&
           entry?.startEffort === "low" && entry?.maxEffort === "low", `${where}는 Flash low 고정이다.`);
       } else if (["COUPLED_ASTRA", "HARD_CODE_ASTRA", "REDESIGN_ASTRA"].includes(profile)) {
-        const effort = profile === "COUPLED_ASTRA" ? "medium" : profile === "HARD_CODE_ASTRA" ? "high" : "xhigh";
+        const effort = profile === "COUPLED_ASTRA" ? "medium" : "high";
         check(entry?.modelConfigPath === "modelRoles.implAstra" && entry?.workClass === "HARD" &&
           entry?.startEffort === effort && entry?.maxEffort === effort, `${where}는 Astra ${effort} 고정이다.`);
-      } else if (["NORMAL_DEEPSEEK", "NORMAL_SOL", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
+      } else if (["NORMAL_DEEPSEEK", "NORMAL_SOL", "NORMAL_OPUS", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
         check(entry?.startEffort === "high" && entry?.maxEffort === "high", `${where}는 high 고정이다.`);
       } else {
         check(["medium", "high"].includes(entry?.startEffort) && entry?.maxEffort === "xhigh",

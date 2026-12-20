@@ -273,7 +273,7 @@ describe("jev-runtime pre-dispatch", () => {
     const brief = GUARDED_TASK.replace("PURPOSE: primary\n", "");
     const task = taskCall("direct", brief, { name: "Direct", model: "@implOpus:low", effort: "medium" });
     const result = await harness.emit("tool_call", task) as { input: Record<string, unknown> };
-    expect(result.input).toMatchObject({ name: "Direct", task: brief, model: "test/broad:auto" });
+    expect(result.input).toMatchObject({ name: "Direct", task: brief, model: "test/broad:high" });
     expect(result.input).not.toHaveProperty("effort");
     await harness.emit("tool_result", {
       ...task, type: "tool_result", input: result.input, isError: false,
@@ -370,9 +370,9 @@ describe("jev-runtime pre-dispatch", () => {
     name: string,
     callId: string,
     agentId: string,
-    model = "test/local",
+    model = "test/local:auto",
   ) {
-    const input = taskCall(callId, GUARDED_TASK, { name, model: `${model}:auto` });
+    const input = taskCall(callId, GUARDED_TASK, { name, model });
     await harness.emit("tool_call", input);
     await harness.emit("tool_result", {
       ...input,
@@ -583,7 +583,7 @@ describe("jev-runtime pre-dispatch", () => {
 
   test("고가 Maker 발주 경고는 1MiB 밖으로 밀린 이 session의 앞선 발주까지 세고 다른 session·일반 모델은 뺀다", async () => {
     const opus = "anthropic/claude-opus-5-5";
-    const harness = createHarness({ settings: { modelRoles: { implSonnet: "test/local:auto", implOpus: `${opus}:auto` } } });
+    const harness = createHarness({ settings: { modelRoles: { implSonnet: "test/local:auto", implOpus: `${opus}:high` } } });
     const row = (sessionId: string, chosenModel: string, i: number) => JSON.stringify({
       type: "dispatch", ts: "2026-12-06T00:00:00.000Z", name: `Old${i}`, chosenModel, chosenEffort: "auto", sessionId,
       assignmentId: `${sessionId}#old#${i}`, attemptId: `${sessionId}#old#${i}#a1`,
@@ -596,10 +596,10 @@ describe("jev-runtime pre-dispatch", () => {
     appendFileSync(harness.ledgerPath, `${JSON.stringify({ type: "cross-review", sessionId: "session-other", padding: "x".repeat(1 << 20) })}\n`);
     const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
       .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
-    await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", opus);
+    await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", `${opus}:high`);
     expect(spawnNotes().at(-1)).toContain("고비용 Maker 발주가 상한을 넘었다: Opus·Fable 13회(상한 12회)");
     expect(spawnNotes().at(-1)).not.toContain("Astra");
-    expect(spawnNotes().at(-1)).toContain("NORMAL_SONNET·LIGHT_SONNET");
+    expect(spawnNotes().at(-1)).toContain("Main이 직접 처리하거나 LIGHT_SONNET");
   });
 
   test("같은 이름의 새 발주는 새 assignment이고, 성공한 REWORK write가 실제 새 jobId로만 재개 attempt를 연다", async () => {

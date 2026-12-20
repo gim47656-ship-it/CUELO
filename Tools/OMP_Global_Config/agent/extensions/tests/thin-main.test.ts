@@ -502,7 +502,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect((await main.call("edit"))?.block).toBe(true);
     const note = main.start() ?? "";
     expect(note.length).toBeLessThan(1500);
-    for (const term of ["STRICT", "ordered steps", "LIGHT_SONNET", "NORMAL_SONNET", "HARD_CODE_OPUS", "HARD_CODE_ASTRA", "REDESIGN_ASTRA", "HARD_UI_OPUS", "NORMAL_FABLE (Opus 5.5) for OpenAI authors", "NORMAL_ASTRA for Anthropic authors", "authoring Maker"]) {
+    for (const term of ["STRICT", "ordered steps", "LIGHT_SONNET", "NORMAL_OPUS", "HARD_CODE_OPUS", "HARD_CODE_ASTRA", "REDESIGN_ASTRA", "HARD_UI_OPUS", "NORMAL_FABLE (Opus 5.5) for OpenAI authors", "NORMAL_ASTRA for Anthropic authors", "authoring Maker"]) {
       expect(note).toContain(term);
     }
     expect(harness(dir, manager, true).start()).toBeUndefined();
@@ -516,6 +516,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     const legacy = await SessionManager.open(join(dir, "legacy.jsonl"), dir, undefined, { initialCwd: dir });
     const small = harness(dir, legacy).start() ?? "";
     expect(small).toContain("do ordinary single tasks yourself");
+    expect(small).toContain("one or two local slices sequentially yourself");
     expect(small).not.toContain("coordinate only");
   } finally {
     if (prior === undefined) delete process.env.OMP_THIN_MAIN;

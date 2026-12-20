@@ -11,12 +11,13 @@ import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routi
 
 const effortRange = Symbol.for("cuelo.makerEffort");
 const sonnet = "anthropic/test-sonnet";
+const opus = "anthropic/test-routine-opus";
 const sol = "openai-codex/test-sol";
 const registryModel = { thinking: { efforts: ["low", "medium", "high", "xhigh"] } };
 
-function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }) {
+function harness(registry = { find: (_provider: string, _id: string) => registryModel as typeof registryModel | undefined, refreshDiscoverableProviders: async (_providers: string[], _mode: string) => {} }, roles: Record<string, string> = { implOpus: `${opus}:high`, implSonnet: `${sonnet}:auto` }) {
   const routing = registerMakerRouting({
-    settings: async () => ({ getModelRoles: () => ({ implDeepSeekFlash: "deepseek/deepseek-v4-flash:high", implTerra: "openai-codex/test-terra:auto", implAstra: "openai-codex/test-astra:auto", implSonnet: `${sonnet}:high`, implSol: `${sol}:auto`, makerHardUiOpus: "anthropic/test-opus:high", makerHardCodeOpus: "anthropic/test-opus-code:high" }) }),
+    settings: async () => ({ getModelRoles: () => ({ implDeepSeekFlash: "deepseek/deepseek-v4-flash:high", implTerra: "openai-codex/test-terra:auto", implAstra: "openai-codex/test-astra:auto", ...roles, implSol: `${sol}:auto`, makerHardUiOpus: "anthropic/test-opus:high", makerHardCodeOpus: "anthropic/test-opus-code:high" }) }),
     owners: () => [],
   });
   const ctx = { sessionManager: { getSessionId: () => "dispatch-test" }, modelRegistry: registry } as never;
@@ -28,11 +29,11 @@ function item(name: string, path: string, model = `${sonnet}:auto`) {
 }
 
 describe("task candidate and reservation admission", () => {
-  test("omitted model uses the configured Sonnet role but an invalid selector is never substituted", async () => {
+  test("omitted model uses the configured Opus role but an invalid selector is never substituted", async () => {
     const h = harness();
     const omitted = { ...item("Default", "default.ts"), model: undefined };
     const result = await h.beforeTask({ tasks: [omitted, item("Light", "guide.md", "LIGHT_SONNET"), item("Explorer", "x.md", policy.routing.swarmDefault.tiers.explorer)] }, "default");
-    expect(result?.input?.tasks).toMatchObject([{ model: `${sonnet}:auto` }, { model: `${sonnet}:low` }, { model: `${sonnet}:low` }]);
+    expect(result?.input?.tasks).toMatchObject([{ model: `${opus}:high` }, { model: `${sonnet}:low` }, { model: `${sonnet}:low` }]);
     const light = (result?.input?.tasks as Record<string, unknown>[])[1]!;
     expect(Reflect.has(light, effortRange)).toBe(false);
     const limited = harness({ find: () => ({ thinking: { efforts: ["medium", "high"] } }), refreshDiscoverableProviders: async () => {} });
@@ -49,10 +50,10 @@ describe("task candidate and reservation admission", () => {
     const result = await harness().beforeTask({ tasks }, "tiers");
     expect(result?.input?.tasks).toMatchObject([
       { model: "anthropic/test-opus-code:high" }, { model: "openai-codex/test-astra:high" },
-      { model: "openai-codex/test-astra:xhigh" }, { model: `${sonnet}:auto` },
+      { model: "openai-codex/test-astra:high" }, { model: `${opus}:high` },
       { model: "anthropic/test-opus:high" }, { model: "anthropic/test-opus:high" },
     ]);
-    const limited = harness({ find: () => ({ thinking: { efforts: ["high"] } }), refreshDiscoverableProviders: async () => {} });
+    const limited = harness({ find: () => ({ thinking: { efforts: ["medium"] } }), refreshDiscoverableProviders: async () => {} });
     expect(await limited.beforeTask(item("Redesign", "main.ts", tiers.redesign), "limited")).toMatchObject({ block: true });
   });
 
@@ -79,12 +80,12 @@ describe("task candidate and reservation admission", () => {
     const tasks = [
       item("Light", "l.ts", "deepseek/deepseek-v4-flash:low"), item("Normal", "n.ts", "deepseek/deepseek-v4-flash:high"),
       item("Coupled", "c.ts", "openai-codex/test-astra:medium"), item("Hard", "h.ts", "@implAstra:high"),
-      item("Redesign", "r.ts", "openai-codex/test-astra:xhigh"),
+      item("Redesign", "r.ts", "REDESIGN_ASTRA"),
     ];
     const result = await h.beforeTask({ tasks }, "fixed");
     expect(result?.input?.tasks).toMatchObject([
       { model: "deepseek/deepseek-v4-flash:low" }, { model: "deepseek/deepseek-v4-flash:high" },
-      { model: "openai-codex/test-astra:medium" }, { model: "openai-codex/test-astra:high" }, { model: "openai-codex/test-astra:xhigh" },
+      { model: "openai-codex/test-astra:medium" }, { model: "openai-codex/test-astra:high" }, { model: "openai-codex/test-astra:high" },
     ]);
     // Matching efforts are not corrections, so no notice is queued.
     expect(h.routing.takeDroppedEfforts("fixed")).toEqual([]);
@@ -96,16 +97,24 @@ describe("task candidate and reservation admission", () => {
     expect(h.routing.takeDroppedEfforts("mixed")).toEqual(["'A' high→:auto", "'B' auto→:medium"]);
   });
 
-  test("the omitted-model default stays NORMAL_SONNET although LIGHT_DEEPSEEK comes first in the profile list", async () => {
+  test("legacy defaults prefer normal Sonnet, then Sol, without replacing explicit Opus", async () => {
+    const omitted = { ...item("Default", "default.ts"), model: undefined };
+    const legacy = harness(undefined, { implSonnet: sonnet + ":auto" });
+    expect((await legacy.beforeTask(omitted, "legacy"))?.input?.model).toBe(sonnet + ":auto");
+    expect((await harness(undefined, {}).beforeTask(omitted, "old"))?.input?.model).toBe(sol + ":high");
+    expect(await legacy.beforeTask(item("Explicit", "other.ts", "NORMAL_OPUS"), "explicit")).toMatchObject({ block: true });
+  });
+
+  test("the omitted-model default stays NORMAL_OPUS although LIGHT_DEEPSEEK comes first in the profile list", async () => {
     const order = Object.keys(policy.routing.modelSelection.profiles);
     expect(order.slice(0, 3)).toEqual(["LIGHT_DEEPSEEK", "LIGHT_TERRA", "NORMAL_DEEPSEEK"]);
     expect(order.indexOf("NORMAL_SONNET")).toBeLessThan(order.indexOf("LIGHT_SONNET"));
-    expect(policy.routing.swarmDefault.tiers.medium).toBe("NORMAL_SONNET");
+    expect(policy.routing.swarmDefault.tiers.medium).toBe("NORMAL_OPUS");
     const h = harness();
     const tasks = [{ ...item("Omitted", "o.ts"), model: undefined }, item("Role", "r.ts", "@implSonnet"), item("Bare", "b.ts", sonnet), item("Light", "l.ts", "LIGHT_SONNET"), item("Legacy", "g.ts", "LIGHT_DEEPSEEK")];
     const result = await h.beforeTask({ tasks }, "default-order");
     expect(result?.input?.tasks).toMatchObject([
-      { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` },
+      { model: `${opus}:high` }, { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` },
       { model: `${sonnet}:low` }, { model: "deepseek/deepseek-v4-flash:low" },
     ]);
   });
