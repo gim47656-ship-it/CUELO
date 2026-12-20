@@ -1685,6 +1685,66 @@ test("remaining work-unit time aborts a slow lane and keeps the completed siblin
   expect(result).toMatchObject({ passable: false, parts: [{ status: "ok" }, { status: "error" }] });
 });
 
+test("progress then repeated timeouts allow only one approved retry of remaining calls", async () => {
+  const f = fixture();
+  f.data.answer = () => new Error("timeout");
+  const first = await f.review();
+  f.data.answer = lane => lane === "openai" ? new Error("timeout") : clean;
+  const second = await f.retry(first.reviewId);
+  expect(second.action).toBe("RETRY");
+  const held = await f.retry(second.reviewId);
+  expect(held.nextStep).toContain("interactive retry");
+  let dialogs = 0;
+  f.deps.confirmRecovery = async () => { dialogs++; return true; };
+  f.calls.length = 0;
+  const last = await f.retry(held.reviewId);
+  expect(last.action).toBe("HOLD");
+  await expect(f.retry(last.reviewId)).rejects.toThrow("used its one approved retry");
+  expect(dialogs).toBe(1);
+  expect(f.calls.map(c => c.lane)).toEqual(["openai"]);
+});
+
+test("max splits at 160 KiB, high keeps 300 KiB and oversized max falls back", async () => {
+  const run = async (effort: Effort, lines: number) => {
+    const f = fixture();
+    f.data.effort = effort;
+    f.put("a.ts", `// ${"x".repeat(96)}\n`.repeat(lines));
+    await f.review({ authors: ["openai/author"] });
+    return f.calls.map(c => Buffer.byteLength(c.prompt));
+  };
+  const high = await run("high", 2200);
+  expect(high).toHaveLength(1);
+  expect(high[0]).toBeGreaterThan(160 * 1024);
+  const max = await run("max", 2200);
+  expect(max.length).toBeGreaterThan(1);
+  expect(Math.max(...max)).toBeLessThanOrEqual(160 * 1024);
+  const fallback = await run("max", 28000);
+  expect(Math.max(...fallback)).toBeGreaterThan(160 * 1024);
+  expect(Math.max(...fallback)).toBeLessThanOrEqual(300 * 1024);
+  expect(fallback.length).toBeLessThanOrEqual(16);
+});
+
+test("queued batches get fresh deadlines with three active calls per lane", async () => {
+  const f = fixture();
+  f.put("a.ts", "// 123456\n".repeat(85000));
+  f.data.effort = "max";
+  let active = 0, peak = 0;
+  const deadlines: number[] = [];
+  f.deps.prepareReviewer = async (lane, effort) => ({
+    model: f.model[lane], effort, fingerprint: lane,
+    complete: async (_prompt, _signal, deadline) => {
+      deadlines.push(deadline!);
+      peak = Math.max(peak, ++active);
+      await Bun.sleep(15);
+      active--;
+      return {model:f.model[lane], effort, text:clean};
+    },
+  });
+  await f.review({authors:["openai/author"]});
+  expect(peak).toBe(3);
+  expect(deadlines[3]).toBeGreaterThan(deadlines[0]!);
+});
+
 test("a retry that fails on another lane may retry once more; a second retry that fails ends in HOLD", async () => {
   const f = fixture();
   f.data.answer = (lane) => lane === "openai" ? new Error("TimeoutError: operation timed out") : clean;
@@ -1703,6 +1763,10 @@ test("a retry that fails on another lane may retry once more; a second retry tha
   f.data.answer = () => clean;
   await expect(f.retry(third.reviewId)).rejects.toThrow("was already the second retry");
   expect(f.calls).toHaveLength(0);
+  f.deps.confirmRecovery = async () => true;
+  const recovered = await f.retry(third.reviewId);
+  expect(f.calls.map(c => c.lane)).toEqual(["openai"]);
+  expect(recovered.action).toBe("RESOLVE");
 });
 
 test("similar claims on the same line group fixes but require evidence for each finding", async () => {

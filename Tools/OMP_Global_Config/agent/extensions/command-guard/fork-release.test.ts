@@ -69,8 +69,25 @@ test("paired reviews require disjoint complete passes on the same fork parent", 
       if (fault === "none") await verifyReview(candidate, home, git);
       else await expect(verifyReview(candidate, home, git)).rejects.toThrow();
     }
-    await expect(verifyReview({...candidate, review:["main", "main"]}, home, git)).rejects.toThrow("paired");
-    await expect(verifyReview({...candidate, data:{"packages/catalog/src/models.json":ticket.commit}}, home, git)).rejects.toThrow("paired");
+    for (const count of [3, 8]) {
+      const parts = Array.from({length:count}, (_, i) => ({path:`src/${i}.ts`, blob:String(i+1).repeat(40)}));
+      const review = parts.map(file => file.path);
+      const rows = review.flatMap((reviewId, i) => [
+        {type:"cross-review", root, reviewId, highRisk:true, diffBase:ticket.parent, files:[parts[i]]},
+        {type:"cross-review-resolve", reviewId, pass:true, files:[parts[i]]},
+      ]);
+      await writeFile(ledger, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      const diff = async (_dir:string, cmd:string) => cmd === "show" ? ticket.parent :
+        parts.map(f => `:100644 100644 ${ticket.parent} ${f.blob} M\0${f.path}\0`).join("");
+      await verifyReview({...ticket, review}, home, diff);
+      await expect(verifyReview({...ticket, review:review.slice(1)}, home, diff)).rejects.toThrow("Incomplete");
+      for (const ids of [review.slice(0,1), [...review, review[1]], [...review, ...Array.from({length:6}, (_,i) => `extra${i}`)]])
+        await expect(verifyReview({...ticket, review:ids}, home, diff)).rejects.toThrow("Invalid split");
+      await expect(verifyReview({...ticket, review, data:{"packages/catalog/src/models.json":ticket.commit}}, home, diff)).rejects.toThrow("Invalid split");
+      rows.at(-1)!.files = [parts[0]];
+      await writeFile(ledger, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      await expect(verifyReview({...ticket, review}, home, diff)).rejects.toThrow("coverage");
+    }
   } finally { await rm(home,{recursive:true,force:true}); }
 });
 

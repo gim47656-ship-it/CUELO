@@ -64,6 +64,8 @@ export const MAX_PROBE_COMMAND_CHARS = 1_000;
 export const MAX_PROBE_TEXT_CHARS = 2_000;
 /** 모델 한 번 호출에 넣는 변경 본문 상한(UTF-8 바이트). 약 7만~10만 토큰이다. */
 export const MAX_INPUT_BYTES = 300 * 1024;
+const MAX_EFFORT_INPUT_BYTES = 160 * 1024;
+const MAX_CONCURRENT_BATCHES = 3;
 export const REVIEW_TIMEOUT_MS = 600_000;
 export const SLOT: Record<Lane, string> = { openai: "crossReviewOpenAI", anthropic: "crossReviewAnthropic" };
 export const LANE_TAG: Record<Lane, string> = { openai: "OAI", anthropic: "ANT" };
@@ -2412,16 +2414,16 @@ export function splitPart(part: ReviewPart, budget: number): ReviewPart[] {
 export type ReviewPlan = { prompts: string[] } | { refused: "shared-context" } | { refused: "too-many-batches"; batches: number };
 
 /**
- * 한 라운드의 reviewer 프롬프트. 한 번에 MAX_INPUT_BYTES 안에 들면 하나다. 넘으면 거절하지 않고(2026-10-28 사용자 결정) 변경 조각을 순서대로 묶어 나눈다:
+ * 한 라운드의 reviewer 프롬프트. maxBytes를 넘으면 변경 조각을 순서대로 묶어 나눈다.
  * 큰 파일은 splitPart로 자르고, 공통 부분(기준·앞 지적·입력·참고·probe 결과)은 모든 호출에 싣고, 숨김 단서는 그 호출에 실린 파일 것만 붙인다.
  * 공통 부분만으로 상한에 가까우면 shared-context, 나눈 호출이 MAX_REVIEW_BATCHES를 넘으면 too-many-batches로 거절 이유를 돌려준다.
  * build는 조각·단서·나눈 번호로 프롬프트 한 개를 만든다(buildReviewPrompt에 나머지 인자를 묶은 것).
  */
-export function planReviewPrompts(parts: readonly ReviewPart[], leads: readonly HidingLead[], build: (parts: ReviewPart[], leads: readonly HidingLead[], batch?: { index: number; count: number }, groups?: ReviewPart[][]) => string): ReviewPlan {
+export function planReviewPrompts(parts: readonly ReviewPart[], leads: readonly HidingLead[], build: (parts: ReviewPart[], leads: readonly HidingLead[], batch?: { index: number; count: number }, groups?: ReviewPart[][]) => string, maxBytes = MAX_INPUT_BYTES): ReviewPlan {
   const single = build([...parts], leads);
-  if (utf8(single) <= MAX_INPUT_BYTES) return { prompts: [single] };
+  if (utf8(single) <= maxBytes) return { prompts: [single] };
   const leadBytes = leads.slice(0, MAX_HIDING_LEADS_SHOWN).reduce((sum, lead) => sum + utf8(lead.path) + utf8(lead.text) + 48, 1024);
-  const budget = MAX_INPUT_BYTES - utf8(build([], [], { index: MAX_REVIEW_BATCHES, count: MAX_REVIEW_BATCHES })) - leadBytes - BATCH_MARGIN_BYTES;
+  const budget = maxBytes - utf8(build([], [], { index: MAX_REVIEW_BATCHES, count: MAX_REVIEW_BATCHES })) - leadBytes - BATCH_MARGIN_BYTES;
   if (budget < MIN_BATCH_CHANGE_BYTES) return { refused: "shared-context" };
   const tag = (part: ReviewPart) => 2 * part.kind.length + utf8(part.path) + 48;
   const groups: ReviewPart[][] = [];
@@ -2439,7 +2441,19 @@ export function planReviewPrompts(parts: readonly ReviewPart[], leads: readonly 
     const shown = new Set(batch.map((part) => part.path));
     return build(batch, leads.filter((lead) => shown.has(lead.path)), groups.length > 1 ? { index: index + 1, count: groups.length } : undefined, groups);
   });
-  return prompts.some((prompt) => utf8(prompt) > MAX_INPUT_BYTES) ? { refused: "shared-context" } : { prompts };
+  return prompts.some((prompt) => utf8(prompt) > maxBytes) ? { refused: "shared-context" } : { prompts };
+}
+
+async function runBatches<T>(prompts: string[], run: (prompt: string, index: number) => Promise<T>): Promise<T[]> {
+  const results = new Array<T>(prompts.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_BATCHES, prompts.length) }, async () => {
+    while (next < prompts.length) {
+      const index = next++;
+      results[index] = await run(prompts[index]!, index);
+    }
+  }));
+  return results;
 }
 
 export interface ParsedFinding { severity: CrossReviewFinding["severity"]; kind: FindingKind; file: string; line?: number; claim: string; why: string; probe?: CrossReviewProbe; proof?: CrossReviewProofLevel; origin?: "pre-existing"; basis?: CrossReviewFinding["basis"]; trigger?: string; impact?: string; criterion?: string; symbol?: string }
@@ -3701,6 +3715,18 @@ function interruptedCalls(row: CheckedRecord): string[] | undefined {
   return calls;
 }
 
+function recoveryAvailable(records: readonly CrossReviewLedgerRecord[], attempt: CheckedRecord): boolean {
+  const seen = new Set<string>();
+  let row: CheckedRecord | undefined = attempt;
+  while (row) {
+    if (row.approvedRecovery || seen.has(row.reviewId)) return false;
+    if (!row.retryOf) return true;
+    seen.add(row.reviewId);
+    row = findReview(records, row.retryOf) as CheckedRecord | undefined;
+  }
+  return false;
+}
+
 /** All HOLD surfaces and admission use the same decision. Only admission can request user consent. */
 function retryDecision(records: readonly CrossReviewLedgerRecord[], attempt: CheckedRecord): { hold?: string; recovery?: string } {
   const unit = workUnitReviews(records, [attempt.reviewId], { root: attempt.root, paths: new Set(attempt.files.map(({ path }) => path)) });
@@ -3708,21 +3734,22 @@ function retryDecision(records: readonly CrossReviewLedgerRecord[], attempt: Che
   const repeated = original && sameFailure(attempt, original);
   // An ordinary retry may change the plan. Only the latest attempt binds recovery; it must
   // not have carried answers across different plans.
-  const failures = repeated && !original.retryOf && original.sessionId && original.sessionId === attempt.sessionId &&
+  const available = recoveryAvailable(records, attempt);
+  const failures = available && original && (repeated || original.retryOf) && original.sessionId && original.sessionId === attempt.sessionId &&
     (original.planFingerprint === attempt.planFingerprint || !attempt.parts?.some(part => part.reused)) &&
-    interruptedCalls(original) && interruptedCalls(attempt);
+    interruptedCalls(attempt);
   const spent = unitSpent(unit, !attempt.probeResults?.length, failures ? failures.length : 1, !!attempt.capExtension);
   if (spent) return { hold: holdText(unit, spent) };
-  if (attempt.approvedRecovery) return { hold: `HOLD: ${attempt.reviewId} used its one approved retry. ${HOLD_STEP}` };
-  if (repeated) {
-    const reason = `HOLD: ${attempt.reviewId} retried ${attempt.retryOf} and failed on the same calls.`;
+  if (!available) return { hold: `HOLD: ${attempt.reviewId} used its one approved retry or has an incomplete retry chain. ${HOLD_STEP}` };
+  if (repeated || original?.retryOf) {
+    const reason = repeated ? `HOLD: ${attempt.reviewId} retried ${attempt.retryOf} and failed on the same calls.`
+      : `HOLD: ${attempt.reviewId} was already the second retry of a failed review.`;
     if (failures && unfinishedAttempt(records, attempt)) {
       const recovery = failures.join(", ");
       return { recovery, hold: `${reason} ${recovery}. Only Main in the original session can request one interactive retry of these calls with action:"review", previousReviewId:"${attempt.reviewId}"${attempt.probeResults?.length ? " and the same probeResults" : ""}. Keep the plan unchanged. Approval is not PASS or permission to publish.` };
     }
     return { hold: `${reason} ${HOLD_STEP}` };
   }
-  if (original?.retryOf) return { hold: `HOLD: ${attempt.reviewId} was already the second retry of a failed review. ${HOLD_STEP}` };
   return {};
 }
 
@@ -5981,7 +6008,11 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     verifyIds.set(batch.index, ids);
     return verificationPrompt(shownParts, chainFindings, fixes, changedVerifyInputs, observedRuns, priorFor(ids), codePrevious?.round, evidenceGaps, limitsShown);
   };
-  const plan = planReviewPrompts(parts, verifyFixes ? [] : hidingLeads, (shownParts, shownLeads, batch, groups) => verifyFixes
+  const lanesBeforeLimit = families;
+  if (retry) families = limitRetryLanes(families, failed!);
+  const droppedOnRetry = lanesBeforeLimit.filter((lane) => !families.includes(lane));
+  const { configs: prepared, roundEffort } = carryContext ?? await prepare(families);
+  const makePlan = (maxBytes: number) => planReviewPrompts(parts, verifyFixes ? [] : hidingLeads, (shownParts, shownLeads, batch, groups) => verifyFixes
     ? verifyBatch(shownParts, batch, groups)
     : buildReviewPrompt({
     acceptance, acceptedLimits: limitsShown, checks, codeGate, ...requestContext, round, previousCodeRound: codePrevious?.round, parts: shownParts,
@@ -5994,7 +6025,14 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     probeAvailable: canProbe,
     hidingLeads: shownLeads, batch, observedRuns, namedChanges,
     verdictFindings, settledFindings: new Set(standing.keys()),
-  }));
+  }), maxBytes);
+  const useSmallBatches = prepared.some(entry => (entry.reviewer?.effort ?? roundEffort) === "max");
+  let plan = makePlan(useSmallBatches ? MAX_EFFORT_INPUT_BYTES : MAX_INPUT_BYTES);
+  if (useSmallBatches && "refused" in plan) {
+    assigned.clear();
+    verifyIds.clear();
+    plan = makePlan(MAX_INPUT_BYTES);
+  }
   if ("refused" in plan) {
     // 전체 바이트만 알리면 작은 파일을 빼도 줄지 않는 이유를 Main이 직접 재야 했다(10-23, 13→6→5개 파일에 490KB→472KB).
     const pieces = [
@@ -6022,10 +6060,6 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const settledBlobs = await currentBlobs(deps.exec, git, root, reviewedFiles.map((file) => file.path));
   const moved = reviewedFiles.filter((file) => settledBlobs.get(file.path) !== file.blob).map((file) => file.path);
   if (moved.length > 0) throw new CrossReviewRefusal(`${moved.join(", ")} changed while the review input was being prepared; run the review again once the files are stable.`);
-  const lanesBeforeLimit = families;
-  if (retry) families = limitRetryLanes(families, failed!);
-  const droppedOnRetry = lanesBeforeLimit.filter((lane) => !families.includes(lane));
-  const { configs: prepared, roundEffort } = carryContext ?? await prepare(families);
   const stamp = reviewerStamp(families, prepared);
   const currentCarryScope = contextForCarry(stamp, references, inputEntries, checks, carryRequest);
   const carryScope = !probeRound && !skippedInputs.length && !skippedReferences.length && !namedChanges.length &&
@@ -6127,9 +6161,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const report = () => deps.onProgress?.({ round, reviewers: progress.map((item) => ({ ...item })), text: describeProgress(round, progress) });
   report();
   const remainingMs = Math.max(0, Math.floor((MAX_WORK_UNIT_REVIEW_SECONDS - unit.seconds) * 1000));
-  const callWindowMs = Math.min(REVIEW_TIMEOUT_MS, remainingMs);
-  const callDeadline = Date.now() + callWindowMs;
-  const callSignal = AbortSignal.any([signal, AbortSignal.timeout(callWindowMs)]);
+  const unitDeadline = Date.now() + remainingMs;
   const runs = families.map(async (family, index) => {
     const started = Date.now();
     let usage: CrossReviewUsage | undefined;
@@ -6162,12 +6194,17 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       && prior.every((part) => part.model === config.reviewer!.model && part.status === "error" && part.outage)
       ? config.reviewer.backup : undefined;
     const fallback = backup ? { model: config.reviewer!.model, kind: "outage" } : undefined;
-    const results = await Promise.all(prompts.map(async (prompt, part) => {
+    const results = await runBatches(prompts, async (prompt, part) => {
       const batch = part + 1;
       const saved = savedAnswers[index]![part];
       let startedCall = false;
+      const start = Date.now();
+      const windowMs = Math.min(REVIEW_TIMEOUT_MS, Math.max(0, unitDeadline - start));
+      const callDeadline = start + windowMs;
+      const callSignal = AbortSignal.any([signal, AbortSignal.timeout(windowMs)]);
       try {
         if ("error" in config) throw config.error;
+        if (!windowMs && saved === undefined) throw new Error("Review time budget exhausted");
         const answer = saved === undefined
           ? await beforeModelAbort(callSignal, () => {
             startedCall = true;
@@ -6204,7 +6241,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
           text: called?.partial ?? "", error: message, limit,
         };
       }
-    }));
+    });
     const diagnostic = results.find((item) => item.error !== undefined && !item.limit)
       ?? results.find((item) => item.meta.status === "unparsable")
       ?? results.find((item) => item.error !== undefined);

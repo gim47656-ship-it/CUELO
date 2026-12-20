@@ -8,7 +8,7 @@ description: After publication: CI, deploy, restart, Windows sync.
 
 - 포크 게시(2026-12-12): 사용자가 해당 릴리스를 요청했을 때만 CUELO 소스의 Linux Main이 `cuelo_fork_release --action check --tag <태그> --commit <전체 SHA>`를 실행한다. 운영판의 `Tools/CUELO_Setup/files/fork-release.json`과 포크 변경의 검토 기록, 패키지 해시를 대조한 뒤 같은 인자로 `--action publish`를 쓴다. 대상은 `gim47656-ship-it/oh-my-pi-cuelo`뿐이다. 실패하면 태그와 초안 상태를 보고한다. 기존 릴리스를 고치거나 삭제하지 않는다. 다음 후보는 승인 기록을 새로 검토하고 배포한다.
   포크와 승인 파일 모두 검토 상한 뒤 Main이 근거와 검사로 종결한 PASS도 인정한다. 포크 티켓의 `review`에는 통과한 회차 ID를 적고, 부모 커밋은 그 체인의 첫 검토와 대조한다. 상한 도달이나 검토 면제만으로는 게시하지 않는다.
-  파일을 나눠 검토했다면 `review`에 고위험 검토를 통과한 회차 ID 두 개를 배열로 적고 `data`는 비운다. 두 검토 모두 같은 포크와 부모 커밋에서 시작해야 한다. 변경 파일마다 정확히 한 검토가 해당 파일의 최종 내용을 승인해야 한다.
+  파일을 나눠 검토했다면 `review`에 서로 다른 고위험 PASS 회차 ID 2~8개를 배열로 적고 `data`는 비운다. 모든 검토는 같은 포크와 부모 커밋에서 시작해야 한다. 변경 파일마다 정확히 한 검토가 해당 파일의 최종 내용을 승인해야 한다.
 - 배포 확인(사용자, 2026-09-26, 2026-09-29, 2026-09-30): 집과 사무실은 현재 네이티브 Linux Mint이며 같은 절차를 따른다.
   실제 hostname과 런타임을 확인하고 검증, 커밋과 push 뒤 해당 CI 결과를 보고해 배포 승인을 받는다.
   예약 작업의 commit/push 승인은 배포나 재시작 승인이 아니다. stage/rollback 삭제, 다른 PC 배포, CLI 갱신과 비용은 별도 승인이다.

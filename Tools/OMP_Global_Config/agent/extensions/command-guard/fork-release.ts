@@ -15,7 +15,7 @@ const supplemental = new Set([
 ]);
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 export interface Ticket {
-  version: string; revision: number; commit: string; parent: string; review: string | [string, string];
+  version: string; revision: number; commit: string; parent: string; review: string | string[];
   branch?: string;
   manifest: string; data: Record<string, string>;
 }
@@ -44,8 +44,8 @@ export async function verifyReview(t: Ticket, home: string, git: (dir: string, .
   const root = join(home, "src/oh-my-pi-cuelo");
   const records = readCrossReviewRecords(join(home, ".omp/agent/routing-ledger.jsonl"), true);
   const ids = typeof t.review === "string" ? [t.review] : t.review;
-  if (typeof t.review !== "string" && (!Array.isArray(ids) || ids.length !== 2 ||
-      ids[0] === ids[1] || Object.keys(t.data).length !== 0)) throw Error("Invalid paired fork reviews");
+  if (typeof t.review !== "string" && (!Array.isArray(ids) || ids.length < 2 || ids.length > 8 ||
+      new Set(ids).size !== ids.length || Object.keys(t.data).length !== 0)) throw Error("Invalid split fork reviews");
   const passes = releasePasses(records, root);
   const approved = new Map<string, string>();
   for (const id of ids) {
