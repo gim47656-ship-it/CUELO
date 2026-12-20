@@ -57,6 +57,7 @@ function controls(options: { thinkingLevel?: string; thinkingLevelCeiling?: stri
 	const entries: Entry[] = [];
 	const wire: { effort?: unknown } = {};
 	const host = {
+		notePromptShapeChanging() {},
 		agent: {
 			setThinkingLevel: (effort: unknown) => {
 				wire.effort = effort;

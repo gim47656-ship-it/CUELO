@@ -44,6 +44,7 @@ const fixture = (options: { branch?: unknown[]; ceiling?: string; efforts?: stri
   const settings = settingsLike({ get: (key: string) => key === "providers.autoThinkingMinEffort" ? "low" : key === "providers.autoThinkingMaxEffort" ? options.max : undefined });
   if (options.makerEffort) Reflect.set(settings, Symbol.for("cuelo.makerEffort"), options.makerEffort);
   const control = new ModelControls({
+    notePromptShapeChanging() {},
     agent: { setThinkingLevel() {}, setDisableReasoning() {}, metadataForProvider: () => undefined },
     settings,
     modelRegistry: {}, providerSessionState: new Map(),

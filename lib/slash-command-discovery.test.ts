@@ -10,6 +10,7 @@ type SlashSession = Parameters<typeof getAvailableSlashCommands>[0];
 function makeSession(promptTemplates: { name: string; description: string; source: string }[] = []): SlashSession {
   return {
     extensionRunner: undefined,
+    isSpotlightCompactionAvailable: () => false,
     customCommands: [],
     mcpPromptCommands: [],
     skills: [],
@@ -39,9 +40,11 @@ test("advertises shared SDK builtins but not TUI-only commands", async () => {
 
   // Shared text/ACP builtins come through the SDK discovery pipeline.
   assert.equal(byName.get("compact")?.source, "builtin");
+  assert.ok(!byName.get("compact")?.subcommands?.some(sub => sub.name === "spotlight"));
+  assert.equal(byName.get("plan")?.source, "builtin");
+  assert.equal(byName.get("plan")?.input?.hint, "[on|off|prompt]");
 
   // TUI-only commands without a shared handler are not advertised.
-  assert.equal(byName.has("plan"), false);
   assert.equal(byName.has("settings"), false);
 });
 

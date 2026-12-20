@@ -4063,10 +4063,8 @@ for (const shape of ["park-work", "pending-wake"] as const) {
 	await life.dispose();
 }
 
-// 18.18.2: a process-wide lifecycle teardown cuts a running agent off with a process-exit reason (so `omp --restore` can go on
-// with it); a root-scoped teardown (one CUELO session closing) keeps stopping its own children as before and never touches
-// another root's agents. Real AgentRegistry and AgentLifecycleManager; the sessions are fixtures that record dispose().
-console.log("\n[33b] 수명주기 dispose — root 범위 정리는 남의 root 를 건드리지 않고, 프로세스 전체 정리만 실행 중 agent 를 process-exit 로 끊는다");
+// A root teardown now records exit for resumable children, just like process teardown.
+console.log("\n[33b] 수명주기 dispose — root별 격리와 복구용 종료 사유");
 {
 	const { AgentLifecycleManager } = await import(`${CORE}/registry/agent-lifecycle.ts`);
 	const modernLifecycle = (await Bun.file(`${CORE}/registry/agent-lifecycle.ts`).text()).includes("AgentReleaseOptions");
@@ -4084,7 +4082,12 @@ console.log("\n[33b] 수명주기 dispose — root 범위 정리는 남의 root 
 	worker("ChildA", "RootA");
 	worker("ChildB", "RootB");
 	await life.dispose(undefined, rootA);
-	check("root 범위 정리는 그 root 의 running 자식만 dispose 하고 옵션 없이 멈춘다", disposeCalls.get("ChildA")?.length === 1 && disposeCalls.get("ChildA")?.[0] === undefined, JSON.stringify([...disposeCalls]));
+	const { version } = await Bun.file(`${CORE}/../package.json`).json();
+	const child = disposeCalls.get("ChildA");
+	const rootExit = Bun.semver.order(version, "19.8.4") >= 0;
+	check("root 범위 정리는 해당 자식만 한 번 종료하고 코어 버전에 맞는 종료 사유를 남긴다",
+		child?.length === 1 && (rootExit ? (child[0] as { reason?: string } | undefined)?.reason === "exit" : child[0] === undefined),
+		JSON.stringify([...disposeCalls]));
 	check("root 범위 정리는 다른 root 의 자식을 건드리지 않는다", !disposeCalls.has("ChildB"), JSON.stringify([...disposeCalls]));
 	await life.dispose();
 	const cut = disposeCalls.get("ChildB")?.[0] as { reason?: unknown } | undefined;

@@ -127,6 +127,7 @@ const controls = (
 	const entries: Array<{ customType: string; data: Record<string, unknown> }> = [];
 	const control = new ModelControls(
 		{
+			notePromptShapeChanging() {},
 			agent: { setThinkingLevel() {}, setDisableReasoning() {}, metadataForProvider: () => undefined },
 			settings: options.settings ?? autoSettings,
 			modelRegistry: registry,

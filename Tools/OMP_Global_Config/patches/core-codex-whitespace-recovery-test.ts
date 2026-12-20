@@ -262,7 +262,9 @@ async function runCase(name: string, opts: { behaviors: Behavior[]; flag: boolea
 		] as never,
 	});
 	const session = created.session;
-	session.setTextOutputCommitted(true); // the user's main session renders text as it streams
+	// Main sessions render text as it streams.
+	if ("setTextOutput" in session) session.setTextOutput("committed");
+	else session.setTextOutputCommitted(true);
 	session.agent.streamFn = ((model: { provider: string; api: string; id: string }, context: { messages: Msg[] }, options: Record<string, unknown>) => {
 		if (model.provider === "openai-codex" && opts.inject !== undefined) {
 			const stream = createAssistantMessageEventStream();

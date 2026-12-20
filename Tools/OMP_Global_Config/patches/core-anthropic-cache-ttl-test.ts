@@ -5,7 +5,7 @@
 // [2] OAuth: ttl 1h 유지. 19.4.3부터 Claude Code 프로필에 같은 beta를 붙인다.
 // [3] 1시간 보존 미지원 모델: ttl 없음(5분), beta 없음, warmer short.
 // [4] 명시 cacheRetention "short" 와 PI_CACHE_RETENTION=short 는 여전히 이긴다: ttl 없음, beta 없음.
-// [5] beta 를 거절하는 경로(compat.extendedCacheTtlBeta: false): ttl 1h, beta 없음.
+// [5] Vertex rawPredict: ttl 1h, beta 없음(헤더와 본문 모두).
 // 네트워크·`~/.omp` 접근 없음(임시 폴더, 127.0.0.1 fixture).
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -42,7 +42,9 @@ const server = Bun.serve({
 			}
 		};
 		walk(body);
-		last = { betas: (request.headers.get("anthropic-beta") ?? "").split(",").map(beta => beta.trim()), ttls };
+		const betas = (request.headers.get("anthropic-beta") ?? "").split(",").map(beta => beta.trim());
+		if (Array.isArray(body.anthropic_beta)) betas.push(...body.anthropic_beta);
+		last = { betas, ttls };
 		const events = [
 			{ type: "message_start", message: { id: "fixture", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
 			{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -105,7 +107,9 @@ try {
 	}
 
 	console.log("[5] beta 를 거절하는 경로: ttl 1h, beta 없음");
-	const noBeta = { ...model, compat: { ...model.compat, extendedCacheTtlBeta: false } };
+	const noBeta = Bun.semver.order(aiVersion, "19.8.4") >= 0
+		? { ...model, provider: "google-vertex", baseUrl: `${model.baseUrl}/publishers/anthropic/models/${model.id}:streamRawPredict` }
+		: { ...model, compat: { ...model.compat, extendedCacheTtlBeta: false } };
 	seen = await send(noBeta, API_KEY);
 	assert.deepEqual([...new Set(seen.ttls)], ["1h"]);
 	assert.ok(!seen.betas.includes(BETA), "a route that refuses the beta never receives it");
