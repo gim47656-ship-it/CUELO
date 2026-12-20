@@ -1123,6 +1123,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         }
         // 신뢰 표시 관찰: 게시 결과를 받은 세션과 미신뢰 거부가 도착한 세션을 센다.
         const recentEntry = counted && time >= now - 7 * DAY_MS;
+        if (recentEntry && observer) {
+          if (entry.type === "custom" && entry.customType === "prompt-prefix-ledger") observer.counts.followup.prefixRecords++;
+          if (entry.type === "message" && entry.message?.role === "assistant" && entry.message.provider === "anthropic") observer.counts.followup.anthropicReplies++;
+        }
         if (recentEntry && !untrustedSeen && (entry.type === "custom" || entry.type === "custom_message") && entry.customType === "async-result") {
           untrustedSeen = textOf(entry.content).includes(UNTRUSTED_REFUSAL);
         }
@@ -1167,6 +1171,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           // 색인은 본문 대신 저장 JSON 값의 바이트 수와 지문을 준다(lib/session-index/project.ts). 내용이 없는 결과는 세지 않는다.
           const print = typeof lm.contentHash === "string" ? `h:${lm.contentHash}` : null;
           if (print !== null) {
+            if (recentEntry && observer && resultPath === "skill://unslop-code/references/module-slop.md") observer.counts.followup.moduleReads++;
             let repeat = false;
             if (resultPath !== undefined) {
               let seen = readSeen.get(resultPath);

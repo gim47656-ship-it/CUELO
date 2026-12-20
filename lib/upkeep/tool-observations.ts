@@ -9,11 +9,12 @@ function empty() {
     spaceMissing: 0, timeoutMethod: 0, xdReadErrors: 0, scratchHints: 0, scratchRepeats: 0,
   };
 }
-export type ToolObservations = ReturnType<typeof empty>;
+const followup = () => ({ moduleReads: 0, anthropicReplies: 0, prefixRecords: 0 });
+export type ToolObservations = ReturnType<typeof empty> & { followup?: ReturnType<typeof followup> };
 
 /** Call IDs stay local. Each result can settle only one call, including across fork copies. */
 export class ToolObserver {
-  readonly counts = empty();
+  readonly counts = { ...empty(), followup: followup() };
   private pending = new Map<string, Watched>();
   private previousHint = "";
   private awaitingHint = false;
@@ -68,10 +69,12 @@ function exact(value: unknown, shape: object): value is Record<string, unknown> 
 
 export function parseToolObservations(value: unknown): ToolObservations | undefined {
   const shape = empty();
-  if (!exact(value, shape)) return;
+  if (!exact(value, shape) && !exact(value, { ...shape, followup: null })) return;
   const count = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
   for (const [key, item] of Object.entries(value)) {
-    if (watched(key)) {
+    if (key === "followup") {
+      if (!exact(item, followup()) || !Object.values(item).every(count)) return;
+    } else if (watched(key)) {
       if (!exact(item, shape[key]) || !Object.values(item).every(count)) return;
       if (Number(item.errors) > Number(item.results) || Number(item.results) > Number(item.calls)) return;
     } else if (!count(item)) return;
@@ -91,6 +94,8 @@ export function toolObservationBlock(o: ToolObservations | undefined, at: string
   return [title, "", "호출 시각 기준입니다. bash는 종료 코드가 있는 결과 중 0이 아닌 건수입니다. 판정이 호출보다 적으면 일부만 측정했습니다.", ...rows,
     o.ego_browser.results ? `- task space not found ${o.spaceMissing}, page.waitForTimeout is not a function ${o.timeoutMethod}` : "- 브라우저 오류 유형 미측정",
     o.read.results ? `- xd:// 읽기 오류 ${o.xdReadErrors}` : "- 도움말 읽기 오류 미측정",
+    o.followup && (o.read.results || o.followup.moduleReads) ? `- 설계 참고 자료(module-slop.md) 단독 읽기 성공 ${o.followup.moduleReads}건(결과 시각 기준)` : "- 설계 참고 자료 열람 미측정",
+    o.followup ? `- Anthropic 응답 ${o.followup.anthropicReplies}건, prompt-prefix-ledger 기록 ${o.followup.prefixRecords}건(각각 집계, ${o.followup.anthropicReplies ? "요청별 대응은 미확인" : "응답 표본 없어 캐시 장부 빈도 미측정"})` : "- 캐시 장부 빈도 미측정",
     o.bash.results || o.scratchHints ? `- 임시 스크립트 안내 ${o.scratchHints}건, 같은 턴 다음 bash 결과 뒤 같은 안내 ${o.scratchRepeats}건(오류 감소 여부는 별도 판정)` : "- 임시 스크립트 안내 미측정",
   ].join("\n");
 }
