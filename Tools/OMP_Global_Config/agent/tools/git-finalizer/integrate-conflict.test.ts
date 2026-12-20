@@ -265,6 +265,7 @@ describe("git_integrate", () => {
 
   test("keeps wt/nightly-* (updated only) and a session copy that holds commits from elsewhere", async () => {
     const f = await fixture();
+    const before = git(f.work, ["rev-parse", "HEAD"]);
     // 야간 브랜치는 아침 보고가 읽으므로 지우지 않고 rebase된 tip으로 맞춘다. 날짜 뒤에 접미사가 붙어도 같다.
     git(f.tree, ["checkout", "-q", "-b", "wt/nightly-20261106-extra"]);
     await commitIn(f.tree, { "b.txt": "nightly-b\n" }, "feat: nightly b");
@@ -272,6 +273,13 @@ describe("git_integrate", () => {
     await pushOther(f, { "a.txt": "target-a\n" }, "fix: target a");
     const nightly = await integrate(f.tree, { checks: [] });
     expect(nightly.output?.details).toMatchObject({ ok: true, stage: "complete" });
+    expect(remoteRef(f)).toBe(nightly.output?.details.commitSha);
+    expect(remoteRef(f)).not.toBe(before);
+    expect(git(f.work, ["rev-parse", "HEAD"])).toBe(before);
+    expect(nightly.output?.details.mainCheckoutSynced).toBeNull();
+    expect(nightly.output?.details.mainCheckout).toContain("wt/nightly-* policy");
+    expect(nightly.output?.content[0].text).toContain("Main checkout: skipped");
+    expect(nightly.output?.content[0].text).not.toContain("WARNING: Main checkout not synchronized");
     expect(remoteRef(f, "refs/heads/wt/nightly-20261106-extra")).toBe(remoteRef(f));
     // 야간 브랜치는 로컬도 그대로다.
     expect(nightly.output?.details.localBranch).toContain("wt/nightly-* stays");

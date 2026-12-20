@@ -10,9 +10,11 @@
  *   한 줄로 선다. 뒤에 선 세션은 앞 세션이 게시한 tip 위에서 한 번만 검사한다. git_finalize는 차례를 기다리지 않는다.
  */
 import type { CustomTool, CustomToolContext } from "@oh-my-pi/pi-coding-agent";
+import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { spawn } from "node:child_process";
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { constants } from "node:fs";
+import { open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
@@ -24,7 +26,6 @@ import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "..
 import type { ToolApi } from "./index";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { isWindowsDrivePath } from "./wsl-git";
-import { syncBehindUpstream } from "./sync-upstream";
 import { acceptWaiver, type AuthorizeWaiver } from "./waiver-origin";
 import { isCheckCommand } from "../../cuelo-plugins/recheck-hint";
 
@@ -512,7 +513,8 @@ async function syncSessionBranch(repo: Repo, state: State, tip: string): Promise
 }
 
 /** 게시 뒤 지우는 세션 브랜치: `wt/<topic>`이되 아침 보고가 읽는 야간 브랜치(`wt/nightly-*`, 보통 `wt/nightly-YYYYMMDD`)는 뺀다. */
-const retirableBranch = (branch: string) => branch.startsWith("wt/") && !branch.startsWith("wt/nightly-");
+const nightlyBranch = (branch: string) => branch.startsWith("wt/nightly-");
+const retirableBranch = (branch: string) => branch.startsWith("wt/") && !nightlyBranch(branch);
 
 /**
  * 대상에 게시를 마친 `wt/<topic>` 세션 브랜치의 원격 사본을 지운다(2026-11-06 사용자 결정: 병합된 원격 `wt/*`가 게시마다 하나씩
@@ -635,11 +637,53 @@ export async function reattachRetiredBranch(cwd: string, options: { signal?: Abo
   return { status: "attached", branch, note: `re-created ${branch} at ${head} (git_integrate had removed it after publishing)` };
 }
 
-/**
- * 게시한 뒤 메인 체크아웃이 같은 대상 브랜치에 있으면 git_finalize 앞단과 같은 방식(뒤처지기만 했을 때 fast-forward, 겹치는
- * 커밋 안 한 수정은 충돌 없을 때만 3-way)으로 따라가게 한다(2026-11-14 사용자 목표: 합친 뒤 메인 체크아웃이 main을 받는다).
- * 다른 브랜치·분리된 HEAD·갈라진 이력이면 건드리지 않고 그 이유만 돌려준다.
- */
+async function hasGitLock(dir: string): Promise<boolean> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name.endsWith(".lock") || (entry.isDirectory() && await hasGitLock(join(dir, entry.name)))) return true;
+  }
+  return false;
+}
+
+// Standalone profiles cannot import the app. Match lib/repo-sync/busy-files.ts on disk.
+async function checkoutActivity(root: string) {
+  const dir = join(getAgentDir(), "cuelo-busy-cwds");
+  let names: string[];
+  try { names = await readdir(dir); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    return "unknown-idle";
+  }
+  let unresolved = false;
+  for (const name of names) {
+    if (!/^\d+(?:-\d+)?\.json$/.test(name)) continue;
+    let file;
+    try {
+      file = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const info = await file.stat();
+      if (!info.isFile() || (info.mode & 0o777) !== 0o600 || (process.getuid && info.uid !== process.getuid())) continue;
+      const s = JSON.parse(await file.readFile("utf8"));
+      const age = Date.now() - s.writtenAt;
+      const absolute = (p: unknown) => typeof p === "string" && p.startsWith("/");
+      if (!Number.isInteger(s.pid) || s.pid <= 0 || !(s.port === null || (Number.isInteger(s.port) && s.port > 0 && s.port <= 65535)) ||
+        name !== (s.port === null ? `${s.pid}.json` : `${s.port}-${s.pid}.json`) ||
+        !Number.isFinite(s.writtenAt) || age < 0 || age >= 120_000 ||
+        !Array.isArray(s.cwds) || !s.cwds.every(absolute) || !absolute(s.appDir) ||
+        !Number.isInteger(s.unresolved) || s.unresolved < 0) continue;
+      try { process.kill(s.pid, 0); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EPERM") continue;
+      }
+      if (s.cwds.some((cwd: string) => {
+        const rel = relative(root, cwd);
+        return rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep);
+      })) return "busy";
+      unresolved ||= s.unresolved > 0;
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && !["ENOENT", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return "unknown-idle";
+    } finally { await file?.close(); }
+  }
+  return unresolved ? "unknown-idle" : undefined;
+}
+
+// Only advance a clean, idle checkout to the exact commit verified on the remote.
 async function followMainCheckout(repo: Repo, state: State, pushed: string) {
   const blocked = (note: string) => ({ synced: false, note });
   // -z: 탭·줄바꿈 같은 문자가 든 경로를 git이 따옴표로 감싸 바꾸지 않게 NUL 구분 출력으로 읽는다. 첫 빈 필드까지가 첫 항목(메인 체크아웃)이다.
@@ -651,15 +695,32 @@ async function followMainCheckout(repo: Repo, state: State, pushed: string) {
   if (!path || main.includes("bare")) return blocked("the repository has no main checkout");
   const branch = main.find((field) => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
   if (branch !== state.target) return blocked(`${path} is on ${branch ?? "a detached HEAD"}, not ${state.target}; left unchanged`);
-  const sync = await syncBehindUpstream(spawnExec(), "git", path);
-  const note = sync.pulled === 0 ? `${path}: ${sync.note ?? "already up to date"}`
-    : `fast-forwarded ${path} by ${sync.pulled} commit(s)` + (sync.merged.length ? `; merged uncommitted edits in ${sync.merged.join(", ")}` : "");
-  const ref = await git(repo, ["-C", path, "symbolic-ref", "-q", "HEAD"]);
-  const included = await git(repo, ["-C", path, "merge-base", "--is-ancestor", pushed, "HEAD"]);
-  if (ref.code !== 0 || ref.stdout.trim() !== `refs/heads/${state.target}` || included.code !== 0) {
-    return blocked(`${path}: ${sync.note ?? `could not verify ${pushed} on ${state.target}`}`);
+  const root = await realpath(path);
+  const runMain = (...args: string[]) => gitOk(repo, "main-checkout", ["-C", path, "-c", "core.hooksPath=/dev/null", ...args]);
+  const onTarget = async () => await runMain("symbolic-ref", "-q", "HEAD") === `refs/heads/${state.target}`;
+  const safety = async () => {
+    if (await hasGitLock(repo.commonDir)) return "git-lock";
+    const activity = await checkoutActivity(root);
+    if (activity) return activity;
+    if (await runMain("--no-optional-locks", "status", "--porcelain", "--untracked-files=no")) return "dirty";
+    if (!await onTarget()) return "other-branch";
+  };
+  const first = await safety();
+  if (first) return blocked(`${path}: ${first}`);
+  const head = await runMain("rev-parse", "HEAD");
+  if (head === pushed) return { synced: true, note: `${path}: already up to date` };
+  if (!await isAncestor(repo, head, pushed)) {
+    return blocked(`${path}: ${await isAncestor(repo, pushed, head) ? "ahead" : "diverged"}`);
   }
-  return { synced: true, note };
+  const count = await runMain("rev-list", "--count", `${head}..${pushed}`);
+  const again = await safety();
+  if (again) return blocked(`${path}: ${again}`);
+  if (await runMain("rev-parse", "HEAD") !== head) return blocked(`${path}: HEAD changed`);
+  await runMain("-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", pushed);
+  if (!await onTarget() || !await isAncestor(repo, pushed, await runMain("rev-parse", "HEAD"))) {
+    return blocked(`${path}: could not verify ${pushed} on ${state.target}`);
+  }
+  return { synced: true, note: `fast-forwarded ${path} by ${count} commit(s)` };
 }
 
 async function ensureCleanTracked(repo: Repo, stage: string): Promise<void> {
@@ -889,8 +950,10 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       : retired.gone
         ? await retireLocalBranch(repo, state, outcome.pushed).catch((retireError) => `local branch cleanup failed: ${String(retireError)}`)
         : "the local branch was kept because its remote copy was kept";
-    const { synced, note: mainNote } = await followMainCheckout(repo, state, outcome.pushed)
-      .catch((error) => ({ synced: false, note: `main checkout follow failed: ${String(error)}` }));
+    const { synced, note: mainNote } = nightlyBranch(state.branch)
+      ? { synced: null, note: "skipped by wt/nightly-* policy; main checkout left unchanged" }
+      : await followMainCheckout(repo, state, outcome.pushed)
+        .catch((error) => ({ synced: false, note: `main checkout follow failed: ${String(error)}` }));
     const files = (await gitOk(repo, "complete", ["diff", "--name-only", "-z", "--no-renames", state.previousTarget, outcome.pushed])).split("\0").filter(Boolean);
     await clearState(repo);
     const syncHint = process.platform === "win32" ? "" : `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
@@ -900,11 +963,11 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
     return {
       content: [{
         type: "text" as const,
-        text: (synced ? "" : `WARNING: Main checkout not synchronized. ${mainNote}. Report this separately; the push succeeded. Do not push again.\n`)
+        text: (synced === false ? `WARNING: Main checkout not synchronized. ${mainNote}. Report this separately; the push succeeded. Do not push again.\n` : "")
           + `Integrated ${state.branch} and pushed ${outcome.pushed} to ${state.remote} ${upstreamRef}.`
           + (turn.waitedSeconds >= 1 ? ` Waited ${turn.waitedSeconds}s for another local git_integrate to ${state.target} to finish first.` : "")
           + (state.moves > 0 ? ` The target moved ${state.moves} time(s) before the push; the branch was rebased onto it and checked on the commit that was pushed.` : "")
-          + ` Session branch: ${branchNote}. Local branch: ${localNote}.` + (synced ? ` Main checkout: ${mainNote}.` : "")
+          + ` Session branch: ${branchNote}. Local branch: ${localNote}.` + (synced === false ? "" : ` Main checkout: ${mainNote}.`)
           + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "")
           + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
           + (integrationWaiver ? `\nIntegration check waived after user confirmation: ${integrationWaiver}` : "")
@@ -1100,6 +1163,7 @@ export const integrateTool = (pi: ToolApi, session?: SessionPush): CustomTool<an
   label: "Git Integrate",
   description:
     "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
+    + " Publishing wt/nightly-* never touches the main checkout. Other branches only fast-forward a clean, idle main checkout on the target branch; a warning does not undo the push."
     + " Code or configuration changes need a direct test, lint, build or typecheck command, a matching .finalize-checks.json check, or a passing vm_build record (~/.omp/vm-build/builds.jsonl) whose git tree equals the rebased commit's tree; the refusal names the exact `vm_build` revision to build when the rebase changed the tree. finalizeChecksWaiver also covers this requirement after the user confirms it. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
   parameters: pi.zod.object({
     action: pi.zod.enum(["start", "continue", "abort"]).optional(),

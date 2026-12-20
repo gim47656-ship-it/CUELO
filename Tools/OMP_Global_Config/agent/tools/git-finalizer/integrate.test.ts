@@ -1,7 +1,8 @@
 // git_integrate: check obligation, publication, rebase and first conflict cases. Siblings: integrate-conflict, integrate-lock.
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { __saveDirsForTests, setAgentDir } from "@oh-my-pi/pi-utils";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnExec } from "../../extensions/lib/cross-review";
@@ -125,6 +126,7 @@ describe("git_integrate", () => {
     git(f.tree, ["push", "-q", "-u", "origin", "wt/x"]);
     const targetSha = await pushOther(f, { "a.txt": "target-a\n" }, "fix: target a");
     await writeFile(join(f.tree, "notes.txt"), "untracked session notes\n");
+    await writeFile(join(f.work, "local.md"), "private notes");
 
     const { output, error } = await integrate(f.tree, { checks: ["test \"$(cat a.txt)\" = target-a", "test \"$(cat b.txt)\" = session-b"] });
     expect(error).toBeUndefined();
@@ -149,6 +151,7 @@ describe("git_integrate", () => {
     expect(existsSync(stateFile(f))).toBe(false);
     // 같은 대상 브랜치에 있는 메인 체크아웃은 게시한 커밋으로 따라온다(2026-11-14 사용자 목표).
     expect(git(f.work, ["rev-parse", "HEAD"])).toBe(pushed);
+    expect(await readFile(join(f.work, "local.md"), "utf8")).toBe("private notes");
     expect(output?.details.mainCheckout).toContain(`fast-forwarded ${f.work} by 2 commit(s)`);
     // 다시 부르면 올릴 것이 없고, 브랜치를 다시 만들지도 않는다.
     const again = await integrate(f.tree, { checks: [] });
@@ -219,6 +222,43 @@ describe("git_integrate", () => {
     git(f.root, ["--git-dir", f.remote, "cat-file", "-e", `${remoteRef(f)}:late.txt`], 128);
   }, TIMEOUT);
 
+  for (const reason of ["busy", "unknown-idle", "dirty", "git-lock", "collision", "diverged", "ahead", "current"]) {
+    test(`main checkout: ${reason} preserves local state and remote publication`, async () => {
+      const f = await fixture();
+      const restore = __saveDirsForTests();
+      try {
+        setAgentDir(f.root);
+        const pushed = await commitIn(f.tree, { "b.txt": "published\n", "new.txt": "new" }, "session");
+        if (reason === "busy" || reason === "unknown-idle") {
+          const dir = join(f.root, "cuelo-busy-cwds");
+          await mkdir(dir);
+          await writeFile(join(dir, `30141-${process.pid}.json`), JSON.stringify({
+            writtenAt: Date.now(), pid: process.pid, port: 30141, appDir: f.root,
+            cwds: [reason === "busy" ? join(f.work, "sub") : f.tree], unresolved: Number(reason === "unknown-idle"),
+          }), { mode: 0o600 });
+        }
+        if (reason === "dirty") {
+          await writeFile(join(f.work, "a.txt"), "staged");
+          git(f.work, ["add", "a.txt"]);
+        }
+        if (reason === "git-lock") await writeFile(join(f.work, ".git", "index.lock"), "held");
+        if (reason === "collision") await writeFile(join(f.work, "new.txt"), "mine");
+        if (reason === "current" || reason === "ahead") git(f.work, ["merge", "--ff-only", pushed]);
+        if (reason === "ahead" || reason === "diverged") await commitIn(f.work, { "a.txt": "local" }, "local");
+        const before = git(f.work, ["rev-parse", "HEAD"]);
+        const { output, error } = await integrate(f.tree, { checks: [] });
+        expect(error).toBeUndefined();
+        expect(remoteRef(f)).toBe(pushed);
+        expect(git(f.work, ["rev-parse", "HEAD"])).toBe(before);
+        expect(output?.details).toMatchObject({ ok: true, mainCheckoutSynced: reason === "current" });
+        if (reason !== "current") expect(output?.content[0].text).toStartWith("WARNING: Main checkout not synchronized.");
+        if (reason === "collision") expect(await readFile(join(f.work, "new.txt"), "utf8")).toBe("mine");
+        else expect(output?.details.mainCheckout).toContain(reason === "current" ? "already up to date" : reason);
+        if (reason === "dirty") expect(git(f.work, ["show", ":a.txt"])).toBe("staged");
+      } finally { restore(); }
+    }, TIMEOUT);
+  }
+
   test("leaves the main checkout alone when its uncommitted edit conflicts with the published commit", async () => {
     const f = await fixture();
     const before = git(f.work, ["rev-parse", "HEAD"]);
@@ -230,6 +270,7 @@ describe("git_integrate", () => {
     expect(git(f.work, ["rev-parse", "HEAD"])).toBe(before);
     expect(await readFile(join(f.work, "b.txt"), "utf8")).toBe("local-b\n");
     expect(output?.details.mainCheckout).not.toContain("fast-forwarded");
+    expect(output?.details.mainCheckout).toContain("dirty");
     expect(output?.details.mainCheckoutSynced).toBe(false);
     expect(output?.content[0].text).toStartWith("WARNING: Main checkout not synchronized.");
     expect(remoteRef(f)).toBe(output?.details.commitSha);
