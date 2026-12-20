@@ -165,8 +165,8 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
    | `implDeepSeekFlash` | 직접 선택하는 단순 수정과 일반 구현 | low와 high를 지원하는 모델을 지정합니다. |
    | `implTerra` | 직접 선택하는 읽기 전용 조사 | low와 medium을 지원하는 모델을 지정합니다. |
    | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
-   | `implSonnet` | 단순 수정, 문서, 독립 조사, 일반 구현과 UI | 지원되는 Sonnet 모델을 지정합니다. |
-   | `implOpus` | 직접 선택하는 일반 작업 | 지원되는 Opus 모델을 지정합니다. |
+   | `implSonnet` | 단순 수정, 문서, 독립 조사와 직접 선택하는 일반 구현 | 지원되는 Sonnet 모델을 지정합니다. |
+   | `implOpus` | 일반 구현과 일반 UI 기본 담당 | high를 지원하는 Opus 모델을 지정합니다. |
    | `makerHardUiOpus` | 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardCodeOpus` | 설계가 정해진 모듈 연동 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardCodeSonnet` | 직접 선택하는 고난도 UI 또는 코드 작업 | 지원되는 Sonnet 모델을 지정합니다. |
@@ -224,7 +224,7 @@ node install.mjs harness-update
 
 설치 기록은 이 기능이 적용된 `setup`과 컨테이너 기동에서 남습니다. 그 전에 설치한 프로필에서 배포본과 같은 파일은 `identical`, 다른 파일은 `untracked`로 나옵니다. `untracked` 파일은 배포본과 직접 대조해 사용자 수정은 보존하면서 반영하세요. 반영한 뒤 CUELO와 `omp`를 다시 시작하고 새 세션에서 역할 목록과 실제 선택 모델을 확인하세요. 설치 성공이나 기존 세션의 표시만으로 전환 완료를 판단하지 마세요.
 
-`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). 일반 구현 기본값은 `implSonnet`입니다. 이 역할이 없는 기존 설정에서는 모델 생략 시 `implSol`을 씁니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
+`makerHardCodeSol`을 쓰던 설정은 `makerHardCodeSonnet`으로 바꿉니다(0.6.1부터 옛 키를 별칭으로 읽지 않습니다). 일반 구현과 일반 UI의 기본 역할은 `implOpus`입니다. 기존 설정에 `implOpus` 키가 없고 모델 지정도 생략한 경우에만 `implSonnet`, `implSol` 순서로 사용 가능한 후보를 고릅니다. `implSol61`은 더 이상 읽지 않습니다. `harness-update`는 역할 설정을 덮어쓰지 않습니다.
 
 
 ### 다른 프로필에 설치(`--home`)
