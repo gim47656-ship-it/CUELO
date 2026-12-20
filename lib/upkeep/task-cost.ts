@@ -36,7 +36,8 @@ export type TaskCostResult = {
   warning?: string;
 };
 
-type Dispatch = { attemptId: string; sessionId: string; agentId: string; time: number; model: string };
+type Outcome = { time: number; jobId: string | null; durationSec: number | null; status: string; resolvedModel: string };
+type Dispatch = { attemptId: string; sessionId: string; agentId: string; time: number; model: string; startedAt: number | null; jobId: string | null; outcome?: Outcome; start: number };
 type Usage = { time: number; cost: number | null };
 
 const empty = (): TaskCostCounts => ({ attempts: 0, accepted: 0, rework: 0, held: 0, cost: 0, missingCost: false });
@@ -89,6 +90,7 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
   }
   const dispatches: Dispatch[] = [];
   const latestVerdict = new Map<string, { time: number; verdict: string }>();
+  const latestOutcome = new Map<string, Outcome>();
   for (const line of text.split("\n")) {
     let r: Record<string, unknown>;
     try {
@@ -101,7 +103,15 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
     if (!Number.isFinite(time)) continue;
     const attemptId = r.attemptId ?? r.assignmentId;
     if (r.type === "dispatch" && typeof attemptId === "string" && typeof r.sessionId === "string" && typeof r.agentId === "string" && r.agentId && typeof r.chosenModel === "string") {
-      dispatches.push({ attemptId, sessionId: r.sessionId, agentId: r.agentId, time, model: r.chosenModel });
+      const startedAt = typeof r.startedAt === "string" ? Date.parse(r.startedAt) : NaN;
+      dispatches.push({ attemptId, sessionId: r.sessionId, agentId: r.agentId, time, model: r.chosenModel, startedAt: Number.isFinite(startedAt) ? startedAt : null, jobId: typeof r.jobId === "string" ? r.jobId : null, start: time });
+    } else if (r.type === "outcome" && typeof attemptId === "string" && time >= (latestOutcome.get(attemptId)?.time ?? -Infinity)) {
+      latestOutcome.set(attemptId, {
+        time, jobId: typeof r.jobId === "string" ? r.jobId : null,
+        durationSec: typeof r.durationSec === "number" && Number.isFinite(r.durationSec) && r.durationSec >= 0 ? r.durationSec : null,
+        status: typeof r.status === "string" ? r.status : "",
+        resolvedModel: typeof r.resolvedModel === "string" ? r.resolvedModel.trim() : "",
+      });
     } else if (r.type === "verdict" && typeof attemptId === "string" && typeof r.verdict === "string" && time >= (latestVerdict.get(attemptId)?.time ?? -Infinity)) {
       latestVerdict.set(attemptId, { time, verdict: r.verdict });
     }
@@ -110,6 +120,8 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
   // 같은 하위 세션 파일에 이어 쓴 발주들은 시각순으로 두고, 시도의 구간 끝은 다음 발주 시각이다.
   const byFile = new Map<string, Dispatch[]>();
   for (const d of dispatches) {
+    d.outcome = latestOutcome.get(d.attemptId);
+    d.model = d.outcome?.resolvedModel || d.model;
     const key = `${d.sessionId}\u0000${d.agentId}`;
     byFile.set(key, [...(byFile.get(key) ?? []), d].sort((a, b) => a.time - b.time));
   }
@@ -126,23 +138,53 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
       if (!list.some((d) => inWindow(d.time) !== null)) continue;
       const dir = dirs.get(list[0].sessionId);
       const usages = dir ? await readUsages(index, join(dir, `${list[0].agentId}.jsonl`)) : null;
+      // 실행 시작 시각: 기록된 startedAt, 없으면 inline 과거 행(jobId 없음, 발주 시각 = 완료 시각)은 완료 시각에서 소요 시간을 뺀다.
+      // 앞 시도의 끝(앞 시작 또는 그 outcome 시각)보다 앞으로 당기지 않는다.
+      let floor = -Infinity;
+      for (const d of list) {
+        const o = d.outcome;
+        const jobId = o?.jobId ?? d.jobId;
+        const legacyInline = o && (jobId === "" || (o.durationSec !== null && o.time - o.durationSec * 1000 < d.time
+          && Math.abs(o.time - d.time) <= 1000));
+        if (d.startedAt !== null) d.start = Math.min(d.time, d.startedAt);
+        else if (legacyInline) d.start = Math.max(Math.min(d.time, o.time - (o.durationSec ?? 0) * 1000 - 1000), floor);
+        else d.start = d.time;
+        floor = Math.max(d.start, o?.time ?? d.time);
+      }
+      // 시도별로 응답을 한 번만 귀속한다.
+      const owner = (u: Usage): number => {
+        let found = -1;
+        for (let i = 0; i < list.length; i++) if (u.time >= list[i].start) found = i;
+        return found;
+      };
+      const matched = list.map(() => [] as Usage[]);
+      const leftovers: Usage[] = [];
+      for (const u of usages ?? []) {
+        const i = owner(u);
+        if (i >= 0) matched[i].push(u);
+        else leftovers.push(u);
+      }
+      // 첫 시도에 outcome도 없고 구간에 응답이 하나도 없으면 그 앞의 응답을 첫 시도 것으로 본다.
+      if (matched[0] && matched[0].length === 0 && !list[0].outcome && leftovers.length > 0) {
+        matched[0] = leftovers.splice(0, leftovers.length);
+      }
       for (const [i, d] of list.entries()) {
         const window = inWindow(d.time);
         if (window === null) continue;
         const row = (byModel.get(d.model) ?? byModel.set(d.model, [empty(), empty()]).get(d.model)!)[window];
+        const verdict = latestVerdict.get(d.attemptId)?.verdict;
         // 하위 세션 파일이 없으면 그 시도의 비용을 알 수 없다. 0원으로 세지 않고 그 모델·기간을 비용 미기록으로 표시한다.
         if (!usages) {
           unlinked[window]++;
           row.missingCost = true;
+        } else if (matched[i].length === 0 && (leftovers.length > 0 || verdict === "accepted" || d.outcome?.status === "completed")) {
+          row.missingCost = true;
         }
-        const end = list[i + 1]?.time ?? Infinity;
         row.attempts++;
-        const verdict = latestVerdict.get(d.attemptId)?.verdict;
         if (verdict === "accepted") row.accepted++;
         else if (verdict === "rework") row.rework++;
         else if (verdict === "held") row.held++;
-        for (const u of usages ?? []) {
-          if (u.time < d.time || u.time >= end) continue;
+        for (const u of matched[i]) {
           if (u.cost === null) row.missingCost = true;
           else row.cost += u.cost;
         }

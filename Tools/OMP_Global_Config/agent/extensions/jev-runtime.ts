@@ -600,6 +600,8 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     let currentReviewRequest: ReviewRequest | undefined;
     let reviewMessageSequence = 0;
     const pendingReviewOrigins = new Map<string, ReviewOrigin>();
+    // task 호출이 시작된 시각. inline child의 실제 시작 시각의 상한이다.
+    const taskCallStarts = new Map<string, number>();
 
     function captureReviewRequest(message: { timestamp?: number; steering?: boolean }, ctx: ExtensionContext): void {
       const item = `session:${ctx.sessionManager.getSessionId()}/message:${message.timestamp ?? `observed-${++reviewMessageSequence}`}`;
@@ -1340,6 +1342,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       currentReviewRequest = undefined;
       reviewMessageSequence = 0;
       pendingReviewOrigins.clear();
+      taskCallStarts.clear();
     } });
     pi.on("session_shutdown", resetCancelPoll);
     pi.on("input", (event) => {
@@ -1406,6 +1409,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     }
 
     pi.on("tool_call", async (event, ctx) => {
+      if (event.toolName === "task") taskCallStarts.set(event.toolCallId, Date.now());
       if (event.toolName === "git_finalize" || (event.toolName === "cross_review" && event.input.action === "resolve")) {
         const sessionId = ctx.sessionManager.getSessionId();
         const missing = [...observedAttempts.values()].filter((entry) =>
@@ -1617,6 +1621,8 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
 
       // task 호출은 pre-dispatch 경계가 따로 있으므로 재시도 문맥을 세우지 않는다.
       if (event.toolName === "task") {
+        const callStart = taskCallStarts.get(event.toolCallId);
+        taskCallStarts.delete(event.toolCallId);
         const reviewOrigin = pendingReviewOrigins.get(event.toolCallId);
         pendingReviewOrigins.delete(event.toolCallId);
         const details = event.details as { progress?: unknown; async?: { jobId?: unknown }; results?: unknown } | undefined;
@@ -1689,7 +1695,18 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         // 미관측 감사 행으로만 남긴다(원장은 child id가 있어야 실행 attempt로 센다). tasks[] index는 그대로 둔다(#22).
         const startedIndexes = new Set(started.map((task) => task.index));
         for (const task of spawned) if (!startedIndexes.has(task.index)) ids.set(task.index, { agentId: "", jobId: "" });
-        const dispatched = routing.noteSpawned(event.input, sessionId, event.toolCallId, ids);
+        // 병렬 결과에는 개별 완료 시각이 없다. 먼저 끝난 child의 응답도 포함하도록 tool_call부터 센다.
+        const settledAt = Date.now();
+        const batch = spawned.length > 1;
+        const startedAt = new Map<number, string>();
+        for (const [taskIndex, inline] of inlineResults) {
+          const duration = inline.durationMs;
+          const start = batch && callStart !== undefined ? callStart
+            : duration !== undefined && Number.isFinite(duration) && duration >= 0 && duration <= settledAt
+              ? settledAt - duration : callStart;
+          if (start !== undefined) startedAt.set(taskIndex, new Date(start).toISOString());
+        }
+        const dispatched = routing.noteSpawned(event.input, sessionId, event.toolCallId, ids, startedAt);
         // 2026-12-11 벤치: 조용히 :auto로 바뀐 :high를 Main이 오류로 보고 같은 Maker를 최대 5번 다시 냈다.
         const droppedEfforts = routing.takeDroppedEfforts(event.toolCallId);
         const effortNote = droppedEfforts.length === 0

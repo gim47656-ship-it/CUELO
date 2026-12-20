@@ -55,11 +55,9 @@ const REVIEW_EFFORTS = JUDGED_EFFORTS;
 export function reviewerEffort(model: Model, picked: Effort | undefined): Effort | undefined {
   if (!model.reasoning) return undefined;
   const supported = model.thinking?.efforts;
-  if (picked === undefined || !supported?.length) return LEGACY_REVIEWER_EFFORT;
-  const anthropic = model.provider === "anthropic";
-  if (!anthropic && picked === "max" && supported.includes(picked)) return picked;
-  const ceiling = REVIEW_EFFORTS.indexOf(anthropic ? "high" : "xhigh");
-  const index = anthropic && picked === "max" ? ceiling : REVIEW_EFFORTS.indexOf(picked as typeof REVIEW_EFFORTS[number]);
+  const ceiling = REVIEW_EFFORTS.indexOf("high");
+  const index = picked === undefined || picked === "max" ? ceiling : REVIEW_EFFORTS.indexOf(picked as typeof REVIEW_EFFORTS[number]);
+  if (!supported?.length) return index >= 0 && index < ceiling ? picked : LEGACY_REVIEWER_EFFORT;
   let lowest: Effort | undefined;
   for (let i = ceiling; i >= 0; i--) {
     const effort = REVIEW_EFFORTS[i] as Effort;

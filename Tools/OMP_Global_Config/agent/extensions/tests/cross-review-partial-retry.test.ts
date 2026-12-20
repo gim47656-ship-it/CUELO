@@ -1704,7 +1704,7 @@ test("progress then repeated timeouts allow only one approved retry of remaining
   expect(f.calls.map(c => c.lane)).toEqual(["openai"]);
 });
 
-test("max splits at 160 KiB, high keeps 300 KiB and oversized max falls back", async () => {
+test("max and high both use 300 KiB batches", async () => {
   const run = async (effort: Effort, lines: number) => {
     const f = fixture();
     f.data.effort = effort;
@@ -1716,17 +1716,17 @@ test("max splits at 160 KiB, high keeps 300 KiB and oversized max falls back", a
   expect(high).toHaveLength(1);
   expect(high[0]).toBeGreaterThan(160 * 1024);
   const max = await run("max", 2200);
-  expect(max.length).toBeGreaterThan(1);
-  expect(Math.max(...max)).toBeLessThanOrEqual(160 * 1024);
+  expect(max).toHaveLength(1);
+  expect(max[0]).toBeGreaterThan(160 * 1024);
   const fallback = await run("max", 28000);
   expect(Math.max(...fallback)).toBeGreaterThan(160 * 1024);
   expect(Math.max(...fallback)).toBeLessThanOrEqual(300 * 1024);
   expect(fallback.length).toBeLessThanOrEqual(16);
 });
 
-test("queued batches get fresh deadlines with three active calls per lane", async () => {
+test("queued batches share the round deadline with three active calls per lane", async () => {
   const f = fixture();
-  f.put("a.ts", "// 123456\n".repeat(85000));
+  f.put("a.ts", "// 123456\n".repeat(110000));
   f.data.effort = "max";
   let active = 0, peak = 0;
   const deadlines: number[] = [];
@@ -1742,7 +1742,58 @@ test("queued batches get fresh deadlines with three active calls per lane", asyn
   });
   await f.review({authors:["openai/author"]});
   expect(peak).toBe(3);
-  expect(deadlines[3]).toBeGreaterThan(deadlines[0]!);
+  expect(deadlines[3]).toBe(deadlines[0]!);
+});
+
+function splitLane() {
+  const f = fixture();
+  f.put("a.ts", "// 123456\n".repeat(145000));
+  return { ...f, start: () => f.review({ authors: ["openai/author"] }) };
+}
+
+test.each(["failure", "limit", "outage", "partial"])("split lane stops only on complete or provider failure: %s", async kind => {
+  const f = splitLane();
+  f.data.answer = () => {
+    if (kind === "failure") return new Error("bad response");
+    if (f.calls.length !== 1) return clean;
+    if (kind === "limit") return new Error("429 rate_limit_error");
+    if (kind === "outage") return Object.assign(new Error("Service unavailable"), { errorStatus: 503, stopReason: "error", errorMessage: "Service unavailable" });
+    return new Error("bad response");
+  };
+  const result = await f.start();
+  const parts = result.parts!;
+  expect(parts.length).toBeGreaterThan(3);
+  const calls = f.calls.length;
+  if (kind === "failure") expect(calls).toBe(3);
+  if (kind === "partial") expect(calls).toBe(parts.length);
+  else expect(calls).toBeLessThan(parts.length);
+  for (const part of parts.slice(calls)) expect(part.notCalled).toBe(true);
+  expect(workUnitReviews(f.deps.readAll(), [result.reviewId]).calls).toBe(calls);
+  if (kind === "partial") {
+    f.deps.roundTimeoutMs = 0;
+    const retry = await f.retry(result.reviewId);
+    expect(retry.parts![0]).toMatchObject({ notCalled: true });
+    for (const part of retry.parts!.slice(1)) expect(part).toMatchObject({ reused: true, status: "ok" });
+    expect(f.calls).toHaveLength(calls);
+  }
+});
+
+test("round timeout bounds in-flight calls and does not charge queued batches", async () => {
+  const f = splitLane();
+  f.deps.roundTimeoutMs = 40;
+  let started = 0;
+  f.deps.prepareReviewer = async lane => ({
+    model: f.model[lane], fingerprint: lane, complete: async () => {
+      started++;
+      return new Promise<never>(() => {});
+    },
+  });
+  const before = Date.now();
+  const result = await f.start();
+  expect(Date.now() - before).toBeLessThan(3000);
+  expect(started).toBe(3);
+  expect(result.parts![3]).toMatchObject({ notCalled: true });
+  expect(workUnitReviews(f.deps.readAll(), [result.reviewId]).calls).toBe(3);
 });
 
 test("a retry that fails on another lane may retry once more; a second retry that fails ends in HOLD", async () => {

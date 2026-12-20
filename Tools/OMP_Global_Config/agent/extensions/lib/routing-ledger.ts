@@ -39,6 +39,8 @@ export interface DispatchOwnership {
 export interface DispatchRecord extends AttemptIdentity {
   type: "dispatch";
   ts: string;
+  /** child 실행 시작 ISO 시각. inline 결과처럼 ts가 완료 시점일 때만 있고, 없으면 ts가 발주(=시작) 시각이다. */
+  startedAt?: string;
   /** 표시용 이름. 귀속에는 쓰지 않는다. */
   name: string;
   /** 과거 Jev 등급(NORMAL|HARD). 직접 발주에서는 null이며 TASK_GUARD WORK_CLASS가 아니다. */

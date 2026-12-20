@@ -64,9 +64,9 @@ export const MAX_PROBE_COMMAND_CHARS = 1_000;
 export const MAX_PROBE_TEXT_CHARS = 2_000;
 /** 모델 한 번 호출에 넣는 변경 본문 상한(UTF-8 바이트). 약 7만~10만 토큰이다. */
 export const MAX_INPUT_BYTES = 300 * 1024;
-const MAX_EFFORT_INPUT_BYTES = 160 * 1024;
 const MAX_CONCURRENT_BATCHES = 3;
 export const REVIEW_TIMEOUT_MS = 600_000;
+export const MAX_REVIEW_ROUND_MS = 600_000;
 export const SLOT: Record<Lane, string> = { openai: "crossReviewOpenAI", anthropic: "crossReviewAnthropic" };
 export const LANE_TAG: Record<Lane, string> = { openai: "OAI", anthropic: "ANT" };
 export const DELETED_BLOB = "deleted";
@@ -2912,6 +2912,7 @@ async function reviewerOutage(error: ReviewerCallError): Promise<boolean> {
 }
 
 export interface ReviewDeps {
+  roundTimeoutMs?: number;
   cwd: string;
   sessionId: string;
   /** Host only, never a tool parameter. Valid for this invocation under the retry lock. */
@@ -6012,7 +6013,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   if (retry) families = limitRetryLanes(families, failed!);
   const droppedOnRetry = lanesBeforeLimit.filter((lane) => !families.includes(lane));
   const { configs: prepared, roundEffort } = carryContext ?? await prepare(families);
-  const makePlan = (maxBytes: number) => planReviewPrompts(parts, verifyFixes ? [] : hidingLeads, (shownParts, shownLeads, batch, groups) => verifyFixes
+  const plan = planReviewPrompts(parts, verifyFixes ? [] : hidingLeads, (shownParts, shownLeads, batch, groups) => verifyFixes
     ? verifyBatch(shownParts, batch, groups)
     : buildReviewPrompt({
     acceptance, acceptedLimits: limitsShown, checks, codeGate, ...requestContext, round, previousCodeRound: codePrevious?.round, parts: shownParts,
@@ -6025,14 +6026,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     probeAvailable: canProbe,
     hidingLeads: shownLeads, batch, observedRuns, namedChanges,
     verdictFindings, settledFindings: new Set(standing.keys()),
-  }), maxBytes);
-  const useSmallBatches = prepared.some(entry => (entry.reviewer?.effort ?? roundEffort) === "max");
-  let plan = makePlan(useSmallBatches ? MAX_EFFORT_INPUT_BYTES : MAX_INPUT_BYTES);
-  if (useSmallBatches && "refused" in plan) {
-    assigned.clear();
-    verifyIds.clear();
-    plan = makePlan(MAX_INPUT_BYTES);
-  }
+  }));
   if ("refused" in plan) {
     // 전체 바이트만 알리면 작은 파일을 빼도 줄지 않는 이유를 Main이 직접 재야 했다(10-23, 13→6→5개 파일에 490KB→472KB).
     const pieces = [
@@ -6118,7 +6112,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   }
   const reusable = samePlan && sameSession && !mixedHandoff ? failed : undefined;
   const unit = workUnitReviews(records, [requestedId, ...(supersedes ?? []).map(row => row.reviewId)].filter((id): id is string => !!id), { root, paths: allPaths });
-  const savedAnswers = prepared.map((config, index) => prompts.map((_, part) => reusable && config.reviewer && !signal.aborted
+  const savedAnswers = prepared.map((config, index) => prompts.map((_, part) => reusable && config.reviewer
     ? reusedAnswer(reusable, families[index]!, part, [config.reviewer.model, config.reviewer.first]) : undefined));
   const planned = savedAnswers.reduce((sum, lane, index) => sum + ("error" in prepared[index]! ? 0 : lane.filter(text => text === undefined).length), 0);
   const spent = unitSpent(unit, !probeRound, planned, extension);
@@ -6162,6 +6156,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   report();
   const remainingMs = Math.max(0, Math.floor((MAX_WORK_UNIT_REVIEW_SECONDS - unit.seconds) * 1000));
   const unitDeadline = Date.now() + remainingMs;
+  const roundDeadline = Math.min(unitDeadline, Date.now() + (deps.roundTimeoutMs ?? MAX_REVIEW_ROUND_MS));
   const runs = families.map(async (family, index) => {
     const started = Date.now();
     let usage: CrossReviewUsage | undefined;
@@ -6194,17 +6189,43 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       && prior.every((part) => part.model === config.reviewer!.model && part.status === "error" && part.outage)
       ? config.reviewer.backup : undefined;
     const fallback = backup ? { model: config.reviewer!.model, kind: "outage" } : undefined;
+    // A fast sibling must not drain the queue while a provider error is being classified.
+    let classifying = 0;
+    let resume: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+    let failures = 0;
+    let succeeded = false;
+    let stop: "limit" | "outage" | "failed" | undefined;
+    const observe = (ok: boolean, reason?: "limit" | "outage") => {
+      if (ok) succeeded = true;
+      else failures++;
+      stop ??= reason ?? (!succeeded && failures >= MAX_CONCURRENT_BATCHES ? "failed" : undefined);
+      if (stop || (succeeded && !classifying)) {
+        resume?.resolve();
+        resume = undefined;
+      }
+    };
     const results = await runBatches(prompts, async (prompt, part) => {
       const batch = part + 1;
       const saved = savedAnswers[index]![part];
+      while (saved === undefined && part >= MAX_CONCURRENT_BATCHES && !stop && (!succeeded || classifying)) {
+        resume ??= Promise.withResolvers<void>();
+        await resume.promise;
+      }
       let startedCall = false;
       const start = Date.now();
-      const windowMs = Math.min(REVIEW_TIMEOUT_MS, Math.max(0, unitDeadline - start));
+      const windowMs = Math.min(REVIEW_TIMEOUT_MS, Math.max(0, roundDeadline - start));
       const callDeadline = start + windowMs;
       const callSignal = AbortSignal.any([signal, AbortSignal.timeout(windowMs)]);
       try {
         if ("error" in config) throw config.error;
-        if (!windowMs && saved === undefined) throw new Error("Review time budget exhausted");
+        if (saved === undefined) {
+          if (!windowMs) throw new Error(roundDeadline < unitDeadline ? "Review round time limit reached" : "Review time budget exhausted");
+          signal.throwIfAborted();
+          if (stop) return {
+            meta: { family, batch, model: backup?.model ?? config.reviewer?.model ?? `@${SLOT[family]}`, status: "error", reused: false, notCalled: true, ...(stop === "outage" ? { outage: true as const } : {}) } satisfies ReviewPartResult,
+            text: "", error: `Review lane stopped: ${stop}`, limit: stop === "limit",
+          };
+        }
         const answer = saved === undefined
           ? await beforeModelAbort(callSignal, () => {
             startedCall = true;
@@ -6222,6 +6243,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
           for (const id of required) if (!parsed.verdicts.some(verdict => verdict.id === id))
             parsed.verdicts.push({ id, verdict: "unresolved", why: "No verification verdict in the assigned batch." });
         }
+        observe(parsed.ok);
         return { meta: { family, batch, model: answer.model, status: parsed.ok ? "ok" : "unparsable", reused: saved !== undefined, ...(fallback ? { fallback } : answer.fallback ? { fallback: answer.fallback } : {}) } satisfies ReviewPartResult, text: answer.text, parsed };
       } catch (error) {
         const called = error instanceof ReviewerCallError ? error : undefined;
@@ -6229,8 +6251,11 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
         efforts[part] = called?.effort ?? null;
         const message = error instanceof Error ? error.message : String(error);
         const observedAt = now().getTime();
+        classifying++;
         const limit = !signal.aborted && await isReviewerLimit(error);
-        const outage = startedCall && !backup && !limit && !callSignal.aborted && called && await reviewerOutage(called);
+        const outage = startedCall && !limit && !callSignal.aborted && called && await reviewerOutage(called);
+        classifying--;
+        observe(false, limit ? "limit" : outage ? "outage" : undefined);
         const retryAfter = limit ? reviewerRetryDeadline(error, message, observedAt) : undefined;
         const cause = called?.cause;
         const restricted = cause && typeof cause === "object" && (("stopDetails" in cause && cause.stopDetails) ||
@@ -6257,7 +6282,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     finish(signal.aborted ? "cancelled" : diagnostic ? "failed" : "answered");
     const effort = efforts.length === 1 ? efforts[0] ?? undefined : efforts.some(Boolean) ? efforts : undefined;
     // Reused completions incurred no provider call; never count their usage twice.
-    return { outcome, results, effort, ...(usageBatches === results.filter(({ meta }) => !meta.reused).length ? { usage, accountedAttemptIds } : { accountedAttemptIds: [] }) };
+    return { outcome, results, effort, ...(usageBatches === results.filter(({ meta }) => !meta.reused && !("notCalled" in meta && meta.notCalled)).length ? { usage, accountedAttemptIds } : { accountedAttemptIds: [] }) };
   });
   const settled = await Promise.all(runs);
 

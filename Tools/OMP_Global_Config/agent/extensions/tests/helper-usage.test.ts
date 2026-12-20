@@ -246,12 +246,12 @@ describe("helper per-attempt usage ledger", () => {
       .toEqual([{ stopReason: "stop", usage: usage(0) }]);
   });
 
-  test("Astra sends the strongest automatic review verdict as xhigh, not max", async () => {
+  test("Astra sends high for the strongest automatic review verdict", async () => {
     const { ctx } = fixture("openai-codex", ["low", "medium", "high", "xhigh", "max"]);
     Object.assign(ctx.model!, { id: "gpt-6.3-astra" });
     await roles({ crossReviewOpenAI: "openai-codex/gpt-6.3-astra" })(
       () => completeReviewer("openai", "diff", ctx, signal, { effort: Effort.XHigh }));
-    expect(sentEffort).toBe("xhigh");
+    expect(sentEffort).toBe("high");
   });
 
   test("reviewer projects a round verdict to its supported ladder; slop_check retains high", async () => {

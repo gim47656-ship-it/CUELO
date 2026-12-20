@@ -444,6 +444,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
     sessionId: string,
     callId: string,
     ids: ReadonlyMap<number, { agentId: string; jobId: string }>,
+    startedAt: ReadonlyMap<number, string> = new Map(),
   ): Map<number, { identity: AttemptIdentity; ownership: DispatchOwnership }> {
     const tasks = (Array.isArray(input.tasks) ? input.tasks : [input]) as Record<string, unknown>[];
     const dispatched = new Map<number, { identity: AttemptIdentity; ownership: DispatchOwnership }>();
@@ -480,7 +481,8 @@ export function registerMakerRouting(deps: RoutingDeps) {
         agentId: ids.get(index)?.agentId ?? "",
         jobId: ids.get(index)?.jobId ?? "",
       };
-      deps.ledger?.append({ ...draft, ...identity, ts: new Date().toISOString() });
+      const began = startedAt.get(index);
+      deps.ledger?.append({ ...draft, ...identity, ...(began ? { startedAt: began } : {}), ts: new Date().toISOString() });
       dispatched.set(index, { identity, ownership: draft.ownership });
       known?.set(name, { assignmentId, lastAttempt: attempt });
     }

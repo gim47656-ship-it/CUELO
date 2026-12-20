@@ -1389,6 +1389,17 @@ describe("jev-runtime pre-dispatch", () => {
           .toMatchObject({ ...alpha, status: "completed", resolvedModel: "test/fallback", resolvedModelIsFallback: true });
       });
 
+      test("inline 발주 행은 실제 실행 시작 시각(완료 시각 - durationMs)을 startedAt에 남긴다", async () => {
+        const harness = createHarness();
+        const before = Date.now();
+        await runInline(harness, taskCall("call-alpha", GUARDED_TASK, { name: "Alpha", model: "test/local:auto" }), [singleResult("Alpha", { durationMs: 60_000 })]);
+        const row = ledgerRows(harness.ledgerPath).find((entry) => entry.type === "dispatch") as { ts: string; startedAt?: string };
+        const started = Date.parse(row.startedAt ?? "");
+        expect(started).toBeGreaterThanOrEqual(before - 60_000);
+        expect(Date.parse(row.ts) - started).toBeGreaterThanOrEqual(59_000);
+        expect(Date.parse(row.ts) - started).toBeLessThan(65_000);
+      });
+
       test("실패·중단·schema 오류·실행 뒤 단계 실패 child는 running이 아니라 failed로 끝나 owner를 풀고 accepted는 거절된다", async () => {
         const variants: Array<[string, Record<string, unknown>, boolean]> = [
           ["exitCode 1", { exitCode: 1, error: "provider failed" }, false],
@@ -1429,11 +1440,16 @@ describe("jev-runtime pre-dispatch", () => {
           { name: "Gamma", agent: "maker", task: GAMMA, model: "test/local:auto" },
         ] } };
         // 시작 전에 실패한 Epsilon은 결과가 없다. 결과 배열 순서가 아니라 원 index로 잇는다.
+        const beforeCall = Date.now();
         await runInline(harness, call, [
           singleResult("Gamma", { index: 2, exitCode: 1, error: "boom", output: "" }),
           // schema가 고른 structured data의 revision이 본문(output r1)보다 우선한다(async schema.data와 같은 규칙).
           singleResult("Delta", { index: 0, structuredOutput: { source: "agent", mode: "strict", status: "valid", data: { revision: "r7", validation: {}, unresolved: [] } } }),
         ]);
+        const starts = ledgerRows(harness.ledgerPath).filter(row => row.type === "dispatch" && row.agentId)
+          .map(row => Date.parse(row.startedAt));
+        expect(starts[0]).toBeGreaterThanOrEqual(beforeCall);
+        expect(starts[1]).toBe(starts[0]);
         expect(ledgerRows(harness.ledgerPath).map((row) => [row.type, row.assignmentId, row.agentId, row.status ?? null, row.sourceRevision ?? null])).toEqual([
           ["dispatch", "session-1#call-batch#0", "Delta", null, null],
           ["dispatch", "session-1#call-batch#1", "", null, null],
