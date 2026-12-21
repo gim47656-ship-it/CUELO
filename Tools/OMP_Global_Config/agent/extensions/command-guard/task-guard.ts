@@ -1,8 +1,8 @@
 import { isUnavailable, type Exec } from "../../tools/ego-browser/index";
 import { ScopeAdmission } from "./scope-admission";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { grantPath, scopeGrantDirectory } from "../lib/maker-grant";
 import { readSpawnBrief, rewriteSpawnBrief } from "../lib/spawn-brief.mjs";
 
 /**
@@ -813,14 +813,7 @@ const admissionsKey = Symbol.for("@cuelo/scope-worker/admissions");
 const admissions: Map<string, ScopeAdmission> = Reflect.get(globalThis, admissionsKey) ?? new Map();
 Reflect.set(globalThis, admissionsKey, admissions);
 
-export function scopeGrantDirectory(profile: string): string {
-  return join(profile, "maker-scope-grants");
-}
-
 type GrantIdentity = { parentSessionId: string; sessionId: string; file: string; id: string; cwd: string };
-function grantPath(profile: string, sessionId: string): string {
-  return join(scopeGrantDirectory(profile), createHash("sha256").update(sessionId).digest("hex") + ".json");
-}
 function grantWriter(profile: string, parentSessionId: string, id: string, cwd: string) {
   return (binding: { sessionId: string; file: string }, owned: string[]) => {
     mkdirSync(scopeGrantDirectory(profile), { recursive: true, mode: 0o700 });

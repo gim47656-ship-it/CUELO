@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isToolCallEventType, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { resolveToCwd } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
+import { scopeGrantDirectory } from "../lib/maker-grant";
 import {
   characterTarget,
   confirmCharacterIntent,
@@ -63,7 +64,6 @@ import {
   reserveTaskCall,
   reservedMakers,
   resetOwnershipState,
-  scopeGrantDirectory,
   resetTaskGuardState,
   resetWriterClaimState,
   settleSharedWriters,

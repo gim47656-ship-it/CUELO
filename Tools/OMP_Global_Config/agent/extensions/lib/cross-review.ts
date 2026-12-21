@@ -2915,6 +2915,8 @@ export interface ReviewDeps {
   roundTimeoutMs?: number;
   cwd: string;
   sessionId: string;
+  /** Host-verified direct task forks only. Never supplied by a tool argument. */
+  isDirectMaker?: (childSessionId: string) => boolean;
   /** Host only, never a tool parameter. Valid for this invocation under the retry lock. */
   confirmRecovery?: (reviewId: string, failures: string) => Promise<boolean>;
   promptEntries?: number;
@@ -5409,7 +5411,16 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     if (named.some((item) => !item.reviewId || item.reason.length < 10)) throw new CrossReviewRefusal("supersedes needs a reviewId and a reason of at least 10 characters for each chain.");
     // 지정한 체인의 파일도 함께 찾는다: 이전 체인에 없던 파일만 넘겨도 그 체인을 이름으로 잇는다(R1-OAI-2).
     const paths = new Set([...targets.targets.map((target) => target.path), ...named.flatMap((item) => [...reviewedBlobs(chainOf(records, item.reviewId) ?? []).keys()])]);
-    const sessions = [...new Set([deps.sessionId, ...(retry ? [failed!.sessionId] : [])])].sort();
+    // Only a user-approved extension may take over a named direct Maker's chain.
+    // Lock both sessions in the same order as ordinary first-round admission.
+    const children = new Set<string>();
+    if (extension && !input.maker && deps.isDirectMaker) {
+      for (const { reviewId } of named) {
+        const owner = chainOf(records, reviewId)?.[0]?.sessionId;
+        if (owner && owner !== deps.sessionId && deps.isDirectMaker(owner)) children.add(owner);
+      }
+    }
+    const sessions = [...new Set([deps.sessionId, ...children, ...(retry ? [failed!.sessionId] : [])])].sort();
     const firstRoundRoot = pathKey(realpathSync(root));
     const firstRoundPaths = [...new Set([...paths].map(pathKey))].sort();
     for (const session of sessions) for (const path of firstRoundPaths) {
@@ -5418,6 +5429,17 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     }
     const current = deps.readAll();
     const open = openSessionChains(current, deps.sessionId, root, paths);
+    for (const child of children) {
+      for (const candidate of openSessionChains(current, child, root, paths)) {
+        if (!named.some(item => item.reviewId === candidate.tip)) continue;
+        const prior = chainOf(current, candidate.tip);
+        if (!prior?.every(row => row.sessionId === child && row.root === root)) continue;
+        const authors = prior.flatMap(row => concreteAuthors(row.authors, row.mainModel));
+        input = { ...input, authors: [...new Set([...input.authors, ...authors])], highRisk: input.highRisk || prior.some(row => row.highRisk) };
+        families = [...new Set([...families, ...codeReviewLanes(authors, deps.mainModel)])].sort();
+        open.push(candidate);
+      }
+    }
     // Only a single predecessor can serve as a delta baseline: the exact-scope open chain, or (2026-12-05) the one open chain a
     // superseding review names, when the same reviewers would read it. Incompatible cached context causes a full review, never partial coverage.
     const asked = named.length ? named : retry?.supersedes ?? [];

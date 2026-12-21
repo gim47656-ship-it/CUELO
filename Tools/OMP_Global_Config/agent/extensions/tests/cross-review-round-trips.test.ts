@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { grantPath, isDirectMaker, scopeGrantDirectory } from "../lib/maker-grant";
 import {
   CrossReviewRefusal,
   runGate,
@@ -319,6 +320,45 @@ describe("M3 accepted limits", () => {
 });
 
 describe("M4 one extension after the cap", () => {
+  test("only the dispatching Main can extend a named direct Maker chain after approval", async () => {
+    const env = repo();
+    const { r2 } = await capped(env);
+    const profile = join(env.work, "profile");
+    const parentFile = join(profile, "parent.jsonl");
+    const file = join(profile, "parent", "worker.jsonl");
+    mkdirSync(join(profile, "parent"), { recursive: true });
+    mkdirSync(scopeGrantDirectory(profile));
+    const parent = deps(env, "parent");
+    parent.isDirectMaker = child => isDirectMaker(profile, parentFile, parent.sessionId, child, env.work);
+    const supersedes = [{ reviewId: r2.reviewId, reason: "review the final shared input" }];
+    const request = input({ supersedes, capExtension: { reason: "The user approved one redesign review.", userQuote: GRANT_QUOTE } });
+    const refused = () => expect(runReview(request, parent, signal)).rejects.toThrow("not an open chain");
+    await refused();
+    const grant = { parentSessionId: parent.sessionId, sessionId: "s1", cwd: env.work, file, id: "worker", owned: ["a.ts"] };
+    const header = { type: "session", id: "s1", cwd: env.work, parentSession: parentFile, forkTrigger: "task" };
+    writeFileSync(file, JSON.stringify(header) + "\n");
+    for (const bad of [{ parentSessionId: "other" }, { sessionId: "s2" }, { cwd: profile }, { file: parentFile }]) {
+      writeFileSync(grantPath(profile, "s1"), JSON.stringify({ ...grant, ...bad }));
+      await refused();
+    }
+    writeFileSync(grantPath(profile, "s1"), JSON.stringify({
+      ...grant, owned: [...grant.owned, ...Array.from({ length: 5000 }, (_, i) => `src/file-${i}.ts`)],
+    }));
+    writeFileSync(file, JSON.stringify(header).padEnd(65536, " ") + "junk\n");
+    await refused();
+    writeFileSync(file, JSON.stringify({ ...header, parentSession: "other" }) + "\n");
+    await refused();
+    writeFileSync(file, '{"type":"title"}\n' + JSON.stringify(header) + "\n");
+    await expect(runReview(input({ supersedes }), parent, signal)).rejects.toThrow("not an open chain");
+    await expect(runReview({ ...request, userMessages: [] }, parent, signal)).rejects.toThrow("no user-authored message");
+    expect(env.calls).toHaveLength(3);
+    const result = await runReview(request, parent, signal);
+    expect(result.passable).toBe(true);
+    expect(result.findings.map(row => row.id)).toContain("R0-OAI-1");
+    expect(reviews(env).at(-1)).toMatchObject({ sessionId: "parent", supersedes: [{ reviewId: r2.reviewId }] });
+    expect(env.calls).toHaveLength(4);
+  });
+
   test("(j)-(o) capped unit: refusals before calls spend nothing, one extension runs and inherits, then the unit is capped for good", async () => {
     const env = repo();
     const { s1, r1, r2 } = await capped(env);

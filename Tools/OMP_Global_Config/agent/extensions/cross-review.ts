@@ -5,6 +5,8 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Effort, Model } from "@oh-my-pi/pi-ai";
+import { getAgentDir } from "@oh-my-pi/pi-utils";
+import { isDirectMaker } from "./lib/maker-grant";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 import {
   authorFamily,
@@ -143,10 +145,13 @@ async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<R
   const path = ledgerPath();
   const ledger = createRoutingLedger(path);
   const current = ctx.models.current() ?? ctx.model;
+  const sessionId = ctx.sessionManager.getSessionId();
+  const parentFile = ctx.agent?.kind === "main" ? ctx.sessionManager.getSessionFile?.() : undefined;
   mkdirSync(snapshotRoot(), { recursive: true, mode: 0o700 });
   chmodSync(snapshotRoot(), 0o700);
   return {
-    cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), mainModel: current ? `${current.provider}/${current.id}` : undefined,
+    cwd: ctx.cwd, sessionId, mainModel: current ? `${current.provider}/${current.id}` : undefined,
+    isDirectMaker: parentFile ? child => isDirectMaker(getAgentDir(), parentFile, sessionId, child, ctx.cwd) : undefined,
     exec: spawnExec(signal), readAll: () => readCrossReviewRecords(path), append: (record) => ledger.append(record),
     snapshotRoot: snapshotRoot(), reviewLedgerPath: path,
     chooseEffort: judgeLocalEffort,
