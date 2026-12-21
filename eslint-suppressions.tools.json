@@ -1,0 +1,105 @@
+{
+  "Tools/CUELO_Agy_Main/server.test.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
+  "Tools/CUELO_Setup/files/core-bump-pins.test.js": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 7
+    }
+  },
+  "Tools/CUELO_Setup/files/media-runtime-helper.js": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 4
+    }
+  },
+  "Tools/CUELO_Setup/files/set-release-version.js": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 2
+    }
+  },
+  "Tools/CUELO_Setup/files/set-release-version.test.js": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 6
+    }
+  },
+  "Tools/CUELO_Setup/tests/efficiency-regression.test.cjs": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 8
+    }
+  },
+  "Tools/OMP_Global_Config/agent/cuelo-plugins/screen-fast-path/worker.ts": {
+    "prefer-const": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/lib/delegation-model.ts": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/lib/task-progress.ts": {
+    "@typescript-eslint/no-empty-object-type": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/skills/writing-skills/render-graphs.js": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/ego-browser/index.test.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 15
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/index.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 8
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/integrate-fixture.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/integrate.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    },
+    "prefer-const": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/vm-build/branch-sync.test.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/evals/fixtures/routine/routine-existing-test/test/slug.test.js": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-credential-kind-test.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-memory-bank-scope-test.ts": {
+    "@typescript-eslint/no-require-imports": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-scope-worker-test.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-test-mnemopi.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 2
+    }
+  }
+}

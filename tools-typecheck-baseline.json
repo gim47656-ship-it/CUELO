@@ -1,0 +1,487 @@
+{
+  "Tools/CUELO_Agy_Main/server.test.ts": {
+    "TS2737": {
+      "count": 7
+    }
+  },
+  "Tools/CUELO_Phone_Bridge/adapter/adapter.test.ts": {
+    "TS2504": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/cuelo-plugins/screen-fast-path/automation.ts": {
+    "TS1501": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/command-guard/index.ts": {
+    "TS1362": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/command-guard/matcher.ts": {
+    "TS1501": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/command-guard/runtime-guard.test.ts": {
+    "TS2339": {
+      "count": 2
+    },
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/command-guard/task-guard.test.ts": {
+    "TS2339": {
+      "count": 2
+    },
+    "TS2532": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/command-guard/task-guard.ts": {
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/cross-review.ts": {
+    "TS2353": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/elapsed-time.ts": {
+    "TS2322": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/jev-runtime.ts": {
+    "TS18047": {
+      "count": 1
+    },
+    "TS2322": {
+      "count": 1
+    },
+    "TS2345": {
+      "count": 1
+    },
+    "TS2531": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/lib/cross-review.ts": {
+    "TS1501": {
+      "count": 2
+    },
+    "TS18048": {
+      "count": 1
+    },
+    "TS2322": {
+      "count": 1
+    },
+    "TS2339": {
+      "count": 3
+    },
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/lib/delegation-model.ts": {
+    "TS2737": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/lib/finalize-checks.ts": {
+    "TS2737": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/lib/maker-routing.ts": {
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/plugin-lab.ts": {
+    "TS2403": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/skim.ts": {
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/auto-effort.test.ts": {
+    "TS2322": {
+      "count": 1
+    },
+    "TS2769": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/character-voice.test.ts": {
+    "TS18046": {
+      "count": 1
+    },
+    "TS2345": {
+      "count": 1
+    },
+    "TS2741": {
+      "count": 7
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/cross-review-check-failure.test.ts": {
+    "TS2353": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/cross-review-partial-retry.test.ts": {
+    "TS2304": {
+      "count": 5
+    },
+    "TS2322": {
+      "count": 2
+    },
+    "TS2339": {
+      "count": 3
+    },
+    "TS2345": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/cross-review.test.ts": {
+    "TS2339": {
+      "count": 2
+    },
+    "TS2345": {
+      "count": 8
+    },
+    "TS2352": {
+      "count": 1
+    },
+    "TS2694": {
+      "count": 2
+    },
+    "TS2748": {
+      "count": 23
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/draft-pdf.test.ts": {
+    "TS1501": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/draft.test.ts": {
+    "TS2322": {
+      "count": 1
+    },
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/finalize-remote.test.ts": {
+    "TS1501": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/helper-contract.test.ts": {
+    "TS2339": {
+      "count": 1
+    },
+    "TS2769": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/helper-limit.test.ts": {
+    "TS2345": {
+      "count": 8
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/helper-model-report-guard.test.ts": {
+    "TS2322": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/helper-usage.test.ts": {
+    "TS2748": {
+      "count": 14
+    },
+    "TS2769": {
+      "count": 5
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/jev-runtime.test.ts": {
+    "TS2345": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/maker-routing.test.ts": {
+    "TS2339": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/screen-bound.test.ts": {
+    "TS2769": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/skim.test.ts": {
+    "TS2322": {
+      "count": 1
+    },
+    "TS2345": {
+      "count": 9
+    },
+    "TS2551": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/slop-gate.test.ts": {
+    "TS2345": {
+      "count": 6
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/super-persistent.test.ts": {
+    "TS2339": {
+      "count": 1
+    },
+    "TS2345": {
+      "count": 1
+    },
+    "TS2352": {
+      "count": 2
+    },
+    "TS2769": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/agent/extensions/tests/thin-main.test.ts": {
+    "TS2322": {
+      "count": 2
+    },
+    "TS2352": {
+      "count": 3
+    },
+    "TS2698": {
+      "count": 1
+    },
+    "TS2769": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/agent/skills/systematic-debugging/condition-based-waiting-example.ts": {
+    "TS2307": {
+      "count": 2
+    },
+    "TS7006": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/artifact-search/index.test.ts": {
+    "TS2352": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/ego-browser/index.test.ts": {
+    "TS2339": {
+      "count": 4
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/finalizer-fixture.ts": {
+    "TS2322": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/index.ts": {
+    "TS2339": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/integrate-fixture.ts": {
+    "TS2322": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/integrate.test.ts": {
+    "TS2339": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/git-finalizer/publication-note.test.ts": {
+    "TS18048": {
+      "count": 4
+    }
+  },
+  "Tools/OMP_Global_Config/agent/tools/windows-build/index.ts": {
+    "TS1503": {
+      "count": 4
+    }
+  },
+  "Tools/OMP_Global_Config/effort-judge/install.ts": {
+    "TS2504": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/effort-judge/measure.ts": {
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/effort-judge/model.ts": {
+    "TS2737": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/evals/hle/tool-guard.ts": {
+    "TS2307": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-1811-regression-test.ts": {
+    "TS7006": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-account-order-test.ts": {
+    "TS7006": {
+      "count": 9
+    },
+    "TS7031": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-activity-watch-test.ts": {
+    "TS2307": {
+      "count": 1
+    },
+    "TS2353": {
+      "count": 3
+    },
+    "TS7006": {
+      "count": 5
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-agent-thinking-test.ts": {
+    "TS7006": {
+      "count": 3
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-anthropic-cache-ttl-test.ts": {
+    "TS2339": {
+      "count": 12
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-async-success-summary-test.ts": {
+    "TS7006": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-auto-effort-test.ts": {
+    "TS2322": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-bump-survey.ts": {
+    "TS2322": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-character-affinity-test.ts": {
+    "TS7006": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-cli-resume-bash-test.ts": {
+    "TS2345": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-image-ocr-test.ts": {
+    "TS1501": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-job-observation-test.ts": {
+    "TS2339": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-legacy-artifact-test.ts": {
+    "TS2367": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-mcp-selection-test.ts": {
+    "TS18046": {
+      "count": 6
+    },
+    "TS7006": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-memory-citation-freshness-test.ts": {
+    "TS2741": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-memory-gate-citations-test.ts": {
+    "TS2339": {
+      "count": 1
+    },
+    "TS7006": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-native-inflight-test.ts": {
+    "TS7006": {
+      "count": 15
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-patch-test.ts": {
+    "TS2339": {
+      "count": 9
+    },
+    "TS2345": {
+      "count": 1
+    },
+    "TS7006": {
+      "count": 19
+    },
+    "TS7031": {
+      "count": 4
+    },
+    "TS7053": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-provider-refusal-test.ts": {
+    "TS7006": {
+      "count": 2
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-scope-worker-sdk-test.ts": {
+    "TS1501": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-stall-test.ts": {
+    "TS7006": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-steer-stream-test.ts": {
+    "TS7006": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-task-model-test.ts": {
+    "TS18046": {
+      "count": 1
+    }
+  },
+  "Tools/OMP_Global_Config/patches/core-usage-header-attribution-test.ts": {
+    "TS7006": {
+      "count": 1
+    }
+  }
+}

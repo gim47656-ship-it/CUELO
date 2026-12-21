@@ -519,8 +519,10 @@ bun bin/cuelo.js --reset-password      # 비밀번호 재설정
 bun install --backend=copyfile
 bun run prepare:source  # SDK 호환 패치를 이 작업 사본에 적용
 bun run dev          # http://127.0.0.1:30141
-bun run typecheck
-bun run lint
+bun run typecheck    # 앱 타입 검사
+bun run lint         # 앱 린트
+bun run typecheck:tools  # Tools/ 타입 검사, 기준선보다 늘어난 오류만 실패
+bun run lint:tools   # Tools/ 린트, 기준선보다 늘어난 오류만 실패
 bun run test         # 앱·설치기 테스트
 bun run test:coverage  # 앱·설치기 테스트 + 커버리지 표
 ```
@@ -528,6 +530,8 @@ bun run test:coverage  # 앱·설치기 테스트 + 커버리지 표
 개발 서버를 쓰는 동안 같은 출력 경로에 `bun run build`를 돌리지 마세요. `.next/`를 덮어써서 개발 서버가 깨집니다. 검증용 production 빌드는 별도 소스 복사본이나 격리된 `CUELO_DIST_DIR`에서 실행하세요.
 
 공개 CI는 이전에 앱 검사까지 성공한 소스와 비교해 실행 범위를 정합니다. `main`의 변경이 확인된 문서·하네스 지시문뿐이면 앱 빌드는 생략하고 하네스 검사는 유지합니다. 코드·의존성·버전·워크플로우 변경, PR, 수동 실행이나 분류가 불확실한 경우에는 전체 검사를 실행합니다.
+
+CI 작업 요약은 사전 게이트(선택기·정책·typecheck·lint·공개 검사)와 직접 테스트(단위·통합·하네스·빌드)를 따로 셉니다.
 
 의존성을 다시 설치하거나 갱신한 뒤에는 `bun run prepare:source`를 다시 실행하세요. 이미 설치된 작업 사본에서도 `bun install`은 패치된 SDK 패키지를 원본으로 다시 깔기 때문에, 준비 단계를 빼면 호환 패치가 빠진 채로 실행됩니다. 이 준비 단계는 작업 사본의 SDK만 다루며 사용자 프로필이나 실행 중인 설치본을 변경하지 않습니다.
 

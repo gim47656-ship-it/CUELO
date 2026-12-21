@@ -109,6 +109,8 @@
     "start:lan": "bun bin/cuelo.js --no-open -H 0.0.0.0 -p 30141",
     "lint": "bun bin/check-eslint-suppressions.mjs && eslint .",
     "typecheck": "next typegen && tsc --noEmit -p tsconfig.typecheck.json",
+    "lint:tools": "eslint -c eslint.tools.config.mjs --suppressions-location eslint-suppressions.tools.json --pass-on-unpruned-suppressions Tools",
+    "typecheck:tools": "bun bin/check-tools-types.mjs",
     "test": "bun test ./app ./components ./hooks ./lib ./public ./bin ./install.test.mjs",
     "test:coverage": "bun test --coverage ./app ./components ./hooks ./lib ./public ./bin ./install.test.mjs"
   },
@@ -169,6 +171,7 @@
     "@types/react-syntax-highlighter": "^15.5.13",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.2.12",
+    "happy-dom": "^21.0.4",
     "postcss": "^8.5.26",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",

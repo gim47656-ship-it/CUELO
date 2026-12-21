@@ -52,21 +52,31 @@ jobs:
       contents: read
       actions: read
     outputs:
-      app: ${{ steps.scope.outputs.app }}
+      app: ${{ steps.gate-scope.outputs.app }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
       # The selector decides what is skipped, so its own tests gate it: a failure here
       # leaves the app jobs running (see their `if`) and turns this run red.
+      # Step ids starting gate-, test- or setup- are counted in the job summary (last step).
       - name: Selector tests
+        id: test-selector
         run: node --test .github/scripts/ci-scope.test.mjs
 
       - name: Select app jobs
-        id: scope
+        id: gate-scope
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/scripts/ci-scope.mjs
+
+      # Preflight gates apart from direct tests, per job (.github/scripts/ci-summary.mjs).
+      - name: Summarize checks
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          CI_SUMMARY_TITLE: Select app jobs
+        run: node .github/scripts/ci-summary.mjs
 
   verify-linux:
     name: Verify ${{ matrix.task }} (Linux)
@@ -98,16 +108,32 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      # bin/ci-local.mjs records typecheck, lint and the app tests one by one in CUELO_CI_CHECKS.
       - name: Prepare source SDK and check app
         if: matrix.task == 'app'
+        env:
+          CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
         run: node bin/ci-local.mjs app
 
-      - name: Build package from a clean source SDK
+      - name: Install a clean source SDK
+        id: setup-install
         if: matrix.task == 'build'
         run: |
           bun install --frozen-lockfile --backend=copyfile
           bun run prepare:source
-          bun run build
+
+      - name: Build package
+        id: test-build
+        if: matrix.task == 'build'
+        run: bun run build
+
+      - name: Summarize checks
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          CI_SUMMARY_TITLE: Verify ${{ matrix.task }} (Linux)
+          CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
+        run: node .github/scripts/ci-summary.mjs
 
   harness-linux:
     name: Verify harness (Linux, ${{ matrix.suite }} ${{ matrix.shard }})
@@ -151,7 +177,16 @@ jobs:
         env:
           CUELO_CI_CORE_DIR: ${{ runner.temp }}/core
           CUELO_CI_SHARD: ${{ matrix.shard }}
+          CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
         run: node bin/ci-local.mjs harness-${{ matrix.suite }}
+
+      - name: Summarize checks
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          CI_SUMMARY_TITLE: Verify harness (Linux, ${{ matrix.suite }} ${{ matrix.shard }})
+          CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
+        run: node .github/scripts/ci-summary.mjs
 
   # The mirror has no agent/config.yml, models.yml, evals/, setup helpers or Linux and cloud deploy
   # tooling.
@@ -193,6 +228,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Policy and generated agents
+        id: gate-policy
         working-directory: Tools/OMP_Global_Config
         run: |
           node patches/validate-harness-policy.mjs
@@ -202,18 +238,20 @@ jobs:
       # a push that changed none of them since the last verified revision skips the step
       # (see .github/scripts/ci-eval-scope.mjs); every doubt and every manual run runs it.
       - name: Select eval analyzer tests
-        id: eval-scope
+        id: gate-eval-scope
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/scripts/ci-eval-scope.mjs
 
       # `bun test ./evals` would also pick up the graders' hidden task tests.
       - name: Eval analyzer tests
-        if: steps.eval-scope.outputs.run != 'false'
+        id: test-eval-analyzers
+        if: steps.gate-eval-scope.outputs.run != 'false'
         working-directory: Tools/OMP_Global_Config
         run: node --test evals/*.test.mjs
 
       - name: Setup helper tests
+        id: test-setup-helpers
         working-directory: Tools/CUELO_Setup
         run: node --test files/set-release-version.test.js files/core-bump-pins.test.js
 
@@ -222,6 +260,7 @@ jobs:
       # reads; it needs .publicignore, so it can only run here. ci-eval-scope.test.mjs covers
       # the eval-step selector.
       - name: Push path filter tests
+        id: test-path-filters
         run: |
           node --test .github/scripts/ci-eval-scope.test.mjs .github/scripts/pre-push-scan.test.mjs .github/scripts/public-scan-suite.test.mjs
           bun test ./.github/scripts/ci-paths.test.mjs ./.github/scripts/paths-filter.test.ts
@@ -229,16 +268,26 @@ jobs:
       # The Linux deploy tooling imports app modules (lib/update-maintenance.ts), so it
       # needs the installed dependencies.
       - name: Install dependencies
+        id: setup-install
         run: bun install --frozen-lockfile
 
       # The check selection uses the finalize runner's own matcher, so it needs the installed dependencies.
       - name: Finalize check selection tests
+        id: test-finalize-selection
         run: bun test ./.github/scripts/finalize-selection.test.ts
 
       # run-service.sh runs /usr/bin/node by absolute path; the runner's Node
       # comes from setup-node elsewhere, so point that path at it.
       - name: Linux deploy tooling tests
+        id: test-deploy-tooling
         working-directory: Tools/CUELO_Setup
         run: |
           sudo ln -sf "$(command -v node)" /usr/bin/node
           bun test --timeout=30000 ./linux/*.test.mjs ./linux/bin/*.test.mjs ./cloud/*.test.mjs ./cloud/parity/parity.test.mjs ./cloud/root-action/root-action.test.mjs
+
+      - name: Summarize checks
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          CI_SUMMARY_TITLE: Verify private files (Linux)
+        run: node .github/scripts/ci-summary.mjs

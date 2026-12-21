@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { setMaxListeners } from "node:events";
-import { constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -23,6 +23,23 @@ const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
 const availableGiB = () => process.env.OMP_FINALIZE_RUN_ID && process.env.GITHUB_ACTIONS !== "true"
   ? process.availableMemory() / 1024 ** 3 : Infinity;
 const sharedGiB = availableGiB();
+
+// ci.yml names a JSON-lines file in CUELO_CI_CHECKS; each check below is appended to it for the job summary
+// (.github/scripts/ci-summary.mjs), which counts preflight gates apart from direct tests. Unset elsewhere.
+let checksFile;
+async function phase(category, name, body) {
+  const start = performance.now();
+  let outcome = "failure";
+  try {
+    const value = await body();
+    outcome = "success";
+    return value;
+  } finally {
+    if (checksFile) {
+      appendFileSync(checksFile, `${JSON.stringify({ category, name, outcome, seconds: Number(((performance.now() - start) / 1000).toFixed(1)) })}\n`);
+    }
+  }
+}
 
 // Keep small hosts serial and bound app workers separately from the SDK suites.
 export function appTestFlags(cores, gib) {
@@ -457,7 +474,7 @@ export async function runApp(env, signal, {
   // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
   // Even outside finalize, only overlap within the local app's two-worker budget.
   const parallel = env.GITHUB_ACTIONS !== "true" && appTestFlags(cores, gib).length > 0;
-  const check = (script) => run(["bun", "run", script], cwd, env, signal);
+  const check = (script) => phase("gate", script, () => run(["bun", "run", script], cwd, env, signal));
   const scripts = ["typecheck", "lint"];
   if (parallel) {
     // Drain both children before the next suite or cleanup, including on failure.
@@ -471,7 +488,7 @@ export async function runApp(env, signal, {
   const localTimeout = env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
   const flags = appTestFlags(cores, env.GITHUB_ACTIONS === "true" ? Infinity
     : Math.min(gib, sharedGiB, process.availableMemory() / 1024 ** 3));
-  await run(["bun", "run", "test", ...flags, ...localTimeout], cwd, env, signal);
+  await phase("test", "app tests", () => run(["bun", "run", "test", ...flags, ...localTimeout], cwd, env, signal));
 }
 
 // prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
@@ -683,7 +700,8 @@ async function main(args) {
     return;
   }
   // Consume CI controls here, but do not expose the invoking harness profile to project commands.
-  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache, OMP_FINALIZE_RUN_ID: runId, CUELO_CI_SHARD: shardSpec } = process.env;
+  const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache, OMP_FINALIZE_RUN_ID: runId, CUELO_CI_SHARD: shardSpec, CUELO_CI_CHECKS } = process.env;
+  checksFile = CUELO_CI_CHECKS;
   const shard = parseShard(shardSpec);
   if (shard && (selected.length !== 1 || !["harness-extensions", "harness-core"].includes(selected[0]))) {
     throw new Error(`CUELO_CI_SHARD splits exactly one of harness-extensions or harness-core, not: ${selected.join(" ")}`);
@@ -710,31 +728,32 @@ async function main(args) {
       try {
         // The public release-notes scan needs no dependency install, so it runs before the install step.
         if (suite === "public-notes") {
-          await run(["python3", ".github/scripts/public-notes-scan.py", root], root, env, signal);
+          await phase("gate", "public release notes scan", () => run(["python3", ".github/scripts/public-notes-scan.py", root], root, env, signal));
           console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
           continue;
         }
         if (suite === "public-scan" || suite === "private-files") {
-          await (suite === "public-scan" ? runPublicScan(env, signal) : runPrivateFiles(env, signal, installCache, runId));
+          await (suite === "public-scan" ? phase("gate", "public content scan", () => runPublicScan(env, signal)) : runPrivateFiles(env, signal, installCache, runId));
           console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
           continue;
         }
         // Mirror condition (public CI has one commit): fail fast, before the install, on a core test that needs private history.
-        if (suite === "harness-core") await run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal);
-        await prepareSource(env, signal, installCache, runId);
+        if (suite === "harness-core") await phase("gate", "pre-push scan", () => run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal));
+        await phase("setup", "install and prepare:source", () => prepareSource(env, signal, installCache, runId));
         if (suite === "app") await runApp(env, signal);
         else {
           if (harnessPreparationError) throw harnessPreparationError;
           if (!preparedHarness) {
             try {
-              preparedHarness = await prepareHarness(env, signal, coreDir, selected.includes("harness-core"));
+              preparedHarness = await phase("setup", "harness core", () => prepareHarness(env, signal, coreDir, selected.includes("harness-core")));
             } catch (error) {
               harnessPreparationError = error;
               throw error;
             }
           }
-          if (suite === "harness-extensions") await runExtensions(preparedHarness.env, signal, shard);
-          else await runCore(preparedHarness.env, signal, shard);
+          const name = shardSpec ? `${suite} ${shardSpec}` : suite;
+          if (suite === "harness-extensions") await phase("test", name, () => runExtensions(preparedHarness.env, signal, shard));
+          else await phase("test", name, () => runCore(preparedHarness.env, signal, shard));
         }
         console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
       } catch (error) {

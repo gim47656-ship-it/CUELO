@@ -80,6 +80,7 @@
         "components/",
         "eslint-suppressions.json",
         "eslint.config.mjs",
+        "eslint.tools.config.mjs",
         "hooks/",
         "install.mjs",
         "install.test.mjs",
@@ -134,7 +135,9 @@
         "docker-compose.yml",
         "docs/",
         "eslint-suppressions.json",
+        "eslint-suppressions.tools.json",
         "eslint.config.mjs",
+        "eslint.tools.config.mjs",
         "hooks/",
         "install.mjs",
         "install.test.mjs",
@@ -148,7 +151,9 @@
         "scripts/",
         "site/",
         "tailwind.config.ts",
+        "tools-typecheck-baseline.json",
         "tsconfig.json",
+        "tsconfig.tools.json",
         "tsconfig.typecheck.json"
       ],
       "command": ["node", "bin/ci-local.mjs", "public-scan"]
