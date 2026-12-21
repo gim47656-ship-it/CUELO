@@ -12,7 +12,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
   }
   try {
     const { sessionId, entryId } = parseRunId((await params).runId);
-    return NextResponse.json(getRunDetail(sessionId, entryId));
+    return NextResponse.json(await getRunDetail(sessionId, entryId));
   } catch (error) {
     return transcriptFailure(error);
   }

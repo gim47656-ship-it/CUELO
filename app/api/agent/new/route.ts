@@ -7,6 +7,7 @@ import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startSessionWithWorktree } from "@/lib/session-worktree/runtime";
 import { describeMissingModel } from "@/lib/model-discovery-recovery";
 import { findModelWithRecovery, getOmpRuntime } from "@/lib/omp-runtime";
+import { readAgentRequest } from "@/lib/agent-request";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
 import { readUsageSnapshot } from "@/lib/services/usage-runtime";
@@ -97,9 +98,10 @@ export async function POST(req: Request) {
   let commandType: string | undefined;
   let promptAccepted = false;
   try {
-    const body = await req.json() as { cwd?: string; [key: string]: unknown };
-    const { cwd, ...command } = body;
-    commandType = typeof command.type === "string" ? command.type : undefined;
+    const read = await readAgentRequest(req);
+    if (!read.ok) return read.response;
+    const { cwd, ...command } = read.body;
+    commandType = command.type;
     const { provider, modelId, toolNames, thinkingLevel, oauthPosition, createRequestId, issue, autoWorktree, useQuotaGuard, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; [key: string]: unknown };
     if (useQuotaGuard !== undefined && typeof useQuotaGuard !== "boolean") {
       return NextResponse.json({ error: "useQuotaGuard must be boolean",

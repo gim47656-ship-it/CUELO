@@ -4,7 +4,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { DOCK_SHORTCUTS, type DockActions } from "@/hooks/useKeyboardShortcuts";
 import type { SessionInfo } from "@/lib/types";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { ProcessLogPanel, type ProcessLogData } from "../workspace/ProcessLogPanel";
+import { ProcessLogPanel } from "../workspace/ProcessLogPanel";
+import { useProcessLog, type ProcessLogStore } from "../chat-window/process-log-store";
 import { WorkbenchIcon } from "../workspace/WorkbenchIcon";
 import type { Translate } from "./types";
 
@@ -18,16 +19,18 @@ export function usePreviousSession(selected: SessionInfo | null, sessions: reado
   return sessions.find((row) => row.id === history.previous && (row.projectRoot ?? row.cwd) === project);
 }
 
-export function WorkspaceDock({ actions, previous, changesOpen, logOpen, log, logTitle, onOpenFile, translate }: {
+export function WorkspaceDock({ actions, previous, changesOpen, logOpen, logStore, sessionId, logTitle, onOpenFile, translate }: {
   actions: DockActions;
   previous?: SessionInfo;
   changesOpen: boolean;
   logOpen: boolean;
-  log: ProcessLogData | null;
+  logStore: ProcessLogStore;
+  sessionId: string | null;
   logTitle: string;
   onOpenFile: OpenFileHandler;
   translate: Translate;
 }) {
+  const log = useProcessLog(logStore, sessionId);
   const panel = useRef<HTMLDivElement>(null);
   const hasOutput = Boolean(log?.groups.length);
   // Start at the latest command, but leave the reader alone when more output arrives.

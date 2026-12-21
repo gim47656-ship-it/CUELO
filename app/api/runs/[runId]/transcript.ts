@@ -2,13 +2,13 @@ import { NextResponse } from "next/server";
 import { RunXrayError, locateRunTranscripts, parseRunId } from "@/lib/run-xray";
 import { loadRunWindow, maskedErrorMessage, resolveRunRoleTranscript } from "@/lib/run-xray-turns";
 
-export function loadRoleTranscript(runId: string, requestUrl: string) {
+export async function loadRoleTranscript(runId: string, requestUrl: string) {
   const { sessionId, entryId } = parseRunId(runId);
   const { searchParams } = new URL(requestUrl);
   const role = searchParams.get("role") || "main";
-  const location = locateRunTranscripts(sessionId, entryId);
+  const location = await locateRunTranscripts(sessionId, entryId);
   const { file, window, roles } = resolveRunRoleTranscript(location, role);
-  const data = loadRunWindow(file, window);
+  const data = await loadRunWindow(file, window);
   return { sessionId, runId: location.detail.runId, role, roles, data, searchParams };
 }
 

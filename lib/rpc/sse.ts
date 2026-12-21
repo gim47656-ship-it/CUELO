@@ -6,6 +6,12 @@ interface SseWriter {
   onClose(release: () => void): void;
 }
 
+/**
+ * Unread bytes a client may leave queued before the stream ends. Large enough for the biggest
+ * observed session snapshot frame (about 6 MiB) plus the events behind it while a normal reader drains.
+ */
+const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+
 /** A disconnect can surface as a write failure before either abort or cancel arrives. */
 export function createSseStream(signal: AbortSignal | undefined, source: { start(writer: SseWriter): void | Promise<void> }) {
   const encoder = new TextEncoder();
@@ -39,6 +45,13 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
           console.error("[sse] event serialization failed", error);
           return false;
         }
+        // A client that stopped reading would otherwise buffer every later event in memory. Ending
+        // still delivers what is queued, and EventSource reconnects through the normal replay.
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          console.warn("[sse] client stopped reading; closing stream");
+          end();
+          return false;
+        }
         try {
           controller.enqueue(encoder.encode(frame));
           return true;
@@ -66,5 +79,5 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
       }
     },
     cancel: cleanup,
-  });
+  }, new ByteLengthQueuingStrategy({ highWaterMark: MAX_QUEUED_BYTES }));
 }

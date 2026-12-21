@@ -343,12 +343,22 @@ export class AgentSessionWrapper {
   }
 
   /**
+   * A close reserved by beginClose(), or a shutdown already awaiting session_shutdown hooks.
+   * Idle expiry, Plugin Lab restart and fork reach shutdown() without beginClose(); work admitted
+   * in that window would start on a session destroy() is about to dispose. beginClose() keeps
+   * reading `closing` alone, so a running session still refuses an idle-only reservation.
+   */
+  private get refusesNewWork(): boolean {
+    return this.closing || this.shutdownPromise !== null;
+  }
+
+  /**
    * 지금 종료해도 잃을 작업이 없는지. `isRunning()`에 더해, 턴이 끝난 뒤에도 남는
    * background job·배달 대기 결과, 응답을 기다리는 확장 UI, 다음 연속 턴을 걸어 둔
    * active goal, 이미 걸린 닫힘 예약을 모두 진행 중인 작업으로 본다.
    */
   isSafelyIdle(): boolean {
-    if (!this._alive || this.closing || this.isRunning() || this.pendingUiResponses.size > 0) return false;
+    if (!this._alive || this.refusesNewWork || this.isRunning() || this.pendingUiResponses.size > 0) return false;
     if (this.pendingSdkSubmissions > 0 || this.inner.queuedMessageCount > 0) return false;
     if ("hasAdmittedSubmission" in this.inner && this.inner.hasAdmittedSubmission === true) return false;
     if ("hasPendingWake" in this.inner && this.inner.hasPendingWake === true) return false;
@@ -915,7 +925,7 @@ export class AgentSessionWrapper {
     // 여기를 통과한 prompt는 동기적으로 실행 중이 된다(genuine 입력은 input hook 동안
     // pendingInputAdmissions로, 그 뒤 promptRunning으로). 반대로 예약이 먼저 잡혔다면
     // 이 명령이 작업을 시작하는 일은 없다.
-    if (this.closing && CLOSING_REJECTED_COMMAND_TYPES[type] === true) {
+    if (this.refusesNewWork && CLOSING_REJECTED_COMMAND_TYPES[type] === true) {
       throw new Error("Session is closing");
     }
     if (this.handoffRunning && HANDOFF_ALLOWED_COMMAND_TYPES[type] !== true) {
@@ -978,7 +988,7 @@ export class AgentSessionWrapper {
             if (!promptMessage && !promptImages?.length) return null;
             // 강제 삭제·종료는 실행 중인 세션도 기다리지 않으므로, hook 사이에 닫힘이
             // 잡혔거나 세션이 끝났으면 늦은 모델 턴을 열지 않는다.
-            if (this.closing || !this._alive) throw new Error("Session is closing");
+            if (this.refusesNewWork || !this._alive) throw new Error("Session is closing");
             assertUpdateTurnAdmission(this.sessionId);
             if (promptMessage.startsWith(SUPER_MODE_MARKER)) focusSuperModeRecall(this.inner);
           }

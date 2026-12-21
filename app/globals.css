@@ -27,7 +27,7 @@
 @import "@seed-design/css/recipes/segmented-control.css" layer(seed);
 @import "@seed-design/css/recipes/switch.css" layer(seed);
 @import "@seed-design/css/recipes/switchmark.css" layer(seed);
-@import "tailwindcss" source("../");
+@import "tailwindcss" source(none);
 @import "@seed-design/tailwind4-theme";
 
 @import "./styles/01-theme.css";
@@ -47,3 +47,8 @@
 @import "./styles/15-translator.css";
 @import "./styles/16-upkeep.css";
 @import "./styles/17-graphite.css";
+
+@source "./";
+@source "../components";
+@source "../hooks";
+@source "../lib";

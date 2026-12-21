@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { startRpcSession, getRpcSession } from "@/lib/rpc-manager";
+import { readAgentRequest } from "@/lib/agent-request";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock, type UpdateMutationBlock, UpdateTurnAdmissionError } from "@/lib/update-maintenance";
 
@@ -33,8 +34,10 @@ export async function POST(
   let promptAccepted = false;
 
   try {
-    const body = await req.json() as { type: string; [key: string]: unknown };
-    commandType = typeof body.type === "string" ? body.type : undefined;
+    const read = await readAgentRequest(req);
+    if (!read.ok) return read.response;
+    const body = read.body;
+    commandType = body.type;
 
     // Fast path: already-running session
     const existing = getRpcSession(id);

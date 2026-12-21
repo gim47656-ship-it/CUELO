@@ -3,7 +3,8 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { serializeHeaderRows, setCompatBool, updateHeaderRow } from "./models-config-helpers";
-import { ModelsConfig, API_OPTIONS, PROVIDER_ICONS } from "./ModelsConfig";
+import { ModelsConfig, API_OPTIONS } from "./ModelsConfig";
+import { PROVIDER_ICONS } from "./models-config/ProviderIcon";
 import { I18nProvider } from "../hooks/useI18n";
 
 

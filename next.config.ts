@@ -36,6 +36,10 @@ const nextConfig: NextConfig = {
   // junctions under the user profile (for example "My Documents") can be
   // traversed and fail the build with EPERM.
   outputFileTracingRoot: __dirname,
+  // Dated private audit artifacts are not runtime inputs (keep the live upkeep ledger).
+  outputFileTracingExcludes: {
+    "/api/**": ["./doc/history/20??/**"],
+  },
   serverExternalPackages: [
     "unpdf",
     "ffmpeg-static",

@@ -14,7 +14,10 @@ function createFileBodyStream(fd: number, range?: { start: number; end: number }
         } catch {
           closed = true;
           fileStream.destroy();
+          return;
         }
+        // Hold further reads until the consumer pulls, so a stalled client never buffers the whole file.
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) fileStream.pause();
       });
       fileStream.once("end", () => {
         if (closed) return;
@@ -34,6 +37,9 @@ function createFileBodyStream(fd: number, range?: { start: number; end: number }
           // The response was already abandoned by the client.
         }
       });
+    },
+    pull() {
+      fileStream.resume();
     },
     cancel() {
       closed = true;

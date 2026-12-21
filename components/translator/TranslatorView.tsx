@@ -438,20 +438,24 @@ export function TranslatorView({ visible = true, onBack }: TranslatorViewProps) 
   const [shareNotice, setShareNotice] = useState<"copied" | "failed" | null>(null);
 
   useEffect(() => {
-    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-      mine: mine.code,
-      theirs: theirs.code,
-      profile,
-      face,
-      size,
-      voice,
-      echoGuard,
-      naturalVoice,
-      noiseSuppression,
-      fastDrafts,
-      engine,
-      assistMeaning,
-    }));
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+        mine: mine.code,
+        theirs: theirs.code,
+        profile,
+        face,
+        size,
+        voice,
+        echoGuard,
+        naturalVoice,
+        noiseSuppression,
+        fastDrafts,
+        engine,
+        assistMeaning,
+      }));
+    } catch {
+      // Like conversation history, settings remain usable in memory when storage is blocked or full.
+    }
   }, [assistMeaning, echoGuard, engine, face, fastDrafts, mine, naturalVoice, noiseSuppression, profile, size, theirs, voice]);
 
   const reconcileDraftsRef = useRef<(segments: TranscriptSegment[]) => void>(() => {});

@@ -32,7 +32,7 @@ export async function GET(req: Request) {
       ? rawHarness
       : null;
     await syncStatsDb();
-    return NextResponse.json(listExperiments(folder, sessions, scope, groupBy, harness));
+    return NextResponse.json(await listExperiments(folder, sessions, scope, groupBy, harness));
   } catch (error) {
     return listFailure(error);
   }

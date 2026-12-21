@@ -14,7 +14,6 @@ import { ModelsNavList } from "./models-config/ModelsNavList";
 import { OAuthDetail, type OAuthReloginContext } from "./models-config/OAuthLoginSection";
 import type { ApiKeyProvider, ModelEntry, ModelsJson, OAuthProvider, ProviderEntry, Selection } from "./models-config/types";
 
-export { PROVIDER_ICONS } from "./models-config/ProviderIcon";
 export { API_OPTIONS } from "./models-config/types";
 export type { OAuthReloginOutcome, OAuthReloginTarget } from "./models-config/OAuthLoginSection";
 

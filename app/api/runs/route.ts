@@ -21,7 +21,7 @@ export async function GET(req: Request) {
     }
     const limit = listLimit(params.get("limit"), RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT);
     await syncStatsDb();
-    return NextResponse.json(listRuns(sessionId, limit));
+    return NextResponse.json(await listRuns(sessionId, limit));
   } catch (error) {
     return listFailure(error);
   }

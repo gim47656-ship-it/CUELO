@@ -15,6 +15,55 @@ if (!scenario) {
       assert.match(result.stdout, /CASE OK/);
     });
   }
+
+  async function readFrames(stream: ReadableStream<Uint8Array>) {
+    const text = await new Response(stream).text();
+    return text.split("\n\n").filter(Boolean).map(frame => JSON.parse(frame.slice("data: ".length)) as { n: number });
+  }
+
+  test("SSE backpressure: a stalled reader is bounded, released, and still gets the queued frames in order", async () => {
+    const { createSseStream } = await import("@/lib/rpc/sse");
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const released = mock(() => {});
+    const pad = "x".repeat(64 * 1024);
+    let accepted = 0;
+    let closedAfterRefusal = false;
+    const stream = createSseStream(undefined, { start(sse) {
+      sse.onClose(released);
+      while (accepted < 1024 && sse.send({ n: accepted, pad })) accepted++;
+      closedAfterRefusal = sse.closed;
+    } });
+    try {
+      const queued = accepted * (pad.length + 30);
+      // Above the largest observed session snapshot (about 6 MiB), far below an unbounded queue.
+      assert.ok(queued > 7 * 1024 * 1024 && queued < 17 * 1024 * 1024, `queued ${queued}`);
+      assert.ok(closedAfterRefusal);
+      assert.equal(released.mock.calls.length, 1);
+      assert.equal(warn.mock.calls.length, 1);
+      assert.deepEqual((await readFrames(stream)).map(frame => frame.n), Array.from({ length: accepted }, (_, n) => n));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("SSE backpressure: a large snapshot replay with following events stays open and in order", async () => {
+    const { createSseStream } = await import("@/lib/rpc/sse");
+    const released = mock(() => {});
+    let writer: { closed: boolean; end(): void } | undefined;
+    const stream = createSseStream(undefined, { start(sse) {
+      writer = sse;
+      sse.onClose(released);
+      assert.ok(sse.send({ n: 0, context: "s".repeat(7 * 1024 * 1024) }));
+      for (let n = 1; n <= 200; n++) assert.ok(sse.send({ n }));
+    } });
+    const frames = readFrames(stream);
+    await Bun.sleep(20);
+    assert.equal(writer!.closed, false);
+    assert.equal(released.mock.calls.length, 0);
+    writer!.end();
+    assert.deepEqual((await frames).map(frame => frame.n), Array.from({ length: 201 }, (_, n) => n));
+    assert.equal(released.mock.calls.length, 1);
+  });
 } else {
   mock.module("@/lib/request-security", () => ({ isApiRequestAllowed: () => true, hasJsonContentType: () => true }));
   const client = new AbortController();

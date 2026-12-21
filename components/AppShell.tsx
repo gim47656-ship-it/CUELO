@@ -11,7 +11,7 @@ import { NotificationPermission, useNotificationPermission } from "./Notificatio
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import type { AuxiliaryDeckView } from "./workspace/AuxiliaryDeck";
 import type { NavigatorMode } from "@/lib/navigator-modes";
-import type { ProcessLogData } from "./workspace/ProcessLogPanel";
+import { createProcessLogStore } from "./chat-window/process-log-store";
 import type { ResourceTab } from "./workspace/ResourcePanel";
 import type { LabWidgetReport } from "./workspace/PluginLabPanel";
 import { useTheme } from "@/hooks/useTheme";
@@ -238,8 +238,9 @@ export function AppShell({
     setContextUsage(usage);
   }, []);
 
-  // Only the selected session may publish into the visible log, wherever it is docked.
-  const [processLog, setProcessLog] = useState<ProcessLogData | null>(null);
+  // Only the selected session may publish into the visible log, wherever it is docked. The log lives
+  // outside shell state: a streamed update re-renders the panels that read it, not the whole shell.
+  const [processLogStore] = useState(createProcessLogStore);
   const [bottomLogOpen, setBottomLogOpen] = useState(false);
 
   const {
@@ -509,7 +510,6 @@ export function AppShell({
   const logAtRight = workspaceLayout.activeView === "process";
   if (bottomLogOpen && logAtRight) setBottomLogOpen(false);
   const logBelow = showDock && bottomLogOpen && !logAtRight;
-  const currentLog = (processLog?.sessionId ?? null) === selectedSessionId ? processLog : null;
   const dockActions = {
     previous: previousSession && !pendingSession ? () => handleSelectSession(previousSession) : undefined,
     changes: () => {
@@ -692,7 +692,7 @@ export function AppShell({
       labWidgets={labWidgets}
       showChat={showChat}
       insertIntoComposer={insertIntoComposer}
-      processLog={currentLog}
+      processLogStore={processLogStore}
       logBelow={logBelow}
       handleOpenLinkedFile={handleOpenLinkedFile}
       processFocusRequest={processFocusRequest}
@@ -1018,7 +1018,7 @@ export function AppShell({
               composerStartPlace={composerStartPlace}
               onOpenMaker={openMaker}
               selectedMaker={selectedMaker}
-              onProcessLogChange={setProcessLog}
+              onProcessLogChange={processLogStore.set}
               onOpenFile={handleOpenLinkedFile}
               transcriptReplacement={
                 deckReplacesTranscript ? (
@@ -1071,7 +1071,8 @@ export function AppShell({
             previous={previousSession}
             changesOpen={changesOpen}
             logOpen={logBelow}
-            log={currentLog}
+            logStore={processLogStore}
+            sessionId={selectedSessionId}
             logTitle={viewLabels.process}
             onOpenFile={handleOpenLinkedFile}
             translate={translate}

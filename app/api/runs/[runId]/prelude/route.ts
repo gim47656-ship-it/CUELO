@@ -52,7 +52,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
   try {
-    const { sessionId, runId, role, data, searchParams } = loadRoleTranscript((await params).runId, req.url);
+    const { sessionId, runId, role, data, searchParams } = await loadRoleTranscript((await params).runId, req.url);
     const live = role === "main" ? livePromptSource(sessionId) : null;
     const render = searchParams.get("rebuild") === "1";
     return NextResponse.json(buildRunPrelude(data, { runId, role }, live, render));

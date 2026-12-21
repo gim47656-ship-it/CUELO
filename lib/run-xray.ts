@@ -4,7 +4,9 @@
  * 새로 계측하지 않고 `~/.omp/stats.db`(읽기 전용)와 세션 JSONL에 이미 쌓인
  * 기록만 읽는다. 기록에 없는 값은 비워두고 "미측정"으로 표시하며 추정하지 않는다.
  *
- * - DB는 파일이 없으면 빈 결과를 돌려주고, 열 때는 호출마다 열고 `finally`에서 닫는다.
+ * - DB는 파일이 없으면 빈 결과를 돌려주고, 열 때는 호출마다 읽기 전용으로 열고 `finally`에서 닫는다.
+ *   다른 프로세스가 잠근 동안은 실패 대신 기다린다(`STATS_BUSY_TIMEOUT_MS`).
+ * - transcript와 갱신 기록은 비동기로 읽어 큰 파일이 서버 이벤트 루프를 막지 않게 한다.
  * - `session_file`은 Windows 절대경로(백슬래시)다.
  * - run 경계는 부모 transcript와 정확히 일치하는 `user_messages` 행이다.
  * - 공백 coverage의 요청 구간은 `[timestamp, timestamp + (duration ?? 0)]`이다.
@@ -13,7 +15,7 @@
 import { Database } from "bun:sqlite";
 import { syncAllSessions } from "@oh-my-pi/omp-stats/aggregator";
 import { closeDb } from "@oh-my-pi/omp-stats/db";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { toolNonSuccess, type ToolNonSuccess } from "./tool-outcome";
@@ -501,11 +503,11 @@ function emptyScan(): TranscriptScan {
 const TRANSCRIPT_CACHE_MAX = 128;
 const transcriptCache = new Map<string, TranscriptScan>();
 
-function scanTranscriptFile(file: string): TranscriptScan {
+async function scanTranscriptFile(file: string): Promise<TranscriptScan> {
   let stamp = "";
   try {
-    const stat = statSync(file);
-    stamp = `${file}:${stat.mtimeMs}:${stat.size}`;
+    const info = await stat(file);
+    stamp = `${file}:${info.mtimeMs}:${info.size}`;
   } catch {
     // 기록에 없는 transcript는 비워두고 "미측정"으로 표시한다.
     return emptyScan();
@@ -516,7 +518,7 @@ function scanTranscriptFile(file: string): TranscriptScan {
     transcriptCache.set(stamp, hit);
     return hit;
   }
-  const scan = readTranscriptFile(file);
+  const scan = await readTranscriptFile(file);
   transcriptCache.set(stamp, scan);
   while (transcriptCache.size > TRANSCRIPT_CACHE_MAX) {
     const oldest = transcriptCache.keys().next();
@@ -579,11 +581,11 @@ function classifyToolErrors(errorLines: string[], bashCommands: Map<string, stri
   return result;
 }
 
-function readTranscriptFile(file: string): TranscriptScan {
+async function readTranscriptFile(file: string): Promise<TranscriptScan> {
   const scan = emptyScan();
   let raw: string;
   try {
-    raw = readFileSync(file, "utf8");
+    raw = await readFile(file, "utf8");
   } catch {
     return scan;
   }
@@ -695,10 +697,22 @@ interface UserRow {
   timestamp: number;
 }
 
-function openStatsDb(): Database | null {
+/**
+ * 코어 sync가 끝나며 체크포인트 후 WAL을 지우는 순간처럼 다른 프로세스가 DB를 잠근 동안 읽기 전용
+ * 연결은 대기 설정이 없으면 곧바로 SQLITE_BUSY로 실패한다. 코어 리더(`readDailyActivity`)와 같은 시간만 기다린다.
+ */
+const STATS_BUSY_TIMEOUT_MS = 5000;
+
+async function openStatsDb(): Promise<Database | null> {
   const path = join(homedir(), ".omp", "stats.db");
-  if (!existsSync(path)) return null;
-  return new Database(path, { readonly: true });
+  try {
+    await stat(path);
+  } catch {
+    return null;
+  }
+  const db = new Database(path, { readonly: true });
+  db.run(`PRAGMA busy_timeout = ${STATS_BUSY_TIMEOUT_MS}`);
+  return db;
 }
 
 /** 갱신 기록 파일별 파싱 결과. 끝난 갱신의 기록은 바뀌지 않으므로 크기·수정 시각이 같으면 다시 읽지 않는다. */
@@ -709,11 +723,11 @@ const DEPLOY_LOG_NAME_RE = /^\d{8}T\d{6}Z\.log$/;
  * 이 PC의 WSL 갱신 기록(`~/.omp/wsl-update/<UTC>.log`)으로 하네스 시간선을 만든다. 폴더가 없거나
  * 읽지 못하면 빈 시간선이며, 그러면 모든 run이 unknown이다.
  */
-function loadHarnessTimeline(): HarnessSegment[] {
+async function loadHarnessTimeline(): Promise<HarnessSegment[]> {
   const dir = join(homedir(), ".omp", "wsl-update");
   let names: string[];
   try {
-    names = readdirSync(dir).filter((name) => DEPLOY_LOG_NAME_RE.test(name)).sort();
+    names = (await readdir(dir)).filter((name) => DEPLOY_LOG_NAME_RE.test(name)).sort();
   } catch {
     return [];
   }
@@ -721,14 +735,14 @@ function loadHarnessTimeline(): HarnessSegment[] {
   for (const name of names) {
     const path = join(dir, name);
     try {
-      const stat = statSync(path);
+      const info = await stat(path);
       const cached = deployLogCache.get(path);
-      if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
         events.push(...cached.events);
         continue;
       }
-      const parsed = parseHarnessDeployLog(readFileSync(path, "utf8"));
-      deployLogCache.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, events: parsed });
+      const parsed = parseHarnessDeployLog(await readFile(path, "utf8"));
+      deployLogCache.set(path, { size: info.size, mtimeMs: info.mtimeMs, events: parsed });
       events.push(...parsed);
     } catch {
       // 읽는 도중 사라진 파일은 건너뛴다. 그 구간은 다음 START의 old 대조로 unknown이 된다.
@@ -819,7 +833,7 @@ interface SessionData {
   childScans: Map<string, TranscriptScan>;
 }
 
-function loadSessionDataByParent(db: Database, sessionId: string, parentFile: string): SessionData {
+async function loadSessionDataByParent(db: Database, sessionId: string, parentFile: string): Promise<SessionData> {
   const stem = parentFile.slice(0, -".jsonl".length);
   // 자식 transcript는 `<stem>\` 또는 `<stem>/`로 시작하는 파일이다. `session_file`은 BINARY(UTF-8) 비교라
   // 같은 접두사 문자열은 `[접두사, 다음 문자)` 구간 하나이고(`/`→`0`, `\`→`]`는 바로 다음 바이트),
@@ -859,10 +873,10 @@ function loadSessionDataByParent(db: Database, sessionId: string, parentFile: st
        FROM tool_calls WHERE session_file IN (${placeholders})`,
     )
     .all(...files);
-  const parentScan = scanTranscriptFile(parentFile);
+  const parentScan = await scanTranscriptFile(parentFile);
   const childScans = new Map<string, TranscriptScan>();
   for (const file of childFiles) {
-    childScans.set(file, scanTranscriptFile(file));
+    childScans.set(file, await scanTranscriptFile(file));
   }
   return { sessionId, parentFile, childFiles, users, messages, toolCalls, parentScan, childScans };
 }
@@ -1274,15 +1288,15 @@ function unionUnmeasured(details: ReadonlyArray<{ unmeasured: RunUnmeasuredReaso
 // ---------------------------------------------------------------------------
 
 /** `GET /api/runs` — 최신 run이 먼저 온다. */
-export function listRuns(sessionId: string, limit: number = RUN_LIST_DEFAULT_LIMIT): RunListResponse {
+export async function listRuns(sessionId: string, limit: number = RUN_LIST_DEFAULT_LIMIT): Promise<RunListResponse> {
   if (!sessionId.trim()) throw new RunXrayError("sessionId가 필요합니다.", 400);
   const clamped = Math.min(Math.max(Math.floor(limit), 1), RUN_LIST_MAX_LIMIT);
-  const db = openStatsDb();
+  const db = await openStatsDb();
   if (!db) return { sessionId, runs: [], unmeasured: [] };
   try {
     const parentFile = resolveParentSessionFile(db, sessionId);
     if (!parentFile) return { sessionId, runs: [], unmeasured: [] };
-    const details = buildSessionRuns(loadSessionDataByParent(db, sessionId, parentFile), loadHarnessTimeline());
+    const details = buildSessionRuns(await loadSessionDataByParent(db, sessionId, parentFile), await loadHarnessTimeline());
     details.sort((a, b) => b.startedAt - a.startedAt || b.index - a.index);
     const picked = details.slice(0, clamped);
     return {
@@ -1345,22 +1359,22 @@ export interface RunTranscriptLocation {
 }
 
 /** `GET /api/runs/<runId>` — 없으면 404. */
-export function getRunDetail(sessionId: string, entryId: string): RunDetail {
-  return locateRunTranscripts(sessionId, entryId).detail;
+export async function getRunDetail(sessionId: string, entryId: string): Promise<RunDetail> {
+  return (await locateRunTranscripts(sessionId, entryId)).detail;
 }
 
 /** run의 상세와 transcript 위치. 없으면 404. */
-export function locateRunTranscripts(sessionId: string, entryId: string): RunTranscriptLocation {
+export async function locateRunTranscripts(sessionId: string, entryId: string): Promise<RunTranscriptLocation> {
   if (!sessionId.trim() || !entryId.trim()) {
     throw new RunXrayError("runId 형식이 올바르지 않습니다.", 400);
   }
-  const db = openStatsDb();
+  const db = await openStatsDb();
   if (!db) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
   try {
     const parentFile = resolveParentSessionFile(db, sessionId);
     if (!parentFile) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
-    const data = loadSessionDataByParent(db, sessionId, parentFile);
-    const details = buildSessionRuns(data, loadHarnessTimeline());
+    const data = await loadSessionDataByParent(db, sessionId, parentFile);
+    const details = buildSessionRuns(data, await loadHarnessTimeline());
     const index = details.findIndex((detail) => detail.entryId === entryId);
     if (index < 0) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
     const detail = details[index];
@@ -1390,15 +1404,15 @@ export function locateRunTranscripts(sessionId: string, entryId: string): RunTra
  * `harness`(40자 revision 또는 `unknown`)를 주면 그 revision의 run만 센다. 선택지(`harnesses`)는
  * 범위 필터 뒤·하네스 필터 전 run으로 만든다.
  */
-export function listExperiments(
+export async function listExperiments(
   folder: string | null,
   sessionLimit: number = EXPERIMENT_DEFAULT_SESSIONS,
   scope: ExperimentScope = "all",
   groupBy: ExperimentGroupBy = "config",
   harness: string | null = null,
-): ExperimentResponse {
+): Promise<ExperimentResponse> {
   const clamped = Math.min(Math.max(Math.floor(sessionLimit), 1), EXPERIMENT_MAX_SESSIONS);
-  const db = openStatsDb();
+  const db = await openStatsDb();
   if (!db) {
     return {
       folder,
@@ -1456,7 +1470,7 @@ export function listExperiments(
       .slice(0, clamped);
 
     const grouped = new Map<string, { signature: string; roles: ExperimentConfigRole[]; runs: RunDetail[] }>();
-    const harnessTimeline = loadHarnessTimeline();
+    const harnessTimeline = await loadHarnessTimeline();
     const scopedRuns: RunDetail[] = [];
     // `attributed`는 역할 판정이 끝난 run만 남긴다. 제외 수를 세어 두면 화면이
     // "무엇을 빼고 센 값인지"를 숫자로 말할 수 있다.
@@ -1468,7 +1482,7 @@ export function listExperiments(
       const sessionId = base.endsWith(".jsonl")
         ? base.slice(0, -".jsonl".length).split("_").slice(1).join("_")
         : "";
-      const details = buildSessionRuns(loadSessionDataByParent(db, sessionId, parentFile), harnessTimeline);
+      const details = buildSessionRuns(await loadSessionDataByParent(db, sessionId, parentFile), harnessTimeline);
       let contributed = false;
       for (const detail of details) {
         // 역할이 없거나 확정하지 못한 run은 비교할 역할 체계가 없다. 그룹화 전에 뺀다.

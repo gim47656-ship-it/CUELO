@@ -3,7 +3,7 @@
 import { useI18n } from "@/hooks/useI18n";
 import shared from "../SettingsConfig.module.css";
 import { navGroupLabelStyle } from "./AddProviderPicker";
-import { ProviderIcon } from "./ProviderIcon";
+import { ProviderIcon } from "./LazyProviderIcon";
 import type { ApiKeyProvider, OAuthProvider, ProviderEntry, Selection } from "./types";
 
 /** Left-panel tree: model roles, signed-in accounts and custom providers with their models. */

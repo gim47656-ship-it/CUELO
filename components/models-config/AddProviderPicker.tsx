@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import shared from "../SettingsConfig.module.css";
-import { ProviderIcon } from "./ProviderIcon";
+import { ProviderIcon } from "./LazyProviderIcon";
 import type { ApiKeyProvider, OAuthProvider } from "./types";
 
 // ── Add provider picker ───────────────────────────────────────────────────────

@@ -221,7 +221,7 @@ test("a boundary or digest line written with spaces after the colons is still re
   expect(data.priorDigest?.digest).toBe("ccc");
 });
 
-test("the cached parent window shrinks when a run boundary appears later for the same unchanged file", () => {
+test("the cached parent window shrinks when a run boundary appears later for the same unchanged file", async () => {
   const dir = mkdtempSync(join(tmpdir(), "run-xray-turns-"));
   try {
     const file = join(dir, "session.jsonl");
@@ -231,9 +231,9 @@ test("the cached parent window shrinks when a run boundary appears later for the
       user("u2", T0 + 10, "next run"),
       assistant("a2", T0 + 12, T0 + 13, []),
     ]));
-    const before = loadRunWindow(file, { kind: "entries", startEntryId: "u1", boundaryIds: new Set(["u1"]) });
+    const before = await loadRunWindow(file, { kind: "entries", startEntryId: "u1", boundaryIds: new Set(["u1"]) });
     expect(before.built.turns.map((turn) => turn.entryId)).toEqual(["a1", "a2"]);
-    const after = loadRunWindow(file, { kind: "entries", startEntryId: "u1", boundaryIds: new Set(["u1", "u2"]) });
+    const after = await loadRunWindow(file, { kind: "entries", startEntryId: "u1", boundaryIds: new Set(["u1", "u2"]) });
     expect(after.built.turns.map((turn) => turn.entryId)).toEqual(["a1"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

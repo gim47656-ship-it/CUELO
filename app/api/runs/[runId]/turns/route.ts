@@ -25,7 +25,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
   try {
-    const { runId, role, roles, data, searchParams } = loadRoleTranscript((await params).runId, req.url);
+    const { runId, role, roles, data, searchParams } = await loadRoleTranscript((await params).runId, req.url);
 
     const entry = searchParams.get("entry");
     if (entry !== null) {

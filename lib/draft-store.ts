@@ -66,12 +66,13 @@ let flushPromise: Promise<void> | null = null;
 let flushAgain = false;
 
 function restoreDraftsAfterReload(): void {
-  if (reloadDraftsRestored || typeof sessionStorage === "undefined") return;
-  reloadDraftsRestored = true;
-  const raw = sessionStorage.getItem(RELOAD_DRAFTS_KEY);
-  if (!raw) return;
-  sessionStorage.removeItem(RELOAD_DRAFTS_KEY);
+  if (reloadDraftsRestored) return;
   try {
+    if (typeof sessionStorage === "undefined") return;
+    reloadDraftsRestored = true;
+    const raw = sessionStorage.getItem(RELOAD_DRAFTS_KEY);
+    if (!raw) return;
+    sessionStorage.removeItem(RELOAD_DRAFTS_KEY);
     const entries = JSON.parse(raw) as [string, ChatDraft & { draftId?: unknown }][];
     if (!Array.isArray(entries)) return;
     for (const entry of entries) {
@@ -92,13 +93,14 @@ function restoreDraftsAfterReload(): void {
       noteReferenceChange(entry[0]);
     }
   } catch {
-    // 손상된 임시 snapshot은 현재 메모리 draft를 덮지 않는다.
+    // A blocked getter must not retry on every keystroke or restore over later edits.
+    reloadDraftsRestored = true;
   }
 }
 
 export function persistDraftsForReload(): { ok: true } | { ok: false; error: string } {
-  if (typeof sessionStorage === "undefined") return { ok: false, error: "sessionStorage unavailable" };
   try {
+    if (typeof sessionStorage === "undefined") return { ok: false, error: "sessionStorage unavailable" };
     sessionStorage.setItem(
       RELOAD_DRAFTS_KEY,
       JSON.stringify([...drafts.entries()].map(([key, draft]) => {

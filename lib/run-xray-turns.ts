@@ -11,7 +11,7 @@
  * - 미리보기·전체 글·인자는 모두 `maskSecrets`를 거친다.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import {
@@ -517,20 +517,20 @@ function windowCacheKey(file: string, window: TranscriptWindow): string {
 }
 
 /** 파일이 바뀌면(크기·수정 시각) 다시 읽는다. 진행 중인 run은 쪽을 넘길 때마다 새로 만든다. */
-export function loadRunWindow(file: string, window: TranscriptWindow): RunWindowData {
-  const stat = statSync(file);
+export async function loadRunWindow(file: string, window: TranscriptWindow): Promise<RunWindowData> {
+  const info = await stat(file);
   const key = windowCacheKey(file, window);
-  const version = `${stat.mtimeMs}:${stat.size}`;
+  const version = `${info.mtimeMs}:${info.size}`;
   const hit = windowCache.get(key);
   windowCache.delete(key);
   if (hit?.version === version) {
     windowCache.set(key, hit);
     return hit.data;
   }
-  const data = readRunWindow(readFileSync(file, "utf8"), window);
+  const data = readRunWindow(await readFile(file, "utf8"), window);
   // 상한보다 큰 파일의 창은 캐시하지 않는다. 남은 항목은 개수와 바이트 상한을 함께 지킨다.
-  if (stat.size > WINDOW_CACHE_MAX_BYTES) return data;
-  windowCache.set(key, { version, bytes: stat.size, data });
+  if (info.size > WINDOW_CACHE_MAX_BYTES) return data;
+  windowCache.set(key, { version, bytes: info.size, data });
   let total = 0;
   for (const entry of windowCache.values()) total += entry.bytes;
   for (const [oldestKey, oldest] of windowCache) {

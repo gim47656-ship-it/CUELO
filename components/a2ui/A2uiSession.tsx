@@ -36,7 +36,12 @@ export function A2uiSessionProvider({ sessionKey, messages, onSend, children }: 
   const [loadFailed, setLoadFailed] = useState(false);
   // The renderer bundle loads only for a transcript that mentions a card (or an action) at all.
   const wanted = useMemo(
-    () => runtime !== null || messages.some((message) => (message.role === "assistant" || message.role === "user") && JSON.stringify(message.content ?? "").includes(A2UI_LANG)),
+    () => runtime !== null || messages.some(({ role, content }) => {
+      if (role !== "assistant" && role !== "user") return false;
+      if (typeof content === "string") return content.includes(A2UI_LANG);
+      return Array.isArray(content) && content.some((part) =>
+        part?.type === "text" && typeof part.text === "string" && part.text.includes(A2UI_LANG));
+    }),
     [runtime, messages],
   );
   useEffect(() => {

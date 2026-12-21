@@ -124,6 +124,7 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 <summary>세션과 대화</summary>
 
 - 프로젝트별로 지난 omp 세션을 찾아 이어 가고, 실시간으로 스트리밍되는 대화에서 도구 호출·비용·컨텍스트 사용량을 봅니다.
+- 한 번에 보내는 요청은 이미지 등 첨부를 변환한 뒤의 JSON 전체가 100MiB 이하여야 합니다. 크기 초과로 거절되면 첨부를 나눠 보내세요.
 - 지난 세션의 대화를 원본 변경 없이 읽기 전용으로 대조할 수 있습니다. 자세한 내용은 [하네스 안내](docs/harness.md#이전-세션-원문-회수)를 참고하세요.
 - 긴 명령 결과에서 반복된 줄은 횟수로 표시하고, 저장된 [원문을 다시 열 수 있습니다](docs/harness.md#컨텍스트와-압축-운용).
 - 세션의 Anthropic 답변 머리글에 실제 사용된 인증 방식(`Anthropic 구독` 또는 `Anthropic API`)을 구분하여 표시하고, 정보가 없는 기존 답변은 `Anthropic`으로 표시합니다.

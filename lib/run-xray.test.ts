@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import nodeTest from "node:test";
@@ -742,9 +742,9 @@ const FIXTURE_TEST = { timeout: 30_000 };
 // 캐시가 비어 의존 그래프를 다시 변환한다. HOME 격리는 유지하고 변환 캐시 위치만 분리해
 // 자식들이 공유한다.
 const BUN_CACHE = join(tmpdir(), "run-xray-bun-cache");
-const childCases = new Map<string, () => void>();
+const childCases = new Map<string, () => void | Promise<void>>();
 
-function fixtureTest(name: string, body: () => void) {
+function fixtureTest(name: string, body: () => void | Promise<void>) {
   if (CHILD_CASE) {
     if (name === CHILD_CASE) childCases.set(name, body);
     return;
@@ -765,11 +765,11 @@ function fixtureTest(name: string, body: () => void) {
   });
 }
 
-fixtureTest("요청 timestamp를 생성 시작으로 해석해 겹침과 창 경계를 올바르게 센다", () => {
+fixtureTest("요청 timestamp를 생성 시작으로 해석해 겹침과 창 경계를 올바르게 센다", async () => {
   makeCoverageFixture();
-  const summary = listRuns(SESSION_ID).runs.find((run) => run.index === 1);
+  const summary = (await listRuns(SESSION_ID)).runs.find((run) => run.index === 1);
   assert.ok(summary, "run 1이 있어야 한다");
-  const detail = getRunDetail(SESSION_ID, summary.entryId);
+  const detail = await getRunDetail(SESSION_ID, summary.entryId);
   assert.equal(detail.wallClockMs, 4_000);
   assert.equal(detail.busyMs, 5_500);
   assert.equal(detail.unmeasuredMs, 0);
@@ -777,11 +777,11 @@ fixtureTest("요청 timestamp를 생성 시작으로 해석해 겹침과 창 경
   assert.ok(detail.bottlenecks.every((entry) => entry.kind !== "unmeasured-gap"));
 });
 
-fixtureTest("보조 호출은 호출 역할의 내역으로만 한 번 세고 첫 응답 대기는 기록된 대화 요청만 평균한다", () => {
+fixtureTest("보조 호출은 호출 역할의 내역으로만 한 번 세고 첫 응답 대기는 기록된 대화 요청만 평균한다", async () => {
   makeHelperFixture();
-  const byIndex = new Map(listRuns(SESSION_ID).runs.map((run) => [run.index, run]));
+  const byIndex = new Map((await listRuns(SESSION_ID)).runs.map((run) => [run.index, run]));
 
-  const first = getRunDetail(SESSION_ID, defined(byIndex.get(1)).entryId);
+  const first = await getRunDetail(SESSION_ID, defined(byIndex.get(1)).entryId);
   const main = defined(first.roles.find((role) => role.id === "main"));
   const child = defined(first.roles.find((role) => role.id === "MakerOne"));
   assert.equal(first.outcome, "completed");
@@ -810,7 +810,7 @@ fixtureTest("보조 호출은 호출 역할의 내역으로만 한 번 세고 �
   assert.equal(first.configSignature, "main=openai/gpt-x:?|maker x1=vendor/small-model:?");
 
   // 대화 응답 없이 보조 호출만 있던 run은 "완료"가 아니다. 비용은 그대로 남는다.
-  const second = getRunDetail(SESSION_ID, defined(byIndex.get(2)).entryId);
+  const second = await getRunDetail(SESSION_ID, defined(byIndex.get(2)).entryId);
   assert.equal(second.outcome, "interrupted");
   assert.equal(second.roles[0].requestCount, 0);
   assert.equal(second.roles[0].ttftMs, null);
@@ -818,30 +818,30 @@ fixtureTest("보조 호출은 호출 역할의 내역으로만 한 번 세고 �
   assert.equal(second.totalTokens, 15);
 
   // ttft가 없던 옛 기록은 0이 아니라 미측정이다.
-  const third = getRunDetail(SESSION_ID, defined(byIndex.get(3)).entryId);
+  const third = await getRunDetail(SESSION_ID, defined(byIndex.get(3)).entryId);
   assert.equal(third.roles[0].ttftMs, null);
   assert.equal(third.roles[0].ttftRequests, 0);
   assert.equal(third.roles[0].requestCount, 1);
 });
 
-fixtureTest("도구 실행 중인 마지막 run은 뒤에 남은 보조 호출 stop으로 완료가 되지 않고 비용은 남는다", () => {
+fixtureTest("도구 실행 중인 마지막 run은 뒤에 남은 보조 호출 stop으로 완료가 되지 않고 비용은 남는다", async () => {
   makeInFlightHelperFixture();
-  const [summary] = listRuns(SESSION_ID).runs;
+  const [summary] = (await listRuns(SESSION_ID)).runs;
   assert.equal(summary.outcome, "running");
   assert.equal(summary.endedAt, null);
   assert.equal(summary.totalTokens, 30);
   assert.equal(summary.estimatedCostUsd, 0.5);
-  const detail = getRunDetail(SESSION_ID, summary.entryId);
+  const detail = await getRunDetail(SESSION_ID, summary.entryId);
   assert.equal(detail.roles[0].requestCount, 1);
   assert.equal(detail.roles[0].helpers[0].purpose, "unexpected-stop");
 });
 
-fixtureTest("자식 transcript를 역할로 잡고 창 시작 시점 effort를 이어받는다", () => {
+fixtureTest("자식 transcript를 역할로 잡고 창 시작 시점 effort를 이어받는다", async () => {
   makeFixture();
-  const summary = listRuns(SESSION_ID).runs.find((run) => run.index === 1);
+  const summary = (await listRuns(SESSION_ID)).runs.find((run) => run.index === 1);
   assert.ok(summary, "run 1이 있어야 한다");
   assert.equal(summary.childCount, 1);
-  const detail = getRunDetail(SESSION_ID, summary.entryId);
+  const detail = await getRunDetail(SESSION_ID, summary.entryId);
   const child = defined(detail.roles.find((role) => role.id === "MakerOne"));
   // 자식 경로 LIKE 패턴에서 구분자 `\`를 escape하지 않으면 조용히 0건이 된다.
   assert.ok(child, "자식 역할이 잡혀야 한다");
@@ -853,10 +853,10 @@ fixtureTest("자식 transcript를 역할로 잡고 창 시작 시점 effort를 �
   assert.ok(!detail.unmeasured.includes("effort-unrecorded"));
 });
 
-fixtureTest("이름이 겹쳐 -N이 붙은 child도 같은 task의 역할로 귀속한다", () => {
+fixtureTest("이름이 겹쳐 -N이 붙은 child도 같은 task의 역할로 귀속한다", async () => {
   makeFixture({ childName: "LiveVoiceContract-2.jsonl", taskName: "LiveVoiceContract" });
-  const runs = listRuns(SESSION_ID).runs;
-  const detail = getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 1)).entryId);
+  const runs = (await listRuns(SESSION_ID)).runs;
+  const detail = await getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 1)).entryId);
   const child = defined(detail.roles.find((role) => role.id === "LiveVoiceContract-2"));
   // 정확 일치가 실패했을 때만 접미사를 떼므로, 붙은 이름 그대로 역할에 남아야 한다.
   assert.ok(child, "-N child가 역할로 잡혀야 한다");
@@ -864,11 +864,11 @@ fixtureTest("이름이 겹쳐 -N이 붙은 child도 같은 task의 역할로 귀
   assert.equal(child.purpose, "primary");
 });
 
-fixtureTest("경계 시각의 effort 변경은 다음 run 것이고 마지막 도구 호출까지 경과에 든다", () => {
+fixtureTest("경계 시각의 effort 변경은 다음 run 것이고 마지막 도구 호출까지 경과에 든다", async () => {
   makeFixture();
-  const runs = listRuns(SESSION_ID).runs;
-  const first = getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 1)).entryId);
-  const second = getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 2)).entryId);
+  const runs = (await listRuns(SESSION_ID)).runs;
+  const first = await getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 1)).entryId);
+  const second = await getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 2)).entryId);
   // u2와 같은 시각의 변경이 run 1에 새면 경계 run의 구성 서명이 오염된다.
   assert.deepEqual(first.roles.find((role) => role.id === "main")?.efforts, ["high"]);
   assert.deepEqual(second.roles.find((role) => role.id === "main")?.efforts, ["low"]);
@@ -877,7 +877,7 @@ fixtureTest("경계 시각의 effort 변경은 다음 run 것이고 마지막 �
   assert.equal(second.toolTotals.find((tool) => tool.toolName === "bash")?.calls, 1);
 });
 
-fixtureTest("도구 오류를 실패·무일치·중단으로 가르고 합이 is_error 합과 같다", () => {
+fixtureTest("도구 오류를 실패·무일치·중단으로 가르고 합이 is_error 합과 같다", async () => {
   const home = homedir();
   mkdirSync(join(home, ".omp"), { recursive: true });
   const parentFile = join(home, "projects", `2023-11-14T22-13-20-000Z_${SESSION_ID}.jsonl`);
@@ -952,8 +952,8 @@ fixtureTest("도구 오류를 실패·무일치·중단으로 가르고 합이 i
   insertTool(childFile, "c1", "bash", 1);
   db.close();
 
-  const [summary] = listRuns(SESSION_ID).runs;
-  const totals = new Map(getRunDetail(SESSION_ID, summary.entryId).toolTotals.map((tool) => [tool.toolName, tool]));
+  const [summary] = (await listRuns(SESSION_ID)).runs;
+  const totals = new Map((await getRunDetail(SESSION_ID, summary.entryId)).toolTotals.map((tool) => [tool.toolName, tool]));
   const bash = defined(totals.get("bash"));
   assert.equal(bash.calls, 6);
   // g1 무일치, g2 ls exit 1 실패, g3 중단, gone 실패(미상), c1은 마지막 단순 명령이 rg라 무일치.
@@ -965,22 +965,22 @@ fixtureTest("도구 오류를 실패·무일치·중단으로 가르고 합이 i
   assert.equal(sum, 6, "세 분류의 합은 기존 is_error 합(6)과 같아야 한다");
 });
 
-fixtureTest("창이 닫힌 뒤의 effort 변경은 마지막 run에 들어가지 않는다", () => {
+fixtureTest("창이 닫힌 뒤의 effort 변경은 마지막 run에 들어가지 않는다", async () => {
   makeFixture();
-  const runs = listRuns(SESSION_ID).runs;
+  const runs = (await listRuns(SESSION_ID)).runs;
   // 목록은 최신순이므로 마지막 run은 배열 끝이 아니라 index가 가장 큰 것이다.
   const last = runs.reduce((a, b) => (b.index > a.index ? b : a));
   assert.equal(last.index, 2);
-  const detail = getRunDetail(SESSION_ID, last.entryId);
+  const detail = await getRunDetail(SESSION_ID, last.entryId);
   // 마지막 run은 뒤에 사용자 요청이 없어 상한을 따로 주지 않으면 이후 모든 기록을 삼킨다.
   assert.deepEqual(detail.roles.find((role) => role.id === "main")?.efforts, ["low"]);
   assert.ok(!detail.configSignature.includes("xhigh"));
 });
 
-fixtureTest("advisor는 파일명 규약으로만 잡고 소요시간 미기록을 하한으로 드러낸다", () => {
+fixtureTest("advisor는 파일명 규약으로만 잡고 소요시간 미기록을 하한으로 드러낸다", async () => {
   makeFixture();
-  const runs = listRuns(SESSION_ID).runs;
-  const detail = getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 2)).entryId);
+  const runs = (await listRuns(SESSION_ID)).runs;
+  const detail = await getRunDetail(SESSION_ID, defined(runs.find((run) => run.index === 2)).entryId);
   const advisor = detail.roles.find((role) => role.id === "__advisor");
   assert.ok(advisor, "advisor 역할이 잡혀야 한다");
   assert.equal(advisor.kind, "advisor");
@@ -990,21 +990,69 @@ fixtureTest("advisor는 파일명 규약으로만 잡고 소요시간 미기록�
   assert.equal(advisor.busyMs, 0);
   assert.ok(detail.unmeasured.includes("busy-unrecorded"));
   // 구성 비교에서도 같은 하한이 드러나야 중앙값을 확정값으로 읽지 않는다.
-  const configs = listExperiments(FOLDER, 30).configs;
+  const configs = (await listExperiments(FOLDER, 30)).configs;
   assert.equal(configs.reduce((sum, config) => sum + config.untimedRuns, 0), 1);
 });
 
-fixtureTest("다음 요청이 창을 닫으면 running이 아니라 interrupted다", () => {
+fixtureTest("다음 요청이 창을 닫으면 running이 아니라 interrupted다", async () => {
   makeFixture();
-  const runs = listRuns(SESSION_ID).runs;
+  const runs = (await listRuns(SESSION_ID)).runs;
   assert.equal(runs.find((run) => run.index === 1)?.outcome, "interrupted");
   assert.equal(runs.find((run) => run.index === 1)?.endedAt, 1_700_000_005_000);
   assert.equal(runs.find((run) => run.index === 2)?.outcome, "completed");
 });
 
-fixtureTest("구성 비교는 자식 transcript를 독립 세션으로 세지 않는다", () => {
+fixtureTest("다른 프로세스가 stats.db를 잠근 동안 기다렸다 읽고 DB에는 아무것도 쓰지 않는다", async () => {
   makeFixture();
-  const result = listExperiments(FOLDER, 30);
+  const ompDir = join(homedir(), ".omp");
+  const dbPath = join(ompDir, "stats.db");
+  // 실제 stats.db처럼 WAL로 둔다. 잠금 쥔 쪽은 내용을 바꾸지 않고 배타 잠금만 쥔다.
+  const setup = new Database(dbPath);
+  setup.run("PRAGMA journal_mode = WAL");
+  setup.close();
+  // 읽기 전용 연결도 WAL 공유용 `-wal`·`-shm`은 만든다(SQLite 규약). 그 밖의 파일과 DB 바이트는 그대로여야 하고 WAL은 비어야 한다.
+  const snapshot = () => ({
+    files: readdirSync(ompDir).filter((name) => !/^stats\.db-(wal|shm)$/.test(name)).sort(),
+    hash: Bun.hash(readFileSync(dbPath)),
+    walBytes: readdirSync(ompDir).includes("stats.db-wal") ? readFileSync(`${dbPath}-wal`).length : 0,
+  });
+  const before = snapshot();
+
+  const holder = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `const { Database } = require("bun:sqlite");
+       const db = new Database(${JSON.stringify(dbPath)});
+       db.run("PRAGMA locking_mode = EXCLUSIVE");
+       db.run("BEGIN EXCLUSIVE");
+       console.log("locked");
+       setTimeout(() => { db.run("ROLLBACK"); db.close(); }, 400);`,
+    ],
+    { stdout: "pipe", stderr: "inherit" },
+  );
+  const reader = holder.stdout.getReader();
+  const first = await reader.read();
+  assert.match(new TextDecoder().decode(first.value), /locked/);
+
+  // 파일 읽기는 이벤트 루프에 양보해, 기다리는 동안에도 서버의 다른 콜백이 돈다.
+  let yielded = false;
+  setImmediate(() => {
+    yielded = true;
+  });
+  const started = performance.now();
+  const runs = (await listRuns(SESSION_ID)).runs;
+  const waitedMs = performance.now() - started;
+  assert.ok(yielded, "읽기가 이벤트 루프에 양보해야 한다");
+  assert.ok(waitedMs >= 200, `잠금이 풀릴 때까지 기다려야 한다(${waitedMs.toFixed(0)}ms)`);
+  assert.deepEqual(runs.map((run) => run.index).sort(), [1, 2]);
+  assert.equal(await holder.exited, 0);
+  assert.deepEqual(snapshot(), before);
+});
+
+fixtureTest("구성 비교는 자식 transcript를 독립 세션으로 세지 않는다", async () => {
+  makeFixture();
+  const result = await listExperiments(FOLDER, 30);
   assert.equal(result.sessionCount, 1);
   assert.equal(result.runCount, 2);
   // 자식 모델은 maker 역할로만 나와야 하고 main 구성으로 올라오면 안 된다.
@@ -1018,13 +1066,13 @@ fixtureTest("구성 비교는 자식 transcript를 독립 세션으로 세지 �
   );
 });
 
-fixtureTest("attributed 범위는 역할을 확정하지 못한 run을 그룹화 전에 뺀다", () => {
+fixtureTest("attributed 범위는 역할을 확정하지 못한 run을 그룹화 전에 뺀다", async () => {
   makeFixture({ orphanChild: "Orphan.jsonl" });
-  const all = listExperiments(FOLDER, 30, "all");
+  const all = await listExperiments(FOLDER, 30, "all");
   assert.equal(all.scope, "all");
   assert.equal(all.runCount, 2);
   assert.equal(all.excludedRunCount, 0);
-  const attributed = listExperiments(FOLDER, 30, "attributed");
+  const attributed = await listExperiments(FOLDER, 30, "attributed");
   assert.equal(attributed.scope, "attributed");
   assert.equal(attributed.runCount, 1);
   assert.equal(attributed.excludedRunCount, 1);
@@ -1035,12 +1083,12 @@ fixtureTest("attributed 범위는 역할을 확정하지 못한 run을 그룹화
   );
 });
 
-fixtureTest("attributed 범위는 역할이 하나도 없는 run도 제외한다", () => {
+fixtureTest("attributed 범위는 역할이 하나도 없는 run도 제외한다", async () => {
   makeFixture({ rolelessRun: true });
-  const all = listExperiments(FOLDER, 30, "all");
+  const all = await listExperiments(FOLDER, 30, "all");
   assert.equal(all.runCount, 3);
   assert.equal(all.excludedRunCount, 0);
-  const attributed = listExperiments(FOLDER, 30, "attributed");
+  const attributed = await listExperiments(FOLDER, 30, "attributed");
   assert.equal(attributed.runCount, 2);
   assert.equal(attributed.excludedRunCount, 1);
   // 역할 없는 run이 그룹화에 섞이면 구성 서명이 빈 문자열인 묶음이 남는다.
@@ -1054,34 +1102,34 @@ fixtureTest("attributed 범위는 역할이 하나도 없는 run도 제외한다
   );
 });
 
-fixtureTest("xai-oauth 구독 사용량은 0원이 아니라 미가격으로 계수한다", () => {
+fixtureTest("xai-oauth 구독 사용량은 0원이 아니라 미가격으로 계수한다", async () => {
   // SuperGrok은 요청별 가격을 남기지 않는다. 조건에서 빼면 구독 사용량이 "무료"로 보인다.
   makeCostFixture("xai-oauth", 0, 0);
-  const runs = listRuns(SESSION_ID).runs;
-  const main = getRunDetail(SESSION_ID, runs[0].entryId).roles.find((role) => role.id === "main");
+  const runs = (await listRuns(SESSION_ID)).runs;
+  const main = (await getRunDetail(SESSION_ID, runs[0].entryId)).roles.find((role) => role.id === "main");
   assert.equal(main?.unpricedRequests, 1);
 });
 
-fixtureTest("카탈로그에 없는 provider의 0원은 미가격으로 오분류하지 않는다", () => {
+fixtureTest("카탈로그에 없는 provider의 0원은 미가격으로 오분류하지 않는다", async () => {
   // 카드 없는 모델·무료 flat 카드의 0원은 실제 가격이다. 토큰만 보고 세면 오표시가 된다.
   makeCostFixture("b-ai", 0, 0);
-  const runs = listRuns(SESSION_ID).runs;
-  const main = getRunDetail(SESSION_ID, runs[0].entryId).roles.find((role) => role.id === "main");
+  const runs = (await listRuns(SESSION_ID)).runs;
+  const main = (await getRunDetail(SESSION_ID, runs[0].entryId)).roles.find((role) => role.id === "main");
   assert.equal(main?.unpricedRequests, 0);
 });
 
-fixtureTest("run마다 시작 시각의 하네스 revision이 붙고 구성 비교는 기본 묶음을 유지한 채 나누기·필터를 고른다", () => {
+fixtureTest("run마다 시작 시각의 하네스 revision이 붙고 구성 비교는 기본 묶음을 유지한 채 나누기·필터를 고른다", async () => {
   makeHarnessFixture();
-  const byIndex = new Map(listRuns(SESSION_ID).runs.map((run) => [run.index, run]));
+  const byIndex = new Map((await listRuns(SESSION_ID)).runs.map((run) => [run.index, run]));
   assert.equal(defined(byIndex.get(1)).harnessRevision, null);
   assert.equal(defined(byIndex.get(2)).harnessRevision, REV_A);
   assert.equal(defined(byIndex.get(3)).harnessRevision, REV_B);
-  assert.equal(getRunDetail(SESSION_ID, defined(byIndex.get(3)).entryId).harnessRevision, REV_B);
+  assert.equal((await getRunDetail(SESSION_ID, defined(byIndex.get(3)).entryId)).harnessRevision, REV_B);
   // 하네스는 구성 서명에 섞이지 않는다.
   assert.equal(defined(byIndex.get(2)).configSignature, defined(byIndex.get(3)).configSignature);
 
   // 기본 보기는 기존과 같은 구성 하나이고, 어떤 하네스의 run을 담았는지만 덧붙인다.
-  const merged = listExperiments(FOLDER, 30);
+  const merged = await listExperiments(FOLDER, 30);
   assert.equal(merged.groupBy, "config");
   assert.equal(merged.harness, null);
   assert.equal(merged.configs.length, 1);
@@ -1094,7 +1142,7 @@ fixtureTest("run마다 시작 시각의 하네스 revision이 붙고 구성 비�
   assert.deepEqual(merged.harnesses, merged.configs[0].harnesses);
 
   // 나누면 같은 서명이 하네스마다 따로 나오고 최근 하네스가 먼저 온다.
-  const split = listExperiments(FOLDER, 30, "all", "harness");
+  const split = await listExperiments(FOLDER, 30, "all", "harness");
   assert.equal(split.groupBy, "harness");
   assert.deepEqual(
     split.configs.map((config) => [config.signature, config.harnesses.map((entry) => entry.revision), config.runCount]),
@@ -1106,12 +1154,12 @@ fixtureTest("run마다 시작 시각의 하네스 revision이 붙고 구성 비�
   );
 
   // 필터는 집계만 좁히고 선택지는 그대로 둔다.
-  const onlyA = listExperiments(FOLDER, 30, "all", "config", REV_A);
+  const onlyA = await listExperiments(FOLDER, 30, "all", "config", REV_A);
   assert.equal(onlyA.harness, REV_A);
   assert.equal(onlyA.runCount, 1);
   assert.equal(onlyA.configs[0].medianWallClockMs, 4_000);
   assert.equal(onlyA.harnesses.length, 3);
-  const onlyUnknown = listExperiments(FOLDER, 30, "all", "config", "unknown");
+  const onlyUnknown = await listExperiments(FOLDER, 30, "all", "config", "unknown");
   assert.equal(onlyUnknown.runCount, 1);
   assert.deepEqual(onlyUnknown.configs[0].harnesses, [{ revision: null, runCount: 1 }]);
 });
@@ -1152,19 +1200,19 @@ function makeMixedFixture() {
   db.close();
 }
 
-fixtureTest("첫 모델·effort가 같은 단일 run과 혼합 run은 구성 비교에서 합쳐지지 않고 짝 미상으로 표시된다", () => {
+fixtureTest("첫 모델·effort가 같은 단일 run과 혼합 run은 구성 비교에서 합쳐지지 않고 짝 미상으로 표시된다", async () => {
   makeMixedFixture();
-  const runs = new Map(listRuns(SESSION_ID).runs.map((run) => [run.index, run]));
+  const runs = new Map((await listRuns(SESSION_ID)).runs.map((run) => [run.index, run]));
   // 요약의 서명은 run 상세 서명과 같고, 단일 run은 기존 서명 그대로다.
   assert.equal(defined(runs.get(1)).configSignature, "main=openai/gpt-x:medium");
   assert.equal(defined(runs.get(2)).configSignature, "main={openai/gpt-x,openai/gpt-y}:{high,medium}");
   assert.equal(defined(runs.get(3)).configSignature, defined(runs.get(2)).configSignature);
-  const detail = getRunDetail(SESSION_ID, defined(runs.get(2)).entryId);
+  const detail = await getRunDetail(SESSION_ID, defined(runs.get(2)).entryId);
   // 역할의 관측 배열은 지워지지 않는다. 순서는 관측 순서 그대로다.
   assert.deepEqual(detail.roles[0].models, ["openai/gpt-x", "openai/gpt-y"]);
   assert.deepEqual(detail.roles[0].efforts, ["medium", "high"]);
 
-  const result = listExperiments(FOLDER, 30);
+  const result = await listExperiments(FOLDER, 30);
   assert.equal(result.runCount, 3);
   assert.equal(result.configs.length, 2);
   const [mixed, single] = result.configs;
@@ -1183,7 +1231,7 @@ fixtureTest("첫 모델·effort가 같은 단일 run과 혼합 run은 구성 비
   assert.equal(single.totalEstimatedCostUsd, 0.25);
 
   // 하네스 기준으로 나눠도 혼합 run은 단일 run과 섞이지 않는다.
-  const split = listExperiments(FOLDER, 30, "all", "harness");
+  const split = await listExperiments(FOLDER, 30, "all", "harness");
   assert.deepEqual(split.configs.map((config) => [config.signature, config.runCount]), [
     ["main={openai/gpt-x,openai/gpt-y}:{high,medium}", 2],
     ["main=openai/gpt-x:medium", 1],

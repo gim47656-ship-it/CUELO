@@ -6,7 +6,8 @@ import { AuxiliaryDeck, type AuxiliaryDeckView } from "../workspace/AuxiliaryDec
 import { EfficiencyPanel } from "../workspace/EfficiencyPanel";
 import { MemoryTraceView } from "../workspace/MemoryTraceView";
 import { PluginLabPanel, type LabWidgetReport } from "../workspace/PluginLabPanel";
-import { ProcessLogPanel, type ProcessLogData } from "../workspace/ProcessLogPanel";
+import { ProcessLogPanel, type ProcessLogPanelProps } from "../workspace/ProcessLogPanel";
+import { useProcessLog, type ProcessLogStore } from "../chat-window/process-log-store";
 import { ResourcePanel, type ResourceTab } from "../workspace/ResourcePanel";
 import { SideChatPanel } from "../workspace/SideChatPanel";
 import type { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
@@ -24,6 +25,11 @@ import type { FileTabState } from "./file-tabs";
 import type { InspectorSizing } from "./inspector-sizing";
 import type { SetState, Translate } from "./types";
 
+/** Reads the streamed work log itself, so a live update re-renders this panel and not the deck around it. */
+function LiveProcessLogPanel({ store, sessionId, ...props }: Omit<ProcessLogPanelProps, "data"> & { store: ProcessLogStore; sessionId: string | null }) {
+  return <ProcessLogPanel {...props} data={useProcessLog(store, sessionId)} />;
+}
+
 /** The native inspector deck: every panel view's slot, wired to the shell's session and panel state. */
 export function WorkspaceDeck({
   workspaceLayout,
@@ -38,7 +44,7 @@ export function WorkspaceDeck({
   labWidgets,
   showChat,
   insertIntoComposer,
-  processLog,
+  processLogStore,
   logBelow,
   handleOpenLinkedFile,
   processFocusRequest,
@@ -80,7 +86,7 @@ export function WorkspaceDeck({
   labWidgets: LabWidgetReport;
   showChat: boolean;
   insertIntoComposer: (text: string) => void;
-  processLog: ProcessLogData | null;
+  processLogStore: ProcessLogStore;
   logBelow: boolean;
   handleOpenLinkedFile: OpenFileHandler;
   processFocusRequest: { toolCallId: string; nonce: number } | null;
@@ -145,11 +151,12 @@ export function WorkspaceDeck({
     />
   );
   const processLogSlot = (
-    <ProcessLogPanel
+    <LiveProcessLogPanel
       key={selectedSession?.id}
+      store={processLogStore}
+      sessionId={selectedSession?.id ?? null}
       placement={logBelow ? "detached" : inspectorView === "process" ? "active" : "inactive"}
       title={viewLabels.process}
-      data={processLog}
       onOpenFile={handleOpenLinkedFile}
       focusRequest={processFocusRequest}
     />

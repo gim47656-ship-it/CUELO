@@ -19,9 +19,15 @@ export class AgentCommandError extends Error {
   }
 }
 
+// Codes a route returns only when it refused the command before dispatching it: an explicit
+// prompt rejection, or a request body it would not read (lib/agent-request.ts). Anything else,
+// including `internal_error` with `accepted:false`, stays ambiguous.
+const DEFINITIVE_REJECTION_CODES = new Set(["prompt_rejected", "request_too_large", "invalid_json", "invalid_request"]);
+
 export function isPromptRejectedError(error: unknown): error is AgentCommandError {
   return error instanceof AgentCommandError
-    && error.code === "prompt_rejected"
+    && error.code !== undefined
+    && DEFINITIVE_REJECTION_CODES.has(error.code)
     && error.accepted === false;
 }
 

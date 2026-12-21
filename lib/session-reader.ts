@@ -352,6 +352,10 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
   const ompSessions: OmpSessionInfo[] = await SessionManager.listAll();
   const pathToId = new Map<string, string>();
   for (const s of ompSessions) pathToId.set(sessionPathKey(s.path), s.id);
+  // Only scans fill these two caches, so a key the current scan did not list belongs to a deleted or moved file.
+  for (const cache of [globalThis.__ompSessionActivityCache, globalThis.__ompSessionFirstMessageCache]) {
+    if (cache) for (const key of cache.keys()) if (!pathToId.has(key)) cache.delete(key);
+  }
 
   const sessions: SessionInfo[] = [];
   for (let start = 0; start < ompSessions.length; start += 8) {

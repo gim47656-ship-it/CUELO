@@ -5,6 +5,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MarkdownBody } from "../MarkdownBody";
 import { MessageView } from "../MessageView";
 import { I18nProvider } from "../../hooks/useI18n";
+import { A2uiSessionProvider } from "./A2uiSession";
+
+test("card detection skips non-text objects without serializing attachments", () => {
+  const image = { type: "image", toJSON() { throw new Error("not serializable"); } };
+  const view = (
+    <A2uiSessionProvider
+      sessionKey="chat"
+      messages={[{ role: "user", content: [image, { type: "text", text: "hello" }] }]}
+      onSend={async () => { throw new Error("unexpected send"); }}
+    >
+      transcript
+    </A2uiSessionProvider>
+  );
+  const html = renderToStaticMarkup(view);
+  assert.equal(html, "transcript");
+});
 
 const render = (markdown: string) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(MarkdownBody, null, markdown)));
 

@@ -4,8 +4,10 @@ import {
   beginDraftUpload,
   clearDraft,
   flushDraftReferences,
+  getDraft,
   getDraftAttachmentId,
   holdSubmittedAttachments,
+  persistDraftsForReload,
   rekeyDraft,
   releaseUploadedAttachment,
   restoreDraftSubmission,
@@ -18,6 +20,41 @@ import {
 
 let nextKey = 0;
 const freshKey = () => `test:draft-refs:${++nextKey}`;
+
+test("blocked storage, quota and serialization failures preserve the in-memory draft", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const key = freshKey();
+  try {
+    let accesses = 0;
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      get() { accesses++; throw new DOMException("blocked", "SecurityError"); },
+    });
+    setDraft(key, { value: "unsent", images: [], documents: [] });
+    const afterSet = accesses;
+    assert.equal(getDraft(key)?.value, "unsent");
+    assert.equal(accesses, afterSet);
+    assert.deepEqual(persistDraftsForReload(), { ok: false, error: "blocked" });
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem() { throw new DOMException("full", "QuotaExceededError"); },
+      },
+    });
+    assert.deepEqual(persistDraftsForReload(), { ok: false, error: "full" });
+    assert.equal(getDraft(key)?.value, "unsent");
+    const image = { data: "image", mimeType: "image/png", toJSON() { throw new Error("invalid image"); } };
+    setDraft(key, { value: "unsent", images: [image], documents: [] });
+    assert.deepEqual(persistDraftsForReload(), { ok: false, error: "invalid image" });
+    assert.equal(getDraft(key)?.images[0].data, "image");
+  } finally {
+    clearDraft(key);
+    if (previous) Object.defineProperty(globalThis, "sessionStorage", previous);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  }
+});
+
 const attachmentId = (n: number) => `att_${n.toString(16).padStart(32, "0")}`;
 const storedDocument = (id: string): ChatDraftDocument => ({
   name: `${id}.wav`,
