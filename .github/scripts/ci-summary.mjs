@@ -2,7 +2,9 @@
 // scans, typecheck, lint) counted apart from direct tests (unit, integration, harness, build) so a red or skipped
 // test is not lost among the gates. Workflow steps are classified by their id prefix (gate-, test-, setup-);
 // steps without one (checkout, tool setup) are left out. bin/ci-local.mjs runs several checks in one step and appends
-// each to the JSON-lines file named by CUELO_CI_CHECKS instead. Reads STEPS (toJSON(steps)) and CI_SUMMARY_TITLE.
+// each to the JSON-lines file named by CUELO_CI_CHECKS instead. Reads STEPS (toJSON(steps)) and CI_SUMMARY_TITLE;
+// CI_SUMMARY_EXCLUDE (comma-separated step ids) drops the steps a matrix job skips because they belong to another task,
+// so they are not counted as skipped checks.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -10,9 +12,10 @@ export const categories = { gate: "Preflight gates", test: "Direct tests", setup
 const outcomes = ["success", "failure", "cancelled", "skipped"];
 
 /** Rows: the workflow's classified steps in run order, then the checks bin/ci-local.mjs recorded. */
-export function collectChecks(steps, records) {
+export function collectChecks(steps, records, excluded = new Set()) {
   const rows = [];
   for (const [id, { outcome }] of Object.entries(steps)) {
+    if (excluded.has(id)) continue;
     const match = /^(gate|test|setup)-(.+)$/.exec(id);
     if (match) rows.push({ category: match[1], name: match[2], outcome });
   }
@@ -48,8 +51,9 @@ export function readRecords(file) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { STEPS, CI_SUMMARY_TITLE, CUELO_CI_CHECKS, GITHUB_STEP_SUMMARY } = process.env;
-  const markdown = renderSummary(CI_SUMMARY_TITLE || "CI checks", collectChecks(JSON.parse(STEPS || "{}"), readRecords(CUELO_CI_CHECKS)));
+  const { STEPS, CI_SUMMARY_TITLE, CI_SUMMARY_EXCLUDE, CUELO_CI_CHECKS, GITHUB_STEP_SUMMARY } = process.env;
+  const excluded = new Set((CI_SUMMARY_EXCLUDE ?? "").split(",").filter(Boolean));
+  const markdown = renderSummary(CI_SUMMARY_TITLE || "CI checks", collectChecks(JSON.parse(STEPS || "{}"), readRecords(CUELO_CI_CHECKS), excluded));
   if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, markdown);
   process.stdout.write(markdown);
 }

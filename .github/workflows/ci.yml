@@ -132,6 +132,8 @@ jobs:
         env:
           STEPS: ${{ toJSON(steps) }}
           CI_SUMMARY_TITLE: Verify ${{ matrix.task }} (Linux)
+          # The build-task steps are skipped by their `if` in the app task, not as checks.
+          CI_SUMMARY_EXCLUDE: ${{ matrix.task == 'app' && 'setup-install,test-build' || '' }}
           CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
         run: node .github/scripts/ci-summary.mjs
 
