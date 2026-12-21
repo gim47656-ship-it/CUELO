@@ -8,7 +8,7 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
 import { GET as getEvents } from "../app/api/agent/[id]/events/route";
 import { POST as postCommand } from "../app/api/agent/[id]/route";
-import { AgentSessionWrapper } from "./rpc-manager";
+import { AgentSessionWrapper, startRpcSession } from "./rpc-manager";
 import { handleInterruptRequest } from "./update-interrupt";
 import { cacheSessionPath } from "./session-reader";
 
@@ -245,7 +245,7 @@ test("G5: the drain cannot settle an ID whose old wrapper dies while replacement
   });
 });
 
-test("G5: cold SSE retries for an acked ID, then opens the same session after failure", async () => {
+test("G5: cold SSE retries for an acked ID, then watches the saved session without starting it", async () => {
   await withDrain(async ({ root, sessionId, manager, ack, fail }) => {
     if (!manager) throw new Error("Missing cold session fixture");
     manager.appendMessage(user("previous message"));
@@ -282,9 +282,39 @@ test("G5: cold SSE retries for an acked ID, then opens the same session after fa
       fail();
       const connected = await events();
       expect(connected.status).toBe(200);
-      const chunk = await connected.body!.getReader().read();
-      expect(new TextDecoder().decode(chunk.value)).toContain(`"type":"connected","sessionId":"${sessionId}"`);
-      expect(globalThis.__ompSessions?.get(sessionId)?.isAlive()).toBe(true);
+      const reader = connected.body!.getReader();
+      let frames = "";
+      const readUntil = async (pattern: RegExp) => {
+        const deadline = Date.now() + 5000;
+        while (!pattern.test(frames)) {
+          const chunk = await Promise.race([reader.read(), Bun.sleep(deadline - Date.now()).then(() => null)]);
+          if (!chunk || chunk.done) throw new Error(`stream ${chunk ? "ended" : "stalled"} before ${pattern}: ${frames}`);
+          frames += new TextDecoder().decode(chunk.value);
+        }
+      };
+      await readUntil(/"type":"session_snapshot"/);
+      expect(frames).toContain(`"type":"connected","sessionId":"${sessionId}"`);
+      expect(frames).toContain("previous message");
+      // Opening the entries stream of an idle saved session does not boot it.
+      expect(globalThis.__ompSessions?.has(sessionId)).toBe(false);
+
+      // A later real start attaches the open stream before its first run event.
+      frames = "";
+      const { session: started } = await startRpcSession(sessionId, manager.getSessionFile()!, undefined);
+      expect(globalThis.__ompSessions?.get(sessionId)).toBe(started);
+      const startedAgent = started.inner.agent as unknown as Agent;
+      startedAgent.streamFn = () => {
+        const stream = createAssistantMessageEventStream();
+        stream.push({ type: "done", reason: "stop", message: assistant() });
+        return stream;
+      };
+      await started.send({ type: "prompt", message: "after passive open" });
+      await readUntil(/data: \{"type":"agent_start"\}/);
+      await startedAgent.waitForIdle();
+      const leaf = started.inner.sessionManager.getLeafId()!;
+      started.publishSessionSnapshot(leaf, { messages: [], entryIds: [] } as never);
+      await readUntil(new RegExp(`id: ${encodeURIComponent(leaf)}\\ndata: \\{"type":"session_snapshot"`));
+      expect(frames).not.toContain('"type":"connected"');
     } finally {
       abort.abort();
       await globalThis.__ompSessions?.get(sessionId)?.shutdown();

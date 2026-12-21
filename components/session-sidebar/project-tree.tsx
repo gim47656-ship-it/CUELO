@@ -28,27 +28,13 @@ export interface ProjectGroupEntry {
   hidden: boolean;
 }
 
-/** Groups sessions under their projects, applies the search filter and splits off the
- *  temporary/system projects into their own collapsed section. */
-export function buildProjectSections({
-  sessionsForDisplay,
-  projectPaths,
-  projectRegistryByKey,
-  pinnedSessionIds,
-  projectFilter,
-  selectedProjectKey,
-  projectActivity,
-  temporaryProjectsOpen,
-}: {
-  sessionsForDisplay: readonly SessionInfo[];
-  projectPaths: readonly string[];
-  projectRegistryByKey: ReadonlyMap<string, ProjectRegistryFile["projects"][number]>;
-  pinnedSessionIds: ReadonlySet<string>;
-  projectFilter: string;
-  selectedProjectKey: string | null;
-  projectActivity: ReadonlyMap<string, ProjectActivity>;
-  temporaryProjectsOpen: boolean;
-}) {
+/** Indexes every session under its project, and each project's sessions pinned first then newest.
+ *  This is the costly pass over the whole list; it depends only on the sessions and pins, so the
+ *  sidebar memoizes it apart from the project list, search and selection. */
+export function indexProjectSessions(
+  sessionsForDisplay: readonly SessionInfo[],
+  pinnedSessionIds: ReadonlySet<string>,
+) {
   // 프로젝트 정체성은 정규화 키다. 같은 폴더의 두 표기가 각각의 행을 만들면 세션도 그 둘로
   // 갈라져 한쪽 세션이 화면에서 사라진다.
   const sessionsByProject = new Map<string, SessionInfo[]>();
@@ -60,20 +46,38 @@ export function buildProjectSections({
     if (projectSessions) projectSessions.push(session);
     else sessionsByProject.set(key, [session]);
   }
+  const sortedSessionsByProject = new Map<string, SessionInfo[]>();
+  for (const [key, sessions] of sessionsByProject) {
+    sortedSessionsByProject.set(key, sessions.slice().sort((left, right) => {
+      const pinnedDelta = Number(pinnedSessionIds.has(right.id)) - Number(pinnedSessionIds.has(left.id));
+      if (pinnedDelta !== 0) return pinnedDelta;
+      return right.modified.localeCompare(left.modified);
+    }));
+  }
+  return { sessionsByProject, sortedSessionsByProject };
+}
 
+/** Builds one group per listed project from the session index and applies the search filter. */
+export function groupProjectSessions({
+  sortedSessionsByProject,
+  projectPaths,
+  projectRegistryByKey,
+  projectFilter,
+}: {
+  sortedSessionsByProject: ReadonlyMap<string, SessionInfo[]>;
+  projectPaths: readonly string[];
+  projectRegistryByKey: ReadonlyMap<string, ProjectRegistryFile["projects"][number]>;
+  projectFilter: string;
+}) {
   const normalizedProjectFilter = projectFilter.trim().toLowerCase();
   const projectFilterActive = projectFilter.length > 0;
-  const projectGroups = projectPaths.flatMap((project) => {
+  const projectGroups = projectPaths.flatMap((project): ProjectGroupEntry[] => {
     const segments = project.replace(/[\\/]+$/, "").split(/[\\/]/);
     const pathName = segments.at(-1) || project;
     const key = normalizeProjectKey(project);
     const registryEntry = projectRegistryByKey.get(key);
     const name = registryEntry?.alias ?? pathName;
-    const sessions = (sessionsByProject.get(key) ?? []).slice().sort((left, right) => {
-      const pinnedDelta = Number(pinnedSessionIds.has(right.id)) - Number(pinnedSessionIds.has(left.id));
-      if (pinnedDelta !== 0) return pinnedDelta;
-      return right.modified.localeCompare(left.modified);
-    });
+    const sessions = sortedSessionsByProject.get(key) ?? [];
     if (!normalizedProjectFilter) {
       return [{ project, key, name, sessions, hidden: registryEntry?.hidden === true }];
     }
@@ -93,10 +97,28 @@ export function buildProjectSections({
       hidden: registryEntry?.hidden === true,
     }];
   });
+  return { normalizedProjectFilter, projectFilterActive, projectGroups };
+}
+
+/** Splits the temporary/system projects into their own collapsed section, keeping the selected
+ *  project and projects with running sessions in the always-visible area. */
+export function splitProjectSections({
+  projectGroups,
+  projectFilterActive,
+  selectedProjectKey,
+  projectActivity,
+  temporaryProjectsOpen,
+}: {
+  projectGroups: readonly ProjectGroupEntry[];
+  projectFilterActive: boolean;
+  selectedProjectKey: string | null;
+  projectActivity: ReadonlyMap<string, ProjectActivity>;
+  temporaryProjectsOpen: boolean;
+}) {
   // 선택된 프로젝트와 실행 중 세션이 있는 프로젝트는 접힌 그룹이 아니라 항상 보이는
   // 기본 영역에 남긴다. 나머지 임시·시스템 경로만 별도 접힘 그룹으로 내린다.
-  const defaultProjectGroups: typeof projectGroups = [];
-  const temporaryProjectGroups: typeof projectGroups = [];
+  const defaultProjectGroups: ProjectGroupEntry[] = [];
+  const temporaryProjectGroups: ProjectGroupEntry[] = [];
   for (const group of projectGroups) {
     const staysVisible = group.key === selectedProjectKey
       || (projectActivity.get(group.key)?.running ?? 0) > 0;
@@ -114,7 +136,7 @@ export function buildProjectSections({
   const temporaryProjectsVisible = projectFilterActive || temporaryProjectsOpen;
   // 접힌 그룹의 머리글도 같은 목록에 넣어 순서와 key를 한 곳에서 관리한다.
   const projectSections: (
-    | { kind: "project"; group: (typeof projectGroups)[number] }
+    | { kind: "project"; group: ProjectGroupEntry }
     | { kind: "temporary" }
   )[] = [
     ...defaultProjectGroups.map((group) => ({ kind: "project" as const, group })),
@@ -129,10 +151,6 @@ export function buildProjectSections({
     projectSections.flatMap((section) => (section.kind === "project" ? [section.group.name] : [])),
   );
   return {
-    sessionsByProject,
-    normalizedProjectFilter,
-    projectFilterActive,
-    projectGroups,
     temporaryProjectGroups,
     temporaryProjectActivity,
     temporaryProjectsVisible,

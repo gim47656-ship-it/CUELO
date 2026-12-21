@@ -1693,8 +1693,12 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
     running: Map<string, boolean>;
     gates: Record<string, Promise<void> | undefined>;
     commands: string[];
+    /** `GET /api/agent/<id>` 호출. 세션을 열 때는 `/state`가 Fast 값까지 싣으므로 없어야 한다. */
+    agentGets: string[];
     unsupported?: boolean;
-  } = { models: new Map(), fast: new Map(), running: new Map(), gates: {}, commands: [] };
+    /** `/state` 읽기가 실패하는 세션. 이때는 `GET /api/agent/<id>`로 한 번 읽는다. */
+    stateFails?: Set<string>;
+  } = { models: new Map(), fast: new Map(), running: new Map(), gates: {}, commands: [], agentGets: [] };
   const fastOf = (id: string) => server.fast.get(`${id}|${server.models.get(id)!.provider}`) ?? { enabled: false, active: false };
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
   const sessionData = (id: string): SessionData => ({
@@ -1710,7 +1714,9 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
     const id = decodeURIComponent(live[1] ?? live[2]);
     const state = (): { fastModeEnabled: boolean; fastModeActive: boolean } => ({ fastModeEnabled: fastOf(id).enabled, fastModeActive: fastOf(id).active });
     if (init.method !== "POST") {
+      if (live[2]) server.agentGets.push(id);
       await server.gates.get;
+      if (live[1] && server.stateFails?.has(id)) return json({ error: "boom" }, 500);
       return json(server.running.get(id) ? { running: true, state: state() } : { running: false });
     }
     const command = JSON.parse(init.body as string) as { type: string; enabled: boolean; provider: string; modelId: string };
@@ -1752,6 +1758,7 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
   renderer.mount(() => { hook = harnessedAgentSession(props); });
   await settle();
   assert.deepEqual(hook.fastMode, { enabled: true, active: true });
+  assert.deepEqual(server.agentGets, [], "세션을 열 때 Fast 값은 `/state`에서 받고 따로 읽지 않는다");
   const heldRead = deferred();
   server.gates.get = heldRead.promise;
   const switching = hook.handleModelChange(MODEL_B.provider, MODEL_B.modelId);
@@ -1769,6 +1776,7 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
   show("s2");
   await settle();
   assert.equal(hook.fastMode, null, "실행 중이 아닌 세션은 꺼짐으로 단정하지 않는다");
+  assert.deepEqual(server.agentGets, ["s1"], "쉬는 세션을 열 때도 따로 읽지 않는다 — 모델 변경 뒤 한 번만 읽었다");
   const heldState = deferred();
   server.gates.get_state = heldState.promise;
   const toggling = hook.handleFastModeToggle();
@@ -1810,6 +1818,29 @@ test("Fast 상태는 세션·모델에 묶이고, 상태를 읽는 사이 모델
   await settle();
   assert.deepEqual(hook.fastMode, { enabled: false, active: false }, "거절된 켜기는 켜짐으로 보이지 않는다");
   assert.ok(hook.notices.some((notice) => notice.type === "error" && /unavailable/.test(notice.message)), "미지원 안내를 남긴다");
+
+  // 5) 새 대화 화면에 갔다가 같은 세션을 다시 열어도 그때의 `/state`로 새로 받고 따로 읽지 않는다.
+  server.unsupported = false;
+  props = fixtureOptions({ session: null, newSessionCwd: "/tmp" });
+  renderer.rerender();
+  await settle();
+  server.running.set("s4", true);
+  server.fast.set("s4|anthropic", { enabled: true, active: true });
+  const getsBeforeReopen = server.agentGets.length;
+  show("s4");
+  await settle();
+  assert.deepEqual(hook.fastMode, { enabled: true, active: true }, "다시 연 세션은 그때의 `/state` 값을 보인다");
+  assert.equal(server.agentGets.length, getsBeforeReopen, "다시 열 때도 따로 읽지 않는다");
+
+  // 6) 여는 `/state` 읽기가 실패하면 Fast는 따로 한 번 읽는다.
+  server.models.set("s5", MODEL_A);
+  server.running.set("s5", true);
+  server.fast.set("s5|anthropic", { enabled: true, active: false });
+  server.stateFails = new Set(["s5"]);
+  show("s5");
+  await settle();
+  assert.deepEqual(server.agentGets.slice(getsBeforeReopen), ["s5"], "실패하면 한 번만 따로 읽는다");
+  assert.deepEqual(hook.fastMode, { enabled: true, active: false });
   renderer.unmount();
 });
 

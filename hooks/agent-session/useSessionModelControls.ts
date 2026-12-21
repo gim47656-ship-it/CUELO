@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { getToolNamesForPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/omp-types";
@@ -481,11 +481,14 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
   const fastSessionId = session?.id ?? sessionIdRef.current;
   const currentFastKey = fastKeyFor(fastSessionId);
   const fastMode: FastModeState = fastEntry && fastEntry.key === currentFastKey ? fastEntry.value : null;
-  useEffect(() => {
+  // 열린 세션의 Fast 값은 세션을 열 때 읽는 `/state`가 함께 싣는다 — 따로 묻지 않고 그 응답을
+  // `adoptSessionFastState`로 받는다. 창은 세션 prop이 바뀔 때마다 새로 연다.
+  // `awaiting`: 응답을 기다리는 중이라 effect는 읽지 않는다. `turn`: 기다리는 중 턴이 돌았다 — 응답은 받되
+  // 턴이 끝나면 새로 읽는다. `hydrating`: 모델을 모를 때 온 응답을 들고 첫 모델 key에 건다(턴이 끼면 읽는다).
+  // 모델 변경·토글이 끼면 창을 닫는다(`done`).
+  const fastOpenRef = useRef<{ sid: string; phase: "awaiting" | "turn" | "hydrating" | "done"; value?: FastModeState } | null>(null);
+  const readFastState = (key: string, sid: string) => {
     const gen = ++fastGenRef.current;
-    const key = currentFastKey;
-    const sid = fastSessionId;
-    if (!key || !sid || agentRunning || modelSwitching) return;
     void fetch(`/api/agent/${encodeURIComponent(sid)}`)
       .then((res) => res.json() as Promise<{ running?: boolean; state?: AgentStateResponse }>)
       .then((body) => {
@@ -495,8 +498,61 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
       .catch(() => {
         // 다음 모델 변경·턴 종료가 다시 읽는다. 모르는 상태는 그대로 모름이다.
       });
+  };
+  const propSessionId = session?.id ?? null;
+  useEffect(() => {
+    ++fastGenRef.current;
+    const key = currentFastKey;
+    const sid = fastSessionId;
+    if (fastOpenRef.current?.sid !== propSessionId) {
+      fastOpenRef.current = propSessionId ? { sid: propSessionId, phase: "awaiting" } : null;
+    }
+    const open = fastOpenRef.current?.sid === sid ? fastOpenRef.current : null;
+    // 모델 변경이 끼면 여는 `/state`는 옛 모델 값이다 — 끝난 뒤 새로 읽는다. 턴은 응답을 막지 않고
+    // 끝난 뒤 다시 읽게 한다(SDK가 그 턴에서 Fast를 끌 수 있다).
+    if (open && modelSwitching) open.phase = "done";
+    if (open && agentRunning) {
+      if (open.phase === "awaiting") open.phase = "turn";
+      if (open.phase === "hydrating") open.value = undefined;
+    }
+    if (!key || !sid || agentRunning || modelSwitching) return;
+    if (open?.phase === "awaiting") return;
+    if (open?.phase === "hydrating" && open.value !== undefined) {
+      if (!fastModelKeyRef.current) return;
+      open.phase = "done";
+      setFastEntry({ key, value: open.value });
+      return;
+    }
+    if (open) open.phase = "done";
+    readFastState(key, sid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentFastKey, agentRunning, modelSwitching]);
+  }, [currentFastKey, agentRunning, modelSwitching, propSessionId]);
+
+  /**
+   * 세션을 열며 읽은 `/state` 응답에서 Fast 값을 받는다. 읽지 못했으면(`null`) 직접 한 번 읽는다.
+   * 그사이 세션이 바뀌었거나 토글·모델 변경이 먼저 값을 정했으면 받지 않는다.
+   */
+  const adoptSessionFastState = useCallback((sid: string, agentState: { running: boolean; state?: AgentStateResponse } | null) => {
+    const open = fastOpenRef.current;
+    if (!open || open.sid !== sid || (open.phase !== "awaiting" && open.phase !== "turn") || sessionIdRef.current !== sid) return;
+    const value = agentState ? (agentState.running ? readFastModeState(agentState.state) : undefined) ?? null : undefined;
+    if (value !== undefined && !fastModelKeyRef.current) {
+      // 턴 중에 온 값은 턴이 끝나면 다시 읽으므로 들고 있지 않는다.
+      open.value = open.phase === "turn" ? undefined : value;
+      open.phase = "hydrating";
+      return;
+    }
+    open.phase = "done";
+    const key = fastTarget();
+    if (!key) return;
+    if (value === undefined) {
+      readFastState(key, sid);
+      return;
+    }
+    ++fastGenRef.current;
+    setFastEntry({ key, value });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /**
    * 번개 토글. 세션이 실제로 가진 상태를 뒤집는다 — 모르면 먼저 그 세션을 띄워 읽는다. 표시는
@@ -505,6 +561,8 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
    */
   const handleFastModeToggle = useCallback(async () => {
     const sid = sessionIdRef.current ?? await ensureNewSession();
+    // 토글이 값을 직접 읽고 정하므로, 늦게 온 여는 `/state`가 이 결과를 덮지 않는다.
+    if (fastOpenRef.current?.sid === sid) fastOpenRef.current.phase = "done";
     const key = fastTarget();
     if (!sid || !key) return;
     const gen = ++fastGenRef.current;
@@ -551,7 +609,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
 
   return {
     handleModelChange, handleMainPresetChange, handleRoleModelChange, handleCompact, loadModels,
-    handleBuiltinSlashCommand, handleThinkingLevelChange, fastMode, handleFastModeToggle,
+    handleBuiltinSlashCommand, handleThinkingLevelChange, fastMode, handleFastModeToggle, adoptSessionFastState,
     handleToolPresetChange,
   };
 }

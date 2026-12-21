@@ -7,6 +7,17 @@ import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePa
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { reserveWorktreeRemoval } from "@/lib/rpc-manager";
 import { sweepUnusedSessionWorktrees } from "@/lib/session-worktree/runtime";
+import { createBackgroundSweeper } from "./background-sweep";
+
+const SWEEP_COOLDOWN_MS = 60_000;
+
+/** Opportunistic cleanup of unused session worktrees. Listing never waits for
+ *  it; each project is swept at most once per cooldown, never concurrently. */
+const scheduleSweep = createBackgroundSweeper({
+  sweep: sweepUnusedSessionWorktrees,
+  cooldownMs: SWEEP_COOLDOWN_MS,
+  onError: (error) => console.error("[session-worktree] opportunistic cleanup failed:", error),
+});
 
 /** Same gate as /api/files: only session cwds / project roots / explicitly
  *  allowed dirs may be inspected or mutated through this endpoint. */
@@ -38,9 +49,9 @@ export async function GET(req: Request) {
     try {
       // For a removed-worktree cwd (session of a deleted worktree), fall back
       // to the inferred project root so the switcher still shows the project.
-      await sweepUnusedSessionWorktrees((await pathExists(cwd)) ? cwd : project.projectRoot)
-        .catch((error) => console.error("[session-worktree] opportunistic cleanup failed:", error));
-      worktrees = await listWorktrees((await pathExists(cwd)) ? cwd : project.projectRoot);
+      const target = (await pathExists(cwd)) ? cwd : project.projectRoot;
+      void scheduleSweep(project.projectRoot, target);
+      worktrees = await listWorktrees(target);
     } catch {
       isGit = false;
     }

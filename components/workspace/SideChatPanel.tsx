@@ -33,7 +33,7 @@ export interface SideChatPanelProps {
   historyStore: SideChatHistoryStore;
   /** In-flight request ownership. AppShell keeps the stable instance so progress/abort survive panel unmounts. */
   flights: SideChatFlightRegistry;
-  sessionCensus?: SideChatSessionCensus | null;
+  sessionCensus?: (SideChatSessionCensus & { read?: (signal: AbortSignal) => Promise<SideChatSessionCensus> }) | null;
   client?: HanseSideChatClient;
   visible?: boolean;
   onClose?: () => void;
@@ -270,7 +270,19 @@ export function SideChatPanel({
   }, [flightStore, historyStore, normalizedSessionId]);
 
   useEffect(() => {
-    if (sessionCensus) historyStore.cleanup(sessionCensus, normalizedSessionId);
+    if (!sessionCensus) return;
+    if (sessionCensus.complete) {
+      historyStore.cleanup(sessionCensus, normalizedSessionId);
+      return;
+    }
+    if (!sessionCensus.read) return;
+    const controller = new AbortController();
+    void sessionCensus.read(controller.signal).then(answer => {
+      if (!controller.signal.aborted) historyStore.cleanup(answer, normalizedSessionId);
+    }).catch(error => {
+      if (!controller.signal.aborted) console.error("Failed to read session census:", error);
+    });
+    return () => controller.abort();
   }, [historyStore, normalizedSessionId, sessionCensus]);
 
   useEffect(() => {

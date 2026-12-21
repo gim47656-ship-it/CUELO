@@ -1,15 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { useRouter } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionData } from "@/hooks/useAgentSession";
-import { censusFor, settleCensus, type CensusState } from "./session-census";
+import { censusFor, readSelectionCensus, settleCensus, type CensusState } from "./session-census";
+import { forgetSession, preloadSession } from "@/hooks/agent-session/session-preload";
 import { createSessionListClient, initialSessionList } from "@/lib/session-list-client";
 import type { InitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 import { clearLastOpen, getLastOpenSession, setLastOpenSession } from "@/lib/workspace-memory";
 import type { SetState, WorkspaceLayoutDispatch } from "./types";
 import type { FileTabState } from "./file-tabs";
+
+function replaceSessionUrl(id: string | null) {
+  // Next patches the native history API to notify useSearchParams without an RSC navigation.
+  window.history.replaceState(null, "", id === null ? "/" : `?session=${encodeURIComponent(id)}`);
+}
 
 /** Mount keys of the chat panes come from one sequence, so the two panes never share a key when they trade roles. */
 function nextPaneKey(sequence: { current: number }): number {
@@ -39,8 +44,6 @@ export interface BranchState {
  */
 export function useSessionNavigation({
   initialNavigation,
-  router,
-  homePath,
   refreshKey,
   setRefreshKey,
   isCompactWorkspace,
@@ -52,8 +55,6 @@ export function useSessionNavigation({
   setActiveFileTabId,
 }: {
   initialNavigation: InitialNavigation;
-  router: ReturnType<typeof useRouter>;
-  homePath: string;
   refreshKey: number;
   setRefreshKey: SetState<number>;
   isCompactWorkspace: boolean;
@@ -100,22 +101,24 @@ export function useSessionNavigation({
   const promotedKeyRef = useRef(-1);
   const [snapshot, setSnapshot] = useState(initialSessionList);
   const [listClient] = useState(() => createSessionListClient(setSnapshot));
-  const sessionList = { ...snapshot, refresh: listClient.refresh };
+  const sessionList = useMemo(() => ({ ...snapshot, refresh: listClient.refresh }), [snapshot, listClient]);
   const fullSessions = snapshot.sessions;
   const restoredId = useRef<string | null>(null);
   // The census answers one refresh of one selected session; it is complete only once that request's answer arrived.
   const censusKey = `${refreshKey}:${selectedSession?.id ?? ""}`;
   const [census, setCensus] = useState<CensusState>({ forKey: censusKey, sessions: [], complete: false });
   // A new key resets the census during render (React's pattern for state that follows a changed value).
-  let sideChatSessionCensus = censusFor(census, censusKey);
+  let current = censusFor(census, censusKey);
   if (snapshot.key === censusKey && snapshot.complete) {
-    if (sideChatSessionCensus.sessions !== fullSessions || !sideChatSessionCensus.complete) {
-      sideChatSessionCensus = settleCensus(sideChatSessionCensus, censusKey, fullSessions);
-    }
-  } else if (sideChatSessionCensus.complete) {
-    sideChatSessionCensus = { ...sideChatSessionCensus, complete: false };
+    // Returning to a previous key does not make its old array a new answer.
+    if (current.sessions !== fullSessions) current = settleCensus(current, censusKey, fullSessions);
+  } else if (current.complete) {
+    current = { ...current, complete: false };
   }
-  if (sideChatSessionCensus !== census) setCensus(sideChatSessionCensus);
+  if (current !== census) setCensus(current);
+  const sideChatSessionCensus = useMemo(() => !current.complete && snapshot.complete
+    ? { ...current, read: readSelectionCensus }
+    : current, [current, snapshot.complete]);
   const selectedId = selectedSession?.id;
   useEffect(() => {
     listClient.select(censusKey, refreshKey, selectedId === restoredId.current);
@@ -246,13 +249,13 @@ export function useSessionNavigation({
         setSelectedSession(s);
         setSessionKey(nextPaneKey(paneKeySequenceRef));
         if (new URLSearchParams(window.location.search).get("session") !== s.id) {
-          router.replace(`?session=${encodeURIComponent(s.id)}`, { scroll: false });
+          replaceSessionUrl(s.id);
         }
       })
       .catch(() => {
         // Network hiccup: keep the remembered session for a later retry.
       });
-  }, [router, listClient]);
+  }, [listClient]);
 
   const handleCwdChange = useCallback((cwd: string | null, projectRoot?: string | null) => {
     // A pending session preload is aborted only when the project really changes
@@ -309,8 +312,8 @@ export function useSessionNavigation({
     // Restore the workspace we switched to: its last open session, or keep
     // the default welcome page when none is remembered.
     restoreWorkspaceContext(newProject, currentProject === null);
-    router.replace(homePath, { scroll: false });
-  }, [homePath, router, selectedSession, invalidateWorkspaceRestore, restoreWorkspaceContext, dispatchWorkspaceLayout, setActiveFileTabId, setActiveTopPanel, setFileTabs]);
+    replaceSessionUrl(null);
+  }, [selectedSession, invalidateWorkspaceRestore, restoreWorkspaceContext, dispatchWorkspaceLayout, setActiveFileTabId, setActiveTopPanel, setFileTabs]);
 
   // 옆 창 → the pane being typed in. Its chat stays mounted (same key, same side); only the roles
   // trade, so the shell (header, 이번 턴, URL) follows the pane in use.
@@ -341,8 +344,8 @@ export function useSessionNavigation({
       // A new-session composer has no session to keep beside; the promoted pane stands alone.
       setBesideSession(null);
     }
-    router.replace(`?session=${encodeURIComponent(next.id)}`, { scroll: false });
-  }, [besideKey, besideSession, invalidateWorkspaceRestore, router, selectedSession, sessionKey]);
+    replaceSessionUrl(next.id);
+  }, [besideKey, besideSession, invalidateWorkspaceRestore, selectedSession, sessionKey]);
 
   const openBeside = useCallback((session: SessionInfo) => {
     if (session.id === selectedSession?.id || session.id === besideSession?.id) return;
@@ -385,12 +388,8 @@ export function useSessionNavigation({
       // onCwdChange effect firing after setSelectedCwd in the sidebar.
       suppressCwdBumpRef.current = true;
     }
-    // Skip router.replace when restoring from URL — the param is already correct
-    // and calling replace in production Next.js triggers a Suspense remount loop.
-    if (!isRestore) {
-      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
-    }
-  }, [dispatchWorkspaceLayout, isCompactWorkspace, router, setCompactDrawerOpen]);
+    if (!isRestore) replaceSessionUrl(session.id);
+  }, [dispatchWorkspaceLayout, isCompactWorkspace, setCompactDrawerOpen]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false) => {
     // Mark the target project before the cwd synchronization effect runs.
@@ -434,16 +433,16 @@ export function useSessionNavigation({
 
     const controller = new AbortController();
     sessionPreloadAbortRef.current = controller;
+    const preload = preloadSession(session.id, controller.signal);
+    if (!(preload instanceof Promise)) {
+      sessionPreloadAbortRef.current = null;
+      setPendingSession(null);
+      commitSessionSelection(session, false, preload);
+      return;
+    }
     setPendingSession(session);
-    const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", omitBashTrace: "1" });
-    void fetch(`/api/sessions/${encodeURIComponent(session.id)}?${params}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json() as SessionData;
-        if (data.sessionId !== session.id) throw new Error("Session preload returned the wrong session");
+    void preload
+      .then(data => {
         if (sessionPreloadRequestRef.current !== requestId) return;
         commitSessionSelection(session, false, data);
       })
@@ -475,27 +474,27 @@ export function useSessionNavigation({
     setActiveTopPanel(null);
     dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
     if (isCompactWorkspace) setCompactDrawerOpen(false);
-    router.replace(homePath, { scroll: false });
-  }, [dispatchWorkspaceLayout, homePath, invalidateWorkspaceRestore, isCompactWorkspace, router, setActiveTopPanel, setCompactDrawerOpen]);
+    replaceSessionUrl(null);
+  }, [dispatchWorkspaceLayout, invalidateWorkspaceRestore, isCompactWorkspace, setActiveTopPanel, setCompactDrawerOpen]);
 
   // Client-built transient SessionInfo (new session / fork) lacks the
   // server-computed projectRoot, which the same-project check in
   // handleCwdChange relies on. Hydrate it from the session list so switching
   // worktrees right after creating a session doesn't close the chat.
-  const hydrateSelectedSession = useCallback((sessionId: string) => {
-    void fetch("/api/sessions", { cache: "no-store" })
-      .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionInfo[] }>) : null))
-      .then((d) => {
-        const full = d?.sessions.find((s) => s.id === sessionId);
-        if (!full) return;
-        setSelectedSession((prev) => (
-          prev?.id === sessionId
-            ? { ...prev, ...full, transient: full.transient ?? false }
-            : prev
-        ));
-      })
-      .catch(() => {});
+  const hydrateId = useRef<string | null>(null);
+  const hydrateSelectedSession = useCallback((id: string) => {
+    forgetSession(id);
+    hydrateId.current = id;
   }, []);
+  useEffect(() => {
+    const id = hydrateId.current;
+    if (!id || !snapshot.complete || snapshot.key !== censusKey) return;
+    hydrateId.current = null;
+    const full = snapshot.sessions.find(s => s.id === id);
+    if (full) setSelectedSession(prev => prev?.id === id
+      ? { ...prev, ...full, transient: full.transient ?? false }
+      : prev);
+  }, [snapshot, censusKey]);
 
   // Called by ChatWindow when a new session gets its real id from omp
   const handleSessionCreated = useCallback((session: SessionInfo) => {
@@ -505,11 +504,13 @@ export function useSessionNavigation({
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id);
-    router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
-  }, [invalidateWorkspaceRestore, router, hydrateSelectedSession, setRefreshKey]);
+    replaceSessionUrl(session.id);
+  }, [hydrateSelectedSession, invalidateWorkspaceRestore, setRefreshKey]);
 
   const handleSessionForked = useCallback((newSessionId: string) => {
     invalidateWorkspaceRestore();
+    if (activeSessionIdRef.current) forgetSession(activeSessionIdRef.current);
+    setPreloadedSessionData(null);
     setRefreshKey((k) => k + 1);
     setSessionKey(nextPaneKey(paneKeySequenceRef));
     setNewSessionCwd(null);
@@ -520,8 +521,8 @@ export function useSessionNavigation({
       transient: false,
     }));
     hydrateSelectedSession(newSessionId);
-    router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
-  }, [invalidateWorkspaceRestore, router, hydrateSelectedSession, setRefreshKey]);
+    replaceSessionUrl(newSessionId);
+  }, [hydrateSelectedSession, invalidateWorkspaceRestore, setRefreshKey]);
 
   const handleInitialRestoreDone = useCallback(() => {
     setInitialSessionRestored(true);
@@ -529,10 +530,18 @@ export function useSessionNavigation({
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
     invalidateWorkspaceRestore();
+    forgetSession(sessionId);
+    if (pendingSession?.id === sessionId) {
+      sessionPreloadRequestRef.current += 1;
+      sessionPreloadAbortRef.current?.abort();
+      sessionPreloadAbortRef.current = null;
+      setPendingSession(null);
+    }
     setRefreshKey((k) => k + 1);
     setBesideSession((current) => (current?.id === sessionId ? null : current));
     if (selectedSession?.id === sessionId) {
       const cwd = selectedSession.cwd;
+      setPreloadedSessionData(null);
       setSelectedSession(null);
       setNewSessionCwd(cwd ?? null);
       setNewSessionAutoWorktree(undefined);
@@ -542,11 +551,12 @@ export function useSessionNavigation({
       setActiveTopPanel(null);
       dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
       requestComposerFocus();
-      router.replace(homePath, { scroll: false });
+      replaceSessionUrl(null);
     }
-  }, [dispatchWorkspaceLayout, homePath, invalidateWorkspaceRestore, requestComposerFocus, selectedSession, router, setActiveTopPanel, setRefreshKey]);
+  }, [dispatchWorkspaceLayout, invalidateWorkspaceRestore, pendingSession?.id, requestComposerFocus, selectedSession, setActiveTopPanel, setRefreshKey]);
 
   const remountMainPane = useCallback(() => {
+    setPreloadedSessionData(null);
     setSessionKey(nextPaneKey(paneKeySequenceRef));
   }, []);
 

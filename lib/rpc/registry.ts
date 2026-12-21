@@ -131,6 +131,33 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
   return getRegistry().get(sessionId);
 }
 
+export type SessionStartWatcher = (session: AgentSessionWrapper) => void;
+
+function getSessionStartWatchers(): Map<string, Set<SessionStartWatcher>> {
+  return processGlobal("__cueloSessionStartWatchers", () => new Map());
+}
+
+/** Calls `watcher` each time a wrapper for `sessionId` is registered, before it can emit a run event. */
+export function watchRpcSessionStart(sessionId: string, watcher: SessionStartWatcher): () => void {
+  const watchers = getSessionStartWatchers();
+  let set = watchers.get(sessionId);
+  if (!set) watchers.set(sessionId, set = new Set());
+  set.add(watcher);
+  return () => {
+    const current = watchers.get(sessionId);
+    if (!current?.delete(watcher) || current.size) return;
+    watchers.delete(sessionId);
+  };
+}
+
+export function notifyRpcSessionStarted(sessionId: string, session: AgentSessionWrapper): void {
+  const set = getSessionStartWatchers().get(sessionId);
+  if (!set) return;
+  for (const watcher of [...set]) {
+    try { watcher(session); } catch (error) { console.error("[pi-web] session start watcher failed", error); }
+  }
+}
+
 function runtimeMessageText(entry: SessionMessageEntry): string {
   const { message } = entry;
   if (message.role === "bashExecution") return "";
@@ -251,6 +278,8 @@ export function getWaitingRpcSessionIds(): string[] {
 declare global {
   // Deferred progress notification, shared so any bundle's immediate notification absorbs it.
   var __cueloDeferredRunningChange: ReturnType<typeof setTimeout> | undefined;
+  // Passive event streams waiting for a session id to start (or restart).
+  var __cueloSessionStartWatchers: Map<string, Set<SessionStartWatcher>> | undefined;
 }
 
 /** 실행 중인 세션 목록을 업데이트·롤백 복구용 영수증에 기록한다. 미뤄 둔 알림도 이 호출로 함께 처리한다. */

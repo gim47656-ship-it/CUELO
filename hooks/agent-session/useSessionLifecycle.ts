@@ -14,6 +14,7 @@ import type { AutoFollowApi } from "./useSessionScroll";
 export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & SessionOverlaysApi & SessionTransportApi & SessionControlsApi & SessionModelControlsApi & AutoFollowApi) {
   const {
     session, onBranchDataChange, onSystemPromptChange, seededData, data, activeLeafId, dispatch,
+    adoptSessionFastState,
     setAgentRunning, setBashRunning, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     setContextUsage, systemPrompt, setSystemPrompt, setIsCompacting, setCompaction, setRunStateKnown,
     setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
@@ -40,6 +41,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     if (session) {
       loadSession(session.id, !seededData, true, seededData).then((agentState) => {
         if (sessionIdRef.current !== session.id || sessionGenRef.current !== generation) return;
+        adoptSessionFastState(session.id, agentState);
         connectSessionSnapshots(session.id);
         if (agentState?.running) {
           loadTools(session.id);
@@ -90,6 +92,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
       });
     }
     return () => {
+      sessionGenRef.current += 1;
       bashRecoveryIdRef.current += 1;
       cancelEventStreamGrace();
       deferredExtensionDialogRef.current = null;

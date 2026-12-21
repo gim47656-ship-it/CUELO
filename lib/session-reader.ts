@@ -671,6 +671,24 @@ function parseDefaultModel(models: Record<string, string>): { provider: string; 
 }
 
 type ContextOptions = { deferThinking?: boolean; deferToolResultImages?: boolean; omitBashTrace?: boolean; cwd?: string };
+type OmpModelContext = ReturnType<typeof ompBuildSessionContext>;
+
+function indexEntries(entries: SessionEntry[]): Map<string, SessionEntry> {
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) byId.set(entry.id, entry);
+  return byId;
+}
+
+// The display reads only the branch settings (thinking level, models) from the
+// omp model context; the usage estimate also reads its messages. Shake
+// projection rewrites message content only, so the settings are the branch's.
+function buildModelContext(entries: SessionEntry[], leafId: string | null | undefined, byId: Map<string, SessionEntry>): OmpModelContext {
+  return ompBuildSessionContext(
+    entries as unknown as OmpSessionEntry[],
+    leafId,
+    byId as unknown as Map<string, OmpSessionEntry>,
+  );
+}
 
 export function buildSessionContext(
   entries: SessionEntry[],
@@ -678,24 +696,36 @@ export function buildSessionContext(
   /** `cwd`: the session working folder; the hidden open request's write paths resolve against it like the screen's cards. */
   options: ContextOptions = {},
 ): SessionContext {
-  return readColdTransiently(() => projectSessionContext(entries, leafId, options));
+  return readColdTransiently(() => {
+    const byId = indexEntries(entries);
+    const path = collectBranchPath(entries, byId, leafId);
+    return projectSessionContext(path, options, buildModelContext(entries, leafId, byId));
+  });
 }
 
-function projectSessionContext(entries: SessionEntry[], leafId: string | null | undefined, options: ContextOptions): SessionContext {
-  const byId = new Map<string, SessionEntry>();
-  for (const e of entries) byId.set(e.id, e);
+/**
+ * The display context and the historical context usage from one omp context build.
+ * `catalogFailed`: the model catalog could not be read, so `contextUsage` is missing
+ * for a reason a session write would not change.
+ */
+export async function buildSessionContextWithUsage(
+  entries: SessionEntry[],
+  leafId: string | null | undefined,
+  options: ContextOptions = {},
+): Promise<{ context: SessionContext; contextUsage: ContextUsage | undefined; catalogFailed: boolean }> {
+  const { context, path, modelContext } = readColdTransiently(() => {
+    const byId = indexEntries(entries);
+    const path = collectBranchPath(entries, byId, leafId);
+    const modelContext = buildModelContext(entries, leafId, byId);
+    return { context: projectSessionContext(path, options, modelContext), path, modelContext };
+  });
+  const usage = await estimateContextUsage(path, modelContext);
+  return { context, contextUsage: usage ?? undefined, catalogFailed: usage === null };
+}
 
-  const ompEntries = entries as unknown as OmpSessionEntry[];
-  const ompCtx = ompBuildSessionContext(
-    ompEntries,
-    leafId,
-    byId as unknown as Map<string, OmpSessionEntry>,
-    { transcript: true, collapseCompactedHistory: true },
-  );
-
+function projectSessionContext(path: SessionEntry[], options: ContextOptions, ompCtx: OmpModelContext): SessionContext {
   // Convert the branch entries and their IDs together so fork/navigation
   // targets stay aligned with what the transcript renders.
-  const path = collectBranchPath(entries, byId, leafId);
   const { displayed, hidden } = collectDisplayEntries(path);
   const messages: AgentMessage[] = [];
   const entryIds: string[] = [];
@@ -756,12 +786,13 @@ export async function getHistoricalContextUsage(
   entries: SessionEntry[],
   leafId?: string | null,
 ): Promise<ContextUsage | undefined> {
-  const byId = new Map<string, SessionEntry>();
-  for (const entry of entries) byId.set(entry.id, entry);
+  const byId = indexEntries(entries);
+  const modelContext = readColdTransiently(() => buildModelContext(entries, leafId, byId));
+  return (await estimateContextUsage(collectBranchPath(entries, byId, leafId), modelContext)) ?? undefined;
+}
 
-  const ompEntries = entries as unknown as OmpSessionEntry[];
-  const ompById = byId as unknown as Map<string, OmpSessionEntry>;
-  const ompContext = readColdTransiently(() => ompBuildSessionContext(ompEntries, leafId, ompById));
+/** `null` when the model catalog could not be read; `undefined` when the session has no usage to report. */
+async function estimateContextUsage(branch: SessionEntry[], ompContext: OmpModelContext): Promise<ContextUsage | undefined | null> {
   const modelSelector = parseDefaultModel(ompContext.models);
   if (!modelSelector) return undefined;
 
@@ -779,12 +810,10 @@ export async function getHistoricalContextUsage(
     contextWindow = contextWindowValue;
     tokenizer = new Tokenizer(model);
   } catch {
-    return undefined;
+    return null;
   }
 
-  return readColdTransiently(() => estimateHistoricalUsage(
-    collectBranchPath(entries, byId, leafId), ompContext.messages, tokenizer, contextWindow,
-  ));
+  return readColdTransiently(() => estimateHistoricalUsage(branch, ompContext.messages, tokenizer, contextWindow));
 }
 
 function estimateHistoricalUsage(

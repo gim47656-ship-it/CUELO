@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useRef, useEffect, useReducer, type ReactNode, type SyntheticEvent } from "react";
-import { useRouter, useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
+import { useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import type { SessionActivity } from "./SessionSidebar";
 import { ChatWindow, type ChatJumpRequest } from "./ChatWindow";
@@ -90,9 +90,6 @@ export function AppShell({
   auxiliaryDeck,
   resourcePanel,
 }: AppShellProps = {}) {
-  // 이 화면의 기본 주소. 세션을 닫거나 못 찾으면 빈 주소로 돌아간다.
-  const homePath = "/";
-  const router = useRouter();
   // Next widens `useSearchParams()` to `| null` for the whole app once a `pages/` route exists,
   // because there the router can render before the query is known. This component only ever runs
   // under the App Router, where the hook is declared to return the params themselves.
@@ -323,8 +320,6 @@ export function AppShell({
     remountMainPane,
   } = useSessionNavigation({
     initialNavigation,
-    router,
-    homePath,
     refreshKey,
     setRefreshKey,
     isCompactWorkspace,

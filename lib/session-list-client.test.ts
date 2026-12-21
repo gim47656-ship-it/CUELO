@@ -34,7 +34,7 @@ test("preview, duplicate mount and URL restore share one full download", async (
   expect(requests.every(r => r.signal instanceof AbortSignal)).toBe(true);
 });
 
-test("a complete preview needs no second request; return navigation and refresh each need their own answer", async () => {
+test("selection reuses a complete preview; forced refresh supersedes pending reads", async () => {
   const { client, requests, snapshot } = setup();
   requests[0].answer(Response.json({ sessions: rows("a") }));
   await client.currentSessions();
@@ -42,7 +42,10 @@ test("a complete preview needs no second request; return navigation and refresh 
   expect(requests).toHaveLength(1);
   client.select("0:b", 0, false);
   client.select("0:a", 0, false);
-  expect(snapshot().complete).toBe(false);
+  expect(requests).toHaveLength(1);
+  expect(await client.currentSessions()).toEqual(rows("a"));
+  void client.refresh();
+  void client.refresh();
   client.select("1:a", 1, false);
   expect(requests[3].path).toBe("/api/sessions?force=1");
   requests[3].answer(Response.json({ sessions: rows("fresh") }));

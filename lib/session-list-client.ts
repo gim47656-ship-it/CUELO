@@ -65,9 +65,8 @@ export function createSessionListClient(publish: (snapshot: SessionListSnapshot)
     const changed = refreshKey !== refresh;
     refreshKey = refresh;
     snapshot = { ...snapshot, key };
-    // Automatic restoration came from this very list. Its selection does not invalidate it.
-    if (restored && !changed && !snapshot.error) publish(snapshot);
-    else void load(startup, !startup && changed);
+    if (startup || changed || snapshot.error) void load(startup, !startup && changed);
+    else if (restored) publish(snapshot);
   }
 
   async function currentSessions() {

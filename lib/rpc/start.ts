@@ -29,7 +29,7 @@ import { AccountPinError, pinProviderAccount } from "./model-account";
 import { TOOL_SELECTION_ENTRY_TYPE, restoreRpcSessionTools, withExtensionTools, restoreThinkingCeiling } from "./tools";
 import { PRESET_FULL } from "../tool-presets";
 import { labSignatureOf, AgentSessionWrapper } from "./wrapper";
-import { getListenerHandovers, getRegistry, getLocks, getClosingSessionIds, trackStartingSession, getRemovingWorktrees, NEW_SESSION_REQUEST_TTL_MS, getNewSessionRequests } from "./registry";
+import { getListenerHandovers, getRegistry, getLocks, getClosingSessionIds, trackStartingSession, getRemovingWorktrees, NEW_SESSION_REQUEST_TTL_MS, getNewSessionRequests, notifyRpcSessionStarted } from "./registry";
 import type { NewSessionRequestEntry } from "./registry";
 
 const STARTUP_PRESET = "cuelo-startup-preset";
@@ -364,6 +364,9 @@ export async function startRpcSession(
         getListenerHandovers().delete(realSessionId);
         handover.from.handOverListenersTo(wrapper, handover.keepAlive);
       }
+      // Passive event streams waiting on this id subscribe now, before the caller can run a turn.
+      notifyRpcSessionStarted(realSessionId, wrapper);
+      if (sessionId !== realSessionId) notifyRpcSessionStarted(sessionId, wrapper);
       wrapper.beginExtensionBinding({
         forceEmptySystemPrompt: toolNames?.length === 0 ||
           stopResumeToolReplay?.allOff === true,

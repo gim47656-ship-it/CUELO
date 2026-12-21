@@ -85,15 +85,17 @@ export function archiveSnapshot(
 /**
  * 세션의 디스크 기록 목록. 재시작 뒤에도 끝난 자식의 발화를 복원하는 근거다.
  * 세션마다 한 번만 읽는다 - 목록은 누적되기만 하므로 폴링하지 않는다.
+ * 기록은 대화의 캐릭터 호출과 이름이 맞을 때만 쓰이므로, 호출이 없는 세션은 읽지 않는다.
  */
 function useSubagentArchive(
   client: HanseSubagentClient,
   sessionId: string | undefined,
+  needed: boolean,
 ): SubagentArchiveResponse | null {
   const [loaded, setLoaded] = useState<{ client: HanseSubagentClient; sessionId: string; archive: SubagentArchiveResponse } | null>(null);
   const archive = loaded !== null && loaded.client === client && loaded.sessionId === sessionId ? loaded.archive : null;
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !needed) return;
     let disposed = false;
     const controller = new AbortController();
     client.getArchive(sessionId, controller.signal)
@@ -104,7 +106,7 @@ function useSubagentArchive(
       controller.abort();
       setLoaded(null);
     };
-  }, [client, sessionId]);
+  }, [client, sessionId, needed]);
   return archive;
 }
 
@@ -344,7 +346,8 @@ export function anchorCharacterSummonChildren(
  */
 export function useSubagentUtterances(context: InlineUtteranceContext): readonly InlineUtterance[] {
   const client = useMemo(() => createHanseSubagentClient(), []);
-  const archive = useSubagentArchive(client, context.sessionId);
+  const hasSummons = context.turns.some((turn) => turn.characterSummons.length > 0);
+  const archive = useSubagentArchive(client, context.sessionId, hasSummons);
   const children = useMemo<AnchoredChild[]>(() => {
     // 런타임 목록에 없는 자식은 디스크 기록으로 복원한다 - 재시작 뒤에도 끝난 자식의
     // 발화가 대화창에 남는다. summon 요청의 name과 기록 파일명이 맞는 건만 세우고,

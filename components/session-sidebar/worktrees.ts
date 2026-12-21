@@ -39,9 +39,32 @@ export function useWorktrees(
 
   // Load worktrees for the current effective cwd
   const [wtRefreshKey, setWtRefreshKey] = useState(0);
+  // The list last applied from a fetch and the refresh generation it was fetched in. Moving between
+  // worktrees of that list needs no new request: every listed path is a top-level checkout of the
+  // same project, so projectRoot/isGit/isTopLevel and the list itself still hold. Any change of
+  // refreshKey or the create/remove counter - even back to an earlier value - starts a new
+  // generation that always refetches, and a fetch cancelled before it landed never updates this,
+  // so a pending refresh is not skipped.
+  const loadedRef = useRef<{ state: WorktreeState; generation: number } | null>(null);
+  const refreshRef = useRef({ wtRefreshKey, refreshKey, generation: 0 });
   useLayoutEffect(() => {
+    const refresh = refreshRef.current;
+    if (refresh.wtRefreshKey !== wtRefreshKey || refresh.refreshKey !== refreshKey) {
+      refreshRef.current = { wtRefreshKey, refreshKey, generation: refresh.generation + 1 };
+    }
+    const generation = refreshRef.current.generation;
     if (!selectedCwd) {
       setWorktreeState(null);
+      return;
+    }
+    const loaded = loadedRef.current;
+    if (
+      loaded
+      && loaded.generation === generation
+      && loaded.state.worktrees.some((worktree) => worktree.path === selectedCwd)
+    ) {
+      // Same object as before, so projectRootFor and everything memoized on it stay stable.
+      setWorktreeState(loaded.state);
       return;
     }
     let cancelled = false;
@@ -50,19 +73,24 @@ export function useWorktrees(
       .then((d: { projectRoot?: string; isGit?: boolean; isTopLevel?: boolean; worktrees?: WorktreeEntry[]; error?: string }) => {
         if (cancelled) return;
         if (d.error || !d.projectRoot) {
+          loadedRef.current = null;
           setWorktreeState(null);
           return;
         }
-        setWorktreeState({
+        const state: WorktreeState = {
           forCwd: selectedCwd,
           projectRoot: d.projectRoot,
           isGit: d.isGit ?? false,
           isTopLevel: d.isTopLevel ?? false,
           worktrees: d.worktrees ?? [],
-        });
+        };
+        // Only a top-level checkout's list describes its siblings; a subdirectory keeps its own identity.
+        loadedRef.current = state.isGit && state.isTopLevel ? { state, generation } : null;
+        setWorktreeState(state);
       })
       .catch(() => {
         if (!cancelled) {
+          loadedRef.current = null;
           setWorktreeState(null);
         }
       });

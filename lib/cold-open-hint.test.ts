@@ -1,5 +1,5 @@
-// A passive SSE open never launches a provider request. On cores with skill compression
-// it starts on the first real turn; newer cores send the authored skill description instead.
+// A passive SSE open never boots the session, and starting one without a turn never launches a
+// provider request. On cores with skill compression it starts on the first real turn; newer cores send the authored skill description instead.
 //
 // The scenario runs in a child `bun` process (this same file with COLD_OPEN_HINT_CHILD=1) because
 // HOME / PI_CODING_AGENT_DIR / the provider base URL must be set before the SDK loads. The provider
@@ -80,7 +80,7 @@ async function child(): Promise<void> {
     writeFileSync(join(dir, "models.yml"), JSON.stringify({ providers: { anthropic: { baseUrl: base, apiKey: "test-key-not-valid" } } }));
 
     const sdk = await import(join(repo, "node_modules/@oh-my-pi/pi-coding-agent/src/session/session-manager.ts"));
-    const { getRpcSession } = await import(join(repo, "lib/rpc-manager.ts"));
+    const { getRpcSession, startRpcSession } = await import(join(repo, "lib/rpc-manager.ts"));
     const manager = sdk.SessionManager.create(cwd);
     const id = manager.getSessionId();
     manager.appendMessage({ role: "user", content: "fixture old request", timestamp: 1 });
@@ -111,8 +111,10 @@ async function child(): Promise<void> {
     };
     const abort1 = new AbortController();
     await open(abort1);
-    const session = getRpcSession(id);
-    assert.ok(session, "the SSE route cold-opened the completed session");
+    assert.ok(!getRpcSession(id), "the passive SSE open leaves the completed session unloaded");
+    // The prompt route starts the session the same way before its first turn.
+    const { session } = await startRpcSession(id, file, undefined);
+    assert.equal(getRpcSession(id), session, "the explicit start registers the session");
     const abort2 = new AbortController();
     try {
       await session.waitUntilReady();

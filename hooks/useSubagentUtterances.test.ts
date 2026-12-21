@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { buildInlineTurns } from "../lib/inline-utterance";
 import type { AgentMessage, AssistantContentBlock, SubagentProgress, SubagentSnapshot } from "../lib/types";
 import {
@@ -12,6 +16,7 @@ import {
 import {
   anchorCharacterSummonChildren,
   archiveSnapshot,
+  type useSubagentUtterances,
   utterancesForChild,
   type AnchoredChild,
 } from "./useSubagentUtterances";
@@ -750,4 +755,82 @@ test("잘린 irc 본문은 부모 send와 본문 매칭에 쓰지 않는다", ()
 
   assert.equal(utterances.length, 1);
   assert.equal(utterances[0].turnIndex, 0, "잘린 수신 경계는 send 턴으로 옮기지 않고 summon 턴을 유지한다");
+});
+
+// 디스크 기록은 캐릭터 호출과 이름이 맞을 때만 쓰인다. 호출이 없는 세션을 열 때는 기록을 읽지 않고,
+// 호출 기록이 있는 세션(재시작 뒤 바로 연 세션 포함)은 한 번 읽는다.
+// 훅 사본을 이 테스트의 가짜 React에 묶어 렌더한다 — bun은 테스트 파일들이 한 프로세스를 쓰므로 다른
+// 파일이 `mock.module("react")`로 바꿔 둔 React에 기대지 않는다. 실시간 자식 읽기는 이 판정과 무관해 비운다.
+test("캐릭터 호출이 없으면 디스크 기록을 읽지 않고, 호출이 있으면 한 번 읽는다", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cuelo-subagent-archive-"));
+  const key = "__ompSubagentArchiveHarness";
+  const originalFetch = globalThis.fetch;
+  t.after(async () => {
+    globalThis.fetch = originalFetch;
+    Reflect.deleteProperty(globalThis, key);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const fakeReact = join(directory, "react.mjs");
+  const fakeTranscripts = join(directory, "transcripts.mjs");
+  await writeFile(fakeReact, ["useState", "useMemo", "useEffect"]
+    .map((name) => `export const ${name} = (...args) => globalThis.${key}.${name}(...args);`).join("\n"));
+  await writeFile(fakeTranscripts, "export const useSubagentTranscripts = () => new Map();\n");
+  const sourceRoot = new URL("../", import.meta.url);
+  const subjectPath = join(directory, "useSubagentUtterances.ts");
+  await writeFile(subjectPath, (await readFile(new URL("./useSubagentUtterances.ts", import.meta.url), "utf8"))
+    .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReact).href)};`)
+    .replace('from "./useSubagentTranscripts";', `from ${JSON.stringify(pathToFileURL(fakeTranscripts).href)};`)
+    .replace(/from "@\/([^"]+)";/g, (_match: string, path: string) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
+  const { useSubagentUtterances: harnessed } = await import(subjectPath) as { useSubagentUtterances: typeof useSubagentUtterances };
+
+  // 훅 칸을 호출 순서로 두는 최소 렌더러. effect는 의존값이 바뀐 렌더 뒤에만 다시 돈다.
+  const cells: { value?: unknown; deps?: unknown[]; cleanup?: () => void }[] = [];
+  let cursor = 0;
+  let effects: (() => void)[] = [];
+  const changed = (previous: unknown[] | undefined, next: unknown[]) => !previous
+    || previous.length !== next.length || previous.some((value, index) => !Object.is(value, next[index]));
+  const cell = () => (cells[cursor] ??= {}, cells[cursor++]!);
+  Reflect.set(globalThis, key, {
+    useState(initial: unknown) {
+      const slot = cell();
+      if (!("value" in slot)) slot.value = initial;
+      return [slot.value, (next: unknown) => { slot.value = typeof next === "function" ? (next as (value: unknown) => unknown)(slot.value) : next; }];
+    },
+    useMemo(factory: () => unknown, deps: unknown[]) {
+      const slot = cell();
+      if (changed(slot.deps, deps)) Object.assign(slot, { value: factory(), deps });
+      return slot.value;
+    },
+    useEffect(effect: () => (() => void) | void, deps: unknown[]) {
+      const slot = cell();
+      if (!changed(slot.deps, deps)) return;
+      slot.deps = deps;
+      effects.push(() => {
+        slot.cleanup?.();
+        slot.cleanup = effect() ?? undefined;
+      });
+    },
+  });
+  const render = async (turns: ReturnType<typeof turnsForTask>) => {
+    cursor = 0;
+    effects = [];
+    harnessed({ sessionId: "s1", sessionProvider: undefined, turns, messages: [], subagents: [] });
+    for (const run of effects) run();
+    for (let round = 0; round < 5; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  const archiveReads: string[] = [];
+  globalThis.fetch = (async (input: URL | RequestInfo) => {
+    const url = String(input);
+    if (url.includes("/archive?session=")) archiveReads.push(url);
+    return new Response(JSON.stringify({ sessionId: "s1", subagents: [] }), { headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+
+  await render(turnsForTask("TASK_GUARD:\n일반 작업"));
+  assert.deepEqual(archiveReads, [], "호출이 없는 세션은 기록을 읽지 않는다");
+  const summoned = turnsForTask('[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5"]\n인사해 줘.');
+  await render(summoned);
+  await render([...summoned]);
+  assert.equal(archiveReads.length, 1, "호출 기록이 있는 세션은 기록을 한 번 읽는다");
+  for (const slot of cells) slot.cleanup?.();
 });

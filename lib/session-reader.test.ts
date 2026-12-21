@@ -15,6 +15,8 @@ import {
   listAllSessions,
   mergeSessionLists,
   buildSessionContext,
+  buildSessionContextWithUsage,
+  getHistoricalContextUsage,
   getSessionEntries,
   cacheSessionPath,
   invalidateSessionListCache,
@@ -333,6 +335,39 @@ test("reports the fallback model a session switched to, and the default one othe
     contextOf([...entries, change("m2", "m1", "openai/backup-model", "fallback")]).model,
     { provider: "openai", modelId: "backup-model" },
   );
+});
+
+test("one context build yields the same display context and usage as the separate readers", async () => {
+  const saved = globalThis.__ompRuntimePromise;
+  globalThis.__ompRuntimePromise = Promise.resolve({ modelRegistry: {
+    find: () => ({ api: "openai-completions", provider: "anthropic", id: "main-model", contextWindow: 1000, input: ["text"], reasoning: false, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+  } } as never);
+  try {
+    const anchor = assistantEntry("a1", "m1", "answer");
+    (anchor.message as Record<string, unknown>).stopReason = "stop";
+    (anchor.message as Record<string, unknown>).usage = { input: 90, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 100 };
+    (anchor.message as Record<string, unknown>).contextSnapshot = { promptTokens: 120 };
+    const entries = [
+      userEntry("u1", null, "hello"),
+      { type: "thinking_level_change", id: "t1", parentId: "u1", timestamp: "2026-01-01T00:00:00.000Z", thinkingLevel: "high" },
+      { type: "model_change", id: "m1", parentId: "t1", timestamp: "2026-01-01T00:00:00.000Z", model: "anthropic/main-model" },
+      anchor,
+      userEntry("u2", "a1", "a pending follow-up after the anchored response"),
+    ] as unknown as SessionEntry[];
+    const options = { deferThinking: true, omitBashTrace: true, cwd: "/repo" };
+
+    const combined = await buildSessionContextWithUsage(entries, "u2", options);
+    assert.deepEqual(combined.context, buildSessionContext(entries, "u2", options));
+    assert.deepEqual(combined.contextUsage, await getHistoricalContextUsage(entries, "u2"));
+    assert.equal(combined.context.thinkingLevel, "high");
+    assert.deepEqual(combined.context.model, { provider: "anthropic", modelId: "main-model" });
+    assert.equal(combined.context.messages.length, 3);
+    // The anchor's recorded prompt plus the follow-up after it.
+    assert.equal(combined.contextUsage?.contextWindow, 1000);
+    assert.ok((combined.contextUsage?.tokens ?? 0) > 120);
+  } finally {
+    globalThis.__ompRuntimePromise = saved;
+  }
 });
 
 // 압축이 가린 구간의 작업 기록: 발주·결과·판정·wait·async-result만, 원문 없이, durable todo와 함께.

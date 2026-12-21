@@ -18,7 +18,7 @@ import { PriorityPanel } from "./session-sidebar/priority-panel";
 import { usePriorityView } from "./session-sidebar/priority-view";
 import { useProjectEditing } from "./session-sidebar/project-editing";
 import { useProjectRegistry } from "./session-sidebar/project-registry";
-import { ProjectGroup, TemporaryProjectsRow, buildProjectSections, type ProjectTreeView } from "./session-sidebar/project-tree";
+import { ProjectGroup, TemporaryProjectsRow, groupProjectSessions, indexProjectSessions, splitProjectSections, type ProjectTreeView } from "./session-sidebar/project-tree";
 import { useSelectedProject } from "./session-sidebar/selected-project";
 import { useSessionListState } from "./session-sidebar/session-list-state";
 import { SidebarHeader } from "./session-sidebar/SidebarHeader";
@@ -179,22 +179,28 @@ export function SessionSidebar({ sessionList, selectedSessionId, optimisticSessi
     () => new Map(projectRegistry.projects.map((entry) => [entry.key, entry])),
     [projectRegistry.projects],
   );
-  const discoveredProjectPaths = recentProjectPaths(sessionsForDisplay);
+  // These scan every session; memoized so selecting a session or worktree does not redo them.
+  const recentPaths = useMemo(() => recentProjectPaths(sessionsForDisplay), [sessionsForDisplay]);
   // 선택된 프로젝트가 이미 목록에 있으면 그대로 둔다. 표기만 다른 같은 폴더를 다시 넣으면
   // 정규화 키로 합쳐 둔 행이 하나 더 생긴다.
-  if (selectedProject !== null) {
+  const discoveredProjectPaths = useMemo(() => {
+    if (selectedProject === null) return recentPaths;
     const selectedKey = normalizeProjectKey(selectedProject);
-    if (!discoveredProjectPaths.some((project) => normalizeProjectKey(project) === selectedKey)) {
-      discoveredProjectPaths.unshift(selectedProject);
-    }
-  }
-  const orderedProjectPaths = mergeProjectOrder(discoveredProjectPaths, projectRegistry.projects);
-  const projectPaths = orderedProjectPaths.filter((project) => (
-    showHiddenProjects || !projectRegistryByKey.get(normalizeProjectKey(project))?.hidden
-  ));
-  const hasHiddenProjects = orderedProjectPaths.some(
-    (project) => projectRegistryByKey.get(normalizeProjectKey(project))?.hidden,
+    return recentPaths.some((project) => normalizeProjectKey(project) === selectedKey)
+      ? recentPaths
+      : [selectedProject, ...recentPaths];
+  }, [recentPaths, selectedProject]);
+  const orderedProjectPaths = useMemo(
+    () => mergeProjectOrder(discoveredProjectPaths, projectRegistry.projects),
+    [discoveredProjectPaths, projectRegistry.projects],
   );
+  const { projectPaths, hasHiddenProjects } = useMemo(() => {
+    const isHidden = (project: string) => projectRegistryByKey.get(normalizeProjectKey(project))?.hidden === true;
+    return {
+      projectPaths: showHiddenProjects ? orderedProjectPaths : orderedProjectPaths.filter((project) => !isHidden(project)),
+      hasHiddenProjects: orderedProjectPaths.some(isHidden),
+    };
+  }, [orderedProjectPaths, projectRegistryByKey, showHiddenProjects]);
 
   const {
     hoveredProject,
@@ -242,26 +248,24 @@ export function SessionSidebar({ sessionList, selectedSessionId, optimisticSessi
     }
     return counts;
   }, [sessionsForDisplay, runningSessionIds, unreadSessionIds]);
+  const { sessionsByProject, sortedSessionsByProject } = useMemo(
+    () => indexProjectSessions(sessionsForDisplay, pinnedSessionIds),
+    [sessionsForDisplay, pinnedSessionIds],
+  );
+  const { normalizedProjectFilter, projectFilterActive, projectGroups } = useMemo(
+    () => groupProjectSessions({ sortedSessionsByProject, projectPaths, projectRegistryByKey, projectFilter }),
+    [sortedSessionsByProject, projectPaths, projectRegistryByKey, projectFilter],
+  );
   const {
-    sessionsByProject,
-    normalizedProjectFilter,
-    projectFilterActive,
-    projectGroups,
     temporaryProjectGroups,
     temporaryProjectActivity,
     temporaryProjectsVisible,
     projectSections,
     ambiguousNames,
-  } = buildProjectSections({
-    sessionsForDisplay,
-    projectPaths,
-    projectRegistryByKey,
-    pinnedSessionIds,
-    projectFilter,
-    selectedProjectKey,
-    projectActivity,
-    temporaryProjectsOpen,
-  });
+  } = useMemo(
+    () => splitProjectSections({ projectGroups, projectFilterActive, selectedProjectKey, projectActivity, temporaryProjectsOpen }),
+    [projectGroups, projectFilterActive, selectedProjectKey, projectActivity, temporaryProjectsOpen],
+  );
   const {
     resultsToCheck,
     reviewFilterActive,
@@ -286,9 +290,18 @@ export function SessionSidebar({ sessionList, selectedSessionId, optimisticSessi
     && selectedProject === worktreeState.projectRoot
   );
 
-  const bulkClearTargets = resolveBulkClearTargets(bulkClearScope, sessionsByProject, priorityGroups);
-  const bulkClearEligible = bulkClearTargets.filter((session) => !runningSessionIds.has(session.id));
-  const countClearable = (sessions: readonly SessionInfo[]) => sessionList.complete ? countClearableSessions(sessions, runningSessionIds) : 0;
+  const bulkClearTargets = useMemo(
+    () => resolveBulkClearTargets(bulkClearScope, sessionsByProject, priorityGroups),
+    [bulkClearScope, sessionsByProject, priorityGroups],
+  );
+  const bulkClearEligible = useMemo(
+    () => bulkClearTargets.filter((session) => !runningSessionIds.has(session.id)),
+    [bulkClearTargets, runningSessionIds],
+  );
+  const countClearable = useCallback(
+    (sessions: readonly SessionInfo[]) => sessionList.complete ? countClearableSessions(sessions, runningSessionIds) : 0,
+    [sessionList.complete, runningSessionIds],
+  );
   // 통역 보기는 프로젝트·우선 보기 위에 얹힌다. 그 두 보기의 선택(과 저장값)은 그대로 남아,
   // 통역에서 돌아오면 떠나기 전 보기로 돌아간다.
   const translatorOn = translatorPanel !== undefined && translatorActive;

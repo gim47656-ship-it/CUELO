@@ -9,8 +9,7 @@ import {
   resolveSessionIdByPath,
   invalidateSessionPathCache,
   invalidateSessionListCache,
-  buildSessionContext,
-  getHistoricalContextUsage,
+  buildSessionContextWithUsage,
   readSessionHeader,
 } from "@/lib/session-reader";
 import { publishSessionRewrite } from "@/lib/session-rewrite";
@@ -22,6 +21,7 @@ import { projectTreeForResponse } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { getDocumentPromptUserMessage } from "@/lib/document-attachments";
 import { compressedJson } from "@/lib/compressed-json";
+import { fileVersion, LARGE_SESSION_FILE_BYTES, sessionResponseCache } from "@/lib/session-response-cache";
 
 export async function GET(
   req: Request,
@@ -41,25 +41,35 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
+    const searchParams = new URL(req.url).searchParams;
+    const flags = {
+      deferThinking: searchParams.has("deferThinking"),
+      deferToolResultImages: searchParams.has("deferMedia"),
+      omitBashTrace: searchParams.get("omitBashTrace") === "1",
+    };
+    // A live session changes in memory before its file does, so only a stopped
+    // large session's response is reused, and only for the same file bytes.
+    const before = resolvedPath ? await stat(resolvedPath).catch(() => null) : null;
+    const cacheKey = resolvedPath && before && before.size >= LARGE_SESSION_FILE_BYTES
+      ? sessionResponseCache.key(id, resolvedPath, flags)
+      : null;
+    const version = before ? fileVersion(before) : "";
+    const cached = cacheKey ? sessionResponseCache.lookup(req, cacheKey, version) : null;
+    if (cached) return await cached;
+
     const sm = liveRpc?.inner.sessionManager ?? (opened = await SessionManager.open(resolvedPath!));
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
     const entries = sm.getEntries() as never;
     const leafId = sm.getLeafId();
     const tree = projectTreeForResponse(sm.getTree());
-    const searchParams = new URL(req.url).searchParams;
-    const deferThinking = searchParams.has("deferThinking");
-    const deferToolResultImages = searchParams.has("deferMedia");
-    const context = buildSessionContext(entries, leafId, {
-      deferThinking, deferToolResultImages, omitBashTrace: searchParams.get("omitBashTrace") === "1", cwd: sm.getCwd(),
-    });
-    const contextUsage = await getHistoricalContextUsage(entries, leafId);
+    const { context, contextUsage, catalogFailed } = await buildSessionContextWithUsage(entries, leafId, { ...flags, cwd: sm.getCwd() });
     const totalActiveMs = computeSessionTotalActiveMs(entries);
     const header = sm.getHeader();
-    let modified = header?.timestamp ?? new Date().toISOString();
-    try { modified = (await stat(filePath)).mtime.toISOString(); } catch { /* use header timestamp */ }
     const parentSessionId = header?.parentSession
       ? await resolveSessionIdByPath(header.parentSession)
       : undefined;
+    const after = filePath ? await stat(filePath).catch(() => null) : null;
+    const modified = after?.mtime.toISOString() ?? header?.timestamp ?? new Date().toISOString();
     const firstUserMessage = context.messages.find((message) => message.role === "user");
     // A compaction during the awaits above may have stowed a live message.
     const firstUserContent = readColdTransiently(() => firstUserMessage?.content);
@@ -81,10 +91,10 @@ export async function GET(
       messageCount: context.messages.length,
       firstMessage: getDocumentPromptUserMessage(firstUserText) || "(no messages)",
       parentSessionId,
-      transient: !filePath || !(await access(filePath).then(() => true, () => false)),
+      transient: !after,
     } : null;
 
-    return readColdTransiently(() => compressedJson(req, {
+    const body = {
       sessionId: id,
       filePath,
       info,
@@ -93,7 +103,18 @@ export async function GET(
       context,
       totalActiveMs,
       ...(contextUsage ? { contextUsage } : {}),
-    }));
+    };
+    // Usage left out by an unreadable model catalog, or metadata from a failed stat,
+    // would otherwise stay in the response until the file changes.
+    if (cacheKey && after && !catalogFailed) {
+      const json = readColdTransiently(() => JSON.stringify(body));
+      // A write that landed while this was built would make the body older than the file it is keyed to.
+      const settled = await stat(resolvedPath!).catch(() => null);
+      if (settled && fileVersion(settled) === version) {
+        return await sessionResponseCache.store(req, cacheKey, { sessionId: id, filePath: resolvedPath!, version }, json);
+      }
+    }
+    return readColdTransiently(() => compressedJson(req, body));
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   } finally {
@@ -155,6 +176,10 @@ export async function PATCH(
       // whatever alias the client addressed the session with.
       setSessionArchived(readSessionHeader(filePath)?.id ?? id, archived);
     }
+    sessionResponseCache.invalidate({
+      sessionId: id,
+      filePath: filePath ?? liveRpc?.sessionFile ?? liveRpc?.inner.sessionManager.getSessionFile(),
+    });
     invalidateSessionListCache();
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -244,6 +269,7 @@ export async function DELETE(
       await getRpcSession(id)?.shutdown("session-deleted");
       await unlink(filePath);
       invalidateSessionPathCache(id);
+      sessionResponseCache.invalidate({ sessionId: id, filePath });
       invalidateSessionListCache();
     } finally {
       // 예약을 잡은 뒤의 모든 단계가 이 안에 있다. 헤더 읽기처럼 삭제 이전

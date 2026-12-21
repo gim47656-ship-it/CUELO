@@ -1,9 +1,10 @@
 import { createSseStream } from "@/lib/rpc/sse";
 import { buildSessionContext, omitOpaqueReplayData, resolveSessionPath } from "@/lib/session-reader";
 import type { AgentMessage } from "@/lib/types";
-import { createMessageUpdateCoalescer, getRpcSession, startRpcSession, toToolProgressEvent, type AgentEvent } from "@/lib/rpc-manager";
+import { createMessageUpdateCoalescer, getRpcSession, startRpcSession, toToolProgressEvent, watchRpcSessionStart, type AgentEvent, type AgentSessionWrapper } from "@/lib/rpc-manager";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { UpdateTurnAdmissionError } from "@/lib/update-maintenance";
+import { getUpdateTurnAdmissionBlock, UpdateTurnAdmissionError } from "@/lib/update-maintenance";
+import { readSavedLeafId, readSavedSnapshot } from "./cold-snapshot";
 import { subscribeUpdateMaintenance } from "@/lib/maintenance-heartbeat";
 import { toWireEvent } from "@oh-my-pi/pi-coding-agent/session/loop-end-wire";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session-events";
@@ -34,6 +35,16 @@ function toClientEvent(event: AgentEvent): AgentEvent | null {
   return event;
 }
 
+function liveSession(id: string): AgentSessionWrapper | undefined {
+  const session = getRpcSession(id);
+  return session?.isAlive() ? session : undefined;
+}
+
+// Native EventSource retries a valid stream that closes, not a 500.
+const maintenanceRetry = () => new Response("retry: 1000\n\n", {
+  headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+});
+
 
 // GET /api/agent/[id]/events - SSE stream of agent events
 export async function GET(
@@ -45,36 +56,41 @@ export async function GET(
     return new Response("Untrusted API request", { status: 403 });
   }
 
-
-  // Fast path: already-running session
-  let session = getRpcSession(id);
-  if (!session || !session.isAlive()) {
-    const filePath = await resolveSessionPath(id);
-    if (!filePath) {
-      return new Response("Session not found", { status: 404 });
-    }
-    try {
-      ({ session } = await startRpcSession(id, filePath, undefined));
-    } catch (error) {
-      if (error instanceof UpdateTurnAdmissionError) {
-        // Native EventSource retries a valid stream that closes, not a 500.
-        return new Response("retry: 1000\n\n", {
-          headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
-        });
-      }
-      return new Response("Failed to start agent", { status: 500 });
-    }
-  }
-
   const searchParams = new URL(req.url).searchParams;
   const includeTiming = searchParams.get("timing") === "1";
   const entriesOnly = searchParams.get("entries") === "1" || searchParams.get("entriesOnly") === "1";
   const chatView = searchParams.get("view") === "chat";
+
+  // Fast path: already-running session
+  let session = liveSession(id);
+  let savedFile: string | null = null;
+  if (!session) {
+    savedFile = await resolveSessionPath(id);
+    if (!savedFile) {
+      return new Response("Session not found", { status: 404 });
+    }
+    if (entriesOnly) {
+      // Watching a saved session never boots it; a later real start attaches this stream below.
+      if (getUpdateTurnAdmissionBlock(id)) return maintenanceRetry();
+    } else {
+      try {
+        ({ session } = await startRpcSession(id, savedFile, undefined));
+      } catch (error) {
+        if (error instanceof UpdateTurnAdmissionError) return maintenanceRetry();
+        return new Response("Failed to start agent", { status: 500 });
+      }
+    }
+  }
+
   // A client that left during the session start above never fires `abort` on a listener added
   // now, so its subscription would keep the session alive and buffer events nobody reads.
   if (req.signal?.aborted) return new Response(null, { status: 204 });
   const stream = createSseStream(req.signal, {
     start(sse) {
+      const knownEntry = searchParams.get("knownEntry");
+      // Encoded id of the newest snapshot this client holds. Native EventSource retries reuse the
+      // original URL even after newer snapshots, so Last-Event-ID wins over knownEntry.
+      let cursor = req.headers.get("last-event-id") || (knownEntry !== null ? encodeURIComponent(knownEntry) : null);
       const encode = (data: AgentEvent) => {
         // The chat consumes results at message_end, not at the two earlier
         // notifications. Project only emitted frames, never the SDK originals.
@@ -90,10 +106,26 @@ export async function GET(
           }
         }
         if (includeTiming) data = { ...data, serverEmittedAt: Date.now() };
-        // Native EventSource retries reuse the original URL even after newer snapshots.
-        const cursor = entriesOnly && data.type === "session_snapshot" && typeof data.entryId === "string"
-          ? `id: ${encodeURIComponent(data.entryId)}\n` : "";
-        sse.send(data, cursor);
+        let snapshotCursor: string | undefined;
+        let prefix = "";
+        if (entriesOnly && data.type === "session_snapshot" && typeof data.entryId === "string") {
+          snapshotCursor = encodeURIComponent(data.entryId);
+          prefix = `id: ${snapshotCursor}\n`;
+        }
+        // Only a delivered snapshot moves the cursor, so a dropped frame is sent again on the next sync.
+        if (sse.send(data, prefix) && snapshotCursor !== undefined) cursor = snapshotCursor;
+      };
+      const sendSnapshot = (entryId: string | null, context: () => unknown) => {
+        if (entryId && encodeURIComponent(entryId) !== cursor) encode({ type: "session_snapshot", sessionId: id, entryId, context: context() });
+      };
+      const syncLive = (live: AgentSessionWrapper) => {
+        const manager = live.inner.sessionManager;
+        const entryId = manager.getLeafId();
+        sendSnapshot(entryId, () => buildSessionContext(manager.getEntries() as never, entryId, {
+          deferThinking: true,
+          deferToolResultImages: true,
+          cwd: live.cwd,
+        }));
       };
 
       const coalescer = createMessageUpdateCoalescer(encode, sse.end);
@@ -130,70 +162,93 @@ export async function GET(
         }
         coalescer.push(clientEvent);
       };
-      sse.onClose(session.onEvent(forward, { keepAlive: entriesOnly }));
-      if (sse.closed) return;
-      replaying = false;
-
-      // Take the pending-ID snapshot after subscribing, then replay the latest
-      // dialog. Both operations are synchronous.
-      const inner = session.inner;
-      const chat = chatView && !entriesOnly;
-      const pending = chat ? inner.agent.state?.pendingToolCalls : undefined;
-      encode({
-        type: "connected",
-        sessionId: id,
-        ...(chat ? { pendingToolCalls: [...(pending ?? [])], streaming: inner.isStreaming } : {}),
-        ...(entriesOnly && inner.isStreaming ? { streaming: true } : {}),
-        ...(!entriesOnly ? { pendingExtensionUiIds: session.getPendingExtensionUiIds() } : {}),
-      });
-      if (chat && inner.isStreaming) {
-        const message = inner.agent.state?.streamMessage;
-        if (message?.role === "assistant") encode({ type: "message_update", message });
-        if (pending?.size) {
-          // The SDK also retains updates for returned background calls. Only
-          // replay calls still in flight, including quiet tools with no update.
-          const updates = new Map(inner.activeToolExecutionUpdates?.().map(update => [update.toolCallId, update]));
-          const names = new Map<string, string>();
-          const messages = inner.messages;
-          for (let i = messages.length - 1; i >= 0 && names.size < pending.size; i--) {
-            const item = messages[i];
-            if (item.role !== "assistant") continue;
-            for (const block of item.content) {
-              if (block.type === "toolCall" && pending.has(block.id) && !names.has(block.id)) names.set(block.id, block.name);
-            }
-          }
-          for (const toolCallId of pending) {
-            const update = updates.get(toolCallId);
-            const toolName = update?.toolName ?? names.get(toolCallId);
-            if (toolName) encode({ type: "tool_execution_start", toolCallId, toolName });
-            if (update) {
-              const progress = toToolProgressEvent(update);
-              if (progress) encode(progress);
-            }
-          }
+      let attached: AgentSessionWrapper | undefined;
+      let detach: (() => void) | undefined;
+      sse.onClose(() => detach?.());
+      const attach = (live: AgentSessionWrapper): boolean => {
+        detach?.();
+        detach = undefined;
+        attached = live;
+        const dispose = live.onEvent(forward, { keepAlive: entriesOnly });
+        if (sse.closed) {
+          dispose();
+          return false;
         }
-      }
-      for (const question of replayedRequests) forward({ ...question, replayed: true });
-      if (replayedDialog) forward({ ...replayedDialog, replayed: true });
+        detach = dispose;
+        return true;
+      };
       if (entriesOnly) {
-        const manager = session.inner.sessionManager;
-        const entryId = manager.getLeafId();
-        const lastEventId = req.headers.get("last-event-id");
-        const unchanged = lastEventId
-          ? entryId !== null && encodeURIComponent(entryId) === lastEventId
-          : entryId === searchParams.get("knownEntry");
-        if (entryId && !unchanged) {
-          encode({
-            type: "session_snapshot",
-            sessionId: id,
-            entryId,
-            context: buildSessionContext(manager.getEntries() as never, entryId, {
-              deferThinking: true,
-              deferToolResultImages: true,
-              cwd: session.cwd,
-            }),
-          });
+        // Every later start of this id (a prompt, background run, external command or restart)
+        // registers here before it can emit, so its agent_start and snapshots reach this stream.
+        sse.onClose(watchRpcSessionStart(id, (next) => {
+          if (next === attached || sse.closed || !attach(next)) return;
+          if (next.inner.isStreaming) encode({ type: "agent_start" });
+          syncLive(next);
+        }));
+      }
+      // The session may have started while this request resolved its file.
+      const current = session ?? liveSession(id);
+      if (current && !attach(current)) return;
+      replaying = false;
+      if (!current) {
+        encode({ type: "connected", sessionId: id });
+        const file = savedFile;
+        // Sync the saved transcript from its last line, reading the whole file only when the
+        // client's cursor is behind it.
+        if (file) void (async () => {
+          const leaf = await readSavedLeafId(file);
+          if (leaf === null || (leaf !== undefined && encodeURIComponent(leaf) === cursor) || sse.closed || attached) return;
+          const saved = await readSavedSnapshot(file);
+          // A start during the read has already synced from its live wrapper.
+          if (saved && !sse.closed && !attached) sendSnapshot(saved.entryId, () => saved.context);
+        })().catch((error) => {
+          console.error("[pi-web] saved session snapshot failed", error);
+          // EventSource reconnects with the same cursor and retries the sync.
+          if (!attached) sse.end();
+        });
+      } else {
+        // Take the pending-ID snapshot after subscribing, then replay the latest
+        // dialog. Both operations are synchronous.
+        const inner = current.inner;
+        const chat = chatView && !entriesOnly;
+        const pending = chat ? inner.agent.state?.pendingToolCalls : undefined;
+        encode({
+          type: "connected",
+          sessionId: id,
+          ...(chat ? { pendingToolCalls: [...(pending ?? [])], streaming: inner.isStreaming } : {}),
+          ...(entriesOnly && inner.isStreaming ? { streaming: true } : {}),
+          ...(!entriesOnly ? { pendingExtensionUiIds: current.getPendingExtensionUiIds() } : {}),
+        });
+        if (chat && inner.isStreaming) {
+          const message = inner.agent.state?.streamMessage;
+          if (message?.role === "assistant") encode({ type: "message_update", message });
+          if (pending?.size) {
+            // The SDK also retains updates for returned background calls. Only
+            // replay calls still in flight, including quiet tools with no update.
+            const updates = new Map(inner.activeToolExecutionUpdates?.().map(update => [update.toolCallId, update]));
+            const names = new Map<string, string>();
+            const messages = inner.messages;
+            for (let i = messages.length - 1; i >= 0 && names.size < pending.size; i--) {
+              const item = messages[i];
+              if (item.role !== "assistant") continue;
+              for (const block of item.content) {
+                if (block.type === "toolCall" && pending.has(block.id) && !names.has(block.id)) names.set(block.id, block.name);
+              }
+            }
+            for (const toolCallId of pending) {
+              const update = updates.get(toolCallId);
+              const toolName = update?.toolName ?? names.get(toolCallId);
+              if (toolName) encode({ type: "tool_execution_start", toolCallId, toolName });
+              if (update) {
+                const progress = toToolProgressEvent(update);
+                if (progress) encode(progress);
+              }
+            }
+          }
         }
+        for (const question of replayedRequests) forward({ ...question, replayed: true });
+        if (replayedDialog) forward({ ...replayedDialog, replayed: true });
+        if (entriesOnly) syncLive(current);
       }
 
       // Heartbeat every 30s to prevent server/proxy timeout (Next.js default ~120-150s)

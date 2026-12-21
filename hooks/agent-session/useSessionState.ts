@@ -8,6 +8,7 @@ import { buildDeliveryRows, deliveryReducer } from "@/lib/answer-status/delivery
 import type { LocalCommandOutput } from "@/lib/transcript-plan";
 import type { SessionData, AgentEvent, AgentStateResponse, QueuedMessages, FastModeState, ExtensionUiDialogRequest, ExtensionUiCustomRequest, ExtensionResponseState, AgentPhase, CompactResultInfo, AgentCompletionOutcome, UseAgentSessionOptions, ThinkingLevelOption, EventStreamConnectionAttempt, SelectedModel, ModelEntry, InboxForm } from "./types";
 import { streamReducer, sameTodoPhases, noticeReducer, releaseToolProgress } from "./helpers";
+import { forgetSession } from "./session-preload";
 
 export function useSessionState(opts: UseAgentSessionOptions) {
   const {
@@ -282,6 +283,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const updateMessages = useCallback((
     update: AgentMessage[] | ((current: AgentMessage[]) => AgentMessage[]),
   ) => {
+    if (sessionIdRef.current) forgetSession(sessionIdRef.current);
     const next = typeof update === "function" ? update(messagesRef.current) : update;
     messagesRef.current = next;
     setMessages(next);
