@@ -1070,7 +1070,9 @@ function toolDescription(host: EgoHost): string {
       + "Use task.newPage()/pages()/tabs() for managed Pages; list with await task.pages() before looking up a saved label. page and task.page('p1') use the selected tab. Space persists, variables do not. "
       + "profile:user only; logged-out checks unverified. Never clear cookies/cache/storage. Login/permission/CAPTCHA: record task.spaceId, await task.handOff(), end script, tell user; takeOver() only after continue. Do not finish when handing off. Run one call at a time; last call finish:true.";
   }
-  return "Isolated ego lite TaskSpaces. Read API with `ego-browser skill` before first use. script: Node ESM/top-level await; task/page(p1) bound; use page.evaluate for page JS. Space persists per session/profile, variables do not. Use profile:verify for CUELO UI checks; missing verify profile is a failure, never fall back to user. No shared user tabs. Never clear cookies/cache/storage. Login/permission/CAPTCHA: task.handOff() and tell user; resume only after continue. Last call finish:true. Relay browser.open only for an already-open user-named tab.";
+  return "Isolated ego lite TaskSpaces. Read API with `ego-browser skill` before first use; recipes: skill://ego-browser-verify-recipes. script: Node ESM/top-level await; task/page(p1) bound; use page.evaluate for page JS and page.cdp for raw CDP. Space persists per session/profile, variables do not. "
+    + `profile:verify needs the ego profile 「${VERIFY_PROFILE_NAME}」 and fails without it (never silently becomes user); where ego has none, run CUELO UI checks with profile:user and leave logged-out checks unverified. `
+    + "No shared user tabs. Never clear cookies/cache/storage. Login/permission/CAPTCHA: task.handOff() and tell user; resume only after continue. Last call finish:true. Relay browser.open only for an already-open user-named tab.";
 }
 
 /** 세션마다 한 번 불리는 팩토리. 상태는 클로저에 두고, ego 실행기와 host는 주입할 수 있다. */

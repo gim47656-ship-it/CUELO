@@ -132,7 +132,7 @@ export function allowingFailure(failures: readonly FindFailure[], question: Imag
 }
 
 export const SYSTEM_BLOCK = `# Screen work fast path
-Lock viewer/profile/tab. Never switch on failure. Use --help for commands. Web: ego_browser DOM script; for shared tabs listSharedUserTabs() then intent.targetId + actions + postcondition. Never use local web for a remote browser.
+Lock viewer/profile/tab. Never switch on failure. Use --help for commands. Web: ego_browser DOM script; shared user tabs exist only in the self-built Linux ego app: listSharedUserTabs() then intent.targetId + actions + postcondition. Never use local web for a remote browser.
 1. Linux: computer.windows(), AX tree, then JS eval cell containing only // cuelo-ax {"xid":123,"pid":456,"action":"press","target":"Save","verify":"Saved"} (or action verify). After an AX miss try OCR, after OCR miss inspect via same JSON action inspect (local only).
 2. WinBoat Windows app: skill winboat-desktop for direct edit controls or vm-desktop.sh steps (UIA).
 3. Pixel-only window: one lab_screen_find steps batch. Use local findTemplate/clickTemplate/verifyTemplate for icons, waitChange for transitions. Never send remote pixels. For remote menus or keyboard capture, import screen_find from the plugin directory in Python eval; await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=viewer_label). Use Target((x,y,w,h), exact_text_or_local_BGR_patch), BoundStep(target, 'right'|'left'|'type'|'verify', guard, text). Guard the selected field and verify its value next. End with verification. Stop on ambiguity or intervention.

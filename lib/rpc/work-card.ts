@@ -210,7 +210,10 @@ export function workContext(manager: SessionManager) {
       }
       if ((interrupted || cached.needsContinuation) && (input?.role !== "user" || !continuing(requestText(input.content)))) return;
       const messages = [...event.messages];
-      messages.splice(user < 0 ? 0 : user, 0, { role: "custom", customType: HANDOVER, content: cached.content, display: false, attribution: "agent", timestamp: Date.parse(marker.timestamp) });
+      // A provider-native compaction block must lead the request (Anthropic 400 compaction_block_misplaced),
+      // so a run resumed without a user turn gets the card right after the leading summary.
+      const lead = messages.findIndex(m => m.role !== "compactionSummary");
+      messages.splice(user >= 0 ? user : lead < 0 ? messages.length : lead, 0, { role: "custom", customType: HANDOVER, content: cached.content, display: false, attribution: "agent", timestamp: Date.parse(marker.timestamp) });
       return { messages };
     });
   };
