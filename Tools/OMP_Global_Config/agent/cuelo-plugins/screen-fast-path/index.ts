@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { allowingFailure, asksCoordinates, blockReason, displayProblem, imageQuestion, SYSTEM_BLOCK, type FindFailure } from "./policy";
 import { ensureReady, realSetupDeps, type Ready } from "./setup";
 import { ScreenWorker } from "./worker";
+import { Automation, screenRequest } from "./automation";
 
 const MAX_LINES = 150;
 export const EVENTS_FILE = "cuelo-screen-fast-path-events.jsonl";
 const GUIDE_TYPE = "screen-fast-path-guide";
-const SCREEN_REQUEST = /\b(?:AnyDesk|WinBoat|RDP|VNC|remote desktop|screen(?:shot)?|lab_screen_find|AT-SPI|click (?:the|on)|press the .*? button)\b|화면|스크린샷|원격\s*데스크톱|윈도우\s*창|클릭해|눌러\s*줘/i;
 const COMPUTER_CALL = /\bcomputer\s*(?:\.|\[)/;
 const IMAGE_READ = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|avif)(?:$|\?)/i;
 
@@ -73,12 +73,17 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     }).strict();
     const parameters = z.object({
       window: z.string().min(1).optional(), png: z.string().min(1).optional(),
+      xid: z.number().int().positive().optional(), pid: z.number().int().positive().optional(),
+      summary: z.boolean().optional(),
       ...action, steps: z.array(step).min(1).max(16).optional(),
     }).strict();
     let closed = false;
     pi.on("session_shutdown", () => { closed = true; worker.close(); });
     pi.on("session_start", () => { closed = false; });
     const failures = new Map<string, FindFailure[]>();
+    let automation = new Automation("", log);
+    let prompted = false;
+    let previous = automation.summary();
     let preparing: Promise<Ready> | undefined;
     const sessionOf = (ctx: ExtensionContext | undefined) => ctx?.sessionManager?.getSessionId?.() ?? "";
     const recordFailure = (ctx: ExtensionContext | undefined, failure: FindFailure) => {
@@ -87,11 +92,20 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     };
 
     pi.on("before_agent_start", ({ reason, prompt }, ctx) => {
-      if (reason !== "prompt" || !SCREEN_REQUEST.test(prompt) || hasGuide(ctx.sessionManager)) return;
+      if (reason !== "prompt") return;
+      prompted = true;
+      if (automation.active) previous = automation.summary();
+      automation = new Automation(prompt, log);
+      failures.clear();
+      if (!screenRequest(prompt) || hasGuide(ctx.sessionManager)) return;
       return { message: { customType: GUIDE_TYPE, content: SYSTEM_BLOCK, display: false, attribution: "agent" } };
     });
 
-    pi.on("tool_result", ({ toolName, input }, ctx) => {
+    pi.on("tool_result", (event, ctx) => {
+      const { toolName, input } = event;
+      const outcome = automation.result(event.toolCallId, event.isError,
+        () => event.content?.map(c => c.type === "text" ? c.text : "").join("\n") ?? "", event.details);
+      if (outcome) return outcome;
       const screenWork = toolName === "lab_screen_find"
         || (toolName === "read" && typeof input.path === "string" && IMAGE_READ.test(input.path.trim()))
         || (toolName === "eval" && typeof input.code === "string" && COMPUTER_CALL.test(input.code));
@@ -100,16 +114,20 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     });
 
     pi.on("tool_call", (event, ctx) => {
-      if (event.toolName !== "read") return;
+      if (event.toolName !== "read") return automation.call({ ...event, input: { ...event.input } });
       const input: unknown = event.input;
+      if (automation.remote && typeof event.input.path === "string" && IMAGE_READ.test(event.input.path.trim())) {
+        log({ event: "blocked" });
+        return { block: true, reason: "Remote pixels stay local. Use lab_screen_find with the same window, xid and pid." };
+      }
       const question = imageQuestion(input && typeof input === "object" && "path" in input ? input.path : undefined);
       if (!question || !asksCoordinates(question.question)) return;
-      const allowed = allowingFailure(failures.get(sessionOf(ctx)) ?? [], question);
+      const allowed = !automation.remote && !automation.frozen && allowingFailure(failures.get(sessionOf(ctx)) ?? [], question);
       if (allowed) {
-        log({ event: "allowed", target: question.target, question: question.question.slice(0, 200), after: allowed });
-        return { additionalContext: `screen-fast-path: lab_screen_find가 이 대상에서 실패해(${JSON.stringify(allowed)}) 좌표 질문을 허용했다.` };
+        log({ event: "allowed" });
+        return { additionalContext: "screen-fast-path: 같은 대상의 탐색 실패 후 좌표 질문을 허용했다." };
       }
-      log({ event: "blocked", target: question.target, question: question.question.slice(0, 200) });
+      log({ event: "blocked" });
       return { block: true, reason: blockReason(question) };
     });
 
@@ -118,13 +136,15 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       label: "Screen find (local OCR / icons)",
       loadMode: "discoverable",
       description:
-        "Linux X11 local OCR (KO/EN) and icons. window: largest visible title regex (default screen); png: read only. find/click: substring ignoring case/spaces. findTemplate/clickTemplate: local image path (threshold .5-.99, default .90). Returns x y score text. roi {x,y,width,height}: window pixels, full fallback; clicks always full, activate window, require nth (1-based) for duplicates. Batch approved steps: one action each, also waitMs, waitChange:true (roi or full, 5s), verify, verifyTemplate; timeoutMs for change/verification. Add type (1-64 lowercase ASCII letters/digits/spaces) to verify with window + step roi: exact guard, focused field, no submit; verify next. Never type secrets. Mouse intervention stops batch.",
+        "Linux X11 local OCR and templates. Live actions: supply window title regex + numeric xid and pid from computer.windows(); steps end in verify or verifyTemplate. roi window pixels; nth 1-based. type requires verify + step roi and next verification. No secrets. png read-only. summary:true returns automation counts.",
       parameters,
-      async execute(_callId, rawParams, signal, _onUpdate, ctx) {
+      async execute(callId, rawParams, signal, _onUpdate, ctx) {
         const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
         const parsed = parameters.safeParse(rawParams);
         if (!parsed.success) return reply(`lab_screen_find: ${parsed.error.message}`);
         const params = parsed.data;
+        if (params.summary) return reply(JSON.stringify(automation.active ? automation.summary() : previous));
+        if (params.png && (params.xid || params.pid)) return reply("png cannot bind a live window");
         const template = params.findTemplate ?? params.clickTemplate;
         if (params.steps && (params.find || params.click || params.nth || params.png || template || params.threshold)) {
           return reply("lab_screen_find: steps accepts only window and roi at the top level");
@@ -159,9 +179,14 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
         if (params.png && (params.click || params.clickTemplate)) return reply("lab_screen_find: png 좌표는 이미지 픽셀이라 click과 함께 쓸 수 없다. 화면에서 누르려면 window를 준다.");
         if (params.png && params.roi) return reply("lab_screen_find: roi requires live capture");
         if (signal?.aborted || closed) return reply("lab_screen_find: cancelled");
+        const job = automation;
+        const routed = !params.png && (prompted || job.env || params.xid !== undefined || params.pid !== undefined);
+        const denial = routed ? job.screen(callId, params) : undefined;
+        if (denial) return reply(denial.reason);
         if (!params.png) {
           const problem = displayProblem(env);
           if (problem) {
+            if (routed) job.setupMiss(callId);
             recordFailure(ctx, { ...target, environment: true });
             return reply(`lab_screen_find: ${problem}`);
           }
@@ -173,13 +198,24 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
           ready = await preparing;
         } catch (error) {
           preparing = undefined;
-          recordFailure(ctx, { ...target, environment: true });
-          log({ event: "setup-failed", error: error instanceof Error ? error.message : String(error) });
+          if (routed) job.setupMiss(callId);
+          if (job === automation) recordFailure(ctx, { ...target, environment: true });
+          log({ event: "setup-failed" });
           return reply(`lab_screen_find: OCR 실행 환경 준비에 실패했다. ${error instanceof Error ? error.message : String(error)}`);
         }
-        if (signal?.aborted || closed) return reply("lab_screen_find: cancelled");
+        if (signal?.aborted || closed || job !== automation) {
+          if (routed) job.screenResult(callId, params, { code: 5, stderr: "cancelled" });
+          return reply("lab_screen_find: cancelled");
+        }
         const started = performance.now();
-        const run = await runFind(ready, params, signal);
+        let run;
+        try {
+          run = await runFind(ready, params, signal);
+        } catch (error) {
+          if (routed) job.screenResult(callId, params, { code: -1, stderr: String(error) });
+          throw error;
+        }
+        if (routed) job.screenResult(callId, params, run);
         const seconds = ((performance.now() - started) / 1000).toFixed(3);
         const prepared = ready.steps.length ? `\n(처음 사용 준비: ${ready.steps.join(", ")})` : "";
         ready.steps = [];
@@ -200,13 +236,14 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
           if (failed) target.find = failed.click ?? failed.find ?? failed.verify;
           const icon = failed?.clickTemplate ?? failed?.findTemplate ?? failed?.verifyTemplate ?? template;
           if (icon) target.template = icon;
-          recordFailure(ctx, target);
+          if (!job.frozen && !job.remote && job === automation) recordFailure(ctx, target);
           const why = run.code === 3 ? "결과 없음" : "실패";
           const narrowed = Boolean(target.window || target.find || target.png);
           return reply([
             `lab_screen_find: ${why} (${seconds}s). ${run.stderr.trim().slice(-400)}`,
             ...shown,
-            localOnly ? "원격 화면은 전송하지 않는다. 로컬 이미지와 검색 영역을 확인한다." : narrowed
+            job.frozen ? "입력을 반복하지 않는다. 결과가 불확실하면 같은 대상만 다시 확인한다." :
+            job.remote || localOnly ? "원격 화면은 전송하지 않는다. 로컬 이미지와 검색 영역을 확인한다." : narrowed
               ? "이 대상의 좌표는 이제 `read <이미지>?q=` 질문으로도 물을 수 있다."
               : "대상을 좁히지 않은 실패라 좌표 질문은 열리지 않는다. window나 find로 대상을 정해 다시 찾는다.",
           ].join("\n") + more + prepared);

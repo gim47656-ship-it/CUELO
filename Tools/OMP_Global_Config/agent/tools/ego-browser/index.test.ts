@@ -197,7 +197,7 @@ describe("runEgoBrowser results", () => {
 // 세션 도구 수준: 실제 팩토리에 가짜 ego 실행기를 주입해 execute와 shutdown 정리를 끝까지 돌린다.
 describe("session tool lifecycle", () => {
   const chain: any = new Proxy(() => chain, { get: () => chain, apply: () => chain });
-  const pi = { zod: { object: () => chain, string: () => chain, enum: () => chain, boolean: () => chain, number: () => chain } } as any;
+  const pi = { zod: { object: () => chain, string: () => chain, enum: () => chain, boolean: () => chain, number: () => chain, array: () => chain } } as any;
   const ctx = (id: string) => ({ sessionManager: { getSessionId: () => id } }) as any;
   const shutdown = { reason: "shutdown", previousSessionFile: undefined } as const;
 
@@ -570,8 +570,8 @@ describe("native Linux host", () => {
     // Exercise the schema the factory publishes without needing a full agent session.
     const pi = {
       zod: {
-        object: () => chain, string: () => chain, boolean: () => chain, number: () => chain,
-        enum: (values: string[]) => { profiles.push(values); return chain; },
+        object: () => chain, string: () => chain, boolean: () => chain, number: () => chain, array: () => chain,
+        enum: (values: string[]) => { if (values.includes("user")) profiles.push(values); return chain; },
       },
     } as unknown as Parameters<CustomToolFactory>[0];
     const exec = fakeExec(ok("")).exec;
@@ -613,7 +613,7 @@ describe("native Linux host", () => {
     const calls: string[] = [];
     const exec: Exec = async (_args, input) => { calls.push(input); return ok(""); };
     const chain: any = new Proxy(() => chain, { get: () => chain, apply: () => chain });
-    const tool = createFactory(exec, "linux")({ zod: { object: () => chain, string: () => chain, enum: () => chain, boolean: () => chain, number: () => chain } } as any) as any;
+    const tool = createFactory(exec, "linux")({ zod: { object: () => chain, string: () => chain, enum: () => chain, boolean: () => chain, number: () => chain, array: () => chain } } as any) as any;
     const ctx = { sessionManager: { getSessionId: () => UUID_A } } as any;
     await tool.execute("1", { script: "1" }, undefined, ctx);
     const refused = await tool.execute("2", { script: "2", profile: "verify" }, undefined, ctx);
@@ -936,7 +936,7 @@ console.log("ok");`);
       const launched: string[] = [];
       const linux = createLinuxExec({ launchApp: async (path) => { launched.push(path); startApp(); }, appStartTimeoutMs: 5_000 });
       const chain: any = new Proxy(() => chain, { get: () => chain, apply: () => chain });
-      const tool = createFactory(linux, "linux")({ zod: { object: () => chain, string: () => chain, enum: () => chain, boolean: () => chain, number: () => chain } } as any) as any;
+      const tool = createFactory(linux, "linux")({ zod: { object: () => chain, string: () => chain, enum: () => chain, boolean: () => chain, number: () => chain, array: () => chain } } as any) as any;
       const ctx = { sessionManager: { getSessionId: () => UUID_A } } as any;
       const shutdown = { reason: "shutdown", previousSessionFile: undefined } as const;
 
@@ -1291,5 +1291,311 @@ describe("running app host and shared tab prelude", () => {
     const shared = await task.useSharedUserTab("T1");
     await expect(shared.screenshot({ path: "/tmp/a.png" })).rejects.toBe(closed);
     expect(count).toBe(1);
+  });
+});
+
+// intent: 실제 생성 스크립트를 Linux 머리말과 함께 돌린다. 가짜 탭은 ego 앱 SharedUserPage의 오류 문구·코드를 그대로 흉내 낸다.
+describe("ego_browser intent", () => {
+  const notFound = (selector: string) => new Error(`Expected one element for ${selector}; matched 0.`);
+  class FakeTab {
+    typed: string[] = [];
+    constructor(
+      readonly targetId: string,
+      readonly log: string[],
+      readonly nodes: Map<string, string>,
+      public href = "https://example.test/form",
+      readonly on: Record<string, (tab: FakeTab) => void> = {},
+      readonly fail: Record<string, Error> = {},
+    ) {}
+    async info() { return { url: this.href, title: "t" }; }
+    async url() { return this.href; }
+    async waitForSelector(selector: string, { timeout }: { timeout: number }) {
+      const end = Date.now() + timeout;
+      while (!this.nodes.has(selector)) {
+        if (Date.now() >= end) throw Object.assign(new Error("Timed out waiting on the shared user tab."), { code: "EGO_SHARED_TAB_TIMEOUT" });
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+    }
+    async text(selector: string) { if (!this.nodes.has(selector)) throw notFound(selector); return this.nodes.get(selector); }
+    private input(kind: string, selector?: string) {
+      if (this.fail[kind]) throw this.fail[kind];
+      this.log.push(`${this.targetId}:${kind}${selector ? `:${selector}` : ""}`);
+      this.on[`${kind}${selector ? `:${selector}` : ""}`]?.(this);
+    }
+    async click(selector: string) { if (!this.nodes.has(selector)) throw notFound(selector); this.input("click", selector); }
+    async fill(selector: string, text: string) { if (!this.nodes.has(selector)) throw notFound(selector); this.typed.push(text); this.input("fill", selector); }
+    async focus(selector: string) { if (!this.nodes.has(selector)) throw notFound(selector); }
+    async type(text: string) { this.typed.push(text); this.input("type"); }
+    async press(key: string) { this.input(`press ${key}`); }
+    keyboard = { insertText: async (text: string) => { this.typed.push(text); this.input("insertText"); }, press: async (key: string) => this.input(`press ${key}`) };
+    async release() { this.log.push(`${this.targetId}:release`); }
+  }
+
+  function host(shared: string[], tabs: FakeTab[], managed?: FakeTab, attachError?: Error) {
+    const log: string[] = [];
+    const calls: string[] = [];
+    const exec: Exec = async (_args, input) => {
+      calls.push(input);
+      const out: string[] = [];
+      const taskSpaces = { useOrCreate: async (name: string) => ({ id: 3, name }), list: async () => [{ id: 3, name: "", createdBy: "agent", ownership: "agent" }] };
+      const taskSpace = async () => ({
+        useSharedUserTab: async (id: string) => { log.push(`attach:${id}`); if (attachError) throw attachError; return tabs.find((tab) => tab.targetId === id); },
+        pages: async () => [],
+        finish: async ({ keep }: { keep: string[] }) => ({ finished: true, kept: keep }),
+      });
+      const list = async () => ({ tabs: shared.map((targetId) => ({ targetId, title: "t", url: "u" })) });
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      const print = { log: (...parts: unknown[]) => out.push(parts.join(" ")), error: (...parts: unknown[]) => out.push(parts.join(" ")) };
+      try {
+        await new AsyncFunction("taskSpaces", "taskSpace", "ego", "page", "console", "listSharedUserTabs", input)(taskSpaces, taskSpace, { taskPages() {} }, managed, print, list);
+        return { code: 0, stdout: "", stderr: out.join("\n"), killed: false };
+      } catch (error) {
+        return { code: 1, stdout: "", stderr: [...out, (error as Error).stack].join("\n"), killed: false };
+      }
+    };
+    return { exec, log, calls };
+  }
+  const deps = (exec: Exec) => ({ exec, sessionId: UUID_A, host: "linux" as const });
+  const KOREAN = "안녕하세요 원격 입력";
+
+  test("drives only the requested shared tab and verifies by a DOM condition that was false before input", async () => {
+    const log: string[] = [];
+    const other = new FakeTab("A", log, new Map([["#save", ""], ["#name", ""]]));
+    const wanted = new FakeTab("B", log, new Map([["#save", ""], ["#name", ""]]), undefined, { "click:#save": (tab) => tab.nodes.set("#status", "저장됨") });
+    const { exec, log: sdk } = host(["A", "B"], [other, wanted]);
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "fill", selector: "#name", text: KOREAN }, { kind: "click", selector: "#save" }], postcondition: { kind: "text", selector: "#status", includes: "저장됨" } } }, deps(exec));
+    expect(run.automation).toEqual({ status: "verified", reason: expect.any(String), mode: "shared", targetId: "B" });
+    expect(sdk).toEqual(["attach:B"]);
+    expect(log).toEqual(["B:fill:#name", "B:click:#save", "B:release"]);
+    expect(wanted.typed).toEqual([KOREAN]);
+    expect(other.typed).toEqual([]);
+    expect(JSON.stringify(run.automation)).not.toContain(KOREAN);
+    expect(run.text).not.toContain(KOREAN);
+  });
+
+  test("a target that is not shared stops without attaching, navigating or typing anywhere", async () => {
+    const log: string[] = [];
+    const tabs = [new FakeTab("A", log, new Map([["#save", ""]]))];
+    const managed = new FakeTab("managed", log, new Map([["#save", ""]]));
+    const { exec, log: sdk } = host(["A"], tabs, managed);
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(exec));
+    expect(run.automation).toMatchObject({ status: "stopped", mode: "shared", targetId: "B" });
+    expect(run.automation!.reason).toContain("not shared");
+    expect(sdk).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  test("unsharing or user control during the run stops; the same tab is never swapped", async () => {
+    for (const fail of [
+      Object.assign(new Error("The user tab is not shared or its previous share ended."), { code: "EGO_TAB_NOT_SHARED" }),
+      new Error("taskPages.list: The user has taken control of this task space, so browser commands are paused.\nThis is a hard stop"),
+      new Error("A permission prompt for camera has appeared"),
+    ]) {
+      const log: string[] = [];
+      const tab = new FakeTab("B", log, new Map([["#save", ""]]), undefined, {}, { click: fail });
+      const { exec, log: sdk } = host(["A", "B"], [new FakeTab("A", log, new Map([["#save", ""]])), tab]);
+      const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(exec));
+      expect(run.automation?.status).toBe("stopped");
+      expect(sdk).toEqual(["attach:B"]);
+      expect(log).toEqual(["B:release"]);
+    }
+  });
+
+  test("a lookup failure before any input is a miss and sends nothing", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#other", ""]]));
+    const { exec } = host(["B"], [tab]);
+    const missing = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" }, waitMs: 20 } }, deps(exec));
+    expect(missing.automation).toMatchObject({ status: "miss", step: 0, code: "EGO_SHARED_TAB_TIMEOUT" });
+    const ambiguous = new FakeTab("B", log, new Map([["#save", ""]]), undefined, {}, { click: new Error("Expected one element for #save; matched 2.") });
+    const second = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(host(["B"], [ambiguous]).exec));
+    expect(second.automation).toMatchObject({ status: "miss", step: 0 });
+    expect(log).toEqual(["B:release", "B:release"]);
+  });
+
+  test("a postcondition that already holds is a miss: it cannot prove the action, so no input is sent", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""], ["#done", "ok"]]));
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation?.status).toBe("miss");
+    expect(log).toEqual(["B:release"]);
+  });
+
+  test("input that landed without the postcondition, or a later failure, is uncertain, never verified", async () => {
+    const log: string[] = [];
+    const quiet = new FakeTab("B", log, new Map([["#save", ""]]));
+    const unmet = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" }, waitMs: 30 } }, deps(host(["B"], [quiet]).exec));
+    expect(unmet.automation?.status).toBe("uncertain");
+    const later = new FakeTab("B", log, new Map([["#save", ""], ["#next", ""]]), undefined, {}, { "press Enter": new Error("Expected one element for #next; matched 0.") });
+    const partial = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }, { kind: "press", key: "Enter" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(host(["B"], [later]).exec));
+    expect(partial.automation).toMatchObject({ status: "uncertain", step: 1 });
+    const dropped = new FakeTab("B", log, new Map([["#save", ""]]), undefined, {}, { click: new Error("socket hang up") });
+    const transport = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(host(["B"], [dropped]).exec));
+    expect(transport.automation).toMatchObject({ status: "uncertain", step: 0 });
+  });
+
+  test("the managed page path types through keyboard.insertText and verifies by URL on the same page", async () => {
+    const log: string[] = [];
+    const managed = new FakeTab("managed", log, new Map([["#q", ""]]), "https://example.test/", { insertText: (tab) => { tab.href = "https://example.test/search?q=1"; } });
+    const run = await runEgoBrowser({ intent: { actions: [{ kind: "type", selector: "#q", text: KOREAN }], postcondition: { kind: "url", includes: "search?q=" } } }, deps(host([], [], managed).exec));
+    expect(run.automation).toEqual({ status: "verified", reason: expect.any(String), mode: "managed" });
+    expect(managed.typed).toEqual([KOREAN]);
+    expect(log).toEqual(["managed:insertText"]);
+  });
+
+  test("profile refusal, a missing ego, Windows shared tabs and a missing verify profile stop without a substitute browser", async () => {
+    const intent = { actions: [{ kind: "click" as const, selector: "#a" }], postcondition: { kind: "selector" as const, selector: "#b" } };
+    const { exec, calls } = fakeExec(ok(""));
+    expect((await runEgoBrowser({ intent, profile: "verify" }, deps(exec))).automation?.status).toBe("stopped");
+    expect((await runEgoBrowser({ intent: { ...intent, targetId: "B" } }, { exec, sessionId: "s", host: "windows" })).automation?.status).toBe("stopped");
+    expect(calls).toHaveLength(0);
+    const enoent = Object.assign(new Error("spawn"), { code: "ENOENT" });
+    for (const down of [fakeExec(enoent).exec, fakeExec({ code: 127, stdout: "", stderr: "", killed: false }).exec]) {
+      const run = await runEgoBrowser({ intent }, deps(down));
+      expect(run.automation?.status).toBe("stopped");
+      expect(run.text).not.toContain("browser.open");
+    }
+    const noVerify = fakeExec({ code: 1, stdout: "", stderr: `Error: ${VERIFY_PROFILE_MISSING}(이름)`, killed: false });
+    expect((await runEgoBrowser({ intent, profile: "verify" }, { exec: noVerify.exec, sessionId: "s", host: "windows" })).automation?.status).toBe("stopped");
+  });
+
+  test("an SDK hard stop is stopped, a timeout or missing result is uncertain, and bad intents never launch ego", async () => {
+    const intent = { actions: [{ kind: "click" as const, selector: "#a" }], postcondition: { kind: "selector" as const, selector: "#b" } };
+    const hard = "The user has taken control of this task space, so browser commands are paused.\nThis is a hard stop, not an obstacle to route around — do not retry and do not take control back on your own.";
+    expect((await runEgoBrowser({ intent }, deps(fakeExec(ok(hard)).exec))).automation?.status).toBe("stopped");
+    expect((await runEgoBrowser({ intent }, deps(fakeExec({ code: 0, stdout: "", stderr: "", killed: true }).exec))).automation?.status).toBe("uncertain");
+    expect((await runEgoBrowser({ intent }, deps(fakeExec(ok("")).exec))).automation?.status).toBe("uncertain");
+    const { exec, calls } = fakeExec(ok(""));
+    await expect(runEgoBrowser({ script: "1", intent }, deps(exec))).rejects.toThrow("not both");
+    await expect(runEgoBrowser({ intent: { ...intent, actions: [{ kind: "click", selector: "loc=role:button" }] } }, deps(exec))).rejects.toThrow("CSS");
+    await expect(runEgoBrowser({ intent: { ...intent, targetId: "B", actions: [{ kind: "press", key: "a" }] } }, deps(exec))).rejects.toThrow("type for text");
+    await expect(runEgoBrowser({ intent: { ...intent, actions: [{ kind: "waitFor", selector: "#a" }] } }, deps(exec))).rejects.toThrow("input action");
+    await expect(runEgoBrowser({ intent: { actions: intent.actions } as never }, deps(exec))).rejects.toThrow("postcondition");
+    await expect(runEgoBrowser({ intent: { ...intent, actions: [{ kind: "eval", selector: "#a" } as never] } }, deps(exec))).rejects.toThrow("kind");
+    await expect(runEgoBrowser({ intent: { ...intent, actions: [{ kind: "click", selector: "#a" }, , ] as never } }, deps(exec))).rejects.toThrow("actions[1].kind");
+    expect(calls).toHaveLength(0);
+  });
+
+  const clickDone = { actions: [{ kind: "click" as const, selector: "#save" }], postcondition: { kind: "selector" as const, selector: "#done" } };
+
+  test("R1-OAI-1: a postcondition that turns true during the preparatory waits is a miss and the click is not sent", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""], ["#ready", ""]]));
+    const wait = tab.waitForSelector.bind(tab);
+    tab.waitForSelector = async (selector, options) => { await wait(selector, options); if (selector === "#ready") tab.nodes.set("#done", ""); };
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "waitFor", selector: "#ready" }, ...clickDone.actions], postcondition: clickDone.postcondition } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation?.status).toBe("miss");
+    expect(log).toEqual(["B:release"]);
+  });
+
+  test("R1-OAI-2: a positive read that finishes after the wait budget is uncertain, not verified", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""]]));
+    let reads = 0;
+    tab.info = async () => {
+      if (reads++ === 0) return { url: "https://example.test/form", title: "t" };
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { url: "https://example.test/saved", title: "t" };
+    };
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: clickDone.actions, postcondition: { kind: "url", includes: "saved" }, waitMs: 10 } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation?.status).toBe("uncertain");
+    expect(log).toEqual(["B:click:#save", "B:release"]);
+  });
+
+  test("R1-OAI-3: a positive marker needs a clean exit and a valid post-input fact", async () => {
+    const marker = (fact: object) => `cuelo-ego-intent: ${JSON.stringify(fact)}`;
+    for (const result of [
+      { code: 1, stdout: "", stderr: `${marker({ phase: "post", inputs: 1, met: true })}\nError: disconnected`, killed: false },
+      ok("", marker({ phase: "invalid", inputs: 0, met: true })),
+      ok("", marker({ phase: "post", inputs: 0, met: true })),
+      ok("", marker({ phase: "post", inputs: 1, met: "yes" })),
+    ]) {
+      expect((await runEgoBrowser({ intent: clickDone }, deps(fakeExec(result).exec))).automation?.status).toBe("uncertain");
+    }
+    expect((await runEgoBrowser({ intent: clickDone }, deps(fakeExec(ok("", marker({ phase: "post", inputs: 1, met: true }))).exec))).automation?.status).toBe("verified");
+  });
+
+  test("R1-OAI-4: SDK error text (which can carry typed or page text) never reaches logs, details or the reply", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""], ["#name", ""]]), undefined, {}, { click: new Error('Expected one element for [value="SENTINEL-비밀"]; matched 2.') });
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "fill", selector: "#name", text: "SENTINEL-비밀" }, ...clickDone.actions], postcondition: clickDone.postcondition } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation).toMatchObject({ status: "uncertain", step: 1 });
+    for (const out of [run.result!.stdout, run.result!.stderr, JSON.stringify(run.automation), run.text]) expect(out).not.toContain("SENTINEL");
+  });
+
+  test("R1-OAI-5: an unrecognized failure before input is uncertain, not a miss or a stop", async () => {
+    const log: string[] = [];
+    const waitBroken = new FakeTab("B", log, new Map([["#save", ""]]));
+    waitBroken.waitForSelector = async () => { throw new Error("socket hang up"); };
+    const readBroken = new FakeTab("B", log, new Map([["#save", ""]]));
+    readBroken.info = async () => { throw new Error("socket hang up"); };
+    const attachBroken = host(["B"], [], undefined, new Error("socket hang up"));
+    for (const [exec, postcondition] of [
+      [host(["B"], [waitBroken]).exec, clickDone.postcondition],
+      [host(["B"], [readBroken]).exec, { kind: "url", includes: "saved" }],
+      [attachBroken.exec, clickDone.postcondition],
+    ] as const) {
+      const run = await runEgoBrowser({ intent: { targetId: "B", actions: clickDone.actions, postcondition } }, deps(exec));
+      expect(run.automation?.status).toBe("uncertain");
+    }
+    expect(log.filter((line) => !line.endsWith(":release"))).toEqual([]);
+  });
+
+  test("R1-OAI-6: an executor rejection other than a missing ego is an uncertain result, not a thrown error", async () => {
+    const run = await runEgoBrowser({ intent: clickDone }, deps(fakeExec(Object.assign(new Error("broken pipe"), { code: "EPIPE" })).exec));
+    expect(run.automation).toMatchObject({ status: "uncertain" });
+    expect(run.automation!.reason).toContain("EPIPE");
+  });
+
+  test("R1-OAI-7: a revoked share seen while releasing the handle stops even after the DOM condition held", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""]]), undefined, { "click:#save": (t) => t.nodes.set("#done", "") });
+    tab.release = async () => { throw Object.assign(new Error("share ended"), { code: "EGO_TAB_NOT_SHARED" }); };
+    const run = await runEgoBrowser({ intent: { targetId: "B", ...clickDone } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation).toMatchObject({ status: "stopped", code: "EGO_TAB_NOT_SHARED" });
+  });
+
+  test("R2-OAI-1/R2-OAI-2: the precheck runs before focus, so focus handlers cannot hide a true condition or redirect typing", async () => {
+    const log: string[] = [];
+    const clearing = new FakeTab("B", log, new Map([["#name", ""], ["#done", ""]]));
+    clearing.focus = async () => { clearing.nodes.delete("#done"); };
+    const hidden = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "type", selector: "#name", text: "x" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(host(["B"], [clearing]).exec));
+    expect(hidden.automation?.status).toBe("miss");
+    expect(clearing.typed).toEqual([]);
+    let active = "";
+    const typedInto: string[] = [];
+    const moving = new FakeTab("B", log, new Map([["#name", ""], ["#other", ""]]));
+    moving.focus = async (selector) => { active = selector; };
+    moving.info = async () => { active = "#other"; return { url: moving.href, title: "t" }; };
+    moving.type = async () => { typedInto.push(active); };
+    await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "type", selector: "#name", text: "x" }], postcondition: { kind: "url", includes: "saved" }, waitMs: 10 } }, deps(host(["B"], [moving]).exec));
+    expect(typedInto).toEqual(["#name"]);
+  });
+
+  test("R3-OAI-1: a postcondition satisfied by focus alone is a miss and the text is not typed", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#name", ""]]));
+    tab.focus = async () => { tab.nodes.set("#done", ""); };
+    const run = await runEgoBrowser({ intent: { targetId: "B", actions: [{ kind: "type", selector: "#name", text: "x" }], postcondition: { kind: "selector", selector: "#done" } } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation?.status).toBe("miss");
+    expect(tab.typed).toEqual([]);
+  });
+
+  test("R2-ANT-1: a wait-style timeout raised while dispatching is uncertain, not a miss", async () => {
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""]]), undefined, {}, { click: Object.assign(new Error("Timed out waiting on the shared user tab."), { code: "EGO_SHARED_TAB_TIMEOUT" }) });
+    const run = await runEgoBrowser({ intent: { targetId: "B", ...clickDone } }, deps(host(["B"], [tab]).exec));
+    expect(run.automation).toMatchObject({ status: "uncertain", step: 0 });
+  });
+
+  test("the session tool returns details.automation as a non-error result", async () => {
+    const chain: any = new Proxy(() => chain, { get: () => chain, apply: () => chain });
+    const log: string[] = [];
+    const tab = new FakeTab("B", log, new Map([["#save", ""]]), undefined, { "click:#save": (t) => t.nodes.set("#done", "") });
+    const tool = createFactory(host(["B"], [tab]).exec, "linux")({ zod: chain } as any) as any;
+    const result = await tool.execute("1", { intent: { targetId: "B", actions: [{ kind: "click", selector: "#save" }], postcondition: { kind: "selector", selector: "#done" } } }, undefined, { sessionManager: { getSessionId: () => UUID_A } });
+    expect(result.isError).toBe(false);
+    expect(result.details.automation).toMatchObject({ status: "verified", mode: "shared", targetId: "B" });
+    expect(result.content[0].text.startsWith("[automation verified]")).toBe(true);
   });
 });

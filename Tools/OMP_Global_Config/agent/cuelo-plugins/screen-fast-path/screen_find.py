@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,13 +25,19 @@ def command(*args):
                                    timeout=3, text=True).strip()
 
 
-def window(pattern):
+def window(pattern, xid=None, pid=None):
+    """Largest visible title match, or with xid and pid only that exact live window."""
     if not pattern:
         return 0
     try:
         ids = command('search', '--onlyvisible', '--name', '--', pattern).split()
     except subprocess.CalledProcessError:
         ids = []
+    if xid is not None:
+        try:
+            return xid if str(xid) in ids and command('getwindowpid', str(xid)) == str(pid) else None
+        except subprocess.CalledProcessError:
+            return None
     best = 0
     area = 9999
     for xid in ids:
@@ -42,6 +49,56 @@ def window(pattern):
         if pixels > area:
             area, best = pixels, int(xid)
     return best or None
+
+
+def clipboard_readable():
+    """computer.clipboard.read() on Linux returns '' when no reader exists, which would fake an empty clipboard."""
+    if sys.platform != 'linux':
+        return True
+    tools = ['wl-paste'] if os.environ.get('WAYLAND_DISPLAY') else []
+    if os.environ.get('DISPLAY'):
+        tools += ['xclip', 'xsel']
+    return any(shutil.which(tool) for tool in tools)
+
+
+def x11_clipboard_matches(expected):
+    """Compare only, after computer read approval. No clipboard contents on argv or stdout."""
+    # The Linux computer API returns '' for both missing tools and empty text.
+    # GTK in a short-lived process avoids sharing its event loop with the OCR worker.
+    probe = """
+import ctypes as c, gi, sys
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk
+clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+expected = sys.stdin.buffer.read().decode('utf-8')
+# Gdk.selection_owner_get returns None even for another process's non-empty selection.
+x = c.CDLL('libX11.so.6')
+x.XOpenDisplay.restype = c.c_void_p
+d = c.c_void_p(x.XOpenDisplay(None))
+if not d:
+    sys.exit(2)
+atom = x.XInternAtom(d, b'CLIPBOARD', 0)
+owner = x.XGetSelectionOwner(d, atom)
+matched = (clip.wait_for_text() == expected) if owner else not expected
+sys.exit(0 if matched and owner == x.XGetSelectionOwner(d, atom) else 1)
+"""
+    try:
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', probe],
+                                input=expected.encode(), stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise Stop('clipboard comparison unavailable; stop') from None
+    return result.returncode == 0
+
+
+def input_failure(index, exc):
+    """Name the failure class without echoing native messages, which may quote input."""
+    reason = str(exc).casefold()
+    if 'interven' in reason:
+        return Stop(f'step {index+1}: user intervention; stop')
+    if any(word in reason for word in ('denied', 'refus', 'permission', 'approval')):
+        return Stop(f'step {index+1}: input permission refused; stop')
+    return Stop(f'step {index+1}: input delivery uncertain; reobserve, do not repeat')
 
 
 def normal(value):
@@ -109,7 +166,7 @@ def template_hits(frame, template, threshold, x=0, y=0):
     return sorted(hits)
 
 
-def wait_change(screen, xid, pattern, roi, deadline):
+def wait_change(screen, xid, bound_window, roi, deadline):
     from screen_x11 import target_matches
     geometry = screen.geometry()
     rect = region(roi, *geometry[2:]) if roi else (0, 0, *geometry[2:])
@@ -119,7 +176,7 @@ def wait_change(screen, xid, pattern, roi, deadline):
     def check_target():
         screen.check()
         if screen.geometry() != geometry or (xid and (
-                command('getwindowfocus') != str(xid) or window(pattern) != xid)):
+                command('getwindowfocus') != str(xid) or bound_window() != xid)):
             raise Stop('focus or target changed')
 
     check_target()
@@ -187,8 +244,18 @@ class Reader:
             return hits[0][:2]
         return None
 
+    def field_holds(self, target, frame):
+        """True when everything OCR reads in the field is exactly the expected text, not one fragment of it."""
+        x, y, _, _ = target.rect
+        boxes = sorted(self.read_region(target.crop(frame), x, y))
+        return normal(''.join(text for _, _, _, text in boxes)) == normal(target.expected)
+
     async def run_bound(self, computer, win, steps, timeout_ms=2000, *, identity):
-        """One in-process eval batch. Only computer owns takeover and input restoration."""
+        """One in-process eval batch. Only computer owns takeover and input restoration.
+
+        'paste' sends one ctrl+v of short nonsecret text through the local clipboard, which a
+        remote viewer forwards to the other machine. It never submits, refuses a nonempty
+        clipboard, and clears its own text only after the readback step."""
         from screen_x11 import Screen, target_matches
         if not win.pid or not 1 <= len(steps) <= 16 or steps[-1].action != 'verify':
             raise ValueError('need a bound PID and 1-16 steps ending in verification')
@@ -200,61 +267,152 @@ class Reader:
             step.target.validate(*geometry[2:])
             if step.guard:
                 step.guard.validate(*geometry[2:])
-            if step.action == 'type':
+            if step.action in ('type', 'paste'):
+                safe = ('[a-z0-9 ]{1,64}' if step.action == 'type'
+                        else '[가-힣A-Za-z0-9][가-힣A-Za-z0-9 .,_-]{0,31}')
                 if (not step.guard or isinstance(step.guard.expected, str)
                         or not isinstance(step.target.expected, str)
-                        or not re.fullmatch('[a-z0-9 ]{1,64}', step.text)):
-                    raise ValueError('typing needs exact text, a field guard and safe input')
+                        or not re.fullmatch(safe, step.text)):
+                    raise ValueError(f'{step.action} needs exact text, a field guard and safe input')
                 follow = steps[i+1]
                 if not any(t.rect == step.guard.rect and t.expected == step.text
                            for t in (follow.target, follow.guard) if t and isinstance(t.expected, str)):
-                    raise ValueError('next step must check typed text in the guarded field')
+                    raise ValueError(f'next step must check {step.action}d text in the guarded field')
             elif step.action not in ('left', 'right', 'verify') or step.text:
                 raise ValueError('invalid bound action')
+
+        async def clip(op, *args):
+            # Backend diagnostics may quote clipboard contents, so only the failing operation is named.
+            try:
+                return await getattr(computer.clipboard, op)(*args)
+            except Exception:
+                raise Stop(f'clipboard {op} failed; stop') from None
+
+        compare_local = False
+
+        async def matches(expected):
+            value = await clip('read')
+            if compare_local and not value:
+                return x11_clipboard_matches(expected)
+            return value == expected
+
+        async def clipboard_empty():
+            # Restoring other data would forward it to the remote machine, so never take it over.
+            if not await matches(''):
+                raise Stop('clipboard holds other data; paste refused before input')
+
+        if any(step.action == 'paste' for step in steps):
+            compare_local = (sys.platform == 'linux' and bool(os.environ.get('DISPLAY'))
+                             and not os.environ.get('WAYLAND_DISPLAY'))
+            if not compare_local and not clipboard_readable():
+                raise ValueError('clipboard read unavailable on this host; paste disabled')
+            await clipboard_empty()
         original = await computer.focusedWindow()
         if not original:
             raise Stop('no original focus')
         timings = []
-        with Screen(int(win.id), True) as screen:
-            for index, step in enumerate(steps):
-                start = time.monotonic()
-                deadline = start + timeout_ms/1000
-                targets = [step.target, identity]
-                if step.guard:
-                    targets.append(step.guard)
-                full = (0, 0, *geometry[2:])
-                while time.monotonic() < deadline:
+        pasted = None
+        entered = None
+        acted = False
+
+        async def release():
+            # Clear only our own text: a newer user copy stays untouched.
+            nonlocal pasted
+            text, pasted = pasted, None
+            if await matches(text):
+                await clip('write', '')
+
+        async def pinned(index, screen):
+            screen.check()
+            current = await computer.window(win.id)
+            focus = await computer.focusedWindow()
+            if (not focus or focus.id != original.id or current.pid != win.pid
+                    or current.title != win.title or screen.geometry() != geometry):
+                raise Stop(f'step {index+1}: focus or target changed')
+
+        def expired(index):
+            if acted:
+                return Stop(f'step {index+1}: result uncertain after input; reobserve, do not repeat')
+            return Stop(f'step {index+1}: verification timeout')
+
+        def unchanged(index, screen, frame, targets, deadline):
+            # Synchronous only: nothing may await between this and the input that follows.
+            screen.check()
+            fresh = screen.capture((0, 0, *geometry[2:]))
+            if screen.geometry() != geometry or not all(
+                    target_matches(t.crop(fresh), t.crop(frame)) for t in targets):
+                raise Stop(f'step {index+1}: target changed after verification; stop')
+            if time.monotonic() >= deadline:
+                raise expired(index)
+
+        try:
+            with Screen(int(win.id), True) as screen:
+                for index, step in enumerate(steps):
+                    start = time.monotonic()
+                    deadline = start + timeout_ms/1000
+                    targets = [step.target, identity]
+                    if step.guard:
+                        targets.append(step.guard)
+                    full = (0, 0, *geometry[2:])
+                    while time.monotonic() < deadline:
+                        screen.check()
+                        frame = screen.capture(full)
+                        points = [self.match_target(t, t.crop(frame)) for t in targets]
+                        if not points[1]:
+                            raise Stop(f'step {index+1}: identity changed')
+                        if all(points) and (entered is None or self.field_holds(entered, frame)):
+                            if step.action in ('type', 'paste'):
+                                readback = Target(step.guard.rect, step.text)
+                                if self.match_target(readback, readback.crop(frame)):
+                                    raise Stop(f'step {index+1}: text already present')
+                            await pinned(index, screen)
+                            # Compare all guards from a single fresh frame after OCR and focus checks.
+                            fresh = screen.capture(full)
+                            if all(target_matches(t.crop(fresh), t.crop(frame)) for t in targets):
+                                break
+                        # The dialog may still be animating. Repeat observations only.
+                        await asyncio.sleep(.04)
+                    if time.monotonic() >= deadline:
+                        raise expired(index)
+                    # Intervention during the awaits above stops before any clipboard side effect.
                     screen.check()
-                    frame = screen.capture(full)
-                    points = [self.match_target(t, t.crop(frame)) for t in targets]
-                    if not points[1]:
-                        raise Stop(f'step {index+1}: identity changed')
-                    if all(points):
-                        if step.action == 'type':
-                            readback = Target(step.guard.rect, step.text)
-                            if self.match_target(readback, readback.crop(frame)):
-                                raise Stop(f'step {index+1}: text already present')
-                        current = await computer.window(win.id)
-                        focus = await computer.focusedWindow()
-                        if (not focus or focus.id != original.id or current.pid != win.pid
-                                or current.title != win.title or screen.geometry() != geometry):
-                            raise Stop(f'step {index+1}: focus or target changed')
-                        # Compare all guards from a single fresh frame after OCR and focus checks.
-                        fresh = screen.capture(full)
-                        if all(target_matches(t.crop(fresh), t.crop(frame)) for t in targets):
-                            break
-                    # The dialog may still be animating. Repeat observations only.
-                    await asyncio.sleep(.04)
-                screen.check()
-                if time.monotonic() >= deadline:
-                    raise Stop(f'step {index+1}: verification timeout')
-                if step.action != 'verify':
-                    if step.action == 'type':
-                        await win.type(step.text)
-                    else:
-                        await win.click(*points[0], button=step.action)
-                    screen.check_after_input()
-                timings.append(round((time.monotonic()-start)*1000))
+                    if pasted is not None:
+                        # The readback step has observed the pasted text, so the remote side consumed it.
+                        await release()
+                        await pinned(index, screen)
+                    entered = None
+                    if step.action == 'paste':
+                        await clipboard_empty()
+                        screen.check()
+                        pasted = step.text
+                        await clip('write', step.text)
+                        await pinned(index, screen)
+                        # Last await before the shortcut: a newer user copy must never reach the remote side.
+                        if not await matches(step.text):
+                            raise Stop(f'step {index+1}: clipboard write not confirmed; paste refused before input')
+                    unchanged(index, screen, frame, targets, deadline)
+                    if step.action in ('type', 'paste'):
+                        entered = Target(step.guard.rect, step.text)
+                    if step.action != 'verify':
+                        acted = True
+                        try:
+                            if step.action == 'paste':
+                                await win.press('ctrl+v')
+                            elif step.action == 'type':
+                                await win.type(step.text)
+                            else:
+                                await win.click(*points[0], button=step.action)
+                        except Exception as exc:
+                            raise input_failure(index, exc) from None
+                        screen.check_after_input()
+                    timings.append(round((time.monotonic()-start)*1000))
+        finally:
+            if pasted is not None:
+                try:
+                    await release()
+                except Exception:
+                    # Keep the original failure; a leftover nonsecret text is the lesser harm.
+                    pass
         return timings
 
     def locate(self, screen, xid, step, roi, template=None, cache=None):
@@ -302,6 +460,18 @@ class Reader:
         pattern = request.get('window')
         if png and (clicking or not Path(png).is_file()):
             raise ValueError('expected a readable static image; input is disabled')
+        pin = request.get('xid'), request.get('pid')
+        pinned = 'xid' in request or 'pid' in request
+        if pinned and (png or not pattern or not all(type(v) is int and v > 0 for v in pin)):
+            raise ValueError('xid and pid need each other, a window title and positive integers')
+
+        def current():
+            return window(pattern, *pin)
+
+        def hold():
+            if pinned and current() != xid:
+                raise Stop('pinned window changed')
+
         templates = {}
         for i, step in enumerate(steps):
             path = step.get('findTemplate') or step.get('verifyTemplate') or step.get('clickTemplate')
@@ -321,13 +491,16 @@ class Reader:
             return 0 if hits else 3
 
         from screen_x11 import Screen
-        xid = window(pattern)
+        xid = current()
         if xid is None:
+            if pinned:
+                raise Stop('no window matches title, xid and pid')
             raise ValueError('no visible window matches')
         with Screen(xid, clicking) as screen:
             for i, step in enumerate(steps):
                 progress['failedStep'] = i
                 screen.check()
+                hold()
                 start = time.monotonic()
                 if 'waitMs' in step:
                     deadline = start + step['waitMs']/1000
@@ -339,13 +512,13 @@ class Reader:
                 roi = step.get('roi', request.get('roi'))
                 if step.get('waitChange'):
                     try:
-                        wait_change(screen, xid, pattern, roi, start + step.get('timeoutMs', 5000)/1000)
+                        wait_change(screen, xid, current, roi, start + step.get('timeoutMs', 5000)/1000)
                     except (RuntimeError, subprocess.SubprocessError) as exc:
                         raise Stop(str(exc)) from exc
                     lines.append(f'step {i+1}: changed {round((time.monotonic()-start)*1000)}ms')
                     continue
                 click = 'click' in step or 'clickTemplate' in step
-                if click and xid and window(pattern) != xid:
+                if click and xid and current() != xid:
                     raise Stop('target window changed')
                 if click and xid and command('getwindowfocus') != str(xid):
                     command('windowactivate', '--sync', str(xid))
@@ -357,6 +530,7 @@ class Reader:
                         raise Stop('verification timeout')
                     hits, source, frame = self.locate(screen, xid, step, roi, templates.get(i), cache)
                     screen.check()
+                    hold()
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
                     if hits or deadline is None:
@@ -372,7 +546,7 @@ class Reader:
                 if 'type' in step:
                     if not pattern or source not in ('roi', 'roi-cache') or len(hits) != 1 or normal(hits[0][3]) != normal(step['verify']):
                         raise Stop('typing requires one exact guard inside roi')
-                    if window(pattern) != xid:
+                    if current() != xid:
                         raise Stop('target window changed')
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
@@ -388,7 +562,7 @@ class Reader:
                     if not 1 <= nth <= len(hits):
                         raise Stop('nth outside matches')
                     y, x, _, _ = hits[nth-1]
-                    if frame.shape[:2] != (height, width) or window(pattern) != xid:
+                    if frame.shape[:2] != (height, width) or current() != xid:
                         raise Stop('target window changed')
                     screen.check()
                     try:
@@ -398,6 +572,7 @@ class Reader:
                     lines.append(f'clicked {tx} {ty}')
                 del frame
             screen.check()
+            hold()
         return 0
 
 

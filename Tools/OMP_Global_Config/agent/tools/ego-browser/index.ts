@@ -9,10 +9,47 @@ export type EgoProfile = "user" | "verify";
 export type EgoHost = "windows" | "linux";
 
 export interface EgoBrowserParams {
-  script: string;
+  /** 일반 스크립트. `intent`와 둘 중 하나만 준다. */
+  script?: string;
+  /** 정해진 DOM 동작과 같은 페이지의 사후 조건. 임의 코드를 받지 않는다. */
+  intent?: EgoIntent;
   profile?: EgoProfile;
   finish?: boolean;
   timeoutMs?: number;
+}
+
+/** CSS 선택자만 받는다(공유 탭은 querySelectorAll로 찾으므로 `@N`·`loc=`를 못 쓴다). */
+export type EgoIntentAction =
+  | { kind: "click"; selector: string }
+  | { kind: "fill"; selector: string; text: string }
+  | { kind: "type"; text: string; selector?: string }
+  | { kind: "press"; key: string; selector?: string }
+  | { kind: "waitFor"; selector: string };
+
+export type EgoPostcondition =
+  | { kind: "selector"; selector: string }
+  | { kind: "text"; selector: string; includes: string }
+  | { kind: "url"; includes: string };
+
+export interface EgoIntent {
+  /** 사용자가 공유한 탭의 targetId. 없으면 이 세션 TaskSpace의 현재 페이지. */
+  targetId?: string;
+  actions: EgoIntentAction[];
+  postcondition: EgoPostcondition;
+  /** 선택자 대기와 사후 조건 대기의 한도(ms). */
+  waitMs?: number;
+}
+
+export type AutomationStatus = "verified" | "miss" | "uncertain" | "stopped";
+
+export interface AutomationResult {
+  status: AutomationStatus;
+  reason: string;
+  mode: "shared" | "managed";
+  targetId?: string;
+  /** 실패한 동작의 0부터 센 위치. */
+  step?: number;
+  code?: string;
 }
 
 export interface ExecResult {
@@ -329,6 +366,8 @@ export interface EgoRun {
   finished: boolean;
   result?: ExecResult;
   outcome?: EgoOutcome;
+  /** intent 호출에만 있다. */
+  automation?: AutomationResult;
 }
 
 function clampTimeout(value: number | undefined): number {
@@ -410,10 +449,291 @@ function classifyExit(result: ExecResult, failure?: BodyFailure): EgoOutcome | u
       (firstFrame.includes("eval at execute") && /^ +at (?:async )?__egoUserScript \(/m.test(diagnostic))))) return { scriptError: true };
 }
 
+export const DEFAULT_INTENT_WAIT_MS = 5_000;
+export const MAX_INTENT_WAIT_MS = 30_000;
+const MAX_INTENT_ACTIONS = 20;
+/** 공유 탭 press가 받는 키(ego 앱 SHARED_TAB_KEYS). 글자는 type으로 넣는다. */
+const SHARED_TAB_KEYS = new Set(["Backspace", "Tab", "Enter", "Escape", "Home", "End", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown", "Delete"]);
+const INTENT_MARKER = "cuelo-ego-intent: ";
+
+function cssSelector(value: unknown, where: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`ego_browser: ${where}.selector must be a non-empty CSS selector.`);
+  if (/^\s*(?:@|loc=)/.test(value)) throw new Error(`ego_browser: ${where}.selector must be CSS; snapshot refs (@N) and loc= locators are not accepted in intent.`);
+  return value;
+}
+
+function intentText(value: unknown, where: string): string {
+  if (typeof value !== "string") throw new Error(`ego_browser: ${where} must be a string.`);
+  return value;
+}
+
+/** 모양이 틀린 intent는 ego를 띄우기 전에 거절한다. 알려진 필드만 골라 담아 스크립트에 다른 값이 들어가지 않게 한다. */
+export function parseIntent(raw: unknown): EgoIntent {
+  const intent = raw as Partial<EgoIntent> | undefined;
+  if (!intent || typeof intent !== "object") throw new Error("ego_browser: intent must be an object.");
+  const shared = intent.targetId !== undefined;
+  if (shared && (typeof intent.targetId !== "string" || !intent.targetId)) throw new Error("ego_browser: intent.targetId must be a non-empty string.");
+  if (!Array.isArray(intent.actions) || intent.actions.length === 0 || intent.actions.length > MAX_INTENT_ACTIONS) {
+    throw new Error(`ego_browser: intent.actions must hold 1-${MAX_INTENT_ACTIONS} actions.`);
+  }
+  // Array.from visits holes, so a sparse array fails validation instead of reaching the script as null.
+  const actions = Array.from(intent.actions, (action, index): EgoIntentAction => {
+    const where = `intent.actions[${index}]`;
+    const optionalSelector = action?.selector === undefined ? {} : { selector: cssSelector(action.selector, where) };
+    switch (action?.kind) {
+      case "click": return { kind: "click", selector: cssSelector(action.selector, where) };
+      case "waitFor": return { kind: "waitFor", selector: cssSelector(action.selector, where) };
+      case "fill": return { kind: "fill", selector: cssSelector(action.selector, where), text: intentText(action.text, `${where}.text`) };
+      case "type": return { kind: "type", text: intentText(action.text, `${where}.text`), ...optionalSelector };
+      case "press": {
+        const key = intentText(action.key, `${where}.key`);
+        if (!key) throw new Error(`ego_browser: ${where}.key must not be empty.`);
+        if (shared && !SHARED_TAB_KEYS.has(key)) throw new Error(`ego_browser: ${where}.key on a shared tab must be one of ${[...SHARED_TAB_KEYS].join(", ")}; use type for text.`);
+        return { kind: "press", key, ...optionalSelector };
+      }
+      default: throw new Error(`ego_browser: ${where}.kind must be click, fill, type, press or waitFor.`);
+    }
+  });
+  if (!actions.some((action) => action.kind !== "waitFor")) throw new Error("ego_browser: intent.actions needs at least one input action.");
+  const post = intent.postcondition as Partial<{ kind: string; selector: unknown; includes: unknown }> | undefined;
+  let postcondition: EgoPostcondition;
+  if (post?.kind === "selector") postcondition = { kind: "selector", selector: cssSelector(post.selector, "intent.postcondition") };
+  else if (post?.kind === "text" || post?.kind === "url") {
+    const includes = intentText(post.includes, "intent.postcondition.includes");
+    if (!includes) throw new Error("ego_browser: intent.postcondition.includes must not be empty.");
+    postcondition = post.kind === "url" ? { kind: "url", includes } : { kind: "text", selector: cssSelector(post.selector, "intent.postcondition"), includes };
+  } else throw new Error("ego_browser: intent.postcondition is required: {kind:\"selector\"|\"text\"|\"url\", ...}.");
+  const wait = intent.waitMs;
+  const waitMs = wait === undefined || !Number.isFinite(wait) || wait <= 0 ? DEFAULT_INTENT_WAIT_MS : Math.min(Math.floor(wait), MAX_INTENT_WAIT_MS);
+  return { ...(shared && { targetId: intent.targetId }), actions, postcondition, waitMs };
+}
+
+/**
+ * intent를 실행하는 고정 본문. 값은 JSON으로만 들어가고, 쓰는 API는 공유 탭(SharedUserPage)과 관리 Page에 모두 있는 것뿐이다.
+ * 공유 탭은 listSharedUserTabs()에 그 targetId가 있을 때만 붙고, 실패해도 다른 탭이나 현재 페이지로 넘어가지 않는다.
+ * 첫 입력 직전(앞선 대기가 끝난 뒤)에 사후 조건이 이미 참이면 입력하지 않는다. 그 조건으로는 이번 입력의 효과를 증명할 수 없다.
+ * 대기 한도가 지난 뒤 끝난 읽기는 참이어도 세지 않는다. 공유 핸들 해제까지 끝낸 뒤 결과를 한 줄로 남긴다.
+ * 오류는 본문 안에서 종류(lookup|user-control|permission|other)와 `EGO_*` 코드로만 줄인다. 오류 문구·입력 문자열·페이지 글·이미지는 남기지 않는다.
+ */
+export function buildIntentBody(intent: EgoIntent): string {
+  return `const __in = ${JSON.stringify(intent)};
+const __shared = __in.targetId !== undefined;
+// A wait timeout proves a missing target only outside dispatch; SDK resolution errors are raised before input in either case.
+const __error = (error, dispatching = false) => {
+  const message = String(error?.message ?? error);
+  const kind = /(?:^|: )The user has taken control of this task space/.test(message) ? "user-control"
+    : /permission prompt for .+ has appeared/i.test(message) ? "permission"
+    : (!dispatching && (error?.code === "EGO_SHARED_TAB_TIMEOUT" || /^page\\.waitForSelector timed out after /.test(message))) || error?.name === "ElementResolutionError" ||
+      /^(?:Expected one element for |The element is not clickable in the viewport\\.|The element could not be focused\\.)/.test(message) ? "lookup"
+    : "other";
+  const code = typeof error?.code === "string" ? error.code : error?.error_code;
+  return typeof code === "string" && /^EGO_[A-Z0-9_]+$/.test(code) ? { kind, code } : { kind };
+};
+const __sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let __target, __phase = "target", __step, __inputs = 0, __dispatching = false;
+const __run = async () => {
+  if (__shared) {
+    if (typeof listSharedUserTabs !== "function" || typeof task.useSharedUserTab !== "function") return { phase: "target", inputs: 0, target: "unsupported" };
+    const listed = await listSharedUserTabs();
+    const tabs = Array.isArray(listed) ? listed : Array.isArray(listed?.tabs) ? listed.tabs : [];
+    if (!tabs.some((tab) => tab?.targetId === __in.targetId)) return { phase: "target", inputs: 0, target: "not-shared" };
+    __target = await task.useSharedUserTab(__in.targetId);
+    if (__target?.targetId !== __in.targetId) return { phase: "target", inputs: 0, target: "mismatch" };
+  } else {
+    __target = page;
+  }
+  const waitSelector = (selector) => __shared
+    ? __target.waitForSelector(selector, { timeout: __in.waitMs })
+    : __target.waitForSelector(selector, { timeout: __in.waitMs, state: "attached" });
+  const holds = async (post) => {
+    if (post.kind === "url") return String(__shared ? (await __target.info())?.url : await __target.url()).includes(post.includes);
+    if (!__shared) {
+      return await __target.evaluate(({ kind, selector, includes }) => {
+        const found = document.querySelectorAll(selector);
+        if (kind === "selector") return found.length > 0;
+        return found.length === 1 && String(found[0].innerText ?? found[0].textContent).includes(includes);
+      }, post);
+    }
+    if (post.kind === "selector") {
+      // SharedUserPage.waitForSelector asks the page once before it compares the deadline.
+      try { await __target.waitForSelector(post.selector, { timeout: 1 }); return true; }
+      catch (error) { if (error?.code === "EGO_SHARED_TAB_TIMEOUT") return false; throw error; }
+    }
+    try { return String(await __target.text(post.selector)).includes(post.includes); }
+    catch (error) { if (/^Expected one element for /.test(String(error?.message))) return false; throw error; }
+  };
+  const unproven = async () => {
+    __phase = "precheck";
+    const met = await holds(__in.postcondition);
+    __phase = "action";
+    return met;
+  };
+  __phase = "action";
+  for (__step = 0; __step < __in.actions.length; __step++) {
+    const action = __in.actions[__step];
+    __dispatching = false;
+    if (action.selector !== undefined) await waitSelector(action.selector);
+    if (action.kind === "waitFor") continue;
+    // Read before focus so focus handlers can neither hide an already-true condition nor move focus before typing.
+    if (__inputs === 0 && await unproven()) return { phase: "precheck", inputs: 0, met: true };
+    if ((action.kind === "type" || (action.kind === "press" && __shared)) && action.selector !== undefined) {
+      await __target.focus(action.selector);
+      // Focus alone may satisfy the condition. Read again, then focus again so the key input follows focus with no read between.
+      if (__inputs === 0) {
+        if (await unproven()) return { phase: "precheck", inputs: 0, met: true };
+        await __target.focus(action.selector);
+      }
+    }
+    __dispatching = true;
+    if (action.kind === "click") await __target.click(action.selector);
+    else if (action.kind === "fill") await __target.fill(action.selector, action.text);
+    else if (action.kind === "type") await (__shared ? __target.type(action.text) : __target.keyboard.insertText(action.text));
+    else if (__shared || action.selector === undefined) await (__shared ? __target.press(action.key) : __target.keyboard.press(action.key));
+    else await __target.press(action.selector, action.key);
+    __dispatching = false;
+    __inputs++;
+  }
+  __step = undefined;
+  __phase = "post";
+  const deadline = Date.now() + __in.waitMs;
+  while (true) {
+    const met = await holds(__in.postcondition);
+    if (Date.now() > deadline) return { phase: "post", inputs: __inputs, met: false };
+    if (met) return { phase: "post", inputs: __inputs, met: true };
+    await __sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+  }
+};
+let __result;
+try {
+  __result = await __run();
+} catch (error) {
+  __result = { phase: __phase, step: __step, inputs: __inputs, dispatching: __dispatching, error: __error(error, __dispatching) };
+}
+if (__shared && typeof __target?.release === "function") {
+  try { await __target.release(); } catch (error) { __result.release = __error(error); }
+}
+console.log(${JSON.stringify(INTENT_MARKER)} + JSON.stringify(__result));`;
+}
+
+interface IntentError {
+  kind: "lookup" | "user-control" | "permission" | "other";
+  code?: string;
+}
+
+interface IntentFact {
+  phase: "target" | "precheck" | "action" | "post";
+  inputs: number;
+  step?: number;
+  target?: "unsupported" | "not-shared" | "mismatch";
+  met?: boolean;
+  dispatching?: boolean;
+  error?: IntentError;
+  release?: IntentError;
+}
+
+function isIntentError(value: unknown): value is IntentError {
+  const error = value as IntentError | undefined;
+  return !!error && ["lookup", "user-control", "permission", "other"].includes(error.kind) && (error.code === undefined || typeof error.code === "string");
+}
+
+/** 스크립트가 남긴 마지막 결과 줄. 두 스트림에서 찾는다(Linux ego는 console.log를 stderr로 보낸다). 모양이 틀리면 결과가 없는 것으로 본다. */
+export function readIntentFact(result: ExecResult): IntentFact | undefined {
+  const last = `${result.stdout}\n${result.stderr}`.split(/\r?\n/).filter((line) => line.startsWith(INTENT_MARKER)).at(-1);
+  if (!last) return;
+  let fact: IntentFact;
+  try { fact = JSON.parse(last.slice(INTENT_MARKER.length)); } catch { return; }
+  if (!fact || !["target", "precheck", "action", "post"].includes(fact.phase) || !Number.isSafeInteger(fact.inputs) || fact.inputs < 0) return;
+  if (fact.met !== undefined && typeof fact.met !== "boolean") return;
+  if (fact.step !== undefined && !Number.isSafeInteger(fact.step)) return;
+  if (fact.target !== undefined && !["unsupported", "not-shared", "mismatch"].includes(fact.target)) return;
+  if ((fact.error !== undefined && !isIntentError(fact.error)) || (fact.release !== undefined && !isIntentError(fact.release))) return;
+  return fact;
+}
+
+/** 사용자 제어·공유 종료·공간 비활성. 다른 탭이나 브라우저로 이어 가지 않고 멈춘다. */
+const STOP_CODES = new Set(["EGO_TAB_NOT_SHARED", "EGO_SHARED_TAB_SPACE_INACTIVE", "EGO_TASK_SPACE_USER_IN_CONTROL", "EGO_TASK_SPACE_INACTIVE", "EGO_SHARED_TABS_UNAVAILABLE"]);
+const PERMISSION_PROMPT = /permission prompt for .+ has appeared/i;
+
+const MISS_NEXT = "No input was sent. Look for another path on the same page or tab; do not switch tabs or browsers.";
+const UNCERTAIN_NEXT = "Input may have landed. Re-observe this same page before anything else; do not resend the input.";
+const STOP_NEXT = "Stop. Do not retry on another tab, profile or browser; tell the user what blocked it.";
+
+type IntentVerdict = Pick<AutomationResult, "status" | "reason" | "step" | "code">;
+
+export function classifyIntent(fact: IntentFact | undefined, result: ExecResult, outcome: EgoOutcome | undefined): IntentVerdict {
+  const raw = `${result.stdout}\n${result.stderr}`;
+  if (outcome && "refused" in outcome) return { status: "stopped", reason: `The user took control of the TaskSpace. ${STOP_NEXT}` };
+  if (PERMISSION_PROMPT.test(raw)) return { status: "stopped", reason: `A browser permission prompt needs the user. ${STOP_NEXT}` };
+  if (result.killed) return { status: "uncertain", reason: `The run timed out before a result was reported. ${UNCERTAIN_NEXT}` };
+  if (!fact) {
+    if (raw.includes(VERIFY_PROFILE_MISSING)) return { status: "stopped", reason: `The verify profile is missing. ${STOP_NEXT}` };
+    return { status: "uncertain", reason: `The run ended (exit ${result.code}) without a valid intent result. ${UNCERTAIN_NEXT}` };
+  }
+  const { step, error, release } = fact;
+  const tag = (failure?: IntentError) => ({ ...(step !== undefined && { step }), ...(failure?.code && { code: failure.code }) });
+  const stop = [error, release].find((failure) => failure && (failure.kind === "user-control" || failure.kind === "permission" || STOP_CODES.has(failure.code ?? "")));
+  if (stop) {
+    const why = stop.kind === "permission" ? "A browser permission prompt needs the user." : stop.kind === "user-control" ? "The user took control of the TaskSpace." : `ego reported ${stop.code}.`;
+    return { status: "stopped", reason: `${why} ${STOP_NEXT}`, ...tag(stop) };
+  }
+  const failed = (what: string) => ({ status: "uncertain" as const, reason: `${what}${error?.code ? ` (${error.code})` : ""}. ${UNCERTAIN_NEXT}`, ...tag(error) });
+  if (fact.phase === "target") {
+    if (fact.target === "not-shared") return { status: "stopped", reason: `The target tab is not shared with the agent (anymore). ${STOP_NEXT}` };
+    if (fact.target === "unsupported") return { status: "stopped", reason: `This ego host cannot drive shared tabs. ${STOP_NEXT}` };
+    if (fact.target === "mismatch") return { status: "stopped", reason: `ego attached a tab other than the requested targetId; nothing was sent. ${STOP_NEXT}` };
+    return failed("Attaching the target failed");
+  }
+  if (fact.phase === "precheck") {
+    if (fact.met === true && !error) return { status: "miss", reason: `The postcondition already held right before the first input, so it cannot prove this action. ${MISS_NEXT}` };
+    return failed("Reading the postcondition before input failed");
+  }
+  if (fact.phase === "action") {
+    if (fact.inputs === 0 && error?.kind === "lookup") return { status: "miss", reason: `Step ${step} could not find its target. ${MISS_NEXT}`, ...tag(error) };
+    return failed(`Step ${step} failed after ${fact.inputs} input(s)${fact.dispatching ? " while dispatching" : ""}`);
+  }
+  if (error) return failed("Reading the postcondition after input failed");
+  if (release) return { status: "uncertain", reason: `Releasing the shared tab failed${release.code ? ` (${release.code})` : ""}. ${UNCERTAIN_NEXT}` };
+  if (fact.met === true && fact.inputs > 0 && result.code === 0 && !outcome) {
+    return { status: "verified", reason: "The postcondition was false right before the first input and true afterwards on the same page, within the wait." };
+  }
+  if (fact.met === true) return { status: "uncertain", reason: `The postcondition held, but the run did not end cleanly (exit ${result.code}). ${UNCERTAIN_NEXT}` };
+  return { status: "uncertain", reason: `The postcondition did not hold within the wait. ${UNCERTAIN_NEXT}` };
+}
+
+async function runIntent(params: EgoBrowserParams, deps: EgoDeps, profile: EgoProfile, signal?: AbortSignal): Promise<EgoRun> {
+  const intent = parseIntent(params.intent);
+  const host: EgoHost = deps.host ?? "windows";
+  const name = spaceName(deps.sessionId, profile);
+  const mode = intent.targetId === undefined ? "managed" : "shared";
+  const done = (automation: IntentVerdict, extra: Partial<EgoRun> = {}): EgoRun => {
+    const full: AutomationResult = { ...automation, mode, ...(intent.targetId !== undefined && { targetId: intent.targetId }) };
+    return { text: `[automation ${full.status}] ${full.reason}`, spaceName: name, profile, finished: false, automation: full, ...extra };
+  };
+  if (host === "linux" && profile === "verify") return done({ status: "stopped", reason: `${LINUX_VERIFY_UNSUPPORTED} ${STOP_NEXT}` });
+  if (host === "windows" && mode === "shared") return done({ status: "stopped", reason: `Shared user tabs need the Linux ego app (1.3.24+). ${STOP_NEXT}` });
+  const finish = params.finish === true;
+  const timeoutMs = clampTimeout(params.timeoutMs);
+  let result: ExecResult;
+  try {
+    result = await deps.exec(["nodejs"], buildScript(name, profile, buildIntentBody(intent), finish, host, true), { timeoutMs, signal });
+  } catch (error) {
+    if (isUnavailable(error)) return done({ status: "stopped", reason: `ego is not available on this PC. ${STOP_NEXT}` });
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return done({ status: "uncertain", reason: `Running ego failed${typeof code === "string" ? ` (${code})` : ""} before a result was reported. ${UNCERTAIN_NEXT}` });
+  }
+  if (result.code === 127) return done({ status: "stopped", reason: `ego is not available on this PC. ${STOP_NEXT}` }, { result });
+  const reported = result.code === 1 && !result.killed ? readBodyFailure(result.stderr) : undefined;
+  const outcome = result.killed ? undefined : classifyExit(result, reported?.failure);
+  const automation = classifyIntent(readIntentFact(result), result, outcome);
+  return done(automation, { result, finished: finish && result.code === 0 && !result.killed && !outcome, ...(outcome && { outcome }) });
+}
+
 export async function runEgoBrowser(params: EgoBrowserParams, deps: EgoDeps, signal?: AbortSignal): Promise<EgoRun> {
-  if (!params.script || !params.script.trim()) throw new Error("ego_browser: script가 비어 있다.");
+  if (params.intent !== undefined && params.script !== undefined) throw new Error("ego_browser: give either script or intent, not both.");
   const profile: EgoProfile = params.profile ?? "user";
   if (profile !== "user" && profile !== "verify") throw new Error(`ego_browser: profile은 "user" 또는 "verify"다: ${String(profile)}`);
+  if (params.intent !== undefined) return runIntent(params, deps, profile, signal);
+  if (!params.script || !params.script.trim()) throw new Error("ego_browser: script가 비어 있다.");
   const host: EgoHost = deps.host ?? "windows";
   const name = spaceName(deps.sessionId, profile);
   if (host === "linux" && profile === "verify") {
@@ -739,7 +1059,22 @@ export function createFactory(exec: Exec, host: EgoHost = "windows"): CustomTool
       loadMode: "discoverable",
       description: toolDescription(host),
       parameters: pi.zod.object({
-        script: pi.zod.string(),
+        script: pi.zod.string().optional(),
+        intent: pi.zod.object({
+          targetId: pi.zod.string().optional().describe("shared tab targetId; omit for this session's TaskSpace page"),
+          actions: pi.zod.array(pi.zod.object({
+            kind: pi.zod.enum(["click", "fill", "type", "press", "waitFor"]),
+            selector: pi.zod.string().optional().describe("CSS only"),
+            text: pi.zod.string().optional(),
+            key: pi.zod.string().optional(),
+          })),
+          postcondition: pi.zod.object({
+            kind: pi.zod.enum(["selector", "text", "url"]),
+            selector: pi.zod.string().optional(),
+            includes: pi.zod.string().optional(),
+          }),
+          waitMs: pi.zod.number().optional(),
+        }).optional().describe("instead of script: fixed DOM actions, then a postcondition checked on the same page"),
         profile: pi.zod.enum(host === "linux" ? ["user"] : ["user", "verify"]).optional(),
         finish: pi.zod.boolean().optional(),
         timeoutMs: pi.zod.number().optional().describe(`ms; default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}`),
@@ -752,8 +1087,8 @@ export function createFactory(exec: Exec, host: EgoHost = "windows"): CustomTool
         if (!(host === "linux" && profile === "verify")) open.add(profile);
         const run = await runEgoBrowser(p, { exec, sessionId, host }, signal);
         if (run.finished) open.delete(profile);
-        const details = { spaceName: run.spaceName, profile: run.profile, finished: run.finished, ...run.outcome };
-        return { content: [{ type: "text", text: run.text }], details, ...(run.outcome && { isError: false }) };
+        const details = { spaceName: run.spaceName, profile: run.profile, finished: run.finished, ...run.outcome, ...(run.automation && { automation: run.automation }) };
+        return { content: [{ type: "text", text: run.text }], details, ...((run.outcome || run.automation) && { isError: false }) };
       },
 
       async onSession(event) {

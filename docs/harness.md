@@ -650,9 +650,18 @@ npm 배포본에는 `humanizer`, `stop-slop`, `kill-ai-slop`, `plugin-lab`과 �
 
 관리 프로필에서 `screen-fast-path`는 기본으로 꺼져 있습니다.
 
+- **웹**: `ego_browser`를 사용합니다. 공유 탭은 `listSharedUserTabs()`로 확인한 뒤 `intent`에 `targetId`, `actions`, `postcondition`을 지정합니다.
+- **Linux**: `computer.windows()`로 창을 찾고 JS eval에 다음 한 줄을 넣습니다. 확인만 하려면 `action`을 `verify`로 바꿉니다.
+  `// cuelo-ax {"xid":123,"pid":456,"action":"press","target":"저장","verify":"완료"}`
+- **WinBoat**: `vm-desktop.sh`로 UIA를 먼저 사용합니다.
+- **원격 창**: `lab_screen_find`에 `window`, `xid`, `pid`를 지정하고 입력이 있는 `steps`의 마지막 단계에 `verify` 또는 `verifyTemplate`을 둡니다.
+- **원격 한글 입력**: 같은 창을 고정한 뒤 Python eval에서 `Reader.run_bound`와 `BoundStep`의 `paste`를 사용합니다. 클립보드가 비었는지, 입력칸이 선택됐는지 확인하고 다음 단계에서 같은 칸의 값을 읽어 확인합니다.
+- **보안**: 원격 화면 이미지를 전송하지 마세요. 도구 훅은 임의 코드를 격리하는 샌드박스가 아닙니다.
+- **통계**: `lab_screen_find --summary`로 경로별 횟수와 확인 결과를 봅니다. 클립보드 원문과 화면은 통계에 저장하지 않습니다.
+
 「화면 조작 빠른 경로」를 켜면 `lab_screen_find`가 리눅스 X11에서 MIT-SHM으로 창을 직접 읽습니다. 처음 쓸 때 한국어 인식 모델을 검증하고, 한영 OCR 워커는 60초 동안 사용하지 않으면 종료됩니다. `window`에는 창 제목 정규식을 씁니다. 가려진 창도 읽을 수 있습니다. `find`는 `x y 점수 글자`를 돌려줍니다. 화면이 없거나 Wayland인 리눅스에서는 `png`로 기존 이미지만 읽습니다.
 
-`roi`에 창 기준 픽셀 `{x,y,width,height}`를 주면 해당 영역을 먼저 읽고, 찾지 못하면 창 전체를 확인합니다. 화면이 같을 때만 이전 인식 결과를 재사용합니다. `steps`는 최대 16단계이며 각 단계에 `find`, `click`, `waitMs`, `verify`(글자가 없으면 중단) 중 하나를 지정합니다. 예: `{"window":"^Demo$","steps":[{"click":"Next"},{"waitMs":300},{"verify":"Done"}]}`. 클릭할 때는 창을 앞으로 가져와 전체에서 중복을 확인하고 대상을 다시 검증합니다. 같은 글자가 여럿이면 `nth`로 1부터 순번을 지정해야 합니다. 마우스 개입이 감지되면 조작을 중단하고 포인터를 복원합니다.
+`roi`에 창 기준 픽셀 `{x,y,width,height}`를 주면 해당 영역을 먼저 읽고, 찾지 못하면 창 전체를 확인합니다. 화면이 같을 때만 이전 인식 결과를 재사용합니다. `steps`는 최대 16단계이며 각 단계에 `find`, `click`, `waitMs`, `verify`(글자가 없으면 중단) 등을 지정합니다. 예: `{"window":"^Demo$","xid":123,"pid":456,"steps":[{"click":"Next"},{"waitMs":300},{"verify":"Done"}]}`. 클릭할 때는 창을 앞으로 가져와 전체에서 중복을 확인하고 대상을 다시 검증합니다. 같은 글자가 여럿이면 `nth`로 1부터 순번을 지정해야 합니다. 마우스 개입이 감지되면 조작을 중단하고 포인터를 복원합니다.
 
 `verify`에 `timeoutMs`를 지정하면 글자가 나타날 때까지 기다립니다. 이미 입력란에 초점이 있는 창에서만 `window`와 단계별 `roi`를 지정해 `verify`에 `type`을 추가합니다. 영역에서 확인 문구 하나가 정확히 일치해야 영문 소문자, 숫자, 공백을 64자까지 보냅니다. 다음 `verify`로 결과를 확인하세요. 암호 입력에는 쓰지 않습니다.
 

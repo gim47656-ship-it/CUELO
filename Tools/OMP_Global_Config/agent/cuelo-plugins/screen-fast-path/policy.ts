@@ -132,9 +132,10 @@ export function allowingFailure(failures: readonly FindFailure[], question: Imag
 }
 
 export const SYSTEM_BLOCK = `# Screen work fast path
-Bundle act-wait-check in one call:
-1. Local Linux app: \`computer\` AX (AT-SPI) in eval.
+Lock viewer/profile/tab. Never switch on failure. Use --help for commands. Web: ego_browser DOM script; for shared tabs listSharedUserTabs() then intent.targetId + actions + postcondition. Never use local web for a remote browser.
+1. Linux: computer.windows(), AX tree, then JS eval cell containing only // cuelo-ax {"xid":123,"pid":456,"action":"press","target":"Save","verify":"Saved"} (or action verify). After an AX miss try OCR, after OCR miss inspect via same JSON action inspect (local only).
 2. WinBoat Windows app: skill winboat-desktop for direct edit controls or vm-desktop.sh steps (UIA).
 3. Pixel-only window: one lab_screen_find steps batch. Use local findTemplate/clickTemplate/verifyTemplate for icons, waitChange for transitions. Never send remote pixels. For remote menus or keyboard capture, import screen_find from the plugin directory in Python eval; await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=viewer_label). Use Target((x,y,w,h), exact_text_or_local_BGR_patch), BoundStep(target, 'right'|'left'|'type'|'verify', guard, text). Guard the selected field and verify its value next. End with verification. Stop on ambiguity or intervention.
+Use numeric xid + pid from computer.windows() with window title for lab_screen_find. For run_bound first bind there, then resolve win via computer.window('xid') in that cell. Guarded paste is for short non-secret Korean text with empty clipboard; verify the exact field next. No replay after uncertain input. Stop on denial. lab_screen_find --summary for counts.
 4. Remote shell: open console, paste one line; not icon clicks.
-Never ask vision for click coordinates: \`read <image>?q=\` coordinates stay blocked until \`lab_screen_find\` fails on that target. \`?ocr=\` and non-coordinate questions remain allowed.`;
+Never ask vision for click coordinates until local search fails on that target. Remote images: no read, including ?ocr= and ?q=. Keep pixels local.`;
