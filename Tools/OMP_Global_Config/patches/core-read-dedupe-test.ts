@@ -2,7 +2,7 @@
 // extensions/read-dedupe.ts 와 apply-core-patch.mjs 의 pruning.ts 항목을 함께 본다. 실행:
 //   OMP_CORE_PATCH_TARGET=<patched-core copy> bun run patches/core-read-dedupe-test.ts
 // [참조] 바뀌지 않은 파일의 같은 경로 재읽기는 hashline 머리줄 + 짧은 참조가 된다.
-// [본문] 내용이 바뀌면, 범위가 다르면, compaction 뒤면, 오류면, 코어 반복 안내가 붙으면 본문 그대로다.
+// [본문] 내용이 바뀌거나 앞 범위에 포함되지 않거나 compaction 뒤면, 오류면, 코어 반복 안내가 붙으면 본문 그대로다.
 // [고아 없음] supersede·나이 prune·shake·compaction 어느 것이 대상을 지워도, 보내는 context 에서 참조가 대상보다 오래 남지 않는다.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -101,9 +101,13 @@ try {
 	assert.equal(pruneSupersededToolResults(a.getBranch(), tokenizer, superseding).prunedCount, 0);
 	console.log("  PASS");
 
-	console.log("[3] 범위가 다른 읽기, 바뀐 파일은 본문이고, 새 본문은 앞 본문과 참조를 함께 supersede 한다");
+	console.log("[3] 포함 범위는 앞 본문을 참조하고, 변경 후 새 본문은 앞 본문과 참조를 함께 supersede 한다");
 	const ranged = await read(a, "a.ts:1-30");
-	assert.equal(ranged.text, ranged.raw);
+	assert.equal(ranged.details.readReference, first.id);
+	assert.equal(ranged.details.readReferenceBody, ranged.raw);
+	assert.ok(ranged.text.length < ranged.raw.length);
+	assert.equal(outgoing(a).find(m => m.toolCallId === ranged.id)!.content[0]!.text, ranged.text);
+	assert.equal(pruneSupersededToolResults(a.getBranch(), tokenizer, superseding).prunedCount, 0);
 	writeFileSync(join(dir, "a.ts"), bodyText(100));
 	const changed = await read(a, "a.ts");
 	assert.equal(changed.text, changed.raw);
