@@ -210,10 +210,16 @@ export function workContext(manager: SessionManager) {
       }
       if ((interrupted || cached.needsContinuation) && (input?.role !== "user" || !continuing(requestText(input.content)))) return;
       const messages = [...event.messages];
-      // A provider-native compaction block must lead the request (Anthropic 400 compaction_block_misplaced),
-      // so a run resumed without a user turn gets the card right after the leading summary.
-      const lead = messages.findIndex(m => m.role !== "compactionSummary");
-      messages.splice(user >= 0 ? user : lead < 0 ? messages.length : lead, 0, { role: "custom", customType: HANDOVER, content: cached.content, display: false, attribution: "agent", timestamp: Date.parse(marker.timestamp) });
+      // A native Anthropic compaction block must open the request, folded into the assistant turn right after it
+      // (400 compaction_block_misplaced). Without a user turn the card goes past that turn and its tool results,
+      // the slot core context notes use.
+      const head = messages[0];
+      let slot = 0;
+      if (head?.role === "compactionSummary") {
+        slot = head.providerPayload?.type === "anthropicCompaction" && messages[1]?.role === "assistant" ? 2 : 1;
+        while (messages[slot]?.role === "toolResult") slot++;
+      }
+      messages.splice(user >= 0 ? user : slot, 0, { role: "custom", customType: HANDOVER, content: cached.content, display: false, attribution: "agent", timestamp: Date.parse(marker.timestamp) });
       return { messages };
     });
   };
