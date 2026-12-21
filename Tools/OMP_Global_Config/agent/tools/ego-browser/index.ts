@@ -840,7 +840,7 @@ function spawnScript(
   return promise;
 }
 
-/** 공식 ego lite 실행기: PATH의 `ego-browser nodejs`(Linux는 CUELO 래퍼 → `/usr/bin/ego-browser`). */
+/** 공식 ego lite 실행기: PATH의 `ego-browser nodejs`(Linux는 CUELO 래퍼 → 공식 CLI `/opt/citrolabs/ego-lite/ego-browser`). */
 export const defaultExec: Exec = (args, input, options) => spawnScript("ego-browser", args, input, options);
 
 /** WSL이 아닌 Linux인지. WSL 커널의 /proc/version에는 microsoft가 들어 있다. */
