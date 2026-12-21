@@ -75,6 +75,28 @@ test("shared tab and profile remain pinned after miss",async()=>{
   expect(JSON.stringify(h.logs)).not.toContain("Private");
 });
 
+test("local browser frame screenshots bind one window without granting input", async () => {
+  const inspect = '// cuelo-ax {"action":"inspect","xid":123,"pid":456}';
+  for (const prompt of ["ego lite beta 창 왼쪽 위 버튼 스샷 찍어봐", "한번스샷찍어서보셈", "화면캡쳐해바", "크롬 제목 표시줄 스크린샷 찍어줘", "크롬 제목 표시줄을 캡처해줘"]) {
+    const h = harness(prompt);
+    expect(h.guide).toBeDefined();
+    expect(h.eval('await computer.windows({app:"ego-lite"})')?.block).not.toBe(true);
+    expect(h.eval(inspect)?.input?.code).toContain("w.screenshot");
+    h.result("inspected");
+    expect(h.eval(inspect.replace("456", "457"))?.block).toBe(true);
+    expect(h.eval('// cuelo-ax {"action":"press","target":"OK","verify":"Done","xid":123,"pid":456}')?.block).toBe(true);
+    expect(h.call("ego_browser",{script:"await task.newPage()"})?.block).toBe(true);
+    await h.find({...viewer,window:"ego-lite",steps});
+    expect(h.requests).toHaveLength(0);
+  }
+  for (const prefix of ["AnyDesk", "WinBoat", "공유 탭", '<chrome-tab target="A">', "웹페이지", "https://example.org"]) {
+    expect(harness(`${prefix} ego lite 제목 표시줄 화면 캡처해줘`).eval(inspect)?.block).toBe(true);
+  }
+  const page = harness("ego lite에서 스샷 찍어줘");
+  expect(page.eval(inspect)?.block).toBe(true);
+  expect(page.call("ego_browser",{script:"await page.screenshot()"})?.block).not.toBe(true);
+});
+
 test("AX -> OCR -> scoped inspection only on same local target",async()=>{
   const h=harness("리눅스 앱",[{code:3}]);
   const ax=(action:string,pid=456)=>h.eval("// cuelo-ax "+JSON.stringify({action,xid:123,pid,verify:"Done"}));

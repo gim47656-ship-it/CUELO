@@ -7,6 +7,9 @@ const WEB = /브라우저|엣지|에지창|크롬|웹\s*(?:페이지|사이트|�
 const PIXEL = /픽셀|캔버스|pixel.only|lab_screen_find/i;
 const LOCAL = /리눅스\s*(?:앱|프로그램)|linux (?:app|desktop)|AT-SPI/i;
 const SCREEN_REQUEST = /컴퓨터\s*유[즈스]|computer[ _-]?use|\bscreen(?:shot)?\b|click (?:the|on)|press the .*? button|화면|스크린샷|윈도우\s*창|클릭해|눌러\s*줘/i;
+const VISUAL = /(?:스크린샷|스샷)\s*(?:을\s*)?(?:찍|캡[처쳐]|보여)|화면\s*(?:캡[처쳐]|디자인|배치)|take a screenshot/i;
+const FRAME = /제목\s*표시줄|타이틀\s*바|창\s*(?:테두리|버튼|왼쪽\s*위|좌측\s*상단)|\b(?:title\s*bar|window (?:controls|frame))\b/i;
+const PAGE = /<chrome-tab\b|https?:\/\/|웹\s*사이트|페이지|탭\s*(?:내용|안)|\b(?:page|website|dom)\b/i;
 const STOP = /UserIntervened|PermissionDenied|permission (?:denied|refused)|not authorized|refused by|intervention|access denied|focus or target changed|identity changed|권한 거부|사용자 개입/i;
 const PIXELS = /(?:\.\s*|\[\s*['"])(?:screenshot|zoom|observe|frames|click|doubleClick|double_click|mouseDown|drag|scroll|move)(?:['"]\s*\])?\s*\(/i;
 const INPUT = /(?:\.\s*|\[\s*['"])(?:click|doubleClick|press|paste|type|setValue|set_value|perform|focus|drag|scroll|select|raise_?|acquire|clipboard\s*\.\s*write)(?:['"]\s*\])?\s*\(/;
@@ -32,7 +35,7 @@ function environment(prompt: string): Environment | undefined {
 }
 
 export function screenRequest(prompt: string) {
-  return Boolean(environment(prompt) || SCREEN_REQUEST.test(prompt));
+  return Boolean(environment(prompt) || SCREEN_REQUEST.test(prompt) || VISUAL.test(prompt));
 }
 
 function blocked(reason: string) { return { block: true as const, reason: `screen-fast-path: ${reason}` }; }
@@ -59,14 +62,26 @@ export class Automation {
   private vmWindow?: string;
   private readonly anydesk: boolean;
   private readonly visual: boolean;
+  private readonly page: boolean;
+  private frameOnly = false;
   private readonly attached: boolean;
   private vmRefs = new Set<string>();
   env?: Environment;
 
+  private selectEnvironment(text: string, windowTarget: boolean) {
+    this.env = environment(text);
+    if (this.env === "web" && this.visual && windowTarget && !this.page) {
+      this.env = "linux";
+      this.frameOnly = true;
+    }
+  }
+
   constructor(prompt: string, private log: Log) {
-    this.env = environment(prompt);
+    const frame = FRAME.test(prompt);
+    this.visual = VISUAL.test(prompt) || (frame && /캡[처쳐]|찍어|\b(?:capture|screenshot)\b/i.test(prompt));
+    this.page = PAGE.test(prompt);
+    this.selectEnvironment(prompt, frame);
     this.anydesk = /any\s*desk|[애에]니\s*데스크/i.test(prompt);
-    this.visual = /스크린샷\s*(?:찍|캡처|보여)|take a screenshot|화면\s*(?:디자인|배치)/i.test(prompt);
     this.attached = /<chrome-tab target=/.test(prompt);
   }
 
@@ -110,6 +125,7 @@ export class Automation {
 
   screen(id: string, p: Screen) {
     if (this.web) return blocked(LOCK);
+    if (this.frameOnly) return blocked(FAST);
     if ((this.env === "linux" || this.env === "winboat") && !this.viewer && this.status !== "miss") return blocked(FAST);
     if (this.env === "linux" && !this.counts.AX || this.env === "winboat" && !this.counts.UIA) return blocked(FAST);
     if (this.last === "AX" && this.status !== "miss") return blocked(FAST);
@@ -172,6 +188,7 @@ export class Automation {
     const code = String(toolName === "eval" ? input.code : input.command);
     if ((this.env || this.frozen) && NATIVE_INPUT.test(code)) return blocked(FAST);
     if (this.env && !relay && BROWSER.test(code)) return blocked(LOCK + " Use ego_browser only for web.");
+    if (relay && toolName === "eval" && code.startsWith("// cuelo-ax ")) return blocked(LOCK);
     if (relay && !/\b(?:computer|desktop)\s*[.[]/.test(code)) return;
     if (toolName === "bash") {
       const vm = code.match(/vm-desktop\.sh["']?\s+([\w-]+)/);
@@ -203,7 +220,7 @@ export class Automation {
       return;
     }
     if (input.actions) return blocked(FAST);
-    if (!this.env && /\bcomputer\.windows?\s*\(/.test(code)) this.env = environment(code);
+    if (!this.env && /\bcomputer\.windows?\s*\(/.test(code)) this.selectEnvironment(code, true);
     if (code.startsWith("// cuelo-ax ")) return this.ax(id, input, code.slice(12));
     const direct = code.replace(/\?\.\s*(?=\()/g, "");
     const desktop = /\b(?:computer|desktop)\s*[.[]|\.run_bound\s*\(/.test(code);
@@ -237,6 +254,7 @@ export class Automation {
     try { p = JSON.parse(json); } catch { return blocked("Expected // cuelo-ax followed by JSON."); }
     if (input.language !== "js" || !isId(p?.xid) || !isId(p.pid) || this.web || this.remote) return blocked(LOCK);
     const inspect = p.action === "inspect";
+    if (this.frameOnly && !inspect && p.action !== "verify") return blocked(FAST);
     if (inspect && !this.visual && this.misses < (this.env === "pixel" ? 2 : 1)) return blocked(FAST);
     if (!inspect && (this.env === "pixel" || !["press", "verify"].includes(p.action) || typeof p.verify !== "string" || !p.verify.trim() || (p.action === "press" && (typeof p.target !== "string" || !p.target.trim())))) return blocked(FAST);
     const conflict = this.bind(p.xid, p.pid);
