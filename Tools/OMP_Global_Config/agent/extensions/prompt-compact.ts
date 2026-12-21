@@ -116,7 +116,7 @@ function loadMakerCopy() {
 function loadPromptConfig() {
   let config: { skills?: { promptCatalog?: SkillCatalog }; makerPromptMode?: unknown } | undefined;
   try {
-    config = Bun.YAML.parse(readFileSync(join(AGENT_DIR, "config.yml"), "utf8"));
+    config = Bun.YAML.parse(readFileSync(join(AGENT_DIR, "config.yml"), "utf8")) as typeof config;
   } catch {
     // Missing/unreadable configuration keeps the complete discovery surface.
   }

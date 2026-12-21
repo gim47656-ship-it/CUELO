@@ -57,7 +57,7 @@ describe("Maker meter", () => {
     expect(JSON.stringify(second[0])).toBe(JSON.stringify(first[0]));
     expect(second[1]).toEqual(responded);
     expect(texts(second[2])).toBe("result\n\n[meter turn=2 elapsed=4s ctx=1k]");
-    expect(second.slice(0, 3)).toEqual(run(secondInput.slice(0, 3)));
+    expect(second.slice(0, 3)).toEqual(run(secondInput.slice(0, 3))!);
     expect(texts(second[3])).toBe("result\n\n[meter turn=2 elapsed=7s ctx=1k]");
     const third = run([...secondInput, used(9000, 60000, 8000, 400), result("c", 13100)])!;
     expect(JSON.stringify(third.slice(0, 4))).toBe(JSON.stringify(second));
