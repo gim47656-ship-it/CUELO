@@ -33212,6 +33212,322 @@ EDITS.push({
 	patched: "- macOS app that may be closed or windowless? Start with `computer.apps.open(app)` and use its `window` (null: none appeared); it launches only if needed. `computer.window(…)` is for known-open windows and read-only work.\n- User-designated task window (AnyDesk, WinBoat, test app, etc.) in a session where the user requested the work: standing permission to focus it directly (`xdotool windowactivate`, `raise()`, `takeover`), operate, then restore the previous window and pointer. Never ask the user to Alt+Tab or keep the window in front for 60 seconds. Explicit `refuse` still forbids takeover/raise/acquire; physical intervention (`UserIntervened`) is never overridden; the <critical> risk gates (deletion, production server stop/restart, payment, external transmission, account/security/system-settings changes, sensitive screens to external models) still require confirmation. Do not call `control.acquire` for this without user request and live confirmation.\n",
 });
 
+// Pace selection on the last patchable npm SDK (19.4.9). Keep older deployed bodies reversible.
+{
+	const update = (file, from, to) => {
+		let hits = 0;
+		for (const entry of EDITS) {
+			for (const candidate of [entry, ...(entry.alternates ?? [])]) {
+				if (candidate.file !== file || !candidate.patched.includes(from)) continue;
+				const prior = candidate.patched;
+				candidate.patched = prior.replace(from, () => to);
+				if (!candidate.legacyPatched) candidate.legacyPatched = prior;
+				if (candidate.marker.includes(from)) candidate.marker = candidate.marker.replace(from, () => to);
+				hits++;
+			}
+		}
+		if (!hits) throw new Error(`Missing pace migration: ${file}: ${from.slice(0, 80)}`);
+	};
+	EDITS.push({
+		file: "../pi-ai/src/auth/usage-report.ts", marker: "export function windowPaceSlack",
+		anchor: `/** Normalize a window’s used fraction for ranking. */`,
+		patched: `export function windowPaceSlack(limit: UsageLimit, nowMs: number, fallbackDurationMs: number): number {
+	const reset = windowResetAt(limit.window);
+	const duration = limit.window?.durationMs;
+	const span = duration && duration > 0 && Number.isFinite(duration) ? duration : fallbackDurationMs;
+	const elapsed = reset === undefined ? 0 : Math.min(1, Math.max(0, 1 - (reset - nowMs) / span));
+	return elapsed - Math.min(1, Math.max(0, resolveUsedFraction(limit) ?? 0));
+}
+
+/** Normalize a window’s used fraction for ranking. */`,
+	});
+	EDITS.push({
+		file: "../pi-ai/src/auth/types.ts", marker: "releaseAutomatic?(",
+		anchor: `export interface SessionsApi {`,
+		patched: `export interface SessionsApi {
+	isRestricted(provider: string, sessionId: string | undefined): boolean;
+	isExplicit(provider: string, sessionId: string | undefined): boolean;
+	releaseAutomatic?(provider: string, sessionId: string): boolean;`,
+	});
+	EDITS.push({
+		file: "../pi-ai/src/auth/affinity.ts", marker: "recentSessionCounts(",
+		anchor: `	/** Clears the last credential used by a session for a provider. */`,
+		patched: `	isExplicit(provider: string, sessionId: string | undefined): boolean {
+		if (!sessionId) return false;
+		const pin = this.#lookup(provider, sessionId);
+		if (pin === null) throw new Error("Cannot verify the session's OAuth account");
+		return pin?.explicit === true || !!pin?.exactLabel;
+	}
+
+	releaseAutomatic(provider: string, sessionId: string): boolean {
+		const pin = this.get(provider, sessionId);
+		if (!pin || pin.explicit || pin.exactLabel) return false;
+		this.clear(provider, sessionId);
+		return true;
+	}
+
+	recentSessionCounts(provider: string, nowMs: number, windowMs: number, excludeSessionId?: string): Map<number, number> {
+		const counts = new Map<number, number>();
+		const sessions = this.#sessionLastCredential.get(provider);
+		if (!sessions) return counts;
+		for (const id of sessions.keys()) {
+			const pin = sessions.peek(id);
+			if (!pin || id === excludeSessionId || pin.lastUsedAtMs === undefined || nowMs - pin.lastUsedAtMs >= windowMs) continue;
+			const key = pin.credentialId;
+			if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		return counts;
+	}
+
+	/** Clears the last credential used by a session for a provider. */`,
+	});
+	update("../pi-ai/src/auth-storage.ts", `if (provider !== "anthropic") affinity.clearProvider(provider);`, `if (provider !== "anthropic" && provider !== "openai-codex") affinity.clearProvider(provider);`);
+	{
+		const entry = EDITS.find(e => e.file === "../pi-ai/src/usage/claude.ts" && e.marker === "// CUELO: no idle expiry for the serving Anthropic account.");
+		entry.legacyPatched = entry.patched;
+		entry.patched = entry.marker = entry.anchor;
+	}
+	EDITS.push({
+		file: "../pi-ai/src/usage/openai-codex.ts", marker: "stickyWarmMs: 60 * 60_000,",
+		anchor: `export const codexRankingStrategy: CredentialRankingStrategy = {`,
+		patched: `export const codexRankingStrategy: CredentialRankingStrategy = {
+	stickyWarmMs: 60 * 60_000,`,
+	});
+	update("src/task/executor.ts", `agent.name === "maker" && !/\\[character-summon\\s/u.test(task) ? ["anthropic"] : undefined`, `!/\\[character-summon\\s/u.test(task) ? ["anthropic", "openai-codex"] : undefined`);
+	EDITS.push({
+		file: "src/session/session-maintenance.ts", marker: "export function releaseAfterRewrite(",
+		anchor: `export class SessionMaintenance {`,
+		patched: `export function releaseAfterRewrite(host: Pick<SessionMaintenanceHost, "modelRegistry" | "sessionId">, data?: Record<string, unknown>, codexRemote = false): void {
+	const sessions = host.modelRegistry.authStorage.sessions;
+	const id = host.sessionId();
+	if (!codexRemote && !data?.openaiRemoteCompaction && !data?.openAiRemoteCompaction) {
+		sessions.releaseAutomatic?.("openai-codex", id);
+	}
+	if (!isRecord(data?.anthropicCompaction) || !data.anthropicCompaction.encryptedContent) {
+		sessions.releaseAutomatic?.("anthropic", id);
+	}
+}
+
+export class SessionMaintenance {`,
+	});
+	EDITS.push({
+		file: "src/session/session-maintenance.ts", marker: "releaseAfterRewrite(this.#host, args.",
+		anchor: `		const savedCompactionEntry = newEntries.find(e => e.type === "compaction" && e.id === entryId) as`,
+		patched: `		releaseAfterRewrite(this.#host, args.preserveData, !!args.codexCompaction);
+		const savedCompactionEntry = newEntries.find(e => e.type === "compaction" && e.id === entryId) as`,
+	});
+	update("../pi-ai/src/auth/select.ts", `	usageResetAtMs,
+	windowRequiredDrain,
+} from "./usage-report";
+import { resolveUsedFraction } from "../usage";`, `	usageResetAtMs,
+	windowPaceSlack,
+	windowRequiredDrain,
+} from "./usage-report";
+import { resolveUsedFraction } from "../usage";`);
+	EDITS.push({
+		file: "../pi-ai/src/auth/select.ts", marker: "readonly #resolving =",
+		anchor: `	#deps: CredentialSelectorDeps;`,
+		patched: `	readonly #resolving = new Map<number, number>();
+
+	#reserveResolution(id: number | undefined): Disposable | undefined {
+		if (id === undefined) return undefined;
+		const pending = this.#resolving;
+		pending.set(id, (pending.get(id) ?? 0) + 1);
+		return {
+			[Symbol.dispose]() {
+				const remaining = pending.get(id)! - 1;
+				if (remaining) pending.set(id, remaining);
+				else pending.delete(id);
+			},
+		};
+	}
+
+	#deps: CredentialSelectorDeps;`,
+	});
+	const weekly = ANTHROPIC_LOWEST_WEEKLY_SELECTION.replace("OAUTH_REFRESH_SKEW_MS", "oauthRefreshSkewMs(provider)");
+	const pace = `		// CUELO: balance weekly pace only within available service-tier slots.
+		const balance = provider === "anthropic" || provider === "openai-codex";
+		if (balance && shouldRank && strategy) {
+			const nowMs = Date.now();
+			const recent = this.#deps.affinity.recentSessionCounts(provider, nowMs, 5 * 60_000, sessionId);
+			const weekly = candidates.map(candidate => {
+				const credential = candidate.selection.credential;
+				if (
+					candidate.inReserve === true || candidate.allowanceSpent === true ||
+					((credential.refresh ?? "").trim().length === 0 && nowMs + oauthRefreshSkewMs(provider) >= credential.expires) ||
+					this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes) ||
+					(planGate && planGate(candidate.usage) === false)
+				) return undefined;
+				const usage = candidate.usage;
+				const limits = usage ? reserveUsageLimits(strategy, usage, rankingContext) : [];
+				if (isUsageLimitReached(limits)) return undefined;
+				const { primary } = usage ? strategy.findWindowLimits(usage, rankingContext) : {};
+				const weeks = limits.filter(limit => limit.scope.windowId === "7d" || limit.window?.id === "7d");
+				// A weekly-only report still breaks ties within the unknown 5h bucket.
+				const measured = candidate.usageChecked && (weeks.length > 0 || provider === "openai-codex") &&
+					limits.every(limit => {
+						const used = resolveUsedFraction(limit);
+						return limit.status !== "unknown" && typeof used === "number" &&
+							Number.isFinite(used) && used >= 0 && used < 1;
+					});
+				const id = credentialIds[candidate.selection.index];
+				const load = id === undefined ? 0 : (recent.get(id) ?? 0) + (this.#resolving.get(id) ?? 0);
+				const five = measured && primary ? resolveUsedFraction(primary) : undefined;
+				return {
+					tier: candidate.serviceTierOffered === true ? 0 : candidate.serviceTierOffered === false ? 2 : 1,
+					slack: (measured && weeks.length ? Math.min(...weeks.map(limit => windowPaceSlack(limit, nowMs, 7 * 86_400_000))) : 0) - load * 0.04,
+					five: five ?? 0,
+					group: five === undefined ? 2 : Number(five >= PRIMARY_WINDOW_HOT_FRACTION),
+					used: measured && weeks.length ? Math.max(...weeks.map(limit => resolveUsedFraction(limit)!)) : 0,
+					priority: candidate.accountPriority ?? 0,
+					index: candidate.selection.index,
+				};
+			});
+			// Preserve upstream slots for blocked, exhausted, reserve or ineligible accounts.
+			const slots = candidates.flatMap((_candidate, pos) => weekly[pos] ? [pos] : []);
+			const preferred = [...slots].sort((left, right) => {
+				const a = weekly[left]!;
+				const b = weekly[right]!;
+				return a.tier - b.tier || a.group - b.group ||
+					(Math.abs(b.slack - a.slack) > 1e-12 ? b.slack - a.slack : 0) ||
+					a.used - b.used || a.five - b.five || b.priority - a.priority || a.index - b.index;
+			}).map(pos => candidates[pos]!);
+			slots.forEach((pos, order) => { candidates[pos] = preferred[order]!; });
+		}
+		const preflightFailures = new Set<OAuthCandidate>();`;
+	const selection = EDITS.find(e => e.patched === weekly);
+	for (const candidate of [selection, ...selection.alternates]) {
+		candidate.patched = pace;
+		candidate.marker = "// CUELO: balance weekly pace";
+		candidate.excludes = [...[candidate.excludes ?? []].flat(), weekly];
+	}
+	selection.alternates.push({ file: selection.file, anchor: selection.anchor, marker: selection.marker, requires: weekly, legacyPatched: weekly, patched: pace });
+	{
+		const entry = EDITS.find(e => e.file === "../pi-ai/src/auth/select.ts" && e.marker === "if (provider === \"anthropic\" || sessionPinIsExplicit || preferredCandidate === undefined) return false;");
+		entry.legacyPatched = entry.patched;
+		entry.patched = entry.marker = entry.anchor;
+	}
+	EDITS.push({
+		file: "../pi-ai/src/auth/select.ts", marker: "!balance && rankedWinner?.reclaimReady === true &&",
+		anchor: `rankedWinner?.reclaimReady === true &&`,
+		patched: `!balance && rankedWinner?.reclaimReady === true &&`,
+	});
+	EDITS.push({
+		file: "../pi-ai/src/auth/select.ts", marker: "!balance && preferredCandidate.inReserve === true &&",
+		anchor: `preferredCandidate.inReserve === true &&`,
+		patched: `!balance && preferredCandidate.inReserve === true &&`,
+	});
+	update("../pi-ai/src/auth/select.ts", `provider === "anthropic" &&
+			sessionCredential?.credentialId`, `balance &&
+			sessionCredential?.credentialId`);
+	EDITS.push({
+		file: "../pi-ai/src/auth/select.ts", marker: "if (hasPlanRequirement && (sessionPinIsExplicit || sessionPreferredIsWarm) && sessionPreferredCandidate > 0 && !pinEvictedAfterPreflight) {",
+		anchor: `if (hasPlanRequirement && sessionPreferredCandidate > 0 && !pinEvictedAfterPreflight) {`,
+		patched: `if (hasPlanRequirement && (sessionPinIsExplicit || sessionPreferredIsWarm) && sessionPreferredCandidate > 0 && !pinEvictedAfterPreflight) {`,
+	});
+	EDITS.push({
+		file: "../pi-ai/src/auth/select.ts", marker: "const reserved = balance",
+		anchor: `		let preflightRows: StoredAuthCredential[] | undefined;`,
+		patched: `		// Reserve before the first preflight await, including calls without a session id.
+		const reserved = balance && candidates.length ? credentialIds[candidates[0]!.selection.index] : undefined;
+		using reservation = this.#reserveResolution(reserved);
+		let preflightRows: StoredAuthCredential[] | undefined;`,
+	});
+	EDITS.push({
+		file: "src/thread/services/auth-protocol.ts", marker: "\"sessions.releaseAutomatic\": RpcMethod",
+		anchor: `	"sessions.release": RpcMethod<[provider: string, sessionId: string], boolean>;`,
+		patched: `	"sessions.isRestricted": RpcMethod<[provider: string, sessionId: string | undefined], boolean>;
+	"sessions.isExplicit": RpcMethod<[provider: string, sessionId: string | undefined], boolean>;
+	"sessions.releaseAutomatic": RpcMethod<[provider: string, sessionId: string], boolean>;
+	"sessions.release": RpcMethod<[provider: string, sessionId: string], boolean>;`,
+	});
+	EDITS.push({
+		file: "src/thread/services/auth-remote.ts", marker: "releaseAutomatic: \"callSync\"",
+		anchor: `permits: "callSync", release: "callSync"`,
+		patched: `permits: "callSync", release: "callSync",
+			isRestricted: "callSync", isExplicit: "callSync", releaseAutomatic: "callSync"`,
+	});
+	EDITS.push({
+		file: "src/thread/services/auth.ts", marker: "\"sessions.releaseAutomatic\": (storage",
+		anchor: `		"sessions.release": (storage, provider, sessionId) => storage.sessions.release(provider, sessionId),`,
+		patched: `		"sessions.isRestricted": (storage, provider, sessionId) => storage.sessions.isRestricted(provider, sessionId),
+		"sessions.isExplicit": (storage, provider, sessionId) => storage.sessions.isExplicit(provider, sessionId),
+		"sessions.releaseAutomatic": (storage, provider, sessionId) => storage.sessions.releaseAutomatic?.(provider, sessionId) ?? false,
+		"sessions.release": (storage, provider, sessionId) => storage.sessions.release(provider, sessionId),`,
+	});
+	update("../pi-ai/src/auth/affinity.ts", `if (!credential || credential.exactLabel) return false;`, `if (!credential || credential.exactLabel || ((provider === "anthropic" || provider === "openai-codex") && credential.explicit)) return false;`);
+	update("../pi-ai/src/auth/select.ts", `if (sessionCredential?.type === "oauth" && sessionCredential.exactLabel) {`, `if (sessionCredential?.type === "oauth" && (sessionCredential.exactLabel || ((provider === "anthropic" || provider === "openai-codex") && sessionPinIsExplicit))) {
+			if (!sessionCredential.exactLabel && enforceAccounts) {
+				const account = sessionPreferredCredential && oauthAccountKey(sessionPreferredCredential);
+				if (!account || !accountIds?.has(account)) throw new Error("Pinned OAuth account unavailable");
+			}`);
+	update("../pi-ai/src/auth/select.ts", `			return this.tryOAuth(provider, exactSelection, providerKey, sessionId, options, {`, `			const resolved = await this.tryOAuth(provider, exactSelection, providerKey, sessionId, options, {`);
+	update("../pi-ai/src/auth/select.ts", `				allowFallback: false,
+			});`, `				allowFallback: false,
+				sessionBasis: sessionCredential,
+			});
+			if (!sessionCredential.exactLabel && (!resolved || resolved.credentialId !== sessionCredential.credentialId)) {
+				throw new Error("Pinned OAuth account unavailable");
+			}
+			return resolved;`);
+	update("../pi-ai/src/auth/cascade.ts", `if (serviceTierUnavailable && !restricted && !exactOAuthLabel)`, `if (serviceTierUnavailable && !restricted && !exactOAuthLabel && !((provider === "anthropic" || provider === "openai-codex") && sessionBasis?.explicit))`);
+	update("../pi-ai/src/auth/cascade.ts", `		// CUELO: the fallback key file is read only when the selector confirms the weekly decision.`, `		if ((provider === "anthropic" || provider === "openai-codex") && !sessionBasis && this.#deps.affinity.isExplicit(provider, sessionId)) {
+			throw new Error("Pinned OAuth account unavailable");
+		}
+		// CUELO: only an automatic session may fall back after weekly exhaustion.`);
+	EDITS.push({
+		file: "../pi-ai/src/auth/rotation.ts", marker: "&& sticky?.explicit) return;",
+		anchor: `		const sticky = this.#deps.affinity.get(provider, sessionId);`,
+		patched: `		const sticky = this.#deps.affinity.get(provider, sessionId);
+		if ((provider === "anthropic" || provider === "openai-codex") && sticky?.explicit) return;`,
+	});
+	EDITS.push({
+		file: "../pi-ai/src/auth/rotation.ts", marker: "!this.#deps.affinity.isExplicit(provider, sessionId)) this.#deps.affinity.clear",
+		anchor: `
+		this.#deps.affinity.clear(provider, sessionId);
+		this.#deps.blocks.mark(`,
+		patched: `
+		if (!(provider === "anthropic" || provider === "openai-codex") || !this.#deps.affinity.isExplicit(provider, sessionId)) this.#deps.affinity.clear(provider, sessionId);
+		this.#deps.blocks.mark(`,
+	});
+	update("../pi-ai/src/auth/rotation.ts", `// Preserve an exact summon identity while recording the target account's usage block.
+		const exactAccountLabel = this.#deps.affinity.exactLabel(provider, sessionId);`, `// Preserve an exact summon identity while recording the target account's usage block.
+		const exactAccountLabel = this.#deps.affinity.exactLabel(provider, sessionId) ||
+			((provider === "anthropic" || provider === "openai-codex") && this.#deps.affinity.isExplicit(provider, sessionId));`);
+	update("../pi-ai/src/auth/rotation.ts", `// Explicit character affinity never rotates for authentication or transport failures.
+		const exactAccountLabel = this.#deps.affinity.exactLabel(provider, sessionId);`, `// Explicit character affinity never rotates for authentication or transport failures.
+		const exactAccountLabel = this.#deps.affinity.exactLabel(provider, sessionId) ||
+			((provider === "anthropic" || provider === "openai-codex") && this.#deps.affinity.isExplicit(provider, sessionId));`);
+	update("../pi-ai/src/auth/cascade.ts", `if (this.#deps.affinity.exactLabel(provider, sessionId)) return false;`, `if (this.#deps.affinity.isExplicit(provider, sessionId)) return false;`);
+	update("../pi-ai/src/auth/select.ts", `logger.debug("Exact summon forced refresh failed", { provider, error: String(error) });`, `if (!sessionCredential.exactLabel) throw new Error("Pinned OAuth account unavailable", { cause: error });
+					logger.debug("Exact summon forced refresh failed", { provider, error: String(error) });`);
+	update("../pi-ai/src/auth/select.ts", "if (!exactSelection) return undefined;", `if (!exactSelection) return undefined;
+			using reservation = this.#reserveResolution((provider === "anthropic" || provider === "openai-codex") ? credentialIds[exactSelection.index] : undefined);`);
+	EDITS.push({ file: "../pi-ai/src/auth/affinity.ts", marker: "const previous = !explicit && lastUsedAtMs",
+		anchor: "const previous = sessionMap.get(sessionId);",
+		patched: `const previous = !explicit && lastUsedAtMs !== undefined && (provider === "anthropic" || provider === "openai-codex")
+			? this.#lookup(provider, sessionId) : sessionMap.get(sessionId);
+		if (previous === null) return false;` });
+	EDITS.push({ file: "../pi-ai/src/auth/affinity.ts", marker: "previous?.explicit || previous?.exactLabel",
+		anchor: "const isExplicit = explicit || (sameCredential && previous?.explicit === true);",
+		patched: `if (!explicit && !sameCredential && (provider === "anthropic" || provider === "openai-codex") && (previous?.explicit || previous?.exactLabel)) return false;
+		const isExplicit = explicit || (sameCredential && previous?.explicit === true);` });
+	EDITS.push({ file: "../pi-ai/src/auth/cascade.ts", marker: "sessionBasis?.explicit) throw oauthRefreshFailure",
+		anchor: "if (restricted) {\n\t\t\tif (oauthRefreshFailure)",
+		patched: `if ((provider === "anthropic" || provider === "openai-codex") && sessionBasis?.explicit) throw oauthRefreshFailure ?? new Error("Pinned OAuth account unavailable");
+		if (restricted) {
+			if (oauthRefreshFailure)` });
+	EDITS.push({ file: "../pi-ai/src/auth/affinity.ts", marker: "Cannot verify stored session affinity",
+		anchor: "logger.debug(\"Failed to read session sticky credential from persistent store cache\", { err });",
+		patched: `if (provider === "anthropic" || provider === "openai-codex") throw new Error("Cannot verify stored session affinity", { cause: err });
+			logger.debug("Failed to read session sticky credential from persistent store cache", { err });` });
+	for (const [indent, reason] of [["\t\t", "shake"], ["\t\t", "drop-images"], ["\t\t\t", "shake"]]) {
+		const anchor = `\n${indent}this.#host.resetAdvisorRuntimes("${reason}");`;
+		const patched = `${anchor}\n${indent}releaseAfterRewrite(this.#host, getLatestCompactionEntry(this.#host.sessionManager.getBranchView())?.preserveData);`;
+		EDITS.push({ file: "src/session/session-maintenance.ts", anchor, marker: patched, patched });
+	}
+}
+
 /** All possible targets, including files reached only by a version alternate. */
 export function corePatchTargetFiles() {
 	return [...new Set(EDITS.flatMap(entry => [entry.file, ...(entry.alternates ?? []).map(candidate => candidate.file)]))];

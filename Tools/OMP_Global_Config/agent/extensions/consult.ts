@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { SECRET_CONTENT, toolResult, type HelperResult } from "./skim";
 import { helperAttemptRecorder } from "./lib/helper-usage";
+import { helperAuthSessionId } from "./lib/helper-auth";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 
 /**
@@ -82,13 +83,13 @@ export async function consultModel(input: ConsultInput, ctx: ExtensionContext, s
   const sessionId = ctx.sessionManager.getSessionId();
   const usage = helperAttemptRecorder(ctx, { purpose: "consult", model: target });
   try {
-    if (!(await ctx.modelRegistry.getApiKey(target, sessionId, { signal }))) return reject(`${resolved} 자격을 찾지 못했습니다.`, resolved);
+    if (!(await ctx.modelRegistry.getApiKey(target, helperAuthSessionId(ctx, target.provider), { signal }))) return reject(`${resolved} 자격을 찾지 못했습니다.`, resolved);
     const prompt = context ? `질문:\n${question}\n\n<context>\n${context}\n</context>` : `질문:\n${question}`;
     const response: AssistantMessage = await usage.complete(target, {
       systemPrompt: [CONSULT_SYSTEM],
       messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
     }, {
-      apiKey: ctx.modelRegistry.resolver(target, sessionId), sessionId, maxTokens: target.maxTokens ?? undefined,
+      apiKey: ctx.modelRegistry.resolver(target, helperAuthSessionId(ctx, target.provider)), sessionId, maxTokens: target.maxTokens ?? undefined,
       ...(effort ? { reasoning: effort as never } : { disableReasoning: true }), // Effort은 const enum이라 문자열을 단언한다.
       // 한 번 묻고 끝나는 본문이라 캐시가 다시 읽히지 않는다(cross_review와 같은 이유로 Anthropic 캐시 쓰기를 끈다).
       ...(target.provider === "anthropic" ? { cacheRetention: "none" as const } : {}),

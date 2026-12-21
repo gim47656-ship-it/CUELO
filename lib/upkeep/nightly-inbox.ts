@@ -1284,14 +1284,14 @@ function accountStartBlock(source: string, start: AccountStartExport | undefined
   const head = [
     "## 새 세션 첫 계정 선택",
     "",
-    `\`${source}\`의 세션 기록과 계정 사용량 이력에서 최근 7일(UTC)에 만든 새 Main 세션의 첫 Claude 계정이 시작 때 주간 최저였는지 센 정수입니다. HANDOFF의 「Claude 계정 주간 최저 선택 부활(0.10.316)」 항목을 판정할 때 씁니다. 5시간 85% 이상은 뒤, 미측정은 맨 뒤로 보고 동률과 5시간 표본이 없어 순서를 못 가린 경우는 판정 못 함으로 세며, 계정 id와 세션 id는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
+    `\`${source}\`의 세션 기록과 계정 사용량 이력에서 최근 7일(UTC)에 만든 새 Main 세션의 첫 Claude 계정이 집계 당시 기준에 맞았는지 셉니다. 현재 기준은 주간 경과율에서 사용률을 뺀 값이 가장 큰 계정이고, 이전 버전은 주간 사용률이 가장 낮은 계정입니다. 동시 실행 부하는 기록에 없어 반영하지 않습니다. 5시간 85% 이상은 뒤, 미측정은 맨 뒤로 보고 동률과 5시간 표본이 없어 순서를 못 가린 경우는 판정 못 함으로 세며, 계정 id와 세션 id는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
   ];
   if (!start) return [...head, "- 이 묶음에는 계정 선택 집계가 없습니다(집계를 싣기 전 판, 사용량 이력이나 세션 기록을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다. 0건이나 성공으로 읽지 않습니다."].join("\n");
   const decided = start.sessions - start.withoutClaude - start.undecidable;
   return [
     ...head,
     `- 기간: ${start.from.slice(0, 10)} ~ ${start.to.slice(0, 10)} (UTC, 마지막 날은 ${start.to.slice(11, 16)}까지)`,
-    `- 새 Main 세션 ${group(start.sessions)}개 중 첫 계정이 주간 최저가 아니었던 세션 ${group(start.notLowest)}개, 판정 못 함 ${group(start.undecidable)}개, Claude 응답이 없어 대상이 아닌 세션 ${group(start.withoutClaude)}개${decided === 0 ? "(판정한 세션이 없어 미측정)" : ""}`,
+    `- 새 Main 세션 ${group(start.sessions)}개 중 첫 계정이 집계 당시 1순위가 아니었던 세션 ${group(start.notLowest)}개, 판정 못 함 ${group(start.undecidable)}개, Claude 응답이 없어 대상이 아닌 세션 ${group(start.withoutClaude)}개${decided === 0 ? "(판정한 세션이 없어 미측정)" : ""}`,
   ].join("\n");
 }
 

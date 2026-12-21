@@ -1,6 +1,8 @@
 /**
- * 야간 묶음에 싣는 「새 Main 세션의 첫 Claude 계정이 그때 주간 최저였나」 집계(최근 7일, 비식별 정수만).
- * 규칙(0.10.316): 새 세션은 주간(7d) 사용률이 가장 낮은 계정으로 시작하고, 5시간 사용률 85% 이상은 뒤로, 미측정은 맨 뒤로 보낸다.
+ * 야간 묶음에 싣는 「새 Main 세션의 첫 Claude 계정이 그때 페이스 기준 1순위였나」 집계(최근 7일, 비식별 정수만).
+ * 규칙: 5시간 사용률 85% 이상은 뒤로, 그다음 적용되는 주간 한도 중 가장 작은 페이스 여유(경과 비율 - 사용률, 리셋 시각이 없는
+ * 미시작 창은 경과 0)가 큰 계정부터, 같으면 주간 사용률, 5시간 사용률이 낮은 계정부터 쓴다. 5시간 표본이 없으면 판정하지 않는다.
+ * 표본 한 점으로 견주므로 동시 세션 부하는 복원하지 않는다.
  * 세션 기록의 첫 Anthropic 응답 `credentialId`를 `agent.db`의 `auth_credentials.identity_key`(이메일)로 계정에 잇고, 시작 시각 직전의
  * `usage_history` 표본으로 계정별 주간 사용률을 읽어 견준다. 이메일·credentialId·세션 id·경로는 읽기만 하고 싣지 않는다.
  * 동률은 `auth.accountPolicies` 우선순위로 갈리는데 그 순서는 기록에 없어 판정하지 않는다. 한도로 막힌(exhausted·사용률 100%)
@@ -11,6 +13,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { Database } from "bun:sqlite";
+import { comparePace, paceSlack } from "../account-pace";
 
 const DAY_MS = 86_400_000;
 export const ACCOUNT_START_WINDOW_DAYS = 7;
@@ -18,14 +21,13 @@ export const ACCOUNT_START_WINDOW_DAYS = 7;
 const SAMPLE_MAX_AGE_MS = 6 * 3_600_000;
 /** 시작 시각보다 이만큼 앞선 표본까지만 후보 계정으로 본다. */
 const CANDIDATE_LOOKBACK_MS = 14 * DAY_MS;
-const FIVE_HOUR_LAST = 0.85;
 
 export interface AccountStartExport {
   from: string;
   to: string;
   /** 기간 안에 만들어진 새 Main(최상위) 세션 수. Anthropic 응답이 없는 것(`withoutClaude`)도 들어 있다 */
   sessions: number;
-  /** 시작 때 주간 최저(또는 동률) 후보보다 뒤 순위 계정으로 시작한 수 */
+  /** 시작 때 페이스 기준 1순위(또는 동률) 후보보다 뒤 순위 계정으로 시작한 수 */
   notLowest: number;
   /** 계정 미식별, 시작 직전 표본 없음·만료, 막힌 계정 시작이라 판정하지 못한 수 */
   undecidable: number;
@@ -185,31 +187,34 @@ export async function collectAccountStart(agentDir: string, sessionsDir: string,
       continue;
     }
     const chosen = start.first.credentialId === null ? undefined : credentialIdentity.get(start.first.credentialId);
-    // 실제 선택기와 같이 공유 주간과 그 모델에 적용되는 주간 한도 중 가장 큰 사용률로 견준다.
+    // 실제 선택기와 같이 공유 주간과 그 모델에 적용되는 주간 한도를 함께 보고, 그중 가장 작은 페이스 여유로 견준다.
     const rank = (id: string) => {
       const w = sampleAt(week.get(id), t);
       if (!w || w.fraction === null) return null;
-      let weekly = w.fraction, blocked = w.status === "exhausted" || w.fraction >= 1;
+      const meters = [w as Sample & { fraction: number }];
       for (const [tier, samples] of scoped.get(id) ?? []) {
         if (!model!.includes(tier.toLowerCase())) continue;
         const m = sampleAt(samples, t);
         if (!m || m.fraction === null) return null;
-        weekly = Math.max(weekly, m.fraction);
-        blocked ||= m.status === "exhausted" || m.fraction >= 1;
+        meters.push(m as Sample & { fraction: number });
       }
       const f = sampleAt(fiveHour.get(id), t);
       const fraction = f?.fraction ?? null;
-      blocked ||= f?.status === "exhausted" || (fraction ?? 0) >= 1;
-      return { blocked, tier: fraction === null ? null : fraction >= FIVE_HOUR_LAST ? 1 : 0, week: weekly };
+      const blocked = meters.some((m) => m.status === "exhausted" || m.fraction >= 1) || f?.status === "exhausted" || (fraction ?? 0) >= 1;
+      const pace = {
+        slack: Math.min(...meters.map((m) => paceSlack(m.fraction, m.resetsAt, t))),
+        weekly: Math.max(...meters.map((m) => m.fraction)),
+      };
+      return { blocked, fiveHour: fraction, pace };
     };
     const mine = chosen ? rank(chosen) : null;
-    if (!mine || mine.blocked || mine.tier === null) {
+    if (!mine || mine.blocked || mine.fiveHour === null) {
       undecidable++;
       continue;
     }
-    // 시작 때 후보가 아니던 계정(그 전에 끄거나 지운 것, 그 뒤에 만든 것)은 뺀다. 인증 행이 아예 없는 계정은 그때 선택지였는지
-    // 알 수 없어, 더 나을 수 있으면 판정하지 않는다. 동률이나 5시간 표본 없음으로 순서를 확정할 수 없는 경쟁 계정이 있고
-    // 확정된 더 나은 계정이 없으면 판정하지 않는다.
+    const mineRank = { ...mine.pace, fiveHour: mine.fiveHour };
+    // 시작 때 후보가 아니던 계정(그 전에 끄거나 지운 것, 그 뒤에 만든 것)은 뺀다. 인증 행이 아예 없는 계정이나 5시간 표본이 없는
+    // 경쟁 계정(가장 유리한 5시간 0으로 견준다)은 더 나을 수 있으면 판정하지 않는다. 동률도 판정하지 않는다.
     let better = false, uncertain = false;
     for (const id of week.keys()) {
       if (id === chosen) continue;
@@ -217,14 +222,10 @@ export async function collectAccountStart(agentDir: string, sessionsDir: string,
       if (status === "no") continue;
       const other = rank(id);
       if (!other || other.blocked) continue;
-      if (status === "unknown") {
-        if (other.tier === null ? mine.tier === 1 || other.week <= mine.week : other.tier < mine.tier || (other.tier === mine.tier && other.week <= mine.week)) uncertain = true;
-        continue;
-      }
-      if (other.tier === null) {
-        if (mine.tier === 1 || other.week <= mine.week) uncertain = true;
-      } else if (other.tier < mine.tier || (other.tier === mine.tier && other.week < mine.week)) better = true;
-      else if (other.tier === mine.tier && other.week === mine.week) uncertain = true;
+      const cmp = comparePace({ ...other.pace, fiveHour: other.fiveHour ?? 0 }, mineRank);
+      if (cmp > 0) continue;
+      if (cmp < 0 && status === "yes" && other.fiveHour !== null) better = true;
+      else uncertain = true;
     }
     if (better) notLowest++;
     else if (uncertain) undecidable++;

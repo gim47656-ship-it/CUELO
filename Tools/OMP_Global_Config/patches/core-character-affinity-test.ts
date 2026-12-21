@@ -2,9 +2,7 @@
 // 실행:
 //   OMP_CORE_PATCH_TARGET=<isolated-core> bun run patches/core-character-affinity-test.ts
 // exact pin은 `authStorage.sessions.pin(provider, sessionId, credentialId, { exactLabel })` 이다.
-// 18.3.0 upstream `pin()` 은 이미 explicit 이라 ranking·reserve 재선택으로는 빠지지 않지만
-// (auth/affinity.ts:216-227), usage-limit·인증 실패·transport 실패의 sibling 회전과 model fallback 은
-// 막지 않는다. 미패치 core 에서는 exactLabel 옵션이 무시되어 exact 절이 RED, 일반 비교 절은 GREEN 이다.
+// 일반 세션은 restoredAtMs로 자동 선택을 복원한다. 직접 고정한 계정과 캐릭터 계정은 한도에 걸려도 교체하지 않는다.
 // 네트워크·유료 호출·실제 자격증명 변경 없음(scratch SQLite + local model registry + mock provider).
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -238,7 +236,7 @@ const TRANSPORT_TEXT = "The socket connection was closed unexpectedly. For more 
 type Resolution = string | { apiKey?: string; credentialId?: number } | undefined;
 const bearer = (resolution: Resolution) => (typeof resolution === "string" ? resolution : resolution?.apiKey);
 
-/** 같은 fixture 로 exact 와 일반 pin 을 나란히 만든다. 차이는 exactLabel 하나뿐이다. */
+/** 같은 계정으로 캐릭터 고정과 자동 선택을 비교한다. */
 async function pinned(tag: string, exact: boolean) {
 	const auth = await makeAuth(tag);
 	opened.push(auth);
@@ -246,7 +244,7 @@ async function pinned(tag: string, exact: boolean) {
 	const target = accounts[0]!;
 	const sibling = accounts[1]!;
 	const sessionId = `session-${tag}`;
-	const ok = auth.sessions.pin("anthropic", sessionId, target.credentialId, exact ? { exactLabel: "RIN(린)" } : undefined);
+	const ok = auth.sessions.pin("anthropic", sessionId, target.credentialId, exact ? { exactLabel: "RIN(린)" } : { restoredAtMs: Date.now() });
 	return { auth, target, sibling, sessionId, ok };
 }
 
@@ -297,6 +295,15 @@ try {
 			exactKeyError.includes("RIN(린)") && !exactKeyError.includes(exact.sibling.credentialId.toString()),
 			exactKeyError || "key resolved",
 		);
+		const manual = await pinned("rotate-usage-manual", false);
+		manual.auth.sessions.pin("anthropic", manual.sessionId, manual.target.credentialId);
+		const rotation = await manual.auth.limits.rotate("anthropic", manual.sessionId, {
+			error: usageLimitError(), credentialId: manual.target.credentialId,
+		});
+		const error = await keyError(() => manual.auth.keys.get("anthropic", manual.sessionId, { modelId: "claude-opus-5" }));
+		check("직접 고정한 계정은 한도에 도달해도 다른 계정으로 넘어가지 않는다",
+			switchedOf(rotation) === false && error.includes("Pinned OAuth account unavailable") &&
+			activeCredentialId(manual.auth, manual.sessionId) === manual.target.credentialId, error);
 		const ordinary = await pinned("rotate-usage-ordinary", false);
 		const ordinaryRotated = await ordinary.auth.limits.rotate("anthropic", ordinary.sessionId, {
 			error: usageLimitError(),
@@ -372,7 +379,7 @@ try {
 		const single = await makeAuth("fallback-ordinary", 1);
 		opened.push(single);
 		const sessionId = "session-fallback-ordinary";
-		single.sessions.pin("anthropic", sessionId, single.oauth.accounts("anthropic")[0]!.credentialId);
+		single.sessions.pin("anthropic", sessionId, single.oauth.accounts("anthropic")[0]!.credentialId, { restoredAtMs: Date.now() });
 		const ordinary = makeRecoveryHarness(makeRegistry(single, "fallback-ordinary"), sessionId);
 		const ordinaryMessage = seedError(ordinary, USAGE_LIMIT_TEXT, AIError.create(AIError.Flag.UsageLimit));
 		await ordinary.recovery.recordUsageLimitOutcome(ordinaryMessage as never);

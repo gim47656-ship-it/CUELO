@@ -5,6 +5,7 @@ import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agyAccountSetting, AGY_MODEL, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
+import { helperAuthSessionId } from "./lib/helper-auth";
 import { judgeLocalEffort } from "./lib/local-effort";
 import { modelRoleSelector, operationalFailure, sameModelRoutes } from "./lib/model-routes";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
@@ -387,10 +388,10 @@ export async function completeRole(prompt: string, ctx: ExtensionContext, signal
     // 재시도 포함). 오류·빈 답 응답도 청구된 시도라 먼저 기록하고, 응답 없이 던진 예외는 관측한 usage가 없어 남기지 않는다.
     // 장부 저장 실패는 삼키지 않고 그 모델 이름으로 실패시킨다. 부모 leaf는 자격 확인 전에 호출을 시작한 시점으로 잡는다.
     const usage = helperAttemptRecorder(ctx, { purpose: call.role, role: slotName, model });
-    if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal }))) throw new HelperCallError(`${name} 자격을 찾지 못했습니다.`, name);
+    if (!(await ctx.modelRegistry.getApiKey(model, helperAuthSessionId(ctx, model.provider), { signal }))) throw new HelperCallError(`${name} 자격을 찾지 못했습니다.`, name);
     signal.throwIfAborted();
     const maxTokens = call.maxTokens ?? model.maxTokens;
-    const apiKey = ctx.modelRegistry.resolver(model, sessionId);
+    const apiKey = ctx.modelRegistry.resolver(model, helperAuthSessionId(ctx, model.provider));
     let effort = await slotEffort(selector, model, call.effortFrom);
     // Mandatory-reasoning models never get reasoning disabled: use their lowest practical depth.
     if (effort === undefined && model.reasoning && model.thinking?.requiresEffort) {

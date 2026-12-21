@@ -58,13 +58,35 @@ test("Claude needs a mapped seat and shared headroom, not a model bucket", () =>
   expect(check({ provider: "openai-codex", limits: [exhausted] }, claude())?.count).toBe(1);
 });
 
-test("earliest upcoming reset within 24h, then weekly headroom and seat order", () => {
+test("5h avoidance, then weekly pace slack, weekly used, 5h used and seat order", () => {
+  const week = 7 * day;
   const choice = (...options: UsageReport[]) => check(codex(10), ...options)?.preset.oauthPosition;
-  expect(choice(claude(90), claude(30, 1, now + day))).toBe(1);
-  expect(choice(claude(90, 0, now + day), claude(30, 1, now + 1))).toBe(1);
-  expect(choice(claude(90), claude(30, 1, now + day + 1))).toBe(0);
-  expect(choice(claude(30, 0, now), claude(60, 1))).toBe(1);
-  expect(choice(claude(60, 1), claude())).toBe(0);
+  const seat = (oauthPosition: number, ...limits: UsageLimit[]): UsageReport => ({ provider: "anthropic", oauthPosition, limits });
+  // under-pace (half used, half the week gone) beats the account with more headroom but little elapsed
+  expect(choice(claude(80, 0, now + 6 * day), claude(50, 1, now + week / 2))).toBe(1);
+  // an unstarted 0% window (no reset) counts as 0 elapsed: behind an under-pace account, ahead of an over-pace one
+  expect(choice(claude(100), claude(70, 1, now + day))).toBe(1);
+  expect(choice(claude(60, 0, now + 6 * day), claude(100, 1))).toBe(1);
+  // 5h used >= 85% goes last whatever the slack; 84% does not
+  const five = (usedFraction: number): UsageLimit => ({ id: "5h", scope: { windowId: "5h" }, amount: { usedFraction } });
+  expect(choice(seat(0, meter("7d", 50, now + day), five(0.85)), seat(1, meter("7d", 80, now + 6 * day), five(0.5)))).toBe(1);
+  expect(choice(seat(0, meter("7d", 50, now + day), five(0.84)), seat(1, meter("7d", 80, now + 6 * day), five(0.5)))).toBe(0);
+  // equal slack: lower weekly used first, then lower 5h used, then seat order
+  expect(choice(claude(50, 0, now + week / 2), claude(75, 1, now + 3 * week / 4))).toBe(1);
+  expect(choice(claude(50, 0, now + week / 2 - 200), claude(75, 1, now + 3 * week / 4))).toBe(0);
+  const same = (oauthPosition: number, fiveLeft: number) => seat(oauthPosition, meter("7d", 60, now + day), meter("5h", fiveLeft));
+  expect(choice(same(0, 40), same(1, 60))).toBe(1);
+  expect(choice(same(1, 60), same(0, 60))).toBe(0);
+  // a weekly meter scoped to the seat's model (opus) narrows its slack; another family's (fable) does not
+  const scoped = (tier: string) => ({ ...meter("7d", 10), scope: { tier, windowId: "7d" } });
+  expect(choice(seat(0, meter("7d", 60), scoped("opus")), claude(50, 1))).toBe(1);
+  const opusExhausted: UsageLimit = { id: "opus", scope: { tier: "opus", windowId: "7d" }, status: "exhausted" };
+  expect(choice(seat(0, meter("7d", 90), opusExhausted), claude(50, 1))).toBe(1);
+  expect(choice(seat(0, meter("7d", 90), opusExhausted))).toBe(0);
+  expect(choice(seat(0, meter("7d", 60), scoped("fable")), claude(50, 1))).toBe(0);
+  expect(check(codex(10), seat(0, meter("7d", 60), scoped("opus")), claude(50, 1))).toMatchObject({
+    left: 50, preset: { alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 1 },
+  });
 });
 
 test("office alias changes the label but not the preset identity", () => {

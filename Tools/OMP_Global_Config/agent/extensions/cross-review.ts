@@ -33,6 +33,7 @@ import {
   recordCheckouts,
 } from "./lib/cross-review";
 import { helperAttemptRecorder } from "./lib/helper-usage";
+import { helperAuthSessionId } from "./lib/helper-auth";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
 import { beforeModelAbort, directFallbackModel } from "./lib/model-routes";
@@ -105,13 +106,13 @@ async function callReviewer(
   let response;
   try {
     response = await beforeModelAbort(attempt, async () => {
-      if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal: attempt }))) throw new ReviewerCallError(`No credentials for ${name}.`, name);
+      if (!(await ctx.modelRegistry.getApiKey(model, helperAuthSessionId(ctx, model.provider), { signal: attempt }))) throw new ReviewerCallError(`No credentials for ${name}.`, name);
       attempt.throwIfAborted();
       return usage.complete(model, {
         systemPrompt: [options.system ?? REVIEW_SYSTEM],
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
       }, {
-        apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: model.maxTokens ?? undefined,
+        apiKey: ctx.modelRegistry.resolver(model, helperAuthSessionId(ctx, model.provider)), sessionId, maxTokens: model.maxTokens ?? undefined,
         reasoning: effort,
         ...(model.provider === "anthropic" ? { cacheRetention: "none" as const } : {}),
         signal: attempt,

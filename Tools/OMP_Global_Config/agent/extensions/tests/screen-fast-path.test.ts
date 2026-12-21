@@ -441,7 +441,7 @@ print("released")
       expect(existsSync(join(dir, "typed"))).toBe(false);
       const typed = await query([
         { verify: "BRAVO", type: "7214", roi: { x: 200, y: 0, width: 190, height: 100 } },
-        { verify: "7214", timeoutMs: 1800, roi: { x: 0, y: 100, width: 160, height: 34 } },
+        { verify: "7214", timeoutMs: 1800 * (Number(process.env.CUELO_TEST_DEADLINE_SCALE) || 1), roi: { x: 0, y: 100, width: 160, height: 34 } },
       ]);
       expect(typed).toContain("7214");
       expect(readFileSync(join(dir, "typed"), "utf8")).toBe("7214");

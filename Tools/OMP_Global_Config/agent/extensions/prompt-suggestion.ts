@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agyAccountSetting, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { helperAttemptRecorder } from "./lib/helper-usage";
+import { helperAuthSessionId } from "./lib/helper-auth";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
 import { TRANSLATION_SECRET_PATTERN } from "./lib/interpreter";
 import { beforeModelAbort, resolveExactDirectModel, modelRoleSelector } from "./lib/model-routes";
@@ -83,10 +84,10 @@ async function directSuggestion(role: string, prompt: string, ctx: ExtensionCont
   const sessionId = ctx.sessionManager.getSessionId();
   const usage = helperAttemptRecorder(ctx, { purpose: "prompt-suggestion", role, model });
   const response = await beforeModelAbort(signal, async () => {
-    if (!(await ctx.modelRegistry.getApiKey(model, sessionId, { signal }))) throw new Error(`${model.provider}/${model.id} 모델 자격을 찾지 못했습니다.`);
+    if (!(await ctx.modelRegistry.getApiKey(model, helperAuthSessionId(ctx, model.provider), { signal }))) throw new Error(`${model.provider}/${model.id} 모델 자격을 찾지 못했습니다.`);
     signal.throwIfAborted();
     return usage.complete(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-      { apiKey: ctx.modelRegistry.resolver(model, sessionId), sessionId, maxTokens: 256, ...(reasoning ? { reasoning } : { disableReasoning: true }), signal });
+      { apiKey: ctx.modelRegistry.resolver(model, helperAuthSessionId(ctx, model.provider)), sessionId, maxTokens: 256, ...(reasoning ? { reasoning } : { disableReasoning: true }), signal });
   });
   usage.assertSaved();
   if (response.stopReason !== "stop") return null;

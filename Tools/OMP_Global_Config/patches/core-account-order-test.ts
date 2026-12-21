@@ -1,10 +1,4 @@
-// Anthropic account selection regression (2026-11-18): fresh sessions prefer the lowest measured weekly
-// usage, skipping 5h >=85% while cooler measured accounts exist; unmeasured follows measured.
-// Ties use auth.accountPolicies priority, then storage order. Healthy serving pins remain unchanged.
-// Login, pool reordering, restart and idle time must not change a working session's credential identity.
-// [상속] summon marker 없는 일반 maker child는 부모 세션의 Anthropic pin(warm·exact)을 물려받지 않는다.
-//        summon child는 지정 위치 exact pin, 다른 provider 상속과 maker 아닌 child 상속은 그대로다.
-//        실제 runSubprocess → createAgentSession 경로(task 도구는 structured-subagent 가 credentialSourceSessionId 를 넣는다).
+// Fresh automatic sessions balance weekly pace; only cold sessions re-rank.
 // patch는 임시 source fixture에만 적용하고, Bun은 fixture에 있는 patched .ts 만 설치본 대신 읽는다.
 // 이미 patch된 target이면 OMP_CORE_PATCH_BACKUP(그 target의 pristine 사본)에서 원본을 복사한다.
 // ACCOUNT_ORDER_BASELINE=1 이면 target 설치본 파일을 그대로 읽는다(수정 전 RED 확인용).
@@ -120,7 +114,7 @@ if (!baseline) {
 			slots.forEach((pos, order) => { candidates[pos] = preferred[order]!; });
 		}
 		const preflightFailures = new Set<OAuthCandidate>();`;
-	const weeklyBody = /\t\t\/\/ CUELO: fresh Anthropic sessions prefer the lowest measured weekly usage\.[\s\S]*?\t\tconst preflightFailures = new Set<OAuthCandidate>\(\);/;
+	const weeklyBody = /\t\t\/\/ CUELO: balance weekly pace only within available service-tier slots\.[\s\S]*?\t\tconst preflightFailures = new Set<OAuthCandidate>\(\);/;
 	if (!weeklyBody.test(patchedSelection)) throw new Error("Missing weekly selection upgrade target");
 	writeFileSync(selectionPath, patchedSelection.replace(weeklyBody, prioritySelection));
 	const runPatch = (args: string[]) => spawnSync("node", [script, ...args], {
@@ -177,6 +171,8 @@ if (!fork) Bun.plugin({
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));
 const { AuthStorage } = await import(toUrl(join(aiRoot, "auth-storage.ts")));
+const { codexRankingStrategy } = await import(toUrl(join(aiRoot, "usage/openai-codex.ts")));
+const { releaseAfterRewrite } = await import(toUrl(join(core, "src/session/session-maintenance.ts")));
 const { claudeRankingStrategy } = await import(toUrl(join(aiRoot, "usage/claude.ts")));
 const { registerOAuthProvider, unregisterOAuthProvider } = await import(toUrl(join(aiRoot, "registry/oauth/index.ts")));
 const { runSubprocess } = await import(toUrl(join(core, "src/task/executor.ts")));
@@ -185,7 +181,7 @@ const { ModelRegistry } = await import(toUrl(join(core, "src/config/model-regist
 
 const future = Date.now();
 const window = (provider: string, id: string, fraction: number | undefined, resetHours: number | null, tier?: string) => ({
-	id: tier ? `${provider}:${tier}:7d` : `${provider}:${id}`,
+	id: provider === "openai-codex" ? (id === "5h" ? "openai-codex:primary" : "openai-codex:secondary") : tier ? `${provider}:${tier}:7d` : `${provider}:${id}`,
 	label: tier ? `${tier} weekly` : id,
 	scope: { provider, windowId: id, ...(tier ? { tier } : { shared: true }) },
 	window: { id, label: id, durationMs: (id === "5h" ? 5 : 168) * 3_600_000, ...(resetHours === null ? {} : { resetsAt: future + resetHours * 3_600_000 }) },
@@ -218,6 +214,7 @@ type Fractions = {
 const makeReport = (provider: string, values: Fractions) => ({
 	provider,
 	fetchedAt: Date.now(),
+	metadata: { planType: "pro" },
 	limits: [
 		window(provider, "5h", values.five, values.fiveReset === undefined ? 4 : values.fiveReset),
 		window(provider, "7d", values.weekly, values.weeklyReset === undefined ? 150 : values.weeklyReset),
@@ -242,9 +239,9 @@ async function selected(tag: string, opts: {
 	pinBlock?: boolean;
 }) {
 	const provider = opts.provider ?? "anthropic";
-	// 2026-09-26 Main 관측 모양: RIN 7d 81%·약 2일 뒤 reset, MIO 7d 3%·약 7일 뒤 reset.
-	const rin: Fractions = { five: 0, weekly: 0.81, weeklyReset: 46, ...opts.rin };
-	const mio: Fractions = { five: 0.1, weekly: 0.03, weeklyReset: 160, ...opts.mio };
+	// Equal clocks isolate usage and policy tie-breakers unless the case sets its own deadlines.
+	const rin: Fractions = { five: 0, weekly: 0.81, weeklyReset: 150, ...opts.rin };
+	const mio: Fractions = { five: 0, weekly: 0.03, weeklyReset: 150, ...opts.mio };
 	const reports = {
 		[`rin-${tag}`]: makeReport(provider, rin),
 		[`mio-${tag}`]: makeReport(provider, mio),
@@ -276,7 +273,7 @@ async function selected(tag: string, opts: {
 			},
 		} : undefined,
 		rankingStrategyResolver: (current: string) => current === provider
-			? (provider === "anthropic" ? claudeRankingStrategy : { ...claudeRankingStrategy, stickyWarmMs: 60 * 60_000 })
+			? (provider === "anthropic" ? claudeRankingStrategy : codexRankingStrategy)
 			: undefined,
 		...(opts.rinReservePct === undefined
 			? opts.priority === undefined
@@ -299,8 +296,8 @@ async function selected(tag: string, opts: {
 		const accounts = auth.oauth.accounts(provider);
 		const sessionId = `session-${tag}`;
 		if (opts.pin) auth.sessions.pin(provider, sessionId, accounts[opts.pinAccount ?? 1]!.credentialId, {
-			...(opts.pin === "cold" ? { restoredAtMs: Date.now() - 2 * 3_600_000 } : {}),
-			...(opts.pin === "automatic" ? { restoredAtMs: Date.now() } : {}),
+			...(opts.pin === "cold" ? { restoredAtMs: Date.now() - 3_600_000 } : {}),
+			...(opts.pin === "automatic" ? { restoredAtMs: Date.now() - 3_590_000 } : {}),
 			...(opts.pin === "exact" ? { exactLabel: "MIO" } : {}),
 		});
 		if (opts.pinBlock) await auth.limits.markReached(provider, sessionId, {
@@ -317,8 +314,61 @@ async function selected(tag: string, opts: {
 	}
 }
 
-console.log("[Selection] Lowest measured weekly, 5h-hot behind cool, unmeasured last; priority/storage ties.");
+console.log("[Selection] Weekly pace slack, 5h-hot behind cool, unmeasured last; priority/storage ties.");
 const RIN3_FIRST = { third: 30, rin: 20, mio: 10 } as const;
+for (const provider of ["anthropic", "openai-codex"]) {
+	const modelId = provider === "anthropic" ? "claude-opus-5-5" : "gpt-5.6-sol";
+	const tag = "pace-" + provider;
+	for (const [label, rin, mio, expected] of [
+		["pace beats absolute usage", {weekly: 0.55, weeklyReset: 12}, {weekly: 0.1, weeklyReset: 160}, "rin"],
+		["under pace beats idle", {weekly: 0, weeklyReset: null}, {weekly: 0.3, weeklyReset: 30}, "mio"],
+		["idle beats over pace", {weekly: 0, weeklyReset: null}, {weekly: 0.3, weeklyReset: 150}, "rin"],
+		["hot boundary", {five: 0.85, weekly: 0.01}, {five: 0.84, weekly: 0.8}, "mio"],
+	] as const) {
+		const id = tag + label;
+		const actual = await selected(id, {provider, modelId, rin, mio});
+		check(provider + " " + label, actual === expected + "-" + id, String(actual));
+	}
+	const auth = await AuthStorage.create(join(temp, tag + ".db"), {
+		usageProviderResolver: () => ({ id: provider, fetchUsage: async () => makeReport(provider, {five: 0.1, weekly: 0.2}) }),
+		rankingStrategyResolver: () => provider === "anthropic" ? claudeRankingStrategy : codexRankingStrategy,
+	});
+	try {
+		for (const key of ["first", "second"]) await auth.credentials.upsert(provider, {
+			type: "oauth", accountId: key, refresh: key, access: key, expires: Date.now() + 86_400_000,
+		});
+		const get = (id?: string) => auth.keys.get(provider, id, {modelId});
+		const pair = await Promise.all([get(), get()]);
+		check(tag + " concurrent stateless", new Set(pair).size === 2 && pair.every(Boolean), JSON.stringify(pair));
+		check(tag + " recent sessions", await get("one") === "first" && await get("two") === "second", "distribution");
+		const id = auth.oauth.accounts(provider)[1]!.credentialId;
+		const session = "compact";
+		const host = { modelRegistry: { authStorage: auth }, sessionId: () => session };
+		for (const [label, options, data, remote, keep] of [
+			["automatic", { restoredAtMs: Date.now() }, undefined, false, false],
+			["explicit", {}, undefined, false, true],
+			["exact", {exactLabel: "fixed"}, undefined, false, true],
+			["remote", {restoredAtMs: Date.now()}, undefined, true, provider === "openai-codex"],
+			["preserved", {restoredAtMs: Date.now()}, {openaiRemoteCompaction:{}}, false, provider === "openai-codex"],
+			["legacy", {restoredAtMs: Date.now()}, {openAiRemoteCompaction:{}}, false, provider === "openai-codex"],
+			["encrypted", {restoredAtMs: Date.now()}, {anthropicCompaction:{encryptedContent:"x"}}, false, provider === "anthropic"],
+		] as const) {
+			auth.sessions.pin(provider, session, id, options);
+			if (baseline && typeof releaseAfterRewrite !== "function") {
+				check(tag + " " + label, false, "baseline lacks automatic release");
+				auth.sessions.clear(provider, session);
+				continue;
+			}
+			releaseAfterRewrite(host, data, remote);
+			check(tag + " " + label, await get(session) === (keep ? "second" : "first"), "wrong account after compaction");
+			auth.sessions.clear(provider, session);
+		}
+		for (const [age, wanted] of [[3590000,"second"], [3600000,"first"]] as const) {
+			auth.sessions.pin(provider, session, id, {restoredAtMs: Date.now() - age});
+			check(tag + " idle " + age, await get(session) === wanted, "wrong idle choice");
+		}
+	} finally { auth.close(); }
+}
 const cases = [
 	["lowest weekly beats storage order", "mio", { rin: { weekly: 0.81 }, mio: { weekly: 0.03 } }],
 	["reset urgency does not override lowest weekly", "mio", { rin: { weekly: 0.9, weeklyReset: 20 }, mio: { weekly: 0.1, weeklyReset: 150 } }],
@@ -338,7 +388,7 @@ const cases = [
 	["all unmeasured uses priority", "mio", { priority: { rin: 10, mio: 30 }, rin: { report: false }, mio: { report: false } }],
 	["all unmeasured and equal priority uses storage", "rin", { rin: { report: false }, mio: { report: false } }],
 	["clockless measured 0% 5h remains eligible", "rin", { rin: { fiveReset: null, weekly: 0.2 }, mio: { weekly: 0.85 } }],
-	["clockless measured weekly remains eligible", "rin", { rin: { weekly: 0.02, weeklyReset: null } }],
+	["clockless usage trails under-pace", "mio", { rin: { weekly: 0.02, weeklyReset: null } }],
 	["exhausted weekly excluded", "mio", { rin: { weekly: 1 } }],
 	["exhausted 5h excluded", "mio", { rin: { five: 1 } }],
 	["blocked account excluded", "mio", { block: true, rin: { weekly: 0.01 } }],
@@ -349,25 +399,30 @@ const cases = [
 	["measured 5h-hot still before unmeasured", "rin", { rin: { five: 0.9 }, mio: { report: false } }],
 	["Fable exhausted tier excluded", "mio", { modelId: "claude-fable-5", rin: { tier: 1 }, mio: { tier: 0.4 } }],
 	["Fable ignores irrelevant exhausted Sonnet tier", "rin", { modelId: "claude-fable-5", rin: { weekly: 0.01, tier: 1, tierKind: "sonnet" }, mio: { weekly: 0.4 } }],
-	["idle >1h keeps original account", "mio", { pin: "cold", rin: { weekly: 0.01 }, mio: { weekly: 0.9 } }],
-	["idle >1h near 5h limit keeps original account", "mio", { pin: "cold", rin: { weekly: 0.01 }, mio: { five: 0.99, weekly: 0.9 } }],
-	["reserve does not evict idle serving account", "mio", { pin: "cold", rinReservePct: 0, rin: { weekly: 0.01 }, mio: { weekly: 0.99 } }],
+	["idle 1h reranks", "rin", { pin: "cold", rin: { weekly: 0.01 }, mio: { weekly: 0.9 } }],
+	["idle 1h avoids hot account", "rin", { pin: "cold", rin: { weekly: 0.01 }, mio: { five: 0.99, weekly: 0.9 } }],
+	["reserve does not evict warm serving account", "mio", { pin: "automatic", rinReservePct: 0, rin: { weekly: 0.01 }, mio: { weekly: 0.99 } }],
 	["idle >1h real 5h exhaustion switches", "rin", { pin: "cold", mio: { five: 1 } }],
 	["idle >1h real weekly exhaustion switches", "rin", { pin: "cold", mio: { weekly: 1 } }],
 	["idle >1h real block switches", "rin", { pin: "cold", pinBlock: true, mio: { report: false } }],
 	["three accounts: exhausted 5h pin falls to lowest weekly, not priority", "mio", { pin: "cold", pinAccount: 2, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 1, weekly: 0.2 } }],
 	["three accounts: exhausted weekly automatic pin falls to lowest weekly, not priority", "mio", { pin: "automatic", pinAccount: 2, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 1 } }],
-	["explicit user pin exhaustion retains existing priority fallback", "rin", { pin: "warm", pinAccount: 2, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 1 } }],
+	["explicit user pin exhaustion fails closed", "reject", { pin: "warm", pinAccount: 2, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 1 } }],
 	["three accounts: blocked pin falls to lowest weekly, not priority", "rin", { pin: "cold", pinAccount: 2, pinBlock: true, priority: { mio: 30, rin: 20, third: 10 }, rin: { weekly: 0.1 }, mio: { five: 0.1, weekly: 0.9 }, third: { report: false } }],
 	["healthy automatic pin stays despite lower weekly sibling", "third", { pin: "automatic", pinAccount: 2, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 0.2 } }],
 	["three accounts: auth-failed automatic pin falls to lowest weekly, not priority", "mio", { pin: "automatic", pinAccount: 2, authFailure: true, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 0.2 } }],
-	["definitive auth failure removes explicit pin and selects fresh by lowest weekly", "mio", { pin: "warm", pinAccount: 2, authFailure: true, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 0.2 } }],
+	["explicit auth failure fails closed", "reject", { pin: "warm", pinAccount: 2, authFailure: true, priority: RIN3_FIRST, rin: { five: 0.1, weekly: 0.9 }, mio: { five: 0.1, weekly: 0.1 }, third: { five: 0.1, weekly: 0.2 } }],
 	["warm pin remains", "mio", { pin: "warm", rin: { weekly: 0.01 } }],
 	["exact summon remains", "mio", { pin: "exact", rin: { weekly: 0.01 } }],
 	["other provider still reranks idle pin", "rin", { provider: "openai-codex", pin: "cold", rin: { weekly: 0.2, weeklyReset: 20 }, mio: { weekly: 0.85, weeklyReset: 150 } }],
 ] as const;
 for (let index = 0; index < cases.length; index++) {
 	const [label, expected, options] = cases[index]!;
+	if (expected === "reject") {
+		const result = await selected(`case-${index}`, options).then(() => false, error => /Pinned OAuth account unavailable/.test(String(error)));
+		check(label, result, "explicit pin did not fail closed");
+		continue;
+	}
 	const actual = await selected(`case-${index}`, options);
 	check(label, actual === `${expected}-case-${index}`, `expected=${expected}-case-${index} actual=${actual}`);
 }
@@ -445,7 +500,7 @@ async function lifecycle(tag: string, mutation: "append" | "before" | "remove" |
 			fetchUsage: async ({ credential }: { credential: { accessToken?: string } }) =>
 				makeReport(provider, { five: 0.1, weekly: credential.accessToken?.startsWith("original") ? 0.8 : 0.01 }),
 		} : undefined,
-		rankingStrategyResolver: () => claudeRankingStrategy,
+		rankingStrategyResolver: () => provider === "openai-codex" ? codexRankingStrategy : claudeRankingStrategy,
 		refreshOAuthCredential: async (_provider: unknown, _id: unknown, value: { access: string; refresh: string; expires: number }) => {
 			if (mutation === "auth-failure" && value.access === "original") throw new Error("invalid_grant");
 			return value;
@@ -484,7 +539,7 @@ async function lifecycle(tag: string, mutation: "append" | "before" | "remove" |
 			modelId: "claude-opus-5-5",
 			...(mutation === "auth-failure" ? { forceRefresh: true } : {}),
 		});
-		const keep = provider === "anthropic" && ["append", "before", "resume", "relogin"].includes(mutation);
+		const keep = ["append", "before", "resume", "relogin"].includes(mutation);
 		check(`${tag}: ${keep ? "keeps original row" : "selects healthy sibling"}`,
 			actual === (keep ? mutation === "relogin" ? "original-2" : "original" : mutation === "before" ? "earlier" : "new"), `actual=${actual}`);
 		if (keep) check(`${tag}: durable id stays stable across position changes`,
@@ -500,7 +555,7 @@ async function lifecycle(tag: string, mutation: "append" | "before" | "remove" |
 }
 for (const mutation of ["append", "before", "remove", "disable", "auth-failure", "resume", "relogin"] as const)
 	await lifecycle(mutation, mutation);
-await lifecycle("codex-reset-unchanged", "append", "openai-codex");
+await lifecycle("codex-append", "append", "openai-codex");
 
 console.log("[Weekly chooser] Existing strategy pressure choice stays unchanged.");
 for (const kind of ["opus", "sonnet", "fable"]) {
@@ -602,7 +657,7 @@ const show = (value: unknown) => JSON.stringify(value);
 {
 	const { start, request } = await childAccounts("warm-maker", { parent: "warm" });
 	check("부모 warm MIO pin: 일반 maker child는 Anthropic pin 없이 시작", start !== undefined && start.anthropic === null, show(start));
-	check("부모 warm openai-codex pin(위치 1)은 일반 maker child에 그대로 상속", start?.codex === 1, show(start));
+	check("일반 Maker는 부모의 Codex pin을 상속하지 않음", start?.codex === null, show(start));
 	check("일반 maker child의 첫 요청은 exact 아님(새 선택)", request !== undefined && request.exact === null, show(request));
 	check("maker selects fresh by lowest weekly (position 0), not parent's account", request?.anthropic === 0, show(request));
 }
@@ -617,7 +672,7 @@ const show = (value: unknown) => JSON.stringify(value);
 }
 {
 	const { start } = await childAccounts("warm-other", { parent: "warm", agentName: "reviewer" });
-	check("maker가 아닌 child는 부모 warm Anthropic pin(위치 1)을 그대로 상속", start?.anthropic === 1, show(start));
+	check("일반 검토 세션도 양쪽 pin을 상속하지 않음", start?.anthropic === null && start.codex === null, show(start));
 }
 console.log(`결과: ${passes} pass, ${failures} fail`);
 process.exit(failures > 0 ? 1 : 0);

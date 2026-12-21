@@ -2,6 +2,7 @@
 import type { Api, AssistantMessage, Model, isUsageLimitOutcome } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { helperAttemptRecorder } from "./helper-usage";
+import { helperAuthSessionId } from "./helper-auth";
 import { beforeModelAbort, sameModelRoutes } from "./model-routes";
 const MAX_PLAN = 24_000;
 const MAX_USER = 6_000;
@@ -188,8 +189,9 @@ export function createPreflightCheck(pi: ExtensionAPI) {
     try {
       const { isUsageLimitOutcome } = await import("@oh-my-pi/pi-ai");
       classify = isUsageLimitOutcome;
+      // The request keeps its own throwaway id; credentials follow the Main session only where it is restricted or pinned.
       const sessionId = crypto.randomUUID();
-      const apiKey = ctx.modelRegistry.resolver(target, sessionId);
+      const apiKey = ctx.modelRegistry.resolver(target, helperAuthSessionId(ctx, target.provider));
       providerCall = true;
       const callSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       // Classify provider errors below before providerReason clips or scrubs their raw message.
