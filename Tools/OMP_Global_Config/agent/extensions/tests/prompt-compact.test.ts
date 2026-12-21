@@ -12,12 +12,16 @@ import promptCompact, {
   applyMainOnly,
   compactSkills,
   freshCopy,
+  isFrontierMakerModel,
+  resolveMakerPromptMode,
   loadSwaps,
   sourceFingerprint,
 } from "../prompt-compact";
 
-type Agent = { kind: "main" | "sub"; name: string };
-type Handler = (event: { systemPrompt: string[] }, ctx?: { agent: Agent; cwd?: string }) => { systemPrompt: string[] } | undefined;
+type Agent = { kind: "main" | "sub"; name: string; id?: string; parentId?: string };
+type Handler = (event: { systemPrompt: string[] }, ctx?: {
+  agent: Agent; cwd?: string; model?: { id: string; provider: string }; sessionManager?: { getSessionId(): string };
+}) => { systemPrompt: string[] } | undefined;
 
 // config.yml is private and absent from the public mirror, so catalog tests load the module from a fixture agent dir.
 const CATALOG_FIXTURE = "skills:\n  promptCatalog:\n    global:\n      hwpx: Korean HWPX documents.\n    default:\n      web-perf: Web performance audits.\n    projects:\n      cuelo:\n        cuelo-release-deploy: Releasing CUELO.\n";
@@ -41,9 +45,9 @@ afterAll(() => {
   if (fixtureRoot) rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
-function register(load: typeof promptCompact = registerFixture): Handler | undefined {
+function register(load: typeof promptCompact = registerFixture, appendEntry?: (name: string, data: unknown) => void): Handler | undefined {
   let handler: Handler | undefined;
-  load({ on: (name: string, fn: Handler) => { if (name === "before_agent_start") handler = fn; } } as never);
+  load({ appendEntry, on: (name: string, fn: Handler) => { if (name === "before_agent_start") handler = fn; } } as never);
   return handler;
 }
 
@@ -51,6 +55,59 @@ const SKILLS = "# Skills & Rules\n<skills>\n- adaptive: Android UI adapting\n- h
 const SHIPPED_GENERIC = `${SKILLS}<generic-rules>\n# 한국어 전역 규칙\n</generic-rules>`;
 
 describe("prompt-compact", () => {
+  test("Maker tier is conservative and explicit switches override auto", () => {
+    for (const id of ["claude-opus-5-5", "anthropic/claude-fable-5-2:high", "claude-mythos-preview", "gpt-6-astra", "gpt-6.3-astra"]) {
+      expect(isFrontierMakerModel(id)).toBe(true);
+      expect(resolveMakerPromptMode(undefined, undefined, id)).toBe("frontier-lean");
+      expect(resolveMakerPromptMode("full", "frontier", id)).toBe("full");
+      expect(resolveMakerPromptMode(undefined, "full", id)).toBe("full");
+    }
+    for (const id of [undefined, "claude-sonnet-5", "claude-haiku-4-5", "deepseek-opus-5", "gpt-6.3-terra", "unknown"]) {
+      expect(resolveMakerPromptMode("auto", "frontier", id)).toBe("full");
+      expect(resolveMakerPromptMode(undefined, "frontier", id)).toBe("frontier-lean");
+    }
+  });
+
+  test("shipped Maker copy matches the generator and replaces only the exact SDK role, recording actual mode", () => {
+    const root = join(import.meta.dir, "../..");
+    const source = readFileSync(join(root, "agents/maker.md"), "utf8");
+    const copy = readFileSync(join(root, "prompt-copies/maker-frontier.md"), "utf8");
+    const lean = freshCopy(source, copy)!;
+    expect(lean).toBeTruthy();
+    expect(Buffer.byteLength(copy)).toBeLessThan(Buffer.byteLength(source) * 0.3);
+    const role = source.slice(source.indexOf("<!-- omp-global")).trim().replaceAll("\r\n", "\n");
+    const suffix = "\n\n⁂ Context\nKeep this\n⁂ Coop\nKeep that";
+    const event = { systemPrompt: ["other", `⁂ Role\n${role}${suffix}`] };
+    const agent = { kind: "sub" as const, name: "maker", id: "One", parentId: "Main" };
+    const ctx = { agent, model: { id: "claude-opus-5-5", provider: "anthropic" }, sessionManager: { getSessionId: () => "child" } };
+    const entries: unknown[] = [];
+    const observe = (name: string, data: unknown) => entries.push([name, data]);
+    const run = register(promptCompact, observe)!;
+    const prior = process.env.CUELO_MAKER_PROMPT_MODE;
+    try {
+      process.env.CUELO_MAKER_PROMPT_MODE = "auto";
+      for (const other of [{ kind: "main", name: "maker" }, { kind: "sub", name: "phone-operator" }] as const) {
+        expect(run(event, { ...ctx, agent: other })).toEqual(event);
+      }
+      expect(entries).toEqual([]);
+      for (let i = 0; i < 2; i++) expect(run(event, ctx)?.systemPrompt).toEqual(["other", `⁂ Role\n${lean}${suffix}`]);
+      expect(entries).toEqual([["maker-prompt-mode", { mode: "frontier-lean", modelId: ctx.model.id, provider: "anthropic", agentId: "One", parentAgentId: "Main" }]]);
+      const changed = { systemPrompt: [event.systemPrompt[1]!.replace("Maker Contract", "Updated Contract")] };
+      expect(run(changed, ctx)).toEqual(changed);
+      expect(entries.at(-1)).toEqual(["maker-prompt-mode", expect.objectContaining({ mode: "full" })]);
+      const extended = { systemPrompt: [`⁂ Role\n${role} Additional role requirement.${suffix}`] };
+      expect(run(extended, ctx)).toEqual(extended);
+      expect(run(event, { ...ctx, model: { ...ctx.model, id: "claude-sonnet-5" } })).toEqual(event);
+      process.env.CUELO_MAKER_PROMPT_MODE = "frontier";
+      expect(register(registerFixture, observe)!(event, ctx)).toEqual(event);
+      expect(entries.at(-1)).toEqual(["maker-prompt-mode", expect.objectContaining({ mode: "full" })]);
+      expect(freshCopy(source + "drift", copy)).toBeUndefined();
+    } finally {
+      if (prior === undefined) delete process.env.CUELO_MAKER_PROMPT_MODE;
+      else process.env.CUELO_MAKER_PROMPT_MODE = prior;
+    }
+  });
+
   test("both shipped English copies have current source fingerprints", () => {
     const root = join(import.meta.dir, "../..");
     for (const target of TARGETS) {

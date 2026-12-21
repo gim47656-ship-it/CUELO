@@ -86,7 +86,7 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 
 - **One agent home, two surfaces**: the terminal `omp` CLI and the browser share the same `~/.omp/agent` sessions, credentials and model settings. Start in one, continue in the other.
 - **Multi-agent work you can inspect**: Main delegates to Makers; each task gets a card with live status, Main's review verdict, a flow graph and the files it changed. Async reports keep the original accessible without repeating a summary already present in a structured summary field.
-- **Maker routing by task shape**: Main picks the model candidate or policy profile for each task and sends it in one `task` call. Bounded design, rework and hard implementation go to an OpenAI-side candidate; redesigns, UI work and normal implementation go to one Anthropic-side candidate, and research and simple edits to a faster Anthropic-side one.
+- **Maker routing by task shape**: Main picks the model candidate or policy profile for each task and sends it in one `task` call. Some models receive a short Maker prompt. You can switch back to the full prompt in the [harness configuration](docs/harness.md).
 - **Accounts and models at a glance**: per-account usage cards with limit windows and reset guidance, plus model roles you switch from the composer.
 - **Voice call and face-to-face interpreter**: a live voice call with the agent, and an interpreter for Korean with English, Chinese, Vietnamese, Japanese or Thai, using your ChatGPT account.
 - **Phone-ready**: install as a PWA, lock it with a password, and reach it over your own HTTPS proxy or VPN.
@@ -97,7 +97,7 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 - **한 곳의 에이전트, 두 개의 화면**: 터미널 `omp` CLI와 브라우저가 같은 `~/.omp/agent`의 세션·계정·모델 설정을 씁니다. 터미널에서 하던 세션을 브라우저에서 이어 가고 다시 돌아갈 수 있습니다.
 - **들여다볼 수 있는 여러 에이전트 작업**: Main이 Maker에게 일을 맡기면 작업마다 카드가 붙어 실행 상태, Main의 검수 판정, 흐름 그래프, 바뀐 파일을 보여 줍니다. 비동기 결과는 구조화 필드에 이미 있는 요약을 되풀이하지 않으며 원문도 열어 볼 수 있습니다.
 - 외부 ADE에서 설계와 감사를 마친 작업을 브리지로 넘기면 CUELO가 계획에 따라 구현하고 검증합니다.
-- **작업 성격별 Maker 배정**: Main이 작업 성격에 맞는 모델 후보나 정책 프로필 이름을 직접 골라 `task` 한 번으로 발주합니다. 모델 역할 화면에서 일반 구현과 모듈 연동 담당을 함께 확인하고 직접 선택할 후보를 따로 펼칠 수 있습니다.
+- **작업 성격별 Maker 배정**: Main이 작업 성격에 맞는 모델 후보나 정책 프로필 이름을 직접 골라 `task` 한 번으로 발주합니다. 모델 역할 화면에서 일반 구현과 모듈 연동 담당을 함께 확인하고 직접 선택할 후보를 따로 펼칠 수 있습니다. 일부 모델은 짧은 Maker 지침을 받습니다. [하네스 설정](docs/harness.md)에서 원문으로 바꿀 수 있습니다.
 - **계정과 모델 한눈에**: 계정별 사용량 카드에서 한도 창과 리셋 권장을 보고, 입력창에서 모델 역할을 바꿉니다.
 - **실시간 통화와 대면 통역**: 에이전트와 음성으로 통화하고, 한국어와 영어·중국어·베트남어·일본어·태국어 사이를 ChatGPT 계정으로 통역합니다.
 - **휴대폰에서도**: PWA로 설치하고 비밀번호로 잠근 뒤, 직접 둔 HTTPS 프록시나 VPN으로 접속합니다.

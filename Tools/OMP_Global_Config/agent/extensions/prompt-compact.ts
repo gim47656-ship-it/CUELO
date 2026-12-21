@@ -92,16 +92,37 @@ interface SkillCatalog {
   projects: Record<string, SkillTriggers>;
 }
 
-function loadSkillCatalog(): SkillCatalog | undefined {
-  let catalog: SkillCatalog | undefined;
+export function isFrontierMakerModel(modelId?: string): boolean {
+  const id = modelId?.split("/").at(-1)?.split(":")[0];
+  return !!id && /^(?:claude-(?:opus|fable|mythos)-[\w.-]+|gpt-6(?:\.\d+)*-astra(?:-[\w.-]+)?)$/i.test(id);
+}
+
+export function resolveMakerPromptMode(envMode?: string, configMode?: unknown, modelId?: string): "frontier-lean" | "full" {
+  const mode = envMode || configMode || "auto";
+  return mode === "frontier" || (mode === "auto" && isFrontierMakerModel(modelId)) ? "frontier-lean" : "full";
+}
+
+function loadMakerCopy() {
   try {
-    const config = Bun.YAML.parse(readFileSync(join(AGENT_DIR, "config.yml"), "utf8")) as { skills?: { promptCatalog?: SkillCatalog } };
-    catalog = config?.skills?.promptCatalog;
+    const source = readFileSync(join(AGENT_DIR, "agents/maker.md"), "utf8");
+    const lean = freshCopy(source, readFileSync(join(AGENT_DIR, "prompt-copies/maker-frontier.md"), "utf8"));
+    const stamp = source.indexOf("<!-- omp-global-config:generated source-hash=");
+    if (lean && stamp >= 0) return { full: source.slice(stamp).trim().replaceAll("\r\n", "\n"), lean };
+  } catch {
+    // Profiles without a matching pair retain the generated contract.
+  }
+}
+
+function loadPromptConfig() {
+  let config: { skills?: { promptCatalog?: SkillCatalog }; makerPromptMode?: unknown } | undefined;
+  try {
+    config = Bun.YAML.parse(readFileSync(join(AGENT_DIR, "config.yml"), "utf8"));
   } catch {
     // Missing/unreadable configuration keeps the complete discovery surface.
   }
+  const catalog = config?.skills?.promptCatalog;
   if (!catalog) console.warn("[prompt-compact] Skill catalog unavailable; retaining the complete skill list.");
-  return catalog;
+  return { catalog, makerPromptMode: config?.makerPromptMode };
 }
 
 // The nearest mapped ancestor identifies a project, including workspace packages.
@@ -143,18 +164,49 @@ export default function promptCompact(pi: ExtensionAPI): void {
   const swaps = loadSwaps(AGENT_DIR, TARGETS);
   const mainBodies = swaps.map((swap) => applyMainOnly(swap.body, false));
   const makerBodies = swaps.map((swap) => applyMainOnly(swap.body, true));
-  const catalog = loadSkillCatalog();
+  const { catalog, makerPromptMode } = loadPromptConfig();
+  const copy = loadMakerCopy();
+  let lastObservation: string | undefined;
   pi.on("before_agent_start", (event, ctx) => {
     // Every role gets short triggers; only Maker loses main-only instructions.
     const maker = ctx?.agent?.kind === "sub" && ctx.agent.name === "maker";
     // Re-read identity each turn so a repaired/new package is not stuck on defaults.
     const triggers = catalog ? skillTriggers(ctx?.cwd ?? process.cwd(), catalog) : undefined;
     const bodies = maker ? makerBodies : mainBodies;
-    return {
-      systemPrompt: event.systemPrompt.map((block) => {
-        const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
-        return applyComputerWindowRule(compactSkills(swapped, triggers));
-      }),
-    };
+    const systemPrompt = event.systemPrompt.map((block) => {
+      const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
+      return applyComputerWindowRule(compactSkills(swapped, triggers));
+    });
+    if (maker) {
+      const modelId = ctx.model?.id;
+      let mode = "full";
+      if (copy && resolveMakerPromptMode(process.env.CUELO_MAKER_PROMPT_MODE, makerPromptMode, modelId) === "frontier-lean") {
+        // SDK appends context, plan and cooperation rules after the generated role.
+        const prefix = "⁂ Role\n";
+        const index = systemPrompt.findIndex(block => {
+          const start = block.startsWith(prefix) ? prefix.length : 0;
+          if (!block.startsWith(copy.full, start)) return false;
+          const suffix = block.slice(start + copy.full.length);
+          return !suffix.trim() || /^\n+⁂ (?:Context|Plan|Coop)(?:\n|$)/.test(suffix);
+        });
+        if (index >= 0) {
+          systemPrompt[index] = systemPrompt[index]!.replace(copy.full, () => copy.lean);
+          mode = "frontier-lean";
+        }
+      }
+      if (modelId) {
+        const provider = ctx.model?.provider;
+        const key = JSON.stringify([ctx.sessionManager.getSessionId(), provider, modelId, mode]);
+        if (key !== lastObservation) {
+          try {
+            pi.appendEntry("maker-prompt-mode", { mode, modelId, provider, agentId: ctx.agent.id, parentAgentId: ctx.agent.parentId });
+            lastObservation = key;
+          } catch (error) {
+            console.warn("[prompt-compact] Could not record Maker prompt mode", error);
+          }
+        }
+      }
+    }
+    return { systemPrompt };
   });
 }
