@@ -30,11 +30,18 @@ function isLoopbackHostname(hostname: string): boolean {
   return hostname === "localhost" || hostname.endsWith(".localhost");
 }
 
+/** `CUELO_ALLOWED_HOSTS` names the hosts of the operator's HTTPS reverse proxy (docs/authentication.md). */
+function tlsProxyHostnamesFromEnvironment(): string[] {
+  return (process.env.CUELO_ALLOWED_HOSTS?.split(",") ?? []).filter((value) => Boolean(value.trim()));
+}
+
 function configuredHostnamesFromEnvironment(): string[] {
-  return [
-    process.env.CUELO_HOSTNAME,
-    ...(process.env.CUELO_ALLOWED_HOSTS?.split(",") ?? []),
-  ].filter((value): value is string => Boolean(value?.trim()));
+  return [process.env.CUELO_HOSTNAME, ...tlsProxyHostnamesFromEnvironment()]
+    .filter((value): value is string => Boolean(value?.trim()));
+}
+
+function matchesConfiguredHostname(hostname: string, configuredHostnames: string[]): boolean {
+  return configuredHostnames.some((configured) => normalizeConfiguredHostname(configured) === hostname);
 }
 
 function canonicalOrigin(value: string): string | null {
@@ -45,10 +52,19 @@ function canonicalOrigin(value: string): string | null {
   }
 }
 
-function getRequestOrigin(request: Request): string | null {
-  const requestUrl = new URL(request.url);
+/**
+ * The origin a same-origin page must have. The scheme is the one this server was reached with,
+ * except for a host the operator listed as its TLS-terminating proxy, which only answers `https:`.
+ * Forwarded headers are never read: any client can send them.
+ */
+function getRequestOrigin(request: Request, tlsProxyHostnames: string[]): string | null {
   const host = request.headers.get("host");
-  return host ? canonicalOrigin(`${requestUrl.protocol}//${host}`) : null;
+  const hostname = host ? hostnameFromAuthority(host) : null;
+  if (!host || !hostname) return null;
+  const protocol = matchesConfiguredHostname(hostname, tlsProxyHostnames)
+    ? "https:"
+    : new URL(request.url).protocol;
+  return canonicalOrigin(`${protocol}//${host}`);
 }
 
 function isUserInitiatedSessionExportNavigation(request: Request): boolean {
@@ -81,20 +97,20 @@ export function isApiRequestHostAllowed(
   const hostname = host ? hostnameFromAuthority(host) : null;
   if (!hostname) return false;
   if (isLoopbackHostname(hostname) || isIP(hostname)) return true;
-
-  return configuredHostnames.some(
-    (configured) => normalizeConfiguredHostname(configured) === hostname,
-  );
+  return matchesConfiguredHostname(hostname, configuredHostnames);
 }
 
 /** Reject browser cross-site API requests while preserving non-browser clients. */
-export function isApiRequestOriginAllowed(request: Request): boolean {
+export function isApiRequestOriginAllowed(
+  request: Request,
+  tlsProxyHostnames = tlsProxyHostnamesFromEnvironment(),
+): boolean {
   const origin = request.headers.get("origin");
   const fetchSite = request.headers.get("sec-fetch-site");
   if (fetchSite === "cross-site") return false;
   if (!origin) return true;
 
-  const requestOrigin = getRequestOrigin(request);
+  const requestOrigin = getRequestOrigin(request, tlsProxyHostnames);
   return requestOrigin !== null && canonicalOrigin(origin) === requestOrigin;
 }
 
@@ -119,14 +135,38 @@ function isSandboxMediaLoad(request: Request) {
 export function isApiRequestAllowed(
   request: Request,
   configuredHostnames = configuredHostnamesFromEnvironment(),
+  tlsProxyHostnames = tlsProxyHostnamesFromEnvironment(),
 ): boolean {
   if (!isApiRequestHostAllowed(request, configuredHostnames)) return false;
   if (isUserInitiatedSessionExportNavigation(request) || isSandboxMediaLoad(request)) return true;
-  return !shouldCheckApiRequestOrigin(request) || isApiRequestOriginAllowed(request);
+  return !shouldCheckApiRequestOrigin(request) || isApiRequestOriginAllowed(request, tlsProxyHostnames);
 }
 
 export function hasJsonContentType(request: Request): boolean {
   const mediaType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   return mediaType === "application/json"
     || Boolean(mediaType?.startsWith("application/") && mediaType.endsWith("+json"));
+}
+
+/** The 403/415 answer for a state-changing JSON request that is untrusted or not JSON, else null. */
+export function rejectUntrustedJsonRequest(request: Request): Response | null {
+  if (!isApiRequestAllowed(request)) {
+    return Response.json({ error: "Untrusted API request" }, { status: 403 });
+  }
+  if (!hasJsonContentType(request)) {
+    return Response.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
+  return null;
+}
+
+/** The request body as a JSON object, or null when it is malformed JSON or not an object. */
+export async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await request.json();
+    return body !== null && typeof body === "object" && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
 }

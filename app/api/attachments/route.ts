@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
  * host, origin, and password checks run here before the body is read.
  */
 export async function POST(req: Request) {
-  const rejection = rejectUnauthorizedRequest(req, "/api/attachments");
+  const rejection = await rejectUnauthorizedRequest(req, "/api/attachments");
   if (rejection) {
     await req.body?.cancel().catch(() => {});
     return rejection;

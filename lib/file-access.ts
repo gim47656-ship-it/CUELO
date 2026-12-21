@@ -1,10 +1,10 @@
 import { readdirSync, readFileSync } from "fs";
 import { homedir } from "os";
 import path from "path";
-import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
+import { createSensitiveRootCheck, getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots } from "./path-security";
 import { getAgentDir, listAllSessions } from "./session-reader";
-export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
+export { allowFileRoot, isSensitiveWorkspaceRoot, normalizeSlashes } from "./allowed-roots";
 
 // Short-TTL cache for the allowed-roots set. Without this, every file list/read
 // request re-scans every pi session on disk just to check access. 5s is short
@@ -35,13 +35,17 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
   if (cached && cached.expiresAt > now) return cached.roots;
 
   const sessions = await listAllSessions();
-  const roots = new Set<string>();
+  const sessionRoots = new Set<string>();
   for (const s of sessions) {
-    if (s.cwd) roots.add(normalizeSlashes(s.cwd));
+    if (s.cwd) sessionRoots.add(normalizeSlashes(s.cwd));
     // The project root (main repo shared by all worktrees) is browsable too —
     // the project dropdown lists it even when only worktrees have sessions.
-    if (s.projectRoot) roots.add(normalizeSlashes(s.projectRoot));
+    if (s.projectRoot) sessionRoots.add(normalizeSlashes(s.projectRoot));
   }
+  // A session started in the home folder, `/` or a credential folder grants no file access:
+  // the root would cover every project and secret below it.
+  const isSensitiveRoot = createSensitiveRootCheck();
+  const roots = new Set([...sessionRoots].filter((root) => !isSensitiveRoot(root)));
 
   // Also allow ~/omp-cwd-* directories created by the default-cwd endpoint.
   try {

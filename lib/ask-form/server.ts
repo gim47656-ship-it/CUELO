@@ -32,8 +32,9 @@ function dataUri(media: FormMedia): string {
 
 /**
  * Parse `html` and resolve its pictures. Relative image paths resolve against `cwd`; a picture that
- * cannot be read, is too large, or would push the form's pictures past one `MAX_FORM_IMAGE_BYTES`
- * total becomes `src: null`, which the card shows as its alt text.
+ * cannot be read, lies outside `cwd` or on a non-public or non-HTTPS address, is too large, or would
+ * push the form's pictures past one `MAX_FORM_IMAGE_BYTES` total becomes `src: null`, which the card
+ * shows as its alt text.
  */
 export async function prepareAskForm(
   html: string,

@@ -9,6 +9,7 @@ import { setMcpServerEnabled } from "@oh-my-pi/pi-coding-agent/mcp/config-writer
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { writePrivateFileAtomic } from "@/lib/atomic-file";
 import type { McpConfigResponse, McpScopeConfig, McpServerConfig, McpServerEntry } from "@/lib/settings-api";
+import { readJsonObject, rejectUntrustedJsonRequest } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
 
@@ -257,13 +258,16 @@ async function withMutationLock<T>(action: () => Promise<T>) {
 }
 
 export async function PATCH(req: Request) {
+  const rejected = rejectUntrustedJsonRequest(req);
+  if (rejected) return rejected;
   try {
     const cwd = await validatedCwd(req);
-    const body = await req.json() as {
+    const body = await readJsonObject(req) as {
       scope?: "user" | "project";
       name?: string;
       enabled?: boolean;
-    };
+    } | null;
+    if (!body) throw new Error("Expected a JSON object.");
     if (body.scope !== "user" && body.scope !== "project") throw new Error("Invalid MCP scope");
     if (body.scope === "project" && !cwd) throw new Error("cwd required for project MCP settings");
     if (typeof body.name !== "string" || !SERVER_NAME.test(body.name)) throw new Error("Invalid MCP server name");
@@ -296,9 +300,12 @@ export async function PATCH(req: Request) {
 }
 
 export async function PUT(req: Request) {
+  const rejected = rejectUntrustedJsonRequest(req);
+  if (rejected) return rejected;
   try {
     const cwd = await validatedCwd(req);
-    const body = await req.json() as { scope?: "user" | "project"; servers?: McpServerEntry[] };
+    const body = await readJsonObject(req) as { scope?: "user" | "project"; servers?: McpServerEntry[] } | null;
+    if (!body) throw new Error("Expected a JSON object.");
     if (body.scope !== "user" && body.scope !== "project") throw new Error("Invalid MCP scope");
     if (body.scope === "project" && !cwd) throw new Error("cwd required for project MCP settings");
     if (!Array.isArray(body.servers)) throw new Error("servers must be an array");

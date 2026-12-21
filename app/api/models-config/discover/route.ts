@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { resolveModelDiscoveryAuth } from "@/lib/model-discovery-auth";
+import { kNoAuth } from "@oh-my-pi/pi-coding-agent";
+import { ModelAuthRejectedError, resolveModelRequestAuth } from "@/lib/model-discovery-auth";
 import { buildModelsListUrl, parseDiscoveredModels } from "@/lib/model-discovery";
+import { OutboundBlockedError, safeOutboundFetch } from "@/lib/outbound-http";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 export const dynamic = "force-dynamic";
 
@@ -10,19 +12,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasHeader(headers: Headers, name: string): boolean {
-  return headers.has(name);
-}
-
 function buildHeaders(api: string, apiKey: string | undefined, configured: Record<string, string>): Headers {
   const headers = new Headers(configured);
-  if (!hasHeader(headers, "accept")) headers.set("Accept", "application/json");
-  if (!apiKey) return headers;
+  if (!headers.has("accept")) headers.set("Accept", "application/json");
+  if (!apiKey || apiKey === kNoAuth) return headers;
 
   if (api === "anthropic-messages") {
-    if (!hasHeader(headers, "x-api-key")) headers.set("x-api-key", apiKey);
-    if (!hasHeader(headers, "anthropic-version")) headers.set("anthropic-version", "2023-06-01");
-  } else if (!hasHeader(headers, "authorization")) {
+    if (!headers.has("x-api-key")) headers.set("x-api-key", apiKey);
+    if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
+  } else if (!headers.has("authorization")) {
     headers.set("Authorization", `Bearer ${apiKey}`);
   }
   return headers;
@@ -55,13 +53,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Base URL is invalid" }, { status: 400 });
     }
 
-    const auth = await resolveModelDiscoveryAuth(providerName, body.provider);
-    if (typeof body.provider.apiKey === "string" && body.provider.apiKey.trim() && !auth.apiKey) {
-      return NextResponse.json({ error: `No API key found for "${providerName}"` }, { status: 400 });
-    }
-
-    const response = await fetch(endpoint, {
-      cache: "no-store",
+    const auth = await resolveModelRequestAuth(providerName, body.provider);
+    // Credentials stay inside the base URL: a redirect elsewhere is refused.
+    const response = await safeOutboundFetch(endpoint, {
+      policy: "allow-private",
+      scope: auth.scope,
       headers: buildHeaders(api, auth.apiKey, auth.headers),
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
     });
@@ -86,6 +82,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ models, endpoint: endpoint.toString() });
   } catch (error) {
+    if (error instanceof ModelAuthRejectedError || error instanceof OutboundBlockedError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     const message = error instanceof Error ? error.message : "Model discovery failed";
     const status = error instanceof DOMException && error.name === "TimeoutError" ? 504 : 500;
     return NextResponse.json({ error: message.slice(-500) }, { status });

@@ -7,6 +7,7 @@ import { SETTINGS_PAGES } from "@oh-my-pi/pi-coding-agent/ui/overlays/settings/p
 import { getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { getAvailableWebThemes, getWebThemeConfig } from "@/lib/omp-theme";
+import { readJsonObject, rejectUntrustedJsonRequest } from "@/lib/request-security";
 import { translateSettingsResponseToKorean } from "@/lib/i18n/settings";
 import type {
   SettingsField,
@@ -161,9 +162,12 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
+  const rejected = rejectUntrustedJsonRequest(req);
+  if (rejected) return rejected;
   try {
-    const body = await req.json() as { path?: string; value?: unknown };
-    const setting = body.path ? lookup(body.path) : undefined;
+    const body = await readJsonObject(req);
+    if (!body) return NextResponse.json({ error: "Expected a JSON object." }, { status: 400 });
+    const setting = typeof body.path === "string" ? lookup(body.path) : undefined;
     if (!setting?.ui) {
       return NextResponse.json({ error: "Unknown setting" }, { status: 400 });
     }

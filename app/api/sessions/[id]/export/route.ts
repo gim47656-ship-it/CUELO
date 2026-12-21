@@ -1,6 +1,5 @@
-import { randomUUID } from "crypto";
 import { execFile } from "child_process";
-import { access, mkdir, readFile, rm } from "fs/promises";
+import { access, mkdtemp, readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { promisify } from "util";
@@ -39,6 +38,13 @@ function getContentDisposition(fileName: string, inline: boolean): string {
   const disposition = inline ? "inline" : "attachment";
   return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encodeHeaderValue(fileName)}`;
 }
+
+/**
+ * The export runs its own viewer script, so it is sandboxed without `allow-same-origin`: opened
+ * inline from this server it gets an opaque origin, cannot reach this server's API with the user's
+ * credentials, and `connect-src 'none'` stops it sending data anywhere. A download is unaffected.
+ */
+const EXPORT_CONTENT_SECURITY_POLICY = "sandbox allow-scripts; connect-src 'none'; frame-ancestors 'none'";
 
 async function getOmpCliPath(): Promise<string | null> {
   const candidates = new Set<string>();
@@ -119,12 +125,11 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    const tempDir = join(tmpdir(), "cuelo-export");
-    await mkdir(tempDir, { recursive: true });
-
+    // A private 0700 folder per export: no other local user can read or swap the HTML.
+    const tempDir = await mkdtemp(join(tmpdir(), "cuelo-export-"));
     const sessionBase = basename(filePath, ".jsonl");
     const fileName = `pi-session-${sessionBase}.html`;
-    const outputPath = join(tempDir, `${randomUUID()}.html`);
+    const outputPath = join(tempDir, "session.html");
 
     try {
       await exportSession(filePath, outputPath);
@@ -135,13 +140,13 @@ export async function GET(
           "Content-Type": "text/html; charset=utf-8",
           "Content-Disposition": getContentDisposition(fileName, inline),
           "Cache-Control": "no-cache",
-          "Content-Security-Policy": "frame-ancestors 'none'",
+          "Content-Security-Policy": EXPORT_CONTENT_SECURITY_POLICY,
           "X-Content-Type-Options": "nosniff",
           "X-Frame-Options": "DENY",
         },
       });
     } finally {
-      await rm(outputPath, { force: true });
+      await rm(tempDir, { recursive: true, force: true });
     }
   } catch {
     return NextResponse.json({ error: "Unable to export session" }, { status: 500 });

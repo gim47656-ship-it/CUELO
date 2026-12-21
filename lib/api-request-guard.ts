@@ -53,11 +53,11 @@ function unauthorizedPage(): string {
 }
 
 /** The response that refuses `request`, or null when it may proceed to `pathname`'s handler. */
-export function rejectUnauthorizedRequest(
+export async function rejectUnauthorizedRequest(
   request: Request,
   pathname: string,
   authOptions?: WebAuthStoreOptions,
-): NextResponse | null {
+): Promise<NextResponse | null> {
   const isApiRequest = pathname === "/api" || pathname.startsWith("/api/");
   const isTrustedRequest = isApiRequest
     ? isApiRequestAllowed(request)
@@ -74,9 +74,9 @@ export function rejectUnauthorizedRequest(
   // but only after the host and cross-site checks above have run.
   if (pathname === RECOVERY_PAGE || pathname === RECOVERY_API) return null;
 
-  const decision = authorizeWebRequest(request.headers.get("authorization"), authOptions);
+  const decision = await authorizeWebRequest(request.headers.get("authorization"), authOptions);
 
-  if (decision === "unavailable") {
+  if (decision.result === "unavailable") {
     const message = "Password access is enabled but the CUELO credential file could not be read."
       + " Run `cuelo --reset-password` on the server to set a new password.";
     return isApiRequest
@@ -84,7 +84,16 @@ export function rejectUnauthorizedRequest(
       : new NextResponse(message, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 
-  if (decision === "unauthorized") {
+  if (decision.result === "throttled") {
+    // No WWW-Authenticate: a browser would re-prompt and spend another guess.
+    const message = "Too many wrong passwords. Wait a moment and try again.";
+    const headers = { "Cache-Control": "no-store", "Retry-After": String(Math.ceil(decision.retryAfterMs / 1000)) };
+    return isApiRequest
+      ? NextResponse.json({ error: message }, { status: 429, headers })
+      : new NextResponse(message, { status: 429, headers });
+  }
+
+  if (decision.result === "unauthorized") {
     return isApiRequest
       ? NextResponse.json(
         { error: "Authentication required", recoveryPath: RECOVERY_PAGE },

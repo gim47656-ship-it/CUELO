@@ -59,6 +59,7 @@ function getContentDisposition(filePath: string, asDownload = false): string {
 export function streamFile(filePath: string, fd: number, stat: fs.Stats, contentType: string, rangeHeader: string | null, asDownload = false): Response {
   const headers: Record<string, string> = {
     "Content-Type": contentType,
+    "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-cache",
     "Accept-Ranges": "bytes",
     "Content-Disposition": getContentDisposition(filePath, asDownload),
@@ -67,7 +68,6 @@ export function streamFile(filePath: string, fd: number, stat: fs.Stats, content
   // 그대로 두고, 문서로 열릴 때 스크립트·외부 요청을 막고 고유 출처(sandbox)로 격리한다.
   if (contentType === "image/svg+xml") {
     headers["Content-Security-Policy"] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
-    headers["X-Content-Type-Options"] = "nosniff";
   }
 
   if (!rangeHeader) {

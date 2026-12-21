@@ -443,6 +443,35 @@ test("runtime activity는 PID별 공유 receipt로 기록된다", async () => {
   });
 });
 
+test("runtime activity는 상태가 바뀐 호출만 같은 호출 안에서 다시 쓴다", async () => {
+  await withExternalRoot(async (root) => {
+    const path = join(root, "runtime-activity", `${process.pid}.json`);
+    try {
+      markRuntimeActivityServer("http://127.0.0.1:30141");
+      recordRuntimeActivity(["session-a"]);
+      await writeFile(path, "sentinel");
+      // 프레임마다 오는 같은 상태 알림은 디스크를 건드리지 않는다(순서·중복만 다른 목록도 같은 상태다).
+      for (let frame = 0; frame < 100; frame++) recordRuntimeActivity(["session-a", "session-a"], ["not-running"]);
+      assert.equal(await readFile(path, "utf8"), "sentinel");
+      // 답 대기·도구 제한·실행 목록 전환은 바로 그 호출에서 기록된다.
+      recordRuntimeActivity(["session-a"], ["session-a"]);
+      assert.deepEqual(parseJson(await readFile(path, "utf8")).recovery.waitingSessionIds, ["session-a"]);
+      recordRuntimeActivity(["session-a"], ["session-a"], { "session-a": ["read"] });
+      assert.deepEqual(parseJson(await readFile(path, "utf8")).recovery.restrictTools, { "session-a": ["read"] });
+      // 같은 제한을 다른 키 순서로 넘겨도 같은 상태다.
+      recordRuntimeActivity(["session-a", "session-b"], ["session-a"], { "session-a": ["read"], "session-b": [] });
+      await writeFile(path, "sentinel");
+      recordRuntimeActivity(["session-a", "session-b"], ["session-a"], { "session-b": [], "session-a": ["read"] });
+      assert.equal(await readFile(path, "utf8"), "sentinel");
+      recordRuntimeActivity([]);
+      const stopped = parseJson(await readFile(path, "utf8"));
+      assert.deepEqual([stopped.runningSessionIds, stopped.recovery.waitingSessionIds, stopped.recovery.restrictTools], [[], [], undefined]);
+    } finally {
+      globalThis.__cueloRuntimeServer = undefined;
+    }
+  });
+});
+
 function writeActivity(root: string, pid: number, { origin, startedAtMs, running = [], waiting = [], consumed = false, marked = true }: { origin: string; startedAtMs: number; running?: string[]; waiting?: string[]; consumed?: boolean; marked?: boolean }) {
   return writeJson(join(root, "runtime-activity", `${pid}.json`), {
     schemaVersion: 2,

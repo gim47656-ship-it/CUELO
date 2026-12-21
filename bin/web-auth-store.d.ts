@@ -60,6 +60,12 @@ export type RecoveryIssueResult =
   | { ok: true; code: string; expiresAt: number }
   | { ok: false; reason: "throttled"; retryAfterMs: number };
 
+/** `throttled`: the failed-guess budget is spent or too many checks are running, so nothing was checked. */
+export type WebPasswordCheck =
+  | { ok: true }
+  | { ok: false; reason: "invalid" }
+  | { ok: false; reason: "throttled"; retryAfterMs: number };
+
 export type RecoveryConsumeResult =
   | { ok: true; status: WebAuthStatus }
   | { ok: false; reason: "no-code" | "expired" | "too-many-attempts" }
@@ -79,6 +85,7 @@ export declare const WEB_AUTH_USERNAME: string;
 
 /** Rename `<dir of file>/<legacyName>` onto `file` once, when only the legacy file exists. Throws on any other failure. */
 export declare function adoptLegacyStateFile(file: string, legacyName: string): void;
+/** Drop cached verifications and the failed-guess budget. */
 export declare function clearVerificationCache(): void;
 export declare function clearWebPassword(options?: WebAuthStoreOptions): WebAuthStatus;
 export declare function consumeRecoveryCode(
@@ -91,14 +98,15 @@ export declare function createDigest(
   params?: WebAuthStoreOptions["params"],
 ): WebAuthDigest;
 export declare function getWebAuthStatus(options?: WebAuthStoreOptions): WebAuthStatus;
+export declare function getWebAuthStatusAsync(options?: WebAuthStoreOptions): Promise<WebAuthStatus>;
 export declare function issueRecoveryCode(options?: WebAuthStoreOptions): RecoveryIssueResult;
 export declare function normalizeRecoveryCode(code: unknown): string;
 export declare function readWebAuthState(file?: string): WebAuthState;
 export declare function resolveAgentDir(env?: NodeJS.ProcessEnv): string;
 export declare function resolveWebAuthFile(env?: NodeJS.ProcessEnv): string;
-export declare function resolveWebAuthPolicy(options?: WebAuthStoreOptions): WebAuthPolicy;
+export declare function resolveWebAuthPolicy(options?: WebAuthStoreOptions): Promise<WebAuthPolicy>;
 export declare function setWebPassword(password: unknown, options?: WebAuthStoreOptions): WebAuthStatus;
 export declare function setWebPasswordEnabled(enabled: boolean, options?: WebAuthStoreOptions): WebAuthStatus;
 export declare function validatePassword(password: unknown): string | null;
 export declare function verifyDigest(secret: unknown, digest: unknown): boolean;
-export declare function verifyWebPassword(password: unknown, options?: WebAuthStoreOptions): boolean;
+export declare function verifyWebPassword(password: unknown, options?: WebAuthStoreOptions): Promise<WebPasswordCheck>;

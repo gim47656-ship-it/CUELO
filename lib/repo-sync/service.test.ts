@@ -23,9 +23,9 @@ function fixture(locked = false) {
   git(seed, "init", "-b", "main"); writeFileSync(join(seed, "a"), "first\n"); git(seed, "add", "a"); git(seed, "commit", "-m", "first");
   git(home, "clone", seed, path);
   const running = { runningSessionIds: [] as string[], sessions: [] as { id: string; cwd: string }[] };
-  const server = Bun.serve({ port: 0, fetch: (req) => {
+  const server = Bun.serve({ port: 0, fetch: async (req) => {
     if (locked) {
-      const rejected = rejectUnauthorizedRequest(req, new URL(req.url).pathname, { env: { NODE_ENV: "test", CUELO_PASSWORD: "isolated-repo-sync-test" }, file: join(home, "missing-auth.json") });
+      const rejected = await rejectUnauthorizedRequest(req, new URL(req.url).pathname, { env: { NODE_ENV: "test", CUELO_PASSWORD: "isolated-repo-sync-test" }, file: join(home, "missing-auth.json") });
       if (rejected) return rejected;
     }
     return Response.json(req.url.includes("/running") ? { runningSessionIds: running.runningSessionIds } : { sessions: running.sessions });

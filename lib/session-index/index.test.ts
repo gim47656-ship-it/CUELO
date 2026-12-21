@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { Database } from "bun:sqlite";
-import { appendFileSync, chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSessionIndex, type SessionIndex } from "./index";
@@ -181,6 +181,109 @@ describe("session index sync", () => {
     raw.close();
     writeFileSync(file, line("b"));
     assert.deepEqual(ids(await all(index())), ["b"]);
+  });
+});
+
+describe("session index streamed read", () => {
+  test("an iteration left early releases its read, so the next sync still writes the index", async () => {
+    writeFileSync(file, line("a") + line("b"));
+    const i = index();
+    // What a `for await` loop does on `break`: one entry, then return().
+    const reader = i.entries(file);
+    await reader.next();
+    await reader.return(undefined);
+    appendFileSync(file, line("c"));
+    assert.deepEqual(ids(await all(i)), ["a", "b", "c"]);
+    const raw = new Database(db, { readonly: true });
+    assert.equal(raw.query<{ lines: number }, []>("SELECT lines FROM files").get()?.lines, 3);
+    raw.close();
+  });
+
+  test("a suspended iteration keeps its snapshot while another connection indexes a rewrite", async () => {
+    writeFileSync(file, line("a") + line("b") + line("c"));
+    const reader = index().entries<Record<string, unknown>>(file);
+    assert.equal((await reader.next()).value?.id, "a");
+    writeFileSync(file, line("x") + line("y"));
+    assert.deepEqual(ids(await all(index())), ["x", "y"]);
+    const rest: unknown[] = [];
+    for await (const entry of reader) rest.push(entry.id);
+    assert.deepEqual(rest, ["b", "c"]);
+  });
+
+  test("a second iteration of the same index during a suspended one reads its file and keeps the index", async () => {
+    const other = join(dir, "o.jsonl");
+    writeFileSync(file, line("a") + line("b"));
+    writeFileSync(other, line("o"));
+    const i = index();
+    const outer = i.entries<Record<string, unknown>>(file);
+    assert.equal((await outer.next()).value?.id, "a");
+    assert.deepEqual(ids(await all(i, other)), ["o"]);
+    assert.equal((await outer.next()).value?.id, "b");
+    assert.equal((await outer.next()).done, true);
+    appendFileSync(other, line("p"));
+    assert.deepEqual(ids(await all(i, other)), ["o", "p"]);
+    const raw = new Database(db, { readonly: true });
+    assert.equal(raw.query<{ lines: number }, [string]>("SELECT lines FROM files WHERE path = ?").get(other)?.lines, 2);
+    raw.close();
+  });
+
+  /** Iterates a 5000-line file on a fresh connection, damages the database after the first entry, then drains. */
+  const damageWhileSuspended = async (changeFile?: () => void) => {
+    const many = Array.from({ length: 5000 }, (_, n) => String(n));
+    writeFileSync(file, many.map((id) => line(id)).join(""));
+    await all(index());
+    // Every row in the main file and none in the WAL: the reader below takes each page it has not read yet from there.
+    const raw = new Database(db);
+    raw.query("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    raw.close();
+    // A fresh connection: its page cache holds only what this iteration has read so far.
+    const reader = index().entries<Record<string, unknown>>(file);
+    assert.equal((await reader.next()).value?.id, "0");
+    changeFile?.();
+    const size = statSync(db).size;
+    const fd = openSync(db, "r+");
+    writeSync(fd, Buffer.alloc(size, 0x41), 0, size, 0);
+    closeSync(fd);
+    const rest: unknown[] = [];
+    const drained = (async () => {
+      for await (const entry of reader) rest.push(entry.id);
+    })();
+    return { many, rest, drained };
+  };
+
+  test("a database damaged while an iteration is suspended continues from the file after the entries given", async () => {
+    const { many, rest, drained } = await damageWhileSuspended();
+    await drained;
+    assert.deepEqual(rest, many.slice(1));
+  });
+
+  test("a database damaged while an iteration is suspended fails instead of splicing a changed file", async () => {
+    const { many, rest, drained } = await damageWhileSuspended(() => writeFileSync(file, line("new") + readFileSync(file, "utf8")));
+    await assert.rejects(drained, { code: "SQLITE_CORRUPT" });
+    // Only the snapshot's own entries, up to the damaged page; none from the changed file.
+    assert.ok(rest.length < many.length - 1);
+    assert.deepEqual(rest, many.slice(1, 1 + rest.length));
+  });
+
+  test("a read that SQLite refuses inside its transaction releases it before reading the file", async () => {
+    writeFileSync(file, line("a") + line("b"));
+    openSessionIndex(db).close();
+    let raw = new Database(db);
+    raw.exec("PRAGMA journal_mode = DELETE");
+    raw.close();
+    const i = index();
+    assert.deepEqual(ids(await all(i)), ["a", "b"]);
+    raw = new Database(db);
+    try {
+      // The row is read, then the entries query fails inside the read transaction.
+      raw.run("DROP TABLE entries");
+      assert.deepEqual(ids(await all(i)), ["a", "b"]);
+      // In rollback-journal mode a read transaction left open would hold the shared lock this write needs.
+      raw.run("PRAGMA busy_timeout = 0");
+      raw.run("UPDATE files SET size = -1");
+    } finally {
+      raw.close();
+    }
   });
 });
 

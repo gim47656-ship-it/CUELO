@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import {
   RECOVERY_CODE_TTL_MS,
   consumeRecoveryCode,
-  getWebAuthStatus,
+  getWebAuthStatusAsync,
   issueRecoveryCode,
 } from "@/bin/web-auth-store.js";
 import { hasJsonContentType } from "@/lib/request-security";
@@ -49,7 +49,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Expected a JSON body" }, { status: 400 });
   }
 
-  const status = getWebAuthStatus();
+  const status = await getWebAuthStatusAsync();
   if (status.managedByEnvironment) {
     return NextResponse.json({
       error: "Password access comes from the CUELO_PASSWORD environment variable, which CUELO cannot reset."
@@ -59,9 +59,10 @@ export async function POST(req: Request) {
   // A credential file that cannot be parsed cannot hold a recovery code either,
   // and minting one would mean rewriting the file — which would unlock a server
   // whose password nobody can verify. That case needs a shell on the machine.
+  // This endpoint answers without credentials, so the file's path stays out of it.
   if (status.unreadable) {
     return NextResponse.json({
-      error: `The credential file at ${status.file} could not be read.`
+      error: "The CUELO credential file could not be read."
         + " Run `cuelo --reset-password` on the server to replace it.",
     }, { status: 409 });
   }

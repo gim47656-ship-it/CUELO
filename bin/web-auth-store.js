@@ -16,9 +16,11 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } = require("node:crypto");
+const { createHash, randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } = require("node:crypto");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
+const { lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { lstat, readFile, rename } = require("node:fs/promises");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { homedir } = require("node:os");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -149,33 +151,47 @@ function createDigest(secret, params = SCRYPT_PARAMS) {
   };
 }
 
+/** Salt and expected hash of a usable digest, or null when `secret` or `digest` cannot be compared. */
+function digestInputs(secret, digest) {
+  if (typeof secret !== "string" || !isUsableDigest(digest)) return null;
+  const salt = Buffer.from(digest.salt, "base64");
+  const expected = Buffer.from(digest.hash, "base64");
+  if (salt.length === 0 || expected.length !== digest.keyLength) return null;
+  return { salt, expected };
+}
+
 /** Timing-safe digest comparison. Any malformed input verifies as `false`. */
 function verifyDigest(secret, digest) {
-  if (typeof secret !== "string" || !isUsableDigest(digest)) return false;
+  const inputs = digestInputs(secret, digest);
+  if (!inputs) return false;
   try {
-    const salt = Buffer.from(digest.salt, "base64");
-    const expected = Buffer.from(digest.hash, "base64");
-    if (salt.length === 0 || expected.length !== digest.keyLength) return false;
-    const actual = scryptSync(secret, salt, digest.keyLength, scryptOptions(digest));
-    return timingSafeEqual(actual, expected);
+    const actual = scryptSync(secret, inputs.salt, digest.keyLength, scryptOptions(digest));
+    return timingSafeEqual(actual, inputs.expected);
   } catch {
     return false;
   }
 }
 
-/** Stable, non-reversible identity of a digest, used to key the verification cache. */
-function digestFingerprint(digest) {
-  return createHash("sha256").update(`${digest.salt}:${digest.hash}`, "utf8").digest("base64");
+/** `verifyDigest` on the libuv thread pool, so a request never blocks the event loop on scrypt. */
+function verifyDigestAsync(secret, digest) {
+  const inputs = digestInputs(secret, digest);
+  if (!inputs) return Promise.resolve(false);
+  return new Promise((resolveVerified) => {
+    scrypt(secret, inputs.salt, digest.keyLength, scryptOptions(digest), (error, actual) => {
+      resolveVerified(!error && timingSafeEqual(actual, inputs.expected));
+    });
+  });
 }
 
-/**
- * Read the credential file.
- *
- * The three outcomes are deliberately distinct: a missing file means "no lock
- * configured", but an unreadable or malformed one must never be mistaken for
- * that — `proxy.ts` refuses every request in the `unreadable` case rather than
- * silently unlocking a server whose credential it cannot parse.
- */
+/** Stable, non-reversible identity of a digest and every parameter that verifies against it. */
+function digestFingerprint(digest) {
+  const { algorithm, salt, hash, cost, blockSize, parallelization, keyLength } = digest;
+  return createHash("sha256")
+    .update(JSON.stringify([algorithm, salt, hash, cost, blockSize, parallelization, keyLength]), "utf8")
+    .digest("base64");
+}
+
+/** Whether `path` resolves to something, following symlinks: a dangling link counts as missing. */
 function statusOf(path) {
   try {
     statSync(path);
@@ -208,22 +224,7 @@ function adoptLegacyStateFile(file, legacyName) {
   }
 }
 
-function readWebAuthState(file = resolveWebAuthFile()) {
-  if (basename(file) === WEB_AUTH_FILENAME) {
-    try {
-      adoptLegacyStateFile(file, LEGACY_WEB_AUTH_FILENAME);
-    } catch {
-      return { status: "unreadable", config: null };
-    }
-  }
-  let contents;
-  try {
-    contents = readFileSync(file, "utf8");
-  } catch (error) {
-    if (error && error.code === "ENOENT") return { status: "missing", config: null };
-    return { status: "unreadable", config: null };
-  }
-
+function parseWebAuthState(contents) {
   try {
     const parsed = JSON.parse(contents);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -233,6 +234,123 @@ function readWebAuthState(file = resolveWebAuthFile()) {
   } catch {
     return { status: "unreadable", config: null };
   }
+}
+
+const UNREADABLE_STATE = Object.freeze({ status: "unreadable", config: null });
+const MISSING_STATE = Object.freeze({ status: "missing", config: null });
+
+/**
+ * `readFile` throws ENOENT both when nothing is at `path` and when a symlink
+ * there points nowhere. Only the first means "no lock configured"; the second
+ * is a credential that cannot be read, so it must fail closed.
+ */
+function entryMissingSync(path) {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+async function entryMissing(path) {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+/**
+ * The state at `file`, or null when no directory entry exists there at all.
+ *
+ * An entry that appears between a failed read and the `lstat` is read once
+ * more: it may be a credential another reader just adopted, or a symlink to
+ * nothing, and only a second failed read says it is the latter.
+ */
+function readStateFileSync(file) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return parseWebAuthState(readFileSync(file, "utf8"));
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") return UNREADABLE_STATE;
+    }
+    try {
+      if (entryMissingSync(file)) return null;
+    } catch {
+      return UNREADABLE_STATE;
+    }
+  }
+  return UNREADABLE_STATE;
+}
+
+async function readStateFile(file) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return parseWebAuthState(await readFile(file, "utf8"));
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") return UNREADABLE_STATE;
+    }
+    try {
+      if (await entryMissing(file)) return null;
+    } catch {
+      return UNREADABLE_STATE;
+    }
+  }
+  return UNREADABLE_STATE;
+}
+
+function readWebAuthState(file = resolveWebAuthFile()) {
+  if (basename(file) !== WEB_AUTH_FILENAME) return readStateFileSync(file) ?? MISSING_STATE;
+  try {
+    // A symlink to nothing at the current path is a broken credential to refuse,
+    // never a gap to fill with the legacy one (the shared helper follows links).
+    if (entryMissingSync(file)) adoptLegacyStateFile(file, LEGACY_WEB_AUTH_FILENAME);
+  } catch {
+    return UNREADABLE_STATE;
+  }
+  const current = readStateFileSync(file);
+  if (current) return current;
+  try {
+    // Adoption skips a legacy symlink to nothing; it is still a credential nobody can read.
+    if (!entryMissingSync(join(dirname(file), LEGACY_WEB_AUTH_FILENAME))) return UNREADABLE_STATE;
+  } catch {
+    return UNREADABLE_STATE;
+  }
+  // Another process may have adopted the legacy file since the read above.
+  return readStateFileSync(file) ?? MISSING_STATE;
+}
+
+/**
+ * `readWebAuthState` without blocking the event loop: the request path reads the
+ * credential file on every check, so the common cases cost one read and no write.
+ *
+ * Adoption is a single atomic rename, so at every instant the credential is at
+ * the legacy path or the current one. "Missing" is therefore answered only when
+ * the current path is empty, then the legacy path, then the current path again
+ * (a concurrent reader may have adopted it in between). Anything else that
+ * leaves no readable credential fails closed.
+ */
+async function readWebAuthStateAsync(file = resolveWebAuthFile()) {
+  const current = await readStateFile(file);
+  if (current) return current;
+  if (basename(file) !== WEB_AUTH_FILENAME) return MISSING_STATE;
+
+  const legacy = join(dirname(file), LEGACY_WEB_AUTH_FILENAME);
+  try {
+    if (await entryMissing(legacy)) return (await readStateFile(file)) ?? MISSING_STATE;
+  } catch {
+    return UNREADABLE_STATE;
+  }
+  try {
+    await rename(legacy, file);
+  } catch {
+    // A concurrent reader may have adopted it first; the read below decides.
+  }
+  return (await readStateFile(file)) ?? UNREADABLE_STATE;
 }
 
 /**
@@ -287,20 +405,8 @@ function environmentPassword(env = process.env) {
   return typeof password === "string" && password.length > 0 ? password : null;
 }
 
-/**
- * What the lock currently is, from the server's point of view.
- *
- * `mode` drives every caller: `open` lets requests through, `environment` and
- * `stored` demand credentials, `unavailable` fails closed.
- */
-function resolveWebAuthPolicy(options = {}) {
-  const env = options.env ?? process.env;
-  const file = options.file ?? resolveWebAuthFile(env);
-
-  const fromEnvironment = environmentPassword(env);
-  if (fromEnvironment) return { mode: "environment", password: fromEnvironment, file };
-
-  const state = readWebAuthState(file);
+/** Policy for a credential file already read, when `CUELO_PASSWORD` is not set. */
+function policyFromState(state, file) {
   if (state.status === "missing") return { mode: "open", file };
   if (state.status === "unreadable") return { mode: "unavailable", file };
 
@@ -314,12 +420,23 @@ function resolveWebAuthPolicy(options = {}) {
   return { mode: "stored", digest: config.password, file };
 }
 
-/** Human-readable state for the settings UI and the launcher. */
-function getWebAuthStatus(options = {}) {
+/**
+ * What the lock currently is, from the server's point of view.
+ *
+ * `mode` drives every caller: `open` lets requests through, `environment` and
+ * `stored` demand credentials, `unavailable` fails closed.
+ */
+async function resolveWebAuthPolicy(options = {}) {
   const env = options.env ?? process.env;
   const file = options.file ?? resolveWebAuthFile(env);
+
   const fromEnvironment = environmentPassword(env);
-  const state = readWebAuthState(file);
+  if (fromEnvironment) return { mode: "environment", password: fromEnvironment, file };
+  return policyFromState(await readWebAuthStateAsync(file), file);
+}
+
+function statusFromState(state, env, file) {
+  const fromEnvironment = environmentPassword(env);
   const config = state.config ?? {};
   const storedPassword = isUsableDigest(config.password);
 
@@ -336,14 +453,29 @@ function getWebAuthStatus(options = {}) {
   };
 }
 
+/** Human-readable state for the settings UI and the launcher. */
+function getWebAuthStatus(options = {}) {
+  const env = options.env ?? process.env;
+  const file = options.file ?? resolveWebAuthFile(env);
+  return statusFromState(readWebAuthState(file), env, file);
+}
+
+/** `getWebAuthStatus` for request handlers, which must not block the event loop on the file read. */
+async function getWebAuthStatusAsync(options = {}) {
+  const env = options.env ?? process.env;
+  const file = options.file ?? resolveWebAuthFile(env);
+  return statusFromState(await readWebAuthStateAsync(file), env, file);
+}
+
 /**
  * Verification cache.
  *
  * `proxy.ts` runs on every request — including SSE reconnects and the sidebar's
  * running-session poll — and scrypt is deliberately slow. Only *successful*
- * verifications are cached, so the map is bounded by the number of real
- * credentials in play, and each entry is keyed by the digest that accepted it:
- * changing or clearing the password invalidates every entry that depended on it.
+ * verifications are cached, at most `VERIFICATION_CACHE_MAX_ENTRIES` of them,
+ * and each entry is keyed by the digest that accepted it: the policy is read
+ * again on every request, so changing or clearing the password — in this
+ * process or from the launcher — leaves every older entry unreachable.
  */
 const verificationCache = new Map();
 const VERIFICATION_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -376,9 +508,44 @@ function writeVerificationCache(key) {
   verificationCache.set(key, Date.now() + VERIFICATION_CACHE_TTL_MS);
 }
 
-/** Drop cached verifications. Called after any credential change in this process. */
+/**
+ * Failed-guess budget.
+ *
+ * At most `FAILURE_BUDGET` wrong passwords are checked per fixed
+ * `FAILURE_WINDOW_MS` window; past that every credential check answers
+ * `throttled` until the window ends. The budget is global because the proxy
+ * sees no trustworthy client address (`X-Forwarded-For` is caller-supplied).
+ * Throttled checks are not counted, so refusals never extend the lockout, and
+ * the budget is consulted before the success cache so a throttled caller cannot
+ * use cache hits to test guesses for free.
+ *
+ * Distinct uncached verifications are capped at `MAX_VERIFICATIONS_IN_FLIGHT`
+ * (each scrypt holds 16 MiB on the thread pool); identical ones — a browser
+ * loading a page with the same header on every request — share one.
+ */
+const FAILURE_WINDOW_MS = 60 * 1000;
+const FAILURE_BUDGET = 10;
+const MAX_VERIFICATIONS_IN_FLIGHT = 2;
+const BUSY_RETRY_AFTER_MS = 1000;
+let failureWindow = { startedAt: -Infinity, count: 0 };
+const verificationsInFlight = new Map();
+
+/** How long until another guess may be checked, counting `pending` checks already admitted against the budget. */
+function throttledForMs(now, pending = 0) {
+  const elapsed = now - failureWindow.startedAt;
+  if (elapsed >= FAILURE_WINDOW_MS || failureWindow.count + pending < FAILURE_BUDGET) return 0;
+  return FAILURE_WINDOW_MS - elapsed;
+}
+
+function recordFailure(now) {
+  if (now - failureWindow.startedAt >= FAILURE_WINDOW_MS) failureWindow = { startedAt: now, count: 0 };
+  failureWindow.count += 1;
+}
+
+/** Drop cached verifications and the failed-guess budget. Called after any credential change in this process. */
 function clearVerificationCache() {
   verificationCache.clear();
+  failureWindow = { startedAt: -Infinity, count: 0 };
 }
 
 function constantTimeStringEqual(actual, expected) {
@@ -388,27 +555,64 @@ function constantTimeStringEqual(actual, expected) {
   return timingSafeEqual(actualHash, expectedHash);
 }
 
+const VALID = Object.freeze({ ok: true });
+const INVALID = Object.freeze({ ok: false, reason: "invalid" });
+
+function throttled(retryAfterMs) {
+  return { ok: false, reason: "throttled", retryAfterMs };
+}
+
+/**
+ * One scrypt check, shared by concurrent callers with the same candidate and
+ * digest. A new check is admitted only while the budget still has room for it
+ * on top of the checks already running.
+ */
+function verifyStoredDigest(key, password, digest, now) {
+  const shared = verificationsInFlight.get(key);
+  if (shared) return shared;
+  if (verificationsInFlight.size >= MAX_VERIFICATIONS_IN_FLIGHT) return throttled(BUSY_RETRY_AFTER_MS);
+  const retryAfterMs = throttledForMs(now, verificationsInFlight.size);
+  if (retryAfterMs > 0) return throttled(retryAfterMs);
+  const pending = verifyDigestAsync(password, digest)
+    .then((verified) => {
+      if (!verified) {
+        recordFailure(now);
+        return INVALID;
+      }
+      writeVerificationCache(key);
+      return VALID;
+    })
+    .finally(() => verificationsInFlight.delete(key));
+  verificationsInFlight.set(key, pending);
+  return pending;
+}
+
 /**
  * Check a candidate password against whichever credential is in force.
  *
- * Returns `false` when the lock is off — callers decide whether an unlocked
+ * Answers `invalid` when the lock is off — callers decide whether an unlocked
  * server should let the request through; this answers "are these credentials
- * valid", not "is this request allowed".
+ * valid", not "is this request allowed". `throttled` means the guess was not
+ * checked at all (see the failed-guess budget above).
  */
-function verifyWebPassword(password, options = {}) {
-  if (typeof password !== "string" || password.length === 0) return false;
-  const policy = options.policy ?? resolveWebAuthPolicy(options);
+async function verifyWebPassword(password, options = {}) {
+  if (typeof password !== "string" || password.length === 0) return INVALID;
+  const policy = options.policy ?? await resolveWebAuthPolicy(options);
+  if (policy.mode !== "environment" && policy.mode !== "stored") return INVALID;
+
+  const now = options.now ?? Date.now();
+  const retryAfterMs = throttledForMs(now);
+  if (retryAfterMs > 0) return throttled(retryAfterMs);
 
   if (policy.mode === "environment") {
-    return constantTimeStringEqual(password, policy.password);
+    if (constantTimeStringEqual(password, policy.password)) return VALID;
+    recordFailure(now);
+    return INVALID;
   }
-  if (policy.mode !== "stored") return false;
 
   const key = cacheKey(password, digestFingerprint(policy.digest));
-  if (readVerificationCache(key)) return true;
-  if (!verifyDigest(password, policy.digest)) return false;
-  writeVerificationCache(key);
-  return true;
+  if (readVerificationCache(key)) return VALID;
+  return verifyStoredDigest(key, password, policy.digest, now);
 }
 
 function timestamp() {
@@ -579,6 +783,7 @@ module.exports = {
   consumeRecoveryCode,
   createDigest,
   getWebAuthStatus,
+  getWebAuthStatusAsync,
   issueRecoveryCode,
   normalizeRecoveryCode,
   readWebAuthState,

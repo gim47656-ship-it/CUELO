@@ -34,51 +34,77 @@ const basic = (password: string) => `Basic ${Buffer.from(`omp:${password}`, "utf
 
 test("refuses an untrusted host or cross-site API call before any credential check", async () => {
   const locked = authOptions(PASSWORD);
-  const foreign = rejectUnauthorizedRequest(request("/api/attachments", { host: "evil.example" }), "/api/attachments", locked);
+  const foreign = await rejectUnauthorizedRequest(request("/api/attachments", { host: "evil.example" }), "/api/attachments", locked);
   expect(foreign?.status).toBe(403);
   expect(await foreign?.json()).toEqual({ error: "Untrusted API request" });
 
-  const crossSite = rejectUnauthorizedRequest(
+  const crossSite = await rejectUnauthorizedRequest(
     request("/api/attachments", { "sec-fetch-site": "cross-site", authorization: basic(PASSWORD) }),
     "/api/attachments",
     locked,
   );
   expect(crossSite?.status).toBe(403);
 
-  const page = rejectUnauthorizedRequest(request("/", { host: "evil.example" }), "/", locked);
+  const page = await rejectUnauthorizedRequest(request("/", { host: "evil.example" }), "/", locked);
   expect(page?.status).toBe(403);
   expect(await page?.text()).toBe("Untrusted request");
 });
 
 test("asks for the password with the Basic challenge and lets the right one through", async () => {
   const locked = authOptions(PASSWORD);
-  const api = rejectUnauthorizedRequest(request("/api/attachments"), "/api/attachments", locked);
+  const api = await rejectUnauthorizedRequest(request("/api/attachments"), "/api/attachments", locked);
   expect(api?.status).toBe(401);
   expect(api?.headers.get("www-authenticate")).toBe('Basic realm="cuelo", charset="UTF-8"');
   expect(api?.headers.get("cache-control")).toBe("no-store");
   expect(await api?.json()).toEqual({ error: "Authentication required", recoveryPath: "/recover" });
 
-  const page = rejectUnauthorizedRequest(request("/"), "/", locked);
+  const page = await rejectUnauthorizedRequest(request("/"), "/", locked);
   expect(page?.status).toBe(401);
   expect(page?.headers.get("content-type")).toBe("text/html; charset=utf-8");
 
-  expect(rejectUnauthorizedRequest(request("/api/attachments", { authorization: basic("wrong") }), "/api/attachments", locked)?.status).toBe(401);
-  expect(rejectUnauthorizedRequest(request("/api/attachments", { authorization: basic(PASSWORD) }), "/api/attachments", locked)).toBeNull();
-  expect(rejectUnauthorizedRequest(request("/api/attachments"), "/api/attachments", authOptions(null))).toBeNull();
+  expect((await rejectUnauthorizedRequest(request("/api/attachments", { authorization: basic("wrong") }), "/api/attachments", locked))?.status).toBe(401);
+  expect(await rejectUnauthorizedRequest(request("/api/attachments", { authorization: basic(PASSWORD) }), "/api/attachments", locked)).toBeNull();
+  expect(await rejectUnauthorizedRequest(request("/api/attachments"), "/api/attachments", authOptions(null))).toBeNull();
 });
 
-test("keeps recovery reachable while locked and refuses everything else when the credential is unreadable", () => {
+test("keeps recovery reachable while locked and refuses everything else when the credential is unreadable", async () => {
   const broken = authOptions(PASSWORD);
   writeFileSync(broken.file, "{ not json");
-  expect(rejectUnauthorizedRequest(request("/recover"), "/recover", broken)).toBeNull();
-  expect(rejectUnauthorizedRequest(request("/api/web-access/recovery"), "/api/web-access/recovery", broken)).toBeNull();
-  const api = rejectUnauthorizedRequest(request("/api/attachments", { authorization: basic(PASSWORD) }), "/api/attachments", broken);
+  expect(await rejectUnauthorizedRequest(request("/recover"), "/recover", broken)).toBeNull();
+  expect(await rejectUnauthorizedRequest(request("/api/web-access/recovery"), "/api/web-access/recovery", broken)).toBeNull();
+  const api = await rejectUnauthorizedRequest(request("/api/attachments", { authorization: basic(PASSWORD) }), "/api/attachments", broken);
   expect(api?.status).toBe(503);
   expect(api?.headers.get("cache-control")).toBe("no-store");
 });
 
-test("the proxy skips only the streaming upload path and still covers its sub-routes", () => {
-  const pathnames = ["/api/attachments", "/", "/recover", "/api", "/api/files", "/api/attachments/draft", "/api/attachments/att_0/transcription", "/api/attachment-settings", "/api/attachmentsx", "/api/web-access/recovery"];
+test("answers 429 without a Basic challenge once wrong passwords spend the budget, and keeps recovery open", async () => {
+  const locked = authOptions(PASSWORD);
+  for (let guess = 0; guess < 10; guess += 1) {
+    const wrong = await rejectUnauthorizedRequest(request("/api/files", { authorization: basic(`wrong-${guess}`) }), "/api/files", locked);
+    expect(wrong?.status).toBe(401);
+  }
+
+  const api = await rejectUnauthorizedRequest(request("/api/files", { authorization: basic(PASSWORD) }), "/api/files", locked);
+  expect(api?.status).toBe(429);
+  expect(Number(api?.headers.get("retry-after"))).toBeGreaterThan(0);
+  expect(api?.headers.get("www-authenticate")).toBeNull();
+  expect(await api?.json()).toEqual({ error: "Too many wrong passwords. Wait a moment and try again." });
+
+  const page = await rejectUnauthorizedRequest(request("/audio/cues/manifest.json", { authorization: basic("another-guess") }), "/audio/cues/manifest.json", locked);
+  expect(page?.status).toBe(429);
+  expect(await rejectUnauthorizedRequest(request("/recover"), "/recover", locked)).toBeNull();
+
+  // The unavailable contract outranks the budget: a broken file is still 503, not 429.
+  writeFileSync(locked.file, "{ not json");
+  expect((await rejectUnauthorizedRequest(request("/api/files", { authorization: basic(PASSWORD) }), "/api/files", locked))?.status).toBe(503);
+});
+
+test("the proxy skips only the streaming upload path and covers its sub-routes and the asset paths", () => {
+  const pathnames = [
+    "/api/attachments", "/", "/recover", "/api", "/api/files", "/api/attachments/draft", "/api/attachments/att_0/transcription",
+    "/api/attachment-settings", "/api/attachmentsx", "/api/web-access/recovery",
+    "/audio/cues/manifest.json", "/audio/cues/done.mp3", "/stickers/pack/1.webp", "/api/asset-pack/audio/cues/done.mp3",
+  ];
   // Next's matcher compiler loads its node environment, which wraps the process-wide console around
   // request storage this test process already created without it; later test files would then throw
   // on every console call. Compile the real `proxy.ts` matcher in a child process instead.

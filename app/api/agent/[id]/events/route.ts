@@ -3,7 +3,8 @@ import { buildSessionContext, omitOpaqueReplayData, resolveSessionPath } from "@
 import type { AgentMessage } from "@/lib/types";
 import { createMessageUpdateCoalescer, getRpcSession, startRpcSession, toToolProgressEvent, type AgentEvent } from "@/lib/rpc-manager";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { getUpdateMutationBlock, UpdateTurnAdmissionError } from "@/lib/update-maintenance";
+import { UpdateTurnAdmissionError } from "@/lib/update-maintenance";
+import { subscribeUpdateMaintenance } from "@/lib/maintenance-heartbeat";
 import { toWireEvent } from "@oh-my-pi/pi-coding-agent/session/loop-end-wire";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session-events";
 
@@ -199,24 +200,13 @@ export async function GET(
       if (sse.closed) return;
       const heartbeat = setInterval(sse.heartbeat, 30_000);
       sse.onClose(() => clearInterval(heartbeat));
-      let lastMaintenanceFrame = "";
-      const maintenanceHeartbeat = setInterval(() => {
-        try {
-          const maintenance = getUpdateMutationBlock();
-          const frame = maintenance ? `${maintenance.requestId}:${maintenance.phase}` : "";
-          if (!maintenance || frame === lastMaintenanceFrame) return;
-          lastMaintenanceFrame = frame;
-          encode({
-            type: "update_maintenance",
-            requestId: maintenance.requestId,
-            phase: maintenance.phase,
-            stageHash: maintenance.stageHash,
-          });
-        } catch {
-          // 공유 receipt를 읽지 못하면 ordinary SSE를 유지하고 worker 쪽 fail-closed 판정에 맡긴다.
-        }
-      }, 2_000);
-      sse.onClose(() => clearInterval(maintenanceHeartbeat));
+      // One process-wide 2s receipt poll serves every open stream; each stream still gets each new phase once.
+      sse.onClose(subscribeUpdateMaintenance((maintenance) => encode({
+        type: "update_maintenance",
+        requestId: maintenance.requestId,
+        phase: maintenance.phase,
+        stageHash: maintenance.stageHash,
+      })));
     },
   });
 

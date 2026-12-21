@@ -161,6 +161,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const [thinkingDropdownRect, setThinkingDropdownRect] = useState<{ top: number; bottom: number; left: number; width: number } | null>(null);
   const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
+  const [previousMobile, setPreviousMobile] = useState(isMobile);
   const draftKeyRef = useRef(draftKey);
   const attachments = useAttachments({ draftKey, draftKeyRef, sessionId, t });
   const {
@@ -580,9 +581,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     return () => document.removeEventListener("mousedown", handler);
   }, [historyMenuRef, setModelDropdownOpen, setModelFilter]);
 
-  if (!isMobile && controlsMenuOpen) setControlsMenuOpen(false);
+  function toggleControls(event: React.MouseEvent<HTMLButtonElement>) {
+    // Clicking a button need not focus it. Keep Escape inside this layer.
+    event.currentTarget.focus({ preventScroll: true });
+    setModelDropdownOpen(false);
+    setModelFilter("");
+    setControlsMenuOpen((open) => !open);
+  }
 
-
+  if (previousMobile !== isMobile) {
+    setPreviousMobile(isMobile);
+    if (!isMobile) {
+      setControlsMenuOpen(false);
+      setToolDropdownOpen(false);
+    }
+  }
 
   // 휴대폰에서는 액션 줄을 한 줄로 둔다. 아래 컨트롤은 그때 실행 옵션 안으로 옮겨 가고,
   // 실행 중에는 지시·후속 메시지가 비활성 모델 칩 자리로 내려가 입력란이 한 줄을 다 쓴다.
@@ -940,7 +953,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           {/* RIGHT: one collapsed run-options group, then the always-reachable
               stop and voice controls. 둘째 줄로 내려가도 화면보다 넓으면 줄어든다 —
               줄어드는 것은 라이브 묶음의 상태 글자뿐이고 버튼은 그대로라 종료 버튼이 밖으로 밀리지 않는다. */}
-          <div ref={controlsMenuRef} style={{
+          <div ref={controlsMenuRef} data-dismissible-layer={controlsMenuOpen || undefined}
+            onKeyDown={(event) => {
+              if (!controlsMenuOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setToolDropdownOpen(false);
+              setThinkingDropdownOpen(false);
+              setControlsMenuOpen(false);
+              event.currentTarget.querySelector("button")?.focus();
+            }}
+            style={{
             flex: "0 1 auto",
             minWidth: 0,
             display: "flex",
@@ -960,11 +983,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 title={t("chat.moreControls")}
                 aria-label={t("chat.moreControls")}
                 aria-expanded={controlsMenuOpen}
-                onClick={() => {
-                  setModelDropdownOpen(false);
-                  setModelFilter("");
-                  setControlsMenuOpen((open) => !open);
-                }}
+                onClick={toggleControls}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="17" x2="20" y2="17" />
@@ -980,11 +999,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 title={controlsMenuOpen ? undefined : t("chat.moreControls")}
                 aria-label={t("chat.moreControls")}
                 aria-expanded={controlsMenuOpen}
-                onClick={() => {
-                  setModelDropdownOpen(false);
-                  setModelFilter("");
-                  setControlsMenuOpen((open) => !open);
-                }}
+                onClick={toggleControls}
               >
                 {t("chat.moreControls")}
               </ActionButton>

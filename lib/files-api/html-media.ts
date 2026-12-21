@@ -5,13 +5,17 @@ import { getMediaMime } from "../file-types";
 
 // Both signing and verification run in the same file route. A restart invalidates old previews.
 const key = randomBytes(32);
+// Keep range requests working through a long recording, but not indefinitely.
+const ticketLifetimeMs = 4 * 60 * 60 * 1000;
 
-function signature(filePath: string, sessionId: string | null) {
-  return createHmac("sha256", key).update(JSON.stringify([filePath, sessionId])).digest("base64url");
+function signature(filePath: string, sessionId: string | null, expires: string) {
+  return createHmac("sha256", key).update(JSON.stringify([filePath, sessionId, expires])).digest("base64url");
 }
 
 export function validMediaTicket(ticket: string, filePath: string, sessionId: string | null) {
-  return /^[\w-]{43}$/.test(ticket) && timingSafeEqual(Buffer.from(ticket), Buffer.from(signature(filePath, sessionId)));
+  const match = /^(\d{13})\.([\w-]{43})$/.exec(ticket);
+  if (!match || Number(match[1]) <= Date.now()) return false;
+  return timingSafeEqual(Buffer.from(match[2]), Buffer.from(signature(filePath, sessionId, match[1])));
 }
 
 function mediaPath(value: string, base: URL) {
@@ -66,9 +70,10 @@ export function htmlMediaPreview(html: string, filePath: string, sessionId: stri
       // The file route, not the HTML's directory, enforces the session and realpath roots.
       const path = mediaPath(value, base);
       if (!path || !/^(image|audio|video)\//.test(getMediaMime(path) ?? "")) continue;
+      const expires = String(Date.now() + ticketLifetimeMs);
       const query = new URLSearchParams({ type: "read" });
       if (sessionId) query.set("sessionId", sessionId);
-      query.set("mediaTicket", signature(path, sessionId));
+      query.set("mediaTicket", `${expires}.${signature(path, sessionId, expires)}`);
       const encoded = (path.startsWith("//") ? "%2F%2F" : "") + encodeFilePathForApi(path);
       const url = `${origin}/api/files/${encoded}?${query}`;
       if (name === "src") {

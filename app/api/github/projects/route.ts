@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { beginGithubLogin, GithubProjectError, githubProjectStatus, githubWorkspace, listGithubRepositories, openGithubRepository } from "@/lib/github-projects";
+import { readJsonObject, rejectUntrustedJsonRequest } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
 
@@ -18,14 +19,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const rejected = rejectUntrustedJsonRequest(request);
+  if (rejected) return rejected;
   try {
     githubWorkspace();
-    let body: { action?: unknown; repository?: unknown };
-    try { body = await request.json(); }
-    catch { return NextResponse.json({ error: "Expected a JSON request." }, { status: 400 }); }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Expected a JSON object." }, { status: 400 });
-    }
+    const body = await readJsonObject(request);
+    if (!body) return NextResponse.json({ error: "Expected a JSON object." }, { status: 400 });
     if (body.action === "login") return NextResponse.json({ device: beginGithubLogin() }, { status: 202 });
     if (body.action === "open" && typeof body.repository === "string") {
       return NextResponse.json({ cwd: await openGithubRepository(body.repository) });

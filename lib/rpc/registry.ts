@@ -248,16 +248,34 @@ export function getWaitingRpcSessionIds(): string[] {
   return [...ids];
 }
 
-/** 실행 중인 세션 목록을 업데이트·롤백 복구용 영수증에 기록한다. */
+declare global {
+  // Deferred progress notification, shared so any bundle's immediate notification absorbs it.
+  var __cueloDeferredRunningChange: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** 실행 중인 세션 목록을 업데이트·롤백 복구용 영수증에 기록한다. 미뤄 둔 알림도 이 호출로 함께 처리한다. */
 export function notifyRunningChange(): void {
+  if (globalThis.__cueloDeferredRunningChange !== undefined) {
+    clearTimeout(globalThis.__cueloDeferredRunningChange);
+    globalThis.__cueloDeferredRunningChange = undefined;
+  }
+  const running = getRunningRpcSessionIds();
   const restrictTools: Record<string, readonly string[]> = {};
-  for (const sessionId of getRunningRpcSessionIds()) {
+  for (const sessionId of running) {
     const tools = getRpcSession(sessionId)?.restrictTools;
     if (tools !== undefined) restrictTools[sessionId] = tools;
   }
-  recordRuntimeActivity(getRunningRpcSessionIds(), getWaitingRpcSessionIds(), restrictTools);
+  recordRuntimeActivity(running, getWaitingRpcSessionIds(), restrictTools);
   // 보류된 신뢰 변경이 없으면 map 크기만 보고 돌아온다.
   reconcileProjectTrust(projectTrustHost);
+}
+
+/**
+ * 잦은 진행 프레임용. 같은 틱에 몰린 알림을 다음 타이머 한 번으로 모은다. 그때의 현재 상태를 읽으므로 마지막 상태가 남는다.
+ * 상태 경계(lifecycle·종료·drain 등)는 `notifyRunningChange`를 바로 부르고, 그 호출이 미뤄 둔 알림을 흡수한다.
+ */
+export function scheduleRunningChange(): void {
+  globalThis.__cueloDeferredRunningChange ??= setTimeout(notifyRunningChange, 0);
 }
 
 export type NewSessionRequestEntry = {

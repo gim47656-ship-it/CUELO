@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   clearWebPassword,
-  getWebAuthStatus,
+  getWebAuthStatusAsync,
   setWebPassword,
   setWebPasswordEnabled,
   validatePassword,
@@ -30,7 +30,7 @@ function statusResponse(status: WebAccessStatus) {
 }
 
 export async function GET() {
-  return statusResponse(getWebAuthStatus());
+  return statusResponse(await getWebAuthStatusAsync());
 }
 
 export async function PUT(req: Request) {
@@ -52,7 +52,7 @@ export async function PUT(req: Request) {
 
   // `CUELO_PASSWORD` overrides the stored credential, so editing the store
   // while it is set would change nothing a user could observe.
-  if (getWebAuthStatus().managedByEnvironment) {
+  if ((await getWebAuthStatusAsync()).managedByEnvironment) {
     return NextResponse.json(
       { error: "Password access is managed by the CUELO_PASSWORD environment variable. Unset it to manage the password here." },
       { status: 409 },

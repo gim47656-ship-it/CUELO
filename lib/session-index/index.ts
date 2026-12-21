@@ -5,10 +5,13 @@
  *
  * Sync rules: a file whose (size, mtime, inode) match its row is skipped. Otherwise the bytes after the stored offset
  * are read, after checking that the file was not replaced or rewritten (inode, shrink below the offset, or a changed
- * hash of every byte before the offset), in which case the file is read again from 0.
+ * hash of every byte before the offset), in which case the file is read again from 0. A sync reads each byte at most
+ * once: the prefix hash is carried from chunk to chunk, and the row keeps the stat taken before the first read, so a
+ * change made during the sync (even a same-size edit of bytes already read) makes the next sync verify again.
  * Lines split on CR and LF bytes, then on U+2028/U+2029 after lossy UTF-8 decoding, as `readline` does. The offset
  * only moves past a line end; an unterminated last line is stored as provisional rows replaced on the next sync.
- * Several processes may share one index file (WAL, busy timeout); each chunk commits in its own write transaction.
+ * Several processes may share one index file (WAL, busy timeout). Reading, hashing and projecting happen outside any
+ * transaction; each chunk then commits in its own write transaction only if the row is still the one it continued.
  * When the database cannot be opened or written because another process holds it, reads go straight to the file.
  */
 import { Database, SQLiteError } from "bun:sqlite";
@@ -81,6 +84,21 @@ function* readDirect(path: string): Generator<unknown> {
   }
 }
 
+/** Hash of a file prefix: CHUNK_BYTES blocks from 0 chained through `Bun.hash`, then the bytes of the last partial block. */
+type Prefix = { length: number; blocks: number | bigint; tail: Buffer };
+const EMPTY_PREFIX: Prefix = { length: 0, blocks: 0, tail: Buffer.alloc(0) };
+
+function extendPrefix(prefix: Prefix, data: Buffer): Prefix {
+  if (!data.length) return prefix;
+  const bytes = prefix.tail.length ? Buffer.concat([prefix.tail, data]) : data;
+  let blocks = prefix.blocks;
+  let at = 0;
+  for (; bytes.length - at >= CHUNK_BYTES; at += CHUNK_BYTES) blocks = Bun.hash(bytes.subarray(at, at + CHUNK_BYTES), blocks);
+  return { length: prefix.length + data.length, blocks, tail: bytes.subarray(at) };
+}
+
+const prefixChecksum = (prefix: Prefix) => (prefix.length === 0 ? "" : (prefix.tail.length ? Bun.hash(prefix.tail, prefix.blocks) : prefix.blocks).toString(16));
+
 type FileRow = { id: number; ino: number; size: number; mtime_ms: number; offset: number; lines: number; checksum: string };
 
 export type SessionIndex = {
@@ -152,24 +170,19 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
   const deleteFrom = db.query("DELETE FROM entries WHERE file_id = ? AND seq >= ?");
   const rows = db.query<{ entry: string }, [number]>("SELECT entry FROM entries WHERE file_id = ? ORDER BY seq");
 
-  const unchanged = (row: FileRow | null, st: Stats) => !!row && row.ino === st.ino && row.size === st.size && row.mtime_ms === st.mtimeMs;
+  const unchanged = (row: FileRow | null | undefined, st: Stats) => !!row && row.ino === st.ino && row.size === st.size && row.mtime_ms === st.mtimeMs;
+  /** Row fields a sync continues from: the rows below `lines` and the hash of the bytes below `offset`. */
+  const sameBasis = (a: FileRow, b: FileRow) => a.ino === b.ino && a.offset === b.offset && a.lines === b.lines && a.checksum === b.checksum;
+  const NEW_ROW: FileRow = { id: -1, ino: -1, size: -1, mtime_ms: -1, offset: 0, lines: 0, checksum: "" };
 
-  /** Stores the projected lines of `bytes`, numbered from `seq`; returns the next number. */
-  const store = (fileId: number, seq: number, bytes: Buffer): number => {
-    for (const entry of projectLines(bytes)) insertEntry.run(fileId, seq++, JSON.stringify(entry));
-    return seq;
-  };
-
-  /**
-   * One write transaction: reads at most about one chunk past the stored offset. True once the file is fully indexed,
-   * false when more remains, or the read error after committing every complete line read before it.
-   */
-  const step = (path: string): boolean | { error: unknown } => {
-    const fd = openSync(path, "r");
+  /** Brings the file's rows up to date; returns a read error met after committing the lines read before it. */
+  const sync = async (path: string): Promise<{ error: unknown } | undefined> => {
+    let row: FileRow | null = getFile.get(path);
+    if (unchanged(row, statSync(path))) return;
+    let fd = openSync(path, "r");
     try {
-      const st = fstatSync(fd);
-      const row = getFile.get(path) ?? insertFile.get(path)!;
-      if (unchanged(row, st)) return true;
+      // Stored as the row's stat: taken before any byte is read, so a change during this sync is seen by the next one.
+      let base = fstatSync(fd);
       // A read error ends reading: `read` returns the bytes read before it and later reads return nothing.
       let failure: { error: unknown } | undefined;
       const read = (from: number, length: number) => {
@@ -186,60 +199,101 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
         }
         return buffer.subarray(0, got);
       };
-      // Hash of [0, offset) in CHUNK_BYTES blocks from 0. Verification keeps the hash of the whole blocks and the bytes of
-      // the last partial block, so the new hash is built from exactly the bytes that were verified and parsed.
-      const hashBlocks = (hash: number | bigint, data: Buffer) => {
-        for (let at = 0; at < data.length; at += CHUNK_BYTES) hash = Bun.hash(data.subarray(at, at + CHUNK_BYTES), hash);
-        return hash;
-      };
-      let { offset, lines } = row;
-      let blocksHash: number | bigint = 0;
-      let partial = Buffer.alloc(0);
-      if (row.ino === st.ino && st.size >= offset) {
-        const whole = Math.floor(offset / CHUNK_BYTES);
-        for (let k = 0; k < whole; k++) blocksHash = Bun.hash(read(k * CHUNK_BYTES, CHUNK_BYTES), blocksHash);
-        partial = read(whole * CHUNK_BYTES, offset - whole * CHUNK_BYTES);
-      }
-      // A prefix that cannot be read back is not trusted either: index again from 0, up to the same read error.
-      if (failure || row.ino !== st.ino || st.size < offset || (offset === 0 ? "" : hashBlocks(blocksHash, partial).toString(16)) !== row.checksum) {
-        failure = undefined;
-        offset = lines = 0;
-        blocksHash = 0;
-        partial = Buffer.alloc(0);
-      }
-      deleteFrom.run(row.id, lines);
+      // Hash of the bytes this sync has verified or indexed, carried between chunks so no byte is read twice.
+      let prefix = EMPTY_PREFIX;
+      // A read error met in a chunk that another connection's commit made moot.
+      let moot: { error: unknown } | undefined;
+      for (;;) {
+        // Replaced since it was opened: follow the path, as each chunk's reopen did, instead of indexing the old inode
+        // over the row another connection may have written for the new one.
+        if (statSync(path).ino !== base.ino) {
+          const reopened = openSync(path, "r");
+          closeSync(fd);
+          fd = reopened;
+          base = fstatSync(fd);
+          prefix = EMPTY_PREFIX;
+        }
+        const st = fstatSync(fd);
+        if (unchanged(row, st)) return moot;
+        const basis = row ?? NEW_ROW;
+        let { offset, lines } = basis;
+        let trusted = basis.ino === st.ino && st.size >= offset;
+        if (trusted) {
+          // Another connection may have moved the row back (a rewrite it found): verify that prefix from 0.
+          if (prefix.length > offset) prefix = EMPTY_PREFIX;
+          while (!failure && prefix.length < offset) {
+            const more = read(prefix.length, Math.min(CHUNK_BYTES, offset - prefix.length));
+            if (!more.length) break;
+            prefix = extendPrefix(prefix, more);
+          }
+          trusted = !failure && prefix.length === offset && prefixChecksum(prefix) === basis.checksum;
+        }
+        // A prefix that cannot be read back is not trusted either: index again from 0, up to the same read error.
+        if (!trusted) {
+          failure = undefined;
+          offset = lines = 0;
+          prefix = EMPTY_PREFIX;
+        }
 
-      let bytes = read(offset, Math.min(CHUNK_BYTES, st.size - offset));
-      let cut = lineEnd(bytes);
-      // A line longer than a chunk: keep reading until it ends or the file does.
-      while (cut === 0 && offset + bytes.length < st.size) {
-        const more = read(offset + bytes.length, Math.min(CHUNK_BYTES, st.size - offset - bytes.length));
-        if (!more.length) break;
-        bytes = Buffer.concat([bytes, more]);
-        // Measured on the joined bytes: a U+2028/U+2029 may straddle the two reads.
-        cut = lineEnd(bytes);
+        let bytes = read(offset, Math.min(CHUNK_BYTES, st.size - offset));
+        let cut = lineEnd(bytes);
+        // A line longer than a chunk: keep reading until it ends or the file does.
+        while (cut === 0 && offset + bytes.length < st.size) {
+          const more = read(offset + bytes.length, Math.min(CHUNK_BYTES, st.size - offset - bytes.length));
+          if (!more.length) break;
+          bytes = Buffer.concat([bytes, more]);
+          // Measured on the joined bytes: a U+2028/U+2029 may straddle the two reads.
+          cut = lineEnd(bytes);
+        }
+        const done = !failure && offset + bytes.length >= st.size;
+        const complete = Array.from(projectLines(bytes.subarray(0, cut)), (entry) => JSON.stringify(entry));
+        const provisional = done ? Array.from(projectLines(bytes.subarray(cut)), (entry) => JSON.stringify(entry)) : [];
+        const next = extendPrefix(prefix, bytes.subarray(0, cut));
+        const from = lines;
+
+        const written = db.transaction((): { row: FileRow; stored: boolean } => {
+          const current = getFile.get(path) ?? insertFile.get(path)!;
+          // Another connection committed since `basis` was read: start over from its row.
+          if (!sameBasis(current, basis)) return { row: current, stored: false };
+          deleteFrom.run(current.id, from);
+          let seq = from;
+          for (const entry of complete) insertEntry.run(current.id, seq++, entry);
+          for (const entry of provisional) insertEntry.run(current.id, seq++, entry);
+          // An unfinished sync keeps size -1 so the next step continues instead of skipping.
+          const updated: FileRow = { ...current, ino: st.ino, size: done ? base.size : -1, mtime_ms: base.mtimeMs, offset: offset + cut, lines: from + complete.length, checksum: prefixChecksum(next) };
+          updateFile.run(updated.ino, updated.size, updated.mtime_ms, updated.offset, updated.lines, updated.checksum, updated.id);
+          return { row: updated, stored: true };
+        }).immediate();
+        row = written.row;
+        if (written.stored) {
+          prefix = next;
+          if (failure) return failure;
+          if (done) return moot;
+        } else if (failure) {
+          // Another connection's commit made this chunk moot: read again from its row, which meets a lasting error
+          // again after storing the lines before it, and still report this one if the retry reads through.
+          moot = failure;
+          failure = undefined;
+        }
+        await yieldEventLoop();
       }
-      const done = !failure && offset + bytes.length >= st.size;
-      lines = store(row.id, lines, bytes.subarray(0, cut));
-      offset += cut;
-      if (done) store(row.id, lines, bytes.subarray(cut));
-      const checksum = offset === 0 ? "" : hashBlocks(blocksHash, Buffer.concat([partial, bytes.subarray(0, cut)])).toString(16);
-      // An unfinished sync keeps size -1 so the next step continues instead of skipping.
-      updateFile.run(st.ino, done ? st.size : -1, st.mtimeMs, offset, lines, checksum, row.id);
-      return failure ?? done;
     } finally {
       closeSync(fd);
     }
   };
 
-  /** Brings the file's rows up to date; returns a read error met after committing the lines read before it. */
-  const sync = async (path: string): Promise<{ error: unknown } | undefined> => {
-    if (unchanged(getFile.get(path), statSync(path))) return;
-    for (;;) {
-      const result = db.transaction(step).immediate(path);
-      if (result === true) return;
-      if (result !== false) return result;
-      await yieldEventLoop();
+  /** Ends the read transaction of `entries`; the error when SQLite refused, as a damaged database does. */
+  const endRead = (): SQLiteError | undefined => {
+    if (!db.inTransaction) return;
+    try {
+      db.exec("COMMIT");
+    } catch (error) {
+      if (!(error instanceof SQLiteError)) throw error;
+      // Best effort: the caller stops using the index on this connection, so a refused rollback changes nothing.
+      try {
+        if (db.inTransaction) db.exec("ROLLBACK");
+      } catch {}
+      return error;
     }
   };
 
@@ -250,6 +304,11 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
     async *entries<T extends object>(path: string): AsyncGenerator<T> {
       // A file that cannot be opened fails before any entry, as the old reader did, even when its rows are current.
       closeSync(openSync(path, "r"));
+      // Another entries() of this index is still yielding inside its read transaction: this file cannot sync now.
+      if (db.inTransaction) {
+        for (const entry of readDirect(path)) yield entry as T;
+        return;
+      }
       for (;;) {
         let failure: { error: unknown } | undefined;
         try {
@@ -263,27 +322,41 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
           for (const entry of readDirect(path)) yield entry as T;
           return;
         }
-        // One read transaction: the row and its entries come from the same snapshot. A row another connection is still
-        // rewriting (size -1) is finished by the next sync instead of being read half done. After a read error the rows
-        // are the lines read before it, which the old reader also yielded before throwing.
-        const read = db.transaction(() => {
-          const row = getFile.get(path);
-          return row && (failure || row.size !== -1) ? rows.all(row.id) : null;
-        });
-        let snapshot: ReturnType<typeof read>;
+        // One read transaction held while the entries are yielded: the row and its entries come from the same snapshot,
+        // streamed without loading them all. A row another connection is still rewriting (size -1) is finished by the
+        // next sync instead of being read half done. After a read error the rows are the lines read before it, which
+        // the old reader also yielded before throwing.
+        let yielded = 0;
+        let snapshot: FileRow | null = null;
+        let damage: SQLiteError | undefined;
         try {
-          snapshot = read();
+          db.exec("BEGIN");
+          snapshot = getFile.get(path);
+          if (!snapshot || (!failure && snapshot.size === -1)) continue;
+          for (const { entry } of rows.iterate(snapshot.id)) {
+            yield JSON.parse(entry) as T;
+            yielded++;
+          }
         } catch (error) {
-          // A read can be refused too: a database left in rollback-journal mode blocks readers while another process writes.
+          // A read can be refused too: a database left in rollback-journal mode blocks readers while another process
+          // writes, and a database damaged mid-read fails the next row.
           if (!(error instanceof SQLiteError)) throw error;
-          indexFailed = true;
-          continue;
+          damage = error;
+        } finally {
+          const refused = endRead();
+          damage ??= refused;
         }
-        if (snapshot) {
-          for (const row of snapshot) yield JSON.parse(row.entry) as T;
-          if (failure) throw failure.error;
+        if (damage) {
+          indexFailed = true;
+          // Continuing from the file after the entries already given is exact only while the file is still the one the
+          // row was indexed from (the stat rule of a sync); a changed file would splice two versions, so fail instead.
+          if (yielded > 0 && !unchanged(snapshot, statSync(path))) throw damage;
+          let skip = yielded;
+          for (const entry of readDirect(path)) if (skip-- <= 0) yield entry as T;
           return;
         }
+        if (failure) throw failure.error;
+        return;
       }
     },
     prune() {

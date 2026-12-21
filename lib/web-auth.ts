@@ -13,8 +13,14 @@ export const CUELO_AUTH_USERNAME = "omp";
  * `unavailable` is not a failed login: it means the lock is on but its
  * credential cannot be read, so the request is refused rather than waved
  * through. See `resolveWebAuthPolicy` in `bin/web-auth-store.js`.
+ * `throttled` means the credentials were not checked because the failed-guess
+ * budget is spent; `retryAfterMs` says when to try again.
  */
-export type WebAuthDecision = "allow" | "unauthorized" | "unavailable";
+export type WebAuthDecision =
+  | { result: "allow" }
+  | { result: "unauthorized" }
+  | { result: "unavailable" }
+  | { result: "throttled"; retryAfterMs: number };
 
 function hashSecret(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
@@ -76,17 +82,21 @@ export function isValidBasicAuthorization(
  * `CUELO_PASSWORD` environment variable, or the hashed credential written by
  * the settings panel and `cuelo --authenticated`.
  */
-export function authorizeWebRequest(
+export async function authorizeWebRequest(
   authorization: string | null,
   options: WebAuthStoreOptions = {},
-): WebAuthDecision {
-  const policy = resolveWebAuthPolicy(options);
-  if (policy.mode === "open") return "allow";
-  if (policy.mode === "unavailable") return "unavailable";
+): Promise<WebAuthDecision> {
+  const policy = await resolveWebAuthPolicy(options);
+  if (policy.mode === "open") return { result: "allow" };
+  if (policy.mode === "unavailable") return { result: "unavailable" };
 
   const credentials = parseBasicCredentials(authorization);
   if (!credentials || !secretsEqual(credentials.username, CUELO_AUTH_USERNAME)) {
-    return "unauthorized";
+    return { result: "unauthorized" };
   }
-  return verifyWebPassword(credentials.password, { ...options, policy }) ? "allow" : "unauthorized";
+  const check = await verifyWebPassword(credentials.password, { ...options, policy });
+  if (check.ok) return { result: "allow" };
+  return check.reason === "throttled"
+    ? { result: "throttled", retryAfterMs: check.retryAfterMs }
+    : { result: "unauthorized" };
 }

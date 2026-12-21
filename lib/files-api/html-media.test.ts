@@ -63,7 +63,7 @@ test("opaque native loads require the original file, session, ticket, and allowe
     async function read(url: string, headers: Record<string, string>) {
       const req = new NextRequest(url, { headers: { host: "localhost:30163", ...headers } });
       const path = req.nextUrl.pathname.slice("/api/files/".length).split("/").map(decodeURIComponent);
-      return rejectUnauthorizedRequest(req, req.nextUrl.pathname, options) ?? GET(req, { params: Promise.resolve({ path }) });
+      return (await rejectUnauthorizedRequest(req, req.nextUrl.pathname, options)) ?? GET(req, { params: Promise.resolve({ path }) });
     }
     const report = await read(`${origin}/api/files/${encodeFilePathForApi(root)}/report.html?type=read&sessionId=fixture`, { "x-cuelo-preview-origin": origin });
     const data = await report.json();
@@ -72,6 +72,7 @@ test("opaque native loads require the original file, session, ticket, and allowe
     const media = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "video", range: "bytes=1-2" };
     const response = await read(video, media);
     expect(response.status).toBe(206);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await response.text()).toBe("bc");
     const now = Date.now;
     try {
@@ -79,6 +80,10 @@ test("opaque native loads require the original file, session, ticket, and allowe
       const seek = await read(video, { ...media, range: "bytes=3-" });
       expect(seek.status).toBe(206);
       expect(await seek.text()).toBe("d");
+      Date.now = () => now() + 4 * 60 * 60 * 1000;
+      expect((await read(video, media)).status).toBe(403);
+      const extended = video.replace(/mediaTicket=\d+/, `mediaTicket=${Date.now() + 60_000}`);
+      expect((await read(extended, media)).status).toBe(403);
     } finally {
       Date.now = now;
     }

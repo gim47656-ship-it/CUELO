@@ -50,7 +50,7 @@ import type { ProviderAccountSnapshot } from "./model-account";
 import { TOOL_SELECTION_ENTRY_TYPE, withExtensionTools, listTools } from "./tools";
 import type { RestoredRpcTools } from "./tools";
 import { DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay, settlesBefore } from "./job-manager";
-import { getListenerHandovers, notifyRunningChange } from "./registry";
+import { getListenerHandovers, notifyRunningChange, scheduleRunningChange } from "./registry";
 import { startRpcSession } from "./start";
 import { workCard, continueWork } from "./work-card";
 
@@ -194,7 +194,9 @@ export class AgentSessionWrapper {
       this.rememberSubagentFrame(event);
       this.emit(event);
       this.resetIdleTimer();
-      notifyRunningChange();
+      // Progress frames repeat while a subagent runs; lifecycle frames change running state and flush at once.
+      if (event.type === "subagent_progress") scheduleRunningChange();
+      else notifyRunningChange();
     });
     this.subagents.setSubscriptionLevel("progress");
   }

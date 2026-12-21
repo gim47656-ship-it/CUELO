@@ -15,6 +15,11 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
+declare global {
+  // Target path and content of the last runtime-activity receipt this process wrote, without its timestamps.
+  var __cueloRuntimeActivityWritten: string | undefined;
+}
+
 const REQUEST_ID_PATTERN = /^[0-9a-f]{32}$/;
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -907,6 +912,8 @@ function getRuntimeLinuxIdentity(): { bootId: string; startTicks: number } | nul
 
 /**
  * `waitingSessionIds`는 실행 중이지만 사용자 답(ask·승인)을 기다리는 세션 id다. 답·승인값·대화 원문은 쓰지 않는다.
+ * 내용이 바뀐 호출만 그 호출 안에서 동기로 쓴다. 같은 상태의 반복 호출은 디스크를 건드리지 않으므로, 복구·drain·종료가 읽는
+ * 영수증은 지연 없이 마지막 상태와 같다. 시각 필드는 이 영수증에서 읽는 쪽이 없어 같은 상태로는 갱신하지 않는다.
  */
 export function recordRuntimeActivity(
   runningSessionIds: string[],
@@ -916,28 +923,34 @@ export function recordRuntimeActivity(
   const uniqueIds = normalizeSessionIds(runningSessionIds);
   const server = globalThis.__cueloRuntimeServer;
   const linuxIdentity = getRuntimeLinuxIdentity();
-  writeJsonAtomic(join(externalUpdateRoot(), "runtime-activity", `${process.pid}.json`), {
+  const path = join(externalUpdateRoot(), "runtime-activity", `${process.pid}.json`);
+  const restricted = restrictedIn(restrictTools, uniqueIds);
+  const recovery = server ? {
+    eligible: true,
+    origin: server.origin,
+    startedAtMs: server.startedAtMs,
+    waitingSessionIds: normalizeSessionIds(waitingSessionIds).filter((id) => uniqueIds.includes(id)),
+    // 도구 제한 세션만 적는다(빈 목록도 제한). 급사 뒤 복구가 같은 제한으로 세션을 다시 띄운다.
+    ...(restricted ? { restrictTools: restricted } : {}),
+  } : null;
+  const written = JSON.stringify([path, linuxIdentity, uniqueIds, recovery]);
+  if (globalThis.__cueloRuntimeActivityWritten === written) return;
+  writeJsonAtomic(path, {
     schemaVersion: 2,
     processId: process.pid,
     processStartedAtUtc: new Date(Date.now() - process.uptime() * 1000).toISOString(),
     ...(linuxIdentity ? { linuxProcessIdentity: linuxIdentity } : {}),
     updatedAtUtc: new Date().toISOString(),
     runningSessionIds: uniqueIds,
-    ...(server ? {
-      recovery: {
-        eligible: true,
-        origin: server.origin,
-        startedAtMs: server.startedAtMs,
-        waitingSessionIds: normalizeSessionIds(waitingSessionIds).filter((id) => uniqueIds.includes(id)),
-        // 도구 제한 세션만 적는다(빈 목록도 제한). 급사 뒤 복구가 같은 제한으로 세션을 다시 띄운다.
-        ...(restrictedIn(restrictTools, uniqueIds) ? { restrictTools: restrictedIn(restrictTools, uniqueIds) } : {}),
-      },
-    } : {}),
+    ...(recovery ? { recovery } : {}),
   });
+  globalThis.__cueloRuntimeActivityWritten = written;
 }
 
 function restrictedIn(restrictTools: Record<string, readonly string[]>, ids: readonly string[]): Record<string, string[]> | undefined {
   const kept = Object.entries(restrictTools).filter(([id, names]) => ids.includes(id) && Array.isArray(names) && names.every((name) => typeof name === "string"));
+  // Session order fixed, so the same restrictions always serialize the same way (receipt dedupe compares the text).
+  kept.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return kept.length > 0 ? Object.fromEntries(kept.map(([id, names]) => [id, [...names]])) : undefined;
 }
 

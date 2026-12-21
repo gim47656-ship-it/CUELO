@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { OAuthAuthInfo, OAuthPrompt } from "@oh-my-pi/pi-ai/oauth";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { getOmpRuntime, invalidateOmpRuntime } from "@/lib/omp-runtime";
 import { resolveOAuthLoginId } from "@/lib/provider-listing-runtime";
+import { readJsonObject, rejectUntrustedJsonRequest } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +34,7 @@ function getCallbackRegistry() {
 const DETACHED_LOGIN_TTL_MS = 10 * 60_000;
 /** 붙여 넣은 값으로 토큰 교환이 끝나기를 POST 가 기다리는 상한. */
 const STEP_WAIT_MS = 90_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // POST /api/auth/login/[provider] — frontend sends redirect URL or auth code
 export async function POST(
@@ -39,10 +42,18 @@ export async function POST(
   { params }: { params: Promise<{ provider: string }> }
 ) {
   const { provider } = await params;
-  const { token, code } = (await req.json()) as { token?: string; code?: string };
+  const rejected = rejectUntrustedJsonRequest(req);
+  if (rejected) return rejected;
+  const body = await readJsonObject(req);
+  const token = typeof body?.token === "string" ? body.token : "";
+  const code = typeof body?.code === "string" ? body.code : "";
 
   if (!token || !code) {
     return Response.json({ error: "token and code required" }, { status: 400 });
+  }
+  // Tokens are "<provider>-<uuid>"; the exact suffix keeps "openai" from answering "openai-codex-…".
+  if (!token.startsWith(`${provider}-`) || !UUID_RE.test(token.slice(provider.length + 1))) {
+    return Response.json({ error: "Token does not match provider" }, { status: 400 });
   }
 
   const registry = getCallbackRegistry();
@@ -50,19 +61,18 @@ export async function POST(
   if (!callbacks) {
     return Response.json({ error: "No pending login for token" }, { status: 404 });
   }
-  // Verify token belongs to this provider (token format: "<provider>-<ts>-<random>")
-  if (!token.startsWith(`${provider}-`)) {
-    return Response.json({ error: "Token does not match provider" }, { status: 400 });
-  }
 
   const next = callbacks.nextStep();
   callbacks.resolve(code);
   registry.delete(token);
   // SSE 가 끊긴 화면도 결과를 알 수 있게, 이 입력 다음의 결과를 응답으로 돌려준다.
+  let waitTimer: ReturnType<typeof setTimeout> | undefined;
   const step = await Promise.race([
     next,
-    new Promise<LoginStep>((resolve) => setTimeout(() => resolve({ state: "pending" }), STEP_WAIT_MS)),
-  ]);
+    new Promise<LoginStep>((resolve) => {
+      waitTimer = setTimeout(() => resolve({ state: "pending" }), STEP_WAIT_MS);
+    }),
+  ]).finally(() => clearTimeout(waitTimer));
   if (step.state === "error") return Response.json({ error: step.message, state: step.state }, { status: 400 });
   return Response.json({ ok: true, provider, state: step.state });
 }
@@ -85,10 +95,18 @@ export async function GET(
   // 화면 연결이 끊기면 바로 취소하지 않고, 입력을 기다릴 시간을 둔 뒤 AuthStorage.oauth.login() 을 멈춘다.
   const abort = new AbortController();
   let detachTimer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
   const detach = () => {
-    if (detachTimer === undefined && !abort.signal.aborted) detachTimer = setTimeout(() => abort.abort(), DETACHED_LOGIN_TTL_MS);
+    if (!finished && detachTimer === undefined && !abort.signal.aborted) detachTimer = setTimeout(() => abort.abort(), DETACHED_LOGIN_TTL_MS);
+  };
+  // 로그인이 끝나면 더 기다릴 입력이 없으므로 취소 타이머와 요청 리스너를 함께 정리한다.
+  const finish = () => {
+    finished = true;
+    clearTimeout(detachTimer);
+    req.signal.removeEventListener("abort", detach);
   };
   req.signal.addEventListener("abort", detach);
+  if (req.signal.aborted) detach();
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -101,10 +119,10 @@ export async function GET(
           type: "error",
           message: requestedLogin !== null ? `Unknown login for ${provider}: ${requestedLogin}` : `Unknown provider: ${provider}`,
         });
+        finish();
         controller.close();
         return;
       }
-      const { authStorage } = await getOmpRuntime();
 
       const registry = getCallbackRegistry();
       const activeTokens = new Set<string>();
@@ -120,7 +138,7 @@ export async function GET(
       const createClientInputRequest = () => {
         // 앞서 붙여 넣은 값이 이 새 입력 요청으로 이어졌다.
         announce({ state: "input" });
-        const token = `${provider}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const token = `${provider}-${randomUUID()}`;
         activeTokens.add(token);
 
         const promise = new Promise<string>((resolve, reject) => {
@@ -167,6 +185,7 @@ export async function GET(
       abort.signal.addEventListener("abort", cleanup);
 
       try {
+        const { authStorage } = await getOmpRuntime();
         await authStorage.oauth.login(loginId, {
           // Every provider prompt (paste-the-code, enterprise URL, ...) becomes
           // a browser input request keyed by a short-lived token.
@@ -213,7 +232,8 @@ export async function GET(
           send(controller, { type: "cancelled" });
         }
       } finally {
-        if (detachTimer !== undefined) clearTimeout(detachTimer);
+        finish();
+        abort.signal.removeEventListener("abort", cleanup);
         cleanup();
         // 화면이 먼저 떠나 이미 닫힌 스트림이면 close가 던진다. 로그인 결과는 위에서 이미 정해졌으므로 무시한다.
         try {
