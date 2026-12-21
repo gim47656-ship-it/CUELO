@@ -439,6 +439,30 @@ const EXIT_ONLY_LINE = /^Command exited with code (\d+)$/;
 /** bash 실패에서 원인을 말하는 줄의 표지. 배너(`bun test v1.1.0`)나 통과 집계 줄보다 먼저 본다. */
 const BASH_ERROR_MARK = /\b(?:error|errors|failed|failure|fatal|not found|no such|denied|cannot|can't|unable|Traceback|Exception)\b|오류|실패|없습니다|없다|차단/i;
 
+/** Only export fixed labels, never reviewer text or identifiers from the JSON envelope. */
+function reviewRetryKey(text: string): string | undefined {
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    // Plain refusals and partial output still use the ordinary error-line rules.
+    return undefined;
+  }
+  if (result?.action !== "RETRY" || !Array.isArray(result.reviewers)) return undefined;
+  const causes = new Set<string>();
+  for (const reviewer of result.reviewers) {
+    if (reviewer?.status === "unparsable") causes.add("응답 해석 실패");
+    else if (reviewer?.status === "error") {
+      switch (reviewer.error) {
+        case "Previous OMP process exited before completing the turn.": causes.add("이전 프로세스 종료"); break;
+        case "The operation was aborted.": causes.add("요청 중단"); break;
+        default: causes.add("기타 오류");
+      }
+    }
+  }
+  return causes.size ? `재시도: ${[...causes].sort().join(", ")}` : undefined;
+}
+
 /**
  * 실패를 대표하는 줄. Traceback 머리·프레임, 「(no output)」, 빈 줄, 실행 꼬리는 원인을 말하지 않으므로 건너뛴다.
  * Traceback이 있으면 마지막 예외 줄(terminal exception)을, bash면 오류 표지가 있는 첫 줄을, 그 밖에는 첫 뜻 있는
@@ -496,6 +520,10 @@ function egoErrorLine(lines: readonly string[]): string {
 
 /** 오류 대표 줄을 묶음 키로 만든다(경로→<p>, 긴 16진수→<h>, 숫자→N). exit만 있는 실패는 종료 코드를 남긴다. */
 export function normalizeError(tool: string, text: string): string {
+  if (tool === "cross_review" && text.trimStart().startsWith("{")) {
+    const key = reviewRetryKey(text);
+    if (key) return hasCredentialContext(text) ? "[가림]" : key;
+  }
   const lines = text.split(/\r?\n/);
   const line = tool === "ego_browser" ? egoErrorLine(lines)
     : tool === "skim" ? lines.at(-1) ?? lines[0] : errorLine(tool, lines);
