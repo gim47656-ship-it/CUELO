@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { selectGitExecutor } from "../tools/git-finalizer/wsl-git";
-import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
+import { messageText } from "./lib/message-text";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
 import { collectSessionRuns } from "./cross-review";
 import { delegationHint, warmDelegationRouter } from "./lib/delegation-router";

@@ -1106,8 +1106,10 @@ export function SkillsConfig({
                       !addMode && selected === skill.filePath;
                     const disabled = skill.disableModelInvocation;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={skill.filePath}
+                        aria-current={isSelected ? "true" : undefined}
                         onClick={() => {
                           setSelected(skill.filePath);
                           setAddMode(false);
@@ -1116,8 +1118,13 @@ export function SkillsConfig({
                           display: "flex",
                           alignItems: "center",
                           gap: 7,
+                          width: "100%",
                           padding: "8px 8px",
+                          border: 0,
                           borderRadius: "var(--radius-control)",
+                          font: "inherit",
+                          color: "inherit",
+                          textAlign: "left",
                           cursor: "pointer",
                           background: isSelected
                             ? "var(--bg-selected)"
@@ -1171,7 +1178,7 @@ export function SkillsConfig({
                             </span>
                           );
                         })()}
-                      </div>
+                      </button>
                     );
                   };
                   return groups.map(
@@ -1200,7 +1207,9 @@ export function SkillsConfig({
                           {activeSkills.map(renderSkillRow)}
                           {dormantSkills.length > 0 && (
                             <>
-                              <div
+                              <button
+                                type="button"
+                                aria-expanded={dormantOpen}
                                 onClick={() =>
                                   setDormantGroupsOpen((current) => ({
                                     ...current,
@@ -1211,10 +1220,15 @@ export function SkillsConfig({
                                   display: "flex",
                                   alignItems: "center",
                                   gap: 5,
+                                  width: "100%",
                                   padding: "4px 8px 3px",
+                                  border: 0,
+                                  background: "none",
+                                  fontFamily: "inherit",
                                   fontSize: 10,
                                   fontWeight: 600,
                                   color: "var(--text-dim)",
+                                  textAlign: "left",
                                   textTransform: "uppercase",
                                   letterSpacing: "0.06em",
                                   cursor: "pointer",
@@ -1225,7 +1239,7 @@ export function SkillsConfig({
                                   {dormantOpen ? "▾" : "▸"}
                                 </span>
                                 {t("i18n.dormant")} ({dormantSkills.length})
-                              </div>
+                              </button>
                               {dormantOpen && dormantSkills.map(renderSkillRow)}
                             </>
                           )}
@@ -1243,14 +1257,20 @@ export function SkillsConfig({
                 flexShrink: 0,
               }}
             >
-              <div
+              <button
+                type="button"
+                aria-pressed={addMode}
                 onClick={() => setAddMode(true)}
                 style={{
                   display: "flex",
                   alignItems: "center",
                   gap: 6,
+                  width: "100%",
                   padding: "7px 8px",
+                  border: 0,
                   borderRadius: "var(--radius-control)",
+                  fontFamily: "inherit",
+                  textAlign: "left",
                   cursor: "pointer",
                   background: addMode ? "var(--bg-selected)" : "var(--bg)",
                   color: addMode ? "var(--accent)" : "var(--text-muted)",
@@ -1271,7 +1291,7 @@ export function SkillsConfig({
                   <line x1="5" y1="12" x2="19" y2="12" />
                 </svg>
                  {t("i18n.addSkill")}
-              </div>
+              </button>
             </div>
           </div>
 

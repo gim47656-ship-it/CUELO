@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useState } from "react";
+import { I18nProvider, useI18n } from "@/hooks/useI18n";
+import { renderMessageSlots } from "@/lib/i18n/slots";
 import styles from "./recover.module.css";
 
 /**
@@ -18,6 +20,15 @@ const MIN_PASSWORD_LENGTH = 8;
 type Stage = "idle" | "code-sent" | "done";
 
 export default function RecoverPage() {
+  return (
+    <I18nProvider>
+      <RecoverForm />
+    </I18nProvider>
+  );
+}
+
+function RecoverForm() {
+  const { t, locale } = useI18n();
   const [stage, setStage] = useState<Stage>("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +64,7 @@ export default function RecoverPage() {
 
   const completeRecovery = useCallback(async () => {
     if (password !== confirmation) {
-      setError("The two passwords do not match.");
+      setError(t("access.mismatch"));
       return;
     }
     setBusy(true);
@@ -69,7 +80,7 @@ export default function RecoverPage() {
     } finally {
       setBusy(false);
     }
-  }, [code, confirmation, password, post]);
+  }, [code, confirmation, password, post, t]);
 
   const canSubmit = !busy
     && code.trim().length > 0
@@ -80,40 +91,38 @@ export default function RecoverPage() {
     <main className={styles.page}>
       <div className={styles.card}>
         <div className={styles.eyebrow}>CUELO</div>
-        <h1 className={styles.title}>Recover access</h1>
+        <h1 className={styles.title}>{t("recover.title")}</h1>
 
         {stage === "done" ? (
           <>
             <p className={styles.lead}>
-              The password was changed and password access is on. Open CUELO and sign in with the
-              username <code>omp</code> and your new password.
+              {renderMessageSlots(t("recover.done"), { username: <code>omp</code> })}
             </p>
-            <Link className={styles.primary} href="/" data-focus-halo>Back to CUELO</Link>
+            <Link className={styles.primary} href="/" data-focus-halo>{t("recover.back")}</Link>
           </>
         ) : (
           <>
             <p className={styles.lead}>
-              CUELO stores your password as a hash and cannot read it back. To set a new one, it prints a one-time
-              recovery code <strong>on its own console</strong> — the terminal running CUELO. Read the code there
-              and enter it below.
+              {renderMessageSlots(t("recover.lead"), { console: <strong>{t("recover.leadConsole")}</strong> })}
             </p>
             <p className={styles.aside}>
-              No terminal at hand? Run <code>cuelo --reset-password</code> on that machine instead.
+              {renderMessageSlots(t("recover.aside"), { command: <code>cuelo --reset-password</code> })}
             </p>
 
             <button type="button" className={styles.secondary} disabled={busy} onClick={() => void requestCode()}>
-              {busy && stage === "idle" ? "Requesting…" : stage === "code-sent" ? "Send another code" : "Print a recovery code"}
+              {busy && stage === "idle" ? t("recover.requesting") : stage === "code-sent" ? t("recover.sendAnother") : t("recover.request")}
             </button>
 
             {stage === "code-sent" && (
               <p className={styles.notice}>
-                A code was printed on the server console
-                {expiresAt ? ` and is valid until ${new Date(expiresAt).toLocaleTimeString()}` : ""}.
+                {expiresAt
+                  ? t("recover.codeSentUntil", { time: new Date(expiresAt).toLocaleTimeString(locale) })
+                  : t("recover.codeSent")}
               </p>
             )}
 
             <label className={styles.field}>
-              <span>Recovery code</span>
+              <span>{t("recover.code")}</span>
               <input
                 className={styles.input}
                 value={code}
@@ -125,7 +134,7 @@ export default function RecoverPage() {
               />
             </label>
             <label className={styles.field}>
-              <span>New password</span>
+              <span>{t("access.newPassword")}</span>
               <input
                 className={styles.input}
                 type="password"
@@ -136,7 +145,7 @@ export default function RecoverPage() {
               />
             </label>
             <label className={styles.field}>
-              <span>Confirm password</span>
+              <span>{t("access.confirmPassword")}</span>
               <input
                 className={styles.input}
                 type="password"
@@ -151,7 +160,7 @@ export default function RecoverPage() {
             {error && <p className={styles.error}>{error}</p>}
 
             <button type="button" className={styles.primary} data-focus-halo disabled={!canSubmit} onClick={() => void completeRecovery()}>
-              {busy && stage === "code-sent" ? "Setting…" : "Set new password"}
+              {busy && stage === "code-sent" ? t("recover.setting") : t("recover.submit")}
             </button>
           </>
         )}

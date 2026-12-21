@@ -26,6 +26,7 @@ import {
   diffHarness,
   writeHarnessManifest,
   updateHarness,
+  PROFILE_DEFAULTS,
 } from "./install.mjs";
 
 function tempDir(name) {
@@ -980,6 +981,15 @@ test("a new profile gets the safe defaults and exactly the named model roles; an
     fs.rmSync(agentDir, { recursive: true, force: true });
     fs.rmSync(bare, { recursive: true, force: true });
   }
+});
+
+test("every new-profile default is a setting the pinned core registers", async () => {
+  const core = path.join(import.meta.dirname, "node_modules/@oh-my-pi/pi-coding-agent/src/config/all-settings.ts");
+  const ids = new Set((await import(core)).orderedSettings().map((setting) => setting.id));
+  const leaves = (value, prefix) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.entries(value).flatMap(([key, inner]) => leaves(inner, prefix ? `${prefix}.${key}` : key))
+    : [prefix];
+  assert.deepEqual(leaves(PROFILE_DEFAULTS, "").filter((id) => !ids.has(id)), []);
 });
 
 test("setup refuses role names and selectors the harness does not route to", () => {

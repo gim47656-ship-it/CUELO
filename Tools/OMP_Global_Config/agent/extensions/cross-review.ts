@@ -37,7 +37,7 @@ import {
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { helperAuthSessionId } from "./lib/helper-auth";
 import { parseAutoEffortConfig } from "./lib/auto-effort-policy";
-import { messageText } from "../cuelo-plugins/requirement-carry/requirement-carry";
+import { messageText } from "./lib/message-text";
 import { beforeModelAbort, directFallbackModel } from "./lib/model-routes";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";

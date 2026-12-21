@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { onSessionLifecycle } from "./lib/session-identity";
-import { DEFAULT_LEDGER_PATH } from "./lib/routing-ledger";
+import { ledgerPath } from "./lib/cross-review";
 import { readFileSync } from "node:fs";
 
 /**
@@ -312,7 +312,7 @@ export function createHelperModelReportGuard(deps: HelperModelReportGuardDeps = 
       const helpers: HelperModels = { review: new Set(), slop: new Set(), maker: new Set() };
       const reviewIds = scanBranch(ctx.sessionManager.getBranch() as readonly BranchEntry[], helpers);
       const sessionId = ctx.sessionManager.getSessionId();
-      const lines = deps.readLedger ? deps.readLedger() : readLedgerLines(process.env.OMP_CROSS_REVIEW_LEDGER || DEFAULT_LEDGER_PATH, { sessionId, reviewIds });
+      const lines = deps.readLedger ? deps.readLedger() : readLedgerLines(ledgerPath(), { sessionId, reviewIds });
       helpersFromLedger(lines, sessionId, reviewIds, helpers);
       const found = findings(text, helpers);
       if (found.length === 0) return;

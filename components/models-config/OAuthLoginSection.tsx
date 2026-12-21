@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { renderMessageSlots } from "@/lib/i18n/slots";
 import { openExternal } from "@/lib/open-external";
 import { AccountAvatar } from "../workspace/AccountAvatar";
 import shared from "../SettingsConfig.module.css";
@@ -147,9 +148,9 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
       setLoginState((prev) =>
         prev.phase === "success" || prev.phase === "auth" || prev.phase === "prompt" || prev.phase === "select"
           ? prev
-          : { phase: "error", message: "Connection lost" });
+          : { phase: "error", message: t("models.connectionLost") });
     };
-  }, [provider.id, finishLoginSuccess]);
+  }, [provider.id, finishLoginSuccess, t]);
 
   const handleLogout = useCallback(async () => {
     await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, { method: "POST" });
@@ -168,7 +169,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
       });
       const d = await res.json().catch(() => ({})) as { error?: string; state?: string };
       if (!res.ok) {
-        setLoginState({ phase: "error", message: d.error ?? `Server error ${res.status}` });
+        setLoginState({ phase: "error", message: d.error ?? t("models.serverError", { status: res.status }) });
         return;
       }
       setInputValue("");
@@ -178,12 +179,12 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
       }
       // 다음 입력 요청·진행 상태는 SSE 로 온다. 연결이 끊긴 화면은 그것을 받을 수 없다.
       if (eventSourceRef.current?.readyState === EventSource.CLOSED) {
-        setLoginState({ phase: "error", message: "Connection lost. Start the login again." });
+        setLoginState({ phase: "error", message: t("models.connectionLostRestart") });
       }
     } catch (e) {
-      setLoginState({ phase: "error", message: e instanceof Error ? e.message : "Network error" });
+      setLoginState({ phase: "error", message: e instanceof Error ? e.message : t("models.networkError") });
     }
-  }, [provider.id, finishLoginSuccess]);
+  }, [provider.id, finishLoginSuccess, t]);
 
   const submitCode = useCallback(async (token: string, code: string) => {
     if (!code.trim()) return;
@@ -243,7 +244,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
           <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
              {relogin
                ? t("relogin.guide", { action: provider.loggedIn ? t("i18n.relogin") : t("i18n.login") })
-               : provider.loggedIn ? "Already connected. You can re-login or disconnect." : `Connect your ${provider.name} account.`}
+               : provider.loggedIn ? t("models.oauthConnected") : t("models.oauthConnect", { provider: provider.name })}
           </p>
         )}
         {loginState.phase === "connecting" && (
@@ -290,16 +291,18 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
               {loginState.phase === "auth"
-                ? "Complete sign-in in the browser. If the last page does not load (for example on a phone), copy its address from the address bar and paste it below."
+                ? t("models.oauthBrowserGuide")
                 : loginState.message}
             </p>
             {loginState.phase === "auth" && (
               <p style={{ margin: 0, fontSize: 11, color: "var(--text-dim)", lineHeight: 1.5 }}>
-                If the browser window did not open,{" "}
-                <a href={loginState.url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", wordBreak: "break-all" }}>
-                  click here to open the login page
-                </a>
-                .
+                {renderMessageSlots(t("models.oauthOpenFallback"), {
+                  link: (
+                    <a href={loginState.url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", wordBreak: "break-all" }}>
+                      {t("models.oauthOpenLink")}
+                    </a>
+                  ),
+                })}
               </p>
             )}
             <div style={{ display: "flex", gap: 6 }}>
@@ -308,7 +311,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") submitCode(loginState.token, inputValue); }}
-                placeholder={loginState.phase === "auth" ? "Paste the redirect URL or code" : (loginState.placeholder ?? "Enter value…")}
+                placeholder={loginState.phase === "auth" ? t("models.oauthPastePlaceholder") : (loginState.placeholder ?? t("models.oauthValuePlaceholder"))}
                 className={shared.field}
                 style={{ flex: 1, padding: "6px 9px", fontFamily: "var(--font-mono)" }}
               />
@@ -329,7 +332,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
         {loginState.phase === "device_code" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
-              Open the verification page and enter this code:
+              {t("models.deviceCodePrompt")}
             </p>
             <div className={shared.panel} style={{ padding: "8px 10px", color: "var(--text)", fontSize: 16, fontWeight: 700, fontFamily: "var(--font-mono)", letterSpacing: 0 }}>
               {loginState.userCode}
@@ -338,7 +341,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
               <a href={loginState.verificationUri} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", wordBreak: "break-all" }}>
                 {loginState.verificationUri}
               </a>
-              {loginState.expiresInSeconds ? ` Expires in ${Math.ceil(loginState.expiresInSeconds / 60)} minutes.` : ""}
+              {loginState.expiresInSeconds ? ` ${t("models.deviceCodeExpires", { minutes: Math.ceil(loginState.expiresInSeconds / 60) })}` : ""}
             </p>
           </div>
         )}

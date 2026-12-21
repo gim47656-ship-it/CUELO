@@ -32,6 +32,7 @@ function ThinkingLevelMapEditor({
   value: Record<string, string | null> | undefined;
   onChange: (v: Record<string, string | null> | undefined) => void;
 }) {
+  const { t } = useI18n();
   const map = value ?? {};
 
   const setLevel = (level: ThinkingLevel, entry: string | null | "omit") => {
@@ -72,9 +73,9 @@ function ThinkingLevelMapEditor({
 
             {/* Default / Disabled / Custom as one segmented control */}
             <div className={shared.seg} role="group" aria-label={level}>
-              <button type="button" aria-pressed={state === "omit"} onClick={() => setLevel(level, "omit")}>Default</button>
-              <button type="button" aria-pressed={state === "null"} onClick={() => setLevel(level, null)}>Disabled</button>
-              <button type="button" aria-pressed={state === "string"} onClick={() => setLevel(level, strVal || level)}>Custom</button>
+              <button type="button" aria-pressed={state === "omit"} onClick={() => setLevel(level, "omit")}>{t("models.levelDefault")}</button>
+              <button type="button" aria-pressed={state === "null"} onClick={() => setLevel(level, null)}>{t("models.levelDisabled")}</button>
+              <button type="button" aria-pressed={state === "string"} onClick={() => setLevel(level, strVal || level)}>{t("models.levelCustom")}</button>
             </div>
             <input
               className={shared.field}
@@ -375,7 +376,7 @@ export function ModelDetail({
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         <Field label="ID *"><TextInput value={model.id} onChange={(v) => set("id", v)} placeholder="model-id" mono /></Field>
-        <Field label="Name"><TextInput value={model.name ?? ""} onChange={(v) => set("name", v || undefined)} placeholder="Display name" /></Field>
+        <Field label={t("models.name")}><TextInput value={model.name ?? ""} onChange={(v) => set("name", v || undefined)} placeholder={t("models.displayName")} /></Field>
       </div>
 
       <div className={shared.panel} style={{ padding: "10px 12px" }}>
@@ -423,48 +424,48 @@ export function ModelDetail({
         </div>
       </div>
 
-      <Field label="API override">
+      <Field label={t("models.apiOverride")}>
         <Select value={model.api ?? ""} onChange={(v) => set("api", v || undefined)} options={API_OPTIONS} />
       </Field>
 
-      <Field label="Headers">
+      <Field label={t("models.headers")}>
         <HeaderListEditor
           headers={model.headers}
           onChange={(headers) => set("headers", headers)}
         />
         <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          Added to this model&apos;s requests; overrides the provider headers for this model.
+          {t("models.modelHeadersHint")}
         </span>
       </Field>
 
       <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
-        <Check label="Reasoning / thinking" checked={model.reasoning ?? false} onChange={(v) => set("reasoning", v || undefined)} />
-        <Check label="Image input" checked={model.input?.includes("image") ?? false}
+        <Check label={t("models.reasoning")} checked={model.reasoning ?? false} onChange={(v) => set("reasoning", v || undefined)} />
+        <Check label={t("models.imageInput")} checked={model.input?.includes("image") ?? false}
           onChange={(v) => set("input", v ? ["text", "image"] : undefined)} />
       </div>
 
       {model.reasoning && (
         <>
           <Check
-            label="DeepSeek thinking compat"
+            label={t("models.deepseekCompat")}
             checked={hasDeepseekCompat(model)}
             onChange={(v) => onChange(setDeepseekCompat(model, v))}
           />
           <Check
-            label="Use 'developer' role for the system prompt (disable if server rejects it)"
+            label={t("models.developerRole")}
             checked={effectiveCompat(provider, model)["supportsDeveloperRole"] !== false}
             onChange={(v) => onChange(setCompatBool(model, "supportsDeveloperRole", v))}
           />
           <div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-              <SectionTitle>Thinking level map</SectionTitle>
+              <SectionTitle>{t("models.thinkingLevelMap")}</SectionTitle>
               {model.thinkingLevelMap && (
                 <button
                   onClick={() => set("thinkingLevelMap", undefined)}
                   className={shared.btn}
                   style={{ fontSize: 10, minHeight: 22, padding: "0 7px" }}
                 >
-                  clear all
+                  {t("models.clearAll")}
                 </button>
               )}
             </div>
@@ -477,18 +478,18 @@ export function ModelDetail({
       )}
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-        <Field label="Context window (tokens)">
+        <Field label={t("models.contextWindow")}>
           <NumInput value={model.contextWindow !== undefined ? String(model.contextWindow) : ""}
             onChange={(v) => set("contextWindow", v ? parseInt(v) : undefined)} placeholder="128000" />
         </Field>
-        <Field label="Max output tokens">
+        <Field label={t("models.maxOutputTokens")}>
           <NumInput value={model.maxTokens !== undefined ? String(model.maxTokens) : ""}
             onChange={(v) => set("maxTokens", v ? parseInt(v) : undefined)} placeholder="16384" />
         </Field>
       </div>
 
       <div>
-        <SectionTitle>Cost (per million tokens)</SectionTitle>
+        <SectionTitle>{t("models.costPerMillion")}</SectionTitle>
         <div style={{ marginTop: 8, display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8 }}>
           {(["input", "output", "cacheRead", "cacheWrite"] as const).map((k) => (
             <Field key={k} label={k}>

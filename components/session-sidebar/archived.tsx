@@ -100,9 +100,19 @@ export function ArchivedSessionsSection({
                   background: s.id === selectedSessionId ? "var(--bg-selected)" : "transparent",
                 }}
               >
-                <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onSelectSession(s); }}
+                  aria-current={s.id === selectedSessionId ? "page" : undefined}
+                  title={title}
+                  style={{
+                    flex: 1, minWidth: 0, padding: 0, border: 0, background: "transparent",
+                    fontFamily: "inherit", fontSize: 12, color: "var(--text)", textAlign: "left", cursor: "pointer",
+                    overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+                  }}
+                >
                   {title}
-                </div>
+                </button>
                 <button
                   onClick={(e) => restore(e, s.id)}
                   title={t("sidebar.restore")}

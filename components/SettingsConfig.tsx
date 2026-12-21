@@ -98,6 +98,7 @@ function conditionVisible(field: SettingsField, values: Map<string, SettingsValu
 }
 
 function TextSetting({ field, busy, onSave }: { field: SettingsField; busy: boolean; onSave: (value: SettingsValue) => void }) {
+  const { t } = useI18n();
   const [value, setValue] = useState(field.type === "secret" ? "" : String(field.value ?? ""));
   const persisted = field.type === "secret" ? "" : String(field.value ?? "");
   const [syncedFrom, setSyncedFrom] = useState({ path: field.path, type: field.type, value: field.value });
@@ -111,7 +112,7 @@ function TextSetting({ field, busy, onSave }: { field: SettingsField; busy: bool
       type={field.type === "secret" ? "password" : "text"}
       value={value}
       disabled={busy}
-      placeholder={field.type === "secret" && field.configured ? "Configured — enter to replace" : undefined}
+      placeholder={field.type === "secret" && field.configured ? t("settings.secretConfigured") : undefined}
       onChange={(event) => setValue(event.target.value)}
       onBlur={() => { if (value !== persisted && (field.type !== "secret" || value.length > 0)) onSave(value); }}
       onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
@@ -568,6 +569,7 @@ export function SettingsConfig({ cwd, sessionId, initialSection = "models", onCl
 }
 
 function McpSettings({ cwd, sessionId, onReloaded }: { cwd?: string | null; sessionId?: string | null; onReloaded?: () => void }) {
+  const { t } = useI18n();
   const [data, setData] = useState<McpConfigResponse | null>(null);
   const [scope, setScope] = useState<"user" | "project">("user");
   const [selected, setSelected] = useState(0);
@@ -670,16 +672,16 @@ function McpSettings({ cwd, sessionId, onReloaded }: { cwd?: string | null; sess
   return (
     <div className={styles.scrollContent}>
       <header className={styles.contentHeader}>
-        <h2 className={styles.contentTitle}>MCP servers</h2>
-        <p className={styles.contentDescription}>All MCP servers discovered by OMP are listed by scope and can be enabled or disabled here. Native OMP entries are editable; configurations owned by Claude, Codex, Gemini, plugins, or other providers remain read-only at their source.</p>
+        <h2 className={styles.contentTitle}>{t("mcp.title")}</h2>
+        <p className={styles.contentDescription}>{t("mcp.description")}</p>
       </header>
       <div className={styles.settingsBody}>
-        {!data ? <div className={styles.empty}>{error ?? "Loading MCP configuration…"}</div> : (
+        {!data ? <div className={styles.empty}>{error ?? t("mcp.loading")}</div> : (
           <div className={styles.mcpLayout}>
             <aside className={styles.mcpList}>
               <div className={styles.scopeTabs}>
-                <button type="button" className={styles.scopeButton} data-active={scope === "user"} onClick={() => { setScope("user"); setSelected(0); }}>User · {data.user.servers.length}</button>
-                <button type="button" className={styles.scopeButton} data-active={scope === "project"} disabled={!data.project} onClick={() => { setScope("project"); setSelected(0); }}>Project · {data.project?.servers.length ?? 0}</button>
+                <button type="button" className={styles.scopeButton} data-active={scope === "user"} onClick={() => { setScope("user"); setSelected(0); }}>{t("mcp.scopeUser", { count: data.user.servers.length })}</button>
+                <button type="button" className={styles.scopeButton} data-active={scope === "project"} disabled={!data.project} onClick={() => { setScope("project"); setSelected(0); }}>{t("mcp.scopeProject", { count: data.project?.servers.length ?? 0 })}</button>
               </div>
               {currentScope?.error ? <div className={styles.error} style={{ padding: 12 }}>{currentScope.error}</div> : (
                 <div className={styles.serverRows}>
@@ -690,7 +692,7 @@ function McpSettings({ cwd, sessionId, onReloaded }: { cwd?: string | null; sess
                         <button type="button" className={styles.serverSelect} title={item.source?.path} onClick={() => setSelected(index)}>
                           <span className={styles.statusDot} data-off={!item.enabled} />
                           <span className={styles.serverName}>{item.name}</span>
-                          {item.editable === false && <span className={styles.sourceBadge}>{item.source?.provider ?? "external"}</span>}
+                          {item.editable === false && <span className={styles.sourceBadge}>{item.source?.provider ?? t("mcp.external")}</span>}
                         </button>
                         <button
                           type="button"
@@ -698,37 +700,37 @@ function McpSettings({ cwd, sessionId, onReloaded }: { cwd?: string | null; sess
                           data-on={item.enabled}
                           disabled={toggling === toggleKey}
                           aria-pressed={item.enabled}
-                          aria-label={`${item.enabled ? "Disable" : "Enable"} ${item.name}`}
-                          title={`${item.enabled ? "Disable" : "Enable"} ${item.name}`}
+                          aria-label={t(item.enabled ? "mcp.disableServer" : "mcp.enableServer", { name: item.name })}
+                          title={t(item.enabled ? "mcp.disableServer" : "mcp.enableServer", { name: item.name })}
                           onClick={() => void toggleServer(item)}
                         >
                           {toggling === toggleKey ? "…" : item.enabled ? "ON" : "OFF"}
                         </button>
                       </div>
                     );
-                  }) : <div className={styles.serverListEmpty}>No servers in this scope.</div>}
+                  }) : <div className={styles.serverListEmpty}>{t("mcp.empty")}</div>}
                 </div>
               )}
-              <button type="button" className={styles.addServer} disabled={Boolean(currentScope?.error)} onClick={addServer}>+ Add OMP server</button>
+              <button type="button" className={styles.addServer} disabled={Boolean(currentScope?.error)} onClick={addServer}>{t("mcp.add")}</button>
             </aside>
             <section className={styles.mcpEditor}>
               {server ? (
                 <>
                   <div className={styles.editorHeader}>
-                    <input className={styles.textInput} value={name} readOnly={server.editable === false} onChange={(event) => setName(event.target.value)} placeholder="server-name" />
-                    {server.editable !== false && <button type="button" className={styles.dangerButton} onClick={removeServer}>Delete</button>}
+                    <input className={styles.textInput} value={name} readOnly={server.editable === false} onChange={(event) => setName(event.target.value)} placeholder="server-name" aria-label={t("mcp.serverName")} />
+                    {server.editable !== false && <button type="button" className={styles.dangerButton} onClick={removeServer}>{t("mcp.delete")}</button>}
                   </div>
-                  {server.editable === false && <div className={styles.readOnlyNotice}>Configuration read-only · managed by {server.source?.provider ?? "an external provider"}. Status can be changed from the server list.</div>}
+                  {server.editable === false && <div className={styles.readOnlyNotice}>{t("mcp.readOnly", { provider: server.source?.provider ?? t("mcp.externalProvider") })}</div>}
                   <textarea className={styles.jsonEditor} value={json} readOnly={server.editable === false} spellCheck={false} onChange={(event) => setJson(event.target.value)} />
                   <div className={styles.editorActions}>
                     <div>
                       {error && <div className={styles.error}>{error}</div>}
                       <div className={styles.saveState}>{server.source?.path ?? currentScope?.path}</div>
                     </div>
-                    {server.editable !== false && <button type="button" className={styles.primaryButton} disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save MCP"}</button>}
+                    {server.editable !== false && <button type="button" className={styles.primaryButton} disabled={saving} onClick={() => void save()}>{saving ? t("access.saving") : t("mcp.save")}</button>}
                   </div>
                 </>
-              ) : <div className={styles.empty}>Add or select an MCP server.</div>}
+              ) : <div className={styles.empty}>{t("mcp.select")}</div>}
             </section>
           </div>
         )}

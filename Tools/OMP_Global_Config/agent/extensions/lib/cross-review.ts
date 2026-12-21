@@ -211,25 +211,41 @@ interface TsNode { pos: number; getChildren(file: object): readonly TsNode[] }
 let tsParser: TsParser | null | undefined;
 
 /**
- * typescript 컴파일러를 이 모듈 파일, 실행 진입점(Bun.main), argv[1] 순서로 그 위치의 node_modules에서 찾는다. 저장소·테스트는 저장소의
- * node_modules에서, CUELO WSL 실행본(~/.omp/agent/extensions, 위로 node_modules 없음)은 host 진입점 ~/cuelo-run/node_modules/@oh-my-pi/... 에서
- * 찾는다. 어디서도 못 찾거나(npm 설치본·standalone omp는 typescript가 devDependency라 없다) 모양이 다르면 null이고, 그때 주석 증명은 늘 실패한다.
+ * typescript 컴파일러를 이 모듈 파일, 실행 진입점(Bun.main), argv[1] 순서로 찾는다. 저장소·테스트는 저장소의 node_modules에서,
+ * CUELO 실행본(~/.omp/agent/extensions, 위로 node_modules 없음)은 host 진입점 ~/cuelo-run/node_modules/next/... 에서 찾는다.
+ * 어디서도 못 찾거나(npm 설치본·standalone omp는 typescript가 devDependency라 없다) 모양이 다르면 null이고, 그때 주석 증명은 늘 실패한다.
  * 한 번 정한 결과를 프로세스 동안 쓴다.
  */
 export function loadTypeScript(): TsParser | null {
-  if (tsParser !== undefined) return tsParser;
-  tsParser = null;
-  const anchors = [import.meta.path, typeof Bun !== "undefined" ? Bun.main : undefined, process.argv[1]].filter((anchor): anchor is string => typeof anchor === "string" && isAbsolute(anchor) && !anchor.includes("$bunfs"));
-  for (const anchor of anchors) {
-    try {
-      const loaded = createRequire(anchor)("typescript") as Partial<TsParser>;
-      if (typeof loaded?.createSourceFile === "function" && typeof loaded.createPrinter === "function" && typeof loaded.getLeadingCommentRanges === "function" && typeof loaded.getTrailingCommentRanges === "function" && loaded.ScriptTarget && loaded.ScriptKind) {
-        tsParser = loaded as TsParser;
-        break;
-      }
-    } catch { /* 다음 위치에서 찾는다. */ }
+  if (tsParser === undefined) {
+    const anchors = [import.meta.path, typeof Bun !== "undefined" ? Bun.main : undefined, process.argv[1]];
+    tsParser = typeScriptFrom(anchors.filter((anchor): anchor is string => typeof anchor === "string" && isAbsolute(anchor) && !anchor.includes("$bunfs")));
   }
   return tsParser;
+}
+
+/**
+ * 각 기준 경로 위로 가장 가까운 node_modules/typescript만 절대 경로로 읽는다. 이름("typescript")으로 require하면 node_modules가
+ * 없는 위치에서 Bun 자동 설치가 전역 캐시나 네트워크의 최신판을 가져온다. 2026-12-21 집 PC 실행 프로필 위치에서 API가 다른
+ * TypeScript 7.1.2가 그렇게 잡혔다.
+ */
+export function typeScriptFrom(anchors: readonly string[]): TsParser | null {
+  for (const anchor of anchors) {
+    for (let dir = dirname(anchor); ; dir = dirname(dir)) {
+      const candidate = join(dir, "node_modules", "typescript");
+      if (existsSync(join(candidate, "package.json"))) {
+        try {
+          const loaded = createRequire(anchor)(candidate) as Partial<TsParser>;
+          if (typeof loaded?.createSourceFile === "function" && typeof loaded.createPrinter === "function" && typeof loaded.getLeadingCommentRanges === "function" && typeof loaded.getTrailingCommentRanges === "function" && loaded.ScriptTarget && loaded.ScriptKind) {
+            return loaded as TsParser;
+          }
+        } catch { /* 다음 기준 경로에서 찾는다. */ }
+        break;
+      }
+      if (dirname(dir) === dir) break;
+    }
+  }
+  return null;
 }
 
 // 컴파일러·린터·포매터·번들러·커버리지 도구가 읽는 지시 주석. 이런 주석이 바뀐 줄에 있으면 주석이어도 동작을 바꿀 수 있어 증명하지 않는다.

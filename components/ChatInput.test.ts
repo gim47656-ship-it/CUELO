@@ -11,8 +11,11 @@ import type { SlashCommandInfo } from "../lib/omp-types";
 import type { BuiltinSlashCommandResult } from "../hooks/useAgentSession";
 
 
+// The banners read their titles from the locale; the provider's first render is English.
+const withI18n = (element: React.ReactElement) => renderToStaticMarkup(React.createElement(I18nProvider, null, element));
+
 test("renders the upstream model error", () => {
-  const html = renderToStaticMarkup(
+  const html = withI18n(
     React.createElement(ModelErrorBanner, {
       error: "Invalid models.json schema:\nproviders.custom.models.0.id must not be empty",
     }),
@@ -24,11 +27,11 @@ test("renders the upstream model error", () => {
 });
 
 test("does not render an empty model error", () => {
-  assert.equal(renderToStaticMarkup(React.createElement(ModelErrorBanner, { error: null })), "");
+  assert.equal(withI18n(React.createElement(ModelErrorBanner, { error: null })), "");
 });
 
 test("renders enabledModels scope warnings", () => {
-  const html = renderToStaticMarkup(
+  const html = withI18n(
     React.createElement(ModelScopeWarningBanner, {
       warnings: ['No models match pattern "ghost-gateway/*"'],
     }),
@@ -36,7 +39,7 @@ test("renders enabledModels scope warnings", () => {
 
   assert.match(html, /Model scope warning/);
   assert.match(html, /ghost-gateway/);
-  assert.equal(renderToStaticMarkup(React.createElement(ModelScopeWarningBanner, { warnings: [] })), "");
+  assert.equal(withI18n(React.createElement(ModelScopeWarningBanner, { warnings: [] })), "");
 });
 
 test("keeps the model selector visible when a model error leaves no options", () => {

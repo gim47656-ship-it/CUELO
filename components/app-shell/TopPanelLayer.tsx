@@ -58,6 +58,19 @@ export function TopPanelLayer({
     };
   }, []);
 
+  // The panel is portaled to the end of <body> and opening it from the header menu leaves focus on the
+  // menu button, so keyboard users had to Tab through the whole page to reach it. Move focus into it.
+  const topPanelOpen = Boolean(activeTopPanel && topPanelPos);
+  useEffect(() => {
+    if (!topPanelOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const layer = topPanelRef.current;
+      if (!layer || layer.contains(document.activeElement)) return;
+      layer.querySelector<HTMLElement>("button:not([disabled]), [href], input, [tabindex]:not([tabindex='-1'])")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeTopPanel, topPanelOpen, topPanelRef]);
+
   return (
     <>
       {activeTopPanel && topPanelPos && createPortal(

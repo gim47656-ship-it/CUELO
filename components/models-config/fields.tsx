@@ -141,6 +141,7 @@ export function HeaderListEditor({ headers, onChange }: {
   headers: Record<string, string> | undefined;
   onChange: (h: Record<string, string> | undefined) => void;
 }) {
+  const { t } = useI18n();
   const [rows, setRows] = useState<HeaderRow[]>(() => Object.entries(headers ?? {}).map(
     ([name, value], id) => ({ id, name, value }),
   ));
@@ -164,7 +165,7 @@ export function HeaderListEditor({ headers, onChange }: {
             placeholder="Header-Name" className={shared.field} style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
           <input value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
             placeholder="value" className={shared.field} style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
-          <button onClick={() => removeEntry(row.id)} className={shared.btnDanger} aria-label="Remove header">✕</button>
+          <button onClick={() => removeEntry(row.id)} className={shared.btnDanger} aria-label={t("models.removeHeader")}>✕</button>
         </div>
       ))}
       <button onClick={() => setRows((current) => [
@@ -172,7 +173,7 @@ export function HeaderListEditor({ headers, onChange }: {
         { id: nextRowIdRef.current++, name: "", value: "" },
       ])}
         className={shared.btn} style={{ fontSize: 11, alignSelf: "flex-start" }}>
-        + Add header
+        {t("models.addHeader")}
       </button>
     </div>
   );

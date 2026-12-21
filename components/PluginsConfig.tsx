@@ -704,7 +704,7 @@ export function PluginsConfig({
                 </div>
               ) : packages.length === 0 ? (
                 <div style={{ padding: "10px 8px", fontSize: 11, color: "var(--text-dim)" }}>
-                  No plugins configured
+                  {t("plugins.empty")}
                 </div>
               ) : (
                 groupedPackages.map((group) => (
@@ -724,8 +724,10 @@ export function PluginsConfig({
                       const key = packageKey(pkg);
                       const isSelected = !addMode && selected === key;
                       return (
-                        <div
+                        <button
+                          type="button"
                           key={key}
+                          aria-current={isSelected ? "true" : undefined}
                           onClick={() => {
                             setSelected(key);
                             setAddMode(false);
@@ -736,8 +738,13 @@ export function PluginsConfig({
                             display: "flex",
                             alignItems: "center",
                             gap: 7,
+                            width: "100%",
                             padding: "8px 8px",
+                            border: 0,
                             borderRadius: "var(--radius-control)",
+                            font: "inherit",
+                            color: "inherit",
+                            textAlign: "left",
                             cursor: "pointer",
                             background: isSelected ? "var(--bg-selected)" : "none",
                           }}
@@ -752,9 +759,10 @@ export function PluginsConfig({
                             className={shared.lamp}
                             style={{ background: statusColor(pkg.status) }}
                           />
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div
+                          <span style={{ display: "block", minWidth: 0, flex: 1 }}>
+                            <span
                               style={{
+                                display: "block",
                                 fontSize: 12,
                                 fontWeight: isSelected ? 600 : 400,
                                 color: "var(--text)",
@@ -765,9 +773,10 @@ export function PluginsConfig({
                               }}
                             >
                               {pkg.source}
-                            </div>
-                            <div
+                            </span>
+                            <span
                               style={{
+                                display: "block",
                                 fontSize: 10,
                                 color: "var(--text-dim)",
                                 overflow: "hidden",
@@ -777,10 +786,11 @@ export function PluginsConfig({
                               }}
                             >
                               {resourceSummary(pkg, t)}
-                            </div>
+                            </span>
                             {(pkg.version || pkg.configuredVersion) && (
-                              <div
+                              <span
                                 style={{
+                                  display: "block",
                                   fontSize: 10,
                                   color: "var(--text-dim)",
                                   overflow: "hidden",
@@ -790,10 +800,10 @@ export function PluginsConfig({
                                 }}
                               >
                                  {versionSummary(pkg, t)}
-                              </div>
+                              </span>
                             )}
-                          </div>
-                        </div>
+                          </span>
+                        </button>
                       );
                     })}
                   </div>

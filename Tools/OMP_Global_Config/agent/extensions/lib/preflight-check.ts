@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { helperAttemptRecorder } from "./helper-usage";
 import { helperAuthSessionId } from "./helper-auth";
 import { beforeModelAbort, sameModelRoutes } from "./model-routes";
+import { messageText } from "./message-text";
 const MAX_PLAN = 24_000;
 const MAX_USER = 6_000;
 const WIDGET = "lab:argon-preflight";
@@ -118,13 +119,6 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function messageText(message: unknown): string {
-  if (!record(message)) return "";
-  const content = message.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((b) => (record(b) && b.type === "text" ? String(b.text ?? "") : "")).join("");
-}
 export function createPreflightCheck(pi: ExtensionAPI) {
   let main = true;
   let userTurns: UserTurn[] = [];

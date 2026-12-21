@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import shared from "./SettingsConfig.module.css";
@@ -49,6 +49,27 @@ function isWindowsDriveRoot(directory: string): boolean {
   return /^[a-zA-Z]:[\\/]?$/.test(directory);
 }
 
+const FOCUSABLES = "button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex='-1'])";
+
+// aria-modal only claims modality: Tab wraps inside the picker instead of reaching the page behind it.
+export function keepTabInside(event: KeyboardEvent<HTMLElement>) {
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLES))
+    .filter((element) => element.getClientRects().length > 0);
+  if (items.length === 0) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  // The backdrop itself takes focus when a non-interactive part is clicked; Tab from there wraps like from outside.
+  const outside = active === event.currentTarget || !event.currentTarget.contains(active);
+  if (event.shiftKey && (active === first || outside)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || outside)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 interface Props {
   onCancel: () => void;
   onSelect: (path: string) => void;
@@ -92,6 +113,17 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
     void navigateTo();
   }, [navigateTo]);
 
+  // The picker renders after this effect, so focus is still on the control that opened it. Closing gives it
+  // back unless something else (the composer after a selection) already took focus.
+  useEffect(() => {
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    return () => {
+      const current = document.activeElement;
+      if (opener?.isConnected && (!current || current === document.body)) opener.focus();
+    };
+  }, []);
+
   const handlePathSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const candidate = pathInput.trim();
@@ -108,12 +140,14 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error }: Pro
       className="directory-picker-backdrop"
       role="dialog"
       aria-modal="true"
+      tabIndex={-1}
       aria-label={t("directoryPicker.selectDirectory")}
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onCancel();
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !busy) onCancel();
+        if (event.key === "Tab") keepTabInside(event);
       }}
       style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", background: "var(--scrim)" }}
     >

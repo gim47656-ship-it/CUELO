@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { WebAccessStatus } from "@/lib/api-types";
+import { useI18n } from "@/hooks/useI18n";
+import { renderMessageSlots } from "@/lib/i18n/slots";
 import styles from "./SettingsConfig.module.css";
 
 /**
@@ -17,20 +19,15 @@ type AccessAction = "set-password" | "enable" | "disable" | "clear";
 
 const MIN_PASSWORD_LENGTH = 8;
 
-function describeState(status: WebAccessStatus): string {
-  if (status.managedByEnvironment) {
-    return "Every request needs the password from CUELO_PASSWORD.";
-  }
-  if (status.unreadable) {
-    return "The credential file exists but could not be read, so every request is being refused.";
-  }
-  if (!status.configured) return "No password is set. Anyone who can reach this server can use it.";
-  return status.enabled
-    ? "Every request needs the username and password."
-    : "A password is stored but the lock is off.";
+function stateKey(status: WebAccessStatus): string {
+  if (status.managedByEnvironment) return "access.stateEnvironment";
+  if (status.unreadable) return "access.stateUnreadable";
+  if (!status.configured) return "access.stateNone";
+  return status.enabled ? "access.stateOn" : "access.stateOff";
 }
 
 export function AccessConfig() {
+  const { t, locale } = useI18n();
   const [status, setStatus] = useState<WebAccessStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,36 +74,33 @@ export function AccessConfig() {
 
   const savePassword = useCallback(async () => {
     if (password !== confirmation) {
-      setError("The two passwords do not match.");
+      setError(t("access.mismatch"));
       return;
     }
     const updated = await send("set-password", { password });
     if (!updated) return;
     setPassword("");
     setConfirmation("");
-    setNotice(
-      `Password saved and password access turned on. The browser will ask for the username "${updated.username}"`
-      + " and this password on the next request.",
-    );
-  }, [confirmation, password, send]);
+    setNotice(t("access.savedNotice", { username: updated.username }));
+  }, [confirmation, password, send, t]);
 
   const toggleEnabled = useCallback(async () => {
     if (!status) return;
     const updated = await send(status.enabled ? "disable" : "enable");
     if (!updated) return;
     setNotice(updated.enabled
-      ? `Password access is on. The browser will ask for the username "${updated.username}" and your password on the next request.`
-      : "Password access is off. The stored password is kept and can be switched back on here.");
-  }, [send, status]);
+      ? t("access.enabledNotice", { username: updated.username })
+      : t("access.disabledNotice"));
+  }, [send, status, t]);
 
   const clearPassword = useCallback(async () => {
     const updated = await send("clear");
     if (!updated) return;
-    setNotice("The stored password was removed and password access is off.");
-  }, [send]);
+    setNotice(t("access.clearedNotice"));
+  }, [send, t]);
 
   if (!status) {
-    return <div className={styles.empty}>{loadError ?? "Loading password access…"}</div>;
+    return <div className={styles.empty}>{loadError ?? t("access.loading")}</div>;
   }
 
   const readOnly = status.managedByEnvironment;
@@ -115,16 +109,16 @@ export function AccessConfig() {
   return (
     <div className={styles.scrollContent}>
       <header className={styles.contentHeader}>
-        <h2 className={styles.contentTitle}>Access</h2>
+        <h2 className={styles.contentTitle}>{t("access.title")}</h2>
         <p className={styles.contentDescription}>
-          A password locks the web interface and every API endpoint behind HTTP Basic Auth, with the fixed
-          username <code>{status.username}</code>. It is stored as a scrypt hash in <code>{status.file}</code> —
-          CUELO never keeps the password itself, which is why forgetting it means recovering rather than reading it back.
+          {renderMessageSlots(t("access.description"), {
+            username: <code>{status.username}</code>,
+            file: <code>{status.file}</code>,
+          })}
         </p>
         {readOnly && (
           <div className={styles.readOnlyNotice}>
-            Read-only · <code>CUELO_PASSWORD</code> is set and overrides the stored credential. Unset it and restart
-            CUELO to manage the password here.
+            {renderMessageSlots(t("access.readOnly"), { env: <code>CUELO_PASSWORD</code> })}
           </div>
         )}
         {notice && (
@@ -134,13 +128,13 @@ export function AccessConfig() {
 
       <div className={styles.settingsBody}>
         <section className={styles.group}>
-          <h3 className={styles.groupTitle}>Password access</h3>
+          <h3 className={styles.groupTitle}>{t("access.groupLock")}</h3>
           <div className={styles.settingRow}>
             <div>
-              <div className={styles.settingLabel}>Require a password</div>
-              <div className={styles.settingDescription}>{describeState(status)}</div>
+              <div className={styles.settingLabel}>{t("access.requireLabel")}</div>
+              <div className={styles.settingDescription}>{t(stateKey(status))}</div>
               {!status.configured && !readOnly && (
-                <div className={styles.settingDescription}>Set a password below before turning this on.</div>
+                <div className={styles.settingDescription}>{t("access.setFirst")}</div>
               )}
               {error && <div className={styles.error}>{error}</div>}
             </div>
@@ -150,7 +144,7 @@ export function AccessConfig() {
                 className={styles.switch}
                 data-on={status.enabled}
                 aria-pressed={status.enabled}
-                aria-label="Require a password"
+                aria-label={t("access.requireLabel")}
                 disabled={busy || readOnly || (!status.enabled && !status.stored)}
                 onClick={() => void toggleEnabled()}
               />
@@ -159,12 +153,12 @@ export function AccessConfig() {
         </section>
 
         <section className={styles.group}>
-          <h3 className={styles.groupTitle}>{status.stored ? "Replace the password" : "Set a password"}</h3>
+          <h3 className={styles.groupTitle}>{t(status.stored ? "access.groupReplace" : "access.groupSet")}</h3>
           <div className={styles.settingRow}>
             <div>
-              <div className={styles.settingLabel}>New password</div>
+              <div className={styles.settingLabel}>{t("access.newPassword")}</div>
               <div className={styles.settingDescription}>
-                At least {MIN_PASSWORD_LENGTH} characters. Saving a password also turns password access on.
+                {t("access.newPasswordHint", { min: MIN_PASSWORD_LENGTH })}
               </div>
             </div>
             <div className={styles.settingControl}>
@@ -172,6 +166,7 @@ export function AccessConfig() {
                 className={styles.textInput}
                 type="password"
                 autoComplete="new-password"
+                aria-label={t("access.newPassword")}
                 value={password}
                 disabled={busy || readOnly}
                 onChange={(event) => setPassword(event.target.value)}
@@ -180,14 +175,15 @@ export function AccessConfig() {
           </div>
           <div className={styles.settingRow}>
             <div>
-              <div className={styles.settingLabel}>Confirm password</div>
-              <div className={styles.settingDescription}>Both entries have to match before it can be saved.</div>
+              <div className={styles.settingLabel}>{t("access.confirmPassword")}</div>
+              <div className={styles.settingDescription}>{t("access.confirmHint")}</div>
             </div>
             <div className={styles.settingControl}>
               <input
                 className={styles.textInput}
                 type="password"
                 autoComplete="new-password"
+                aria-label={t("access.confirmPassword")}
                 value={confirmation}
                 disabled={busy || readOnly}
                 onChange={(event) => setConfirmation(event.target.value)}
@@ -199,44 +195,44 @@ export function AccessConfig() {
             <div>
               <div className={styles.saveState}>
                 {status.stored && status.updatedAt
-                  ? `Last changed ${new Date(status.updatedAt).toLocaleString()}`
-                  : "No password stored yet"}
+                  ? t("access.lastChanged", { time: new Date(status.updatedAt).toLocaleString(locale) })
+                  : t("access.noneStored")}
               </div>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               {status.stored && !readOnly && (
                 <button type="button" className={styles.dangerButton} disabled={busy} onClick={() => void clearPassword()}>
-                  Remove password
+                  {t("access.remove")}
                 </button>
               )}
               <button type="button" className={styles.primaryButton} disabled={!canSave} onClick={() => void savePassword()}>
-                {busy ? "Saving…" : "Save password"}
+                {busy ? t("access.saving") : t("access.save")}
               </button>
             </div>
           </div>
         </section>
 
         <section className={styles.group}>
-          <h3 className={styles.groupTitle}>If you forget it</h3>
+          <h3 className={styles.groupTitle}>{t("access.groupForgot")}</h3>
           <div className={styles.settingRow}>
             <div>
-              <div className={styles.settingLabel}>Recovery</div>
+              <div className={styles.settingLabel}>{t("access.recovery")}</div>
               <div className={styles.settingDescription}>
-                Run <code>cuelo --reset-password</code> on this machine to set a new one, or open <code>/recover</code> in
-                the browser: CUELO prints a one-time code on its own console, and entering that code sets a new password.
-                Both paths require access to the machine running the server — nothing can hand the password back.
+                {renderMessageSlots(t("access.recoveryHint"), {
+                  command: <code>cuelo --reset-password</code>,
+                  path: <code>/recover</code>,
+                })}
               </div>
             </div>
             <div className={styles.settingControl}>
-              <a className={styles.linkButton} href="/recover" target="_blank" rel="noreferrer">Open /recover</a>
+              <a className={styles.linkButton} href="/recover" target="_blank" rel="noreferrer">{t("access.openRecover")}</a>
             </div>
           </div>
           <div className={styles.settingRow}>
             <div>
-              <div className={styles.settingLabel}>Basic Auth is not encryption</div>
+              <div className={styles.settingLabel}>{t("access.notEncryption")}</div>
               <div className={styles.settingDescription}>
-                The password crosses the network in a reversible encoding. Over plain HTTP on an untrusted network it can be
-                read in transit, so put CUELO behind HTTPS or a trusted VPN before exposing it beyond loopback.
+                {t("access.notEncryptionHint")}
               </div>
             </div>
             <div className={styles.settingControl} />

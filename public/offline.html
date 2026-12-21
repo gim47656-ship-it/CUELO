@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="ko">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -11,7 +11,7 @@
          bg.neutral-weak (gray-200 / gray-300) and stroke.neutral-muted. -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#16171b" />
-    <title>CUELO is offline</title>
+    <title>CUELO에 연결할 수 없음</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -109,10 +109,10 @@
   <body>
     <main>
       <img src="/icons/icon-192.png" alt="" />
-      <h1>CUELO is offline</h1>
-      <p>Reconnect to the local CUELO server, then try again.</p>
-      <p id="offline-status" role="status" aria-live="polite">This page reopens the same address automatically when the server answers.</p>
-      <button type="button" onclick="location.reload()">Try again</button>
+      <h1 data-i18n="heading">CUELO에 연결할 수 없음</h1>
+      <p data-i18n="body">로컬 CUELO 서버에 다시 연결한 뒤 다시 시도하세요.</p>
+      <p id="offline-status" role="status" aria-live="polite" data-i18n="waiting">서버가 응답하면 이 페이지가 같은 주소를 자동으로 다시 엽니다.</p>
+      <button type="button" onclick="location.reload()" data-i18n="retry">다시 시도</button>
     </main>
     <script>
       // Served by the service worker in place of a failed navigation, so the
@@ -120,6 +120,47 @@
       // Reload only when the server itself answers with its maintenance payload
       // and no update is draining; a failed fetch or any other body keeps waiting.
       (function () {
+        // Same choice as the app (lib/i18n/registry.ts resolveLocalePreference): the saved
+        // "pi-locale" first, then the first Korean or English browser language, else Korean.
+        var messages = {
+          ko: {
+            title: "CUELO에 연결할 수 없음",
+            heading: "CUELO에 연결할 수 없음",
+            body: "로컬 CUELO 서버에 다시 연결한 뒤 다시 시도하세요.",
+            waiting: "서버가 응답하면 이 페이지가 같은 주소를 자동으로 다시 엽니다.",
+            retry: "다시 시도",
+            back: "서버가 돌아왔습니다. 다시 여는 중...",
+            updating: "CUELO를 업데이트하고 있습니다. 업데이트가 끝나면 이 페이지를 다시 엽니다."
+          },
+          en: {
+            title: "CUELO is offline",
+            heading: "CUELO is offline",
+            body: "Reconnect to the local CUELO server, then try again.",
+            waiting: "This page reopens the same address automatically when the server answers.",
+            retry: "Try again",
+            back: "The server is back. Reopening...",
+            updating: "CUELO is updating. This page reopens when the update finishes."
+          }
+        };
+        function resolveLocale() {
+          var stored = null;
+          try { stored = window.localStorage.getItem("pi-locale"); } catch (error) { stored = null; }
+          if (stored === "ko" || stored === "en") return stored;
+          var languages = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
+          for (var i = 0; i < languages.length; i++) {
+            var language = String(languages[i]).toLowerCase();
+            if (language === "en" || language.indexOf("en-") === 0) return "en";
+            if (language === "ko" || language.indexOf("ko-") === 0) return "ko";
+          }
+          return "ko";
+        }
+        var text = messages[resolveLocale()];
+        if (text === messages.en) {
+          document.documentElement.lang = "en";
+          document.title = text.title;
+          var nodes = document.querySelectorAll("[data-i18n]");
+          for (var n = 0; n < nodes.length; n++) nodes[n].textContent = text[nodes[n].getAttribute("data-i18n")];
+        }
         var status = document.getElementById("offline-status");
         function check() {
           var controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -128,11 +169,11 @@
             .then(function (response) { return response.ok ? response.json() : null; })
             .then(function (body) {
               if (body && body.schemaVersion === 2 && body.mutationBlocked === false) {
-                status.textContent = "The server is back. Reopening...";
+                status.textContent = text.back;
                 location.reload();
                 return;
               }
-              if (body && body.mutationBlocked === true) status.textContent = "CUELO is updating. This page reopens when the update finishes.";
+              if (body && body.mutationBlocked === true) status.textContent = text.updating;
               setTimeout(check, 3000);
             })
             .catch(function () { setTimeout(check, 3000); })

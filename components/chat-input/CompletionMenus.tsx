@@ -51,7 +51,7 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
               }}
             >
               <div
-                title="Input history"
+                title={t("chat.inputHistory")}
                 style={{
                   height: 30,
                   padding: "0 10px",

@@ -119,24 +119,34 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
 
   return (
     <div>
-      {/* This node row */}
-      <div
+      {/* This node row: a native button, so Tab reaches it and Enter/Space select it. */}
+      <button
+        type="button"
+        aria-current={isActive ? "true" : undefined}
         style={{
           display: "flex",
           alignItems: "center",
+          width: "100%",
           height: 24,
+          margin: 0,
+          padding: 0,
+          border: 0,
+          background: "none",
+          color: "inherit",
+          font: "inherit",
+          textAlign: "left",
           cursor: "pointer",
         }}
         onClick={() => onSelect(rep.entry.id)}
       >
         {/* Indentation: depth is spacing, not drawn guide lines. */}
         {parentLines.map((_, i) => (
-          <div key={i} style={{ width: 16, flexShrink: 0 }} />
+          <span key={i} style={{ width: 16, flexShrink: 0 }} />
         ))}
-        <div style={{ width: 16, flexShrink: 0 }} />
+        <span style={{ width: 16, flexShrink: 0 }} />
 
         {/* Node dot */}
-        <div style={{
+        <span style={{
           width: 7,
           height: 7,
           borderRadius: "50%",
@@ -183,7 +193,7 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
         }}>
           {label}
         </span>
-      </div>
+      </button>
 
       {/* Children */}
       {rep.children.map((child, idx) => (

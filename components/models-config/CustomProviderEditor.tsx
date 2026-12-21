@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { renderMessageSlots } from "@/lib/i18n/slots";
 import type { DiscoveredModel } from "@/lib/model-discovery";
 import shared from "../SettingsConfig.module.css";
 import { Field, HeaderListEditor, SecretTextInput, SectionTitle, Select, TextInput, inputStyle } from "./fields";
@@ -128,9 +129,9 @@ export function ProviderDetail({ name, provider, onChange, onRename, onDelete, o
 
       <Field label="API Key">
         <SecretTextInput value={provider.apiKey ?? ""} onChange={(v) => set("apiKey", v || undefined)}
-          placeholder="ENV_VAR_NAME, !shell-command, or literal key" mono />
+          placeholder={t("models.apiKeyPlaceholder")} mono />
         <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          Prefix with <code style={{ fontFamily: "var(--font-mono)" }}>!</code> to run a shell command, or use an env var name
+          {renderMessageSlots(t("models.apiKeyHint"), { bang: <code style={{ fontFamily: "var(--font-mono)" }}>!</code> })}
         </span>
       </Field>
 
@@ -138,13 +139,13 @@ export function ProviderDetail({ name, provider, onChange, onRename, onDelete, o
         <Select value={provider.api ?? "openai-completions"} onChange={(v) => set("api", v)} options={API_OPTIONS} required />
       </Field>
 
-      <Field label="Headers">
+      <Field label={t("models.headers")}>
         <HeaderListEditor
           headers={provider.headers}
           onChange={(headers) => set("headers", headers)}
         />
         <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          Added to every request from this provider (e.g. User-Agent). Useful for gateways with bot detection.
+          {t("models.providerHeadersHint")}
         </span>
       </Field>
 

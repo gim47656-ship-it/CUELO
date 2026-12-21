@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compressChain, selectTopLevelBranches } from "./BranchNavigator";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { BranchNavigator, compressChain, selectTopLevelBranches } from "./BranchNavigator";
+import { I18nProvider } from "../hooks/useI18n";
 import type { ModelChangeEntry, SessionInfoEntry, SessionMessageEntry, SessionTreeNode } from "../lib/types";
 
 const must = <T,>(value: T | null | undefined, what = "value"): T => {
@@ -105,4 +108,20 @@ test("multi-root metadata chains use their user previews and assistant represent
   const topLevel = selectTopLevelBranches([r1, r2]);
   assert.deepEqual(topLevel.map((n) => must(compressChain(n).branchPreview).text), ["第一问", "第二问"]);
   assert.deepEqual(topLevel.map((n) => compressChain(n).node.entry.id), ["a1", "a2"]);
+});
+
+test("branch rows are native buttons so Tab, Enter and Space reach them", () => {
+  // Two branches from the first answer: the active path runs through b1.
+  const tree = [node(msg("u0", "user", "start"), [node(msg("a0", "assistant", "answer"), [
+    node(msg("b1", "user", "first branch")),
+    node(msg("b2", "user", "second branch")),
+  ])])];
+  const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(BranchNavigator, { tree, activeLeafId: "b1", onLeafChange() {}, hasSession: true })));
+  const rows = html.match(/<button type="button"[^>]*>/g) ?? [];
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /aria-current="true"/);
+  assert.doesNotMatch(rows[1], /aria-current/);
+  assert.match(html, /first branch<\/span><\/button>/);
+  assert.doesNotMatch(html, /<div[^>]*cursor:pointer/);
 });

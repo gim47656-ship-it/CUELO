@@ -710,11 +710,13 @@ function harnessUpdate(options) {
 /**
  * What a new profile's `config.yml` starts with, so the public harness runs the way it is used:
  * local learning and project-scoped memory, the harness's Maker routing (isolated task runs,
- * its roles instead of the bundled agents) and request budget, long `eval` cells that yield
- * to steering (`eval.autoBackground`, off in omp), and nothing that spends provider requests
- * on its own (`autoContinue`, `autoRetain` stay off). Model fallback, once a chain is configured,
- * switches only on usage-limit errors and never reverts on its own (omp defaults are `any` and
- * `cooldown-expiry`). Values equal to the omp defaults are left out.
+ * its roles instead of the bundled agents) and request budget, and nothing that spends provider
+ * requests on its own (`autoContinue`, `autoRetain` stay off). Model fallback, once a chain is
+ * configured, switches only on usage-limit errors and never reverts on its own (omp defaults are
+ * `any` and `cooldown-expiry`). Values equal to the omp defaults are left out, and every key must
+ * be a setting the pinned core registers (install.test.mjs). The local effort judge is separate:
+ * its weights are an optional download (Tools/OMP_Global_Config/effort-judge/install.ts), and a new
+ * profile neither downloads them nor turns on `autoEffort.localJudge`.
  */
 export const PROFILE_DEFAULTS = {
   defaultThinkingLevel: "auto",
@@ -731,7 +733,6 @@ export const PROFILE_DEFAULTS = {
     structured: true,
     disabledAgents: ["scout", "sonic", "task", "reviewer", "security-reviewer"],
   },
-  eval: { autoBackground: { enabled: true } },
   retry: { fallbackOn: "usage-limit", fallbackRevertPolicy: "never" },
 };
 
@@ -843,7 +844,7 @@ function prepareRuntime() {
   };
   const bun = bunPath();
   run(bun, ["install", "--frozen-lockfile", "--backend=copyfile"], { cwd: ROOT, env: buildEnv });
-  // The unpatched SDK cannot be imported by the build; apply its core patches first.
+  // Before the build, check that the SDK is the GitHub Release fork build package.json declares and apply the runtime notices.
   run(node, [path.join(ROOT, "bin", "prepare-runtime.js"), "--source"], { cwd: ROOT, env: buildEnv });
   run(bun, ["run", "build"], { cwd: ROOT, env: buildEnv });
   const env = {
