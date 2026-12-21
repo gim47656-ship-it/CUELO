@@ -1,12 +1,12 @@
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 export type EgoProfile = "user" | "verify";
-/** windows: Windows ego lite의 `ego-browser nodejs`. linux: Electron ego 앱의 Agent Space에 붙는 SDK(앱이 꺼져 있으면 띄운다, 앱 런처가 없는 PC만 ego Chromium 격리 창). */
-export type EgoHost = "windows" | "linux";
+/** official: 공식 ego lite(Windows 앱, Linux .deb)의 `ego-browser nodejs`. linux: 공식판이 없는 Linux PC에서 자체 Electron ego 앱의 Agent Space에 붙는 SDK(앱이 꺼져 있으면 띄운다, 앱 런처가 없는 PC만 ego Chromium 격리 창). */
+export type EgoHost = "official" | "linux";
 
 export interface EgoBrowserParams {
   /** 일반 스크립트. `intent`와 둘 중 하나만 준다. */
@@ -135,7 +135,7 @@ const LINUX_FINISH_MANAGED = `const __egoFinishManaged = async (managed, keep, i
  * 모델 스크립트 앞에 붙이는 머리말. `task`와 `page`(p1)를 묶는다. profileId는 공간을 처음 만들 때만 적용된다.
  * verify는 ego `profiles()`에서 이름이 VERIFY_PROFILE_NAME인 프로필의 id를 쓴다. 없으면 공간을 만들지 않고 던진다.
  */
-export function buildPrelude(name: string, profile: EgoProfile, host: EgoHost = "windows"): string {
+export function buildPrelude(name: string, profile: EgoProfile, host: EgoHost = "official"): string {
   const quoted = JSON.stringify(name);
   if (host === "linux") {
     // Keep the Linux current-tab facade for existing scripts; only the SDK can bind a named managed page.
@@ -274,23 +274,27 @@ const BODY_FAILURE_PREFIX = "cuelo-ego-body-failure: ";
  * 이름(문자열)만 준 `taskSpace`는 이 세션 공간을 돌려준다. 그대로 SDK에 넘기면 세션 정리가 모르는 공간이 남는다.
  * 숫자 id(사용자가 넘긴 공간 재개 등)나 값이 있는 옵션(profileId 등)이 붙은 호출은 명시한 요청이라 SDK에 그대로 넘긴다.
  * 본문은 `taskSpace`를 매개변수로 받는 안쪽 함수의 블록에서 돈다. 본문의 `const`·`let`·`var` 선언(`task`, `page`, `taskSpace` 포함)이
- * 머리말과 겹치지 않고, 대체 함수는 머리말 범위에 묶여 본문 선언에 흔들리지 않는다. 본문의 `return` 값은 그대로 돌려준다.
+ * 머리말과 겹치지 않고, 대체 함수는 머리말 범위에 묶여 본문 선언에 흔들리지 않는다. 본문의 `return` 값은 Linux 앱 SDK에는 그대로 돌려주고,
+ * 공식 ego lite에는 출력한다. 공식 Linux CLI(0.6.6.20)는 바깥 수준 `return`이 있으면 스크립트를 모듈로 못 읽어 `await`부터 SyntaxError를 낸다.
  * finish가 true면 스크립트가 던져도 공간을 정리한다.
  */
-export function buildScript(name: string, profile: EgoProfile, body: string, finish: boolean, host: EgoHost = "windows", reportFailure = false): string {
+export function buildScript(name: string, profile: EgoProfile, body: string, finish: boolean, host: EgoHost = "official", reportFailure = false): string {
   const prelude = `${buildPrelude(name, profile, host)}const __egoTask = task;
 const __egoTaskSpace = typeof taskSpace === "function" ? taskSpace : undefined;
 const __egoNamedTaskSpace = (nameOrId, ...rest) => typeof nameOrId === "string" && rest.every((value) => value === undefined || (typeof value === "object" && value !== null && Object.values(value).every((option) => option === undefined)))
   ? Promise.resolve(__egoTask)
   : __egoTaskSpace(nameOrId, ...rest);
 `;
-  const bodyCall = `const __egoUserScript = async (taskSpace) => {\n{\n${body}\n}\n};\nreturn await __egoUserScript(__egoNamedTaskSpace);`;
+  const result = host === "official"
+    ? "const __egoReturned = await __egoUserScript(__egoNamedTaskSpace);\nif (__egoReturned !== undefined) console.log(__egoReturned);"
+    : "return await __egoUserScript(__egoNamedTaskSpace);";
+  const bodyCall = `const __egoUserScript = async (taskSpace) => {\n{\n${body}\n}\n};\n${result}`;
   const run = reportFailure
     ? `try {\n${bodyCall}\n} catch (error) { __egoFailure = { error }; throw error; }\n`
     : bodyCall;
   const finishCall = `await task.finish({ keep: [] });${reportFailure ? " __egoClosed = true;" : ""}`;
   const scoped = !finish ? run
-    : host === "windows" ? `try {\n${run}\n} finally {\n  ${finishCall}\n}\n`
+    : host === "official" ? `try {\n${run}\n} finally {\n  ${finishCall}\n}\n`
     : `let __egoBodyFailed = false;
 try {
   ${run}
@@ -330,7 +334,7 @@ try {
  * `task.handOff()` 뒤에는 ownership이 "agentDelegatedToUser"로 바뀌고(0.6.0.16 실측), 사용자 소유 공간도 "agent"가 아니다.
  * 에이전트가 만들고 아직 에이전트가 쥔 공간만 닫고, 나머지는 사용자 몫이라 그대로 둔다.
  */
-export function buildCleanup(name: string, host: EgoHost = "windows"): string {
+export function buildCleanup(name: string, host: EgoHost = "official"): string {
   const quoted = JSON.stringify(name);
   const list = host === "linux" ? "taskSpaces.list()" : "listTaskSpaces()";
   const finish = host === "linux"
@@ -379,7 +383,7 @@ function clampTimeout(value: number | undefined): number {
  * 10-27~11-02 ego_browser 실패 중 스크립트 API 오용이 반복됐다(Node 본문에서 `location` 사용, 없는 `page.fill`·`page.on` 호출).
  * SDK 가이드에 답이 있지만 실패한 자리에서는 보이지 않으므로, 오류 원문이 그 모양일 때만 바른 호출을 붙인다.
  */
-export function misuseHint(raw: string, host: EgoHost = "windows"): string {
+export function misuseHint(raw: string, host: EgoHost = "official"): string {
   const hints: string[] = [];
   const global = /ReferenceError: (document|window|location|navigator|localStorage|sessionStorage) is not defined/.exec(raw)?.[1];
   if (global) hints.push(`스크립트 본문은 Node에서 돈다. 페이지의 \`${global}\`는 \`page.evaluate(...)\` 안에서만 쓴다(주소는 \`await page.evaluate('location.href')\`).`);
@@ -702,7 +706,7 @@ export function classifyIntent(fact: IntentFact | undefined, result: ExecResult,
 
 async function runIntent(params: EgoBrowserParams, deps: EgoDeps, profile: EgoProfile, signal?: AbortSignal): Promise<EgoRun> {
   const intent = parseIntent(params.intent);
-  const host: EgoHost = deps.host ?? "windows";
+  const host: EgoHost = deps.host ?? "official";
   const name = spaceName(deps.sessionId, profile);
   const mode = intent.targetId === undefined ? "managed" : "shared";
   const done = (automation: IntentVerdict, extra: Partial<EgoRun> = {}): EgoRun => {
@@ -710,7 +714,7 @@ async function runIntent(params: EgoBrowserParams, deps: EgoDeps, profile: EgoPr
     return { text: `[automation ${full.status}] ${full.reason}`, spaceName: name, profile, finished: false, automation: full, ...extra };
   };
   if (host === "linux" && profile === "verify") return done({ status: "stopped", reason: `${LINUX_VERIFY_UNSUPPORTED} ${STOP_NEXT}` });
-  if (host === "windows" && mode === "shared") return done({ status: "stopped", reason: `Shared user tabs need the Linux ego app (1.3.24+). ${STOP_NEXT}` });
+  if (host === "official" && mode === "shared") return done({ status: "stopped", reason: `Shared user tabs need the self-built Linux ego app (1.3.24+); official ego lite has no shared-tab API. ${STOP_NEXT}` });
   const finish = params.finish === true;
   const timeoutMs = clampTimeout(params.timeoutMs);
   let result: ExecResult;
@@ -734,7 +738,7 @@ export async function runEgoBrowser(params: EgoBrowserParams, deps: EgoDeps, sig
   if (profile !== "user" && profile !== "verify") throw new Error(`ego_browser: profile은 "user" 또는 "verify"다: ${String(profile)}`);
   if (params.intent !== undefined) return runIntent(params, deps, profile, signal);
   if (!params.script || !params.script.trim()) throw new Error("ego_browser: script가 비어 있다.");
-  const host: EgoHost = deps.host ?? "windows";
+  const host: EgoHost = deps.host ?? "official";
   const name = spaceName(deps.sessionId, profile);
   if (host === "linux" && profile === "verify") {
     const outcome = { refused: { by: "ego-profile" } } as const;
@@ -836,7 +840,7 @@ function spawnScript(
   return promise;
 }
 
-/** 기본 실행기(WSL): PATH의 `ego-browser nodejs`(wsl/bin 래퍼 → Windows ego lite). */
+/** 공식 ego lite 실행기: PATH의 `ego-browser nodejs`(Linux는 CUELO 래퍼 → `/usr/bin/ego-browser`). */
 export const defaultExec: Exec = (args, input, options) => spawnScript("ego-browser", args, input, options);
 
 /** WSL이 아닌 Linux인지. WSL 커널의 /proc/version에는 microsoft가 들어 있다. */
@@ -847,6 +851,28 @@ export function isNativeLinux(): boolean {
   } catch {
     return true;
   }
+}
+
+/** 공식 ego lite .deb의 CLI. `EGO_LITE_OFFICIAL_CLI`로 바꿀 수 있다. */
+export function officialCliPath(): string {
+  return process.env.EGO_LITE_OFFICIAL_CLI || "/opt/citrolabs/ego-lite/ego-browser";
+}
+
+/** 공식 ego lite CLI가 실행 가능한 일반 파일인지. CUELO 래퍼(`linux/bin/ego-browser`)도 같은 조건(`-f`, `-x`)이면 PATH보다 먼저 그 CLI를 실행한다. */
+function officialCliInstalled(): boolean {
+  const cli = officialCliPath();
+  try {
+    accessSync(cli, constants.X_OK);
+    return statSync(cli).isFile();
+  } catch {
+    // 없거나 실행 권한이 없으면 설치되지 않은 것이다. 래퍼도 그때 PATH 후보로 넘어가므로 두 판정이 같은 CLI를 가리킨다.
+    return false;
+  }
+}
+
+/** 자체 Electron 앱 경로를 쓰는 PC인지: 네이티브 Linux이고 공식 ego lite가 설치되지 않았다. 공식판이 있으면 그쪽을 쓴다(사용자 결정 2026-12-21). */
+export function usesLinuxApp(): boolean {
+  return isNativeLinux() && !officialCliInstalled();
 }
 
 /**
@@ -1044,11 +1070,11 @@ function toolDescription(host: EgoHost): string {
       + "Use task.newPage()/pages()/tabs() for managed Pages; list with await task.pages() before looking up a saved label. page and task.page('p1') use the selected tab. Space persists, variables do not. "
       + "profile:user only; logged-out checks unverified. Never clear cookies/cache/storage. Login/permission/CAPTCHA: record task.spaceId, await task.handOff(), end script, tell user; takeOver() only after continue. Do not finish when handing off. Run one call at a time; last call finish:true.";
   }
-  return "Isolated ego lite TaskSpaces. Read API with `ego-browser skill` before first use. script: Windows Node ESM/top-level await; task/page(p1) bound; use page.evaluate for page JS and UNC/file URLs for WSL files. Space persists per session/profile, variables do not. Use profile:verify for CUELO UI checks; missing verify profile is a failure, never fall back to user. Never clear cookies/cache/storage. Login/permission/CAPTCHA: task.handOff() and tell user; resume only after continue. Last call finish:true. Relay browser.open only for an already-open user-named tab.";
+  return "Isolated ego lite TaskSpaces. Read API with `ego-browser skill` before first use. script: Node ESM/top-level await; task/page(p1) bound; use page.evaluate for page JS. Space persists per session/profile, variables do not. Use profile:verify for CUELO UI checks; missing verify profile is a failure, never fall back to user. No shared user tabs. Never clear cookies/cache/storage. Login/permission/CAPTCHA: task.handOff() and tell user; resume only after continue. Last call finish:true. Relay browser.open only for an already-open user-named tab.";
 }
 
 /** 세션마다 한 번 불리는 팩토리. 상태는 클로저에 두고, ego 실행기와 host는 주입할 수 있다. */
-export function createFactory(exec: Exec, host: EgoHost = "windows"): CustomToolFactory {
+export function createFactory(exec: Exec, host: EgoHost = "official"): CustomToolFactory {
   return (pi) => {
     // 이 세션이 시작했을 수 있는 공간의 프로필. 호출이 중간에 실패해도 공간은 이미 생겼을 수 있어 실행 전에 넣는다.
     const open = new Set<EgoProfile>();
@@ -1107,4 +1133,4 @@ export function createFactory(exec: Exec, host: EgoHost = "windows"): CustomTool
   };
 }
 
-export default isNativeLinux() ? createFactory(linuxExec, "linux") : createFactory(defaultExec);
+export default usesLinuxApp() ? createFactory(linuxExec, "linux") : createFactory(defaultExec);

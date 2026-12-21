@@ -23,7 +23,7 @@ import { onSessionLifecycle } from "../lib/session-identity";
 import { readSpawnBrief, readSpawnSteps } from "../lib/spawn-brief.mjs";
 import { didNotSucceed, toolNonSuccess } from "../lib/tool-outcome";
 import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/wsl-git";
-import { defaultExec as egoBrowserExec, isNativeLinux, linuxHostPath } from "../../tools/ego-browser/index";
+import { defaultExec as egoBrowserExec, linuxHostPath, usesLinuxApp } from "../../tools/ego-browser/index";
 
 import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, type WranglerPathUse } from "./matcher";
 import { pythonEnvHint } from "./python-env-hint";
@@ -111,10 +111,10 @@ function egoCdpListening(): Promise<boolean> {
 }
 
 /**
- * ego가 있는 PC인지. `browser.open`이 든 eval 셀에서만 묻는다. Windows·WSL은 `ego-browser --version`을 프로세스당
- * 한 번, 네이티브 Linux는 `ego_browser` 도구가 붙는 Linux 호스트와 떠 있는 ego를 매번 본다.
+ * ego가 있는 PC인지. `browser.open`이 든 eval 셀에서만 묻는다. 공식 ego lite는 `ego-browser --version`을 프로세스당
+ * 한 번, 공식판이 없는 네이티브 Linux는 `ego_browser` 도구가 붙는 Linux 호스트와 떠 있는 ego를 매번 본다.
  */
-const egoLiteAvailable = isNativeLinux()
+const egoLiteAvailable = usesLinuxApp()
   ? createLinuxEgoProbe({
       hostInstalled: () => existsSync(linuxHostPath()),
       appPortFileExists: () => existsSync(USER_EGO_PORT_PATH),

@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCleanup, buildPrelude, buildScript, createFactory, createLinuxExec, linuxGuidePath, linuxHostPath, defaultExec, LINUX_VERIFY_UNSUPPORTED, linuxExec, runEgoBrowser, spaceName, VERIFY_PROFILE_MISSING, VERIFY_PROFILE_NAME, type Exec, type ExecResult } from "./index";
+import { buildCleanup, buildPrelude, buildScript, createFactory, createLinuxExec, isNativeLinux, linuxGuidePath, linuxHostPath, defaultExec, LINUX_VERIFY_UNSUPPORTED, linuxExec, runEgoBrowser, spaceName, usesLinuxApp, VERIFY_PROFILE_MISSING, VERIFY_PROFILE_NAME, type Exec, type ExecResult } from "./index";
 
 // 검증 범위: 스크립트 조립(공간 이름·프로필 id·finish), 종료 코드별 결과 문구, stdin 전달과 ENOENT·시간 초과(가짜 ego-browser 실행 파일).
 // 가짜 경계: fakeExec는 ego-browser를 대신한다. 실제 TaskSpace·프로필 격리·페이지 동작은 여기서 증명하지 않는다(실제 스모크는 작업 기록 참고).
@@ -50,7 +50,7 @@ describe("runEgoBrowser script assembly", () => {
     expect(await execute(false, "const task2 = task; void task2;")).toEqual({ finished: [], outcome: "ok" });
   });
 
-  test("a named taskSpace call in the script returns the session's task; a numeric id or options still reach ego", async () => {
+  test("a named taskSpace call in the script returns the session's task; a numeric id or options still reach ego; the body result is printed", async () => {
     const opened: unknown[] = [];
     const session = { page: () => "p1 page", finish: async () => {}, profileId: "user" };
     const other = { page: () => "other page", profileId: "user" };
@@ -59,7 +59,12 @@ describe("runEgoBrowser script assembly", () => {
       if (options?.profileId) return { page: () => "profile page", profileId: options.profileId };
       return typeof id === "number" ? other : session;
     };
-    const run = (body: string, finish = false) => new Function("taskSpace", `return (async () => { ${buildScript("n", "user", body, finish)} })()`)(fake);
+    const run = async (body: string, finish = false) => {
+      const logged: unknown[] = [];
+      const console = { log: (value: unknown) => { logged.push(value); }, error() {} };
+      await new Function("taskSpace", "console", `return (async () => { ${buildScript("n", "user", body, finish)} })()`)(fake, console);
+      return logged.at(-1);
+    };
     expect(await run("const task = await taskSpace('my check'); const page = task.page('p1'); const resumed = await taskSpace(7); return [page, resumed.page()];")).toEqual(["p1 page", "other page"]);
     expect(opened).toEqual(["n", 7]);
     expect(await run("return (await taskSpace('check', { profileId: 'verify' })).profileId;")).toBe("verify");
@@ -374,6 +379,26 @@ describe("session tool lifecycle", () => {
   });
 });
 
+describe("host selection", () => {
+  test("only an executable official ego lite CLI wins over the self-built Linux app, as in the PATH wrapper", () => {
+    const saved = process.env.EGO_LITE_OFFICIAL_CLI;
+    const dir = mkdtempSync(join(tmpdir(), "ego-official-"));
+    try {
+      const cli = join(dir, "ego-browser");
+      process.env.EGO_LITE_OFFICIAL_CLI = cli;
+      expect(usesLinuxApp()).toBe(isNativeLinux());
+      writeFileSync(cli, "");
+      expect(usesLinuxApp()).toBe(isNativeLinux());
+      chmodSync(cli, 0o755);
+      expect(usesLinuxApp()).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.EGO_LITE_OFFICIAL_CLI;
+      else process.env.EGO_LITE_OFFICIAL_CLI = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("native Linux host", () => {
   function linuxSdk(spaces: { id: number; name: string; createdBy: string; ownership: string }[] = []) {
     const log: string[] = [];
@@ -576,7 +601,7 @@ describe("native Linux host", () => {
     } as unknown as Parameters<CustomToolFactory>[0];
     const exec = fakeExec(ok("")).exec;
     const linux = createFactory(exec, "linux")(pi) as { description: string };
-    const windows = createFactory(exec, "windows")(pi) as { description: string };
+    const windows = createFactory(exec, "official")(pi) as { description: string };
     expect(profiles).toEqual([["user"], ["user", "verify"]]);
     expect(linux.description).toContain("await import");
     expect(windows.description).toContain("profile:verify");
@@ -1447,7 +1472,7 @@ describe("ego_browser intent", () => {
     const intent = { actions: [{ kind: "click" as const, selector: "#a" }], postcondition: { kind: "selector" as const, selector: "#b" } };
     const { exec, calls } = fakeExec(ok(""));
     expect((await runEgoBrowser({ intent, profile: "verify" }, deps(exec))).automation?.status).toBe("stopped");
-    expect((await runEgoBrowser({ intent: { ...intent, targetId: "B" } }, { exec, sessionId: "s", host: "windows" })).automation?.status).toBe("stopped");
+    expect((await runEgoBrowser({ intent: { ...intent, targetId: "B" } }, { exec, sessionId: "s", host: "official" })).automation?.status).toBe("stopped");
     expect(calls).toHaveLength(0);
     const enoent = Object.assign(new Error("spawn"), { code: "ENOENT" });
     for (const down of [fakeExec(enoent).exec, fakeExec({ code: 127, stdout: "", stderr: "", killed: false }).exec]) {
@@ -1456,7 +1481,7 @@ describe("ego_browser intent", () => {
       expect(run.text).not.toContain("browser.open");
     }
     const noVerify = fakeExec({ code: 1, stdout: "", stderr: `Error: ${VERIFY_PROFILE_MISSING}(이름)`, killed: false });
-    expect((await runEgoBrowser({ intent, profile: "verify" }, { exec: noVerify.exec, sessionId: "s", host: "windows" })).automation?.status).toBe("stopped");
+    expect((await runEgoBrowser({ intent, profile: "verify" }, { exec: noVerify.exec, sessionId: "s", host: "official" })).automation?.status).toBe("stopped");
   });
 
   test("an SDK hard stop is stopped, a timeout or missing result is uncertain, and bad intents never launch ego", async () => {
