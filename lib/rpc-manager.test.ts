@@ -115,6 +115,28 @@ async function withDrain(run: (fixture: {
   }
 }
 
+/** Points session starts at an isolated agent directory with no network credentials. */
+async function openRuntime(root: string): Promise<() => void> {
+  const agentDir = join(root, "agent");
+  mkdirSync(agentDir);
+  const previousDir = process.env.PI_CODING_AGENT_DIR;
+  const previousRuntime = globalThis.__ompRuntimePromise;
+  const authStorage = await AuthStorage.create(join(agentDir, "agent.db"));
+  authStorage.keys.setRuntime("anthropic", "fixture-key-no-network");
+  const settings = Settings.isolated({
+    "memory.backend": "off", "tools.commands": false, "skills.enabled": false, "includeWorkspaceTree": false,
+  });
+  const modelRegistry = new ModelRegistry(authStorage, join(agentDir, "models.yml"));
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  globalThis.__ompRuntimePromise = Promise.resolve({ agentDir, settings, authStorage, modelRegistry });
+  return () => {
+    globalThis.__ompRuntimePromise = previousRuntime;
+    if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousDir;
+    authStorage.close();
+  };
+}
+
 test("G5: after a real drain ack the same wrapper rejects prompts, then reopens on failure", async () => {
   await withDrain(async ({ sessionId, agent, wrapper, accepted, calls, ack, command, fail }) => {
     expect(await ack()).toMatchObject({ settled: [sessionId], unsettled: [] });
@@ -256,18 +278,7 @@ test("G5: cold SSE retries for an acked ID, then watches the saved session witho
     expect(await ack()).toMatchObject({ settled: [sessionId], unsettled: [] });
     globalThis.__ompSessions!.delete(sessionId);
 
-    const agentDir = join(root, "agent");
-    mkdirSync(agentDir);
-    const previousDir = process.env.PI_CODING_AGENT_DIR;
-    const previousRuntime = globalThis.__ompRuntimePromise;
-    const authStorage = await AuthStorage.create(join(agentDir, "agent.db"));
-    authStorage.keys.setRuntime("anthropic", "fixture-key-no-network");
-    const settings = Settings.isolated({
-      "memory.backend": "off", "tools.commands": false, "skills.enabled": false, "includeWorkspaceTree": false,
-    });
-    const modelRegistry = new ModelRegistry(authStorage, join(agentDir, "models.yml"));
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    globalThis.__ompRuntimePromise = Promise.resolve({ agentDir, settings, authStorage, modelRegistry });
+    const closeRuntime = await openRuntime(root);
     const abort = new AbortController();
     const events = () => getEvents(new Request(`http://localhost/api/agent/${sessionId}/events?entries=1`, {
       headers: { host: "localhost" }, signal: abort.signal,
@@ -318,10 +329,57 @@ test("G5: cold SSE retries for an acked ID, then watches the saved session witho
     } finally {
       abort.abort();
       await globalThis.__ompSessions?.get(sessionId)?.shutdown();
-      globalThis.__ompRuntimePromise = previousRuntime;
-      if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = previousDir;
-      authStorage.close();
+      closeRuntime();
     }
   }, { cold: true });
+}, { timeout: 15_000 });
+
+test("stopping a run keeps it stopped when a notice arrives while it stops, and the next prompt sees the notice", async () => {
+  await withDrain(async ({ root, sessionId, manager }) => {
+    if (!manager) throw new Error("Missing cold session fixture");
+    manager.appendMessage(user("previous message"));
+    manager.appendMessage(assistant());
+    await manager.flush();
+    cacheSessionPath(sessionId, manager.getSessionFile()!);
+    globalThis.__ompSessions!.delete(sessionId);
+    const closeRuntime = await openRuntime(root);
+    try {
+      const { session } = await startRpcSession(sessionId, manager.getSessionFile()!, undefined);
+      const agent = session.inner.agent as unknown as Agent;
+      const inner = session.inner as unknown as { sendCustomMessage(message: object, options: object): Promise<unknown> };
+      const requests: string[] = [];
+      const running = Promise.withResolvers<void>();
+      agent.streamFn = (_model, context, options) => {
+        requests.push(JSON.stringify(context.messages));
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          stream.push({ type: "done", reason: "stop", message: assistant() });
+          return stream;
+        }
+        stream.push({ type: "start", partial: assistant() });
+        options?.signal?.addEventListener("abort", () => {
+          // Extensions send a notice like this from the interrupted tool's result.
+          void inner.sendCustomMessage(
+            { customType: "slow-command", content: "late notice", display: false, attribution: "agent" }, { deliverAs: "aside" },
+          );
+          stream.push({ type: "error", reason: "aborted", error: { ...assistant(), stopReason: "aborted" } });
+        });
+        running.resolve();
+        return stream;
+      };
+      await session.send({ type: "prompt", message: "long work" });
+      await running.promise;
+      await session.send({ type: "abort" });
+      await Bun.sleep(300);
+      expect(requests).toHaveLength(1);
+      expect(session.isRunning()).toBe(false);
+      await session.send({ type: "prompt", message: "continue" });
+      for (let i = 0; i < 100 && requests.length < 2; i++) await Bun.sleep(20);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toContain("late notice");
+    } finally {
+      await globalThis.__ompSessions?.get(sessionId)?.shutdown();
+      closeRuntime();
+    }
+  }, { cold: true, startUnlocked: true });
 }, { timeout: 15_000 });

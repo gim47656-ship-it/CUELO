@@ -4,7 +4,7 @@ import { type AgentSession, getAgentDir, SessionManager } from "@oh-my-pi/pi-cod
 import { executeAcpBuiltinSlashCommand, type AcpBuiltinSlashCommandResult } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
 import { parseSlashCommand, parseSubcommand } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/parse";
 import { resolveRpcSkillInvocation } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
-import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { readPlanFile } from "@oh-my-pi/pi-coding-agent/plan-mode/plan-files";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
@@ -1045,7 +1045,9 @@ export class AgentSessionWrapper {
 
       case "abort":
         this.goalMode.onAbort();
-        await this.withFinalRunningNotification(() => this.inner.abort());
+        // Without this reason the core treats the stop as internal, and a notice or background result
+        // that lands while the run stops opens a new turn. They wait for the next prompt instead.
+        await this.withFinalRunningNotification(() => this.inner.abort({ reason: USER_INTERRUPT_LABEL }));
         return null;
 
       case "get_state": {
