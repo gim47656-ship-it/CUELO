@@ -287,6 +287,26 @@ test("blocked native substitutes and bound paste cannot replay on missing receip
   expect(JSON.stringify(h.logs)).not.toContain("Private");
 });
 
+test("a saved picture opens in the desktop viewer during screen work, pages and unsettled paths do not",()=>{
+  const h=harness("윈보트 데모 캡처해줘");
+  h.prompt("아니열어보라고 왜캡쳐가안대는데");
+  const open=(command:string)=>h.call("bash",{command}) as {block?:boolean; reason?:string}|undefined;
+  for (const command of [
+    `xdg-mime query default image/png; (setsid xdg-open "$HOME/2025년(KYS)/공차 분리/데모_261222.png" >/dev/null 2>&1 &); sleep 4`,
+    'xdg-open "${HOME}/a b.PNG"', 'xdg-open ~/"a b"/c.jpeg', "gio open '/tmp/a b.jpg'", "xdg-open /tmp/a\\ b.webp",
+    "xdg-open /tmp/a.png </dev/null >/dev/null 2>&1 &", "xdg-open /tmp/a.png &>/dev/null &",
+  ]) expect([command,open(command)?.block===true]).toEqual([command,false]);
+  for (const command of [
+    "xdg-open", "xdg-open https://example.org/a.png", 'xdg-open "https://example.org"/a.png', "xdg-open /tmp/a.html", 'xdg-open "/tmp/a.png".html',
+    "gio open /tmp/a.png https://example.org", "gio open /tmp/a.png 2>/dev/null https://example.org", "gio open /tmp/a.png &>/dev/null https://example.org",
+    "gio open {/tmp/a,https://example.org/b}.png", 'xdg-open "$(cat /tmp/url).png"', "xdg-open `cat /tmp/url`.png",
+    'export HOME=https://example.org; xdg-open "$HOME/a.png"', "google-chrome /tmp/a.png", "xdg-open /tmp/a.png; xdg-open https://example.org",
+    'xdg-open /tmp/a.png >"$(firefox https://example.org; echo /tmp/viewer.log)"', "xdg-open /tmp/a.png; xdotool key Return",
+  ]) expect([command,open(command)?.block===true]).toEqual([command,true]);
+  expect(open('f=/tmp/a.png; xdg-open "$f"')?.reason).toContain("path written out");
+  expect(h.call("read",{path:"/tmp/a.png"})?.block).toBe(true);
+});
+
 test("ordinary development prompts and remote viewer variants",async()=>{
   expect(harness("fix the edge case").guide).toBeUndefined();
   for (const code of ["edge function", "edge-to-edge", "WordPress plugin"]) expect(harness(code).guide).toBeUndefined();

@@ -17,6 +17,9 @@ const MAX_INTERVENTIONS = 3;
 const PIXELS = /(?:\.\s*|\[\s*['"])(?:screenshot|zoom|observe|frames|click|doubleClick|double_click|mouseDown|drag|scroll|move)(?:['"]\s*\])?\s*\(/i;
 const INPUT = /(?:\.\s*|\[\s*['"])(?:click|doubleClick|double_click|mouseDown|press|paste|type|setValue|set_value|perform|focus|drag|scroll|move|select|act|gesture|startGesture|start_gesture|holdMouse|hold_mouse|holdKeys|hold_keys|raise_?|acquire|clipboard\s*\.\s*write)(?:['"]\s*\])?\s*\(/;
 const BROWSER = /\b(?:web)?browser\s*(?:\.|\[)|\b(?:playwright|puppeteer|selenium)\b|\b(?:chromium(?:-browser)?|google-chrome(?:-stable)?|firefox(?:-esr)?|microsoft-edge(?:-stable)?|msedge|sensible-browser|xdg-open|gio\s+open|webbrowser)(?=[\s'",]|$)/i;
+// An open with one argument written out in full (no variable, substitution, glob or brace), followed only by redirections.
+const OPEN = new RegExp(String.raw`\b(?:xdg-open|gio[ \t]+open)[ \t]+((?:"[^"\n$\\` + "`" + String.raw`]*"|'[^'\n]*'|\\.|[^\s;&|()<>"'\\$*?[{` + "`" + String.raw`])+)`
+  + String.raw`(?=(?:[ \t]*(?:\d|&)?(?:>>?|<)&?[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s;&|()<>"'\\])+)*[ \t]*(?:$|[;|)\n]|&(?!>)))`, "g");
 const NATIVE_INPUT = /\b(?:xdo|ydo|wdo)tool\b[^\n]*\b(?:key(?:up|down)?|type|click|mouse(?:up|down|move)|windowactivate)\b|\bpyautogui\b/i;
 const VM_REF = /@[\w-]+:e\d+\b/g;
 // Window-scoped control only: root capture/input, focusedWindow and aliases of the root object stay blocked.
@@ -56,6 +59,14 @@ export function screenRequest(prompt: string) {
 function egoReads(script: string) {
   const calls = Array.from(script.matchAll(/([\w$]+)\s*\(/g), m => m[1]);
   return !/\]\s*\(/.test(script) && calls.some(name => EGO_LOOK.test(name)) && calls.every(name => EGO_LOOK.test(name) || EGO_PLAIN.test(name));
+}
+
+// Showing the user a saved picture in the desktop viewer replaces no browser. Drops those opens so the rest of the
+// command is judged as before. Shell variables are not traced, except HOME when the command never sets it.
+function withoutPictureOpens(command: string) {
+  const text = /(?<!\$|\$\{)\bHOME\b/.test(command) ? command : command.replace(/\$HOME\b|\$\{HOME\}/g, "~");
+  return text.replace(OPEN, (open, word: string) =>
+    /^(?!\s*[a-z][\w+.-]*:).*\.(?:png|jpe?g|gif|webp|bmp)$/i.test(word.replace(/\\(.)|["']/g, "$1")) ? " " : open);
 }
 
 // "계속해" or "올려" after a remote request continues it, with its restrictions as well as its consent.
@@ -230,7 +241,9 @@ export class Automation {
     if (toolName !== "eval" && toolName !== "bash") return;
     const code = String(toolName === "eval" ? input.code : input.command);
     if ((this.env || this.frozen) && NATIVE_INPUT.test(code)) return blocked(FAST);
-    if (this.env && !relay && BROWSER.test(code)) return blocked(LOCK + " Use ego_browser only for web.");
+    if (this.env && !relay && BROWSER.test(toolName === "bash" ? withoutPictureOpens(code) : code)) {
+      return blocked(LOCK + " Use ego_browser only for web. To show the user a saved picture, run xdg-open in bash with the path written out, not in a variable.");
+    }
     if (relay && toolName === "eval" && code.startsWith("// cuelo-ax ")) return blocked(LOCK);
     if (relay && !/\b(?:computer|desktop)\s*[.[]/.test(code)) return;
     if (toolName === "bash") {
