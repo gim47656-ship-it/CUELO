@@ -142,3 +142,108 @@ describe("New session model selection", () => {
     }
   });
 });
+
+describe("New session quota guard", () => {
+  // Other suites replace React's effects with a process-wide mock. Mount in a clean module registry.
+  if (!process.env.CUELO_QUOTA_GUARD_DOM) {
+    test("auto selection, undo and manual choices in a real React root", async () => {
+      const child = Bun.spawn([process.execPath, "test", "-t", "New session quota guard", import.meta.path], {
+        env: { ...process.env, CUELO_QUOTA_GUARD_DOM: "1" }, stdout: "pipe", stderr: "pipe",
+      });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      expect(code, out + err).toBe(0);
+      expect(err).toContain("3 pass");
+    });
+    return;
+  }
+
+  type Selected = { provider: string; modelId: string; oauthPosition?: number; alias?: string };
+  const weekly = (provider: string, oauthPosition: number, left: number) => ({
+    provider, oauthPosition, limits: [{ id: "7d", scope: { windowId: "7d" }, amount: { usedFraction: 1 - left / 100 }, window: {} }],
+  });
+  const claudeLow = [weekly("anthropic", 0, 0), weekly("anthropic", 1, 0), weekly("openai-codex", 0, 90), weekly("openai-codex", 1, 90)];
+  const codexLow = [weekly("anthropic", 0, 90), weekly("anthropic", 1, 90), weekly("openai-codex", 0, 0), weekly("openai-codex", 1, 0)];
+
+  /** Mount the real hook on a stand-in for the draft's model/account selection. */
+  async function withGuard(
+    options: { start: Selected; reports: typeof claudeLow; auto?: boolean; automaticModel?: boolean },
+    run: (view: { calls: { preset: Selected; automatic: boolean }[]; text: () => string; click: (label: RegExp) => Promise<void> }) => Promise<void>,
+  ) {
+    const { installDom, settle } = await import("./test-dom");
+    const dom = installDom();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("{}", { status: 503 })) as unknown as typeof fetch;
+    try {
+      const { createElement, useCallback, useState } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      const { I18nProvider } = await import("@/hooks/useI18n");
+      const { useNewSessionQuotaGuard } = await import("@/components/chat-input/NewSessionQuotaGuard");
+      if (options.auto) localStorage.setItem("omp-web:quota-guard-auto-opus", "1");
+      const calls: { preset: Selected; automatic: boolean }[] = [];
+      const Harness = () => {
+        const [model, setModel] = useState(options.start);
+        const select = useCallback(async (preset: Selected, automatic = false) => {
+          calls.push({ preset, automatic });
+          setModel(preset);
+          return true;
+        }, []);
+        return useNewSessionQuotaGuard({
+          eligible: true, provider: model.provider, modelId: model.modelId,
+          automaticModel: options.automaticModel ?? true, reports: options.reports, select,
+        }).banner;
+      };
+      const root = createRoot(document.body.appendChild(document.createElement("div")));
+      await settle(() => root.render(createElement(I18nProvider, null, createElement(Harness))));
+      try {
+        await run({
+          calls,
+          text: () => document.body.textContent ?? "",
+          click: (label) => settle(() => {
+            const button = [...document.querySelectorAll("button")].find((node) => label.test(node.textContent ?? ""));
+            if (!button) throw new Error(`No button matching ${label}: ${document.body.textContent}`);
+            button.click();
+          }),
+        });
+      } finally {
+        await settle(() => root.unmount());
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      await dom.restore();
+    }
+  }
+  const opusStart = { provider: "anthropic", modelId: "claude-opus-5-6" };
+  const codexStart = { provider: "openai-codex", modelId: "gpt-6.3-astra" };
+
+  test("a Claude start switches to Codex once and undo restores Opus without an account pin", async () => {
+    await withGuard({ start: opusStart, reports: claudeLow, auto: true }, async ({ calls, text, click }) => {
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ automatic: true, preset: { provider: "openai-codex" } });
+      expect(text()).toContain("Claude limit nearly reached. Selected");
+      await click(/Revert to Opus 5\.6/);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual({ automatic: false, preset: { alias: "Opus 5.6", ...opusStart } });
+      expect(calls[1]!.preset).not.toHaveProperty("oauthPosition");
+      expect(text()).toBe("");
+    });
+  });
+
+  test("a Codex start still switches to Claude and undo returns to YUKI", async () => {
+    await withGuard({ start: codexStart, reports: codexLow, auto: true }, async ({ calls, text, click }) => {
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ automatic: true, preset: { provider: "anthropic" } });
+      expect(text()).toContain("Codex limit nearly reached. Selected");
+      await click(/Revert to YUKI/);
+      expect(calls[1]!.preset).toMatchObject({ provider: "openai-codex", oauthPosition: 0 });
+    });
+  });
+
+  test("the setting off or an explicit model only offers the switch", async () => {
+    for (const options of [{ auto: false }, { auto: true, automaticModel: false }]) {
+      await withGuard({ start: opusStart, reports: claudeLow, ...options }, async ({ calls, text }) => {
+        expect(calls).toEqual([]);
+        expect(text()).toContain("2 of 2 Claude accounts exhausted or blocked / Codex ");
+      });
+    }
+  });
+});

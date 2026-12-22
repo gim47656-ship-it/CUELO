@@ -10,9 +10,11 @@ import { listAllSessions } from "../session-reader";
 
 import { AccountPinError } from "../rpc/model-account";
 import type { MainPresetSelection } from "../hanse-resource-client";
+import type { QuotaGuardProvider } from "../new-session-quota-guard";
 
 export type QuotaGuardResult = { applied: false; reason: string } | (MainPresetSelection & {
   applied: true; oauthPosition: number; displayAlias: string; left: number; total: number; count: number; max: number | null;
+  primaryProvider: QuotaGuardProvider; targetProvider: QuotaGuardProvider;
 });
 type Started = { session: AgentSessionWrapper; realSessionId: string; oauthPosition?: number; quotaGuard?: QuotaGuardResult } & Selection;
 const globals = globalThis as typeof globalThis & {

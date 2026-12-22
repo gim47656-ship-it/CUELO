@@ -2,22 +2,34 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useOfficeCharacters } from "@/hooks/useAccountFaces";
 import { displayAlias, MAIN_PRESETS, mainPresetSelection, type MainPresetSelection, type UsageReport } from "@/lib/hanse-resource-client";
-import { evaluateNewSessionQuotaGuard } from "@/lib/new-session-quota-guard";
+import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "@/lib/new-session-quota-guard";
 import styles from "./NewSessionQuotaGuard.module.css";
 
 const key = "omp-web:quota-guard-auto-opus";
 const yuki = MAIN_PRESETS.find(p => p.provider === "openai-codex" && p.oauthPosition === 0)!;
+const labels = { "openai-codex": "Codex", anthropic: "Claude" } as const;
+type GuardedProvider = keyof typeof labels;
 type Options = {
   eligible: boolean;
-  codex: boolean;
+  provider?: string;
+  modelId?: string;
   automaticModel: boolean;
   reports?: readonly UsageReport[];
   receivedAt?: number;
   select: (preset: MainPresetSelection, automatic?: boolean) => Promise<boolean>;
 };
+type Applied = { alias: string; primaryProvider: GuardedProvider; revertPreset: MainPresetSelection; revertLabel: string };
+
+/** Codex goes back to YUKI's seat; Claude goes back to the original model without an account pin. */
+function revertTarget(provider: GuardedProvider, modelId: string): Pick<Applied, "revertPreset" | "revertLabel"> {
+  if (provider === "openai-codex") return { revertPreset: mainPresetSelection(yuki), revertLabel: displayAlias(yuki.alias) };
+  const opus = /^claude-opus-(\d+)-(\d+)$/.exec(modelId);
+  const alias = opus ? `Opus ${opus[1]}.${opus[2]}` : modelId;
+  return { revertPreset: { alias, provider, modelId }, revertLabel: alias };
+}
 
 // ChatWindow is keyed by the draft/session, unlike the start area which can temporarily disappear.
-export function useNewSessionQuotaGuard({ eligible, codex, automaticModel, reports, receivedAt, select }: Options) {
+export function useNewSessionQuotaGuard({ eligible, provider, modelId, automaticModel, reports, receivedAt, select }: Options) {
   const { t } = useI18n();
   useOfficeCharacters();
   const [enteredAt] = useState(Date.now);
@@ -27,9 +39,11 @@ export function useNewSessionQuotaGuard({ eligible, codex, automaticModel, repor
   });
   const [closed, setClosed] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [applied, setApplied] = useState<string | null>(null);
-  const offer = eligible && codex && !closed && reports
-    ? evaluateNewSessionQuotaGuard(reports, Math.max(enteredAt, receivedAt ?? enteredAt))
+  const [applied, setApplied] = useState<Applied | null>(null);
+  const primary = isQuotaGuardProvider(provider) && modelId ? provider : null;
+  // After a switch the displayed model is the target, so evaluating again would offer the way back.
+  const offer = eligible && primary && !closed && !applied && reports
+    ? evaluateNewSessionQuotaGuard(reports, Math.max(enteredAt, receivedAt ?? enteredAt), primary, modelId)
     : null;
   const decided = useRef(false);
   const manual = () => {
@@ -47,27 +61,28 @@ export function useNewSessionQuotaGuard({ eligible, codex, automaticModel, repor
     }
   }
   useEffect(() => {
-    if (decided.current || !eligible || !codex || closed || !automaticModel || !reports) return;
+    if (decided.current || !eligible || !primary || !modelId || closed || !automaticModel || !reports) return;
     decided.current = true;
     if (auto && offer) {
-      void select(offer.preset, true).then(ok => { if (ok) setApplied(offer.preset.alias); });
+      const next = { alias: offer.preset.alias, primaryProvider: primary, ...revertTarget(primary, modelId) };
+      void select(offer.preset, true).then(ok => { if (ok) setApplied(next); });
     }
-  }, [eligible, codex, closed, reports, automaticModel, auto, select, offer]);
+  }, [eligible, primary, modelId, closed, reports, automaticModel, auto, select, offer]);
 
   const choose = async (preset: MainPresetSelection) => {
     decided.current = true;
     if (await select(preset)) setClosed(true);
   };
-  const banner = eligible && !closed && (applied || (codex && offer)) ? (
+  const banner = eligible && !closed && (applied || offer) ? (
     <div className={styles.guard}>
       {applied ? <>
-        <span role="status">{t("quota.selected", { alias: displayAlias(applied) })}</span>
-        <button type="button" onClick={() => void choose(mainPresetSelection(yuki))}>{t("quota.undo", { alias: displayAlias(yuki.alias) })}</button>
+        <span role="status">{t("quota.selected", { provider: labels[applied.primaryProvider], alias: displayAlias(applied.alias) })}</span>
+        <button type="button" onClick={() => void choose(applied.revertPreset)}>{t("quota.undo", { alias: applied.revertLabel })}</button>
         {auto && <button type="button" onClick={() => preference(false)}>{t("quota.off")}</button>}
       </> : offer && <>
-        <span>{offer.count ? t("quota.blocked", { total: offer.total, count: offer.count }) :
-          offer.max === null ? "Codex" : t("quota.weekly", { weekly: offer.max })}
-          {" / "}{t("quota.claude", { alias: offer.displayAlias, left: offer.left })}</span>
+        <span>{offer.count ? t("quota.blocked", { provider: labels[offer.primaryProvider], total: offer.total, count: offer.count }) :
+          offer.max === null ? labels[offer.primaryProvider] : t("quota.weekly", { provider: labels[offer.primaryProvider], weekly: offer.max })}
+          {" / "}{t("quota.target", { provider: labels[offer.targetProvider], alias: offer.displayAlias, left: offer.left })}</span>
         <button type="button" onClick={() => void choose(offer.preset)}>{t("quota.start", { alias: offer.displayAlias })}</button>
         <label><input type="checkbox" checked={auto} onChange={e => preference(e.target.checked)} />{t("quota.auto")}</label>
       </>}

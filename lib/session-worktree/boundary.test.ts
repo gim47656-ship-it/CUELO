@@ -52,6 +52,8 @@ if (!mode) {
       const prompts: unknown[] = [];
       let reads = 0;
       let scenario = "tight";
+      let role: string | undefined = "openai-codex/gpt-6.3-astra";
+      const settingsCwds: (string | undefined)[] = [];
       mock.module("../rpc-manager", () => ({
         getLiveSessionWorktreeUses: () => [], reserveWorktreeRemoval: () => ({ busy: [], release() {} }),
         startNewRpcSession: async (_key: unknown, cwd: string, options: Record<string, unknown>) => {
@@ -67,7 +69,8 @@ if (!mode) {
       mock.module("../file-access", () => ({ allowFileRoot() {}, getAllowedFileRoots: async () => [root], isExistingFilePathAllowed: () => true }));
       mock.module("../update-maintenance", () => ({ getUpdateMutationBlock: () => null }));
       mock.module("../omp-runtime", () => ({
-        getOmpRuntime: async () => ({}), getSettingsForCwd: async () => ({}),
+        getOmpRuntime: async () => ({}),
+        getSettingsForCwd: async (cwd?: string) => { settingsCwds.push(cwd); return { getModelRole: () => role }; },
         findModelWithRecovery: async () => scenario === "missing" ? { miss: { provider: "anthropic", selector: "missing", providerKnown: false } } : {},
       }));
       mock.module("../services/usage-runtime", () => ({ readUsageSnapshot: async () => {
@@ -75,6 +78,11 @@ if (!mode) {
         if (scenario === "error") throw new Error("offline");
         if (scenario === "timeout") return new Promise(() => {});
         const limits = (usedFraction: number) => [{ id: "7d", scope: { windowId: "7d" }, amount: { usedFraction } }];
+        if (scenario.startsWith("opus")) return { status: 200, body: JSON.stringify({ reports: [
+          { provider: "anthropic", oauthPosition: 0, limits: [...limits(0.1),
+            { id: "opus", scope: { tier: "opus", windowId: "7d" }, ...(scenario === "opus-tight" ? { status: "exhausted" } : { amount: { usedFraction: 0.1 } }) }] },
+          { provider: "openai-codex", oauthPosition: 1, limits: limits(0.4) },
+        ] }) };
         return { status: 200, body: JSON.stringify({ reports: [
           { provider: "openai-codex", limits: limits(scenario === "ample" ? 0 : 1) },
           { provider: "anthropic", oauthPosition: 1, limits: limits(0.4) },
@@ -101,7 +109,7 @@ if (!mode) {
       expect(reads).toBe(0);
       const model = { provider: "anthropic", modelId: "claude-opus-5-6" };
       const first = await create({ ...opt, createRequestId: id });
-      expect(first).toMatchObject({ oauthPosition: 1, quotaGuard: { ...model, applied: true, alias: "MIO(미오)", left: 60, count: 1, total: 1, max: 0 } });
+      expect(first).toMatchObject({ oauthPosition: 1, quotaGuard: { ...model, applied: true, alias: "MIO(미오)", left: 60, count: 1, total: 1, max: 0, primaryProvider: "openai-codex", targetProvider: "anthropic" } });
       expect(starts.pop()).toMatchObject({ initialModel: model, accountOauthPosition: 1, thinkingLevel: "auto" });
       await create({ ...opt, thinkingLevel: "high" });
       expect(starts.pop()?.thinkingLevel).toBe("high");
@@ -119,6 +127,26 @@ if (!mode) {
       scenario = "ample";
       expect((await create({ ...opt, createRequestId: id })).quotaGuard).toEqual(first.quotaGuard);
       expect(starts).toEqual([]);
+
+      role = "anthropic/claude-opus-5-6:auto";
+      scenario = "opus-tight";
+      const astra = { provider: "openai-codex", modelId: "gpt-6.3-astra" };
+      expect(await create(opt)).toMatchObject({ oauthPosition: 1, quotaGuard: { ...astra, applied: true, alias: "NAGI(나기)", left: 60, count: 1, total: 1, max: 0, primaryProvider: "anthropic", targetProvider: "openai-codex" } });
+      expect(starts.pop()).toMatchObject({ initialModel: astra, accountOauthPosition: 1 });
+      expect(settingsCwds.at(-1)).toBe(root);
+      expect((await create({ ...opt, ...explicit })).quotaGuard).toEqual({ applied: false, reason: "explicit_model" });
+      expect(starts.pop()).toEqual({ initialModel: explicit });
+      for (const [nextScenario, nextRole] of [
+        ["opus-healthy", role], ["opus-tight", undefined], ["opus-tight", "deepseek/deepseek-flash"],
+      ] as const) {
+        scenario = nextScenario; role = nextRole;
+        const before = reads;
+        const result = await create(opt);
+        expect(result.quotaGuard).toEqual({ applied: false, reason: "no_recommendation" });
+        expect(result.oauthPosition).toBeUndefined();
+        expect(starts.splice(0)).toEqual([{}]);
+        expect(reads - before).toBe(nextScenario === "opus-healthy" ? 1 : 0); // No usage read without a supported default.
+      }
     } else if (mode === "queue") {
       mock.module("../rpc-manager", () => ({
         getRunningRpcSessionIds: () => [id], getRpcSession: () => ({ send: async () => {}, stopBackgroundWorkForDrain: async () => true }), startRpcSession() {},

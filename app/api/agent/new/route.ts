@@ -6,12 +6,13 @@ import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed } from "@
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startSessionWithWorktree } from "@/lib/session-worktree/runtime";
 import { describeMissingModel } from "@/lib/model-discovery-recovery";
-import { findModelWithRecovery, getOmpRuntime } from "@/lib/omp-runtime";
+import { readDefaultModelRole } from "@/lib/model-roles";
+import { findModelWithRecovery, getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
 import { readAgentRequest } from "@/lib/agent-request";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
 import { readUsageSnapshot } from "@/lib/services/usage-runtime";
-import { evaluateNewSessionQuotaGuard } from "@/lib/new-session-quota-guard";
+import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "@/lib/new-session-quota-guard";
 import type { QuotaGuardResult } from "@/lib/session-worktree/runtime";
 
 async function requireModel(provider: string, modelId: string) {
@@ -20,10 +21,13 @@ async function requireModel(provider: string, modelId: string) {
   if (lookup.miss) throw new Error(describeMissingModel(lookup.miss));
 }
 
-async function recommend(): Promise<QuotaGuardResult> {
+async function recommend(cwd: string): Promise<QuotaGuardResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let reason = "usage_unavailable";
+  let reason = "default_model_unavailable";
   try {
+    const primary = readDefaultModelRole(await getSettingsForCwd(cwd));
+    if (!primary || !isQuotaGuardProvider(primary.provider)) return { applied: false, reason: "no_recommendation" };
+    reason = "usage_unavailable";
     const snapshot = await Promise.race([
       readUsageSnapshot(),
       new Promise<never>((_, reject) => {
@@ -33,13 +37,13 @@ async function recommend(): Promise<QuotaGuardResult> {
     if (snapshot.status !== 200) throw new Error(`usage status ${snapshot.status}`);
     const { reports } = JSON.parse(snapshot.body);
     if (!Array.isArray(reports)) throw new Error("missing usage reports");
-    const choice = evaluateNewSessionQuotaGuard(reports, Date.now());
+    const choice = evaluateNewSessionQuotaGuard(reports, Date.now(), primary.provider, primary.modelId);
     if (!choice) return { applied: false, reason: "no_recommendation" };
-    const { preset, displayAlias, left, total, count, max } = choice;
+    const { preset, displayAlias, left, total, count, max, primaryProvider, targetProvider } = choice;
     reason = "model_unavailable";
     if (preset.oauthPosition === undefined) throw new Error("missing account position");
     await requireModel(preset.provider, preset.modelId);
-    return { applied: true, ...preset, oauthPosition: preset.oauthPosition, displayAlias, left, total, count, max };
+    return { applied: true, ...preset, oauthPosition: preset.oauthPosition, displayAlias, left, total, count, max, primaryProvider, targetProvider };
   } catch (error) {
     console.warn("[quota-guard] using default", reason, error instanceof Error ? error.message : "unknown error");
     return { applied: false, reason };
@@ -146,7 +150,7 @@ export async function POST(req: Request) {
     // selection one forced discovery pass before the normal role-ref flow.
     if (provider && modelId) await requireModel(provider, modelId);
     const guard = useQuotaGuard === true
-      ? provider && modelId ? { applied: false as const, reason: "explicit_model" } : await recommend()
+      ? provider && modelId ? { applied: false as const, reason: "explicit_model" } : await recommend(cwd)
       : undefined;
     const { session, realSessionId, cwd: effectiveCwd, worktree, quotaGuard, oauthPosition: pinned } = await startSessionWithWorktree(explicitCreateRequestId, cwd, {
       ...(toolNames ? { toolNames } : {}),

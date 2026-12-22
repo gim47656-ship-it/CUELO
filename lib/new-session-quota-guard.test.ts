@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { applyOfficeCharacters, getOfficeCharacters, type UsageLimit, type UsageReport } from "./hanse-resource-client";
-import { evaluateNewSessionQuotaGuard } from "./new-session-quota-guard";
+import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "./new-session-quota-guard";
 
 const now = 1_800_000_000_000;
 const day = 86_400_000;
@@ -100,4 +100,63 @@ test("office alias changes the label but not the preset identity", () => {
       alias: "RIN(린)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 0,
     } });
   } finally { applyOfficeCharacters(original); }
+});
+
+const seat = (provider: string, oauthPosition: number, ...limits: UsageLimit[]): UsageReport => ({ provider, oauthPosition, limits });
+const scopedTo = (scope: UsageLimit["scope"], left: number): UsageLimit => ({ ...meter("7d", left), scope: { ...scope, windowId: "7d" } });
+const checkOpus = (...reports: UsageReport[]) => evaluateNewSessionQuotaGuard(reports, now, "anthropic", "claude-opus-5-6");
+const astra = (left = 60, oauthPosition = 0, reset?: number) => seat("openai-codex", oauthPosition, meter("7d", left, reset));
+
+test("an Opus default uses the same thresholds and recommends a Codex seat", () => {
+  expect(checkOpus(claude(0), claude(10, 1), astra())).toEqual({
+    tight: true, total: 2, count: 1, max: 10, left: 60, displayAlias: "YUKI(유키)",
+    preset: { alias: "YUKI(유키)", provider: "openai-codex", modelId: "gpt-6.3-astra", oauthPosition: 0 },
+    primaryProvider: "anthropic", targetProvider: "openai-codex",
+  });
+  expect(check(codex(0), claude())).toMatchObject({ primaryProvider: "openai-codex", targetProvider: "anthropic" });
+  expect(checkOpus(claude(15), claude(55, 1), astra())?.tight).toBe(true);
+  expect(checkOpus(claude(15), claude(56, 1), astra())).toBeNull();
+  expect(checkOpus(claude(25), astra())?.tight).toBe(true);
+  expect(checkOpus(claude(26), astra())).toBeNull();
+  expect(checkOpus(astra())).toBeNull();
+  // seats without a preset position still count as primary capacity
+  expect(checkOpus(claude(0), claude(0, 1), claude(90, 2), claude(90, 3), astra())).toBeNull();
+  for (const flag of [{ disabled: true }, { accountRole: "usage-only" }, { accountRole: "auth-error" }] as const) {
+    expect(checkOpus({ ...claude(0), ...flag }, claude(90, 1), astra())).toBeNull();
+    expect(checkOpus(claude(0), { ...astra(), ...flag })).toBeNull();
+  }
+});
+
+test("an Opus default counts the tighter of the shared and model-scoped weekly meters", () => {
+  const primary = (...limits: UsageLimit[]) => checkOpus(seat("anthropic", 0, meter("7d", 90), ...limits), astra());
+  expect(primary(scopedTo({ tier: "opus" }, 20))).toMatchObject({ count: 0, max: 20 });
+  expect(primary(scopedTo({ modelId: "claude-opus-5-6" }, 20))?.max).toBe(20);
+  expect(primary({ id: "opus", scope: { tier: "opus", windowId: "7d" }, status: "exhausted" })).toMatchObject({ count: 1, max: 0 });
+  expect(primary({ ...scopedTo({ tier: "opus" }, 80), status: "exhausted" })?.count).toBe(1);
+  expect(primary(scopedTo({ tier: "opus" }, 80))).toBeNull();
+  expect(primary(scopedTo({ tier: "fable" }, 0), scopedTo({ modelId: "claude-opus-4" }, 0))).toBeNull();
+  expect(checkOpus(seat("anthropic", 0, meter("7d", 10), scopedTo({ tier: "opus" }, 90)), astra())?.max).toBe(10);
+  // one exhausted Opus meter is not scarcity while the other seat is healthy
+  expect(checkOpus(seat("anthropic", 0, meter("7d", 90), scopedTo({ tier: "opus" }, 0)), claude(90, 1), claude(90, 2), astra())).toBeNull();
+});
+
+test("Codex targets need a mapped seat with headroom and rank by pace, then seat", () => {
+  const pick = (...options: UsageReport[]) => checkOpus(claude(0), ...options)?.preset.alias;
+  expect(pick(astra(90, 2))).toBeUndefined();
+  expect(pick(codex(90))).toBeUndefined();
+  expect(pick(astra(29))).toBeUndefined();
+  expect(pick(seat("openai-codex", 0, meter("7d", 30), meter("5h", 15)))).toBe("YUKI(유키)");
+  expect(pick(seat("openai-codex", 0, meter("7d", 90), meter("5h", 14)))).toBeUndefined();
+  expect(pick(seat("openai-codex", 0, meter("7d", 90), { id: "5h", scope: { windowId: "5h" } }))).toBeUndefined();
+  expect(pick({ ...astra(), autoBlockedUntilMs: now + 1 })).toBeUndefined();
+  expect(pick(astra(80, 0, now + 6 * day), astra(50, 1, now + 3.5 * day))).toBe("NAGI(나기)");
+  expect(pick(astra(60, 1), astra(60, 0))).toBe("YUKI(유키)");
+});
+
+test("a missing or unsupported default provider gets no recommendation", () => {
+  expect(isQuotaGuardProvider(undefined)).toBe(false);
+  for (const provider of [null, "", "deepseek", "constructor"]) {
+    expect(isQuotaGuardProvider(provider)).toBe(false);
+    expect(evaluateNewSessionQuotaGuard([codex(0), claude(0), claude(90, 1), astra(90)], now, provider)).toBeNull();
+  }
 });

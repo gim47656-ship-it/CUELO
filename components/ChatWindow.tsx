@@ -505,7 +505,8 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   const quota = useNewSessionQuotaGuard({
     eligible: isEmptyNew && !transcriptReplacement && !transitioning && session === null && !activeSessionId,
-    codex: displayModelValue?.provider === "openai-codex",
+    provider: displayModelValue?.provider,
+    modelId: displayModelValue?.modelId,
     reports: usageSnapshot?.state.data?.reports,
     receivedAt: usageSnapshot?.receivedAt,
     automaticModel: isAutoModelSelection,
