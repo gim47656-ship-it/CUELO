@@ -548,7 +548,13 @@ test("a platform verdict needs platform evidence on a located finding", async ()
   const review = await runReview(args, deps, signal);
   answerWith({ findings: [], verdicts: [{ id: "R1-OAI-1", verdict: "platform", why: "Refuses on win32" }] });
   const observed = runs();
-  const bare = await runReview({ ...args, previousReviewId: review.reviewId, sessionRuns: observed, probeResults: [scoped({})] }, deps, signal);
+  // Blank optional fields claim nothing: the result is a plain probe and still cannot close the finding.
+  const blanks = { platform: "", baseline: { revision: "", command: "", exitCode: 0, output: "" } };
+  await expect(runReview({ ...args, previousReviewId: review.reviewId, sessionRuns: observed,
+    probeResults: [scoped({ baseline: { ...blanks.baseline, output: "failed there too" } })] }, deps, signal)).rejects.toThrow("baseline.revision must be the full commit sha");
+  await expect(runReview({ ...args, previousReviewId: review.reviewId, sessionRuns: observed,
+    probeResults: [scoped({ baseline: [{ revision: "HEAD", command: "test", exitCode: 1, output: "failed" }] })] }, deps, signal)).rejects.toThrow("baseline.revision must be the full commit sha");
+  const bare = await runReview({ ...args, previousReviewId: review.reviewId, sessionRuns: observed, probeResults: [scoped(blanks)] }, deps, signal);
   expect(bare.verdicts).toMatchObject([{ id: "R1-OAI-1", verdict: "unresolved", why: expect.stringContaining("no platform evidence") }]);
   expect(await resolveWith(bare.reviewId, "platform", [r.run(0, 10)])).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
   // Platform scope may cover a changed line (line 6), but needs a real non-Linux platform name.

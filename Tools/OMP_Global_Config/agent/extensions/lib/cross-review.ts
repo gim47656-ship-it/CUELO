@@ -2698,13 +2698,13 @@ export const MAX_ACCEPTED_LIMITS = 12;
 
 /** Trimmed accepted limits, or a refusal: at most 12 entries of 10-300 characters each. */
 function checkAcceptedLimits(given: unknown): string[] {
-  const bad = () => new CrossReviewRefusal(`acceptedLimits must be a list of at most ${MAX_ACCEPTED_LIMITS} strings of 10-300 characters each (after trimming). Nothing was spent.`);
-  if (!Array.isArray(given) || given.length > MAX_ACCEPTED_LIMITS) throw bad();
-  return given.map((item) => {
-    const text = typeof item === "string" ? item.trim() : "";
-    if (text.length < 10 || text.length > 300) throw bad();
-    return text;
-  });
+  const bad = (detail = "") => new CrossReviewRefusal(`acceptedLimits must be a list of at most ${MAX_ACCEPTED_LIMITS} strings of 10-300 characters each (after trimming).${detail} Nothing was spent.`);
+  if (!Array.isArray(given)) throw bad();
+  const texts = given.map((item) => typeof item === "string" ? item.trim() : "");
+  const wrong = texts.flatMap((text, index) => text.length < 10 || text.length > 300 ? [`entry ${index + 1} has ${text.length}`] : []);
+  if (wrong.length || given.length > MAX_ACCEPTED_LIMITS)
+    throw bad(`${given.length > MAX_ACCEPTED_LIMITS ? ` Got ${given.length}.` : ""}${wrong.length ? ` Out of range: ${wrong.join(", ")}.` : ""}`);
+  return texts;
 }
 
 interface ReviewUserRequest { messages: readonly string[]; explicit?: readonly string[] }
@@ -3270,6 +3270,16 @@ function potentialBlockerOf(paths: ReadonlySet<string>, root: string): (finding:
 function blockerOf(paths: ReadonlySet<string>, root: string, confirmed: ReadonlySet<string> = new Set()): (finding: ReviewFinding) => boolean {
   const otherwiseBlocks = potentialBlockerOf(paths, root);
   return (finding) => otherwiseBlocks(finding) && (finding.proof !== "needs-run" || finding.mustSettle === true || confirmed.has(finding.id));
+}
+
+/** Findings a verifyFixes round can answer. An owner's scope verdict confirms the claim as well: a fix for it is a fix for a blocking finding. */
+function verifiableBlockers(chain: readonly CrossReviewRecord[], findings: readonly CrossReviewFinding[]): Set<string> {
+  const confirmed = new Set(chain.flatMap((row) => (row.verdicts ?? []).filter((verdict) => verdict.verdict === "confirmed" || ownerConfirmed(row, verdict)).map(({ id }) => id)));
+  return new Set(findings.filter(blockerOf(chainPaths(chain), chain.at(-1)!.root, confirmed)).map(({ id }) => id));
+}
+
+function resolutionsHint(blocking: ReadonlySet<string>): string {
+  return `resolutions:[{id, status:"fixed"|"refuted", evidence}]${blocking.size ? ` for ${[...blocking].join(", ")}` : ""}`;
 }
 
 function chainPaths(chain: readonly CrossReviewRecord[]): Set<string> {
@@ -4848,8 +4858,11 @@ export function prepareProbeResults(results: readonly ProbeResultInput[], chainF
     if (command.blocked || output.blocked) throw new Error(`${label}: contains a private key block; the result was rejected. Remove it from the excerpt and resubmit.`);
     const shown = excerpt(output.text, MAX_PROBE_OUTPUT_BYTES);
     let baseline: PreparedProbeResult["baseline"];
-    if (result.baseline !== undefined) {
-      const given = result.baseline;
+    const given = result.baseline;
+    // Models fill unused options with blanks. A baseline without a command or output claims nothing, so the result stays a plain probe.
+    const blank = (value: unknown) => value === undefined || (typeof value === "string" && !value.trim());
+    const unusedBaseline = given === undefined || (typeof given === "object" && given !== null && !Array.isArray(given) && blank(given.command) && blank(given.output));
+    if (!unusedBaseline) {
       if (typeof given !== "object" || given === null || typeof given.revision !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(given.revision.trim()))
         throw new Error(`${label}: baseline.revision must be the full commit sha the baseline command ran on (a branch or HEAD can move after the run).`);
       if (typeof given.command !== "string" || !given.command.trim()) throw new Error(`${label}: baseline.command must name what was run on the baseline revision.`);
@@ -4863,10 +4876,10 @@ export function prepareProbeResults(results: readonly ProbeResultInput[], chainF
         output: baselineShown.text, outputBytes: baselineShown.bytes, truncated: baselineShown.truncated };
     }
     let platform: string | undefined;
-    if (result.platform !== undefined) {
+    if (!blank(result.platform)) {
       platform = typeof result.platform === "string" ? result.platform.trim() : "";
       if (!NON_LINUX_PLATFORMS.has(platform))
-        throw new Error(`${label}: platform must name a non-Linux Node platform (${[...NON_LINUX_PLATFORMS].join(", ")}); the harness runs on Linux, so only those findings can be closed by platform scope.`);
+        throw new Error(`${label}: platform must name a non-Linux Node platform (${[...NON_LINUX_PLATFORMS].join(", ")}); the harness runs on Linux, so only those findings can be closed by platform scope. For a run on Linux, omit platform.`);
     }
     if (baseline && platform) throw new Error(`${label}: give either baseline (pre-existing) or platform scope evidence, not both.`);
     // Scope evidence must be executed, not typed: each command must be a harness-observed run of this session with that exit code,
@@ -5278,8 +5291,16 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
 
   const probeRound = (input.probeResults?.length ?? 0) > 0;
   const verifyFixes = input.verifyFixes === true;
-  if (verifyFixes && (!input.previousReviewId || probeRound || input.references?.length))
-    throw new CrossReviewRefusal("verifyFixes requires previousReviewId after the code cap, without probeResults or references.");
+  if (verifyFixes && (!input.previousReviewId || probeRound || input.references?.length || input.capExtension !== undefined)) {
+    const known = input.previousReviewId ? chainOf(records, input.previousReviewId) : undefined;
+    throw new CrossReviewRefusal(`verifyFixes requires previousReviewId after the code cap, without probeResults, references or capExtension. Fix this call: ${[
+      ...(!input.previousReviewId ? ["add previousReviewId"] : []),
+      ...(probeRound ? ["drop probeResults and put what each probe ran and printed in that finding's resolutions[].evidence"] : []),
+      ...(input.references?.length ? ["drop references"] : []),
+      ...(input.capExtension !== undefined ? ["drop capExtension"] : []),
+      ...(!input.resolutions?.length ? [`add ${resolutionsHint(known ? verifiableBlockers(known, chainFindingsOf(records, known)) : new Set())}`] : []),
+    ].join("; ")}.`);
+  }
   if (probeRound && !input.previousReviewId) throw new Error("probeResults need previousReviewId: a probe round answers findings of an earlier round in the same chain.");
   if (input.acceptedLimits !== undefined) input = { ...input, acceptedLimits: checkAcceptedLimits(input.acceptedLimits) };
   // 2026-12-09 M4: the one user-approved full review after the code-review cap. Checked before anything is read or spent.
@@ -5395,14 +5416,10 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const chainFindings = chainFindingsOf(records, chain);
   let submittedFixes = input.resolutions?.length ? fixSubmissions(input.resolutions, chainFindings) : [];
   const priorEvidence = previous ? priorReviewEvidence(records, chain, submittedFixes) : undefined;
-  const verifyBlocking = new Set<string>();
+  const verifyBlocking = verifyFixes ? verifiableBlockers(chain, chainFindings) : new Set<string>();
   if (verifyFixes) {
-    // An owner's scope verdict confirms the claim as well: a fix for it is a fix for a blocking finding.
-    const confirmed = new Set(chain.flatMap((row) => (row.verdicts ?? []).filter((verdict) => verdict.verdict === "confirmed" || ownerConfirmed(row, verdict)).map(({ id }) => id)));
-    const blocks = blockerOf(chainPaths(chain), previous!.root, confirmed);
-    for (const finding of chainFindings) if (blocks(finding)) verifyBlocking.add(finding.id);
     if (!submittedFixes.some(({ id }) => verifyBlocking.has(id)))
-      throw new CrossReviewRefusal("Submit a checked proposed resolution for at least one earlier blocking finding.");
+      throw new CrossReviewRefusal(`Submit a checked proposed resolution for at least one earlier blocking finding: add ${resolutionsHint(verifyBlocking)} to this same call.`);
   }
   // probe 결과는 코드를 읽기 전에 거른다: 잘못된 입력이 git 수집과 사본 쓰기 뒤에야 드러나지 않게 한다.
   // Scope runs must start after the round that reviewed the current content.

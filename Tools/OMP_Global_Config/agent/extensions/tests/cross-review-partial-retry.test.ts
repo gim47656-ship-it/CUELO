@@ -666,6 +666,12 @@ test.each(["checked fix", "unrelated check", "unsupported refutation", "document
   expect((await f.resolve(second.reviewId, resolutions)).open).toContain(coverageId);
   f.data.answer = () => JSON.stringify({ findings: [], verdicts: resolutions.map(({ id }) => ({ id, verdict: "withdrawn", why: "The new checked test covers it." })) });
   f.calls.length = 0;
+  // One refusal names everything the next call has to change.
+  await expect(f.retry(second.reviewId, { verifyFixes: true, probeResults: [{ findingId: coverageId, command, exitCode: 0, output: "" }] }))
+    .rejects.toThrow(new RegExp(`drop probeResults .*resolutions\\[\\]\\.evidence; add resolutions:.*${coverageId}`));
+  await expect(f.retry(second.reviewId, { verifyFixes: true, capExtension: { reason: "", userQuote: "" } })).rejects.toThrow(new RegExp(`drop capExtension; add resolutions:.*${coverageId}`));
+  await expect(f.retry(second.reviewId, { verifyFixes: true, sessionRuns: [f.passingRun(command)] })).rejects.toThrow(coverageId);
+  expect(f.calls).toHaveLength(0);
   const done = await f.retry(second.reviewId, { verifyFixes: true, resolutions, inputs: [path], checks: [command], sessionRuns: [f.passingRun(command)] });
   expect(done).toMatchObject({ round: 3, passable: true });
   expect(f.calls.every(({ prompt }) => prompt.includes("VERIFY FIXES ONLY") && prompt.includes("CHANGED BOUND INPUTS") && prompt.includes("check passed"))).toBe(true);

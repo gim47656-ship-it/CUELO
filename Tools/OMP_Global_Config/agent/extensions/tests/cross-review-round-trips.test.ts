@@ -315,6 +315,8 @@ describe("M3 accepted limits", () => {
     for (const acceptedLimits of [["too short"], Array.from({ length: 13 }, (_, i) => `limit number ${i} is accepted`), ["x".repeat(301)]]) {
       await expect(runReview(low({ acceptedLimits }), deps(env, "s1"), signal)).rejects.toThrow("acceptedLimits must be a list of at most 12 strings of 10-300 characters");
     }
+    await expect(runReview(low({ acceptedLimits: ["x".repeat(301), "a limit that fits", "short"] }), deps(env, "s1"), signal)).rejects.toThrow("Out of range: entry 1 has 301, entry 3 has 5.");
+    await expect(runReview(low({ acceptedLimits: ["short", "x".repeat(301), ...Array(11).fill("a limit that fits")] }), deps(env, "s1"), signal)).rejects.toThrow("Got 13. Out of range: entry 1 has 5, entry 2 has 301.");
     expect(env.calls).toHaveLength(0);
   });
 });
