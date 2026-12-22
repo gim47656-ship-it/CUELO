@@ -47,7 +47,7 @@ export function watchFile(filePath: string, stat: fs.Stats, statCurrent: () => f
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
+      Connection: "close",
       "X-Accel-Buffering": "no",
     },
   });

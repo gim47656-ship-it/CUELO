@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
 // Keep process-wide module and controller replacements out of other route tests.
-const scenarios = ["live-preabort", "live-cancel", "live-abort", "live-replay", "live-event", "live-heartbeat", "text-write", "text-close"];
+const scenarios = ["live-preabort", "live-cancel", "live-abort", "live-replay", "live-event", "live-heartbeat", "text-write", "text-close", "server-stop"];
 const scenario = process.env.SSE_DISCONNECT_CASE;
 if (!scenario) {
   for (const name of scenarios) {
@@ -64,6 +64,20 @@ if (!scenario) {
     assert.deepEqual((await frames).map(frame => frame.n), Array.from({ length: 201 }, (_, n) => n));
     assert.equal(released.mock.calls.length, 1);
   });
+} else if (scenario === "server-stop") {
+  // `next start` waits for open responses, so a stream left open here holds the restart.
+  const { createSseStream } = await import("@/lib/rpc/sse");
+  const released = mock(() => {});
+  const start = mock((sse: { send(data: unknown): boolean; onClose(fn: () => void): void }) => { sse.onClose(released); sse.send({ n: 1 }); });
+  const readers = [createSseStream(undefined, { start }), createSseStream(undefined, { start })].map(stream => stream.getReader());
+  for (const reader of readers) assert.equal((await reader.read()).done, false);
+  process.kill(process.pid, "SIGTERM");
+  for (const reader of readers) assert.equal((await reader.read()).done, true);
+  assert.equal(released.mock.calls.length, 2);
+  // A tab that reconnects while the server is stopping must not hold it again.
+  assert.equal((await createSseStream(undefined, { start }).getReader().read()).done, true);
+  assert.equal(start.mock.calls.length, 2);
+  console.log("CASE OK");
 } else {
   mock.module("@/lib/request-security", () => ({ isApiRequestAllowed: () => true, hasJsonContentType: () => true }));
   const client = new AbortController();

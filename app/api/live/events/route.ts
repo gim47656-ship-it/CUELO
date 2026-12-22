@@ -36,7 +36,7 @@ export function GET(req: Request) {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-store",
-      Connection: "keep-alive",
+      Connection: "close",
     },
   });
 }

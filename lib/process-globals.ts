@@ -25,6 +25,9 @@ declare global {
   // Plugin Lab restart: session id → stopped wrapper whose open event streams the next start adopts.
   var __cueloLabListenerHandovers: Map<string, ListenerHandover> | undefined;
 
+  // Open event streams, ended together when the server is asked to stop.
+  var __cueloSseStreams: { ends: Set<() => void>; stopping: boolean } | undefined;
+
   // session-reader caches
   var __ompSessionActivityCache: Map<string, { mtimeMs: number; size: number; activity: SessionActivityTimes }> | undefined;
   var __ompSessionFirstMessageCache: Map<string, { mtimeMs: number; size: number; text: string | null }> | undefined;

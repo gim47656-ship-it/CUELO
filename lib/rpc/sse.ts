@@ -1,3 +1,5 @@
+import { processGlobal } from "../process-globals";
+
 interface SseWriter {
   readonly closed: boolean;
   send(data: unknown, prefix?: string): boolean;
@@ -11,6 +13,24 @@ interface SseWriter {
  * observed session snapshot frame (about 6 MiB) plus the events behind it while a normal reader drains.
  */
 const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+
+/**
+ * `next start` finishes every open response before it exits, and an event stream never finishes by
+ * itself, so one open tab would hold a restart until the service manager kills the process.
+ * Routes answer with `Connection: close`; a kept-alive socket would hold the exit five more seconds.
+ */
+function openStreams() {
+  return processGlobal("__cueloSseStreams", () => {
+    const state = { ends: new Set<() => void>(), stopping: false };
+    const stop = () => {
+      state.stopping = true;
+      for (const end of [...state.ends]) end();
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    return state;
+  });
+}
 
 /** A disconnect can surface as a write failure before either abort or cancel arrives. */
 export function createSseStream(signal: AbortSignal | undefined, source: { start(writer: SseWriter): void | Promise<void> }) {
@@ -33,7 +53,10 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
         cleanup();
         try { controller.close(); } catch { /* reader already gone */ }
       };
-      if (signal?.aborted) return end();
+      const open = openStreams();
+      if (signal?.aborted || open.stopping) return end();
+      open.ends.add(end);
+      releases.push(() => open.ends.delete(end));
       signal?.addEventListener("abort", end, { once: true });
       releases.push(() => signal?.removeEventListener("abort", end));
       const write = (data?: unknown, prefix = "") => {
