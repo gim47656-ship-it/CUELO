@@ -1455,13 +1455,13 @@ if (policy !== null) {
       profiles.HARD_CODE_OPUS?.modelConfigPath === "modelRoles.makerHardCodeOpus" &&
       profiles.NORMAL_SONNET?.modelConfigPath === "modelRoles.implSonnet" &&
       profiles.NORMAL_OPUS?.modelConfigPath === "modelRoles.implOpus" &&
-      valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implOpus" &&
+      valueAt(policy, "routing.modelSelection.defaultMakerModelConfigPath") === "modelRoles.implSonnet" &&
       valueAt(policy, "routing.swarmDefault.tiers.light") === "LIGHT_SONNET" &&
       valueAt(policy, "routing.swarmDefault.tiers.explorer") === "LIGHT_SONNET" &&
-      valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_OPUS" &&
-      valueAt(policy, "routing.swarmDefault.tiers.routineUi") === "NORMAL_OPUS" &&
+      valueAt(policy, "routing.swarmDefault.tiers.medium") === "NORMAL_SONNET" &&
+      valueAt(policy, "routing.swarmDefault.tiers.routineUi") === "NORMAL_SONNET" &&
       valueAt(policy, "routing.swarmDefault.tiers.coupledImplementation") === "HARD_CODE_OPUS",
-      "조사·단순 수정에는 LIGHT_SONNET, 일반 구현에는 NORMAL_OPUS, 결합 구현에는 HARD_CODE_OPUS를 지정해야 한다.");
+      "조사·단순 수정에는 LIGHT_SONNET, 일반 구현에는 NORMAL_SONNET, 결합 구현에는 HARD_CODE_OPUS를 지정해야 한다.");
     for (const [profile, entry] of Object.entries(isPlainObject(profiles) ? profiles : {})) {
       const where = `routing.modelSelection.profiles.${profile}`;
       check(

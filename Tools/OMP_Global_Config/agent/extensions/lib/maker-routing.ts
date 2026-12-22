@@ -28,7 +28,7 @@ interface RoutingPolicy {
       | { startEffort: "low"; maxEffort: "medium" }
     )>;
   };
-  /** `tiers.medium` is the omitted-model default profile (validated as NORMAL_OPUS on the default role). */
+  /** `tiers.medium` is the omitted-model default profile (validated as NORMAL_SONNET on the default role). */
   swarmDefault: { tiers: { medium: string } };
 }
 
@@ -307,10 +307,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
       // Explicit selectors prefer an exact ID, then a matching fixed effort, then the first matching profile.
       const selected = item.model === undefined
         ? profiles.find(isDefault)
-          ?? (modelRoles.implOpus === undefined
-            ? profiles.find(candidate => candidate.profileId === "NORMAL_SONNET")
-              ?? profiles.find(candidate => candidate.profileId === "NORMAL_SOL")
-            : undefined)
+          ?? (modelRoles.implSonnet === undefined ? profiles.find(candidate => candidate.profileId === "NORMAL_SOL") : undefined)
         : profiles.find(candidate => requested === candidate.profileId)
           ?? (suffix ? profiles.find(candidate => sameModel(candidate) && candidate.profile.startEffort === suffix && candidate.profile.maxEffort === suffix) : undefined)
           ?? profiles.find(sameModel);

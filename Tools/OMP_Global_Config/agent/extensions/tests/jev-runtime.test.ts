@@ -599,7 +599,7 @@ describe("jev-runtime pre-dispatch", () => {
     await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", `${opus}:high`);
     expect(spawnNotes().at(-1)).toContain("고비용 Maker 발주가 상한을 넘었다: Opus·Fable 13회(상한 12회)");
     expect(spawnNotes().at(-1)).not.toContain("Astra");
-    expect(spawnNotes().at(-1)).toContain("Main이 직접 처리하거나 LIGHT_SONNET");
+    expect(spawnNotes().at(-1)).toContain("Main이 직접 처리하거나 NORMAL_SONNET, LIGHT_SONNET");
   });
 
   test("같은 이름의 새 발주는 새 assignment이고, 성공한 REWORK write가 실제 새 jobId로만 재개 attempt를 연다", async () => {

@@ -63,15 +63,15 @@ description: Delegation, child review, Git handoff.
 | 등급 (위에서부터 우선) | 쓰임 | 프로필 |
 |---|---|---|
 | 복잡한 UI | 시각 설계, 복잡한 상태 전환과 상호작용 | `HARD_UI_OPUS` |
-| 일반 UI | 기존 패턴을 따르는 화면 구현 | `NORMAL_OPUS` |
+| 일반 UI | 기존 패턴을 따르는 화면 구현 | `NORMAL_SONNET` |
 | redesign | 계약이 충돌하는 초고난도 구조 재설계 | `REDESIGN_ASTRA` |
 | heavy | 복잡한 구현, 원인 미상 버그 | `HARD_CODE_ASTRA` |
 | coupledImplementation | 설계가 정해진 여러 모듈 연동 | `HARD_CODE_OPUS` |
-| medium | 일반 구현 | `NORMAL_OPUS` |
+| medium | 일반 구현 | `NORMAL_SONNET` |
 | explorer | 독립적인 읽기 전용 조사 | `LIGHT_SONNET` |
 | light | 단순 수정, 문서·기록 작성 | `LIGHT_SONNET` |
 
-- 모델을 생략하면 `NORMAL_OPUS`을 쓴다. 파일, 계약과 검증 기준이 정해진 국소 작업 1~2개는 Main이 순서대로 직접 처리한다. 발주문에 결과와 테스트의 정확한 상대 경로를 적는다. 단순 검색은 Main이 직접 하고 구현에 딸린 조사는 같은 Maker가 한다.
+- 모델을 생략하면 `NORMAL_SONNET`을 쓴다. 파일, 계약과 검증 기준이 정해진 국소 작업 1~2개는 Main이 순서대로 직접 처리한다. 발주문에 결과와 테스트의 정확한 상대 경로를 적는다. 단순 검색은 Main이 직접 하고 구현에 딸린 조사는 같은 Maker가 한다.
   `NORMAL_ASTRA`와 `NORMAL_FABLE`은 독립 검증에 쓴다. 표 밖의 구현 후보는 사용자가 명시적으로 고를 때만 쓴다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
 - **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_FABLE`의 `implFable` 설정인 Opus 5.6). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.

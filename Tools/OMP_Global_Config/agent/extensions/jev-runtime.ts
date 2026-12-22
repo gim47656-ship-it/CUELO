@@ -1754,7 +1754,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             ? ""
             : ` 이 session의 고비용 Maker 발주가 상한을 넘었다: ${expensive.exceeded.map((side) => side === "astra"
               ? `Astra ${expensive.astra}회(상한 ${EXPENSIVE_MAKER_WARN_ABOVE}회)`
-              : `Opus·Fable ${expensive.claude}회(상한 ${CLAUDE_HIGH_MAKER_WARN_ABOVE}회)`).join(", ")}. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 경량 작업과 읽기 전용 탐색은 Main이 직접 처리하거나 LIGHT_SONNET으로 발주한다.`;
+              : `Opus·Fable ${expensive.claude}회(상한 ${CLAUDE_HIGH_MAKER_WARN_ABOVE}회)`).join(", ")}. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 일은 Main이 직접 처리하거나 NORMAL_SONNET, LIGHT_SONNET 등 더 가벼운 후보로 발주한다.`;
           sendAdvisory(
             "spawn-identity",
             renderAdvisory(

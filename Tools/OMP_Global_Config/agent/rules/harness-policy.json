@@ -18,7 +18,7 @@
     },
     "maker": {
       "kind": "delegated-end-to-end-implementation-owner",
-      "modelConfigPath": "modelRoles.implOpus",
+      "modelConfigPath": "modelRoles.implSonnet",
       "thinkingMode": "auto",
       "defaultThinkingLevel": "auto",
       "definition": "agent/agents/maker.md",
@@ -78,7 +78,7 @@
     "strategySelection": {
       "choose": "choose-the-cheapest-uncertainty-reducing-check-order-from-current-evidence-see-rule://subagent"
     },
-    "modelConfigPath": "modelRoles.implOpus",
+    "modelConfigPath": "modelRoles.implSonnet",
     "sourceAccess": "owner-writable-inside-its-brief-boundary-only",
     "allowedWrites": "its-own-slice-sources-plus-ordinary-build-cache-temp-artifacts",
     "forbidden": ["other-owners-files", "install", "deploy", "commit", "verdict"],
@@ -566,7 +566,7 @@
       "mechanism": "main-chooses-a-candidate-slot-or-exact-profile-id-per-item-and-dispatches-the-full-task-guard-brief-in-one-task-call",
       "decidedAt": "by-main-before-task-admission",
       "admission": "task-checks-the-candidate-model-task-guard-and-shared-ownership-conflicts-with-active-batch-and-pending-owners",
-      "defaultMakerModelConfigPath": "modelRoles.implOpus",
+      "defaultMakerModelConfigPath": "modelRoles.implSonnet",
       "profiles": {
         "LIGHT_DEEPSEEK": { "modelConfigPath": "modelRoles.implDeepSeekFlash", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "low" },
         "LIGHT_TERRA": { "modelConfigPath": "modelRoles.implTerra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
@@ -596,9 +596,9 @@
       "tiers": {
         "explorer": "LIGHT_SONNET",
         "light": "LIGHT_SONNET",
-        "medium": "NORMAL_OPUS",
+        "medium": "NORMAL_SONNET",
         "coupledImplementation": "HARD_CODE_OPUS",
-        "routineUi": "NORMAL_OPUS",
+        "routineUi": "NORMAL_SONNET",
         "interactionHeavyUi": "HARD_UI_OPUS",
         "heavy": "HARD_CODE_ASTRA",
         "redesign": "REDESIGN_ASTRA",

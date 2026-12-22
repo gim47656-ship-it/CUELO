@@ -29,11 +29,11 @@ function item(name: string, path: string, model = `${sonnet}:auto`) {
 }
 
 describe("task candidate and reservation admission", () => {
-  test("omitted model uses the configured Opus role but an invalid selector is never substituted", async () => {
+  test("omitted model uses the configured Sonnet role but an invalid selector is never substituted", async () => {
     const h = harness();
     const omitted = { ...item("Default", "default.ts"), model: undefined };
     const result = await h.beforeTask({ tasks: [omitted, item("Light", "guide.md", "LIGHT_SONNET"), item("Explorer", "x.md", policy.routing.swarmDefault.tiers.explorer)] }, "default");
-    expect(result?.input?.tasks).toMatchObject([{ model: `${opus}:high` }, { model: `${sonnet}:low` }, { model: `${sonnet}:low` }]);
+    expect(result?.input?.tasks).toMatchObject([{ model: `${sonnet}:auto` }, { model: `${sonnet}:low` }, { model: `${sonnet}:low` }]);
     const light = (result?.input?.tasks as Record<string, unknown>[])[1]!;
     expect(Reflect.has(light, effortRange)).toBe(false);
     const limited = harness({ find: () => ({ thinking: { efforts: ["medium", "high"] } }), refreshDiscoverableProviders: async () => {} });
@@ -50,7 +50,7 @@ describe("task candidate and reservation admission", () => {
     const result = await harness().beforeTask({ tasks }, "tiers");
     expect(result?.input?.tasks).toMatchObject([
       { model: "anthropic/test-opus-code:high" }, { model: "openai-codex/test-astra:high" },
-      { model: "openai-codex/test-astra:high" }, { model: `${opus}:high` },
+      { model: "openai-codex/test-astra:high" }, { model: `${sonnet}:auto` },
       { model: "anthropic/test-opus:high" }, { model: "anthropic/test-opus:high" },
     ]);
     const limited = harness({ find: () => ({ thinking: { efforts: ["medium"] } }), refreshDiscoverableProviders: async () => {} });
@@ -97,25 +97,25 @@ describe("task candidate and reservation admission", () => {
     expect(h.routing.takeDroppedEfforts("mixed")).toEqual(["'A' high→:auto", "'B' auto→:medium"]);
   });
 
-  test("legacy defaults prefer normal Sonnet, then Sol, without replacing explicit Opus", async () => {
+  test("the default falls back to Sol only without a Sonnet role and never replaces explicit Opus", async () => {
     const omitted = { ...item("Default", "default.ts"), model: undefined };
     const legacy = harness(undefined, { implSonnet: sonnet + ":auto" });
     expect((await legacy.beforeTask(omitted, "legacy"))?.input?.model).toBe(sonnet + ":auto");
-    expect((await harness(undefined, {}).beforeTask(omitted, "old"))?.input?.model).toBe(sol + ":high");
+    expect((await harness(undefined, { implOpus: `${opus}:high` }).beforeTask(omitted, "old"))?.input?.model).toBe(sol + ":high");
     expect(await legacy.beforeTask(item("Explicit", "other.ts", "NORMAL_OPUS"), "explicit")).toMatchObject({ block: true });
   });
 
-  test("the omitted-model default stays NORMAL_OPUS although LIGHT_DEEPSEEK comes first in the profile list", async () => {
+  test("the omitted-model default stays NORMAL_SONNET although LIGHT_DEEPSEEK comes first in the profile list", async () => {
     const order = Object.keys(policy.routing.modelSelection.profiles);
     expect(order.slice(0, 3)).toEqual(["LIGHT_DEEPSEEK", "LIGHT_TERRA", "NORMAL_DEEPSEEK"]);
     expect(order.indexOf("NORMAL_SONNET")).toBeLessThan(order.indexOf("LIGHT_SONNET"));
-    expect(policy.routing.swarmDefault.tiers.medium).toBe("NORMAL_OPUS");
+    expect(policy.routing.swarmDefault.tiers.medium).toBe("NORMAL_SONNET");
     const h = harness();
-    const tasks = [{ ...item("Omitted", "o.ts"), model: undefined }, item("Role", "r.ts", "@implSonnet"), item("Bare", "b.ts", sonnet), item("Light", "l.ts", "LIGHT_SONNET"), item("Legacy", "g.ts", "LIGHT_DEEPSEEK")];
+    const tasks = [{ ...item("Omitted", "o.ts"), model: undefined }, item("Role", "r.ts", "@implSonnet"), item("Bare", "b.ts", sonnet), item("Light", "l.ts", "LIGHT_SONNET"), item("Legacy", "g.ts", "LIGHT_DEEPSEEK"), item("Opus", "p.ts", "NORMAL_OPUS")];
     const result = await h.beforeTask({ tasks }, "default-order");
     expect(result?.input?.tasks).toMatchObject([
-      { model: `${opus}:high` }, { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` },
-      { model: `${sonnet}:low` }, { model: "deepseek/deepseek-v4-flash:low" },
+      { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` },
+      { model: `${sonnet}:low` }, { model: "deepseek/deepseek-v4-flash:low" }, { model: `${opus}:high` },
     ]);
   });
 
