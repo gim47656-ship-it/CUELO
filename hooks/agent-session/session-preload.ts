@@ -16,6 +16,10 @@ export function rememberSession(seed: SessionSeed) {
   if (recent.size > capacity) recent.delete(recent.keys().next().value!);
 }
 
+/** Chat never shows a finished command's bash trace, about half of a tool-heavy session. */
+export const TRANSCRIPT_QUERY = "deferThinking=1&deferMedia=1&omitBashTrace=1";
+
+/** `stale`: show it at once, then load the full transcript over it. */
 export type SessionSeed = SessionData & {
   preload?: { state: Promise<Awaited<ReturnType<typeof fetchAgentState>> | null>; stale: boolean };
 };
@@ -26,9 +30,27 @@ export async function fetchAgentState(id: string, signal?: AbortSignal) {
   return await response.json() as { running: boolean; state?: AgentStateResponse };
 }
 
-export function preloadSession(id: string, signal: AbortSignal): SessionSeed | Promise<SessionSeed> {
-  const url = `/api/sessions/${encodeURIComponent(id)}`;
-  const options = { cache: "no-store", signal } as const;
+async function fetchBriefTranscript(id: string, signal?: AbortSignal): Promise<SessionData> {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(id)}?${TRANSCRIPT_QUERY}&brief=1`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const data: SessionData = await response.json();
+  if (data.sessionId !== id) throw new Error("Session preload returned the wrong session");
+  return data;
+}
+
+let primed: { id: string; transcript: Promise<SessionData> } | null = null;
+
+/** App start on a session link: read its transcript alongside the session list, not after it. */
+export function primeSession(id: string) {
+  const transcript = fetchBriefTranscript(id);
+  transcript.catch(() => {});
+  primed = { id, transcript };
+}
+
+export function preloadSession(id: string, signal?: AbortSignal): SessionSeed | Promise<SessionSeed> {
+  // Only the first session opened can be the primed one; later its read would be old.
+  const early = primed?.id === id ? primed.transcript : null;
+  primed = null;
   // A failed speculative read is retried by the normal mount path. Attach the
   // rejection handler now, even if the user abandons this selection.
   const state = fetchAgentState(id, signal).catch(() => null);
@@ -37,10 +59,6 @@ export function preloadSession(id: string, signal: AbortSignal): SessionSeed | P
     rememberSession(cached);
     return { ...cached, preload: { state, stale: true } };
   }
-  return fetch(`${url}?deferThinking=1&deferMedia=1&omitBashTrace=1`, options).then(async response => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data: SessionData = await response.json();
-    if (data.sessionId !== id) throw new Error("Session preload returned the wrong session");
-    return { ...data, preload: { state, stale: false } };
-  });
+  return (early ?? fetchBriefTranscript(id, signal))
+    .then(data => ({ ...data, preload: { state, stale: data.context.brief === true } }));
 }

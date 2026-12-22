@@ -600,6 +600,29 @@ test("session switch projection omits only bash trace and leaves the full histor
   assert.deepEqual(view(contextOf(entries, "1").messages[0]).details, { trace: { seq: 2 }, exitCode: 0 });
 });
 
+test("the brief projection shortens only older tool output and keeps every message in place", () => {
+  const long = "가".repeat(5_000);
+  const entries: EntryFixture[] = [userEntry("u", null, long)];
+  for (let i = 0; i < 30; i++) {
+    entries.push(
+      { type: "message", id: `a${i}`, parentId: i ? `r${i - 1}` : "u", message: { role: "assistant", provider: "p", model: "m", content: [{ type: "text", text: long }, { type: "toolCall", id: `c${i}`, name: "bash", arguments: { command: long } }] } },
+      { type: "message", id: `r${i}`, parentId: `a${i}`, message: { role: "toolResult", toolCallId: `c${i}`, toolName: "bash", content: [{ type: "text", text: long }], details: { exitCode: 0, note: long } } },
+    );
+  }
+  const full = contextOf(entries, "r29");
+  const brief = contextOf(entries, "r29", { brief: true });
+  assert.equal(brief.brief, true);
+  assert.equal("brief" in full, false);
+  assert.deepEqual(brief.entryIds, full.entryIds);
+  assert.deepEqual(brief.messages.slice(-40), full.messages.slice(-40));
+  assert.deepEqual(brief.messages[0], full.messages[0]);
+  const cut = `${"가".repeat(199)}…`;
+  assert.deepEqual(view(brief.messages[1]).content, [{ type: "text", text: long }, { ...view(full.messages[1]).content[1], input: { command: cut } }]);
+  assert.deepEqual(brief.messages[2], { ...full.messages[2], content: [{ type: "text", text: cut }], details: { exitCode: 0, note: cut } });
+  // Nothing to shorten: the response already is the full transcript.
+  assert.equal("brief" in contextOf(entries.slice(0, 39), "r18", { brief: true }), false);
+});
+
 test("defers only base64 images from historical tool results", () => {
   const userImage = {
     type: "image",

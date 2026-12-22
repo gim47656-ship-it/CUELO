@@ -920,7 +920,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
     if (init.method === "POST" && url === "/api/update-maintenance") {
       return json({ schemaVersion: 2, resumed: true, wake: server.wake });
     }
-    const transcript = url.match(/^\/api\/sessions\/([^/?]+)\?deferThinking=1&deferMedia=1$/);
+    const transcript = url.match(/^\/api\/sessions\/([^/?]+)\?deferThinking=1&deferMedia=1(?:&omitBashTrace=1(?:&brief=1)?)?$/);
     if (transcript) {
       const id = decodeURIComponent(transcript[1]);
       // confirmUpdateResume의 세션 신원 확인은 no-store로 온다. 화면의 transcript 읽기만 붙잡는다.
@@ -1228,7 +1228,7 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
   globalThis.fetch = (async (input: URL | RequestInfo, init: RequestInit = {}) => {
     const url = String(input);
-    const transcript = url.match(/^\/api\/sessions\/([^/?]+)\?deferThinking=1&deferMedia=1$/);
+    const transcript = url.match(/^\/api\/sessions\/([^/?]+)\?deferThinking=1&deferMedia=1(?:&omitBashTrace=1(?:&brief=1)?)?$/);
     if (transcript) {
       const id = decodeURIComponent(transcript[1]);
       await server.gate;

@@ -670,7 +670,7 @@ function parseDefaultModel(models: Record<string, string>): { provider: string; 
   return { provider: selector.slice(0, slash), modelId: selector.slice(slash + 1) };
 }
 
-type ContextOptions = { deferThinking?: boolean; deferToolResultImages?: boolean; omitBashTrace?: boolean; cwd?: string };
+type ContextOptions = { deferThinking?: boolean; deferToolResultImages?: boolean; omitBashTrace?: boolean; brief?: boolean; cwd?: string };
 type OmpModelContext = ReturnType<typeof ompBuildSessionContext>;
 
 function indexEntries(entries: SessionEntry[]): Map<string, SessionEntry> {
@@ -756,9 +756,11 @@ function projectSessionContext(path: SessionEntry[], options: ContextOptions, om
     }
   }
 
+  const shortened = options.brief === true && shortenOlderToolOutput(messages);
   return {
     messages,
     entryIds,
+    ...(shortened ? { brief: true as const } : {}),
     thinkingLevel: ompCtx.thinkingLevel ?? "off",
     configuredThinkingLevel: ompCtx.configuredThinkingLevel ?? ompCtx.thinkingLevel ?? "off",
     thinkingCeiling: latestThinkingCeiling(path),
@@ -937,7 +939,10 @@ function omitToolResultBase64Images(message: AgentMessage): AgentMessage {
 // so the UI projection drops it. The session file and the live agent keep it.
 export function omitOpaqueReplayData(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant") return message;
-  const { providerPayload: _payload, ...rest } = message as AgentMessage & { providerPayload?: unknown };
+  const { providerPayload: _payload, inputTransformations: _transformations, ...rest } = message as AgentMessage & {
+    providerPayload?: unknown;
+    inputTransformations?: unknown;
+  };
   const content = message.content.map((block) => {
     if (!block || typeof block !== "object") return block;
     if (!("thinkingSignature" in block) && !("textSignature" in block)) return block;
@@ -959,18 +964,42 @@ export function omitOpaqueReplayData(message: AgentMessage): AgentMessage {
 const MAX_DISPLAY_STRING_CHARS = 500_000;
 const DISPLAY_TRUNCATION_NOTICE = "\n\n[Session persistence truncated large content]";
 
-function capDisplayStrings(value: unknown): unknown {
+// The first paint of an opened session shows only its end. Older tool calls and
+// results keep their shape but lose long strings, which are most of the payload.
+const BRIEF_FULL_MESSAGES = 40;
+const BRIEF_STRING_CHARS = 200;
+
+/** Shortens in place; whether anything was cut. */
+function shortenOlderToolOutput(messages: AgentMessage[]): boolean {
+  let shortened = false;
+  for (let i = 0; i < messages.length - BRIEF_FULL_MESSAGES; i++) {
+    const message = messages[i];
+    let brief: unknown = message;
+    if (message.role === "toolResult") {
+      brief = capDisplayStrings(message, BRIEF_STRING_CHARS, "…");
+    } else if (message.role === "assistant" && message.content.some((block) => block.type === "toolCall")) {
+      const content = message.content.map((block) => block.type === "toolCall" ? capDisplayStrings(block, BRIEF_STRING_CHARS, "…") : block);
+      if (content.some((block, index) => block !== message.content[index])) brief = { ...message, content };
+    }
+    if (brief === message) continue;
+    messages[i] = brief as AgentMessage;
+    shortened = true;
+  }
+  return shortened;
+}
+
+function capDisplayStrings(value: unknown, max = MAX_DISPLAY_STRING_CHARS, notice = DISPLAY_TRUNCATION_NOTICE): unknown {
   if (typeof value === "string") {
-    if (value.length <= MAX_DISPLAY_STRING_CHARS || value.startsWith("data:image/")) return value;
-    let kept = value.slice(0, MAX_DISPLAY_STRING_CHARS - DISPLAY_TRUNCATION_NOTICE.length);
+    if (value.length <= max || value.startsWith("data:image/")) return value;
+    let kept = value.slice(0, max - notice.length);
     const last = kept.charCodeAt(kept.length - 1);
     if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1);
-    return kept + DISPLAY_TRUNCATION_NOTICE;
+    return kept + notice;
   }
   if (Array.isArray(value)) {
     let result: unknown[] | undefined;
     for (let i = 0; i < value.length; i++) {
-      const capped = capDisplayStrings(value[i]);
+      const capped = capDisplayStrings(value[i], max, notice);
       if (capped !== value[i]) {
         result ??= value.slice();
         result[i] = capped;
@@ -982,7 +1011,7 @@ function capDisplayStrings(value: unknown): unknown {
   let result: Record<string, unknown> | undefined;
   for (const key in value) {
     if (!Object.hasOwn(value, key)) continue;
-    const capped = capDisplayStrings(value[key]);
+    const capped = capDisplayStrings(value[key], max, notice);
     if (capped !== value[key]) {
       result ??= { ...value };
       result[key] = capped;

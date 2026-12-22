@@ -11,7 +11,7 @@ import { withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { SessionData, AgentStateResponse, ThinkingLevelOption, SelectedModel, SlashCommandsResponse } from "./types";
 import { normalizeQueuedMessages, createClientId } from "./helpers";
 import type { SessionStateApi } from "./useSessionState";
-import { fetchAgentState, rememberSession, type SessionSeed } from "./session-preload";
+import { fetchAgentState, preloadSession, rememberSession, TRANSCRIPT_QUERY, type SessionSeed } from "./session-preload";
 
 export function useSessionLoading(ctx: SessionStateApi) {
   const {
@@ -35,15 +35,42 @@ export function useSessionLoading(ctx: SessionStateApi) {
     let messagesLoaded = false;
     const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid, loadSeqRef);
     const stateLoad = includeState ? beginSessionLoad(sessionIdRef, sessionGenRef, sid, stateSeqRef) : null;
+    const applyTranscript = (d: SessionData, applyThinking: boolean) => {
+      setData(d);
+      setActiveLeafId(d.leafId);
+      sessionSnapshotEntryIdRef.current = d.leafId ?? null;
+      const transcript = withLocalCommandOutputs(
+        d.context.messages,
+        d.context.entryIds ?? [],
+        localCommandOutputsRef.current.sessionId === sid ? localCommandOutputsRef.current.outputs : [],
+      );
+      updateMessages(transcript.messages);
+      updateEntryIds(transcript.entryIds);
+      setCompactedWork(d.context.compactedWork ?? null);
+      setContextUsage(d.contextUsage ?? null);
+      setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
+      setError(null);
+      if (applyThinking) {
+        setThinkingLevel((d.context.configuredThinkingLevel ?? d.context.thinkingLevel ?? "off") as ThinkingLevelOption);
+        setEffectiveThinkingLevel(d.context.thinkingLevel);
+      }
+      setThinkingCeiling((d.context.thinkingCeiling ?? null) as ThinkingCeiling | null);
+      messagesLoaded = true;
+      setLoading(false);
+    };
     try {
       if (showLoading) setLoading(true);
+      // Opened without a preload (app start, restored session): show the brief transcript first here too.
+      if (!prefetchedData && showLoading && includeState) {
+        prefetchedData = await Promise.resolve(preloadSession(sid)).catch(() => null);
+        if (!load.isCurrent()) return null;
+        if (prefetchedData?.preload?.stale && load.isLatest()) applyTranscript(prefetchedData, true);
+      }
       const preload = prefetchedData?.preload;
       const originalMessages = messagesRef.current;
       let d: SessionData | null = preload?.stale ? null : prefetchedData ?? null;
       if (!d) {
-        const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
-        if (preload) params.set("omitBashTrace", "1");
-        const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${TRANSCRIPT_QUERY}`);
         if (!load.isCurrent()) return null;
         if (res.status === 404) {
           if ((showLoading || preload?.stale) && load.isLatest() && messagesRef.current === originalMessages) {
@@ -66,29 +93,8 @@ export function useSessionLoading(ctx: SessionStateApi) {
       // includeState는 아래에서 live 상태를 직접 읽으므로 이전 관측값에 기대지 않는다.
       const liveThinking = !includeState && liveThinkingSessionRef.current === sid;
       if (applyData) {
-        setData(d);
-        setActiveLeafId(d.leafId);
-        sessionSnapshotEntryIdRef.current = d.leafId ?? null;
-        const transcript = withLocalCommandOutputs(
-          d.context.messages,
-          d.context.entryIds ?? [],
-          localCommandOutputsRef.current.sessionId === sid ? localCommandOutputsRef.current.outputs : [],
-        );
-        updateMessages(transcript.messages);
+        applyTranscript(d, !liveThinking);
         if (includeState) rememberSession(d);
-        updateEntryIds(transcript.entryIds);
-        setCompactedWork(d.context.compactedWork ?? null);
-        setContextUsage(d.contextUsage ?? null);
-        setCurrentModelOverride((current) => modelSwitchPendingRef.current ? current : null);
-        setError(null);
-        if (!liveThinking) {
-          setThinkingLevel((d.context.configuredThinkingLevel ?? d.context.thinkingLevel ?? "off") as ThinkingLevelOption);
-          setEffectiveThinkingLevel(d.context.thinkingLevel);
-        }
-        setThinkingCeiling((d.context.thinkingCeiling ?? null) as ThinkingCeiling | null);
-
-        messagesLoaded = true;
-        setLoading(false);
       }
       if (!stateLoad) {
         if (!applyData) return null;

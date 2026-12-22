@@ -519,4 +519,6 @@ export interface SessionContext {
   model: { provider: string; modelId: string } | null;
   /** 최신 compaction이 아무것도 가리지 않았으면 null. */
   compactedWork: CompactedWork | null;
+  /** Older tool output is shortened (`brief=1`); the full transcript has to follow. */
+  brief?: true;
 }

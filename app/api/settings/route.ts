@@ -4,6 +4,7 @@ import { type AnySetting, lookup } from "@oh-my-pi/pi-coding-agent/config/regist
 import { SETTING_TABS, TAB_GROUPS } from "@oh-my-pi/pi-coding-agent/config/settings-defs";
 import { liveDeviceSettingOptions } from "@oh-my-pi/pi-coding-agent/live/devices";
 import { SETTINGS_PAGES } from "@oh-my-pi/pi-coding-agent/ui/overlays/settings/pages";
+import { compressedJson } from "@/lib/compressed-json";
 import { getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { getAvailableWebThemes, getWebThemeConfig } from "@/lib/omp-theme";
@@ -154,7 +155,7 @@ export async function GET(req: Request) {
       availableThemes,
       theme,
     };
-    return NextResponse.json(translateSettingsResponseToKorean(response));
+    return compressedJson(req, translateSettingsResponseToKorean(response));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: message === "Access denied" ? 403 : 500 });

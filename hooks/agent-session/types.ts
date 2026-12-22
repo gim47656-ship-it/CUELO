@@ -19,6 +19,8 @@ export interface SessionData {
     thinkingCeiling?: string | null;
     /** History the latest compaction hid, kept only for dispatch, verdict and todo state. */
     compactedWork?: CompactedWork | null;
+    /** Older tool output is shortened; the full transcript replaces it. */
+    brief?: true;
     model: { provider: string; modelId: string } | null;
   };
 }

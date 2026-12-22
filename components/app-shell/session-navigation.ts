@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionData } from "@/hooks/useAgentSession";
 import { censusFor, readSelectionCensus, settleCensus, type CensusState } from "./session-census";
-import { forgetSession, preloadSession } from "@/hooks/agent-session/session-preload";
+import { forgetSession, preloadSession, primeSession } from "@/hooks/agent-session/session-preload";
 import { createSessionListClient, initialSessionList } from "@/lib/session-list-client";
 import type { InitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
@@ -162,6 +162,9 @@ export function useSessionNavigation({
   useEffect(() => () => sessionPreloadAbortRef.current?.abort(), []);
 
   const initialSessionId = initialNavigation.sessionId;
+  useEffect(() => {
+    if (initialSessionId) primeSession(initialSessionId);
+  }, [initialSessionId]);
   const [activeCwd, setActiveCwd] = useState<string | null>(null);
   const activeProjectRootRef = useRef<string | null>(null);
   // True once the initial ?session= URL param has been resolved (or confirmed absent)

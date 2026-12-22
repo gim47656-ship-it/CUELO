@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { forgetSession, preloadSession, rememberSession } from "./session-preload";
+import { forgetSession, preloadSession, primeSession, rememberSession } from "./session-preload";
 
 const original = globalThis.fetch;
 const ids = Array.from({ length: 7 }, (_, i) => `fixture-${i}`);
@@ -21,7 +21,7 @@ test("cold reads overlap; recent displays are synchronous, not reused state; evi
   const open = (id: string) => preloadSession(id, new AbortController().signal);
   const cold = await open(ids[0]);
   expect(paths).toContain(`/api/sessions/${ids[0]}/state`);
-  expect(paths).toContain(`/api/sessions/${ids[0]}?deferThinking=1&deferMedia=1&omitBashTrace=1`);
+  expect(paths).toContain(`/api/sessions/${ids[0]}?deferThinking=1&deferMedia=1&omitBashTrace=1&brief=1`);
   pending.resolve(Response.json({ running: false }));
   expect(await cold.preload?.state).toEqual({ running: false });
   rememberSession(cold);
@@ -34,6 +34,39 @@ test("cold reads overlap; recent displays are synchronous, not reused state; evi
   expect((await open(ids[0])).preload?.stale).toBe(true);
   forgetSession(ids[0]);
   expect((await open(ids[0])).preload?.stale).toBe(false);
+});
+
+test("a brief transcript is shown at once but still has to be replaced by the full one", async () => {
+  globalThis.fetch = (async input => Response.json(String(input).endsWith("/state")
+    ? { running: false } : { sessionId: ids[0], context: { messages: [], brief: true } })) as typeof fetch;
+  expect((await preloadSession(ids[0])).preload?.stale).toBe(true);
+});
+
+test("the primed start session is read once, with fresh state, and never reused for a later open", async () => {
+  const paths: string[] = [];
+  globalThis.fetch = (async input => {
+    const url = String(input);
+    paths.push(url);
+    return Response.json(url.endsWith("/state") ? { running: true } : { sessionId: url.split("/").at(-1)?.split("?")[0], context: { messages: [] } });
+  }) as typeof fetch;
+  const transcripts = (id: string) => paths.filter(path => path.includes(`${id}?`)).length;
+  primeSession(ids[0]);
+  expect(paths.some(path => path.endsWith("/state"))).toBe(false);
+  const seed = await preloadSession(ids[0]);
+  expect(await seed.preload?.state).toEqual({ running: true });
+  expect(transcripts(ids[0])).toBe(1);
+  await preloadSession(ids[0]);
+  expect(transcripts(ids[0])).toBe(2);
+  primeSession(ids[1]);
+  await preloadSession(ids[2]);
+  await preloadSession(ids[1]);
+  expect(transcripts(ids[1])).toBe(2);
+});
+
+test("a failed primed read rejects its open so the full load can retry", async () => {
+  globalThis.fetch = (async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
+  primeSession(ids[0]);
+  await expect(Promise.resolve(preloadSession(ids[0]))).rejects.toThrow("HTTP 500");
 });
 
 test("a mismatched transcript never becomes a seed, including when state fails first", async () => {

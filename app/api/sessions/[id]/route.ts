@@ -46,6 +46,7 @@ export async function GET(
       deferThinking: searchParams.has("deferThinking"),
       deferToolResultImages: searchParams.has("deferMedia"),
       omitBashTrace: searchParams.get("omitBashTrace") === "1",
+      brief: searchParams.get("brief") === "1",
     };
     // A live session changes in memory before its file does, so only a stopped
     // large session's response is reused, and only for the same file bytes.

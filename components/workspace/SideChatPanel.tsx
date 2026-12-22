@@ -19,6 +19,7 @@ import {
   type SideChatTurn,
 } from "@/lib/hanse-sidechat-client";
 import { sendAgentCommand } from "@/lib/agent-client";
+import { TRANSCRIPT_QUERY } from "@/hooks/agent-session/session-preload";
 import { useAccountFace } from "@/hooks/useAccountFaces";
 import { AccountAvatar } from "@/components/workspace/AccountAvatar";
 import { useInlineSticker } from "@/lib/inline-sticker";
@@ -201,7 +202,7 @@ export function SideChatPanel({
     if (!visible || !normalizedSessionId || identityReadForRef.current === normalizedSessionId) return;
     let current = true;
     const sid = normalizedSessionId;
-    void fetch(`/api/sessions/${encodeURIComponent(sid)}?deferThinking=1&deferMedia=1`, { cache: "no-store" })
+    void fetch(`/api/sessions/${encodeURIComponent(sid)}?${TRANSCRIPT_QUERY}&brief=1`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return latestSideChatAssistantIdentity(await response.json());

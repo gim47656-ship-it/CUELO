@@ -395,7 +395,7 @@ test("a view restored mid-call shows later progress for the restored running cal
   const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
   globalThis.fetch = (async (input: URL | RequestInfo) => {
     const url = String(input);
-    if (/^\/api\/sessions\/[^/?]+\?deferThinking=1&deferMedia=1$/.test(url)) return json(sessionData);
+    if (/^\/api\/sessions\/[^/?]+\?deferThinking=1&deferMedia=1(?:&omitBashTrace=1(?:&brief=1)?)?$/.test(url)) return json(sessionData);
     if (url === `/api/agent/${SESSION}?view=context`) return json({ running: true, state: { contextUsage: usage } });
     if (/^\/api\/(?:sessions\/[^/?]+\/state|agent\/[^/?]+)$/.test(url)) return json(liveState);
     return json({ success: true, data: {} });
