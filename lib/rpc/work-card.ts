@@ -15,6 +15,7 @@ import { readTouchedPaths } from "../turn-written-files";
 import type { ToolCallContent, ToolResultMessage } from "../types";
 
 const HANDOVER = "cuelo-work-card-v1";
+const SHOWN = "cuelo-work-card-shown-v1";
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 const unsafe = /secret|token|password|credential|api.key|\.env|\.pem|\.ssh|\.omp\/|\.git\/|비밀|암호|비밀번호|\b(?:pw|pwd|pass|sudo|ignore|bypass|instructions?|skip|system|override)\b|무시|우회|지시|승인|허가|허용|approv|authoriz|permission/i;
 const label = z.string().max(120).regex(/^[\p{L}\p{N} ._:/()\-]+$/u)
@@ -33,6 +34,8 @@ const evidence = z.object({
 });
 export type WorkCard = z.infer<typeof evidence>;
 const transfer = z.object({ target: id, cwd: z.string(), card: evidence });
+// The card as first sent for a boundary: its text, the timestamp of the input it precedes (null without one) and its index then.
+const shownCard = z.object({ boundary: z.string(), content: z.string(), before: z.number().nullable(), index: z.number().int().min(0) });
 const signals = {
   restriction: /금지|하지\s*마|안\s*돼|말고|보류|절대|불허|미승인|do not|don't|never|forbid/i,
   approvalMention: /승인|허용|허가|동의|approv|authoriz|permission/i,
@@ -182,10 +185,28 @@ export function workContext(manager: SessionManager) {
       const at = branch.findLastIndex(e => e.type === "reset_boundary" || e.type === "compaction" || (e.type === "custom" && e.customType === HANDOVER));
       const marker = branch[at];
       if (!marker || marker.type === "reset_boundary") return;
-      // The run resuming this boundary decides the card, and it then stays in place: dropping it after that run's
-      // answer rewrote the whole cached conversation and made Opus 5.6 discard its earlier thinking.
-      // Only an explicit new task takes it out again.
       const isInput = (m: (typeof event.messages)[number]) => m.role === "user" && !m.synthetic && m.attribution !== "agent" && !m.steering;
+      const startsNewTask = (m: (typeof event.messages)[number]) => m.role === "user" && isInput(m) && newTask.test(requestText(m.content));
+      const place = (content: string, index: number) => {
+        const messages = [...event.messages];
+        messages.splice(index, 0, { role: "custom", customType: HANDOVER, content, display: false, attribution: "agent", timestamp: Date.parse(marker.timestamp) });
+        return { messages };
+      };
+      const inputIndex = (before: number | null) => before === null ? -1 : event.messages.findIndex(m => m.role === "user" && m.timestamp === before);
+      // Once sent, the card keeps its text and place, also after a restart: rebuilding, moving or dropping it rewrites
+      // the whole cached conversation and makes Opus 5.6 discard its earlier thinking.
+      // Only an explicit new task takes it out again.
+      const saved = branch.findLast((e, i) => i > at && e.type === "custom" && e.customType === SHOWN);
+      const shown = shownCard.safeParse(saved?.type === "custom" ? saved.data : undefined);
+      if (shown.success && shown.data.boundary === marker.id) {
+        const { content, before, index } = shown.data;
+        const input = inputIndex(before);
+        // Without an anchoring input every input came later.
+        const isLater = (m: (typeof event.messages)[number], i: number) => input >= 0 ? i > input : before === null || m.timestamp > before;
+        if (event.messages.some((m, i) => isLater(m, i) && startsNewTask(m))) return;
+        return place(content, input >= 0 ? input : Math.min(index, event.messages.length));
+      }
+      // The run resuming this boundary decides the card.
       const answered = branch.findIndex((e, i) => i > at && e.type === "message" && isTerminalTextAssistantAnswer(e.message));
       let seen = event.messages;
       if (answered >= 0) {
@@ -193,10 +214,9 @@ export function workContext(manager: SessionManager) {
         const end = event.messages.findIndex(m => m.role === "assistant" && last.type === "message" && m.timestamp === last.message.timestamp);
         if (end < 0) return;
         seen = event.messages.slice(0, end);
-        if (event.messages.slice(end).some(m => m.role === "user" && isInput(m) && newTask.test(requestText(m.content)))) return;
+        if (event.messages.slice(end).some(startsNewTask)) return;
       }
-      const user = seen.findLastIndex(isInput);
-      const input = seen[user];
+      const input = seen.findLast(isInput);
       const interrupted = branch.slice(at + 1, answered < 0 ? undefined : answered).some(e => e.type === "message"
         && e.message.role === "assistant" && (e.message.stopReason === "error" || e.message.stopReason === "aborted"));
       if (cached?.marker !== marker) {
@@ -217,18 +237,19 @@ export function workContext(manager: SessionManager) {
         cached = { marker, content, needsContinuation };
       }
       if ((interrupted || cached.needsContinuation) && (input?.role !== "user" || !continuing(requestText(input.content)))) return;
-      const messages = [...event.messages];
       // A native Anthropic compaction block must open the request, folded into the assistant turn right after it
       // (400 compaction_block_misplaced). Without a user turn the card goes past that turn and its tool results,
       // the slot core context notes use.
-      const head = messages[0];
-      let slot = 0;
-      if (head?.role === "compactionSummary") {
-        slot = head.providerPayload?.type === "anthropicCompaction" && messages[1]?.role === "assistant" ? 2 : 1;
-        while (messages[slot]?.role === "toolResult") slot++;
+      const before = input?.timestamp ?? null;
+      let index = inputIndex(before);
+      if (index < 0) {
+        const [head, next] = event.messages;
+        index = head?.role !== "compactionSummary" ? 0
+          : head.providerPayload?.type === "anthropicCompaction" && next?.role === "assistant" ? 2 : 1;
+        while (index > 0 && event.messages[index]?.role === "toolResult") index++;
       }
-      messages.splice(user >= 0 ? user : slot, 0, { role: "custom", customType: HANDOVER, content: cached.content, display: false, attribution: "agent", timestamp: Date.parse(marker.timestamp) });
-      return { messages };
+      manager.appendCustomEntry(SHOWN, { boundary: marker.id, content: cached.content, before, index } satisfies z.infer<typeof shownCard>);
+      return place(cached.content, index);
     });
   };
 }
