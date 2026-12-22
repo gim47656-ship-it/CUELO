@@ -157,7 +157,8 @@ describe("publicationNote", () => {
     expect(run().exitCode).toBe(0);
     await put(tree, "CHANGELOG.md", "# Changelog\n\nGemini 연동을 추가했다.\n");
     const refused = run();
-    expect(refused.exitCode).toBe(1);
+    // 65: 같은 파일이면 다시 돌려도 거절된다는 뜻이라 finalize-checks가 재실행하지 않는다.
+    expect(refused.exitCode).toBe(65);
     expect(refused.stdout.toString()).toContain("CHANGELOG.md:3: model name");
   });
 });

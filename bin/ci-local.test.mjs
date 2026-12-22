@@ -99,6 +99,42 @@ test("app waits for both independent checks and blocks tests on either failure",
   assert.deepEqual(steps().sort(), ["lint", "test", "typecheck"]);
 });
 
+test("only a gate that rejects the files counts as a finding; crashes, kills and failed tests keep their rerun", { skip: process.platform === "win32" }, async (t) => {
+  const dir = fixture(t);
+  const scripts = Object.fromEntries(["typecheck", "lint", "test"].map(name => [name, `bun check.js ${name}`]));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts }));
+  // lint answers half a second after typecheck has started, so an exit there is always seen first; "hold" never ends on its own.
+  writeFileSync(join(dir, "check.js"), `
+    const fs = require("node:fs"), name = process.argv[2], exits = JSON.parse(process.env.EXITS);
+    const end = () => exits[name] === "hold" ? setInterval(() => {}, 60_000) : process.exit(exits[name] ?? 0);
+    if (name === "typecheck") fs.writeFileSync("typecheck.pid", String(process.pid));
+    if (name !== "lint" || !exits.typecheck) end();
+    else {
+      const wait = setInterval(() => { if (!fs.existsSync("typecheck.pid")) return; clearInterval(wait); setTimeout(end, 500); }, 20);
+    }
+  `);
+  const pid = join(dir, "typecheck.pid");
+  const alive = (id) => { try { process.kill(id, 0); return true; } catch { return false; } };
+  for (const [gib, exits, finding] of [
+    [12, { lint: 1 }, true], [11, { lint: 1 }, true], [12, { typecheck: 2 }, true], [12, { typecheck: "hold", lint: 1 }, true],
+    [12, { lint: 2 }, false], [12, { typecheck: 134 }, false], [12, { typecheck: 134, lint: 1 }, false], [12, { test: 1 }, false],
+  ]) {
+    rmSync(pid, { force: true });
+    await assert.rejects(runApp({ ...process.env, GITHUB_ACTIONS: "false", EXITS: JSON.stringify(exits) }, new AbortController().signal,
+      { cwd: dir, cores: 8, gib }), (error) => assert.equal(Boolean(error.finding), finding, `${gib} ${JSON.stringify(exits)}`) ?? true);
+    if (exits.typecheck !== "hold") continue;
+    const held = Number(readFileSync(pid, "utf8"));
+    for (let i = 0; alive(held) && i < 100; i++) await new Promise((done) => setTimeout(done, 50));
+    assert.equal(alive(held), false, "a rejection by lint stops the typecheck still running");
+  }
+  // The command line reports it: public-notes starts python3, a finding exits 1 and a missing script exits 2.
+  for (const [end, status] of [["process.exit(1)", 65], ["process.exit(2)", 1], ["process.kill(process.pid, 'SIGKILL')", 1]]) {
+    writeFileSync(join(dir, "python3"), `#!${process.execPath}\n${end};`, { mode: 0o755 });
+    const result = spawnSync(process.execPath, [runner, "public-notes"], { env: { HOME: dir, PATH: dir }, encoding: "utf8" });
+    assert.equal(result.status, status, `${end}: ${result.stderr}`);
+  }
+});
+
 test("shared memory limits nested workers without changing extension coverage", () => {
   const serial = extensionTestCommand(undefined, false, 1);
   for (const [cores, gib, extensions, core] of [

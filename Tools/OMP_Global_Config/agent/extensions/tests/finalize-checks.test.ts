@@ -1,6 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, watch } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -375,6 +375,24 @@ const t = setInterval(() => { if (!fs.existsSync(p.join(dir, 'held'))) return; c
   await rm(join(f.scratch, "flag"));
   expect((await f.run({ concurrency: 2 }))?.checks.map(({ name, reused }) => [name, reused])).toEqual([["held", true], ["failing", false]]);
   expect(await readFile(join(f.scratch, "held-runs"), "utf8")).toBe("x");
+});
+
+test("a finding from the real ci-local stops the checks still running and is refused without a rerun", async () => {
+  const f = await fixture();
+  await mkdir(join(f.root, "bin"));
+  await mkdir(join(f.root, ".github", "scripts"), { recursive: true });
+  await copyFile(fileURLToPath(new URL("../../../../../bin/ci-local.mjs", import.meta.url)), join(f.root, "bin", "ci-local.mjs"));
+  // held never ends on its own; the scan rejects the files once held has started.
+  await writeFile(join(f.root, ".github", "scripts", "public-notes-scan.py"), `import os, time
+while not os.path.exists(${JSON.stringify(join(f.scratch, "held"))}): time.sleep(0.02)
+open(${JSON.stringify(join(f.scratch, "scans"))}, "a").write("x")
+raise SystemExit(1)
+`);
+  await f.config([meet(f.scratch, "held", ["src/"], "hold"), { ...suite("public-notes"), timeoutSeconds: 20 }]);
+  const error = await f.run({ concurrency: 2 }).catch((caught: Error) => caught);
+  expect(String(error)).toMatch(/public-notes exited 65[\s\S]*Full log: .*\/2\.log\n/);
+  expect(await readFile(join(f.scratch, "scans"), "utf8")).toBe("x");
+  expect(gone((await marker(f.scratch, "held"))[1])).toBe(true);
 });
 
 test("only the isolated core retry receives the earlier failed filename", async () => {

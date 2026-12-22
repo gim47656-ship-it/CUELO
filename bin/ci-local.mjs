@@ -24,6 +24,11 @@ const availableGiB = () => process.env.OMP_FINALIZE_RUN_ID && process.env.GITHUB
   ? process.availableMemory() / 1024 ** 3 : Infinity;
 const sharedGiB = availableGiB();
 
+// Files a gate rejects are rejected again on a rerun. ci-local then exits with this status, and finalize-checks stops the other
+// suites and skips the rerun. A kill, an ESLint crash or a failed test exits 1 and keeps the rerun. A gate script that throws
+// also exits 1 and so counts as a rejection: publication is refused without the rerun, never let through.
+const findingStatus = 65;
+
 // ci.yml names a JSON-lines file in CUELO_CI_CHECKS; each check below is appended to it for the job summary
 // (.github/scripts/ci-summary.mjs), which counts preflight gates apart from direct tests. Unset elsewhere.
 let checksFile;
@@ -34,6 +39,10 @@ async function phase(category, name, body) {
     const value = await body();
     outcome = "success";
     return value;
+  } catch (error) {
+    // tsc exits 2 on type errors; for ESLint 2 is a crash.
+    if (category === "gate" && (error.failure === "exit 1" || (name === "typecheck" && error.failure === "exit 2"))) error.finding = true;
+    throw error;
   } finally {
     if (checksFile) {
       appendFileSync(checksFile, `${JSON.stringify({ category, name, outcome, seconds: Number(((performance.now() - start) / 1000).toFixed(1)) })}\n`);
@@ -113,7 +122,7 @@ async function run([program, ...args], cwd, env, signal) {
   console.log(`$ ${[program, ...args].join(" ")}`);
   const failure = await runChild(program, args, { cwd, env, stdio: ["ignore", "inherit", "inherit"] }, signal);
   signal.throwIfAborted();
-  if (failure) throw new Error(`${[program, ...args].join(" ")}: ${failure}`);
+  if (failure) throw Object.assign(new Error(`${[program, ...args].join(" ")}: ${failure}`), { failure });
 }
 
 function coreTarget(directory) {
@@ -475,15 +484,21 @@ const localHost = () => ({ cwd: root, cores: availableParallelism(), gib: Math.m
 /** Runs independent package scripts, together only within the local app's two-worker budget. */
 export async function runGates(scripts, env, signal, { cwd, cores, gib } = localHost()) {
   const parallel = env.GITHUB_ACTIONS !== "true" && appTestFlags(cores, gib).length > 0;
-  const check = (script) => phase("gate", script, () => run(["bun", "run", script], cwd, env, signal));
+  const check = (script, stopSignal) => phase("gate", script, () => run(["bun", "run", script], cwd, env, stopSignal));
   if (parallel) {
-    // Drain both children before the next suite or cleanup, including on failure.
-    const results = await Promise.allSettled(scripts.map(check));
+    // A rejection stops the other gate. After any other failure both drain before the next suite or cleanup.
+    const rejected = new AbortController();
+    const either = AbortSignal.any([signal, rejected.signal]);
+    const results = await Promise.allSettled(scripts.map(script => check(script, either).catch((error) => {
+      if (error.finding) rejected.abort(Object.assign(new Error(`stopped: ${script} rejected the files`), { signal: "SIGTERM" }));
+      throw error;
+    })));
     signal.throwIfAborted();
-    const errors = results.filter(result => result.status === "rejected").map(result => result.reason);
-    if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join("; "));
+    const errors = results.filter(result => result.status === "rejected").map(result => result.reason).filter(error => error !== rejected.signal.reason);
+    // Beside a crash or a kill the suite keeps its ordinary failure.
+    if (errors.length) throw Object.assign(new AggregateError(errors, errors.map(error => error.message).join("; ")), { finding: errors.every(error => error.finding) });
   } else {
-    for (const script of scripts) await check(script);
+    for (const script of scripts) await check(script, signal);
   }
 }
 
@@ -765,7 +780,8 @@ async function main(args) {
         }
         console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
       } catch (error) {
-        process.exitCode = signal.aborted ? 128 + osConstants.signals[signal.reason.signal] : 1;
+        const status = error.finding ? findingStatus : 1;
+        process.exitCode = signal.aborted ? 128 + osConstants.signals[signal.reason.signal] : [undefined, status].includes(process.exitCode) ? status : 1;
         console.error(`=== ${suite}: failed (${((performance.now() - start) / 1000).toFixed(1)}s): ${error.message} ===`);
         if ((!sourcePrepared && !["public-notes", "public-scan", "private-files"].includes(suite)) || signal.aborted) break;
       }

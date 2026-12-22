@@ -16,6 +16,9 @@ import { candidateCommit, candidatePolicyChange, LOCAL_CHECK_CORES, planRemoteCh
 
 export const FINALIZE_CHECKS_CONFIG = ".finalize-checks.json";
 export class FinalizeChecksRefusal extends Error {}
+// A check exits with this status when a rerun on the same files cannot pass, such as a lint or type error
+// (bin/ci-local.mjs sends it). Any other failure may come from load on this PC and keeps its solo rerun.
+const FINDING_STATUS = 65;
 const DEFAULT_TIMEOUT_SECONDS = 1_200;
 const MAX_TIMER_MS = 2_147_483_647;
 const TERMINATION_GRACE_MS = 10_000;
@@ -388,7 +391,7 @@ async function fingerprint(
   }
 }
 
-type CommandFailure = { reason: string; refused: boolean };
+type CommandFailure = { reason: string; refused: boolean; finding?: boolean };
 
 async function runCommand(check: Check, cwd: string, env: NodeJS.ProcessEnv, fd: number, signal?: AbortSignal): Promise<CommandFailure | undefined> {
   if (signal?.aborted) return { reason: "was cancelled", refused: false };
@@ -403,7 +406,7 @@ async function runCommand(check: Check, cwd: string, env: NodeJS.ProcessEnv, fd:
   child.once("error", (error) => done({ reason: `could not start: ${error.message}`, refused: false }));
   child.once("close", (code, by) => done(code === 0 ? undefined : code === null
     ? { reason: `was terminated by ${by ?? "an unknown signal"}`, refused: false }
-    : { reason: `exited ${code}`, refused: true }));
+    : { reason: `exited ${code}`, refused: true, finding: code === FINDING_STATUS }));
   let stopped: CommandFailure | undefined;
   let terminating: Promise<unknown> | undefined;
   let hardKill: ReturnType<typeof setTimeout> | undefined;
@@ -968,7 +971,9 @@ async function runSelectedChecks(
     const stable = prior?.sourceComplete && after?.sourceComplete && !changed;
     const changedDetail = `${check.name}'s publication candidate inputs changed during the check. Call the publication tool again when the inputs are stable.`;
     if (failure) {
-      const detail = [`${check.name} ${failure.reason} (${seconds}s).`, candidateContext, tail && `Last output:\n${tail}`, `Full log: ${log}`, "Fix the failing check, then call the publication tool again."].filter(Boolean).join("\n");
+      const detail = [`${check.name} ${failure.reason} (${seconds}s).`, candidateContext, tail && `Last output:\n${tail}`, `Full log: ${log}`,
+        failure.finding && "The same files fail this check again, so it is not rerun and the other checks are not waited for.",
+        "Fix the failing check, then call the publication tool again."].filter(Boolean).join("\n");
       if (failure.refused) {
         if (candidateTree || stable) throw new FinalizeChecksRefusal(detail);
         throw new Error(`${detail}\n${changed ? changedDetail : "Could not verify that the publication candidate was unchanged."}`);
@@ -1054,7 +1059,8 @@ async function runSelectedChecks(
     }
     // A failure does not stop the other checks: they were not at fault, and the solo rerun below has to wait for them anyway.
     // 12-07: a flaky extension test cancelled harness-core 2 s before it finished, and harness-core then ran again alone (about 100 s).
-    // Only an abort or a runner error stops every check.
+    // Only an abort, a runner error or a finding stops every check. A finding has no rerun to wait for (12-23: eight of them in
+    // ten days cost 20 minutes of waiting, and all seven reruns failed again).
     const stop = new AbortController();
     const forward = () => stop.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", forward, { once: true });
@@ -1068,7 +1074,9 @@ async function runSelectedChecks(
             const entry = await take(pending, stop.signal);
             if (!entry) return;
             try {
-              done.push(await execute(entry, stop.signal));
+              const result = await execute(entry, stop.signal);
+              done.push(result);
+              if (result.failure?.finding) stop.abort();
             } finally {
               active.delete(entry);
               wake?.abort();
@@ -1089,7 +1097,8 @@ async function runSelectedChecks(
     }
     // A check that failed beside others runs once more alone, one at a time. On a loaded PC, timing tests failed under concurrency
     // and passed alone (2026-12-06: four runs, a different test each time). One that fails again alone still refuses publication.
-    const retry = ran.filter(entry => entry.failure && (!memory || overlapped.has(entry.index)));
+    const finding = ran.find(entry => entry.failure?.finding);
+    const retry = finding ? [] : ran.filter(entry => entry.failure && (!memory || overlapped.has(entry.index)));
     if (!options.signal?.aborted && retry.length) {
       const again: Ran[] = [];
       for (const entry of retry) {
@@ -1099,7 +1108,7 @@ async function runSelectedChecks(
       }
       ran = [...ran.filter(entry => !retry.includes(entry)), ...again].sort((a, b) => a.index - b.index);
     }
-    const failed = ran.find((entry) => entry.failure);
+    const failed = finding ?? ran.find((entry) => entry.failure);
     // Passing checks are settled and recorded for reuse even when another check failed; that failure is still what is reported.
     for (const entry of ran) {
       if (entry === failed) continue;
