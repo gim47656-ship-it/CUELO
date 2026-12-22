@@ -1,5 +1,6 @@
 # Turnkey local deployment. See docs/docker.md for what each setting does.
 #
+#   mkdir -p ~/cuelo-workspace
 #   CUELO_PASSWORD='a-long-random-password' \
 #   OMP_UID=$(id -u) OMP_GID=$(id -g) docker compose up --build
 #
@@ -30,9 +31,9 @@ services:
       # The same directory the omp CLI writes: sessions, config and model roles
       # are shared with the terminal.
       - ${OMP_HOME:-${HOME}/.omp}:/home/omp/.omp
-      # The projects CUELO may open. Narrow this to the tree you want the
-      # agent to reach.
-      - ${CUELO_WORKSPACE:-.}:/workspace
+      # A folder that holds the checkouts CUELO may open, never a checkout itself:
+      # worktrees go next to each checkout, and / in the container is read-only for omp.
+      - ${CUELO_WORKSPACE:-${HOME}/cuelo-workspace}:/workspace
       - ${CUELO_GH_CONFIG:-./.omp/cloud-gh}:/home/omp/.config/gh
     cpus: ${CUELO_CPU_LIMIT:-1.0}
     mem_limit: ${CUELO_MEMORY_LIMIT:-4g}

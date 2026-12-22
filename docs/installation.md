@@ -28,7 +28,7 @@ cuelo start
 
 1. 기존 `omp --version`과 본인 `~/.omp/agent`의 `config.yml`, 계정, 세션이 있는지 확인합니다. **`omp-web`은 설치할 필요가 없습니다.** 독립 `omp`가 있다고 Node.js/npm과 Bun이 따라오는 것은 아니므로, 아래 필요 조건도 설치하고 확인합니다.
 2. `npm install -g cuelo` → `cuelo setup` → `cuelo start`를 실행합니다. `setup`은 기존 `config.yml`과 동명 하네스 파일을 **덮어쓰지 않고**, 현재 `omp` 프로필에 없는 공개 파일만 더합니다. 기존 `agent.db`, `models.yml`, skills, 세션도 보존합니다. 앱 패치는 설치된 `cuelo` 패키지의 SDK에만 적용되며, 별도 독립 `omp`에는 적용되지 않습니다.
-3. 브라우저에서 출력 주소를 열고 **설정 > 모델·계정**에서 기존 로그인 상태와 사용할 모델을 확인합니다. `cuelo health`는 네 서비스 응답만 검사하므로 로그인과 대화 성공을 뜻하지 않습니다.
+3. 브라우저에서 출력 주소를 열고 **설정 > 모델·계정**에서 기존 로그인 상태와 사용할 모델을 확인합니다. `cuelo health`는 앱의 로컬 HTTP 응답만 검사하므로 로그인과 대화 성공을 뜻하지 않습니다.
 4. 기존 `config.yml`이면 `--model`·`--role`을 다시 줘도 설치기가 무시합니다. 아래 [기존 프로필의 역할과 Jev 보완](#기존-프로필의-역할과-jev-보완)대로 **현재 모델 역할과 제공자 자격을 직접 확인**해야 Main/Maker/Jev가 동작합니다. 기존 로그인·세션을 삭제하거나 프로필을 새로 복사할 필요는 없습니다.
 
 이 경로는 **기존 프로필을 흉내 낸 격리 HOME**에서 설정 보존과 누락 보고를 확인한 경계 검사입니다. 실제 사용자 `omp` 홈을 수정하거나 새 Linux OS를 부팅해 처음부터 끝까지 검증한 결과는 아닙니다.
@@ -46,6 +46,7 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | Jev 판정 자격 | 하네스의 구조화 판정(요청별 MCP 선택, 캐릭터 호출 판정 등)을 쓰려면 외부 필수. Maker 발주에는 쓰지 않습니다. 아래 Jev 절에서 판정 모델과 자격을 고릅니다. 기본은 TypeSafe API 키로 `modelRoles.judge`에 `typesafe/jev-1.14.0`을 지정하는 방법이고, 그 키가 없으면 OpenRouter의 Jev로 넘어갑니다. |
 | 독립 `omp` CLI | 기본 앱 대화의 필수는 아닙니다. 터미널 `omp` 작업, usage의 CLI fallback, `stats` 집계가 필요할 때 [공식 설치 절차](https://github.com/can1357/oh-my-pi#install)를 따르고 `omp --version`을 확인합니다. 사용량 사이드카는 같은 패키지 SDK를 우선 읽고 실패 시 `OMP_EXE`를 먼저 보며, 없으면 CUELO 폴더의 `node_modules/.bin/omp`를 쓰고 없을 때만 `PATH`의 `omp`를 찾습니다. CUELO 설치기는 CLI를 설치하지 않습니다. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/)와 NVIDIA SkillSpector v2.13.4 | 선택. 외부 스킬을 설치하거나 업데이트하기 전에 보안 검사를 하는 데 씁니다. 없으면 CUELO가 검사하지 못했다는 경고를 보이고, 사용자가 확인해야만 설치합니다. 설치 명령과 자세한 내용은 [스킬 설치와 업데이트](skills.md)를 봅니다. |
+| [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) (`pwsh`) | 선택. 하네스의 `git_finalize`와 `git_integrate`로 commit과 push를 마감할 때 필요합니다. 설치 후 `pwsh --version`을 확인합니다. Docker 이미지에는 들어 있습니다. |
 
 배포판 패키지 관리자나 공식 설치 스크립트를 써도 됩니다. 네트워크와 설치 권한이 없는 PC에서는 먼저 설치본과 승인된 계정, 접속 방법을 준비해야 합니다. 제공자 로그인, Git/CLI와 OS 설치, 유료 모델 호출을 `setup`이 대신하지 않습니다.
 

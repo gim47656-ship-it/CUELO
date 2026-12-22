@@ -8,9 +8,10 @@ Docker 이미지는 CUELO 웹을 실행하며, 사용량·사이드챗·서브�
 
 ## Compose로 시작하기
 
-저장소 루트에서 실행합니다.
+CUELO 저장소 루트에서 실행합니다. 첫 줄은 작업할 저장소들을 모아 둘 폴더를 미리 만듭니다. 없는 폴더를 Docker가 대신 만들면 root 소유가 되어 컨테이너에서 쓸 수 없습니다.
 
 ```bash
+mkdir -p ~/cuelo-workspace
 CUELO_PASSWORD='긴-임의-비밀번호' \
 OMP_UID=$(id -u) OMP_GID=$(id -g) docker compose up --build -d
 ```
@@ -24,7 +25,7 @@ Linux에서는 `OMP_UID`·`OMP_GID`를 마운트 디렉터리 소유자와 맞�
 | 변수 | 용도 |
 | --- | --- |
 | `OMP_HOME` | 호스트의 omp 프로필 디렉터리. 기본 `${HOME}/.omp` |
-| `CUELO_WORKSPACE` | 컨테이너에 공개할 저장소 디렉터리. 기본 현재 디렉터리 |
+| `CUELO_WORKSPACE` | 저장소들을 담은 호스트의 상위 폴더. 컨테이너의 `/workspace`가 됩니다. 기본 `${HOME}/cuelo-workspace` |
 | `CUELO_GH_CONFIG` | GitHub CLI 인증 저장 위치. 기본 `./.omp/cloud-gh` |
 | `CUELO_PORT` | 호스트 loopback 포트. 기본 `30141` |
 | `CUELO_ALLOWED_HOSTS` | HTTPS 프록시에 사용할 정확한 호스트 이름 |
@@ -33,6 +34,10 @@ Linux에서는 `OMP_UID`·`OMP_GID`를 마운트 디렉터리 소유자와 맞�
 | `CUELO_CPU_LIMIT` / `CUELO_MEMORY_LIMIT` | 실행 자원 상한. 기본 `1.0` CPU / `4g` |
 
 이 변수는 Compose 옆 `.env`에 둘 수 있습니다. 인증이 들어 있는 `.env`와 프로필을 Git에 올리지 마세요.
+
+`CUELO_WORKSPACE`에는 저장소 자체가 아니라 그 상위 폴더를 지정하세요. CUELO는 worktree를 저장소 옆의 `<저장소>-worktrees`에 만듭니다. 저장소 자체를 `/workspace`에 마운트하면 이 폴더가 `/workspace-worktrees`가 되어 권한 오류(`EACCES`)로 실패합니다.
+
+0.10.622까지는 기본값이 Compose를 실행한 현재 디렉터리였습니다. `CUELO_WORKSPACE` 없이 쓰던 경우 저장소를 `~/cuelo-workspace` 아래로 옮기거나, 저장소들이 있는 상위 폴더를 `CUELO_WORKSPACE`로 지정하세요. 컨테이너 안 경로가 `/workspace`에서 `/workspace/<저장소>`로 바뀌므로 프로젝트를 다시 열어야 합니다.
 
 ## Tailscale과 PWA
 

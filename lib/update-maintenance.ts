@@ -198,10 +198,23 @@ function normalizeCommand(request: ExternalUpdateRequest): MaintenanceCommand | 
 const CLEANUP_OWNER_EXITED_REASON = "정리 실행이 결과를 남기지 않고 끝났습니다.";
 
 /**
+ * 영수증에 적힌 Linux 부팅 ID와 시작 tick이 지금 그 pid의 값과 다른지 본다(update-state.mjs의 ownerAlive와 같은 규칙).
+ * 다르면 재부팅이나 PID 재사용으로 원래 프로세스는 끝난 것이다. `/proc`을 읽지 못하면 null이다.
+ */
+function linuxProcessReplaced(pid: number, identity: JsonRecord): boolean | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() !== identity.bootId
+      || Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) !== identity.startTicks;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * `running`으로 남은 정리 receipt를 쓴 실행이 이미 끝났는지 본다. 끝난 실행은 receipt를 더 바꾸지 못해 상단 줄이
  * "정리 중"에 영영 남는다(갱신 유닛이 정리 도중 강제로 끝난 경우 등). 종료는 `kill(pid, 0)`의 ESRCH로만 판정하고
- * (EPERM은 살아 있음), WSL 정리 실행이 적은 Linux 부팅·시작 tick(`ownerIdentity`)이 있으면 update-state.mjs의
- * ownerAlive와 같은 규칙으로 재부팅·PID 재사용도 끝난 실행으로 본다.
+ * (EPERM은 살아 있음), 정리 실행이 적은 `ownerIdentity`가 있으면 재부팅·PID 재사용도 끝난 실행으로 본다.
  */
 function cleanupOwnerExited(raw: JsonRecord, ownerPid: number): boolean {
   try {
@@ -211,13 +224,7 @@ function cleanupOwnerExited(raw: JsonRecord, ownerPid: number): boolean {
   }
   const identity = asRecord(raw.ownerIdentity);
   if (!identity || process.platform !== "linux") return false;
-  try {
-    const stat = readFileSync(`/proc/${ownerPid}/stat`, "utf8");
-    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() !== identity.bootId
-      || Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) !== identity.startTicks;
-  } catch {
-    return true;
-  }
+  return linuxProcessReplaced(ownerPid, identity) ?? true;
 }
 
 function normalizeCleanupProgress(
@@ -1000,8 +1007,9 @@ export function probeProcessIdentity(pid: number): ProcessIdentity {
 /**
  * 같은 origin의 가장 최근 *이전* 서버 세대의 영수증을 읽는다. 세대는 영수증에 고정해 둔 시작 시각으로 가른다.
  * 가장 최근 세대가 비었거나 이미 소비됐으면 더 오래된 세대로 올라가지 않고 null이다.
- * 대상이 되려면 그 세대의 프로세스가 끝났다는 것이 확인돼야 한다: pid가 없으면 종료, pid가 살아 있어도 시작 시각이
- * 영수증의 세대와 다르면(PID 재사용) 그 세대는 끝난 것이다. 같은 세대가 아직 살아 있거나 확인하지 못하면 null이다.
+ * 대상이 되려면 그 세대의 프로세스가 끝났다는 것이 확인돼야 한다: pid가 없으면 종료, pid가 살아 있어도 시작 시각이나
+ * Linux 부팅 ID·시작 tick이 영수증의 세대와 다르면(PID 재사용) 그 세대는 끝난 것이다. 컨테이너는 다시 뜰 때마다, PC는
+ * 재부팅 뒤에 같은 pid가 다시 쓰이기 쉽다. 같은 세대가 아직 살아 있거나 확인하지 못하면 null이다.
  * PID가 재사용돼 같은 파일 이름이어도, 이 서버가 자기 영수증을 쓰기 전에 읽어 메모리에 잡는다.
  */
 export function readPriorGenerationActivity(
@@ -1011,7 +1019,7 @@ export function readPriorGenerationActivity(
 ): PriorGenerationActivity | null {
   const directory = join(externalUpdateRoot(), "runtime-activity");
   if (!existsSync(directory)) return null;
-  let latest: (PriorGenerationActivity & { consumed: boolean }) | null = null;
+  let latest: (PriorGenerationActivity & { consumed: boolean; linuxIdentity: JsonRecord | null }) | null = null;
   for (const name of readdirSync(directory)) {
     if (!name.endsWith(".json")) continue;
     const receipt = readJson(join(directory, name));
@@ -1029,16 +1037,18 @@ export function readPriorGenerationActivity(
       waitingSessionIds: ids(recovery.waitingSessionIds),
       ...(Object.keys(restricted).length > 0 ? { restrictTools: restricted } : {}),
       consumed: typeof recovery.consumedAtUtc === "string",
+      linuxIdentity: asRecord(receipt.linuxProcessIdentity),
     };
   }
   if (!latest) return null;
-  const { consumed, ...prior } = latest;
+  const { consumed, linuxIdentity, ...prior } = latest;
   if (consumed) return null;
   // 복구할 세션이 없으면 프로세스를 조회할 이유가 없다(빈 세대는 그대로 돌려줘 호출자가 올라가지 않게 한다).
   if (prior.runningSessionIds.length === 0) return prior;
   const identity = probe(prior.processId);
   if (identity.state === "dead") return prior;
   if (identity.state === "alive" && Math.abs(identity.startedAtMs - prior.startedAtMs) > PROCESS_START_TOLERANCE_MS) return prior;
+  if (identity.state === "unknown" && linuxIdentity && linuxProcessReplaced(prior.processId, linuxIdentity)) return prior;
   return null;
 }
 

@@ -559,6 +559,29 @@ test("직전 세대 프로세스가 살아 있거나 확인되지 않으면 대�
   });
 });
 
+test("Linux에서 pid가 살아 있어도 영수증의 부팅 ID나 시작 tick이 다르면 직전 세대는 끝난 것이다", { skip: process.platform !== "linux" }, async () => {
+  await withExternalRoot(async (root) => {
+    const origin = "port:30141";
+    const path = join(root, "runtime-activity", `${process.pid}.json`);
+    try {
+      markRuntimeActivityServer(origin);
+      recordRuntimeActivity(["s1"]);
+      const receipt = JSON.parse(await readFile(path, "utf8"));
+      const { bootId, startTicks } = receipt.linuxProcessIdentity;
+      const readWith = async (linuxProcessIdentity?: { bootId: string; startTicks: number }) => {
+        await writeJson(path, { ...receipt, linuxProcessIdentity });
+        return readPriorGenerationActivity(origin, Number.MAX_SAFE_INTEGER)?.runningSessionIds ?? null;
+      };
+      assert.equal(await readWith({ bootId, startTicks }), null, "같은 세대가 아직 살아 있다");
+      assert.deepEqual(await readWith({ bootId, startTicks: startTicks - 1 }), ["s1"], "컨테이너 재시작처럼 같은 부팅에서 재사용된 pid");
+      assert.deepEqual(await readWith({ bootId: "previous-boot", startTicks }), ["s1"], "재부팅 뒤 재사용된 pid");
+      assert.equal(await readWith(undefined), null, "identity가 없는 옛 영수증은 자동 복구하지 않는다");
+    } finally {
+      globalThis.__cueloRuntimeServer = undefined;
+    }
+  });
+});
+
 /** `probeProcessIdentity`가 부르는 CIM 조회(`spawnSync`)와 플랫폼만 대체해 한 분기를 결정론적으로 실행한다. 실제 OS 조회는 .omp 네이티브 smoke가 맡는다. */
 function withCimResult(result: CimResult, run: (calls: [string, string[]][]) => void) {
   const platform = must(Object.getOwnPropertyDescriptor(process, "platform"));
