@@ -6,7 +6,7 @@
  * The password protects a server that can run a high-privilege agent, so it is
  * never written to disk in a recoverable form: the file keeps a `scrypt` digest
  * plus the salt and cost parameters that produced it, and verification recomputes
- * the digest. Recovery codes are stored the same way.
+ * the digest. Recovery codes are stored as a salted SHA-256 (see `recoveryCodeHash`).
  *
  * This module lives in `bin/` rather than `lib/` on purpose. Both halves of
  * CUELO need it — the launcher (`bin/cuelo.js`, plain Node CommonJS, before
@@ -16,7 +16,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createHash, randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } = require("node:crypto");
+const { createHash, createHmac, randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } = require("node:crypto");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -55,10 +55,8 @@ const MAX_SCRYPT_BLOCK_SIZE = 32;
 const MAX_SCRYPT_PARALLELIZATION = 8;
 const MAX_SCRYPT_KEY_LENGTH = 128;
 
-/** Recovery codes are short-lived, single-use, and rate-limited by attempt count. */
+/** Recovery codes are short-lived and single-use. */
 const RECOVERY_CODE_TTL_MS = 10 * 60 * 1000;
-const RECOVERY_MAX_ATTEMPTS = 5;
-const RECOVERY_REISSUE_INTERVAL_MS = 30 * 1000;
 /** Crockford base32 minus the ambiguous letters, so a code can be read off a console. */
 const RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const RECOVERY_GROUPS = 3;
@@ -513,13 +511,17 @@ function writeVerificationCache(key) {
  *
  * At most `FAILURE_BUDGET` wrong passwords are checked per fixed
  * `FAILURE_WINDOW_MS` window; past that every credential check answers
- * `throttled` until the window ends. The budget is global because the proxy
- * sees no trustworthy client address (`X-Forwarded-For` is caller-supplied).
+ * `throttled` until the window ends. The proxy sees no trustworthy client
+ * address (`X-Forwarded-For` is caller-supplied), so all unknown clients share
+ * one budget. A client that presents the known-client token, which only a
+ * successful login hands out, spends a separate one: strangers guessing
+ * passwords cannot lock out a browser that has signed in before. The token
+ * never replaces the password.
  * Throttled checks are not counted, so refusals never extend the lockout, and
  * the budget is consulted before the success cache so a throttled caller cannot
  * use cache hits to test guesses for free.
  *
- * Distinct uncached verifications are capped at `MAX_VERIFICATIONS_IN_FLIGHT`
+ * Distinct uncached verifications are capped, per budget, at `MAX_VERIFICATIONS_IN_FLIGHT`
  * (each scrypt holds 16 MiB on the thread pool); identical ones — a browser
  * loading a page with the same header on every request — share one.
  */
@@ -527,25 +529,30 @@ const FAILURE_WINDOW_MS = 60 * 1000;
 const FAILURE_BUDGET = 10;
 const MAX_VERIFICATIONS_IN_FLIGHT = 2;
 const BUSY_RETRY_AFTER_MS = 1000;
-let failureWindow = { startedAt: -Infinity, count: 0 };
-const verificationsInFlight = new Map();
+const freshFailureWindows = () => ({
+  unknown: { startedAt: -Infinity, count: 0 },
+  known: { startedAt: -Infinity, count: 0 },
+});
+let failureWindows = freshFailureWindows();
+const verificationsInFlight = { unknown: new Map(), known: new Map() };
 
 /** How long until another guess may be checked, counting `pending` checks already admitted against the budget. */
-function throttledForMs(now, pending = 0) {
+function throttledForMs(client, now, pending = 0) {
+  const failureWindow = failureWindows[client];
   const elapsed = now - failureWindow.startedAt;
   if (elapsed >= FAILURE_WINDOW_MS || failureWindow.count + pending < FAILURE_BUDGET) return 0;
   return FAILURE_WINDOW_MS - elapsed;
 }
 
-function recordFailure(now) {
-  if (now - failureWindow.startedAt >= FAILURE_WINDOW_MS) failureWindow = { startedAt: now, count: 0 };
-  failureWindow.count += 1;
+function recordFailure(client, now) {
+  if (now - failureWindows[client].startedAt >= FAILURE_WINDOW_MS) failureWindows[client] = { startedAt: now, count: 0 };
+  failureWindows[client].count += 1;
 }
 
-/** Drop cached verifications and the failed-guess budget. Called after any credential change in this process. */
+/** Drop cached verifications and the failed-guess budgets. Called after any credential change in this process. */
 function clearVerificationCache() {
   verificationCache.clear();
-  failureWindow = { startedAt: -Infinity, count: 0 };
+  failureWindows = freshFailureWindows();
 }
 
 function constantTimeStringEqual(actual, expected) {
@@ -553,6 +560,26 @@ function constantTimeStringEqual(actual, expected) {
   const actualHash = createHash("sha256").update(actual, "utf8").digest();
   const expectedHash = createHash("sha256").update(expected, "utf8").digest();
   return timingSafeEqual(actualHash, expectedHash);
+}
+
+/** Keys the token of a `CUELO_PASSWORD` server: a token derived from that password alone could be guessed offline. */
+const environmentTokenKey = randomBytes(32);
+
+/**
+ * The token a client keeps after a successful login (see the failed-guess
+ * budget). It is derived from the secret digest, so it survives a restart and
+ * stops matching when the password changes; with `CUELO_PASSWORD` it lasts for
+ * this process. Null when the policy has no credential.
+ */
+function knownClientToken(policy) {
+  if (policy.mode === "stored") {
+    return createHmac("sha256", Buffer.from(policy.digest.hash, "base64"))
+      .update(`known-client:${digestFingerprint(policy.digest)}`, "utf8").digest("base64url");
+  }
+  if (policy.mode === "environment") {
+    return createHmac("sha256", environmentTokenKey).update(`known-client:${policy.password}`, "utf8").digest("base64url");
+  }
+  return null;
 }
 
 const VALID = Object.freeze({ ok: true });
@@ -567,23 +594,24 @@ function throttled(retryAfterMs) {
  * digest. A new check is admitted only while the budget still has room for it
  * on top of the checks already running.
  */
-function verifyStoredDigest(key, password, digest, now) {
-  const shared = verificationsInFlight.get(key);
+function verifyStoredDigest(key, password, digest, client, now) {
+  const inFlight = verificationsInFlight[client];
+  const shared = inFlight.get(key);
   if (shared) return shared;
-  if (verificationsInFlight.size >= MAX_VERIFICATIONS_IN_FLIGHT) return throttled(BUSY_RETRY_AFTER_MS);
-  const retryAfterMs = throttledForMs(now, verificationsInFlight.size);
+  if (inFlight.size >= MAX_VERIFICATIONS_IN_FLIGHT) return throttled(BUSY_RETRY_AFTER_MS);
+  const retryAfterMs = throttledForMs(client, now, inFlight.size);
   if (retryAfterMs > 0) return throttled(retryAfterMs);
   const pending = verifyDigestAsync(password, digest)
     .then((verified) => {
       if (!verified) {
-        recordFailure(now);
+        recordFailure(client, now);
         return INVALID;
       }
       writeVerificationCache(key);
       return VALID;
     })
-    .finally(() => verificationsInFlight.delete(key));
-  verificationsInFlight.set(key, pending);
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, pending);
   return pending;
 }
 
@@ -601,18 +629,20 @@ async function verifyWebPassword(password, options = {}) {
   if (policy.mode !== "environment" && policy.mode !== "stored") return INVALID;
 
   const now = options.now ?? Date.now();
-  const retryAfterMs = throttledForMs(now);
+  const client = typeof options.knownClientToken === "string"
+    && constantTimeStringEqual(options.knownClientToken, knownClientToken(policy)) ? "known" : "unknown";
+  const retryAfterMs = throttledForMs(client, now);
   if (retryAfterMs > 0) return throttled(retryAfterMs);
 
   if (policy.mode === "environment") {
     if (constantTimeStringEqual(password, policy.password)) return VALID;
-    recordFailure(now);
+    recordFailure(client, now);
     return INVALID;
   }
 
   const key = cacheKey(password, digestFingerprint(policy.digest));
   if (readVerificationCache(key)) return VALID;
-  return verifyStoredDigest(key, password, policy.digest, now);
+  return verifyStoredDigest(key, password, policy.digest, client, now);
 }
 
 function timestamp() {
@@ -696,35 +726,52 @@ function normalizeRecoveryCode(code) {
 }
 
 /**
+ * Salted SHA-256 of a recovery code. A code is 60 random bits that live for ten
+ * minutes, far beyond guessing even with the file in hand, so it needs neither
+ * scrypt (which would let unauthenticated requests hold the event loop) nor an
+ * attempt limit (which would let anyone discard the owner's code).
+ */
+function recoveryCodeHash(code, salt) {
+  return createHash("sha256").update(`${salt}:${normalizeRecoveryCode(code)}`, "utf8").digest("base64");
+}
+
+/** The stored recovery code when it has the current format, expired or not. */
+function storedRecovery(config) {
+  const recovery = config.recovery;
+  return recovery && typeof recovery === "object" && recovery.algorithm === "sha256"
+    && typeof recovery.salt === "string" && typeof recovery.hash === "string"
+    && Number.isFinite(recovery.expiresAt)
+    ? recovery
+    : null;
+}
+
+/**
  * Mint a one-time recovery code.
  *
  * The caller is expected to print it on the server's own console — the code is
  * the proof that whoever is resetting the password can see that console. It is
  * returned here, never persisted in the clear, and stored only as a digest.
+ * While a code is valid no other is minted: anyone can ask for one, and a new
+ * code would invalidate the one the owner is typing.
  */
 function issueRecoveryCode(options = {}) {
   const file = options.file ?? resolveWebAuthFile(options.env ?? process.env);
   const now = options.now ?? Date.now();
   const config = currentConfig(file);
-  const pending = config.recovery;
-
-  if (pending && typeof pending.issuedAt === "number" && now - pending.issuedAt < RECOVERY_REISSUE_INTERVAL_MS) {
-    return { ok: false, reason: "throttled", retryAfterMs: RECOVERY_REISSUE_INTERVAL_MS - (now - pending.issuedAt) };
+  const pending = storedRecovery(config);
+  if (pending && pending.expiresAt > now) {
+    return { ok: false, reason: "pending", expiresAt: pending.expiresAt };
   }
 
   // Rejection sampling would be overkill: the alphabet has 32 symbols and a
   // byte is reduced modulo 32, which is exact.
   const code = formatRecoveryCode(randomBytes(RECOVERY_GROUPS * RECOVERY_GROUP_LENGTH));
   const expiresAt = now + RECOVERY_CODE_TTL_MS;
+  const salt = randomBytes(16).toString("base64");
   writeWebAuthConfig({
     ...config,
     version: WEB_AUTH_VERSION,
-    recovery: {
-      ...createDigest(normalizeRecoveryCode(code), options.params),
-      issuedAt: now,
-      expiresAt,
-      attempts: 0,
-    },
+    recovery: { algorithm: "sha256", salt, hash: recoveryCodeHash(code, salt), expiresAt },
   }, file);
 
   return { ok: true, code, expiresAt };
@@ -733,34 +780,22 @@ function issueRecoveryCode(options = {}) {
 /**
  * Spend a recovery code and set a new password.
  *
- * Single-use: the code is cleared whether it succeeded, expired, or ran out of
- * attempts, so a wrong guess can never be retried indefinitely.
+ * The code is cleared once it succeeds or expires. A wrong guess changes
+ * nothing (see `recoveryCodeHash`).
  */
 function consumeRecoveryCode(code, password, options = {}) {
   const file = options.file ?? resolveWebAuthFile(options.env ?? process.env);
   const now = options.now ?? Date.now();
   const config = currentConfig(file);
-  const pending = config.recovery;
+  const pending = storedRecovery(config);
 
-  if (!pending || !isUsableDigest(pending)) return { ok: false, reason: "no-code" };
-  if (typeof pending.expiresAt !== "number" || pending.expiresAt <= now) {
+  if (!pending) return { ok: false, reason: "no-code" };
+  if (pending.expiresAt <= now) {
     writeWebAuthConfig({ ...config, recovery: undefined }, file);
     return { ok: false, reason: "expired" };
   }
-
-  const attempts = Number.isInteger(pending.attempts) ? pending.attempts : 0;
-  if (attempts >= RECOVERY_MAX_ATTEMPTS) {
-    writeWebAuthConfig({ ...config, recovery: undefined }, file);
-    return { ok: false, reason: "too-many-attempts" };
-  }
-
-  if (!verifyDigest(normalizeRecoveryCode(code), pending)) {
-    const remaining = RECOVERY_MAX_ATTEMPTS - attempts - 1;
-    writeWebAuthConfig({
-      ...config,
-      recovery: remaining > 0 ? { ...pending, attempts: attempts + 1 } : undefined,
-    }, file);
-    return { ok: false, reason: "invalid-code", remainingAttempts: Math.max(remaining, 0) };
+  if (!constantTimeStringEqual(recoveryCodeHash(code, pending.salt), pending.hash)) {
+    return { ok: false, reason: "invalid-code" };
   }
 
   // The password is validated only once the code is known good, so a caller
@@ -774,7 +809,6 @@ function consumeRecoveryCode(code, password, options = {}) {
 module.exports = {
   MIN_PASSWORD_LENGTH,
   RECOVERY_CODE_TTL_MS,
-  RECOVERY_MAX_ATTEMPTS,
   WEB_AUTH_FILENAME,
   WEB_AUTH_USERNAME,
   adoptLegacyStateFile,
@@ -785,6 +819,7 @@ module.exports = {
   getWebAuthStatus,
   getWebAuthStatusAsync,
   issueRecoveryCode,
+  knownClientToken,
   normalizeRecoveryCode,
   readWebAuthState,
   resolveAgentDir,

@@ -6,6 +6,7 @@ import {
   setWebPasswordEnabled,
   validatePassword,
 } from "@/bin/web-auth-store.js";
+import { markKnownClient } from "@/lib/api-request-guard";
 import { hasJsonContentType } from "@/lib/request-security";
 import type { WebAccessStatus } from "@/lib/api-types";
 
@@ -64,10 +65,10 @@ export async function PUT(req: Request) {
       case "set-password": {
         const invalid = validatePassword(body.password);
         if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
-        return statusResponse(setWebPassword(body.password));
+        return await markKnownClient(statusResponse(setWebPassword(body.password)));
       }
       case "enable":
-        return statusResponse(setWebPasswordEnabled(true));
+        return await markKnownClient(statusResponse(setWebPasswordEnabled(true)));
       case "disable":
         return statusResponse(setWebPasswordEnabled(false));
       case "clear":

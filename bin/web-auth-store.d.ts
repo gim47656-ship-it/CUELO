@@ -53,12 +53,14 @@ export interface WebAuthStoreOptions {
   /** scrypt cost overrides. Only tests pass this, to keep hashing cheap. */
   params?: Partial<Omit<WebAuthDigest, "algorithm" | "salt" | "hash">>;
   policy?: WebAuthPolicy;
+  /** What the client sent as its `knownClientToken`; a match moves its wrong guesses to a separate budget. */
+  knownClientToken?: string;
   now?: number;
 }
 
 export type RecoveryIssueResult =
   | { ok: true; code: string; expiresAt: number }
-  | { ok: false; reason: "throttled"; retryAfterMs: number };
+  | { ok: false; reason: "pending"; expiresAt: number };
 
 /** `throttled`: the failed-guess budget is spent or too many checks are running, so nothing was checked. */
 export type WebPasswordCheck =
@@ -68,8 +70,7 @@ export type WebPasswordCheck =
 
 export type RecoveryConsumeResult =
   | { ok: true; status: WebAuthStatus }
-  | { ok: false; reason: "no-code" | "expired" | "too-many-attempts" }
-  | { ok: false; reason: "invalid-code"; remainingAttempts: number }
+  | { ok: false; reason: "no-code" | "expired" | "invalid-code" }
   | { ok: false; reason: "invalid-password"; message: string };
 
 export type WebAuthState =
@@ -79,13 +80,12 @@ export type WebAuthState =
 
 export declare const MIN_PASSWORD_LENGTH: number;
 export declare const RECOVERY_CODE_TTL_MS: number;
-export declare const RECOVERY_MAX_ATTEMPTS: number;
 export declare const WEB_AUTH_FILENAME: string;
 export declare const WEB_AUTH_USERNAME: string;
 
 /** Rename `<dir of file>/<legacyName>` onto `file` once, when only the legacy file exists. Throws on any other failure. */
 export declare function adoptLegacyStateFile(file: string, legacyName: string): void;
-/** Drop cached verifications and the failed-guess budget. */
+/** Drop cached verifications and the failed-guess budgets. */
 export declare function clearVerificationCache(): void;
 export declare function clearWebPassword(options?: WebAuthStoreOptions): WebAuthStatus;
 export declare function consumeRecoveryCode(
@@ -100,6 +100,8 @@ export declare function createDigest(
 export declare function getWebAuthStatus(options?: WebAuthStoreOptions): WebAuthStatus;
 export declare function getWebAuthStatusAsync(options?: WebAuthStoreOptions): Promise<WebAuthStatus>;
 export declare function issueRecoveryCode(options?: WebAuthStoreOptions): RecoveryIssueResult;
+/** The token a client keeps after a successful login, or null when the policy has no credential. */
+export declare function knownClientToken(policy: WebAuthPolicy): string | null;
 export declare function normalizeRecoveryCode(code: unknown): string;
 export declare function readWebAuthState(file?: string): WebAuthState;
 export declare function resolveAgentDir(env?: NodeJS.ProcessEnv): string;

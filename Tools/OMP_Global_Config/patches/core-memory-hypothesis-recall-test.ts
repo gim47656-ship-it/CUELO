@@ -382,8 +382,9 @@ try {
 	if (!existsSync(peerBankModule)) {
 		console.log("SKIP history sync: private sync implementation is not present");
 	} else if (process.argv[2] === undefined) {
-		const { applyPlan, GLOBAL, snapshot } = await import(peerBankModule) as typeof import("../memory-sync/peer-bank");
-		const { merge } = await import(join(import.meta.dirname, "../memory-sync/peer-merge.ts")) as typeof import("../memory-sync/peer-merge");
+		// Untyped on purpose: a type import of a private file would fail the type check on the public mirror.
+		const { applyPlan, GLOBAL, snapshot } = await import(peerBankModule);
+		const { merge } = await import(join(import.meta.dirname, "../memory-sync/peer-merge.ts"));
 		const { session_id: session } = mem.conn.query("SELECT session_id FROM working_memory WHERE id = ?").get(historyId);
 		const makePeer = (name: string) => {
 			const path = join(root, name, "mnemopi.db");
@@ -398,7 +399,7 @@ try {
 			db.query("DELETE FROM working_memory WHERE id = ?").run(historyId);
 		}
 		const { plans } = merge(GLOBAL, [snapshot(sender), snapshot(receiver)]);
-		assert.deepEqual(plans[1].put.map((put) => put.row.id), [historyId]);
+		assert.deepEqual(plans[1].put.map((put: { row: { id: string } }) => put.row.id), [historyId]);
 		applyPlan(GLOBAL, receiver, plans[1]);
 		using db = new Database(receiver.path, { readonly: true });
 		const received = db.query<{ metadata_json: string }, [string]>("SELECT metadata_json FROM working_memory WHERE id = ?").get(historyId);

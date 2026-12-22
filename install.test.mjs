@@ -1042,6 +1042,23 @@ test("health sends the password to the web service only", async () => {
   }
 });
 
+test("a locked app is healthy when no password was given, and only for its own login challenge", async () => {
+  const previous = process.env.CUELO_PASSWORD;
+  delete process.env.CUELO_PASSWORD;
+  const serve = (realm) => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(null, { status: 401, headers: realm ? { "WWW-Authenticate": realm } : {} }) });
+  const servers = [serve('Basic realm="cuelo", charset="UTF-8"'), serve('Basic realm="router"'), serve(null)];
+  servers.push(Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(null, { status: 302, headers: { Location: `http://127.0.0.1:${servers[0].port}/` } }) }));
+  const check = () => checkHealth(servers.map((server) => ({ name: "web", port: server.port, method: "GET", path: "/", expect: 200 })));
+  try {
+    assert.deepEqual((await check()).map(({ ok, locked }) => [ok, locked]), [[true, true], [false, false], [false, false], [false, false]]);
+    process.env.CUELO_PASSWORD = "a-wrong-password";
+    assert.deepEqual((await check()).map(({ ok }) => ok), [false, false, false, false]);
+  } finally {
+    if (previous === undefined) delete process.env.CUELO_PASSWORD; else process.env.CUELO_PASSWORD = previous;
+    for (const server of servers) server.stop(true);
+  }
+});
+
 test("--home moves every profile variable the SDK and the app read", () => {
   const home = path.resolve("fixture-home");
   const inherited = { PATH: "p", PI_CODING_AGENT_DIR: "elsewhere", CUELO_EXTERNAL_UPDATE_ROOT: "live" };

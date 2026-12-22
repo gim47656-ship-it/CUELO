@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 /**
  * The redesign's one icon set: Lucide path data (lucide-react 0.469.0, ISC), copied rather than
- * imported because the package is not an app dependency. 16 px, stroke 1.5, colour = its text role.
+ * imported so the shell loads no icon package. 16 px, stroke 1.5, colour = its text role.
  * New icons are added here from the same set, never drawn by hand.
  */
 const PATHS = {

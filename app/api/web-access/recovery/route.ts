@@ -5,6 +5,7 @@ import {
   getWebAuthStatusAsync,
   issueRecoveryCode,
 } from "@/bin/web-auth-store.js";
+import { markKnownClient } from "@/lib/api-request-guard";
 import { hasJsonContentType } from "@/lib/request-security";
 
 /**
@@ -74,14 +75,9 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "request") {
+    // With a code still pending nothing new is printed: the earlier one on the console stays valid.
     const issued = issueRecoveryCode();
-    if (!issued.ok) {
-      return NextResponse.json(
-        { error: "A recovery code was just issued. Check the server console, or wait a moment and try again." },
-        { status: 429, headers: { "Retry-After": String(Math.ceil(issued.retryAfterMs / 1000)) } },
-      );
-    }
-    announceRecoveryCode(issued.code, issued.expiresAt);
+    if (issued.ok) announceRecoveryCode(issued.code, issued.expiresAt);
     return NextResponse.json(
       { ok: true, expiresAt: issued.expiresAt },
       { headers: { "Cache-Control": "no-store" } },
@@ -91,21 +87,15 @@ export async function POST(req: Request) {
   if (body.action === "complete") {
     const result = consumeRecoveryCode(body.code, body.password);
     if (result.ok) {
-      return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+      return markKnownClient(NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } }));
     }
     switch (result.reason) {
       case "invalid-password":
         return NextResponse.json({ error: result.message }, { status: 400 });
       case "invalid-code":
-        return NextResponse.json({
-          error: result.remainingAttempts > 0
-            ? `That recovery code is not valid. ${result.remainingAttempts} attempt(s) left before it is discarded.`
-            : "That recovery code is not valid, and it has now been discarded. Request a new one.",
-        }, { status: 403 });
+        return NextResponse.json({ error: "That recovery code is not valid. Check the latest code on the server console." }, { status: 403 });
       case "expired":
         return NextResponse.json({ error: "That recovery code has expired. Request a new one." }, { status: 403 });
-      case "too-many-attempts":
-        return NextResponse.json({ error: "Too many attempts. Request a new recovery code." }, { status: 429 });
       case "no-code":
         return NextResponse.json({ error: "No recovery code is pending. Request one first." }, { status: 409 });
     }

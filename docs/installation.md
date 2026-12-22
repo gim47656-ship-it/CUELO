@@ -277,9 +277,9 @@ node install.mjs health
 
 응답하면 exit code 0, 실패하면 1입니다.
 
-비밀번호 잠금이 켜진 서버(**설정 → 접속 암호**에서 켰거나 `CUELO_PASSWORD`를 지정한 경우)는 앱의 상태 확인 요청에도 비밀번호를 요구합니다. 값이 없거나 틀리면 401을 돌려주어 앱 검사가 실패하고 `health`가 exit code 1로 끝납니다.
+비밀번호 잠금이 켜진 서버(**설정 → 접속 암호**에서 켰거나 `CUELO_PASSWORD`를 지정한 경우)는 상태 확인 요청에도 비밀번호를 요구합니다. 앱에는 비밀번호의 해시만 있어 `health`가 대신 로그인할 수 없으므로, CUELO의 로그인 요구가 돌아오면 앱이 응답하는 것으로 보고 `401 (password lock on)`과 함께 `OK`로 표시합니다.
 
-`health`는 앱에 저장된 비밀번호를 읽지 않고, 실행한 셸의 `CUELO_PASSWORD` 값만 사용자 이름 `omp`의 Basic 인증으로 보냅니다. 잠금이 켜진 환경에서는 같은 비밀번호를 환경 변수로 넘겨 실행하세요. 예: `CUELO_PASSWORD='<잠금 비밀번호>' node install.mjs health`(npm 설치는 `CUELO_PASSWORD='<잠금 비밀번호>' cuelo health`).
+잠금 뒤의 응답까지 확인하려면 같은 비밀번호를 환경 변수로 넘기세요. 예: `CUELO_PASSWORD='<잠금 비밀번호>' node install.mjs health`(npm 설치는 `CUELO_PASSWORD='<잠금 비밀번호>' cuelo health`). 이때 비밀번호가 틀리면 `FAIL`이고 exit code 1로 끝납니다.
 
 ## 6. 로그인 (사람이 할 일)
 

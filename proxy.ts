@@ -1,8 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { rejectUnauthorizedRequest } from "@/lib/api-request-guard";
+import { guardRequest } from "@/lib/api-request-guard";
 
 export async function proxy(request: NextRequest) {
-  return await rejectUnauthorizedRequest(request, request.nextUrl.pathname) ?? NextResponse.next();
+  const { rejection, setCookie } = await guardRequest(request, request.nextUrl.pathname);
+  if (rejection) return rejection;
+  const response = NextResponse.next();
+  if (setCookie) response.headers.append("Set-Cookie", setCookie);
+  return response;
 }
 
 /**

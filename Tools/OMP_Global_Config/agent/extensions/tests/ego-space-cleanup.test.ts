@@ -60,7 +60,7 @@ function made(key: string, id: number, over: Partial<Space> = {}) {
   addClaims(key, [{ id, name: `space ${id}`, host: process.ppid, tab: `${id}-first` }]);
 }
 
-function session(id: string, { file = `/s/2026_${id}.jsonl`, kind = "main", busy = () => false, run = exec } = {}) {
+function session(id: string, { file = `/s/2026_${id}.jsonl`, kind = "main", busy = () => false, run = exec }: { file?: string; kind?: string; busy?: () => boolean; run?: Exec } = {}) {
   const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   const sent: string[] = [];
   createEgoSpaceCleanup(run, busy)({

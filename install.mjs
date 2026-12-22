@@ -989,18 +989,23 @@ async function start(options) {
   return exits.some((code) => code !== 0) ? 1 : 0;
 }
 
-/** One request per local service; never reaches a model provider. */
+/**
+ * One request per local service; never reaches a model provider. A stored password exists only as a digest, so a
+ * locked app cannot be asked for its status without `CUELO_PASSWORD`: its own login challenge then proves that it answers.
+ */
 export async function checkHealth(services = servicePorts(), timeoutMs = 3000) {
   return Promise.all(services.map(async (service) => {
     try {
+      const password = service.name === "web" ? process.env.CUELO_PASSWORD : undefined;
       const response = await fetch(`http://127.0.0.1:${service.port}${service.path}`, {
         method: service.method,
+        redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
-        headers: service.name === "web" && process.env.CUELO_PASSWORD
-          ? { Authorization: `Basic ${Buffer.from(`omp:${process.env.CUELO_PASSWORD}`).toString("base64")}` }
-          : undefined,
+        headers: password ? { Authorization: `Basic ${Buffer.from(`omp:${password}`).toString("base64")}` } : undefined,
       });
-      return { ...service, ok: response.status === service.expect, status: response.status };
+      const locked = service.name === "web" && !password && response.status === 401
+        && /^Basic realm="cuelo"/.test(response.headers.get("www-authenticate") ?? "");
+      return { ...service, ok: locked || response.status === service.expect, status: response.status, locked };
     } catch (error) {
       return { ...service, ok: false, status: null, error: error.message };
     }
@@ -1033,7 +1038,7 @@ async function main(argv) {
     if (options.command === "start") return await start(options);
     const results = await checkHealth(servicePorts(options.portBase));
     for (const result of results) {
-      console.log(`${result.ok ? "OK  " : "FAIL"} ${result.name} 127.0.0.1:${result.port} ${result.method} ${result.path} -> ${result.status ?? result.error}`);
+      console.log(`${result.ok ? "OK  " : "FAIL"} ${result.name} 127.0.0.1:${result.port} ${result.method} ${result.path} -> ${result.status ?? result.error}${result.locked ? " (password lock on)" : ""}`);
     }
     return results.every((result) => result.ok) ? 0 : 1;
   } catch (error) {

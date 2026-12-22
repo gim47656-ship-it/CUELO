@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
+  knownClientToken,
   resolveWebAuthPolicy,
   verifyWebPassword,
   type WebAuthStoreOptions,
@@ -14,10 +15,11 @@ export const CUELO_AUTH_USERNAME = "omp";
  * credential cannot be read, so the request is refused rather than waved
  * through. See `resolveWebAuthPolicy` in `bin/web-auth-store.js`.
  * `throttled` means the credentials were not checked because the failed-guess
- * budget is spent; `retryAfterMs` says when to try again.
+ * budget is spent; `retryAfterMs` says when to try again. `allow` carries the
+ * token a locked server hands to a client that signed in (`knownClientToken`).
  */
 export type WebAuthDecision =
-  | { result: "allow" }
+  | { result: "allow"; knownClientToken?: string }
   | { result: "unauthorized" }
   | { result: "unavailable" }
   | { result: "throttled"; retryAfterMs: number };
@@ -95,7 +97,7 @@ export async function authorizeWebRequest(
     return { result: "unauthorized" };
   }
   const check = await verifyWebPassword(credentials.password, { ...options, policy });
-  if (check.ok) return { result: "allow" };
+  if (check.ok) return { result: "allow", knownClientToken: knownClientToken(policy) ?? undefined };
   return check.reason === "throttled"
     ? { result: "throttled", retryAfterMs: check.retryAfterMs }
     : { result: "unauthorized" };

@@ -81,7 +81,7 @@ async function verifyScopeWorker() {
       finally { js.kill(); await js.exited; }
     }
     const {ScopeAdmission}=await import('../agent/extensions/command-guard/scope-admission');
-    const {bindScope,resumeScope}=await import('../../CUELO_Setup/linux/scope-runtime.mjs');
+    const {bindScope,resumeScope}=await import(join(import.meta.dirname,'../../CUELO_Setup/linux/scope-runtime.mjs')); // private file: a literal path fails the mirror's type check
     const owner=new ScopeAdmission(), a=owner.register('Alpha',f.cwd,['own/']), b=owner.register('Beta',f.cwd,['own/']);
     const spec={cwd:f.cwd,profile:f.profile,artifacts:f.profile,owned:['own/']};
     try{

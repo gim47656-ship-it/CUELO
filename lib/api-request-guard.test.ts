@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebAuthStoreOptions } from "../bin/web-auth-store.js";
-import { rejectUnauthorizedRequest } from "./api-request-guard";
+import { guardRequest, rejectUnauthorizedRequest } from "./api-request-guard";
 
 const require = createRequire(import.meta.url);
 const store = require("../bin/web-auth-store.js");
@@ -97,6 +97,30 @@ test("answers 429 without a Basic challenge once wrong passwords spend the budge
   // The unavailable contract outranks the budget: a broken file is still 503, not 429.
   writeFileSync(locked.file, "{ not json");
   expect((await rejectUnauthorizedRequest(request("/api/files", { authorization: basic(PASSWORD) }), "/api/files", locked))?.status).toBe(503);
+});
+
+test("a signed-in page load marks the browser, which strangers' wrong passwords then cannot lock out", async () => {
+  const locked = authOptions(PASSWORD);
+  const signedIn = { authorization: basic(PASSWORD) };
+  const first = await guardRequest(request("/", signedIn), "/", locked);
+  expect(first.rejection).toBeNull();
+  expect(first.setCookie).toMatch(/^cuelo-known-client=[\w-]{43}; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax$/);
+  const cookie = `theme=dark; ${first.setCookie!.split(";")[0]}`;
+
+  // Never without a login, on other paths, on an unlocked server, or again once the browser has it.
+  expect((await guardRequest(request("/", { authorization: basic("wrong") }), "/", locked)).setCookie).toBeUndefined();
+  expect((await guardRequest(request("/recover"), "/recover", locked)).setCookie).toBeUndefined();
+  expect((await guardRequest(request("/api/files", signedIn), "/api/files", locked)).setCookie).toBeUndefined();
+  expect((await guardRequest(request("/"), "/", authOptions(null))).setCookie).toBeUndefined();
+  expect((await guardRequest(request("/", { ...signedIn, cookie }), "/", locked)).setCookie).toBeUndefined();
+
+  for (let guess = 0; guess < 10; guess += 1) {
+    await rejectUnauthorizedRequest(request("/api/files", { authorization: basic(`wrong-${guess}`) }), "/api/files", locked);
+  }
+  expect((await rejectUnauthorizedRequest(request("/api/files", signedIn), "/api/files", locked))?.status).toBe(429);
+  expect(await rejectUnauthorizedRequest(request("/api/files", { ...signedIn, cookie }), "/api/files", locked)).toBeNull();
+  // The mark alone opens nothing.
+  expect((await rejectUnauthorizedRequest(request("/api/files", { cookie }), "/api/files", locked))?.status).toBe(401);
 });
 
 test("the proxy skips only the streaming upload path and covers its sub-routes and the asset paths", () => {

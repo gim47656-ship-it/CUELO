@@ -323,6 +323,7 @@ async function runExtensions(env, signal, shard) {
     await tests();
     return;
   }
+  await runGates(["typecheck:tools", "lint:tools"], env, signal);
   await run([process.execPath, "patches/check-extension-duplicates.mjs"], harness, env, signal);
   // CI step "Policy and generated agents": a policy or agent-source slip must fail before push, not after.
   // agent/config.yml is publicignored, so the public mirror has neither the policy inputs nor those two scripts' data.
@@ -469,14 +470,12 @@ async function runCore(env, signal, shard) {
   }
 }
 
-export async function runApp(env, signal, {
-  cwd = root, cores = availableParallelism(), gib = Math.min(sharedGiB, process.availableMemory() / 1024 ** 3),
-} = {}) {
-  // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
-  // Even outside finalize, only overlap within the local app's two-worker budget.
+const localHost = () => ({ cwd: root, cores: availableParallelism(), gib: Math.min(sharedGiB, process.availableMemory() / 1024 ** 3) });
+
+/** Runs independent package scripts, together only within the local app's two-worker budget. */
+export async function runGates(scripts, env, signal, { cwd, cores, gib } = localHost()) {
   const parallel = env.GITHUB_ACTIONS !== "true" && appTestFlags(cores, gib).length > 0;
   const check = (script) => phase("gate", script, () => run(["bun", "run", script], cwd, env, signal));
-  const scripts = ["typecheck", "lint"];
   if (parallel) {
     // Drain both children before the next suite or cleanup, including on failure.
     const results = await Promise.allSettled(scripts.map(check));
@@ -486,6 +485,12 @@ export async function runApp(env, signal, {
   } else {
     for (const script of scripts) await check(script);
   }
+}
+
+export async function runApp(env, signal, host = localHost()) {
+  const { cwd, cores, gib } = host;
+  // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
+  await runGates(["typecheck", "lint"], env, signal, host);
   const localTimeout = env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
   const flags = appTestFlags(cores, env.GITHUB_ACTIONS === "true" ? Infinity
     : Math.min(gib, sharedGiB, process.availableMemory() / 1024 ** 3));
