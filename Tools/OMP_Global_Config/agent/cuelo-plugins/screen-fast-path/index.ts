@@ -5,6 +5,7 @@ import { allowingFailure, asksCoordinates, blockReason, displayProblem, imageQue
 import { ensureReady, realSetupDeps, type Ready } from "./setup";
 import { ScreenWorker } from "./worker";
 import { Automation, screenRequest } from "./automation";
+import { superModeTask } from "../../extensions/lib/super-mode";
 
 const MAX_LINES = 150;
 export const EVENTS_FILE = "cuelo-screen-fast-path-events.jsonl";
@@ -91,8 +92,10 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       failures.set(session, [...(failures.get(session) ?? []), failure]);
     };
 
-    pi.on("before_agent_start", ({ reason, prompt }, ctx) => {
-      if (reason !== "prompt") return;
+    pi.on("before_agent_start", (event, ctx) => {
+      if (event.reason !== "prompt") return;
+      // The super mode header itself mentions screens; only the user's own text picks the route.
+      const prompt = superModeTask(event.prompt);
       prompted = true;
       if (automation.active) previous = automation.summary();
       automation = new Automation(prompt, log, automation);

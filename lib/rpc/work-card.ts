@@ -182,15 +182,23 @@ export function workContext(manager: SessionManager) {
       const at = branch.findLastIndex(e => e.type === "reset_boundary" || e.type === "compaction" || (e.type === "custom" && e.customType === HANDOVER));
       const marker = branch[at];
       if (!marker || marker.type === "reset_boundary") return;
-      // Only the run resuming this boundary, not a later task in the same chat.
-      const user = event.messages.findLastIndex(m => m.role === "user" && !m.synthetic && m.attribution !== "agent" && !m.steering);
-      const input = event.messages[user];
-      let interrupted = false;
-      for (let i = branch.length - 1; i > at; i--) {
-        const e = branch[i];
-        if (e.type === "message" && isTerminalTextAssistantAnswer(e.message)) return;
-        if (e.type === "message" && e.message.role === "assistant" && (e.message.stopReason === "error" || e.message.stopReason === "aborted")) interrupted = true;
+      // The run resuming this boundary decides the card, and it then stays in place: dropping it after that run's
+      // answer rewrote the whole cached conversation and made Opus 5.6 discard its earlier thinking.
+      // Only an explicit new task takes it out again.
+      const isInput = (m: (typeof event.messages)[number]) => m.role === "user" && !m.synthetic && m.attribution !== "agent" && !m.steering;
+      const answered = branch.findIndex((e, i) => i > at && e.type === "message" && isTerminalTextAssistantAnswer(e.message));
+      let seen = event.messages;
+      if (answered >= 0) {
+        const last = branch[answered];
+        const end = event.messages.findIndex(m => m.role === "assistant" && last.type === "message" && m.timestamp === last.message.timestamp);
+        if (end < 0) return;
+        seen = event.messages.slice(0, end);
+        if (event.messages.slice(end).some(m => m.role === "user" && isInput(m) && newTask.test(requestText(m.content)))) return;
       }
+      const user = seen.findLastIndex(isInput);
+      const input = seen[user];
+      const interrupted = branch.slice(at + 1, answered < 0 ? undefined : answered).some(e => e.type === "message"
+        && e.message.role === "assistant" && (e.message.stopReason === "error" || e.message.stopReason === "aborted"));
       if (cached?.marker !== marker) {
         let card: WorkCard | null;
         let needsContinuation = false;

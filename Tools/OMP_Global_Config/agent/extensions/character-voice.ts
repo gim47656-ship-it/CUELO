@@ -467,8 +467,22 @@ function trailingVolatileStart(texts: readonly string[]): number {
   return start;
 }
 
+// 코어는 첫 턴에 회상을 system 배열 맨 끝 블록으로 붙이지만, 압축이나 재시작 뒤 머리말을 다시 만들면 같은 글을 기억 안내 블록
+// 가운데에 넣는다. 자리가 바뀌면 다음 사용자 턴에서 대화 전체 캐시를 다시 쓰고 Opus 5.6은 앞 추론 블록까지 버린다
+// (2026-12-22 실측: 하루 5회, 65만 토큰). 첫 턴과 같은 자리로 되돌려 바이트를 그대로 유지한다.
+const MOVED_RECALL = /(?:^|\n\n)(<memories>\nThis agent has local Mnemopi long-term memory\.[\s\S]*?\n<\/memories>)(?=\n\n|$)/;
+
+function restoreTrailingRecall(blocks: string[]): string[] {
+  if (trailingVolatileStart(blocks) < blocks.length) return blocks;
+  const index = blocks.findIndex((block) => MOVED_RECALL.test(block));
+  if (index < 0) return blocks;
+  const recall = MOVED_RECALL.exec(blocks[index]!)![1]!;
+  const rest = blocks[index]!.replace(MOVED_RECALL, "").trim();
+  return [...blocks.slice(0, index), ...(rest ? [rest] : []), ...blocks.slice(index + 1), recall];
+}
+
 function installCharacterVoice(systemPrompt: readonly string[], alias: CharacterAlias, ...extra: string[]): string[] {
-  const preserved = systemPrompt.map(stripPromptStyleBlocks).filter((block) => block.length > 0);
+  const preserved = restoreTrailingRecall(systemPrompt.map(stripPromptStyleBlocks).filter((block) => block.length > 0));
   const at = trailingVolatileStart(preserved);
   return [...preserved.slice(0, at), renderCharacterVoice(alias), ...extra, ...preserved.slice(at)];
 }

@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createScreenFastPath } from "../../cuelo-plugins/screen-fast-path/index";
 import { allowingFailure, asksCoordinates, displayProblem, SYSTEM_BLOCK } from "../../cuelo-plugins/screen-fast-path/policy";
+import { SUPER_MODE_HEADER } from "../lib/super-mode";
 import { ensureReady, MODEL_FILES, type Ready, type Run, type SetupDeps } from "../../cuelo-plugins/screen-fast-path/setup";
 
 const scratch: string[] = [];
@@ -196,6 +197,9 @@ describe("screen-fast-path read guard", () => {
   test("adds the guide as a hidden message for screen requests, never as system text", () => {
     const h = harness();
     expect(h.beforeStart("prompt", "Explain binary search.")).toBeUndefined();
+    // The super mode header mentions screens; only the user's own words count.
+    expect(h.beforeStart("prompt", `${SUPER_MODE_HEADER}\n\nExplain binary search.`)).toBeUndefined();
+    expect(h.beforeStart("prompt", `${SUPER_MODE_HEADER}\n\nOpen the AnyDesk window.`)).toBeDefined();
     expect(h.beforeStart("revive", "Open the AnyDesk window.")).toBeUndefined();
     expect(h.beforeStart("prompt", "Open the AnyDesk window.")).toEqual({
       message: {
