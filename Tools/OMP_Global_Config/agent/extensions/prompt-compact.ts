@@ -97,9 +97,13 @@ export function isFrontierMakerModel(modelId?: string): boolean {
   return !!id && /^(?:claude-(?:opus|fable|mythos)-[\w.-]+|gpt-6(?:\.\d+)*-astra(?:-[\w.-]+)?)$/i.test(id);
 }
 
-export function resolveMakerPromptMode(envMode?: string, configMode?: unknown, modelId?: string): "frontier-lean" | "full" {
+/** `ab` is `auto` with half of the Opus Makers on the full contract. The session id decides, so a Maker never switches mid-run. */
+export function resolveMakerPromptMode(envMode?: string, configMode?: unknown, modelId?: string, sessionId?: string): "frontier-lean" | "full" {
   const mode = envMode || configMode || "auto";
-  return mode === "frontier" || (mode === "auto" && isFrontierMakerModel(modelId)) ? "frontier-lean" : "full";
+  if (mode === "frontier") return "frontier-lean";
+  if ((mode !== "auto" && mode !== "ab") || !isFrontierMakerModel(modelId)) return "full";
+  const control = mode === "ab" && !!sessionId && /(?:^|\/)claude-opus-/i.test(modelId!) && Bun.hash.crc32(sessionId) % 2 === 0;
+  return control ? "full" : "frontier-lean";
 }
 
 function loadMakerCopy() {
@@ -180,7 +184,8 @@ export default function promptCompact(pi: ExtensionAPI): void {
     if (maker) {
       const modelId = ctx.model?.id;
       let mode = "full";
-      if (copy && resolveMakerPromptMode(process.env.CUELO_MAKER_PROMPT_MODE, makerPromptMode, modelId) === "frontier-lean") {
+      const sessionId = modelId ? ctx.sessionManager.getSessionId() : undefined;
+      if (copy && resolveMakerPromptMode(process.env.CUELO_MAKER_PROMPT_MODE, makerPromptMode, modelId, sessionId) === "frontier-lean") {
         // SDK appends context, plan and cooperation rules after the generated role.
         const prefix = "⁂ Role\n";
         const index = systemPrompt.findIndex(block => {
@@ -196,7 +201,7 @@ export default function promptCompact(pi: ExtensionAPI): void {
       }
       if (modelId) {
         const provider = ctx.model?.provider;
-        const key = JSON.stringify([ctx.sessionManager.getSessionId(), provider, modelId, mode]);
+        const key = JSON.stringify([sessionId, provider, modelId, mode]);
         if (key !== lastObservation) {
           try {
             pi.appendEntry("maker-prompt-mode", { mode, modelId, provider, agentId: ctx.agent.id, parentAgentId: ctx.agent.parentId });

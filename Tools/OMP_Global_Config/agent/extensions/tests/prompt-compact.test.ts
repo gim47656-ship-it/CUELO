@@ -68,6 +68,47 @@ describe("prompt-compact", () => {
     }
   });
 
+  test("ab gives about half of the Opus Makers the full contract, fixed per session, and leaves other models on auto", () => {
+    const ids = Array.from({ length: 1000 }, (_, i) => `01a29b46-94ba-7727-8b46-${i.toString(16).padStart(12, "0")}`);
+    const modes = (id: string, env?: string) => ids.map((session) => resolveMakerPromptMode(env, "ab", id, session));
+    const opus = modes("claude-opus-5-6");
+    const full = opus.filter((mode) => mode === "full").length;
+    expect(full).toBeGreaterThan(400);
+    expect(full).toBeLessThan(600);
+    expect(modes("anthropic/claude-opus-5-6:high")).toEqual(opus);
+    for (const id of ["gpt-6.3-astra", "claude-fable-5-2"]) expect(new Set(modes(id))).toEqual(new Set(["frontier-lean"]));
+    expect(new Set(modes("claude-sonnet-5-6"))).toEqual(new Set(["full"]));
+    expect(new Set(modes("claude-opus-5-6", "auto"))).toEqual(new Set(["frontier-lean"]));
+    expect(resolveMakerPromptMode(undefined, "ab", "claude-opus-5-6")).toBe("frontier-lean");
+  });
+
+  test("a running Opus Maker under ab keeps its session's contract on every turn", () => {
+    const root = join(import.meta.dir, "../..");
+    const source = readFileSync(join(root, "agents/maker.md"), "utf8");
+    const role = source.slice(source.indexOf("<!-- omp-global")).trim().replaceAll("\r\n", "\n");
+    const event = { systemPrompt: [`⁂ Role\n${role}`] };
+    const prior = process.env.CUELO_MAKER_PROMPT_MODE;
+    process.env.CUELO_MAKER_PROMPT_MODE = "ab";
+    try {
+      const seen = new Set<string>();
+      for (let i = 0; i < 20; i++) {
+        const session = `session-${i}`;
+        const expected = resolveMakerPromptMode("ab", undefined, "claude-opus-5-6", session);
+        const entries: unknown[] = [];
+        const run = register(promptCompact, (_name, data) => entries.push(data))!;
+        const ctx = { agent: { kind: "sub" as const, name: "maker", id: "One", parentId: "Main" },
+          model: { id: "claude-opus-5-6", provider: "anthropic" }, sessionManager: { getSessionId: () => session } };
+        for (let turn = 0; turn < 3; turn++) expect(run(event, ctx)!.systemPrompt[0]!.includes(role)).toBe(expected === "full");
+        expect(entries).toEqual([expect.objectContaining({ mode: expected, modelId: "claude-opus-5-6" })]);
+        seen.add(expected);
+      }
+      expect(seen).toEqual(new Set(["full", "frontier-lean"]));
+    } finally {
+      if (prior === undefined) delete process.env.CUELO_MAKER_PROMPT_MODE;
+      else process.env.CUELO_MAKER_PROMPT_MODE = prior;
+    }
+  });
+
   test("shipped Maker copy matches the generator and replaces only the exact SDK role, recording actual mode", () => {
     const root = join(import.meta.dir, "../..");
     const source = readFileSync(join(root, "agents/maker.md"), "utf8");

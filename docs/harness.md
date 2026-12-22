@@ -341,7 +341,7 @@ Maker 세션은 승인 경계·삭제 승인·인코딩·소유 경로·검증·
 
 웹에서 빈 새 대화를 열 때 기본 모델의 한도가 부족하면 입력창 위에 다른 제공자의 프리셋을 추천합니다. Claude를 쓰면 Codex를, Codex를 쓰면 Claude를 추천합니다. Claude의 주간 한도는 전체 한도와 해당 모델의 한도 중 잔량이 적은 쪽을 봅니다. 자동 선택은 기본으로 꺼져 있습니다. 켜면 다음 새 대화부터 적용되며 안내에서 되돌리거나 끌 수 있습니다. 직접 고른 모델이나 프리셋은 덮어쓰지 않습니다.
 
-`config.yml`의 `makerPromptMode`는 Maker에게 보낼 역할 지침을 정합니다. 기본값 `auto`에서는 Claude Opus, Fable, Mythos와 GPT-6 계열 Astra에만 짧은 지침을 보내고 Sonnet, Haiku, DeepSeek 등 나머지 모델에는 원문을 보냅니다. `full`은 모든 Maker에게 원문을 보내고 `frontier`는 짧은 지침을 강제로 적용하는 실험용 모드입니다. 환경 변수 `CUELO_MAKER_PROMPT_MODE`가 설정보다 우선합니다.
+`config.yml`의 `makerPromptMode`는 Maker에게 보낼 역할 지침을 정합니다. 기본값 `auto`에서는 Claude Opus, Fable, Mythos와 GPT-6 계열 Astra에만 짧은 지침을 보내고 Sonnet, Haiku, DeepSeek 등 나머지 모델에는 원문을 보냅니다. `full`은 모든 Maker에게 원문을 보내고 `frontier`는 짧은 지침을 강제로 적용하는 실험용 모드입니다. `ab`는 `auto`와 같지만 두 지침을 비교하도록 Claude Opus Maker의 약 절반에 원문을 보냅니다. 세션마다 정해지며 작업 도중에는 바뀌지 않습니다. 저장소의 `config.yml`은 현재 `ab`입니다. 환경 변수 `CUELO_MAKER_PROMPT_MODE`가 설정보다 우선합니다.
 
 사본의 지문이나 교체할 본문이 원본과 다르면 원문을 유지합니다. 세션의 `maker-prompt-mode` 항목에 실제 모드(`frontier-lean` 또는 `full`)와 모델을 기록합니다. 쓰기 권한과 Main의 최종 검수는 바뀌지 않습니다.
 
