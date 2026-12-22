@@ -1300,7 +1300,7 @@ function helperLimitBlock(source: string, h: HelperLimitExport | undefined): str
   const head = [
     "## 도우미 한도 복구 관찰",
     "",
-    `\`${source}\`의 세션 기록에서 최근 7일(UTC) 도우미 도구(draft, skim, consult, lab_preflight) 결과의 「<모델> 실패|건너뜀: 사유」 줄을 센 정수입니다. HANDOFF의 「보조 도구 한도 복구 실사용 관찰」 항목을 판정할 때 씁니다. 사유에 429, usage limit, 한도, RESOURCE_EXHAUSTED, 限额, 冷却이 있으면 한도 실패입니다. 되부름은 같은 세션에서 같은 모델이 한도 실패를 또 낸 수이고, 그 사이에 session_exit 기록(서버 재시작이나 세션 종료)이 있으면 세지 않습니다. 재시작만 가르는 신호가 따로 없어 종료 기록 기준의 값입니다. 모델 이름과 세션 id는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
+    `\`${source}\`의 세션 기록에서 최근 7일(UTC) 도우미 도구(draft, skim, consult, lab_preflight) 결과의 「<모델> 실패|건너뜀: 사유」 줄을 센 정수입니다. bash 안에서 부른 도우미는 화면에 남은 줄만 세므로 실패 수는 최소값입니다. HANDOFF의 「보조 도구 한도 복구 실사용 관찰」 항목을 판정할 때 씁니다. 사유에 429, usage limit, 한도, RESOURCE_EXHAUSTED, 限额, 冷却이 있으면 한도 실패입니다. 되부름은 같은 세션에서 같은 모델이 한도 실패를 또 낸 수이고, 그 사이에 session_exit 기록(서버 재시작이나 세션 종료)이 있으면 세지 않습니다. 재시작만 가르는 신호가 따로 없어 종료 기록 기준의 값입니다. 모델 이름과 세션 id는 싣지 않습니다. 건수일 뿐이며 판정은 따로 합니다.`,
   ];
   if (!h) return [...head, "- 이 묶음에는 도우미 한도 집계가 없습니다(집계를 싣기 전 판, 세션 기록을 읽지 못함, 또는 모양이 틀린 집계). 미측정으로 둡니다. 0건이나 성공으로 읽지 않습니다."].join("\n");
   return [

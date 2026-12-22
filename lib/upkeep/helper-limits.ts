@@ -4,6 +4,7 @@
  * 규칙은 doc/history/2026/11/19-upkeep-overdue-14/evidence/routing/measure-sessions.py.txt의 M3와 같다. 결과 본문의 줄
  * `<모델> (실패|건너뜀)[:：] <사유>`를 읽어 사유가 한도(429·usage limit·한도·RESOURCE_EXHAUSTED·限额·冷却)이면 한도 실패로 본다.
  * 같은 세션에서 같은 모델이 한도 실패를 또 내면 되부름 위반으로 세되, 그 사이에 `session_exit` 기록(서버 재시작·세션 종료)이 있으면 세지 않는다.
+ * 도우미는 bash 안의 명령으로도 불린다. 이때 호출 수는 `details.toolCommands`로, 실패 줄은 그 bash 출력으로 센다. 출력을 파일로 돌렸으면 실패 줄이 빠진다.
  * 모델 이름·세션 id·경로·본문은 읽기만 하고 싣지 않는다.
  */
 import { closeSync, constants, createReadStream, fstatSync, openSync, statSync } from "node:fs";
@@ -41,6 +42,14 @@ export function helperLines(text: string): HelperLine[] {
   const out: HelperLine[] = [];
   for (const m of text.matchAll(LINE)) out.push({ model: m[1]!, kind: m[2] as HelperLine["kind"], limit: isLimitDetail(m[3]!) });
   return out;
+}
+
+/** 결과 하나에 담긴 도우미 실행 수. 도움말만 본 명령은 모델을 부르지 않으므로 빼고, 도우미를 실행하지 않은 bash는 0이다. */
+function helperRuns(m: { toolName?: unknown; details?: { toolCommands?: unknown } }): number {
+  if (m.toolName !== "bash") return HELPER_TOOLS.includes(String(m.toolName)) ? 1 : 0;
+  const commands = m.details?.toolCommands;
+  if (!Array.isArray(commands)) return 0;
+  return commands.filter((c: { tool?: unknown; mode?: unknown } | null) => c?.mode === "execute" && HELPER_TOOLS.includes(String(c.tool))).length;
 }
 
 async function sessionFiles(dir: string): Promise<string[]> {
@@ -123,7 +132,7 @@ export async function collectHelperLimits(sessionsDir: string, now: number, hook
           if (physical > 4 && !header) break;
           if (!line.trim()) continue;
           if (broken > 0) brokenMid = true; // 깨진 줄 뒤에 줄이 더 있으면 끝에서 잘린 것이 아니다
-          let e: { type?: string; id?: unknown; customType?: string; timestamp?: unknown; message?: { role?: string; toolName?: unknown; toolCallId?: unknown; content?: unknown; timestamp?: unknown } };
+          let e: { type?: string; id?: unknown; customType?: string; timestamp?: unknown; message?: { role?: string; toolName?: unknown; toolCallId?: unknown; content?: unknown; details?: { toolCommands?: unknown }; timestamp?: unknown } };
           try { e = JSON.parse(line.charCodeAt(0) === 0xfeff ? line.slice(1) : line); parsed++; } catch { broken++; continue; }
           if (e?.type === "session" && physical <= 4) header = true;
           if (e?.type === "custom" && e.customType === "session_exit") {
@@ -132,7 +141,9 @@ export async function collectHelperLimits(sessionsDir: string, now: number, hook
             continue;
           }
           const m = e?.type === "message" ? e.message : undefined;
-          if (m?.role !== "toolResult" || typeof m.toolName !== "string" || !HELPER_TOOLS.includes(m.toolName)) continue;
+          if (m?.role !== "toolResult") continue;
+          const runs = helperRuns(m);
+          if (!runs) continue;
           // M3처럼 항목 시각이 없으면 메시지 시각을 쓴다.
           const stamp = e.timestamp ?? m.timestamp;
           const at = micros(stamp);
@@ -143,7 +154,7 @@ export async function collectHelperLimits(sessionsDir: string, now: number, hook
             if (seen.has(key) || localSeen.has(key)) continue;
             localSeen.add(key);
           }
-          fResults++;
+          fResults += runs;
           let limited = false;
           const models: string[] = [];
           for (const l of helperLines(textOf(m.content))) {

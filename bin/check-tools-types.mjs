@@ -12,6 +12,9 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const baselineFile = join(root, "tools-typecheck-baseline.json");
 const tsc = spawnSync(join(root, "node_modules/.bin/tsc"), ["--noEmit", "--pretty", "false", "-p", "tsconfig.tools.json"], {
   cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024,
+  // This program needs about 2 GB of heap, which is also Node's default limit on an 8 GB CI runner, so tsc ran out of
+  // memory there by chance. A limit already in NODE_OPTIONS comes later and wins.
+  env: { ...process.env, NODE_OPTIONS: `--max-old-space-size=4096 ${process.env.NODE_OPTIONS ?? ""}`.trim() },
 });
 if (tsc.error) throw tsc.error;
 

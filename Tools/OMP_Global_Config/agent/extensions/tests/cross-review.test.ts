@@ -2976,6 +2976,26 @@ describe("이미 커밋된 변경(base)", () => {
     expect(readCrossReviewRecords(env.ledger)).toEqual([]);
   });
 
+  test("현재 HEAD를 가리키는 base는 base가 없는 것과 같다: 미커밋 수정과 새 파일을 HEAD 기준으로 심사하고, 바뀐 것이 없으면 거절한다", async () => {
+    for (const spell of [() => "HEAD", (env: RepoEnv) => sh(env.work, "rev-parse", "HEAD")]) {
+      const { env } = committed();
+      const calls: { family: Lane; prompt: string }[] = [];
+      const d = deps(env, {}, calls);
+      const base = spell(env);
+      await expect(runReview(input({ files: ["a.ts", "n.ts"], base }), d, signal)).rejects.toThrow("no changes against HEAD");
+      expect(calls).toEqual([]);
+      writeFileSync(join(env.work, "a.ts"), "export const retries = 9;\n");
+      writeFileSync(join(env.work, "untracked.ts"), "export const loose = 1;\n");
+      const result = await runReview(input({ files: ["a.ts", "untracked.ts"], base }), d, signal);
+      expect(result.base).toBeUndefined();
+      expect(calls[0].prompt).toContain("-export const retries = 5;");
+      expect(calls[0].prompt).toContain("+export const retries = 9;");
+      expect(calls[0].prompt).toContain("<new-file path=\"untracked.ts\">");
+      const [record] = readCrossReviewRecords(env.ledger) as { files: { path: string; blob: string }[] }[];
+      expect(record.files).toEqual([{ path: "a.ts", blob: blobOf("export const retries = 9;\n") }, { path: "untracked.ts", blob: blobOf("export const loose = 1;\n") }]);
+    }
+  });
+
   test("수집 도중 HEAD가 다른 커밋으로 옮겨져도 기록하는 blob과 reviewer가 보는 diff는 같은 커밋 기준이다", async () => {
     const env = repo();
     const lines = (first: string, hundredth: string) => Array.from({ length: 120 }, (_, index) => (index === 0 ? first : index === 99 ? hundredth : `export const filler${index} = ${index};`)).join("\n").concat("\n");

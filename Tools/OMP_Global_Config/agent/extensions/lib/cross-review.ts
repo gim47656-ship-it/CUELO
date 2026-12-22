@@ -5489,6 +5489,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   }
 
   const git = (await deps.gitFor?.(root)) ?? "git";
+  const suppliedRange = suppliedBase === undefined ? undefined : await resolveBaseRevision(deps.exec, git, root, suppliedBase);
+  // HEAD..HEAD holds no committed change, so naming the current HEAD can only mean the ordinary working-tree review.
+  const baseRange = suppliedRange?.baseSha === suppliedRange?.headSha ? undefined : suppliedRange;
   // 문서(마크다운·HANDOFF·맨 위 doc/ 기록)는 게이트 대상이 아니고 통과가 덮지도 않는다. 심사할 코드가 실제로 실리면 문서는 심사 대상에서 빼 참고(맥락)로만 보낸다
   // (측정 7일: 기록 문서를 files에 넣은 체인이 지적 115건·추가 라운드 25회를 만들었다). 코드가 하나도 실리지 않으면(문서뿐인 요청·바뀐 코드 없음) 문서를 그대로 심사한다.
   // 이미 inputs로 준 문서는 어느 경우에나 files에서 빠져 입력으로만 남는다.
@@ -5557,7 +5560,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     // superseding review names, when the same reviewers would read it. Incompatible cached context causes a full review, never partial coverage.
     const asked = named.length ? named : retry?.supersedes ?? [];
     const namedOpen = asked.length === 1 && open.length === 1 && open[0]!.ids.includes(asked[0]!.reviewId);
-    if (!extension && (namedOpen || !named.length) && !suppliedBase && open.length === 1 && !docTargets.length) {
+    if (!extension && (namedOpen || !named.length) && !baseRange && open.length === 1 && !docTargets.length) {
       const source = findReview(current, open[0]!.tip) as CheckedRecord | undefined;
       const sourceChain = source && chainOf(current, source.reviewId);
       const bindingRound = sourceChain?.findLast((row) => !row.probeResults?.length) as CheckedRecord | undefined;
@@ -5824,13 +5827,12 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     snapshot.push({ path: change.path, blob: change.blob, content: change.content });
   };
   if (!previous && !carrying) {
-    const range = suppliedBase === undefined ? undefined : await resolveBaseRevision(deps.exec, git, root, suppliedBase);
     // Read before collecting and pin the diff to it, so the recorded base is the commit the diff actually used.
-    const head = range ? undefined : await deps.exec(git, ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root });
-    diffBase = range?.baseSha ?? (head?.code === 0 ? head.stdout.trim() || undefined : undefined);
-    const { changed, unchanged } = range ? await collectChangesSince(deps.exec, git, root, safe, range) : await collectChanges(deps.exec, git, root, safe, undefined, diffBase);
-    const skipUnchanged = (path: string) => { skipped.push({ path, reason: range ? `no changes against ${suppliedBase} (${range.baseSha.slice(0, 12)}); nothing to review` : "no changes against HEAD; nothing to review" }); };
-    resolvedBase = range?.baseSha;
+    const head = baseRange ? undefined : await deps.exec(git, ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root });
+    diffBase = baseRange?.baseSha ?? (head?.code === 0 ? head.stdout.trim() || undefined : undefined);
+    const { changed, unchanged } = baseRange ? await collectChangesSince(deps.exec, git, root, safe, baseRange) : await collectChanges(deps.exec, git, root, safe, undefined, diffBase);
+    const skipUnchanged = (path: string) => { skipped.push({ path, reason: baseRange ? `no changes against ${suppliedBase} (${baseRange.baseSha.slice(0, 12)}); nothing to review` : "no changes against HEAD; nothing to review" }); };
+    resolvedBase = baseRange?.baseSha;
     const inherited = new Map(inheritChains.flatMap((chain) => chain.flatMap((row: CheckedRecord) =>
       row.files.map((file) => [file.path, { ...file, raw: file.symlink || row.unconverted?.includes(file.path) }] as const))));
     const showInherited = (path: string, blob: string, content: Buffer | null, symlink?: true) => {

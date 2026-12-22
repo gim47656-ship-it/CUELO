@@ -157,7 +157,9 @@ test('runtime resolution orders CUELO_DIR, app root, /data/cuelo/app and ~/cuelo
     expect(readFileSync(marks, 'utf8')).toBe('app\n');
     rmSync(marks);
     await runModelChild(modelFile, modelDir, untrusted, { ...cleanEnv(), HOME: home });
-    expect(readFileSync(marks, 'utf8')).toBe('home\n');
+    // On the Oracle host the real /data/cuelo/app comes before ~/cuelo-run, so the home copy must stay unused.
+    const installed = existsSync('/data/cuelo/app/node_modules/onnxruntime-node');
+    expect(existsSync(marks) ? readFileSync(marks, 'utf8') : '').toBe(installed ? '' : 'home\n');
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
