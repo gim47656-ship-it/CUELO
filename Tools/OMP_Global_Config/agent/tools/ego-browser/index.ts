@@ -1,8 +1,9 @@
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { claimPrelude } from "./spaces";
 
 export type EgoProfile = "user" | "verify";
 /** official: 공식 ego lite(Windows 앱, Linux .deb)의 `ego-browser nodejs`. linux: 공식판이 없는 Linux PC에서 자체 Electron ego 앱의 Agent Space에 붙는 SDK(앱이 꺼져 있으면 띄운다, 앱 런처가 없는 PC만 ego Chromium 격리 창). */
@@ -840,8 +841,35 @@ function spawnScript(
   return promise;
 }
 
+/** 답변이 끝날 때 공간을 닫는 PC인지. ego가 꺼졌는지 확인할 수 있어야 하므로 공식판을 쓰는 Linux만이다. */
+export const closesSpacesAfterReply = (): boolean => process.platform === "linux" && !usesLinuxApp();
+
+/** 공식 ego lite 브라우저가 떠 있는지. CLI는 꺼진 브라우저를 띄우므로 정리 전용 호출은 먼저 본다. Linux 밖에서는 확인할 방법이 없어 떠 있다고 본다. */
+export function officialAppRunning(): boolean {
+  if (process.platform !== "linux") return true;
+  let app: string;
+  try {
+    app = join(dirname(realpathSync(officialCliPath())), "ego");
+  } catch {
+    return false;
+  }
+  return readdirSync("/proc").some((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      return readlinkSync(`/proc/${pid}/exe`) === app;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** 공식 ego lite 실행기: PATH의 `ego-browser nodejs`(Linux는 CUELO 래퍼 → 공식 CLI `/opt/citrolabs/ego-lite/ego-browser`). */
-export const defaultExec: Exec = (args, input, options) => spawnScript("ego-browser", args, input, options);
+export const defaultExec: Exec = async (args, input, options) => {
+  if (options.allowLaunch === false && !officialAppRunning()) {
+    return { code: 127, stdout: "", stderr: "ego lite가 꺼져 있다. 정리 전용 호출이라 앱을 띄우지 않는다.", killed: false };
+  }
+  return spawnScript("ego-browser", args, input, options);
+};
 
 /** WSL이 아닌 Linux인지. WSL 커널의 /proc/version에는 microsoft가 들어 있다. */
 export function isNativeLinux(): boolean {
@@ -1070,13 +1098,16 @@ function toolDescription(host: EgoHost): string {
       + "Use task.newPage()/pages()/tabs() for managed Pages; list with await task.pages() before looking up a saved label. page and task.page('p1') use the selected tab. Space persists, variables do not. "
       + "profile:user only; logged-out checks unverified. Never clear cookies/cache/storage. Login/permission/CAPTCHA: record task.spaceId, await task.handOff(), end script, tell user; takeOver() only after continue. Do not finish when handing off. Run one call at a time; last call finish:true.";
   }
-  return "Isolated ego lite TaskSpaces. Read API with `ego-browser skill` before first use; recipes: skill://ego-browser-verify-recipes. script: Node ESM/top-level await; task/page(p1) bound; use page.evaluate for page JS and page.cdp for raw CDP. Space persists per session/profile, variables do not. "
+  return "Isolated ego lite TaskSpaces. Read API with `ego-browser skill` before first use; recipes: skill://ego-browser-verify-recipes. script: Node ESM/top-level await; task/page(p1) bound; use page.evaluate for page JS and page.cdp for raw CDP. Space persists between calls, variables do not. When the reply ends CUELO closes every space this session made, however it was named; to leave a page for the user to view, call task.finish({ keep: ['p1'] }) in script. "
     + `profile:verify needs the ego profile 「${VERIFY_PROFILE_NAME}」 and fails without it (never silently becomes user); where ego has none, run CUELO UI checks with profile:user and leave logged-out checks unverified. `
     + "No shared user tabs. Never clear cookies/cache/storage. Login/permission/CAPTCHA: task.handOff() and tell user; resume only after continue. Last call finish:true. Relay browser.open only for an already-open user-named tab.";
 }
 
-/** 세션마다 한 번 불리는 팩토리. 상태는 클로저에 두고, ego 실행기와 host는 주입할 수 있다. */
-export function createFactory(exec: Exec, host: EgoHost = "official"): CustomToolFactory {
+/**
+ * 세션마다 한 번 불리는 팩토리. 상태는 클로저에 두고, ego 실행기와 host는 주입할 수 있다.
+ * `claimSpaces`면 만든 공간을 세션 기록에 남기고 정리는 `extensions/ego-space-cleanup.ts`에 맡긴다. 아니면 세션 종료 때 이름으로 닫는다.
+ */
+export function createFactory(exec: Exec, host: EgoHost = "official", claimSpaces = false): CustomToolFactory {
   return (pi) => {
     // 이 세션이 시작했을 수 있는 공간의 프로필. 호출이 중간에 실패해도 공간은 이미 생겼을 수 있어 실행 전에 넣는다.
     const open = new Set<EgoProfile>();
@@ -1113,14 +1144,15 @@ export function createFactory(exec: Exec, host: EgoHost = "official"): CustomToo
         sessionId = ctx.sessionManager.getSessionId();
         const profile: EgoProfile = p.profile ?? "user";
         if (!(host === "linux" && profile === "verify")) open.add(profile);
-        const run = await runEgoBrowser(p, { exec, sessionId, host }, signal);
+        const claimed: Exec = claimSpaces ? (args, input, options) => exec(args, claimPrelude(sessionId) + input, options) : exec;
+        const run = await runEgoBrowser(p, { exec: claimed, sessionId, host }, signal);
         if (run.finished) open.delete(profile);
         const details = { spaceName: run.spaceName, profile: run.profile, finished: run.finished, ...run.outcome, ...(run.automation && { automation: run.automation }) };
         return { content: [{ type: "text", text: run.text }], details, ...((run.outcome || run.automation) && { isError: false }) };
       },
 
       async onSession(event) {
-        if (event.reason !== "shutdown" || open.size === 0) return;
+        if (claimSpaces || event.reason !== "shutdown" || open.size === 0) return;
         for (const profile of [...open]) {
           open.delete(profile);
           try {
@@ -1135,4 +1167,4 @@ export function createFactory(exec: Exec, host: EgoHost = "official"): CustomToo
   };
 }
 
-export default usesLinuxApp() ? createFactory(linuxExec, "linux") : createFactory(defaultExec);
+export default usesLinuxApp() ? createFactory(linuxExec, "linux") : createFactory(defaultExec, "official", closesSpacesAfterReply());

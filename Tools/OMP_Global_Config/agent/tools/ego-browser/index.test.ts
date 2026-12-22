@@ -347,6 +347,33 @@ describe("session tool lifecycle", () => {
     expect(cleanups(calls)).toHaveLength(2);
   });
 
+  test("with space claims, a script records what it makes and shutdown is left to ego-space-cleanup", async () => {
+    const calls: string[] = [];
+    const tool: ReturnType<typeof setup>["tool"] = createFactory(async (_args, input) => { calls.push(input); return ok(""); }, "official", true)(pi);
+    await tool.execute("1", { script: "1" }, undefined, ctx(UUID_A));
+    // 첫 줄에 붙어 있어야 스크립트의 오류 줄 번호가 그대로다.
+    const [first] = calls[0].split("\n");
+    expect(first).toContain(`/${UUID_A}.jsonl"`);
+    expect(first).toContain("const task = await taskSpace(");
+    await tool.onSession(shutdown, ctx(UUID_A));
+    expect(calls).toHaveLength(1);
+  });
+
+  test.skipIf(process.platform !== "linux")("an attach-only call never runs the official CLI while its browser is off", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ego-off-"));
+    const saved = process.env.EGO_LITE_OFFICIAL_CLI;
+    try {
+      process.env.EGO_LITE_OFFICIAL_CLI = join(dir, "ego-browser");
+      writeFileSync(process.env.EGO_LITE_OFFICIAL_CLI, `#!/bin/sh\ntouch ${dir}/launched\n`, { mode: 0o755 });
+      const result = await defaultExec(["nodejs"], "1", { timeoutMs: 5_000, allowLaunch: false });
+      expect([result.code, existsSync(join(dir, "launched"))]).toEqual([127, false]);
+    } finally {
+      if (saved === undefined) delete process.env.EGO_LITE_OFFICIAL_CLI;
+      else process.env.EGO_LITE_OFFICIAL_CLI = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a failing cleanup does not break shutdown", async () => {
     const { tool } = setup([ok(""), Object.assign(new Error("gone"), { code: "ENOENT" })]);
     await tool.execute("1", { script: "1" }, undefined, ctx(UUID_A));

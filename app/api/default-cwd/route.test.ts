@@ -5,9 +5,14 @@ import { join } from "node:path";
 
 // Bun caches os.homedir() at startup, so a HOME override does not reach the route; stand in a temp home.
 const root = mkdtempSync(join(realOs.tmpdir(), "cuelo-default-cwd-"));
+const realHome = realOs.homedir(); // mock.module also replaces what realOs exposes
 let home = join(root, "home");
 mock.module("os", () => ({ ...realOs, default: { ...realOs, homedir: () => home }, homedir: () => home }));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+  // The module mock outlives this file: later test files in the same process must see the real home again.
+  home = realHome;
+  rmSync(root, { recursive: true, force: true });
+});
 const { POST } = await import("./route");
 
 test("uses the existing workspace root without creating dated folders", async () => {
