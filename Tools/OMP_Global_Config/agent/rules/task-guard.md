@@ -30,6 +30,7 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
 - 2026-10-20 사용자 결정: `EXPECTED_MINUTES`와 `DONE_WHEN`은 guard 밖의 권장 메타데이터다.
   예상 분은 조사, 구현과 검증을 합친 벽시계 시간으로 정직하게 적고 줄 첫머리의 `EXPECTED_MINUTES: <1~1440 정수>`로 쓴다.
   `DONE_WHEN`에는 통과하면 끝인 조건을 적는다. 둘 다 timeout이나 취소 근거가 아니다.
+- 선택 `REVIEW: main`은 Main이 통합 뒤 검토를 맡는다는 표시다(`rule://cross-review-procedure`). guard 필드가 아니며 한 줄로 따로 적는다.
 - 선택 `REPLAN_WHEN`의 가정이 깨졌으면 Maker가 추가 편집 전에 근거를 보내고, Main이 범위를 조정해 같은 담당자에게 잇게 한다(2026-11-13 사용자 결정).
 - 선택적 위임은 발주 전에 `rule://subagent`의 기본 Auto 기준으로 시간과 모델별 환산액을 비교한다. 기본 발주에 계획 보류나 재발주 단계는 없다. 모델, 작업 계약, 소유권과 예산 검사는 그대로 적용한다.
 - Main이 정할 값은 완료물(`WORK_CLASS`, `PRIMARY_DELIVERABLE`)과 범위(`OWNED_PATHS`)다.

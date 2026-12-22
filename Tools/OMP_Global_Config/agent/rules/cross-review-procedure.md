@@ -51,7 +51,7 @@ description: Before cross_review.
 - `refuted`: 현재 내용에 묶인 probe 철회가 있어야 한다. 명세가 다루지 않는 보안 기본값(접근 제어, 범위 밖 입력, 인젝션)은 「명세가 요구하지 않는다」만으로 닫지 않는다(2026-11-22).
 - `limit`: 1회차 참고성 지적에만 쓴다. 나중 라운드에서 새로 나온 차단 결함과 검토자가 `confirmed`한 지적은 `limit`로 닫지 않는다.
 - `preexisting`: 같은 결함이 diff 기준 커밋에도 있고 diff가 넓히지 않았을 때다. probe 결과에 `baseline{revision, command, exitCode, output}`을 붙이고(revision은 체인 1회차 diff 기준의 전체 sha, 명령은 그 커밋의 깨끗한 worktree에서 이 세션에 실행), 지적을 낸 자리가 `preexisting` 판정을 내려야 한다. `platform`은 harness가 돌지 않는 비 Linux에서만 닫힌 채 실패하는 경우다(2026-12-04). 검토자가 `origin:"pre-existing"`으로 밝히고 바뀐 줄에 걸리지 않은 지적은 처음부터 참고이며 `preExistingFindings`로 사용자에게 따로 보고한다.
-- 코드가 있는 체인은 선언한 `checks` 중 하나가 마지막 수정 뒤 bash에서 exit 0이어야 한다(`cd <dir> && <cmd>`는 루트에서 그대로 또는 `<dir>`을 cwd로 `<cmd>`만). 60초를 넘겨 background로 간 검사도 완료 전달의 `completed`와 정수 종료 코드로 인정한다(2026-12-05). bash `pty`는 쓰지 않는다. resolve는 새 검사를 더할 수 없다.
+- 코드가 있는 체인은 선언한 `checks` 중 하나가 마지막 수정 뒤 bash에서 exit 0이어야 한다(`cd <dir> && <cmd>`는 루트에서 그대로 또는 `<dir>`을 cwd로 `<cmd>`만. 세션 cwd가 저장소 밖이면 `cd <저장소> && <cmd>`로 선언하고 그대로 또는 저장소를 cwd로 실행한다). 60초를 넘겨 background로 간 검사도 완료 전달의 `completed`와 정수 종료 코드로 인정한다(2026-12-05). bash `pty`는 쓰지 않는다. resolve는 새 검사를 더할 수 없다.
 - 선언할 때는 실행한 명령을 그대로 쓴다. `python3 -c`, `python -c`, `bun -e`, `node -e`, `bun test`, `grep`의 작은따옴표 인자 안에 있는 `;`와 `|`는 셸 구분자가 아니다. 실제 파이프, 백그라운드 실행, `||` 등 실패를 가리는 연결은 허용하지 않는다. 일반 `RESOLVE`에서는 `mainAcceptance`를 생략하고, `nextStep`에 검사 실행이 나오면 그 명령의 성공을 확인한 다음 종결한다.
 - 마지막 검토 뒤 바뀐 코드 파일은 `unreviewedChanges`로 나온다. 남은 코드 검토가 있으면 delta를 검토하고, 없으면 `unreviewedAcknowledgements[{path, evidence}]`에 그 내용에 실행한 검사를 적는다. 바뀐 시험 입력도 마지막 수정 뒤 검사 통과가 있어야 한다. 받아들인 확인 응답은 경로·blob이 그대로면 이어받는다.
 - 지적을 낸 자리가 차단 지적을 `confirmed`하면 그 지적은 확인 응답과 검사만으로 닫히지 않고, 같은 저장소에서 그 경로와 blob을 덮던 이전 PASS는 `git_finalize`·`git_integrate`에서 쓰이지 않는다(2026-12-02).
@@ -106,4 +106,6 @@ description: Before cross_review.
 
 - Maker는 브리프의 high-risk 선언, `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review하고, finding별 제안 status와 근거, reviewId 체인을 보고한다. resolve는 Main이 한다. Main은 Maker 소유 코드를 직접 다시 review하지 않는다. 직접 처리와 발주 기준은 `rule://agent-workflow`가 정본이다.
 - 격리 Maker(`isolated`)는 보고 전 검토를 하지 않는다. 그 통과는 Maker worktree에 묶여 Main이 닫을 수 없다. Main은 브리프에 `ISOLATED: yes`를 적고 통합한 트리에서 한 번 검토한다(2026-12-01).
+- 여러 Maker의 변경을 Main이 통합 뒤 한 번에 검토할 때는 브리프, 후속 단계나 메시지에 `REVIEW: main` 한 줄을 적는다. 그 Maker는 검토 없이 보고하고, 끝난 뒤 Main이 Maker 모델을 `authors`에 넣어 검토한다. `HIGH_RISK: yes` 브리프에는 듣지 않는다. 산문으로 "검토하지 말라"고만 적으면 게이트가 계속 검토를 요구한다(2026-12-22).
+- 남은 일이 Main의 resolve뿐이면 Maker는 reviewId를 적어 바로 보고하고 끝낸다. Main은 보고를 받은 뒤 resolve한다. 그 전에는 `git_finalize`가 게시를 막는다(2026-12-22).
 - 두 번째 코드 검토를 열 수 없으면 바뀐 코드와 묶인 시험 입력마다 실행한 검사를 Main에 넘겨 `unreviewedAcknowledgements`에 남긴다. HOLD뿐인 Maker는 HOLD를 보고하고 끝낸다.

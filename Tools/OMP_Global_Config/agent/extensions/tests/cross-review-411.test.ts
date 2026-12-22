@@ -28,8 +28,8 @@ const fixturePath = "tests/fixture.txt";
 const fixtureCheck = `test -s ${fixturePath}`;
 const finding = (file: string | undefined, severity: "minor" | "major" | "blocker", kind = "defect") => ({ file, severity, kind, line: 1, claim: `${severity} ${kind} finding`, why: "Review fixture" });
 
-function fixture() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cross-review-411-")));
+function fixture(prefix = "cross-review-411-") {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   roots.push(dir);
   const cwd = join(dir, "repo");
   mkdirSync(cwd);
@@ -172,6 +172,82 @@ test("2: symlinked check directory outside the repo is refused, including after 
   const outsideReceipt = r.run(declared);
   expect(outsideReceipt.dirs).toEqual([r.cwd, outside]);
   expect(await r.resolve(reviewId, { sessionRuns: [outsideReceipt] })).toMatchObject({ pass: false, acceptanceMissing: expect.any(String) });
+});
+
+test.each([
+  ["absolute cd declared and run from outside", (cwd: string) => `cd ${cwd} && bash check.sh`, "outside"],
+  ["relative cd declared, bare command run in the repository", () => "cd repo && bash check.sh", "root"],
+  ["cd into a subdirectory", () => "cd repo/work && bash check.sh", "outside"],
+  ["cd into a subdirectory, bare command run there", () => "cd repo/work && bash check.sh", "work"],
+] as const)("2: a session outside the repository can declare and run a check: %s", async (_mode, declare, where) => {
+  // A space above the repository must not matter to a relative cd.
+  const r = fixture(_mode.startsWith("absolute") ? undefined : "cross review 411-");
+  const outside = dirname(r.cwd);
+  for (const path of ["check.sh", "work/check.sh"]) r.put(path, "exit 0\n");
+  const declared = declare(r.cwd);
+  const execute = (code: number) => where === "outside" ? r.run(declared, outside, code) : r.run("bash check.sh", where === "root" ? r.cwd : join(r.cwd, "work"), code);
+  const { reviewId } = await r.review({ files: ["repo/a.ts"], checks: [declared] }, [], outside);
+  expect(await r.resolve(reviewId)).toMatchObject({ pass: false, acceptanceMissing: expect.any(String) });
+  expect(await r.resolve(reviewId, { sessionRuns: [execute(0)] })).toMatchObject({ pass: true, acceptanceRun: { command: declared } });
+  await expect(r.gate("a.ts")).resolves.toMatchObject({ checked: true });
+  // The same spelling must also report a later failure.
+  for (const path of ["check.sh", "work/check.sh"]) r.put(path, "exit 1\n");
+  expect(await r.resolve(reviewId, { sessionRuns: [execute(1)] })).toMatchObject({ pass: false });
+});
+
+test("2: a session outside the repository cannot declare a check that stays or leaves outside", async () => {
+  const r = fixture();
+  const outside = dirname(r.cwd);
+  mkdirSync(join(outside, "elsewhere"));
+  for (const check of ["bun test repo/a.test.ts", "cd elsewhere && test -d .", `cd ${r.cwd} && git -C .. status`, `cd ${r.cwd} && cd .. && test -d repo`])
+    await expect(r.review({ files: ["repo/a.ts"], checks: [check] }, [], outside)).rejects.toThrow("runs outside the reviewed repository");
+  // A link that leaves the repository after the run takes the proof with it.
+  r.put("work/check.sh", "exit 0\n");
+  symlinkSync(join(r.cwd, "work"), join(r.cwd, "link"), "junction");
+  const linked = await r.review({ files: ["repo/b.ts"], checks: ["cd repo/link && bash check.sh"] }, [], outside);
+  const receipts = [r.run("bash check.sh", join(r.cwd, "work")), r.run("cd repo/link && bash check.sh", outside)];
+  for (const receipt of receipts) expect(await r.resolve(linked.reviewId, { sessionRuns: [receipt] })).toMatchObject({ pass: true });
+  rmSync(join(r.cwd, "link"));
+  symlinkSync(join(outside, "elsewhere"), join(r.cwd, "link"), "junction");
+  for (const receipt of receipts) expect(await r.resolve(linked.reviewId, { sessionRuns: [receipt] })).toMatchObject({ pass: false, acceptanceMissing: expect.any(String) });
+  // A run whose recorded cd target was another directory proves nothing here.
+  const { reviewId } = await r.review({ files: ["repo/a.ts"], checks: ["cd repo && test -f a.ts"] }, [], outside);
+  const run = r.run("cd repo && test -f a.ts", outside);
+  expect(await r.resolve(reviewId, { sessionRuns: [{ ...run, dirs: [outside, join(outside, "elsewhere")] }] })).toMatchObject({ pass: false });
+});
+
+test.each([
+  ["a bare root check is not proved by the same script name in another directory", "root", "bash check.sh", "outside", "cd repo/work && bash check.sh", false],
+  ["a bare root check is proved by entering the root", "root", "bash check.sh", "outside", "cd repo && bash check.sh", true],
+  ["a prefixed inside check is proved by entering its directory", "root", "cd work && bash check.sh", "outside", "cd repo/work && bash check.sh", true],
+  ["an absolute outside check run verbatim from the root", "outside", "cd ROOT/work && bash check.sh", "root", "cd ROOT/work && bash check.sh", true],
+  ["an outside check is not proved in another directory", "outside", "cd repo && bash check.sh", "work", "bash check.sh", false],
+] as const)("2: checks across the repository boundary: %s", async (_mode, declaredFrom, declare, ranFrom, command, pass) => {
+  const r = fixture();
+  const places = { root: r.cwd, outside: dirname(r.cwd), work: join(r.cwd, "work") };
+  for (const path of ["check.sh", "work/check.sh"]) r.put(path, "exit 0\n");
+  const declared = declare.replace("ROOT", r.cwd);
+  const { reviewId } = await r.review({ files: [declaredFrom === "root" ? "a.ts" : "repo/a.ts"], checks: [declared] }, [], places[declaredFrom]);
+  const result = await r.resolve(reviewId, { sessionRuns: [r.run(command.replace("ROOT", r.cwd), places[ranFrom])] });
+  expect({ pass: result.pass, command: result.acceptanceRun?.command }).toEqual({ pass, command: pass ? declared : undefined });
+  if (pass) await expect(r.gate("a.ts")).resolves.toMatchObject({ checked: true });
+});
+
+test("verifyFixes names the declared command to an outside session", async () => {
+  const r = fixture();
+  const outside = dirname(r.cwd);
+  const checks = ["cd repo && test -f a.ts"];
+  const blocker = [{ ...finding("a.ts", "major"), basis: "safety", trigger: "value 1", impact: "wrong value" }] as never;
+  let { reviewId } = await r.review({ files: ["repo/a.ts"], checks }, blocker, outside);
+  r.put("a.ts", "export const a = 2;\n");
+  ({ reviewId } = await r.review({ files: [], acceptance: "", checks: undefined, previousReviewId: reviewId }, blocker, outside));
+  r.put("a.ts", "export const a = 3;\n");
+  const open = r.readAll().flatMap((row) => row.type === "cross-review" ? row.findings : []);
+  const verify = (sessionRuns: SessionRun[]) => r.review({ files: [], acceptance: "", checks: undefined, previousReviewId: reviewId, verifyFixes: true, sessionRuns,
+    resolutions: open.map(({ id }) => ({ id, status: "fixed" as const, evidence: "a.ts now exports 3 and the declared check passed" })) }, [], outside);
+  const command = checks[0]!;
+  await expect(verify([r.run(`${command}; echo done`, outside)])).rejects.toThrow(`\`${command}\``);
+  expect(await verify([r.run(command, outside)])).toMatchObject({ round: 3, passable: true });
 });
 
 test.each([true, false])("2: failure in the equivalent check spelling invalidates the pass (cd declared: %s)", async (prefixed) => {

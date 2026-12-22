@@ -10,7 +10,7 @@ import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
 import { bindWriterOwners, claimSharedWriters, createTaskGuardState, createWriterClaimState, reserveTaskCall, settleSharedWriters, unbindWriterOwners } from "../command-guard/task-guard";
 import { executeCrossReview, type CrossReviewParams } from "../cross-review";
 import thinMain from "../thin-main";
-import { ReviewerCallError, runResolve, runReview, spawnExec, type ReviewDeps } from "../lib/cross-review";
+import { ReviewerCallError, runGate, runResolve, runReview, spawnExec, type ReviewDeps } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -710,7 +710,7 @@ test.each(["ack", "hold", "split"] as const)("a spent work unit gives the Maker 
     expect(reason).not.toContain('action:"review"');
     if (scenario === "ack") {
       expect(reason).toContain(`No further code review can run in ${own!.reviewId}`);
-      expect(await maker.call("yield", { data: { state: "HOLD", reviewId: own!.reviewId, remaining: ["owned.ts"] } })).toBeUndefined();
+      expect(await maker.call("yield", { data: { reviewId: own!.reviewId, remaining: ["owned.ts"] } })).toBeUndefined();
     } else {
       expect(reason).toContain("HOLD: This work unit");
       expect(await maker.call("yield", { data: {} })).toBeUndefined();
@@ -777,7 +777,7 @@ test("active shared Maker keeps review ownership without blocking Main's legitim
     await expect(review([" ./owned/../owned/a.ts ", "owned-sibling/a.ts"])).rejects.toThrow("reversing any earlier instruction not to review");
     expect(calls).toBe(0);
     expect(readCrossReviewRecords(ledger)).toEqual([]);
-    expect((await maker.call("yield", { data: {} }))?.reason).toContain("Main's review cannot replace yours");
+    expect((await maker.call("yield", { data: {} }))?.reason).toContain("ask Main to send you the line REVIEW: main");
 
     expect(await review(["owned-sibling/a.ts", "isolated.ts"])).toMatchObject({ passable: true });
     const own = await review(["owned/a.ts"], makerCtx);
@@ -985,7 +985,7 @@ test.each([
       if (changedInput === "ack-test") {
         const refusal = await maker.call("yield", { data: {} });
         expect(refusal?.reason).toContain(`No further code review can run in ${review.reviewId}. Send Main this reviewId, each changed path ["owned.ts","owned.test.ts"]`);
-        expect((await maker.call("yield", { data: {} }))?.reason).toContain("wait for Main's reply (agent message)");
+        expect(await maker.call("yield", { data: { reviewId: review.reviewId } })).toBeUndefined();
       }
       // Simulate Main's captured check receipt after the edits, as in the finalizer fixtures.
       const startedAt = Date.UTC(2100, 0);
@@ -1028,7 +1028,8 @@ test.each([
     else if (/^[bdefr]:/.test(scenario)) {
       expect(yielded?.reason).toContain(`No further code review can run in ${review.reviewId}`);
       expect(yielded?.reason).toContain(`each changed path ${JSON.stringify(files)}`);
-      expect(yielded?.reason).toContain("resolve with unreviewedAcknowledgements. Yield again after Main records a pass.");
+      expect(yielded?.reason).toContain("yield now with each reviewId");
+      expect(await maker.call("yield", { data: { reviewId: review.reviewId } })).toBeUndefined();
     } else if (scenario.startsWith("t:")) {
       expect(yielded?.reason).toContain(`Send Main reviewId ${review.reviewId} for resolve`);
     } else if (changedInput === "re-edit-test" || changedInput === "unacknowledged-test") {
@@ -1215,12 +1216,16 @@ test.each(["exhausted", "both exhausted", "deltas", "never reviewed", "already r
     } else {
       expect(reason).toContain(`No further code review can run in ${first}. Send Main this reviewId, each changed path ["first.ts"]`);
     }
-    if (scenario === "both exhausted") expect(reason).toContain(`No further code review can run in ${second}. Send Main this reviewId, each changed path ["second.ts"]`);
-    else if (scenario !== "already resolved") expect(reason).toContain(`previousReviewId:${JSON.stringify(second)}, files:["second.ts"]`);
+    if (scenario === "both exhausted") {
+      expect(reason).toContain(`No further code review can run in ${second}. Send Main this reviewId, each changed path ["second.ts"]`);
+      expect((await maker.call("yield", { data: { reviewId: first } }))?.reason).toContain("yield now with each reviewId");
+      expect(await maker.call("yield", { data: { reviewIds: [first, second] } })).toBeUndefined();
+    } else if (scenario !== "already resolved") expect(reason).toContain(`previousReviewId:${JSON.stringify(second)}, files:["second.ts"]`);
     if (scenario === "never reviewed") expect(reason).toContain(`Run cross_review with action:"review", files:["third.ts"]`);
     if (scenario === "exhausted") {
       const yieldReason = async () => (await maker.call("yield", { data: {} }))?.reason;
-      expect(await yieldReason()).toContain("wait for Main's reply (agent message)");
+      // Naming the chains is not enough while the Maker can still run a review itself.
+      expect((await maker.call("yield", { data: { reviewIds: [first, second] } }))?.reason).toContain("follow the listed steps before yielding again");
       const result = await runResolve({ reviewId: first, resolutions: [], sessionRuns: [] }, deps);
       expect(result.pass).toBe(false);
       expect(await yieldReason()).toBe(reason);
@@ -1264,6 +1269,44 @@ test("Maker repeated yield notice resets after an owned edit and is isolated by 
   writeFileSync(owned, gatedLines(50, 1));
   expect(await yieldReason(first)).toBe(initial);
   expect(await yieldReason(second)).toBe(initial);
+});
+
+test("REVIEW: main hands an ordinary review to Main and leaves publication blocked", async () => {
+  const cwd = join(realpathSync(testAgentDir), "main-review");
+  mkdirSync(cwd);
+  git(cwd, "init", "-q");
+  git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base");
+  const parentFile = join(testAgentDir, "parent.jsonl");
+  const parent = await SessionManager.open(parentFile, testAgentDir, undefined, { initialCwd: cwd });
+  await parent.ensureOnDisk();
+  const previousLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
+  const ledger = process.env.OMP_CROSS_REVIEW_LEDGER = join(testAgentDir, "main-review.jsonl");
+  const start = async (file: string, flags: string) => {
+    const child = await SessionManager.open(join(testAgentDir, `${file}.jsonl`), testAgentDir, undefined, { initialCwd: cwd, parentSession: parentFile });
+    child.appendMessage({ role: "user", attribution: "agent", timestamp: Date.now(), content: `TASK_GUARD:\nWORK_CLASS: feature\nPRIMARY_DELIVERABLE: Own change\nOWNED_PATHS: ${file}${flags}` });
+    const maker = harness(cwd, child, true);
+    expect(await maker.call("write", { path: file })).toBeUndefined();
+    writeFileSync(join(cwd, file), gatedLines(5));
+    return { child, finish: () => maker.call("yield", { data: {} }) };
+  };
+  try {
+    expect(await (await start("brief.ts", "\n\nREVIEW: main")).finish()).toBeUndefined();
+    await expect(runGate({ cwd, files: ["brief.ts"], ledgerPath: ledger })).rejects.toThrow("cross-family review required before this commit");
+    expect((await (await start("risk.ts", "\n\nHIGH_RISK: yes\nREVIEW: main")).finish())?.reason).toContain("highRisk:true");
+    const later = await start("later.ts", "");
+    expect((await later.finish())?.reason).toContain("REVIEW: main");
+    const send = (child: SessionManager, details: object) => child.appendCustomMessageEntry("irc:incoming", "<irc>", true, { message: "Main reviews the integrated change.\nREVIEW: main", ...details }, "agent");
+    send(later.child, { from: "Sibling" });
+    expect((await later.finish())?.reason).toContain("REVIEW: main");
+    send(later.child, { from: "Main", fromParent: true });
+    expect(await later.finish()).toBeUndefined();
+    const step = await start("step.ts", "");
+    step.child.appendMessage({ role: "user", attribution: "agent", timestamp: Date.now(), content: "Next step.\nREVIEW: main" });
+    expect(await step.finish()).toBeUndefined();
+  } finally {
+    if (previousLedger === undefined) delete process.env.OMP_CROSS_REVIEW_LEDGER;
+    else process.env.OMP_CROSS_REVIEW_LEDGER = previousLedger;
+  }
 });
 
 test("isolated worktree Maker skips the review requirement; shared checkout and forged ISOLATED briefs do not", async () => {

@@ -3362,7 +3362,9 @@ export function acceptedChecks(given: readonly string[] | undefined, inherited: 
     if (!problem && where) {
       const dirs = commandDirs(raw, where.cwd);
       if (!dirs) problem = "changes directory in a way that cannot be checked (cd or pushd without one plain path, popd, ~, $ or quotes): use plain paths inside the reviewed repository.";
-      else if (!dirs.every((dir) => within(top!, dir))) problem = "runs outside the reviewed repository (a cd, pushd, -C or --cwd target leaves it): a check must run inside the repository whose change it proves.";
+      else if (!(enteringCd(raw.trim(), dirs[0]!, top!) ? dirs.slice(1) : dirs).every((dir) => within(top!, dir))) {
+        problem = `runs outside the reviewed repository (a cd, pushd, -C or --cwd target leaves it): a check must run inside the repository whose change it proves.${within(top!, dirs[0]!) ? "" : ` This session works outside it, so start the check with one cd into ${top}: \`cd <path> && <command>\`.`}`;
+      }
     }
     if (problem) throw new CrossReviewRefusal(`checks entry ${index + 1} ${problem}`);
     const check = raw.replace(/^[ \t]+|[ \t]+$/g, "");
@@ -3381,17 +3383,41 @@ function leadingCd(command: string, root: string): { dir: string; command: strin
   return { dir: realOf(path) ?? path, command: match[2]! };
 }
 
+/**
+ * 저장소 밖 start에서 `cd <저장소 안> && 명령`으로 들어올 때 cd 뒤의 명령과 그 명령이 도는 디렉터리. cd 뒤는 시작 위치와 무관하게 저장소 안에서만 돈다.
+ */
+function enteringCd(command: string, start: string, root: string): { dir: string; command: string } | undefined {
+  const entered = within(root, start) ? undefined : leadingCd(command, start);
+  return entered && within(root, entered.dir) ? entered : undefined;
+}
+
+/** 기록된 실행에서 앞의 cd를 푸는 기준: 저장소 밖에서 시작했으면 그 위치, 아니면 루트. */
+const cdOrigin = (dirs: readonly string[], root: string): string => dirs[0] && isAbsolute(dirs[0]) && !within(root, dirs[0]) ? dirs[0] : root;
+
 function matchesLeadingCdOrigin(dir: string, dirs: readonly string[], root: string): boolean {
-  return within(root, dir) && pathKey(dirs[0] ?? "") === pathKey(root) && pathKey(dirs[1] ?? "") === pathKey(dir);
+  const [start = "", target = ""] = dirs;
+  return within(root, dir) && (pathKey(start) === pathKey(root) || (isAbsolute(start) && !within(root, start))) && pathKey(target) === pathKey(dir);
 }
 
 function matchesDeclaredOrigin(command: string, dirs: readonly string[], root: string): boolean {
-  const prefix = leadingCd(command, root);
+  const prefix = leadingCd(command, cdOrigin(dirs, root));
   return !prefix || matchesLeadingCdOrigin(prefix.dir, dirs, root);
 }
 
 /** Return the run directories in the declared command's spelling, without re-resolving the recorded cwd. */
 function matchingCheckDirs(check: string, run: SessionRun, dirs: string[], root: string, declarationCwd?: string): string[] | undefined {
+  const origin = declarationCwd === undefined ? root : resolve(root, declarationCwd);
+  const outside = !within(root, origin);
+  if (outside || !within(root, dirs[0]!)) {
+    // One side started outside the repository: compare the command after its own cd and the directory it ran in.
+    const start = outside ? origin : root;
+    const declared = leadingCd(check, start);
+    const executed = leadingCd(run.command, dirs[0]!);
+    if (executed && pathKey(executed.dir) !== pathKey(dirs[1] ?? "")) return;
+    const ran = executed ? dirs.slice(1) : dirs;
+    if ((executed ?? run).command !== (declared?.command ?? check) || pathKey(ran[0]!) !== pathKey(declared?.dir ?? origin) || !within(root, ran[0]!)) return;
+    return declared ? [start, ...ran] : ran;
+  }
   if (check === run.command) return matchesDeclaredOrigin(check, dirs, root) ? dirs : undefined;
   const declared = leadingCd(check, root);
   if (declared) {
@@ -3413,7 +3439,7 @@ function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], a
     const passed = run.exitCode === 0 && !run.isError;
     const evidenceAfter = passed ? after : failureAfter;
     if (run.tool !== "bash" || run.cancelled || !Number.isInteger(run.exitCode)
-      || !dirs?.length || !dirs.every((dir) => isAbsolute(dir) && within(top, dir))
+      || !dirs?.length || !dirs.every(isAbsolute) || !(enteringCd(run.command, dirs[0]!, top) ? dirs.slice(1) : dirs).every((dir) => within(top, dir))
       || startedAt === undefined || !Number.isSafeInteger(startedAt) || startedAt <= evidenceAfter
       || (endedAt !== undefined && (!Number.isSafeInteger(endedAt) || endedAt < startedAt))) continue;
     for (const command of checks) {
@@ -3429,7 +3455,7 @@ type AcceptedOutcome = AcceptanceRun & { from: string };
 
 type CheckFailures = { byScope: Map<string, number>; byCommand: Map<string, number> };
 function verifiedCdSuffix({ command, dirs }: CheckOutcome, root: string): string | undefined {
-  const prefix = leadingCd(command, root);
+  const prefix = leadingCd(command, cdOrigin(dirs, root));
   if (prefix && matchesLeadingCdOrigin(prefix.dir, dirs, root)) return prefix.command;
 }
 
@@ -5942,7 +5968,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const acceptanceRuns = survivingChecks(root, outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
   const mtimeOf = (path: string): number | undefined => { try { return statSync(join(root, ...path.split("/"))).mtimeMs; } catch { return undefined; } };
   if (verifyFixes && !acceptanceRuns.length) {
-    throw new CrossReviewRefusal("Run a declared check successfully on the current code and inputs before verifyFixes.");
+    throw new CrossReviewRefusal(`Run a declared check successfully on the current code and inputs before verifyFixes. Run it in bash exactly as declared${checks.length ? ` (${checks.map((check) => `\`${check}\``).join(" or ")})` : ""}: a pipe, redirect, timeout or trailing echo makes it a different command, and its exit code does not count.`);
   }
   // Later code rounds see the runs made since the previous round, and declared checks whenever they ran (2026-12-06). A declared
   // check is recognised the way acceptance recognises it, so `cd sub && ./verify` run as `./verify` in sub counts.

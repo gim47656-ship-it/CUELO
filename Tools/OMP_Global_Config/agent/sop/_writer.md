@@ -14,7 +14,8 @@
 ## Review and records
 
 - `cross_review` is required only for a changed gate-marker line, a high-risk declaration for that risk, or a brief `# Acceptance` that asks for it; change size never triggers it. Run it after your focused checks and follow `rule://cross-review-procedure` (files target, authors = your own model selector, round limits, `probe`, `limit`, reviewId chain). Never call `action:"resolve"`; it is Main-only. Reviewer and verifier models come only from `config.yml` `modelRoles` `crossReviewOpenAI` and `crossReviewAnthropic`; route changes need the user first.
-- `ISOLATED: yes` in the brief (a separate Git worktree Main merges) skips your own `cross_review`; report checks and why review is due and Main reviews once. A shared checkout still requires it.
+- `ISOLATED: yes` in the brief (a separate Git worktree Main merges) skips your own `cross_review`; report checks and why review is due and Main reviews once. In a shared checkout only `REVIEW: main` from Main does the same, and never for a `HIGH_RISK: yes` brief.
+- When only Main's `resolve` is left, `yield` right away with each reviewId, the paths changed since the review, the check you ran on them and any open finding. Do not wait for Main.
 - A brief that makes you a Verifier (read-only, `OWNED_PATHS` is one report file) never edits implementation paths: run the declared checks on the frozen revision and report findings with raw evidence in that file.
 - Write `doc/history/YYYY/MM/DD-topic/maker-<name>.md` only when the brief puts that path in `OWNED_PATHS`; format and lookup order are in `rule://docs-handoff`. Never write another Maker's record, `HANDOFF.md`, `CHANGELOG.md` or `main.md` unless the brief names it.
 - Visible screens, browsers and servers: follow `rule://surface-verification-procedure` (ego TaskSpace or headless Chromium, never the user's browser or Chrome launched directly; read every capture with a vision question before calling it evidence).

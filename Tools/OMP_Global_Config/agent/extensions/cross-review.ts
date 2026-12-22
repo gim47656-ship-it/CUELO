@@ -500,8 +500,8 @@ function assertMainReviewOwnership(ctx: ExtensionContext, root: string, paths: R
   if (conflict) {
     throw new CrossReviewRefusal(
       `[Thin Main] ${JSON.stringify(conflict.path)} belongs to active shared Maker ${JSON.stringify(conflict.owner)}. ` +
-      "No reviewer was called. Tell that Maker to run its own cross_review review, explicitly reversing any earlier instruction not to review. " +
-      "Then resolve the reviewId it reports. To review Main's own changes now, list only files outside the active Maker's scope.",
+      "No reviewer was called. Tell that Maker to run its own cross_review review, explicitly reversing any earlier instruction not to review, " +
+      "and resolve the reviewId it reports; or send it the line REVIEW: main and review after it finishes. To review Main's own changes now, list only files outside the active Maker's scope.",
     );
   }
 }

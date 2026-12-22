@@ -452,7 +452,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   승인된 편집 전 계약 없이 트리거 코드를 고친 revision은 닫지 않는다. 정본은
   `routing.high-risk.mainIntervention`이다.
 - **계열 교차검증과 Maker의 보고 전 검토는 `rule://cross-review-procedure`가 정본이다.**
-  Main은 Maker 소유 코드에 직접 `cross_review`를 돌리지 않고 owner에게 지적과 다음 라운드를 넘긴 뒤 근거를 확인해 resolve한다.
+  Main은 `REVIEW: main`으로 맡은 경우가 아니면 Maker 소유 코드에 직접 `cross_review`를 돌리지 않고 owner에게 지적과 다음 라운드를 넘긴 뒤 근거를 확인해 resolve한다.
   owner를 다시 깨울 수 없으면 새 Maker에게 재배정한다. 검토 횟수 상한은 같은 정본을 따른다.
   예외를 기록하는 방법과 사용자 확인은 같은 정본을 따른다. Maker는 공급자 한도 기록을 게시 승인으로 사용하지 않는다.
 - Main은 각 finding을 `ACCEPTED`·`REJECTED_WITH_EVIDENCE`·`ESCALATED`로 판정한다. 재작업 주문에는

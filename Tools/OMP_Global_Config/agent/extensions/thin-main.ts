@@ -73,11 +73,24 @@ async function makerEnabled(manager: Manager): Promise<boolean> {
   }
 }
 
+/** A message the core marked as sent by this Maker's own parent; a sibling's message never carries the mark. */
+function parentMessage(entry: ReturnType<Manager["getBranch"]>[number]): string[] {
+  if (entry.type !== "custom_message" || entry.customType !== "irc:incoming") return [];
+  const details = entry.details as { fromParent?: unknown; message?: unknown } | undefined;
+  return details?.fromParent === true && typeof details.message === "string" ? [details.message] : [];
+}
+
 function ownBrief(ctx: ExtensionContext) {
-  const first = ctx.sessionManager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user" && !entry.message.synthetic && !entry.message.steering);
-  const text = first?.type === "message" ? messageText(first.message) : "";
+  const branch = ctx.sessionManager.getBranch();
+  const steps = branch.flatMap((entry) => entry.type === "message" && entry.message.role === "user" && !entry.message.synthetic && !entry.message.steering ? [messageText(entry.message)] : []);
+  const text = steps[0] ?? "";
   const block = extractGuardBlock(text)?.block ?? "";
-  return { owned: parseOwnedPaths(readGuardField(block, "OWNED_PATHS")), isolated: /^ISOLATED:[\t ]*(?:yes|true)[\t ]*$/im.test(text), highRisk: /^HIGH_RISK:[\t ]*(?:yes|true)[\t ]*$/im.test(text) };
+  const highRisk = /^HIGH_RISK:[\t ]*(?:yes|true)[\t ]*$/im.test(text);
+  return {
+    owned: parseOwnedPaths(readGuardField(block, "OWNED_PATHS")), isolated: /^ISOLATED:[\t ]*(?:yes|true)[\t ]*$/im.test(text), highRisk,
+    // Main may take the review in the brief, a later step or a message. git_finalize cannot see a HIGH_RISK brief, so that review stays here.
+    mainReviews: !highRisk && [...steps, ...branch.flatMap(parentMessage)].some((item) => /^REVIEW:[\t ]*main[\t ]*$/im.test(item)),
+  };
 }
 
 // A publication candidate or hook may export GIT_DIR and friends; the probes locate the repository from cwd only.
@@ -328,7 +341,9 @@ function terminalSuccess({ toolName, input }: Call): boolean {
 /** A symlink and a regular file can share a blob; the Maker baseline must still see the type change. */
 const baselineBlob = ({ blob, symlink }: { blob: string; symlink?: true }) => symlink ? `link:${blob}` : blob;
 
-async function missingReview(tree: Worktree, baseline: Baseline, manager: Manager, { highRisk, isolated }: ReturnType<typeof ownBrief>) {
+async function missingReview(tree: Worktree, baseline: Baseline, manager: Manager, { highRisk, isolated, mainReviews }: ReturnType<typeof ownBrief>) {
+  // The shared tree keeps every obligation in the ledger, and git_finalize enforces the same ones on these blobs.
+  if (mainReviews) return;
   const prior = new Map(baseline.files);
   // Older snapshots can lack test entries; don't attribute unrecorded tests to a resumed Maker.
   // Untyped (legacy) entries cannot tell a symlink from a regular file with the same blob, so they never prove a path clean.
@@ -680,7 +695,7 @@ export default function thinMain(pi: ExtensionAPI): void {
       const instructions = missing.groups.map(({ reviewId, action, paths }) => {
         const failed = missing.stops.get(reviewId)?.failedAttempt;
         if (failed) return `Report HOLD on ${reviewId}: incomplete attempt ${failed} cannot cover ${JSON.stringify(paths)}. Send the errors to Main; do not acknowledge the failed review as a pass.`;
-        if (action === "ack") return `No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements.${missing.hold ? "" : " Yield again after Main records a pass."}`;
+        if (action === "ack") return `No further code review can run in ${reviewId}. Send Main this reviewId, each changed path ${JSON.stringify(paths)} (repository-relative), and the check you ran on that exact content for cross_review resolve with unreviewedAcknowledgements.`;
         if (action === "resolve") return `Send Main reviewId ${reviewId} for resolve on the already reviewed paths ${JSON.stringify(paths)} (repository-relative), with the focused check and finding evidence.`;
         return `Run cross_review with action:"review", previousReviewId:${JSON.stringify(reviewId)}, files:${localPaths(paths)}; use previousReviewId for an eligible delta and report the resulting reviewId and finding evidence to Main.`;
       });
@@ -689,20 +704,27 @@ export default function thinMain(pi: ExtensionAPI): void {
       if (missing.held.length) instructions.push(`${missing.heldReason} Report this HOLD, the paths ${JSON.stringify(missing.held)} and their open findings to Main instead of running another review on them.`);
       if (missing.fresh.length) instructions.push(`Run cross_review with action:"review", files:${localPaths(missing.fresh)}, your own model selector in authors, acceptance and checks${brief.highRisk ? ", and highRisk:true" : ""}. No remote or commit is needed. Report the reviewId and finding evidence to Main for resolve.`);
       if (missing.fresh.length || missing.retries.length || missing.groups.some(({ action }) => action === "delta")) {
-        instructions.push("If Main previously told you not to review, tell Main this gate requires your own review and follow the review steps above. Main's review cannot replace yours.");
+        instructions.push("If Main previously told you not to review, ask Main to send you the line REVIEW: main, or follow the review steps above.");
       }
       const repeated = lastReviewRefusal.get(manager) === missing.state;
       // HOLD is final: after one refusal that told the Maker to report it, an unchanged yield completes instead of looping.
       // Publication stays blocked by the git_finalize gate.
       const report = JSON.stringify(event.input);
-      if (missing.hold && repeated && (!missing.groups.length || (/\bHOLD\b/.test(report) && missing.groups.every(({ reviewId }) => report.includes(reviewId))))) {
+      // Resolve is Main-only and Main waits for this report, so refusing it would leave both waiting. A failed attempt or a
+      // spent call or time budget is a HOLD instead.
+      const mainOnly = !missing.paths.length && missing.groups.every(({ reviewId, action }) => {
+        const stop = missing.stops.get(reviewId);
+        return action !== "delta" && (!stop || (!!stop.capped && !stop.failedAttempt));
+      });
+      const named = missing.groups.every(({ reviewId }) => report.includes(reviewId));
+      if (named && (mainOnly || (missing.hold && repeated && (!missing.groups.length || /\bHOLD\b/.test(report))))) {
         lastReviewRefusal.delete(manager);
         return;
       }
       lastReviewRefusal.set(manager, missing.state);
-      const waitForMain = missing.groups.some(({ action }) => action === "resolve" || action === "ack");
-      const retryNotice = missing.hold ? " If the current evidence cannot close the findings, report HOLD with each reviewId and remaining blockers to Main as partial completion, not a pass."
-        : repeated ? ` Nothing changed since the previous refusal, so yielding again cannot pass; follow the listed steps${waitForMain ? " and wait for Main's reply (agent message)" : ""} before yielding again.` : "";
+      const retryNotice = mainOnly ? " Nothing else is needed from you: yield now with each reviewId and any open finding in the report. Main resolves after you finish."
+        : missing.hold ? " If the current evidence cannot close the findings, report HOLD with each reviewId and remaining blockers to Main as partial completion, not a pass."
+        : repeated ? " Nothing changed since the previous refusal, so yielding again cannot pass; follow the listed steps before yielding again." : "";
       return refuse(event, `[Thin Main] Completion requires a cross_review chain for the current content. ${instructions.join(" ")}${retryNotice}`);
     } catch (error) {
       return refuse(event, `[Thin Main] Unable to check the current worktree or session state: ${error instanceof Error ? error.message : String(error)}`);
