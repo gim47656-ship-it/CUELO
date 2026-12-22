@@ -194,6 +194,16 @@ export function versionOnlyChange(before: string, after: string): boolean {
   return old.every((line, index) => line === now[index] || line.replace(SEMVER, "\0v") === now[index]!.replace(SEMVER, "\0v"));
 }
 
+/** Whether a check configuration keeps every committed check exactly and in order, so it can only ask for more. */
+export function checksOnlyAdded(before: string, after: string): boolean {
+  try {
+    const [old, now] = [before, after].map((text) => JSON.parse(text) as { version?: unknown; checks?: unknown });
+    if (!Array.isArray(old!.checks) || !Array.isArray(now!.checks) || now!.checks.length <= old!.checks.length) return false;
+    const kept = JSON.stringify({ ...now, checks: now!.checks.slice(0, old!.checks.length) });
+    return kept === JSON.stringify(old);
+  } catch { return false; }
+}
+
 const TS_SCRIPT_KIND: Record<string, "TS" | "TSX" | "JS" | "JSX"> = { ts: "TS", mts: "TS", cts: "TS", tsx: "TSX", js: "JS", mjs: "JS", cjs: "JS", jsx: "JSX" };
 
 /** 이 파일이 쓰는 TypeScript 컴파일러 API의 일부. typescript 패키지를 정적 import하지 않으므로(설치본에 없을 수 있다) 필요한 모양만 적는다. */
@@ -323,6 +333,9 @@ const COMMENT_LINE = /^\s*(?:\/\/|#|\*|\/\*|<!--|--|;)/;
 // VB 계열(VB.NET·VB6·VBScript)의 줄 전체 주석: `'`로 시작하거나 REM 문(2026-10-27 사용자 결정). marker 판정에서만 뺀다.
 const VB_FILE = /\.(?:vb|bas|frm|cls|ctl|vbs)$/i;
 const VB_COMMENT_LINE = /^\s*(?:'|rem(?:\s|$))/i;
+// `Code()  ' note`: the note is not code. Quotes in the note leave the line whole, because this line may sit inside a multi-line string.
+// A VB.NET XML literal may quote an attribute with `'` and embed code as `<%= … %>`: such an apostrophe is not a comment either.
+const VB_TRAILING_COMMENT = /^((?:[^"']|"(?:[^"]|"")*")*)(?<!=\s*)'(?![^"]*(?:<%|%>))[^"]*$/;
 // 브라우저 HTML(덱·보고서 페이지)의 JS는 PLC·COM 포트를 직접 열 수 없고, 닫는 태그의 `/` 때문에 문자열 제거가 줄 끝까지 코드로 남는다.
 // 그래서 이 파일들의 device-io는 단어가 아니라 실제 연결을 여는 호출 모양만 센다(2026-10-27 사용자 지적). 서버 코드가 섞이는 .cshtml 등은 그대로다.
 const BROWSER_MARKUP_FILE = /\.(?:html?|xhtml)$/i;
@@ -485,7 +498,7 @@ export interface ChangedLine { line: number; text: string; removed?: boolean; co
 export interface MarkerHit { trigger: TriggerId; line?: number; text: string; removed?: boolean }
 
 /**
- * 변경 줄(추가·삭제 모두)에서 marker를 찾는다. 경로 이름은 보지 않는다. 주석만 있는 줄(VB 계열은 `'`·REM 줄도)은 코드가 아니므로 보지 않는다.
+ * 변경 줄(추가·삭제 모두)에서 marker를 찾는다. 경로 이름은 보지 않는다. 주석만 있는 줄(VB 계열은 `'`·REM 줄도)과 VB 줄 끝 주석은 코드가 아니므로 보지 않는다.
  * device-io는 문자열 리터럴 내용을 지운 줄에서 다시 맞아야 센다: 화면 문구("PLC Communication")만으로는 장치 입출력이 아니다.
  */
 export function detectMarkers(path: string, lines: readonly ChangedLine[]): MarkerHit[] {
@@ -494,10 +507,11 @@ export function detectMarkers(path: string, lines: readonly ChangedLine[]): Mark
   const vb = VB_FILE.test(normalized);
   for (const { line, text, removed, comment } of lines) {
     if (comment || COMMENT_LINE.test(text) || (vb && VB_COMMENT_LINE.test(text))) continue;
+    const code = vb ? VB_TRAILING_COMMENT.exec(text)?.[1] ?? text : text;
     for (const marker of MARKERS) {
-      if (!marker.line.test(text)) continue;
-      if (marker.id === "device-io" && !(BROWSER_MARKUP_FILE.test(normalized) ? DEVICE_IO_CALL : marker.line).test(stripStringLiterals(text, vb))) continue;
-      if (marker.id === "credentials-auth" && !marker.line.test(credentialText(normalized, text, vb))) continue;
+      if (!marker.line.test(code)) continue;
+      if (marker.id === "device-io" && !(BROWSER_MARKUP_FILE.test(normalized) ? DEVICE_IO_CALL : marker.line).test(stripStringLiterals(code, vb))) continue;
+      if (marker.id === "credentials-auth" && !marker.line.test(credentialText(normalized, code, vb))) continue;
       hits.push({ trigger: marker.id, line, removed, text: text.trim().slice(0, 100) });
     }
   }
@@ -987,6 +1001,8 @@ export interface ChangedFile {
   commentOnly?: true;
   /** HEAD 대비 semver 문자열만 바뀐 수정일 때만 true(versionOnlyChange). 게이트 대상이 아니다. */
   versionOnly?: true;
+  /** `.finalize-checks.json` that keeps every check HEAD had, unchanged, and only adds new ones (checksOnlyAdded). */
+  checksOnlyAdded?: true;
   /** HEAD(심사 기준 커밋)에 있는 파일과 바이트가 같은 사본이거나, 이 변경에서 새 경로로 옮긴 원본일 때만 true(copyOrigin·markMoves). 게이트 대상이 아니다. */
   copyOnly?: true;
   /** 커밋된 파일을 복사해 고친 새 파일의 원본 경로. changedLines는 이 원본과 달라진 줄이다. */
@@ -1249,13 +1265,16 @@ export async function collectChanges(exec: Exec, git: string, root: string, path
     let commentOnly = false;
     let versionOnly = false;
     const script = /\.[cm]?[jt]sx?$/i.test(path);
+    const checkConfig = path === ".finalize-checks.json";
+    let addedChecks = false;
     const versionCandidate = lines.length > 0 && lines.every(({ text }) => SEMVER_PRESENT.test(text));
-    if (!symlink && now !== null && beforeRef && (script || versionCandidate)) {
+    if (!symlink && now !== null && beforeRef && (script || versionCandidate || checkConfig)) {
       const head = previous ?? await readBefore();
       commentOnly = head.code === 0 && script && commentOnlyEdit(path, head.stdout, now, changedLines);
       versionOnly = head.code === 0 && !commentOnly && versionCandidate && versionOnlyChange(head.stdout, now);
+      addedChecks = head.code === 0 && checkConfig && checksOnlyAdded(head.stdout, now);
     }
-    changed.push({ path, status: kind, blob, binary: isBinary, symlink, ...(commentOnly ? { commentOnly: true as const } : {}), ...(versionOnly ? { versionOnly: true as const } : {}), changedLines, changedLineCount: lines.length, text: patch, content });
+    changed.push({ path, status: kind, blob, binary: isBinary, symlink, ...(commentOnly ? { commentOnly: true as const } : {}), ...(versionOnly ? { versionOnly: true as const } : {}), ...(addedChecks ? { checksOnlyAdded: true as const } : {}), changedLines, changedLineCount: lines.length, text: patch, content });
   }
   if (hasHead && changed.some((change) => change.status === "deleted") && changed.some((change) => change.status === "added")) {
     const index = await headIndex();
@@ -1763,7 +1782,7 @@ export function reviewRequirements(changes: readonly ChangedFile[], highRisk: It
   const required: RequiredFile[] = [];
   for (const change of changes) {
     const reasons: string[] = [];
-    if (change.path === ".finalize-checks.json") reasons.push("root check configuration");
+    if (change.path === ".finalize-checks.json" && !change.checksOnlyAdded) reasons.push("root check configuration");
     for (const kind of signals.get(change.path) ?? []) reasons.push(`review signal: ${kind}`);
     const exactReview = reasons.length !== 0;
     if (isGateTarget(change)) {
@@ -1885,6 +1904,42 @@ export class CrossReviewRefusal extends Error {
   }) {
     super(message);
   }
+}
+
+/** A declared check to run here: its exact text and the directory it was declared from. */
+export interface DeclaredCheck { command: string; cwd: string }
+/** Runs a declared check and returns the run, or undefined when it must not be run here. */
+export type RunDeclaredCheck = (check: DeclaredCheck) => Promise<SessionRun | undefined>;
+
+/** Refused only because no recorded run of this declared check counts, although the session already ran its text. */
+class UncountedCheck extends CrossReviewRefusal {
+  constructor(message: string, readonly check: DeclaredCheck) { super(message); }
+}
+
+/**
+ * A declared check whose text this session already ran in Bash in a shape that cannot count (piped, redirected, a trailing echo), latest first.
+ * Only such text is run again here: the command was already allowed to run in this session. A check that needs the session's own shell variables is left alone.
+ */
+function uncountedCheck(checks: readonly string[], runs: readonly SessionRun[], root: string, checkCwds?: CheckCwds): DeclaredCheck | undefined {
+  const runnable = checks.filter((check) => !/[$`]/.test(check));
+  // The check has to be a whole command here: it starts one (after an optional `timeout`), ends at an operator or redirect, and is not
+  // inside a quote, comment, substitution or heredoc, where the same text may only be data. Quoted strings that closed earlier are fine;
+  // one with a substitution inside is not blanked, so its opening quote stays and refuses the match.
+  const ran = (command: string, check: string) => command.split(check).slice(0, -1).some((_, index, parts) => {
+    const head = parts.slice(0, index + 1).join(check);
+    const after = command.slice(head.length + check.length);
+    const before = head.replace(/\\[\s\S]|'[^']*'|"(?:[^"\\$`]|\\[\s\S])*"/g, (text) => text[0] === "\\" ? text : "_");
+    return !/['"`\\#$]|<</.test(before) && /(?:^|[;&|(\n])\s*(?:timeout\s+(?:-\S+\s+)*\S+\s+)?$/.test(before)
+      && /^\s*(?:$|[|;&\n)]|(?:\s\d|&)?>)/.test(after);
+  });
+  for (const run of runs.toReversed()) {
+    const command = run.tool === "bash" && !run.cancelled ? runnable.find((check) => ran(run.command, check)) : undefined;
+    if (command) return { command, cwd: resolve(root, checkCwds && Object.hasOwn(checkCwds, command) ? checkCwds[command]! : "") };
+  }
+}
+
+function failedCheckNote({ command }: DeclaredCheck, run: SessionRun): string {
+  return ` It was run here now and exited ${run.exitCode ?? "without a code"}: \`${command}\`\n${run.output.trim().split("\n").slice(-30).join("\n").slice(-4_000)}`;
 }
 
 export interface GateOptions {
@@ -2954,6 +3009,7 @@ export interface ReviewDeps {
   }>;
   /** Extra active review policy outside the installed review rules, when present. */
   policyFingerprint?(): string | undefined;
+  runCheck?: RunDeclaredCheck;
   /** Once per round, before any lanes or batches start. Undefined preserves legacy effort. */
   chooseEffort?(request: string): Promise<Effort | undefined>;
   /** reviewer 호출 시작·reviewer마다의 끝(답·실패·취소)을 알린다. 결과를 돌려준 뒤에는 부르지 않는다. */
@@ -5206,6 +5262,13 @@ export async function runReview(input: ReviewInput, deps: ReviewDeps, signal: Ab
   const admission: (() => void)[] = [];
   try {
     return await reviewRound(input, deps, signal, admission);
+  } catch (error) {
+    if (!(error instanceof UncountedCheck) || !deps.runCheck) throw error;
+    for (const release of admission.splice(0).reverse()) release();
+    const run = await deps.runCheck(error.check);
+    if (!run) throw error;
+    if (run.exitCode !== 0) throw new CrossReviewRefusal(error.message + failedCheckNote(error.check, run));
+    return await runReview({ ...input, sessionRuns: [...(input.sessionRuns ?? []), run] }, { ...deps, runCheck: undefined }, signal);
   } finally {
     for (const release of admission.reverse()) release();
   }
@@ -5976,7 +6039,9 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const acceptanceRuns = survivingChecks(root, outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
   const mtimeOf = (path: string): number | undefined => { try { return statSync(join(root, ...path.split("/"))).mtimeMs; } catch { return undefined; } };
   if (verifyFixes && !acceptanceRuns.length) {
-    throw new CrossReviewRefusal(`Run a declared check successfully on the current code and inputs before verifyFixes. Run it in bash exactly as declared${checks.length ? ` (${checks.map((check) => `\`${check}\``).join(" or ")})` : ""}: a pipe, redirect, timeout or trailing echo makes it a different command, and its exit code does not count.`);
+    const refusal = `Run a declared check successfully on the current code and inputs before verifyFixes. Run it in bash exactly as declared${checks.length ? ` (${checks.map((check) => `\`${check}\``).join(" or ")})` : ""}: a pipe, redirect, timeout or trailing echo makes it a different command, and its exit code does not count.`;
+    const again = outcomes.length ? undefined : uncountedCheck(checks, input.sessionRuns ?? [], root, checkCwds);
+    throw again ? new UncountedCheck(refusal, again) : new CrossReviewRefusal(refusal);
   }
   // Later code rounds see the runs made since the previous round, and declared checks whenever they ran (2026-12-06). A declared
   // check is recognised the way acceptance recognises it, so `cd sub && ./verify` run as `./verify` in sub counts.
@@ -6600,6 +6665,7 @@ export interface ResolveDeps {
   gitFor?: (root: string) => Promise<string>;
   readAll(): CrossReviewLedgerRecord[];
   append(record: AnyLedgerRecord): boolean;
+  runCheck?: RunDeclaredCheck;
   now?: () => Date;
 }
 export interface ResolveResult {
@@ -7013,7 +7079,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const blocking = codeUnreviewed.filter((path) => !acknowledgements.has(path));
   const acknowledged = [...acknowledgements.values()].filter(({ path }) => acceptanceRun || !testInputChanges.has(path));
   const requiresCheck = paths.some(isCodeFile) || reboundInputs.length > 0;
-  const acceptanceMissing = staleInputs ? (slot.hold
+  let acceptanceMissing = staleInputs ? (slot.hold
     ? slot.failedAttempt ? "The failed review did not cover the changed input. Hold publication."
       : "A bound input changed and no review remains. Only a tested change to a regular test input can be acknowledged; otherwise hold publication."
     : "A bound input changed after the review, so no acceptance run covers the reviewed input and current content. Review the current inputs and run a declared check again, or acknowledge a changed regular test input if no further round can be run.")
@@ -7023,6 +7089,13 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       ? `No passing run of a declared check covers the current content of the reviewed files: no pass is recorded. Run \`${checks[0]}\`${checks.length > 1 ? ` (or another declared check: ${checks.slice(1).map((check) => `\`${check}\``).join(", ")})` : ""} in this session after the last edit; it must exit 0. Only that exact command string counts: a run piped or filtered (\`| tail\`, \`2>&1 | grep\`) or prefixed differently is not recorded. Let it finish before calling resolve, not in the same tool batch. Then resolve again.`
       : slot.hold ? "No review round declared an acceptance check and no further review can run. Hold publication."
       : "This chain requires acceptance evidence but no review round declared an acceptance check, so it can never pass. Start a new review with checks:[\"<the command that proves the acceptance criteria: test, tolerance check or execution>\"], run that command after the last edit, then resolve.";
+  // Only the check is missing and none of its recorded runs failed: run it now instead of asking for the same call twice.
+  if (acceptanceMissing && deps.runCheck && !staleInputs && !unusable && !open.length && !blocking.length && !rejected.length && !recorded && outcomes.every(({ passed }) => passed)) {
+    const again = uncountedCheck(checks, input.sessionRuns ?? [], root, checkCwds);
+    const run = again && await deps.runCheck(again);
+    if (run?.exitCode === 0) return runResolve({ ...input, sessionRuns: [...(input.sessionRuns ?? []), run] }, { ...deps, runCheck: undefined });
+    if (run) acceptanceMissing += failedCheckNote(again, run);
+  }
   const pass = !unusable && open.length === 0 && blocking.length === 0 && !acceptanceMissing;
   // Main acceptance binds what it records: a reviewed test file changed since the last round needs its acknowledgement like code.
   const unackedTests = input.mainAcceptance ? unreviewedChanges.filter(({ path }) => isTestFile(path) && !acknowledgements.has(path)).map(({ path }) => path) : [];

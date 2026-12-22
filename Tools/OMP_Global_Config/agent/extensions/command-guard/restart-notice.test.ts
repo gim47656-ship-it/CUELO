@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 
-import { createRestartNoticeGate, liveRestartTarget } from "./restart-notice";
+import { createRestartNoticeGate, liveRestartTarget, RESTART_NOTICE_TYPE, UPDATE_NOTICE } from "./restart-notice";
 
 // Same loader boundary as runtime-guard.test.ts: the mirror has no OMP runtime package.
 mock.module("@oh-my-pi/pi-coding-agent", () => ({
@@ -12,7 +12,8 @@ type Handler = (event: unknown, ctx: unknown) => unknown;
 
 function wired(agent: Record<string, unknown>) {
   const handlers: Record<string, Handler[]> = {};
-  const pi = { on: (name: string, handler: Handler) => void (handlers[name] ??= []).push(handler), sendMessage: () => undefined };
+  const sent: unknown[] = [];
+  const pi = { on: (name: string, handler: Handler) => void (handlers[name] ??= []).push(handler), sendMessage: (message: unknown) => void sent.push(message) };
   createCommandGuard({ buildReservationStore: { reserve: () => undefined } })(pi as never);
   const ctx = { cwd: process.cwd(), agent, sessionManager: { getSessionId: () => "wired" } };
   const emit = async (name: string, event: unknown) => {
@@ -20,7 +21,7 @@ function wired(agent: Record<string, unknown>) {
     for (const handler of handlers[name] ?? []) result = (await handler(event, ctx)) ?? result;
     return result;
   };
-  return { bash: (command: string) => emit("tool_call", { toolName: "bash", toolCallId: "restart-notice", input: { command } }), emit };
+  return { bash: (command: string) => emit("tool_call", { toolName: "bash", toolCallId: "restart-notice", input: { command } }), emit, sent };
 }
 
 
@@ -28,13 +29,14 @@ const SYSTEMD_RUN =
   'systemd-run --user --unit=cuelo-update-$(date +%s) --collect --setenv=PATH="$PATH" bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh abc123 "$PI_SESSION_ID"';
 
 describe("restart notice gate", () => {
-  test("(1) the documented systemd-run command is blocked once, then runs", () => {
+  test("(1) the documented systemd-run command is announced once and never blocked", () => {
     const gate = createRestartNoticeGate();
-    const reason = gate.check("s", SYSTEMD_RUN);
-    expect(reason).toContain("will restart");
-    expect(reason).toContain("cuelo-30141");
-    expect(reason).toContain("same call again");
+    expect(gate.check("s", SYSTEMD_RUN)).toEqual({ notice: UPDATE_NOTICE });
+    expect(UPDATE_NOTICE).toContain("cuelo-30141");
+    expect(UPDATE_NOTICE).toContain("재시작");
     expect(gate.check("s", SYSTEMD_RUN)).toBeUndefined();
+    // An announced update must not let an immediate stop through.
+    expect(gate.check("s", "systemctl --user stop cuelo-30141")).toHaveProperty("block");
   });
 
   test("(2) direct bash and direct execution are triggers", () => {
@@ -92,7 +94,8 @@ describe("restart notice gate", () => {
   });
 
   test("verifier V3: the notice is true for stop as well as restart", () => {
-    const reason = createRestartNoticeGate().check("s", "systemctl --user stop cuelo-30141");
+    const outcome = createRestartNoticeGate().check("s", "systemctl --user stop cuelo-30141");
+    const reason = outcome && "block" in outcome ? outcome.block : "";
     expect(reason).toContain("will restart or stop");
     expect(reason).toContain("running sessions will be interrupted");
   });
@@ -137,16 +140,22 @@ describe("restart notice gate", () => {
     expect(gate.check("s", SYSTEMD_RUN)).toBeDefined();
   });
 
-  test("(6) wired into command-guard: Main is blocked once, a Maker never, and a user input re-arms", async () => {
+  test("(6) wired into command-guard: an update runs with a visible notice, a direct restart is blocked once, a Maker gets neither", async () => {
     const main = wired({ kind: "main", id: "Main", name: "main", depth: 0 });
-    expect(await main.bash(SYSTEMD_RUN)).toMatchObject({ block: true, reason: expect.stringContaining("[RestartNoticeGuard]") });
+    const notice = expect.objectContaining({ customType: RESTART_NOTICE_TYPE, content: UPDATE_NOTICE, display: true });
     expect(await main.bash(SYSTEMD_RUN)).toBeUndefined();
+    expect(await main.bash(SYSTEMD_RUN)).toBeUndefined();
+    expect(main.sent).toEqual([notice]);
     await main.emit("input", { source: "rpc", text: "go ahead" });
-    expect(await main.bash("systemctl --user restart cuelo-30141")).toMatchObject({ block: true });
+    expect(await main.bash(SYSTEMD_RUN)).toBeUndefined();
+    expect(main.sent).toEqual([notice, notice]);
+    expect(await main.bash("systemctl --user restart cuelo-30141")).toMatchObject({ block: true, reason: expect.stringContaining("[RestartNoticeGuard]") });
+    expect(await main.bash("systemctl --user restart cuelo-30141")).toBeUndefined();
     expect(await main.bash("systemctl --user status cuelo-30141")).toBeUndefined();
     const maker = wired({ kind: "sub", id: "Maker-1", name: "maker", depth: 1 });
     expect(await maker.bash(SYSTEMD_RUN)).toBeUndefined();
-    expect(await maker.bash(SYSTEMD_RUN)).toBeUndefined();
+    expect(await maker.bash("systemctl --user restart cuelo-30141")).toBeUndefined();
+    expect(maker.sent).toEqual([]);
   });
 
   test("relative script paths resolve against earlier literal cd/pushd; unknown cd fails toward announcing", () => {
@@ -172,17 +181,15 @@ describe("restart notice gate", () => {
     expect(liveRestartTarget("./update.sh")).toBeUndefined();
   });
 
-  test("the reason demands a same-response sentence and the block re-arms after 10 minutes", () => {
+  test("the block reason demands a same-response sentence and re-arms after 10 minutes", () => {
     let clock = 0;
     const gate = createRestartNoticeGate(() => clock);
-    const command = "bash ~/cuelo-run/Tools/CUELO_Setup/wsl/update.sh r";
-    const reason = gate.check("s", command) ?? "";
-    expect(reason).toContain("cuelo-30141");
-    expect(reason).toContain("running sessions will be interrupted");
-    expect(reason).toContain("Do not claim an earlier announcement");
+    const command = "systemctl --user restart cuelo-30141";
+    const block = expect.stringMatching(/running sessions will be interrupted[\s\S]*Do not claim an earlier announcement/);
+    expect(gate.check("s", command)).toEqual({ block });
     clock = 9 * 60 * 1000;
     expect(gate.check("s", command)).toBeUndefined();
     clock = 11 * 60 * 1000;
-    expect(gate.check("s", command)).not.toContain("once per user input");
+    expect(gate.check("s", command)).toEqual({ block });
   });
 });

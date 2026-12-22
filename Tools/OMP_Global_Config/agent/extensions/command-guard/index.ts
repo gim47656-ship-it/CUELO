@@ -27,7 +27,7 @@ import { defaultExec as egoBrowserExec, linuxHostPath, usesLinuxApp } from "../.
 
 import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, type WranglerPathUse } from "./matcher";
 import { pythonEnvHint } from "./python-env-hint";
-import { createRestartNoticeGate } from "./restart-notice";
+import { createRestartNoticeGate, RESTART_NOTICE_TYPE } from "./restart-notice";
 import { hostSystemChangeHint } from "./host-change-hint";
 import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
@@ -47,10 +47,13 @@ import {
   decideOwnerWrite,
   dropOwnedChildren,
   hasUnreportedChildren,
+  evalOutlastsGate,
   matchBlockedEvalGateOrigin,
   matchBlockedEvalModelBridge,
   matchRelayBrowserOpen,
   matchUserEgoAppCdp,
+  readUserEgoDevToolsPort,
+  USER_EGO_PORT_PATH,
   noteUserRedirect,
   noteCancelRequested,
   readCancelledChildIds,
@@ -83,16 +86,6 @@ import {
   type TreeSnapshot,
   type WriterOwnerView,
 } from "./task-guard";
-
-/** 사용자 ego lite 앱(Linux `~/.local/bin/ego-lite`)의 DevTools 포트 파일. 다른 PC에는 없다. */
-const USER_EGO_PORT_PATH = join(homedir(), ".local", "share", "ego-lite-gui", "chromium-profile", "DevToolsActivePort");
-function readUserEgoDevToolsPort(): string | undefined {
-  try {
-    return readFileSync(USER_EGO_PORT_PATH, "utf8").split("\n")[0];
-  } catch {
-    return undefined;
-  }
-}
 
 /** ego Chromium CDP(`ego_browser` Linux 경로의 대체 대상)가 지금 연결을 받는지. 짧게만 기다린다. */
 function egoCdpListening(): Promise<boolean> {
@@ -682,7 +675,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const restartNotice = createRestartNoticeGate();
   // One unattended request suppresses questions, never grants permission.
   let unattended = false;
-  // IDs of eval calls and of every call dispatched under one (eval -> bash -> git_integrate still runs under the cell
+  // IDs of eval calls whose deadline can cut a gate short, and of every call dispatched under one (eval -> bash -> git_integrate still runs under the cell
   // deadline). Kept past the call's end, because a backgrounded cell keeps dispatching under its ID; bounded.
   const evalCallIds = new Set<string>();
   let pendingSummons: CharacterAlias[] = [];
@@ -1065,7 +1058,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     for (let decision = summonDecision; decision; decision = summonDecision === decision ? undefined : summonDecision) {
       await decision;
     }
-    if (event.toolName === "eval" || (event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId))) {
+    if ((event.toolName === "eval" && !evalOutlastsGate(event.input)) || (event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId))) {
       evalCallIds.add(event.toolCallId);
       if (evalCallIds.size > 1000) evalCallIds.delete(evalCallIds.values().next().value!);
     }
@@ -1232,10 +1225,15 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       cwd, sessionId: ctx.sessionManager.getSessionId(), store: buildReservations,
     });
     if (buildReason) return { block: true, reason: buildReason };
-    // 라이브 CUELO 재시작은 사용자 입력마다 Main에게 한 번 막아 예고를 먼저 하게 한다(Maker·다른 agent는 대상이 아니다).
+    // 라이브 CUELO 재시작은 사용자 입력마다 한 번 알린다(Maker·다른 agent는 대상이 아니다).
     if (ctx.agent?.kind === "main") {
-      const noticeReason = restartNotice.check(ctx.sessionManager?.getSessionId?.(), event.input.command);
-      if (noticeReason) return { block: true, reason: noticeReason };
+      const restart = restartNotice.check(ctx.sessionManager?.getSessionId?.(), event.input.command);
+      if (restart && "block" in restart) return { block: true, reason: restart.block };
+      if (restart) {
+        // The toast shows at once; the message keeps the notice in the conversation.
+        ctx.ui?.notify?.(restart.notice, "info");
+        pi.sendMessage({ customType: RESTART_NOTICE_TYPE, content: restart.notice, display: true, attribution: "agent" }, { deliverAs: "aside" });
+      }
     }
   });
 

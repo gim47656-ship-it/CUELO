@@ -64,6 +64,8 @@
         "CHANGELOG.md",
         "package.json",
         "README.md",
+        "Tools/CUELO_Setup/README.md",
+        "Tools/CUELO_Setup/files/set-release-version.js",
         "Tools/OMP_Global_Config/patches/apply-core-patch.mjs"
       ],
       "command": ["node", "bin/ci-local.mjs", "public-notes"]

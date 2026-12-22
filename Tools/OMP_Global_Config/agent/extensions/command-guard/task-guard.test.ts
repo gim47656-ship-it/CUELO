@@ -380,6 +380,7 @@ describe("eval spawn bypass", () => {
         const reason = matchBlockedEvalModelBridge({ language, code });
         expect(reason).toMatch(/EvalGateGuard/);
         expect(reason).toMatch(/직접 호출/);
+        expect(matchBlockedEvalModelBridge({ language, code, timeout: 0 })).toBeUndefined();
       }
     }
   });

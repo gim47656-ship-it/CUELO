@@ -1,8 +1,11 @@
 /**
  * 라이브 CUELO를 재시작하는 명령(`Tools/CUELO_Setup/linux/update.sh`나 옛 경로 `wsl/update.sh` 실행, `systemctl --user restart|stop cuelo-30141`)을
- * Main이 사용자 입력 하나당 처음 실행하려 할 때 한 번 막아, 재시작을 먼저 사용자에게 알리게 한다.
+ * Main이 실행하려 할 때, 재시작을 사용자에게 먼저 알린다.
+ * - `update.sh`: 미리 빌드가 끝난 뒤에야 재시작하므로 막지 않고 알림을 직접 띄운다. 2026-12-13~22 사무실 PC에서 모델에게 문장을 쓰게 하던 차단이
+ *   59번 걸렸고, 모두 같은 호출을 한 번 더 부르는 데서 끝났다.
+ * - `systemctl`: 그 자리에서 꺼지므로 첫 호출을 막고, 알린 뒤 같은 호출을 다시 하면 실행한다.
  *
- * 근거: 2026-12-01 방향 실패 「배포 전에 재시작을 알리지 않았어요」. 사용자 결정(2026-12-01): 첫 호출만 막고 같은 호출을 다시 하면 실행한다.
+ * 근거: 2026-12-01 방향 실패 「배포 전에 재시작을 알리지 않았어요」.
  * 상태는 세션별 메모리이고, 새 사용자 입력이 다시 무장한다. 읽기·검색·편집·테스트·`status`는 호출이 아니므로 대상이 아니다.
  */
 
@@ -122,24 +125,30 @@ export function restartNoticeReason(target: string): string {
   );
 }
 
-/** 세션별로 이번 사용자 입력에서 예고를 이미 막았는지 기억한다. 막은 지 10분이 지나 다시 부르면 다시 막는다. */
+export const RESTART_NOTICE_TYPE = "restart-notice";
+export const UPDATE_NOTICE =
+  `라이브 CUELO(${LIVE_UNIT})를 업데이트한다. 새 버전 준비가 끝나면 서버가 잠깐 재시작되고, 실행 중인 세션은 멈췄다가 이어진다. 준비가 실패하면 지금 버전이 그대로 돈다.`;
+
+/** 세션별로 이번 사용자 입력에서 이미 알렸는지 기억한다. 알린 지 10분이 지나 다시 부르면 다시 알린다. */
 export function createRestartNoticeGate(now: () => number = Date.now): {
   noteUserInput(sessionId: string | undefined): void;
-  check(sessionId: string | undefined, command: string): string | undefined;
+  check(sessionId: string | undefined, command: string): { block: string } | { notice: string } | undefined;
 } {
-  const blockedAt = new Map<string, number>();
-  const key = (sessionId: string | undefined): string => sessionId ?? "";
+  const noticedAt = new Map<string, number>();
   return {
-    noteUserInput: (sessionId) => {
-      blockedAt.delete(key(sessionId));
+    noteUserInput: (sessionId = "") => {
+      for (const kind of ["update", "stop"]) noticedAt.delete(`${kind}\0${sessionId}`);
     },
-    check: (sessionId, command) => {
+    check: (sessionId = "", command) => {
       const target = liveRestartTarget(command);
       if (target === undefined) return undefined;
-      const at = blockedAt.get(key(sessionId));
+      const update = UPDATE_TARGETS.includes(target);
+      // A shown update notice must not let an immediate stop through.
+      const key = `${update ? "update" : "stop"}\0${sessionId}`;
+      const at = noticedAt.get(key);
       if (at !== undefined && now() - at <= RENOTICE_MS) return undefined;
-      blockedAt.set(key(sessionId), now());
-      return restartNoticeReason(target);
+      noticedAt.set(key, now());
+      return update ? { notice: UPDATE_NOTICE } : { block: restartNoticeReason(target) };
     },
   };
 }

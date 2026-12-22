@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { commandDirs, coveredBlobs, runGate, runResolve, runReview, spawnExec, type ResolveInput, type ReviewInput, type SessionRun } from "../lib/cross-review";
+import { commandDirs, coveredBlobs, runGate, runResolve, runReview, spawnExec, type ResolveInput, type ReviewInput, type RunDeclaredCheck, type SessionRun } from "../lib/cross-review";
+import { collectSessionRuns, OWN_CHECK_ENTRY, runDeclaredCheck } from "../cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
 const roots: string[] = [];
@@ -511,4 +512,98 @@ test("4: a later resolve can omit an already accepted finding resolution", async
   expect(first).toMatchObject({ pass: true, open: [] });
   expect(await r.resolve(delta.reviewId)).toMatchObject({ pass: true, open: [] });
   await expect(r.gate(path)).resolves.toMatchObject({ checked: true });
+});
+
+const running = (calls: string[]): RunDeclaredCheck => (declared) => { calls.push(declared.command); return runDeclaredCheck(declared, signal); };
+
+test("resolve runs the declared check itself when the session only ran it piped", async () => {
+  const r = fixture();
+  const { reviewId } = await r.review();
+  const calls: string[] = [];
+  const deps = { ...r, runCheck: running(calls) };
+  const resolve = (...sessionRuns: SessionRun[]) => runResolve({ reviewId, resolutions: [], sessionRuns }, deps);
+  // Never run in this session: still asked for.
+  expect(await resolve()).toMatchObject({ pass: false, acceptanceMissing: expect.stringContaining(check) });
+  for (const text of [`echo '${check}'`, `echo ${check} | cat`, `echo 'example; ${check}'`, `echo "a; ${check}" | cat`, `echo "it's"; echo 'b; ${check}'`, `echo \\'a; ${check}`, `echo "$(printf '%s' "example; ${check} | cat")"`, `echo "\`printf "a; ${check} | cat"\`"`, `echo "$x" "a; ${check} | cat"`, `true # ; ${check}`, `cat <<E\n${check}\nE`])
+    expect(await resolve(r.run(text)), text).toMatchObject({ pass: false });
+  r.put("a.ts.bak", "x\n");
+  expect(await resolve(r.run(`${check}.bak`))).toMatchObject({ pass: false });
+  expect(calls).toEqual([]);
+  expect(await resolve(r.run(`echo 'starting' "it's"; ${check} | tail -5`))).toMatchObject({ pass: true, acceptanceRun: { command: check } });
+  expect(calls).toEqual([check]);
+  expect(await r.gate("a.ts")).toMatchObject({ decision: { uncovered: [] } });
+});
+
+test("a check that already failed on this content is not retried here", async () => {
+  const r = fixture();
+  const { reviewId } = await r.review();
+  const calls: string[] = [];
+  const failed = { ...r.run(), exitCode: 1, isError: true };
+  expect(await runResolve({ reviewId, resolutions: [], sessionRuns: [failed, r.run(`${check} | tail -5`)] }, { ...r, runCheck: running(calls) })).toMatchObject({ pass: false });
+  expect(calls).toEqual([]);
+});
+
+test("a declared check that fails when run here stays unresolved and shows its output", async () => {
+  const r = fixture();
+  const failing = "ls missing-file && test -f a.ts";
+  const { reviewId } = await r.review({ checks: [failing] });
+  const calls: string[] = [];
+  const result = await runResolve({ reviewId, resolutions: [], sessionRuns: [r.run(`${failing}; echo done`)] }, { ...r, runCheck: running(calls) });
+  expect(result).toMatchObject({ pass: false, acceptanceMissing: expect.stringMatching(/run here now and exited 2[\s\S]*missing-file/) });
+  expect(calls).toEqual([failing]);
+});
+
+test("verifyFixes runs the declared check itself before spending the round", async () => {
+  const r = fixture();
+  const blocker = [{ ...finding("a.ts", "major"), basis: "safety", trigger: "value 1", impact: "wrong value" }] as never;
+  let { reviewId } = await r.review({}, blocker);
+  r.put("a.ts", "export const a = 2;\n");
+  ({ reviewId } = await r.review({ files: [], acceptance: "", checks: undefined, previousReviewId: reviewId }, blocker));
+  r.put("a.ts", "export const a = 3;\n");
+  const open = r.readAll().flatMap((row) => row.type === "cross-review" ? row.findings : []);
+  const calls: string[] = [];
+  const result = await runReview({ files: [], acceptance: "", authors: ["anthropic/claude-opus-5-5"], previousReviewId: reviewId, verifyFixes: true,
+    sessionRuns: [r.run(`cd . && timeout 60 ${check} 2>&1; echo done`)], resolutions: open.map(({ id }) => ({ id, status: "fixed" as const, evidence: "a.ts now exports 3 and the declared check passed" })) },
+  { ...r, sessionId: "maker", snapshotRoot: join(dirname(r.cwd), "snapshots"), runCheck: running(calls), complete: async () => ({ model: "openai-codex/reviewer-fixture", text: '{"findings":[]}' }) }, signal);
+  expect(result).toMatchObject({ round: 3, passable: true });
+  expect(calls).toEqual([check]);
+});
+
+test("a failed own run is kept in the session, so the same content is not tried again", async () => {
+  const r = fixture();
+  const failing = "ls missing-file && test -f a.ts";
+  const { reviewId } = await r.review({ checks: [failing] });
+  const entries: unknown[] = [];
+  let runs = 0;
+  const piped = r.run(`${failing}; echo done`);
+  const runCheck: RunDeclaredCheck = async (declared) => {
+    runs++;
+    const run = await runDeclaredCheck(declared, signal);
+    entries.push({ type: "custom", customType: OWN_CHECK_ENTRY, data: run });
+    return run;
+  };
+  for (let attempt = 0; attempt < 2; attempt++)
+    expect(await runResolve({ reviewId, resolutions: [], sessionRuns: [piped, ...collectSessionRuns(entries)] }, { ...r, runCheck })).toMatchObject({ pass: false });
+  expect(runs).toBe(1);
+});
+
+test("runDeclaredCheck refuses a guarded command and stops a check that outlives its limit", async () => {
+  const { cwd } = fixture();
+  for (const command of ["git push origin main", "systemctl --user stop cuelo-30141", "bun run build"])
+    expect(await runDeclaredCheck({ command, cwd }, signal), command).toBeUndefined();
+  // The shell exits 0 at once, but the child it leaves behind keeps the output open past the limit.
+  expect(await runDeclaredCheck({ command: "bash -c 'sleep 5 & exit 0'", cwd }, signal, 200)).toMatchObject({ exitCode: 124, isError: true });
+  expect(await runDeclaredCheck({ command: "sleep 30", cwd }, signal, 50)).toMatchObject({ isError: true, output: expect.stringContaining("Timed out") });
+  await expect(runDeclaredCheck({ command: "sleep 30", cwd }, AbortSignal.timeout(50))).rejects.toThrow();
+});
+
+test("the errexit reset put in front of a call does not hide a declared check", () => {
+  const run = (command: string) => collectSessionRuns([
+    { type: "message", timestamp: "2026-12-22T00:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id: "c", name: "bash", arguments: { command } }] } },
+    { type: "message", timestamp: "2026-12-22T00:00:01.000Z", message: { role: "toolResult", toolCallId: "c", timestamp: 1, details: { exitCode: 0 } } },
+  ])[0]!.command;
+  expect(run(`set +e; ${check}`)).toBe(check);
+  expect(run(`cd sub && set +e && ${check}`)).toBe(`cd sub && ${check}`);
+  expect(run(`set +e; ${check} | tail`)).toBe(`${check} | tail`);
+  expect(run(`set -e; ${check}`)).toBe(`set -e; ${check}`);
 });

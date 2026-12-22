@@ -102,9 +102,9 @@ test("app waits for both independent checks and blocks tests on either failure",
 test("shared memory limits nested workers without changing extension coverage", () => {
   const serial = extensionTestCommand(undefined, false, 1);
   for (const [cores, gib, extensions, core] of [
-    [12, 11.99, 1, 2], [12, 12, 2, 2], [12, 12.49, 2, 2], [12, 12.5, 2, 3], [12, 13.99, 2, 3], [12, 14, 3, 3],
-    [16, 11.99, 1, 2], [16, 12, 2, 3], [16, 15.99, 3, 3], [16, 16, 3, 4], [16, 19.99, 3, 4],
-    [12, 20, 4, 6], [8, 14, 2, 3], [8, 12, 1, 2], [4, 16, 1, 2], [1, 16, 1, 1],
+    [16, 6.99, 1, 2], [16, 7, 3, 3], [16, 9.99, 3, 3], [16, 10, 4, 4], [16, 12, 4, 5], [16, 19.99, 4, 5], [16, 20, 4, 8],
+    [12, 9.99, 3, 3], [12, 10, 4, 4], [12, 12, 4, 5], [12, 20, 4, 6],
+    [8, 6.99, 1, 2], [8, 10, 2, 3], [8, 19.99, 2, 3], [4, 16, 1, 2], [1, 16, 1, 1],
   ]) {
     const width = harnessWidth(cores, gib);
     assert.deepEqual(width, { extensions, core });

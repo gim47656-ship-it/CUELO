@@ -338,10 +338,9 @@ describe("git_integrate", () => {
     expect(existsSync(stateFile(f))).toBe(false);
   }, TIMEOUT);
 
-  test("refuses the main checkout, detached HEAD, the target branch, tracked changes, missing checks and guarded check commands", async () => {
+  test("refuses the main checkout, detached HEAD, the target branch, tracked changes and guarded check commands", async () => {
     const f = await fixture();
     expect(refusedText(await integrate(f.work, { checks: [] }), "repository")).toContain("main checkout");
-    expect(refusedText(await integrate(f.tree, {}), "finalize-checks")).toContain("checks is required");
     expect(refusedText(await integrate(f.tree, { checks: ["git push origin main"] }), "command-guard")).toContain("refused by the command guard");
     await writeFile(join(f.tree, "a.txt"), "dirty\n");
     expect(refusedText(await integrate(f.tree, { checks: [] }), "index-preflight")).toContain("tracked changes are present");

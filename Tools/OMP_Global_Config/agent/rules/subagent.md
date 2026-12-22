@@ -547,7 +547,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   `main` push와 PR에서만 돈다.
 - CUELO 세션에서 검증을 마치고 `main`에 게시할 때는 `git_finalize`에 `publishTarget:"main"`을 준다. 세션 push 뒤 같은 호출에서 아래 `git_integrate`를 실행한다. 중간 저장, 야간 작업, 게시 보류, 별도 검사 명령이 필요할 때는 생략한다. 통합 실패 시 세션 push를 main 성공으로 보고하지 않는다. CI와 배포는 통합된 SHA를 따른다.
 - 대상 branch(기본 `main`) 게시는 `git_integrate`로 한다. `start`는 그 worktree에서 돌릴 `checks`
-  (typecheck·test 명령)를 받는다. `git_finalize`와 같은 mutex 안에서 대상을 fetch하고, 잠금 밖에서 자기
+  (typecheck·test 명령)를 받는다. 저장소가 정한 검사로 충분하면 생략한다. `git_finalize`와 같은 mutex 안에서 대상을 fetch하고, 잠금 밖에서 자기
   worktree만 rebase하고 검사한다. 다시 잠금 안에서 fetch해 대상이 그대로면 rebase된 tip을 non-force
   fast-forward push하고 원격 ref까지 확인한다. 그 사이 대상이 움직였으면 다시 rebase하고 검사한다.
   성공하면 세션 branch(`wt/<주제>`)의 원격 사본을 지운다(2026-11-06 사용자 결정). 원격 사본에 이

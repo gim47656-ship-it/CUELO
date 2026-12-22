@@ -12,7 +12,7 @@ import { createExtensionModelQuery } from "@oh-my-pi/pi-coding-agent/extensibili
 import type { ReviewOutcome } from "../slop-gate/review";
 import slopGate, { executeSlopCheck, WARNING_TYPE } from "../slop-gate";
 import { spawnExec } from "../lib/cross-review";
-import { appendSlopRecord, candidatesOf, classify, loadSlopConfig, mergeGateBlobs, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
+import { appendSlopRecord, candidatesOf, classify, loadSlopConfig, mergeGateBlobs, middleDotLines, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { htmlText, jsonStrings, literalStrings, pythonPath, extractVisible } from "../slop-gate/extract";
 import { headExtracted } from "../slop-gate/delta";
 import { buildReviewRequest, MAX_BATCH_CHARS, MAX_FILE_CHARS, MAX_PARALLEL_BATCHES, parseAnswer, resolveFiles, reviewFiles, resolveFindings, segmentText, SPLIT_CHARS, type Complete, type SlopDeps } from "../slop-gate/review";
@@ -1283,6 +1283,15 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
       files: [{ path: "guide.html", fingerprint: sha256(body) }] }]);
     await expect(runSlopGate({ ...options, authorizeWaiver: undefined })).rejects.toBeInstanceOf(SlopGateRefusal);
     await expect(runSlopGate({ ...options, authorizeWaiver: async () => { throw new Error("confirmation unavailable"); } })).rejects.toBeInstanceOf(SlopGateRefusal);
+  });
+
+  test("HEAD에 있던 가운뎃점은 줄이 바뀌어도 세지 않고, 새로 잇거나 복사한 것만 센다", () => {
+    const head = ["|  | 모델 1~30 · 값이 바뀌면 자동 변경 | PLC |  |", "설치 · 사용 방법", "그대로 · 둔다"];
+    // A neighbouring cell or another word of the same line changed.
+    expect(middleDotLines(["|  | 모델 1~30 · 값이 바뀌면 자동 변경 | PLC | 압입 판정 |", "설치 · 사용 절차", "그대로 · 둔다"], head)).toEqual([]);
+    expect(middleDotLines([head[0]!, "설치 · 사용 · 보관 방법", head[2]!], head)).toEqual(["설치 · 사용 · 보관 방법"]);
+    expect(middleDotLines([...head, "둘째 줄도 그대로 · 둔다"], head)).toEqual(["둘째 줄도 그대로 · 둔다"]);
+    expect(middleDotLines(["저장·보관"], [])).toEqual(["저장·보관"]);
   });
 
   test("통과 기록이 없어도 규칙을 어기지 않은 문서는 막지 않고, 가운뎃점이 든 추가 줄은 막는다", async () => {

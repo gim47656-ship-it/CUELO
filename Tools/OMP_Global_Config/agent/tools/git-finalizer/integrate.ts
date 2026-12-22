@@ -1014,8 +1014,8 @@ async function start(repo: Repo, params: { target?: string; checks?: string[] },
     const target = (params.target ?? "main").trim();
     if ((await git(repo, ["check-ref-format", "--branch", target])).code !== 0 || target.startsWith("-")) throw new IntegrateRefusal("preflight", `invalid target branch ${JSON.stringify(target)}.`, "repository");
     if (branch === target) throw new IntegrateRefusal("preflight", `the worktree is on the target branch ${target}; git_integrate publishes a separate session branch. Use git_finalize on ${target}.`, "repository");
-    if (!Array.isArray(params.checks)) throw new IntegrateRefusal("preflight", "checks is required: list the commands (typecheck, tests) that prove the rebased branch, or [] when the change needs none.", "finalize-checks");
-    const checks = params.checks.map((command) => command.trim());
+    // Omitted checks mean none beyond the repository's own: configured checks still run, and code without any check is refused below.
+    const checks = (params.checks ?? []).map((command) => command.trim());
     screenChecks(checks, repo.root);
     await ensureCleanTracked(repo, "preflight");
     const remote = await resolveRemote(repo, branch);

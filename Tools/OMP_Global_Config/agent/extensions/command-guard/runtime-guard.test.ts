@@ -164,6 +164,21 @@ test("an eval parent blocks publication and review tools; a Bash parent (19.4.0 
   })).toBeUndefined();
 });
 
+test("a cell without a deadline, or one longer than a review round, may run the gates; a call under it is not cut short either", async () => {
+  const harness = createGuardHarness();
+  const gate = async (id: string, input: Record<string, unknown>) => {
+    await harness.emit("tool_call", { toolName: "eval", toolCallId: id, input: { language: "py", code: "1", ...input } });
+    return harness.emit("tool_call", { toolName: "cross_review", toolCallId: `g-${id}`, parentToolCallId: id, input: {} });
+  };
+  expect(await gate("open", { timeout: 0 })).toBeUndefined();
+  expect(await gate("long", { timeout: 900 })).toBeUndefined();
+  for (const [index, input] of [{}, { timeout: 600 }, { timeout: "0" }, { timeout: -1 }].entries())
+    expect(await gate(`short-${index}`, input)).toMatchObject({ block: true, reason: expect.stringContaining("timeout: 0") });
+  // A long cell inside a short one still ends with the short one.
+  await harness.emit("tool_call", { toolName: "eval", toolCallId: "inner", parentToolCallId: "short-0", input: { language: "py", code: "1", timeout: 0 } });
+  expect(await harness.emit("tool_call", { toolName: "cross_review", toolCallId: "g-inner", parentToolCallId: "inner", input: {} })).toMatchObject({ block: true });
+});
+
 test("an eval ID survives the call's end, a call dispatched under eval passes the origin on, and the set drops the oldest past 1000", async () => {
   const harness = createGuardHarness();
   const gate = (parentToolCallId: string) => harness.emit("tool_call", { toolName: "git_integrate", toolCallId: `g-${parentToolCallId}`, parentToolCallId, input: {} });

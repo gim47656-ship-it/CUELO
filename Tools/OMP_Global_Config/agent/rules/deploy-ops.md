@@ -13,8 +13,10 @@ description: After publication: CI, deploy, restart, Windows sync.
   실제 hostname과 런타임을 확인하고 검증, 커밋과 push 뒤 해당 CI 결과를 보고해 배포 승인을 받는다.
   예약 작업의 commit/push 승인은 배포나 재시작 승인이 아니다. stage/rollback 삭제, 다른 PC 배포, CLI 갱신과 비용은 별도 승인이다.
   폰과 클라우드 런타임은 이 규칙에서 확인하지 못했으므로 unknown이다. 경로나 옛 READY를 다른 PC의 증거로 쓰지 않는다.
-- Linux 배포(사용자, 2026-10-07, 2026-11-01): 재시작을 먼저 알리고
-  `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh <revision> "$PI_SESSION_ID"`를 쓴다.
+- Linux 배포(사용자, 2026-10-07, 2026-11-01): push 직후
+  `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh --after-ci <비공개 main 전체 SHA> "$PI_SESSION_ID"`를 쓴다. 재시작 알림은 가드가 화면에 띄운다.
+  `--after-ci`는 비공개 CI, 게시, 공개 CI를 확인하는 동안 새 버전을 미리 빌드하고, 모두 성공한 뒤에만 세션을 멈추고 교체한다. 실패하거나 확인하지 못하면 라이브를 그대로 두고 exit 1로 끝난다. 이때 CI를 따로 기다리지 않는다.
+  CI를 이미 확인한 revision이나 공개 트리가 그대로인 push는 `--after-ci` 없이 부른다. 2026-12-22 이전 트리의 스크립트는 이 옵션을 몰라 아무것도 바꾸지 않고 거절하므로 CI 확인 뒤 옵션 없이 부른다.
   `~/cuelo-run`에 `linux/update.sh`가 아직 없는 PC(2026-12-08 이전 트리)는 그 한 번만 옛 경로 `wsl/update.sh`로 부른다.
   현재 세션 id는 반드시 두 번째 인자로 넘긴다. drain, 빌드, 프로필 반영, 재시작과 복귀는 스크립트가 소유한다.
   서비스는 `linux/launch.sh`로 돌아온다.

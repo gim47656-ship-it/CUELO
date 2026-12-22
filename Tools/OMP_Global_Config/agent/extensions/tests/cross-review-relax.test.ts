@@ -10,6 +10,7 @@ import {
   CrossReviewRefusal,
   detectMarkers,
   isGateTarget,
+  reviewRequirements,
   markBlockComments,
   ReviewerCallError,
   runGate,
@@ -119,6 +120,17 @@ describe("A2 VB 주석 줄은 marker 판정에서 뺀다", () => {
     expect(hit("Form1.vb", "Dim remark As String = x : Kill \"a\"")).toEqual(["deletion"]);
     expect(hit("a.ps1", "' Kill \"x\"")).toEqual(["deletion"]);
   });
+  test("VB 줄 끝 주석은 코드가 아니고, 따옴표 때문에 문자열인지 가릴 수 없으면 줄 전체를 본다", () => {
+    expect(hit("Form1.frm", "SubFrmMainCaption()   ' 화면 제목. PLC 통신은 여기서 하지 않는다")).toEqual([]);
+    expect(hit("Form1.frm", "Text = \"it's on\" ' PLC")).toEqual([]);
+    expect(hit("Form1.frm", "Set port = New SerialPort ' 연결")).toEqual(["device-io"]);
+    expect(hit("Form1.frm", "Kill \"C:\\it's.log\" ' 정리")).toEqual(["deletion"]);
+    expect(hit("Form1.vb", "it's over\" : Kill \"C:\\old.log\"")).toEqual(["deletion"]);
+    expect(hit("a.ts", "run() // ' PLC")).toEqual(["device-io"]);
+    // VB.NET XML literals: the apostrophe quotes an attribute or is text beside embedded code.
+    expect(hit("Form1.vb", "Dim x = <item id='1'><%= Encoding.Default.WebName %></item>")).toContain("encoding");
+    expect(hit("Form1.vb", "Dim x = <p>don't <%= Encoding.Default.WebName %></p>")).toContain("encoding");
+  });
 });
 
 describe("A3 device-io는 문자열 리터럴 안에서만 맞으면 세지 않는다", () => {
@@ -147,6 +159,23 @@ describe("A3 device-io는 문자열 리터럴 안에서만 맞으면 세지 않�
     // 서버 코드가 섞이는 Razor는 지금 규칙 그대로다.
     expect(hit("Views/Home.cshtml", "<li>PLC 연결</li>")).toEqual(["device-io"]);
   });
+});
+
+describe("검사 설정은 있던 검사가 그대로면 검토를 요구하지 않는다", () => {
+  const config = (...checks: Record<string, unknown>[]) => JSON.stringify({ version: 1, checks }, null, 2);
+  const unit = { name: "unit", paths: ["src/", "lib/"], command: ["bun", "test"] };
+  const extra = { name: "extra", paths: ["docs/"], command: ["bun", "docs"] };
+  const required = async (after: string) => reviewRequirements([await changeOf(".finalize-checks.json", config(unit), after)], []).map((file) => file.path);
+  test("새 검사만 더한 수정", async () => { expect(await required(config(unit, extra))).toEqual([]); });
+  test.each([
+    ["검사를 뺌", config(extra)],
+    ["서식만 바꿈", JSON.stringify(JSON.parse(config(unit)))],
+    ["경로를 줄임", config({ ...unit, paths: ["src/"] }, extra)],
+    ["경로를 하나 더함", config({ ...unit, paths: [...unit.paths, "!exclude-file:src/a.ts"] })],
+    ["명령을 바꿈", config({ ...unit, command: ["true"] })],
+    ["version을 바꿈", config(unit).replace('"version": 1', '"version": 2')],
+    ["읽을 수 없는 설정", "{"],
+  ])("있던 검사를 건드리면 검토한다: %s", async (_label, after) => { expect(await required(after)).toEqual([".finalize-checks.json"]); });
 });
 
 describe("A4 버전 문자열만 바뀐 diff는 대상이 아니다", () => {

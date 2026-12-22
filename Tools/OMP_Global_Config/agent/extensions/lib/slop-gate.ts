@@ -281,14 +281,29 @@ export interface SlopGateOutcome {
 
 /**
  * 결정론 규칙(2026-11-30 사용자 결정: 모델 심사는 경고만 하고 정규식 규칙만 커밋을 막는다). 새 글에서 가운뎃점(U+00B7)으로 낱말을 잇지 않는다
- * (2026-11-07 결정, 모델 기준 MIDDLE_DOT_CRITERION과 같은 규칙). HEAD에 이미 있던 줄은 새 줄이 아니다.
+ * (2026-11-07 결정, 모델 기준 MIDDLE_DOT_CRITERION과 같은 규칙). HEAD에 있던 가운뎃점은 새 글이 아니다: 줄의 다른 곳을 고치거나 표의 옆 칸을
+ * 채워 줄 전체가 바뀌어도 `앞말 · 뒷말`이 HEAD에 그대로 있으면 세지 않는다(2026-12-22 고객 PLC 표의 옆 칸을 고친 커밋이 여섯 번 막혔다).
  */
 export const MIDDLE_DOT_RULE = "gate: middle-dot (U+00B7)";
-const MIDDLE_DOT = /\u00b7/;
+// The word on each side; the lookahead lets `a · b · c` yield both joins.
+const DOT_JOIN = /([^\s|\u00b7]*)\s*\u00b7(?=\s*([^\s|\u00b7]*))/g;
+
+const dotJoins = (line: string): string[] => line.includes("\u00b7")
+  ? Array.from(line.matchAll(DOT_JOIN), ([, before, after]) => `${before}\0${after}`) : [];
 
 export function middleDotLines(current: readonly string[], head: readonly string[]): string[] {
   const added = addedIndexes(current, head);
-  return [...added].sort((a, b) => a - b).map((index) => current[index]!).filter((line) => MIDDLE_DOT.test(line));
+  // Counted, not just present: copying an existing join to a new place is new text.
+  const left = new Map<string, number>();
+  for (const line of head) for (const join of dotJoins(line)) left.set(join, (left.get(join) ?? 0) + 1);
+  const spend = (join: string): boolean => {
+    const count = left.get(join) ?? 0;
+    left.set(join, count - 1);
+    return count > 0;
+  };
+  // Unchanged lines keep their own joins before the changed lines claim what is left.
+  current.forEach((line, index) => { if (!added.has(index)) dotJoins(line).forEach(spend); });
+  return current.filter((line, index) => added.has(index) && dotJoins(line).filter((join) => !spend(join)).length > 0);
 }
 
 /**

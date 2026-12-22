@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { open, readdir } from "node:fs/promises";
@@ -21,6 +22,7 @@ import {
   runReview,
   snapshotRoot,
   spawnExec,
+  type DeclaredCheck,
   type Lane,
   type ReviewerCompletion,
   type ReviewDeps,
@@ -41,7 +43,10 @@ import { messageText } from "./lib/message-text";
 import { beforeModelAbort, directFallbackModel } from "./lib/model-routes";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./lib/local-effort";
 import { createRoutingLedger, readCrossReviewRecords } from "./lib/routing-ledger";
-import { decideOwnerWrite, writerOwnersOf } from "./command-guard/task-guard";
+import { isHeavyBuildCommand } from "./command-guard/build-concurrency";
+import { matchBlockedCommand } from "./command-guard/matcher";
+import { liveRestartTarget } from "./command-guard/restart-notice";
+import { decideOwnerWrite, matchUserEgoAppCdp, readUserEgoDevToolsPort, writerOwnersOf } from "./command-guard/task-guard";
 
 /**
  * 계열 교차검증 도구. review(probe·delta 라운드 포함)는 Main과 Maker child(agents/maker.md tools 목록) 모두 부를 수 있고,
@@ -140,6 +145,39 @@ async function callReviewer(
 }
 
 const FORMAT_RETRY = REVIEW_SYSTEM + " The previous reply was not usable JSON. Correct the format: return exactly one JSON object with a findings array. Each finding needs a nonempty claim and severity blocker, major or minor (never advisory). Preserve real blockers, all requested verdicts and the original review criteria. Do not use markdown.";
+
+const CHECK_RUN_TIMEOUT_MS = 30 * 60_000;
+const MAX_CHECK_OUTPUT = 64 * 1024;
+
+/** Runs a declared check like `git_integrate` runs its checks: screened by the command guard, in its own process group. */
+export async function runDeclaredCheck({ command, cwd }: DeclaredCheck, signal: AbortSignal, timeoutMs = CHECK_RUN_TIMEOUT_MS): Promise<SessionRun | undefined> {
+  const dirs = commandDirs(command, cwd);
+  // The guard also admits these per call (one build at a time, a notice before the live server stops): leave them to the Bash tool.
+  if (process.platform === "win32" || !dirs || liveRestartTarget(command) !== undefined || isHeavyBuildCommand(command)
+    || matchUserEgoAppCdp(command, readUserEgoDevToolsPort) || matchBlockedCommand(command, { cwd, isSessionRepository: () => true })) return undefined;
+  signal.throwIfAborted();
+  const startedAt = Date.now();
+  const child = spawn("bash", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk: string) => { output = (output + chunk).slice(-MAX_CHECK_OUTPUT); });
+  const kill = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ } };
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
+  signal.addEventListener("abort", kill, { once: true });
+  try {
+    const { promise, resolve: closed, reject } = Promise.withResolvers<number | null>();
+    child.once("error", reject).once("close", closed);
+    const code = await promise;
+    signal.throwIfAborted();
+    // The shell may have exited 0 while a child it left behind held the output open until the limit.
+    if (timedOut) output += `\nTimed out after ${timeoutMs / 1000} s.`;
+    const exitCode = timedOut ? 124 : code ?? 1;
+    return { tool: "bash", command, output, exitCode, isError: exitCode !== 0, startedAt, endedAt: Date.now(), dirs };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", kill);
+  }
+}
 
 async function reviewDeps(ctx: ExtensionContext, signal: AbortSignal): Promise<ReviewDeps> {
   const path = ledgerPath();
@@ -377,6 +415,12 @@ function gateRuns(entries: readonly unknown[], sessionId: string, root: string):
   return runs;
 }
 
+/** A declared check this tool ran itself. Pass or fail, it stays in the session, so a failed one is not tried again on the same content. */
+export const OWN_CHECK_ENTRY = "cross-review-own-check";
+
+// The errexit-reset plugin puts `set +e` in front of a call (after a leading cd). It changes neither what runs nor the exit code of a check.
+const ERREXIT_PREFIX = /^(cd [^\s&|;<>()]+[ \t]*&&[ \t]*)?set \+e ?(?:;|&&) /;
+
 export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
   const calls = new Map<string, { tool: SessionRun["tool"]; command: string; at?: number }>();
   const started = new Map<string, number>();
@@ -403,6 +447,10 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
         known[phase] = checkouts as Record<string, RunCheckout>;
         checkoutsOf.set(entry.data.toolCallId, known);
       }
+      continue;
+    }
+    if (entry.type === "custom" && entry.customType === OWN_CHECK_ENTRY && entry.data) {
+      runs.push(entry.data as unknown as SessionRun);
       continue;
     }
     // A bash call that moved to the background reports its exit code later: the job delivery (async-result, keyed by
@@ -434,7 +482,7 @@ export function collectSessionRuns(entries: readonly unknown[]): SessionRun[] {
       for (const part of message.content as { type?: string; id?: string; name?: string; arguments?: { command?: unknown; code?: unknown } }[]) {
         if (part.type !== "toolCall" || typeof part.id !== "string" || (part.name !== "bash" && part.name !== "eval")) continue;
         const command = part.name === "bash" ? part.arguments?.command : part.arguments?.code;
-        if (typeof command === "string") calls.set(part.id, { tool: part.name, command, ...(Number.isFinite(at) ? { at } : {}) });
+        if (typeof command === "string") calls.set(part.id, { tool: part.name, command: part.name === "bash" ? command.replace(ERREXIT_PREFIX, "$1") : command, ...(Number.isFinite(at) ? { at } : {}) });
       }
     } else if (message?.role === "toolResult" && typeof message.toolCallId === "string") {
       const call = calls.get(message.toolCallId);
@@ -649,7 +697,15 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       const abort = signal ?? new AbortController().signal;
       try {
         abort.throwIfAborted();
-        const result = await executeCrossReview(params as CrossReviewParams, ctx, abort, reviewDeps, onUpdate as CrossReviewUpdate | undefined, gateSessionId);
+        const makeDeps = async (reviewCtx: ExtensionContext, reviewSignal: AbortSignal): Promise<ReviewDeps> => ({
+          ...await reviewDeps(reviewCtx, reviewSignal),
+          runCheck: async (check) => {
+            const run = await runDeclaredCheck(check, reviewSignal);
+            if (run) pi.appendEntry(OWN_CHECK_ENTRY, { ...run, output: run.output.slice(-4_000) });
+            return run;
+          },
+        });
+        const result = await executeCrossReview(params as CrossReviewParams, ctx, abort, makeDeps, onUpdate as CrossReviewUpdate | undefined, gateSessionId);
         const text = JSON.stringify(result, null, 2);
         if ("passable" in result ? !result.passable : !!result.unusable) {
           return { content: [{ type: "text", text }], details: result, isError: true as const };

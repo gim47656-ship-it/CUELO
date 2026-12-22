@@ -421,9 +421,11 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const finish = async (tailSignal: AbortSignal | undefined, update: typeof onUpdate, protect?: ProtectPublication) => {
       const { target } = await verifyPaths();
       const deferred = !target?.unborn && checksDeferredToIntegrate(target);
-      if (publish && (!deferred || !target || target.branch.startsWith("wt/nightly-") || target.remote !== "origin" ||
-        pathKey(resolve(root)) !== pathKey(resolve(pi.cwd)))) {
-        throw new PublicationRefusal("repository", "publishTarget requires the session root and its own non-nightly origin/wt/ branch.");
+      // A checkout already on main publishes there with its own push; only a session branch needs the integration step.
+      const integrateMain = publish && !(target?.remote === "origin" && target.upstreamRef === "refs/heads/main");
+      const outside = relative(resolve(root), resolve(pi.cwd)).split(sep)[0] === "..";
+      if (publish && (!target || target.branch.startsWith("wt/nightly-") || target.remote !== "origin" || outside || (integrateMain && !deferred))) {
+        throw new PublicationRefusal("repository", "publishTarget requires a session inside a checkout on its own non-nightly origin/wt/ branch, or a checkout already on main.");
       }
       try {
         if (deferred) {
@@ -472,7 +474,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         }
         throw new Error(text);
       }
-      if (publish && target) {
+      if (integrateMain && target) {
         const note = [
           `Session pushed to ${target.remote} ${target.upstreamRef} at ${parsed.commitSha}.`,
           upstreamNote, handoffNote, reviewSizeNote,
