@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { guardCell, LOOKUP } from "./cell";
 
 const REMOTE = /any\s*desk|[애에]니\s*데스크|원격(?!\s*(?:저장소|브랜치|리포지토리|git))|remote\s+(?:desktop|server|screen|pc|computer|machine|host)|\b(?:x?free|tiger|tight|real|ultra|x)?(?:rdp|vnc)(?:viewer)?\b|remmina|rustdesk|teamviewer/i;
 const VM = /win\s*boat|윈\s*보트/i;
@@ -24,7 +25,6 @@ const NATIVE_INPUT = /\b(?:xdo|ydo|wdo)tool\b[^\n]*\b(?:key(?:up|down)?|type|cli
 const VM_REF = /@[\w-]+:e\d+\b/g;
 // Window-scoped control only: root capture/input, focusedWindow and aliases of the root object stay blocked.
 const ROOT = /\b(?:computer|desktop)\s*(?:\?\.|\.|\[)(?!\s*(?:windows?|run|clipboard|capabilities)\b)|=\s*(?:computer|desktop)\s*(?:[;,\n]|$)/;
-const LOOKUP = /\b(?:computer|desktop)\s*\.\s*window\s*\(\s*(?=([\s\S]{0,200}))/g;
 const TEXT = String.raw`(?:"[^"\\\n]*"|'[^'\\\n]*'|` + "`[^`$\\\\\\n]*`)";
 const FIELD = String.raw`(?:app|title|wait)\s*`;
 // Only literals: the guard evaluates the same lookup before the cell runs.
@@ -308,7 +308,8 @@ export class Automation {
     const marker = randomUUID();
     const denied = this.start(id, pixels || acts ? "general" : "AX", acts, { guard: { marker, lookup: opaque(lookup) }, ...(acts ? { key: this.viewer } : {}) });
     if (denied) return denied;
-    return { input: { ...input, code: this.guarded(code, input.language === "py", lookup, marker, acts) } };
+    const guard = { python: input.language === "py", lookup, marker, permitted: this.permitted(), ...(acts ? { viewer: this.viewer } : {}) };
+    return { input: { ...input, code: guardCell(code, guard) } };
   }
 
   // Which window apps this request may see: only its viewer when remote, otherwise neither viewers nor browsers.
@@ -331,31 +332,6 @@ export class Automation {
     if (this.remote && !this.remoteAllowed) return blocked("The user has not asked for remote screen work in this session. Ask them to name the remote viewer (for example AnyDesk) before showing or operating its window.");
     if (input && (!this.viewer || (xid ? this.viewer.split(":")[0] !== xid : this.lookups.get(opaque(lookup)) !== this.viewer))) return blocked(UNREAD);
     return lookup;
-  }
-
-  // The guard resolves the cell's own lookup once, checks the real app, and replaces every lookup in the cell with that window's id.
-  // Before input that lookup must still give the window read last: a title that moved to another window refuses.
-  private guarded(code: string, python: boolean, lookup: string, marker: string, input: boolean) {
-    const { match, pattern: source } = this.permitted();
-    const pattern = JSON.stringify(source);
-    const win = `_cuelo_${marker.slice(0, 8)}`;
-    const pinned = input ? `'${this.viewer!.split(":")[0]}'` : /^["'`]?\d/.test(lookup) ? lookup : undefined;
-    let cell = code;
-    for (const m of Array.from(code.matchAll(LOOKUP)).reverse()) {
-      const at = m.index + m[0].length;
-      cell = cell.slice(0, at) + (pinned ?? `${win}.id`) + cell.slice(at + lookup.length);
-    }
-    const wrong = "'identity changed: not a permitted window'";
-    const moved = "'identity changed: read this window before input'";
-    if (python) {
-      return `import re\n${win} = await computer.window(${lookup})\n`
-        + `if ${match ? "not " : ""}re.search(${pattern}, ${win}.app, re.I): raise RuntimeError(${wrong})\n`
-        + (input ? `if f'{${win}.id}:{${win}.pid}' != '${this.viewer}': raise RuntimeError(${moved})\n` : "")
-        + `print(f'${marker}:{${win}.id}:{${win}.pid}')\n${cell}`;
-    }
-    return `const ${win} = await computer.window(${lookup}); if (${match ? "!" : ""}new RegExp(${pattern}, 'i').test(${win}.app)) throw Error(${wrong}); `
-      + (input ? `if (${win}.id + ':' + ${win}.pid !== '${this.viewer}') throw Error(${moved}); ` : "")
-      + `console.log('${marker}:' + ${win}.id + ':' + ${win}.pid);\n${cell}`;
   }
 
   private ax(id: string, input: Record<string, unknown>, json: string) {

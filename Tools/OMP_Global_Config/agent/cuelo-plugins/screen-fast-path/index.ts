@@ -5,6 +5,7 @@ import { allowingFailure, asksCoordinates, blockReason, displayProblem, imageQue
 import { ensureReady, realSetupDeps, type Ready } from "./setup";
 import { ScreenWorker } from "./worker";
 import { Automation, screenRequest } from "./automation";
+import { authoredMessages } from "./cell";
 import { superModeTask } from "../../extensions/lib/super-mode";
 
 const MAX_LINES = 150;
@@ -102,6 +103,12 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       failures.clear();
       if (!screenRequest(prompt) || hasGuide(ctx.sessionManager)) return;
       return { message: { customType: GUIDE_TYPE, content: SYSTEM_BLOCK, display: false, attribution: "agent" } };
+    });
+
+    // The same rewrite on every request, so the cached prefix stays put.
+    pi.on("context", (event) => {
+      const messages = authoredMessages(event.messages);
+      return messages ? { messages } : undefined;
     });
 
     pi.on("tool_result", (event, ctx) => {
