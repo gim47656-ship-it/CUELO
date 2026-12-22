@@ -26,22 +26,11 @@ import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
 import { assertUpdateTurnAdmission } from "./commands";
 import { AccountPinError, pinProviderAccount } from "./model-account";
-import { TOOL_SELECTION_ENTRY_TYPE, restoreRpcSessionTools, withExtensionTools, restoreThinkingCeiling } from "./tools";
+import { STARTUP_PRESET, restoreRpcSessionTools, resumedPreset, restoreThinkingCeiling, withExtensionTools } from "./tools";
 import { PRESET_FULL } from "../tool-presets";
 import { labSignatureOf, AgentSessionWrapper } from "./wrapper";
 import { getListenerHandovers, getRegistry, getLocks, getClosingSessionIds, trackStartingSession, getRemovingWorktrees, NEW_SESSION_REQUEST_TTL_MS, getNewSessionRequests, notifyRpcSessionStarted } from "./registry";
 import type { NewSessionRequestEntry } from "./registry";
-
-const STARTUP_PRESET = "cuelo-startup-preset";
-
-// Only the coding preset is durable. Plugins and MCP tools come from the current registry.
-function resumedPreset(manager: SessionManager): string[] | undefined {
-  const entry = manager.getEntriesView().findLast((item) => item.type === "custom" &&
-    (item.customType === STARTUP_PRESET || item.customType === TOOL_SELECTION_ENTRY_TYPE));
-  if (entry?.type !== "custom" || entry.customType !== STARTUP_PRESET || manager.getCueloToolSelection()) return;
-  if (!Array.isArray(entry.data) || !entry.data.every((name) => PRESET_FULL.includes(name))) return;
-  return entry.data;
-}
 
 export interface RpcSessionStartOptions {
   /** A late reply must never mint a replacement transcript at a stale path. */

@@ -1,5 +1,5 @@
 import { isProviderRefusalMessage, normalizeTools } from "@oh-my-pi/pi-agent-core";
-import { type AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { type AgentSession, type SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { PRESET_FULL } from "../tool-presets";
 import { goalFromModeData } from "../goal-mode";
 import { latestThinkingCeiling } from "../thinking-ceiling";
@@ -10,6 +10,17 @@ const CODING_TOOL_NAMES: Record<string, true> = Object.fromEntries(
 );
 
 export const TOOL_SELECTION_ENTRY_TYPE = "cuelo-tool-selection";
+
+export const STARTUP_PRESET = "cuelo-startup-preset";
+
+// Only the coding preset is durable. Plugins and MCP tools come from the current registry.
+export function resumedPreset(manager: SessionManager): string[] | undefined {
+  const entry = manager.getEntriesView().findLast((item) => item.type === "custom" &&
+    (item.customType === STARTUP_PRESET || item.customType === TOOL_SELECTION_ENTRY_TYPE));
+  if (entry?.type !== "custom" || entry.customType !== STARTUP_PRESET || manager.getCueloToolSelection()) return;
+  if (!Array.isArray(entry.data) || !entry.data.every((name) => PRESET_FULL.includes(name))) return;
+  return entry.data;
+}
 
 export type RestoredRpcTools = (() => void) & { allOff: boolean; reapplyAfterStartup?: () => Promise<void> };
 
@@ -78,7 +89,11 @@ export async function restoreRpcSessionTools(
   const declared = tools ? new Set(tools.declared) : undefined;
   if (!selection && tools?.active.length && declared) {
     const mounted = new Set(session.getMountedToolCommandNames());
+    const preset = resumedPreset(manager);
     for (const name of session.getEnabledToolNames()) {
+      // A coding tool the startup preset left out stays off. Turning it back on would change
+      // the eval description and make the provider reprocess the whole conversation.
+      if (preset && CODING_TOOL_NAMES[name] && !preset.includes(name)) continue;
       if (!declared.has(name) && (mounted.has(name) || !session.hasBuiltInTool(name))) active.push(name);
     }
   }

@@ -8,4 +8,4 @@ export { startRpcSession, startNewRpcSession } from "./rpc/start";
 export type { RpcSessionStartOptions } from "./rpc/start";
 export { snapshotProviderAccount, restoreProviderAccount, pinProviderAccount } from "./rpc/model-account";
 export type { ProviderAccountSnapshot } from "./rpc/model-account";
-export { restoreRpcSessionTools, restoreThinkingCeiling } from "./rpc/tools";
+export { restoreRpcSessionTools, restoreThinkingCeiling, withExtensionTools } from "./rpc/tools";
