@@ -38,6 +38,7 @@
       <h1>CUELO 평가 자료</h1>
       <p class="lede">CUELO 관리자가 CUELO를 만들면서 직접 측정한 자료를 모았습니다. 각 자료는 명시된 조건에서 질문 하나에 답합니다.</p>
       <nav class="jump" aria-label="평가 주제">
+        <a href="#hard-1222">어려운 문제와 코딩</a>
         <a href="#coding-1214">스프레드시트 한 과제</a>
         <a href="#coding-1213">진행표 갱신</a>
         <a href="#coding-497">코딩 과제 3개</a>
@@ -51,6 +52,52 @@
     <div class="wrap">
       <h2 id="howto">읽는 법</h2>
       <p>이 자료는 2026년 측정 당시의 버전과 모델 구성을 기록한 것이며 현재의 역할 추천이나 성능을 뜻하지 않습니다. 자료마다 과제와 모델, 도구 버전, 실행 횟수가 달라서 숫자를 서로 비교할 수 없고 전체 순위도 없습니다. 각 항목에 질문과 조건, 결과, 한계를 함께 적었습니다. 원본 실행 기록과 계정, 기기 정보는 공개하지 않습니다.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="hard-1222">
+    <div class="wrap">
+      <h2 id="hard-1222">코딩과 고난도 문항으로 본 Opus 5.6, Sonnet 5.6, Astra 6.3 (2026-12-22)</h2>
+      <p>코딩 과제 ks-solver-cpp에서 Opus 5.6은 5판 중 5판, Sonnet 5.6은 4판, Astra 6.3은 3판을 통과했습니다. HLE-Diamond 39문항에서는 Opus 5.6이 27개, Sonnet 5.6이 25개, Astra 6.3이 28개를 맞혀 차이가 작았습니다. 두 시험은 표본이 작고 일부 조건이 달라 모델 순위로 볼 수 없습니다.</p>
+      <figure class="chart">
+        <figcaption>코딩 과제 통과 (5판 중)</figcaption>
+        <dl class="bars">
+          <div class="bar-row"><dt>Opus 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">5/5</span></dd></div>
+          <div class="bar-row"><dt>Sonnet 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:80%"></span></span><span class="val">4/5</span></dd></div>
+          <div class="bar-row"><dt>Astra 6.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:60%"></span></span><span class="val">3/5</span></dd></div>
+        </dl>
+      </figure>
+      <figure class="chart">
+        <figcaption>HLE-Diamond 정답 (39문항 중)</figcaption>
+        <dl class="bars">
+          <div class="bar-row"><dt>Astra 6.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:71.79%"></span></span><span class="val">28/39</span></dd></div>
+          <div class="bar-row"><dt>Opus 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:69.23%"></span></span><span class="val">27/39</span></dd></div>
+          <div class="bar-row"><dt>Sonnet 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:64.1%"></span></span><span class="val">25/39</span></dd></div>
+        </dl>
+      </figure>
+      <details>
+        <summary>측정 방법과 한계 보기</summary>
+      <table class="data-table">
+        <caption>ks-solver-cpp 결과입니다. 모델마다 5판씩 실행했고, 평균 제출 횟수와 판당 평균 시간, 토큰, 환산 비용을 함께 적었습니다. 시간은 모델 응답과 채점을 합한 값입니다. Astra 6.3은 2026-12-12 기록이며 환산 비용은 기록하지 않았습니다.</caption>
+        <thead><tr><th scope="col">모델</th><th scope="col">통과</th><th scope="col">평균 제출</th><th scope="col">평균 시간</th><th scope="col">평균 토큰</th><th scope="col">USD</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Opus 5.6</th><td data-label="통과">5/5</td><td data-label="평균 제출">2.4</td><td data-label="평균 시간">266초</td><td data-label="평균 토큰">44,096</td><td data-label="USD">0.61</td></tr>
+          <tr><th scope="row">Sonnet 5.6</th><td data-label="통과">4/5</td><td data-label="평균 제출">3.6</td><td data-label="평균 시간">245초</td><td data-label="평균 토큰">54,788</td><td data-label="USD">0.36</td></tr>
+          <tr><th scope="row">Astra 6.3</th><td data-label="통과">3/5</td><td data-label="평균 제출">4.2</td><td data-label="평균 시간">453초</td><td data-label="평균 토큰">38,761</td><td data-label="USD">-</td></tr>
+        </tbody>
+      </table>
+      <table class="data-table">
+        <caption>HLE-Diamond 39문항의 정답 수입니다. 옛 세 모델이 모두 틀린 7문항과 나머지 32문항으로 나누었습니다. Opus 5.6은 안전 필터로 답이 막힌 1문항을 오답으로 셌습니다.</caption>
+        <thead><tr><th scope="col">모델</th><th scope="col">공통 오답 7</th><th scope="col">나머지 32</th><th scope="col">합계</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Astra 6.3</th><td data-label="공통 오답 7">4</td><td data-label="나머지 32">24</td><td data-label="합계">28</td></tr>
+          <tr><th scope="row">Opus 5.6</th><td data-label="공통 오답 7">4</td><td data-label="나머지 32">23</td><td data-label="합계">27</td></tr>
+          <tr><th scope="row">Sonnet 5.6</th><td data-label="공통 오답 7">4</td><td data-label="나머지 32">21</td><td data-label="합계">25</td></tr>
+        </tbody>
+      </table>
+      <p>코딩 시험은 Terminal-Bench의 미분방정식 풀이 C++ 과제입니다. 상대 MSE가 1e-7 이하면 통과입니다. 추론 강도는 medium, 응답 제한은 300초였고, 한 판에 최대 5번 제출할 수 있었습니다. 모델은 도구 없이 자기 코드와 채점 결과만 돌려받아 코드를 고쳤습니다. 채점 환경은 4 CPU, 메모리 8GB, 제한 시간 180초입니다. 첫 제출에 통과한 판은 세 모델 모두 없었습니다. HLE 시험에서 Opus 5.6과 Sonnet 5.6은 강도 high로 문항마다 새 대화에서 풀었습니다. 셸과 웹 검색은 허용했지만 문제나 정답을 검색하는 것은 금지했고, 기록에서 위반을 찾지 못했습니다. 채점은 답을 쓴 모델의 이름을 가린 채 gpt-6.1-terra(강도 medium)가 공식 정답과 대조했습니다. 통과한 Claude 코드 9개는 따로 만든 새 방정식에서도 모두 상대 오차 1e-16 미만으로 답을 구했습니다.</p>
+      <p>이 결과는 모델 순위가 아닙니다. HLE 표본은 예전에 Opus 5.5가 세 번 모두 틀린 문항을 중심으로 골랐고, 생물과 의학 문항은 뺐습니다. Astra 6.3의 두 시험 결과는 모두 2026-12-12 기록입니다. 코딩은 문제문, 채점기, 제한이 같았지만 HLE는 풀이 조건이 달랐습니다. Astra 6.3은 HLE 문항을 한 대화에서 일괄로 풀었고 체스 엔진 사이트도 썼습니다. HLE는 문항당 1회만 풀었으므로 1~3문항 차이는 우열로 보지 않습니다. Opus 5.6의 1문항은 Anthropic 안전 필터가 답을 막아 오답으로 처리했습니다. 환산 비용은 실제 청구액이 아닙니다.</p>
+      </details>
     </div>
   </section>
 

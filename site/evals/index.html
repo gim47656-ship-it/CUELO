@@ -38,6 +38,7 @@
       <h1>CUELO Evals</h1>
       <p class="lede">These pages collect measurements the CUELO maintainer ran while building CUELO. Each study answers one question under stated conditions.</p>
       <nav class="jump" aria-label="Studies">
+        <a href="#hard-1222">Hard problems</a>
         <a href="#coding-1214">Spreadsheet task</a>
         <a href="#coding-1213">Progress updates</a>
         <a href="#coding-497">Three coding tasks</a>
@@ -51,6 +52,52 @@
     <div class="wrap">
       <h2 id="howto">How to read them</h2>
       <p>These are historical records of 2026 versions and model setups, not current role recommendations or performance claims. Tasks, models, tool versions and run counts differ between studies, so numbers do not compare across studies and there is no overall ranking. Each entry lists its question, setup, finding and limits. Raw run logs, accounts and machine details stay private.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="hard-1222">
+    <div class="wrap">
+      <h2 id="hard-1222">Opus 5.6, Sonnet 5.6, and Astra 6.3 on a Coding Task and Hard Questions (2026-12-22)</h2>
+      <p>On the ks-solver-cpp coding task, Opus 5.6 passed 5 of 5 runs, Sonnet 5.6 passed 4 of 5, and Astra 6.3 passed 3 of 5. On 39 HLE-Diamond questions, the scores were close: 27 for Opus 5.6, 25 for Sonnet 5.6, and 28 for Astra 6.3. The samples are small and some conditions differed, so these results are not a model ranking.</p>
+      <figure class="chart">
+        <figcaption>Coding runs passed (out of 5)</figcaption>
+        <dl class="bars">
+          <div class="bar-row"><dt>Opus 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">5/5</span></dd></div>
+          <div class="bar-row"><dt>Sonnet 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:80%"></span></span><span class="val">4/5</span></dd></div>
+          <div class="bar-row"><dt>Astra 6.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:60%"></span></span><span class="val">3/5</span></dd></div>
+        </dl>
+      </figure>
+      <figure class="chart">
+        <figcaption>HLE-Diamond correct answers (out of 39)</figcaption>
+        <dl class="bars">
+          <div class="bar-row"><dt>Astra 6.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:71.79%"></span></span><span class="val">28/39</span></dd></div>
+          <div class="bar-row"><dt>Opus 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:69.23%"></span></span><span class="val">27/39</span></dd></div>
+          <div class="bar-row"><dt>Sonnet 5.6</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:64.1%"></span></span><span class="val">25/39</span></dd></div>
+        </dl>
+      </figure>
+      <details>
+        <summary>Show method and limitations</summary>
+      <table class="data-table">
+        <caption>Results for ks-solver-cpp, with 5 runs per model. The table also lists average submissions and the average time, tokens, and converted cost per run. Time includes both model responses and grading. Astra 6.3 results were recorded on 2026-12-12, and its converted cost was not recorded.</caption>
+        <thead><tr><th scope="col">Model</th><th scope="col">Passed</th><th scope="col">Avg. submissions</th><th scope="col">Avg. time</th><th scope="col">Avg. tokens</th><th scope="col">USD</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Opus 5.6</th><td data-label="Passed">5/5</td><td data-label="Avg. submissions">2.4</td><td data-label="Avg. time">266 s</td><td data-label="Avg. tokens">44,096</td><td data-label="USD">0.61</td></tr>
+          <tr><th scope="row">Sonnet 5.6</th><td data-label="Passed">4/5</td><td data-label="Avg. submissions">3.6</td><td data-label="Avg. time">245 s</td><td data-label="Avg. tokens">54,788</td><td data-label="USD">0.36</td></tr>
+          <tr><th scope="row">Astra 6.3</th><td data-label="Passed">3/5</td><td data-label="Avg. submissions">4.2</td><td data-label="Avg. time">453 s</td><td data-label="Avg. tokens">38,761</td><td data-label="USD">-</td></tr>
+        </tbody>
+      </table>
+      <table class="data-table">
+        <caption>Correct answers on 39 HLE-Diamond questions, split into the 7 questions that all three older models missed and the remaining 32. For Opus 5.6, one question blocked by a safety filter is counted as incorrect.</caption>
+        <thead><tr><th scope="col">Model</th><th scope="col">All-missed 7</th><th scope="col">Other 32</th><th scope="col">Total</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Astra 6.3</th><td data-label="All-missed 7">4</td><td data-label="Other 32">24</td><td data-label="Total">28</td></tr>
+          <tr><th scope="row">Opus 5.6</th><td data-label="All-missed 7">4</td><td data-label="Other 32">23</td><td data-label="Total">27</td></tr>
+          <tr><th scope="row">Sonnet 5.6</th><td data-label="All-missed 7">4</td><td data-label="Other 32">21</td><td data-label="Total">25</td></tr>
+        </tbody>
+      </table>
+      <p>The coding test is a C++ differential equation solver task from Terminal-Bench. A run passes when the relative MSE is 1e-7 or lower. Reasoning effort was set to medium, each response was limited to 300 seconds, and each run allowed up to 5 submissions. Models had no tools and received only their own code and the grading results to make revisions. Grading ran with 4 CPUs, 8 GB of memory, and a 180-second limit. No model passed on its first submission in any run. For HLE, Opus 5.6 and Sonnet 5.6 ran at high effort, with a new conversation for each question. Shell access and web search were allowed, but searching for the questions or answers was prohibited, and no violations were found in the logs. gpt-6.1-terra at medium effort graded the answers against the official answers, with the names of the answering models hidden. All 9 passing Claude programs also solved a separate new equation with relative error below 1e-16.</p>
+      <p>These results are not a model ranking. The HLE sample centers on questions that Opus 5.5 had previously missed in all three attempts, and it excludes biology and medicine. Astra 6.3 results for both tests were recorded on 2026-12-12. The coding test used the same prompt, grader, and limits, but the HLE solving conditions were different. Astra 6.3 answered the HLE questions as a batch in one conversation and also used a chess engine site. Each HLE question was attempted only once, so differences of 1 to 3 questions should not be read as one model being better than another. One Opus 5.6 answer was blocked by Anthropic's safety filter and counted as incorrect. Converted costs are not actual billed amounts.</p>
+      </details>
     </div>
   </section>
 
