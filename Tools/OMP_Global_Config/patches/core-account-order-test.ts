@@ -565,7 +565,8 @@ for (const kind of ["opus", "sonnet", "fable"]) {
 }
 
 console.log("[상속] 부모 pin → child session(runSubprocess). 위치는 저장 순서(0=RIN, 1=MIO)");
-const ANTHROPIC_MODEL = "anthropic/claude-opus-5-5";
+// The summon marker is recognized only when its model equals the character target's model (character-voice.ts).
+const ANTHROPIC_MODEL = "anthropic/claude-opus-5-6";
 const RIN_MARKER = `[character-summon alias="RIN(린)" model="${ANTHROPIC_MODEL}" oauth-position="0"]`;
 type Snapshot = { phase: string; anthropic: number | null; codex: number | null; exact: string | null };
 async function childAccounts(tag: string, opts: { parent: "warm" | "exact"; agentName?: string; summon?: boolean }) {

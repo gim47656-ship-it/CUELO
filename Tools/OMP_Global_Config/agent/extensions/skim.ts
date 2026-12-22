@@ -36,7 +36,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 export const ROLE_PRIMARY = "@primary";
 // 조사 도구의 다른 모델 대체는 고정이다. 같은 모델의 다른 공급자 경로만 retry.fallbackChains에서 읽는다.
 export const FIXED_FALLBACK_MODEL = "openai-codex/gpt-6.1-terra";
-const DEFAULT_DRAFT_MODEL = "anthropic/claude-sonnet-5-5";
+const DEFAULT_DRAFT_MODEL = "anthropic/claude-sonnet-5-6";
 /** draft 전용 선택 대체 slot(modelRoles.draftFallback)을 부르라는 요청 표지. skim은 이 표지를 쓰지 않는다. */
 export const DRAFT_FALLBACK = "@draftFallback";
 /**
@@ -572,7 +572,7 @@ export async function withFallback<T>(attempt: (requested: HelperModel) => Promi
 }
 
 /**
- * 기본 modelRoles.skim은 provider 모델(현재 Sonnet 5.5 low)이고, `deep`은 modelRoles.slow의 강도 접미사까지 따른다.
+ * 기본 modelRoles.skim은 provider 모델(현재 Sonnet 5.6 low)이고, `deep`은 modelRoles.slow의 강도 접미사까지 따른다.
  * skim이 `agy/<model>`이면 주 시도는 agy headless 글 전용 실행이다. 파일 내용은 프롬프트에 실리고 agy는 도구를 쓰지 않는다.
  * 쓸 수 없으면 오류로 바꿔 고정 Terra 대체가 잇는다.
  */

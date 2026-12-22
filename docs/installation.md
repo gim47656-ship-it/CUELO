@@ -159,7 +159,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
    | `modelRoles` 키 | 담당 후보 | 준비 기준 |
    | --- | --- | --- |
    | `implAstra` | 고난도 구현, 재설계와 독립 검증 | medium, high, xhigh를 지원하는 Astra 모델을 지정합니다. |
-   | `implFable` | OpenAI 작성물 독립 검증 | 키 이름은 유지하고 Opus 5.5를 지정합니다. |
+   | `implFable` | OpenAI 작성물 독립 검증 | 키 이름은 유지하고 Opus 5.6을 지정합니다. |
    | `implHaiku` | 직접 선택하는 작업 | 지원되는 Haiku 모델을 지정합니다. |
    | `implDeepSeekFlash` | 직접 선택하는 단순 수정과 일반 구현 | low와 high를 지원하는 모델을 지정합니다. |
    | `implTerra` | 직접 선택하는 읽기 전용 조사 | low와 medium을 지원하는 모델을 지정합니다. |

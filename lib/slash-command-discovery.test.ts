@@ -3,6 +3,7 @@ import test from "node:test";
 import { BUILTIN_SLASH_COMMANDS_INTERNAL } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 
 import { getAvailableSlashCommands, BROWSER_NATIVE_SLASH_COMMANDS } from "./rpc-manager";
+import { WEB_SLASH_HOST_FEATURES } from "./rpc/commands";
 
 type SlashSession = Parameters<typeof getAvailableSlashCommands>[0];
 
@@ -44,8 +45,11 @@ test("advertises shared SDK builtins but not TUI-only commands", async () => {
   assert.equal(byName.get("plan")?.source, "builtin");
   assert.equal(byName.get("plan")?.input?.hint, "[on|off|prompt]");
 
-  // TUI-only commands without a shared handler are not advertised.
+  // TUI-only commands without a shared handler are not advertised, nor are shared handlers
+  // that need a host controller the web runtime lacks.
   assert.equal(byName.has("settings"), false);
+  assert.equal(byName.has("loop"), false);
+  assert.equal(byName.has("guided-goal"), false);
 });
 
 test("every advertised SDK builtin has an executable browser path", async () => {
@@ -63,7 +67,8 @@ test("every advertised SDK builtin has an executable browser path", async () => 
     );
   }
 
-  for (const command of BUILTIN_SLASH_COMMANDS_INTERNAL.filter((entry) => entry.handle)) {
+  const webHosted = (entry: (typeof BUILTIN_SLASH_COMMANDS_INTERNAL)[number]) => !entry.hostFeature || WEB_SLASH_HOST_FEATURES[entry.hostFeature];
+  for (const command of BUILTIN_SLASH_COMMANDS_INTERNAL.filter((entry) => entry.handle && webHosted(entry))) {
     assert.equal(
       commands.some((entry) => entry.source === "builtin" && entry.name === command.name),
       true,
@@ -76,8 +81,8 @@ test("advertises goal mode with its subcommands", async () => {
   const commands = await getAvailableSlashCommands(makeSession());
   const goal = commands.find((command) => command.name === "goal");
 
-  // omp implements /goal as a TUI-only handler, so it never reaches ACP
-  // discovery; CUELO drives the same GoalRuntime and advertises it here.
+  // omp's shared /goal handler needs a host goal controller the web runtime lacks, so
+  // discovery skips it; CUELO drives the same GoalRuntime and advertises it here.
   assert.equal(goal?.source, "builtin");
   assert.deepEqual(
     goal?.subcommands?.map((sub) => sub.name),

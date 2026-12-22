@@ -10,7 +10,7 @@ import { draftDocument, type DraftCompletion } from "../draft";
 import { DRAFT_FALLBACK, ROLE_PRIMARY as PRIMARY_ROLE, HelperCallError, type HelperAnswer } from "../skim";
 
 const TEST_MODEL = "openai-codex/gpt-6.1-terra";
-const SONNET = "anthropic/claude-sonnet-5-5";
+const SONNET = "anthropic/claude-sonnet-5-6";
 const directories: string[] = [];
 const signal = new AbortController().signal;
 function fixture() {
@@ -422,7 +422,7 @@ describe("draft", () => {
     const bodies: Record<string, unknown>[] = [];
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
       bodies.push(await request.json() as Record<string, unknown>);
-      const base = { id: "local-draft", object: "chat.completion.chunk", created: 0, model: "claude-sonnet-5-5" };
+      const base = { id: "local-draft", object: "chat.completion.chunk", created: 0, model: "claude-sonnet-5-6" };
       const chunks = [
         { ...base, choices: [{ index: 0, delta: { role: "assistant", content: "# Fact\n\nVisible fact." }, finish_reason: null }] },
         { ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
@@ -432,14 +432,14 @@ describe("draft", () => {
         { headers: { "content-type": "text/event-stream" } });
     } });
     try {
-      const model = { id: "claude-sonnet-5-5", name: "local", api: "openai-completions", provider: "anthropic",
+      const model = { id: "claude-sonnet-5-6", name: "local", api: "openai-completions", provider: "anthropic",
         baseUrl: `http://127.0.0.1:${server.port}/v1`, reasoning: true, input: ["text"],
         compat: { thinkingFormat: "openai", supportsReasoningEffort: true, supportsReasoningParams: true }, thinking: { mode: "effort", efforts: ["low", "medium", "high"] },
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 };
       const ctx = { cwd, sessionManager: { getSessionId: () => "draft-effort" },
         models: { resolve: (selector: string) => selector === "@draft" ? model : undefined },
         modelRegistry: { getApiKey: async () => "local", resolver: () => "local" } } as unknown as ExtensionContext;
-      const result = await withActiveSettings(Settings.isolated({ modelRoles: { draft: "anthropic/claude-sonnet-5-5:auto" } }), () =>
+      const result = await withActiveSettings(Settings.isolated({ modelRoles: { draft: "anthropic/claude-sonnet-5-6:auto" } }), () =>
         draftDocument({ instruction: "Write the visible fact.", output: "effort.md" }, ctx, signal));
       expect(result).toMatchObject({ isError: false, savedPath: join(cwd, "effort.md") });
       expect(bodies).toHaveLength(1);

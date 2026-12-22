@@ -112,7 +112,7 @@ test("프리셋 선택 값은 자리의 모델·계정을 그대로 옮긴다", 
     alias: "NAGI(나기)", provider: "openai-codex", modelId: "gpt-6.3-astra", oauthPosition: 1,
   });
   assert.deepEqual(mainPresetSelection(mio), {
-    alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 1,
+    alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 1,
   });
 });
 

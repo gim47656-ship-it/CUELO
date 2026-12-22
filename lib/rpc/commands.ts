@@ -81,6 +81,14 @@ export function resolveForkEntryId(
 
 type AvailableCommandsSession = Parameters<typeof buildAvailableSlashCommands>[0];
 
+/**
+ * Host features the web runtime gives SDK builtins. executeAcpBuiltinSlashCommand runs here without the
+ * host controllers omp's /loop, /goal and /guided-goal handlers need (runLoopCommand, runGoalCommand,
+ * startGuidedGoal), so those stay off the palette: /loop and /guided-goal would only answer that the mode
+ * is unavailable, and /goal runs on CUELO's own GoalRuntime below. /plan keeps its listing.
+ */
+export const WEB_SLASH_HOST_FEATURES: Parameters<typeof buildAvailableSlashCommands>[1] = { plan: true, loop: false, goal: false };
+
 function appendSlashCommand(
   commands: SlashCommandInfo[],
   seenNames: Set<string>,
@@ -93,9 +101,9 @@ function appendSlashCommand(
 }
 
 /**
- * Browser-native builtins with no shared SDK handler; advertised with their
- * canonical registry metadata. `/goal` is a mode command omp implements as a
- * TUI-only handler, so it never reaches ACP discovery; CUELO drives the same
+ * Browser-native builtins with no usable shared SDK handler; advertised with their
+ * canonical registry metadata. `/goal` needs a host goal controller in omp, which the
+ * web runtime does not provide (WEB_SLASH_HOST_FEATURES); CUELO drives the same
  * GoalRuntime itself (lib/goal-mode.ts) and advertises it here.
  */
 export const BROWSER_NATIVE_SLASH_COMMANDS = ["fork", "goal"] as const;
@@ -105,7 +113,7 @@ export const BROWSER_NATIVE_SLASH_COMMANDS = ["fork", "goal"] as const;
  * and every discovered extension/custom/MCP/file/skill command otherwise come from SDK discovery.
  * Browser-native /fork is added explicitly because it has no shared SDK handler yet. /handoff
  * gained one in omp 18, so it now arrives through discovery like every other shared builtin.
- * /goal is listed here for its own reason: omp implements it as a TUI-only mode handler, so ACP
+ * /goal is listed here for its own reason: the web host turns off omp's goal feature, so
  * discovery never returns it even though the canonical registry does define it.
  */
 export async function getAvailableSlashCommands(session: AgentSessionLike): Promise<SlashCommandInfo[]> {
@@ -126,7 +134,7 @@ export async function getAvailableSlashCommands(session: AgentSessionLike): Prom
     });
   }
 
-  const discovered = await buildAvailableSlashCommands(session as unknown as AvailableCommandsSession);
+  const discovered = await buildAvailableSlashCommands(session as unknown as AvailableCommandsSession, WEB_SLASH_HOST_FEATURES);
   for (const command of discovered) {
     appendSlashCommand(commands, seenNames, command);
   }

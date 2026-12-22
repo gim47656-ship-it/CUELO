@@ -90,7 +90,7 @@ async function callTool(name: "skim" | "draft", args: Record<string, unknown>, r
   registry.registerProvider("fakeglm", { ...provider, models: [spec("glm-fake"), spec("terra-fake"), spec("image-only", ["image"])] });
   registry.registerProvider("test-alternate", { ...provider, baseUrl: `http://127.0.0.1:${server.port}/test-alternate/v1`, models: [spec("routed-model")] });
   registry.registerProvider("test-primary", { ...provider, baseUrl: `http://127.0.0.1:${server.port}/test-primary/v1`, models: [spec("routed-model"), spec("fallback-model")] });
-  registry.registerProvider("anthropic", { ...provider, models: [spec("claude-sonnet-5-5")] });
+  registry.registerProvider("anthropic", { ...provider, models: [spec("claude-sonnet-5-6")] });
   registry.registerProvider("openai-codex", { ...provider, models: [spec("gpt-6.1-terra")] });
   const model = registry.find("fakeparent", "parent")!;
   const getApiKey = registry.getApiKey.bind(registry);
@@ -251,7 +251,7 @@ describe("helper tool result contract through the SDK", () => {
 
   test("draft: 두 모델이 모두 실패하면 파일 없이 isError toolResult를 돌려준다", async () => {
     behavior["glm-fake"] = "fail";
-    behavior["claude-sonnet-5-5"] = "fail";
+    behavior["claude-sonnet-5-6"] = "fail";
     const root = mkdtempSync(join(tmpdir(), "helper-contract-work-"));
     roots.push(root);
     const out = await callTool("draft", { instruction: "보고서", output: "out.md" }, { draft: GLM }, root);
@@ -269,9 +269,9 @@ describe("helper tool result contract through the SDK", () => {
     const out = await callTool("draft", { instruction: "보고서", output: "out.md" }, { draft: GLM }, root);
     expect(out.isError).toBe(true);
     expect(out.text).toContain(`${GLM} 실패:`);
-    expect(out.text).toContain(`anthropic/claude-sonnet-5-5의 초안은 받았지만 out.md 저장에 실패했습니다:`);
+    expect(out.text).toContain(`anthropic/claude-sonnet-5-6의 초안은 받았지만 out.md 저장에 실패했습니다:`);
     expect(readFileSync(join(root, "out.md"), "utf8")).toBe("RACED");
-    expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-5"]);
+    expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-6"]);
   });
 
   test("draft: fallback으로 받은 초안의 PDF 변환이 실패하면 처음 실패 경위와 저장하지 않았다는 상태·원인을 담은 isError이고 사용량은 남는다", async () => {
@@ -285,9 +285,9 @@ describe("helper tool result contract through the SDK", () => {
       const out = await callTool("draft", { instruction: "보고서", output: "out.pdf" }, { draft: GLM }, root);
       expect(out.isError).toBe(true);
       expect(out.text).toContain(`${GLM} 실패:`);
-      expect(out.text).toContain(`anthropic/claude-sonnet-5-5의 초안은 받았지만 PDF 변환에 실패해 저장하지 않았습니다: mock PDF print failed`);
+      expect(out.text).toContain(`anthropic/claude-sonnet-5-6의 초안은 받았지만 PDF 변환에 실패해 저장하지 않았습니다: mock PDF print failed`);
       expect(existsSync(join(root, "out.pdf"))).toBe(false);
-      expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-5"]);
+      expect(out.usage.map((row) => row[3])).toEqual(["glm-fake", "claude-sonnet-5-6"]);
     } finally {
       mock.module("../draft/pdf", () => ORIGINAL_PDF);
     }

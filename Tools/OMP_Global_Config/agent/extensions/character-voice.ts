@@ -86,10 +86,10 @@ export const CHARACTER_TARGETS: Readonly<Record<BuiltinCharacterAlias, Character
     model: "deepseek/deepseek-flash",
   },
   "MIO(미오)": {
-    model: "anthropic/claude-opus-5-5",
+    model: "anthropic/claude-opus-5-6",
   },
   "RIN(린)": {
-    model: "anthropic/claude-opus-5-5",
+    model: "anthropic/claude-opus-5-6",
   },
   "MITSU(미츠)": {
     model: "hive/zai-org/glm-5.3-flash",

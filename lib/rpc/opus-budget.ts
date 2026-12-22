@@ -5,7 +5,7 @@ type Stream = AgentSession["agent"]["streamFn"];
 // Anthropic uses this as a planning target, not an output cap. Never replace an explicit budget.
 export function withOpusBuildBudget(stream: Stream): Stream {
   return (model, context, options) => {
-    if (model.provider !== "anthropic" || model.id !== "claude-opus-5-5" || model.api !== "anthropic-messages" ||
+    if (model.provider !== "anthropic" || model.id !== "claude-opus-5-6" || model.api !== "anthropic-messages" ||
         !/^https:\/\/api\.anthropic\.com(?:\/v1)?\/?$/.test(model.baseUrl) || options?.reasoning !== "high" ||
         options.taskBudget || options.forceReasoningOff || !context.tools?.some(tool => tool.name === "write")) {
       return stream(model, context, options);

@@ -85,7 +85,7 @@ test("5h avoidance, then weekly pace slack, weekly used, 5h used and seat order"
   expect(choice(seat(0, meter("7d", 90), opusExhausted))).toBe(0);
   expect(choice(seat(0, meter("7d", 60), scoped("fable")), claude(50, 1))).toBe(0);
   expect(check(codex(10), seat(0, meter("7d", 60), scoped("opus")), claude(50, 1))).toMatchObject({
-    left: 50, preset: { alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 1 },
+    left: 50, preset: { alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 1 },
   });
 });
 
@@ -97,7 +97,7 @@ test("office alias changes the label but not the preset identity", () => {
       voice: { temperament: "", expression: "" },
     }] });
     expect(check(codex(0), claude())).toMatchObject({ displayAlias: "Office", preset: {
-      alias: "RIN(린)", provider: "anthropic", modelId: "claude-opus-5-5", oauthPosition: 0,
+      alias: "RIN(린)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 0,
     } });
   } finally { applyOfficeCharacters(original); }
 });

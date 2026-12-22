@@ -584,7 +584,7 @@
  "roles.harness.implTerra": "Maker: Terra 직접 선택",
  "roles.harness.implSol": "Maker: Sol 직접 선택",
  "roles.harness.implAstra": "Maker: 고난도 구현, 재설계와 독립 검증",
- "roles.harness.implFable": "독립 검증 (Anthropic, Opus 5.5)",
+ "roles.harness.implFable": "독립 검증 (Anthropic, Opus 5.6)",
  "roles.harness.implHaiku": "Maker: 직접 선택 (Haiku)",
  "roles.harness.implSonnet": "Maker: 조사, 일반 구현과 UI (Sonnet)",
  "roles.harness.implOpus": "Maker: 일반 작업 직접 선택 (Opus)",

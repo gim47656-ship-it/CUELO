@@ -22,7 +22,7 @@ const resolve = (session: FakeSession, options?: Parameters<typeof resolveLiveCh
 function anthropicSession(pinned: number | undefined, { position = true } = {}) {
   const stored = [{ credentialId: 11 }, { credentialId: 22 }];
   const session = {
-    model: { provider: "anthropic", id: "claude-opus-5-5" },
+    model: { provider: "anthropic", id: "claude-opus-5-6" },
     async listCurrentProviderOAuthAccounts() {
       return {
         provider: "anthropic",
@@ -56,7 +56,7 @@ test("아직 pin이 없으면 다른 캐릭터로 추측하지 않는다", async
 test("자리 0 계정이 인증 실패로 빠져도 자리 1 계정은 계속 MIO다", async () => {
   // 패치된 core는 활성 계정만 돌려주되 position은 계정 자리를 그대로 준다(배열 index 1이 아니라 0번째 원소).
   const session = {
-    model: { provider: "anthropic", id: "claude-opus-5-5" },
+    model: { provider: "anthropic", id: "claude-opus-5-6" },
     async listCurrentProviderOAuthAccounts() {
       return { provider: "anthropic", accounts: [{ position: 1, credentialId: 11, active: true }] };
     },
@@ -66,7 +66,7 @@ test("자리 0 계정이 인증 실패로 빠져도 자리 1 계정은 계속 MI
 
 test("자리 2가 유일한 활성 계정이어도 캐릭터를 배정하지 않는다", async () => {
   assert.equal(await resolve({
-    model: { provider: "anthropic", id: "claude-opus-5-5" },
+    model: { provider: "anthropic", id: "claude-opus-5-6" },
     async listCurrentProviderOAuthAccounts() {
       return { provider: "anthropic", accounts: [{ position: 2, credentialId: 33, active: true }] };
     },

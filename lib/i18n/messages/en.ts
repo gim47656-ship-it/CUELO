@@ -541,7 +541,7 @@ export const enLocale = {
     "roles.harness.implTerra": "Maker: manual Terra selection",
     "roles.harness.implSol": "Maker: manual Sol selection",
     "roles.harness.implAstra": "Maker: complex code, redesign and independent verification",
-    "roles.harness.implFable": "Independent verification (Anthropic, Opus 5.5)",
+    "roles.harness.implFable": "Independent verification (Anthropic, Opus 5.6)",
     "roles.harness.implHaiku": "Maker: manual selection (Haiku)",
     "roles.harness.implSonnet": "Maker: research, routine code and UI (Sonnet)",
     "roles.harness.implOpus": "Maker: manually selected general work (Opus)",

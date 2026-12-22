@@ -26,6 +26,10 @@ export function createSettingsTestScope(read: (key: string) => unknown) {
 		grantAuthority() {
 			return scope;
 		},
+		// From 19.8.8 a Maker's model must be one of these operator roles (read through grantAuthority()).
+		getModelRoles() {
+			return (get("modelRoles") as Readonly<Record<string, string>> | undefined) ?? {};
+		},
 	};
 	return scope;
 }

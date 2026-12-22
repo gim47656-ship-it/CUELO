@@ -640,7 +640,7 @@ describe("command guard runtime gates", () => {
     const taskBody = (marker: string) =>
       `${marker}\nTASK_GUARD:\nWORK_CLASS: diagnostic\nPRIMARY_DELIVERABLE: 인사\nOWNED_PATHS: .\n\n인사한다.`;
     const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]';
-    const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]';
+    const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-6" oauth-position="1"]';
 
     const unmarked = createGuardHarness();
     await unmarked.emit("input", { type: "input", text: "유키랑 미오 불러와", source: "rpc" });
@@ -708,7 +708,7 @@ describe("command guard runtime gates", () => {
 
   describe("character-summon marker는 실제 사용자 summon이 있을 때만 통과한다", () => {
     const rinMarker =
-      '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
+      '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"]';
     const markedTask = (callId: string, deliverable = "인사") => ({
       type: "tool_call",
       toolName: "task",
@@ -769,7 +769,7 @@ describe("command guard runtime gates", () => {
       harness.setSessionId("session-b");
       await harness.emit("session_switch", { type: "session_switch", reason: "resume", previousSessionFile: "a.jsonl" });
       const marker =
-        '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
+        '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"]';
       expect(blocked(await harness.emit("tool_call", {
         type: "tool_call",
         toolName: "task",
@@ -846,7 +846,7 @@ describe("command guard runtime gates", () => {
     const harness = createGuardHarness();
     await harness.emit("input", { type: "input", text: "린 불러와", source: "rpc" });
     const marker =
-      '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
+      '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"]';
     const allowed = await harness.emit("tool_call", {
       type: "tool_call",
       toolName: "task",
@@ -876,7 +876,7 @@ describe("command guard runtime gates", () => {
 
   test("a later step cannot activate an unrequested character at the child prompt boundary", async () => {
     const harness = createGuardHarness();
-    const marker = '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
+    const marker = '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"]';
     const first = "TASK_GUARD:\nOWNED_PATHS: src/\nTASK_TITLE: 발주 확인";
     for (const [id, latter] of [marker, `${marker}\n${marker}`, '[character-summon alias="unknown"]'].entries()) {
       expect(await harness.emit("tool_call", {
@@ -1005,7 +1005,7 @@ describe("command guard runtime gates", () => {
           toolCallId: id,
           input: { agent: "maker", task: `${marker}\n${body}` },
         }) as Promise<{ block?: boolean; input?: { task?: string } } | undefined>;
-      const alderMarker = (position: number) => `[character-summon alias="ALDER(앨더)" model="anthropic/claude-opus-5-5" oauth-position="${position}"]`;
+      const alderMarker = (position: number) => `[character-summon alias="ALDER(앨더)" model="anthropic/claude-opus-5-6" oauth-position="${position}"]`;
 
       const accepted = createGuardHarness();
       await accepted.emit("input", { type: "input", text: "앨더 불러와", source: "rpc" });
@@ -1019,7 +1019,7 @@ describe("command guard runtime gates", () => {
 
       const cedar = createGuardHarness();
       await cedar.emit("input", { type: "input", text: "시더 불러와", source: "rpc" });
-      const cedarMarker = '[character-summon alias="CEDAR(시더)" model="anthropic/claude-opus-5-5" oauth-position="0"]';
+      const cedarMarker = '[character-summon alias="CEDAR(시더)" model="anthropic/claude-opus-5-6" oauth-position="0"]';
       expect((await call(cedar, cedarMarker, "cedar-task"))?.input?.task).toContain(cedarMarker);
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;

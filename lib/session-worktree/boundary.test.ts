@@ -99,7 +99,7 @@ if (!mode) {
       expect(await create({ ...opt, ...explicit, oauthPosition: 0 })).toMatchObject({ oauthPosition: 0, quotaGuard: { applied: false } });
       expect(starts.pop()).toEqual({ initialModel: explicit, accountOauthPosition: 0 });
       expect(reads).toBe(0);
-      const model = { provider: "anthropic", modelId: "claude-opus-5-5" };
+      const model = { provider: "anthropic", modelId: "claude-opus-5-6" };
       const first = await create({ ...opt, createRequestId: id });
       expect(first).toMatchObject({ oauthPosition: 1, quotaGuard: { ...model, applied: true, alias: "MIO(미오)", left: 60, count: 1, total: 1, max: 0 } });
       expect(starts.pop()).toMatchObject({ initialModel: model, accountOauthPosition: 1, thinkingLevel: "auto" });

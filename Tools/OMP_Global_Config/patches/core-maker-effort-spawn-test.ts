@@ -86,8 +86,10 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
 } });
 const fixtureUrl = `http://127.0.0.1:${server.port}`;
 writeFileSync(join(profile, "models.yml"), `providers:\n  openai:\n    baseUrl: ${fixtureUrl}\n    api: anthropic-messages\n    apiKey: example\n    models:\n${[SOL, ASTRA, local].map(id => `      - id: ${id}\n        reasoning: true\n        thinking: { mode: effort, efforts: [low, medium, high, xhigh, max], defaultLevel: medium }`).join("\n")}\n`);
+// Routing takes every Maker candidate from the operator's modelRoles; from 19.8.8 the core refuses any other Maker model.
 const settings = Settings.isolated({
-  defaultThinkingLevel: "auto", modelRoles: { implSonnet: `openai/${SOL}:auto` },
+  defaultThinkingLevel: "auto",
+  modelRoles: { implSonnet: `openai/${SOL}:auto`, implAstra: `openai/${ASTRA}:auto`, implLocal: `openai/${local}:auto` },
   "task.batch": true, "task.structured": false, "task.maxEffort": "xhigh",
   "task.agentServiceTierOverrides": { maker: { openai: "priority" } },
   "task.isolation.enabled": false, "launch.enabled": false,

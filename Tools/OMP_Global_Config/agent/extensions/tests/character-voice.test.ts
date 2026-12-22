@@ -88,7 +88,7 @@ function createRuntimeHarness(options: HarnessOptions = {}) {
   const sent: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
   const models = [
     { provider: "openai-codex", id: "gpt-6.1-sol" },
-    { provider: "anthropic", id: "claude-opus-5-5" },
+    { provider: "anthropic", id: "claude-opus-5-6" },
     { provider: "hive", id: "deepseek-ai/deepseek-v4.1-flash-1017" },
     { provider: "deepseek", id: "deepseek-flash" },
     { provider: "hive", id: "zai-org/glm-5.3-flash" },
@@ -406,14 +406,14 @@ describe("character voice identity", () => {
     expect(routing).toContain('[character-summon-intent alias="MIO(미오)"]');
     expect(routing).toContain('[character-summon-intent alias="RIN(린)"]');
     expect(routing).toContain('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]');
-    expect(routing).toContain('[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]');
-    expect(routing).toContain('[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]');
+    expect(routing).toContain('[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-6" oauth-position="1"]');
+    expect(routing).toContain('[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"]');
     expect(parseCharacterSummonDirectives(routing)).toEqual(["YUKI(유키)", "MIO(미오)", "RIN(린)"]);
   });
 
   test("multi-summon rewrite claims marked tasks and rejects unmarked or partial dispatch", () => {
     const yukiMarker = '[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra" oauth-position="0"]';
-    const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-5" oauth-position="1"]';
+    const mioMarker = '[character-summon alias="MIO(미오)" model="anthropic/claude-opus-5-6" oauth-position="1"]';
     const pending = ["YUKI(유키)", "MIO(미오)"] as const;
 
     const unmarked = rewriteTaskInputForCharacterSummon(
@@ -432,7 +432,7 @@ describe("character voice identity", () => {
       {
         tasks: [
           { agent: "maker", task: `${yukiMarker}\n인사` },
-          { agent: "maker", task: '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]\n인사' },
+          { agent: "maker", task: '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"]\n인사' },
         ],
       },
       pending,
@@ -482,7 +482,7 @@ describe("character voice identity", () => {
     if (!rewritten.ok) return;
     const task = rewritten.input.task;
     expect(typeof task).toBe("string");
-    expect(task).toContain('alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"');
+    expect(task).toContain('alias="RIN(린)" model="anthropic/claude-opus-5-6" oauth-position="0"');
     expect(task).toContain('alias="RIN(린)"');
     expect(task).not.toContain('alias="MIO(미오)"');
     expect(task.match(/<character-voice\b/gu)).toHaveLength(1);
@@ -501,7 +501,7 @@ describe("character voice identity", () => {
     const child = createRuntimeHarness();
     await child.emit("before_agent_start", {
       type: "before_agent_start",
-      prompt: '[character-summon alias="SHIORI(시오리)" model="anthropic/claude-opus-5-5" oauth-position="2"]\n인사한다.',
+      prompt: '[character-summon alias="SHIORI(시오리)" model="anthropic/claude-opus-5-6" oauth-position="2"]\n인사한다.',
       systemPrompt: ["base"],
     });
     expect(child.calls).toEqual([]);
@@ -514,9 +514,9 @@ describe("character voice identity", () => {
       text: "린으로 교체해",
       source: "rpc",
     });
-    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-5", "pin:11:exact:RIN(린)"]);
+    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-6", "pin:11:exact:RIN(린)"]);
     expect(result).toEqual({
-      text: "[CharacterSwitchRuntime] 현재 세션만 RIN(린)(anthropic/claude-opus-5-5)로 교체했다. 전역 기본값은 바꾸지 않았다. 사용자에게 선택된 character voice를 살린 자연스러운 한국어로 교체 완료를 짧게 알린다.",
+      text: "[CharacterSwitchRuntime] 현재 세션만 RIN(린)(anthropic/claude-opus-5-6)로 교체했다. 전역 기본값은 바꾸지 않았다. 사용자에게 선택된 character voice를 살린 자연스러운 한국어로 교체 완료를 짧게 알린다.",
     });
 
     const systemResult = await harness.emit("before_agent_start", {
@@ -531,7 +531,7 @@ describe("character voice identity", () => {
     const payloadResult = await harness.emit("before_provider_request", {
       type: "before_provider_request",
       payload: {
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
         system: [{
           type: "text",
           text: `base\n\n<report-style>Problem / Decision / Check / Next를 항상 쓴다.</report-style>\n\n${renderCharacterVoice("MIO(미오)")}`,
@@ -553,7 +553,7 @@ describe("character voice identity", () => {
       text: "장난치지말고 교체해봐 미오로",
       source: "interactive",
     });
-    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-5", "pin:13:exact:MIO(미오)"]);
+    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-6", "pin:13:exact:MIO(미오)"]);
   });
 
   test("genuine steering switch changes the current Main session before continuation", async () => {
@@ -566,8 +566,8 @@ describe("character voice identity", () => {
         steering: true,
       },
     });
-    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-5", "pin:13:exact:MIO(미오)"]);
-    expect(harness.ctx.model).toEqual({ provider: "anthropic", id: "claude-opus-5-5" });
+    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-6", "pin:13:exact:MIO(미오)"]);
+    expect(harness.ctx.model).toEqual({ provider: "anthropic", id: "claude-opus-5-6" });
     expect(harness.sent).toEqual([{
       message: {
         customType: "character-switch-runtime",
@@ -580,7 +580,7 @@ describe("character voice identity", () => {
   });
 
   test("failed steering switch reports the original reason and never claims completion", async () => {
-    const harness = createRuntimeHarness({ unavailableSelector: "anthropic/claude-opus-5-5" });
+    const harness = createRuntimeHarness({ unavailableSelector: "anthropic/claude-opus-5-6" });
     await harness.emit("message_start", {
       type: "message_start",
       message: {
@@ -591,7 +591,7 @@ describe("character voice identity", () => {
     });
     expect(harness.calls).toEqual([]);
     const content = String(harness.sent[0]?.message.content);
-    expect(content).toContain("런타임 model registry에서 anthropic/claude-opus-5-5을(를) 해석하지 못했습니다");
+    expect(content).toContain("런타임 model registry에서 anthropic/claude-opus-5-6을(를) 해석하지 못했습니다");
     expect(content).not.toContain("현재 세션만 MIO(미오)");
   });
 
@@ -657,7 +657,7 @@ describe("character voice identity", () => {
       type: "message_start",
       message: { role: "user", content: text, steering: true },
     });
-    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-5", "pin:13:exact:MIO(미오)"]);
+    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-6", "pin:13:exact:MIO(미오)"]);
     expect(harness.sent).toEqual([]);
   });
 
@@ -806,7 +806,7 @@ describe("character voice identity", () => {
   });
 
   test("unresolved switch stays on the previous session model and reports the failure", async () => {
-    const harness = createRuntimeHarness({ unavailableSelector: "anthropic/claude-opus-5-5" });
+    const harness = createRuntimeHarness({ unavailableSelector: "anthropic/claude-opus-5-6" });
     const result = await harness.emit("input", {
       type: "input",
       text: "린으로 교체해",
@@ -814,7 +814,7 @@ describe("character voice identity", () => {
     });
     expect(harness.calls).toEqual([]);
     expect(result).toEqual({
-      text: "[CharacterSwitchRuntime] 교체를 실행하지 못했다. 도구를 호출하지 말고 사용자에게 다음 이유를 그대로 한국어로 알린다: 런타임 model registry에서 anthropic/claude-opus-5-5을(를) 해석하지 못했습니다.",
+      text: "[CharacterSwitchRuntime] 교체를 실행하지 못했다. 도구를 호출하지 말고 사용자에게 다음 이유를 그대로 한국어로 알린다: 런타임 model registry에서 anthropic/claude-opus-5-6을(를) 해석하지 못했습니다.",
     });
     expect(harness.ctx.model).toEqual({ provider: "openai-codex", id: "gpt-6.1-sol" });
   });
@@ -822,7 +822,7 @@ describe("character voice identity", () => {
   test("pin이 거부되면 다른 계정·모델로 조용히 대체하지 않고 실패를 알린다", async () => {
     const harness = createRuntimeHarness({ pinRefused: true });
     const result = await harness.emit("input", { type: "input", text: "린으로 교체해", source: "rpc" });
-    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-5", "set:openai-codex/gpt-6.1-sol"]);
+    expect(harness.calls).toEqual(["reload", "set:anthropic/claude-opus-5-6", "set:openai-codex/gpt-6.1-sol"]);
     expect(result).toEqual({
       text: "[CharacterSwitchRuntime] 교체를 실행하지 못했다. 도구를 호출하지 말고 사용자에게 다음 이유를 그대로 한국어로 알린다: RIN(린) 교체 실패: Anthropic OAuth 저장 위치 0 계정을 현재 세션에 pin하지 못했습니다. 현재 세션 모델은 전환 전 상태로 유지했습니다.",
     });
@@ -831,9 +831,9 @@ describe("character voice identity", () => {
   });
 
   test("모델 교체가 거부되면 계정 pin을 건드리지 않고 이전 모델을 유지한다", async () => {
-    const harness = createRuntimeHarness({ refusedModelSelector: "anthropic/claude-opus-5-5" });
+    const harness = createRuntimeHarness({ refusedModelSelector: "anthropic/claude-opus-5-6" });
     const result = await harness.emit("input", { type: "input", text: "린으로 교체해", source: "rpc" }) as { text: string };
-    expect(harness.calls).toEqual(["reload", "set-refused:anthropic/claude-opus-5-5"]);
+    expect(harness.calls).toEqual(["reload", "set-refused:anthropic/claude-opus-5-6"]);
     expect(result.text).toContain("RIN(린) 교체 실패");
     expect(result.text).toContain("현재 세션 모델은 전환 전 상태로 유지했습니다.");
     expect(harness.ctx.model).toEqual({ provider: "openai-codex", id: "gpt-6.1-sol" });
@@ -843,7 +843,7 @@ describe("character voice identity", () => {
 
   test("final payload replacement preserves ordinary text and removes stale voice/report blocks", () => {
     const payload = {
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       system: [
         {
           type: "text",
@@ -1106,7 +1106,7 @@ describe("character voice identity", () => {
     });
     expect(harness.calls).toEqual([
       "reload",
-      "set:anthropic/claude-opus-5-5",
+      "set:anthropic/claude-opus-5-6",
       "pin:11:exact:RIN(린)",
     ]);
     const result = await harness.emit("before_provider_request", {
@@ -1163,7 +1163,7 @@ describe("character voice identity", () => {
     });
     expect(harness.calls).toEqual([
       "reload",
-      "set:anthropic/claude-opus-5-5",
+      "set:anthropic/claude-opus-5-6",
       "pin:13:exact:MIO(미오)",
     ]);
   });
@@ -1297,7 +1297,7 @@ describe("configured seat identity through runtime hooks", () => {
     await withOfficeProfile({}, async (dir) => {
       writeFileSync(join(dir, "config.yml"), `characterSeats:\n  "RIN(린)": ${rin}\n  "MIO(미오)": ${mio}\n`);
       const harness = createRuntimeHarness();
-      harness.selectModel("anthropic/claude-opus-5-5");
+      harness.selectModel("anthropic/claude-opus-5-6");
       for (const [index, alias, position] of [[0, "RIN(린)", rin], [1, "MIO(미오)", mio]] as const) {
         harness.accounts[index]!.position = position;
         for (const [other, account] of harness.accounts.entries()) account.active = other === index;
@@ -1330,7 +1330,7 @@ describe("configured seat identity through runtime hooks", () => {
   test("missing, invalid and other-provider seats fall back to the default; duplicate seats never invent an identity", async () => {
     await withOfficeProfile({}, async (dir) => {
       const harness = createRuntimeHarness();
-      harness.selectModel("anthropic/claude-opus-5-5");
+      harness.selectModel("anthropic/claude-opus-5-6");
       for (const [content, expected] of [
         ["", "RIN(린)"],
         ['characterSeats:\n  "RIN(린)": -1\n  "MIO(미오)": 9007199254740992\n', "RIN(린)"],
@@ -1341,7 +1341,7 @@ describe("configured seat identity through runtime hooks", () => {
         await expectHookVoice(harness, expected);
         harness.selectModel("openai-codex/gpt-6.1-sol");
         await expectHookVoice(harness, "YUKI(유키)");
-        harness.selectModel("anthropic/claude-opus-5-5");
+        harness.selectModel("anthropic/claude-opus-5-6");
       }
       expect(characterTarget("RIN(린)")?.oauthPosition).toBeUndefined();
       for (const account of harness.accounts) account.active = false;
@@ -1367,7 +1367,7 @@ describe("configured seat identity through runtime hooks", () => {
     await withOfficeProfile({ mode: "office", roster }, async (dir) => {
       writeFileSync(join(dir, "config.yml"), 'characterSeats:\n  "RIN(린)": 4\n  "MIO(미오)": 7\n');
       const harness = createRuntimeHarness();
-      harness.selectModel("anthropic/claude-opus-5-5");
+      harness.selectModel("anthropic/claude-opus-5-6");
       harness.accounts[1]!.position = 4;
       expect(characterTarget(alias)?.oauthPosition).toBe(4);
       await expectHookVoice(harness, alias);
@@ -1385,7 +1385,7 @@ describe("office mode character seat", () => {
       } } };
       await withOfficeProfile({ mode: office ? "office" : "default", roster }, async () => {
         const harness = createRuntimeHarness();
-        harness.selectModel("anthropic/claude-opus-5-5");
+        harness.selectModel("anthropic/claude-opus-5-6");
         for (const account of harness.accounts) account.active = false;
         const result = await harness.emit("before_provider_request", {
           type: "before_provider_request", payload: { system: "base", messages: [] },
@@ -1445,7 +1445,7 @@ describe("office mode character seat", () => {
     await withOfficeProfile({ mode: "office", roster: OFFICE_ROSTER }, async () => {
       expect(parseCharacterIntent("테스타로 교체해")).toEqual({ kind: "switch", alias: OFFICE_ALIAS });
       const harness = createRuntimeHarness();
-      harness.selectModel("anthropic/claude-opus-5-5");
+      harness.selectModel("anthropic/claude-opus-5-6");
       const result = await harness.emit("input", { type: "input", text: "테스타로 교체해", source: "rpc" });
       expect(harness.calls).toContain("set:openai-codex/gpt-6.3-astra");
       expect(JSON.stringify(result)).toContain(OFFICE_ALIAS);
@@ -1524,7 +1524,7 @@ describe("office mode character seat", () => {
       expect(parseCharacterIntent("mitsu 불러와")).toEqual({ kind: "summon", aliases: ["MITSU(미츠)"] });
       expect(parseCharacterIntent("티버 불러와")).toBeUndefined();
       expect(buildCharacterSummonBrief("인사한다.", "ALDER(앨더)").startsWith(
-        '[character-summon alias="ALDER(앨더)" model="anthropic/claude-opus-5-5" oauth-position="1"]',
+        '[character-summon alias="ALDER(앨더)" model="anthropic/claude-opus-5-6" oauth-position="1"]',
       )).toBe(true);
     });
   });

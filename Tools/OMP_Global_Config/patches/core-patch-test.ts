@@ -2245,11 +2245,14 @@ if (!concurrentToolBatch) {
 	const steered = await runBatch(true);
 	check("배치 조향 중 이미 실행한 A의 실제 결과가 남는다", steered.results[0]?.content[0]?.text === "completed batch-a");
 	check("A를 기다리는 B는 실제 작업 전에 건너뛴다", steered.effects.join(",") === "batch-a" && steered.results[1]?.details?.__synthetic === true, JSON.stringify(steered));
+	// From 19.8.8 a tool already inside execute finishes even when a steer arrives while it waits for an earlier call:
+	// it may have done work before that wait, so it is never reported as unexecuted. Unstarted calls are still skipped (above).
 	const customSteered = await runBatch(true, false, false, true);
-	check("도구 내부에서 A를 기다리는 B도 조향 뒤 실행하지 않는다",
-		customSteered.beforeRelease.join(",") === "batch-a" && customSteered.effects.join(",") === "batch-a" &&
+	check("도구 안에서 A를 기다리던 B는 조향 뒤에도 끝까지 실행하고 실제 결과를 남긴다",
+		customSteered.beforeRelease.join(",") === "batch-a" && customSteered.effects.join(",") === "batch-a,batch-b" &&
 		customSteered.results[0]?.content[0]?.text === "completed batch-a" &&
-		customSteered.results[1]?.toolCallId === "batch-b" && customSteered.results[1]?.details?.__synthetic === true,
+		customSteered.results[1]?.toolCallId === "batch-b" && customSteered.results[1]?.content[0]?.text === "completed batch-b" &&
+		customSteered.results[1]?.details?.__synthetic !== true,
 		JSON.stringify(customSteered));
 	const unsteered = await runBatch(false);
 	check("조향 없이 독립 호출은 A가 끝나기 전 B도 실행한다", unsteered.beforeRelease.includes("batch-a") && unsteered.beforeRelease.includes("batch-b") && unsteered.results.every((result: { isError?: boolean }) => !result.isError), JSON.stringify(unsteered));

@@ -203,7 +203,8 @@ for (const batchEnabled of [true, false]) {
 	const { TaskTool } = await import(`${CORE}/task/index.ts`);
 	const SELECTOR = "anthropic/claude-sonnet-5-5:auto";
 	const cwd = mkdtempSync(join(tmpdir(), "cuelo-task-model-"));
-	const settingValues: Record<string, unknown> = { "task.batch": true, "task.speculativeLaunch": true, "async.enabled": false };
+	// Maker selectors must name an operator modelRoles model (19.8.8+); SELECTOR is one, the Haiku selector below is not.
+	const settingValues: Record<string, unknown> = { "task.batch": true, "task.speculativeLaunch": true, "async.enabled": false, modelRoles: { implSonnet: SELECTOR } };
 	const makeTool = async (spawns: string, batch: boolean, steps = false, perCallModel = false) => {
 		settingValues["task.steps"] = steps;
 		settingValues["task.perCallModel"] = perCallModel ? "on" : "off";
@@ -273,6 +274,8 @@ for (const batchEnabled of [true, false]) {
 				const bad = resultText(await otherTool.execute(`call-bad-${label}`, { context: "Fixture", tasks: [{ name: "SyntheticMaker", agent: "maker", task: "Read-only fixture.", solutionSpace: SPACE, model }] }));
 				check(`TaskTool dispatch Maker model ${label}: 거절`, bad.includes("`maker` agent must be one non-empty selector string") && !bad.includes(PREFLIGHT), bad.slice(0, 200));
 			}
+			const foreign = resultText(await otherTool.execute("call-bad-role", { context: "Fixture", tasks: [{ name: "SyntheticMaker", agent: "maker", task: "Read-only fixture.", solutionSpace: SPACE, model: "anthropic/claude-haiku-5-5:auto" }] }));
+			check("TaskTool dispatch Maker model 운영 역할 밖: 거절", foreign.includes("is not an operator `modelRoles` model") && !foreign.includes(PREFLIGHT), foreign.slice(0, 200));
 			const flatOther = resultText(await (await makeTool("*", false)).execute("call-other-flat", { agent: "explore", task: "Read-only fixture.", solutionSpace: SPACE, model: SELECTOR }));
 			check("TaskTool dispatch flat 다른 agent + model: 게이트가 거절한다", flatOther.includes(PER_CALL_OFF) && !flatOther.includes(PREFLIGHT), flatOther.slice(0, 200));
 		}
