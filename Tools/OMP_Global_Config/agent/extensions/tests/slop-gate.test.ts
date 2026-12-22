@@ -792,6 +792,9 @@ describe("심사 정확성: 같은 바이트·중복 id·html 크기와 속성",
   });
 });
 
+// These split several hundred thousand characters: 1.7-3.4 s on public CI runners, over the 5 s default on a slow one (2026-12-22).
+const HEAVY_TEST_MS = 30_000;
+
 describe("큰 산출물: 겹치는 조각으로 나눠 빠짐없이 심사한다", () => {
   /**
    * 조각 id(a1p2)까지 읽는 가짜 reviewer. 동시에 진행 중인 호출 수의 최대값을 잰다. answer가 id·프롬프트로 finding을 정하고,
@@ -875,7 +878,7 @@ describe("큰 산출물: 겹치는 조각으로 나눠 빠짐없이 심사한다
     const shown = reviewer.calls.map((call) => call.prompt).join("\n");
     for (let i = 0; i < 9000; i += 1) expect(shown).toContain(`<span class="c${i}">표시${i}끝</span>`);
     for (const call of reviewer.calls) expect(call.prompt.length).toBeLessThanOrEqual(MAX_BATCH_CHARS + 2_000);
-  });
+  }, HEAVY_TEST_MS);
 
   test("조각 경계: 조각의 [core,end)가 글 전체를 겹침 없이 덮고, 각 조각은 budget 이하이며, 경계에 걸친 짧은 표현은 한 조각 안에 통째로 있다", () => {
     const text = Array.from({ length: 3000 }, (_, i) => (i % 97 === 0 ? `긴줄${"x".repeat(5000)}` : `줄 ${i} 경계를 넘는 표현 ${i}`)).join("\n");
@@ -912,7 +915,7 @@ describe("큰 산출물: 겹치는 조각으로 나눠 빠짐없이 심사한다
     expect(skipped.files[0]!.error).toContain("part 2/");
     expect(skipped.files[0]!.error).toContain("skipped");
     expect(ledgerPasses(cwd)).toEqual([]);
-  });
+  }, HEAVY_TEST_MS);
 
   test("여러 조각의 finding은 한 파일의 finding으로 합쳐지고, 겹친 줄의 같은 지적은 한 번이며, resolve와 sha256 신선도는 파일 단위로 그대로다", async () => {
     const cwd = scratch();
@@ -939,7 +942,7 @@ describe("큰 산출물: 겹치는 조각으로 나눠 빠짐없이 심사한다
     const changed = await reviewFiles(["list.html"], undefined, deps(cwd, reviewer.complete, { extract: undefined }), signal);
     expect(changed.files[0]!.status).not.toBe("already-passed");
     expect(reviewer.calls.length).toBeGreaterThan(before);
-  });
+  }, HEAVY_TEST_MS);
 
   test("office·일반 글 형식도 같은 길로 400k자 넘게 끝까지 심사한다", async () => {
     const cwd = scratch();
@@ -960,7 +963,7 @@ describe("큰 산출물: 겹치는 조각으로 나눠 빠짐없이 심사한다
       expect(shown).toContain(tail);
       for (const call of reviewer.calls) expect(call.prompt.length).toBeLessThanOrEqual(MAX_BATCH_CHARS + 2_000);
     }
-  });
+  }, HEAVY_TEST_MS);
 
   test("앞 라운드 지적과 반박 근거가 많아도 조각 요청은 한도 안이고, 조각에 실린 지적은 인용이 그 조각 글에 있는 것이다", async () => {
     const cwd = scratch();
