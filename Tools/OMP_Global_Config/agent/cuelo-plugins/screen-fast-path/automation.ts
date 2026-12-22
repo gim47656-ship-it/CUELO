@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const REMOTE = /any\s*desk|[애에]니\s*데스크|원격(?!\s*(?:저장소|브랜치|리포지토리|git))|remote\s+(?:desktop|server|screen|pc|computer|machine|host)|\b(?:x?free|tiger|tight|real|ultra|x)?(?:rdp|vnc)(?:viewer)?\b|remmina|rustdesk|teamviewer/i;
 const VM = /win\s*boat|윈\s*보트/i;
@@ -11,17 +11,31 @@ const VISUAL = /(?:스크린샷|스샷)\s*(?:을\s*)?(?:찍|캡[처쳐]|보여)|
 const FRAME = /제목\s*표시줄|타이틀\s*바|창\s*(?:테두리|버튼|왼쪽\s*위|좌측\s*상단)|\b(?:title\s*bar|window (?:controls|frame))\b/i;
 const PAGE = /<chrome-tab\b|https?:\/\/|웹\s*사이트|페이지|탭\s*(?:내용|안)|\b(?:page|website|dom)\b/i;
 const STOP = /UserIntervened|PermissionDenied|permission (?:denied|refused)|not authorized|refused by|intervention|access denied|focus or target changed|identity changed|권한 거부|사용자 개입/i;
+const DENIED = /PermissionDenied|permission (?:denied|refused)|not authorized|refused by|access denied|권한 거부/i;
+const INTERVENED = /UserIntervened|intervention|사용자 개입/i;
+const MAX_INTERVENTIONS = 3;
 const PIXELS = /(?:\.\s*|\[\s*['"])(?:screenshot|zoom|observe|frames|click|doubleClick|double_click|mouseDown|drag|scroll|move)(?:['"]\s*\])?\s*\(/i;
-const INPUT = /(?:\.\s*|\[\s*['"])(?:click|doubleClick|press|paste|type|setValue|set_value|perform|focus|drag|scroll|select|raise_?|acquire|clipboard\s*\.\s*write)(?:['"]\s*\])?\s*\(/;
+const INPUT = /(?:\.\s*|\[\s*['"])(?:click|doubleClick|double_click|mouseDown|press|paste|type|setValue|set_value|perform|focus|drag|scroll|move|select|act|gesture|startGesture|start_gesture|holdMouse|hold_mouse|holdKeys|hold_keys|raise_?|acquire|clipboard\s*\.\s*write)(?:['"]\s*\])?\s*\(/;
 const BROWSER = /\b(?:web)?browser\s*(?:\.|\[)|\b(?:playwright|puppeteer|selenium)\b|\b(?:chromium(?:-browser)?|google-chrome(?:-stable)?|firefox(?:-esr)?|microsoft-edge(?:-stable)?|msedge|sensible-browser|xdg-open|gio\s+open|webbrowser)(?=[\s'",]|$)/i;
 const NATIVE_INPUT = /\b(?:xdo|ydo|wdo)tool\b[^\n]*\b(?:key(?:up|down)?|type|click|mouse(?:up|down|move)|windowactivate)\b|\bpyautogui\b/i;
 const VM_REF = /@[\w-]+:e\d+\b/g;
+// Window-scoped control only: root capture/input, focusedWindow and aliases of the root object stay blocked.
+const ROOT = /\b(?:computer|desktop)\s*(?:\?\.|\.|\[)(?!\s*(?:windows?|run|clipboard|capabilities)\b)|=\s*(?:computer|desktop)\s*(?:[;,\n]|$)/;
+const LOOKUP = /\b(?:computer|desktop)\s*\.\s*window\s*\(\s*(?=([\s\S]{0,200}))/g;
+const TEXT = String.raw`(?:"[^"\\\n]*"|'[^'\\\n]*'|` + "`[^`$\\\\\\n]*`)";
+const FIELD = String.raw`(?:app|title|wait)\s*`;
+// Only literals: the guard evaluates the same lookup before the cell runs.
+const TARGET = new RegExp(String.raw`^(["'` + "`" + String.raw`]?\d+["'` + "`" + String.raw`]?|\{\s*(?:${FIELD}:\s*(?:${TEXT}|/(?:[^/\\\n]|\\.)+/[a-z]*|\d+)\s*,?\s*)+\}|(?:${FIELD}=\s*(?:${TEXT}|re\.compile\(\s*r?${TEXT}(?:\s*,\s*re\.I\w*)?\s*\)|\d+)\s*,?\s*)+)\s*\)`);
+const VIEWERS = `${REMOTE.source}|${VM.source}`;
+const EGO_LOOK = /^(?:\w*snapshot\w*|screenshot|title|url|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|count|content|allTextContents|allInnerTexts)$/i;
+const EGO_PLAIN = /^(?:locator|getBy\w+|first|last|nth|waitFor|waitForSelector|waitForTimeout|waitForLoadState|waitForURL|log|stringify|slice|trim|join|map|filter|if|for|await|async|return|String|Number)$/;
 type Environment = "remote" | "pixel" | "linux" | "winboat" | "web" | "shared";
 type Route = "ego-lite" | "AX" | "UIA" | "template" | "ocr" | "clipboard" | "general" | "bound";
 type Status = "verified" | "observed" | "miss" | "uncertain" | "stopped";
 type Log = (record: Record<string, unknown>) => void;
 type Call = { toolName: string; toolCallId: string; input: Record<string, unknown> };
-type Receipt = { route: Route; input: boolean; start: number; result?: string };
+type Receipt = { route: Route; input: boolean; start: number; result?: string; key?: string; guard?: { marker: string; lookup: string } };
+const opaque = (lookup: string) => createHash("sha256").update(lookup).digest("hex");
 type Step = { type?: string; click?: string; clickTemplate?: string; verify?: string; verifyTemplate?: string; findTemplate?: string; waitChange?: boolean; waitMs?: number };
 type Screen = Step & { window?: string; xid?: number; pid?: number; steps?: Step[] };
 
@@ -38,9 +52,22 @@ export function screenRequest(prompt: string) {
   return Boolean(environment(prompt) || SCREEN_REQUEST.test(prompt) || VISUAL.test(prompt));
 }
 
+// Read-only when every call is a known read or plain helper; anything unknown counts as input.
+function egoReads(script: string) {
+  const calls = Array.from(script.matchAll(/([\w$]+)\s*\(/g), m => m[1]);
+  return !/\]\s*\(/.test(script) && calls.some(name => EGO_LOOK.test(name)) && calls.every(name => EGO_LOOK.test(name) || EGO_PLAIN.test(name));
+}
+
+// "계속해" or "올려" after a remote request continues it, with its restrictions as well as its consent.
+function continues(prompt: string) {
+  return prompt.trim().length <= 40 && !environment(prompt) && !VISUAL.test(prompt) && !/이미지|사진|그림|파일|image|photo|file/i.test(prompt);
+}
+
 function blocked(reason: string) { return { block: true as const, reason: `screen-fast-path: ${reason}` }; }
 const LOCK = "Target locked. Keep the original app, viewer, profile and tab. Never substitute another browser.";
-const FAST = "Use ego_browser for web, AX for Linux, vm-desktop.sh for WinBoat, lab_screen_find window+xid+pid and steps ending in verify for pixels. No direct coordinate input.";
+const FAST = "Use ego_browser for web, AX or window-scoped computer calls for Linux, vm-desktop.sh for WinBoat, lab_screen_find window+xid+pid and steps ending in verify for pixels.";
+const SCOPE = "Window-scoped computer calls only, never the whole screen. In the same cell resolve one window with a literal: computer.window({app:'anydesk'}) or computer.window('<xid>'); then win.screenshot(), win.click/doubleClick(x,y), win.press, win.type. One window per cell.";
+const UNREAD = "Input goes only to the window read last. Read this window first in its own cell with the same computer.window(...) lookup and win.screenshot() or win.ax(), or use computer.window('<xid>') of the window lab_screen_find just read.";
 const isId = (id: unknown): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 const isInput = (step: Step) => !!(step.type || step.click || step.clickTemplate);
 const isVerify = (step: Step) => !step.type && !!(step.verify || step.verifyTemplate);
@@ -55,8 +82,11 @@ export class Automation {
   private last?: Route;
   private status?: Status;
   private retries = 0;
-  private misses = 0;
+  private interventions = 0;
+  private denied = false;
+  // xid:pid of the window read last, and which window each literal lookup (hashed, titles stay out) resolved to.
   private viewer?: string;
+  private readonly lookups = new Map<string, string>();
   private tab?: string;
   private profile?: string;
   private vmWindow?: string;
@@ -76,13 +106,19 @@ export class Automation {
     }
   }
 
-  constructor(prompt: string, private log: Log) {
+  // The user's remote request holds for the session; a short follow-up also keeps its target environment.
+  readonly remoteAllowed: boolean;
+
+  constructor(prompt: string, private log: Log, previous?: Automation) {
     const frame = FRAME.test(prompt);
     this.visual = VISUAL.test(prompt) || (frame && /캡[처쳐]|찍어|\b(?:capture|screenshot)\b/i.test(prompt));
     this.page = PAGE.test(prompt);
     this.selectEnvironment(prompt, frame);
-    this.anydesk = /any\s*desk|[애에]니\s*데스크/i.test(prompt);
+    const inherited = previous?.remote && continues(prompt) ? previous : undefined;
+    if (inherited) this.env = inherited.env;
+    this.anydesk = inherited?.anydesk || /any\s*desk|[애에]니\s*데스크/i.test(prompt);
     this.attached = /<chrome-tab target=/.test(prompt);
+    this.remoteAllowed = previous?.remoteAllowed || this.remote;
   }
 
   get remote() { return this.env === "remote" || this.env === "winboat"; }
@@ -98,37 +134,44 @@ export class Automation {
       verification: this.status === "verified" && !this.pending ? "PASS" : "FAIL" };
   }
 
-  private start(id: string, route: Route, input: boolean, result?: string) {
+  private start(id: string, route: Route, input: boolean, extra: Pick<Receipt, "result" | "key" | "guard"> = {}) {
     if (this.pending) return blocked("Wait for the previous operation. Do not replay it.");
-    if (this.status === "stopped" || (this.status === "uncertain" && input)) return blocked("Stopped or delivery uncertain. Never resend input; only reobserve after uncertain delivery.");
+    if (this.denied) return blocked("Permission denied or the user kept intervening. Stop and report; do not retry in this request.");
+    if (this.frozen && input) return blocked("The last input was interrupted or its delivery is uncertain. Read the target window once (window screenshot, lab_screen_find without find to list all text, or a page snapshot), then decide the next input from what it shows.");
     if (this.status === "miss") this.retries++;
     if (this.last && this.last !== route) this.transitions.push(`${this.last}->${route}:${this.status ?? "pending"}`);
-    this.pending = { id, route, input, start: performance.now(), result };
+    this.pending = { id, route, input, start: performance.now(), ...extra };
   }
 
-  private finish(status: Status, routes?: Route[]) {
+  private finish(status: Status, routes?: Route[], reason = "") {
     const p = this.pending!;
     this.pending = undefined;
     for (const route of routes ?? [p.route]) this.counts[route] = (this.counts[route] ?? 0) + 1;
     this.last = p.route;
-    if (this.status !== "uncertain" || status === "stopped") this.status = status;
+    if (status === "stopped") {
+      if (INTERVENED.test(reason)) this.interventions++;
+      this.denied = DENIED.test(reason) || this.interventions >= MAX_INTERVENTIONS;
+    }
+    // Listing windows, waiting or a failed read shows nothing of the target: only a completed look binds it and reopens input.
+    const looked = (status === "observed" || status === "verified") && !/^(?:list|list-windows|status|skills)$/.test(p.result ?? "") && (!routes || routes.length > 0) && (!p.guard || !!p.key);
+    if (looked && p.key) this.viewer = p.key;
+    if (!this.frozen || status === "stopped" || looked && !p.input) this.status = status;
     this.log({ ...this.summary(), route: p.route, elapsedMs: Math.round(performance.now() - p.start) });
-    if (this.frozen) return { additionalContext: "Stop. Do not repeat input or switch targets. If delivery is uncertain reobserve only." };
-    if (status === "miss") return { additionalContext: "No input confirmed sent. Recheck the same target using the next permitted route." };
+    if (this.denied) return { additionalContext: "Stop and report. Do not repeat input or switch targets." };
+    if (this.frozen) return { additionalContext: "Do not repeat the input blindly. If the user is using the mouse or keyboard, wait for a pause. Read the same target once, then continue from what it shows." };
+    if (status === "miss") return { additionalContext: "No input confirmed sent. Recheck the same target using another permitted route." };
   }
 
-  private bind(xid: number, pid: number) {
-    const key = `${xid}:${pid}`;
-    if (this.viewer && this.viewer !== key) return blocked(LOCK);
-    this.viewer = key;
+  // Reads may move to another window (a new remote session, a dialog); input stays on the window read last.
+  private conflict(key: string, input: boolean) {
+    if (!this.viewer || this.viewer === key) return;
+    if (this.frameOnly || this.viewer.split(":")[0] === key.split(":")[0]) return blocked(LOCK);
+    if (input) return blocked(UNREAD);
   }
 
   screen(id: string, p: Screen) {
     if (this.web) return blocked(LOCK);
     if (this.frameOnly) return blocked(FAST);
-    if ((this.env === "linux" || this.env === "winboat") && !this.viewer && this.status !== "miss") return blocked(FAST);
-    if (this.env === "linux" && !this.counts.AX || this.env === "winboat" && !this.counts.UIA) return blocked(FAST);
-    if (this.last === "AX" && this.status !== "miss") return blocked(FAST);
     if (!this.env && p.window && VM.test(p.window)) return blocked(FAST);
     const steps = p.steps ?? [p];
     const input = steps.some(isInput);
@@ -138,13 +181,13 @@ export class Automation {
       const viewer = REMOTE.test(p.window) || VM.test(p.window);
       if (this.remote && !viewer || !viewer && (WEB.test(p.window) || /\bedge\b/i.test(p.window)) || this.env === "linux" && viewer) return blocked(LOCK);
       if (input && !isVerify(steps.at(-1)!)) return blocked("End input steps with verify or verifyTemplate on the same window.");
-      const conflict = this.bind(p.xid, p.pid);
+      const conflict = this.conflict(`${p.xid}:${p.pid}`, input);
       if (conflict) return conflict;
       if (viewer && !this.remote) this.env = "remote";
       this.env ??= "pixel";
     }
     const route = steps.some(s => s.clickTemplate || s.findTemplate || s.verifyTemplate) ? "template" : "ocr";
-    return this.start(id, route, input);
+    return this.start(id, route, input, p.xid && p.pid ? { key: `${p.xid}:${p.pid}` } : {});
   }
 
   setupMiss(id: string) {
@@ -157,12 +200,11 @@ export class Automation {
     const attempted = steps.slice(0, run.failedStep === undefined ? steps.length : run.failedStep + 1);
     const routes = attempted.filter(s => !s.waitMs && !s.waitChange).map((s): Route => s.findTemplate || s.verifyTemplate || s.clickTemplate ? "template" : "ocr");
     const lookup = run.code === 3 || run.code === 5 && /ambiguous: multiple matches|nth outside matches|verification timeout|change timeout|typing requires one exact guard/.test(run.stderr);
-    if (STOP.test(run.stderr) || (run.code === 5 && !lookup)) return this.finish("stopped", routes);
+    if (STOP.test(run.stderr) || (run.code === 5 && !lookup)) return this.finish("stopped", routes, run.stderr);
     if (!run.code) return this.finish(isVerify(steps.at(-1)!) ? "verified" : "observed", routes);
     const failed = run.failedStep ?? (steps.length === 1 ? 0 : -1);
     const beforeDispatch = run.code === 3 || /ambiguous: multiple matches|nth outside matches|typing requires one exact guard/.test(run.stderr);
     const sent = attempted.some((s, i) => isInput(s) && !(beforeDispatch && i === failed));
-    if (!sent && lookup && this.viewer) this.misses++;
     return this.finish(sent ? "uncertain" : "miss", routes);
   }
 
@@ -177,7 +219,8 @@ export class Automation {
       const tab = intent?.targetId;
       const list = /^\s*(?:console\.log\(\s*)?await listSharedUserTabs\(\)\s*\)?;?\s*$/.test(String(input.script));
       if (this.profile && profile !== this.profile || this.tab && this.tab !== tab || this.env === "shared" && !tab && !list || /useSharedUserTab/.test(String(input.script))) return blocked(LOCK + " Use intent.targetId for a shared tab.");
-      const denied = this.start(id, "ego-lite", !list);
+      const script = String(input.script ?? "");
+      const denied = this.start(id, "ego-lite", !list && (!!intent || !egoReads(script)), list ? { result: "list" } : {});
       if (denied) return denied;
       this.profile = profile;
       this.tab = tab;
@@ -196,9 +239,10 @@ export class Automation {
       if (this.env && this.env !== "winboat") return blocked(LOCK);
       this.env = "winboat";
       const handles = Array.from(code.matchAll(/--window-id\s+([\w-]+)|"(?:hwnd|window_id)"\s*:\s*"?([\w-]+)/g), m => (m[1] ?? m[2]).replace(/^w-/, ""));
-      const handle = this.vmWindow ?? handles[0];
-      if (handles.some(h => h !== handle)) return blocked(LOCK);
       const op = vm[1];
+      // A fresh snapshot moves the binding to a dialog or another window; its refs replace the old ones.
+      const handle = (op === "snapshot" ? undefined : this.vmWindow) ?? handles[0];
+      if (handles.some(h => h !== handle)) return blocked(LOCK);
       const read = /^(list-windows|status|snapshot|get|skills)$/.test(op);
       if (op === "snapshot" && !handles.length) return blocked(LOCK);
       if (op === "fast-batch") {
@@ -213,7 +257,7 @@ export class Automation {
           } catch { return blocked("Supply a literal single-quoted UIA steps array."); }
         }
       }
-      const denied = this.start(id, "UIA", !read, op);
+      const denied = this.start(id, "UIA", !read, { result: op });
       if (denied) return denied;
       this.vmWindow = handle;
       if (op === "snapshot") this.vmRefs.clear();
@@ -227,26 +271,78 @@ export class Automation {
     const pixels = PIXELS.test(direct) && (desktop || !!this.env || /\b(?:win|w|ad|window|screen)\s*[.[]/.test(code));
     const acts = INPUT.test(direct);
     if (!desktop && !pixels && !(this.env && acts)) return;
-    if (this.web && !this.attached) return blocked(LOCK + " Use ego_browser.");
-    if (pixels || /clipboard\s*\.\s*write/.test(code)) return blocked(FAST + " After a scoped miss use // cuelo-ax inspect; never transmit remote pixels.");
+    if (this.web && (!this.attached || pixels || acts)) return blocked(LOCK + " Use ego_browser.");
     if (/\.run_bound\s*\(/.test(code)) {
       const match = code.match(/^await ([^\n]+\.run_bound\(computer,\s*(\w+),[^\n]+\))\s*$/m);
-      if (!this.viewer || input.language !== "py" || !match || acts || code.split(".run_bound").length !== 2) {
+      if (!this.viewer || input.language !== "py" || !match || acts || pixels || ROOT.test(code) || code.split(".run_bound").length !== 2) {
         return blocked("First bind via lab_screen_find. End Python with one line: await reader.run_bound(computer, win, steps, identity=label)");
       }
       const [xid, pid] = this.viewer.split(":");
       const marker = randomUUID();
-      const denial = this.start(id, /['"]paste['"]/.test(code) ? "clipboard" : "bound", true, marker);
+      const denial = this.start(id, /['"]paste['"]/.test(code) ? "clipboard" : "bound", true, { result: marker });
       if (denial) return denial;
       const guarded = `if str(${match[2]}.id) != '${xid}' or ${match[2]}.pid != ${pid}: raise RuntimeError('identity changed')\nawait ${match[1]}\nprint('${marker}:verified')`;
       return { input: { ...input, code: code.replace(match[0], () => guarded) } };
     }
-    if (acts) return blocked(FAST + " Use // cuelo-ax for semantic input or Reader.run_bound for remote input.");
-    if (/\.(?:ax|find|ref|value)\s*\(/.test(code) && desktop) {
-      if (this.remote || this.env === "pixel") return blocked(FAST);
-      this.env = "linux";
-      return this.start(id, "AX", false);
+    const axRead = /\.(?:ax|find|ref|value|expect)\s*\(/.test(code) && /\.\s*(?:window|focusedWindow|focusedElement|elementAt)\s*\(/.test(code);
+    if (!pixels && !acts && !axRead) return;
+    if (this.frameOnly && acts) return blocked(FAST);
+    const lookup = this.windowScope(code, acts);
+    if (typeof lookup !== "string") return lookup;
+    // A cell variable is not visible inside computer.run, so a selector there could resolve twice.
+    if (!acts && !/^["'`]?\d/.test(lookup) && /\bdesktop\s*\.|\.\s*run\s*\(/.test(code)) return blocked("Inside computer.run read a window by its id: computer.window('<xid>') from computer.windows().");
+    if (!this.remote && this.env !== "pixel") this.env = "linux";
+    const marker = randomUUID();
+    const denied = this.start(id, pixels || acts ? "general" : "AX", acts, { guard: { marker, lookup: opaque(lookup) }, ...(acts ? { key: this.viewer } : {}) });
+    if (denied) return denied;
+    return { input: { ...input, code: this.guarded(code, input.language === "py", lookup, marker, acts) } };
+  }
+
+  // Which window apps this request may see: only its viewer when remote, otherwise neither viewers nor browsers.
+  private permitted() {
+    if (this.remote) return { match: true, pattern: this.anydesk ? String.raw`any\s*desk` : this.env === "winboat" ? `${VM.source}|rdp` : REMOTE.source };
+    return { match: false, pattern: this.frameOnly ? VIEWERS : String.raw`${VIEWERS}|${WEB.source}|\bedge\b` };
+  }
+
+  // Text heuristic against capturing or driving the wrong window, not a sandbox. Returns the cell's one literal lookup.
+  private windowScope(code: string, input: boolean) {
+    const targets = Array.from(code.matchAll(LOOKUP), m => m[1].match(TARGET)?.[1].trim());
+    const lookup = targets[0];
+    if (ROOT.test(code) || !lookup || targets.some(t => t !== lookup)) return blocked(SCOPE);
+    const xid = lookup.match(/^["'`]?(\d+)["'`]?$/)?.[1];
+    if (!xid) {
+      const name = lookup.match(/\bapp\s*[:=]\s*(?:re\.compile\(\s*r?)?["'`/]([^"'`/]*)/)?.[1] ?? lookup;
+      const { match, pattern } = this.permitted();
+      if (new RegExp(pattern, "i").test(name) !== match) return blocked(LOCK + (this.remote ? "" : " Use ego_browser for web pages; name the remote viewer in a remote request."));
     }
+    if (this.remote && !this.remoteAllowed) return blocked("The user has not asked for remote screen work in this session. Ask them to name the remote viewer (for example AnyDesk) before showing or operating its window.");
+    if (input && (!this.viewer || (xid ? this.viewer.split(":")[0] !== xid : this.lookups.get(opaque(lookup)) !== this.viewer))) return blocked(UNREAD);
+    return lookup;
+  }
+
+  // The guard resolves the cell's own lookup once, checks the real app, and replaces every lookup in the cell with that window's id.
+  // Before input that lookup must still give the window read last: a title that moved to another window refuses.
+  private guarded(code: string, python: boolean, lookup: string, marker: string, input: boolean) {
+    const { match, pattern: source } = this.permitted();
+    const pattern = JSON.stringify(source);
+    const win = `_cuelo_${marker.slice(0, 8)}`;
+    const pinned = input ? `'${this.viewer!.split(":")[0]}'` : /^["'`]?\d/.test(lookup) ? lookup : undefined;
+    let cell = code;
+    for (const m of Array.from(code.matchAll(LOOKUP)).reverse()) {
+      const at = m.index + m[0].length;
+      cell = cell.slice(0, at) + (pinned ?? `${win}.id`) + cell.slice(at + lookup.length);
+    }
+    const wrong = "'identity changed: not a permitted window'";
+    const moved = "'identity changed: read this window before input'";
+    if (python) {
+      return `import re\n${win} = await computer.window(${lookup})\n`
+        + `if ${match ? "not " : ""}re.search(${pattern}, ${win}.app, re.I): raise RuntimeError(${wrong})\n`
+        + (input ? `if f'{${win}.id}:{${win}.pid}' != '${this.viewer}': raise RuntimeError(${moved})\n` : "")
+        + `print(f'${marker}:{${win}.id}:{${win}.pid}')\n${cell}`;
+    }
+    return `const ${win} = await computer.window(${lookup}); if (${match ? "!" : ""}new RegExp(${pattern}, 'i').test(${win}.app)) throw Error(${wrong}); `
+      + (input ? `if (${win}.id + ':' + ${win}.pid !== '${this.viewer}') throw Error(${moved}); ` : "")
+      + `console.log('${marker}:' + ${win}.id + ':' + ${win}.pid);\n${cell}`;
   }
 
   private ax(id: string, input: Record<string, unknown>, json: string) {
@@ -255,19 +351,19 @@ export class Automation {
     if (input.language !== "js" || !isId(p?.xid) || !isId(p.pid) || this.web || this.remote) return blocked(LOCK);
     const inspect = p.action === "inspect";
     if (this.frameOnly && !inspect && p.action !== "verify") return blocked(FAST);
-    if (inspect && !this.visual && this.misses < (this.env === "pixel" ? 2 : 1)) return blocked(FAST);
     if (!inspect && (this.env === "pixel" || !["press", "verify"].includes(p.action) || typeof p.verify !== "string" || !p.verify.trim() || (p.action === "press" && (typeof p.target !== "string" || !p.target.trim())))) return blocked(FAST);
-    const conflict = this.bind(p.xid, p.pid);
+    const conflict = this.conflict(`${p.xid}:${p.pid}`, p.action === "press");
     if (conflict) return conflict;
     this.env ??= "linux";
     const marker = randomUUID();
-    const denied = this.start(id, inspect ? "general" : "AX", p.action === "press", marker);
+    const denied = this.start(id, inspect ? "general" : "AX", p.action === "press", { result: marker, key: `${p.xid}:${p.pid}` });
     if (denied) return denied;
     // The SDK revalidates and approves the actual generated eval input. No arbitrary suffix is executed.
-    const code = `await computer.run(async ({desktop,wait}, p) => {
+    const code = `await computer.run(async ({desktop,wait}, p, viewers) => {
       const window = async () => {
         const w = await desktop.window(String(p.xid));
         if (w.pid !== p.pid) throw Error('identity changed');
+        if (new RegExp(viewers, 'i').test(w.app)) throw Error('remote viewer window: use the remote route');
         return w;
       };
       const w = await window();
@@ -282,7 +378,7 @@ export class Automation {
         await wait(async () => (await match(p.verify)).length === 1, {timeout:5000});
       } else if ((await match(p.verify)).length !== 1) return 'miss';
       return 'verified';
-    }, {args:[${JSON.stringify(p)}]}).then(r => console.log('${marker}:' + (typeof r === 'string' ? r : 'observed')))`;
+    }, {args:[${JSON.stringify(p)}, ${JSON.stringify(VIEWERS)}]}).then(r => console.log('${marker}:' + (typeof r === 'string' ? r : 'observed')))`;
     return { input: { ...input, code } };
   }
 
@@ -291,10 +387,25 @@ export class Automation {
     if (!p || p.id !== id) return;
     const text = output();
     const d = details as { automation?: {status: Status}; refused?: unknown; scriptError?: boolean; exitCode?: number } | undefined;
-    if (d?.refused || STOP.test(text)) return this.finish("stopped");
+    const failed = error || !!d?.scriptError || !!d?.exitCode;
+    // Text a read shows ("access denied" in a dialog) is content; only failures and input receipts are verdicts.
+    if (d?.refused || (failed || p.input) && STOP.test(text)) {
+      return this.finish("stopped", undefined, d?.refused ? "PermissionDenied" : failed || p.route === "UIA" ? text : text.match(INTERVENED)?.[0]);
+    }
     if (!error && p.route === "ego-lite" && d?.automation) return this.finish(d.automation.status);
     if ((p.route === "bound" || p.route === "clipboard") && error && /step \d+: verification timeout\b/.test(text) && !/uncertain/i.test(text)) return this.finish("miss");
-    if (error || d?.scriptError || d?.exitCode || /AxUnconfirmed|partial delivery|\[aborted\]|timed out|delivery uncertain/i.test(text)) return this.finish(p.input ? "uncertain" : "miss");
+    if (failed || /AxUnconfirmed|partial delivery|\[aborted\]|timed out|delivery uncertain/i.test(text)) return this.finish(p.input ? "uncertain" : "miss");
+    if (p.guard) {
+      const window = text.match(new RegExp(`${p.guard.marker}:(\\d+):(\\d+)`));
+      if (!window) return this.finish(p.input ? "uncertain" : "miss");
+      // Resolving a window is not reading it: the output must show its screenshot or accessibility tree.
+      if (!p.input && (new RegExp(`\\bscreenshot ${window[1]} `).test(text) || /\[ref=e\d+\]/.test(text))) {
+        const moved = this.viewer !== `${window[1]}:${window[2]}`;
+        p.key = `${window[1]}:${window[2]}`;
+        this.lookups.set(p.guard.lookup, p.key);
+        return this.finish("observed") ?? (moved ? { additionalContext: `Window ${window[1]} is read. Act on it with computer.window('${window[1]}').` } : undefined);
+      }
+    }
     if (p.route === "ego-lite") return this.finish("observed");
     if (p.route === "UIA" && p.result === "snapshot") this.vmRefs = new Set(text.match(VM_REF) ?? []);
     if (p.route === "AX" && p.result) {

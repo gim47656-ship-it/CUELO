@@ -79,7 +79,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     }).strict();
     let closed = false;
     pi.on("session_shutdown", () => { closed = true; worker.close(); });
-    pi.on("session_start", () => { closed = false; });
+    pi.on("session_start", () => { closed = false; automation = new Automation("", log); });
     const failures = new Map<string, FindFailure[]>();
     let automation = new Automation("", log);
     let prompted = false;
@@ -95,7 +95,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       if (reason !== "prompt") return;
       prompted = true;
       if (automation.active) previous = automation.summary();
-      automation = new Automation(prompt, log);
+      automation = new Automation(prompt, log, automation);
       failures.clear();
       if (!screenRequest(prompt) || hasGuide(ctx.sessionManager)) return;
       return { message: { customType: GUIDE_TYPE, content: SYSTEM_BLOCK, display: false, attribution: "agent" } };
@@ -118,7 +118,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       const input: unknown = event.input;
       if (automation.remote && typeof event.input.path === "string" && IMAGE_READ.test(event.input.path.trim())) {
         log({ event: "blocked" });
-        return { block: true, reason: "Remote pixels stay local. Use lab_screen_find with the same window, xid and pid." };
+        return { block: true, reason: "Image files of a remote request stay local: they may show more than the target window. Use win.screenshot() on that one window (computer.window({app:'anydesk'})), or lab_screen_find." };
       }
       const question = imageQuestion(input && typeof input === "object" && "path" in input ? input.path : undefined);
       if (!question || !asksCoordinates(question.question)) return;
@@ -136,7 +136,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       label: "Screen find (local OCR / icons)",
       loadMode: "discoverable",
       description:
-        "Linux X11 local OCR and templates. Live actions: supply window title regex + numeric xid and pid from computer.windows(); steps end in verify or verifyTemplate. roi window pixels; nth 1-based. type requires verify + step roi and next verification. No secrets. png read-only. summary:true returns automation counts.",
+        "Linux X11 local OCR and templates. Live actions: supply window title regex + numeric xid and pid from computer.windows(); steps end in verify or verifyTemplate. find is one plain substring, not a regex; omit find to list all text in the window at once. roi window pixels; nth 1-based. type requires verify + step roi and next verification. No secrets. png read-only. summary:true returns automation counts.",
       parameters,
       async execute(callId, rawParams, signal, _onUpdate, ctx) {
         const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -243,7 +243,8 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
             `lab_screen_find: ${why} (${seconds}s). ${run.stderr.trim().slice(-400)}`,
             ...shown,
             job.frozen ? "입력을 반복하지 않는다. 결과가 불확실하면 같은 대상만 다시 확인한다." :
-            job.remote || localOnly ? "원격 화면은 전송하지 않는다. 로컬 이미지와 검색 영역을 확인한다." : narrowed
+            job.remote ? "find는 정규식이 아닌 부분 문자열이다. find를 빼면 창의 글자 전체를 한 번에 본다. 그래도 없으면 그 창만 win.screenshot()으로 본다." :
+            localOnly ? "로컬 이미지와 검색 영역을 확인한다." : narrowed
               ? "이 대상의 좌표는 이제 `read <이미지>?q=` 질문으로도 물을 수 있다."
               : "대상을 좁히지 않은 실패라 좌표 질문은 열리지 않는다. window나 find로 대상을 정해 다시 찾는다.",
           ].join("\n") + more + prepared);

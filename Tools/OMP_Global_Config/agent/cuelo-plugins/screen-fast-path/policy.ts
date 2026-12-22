@@ -61,7 +61,7 @@ export function asksCoordinates(question: string): boolean {
 export const FAST_PATHS = [
   "1. 리눅스 앱(이 PC의 GTK/Qt/Electron 창): eval의 `computer` AX(AT-SPI)로 요소를 찾고 누른다.",
   "2. WinBoat VM 안 Windows 앱: skill winboat-desktop의 `scripts/vm-desktop.sh`(UIA)로 요소를 찾고 누른다.",
-  "3. 그림뿐인 창(AnyDesk, RDP, 게임): `lab_screen_find`의 `steps` 한 번으로 승인된 동작과 결과 확인을 끝낸다. `verify`에 `timeoutMs`를 주고, 문자 입력은 초점이 확인된 창에서만 `roi`와 `type`을 함께 쓴다.",
+  "3. 그림뿐인 창(AnyDesk, RDP, 게임): `lab_screen_find`의 `steps` 한 번으로 승인된 동작과 결과 확인을 끝내거나, 그 창만 `win.screenshot()`으로 보고 `win.click`, `win.doubleClick`, `win.press`로 조작한다. `verify`에 `timeoutMs`를 주고, 문자 입력은 초점이 확인된 창에서만 `roi`와 `type`을 함께 쓴다.",
   "4. 원격 PC의 셸 작업: 아이콘을 클릭해 가지 말고 키보드 경로(Ctrl+Esc → powershell → 한 줄 붙여넣기)로 실행한다.",
 ];
 
@@ -133,10 +133,12 @@ export function allowingFailure(failures: readonly FindFailure[], question: Imag
 
 export const SYSTEM_BLOCK = `# Screen work fast path
 Lock viewer/profile/tab. Never switch on failure. Use --help for commands. Web: ego_browser DOM script; shared user tabs exist only in the self-built Linux ego app: listSharedUserTabs() then intent.targetId + actions + postcondition. Never use local web for a remote browser.
-1. Linux: computer.windows(), AX tree, then JS eval cell containing only // cuelo-ax {"xid":123,"pid":456,"action":"press","target":"Save","verify":"Saved"} (or action verify). After an AX miss try OCR, after OCR miss inspect via same JSON action inspect (local only).
-For an explicit local window screenshot (including browser title bars), use computer.windows() then // cuelo-ax with action inspect and the exact xid and pid. Web page screenshots stay in ego_browser.
+1. Linux app: computer.window({app:'name'}) then its AX refs, win.act, or win.screenshot() + win.click/doubleClick/press. One-step form: a JS eval cell containing only // cuelo-ax {"xid":123,"pid":456,"action":"press","target":"Save","verify":"Saved"} (or action verify, inspect). Browser title bars: action inspect. Web page screenshots stay in ego_browser.
 2. WinBoat Windows app: skill winboat-desktop for direct edit controls or vm-desktop.sh steps (UIA).
-3. Pixel-only window: one lab_screen_find steps batch. Use local findTemplate/clickTemplate/verifyTemplate for icons, waitChange for transitions. Never send remote pixels. For remote menus or keyboard capture, import screen_find from the plugin directory in Python eval; await Reader(Path.home()/'.omp/ocr-models').run_bound(computer, win, steps, identity=viewer_label). Use Target((x,y,w,h), exact_text_or_local_BGR_patch), BoundStep(target, 'right'|'left'|'type'|'verify', guard, text). Guard the selected field and verify its value next. End with verification. Stop on ambiguity or intervention.
-Use numeric xid + pid from computer.windows() with window title for lab_screen_find. For run_bound first bind there, then resolve win via computer.window('xid') in that cell. Guarded paste is for short non-secret Korean text with empty clipboard; verify the exact field next. No replay after uncertain input. Stop on denial. lab_screen_find --summary for counts.
-4. Remote shell: open console, paste one line; not icon clicks.
-Never ask vision for click coordinates until local search fails on that target. Remote images: no read, including ?ocr= and ?q=. Keep pixels local.`;
+3. Pixel-only or remote window (AnyDesk, RDP): choose per step.
+- Known label or icon: one lab_screen_find steps batch with window title + numeric xid + pid from computer.windows(). findTemplate/clickTemplate/verifyTemplate for icons, waitChange for transitions. Omit find to list all text at once; never probe letter by letter. Verify text that appears after the action, not the row just clicked: selection recolors it.
+- Otherwise read first, in one eval cell: const win = await computer.window({app:'anydesk'}); await win.screenshot(). Next cell repeats the same lookup, acts with win.click(x,y), win.doubleClick, win.press or win.type in screenshot pixels, waits, and ends with await win.screenshot(). One window per cell; write the app, title or id as a literal (a variable is refused). Several matching windows: use computer.window('<xid>') from computer.windows(). A new window or dialog must be read before input. Only that window, never the whole screen or saved image files.
+- Remote shell: open a console and paste one line instead of clicking icons.
+- Fixed-region batches (guarded right click or short Korean paste): bind with lab_screen_find, then Reader.run_bound; see its docstring in screen_find.py.
+Interrupted or uncertain input: never resend blindly. Wait for the user to pause, read the window once, continue from what it shows. Stop on permission denial. Confirm deletion, production stop/restart, payment and settings changes with the user first. lab_screen_find --summary for counts.
+Never ask vision for click coordinates from an image file until local search fails on that target.`;

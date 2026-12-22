@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { z } from "zod";
 import { createScreenFastPath } from "../../cuelo-plugins/screen-fast-path";
+import { Automation } from "../../cuelo-plugins/screen-fast-path/automation";
 
 type Args = Record<string, unknown>;
 type Response = { block?: boolean; input?: Args; message?: {content: string} };
@@ -24,6 +25,7 @@ function harness(prompt: string, runs: {code:number; failedStep?:number; stderr?
   const call = (toolName:string,input:Args) => fire("tool_call",{toolName,input,toolCallId:"id"});
   const find = async (args:Args) => (await tool.execute("find",args,undefined,undefined,ctx)).content[0].text;
   return {guide,call,find,logs,requests,eval:(code:string)=>call("eval",{code,language:"js"}),
+    prompt:(next:string)=>fire("before_agent_start",{reason:"prompt",prompt:next}),start:()=>fire("session_start",{}),
     result:(text:string,isError=false,details?:Args)=>fire("tool_result",{toolName:"eval",input:{},toolCallId:"id",content:[{type:"text",text}],isError,details}),
     summary:async()=>JSON.parse(await find({summary:true}))};
 }
@@ -44,7 +46,7 @@ test("Korean requests route before windows; remote Edge never runs on local web"
   expect(JSON.stringify(h.logs)).not.toContain("Private");
 });
 
-test("same-target re-search after miss, no replay after failed verification or intervention",async()=>{
+test("same-target re-search after miss, input resumes only after a fresh read",async()=>{
   const h=harness("RDP",[{code:3,failedStep:0},{code:3,failedStep:1}]);
   await h.find({...viewer,steps});
   await h.find({...viewer,steps:[{clickTemplate:"PrivateIcon"},steps[1]]});
@@ -54,14 +56,136 @@ test("same-target re-search after miss, no replay after failed verification or i
   await h.find({...viewer,find:"label"});
   expect(h.requests).toHaveLength(3);
   await h.find({...viewer,steps});
-  expect(h.requests).toHaveLength(3);
-  for(const stderr of ["UserIntervened","PermissionDenied"]) {
-    const stop=harness("AnyDesk",[{code:5,stderr}]);
-    await stop.find({...viewer,steps});
-    await stop.find({...viewer,find:"label"});
-    expect(stop.requests).toHaveLength(1);
-    expect(await stop.summary()).toMatchObject({status:"stopped"});
-  }
+  expect(h.requests).toHaveLength(4);
+  const stop=harness("AnyDesk",[{code:5,stderr:"UserIntervened"},{code:3}]);
+  await stop.find({...viewer,steps});
+  expect(await stop.find({...viewer,steps})).toContain("Read the target window once");
+  await stop.find({...viewer,find:"missing"});
+  await stop.find({...viewer,steps:[{waitMs:10}]});
+  await stop.find({...viewer,steps});
+  expect(stop.requests).toHaveLength(3);
+  await stop.find(viewer);
+  await stop.find({...viewer,steps});
+  expect(stop.requests).toHaveLength(5);
+  expect(await stop.summary()).toMatchObject({status:"verified"});
+  const denied=harness("AnyDesk",[{code:5,stderr:"PermissionDenied"}]);
+  await denied.find({...viewer,steps});
+  await denied.find(viewer);
+  expect(denied.requests).toHaveLength(1);
+  const busy={code:5,stderr:"user pointer movement intervention detected"};
+  const contested=harness("AnyDesk",[busy,{code:0},busy,{code:0},busy]);
+  for(let i=0;i<4;i++){await contested.find({...viewer,steps});await contested.find(viewer);}
+  expect(contested.requests).toHaveLength(5);
+});
+
+type Win = {id:string; pid:number; app:string};
+const remote: Win = {id:"77",pid:5,app:"Anydesk"};
+// Runs the cell the router returns, window guard included, against a fake desktop and feeds the output back.
+// Several windows: a selector resolves to the next one each time, an id to that window.
+async function cell(h: ReturnType<typeof harness>, code: string, wins: Win | Win[] = remote, fail?: string) {
+  const r=h.eval(code);
+  if(r?.block) return "blocked";
+  const out:string[]=[], sent:string[]=[], list=[wins].flat();
+  let turn=0, error=false;
+  const window=async(target:unknown)=>{
+    const win=/^\d+$/.test(String(target)) ? list.find(w=>w.id===String(target)) : list[Math.min(turn++,list.length-1)];
+    if(!win) throw Error(`window ${target} is not listed`);
+    const act=(name:string)=>async()=>{ if(fail) throw Error(fail); sent.push(list.length>1?`${name} ${win.id}`:name); if(name==="screenshot") out.push(`screenshot ${win.id} 900×520`); };
+    return {...win,screenshot:act("screenshot"),click:act("click"),doubleClick:act("doubleClick"),press:act("press"),ax:async()=>'- button "OK" [ref=e1]'};
+  };
+  const log=(s:string)=>out.push(s);
+  try { await new Function("computer","console",`return (async()=>{${String(r?.input?.code)}\n})()`)({window},{log}); }
+  catch(e) { error=true; out.push(String(e)); }
+  h.result(out.join("\n"),error);
+  return error ? "failed" : sent.join(",");
+}
+const open="const w=await computer.window({app:'anydesk'});";
+const shot=open+"await w.screenshot()", click=open+"await w.click(1,2)";
+
+test("remote window control follows the real window that was read last",async()=>{
+  const h=harness("애니데스크에 배포해줘");
+  expect(await cell(h,click)).toBe("blocked");
+  expect(await cell(h,shot)).toBe("screenshot");
+  expect(await cell(h,open+"await w.doubleClick(10,20);await w.press('enter');await w.screenshot()")).toBe("doubleClick,press,screenshot");
+  expect(await cell(h,click,remote,"UserIntervened: the user kept typing")).toBe("failed");
+  expect(await cell(h,click)).toBe("blocked");
+  expect(h.eval("(await computer.windows()).find(w=>w.focused)")?.block).not.toBe(true);
+  expect(await cell(h,shot,{...remote,app:"code"})).toBe("failed");
+  expect(await cell(h,click)).toBe("blocked");
+  expect(await cell(h,shot)).toBe("screenshot");
+  // The same lookup now resolves to a new session window: input waits until that window is read.
+  const next={...remote,id:"78"};
+  expect(await cell(h,click,next)).toBe("failed");
+  expect(await cell(h,shot,next)).toBe("screenshot");
+  expect(await cell(h,click,next)).toBe("click");
+  expect(await cell(h,"const w=await computer.window('78');await w.click(1,2)",next)).toBe("click");
+  for(const code of ["await computer.screenshot()","await desktop.display('all').screenshot()","const w=await computer.focusedWindow();await w.screenshot()",
+    "const w=await computer.window({app:'code'});await w.screenshot()","const w=await computer.window({app:'code',title:'AnyDesk'});await w.screenshot()",
+    "const w=await computer.window({app:'winboat'});await w.screenshot()","const w=await computer.window(id);await w.screenshot()",
+    "const w=await computer.window('999');await w.click(1,2)",open+"const v=await computer.window({app:'code'});await v.screenshot()",
+    "const c=computer;const w=await c.window({app:'anydesk'});await w.screenshot()"])
+    expect(await cell(h,code)).toBe("blocked");
+  expect(h.call("read",{path:"/tmp/full.png"})?.block).toBe(true);
+  const py=h.call("eval",{language:"py",code:"w = await computer.window(app='anydesk')\nawait w.screenshot()"})?.input?.code;
+  expect(py).toContain("if not re.search(");
+});
+
+test("the window shown is the window bound, and only a shown window is bound",async()=>{
+  const h=harness("애니데스크"), other={...remote,id:"78"};
+  expect(await cell(h,shot,[remote,other])).toBe("screenshot 77");
+  expect(await cell(h,"const w=await computer.window('77');await w.click(1,2)",[other,remote])).toBe("click 77");
+  // The lookup now names another window (a title that moved to a new session): refuse instead of clicking the old one.
+  expect(await cell(h,click,[other,remote])).toBe("failed");
+  expect(await cell(h,shot,[remote,other])).toBe("screenshot 77");
+  expect(await cell(h,click,[remote,other])).toBe("click 77");
+  const skip="const w=await computer.window('78');if(w.pid===456)await w.screenshot()";
+  expect(await cell(h,skip,other)).toBe("");
+  expect(await cell(h,"const w=await computer.window('78');await w.click(1,2)",other)).toBe("blocked");
+  expect(await cell(h,"computer.run(async({desktop})=>{const w=await desktop.window({app:'anydesk'});await w.screenshot()})")).toBe("blocked");
+  expect(await cell(h,"const w=await computer.window('78');console.log(await w.ax())",other)).toBe("");
+  expect(await cell(h,"const w=await computer.window('78');await w.click(1,2)",other)).toBe("click");
+  const router=new Automation("AnyDesk",()=>{});
+  router.call({toolName:"eval",toolCallId:"1",input:{language:"js",code:"const w=await computer.window({app:'anydesk',title:'PrivateCustomer'});await w.screenshot()"}});
+  expect(router.active).toBe(true);
+  expect(JSON.stringify(router)).not.toContain("PrivateCustomer");
+});
+
+test("another viewer, an unread window or a whole-screen shot never rides on a read window",async()=>{
+  const h=harness("remote desktop",[{code:0},{code:0},{code:3}]);
+  await h.find(viewer);
+  expect(await cell(h,"const w=await computer.window({app:'rustdesk'});await w.click(1,2)")).toBe("blocked");
+  await h.find({...viewer,xid:124,steps:[{waitMs:10}]});
+  await h.find({...viewer,xid:125,find:"missing"});
+  for(const xid of [124,125]) expect(await cell(h,`const w=await computer.window('${xid}');await w.click(1,2)`)).toBe("blocked");
+  expect(await cell(h,"const w=await computer.window('123');await w.click(1,2)",{id:"123",pid:456,app:"Anydesk"})).toBe("click");
+  expect(h.call("eval",{language:"py",code:"await computer.screenshot()\nawait reader.run_bound(computer, win, steps, identity=label)"})?.block).toBe(true);
+  const denied=harness("AnyDesk");
+  await cell(denied,shot);
+  denied.eval(click);
+  denied.result("PermissionDenied",false,{scriptError:true});
+  expect(await cell(denied,shot)).toBe("blocked");
+  const local=harness("리눅스 앱",[{code:5,stderr:"UserIntervened"}]), demo={...viewer,window:"Demo"};
+  await local.find({...demo,steps});
+  expect(await cell(local,"const w=await computer.window({app:'gedit'});await w.screenshot()",{id:"9",pid:9,app:"gedit"})).toBe("screenshot");
+  await local.find({...demo,steps});
+  expect(local.requests).toHaveLength(1);
+  await local.find(demo);
+  await local.find({...demo,steps});
+  expect(local.requests).toHaveLength(3);
+});
+
+test("a short follow-up keeps the remote request's consent and restrictions",async()=>{
+  expect(await cell(harness("파일 정리해줘"),shot)).toBe("blocked");
+  const h=harness("애니데스크 열어줘");
+  h.prompt("덮어써도되니까 좀해줘");
+  expect(h.call("read",{path:"/tmp/full.png"})?.block).toBe(true);
+  expect(await cell(h,"const w=await computer.window({app:'code'});await w.screenshot()")).toBe("blocked");
+  expect(await cell(h,shot)).toBe("screenshot");
+  h.prompt("이제 /tmp/result.png 이미지 확인해줘");
+  expect(h.call("read",{path:"/tmp/result.png"})?.block).not.toBe(true);
+  h.start();
+  h.prompt("계속해");
+  expect(await cell(h,shot)).toBe("blocked");
 });
 
 test("shared tab and profile remain pinned after miss",async()=>{
@@ -72,7 +196,18 @@ test("shared tab and profile remain pinned after miss",async()=>{
   for(const arg of [{script:"await task.newPage()"},{intent:{targetId:"other"}},{...request,profile:"verify"}]) expect(h.call("ego_browser",arg)?.block).toBe(true);
   expect(h.eval("await computer.screenshot()")?.block).toBe(true);
   expect(h.call("bash",{command:"chromium https://example.org"})?.block).toBe(true);
+  expect(h.call("ego_browser",request)?.block).not.toBe(true);
+  h.result("",false,{automation:{status:"uncertain"}});
+  expect(h.call("ego_browser",request)?.block).toBe(true);
   expect(JSON.stringify(h.logs)).not.toContain("Private");
+  const web=harness("브라우저로 열어줘");
+  web.call("ego_browser",{script:"await page.click('#a')"});
+  web.result("",false,{automation:{status:"uncertain"}});
+  for(const script of ["await page.click('#a')","await page.focus('#a'); console.log(await page.title())","await click('#a'); await page.title()"])
+    expect(web.call("ego_browser",{script})?.block).toBe(true);
+  expect(web.call("ego_browser",{script:"console.log(await page.title())"})?.block).not.toBe(true);
+  web.result("title");
+  expect(web.call("ego_browser",{script:"await page.click('#b')"})?.block).not.toBe(true);
 });
 
 test("local browser frame screenshots bind one window without granting input", async () => {
@@ -84,6 +219,7 @@ test("local browser frame screenshots bind one window without granting input", a
     expect(h.eval(inspect)?.input?.code).toContain("w.screenshot");
     h.result("inspected");
     expect(h.eval(inspect.replace("456", "457"))?.block).toBe(true);
+    expect(h.eval("const w=await computer.window({app:'ego-lite'});await w.click(1,2)")?.block).toBe(true);
     expect(h.eval('// cuelo-ax {"action":"press","target":"OK","verify":"Done","xid":123,"pid":456}')?.block).toBe(true);
     expect(h.call("ego_browser",{script:"await task.newPage()"})?.block).toBe(true);
     await h.find({...viewer,window:"ego-lite",steps});
@@ -97,36 +233,44 @@ test("local browser frame screenshots bind one window without granting input", a
   expect(page.call("ego_browser",{script:"await page.screenshot()"})?.block).not.toBe(true);
 });
 
-test("AX -> OCR -> scoped inspection only on same local target",async()=>{
-  const h=harness("리눅스 앱",[{code:3}]);
+test("local apps take AX, OCR or window pixels in any order on the bound target",async()=>{
+  const h=harness("리눅스 앱");
   const ax=(action:string,pid=456)=>h.eval("// cuelo-ax "+JSON.stringify({action,xid:123,pid,verify:"Done"}));
-  const find={...viewer,window:"Demo",find:"Done"};
-  await h.find(find);
-  expect(h.requests).toHaveLength(0);
-  const code=String(ax("verify")?.input?.code);
-  expect(code).toContain("desktop.window");
+  await h.find({...viewer,window:"Demo",find:"Done"});
+  expect(h.requests).toHaveLength(1);
+  expect(String(ax("verify")?.input?.code)).toContain("desktop.window");
   h.result("AX unavailable",true);
-  expect(ax("inspect")?.block).toBe(true);
-  await h.find(find);
   expect(ax("inspect",457)?.block).toBe(true);
   expect(ax("inspect")?.input?.code).toContain("w.screenshot");
   h.result("inspected");
-  expect(await h.summary()).toMatchObject({counts:{AX:1,ocr:1,general:1}});
+  const gedit={id:"9",pid:9,app:"gedit"};
+  expect(await cell(h,"const w=await computer.window({app:'gedit'});await w.screenshot()",gedit)).toBe("screenshot");
+  expect(await cell(h,"const w=await computer.window({app:'gedit'});await w.click(1,2);await w.screenshot()",gedit)).toBe("click,screenshot");
+  for(const app of ["firefox","anydesk"]) expect(await cell(h,`const w=await computer.window({app:'${app}'});await w.screenshot()`)).toBe("blocked");
+  expect(await cell(h,"const w=await computer.window('77');await w.screenshot()")).toBe("failed");
+  expect(await h.summary()).toMatchObject({counts:{AX:1,ocr:1,general:4}});
 });
 
-test("WinBoat probes UIA first and holds after post-input timeout",async()=>{
+test("WinBoat input uses refs of the latest snapshot and holds after post-input timeout",async()=>{
   const h=harness("윈보트");
   const vm=(cmd:string)=>h.call("bash",{command:"vm-desktop.sh "+cmd});
-  await h.find({...viewer,steps});
-  expect(h.requests).toHaveLength(0);
+  expect(vm("snapshot --window-id w-22")?.block).not.toBe(true);
+  h.result("button @old:e1");
   expect(vm("snapshot --window-id w-21")?.block).not.toBe(true);
   h.result("button @snap:e1");
-  expect(vm("snapshot --window-id w-22")?.block).toBe(true);
+  expect(vm(`steps '[{"command":"click","args":{"ref_id":"@old:e1"}}]'`)?.block).toBe(true);
   expect(vm("steps '[{\"command\":\"click\"}]'")?.block).toBe(true);
   expect(vm(`steps '[{"command":"click","args":{"ref_id":"@other:e1"}}]'`)?.block).toBe(true);
-  expect(vm(`steps '[{"command":"click","args":{"ref_id":"@snap:e1"}}]'`)?.block).not.toBe(true);
+  const click=`steps '[{"command":"click","args":{"ref_id":"@snap:e1"}}]'`;
+  expect(vm(click)?.block).not.toBe(true);
   h.result("timed out",true);
-  expect(vm("steps '[]'")?.block).toBe(true);
+  expect(vm(click)?.block).toBe(true);
+  expect(vm("list-windows")?.block).not.toBe(true);
+  h.result("windows");
+  expect(vm(click)?.block).toBe(true);
+  expect(vm("snapshot --window-id w-21")?.block).not.toBe(true);
+  h.result("button @snap:e1");
+  expect(vm(click)?.block).not.toBe(true);
 });
 
 test("blocked native substitutes and bound paste cannot replay on missing receipt",async()=>{
