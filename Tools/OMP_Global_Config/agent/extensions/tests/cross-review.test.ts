@@ -3328,7 +3328,6 @@ describe("Maker(subagent) 세션", () => {
     const passwordKey = ["pass", "word"].join("");
     add(`${passwordKey} = "fake-unquoted-in-prompt-value"`);
     add(["-----BEGIN RSA PRIV", "ATE KEY-----\nprivate-data-not-for-review"].join(""));
-    sessionManager.appendCustomEntry("goal-lane", { explicit: ["Keep the schema unchanged."] });
     const ctx = { agent: { kind: "sub" }, model: { provider: "anthropic", id: "claude-opus-5-5" }, sessionManager } as never;
     const calls: { family: Lane; prompt: string }[] = [];
     await executeCrossReview({ action: "review", files: ["a.ts"], acceptance: "Only the timestamps are listed here.", authors: [OPUS] }, ctx, signal, () => deps(env, {}, calls));
@@ -3338,7 +3337,6 @@ describe("Maker(subagent) 세션", () => {
     expect(prompt).not.toMatch(/traffic|old middle turn|fake-unquoted-in-prompt-value|private-data-not-for-review/);
     expect(prompt).toMatch(/omitted[^\n]*\n[\s\S]*Newest clarification\.[\s\S]*\[REDACTED\]/);
     expect(prompt.indexOf(brief)).toBeLessThan(prompt.indexOf("Newest clarification."));
-    expect(prompt).toContain("Keep the schema unchanged.");
     expect(Buffer.byteLength(prompt)).toBeLessThan(MAX_INPUT_BYTES);
   });
 

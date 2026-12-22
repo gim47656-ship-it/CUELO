@@ -34,6 +34,23 @@ function runnerTarget(args: string[], runner: string): string | undefined {
   return undefined;
 }
 
+function isCheck(name: string, args: string[]): boolean {
+  if (args.includes("--help") || args.includes("--version")) return false;
+  if (Object.hasOwn(TOOLS, name) || (name === "node" && args.includes("--test"))) return true;
+  if (!Object.hasOwn(RUNNERS, name)) return false;
+  const target = runnerTarget(args, name);
+  return target !== undefined && (CHECKS.test(target) || Object.hasOwn(TOOLS, target));
+}
+
+function commandName(word: string): string {
+  return word.replace(/\\/g, "/").split("/").at(-1)?.replace(/\.exe$/i, "").toLowerCase() ?? "";
+}
+
+/** Whether this bash command invokes a check. `--help` and `--version` calls are not checks. */
+export function isCheckCommand(command: string): boolean {
+  return invokedCommandLines(command).some(({ word, args }) => isCheck(commandName(word), args));
+}
+
 const PIPE_STATUS = /\$\{?PIPESTATUS\b/;
 const STATUS = /\$\?|\$\{?PIPESTATUS\b/;
 const SHELLS: Record<string, true> = { bash: true, sh: true, zsh: true, dash: true };
@@ -63,7 +80,7 @@ export function hasMaskedCheckExit(command: string): boolean {
   const pipefail = new Map<string, boolean>();
   const script = (pipeline: string): string => pipeline.slice(0, pipeline.indexOf("."));
   const calls = lines.map(({ word, args, pipeline, after, outer }) => {
-    const name = word.replace(/\\/g, "/").split("/").at(-1)?.replace(/\.exe$/i, "").toLowerCase() ?? "";
+    const name = commandName(word);
     const setting = pipefailSetting(name, args);
     // A `set` inside a pipeline runs in a subshell and leaves the script's own option alone.
     if (setting !== undefined && pipelineSize.get(pipeline) === 1) pipefail.set(script(pipeline), setting);
@@ -75,12 +92,7 @@ export function hasMaskedCheckExit(command: string): boolean {
       pipefail: pipefail.get(script(pipeline)) === true,
       outerPipefail: pipefail.get(script(outer.pipeline)) === true,
     };
-    if (args.includes("--help") || args.includes("--version")) return { ...base, check: false };
-    const target = Object.hasOwn(RUNNERS, name) ? runnerTarget(args, name) : undefined;
-    const check = Object.hasOwn(TOOLS, name)
-      || (name === "node" && args.includes("--test"))
-      || (Object.hasOwn(RUNNERS, name) && target !== undefined && (CHECKS.test(target) || Object.hasOwn(TOOLS, target)));
-    return { ...base, check };
+    return { ...base, check: isCheck(name, args) };
   });
   // A child shell in the next segment (`bash -c 'echo $?'`) reads its own status, not this shell's.
   const reads = (after: readonly string[], pattern: RegExp): boolean =>

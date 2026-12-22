@@ -117,22 +117,13 @@ description: Delegation, child review, Git handoff.
 재시도와 보고의 구조 사실은 로컬에서 확인한다. 재시도 안내는 `agent/sop/_common.md`를 따른다.
 의미 판단은 원래 지시와 증거를 읽은 Main 또는 변경 owner가 맡는다.
 
-사용자가 요청한 종료 확인 분류는 기존 `turn-end-guard`에서 별도로 수행한다. 미완 TODO와 형식적인
-확인 질문이 함께 있을 때만 입력당 한 번 JEV를 쓰고, 명백한 로컬 계속 작업에만 기존 재개 안내를
-보낸다. 이 결과는 **사용자 승인이나 새 권한이 아니다.** 공개·push·배포·삭제·비용·계정/권한 변경·
-provider 안전 확인·실제 의미 선택·외부 대기·판정 불가는 자동 재개하지 않는다. 원문 대화·TODO
-본문은 보내지 않고, 새 입력·TODO 변경으로 늦어진 판정을 폐기한다. Codex/Claude를 별도 정책으로
-나누지 않으며 실제 승인 경계와 Main 수용 판정은 그대로 유지한다.
-
 장치의 세부 조건은 아래 구현이 정본이다. 안내가 승인이나 권한을 만들지는 않는다.
 
 | 장치 | 구현 |
 |---|---|
-| 미답 질문, 종료 확인과 TODO 없는 혼자 종료 | `extensions/turn-end-guard.ts` |
 | 정리 전 자기 job 점유 차단, Windows 셸 경계와 테스트 재시도 안내 | `extensions/jev-runtime.ts` |
 | todo 없는 도구 호출 횟수 안내 | `extensions/todo-nudge.ts` (2026-10-08 사용자 결정: JEV 제거, 결정론 횟수만 유지) |
 
-2026-10-08 사용자 결정: 미루기 신호가 없는 TODO 없는 턴 끝에는 JEV를 부르지 않는다. 미답 질문과 겹치면 한 번에 묶는다.
 2026-10-04 사용자 결정: 이미지는 해당 경로에 질문한 뒤에만 직접 읽는다. 전사는 `?ocr=`, 형태 판단은 `?q=`다.
 2026-10-21 사용자 결정의 이미지 역할과 대체 경로는 `config.yml`의 `modelRoles.vision`, `modelRoles.ocr`, `modelRoles.ocrFallback`을 따른다.
 이미지 입력 불가 모델과 browser/computer 스크린샷은 이 전환 대상이 아니다.

@@ -27,7 +27,7 @@ const SKIP = "SKIP";
 
 type Message = { role?: string; content?: unknown; synthetic?: boolean; attribution?: string; stopReason?: string; display?: boolean };
 
-/** CUELO가 재시작·업데이트 뒤 user 메시지로 넣는 통지는 사용자의 말이 아니다(goal-lane과 같은 머리말 판별). */
+/** CUELO가 재시작·업데이트 뒤 user 메시지로 넣는 통지는 사용자의 말이 아니다. */
 const { noticePrefixes } = parseAutoEffortConfig(undefined);
 const isHarnessNotice = (text: string): boolean => noticePrefixes.some((prefix) => text.startsWith(prefix));
 

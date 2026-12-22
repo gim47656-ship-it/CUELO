@@ -2707,12 +2707,12 @@ function checkAcceptedLimits(given: unknown): string[] {
   return texts;
 }
 
-interface ReviewUserRequest { messages: readonly string[]; explicit?: readonly string[] }
+interface ReviewUserRequest { messages: readonly string[] }
 
 // Leave most of the 300 KiB call for the change, even when inputs and references use their full 200 KiB.
 const MAX_USER_REQUEST_BYTES = 32 * 1024;
 
-export function prepareUserRequest({ messages, explicit }: ReviewUserRequest): { userRequest: string; userRequestIncomplete: boolean } {
+export function prepareUserRequest({ messages }: ReviewUserRequest): { userRequest: string; userRequestIncomplete: boolean } {
   let incomplete = messages.length === 0;
   const safe = (text: string) => {
     const result = redactSecrets(text);
@@ -2729,15 +2729,6 @@ export function prepareUserRequest({ messages, explicit }: ReviewUserRequest): {
   }
   const omission = (count: number) => `\n\n[... ${count} earlier user message(s) omitted to fit the review budget ...]`;
   let remaining = MAX_USER_REQUEST_BYTES - utf8(first) - (messages.length > 1 ? utf8(omission(messages.length - 1)) : 0);
-  let goal = "";
-  const goalBudget = Math.min(4 * 1024, Math.floor(remaining / 4));
-  if (explicit?.length && goalBudget >= 128) {
-    const heading = "\n\nGoal-lane explicit conditions:\n";
-    const shown = excerpt(safe(explicit.join("\n")), goalBudget - utf8(heading));
-    goal = heading + shown.text;
-    remaining -= utf8(goal);
-    incomplete ||= shown.truncated;
-  }
   const recent: string[] = [];
   let index = messages.length - 1;
   for (; index > 0; index--) {
@@ -2755,7 +2746,7 @@ export function prepareUserRequest({ messages, explicit }: ReviewUserRequest): {
     remaining -= bytes;
   }
   return {
-    userRequest: first + (index > 0 ? omission(index) : "") + (recent.length ? "\n\n" + recent.reverse().join("\n\n") : "") + goal,
+    userRequest: first + (index > 0 ? omission(index) : "") + (recent.length ? "\n\n" + recent.reverse().join("\n\n") : ""),
     userRequestIncomplete: incomplete || index > 0,
   };
 }

@@ -19,6 +19,7 @@ import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
+import { isCheckCommand } from "../../extensions/command-guard/check-output-hint";
 import { matchBlockedCommand } from "../../extensions/command-guard/matcher";
 import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec, type SessionRun } from "../../extensions/lib/cross-review";
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
@@ -27,7 +28,6 @@ import type { ToolApi } from "./index";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { isWindowsDrivePath } from "./wsl-git";
 import { acceptWaiver, type AuthorizeWaiver } from "./waiver-origin";
-import { isCheckCommand } from "../../cuelo-plugins/recheck-hint";
 
 const lockScriptPath = fileURLToPath(new URL("./integrate-lock.ps1", import.meta.url));
 const syncCheckoutPath = fileURLToPath(new URL("./sync-checkout.ts", import.meta.url));

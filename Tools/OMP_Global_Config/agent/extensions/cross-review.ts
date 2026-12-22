@@ -180,12 +180,7 @@ const { noticePrefixes } = parseAutoEffortConfig(undefined);
 
 function collectReviewRequest(branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, maker: boolean) {
   const messages: string[] = [];
-  let explicit: string[] | undefined;
   for (const entry of branch) {
-    if (entry.type === "custom" && entry.customType === "goal-lane") {
-      const conditions = (entry.data as { explicit?: unknown } | undefined)?.explicit;
-      explicit = Array.isArray(conditions) ? conditions.filter((item): item is string => typeof item === "string") : undefined;
-    }
     if (entry.type !== "message" || entry.message.role !== "user") continue;
     const message = entry.message;
     if (message.synthetic || "customType" in message) continue;
@@ -196,7 +191,7 @@ function collectReviewRequest(branch: ReturnType<ExtensionContext["sessionManage
     if (!trimmed || noticePrefixes.some((prefix) => trimmed.startsWith(prefix)) || /^<system-reminder(?:\s[^>]*)?>[\s\S]*<\/system-reminder>$/.test(trimmed)) continue;
     messages.push(text);
   }
-  return { messages, explicit };
+  return { messages };
 }
 
 /** User-authored messages of this session with their times, for the capExtension grant: agent, IRC, synthetic, custom and notice text never count. */

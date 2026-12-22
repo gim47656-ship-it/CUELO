@@ -82,7 +82,7 @@ description: Mistake corrections, rule changes.
 | A2 | 선택된 character voice 유지 | 구조 | `extensions/character-voice.ts`(voice block 주입) | 유지 품질은 문서. 11-24 AGENTS.md의 voice 줄을 빼서 글 정본은 주입 블록 자체와 `rules/agent-workflow.md`(캐릭터 호출)다 |
 | A4 | 긴 job은 `wait` 대신 `read proc://`·산출물로 관측 | 문서 | `patches/core-job-observation-test.ts` | 관측 전에 `wait`를 막거나 깨우지 않는다 |
 | A5 | 진행 감시 경고가 오면 snapshot 대조 뒤 알림 | 안내 | `patches/core-activity-watch-test.ts`(경고 발송) | 경고 뒤 행동은 문서 |
-| A6 | `yield` 직전 띄운 job 회수와 취소 | 문서 | `cuelo-plugins/unreaped-jobs/plugin.json` | 플러그인을 켜면 Main의 미회수 job과 서비스를 알린다 |
+| A6 | `yield` 직전 띄운 job 회수와 취소 | 문서 | — | 안내 플러그인은 2026-12-22에 지웠다 |
 | A7 | 유지 중인 `test_session` 자원은 일반 job과 구분 | 구조 | `extensions/test-session.ts` | |
 | A9 | 할 일이 남았으면 혼자 턴을 닫지 않는다 | 문서 | — | |
 | A10 | 같은 산출물 상태가 두 번이면 결과부터 확인 | 문서 | — | |
@@ -97,7 +97,7 @@ description: Mistake corrections, rule changes.
 | A22 | 세션 밖 프로세스는 job마다 감시 `bash` job(`cmd &`) | 문서 | — | 2026-10-10 집계 감시 사고 |
 | A23 | 발주에 `TASK_GUARD`·`TASK_TITLE`·`TODO_TASKS` | 차단 | `extensions/command-guard/task-guard.ts` `reserveTaskCall`, `patches/validate-harness-policy.mjs`(`dispatchGuidePaths`) | 과거 세션 조회는 child 발주가 아니라 transcript 직접 읽기다 |
 | A24 | Skill은 필요할 때만 열고, 대신한 부분은 Skill 결과로 부르지 않는다 | 문서 | — | 사전 검토 안내에 읽기 근거를 자동으로 붙이지 않는다 |
-| A25 | `goal`에 `token_budget` 임의 설정 금지 | 문서 | `cuelo-plugins/goal-budget-hint/plugin.json` | 플러그인을 켜면 안내한다 |
+| A25 | `goal`에 `token_budget` 임의 설정 금지 | 문서 | — | 안내 플러그인은 2026-12-22에 지웠다 |
 | A26 | todo는 짧은 한국어, 번호 단계는 작업 기록에서 추적 | 차단(부분) | `cuelo-plugins/todo-language/plugin.json`, `extensions/tests/todo-language-guard.test.ts` | 기본으로 켜져 있다(2026-12-06 사용자 지적 「TODO 는 왜자꾸 영어로하지」로 11-28 경량화의 꺼짐을 되돌림). 한국어 사용자 세션에서 한글 없는 영어 문장과 일본어 가나 산문을 막고, 사용자가 그 언어를 요청하면 통과한다. 번호 단계 추적은 문서 |
 | A28 | 독립 읽기 묶기, 거절된 edit은 그대로 재전송 | 구조(부분) | `patches/core-edit-batch-test.ts`(거절 파일 전부 표시·재전송 성공) | 묶기는 문서 |
 | A29 | 별칭 호출과 세션 교체 | 차단 | `extensions/command-guard/index.ts` CharacterSummonGuard, `extensions/character-voice.ts`, `patches/validate-harness-policy.mjs`(`mainLane.characterRouting`) | |
