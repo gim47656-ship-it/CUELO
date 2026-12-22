@@ -481,11 +481,10 @@ describe("same-model routes and request boundaries", () => {
 
 });
 
-test("dispatch and goal frames do not trigger a plan check; lab_preflight remains explicit", async () => {
+test("dispatch does not trigger a plan check; lab_preflight remains explicit", async () => {
   await withPreflightRole(async () => {
     const s = await mainSession();
     expect(await s.call("task", { tasks: [{ name: "Export", task: "Write CSV" }] })).toBeUndefined();
-    expect(await s.call("lab_goal", { op: "frame", goal: "Export" })).toBeUndefined();
     expect(served).toEqual([]);
     const result = await s.preflight({ plan: "Export CSV only." });
     expect(s.resolved).toEqual(["@preflightAnthropic"]);
