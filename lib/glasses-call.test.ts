@@ -121,16 +121,22 @@ test("the app's answer reaches the action that waits for it, once", async () => 
 
 /**
  * Runs one delegation against scripted helper replies; returns what the voice got, the phone events and the rounds used.
- * With `rival`, a Claude sign-in exists too and that model always gives this reply first.
+ * With `rival`, a Claude sign-in exists too and that model always gives this reply first. With `quick`, so does the
+ * official DeepSeek one; `sent` is everything that model was given. `stuck` makes its sign-in or its reply never come.
  */
-async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { ok: boolean; text: string }, rival?: AssistantMessage["content"]) {
+async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { ok: boolean; text: string }, rival?: AssistantMessage["content"], quick?: AssistantMessage["content"], request = "부탁", said: string[] = [], stuck?: "sign-in" | "reply") {
   const saved = globalThis.__ompRuntimePromise;
   const api = "glasses-helper-unit";
   let rounds = 0;
-  registerCustomApi(api, (model) => {
+  const sent: string[] = [];
+  registerCustomApi(api, (model, context) => {
     const stream = createAssistantMessageEventStream();
-    const claude = model.provider === "anthropic";
-    const content = claude ? rival! : replies[rounds++];
+    const extra = { anthropic: rival, deepseek: quick }[model.provider as string];
+    if (model.provider === "deepseek") {
+      sent.push(JSON.stringify(context));
+      if (stuck) return stream;
+    }
+    const content = extra ?? replies[rounds++];
     const reason = content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
     const message = { role: "assistant", content, stopReason: reason } as unknown as AssistantMessage;
     setTimeout(() => {
@@ -142,14 +148,18 @@ async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { o
         stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: message });
       });
       stream.push({ type: "done", reason, message });
-    }, rival && !claude ? 20 : 0);
+    }, (rival || quick) && !extra ? 20 : 0);
     return stream;
   }, api);
+  const absent = (provider: string) => (provider === "anthropic" && !rival) || (provider === "deepseek" && !quick);
   globalThis.__ompRuntimePromise = Promise.resolve({ settings: { getModelRole: () => undefined }, modelRegistry: {
-    find: (provider: string, id: string) => provider === "anthropic" && !rival ? undefined : ({ api, provider, id, identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: true, thinking: { mode: "effort", efforts: ["low"] }, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
-    getApiKeyAndHeaders: async ({ provider }: { provider: string }) => ({ ok: true, apiKey: provider === "anthropic" ? "sk-ant-oat01-unit" : "unit-test" }),
+    find: (provider: string, id: string) => absent(provider) ? undefined : ({ api, provider, id, identity: { class: "unknown" }, maxTokens: 8192, contextWindow: 400000, input: ["text"], reasoning: true, thinking: { mode: "effort", efforts: ["low"] }, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+    getApiKeyAndHeaders: ({ provider }: { provider: string }) => provider === "deepseek" && stuck === "sign-in" ? new Promise(() => {}) :
+      Promise.resolve({ ok: true, apiKey: provider === "anthropic" ? "sk-ant-oat01-unit" : "unit-test" }),
   } } as never);
   const session = new GlassesSession(["set_timer", "volume"]);
+  for (const text of said) session.turn("user", text);
+  session.turn("assistant", "비서가 읽은 기억");
   const phone: unknown[] = [];
   const { promise, resolve } = Promise.withResolvers<string>();
   const call = {
@@ -162,8 +172,8 @@ async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { o
     }]),
   } as unknown as InterpreterCall;
   try {
-    session.delegation(call, "del", "부탁");
-    return { voice: await promise, phone, rounds };
+    session.delegation(call, "del", request);
+    return { voice: await promise, phone, rounds, sent };
   } finally {
     globalThis.__ompRuntimePromise = saved;
     unregisterCustomApis(api);
@@ -199,6 +209,48 @@ test("with two helpers one action runs once, and a quick question never beats th
   expect([unclear.phone.length, unclear.voice]).toEqual([0, asked[0].text]);
   const unknown = await delegate([timer()], { ok: true, text: "맞췄다" }, [toolUse("phone_status", { finished: true })]);
   expect([unknown.rounds, unknown.phone.length, unknown.voice]).toEqual([1, 1, "<result>\n맞췄다\n</result>"]);
+});
+
+test("the quick helper decides only what it can finish, in the first round", async () => {
+  const ok = { ok: true, text: "됐다" };
+  const words = [{ type: "text" as const, text: "못 했어요." }];
+  const steps = (count: number, finished: boolean, parts?: number) => [toolUse("volume", { steps: count, finished, ...(parts ? { parts } : {}) })];
+  const taken = await delegate([steps(1, true)], ok, undefined, steps(5, true, 1));
+  expect(taken.phone).toEqual([["volume", { steps: 5 }]]);
+  // Words, an unfinished or unknown call, one of two things asked, and no count at all.
+  for (const pass of [[{ type: "text" as const, text: "PASS" }], steps(5, false, 1), [toolUse("web_search", { query: "환율", finished: true, parts: 1 })], steps(5, true, 2), steps(5, true), steps(5, true, -1), steps(5, true, 0.5)]) {
+    expect((await delegate([steps(1, true)], ok, undefined, pass)).phone).toEqual([["volume", { steps: 1 }]]);
+  }
+  const failed = await delegate([steps(1, true), words], { ok: false, text: "실패" }, undefined, steps(5, true, 1));
+  expect([failed.sent.length, failed.voice]).toEqual([1, words[0].text]);
+  // Stuck, it holds up neither an action nor a question.
+  for (const stuck of ["sign-in", "reply"] as const) {
+    expect((await delegate([steps(1, true)], ok, undefined, steps(5, true, 1), "부탁", [], stuck)).phone).toEqual([["volume", { steps: 1 }]]);
+    expect((await delegate([words], ok, undefined, steps(5, true, 1), "부탁", [], stuck)).voice).toBe(words[0].text);
+  }
+});
+
+test("saved memories never reach the quick helper", async () => {
+  await rememberFact("우리 집은 해운대");
+  await saveTurns([{ role: "user", text: "어제 치과 갔어", at: Date.now() }]);
+  const timer = () => [toolUse("set_timer", { seconds: 60, label: "", finished: true, parts: 1 })];
+  const run = (request: string, said: string[]) => delegate([timer()], { ok: true, text: "됐다" }, undefined, timer(), request, said);
+  const plain = await run("1분 타이머", ["일 분 타이머 맞춰"]);
+  expect(plain.sent).toHaveLength(1);
+  for (const secret of ["해운대", "치과", "비서가 읽은", '"weather"', '"forget"']) expect(plain.sent[0]).not.toContain(secret);
+  expect((await run("해운대까지 가는 1분 타이머", ["집까지 일 분 타이머"])).sent).toHaveLength(0);
+  expect((await run("치과 1분 타이머", ["일 분 타이머"])).sent).toHaveLength(0);
+  expect((await run("해운대 1분 타이머", ["해운대 일 분 타이머"])).sent).toHaveLength(1);
+  await rememberFact("담당자는 김민수, 비밀 번호표 7-3-9");
+  for (const request of ["김민수 1분 타이머", "김 민수 1분 타이머", "7 3 9 1분 타이머"]) {
+    expect((await run(request, ["김민지와 박민수", "담당자 이름으로 일 분 타이머"])).sent).toHaveLength(0);
+  }
+  // Said only in pieces, across word gaps, or inside another word.
+  await rememberFact("My boss is Dan, blood type A");
+  for (const [request, said] of [["Email Dan", "Send an email to my boss"], ["Email Dan", "email Daniel"], ["김민수 1분 타이머", "김민 수영 일 분 타이머"], ["김 민수 1분 타이머", "김 부장이랑 민수"], ["type A", "my type"]]) {
+    expect((await run(request, [said])).sent).toHaveLength(0);
+  }
+  expect((await run("Email Dan", ["email Dan, please"])).sent).toHaveLength(1);
 });
 
 test("hanging up releases a waiting action and keeps the talk for the next call", async () => {
