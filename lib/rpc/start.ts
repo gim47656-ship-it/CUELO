@@ -20,7 +20,6 @@ import { workContext } from "./work-card";
 import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
 import { getOmpRuntime, getSettingsForCwd, recoverMissingModelRefs } from "../omp-runtime";
-import { withOpusBuildBudget } from "./opus-budget";
 import { registerRootReviver } from "../subagent-revive";
 import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
@@ -248,7 +247,6 @@ export async function startRpcSession(
       const session = inner as unknown as AgentSessionLike;
       restoreThinkingCeiling(session);
       const stopResumeToolReplay = await restoreRpcSessionTools(inner, initialTools, restrictTools);
-      inner.agent.streamFn = withOpusBuildBudget(inner.agent.streamFn);
       if (restrictTools === undefined) deferTerminalCompaction(inner);
 
       // If specific tool names were requested (non-empty), set the active tools to the
