@@ -130,7 +130,7 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
   const selected = opts.model ?? model;
   const legacyFloor = name === 'main-low' || name === 'maker-local' || name === 'maker-unavailable' ? '  autoThinkingMinEffort: high\n' : '';
   writeFileSync(join(agentDir, 'config.yml'), `modelRoles:\n  default: ${selected.provider}/${selected.id}\nretry:\n  enabled: false\nproviders:\n  cacheWarming: off\n${legacyFloor}features:\n  unexpectedStopDetection: none\nmagicKeywords:\n  ultrathink: true\n  chillax: true\n`);
-  const maker = name === 'maker-local' || name === 'maker-unavailable';
+  const maker = name.startsWith('maker-');
   // SDK defaults share a workspace settings object; task metadata belongs only to the child overlay.
   const makerSettings = maker ? Settings.isolated({
     'providers.autoThinkingMinEffort': 'high', 'providers.cacheWarming': 'off', 'retry.enabled': false,
@@ -265,6 +265,8 @@ async function open(name: string, auto: boolean, mode: typeof controller.mode, o
 }
 
 const wireEfforts = (bodies: Awaited<ReturnType<typeof open>>['payloads']) => bodies.map(body => [body.reasoning?.effort, ...body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning?.effort)]);
+const anthropicEfforts = (bodies: Awaited<ReturnType<typeof open>>['payloads']) => bodies.map(body => [body.output_config?.effort,
+  ...(body.messages ?? []).filter(message => message.output_config).map(message => message.output_config?.effort)]);
 const promptBytes = (body: Awaited<ReturnType<typeof open>>['payloads'][number]) =>
   Buffer.from(JSON.stringify({ instructions: body.instructions,
     input: body.input.filter(item => item.type !== 'configuration_update').map(({ id: _nativeItemId, ...item }) => item), tools: body.tools }));
@@ -436,9 +438,18 @@ try {
   const platform = await open('platform', true, 'ready', { model: getBundledModel('openai', 'gpt-6.2-sol') });
   assert.deepEqual(wireEfforts(platform.payloads), [['low'], ['low', 'xhigh']]);
   const anthropic = await open('anthropic', true, 'ready', { model: getBundledModel('anthropic', 'claude-opus-5-5') });
-  assert.deepEqual(anthropic.calls.map(call => 'step' in call), [false, false]);
-  assert.equal(anthropic.payloads[0]?.output_config?.effort, 'low');
-  assert.ok(anthropic.payloads.at(-1)?.messages?.some(message => message.output_config?.effort === 'high'));
+  assert.deepEqual(anthropic.calls.map(call => 'step' in call), [false, true, false]);
+  assert.deepEqual(anthropicEfforts(anthropic.payloads), [['low'], ['low', 'xhigh'], ['low', 'xhigh', 'high']]);
+  assert.ok(anthropic.decisions.some(entry => entry.phase === 'local-step' && entry.applied === 'xhigh'));
+  const opusMaker = await open('maker-opus', true, 'ready', { model: getBundledModel('anthropic', 'claude-opus-5-5') });
+  assert.deepEqual(opusMaker.calls.map(call => 'step' in call), [false], 'Opus Makers keep one verdict per task');
+  assert.ok(anthropicEfforts(opusMaker.payloads).every(efforts => efforts.length === 1));
+  const sonnet = await open('sonnet', true, 'ready', { model: getBundledModel('anthropic', 'claude-sonnet-5-5') });
+  assert.deepEqual(sonnet.calls.map(call => 'step' in call), [false], 'other Claude models keep one verdict per message');
+  const opusMissing = await open('opus-missing', true, 'missing', { model: getBundledModel('anthropic', 'claude-opus-5-5') });
+  assert.deepEqual(anthropicEfforts(opusMissing.payloads), [['medium'], ['medium']]);
+  const opusLate = await open('late', true, 'late', { model: getBundledModel('anthropic', 'claude-opus-5-5') });
+  assert.deepEqual(anthropicEfforts(opusLate.payloads), [['high'], ['high'], ['high']], 'a late verdict keeps the effort in force');
   console.log('official Responses and Anthropic serializers exercised; Jev received only answer routing; no state skips local');
 
   // Routes outside the official step routes still take a per-message local verdict; Jev never gets the level question.

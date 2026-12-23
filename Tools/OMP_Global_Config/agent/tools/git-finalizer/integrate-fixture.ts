@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { __saveDirsForTests, setAgentDir } from "@oh-my-pi/pi-utils";
 import { integrateTool } from "./integrate";
 
 // 검증 범위: 실제 git(bare 원격 + main clone + linked worktree + 다른 세션 clone)과 실제 pwsh 잠금 보유자로 git_integrate의
@@ -16,11 +17,15 @@ export const TIMEOUT = 120_000;
 export const tempRoots: string[] = [];
 export let ledgers = "";
 
-/** Per-file environment: hides inherited GIT_* variables and points both gate ledgers at a temp dir; restores both afterwards. */
+/**
+ * Per-file environment: hides inherited GIT_* variables and points both gate ledgers and the agent dir at a temp dir; restores
+ * them afterwards. The live agent dir names the folders running sessions use, and integration leaves a busy checkout alone.
+ */
 export function useIntegrateEnvironment(): void {
   const inheritedGitEnv = new Map<string, string>();
   const saved = { cross: process.env.OMP_CROSS_REVIEW_LEDGER, slop: process.env.OMP_SLOP_GATE_LEDGER };
   let own = "";
+  let restoreDirs = () => {};
   beforeAll(async () => {
     for (const [key, value] of Object.entries(process.env)) if (/^GIT_/i.test(key) && value !== undefined) {
       inheritedGitEnv.set(key, value);
@@ -29,8 +34,11 @@ export function useIntegrateEnvironment(): void {
     own = ledgers = await mkdtemp(join(tmpdir(), "omp-integrate-ledgers-"));
     process.env.OMP_CROSS_REVIEW_LEDGER = join(ledgers, "cross.jsonl");
     process.env.OMP_SLOP_GATE_LEDGER = join(ledgers, "slop.jsonl");
+    restoreDirs = __saveDirsForTests();
+    setAgentDir(join(ledgers, "agent"));
   });
   afterAll(async () => {
+    restoreDirs();
     for (const [key, value] of inheritedGitEnv) process.env[key] = value;
     for (const [key, value] of [["OMP_CROSS_REVIEW_LEDGER", saved.cross], ["OMP_SLOP_GATE_LEDGER", saved.slop]] as const) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;

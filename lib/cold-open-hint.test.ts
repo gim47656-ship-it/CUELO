@@ -16,7 +16,7 @@ const MODEL = "claude-opus-5-5";
 const SELECTOR = `anthropic/${MODEL}`;
 const SKILL_DESCRIPTION = "Use when constructing a completely synthetic dry-run for a waveform tool that needs an unusually long routing description so the real skill catalog schedules background compression rather than retaining a short original description.";
 const { version: coreVersion } = JSON.parse(readFileSync(join(import.meta.dir, "../node_modules/@oh-my-pi/pi-coding-agent/package.json"), "utf8"));
-assert.ok(["19.4.0", "19.4.2", "19.4.3", "19.4.4", "19.4.6", "19.4.8", "19.4.9", "19.4.11", "19.5.1", "19.6.0", "19.7.0", "19.8.0", "19.8.4", "19.8.6", "19.8.8"].includes(coreVersion), `Set the expected cold-open contract for OMP ${coreVersion}`);
+assert.ok(["19.4.0", "19.4.2", "19.4.3", "19.4.4", "19.4.6", "19.4.8", "19.4.9", "19.4.11", "19.5.1", "19.6.0", "19.7.0", "19.8.0", "19.8.4", "19.8.6", "19.8.8", "19.8.11"].includes(coreVersion), `Set the expected cold-open contract for OMP ${coreVersion}`);
 const legacySkillCompression = coreVersion === "19.4.0";
 
 type Counts = { hint: number; conversation: number; total: number };

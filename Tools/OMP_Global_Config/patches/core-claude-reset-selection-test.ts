@@ -63,9 +63,32 @@ function fixture() {
   f.grants[1].usable_now = false;
   assert.equal((await f.redeem(f.grants[1].id)).code, "offer_changed");
   assert.equal(f.posts.length, 0);
+  assert.equal((await f.redeem()).code, "credit_choice_required", "grants clearing different limits need an explicit pick");
+  assert.equal(f.posts.length, 0);
+  f.grants[1].clears = f.grants[0].clears;
   assert.equal((await f.redeem()).code, "reset");
   assert.equal(f.posts[0].grant_id, f.grants[0].id);
-  console.log("OK absent/unusable refused; omitted credit defaults to next");
+  console.log("OK absent/unusable refused; omitted credit defaults to next only among same-limit grants");
+}
+{
+  const f = fixture();
+  f.state.ambiguous = true;
+  await f.redeem(f.grants[0].id);
+  f.state.ambiguous = false;
+  assert.equal((await f.redeem()).code, "reset", "a pending pick retries its own grant without a new choice");
+  assert.deepEqual(f.posts.map(post => post.grant_id), [f.grants[0].id, f.grants[0].id]);
+  assert.equal(f.posts[0].request_id, f.posts[1].request_id);
+  console.log("OK default retry of a pending pick repeats the same request");
+}
+{
+  const f = fixture();
+  f.state.ambiguous = true;
+  await f.redeem(f.grants[0].id);
+  f.state.ambiguous = false;
+  f.grants.reverse();
+  assert.equal((await f.redeem()).code, "credit_choice_required", "a pending pick does not choose a different next grant");
+  assert.equal(f.posts.length, 1);
+  console.log("OK a different next grant needs a new choice while another pick is pending");
 }
 {
   const f = fixture();
@@ -83,7 +106,7 @@ function fixture() {
   const f = fixture();
   f.grants[0].resets_left = 2;
   f.state.ambiguous = true;
-  await f.redeem();
+  await f.redeem(f.grants[0].id);
   f.grants[0].resets_left = 1;
   f.state.ambiguous = false;
   assert.equal((await f.redeem()).code, "already_redeemed");
@@ -93,7 +116,7 @@ function fixture() {
 {
   const f = fixture();
   f.state.ambiguous = true;
-  await f.redeem();
+  await f.redeem(f.grants[0].id);
   f.grants[0].resets_left = 0;
   f.state.omitSpent = true;
   f.state.ambiguous = false;
@@ -113,6 +136,7 @@ function fixture() {
 {
   const f = fixture();
   f.state.omitSpent = true;
+  f.grants[1].clears = f.grants[0].clears;
   const result = await f.redeem();
   assert.equal(result.ok, true);
   assert.equal(result.creditId, f.grants[0].id);

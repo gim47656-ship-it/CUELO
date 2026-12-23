@@ -47,7 +47,7 @@ async function payloads(text: string) {
     role: "toolResult", toolCallId: event.toolCallId, toolName: "bash", content: content(text), isError: false, timestamp: 1,
   }] }, { reasoning: "high" });
   const compact = buildCompactionV2RequestFromBody(model, body);
-  return [JSON.stringify(body.input), JSON.stringify(compact.body.input)];
+  return [JSON.stringify(body.input), JSON.stringify(compact.prefix.input)];
 }
 
 test("SDK: one complete spill, independent head/tail runs and smaller Codex and V2 inputs", async () => {
