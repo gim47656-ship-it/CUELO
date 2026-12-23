@@ -62,6 +62,12 @@ export interface NightlySourcePlan {
   skillsScannedAt: string;
 }
 
+/** 프롬프트에는 색인만 싣고 worktree에 파일로 두는 근거 원문. path는 worktree 기준이다. */
+export interface NightlyEvidenceFile {
+  path: string;
+  content: string;
+}
+
 /** 받은편지함 모드에서 HANDOFF를 읽고 야간 브랜치를 둘 커밋. origin/main을 찾지 못하면 저장소 HEAD다. */
 export interface NightlyBase {
   ref: "origin/main" | "HEAD";
@@ -86,6 +92,8 @@ export type NightlyPlan =
     /** 받은편지함 모드에서만: HANDOFF를 읽은 커밋. worktree 브랜치를 이 커밋에 둔다. null이면 커밋을 찾지 못해 작업 사본을 읽었다. */
     base?: NightlyBase | null;
     coreUpdate?: CoreUpdateLookup;
+    /** 받은편지함 모드에서만: 세션을 열기 전에 worktree에 쓸 근거 파일. 프롬프트가 이 경로와 줄 번호를 가리킨다. */
+    evidence?: NightlyEvidenceFile[];
     prompt: string;
   };
 

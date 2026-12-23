@@ -8,7 +8,7 @@ import { readLastAssistant } from "@/lib/upkeep/nightly-result";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
 import { collectUpkeep } from "@/lib/upkeep/collect";
 import { NIGHTLY_PREAMBLE, NIGHTLY_PROBLEM_SECTION, type NightlyJobs, type NightlySourcePlan, nightlyBranch, nightlyStateBranch, nightlyStateAfterRun, planNightlyRun, readNightlyState, REGRESSION_RUNNER, skillScanSince, writeNightlyState } from "@/lib/upkeep/nightly";
-import { createNightlyBranch, planInboxRun, pruneMergedNightlyBranches, pruneNightlyWorktrees, readCloudHandoffs, readNightlyInbox } from "@/lib/upkeep/nightly-inbox";
+import { createNightlyBranch, planInboxRun, pruneMergedNightlyBranches, pruneNightlyWorktrees, readCloudHandoffs, readNightlyInbox, writeNightlyEvidence } from "@/lib/upkeep/nightly-inbox";
 import { collectNightlyCoreUpdate, type CoreUpdateLookup } from "@/lib/upkeep/nightly-core";
 import { collectOpenIssues } from "@/lib/upkeep/nightly-issues";
 import { collectSkillCandidates } from "@/lib/upkeep/skill-candidates";
@@ -186,6 +186,7 @@ async function planAndRun(dryRun: boolean, recovery: string | null) {
     worktree = (await addWorktree(plan.repoCwd, plan.branch)).path;
     // 매일 새 경로라 신뢰를 따로 받은 적이 없다. 본 checkout이 신뢰돼 있으면 물려줘야 세션이 게시 전 검사를 돌린다.
     if (inheritCheckoutTrust(plan.repoCwd, worktree, agentDir)) log(`trusted ${worktree} like ${plan.repoCwd}`);
+    if (plan.evidence) writeNightlyEvidence(worktree, plan.evidence);
     const started = await startNewRpcSession(undefined, worktree);
     session = started.session;
     sessionId = started.realSessionId;
