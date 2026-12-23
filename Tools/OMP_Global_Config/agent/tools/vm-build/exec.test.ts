@@ -2,8 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as zod from "@oh-my-pi/omptype/zod";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { createToolCommandHandler } from "@oh-my-pi/pi-coding-agent/exec/tool-command-host";
+import { createToolCommandState, type Tool, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { forwardArgs, LINE_MARKER, runVmExec, runVmServe, STARTED_MARKER, wrapperScript, type ExecDeps, type StreamRunner } from "./exec";
-import { readPinnedVmConfig } from "./index";
+import vmTools, { readPinnedVmConfig } from "./index";
 import { RESULT_MARKER, type RunResult, type Runner } from "./remote";
 import { Blocked } from "./sync";
 
@@ -329,5 +333,24 @@ test("vm_exec and vm_serve read their host from the installed mapping even when 
     if (previous === undefined) delete process.env.CUELO_VM_BUILD_CONFIG;
     else process.env.CUELO_VM_BUILD_CONFIG = previous;
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+// 2026-12-23 office: `cd <folder>; vm_exec --command …` was refused because the omitted VM `cwd` was taken for a local path.
+test("vm_exec and vm_serve run as shell commands from another folder without --cwd", async () => {
+  const tools = await vmTools({ zod, cwd: "/session" } as never) as unknown as Tool[];
+  for (const name of ["vm_exec", "vm_serve"]) {
+    const calls: unknown[] = [];
+    const tool = { ...tools.find((entry) => entry.name === name)!, execute: async (_id: string, params: unknown) => {
+      calls.push(params);
+      return { content: [{ type: "text", text: "ran" }] };
+    } } as unknown as Tool;
+    const session = { cwd: "/", isToolActive: (id: string) => id === "bash", settings: Settings.isolated() } as unknown as ToolSession;
+    session.toolCommands = createToolCommandState(session, new Map([[name, tool]]), new Set(), new Set([name]));
+    const run = createToolCommandHandler({ session, toolCallId: "call" });
+    const shell = (argv: string[]) => run({ name, argv, cwd: tmpdir(), stdin: "" } as never);
+    expect(await shell(["--command", "hostname"])).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("ran") });
+    expect(await shell(["--command", "hostname", "--cwd", "D:\\build"])).toMatchObject({ exitCode: 0 });
+    expect(calls).toEqual([{ command: "hostname" }, { command: "hostname", cwd: "D:\\build" }]);
   }
 });

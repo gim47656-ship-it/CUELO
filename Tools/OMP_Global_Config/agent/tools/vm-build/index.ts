@@ -320,6 +320,15 @@ const SCRIPT_RULES = "The script is copied as a file and run with powershell -Fi
   + "output returns as UTF-8 text with error-stream lines prefixed `[stderr] `. Target is only the build VM named in ~/.omp/agent/vm-build.json; there is no host parameter. "
   + "Not for production servers, deploys or anything outside that VM.";
 
+// The core refuses a tool command run after `cd` when a path-named parameter is omitted, because it could resolve against the
+// session directory. `x-omp-path: false` exempts `cwd`, a path inside the VM. pi.zod cannot carry that mark, so these are JSON schemas.
+const SCRIPT_PARAMETERS = {
+  script: { type: "string", description: "Linux path of a .ps1 file, relative to the session cwd; exactly one of script or command" },
+  command: { type: "string", description: "PowerShell source to run; exactly one of script or command" },
+  args: { type: "array", items: { type: "string" }, description: "Positional arguments for the script" },
+  cwd: { type: "string", description: "Working directory in the VM, absolute Windows path", "x-omp-path": false },
+};
+
 const vmExecTool: CustomToolFactory = (pi) => ({
   name: "vm_exec",
   label: "VM Exec",
@@ -329,14 +338,15 @@ const vmExecTool: CustomToolFactory = (pi) => ({
     + SCRIPT_RULES
     + " Exit code: the script's `exit N`; 1 for an uncaught error; otherwise that of the last native command it ran. On timeout or cancel the script's process tree in the VM is stopped. "
     + "For a process that must keep running (dev server), use vm_serve as a bash service instead.",
-  parameters: pi.zod.object({
-    script: pi.zod.string().optional().describe("Linux path of a .ps1 file, relative to the session cwd; exactly one of script or command"),
-    command: pi.zod.string().optional().describe("PowerShell source to run; exactly one of script or command"),
-    args: pi.zod.array(pi.zod.string()).optional().describe("Positional arguments for the script"),
-    cwd: pi.zod.string().optional().describe("Working directory in the VM, absolute Windows path"),
-    timeoutSeconds: pi.zod.number().optional().describe("Time limit in seconds (default 300, max 3600)"),
-    maxOutputChars: pi.zod.number().optional().describe("Output characters to return, keeping the end (default 200000, max 2000000)"),
-  }),
+  parameters: {
+    type: "object",
+    properties: {
+      ...SCRIPT_PARAMETERS,
+      timeoutSeconds: { type: "number", description: "Time limit in seconds (default 300, max 3600)" },
+      maxOutputChars: { type: "number", description: "Output characters to return, keeping the end (default 200000, max 2000000)" },
+    },
+    additionalProperties: false,
+  },
 
   async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
     const result = await runVmExec(params as VmExecParams, execDeps(pi.cwd, signal));
@@ -355,14 +365,15 @@ const vmServeTool: CustomToolFactory = (pi) => ({
     + "and when the service is stopped it stops the script's process tree in the VM before exiting. `forward` items are `<port on this PC>:<port in the VM>`, loopback on both sides. "
     + "A later vm_serve with the same `name` first stops a leftover run. "
     + SCRIPT_RULES,
-  parameters: pi.zod.object({
-    script: pi.zod.string().optional().describe("Linux path of a .ps1 file, relative to the session cwd; exactly one of script or command"),
-    command: pi.zod.string().optional().describe("PowerShell source to run; exactly one of script or command"),
-    args: pi.zod.array(pi.zod.string()).optional().describe("Positional arguments for the script"),
-    cwd: pi.zod.string().optional().describe("Working directory in the VM, absolute Windows path"),
-    forward: pi.zod.array(pi.zod.string()).optional().describe("Port forwards, each `<local 1024-65535>:<VM port>`"),
-    name: pi.zod.string().optional().describe("Run name (letters, digits, _ and -); default derived from the forwards"),
-  }),
+  parameters: {
+    type: "object",
+    properties: {
+      ...SCRIPT_PARAMETERS,
+      forward: { type: "array", items: { type: "string" }, description: "Port forwards, each `<local 1024-65535>:<VM port>`" },
+      name: { type: "string", description: "Run name (letters, digits, _ and -); default derived from the forwards" },
+    },
+    additionalProperties: false,
+  },
 
   async execute(_toolCallId, params, onUpdate, _ctx, signal) {
     const lines: string[] = [];

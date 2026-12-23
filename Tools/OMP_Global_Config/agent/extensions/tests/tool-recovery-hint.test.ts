@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import toolRecoveryHint, { ENOBUFS_HINT, READ_TEXT_JSON_HINT } from "../../cuelo-plugins/tool-recovery-hint";
+import toolRecoveryHint, { ENOBUFS_HINT, LINUX_OPEN_HINT, READ_TEXT_JSON_HINT, recoveryHint } from "../../cuelo-plugins/tool-recovery-hint";
 
 type Handler = (event: Record<string, unknown>) => unknown;
 
@@ -34,6 +34,17 @@ describe("tool-recovery-hint", () => {
   test("eval ENOBUFS와 read 텍스트 JSON 파싱은 각자 고칠 방법을 덧붙인다", () => {
     expect(emit("eval", ENOBUFS)).toBe(`${ENOBUFS}\n\n${ENOBUFS_HINT}`);
     expect(emit("eval", SHOWING)).toBe(`${SHOWING}\n\n${READ_TEXT_JSON_HINT}`);
+  });
+
+  // 2026-12-21~23 사무실 세션에 돌아온 문구. 앞에 셀 출력이 붙은 경우도 있었다.
+  test("Linux에서 폴더나 파일을 못 연 오류는 xdg-open을 안내하고, 다른 OS와 다른 도구에는 붙이지 않는다", () => {
+    const folder = "[]\n\nToolError: InvalidTarget: Linux application paths must be absolute .desktop files\n    at computer.call (js-cell.js)\n\nCommand exited with code 1";
+    const file = "ToolError: Unsupported: apps.open opens files, folders and URLs (app, reveal) on macOS only; here it takes an application ID, name or path";
+    for (const text of [folder, file]) {
+      expect(recoveryHint("eval", text, "linux")).toBe(LINUX_OPEN_HINT);
+      expect(recoveryHint("eval", text, "win32")).toBeUndefined();
+      expect(recoveryHint("bash", text, "linux")).toBeUndefined();
+    }
   });
 
   test("다른 JSON 오류, 다른 도구의 같은 문구, 성공 결과, 이미 붙은 안내는 그대로 둔다", () => {
