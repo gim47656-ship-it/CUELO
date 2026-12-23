@@ -1,4 +1,4 @@
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { hasJsonContentType, isApiRequestAllowed, readBoundedText } from "@/lib/request-security";
 import { InterpreterTextError } from "@/lib/interpreter-travel";
 import { SCAN_IMAGE_MAX_BYTES, parseScanRequest, scanImage } from "@/lib/interpreter-scan";
 
@@ -6,25 +6,6 @@ export const dynamic = "force-dynamic";
 
 /** 데이터 주소의 base64는 디코드 크기의 4/3배다. 머리와 다른 필드를 넉넉히 더한 본문 상한. */
 const BODY_MAX_BYTES = Math.ceil((SCAN_IMAGE_MAX_BYTES * 4) / 3) + 4096;
-
-/** Content-Length가 없는 스트림도 상한을 넘는 순간 읽기를 끊는다. 넘으면 `null`. */
-async function readBoundedText(req: Request): Promise<string | null> {
-  if (!req.body) return "";
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > BODY_MAX_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
 
 /**
  * POST /api/live/interpret/scan - 메뉴판·간판 사진 한 장을 항목별 번역·설명·알레르기·가격으로 풀어 준다.
@@ -38,7 +19,7 @@ export async function POST(req: Request) {
   if (Number.isFinite(declared) && declared > BODY_MAX_BYTES) return Response.json({ error: "bad-request" }, { status: 400 });
   let body: unknown;
   try {
-    const raw = await readBoundedText(req);
+    const raw = await readBoundedText(req, BODY_MAX_BYTES);
     if (raw === null) return Response.json({ error: "bad-request" }, { status: 400 });
     body = JSON.parse(raw);
   } catch {

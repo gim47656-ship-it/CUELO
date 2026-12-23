@@ -170,3 +170,22 @@ export async function readJsonObject(request: Request): Promise<Record<string, u
     return null;
   }
 }
+
+/** Enforce the byte limit even if the client streams a body without Content-Length. */
+export async function readBoundedText(req: Request, limit: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
