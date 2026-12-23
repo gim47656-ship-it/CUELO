@@ -260,6 +260,8 @@ export type LiveEvent =
   | { type: "state"; state: LiveState }
   | { type: "transcript"; role: LiveTranscriptRole; text: string; final: boolean }
   | { type: "delegation"; status: "started" | "completed"; request?: string }
+  /** Glasses assistant only: something the app must do; it answers on `/api/live/assistant/result`. */
+  | { type: "phone"; id: string; action: string; args: Record<string, unknown> }
   | { type: "error"; message: string }
   /** Codex stopped one generation (moderation) but the call stays up; that utterance went uninterpreted. */
   | { type: "generation-stopped" };
