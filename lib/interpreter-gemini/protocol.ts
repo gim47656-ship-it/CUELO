@@ -3,9 +3,10 @@ export const GEMINI_LIVE_SOCKET = "wss://generativelanguage.googleapis.com/ws/go
 export const GEMINI_INPUT_RATE = 16_000;
 export const GEMINI_OUTPUT_RATE = 24_000;
 
-export function geminiSetup(target: string) {
+export function geminiSetup(target: string, instruction?: string) {
   return {
     model: MODEL,
+    ...(instruction ? { systemInstruction: { parts: [{ text: instruction }] } } : {}),
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     generationConfig: {

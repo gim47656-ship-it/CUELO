@@ -39,6 +39,23 @@ test("only returns two single-use, setup-locked tokens; response never contains 
   expect(await result.json()).toEqual({ tokens: ["auth_tokens/temporary-ko", "auth_tokens/temporary-ja"] });
 });
 
+test("each target's token locks its own instruction; malformed instructions mint nothing", async () => {
+  const locked: Record<string, unknown> = {};
+  const send = (async (_url: string, init: RequestInit) => {
+    const { generationConfig, systemInstruction } = JSON.parse(String(init.body)).bidiGenerateContentSetup;
+    const target = generationConfig.translationConfig.targetLanguageCode;
+    locked[target] = systemInstruction;
+    return Response.json({ name: `auth_tokens/temporary-${target}` });
+  }) as typeof fetch;
+  const handler = createGeminiTokenHandler({ readKey: async () => key, fetch: send });
+  expect((await handler(request({ mine: "ko", theirs: "vi", instructions: ["into Korean", "into Vietnamese"] }))).status).toBe(200);
+  expect(locked).toEqual({ ko: { parts: [{ text: "into Korean" }] }, vi: { parts: [{ text: "into Vietnamese" }] } });
+  const refuse = createGeminiTokenHandler({ readKey: async () => { throw new Error("must not read"); }, fetch });
+  for (const instructions of ["text", ["one"], ["one", 2], ["one", " "], ["one", "x".repeat(16_001)]]) {
+    expect((await refuse(request({ mine: "ko", theirs: "vi", instructions }))).status).toBe(400);
+  }
+});
+
 test("a duplicated token name is not a usable pair", async () => {
   const send = (async () => Response.json({ name: "auth_tokens/temporary-same" })) as unknown as typeof fetch;
   const result = await createGeminiTokenHandler({ readKey: async () => key, fetch: send })(request());

@@ -10,16 +10,25 @@ const defaults = {
   fetch,
 };
 const noStore = { "Cache-Control": "no-store" };
+const INSTRUCTION_MAX_CHARS = 16_000;
 const fail = (error: string, status: number) => Response.json({ error }, { status, headers: noStore });
+
+/** One instruction per target, ordered [mine, theirs]; the token locks the setup, so the client cannot add them later. */
+function parseInstructions(value: unknown): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  return value.every((text) => typeof text === "string" && text.trim() && text.length <= INSTRUCTION_MAX_CHARS) ? value : null;
+}
 
 export function createGeminiTokenHandler(deps = defaults) {
   return async function POST(req: Request): Promise<Response> {
     if (!isApiRequestAllowed(req)) return fail("Untrusted API request", 403);
     if (!hasJsonContentType(req)) return fail("Content-Type must be application/json", 415);
-    let raw: { mine?: unknown; theirs?: unknown } | null;
+    let raw: { mine?: unknown; theirs?: unknown; instructions?: unknown } | null;
     try { raw = await req.json(); } catch { return fail("bad-request", 400); }
     const mine = findTranslatorLanguage(raw?.mine), theirs = findTranslatorLanguage(raw?.theirs);
-    if (!mine || !theirs || geminiLanguage(mine.code) === geminiLanguage(theirs.code)) return fail("bad-request", 400);
+    const instructions = parseInstructions(raw?.instructions);
+    if (!mine || !theirs || !instructions || geminiLanguage(mine.code) === geminiLanguage(theirs.code)) return fail("bad-request", 400);
 
     let key: string;
     try { key = (await deps.readKey()).trim(); } catch { return fail("gemini-auth", 401); }
@@ -36,7 +45,7 @@ export function createGeminiTokenHandler(deps = defaults) {
           const upstream = await deps.fetch("https://generativelanguage.googleapis.com/v1beta/auth_tokens", {
             method: "POST",
             headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-            body: JSON.stringify({ uses: 1, bidiGenerateContentSetup: geminiSetup(code) }),
+            body: JSON.stringify({ uses: 1, bidiGenerateContentSetup: geminiSetup(code, instructions[index]) }),
             redirect: "error",
             signal: AbortSignal.any([req.signal, halves[index].signal, timeout]),
           });
