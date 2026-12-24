@@ -56,7 +56,7 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | --- | --- | --- |
 | `cuelo` 앱(`.next`, `bin/`, `install.mjs`)·고정된 `@oh-my-pi/*` SDK | 앱 파일은 npm 패키지에 포함. SDK는 `package.json`이 고정한 oh-my-pi-cuelo 포크의 GitHub Release 묶음으로 함께 설치. 소스는 `bun install`·빌드로 생성 | `setup`을 완료하고 `start` 뒤 주소를 엽니다. npm `postinstall`은 설치된 SDK가 `cueloBuild.coreFork`의 커밋·파일 지문과 같은지 확인하고 notices를 적용합니다. |
 | `lib/services/{usage,sidechat,subagent-archive}-service.mjs` | GitHub 소스에 포함. npm 패키지에는 빌드된 앱 서버(`.next`) 안에 묶여 들어갑니다. 앱 서버가 `/api/sidecars/*` 경로로 같은 프로세스 안에서 부릅니다 | 따로 띄울 프로세스는 없습니다. 사이드챗은 모델 인증, 사용량 수치는 계정/SDK 또는 `omp` CLI 경로가 별도로 필요합니다. |
-| `apply-core-patch.mjs`, `apply-notices.mjs`·공개 notices | GitHub·npm 포함. 포크 SDK에는 `apply-core-patch.mjs`가 할 일이 없어 그대로 끝납니다. 순정 npm 코어용 호환 경로와 그 시험은 남겨 둡니다. `apply-notices.mjs`는 소스 `setup`에서 빌드 전에 적용하고 빌드 뒤 확인하며, npm `postinstall`은 설치된 패키지 SDK에 적용합니다 | 준비가 실패하면 오류를 해결하고 재설치/준비합니다. 독립 설치한 `omp.exe`에는 CUELO의 앱 SDK 준비가 적용되지 않습니다. |
+| `apply-core-patch.mjs`, `apply-notices.mjs`·공개 notices | GitHub·npm 포함. 포크로 확인한 `pi-coding-agent`에는 `apply-core-patch.mjs`를 실행하지 않습니다. 순정 npm 코어용 호환 경로와 그 시험은 남겨 둡니다. `apply-notices.mjs`는 소스 `setup`에서 빌드 전에 적용하고 빌드 뒤 확인하며, npm `postinstall`은 설치된 패키지 SDK에 적용합니다 | 준비가 실패하면 오류를 해결하고 재설치/준비합니다. 독립 설치한 `omp.exe`에는 CUELO의 앱 SDK 준비가 적용되지 않습니다. |
 | 공개 `Tools/OMP_Global_Config/agent/`의 규칙·SOP·확장·도구 | GitHub·npm 포함. `setup`이 없는 파일만 `~/.omp/agent`에 추가 | 기존 프로필에 오래된 동명 파일이 있으면 자동 갱신되지 않습니다. [기존 프로필의 하네스 갱신](#기존-프로필의-하네스-갱신)의 `harness-diff`로 차이를 보고 `harness-update`로 반영합니다. 제공자·역할·Jev 설정은 아래에서 따로 지정합니다. |
 | 개인 `config.yml`·`models.yml`·skills·`agent.db`·세션 | 공개본에 **없음**. `setup`은 빈 프로필의 운영 기본값 `config.yml`만 생성 | 본인 계정으로 로그인하고 본인 모델을 선택합니다. 타인의 프로필·인증·대화는 복사하지 않습니다. |
 | Mnemopi 로컬 임베딩 `fastembed`/모델 | **기능별 외부 첫 사용 다운로드**, npm에 모델 파일을 동봉하지 않음 | 메모리 임베딩을 쓸 PC에서 첫 사용 시 네트워크·다운로드/캐시 공간을 허용합니다. `fastembed`가 없으면 SDK가 Bun으로 별도 런타임 캐시에 설치하고 모델 파일은 내려받습니다. 설치/다운로드 실패를 벡터 검색 성공으로 혼동하지 않습니다. |
@@ -113,11 +113,11 @@ node install.mjs setup
 1. `bun install --frozen-lockfile --backend=copyfile`
 2. `node bin/prepare-runtime.js --source`로 이 작업 사본의 SDK가 `package.json`의 `cueloBuild.coreFork`(GitHub Release 태그·커밋·파일 지문)와 같은지 확인하고 notices를 적용합니다. 공유 패키지 캐시와 연결된 파일은 분리한 뒤 고치므로 캐시 원본은 바뀌지 않습니다.
 3. `bun run build`
-4. SDK 런타임 준비 `--check` 확인(`apply-core-patch.mjs`는 포크 빌드라 할 일 없음, `apply-notices.mjs`)
+4. `node bin/prepare-runtime.js --check`로 빌드 결과와 SDK 커밋, 파일 지문, 안내 문구를 확인합니다. 불일치하면 다시 쓰지 않고 멈춥니다.
 5. 공개 하네스(`Tools/OMP_Global_Config/agent/`)를 `~/.omp/agent`에 복사. 없는 파일만 추가하고, 이미 있는 파일은 바꾸거나 지우지 않습니다. 이때 추가한 파일과 그 내용을 프로필의 `.cuelo-harness-installed.json`에 기록해, 나중에 [기존 프로필의 하네스 갱신](#기존-프로필의-하네스-갱신)이 사용자가 고치지 않은 파일을 알아볼 수 있게 합니다.
 6. `~/.omp/agent/config.yml`이 없으면 새로 만듭니다. 기본 운영 설정을 넣고, 넘긴 모델 역할이 있으면 함께 적습니다(아래 참고). 파일이 이미 있으면 바꾸지 않습니다.
 
-새 `config.yml`에 들어가는 기본값은 다음과 같습니다. 하네스의 Maker 역할이 번들 에이전트(`scout`, `sonic`, `task`, `reviewer`, `security-reviewer`)를 대신하고, task 실행은 격리 환경에서 돌도록 설정합니다. Maker가 정해진 형식의 완료 보고를 돌려주도록 `task.structured`를 켭니다(omp 기본값은 꺼짐). 제공자 요청을 스스로 쓰는 자동 기능(`autolearn.autoContinue`, `mnemopi.autoRetain`)은 꺼 둡니다. omp 기본값과 같은 설정은 적지 않고, 고정한 core에 없는 설정도 적지 않습니다. 60초를 넘긴 `eval` 셀이 job으로 넘어가는 동작은 core 기본 동작이라 설정이 필요 없습니다. 로컬 추론 강도 판정기의 가중치는 별도 선택 다운로드이며, 새 프로필은 가중치를 받지 않고 `autoEffort.localJudge`도 켜지 않습니다.
+새 `config.yml`에 들어가는 기본값은 다음과 같습니다. 하네스의 Maker 역할이 번들 에이전트(`scout`, `sonic`, `task`, `reviewer`, `security-reviewer`)를 대신하고, task 실행은 격리 환경에서 돌도록 설정합니다. Maker가 정해진 형식의 완료 보고를 돌려주도록 `task.structured`를 켜고, 하네스 규칙대로 발주 내용을 단계별로 적도록 `task.steps`를 켭니다(둘 다 omp 기본값은 꺼짐). 제공자 요청을 스스로 쓰는 자동 기능(`autolearn.autoContinue`, `mnemopi.autoRetain`)은 꺼 둡니다. omp 기본값과 같은 설정은 적지 않고, 고정한 core에 없는 설정도 적지 않습니다. 60초를 넘긴 `eval` 셀이 job으로 넘어가는 동작은 core 기본 동작이라 설정이 필요 없습니다. 로컬 추론 강도 판정기의 가중치는 별도 선택 다운로드이며, 새 프로필은 가중치를 받지 않고 `autoEffort.localJudge`도 켜지 않습니다.
 
 ```yaml
 defaultThinkingLevel: auto
@@ -128,10 +128,10 @@ task:
   enableLsp: true
   softRequestBudget: 400
   maxConcurrency: 8
-  eager: preferred
   maxEffort: xhigh
   isolation: { enabled: true }
   structured: true
+  steps: true
   disabledAgents: [scout, sonic, task, reviewer, security-reviewer]
 retry: { fallbackOn: "usage-limit", fallbackRevertPolicy: "never" }
 ```

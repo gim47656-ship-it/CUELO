@@ -51,6 +51,31 @@ test("setup refuses a Bun older than the minimum before it builds anything", { s
   assert.equal(bunPath({ ...process.env, CUELO_BUN: current }), current);
 });
 
+test("source setup prepares the SDK, builds, then only checks it, and a failed check stops before the profile is written", { skip: process.platform === "win32" }, () => {
+  const dir = tempDir("source-setup");
+  try {
+    const repo = import.meta.dirname;
+    const log = path.join(dir, "calls.log");
+    const tree = path.join(dir, "tree");
+    const home = path.join(dir, "home");
+    write(tree, "bun.lock", "");
+    write(tree, "app/layout.tsx", "");
+    fs.copyFileSync(path.join(repo, "install.mjs"), path.join(tree, "install.mjs"));
+    fs.mkdirSync(path.join(tree, "bin"));
+    fs.copyFileSync(path.join(repo, "bin/runtime.js"), path.join(tree, "bin/runtime.js"));
+    write(tree, "bin/prepare-runtime.js", `require("node:fs").appendFileSync(${JSON.stringify(log)}, "prepare " + process.argv.slice(2).join(" ") + "\\n");\nprocess.exit(process.argv[2] === "--check" ? 1 : 0);\n`);
+    const bun = path.join(dir, "bun");
+    fs.writeFileSync(bun, `#!/bin/sh\nif [ "$1" = --version ]; then echo 1.4.4; else echo "bun $*" >> ${JSON.stringify(log)}; fi\n`, { mode: 0o755 });
+    const result = spawnSync("node", [path.join(tree, "install.mjs"), "setup", "--home", home], { encoding: "utf8", env: { ...process.env, CUELO_BUN: bun } });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"),
+      ["bun install --frozen-lockfile --backend=copyfile", "prepare --source", "bun run build", "prepare --check"]);
+    assert.equal(fs.existsSync(home), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the in-tree bun cache is removed, but a cache reached through a link is left alone", () => {
   const tree = tempDir("tree");
   const outside = tempDir("outside");
@@ -960,6 +985,8 @@ test("a new profile gets the safe defaults and exactly the named model roles; an
     assert.equal(config.mnemopi.autoRetain, false);
     assert.equal(config.task.enableLsp, true, "new Maker profiles must allow their declared LSP tool");
     assert.equal(config.task.structured, true, "Maker yield contract needs structured task results (core default is false)");
+    assert.equal(config.task.steps, true, "the shipped rules put TASK_GUARD in steps[0] (core default is false)");
+    assert.equal("eager" in config.task, false, "the shipped rules keep ordinary tasks with Main; no delegation prompt");
     assert.deepEqual(config.retry, { fallbackOn: "usage-limit", fallbackRevertPolicy: "never" }, "fallback switches only on usage limits and does not revert (docs/harness.md)");
 
     // Without models the profile still gets the defaults, and no guessed modelRoles.

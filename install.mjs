@@ -7,8 +7,8 @@
 //   node install.mjs harness-diff [--home <dir>] [--json]
 //   node install.mjs harness-update [--home <dir>] [--dry-run] [--json]
 //
-// setup: in a source checkout installs dependencies, builds, applies and checks
-// the SDK patches (same steps as ci.yml and bin/prepare-runtime.js); in an
+// setup: in a source checkout installs dependencies, prepares the SDK, builds
+// and checks the resulting runtime with bin/prepare-runtime.js; in an
 // installed npm package it only checks the prepared runtime. Then it copies the
 // public harness into the omp profile without replacing anything already there.
 // start: runs the app in the foreground. Usage, side chat and the subagent archive are served by the
@@ -710,7 +710,7 @@ function harnessUpdate(options) {
 /**
  * What a new profile's `config.yml` starts with, so the public harness runs the way it is used:
  * local learning and project-scoped memory, the harness's Maker routing (isolated task runs,
- * its roles instead of the bundled agents) and request budget, and nothing that spends provider
+ * its roles instead of the bundled agents, briefs in `steps[0]`) and request budget, and nothing that spends provider
  * requests on its own (`autoContinue`, `autoRetain` stay off). Model fallback, once a chain is
  * configured, switches only on usage-limit errors and never reverts on its own (omp defaults are
  * `any` and `cooldown-expiry`). Values equal to the omp defaults are left out, and every key must
@@ -727,10 +727,10 @@ export const PROFILE_DEFAULTS = {
     enableLsp: true,
     softRequestBudget: 400,
     maxConcurrency: 8,
-    eager: "preferred",
     maxEffort: "xhigh",
     isolation: { enabled: true },
     structured: true,
+    steps: true,
     disabledAgents: ["scout", "sonic", "task", "reviewer", "security-reviewer"],
   },
   retry: { fallbackOn: "usage-limit", fallbackRevertPolicy: "never" },
@@ -847,16 +847,7 @@ function prepareRuntime() {
   // Before the build, check that the SDK is the GitHub Release fork build package.json declares and apply the runtime notices.
   run(node, [path.join(ROOT, "bin", "prepare-runtime.js"), "--source"], { cwd: ROOT, env: buildEnv });
   run(bun, ["run", "build"], { cwd: ROOT, env: buildEnv });
-  const env = {
-    ...buildEnv,
-    OMP_CORE_PATCH_TARGET: path.join(ROOT, "node_modules", "@oh-my-pi", "pi-coding-agent"),
-  };
-  const patches = [
-    [path.join(ROOT, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"), []],
-    [path.join(ROOT, "Tools", "OMP_Global_Config", "patches", "apply-notices.mjs"), []],
-  ];
-  for (const [script, args] of patches) run(node, [script, ...args], { cwd: ROOT, env });
-  for (const [script, args] of patches) run(node, [script, ...args, "--check"], { cwd: ROOT, env });
+  run(node, [path.join(ROOT, "bin", "prepare-runtime.js"), "--check"], { cwd: ROOT, env: buildEnv });
 }
 
 function setup(options) {

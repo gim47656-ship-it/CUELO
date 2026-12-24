@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { setMaxListeners } from "node:events";
+import { createRequire } from "node:module";
 import { appendFileSync, constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -164,6 +165,16 @@ export function reusableCore(directory, pin) {
   }
 }
 
+/** The declared file digests, as bin/prepare-runtime.js checks them: a cached core may have been edited since it was installed. */
+export function verifyForkCore(directory, coreFork) {
+  // Loaded here: tests run this script alone in scratch repositories.
+  const { verifyTrees } = createRequire(import.meta.url)("./core-fork-tree.js");
+  const problems = verifyTrees(dirname(coreTarget(directory)), coreFork.trees ?? {}, [basename(corePackage)]);
+  if (problems.length) {
+    throw new Error(`Harness core is not the declared fork build ${coreFork.commit}:\n  ${problems.join("\n  ")}\nIf it came from the pristine core cache, delete that cache entry and run this again.`);
+  }
+}
+
 export function makeCoreRunDir(parent) {
   mkdirSync(parent, { recursive: true });
   for (const entry of readdirSync(parent, { withFileTypes: true })) {
@@ -251,7 +262,9 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal, 
 
 async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   await run(["bash", "-ec", "command -v bash; command -v pwsh"], harness, env, signal);
-  const version = harnessCorePin(JSON.parse(readFileSync(join(root, "package.json"), "utf8")));
+  const appManifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const version = harnessCorePin(appManifest);
+  const { coreFork } = appManifest.cueloBuild;
   const explicitDir = coreDir && resolve(root, coreDir);
   const cache = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "cuelo-ci-local");
   const scratch = makeCoreRunDir(explicitDir || join(cache, "runs"));
@@ -289,11 +302,16 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
         console.log(`Prepared memory baseline core ${baseline.version} (${((performance.now() - baselineStart) / 1000).toFixed(1)}s)`);
       }
     }
-    const patchEnv = { ...testEnv, HOME: scratch, USERPROFILE: scratch };
-    const start = performance.now();
-    await run(patchCommand, harness, patchEnv, signal);
-    await run([...patchCommand, "--check"], harness, patchEnv, signal);
-    console.log(`Patched and verified scratch core (${((performance.now() - start) / 1000).toFixed(1)}s)`);
+    if (forkPin.test(version)) {
+      verifyForkCore(checkout, coreFork);
+      console.log(`Verified scratch fork core ${version}`);
+    } else {
+      const patchEnv = { ...testEnv, HOME: scratch, USERPROFILE: scratch };
+      const start = performance.now();
+      await run(patchCommand, harness, patchEnv, signal);
+      await run([...patchCommand, "--check"], harness, patchEnv, signal);
+      console.log(`Patched and verified scratch core (${((performance.now() - start) / 1000).toFixed(1)}s)`);
+    }
     prepared = true;
     return { env: testEnv, scratch };
   } finally {

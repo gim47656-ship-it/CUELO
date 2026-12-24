@@ -79,11 +79,24 @@ test("without cueloBuild.coreFork the patches run as before", () => {
   assert.deepEqual(checked.calls.slice(2), ["apply-core-patch.mjs --check", "apply-notices.mjs --check"]);
 });
 
-test("a fork install whose packages carry the declared commit is prepared", () => {
-  const dir = packageDir({ coreFork: { tag: "v19.4.9-cuelo.1", commit }, dependencies: forkDependencies, installed: forkInstalled });
-  const result = prepare(dir, "--check");
+test("a verified agent fork needs only notices for package, source and check", () => {
+  for (const args of [[], ["--source"], ["--check"]]) {
+    const dir = packageDir({ coreFork: { commit }, dependencies: forkDependencies, installed: forkInstalled });
+    rmSync(join(dir, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"));
+    const result = prepare(dir, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls, [args[0] === "--check" ? "apply-notices.mjs --check" : "apply-notices.mjs"]);
+  }
+});
+
+test("a fork of another package does not skip the stock agent patch", () => {
+  const dir = packageDir({
+    coreFork: { commit }, dependencies: { ...forkDependencies, "@oh-my-pi/pi-coding-agent": "19.4.9" },
+    installed: { ...forkInstalled, "pi-coding-agent": {} },
+  });
+  const result = prepare(dir, "--source");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.calls.length, 2);
+  assert.deepEqual(result.calls, ["apply-core-patch.mjs", "apply-notices.mjs"]);
 });
 
 test("an npm build where the fork is declared stops before any patch runs", () => {

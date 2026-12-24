@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, setupTestCommands, shardFiles, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, setupTestCommands, shardFiles, verifyForkCore, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -273,6 +274,19 @@ test("reuses a complete pristine installation of the exact pinned core", (t) => 
   assert.equal(reusableCore(dir, forkPin), true);
   assert.equal(reusableCore(dir, "19.0.1-fork.aaaaaaaaaaaa"), false);
   assert.equal(reusableCore(dir, "19.0.1"), false);
+});
+
+test("the fork core check refuses edited files and a missing agent digest", (t) => {
+  const { packageDigests } = createRequire(import.meta.url)("./core-fork-tree.js");
+  const dir = fixture(t);
+  const scope = join(dir, "node_modules/@oh-my-pi");
+  mkdirSync(join(scope, "pi-coding-agent/src"), { recursive: true });
+  writeFileSync(join(scope, "pi-coding-agent/src/a.ts"), "declared\n");
+  const trees = packageDigests(scope, ["pi-coding-agent"]);
+  verifyForkCore(dir, { commit: "abc", trees });
+  assert.throws(() => verifyForkCore(dir, { commit: "abc" }), /pi-coding-agent: no digest is declared/);
+  writeFileSync(join(scope, "pi-coding-agent/src/a.ts"), "edited\n");
+  assert.throws(() => verifyForkCore(dir, { commit: "abc", trees }), /pi-coding-agent: installed files differ/);
 });
 
 test("only the fork pin installs app-supplied tarballs and dependency overrides", () => {

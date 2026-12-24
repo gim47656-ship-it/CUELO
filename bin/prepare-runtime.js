@@ -80,16 +80,17 @@ if (isSource) {
 }
 
 // Fork supply (package.json cueloBuild.coreFork): the changed SDK packages come as tarballs built
-// from the oh-my-pi-cuelo fork, each manifest carrying cueloFork.commit. They already contain what
-// the core patch used to add, and apply-core-patch.mjs does nothing on them. What must never
-// happen is the manifest naming the fork while an npm build is installed: the patch would then
-// rewrite it and the runtime would differ from the declared one without a sign. So the installed
+// from the oh-my-pi-cuelo fork, each manifest carrying cueloFork.commit. A fork pi-coding-agent
+// already contains what the core patch used to add, so the patch script runs only on an npm build of
+// it. What must never happen is the manifest naming the fork while an npm build is installed: the
+// runtime would then differ from the declared one without a sign. So the installed
 // packages are compared with the declared commit and with the declared file digests
 // (cueloBuild.coreFork.trees, see bin/core-fork-tree.js) first, and a mismatch stops before any
 // patch runs. The digests catch what the commit cannot: an installer trusts a package folder once
 // installed, so edited or deleted files survive a reinstall that reports no changes.
 const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
 const coreFork = manifest.cueloBuild?.coreFork;
+let verifiedAgentFork = false;
 if (coreFork) {
   // An @oh-my-pi dependency or top-level override is the npm build only when its spec is exactly
   // cueloBuild.coreVersion; anything else (a release URL, a local tarball such as 19.4.9-cuelo.1.tgz)
@@ -165,6 +166,8 @@ if (coreFork) {
     console.error("Reinstall the dependencies from the lockfile (bun install --frozen-lockfile), then run this again.");
     process.exit(1);
   }
+  // A fork of a sibling package alone says nothing about the coding agent.
+  verifiedAgentFork = supplied.includes("pi-coding-agent");
 }
 
 const sdk = path.join(coreRoot, "pi-coding-agent");
@@ -172,12 +175,10 @@ const home = path.join(pkgDir, ".runtime-patch-home");
 if (!isCheck) fs.mkdirSync(home, { recursive: true });
 const env = { ...process.env, OMP_CORE_PATCH_TARGET: sdk, HOME: home, USERPROFILE: home };
 const mode = isCheck ? ["--check"] : [];
-const commands = [
-  [path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"), mode],
-  [path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", "apply-notices.mjs"), mode],
-];
-for (const [script, args] of commands) {
-  const result = spawnSync(process.execPath, [script, ...args], {
+const scripts = verifiedAgentFork ? ["apply-notices.mjs"] : ["apply-core-patch.mjs", "apply-notices.mjs"];
+for (const name of scripts) {
+  const script = path.join(pkgDir, "Tools", "OMP_Global_Config", "patches", name);
+  const result = spawnSync(process.execPath, [script, ...mode], {
     cwd: pkgDir,
     env,
     encoding: "utf8",
@@ -194,7 +195,7 @@ for (const [script, args] of commands) {
   }
 }
 if (!isCheck) {
-  if (coreFork) console.log(`CUELO SDK is the fork build ${coreFork.commit}: verified, no core patch applied.`);
+  if (verifiedAgentFork) console.log(`CUELO SDK is the fork build ${coreFork.commit}: verified, no core patch applied.`);
   else console.log(isSource
     ? "CUELO source SDK core patches applied inside this checkout."
     : "CUELO npm runtime patches applied and verified inside this package.");

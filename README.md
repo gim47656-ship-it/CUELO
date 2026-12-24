@@ -529,7 +529,7 @@ bun run test:coverage  # 앱·설치기 테스트 + 커버리지 표
 
 CI 작업 요약은 사전 게이트(선택기·정책·typecheck·lint·공개 검사)와 직접 테스트(단위·통합·하네스·빌드)를 따로 셉니다.
 
-의존성을 다시 설치하거나 갱신한 뒤에는 `bun run prepare:source`를 다시 실행하세요. 이미 설치된 작업 사본에서도 `bun install`은 SDK 패키지를 받은 그대로 다시 깔기 때문에, 준비 단계를 빼면 포크 확인과 notices 적용이 빠진 채로 실행됩니다. 이 준비 단계는 작업 사본의 SDK만 다루며 사용자 프로필이나 실행 중인 설치본을 변경하지 않습니다.
+의존성을 다시 설치하거나 갱신한 뒤에는 `bun run prepare:source`를 다시 실행하세요. 이미 설치된 작업 사본에서도 `bun install`은 SDK 패키지를 받은 그대로 다시 깔기 때문에, 준비 단계를 빼면 포크 확인과 notices 적용이 빠진 채로 실행됩니다. 소스 `setup`은 빌드 뒤 같은 SDK와 안내 문구가 유지됐는지도 확인합니다. 이 준비 단계는 작업 사본의 SDK만 다루며 사용자 프로필이나 실행 중인 설치본을 변경하지 않습니다.
 
 참고 문서: [OMP 하네스](./docs/harness.md) · [인증](./docs/authentication.md) · [프로젝트 신뢰](./docs/project-trust.md) · [스킬 설치와 업데이트](./docs/skills.md) · [worktree](./docs/worktrees.md) · [다국어](./docs/i18n.md) · [Docker](./docs/docker.md) · [Maker 코드 품질 평가](./docs/maker-quality.md)
 
