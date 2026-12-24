@@ -303,6 +303,90 @@ describe("git_integrate", () => {
     expect(git(f.tree, ["symbolic-ref", "--short", "HEAD"])).toBe("wt/x");
   }, TIMEOUT);
 
+  // 앞선 실행이 rebase만 마치고 멈춘 상태: 로컬은 rebase된 커밋, 원격 사본은 rebase 전 커밋이다(2026-12-24 G31 게시 때 실제로 남았다).
+  async function leftRebased(): Promise<{ f: Fixture; stale: string }> {
+    const f = await fixture();
+    const stale = await commitIn(f.tree, { "b.txt": "session-b\n" }, "feat: session b");
+    git(f.tree, ["push", "-q", "-u", "origin", "wt/x"]);
+    await pushOther(f, { "a.txt": "target-a\n" }, "fix: target a");
+    git(f.tree, ["fetch", "-q", "origin", "main"]);
+    git(f.tree, ["rebase", "-q", "FETCH_HEAD"]);
+    expect(git(f.tree, ["rev-parse", "HEAD"])).not.toBe(stale);
+    expect(remoteRef(f, "refs/heads/wt/x")).toBe(stale);
+    return { f, stale };
+  }
+  const remoteCopyGone = (f: Fixture) => git(f.root, ["--git-dir", f.remote, "show-ref", "--verify", "--quiet", "refs/heads/wt/x"], 1);
+
+  test("a retry after an earlier run left the branch rebased still deletes the session's own old copy", async () => {
+    const { f } = await leftRebased();
+    const { output } = await integrate(f.tree, { checks: [] });
+    expect(output?.details).toMatchObject({ ok: true, stage: "complete", branchSync: "deleted origin refs/heads/wt/x (its work is in main)" });
+    remoteCopyGone(f);
+    expect(output?.details.localBranch).toContain("removed the local branch wt/x");
+  }, TIMEOUT);
+
+  test("with nothing to publish it clears an old copy left behind, and the next commit publishes normally", async () => {
+    const { f } = await leftRebased();
+    git(f.tree, ["push", "-q", "origin", "HEAD:main"]);
+    const { output } = await integrate(f.tree, { checks: [] });
+    expect(output?.details).toMatchObject({ ok: true, stage: "up-to-date", branchSync: "deleted origin refs/heads/wt/x (its work is in main)" });
+    remoteCopyGone(f);
+    git(f.tree, ["symbolic-ref", "-q", "HEAD"], 1);
+    const next = await commitIn(f.tree, { "c.txt": "session-c\n" }, "feat: session c");
+    expect((await integrate(f.tree, { checks: [] })).output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: next });
+  }, TIMEOUT);
+
+  test("keeps an old copy whose work is not all in the target, or that this branch never held", async () => {
+    // 이 브랜치가 올렸지만 로컬에서 버린 커밋: 원격 사본이 그 작업의 유일한 사본이다.
+    const dropped = await fixture();
+    await commitIn(dropped.tree, { "b.txt": "only here\n" }, "feat: dropped locally");
+    git(dropped.tree, ["push", "-q", "-u", "origin", "wt/x"]);
+    const only = git(dropped.tree, ["rev-parse", "HEAD"]);
+    git(dropped.tree, ["reset", "-q", "--hard", "HEAD~1"]);
+    const kept = await integrate(dropped.tree, { checks: [] });
+    expect(kept.output?.details.stage).toBe("up-to-date");
+    expect(kept.output?.details.branchSync).toContain("has commits this worktree did not start from");
+    expect(remoteRef(dropped, "refs/heads/wt/x")).toBe(only);
+    expect(git(dropped.tree, ["symbolic-ref", "--short", "HEAD"])).toBe("wt/x");
+    // 공백만 다르게 고쳐 게시했으면 옛 내용은 대상에 없다(git cherry는 둘을 같다고 본다).
+    const amended = await fixture();
+    const spaced = await commitIn(amended.tree, { "c.txt": "A B\n" }, "feat: spaced");
+    git(amended.tree, ["push", "-q", "-u", "origin", "wt/x"]);
+    await writeFile(join(amended.tree, "c.txt"), "AB\n");
+    git(amended.tree, ["commit", "-q", "-a", "--amend", "-m", "feat: joined"]);
+    expect((await integrate(amended.tree, { checks: [] })).output?.details).toMatchObject({ ok: true, stage: "complete" });
+    expect(remoteRef(amended, "refs/heads/wt/x")).toBe(spaced);
+    // merge 커밋에만 있는 변경은 git cherry가 건너뛰고, 서로 지우면 합친 트리도 같다. 그래도 게시된 적이 없으므로 남긴다.
+    const merged = await fixture();
+    for (const [name, step] of [["b1", "add"], ["b2", "remove"]] as const) {
+      await pushOther(merged, { [`${name}.txt`]: `${name}\n` }, `fix: target ${name}`);
+      git(merged.tree, ["fetch", "-q", "origin", "main"]);
+      git(merged.tree, ["merge", "-q", "--no-ff", "--no-commit", "FETCH_HEAD"]);
+      if (step === "add") await writeFile(join(merged.tree, "only.txt"), "merge only\n");
+      git(merged.tree, step === "add" ? ["add", "only.txt"] : ["rm", "-q", "-f", "only.txt"]);
+      git(merged.tree, ["commit", "-q", "-m", `merge ${name}`]);
+    }
+    const mergeTip = git(merged.tree, ["rev-parse", "HEAD"]);
+    git(merged.tree, ["push", "-q", "-u", "origin", "wt/x"]);
+    git(merged.tree, ["reset", "-q", "--hard", remoteRef(merged)]);
+    expect((await integrate(merged.tree, { checks: [] })).output?.details.stage).toBe("up-to-date");
+    expect(remoteRef(merged, "refs/heads/wt/x")).toBe(mergeTip);
+    // 검사가 실패하면 아직 게시한 것이 없으므로 옛 사본을 바꾸지 않는다.
+    const failing = await leftRebased();
+    expect((await integrate(failing.f.tree, { checks: ["exit 1"] })).error?.message).toContain("git_integrate failed at checks");
+    expect(remoteRef(failing.f, "refs/heads/wt/x")).toBe(failing.stale);
+    // 같은 변경이라도 다른 곳에서 올린 커밋이면 이 worktree의 것이 아니다.
+    const { f, stale } = await leftRebased();
+    git(f.other, ["fetch", "-q", "origin", "wt/x"]);
+    git(f.other, ["checkout", "-q", "-b", "foreign", "FETCH_HEAD"]);
+    git(f.other, ["commit", "-q", "--amend", "-m", "feat: reworded elsewhere"]);
+    git(f.other, ["push", "-q", "--force", "origin", "foreign:wt/x"]);
+    const foreign = remoteRef(f, "refs/heads/wt/x");
+    expect(foreign).not.toBe(stale);
+    expect((await integrate(f.tree, { checks: [] })).output?.details.branchSync).toContain("has commits this worktree did not start from");
+    expect(remoteRef(f, "refs/heads/wt/x")).toBe(foreign);
+  }, TIMEOUT);
+
   test("keeps the local branch attached when the re-attach record cannot be written", async () => {
     const f = await fixture();
     await commitIn(f.tree, { "b.txt": "session-b\n" }, "feat: session b");

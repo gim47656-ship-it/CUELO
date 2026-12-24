@@ -517,12 +517,30 @@ const nightlyBranch = (branch: string) => branch.startsWith("wt/nightly-");
 const retirableBranch = (branch: string) => branch.startsWith("wt/") && !nightlyBranch(branch);
 
 /**
+ * 원격 사본이 이 worktree의 옛 커밋이고 그 작업이 게시한 커밋에 모두 들어 있는가. 앞선 git_integrate가 rebase만 마치고 멈추면
+ * 다음 실행의 origHead는 이미 rebase된 커밋이라 옛 원격 tip이 조상으로 잡히지 않는다. 그때는 이 로컬 브랜치의 tip이었고(reflog),
+ * 커밋마다 같은 변경이 게시됐고(git cherry), 합쳐도 게시한 트리가 그대로일 때만(merge-tree) 세션의 것으로 본다. git cherry만으로는
+ * 공백만 다른 변경을 같다고 보므로 부족하다. git cherry가 건너뛰는 merge가 섞였거나 확인하지 못하면 아니다.
+ */
+async function isPublishedOldTip(repo: Repo, state: State, remoteSha: string, pushed: string): Promise<boolean> {
+  const tips = await git(repo, ["log", "-g", "--format=%H", `refs/heads/${state.branch}`, "--"]);
+  if (tips.code !== 0 || !tips.stdout.split("\n").includes(remoteSha)) return false;
+  const merges = await git(repo, ["rev-list", "--merges", "--max-count=1", `${pushed}..${remoteSha}`]);
+  if (merges.code !== 0 || merges.stdout.trim()) return false;
+  const missing = await git(repo, ["cherry", pushed, remoteSha]);
+  if (missing.code !== 0 || /^\+/m.test(missing.stdout)) return false;
+  const tree = await git(repo, ["rev-parse", "--verify", `${pushed}^{tree}`]);
+  const merged = await git(repo, ["merge-tree", "--write-tree", pushed, remoteSha]);
+  return tree.code === 0 && merged.code === 0 && merged.stdout.trim() === tree.stdout.trim();
+}
+
+/**
  * 대상에 게시를 마친 `wt/<topic>` 세션 브랜치의 원격 사본을 지운다(2026-11-06 사용자 결정: 병합된 원격 `wt/*`가 게시마다 하나씩
  * 남았다). `wt/nightly-YYYYMMDD`는 각 PC의 아침 보고가 읽으므로 야간 정리의 보존 기간에 맡기고 지금처럼 맞추기만 한다. 원격 tip이
- * 이 worktree가 시작한 HEAD나 게시한 커밋의 조상일 때만(=다른 곳에서 올린 커밋이 없을 때만) lease를 걸고 지운다.
- * `gone`은 원격 사본이 이제 없는가(지웠거나 처음부터 없었다)다. 로컬 브랜치는 그때만 정리한다.
+ * 이 worktree가 시작한 HEAD나 게시한 커밋의 조상이거나 이미 게시된 옛 tip일 때만(=다른 곳에서 올린 커밋이 없을 때만) lease를 걸고 지운다.
+ * `gone`은 원격 사본이 이제 없는가(지웠거나 처음부터 없었다)다. 로컬 브랜치는 그때만 정리한다. `deleted`는 이번에 지웠는가다.
  */
-async function retireSessionBranch(repo: Repo, state: State, pushed: string): Promise<{ note: string; gone: boolean }> {
+async function retireSessionBranch(repo: Repo, state: State, pushed: string): Promise<{ note: string; gone: boolean; deleted?: boolean }> {
   if (!retirableBranch(state.branch)) return { note: await syncSessionBranch(repo, state, pushed), gone: false };
   const own = `refs/heads/${state.branch}`;
   const merge = (await git(repo, ["config", "--get", `branch.${state.branch}.merge`])).stdout.trim();
@@ -538,12 +556,12 @@ async function retireSessionBranch(repo: Repo, state: State, pushed: string): Pr
   const remoteSha = line.stdout.trim().split(/\s+/)[0] ?? "";
   if (line.code !== 0) return { note: `could not read ${branchRemote} ${merge}: ${(line.stderr || line.stdout).trim()}`, gone: false };
   if (!remoteSha) return { note: `${branchRemote} ${merge} was not found`, gone: true };
-  if (!(await isAncestor(repo, remoteSha, pushed)) && !(await isAncestor(repo, remoteSha, state.origHead))) {
+  if (!(await isAncestor(repo, remoteSha, pushed)) && !(await isAncestor(repo, remoteSha, state.origHead)) && !(await isPublishedOldTip(repo, state, remoteSha, pushed))) {
     return { note: `${branchRemote} ${merge} has commits this worktree did not start from; left unchanged`, gone: false };
   }
   const deleted = await git(repo, ["push", `--force-with-lease=${merge}:${remoteSha}`, branchRemote, `:${merge}`]);
   return deleted.code === 0
-    ? { note: `deleted ${branchRemote} ${merge} (its work is in ${state.target})`, gone: true }
+    ? { note: `deleted ${branchRemote} ${merge} (its work is in ${state.target})`, gone: true, deleted: true }
     : { note: `could not delete ${branchRemote} ${merge}: ${(deleted.stderr || deleted.stdout).trim()}`, gone: false };
 }
 
@@ -1036,9 +1054,23 @@ async function start(repo: Repo, params: { target?: string; checks?: string[] },
         version: 1, branch, origHead, remote, target, oldBase: tip, onto: tip, previousTarget: tip, checks, moves: 0, pending: [], stagedAtStop: {},
       };
       if (await isAncestor(turned, origHead, tip)) {
+        // 앞선 게시가 남긴 원격 사본은 올릴 커밋이 없을 때도 치운다. 남으면 다음 git_finalize가 갈라진 upstream으로 막힌다.
+        const retired: Awaited<ReturnType<typeof retireSessionBranch>> = retirableBranch(branch)
+          ? await retireSessionBranch(turned, state, tip).catch((error) => ({ note: `branch cleanup failed: ${String(error)}`, gone: false }))
+          : { note: "", gone: true };
+        const localNote = retired.deleted
+          ? await retireLocalBranch(turned, state, tip).catch((error) => `local branch cleanup failed: ${String(error)}`)
+          : "";
         return {
-          content: [{ type: "text" as const, text: `${branch} has no commit that ${remote} ${upstreamRef} (${tip}) lacks; nothing was pushed.` }],
-          details: { ok: true, stage: "up-to-date", remote, upstreamRef, branch, target: tip },
+          content: [{
+            type: "text" as const,
+            text: `${branch} has no commit that ${remote} ${upstreamRef} (${tip}) lacks; nothing was pushed to ${target}.`
+              + (retired.deleted || !retired.gone ? ` Session branch: ${retired.note}.` : "") + (localNote ? ` Local branch: ${localNote}.` : ""),
+          }],
+          details: {
+            ok: true, stage: "up-to-date", remote, upstreamRef, branch, target: tip,
+            ...(retired.deleted || !retired.gone ? { branchSync: retired.note } : {}), ...(localNote ? { localBranch: localNote } : {}),
+          },
         };
       }
       if (!(await isAncestor(turned, tip, origHead))) {
