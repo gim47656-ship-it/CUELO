@@ -85,12 +85,12 @@ function ResponseSurface({
   // The surface is non-modal by design - it sits in the conversation column, so
   // Tab still reaches the composer and no focus trap is installed. What it does
   // owe the keyboard is a first stop on mount and the caller's focus back when
-  // the request is answered or withdrawn.
+  // the request is answered or withdrawn. The view stays at the start of the question.
   useEffect(() => {
     const surface = surfaceRef.current;
     if (surface && !surface.contains(document.activeElement)) {
       const first = surface.querySelector<HTMLElement>(RESPONSE_SURFACE_FOCUSABLE);
-      (first ?? surface).focus();
+      (first ?? surface).focus({ preventScroll: true });
     }
     const previous = restoreRef.current.element;
     return () => {
@@ -532,6 +532,9 @@ export function ExtensionDialog({
     );
   }
 
+  const titleBreak = request.title.search(/\r?\n\r?\n/);
+  const heading = titleBreak < 0 ? request.title : request.title.slice(0, titleBreak);
+  const detail = titleBreak < 0 ? "" : request.title.slice(titleBreak);
 
   return (
     <ResponseSurface
@@ -543,12 +546,13 @@ export function ExtensionDialog({
       delivery={delivery}
     >
       <div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
-        <div style={{ padding: "12px 14px" }}>
-          <div id={`extension-request-${request.id}`} style={{ color: "var(--text)", fontSize: "var(--seed-font-size-t4-static)", fontWeight: 600, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{request.title}</div>
-          <div style={{ marginTop: 3, color: "var(--text-muted)", fontSize: "var(--seed-font-size-t2-static)", fontFamily: "var(--font-mono)" }}>{t("chat.extensionRequest")}</div>
-        </div>
-
-        <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 14 }}>
+        {/* The title scrolls with the choices: held outside, a long question left them a sliver to scroll in. */}
+        <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: "12px 14px 14px" }}>
+          <div id={`extension-request-${request.id}`} style={{ color: "var(--text)", fontSize: "var(--seed-font-size-t4-static)", fontWeight: 600, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {heading}
+            {detail && <span style={{ fontSize: "var(--seed-font-size-t3-static)", fontWeight: 400, lineHeight: 1.5 }}>{detail}</span>}
+          </div>
+          <div style={{ margin: "3px 0 14px", color: "var(--text-muted)", fontSize: "var(--seed-font-size-t2-static)", fontFamily: "var(--font-mono)" }}>{t("chat.extensionRequest")}</div>
           {request.method === "confirm" && (
             <div style={{ color: "var(--text-muted)", fontSize: "var(--seed-font-size-t3-static)", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{request.message}</div>
           )}

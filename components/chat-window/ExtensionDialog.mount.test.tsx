@@ -82,6 +82,23 @@ test("a select request shows option descriptions and answers with the label alon
   }
 });
 
+test("a question of several paragraphs shows whole, with only its first paragraph as the heading", async () => {
+  for (const gap of ["\n\n", "\r\n\r\n"]) {
+    const title = `Enable it?${gap}The model wrote this call.`;
+    const view = await mount({ type: "extension_ui_request", id: "select-2", method: "select", title, options: ["Keep off", "Enable"] });
+    try {
+      const shown = view.surface.querySelector<HTMLElement>("#extension-request-select-2");
+      assert.ok(shown);
+      assert.equal(shown.textContent, title);
+      const detail = shown.querySelector("span");
+      assert.equal(detail?.style.fontWeight, "400");
+      assert.equal(detail?.textContent, `${gap}The model wrote this call.`);
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
 test("the non-modal surface leaves focus where the user moved it when it closes", async () => {
   const view = await mount({ type: "extension_ui_request", id: "input-2", method: "input", title: "Name" });
   try {
