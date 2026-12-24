@@ -5,25 +5,33 @@ import type { Exec } from "./index";
 
 /**
  * 이 세션이 만든 공식 ego TaskSpace의 기록과 정리(사용자 결정 2026-12-22: 답변이 끝나면 닫는다).
- * `claim-prelude.js`가 ego 런타임의 `createTaskSpace`를 감싸 공간이 생기는 순간 세션 파일에 한 줄을 남긴다. 이름이나 소유 표시로 고르면
- * 동시에 도는 다른 세션의 공간까지 닫으므로 이 기록만 근거로 쓴다. `ego_browser`는 스크립트 앞에, 셸 호출은 `linux/bin/ego-browser`
- * 래퍼가 앞에 붙인다. 그 파일은 오류 줄 번호가 밀리지 않게 한 줄이어야 한다.
+ * `claim-prelude.js`가 ego 런타임의 `createTaskSpace`를 감싸 공간이 생기는 순간 세션 파일에 한 줄을 남기고, 사용자에게 넘기는 순간
+ * (`handOff()`, `finish({ keep })`)에도 한 줄을 더한다. 이름이나 소유 표시로 고르면 동시에 도는 다른 세션의 공간까지 닫으므로 이 기록만 근거로 쓴다.
+ * `ego_browser`는 스크립트 앞에, 셸 호출은 `linux/bin/ego-browser` 래퍼가 앞에 붙인다. 그 파일은 오류 줄 번호가 밀리지 않게 한 줄이어야 한다.
  */
 export interface SpaceClaim {
   id: number;
-  name: string;
+  /** 이 세션이 만들지 않은 공간을 넘기면 `handed` 줄만 남아 이름이 없다. */
+  name?: string;
   /** 공간을 만든 ego 브라우저 프로세스. 번호는 이 프로세스 안에서만 유일하다. */
   host: number;
   /** 공간과 함께 생긴 첫 탭. `useOrCreateTaskSpace()`처럼 저수준으로 만든 공간에서는 ego가 이 탭의 주인을 `unknown`으로 두고, `finish()`가 닫지 않고 사용자에게 넘긴다. */
   tab?: string;
+  /** 사용자에게 넘긴 횟수. 넘길 때마다 1인 줄이 붙고 읽을 때 더한다. */
+  handed?: number;
+  /** 넘긴 답변이 끝났을 때의 `handed`. 지금 값과 다르면 그 뒤에 다시 넘긴 것이다. */
+  ended?: number;
+  /** 그다음 답변까지 끝났을 때의 `handed`. 지금 값과 같고 아직 열려 있으면 알린다. */
+  due?: number;
+  /** 사용자에게 알렸다. */
+  told?: boolean;
 }
 
 export interface KeptSpace {
-  id: number;
-  name: string;
+  claim: SpaceClaim;
   titles: string[];
-  /** unsaved: 저장하지 않은 입력이 있다. unknown: 페이지가 답하지 않아 확인하지 못했다. */
-  reason: "unsaved" | "unknown";
+  /** unsaved: 저장하지 않은 입력이 있다. unknown: 페이지가 답하지 않아 확인하지 못했다. left: 사용자에게 넘어가 있다. */
+  reason: "unsaved" | "unknown" | "left";
 }
 
 export const claimsDir = (): string => process.env.CUELO_EGO_CLAIMS_DIR || join(homedir(), ".omp", "agent", "ego-spaces");
@@ -41,17 +49,27 @@ export const parentClaimKey = (sessionFile: string): string => fileKey(dirname(s
 const hook = readFileSync(join(import.meta.dir, "claim-prelude.js"), "utf8").trim();
 export const claimPrelude = (key: string): string => `globalThis.__cueloEgoClaims=${JSON.stringify(claimsPath(key))};${hook}`;
 
-export function readClaims(key: string): SpaceClaim[] {
-  let text: string;
+function readLines(key: string): SpaceClaim[] {
   try {
-    text = readFileSync(claimsPath(key), "utf8");
+    return readFileSync(claimsPath(key), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as SpaceClaim);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-  // 공간이 생긴 직후 한 줄, 첫 탭을 알아낸 뒤 같은 공간을 한 줄 더 적는다. 뒤의 줄이 이긴다.
-  const claims = text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as SpaceClaim);
-  return [...new Map(claims.map((claim) => [`${claim.host} ${claim.id}`, claim])).values()];
+}
+
+/** 한 공간의 줄은 여러 개이고, 셸로 만들어 eval Python으로 넘기면 파일도 갈린다. 합쳐서 공간마다 하나로 돌려준다. 파일끼리는 순서가 없어 횟수는 더하거나 큰 쪽을 쓴다. */
+export function readClaims(...keys: string[]): SpaceClaim[] {
+  const claims = new Map<string, SpaceClaim>();
+  for (const line of keys.flatMap(readLines)) {
+    const at = `${line.host} ${line.id}`;
+    const before = claims.get(at);
+    const claim = { ...before, ...line };
+    if (before?.handed) claim.handed = before.handed + (line.handed ?? 0);
+    for (const mark of ["ended", "due"] as const) if (before?.[mark]) claim[mark] = Math.max(before[mark], line[mark] ?? 0);
+    claims.set(at, claim);
+  }
+  return [...claims.values()];
 }
 
 const same = (a: SpaceClaim, b: SpaceClaim) => a.id === b.id && a.host === b.host;
@@ -105,7 +123,8 @@ export function hasUnsavedInput(): boolean {
 
 const MARK = "cuelo-ego-sweep: ";
 
-/** ego 런타임에서 돈다. 공간을 새로 만들거나 되찾지 않고, 기록에 있으며 에이전트가 아직 쥔 공간만 닫는다. */
+/** ego 런타임에서 돈다. 공간을 새로 만들거나 되찾지 않고, 기록에 있으며 에이전트가 아직 쥔 공간만 닫는다.
+ * 넘긴 공간에 명령을 보내면 ego가 스크립트 전체를 멈추므로 목록에 있는 제목만 읽는다(0.6.6.20 실측). */
 export function buildSweep(claims: readonly SpaceClaim[]): string {
   return `const claims = ${JSON.stringify(claims)};
 const unsaved = ${hasUnsavedInput.toString()};
@@ -114,7 +133,8 @@ const gone = [], kept = [];
 for (const claim of claims) {
   const space = claim.host === process.ppid ? spaces.find((item) => item.id === claim.id && item.name === claim.name) : undefined;
   if (!space) { gone.push(claim); continue; }
-  if (space.createdBy !== "agent" || space.ownership !== "agent") continue;
+  if (space.createdBy !== "agent") continue;
+  if (space.ownership !== "agent") { kept.push({ claim, titles: space.recentTabTitles ?? [], reason: "left" }); continue; }
   try {
     const task = await taskSpace(space.id);
     const tabs = await task.tabs();
@@ -130,7 +150,7 @@ for (const claim of claims) {
       if (state) found.push({ state, title: tab.title });
     }
     if (found.length > 0) {
-      kept.push({ id: space.id, name: space.name, titles: found.map((tab) => tab.title), reason: found.some((tab) => tab.state === "unsaved") ? "unsaved" : "unknown" });
+      kept.push({ claim, titles: found.map((tab) => tab.title), reason: found.some((tab) => tab.state === "unsaved") ? "unsaved" : "unknown" });
       continue;
     }
     const first = tabs.find((tab) => tab.openedBy === "unknown" && tab.targetId === claim.tab);
@@ -148,7 +168,7 @@ console.log(${JSON.stringify(MARK)} + JSON.stringify({ gone, kept }));
 
 /** 기록된 공간을 정리하고 남긴 공간을 돌려준다. ego가 꺼져 있거나 실패하면 기록을 그대로 두고 다음 기회에 다시 본다. */
 export async function sweepSpaces(exec: Exec, keys: readonly string[]): Promise<KeptSpace[]> {
-  const claims = keys.flatMap(readClaims);
+  const claims = readClaims(...keys);
   if (claims.length === 0) return [];
   const result = await exec(["nodejs"], buildSweep(claims), { timeoutMs: 30_000, allowLaunch: false });
   // ego-browser nodejs는 console.log를 stderr로 보낼 수 있다.
