@@ -19,7 +19,8 @@ interface RoutingPolicy {
   modelSelection: {
     defaultMakerModelConfigPath: string;
     profiles: Record<string, { modelConfigPath: string } & (
-      | { startEffort: MakerEffortRange["start"]; maxEffort: MakerEffortRange["max"] }
+      | { startEffort: "medium" | "high"; maxEffort: "xhigh" }
+      | { startEffort: "medium"; maxEffort: "high" }
       | { startEffort: "medium"; maxEffort: "medium" }
       | { startEffort: "xhigh"; maxEffort: "xhigh" }
       | { startEffort: "high"; maxEffort: "high" }
@@ -325,7 +326,9 @@ export function registerMakerRouting(deps: RoutingDeps) {
       // Only ordinary auto ranges survive a resume. Pin all other efforts at admission.
       const profile = selected.profile;
       let effort = "auto";
-      if (profile.maxEffort === "xhigh" && profile.startEffort !== "xhigh") {
+      if (profile.startEffort === "medium" && profile.maxEffort === "high") {
+        ranges.push([itemIndex, { start: profile.startEffort, max: profile.maxEffort }]);
+      } else if (profile.maxEffort === "xhigh" && profile.startEffort !== "xhigh") {
         ranges.push([itemIndex, { start: profile.startEffort, max: profile.maxEffort }]);
       } else if (profile.maxEffort === "medium" && profile.startEffort === "low") {
         const supported: readonly string[] = model.thinking.efforts;

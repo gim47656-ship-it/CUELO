@@ -1,6 +1,6 @@
 export type AutoEffortFloor = "low" | "medium" | "high" | "xhigh";
 
-export type MakerEffortRange = { start: "medium" | "high"; max: "xhigh" };
+export type MakerEffortRange = { start: "medium" | "high"; max: "xhigh" } | { start: "medium"; max: "high" };
 
 export interface AutoEffortInput {
   provider: string;

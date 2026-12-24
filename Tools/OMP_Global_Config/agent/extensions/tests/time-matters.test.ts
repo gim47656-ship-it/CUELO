@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createAssistantMessageEventStream, type AssistantMessage, type Message } from "@oh-my-pi/pi-ai";
+import { createAssistantMessageEventStream, type AssistantMessage, type Effort, type Message } from "@oh-my-pi/pi-ai";
 import { AuthStorage, createAgentSession, ModelRegistry, SessionManager, Settings, type AgentSession, type CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,7 +14,8 @@ async function requests(modelId: string, drive: (session: AgentSession) => Promi
   const registry = new ModelRegistry(auth, join(root, "models.yml"));
   registry.registerProvider("time-test", {
     api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", apiKey: "local",
-    models: [{ id: modelId, name: modelId, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1024 }],
+    models: [{ id: modelId, name: modelId, reasoning: options.thinkingLevel !== undefined, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1024,
+      ...(options.thinkingLevel === undefined ? {} : { thinking: { mode: "effort", efforts: ["low", "medium", "high", "xhigh", "max"] } as never }) }],
   });
   const model = registry.find("time-test", modelId)!;
   const sent: Message[][] = [];
@@ -70,4 +71,23 @@ test("other models and Makers get no message", async () => {
     expect(text(messages.at(-1)!)).toEndWith("Build it.");
     expect(sentences(messages)).toBe(0);
   }
+});
+
+test("a pinned xhigh or max and an ultrathink request get no time pressure; Auto's own leftover level still does", async () => {
+  const [xhigh, high, max] = await requests("claude-opus-5-6", async (session) => {
+    await session.prompt("Prove it.");
+    session.setThinkingLevel("high" as Effort);
+    await session.prompt("Build it.");
+    session.setThinkingLevel("max" as Effort);
+    await session.prompt("Prove it again.");
+  }, { thinkingLevel: "xhigh" as Effort });
+  expect([xhigh!, high!, max!].map(sentences)).toEqual([0, 1, 1]);
+  let leftover: unknown;
+  const [deep, ordinary] = await requests("claude-opus-5-6", async (session) => {
+    await session.prompt("ultrathink about the race.");
+    leftover = session.thinkingLevel;
+    await session.prompt("Now rename it.");
+  }, { thinkingLevel: "auto" });
+  expect(leftover).toBe("max");
+  expect([deep!, ordinary!].map(sentences)).toEqual([0, 1]);
 });

@@ -1445,8 +1445,10 @@ if (policy !== null) {
         const effort = profile === "COUPLED_ASTRA" ? "medium" : "high";
         check(entry?.modelConfigPath === "modelRoles.implAstra" && entry?.workClass === "HARD" &&
           entry?.startEffort === effort && entry?.maxEffort === effort, `${where}는 Astra ${effort} 고정이다.`);
-      } else if (["NORMAL_DEEPSEEK", "NORMAL_SOL", "NORMAL_OPUS", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
+      } else if (["NORMAL_DEEPSEEK", "NORMAL_SOL", "HARD_CODE_OPUS", "HARD_UI_OPUS"].includes(profile)) {
         check(entry?.startEffort === "high" && entry?.maxEffort === "high", `${where}는 high 고정이다.`);
+      } else if (profile === "NORMAL_OPUS") {
+        check(entry?.startEffort === "medium" && entry?.maxEffort === "high", `${where}는 medium에서 시작하고 상한은 high다.`);
       } else {
         check(["medium", "high"].includes(entry?.startEffort) && entry?.maxEffort === "xhigh",
           `${where}는 시작값으로 medium 또는 high를, 상한으로 xhigh를 써야 한다.`);

@@ -8,8 +8,8 @@ const dir = process.env.OMP_DELEGATION_MODEL_DIR
   || join(agentDir ? dirname(agentDir) : join(homedir(), '.omp'), 'cache/delegation-router/minilm-2c4055b');
 const guidance = {
   solo: 'Use Main alone for optional work.',
-  owner: 'Consider one Maker owning the full eligible scope, only if Auto savings justify it. Otherwise stay solo.',
-  parallel: 'Compare independent parallel scopes against solo and one owner. Split only if Auto savings justify it.',
+  owner: 'Consider one Maker owning the full eligible scope, only if that clearly helps. Otherwise stay solo.',
+  parallel: 'Compare independent parallel scopes against solo and one owner. Split only if that clearly helps.',
 };
 type Route = keyof typeof guidance;
 

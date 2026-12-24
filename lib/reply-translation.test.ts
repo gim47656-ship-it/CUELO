@@ -98,8 +98,8 @@ describe("attachReplyTranslations", () => {
 
 test("요청마다 붙는 시간 안내는 대화에도 작업 로그에도 줄을 만들지 않는다", () => {
   let handler!: (event: unknown, ctx: unknown) => { message: Omit<CustomMessage, "role"> };
-  timeMatters({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
-  const { message } = handler({ reason: "prompt" }, { agent: { kind: "main" }, model: { id: "claude-opus-5-6" } });
+  timeMatters({ on: (_name: string, fn: typeof handler) => { handler = fn; }, getThinkingLevel: () => "high" } as unknown as ExtensionAPI);
+  const { message } = handler({ reason: "prompt", prompt: "질문" }, { agent: { kind: "main" }, model: { id: "claude-opus-5-6" } });
   const messages: AgentMessage[] = [user("질문"), { role: "custom", ...message }, assistant("답", 1000)];
   for (const busy of [false, true]) {
     const { main, process } = partitionTranscriptPlan(messages, buildTranscriptRenderPlan(messages, { sessionBusy: busy }));

@@ -21,13 +21,10 @@ Makers return concise results, evidence and artifact paths. Judge those without 
 type Level = "off" | "small" | "strict";
 const FINISH = "Reuse passing checks on unchanged inputs. Fill evidence gaps for each user requirement and required gate, then stop. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
-const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself; a localized fix and its regression check are one unit of work. Handle one or two local slices sequentially yourself when files, contracts and checks are settled. Avoid process commentary.
-Auto: before splitting, compare solo with one Maker owning the whole eligible scope, counting Main coordination, Makers, helpers and integration at equal quality. Delegate optional work only for a credible 20% saving in wall time, model-priced cost or Main Astra spend (e.g., offloading to flat-rate Claude Makers) with at most 10% growth in each of the others. Prefer solo for small modules, scriptable scans or uncertain gains. Keep explicit assignments and required reviews.
-Delegating: stop scoping once ownership, shared contracts, safety boundaries and acceptance are clear; give the goal and constraints, not a worked solution. The Maker investigates, designs, implements, tests and fixes its scope. Check evidence per acceptance criterion; follow up only on gaps, conflicts, changed inputs and integration. Approvals and final acceptance stay with Main.
-Batch independent questions about one input into one call and known independent lookups into one turn; after editing, run independent checks together, keeping each exit status. Split at data dependencies, approval boundaries, shared writes or resource contention; never merge separate review gates.
-Keep checks compact at the changed boundary: reuse a focused real-dependency reproduction as the regression test, don't duplicate coverage elsewhere, and for larger changes share validation logic across entry points and check edge cases together.
-Consult rule://subagent before delegation. Launch required independent verification once its implementation snapshot is fixed, overlapping your own checks on separate paths; give it a concrete uncovered risk and ask for the smallest decisive probe and a brief result. Incorporate findings before required cross_review; don't reopen an unchanged PASS.
-${FINISH}`;
+const SMALL_GUIDANCE = `Thin Main: understand the whole problem, then solve it in the most effective way. Choose the implementation and any work split yourself; do ordinary single tasks yourself.
+Verify with the provided tests and real execution results. Preserve existing behavior and compatibility.
+Use another agent only when independent parallel work or separate verification clearly helps. Read rule://subagent first and give the goal, constraints, ownership and acceptance, not a worked solution. Keep explicit user assignments and required reviews. Approvals, review resolution, publication and final acceptance stay with Main.
+Don't repeat a passing check on unchanged inputs. Stop once the request and every required gate are met, and state what you could not verify.`;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };

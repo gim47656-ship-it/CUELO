@@ -76,7 +76,7 @@ Main이 Claude Opus 5.6이면 15초를 넘긴 `bash` 명령 뒤에 느린 명령
 
 Main이 Claude Opus 5.6이면 `bash`나 `eval` 스크립트로 파일 글을 바꾼 뒤에 `edit`를 쓰라는 안내도 붙입니다. 스크립트는 옛 글까지 다시 써서 응답이 길어지기 때문입니다. 10분에 한 번까지 보내며 CP949를 다루는 스크립트에는 붙이지 않습니다. 끄려면 프로필의 `extensions/script-edit.ts`를 지웁니다.
 
-Main이 Claude Opus 5.6이면 사용자가 보낸 요청마다 뒤에 「시간이 중요하니 줄일 수 있는 시간은 쓰지 말고 맞는 결과를 빨리 내라」는 뜻의 [Anthropic 문장](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence#show-the-model-elapsed-time)을 하나 붙입니다. 코딩 과제 비교에서 응답과 추론이 짧아져 완료가 빨라졌고 숨은 시험 통과 수는 같았습니다. 에이전트가 직접 쓰는 시험 코드는 짧아집니다. 모델에게만 보내므로 채팅에는 보이지 않고 실행 X선에서 볼 수 있습니다. 끄려면 프로필의 `extensions/time-matters.ts`를 지웁니다.
+Main이 Claude Opus 5.6이면 사용자가 보낸 요청마다 뒤에 「시간이 중요하니 줄일 수 있는 시간은 쓰지 말고 맞는 결과를 빨리 내라」는 뜻의 [Anthropic 문장](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence#show-the-model-elapsed-time)을 하나 붙입니다. 코딩 과제 비교에서 응답과 추론이 짧아져 완료가 빨라졌고 숨은 시험 통과 수는 같았습니다. 에이전트가 직접 쓰는 시험 코드는 짧아집니다. 추론 강도를 직접 `xhigh`나 `max`로 고른 세션과 `ultrathink`를 쓴 요청에는 붙이지 않습니다. Auto가 스스로 올린 강도는 여기에 해당하지 않습니다. 모델에게만 보내므로 채팅에는 보이지 않고 실행 X선에서 볼 수 있습니다. 끄려면 프로필의 `extensions/time-matters.ts`를 지웁니다.
 
 `write`로 파일을 쓰면 결과에 실제 줄 번호가 세 줄 간격으로 붙습니다. `edit`는 줄 번호로 고칠 자리를 정하는데, 전에는 `write` 결과에 번호가 없어 모델이 줄을 세다가 다른 줄을 고치곤 했습니다. 600줄이 넘는 파일은 번호 목록이 200줄을 넘지 않게 간격을 넓히고, 저장하면서 내용이 바뀐 파일에는 붙이지 않습니다. 모든 모델과 Maker에 적용됩니다. 끄려면 프로필의 `extensions/write-line-numbers.ts`를 지웁니다.
 
@@ -323,7 +323,7 @@ WSL 갱신은 진행 기록의 서버 세대를 Linux 부팅 ID와 프로세스 
 
 일일 사용 비중에 따른 YUKI 시작 예외 처리가 제거되었습니다. 고정 설정이 없는 신규 세션은 설정된 Main 기본값을 사용하며, 명시적 지정, 재개, 분기 및 하위 작업의 선택 사항은 그대로 유지됩니다. 문맥 창과 압축 시점 설정은 구독 사용 한도를 늘려 주지 않습니다. 모델 품질 비교는 [평가 조건과 결과](./maker-quality.md)의 한계와 함께 봅니다.
 
-고정 강도 프로필은 그 강도로 발주합니다. `LIGHT_DEEPSEEK`은 `low`, `NORMAL_DEEPSEEK`, `HARD_CODE_ASTRA`, `REDESIGN_ASTRA`, `NORMAL_SOL`, `NORMAL_OPUS`, `HARD_UI_OPUS`, `HARD_CODE_OPUS`는 `high`, `COUPLED_ASTRA`는 `medium`입니다. `LIGHT_SONNET`, `LIGHT_TERRA`, `LIGHT_ASTRA`는 발주할 때 한 번 `low`나 `medium`을 고릅니다. 나머지 프로필은 `:auto`로 발주하며, 프로필의 시작값은 로컬 판정 전이나 로컬 판정을 끈 경로에서 쓰고 상한은 `xhigh`입니다. 발주의 `model`은 정확한 프로필 ID를 먼저 찾고, 그다음 `deepseek/deepseek-v4-flash:low`나 `@implAstra:high`처럼 강도를 붙인 모델이면 그 강도로 고정된 프로필을, 그것도 없으면 그 모델의 첫 프로필을 고릅니다. 요청한 강도가 실제 강도와 다르면 발주 알림이 실제로 적용한 강도(`'이름' low→:medium`)를 알려 주므로 같은 일을 다시 발주하지 않습니다. 한 세션의 Opus, Fable, Astra Maker 발주가 6회를 넘으면 막지 않고 사용자에게 횟수와 이유를 알리라고 안내합니다.
+고정 강도 프로필은 그 강도로 발주합니다. `LIGHT_DEEPSEEK`은 `low`, `NORMAL_DEEPSEEK`, `HARD_CODE_ASTRA`, `REDESIGN_ASTRA`, `NORMAL_SOL`, `HARD_UI_OPUS`, `HARD_CODE_OPUS`는 `high`, `COUPLED_ASTRA`는 `medium`입니다. `LIGHT_SONNET`, `LIGHT_TERRA`, `LIGHT_ASTRA`는 발주할 때 한 번 `low`나 `medium`을 고릅니다. 나머지 프로필은 `:auto`로 발주하며, 프로필의 시작값은 로컬 판정 전이나 로컬 판정을 끈 경로에서 쓰고 상한은 `xhigh`입니다. `NORMAL_OPUS`만 `medium`에서 시작하고 상한이 `high`이며, 쉬었다가 다시 깨운 Maker에도 이 상한이 유지됩니다. 발주의 `model`은 정확한 프로필 ID를 먼저 찾고, 그다음 `deepseek/deepseek-v4-flash:low`나 `@implAstra:high`처럼 강도를 붙인 모델이면 그 강도로 고정된 프로필을, 그것도 없으면 그 모델의 첫 프로필을 고릅니다. 요청한 강도가 실제 강도와 다르면 발주 알림이 실제로 적용한 강도(`'이름' low→:medium`)를 알려 주므로 같은 일을 다시 발주하지 않습니다. 한 세션의 Opus, Fable, Astra Maker 발주가 6회를 넘으면 막지 않고 사용자에게 횟수와 이유를 알리라고 안내합니다.
 
 `solutionSpace`에는 작업량이 아니라 해결 방법이나 설계가 이미 정해졌는지, 어떤 원인·설계 후보가 아직 열려 있는지 등 남은 판단이 얼마나 열려 있는지를 적으며, 모델·등급·강도나 다른 작업과의 조정은 적지 않습니다. 열린 항목에는 타당한 설계가 여럿이거나 원인을 모르는 판단과 증거로 확인된 계약 충돌만 적고, 기존 패턴·명세·Main 방향이 이미 정한 열 너비·배치·문구 같은 국소 세부는 주어진 제약으로 적습니다. 이 기준은 정확한 서술을 위한 것이고 모델이나 강도를 올리고 내리는 수단이 아니며, 같은 전역 프로필을 쓰는 모든 프로젝트의 새 발주에 적용합니다.
 

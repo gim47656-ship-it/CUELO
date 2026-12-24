@@ -273,7 +273,7 @@ describe("jev-runtime pre-dispatch", () => {
     const brief = GUARDED_TASK.replace("PURPOSE: primary\n", "");
     const task = taskCall("direct", brief, { name: "Direct", model: "@implOpus:low", effort: "medium" });
     const result = await harness.emit("tool_call", task) as { input: Record<string, unknown> };
-    expect(result.input).toMatchObject({ name: "Direct", task: brief, model: "test/broad:high" });
+    expect(result.input).toMatchObject({ name: "Direct", task: brief, model: "test/broad:auto" });
     expect(result.input).not.toHaveProperty("effort");
     await harness.emit("tool_result", {
       ...task, type: "tool_result", input: result.input, isError: false,
@@ -596,7 +596,7 @@ describe("jev-runtime pre-dispatch", () => {
     appendFileSync(harness.ledgerPath, `${JSON.stringify({ type: "cross-review", sessionId: "session-other", padding: "x".repeat(1 << 20) })}\n`);
     const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
       .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
-    await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", `${opus}:high`);
+    await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", `${opus}:auto`);
     expect(spawnNotes().at(-1)).toContain("고비용 Maker 발주가 상한을 넘었다: Opus·Fable 13회(상한 12회)");
     expect(spawnNotes().at(-1)).not.toContain("Astra");
     expect(spawnNotes().at(-1)).toContain("Main이 직접 처리하거나 NORMAL_SONNET, LIGHT_SONNET");

@@ -165,7 +165,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
    | `implTerra` | 직접 선택하는 읽기 전용 조사 | low와 medium을 지원하는 모델을 지정합니다. |
    | `implSol` | 직접 선택하는 작업 | 지원되는 Sol 모델을 지정합니다. |
    | `implSonnet` | 단순 수정, 문서, 독립 조사와 일반 구현, 일반 UI 기본 담당 | 지원되는 Sonnet 모델을 지정합니다. |
-   | `implOpus` | 직접 선택하는 일반 작업 | high를 지원하는 Opus 모델을 지정합니다. |
+   | `implOpus` | 직접 선택하는 일반 작업 | medium과 high를 지원하는 Opus 모델을 지정합니다. |
    | `makerHardUiOpus` | 고난도 UI 작업 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardCodeOpus` | 설계가 정해진 모듈 연동 | 지원되는 Opus 모델을 지정합니다. |
    | `makerHardCodeSonnet` | 직접 선택하는 고난도 UI 또는 코드 작업 | 지원되는 Sonnet 모델을 지정합니다. |

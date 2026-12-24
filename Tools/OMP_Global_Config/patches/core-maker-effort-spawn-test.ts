@@ -31,6 +31,7 @@ const { AgentLifecycleManager } = await import(`${src}/registry/agent-lifecycle.
 const { revivePersistedSubagent } = await import(`${src}/task/persisted-revive.ts`);
 const { SessionManager } = await import(`${src}/session/session-manager.ts`);
 const { initializeExtensions } = await import(`${src}/modes/runtime-init.ts`);
+const { loadLegacyPiModule } = await import(`${src}/extensibility/plugins/legacy-pi-compat.ts`);
 const { createAssistantMessageEventStream } = await import(`${packages}/pi-ai/src/utils/event-stream.ts`);
 const { resolveModelServiceTier } = await import(`${packages}/pi-ai/src/types.ts`);
 const { getBundledModel } = await import(`${packages}/pi-catalog/src/models.ts`);
@@ -42,8 +43,10 @@ const rangeKey = Symbol.for("cuelo.makerEffort");
 const effortConfig = parseAutoEffortConfig("autoEffort:\n  escalateChildTools: 4\n");
 const localConfig = parseAutoEffortConfig("autoEffort:\n  localJudge: true\n");
 const local = "gpt-6.2-sol-local";
-Reflect.set(globalThis, policyKey, (input: Parameters<typeof decideAutoEffort>[0]) =>
-  decideAutoEffort(input, input.modelId === local ? localConfig : effortConfig));
+const policy = (input: Parameters<typeof decideAutoEffort>[0]) =>
+  decideAutoEffort(input, input.modelId === local ? localConfig : effortConfig);
+Reflect.set(globalThis, policyKey, policy);
+const { default: autoEffort } = await loadLegacyPiModule(resolve(import.meta.dir, "../agent/extensions/auto-effort.ts")) as typeof import("../agent/extensions/auto-effort");
 const warmup = spyOn(localJudge, "warmup").mockResolvedValue(false);
 const judge = spyOn(localJudge, "judge").mockResolvedValue({ effort: "low", raw: "low", level: 0, probabilities: [1, 0, 0, 0] });
 const customData = (entries: readonly FileEntry[], type: string) =>
@@ -102,6 +105,7 @@ const task = {
     { name: "BoundedSol", agent: "maker", task: "Implement fixture bounded Sol", model: `openai/${SOL}:auto`, solutionSpace: "bounded choice" },
     { name: "Astra", agent: "maker", task: "Implement fixture Astra", model: `openai/${ASTRA}:auto`, solutionSpace: "open design" },
     { name: "LocalSol", agent: "maker", task: "Implement fixture local Sol", model: `openai/${local}:auto`, solutionSpace: "fixed contract" },
+    { name: "CappedOpus", agent: "maker", task: "Implement fixture capped Opus", model: `openai/${local}:auto`, solutionSpace: "fixed contract" },
     { name: "Research", agent: "maker", task: "Read fixture notes", model: `openai/${ASTRA}:low`, solutionSpace: "known source" },
     { name: "Documentation", agent: "maker", task: "Compare fixture notes", model: `openai/${ASTRA}:medium`, solutionSpace: "compare evidence" },
   ],
@@ -118,13 +122,16 @@ try {
     enableLsp: false, enableMCP: false, enableIrc: false, skipPythonPreflight: true,
     toolNames: ["task"], skills: [], rules: [], contextFiles: [], disableExtensionDiscovery: true,
     extensions: [
+      // The production extension restores a medium-to-high range on revival; the fixture keeps its own policy.
+      (pi: ExtensionAPI) => { autoEffort(pi); Reflect.set(globalThis, policyKey, policy); },
       (pi: ExtensionAPI) => pi.on("tool_call", event => {
         if (event.toolName !== "task") return;
         assert.match(JSON.stringify(event.input), /"model":"NORMAL_SOL"/);
         // Routing resolves the profile name to the canonical model and attaches each range
         // before returning its revision, as beforeTask does.
         const items = (event.input.tasks as typeof task.tasks).map(item => item.model === "NORMAL_SOL" ? { ...item, model: `openai/${SOL}:auto` } : item);
-        items.filter(item => item.model.endsWith(":auto")).forEach((item, i) => Reflect.set(item, rangeKey, { start: i === 0 ? "medium" : "high", max: "xhigh" }));
+        items.filter(item => item.model.endsWith(":auto")).forEach((item, i) => Reflect.set(item, rangeKey,
+          item.name === "CappedOpus" ? { start: "medium", max: "high" } : { start: i === 0 ? "medium" : "high", max: "xhigh" }));
         return { input: { ...event.input, tasks: items } };
       }),
       (pi: ExtensionAPI) => pi.on("tool_call", event => {
@@ -161,7 +168,7 @@ try {
     return stream;
   }) as typeof session.agent.streamFn;
   await initializeExtensions(session, { reportSendError: (_action: string, error: unknown) => runtimeErrors.push(error), reportRuntimeError: (error: unknown) => runtimeErrors.push(error) });
-  await session.prompt("Dispatch the six fixture Makers.");
+  await session.prompt("Dispatch the seven fixture Makers.");
   assert.deepEqual(runtimeErrors, []);
   const taskCall = session.messages.flatMap(m => m.role === "assistant" ? m.content : []).find(block => block.type === "toolCall" && block.id === "task-routed-makers");
   assert.ok(taskCall && taskCall.type === "toolCall");
@@ -174,14 +181,15 @@ try {
   // 19.4.10 removed `async.enabled`: a session with a job manager always runs non-blocking agents as background jobs.
   await session.asyncJobManager!.waitForAll();
   await session.waitForRunEnd();
-  assert.equal(requests.length, 7, "six children start; HardSol makes one follow-up after reading");
+  assert.equal(requests.length, 8, "seven children start; HardSol makes one follow-up after reading");
   const registry = AgentRegistry.global();
   const lifecycle = AgentLifecycleManager.global();
   for (const [index, item] of task.tasks.entries()) {
     const refs: AgentRef[] = registry.list();
     const ref = refs.find(row => row.parentId === "Main" && row.id.includes(item.name));
     assert.ok(ref?.session instanceof AgentSession && ref.sessionFile, `missing child ${item.name}: ${refs.map(row => row.id).join(", ")}`);
-    const expected = { start: index === 0 ? "medium" : "high", max: "xhigh" };
+    const capped = item.name === "CappedOpus";
+    const expected = capped ? { start: "medium", max: "high" } : { start: index === 0 ? "medium" : "high", max: "xhigh" };
     const entries = ref.session.sessionManager.getEntries();
     if (index === 0) {
       const starts = entries.filter(entry => entry.type === "custom" && entry.customType === "tool_execution_start");
@@ -192,7 +200,7 @@ try {
     }
     const fixed = item.name === "Research" ? "low" : item.name === "Documentation" ? "medium" : undefined;
     assert.deepEqual(customData(entries, "cuelo-maker-effort"), fixed ? undefined : expected);
-    const localRoute = item.name === "LocalSol";
+    const localRoute = item.name === "LocalSol" || capped;
     const initial = localRoute ? entries.find((entry): entry is CustomEntry =>
       entry.type === "custom" && entry.customType === "auto-thinking-decision")?.data : customData(entries, "auto-thinking-decision");
     const decision = initial as { applied?: string; classifier?: string } | undefined;
@@ -241,12 +249,18 @@ try {
           assert.equal(revived.thinkingLevel, expected.start);
         }
       }
+      if (capped) {
+        // A person's follow-up is judged again; the revived Maker must still stop at high.
+        await revived.prompt("Now settle the open design question.");
+        const bounds = judge.mock.calls.at(-1)?.[1] as { cap?: string } | undefined;
+        assert.equal(bounds?.cap, "high");
+      }
       assert.equal(revived.serviceTierByFamily.openai, "priority");
       console.log(`${item.name}: cold revive restored ${fixed ? "fixed" : "Auto"} ${revived.thinkingLevel} and Fast`);
     } finally { await revived.dispose(); }
   }
-  assert.equal(requests.length, 14, "all revived sessions requested; HardSol also continued after its fourth read");
-  assert.equal(judge.mock.calls.length, 1, "the first local Maker assignment, not its later parent delivery, was judged");
+  assert.equal(requests.length, 17, "all revived sessions requested; HardSol also continued after its fourth read and CappedOpus after a person's prompt");
+  assert.equal(judge.mock.calls.length, 3, "both first local Maker assignments and the person's prompt, not later parent deliveries, were judged");
   for (const request of requests) assert.doesNotMatch(JSON.stringify(request), /cuelo[.-]maker[.-]?effort|startEffort|maxEffort/i);
   console.log("Admission, parallel child startup, persisted revival, Fast, and request-head isolation verified.");
 } finally {

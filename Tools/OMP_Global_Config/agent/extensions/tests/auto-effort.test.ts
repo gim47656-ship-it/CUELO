@@ -152,8 +152,8 @@ test("registered policy matches pure policy across reload, mtime change and miss
   const path = join(dir, "config.yml");
   const raw = 'autoEffort:\n  holdMaxChars: 2\n  floorHigh: "synthetic/*"\n  capHigh: "synthetic/*"\n';
   writeFileSync(path, raw);
-  register({} as never);
-  register({} as never);
+  register({ on() {} } as never);
+  register({ on() {} } as never);
   const policy = Reflect.get(globalThis, key) as (value: AutoEffortInput) => unknown;
   expect(policy(input())).toEqual({ floor: "high", ceiling: "high", hold: true, ...mainLoad });
   for (const value of [input(), input({ request: "hi" }), input({ added: "new evidence longer than two" })]) {
@@ -171,7 +171,7 @@ test("R1-ANT-6 registered wrapper forwards role and origin inputs plus all routi
   const dir = mkdtempSync(join(tmpdir(), "auto-effort-wrapper-")); scratch.push(dir);
   process.env.PI_CODING_AGENT_DIR = dir;
   writeFileSync(join(dir, "config.yml"), 'autoEffort:\n  raiseAt: 0.5\n  holdPrefixes: "[CI조율"\n  escalateMainTools: 40\n  escalateMainErrors: 4\n  escalateChildTools: 0\n  escalateChildErrors: 15\n');
-  register({} as never);
+  register({ on() {} } as never);
   const policy = Reflect.get(globalThis, key) as (value: AutoEffortInput) => unknown;
   expect(policy(input({ child: true }))).toEqual({ raiseAt: 0.5, escalateTools: 0, escalateErrors: 15 });
   expect(policy(input({ agentOrigin: true }))).toEqual({ raiseAt: 0.5, escalateTools: 40, escalateErrors: 4, hold: true, holdSource: "agent" });
@@ -238,4 +238,7 @@ test("local v7 ignores Main and Maker floors; holds and the ceiling stay in effe
   const maker = { ...eligible, child: true, makerEffort: { start: "high", max: "xhigh" } } as const;
   expect(decideAutoEffort(maker, config)).toEqual({ localJudge: true, floor: "low", ceiling: "xhigh", escalateTools: 100, escalateErrors: 15 });
   expect(decideAutoEffort({ ...maker, localRoute: false }, config).floor).toBe("high");
+  const opus = { ...maker, makerEffort: { start: "medium", max: "high" } } as const;
+  expect(decideAutoEffort(opus, config)).toMatchObject({ localJudge: true, floor: "low", ceiling: "high" });
+  expect(decideAutoEffort({ ...opus, localRoute: false }, config)).toMatchObject({ floor: "medium", ceiling: "high" });
 });

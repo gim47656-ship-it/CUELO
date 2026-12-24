@@ -555,7 +555,7 @@
         "LIGHT_ASTRA": { "modelConfigPath": "modelRoles.implAstra", "workClass": "NORMAL", "startEffort": "low", "maxEffort": "medium" },
         "NORMAL_SOL": { "modelConfigPath": "modelRoles.implSol", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "high" },
         "HARD_CODE_OPUS": { "modelConfigPath": "modelRoles.makerHardCodeOpus", "workClass": "HARD", "startEffort": "high", "maxEffort": "high" },
-        "NORMAL_OPUS": { "modelConfigPath": "modelRoles.implOpus", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "high" },
+        "NORMAL_OPUS": { "modelConfigPath": "modelRoles.implOpus", "workClass": "NORMAL", "startEffort": "medium", "maxEffort": "high" },
         "HARD_CODE_SONNET": { "modelConfigPath": "modelRoles.makerHardCodeSonnet", "workClass": "HARD", "startEffort": "high", "maxEffort": "xhigh" },
         "NORMAL_HAIKU": { "modelConfigPath": "modelRoles.implHaiku", "workClass": "NORMAL", "startEffort": "high", "maxEffort": "xhigh" }
       }

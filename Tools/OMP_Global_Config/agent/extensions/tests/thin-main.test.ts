@@ -516,7 +516,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     const legacy = await SessionManager.open(join(dir, "legacy.jsonl"), dir, undefined, { initialCwd: dir });
     const small = harness(dir, legacy).start() ?? "";
     expect(small).toContain("do ordinary single tasks yourself");
-    expect(small).toContain("one or two local slices sequentially yourself");
+    expect(small).toContain("publication and final acceptance stay with Main");
     expect(small).not.toContain("coordinate only");
   } finally {
     if (prior === undefined) delete process.env.OMP_THIN_MAIN;

@@ -115,8 +115,10 @@ describe("task candidate and reservation admission", () => {
     const result = await h.beforeTask({ tasks }, "default-order");
     expect(result?.input?.tasks).toMatchObject([
       { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` }, { model: `${sonnet}:auto` },
-      { model: `${sonnet}:low` }, { model: "deepseek/deepseek-v4-flash:low" }, { model: `${opus}:high` },
+      { model: `${sonnet}:low` }, { model: "deepseek/deepseek-v4-flash:low" }, { model: `${opus}:auto` },
     ]);
+    // Ordinary Opus work starts at medium and may rise to high, never xhigh.
+    expect(Reflect.get((result?.input?.tasks as object[])[5]!, effortRange)).toEqual({ start: "medium", max: "high" });
   });
 
   test("an explicit effort dropped for :auto is reported once for the spawn notice; role selectors are not", async () => {
