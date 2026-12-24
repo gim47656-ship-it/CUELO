@@ -124,7 +124,7 @@ test("the app's answer reaches the action that waits for it, once", async () => 
  * With `rival`, a Claude sign-in exists too and that model always gives this reply first. With `quick`, so does the
  * official DeepSeek one; `sent` is everything that model was given. `stuck` makes its sign-in or its reply never come.
  */
-async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { ok: boolean; text: string }, rival?: AssistantMessage["content"], quick?: AssistantMessage["content"], request = "부탁", said: string[] = [], stuck?: "sign-in" | "reply") {
+async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { ok: boolean; text: string }, rival?: AssistantMessage["content"], quick?: AssistantMessage["content"], request = "부탁", said: string[] = [], stuck?: "sign-in" | "reply", supported: ConstructorParameters<typeof GlassesSession>[0] = ["set_timer", "volume"]) {
   const saved = globalThis.__ompRuntimePromise;
   const api = "glasses-helper-unit";
   let rounds = 0;
@@ -157,7 +157,7 @@ async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { o
     getApiKeyAndHeaders: ({ provider }: { provider: string }) => provider === "deepseek" && stuck === "sign-in" ? new Promise(() => {}) :
       Promise.resolve({ ok: true, apiKey: provider === "anthropic" ? "sk-ant-oat01-unit" : "unit-test" }),
   } } as never);
-  const session = new GlassesSession(["set_timer", "volume"]);
+  const session = new GlassesSession(supported);
   for (const text of said) session.turn("user", text);
   session.turn("assistant", "비서가 읽은 기억");
   const phone: unknown[] = [];
@@ -188,6 +188,16 @@ test("finished results go straight to the voice, escaped, and the flag stays on 
   expect(done.voice.match(/됐다/g)).toHaveLength(2);
   expect(done.voice.split("</result>")).toHaveLength(2);
   expect(done.voice).not.toContain("<rules>");
+});
+
+test("phone tasks reach only an app that can carry them out", async () => {
+  const open = () => [toolUse("open_app", { name: "카카오맵", finished: true, parts: 1 })];
+  const text = "폰에서 CUELO를 열고 눌러 주세요.";
+  const done = await delegate([open()], { ok: true, text }, undefined, open(), "카맵 좀 켜봐", ["카맵 좀 켜봐"], undefined, ["open_app"]);
+  expect([done.phone, done.voice]).toEqual([[["open_app", { name: "카카오맵" }]], `<result>\n${text}\n</result>`]);
+  const words = [{ type: "text" as const, text: "이 앱으로는 못 열어요." }];
+  const older = await delegate([[toolUse("open_app", { name: "카카오맵", finished: true })], words], { ok: true, text });
+  expect([older.phone, older.voice]).toEqual([[], words[0].text]);
 });
 
 test("a failed or unfinished action goes back to the helper instead of being read out as done", async () => {
