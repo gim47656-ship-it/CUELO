@@ -198,8 +198,10 @@ realConsole.log("[2] 잘못된 화면·timeout: 목표 미달은 timeout 오류�
 	const wrong = await run(`${prologue}
 await save.press();
 return await wait(rowTitle, { timeout: 700 });`);
+	// 마지막 대기가 deadline 직전에 깨면 읽기를 하나 더 시작했다가 버린다. 그때는 횟수 대신 버렸다는 문구로 끝난다(2026-12-25, 병렬 실행에서 관측).
 	const polls = /^wait\(predicate\) timed out after 700ms: the predicate stayed false through (\d+) polls over \d+ms\./.exec(wrong.error?.message ?? "");
-	check("목표 미달은 이름 붙은 timeout ToolError 다(취소 아님)", !wrong.ok && Number(polls?.[1]) === state.rowProbes.length && state.rowProbes.length > 0 && wrong.error?.isAbort === false && wrong.error?.isToolError === true, show(wrong));
+	const stayedFalse = !wrong.ok && Number(polls?.[1]) === state.rowProbes.length && wrong.error?.isAbort === false && wrong.error?.isToolError === true;
+	check("목표 미달은 이름 붙은 timeout ToolError 다(취소 아님)", (stayedFalse || abandoned(wrong, 700)) && state.rowProbes.length > 0, show(wrong));
 	check("목표 미달이어도 클릭은 1회뿐이다", state.clicks === 1, `clicks=${state.clicks}`);
 	check("deadline 직전까지 읽는다(700ms 창에서 600ms 이상)", wrong.ms >= 600 && wrong.ms < 2000, show(wrong));
 	// 동기 predicate 는 timer 보다 늦게 끝날 수 있다. deadline 을 넘겨 끝난 probe 는 truthy 여도 성공이 아니다.

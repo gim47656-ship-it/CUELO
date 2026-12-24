@@ -5160,12 +5160,16 @@ async function collectReferences(deps: ReviewDeps, git: string, root: string, pi
 
 /**
  * 의존 입력의 저장소 상대 경로를 정한다. 이어지는 라운드는 앞 라운드가 묶은 입력(carried)을 그대로 이어받고 새 입력을 더할 수 있다.
- * 입력이 files(앞 라운드의 files 포함)와 겹치면 거절한다: 심사 대상은 변경으로만 보이고 덮이며, 입력은 심사 대상이 아니다.
+ * 이번 호출의 입력이 files(앞 라운드의 files 포함)와 겹치면 거절한다: 심사 대상은 변경으로만 보이고 덮이며, 입력은 심사 대상이 아니다.
+ * 이어받은 입력을 이번에 files로 넘기면 심사 대상으로 옮긴다(promoted). 부르는 쪽은 이어받은 입력을 뺄 수 없어 거절하면 풀 길이 없다(2026-12-25).
  */
-async function planInputs(deps: ReviewDeps, root: string, requested: string[], previous: CrossReviewRecord | undefined, filePaths: readonly string[]): Promise<{ paths: string[]; carried: ReadonlySet<string> }> {
+async function planInputs(deps: ReviewDeps, root: string, requested: string[], previous: CrossReviewRecord | undefined, filePaths: readonly string[]): Promise<{ paths: string[]; carried: ReadonlySet<string>; promoted: readonly string[] }> {
   const asked = [...new Set(requested.map((item) => item.trim()).filter(Boolean))];
   if (asked.length > MAX_INPUTS) throw new Error(`inputs lists ${asked.length} paths; at most ${MAX_INPUTS} are allowed. Split the review or declare fewer inputs.`);
-  const carried = new Set((previous?.inputs ?? []).map((item) => item.path));
+  const reviewedPaths = new Set(filePaths);
+  const bound = (previous?.inputs ?? []).map((item) => item.path);
+  const promoted = bound.filter((path) => reviewedPaths.has(path));
+  const carried = new Set(bound.filter((path) => !reviewedPaths.has(path)));
   let fresh: string[] = [];
   if (asked.length > 0) {
     const resolved = await resolveRepoTargets(deps.cwd, asked, deps.exec);
@@ -5175,10 +5179,9 @@ async function planInputs(deps: ReviewDeps, root: string, requested: string[], p
   }
   const paths = [...new Set([...carried, ...fresh])];
   if (paths.length > MAX_INPUTS) throw new Error(`inputs come to ${paths.length} paths (${asked.length} listed + ${carried.size} carried from earlier rounds of this chain); at most ${MAX_INPUTS} are allowed. Start a new review without previousReviewId and with fewer inputs.`);
-  const reviewedPaths = new Set(filePaths);
   const overlap = paths.filter((path) => reviewedPaths.has(path));
   if (overlap.length > 0) throw new Error(`${overlap.join(", ")} listed in both files and inputs. A file under review is shown and covered as a change; keep it in files only, or take it out of files to use it as an input.`);
-  return { paths, carried };
+  return { paths, carried, promoted };
 }
 
 /** 검토 시점에 reviewer가 본 맥락 파일(참고·입력)을 사본 디렉터리에 고정한다. manifest.json(통과 대상)과 따로 둔다. */
@@ -5655,7 +5658,7 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     const boundInputs = previous.inputs ?? [];
     const inputsNow = boundInputs.length ? await currentInputBlobs(deps.exec, git, root, boundInputs.map(({ path }) => path)) : new Map<string, string>();
     const binding = await roundBinding(deps.exec, git, chain, filesNow.map((path) => ({ path, blob: blobsNow.get(path)!, ...(kindsNow.get(path) === "link" ? { symlink: true as const } : {}) })),
-      inputPlan!.paths.length === boundInputs.length ? boundInputs.map(({ path }) => ({ path, blob: inputsNow.get(path) ?? "" })) : undefined, acceptance);
+      inputPlan!.paths.length === boundInputs.length && !inputPlan!.promoted.length ? boundInputs.map(({ path }) => ({ path, blob: inputsNow.get(path) ?? "" })) : undefined, acceptance);
     for (const [id, index] of reviewerClosures(chain, chainFindings, binding.stands)) standing.set(id, index);
     // The owner's probe withdrawal on the current content stands the same way unless the owner confirmed the finding afterwards.
     const probed = probeWithdrawals(chain, new Map(chainFindings.map((finding) => [finding.id, finding])), chainPaths(chain), root, blobsNow, filesNow,
@@ -5988,6 +5991,11 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const lostInputs = skippedInputs.filter((item) => inputPlan?.carried.has(item.path));
   if (lostInputs.length > 0) {
     throw new CrossReviewRefusal(`${lostInputs.map((item) => `input ${item.path} (${item.reason})`).join("; ")}: bound by an earlier round of this chain but it cannot be shown to the reviewer now. A pass keeps every input it was reviewed against, so it cannot be dropped silently. Restore it, or start a new review without previousReviewId and without this input.`);
+  }
+  // An input moved to files must really be reviewed there, or the pass would bind it as neither.
+  const unreviewed = (inputPlan?.promoted ?? []).filter((path) => !reviewedFiles.some((file) => file.path === path));
+  if (unreviewed.length > 0) {
+    throw new CrossReviewRefusal(`${unreviewed.map((path) => `${path} (${skipped.find((item) => item.path === path)?.reason ?? "not shown to the reviewer"})`).join("; ")}: bound as an input by an earlier round of this chain and listed in files now, but it cannot be reviewed as a change. Leave it out of files to keep it as an input, or restore it.`);
   }
   const movable = docsDeferred ? [...new Map(docTargets.map((target) => [target.path, target] as const)).values()].filter((target) => !inputPaths.has(target.path) && !referencePaths.has(target.path)) : [];
   const movedDocs = movable.slice(0, Math.max(0, MAX_REFERENCES - explicitReferences.length));

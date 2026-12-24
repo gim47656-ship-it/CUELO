@@ -2572,6 +2572,70 @@ describe.skipIf(process.platform !== "linux")("의존 입력(inputs)", () => {
     expect(secondRecord.inputs).toEqual([{ path: "spec.md", blob: blobOf(SPEC) }]);
   });
 
+  test("이어받은 입력을 다음 라운드에서 files로 넘기면 심사 대상으로 옮기고, 남은 입력과 새 입력은 그대로 묶는다", async () => {
+    const env = withInputs();
+    writeFileSync(join(env.work, "contract.ts"), "export const retries = 3;\n");
+    sh(env.work, "add", "contract.ts");
+    sh(env.work, "commit", "-q", "-m", "contract");
+    const d = deps(env, { openai: finding("tighten it", "blocker") });
+    const first = await runReview(input({ inputs: ["contract.ts", "spec.md"] }), d, signal);
+    const revised = "export const retries = 5;\n";
+    writeFileSync(join(env.work, "a.ts"), `${MARKER_BASE}export const more = 1;\n`);
+    writeFileSync(join(env.work, "contract.ts"), revised);
+    const calls: Prompts = [];
+    const d2 = { ...d, complete: async (family: Lane, prompt: string) => { calls.push({ family, prompt }); return { model: ASTRA, text: '{"findings":[]}' }; } };
+    // 이번 호출의 inputs에도 적으면 어느 쪽인지 알 수 없으므로 전처럼 거절한다.
+    await expect(runReview(input({ previousReviewId: first.reviewId, files: ["a.ts", "contract.ts"], inputs: ["contract.ts"] }), d2, signal)).rejects.toThrow("contract.ts listed in both files and inputs");
+    expect(calls).toEqual([]);
+    const second = await runReview(input({ previousReviewId: first.reviewId, files: ["a.ts", "contract.ts"], inputs: ["schema.md"] }), d2, signal);
+    expect(calls[0].prompt).toContain("export const retries = 5;");
+    expect(calls[0].prompt).not.toContain('<input path="contract.ts">');
+    expect(second.inputs?.map((item) => item.path)).toEqual(["spec.md", "schema.md"]);
+    const resolved = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "fixed", evidence: "tightened" }] }, resolveWith(d));
+    expect(resolved.pass).toBe(true);
+    const record = readCrossReviewRecords(env.ledger).at(-1) as { files: { path: string; blob: string }[]; inputs?: { path: string }[] };
+    expect(record.files.find((file) => file.path === "contract.ts")?.blob).toBe(blobOf(revised));
+    expect(record.inputs?.map((item) => item.path)).toEqual(["spec.md", "schema.md"]);
+    // 옮긴 파일은 심사한 내용으로 통과가 덮는다: 그 뒤에 바뀌면 다시 검토해야 한다.
+    const contractGate = () => runGate({ cwd: env.work, files: ["a.ts", "contract.ts"], ledgerPath: env.ledger, highRisk: ["contract.ts"] });
+    await contractGate();
+    writeFileSync(join(env.work, "contract.ts"), "export const retries = 9;\n");
+    await expect(contractGate()).rejects.toThrow("contract.ts");
+  });
+
+  test("입력 하나를 files로 옮기고 새 입력을 더해 개수가 같아도, 앞서 받은 철회를 입력이 그대로인 것처럼 유지하지 않는다", async () => {
+    const env = withInputs();
+    writeFileSync(join(env.work, "contract.ts"), "export const retries = 3;\n");
+    const base = deps(env, { openai: withProbe("race", "blocker") });
+    const first = await runReview(input({ inputs: ["contract.ts"] }), base, signal);
+    const probe = await runReview(input({ previousReviewId: first.reviewId, probeResults: probeOutput() }), scripted(base, [verdictAnswer([{ id: "R1-OAI-1", verdict: "withdrawn" }])]), signal);
+    // contract.ts의 내용은 그대로 두어, 묶음이 바뀐 것만으로 철회를 다시 묻는지 본다.
+    const next = await runReview(input({ previousReviewId: probe.reviewId, files: ["a.ts", "contract.ts"], inputs: ["schema.md"] }), scripted(base, [verdictAnswer([{ id: "R1-OAI-1", verdict: "withdrawn" }])]), signal);
+    expect(next.inputs?.map((item) => item.path)).toEqual(["schema.md"]);
+    expect(next.verdicts?.map(({ id }) => id)).toEqual(["R1-OAI-1"]);
+  });
+
+  test.each([
+    ["지워짐", undefined, "absent in the previous round and now"],
+    ["바이너리", "a\0b", "binary file"],
+    ["개인키", `-----BEGIN ${"PRIVATE KEY"}-----\nabc\n-----END ${"PRIVATE KEY"}-----\n`, "private key block"],
+  ])("files로 옮긴 입력을 심사 대상으로 보일 수 없으면 reviewer를 부르지 않고 거절한다: %s", async (_name, content, reason) => {
+    const env = withInputs();
+    writeFileSync(join(env.work, "contract.ts"), "export const retries = 3;\n");
+    const calls: Prompts = [];
+    const d = deps(env, { openai: finding("x", "blocker") }, calls);
+    const first = await runReview(input({ inputs: ["contract.ts"] }), d, signal);
+    writeFileSync(join(env.work, "a.ts"), `${MARKER_BASE}export const more = 1;\n`);
+    if (content === undefined) rmSync(join(env.work, "contract.ts"));
+    else writeFileSync(join(env.work, "contract.ts"), content);
+    const before = calls.length;
+    const refused = runReview(input({ previousReviewId: first.reviewId, files: ["a.ts", "contract.ts"] }), d, signal);
+    await expect(refused).rejects.toThrow(`contract.ts (${reason}`);
+    await expect(refused).rejects.toThrow("bound as an input by an earlier round");
+    expect(calls.length).toBe(before);
+    expect(readCrossReviewRecords(env.ledger)).toHaveLength(1);
+  });
+
   test("a probe preserves input bindings without sending input contents, and refuses input drift", async () => {
     const env = withInputs();
     const base = deps(env, { openai: withProbe("race") });
