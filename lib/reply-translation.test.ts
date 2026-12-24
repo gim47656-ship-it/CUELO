@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createKoreanReplyGuard } from "../Tools/OMP_Global_Config/agent/extensions/korean-reply-guard";
+import timeMatters from "../Tools/OMP_Global_Config/agent/extensions/time-matters";
 import { attachReplyTranslations, REPLY_TRANSLATION_CUSTOM_TYPE } from "./reply-translation";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "./transcript-plan";
 import type { AgentMessage, AssistantMessage, CustomMessage } from "./types";
@@ -93,4 +94,16 @@ describe("attachReplyTranslations", () => {
       expect(processIdx).not.toContain(3);
     }
   });
+});
+
+test("요청마다 붙는 시간 안내는 대화에도 작업 로그에도 줄을 만들지 않는다", () => {
+  let handler!: (event: unknown, ctx: unknown) => { message: Omit<CustomMessage, "role"> };
+  timeMatters({ on: (_name: string, fn: typeof handler) => { handler = fn; } } as unknown as ExtensionAPI);
+  const { message } = handler({ reason: "prompt" }, { agent: { kind: "main" }, model: { id: "claude-opus-5-6" } });
+  const messages: AgentMessage[] = [user("질문"), { role: "custom", ...message }, assistant("답", 1000)];
+  for (const busy of [false, true]) {
+    const { main, process } = partitionTranscriptPlan(messages, buildTranscriptRenderPlan(messages, { sessionBusy: busy }));
+    expect(main.map((item) => item.idx)).toEqual([0, 2]);
+    expect(process).toEqual([]);
+  }
 });

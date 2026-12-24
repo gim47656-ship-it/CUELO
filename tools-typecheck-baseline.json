@@ -9,11 +9,6 @@
       "count": 1
     }
   },
-  "Tools/OMP_Global_Config/agent/cuelo-plugins/screen-fast-path/automation.ts": {
-    "TS1501": {
-      "count": 1
-    }
-  },
   "Tools/OMP_Global_Config/agent/extensions/command-guard/index.ts": {
     "TS1362": {
       "count": 3
@@ -26,9 +21,6 @@
   },
   "Tools/OMP_Global_Config/agent/extensions/command-guard/runtime-guard.test.ts": {
     "TS2339": {
-      "count": 2
-    },
-    "TS2345": {
       "count": 1
     }
   },
@@ -48,11 +40,6 @@
   "Tools/OMP_Global_Config/agent/extensions/cross-review.ts": {
     "TS2353": {
       "count": 1
-    }
-  },
-  "Tools/OMP_Global_Config/agent/extensions/elapsed-time.ts": {
-    "TS2322": {
-      "count": 2
     }
   },
   "Tools/OMP_Global_Config/agent/extensions/jev-runtime.ts": {

@@ -48,11 +48,38 @@ const VM_FREE = /^(?:-h|--help|--version|version|status|skills|wait|launch|list-
 const VM_LOOK = /^(?:snapshot|get|is)$/;
 // Window-scoped control only: root capture/input, focusedWindow and aliases of the root object stay blocked.
 const ROOT = /\b(?:computer|desktop)\s*(?:\?\.|\.|\[)(?!\s*(?:windows?|run|clipboard|capabilities)\b)|=\s*(?:computer|desktop)\s*(?:[;,\n]|$)/;
+// Comments, quoted text (page code handed to a helper, source being edited) and JavaScript regular expressions.
+const TEXT_IN = {
+  js: /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\[\s\S])*`|(?<=[(,=>:[!&|?{;]\s*)\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//g,
+  py: /#[^\n]*|(?:\b[a-z]{1,2})?(?:'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")/gi,
+};
+// What scripts do to pictures, files and queries: `sheet.paste(im, (x, y))`, `shutil.move(a, b)`, `db.select(...)`. A window pastes with
+// named options and selects from its menu.
+const SCRIPT_CALL = /\bshutil\s*\.\s*move\s*\(|(?<!\bmenu\s*)\.\s*select\s*\(|\.\s*paste\s*\((?:[^(),{]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+,\s*(?=[([\d]|(?:box|mask|pos\w*|xy|offset)\b)/g;
+const CALLS_DESKTOP = /\b(?:computer|desktop)\s*[.[]|\.run_bound\s*\(/;
+// The code inside a template or an f-string. One value that is more than a plain expression makes the whole text count.
+const INNER = String.raw`(?:[^{}"'` + "`" + String.raw`\\]|\[(?:'\w*'|"\w*")\])*\}`;
+const TEMPLATE = { all: /\$\{/g, plain: new RegExp(String.raw`\$\{${INNER}`, "g") };
+const F_STRING = { all: /(?<!\{)\{(?!\{)|\{{3}/g, plain: new RegExp(String.raw`(?<!\{)\{(?!\{)${INNER}`, "g") };
+function inserted(text: string, { all, plain }: typeof TEMPLATE) {
+  const values = text.match(plain) ?? [];
+  return values.length === (text.match(all)?.length ?? 0) ? values.join(" ") : text;
+}
+// The calls a cell makes itself. Text counts too where the cell may run it as code. Otherwise one quoted word stays, as in
+// win['click'](x, y).
+function ownCalls(code: string, language: unknown) {
+  const direct = code.replace(/\?\.\s*(?=\()/g, "");
+  const runsText = CALLS_DESKTOP.test(code) || /(?<!\.)\b(?:eval|exec)\s*\(|\bFunction\s*\(/.test(code);
+  return (runsText ? direct : direct.replace(TEXT_IN[language === "py" ? "py" : "js"], text =>
+    text[0] === "`" ? inserted(text, TEMPLATE) : /^\w?f/i.test(text) ? inserted(text, F_STRING) : /^["']\w*["']$/.test(text) ? text : "''")).replace(SCRIPT_CALL, "");
+}
 const TEXT = String.raw`(?:"[^"\\\n]*"|'[^'\\\n]*'|` + "`[^`$\\\\\\n]*`)";
 const FIELD = String.raw`(?:app|title|wait)\s*`;
 // Only literals: the guard evaluates the same lookup before the cell runs.
 const TARGET = new RegExp(String.raw`^(["'` + "`" + String.raw`]?\d+["'` + "`" + String.raw`]?|\{\s*(?:${FIELD}:\s*(?:${TEXT}|/(?:[^/\\\n]|\\.)+/[a-z]*|\d+)\s*,?\s*)+\}|(?:${FIELD}=\s*(?:${TEXT}|re\.compile\(\s*r?${TEXT}(?:\s*,\s*re\.I\w*)?\s*\)|\d+)\s*,?\s*)+)\s*\)`);
 const VIEWERS = `${REMOTE.source}|${VM.source}`;
+// Kinds of viewer windows, matched against "app\ntitle". An RDP client on WinBoat's port of this PC shows the VM, not another PC.
+const KINDS = { winboat: String.raw`^[^\n]*(?:${VM.source})|^[^\n]*rdp[^\n]*\n(?:windows vm|(?:freerdp: ?)?(?:127\.0\.0\.1|localhost):473\d\d)$`, remote: String.raw`^[^\n]*(?:${REMOTE.source})` };
 const EGO_LOOK = /^(?:\w*snapshot\w*|screenshot|title|url|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|count|content|allTextContents|allInnerTexts)$/i;
 const EGO_PLAIN = /^(?:locator|getBy\w+|first|last|nth|waitFor|waitForSelector|waitForTimeout|waitForLoadState|waitForURL|log|stringify|slice|trim|join|map|filter|if|for|await|async|return|String|Number)$/;
 type Environment = "remote" | "pixel" | "linux" | "winboat" | "web" | "shared";
@@ -112,6 +139,9 @@ const isVerify = (step: Step) => !step.type && !!(step.verify || step.verifyTemp
 export class Automation {
   private readonly job = randomUUID();
   private readonly started = performance.now();
+  private readonly begun = Date.now();
+  // The earlier remote work a short follow-up continues, by wall clock.
+  private readonly captures?: { from: number; until: number };
   private readonly counts: Partial<Record<Route, number>> = {};
   private readonly transitions: string[] = [];
   private pending?: Receipt & { id: string };
@@ -126,7 +156,6 @@ export class Automation {
   private tab?: string;
   private profile?: string;
   private vmWindow?: string;
-  private readonly anydesk: boolean;
   private readonly visual: boolean;
   private readonly page: boolean;
   private frameOnly = false;
@@ -142,19 +171,27 @@ export class Automation {
     }
   }
 
-  // True when the user's own words name the target. Otherwise the target is only the agent's choice so far.
+  // True when the request names a local kind of target (a Linux app, pixels, a shared tab). Otherwise the target is only the agent's choice so far.
   private readonly named: boolean;
+  // The request names a remote viewer, has listed or looked at one, or briefly continues such a request. That locks no tool, but input without a window lookup stays out.
+  private nearRemote: boolean;
+  // The session has listed or looked at a remote viewer, so a variable of its kernel may hold that window.
+  private viewerSeen: boolean;
 
   constructor(prompt: string, private log: Log, previous?: Automation) {
     const frame = FRAME.test(prompt);
     this.visual = VISUAL.test(prompt) || (frame && /캡[처쳐]|찍어|\b(?:capture|screenshot)\b/i.test(prompt));
     this.page = PAGE.test(prompt);
     this.selectEnvironment(prompt, frame);
-    const inherited = previous?.remote && continues(prompt) ? previous : undefined;
-    if (inherited) this.env = inherited.env;
-    this.anydesk = inherited?.anydesk || /any\s*desk|[애에]니\s*데스크/i.test(prompt);
+    const before = previous && continues(prompt) ? previous : undefined;
+    this.nearRemote = isViewer(this.env) || !!before?.nearRemote;
+    // A viewer becomes the target once this request looks its window up, never because the words mention one ("원격" is
+    // also a git remote) or because the request before used one.
+    if (isViewer(this.env)) this.env = undefined;
+    this.captures = before?.showsRemote ? { from: before.captures?.from ?? before.begun, until: this.begun } : before?.captures;
+    this.viewerSeen = !!previous?.viewerSeen;
     this.attached = /<chrome-tab target=/.test(prompt);
-    this.named = inherited ? inherited.named : !!this.env && this.env !== "web";
+    this.named = !!this.env && this.env !== "web";
   }
 
   // A target the user did not name may change with the next lookup. Input still goes only to the window read last.
@@ -167,24 +204,29 @@ export class Automation {
 
   summary() {
     return { event: "automation", job: this.job, environment: this.env ?? "unknown",
-      target: this.tab ? "shared-tab" : this.web ? "task-space" : this.anydesk ? "anydesk" : this.env === "winboat" ? "vm-window" : "window",
+      target: this.tab ? "shared-tab" : this.web ? "task-space" : this.env === "winboat" ? "vm-window" : "window",
       strategy: "auto", counts: { ...this.counts }, transitions: [...this.transitions], retries: this.retries,
       durationMs: Math.round(performance.now() - this.started), status: this.pending ? "running" : this.status ?? "pending",
       verification: this.status === "verified" && !this.pending ? "PASS" : "FAIL" };
   }
 
-  // A refused or failed lookup elsewhere does not lift the limits of the remote target it left.
+  // Leaving a remote target takes a completed look elsewhere: a call that was refused, failed or looked at nothing lifts no limit.
   private guarded<T extends object>(id: string, route: () => T | undefined) {
     const { env, pending } = this;
     const outcome = route();
-    if (outcome && "block" in outcome) {
-      if (isViewer(env)) this.env = env;
-    } else if (this.pending && this.pending !== pending && this.pending.id === id) this.pending.from = env;
+    if (this.pending && this.pending !== pending && this.pending.id === id) this.pending.from = env;
+    else if (isViewer(env)) this.env = env;
     return outcome;
   }
 
-  // Saved images may show more than the target window: they stay unread while it is remote or being left.
-  get imagesLocal() { return this.remote || isViewer(this.pending?.from); }
+  // The WinBoat VM runs on this PC: its pictures are the agent's own test runs, not another PC's screen.
+  private get showsRemote() { return this.env === "remote" || this.pending?.from === "remote"; }
+
+  /** Whether a picture saved then (undefined: unknown) may show more of another PC's screen than the window looked at. */
+  mayShowRemote(savedAt?: number) {
+    const span = this.showsRemote ? { from: this.captures?.from ?? this.begun, until: Infinity } : this.captures;
+    return !!span && (savedAt === undefined || savedAt >= span.from && savedAt < span.until);
+  }
 
   private start(id: string, route: Route, input: boolean, extra: Pick<Receipt, "result" | "key" | "guard" | "handle"> = {}) {
     if (this.pending) return blocked("Wait for the previous operation. Do not replay it.");
@@ -207,9 +249,12 @@ export class Automation {
     // Listing windows, waiting or a failed read shows nothing of the target: only a completed look binds it and reopens input.
     const looked = (status === "observed" || status === "verified") && p.result !== "list" && !VM_FREE.test(p.result ?? "") && (!routes || routes.length > 0) && (!p.guard || !!p.key);
     if (looked && p.key) this.viewer = p.key;
-    // Without a named target the VM and the desktop are different targets: reading one ends input to the other.
-    if (looked && p.key && !this.named) this.bindVm();
-    if ((status === "miss" || status === "stopped") && isViewer(p.from)) this.env = p.from;
+    // The VM and a desktop window are different targets, unless the window is the VM's own: reading one ends input to the other.
+    if (looked && p.key && !this.named && this.env !== "winboat") this.bindVm();
+    if (looked && this.remote) this.nearRemote = this.viewerSeen = true;
+    // Whatever showed nothing elsewhere leaves the viewer the target. After input that may not have arrived the target is where
+    // it went: the window read last, or else the VM it was sent to.
+    if (!looked && (status !== "uncertain" || p.guard) && isViewer(p.from)) this.env = p.from;
     if (!this.frozen || status === "stopped" || looked && !p.input) this.status = status;
     this.log({ ...this.summary(), route: p.route, elapsedMs: Math.round(performance.now() - p.start) });
     if (this.denied) return { additionalContext: "Stop and report. Do not repeat input or switch targets." };
@@ -227,7 +272,7 @@ export class Automation {
   private bindVm(handle?: string, refs: Iterable<string> = []) {
     this.vmWindow = handle;
     this.vmRefs = new Set(refs);
-    if (handle && !this.named) this.viewer = undefined;
+    if (handle && !this.named && this.pending?.from !== "winboat") this.viewer = undefined;
   }
 
   screen(id: string, p: Screen) { return this.guarded(id, () => this.routeScreen(id, p)); }
@@ -243,7 +288,7 @@ export class Automation {
     const steps = p.steps ?? [p];
     const input = steps.some(isInput);
     if (this.env || input || p.xid || p.pid) {
-      if (!p.window || !isId(p.xid) || !isId(p.pid) || (this.anydesk && !/^\^?anydesk\$?$/i.test(p.window))) return blocked("Use computer.windows() first. Supply the original window title, xid and pid.");
+      if (!p.window || !isId(p.xid) || !isId(p.pid)) return blocked("Use computer.windows() first. Supply the original window title, xid and pid.");
       const viewer = REMOTE.test(p.window) || VM.test(p.window);
       if (this.remote && !viewer || !viewer && (WEB.test(p.window) || /\bedge\b/i.test(p.window)) || this.env === "linux" && viewer) return blocked(LOCK);
       if (input && !isVerify(steps.at(-1)!)) return blocked("End input steps with verify or verifyTemplate on the same window.");
@@ -279,7 +324,7 @@ export class Automation {
   private route({ toolName, toolCallId: id, input }: Call) {
     const relay = this.attached && !this.remote && this.env !== "shared" && !this.profile;
     if (toolName === "browser" && this.env && !relay) return blocked(LOCK);
-    if (toolName === "computer" && this.env) return blocked(FAST);
+    if (toolName === "computer" && (this.env || this.nearRemote)) return blocked(FAST);
     if (toolName === "ego_browser") {
       if (this.env && !this.web && !this.movable) return blocked(LOCK);
       const intent = input.intent as { targetId?: string } | undefined;
@@ -297,7 +342,7 @@ export class Automation {
     }
     if (toolName !== "eval" && toolName !== "bash") return;
     const code = String(toolName === "eval" ? input.code : input.command);
-    if ((this.env || this.frozen) && NATIVE_INPUT.test(code)) return blocked(FAST);
+    if ((this.env || this.nearRemote || this.frozen) && NATIVE_INPUT.test(code)) return blocked(FAST);
     if (this.env && !relay && (toolName === "bash" ? runsBrowser(code) : BROWSER.test(code))) {
       return blocked(LOCK + " Use ego_browser only for web. To show the user a saved picture, run xdg-open in bash with the path written out, not in a variable.");
     }
@@ -321,13 +366,24 @@ export class Automation {
       return;
     }
     if (input.actions) return blocked(FAST);
-    if (/\bcomputer\.windows?\s*\(/.test(code) && (!this.env || this.movable && (this.web || /\bcomputer\.window\s*\(/.test(code)))) this.selectEnvironment(code, true);
+    // The window a cell looks up picks the target. Other words in the cell do not, and a list of windows is no look at one.
+    const lookups = Array.from(code.matchAll(LOOKUP), m => m[1].match(TARGET)?.[1].trim() ?? "");
+    if (lookups.length) {
+      if (!this.env || this.movable) this.selectEnvironment(lookups.join(" "), true);
+    } else if (/\bcomputer\.windows\s*\(/.test(code) && (!this.env || this.movable && this.web)) {
+      this.selectEnvironment(code, true);
+      if (!this.frameOnly) this.env = undefined;
+    }
     if (code.startsWith("// cuelo-ax ")) return this.ax(id, input, code.slice(12));
-    const direct = code.replace(/\?\.\s*(?=\()/g, "");
-    const desktop = /\b(?:computer|desktop)\s*[.[]|\.run_bound\s*\(/.test(code);
-    const pixels = PIXELS.test(direct) && (desktop || !!this.env || /\b(?:win|w|ad|window|screen)\s*[.[]/.test(code));
-    const acts = INPUT.test(direct);
-    if (!desktop && !pixels && !(this.env && acts)) return;
+    const calls = ownCalls(code, input.language);
+    const desktop = CALLS_DESKTOP.test(code);
+    if (desktop && isViewer(environment(code))) this.nearRemote = this.viewerSeen = true;
+    // Without a computer call a cell may still reach a window through a variable. Near a target every capture and input call counts
+    // as that, whatever it is called on. Input does for the rest of the session once a remote viewer came up.
+    const near = !!this.env || this.nearRemote;
+    const pixels = (desktop || near || /\b(?:win|w|ad|window|screen)\s*\??[.[]/.test(code)) && PIXELS.test(calls);
+    const acts = (desktop || near || this.viewerSeen) && INPUT.test(calls);
+    if (!desktop && !pixels && !acts) return;
     if (this.web && (!this.attached || pixels || acts)) return blocked(LOCK + " Use ego_browser.");
     if (/\.run_bound\s*\(/.test(code)) {
       const match = code.match(/^await ([^\n]+\.run_bound\(computer,\s*(\w+),[^\n]+\))\s*$/m);
@@ -344,7 +400,7 @@ export class Automation {
     const axRead = /\.(?:ax|find|ref|value|expect)\s*\(/.test(code) && /\.\s*(?:window|focusedWindow|focusedElement|elementAt)\s*\(/.test(code);
     if (!pixels && !acts && !axRead) return;
     if (this.frameOnly && acts) return blocked(FAST);
-    const lookup = this.windowScope(code, acts);
+    const lookup = this.windowScope(code, lookups, acts);
     if (typeof lookup !== "string") return lookup;
     // A cell variable is not visible inside computer.run, so a selector there could resolve twice.
     if (!acts && !/^["'`]?\d/.test(lookup) && /\bdesktop\s*\.|\.\s*run\s*\(/.test(code)) return blocked("Inside computer.run read a window by its id: computer.window('<xid>') from computer.windows().");
@@ -352,8 +408,10 @@ export class Automation {
     const marker = randomUUID();
     const denied = this.start(id, pixels || acts ? "general" : "AX", acts, { guard: { marker, lookup: opaque(lookup) }, ...(acts ? { key: this.viewer } : {}) });
     if (denied) return denied;
-    const byId = lookup.match(/^["'`]?(\d+)["'`]?$/)?.[1];
-    const guard = { python: input.language === "py", lookup, marker, permitted: this.permitted(byId), ...(byId && this.movable ? { viewers: { winboat: VM.source, remote: REMOTE.source } } : {}), ...(acts ? { viewer: this.viewer } : {}) };
+    // An id or a title alone hides the app, and an RDP client may show the VM: the receipt then tells the kind of window.
+    const hidden = this.movable && (/^["'`]?\d/.test(lookup) || !this.remote && !/\bapp\s*[:=]/.test(lookup));
+    const kinds = hidden || this.movable && /rdp/i.test(lookup);
+    const guard = { python: input.language === "py", lookup, marker, permitted: this.permitted(hidden), ...(kinds ? { viewers: KINDS } : {}), ...(acts ? { viewer: this.viewer } : {}) };
     return { input: { ...input, code: guardCell(code, guard) } };
   }
 
@@ -397,21 +455,21 @@ export class Automation {
     }
   }
 
-  // Which window apps this request may see: only its viewer when remote, otherwise neither viewers nor browsers. A window id
-  // hides its app, so without a named target only browsers are excluded and the receipt tells whether it was a viewer.
-  private permitted(xid?: string) {
-    if (xid && this.movable) return { match: false, pattern: String.raw`${WEB.source}|\bedge\b` };
-    if (this.remote) return { match: true, pattern: this.anydesk ? String.raw`any\s*desk` : this.env === "winboat" ? `${VM.source}|rdp` : REMOTE.source };
+  // Which window apps this request may see: only its viewer when remote, otherwise neither viewers nor browsers. A lookup
+  // that hides the app excludes only browsers.
+  private permitted(hidden = false) {
+    if (hidden) return { match: false, pattern: String.raw`${WEB.source}|\bedge\b` };
+    if (this.remote) return { match: true, pattern: this.env === "winboat" ? `${VM.source}|rdp` : REMOTE.source };
     return { match: false, pattern: this.frameOnly ? VIEWERS : String.raw`${VIEWERS}|${WEB.source}|\bedge\b` };
   }
 
   // Text heuristic against capturing or driving the wrong window, not a sandbox. Returns the cell's one literal lookup.
-  private windowScope(code: string, input: boolean) {
-    const targets = Array.from(code.matchAll(LOOKUP), m => m[1].match(TARGET)?.[1].trim());
+  private windowScope(code: string, targets: string[], input: boolean) {
     const lookup = targets[0];
     if (ROOT.test(code) || !lookup || targets.some(t => t !== lookup)) return blocked(SCOPE);
     const xid = lookup.match(/^["'`]?(\d+)["'`]?$/)?.[1];
-    if (!xid) {
+    // A lookup this request already resolved needs no app name: the cell still checks the window's real app.
+    if (!xid && !this.lookups.has(opaque(lookup))) {
       const name = lookup.match(/\bapp\s*[:=]\s*(?:re\.compile\(\s*r?)?["'`/]([^"'`/]*)/)?.[1] ?? lookup;
       const { match, pattern } = this.permitted();
       if (new RegExp(pattern, "i").test(name) !== match) return blocked(LOCK + (this.remote ? "" : " Use ego_browser for web pages."));

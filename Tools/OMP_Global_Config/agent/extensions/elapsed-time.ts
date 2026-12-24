@@ -1,7 +1,7 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, SessionManager } from "@oh-my-pi/pi-coding-agent";
 
-const TIME_MATTERS = "Time matters here: do not spend time that can be avoided, and the earlier a correct result is obtained, the better.";
+export const TIME_MATTERS = "Time matters here: do not spend time that can be avoided, and the earlier a correct result is obtained, the better.";
 
 type UserSide = Extract<AgentMessage, { role: "user" | "toolResult" | "custom" }>;
 
@@ -10,6 +10,7 @@ function isUserSide(message: AgentMessage): message is UserSide {
     || (message.role === "custom" && message.customType === "irc:incoming");
 }
 
+/** Adds only text, so each message keeps the block types its role allows. */
 function appendText(message: UserSide, text: string, separateBlock: boolean): UserSide {
   const content = typeof message.content === "string"
     ? [{ type: "text" as const, text: message.content }]
@@ -19,11 +20,11 @@ function appendText(message: UserSide, text: string, separateBlock: boolean): Us
       const block = content[index];
       if (block.type !== "text") continue;
       content[index] = { ...block, text: `${block.text}\n\n${text}` };
-      return { ...message, content };
+      return { ...message, content } as UserSide;
     }
   }
   content.push({ type: "text", text });
-  return { ...message, content };
+  return { ...message, content } as UserSide;
 }
 
 type Assistant = Extract<AgentMessage, { role: "assistant" }>;

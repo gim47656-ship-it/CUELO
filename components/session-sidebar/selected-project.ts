@@ -48,9 +48,9 @@ export function useSelectedProject({
   const projectRootFor = useCallback((cwd: string | null): string | null => {
     if (!cwd) return null;
     if (worktreeState && worktreeState.forCwd === cwd) return worktreeState.projectRoot;
-    // Any path in the loaded worktree list belongs to that project — covers
-    // worktrees without sessions, so switching to them keeps the row mounted.
-    if (worktreeState?.worktrees.some((w) => w.path === cwd)) return worktreeState.projectRoot;
+    // A top-level checkout's list covers its worktrees, with or without sessions, so switching to them keeps the row
+    // mounted. A subdirectory is a project of its own: its list must not claim the repository's other sessions.
+    if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) return worktreeState.projectRoot;
     const match = sessionsForDisplay.find((s) => s.cwd === cwd);
     return match?.projectRoot ?? cwd;
   }, [worktreeState, sessionsForDisplay]);

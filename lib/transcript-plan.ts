@@ -84,6 +84,19 @@ function userInputTranslationTarget(messages: readonly AgentMessage[], idx: numb
   return -1;
 }
 
+/** `extensions/time-matters.ts`가 요청마다 붙이는 숨은 시간 안내. 모델에게만 하는 말이다. */
+const TIME_MATTERS_CUSTOM_TYPE = "time-matters";
+
+/**
+ * 대화에도 작업 로그에도 따로 두지 않는 메시지. 원문 말풍선에 붙은 번역은 그 말풍선이 그리고(lib/reply-translation.ts),
+ * 사용자 입력의 영어 통역은 그 사용자 말풍선이 접어서 그린다. 시간 안내는 실행 X선에만 남는다.
+ */
+function isUnlistedMessage(messages: readonly AgentMessage[], idx: number): boolean {
+  const message = messages[idx];
+  return isAttachedReplyTranslation(message) || userInputTranslationTarget(messages, idx) >= 0
+    || (message.role === "custom" && (message as CustomMessage).customType === TIME_MATTERS_CUSTOM_TYPE);
+}
+
 /** 통역 본문: "[interpreter] " 머리말 줄과 빈 줄을 뗀 영어. 형식이 다르면 숨기지 않고 전체를 둔다. */
 export function userInputTranslationText(message: CustomMessage): string {
   const content = typeof message.content === "string"
@@ -231,9 +244,7 @@ function planTurn(messages: AgentMessage[], anchorIdx: number, endIdx: number, o
       // A `toolResult` is not its own item: the renderer shows it with the
       // `toolCall` block it answers. User messages never reach here because
       // each one anchors its own turn.
-      // 원문 말풍선에 붙은 번역은 그 말풍선이 그린다(lib/reply-translation.ts). 사용자 입력의
-      // 영어 통역도 그 사용자 말풍선이 접어서 그린다.
-      if (isAttachedReplyTranslation(message) || userInputTranslationTarget(messages, idx) >= 0) continue;
+      if (isUnlistedMessage(messages, idx)) continue;
       if (isConversationCustomMessage(message)) {
         flushProcess();
         items.push({ kind: "message", idx, anchorIdx });
@@ -413,7 +424,7 @@ export function partitionTranscriptPlan(
       // conversation is the user's turns and the agent's answers. A
       // `toolResult` is rendered with the `toolCall` it answers, so it is never
       // an entry of its own here either.
-      if (message.role !== "toolResult" && !isAttachedReplyTranslation(message) && userInputTranslationTarget(messages, item.idx) < 0) {
+      if (message.role !== "toolResult" && !isUnlistedMessage(messages, item.idx)) {
         addEntries(anchorIdx, [{ idx: item.idx }], 0);
       }
       continue;

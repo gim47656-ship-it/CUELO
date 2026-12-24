@@ -24,7 +24,7 @@ export interface Guard {
   permitted: { match: boolean; pattern: string };
   /** `xid:pid` of the window read last; set only for a cell that sends input. */
   viewer?: string;
-  /** Remote viewer apps by kind; when set, the receipt names the kind the window belongs to. */
+  /** Patterns of viewer windows by kind, for "app\ntitle"; when set, the receipt names the kind the window belongs to. */
   viewers?: Record<string, string>;
 }
 
@@ -43,7 +43,7 @@ export function guardCell(code: string, { python, lookup, marker, permitted, vie
     return `import re\n${win} = await computer.window(${lookup})\n`
       + `if ${permitted.match ? "not " : ""}re.search(${pattern}, ${win}.app, re.I): raise RuntimeError(${WRONG})\n`
       + (viewer ? `if f'{${win}.id}:{${win}.pid}' != '${viewer}': raise RuntimeError(${MOVED})\n` : "")
-      + `print(f'${marker}:{${win}.id}:{${win}.pid}'${viewers ? ` + (${Object.entries(viewers).map(([kind, apps]) => `':${kind}' if re.search(${JSON.stringify(apps)}, ${win}.app, re.I) else `).join("")}'')` : ""})\n${cell}`;
+      + `print(f'${marker}:{${win}.id}:{${win}.pid}'${viewers ? ` + (${Object.entries(viewers).map(([kind, windows]) => `':${kind}' if re.search(${JSON.stringify(windows)}, ${win}.app + '\\n' + ${win}.title, re.I) else `).join("")}'')` : ""})\n${cell}`;
   }
   const straight = viewer && !BRANCHES.test(code.replace(LITERALS, "''"));
   // The written wait stays beside its replacement for authoredCell.
@@ -53,7 +53,7 @@ export function guardCell(code: string, { python, lookup, marker, permitted, vie
   return `const ${win} = await computer.window(${lookup}); if (${permitted.match ? "!" : ""}new RegExp(${pattern}, 'i').test(${win}.app)) throw Error(${WRONG}); `
     + (viewer ? `if (${win}.id + ':' + ${win}.pid !== '${viewer}') throw Error(${MOVED}); ` : "")
     + (settling === cell ? "" : `const { settle: ${win}_settle } = await import(${SETTLE}); `)
-    + `console.log('${marker}:' + ${win}.id + ':' + ${win}.pid${viewers ? ` + (${Object.entries(viewers).map(([kind, apps]) => `new RegExp(${JSON.stringify(apps)}, 'i').test(${win}.app) ? ':${kind}' : `).join("")}'')` : ""});\n${settling}`;
+    + `console.log('${marker}:' + ${win}.id + ':' + ${win}.pid${viewers ? ` + (${Object.entries(viewers).map(([kind, windows]) => `new RegExp(${JSON.stringify(windows)}, 'i').test(${win}.app + '\\n' + ${win}.title) ? ':${kind}' : `).join("")}'')` : ""});\n${settling}`;
 }
 
 // A leading line that only checks a window: the guard itself, or a copy a model wrote from it.

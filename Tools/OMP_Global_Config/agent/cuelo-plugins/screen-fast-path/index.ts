@@ -1,6 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls/local-protocol";
+import { appendFileSync, existsSync, realpathSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { allowingFailure, asksCoordinates, blockReason, displayProblem, imageQuestion, SYSTEM_BLOCK, type FindFailure } from "./policy";
 import { ensureReady, realSetupDeps, type Ready } from "./setup";
 import { ScreenWorker } from "./worker";
@@ -13,6 +15,25 @@ export const EVENTS_FILE = "cuelo-screen-fast-path-events.jsonl";
 const GUIDE_TYPE = "screen-fast-path-guide";
 const COMPUTER_CALL = /\bcomputer\s*(?:\.|\[)/;
 const IMAGE_READ = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|avif)(?:$|\?)/i;
+
+/** A saved picture that may show more of another PC's screen than the target window. */
+function mayBeCapture(address: string, ctx: ExtensionContext, automation: Automation): boolean {
+  const name = address.trim().replace(/\?[\s\S]*$/, "").replace(/^~(?=\/)/, homedir());
+  if (!automation.mayShowRemote() || /^https?:/i.test(name)) return false;
+  // Where the picture really is: a link inside the project may lead out of it.
+  const real = (path: string) => existsSync(path) ? realpathSync(path) : path;
+  let savedAt: number | undefined;
+  try {
+    const file = real(name.startsWith("local://") ? resolveLocalUrlToPath(name, ctx.sessionManager) : resolve(ctx.cwd, name));
+    // The project's own pictures, and the computer tool's window shots: its whole-screen calls are refused.
+    if (!name.includes("://") && !/^\.\.(?:\/|$)/.test(relative(real(ctx.cwd), file))) return false;
+    if (dirname(file) === tmpdir() && /^omp-computer-\w+\.png$/.test(basename(file))) return false;
+    savedAt = statSync(file).ctimeMs;
+  } catch {
+    // Its age stays unknown.
+  }
+  return automation.mayShowRemote(savedAt);
+}
 
 // 두 훅 모두 활성 브랜치에서 같은 안내를 찾는다. 압축이나 /clear 뒤에 안내가 없으면 다음 화면 작업에서 다시 넣는다.
 function hasGuide(manager: ExtensionContext["sessionManager"]): boolean {
@@ -126,9 +147,9 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     pi.on("tool_call", (event, ctx) => {
       if (event.toolName !== "read") return automation.call({ ...event, input: { ...event.input } });
       const input: unknown = event.input;
-      if (automation.imagesLocal && typeof event.input.path === "string" && IMAGE_READ.test(event.input.path.trim())) {
+      if (typeof event.input.path === "string" && IMAGE_READ.test(event.input.path.trim()) && mayBeCapture(event.input.path, ctx, automation)) {
         log({ event: "blocked" });
-        return { block: true, reason: "Image files of a remote request stay local: they may show more than the target window. Use win.screenshot() on that one window (computer.window({app:'anydesk'})), or lab_screen_find." };
+        return { block: true, reason: "This picture was saved outside the project during remote work, so it may show more than the target window. Use win.screenshot() on that one window (computer.window({app:'anydesk'})), or lab_screen_find." };
       }
       const question = imageQuestion(input && typeof input === "object" && "path" in input ? input.path : undefined);
       if (!question || !asksCoordinates(question.question)) return;
