@@ -275,7 +275,33 @@ export function getWaitingRpcSessionIds(): string[] {
   return [...ids];
 }
 
+export type RunningChangeListener = (failedSessionId?: string) => void;
+
+function getRunningChangeListeners(): Set<RunningChangeListener> {
+  return processGlobal("__cueloRunningChangeListeners", () => new Set());
+}
+
+/** Calls `listener` on every running or waiting state change of any session, and with the session's id when a run fails. */
+export function subscribeRunningChange(listener: RunningChangeListener): () => void {
+  const listeners = getRunningChangeListeners();
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function callRunningChangeListeners(failedSessionId?: string): void {
+  for (const listener of [...getRunningChangeListeners()]) {
+    try { listener(failedSessionId); } catch (error) { console.error("[cuelo] running change listener failed", error); }
+  }
+}
+
+/** A session's run ended in an error. */
+export function notifySessionFailed(sessionId: string): void {
+  callRunningChangeListeners(sessionId);
+}
+
 declare global {
+  // Host-wide event streams (lib/global-events.ts).
+  var __cueloRunningChangeListeners: Set<RunningChangeListener> | undefined;
   // Deferred progress notification, shared so any bundle's immediate notification absorbs it.
   var __cueloDeferredRunningChange: ReturnType<typeof setTimeout> | undefined;
   // Passive event streams waiting for a session id to start (or restart).
@@ -288,6 +314,7 @@ export function notifyRunningChange(): void {
     clearTimeout(globalThis.__cueloDeferredRunningChange);
     globalThis.__cueloDeferredRunningChange = undefined;
   }
+  callRunningChangeListeners();
   const running = getRunningRpcSessionIds();
   const restrictTools: Record<string, readonly string[]> = {};
   for (const sessionId of running) {

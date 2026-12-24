@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { requestDevice } from "./device-auth";
 
 function normalizeHostname(value: string): string {
   const unbracketed = value.startsWith("[") && value.endsWith("]")
@@ -57,7 +58,7 @@ function canonicalOrigin(value: string): string | null {
  * except for a host the operator listed as its TLS-terminating proxy, which only answers `https:`.
  * Forwarded headers are never read: any client can send them.
  */
-function getRequestOrigin(request: Request, tlsProxyHostnames: string[]): string | null {
+export function getRequestOrigin(request: Request, tlsProxyHostnames = tlsProxyHostnamesFromEnvironment()): string | null {
   const host = request.headers.get("host");
   const hostname = host ? hostnameFromAuthority(host) : null;
   if (!host || !hostname) return null;
@@ -139,7 +140,36 @@ export function isApiRequestAllowed(
 ): boolean {
   if (!isApiRequestHostAllowed(request, configuredHostnames)) return false;
   if (isUserInitiatedSessionExportNavigation(request) || isSandboxMediaLoad(request)) return true;
-  return !shouldCheckApiRequestOrigin(request) || isApiRequestOriginAllowed(request, tlsProxyHostnames);
+  if (!shouldCheckApiRequestOrigin(request) || isApiRequestOriginAllowed(request, tlsProxyHostnames)) return true;
+  // Origin checks stop a site from using credentials the browser attaches by itself. A paired device's
+  // token is never attached that way, so whoever sent it may call from any origin.
+  return requestDevice(request) !== null;
+}
+
+/**
+ * A CORS preflight for a request that will carry `Authorization`, the only kind a paired device sends from
+ * another origin. Any other preflight keeps the cross-site refusal.
+ */
+export function isDevicePreflight(request: Request): boolean {
+  return request.method === "OPTIONS"
+    && request.headers.has("origin")
+    && request.headers.has("access-control-request-method")
+    && Boolean(request.headers.get("access-control-request-headers")?.split(",")
+      .some((name) => name.trim().toLowerCase() === "authorization"));
+}
+
+/**
+ * CORS headers for a paired device. Never `Access-Control-Allow-Credentials`: a page must not read an
+ * answer the browser signed in with its own cookie or saved password.
+ */
+export function deviceCorsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get("origin");
+  return origin ? {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+    Vary: "Origin",
+  } : {};
 }
 
 export function hasJsonContentType(request: Request): boolean {

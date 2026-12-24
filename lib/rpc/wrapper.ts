@@ -41,7 +41,7 @@ import { notifySessionWorktreeClosed } from "../session-worktree/runtime";
 import { isRetiredProvider } from "../retired-providers";
 import { EXTENSION_UI_ACTIVITY, timedOutAskResult, CUSTOM_UI_KEYBINDINGS } from "./extension-ui";
 import type { PendingUiResponse, ActiveCustomUi, ExtensionUiRequestBody, ExtensionBindingOptions } from "./extension-ui";
-import { RUNNING_STATE_EVENT_TYPES, IDLE_RESET_EVENT_TYPES } from "./events";
+import { RUNNING_STATE_EVENT_TYPES, IDLE_RESET_EVENT_TYPES, isRunFailure } from "./events";
 import type { AgentEvent, EventListener, SessionSnapshotEvent, EventSubscriptionOptions } from "./events";
 import { HANDOFF_ALLOWED_COMMAND_TYPES, CLOSING_REJECTED_COMMAND_TYPES, UPDATE_TURN_COMMAND_TYPES, assertUpdateTurnAdmission, MODEL_MUTATION_COMMAND_TYPES, resolveForkEntryId, getAvailableSlashCommands } from "./commands";
 import type { ForkBranchEntry } from "./commands";
@@ -50,7 +50,7 @@ import type { ProviderAccountSnapshot } from "./model-account";
 import { TOOL_SELECTION_ENTRY_TYPE, withExtensionTools, listTools } from "./tools";
 import type { RestoredRpcTools } from "./tools";
 import { DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay, settlesBefore } from "./job-manager";
-import { getListenerHandovers, notifyRunningChange, scheduleRunningChange } from "./registry";
+import { getListenerHandovers, notifyRunningChange, notifySessionFailed, scheduleRunningChange } from "./registry";
 import { startRpcSession } from "./start";
 import { workCard, continueWork } from "./work-card";
 
@@ -327,6 +327,10 @@ export class AgentSessionWrapper {
       if (this.pendingUiRequests.get(id)?.background !== true) return true;
     }
     return false;
+  }
+
+  get isPromptRunning(): boolean {
+    return this.promptRunning;
   }
 
   isRunning(): boolean {
@@ -754,6 +758,7 @@ export class AgentSessionWrapper {
     for (const listener of this.listeners.slice()) {
       try { listener(event); } catch (error) { console.error("[pi-web] event listener failed", error); }
     }
+    if (isRunFailure(event)) notifySessionFailed(this.sessionId);
   }
 
   private resetIdleTimer(): void {
@@ -806,6 +811,11 @@ export class AgentSessionWrapper {
         host.resetIdleTimer();
       }
     };
+  }
+
+  /** Everything on screen waiting for the user, including inbox forms and custom views that do not block the turn. */
+  getPendingUiRequests(): ExtensionUiRequest[] {
+    return [...this.pendingUiRequests.values()] as unknown as ExtensionUiRequest[];
   }
 
   getPendingExtensionUiIds(): string[] {
@@ -1717,8 +1727,10 @@ export class AgentSessionWrapper {
       method: "custom",
       lines,
     } as ExtensionUiRequest as AgentEvent;
+    const opened = !this.pendingUiRequests.has(id);
     this.pendingUiRequests.set(id, event);
     this.emit(event);
+    if (opened) notifyRunningChange();
   }
 
   private clearCustomUiRender(id: string): void {
@@ -1730,6 +1742,7 @@ export class AgentSessionWrapper {
       lines: [],
       closed: true,
     } as ExtensionUiRequest as AgentEvent);
+    notifyRunningChange();
   }
 
   private handleExtensionUiInput(id: string, data: string): void {

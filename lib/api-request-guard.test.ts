@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { issueDeviceToken, resolveDeviceTokenFile, revokeDevice } from "./device-auth";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ const PASSWORD = "a-long-enough-password";
 const dirs: string[] = [];
 afterEach(() => {
   store.clearVerificationCache();
+  globalThis.__cueloDeviceAuth = undefined;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -31,6 +33,74 @@ function request(pathname: string, headers: Record<string, string> = {}): Reques
 }
 
 const basic = (password: string) => `Basic ${Buffer.from(`omp:${password}`, "utf8").toString("base64")}`;
+
+const FOREIGN_PAGE = { origin: "app://cuelo", "sec-fetch-site": "cross-site" };
+
+for (const password of [PASSWORD, null]) {
+  test(`a device token signs in with the password lock ${password ? "on" : "off"}, and a wrong one is refused`, async () => {
+    const options = authOptions(password);
+    const file = resolveDeviceTokenFile(options.file);
+    const { device, token } = issueDeviceToken("Desk", "desktop", { file });
+    const send = (credential: string, headers = {}) =>
+      guardRequest(request("/api/inbox", { authorization: `Bearer ${credential}`, ...headers }), "/api/inbox", options);
+
+    expect((await send(token)).rejection).toBeNull();
+    const foreign = await send(token, FOREIGN_PAGE);
+    expect(foreign.rejection).toBeNull();
+    expect(foreign.corsHeaders).toEqual({
+      "Access-Control-Allow-Origin": "app://cuelo",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+      Vary: "Origin",
+    });
+    expect((await send(token, { host: "evil.example" })).rejection?.status).toBe(403);
+
+    for (let guess = 0; guess < 10; guess += 1) {
+      const wrong = (await send(guess % 2 ? `cuelo_dev_${"x".repeat(43)}` : "")).rejection;
+      expect(wrong?.status).toBe(401);
+      expect(wrong?.headers.get("www-authenticate")).toBe("Bearer");
+    }
+    const throttled = (await send("wrong")).rejection;
+    expect(throttled?.status).toBe(429);
+    expect(Number(throttled?.headers.get("retry-after"))).toBeGreaterThan(0);
+    // Strangers' guesses never lock a paired device out.
+    expect((await send(token)).rejection).toBeNull();
+
+    globalThis.__cueloDeviceAuth = undefined;
+    revokeDevice(device.id, { file });
+    expect((await send(token)).rejection?.status).toBe(401);
+    writeFileSync(file, "{ not json");
+    expect((await send(token)).rejection?.status).toBe(503);
+  });
+}
+
+test("answers only a preflight that announces Authorization, and never allows credentials", async () => {
+  const locked = authOptions(PASSWORD);
+  const preflight = (headers: Record<string, string>) => guardRequest(new Request("http://127.0.0.1:30141/api/inbox", {
+    method: "OPTIONS", headers: { host: "127.0.0.1:30141", ...FOREIGN_PAGE, "access-control-request-method": "GET", ...headers },
+  }), "/api/inbox", locked);
+  const allowed = (await preflight({ "access-control-request-headers": "authorization,content-type" })).rejection;
+  expect(allowed?.status).toBe(204);
+  expect(allowed?.headers.get("access-control-allow-origin")).toBe("app://cuelo");
+  expect(allowed?.headers.has("access-control-allow-credentials")).toBe(false);
+  expect((await preflight({})).rejection?.status).toBe(403);
+  expect((await preflight({ "access-control-request-headers": "authorization", host: "evil.example" })).rejection?.status).toBe(403);
+  // The preflight opens nothing for the password a browser holds.
+  const withPassword = await guardRequest(request("/api/inbox", { ...FOREIGN_PAGE, authorization: basic(PASSWORD) }), "/api/inbox", locked);
+  expect(withPassword.rejection?.status).toBe(403);
+  expect(withPassword.corsHeaders).toBeUndefined();
+});
+
+test("redeeming a pairing code needs no credentials but keeps the host and cross-site checks", async () => {
+  const locked = authOptions(PASSWORD);
+  const path = "/api/auth/pair/redeem";
+  expect(await rejectUnauthorizedRequest(request(path), path, locked)).toBeNull();
+  expect((await rejectUnauthorizedRequest(request(path, { host: "evil.example" }), path, locked))?.status).toBe(403);
+  expect((await rejectUnauthorizedRequest(request(path, FOREIGN_PAGE), path, locked))?.status).toBe(403);
+  expect((await rejectUnauthorizedRequest(request("/api/auth/pair"), "/api/auth/pair", locked))?.status).toBe(401);
+  // Credentials are optional there, but a wrong token is still a wrong token.
+  expect((await rejectUnauthorizedRequest(request(path, { authorization: "Bearer wrong" }), path, locked))?.status).toBe(401);
+});
 
 test("refuses an untrusted host or cross-site API call before any credential check", async () => {
   const locked = authOptions(PASSWORD);

@@ -88,7 +88,7 @@ export function compareVersions(left: unknown, right: unknown): number {
   return 0;
 }
 
-function isNewerVersion(latest: string | null, current: string | null): boolean {
+export function isNewerVersion(latest: string | null, current: string | null): boolean {
   return Boolean(latest && current && compareVersions(latest, current) > 0);
 }
 

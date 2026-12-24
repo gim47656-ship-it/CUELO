@@ -1,3 +1,4 @@
+import { deviceRequestSignal } from "@/lib/device-auth";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { subscribeLiveCall } from "@/lib/live-session";
 import { subscribeInterpreterCall } from "@/lib/translator-live";
@@ -16,7 +17,7 @@ export function GET(req: Request) {
   if (!callId) return new Response("bad-request", { status: 400 });
 
   if (req.signal?.aborted) return new Response(null, { status: 204 });
-  const stream = createSseStream(req.signal, {
+  const stream = createSseStream(deviceRequestSignal(req), {
     start(sse) {
       // Session calls first; an interpreter call is looked up only when no session call has the id.
       const detach = subscribeLiveCall(callId, sse.send) ?? subscribeInterpreterCall(callId, sse.send);

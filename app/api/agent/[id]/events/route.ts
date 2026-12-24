@@ -2,6 +2,7 @@ import { createSseStream } from "@/lib/rpc/sse";
 import { buildSessionContext, omitOpaqueReplayData, resolveSessionPath } from "@/lib/session-reader";
 import type { AgentMessage } from "@/lib/types";
 import { createMessageUpdateCoalescer, getRpcSession, startRpcSession, toToolProgressEvent, watchRpcSessionStart, type AgentEvent, type AgentSessionWrapper } from "@/lib/rpc-manager";
+import { deviceRequestSignal } from "@/lib/device-auth";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateTurnAdmissionBlock, UpdateTurnAdmissionError } from "@/lib/update-maintenance";
 import { readSavedLeafId, readSavedSnapshot } from "./cold-snapshot";
@@ -85,7 +86,7 @@ export async function GET(
   // A client that left during the session start above never fires `abort` on a listener added
   // now, so its subscription would keep the session alive and buffer events nobody reads.
   if (req.signal?.aborted) return new Response(null, { status: 204 });
-  const stream = createSseStream(req.signal, {
+  const stream = createSseStream(deviceRequestSignal(req), {
     start(sse) {
       const knownEntry = searchParams.get("knownEntry");
       // Encoded id of the newest snapshot this client holds. Native EventSource retries reuse the

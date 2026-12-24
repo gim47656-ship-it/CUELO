@@ -40,4 +40,6 @@ bun bin/cuelo.js --reset-password
 
 Basic Auth 자격 증명은 HTTP에서 암호화되지 않습니다. 인터넷이나 신뢰하지 않는 네트워크에 평문 HTTP로 노출하지 마세요. 원격 접근은 신뢰할 수 있는 HTTPS reverse proxy 또는 VPN 뒤에서 제공하고, 필요할 때 `CUELO_ALLOWED_HOSTS`에 프록시가 사용하는 정확한 host 이름을 설정하세요. 이 설정은 인증을 대체하지 않습니다.
 
-관련 설정과 구현: `bin/cuelo.js`, `bin/cuelo-options.js`, `bin/web-auth-store.js`, `lib/web-auth.ts`, `proxy.ts`.
+데스크톱이나 Android 앱은 비밀번호 대신 장치 토큰으로 접속합니다. 연결과 폐기 방법은 [외부 앱 접속 API](client-api.md)에 있습니다.
+
+관련 설정과 구현: `bin/cuelo.js`, `bin/cuelo-options.js`, `bin/web-auth-store.js`, `lib/web-auth.ts`, `lib/device-auth.ts`, `proxy.ts`.

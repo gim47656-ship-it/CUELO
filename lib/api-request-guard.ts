@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { knownClientToken, resolveWebAuthPolicy, type WebAuthStoreOptions } from "../bin/web-auth-store.js";
-import { isApiRequestAllowed, isApiRequestHostAllowed } from "./request-security";
+import { knownClientToken, resolveWebAuthFile, resolveWebAuthPolicy, type WebAuthStoreOptions } from "../bin/web-auth-store.js";
+import { authorizeBearer, bearerCredential, resolveDeviceTokenFile } from "./device-auth";
+import { deviceCorsHeaders, isApiRequestAllowed, isApiRequestHostAllowed, isDevicePreflight } from "./request-security";
 import { authorizeWebRequest } from "./web-auth";
 
 /**
@@ -10,12 +11,14 @@ import { authorizeWebRequest } from "./web-auth";
  */
 
 /**
- * The password-recovery surface, and the only thing that answers without
- * credentials. It cannot hand out access on its own: the recovery code it mints
+ * The password-recovery surface, which with device pairing is all that answers
+ * without credentials. It cannot hand out access on its own: the recovery code it mints
  * is printed on the server's console, never returned over HTTP.
  */
 const RECOVERY_PAGE = "/recover";
 const RECOVERY_API = "/api/web-access/recovery";
+/** Trades a one-time code from a signed-in client for a device token; the route checks and throttles the code. */
+const PAIR_REDEEM_API = "/api/auth/pair/redeem";
 
 /**
  * Marks a browser that has signed in, so strangers' wrong guesses cannot lock it out (the failed-guess
@@ -85,17 +88,56 @@ export async function rejectUnauthorizedRequest(
   return (await guardRequest(request, pathname, authOptions)).rejection;
 }
 
-/** `rejectUnauthorizedRequest`, plus the `Set-Cookie` value that marks a browser on its first signed-in page load. */
+/**
+ * `rejectUnauthorizedRequest`, plus the `Set-Cookie` value that marks a browser on its first signed-in page
+ * load and the CORS headers the handler's answer needs when a paired device calls from another origin.
+ */
 export async function guardRequest(
   request: Request,
   pathname: string,
   authOptions?: WebAuthStoreOptions,
-): Promise<{ rejection: NextResponse | null; setCookie?: string }> {
+): Promise<{ rejection: NextResponse | null; setCookie?: string; corsHeaders?: Record<string, string> }> {
+  const device = checkDevice(request, pathname, authOptions);
+  if (device) return device;
   const presented = readKnownClientCookie(request);
   const { rejection, issuedToken } = await checkRequest(request, pathname, { ...authOptions, knownClientToken: presented });
   return pathname === "/" && issuedToken && issuedToken !== presented
     ? { rejection, setCookie: knownClientSetCookie(issuedToken) }
     : { rejection };
+}
+
+/** The outcome for a device's preflight or `Bearer` request, or null when the browser checks decide. */
+function checkDevice(
+  request: Request,
+  pathname: string,
+  authOptions?: WebAuthStoreOptions,
+): { rejection: NextResponse | null; corsHeaders?: Record<string, string> } | null {
+  if (!isApiRequestHostAllowed(request)) return null; // checkRequest answers 403.
+  const isApiRequest = pathname === "/api" || pathname.startsWith("/api/");
+  const corsHeaders = isApiRequest ? deviceCorsHeaders(request) : {};
+  if (isApiRequest && isDevicePreflight(request)) {
+    return { rejection: new NextResponse(null, { status: 204, headers: corsHeaders }) };
+  }
+  if (pathname === RECOVERY_PAGE || pathname === RECOVERY_API) return null;
+  const token = bearerCredential(request.headers.get("authorization"));
+  if (token === null) return null;
+
+  const decision = authorizeBearer(token, {
+    file: resolveDeviceTokenFile(authOptions?.file ?? resolveWebAuthFile(authOptions?.env)),
+  });
+  if (decision.result === "allow") return { rejection: null, corsHeaders };
+  // No Basic challenge: the client must pair again, not ask for a password. The CORS headers let a
+  // renderer tell a revoked token from an unreachable server.
+  const refuse = (error: string, status: number, headers: Record<string, string> = {}) => ({
+    rejection: NextResponse.json({ error }, { status, headers: { ...corsHeaders, "Cache-Control": "no-store", ...headers } }),
+  });
+  if (decision.result === "throttled") {
+    return refuse("Too many invalid device tokens. Wait a moment and try again.", 429, {
+      "Retry-After": String(Math.ceil(decision.retryAfterMs / 1000)),
+    });
+  }
+  if (decision.result === "unavailable") return refuse("The device token file could not be read.", 503);
+  return refuse("Invalid device token", 401, { "WWW-Authenticate": "Bearer" });
 }
 
 async function checkRequest(
@@ -116,8 +158,8 @@ async function checkRequest(
   }
 
   // Recovery stays reachable while locked out — that is the whole point of it —
-  // but only after the host and cross-site checks above have run.
-  if (pathname === RECOVERY_PAGE || pathname === RECOVERY_API) return { rejection: null };
+  // but only after the host and cross-site checks above have run. So does redeeming a pairing code.
+  if (pathname === RECOVERY_PAGE || pathname === RECOVERY_API || pathname === PAIR_REDEEM_API) return { rejection: null };
 
   const decision = await authorizeWebRequest(request.headers.get("authorization"), authOptions);
 

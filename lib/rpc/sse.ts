@@ -3,9 +3,12 @@ import { processGlobal } from "../process-globals";
 interface SseWriter {
   readonly closed: boolean;
   send(data: unknown, prefix?: string): boolean;
-  heartbeat(): void;
+  /** An SSE comment line; `comment` is what follows the colon. */
+  heartbeat(comment?: string): void;
   end(): void;
   onClose(release: () => void): void;
+  /** Runs when the server is asked to stop, while the stream can still send a last frame. */
+  onServerStop(notify: () => void): void;
 }
 
 /**
@@ -36,6 +39,7 @@ function openStreams() {
 export function createSseStream(signal: AbortSignal | undefined, source: { start(writer: SseWriter): void | Promise<void> }) {
   const encoder = new TextEncoder();
   const releases: (() => void)[] = [];
+  const stopNotices: (() => void)[] = [];
   let closed = false;
   const release = (fn: () => void) => {
     try { fn(); } catch (error) { console.error("[sse] cleanup failed", error); }
@@ -55,15 +59,19 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
       };
       const open = openStreams();
       if (signal?.aborted || open.stopping) return end();
-      open.ends.add(end);
-      releases.push(() => open.ends.delete(end));
+      const stop = () => {
+        for (const notify of stopNotices) release(notify);
+        end();
+      };
+      open.ends.add(stop);
+      releases.push(() => open.ends.delete(stop));
       signal?.addEventListener("abort", end, { once: true });
       releases.push(() => signal?.removeEventListener("abort", end));
       const write = (data?: unknown, prefix = "") => {
         if (closed) return false;
         let frame: string;
         try {
-          frame = data === undefined ? ":\n\n" : `${prefix}data: ${JSON.stringify(data)}\n\n`;
+          frame = data === undefined ? `:${prefix}\n\n` : `${prefix}data: ${JSON.stringify(data)}\n\n`;
         } catch (error) {
           console.error("[sse] event serialization failed", error);
           return false;
@@ -87,10 +95,11 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
         const started = source.start({
           get closed() { return closed; },
           send: write,
-          heartbeat: () => write(),
+          heartbeat: (comment) => write(undefined, comment),
           end,
           // A subscription may synchronously replay into a disconnected stream before returning its disposer.
           onClose(fn) { if (closed) release(fn); else releases.push(fn); },
+          onServerStop(fn) { stopNotices.push(fn); },
         });
         return started?.catch(error => {
           cleanup();
