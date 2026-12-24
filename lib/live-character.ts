@@ -4,7 +4,7 @@ import type { AgentSessionLike } from "./omp-types";
 /**
  * 통화 기록이 귀속할 캐릭터 — 이 세션의 Main이 실제로 쓰는 계정에서 정한다.
  *
- * 화면의 얼굴(`useAccountFace`)과 전역 `character-voice` 확장과 같은 규칙이다.
+ * 화면의 얼굴(`useAccountFace`)과 같은 규칙이다.
  * 계정이 하나뿐인 provider는 예약된 얼굴, 계정이 여럿인 provider(Anthropic의 RIN·MIO)는
  * **이 세션에 pin된** OAuth 계정의 저장 순서 자리로 고른다. `oauth.accounts(provider, sessionId)`는
  * 그 세션의 sticky credential만 `active`로 표시하므로, 같은 모델을 쓰는 두 세션이 동시에

@@ -6,7 +6,6 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import type { SessionActivity } from "./SessionSidebar";
 import { ChatWindow, type ChatJumpRequest } from "./ChatWindow";
 import { UnansweredQuestionsDialog } from "./UnansweredQuestionsDialog";
-import { SettingsConfig } from "./SettingsConfig";
 import { NotificationPermission, useNotificationPermission } from "./NotificationPermission";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import type { AuxiliaryDeckView } from "./workspace/AuxiliaryDeck";
@@ -22,10 +21,9 @@ import { useSoftKeyboardOpen, useViewportHeight } from "@/hooks/useViewportHeigh
 import { useAudio } from "@/hooks/useAudio";
 import { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
 import { useSyncedAccountFaces } from "@/hooks/useAccountFaces";
-import { ModelsConfig } from "./ModelsConfig";
-import { TranslatorView } from "./translator/TranslatorView";
 import { useTranslatorText } from "./translator/i18n";
-import { UpkeepNotice, UpkeepView } from "./upkeep/UpkeepView";
+import { UpkeepNotice } from "./upkeep/UpkeepNotice";
+import { lazyView } from "./app-shell/lazy-view";
 import { getFileName } from "@/lib/file-paths";
 import type { OpenFileHandler } from "@/lib/file-links";
 import { getInitialNavigation } from "@/lib/initial-navigation";
@@ -71,6 +69,11 @@ import { WorkspaceDock, usePreviousSession } from "./app-shell/WorkspaceDock";
 import { describeSession, useAutoName, useSubagentCap, useWindowTitle, WorkspaceHeader } from "./app-shell/WorkspaceHeader";
 import { WorkspaceRail } from "./app-shell/WorkspaceRail";
 
+const ModelsConfig = lazyView(async () => (await import("./ModelsConfig")).ModelsConfig);
+const SettingsConfig = lazyView(async () => (await import("./SettingsConfig")).SettingsConfig);
+const TranslatorView = lazyView(async () => (await import("./translator/TranslatorView")).TranslatorView);
+const UpkeepView = lazyView(async () => (await import("./upkeep/UpkeepView")).UpkeepView);
+
 export interface AppShellProps {
   /** Optional auxiliary override; native AuxiliaryDeck is the default. */
   auxiliaryDeck?: ReactNode;
@@ -107,20 +110,13 @@ export function AppShell({
   // 휴대폰 키보드가 열린 동안 헤더 위 알림 줄을 접어 대화가 보일 자리를 남긴다(globals.css).
   const softKeyboardOpen = useSoftKeyboardOpen();
   const isMobile = useIsMobile();
-  // Audio ownership lives here (not in ChatWindow) so a neutral attention tone can
-  // also fire for tasks settling in a non-active workspace whose outcome and Main
-  // identity are not available. ChatWindow receives the audio callbacks as props.
-  const { soundEnabled, onSoundToggle, playCueSound, unlockAudio, soundEnabledRef } = useAudio();
+  // Audio ownership lives here (not in ChatWindow) so the attention tone can also fire
+  // for tasks settling in a non-active workspace. ChatWindow receives the callbacks as props.
+  const { soundEnabled, onSoundToggle, playAttention, unlockAudio } = useAudio();
   const usage = useUsageSnapshot();
   // 대화 기록의 계정 얼굴은 사용량 탭과 같은 목록에서 배정돼야 같은 계정이 같은 얼굴로
   // 보인다. 앱의 단일 사용량 구독을 여기서 한 번 흘려 넣고, 메시지들은 읽기만 한다.
   useSyncedAccountFaces(usage.state.data?.reports);
-  const handleBackgroundTaskDone = useCallback(() => {
-    // 다른 workspace에서 끝난 작업은 어느 계정이 했는지 알 수 없다 — 캐릭터 없이 「결과 확인」
-    // 태그로만 내보내고, 캐릭터를 모르므로 기존 중립 tone이 난다. 이 자리는 말풍선을 띄우지
-    // 않으므로 소리를 끈 상태에서는 낼 것이 없다.
-    if (soundEnabledRef.current) void playCueSound(null, "done");
-  }, [playCueSound, soundEnabledRef]);
   // A palette search hit waiting for its session's chat to open at that message.
   const [chatJump, setChatJump] = useState<ChatJumpRequest | null>(null);
   const chatJumpIdRef = useRef(0);
@@ -457,7 +453,7 @@ export function AppShell({
     syncWithOmp: true,
   });
   useGraphiteWallpaperSync();
-  // The 옆 창 finishing refreshes the list; its own chat already played its cue.
+  // The 옆 창 finishing refreshes the list; its own chat already sounded.
   const handleBesideAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);
     setGitRefreshKey((k) => k + 1);
@@ -773,7 +769,7 @@ export function AppShell({
           usageSnapshot={usage}
           soundEnabled={soundEnabled}
           onSoundToggle={onSoundToggle}
-          playCueSound={playCueSound}
+          playAttention={playAttention}
           unlockAudio={unlockAudio}
           turnInspectorFolded={isMobile}
           shellConnected={false}
@@ -796,7 +792,7 @@ export function AppShell({
         onSessionDeleted: handleSessionDeleted,
         selectedCwd: selectedSession?.cwd ?? newSessionCwd ?? null,
         onCwdChange: handleCwdChange,
-        onBackgroundTaskDone: handleBackgroundTaskDone,
+        onBackgroundTaskDone: playAttention,
         translatorActive: translatorOpen,
         navigatorMode,
       }}
@@ -1028,7 +1024,7 @@ export function AppShell({
               onAttentionChange={setMainNeedsInput}
               soundEnabled={soundEnabled}
               onSoundToggle={onSoundToggle}
-              playCueSound={playCueSound}
+              playAttention={playAttention}
               unlockAudio={unlockAudio}
               jumpRequest={chatJump}
               onJumpHandled={handleChatJumpHandled}

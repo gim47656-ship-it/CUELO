@@ -15,7 +15,6 @@ import { labExtensionEntries, recordLabLoadResults, type LabExtensionEntry } fro
 import { isPathWithinRoots } from "../path-security";
 import { isProjectTrustRevokedFor } from "../project-trust-lifecycle";
 import { resolveSessionSystemPrompts } from "../session-system-prompt";
-import { registerA2uiAgentPrompt, withA2uiAgentPrompt } from "../a2ui/agent-prompt";
 import { workContext } from "./work-card";
 import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
@@ -218,12 +217,12 @@ export async function startRpcSession(
         // drops explicit custom tools when the tool list is restricted (tools off), and
         // subagents and revived children never inherit them.
         customTools: [createSessionRecallTool()],
-        ...(toolsOption === undefined ? { topLevelExtensions: [registerA2uiAgentPrompt, workContext(sessionManager)] } : {}),
+        ...(toolsOption === undefined ? { topLevelExtensions: [workContext(sessionManager)] } : {}),
         ...(untrusted ?? {}),
         ...(!untrusted && labPaths.length > 0 ? { additionalExtensionPaths: labPaths } : {}),
-        // Keep the SDK's templates and place the card instructions after APPEND_SYSTEM.md.
+        // Keep the SDK's templates; the operator's prompt files go in as options.
         customSystemPrompt: systemPrompts.systemPrompt,
-        appendSystemPrompt: withA2uiAgentPrompt(systemPrompts.appendPrompt, toolsOption === undefined),
+        appendSystemPrompt: systemPrompts.appendPrompt,
         // The CLI hands `TITLE_SYSTEM.md` to the session the same way; without it the
         // core's automatic title uses its bundled prompt without language guidance.
         ...(systemPrompts.titlePrompt ? { titleSystemPrompt: systemPrompts.titlePrompt } : {}),

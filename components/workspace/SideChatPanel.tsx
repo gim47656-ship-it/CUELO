@@ -22,7 +22,6 @@ import { sendAgentCommand } from "@/lib/agent-client";
 import { TRANSCRIPT_QUERY } from "@/hooks/agent-session/session-preload";
 import { useAccountFace } from "@/hooks/useAccountFaces";
 import { AccountAvatar } from "@/components/workspace/AccountAvatar";
-import { useInlineSticker } from "@/lib/inline-sticker";
 import { MarkdownBody } from "@/components/MarkdownBody";
 
 export interface SideChatPanelProps {
@@ -84,19 +83,11 @@ function AnswerBlock({ children, streaming = false }: { children: string; stream
     </div>
   );
 }
-function SideChatReply({
-  identity,
-  status,
-  utteranceKey,
-  children,
-}: {
+function SideChatReply({ identity, children }: {
   identity: (SideChatAssistantIdentity & { sessionId: string }) | null;
-  status: "streaming" | "settled" | "failed";
-  utteranceKey: string;
   children: React.ReactNode;
 }) {
   const face = useAccountFace(identity?.sessionId, identity?.provider, identity?.credentialId, identity?.model);
-  const sticker = useInlineSticker(face?.alias, status, utteranceKey);
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 5 }}>
       {face && identity?.provider && (
@@ -105,22 +96,7 @@ function SideChatReply({
           <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{face.alias}</span>
         </div>
       )}
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0, maxWidth: "100%" }}>
-        {children}
-        {sticker && (
-          <img
-            src={sticker.src}
-            key={sticker.src}
-            decoding="async"
-            loading="lazy"
-            onError={(event) => { event.currentTarget.hidden = true; }}
-            alt={sticker.alt}
-            width={52}
-            height={52}
-            style={{ flex: "0 0 auto", objectFit: "contain" }}
-          />
-        )}
-      </div>
+      {children}
     </div>
   );
 }
@@ -500,7 +476,7 @@ export function SideChatPanel({
               return (
                 <div key={answerKey} style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 5 }}>
                   <QuestionBlock>{turn.q}</QuestionBlock>
-                  <SideChatReply identity={replyIdentity} status="settled" utteranceKey={answerKey}>
+                  <SideChatReply identity={replyIdentity}>
                     <AnswerBlock>{turn.a}</AnswerBlock>
                   </SideChatReply>
                   {status === "sent" ? (
@@ -566,7 +542,7 @@ export function SideChatPanel({
             {sessionErrors.map((entry, index) => (
               <div key={`${entry.question}:${index}`} style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 5 }}>
                 <QuestionBlock>{entry.question}</QuestionBlock>
-                <SideChatReply identity={replyIdentity} status="failed" utteranceKey={`failed:${entry.question}:${index}`}>
+                <SideChatReply identity={replyIdentity}>
                   {entry.partialAnswer && <AnswerBlock>{entry.partialAnswer}</AnswerBlock>}
                   <div role="alert" data-error-kind={entry.kind} style={{ padding: "7px 9px", borderRadius: "var(--radius-surface)", background: "var(--danger-soft)", color: "var(--text)", fontSize: 10.5, lineHeight: 1.5, overflowWrap: "anywhere" }}>
                     {entry.message}
@@ -577,7 +553,7 @@ export function SideChatPanel({
             {visibleRequest && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 5 }}>
                 <QuestionBlock>{visibleRequest.question}</QuestionBlock>
-                <SideChatReply identity={replyIdentity} status="streaming" utteranceKey={`stream:${visibleRequest.question}`}>
+                <SideChatReply identity={replyIdentity}>
                   <AnswerBlock streaming>{visibleRequest.text}</AnswerBlock>
                 </SideChatReply>
               </div>

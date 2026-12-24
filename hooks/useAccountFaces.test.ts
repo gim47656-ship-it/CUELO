@@ -188,10 +188,8 @@ test("unselected Anthropic defaults to its roster seat but live B still wins", a
     syncAccountFaces(REPORTS);
     assert.equal(resolveAccountFace("default-api", "anthropic", undefined)?.alias, "RIN(린)");
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{
-      seat: "RIN(린)", id: "poteto", alias: "POTETO(포테이토)", names: ["poteto"],
+      seat: "RIN(린)", id: "poteto", alias: "POTETO(포테이토)",
       faceUrl: "/api/office-characters/poteto/face.webp",
-      voice: { temperament: "fixture", expression: "fixture" },
-      manifest: { characters: [] },
     }] });
     const face = resolveAccountFace("default-api", "anthropic", undefined);
     assert.equal(face?.alias, "POTETO(포테이토)");
@@ -217,10 +215,8 @@ test("Codex live seat 1 follows its office alias without changing seat 0", async
     route.answer({ state: "resolved", provider, credentialId: 12 });
     assert.equal((await resolveLiveAccountFace("codex-live", provider, undefined))?.alias, "NAGI(나기)");
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{
-      seat: "NAGI(나기)", id: "second", alias: "SECOND(두번째)", names: ["second"],
+      seat: "NAGI(나기)", id: "second", alias: "SECOND(두번째)",
       faceUrl: "/api/office-characters/second/face.webp",
-      voice: { temperament: "fixture", expression: "fixture" },
-      manifest: { characters: [] },
     }] });
     assert.equal(resolveAccountFace("codex-live", provider, undefined)?.alias, "SECOND(두번째)");
     assert.equal(resolveAccountFace("codex-live", provider, 8)?.alias, "YUKI(유키)");

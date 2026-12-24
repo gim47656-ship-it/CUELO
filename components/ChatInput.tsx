@@ -121,8 +121,6 @@ interface Props {
   startPlace?: React.ReactNode;
   /** The session's one-line usage band, rendered directly above the input field. */
   usageBand?: React.ReactNode;
-  /** Likely next message after a finished turn; shown in the empty composer and inserted (not sent) by Tab. */
-  promptSuggestion?: string;
 }
 
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
@@ -148,7 +146,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onLiveTranscriptPersisted,
   startPlace,
   usageBand,
-  promptSuggestion,
 }: Props, ref) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -307,8 +304,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const canSend = !isExtractingDocument
     && (hasInputText || attachedImages.length > 0 || readyDocuments.length > 0);
   const canQueueStreamingMessage = canSend;
-  // Touch screens have no Tab key: with an empty composer the send button inserts the suggestion instead.
-  const canInsertSuggestion = Boolean(promptSuggestion) && !isStreaming && !canSend && !isExtractingDocument && value.length === 0;
 
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
     const rawMessage = value.trim();
@@ -481,14 +476,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         return;
       }
 
-      // Tab puts the suggested next message into the empty composer without sending it.
-      if (e.key === "Tab" && !e.shiftKey && !isComposing && !isStreaming && promptSuggestion && value.length === 0) {
-        e.preventDefault();
-        valueRef.current = promptSuggestion;
-        setValue(promptSuggestion);
-        return;
-      }
-
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         if (isStreaming && (onSteer || onFollowUp)) {
@@ -499,7 +486,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, promptSuggestion, superMode]
+    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, superMode]
   );
 
   const handleInput = useCallback(() => {
@@ -759,8 +746,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               isStreaming && (onSteer || onFollowUp)
                 ? t("chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
-                : promptSuggestion && !isMobile ? t("chat.promptSuggestionPlaceholder", { text: promptSuggestion })
-                : promptSuggestion && canInsertSuggestion ? t("chat.promptSuggestionPlaceholderTouch", { text: promptSuggestion })
                 : t("chat.messagePlaceholder")
             }
             rows={1}
@@ -789,14 +774,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           )) : (
             <button
               className="chat-composer-send"
-              onClick={canInsertSuggestion ? () => {
-                if (!promptSuggestion) return;
-                valueRef.current = promptSuggestion;
-                setValue(promptSuggestion);
-              } : handleSend}
-              disabled={!canSend && !canInsertSuggestion}
+              onClick={handleSend}
+              disabled={!canSend}
               aria-busy={isExtractingDocument || undefined}
-              aria-label={canInsertSuggestion ? t("chat.insertSuggestion") : isMobile ? (superModeApplies ? t("chat.sendSuper") : t("chat.send")) : undefined}
+              aria-label={isMobile ? (superModeApplies ? t("chat.sendSuper") : t("chat.send")) : undefined}
               title={isExtractingDocument ? t("chat.attachExtractingWait") : undefined}
               style={{
                 flexShrink: 0,
@@ -804,29 +785,22 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
                 minWidth: isMobile ? 44 : undefined,
                 padding: isMobile ? 0 : "7px 14px",
-                background: canSend ? "var(--accent-soft)" : canInsertSuggestion ? "var(--bg-hover)" : "var(--bg-raised)",
+                background: canSend ? "var(--accent-soft)" : "var(--bg-raised)",
                 border: "none",
                 borderRadius: "var(--radius-control)",
-                color: canSend ? "var(--accent-hover)" : canInsertSuggestion ? "var(--text)" : "var(--text-dim)",
-                cursor: canSend || canInsertSuggestion ? "pointer" : "not-allowed",
+                color: canSend ? "var(--accent-hover)" : "var(--text-dim)",
+                cursor: canSend ? "pointer" : "not-allowed",
                 fontSize: 13,
                 fontWeight: 600,
                 letterSpacing: "-0.01em",
                 transition: "background 0.15s, color 0.15s",
               }}
             >
-              {canInsertSuggestion ? (
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="11 2 11 8 3 8" />
-                  <polyline points="6 5 3 8 6 11" />
-                </svg>
-              ) : (
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="2" y1="7" x2="11" y2="7" />
-                  <polyline points="7.5 3 12 7 7.5 11" />
-                </svg>
-              )}
-              {isMobile ? null : canInsertSuggestion ? t("chat.insertSuggestion") : superModeApplies ? t("chat.sendSuper") : t("chat.send")}
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="2" y1="7" x2="11" y2="7" />
+                <polyline points="7.5 3 12 7 7.5 11" />
+              </svg>
+              {isMobile ? null : superModeApplies ? t("chat.sendSuper") : t("chat.send")}
             </button>
           )}
           </div>

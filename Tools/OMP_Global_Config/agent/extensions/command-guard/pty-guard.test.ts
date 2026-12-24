@@ -2,7 +2,6 @@ import { afterAll, expect, mock, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setCharacterIntentJudgeResolver } from "../character-voice";
 import { matchPtyBash } from "./pty-guard";
 
 // Same loader boundary as runtime-guard.test.ts: register the Bun mock before loading index.ts.
@@ -15,9 +14,7 @@ const realAgentDir = process.env.PI_CODING_AGENT_DIR;
 const scratch = await mkdtemp(join(tmpdir(), "pty-guard-"));
 process.env.PI_CODING_AGENT_DIR = scratch;
 await writeFile(join(scratch, "config.yml"), "", "utf8");
-setCharacterIntentJudgeResolver(async () => { throw new Error("judge unavailable in tests"); });
 afterAll(async () => {
-  setCharacterIntentJudgeResolver(undefined);
   if (realAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = realAgentDir;
   await rm(scratch, { recursive: true, force: true });

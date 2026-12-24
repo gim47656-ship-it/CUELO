@@ -85,6 +85,10 @@ export function applyComputerWindowRule(block: string): string {
   return block.slice(0, at) + DESIGNATED_WINDOW_RAISE_RULE + block.slice(at + BLANKET_RAISE_BAN.length);
 }
 
+// 2026-12-24 사용자 결정: 판정 모델을 부르는 `find`는 로컬 검색이 빗나갔을 때만 쓴다. 코어 안내는 반대로 `find`를 먼저 부르게 한다.
+export const FIND_FIRST = "- Unknown behavior/location: first use descriptive `find`. Do not guess `grep`/`glob` targets.";
+export const SEARCH_FIRST = "- Unknown behavior/location: search likely words and filenames with `rg` first; use descriptive `find` only when that misses.";
+
 type SkillTriggers = Record<string, string>;
 interface SkillCatalog {
   global: SkillTriggers;
@@ -179,7 +183,7 @@ export default function promptCompact(pi: ExtensionAPI): void {
     const bodies = maker ? makerBodies : mainBodies;
     const systemPrompt = event.systemPrompt.map((block) => {
       const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
-      return applyComputerWindowRule(compactSkills(swapped, triggers));
+      return applyComputerWindowRule(compactSkills(swapped, triggers)).replace(FIND_FIRST, () => SEARCH_FIRST);
     });
     if (maker) {
       const modelId = ctx.model?.id;

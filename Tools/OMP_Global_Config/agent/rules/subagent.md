@@ -25,8 +25,7 @@ description: Delegation, child review, Git handoff.
   허용 텍스트의 모델과 한 번의 대체 경로는 `config.yml`의 `modelRoles.skim`과 `skim` 도구 설명이 정한다.
   편집 대상의 정확한 줄은 `read`로 다시 확인한다.
 - 글 초안, 직접 교정, `slop_check`의 범위와 모델 경로는 `rule://writing-review-procedure`가 정본이다.
-  사실과 경로를 `draft`에 제공하고 결과를 직접 읽는다. 작성 범위 밖 새 문단을 직접 덧붙이거나 실패한 검토를 우회하지 않는다.
-  내부용 짧은 사실 기록(`HANDOFF.md`·`doc/history/**`·`doc/README.md`에 한 번에 400자 이하로 더하는 사실·경로·명령·결과)은 정본 기준대로 `draft` 없이 직접 적는다.
+  `draft` 대상 문서면 사실과 경로를 제공하고 결과를 직접 읽는다. 실패한 검토를 우회하지 않는다.
 - 코어 번들 에이전트(`scout`·`sonic`·`task`·`reviewer`·`security-reviewer`)는 미러의 정의 파일을
   지운다고 사라지지 않는다. 선택 목록에서 빼는 지원 수단은 `config.yml`의 `task.disabledAgents`
   하나뿐이며 다섯 개를 모두 뺀다. 그 결과 코어 `/security` 자동 스캔은 이 프로필에서 쓸 수 없고,
@@ -177,8 +176,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
 - **Main과 child 사이의 산문은 양방향 모두 영어다(2026-10-09 사용자 결정).** 과제·배치 `context`의 첫 발주와 그 뒤
   `write agent://` 메시지의 조향·체크포인트 회신·재작업 인계·상태 질의를 영어로 쓴다. child의 진행 발화·완료 보고·
   편집 전 체크포인트·peer 메시지도 Main만 읽으므로 영어다. 사용자는 child 보고를 직접 읽을 필요가 없고, Main이 필요한
-  내용을 한국어로 옮겨 전한다. 예외는 캐릭터 호출(summon)로 만든 child가 사용자에게 직접 하는 답으로, 사용자에게 하는
-  말이라 한국어이며 선택된 character voice를 따른다.
+  내용을 한국어로 옮겨 전한다.
   `TASK_GUARD` field와 `# Target`·`# Change`·`# Acceptance` 같은 구조 heading, 모델 ID, 코드·명령·경로·
   파일명·API명·원본 오류 메시지, 인용한 사용자 문장은 원문을 유지하고, 같은 브리프를 두 언어로 병기하는 bilingual fallback은 두지 않는다.
   정본은 `harness-policy.json` `briefContextRelay.taskBriefLanguage`·`childVisibleLanguage`·

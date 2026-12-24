@@ -789,17 +789,8 @@ export function getTaskGuardUsage(state: TaskGuardState): Readonly<Usage> {
  * 같은 map을 보도록 globalThis 심볼에 둔다.
  */
 const TASK_GUARD_SESSIONS = Symbol.for("@oh-my-pi/omp/task-guard-sessions/v2");
-/** command-guard가 소유한 캐릭터 호출 상태의 읽기 창구. */
-export interface SummonView {
-  /** 사용자가 요청했고 아직 task child로 쓰지 않은 alias. */
-  pending(): readonly string[];
-  /** 이 tool call이 이미 summon으로 claim됐는지(handler 순서와 무관하게 같은 호출을 인식하려는 용도). */
-  claimed(toolCallId: string): boolean;
-}
-const NO_SUMMONS: SummonView = { pending: () => [], claimed: () => false };
 interface BoundSession {
   state: TaskGuardState;
-  summons: SummonView;
 }
 const boundSessions: Map<string, BoundSession> = (() => {
   const existing = Reflect.get(globalThis, TASK_GUARD_SESSIONS) as Map<string, BoundSession> | undefined;
@@ -859,9 +850,9 @@ Reflect.set(globalThis, Symbol.for("@cuelo/scope-worker/revise"), async (session
   await admission.revise(id,owned,childSessionId);
 });
 
-export function bindTaskGuardSession(sessionId: string, state: TaskGuardState, summons: SummonView = NO_SUMMONS): void {
+export function bindTaskGuardSession(sessionId: string, state: TaskGuardState): void {
   const key = sessionId.trim();
-  if (key) boundSessions.set(key, { state, summons });
+  if (key) boundSessions.set(key, { state });
 }
 
 /** 자기 state일 때만 푼다. reload로 새 state가 같은 id를 이어받은 뒤 옛 인스턴스의 늦은 정리가 새 연결을 지우지 않는다. */
@@ -878,15 +869,6 @@ export function taskGuardLockOf(sessionId: string): { workClass: string; primary
   const state = boundSessions.get(sessionId.trim())?.state;
   if (!state) return undefined;
   return state.lock ? { workClass: state.lock.workClass, primaryDeliverable: state.lock.deliverable } : null;
-}
-
-/**
- * 이 tool call이 이 session의 실제 사용자 캐릭터 호출에 속하는가: 아직 쓰지 않은 요청이 있거나 이 호출이 이미 claim했다.
- * claim 뒤에는 pending이 비므로 guard가 먼저 도는 순서에서도 같은 호출을 summon으로 인식한다. 연결이 없으면 false.
- */
-export function isSummonCall(sessionId: string, toolCallId: string): boolean {
-  const summons = boundSessions.get(sessionId.trim())?.summons;
-  return !!summons && (summons.pending().length > 0 || summons.claimed(toolCallId));
 }
 
 // 2026-09-18 사용자 결정: Main이 최종 판정 직전에 던지는 stateless `completion()`은 허용한다.

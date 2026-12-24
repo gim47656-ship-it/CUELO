@@ -105,18 +105,6 @@
       "terminalDelivery": "automatic-no-duplicate-message",
       "normalBarrierReentryForProgress": "never"
     },
-    "characterRouting": {
-      "intentForms": "summon-on-hochulhae-switch-current-main-session-on-gyochehae",
-      "selectorSource": "agent/extensions/character-voice.ts-runtime-registry-resolution",
-      "toolCapableSummon": "one-normal-task-child-with-standard-task-linkage",
-      "sessionSwitch": "current-session-only-never-a-global-default-mutation",
-      "anthropicAccountMapping": "stable-oauth-storage-position-from-characterSeats-for-rin-and-mio-with-exact-session-affinity-for-a-validated-session-switch-command-or-character-summon-marker",
-      "codexAccountMapping": "explicit-switch-or-summon-only-yuki-first-nagi-second-stable-oauth-seat-exact-session-affinity-unpinned-default-yuki-voice",
-      "failure": "exact-switch-or-summon-account-block-or-usage-limit-ends-with-the-selected-alias-and-never-emits-sibling-credential-or-model-text-ordinary-sessions-retain-native-fallback",
-      "conversationalPrecedence": "selected-natural-korean-character-throughout-user-dialogue-including-failures-and-unknowns-evidence-contracts-govern-information-not-format-except-required-user-or-parser-formats",
-      "voiceEnforcement": "wire-boundary-installs-one-selected-character-block-removing-prior-voice-and-report-style-main-never-requotes-visible-child-speech",
-      "officeMode": "profile-only-office-roster-validated-by-agent/extensions/character-voice.ts-and-app-realpath-and-alias-contracts-keeps-seat-model-and-oauth-first-valid-entry-wins-invalid-mode-or-roster-uses-default-pending-summon-fails-closed-on-mode-change-never-copy-profile-character-assets-to-repository"
-    },
     "workWhileWaiting": "genuinely-independent-coordination-decisions-only",
     "busywork": [
       "duplicate-maker-reads",
@@ -368,9 +356,9 @@
     "preDispatchCrossCheck": ["requirement-omission", "unverified-assertion-as-settled-fact", "arbitrary-scope-or-acceptance-change"],
     "acceptanceChangeOwner": "only-the-user-changes-an-acceptance-condition-never-lower-it-to-make-a-slice-easier",
     "taskBriefLanguage": "english-prose-for-the-initial-dispatch-and-every-follow-up-instruction-to-a-child",
-    "childVisibleLanguage": "english-progress-narration-final-reports-checkpoints-and-agent-to-agent-messages-read-by-main-main-relays-them-to-the-user-in-korean-only-character-summon-children-answering-the-user-directly-stay-korean",
+    "childVisibleLanguage": "english-progress-narration-final-reports-checkpoints-and-agent-to-agent-messages-read-by-main-main-relays-them-to-the-user-in-korean",
     "languageVerbatimCarveOut": "structural-keys-and-headings-model-ids-code-commands-paths-filenames-api-names-original-errors-and-quoted-user-sentences-stay-verbatim",
-    "conversationalStyle": "selected-character-voice-for-ordinary-dialogue-progress-and-inline-speech-without-default-report-headings-nominal-lists-or-fixed-status-structure",
+    "conversationalStyle": "natural-korean-for-ordinary-dialogue-and-progress-without-default-report-headings-nominal-lists-or-fixed-status-structure",
     "bilingualFallback": "never"
   },
   "validationCadence": {
@@ -454,21 +442,6 @@
             "validation-weakened-or-required-skill-risk-unaddressed-true-do-not-close-pass-recover-the-original-check-or-send-the-specific-delta-to-its-owner",
             "todo-progress-gap-true-main-distinguishes-the-spawn-bound-incarnation-from-current-TodoTracker-state-and-when-the-same-current-item-is-ready-uses-the-existing-exact-todo-done-operation-before-new-work-never-child-lifecycle-auto-completion-and-never-readds-or-reopens-a-user-removed-replaced-or-reopened-item",
             "validation-permission-conflict-true-main-confirms-the-current-release-and-the-owner-runs-the-authorized-exact-command-instead-of-waiting-again"
-          ]
-        },
-        "character-summon-intent": {
-          "owner": "the-session-receiving-the-input",
-          "when": "a-genuine-interactive-or-rpc-input-or-genuine-user-steering-message-whose-text-the-deterministic-character-intent-parser-already-matched-as-a-summon-or-switch-at-most-once-per-identical-text-shared-by-character-voice-and-command-guard-never-without-a-parser-match",
-          "questions": [
-            "is-the-user-asking-right-now-to-summon-or-switch-to-the-named-character-summon-now-or-switch-now-about-character-pasted-transcript-or-unknown"
-          ],
-          "decisionMapping": [
-            "input-is-the-parser-candidates-and-a-600-character-excerpt-with-code-literals-urls-and-paths-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-            "only-about-character-or-pasted-transcript-chosen-at-probability-0.5-or-more-drops-the-routing-prompt-the-switch-and-the-pending-summon-boundary-for-that-text-and-every-other-answer-keeps-the-parser-result",
-            "unknown-judge-failure-missing-credentials-or-the-1.5-second-timeout-keeps-the-parser-result-unchanged-and-never-falls-back-to-a-general-model",
-            "core-does-not-await-steering-message_start-listeners-so-command-guard-awaits-the-pending-judgment-at-the-next-tool_call-before-reading-pending-summons-and-a-newer-input-or-steering-message-discards-a-late-result",
-            "exact-character-summon-directives-and-markers-stay-deterministic-and-the-judgment-never-adds-a-summon-the-parser-did-not-find",
-            "the-judgment-is-memoised-in-process-for-60-seconds-by-text-and-never-written-to-disk-or-logs"
           ]
         }
       },

@@ -159,7 +159,7 @@
         <table>
           <thead><tr><th scope="col">구분</th><th scope="col">내용</th></tr></thead>
           <tbody>
-            <tr><th scope="row">이 저장소만으로 동작</th><td>웹 앱 전체: 세션 탐색·실시간 대화·분기/fork, 모델 역할, provider·플러그인·스킬 관리, 파일 미리보기, worktree, 비밀번호 잠금, 캐릭터 알림, 효율 패널(<code>~/.omp/stats.db</code> 읽기).</td></tr>
+            <tr><th scope="row">이 저장소만으로 동작</th><td>웹 앱 전체: 세션 탐색, 실시간 대화, 분기/fork, 모델 역할, provider와 플러그인과 스킬 관리, 파일 미리보기, worktree, 비밀번호 잠금, 완료 알림, 효율 패널(<code>~/.omp/stats.db</code> 읽기).</td></tr>
             <tr><th scope="row">provider 로그인이 필요함</th><td>세션과 인증, 모델 설정은 <code>omp</code> CLI와 같이 쓰는 프로필 <code>~/.omp/agent</code>에 있습니다. provider 로그인은 사용자가 CUELO 설정의 「모델·계정」 화면에서 직접 합니다.</td></tr>
             <tr><th scope="row">별도 로컬 서비스</th><td>계정 사용량 카드, 사이드 챗(<code>/btw</code>), SubAgent 아카이브는 로컬 서비스 세 개(<code>usage</code>, <code>btw</code>, <code>subagent</code>)에서 데이터를 받습니다. <code>node install.mjs start</code>가 앱과 함께 <code>127.0.0.1</code>에 띄웁니다. 사이드카 기록은 자기 PC에 남습니다. 서비스가 떠 있지 않으면 해당 패널만 「연결 안 됨」으로 표시됩니다.</td></tr>
             <tr><th scope="row">OMP 하네스 (공개)</th><td><code>Tools/OMP_Global_Config</code>의 규칙·SOP·확장과 omp core 패치. 위 설명 참고.</td></tr>
@@ -222,7 +222,7 @@ node install.mjs health    <span class="c"># 네 서비스가 응답하는지 �
 <footer class="site-foot">
   <div class="wrap">
     <p>CUELO는 @ddallabenetta의 <a href="https://github.com/ddallabenetta/omp-web">omp-web</a>을 기반으로 하고, omp-web은 @agegr의 <a href="https://github.com/agegr/pi-web">pi-web</a>에서 갈라져 나왔습니다. 에이전트 엔진은 <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a>이며 <code>@oh-my-pi/*</code> npm 패키지로 씁니다.</p>
-    <p>코드: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE">MIT License</a>. 캐릭터(RIN, MIO, YUKI, SHIORI, ISANA, MITSU)의 그림과 SHIORI를 뺀 캐릭터의 음성, 스티커는 CUELO 고유 자산입니다.</p>
+    <p>코드: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE">MIT License</a>. 캐릭터(RIN, MIO, YUKI, SHIORI, ISANA, MITSU)의 그림은 CUELO 고유 자산입니다.</p>
   </div>
 </footer>
 </body>

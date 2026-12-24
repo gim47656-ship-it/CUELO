@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import characterVoice from "../Tools/OMP_Global_Config/agent/extensions/character-voice";
 import { readUsageQuota } from "../Tools/OMP_Global_Config/agent/extensions/lib/anthropic-quota";
 import { selectNewSessionModel } from "./new-session-model";
 import type { ModelScopeResult } from "./model-scope";
@@ -116,30 +112,6 @@ describe("New session model selection", () => {
     expect(selectNewSessionModel(pinned, fresh).thinkingLevel).toBe(xhigh);
     expect(selectNewSessionModel(pinned, { ...fresh, defaultThinkingLevel: high }).thinkingLevel).toBe(high);
     expect(selectNewSessionModel(pinned, { ...fresh, thinkingLevel: high }).thinkingLevel).toBe(high);
-  });
-
-  test("the selected Opus session still runs as the default-role voice, not YUKI", async () => {
-    const selected = selectNewSessionModel(scope, fresh);
-    type StartHandler = (event: { prompt: string; systemPrompt: string[] }, ctx: unknown) => Promise<{ systemPrompt: string[] }>;
-    const handlers = new Map<string, StartHandler>();
-    // The voice extension reads the office character roster from the agent dir. An empty one keeps this
-    // check on the default characters on a PC whose real profile has a roster.
-    const agentDir = mkdtempSync(join(tmpdir(), "new-session-voice-"));
-    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    try {
-      characterVoice({ on: (name: string, fn: StartHandler) => handlers.set(name, fn) } as never);
-      const ctx = { model: selected.model, sessionManager: { getSessionId: () => "new-default" } };
-      const started = await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: ["base"] }, ctx);
-      // The day-share override used to hand this session YUKI. Any other alias is fine here:
-      // which Anthropic character a seat maps to is profile state, not this selector's decision.
-      expect(started.systemPrompt.join("\n")).toContain("<character-voice alias=");
-      expect(started.systemPrompt.join("\n")).not.toContain('alias="YUKI(유키)"');
-    } finally {
-      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-      rmSync(agentDir, { recursive: true, force: true });
-    }
   });
 });
 

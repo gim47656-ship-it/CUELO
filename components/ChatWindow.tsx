@@ -46,8 +46,6 @@ import {
 } from "@/lib/inline-utterance";
 import type { ProcessLogData } from "./workspace/ProcessLogPanel";
 import { splitLabWidgets } from "./workspace/plugin-lab-bridge";
-import { A2uiSessionProvider } from "./a2ui/A2uiSession";
-import type { A2uiSendOutcome } from "@/lib/a2ui/session-store";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { TodoStrip } from "./TodoStrip";
@@ -69,21 +67,13 @@ import type { UsageSnapshotController } from "@/hooks/useUsageSnapshot";
 import { latestAnswerCredential } from "@/lib/composer-usage";
 import { ComposerUsageBand } from "./ComposerUsageBand";
 import { parseDocumentPrompt } from "@/lib/document-attachments";
-import {
-  cueSpeaker,
-  cueTagForDialog,
-  type CuePresentation,
-  type CueTag,
-} from "@/lib/completion-audio";
 import { ExtensionCustomPanel, ExtensionDialog, InboxQuestion } from "./chat-window/ExtensionDialog";
 import { WorkHandoff } from "./chat-window/WorkHandoff";
 import { ExtensionWidgets, GoalBar, NoticeShelf } from "./chat-window/DockBands";
 import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
-import { useCueAnchors, useCueTriggers } from "./chat-window/useCharacterCues";
 import { useTranscriptWindow, type ChatJumpRequest } from "./chat-window/useTranscriptWindow";
 import { trackTranscriptBottom } from "./chat-window/transcriptResize";
 import { useLiveProcessLog } from "./chat-window/useLiveProcessLog";
-import { PROMPT_SUGGESTION_STATUS_KEY } from "@/lib/harness-contracts/prompt-suggestion-status";
 
 export { askSubmissionValue, canSubmitAskAnswers, chooseAskOption, initialAskAnswers, typeAskAnswer, type AskAnswers } from "./chat-window/ExtensionDialog";
 export type { ChatJumpRequest } from "./chat-window/useTranscriptWindow";
@@ -137,9 +127,8 @@ interface Props {
    *  a non-active workspace can still ring. */
   soundEnabled?: boolean;
   onSoundToggle?: () => void;
-  /** 캐릭터 큐를 재생하고 화면에 띄울 스티커·대사를 돌려준다. 음소거여도 대사는 온다.
-   *  `isCurrent`가 false를 돌려주면 그 사이 트리거가 낡은 것이라 소리를 내지 않는다. */
-  playCueSound?: (alias?: string | null, tag?: CueTag | null, isCurrent?: () => boolean) => Promise<CuePresentation>;
+  /** Sounds when a turn ends (except one the user stopped) and when a dialog waits for the user. */
+  playAttention?: () => (() => void) | undefined;
   unlockAudio?: () => void;
   /** Open this session at a message found by the palette's transcript search. */
   jumpRequest?: ChatJumpRequest | null;
@@ -194,15 +183,19 @@ function writeDismissedInterruption(sessionId: string, entryId: string): void {
 }
 
 
-export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewTask, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playCueSound = async () => ({ sticker: null, text: null }), unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewTask, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playAttention, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
   const { t } = useI18n();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
   const isMobile = useIsMobile();
   const keyboardCompact = softKeyboardOpen && isMobile;
 
-  const characterCues = useCueTriggers({ playCueSound, onAgentEnd });
-  const { cues, cueMessagesRef, workingCueTurnRef, priorityCueTurnRef, currentCueTrigger, requestCue, wrappedOnAgentEnd } = characterCues;
+  const cancelEndToneRef = useRef<(() => void) | undefined>(undefined);
+  const handleAgentEnd = useCallback((completion: AgentCompletionResult) => {
+    // The user who just stopped the run needs no notice of it.
+    if (completion.outcome !== "aborted") cancelEndToneRef.current = playAttention?.();
+    onAgentEnd?.(completion);
+  }, [onAgentEnd, playAttention]);
   const soundedExtensionDialogIdRef = useRef<string | null>(null);
 
   // 稳定化 onEditContent 引用，配合 React.memo 防止历史消息重渲染
@@ -225,7 +218,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     isNew,
     autoFollowPaused, resumeAutoFollow, pauseAutoFollow,
     goalStatus,
-    activeSessionId, sessionIdRef, messagesEndRef, scrollContainerRef,
+    activeSessionId, messagesEndRef, scrollContainerRef,
     handleSend, handleAbort, handleFork, handleNavigate, handleModelChange, handleRoleModelChange,
     handleMainPresetChange,
     newSessionAccount,
@@ -234,7 +227,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, ensureNewSession, refreshLiveTranscript,
   } = useAgentSession({
-    session, newSessionCwd, initialData: initialSessionData, transitioning, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
+    session, newSessionCwd, initialData: initialSessionData, transitioning, onAgentEnd: handleAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
     newSessionAutoWorktree,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
   });
@@ -261,7 +254,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   }, [displayModelValue, isNew, newSessionAccount, sessionAccountFace]);
 
   const sessionBusy = agentRunning || bashRunning;
-  const cueFollowRef = useCueAnchors(characterCues, { sessionId: session?.id, messages, entryIds, sessionIdRef, autoFollowPaused, agentRunning });
   const dependencyWaiting = agentRunning
     && agentPhase?.kind === "running_tools"
     && agentPhase.tools.length > 0
@@ -272,18 +264,19 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   const { hideThinkingBlock } = useSyncedDisplaySettings(newSessionCwd ?? session?.cwd ?? null);
   const displayOptions = useMemo<DisplayOptions>(() => ({ hideThinking: hideThinkingBlock }), [hideThinkingBlock]);
 
+  // A new run, another session or a closed chat makes a held-back completion tone stale.
   useEffect(() => {
-    if (!extensionDialog || soundedExtensionDialogIdRef.current === extensionDialog.id) return;
-    soundedExtensionDialogIdRef.current = extensionDialog.id;
-    const trigger = currentCueTrigger();
-    if (!trigger) return;
-    // 사용자가 지금 할 행동으로 나눈다 — 선택지를 내밀면 고르는 일, 그 밖의 확인·입력은 답하는 일.
-    // 얼굴은 이 대화상자를 낸 이번 턴의 답이 기록한 계정으로 고른다. 세션 모델은 낡을 수 있다.
-    priorityCueTurnRef.current = trigger.turn;
-    const streaming = streamState.streamingMessage?.role === "assistant" ? streamState.streamingMessage as AssistantMessage : null;
-    const speaker = cueSpeaker(cueMessagesRef.current, streaming, displayModelValue?.provider, displayModelValue?.modelId);
-    requestCue(cueTagForDialog(extensionDialog.method), trigger, speaker.provider, speaker.credentialId, speaker.model);
-  }, [extensionDialog, streamState.streamingMessage, displayModelValue?.provider, displayModelValue?.modelId, currentCueTrigger, requestCue, priorityCueTurnRef, cueMessagesRef]);
+    if (agentRunning) cancelEndToneRef.current?.();
+  }, [agentRunning]);
+  useEffect(() => () => cancelEndToneRef.current?.(), [activeSessionId]);
+
+  const extensionDialogId = extensionDialog?.id;
+  useEffect(() => {
+    if (!extensionDialogId || soundedExtensionDialogIdRef.current === extensionDialogId) return;
+    soundedExtensionDialogIdRef.current = extensionDialogId;
+    // Closing the dialog, by an answer or an abort elsewhere, also drops a tone the browser still holds back.
+    return playAttention?.();
+  }, [extensionDialogId, playAttention]);
 
   // Register the abort handler for the global Esc shortcut. Only the shell-connected chat owns the
   // one global slot; the other pane's cleanup must not clear it.
@@ -587,16 +580,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     return handleSend(...args);
   }, [handleSend, renderWindow.end, snapToTail]);
 
-  // A card action is a user message: a new prompt when idle, a queued follow-up while the agent runs.
-  const sendA2uiAction = useCallback(async (text: string): Promise<A2uiSendOutcome> => {
-    if (agentRunning) return (await handleFollowUp(text)) === "accepted" ? "followUp" : "failed";
-    return (await sendFromComposer(text)) === "accepted" ? "prompt" : "failed";
-  }, [agentRunning, handleFollowUp, sendFromComposer]);
-
-  // The prompt-suggestion extension's status is composer ghost text, not a status-bar line.
-  const promptSuggestion = extensionStatuses.find((status) => status.key === PROMPT_SUGGESTION_STATUS_KEY)?.text;
-  const barStatuses = extensionStatuses.filter((status) => status.key !== PROMPT_SUGGESTION_STATUS_KEY);
-
   const chatInputElement = (
     <div ref={composerRootRef} data-chat-composer="" style={{ display: "contents" }}>
       <ChatInput
@@ -677,7 +660,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
           />
           </>
         ) : null}
-        promptSuggestion={promptSuggestion}
       />
     </div>
   );
@@ -793,21 +775,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     </ToolCallRevealContext.Provider>,
     turnInspectorTarget,
   );
-  const progressStarted = agentRunning && (
-    agentPhase?.kind === "running_tools"
-    || (streamingAssistant?.content ?? []).some((block) => (block.type === "text" && /\S/.test(block.text)) || block.type === "toolCall")
-  );
-  const progressSpeaker = cueSpeaker(messages, streamingAssistant, displayModelValue?.provider, displayModelValue?.modelId);
-  const progressProvider = progressSpeaker.provider;
-  const progressModel = progressSpeaker.model;
-  const progressCredentialId = progressSpeaker.credentialId;
-  useEffect(() => {
-    if (!progressStarted) return;
-    const trigger = currentCueTrigger();
-    if (!trigger || workingCueTurnRef.current === trigger.turn || priorityCueTurnRef.current === trigger.turn) return;
-    workingCueTurnRef.current = trigger.turn;
-    requestCue("working", trigger, progressProvider, progressCredentialId, progressModel);
-  }, [progressStarted, progressProvider, progressModel, progressCredentialId, currentCueTrigger, requestCue, workingCueTurnRef, priorityCueTurnRef]);
   const publishProcessLog = useLiveProcessLog({ streamingMessage, liveProcessRuns, pendingBash, agentRunning, agentPhase, bashRunning, t, onProcessLogChange });
 
   const aboveEditorWidgets = textWidgets.filter((widget) => widget.placement !== "belowEditor");
@@ -950,7 +917,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             <div className="chat-column-cap" style={{ width: "100%", minWidth: 0, maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
               <ExtensionWidgets widgets={aboveEditorWidgets} />
 
-            <A2uiSessionProvider sessionKey={session?.id ?? "new"} messages={messages} onSend={sendA2uiAction}>
             <ToolCallRevealContext.Provider value={onRevealToolCall ?? null}>
             <AnswerStatusContext.Provider value={answerStatus}>
             <TurnSelectionContext.Provider value={turnSelection}>
@@ -979,8 +945,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
                 laterSentinelRef={laterSentinelRef}
                 flashItem={flashItem}
                 t={t}
-                cues={cues}
-                cueFollowRef={cueFollowRef}
                 onProcessLogChange={publishProcessLog}
               />
             </InlineUtterancesProvider>
@@ -999,7 +963,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             </TurnSelectionContext.Provider>
             </AnswerStatusContext.Provider>
             </ToolCallRevealContext.Provider>
-            </A2uiSessionProvider>
             {showInterrupted && <InterruptedRunNotice onDismiss={dismissInterrupted} t={t} />}
 
             <div ref={messagesEndRef} />
@@ -1092,7 +1055,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
           </div>
         )}
         {chatInputElement}
-        <ExtensionStatusBar statuses={barStatuses} />
+        <ExtensionStatusBar statuses={extensionStatuses} />
       </div>
       {turnInspectorPortal}
     </div>

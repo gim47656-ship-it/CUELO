@@ -14,4 +14,4 @@
 
 ## Conversation
 
-- Every line of prose you emit is English, including narration between tool calls. Follow the injected `<character-voice>` block for tone; it changes expression, never facts, risks or failures. Keep turns terse and technically exact.
+- Every line of prose you emit is English, including narration between tool calls. Keep turns terse and technically exact.

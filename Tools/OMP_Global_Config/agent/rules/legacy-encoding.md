@@ -14,8 +14,21 @@ globs: ["**/*.vb", "**/*.frm", "**/*.bas", "**/*.cfg", "**/*.csv", "**/*.resx"]
 
 - `read`로 열리는 파일(UTF-8, BOM과 CRLF 포함)은 `edit`로 고친다. BOM과 CRLF를 바이트까지 보존한다
   (2026-12-23 확인). 이런 파일에 Python 치환 스크립트를 쓰지 않는다.
-- `read`가 `not valid UTF-8 text`로 거절하는 CP949 파일만 Python의 `encoding='cp949', newline=''`로 고친다.
-  저장 후 한글 줄이 원래 인코딩으로 정상 디코딩되는지 1회 확인하고 byte/decoding 증거를 남긴다.
+- `read`가 `not valid UTF-8 text`로 거절하는 CP949 파일은 공용 도구 `python3 ~/.omp/agent/tools/cp949-edit/cp949_edit.py`로
+  보고 고친다. 파일마다 Python 치환 스크립트를 새로 쓰지 않는다. 보기는 `show 파일 [첫줄-끝줄]`, 고치기는 `apply`에 아래 글을
+  표준 입력으로 준다. 옛 줄은 줄 전체가 정확히 한 곳과 맞아야 하고, 한 곳이라도 틀리면 아무 파일도 쓰지 않는다. 출력되는
+  byte 수·줄바꿈 수·sha256이 증거다. ASCII-only 파일은 UTF-8일 수도 있어 거절한다. CP949 규약이 확인된 파일이면 `apply --ascii`를 쓴다.
+
+  ```
+  python3 ~/.omp/agent/tools/cp949-edit/cp949_edit.py apply <<'EDIT'
+  FILE 경로/Form1.vb
+  <<<<<<<
+  옛 줄(그대로 복사)
+  =======
+  새 줄(비우면 삭제)
+  >>>>>>>
+  EDIT
+  ```
 
 터미널 한글 깨짐은 `chcp 65001`과 UTF-8 출력 설정으로만 해결하며 시스템 로캘 `Beta: UTF-8`은
 켜지 않는다. `Encoding.Default`로 읽는 CFG/CSV는 CP949를 유지한다.

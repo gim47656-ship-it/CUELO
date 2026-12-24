@@ -119,17 +119,6 @@
       "count": 1
     }
   },
-  "Tools/OMP_Global_Config/agent/extensions/tests/character-voice.test.ts": {
-    "TS18046": {
-      "count": 1
-    },
-    "TS2345": {
-      "count": 1
-    },
-    "TS2741": {
-      "count": 7
-    }
-  },
   "Tools/OMP_Global_Config/agent/extensions/tests/cross-review-check-failure.test.ts": {
     "TS2353": {
       "count": 1
@@ -195,11 +184,6 @@
   "Tools/OMP_Global_Config/agent/extensions/tests/helper-limit.test.ts": {
     "TS2345": {
       "count": 8
-    }
-  },
-  "Tools/OMP_Global_Config/agent/extensions/tests/helper-model-report-guard.test.ts": {
-    "TS2322": {
-      "count": 1
     }
   },
   "Tools/OMP_Global_Config/agent/extensions/tests/helper-usage.test.ts": {

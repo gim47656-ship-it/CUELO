@@ -10,9 +10,6 @@ import { TurnStreamRow } from "../answer-status/TurnInspector";
 import type { FinishedTurnSummary } from "@/lib/answer-status/turn-summary";
 import { InlineTurnThreads } from "../workspace/InlineUtteranceThread";
 import type { ProcessLogData } from "../workspace/ProcessLogPanel";
-import { CueBubble } from "../CueBubble";
-import { storedCueSticker, usePublishedCueManifest } from "@/lib/inline-sticker";
-import type { LiveCue } from "./useCharacterCues";
 import type { OpenFileHandler } from "@/lib/file-links";
 
 /**
@@ -59,10 +56,6 @@ interface HistoricalTranscriptProps {
   t: (key: string, params?: Record<string, string | number>) => string;
   /** Hands the settled work log behind this conversation to the process view. */
   onProcessLogChange: (data: ProcessLogData) => void;
-  /** 턴마다 박힌 캐릭터 스티커. 그 턴의 마지막 메시지(entryId) 뒤에 붙는다. */
-  cues: readonly LiveCue[];
-  /** 새로 뜬 스티커를 보이는 자리로 끌어올지. 사용자가 위로 스크롤해 따라가기를 멈췄으면 끌지 않는다. */
-  cueFollowRef: { readonly current: boolean };
 }
 
 // Keep cumulative streaming snapshots outside this boundary so React can skip
@@ -71,10 +64,8 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
   messages, entryIds, toolResultsMap, modelNames, messageCwd, onOpenFile,
   sessionBusy, isNew, isStreaming, handleFork, forkingEntryId, handleNavigate,
   handleEditContent, sessionId, main, process, turnSummaries, startIndex, endIndex, sentinelRef, laterSentinelRef, flashItem, t,
-  onProcessLogChange, cues, cueFollowRef,
+  onProcessLogChange,
 }: HistoricalTranscriptProps) {
-  // 에셋팩이 없는 설치에서는 팩이 있던 때 저장된 알림의 기본 캐릭터 스티커를 띄우지 않는다.
-  const cueManifest = usePublishedCueManifest();
   useEffect(() => {
     onProcessLogChange({
       groups: process,
@@ -168,7 +159,7 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
 
   // Each conversation item sits in a box-less holder that names its index, so
   // search, the question rail and palette jumps can find it in the DOM. Only the
-  // item itself is inside; cards, threads and stickers after it are not its text.
+  // item itself is inside; cards and threads after it are not its text.
   const holder = (position: number, node: ReactNode) => {
     const item = main[position];
     const question = item.kind === "message" && messages[item.idx]?.role === "user";
@@ -197,18 +188,6 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
         const turnIndex = item.kind === "message" ? item.anchorIdx ?? item.idx : item.anchorIdx;
         const next = main[position + 1];
         const nextTurn = next ? (next.kind === "message" ? next.anchorIdx ?? next.idx : next.anchorIdx) : null;
-        // 이 항목부터 다음 항목 직전까지의 메시지에 묶인 스티커를 이 항목 뒤에 붙인다.
-        const upper = next ? next.idx : Number.POSITIVE_INFINITY;
-        const itemCues = cues.filter((cue) => {
-          // 기다리는 큐는 트리거 순간의 라이브 위치에 뜬다. 같은 항목 안에 머물러 확정돼도 다시 붙지 않는다.
-          const at = cue.anchorEntryId !== null
-            ? entryIds.indexOf(cue.anchorEntryId)
-            : Math.min(cue.liveIndex ?? -1, messages.length - 1);
-          return at >= item.idx && at < upper;
-        });
-        const cueNodes = itemCues.map((cue) => (
-          <CueBubble key={`cue-${cue.id}`} sticker={storedCueSticker(cue.sticker, cueManifest)} text={cue.text} tag={cue.tag} followRef={cueFollowRef} />
-        ));
         const turnEnds = nextTurn !== turnIndex;
         const savedNotice = savedLessonNotices.get(position);
         const savedLessons = savedNotice ? (
@@ -229,7 +208,6 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
               {holder(position, renderMessage(item.idx))}
               {savedLessons}
               {thread}
-              {cueNodes}
             </Fragment>
           );
         }
@@ -248,7 +226,6 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
             {turnSummary && <TurnStreamRow summary={turnSummary} turnKey={position} />}
             {savedLessons}
             {thread}
-            {cueNodes}
           </Fragment>
         );
       })}

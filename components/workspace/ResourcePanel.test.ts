@@ -29,7 +29,7 @@ function render(props: Partial<ComponentProps<typeof ResourcePanel>> = {}) {
   })));
 }
 
-test("캐릭터가 기본 선택되고 여섯 얼굴과 호출 안내가 보인다", () => {
+test("캐릭터가 기본 선택되고 여섯 얼굴과 모델이 보인다", () => {
   const html = render();
   assert.match(html, /class="[^"]*resource-panel/);
   assert.match(html, /role="tablist"/);
@@ -40,12 +40,7 @@ test("캐릭터가 기본 선택되고 여섯 얼굴과 호출 안내가 보인�
     assert.match(html, new RegExp(alias.replace(/[()]/g, "\\$&")));
   }
   assert.equal(html.match(/class="account-avatar"/g)?.length, 6);
-  assert.match(html, /나기 불러와/);
-  assert.match(html, /나기로 교체해/);
-  assert.match(html, /호출·불러·소환/);
-  assert.match(html, /SubAgent로 이 대화에 부릅니다/);
-  assert.match(html, /미오 불러와/);
-  assert.match(html, /미오로 교체해/);
+  assert.match(html, /anthropic\/claude-opus-5-6/);
   assert.doesNotMatch(html, /shiori|시오리/i);
   assert.doesNotMatch(html, /SHION|WEB6|교체 불가/);
 });

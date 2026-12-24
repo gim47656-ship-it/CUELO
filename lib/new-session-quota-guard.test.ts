@@ -93,8 +93,7 @@ test("office alias changes the label but not the preset identity", () => {
   const original = getOfficeCharacters();
   try {
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{
-      seat: "RIN(린)", alias: "Office", id: "test", names: ["Office"], faceUrl: "", manifest: {},
-      voice: { temperament: "", expression: "" },
+      seat: "RIN(린)", alias: "Office", id: "test", faceUrl: "",
     }] });
     expect(check(codex(0), claude())).toMatchObject({ displayAlias: "Office", preset: {
       alias: "RIN(린)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 0,

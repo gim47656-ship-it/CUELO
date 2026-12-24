@@ -11,7 +11,7 @@ type Mode = OfficeCharactersState["mode"];
 /**
  * The settings-dialog section for the character set. The mode is server-wide (one file in the
  * PC profile), not an omp setting, so it goes through `/api/character-mode`. The response also
- * carries the office seats; applying it re-renders every face, name, sticker and cue at once.
+ * carries the office seats; applying it re-renders every face and name at once.
  */
 export function CharacterModeSettings() {
   const { t } = useI18n();

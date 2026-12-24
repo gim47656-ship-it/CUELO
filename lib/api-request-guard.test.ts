@@ -90,7 +90,7 @@ test("answers 429 without a Basic challenge once wrong passwords spend the budge
   expect(api?.headers.get("www-authenticate")).toBeNull();
   expect(await api?.json()).toEqual({ error: "Too many wrong passwords. Wait a moment and try again." });
 
-  const page = await rejectUnauthorizedRequest(request("/audio/cues/manifest.json", { authorization: basic("another-guess") }), "/audio/cues/manifest.json", locked);
+  const page = await rejectUnauthorizedRequest(request("/", { authorization: basic("another-guess") }), "/", locked);
   expect(page?.status).toBe(429);
   expect(await rejectUnauthorizedRequest(request("/recover"), "/recover", locked)).toBeNull();
 
@@ -123,11 +123,10 @@ test("a signed-in page load marks the browser, which strangers' wrong passwords 
   expect((await rejectUnauthorizedRequest(request("/api/files", { cookie }), "/api/files", locked))?.status).toBe(401);
 });
 
-test("the proxy skips only the streaming upload path and covers its sub-routes and the asset paths", () => {
+test("the proxy skips only the streaming upload path and covers its sub-routes", () => {
   const pathnames = [
     "/api/attachments", "/", "/recover", "/api", "/api/files", "/api/attachments/draft", "/api/attachments/att_0/transcription",
     "/api/attachment-settings", "/api/attachmentsx", "/api/web-access/recovery",
-    "/audio/cues/manifest.json", "/audio/cues/done.mp3", "/stickers/pack/1.webp", "/api/asset-pack/audio/cues/done.mp3",
   ];
   // Next's matcher compiler loads its node environment, which wraps the process-wide console around
   // request storage this test process already created without it; later test files would then throw

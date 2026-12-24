@@ -3,9 +3,7 @@
 import type { ReactNode, RefObject } from "react";
 import type { MakerSelection } from "../answer-status/AnswerStatusContext";
 import { AuxiliaryDeck, type AuxiliaryDeckView } from "../workspace/AuxiliaryDeck";
-import { EfficiencyPanel } from "../workspace/EfficiencyPanel";
-import { MemoryTraceView } from "../workspace/MemoryTraceView";
-import { PluginLabPanel, type LabWidgetReport } from "../workspace/PluginLabPanel";
+import type { LabWidgetReport } from "../workspace/PluginLabPanel";
 import { ProcessLogPanel, type ProcessLogPanelProps } from "../workspace/ProcessLogPanel";
 import { useProcessLog, type ProcessLogStore } from "../chat-window/process-log-store";
 import { ResourcePanel, type ResourceTab } from "../workspace/ResourcePanel";
@@ -24,6 +22,11 @@ import type { getDeckPresentation, WorkspaceEfficiencyTab, WorkspaceLayoutState,
 import type { FileTabState } from "./file-tabs";
 import type { InspectorSizing } from "./inspector-sizing";
 import type { SetState, Translate } from "./types";
+import { lazyView, OnceVisited } from "./lazy-view";
+
+const EfficiencyPanel = lazyView(async () => (await import("../workspace/EfficiencyPanel")).EfficiencyPanel);
+const MemoryTraceView = lazyView(async () => (await import("../workspace/MemoryTraceView")).MemoryTraceView);
+const PluginLabPanel = lazyView(async () => (await import("../workspace/PluginLabPanel")).PluginLabPanel);
 
 /** Reads the streamed work log itself, so a live update re-renders this panel and not the deck around it. */
 function LiveProcessLogPanel({ store, sessionId, ...props }: Omit<ProcessLogPanelProps, "data"> & { store: ProcessLogStore; sessionId: string | null }) {
@@ -127,28 +130,34 @@ export function WorkspaceDeck({
   );
   const resourcePanelContent = resourcePanel ?? nativeResourcePanel;
   const efficiencyPanelContent = (
-    <EfficiencyPanel
-      open={workspaceLayout.activeView === "efficiency"}
-      sessionId={selectedSession?.id ?? null}
-      activeTab={efficiencyTab}
-      onTabChange={setEfficiencyTab}
-    />
+    <OnceVisited active={workspaceLayout.activeView === "efficiency"}>
+      <EfficiencyPanel
+        open={workspaceLayout.activeView === "efficiency"}
+        sessionId={selectedSession?.id ?? null}
+        activeTab={efficiencyTab}
+        onTabChange={setEfficiencyTab}
+      />
+    </OnceVisited>
   );
   const pluginsSlot = (
-    <PluginLabPanel
-      title={viewLabels.plugins}
-      visible={workspaceLayout.activeView === "plugins"}
-      sessionId={selectedSession?.id ?? null}
-      labWidgets={labWidgets}
-      onInsertDraft={showChat ? insertIntoComposer : undefined}
-    />
+    <OnceVisited active={workspaceLayout.activeView === "plugins"}>
+      <PluginLabPanel
+        title={viewLabels.plugins}
+        visible={workspaceLayout.activeView === "plugins"}
+        sessionId={selectedSession?.id ?? null}
+        labWidgets={labWidgets}
+        onInsertDraft={showChat ? insertIntoComposer : undefined}
+      />
+    </OnceVisited>
   );
   const memorySlot = (
-    <MemoryTraceView
-      title={viewLabels.memory}
-      visible={workspaceLayout.activeView === "memory"}
-      sessionId={selectedSession?.id ?? null}
-    />
+    <OnceVisited active={workspaceLayout.activeView === "memory"}>
+      <MemoryTraceView
+        title={viewLabels.memory}
+        visible={workspaceLayout.activeView === "memory"}
+        sessionId={selectedSession?.id ?? null}
+      />
+    </OnceVisited>
   );
   const processLogSlot = (
     <LiveProcessLogPanel

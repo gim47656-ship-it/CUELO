@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// The app and the OMP harness share a few small contracts (a status key, the spawn brief reader, the
+// The app and the OMP harness share a few small contracts (the spawn brief reader, the
 // blocking-ask rule). The harness tree is copied to ~/.omp/agent and runs apart from the app, so the
 // source stays in Tools/OMP_Global_Config/agent/extensions and the app imports a generated copy in
 // lib/harness-contracts. App code never imports from Tools/ (eslint.config.mjs enforces that).
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const sourceDir = "Tools/OMP_Global_Config/agent/extensions";
 const targetDir = "lib/harness-contracts";
-const contracts = ["lib/spawn-brief.mjs", "lib/prompt-suggestion-status.ts", "lib/super-mode.ts", "lib/interpreter-selector.ts", "ask-autoselect-guard.ts"];
+const contracts = ["lib/spawn-brief.mjs", "lib/super-mode.ts", "lib/interpreter-selector.ts", "ask-autoselect-guard.ts"];
 
 function read(path) {
   try {

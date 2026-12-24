@@ -55,7 +55,6 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | 파일·서비스 | 포함/외부/선택 | 설치 뒤 할 일 |
 | --- | --- | --- |
 | `cuelo` 앱(`.next`, `bin/`, `install.mjs`)·고정된 `@oh-my-pi/*` SDK | 앱 파일은 npm 패키지에 포함. SDK는 `package.json`이 고정한 oh-my-pi-cuelo 포크의 GitHub Release 묶음으로 함께 설치. 소스는 `bun install`·빌드로 생성 | `setup`을 완료하고 `start` 뒤 주소를 엽니다. npm `postinstall`은 설치된 SDK가 `cueloBuild.coreFork`의 커밋·파일 지문과 같은지 확인하고 notices를 적용합니다. |
-| 캐릭터 알림 음성과 스티커(`public/audio`, `public/stickers`) | 소스 체크아웃과 Docker 이미지에는 포함. **npm 패키지에는 없음**, GitHub Release의 선택 에셋팩 `cuelo-assets-v<버전>.tar.gz`로 배포 | npm 설치에서 필요하면 [음성과 스티커 에셋팩](./asset-pack.md) 순서대로 `~/.cuelo/asset-pack`에 풉니다. 설치하지 않으면 기본 캐릭터 알림은 음성, 대체 알림음, 스티커 없이 지나갑니다. |
 | `lib/services/{usage,sidechat,subagent-archive}-service.mjs` | GitHub 소스에 포함. npm 패키지에는 빌드된 앱 서버(`.next`) 안에 묶여 들어갑니다. 앱 서버가 `/api/sidecars/*` 경로로 같은 프로세스 안에서 부릅니다 | 따로 띄울 프로세스는 없습니다. 사이드챗은 모델 인증, 사용량 수치는 계정/SDK 또는 `omp` CLI 경로가 별도로 필요합니다. |
 | `apply-core-patch.mjs`, `apply-notices.mjs`·공개 notices | GitHub·npm 포함. 포크 SDK에는 `apply-core-patch.mjs`가 할 일이 없어 그대로 끝납니다. 순정 npm 코어용 호환 경로와 그 시험은 남겨 둡니다. `apply-notices.mjs`는 소스 `setup`에서 빌드 전에 적용하고 빌드 뒤 확인하며, npm `postinstall`은 설치된 패키지 SDK에 적용합니다 | 준비가 실패하면 오류를 해결하고 재설치/준비합니다. 독립 설치한 `omp.exe`에는 CUELO의 앱 SDK 준비가 적용되지 않습니다. |
 | 공개 `Tools/OMP_Global_Config/agent/`의 규칙·SOP·확장·도구 | GitHub·npm 포함. `setup`이 없는 파일만 `~/.omp/agent`에 추가 | 기존 프로필에 오래된 동명 파일이 있으면 자동 갱신되지 않습니다. [기존 프로필의 하네스 갱신](#기존-프로필의-하네스-갱신)의 `harness-diff`로 차이를 보고 `harness-update`로 반영합니다. 제공자·역할·Jev 설정은 아래에서 따로 지정합니다. |
@@ -204,7 +203,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 
 코드 교차검토의 필수 검토자는 작성 모델의 반대 계열을 사용합니다. 한 제공자에 로그인했다는 사실만으로 다른 계열의 검토 모델까지 사용할 수 있는 것은 아닙니다.
 
-이 표와 Maker 역할이 설치기의 `--role`이 다루는 하네스 칸입니다. 대체 모델 칸(`draftFallback`, `ocrFallback`, `interpreterFallback`, `promptSuggestFallback`, `crossReviewOpenAIFallback`, `crossReviewAnthropicFallback`)과 직접 켜는 기능 칸(`slopJudge`, `promptSuggest`)은 설치기가 묻지 않지만, 모델 역할 화면에는 미설정 칸으로 보여 바로 고를 수 있습니다. 저장하기 전에는 `config.yml`에 아무것도 쓰지 않습니다. 이런 칸은 비어 있어도 해당 기능이 꺼지거나 대체 없이 동작할 뿐입니다.
+이 표와 Maker 역할이 설치기의 `--role`이 다루는 하네스 칸입니다. 대체 모델 칸(`draftFallback`, `ocrFallback`, `interpreterFallback`, `crossReviewOpenAIFallback`, `crossReviewAnthropicFallback`)과 직접 켜는 기능 칸(`slopJudge`)은 설치기가 묻지 않지만, 모델 역할 화면에는 미설정 칸으로 보여 바로 고를 수 있습니다. 저장하기 전에는 `config.yml`에 아무것도 쓰지 않습니다. 이런 칸은 비어 있어도 해당 기능이 꺼지거나 대체 없이 동작할 뿐입니다.
 
 `draft`, `skim` 같은 역할에 `agy/<모델>`을 지정해 agy headless를 쓰려면 쓸 Google 계정 주소를 `config.yml` 최상위 `agyAccount` 키에 적습니다(`modelRoles` 안이 아닙니다). 이 키는 모델 역할이 아니라서 `--role`이나 모델 역할 화면에서 지정하지 않습니다. 예전 위치인 `modelRoles.agyAccount`도 계속 읽으며, 한 설정 파일에 둘 다 있으면 최상위 키가 앞섭니다.
 

@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { defaultPrimaryDeliverable, extractGuardBlock, isPathOwned, isPhoneOperatorCall, isSummonCall, normalizeWorkClass, parseOwnedPaths, readGuardField, taskGuardLockOf, WORK_CLASSES } from "../command-guard/task-guard";
-import { parseCharacterSummonMarker } from "../character-voice";
+import { defaultPrimaryDeliverable, extractGuardBlock, isPathOwned, isPhoneOperatorCall, normalizeWorkClass, parseOwnedPaths, readGuardField, taskGuardLockOf, WORK_CLASSES } from "../command-guard/task-guard";
 import { assignmentsByName, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type RoutingLedger } from "./routing-ledger";
 import type { MakerEffortRange } from "./auto-effort-policy";
 import { readSpawnBrief } from "./spawn-brief.mjs";
@@ -256,13 +255,8 @@ export function registerMakerRouting(deps: RoutingDeps) {
     const dropped: string[] = [];
     for (const [itemIndex, item] of tasks.entries()) {
       const requested = typeof item.model === "string" ? item.model : "";
+      if (isRetired(requested)) return { block: true, reason: "SWE-2 사용은 중단되었습니다. 다른 모델로 몰래 대체하지 않습니다." };
       const task = readSpawnBrief(item) ?? "";
-      if (isRetired(requested) || /\[character-summon[^\]]*model="devin\//.test(task)) return { block: true, reason: "SWE-2 사용은 중단되었습니다. 인증·기록·캐릭터 identity를 바꾸지 않으며 다른 모델로 몰래 대체하지 않습니다." };
-      // character-summon child는 일반 구현 발주가 아니다. 정확한 marker가 있거나, 이 session의 사용자가 요청한 캐릭터 호출이
-      // 아직 task child로 쓰이지 않았으면(command-guard가 정본을 소유; 단일 alias는 평문 brief를 guard가 marker brief로 다시 쓴다)
-      // 면제한다. 그 task는 guard가 pendingSummons로 검증해 요청되지 않은 marker·재사용·혼합 task를 막는다.
-      // 정확하지 않은 문자열이나 summon 요청이 없는 marker는 면제하지 않는다.
-      if (parseCharacterSummonMarker(task) !== undefined || isSummonCall(sessionIdOf(ctx), callId)) continue;
       // 폰 앱 조작 child는 정의 파일의 Sonnet 슬롯으로만 돌고(model 지정이 있으면 면제가 아니다) 파일을 쓰지 않는다.
       if (isPhoneOperatorCall(item, input)) continue;
       // core schema는 solutionSpace를 필수 string으로 두지만 task 도구가 lenientArgValidation이라 누락·다른 타입도 원 인자 그대로

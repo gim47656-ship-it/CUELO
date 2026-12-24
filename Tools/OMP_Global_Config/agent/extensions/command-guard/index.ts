@@ -8,19 +8,8 @@ import { isToolCallEventType, type ExtensionAPI, type ExtensionContext } from "@
 import { resolveToCwd } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { scopeGrantDirectory } from "../lib/maker-grant";
-import {
-  characterTarget,
-  confirmCharacterIntent,
-  containsCharacterSummonMarker,
-  malformedSummonMarkerReason,
-  parseCharacterSummonMarker,
-  parseCharacterIntent,
-  parseCharacterSummonDirectives,
-  rewriteTaskInputForCharacterSummon,
-  type CharacterAlias,
-} from "../character-voice";
 import { onSessionLifecycle } from "../lib/session-identity";
-import { readSpawnBrief, readSpawnSteps } from "../lib/spawn-brief.mjs";
+import { readSpawnBrief } from "../lib/spawn-brief.mjs";
 import { didNotSucceed, toolNonSuccess } from "../lib/tool-outcome";
 import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/wsl-git";
 import { defaultExec as egoBrowserExec, linuxHostPath, usesLinuxApp } from "../../tools/ego-browser/index";
@@ -662,46 +651,20 @@ async function takeTreeSnapshot(directory: string): Promise<TreeSnapshot | undef
 }
 
 /**
- * genuine 입력과 사람의 steering으로 캐릭터를 호출하면 첫 관련 행동은 exact marker를 단 task child다.
- *
- * 그 뒤 기존 task budget/ownership, eval bridge, bash guard를 같은 순서로 적용한다.
+ * task budget/ownership, eval bridge, bash guard를 같은 순서로 적용한다.
  * 이 index.ts만 자동 로드되며 matcher/guard 오류는 잡지 않아 OMP 코어의 fail-closed 동작을 보존한다.
  */
 function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const taskGuard = createTaskGuardState();
   const ownership = createOwnershipState();
   const buildReservations = deps.buildReservationStore ?? createBuildReservationStore();
-  const summonCalls = new Map<string, CharacterAlias[]>();
   const restartNotice = createRestartNoticeGate();
   // One unattended request suppresses questions, never grants permission.
   let unattended = false;
   // IDs of eval calls whose deadline can cut a gate short, and of every call dispatched under one (eval -> bash -> git_integrate still runs under the cell
   // deadline). Kept past the call's end, because a backgrounded cell keeps dispatching under its ID; bounded.
   const evalCallIds = new Set<string>();
-  let pendingSummons: CharacterAlias[] = [];
   let ownershipGeneration = 0;
-  // 사용자 문장의 호출 의도는 정규식 후보를 JEV로 확인한다(character-voice confirmCharacterIntent; 같은 문장은 한 번만 판정).
-  // 확인 전과 판정 실패 때는 정규식 결과 그대로다. steering의 message_start는 core가 기다리지 않으므로
-  // (pi-agent-core agent.ts `#emit`이 listener promise를 기다리지 않는다) tool_call이 판정을 먼저 기다린 뒤 pendingSummons를 읽는다.
-  // 판정은 confirmCharacterIntent의 제한 시간(1.5초) 안에 끝난다.
-  let summonGeneration = 0;
-  let summonDecision: Promise<void> | undefined;
-  const decideSummons = (text: string, ctx: ExtensionContext, regexAliases: CharacterAlias[]): Promise<void> => {
-    const generation = ++summonGeneration;
-    pendingSummons = regexAliases;
-    if (regexAliases.length === 0) {
-      summonDecision = undefined;
-      return Promise.resolve();
-    }
-    const decision = confirmCharacterIntent(text, ctx).then(
-      (confirmed) => {
-        if (generation === summonGeneration && confirmed?.kind !== "summon") pendingSummons = [];
-      },
-      () => undefined,
-    );
-    summonDecision = decision;
-    return decision;
-  };
   const ownershipOutsideLog = deps.ownershipOutsideLog ?? OWNERSHIP_OUTSIDE_LOG_PATH;
 
   // OwnerWriteGuard: 이 세션이 띄운 공유 작업공간 Maker의 쓰기 소유. child 세션은 자기 parentId로 이 view를 찾는다.
@@ -879,18 +842,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     );
   };
 
-  // 실제로 뜨지 못한 child는 첫 행동 계약을 다시 요구한다. 모드가 바뀐 alias도 남겨 fail-closed 검사를 탄다.
-  const restoreRetryableSummons = (claimedAliases: readonly CharacterAlias[]): void => {
-    pendingSummons = [
-      ...claimedAliases,
-      ...pendingSummons.filter((alias) => !claimedAliases.includes(alias)),
-    ];
-  };
-
-  const unresolvedSummonReason = (aliases: readonly CharacterAlias[]): string =>
-    `[CharacterSummonGuard] ${aliases.join(", ")} 호출을 받은 뒤 캐릭터 모드나 roster가 바뀌어 대상 모델을 확인할 수 없습니다. ` +
-    "다른 도구나 모델로 우회하지 말고, 사용자에게 모드가 바뀌었다고 알린 뒤 다시 호출을 요청받으세요.";
-
   /**
    * task 호출 결과를 TaskBudget과 OwnershipGuard에 함께 반영한다. 해제된 항목은 뜨지 않은 child의 임시
    * ownership을 버리고, 뒤늦은 시작 증거로 다시 과금한 항목은 baseline 없이(unobserved) 추적을 되살린다.
@@ -922,32 +873,24 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     const id = (ctx?.sessionManager?.getSessionId?.() ?? "").trim();
     if (!id || id === boundSessionId) return;
     if (boundSessionId) unbindTaskGuardSession(boundSessionId, taskGuard);
-    bindTaskGuardSession(id, taskGuard, {
-      pending: () => pendingSummons,
-      claimed: (toolCallId) => summonCalls.has(toolCallId),
-    });
+    bindTaskGuardSession(id, taskGuard);
     boundSessionId = id;
   };
 
   // core는 session_start를 런타임 초기화 때만 보내고 /new·resume·fork·reload는 session_switch로 알린다.
-  // 다른 session id로 옮겨 가면 이전 session의 budget·lock·소유권·대기 summon을 잇지 않는다. 같은 id의 reload는
+  // 다른 session id로 옮겨 가면 이전 session의 budget·lock·소유권을 잇지 않는다. 같은 id의 reload는
   // 같은 요청의 연속이므로 비우지 않는다(요청 경계는 아래 input 이벤트가 이미 소유한다).
   onSessionLifecycle(pi, {
     start(ctx) {
-      summonGeneration += 1;
-      summonDecision = undefined;
       ownershipGeneration += 1;
       unattended = false;
       resetTaskGuardState(taskGuard);
       resetOwnershipState(ownership);
       resetWriterClaimState(writers);
-      summonCalls.clear();
-      pendingSummons = [];
       bindSession(ctx);
     },
   });
   pi.on("session_shutdown", () => {
-    summonGeneration += 1;
     if (boundSessionId) unbindTaskGuardSession(boundSessionId, taskGuard);
     boundSessionId = "";
     if (boundOwnerId) unbindWriterOwners(boundOwnerId, writerView);
@@ -964,17 +907,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     ownershipGeneration += 1;
     resetTaskGuardState(taskGuard);
     resetOwnershipState(ownership);
-    summonCalls.clear();
-    // 다른 input handler가 이미 확인해 routing prompt로 바꾼 문장은 그 지시를 그대로 쓴다.
-    const directives = parseCharacterSummonDirectives(event.text);
-    if (directives.length > 0) {
-      summonGeneration += 1;
-      summonDecision = undefined;
-      pendingSummons = directives;
-      return;
-    }
-    const intent = parseCharacterIntent(event.text);
-    await decideSummons(event.text, ctx, intent?.kind === "summon" ? intent.aliases : []);
   });
 
   // 사람이 실행 중인 턴에 끼워 넣은 redirect는 모델이 위조할 수 없다. 이때는 deliverable lock만
@@ -1010,34 +942,12 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       return;
     }
     if (!redirect) return;
-    const messageText = Array.isArray(message.content)
-      ? message.content
-          .flatMap((part) => {
-            if (
-              !part ||
-              typeof part !== "object" ||
-              !("type" in part) ||
-              part.type !== "text" ||
-              !("text" in part) ||
-              typeof part.text !== "string"
-            ) {
-              return [];
-            }
-            return [part.text];
-          })
-          .join("\n")
-      : typeof message.content === "string"
-        ? message.content
-        : "";
     unattended = false;
-    const intent = parseCharacterIntent(messageText);
-    void decideSummons(messageText, ctx, intent?.kind === "summon" ? intent.aliases : []);
     restartNotice.noteUserInput(ctx.sessionManager?.getSessionId?.());
     noteUserRedirect(taskGuard);
   });
 
   pi.on("agent_end", async (_event, ctx) => {
-    summonGeneration += 1;
     unattended = false;
     await Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/end-turn"))?.(ctx.sessionManager?.getSessionId?.());
   });
@@ -1048,16 +958,12 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         reason: "[슈퍼모드] 질문은 전송되지 않았고 승인도 받지 않았다. 사용자가 이번 요청에서 맡긴 결정은 직접 내린다. 새 승인이나 위임 밖의 결정이 필요한 단계는 보류하고 나머지를 계속한 뒤 이유를 보고한다.",
       };
     }
-    const requestGeneration = summonGeneration;
+    const requestGeneration = ownershipGeneration;
     try {
       const admit=ctx.agent?.name==="maker" && Reflect.get(globalThis, Symbol.for("@cuelo/scope-worker/resume"));
       if(admit)await admit(ctx.sessionManager?.getSessionId?.());
     }
     catch(error) { return {block:true, reason:String(error)}; }
-    // 기다리는 동안 새 steering이 판정을 바꿔 걸 수 있으므로, 마지막으로 건 판정까지 끝난 뒤에 pendingSummons를 읽는다.
-    for (let decision = summonDecision; decision; decision = summonDecision === decision ? undefined : summonDecision) {
-      await decision;
-    }
     if ((event.toolName === "eval" && !evalOutlastsGate(event.input)) || (event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId))) {
       evalCallIds.add(event.toolCallId);
       if (evalCallIds.size > 1000) evalCallIds.delete(evalCallIds.values().next().value!);
@@ -1065,52 +971,14 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     const evalGateReason = matchBlockedEvalGateOrigin(event, evalCallIds);
     if (evalGateReason) return { block: true, reason: evalGateReason };
     if (isToolCallEventType<"task", TaskCallInput>("task", event)) {
-      if (requestGeneration !== summonGeneration) {
+      if (requestGeneration !== ownershipGeneration) {
         return { block: true, reason: "[TaskGuard] Request changed during admission. Call task again." };
-      }
-      const canonicalInput = event.input;
-      // Summon authorization is read from the first instruction, including in a mixed batch.
-      const items = Array.isArray(canonicalInput.tasks) ? canonicalInput.tasks : [canonicalInput];
-      for (const item of items) {
-        // The child checks every delivered prompt, so later steps cannot introduce another marker.
-        const steps = readSpawnSteps(item);
-        if (steps?.some((step, index) => index > 0 && containsCharacterSummonMarker(step))) {
-          return { block: true, reason: "[CharacterSummonGuard] character-summon marker는 steps[0]에만 쓸 수 있습니다." };
-        }
-        const text = readSpawnBrief(item) ?? "";
-        const malformed = malformedSummonMarkerReason(text);
-        if (malformed) return { block: true, reason: malformed };
-        // Only a character requested by the user may use the summon exception.
-        const marked = parseCharacterSummonMarker(text);
-        if (marked !== undefined && !pendingSummons.includes(marked)) {
-          return {
-            block: true,
-            reason:
-              `[CharacterSummonGuard] character-summon marker ${marked}은 이번 사용자 호출이 요청한 캐릭터가 아니거나 이미 사용됐습니다. ` +
-              "marker는 사용자가 캐릭터를 부른 요청에서만 쓰며, 일반 구현은 marker 없이 task로 발주하세요.",
-          };
-        }
       }
       bindSession(ctx);
 
-      const unresolvedSummons = pendingSummons.filter((alias) => characterTarget(alias) === undefined);
-      if (unresolvedSummons.length > 0) return { block: true, reason: unresolvedSummonReason(unresolvedSummons) };
-      let guardedInput = canonicalInput;
-      const claimedAliases: CharacterAlias[] = [];
-      if (pendingSummons.length > 0) {
-        const rewritten = rewriteTaskInputForCharacterSummon(canonicalInput, pendingSummons);
-        if (!rewritten.ok) return { block: true, reason: rewritten.reason };
-        guardedInput = rewritten.input;
-        claimedAliases.push(...rewritten.claimed);
-      }
-
-      const decision = reserveTaskCall(taskGuard, event.toolCallId, guardedInput);
+      const decision = reserveTaskCall(taskGuard, event.toolCallId, event.input);
       if (!decision.ok) return { block: true, reason: decision.reason };
       const makers = reservedMakers(taskGuard, event.toolCallId);
-      if (claimedAliases.length > 0) {
-        pendingSummons = pendingSummons.filter((alias) => !claimedAliases.includes(alias));
-        summonCalls.set(event.toolCallId, claimedAliases);
-      }
       // spawn 직전 트리 스냅샷을 child별 baseline으로 남긴다. await 중 request reset이나
       // task 실패가 세대 또는 같은 예약을 무효화하면 ownership만 버리는 것으로는 부족하다.
       // core는 queued steer 뒤 non-interruptible task를 계속 실행하므로 stale spawn 자체를 막는다.
@@ -1132,9 +1000,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         claimSharedWriters(writers, event.toolCallId, currentMakers);
         bindWriterView(ctx);
       }
-      // task guard의 metadata 파생이 character summon brief보다 나중에 적용돼야 둘 다 보존된다.
       if (decision.input) return { input: decision.input };
-      if (guardedInput !== event.input) return { input: guardedInput };
       return;
     }
 
@@ -1143,17 +1009,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       if (reason) return { block: true, reason };
     }
 
-    // 호출을 받은 뒤 모드·roster가 바뀌어 alias의 target을 더는 풀 수 없으면 우회하지 않고 막는다(다음 사용자 입력이 새로 정한다).
-    const unresolvedSummons = pendingSummons.filter((alias) => characterTarget(alias) === undefined);
-    if (unresolvedSummons.length > 0) return { block: true, reason: unresolvedSummonReason(unresolvedSummons) };
-    if (pendingSummons.length > 0) {
-      return {
-        block: true,
-        reason:
-          `[CharacterSummonGuard] ${pendingSummons.join(", ")} 호출의 첫 관련 행동은 task child여야 합니다. ` +
-          "먼저 task를 호출하고, 그 뒤 필요한 도구는 child가 사용하게 하세요.",
-      };
-    }
     if (isToolCallEventType<"eval", EvalCallInput>("eval", event)) {
       const reason =
         matchBlockedEvalModelBridge(event.input) ??
@@ -1244,11 +1099,6 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   pi.on("tool_result", async (event, ctx) => {
     const outcome = toolNonSuccess(event);
     const unsuccessful = outcome !== null;
-    const claimedAliases = summonCalls.get(event.toolCallId);
-    if (claimedAliases) {
-      summonCalls.delete(event.toolCallId);
-      if (unsuccessful) restoreRetryableSummons(claimedAliases);
-    }
     if (event.toolName === "task") {
       const progress = readSpawnProgress(event.details);
       settleTaskOutcome(
@@ -1308,17 +1158,11 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   });
 
   // core는 tool_result 없이 끝난 호출(하류 guard 거절·승인 거부·승인 예외·실행 전 abort·skip)에도
-  // tool_execution_end를 낸다. 이때 claim한 summon도 실행되지 않았다. tool_result를 이미 본 호출은
-  // summon 기록이 지워졌고 settleTaskCall도 결과를 바꾸지 않는다.
+  // tool_execution_end를 낸다. tool_result를 이미 본 호출은 settleTaskCall도 결과를 바꾸지 않는다.
   pi.on("tool_execution_end", (event, ctx) => {
     const result: unknown = event.result;
     const details = result && typeof result === "object" && "details" in result ? result.details : undefined;
     const unsuccessful = didNotSucceed({ isError: event.isError, details });
-    const claimedAliases = summonCalls.get(event.toolCallId);
-    if (claimedAliases) {
-      summonCalls.delete(event.toolCallId);
-      if (unsuccessful) restoreRetryableSummons(claimedAliases);
-    }
     if (event.toolName !== "task") return;
     settleTaskOutcome(
       event.toolCallId,

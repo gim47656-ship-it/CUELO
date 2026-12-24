@@ -16,10 +16,6 @@ if (!process.env.OMP_ACCOUNT_ORDER_ROOT) {
 	const temp = join(root, "temp");
 	mkdirSync(home);
 	mkdirSync(temp);
-	// 캐릭터 summon의 OAuth 좌석은 2026-11-06부터 PC 설정(`config.yml` `characterSeats`)에서 온다.
-	// 이 fixture는 임시 HOME을 쓰므로, summon 테스트가 위치 0/1을 보도록 좌석을 여기에 심는다.
-	mkdirSync(join(home, ".omp", "agent"), { recursive: true });
-	writeFileSync(join(home, ".omp", "agent", "config.yml"), 'characterSeats:\n  "RIN(린)": 0\n  "MIO(미오)": 1\n');
 	let exitCode = 1;
 	try {
 		const child = Bun.spawnSync([process.execPath, import.meta.path], {
@@ -52,7 +48,6 @@ const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(root, "cuelo/node_module
 import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
-const characterVoice = resolve(import.meta.dirname, "../agent/extensions/character-voice.ts");
 const temp = process.env.OMP_ACCOUNT_ORDER_ROOT;
 const fixture = join(temp, "target");
 const patchHome = join(temp, "patch-home");
@@ -565,11 +560,9 @@ for (const kind of ["opus", "sonnet", "fable"]) {
 }
 
 console.log("[상속] 부모 pin → child session(runSubprocess). 위치는 저장 순서(0=RIN, 1=MIO)");
-// The summon marker is recognized only when its model equals the character target's model (character-voice.ts).
 const ANTHROPIC_MODEL = "anthropic/claude-opus-5-6";
-const RIN_MARKER = `[character-summon alias="RIN(린)" model="${ANTHROPIC_MODEL}" oauth-position="0"]`;
 type Snapshot = { phase: string; anthropic: number | null; codex: number | null; exact: string | null };
-async function childAccounts(tag: string, opts: { parent: "warm" | "exact"; agentName?: string; summon?: boolean }) {
+async function childAccounts(tag: string, opts: { parent: "warm" | "exact"; agentName?: string }) {
 	const dir = join(temp, `inherit-${tag}`);
 	const work = join(dir, "work");
 	mkdirSync(work, { recursive: true });
@@ -634,13 +627,13 @@ export default function (pi) {
 		await runSubprocess({
 			cwd: work,
 			agent: { name: opts.agentName ?? "maker", description: "account probe", systemPrompt: "account probe", tools: ["read"], model: ANTHROPIC_MODEL, source: "project" },
-			task: opts.summon ? `${RIN_MARKER}\naccount probe` : "account probe",
+			task: "account probe",
 			index: 0,
 			id: `AccountProbe-${tag}`,
 			settings: Settings.isolated({}),
 			modelRegistry: registry,
 			credentialSourceSessionId: parent,
-			preloadedExtensionPaths: [characterVoice, probe],
+			preloadedExtensionPaths: [probe],
 			enableMCP: false,
 			enableLsp: false,
 			signal: controller.signal,
@@ -666,10 +659,6 @@ const show = (value: unknown) => JSON.stringify(value);
 	const { start, request } = await childAccounts("exact-maker", { parent: "exact" });
 	check("부모 exact MIO pin(교체 세션): 일반 maker child는 Anthropic pin 없이 시작", start !== undefined && start.anthropic === null && start.exact === null, show(start));
 	check("일반 maker child 첫 요청은 MIO exact를 물려받지 않음", request !== undefined && request.exact === null, show(request));
-}
-{
-	const { request } = await childAccounts("exact-summon", { parent: "exact", summon: true });
-	check("부모 exact MIO + ‘린 호출’ summon child는 위치 0 RIN exact pin", request?.exact === "RIN(린)" && request.anthropic === 0, show(request));
 }
 {
 	const { start } = await childAccounts("warm-other", { parent: "warm", agentName: "reviewer" });

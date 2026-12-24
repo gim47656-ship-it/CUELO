@@ -6,7 +6,6 @@ import {
   type CreditSettingInput,
   type CreditWalletId,
 } from "./api-credits";
-import { OFFICE_CUE_ROOT, parseCueManifest, type CueManifest } from "./completion-audio";
 
 export const HANSE_RESOURCE_ORIGIN = "/api/sidecars/resource";
 export const USAGE_POLL_INTERVAL_MS = 15_000;
@@ -241,14 +240,11 @@ export interface CharacterRosterEntry {
   provider: string;
   model: string;
   oauthPosition?: 0 | 1;
-  voice: string;
-  summonExample: string;
-  switchExample: string;
 }
 
 /**
- * 사용자가 실제로 부를 수 있는 캐릭터 목록. 모델·말투·호출 문구는 이 표 한 벌만 고치면
- * 화면 전체가 함께 바뀐다. `seed` 와 `alias` 는 위 얼굴 목록의 같은 자리를 그대로 가리킨다.
+ * 계정 자리마다 쓰는 모델과 계정. 이 표 한 벌만 고치면 화면 전체가 함께 바뀐다.
+ * `seed` 와 `alias` 는 위 얼굴 목록의 같은 자리를 그대로 가리킨다.
  */
 export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
   {
@@ -257,18 +253,12 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     provider: "openai-codex",
     model: "gpt-6.3-astra",
     oauthPosition: ACCOUNT_FACES[3].oauthPosition,
-    voice: "빠른 판단·선명한 결론·영리한 장난기",
-    summonExample: "유키 불러와",
-    switchExample: "유키로 교체해",
   },
   {
     seed: 4,
     alias: ACCOUNT_FACES[4].alias,
     provider: "deepseek",
     model: "deepseek-flash",
-    voice: "호기심과 실행력·생기 있는 관찰·솔직함",
-    summonExample: "이사나 불러와",
-    switchExample: "이사나로 교체해",
   },
   {
     seed: 0,
@@ -276,9 +266,6 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     provider: "anthropic",
     model: "claude-opus-5-6",
     oauthPosition: 0,
-    voice: "조용한 집중·날카로운 분석·건조한 유머",
-    summonExample: "린 불러와",
-    switchExample: "린으로 교체해",
   },
   {
     seed: 1,
@@ -286,18 +273,12 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     provider: "anthropic",
     model: "claude-opus-5-6",
     oauthPosition: 1,
-    voice: "따뜻하고 세심함·부드럽고 안정적인 설명",
-    summonExample: "미오 불러와",
-    switchExample: "미오로 교체해",
   },
   {
     seed: 2,
     alias: ACCOUNT_FACES[2].alias,
     provider: "hive",
     model: "zai-org/glm-5.3-flash",
-    voice: "부지런한 배달·통통 튀는 보고·끈질긴 재도전",
-    summonExample: "미츠 불러와",
-    switchExample: "미츠로 교체해",
   },
   {
     seed: 5,
@@ -305,14 +286,11 @@ export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
     provider: "openai-codex",
     model: "gpt-6.3-astra",
     oauthPosition: ACCOUNT_FACES[5].oauthPosition,
-    voice: "차분하고 꼼꼼한 검토자, 가끔 엉뚱한 농담을 건네요.",
-    summonExample: "나기 불러와",
-    switchExample: "나기로 교체해",
   },
 ];
 
 /**
- * Main 프리셋 후보. 호출 가능한 캐릭터는 모두 이 대화의 Main이 될 수 있다. 같은 모델·다른 계정 자리
+ * Main 프리셋 후보. 이 표의 자리는 모두 이 대화의 Main이 될 수 있다. 같은 모델·다른 계정 자리
  * (RIN과 MIO, YUKI와 NAGI)는 계정까지 지정해야 구분된다.
  */
 export const MAIN_PRESETS: readonly CharacterRosterEntry[] = CHARACTER_ROSTER;
@@ -339,8 +317,8 @@ export function mainPresetSelection(entry: CharacterRosterEntry): MainPresetSele
 }
 
 /**
- * 사무실 모드의 캐릭터 대체. 서버가 「기본 / 사무실 모드」와 비공개 프로필의 로스터를 알려 주면,
- * 로스터가 가리킨 유효한 자리들이 각 캐릭터의 이름·얼굴·호출 문구로 바뀌고
+ * 사무실 모드의 얼굴 대체. 서버가 「기본 / 사무실 모드」와 비공개 프로필의 로스터를 알려 주면,
+ * 로스터가 가리킨 유효한 자리들이 각 인물의 이름·얼굴로 바뀌고
  * 지정하지 않은 자리는 그대로다. 기본 모드·로스터 없음·요청 실패에서는 아래 모든 함수가 예전과 같은
  * 값(같은 객체)을 돌려준다. 얼굴과 이름은 이 저장소 한 곳에서 같이 나오므로 어긋나지 않는다.
  */
@@ -349,11 +327,7 @@ export interface OfficeSeat {
   seat: string;
   id: string;
   alias: string;
-  names: readonly string[];
   faceUrl: string;
-  voice: { temperament: string; expression: string };
-  /** `parseCueManifest(manifest, { voice: OFFICE_CUE_ROOT, sticker: OFFICE_CUE_ROOT })` 로 읽는 원본. */
-  manifest: unknown;
 }
 
 export interface OfficeCharactersState {
@@ -375,24 +349,6 @@ let officeLoad: Promise<void> | null = null;
 let officeEpoch = 0;
 let officeSignature: string | null = null;
 let officeRefreshInstalled = false;
-
-/** 받침이 있으면 「으로」, 없거나 ㄹ 받침이면 「로」. */
-function withDirectionalParticle(name: string): string {
-  const code = name.charCodeAt(name.length - 1) - 0xac00;
-  const jongseong = code >= 0 && code <= 11171 ? code % 28 : 0;
-  return `${name}${jongseong === 0 || jongseong === 8 ? "로" : "으로"}`;
-}
-
-function officeRosterEntry(base: CharacterRosterEntry, seat: OfficeSeat): CharacterRosterEntry {
-  const callName = seat.names.findLast((name) => /[가-힣]/.test(name)) ?? seat.names[0] ?? seat.alias.split("(", 1)[0];
-  return {
-    ...base,
-    alias: seat.alias,
-    voice: seat.voice.temperament.split(/(?<=[.。])\s/, 1)[0].replace(/[.。]$/, ""),
-    summonExample: `${callName} 불러와`,
-    switchExample: `${withDirectionalParticle(callName)} 교체해`,
-  };
-}
 
 /** 서버가 알려 준 상태를 반영한다. 기본 모드면 아무것도 대체하지 않는다. */
 export function applyOfficeCharacters(next: OfficeCharactersState): void {
@@ -420,7 +376,7 @@ export function applyOfficeCharacters(next: OfficeCharactersState): void {
     ? CHARACTER_ROSTER
     : CHARACTER_ROSTER.map((entry) => {
       const seat = officeBySlot.get(ACCOUNT_FACES.findIndex((face) => face.alias === entry.alias));
-      return seat ? officeRosterEntry(entry, seat) : entry;
+      return seat ? { ...entry, alias: seat.alias } : entry;
     });
   for (const listener of officeListeners) listener();
 }
@@ -481,29 +437,12 @@ export function ensureOfficeCharactersLoaded(): Promise<void> {
   return officeLoad;
 }
 
-/** 사무실 캐릭터의 음성·스티커 목록. 같은 자리 객체에는 같은 결과를 돌려준다. */
-const officeCueManifests = new WeakMap<OfficeSeat, CueManifest>();
-export function officeCueManifest(seat: OfficeSeat): CueManifest {
-  let manifest = officeCueManifests.get(seat);
-  if (!manifest) {
-    manifest = parseCueManifest(seat.manifest, { voice: OFFICE_CUE_ROOT, sticker: OFFICE_CUE_ROOT });
-    officeCueManifests.set(seat, manifest);
-  }
-  return manifest;
-}
-
-/** 별칭이 지금 대체 중인 자리(기본 별칭이든 사무실 별칭이든)를 가리키면 그 캐릭터. */
-export function officeSeatForAlias(alias: string | null | undefined): OfficeSeat | null {
-  if (!alias) return null;
-  return officeState.seats.find((seat) => seat.seat === alias || seat.alias === alias) ?? null;
-}
-
 /** 화면에 쓸 별칭. 대체 중인 자리의 기본 별칭만 사무실 별칭으로 바뀌고 나머지는 그대로다. */
 export function displayAlias(alias: string): string {
   return officeState.seats.find((seat) => seat.seat === alias)?.alias ?? alias;
 }
 
-/** 지금 화면에 쓸 호출 가능 캐릭터 목록. 대체가 없으면 `CHARACTER_ROSTER` 그 자체다. */
+/** 지금 화면에 쓸 계정별 모델 목록. 대체가 없으면 `CHARACTER_ROSTER` 그 자체다. */
 export function characterRoster(): readonly CharacterRosterEntry[] {
   return officeRoster;
 }

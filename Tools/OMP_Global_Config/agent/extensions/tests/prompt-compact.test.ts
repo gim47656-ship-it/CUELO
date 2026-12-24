@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import promptCompact, {
   BLANKET_RAISE_BAN,
   DESIGNATED_WINDOW_RAISE_RULE,
+  FIND_FIRST,
+  SEARCH_FIRST,
   SKILL_CATALOG_POINTER,
   TARGETS,
   applyComputerWindowRule,
@@ -165,7 +167,7 @@ describe("prompt-compact", () => {
     const system = [
       `<repo-rules>\n${agents.open}\n# 한국어 원문\n</file>\n<file path="C:\\repo\\AGENTS.md">\n프로젝트 규칙\n</file>\n</repo-rules>`,
       `<generic-rules>\n# 한국어 전역 규칙\n</generic-rules>\n<domain-rules>유지</domain-rules>`,
-      "<character-voice>음성</character-voice>",
+      "<other-block>음성</other-block>",
     ];
     const out = handler!({ systemPrompt: system })!.systemPrompt;
     expect(out[0]).toContain("# Global Agent Instructions");
@@ -185,6 +187,12 @@ describe("prompt-compact", () => {
     expect(out).toContain("system-wide installs (`apt`, etc.)");
     expect(out).toContain("silence, UAC and advice are not approval.");
     expect(out).toContain("A one-off run in an isolated temporary folder (`/tmp`, etc.) that downloads a hash-verified official distribution, tests it and cleans up needs no approval.");
+  });
+
+  test("the installed core's find-first line becomes local search first", () => {
+    const template = readFileSync(join(import.meta.dir, "../../../../../node_modules/@oh-my-pi/pi-coding-agent/src/prompts/system/system-prompt.md"), "utf8");
+    const line = template.split("\n").find((text) => text.includes("Unknown behavior/location"))!.replaceAll("{{toolRefs.find}}", "find");
+    expect(register(promptCompact)!({ systemPrompt: [`before\n${line}\nafter`] })!.systemPrompt).toEqual([`before\n${SEARCH_FIRST}\nafter`]);
   });
 
   test("rendered fork computer-use block replaces only the blanket raise ban", async () => {

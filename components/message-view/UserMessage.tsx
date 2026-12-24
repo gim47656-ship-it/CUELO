@@ -1,6 +1,4 @@
 import { useState, useId } from "react";
-import { A2uiActionChip, useInA2uiSession } from "../a2ui/A2uiSession";
-import { parseActionMessage } from "@/lib/a2ui/blocks";
 import type { OpenFileHandler } from "@/lib/file-links";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
@@ -47,8 +45,6 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
   const documentPrompt = parseDocumentPrompt(rawContent);
   const content = documentPrompt?.message ?? rawContent;
   const attachedDocuments = documentPrompt?.documents ?? [];
-  const inCardSession = useInA2uiSession();
-  const cardAction = inCardSession ? parseActionMessage(content) : null;
 
   const imageBlocks: ImageContent[] =
     typeof message.content === "string"
@@ -148,9 +144,7 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
               ))}
             </div>
           )}
-          {content && (cardAction
-            ? <A2uiActionChip envelope={cardAction.envelope} code={cardAction.code} />
-            : <SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</SafeMarkdownBody>)}
+          {content && <SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</SafeMarkdownBody>}
         </div>
 
       </div>

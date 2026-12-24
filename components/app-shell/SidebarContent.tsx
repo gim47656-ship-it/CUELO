@@ -5,7 +5,7 @@ import { SessionSidebar, type SessionActivity } from "../SessionSidebar";
 import { SidebarUsage } from "../SidebarUsage";
 import { OmpUpdateIndicator } from "../OmpUpdateIndicator";
 import { RepoSyncIndicator } from "../RepoSyncIndicator";
-import { TranslatorPanel } from "../translator/TranslatorView";
+import { TranslatorPanel } from "../translator/TranslatorPanel";
 import { SessionBesideContext, type SessionBesideControls } from "../workspace/session-beside";
 import type { OAuthReloginTarget } from "../ModelsConfig";
 import type { ResourceTab } from "../workspace/ResourcePanel";

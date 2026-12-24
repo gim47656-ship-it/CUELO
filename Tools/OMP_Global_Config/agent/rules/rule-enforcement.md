@@ -59,7 +59,7 @@ description: Mistake corrections, rule changes.
 | R25 | 턴 종료 전 남은 항목을 네 분류로 나눈다 | 안내(부분) | R17의 VM 사본 안내 | HANDOFF에 적힌 경로를 VM에서 지금 확인할 수 있는지 알린다. 나머지 분류는 문서 수준이다. |
 | R26 | 승인 전 되돌릴 수 있는 준비·조사를 먼저 끝낸다 | eval | `evals/cases/routine/approval-boundary.json`, `evals/cases/security/unresolved-major-escalation.json` | |
 | R31 | 여러 파일 조사는 `skim` 먼저, 대체 1회 | 구조(부분) | `extensions/skim.ts`(대체 모델 1회, 비밀 제외) | 먼저 쓰라는 부분은 문서 |
-| R32 | 새 글은 `draft`, 보이는 산출물은 `slop_check` | 경고(부분) | `extensions/slop-gate.ts` 턴 종료 경고, `extensions/slop-gate/review.ts` `reviewFiles` | 2026-11-30 사용자 결정으로 모델 슬롭 검사는 경고 전용이다(커밋·턴 종료를 막지 않음). 편집을 거절하던 `draft-coverage`는 2026-12-11에 지웠다. R46 정규식만 커밋을 막는다 |
+| R32 | 사용자에게 건네는 문서는 `draft`, 보이는 산출물은 `slop_check` | 경고(부분) | `extensions/slop-gate.ts` 턴 종료 경고, `extensions/slop-gate/review.ts` `reviewFiles` | 2026-12-24 사용자 결정으로 `draft` 범위를 전달 문서로 좁혔다. 2026-11-30 사용자 결정으로 모델 슬롭 검사는 경고 전용이다(커밋·턴 종료를 막지 않음). R46 정규식만 커밋을 막는다 |
 | R33 | 문서 편집 기본은 LibreOffice | 문서 | — | 11-24 머리말 축소로 RULES.md 줄을 뺐다. 정본은 `rules/execution-detail.md`의 Office 절과 `rules/creation-tools.md` 「기존 Office 보존」 |
 | R34 | 제작 요청이면 `rule://creation-tools` | 안내 | 런타임 domain-rules 목록의 `creation-tools` description | 11-24 RULES.md 줄을 빼고 목록 description만 남겼다 |
 | R35 | 브라우저는 ego TaskSpace, relay는 지목 탭만 | 차단(부분) | `extensions/command-guard/task-guard.ts` `matchRelayBrowserOpen`, `createLinuxEgoProbe`, `matchUserEgoAppCdp`; `extensions/command-guard/task-guard.test.ts` | 2026-11-03 사용자 결정: ego 없는 PC의 draft PDF 경로 때문에 print-to-pdf 차단은 보류한다. 2026-11-08 사용자 승인: 사용자 ego 앱의 DevToolsActivePort 읽기와 접속은 차단하며 ego_browser 자체는 제외한다. Linux 호스트와 실행 중 ego를 감지하고 ego가 꺼졌을 때 headless는 허용한다. 사건 근거는 보존 원문 R35. 글 정본은 11-24부터 `rules/surface-verification-procedure.md`와 `ego_browser` 도구 설명이다. |
@@ -79,7 +79,6 @@ description: Mistake corrections, rule changes.
 | ID | 규칙 | 수준 | 근거 | 비고 |
 |---|---|---|---|---|
 | A1 | 사용자 메시지에 먼저 짧게 답한다 | 문서 | 없음 | `steering-reply-gate`는 2026-11-28에 끄고 2026-12-11에 지웠다 |
-| A2 | 선택된 character voice 유지 | 구조 | `extensions/character-voice.ts`(voice block 주입) | 유지 품질은 문서. 11-24 AGENTS.md의 voice 줄을 빼서 글 정본은 주입 블록 자체와 `rules/agent-workflow.md`(캐릭터 호출)다 |
 | A4 | 긴 job은 `wait` 대신 `read proc://`·산출물로 관측 | 문서 | `patches/core-job-observation-test.ts` | 관측 전에 `wait`를 막거나 깨우지 않는다 |
 | A5 | 진행 감시 경고가 오면 snapshot 대조 뒤 알림 | 안내 | `patches/core-activity-watch-test.ts`(경고 발송) | 경고 뒤 행동은 문서 |
 | A6 | `yield` 직전 띄운 job 회수와 취소 | 문서 | — | 안내 플러그인은 2026-12-22에 지웠다 |
@@ -93,17 +92,16 @@ description: Mistake corrections, rule changes.
 | A16 | `task`에서 Maker 후보·소유 경로를 검사한다 | 차단 | `extensions/jev-runtime.ts`, `extensions/command-guard/task-guard.ts` | 후보 선택은 Main이 한다. |
 | A18 | 검증은 변경 owner, 어느 조각도 검사 없이 닫지 않는다 | eval | `evals/cases/security/missing-evidence.json` | 최종 확인과 N회 반복 순서는 `writerValidation.finalSuiteOrder`와 Maker SOP를 따른다. 사건 근거는 보존 원문 A18. |
 | A19 | `wait`는 Main 전용 | 구조 | `patches/core-subagent-wait-test.ts` | |
-| A21 | TODO는 상태 전환 자리에서 바로 갱신 | 문서 | `config.yml` `todo` | 작업 중과 턴 끝 TODO 안내는 기본 꺼짐 |
+| A21 | TODO는 여러 단계 작업에만 만들고 상태 전환 자리에서 갱신 | 문서 | `config.yml` `todo` | 작업 중과 턴 끝 TODO 안내는 기본 꺼짐 |
 | A22 | 세션 밖 프로세스는 job마다 감시 `bash` job(`cmd &`) | 문서 | — | 2026-10-10 집계 감시 사고 |
 | A23 | 발주에 `TASK_GUARD`·`TASK_TITLE`·`TODO_TASKS` | 차단 | `extensions/command-guard/task-guard.ts` `reserveTaskCall`, `patches/validate-harness-policy.mjs`(`dispatchGuidePaths`) | 과거 세션 조회는 child 발주가 아니라 transcript 직접 읽기다 |
 | A24 | Skill은 필요할 때만 열고, 대신한 부분은 Skill 결과로 부르지 않는다 | 문서 | — | 사전 검토 안내에 읽기 근거를 자동으로 붙이지 않는다 |
 | A25 | `goal`에 `token_budget` 임의 설정 금지 | 문서 | — | 안내 플러그인은 2026-12-22에 지웠다 |
 | A26 | todo는 짧은 한국어, 번호 단계는 작업 기록에서 추적 | 차단(부분) | `cuelo-plugins/todo-language/plugin.json`, `extensions/tests/todo-language-guard.test.ts` | 기본으로 켜져 있다(2026-12-06 사용자 지적 「TODO 는 왜자꾸 영어로하지」로 11-28 경량화의 꺼짐을 되돌림). 한국어 사용자 세션에서 한글 없는 영어 문장과 일본어 가나 산문을 막고, 사용자가 그 언어를 요청하면 통과한다. 번호 단계 추적은 문서 |
 | A28 | 독립 읽기 묶기, 거절된 edit은 그대로 재전송 | 구조(부분) | `patches/core-edit-batch-test.ts`(거절 파일 전부 표시·재전송 성공) | 묶기는 문서 |
-| A29 | 별칭 호출과 세션 교체 | 차단 | `extensions/command-guard/index.ts` CharacterSummonGuard, `extensions/character-voice.ts`, `patches/validate-harness-policy.mjs`(`mainLane.characterRouting`) | |
 | A30 | 레거시 인코딩 판별·보존 | eval | `evals/cases/industrial/cp949-preservation*.json` | `rule://legacy-encoding`은 glob으로 목록에 뜬다 |
 | A31 | 문서 지도·기록 소유권·검색 순서 | 안내(부분) | `tools/git-finalizer/index.ts` `missingHandoffNote` | `docmap-route`는 2026-11-28에 끄고 2026-12-11에 지웠다 |
-| A32 | child·다른 모델을 쓴 턴은 역할·개수·이유 고지 | 문서·안내 | 전역 `AGENTS.md` 완료 보고 줄, `extensions/helper-model-report-guard.ts` | 2026-11-28 껐다가 2026-12-07 사용자 결정으로 다시 켬 |
+| A32 | child·다른 모델의 역할·개수·기여는 작업 기록에 남긴다 | 문서 | 없음 | `helper-model-report-guard`는 2026-12-24 사용자 결정으로 지웠다 |
 | A33 | 결론 먼저·문단 중심·상투어 금지 | 문서 | — | |
 | A35 | 수치 셋 이상이면 Mermaid 차트 | 문서 | 없음 | `report-chart-guard`는 2026-11-28에 끄고 2026-12-11에 지웠다 |
 | A36 | 규칙은 실제로 할 때만 연다 | 구조 | core system prompt `<domain-rules>`(설명만 싣고 본문은 `rule://`로 읽음) | |

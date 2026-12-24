@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cueSetForId } from "./completion-audio";
-import { inlineStickerFor } from "./inline-sticker";
 import {
   ACCOUNT_STATE_POLL_INTERVAL_MS,
   CREDENTIAL_ACTION_TIMEOUT_MS,
@@ -17,8 +15,6 @@ import {
   ensureOfficeCharactersLoaded,
   getOfficeCharacters,
   loadOfficeCharacters,
-  officeCueManifest,
-  officeSeatForAlias,
   aliasForSeed,
   createSessionAccountPoller,
   createUsagePoller,
@@ -67,9 +63,6 @@ function jsonBody(init: RequestInit | undefined): unknown {
 }
 
 /** A served account-state payload; the literal is checked against the module type. */
-// @ts-expect-error The original suite pins the legacy status "done", which is not an InlineUtteranceStatus; the sticker lookup treats it as a finished turn.
-const DONE: Parameters<typeof inlineStickerFor>[1] = "done";
-
 /** A server error body as the sidecar sends it. */
 interface ErrorBody {
   error: string;
@@ -85,7 +78,7 @@ function presetFor(alias: string) {
   return entry;
 }
 
-test("Main 프리셋 후보는 호출 가능한 캐릭터 전부이고 계정 자리를 보존한다", () => {
+test("Main 프리셋 후보는 계정 자리를 보존한다", () => {
   assert.deepEqual(
     MAIN_PRESETS.map((entry) => entry.alias),
     ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)", "NAGI(나기)"],
@@ -95,7 +88,6 @@ test("Main 프리셋 후보는 호출 가능한 캐릭터 전부이고 계정 �
     MAIN_PRESETS.filter((entry) => entry.provider === "anthropic").map((entry) => entry.oauthPosition),
     [0, 1],
   );
-  assert.deepEqual(MAIN_PRESETS.map((entry) => entry.switchExample), ["유키로 교체해", "이사나로 교체해", "린으로 교체해", "미오로 교체해", "미츠로 교체해", "나기로 교체해"]);
   for (const entry of MAIN_PRESETS) {
     assert.equal(aliasForSeed(entry.seed), entry.alias);
     assert.equal(avatarSrcForSeed(entry.seed), `/avatars/${entry.alias.split("(")[0].toLowerCase()}.webp`);
@@ -491,17 +483,7 @@ const OFFICE_SEAT: OfficeSeat = {
   seat: "YUKI(유키)",
   id: "kiri",
   alias: "KIRI(키리)",
-  names: ["kiri", "키리"],
   faceUrl: "/api/office-characters/kiri/face.webp",
-  voice: { temperament: "낙천적인 실무형 동료. 가끔 장난을 친다.", expression: "담백한 반말." },
-  manifest: {
-    characters: [{
-      id: "kiri",
-      clips: [{ file: "kiri/audio/01.wav", tag: "done", ko: "끝났어." }],
-      stickers: [{ file: "kiri/stickers/done/01.webp", tag: "done" }, { file: "kiri/stickers/failed/01.webp", tag: "failed" }],
-      captions: [],
-    }],
-  },
 };
 
 test("office mode replaces only the openai-codex seat, and default mode renders exactly as before", () => {
@@ -532,28 +514,11 @@ test("office mode replaces only the openai-codex seat, and default mode renders 
     const [codex] = roster;
     assert.equal(codex.provider, "openai-codex");
     assert.equal(codex.model, "gpt-6.3-astra");
-    assert.equal(codex.summonExample, "키리 불러와");
-    assert.equal(codex.switchExample, "키리로 교체해");
-    assert.equal(codex.voice, "낙천적인 실무형 동료");
     assert.deepEqual(roster.slice(1), CHARACTER_ROSTER.slice(1));
     assert.equal(CHARACTER_ROSTER[0].alias, "YUKI(유키)", "the base roster is never mutated");
 
     assert.equal(displayAlias("YUKI(유키)"), "KIRI(키리)");
     assert.equal(displayAlias("RIN(린)"), "RIN(린)");
-    assert.equal(officeSeatForAlias("YUKI(유키)"), OFFICE_SEAT);
-    assert.equal(officeSeatForAlias("KIRI(키리)"), OFFICE_SEAT);
-    assert.equal(officeSeatForAlias("RIN(린)"), null);
-
-    // Completion cues resolve inside the private route; stickers follow the same seat.
-    const cues = officeCueManifest(OFFICE_SEAT);
-    assert.equal(officeCueManifest(OFFICE_SEAT), cues);
-    const done = cueSetForId(cues, "kiri", "done");
-    assert.ok(done);
-    assert.deepEqual(done.voices, ["/api/office-characters/kiri/audio/01.wav"]);
-    assert.deepEqual(done.stickers, ["/api/office-characters/kiri/stickers/done/01.webp"]);
-    assert.equal(must(inlineStickerFor("KIRI(키리)", DONE, "k")).src, "/api/office-characters/kiri/stickers/done/01.webp");
-    assert.equal(must(inlineStickerFor("YUKI(유키)", "failed", "k")).src, "/api/office-characters/kiri/stickers/failed/01.webp");
-    assert.match(must(inlineStickerFor("RIN(린)", DONE, "k")).src, /^\/stickers\/rin\/done\/0[123]\.webp$/);
   } finally {
     applyOfficeCharacters({ mode: "default", rosterAvailable: false, seats: [] });
   }
@@ -561,8 +526,6 @@ test("office mode replaces only the openai-codex seat, and default mode renders 
   assert.equal(characterRoster(), CHARACTER_ROSTER);
   assert.deepEqual(providerAccountFace("openai-codex"), before.codexFace);
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((seed) => [aliasForSeed(seed), avatarSrcForSeed(seed)]), before.faces);
-  assert.equal(officeSeatForAlias("YUKI(유키)"), null);
-  assert.match(must(inlineStickerFor("YUKI(유키)", DONE, "k")).src, /^\/stickers\/yuki\/done\/0[123]\.webp$/);
 });
 
 test("office aliases replace shared-provider account names without changing their identities", () => {
@@ -578,9 +541,7 @@ test("office aliases replace shared-provider account names without changing thei
   ].map((entry) => ({
     ...OFFICE_SEAT,
     ...entry,
-    names: [entry.id],
     faceUrl: `/api/office-characters/${entry.id}/face.webp`,
-    manifest: { characters: [{ id: entry.id, clips: [], stickers: [], captions: [] }] },
   }));
   try {
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats });
@@ -627,8 +588,6 @@ test("a seat that claims a built-in alias is dropped on the client too, so no ot
   try {
     applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{ ...OFFICE_SEAT, alias: "RIN(린)" }] });
     assert.equal(aliasForSeed(3), "YUKI(유키)");
-    assert.equal(officeSeatForAlias("RIN(린)"), null);
-    assert.equal(officeSeatForAlias("YUKI(유키)"), null);
   } finally {
     applyOfficeCharacters({ mode: "default", rosterAvailable: false, seats: [] });
   }

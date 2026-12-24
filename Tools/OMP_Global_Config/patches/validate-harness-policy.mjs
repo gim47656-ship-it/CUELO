@@ -313,17 +313,6 @@ const requiredPolicyMembers = [
     "todo-progress-gap-true-main-distinguishes-the-spawn-bound-incarnation-from-current-TodoTracker-state-and-when-the-same-current-item-is-ready-uses-the-existing-exact-todo-done-operation-before-new-work-never-child-lifecycle-auto-completion-and-never-readds-or-reopens-a-user-removed-replaced-or-reopened-item",
     "validation-permission-conflict-true-main-confirms-the-current-release-and-the-owner-runs-the-authorized-exact-command-instead-of-waiting-again",
   ]],
-  ["routing.typedJudgmentRouting.placements.character-summon-intent.questions", [
-    "is-the-user-asking-right-now-to-summon-or-switch-to-the-named-character-summon-now-or-switch-now-about-character-pasted-transcript-or-unknown",
-  ]],
-  ["routing.typedJudgmentRouting.placements.character-summon-intent.decisionMapping", [
-    "input-is-the-parser-candidates-and-a-600-character-excerpt-with-code-literals-urls-and-paths-removed-and-no-call-when-a-secret-or-credential-pattern-appears",
-    "only-about-character-or-pasted-transcript-chosen-at-probability-0.5-or-more-drops-the-routing-prompt-the-switch-and-the-pending-summon-boundary-for-that-text-and-every-other-answer-keeps-the-parser-result",
-    "unknown-judge-failure-missing-credentials-or-the-1.5-second-timeout-keeps-the-parser-result-unchanged-and-never-falls-back-to-a-general-model",
-    "core-does-not-await-steering-message_start-listeners-so-command-guard-awaits-the-pending-judgment-at-the-next-tool_call-before-reading-pending-summons-and-a-newer-input-or-steering-message-discards-a-late-result",
-    "exact-character-summon-directives-and-markers-stay-deterministic-and-the-judgment-never-adds-a-summon-the-parser-did-not-find",
-    "the-judgment-is-memoised-in-process-for-60-seconds-by-text-and-never-written-to-disk-or-logs",
-  ]],
   // 실장비 인계 한 통에 들어가야 하는 것. 이 항목이 줄면 "무엇을 켜고 무엇이 정상이며 언제 멈추는가"가
   // 빠진 인계가 되어, 사용자가 장비 앞에서 판단할 근거를 잃는다.
   ["implementationOwnership.writerValidation.deviceVerificationHandoff.packet", [
@@ -402,16 +391,6 @@ const requiredPolicyShapes = [
   ["briefContextRelay.languageVerbatimCarveOut", "string"],
   ["briefContextRelay.conversationalStyle", "string"],
   ["briefContextRelay.bilingualFallback", "string"],
-  ["mainLane.characterRouting.intentForms", "string"],
-  ["mainLane.characterRouting.selectorSource", "string"],
-  ["mainLane.characterRouting.toolCapableSummon", "string"],
-  ["mainLane.characterRouting.sessionSwitch", "string"],
-  ["mainLane.characterRouting.anthropicAccountMapping", "string"],
-  ["mainLane.characterRouting.codexAccountMapping", "string"],
-  ["mainLane.characterRouting.failure", "string"],
-  ["mainLane.characterRouting.conversationalPrecedence", "string"],
-  ["mainLane.characterRouting.voiceEnforcement", "string"],
-  ["mainLane.characterRouting.officeMode", "string"],
   ["routing.reviewPacket.acceptanceEvidenceMap", "string"],
   ["routing.reviewPacket.taskProgress.metadataLocation", "string"],
   ["routing.reviewPacket.taskProgress.taskTitle", "string"],
@@ -569,18 +548,6 @@ const steeringCheckpointKeys = [
   "silentApproval",
   "unansweredAdvisory",
 ];
-const characterRoutingKeys = [
-  "intentForms",
-  "selectorSource",
-  "toolCapableSummon",
-  "sessionSwitch",
-  "anthropicAccountMapping",
-  "codexAccountMapping",
-  "failure",
-  "conversationalPrecedence",
-  "voiceEnforcement",
-  "officeMode",
-];
 // 최종 판정 직전의 stateless 상담 계약. child가 아니라 도구 없는 1회 질의이므로 TaskBudget이
 // 세지 않는다 - 그래서 "판정을 대신 맡기지 않는다"와 "raw를 넣지 않는다"를 이 키집합이 지킨다.
 // 키가 빠지면 상담이 사실상 검수 위임으로 번지고, 낯선 키는 다른 계약을 몰래 들여온다.
@@ -613,7 +580,7 @@ const typedJudgmentRoutingKeys = [
   "skillSelection",
   "authority",
 ];
-const typedJudgmentPlacementKeys = ["pre-review", "character-summon-intent"];
+const typedJudgmentPlacementKeys = ["pre-review"];
 const typedJudgmentPlacementContractKeys = ["owner", "when", "questions", "decisionMapping"];
 
 // 작성자 검증 계약의 자식 키 집합. 이 자리는 "검증을 어디까지 agent가 하고 무엇을 사람에게 넘기는가"를
@@ -1153,8 +1120,7 @@ if (policy !== null) {
     }
   }
   check(
-      typedJudgmentPlacements["pre-review"]?.owner === "main" &&
-      typedJudgmentPlacements["character-summon-intent"]?.owner === "the-session-receiving-the-input",
+      typedJudgmentPlacements["pre-review"]?.owner === "main",
     "typed judgment placement의 실행 주체가 다르다.",
   );
   check(
@@ -1368,7 +1334,6 @@ if (policy !== null) {
     ["implementationOwnership.writerValidation.deviceVerificationHandoff", deviceVerificationHandoffKeys, "실장비 확인 인계 계약"],
     ["implementationOwnership.writerValidation.userAbsentAcceptance", userAbsentAcceptanceKeys, "사용자 미참여 인수 실행 계약"],
     ["mainLane.workerReview.finalVerdictConsult", finalVerdictConsultKeys, "최종 판정 직전 상담 계약"],
-    ["mainLane.characterRouting", characterRoutingKeys, "캐릭터 summon·session switch runtime 계약"],
   ]) {
     const node = valueAt(policy, path);
     check(isPlainObject(node), `${path}(${label})가 없거나 객체가 아니다.`);

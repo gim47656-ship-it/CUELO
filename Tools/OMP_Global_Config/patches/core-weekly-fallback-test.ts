@@ -108,10 +108,7 @@ Date.now = () => realNow() + clockOffsetMs;
 // Module roots are runtime-selected by OMP_CORE_PATCH_TARGET, so these cannot be static imports.
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));
-// Seat numbers come from the PC's agent config (`characterSeats`, #67), not from a public constant. The voice checks
-// below identify the account at position 0 as RIN, so the isolated agent dir carries that synthetic mapping.
 mkdirSync(join(process.env.HOME!, ".omp", "agent"), { recursive: true });
-writeFileSync(join(process.env.HOME!, ".omp", "agent", "config.yml"), 'characterSeats:\n  "RIN(린)": 0\n  "MIO(미오)": 1\n', "utf8");
 const { $env } = await import(toUrl(join(dirname(core), "pi-utils/src/env.ts")));
 const { AuthStorage } = await import(toUrl(join(aiRoot, "auth-storage.ts")));
 const { claudeRankingStrategy } = await import(toUrl(join(aiRoot, "usage/claude.ts")));
@@ -121,20 +118,6 @@ const { createApiKeyResolver } = await import(toUrl(join(core, "src/config/api-k
 const { streamSimple } = await import(toUrl(join(aiRoot, "stream.ts")));
 const { getBundledModel } = await import(toUrl(join(dirname(core), "pi-catalog/src/models.ts")));
 const { registerLogSink } = await import(toUrl(join(dirname(core), "pi-utils/src/logger.ts")));
-// Load after the fixture plugin so the extension's core imports use the isolated patched modules.
-const { default: characterVoice } = await import("../agent/extensions/character-voice.ts");
-
-function voicePayload(auth: InstanceType<typeof AuthStorage>, sessionId: string) {
-	type Handler = (event: unknown, ctx: unknown) => unknown;
-	const handlers = new Map<string, Handler>();
-	characterVoice({ on: (name: string, handler: Handler) => handlers.set(name, handler) } as never);
-	return handlers.get("before_provider_request")!(
-		{ payload: { system: "fixture contract", messages: [] } },
-		{ model: { provider: "anthropic", id: "claude-opus-5-5" },
-			modelRegistry: { authStorage: auth }, sessionManager: { getSessionId: () => sessionId } },
-	) as { system?: string } | undefined;
-}
-
 const HOUR = 3_600_000;
 const FILE_KEY = "fake-fallback-key-file";
 const FILE_KEY_ROTATED = "fake-fallback-key-file-rotated";
@@ -264,7 +247,6 @@ console.log("[초기 resolve] 두 좌석 상태 × 키 출처");
 	);
 	const identity = identityOf(s.auth, s.sessionId);
 	check("(a) 폴백 중인 세션은 OAuth account 귀속에서 빠진다", identity === undefined, `identity=${show(identity)}`);
-	check("(a) first API request uses the default RIN voice", voicePayload(s.auth, s.sessionId)?.system?.includes('alias="RIN(린)"') === true, "missing default voice");
 	s.auth.close();
 }
 for (const [tag, key, label] of [

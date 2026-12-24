@@ -11,7 +11,6 @@ import { consultModel } from "../consult";
 import { helperAuthSessionId } from "../lib/helper-auth";
 import { interpret } from "../lib/interpreter";
 import { createPreflightCheck } from "../lib/preflight-check";
-import { suggestNext } from "../prompt-suggestion";
 import { callModel, ROLE_PRIMARY } from "../skim";
 
 const SOURCE = "helper-auth-test";
@@ -128,13 +127,12 @@ const callers: Array<{ name: string; provider: string; auth: number; run: (ctx: 
   { name: "cross_review", provider: "anthropic", auth: 2, run: ctx => roles({ crossReviewAnthropic: "anthropic/fake-m" })(() => completeReviewer("anthropic", "diff", ctx, signal)) },
   { name: "skim", provider: "fakeprov", auth: 2, run: ctx => roles({ skim: "fakeprov/fake-m" })(() => callModel("prompt", ctx, signal, ROLE_PRIMARY)) },
   { name: "consult", provider: "fakeprov", auth: 2, run: ctx => consultModel({ model: "fakeprov/fake-m", question: "q" }, ctx, signal) },
-  { name: "prompt suggestion", provider: "openai-codex", auth: 2, run: ctx => roles({ promptSuggest: "openai-codex/fake-m:low" })(() => suggestNext("next", ctx, signal)) },
   { name: "interpreter", provider: "fakeprov", auth: 2, run: ctx => roles({ interpreter: "fakeprov/fake-m" })(() => interpret("translate", "korean-reply-translation", ctx, signal)) },
   { name: "preflight", provider: "openai", auth: 1, ownRequestId: true,
     run: ctx => roles({ preflightOpenAI: "openai/fake-m" })(() => createPreflightCheck({ on: () => {} } as unknown as ExtensionAPI).ask(ctx, "plan", "", 30_000)) },
 ];
 
-describe("six helper call sites", () => {
+describe("helper call sites", () => {
   for (const caller of callers) {
     test(`${caller.name}: auth follows the session kind, the request keeps its own session id`, async () => {
       const cases = [

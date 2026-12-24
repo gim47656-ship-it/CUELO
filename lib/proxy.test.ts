@@ -38,20 +38,18 @@ function request(pathname: string, password?: string): NextRequest {
   return new NextRequest(`http://127.0.0.1:30141${pathname}`, { headers });
 }
 
-test("voice cues and stickers ask for the password before public/ or the asset-pack rewrite answers", async () => {
-  for (const pathname of ["/audio/cues/manifest.json", "/audio/cues/done.mp3", "/stickers/pack/1.webp"]) {
-    const refused = await proxy(request(pathname));
-    expect(refused.status).toBe(401);
-    expect(refused.headers.get("www-authenticate")).toBe('Basic realm="cuelo", charset="UTF-8"');
+test("the proxy asks for the password before an API route answers", async () => {
+  const refused = await proxy(request("/api/files"));
+  expect(refused.status).toBe(401);
+  expect(refused.headers.get("www-authenticate")).toBe('Basic realm="cuelo", charset="UTF-8"');
 
-    const allowed = await proxy(request(pathname, PASSWORD));
-    expect(allowed.headers.get("x-middleware-next")).toBe("1");
-  }
+  const allowed = await proxy(request("/api/files", PASSWORD));
+  expect(allowed.headers.get("x-middleware-next")).toBe("1");
 });
 
-test("an unreadable credential file still fails closed with 503 on the asset paths", async () => {
+test("an unreadable credential file still fails closed with 503", async () => {
   writeFileSync(process.env.CUELO_AUTH_FILE!, "{ not json");
-  const response = await proxy(request("/audio/cues/manifest.json", PASSWORD));
+  const response = await proxy(request("/api/files", PASSWORD));
   expect(response.status).toBe(503);
   expect(await response.text()).not.toContain(dir);
 });

@@ -453,11 +453,6 @@
   line-height: var(--seed-line-height-t5-static);
 }
 
-.character-roster-intro strong {
-  color: var(--seed-color-fg-neutral);
-  font-weight: 700;
-}
-
 .character-roster {
   container: character-roster / inline-size;
   display: grid;
@@ -469,7 +464,7 @@
 
 .character-roster-item {
   display: grid;
-  grid-row: span 5;
+  grid-row: span 3;
   grid-template-rows: subgrid;
   gap: 0;
   min-inline-size: 0;
@@ -506,12 +501,6 @@
   line-height: var(--seed-line-height-t5-static);
 }
 
-.character-roster-identity p {
-  margin: var(--seed-dimension-x0_5) 0 0;
-  color: var(--seed-color-fg-neutral-muted);
-  font-size: var(--seed-font-size-t3-static);
-  line-height: var(--seed-line-height-t4-static);
-}
 .character-roster-availability {
   display: inline-flex;
   inline-size: fit-content;
@@ -536,33 +525,20 @@
 }
 
 .character-roster-item.is-unavailable .character-roster-identity h3,
-.character-roster-item.is-unavailable .character-roster-model dd,
-.character-roster-item.is-unavailable .character-roster-examples code,
-.character-roster-item.is-unavailable .character-roster-examples strong {
+.character-roster-item.is-unavailable .character-roster-model dd {
   color: var(--seed-color-fg-neutral-muted);
 }
 
-.character-roster-item.is-unavailable .character-roster-identity p,
-.character-roster-item.is-unavailable .character-roster-examples span {
-  color: var(--seed-color-fg-neutral-subtle);
-}
-
-
-.character-roster-model,
-.character-roster-examples {
+.character-roster-model {
   display: grid;
   gap: 0;
   min-inline-size: 0;
   margin: 0;
-}
-
-.character-roster-model {
   grid-row: span 2;
   grid-template-rows: subgrid;
 }
 
-.character-roster-model > div,
-.character-roster-examples > div {
+.character-roster-model > div {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   gap: var(--seed-dimension-x2);
@@ -574,8 +550,7 @@
     padding: var(--seed-dimension-x3);
   }
 
-  .character-roster-model > div,
-  .character-roster-examples > div {
+  .character-roster-model > div {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
@@ -589,15 +564,13 @@
   padding-block-end: var(--seed-dimension-x2);
 }
 
-.character-roster-model dt,
-.character-roster-examples dt {
+.character-roster-model dt {
   color: var(--seed-color-fg-neutral-subtle);
   font-size: var(--seed-font-size-t3-static);
   line-height: var(--seed-line-height-t4-static);
 }
 
-.character-roster-model dd,
-.character-roster-examples dd {
+.character-roster-model dd {
   min-inline-size: 0;
   margin: 0;
   color: var(--seed-color-fg-neutral);
@@ -608,33 +581,6 @@
 
 .character-roster-model dd {
   font-family: var(--font-mono);
-}
-
-.character-roster-examples {
-  grid-row: span 2;
-  grid-template-rows: subgrid;
-  padding-block-start: var(--seed-dimension-x3);
-}
-
-.character-roster-examples dd {
-  display: flex;
-  flex-direction: column;
-  gap: var(--seed-dimension-x1);
-}
-
-.character-roster-examples > div:first-child {
-  padding-block-end: var(--seed-dimension-x2);
-}
-
-.character-roster-examples code,
-.character-roster-examples strong {
-  color: var(--seed-color-fg-neutral);
-  font-size: inherit;
-  font-weight: 700;
-}
-
-.character-roster-examples span {
-  color: var(--seed-color-fg-neutral-muted);
 }
 
 .resource-usage-toolbar {

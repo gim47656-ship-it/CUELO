@@ -110,10 +110,10 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 
 | 구분 | 내용 |
 | --- | --- |
-| 앱·런타임 설치 뒤 동작 | 세션 탐색·실시간 대화·분기/fork, 모델 역할, provider·플러그인·스킬 관리, 파일 미리보기, 비밀번호 잠금, 캐릭터 알림 등. 대화에는 별도 제공자 인증이 필요합니다 |
+| 앱·런타임 설치 뒤 동작 | 세션 탐색·실시간 대화·분기/fork, 모델 역할, provider·플러그인·스킬 관리, 파일 미리보기, 비밀번호 잠금, 완료 알림 등. 대화에는 별도 제공자 인증이 필요합니다 |
 | 사용자가 준비할 것 | Node.js·Bun과 자신의 모델 제공자 계정·모델 선택. 소스 checkout/전체 Git 기능에는 Git(Windows는 Git for Windows)도 필요합니다. 인증정보·세션·설정은 사용자의 로컬 `~/.omp/agent`에 저장합니다 |
 | 사용량·사이드 챗·SubAgent 아카이브 (공개) | 계정 사용량 카드, 사이드 챗(`/btw`), SubAgent 아카이브도 앱 서버가 같은 프로세스에서 제공합니다. usage의 CLI fallback·`stats`는 `OMP_EXE`, 설치된 omp 실행 파일(Windows 기본 위치 또는 이 패키지의 `node_modules/.bin/omp`), PATH의 `omp` 순으로 찾으므로 별도 `omp` 설치는 필요 없습니다 |
-| OMP 하네스 (공개) | Main/Maker 역할 분담, 발주·검수 계약, task guard, 판단 라우팅(Jev), 캐릭터 말투, 명령 가드의 규칙·SOP·확장과 앱 SDK core 패치입니다. `setup`으로 설치합니다. npm 배포본에는 문서·화면 문구 점검용 공개 스킬과 참조 자료·라이선스도 포함하며, 개인 스킬은 제외합니다. [하네스 안내](./docs/harness.md)에 Jev의 외부 자격 경계가 있습니다 |
+| OMP 하네스 (공개) | Main/Maker 역할 분담, 발주·검수 계약, task guard, 판단 라우팅(Jev), 명령 가드의 규칙·SOP·확장과 앱 SDK core 패치입니다. `setup`으로 설치합니다. npm 배포본에는 문서·화면 문구 점검용 공개 스킬과 참조 자료·라이선스도 포함하며, 개인 스킬은 제외합니다. [하네스 안내](./docs/harness.md)에 Jev의 외부 자격 경계가 있습니다 |
 | 포함하지 않는 것 | 개발자의 로그인 정보·API 키·개인 계정 및 모델 설정·개인 skill·대화와 작업 기록·PC별 운영 자료. 공개 설치는 필요한 비개인 운영 기본값만 제공하고 모델은 사용자가 고릅니다 |
 
 화면 설계는 프로젝트의 기존 디자인을 우선하며, 설치된 보강 스킬은 작업에 필요한 경우에만 참고합니다.
@@ -250,8 +250,7 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 - 긴 완료 보고도 검수 근거와 해당 작업의 원래 요청을 함께 확인하도록 전달합니다. 정체된 작업은 알림 전달, Main의 상태 확인, 후속 지시 전달을 구분하며, 조회나 지시만으로 문제가 해결됐다고 표시하지 않습니다.
 - 메이커의 기본 추론 강도와 허용 범위는 별개입니다. 작업별 허용 범위 안에서도 선택한 모델이 실제로 지원하는 강도만 사용하며, 상한을 높여도 기본 강도를 자동으로 최대로 바꾸지 않습니다.
 - 필요한 MCP 서버만 요청별로 연결하는 선택 모드를 지원합니다. 설치·인증·권한 변경은 먼저 승인을 받고 에이전트가 지원합니다. 설정과 적용 범위는 [요청별 MCP 선택 연결](./docs/harness.md#요청별-mcp-선택-연결)을 확인하세요.
-- 사이드 챗(`/btw`): 본 대화를 끊지 않고 옆 패널에서 따로 묻습니다. 답변은 본 대화와 같은 캐릭터 얼굴·스티커·마크다운으로 보이고, 세션마다 초안이 따로 보관됩니다. 사이드 챗 문답은 본 대화에 남지 않으며, 답변의 「메인에 보내기」를 누를 때만 문답과 추가 지시가 본 대화로 전달됩니다(본 대화가 실행 중이면 steer, 아니면 새 요청).
-- 답변 카드(A2UI): 웹 채팅에서 에이전트가 작성한 `a2ui` 코드 블록을 입력과 버튼을 지원하는 카드로 표시합니다. 버튼 동작은 에이전트에게 전달하며, 후속 답변으로 기존 카드를 갱신합니다.
+- 사이드 챗(`/btw`): 본 대화를 끊지 않고 옆 패널에서 따로 묻습니다. 답변은 본 대화와 같은 계정 얼굴과 마크다운으로 보이고, 세션마다 초안이 따로 보관됩니다. 사이드 챗 문답은 본 대화에 남지 않으며, 답변의 「메인에 보내기」를 누를 때만 문답과 추가 지시가 본 대화로 전달됩니다(본 대화가 실행 중이면 steer, 아니면 새 요청).
 - 실시간 음성: 브라우저 마이크로 Codex live 음성 세션을 엽니다. “끊어”, “알았어, 끊어봐”, “아니 통화 종료하라고”처럼 단독 종료 요청을 말하면 최종 전사를 받은 뒤 마이크와 통화를 종료합니다. **설정 → 통화 음성**에서 에이전트 통화와 Codex Live 통역이 쓰는 목소리를 고를 수 있습니다(한국어 햇살·하늘 포함). 통화 답변은 통화를 시작할 때의 Main 캐릭터 얼굴과 이름으로 표시되고 「기본 음성」이라고 함께 보입니다. 입력창에는 통화 시작·종료 버튼만 남으며, 좁은 화면에서는 모델 선택 등 다른 조작부와 겹치지 않게 줄바꿈합니다. 자세한 내용은 [라이브 통화](./docs/live-voice.md)를 확인하세요.
 
 </details>
@@ -297,10 +296,9 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 </details>
 
 <details>
-<summary>알림과 표현</summary>
+<summary>알림과 계정 얼굴</summary>
 
-- 완료·실패·승인 요청·선택 요청 등 상황에 맞는 캐릭터 스티커와 음성으로 알립니다(RIN · MIO · YUKI · ISANA · MITSU).
-- npm 설치에는 이 음성과 스티커가 들어 있지 않습니다. [음성과 스티커 에셋팩](./docs/asset-pack.md)을 따로 설치하기 전까지 기본 캐릭터 알림은 소리와 스티커 없이 지나갑니다. 소스 체크아웃과 Docker 이미지는 저장소의 파일을 그대로 씁니다.
+- 답이 끝나거나 실패했을 때, 승인이나 선택을 기다릴 때 짧은 알림음을 냅니다. 직접 중단한 답에는 내지 않습니다.
 - Anthropic 캐릭터를 아직 알 수 없으면 기본 모드에서는 RIN을, 사무실 모드에서는 PC 캐릭터 설정에서 RIN에 연결한 캐릭터를 표시합니다.
 - 브라우저 알림과 PWA 설치를 지원합니다.
 - 직접 저장한 교훈·스킬은 저장한 답변이나 과정 바로 뒤의 카드에서 확인합니다. 교훈 자동 기록을 켠 경우 자동 저장 알림도 작업 과정을 접어도 대화에 남습니다. 요청에 이름이 없고 필요성도 확인되지 않은 MCP 후보는 보류 안내로 나열하지 않습니다.
@@ -455,7 +453,7 @@ cuelo start
 cuelo health
 ```
 
-`setup`은 공개 하네스의 없는 파일만 추가합니다. npm 설치본에는 production 빌드가 포함되어 있어 다시 빌드하지 않습니다. 캐릭터 알림 음성과 스티커는 npm 설치본에 없으며, 필요하면 [음성과 스티커 에셋팩](./docs/asset-pack.md)을 설치합니다. 실행 중인 CUELO가 있다면 종료하거나 `cuelo start --port-base 31141`로 별도 포트를 사용하세요.
+`setup`은 공개 하네스의 없는 파일만 추가합니다. npm 설치본에는 production 빌드가 포함되어 있어 다시 빌드하지 않습니다. 실행 중인 CUELO가 있다면 종료하거나 `cuelo start --port-base 31141`로 별도 포트를 사용하세요.
 
 앱이 이 터미널에서 실행됩니다. 브라우저에서 [http://127.0.0.1:30141](http://127.0.0.1:30141)을 열고 본인 계정으로 로그인한 뒤 모델을 선택하세요. 기본은 `127.0.0.1` 전용이며, Ctrl+C로 종료합니다.
 
@@ -543,7 +541,7 @@ CUELO는 [@ddallabenetta](https://github.com/ddallabenetta)의 [omp-web](https:/
 
 CUELO의 에이전트 엔진은 [omp (oh-my-pi)](https://github.com/can1357/oh-my-pi)입니다. omp 소스를 이 저장소에 복사하지 않고 `@oh-my-pi/*` npm 패키지(MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük)를 의존성으로 씁니다. 각 패키지의 라이선스 전문은 설치된 패키지 안의 `LICENSE`에 들어 있습니다.
 
-캐릭터(RIN · MIO · SHIORI · YUKI · ISANA · MITSU)의 그림, SHIORI를 뺀 캐릭터의 음성·스티커와 `docs/hero.webp`는 CUELO 고유 자산입니다.
+캐릭터(RIN · MIO · SHIORI · YUKI · ISANA · MITSU)의 그림과 `docs/hero.webp`는 CUELO 고유 자산입니다.
 
 함께 싣는 글꼴은 모두 SIL Open Font License 1.1입니다. 본문은 [Wanted Sans](https://github.com/wanteddev/wanted-sans), 코드는 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)이고, 제목은 [G마켓 산스](https://corp.gmarket.com/fonts/)를 웹용으로 나누고 변환한 것입니다. 원래 이름은 수정본에 쓸 수 없어서 "CUELO Display"라는 이름으로 싣습니다. 라이선스 전문은 [`public/fonts/`](./public/fonts/) 아래 각 글꼴 폴더에 있습니다.
 

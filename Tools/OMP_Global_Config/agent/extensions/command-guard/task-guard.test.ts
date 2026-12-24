@@ -1487,17 +1487,16 @@ describe("TASK_GUARD 파생", () => {
     expect(body.match(/^TASK_GUARD:$/gm)?.length).toBe(1);
   });
 
-  test("빈 줄 없는 후속 캐릭터 marker와 과제 본문을 guard 파생에서 보존한다", () => {
+  test("빈 줄 없이 이어진 라우팅 이유와 과제 본문을 guard 파생에서 보존한다", () => {
     const state = lockedState();
     const suffix = [
-      "ROUTING_REASON: exact 캐릭터 모델을 일반 분류보다 우선한다",
-      '[character-summon alias="RIN(린)" model="anthropic/claude-opus-5-5" oauth-position="0"]',
+      "ROUTING_REASON: 사용자가 모델을 직접 골랐다",
       "# Target",
-      "린이 사용자에게 직접 인사한다.",
+      "앱 설정을 확인한다.",
     ].join("\n");
     const decision = reserveTaskCall(
       state,
-      "incident-character-brief",
+      "no-gap-brief",
       flat("maker", `TASK_GUARD:\nOWNED_PATHS: a.ts\n${suffix}`),
     );
     expect(decision.ok).toBe(true);
@@ -1505,7 +1504,6 @@ describe("TASK_GUARD 파생", () => {
     expect(body).toContain("PURPOSE: primary");
     expect(body).toContain("BLOCKS_PRIMARY: yes");
     expect(body.endsWith(`\n${suffix}`)).toBe(true);
-    expect(body.match(/\[character-summon /g)).toHaveLength(1);
   });
 });
 

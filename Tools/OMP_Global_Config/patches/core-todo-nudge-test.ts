@@ -42,8 +42,7 @@ try {
     assert.ok(entries.some(entry => entry.id === id), id);
   }
   const paths = await discoverSessionExtensionPaths({ additionalExtensionPaths: entries.map(entry => entry.path) }, root, settings);
-  // helper-model-report-guard is on again (user decision 2026-12-07).
-  for (const id of ["todo-nudge", "korean-reply-guard", "cross-review", "jev-runtime", "slop-gate", "secret-path-guard", "ask-autoselect-guard", "helper-model-report-guard"]) {
+  for (const id of ["todo-nudge", "korean-reply-guard", "cross-review", "jev-runtime", "slop-gate", "secret-path-guard", "ask-autoselect-guard"]) {
     assert.ok(paths.some((path: string) => path.endsWith(`/${id}.ts`)), id);
   }
   console.log(`Managed loader: excluded ${offPlugins.length} plugins; retained guard/tool paths`);

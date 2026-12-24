@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { MarkdownBody } from "../MarkdownBody";
-import { A2uiPartScope } from "../a2ui/A2uiSession";
 import type { OpenFileHandler } from "@/lib/file-links";
 import { useI18n } from "@/hooks/useI18n";
 import { isToolImageBlock } from "@/lib/message-display";
@@ -43,8 +42,7 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 
 export function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCallDurations, runStartedAt, cwd, onOpenFile, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; runStartedAt?: number; cwd?: string; onOpenFile?: OpenFileHandler; sessionId?: string; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
-    // A2UI fences find their card through the text part they belong to.
-    return <A2uiPartScope part={block}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></A2uiPartScope>;
+    return <TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} />;
   }
   if (block.type === "thinking") {
     return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;

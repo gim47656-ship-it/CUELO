@@ -2045,12 +2045,12 @@ test("실행 중 세션의 실제 추론 강도는 transcript 재읽기나 기�
   const pending = deferred(); server.gate = pending.promise;
   events.onmessage({ data: JSON.stringify({ type: "agent_end" }) });
   await settle();
-  events.onmessage({ data: JSON.stringify({ type: "extension_ui_request", method: "setStatus", statusKey: "cuelo:prompt-suggestion", statusText: "다음 단계 진행" }) });
+  events.onmessage({ data: JSON.stringify({ type: "extension_ui_request", method: "setStatus", statusKey: "fixture-status", statusText: "다음 단계 진행" }) });
   await settle();
   assert.equal(hook.extensionStatuses[0]?.text, "다음 단계 진행");
   server.gate = undefined; pending.resolve();
   await settle();
-  assert.equal(hook.extensionStatuses[0]?.text, "다음 단계 진행", "늦은 조회 응답이 제안을 지우지 않는다");
+  assert.equal(hook.extensionStatuses[0]?.text, "다음 단계 진행", "늦은 조회 응답이 확장 상태를 지우지 않는다");
   // 4) 실행이 끝난 세션(live 없음)은 기존대로 파일 context가 정본이다.
   server.running = false;
   await hook.refreshLiveTranscript("think-1");

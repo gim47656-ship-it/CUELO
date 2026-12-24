@@ -6,7 +6,6 @@ import type { OpenFileHandler } from "@/lib/file-links";
 import { useAccountFace } from "@/hooks/useAccountFaces";
 import { providerDisplayName } from "@/lib/hanse-resource-client";
 import { MarkdownBody } from "@/components/MarkdownBody";
-import { useInlineSticker } from "@/lib/inline-sticker";
 import { AccountAvatar } from "./AccountAvatar";
 
 /** 접지 않고 보여 주는 줄 수. 이보다 길면 접고 「더보기」를 붙인다. */
@@ -116,7 +115,6 @@ function InlineUtteranceBlock({
   const taskLabel = accountFace && name && name !== accountFace.alias && name !== romanAlias
     ? `작업 · ${name}`
     : null;
-  const sticker = useInlineSticker(accountFace?.alias, utterance.status, utterance.key);
   const statusLabel = utterance.status === "failed"
     ? "중단됨"
     : utterance.status === "streaming" && hasText ? "작업 중" : null;
@@ -199,34 +197,6 @@ function InlineUtteranceBlock({
         >
           {expanded ? "접기" : "더보기"}
         </button>
-      )}
-      {sticker && (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            className="inline-utterance-sticker"
-            src={sticker.src}
-            key={sticker.src}
-            decoding="async"
-            loading="lazy"
-            onError={(event) => { event.currentTarget.style.display = "none"; }}
-            alt={sticker.alt}
-            style={{ display: "block", width: "min(148px, 34vw)", maxWidth: "100%", height: "auto" }}
-          />
-          <style jsx global>{`
-            .inline-utterance-sticker {
-              transform-origin: center 75%;
-              animation: inline-utterance-sticker-pop 200ms cubic-bezier(0, 0, 0.15, 1) both;
-            }
-            @keyframes inline-utterance-sticker-pop {
-              from { opacity: 0; transform: scale(.88); }
-              to { opacity: 1; transform: scale(1); }
-            }
-            @media (prefers-reduced-motion: reduce) {
-              .inline-utterance-sticker { animation: none; }
-            }
-          `}</style>
-        </>
       )}
     </div>
   );

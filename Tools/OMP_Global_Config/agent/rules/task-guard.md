@@ -49,7 +49,6 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
   후보 역할·모델 또는 정확한 프로필 ID를 받아 `:auto`로 보정하고 coarse `effort`를 제거한다(`rule://subagent`).
 - 활성 owner, 같은 배치, 대기 중인 예약과 소유 경로가 겹치면 공유 작업공간 발주를 거절한다.
   자동 대체 실행 중에는 같은 작업을 수동으로 다시 발주하지 않는다. 기존 owner의 국소 수정은 추가 지시로 잇는다.
-- 실제 사용자 요청에 연결된 캐릭터 소환 표식만 별도 예외로 인정한다.
 - budget은 성공 수가 아니라 발주 수로 센다. 잘못 발주해 `write proc://<id>/kill`로 되돌린 child는 runtime이 취소를 확인한 만큼 요청당 `8` 슬롯까지만 환불해 full cancelled wave 한 번을 복구하되 반복 spawn→cancel 우회는 막는다. 환불받으려면 spawn 때 `tasks[].name`을 명시해야 하고, 이름 없는 spawn과 이미 끝난 child는 환불 대상이 아니다. 브리프 방향이 정해지기 전에는 발주하지 않는다.
 - `rework`는 기존 finding의 delta 수정용이며 `FINDING_ID`가 필수다. 새 조사나 새 기능을 rework로 포장하지 않는다.
 - **이 가드는 `WORK_CLASS` 해석·소유 경로·`FINDING_ID`·budget을 검사하며 lock 차이는 advisory다. 그 과제가 사용자 요구와 맞는지는 검사하지 않는다.** Main의 발주 전 3항목 대조(`harness-policy.json` `briefContextRelay.preDispatchCrossCheck`: 요구 누락·확인하지 않은 단정·임의 변경)와 Maker의 첫 조사 대조(`routing.dispatchAssumptionCheck`)가 그 판단을 맡는다. `PRIMARY_DELIVERABLE`은 Main이 정한 완료물이고 사용자 요구의 사본이 아니므로, 둘이 어긋나면 발주를 고친다.
