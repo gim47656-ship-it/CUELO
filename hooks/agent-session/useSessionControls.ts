@@ -157,7 +157,7 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
     const inputText = `${excludeFromContext ? "!!" : "!"}${command}`;
     bashRunningRef.current = true;
     setAutoFollowRef.current(true);
-    setPendingBash({ command, excludeFromContext });
+    setPendingBash({ command, excludeFromContext, startedAt: Date.now() });
     setBashRunning(true);
     try {
       const sid = sessionIdRef.current ?? session?.id ?? await ensureNewSession();

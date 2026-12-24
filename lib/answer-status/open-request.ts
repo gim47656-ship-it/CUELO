@@ -1,6 +1,7 @@
 import type { AgentMessage, OpenRequestEvidence, ToolResultMessage, TrackerTodoRecords } from "@/lib/types";
+import { countToolCallBlocks } from "@/lib/message-display";
 import { continuesRequest } from "./delivery";
-import { collectPriorCiHeads, summarizeRequest } from "./turn-summary";
+import { collectPriorCiHeads, collectTurnBlocks, summarizeRequest } from "./turn-summary";
 import { checkIdentity } from "./work-flow";
 
 /** 같은 가지의 원 기록. 화면에 실리지 않는 tracker 변경도 기록 순서대로 읽는다. */
@@ -30,6 +31,7 @@ export function readOpenRequest(
     if ("message" in item && item.message.role === "user" && !continuesRequest(item.message)) opener = messages.length;
     append(item);
   }
+  const hiddenEnd = messages.length;
   let throughEntryId: string | null = null;
   for (const item of displayed) {
     if ("message" in item) {
@@ -63,6 +65,7 @@ export function readOpenRequest(
   for (const check of checks) check.command = "";
   return {
     throughEntryId,
+    hiddenToolCalls: countToolCallBlocks(collectTurnBlocks(messages, opener + 1, hiddenEnd)),
     summary: { files, checks, remaining, span, flow },
     ciHeads: collectPriorCiHeads(messages, toolResults, messages.length, opener + 1, prior),
   };

@@ -15,10 +15,11 @@ import type {
   ToolResultMessage,
   UserMessage,
 } from "@/lib/types";
-import { latestOutputTokensPerSecond, splitAssistantBlockRuns, withAssistantBlocks, type DisplayOptions } from "@/lib/message-display";
+import { countToolCallBlocks, latestOutputTokensPerSecond, splitAssistantBlockRuns, withAssistantBlocks, type DisplayOptions } from "@/lib/message-display";
 import { attachReplyTranslations } from "@/lib/reply-translation";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "@/lib/transcript-plan";
 import { isRunInterrupted } from "@/lib/run-interruption";
+import { isTurnRunning, latestToolCallId, readRunActivity, readTurnProgress } from "@/lib/run-status";
 import { selectCurrentTodo } from "@/lib/todo-state";
 import { getFileName } from "@/lib/file-paths";
 import { ToolCallRevealContext } from "./tool-call-reveal";
@@ -27,11 +28,13 @@ import { AnswerStatusContext, type AnswerStatusContextValue } from "./answer-sta
 import "./answer-status/answer-status.css";
 import { buildDispatchLedger, placeCompactedDispatch, withCompactedWork } from "@/lib/answer-status/dispatch";
 import { TurnInspector, TurnPeek, TurnSelectionContext, TurnStreamRow, type TurnKey } from "./answer-status/TurnInspector";
+import { useAnswerStatusText } from "./answer-status/i18n";
+import { stripLead } from "./answer-status/WorkFlow";
 import { collectJobNotices, collectPriorCiHeads, collectTurnBlocks, findRequestStart, readTurnSpan, summarizeFinishedTurns, summarizeTurn, type FinishedTurnSummary } from "@/lib/answer-status/turn-summary";
 import { deriveWorkFlow } from "@/lib/answer-status/work-flow";
 import { ChatSearchBar } from "./ChatSearchBar";
 import { QuestionRail, type RailQuestion } from "./QuestionRail";
-import { CompactionBanner, InterruptedRunNotice } from "./RunStatusBanners";
+import { InterruptedRunNotice } from "./RunStatusBanners";
 import { InlineUtterancesProvider } from "./workspace/InlineUtteranceThread";
 import { useInlineUtterances } from "@/hooks/useInlineUtterances";
 import { useAccountFace } from "@/hooks/useAccountFaces";
@@ -71,6 +74,7 @@ import { ExtensionCustomPanel, ExtensionDialog, InboxQuestion } from "./chat-win
 import { WorkHandoff } from "./chat-window/WorkHandoff";
 import { ExtensionWidgets, GoalBar, NoticeShelf } from "./chat-window/DockBands";
 import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
+import { RunStatusBar } from "./chat-window/RunStatusBar";
 import { useTranscriptWindow, type ChatJumpRequest } from "./chat-window/useTranscriptWindow";
 import { trackTranscriptBottom } from "./chat-window/transcriptResize";
 import { useLiveProcessLog } from "./chat-window/useLiveProcessLog";
@@ -104,8 +108,8 @@ interface Props {
   onOpenWorkspaceView?: (view: "subagents" | "process") => void;
   /** Opens the existing session navigator; passed only while it is hidden, so the empty screen can offer it. */
   onOpenSessionList?: () => void;
-  /** Shows a bash run of the transcript in the work log; bash cards offer it only while this is set. */
-  onRevealToolCall?: (toolCallId: string) => void;
+  /** Opens the work log at one tool call, or as it was left for `null`; bash cards and the running status bar offer it only while this is set. */
+  onRevealToolCall?: (toolCallId: string | null) => void;
   /** The composer's "start in" project control on the empty new-session screen; it replaces the centre project block. */
   composerStartPlace?: ReactNode;
   /** Opens one Maker's detail in the deck from an in-answer dispatch card; passed through to the cards unchanged. */
@@ -185,6 +189,7 @@ function writeDismissedInterruption(sessionId: string, entryId: string): void {
 
 export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewTask, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playAttention, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
   const { t } = useI18n();
+  const { st } = useAnswerStatusText();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
   const isMobile = useIsMobile();
@@ -778,6 +783,20 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   );
   const publishProcessLog = useLiveProcessLog({ streamingMessage, liveProcessRuns, pendingBash, agentRunning, agentPhase, bashRunning, t, onProcessLogChange });
 
+  // 입력창 바로 위 실행 상태바. 요청 하나의 시간과 수를 센다: 직접 실행한 셸 명령이나 손으로 시작한 압축에는 앞 요청의 수를 붙이지 않는다.
+  const activeSubagents = subagents.filter((subagent) => subagent.status === "pending" || subagent.status === "running").length;
+  const turnRunning = isTurnRunning({ agentRunning, bashRunning, isCompacting, activeSubagents });
+  const runActivity = readRunActivity({
+    agentRunning, bashRunning, isCompacting, compactionReason: compaction?.reason ?? null,
+    questionOpen: extensionDialog !== null, retrying: retryInfo !== null, activeSubagents,
+    phase: agentPhase, streaming: streamingAssistant?.content ?? null, messages, toolResults: toolResultsMap,
+  });
+  const requestFiles = liveTurn?.files ?? (latestTurn === null ? undefined : turnSummaries.get(latestTurn)?.files);
+  const turnProgress = useMemo(
+    () => readTurnProgress(messages, stripRequest.start, stripRequest.blocks, requestFiles ?? [], compactedWork?.openRequest ?? null),
+    [messages, stripRequest, requestFiles, compactedWork],
+  );
+
   const aboveEditorWidgets = textWidgets.filter((widget) => widget.placement !== "belowEditor");
   const belowEditorWidgets = textWidgets.filter((widget) => widget.placement === "belowEditor");
 
@@ -1039,19 +1058,34 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
                 {inboxQuestions.map(request => <InboxQuestion key={request.id} request={request} onRespond={respondToInbox} />)}
               </details>
             )}
-            <CompactionBanner compaction={compaction} t={t} />
             <GoalBar goal={goalStatus} t={t} />
             <ExtensionWidgets widgets={belowEditorWidgets} />
-            {(todoPhases || stripFlow.steps.length > 0) && !keyboardCompact && <TodoStrip phases={todoPhases} flow={stripFlow} busy={sessionBusy} />}
+            {todoPhases && !keyboardCompact && <TodoStrip phases={todoPhases} flow={stripFlow} busy={sessionBusy} />}
           </div>
         </div>
-        {/* 휴대폰 키보드가 열린 동안은 할 일 줄처럼 접어 입력 중인 대화 칸을 넓힌다. */}
-        {turnInspectorFolded && !turnInspectorTarget && shownSummary && shownTurn !== null && !keyboardCompact && (
+        {/* 휴대폰 키보드가 열린 동안은 할 일 줄처럼 접어 입력 중인 대화 칸을 넓힌다. 실행 중인 턴은 아래 상태바가 대신한다. */}
+        {turnInspectorFolded && !turnInspectorTarget && shownSummary && shownTurn !== null && shownTurn !== "live" && !keyboardCompact && (
           <div className="turn-peek-dock" style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div className="chat-column-cap">
               <AnswerStatusContext.Provider value={answerStatus}>
-                <TurnPeek summary={shownSummary} live={shownTurn === "live"} onOpen={() => turnSelection.select(shownTurn)} />
+                <TurnPeek summary={shownSummary} onOpen={() => turnSelection.select(shownTurn)} />
               </AnswerStatusContext.Provider>
+            </div>
+          </div>
+        )}
+        {runActivity && (
+          <div className="flex-none" style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
+            <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
+              <RunStatusBar
+                activity={runActivity}
+                stage={stripLead(stripFlow, sessionBusy && turnRunning, st)}
+                startedAt={turnRunning ? turnProgress.startedAt : isCompacting ? compaction?.startedAt ?? null : pendingBash?.startedAt ?? null}
+                counts={turnRunning ? {
+                  toolCalls: turnProgress.toolCalls + countToolCallBlocks(streamingTools?.content ?? []),
+                  files: turnProgress.files,
+                } : null}
+                onOpen={onRevealToolCall && (() => onRevealToolCall(turnRunning ? latestToolCallId(agentPhase, streamingTools?.content, stripRequest.blocks) : null))}
+              />
             </div>
           </div>
         )}

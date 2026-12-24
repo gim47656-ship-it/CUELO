@@ -613,7 +613,7 @@ export function AppShell({
     subagentCap,
   });
   const openWorkspaceView = useCallback((view: "subagents" | "process") => selectWorkspaceView(view, true), [selectWorkspaceView]);
-  // A bash card in the conversation asks for its run in 작업 과정: the inspector opens (pinned, the
+  // A bash card in the conversation, or the running status bar, asks for its run in 작업 과정: the inspector opens (pinned, the
   // stacked view or the phone sheet) on the process view, which scrolls to that run.
   const [processFocusRequest, setProcessFocusRequest] = useState<{ sessionId: string | null; toolCallId: string; nonce: number } | null>(null);
   // A request is spent once the process view is left: a later plain reopen must not replay that reveal.
@@ -621,8 +621,8 @@ export function AppShell({
     setProcessFocusRequest(null);
   }
   const revealNonceRef = useRef(0);
-  const revealToolCallInLog = useCallback((toolCallId: string) => {
-    setProcessFocusRequest({ sessionId: selectedSessionId, toolCallId, nonce: ++revealNonceRef.current });
+  const revealToolCallInLog = useCallback((toolCallId: string | null) => {
+    if (toolCallId !== null) setProcessFocusRequest({ sessionId: selectedSessionId, toolCallId, nonce: ++revealNonceRef.current });
     selectWorkspaceView("process");
     if (inspectorPinned) setInspectorOpen(true);
   }, [inspectorPinned, selectWorkspaceView, selectedSessionId, setInspectorOpen]);

@@ -278,34 +278,76 @@
 }
 
 /* --- chat: run status in the composer dock --------------------------------- */
-.run-status-line {
+.run-status-bar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  margin-block-end: 8px;
-  padding: 5px 10px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 32px;
+  margin-block: 4px 6px;
+  padding: 4px 10px;
   border: 0;
   border-radius: var(--radius-control);
   background: var(--bg-panel);
   color: var(--text-muted);
-  font-size: 12px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: start;
+  white-space: nowrap;
 }
 
-.run-status-label {
-  flex-shrink: 0;
-  font-family: var(--seed-font-family);
-  font-weight: 700;
+button.run-status-bar {
+  cursor: pointer;
 }
 
-.run-status-line[data-tone="accent"] .run-status-label {
-  color: var(--accent);
+button.run-status-bar:hover {
+  background: var(--bg-hover);
 }
 
-.run-status-text {
+.run-status-bar .workbench-lamp:not([data-kind]) {
+  animation: run-status-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes run-status-pulse {
+  50% { opacity: 0.35; }
+}
+
+.run-status-activity,
+.run-status-stage {
   min-inline-size: 0;
-  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-status-activity {
   color: var(--text);
-  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+/* The stage gives way first: the action and the numbers are what tell a live run from a stuck one. */
+.run-status-stage {
+  flex-shrink: 100;
+}
+
+.run-status-numbers {
+  flex: none;
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-status-bar > svg {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .run-status-bar { min-block-size: 44px; }
+  .run-status-stage { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-status-bar .workbench-lamp:not([data-kind]) { animation: none; }
 }
 
 .interrupted-run-notice {

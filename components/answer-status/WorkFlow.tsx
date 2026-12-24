@@ -353,8 +353,8 @@ export function StageWord({ view, flow, live, st, compact = false }: {
 /** 입력창 위 줄의 맨 앞 말: 진행 중일 때만 지금 단계(2회차부터 회차도). 끝난 턴이나 단계가 없으면 null. */
 export function stripLead(flow: WorkFlow, busy: boolean, st: AnswerStatusTranslate): string | null {
   if (!busy || !flow.current) return null;
-  const running = st("flow.strip.running", { stage: st(`flow.stage.${flow.current}`) });
-  return flow.attempt > 1 ? `${running} · ${st("flow.attempt", { attempt: flow.attempt })}` : running;
+  const stage = st("flow.strip.stage", { stage: st(`flow.stage.${flow.current}`) });
+  return flow.attempt > 1 ? `${stage} · ${st("flow.attempt", { attempt: flow.attempt })}` : stage;
 }
 
 /**

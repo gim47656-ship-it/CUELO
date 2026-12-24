@@ -504,6 +504,8 @@ export interface CompactedWork {
 export interface OpenRequestEvidence {
   /** 이 요청 안에서 서버가 읽은 마지막 화면 메시지. 더 새 기록이나 다른 가지에 이 판정을 적용하지 않는다. */
   throughEntryId: string;
+  /** 이 요청의 도구 호출 가운데 압축으로 화면에서 가려진 수. 화면에 남은 호출에 더하면 요청 전체다. */
+  hiddenToolCalls: number;
   summary: Omit<FinishedTurnSummary, "latest" | "dispatchCalls">;
   /** 기존 비공개 게시 판정이 뒤 요청에서 재사용할 수 있는 실제 CI 성공 기록. */
   ciHeads: CiSuccessHead[];
