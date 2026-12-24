@@ -31,6 +31,7 @@ import styles from "./SettingsConfig.module.css";
 type SettingsSection = "models" | "themes" | "skills" | "plugins" | "mcp" | "access" | "trust" | "live-voice" | "attachments" | "characters" | `settings:${string}`;
 
 interface SettingsConfigProps {
+  workspaceLinks: { label: string; open: () => void }[];
   cwd?: string | null;
   sessionId: string | null;
   initialSection?: SettingsSection;
@@ -221,7 +222,7 @@ const DIALOG_FOCUSABLES = 'a[href], button:not([disabled]), input:not([disabled]
 /** Settings the web client applies itself, without reloading the agent. */
 const DISPLAY_SETTING_PATHS = new Set(["hideThinkingBlock"]);
 
-export function SettingsConfig({ cwd, sessionId, initialSection = "models", onClose, onModelsChanged, onReloaded }: SettingsConfigProps) {
+export function SettingsConfig({ workspaceLinks, cwd, sessionId, initialSection = "models", onClose, onModelsChanged, onReloaded }: SettingsConfigProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -513,6 +514,13 @@ export function SettingsConfig({ cwd, sessionId, initialSection = "models", onCl
                 </button>
               );
             })}
+            <div className={styles.navLabel}>{locale === "ko" ? "계정 및 진단" : "Accounts and diagnostics"}</div>
+            {workspaceLinks.map(link => (
+              <button key={link.label} type="button" className={styles.navButton} onClick={link.open}>
+                <SettingsIcon kind="tools" />
+                <span>{link.label}</span>
+              </button>
+            ))}
             <div className={styles.navLabel}>{shellText("OMP settings")}</div>
             {settings?.tabs.map((tab) => (
               <button

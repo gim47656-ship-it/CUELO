@@ -14,7 +14,7 @@ const BUILTIN_TOOL_NAMES: Record<string, true> = Object.fromEntries(
   PRESET_FULL.map((name) => [name, true]),
 );
 
-export function getPresetFromTools(tools: ToolEntry[]): ToolPreset {
+export function getPresetFromTools(tools: ToolEntry[]): ToolPreset | "custom" {
   const activeTools = tools.filter((t) => t.active);
   if (activeTools.length === 0) return "none";
 
@@ -25,7 +25,7 @@ export function getPresetFromTools(tools: ToolEntry[]): ToolPreset {
     .join(",");
   if (active === [...PRESET_DEFAULT].sort().join(",")) return "default";
   if (active === [...PRESET_FULL].sort().join(",")) return "full";
-  return "default";
+  return "custom";
 }
 
 export function getToolNamesForPreset(preset: ToolPreset): string[] {

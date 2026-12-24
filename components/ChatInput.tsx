@@ -5,7 +5,7 @@ import { ActionButton } from "@seed-design/react";
 import type { BuiltinSlashCommandResult, CompactResultInfo } from "@/hooks/useAgentSession";
 import type { DeliveryRow } from "@/lib/answer-status/delivery";
 import { SoundToggle } from "./SoundToggle";
-import { LiveVoiceButton } from "./LiveVoiceButton";
+import { lazyView, OnceVisited } from "./app-shell/lazy-view";
 import type { ModelRoleAssignment } from "@/lib/api-types";
 import type { SlashCommandInfo } from "@/lib/omp-types";
 import { clearDraft, getDraft, holdSubmittedAttachments, type SubmissionOutcome } from "@/lib/draft-store";
@@ -26,6 +26,8 @@ import { escapeLiteralMarker, isSuperModeEligible, prepareSuperModeSubmission } 
 import { CompletionMenus } from "./chat-input/CompletionMenus";
 import { ComposerNotices } from "./chat-input/ComposerNotices";
 import { AttachmentTray } from "./chat-input/AttachmentTray";
+
+const LiveVoiceButton = lazyView(async () => (await import("./LiveVoiceButton")).LiveVoiceButton);
 
 export type { AttachedImage, ChatInputHandle };
 export { prepareQueuedSubmission, dispatchSlashSubmission };
@@ -73,7 +75,8 @@ interface Props {
   isCompacting?: boolean;
   compactError?: string | null;
   compactResult?: CompactResultInfo | null;
-  toolPreset?: "none" | "default" | "full";
+  onLoadTools?: (sid: string) => Promise<void>;
+  toolPreset?: "none" | "default" | "full" | "custom" | "unknown";
   onToolPresetChange?: (preset: "none" | "default" | "full") => void;
   thinkingLevel?: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   effectiveThinkingLevel?: string;
@@ -130,7 +133,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onMainPresetChange,
   mainPresetActiveAlias,
   modelRoles, onRoleModelChange, modelSwitching,
-  onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
+  onCompact, onAbortCompaction, isCompacting, compactError, compactResult, onLoadTools, toolPreset, onToolPresetChange,
   thinkingLevel, effectiveThinkingLevel, thinkingCeiling, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   fastMode = null, fastModeBusy = false, onFastModeToggle,
   retryInfo, deliveryRows = [], inputHistory = [], onRecallQueue, onRemoveQueuedMessage,
@@ -573,6 +576,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     event.currentTarget.focus({ preventScroll: true });
     setModelDropdownOpen(false);
     setModelFilter("");
+    if (!controlsMenuOpen && sessionId && toolPreset === "unknown") void onLoadTools?.(sessionId);
     setControlsMenuOpen((open) => !open);
   }
 
@@ -924,8 +928,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             )}
           </div>
 
-          {/* RIGHT: one collapsed run-options group, then the always-reachable
-              stop and voice controls. 둘째 줄로 내려가도 화면보다 넓으면 줄어든다 —
+          {/* RIGHT: one collapsed run-options group, then stop and active call controls. 둘째 줄로 내려가도 화면보다 넓으면 줄어든다 —
               줄어드는 것은 라이브 묶음의 상태 글자뿐이고 버튼은 그대로라 종료 버튼이 밖으로 밀리지 않는다. */}
           <div ref={controlsMenuRef} data-dismissible-layer={controlsMenuOpen || undefined}
             onKeyDown={(event) => {
@@ -1077,11 +1080,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               <StopButton isMobile={isMobile} onAbort={onAbort} />
             )}
 
-            <LiveVoiceButton
-              sessionId={sessionId}
-              onEnsureSession={onEnsureSession}
-              onTranscriptPersisted={onLiveTranscriptPersisted}
-            />
+            <OnceVisited active={controlsMenuOpen}>
+              <LiveVoiceButton
+                showStart={controlsMenuOpen}
+                sessionId={sessionId}
+                onEnsureSession={onEnsureSession}
+                onTranscriptPersisted={onLiveTranscriptPersisted}
+              />
+            </OnceVisited>
 
             {!isMobile && soundControl}
           </div>

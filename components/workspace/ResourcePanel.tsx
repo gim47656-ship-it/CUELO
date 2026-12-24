@@ -157,8 +157,9 @@ export function ResourcePanel({
       aria-labelledby={headingId}
       aria-busy={busy}
     >
-      <h1 id={headingId} className="sr-only">캐릭터</h1>
+      <h1 id={headingId} className="sr-only">계정과 모델</h1>
       <Tabs.Root
+        lazyMount
         className="resource-view-tabs"
         size="small"
         contentLayout="fill"
@@ -166,8 +167,8 @@ export function ResourcePanel({
         value={activeTab}
         onValueChange={(value) => onTabChange(value as ResourceTab)}
       >
-        <Tabs.List aria-label="캐릭터와 사용량 보기">
-          <Tabs.Trigger value="characters">캐릭터</Tabs.Trigger>
+        <Tabs.List aria-label="계정과 사용량 보기">
+          <Tabs.Trigger value="characters">계정별 모델</Tabs.Trigger>
           <Tabs.Trigger value="usage">계정 한도</Tabs.Trigger>
           <Tabs.Trigger value="models">모델 통계</Tabs.Trigger>
           <Tabs.Indicator />

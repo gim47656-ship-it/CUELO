@@ -1,8 +1,8 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { beginSessionLoad } from "./session-load-guard";
 import type { AgentMessage, CompactedWork } from "@/lib/types";
 import { sendAgentCommand } from "@/lib/agent-client";
-import { getToolNamesForPreset, type ToolEntry } from "@/lib/tool-presets";
+import { getToolNamesForPreset, getPresetFromTools, type ToolEntry } from "@/lib/tool-presets";
 import { rememberWorktreeNotice, type SessionWorktreeNotice } from "@/lib/session-worktree/client";
 import type { ContextUsage, SlashCommandInfo } from "@/lib/omp-types";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
@@ -209,15 +209,19 @@ export function useSessionLoading(ctx: SessionStateApi) {
     }
   }, [updateEntryIds, updateMessages, contextGenRef, localCommandOutputsRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setCompactedWork, setContextUsage]);
 
+  const toolSeq = useRef(0);
+  const [observedTools, setObservedTools] = useState<{ sid: string; preset: ReturnType<typeof getPresetFromTools> | "unknown" }>();
   const loadTools = useCallback(async (sid: string) => {
-    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
+    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid, toolSeq);
     try {
       const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
-      if (tools && load.isCurrent()) {
-        const { getPresetFromTools } = await import("@/lib/tool-presets");
-        if (load.isCurrent()) setToolPresetState(getPresetFromTools(tools));
-      }
+      if (!load.isLatest()) return;
+      const preset = Array.isArray(tools) ? getPresetFromTools(tools) : "unknown";
+      setObservedTools({ sid, preset });
+      if (preset !== "custom" && preset !== "unknown") setToolPresetState(preset);
     } catch (e) {
+      if (!load.isLatest()) return;
+      setObservedTools({ sid, preset: "unknown" });
       console.error("Failed to load tools:", e);
     }
   }, [sessionGenRef, sessionIdRef, setToolPresetState]);
@@ -383,7 +387,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
   }, [ensureNewSession, sessionGenRef, sessionIdRef, setSlashCommands, setSlashCommandsLoading]);
 
   return {
-    loadSession, refreshLiveTranscript, loadContext, loadTools, promoteNewSession, ensureNewSession,
+    loadSession, refreshLiveTranscript, loadContext, loadTools, observedTools, promoteNewSession, ensureNewSession,
     syncNewSessionModel, loadSlashCommands,
   };
 }

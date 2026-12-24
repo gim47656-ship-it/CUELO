@@ -225,7 +225,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
     handleRecallQueue, handleRemoveQueuedMessage,
     handleBuiltinSlashCommand,
-    handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, ensureNewSession, refreshLiveTranscript,
+    handleToolPresetChange, loadTools, handleThinkingLevelChange, loadSlashCommands, ensureNewSession, refreshLiveTranscript,
   } = useAgentSession({
     session, newSessionCwd, initialData: initialSessionData, transitioning, onAgentEnd: handleAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
     newSessionAutoWorktree,
@@ -617,6 +617,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         compactError={compactError}
         compactResult={compactResult}
         toolPreset={toolPreset}
+        onLoadTools={loadTools}
         onToolPresetChange={session || isNew ? handleToolPresetChange : undefined}
         thinkingLevel={thinkingLevel}
         effectiveThinkingLevel={effectiveThinkingLevel}

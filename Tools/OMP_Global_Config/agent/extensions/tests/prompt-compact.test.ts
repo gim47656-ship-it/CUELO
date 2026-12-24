@@ -195,6 +195,13 @@ describe("prompt-compact", () => {
     expect(register(promptCompact)!({ systemPrompt: [`before\n${line}\nafter`] })!.systemPrompt).toEqual([`before\n${SEARCH_FIRST}\nafter`]);
   });
 
+  test("the global local-search rule replaces rather than duplicates the core instruction", () => {
+    const prompt = register(promptCompact)!({ systemPrompt: [FIND_FIRST, SHIPPED_GENERIC] })!.systemPrompt.join("\n");
+    expect(prompt).toContain("Locate code with local search first");
+    expect(prompt).not.toContain(FIND_FIRST);
+    expect(prompt).not.toContain(SEARCH_FIRST);
+  });
+
   test("rendered fork computer-use block replaces only the blanket raise ban", async () => {
     const candidates = [
       process.env.OMP_CORE_PATCH_TARGET,

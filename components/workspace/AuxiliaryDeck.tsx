@@ -19,8 +19,8 @@ import { PanelExpandContext, PanelExpandToggle, type PanelExpandState } from "./
 export type AuxiliaryDeckView = WorkspacePanelViewId | "turn";
 
 /** The segmented control's views, in order; the rest open from the overflow menu. */
-const PRIMARY_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["turn", "process", "subagents", "files"];
-const OVERFLOW_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["efficiency", "resource", "sidechat", "plugins", "memory"];
+const PRIMARY_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["turn", "files", "process", "subagents"];
+const OVERFLOW_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["sidechat", "resource", "efficiency", "memory", "plugins"];
 
 /** 자기 머리줄(PanelHeader)이 없는 보기. 이 보기에서만 넓게 보기 토글을 탭 줄에 둔다. */
 const HEADERLESS_VIEWS: ReadonlySet<AuxiliaryDeckView> = new Set<AuxiliaryDeckView>(["efficiency", "sidechat", "resource"]);

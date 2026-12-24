@@ -183,8 +183,13 @@ export default function promptCompact(pi: ExtensionAPI): void {
     const bodies = maker ? makerBodies : mainBodies;
     const systemPrompt = event.systemPrompt.map((block) => {
       const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
-      return applyComputerWindowRule(compactSkills(swapped, triggers)).replace(FIND_FIRST, () => SEARCH_FIRST);
+      return applyComputerWindowRule(compactSkills(swapped, triggers));
     });
+    const searchBlock = systemPrompt.findIndex(block => block.includes(FIND_FIRST));
+    if (searchBlock >= 0) {
+      const hasLocalRule = systemPrompt.some(block => block.includes("<generic-rules>") && block.includes("- Locate code with local search first"));
+      systemPrompt[searchBlock] = systemPrompt[searchBlock]!.replace(FIND_FIRST, hasLocalRule ? "" : SEARCH_FIRST);
+    }
     if (maker) {
       const modelId = ctx.model?.id;
       let mode = "full";

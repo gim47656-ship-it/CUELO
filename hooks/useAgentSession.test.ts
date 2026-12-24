@@ -1524,6 +1524,21 @@ function deferred() {
 }
 const connectionFailure = () => { throw new TypeError("connection failed before reaching server"); };
 
+test("a failed session creation keeps the tool choice made while waiting", async (t) => {
+  const selections: string[] = [];
+  const f = createNewSessionFixture(t, { setToolPreset: preset => selections.push(preset) });
+  const gate = deferred();
+  f.createHook = async () => { await gate.promise; connectionFailure(); };
+  const creation = f.hook.ensureNewSession();
+  await until(() => f.created === 1);
+  const change = f.hook.handleToolPresetChange("none");
+  gate.resolve();
+  await assert.rejects(creation, /connection failed/);
+  await change;
+  assert.deepEqual(selections, ["none"]);
+  assert.deepEqual(f.kinds(), ["ensure_session"]);
+});
+
 test("새 세션의 첫 추론 상한 적용이 실패하면 prompt 없이 멈추고 다음 전송이 같은 세션에 상한을 다시 건다", async (t) => {
   const f = createNewSessionFixture(t);
   let failures = 1;

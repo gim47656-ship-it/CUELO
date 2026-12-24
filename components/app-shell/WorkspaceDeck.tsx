@@ -6,8 +6,7 @@ import { AuxiliaryDeck, type AuxiliaryDeckView } from "../workspace/AuxiliaryDec
 import type { LabWidgetReport } from "../workspace/PluginLabPanel";
 import { ProcessLogPanel, type ProcessLogPanelProps } from "../workspace/ProcessLogPanel";
 import { useProcessLog, type ProcessLogStore } from "../chat-window/process-log-store";
-import { ResourcePanel, type ResourceTab } from "../workspace/ResourcePanel";
-import { SideChatPanel } from "../workspace/SideChatPanel";
+import type { ResourceTab } from "../workspace/ResourcePanel";
 import type { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
 import type { OpenFileHandler } from "@/lib/file-links";
 import {
@@ -24,6 +23,8 @@ import type { InspectorSizing } from "./inspector-sizing";
 import type { SetState, Translate } from "./types";
 import { lazyView, OnceVisited } from "./lazy-view";
 
+const SideChatPanel = lazyView(async () => (await import("../workspace/SideChatPanel")).SideChatPanel);
+const ResourcePanel = lazyView(async () => (await import("../workspace/ResourcePanel")).ResourcePanel);
 const EfficiencyPanel = lazyView(async () => (await import("../workspace/EfficiencyPanel")).EfficiencyPanel);
 const MemoryTraceView = lazyView(async () => (await import("../workspace/MemoryTraceView")).MemoryTraceView);
 const PluginLabPanel = lazyView(async () => (await import("../workspace/PluginLabPanel")).PluginLabPanel);
@@ -120,13 +121,15 @@ export function WorkspaceDeck({
   activeFileTab: FileTabState["activeFileTab"];
 }) {
   const nativeResourcePanel = (
-    <ResourcePanel
-      open={workspaceLayout.activeView === "resource"}
-      sessionId={selectedSession?.id ?? null}
-      activeTab={resourceTab}
-      onTabChange={setResourceTab}
-      usage={usage}
-    />
+    <OnceVisited active={workspaceLayout.activeView === "resource"}>
+      <ResourcePanel
+        open={workspaceLayout.activeView === "resource"}
+        sessionId={selectedSession?.id ?? null}
+        activeTab={resourceTab}
+        onTabChange={setResourceTab}
+        usage={usage}
+      />
+    </OnceVisited>
   );
   const resourcePanelContent = resourcePanel ?? nativeResourcePanel;
   const efficiencyPanelContent = (
@@ -179,16 +182,18 @@ export function WorkspaceDeck({
   // blocking continue; tab switches keep it mounted (the deck hides inactive
   // tabs in place), so even the live bubble never drops.
   const sideChatSlot = (
-    <SideChatPanel
-      title={viewLabels.sidechat}
-      sessionId={selectedSession?.id ?? null}
-      sessionPath={selectedSessionPath}
-      sessionName={selectedSession?.name}
-      historyStore={sideChatStore}
-      flights={sideChatFlights}
-      sessionCensus={sideChatSessionCensus}
-      visible={workspaceLayout.activeView === "sidechat"}
-    />
+    <OnceVisited active={workspaceLayout.activeView === "sidechat"}>
+      <SideChatPanel
+        title={viewLabels.sidechat}
+        sessionId={selectedSession?.id ?? null}
+        sessionPath={selectedSessionPath}
+        sessionName={selectedSession?.name}
+        historyStore={sideChatStore}
+        flights={sideChatFlights}
+        sessionCensus={sideChatSessionCensus}
+        visible={workspaceLayout.activeView === "sidechat"}
+      />
+    </OnceVisited>
   );
   const turnSlotContent = showChat
     ? <div ref={setTurnSlot} className="turn-inspector-slot" />

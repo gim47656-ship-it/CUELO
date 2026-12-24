@@ -578,11 +578,11 @@ export function ToolPresetChip({ toolDropdownRef, toolDropdownOpen, setToolDropd
   toolDropdownOpen: boolean;
   setToolDropdownOpen: Dispatch<SetStateAction<boolean>>;
   isStreaming: boolean;
-  toolPreset?: "none" | "default" | "full";
+  toolPreset?: "none" | "default" | "full" | "custom" | "unknown";
   onToolPresetChange: (preset: "none" | "default" | "full") => void;
 }) {
   const { t } = useI18n();
-  const toolPresetLabel = Object.entries(TOOL_PRESET_MAP).find(([, v]) => v === (toolPreset ?? "default"))?.[0] ?? "default";
+  const toolPresetLabel = toolPreset === "none" ? "off" : toolPreset ?? "default";
   return (
               <div ref={toolDropdownRef} style={{ position: "relative" }}>
                 <button

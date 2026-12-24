@@ -132,7 +132,7 @@ export function AppShell({
     reduceWorkspaceLayout,
     DEFAULT_WORKSPACE_LAYOUT_STATE,
   );
-  const [resourceTab, setResourceTab] = useState<ResourceTab>("characters");
+  const [resourceTab, setResourceTab] = useState<ResourceTab>("usage");
   const [efficiencyTab, setEfficiencyTab] = useState<WorkspaceEfficiencyTab>("governor");
   // The `lab:` widgets of the session ChatWindow shows, for the plugin panels. Keyed by session so a
   // panel never shows lines that arrived for another session.
@@ -1133,6 +1133,16 @@ export function AppShell({
     <UpkeepNotice message={upkeepNotice} onDismiss={dismissUpkeepNotice} />
     {settingsConfigOpen && (
       <SettingsConfig
+        workspaceLinks={(["resource", "efficiency", "memory", "plugins"] as const).map(view => ({
+          label: viewLabels[view],
+          open: () => {
+            setSettingsConfigOpen(false);
+            setProjectTrustRefreshKey(key => key + 1);
+            if (translatorOpen) setTranslatorActive(false);
+            if (upkeepOpen) setUpkeepActive(false);
+            selectWorkspaceView(view);
+          },
+        }))}
         cwd={projectTrustCwd}
         sessionId={selectedSession?.id ?? null}
         onClose={() => {

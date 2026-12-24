@@ -55,7 +55,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, messages, entryIds, streamState,
-    agentRunning, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, modelRoles, newSessionModel, toolPreset, thinkingLevel,
+    agentRunning, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, modelRoles, newSessionModel,
+    toolPreset: !activeSessionId ? toolPreset : ctx6.observedTools?.sid === activeSessionId ? ctx6.observedTools.preset : "unknown" as const,
+    thinkingLevel,
     effectiveThinkingLevel, thinkingCeiling,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compaction, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,

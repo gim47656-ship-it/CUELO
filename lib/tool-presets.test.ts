@@ -15,6 +15,7 @@ test("tool presets use the SDK's canonical coding tool names", () => {
 test("tool preset inference keeps extension tools separate from the full core set", () => {
   assert.equal(getPresetFromTools(entries(PRESET_DEFAULT, ["my_extension_tool"])), "default");
   assert.equal(getPresetFromTools(entries(PRESET_FULL, ["my_extension_tool"])), "full");
-  assert.equal(getPresetFromTools(entries([], ["my_extension_tool"])), "default");
+  assert.equal(getPresetFromTools(entries([], ["my_extension_tool"])), "custom");
+  assert.equal(getPresetFromTools(entries(["read"])), "custom");
   assert.equal(getPresetFromTools([]), "none");
 });

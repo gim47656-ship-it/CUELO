@@ -29,11 +29,17 @@ function render(props: Partial<ComponentProps<typeof ResourcePanel>> = {}) {
   })));
 }
 
-test("캐릭터가 기본 선택되고 여섯 얼굴과 모델이 보인다", () => {
-  const html = render();
+test("계정 한도만 볼 때는 계정별 모델 목록을 불러오지 않는다", () => {
+  const html = render({ activeTab: "usage" });
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>계정 한도</);
+  assert.doesNotMatch(html, /character-roster-heading|account-avatar/);
+});
+
+test("계정별 모델을 선택하면 여섯 얼굴과 모델이 보인다", () => {
+  const html = render({ activeTab: "characters" });
   assert.match(html, /class="[^"]*resource-panel/);
   assert.match(html, /role="tablist"/);
-  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>캐릭터</);
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>계정별 모델</);
   assert.match(html, /role="tab"[^>]*tabindex="-1"[^>]*>계정 한도</);
   assert.match(html, /role="tab"[^>]*tabindex="-1"[^>]*>모델 통계</);
   for (const alias of ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)", "NAGI(나기)"]) {

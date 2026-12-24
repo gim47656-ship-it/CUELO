@@ -24,7 +24,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
     setSessionStatsOverride, sessionIdRef, agentRunningRef, bashRunningRef, setGoalStatus,
     ensuringNewSessionRef, newSessionModelOverrideRef, newSessionAccountRef, thinkingLevelOverrideRef,
     newSessionRunningModelRef, thinkingCeilingOverrideRef, pendingCeilingSessionRef, modelSwitchPendingRef,
-    setToolPresetState, displayModel, loadSession, loadTools, promoteNewSession, ensureNewSession,
+    sessionGenRef, setToolPresetState, displayModel, loadSession, loadTools, promoteNewSession, ensureNewSession,
     syncNewSessionModel, loadSlashCommands, addNotice, appendCommandOutput, ensureEventsConnected,
     scheduleEventStreamClose, handleFork,
   } = ctx;
@@ -596,16 +596,20 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
   }, [ensureNewSession, fastEntry, addNotice]);
 
   const handleToolPresetChange = useCallback(async (preset: "none" | "default" | "full") => {
-    const toolNames = getToolNamesForPreset(preset);
-    setToolPresetState(preset);
-    const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-    if (!sid) return;
-    try {
-      await sendAgentCommand(sid, { type: "set_tools", toolNames });
-    } catch (e) {
-      console.error("Failed to set tools:", e);
+    if (!sessionIdRef.current) {
+      if (isNew) setToolPresetState(preset);
+      if (!ensuringNewSessionRef.current) return;
     }
-  }, [setToolPresetState, ensuringNewSessionRef, sessionIdRef]);
+    const generation = sessionGenRef.current;
+    try {
+      const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
+      if (!sid || generation !== sessionGenRef.current || sid !== sessionIdRef.current) return;
+      await sendAgentCommand(sid, { type: "set_tools", toolNames: getToolNamesForPreset(preset) });
+    } catch (e) {
+      if (generation === sessionGenRef.current) addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
+    }
+    if (generation === sessionGenRef.current && sessionIdRef.current) await loadTools(sessionIdRef.current);
+  }, [isNew, setToolPresetState, ensuringNewSessionRef, sessionIdRef, sessionGenRef, addNotice, loadTools]);
 
   return {
     handleModelChange, handleMainPresetChange, handleRoleModelChange, handleCompact, loadModels,

@@ -83,8 +83,8 @@ export function WorkspaceRail({
           </span>
         ) : undefined,
       )}
-      {railItem("translator", "languages", translatorTabLabel, translatorOpen, () => setTranslatorActive(!translatorOpen))}
       <span className="workspace-rail-spacer" />
+      {railItem("translator", "languages", translatorTabLabel, translatorOpen, () => setTranslatorActive(!translatorOpen))}
       {railItem("upkeep", "activity", UPKEEP_TEXT.menu, upkeepOpen, () => {
         if (isCompactWorkspace) setCompactDrawerOpen(false);
         setUpkeepActive(true);

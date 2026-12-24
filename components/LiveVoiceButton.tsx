@@ -14,6 +14,7 @@ import { useLiveVoice, type LiveFailure } from "@/hooks/useLiveVoice";
  */
 
 interface LiveVoiceButtonProps {
+  showStart: boolean;
   sessionId: string | undefined;
   /**
    * Creates the session when the conversation has not been sent yet. Absent
@@ -47,11 +48,12 @@ const HANGUP_ICON = (
   </>
 );
 
-export function LiveVoiceButton({ sessionId, onEnsureSession, onTranscriptPersisted }: LiveVoiceButtonProps) {
+export function LiveVoiceButton({ showStart, sessionId, onEnsureSession, onTranscriptPersisted }: LiveVoiceButtonProps) {
   const { t } = useI18n();
   const live = useLiveVoice(sessionId, onEnsureSession, onTranscriptPersisted);
 
   const active = live.state === "connecting" || live.state === "live" || live.state === "working";
+  if (!showStart && !active && !live.failure) return null;
   const statusKey = live.state === "connecting"
     ? "chat.liveConnecting"
     : live.state === "working"
