@@ -6,13 +6,13 @@
       "name": "cuelo",
       "dependencies": {
         "@lobehub/icons": "^5.16.0",
-        "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-agent-core-19.8.11.tgz",
-        "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-ai-19.8.11.tgz",
-        "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-catalog-19.8.11.tgz",
-        "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-coding-agent-19.8.11.tgz",
-        "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-mnemopi-19.8.11.tgz",
-        "@oh-my-pi/pi-tui": "19.8.11",
-        "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-utils-19.8.11.tgz",
+        "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-agent-core-19.8.12.tgz",
+        "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-ai-19.8.12.tgz",
+        "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-catalog-19.8.12.tgz",
+        "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-coding-agent-19.8.12.tgz",
+        "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-mnemopi-19.8.12.tgz",
+        "@oh-my-pi/pi-tui": "19.8.12",
+        "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-utils-19.8.12.tgz",
         "@sapphi-red/web-noise-suppressor": "^0.4.1",
         "@seed-design/css": "2.8.0",
         "@seed-design/react": "2.4.1",
@@ -61,12 +61,12 @@
     },
   },
   "overrides": {
-    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-agent-core-19.8.11.tgz",
-    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-ai-19.8.11.tgz",
-    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-catalog-19.8.11.tgz",
-    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-coding-agent-19.8.11.tgz",
-    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-mnemopi-19.8.11.tgz",
-    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-utils-19.8.11.tgz",
+    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-agent-core-19.8.12.tgz",
+    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-ai-19.8.12.tgz",
+    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-catalog-19.8.12.tgz",
+    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-coding-agent-19.8.12.tgz",
+    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-mnemopi-19.8.12.tgz",
+    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-utils-19.8.12.tgz",
   },
   "packages": {
     "@alloc/quick-lru": ["@alloc/quick-lru@5.2.0", "", {}, "sha512-UrcABB+4bUrFABwbluTIBErXwvbsU/V7TZWfmbgJfbkwiBuziS9gxdODUyuiecfdGQ85jglMW6juS3+z5TsKLw=="],
@@ -331,41 +331,41 @@
 
     "@nolyfill/is-core-module": ["@nolyfill/is-core-module@1.0.39", "", {}, "sha512-nn5ozdjYQpUCZlWGuxcJY/KpxkWQs4DcbMCmKojjyrYDEAGy4Ce19NN4v5MduafTwJlbKc99UA8YhSVqq9yPZA=="],
 
-    "@oh-my-pi/omp-stats": ["@oh-my-pi/omp-stats@19.8.11", "", { "dependencies": { "@oh-my-pi/pi-ai": "19.8.11", "@oh-my-pi/pi-catalog": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11", "lucide-react": "^1.79.0", "react": "19.3.1", "react-dom": "19.3.1" }, "bin": { "omp-stats": "src/index.ts" } }, "sha512-4fGz0v5fLETmSMBU7nDyGxoEvrgYTRisT7xsYy7DDcEgOMk0GUgKvLEGe0zAak5PQkujfFae/0ZRjUYfBOJ4Cg=="],
+    "@oh-my-pi/omp-stats": ["@oh-my-pi/omp-stats@19.8.12", "", { "dependencies": { "@oh-my-pi/pi-ai": "19.8.12", "@oh-my-pi/pi-catalog": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12", "lucide-react": "^1.79.0", "react": "19.3.1", "react-dom": "19.3.1" }, "bin": { "omp-stats": "src/index.ts" } }, "sha512-UfOFwhaF1/kHDp3NF1vxWBaPUT8JmXC9PYtInnDhzXcpWXhjtVzUrnYkcNmDgnHLw0eT9D3f4ETtSure5Sp8yQ=="],
 
-    "@oh-my-pi/omptype": ["@oh-my-pi/omptype@19.8.11", "", {}, "sha512-w3dOV1kRo68OgVqiCIQp7rl19SOHJRm7m55+3UU+E+8M5qsi/pu3BJ2kxxHlasuGJtQaizyNpfop2CMMKTHzCg=="],
+    "@oh-my-pi/omptype": ["@oh-my-pi/omptype@19.8.12", "", {}, "sha512-kQcL8heXdtZU8MxnfTxQo6ATXpALQ3PDl2kD2nENxZf3EahfFOPjaZB1R4/e/CASjQfFXq9TD4q126FWYtuydQ=="],
 
-    "@oh-my-pi/pi-agent-core": ["@oh-my-pi/pi-agent-core@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-agent-core-19.8.11.tgz", { "dependencies": { "@oh-my-pi/pi-ai": "19.8.11", "@oh-my-pi/pi-catalog": "19.8.11", "@oh-my-pi/pi-natives": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11", "@oh-my-pi/pi-wire": "19.8.11", "@oh-my-pi/snapcompact": "19.8.11", "@opentelemetry/api": "^1.10.0" } }, "sha512-dd31SUA5PtA+jIAXWF9+tGfSALgfngLuSvYQk4pjjKM9FhN6+EI/MlMBp7lK44wNY8R3GHAP+FsFrSYaDR4xyw=="],
+    "@oh-my-pi/pi-agent-core": ["@oh-my-pi/pi-agent-core@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-agent-core-19.8.12.tgz", { "dependencies": { "@oh-my-pi/pi-ai": "19.8.12", "@oh-my-pi/pi-catalog": "19.8.12", "@oh-my-pi/pi-natives": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12", "@oh-my-pi/pi-wire": "19.8.12", "@oh-my-pi/snapcompact": "19.8.12", "@opentelemetry/api": "^1.10.0" } }, "sha512-O/Jqp8dtnH4MRdJNzX0dD2Xehgb5KcE436MPUiYGZaTaboq7iPhGdaKUIf+yvltfQB3aAa9Z+MUJC41S+a6I5A=="],
 
-    "@oh-my-pi/pi-ai": ["@oh-my-pi/pi-ai@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-ai-19.8.11.tgz", { "dependencies": { "@oh-my-pi/omptype": "19.8.11", "@oh-my-pi/pi-catalog": "19.8.11", "@oh-my-pi/pi-natives": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11", "@oh-my-pi/pi-wire": "19.8.11" } }, "sha512-x5jBprLKu8U4fHo/wI4bZ7E0MH5PFxSC8/nRdo5/VA8kE6wFuYjpugstyFvVlyQo+p8b/zDuM+jMD+yVm70oGQ=="],
+    "@oh-my-pi/pi-ai": ["@oh-my-pi/pi-ai@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-ai-19.8.12.tgz", { "dependencies": { "@oh-my-pi/omptype": "19.8.12", "@oh-my-pi/pi-catalog": "19.8.12", "@oh-my-pi/pi-natives": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12", "@oh-my-pi/pi-wire": "19.8.12" } }, "sha512-0uBQUFYXlUOdPs9jswNMD6S3qCMoEDtjiNLVu0HbYkHrLlrGgbuif8aDo+a9BuVItHN75OEFZLdu3MkUWjKONQ=="],
 
-    "@oh-my-pi/pi-catalog": ["@oh-my-pi/pi-catalog@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-catalog-19.8.11.tgz", { "dependencies": { "@oh-my-pi/omptype": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11" } }, "sha512-dqDilRkybjPMsKLROy73t89IfV5L/82TxWT4MSI8APlb7/WaZQtNgRvZTWvRbHz9kGgwtq1PM7YxNRA2VaQ21A=="],
+    "@oh-my-pi/pi-catalog": ["@oh-my-pi/pi-catalog@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-catalog-19.8.12.tgz", { "dependencies": { "@oh-my-pi/omptype": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12" } }, "sha512-2vPzvlBYAPWxvZtOc84FLTjJWcoaehkSa1CYQftkD+6wtBD+HDXFT1+nKeXdQzDZFm14cE6ca/7Zr+2H9bTrqg=="],
 
-    "@oh-my-pi/pi-coding-agent": ["@oh-my-pi/pi-coding-agent@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-coding-agent-19.8.11.tgz", { "dependencies": { "@babel/parser": "^8.1.3", "@oh-my-pi/omp-stats": "19.8.11", "@oh-my-pi/omptype": "19.8.11", "@oh-my-pi/pi-agent-core": "19.8.11", "@oh-my-pi/pi-ai": "19.8.11", "@oh-my-pi/pi-catalog": "19.8.11", "@oh-my-pi/pi-mnemopi": "19.8.11", "@oh-my-pi/pi-natives": "19.8.11", "@oh-my-pi/pi-tui": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11", "@oh-my-pi/pi-wire": "19.8.11", "@oh-my-pi/snapcompact": "19.8.11", "@opentelemetry/api": "^1.10.0", "@opentelemetry/context-async-hooks": "3.1.1", "@opentelemetry/exporter-logs-otlp-proto": "^0.301.2", "@opentelemetry/exporter-metrics-otlp-proto": "^0.301.2", "@opentelemetry/exporter-trace-otlp-proto": "^0.301.2", "@opentelemetry/resources": "3.1.1", "@opentelemetry/sdk-logs": "3.1.1", "@opentelemetry/sdk-metrics": "3.1.1", "@opentelemetry/sdk-trace": "3.1.1", "axe-core": "4.14.1", "puppeteer-core": "25.18.1", "yaml": "^2.9.1" }, "bin": { "omp": "dist/cli.js" } }, "sha512-2GpYbRanMnqOyWpkSbJzv8vE/urOwFTG1rBwrRkSx9++31kzV/S0CeVE4QAJw5eQHZpG/CD68DeQu7XtUyPoJw=="],
+    "@oh-my-pi/pi-coding-agent": ["@oh-my-pi/pi-coding-agent@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-coding-agent-19.8.12.tgz", { "dependencies": { "@babel/parser": "^8.1.3", "@oh-my-pi/omp-stats": "19.8.12", "@oh-my-pi/omptype": "19.8.12", "@oh-my-pi/pi-agent-core": "19.8.12", "@oh-my-pi/pi-ai": "19.8.12", "@oh-my-pi/pi-catalog": "19.8.12", "@oh-my-pi/pi-mnemopi": "19.8.12", "@oh-my-pi/pi-natives": "19.8.12", "@oh-my-pi/pi-tui": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12", "@oh-my-pi/pi-wire": "19.8.12", "@oh-my-pi/snapcompact": "19.8.12", "@opentelemetry/api": "^1.10.0", "@opentelemetry/context-async-hooks": "3.1.1", "@opentelemetry/exporter-logs-otlp-proto": "^0.301.2", "@opentelemetry/exporter-metrics-otlp-proto": "^0.301.2", "@opentelemetry/exporter-trace-otlp-proto": "^0.301.2", "@opentelemetry/resources": "3.1.1", "@opentelemetry/sdk-logs": "3.1.1", "@opentelemetry/sdk-metrics": "3.1.1", "@opentelemetry/sdk-trace": "3.1.1", "axe-core": "4.14.1", "puppeteer-core": "25.18.1", "yaml": "^2.9.1" }, "bin": { "omp": "dist/cli.js" } }, "sha512-dzh0UMFz70LsEjzu4FSRbermAQnWDF131kDr+j8oa9MVaeDyquMHLCmT6LUSHR15uMdVL8QcpCTdvNLRBjHAOA=="],
 
-    "@oh-my-pi/pi-mnemopi": ["@oh-my-pi/pi-mnemopi@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-mnemopi-19.8.11.tgz", { "dependencies": { "@oh-my-pi/pi-ai": "19.8.11", "@oh-my-pi/pi-catalog": "19.8.11", "@oh-my-pi/pi-natives": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11" }, "peerDependencies": { "fastembed": "3.0.0", "onnxruntime-node": "1.21.0" }, "optionalPeers": ["fastembed", "onnxruntime-node"], "bin": { "mnemopi": "src/cli.ts" } }, "sha512-QioCZWS1t7v1/9ZbSdBKLRQBf0+QviuNPXgNzSD5gwG4fcmMl2pCFrINnWWEfkgXFBXfwP9dJ8jaAB6V6YTlfA=="],
+    "@oh-my-pi/pi-mnemopi": ["@oh-my-pi/pi-mnemopi@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-mnemopi-19.8.12.tgz", { "dependencies": { "@oh-my-pi/pi-ai": "19.8.12", "@oh-my-pi/pi-catalog": "19.8.12", "@oh-my-pi/pi-natives": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12" }, "peerDependencies": { "fastembed": "3.0.0", "onnxruntime-node": "1.21.0" }, "optionalPeers": ["fastembed", "onnxruntime-node"], "bin": { "mnemopi": "src/cli.ts" } }, "sha512-9+zgVPFUmvPHXbG0RN22JpY0oKqJe0zX26TkUBxQjn9IA73C1FyChw0ww9vV+3b1InXWqg4jySZDSmwCkcp0pA=="],
 
-    "@oh-my-pi/pi-natives": ["@oh-my-pi/pi-natives@19.8.11", "", { "optionalDependencies": { "@oh-my-pi/pi-natives-darwin-arm64": "19.8.11", "@oh-my-pi/pi-natives-darwin-x64": "19.8.11", "@oh-my-pi/pi-natives-linux-arm64": "19.8.11", "@oh-my-pi/pi-natives-linux-x64": "19.8.11", "@oh-my-pi/pi-natives-win32-arm64": "19.8.11", "@oh-my-pi/pi-natives-win32-x64": "19.8.11" } }, "sha512-i6J+8tzGXlmrG9rY4NDoKjWJ7W+6SNIVaudJeUAOX4gwKcsvSxSnLtzQekcUEhXuAYzAfbCjw4UfPbMYZm36TA=="],
+    "@oh-my-pi/pi-natives": ["@oh-my-pi/pi-natives@19.8.12", "", { "optionalDependencies": { "@oh-my-pi/pi-natives-darwin-arm64": "19.8.12", "@oh-my-pi/pi-natives-darwin-x64": "19.8.12", "@oh-my-pi/pi-natives-linux-arm64": "19.8.12", "@oh-my-pi/pi-natives-linux-x64": "19.8.12", "@oh-my-pi/pi-natives-win32-arm64": "19.8.12", "@oh-my-pi/pi-natives-win32-x64": "19.8.12" } }, "sha512-7Bi8NVM60GxIE8MCU0KAKxwuKYTZh/6uxbO2GTirQKbt8n5GUKSj1SlLZaqoD8aw29CA8HNQry0+5e/Rws4suw=="],
 
-    "@oh-my-pi/pi-natives-darwin-arm64": ["@oh-my-pi/pi-natives-darwin-arm64@19.8.11", "", { "os": "darwin", "cpu": "arm64" }, "sha512-3kThBwvfa/c09AQYBOQEGvzNGb7xTm6dXx8XebhbCuuenM+W7IuuEV10yvKz03B6hSQILF1NfWBJNRBioN9aiw=="],
+    "@oh-my-pi/pi-natives-darwin-arm64": ["@oh-my-pi/pi-natives-darwin-arm64@19.8.12", "", { "os": "darwin", "cpu": "arm64" }, "sha512-FMe4V4EWQtw1Iw4POXlVJI3OA/hFvNzkTtH9uxujJ5X4Y6+9hc6eDEo+UsbLOH0ocBYdh+zYPS+yRKOpviTyWg=="],
 
-    "@oh-my-pi/pi-natives-darwin-x64": ["@oh-my-pi/pi-natives-darwin-x64@19.8.11", "", { "os": "darwin", "cpu": "x64" }, "sha512-ceoxdwC88ig1a7uPhLSWWCFBFjWfDrhrfsZXf96uPH3+/fs7NO/bEasO1OPGJSsEfSvAy4iJAslsDiCR6tHyjg=="],
+    "@oh-my-pi/pi-natives-darwin-x64": ["@oh-my-pi/pi-natives-darwin-x64@19.8.12", "", { "os": "darwin", "cpu": "x64" }, "sha512-sbh/mvv9pz/odGQHFgCHYYYKwkIf6lJV3j/sij5OehhnqU6eE9SHm9Ohn7mcMoJnzX6Qvhk5lUhOhXFiVIOHxg=="],
 
-    "@oh-my-pi/pi-natives-linux-arm64": ["@oh-my-pi/pi-natives-linux-arm64@19.8.11", "", { "os": "linux", "cpu": "arm64" }, "sha512-EjTS3ozWQnBRQ50Y5opefCBxwYxenY8LTWjATPgavrx+2CmHzB/GM+OJGsrPqz0bzznywhALRNC0tasqcOBwzw=="],
+    "@oh-my-pi/pi-natives-linux-arm64": ["@oh-my-pi/pi-natives-linux-arm64@19.8.12", "", { "os": "linux", "cpu": "arm64" }, "sha512-TEv62uNlVUFzOtY8wYV7JRtjf+yfNcb6NvIP30aw99TvHTuK/JJ9Vgs93t2fXyE7CLi8yyuXXef6conZlOadEA=="],
 
-    "@oh-my-pi/pi-natives-linux-x64": ["@oh-my-pi/pi-natives-linux-x64@19.8.11", "", { "os": "linux", "cpu": "x64" }, "sha512-UVyF1ul1UL5mfjCFl74SGcNe4qir+dz8Um5EevotU/KWza5RGem55T7bHFaQH6K1JdyteAYB+iU+PoAulAdFEA=="],
+    "@oh-my-pi/pi-natives-linux-x64": ["@oh-my-pi/pi-natives-linux-x64@19.8.12", "", { "os": "linux", "cpu": "x64" }, "sha512-fJQbP4I46/aq8SG6tPriC1hSiJl9Cqh0hqI9gqORhieJj2DzEVOD+B04f6jdRadtNcwTucZrQLKNPqaw+X5X8A=="],
 
-    "@oh-my-pi/pi-natives-win32-arm64": ["@oh-my-pi/pi-natives-win32-arm64@19.8.11", "", { "os": "win32", "cpu": "arm64" }, "sha512-U3DTZvP4MVKeHvpWmc1OO0fRcn9iY94tLqhD8Oe9pjj6vMGKhddJ+DafY8XT9l7gKcCzXwktARNfYGySaijqkw=="],
+    "@oh-my-pi/pi-natives-win32-arm64": ["@oh-my-pi/pi-natives-win32-arm64@19.8.12", "", { "os": "win32", "cpu": "arm64" }, "sha512-Z+tqaFjsDf5OfQgqleYsfsVsGgMjVfxfHZBrxnBgj9f43qPvPTKRaAws5+flkF2qqWmdH8K6dK03If8fI5fmcA=="],
 
-    "@oh-my-pi/pi-natives-win32-x64": ["@oh-my-pi/pi-natives-win32-x64@19.8.11", "", { "os": "win32", "cpu": "x64" }, "sha512-+VAYcAHjg4brzcwRf8mN8tn8tbqEiOQuIiB+GQQnGjp8rNQaQ9rFXaqAegqrWnLQCSBlwU617QD5RolZrZ9qyQ=="],
+    "@oh-my-pi/pi-natives-win32-x64": ["@oh-my-pi/pi-natives-win32-x64@19.8.12", "", { "os": "win32", "cpu": "x64" }, "sha512-QpzvKKhtmPP3btZxpgXsPPPb5W5hSSVyU0twOFepULZ9ywWKxT7TLLGpu+iIkYOyA5V2X5rSdBFXStTAck6QCA=="],
 
-    "@oh-my-pi/pi-tui": ["@oh-my-pi/pi-tui@19.8.11", "", { "dependencies": { "@oh-my-pi/pi-natives": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11", "@oh-my-pi/pi-wire": "19.8.11" } }, "sha512-x5eNBVBYfeHY22VyJwPqo1LNCN5ch1tTntUcngBDS0VuFpXkBo7OEMytNZ/IRTfQv5LK4msmqwEbkIrhBcb1AQ=="],
+    "@oh-my-pi/pi-tui": ["@oh-my-pi/pi-tui@19.8.12", "", { "dependencies": { "@oh-my-pi/pi-natives": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12", "@oh-my-pi/pi-wire": "19.8.12" } }, "sha512-1Y9BVdXMV/ekmjPICW/+V/9+zCpZ5rxlpW38z6qxhS/BGjbZaFxod/L3HQkVeZZH3NvfoWznTdNKkjwU+ttZGA=="],
 
-    "@oh-my-pi/pi-utils": ["@oh-my-pi/pi-utils@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.11-cuelo.1/oh-my-pi-pi-utils-19.8.11.tgz", { "dependencies": { "@oh-my-pi/omptype": "19.8.11", "@oh-my-pi/pi-natives": "19.8.11" } }, "sha512-U6veCwTQUPI9TbD/CbKr8qUCYF7z/s415Jc+euI91QWwse+00k4vjXpDUiKEwPH1KSZga3070RUcexGC0fzyYA=="],
+    "@oh-my-pi/pi-utils": ["@oh-my-pi/pi-utils@https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.12-cuelo.1/oh-my-pi-pi-utils-19.8.12.tgz", { "dependencies": { "@oh-my-pi/omptype": "19.8.12", "@oh-my-pi/pi-natives": "19.8.12" } }, "sha512-IaZA9LVYG6azvwpa0A9ksdxCSOAHjWawPuzOC87EHiaYlFNAfFze9swRQUg51AX7GZnlTZsibEq6NRdPO2sECA=="],
 
-    "@oh-my-pi/pi-wire": ["@oh-my-pi/pi-wire@19.8.11", "", {}, "sha512-+ZRutiwU26t7yTkw/6SuXhE+XwpW8Rzhjp9bm2Ns5b8hcCdlIqZsEmynPyOL4WAJMeNZkbn0xvhf/7SdM3RqGQ=="],
+    "@oh-my-pi/pi-wire": ["@oh-my-pi/pi-wire@19.8.12", "", {}, "sha512-fE595IgNL9K9+FpF8sanIYsrp+KX6+NIpS9N+xmSPtnxHrA1hefX2lKabWE2/YvhCcTdTnHlPCbrex2Xte3xvQ=="],
 
-    "@oh-my-pi/snapcompact": ["@oh-my-pi/snapcompact@19.8.11", "", { "dependencies": { "@oh-my-pi/omptype": "19.8.11", "@oh-my-pi/pi-ai": "19.8.11", "@oh-my-pi/pi-catalog": "19.8.11", "@oh-my-pi/pi-natives": "19.8.11", "@oh-my-pi/pi-utils": "19.8.11", "@oh-my-pi/pi-wire": "19.8.11" } }, "sha512-KRnozB//TTUp0Ohm71iMvraJNd3BKLT4VcUN0xv2X8apG5VpmByyuGy5PDVPiHqAKkSkwsmOsD6MWL6R+tniLw=="],
+    "@oh-my-pi/snapcompact": ["@oh-my-pi/snapcompact@19.8.12", "", { "dependencies": { "@oh-my-pi/omptype": "19.8.12", "@oh-my-pi/pi-ai": "19.8.12", "@oh-my-pi/pi-catalog": "19.8.12", "@oh-my-pi/pi-natives": "19.8.12", "@oh-my-pi/pi-utils": "19.8.12", "@oh-my-pi/pi-wire": "19.8.12" } }, "sha512-nMWrdDuDmxyBDOLMyctfrJU3r6K3i6etz+ogaMnrYJYKkR4tDKUwQENEZN3XCd0CDw21woc5rtVBF6+iUTXqjQ=="],
 
     "@opentelemetry/api": ["@opentelemetry/api@1.10.0", "", {}, "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="],
 
