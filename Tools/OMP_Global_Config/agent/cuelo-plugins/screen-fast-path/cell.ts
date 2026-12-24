@@ -24,11 +24,13 @@ export interface Guard {
   permitted: { match: boolean; pattern: string };
   /** `xid:pid` of the window read last; set only for a cell that sends input. */
   viewer?: string;
+  /** Remote viewer apps by kind; when set, the receipt names the kind the window belongs to. */
+  viewers?: Record<string, string>;
 }
 
 // The guard resolves the cell's own lookup once, checks the real app, and replaces every lookup in the cell with that window's id.
 // Before input that lookup must still give the window read last: a title that moved to another window refuses.
-export function guardCell(code: string, { python, lookup, marker, permitted, viewer }: Guard): string {
+export function guardCell(code: string, { python, lookup, marker, permitted, viewer, viewers }: Guard): string {
   const win = `_cuelo_${marker.slice(0, 8)}`;
   const pattern = JSON.stringify(permitted.pattern);
   const pinned = viewer ? `'${viewer.split(":")[0]}'` : /^["'`]?\d/.test(lookup) ? lookup : `${win}.id`;
@@ -41,7 +43,7 @@ export function guardCell(code: string, { python, lookup, marker, permitted, vie
     return `import re\n${win} = await computer.window(${lookup})\n`
       + `if ${permitted.match ? "not " : ""}re.search(${pattern}, ${win}.app, re.I): raise RuntimeError(${WRONG})\n`
       + (viewer ? `if f'{${win}.id}:{${win}.pid}' != '${viewer}': raise RuntimeError(${MOVED})\n` : "")
-      + `print(f'${marker}:{${win}.id}:{${win}.pid}')\n${cell}`;
+      + `print(f'${marker}:{${win}.id}:{${win}.pid}'${viewers ? ` + (${Object.entries(viewers).map(([kind, apps]) => `':${kind}' if re.search(${JSON.stringify(apps)}, ${win}.app, re.I) else `).join("")}'')` : ""})\n${cell}`;
   }
   const straight = viewer && !BRANCHES.test(code.replace(LITERALS, "''"));
   // The written wait stays beside its replacement for authoredCell.
@@ -51,7 +53,7 @@ export function guardCell(code: string, { python, lookup, marker, permitted, vie
   return `const ${win} = await computer.window(${lookup}); if (${permitted.match ? "!" : ""}new RegExp(${pattern}, 'i').test(${win}.app)) throw Error(${WRONG}); `
     + (viewer ? `if (${win}.id + ':' + ${win}.pid !== '${viewer}') throw Error(${MOVED}); ` : "")
     + (settling === cell ? "" : `const { settle: ${win}_settle } = await import(${SETTLE}); `)
-    + `console.log('${marker}:' + ${win}.id + ':' + ${win}.pid);\n${settling}`;
+    + `console.log('${marker}:' + ${win}.id + ':' + ${win}.pid${viewers ? ` + (${Object.entries(viewers).map(([kind, apps]) => `new RegExp(${JSON.stringify(apps)}, 'i').test(${win}.app) ? ':${kind}' : `).join("")}'')` : ""});\n${settling}`;
 }
 
 // A leading line that only checks a window: the guard itself, or a copy a model wrote from it.
@@ -59,7 +61,7 @@ const JS_GUARD = /^const (_cuelo_\w+) = await computer\.window\(([^\n]+?)\);(?: 
 const PY_GUARD = /^import re\n(_cuelo_\w+) = await computer\.window\(([^\n]+)\)\n(?:if [^\n]*: raise RuntimeError\('identity changed[^\n]*\n)+print\([^\n]*\)\n/;
 const BOUND_GUARD = /^if str\(\w+\.id\) != '\d+' or \w+\.pid != \d+: raise RuntimeError\('identity changed'\)\n(await [^\n]+)\nprint\('[\w-]+:verified'\)$/m;
 const AX_CELL = /^await computer\.run\(async \(\{desktop,wait\}, p, viewers\) => \{[\s\S]*\}, \{args:\[(\{.*\}), "[^\n]*"\]\}\)\.then\(r => console\.log\('[\w-]+:' \+ [^\n]*$/;
-const RECEIPT = /^[0-9a-f]{8}-[0-9a-f-]{27}:(?:\d+:\d+|(verified|observed|miss))(\n|$)/gm;
+const RECEIPT = /^[0-9a-f]{8}-[0-9a-f-]{27}:(?:\d+:\d+(?::(?:remote|winboat))?|(verified|observed|miss))(\n|$)/gm;
 
 /** The cell as the model wrote it. Code that carries no added checks comes back unchanged. */
 export function authoredCell(code: string): string {

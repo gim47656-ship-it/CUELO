@@ -22,7 +22,30 @@ const BROWSER = /\b(?:web)?browser\s*(?:\.|\[)|\b(?:playwright|puppeteer|seleniu
 const OPEN = new RegExp(String.raw`\b(?:xdg-open|gio[ \t]+open)[ \t]+((?:"[^"\n$\\` + "`" + String.raw`]*"|'[^'\n]*'|\\.|[^\s;&|()<>"'\\$*?[{` + "`" + String.raw`])+)`
   + String.raw`(?=(?:[ \t]*(?:\d|&)?(?:>>?|<)&?[ \t]*(?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s;&|()<>"'\\])+)*[ \t]*(?:$|[;|)\n]|&(?!>)))`, "g");
 const NATIVE_INPUT = /\b(?:xdo|ydo|wdo)tool\b[^\n]*\b(?:key(?:up|down)?|type|click|mouse(?:up|down|move)|windowactivate)\b|\bpyautogui\b/i;
+// In bash only a browser that is run counts, not its name in a path, a search pattern or test data.
+const BROWSER_RUN = /(?:^|[\n;&|(`]|-\w*c[ \t]+["']|\b(?:then|do|else|exec|command(?![ \t]+-[vV])|time|nice|setsid|nohup|env|sudo|timeout[ \t]+\S+)[ \t](?:[ \t]*-\S+)*)[ \t]*(?:\w+=\S*[ \t]+)*["']?(?:[^\s;&|"'`()]*\/)?(?:chromium(?:-browser)?|google-chrome(?:-stable)?|firefox(?:-esr)?|microsoft-edge(?:-stable)?|msedge|sensible-browser|xdg-open|gio[ \t]+open)(?=[\s"');&|`]|$)/i;
+const BROWSER_LIB = /(?:\b(?:import|from|npx|bunx)\s+|\brequire\(\s*|\s-m\s+)["']?(?:playwright|puppeteer|selenium|webbrowser)\b/i;
+const SHELL = "(?:ba|da|z)?sh";
+// Blanks quoted text that runs nothing. Kept: a script given to `runner` -c or -e, a quoted command at the start of a
+// command, the module name of an import, and double quotes with a command substitution.
+function withoutQuotedData(command: string, runner: string) {
+  const quoted = new RegExp(String.raw`(\b(?:${runner})[ \t](?:[^\n;&|'"]*[ \t])?-\w*[ce][ \t]+)?('[^']*'|"(?:[^"\\$` + "`" + String.raw`]|\\.|\$(?!\())*")`, "g");
+  return command.replace(quoted, (text, script: string | undefined, word: string, at: number) => {
+    const before = command.slice(Math.max(0, at - 300), at);
+    const runs = script && !READS_FILE.test(before.slice(before.search(/[^\n;&|(`]*$/)));
+    return runs || /^.(?:playwright|puppeteer|selenium)[\w/-]*.$/i.test(word) || /(?:^|[\n;&|])[ \t]*$/.test(before.slice(-40)) ? text : "''";
+  });
+}
+const runsBrowser = (command: string) => BROWSER_LIB.test(withoutQuotedData(command, String.raw`${SHELL}|python[\d.]*|node|bun`))
+  || BROWSER_RUN.test(withoutQuotedData(withoutPictureOpens(command), SHELL));
 const VM_REF = /@[\w-]+:e\d+\b/g;
+const VM_CALL = /(?:^|[\n;&|(`])([^\n;&|(`]*?)vm-desktop\.sh["']?[ \t]+([\w-]+)(?![\w=-])/g;
+// The rest of one shell command, quoted separators included.
+const COMMAND_REST = /^(?:'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]|[^'"\\\n;&|])*/;
+const READS_FILE = /^\s*(?:rg|grep|sed|cat|head|tail|less|nl|ls|wc|stat|file|diff|cp|git|chmod|shellcheck|echo|printf)(?![\w=-])/;
+// Subcommands that touch no existing window: they need no ref, and show nothing of the target either.
+const VM_FREE = /^(?:-h|--help|--version|version|status|skills|wait|launch|list-[\w-]+)$/;
+const VM_LOOK = /^(?:snapshot|get|is)$/;
 // Window-scoped control only: root capture/input, focusedWindow and aliases of the root object stay blocked.
 const ROOT = /\b(?:computer|desktop)\s*(?:\?\.|\.|\[)(?!\s*(?:windows?|run|clipboard|capabilities)\b)|=\s*(?:computer|desktop)\s*(?:[;,\n]|$)/;
 const TEXT = String.raw`(?:"[^"\\\n]*"|'[^'\\\n]*'|` + "`[^`$\\\\\\n]*`)";
@@ -37,7 +60,8 @@ type Route = "ego-lite" | "AX" | "UIA" | "template" | "ocr" | "clipboard" | "gen
 type Status = "verified" | "observed" | "miss" | "uncertain" | "stopped";
 type Log = (record: Record<string, unknown>) => void;
 type Call = { toolName: string; toolCallId: string; input: Record<string, unknown> };
-type Receipt = { route: Route; input: boolean; start: number; result?: string; key?: string; guard?: { marker: string; lookup: string } };
+type Receipt = { route: Route; input: boolean; start: number; result?: string; key?: string; handle?: string; from?: Environment; guard?: { marker: string; lookup: string } };
+const isViewer = (env?: Environment) => env === "remote" || env === "winboat";
 const opaque = (lookup: string) => createHash("sha256").update(lookup).digest("hex");
 type Step = { type?: string; click?: string; clickTemplate?: string; verify?: string; verifyTemplate?: string; findTemplate?: string; waitChange?: boolean; waitMs?: number };
 type Screen = Step & { window?: string; xid?: number; pid?: number; steps?: Step[] };
@@ -79,6 +103,7 @@ const LOCK = "Target locked. Keep the original app, viewer, profile and tab. Nev
 const FAST = "Use ego_browser for web, AX or window-scoped computer calls for Linux, vm-desktop.sh for WinBoat, lab_screen_find window+xid+pid and steps ending in verify for pixels.";
 const SCOPE = "Window-scoped computer calls only, never the whole screen. In the same cell resolve one window with a literal: computer.window({app:'anydesk'}) or computer.window('<xid>'); then win.screenshot(), win.click/doubleClick(x,y), win.press, win.type. One window per cell.";
 const UNREAD = "Input goes only to the window read last. Read this window first in its own cell with the same computer.window(...) lookup and win.screenshot() or win.ax(), or use computer.window('<xid>') of the window lab_screen_find just read.";
+const VM_NEXT = "This vm-desktop.sh action needs a target from the latest snapshot. Run snapshot --window-id w-123 (list-windows shows the ids), then act with refs from its output. launch, list-windows, status, wait and --help need neither.";
 const isId = (id: unknown): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 const isInput = (step: Step) => !!(step.type || step.click || step.clickTemplate);
 const isVerify = (step: Step) => !step.type && !!(step.verify || step.verifyTemplate);
@@ -117,8 +142,8 @@ export class Automation {
     }
   }
 
-  // The user's remote request holds for the session; a short follow-up also keeps its target environment.
-  readonly remoteAllowed: boolean;
+  // True when the user's own words name the target. Otherwise the target is only the agent's choice so far.
+  private readonly named: boolean;
 
   constructor(prompt: string, private log: Log, previous?: Automation) {
     const frame = FRAME.test(prompt);
@@ -129,8 +154,11 @@ export class Automation {
     if (inherited) this.env = inherited.env;
     this.anydesk = inherited?.anydesk || /any\s*desk|[애에]니\s*데스크/i.test(prompt);
     this.attached = /<chrome-tab target=/.test(prompt);
-    this.remoteAllowed = previous?.remoteAllowed || this.remote;
+    this.named = inherited ? inherited.named : !!this.env && this.env !== "web";
   }
+
+  // A target the user did not name may change with the next lookup. Input still goes only to the window read last.
+  private get movable() { return !this.named && !this.frozen && !this.frameOnly; }
 
   get remote() { return this.env === "remote" || this.env === "winboat"; }
   get web() { return this.env === "web" || this.env === "shared"; }
@@ -145,7 +173,20 @@ export class Automation {
       verification: this.status === "verified" && !this.pending ? "PASS" : "FAIL" };
   }
 
-  private start(id: string, route: Route, input: boolean, extra: Pick<Receipt, "result" | "key" | "guard"> = {}) {
+  // A refused or failed lookup elsewhere does not lift the limits of the remote target it left.
+  private guarded<T extends object>(id: string, route: () => T | undefined) {
+    const { env, pending } = this;
+    const outcome = route();
+    if (outcome && "block" in outcome) {
+      if (isViewer(env)) this.env = env;
+    } else if (this.pending && this.pending !== pending && this.pending.id === id) this.pending.from = env;
+    return outcome;
+  }
+
+  // Saved images may show more than the target window: they stay unread while it is remote or being left.
+  get imagesLocal() { return this.remote || isViewer(this.pending?.from); }
+
+  private start(id: string, route: Route, input: boolean, extra: Pick<Receipt, "result" | "key" | "guard" | "handle"> = {}) {
     if (this.pending) return blocked("Wait for the previous operation. Do not replay it.");
     if (this.denied) return blocked("Permission denied or the user kept intervening. Stop and report; do not retry in this request.");
     if (this.frozen && input) return blocked("The last input was interrupted or its delivery is uncertain. Read the target window once (window screenshot, lab_screen_find without find to list all text, or a page snapshot), then decide the next input from what it shows.");
@@ -164,8 +205,11 @@ export class Automation {
       this.denied = DENIED.test(reason) || this.interventions >= MAX_INTERVENTIONS;
     }
     // Listing windows, waiting or a failed read shows nothing of the target: only a completed look binds it and reopens input.
-    const looked = (status === "observed" || status === "verified") && !/^(?:list|list-windows|status|skills)$/.test(p.result ?? "") && (!routes || routes.length > 0) && (!p.guard || !!p.key);
+    const looked = (status === "observed" || status === "verified") && p.result !== "list" && !VM_FREE.test(p.result ?? "") && (!routes || routes.length > 0) && (!p.guard || !!p.key);
     if (looked && p.key) this.viewer = p.key;
+    // Without a named target the VM and the desktop are different targets: reading one ends input to the other.
+    if (looked && p.key && !this.named) this.bindVm();
+    if ((status === "miss" || status === "stopped") && isViewer(p.from)) this.env = p.from;
     if (!this.frozen || status === "stopped" || looked && !p.input) this.status = status;
     this.log({ ...this.summary(), route: p.route, elapsedMs: Math.round(performance.now() - p.start) });
     if (this.denied) return { additionalContext: "Stop and report. Do not repeat input or switch targets." };
@@ -180,13 +224,24 @@ export class Automation {
     if (input) return blocked(UNREAD);
   }
 
-  screen(id: string, p: Screen) {
+  private bindVm(handle?: string, refs: Iterable<string> = []) {
+    this.vmWindow = handle;
+    this.vmRefs = new Set(refs);
+    if (handle && !this.named) this.viewer = undefined;
+  }
+
+  screen(id: string, p: Screen) { return this.guarded(id, () => this.routeScreen(id, p)); }
+
+  private routeScreen(id: string, p: Screen) {
+    if (p.window && this.movable) {
+      if (VM.test(p.window)) this.env = "winboat";
+      else if (REMOTE.test(p.window)) this.env = "remote";
+      else if (this.web || this.remote) this.env = undefined;
+    }
     if (this.web) return blocked(LOCK);
     if (this.frameOnly) return blocked(FAST);
-    if (!this.env && p.window && VM.test(p.window)) return blocked(FAST);
     const steps = p.steps ?? [p];
     const input = steps.some(isInput);
-    if (!this.env && p.window && REMOTE.test(p.window)) this.env = "remote";
     if (this.env || input || p.xid || p.pid) {
       if (!p.window || !isId(p.xid) || !isId(p.pid) || (this.anydesk && !/^\^?anydesk\$?$/i.test(p.window))) return blocked("Use computer.windows() first. Supply the original window title, xid and pid.");
       const viewer = REMOTE.test(p.window) || VM.test(p.window);
@@ -219,12 +274,14 @@ export class Automation {
     return this.finish(sent ? "uncertain" : "miss", routes);
   }
 
-  call({ toolName, toolCallId: id, input }: Call) {
+  call(call: Call) { return this.guarded(call.toolCallId, () => this.route(call)); }
+
+  private route({ toolName, toolCallId: id, input }: Call) {
     const relay = this.attached && !this.remote && this.env !== "shared" && !this.profile;
     if (toolName === "browser" && this.env && !relay) return blocked(LOCK);
     if (toolName === "computer" && this.env) return blocked(FAST);
     if (toolName === "ego_browser") {
-      if (this.env && !this.web) return blocked(LOCK);
+      if (this.env && !this.web && !this.movable) return blocked(LOCK);
       const intent = input.intent as { targetId?: string } | undefined;
       const profile = String(input.profile ?? "user");
       const tab = intent?.targetId;
@@ -241,43 +298,30 @@ export class Automation {
     if (toolName !== "eval" && toolName !== "bash") return;
     const code = String(toolName === "eval" ? input.code : input.command);
     if ((this.env || this.frozen) && NATIVE_INPUT.test(code)) return blocked(FAST);
-    if (this.env && !relay && BROWSER.test(toolName === "bash" ? withoutPictureOpens(code) : code)) {
+    if (this.env && !relay && (toolName === "bash" ? runsBrowser(code) : BROWSER.test(code))) {
       return blocked(LOCK + " Use ego_browser only for web. To show the user a saved picture, run xdg-open in bash with the path written out, not in a variable.");
     }
     if (relay && toolName === "eval" && code.startsWith("// cuelo-ax ")) return blocked(LOCK);
     if (relay && !/\b(?:computer|desktop)\s*[.[]/.test(code)) return;
     if (toolName === "bash") {
-      const vm = code.match(/vm-desktop\.sh["']?\s+([\w-]+)/);
-      if (!vm) return;
-      if (this.env && this.env !== "winboat") return blocked(LOCK);
-      this.env = "winboat";
-      const handles = Array.from(code.matchAll(/--window-id\s+([\w-]+)|"(?:hwnd|window_id)"\s*:\s*"?([\w-]+)/g), m => (m[1] ?? m[2]).replace(/^w-/, ""));
-      const op = vm[1];
-      // A fresh snapshot moves the binding to a dialog or another window; its refs replace the old ones.
-      const handle = (op === "snapshot" ? undefined : this.vmWindow) ?? handles[0];
-      if (handles.some(h => h !== handle)) return blocked(LOCK);
-      const read = /^(list-windows|status|snapshot|get|skills)$/.test(op);
-      if (op === "snapshot" && !handles.length) return blocked(LOCK);
-      if (op === "fast-batch") {
-        if (!handles.length || !/"hwnd"\s*:/.test(code)) return blocked(LOCK);
-      } else if (!read || op === "get") {
-        const refs = code.match(VM_REF) ?? [];
-        if (!handle || !refs.length || refs.some(r => !this.vmRefs.has(r))) return blocked("Use only refs from the locked vm-desktop.sh snapshot --window-id.");
-        if (op === "steps") {
-          try {
-            const steps = JSON.parse(code.slice(vm.index! + vm[0].length).trim().replace(/^'(.*)'$/s, "$1"));
-            if (!Array.isArray(steps) || !steps.length || steps.some(s => !this.vmRefs.has(s?.args?.ref_id))) return blocked(LOCK);
-          } catch { return blocked("Supply a literal single-quoted UIA steps array."); }
-        }
-      }
-      const denied = this.start(id, "UIA", !read, { result: op });
+      const calls = this.vmCalls(code);
+      if (!calls.length) return;
+      if (this.env && this.env !== "winboat" && !this.movable) return blocked(LOCK);
+      const refusal = this.vmRefusal(calls);
+      if (refusal) return refusal;
+      // An action decides what a lost result means, then a look, then whatever runs last.
+      const action = calls.find(c => !VM_FREE.test(c.op) && !VM_LOOK.test(c.op));
+      const { op, handles } = action ?? calls.find(c => VM_LOOK.test(c.op)) ?? calls.at(-1)!;
+      const handle = calls.findLast(c => c.op === "snapshot")?.handles[0] ?? (op === "fast-batch" ? handles[0] : undefined);
+      const denied = this.start(id, "UIA", !!action, { result: op, handle });
       if (denied) return denied;
-      this.vmWindow = handle;
-      if (op === "snapshot") this.vmRefs.clear();
+      this.env = "winboat";
+      // The refs of a new snapshot replace the old ones, also when it fails.
+      if (op === "snapshot") this.bindVm();
       return;
     }
     if (input.actions) return blocked(FAST);
-    if (!this.env && /\bcomputer\.windows?\s*\(/.test(code)) this.selectEnvironment(code, true);
+    if (/\bcomputer\.windows?\s*\(/.test(code) && (!this.env || this.movable && (this.web || /\bcomputer\.window\s*\(/.test(code)))) this.selectEnvironment(code, true);
     if (code.startsWith("// cuelo-ax ")) return this.ax(id, input, code.slice(12));
     const direct = code.replace(/\?\.\s*(?=\()/g, "");
     const desktop = /\b(?:computer|desktop)\s*[.[]|\.run_bound\s*\(/.test(code);
@@ -308,12 +352,55 @@ export class Automation {
     const marker = randomUUID();
     const denied = this.start(id, pixels || acts ? "general" : "AX", acts, { guard: { marker, lookup: opaque(lookup) }, ...(acts ? { key: this.viewer } : {}) });
     if (denied) return denied;
-    const guard = { python: input.language === "py", lookup, marker, permitted: this.permitted(), ...(acts ? { viewer: this.viewer } : {}) };
+    const byId = lookup.match(/^["'`]?(\d+)["'`]?$/)?.[1];
+    const guard = { python: input.language === "py", lookup, marker, permitted: this.permitted(byId), ...(byId && this.movable ? { viewers: { winboat: VM.source, remote: REMOTE.source } } : {}), ...(acts ? { viewer: this.viewer } : {}) };
     return { input: { ...input, code: guardCell(code, guard) } };
   }
 
-  // Which window apps this request may see: only its viewer when remote, otherwise neither viewers nor browsers.
-  private permitted() {
+  // Each vm-desktop.sh command with its own arguments. Searching, reading or printing the script's name is none.
+  private vmCalls(code: string) {
+    return Array.from(code.matchAll(VM_CALL)).map((m, i, all) => ({ m, end: all[i + 1]?.index })).filter(({ m }) => !READS_FILE.test(m[1])).map(({ m, end }) => {
+      const args = code.slice(m.index + m[0].length, end).match(COMMAND_REST)![0];
+      const flags = withoutQuotedData(args, SHELL).replaceAll("''", "_");
+      const help = /(?:^|\s)(?:--help|-h)(?:\s|$)/.test(flags) && !/["'\\]/.test(flags);
+      const handles = Array.from(args.matchAll(/--window-id\s+([\w-]+)|"(?:hwnd|window_id)"\s*:\s*"?([\w-]+)/g), h => (h[1] ?? h[2]).replace(/^w-/, ""));
+      return { op: help ? "--help" : m[2], args, handles };
+    });
+  }
+
+  private vmRefusal(calls: { op: string; args: string; handles: string[] }[]) {
+    let fresh = false;
+    for (const { op, args, handles } of calls) {
+      if (VM_FREE.test(op)) continue;
+      if (op === "snapshot") {
+        // A fresh snapshot may move to a dialog or another window.
+        if (!handles.length) return blocked("Write the window id out: vm-desktop.sh snapshot --window-id w-123 (list-windows shows the ids).");
+        if (fresh || handles.some(h => h !== handles[0])) return blocked("One snapshot of one window per command.");
+        fresh = true;
+        continue;
+      }
+      if (fresh && !VM_LOOK.test(op)) return blocked("Read the new snapshot first, then act on it in the next command.");
+      const handle = this.vmWindow ?? handles[0];
+      if (handles.some(h => h !== handle)) return blocked(LOCK);
+      if (op === "fast-batch") {
+        if (!handles.length || !/"hwnd"\s*:/.test(args)) return blocked(LOCK);
+        continue;
+      }
+      const refs = args.match(VM_REF) ?? [];
+      const onWindow = !!this.vmWindow && handles.length > 0 && op !== "steps";
+      if (!handle || !refs.length && !onWindow || refs.some(r => !this.vmRefs.has(r))) return blocked(VM_NEXT);
+      if (op !== "steps") continue;
+      try {
+        const steps = JSON.parse(args.trim().match(/^'([^']*)'/)?.[1] ?? "");
+        if (!Array.isArray(steps) || !steps.length || steps.some(s => !this.vmRefs.has(s?.args?.ref_id))) return blocked(LOCK);
+      } catch { return blocked("Supply a literal single-quoted UIA steps array."); }
+    }
+  }
+
+  // Which window apps this request may see: only its viewer when remote, otherwise neither viewers nor browsers. A window id
+  // hides its app, so without a named target only browsers are excluded and the receipt tells whether it was a viewer.
+  private permitted(xid?: string) {
+    if (xid && this.movable) return { match: false, pattern: String.raw`${WEB.source}|\bedge\b` };
     if (this.remote) return { match: true, pattern: this.anydesk ? String.raw`any\s*desk` : this.env === "winboat" ? `${VM.source}|rdp` : REMOTE.source };
     return { match: false, pattern: this.frameOnly ? VIEWERS : String.raw`${VIEWERS}|${WEB.source}|\bedge\b` };
   }
@@ -327,9 +414,8 @@ export class Automation {
     if (!xid) {
       const name = lookup.match(/\bapp\s*[:=]\s*(?:re\.compile\(\s*r?)?["'`/]([^"'`/]*)/)?.[1] ?? lookup;
       const { match, pattern } = this.permitted();
-      if (new RegExp(pattern, "i").test(name) !== match) return blocked(LOCK + (this.remote ? "" : " Use ego_browser for web pages; name the remote viewer in a remote request."));
+      if (new RegExp(pattern, "i").test(name) !== match) return blocked(LOCK + (this.remote ? "" : " Use ego_browser for web pages."));
     }
-    if (this.remote && !this.remoteAllowed) return blocked("The user has not asked for remote screen work in this session. Ask them to name the remote viewer (for example AnyDesk) before showing or operating its window.");
     if (input && (!this.viewer || (xid ? this.viewer.split(":")[0] !== xid : this.lookups.get(opaque(lookup)) !== this.viewer))) return blocked(UNREAD);
     return lookup;
   }
@@ -385,7 +471,8 @@ export class Automation {
     if ((p.route === "bound" || p.route === "clipboard") && error && /step \d+: verification timeout\b/.test(text) && !/uncertain/i.test(text)) return this.finish("miss");
     if (failed || /AxUnconfirmed|partial delivery|\[aborted\]|timed out|delivery uncertain/i.test(text)) return this.finish(p.input ? "uncertain" : "miss");
     if (p.guard) {
-      const window = text.match(new RegExp(`${p.guard.marker}:(\\d+):(\\d+)`));
+      const window = text.match(new RegExp(`${p.guard.marker}:(\\d+):(\\d+)(?::(remote|winboat))?`));
+      if (window?.[3]) this.env = window[3] as Environment;
       if (!window) return this.finish(p.input ? "uncertain" : "miss");
       // Resolving a window is not reading it: the output must show its screenshot or accessibility tree.
       if (!p.input && (new RegExp(`\\bscreenshot ${window[1]} `).test(text) || /\[ref=e\d+\]/.test(text))) {
@@ -396,7 +483,12 @@ export class Automation {
       }
     }
     if (p.route === "ego-lite") return this.finish("observed");
-    if (p.route === "UIA" && p.result === "snapshot") this.vmRefs = new Set(text.match(VM_REF) ?? []);
+    if (p.route === "UIA" && p.handle && p.result !== "fast-batch") {
+      // Only what the output shows was read: new refs, or an empty window's successful answer when nothing else ran.
+      const refs = (text.match(VM_REF) ?? []).filter(r => !this.vmRefs.has(r));
+      if (/"ok"\s*:\s*false/.test(text) || !p.input && !refs.length && !/"ok"\s*:\s*true/.test(text)) return this.finish(p.input ? "uncertain" : "miss");
+      this.bindVm(refs.length || !p.input ? p.handle : undefined, refs);
+    }
     if (p.route === "AX" && p.result) {
       if (text.includes(`${p.result}:verified`)) return this.finish("verified");
       if (text.includes(`${p.result}:miss`)) return this.finish("miss");
@@ -405,7 +497,10 @@ export class Automation {
     if (p.route === "UIA" && p.result === "fast-batch") {
       try {
         const r = JSON.parse(text.split("\nCommand exited")[0]);
-        if (r.ok === true && r.command === "fast-batch" && r.steps?.length && r.steps.every((s: {ok: boolean}) => s.ok === true)) return this.finish("verified");
+        if (r.ok === true && r.command === "fast-batch" && r.steps?.length && r.steps.every((s: {ok: boolean}) => s.ok === true)) {
+          this.bindVm(p.handle, this.vmRefs);
+          return this.finish("verified");
+        }
       } catch { /* incomplete receipt */ }
       return this.finish("uncertain");
     }

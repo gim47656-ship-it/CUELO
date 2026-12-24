@@ -174,8 +174,46 @@ test("another viewer, an unread window or a whole-screen shot never rides on a r
   expect(local.requests).toHaveLength(3);
 });
 
-test("a short follow-up keeps the remote request's consent and restrictions",async()=>{
-  expect(await cell(harness("파일 정리해줘"),shot)).toBe("blocked");
+test("a remote request the user did not spell out is still carried out",async()=>{
+  const xid=(id:string,act="screenshot()")=>`const w=await computer.window('${id}');await w.${act}`;
+  // Refused in real sessions between 12-22 and 12-24, each time asking the user to name the viewer.
+  for (const prompt of ["VM 열어서 한번띄워놔바.","OBJ 연결했으니까배포해줘.","IBJ 연결됬으니까배포해","파일 정리해줘"]) {
+    for (const look of [shot,xid("77")]) {
+      const h=harness(prompt);
+      expect(await cell(h,xid("77","click(1,2)"))).toBe("blocked");
+      expect(await cell(h,look)).toBe("screenshot");
+      expect(h.call("read",{path:"/tmp/full.png"})?.block).toBe(true);
+      expect(await cell(h,xid("77","click(1,2)"))).toBe("click");
+      expect(await cell(h,"await computer.screenshot()")).toBe("blocked");
+    }
+  }
+  // The agent's own earlier choice (a page, a local window) does not lock the viewer out, nor the other way round.
+  const h=harness("메일내용읽고 메인화면바꿔줘바.");
+  expect(h.call("ego_browser",{script:"console.log(await page.title())"})?.block).not.toBe(true);
+  h.result("title");
+  expect(h.eval("console.log(await computer.windows())")?.block).not.toBe(true);
+  const gedit={id:"9",pid:9,app:"gedit"};
+  expect(await cell(h,xid("9"),gedit)).toBe("screenshot");
+  expect(await cell(h,shot)).toBe("screenshot");
+  expect(await cell(h,xid("9","click(1,2)"),gedit)).toBe("blocked");
+  await h.find({...viewer,window:"Demo",find:"Total"});
+  await h.find({...viewer,xid:124,find:"Total"});
+  expect(h.requests).toHaveLength(2);
+  expect(h.call("ego_browser",{script:"console.log(await page.title())"})?.block).not.toBe(true);
+  h.result("title");
+  for (const [code,win] of [["const w=await computer.window({app:'firefox'});await w.screenshot()",remote],[xid("5"),{id:"5",pid:5,app:"firefox"}]] as const)
+    expect(["blocked","failed"]).toContain(await cell(h,code,win));
+  // Undelivered input keeps the target until that window is read again.
+  const cut=harness("OBJ 도지금");
+  await cell(cut,shot);
+  await cell(cut,click,remote,"UserIntervened");
+  expect(cut.call("ego_browser",{script:"await page.click('#a')"})?.block).toBe(true);
+  expect(await cell(cut,click)).toBe("blocked");
+  // No refusal sends the model back to the user for a word.
+  expect(JSON.stringify([h.call("bash",{command:"vm-desktop.sh click"}),harness("리눅스 앱").eval(shot)])).not.toMatch(/ask|name the/i);
+});
+
+test("a short follow-up keeps the remote request's restrictions",async()=>{
   const h=harness("애니데스크 열어줘");
   h.prompt("덮어써도되니까 좀해줘");
   expect(h.call("read",{path:"/tmp/full.png"})?.block).toBe(true);
@@ -185,7 +223,7 @@ test("a short follow-up keeps the remote request's consent and restrictions",asy
   expect(h.call("read",{path:"/tmp/result.png"})?.block).not.toBe(true);
   h.start();
   h.prompt("계속해");
-  expect(await cell(h,shot)).toBe("blocked");
+  expect(await cell(h,"const w=await computer.window({app:'code'});await w.screenshot()",{...remote,app:"code"})).toBe("screenshot");
 });
 
 test("shared tab and profile remain pinned after miss",async()=>{
@@ -249,6 +287,99 @@ test("local apps take AX, OCR or window pixels in any order on the bound target"
   for(const app of ["firefox","anydesk"]) expect(await cell(h,`const w=await computer.window({app:'${app}'});await w.screenshot()`)).toBe("blocked");
   expect(await cell(h,"const w=await computer.window('77');await w.screenshot()")).toBe("failed");
   expect(await h.summary()).toMatchObject({counts:{AX:1,ocr:1,general:4}});
+});
+
+test("starting a program or asking for help in the VM needs no snapshot ref, acting on a window does",()=>{
+  const run=(command:string,prompt="VM 열어서 한번띄워놔바.")=>{const h=harness(prompt); return {h,blocked:h.call("bash",{command})?.block===true};};
+  const S="~/.omp/agent/skills/winboat-desktop/scripts/vm-desktop.sh";
+  for (const command of [`${S} launch 'D:\\a (KYS)\\b.exe' --arg 'D:\\a\\1.csv'`,`${S} --help`,`${S} click --help`,`${S} list-windows`,`timeout 60 ${S} status`,
+    `S=${S}\nW='D:\\a'\n$S status`,`sed -n 1p ${S} other.txt`,`rg -n launch ${S} README.md`])
+    expect([command,run(command).blocked]).toEqual([command,false]);
+  for (const command of [`env LANG=C ${S} press Return`,`exec ${S} press Return`,`${S} type 'Run --help for details'`,`${S} type "a; --help"`,`${S} click @s1:e1`,`${S} press ctrl+s`,`${S} close-app notepad`,`${S} type hello --window-id w-1`,`${S} status; ${S} press Return`,`${S} launch notepad && ${S} click @s1:e1`])
+    expect([command,run(command).blocked]).toEqual([command,true]);
+  expect(run(`${S} launch notepad`,"애니데스크에 배포해줘").blocked).toBe(true);
+  const {h}=run(`${S} launch notepad`), vm=(cmd:string)=>h.call("bash",{command:`${S} ${cmd}`})?.block===true;
+  h.result("window not found",true);
+  expect(vm("launch notepad")).toBe(false);
+  h.result('{"ok":true}');
+  expect(vm("press Return --window-id w-7")).toBe(true);
+  expect(vm("snapshot --window-id w-7")).toBe(false);
+  h.result("button @snap:e1");
+  expect(vm("press Return --window-id w-8")).toBe(true);
+  expect(vm("press Return --window-id w-7")).toBe(false);
+  h.result("timed out",true);
+  expect(vm("launch notepad")).toBe(false);
+  h.result('{"ok":true}');
+  expect(vm("click @snap:e1")).toBe(true);
+});
+
+test("input needs a successful read of its own target, not an earlier, failed or neighbouring one",async()=>{
+  const xid=(id:string,act="screenshot()")=>`const w=await computer.window('${id}');await w.${act}`;
+  const gedit={id:"9",pid:9,app:"gedit"};
+  const open=(prompt:string)=>{const h=harness(prompt); return {h,vm:(cmd:string)=>h.call("bash",{command:"vm-desktop.sh "+cmd})?.block===true};};
+  const lost=open("윈보트");
+  for (const [text,error] of [["window not found",true],['{"ok": false,"error":{}}',false]] as const) {
+    expect(lost.vm("snapshot --window-id w-7")).toBe(false);
+    lost.h.result(text,error);
+    expect(lost.vm("press Return --window-id w-7")).toBe(true);
+  }
+  const {h,vm}=open("윈보트");
+  vm("snapshot --window-id w-7");
+  h.result("button @snap:e1");
+  for (const cmd of ["press Return && vm-desktop.sh snapshot --window-id w-7","press Return; echo --window-id w-7","press Return --window-id w-7; vm-desktop.sh press Tab","snapshot --window-id w-7; vm-desktop.sh click @snap:e1",
+    "snapshot --window-id w-7 || vm-desktop.sh snapshot --window-id w-8","snapshot --window-id w-7 && vm-desktop.sh snapshot --window-id w-8"]) expect([cmd,vm(cmd)]).toEqual([cmd,true]);
+  for (const command of ["bash -c 'vm-desktop.sh press Return' && bash -c 'vm-desktop.sh snapshot --window-id w-7'","echo=off ./vm-desktop.sh press Return"])
+    expect([command,h.call("bash",{command})?.block===true]).toEqual([command,true]);
+  const printed=open("윈보트");
+  expect(printed.h.call("bash",{command:'echo "vm-desktop.sh snapshot --window-id w-7"'})?.block).not.toBe(true);
+  printed.h.result("vm-desktop.sh snapshot --window-id w-7");
+  expect(printed.vm("press Return --window-id w-7")).toBe(true);
+  printed.vm("snapshot --window-id w-7 >/tmp/s.json");
+  printed.h.result("");
+  expect(printed.vm("press Return --window-id w-7")).toBe(true);
+  // The fallback snapshot never ran: the click's own output is no read of w-8.
+  const skipped=open("윈보트");
+  skipped.vm("snapshot --window-id w-7");
+  skipped.h.result("button @snap:e1");
+  skipped.vm("click @snap:e1 || vm-desktop.sh snapshot --window-id w-8");
+  skipped.h.result('{"ok":true,"ref":"@snap:e1"}');
+  expect(skipped.vm("press Return --window-id w-8")).toBe(true);
+  expect(vm("click @snap:e1 && vm-desktop.sh snapshot --window-id w-8")).toBe(false);
+  h.result("button @next:e2");
+  expect(vm("click @snap:e1")).toBe(true);
+  expect(vm(`steps '[{"command":"click","args":{"ref_id":"@next:e2"}}]' | jq .`)).toBe(false);
+  // Without a named target, reading one side ends input to the other.
+  const both=open("파일 정리해줘");
+  both.vm("snapshot --window-id w-7");
+  both.h.result("button @snap:e1");
+  expect(await cell(both.h,shot)).toBe("screenshot");
+  expect(both.vm("click @snap:e1")).toBe(true);
+  both.vm("snapshot --window-id w-7");
+  both.h.result("button @snap:e1");
+  expect(await cell(both.h,click)).toBe("blocked");
+  expect(both.vm("click @snap:e1")).toBe(false);
+  // Interrupted remote input: another window read by id does not reopen input.
+  for (const [app,look] of [["Anydesk",shot],["winboat",xid("77")]] as const) {
+    const target={...remote,app}, cut=harness("파일 정리해줘");
+    expect(await cell(cut,look,target)).toBe("screenshot");
+    await cell(cut,xid("77","click(1,2)"),target,"UserIntervened");
+    expect(await cell(cut,xid("9"),gedit)).toBe("failed");
+    expect(await cell(cut,xid("9","click(1,2)"),gedit)).toBe("blocked");
+    expect(await cell(cut,xid("77"),target)).toBe("screenshot");
+    expect(await cell(cut,xid("77","click(1,2)"),target)).toBe("click");
+  }
+  // A refused, failed or still running lookup elsewhere keeps saved images unread.
+  const images=harness("파일 정리해줘"), png=()=>images.call("read",{path:"/tmp/full.png"})?.block===true;
+  await cell(images,shot);
+  await images.find({window:"Demo",xid:9,find:"Total"});
+  expect(png()).toBe(true);
+  await cell(images,xid("9"),gedit,"window closed");
+  expect(png()).toBe(true);
+  images.eval(xid("9"));
+  expect(png()).toBe(true);
+  images.result("",true);
+  expect(await cell(images,xid("9"),gedit)).toBe("screenshot");
+  expect(png()).toBe(false);
 });
 
 test("WinBoat input uses refs of the latest snapshot and holds after post-input timeout",async()=>{
@@ -332,6 +463,19 @@ test("ordinary development prompts and remote viewer variants",async()=>{
   const h=harness("컴퓨터유즈",[{code:3}]);
   await h.find({window:"AnyDesk",find:"Missing"});
   expect(h.eval('// cuelo-ax {"action":"inspect","xid":999,"pid":888}')?.block).toBe(true);
+});
+
+test("a browser name in a path, a search or test data is not a browser being opened",()=>{
+  const h=harness("윈보트"), blocked=(command:string)=>h.call("bash",{command})?.block===true;
+  for (const command of ["bun test linux/bin/ego-browser.test.mjs tests/firefox.test.ts","rg -n 'xdg-open|firefox' src","rg \"msedge|chromium\" -l","which chromium convert",
+    "python3 - <<'E'\nfor app in ('Anydesk','firefox'): print(app)\nE","fc-list | head -3; python3 -c \"import PIL; print('chromium')\"",
+    "rg -n 'from playwright.sync_api import sync_playwright' src","rg -e 'import selenium' src","rg --type python -n -e 'from playwright.sync_api import sync_playwright' src","command -v /usr/bin/firefox"])
+    expect([command,blocked(command)]).toEqual([command,false]);
+  for (const command of ["firefox","cd /tmp && /usr/bin/google-chrome --headless a.html","(setsid firefox https://example.org &)","DISPLAY=:0 chromium","bash -lc 'firefox https://example.org'",
+    "timeout 5 xdg-open https://example.org","python3 - <<'E'\nfrom playwright.sync_api import sync_playwright\nE","npx playwright open","python3 -m webbrowser https://example.org",
+    "echo \"$(msedge https://example.org)\"","if true; then firefox; fi","\"/usr/bin/firefox\" https://example.org","cd /tmp; '/opt/chromium' a.html","python3 -c 'import playwright'",
+    "bun - <<'E'\nimport { chromium } from 'playwright'\nE","node -e \"require('puppeteer')\"","command firefox","python3 -u -c 'import webbrowser; webbrowser.open(\"https://example.org\")'"])
+    expect([command,blocked(command)]).toEqual([command,true]);
 });
 
 test("classifies worker and bound stops relative to delivery",async()=>{

@@ -126,7 +126,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
     pi.on("tool_call", (event, ctx) => {
       if (event.toolName !== "read") return automation.call({ ...event, input: { ...event.input } });
       const input: unknown = event.input;
-      if (automation.remote && typeof event.input.path === "string" && IMAGE_READ.test(event.input.path.trim())) {
+      if (automation.imagesLocal && typeof event.input.path === "string" && IMAGE_READ.test(event.input.path.trim())) {
         log({ event: "blocked" });
         return { block: true, reason: "Image files of a remote request stay local: they may show more than the target window. Use win.screenshot() on that one window (computer.window({app:'anydesk'})), or lab_screen_find." };
       }
