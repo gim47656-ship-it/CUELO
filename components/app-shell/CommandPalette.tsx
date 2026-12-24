@@ -167,7 +167,7 @@ export function CommandPalette({
                 type="button"
                 aria-current={workspaceLayout.activeView === view ? "true" : undefined}
                 onClick={() => {
-                  if (view === "resource") setResourceTab("characters");
+                  if (view === "resource") setResourceTab("accounts");
                   selectWorkspaceView(view, true);
                 }}
               >

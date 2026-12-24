@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { ActionButton } from "@seed-design/react";
 import { creditMeter, creditSettingFromForm, spentIsMinimum, type BalanceInput, type BalanceWallet, type CreditSettingInput, type CreditWalletId, type HiveCreditSetting, type HiveCreditWallet, type WalletBalance } from "@/lib/api-credits";
-import { providerAccountFace, providerModelFace, ResourceClientError } from "@/lib/hanse-resource-client";
+import { ResourceClientError, singleAccountLabel } from "@/lib/hanse-resource-client";
 import type { Translate } from "./types";
 import { buttonClass, groupClass, classNames } from "./styles";
 import { formatMoney, formatNumber, formatTokens } from "./format";
@@ -159,7 +159,6 @@ export function CreditWalletCard({
       {wallet.rows.length > 0 ? (
         <ul className="m-0 mt-1.5 list-none p-0">
           {wallet.rows.map((row) => {
-            const face = providerModelFace("hive", row.model) ?? providerAccountFace("hive");
             const purposes = row.purposes.map((item) => {
               const label = Object.hasOwn(CREDIT_PURPOSES, item.purpose) ? t(`credits.purpose.${item.purpose}`) : item.purpose;
               return `${label} ${item.costUsd === null ? t("credits.priceUnknown") : formatMoney(item.costUsd)}`;
@@ -172,8 +171,7 @@ export function CreditWalletCard({
             return (
               <CreditRowLine
                 key={row.model}
-                face={face}
-                title={face?.alias ?? row.model}
+                account={singleAccountLabel("hive")}
                 model={row.model}
                 cost={row.costUsd}
                 detail={purposes.length > 0 ? `${detail}\n${purposes.join(" · ")}` : detail}

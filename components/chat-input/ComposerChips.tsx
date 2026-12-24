@@ -2,10 +2,11 @@ import React, { type Dispatch, type RefObject, type SetStateAction } from "react
 import { useI18n } from "@/hooks/useI18n";
 import type { AttachedDocument } from "@/lib/document-attachments";
 import type { SubmissionOutcome } from "@/lib/draft-store";
-import { MAIN_PRESETS, avatarSrcForSeed, displayAlias, mainPresetSelection, type MainPresetSelection } from "@/lib/hanse-resource-client";
+import { MAIN_PRESETS, mainPresetSelection, type MainPresetSelection } from "@/lib/hanse-resource-client";
 import { computePopupPlacement, preferredPopupHeight } from "@/lib/popup-placement";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
 import { PRESET_DEFAULT, PRESET_FULL } from "@/lib/tool-presets";
+import { ProviderIcon } from "../models-config/LazyProviderIcon";
 import type { AttachedImage } from "./attachments";
 import { MODEL_DROPDOWN_MAX_HEIGHT_PX } from "./ModelPicker";
 
@@ -210,8 +211,8 @@ export function PresetChip({
                               {isActive
                                 ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
                                 : <span style={{ width: 10, flexShrink: 0 }} />}
-                              <img className="account-avatar" src={avatarSrcForSeed(entry.seed)} width={20} height={20} alt="" aria-hidden="true" draggable={false} />
-                              <span>{displayAlias(entry.alias)}</span>
+                              <ProviderIcon id={entry.provider} size={16} />
+                              <span>{entry.alias}</span>
                               <span style={{
                                 marginLeft: "auto",
                                 paddingLeft: 12,
@@ -221,7 +222,6 @@ export function PresetChip({
                                 textOverflow: "ellipsis",
                               }}>
                                 {entry.provider}/{entry.model}
-                                {entry.oauthPosition !== undefined ? ` · OAuth ${entry.oauthPosition}` : ""}
                               </span>
                             </button>
                           );

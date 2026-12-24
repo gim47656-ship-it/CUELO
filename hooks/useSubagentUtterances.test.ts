@@ -259,32 +259,10 @@ test("실패한 호출은 요청 대상의 자리로 고정하고 다른 provide
 
   assert.equal(utterances.length, 1);
   assert.equal(utterances[0].provider, "b-ai");
-  assert.equal(utterances[0].label, "ISANA(이사나)");
+  assert.doesNotMatch(utterances[0].label ?? "", /ISANA|이사나/i, "캐릭터 별칭은 표시하지 않는다");
   assert.equal(utterances[0].status, "failed");
   assert.equal(utterances[0].text, "B.AI 모델 해석 실패");
   assert.equal(utterances[0].credentialId, undefined);
-});
-
-test("provider 하나가 모델마다 다른 캐릭터를 가질 때 발화는 모델을 싣는다: 말 전에는 요청 모델, 말한 뒤에는 그 답의 모델", () => {
-  const turns = turnsForTask([
-    '[character-summon alias="MITSU(미츠)" model="hive/zai-org/glm-5.3-flash"]',
-    "인사해 줘.",
-  ].join("\n"));
-  const [anchored] = anchorCharacterSummonChildren(turns, [child("running").snapshot]) as TestChild[];
-  anchored.snapshot.progress.resolvedModel = "hive/zai-org/glm-5.3-flash";
-
-  const pending = utterancesForChild(anchored, read([]), "hive");
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0].provider, "hive");
-  assert.equal(pending[0].model, "zai-org/glm-5.3-flash");
-
-  const greeting: LiveTranscriptView = {
-    id: "entry-1",
-    message: { role: "assistant", model: "zai-org/glm-5.3-flash", provider: "hive", content: [{ type: "text", text: "배달 완료!" }] },
-  };
-  const spoke = utterancesForChild(anchored, read([greeting]), "hive");
-  assert.equal(spoke.length, 1);
-  assert.equal(spoke[0].model, "zai-org/glm-5.3-flash");
 });
 
 test("첫 요청부터 거절된 호출은 메시지의 errorMessage를 본문으로 쓴다", () => {
@@ -312,8 +290,18 @@ test("첫 요청부터 거절된 호출은 메시지의 errorMessage를 본문�
   assert.equal(utterances.length, 1);
   assert.equal(utterances[0].text, "[CharacterSummonRuntime] RIN(린)의 지정 OAuth 계정이 현재 사용할 수 없습니다.");
   assert.equal(utterances[0].status, "failed");
-  assert.equal(utterances[0].label, "RIN(린)");
+  assert.doesNotMatch(utterances[0].label ?? "", /RIN|린/);
   assert.equal(utterances[0].credentialId, 9);
+});
+
+test("spawn 이름이 캐릭터 별칭 그대로인 옛 호출은 이름 없이 계정으로만 표시한다", () => {
+  const turns = turnsForTask('[character-summon alias="YUKI(유키)" model="openai-codex/gpt-6.3-astra"]\n인사해 줘.');
+  const [anchored] = anchorCharacterSummonChildren(turns, [child("failed").snapshot]) as TestChild[];
+  anchored.snapshot.id = "Yuki";
+  const utterances = utterancesForChild(anchored, read([]), "openai-codex");
+  assert.equal(utterances.length, 1);
+  assert.equal(utterances[0].provider, "openai-codex");
+  assert.equal(utterances[0].label, undefined);
 });
 
 test("다른 provider가 남긴 errorMessage도 요청한 캐릭터의 말로 투영하지 않는다", () => {

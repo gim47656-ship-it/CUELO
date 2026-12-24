@@ -10,7 +10,7 @@
 
    The default light and dark themes take these values. Nord and anthracite
    keep their accent and ink but get their own zone steps at the end of this
-   block, so the 1.30 pairs hold there too. The graphite wallpaper look keeps
+   block, so the 1.30 pairs hold there too. The graphite look keeps
    its own tones (excluded below) and gets only the new role names, derived
    from its SEED tokens in the `:root` part.
    SEED semantic tokens are pointed at the same values so SEED components
@@ -126,7 +126,7 @@ html.dark:not([data-omp-theme-name="dark-nord"]):not([data-omp-theme-name="anthr
 
 /* anthracite keeps its achromatic ink and blue accent, but its own block
    folds the list, the rail and the centre into one layer (1.08). These steps
-   give the same 1.30 separation; the graphite look keeps its wallpaper tones. */
+   give the same 1.30 separation; the graphite look keeps its own tones. */
 html.dark[data-omp-theme-name="anthracite"]:not([data-cuelo-look="graphite"]) {
   --bg: #1F1F1F;
   --bg-panel: #363636;

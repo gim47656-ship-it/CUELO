@@ -37,7 +37,7 @@ import { QuestionRail, type RailQuestion } from "./QuestionRail";
 import { InterruptedRunNotice } from "./RunStatusBanners";
 import { InlineUtterancesProvider } from "./workspace/InlineUtteranceThread";
 import { useInlineUtterances } from "@/hooks/useInlineUtterances";
-import { useAccountFace } from "@/hooks/useAccountFaces";
+import { useAccountLabel } from "@/hooks/useAccountLabel";
 import { useLiveOutputRate } from "@/hooks/useLiveOutputRate";
 import { MAIN_PRESETS } from "@/lib/hanse-resource-client";
 import {
@@ -53,7 +53,6 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { TodoStrip } from "./TodoStrip";
 import { OmpWordmark } from "./OmpWordmark";
-import { StudioArt } from "./StudioArt";
 import { useI18n } from "@/hooks/useI18n";
 import {
   useAgentSession,
@@ -242,21 +241,16 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // 모델 칩으로 같은 provider의 다른 모델을 고르거나 추론 강도를 바꿔도 프리셋은 그대로 보인다.
   // 세션에서는 런타임이 답한 실제 계정 자리를, 새 대화에서는 이 대화에 대기 중인 선택만 본다 —
   // 브라우저 전역 기억이나 「유일한 활성 계정」 추측으로 계정 자리를 메우지 않는다.
-  const sessionAccountFace = useAccountFace(session?.id, displayModelValue?.provider, undefined, displayModelValue?.modelId);
+  const sessionAccount = useAccountLabel(session?.id, displayModelValue?.provider, undefined);
   const mainPresetActiveAlias = useMemo(() => {
     if (!displayModelValue) return null;
-    const accountPosition = isNew
-      ? newSessionAccount
-      : MAIN_PRESETS.find((entry) => entry.seed === sessionAccountFace?.seed)?.oauthPosition;
-    // provider 하나가 모델마다 다른 캐릭터를 가질 때(hive: ISANA·MITSU)는 세션 얼굴(모델로 정한다)의 자리와 같은 항목만 고른다.
     return MAIN_PRESETS.find(
       (entry) =>
         entry.provider === displayModelValue.provider
         && (entry.oauthPosition === undefined
-          ? sessionAccountFace === null || sessionAccountFace.seed === entry.seed
-          : entry.oauthPosition === accountPosition),
+          || (isNew ? entry.oauthPosition === newSessionAccount : entry.alias === sessionAccount?.alias)),
     )?.alias ?? null;
-  }, [displayModelValue, isNew, newSessionAccount, sessionAccountFace]);
+  }, [displayModelValue, isNew, newSessionAccount, sessionAccount]);
 
   const sessionBusy = agentRunning || bashRunning;
   const dependencyWaiting = agentRunning
@@ -869,7 +863,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
                 </span>
               </div>
             </div>
-            <StudioArt />
             {messageCwd && !composerStartPlace && (
               <section className="empty-workspace-context" aria-label={t("chat.emptyProjectLabel")}>
                 <div className="empty-workspace-context-text">

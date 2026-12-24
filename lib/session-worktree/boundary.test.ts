@@ -109,7 +109,7 @@ if (!mode) {
       expect(reads).toBe(0);
       const model = { provider: "anthropic", modelId: "claude-opus-5-6" };
       const first = await create({ ...opt, createRequestId: id });
-      expect(first).toMatchObject({ oauthPosition: 1, quotaGuard: { ...model, applied: true, alias: "MIO(미오)", left: 60, count: 1, total: 1, max: 0, primaryProvider: "openai-codex", targetProvider: "anthropic" } });
+      expect(first).toMatchObject({ oauthPosition: 1, quotaGuard: { ...model, applied: true, alias: "Claude 2", left: 60, count: 1, total: 1, max: 0, primaryProvider: "openai-codex", targetProvider: "anthropic" } });
       expect(starts.pop()).toMatchObject({ initialModel: model, accountOauthPosition: 1, thinkingLevel: "auto" });
       await create({ ...opt, thinkingLevel: "high" });
       expect(starts.pop()?.thinkingLevel).toBe("high");
@@ -131,7 +131,7 @@ if (!mode) {
       role = "anthropic/claude-opus-5-6:auto";
       scenario = "opus-tight";
       const astra = { provider: "openai-codex", modelId: "gpt-6.3-astra" };
-      expect(await create(opt)).toMatchObject({ oauthPosition: 1, quotaGuard: { ...astra, applied: true, alias: "NAGI(나기)", left: 60, count: 1, total: 1, max: 0, primaryProvider: "anthropic", targetProvider: "openai-codex" } });
+      expect(await create(opt)).toMatchObject({ oauthPosition: 1, quotaGuard: { ...astra, applied: true, alias: "Codex 2", left: 60, count: 1, total: 1, max: 0, primaryProvider: "anthropic", targetProvider: "openai-codex" } });
       expect(starts.pop()).toMatchObject({ initialModel: astra, accountOauthPosition: 1 });
       expect(settingsCwds.at(-1)).toBe(root);
       expect((await create({ ...opt, ...explicit })).quotaGuard).toEqual({ applied: false, reason: "explicit_model" });

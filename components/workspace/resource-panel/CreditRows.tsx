@@ -1,4 +1,5 @@
-import { AccountAvatar } from "../AccountAvatar";
+import { ProviderIcon } from "../../models-config/LazyProviderIcon";
+import type { AccountLabel } from "@/lib/hanse-resource-client";
 import type { Translate } from "./types";
 import { formatMoney } from "./format";
 
@@ -16,18 +17,15 @@ export function creditReason(t: Translate, code: string | null | undefined, fall
 }
 
 export function CreditRowLine({
-  face,
-  provider = "hive",
-  title,
+  account,
   model,
   cost,
   costMinimum = false,
   detail,
   t,
 }: {
-  face: { seed: number; alias: string } | null;
-  provider?: string;
-  title: string;
+  /** 이 사용량을 낸 계정. 카드 제목이 이미 계정을 말하면 생략한다. */
+  account?: AccountLabel | null;
   model: string;
   cost: number | null;
   /** 일부 요청 비용이 미상이라 cost가 하한이다. */
@@ -36,11 +34,15 @@ export function CreditRowLine({
   t: Translate;
 }) {
   return (
-    <li className="flex min-w-0 items-start gap-2 py-1.5">
-      {face ? <AccountAvatar seed={face.seed} size={28} provider={provider} billingProvider={provider} /> : <span className="w-7 shrink-0" aria-hidden="true" />}
-      <div className="min-w-0 flex-1">
+    <li className="py-1.5">
+      <div className="min-w-0">
         <div className="flex min-w-0 items-baseline gap-1.5">
-          {title ? <span className="shrink-0 text-[13px] font-medium text-text">{title}</span> : null}
+          {account ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-text">
+              <ProviderIcon id={account.provider} size={14} />
+              {account.alias}
+            </span>
+          ) : null}
           <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-dim">{model}</span>
           <span className="shrink-0 font-mono text-xs tabular-nums text-text">
             {cost === null ? t("credits.priceUnknown") : `${costMinimum ? "≥" : ""}${formatMoney(cost)}`}

@@ -157,7 +157,7 @@ export interface AgentCompletionResult {
   sessionId: string | null;
   provider?: string;
   credentialId?: number;
-  /** 그 답을 만든 모델 id. hive처럼 provider 하나가 모델마다 다른 캐릭터를 가질 때 얼굴을 고르는 근거다. */
+  /** 그 답을 만든 모델 id. */
   model?: string;
 }
 

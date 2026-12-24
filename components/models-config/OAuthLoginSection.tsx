@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { renderMessageSlots } from "@/lib/i18n/slots";
 import { openExternal } from "@/lib/open-external";
-import { AccountAvatar } from "../workspace/AccountAvatar";
+import { ProviderIcon } from "./LazyProviderIcon";
 import shared from "../SettingsConfig.module.css";
 import { SectionTitle } from "./fields";
 import type { OAuthLoginState, OAuthProvider } from "./types";
@@ -12,13 +12,12 @@ import type { OAuthLoginState, OAuthProvider } from "./types";
 // ── OAuth detail ──────────────────────────────────────────────────────────────
 
 /**
- * 사이드바 사용량에서 「재로그인」을 눌러 열었을 때의 대상 계정. 얼굴·별칭·가린 식별자로 어느
+ * 사이드바 사용량에서 「재로그인」을 눌러 열었을 때의 대상 계정. 계정 이름·가린 식별자로 어느
  * 계정으로 로그인해야 하는지 보여 주며, 원문 식별자나 토큰은 담지 않는다.
  */
 export interface OAuthReloginTarget {
   provider: string;
   alias: string;
-  seed: number;
   masked: string;
   /** provider 안의 안정 identity. 로그인 뒤 같은 계정이 돌아왔는지 이 값으로만 확인한다. */
   accountKey?: string;
@@ -212,7 +211,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
       </div>
 
       {/* 재로그인 대상. 오류는 해결될 때까지 이 자리에 남고, 어느 계정으로 로그인해야 하는지를
-          얼굴·별칭·가린 식별자로 보여 준다. */}
+          서비스 아이콘·계정 이름·가린 식별자로 보여 준다. */}
       {relogin && (
         <div
           role="note"
@@ -220,7 +219,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
           className={shared.panel}
           style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 12px" }}
         >
-          <AccountAvatar seed={relogin.target.seed} size={32} provider={relogin.target.provider} />
+          <ProviderIcon id={relogin.target.provider} size={24} />
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
             <span style={{ fontSize: 11, color: "var(--text-dim)" }}>{t("relogin.title")}</span>
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", overflowWrap: "anywhere" }}>

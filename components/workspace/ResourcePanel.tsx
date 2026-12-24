@@ -13,16 +13,16 @@ import { dayLabel } from "./resource-panel/format";
 import { UsageView } from "./resource-panel/UsageView";
 import { ApiCreditsView } from "./resource-panel/ApiCredits";
 import { ModelsView } from "./resource-panel/ModelsView";
-import { CharacterRosterView } from "./resource-panel/CharacterRosterView";
+import { AccountModelsView } from "./resource-panel/AccountModelsView";
 
 export { ResetConfirmation, focusResetTrigger } from "./resource-panel/ResetConfirmation";
 export { UsageAccount } from "./resource-panel/UsageAccount";
 export { UsageView } from "./resource-panel/UsageView";
 export { ApiCreditsCards, ApiCreditsView } from "./resource-panel/ApiCredits";
 export { ModelsView } from "./resource-panel/ModelsView";
-export { CharacterRosterView } from "./resource-panel/CharacterRosterView";
+export { AccountModelsView } from "./resource-panel/AccountModelsView";
 
-export type ResourceTab = "characters" | "usage" | "models";
+export type ResourceTab = "accounts" | "usage" | "models";
 
 export interface ResourcePanelProps {
   open: boolean;
@@ -59,7 +59,7 @@ export function ResourcePanel({
   modelsStateRef.current = modelsState;
 
   useEffect(() => {
-    if (!open || activeTab !== "characters") return;
+    if (!open || activeTab !== "accounts") return;
     const controller = new AbortController();
     setProviderConnections(null);
     void Promise.all([
@@ -168,13 +168,13 @@ export function ResourcePanel({
         onValueChange={(value) => onTabChange(value as ResourceTab)}
       >
         <Tabs.List aria-label="계정과 사용량 보기">
-          <Tabs.Trigger value="characters">계정별 모델</Tabs.Trigger>
+          <Tabs.Trigger value="accounts">계정별 모델</Tabs.Trigger>
           <Tabs.Trigger value="usage">계정 한도</Tabs.Trigger>
           <Tabs.Trigger value="models">모델 통계</Tabs.Trigger>
           <Tabs.Indicator />
         </Tabs.List>
-        <Tabs.Content value="characters" className="resource-view-content">
-          <CharacterRosterView reports={usageState.data?.reports} providerConnections={providerConnections} />
+        <Tabs.Content value="accounts" className="resource-view-content">
+          <AccountModelsView reports={usageState.data?.reports} providerConnections={providerConnections} />
         </Tabs.Content>
         <Tabs.Content value="usage" className="resource-view-content">
           <div className="resource-usage-toolbar">

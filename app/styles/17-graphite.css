@@ -8,11 +8,8 @@
 
    Colours are the Material 3 SchemeNeutral dark roles generated once from
    #5b6470 (@material/material-color-utilities, not a dependency), written as
-   static values. Layout: one fixed wallpaper layer behind the app, the
-   sidebar and the chat panel float as separate 16px panels, the chat panel is
-   clear and only the transcript column and the composer sit on a near-opaque
-   backing, so the characters on the right of the wallpaper stay visible in
-   the margin beside the column. No per-panel backdrop-filter.
+   static values. Layout: the sidebar and the chat panel float as separate 16px
+   panels on the darker wall colour.
    =========================================================================== */
 html.dark[data-cuelo-look="graphite"] {
   --gt-surface: #131314;
@@ -29,21 +26,11 @@ html.dark[data-cuelo-look="graphite"] {
   /* primary at 18% over surfaceContainer, resolved so it reads the same on
      every surface it lands on */
   --gt-selected: #3c3e41;
-  /* translucent panel and the reading backing over the wallpaper */
-  --gt-panel: rgb(31 32 33 / 0.82);
-  --gt-backing: rgb(27 27 29 / 0.94);
   /* the one brand colour (logo lamp), spent on the send action only */
   --gt-amber: #e08c00;
   --gt-amber-hover: #f5a524;
   --gt-on-amber: #1b1b1d;
-  /* wallpaper: the fill is the image's own left wall colour with the same 38%
-     dim applied, so the feathered edge of the image disappears into it */
-  --gt-dim: brightness(0.62);
-  --gt-wall: #1e1f21;
-  --gt-wallpaper: none;
-  /* the backing fades out over this width so a character next to the column
-     is not cut by a hard edge; the text area inside stays at full backing */
-  --gt-band-feather: 48px;
+  --gt-wall: var(--gt-surface);
 
   --seed-color-bg-layer-basement: var(--gt-surface);
   --seed-color-bg-layer-default: var(--gt-surface-low);
@@ -80,65 +67,19 @@ html.dark[data-cuelo-look="graphite"] {
   background: var(--gt-wall);
 }
 
-html.dark[data-cuelo-look="graphite"][data-cuelo-wallpaper="default"] {
-  --gt-wall: #212124;
-  --gt-wallpaper: url("/wallpapers/graphite-default.webp");
-}
-
-/* Keep the canal visible if the private office portrait is unavailable. */
-html.dark[data-cuelo-look="graphite"][data-cuelo-wallpaper="office"] {
-  --gt-wall: #1e2022;
-  --gt-wallpaper: url("/api/office-characters/wallpaper.webp") center / cover no-repeat,
-    url("/wallpapers/canal.webp");
-}
-
 html.dark[data-cuelo-look="graphite"] body {
   background: transparent;
 }
 
-/* The 3:2 image is anchored right at full height, so its characters (right
-   ~45%) land in the margin beside the transcript column; its left edge fades
-   into the wall colour. Dim the image without dimming the conversation. */
-html.dark[data-cuelo-look="graphite"] body::before,
-html.dark[data-cuelo-look="graphite"] .upkeep-view::before {
-  content: "";
-  position: fixed;
-  inset-block-start: 0;
-  inset-inline-end: 0;
-  z-index: -1;
-  block-size: 100%;
-  aspect-ratio: 3 / 2;
-  background: var(--gt-wallpaper) center / cover no-repeat;
-  filter: var(--gt-dim);
-  mask-image: linear-gradient(to right, transparent, #000 16%);
-  pointer-events: none;
-}
-
-html.dark[data-cuelo-look="graphite"] .upkeep-view::before {
-  position: absolute;
-}
-
 /* --- planes --------------------------------------------------------------- */
 html.dark[data-cuelo-look="graphite"] .workspace-shell,
-html.dark[data-cuelo-look="graphite"] .workspace-session-region,
 html.dark[data-cuelo-look="graphite"] .chat-session-scroll,
-html.dark[data-cuelo-look="graphite"] .chat-window[data-empty-start] {
+html.dark[data-cuelo-look="graphite"] .chat-window {
   background: transparent;
 }
 
-/* One continuous column backing behind the transcript and the composer. */
-html.dark[data-cuelo-look="graphite"] .chat-window {
-  /* half the reading measure plus the column padding and a little air; declared here, not on
-     html, so it follows the measure the shell widens on wide windows */
-  --gt-band-half: calc(var(--reading-measure) / 2 + 28px);
-  /* deslop-ignore-next-line 06 df-08 -- graphite look: the backing band feathers into the wallpaper; kept as an accepted look carry-over (after/m1/design-decisions.md 「Smaller replacements」) */
-  background: linear-gradient(
-    to right,
-    transparent calc(50% - var(--gt-band-half) - var(--gt-band-feather)),
-    var(--gt-backing) calc(50% - var(--gt-band-half)),
-    var(--gt-backing) calc(50% + var(--gt-band-half)),
-    transparent calc(50% + var(--gt-band-half) + var(--gt-band-feather))
-  );
+html.dark[data-cuelo-look="graphite"] .workspace-session-region {
+  background: var(--gt-surface-low);
 }
 
 html.dark[data-cuelo-look="graphite"] .chat-composer-dock {
@@ -151,28 +92,7 @@ html.dark[data-cuelo-look="graphite"] .chat-composer {
   background: transparent !important;
 }
 
-/* Empty start screen: the panel stays clear; the card and the composer each
-   carry their own backing. */
-html.dark[data-cuelo-look="graphite"] .chat-empty-start {
-  padding-inline: var(--seed-dimension-x2);
-  border-radius: var(--seed-radius-r4);
-  background: var(--gt-backing);
-}
-
-html.dark[data-cuelo-look="graphite"] .chat-window[data-empty-start] .chat-composer-dock {
-  --gt-band-half: calc(var(--reading-measure) / 2 + 16px);
-  /* deslop-ignore-next-line 06 df-08 -- graphite look: the backing band feathers into the wallpaper; kept as an accepted look carry-over (after/m1/design-decisions.md 「Smaller replacements」) */
-  background: linear-gradient(
-    to right,
-    transparent calc(50% - var(--gt-band-half) - var(--gt-band-feather)),
-    var(--gt-backing) calc(50% - var(--gt-band-half)),
-    var(--gt-backing) calc(50% + var(--gt-band-half)),
-    transparent calc(50% + var(--gt-band-half) + var(--gt-band-feather))
-  );
-}
-
-/* Header and sidebar: opaque graphite on narrow screens (the drawer slides
-   over the transcript), translucent floating panels once there is room. */
+/* Header and sidebar: opaque graphite, floating panels once there is room. */
 html.dark[data-cuelo-look="graphite"] .workspace-header-stack {
   background: var(--gt-surface-container);
   box-shadow: none;
@@ -220,11 +140,6 @@ html.dark[data-cuelo-look="graphite"] .navigator-project-row {
   html.dark[data-cuelo-look="graphite"] .sidebar-container,
   html.dark[data-cuelo-look="graphite"] .workspace-session-region {
     border-radius: var(--seed-radius-r4);
-  }
-
-  html.dark[data-cuelo-look="graphite"] .sidebar-container,
-  html.dark[data-cuelo-look="graphite"] .workspace-header-stack {
-    background: var(--gt-panel);
   }
 }
 
@@ -312,7 +227,7 @@ html.dark[data-cuelo-look="graphite"] .chat-composer-send:hover:not(:disabled) {
   color: var(--gt-on-amber) !important;
 }
 
-/* --- upkeep page: same wallpaper; list and inspector as panels, the table on the backing --- */
+/* --- upkeep page: list and inspector as panels, the table on the chat surface --- */
 html.dark[data-cuelo-look="graphite"] .upkeep-view {
   background: var(--gt-wall);
 }
@@ -323,5 +238,5 @@ html.dark[data-cuelo-look="graphite"] .upkeep-inspector {
 }
 
 html.dark[data-cuelo-look="graphite"] .upkeep-main {
-  background: var(--gt-backing);
+  background: var(--gt-surface-low);
 }

@@ -4,10 +4,10 @@ import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { estimateUpdatedTokens, getAssistantErrorMessage, getTokenEstimateText, isHiddenAssistantBlock, toolCallDurations as measureToolCallDurations, type TokenEstimateCacheEntry } from "@/lib/message-display";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
-import { useAccountFace } from "@/hooks/useAccountFaces";
-import { CHARACTER_ROSTER, characterRoster, displayAlias, providerDisplayName } from "@/lib/hanse-resource-client";
+import { useAccountLabel } from "@/hooks/useAccountLabel";
+import { MAIN_PRESETS, providerDisplayName } from "@/lib/hanse-resource-client";
 import { useAnswerStatusText } from "../answer-status/i18n";
-import { AccountAvatar } from "../workspace/AccountAvatar";
+import { ProviderIcon } from "../models-config/LazyProviderIcon";
 import { TurnWrittenFiles } from "../TurnWrittenFiles";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import type { AssistantMessage, ToolResultMessage, TextContent } from "@/lib/types";
@@ -47,19 +47,16 @@ export function AssistantMessageView({
   const { hideThinkingBlock } = useDisplaySettings();
   const time = showTimestamp ? formatTime(message.timestamp) : null;
   // 이 답을 만든 계정. 기록에 `credentialId` 가 있으면 그것이, 없으면 실행 중 세션의 pin 이
-  // 답하고, 둘 다 없으면 `null` 이다(그때는 얼굴도 별칭도 그리지 않는다).
-  const recordedFace = useAccountFace(sessionId, message.provider, message.credentialId, message.model);
-  // 음성 통화 답은 Codex가 만들지만(푸터 그대로) 얼굴·이름은 실제로 말한 캐릭터다. 기록에 화자가
-  // 없거나 목록에 없는 별칭이면 계정 얼굴을 그대로 쓴다.
-  const liveSpeakerEntry = message.liveSpeaker
-    ? characterRoster().find((entry) => entry.alias === message.liveSpeaker?.alias)
-      ?? CHARACTER_ROSTER.find((entry) => entry.alias === message.liveSpeaker?.alias)
-    : undefined;
-  // 사무실 모드에서는 기본 자리의 별칭으로 기록된 화자도 그 자리를 대신하는 캐릭터로 보인다.
-  const accountFace = liveSpeakerEntry ? { seed: liveSpeakerEntry.seed, alias: displayAlias(liveSpeakerEntry.alias) } : recordedFace;
-  const nativeVoice = Boolean(liveSpeakerEntry) && message.liveSpeaker?.mode === "native";
+  // 답하고, 둘 다 없으면 `null` 이다(그때는 아이콘도 계정 이름도 그리지 않는다).
+  const recordedAccount = useAccountLabel(sessionId, message.provider, message.credentialId);
+  // 음성 통화 답은 Codex가 만들지만(푸터 그대로) 앞머리는 통화를 연 Main 계정이다. 기록에 화자가
+  // 없거나 지금 쓰지 않는 이름이면 답을 만든 계정을 그대로 쓴다.
+  const liveAccount = message.liveSpeaker && MAIN_PRESETS.find((entry) => entry.alias === message.liveSpeaker?.alias);
+  const account = liveAccount ?? recordedAccount;
+  const nativeVoice = message.liveSpeaker?.mode === "native";
   const { st } = useAnswerStatusText();
   const modelLabel = modelNames?.[`${message.provider}:${message.model}`] ?? modelNames?.[message.model] ?? message.model;
+  const providerLabel = assistantProviderLabel(message, t);
   const blockItems = useMemo(() => (message.content ?? [])
     .map((block, originalIndex) => ({ block, originalIndex }))
     .filter(({ block }) => !isHiddenAssistantBlock(block, { isStreaming, hideThinking: hideThinkingBlock })), [message.content, isStreaming, hideThinkingBlock]);
@@ -189,11 +186,8 @@ export function AssistantMessageView({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      {/* 누가 이 답을 만들었는가: 계정(얼굴 + 별칭) 다음에 provider · 모델.
-          계정을 특정하지 못하면 앞의 둘이 빠지고 provider · 모델만 남는다. 얼굴이 줄의
-          중심이므로 별칭은 한 단계 크게, provider · 모델은 보조 크기로 남겨 위계를 만든다.
-          줄 높이는 얼굴이 있을 때만 얼굴 크기로 잡는다 — 얼굴이 없는 기록까지 그 높이를
-          비워 두면 옛 대화가 통째로 성기게 벌어진다. */}
+      {/* 누가 이 답을 만들었는가: 계정(서비스 아이콘 + 계정 이름) 다음에 provider · 모델.
+          계정을 특정하지 못하면 앞의 둘이 빠지고 provider · 모델만 남는다. */}
       <div
         className="message-assistant-role"
         style={{
@@ -203,18 +197,17 @@ export function AssistantMessageView({
           display: "flex",
           alignItems: "center",
           gap: 9,
-          ...(accountFace ? { minHeight: 40 } : null),
         }}
       >
         {message.provider && (
           <>
-            {accountFace && <AccountAvatar seed={accountFace.seed} size={40} provider={message.provider} />}
-            {accountFace && (
-              <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{accountFace.alias}</span>
+            {account && <ProviderIcon id={account.provider} size={18} />}
+            {account && (
+              <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{account.alias}</span>
             )}
             {nativeVoice && <span>{st("live.nativeVoice")}</span>}
-            {/* 모델 이름은 계속 보이되 별칭 옆의 보조 정보로 남는다. */}
-            <span>{`${assistantProviderLabel(message, t)} · ${modelLabel}`}</span>
+            {/* 모델 이름은 계속 보이되 계정 이름 옆의 보조 정보로 남는다. 계정 이름이 곧 서비스 이름이면 되풀이하지 않는다. */}
+            <span>{providerLabel === account?.alias ? modelLabel : `${providerLabel} · ${modelLabel}`}</span>
           </>
         )}
         {/* Live token/throughput telemetry is not a per-message label; it

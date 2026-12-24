@@ -1,7 +1,6 @@
 "use client";
 
 import type { Translate } from "./types";
-import { StudioArt } from "../StudioArt";
 
 /** The conversation area when no chat is open: opening a requested cwd, its error, or the getting-started hint. */
 export function TranscriptPlaceholder({
@@ -43,7 +42,6 @@ export function TranscriptPlaceholder({
   ) : showPlaceholder ? (
     <div className="workspace-start">
       <div className="workspace-start-guide">
-        <StudioArt />
         {activeCwd ? (
           <p>{translate("workspace.selectSession")}</p>
         ) : (

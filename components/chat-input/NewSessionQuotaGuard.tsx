@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { useOfficeCharacters } from "@/hooks/useAccountFaces";
-import { displayAlias, MAIN_PRESETS, mainPresetSelection, type MainPresetSelection, type UsageReport } from "@/lib/hanse-resource-client";
+import { MAIN_PRESETS, mainPresetSelection, type MainPresetSelection, type UsageReport } from "@/lib/hanse-resource-client";
 import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "@/lib/new-session-quota-guard";
 import styles from "./NewSessionQuotaGuard.module.css";
 
 const key = "omp-web:quota-guard-auto-opus";
-const yuki = MAIN_PRESETS.find(p => p.provider === "openai-codex" && p.oauthPosition === 0)!;
+const firstCodex = MAIN_PRESETS.find(p => p.provider === "openai-codex" && p.oauthPosition === 0)!;
 const labels = { "openai-codex": "Codex", anthropic: "Claude" } as const;
 type GuardedProvider = keyof typeof labels;
 type Options = {
@@ -20,9 +19,9 @@ type Options = {
 };
 type Applied = { alias: string; primaryProvider: GuardedProvider; revertPreset: MainPresetSelection; revertLabel: string };
 
-/** Codex goes back to YUKI's seat; Claude goes back to the original model without an account pin. */
+/** Codex goes back to its first account; Claude goes back to the original model without an account pin. */
 function revertTarget(provider: GuardedProvider, modelId: string): Pick<Applied, "revertPreset" | "revertLabel"> {
-  if (provider === "openai-codex") return { revertPreset: mainPresetSelection(yuki), revertLabel: displayAlias(yuki.alias) };
+  if (provider === "openai-codex") return { revertPreset: mainPresetSelection(firstCodex), revertLabel: firstCodex.alias };
   const opus = /^claude-opus-(\d+)-(\d+)$/.exec(modelId);
   const alias = opus ? `Opus ${opus[1]}.${opus[2]}` : modelId;
   return { revertPreset: { alias, provider, modelId }, revertLabel: alias };
@@ -31,7 +30,6 @@ function revertTarget(provider: GuardedProvider, modelId: string): Pick<Applied,
 // ChatWindow is keyed by the draft/session, unlike the start area which can temporarily disappear.
 export function useNewSessionQuotaGuard({ eligible, provider, modelId, automaticModel, reports, receivedAt, select }: Options) {
   const { t } = useI18n();
-  useOfficeCharacters();
   const [enteredAt] = useState(Date.now);
   const [auto, setAuto] = useState(() => {
     try { return typeof window !== "undefined" && localStorage.getItem(key) === "1"; }
@@ -76,14 +74,14 @@ export function useNewSessionQuotaGuard({ eligible, provider, modelId, automatic
   const banner = eligible && !closed && (applied || offer) ? (
     <div className={styles.guard}>
       {applied ? <>
-        <span role="status">{t("quota.selected", { provider: labels[applied.primaryProvider], alias: displayAlias(applied.alias) })}</span>
+        <span role="status">{t("quota.selected", { provider: labels[applied.primaryProvider], alias: applied.alias })}</span>
         <button type="button" onClick={() => void choose(applied.revertPreset)}>{t("quota.undo", { alias: applied.revertLabel })}</button>
         {auto && <button type="button" onClick={() => preference(false)}>{t("quota.off")}</button>}
       </> : offer && <>
         <span>{offer.count ? t("quota.blocked", { provider: labels[offer.primaryProvider], total: offer.total, count: offer.count }) :
           offer.max === null ? labels[offer.primaryProvider] : t("quota.weekly", { provider: labels[offer.primaryProvider], weekly: offer.max })}
-          {" / "}{t("quota.target", { provider: labels[offer.targetProvider], alias: offer.displayAlias, left: offer.left })}</span>
-        <button type="button" onClick={() => void choose(offer.preset)}>{t("quota.start", { alias: offer.displayAlias })}</button>
+          {" / "}{t("quota.target", { provider: labels[offer.targetProvider], alias: offer.preset.alias, left: offer.left })}</span>
+        <button type="button" onClick={() => void choose(offer.preset)}>{t("quota.start", { alias: offer.preset.alias })}</button>
         <label><input type="checkbox" checked={auto} onChange={e => preference(e.target.checked)} />{t("quota.auto")}</label>
       </>}
       {saveError && <span role="alert">{t("credits.saveFailed", { reason: saveError })}</span>}

@@ -3,10 +3,10 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { InlineUtterance } from "@/lib/inline-utterance";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { useAccountFace } from "@/hooks/useAccountFaces";
+import { useAccountLabel } from "@/hooks/useAccountLabel";
 import { providerDisplayName } from "@/lib/hanse-resource-client";
 import { MarkdownBody } from "@/components/MarkdownBody";
-import { AccountAvatar } from "./AccountAvatar";
+import { ProviderIcon } from "../models-config/LazyProviderIcon";
 
 /** 접지 않고 보여 주는 줄 수. 이보다 길면 접고 「더보기」를 붙인다. */
 const COLLAPSE_LINES = 12;
@@ -40,7 +40,7 @@ export function InlineUtterancesProvider({
  *
  * 자식이 없던 턴에서는 아무것도 그리지 않는다 — 어느 턴에 발화가 있는지는 이 컴포넌트만
  * 알고, 그 밖의 대화 항목은 다시 그리지 않는다. 화자마다 한 단계씩 들어가지 않는다:
- * 모두 같은 층에 서고, 누구인지는 머리의 얼굴과 이름이 말한다.
+ * 모두 같은 층에 서고, 누구인지는 머리의 아이콘과 이름이 말한다.
  */
 export function InlineTurnThreads({
   turnIndex,
@@ -80,8 +80,8 @@ export function InlineTurnThreads({
 }
 
 /**
- * 발화 하나. 얼굴은 `provider` 와 `credentialId` 로만 고른다 — `label` 은 화면에 붙는
- * 표시 텍스트일 뿐 얼굴 해소에는 관여하지 않는다.
+ * 발화 하나. 계정은 `provider` 와 `credentialId` 로만 고른다 — `label` 은 화면에 붙는
+ * 표시 텍스트일 뿐 계정을 고르는 데는 관여하지 않는다.
  */
 function InlineUtteranceBlock({
   utterance,
@@ -95,7 +95,7 @@ function InlineUtteranceBlock({
   onOpenFile?: OpenFileHandler;
 }) {
   const accountSessionId = utterance.accountSessionId === null ? undefined : utterance.accountSessionId ?? sessionId;
-  const accountFace = useAccountFace(accountSessionId, utterance.provider, utterance.credentialId, utterance.model);
+  const account = useAccountLabel(accountSessionId, utterance.provider, utterance.credentialId);
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -110,9 +110,8 @@ function InlineUtteranceBlock({
 
   const hasText = utterance.text.trim().length > 0;
   const name = utterance.label?.trim();
-  const speaker = accountFace?.alias ?? name ?? providerDisplayName(utterance.provider);
-  const romanAlias = accountFace?.alias.split("(", 1)[0]?.trim();
-  const taskLabel = accountFace && name && name !== accountFace.alias && name !== romanAlias
+  const speaker = account?.alias ?? name ?? providerDisplayName(utterance.provider);
+  const taskLabel = account && name && name !== account.alias
     ? `작업 · ${name}`
     : null;
   const statusLabel = utterance.status === "failed"
@@ -130,10 +129,9 @@ function InlineUtteranceBlock({
           marginBottom: 2,
           fontSize: 11,
           color: "var(--text-dim)",
-          ...(accountFace ? { minHeight: 40 } : null),
         }}
       >
-        {accountFace && <AccountAvatar seed={accountFace.seed} size={40} provider={utterance.provider} />}
+        {account && <ProviderIcon id={account.provider} size={18} />}
         <div style={{ minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{speaker}</span>

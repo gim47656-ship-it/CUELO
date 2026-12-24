@@ -8,17 +8,16 @@ import { readSpawnBrief } from "./harness-contracts/spawn-brief.mjs";
  * 하나로 정규화한 뒤 렌더러 한 곳이 그린다. 출처를 아는 코드는 어댑터 안에만 있고
  * 렌더러에는 없다 — 화자가 늘어도 렌더러는 그대로다.
  *
- * 얼굴을 고르는 입력은 `provider`·`model`·`credentialId` 셋뿐이다. `label` 은 화면에 붙는
- * 표시 텍스트일 뿐 얼굴 해소에 관여하지 않는다.
+ * 계정을 고르는 입력은 `provider`·`credentialId` 둘뿐이다. `label` 은 화면에 붙는
+ * 표시 텍스트일 뿐 계정을 고르는 데 관여하지 않는다.
  */
 export interface InlineUtterance {
   /** 같은 발화를 다시 그릴 때 자리를 지키는 키. 폴링이 반복돼도 값이 변하지 않아야 한다. */
   key: string;
   /** 발화가 붙을 턴 — 그 턴을 연 사용자 메시지의 인덱스. */
   turnIndex: number;
-  /** 계정을 가리키는 입력. 얼굴은 이 셋으로만 고른다. `model` 은 provider 하나가 모델마다 다른 캐릭터를 가질 때(hive)만 쓴다. */
+  /** 계정을 가리키는 입력. 계정 이름은 이 둘로만 고른다. */
   provider: string;
-  model?: string;
   credentialId?: number;
   /** 계정 pin의 소유 세션. null이면 부모 세션 계정을 대체 근거로 쓰지 않는다. */
   accountSessionId?: string | null;
@@ -27,7 +26,7 @@ export interface InlineUtterance {
    * 자기 출처 이름을 앞에 붙여 만든다. 같은 화자의 발화인지 가리는 유일한 근거다.
    */
   speakerId: string;
-  /** 화자의 표시 이름(예: 자식의 spawn 이름). 없으면 별칭만 그린다. */
+  /** 화자의 표시 이름(예: 자식의 spawn 이름). 없으면 계정 이름만 그린다. */
   label?: string;
   text: string;
   status: InlineUtteranceStatus;

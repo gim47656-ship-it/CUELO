@@ -14,7 +14,7 @@ export type WorkspaceViewId = (typeof WORKSPACE_VIEW_IDS)[number];
 export const WORKSPACE_PANEL_VIEW_IDS = ["process", "efficiency", "subagents", "files", "resource", "sidechat", "plugins", "memory"] as const;
 export type WorkspacePanelViewId = (typeof WORKSPACE_PANEL_VIEW_IDS)[number];
 
-export const WORKSPACE_RESOURCE_TABS = ["characters", "usage", "models"] as const;
+export const WORKSPACE_RESOURCE_TABS = ["accounts", "usage", "models"] as const;
 export type WorkspaceResourceTab = (typeof WORKSPACE_RESOURCE_TABS)[number];
 
 export const WORKSPACE_EFFICIENCY_TABS = ["governor", "lab"] as const;

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { applyOfficeCharacters, getOfficeCharacters, type UsageLimit, type UsageReport } from "./hanse-resource-client";
+import type { UsageLimit, UsageReport } from "./hanse-resource-client";
 import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "./new-session-quota-guard";
 
 const now = 1_800_000_000_000;
@@ -85,20 +85,8 @@ test("5h avoidance, then weekly pace slack, weekly used, 5h used and seat order"
   expect(choice(seat(0, meter("7d", 90), opusExhausted))).toBe(0);
   expect(choice(seat(0, meter("7d", 60), scoped("fable")), claude(50, 1))).toBe(0);
   expect(check(codex(10), seat(0, meter("7d", 60), scoped("opus")), claude(50, 1))).toMatchObject({
-    left: 50, preset: { alias: "MIO(미오)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 1 },
+    left: 50, preset: { alias: "Claude 2", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 1 },
   });
-});
-
-test("office alias changes the label but not the preset identity", () => {
-  const original = getOfficeCharacters();
-  try {
-    applyOfficeCharacters({ mode: "office", rosterAvailable: true, seats: [{
-      seat: "RIN(린)", alias: "Office", id: "test", faceUrl: "",
-    }] });
-    expect(check(codex(0), claude())).toMatchObject({ displayAlias: "Office", preset: {
-      alias: "RIN(린)", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 0,
-    } });
-  } finally { applyOfficeCharacters(original); }
 });
 
 const seat = (provider: string, oauthPosition: number, ...limits: UsageLimit[]): UsageReport => ({ provider, oauthPosition, limits });
@@ -108,8 +96,8 @@ const astra = (left = 60, oauthPosition = 0, reset?: number) => seat("openai-cod
 
 test("an Opus default uses the same thresholds and recommends a Codex seat", () => {
   expect(checkOpus(claude(0), claude(10, 1), astra())).toEqual({
-    tight: true, total: 2, count: 1, max: 10, left: 60, displayAlias: "YUKI(유키)",
-    preset: { alias: "YUKI(유키)", provider: "openai-codex", modelId: "gpt-6.3-astra", oauthPosition: 0 },
+    tight: true, total: 2, count: 1, max: 10, left: 60,
+    preset: { alias: "Codex 1", provider: "openai-codex", modelId: "gpt-6.3-astra", oauthPosition: 0 },
     primaryProvider: "anthropic", targetProvider: "openai-codex",
   });
   expect(check(codex(0), claude())).toMatchObject({ primaryProvider: "openai-codex", targetProvider: "anthropic" });
@@ -144,12 +132,12 @@ test("Codex targets need a mapped seat with headroom and rank by pace, then seat
   expect(pick(astra(90, 2))).toBeUndefined();
   expect(pick(codex(90))).toBeUndefined();
   expect(pick(astra(29))).toBeUndefined();
-  expect(pick(seat("openai-codex", 0, meter("7d", 30), meter("5h", 15)))).toBe("YUKI(유키)");
+  expect(pick(seat("openai-codex", 0, meter("7d", 30), meter("5h", 15)))).toBe("Codex 1");
   expect(pick(seat("openai-codex", 0, meter("7d", 90), meter("5h", 14)))).toBeUndefined();
   expect(pick(seat("openai-codex", 0, meter("7d", 90), { id: "5h", scope: { windowId: "5h" } }))).toBeUndefined();
   expect(pick({ ...astra(), autoBlockedUntilMs: now + 1 })).toBeUndefined();
-  expect(pick(astra(80, 0, now + 6 * day), astra(50, 1, now + 3.5 * day))).toBe("NAGI(나기)");
-  expect(pick(astra(60, 1), astra(60, 0))).toBe("YUKI(유키)");
+  expect(pick(astra(80, 0, now + 6 * day), astra(50, 1, now + 3.5 * day))).toBe("Codex 2");
+  expect(pick(astra(60, 1), astra(60, 0))).toBe("Codex 1");
 });
 
 test("a missing or unsupported default provider gets no recommendation", () => {

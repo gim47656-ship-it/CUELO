@@ -76,9 +76,9 @@ export interface AssistantMessage {
   /** 코어가 message_end에 찍는 로컬 생성 종료 시각(ms). 이 필드가 생기기 전 기록에는 없다. */
   completedAt?: number;
   /**
-   * 음성 통화 답변이 귀속된 캐릭터(통화가 열릴 때의 Main 캐릭터). 답을 만든 모델은 `provider`·`model`
-   * (Codex Live) 그대로이고, 말풍선의 얼굴·이름만 이 화자를 따른다. `mode: "native"`는 Codex 기본
-   * 음성으로 말한 통화이고, `character`는 캐릭터 통화 음성이 있던 때의 기록에만 있다. 이 필드가
+   * 음성 통화 답변이 귀속된 계정 이름(통화가 열릴 때의 Main 계정). 답을 만든 모델은 `provider`·`model`
+   * (Codex Live) 그대로이고, 말풍선 앞머리만 이 화자를 따른다. `mode: "native"`는 Codex 기본
+   * 음성으로 말한 통화이고, `character`와 지금 쓰지 않는 이름은 예전 기록에만 있다. 이 필드가
    * 생기기 전 통화 기록에는 없다.
    */
   liveSpeaker?: { alias: string; mode: "character" | "native" };

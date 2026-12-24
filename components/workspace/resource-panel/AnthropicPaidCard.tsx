@@ -105,8 +105,6 @@ export function AnthropicPaidCard({ wallet, balance, now, onSaveBalance, t }: {
             return (
               <CreditRowLine
                 key={row.model}
-                face={null}
-                title=""
                 model={row.model}
                 cost={row.costUsd}
                 costMinimum={row.unpricedRequests > 0}

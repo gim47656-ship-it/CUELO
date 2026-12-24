@@ -430,11 +430,11 @@
   overscroll-behavior: contain;
 }
 
-.character-roster-intro {
+.account-models-intro {
   padding: var(--seed-dimension-x4);
 }
 
-.character-roster-intro h2,
+.account-models-intro h2,
 .resource-panel h2.resource-group-heading {
   margin: 0;
   background: transparent !important;
@@ -446,15 +446,15 @@
   text-transform: none;
 }
 
-.character-roster-intro p {
+.account-models-intro p {
   margin: var(--seed-dimension-x1_5) 0 0;
   color: var(--seed-color-fg-neutral-muted);
   font-size: var(--seed-font-size-t4-static);
   line-height: var(--seed-line-height-t5-static);
 }
 
-.character-roster {
-  container: character-roster / inline-size;
+.account-models {
+  container: account-models / inline-size;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: var(--seed-dimension-x2);
@@ -462,7 +462,7 @@
   padding: 0 var(--seed-dimension-x3) var(--seed-dimension-x3);
 }
 
-.character-roster-item {
+.account-models-item {
   display: grid;
   grid-row: span 3;
   grid-template-rows: subgrid;
@@ -473,7 +473,7 @@
   background: var(--bg);
 }
 
-.character-roster-identity {
+.account-models-identity {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
@@ -482,18 +482,13 @@
   padding-block-end: var(--seed-dimension-x3);
 }
 
-.character-roster-identity > div {
+.account-models-identity > div {
   min-inline-size: 0;
   overflow-wrap: anywhere;
   word-break: keep-all;
 }
 
-.character-roster-identity .account-avatar-button,
-.character-roster-identity .account-avatar {
-  border-radius: var(--radius-surface);
-}
-
-.character-roster-identity h3 {
+.account-models-identity h3 {
   margin: 0;
   color: var(--seed-color-fg-neutral);
   font-size: var(--seed-font-size-t5-static);
@@ -501,7 +496,7 @@
   line-height: var(--seed-line-height-t5-static);
 }
 
-.character-roster-availability {
+.account-models-availability {
   display: inline-flex;
   inline-size: fit-content;
   margin-block-start: var(--seed-dimension-x1);
@@ -515,21 +510,21 @@
   line-height: var(--seed-line-height-t4-static);
 }
 
-.character-roster-item.is-unavailable {
+.account-models-item.is-unavailable {
   background: var(--seed-color-bg-neutral-weak);
 }
 
-.character-roster-item.is-unavailable .account-avatar {
-  filter: grayscale(1) saturate(0.35);
+.account-models-item.is-unavailable .account-models-identity svg {
+  filter: grayscale(1);
   opacity: 0.72;
 }
 
-.character-roster-item.is-unavailable .character-roster-identity h3,
-.character-roster-item.is-unavailable .character-roster-model dd {
+.account-models-item.is-unavailable .account-models-identity h3,
+.account-models-item.is-unavailable .account-models-model dd {
   color: var(--seed-color-fg-neutral-muted);
 }
 
-.character-roster-model {
+.account-models-model {
   display: grid;
   gap: 0;
   min-inline-size: 0;
@@ -538,39 +533,39 @@
   grid-template-rows: subgrid;
 }
 
-.character-roster-model > div {
+.account-models-model > div {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   gap: var(--seed-dimension-x2);
   min-inline-size: 0;
 }
 
-@container character-roster (max-width: 300px) {
-  .character-roster-item {
+@container account-models (max-width: 300px) {
+  .account-models-item {
     padding: var(--seed-dimension-x3);
   }
 
-  .character-roster-model > div {
+  .account-models-model > div {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 }
 
-.character-roster-model > div {
+.account-models-model > div {
   padding-block-end: var(--seed-dimension-x3);
 }
 
-.character-roster-model > div:not(:last-child) {
+.account-models-model > div:not(:last-child) {
   padding-block-end: var(--seed-dimension-x2);
 }
 
-.character-roster-model dt {
+.account-models-model dt {
   color: var(--seed-color-fg-neutral-subtle);
   font-size: var(--seed-font-size-t3-static);
   line-height: var(--seed-line-height-t4-static);
 }
 
-.character-roster-model dd {
+.account-models-model dd {
   min-inline-size: 0;
   margin: 0;
   color: var(--seed-color-fg-neutral);
@@ -579,7 +574,7 @@
   overflow-wrap: anywhere;
 }
 
-.character-roster-model dd {
+.account-models-model dd {
   font-family: var(--font-mono);
 }
 

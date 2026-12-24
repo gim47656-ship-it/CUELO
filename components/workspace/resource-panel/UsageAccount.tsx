@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { accountIdentities, limitExhausted, providerDisplayName, type AccountIdentity, type ResetRecommendation, type UsageReport } from "@/lib/hanse-resource-client";
-import { AccountAvatar } from "../AccountAvatar";
+import { ProviderIcon } from "../../models-config/LazyProviderIcon";
 import type { CredentialActionKind, CredentialFeedback, Translate } from "./types";
 import { buttonClass, groupClass, classNames } from "./styles";
 import { formatReset, formatExpiry } from "./format";
@@ -28,7 +28,7 @@ export function UsageAccount({
   brokerOk: boolean;
   now: number;
   active: boolean;
-  /** 목록 전체에서 배정된 별칭·얼굴. 단독 렌더에서는 이 계정 하나로 배정한다. */
+  /** 목록 전체에서 정한 계정 이름. 단독 렌더에서는 이 계정 하나로 정한다. */
   identity?: AccountIdentity;
   recommendation?: ResetRecommendation;
   pendingAction: CredentialActionKind | null;
@@ -155,12 +155,12 @@ export function UsageAccount({
       aria-current={active ? "true" : undefined}
     >
       <div className="resource-account-head flex min-w-0 items-start gap-2.5">
-        <AccountAvatar seed={who.seed} size={48} provider={report.provider} />
+        <ProviderIcon id={report.provider} size={28} />
         <div className="min-w-0 flex-1">
           <h3 className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sm font-semibold text-text">
             <span>{who.alias}</span>
             <span className="min-w-0 truncate text-xs font-normal text-text-muted">
-              {`${providerDisplayName(report.provider)}${accountKind ? ` · ${accountKind}` : ""}`}
+              {[providerDisplayName(report.provider), accountKind].filter((part) => part && part !== who.alias).join(" · ")}
             </span>
           </h3>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">

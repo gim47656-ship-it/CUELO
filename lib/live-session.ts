@@ -34,7 +34,7 @@ import { getRpcSession, startRpcSession, type AgentSessionWrapper } from "./rpc-
 import { livePaceInstructions, readLivePace } from "./live-pace";
 import { invalidateSessionListCache, resolveSessionPath } from "./session-reader";
 import { getOmpRuntime, getSettingsForCwd } from "./omp-runtime";
-import { resolveLiveCharacter } from "./live-character";
+import { resolveLiveAccount } from "./live-account";
 import {
   extractLiveWireId,
   formatLiveTranscriptContent,
@@ -309,7 +309,7 @@ function queueFinalTranscript(
   text: string,
 ): void {
   call.persistTail = call.persistTail.then(async () => {
-    // 화자는 통화가 열릴 때 확인한 Main 캐릭터다. 모르면 남기지 않는다.
+    // 화자는 통화가 열릴 때 확인한 Main 계정이다. 모르면 남기지 않는다.
     const details: LiveTranscriptDetails = role === "assistant" && call.alias
       ? { role, speaker: { alias: call.alias, mode: "native" } }
       : { role };
@@ -678,12 +678,12 @@ export async function signalLiveCall(request: LiveSignalingRequest): Promise<Liv
 }
 
 /**
- * The Main character this call's transcript is attributed to. Local state only:
+ * The Main account this call's transcript is attributed to. Local state only:
  * the live voice is the Codex voice either way.
  */
 async function resolveCallAlias(wrapper: AgentSessionWrapper): Promise<string | null> {
   const session = wrapper.inner;
-  return await resolveLiveCharacter(session, {
+  return await resolveLiveAccount(session, {
     pinCredential: async () => {
       if (session.model) await session.modelRegistry.getApiKey?.(session.model, session.sessionId);
     },

@@ -115,7 +115,7 @@ function useSubagentArchive(
  *
  * 런타임이 기록한 모델 id 는 `provider/model` 꼴이라 앞머리가 곧 provider 다. 기록이 없으면
  * 캐릭터 호출이 요청한 provider로, 그래도 없으면 이 세션의 provider 로 물러난다 — 자식은 이
- * 세션의 credential 로 돈다. 그래도 모르면 얼굴을 그릴 근거가 없으므로 발화를 보내지 않는다.
+ * 세션의 credential 로 돈다. 그래도 모르면 계정을 정할 근거가 없으므로 발화를 보내지 않는다.
  */
 function childProvider(
   snapshot: SubagentSnapshot,
@@ -129,18 +129,6 @@ function childProvider(
   const requestedSlash = requested.indexOf("/");
   if (requestedSlash > 0) return requested.slice(0, requestedSlash);
   return sessionProvider?.trim() || undefined;
-}
-/**
- * 그 provider 로 도는 자식이 쓴 모델 id. 기록된 모델(`provider/model`)이 먼저, 없으면 호출이 요청한 모델이다.
- * hive 처럼 provider 하나가 모델마다 다른 캐릭터를 가질 때 얼굴을 고르는 근거이며, provider 가 다르면 모른다.
- */
-function childModel(snapshot: SubagentSnapshot, summon: CharacterSummonRequest | undefined, provider: string): string | undefined {
-  const recorded = typeof snapshot.progress?.resolvedModel === "string" ? snapshot.progress.resolvedModel.trim() : "";
-  for (const selector of [recorded, summon?.model.trim() ?? ""]) {
-    const slash = selector.indexOf("/");
-    if (slash > 0 && selector.slice(0, slash) === provider) return selector.slice(slash + 1).trim() || undefined;
-  }
-  return undefined;
 }
 function utteranceStatus(status: SubagentSnapshot["status"]): InlineUtteranceStatus {
   // 기록이 끝난 자식의 발화는 최종이다 - completed와 마찬가지로 settled로 그린다.
@@ -158,7 +146,7 @@ const YIELD_TOOL_NAME = "yield";
 
 /**
  * `report` 가 없을 때 대사로 받는 필드. 캐릭터 호출 child는 보고 대신 대사를 이런 키로 싣고
- * 끝나기도 한다 — 그 대사를 버리면 이름표·얼굴·스티커까지 통째로 사라진다.
+ * 끝나기도 한다 — 그 대사를 버리면 이름표까지 통째로 사라진다.
  */
 const YIELD_SPEECH_KEYS = ["greeting", "utterance", "message", "text"] as const;
 
@@ -234,8 +222,11 @@ export function utterancesForChild(
   const failed = status === "failed";
   const requestedProvider = summon?.model.split("/", 1)[0]?.trim() || undefined;
   const provider = failed && requestedProvider ? requestedProvider : childProvider(snapshot, summon, sessionProvider);
-  // spawn 이름이 곧 자식의 id 다(런타임이 따로 나르지 않는다). 없으면 별칭만 그린다.
-  const label = snapshot.id.trim() || undefined;
+  // spawn 이름이 곧 자식의 id 다(런타임이 따로 나르지 않는다). 옛 호출은 spawn 이름이 캐릭터
+  // 별칭 그대로인 것이 많다. 그 이름은 더 쓰지 않으므로 빼고 계정 이름만 그린다.
+  const spawnName = snapshot.id.trim();
+  const retiredAlias = summon?.alias.split("(", 1)[0]?.trim();
+  const label = spawnName && spawnName.toLowerCase() !== retiredAlias?.toLowerCase() ? spawnName : undefined;
   // 화자 이름은 출처 안에서만 유일하다. 다른 출처의 같은 이름과 섞이지 않게 앞에 밝힌다.
   const speakerId = `${SUBAGENT_SOURCE_ID}:${snapshot.id}`;
   const utterances: InlineUtterance[] = [];
@@ -268,12 +259,10 @@ export function utterancesForChild(
     if (failed && requestedProvider && messageProvider !== requestedProvider) return;
     const text = answerText(entry.message) || (failed ? entry.message.errorMessage?.trim() ?? "" : "");
     if (text.length === 0) return;
-    const messageModel = entry.message.model || childModel(snapshot, summon, messageProvider);
     utterances.push({
       key: `${snapshot.id}:${index}`, turnIndex: currentTurn, speakerId, provider: messageProvider,
-      ...(messageModel ? { model: messageModel } : {}),
       credentialId: entry.message.credentialId, accountSessionId: null,
-      label: failed && summon ? summon.alias : label, text, status,
+      label, text, status,
     });
   });
   // 아직 아무 말도 하지 않은 자식도 화자다 — 자리를 비워 두면 자식이 도는지 알 수 없다.
@@ -281,12 +270,10 @@ export function utterancesForChild(
   // 다만 실패한 호출은 요청 대상과 실패 이유를 남겨야 사용자가 무엇이 끊겼는지 안다.
   if (utterances.length === 0 && status !== "settled" && provider) {
     const failureReason = failed ? snapshot.progress?.retryFailure?.errorMessage?.trim() : undefined;
-    const pendingModel = childModel(snapshot, summon, provider);
     utterances.push({
       key: `${snapshot.id}:pending`, turnIndex: currentTurn, speakerId, provider,
-      ...(pendingModel ? { model: pendingModel } : {}),
       accountSessionId: null,
-      label: failed && summon ? summon.alias : label,
+      label,
       text: failureReason || "",
       status,
     });

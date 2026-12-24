@@ -91,8 +91,8 @@ export default function RootLayout({
           }}
         />
         {/* Optional graphite look (lib/graphite-theme.ts): applies the stored
-            on/off state and the last wallpaper before the first paint, so a
-            reload does not flash the default surfaces. */}
+            on/off state before the first paint, so a reload does not flash the
+            default surfaces. */}
         <script dangerouslySetInnerHTML={{ __html: GRAPHITE_BOOTSTRAP }} />
       </head>
       <body translate="no" className="notranslate">

@@ -1,6 +1,6 @@
 import { comparePace, paceSlack, WEEK_MS, type PaceRank } from "./account-pace";
 import { accountWindows, hasAccountFiveHour } from "./composer-usage";
-import { characterRoster, limitExhausted, MAIN_PRESETS, mainPresetSelection, type UsageLimit, type UsageReport } from "./hanse-resource-client";
+import { limitExhausted, MAIN_PRESETS, mainPresetSelection, type UsageLimit, type UsageReport } from "./hanse-resource-client";
 
 function account(report: UsageReport, now: number) {
   const { weekly, fiveHour } = accountWindows(report);
@@ -91,6 +91,5 @@ export function evaluateNewSessionQuotaGuard(
   candidates.sort((a, b) => comparePace(a.rank, b.rank) || a.entry.oauthPosition! - b.entry.oauthPosition!);
   const best = candidates[0];
   if (!best) return null;
-  const displayAlias = characterRoster().find(p => p.seed === best.entry.seed)?.alias ?? best.entry.alias;
-  return { tight: true, total, count, max, left: best.left, displayAlias, preset: mainPresetSelection(best.entry), primaryProvider, targetProvider };
+  return { tight: true, total, count, max, left: best.left, preset: mainPresetSelection(best.entry), primaryProvider, targetProvider };
 }

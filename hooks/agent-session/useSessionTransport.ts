@@ -176,7 +176,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     let outcome = completionOutcomeRef.current;
     let assistant = completionAssistantRef.current;
     // 마지막 응답의 message_end를 못 받은 턴(스트림 재연결·스냅샷 병합·재개 발화)은 여기서 "unknown"이라
-    // 캐릭터 큐 대신 중립음만 났다. 이 run이 남긴 마지막 응답이 끝을 알고 있으면 그것으로 판정한다.
+    // 완료를 알 수 없었다. 이 run이 남긴 마지막 응답이 끝을 알고 있으면 그것으로 판정한다.
     // run 시작 때 이미 기록돼 있던 응답(응답 없이 끝난 명령 앞의 지난 턴)은 이 run의 결과가 아니다.
     if (outcome === "unknown") {
       const last = lastTranscriptMessage(messagesRef.current, entryIdsRef.current);

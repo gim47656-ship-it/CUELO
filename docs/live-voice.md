@@ -17,9 +17,9 @@
 
 ## 통화 중 동작
 
-- **누가 말하는가.** 통화를 시작할 때 서버가 이 세션의 Main을 정합니다. 규칙은 화면 얼굴과 같습니다. 캐릭터가 하나로 예약된 provider는 계정 수와 관계없이 그 캐릭터입니다(Codex→YUKI 등). Anthropic은 **이 세션에 pin된** OAuth 계정의 저장 순서로 정합니다(0→RIN, 1→MIO). 같은 모델을 쓰는 두 세션이 동시에 열려 있어도 각자의 pin으로 갈립니다. pin이 아직 없으면 추측하지 않습니다. 이 결과는 통화 기록의 얼굴·이름 표시에만 쓰이고, 목소리는 늘 Codex 목소리입니다. 통화 답변은 그 캐릭터의 얼굴과 이름으로 보이며 「기본 음성」이라는 표시가 함께 붙습니다. 통화 도중 Main이 바뀌어도 그 통화의 표시는 시작할 때 정한 캐릭터를 따릅니다.
+- **누가 말하는가.** 통화를 시작할 때 서버가 이 세션의 Main 계정을 정합니다. 규칙은 화면의 계정 이름과 같습니다. 계정이 하나뿐인 서비스는 그 서비스 이름이고, Claude와 Codex는 **이 세션에 pin된** OAuth 계정의 자리로 정합니다(`Claude 1`, `Codex 2` 등). 같은 모델을 쓰는 두 세션이 동시에 열려 있어도 각자의 pin으로 갈립니다. pin이 아직 없으면 추측하지 않습니다. 이 결과는 통화 기록의 표시에만 쓰이고, 목소리는 늘 Codex 목소리입니다. 통화 답변에는 서비스 아이콘과 계정 이름, 「기본 음성」 표시가 붙습니다. 통화 도중 Main이 바뀌어도 그 통화의 표시는 시작할 때 정한 계정을 따릅니다.
 - **Main 대화 공유.** 통화가 열리면(`session.started`) 서버가 이 세션의 최근 사용자·Main 답변과 지난 통화 턴을 오래된 순서로, 한 항목 400자·전체 약 2,400자까지 잘라 `session.context.append`의 `commentary` 채널로 넘깁니다. 대화를 이어 가기 위한 배경이며 읽으라는 내용이 아닙니다. 통화 중 채팅창으로 보낸 요청처럼 위임이 아닌 Main 턴이 끝나면, 그 요청은 `commentary`로, Main의 마지막 답은 위임 결과와 같은 「Agent Final Message」 형식으로 넘겨 통화가 자기 답처럼 읽게 합니다. 위임한 턴의 답은 전처럼 위임 채널로만 갑니다.
-- **통화 기록.** 확정된 사용자·assistant 턴만 세션 기록에 남깁니다. 예전에 캐릭터 통화 음성으로 한 통화의 기록은 그때 저장된 화자 표시를 그대로 읽습니다.
+- **통화 기록.** 확정된 사용자·assistant 턴만 세션 기록에 남깁니다. 예전 기록에 캐릭터 이름이 화자로 남아 있으면 그 이름 대신 답을 만든 계정으로 표시합니다.
 
 ## 통역
 
@@ -88,4 +88,4 @@ Codex Live의 원문과 번역은 같은 시점이나 같은 단위로 들어오
 
 - 위임 밖에서 넘긴 맥락(`session.context.append`)은 SDK에 계약만 있고 SDK 자신은 쓰지 않습니다. 통화 모델이 `commentary` 이력을 소리 내 읽지 않는지, 사용자 발화 없이 넘긴 채팅 답을 바로 말하는지는 실제 통화로 확인하지 않았습니다.
 
-관련 구현: `lib/live-session.ts`, `lib/live-character.ts`, `hooks/useLiveVoice.ts`, `components/LiveVoiceButton.tsx`, `components/LiveVoiceConfig.tsx`, `components/SettingsConfig.tsx`, `components/ChatInput.tsx`, `components/ChatWindow.tsx`, `app/api/live/voices/route.ts`.
+관련 구현: `lib/live-session.ts`, `lib/live-account.ts`, `hooks/useLiveVoice.ts`, `components/LiveVoiceButton.tsx`, `components/LiveVoiceConfig.tsx`, `components/SettingsConfig.tsx`, `components/ChatInput.tsx`, `components/ChatWindow.tsx`, `app/api/live/voices/route.ts`.

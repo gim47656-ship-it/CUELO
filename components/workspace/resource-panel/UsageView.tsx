@@ -1,4 +1,3 @@
-import { useOfficeCharacters } from "@/hooks/useAccountFaces";
 import { useNow } from "@/hooks/useNow";
 import { accountIdentities, type SessionAccountState, type UsageReport, type UsageSnapshot } from "@/lib/hanse-resource-client";
 import type { PanelState, CredentialActionKind, CredentialFeedback, Translate } from "./types";
@@ -28,11 +27,9 @@ export function UsageView({
 }) {
   // 리셋·만료 카운트다운은 분 단위라 10초 시계로 충분하다.
   const now = useNow(10_000);
-  // 사무실 모드가 바뀌면 계정 별칭을 다시 배정해야 한다.
-  useOfficeCharacters();
   const data = state.data;
   const activeCredentialId = currentCredentialId(accountState);
-  // 별칭·얼굴은 화면에 뜬 계정 전체를 한 번에 보고 배정해야 서로 겹치지 않는다.
+  // 자리를 모르는 계정의 이름은 화면에 뜬 계정 전체를 한 번에 보고 정해야 서로 겹치지 않는다.
   const identities = accountIdentities(data?.reports ?? []);
   const activeReportIndex = activeCredentialId == null
     ? -1

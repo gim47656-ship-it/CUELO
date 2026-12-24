@@ -12,7 +12,7 @@ import {
   type UsageSnapshot,
 } from "@/lib/hanse-resource-client";
 import type { OAuthReloginOutcome, OAuthReloginTarget } from "./ModelsConfig";
-import { AccountAvatar } from "./workspace/AccountAvatar";
+import { ProviderIcon } from "./models-config/LazyProviderIcon";
 import { shortWindowAlert, usageWindowKind } from "@/lib/usage-window";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useNow } from "@/hooks/useNow";
@@ -24,10 +24,10 @@ import { useNow } from "@/hooks/useNow";
  * usage subscription, so it adds no polling of its own. The 「사용량」 button (and a click anywhere
  * on the strip) opens the full usage view, where errors are explained.
  *
- * Each account is drawn as one group — its face and alias, then its limit rows — so an account's
+ * Each account is drawn as one group — its service icon and name, then its limit rows — so an account's
  * limits always move together. The reader can reorder those groups in place; that order is display
- * only, kept in this browser, and never touches which credential the core picks or which face an
- * account gets (faces come from the whole report list before any sorting). An account whose sign-in
+ * only, kept in this browser, and never touches which credential the core picks or which name an
+ * account gets (names come from the whole report list before any sorting). An account whose sign-in
  * failed stays in the list with its reason, and only one that needs a new sign-in offers that action.
  * An account that reports a weekly (or longer) window keeps its short windows (5h) folded unless that
  * window itself is used up, flagged by the broker, or at 90% or more — folding is display only.
@@ -68,7 +68,6 @@ export interface UsageStripAccount {
   orderKey: string;
   provider: string;
   alias: string;
-  seed: number;
   masked: string;
   accountKey?: string;
   rows: UsageStripRow[];
@@ -100,8 +99,8 @@ function orderKeyOf(report: UsageReport, index: number): string {
 }
 
 /**
- * 보고서 목록을 계정 묶음으로. 얼굴과 별칭은 여기서 한 번, 정렬 전 전체 목록으로 정한다 —
- * 표시 순서를 바꿔도 RIN·MIO가 다른 계정으로 옮겨 가지 않는다.
+ * 보고서 목록을 계정 묶음으로. 계정 이름은 여기서 한 번, 정렬 전 전체 목록으로 정한다 —
+ * 표시 순서를 바꿔도 이름이 다른 계정으로 옮겨 가지 않는다.
  *
  * 저장된 순서가 없을 때는 쓸 수 있는 계정이 앞에 선다. 브로커 순서대로면 막힌 계정이 쓸 수 있는
  * 계정을 「더 보기」 뒤로 밀어낼 수 있기 때문이다. 각 부류 안에서는 보고서 순서를 지킨다.
@@ -145,7 +144,6 @@ function usageStripAccounts(reports: readonly UsageReport[], now: number): Usage
       orderKey: orderKeyOf(report, index),
       provider: report.provider,
       alias: identity.alias,
-      seed: identity.seed,
       masked: identity.masked,
       ...(typeof report.accountKey === "string" ? { accountKey: report.accountKey } : {}),
       rows,
@@ -400,10 +398,10 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
               data-order-key={account.orderKey}
               role={editing ? "listitem" : undefined}
             >
-              {/* 어느 계정인지. 식별자 원문 대신 별칭과 얼굴만 내보낸다 — 호버 title은 터치 화면에
+              {/* 어느 계정인지. 식별자 원문 대신 서비스 아이콘과 계정 이름만 내보낸다 — 호버 title은 터치 화면에
                   닿지도 않고, 사이드바는 늘 열려 있어 어깨너머로 읽힌다. */}
               <span className="navigator-usage-account">
-                <AccountAvatar seed={account.seed} size={24} provider={account.provider} />
+                <ProviderIcon id={account.provider} size={16} />
                 <span className="navigator-usage-alias">{account.alias}</span>
                 {state === null ? null : (
                   <span className="navigator-usage-state" data-tone={account.state === "auth" ? "danger" : undefined}>
@@ -448,7 +446,6 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
                       onClick={() => onRelogin({
                         provider: account.provider,
                         alias: account.alias,
-                        seed: account.seed,
                         masked: account.masked,
                         ...(account.accountKey ? { accountKey: account.accountKey } : {}),
                         reason: account.authError?.message ?? "",

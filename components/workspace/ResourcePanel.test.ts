@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ApiCreditsCards, CharacterRosterView, ModelsView, ResetConfirmation, ResourcePanel, UsageAccount, UsageView, focusResetTrigger } from "./ResourcePanel";
+import { AccountModelsView, ApiCreditsCards, ModelsView, ResetConfirmation, ResourcePanel, UsageAccount, UsageView, focusResetTrigger } from "./ResourcePanel";
 import { I18nProvider } from "../../hooks/useI18n";
 import { translateMessage } from "../../lib/i18n/format";
 import { getLocalePlugin } from "../../lib/i18n/registry";
@@ -14,7 +14,7 @@ function render(props: Partial<ComponentProps<typeof ResourcePanel>> = {}) {
   return renderToStaticMarkup(createElement(I18nProvider, null, createElement(ResourcePanel, {
     open: true,
     sessionId: null,
-    activeTab: "characters",
+    activeTab: "accounts",
     onTabChange() {},
     usage: {
       state: { status: "idle", data: null, error: null },
@@ -32,56 +32,46 @@ function render(props: Partial<ComponentProps<typeof ResourcePanel>> = {}) {
 test("계정 한도만 볼 때는 계정별 모델 목록을 불러오지 않는다", () => {
   const html = render({ activeTab: "usage" });
   assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>계정 한도</);
-  assert.doesNotMatch(html, /character-roster-heading|account-avatar/);
+  assert.doesNotMatch(html, /account-models-heading/);
 });
 
-test("계정별 모델을 선택하면 여섯 얼굴과 모델이 보인다", () => {
-  const html = render({ activeTab: "characters" });
+test("계정별 모델을 선택하면 여섯 계정과 모델이 보인다", () => {
+  const html = render({ activeTab: "accounts" });
   assert.match(html, /class="[^"]*resource-panel/);
   assert.match(html, /role="tablist"/);
   assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>계정별 모델</);
   assert.match(html, /role="tab"[^>]*tabindex="-1"[^>]*>계정 한도</);
   assert.match(html, /role="tab"[^>]*tabindex="-1"[^>]*>모델 통계</);
-  for (const alias of ["YUKI(유키)", "ISANA(이사나)", "RIN(린)", "MIO(미오)", "MITSU(미츠)", "NAGI(나기)"]) {
-    assert.match(html, new RegExp(alias.replace(/[()]/g, "\\$&")));
-  }
-  assert.equal(html.match(/class="account-avatar"/g)?.length, 6);
+  assert.deepEqual([...html.matchAll(/<h3 id="account-model-[^>]*>([^<]*)</g)].map((match) => match[1]), ["Codex 1", "Codex 2", "Claude 1", "Claude 2", "DeepSeek", "Hive"]);
   assert.match(html, /anthropic\/claude-opus-5-6/);
-  assert.doesNotMatch(html, /shiori|시오리/i);
-  assert.doesNotMatch(html, /SHION|WEB6|교체 불가/);
 });
 
-test("연결 해제로 사용량 행이 없어져도 미연결 캐릭터 상태를 표시한다", () => {
-  const html = renderToStaticMarkup(createElement(CharacterRosterView, {
+/** 「연결 안 됨」으로 표시된 계정의 heading id. */
+const unavailableAccounts = (html: string) => [...html.matchAll(/aria-describedby="account-model-([^"]*)-status"/g)].map((match) => match[1]);
+
+test("연결 해제로 사용량 행이 없어져도 미연결 계정 상태를 표시한다", () => {
+  const html = renderToStaticMarkup(createElement(AccountModelsView, {
     reports: [{ provider: "openai-codex", credentialId: 8, disabled: false }],
     providerConnections: new Map([["hive", false], ["deepseek", false], ["openai-codex", true]]),
   }));
-  assert.match(html, /aria-describedby="character-roster-4-status"/);
-  const mitsu = html.match(/<article[^>]*aria-labelledby="character-roster-2"[\s\S]*?<\/article>/)?.[0];
-  assert.ok(mitsu, "MITSU 카드가 남아 있어야 한다");
-  assert.match(mitsu, /is-unavailable/);
-  assert.match(mitsu, /aria-describedby="character-roster-2-status"/);
-  assert.match(mitsu, /연결 안 됨/);
-  assert.match(html, /aria-describedby="character-roster-5-status"/);
-  assert.doesNotMatch(html, /aria-describedby="character-roster-3-status"/);
+  assert.deepEqual(unavailableAccounts(html), ["openai-codex-1", "deepseek-0", "hive-0"]);
   assert.equal(html.match(/is-unavailable/g)?.length, 3);
+  assert.equal(html.match(/연결 안 됨/g)?.length, 3);
 });
 
-test("Hive가 연결돼 있어도 공식 DeepSeek가 끊기면 이사나만 미연결로 표시한다", () => {
-  const html = renderToStaticMarkup(createElement(CharacterRosterView, {
+test("Hive가 연결돼 있어도 공식 DeepSeek가 끊기면 DeepSeek만 미연결로 표시한다", () => {
+  const html = renderToStaticMarkup(createElement(AccountModelsView, {
     reports: [{ provider: "hive", credentialId: 8, disabled: false }],
     providerConnections: new Map([["hive", true], ["deepseek", false]]),
   }));
-  assert.match(html, /aria-describedby="character-roster-4-status"/);
-  assert.doesNotMatch(html, /aria-describedby="character-roster-2-status"/);
+  assert.deepEqual(unavailableAccounts(html), ["deepseek-0"]);
 });
 
 test("Codex 연결 상태는 같은 모델의 다른 계정을 따르지 않는다", () => {
-  const html = renderToStaticMarkup(createElement(CharacterRosterView, {
+  const html = renderToStaticMarkup(createElement(AccountModelsView, {
     reports: [{ provider: "openai-codex", credentialId: 8, oauthPosition: 1, disabled: false }],
   }));
-  assert.match(html, /aria-describedby="character-roster-3-status"/);
-  assert.doesNotMatch(html, /aria-describedby="character-roster-5-status"/);
+  assert.deepEqual(unavailableAccounts(html), ["openai-codex-0"]);
 });
 
 test("패널은 자체 레이어를 만들지 않고 셸의 배치와 닫기 동작을 따른다", () => {
@@ -265,7 +255,7 @@ test("separates unmatched quota data from local login controls without implying 
       limits: [],
     },
   ], null);
-  assert.match(html, /OpenCode Go · 사용량/);
+  assert.match(html, /<span>OpenCode Go<\/span><span[^>]*>사용량<\/span>/);
   assert.match(html, /할당량 정보 · 계정 연결 없음/);
   assert.match(html, /OpenCode Go · 계정 제어/);
   assert.match(html, /로그인 계정 · ON\/OFF 제어/);
@@ -409,8 +399,8 @@ test("renders Anthropic Cedar reset count, kind, and covered window on both acco
     },
   }));
   const html = renderUsage(reports, null);
-  assert.match(html, /린/);
-  assert.match(html, /미오/);
+  assert.match(html, />Claude 1</);
+  assert.match(html, />Claude 2</);
   assert.equal(html.match(/>2개</g)?.length, 2);
   assert.equal(html.match(/>5시간 리셋</g)?.length, 2);
   assert.equal(html.match(/초기화할 한도: 5시간, \d+h \d+m 후 만료/g)?.length, 2);
@@ -565,7 +555,7 @@ function renderCredits(data: ApiCreditsSnapshot) {
   }));
 }
 
-test("API 크레딧은 Hive 카드에 캐릭터 얼굴, 범위, 추정 잔액을 보여 준다", () => {
+test("API 크레딧은 Hive 카드에 범위와 추정 잔액을 보여 준다", () => {
   const html = renderCredits(creditSnapshot({ hiveSetting: { totalUsd: 25, startDate: "2026-10-18" } }));
   assert.match(html, /API 크레딧/);
   assert.match(html, /청구서 금액이 아닙니다\./);
@@ -574,8 +564,6 @@ test("API 크레딧은 Hive 카드에 캐릭터 얼굴, 범위, 추정 잔액을
   assert.ok(hive);
   assert.doesNotMatch(html, /Google Cloud|Cloud Monitoring/);
   assert.match(hive, /이 PC 기록 · 2026-10-18부터/);
-  assert.match(hive, /ISANA\(이사나\)/);
-  assert.match(hive, /MITSU\(미츠\)/);
   assert.match(hive, /대화·에이전트 \$1\.78 · skim \$0\.705/);
   assert.match(hive, /\$22\.39/);
   assert.match(hive, />사용 10%</, "the bar fills with spent share, so its caption says used, not remaining");

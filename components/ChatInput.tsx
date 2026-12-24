@@ -521,7 +521,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     })).sort(compareModelOptions);
   })();
   // 지금 자리 표시는 세션·새 대화가 실제로 고른 값에서만 나온다. 브라우저 전역 기억으로
-  // 계정 자리를 메우지 않는다 — 같은 모델의 다른 계정(RIN·MIO)을 다른 세션에 잘못 표시한다.
+  // 계정 자리를 메우지 않는다 — 같은 모델의 다른 계정을 다른 세션에 잘못 표시한다.
   const activePresetAlias = mainPresetActiveAlias ?? null;
   // 프리셋이 걸려 있으면 모델 칩은 그 provider의 모델만 내놓는다. 계정 자리는 프리셋이 정한 그대로다.
   const presetProvider = MAIN_PRESETS.find((entry) => entry.alias === activePresetAlias)?.provider ?? null;

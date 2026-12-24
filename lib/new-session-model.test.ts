@@ -200,12 +200,12 @@ describe("New session quota guard", () => {
     });
   });
 
-  test("a Codex start still switches to Claude and undo returns to YUKI", async () => {
+  test("a Codex start still switches to Claude and undo returns to the first account", async () => {
     await withGuard({ start: codexStart, reports: codexLow, auto: true }, async ({ calls, text, click }) => {
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ automatic: true, preset: { provider: "anthropic" } });
       expect(text()).toContain("Codex limit nearly reached. Selected");
-      await click(/Revert to YUKI/);
+      await click(/Revert to Codex 1/);
       expect(calls[1]!.preset).toMatchObject({ provider: "openai-codex", oauthPosition: 0 });
     });
   });

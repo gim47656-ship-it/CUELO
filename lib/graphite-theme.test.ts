@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
-import { GRAPHITE_BOOTSTRAP, applyGraphiteWallpaper, isGraphiteEnabled, setGraphiteEnabled, subscribeGraphite } from "./graphite-theme";
+import { GRAPHITE_BOOTSTRAP, isGraphiteEnabled, setGraphiteEnabled, subscribeGraphite } from "./graphite-theme";
 
 // The graphite look is applied twice per page load: the inline <head> script
 // paints the stored state before hydration, and the client store applies every
-// change after it. Both must turn the same storage into the same two <html>
-// attributes, or a reload paints one look and flips to another. The table also
-// pins the wallpaper rule: office mode shows the office wallpaper and nothing
-// else, and a disabled look leaves no attribute even when a wallpaper is stored.
+// change after it. Both must turn the same storage into the same <html>
+// attribute, or a reload paints one look and flips to another.
 
 const browserGlobals = ["window", "document", "localStorage"] as const;
 const originals = browserGlobals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
@@ -43,10 +41,10 @@ function makeFakeDom(entries: Record<string, string> = {}) {
   return storage;
 }
 
-function observed() {
-  const root = document.documentElement;
-  return { look: root.getAttribute("data-cuelo-look"), wallpaper: root.getAttribute("data-cuelo-wallpaper") };
-}
+/** The look, or "wallpaper" when the attribute of the removed wallpaper is set. */
+const observed = () => document.documentElement.getAttribute("data-cuelo-wallpaper") === null
+  ? document.documentElement.getAttribute("data-cuelo-look")
+  : "wallpaper";
 
 /** A reload: a fresh document with the same storage, painted by the inline script only. */
 function firstPaintAfterReload(storage: Map<string, string>) {
@@ -55,28 +53,19 @@ function firstPaintAfterReload(storage: Map<string, string>) {
   return observed();
 }
 
-type Step = ["enable", boolean] | ["mode", string];
-const rows: { name: string; steps: Step[]; expect: { look: string | null; wallpaper: string | null } }[] = [
-  { name: "off by default", steps: [], expect: { look: null, wallpaper: null } },
-  { name: "on before the character mode is known", steps: [["enable", true]], expect: { look: "graphite", wallpaper: null } },
-  { name: "on in default mode", steps: [["enable", true], ["mode", "default"]], expect: { look: "graphite", wallpaper: "default" } },
-  { name: "on in office mode", steps: [["enable", true], ["mode", "office"]], expect: { look: "graphite", wallpaper: "office" } },
-  { name: "mode switched office → default", steps: [["enable", true], ["mode", "office"], ["mode", "default"]], expect: { look: "graphite", wallpaper: "default" } },
-  { name: "unknown mode value falls back to default", steps: [["enable", true], ["mode", "nonsense"]], expect: { look: "graphite", wallpaper: "default" } },
-  { name: "turned off keeps no attribute though a wallpaper is stored", steps: [["enable", true], ["mode", "office"], ["enable", false]], expect: { look: null, wallpaper: null } },
-  { name: "mode learned while off applies nothing", steps: [["mode", "office"]], expect: { look: null, wallpaper: null } },
-  { name: "turned on again reuses the stored wallpaper", steps: [["mode", "office"], ["enable", true]], expect: { look: "graphite", wallpaper: "office" } },
+const rows: { name: string; stored?: Record<string, string>; steps: boolean[]; expect: string | null }[] = [
+  { name: "off by default", steps: [], expect: null },
+  { name: "on", steps: [true], expect: "graphite" },
+  { name: "turned off again", steps: [true, false], expect: null },
+  { name: "a wallpaper stored by an older version is ignored", stored: { "cuelo-look-wallpaper": "office" }, steps: [true], expect: "graphite" },
 ];
 
 for (const row of rows) {
   test(`graphite look: ${row.name}`, () => {
-    const storage = makeFakeDom();
-    for (const step of row.steps) {
-      if (step[0] === "enable") setGraphiteEnabled(step[1]);
-      else applyGraphiteWallpaper(step[1]);
-    }
-    assert.deepEqual(observed(), row.expect, "client store");
-    assert.deepEqual(firstPaintAfterReload(storage), row.expect, "inline script after reload");
+    const storage = makeFakeDom(row.stored);
+    for (const enabled of row.steps) setGraphiteEnabled(enabled);
+    assert.equal(observed(), row.expect, "client store");
+    assert.equal(firstPaintAfterReload(storage), row.expect, "inline script after reload");
   });
 }
 
@@ -103,31 +92,17 @@ test("graphite look: a blocked storage write keeps the switch and the screen in 
     } satisfies FakeStorage,
   });
   setGraphiteEnabled(true);
-  assert.deepEqual([isGraphiteEnabled(), observed().look], [true, "graphite"]);
+  assert.deepEqual([isGraphiteEnabled(), observed()], [true, "graphite"]);
   setGraphiteEnabled(false);
-  assert.deepEqual([isGraphiteEnabled(), observed().look], [false, null]);
+  assert.deepEqual([isGraphiteEnabled(), observed()], [false, null]);
   // a successful write hands the state back to storage for the tests that follow
   Object.assign(globalThis, { localStorage: working });
   setGraphiteEnabled(false);
-});
-
-test("graphite look: a mode change that cannot be saved still decides the wallpaper when turned on", () => {
-  makeFakeDom();
-  applyGraphiteWallpaper("office");
-  const working = globalThis.localStorage;
-  Object.assign(globalThis, { localStorage: { ...working, setItem() { throw new Error("quota"); } } satisfies FakeStorage });
-  applyGraphiteWallpaper("default");
-  setGraphiteEnabled(true);
-  assert.deepEqual(observed(), { look: "graphite", wallpaper: "default" });
-  // successful writes hand the state back to storage for the tests that follow
-  Object.assign(globalThis, { localStorage: working });
-  setGraphiteEnabled(false);
-  applyGraphiteWallpaper("default");
 });
 
 test("graphite look: unreadable storage paints the default look", () => {
   makeFakeDom();
   Object.assign(globalThis, { localStorage: { getItem() { throw new Error("blocked"); } } satisfies FakeStorage });
   new Function(GRAPHITE_BOOTSTRAP)();
-  assert.deepEqual(observed(), { look: null, wallpaper: null });
+  assert.equal(observed(), null);
 });

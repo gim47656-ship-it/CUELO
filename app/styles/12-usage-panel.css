@@ -1,54 +1,5 @@
 /* --- 사용량 패널: 계정 정체성과 한도 행 ------------------------------------- */
 
-/* 계정 얼굴. 계정을 구별하는 일을 주소 대신 얼굴과 별칭이 맡는다.
-   테두리 대신 채운 원판(--bg-selected)을 깔아, 어두운 그림(rin)이 20px로 줄어도
-   패널 위에서 얼룩이 아니라 얼굴로 보이게 한다. */
-.account-avatar {
-  flex: none;
-  border: 0;
-  border-radius: 50%;
-  background: var(--bg-selected);
-  object-fit: cover;
-}
-
-.account-avatar-mono {
-  display: inline-grid;
-  place-items: center;
-  color: var(--text);
-  font-weight: 600;
-  line-height: 1;
-  user-select: none;
-}
-
-/* 타일 색은 구별용이지 상태가 아니다. 그래서 의미가 붙은 semantic 토큰이 아니라
-   SEED 팔레트에서 고르고, danger 계열 빨강은 쓰지 않는다. */
-.account-avatar-mono[data-tone="0"] { background: color-mix(in srgb, var(--seed-color-palette-blue-500) 30%, var(--bg-raised)); }
-.account-avatar-mono[data-tone="1"] { background: color-mix(in srgb, var(--seed-color-palette-purple-500) 30%, var(--bg-raised)); }
-.account-avatar-mono[data-tone="2"] { background: color-mix(in srgb, var(--seed-color-palette-green-500) 30%, var(--bg-raised)); }
-.account-avatar-mono[data-tone="3"] { background: color-mix(in srgb, var(--seed-color-palette-carrot-500) 30%, var(--bg-raised)); }
-.account-avatar-mono[data-tone="4"] { background: color-mix(in srgb, var(--seed-color-palette-gray-500) 34%, var(--bg-raised)); }
-.account-avatar-mono[data-tone="5"] { background: color-mix(in srgb, var(--seed-color-palette-yellow-500) 26%, var(--bg-raised)); }
-
-/* 얼굴을 눌러 원본을 확인하는 자리. 화면에 박힌 얼굴은 24~48px 이라 누구인지 애매할 때가
-   있는데, 그 확인에 필요한 것은 원본 한 장이지 배율 조작이 아니다. 버튼 자체는 그림만
-   담는 껍데기라 색도 테두리도 갖지 않는다 — 윤곽은 안쪽 `.account-avatar` 가 이미 세운다.
-   3px 안쪽 여백은 키보드 초점 때 그림 뒤로 초점 채움이 둘레로 드러나는 자리이고, 같은 만큼의
-   음수 바깥 여백이 배치 크기를 그대로 둔다. 인라인 width·height 는 그림 크기이므로 여백은
-   content-box 로 그 바깥에 붙는다. */
-.account-avatar-button {
-  box-sizing: content-box;
-  display: inline-flex;
-  flex: none;
-  margin: -3px;
-  padding: 3px;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  line-height: 0;
-}
-
-.account-avatar-dialog,
 .tool-image-dialog {
   box-sizing: border-box;
   max-inline-size: calc(100dvw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
@@ -68,56 +19,8 @@
   text-align: center;
 }
 
-.account-avatar-dialog::backdrop,
 .tool-image-dialog::backdrop {
   background: var(--seed-color-bg-overlay);
-}
-
-.account-avatar-full {
-  display: block;
-  inline-size: min(384px, 100%, max(96px, 100dvh - 166px));
-  margin-inline: auto;
-  block-size: auto;
-  border: 0;
-  background: var(--bg-selected);
-  border-radius: var(--radius-control);
-}
-
-.account-avatar-caption {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: center;
-  gap: 6px;
-  margin: 10px 0 0;
-}
-
-.account-avatar-caption-alias {
-  color: var(--text);
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.account-avatar-caption-provider {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.account-avatar-close {
-  margin-block-start: 10px;
-  min-block-size: 44px;
-  inline-size: 100%;
-  padding: 6px 14px;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: var(--bg-hover);
-  color: var(--text);
-  cursor: pointer;
-  font-size: 14px;
-}
-
-.account-avatar-close:hover {
-  background: var(--bg-selected);
 }
 
 /* 도구가 만들거나 확인한 이미지. 대화 흐름에서는 답 사이의 썸네일이고, 누르면 원본을 연다.

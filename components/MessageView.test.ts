@@ -405,27 +405,22 @@ const liveAnswer = (extra: Pick<AssistantMessage, "liveSpeaker" | "usage"> = {})
   ...extra,
 });
 
-test("a live call answer shows the character who spoke, keeping the Codex footer", () => {
-  const html = renderMessage(liveAnswer({ liveSpeaker: { alias: "RIN(린)", mode: "character" } }));
-  assert.match(html, /rin\.webp/);
-  assert.match(html, />RIN\(린\)</);
-  assert.doesNotMatch(html, /YUKI\(유키\)|yuki\.webp/);
-  assert.match(html, /OpenAI Codex · Codex Live/);
-  assert.doesNotMatch(html, /default voice/);
-});
-
-test("a native-voice live answer marks the default voice next to the speaker", () => {
-  const html = renderMessage(liveAnswer({ liveSpeaker: { alias: "MIO(미오)", mode: "native" } }));
-  assert.match(html, />MIO\(미오\)</);
+test("a live call answer shows the Main account that opened the call, keeping the Codex footer", () => {
+  const html = renderMessage(liveAnswer({ liveSpeaker: { alias: "Claude 2", mode: "native" } }));
+  assert.match(html, />Claude 2</);
   assert.match(html, />default voice</);
+  assert.match(html, /OpenAI Codex · Codex Live/);
 });
 
-test("a live answer without a recorded speaker, or with an unknown one, renders as before", () => {
-  // 화자가 없으면 계정 얼굴 경로(useAccountFace) 그대로다. 정적 렌더에서 그 값은 비어 provider · 모델만 남는다.
+test("a live answer recorded with a retired speaker name renders as the answering account", () => {
+  // 정적 렌더에서 계정 이름 경로(useAccountLabel)의 값은 비어 provider · 모델만 남는다.
   const before = renderMessage(liveAnswer());
-  assert.doesNotMatch(before, /account-avatar|rin\.webp|default voice/);
+  assert.doesNotMatch(before, /default voice/);
   assert.match(before, /<span>OpenAI Codex · Codex Live<\/span>/);
-  assert.equal(renderMessage(liveAnswer({ liveSpeaker: { alias: "GHOST", mode: "native" } })), before);
+  assert.equal(renderMessage(liveAnswer({ liveSpeaker: { alias: "RIN(린)", mode: "character" } })), before);
+  const native = renderMessage(liveAnswer({ liveSpeaker: { alias: "MIO(미오)", mode: "native" } }));
+  assert.doesNotMatch(native, /MIO/);
+  assert.match(native, />default voice</);
 });
 
 test("an Anthropic answer says subscription or API only from the credential kind recorded on that response", () => {

@@ -15,8 +15,8 @@ export const LIVE_TRANSCRIPT_MESSAGE_TYPE = "live-transcript";
 export interface LiveTranscriptDetails {
   role: LiveTranscriptRole;
   /**
-   * assistant 턴이 귀속된 캐릭터. 새 통화는 항상 `native`(Codex 목소리)로 남기고, `character`는
-   * 캐릭터 통화 음성이 있던 때 저장된 기록에서만 나온다. 판별하지 못했으면 없다.
+   * assistant 턴이 귀속된 계정 이름. 새 통화는 항상 `native`(Codex 목소리)로 남긴다. `character`와
+   * 지금 쓰지 않는 이름은 예전에 저장된 기록에서만 나온다. 판별하지 못했으면 없다.
    */
   speaker?: { alias: string; mode: "character" | "native" };
 }

@@ -494,7 +494,7 @@ h2.priority-group-heading {
   white-space: nowrap;
 }
 
-/* 그 한도가 어느 계정의 것인지, 좁은 스트립에서도 한 줄로. 주소 대신 얼굴과 별칭이라
+/* 그 한도가 어느 계정의 것인지, 좁은 스트립에서도 한 줄로. 주소 대신 서비스 아이콘과 계정 이름이라
    두 줄까지 늘어날 일이 없어졌고, 넘치면 말줄임으로 끊는다. */
 .navigator-usage-account {
   display: flex;

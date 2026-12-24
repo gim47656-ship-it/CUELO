@@ -39,11 +39,11 @@ async function recommend(cwd: string): Promise<QuotaGuardResult> {
     if (!Array.isArray(reports)) throw new Error("missing usage reports");
     const choice = evaluateNewSessionQuotaGuard(reports, Date.now(), primary.provider, primary.modelId);
     if (!choice) return { applied: false, reason: "no_recommendation" };
-    const { preset, displayAlias, left, total, count, max, primaryProvider, targetProvider } = choice;
+    const { preset, left, total, count, max, primaryProvider, targetProvider } = choice;
     reason = "model_unavailable";
     if (preset.oauthPosition === undefined) throw new Error("missing account position");
     await requireModel(preset.provider, preset.modelId);
-    return { applied: true, ...preset, oauthPosition: preset.oauthPosition, displayAlias, left, total, count, max, primaryProvider, targetProvider };
+    return { applied: true, ...preset, oauthPosition: preset.oauthPosition, displayAlias: preset.alias, left, total, count, max, primaryProvider, targetProvider };
   } catch (error) {
     console.warn("[quota-guard] using default", reason, error instanceof Error ? error.message : "unknown error");
     return { applied: false, reason };

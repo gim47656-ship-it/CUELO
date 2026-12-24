@@ -1,8 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionButton } from "@seed-design/react";
 import { balanceFromForm, localDateTimeInput, type BalanceInput, type BalanceWallet, type RecordedBalance, type WalletBalance } from "@/lib/api-credits";
-import { MAIN_PRESETS, ResourceClientError } from "@/lib/hanse-resource-client";
-import { AccountAvatar } from "../AccountAvatar";
+import { ResourceClientError } from "@/lib/hanse-resource-client";
+import { ProviderIcon } from "../../models-config/LazyProviderIcon";
 import type { Translate } from "./types";
 import { buttonClass, touchTargetClass, groupClass, classNames } from "./styles";
 import { creditReason } from "./CreditRows";
@@ -213,11 +213,10 @@ export function BalanceOnlyCard({ balance, now, onSaveBalance, t }: {
 }) {
   const headingId = useId();
   const walletName = t(`credits.wallet.${balance.wallet}`);
-  const preset = MAIN_PRESETS.find((entry) => entry.provider === balance.wallet);
   return (
     <section className={groupClass} aria-labelledby={headingId} data-credit-wallet={balance.wallet}>
       <div className="flex min-w-0 items-center gap-2">
-        {preset ? <AccountAvatar seed={preset.seed} size={28} provider={preset.provider} /> : null}
+        {balance.wallet === "deepseek" ? <ProviderIcon id="deepseek" size={20} /> : null}
         <h3 id={headingId} className="m-0 min-w-0 flex-1 text-sm font-semibold text-text">{walletName}</h3>
         <BillingLink wallet={balance.wallet} walletName={walletName} t={t} />
       </div>

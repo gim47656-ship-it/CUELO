@@ -149,7 +149,7 @@ export interface UsageReport {
   savedReset?: SavedReset;
   /**
    * 계정 자리(0부터). core가 정하며 인증 실패로 비활성화돼도 재로그인 전까지 그대로이고, 다시
-   * 로그인하면 같은 자리로 돌아온다. 얼굴·캐릭터는 이 자리로 정한다.
+   * 로그인하면 같은 자리로 돌아온다. 계정 이름은 이 자리로 정한다.
    */
   oauthPosition?: number;
   /** 화면 순서를 기억할 안정 키(`provider:credentialId` 또는 `provider:acct:<accountId>`). email은 쓰지 않는다. */
@@ -188,13 +188,10 @@ export interface UsageSnapshot {
   [key: string]: unknown;
 }
 
-/**
- * 화면에 얼굴 하나를 그리는 데 필요한 최소 정보. 별칭과 그림이 같은 자리에서 나오므로
- * 자리를 가리키는 값 하나와 이름이면 충분하다.
- */
-export interface AccountFace {
-  /** 별칭과 아바타를 함께 결정하는 값. */
-  seed: number;
+/** 화면에서 계정 하나를 부르는 값. 아이콘은 `provider`가, 글자는 `alias`가 정한다. */
+export interface AccountLabel {
+  provider: string;
+  /** 계정 이름(`Claude 1`). 이메일은 들어가지 않는다. */
   alias: string;
 }
 
@@ -202,103 +199,59 @@ export interface AccountFace {
  * 계정 표시 identity.
  *
  * 계정을 구별하는 일과 계정 주소를 띄워 두는 일은 다르다. 화면에 상시 필요한 것은 앞의
- * 것뿐이라 표시를 세 겹으로 나눈다: 아바타 + 별칭이 앞이고, 가려진 식별자가 보조이며,
- * 원문은 사용자가 「이메일 보기」를 눌렀을 때만 나온다. 별칭과 아바타는 같은 해시에서
- * 나오므로 항상 함께 움직이고, 같은 계정은 새로고침해도 같은 얼굴과 같은 이름을 갖는다.
+ * 것뿐이라 표시를 세 겹으로 나눈다: 서비스 아이콘과 계정 이름이 앞이고, 가려진 식별자가 보조이며,
+ * 원문은 사용자가 「이메일 보기」를 눌렀을 때만 나온다.
  */
-export interface AccountIdentity extends AccountFace {
+export interface AccountIdentity extends AccountLabel {
   /** 가려진 식별자. 원문이 없으면 빈 문자열. */
   masked: string;
   /** 원문 식별자. 명시적으로 펼쳤을 때만 화면에 넣는다. */
   raw: string;
 }
 
-/**
- * 얼굴과 이름의 목록. 별칭을 따로 짓지 않고 번들 자산이 곧 목록이다 — 파일 하나에 이름
- * 하나가 붙고, 순서도 자산 순서 그대로다. `public/avatars/` 아래 정적 자산이라 외부
- * 아바타 서비스로 계정 식별자가 나가는 일이 없고 새 의존성도 없다.
- *
- * `provider` 없는 RIN과 MIO는 계정이 여럿인 provider가 **계정 자리**로 나눠 쓰는 자리다 —
- * 보고서의 `oauthPosition`(core의 OAuth 계정 자리)이 곧 자리다.
- * `provider` 가 붙은 항목은 그 provider 전용 얼굴이라 순서 배정에서 빠진다. 예약 얼굴은
- * 반드시 목록 뒤에 모아 둔다 — 자리를 앞에서부터 세기 때문이고, 그래야 얼굴을 더 늘려도
- * 이미 배정된 계정의 얼굴이 밀리지 않는다.
- */
-export const ACCOUNT_FACES = [
-  { alias: "RIN(린)", file: "rin.webp" },
-  { alias: "MIO(미오)", file: "mio.webp" },
-  // hive는 한 계정에서 모델별로 얼굴을 고르고 Codex는 같은 모델에서 계정 자리로 고른다.
-  { alias: "MITSU(미츠)", file: "mitsu.webp", provider: "hive", model: "zai-org/glm-5.3-flash" },
-  { alias: "YUKI(유키)", file: "yuki.webp", provider: "openai-codex", oauthPosition: 0 },
-  { alias: "ISANA(이사나)", file: "isana.webp", provider: "hive" },
-  { alias: "NAGI(나기)", file: "nagi.webp", provider: "openai-codex", oauthPosition: 1 },
-] as const;
+/** 계정을 여럿 두고 세션마다 골라 쓰는 서비스. 계정이 하나여도 자리 번호를 붙인다. */
+const NUMBERED_SERVICES: ReadonlyMap<string, string> = new Map([
+  ["anthropic", "Claude"],
+  ["openai-codex", "Codex"],
+]);
 
-export interface CharacterRosterEntry {
-  seed: number;
-  alias: string;
-  provider: string;
+/** 계정이 구조적으로 하나뿐인 서비스. 사용량 보고서나 pin이 없어도 어느 계정인지 정해져 있다. */
+const SINGLE_ACCOUNT_LABELS: ReadonlyMap<string, AccountLabel> = new Map(
+  ["deepseek", "hive"].map((provider) => [provider, { provider, alias: accountName(provider, 0) }]),
+);
+
+/** 계정 이름. core의 OAuth 계정 자리(0부터)로 정하므로 표시 순서나 다른 계정의 상태에 따라 바뀌지 않는다. */
+export function accountName(provider: string, position: number): string {
+  const service = NUMBERED_SERVICES.get(provider);
+  if (service) return `${service} ${position + 1}`;
+  const name = providerDisplayName(provider);
+  return position === 0 ? name : `${name} ${position + 1}`;
+}
+
+/** 계정이 하나뿐인 서비스의 이름. 그 밖에는 `null`이다. 같은 provider에는 늘 같은 객체를 돌려준다. */
+export function singleAccountLabel(provider: string): AccountLabel | null {
+  return SINGLE_ACCOUNT_LABELS.get(provider) ?? null;
+}
+
+export interface MainPreset extends AccountLabel {
   model: string;
   oauthPosition?: 0 | 1;
 }
 
 /**
- * 계정 자리마다 쓰는 모델과 계정. 이 표 한 벌만 고치면 화면 전체가 함께 바뀐다.
- * `seed` 와 `alias` 는 위 얼굴 목록의 같은 자리를 그대로 가리킨다.
+ * Main 프리셋 후보. 이 표의 자리는 모두 이 대화의 Main이 될 수 있다. 같은 모델의 다른 계정은
+ * `oauthPosition`까지 지정해야 구분된다.
  */
-export const CHARACTER_ROSTER: readonly CharacterRosterEntry[] = [
-  {
-    seed: 3,
-    alias: ACCOUNT_FACES[3].alias,
-    provider: "openai-codex",
-    model: "gpt-6.3-astra",
-    oauthPosition: ACCOUNT_FACES[3].oauthPosition,
-  },
-  {
-    seed: 4,
-    alias: ACCOUNT_FACES[4].alias,
-    provider: "deepseek",
-    model: "deepseek-flash",
-  },
-  {
-    seed: 0,
-    alias: ACCOUNT_FACES[0].alias,
-    provider: "anthropic",
-    model: "claude-opus-5-6",
-    oauthPosition: 0,
-  },
-  {
-    seed: 1,
-    alias: ACCOUNT_FACES[1].alias,
-    provider: "anthropic",
-    model: "claude-opus-5-6",
-    oauthPosition: 1,
-  },
-  {
-    seed: 2,
-    alias: ACCOUNT_FACES[2].alias,
-    provider: "hive",
-    model: "zai-org/glm-5.3-flash",
-  },
-  {
-    seed: 5,
-    alias: ACCOUNT_FACES[5].alias,
-    provider: "openai-codex",
-    model: "gpt-6.3-astra",
-    oauthPosition: ACCOUNT_FACES[5].oauthPosition,
-  },
-];
+export const MAIN_PRESETS: readonly MainPreset[] = ([
+  { provider: "openai-codex", model: "gpt-6.3-astra", oauthPosition: 0 },
+  { provider: "openai-codex", model: "gpt-6.3-astra", oauthPosition: 1 },
+  { provider: "anthropic", model: "claude-opus-5-6", oauthPosition: 0 },
+  { provider: "anthropic", model: "claude-opus-5-6", oauthPosition: 1 },
+  { provider: "deepseek", model: "deepseek-flash" },
+  { provider: "hive", model: "zai-org/glm-5.3-flash" },
+] satisfies Omit<MainPreset, "alias">[]).map((entry) => ({ ...entry, alias: accountName(entry.provider, entry.oauthPosition ?? 0) }));
 
-/**
- * Main 프리셋 후보. 이 표의 자리는 모두 이 대화의 Main이 될 수 있다. 같은 모델·다른 계정 자리
- * (RIN과 MIO, YUKI와 NAGI)는 계정까지 지정해야 구분된다.
- */
-export const MAIN_PRESETS: readonly CharacterRosterEntry[] = CHARACTER_ROSTER;
-
-/**
- * 프리셋 하나를 이 대화의 Main에 적용할 때 넘기는 값. 자리(roster entry)에서 그대로 나오고,
- * 계정 자리(`oauthPosition`)는 계정이 여럿인 provider에서만 있다.
- */
+/** 프리셋 하나를 이 대화의 Main에 적용할 때 넘기는 값. */
 export interface MainPresetSelection {
   alias: string;
   provider: string;
@@ -306,219 +259,14 @@ export interface MainPresetSelection {
   oauthPosition?: 0 | 1;
 }
 
-/** roster 자리에서 프리셋 선택 값을 만든다. */
-export function mainPresetSelection(entry: CharacterRosterEntry): MainPresetSelection {
+/** 프리셋 자리에서 선택 값을 만든다. */
+export function mainPresetSelection(entry: MainPreset): MainPresetSelection {
   return {
     alias: entry.alias,
     provider: entry.provider,
     modelId: entry.model,
     ...(entry.oauthPosition !== undefined ? { oauthPosition: entry.oauthPosition } : {}),
   };
-}
-
-/**
- * 사무실 모드의 얼굴 대체. 서버가 「기본 / 사무실 모드」와 비공개 프로필의 로스터를 알려 주면,
- * 로스터가 가리킨 유효한 자리들이 각 인물의 이름·얼굴로 바뀌고
- * 지정하지 않은 자리는 그대로다. 기본 모드·로스터 없음·요청 실패에서는 아래 모든 함수가 예전과 같은
- * 값(같은 객체)을 돌려준다. 얼굴과 이름은 이 저장소 한 곳에서 같이 나오므로 어긋나지 않는다.
- */
-export interface OfficeSeat {
-  /** 대신 앉는 기본 자리의 별칭(`YUKI(유키)`). */
-  seat: string;
-  id: string;
-  alias: string;
-  faceUrl: string;
-}
-
-export interface OfficeCharactersState {
-  mode: "default" | "office";
-  rosterAvailable: boolean;
-  seats: readonly OfficeSeat[];
-}
-
-export const DEFAULT_OFFICE_STATE: OfficeCharactersState = { mode: "default", rosterAvailable: false, seats: [] };
-
-let officeState = DEFAULT_OFFICE_STATE;
-/** 자리 번호 → 대체 캐릭터. 상태가 바뀔 때만 다시 만들어 얼굴 객체가 스냅샷으로 안정적이다. */
-let officeBySlot: ReadonlyMap<number, OfficeSeat> = new Map();
-let officeProviderFaces: ReadonlyMap<string, AccountFace> = new Map();
-let officeRoster: readonly CharacterRosterEntry[] = CHARACTER_ROSTER;
-const officeListeners = new Set<() => void>();
-let officeLoad: Promise<void> | null = null;
-/** 적용할 때마다 올라간다. 요청 도중 더 새로운 적용(설정 저장 등)이 있었으면 늦게 온 응답을 버린다. */
-let officeEpoch = 0;
-let officeSignature: string | null = null;
-let officeRefreshInstalled = false;
-
-/** 서버가 알려 준 상태를 반영한다. 기본 모드면 아무것도 대체하지 않는다. */
-export function applyOfficeCharacters(next: OfficeCharactersState): void {
-  // 서버가 이미 거르지만, 기본 자리의 별칭을 쓰는 항목은 여기서도 버려 어떤 기본 자리도 가로채지 못하게 한다.
-  // 모델 자리(MITSU)는 사무실 모드가 바꾸지 않는다 — 서버 `OFFICE_SEAT_ALIASES`와 같은 경계다.
-  const seats = next.mode === "office"
-    ? next.seats.filter((seat) => ACCOUNT_FACES.some((face) => face.alias === seat.seat)
-      && !ACCOUNT_FACES.some((face) => face.alias === seat.alias) && seat.seat !== "MITSU(미츠)")
-    : [];
-  officeEpoch += 1;
-  const signature = JSON.stringify([next.mode, next.rosterAvailable, seats]);
-  if (signature === officeSignature) return;
-  officeSignature = signature;
-  officeState = { ...next, seats };
-  officeBySlot = new Map(seats.flatMap((seat) => {
-    const slot = ACCOUNT_FACES.findIndex((face) => face.alias === seat.seat);
-    return slot >= 0 ? [[slot, seat] as const] : [];
-  }));
-  officeProviderFaces = new Map([...officeBySlot].flatMap(([slot, seat]) => {
-    const face = ACCOUNT_FACES[slot];
-    return "provider" in face && reservedSlot(face.provider) === slot
-      ? [[face.provider, { seed: slot, alias: seat.alias }] as const] : [];
-  }));
-  officeRoster = officeBySlot.size === 0
-    ? CHARACTER_ROSTER
-    : CHARACTER_ROSTER.map((entry) => {
-      const seat = officeBySlot.get(ACCOUNT_FACES.findIndex((face) => face.alias === entry.alias));
-      return seat ? { ...entry, alias: seat.alias } : entry;
-    });
-  for (const listener of officeListeners) listener();
-}
-
-export function getOfficeCharacters(): OfficeCharactersState {
-  return officeState;
-}
-
-export function subscribeOfficeCharacters(listener: () => void): () => void {
-  officeListeners.add(listener);
-  return () => {
-    officeListeners.delete(listener);
-  };
-}
-
-/** 사무실 캐릭터 상태를 읽어 반영한다. 실패하면 지금 상태를 그대로 둔다 — 기본 화면이 계속 동작한다. */
-export async function loadOfficeCharacters(fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  const epoch = officeEpoch;
-  try {
-    const response = await fetchImpl("/api/character-mode", { cache: "no-store" });
-    if (!response.ok) return false;
-    const body: unknown = await response.json();
-    if (typeof body !== "object" || body === null) return false;
-    // 요청 중에 더 새로운 상태가 적용됐으면 이 응답은 낡았다.
-    if (epoch !== officeEpoch) return true;
-    const { mode, rosterAvailable, seats } = body as Partial<OfficeCharactersState>;
-    applyOfficeCharacters({
-      mode: mode === "office" ? "office" : "default",
-      rosterAvailable: rosterAvailable === true,
-      seats: Array.isArray(seats) ? seats : [],
-    });
-    return true;
-  } catch {
-    // 장식이다. 기본 캐릭터로 남는다.
-    return false;
-  }
-}
-
-/**
- * 화면이 뜰 때 한 번 받고, 창이 다시 보이거나 포커스를 받을 때마다 다시 받는다 — 다른 창이나
- * 설정 화면에서 서버의 모드를 바꿨을 때 열려 있던 클라이언트가 따라온다. 첫 요청이 실패해도
- * 그것을 최종으로 굳히지 않는다. 상태가 같으면 `applyOfficeCharacters`가 아무도 다시 그리지 않는다.
- */
-export function ensureOfficeCharactersLoaded(): Promise<void> {
-  if (!officeRefreshInstalled && typeof window !== "undefined") {
-    officeRefreshInstalled = true;
-    const refresh = () => {
-      if (document.visibilityState === "visible") void loadOfficeCharacters();
-    };
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-  }
-  if (officeLoad === null) {
-    officeLoad = loadOfficeCharacters().then((loaded) => {
-      if (!loaded) officeLoad = null;
-    });
-  }
-  return officeLoad;
-}
-
-/** 화면에 쓸 별칭. 대체 중인 자리의 기본 별칭만 사무실 별칭으로 바뀌고 나머지는 그대로다. */
-export function displayAlias(alias: string): string {
-  return officeState.seats.find((seat) => seat.seat === alias)?.alias ?? alias;
-}
-
-/** 지금 화면에 쓸 계정별 모델 목록. 대체가 없으면 `CHARACTER_ROSTER` 그 자체다. */
-export function characterRoster(): readonly CharacterRosterEntry[] {
-  return officeRoster;
-}
-
-const DEFAULT_SLOTS = ACCOUNT_FACES.flatMap((face, slot) => "provider" in face ? [] : [slot]);
-const CODEX_SLOTS = CHARACTER_ROSTER.filter((entry) => entry.provider === "openai-codex")
-  .sort((a, b) => a.oauthPosition! - b.oauthPosition!)
-  .map((entry) => entry.seed);
-
-/** 모델이나 계정에 따라 달라지지 않는 provider 기본 얼굴. */
-const RESERVED_SLOTS: ReadonlyMap<string, number> = new Map(
-  ACCOUNT_FACES.flatMap((face, slot) => (
-    "provider" in face && !("model" in face) && !("oauthPosition" in face) ? [[face.provider, slot] as const] : []
-  )),
-);
-
-/** 같은 provider 안에서 모델이 얼굴을 가르는 자리. 키는 `provider/model id`. */
-const MODEL_FACES: ReadonlyMap<string, AccountFace> = new Map(
-  ACCOUNT_FACES.flatMap((face, slot) => (
-    "model" in face ? [[`${face.provider}/${face.model}`, { seed: slot, alias: face.alias }] as const] : []
-  )),
-);
-
-/**
- * 예약 얼굴의 완성된 값. 미리 만들어 두는 이유는 이 값이 `useSyncExternalStore` 의 스냅샷으로
- * 쓰이기 때문이다 — 부를 때마다 새 객체를 주면 스냅샷이 매번 달라져 리렌더가 멈추지 않는다.
- */
-const PROVIDER_FACES: ReadonlyMap<string, AccountFace> = new Map(
-  [...RESERVED_SLOTS].map(([provider, slot]) => [provider, { seed: slot, alias: ACCOUNT_FACES[slot].alias }]),
-);
-
-// 공식 DeepSeek와 수동 선택한 Hive DeepSeek는 같은 캐릭터 자리를 쓴다.
-function faceProvider(provider: string): string {
-  return provider === "deepseek" ? "hive" : provider;
-}
-
-/** 그 provider 전용으로 예약된 자리. 없으면 -1. */
-function reservedSlot(provider: string): number {
-  return RESERVED_SLOTS.get(faceProvider(provider)) ?? -1;
-}
-
-/** 자리를 가리키는 값에서 실제 자리로. 배정이 이미 자리를 고르므로 여기서 다시 섞지 않는다. */
-function faceSlot(seed: number): number {
-  return seed % ACCOUNT_FACES.length;
-}
-
-/**
- * 같은 provider 안에서 모델이 자기 얼굴을 가진 경우(hive 의 GLM → MITSU)의 얼굴. 그런 모델이 아니면 `null`이다.
- * 계정 얼굴·provider 기본 얼굴보다 먼저 봐야 한다 — hive 계정 하나가 두 캐릭터를 모두 돌리기 때문이다.
- */
-export function providerModelFace(provider: string, model: string | undefined): AccountFace | null {
-  if (model === undefined) return null;
-  return MODEL_FACES.get(`${provider}/${model}`) ?? null;
-}
-
-/**
- * 계정이 구조적으로 하나뿐인 provider 의 얼굴. 순서 배정 밖이라 다른 계정의 배정을 흔들지
- * 않고, 사용량 보고서가 없어도 나온다. 예약이 없는 provider 는 `null` 이고 그때는 얼굴을
- * 그리지 않는다. 같은 provider 에는 늘 같은 객체를 돌려준다. 모델별 얼굴은 `providerModelFace`가 따로 맡으므로
- * 모델이 없는 호출(사용량 보고서)은 provider 기본 얼굴(hive → ISANA)을 받는다.
- */
-export function providerAccountFace(provider: string): AccountFace | null {
-  const key = faceProvider(provider);
-  return officeProviderFaces.get(key) ?? PROVIDER_FACES.get(key) ?? null;
-}
-
-/** 그 자리의 별칭. 배정된 seed 로 부르면 화면에 보이는 이름과 항상 같다. */
-export function aliasForSeed(seed: number): string {
-  const slot = faceSlot(seed);
-  return officeBySlot.get(slot)?.alias ?? ACCOUNT_FACES[slot].alias;
-}
-
-/** 그 별칭과 짝인 그림의 경로. 이름과 얼굴은 같은 자리에서 나오므로 늘 함께 움직인다. */
-export function avatarSrcForSeed(seed: number): string {
-  const slot = faceSlot(seed);
-  return officeBySlot.get(slot)?.faceUrl ?? `/avatars/${ACCOUNT_FACES[slot].file}`;
 }
 
 /** 첫 글자와 끝 글자만 남긴다. 1~2 글자는 끝 글자도 남기지 않는다. */
@@ -552,6 +300,7 @@ export function providerDisplayName(provider: string): string {
   const known: Record<string, string> = {
     "openai-codex": "OpenAI Codex",
     anthropic: "Anthropic",
+    deepseek: "DeepSeek",
     "github-copilot": "GitHub Copilot",
     "opencode-go": "OpenCode Go",
     devin: "Devin",
@@ -564,19 +313,10 @@ export function providerDisplayName(provider: string): string {
 }
 
 /**
- * 보고서 목록 전체에 별칭과 얼굴을 배정한다. 목록 단위로 계산하므로 한 화면에서 두 계정이
- * 같은 이름이나 같은 얼굴을 갖지 않는다.
- *
- * 계정이 여럿인 provider 는 **계정 자리**(`oauthPosition`)로 앞쪽 풀을 나눠 쓴다. 자리는 core가
- * 정하므로 다른 계정이 인증 실패로 빠지거나 화면 표시 순서를 바꿔도 얼굴이 옮겨 가지 않는다.
- * 자리를 모르는 보고서(사용량만 있는 계정 등)는 그 provider 에서 아직 비어 있는 다음 자리를
- * 목록 순서대로 받는다. 로컬 credential id 를 섞지 않는 이유는 그 값이 PC 마다 달라서, 같은
- * 두 계정이 PC 마다 다른 얼굴로 보이기 때문이다. 사이드바와 패널이 같은(필터 이전) 목록을
- * 넘겨야 두 곳의 표시가 같다.
- *
- * 예약 얼굴을 가진 provider 는 순서를 거치지 않고 그 자리로 간다. 대화창이 사용량 보고서
- * 없이도 같은 얼굴을 쓰므로, 나중에 그 provider 가 보고서를 갖게 되어도 두 화면이 갈라지지
- * 않는다.
+ * 보고서 목록 전체에 계정 이름을 붙인다. 이름은 **계정 자리**(`oauthPosition`)를 따른다. 자리는 core가
+ * 정하므로 다른 계정이 인증 실패로 빠지거나 화면 표시 순서를 바꿔도 이름이 옮겨 가지 않는다.
+ * 자리를 모르는 보고서(사용량만 있는 계정 등)는 그 provider에서 아직 비어 있는 다음 자리를 목록
+ * 순서대로 받는다. 사이드바와 패널이 같은(필터 이전) 목록을 넘겨야 두 곳의 표시가 같다.
  */
 export function accountIdentities(reports: readonly UsageReport[]): AccountIdentity[] {
   const seated = new Map<string, Set<number>>();
@@ -594,8 +334,8 @@ export function accountIdentities(reports: readonly UsageReport[]): AccountIdent
       : typeof accountId === "string" ? accountId : "";
     const masked = raw.length > 0 ? maskAccountIdentifier(raw) : "";
 
-    const reserved = reservedSlot(report.provider);
-    if (reserved >= 0) return { seed: reserved, alias: aliasForSeed(reserved), masked, raw };
+    const single = singleAccountLabel(report.provider);
+    if (single) return { ...single, masked, raw };
 
     let position = report.oauthPosition!;
     if (!Number.isSafeInteger(position) || position < 0) {
@@ -605,14 +345,7 @@ export function accountIdentities(reports: readonly UsageReport[]): AccountIdent
       taken.add(position);
       seated.set(report.provider, taken);
     }
-    const slots = report.provider === "openai-codex" ? CODEX_SLOTS : DEFAULT_SLOTS;
-    const slot = slots[position % slots.length];
-    // 계정이 자산보다 많으면 자리가 돌아 같은 얼굴을 다시 쓴다. 그때만 뒤에 번호를 붙여
-    // 이름만은 갈라 둔다.
-    const alias = position < slots.length
-      ? aliasForSeed(slot)
-      : `${aliasForSeed(slot)}${position + 1}`;
-    return { seed: slot, alias, masked, raw };
+    return { provider: report.provider, alias: accountName(report.provider, position), masked, raw };
   });
 }
 

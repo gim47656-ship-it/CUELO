@@ -20,8 +20,8 @@ import {
 } from "@/lib/hanse-sidechat-client";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { TRANSCRIPT_QUERY } from "@/hooks/agent-session/session-preload";
-import { useAccountFace } from "@/hooks/useAccountFaces";
-import { AccountAvatar } from "@/components/workspace/AccountAvatar";
+import { useAccountLabel } from "@/hooks/useAccountLabel";
+import { ProviderIcon } from "@/components/models-config/LazyProviderIcon";
 import { MarkdownBody } from "@/components/MarkdownBody";
 
 export interface SideChatPanelProps {
@@ -87,13 +87,13 @@ function SideChatReply({ identity, children }: {
   identity: (SideChatAssistantIdentity & { sessionId: string }) | null;
   children: React.ReactNode;
 }) {
-  const face = useAccountFace(identity?.sessionId, identity?.provider, identity?.credentialId, identity?.model);
+  const account = useAccountLabel(identity?.sessionId, identity?.provider, identity?.credentialId);
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 5 }}>
-      {face && identity?.provider && (
-        <div style={{ display: "flex", alignItems: "center", gap: 9, minHeight: 40, marginBottom: 2 }}>
-          <AccountAvatar seed={face.seed} size={40} provider={identity.provider} />
-          <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{face.alias}</span>
+      {account && (
+        <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 2 }}>
+          <ProviderIcon id={account.provider} size={18} />
+          <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{account.alias}</span>
         </div>
       )}
       {children}
@@ -167,7 +167,7 @@ export function SideChatPanel({
   useEffect(() => {
     setTurns(normalizedSessionId ? historyStore.read(normalizedSessionId) : []);
   }, [historyStore, normalizedSessionId]);
-  // 숨은 탭도 덱 안에 마운트된 채로 남는다. 답변 얼굴을 정하는 세션 전체 조회(수백 KB~수 MB)는
+  // 숨은 탭도 덱 안에 마운트된 채로 남는다. 답변 계정을 정하는 세션 전체 조회(수백 KB~수 MB)는
   // 사이드챗이 실제로 보일 때 세션마다 한 번만 한다.
   const identityReadForRef = useRef<string | null>(null);
   useEffect(() => {

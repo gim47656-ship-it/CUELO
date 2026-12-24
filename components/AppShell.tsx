@@ -14,13 +14,12 @@ import { createProcessLogStore } from "./chat-window/process-log-store";
 import type { ResourceTab } from "./workspace/ResourcePanel";
 import type { LabWidgetReport } from "./workspace/PluginLabPanel";
 import { useTheme } from "@/hooks/useTheme";
-import { useGraphiteWallpaperSync } from "@/hooks/useGraphiteTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsCompactWorkspace, useIsMobile } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen, useViewportHeight } from "@/hooks/useViewportHeight";
 import { useAudio } from "@/hooks/useAudio";
 import { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
-import { useSyncedAccountFaces } from "@/hooks/useAccountFaces";
+import { useSyncedAccountLabels } from "@/hooks/useAccountLabel";
 import { useTranslatorText } from "./translator/i18n";
 import { UpkeepNotice } from "./upkeep/UpkeepNotice";
 import { lazyView } from "./app-shell/lazy-view";
@@ -114,9 +113,9 @@ export function AppShell({
   // for tasks settling in a non-active workspace. ChatWindow receives the callbacks as props.
   const { soundEnabled, onSoundToggle, playAttention, unlockAudio } = useAudio();
   const usage = useUsageSnapshot();
-  // 대화 기록의 계정 얼굴은 사용량 탭과 같은 목록에서 배정돼야 같은 계정이 같은 얼굴로
+  // 대화 기록의 계정 이름은 사용량 탭과 같은 목록에서 정해야 같은 계정이 같은 이름으로
   // 보인다. 앱의 단일 사용량 구독을 여기서 한 번 흘려 넣고, 메시지들은 읽기만 한다.
-  useSyncedAccountFaces(usage.state.data?.reports);
+  useSyncedAccountLabels(usage.state.data?.reports);
   // A palette search hit waiting for its session's chat to open at that message.
   const [chatJump, setChatJump] = useState<ChatJumpRequest | null>(null);
   const chatJumpIdRef = useRef(0);
@@ -452,7 +451,6 @@ export function AppShell({
     cwd: selectedSession?.cwd ?? newSessionCwd ?? activeCwd,
     syncWithOmp: true,
   });
-  useGraphiteWallpaperSync();
   // The 옆 창 finishing refreshes the list; its own chat already sounded.
   const handleBesideAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);

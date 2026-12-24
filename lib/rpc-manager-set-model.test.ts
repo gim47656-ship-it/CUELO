@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionWrapper } from "./rpc-manager";
-import { characterSeat } from "./rpc/model-account";
 
 interface Model {
   provider: string;
@@ -282,7 +281,7 @@ function createAccountWrapper(modelRegistry: DeepPartial<AgentSessionLike["model
   };
 }
 
-// Seat lookups read PI_CODING_AGENT_DIR/config.yml: point it at an empty folder so the developer's profile never decides a result.
+// Point the profile at an empty folder so the developer's own config.yml never decides a result.
 const seatsDir = mkdtempSync(join(tmpdir(), "cuelo-seats-"));
 const savedAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = seatsDir;
@@ -305,7 +304,7 @@ test("explicit Codex switches pin both the seat and exact alias, ordinary model 
   const command = { type: "set_model", provider: ASTRA.provider, modelId: ASTRA.id };
   await wrapper.send(command);
   assert.equal(label(), undefined);
-  for (const [oauthPosition, id, alias] of [[0, 7, "YUKI(유키)"], [1, 9, "NAGI(나기)"]] as const) {
+  for (const [oauthPosition, id, alias] of [[0, 7, "Codex 1"], [1, 9, "Codex 2"]] as const) {
     await wrapper.send({ ...command, oauthPosition });
     assert.deepEqual([activeAccount(), label()], [id, alias]);
   }
@@ -314,10 +313,10 @@ test("explicit Codex switches pin both the seat and exact alias, ordinary model 
 test("an unavailable Codex seat cannot use its sibling or soften a previous exact pin", async () => {
   const { registry } = createRegistry({ models: [ASTRA] });
   const { wrapper, activeAccount, label } = createAccountWrapper(registry, {
-    accounts: [{ credentialId: 9, position: 1, active: true }], exactLabel: "NAGI(나기)", model: ASTRA,
+    accounts: [{ credentialId: 9, position: 1, active: true }], exactLabel: "Codex 2", model: ASTRA,
   });
   await assert.rejects(wrapper.send({ type: "set_model", provider: ASTRA.provider, modelId: ASTRA.id, oauthPosition: 0 }));
-  assert.deepEqual([activeAccount(), label()], [9, "NAGI(나기)"]);
+  assert.deepEqual([activeAccount(), label()], [9, "Codex 2"]);
 });
 
 test("a failed Codex preset restores an unpinned session", async () => {
@@ -329,41 +328,28 @@ test("a failed Codex preset restores an unpinned session", async () => {
   assert.deepEqual([activeAccount(), label(), inner.model], [undefined, undefined, DEEPSEEK]);
 });
 
-test("unverifiable Anthropic character pins leave the previous account and model untouched", async () => {
+test("unverifiable Anthropic account pins leave the previous account and model untouched", async () => {
   const { registry } = createRegistry({ models: [OPUS] });
   const { wrapper, activeAccount, inner } = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
   const sessions = inner.modelRegistry?.authStorage?.sessions;
   assert.ok(sessions);
   assert.equal(Reflect.deleteProperty(sessions, "exactLabel"), true);
-  await assert.rejects(wrapper.send({ type: "set_model", provider: OPUS.provider, modelId: OPUS.id, oauthPosition: 0 }), /캐릭터를 고정/);
+  await assert.rejects(wrapper.send({ type: "set_model", provider: OPUS.provider, modelId: OPUS.id, oauthPosition: 0 }), /계정을 고정할 수 없습니다/);
   assert.deepEqual([activeAccount(), inner.model], [9, DEEPSEEK]);
 });
 
-test("Anthropic character presets pin the exact alias and follow the harness characterSeats", async () => {
+test("Anthropic presets pin the account at the named position, whatever a leftover characterSeats says", async () => {
   const { registry } = createRegistry({ models: [OPUS] });
   const config = join(seatsDir, "config.yml");
   try {
-    // No config: the roster slot is the seat.
-    const plain = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
-    for (const [oauthPosition, id, alias] of [[0, 7, "RIN(린)"], [1, 9, "MIO(미오)"]] as const) {
-      await plain.wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition });
-      assert.deepEqual([plain.activeAccount(), plain.label()], [id, alias]);
+    for (const leftover of [null, 'characterSeats:\n  "RIN(린)": 1\n  "MIO(미오)": 0\n', "characterSeats: [\n", 'characterSeats:\n  "RIN(린)": -1\n']) {
+      if (leftover !== null) writeFileSync(config, leftover);
+      const { wrapper, activeAccount, label } = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
+      for (const [oauthPosition, id, alias] of [[0, 7, "Claude 1"], [1, 9, "Claude 2"]] as const) {
+        await wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition });
+        assert.deepEqual([activeAccount(), label()], [id, alias], String(leftover));
+      }
     }
-    // Swapped seats in config.yml remap the account but keep the character alias.
-    writeFileSync(config, '\uFEFFmodelRoles: {}\ncharacterSeats:\n  "RIN(린)": 1\n  "MIO(미오)": 0\n');
-    assert.deepEqual([characterSeat("RIN(린)", config), characterSeat("MIO(미오)", config), characterSeat("NAGI(나기)", config)], [1, 0, undefined]);
-    const swapped = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
-    await swapped.wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition: 0 });
-    assert.deepEqual([swapped.activeAccount(), swapped.label()], [9, "RIN(린)"]);
-    // An unreadable seat setting never falls back to the roster slot: the pin fails and the account is kept.
-    for (const broken of ["characterSeats: [\n", 'characterSeats:\n  "RIN(린)": -1\n']) {
-      writeFileSync(config, broken);
-      assert.throws(() => characterSeat("RIN(린)", config));
-      const kept = createAccountWrapper(registry, { accounts: ANTHROPIC_ACCOUNTS, model: DEEPSEEK });
-      await assert.rejects(kept.wrapper.send({ type: "set_model", provider: "anthropic", modelId: "claude-opus-5", oauthPosition: 0 }));
-      assert.deepEqual([kept.activeAccount(), kept.label(), kept.inner.model], [9, undefined, DEEPSEEK]);
-    }
-    assert.equal(characterSeat("RIN(린)", join(seatsDir, "missing.yml")), undefined);
   } finally { rmSync(config, { force: true }); }
 });
 

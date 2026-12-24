@@ -43,7 +43,7 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | [Bun](https://bun.sh/docs/installation) `>=1.4.4` | 외부 필수. 공식 Linux 설치 안내를 따라 설치하고 `bun --version`을 확인합니다. 앱과 `usage`, `btw`가 사용합니다. |
 | [Git](https://git-scm.com/downloads/linux) | 전체 코딩과 Git 기능 기준 외부 필수. 공식 Linux 패키지 안내에 따라 설치하고 `git --version`을 확인합니다. 소스 `git clone`, worktree, commit 등에 사용합니다. npm 설치와 기본 대화만 시험할 때는 생략할 수 있으나 Git 명령은 제공되지 않습니다. |
 | 모델 제공자 계정과 자격 | 대화의 외부 필수. 본인이 지원 제공자 계정(OAuth 또는 API 키)을 준비하고 아래 4단계에서 직접 로그인합니다. 사용한 제공자의 과금·권한 조건은 본인이 확인합니다. 자격 없이 `health`만 성공해도 대화는 불가능합니다. |
-| Jev 판정 자격 | 하네스의 구조화 판정(요청별 MCP 선택, 캐릭터 호출 판정 등)을 쓰려면 외부 필수. Maker 발주에는 쓰지 않습니다. 아래 Jev 절에서 판정 모델과 자격을 고릅니다. 기본은 TypeSafe API 키로 `modelRoles.judge`에 `typesafe/jev-1.14.0`을 지정하는 방법이고, 그 키가 없으면 OpenRouter의 Jev로 넘어갑니다. |
+| Jev 판정 자격 | 하네스의 구조화 판정(요청별 MCP 선택 등)을 쓰려면 외부 필수. Maker 발주에는 쓰지 않습니다. 아래 Jev 절에서 판정 모델과 자격을 고릅니다. 기본은 TypeSafe API 키로 `modelRoles.judge`에 `typesafe/jev-1.14.0`을 지정하는 방법이고, 그 키가 없으면 OpenRouter의 Jev로 넘어갑니다. |
 | 독립 `omp` CLI | 기본 앱 대화의 필수는 아닙니다. 터미널 `omp` 작업, usage의 CLI fallback, `stats` 집계가 필요할 때 [공식 설치 절차](https://github.com/can1357/oh-my-pi#install)를 따르고 `omp --version`을 확인합니다. 사용량 사이드카는 같은 패키지 SDK를 우선 읽고 실패 시 `OMP_EXE`를 먼저 보며, 없으면 CUELO 폴더의 `node_modules/.bin/omp`를 쓰고 없을 때만 `PATH`의 `omp`를 찾습니다. CUELO 설치기는 CLI를 설치하지 않습니다. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/)와 NVIDIA SkillSpector v2.13.4 | 선택. 외부 스킬을 설치하거나 업데이트하기 전에 보안 검사를 하는 데 씁니다. 없으면 CUELO가 검사하지 못했다는 경고를 보이고, 사용자가 확인해야만 설치합니다. 설치 명령과 자세한 내용은 [스킬 설치와 업데이트](skills.md)를 봅니다. |
 | [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) (`pwsh`) | 선택. 하네스의 `git_finalize`와 `git_integrate`로 commit과 push를 마감할 때 필요합니다. 설치 후 `pwsh --version`을 확인합니다. Docker 이미지에는 들어 있습니다. |
@@ -199,7 +199,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 | `draft` | 문서·표·화면 문구 초안 작성 | 사용자가 연결한 텍스트 모델을 고릅니다. |
 | `ocr` | 이미지의 글자·숫자·표 전사 | 시각 입력을 지원하는 모델을 고릅니다. |
 | `interpreter` | 답변 번역(`korean-reply-guard`)에 쓰는 자리. 사용자 한국어 입력을 영어로 옮기던 기능은 2026-11-20에 없앴고, 답변 번역은 답이 한국어가 아닐 때만 돕니다. | 빠른 텍스트 모델을 고릅니다. 비우면 `tiny` 역할 모델을 씁니다. |
-| `judge` | 구조화 판정(요청별 MCP 선택, 캐릭터 호출 판정 등) | Jev를 쓰려면 위의 [역할과 Jev 보완](#기존-프로필의-역할과-jev-보완) 절차를 따릅니다. |
+| `judge` | 구조화 판정(요청별 MCP 선택 등) | Jev를 쓰려면 위의 [역할과 Jev 보완](#기존-프로필의-역할과-jev-보완) 절차를 따릅니다. |
 
 코드 교차검토의 필수 검토자는 작성 모델의 반대 계열을 사용합니다. 한 제공자에 로그인했다는 사실만으로 다른 계열의 검토 모델까지 사용할 수 있는 것은 아닙니다.
 
@@ -285,7 +285,7 @@ node install.mjs health
 
 제공자 계정 로그인은 브라우저 OAuth나 API 키 입력이 필요하므로 사람이 직접 합니다. `start`로 띄운 CUELO를 브라우저에서 열고 **설정 > 모델·계정**에서 쓸 제공자의 로그인 버튼을 누릅니다. 로그인 정보는 `start`가 쓰는 프로필에 저장되며, `--home`을 썼다면 그 프로필입니다.
 
-공식 omp CLI(`@oh-my-pi/pi-coding-agent`)를 이미 설치해 두었다면 `omp login`을 써도 됩니다. 이 안내는 CLI를 따로 설치하지 않습니다. 캐릭터 확장이 쓰는 Anthropic OAuth 0번·1번 자리의 의미는 [하네스 안내](harness.md)를 참고하세요.
+공식 omp CLI(`@oh-my-pi/pi-coding-agent`)를 이미 설치해 두었다면 `omp login`을 써도 됩니다. 이 안내는 CLI를 따로 설치하지 않습니다. Anthropic OAuth 계정 자리의 의미는 [하네스 안내](harness.md)를 참고하세요.
 
 ## 문제 해결
 
