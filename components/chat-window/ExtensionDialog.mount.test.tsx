@@ -9,7 +9,7 @@ const { createRoot } = await import("react-dom/client");
 const { I18nProvider } = await import("@/hooks/useI18n");
 const { ExtensionDialog } = await import("./ExtensionDialog");
 
-type Request = Extract<ExtensionUiRequest, { method: "input" | "confirm" }>;
+type Request = Extract<ExtensionUiRequest, { method: "input" | "confirm" | "select" }>;
 type Response = Parameters<Parameters<typeof ExtensionDialog>[0]["onRespond"]>[1];
 
 async function mount(request: Request) {
@@ -61,6 +61,22 @@ test("a confirm request cancels on Escape from inside the surface and confirms o
     assert.deepEqual(view.responses, [{ cancelled: true }]);
     await settle(() => confirm.click());
     assert.deepEqual(view.responses, [{ cancelled: true }, { confirmed: true }]);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("a select request shows option descriptions and answers with the label alone", async () => {
+  const view = await mount({
+    type: "extension_ui_request", id: "select-1", method: "select", title: "Allow text tool calls?",
+    options: ["Keep off", "Enable"], optionDetails: [{ description: "Refuse such calls." }, {}],
+  });
+  try {
+    const [keepOff, enable] = view.surface.querySelectorAll("button");
+    assert.match(keepOff.textContent, /Keep off.*Refuse such calls\./);
+    assert.equal(enable.textContent, "Enable");
+    await settle(() => keepOff.click());
+    assert.deepEqual(view.responses, [{ value: "Keep off" }]);
   } finally {
     await view.cleanup();
   }

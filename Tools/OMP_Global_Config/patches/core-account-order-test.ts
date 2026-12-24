@@ -1,12 +1,8 @@
 // Fresh automatic sessions balance weekly pace; only cold sessions re-rank.
-// patch는 임시 source fixture에만 적용하고, Bun은 fixture에 있는 patched .ts 만 설치본 대신 읽는다.
-// 이미 patch된 target이면 OMP_CORE_PATCH_BACKUP(그 target의 pristine 사본)에서 원본을 복사한다.
-// ACCOUNT_ORDER_BASELINE=1 이면 target 설치본 파일을 그대로 읽는다(수정 전 RED 확인용).
 // 실제 credential·네트워크·과금 호출은 없다: fixture SQLite, usage resolver fixture, provider 요청 전 abort.
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 // runSubprocess 는 agentDir·세션 파일을 쓰므로 HOME·TEMP 를 격리한 자식 프로세스에서 돈다.
 // SDK DB 핸들이 열린 자식에서 지우지 않고, 종료를 기다린 부모가 이 실행의 fixture만 지운다.
@@ -45,15 +41,9 @@ if (!process.env.OMP_ACCOUNT_ORDER_ROOT) {
 
 const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
 const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(process.env.CUELO_REAL_HOME ?? homedir(), "cuelo-run/node_modules/@oh-my-pi/pi-coding-agent"), join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent")].find(dir => existsSync(dir)) ?? join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent");
-import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
-
-const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const temp = process.env.OMP_ACCOUNT_ORDER_ROOT;
-const fixture = join(temp, "target");
-const patchHome = join(temp, "patch-home");
 const toUrl = (path: string) => path.replace(/\\/g, "/");
 const aiRoot = join(dirname(core), "pi-ai/src");
-const baseline = process.env.ACCOUNT_ORDER_BASELINE === "1";
 let passes = 0;
 let failures = 0;
 function check(label: string, ok: boolean, detail: string): void {
@@ -62,106 +52,6 @@ function check(label: string, ok: boolean, detail: string): void {
 }
 
 if (!existsSync(join(aiRoot, "auth-storage.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${aiRoot}`);
-// Copy only declared patch targets. The source install and its credentials stay untouched.
-const fork = forkBuild(core);
-const pristine = (fork && process.env.CUELO_CI_PATCHER_PRISTINE) || process.env.OMP_CORE_PATCH_BACKUP;
-if (fork && (!pristine || forkBuild(pristine))) throw new Error("CUELO_CI_PATCHER_PRISTINE must name the patchable npm core");
-for (const path of corePatchTargetFiles()) {
-	const backup = pristine ? join(pristine, path) : undefined;
-	const original = backup && (fork || existsSync(backup)) ? backup : join(core, path);
-	if (!existsSync(original)) continue;
-	const target = join(fixture, path);
-	mkdirSync(dirname(target), { recursive: true });
-	copyFileSync(original, target);
-}
-mkdirSync(patchHome, { recursive: true });
-const applied = spawnSync("node", [script], {
-	encoding: "utf8",
-	env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: patchHome, USERPROFILE: patchHome },
-});
-if (applied.status !== 0) throw new Error(`격리 패치 실패 (${applied.status}):\n${applied.stdout}\n${applied.stderr}`);
-
-// Upgrade an independently preserved 0.10.259..0.10.316 selection body in the isolated fixture.
-if (!baseline) {
-	const selectionPath = join(fixture, "../pi-ai/src/auth/select.ts");
-	const patchedSelection = readFileSync(selectionPath, "utf8");
-	const prioritySelection = `		// CUELO: fresh Anthropic sessions follow configured account priority, then storage order.
-		// Accounts that cannot serve (blocked, expired, ineligible, reserve, limit reached) keep upstream slots.
-		if (provider === "anthropic" && shouldRank && strategy) {
-			const nowMs = Date.now();
-			const usable = candidates.map(candidate => {
-				const credential = candidate.selection.credential;
-				if (
-					candidate.inReserve === true ||
-					(credential.refresh.trim().length === 0 && nowMs + OAUTH_REFRESH_SKEW_MS >= credential.expires) ||
-					this.#deps.blocks.isBlocked(provider, providerKey, candidate.selection.index, blockScopes) ||
-					(planGate && planGate(candidate.usage) === false)
-				) return false;
-				const usage = candidate.usage;
-				return !(usage && isUsageLimitReached(reserveUsageLimits(strategy, usage, rankingContext)));
-			});
-			const slots = candidates.flatMap((_candidate, pos) => usable[pos] ? [pos] : []);
-			const preferred = [...slots].sort((left, right) => {
-				const a = candidates[left]!;
-				const b = candidates[right]!;
-				return (b.accountPriority ?? 0) - (a.accountPriority ?? 0) || a.selection.index - b.selection.index;
-			}).map(pos => candidates[pos]!);
-			slots.forEach((pos, order) => { candidates[pos] = preferred[order]!; });
-		}
-		const preflightFailures = new Set<OAuthCandidate>();`;
-	const weeklyBody = /\t\t\/\/ CUELO: balance weekly pace only within available service-tier slots\.[\s\S]*?\t\tconst preflightFailures = new Set<OAuthCandidate>\(\);/;
-	if (!weeklyBody.test(patchedSelection)) throw new Error("Missing weekly selection upgrade target");
-	writeFileSync(selectionPath, patchedSelection.replace(weeklyBody, prioritySelection));
-	const runPatch = (args: string[]) => spawnSync("node", [script, ...args], {
-		encoding: "utf8",
-		env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: patchHome, USERPROFILE: patchHome },
-	});
-	const legacy = runPatch(["--check"]);
-	check("priority-body upgrade: --check reports legacy", legacy.status === 1 && /legacy\s+\.\.\/pi-ai\/src\/auth\/select\.ts/.test(legacy.stdout), legacy.stdout + legacy.stderr);
-	const upgraded = runPatch([]);
-	check("priority-body upgrade: apply restores the weekly body byte-for-byte",
-		upgraded.status === 0 && readFileSync(selectionPath, "utf8") === patchedSelection, upgraded.stdout + upgraded.stderr);
-	const reapplied = runPatch([]);
-	const checked = runPatch(["--check"]);
-	check("weekly apply is idempotent and --check is clean",
-		reapplied.status === 0 && checked.status === 0 && readFileSync(selectionPath, "utf8") === patchedSelection,
-		reapplied.stdout + reapplied.stderr + checked.stdout + checked.stderr);
-	const reverted = runPatch(["--revert"]);
-	if (reverted.status !== 0) throw new Error(reverted.stdout + reverted.stderr);
-	const pristineSelection = readFileSync(selectionPath, "utf8");
-	writeFileSync(selectionPath, patchedSelection.replace(weeklyBody, prioritySelection));
-	const legacyReverted = runPatch(["--revert"]);
-	check("priority-body direct revert matches the pristine selection bytes",
-		legacyReverted.status === 0 && readFileSync(selectionPath, "utf8") === pristineSelection,
-		legacyReverted.stdout + legacyReverted.stderr);
-	const restored = runPatch([]);
-	check("re-apply after priority-body revert restores weekly selection",
-		restored.status === 0 && readFileSync(selectionPath, "utf8") === patchedSelection,
-		restored.stdout + restored.stderr);
-}
-console.log(`격리 패치 exit ${applied.status}${baseline ? " (기준선: 설치본 원본을 읽는다)" : ""}`);
-
-// Import resolution stays anchored to the installed packages; only the contents of
-// .ts files that the fixture patched come from the throwaway copy.
-// The fixture mirrors the patch layout: <fixture>/src/... is pi-coding-agent, <fixture>/../<pkg>/... the siblings.
-const corePackage = basename(core);
-// In fork runs the fixture above is only for legacy patch migration; exercise the actual fork modules below.
-if (!fork) Bun.plugin({
-	name: "account-order-fixture",
-	setup(build) {
-		build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {
-			const [pkg, ...rest] = toUrl(args.path).split("/@oh-my-pi/").at(-1)!.split("/");
-			const patched = pkg === corePackage ? join(fixture, ...rest) : join(fixture, "..", pkg!, ...rest);
-			const useOriginal = baseline || !existsSync(patched);
-			const contents = readFileSync(useOriginal ? args.path : patched, "utf8");
-			// Runtime `.d.ts` imports are only ever `with { type: "text" }` (18.5.1 archive/browser/computer preludes);
-			// a "ts" loader would turn the declaration source into an empty module with no default export. onLoad has
-			// no "text" loader, so hand back the same shape: the source string as the default export.
-			if (args.path.endsWith(".d.ts")) return { exports: { default: contents }, loader: "object" };
-			return { contents, loader: "ts" };
-		});
-	},
-});
 // Module roots are runtime-selected by OMP_CORE_PATCH_TARGET, so these cannot be static imports.
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));
@@ -349,11 +239,6 @@ for (const provider of ["anthropic", "openai-codex"]) {
 			["encrypted", {restoredAtMs: Date.now()}, {anthropicCompaction:{encryptedContent:"x"}}, false, provider === "anthropic"],
 		] as const) {
 			auth.sessions.pin(provider, session, id, options);
-			if (baseline && typeof releaseAfterRewrite !== "function") {
-				check(tag + " " + label, false, "baseline lacks automatic release");
-				auth.sessions.clear(provider, session);
-				continue;
-			}
 			releaseAfterRewrite(host, data, remote);
 			check(tag + " " + label, await get(session) === (keep ? "second" : "first"), "wrong account after compaction");
 			auth.sessions.clear(provider, session);

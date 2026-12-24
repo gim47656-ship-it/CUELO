@@ -1,8 +1,7 @@
 // task per-item model selector 패치 검증. 실행:
 //   OMP_CORE_PATCH_TARGET=<isolated-core> bun run patches/core-task-model-test.ts
 // 미패치 core에서는 model이 삭제돼 FAIL(RED), 패치 core에서는 PASS(GREEN).
-// getTaskSchema wire 표면만 검증한다. executor 전달 한 줄과 preflight 전달은
-// apply-core-patch.mjs --check(앵커 적용 여부)와 Main의 diff 검수로 본다.
+// getTaskSchema wire 표면만 검증한다. executor와 preflight로 넘기는 부분은 보지 않는다.
 // 동적 import 예외: 정적 import는 bun 전역 캐시의 미패치 사본으로 해석될 수 있다.
 // 이 검사는 지정된 사본만 검증해야 하므로 디스크 경로를 고정한다.
 import { mock } from "bun:test";
@@ -11,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSettingsTestScope } from "./core-test-settings";
 
-/** 전역 npm 위치는 PC마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다. */
+/** 전역 npm 위치는 PC마다 다르다. OMP_CORE_PATCH_TARGET이 없으면 알려진 설치 위치를 차례로 본다. */
 function resolveCore(): string {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
 	const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");

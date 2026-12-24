@@ -69,23 +69,23 @@ upstream이 해결한 workaround를 제거해 patch debt를 줄이는 것이다.
 현재 설치 버전만으로 판단하지 않는다. 다음 미러와 실제 Known-Good runtime을 먼저 대조한다.
 
 - `Tools/OMP_Global_Config/agent/config.yml`, `agent/models.yml`, `agent/rules/`, `agent/sop/`
-- `Tools/OMP_Global_Config/patches/apply-core-patch.mjs`, `patches/core-patch-test.ts`
+- 코어 포크 저장소 `gim47656-ship-it/oh-my-pi-cuelo`의 직전 릴리스 커밋(upstream 태그 위 단일 커밋이며, 그 diff가 CUELO 코어 변경 전체다), `Tools/OMP_Global_Config/patches/core-*-test.ts`
 - `Tools/OMP_Global_Config/evals/`, `HANDOFF.md`
 - 루트 `package.json`의 `coreVersion`과 CUELO이 고정한 vendor dependency·관련 테스트
 
 대상 버전의 공식 release/changelog, 실제 source diff, 관련 GitHub issue/PR, 출시 후 회귀 보고를
 확인한다. 특히 현재 patch가 건드리는 upstream 파일, breaking change, 설정 migration,
-provider/model 변경을 조사한다. 릴리스 노트나 anchor 일치만으로 의미 검증을 대신하지 않는다.
+provider/model 변경을 조사한다. 릴리스 노트나 충돌이 없다는 사실만으로 의미 검증을 대신하지 않는다.
 
 ### patch별 판정
 
-`apply-core-patch.mjs`의 각 **독립 수정 목적**마다 upstream 구현과 비교하고 아래 하나로 판정한다.
-여러 anchor가 한 문제를 고치면 목적 단위로 묶되 누락 없이 연결한다.
+포크 커밋의 각 **독립 수정 목적**마다 upstream 구현과 비교하고 아래 하나로 판정한다.
+여러 곳의 변경이 한 문제를 고치면 목적 단위로 묶되 누락 없이 연결한다.
 
 |판정|근거와 조치|
 |---|---|
 |`RETIRE`|upstream이 동일 문제를 충분히 해결했다. 로컬 patch를 제거하고 issue/PR/version 근거를 남긴다. 동작 regression test는 가능하면 upstream 보장 검사용으로 유지한다.|
-|`KEEP`|새 upstream에서도 문제가 남아 있다. 실제 구현이 해결하지 않았다는 근거와 새 source에서 anchor·의미가 유효하다는 증거를 확보해 유지한다.|
+|`KEEP`|새 upstream에서도 문제가 남아 있다. 실제 구현이 해결하지 않았다는 근거와 새 source에서도 그 변경의 의미가 유효하다는 증거를 확보해 유지한다.|
 |`ADAPT`|upstream 구조는 바뀌었지만 필요한 의미는 없다. 예전 조각을 억지로 삽입하지 않고 새 구조에 맞는 최소 수정으로 복원한다. 관련 regression을 수정 전 실패·수정 후 통과시킨다.|
 |`BLOCK`|의미 충돌이 크거나 안전한 통합 근거가 부족하다. 업데이트를 중단하고 기존 Known-Good를 유지하며 충돌 지점과 필요한 후속 작업을 보고한다.|
 
@@ -125,33 +125,30 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
 
 코어 이식의 유지보수성 지표는 패치 개수가 아니라 새 upstream에 안전하게 대응하는 데 드는 토큰과 시간이다.
 목표는 공정 통제군(같은 버전 쌍, 이식 범위만, 이전 절차) 대비 토큰 −30%, 요청→`READY` 시간 −20%이고,
-어느 쪽도 −10%를 넘지 못하면 개선으로 보고하지 않는다. 성능 동등(손실·모호 0, 세 대상 왕복, 통제군과 같은
-패치 결과 트리, 코어 시험 통과 집합 동일, 앱·CI·배포 뒤 확인 통과)은 효율보다 먼저다. 측정은
+어느 쪽도 −10%를 넘지 못하면 개선으로 보고하지 않는다. 성능 동등(선언한 포크 지문 일치, 직전 포크 대비 새 형식 오류 0,
+코어 시험 통과 집합 동일, 앱·CI·배포 뒤 확인 통과)은 효율보다 먼저다. 측정은
 `patches/core-bump-metrics.ts`로 하며 리뷰어 usage가 없는 라운드는 추정하지 않고 unknown으로 둔다.
 
-- **도구(2026-11-30).** 조사는 `bun Tools/OMP_Global_Config/patches/core-bump-survey.ts survey --old <old> --new <new> --json <out>` 한 번으로 실행한다.
-  검증된 버전은 캐시에서 읽고 없거나 불완전한 버전만 받는다. 오프라인 조사는 기존 `run`을 쓴다. 이식 Maker에는 JSON의 손실 앵커와 해당 upstream hunk만 넘긴다.
-  고정값은 `node Tools/CUELO_Setup/files/core-bump-pins.mjs <old> <new> --web <x.y.z>`, 검증은 선언 검사로 그대로 쓰는
-  `bun Tools/OMP_Global_Config/patches/core-bump-verify.ts --old <old> --new <new>` 한 줄이다(세 대상 왕복, 코어 매트릭스의
-  기존·새 실패 구분, SDK fixture, ci-local harness-extensions·app, 정책·setup·공개 스캔).
-  손실 앵커는 먼저 `bun Tools/OMP_Global_Config/patches/core-bump-autoport.ts --old <old> --new <new> --survey <survey.json> --out <out.mjs> --json <report>`로
-  자동 이식하고(실제 변경을 그대로 재현할 때만 받는다; 19.3.0→19.4.0 재연 22/107, 출하본과 불일치 0), 남은 manual 항목만 Maker에게 넘긴다.
-  마커가 이미 새 순정 core에 있는 항목(`marker-in-pristine`, 19.4.0의 #249·#977)은 applied가 아니라 manual이다.
-  손실이 아니어도 새 순정이 옛 순정보다 앞 번호(더 옛) 후보를 고르면 판별자가 움직인 것이라 `older-candidate` manual로 낸다(19.4.6의 #581).
-  READY에서도 이 목록은 STATE 줄과 JSON `next.manual`에 남고 autoport가 넘겨받지 않으니 Main이 같은 이식에서 직접 판단한다.
-- **다음 행동(2026-12-01).** survey·autoport·verify·pins는 마지막에 `STATE <READY|PASS|RETRY|MANUAL|BLOCKED|STALE>: <이유>`와
-  `NEXT <명령|manual 목록|none>`을 찍고 `--json` 보고에 `state`·`next`를 남긴다(`patches/core-bump-state.ts`). 다음 단계는 그 명령을 그대로
-  실행하고 MANUAL 항목만 판단한다. STALE은 조사 뒤 패치나 버전이 바뀐 것이므로 조사부터 다시 한다. 이전 릴리스 설치본을 현재 패치로
-  올리는 경로는 `core-upgrade-path-test.ts`가 core 매트릭스·CI·finalize에서 확인한다.
-
-- **범위 분리.** 이식 커밋에는 손실 앵커의 alternate, 버전 고정값, upstream 계약 변경에 따른 호출부·시험·설정 적응만 넣는다.
+- **조사.** `bun Tools/OMP_Global_Config/patches/core-bump-survey.ts survey --old <old> --new <new> --json <out>` 한 번으로 공식 npm
+  패키지의 설정 변경, CUELO가 쓰는 export 제거, CHANGELOG 구간을 본다. 검증된 버전은 캐시에서 읽고 없거나 불완전한 버전만 받는다.
+  오프라인 조사는 `run`을 쓴다.
+- **이식(2026-12-25).** 포크 저장소에서 새 upstream 태그 위에 직전 포크 커밋을 `cherry-pick`해 단일 커밋으로 만든다. 충돌한 파일은
+  upstream hunk와 대조해 풀고, 충돌 없이 합쳐졌어도 upstream이 같은 함수를 바꿨으면 의미를 확인한다. 형식 검사와 시험은 직전 포크
+  기준선과 비교해 새 실패만 판정한다.
+- **검토 전 시험.** `bun scripts/cuelo-pack.ts --base v<버전> --revision <n> --out <빈 폴더>`로 묶어 CUELO 사본의 `package.json`에
+  `file:`로 걸고 `node bin/ci-local.mjs harness-core app`을 통과시킨 뒤 포크를 검토에 넘긴다. 다시 묶으면 폴더 이름을 바꾼다.
+  같은 경로를 재사용하면 bun이 옛 tarball을 그대로 쓴다.
+- **게시와 핀 전환.** 검토를 통과한 포크 커밋을 `Tools/CUELO_Setup/files/fork-release.json`에 적어 배포한 뒤 `cuelo_fork_release`의
+  `check`와 `publish`로 릴리스를 만든다. 그다음 `package.json`의 의존성, `overrides`, `cueloBuild.coreFork`(지문은
+  `node bin/core-fork-tree.js digest`)와 `bun.lock`을 한 커밋으로 바꾼다. 선언과 다른 코어는 `bin/prepare-runtime.js`가 막는다.
+- **범위 분리.** 이식 커밋에는 충돌 해결과 upstream 계약 변경에 따른 호출부·시험·설정 적응만 넣는다.
   같은 기회에 발견한 CUELO 결함 수정이나 새 동작은 별도 커밋과 별도 `cross_review`로 낸다. 19.3.0에서는 둘을 묶어
   검토 체인 4개, 지적 30건, 66분이 들었고 지적 대부분이 묶인 기능 수정에서 나왔다.
-- **전용 세션.** 이식은 다른 작업이 섞이지 않은 세션에서 진행한다. 이식 Maker에게는 1.7MB 패치 파일 전체가 아니라
-  손실 앵커 목록과 해당 upstream hunk를 넘긴다.
+- **전용 세션.** 이식은 다른 작업이 섞이지 않은 세션에서 진행한다. 이식 Maker에게는 포크 diff 전체가 아니라
+  충돌 파일 목록과 해당 upstream hunk를 넘긴다.
 - **리뷰 1회.** 편집과 검증을 모두 끝내고 입력을 동결한 뒤 리뷰한다. 시험 파일은 `references`로 넘겨 묶인 입력이 바뀌는 재리뷰를
   막는다. 선언 검사는 파이프·변수·`| tail` 없이 그대로 다시 실행할 한 줄 명령으로 적는다.
-- **손절.** 검토 체인이 2개를 넘으면 멈추고 이식 범위 밖 지적을 떼어 낸다. Maker의 호출당 문맥이 10만 토큰을 넘으면 패치 파일 통째
+- **손절.** 검토 체인이 2개를 넘으면 멈추고 이식 범위 밖 지적을 떼어 낸다. Maker의 호출당 문맥이 10만 토큰을 넘으면 큰 파일 통째
   읽기를 멈추고 충돌 항목만 다시 넘긴다. 단계 예산(조사·이식 30M/25분, 통합 10M/8분, 검토 15M/20분, 릴리스·배포 9M/17분)의
   120%를 넘으면 원인을 작업 기록에 남긴다.
 
@@ -169,7 +166,7 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
 upstream 해결로 patch를 지워도 해당 동작 regression은 가능하면 남긴다. 다음은 금지한다.
 
 - 새 버전이라는 이유만으로 설치하거나 기존 patch 전체를 검토 없이 그대로 재적용
-- anchor 일치만 확인하고 의미 검증 생략, upstream이 해결한 patch 중복 적용
+- 충돌이 없다는 것만 확인하고 의미 검증 생략, upstream이 해결한 patch 중복 적용
 - core version만 바꾸고 CUELO contract/test/manifest를 방치
 - 실패 patch를 주석 처리해 성공으로 보고하거나 테스트 실패를 새 버전 탓으로 추측해 무시
 - 인증·세션·history·사용자 데이터 초기화로 우회하거나 검증 없이 Known-Good runtime 교체

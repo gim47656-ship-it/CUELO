@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { copyHarnessCores, coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
+import { coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
   appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, setupTestCommands, shardFiles, verifyForkCore, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
@@ -40,9 +40,9 @@ test("a persistent core failure stops its retry, but a recovered or unknown hint
 });
 
 test("long core jobs start early without changing the report or displacing a retry", async () => {
-  const names = ["a.ts", "core-memory-hypothesis-recall-test.ts", "core-patch-test.ts", "b.ts", "apply-core-patch-cli-part-1.ts"];
+  const names = ["a.ts", "core-relay-regression-test.ts", "core-patch-test.ts", "b.ts"];
   const runs = names.map(name => ({ name }));
-  for (const [width, expected] of [[2, [3, 4, 0, 1, 2]], [4, [3, 1, 2, 4, 0]]]) {
+  for (const [width, expected] of [[2, [3, 0, 1, 2]], [4, [3, 2, 1, 0]]]) {
     const started = [];
     await runCoreQueue(runs, width, new AbortController().signal, "b.ts", async job => started.push(job.name));
     assert.deepEqual(started, expected.map(i => names[i]));
@@ -249,31 +249,30 @@ test("pristine cache key follows the exact core pin and platform", () => {
   assert.throws(() => coreCacheKey("^19.0.1", "linux", "x64"), /exact/);
 });
 
-test("reuses a complete pristine installation of the exact pinned core", (t) => {
+test("reuses a complete installation of the exact pinned fork core", (t) => {
   const dir = fixture(t);
   const scope = join(dir, "node_modules/@oh-my-pi");
   const target = join(scope, "pi-coding-agent");
-  assert.equal(reusableCore(dir, "19.0.1"), false);
+  const pin = "19.0.1-fork.0123456789ab";
+  assert.equal(reusableCore(dir, pin), false);
   mkdirSync(join(target, "src/registry"), { recursive: true });
-  writeFileSync(join(target, "package.json"), '{"version":"19.0.1"}');
-  assert.equal(reusableCore(dir, "19.0.1"), false);
+  writeFileSync(join(target, "package.json"), '{"version":"19.0.1","cueloFork":{"commit":"0123456789abcdef"}}');
+  assert.equal(reusableCore(dir, pin), false);
   writeFileSync(join(target, "src/registry/agent-registry.ts"), "");
-  assert.equal(reusableCore(dir, "19.0.1"), false);
+  assert.equal(reusableCore(dir, pin), false);
   // 다른 아키텍처의 네이티브 패키지만 있으면 이 기계에서는 돌 수 없다.
   const other = process.arch === "x64" ? "arm64" : "x64";
   const otherDir = join(scope, `pi-natives-${process.platform}-${other}`);
   mkdirSync(otherDir);
-  assert.equal(reusableCore(dir, "19.0.1"), false);
+  assert.equal(reusableCore(dir, pin), false);
   rmSync(otherDir, { recursive: true });
   mkdirSync(join(scope, `pi-natives-${process.platform}-${process.arch}`));
-  assert.equal(reusableCore(dir, "19.0.1"), true);
-  assert.equal(reusableCore(dir, "19.0.2"), false);
-  const forkPin = "19.0.1-fork.0123456789ab";
-  assert.equal(reusableCore(dir, forkPin), false);
-  writeFileSync(join(target, "package.json"), '{"version":"19.0.1","cueloFork":{"commit":"0123456789abcdef"}}');
-  assert.equal(reusableCore(dir, forkPin), true);
+  assert.equal(reusableCore(dir, pin), true);
+  assert.equal(reusableCore(dir, "19.0.2-fork.0123456789ab"), false);
   assert.equal(reusableCore(dir, "19.0.1-fork.aaaaaaaaaaaa"), false);
-  assert.equal(reusableCore(dir, "19.0.1"), false);
+  writeFileSync(join(target, "package.json"), '{"version":"19.0.1"}');
+  assert.equal(reusableCore(dir, pin), false);
+  assert.throws(() => reusableCore(dir, "19.0.1"), /Expected a fork core pin/);
 });
 
 test("the fork core check refuses edited files and a missing agent digest", (t) => {
@@ -289,15 +288,13 @@ test("the fork core check refuses edited files and a missing agent digest", (t) 
   assert.throws(() => verifyForkCore(dir, { commit: "abc", trees }), /pi-coding-agent: installed files differ/);
 });
 
-test("only the fork pin installs app-supplied tarballs and dependency overrides", () => {
+test("the core install takes the app's fork tarball and overrides, and a manifest without the fork is refused", () => {
   const pkg = "@oh-my-pi/pi-coding-agent";
-  const manifest = { dependencies: { [pkg]: "file:agent.tgz" }, overrides: { "@oh-my-pi/pi-ai": "file:ai.tgz" } };
-  const version = "19.4.11";
-  const fork = harnessCorePin({ cueloBuild: { coreVersion: version, coreFork: { commit: "0123456789abcdef" } } });
-  assert.equal(fork, "19.4.11-fork.0123456789ab");
-  assert.deepEqual(coreInstallManifest(fork, manifest), manifest);
-  assert.equal(harnessCorePin({ cueloBuild: { coreVersion: version } }), version);
-  assert.deepEqual(coreInstallManifest(version, manifest), { dependencies: { [pkg]: version } });
+  const overrides = { "@oh-my-pi/pi-ai": "file:ai.tgz" };
+  assert.deepEqual(coreInstallManifest({ dependencies: { [pkg]: "file:agent.tgz", "left-pad": "1.3.0" }, overrides }),
+    { dependencies: { [pkg]: "file:agent.tgz" }, overrides });
+  assert.equal(harnessCorePin({ cueloBuild: { coreVersion: "19.4.11", coreFork: { commit: "0123456789abcdef" } } }), "19.4.11-fork.0123456789ab");
+  assert.throws(() => harnessCorePin({ cueloBuild: { coreVersion: "19.4.11" } }), /stock npm core is not supported/);
 });
 
 test("keeps the just-installed pin and latest previous pin even after a clock change", () => {
@@ -312,62 +309,6 @@ test("keeps the just-installed pin and latest previous pin even after a clock ch
     { name: ".lock", installedAt: 5 },
   ];
   assert.deepEqual(obsoleteCorePins(entries, active), [old]);
-});
-
-test("core installs retain both required cache pins in either order", async (t) => {
-  const parent = fixture(t);
-  const current = "19.4.2", baseline = "19.4.0";
-  const unrelated = coreCacheKey("19.3.0");
-  for (const [first, second, needsCoreTests] of [[current, baseline, true], [baseline, current, true], [current, baseline, false]]) {
-    const cache = join(parent, `${first}-${needsCoreTests}`);
-    mkdirSync(cache);
-    if (!needsCoreTests) mkdirSync(join(cache, coreCacheKey(baseline)));
-    const copies = [];
-    await copyHarnessCores(first, second, needsCoreTests, (name, version, protectedPins) => {
-      copies.push(name);
-      mkdirSync(join(cache, coreCacheKey(version)));
-      // A newer unrelated install can exist before either cache lock is acquired.
-      const recent = join(cache, unrelated);
-      mkdirSync(recent);
-      utimesSync(recent, 2_000_000_000, 2_000_000_000);
-      const entries = readdirSync(cache).map(name => ({ name, installedAt: statSync(join(cache, name)).mtimeMs }));
-      for (const pin of obsoleteCorePins(entries, ...protectedPins)) rmSync(join(cache, pin), { recursive: true });
-    });
-    assert.deepEqual(copies, needsCoreTests ? ["core", "memory-baseline"] : ["core"]);
-    assert.deepEqual(readdirSync(cache).sort(), [coreCacheKey(baseline), coreCacheKey(current)].sort());
-  }
-});
-
-test("fork runtime, memory baseline and pristine npm patcher fixture retain distinct pins", async () => {
-  const fork = "19.4.11-fork.649c9a862a0b", baseline = "19.4.0", npm = "19.4.9";
-  for (const needsTests of [true, false]) {
-    const copies = [];
-    await copyHarnessCores(fork, baseline, needsTests, (name, pin, protectedPins) => {
-      assert.deepEqual(protectedPins, [fork, baseline, npm].map(version => coreCacheKey(version)));
-      copies.push([name, pin]);
-    });
-    assert.deepEqual(copies, needsTests
-      ? [["core", fork], ["memory-baseline", baseline], ["patcher-pristine", npm]]
-      : [["core", fork]]);
-  }
-});
-
-test("memory baseline skips a missing commit but rejects an existing commit without the patch", (t) => {
-  const dir = fixture(t);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
-  Object.assign(env, { HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir, GIT_CONFIG_NOSYSTEM: "1" });
-  const options = { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
-  const git = (...args) => execFileSync("git", args, options).trim();
-  git("init", "-q");
-  git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "empty");
-  const resolver = new URL("../Tools/OMP_Global_Config/patches/core-memory-baseline.mjs", import.meta.url);
-  execFileSync(process.execPath, ["--input-type=module", "-e", `
-    import assert from "node:assert/strict";
-    import { readMemoryBaseline } from ${JSON.stringify(resolver.href)};
-    const dir = process.cwd();
-    assert.equal(readMemoryBaseline(dir, "1111111111111111111111111111111111111111"), undefined);
-    assert.throws(() => readMemoryBaseline(dir, process.argv[1]), /apply-core-patch\\.mjs.*does not exist/);
-  `, git("rev-parse", "HEAD")], options);
 });
 
 test("sweeps only scratch runs owned by a dead PID", (t) => {
@@ -416,7 +357,7 @@ test("finalize config selects the public scan for every published path, other su
   assert.deepEqual(selected(".github/scripts/public-notes-scan.py"), ["public-notes", "app", "public-scan", "private-files"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/agent/extensions/x.ts"), ["harness-extensions", "public-scan", "private-files"]);
   assert.deepEqual(selected("Tools/OMP_Global_Config/patches/core-example-test.ts"), ["harness-extensions", "harness-core", "public-scan", "private-files"]);
-  assert.deepEqual(selected("Tools/OMP_Global_Config/patches/apply-core-patch.mjs"), all);
+  assert.deepEqual(selected("Tools/OMP_Global_Config/patches/apply-notices.mjs"), all.filter((name) => name !== "public-notes"));
   assert.deepEqual(selected("lib/x.ts"), ["app", "public-scan"]);
   assert.deepEqual(selected("tsconfig.typecheck.json"), ["app", "public-scan"]);
   for (const path of [".finalize-checks.json", "bin/ci-local.mjs", ".github/workflows/ci.yml"]) assert.deepEqual(selected(path), all, path);
@@ -435,7 +376,7 @@ test("harness-extensions runs the CI policy and helper steps behind a public-mir
   assert.match(body, /if \(existsSync\(join\(harness, "agent\/config\.yml"\)\)\) \{\s*await run\(\[process\.execPath, "patches\/validate-harness-policy\.mjs"\], harness, env, signal\);\s*await run\(\[process\.execPath, "patches\/build-agents\.mjs", "--check"\], harness, env, signal\);\s*\} else \{\s*console\.log\("skipped: private inputs absent \(public mirror\)/);
   assert.deepEqual(setupTestCommands(false), []);
   const helperFiles = setupTestCommands(true).flat().filter(arg => arg.includes(".test.")).map(file => file.replace(/^\.\//, ""));
-  assert.deepEqual(helperFiles, ["files/set-release-version.test.js", "files/core-bump-pins.test.js",
+  assert.deepEqual(helperFiles, ["files/set-release-version.test.js",
     "cloud/parity/parity.test.mjs", "cloud/root-action/root-action.test.mjs"]);
   // The public mirror lacks .publicignore. Where it is present, a file may be absent only if it is publicignored; where it is not, only
   // the files this guard names as private may be absent.

@@ -243,6 +243,8 @@ export type ExtensionUiRequest =
       method: "select";
       title: string;
       options: string[];
+      /** Descriptions by option index; present only when at least one option has one. */
+      optionDetails?: { description?: string }[];
       timeout?: number;
       expiresAt?: number;
       closed?: boolean;

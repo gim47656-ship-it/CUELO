@@ -1,4 +1,5 @@
 import { KeybindingsManager } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
+import type { ExtensionUISelectItem } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { ExtensionAskDialogQuestion, ExtensionAskDialogResult, ExtensionUiRequest, ExtensionUiResponse } from "../types";
 import { type HeadlessCustomUi } from "../custom-ui-terminal";
 
@@ -25,6 +26,13 @@ export function timedOutAskResult(questions: ExtensionAskDialogQuestion[]): Exte
     });
   }
   return { kind: "submit", results };
+}
+
+/** Select options as clients read them: labels, which are also the answers, and any descriptions at the same index. */
+export function selectRequestOptions(items: ExtensionUISelectItem[]): { options: string[]; optionDetails?: { description?: string }[] } {
+  const options = items.map((item) => typeof item === "string" ? item : item.label);
+  if (!items.some((item) => typeof item !== "string" && item.description)) return { options };
+  return { options, optionDetails: items.map((item) => typeof item !== "string" && item.description ? { description: item.description } : {}) };
 }
 
 export type PendingUiResponse = {

@@ -1,88 +1,18 @@
 // 2026-12-18 사용자 결정: 사용자가 지목한 작업 창(AnyDesk, WinBoat, 테스트 앱 등)의 직접 포커싱·복원과 이미 열린 창의
-// 무해한 탐색/입력, 시스템 전역 설치와 임시 격리 일회성 시험의 승인 경계를 실제 코어 패치와 렌더링 결과에서 확인한다.
-// 실행(CI): OMP_CORE_PATCH_TARGET=<fork core> CUELO_CI_PATCHER_PRISTINE=<pristine 19.4.9> bun run patches/core-computer-window-focus-test.ts
+// 무해한 탐색/입력의 승인 경계를 실제 코어가 렌더링한 추가 프롬프트와 규칙에서 확인한다.
+// 코어의 computer-use 문구를 바꾸는 규칙은 agent/extensions/tests/prompt-compact.test.ts가 본다.
+// 실행: OMP_CORE_PATCH_TARGET=<core> bun run patches/core-computer-window-focus-test.ts
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required");
-const patcher = join(import.meta.dirname, "apply-core-patch.mjs");
 const repo = resolve(import.meta.dirname, "../../..");
 
-function patchableCore(): string {
-	const candidates = [
-		process.env.CUELO_CI_PATCHER_PRISTINE,
-		process.env.OMP_CORE_PATCH_BACKUP,
-		process.env.CUELO_CI_CORE_PRISTINE,
-		target,
-	];
-	for (const candidate of candidates) {
-		if (!candidate) continue;
-		const root = resolve(candidate);
-		if (existsSync(join(root, "src/registry/agent-registry.ts")) && !forkBuild(root)) return root;
-	}
-	throw new Error("a pristine non-fork 19.4.9 core is required (CUELO_CI_PATCHER_PRISTINE or OMP_CORE_PATCH_BACKUP)");
-}
-
-// Apply the real patcher to an isolated copy of the patchable 19.4.9 source files.
-const pristine = patchableCore();
-const scratch = mkdtempSync(join(tmpdir(), "omp-computer-focus-"));
-const fixture = join(scratch, "core");
-const home = join(scratch, "home");
-mkdirSync(home, { recursive: true });
-try {
-	for (const rel of corePatchTargetFiles()) {
-		const src = join(pristine, rel);
-		if (!existsSync(src)) continue;
-		const dest = join(fixture, rel);
-		mkdirSync(dirname(dest), { recursive: true });
-		copyFileSync(src, dest);
-	}
-	const env = { ...process.env, HOME: home, USERPROFILE: home, OMP_CORE_PATCH_TARGET: fixture };
-	const patch = spawnSync("node", [patcher], { encoding: "utf8", env });
-	assert.equal(patch.status, 0, `apply failed:\n${patch.stdout}${patch.stderr}`);
-	const check = spawnSync("node", [patcher, "--check"], { encoding: "utf8", env });
-	assert.equal(check.status, 0, `--check failed:\n${check.stdout}${check.stderr}`);
-	assert.ok(check.stdout.includes("APPLIED"), "patcher reports APPLIED");
-
-	const patchedPromptPath = join(fixture, "src/prompts/system/computer-use.md");
-	const patchedPrompt = readFileSync(patchedPromptPath, "utf8");
-	const originalPrompt = readFileSync(join(pristine, "src/prompts/system/computer-use.md"), "utf8");
-	assert.notEqual(patchedPrompt, originalPrompt, "patch changed the computer-use prompt");
-
-	const piUtils = join(dirname(resolve(target)), "pi-utils/src/prompt.ts");
-	const prompt = await import(piUtils);
-	const { computerUseGuidanceForHost } = await import(`${resolve(target)}/src/tools/computer.ts`);
-	const rendered = [false, true].map(ompTakeover => prompt.render(patchedPrompt, { ompTakeover, act: true }));
-	for (const text of rendered) assert.match(text, /- User-designated task window \(AnyDesk, WinBoat, test app, etc\.\)/, "the new window rule renders in both takeover modes");
-	const native = computerUseGuidanceForHost(rendered[0], "linux", {});
-	for (const text of [rendered[0], native]) {
-		assert.match(text, /- User-designated task window \(AnyDesk, WinBoat, test app, etc\.\)/);
-		assert.match(text, /focus it directly \(`xdotool windowactivate`, `raise\(\)`, `takeover`\)/);
-		assert.match(text, /restore the previous window and pointer/);
-		assert.match(text, /Never ask the user to Alt\+Tab or keep the window in front for 60 seconds/);
-		// Explicit refusal, physical intervention and hard safety gates stay intact.
-		assert.match(text, /Explicit `refuse` still forbids takeover\/raise\/acquire/);
-		assert.match(text, /refuse sent NOTHING, forbids takeover\/raise\/acquire: use relay\/AX or hand off/);
-		assert.ok(!text.includes("Never `raise()` or activate an app just to make input work."), "nonfork 19.4.9 patched prompt does not retain the blanket raise ban");
-		assert.match(text, /physical intervention \(`UserIntervened`\) is never overridden/);
-		assert.match(text, /<critical> risk gates \(deletion, production server stop\/restart, payment, external transmission, account\/security\/system-settings changes, sensitive screens to external models\) still require confirmation/);
-		assert.match(text, /Confirm immediately before external side effects unless user explicitly authorized exact action\./);
-		assert.match(text, /Provider safety checks MUST receive explicit interactive approval; fail closed otherwise\./);
-		assert.doesNotMatch(text, /\{\{[#/]|\{%-?\s*(?:if|elif|else|endif|for|endfor)\b/);
-	}
-	assert.match(native, /After `BackgroundUnavailable`, follow the setting the error names/);
-
-	const revert = spawnSync("node", [patcher, "--revert"], { encoding: "utf8", env });
-	assert.equal(revert.status, 0, `--revert failed:\n${revert.stdout}${revert.stderr}`);
-	assert.equal(readFileSync(patchedPromptPath, "utf8"), originalPrompt, "--revert restores the pristine prompt");
-
+{
 	// The Linux runtime append prompt is private (Tools/CUELO_Setup is absent from the public mirror); verify it only
-	// in a private checkout. The real core prompt and the public surface rule below are checked in both checkouts.
+	// in a private checkout. The public surface rule below is checked in both checkouts.
 	const privateCheckout = existsSync(join(repo, ".publicignore"));
 	if (privateCheckout) {
 		const appendPath = join(repo, "Tools/CUELO_Setup/linux/APPEND_SYSTEM.md");
@@ -120,7 +50,5 @@ try {
 	}
 	assert.ok(surface.includes("이 절차는 권고이며 승인 경계를 낮추지 않는다"), "surface rule still does not lower approval boundaries");
 
-	console.log(`PASS: 19.4.9 patch prompt rendering, refusal/intervention gates, surface rule${privateCheckout ? ", APPEND_SYSTEM" : ""}`);
-} finally {
-	rmSync(scratch, { recursive: true, force: true });
+	console.log(`PASS: surface rule${privateCheckout ? ", APPEND_SYSTEM" : ""}`);
 }

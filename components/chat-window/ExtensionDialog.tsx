@@ -544,7 +544,7 @@ export function ExtensionDialog({
     >
       <div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
         <div style={{ padding: "12px 14px" }}>
-          <div id={`extension-request-${request.id}`} style={{ color: "var(--text)", fontSize: "var(--seed-font-size-t4-static)", fontWeight: 600 }}>{request.title}</div>
+          <div id={`extension-request-${request.id}`} style={{ color: "var(--text)", fontSize: "var(--seed-font-size-t4-static)", fontWeight: 600, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{request.title}</div>
           <div style={{ marginTop: 3, color: "var(--text-muted)", fontSize: "var(--seed-font-size-t2-static)", fontFamily: "var(--font-mono)" }}>{t("chat.extensionRequest")}</div>
         </div>
 
@@ -554,7 +554,7 @@ export function ExtensionDialog({
           )}
           {request.method === "select" && (
             <div style={{ display: "grid", gap: 8 }}>
-              {request.options.map((option) => (
+              {request.options.map((option, index) => (
                 <button
                   key={option}
                   onClick={() => onRespond(request, { value: option })}
@@ -572,6 +572,11 @@ export function ExtensionDialog({
                   }}
                 >
                   {option}
+                  {request.optionDetails?.[index]?.description && (
+                    <span style={{ display: "block", marginTop: 3, color: "var(--text-muted)", fontSize: "var(--seed-font-size-t3-static)", lineHeight: 1.45 }}>
+                      {request.optionDetails[index].description}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>

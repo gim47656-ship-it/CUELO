@@ -23,7 +23,7 @@ const { normalizeTools } = await import(`${core}/../../pi-agent-core/src/agent-l
 const { SessionStatsTracker } = await import(`${core}/session/session-stats.ts`);
 const sessionUsage = `${core}/session/context-usage.ts`;
 const usage = await import(existsSync(sessionUsage) ? sessionUsage : Bun.resolveSync("@oh-my-pi/pi-tui/status-line/context-usage", core));
-const { cfgToolsFormat } = await import(`${core}/session/context-settings.ts`);
+const { cfgToolsFormat, cfgToolsTextToolCalls } = await import(`${core}/session/context-settings.ts`);
 const { cfgInlineToolDescriptors } = await import(`${core}/session/settings.ts`);
 const { buildSessionContextView } = await import(`${core}/session/context-view.ts`);
 const { createAssistantMessageEventStream } = await import(`${core}/../../pi-ai/src/utils/event-stream.ts`);
@@ -110,7 +110,9 @@ try {
 	const originalEnv = process.env.PI_DIALECT;
 	try {
 		const agent = dialectSession.agent;
-		const nativeModel = agent.state.model;
+		// Since core 19.8.12 an in-band dialect needs text tool calls allowed and a host not known to call tools natively.
+		cfgToolsTextToolCalls.set(dialectSession.settings, true);
+		const nativeModel = { ...agent.state.model, baseUrl: "http://127.0.0.1:9" };
 		const tokenizer = agent.tokenizer;
 		const tools = agent.state.tools;
 		let sent: { tools?: WireTool[]; systemPrompt?: string[] } | undefined;

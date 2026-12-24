@@ -9,7 +9,7 @@ import type { SkillsSettings } from "@oh-my-pi/pi-coding-agent/extensibility/set
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { GoalModeState } from "@oh-my-pi/pi-coding-agent/goals/state";
 import type { Goal } from "@oh-my-pi/pi-coding-agent/tools/details/goal";
-import type { ExtensionCustomFactory, ExtensionCustomOptions, ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import type { ExtensionCustomFactory, ExtensionCustomOptions, ExtensionUIContext, ExtensionUISelectItem } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/render-types";
 import type { AskFormData } from "./ask-form/types";
 import type { ExtensionAskDialogQuestion, ExtensionAskDialogResult } from "./types";
@@ -144,7 +144,7 @@ export interface ExtensionUiContextLike {
   askDialog?(questions: ExtensionAskDialogQuestion[], opts?: DialogOptionsLike): Promise<ExtensionAskDialogResult | undefined>;
   formDialog?(html: string, opts?: DialogOptionsLike & { askToolCallId?: string; askInterrupted?: () => boolean }): Promise<ExtensionFormDialogResultLike | undefined>;
   postInboxForm?: ExtensionUIContext["postInboxForm"];
-  select(title: string, options: string[], opts?: DialogOptionsLike): Promise<string | undefined>;
+  select(title: string, options: ExtensionUISelectItem[], opts?: DialogOptionsLike): Promise<string | undefined>;
   confirm(title: string, message: string, opts?: DialogOptionsLike): Promise<boolean>;
   input(title: string, placeholder?: string, opts?: DialogOptionsLike): Promise<string | undefined>;
   editor(title: string, prefill?: string, opts?: DialogOptionsLike): Promise<string | undefined>;

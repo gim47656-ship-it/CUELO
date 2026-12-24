@@ -13,7 +13,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSettingsTestScope } from "./core-test-settings";
 
-/** 전역 npm 위치는 PC마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다. */
+/** 전역 npm 위치는 PC마다 다르다. OMP_CORE_PATCH_TARGET이 없으면 알려진 설치 위치를 차례로 본다. */
 function resolveCore(): string {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
 	const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");

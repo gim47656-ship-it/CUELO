@@ -147,7 +147,7 @@ if (process.argv[2] !== "--fixture-worker") {
 	process.exit(interrupted || exitCode);
 }
 
-/** 전역 npm 위치는 PC마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다. */
+/** 전역 npm 위치는 PC마다 다르다. OMP_CORE_PATCH_TARGET이 없으면 알려진 설치 위치를 차례로 본다. */
 function resolveCore(): string {
 	const env = process.env.OMP_CORE_PATCH_TARGET;
 	const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
@@ -449,8 +449,7 @@ console.log("\n[9] 살아 있는 SubAgent 의 최종 yield — 부모에게 정�
 // 여기서는 진짜 배선을 태운다: 진짜 IrcBus/AgentRegistry/IrcBridge 로 배달 분기를 고르고,
 // executor 의 attachIrcWakeTurnMonitor 관찰자 + 진짜 yield subprocess 핸들러 +
 // finalizeRunResult 로 turn 을 정산한다. 모델 호출은 없다. 세션 자리(관찰자 설치·turn
-// 이벤트·continuation 시작)만 fixture 이며, 그 세션 쪽 배선이 실제로 설치됐는지는
-// apply-core-patch.mjs --check 의 marker 가 본다.
+// 이벤트·continuation 시작)만 fixture 이며, 실제 세션 쪽 배선은 이 시험이 보지 않는다.
 const { IrcBridge } = await import(`${CORE}/session/irc-bridge.ts`);
 const { attachIrcWakeTurnMonitor } = await import(`${CORE}/task/executor.ts`);
 const artifactsDir = mkdtempSync(join(tmpdir(), "omp-relay-repro-"));

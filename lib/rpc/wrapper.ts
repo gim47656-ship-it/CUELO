@@ -39,7 +39,7 @@ import { InvalidAskDeckError, parseAskFormActivity, parseAskFormSnapshot, type P
 import { ASK_FORM_ACTIVITY_PREFIX } from "../ask-form/types";
 import { notifySessionWorktreeClosed } from "../session-worktree/runtime";
 import { isRetiredProvider } from "../retired-providers";
-import { EXTENSION_UI_ACTIVITY, timedOutAskResult, CUSTOM_UI_KEYBINDINGS } from "./extension-ui";
+import { EXTENSION_UI_ACTIVITY, selectRequestOptions, timedOutAskResult, CUSTOM_UI_KEYBINDINGS } from "./extension-ui";
 import type { PendingUiResponse, ActiveCustomUi, ExtensionUiRequestBody, ExtensionBindingOptions } from "./extension-ui";
 import { RUNNING_STATE_EVENT_TYPES, IDLE_RESET_EVENT_TYPES, isRunFailure } from "./events";
 import type { AgentEvent, EventListener, SessionSnapshotEvent, EventSubscriptionOptions } from "./events";
@@ -2049,7 +2049,7 @@ export class AgentSessionWrapper {
         );
       },
       select: (title, options, opts) => this.requestExtensionUi(
-        { method: "select", title, options, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "select", title, ...selectRequestOptions(options), ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
         undefined,
         (response) => "value" in response ? response.value : undefined,
         opts?.timeout,

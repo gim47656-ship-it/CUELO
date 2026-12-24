@@ -70,8 +70,7 @@
         "package.json",
         "README.md",
         "Tools/CUELO_Setup/README.md",
-        "Tools/CUELO_Setup/files/set-release-version.js",
-        "Tools/OMP_Global_Config/patches/apply-core-patch.mjs"
+        "Tools/CUELO_Setup/files/set-release-version.js"
       ],
       "command": ["node", "bin/ci-local.mjs", "public-notes"]
     },
@@ -111,7 +110,6 @@
         "Tools/OMP_Global_Config/agent/extensions/slop-gate/",
         "Tools/OMP_Global_Config/agent/skills/",
         "Tools/OMP_Global_Config/notices/",
-        "Tools/OMP_Global_Config/patches/apply-core-patch.mjs",
         "Tools/OMP_Global_Config/patches/apply-notices.mjs",
         "tsconfig.json",
         "tsconfig.typecheck.json"

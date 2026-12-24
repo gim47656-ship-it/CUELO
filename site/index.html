@@ -155,7 +155,7 @@
             <tr><th scope="row">Works from this repository</th><td>The whole web app: session browsing, live chat, branch and fork, model roles, provider, plugin and skill management, file preview, worktrees, password lock, completion alerts, and an efficiency panel that reads <code>~/.omp/stats.db</code>.</td></tr>
             <tr><th scope="row">Needs provider sign-in</th><td>Sessions, credentials and model settings live in <code>~/.omp/agent</code>, the same profile the <code>omp</code> CLI uses. You sign in to your providers yourself, in CUELO under Settings › Models &amp; accounts.</td></tr>
             <tr><th scope="row">Separate local services</th><td>The account usage card, side chat (<code>/btw</code>) and SubAgent archive get their data from three local services (<code>usage</code>, <code>btw</code>, <code>subagent</code>). <code>node install.mjs start</code> runs them next to the app on <code>127.0.0.1</code>. Sidecar records stay on your machine. If a service is not running, only its panel shows “not connected”.</td></tr>
-            <tr><th scope="row">Public harness</th><td>Rules, SOPs, extensions and omp core patches under <code>Tools/OMP_Global_Config</code>, described above.</td></tr>
+            <tr><th scope="row">Public harness</th><td>Rules, SOPs and extensions under <code>Tools/OMP_Global_Config</code>, described above.</td></tr>
             <tr><th scope="row">Not included</th><td>Logins and API keys, personal provider, account and model choices (<code>config.yml</code>, <code>models.yml</code>), personal skills, work records, and the maintainer's private PC deployment tooling.</td></tr>
           </tbody>
         </table>

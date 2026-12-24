@@ -11,7 +11,6 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const harness = join(root, "Tools/OMP_Global_Config");
 const corePackage = "@oh-my-pi/pi-coding-agent";
-const patchCommand = [process.execPath, "patches/apply-core-patch.mjs"];
 const coreVersionPattern = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?";
 const coreVersion = new RegExp(`^${coreVersionPattern}$`);
 const suites = ["harness-extensions", "harness-core", "public-notes", "public-scan", "private-files", "app"];
@@ -133,17 +132,17 @@ function coreTarget(directory) {
 // 코어는 이 기계용 네이티브 패키지만 받는다. x64로 고정하면 arm64(Oracle)에서는 받은 코어를 매번 없다고 읽었다(11-21 야간).
 const nativePackage = `pi-natives-${process.platform}-${process.arch}`;
 
-// A fork-supplied SDK (package.json cueloBuild.coreFork) has no npm release to patch: the harness core is installed
-// from the app's own fork tarball dependency and overrides, under a pin naming the fork commit, so a cached npm core of
-// the same version is never taken for it (and the reverse).
+// The SDK is fork-supplied (package.json cueloBuild.coreFork): the harness core is installed from the app's own fork
+// tarball dependency and overrides, under a pin naming the fork commit, so an npm core of the same version is never
+// taken for it.
 const forkPin = /^(.+)-fork\.([0-9a-f]{12})$/;
 
 export function harnessCorePin({ cueloBuild: { coreVersion: version, coreFork } }) {
-  return coreFork ? `${version}-fork.${coreFork.commit.slice(0, 12)}` : version;
+  if (!coreFork?.commit) throw new Error("package.json cueloBuild.coreFork.commit is missing: the stock npm core is not supported");
+  return `${version}-fork.${coreFork.commit.slice(0, 12)}`;
 }
 
-export function coreInstallManifest(pin, manifest) {
-  if (!forkPin.test(pin)) return { dependencies: { [corePackage]: pin } };
+export function coreInstallManifest(manifest) {
   return { dependencies: { [corePackage]: manifest.dependencies[corePackage] }, overrides: manifest.overrides };
 }
 
@@ -152,11 +151,11 @@ export function reusableCore(directory, pin) {
   const manifest = join(target, "package.json");
   if (!statSync(manifest, { throwIfNoEntry: false })?.isFile()) return false;
   const fork = forkPin.exec(pin);
+  if (!fork) throw new Error(`Expected a fork core pin, got ${pin}`);
   try {
     const installed = JSON.parse(readFileSync(manifest, "utf8"));
     const commit = installed?.cueloFork?.commit;
-    return installed?.version === (fork ? fork[1] : pin) &&
-      (fork ? typeof commit === "string" && commit.startsWith(fork[2]) : commit === undefined) &&
+    return installed?.version === fork[1] && typeof commit === "string" && commit.startsWith(fork[2]) &&
       statSync(join(target, "src/registry/agent-registry.ts"), { throwIfNoEntry: false })?.isFile() === true &&
       statSync(join(target, "..", nativePackage), { throwIfNoEntry: false })?.isDirectory() === true;
   } catch (error) {
@@ -190,7 +189,7 @@ export function makeCoreRunDir(parent) {
   return mkdtempSync(join(parent, `run-${process.pid}-`));
 }
 
-/** Same layout as an installed CUELO package: the patched core finds the harness at <package>/Tools/OMP_Global_Config. */
+/** Same layout as an installed CUELO package: the core finds the harness at <package>/Tools/OMP_Global_Config. */
 export function linkHarness(checkout, target = harness) {
   mkdirSync(join(checkout, "Tools"), { recursive: true });
   symlinkSync(target, join(checkout, "Tools", "OMP_Global_Config"), "junction");
@@ -198,35 +197,25 @@ export function linkHarness(checkout, target = harness) {
 
 async function installCore(directory, pin, env, signal) {
   mkdirSync(directory, { recursive: true });
-  const manifest = coreInstallManifest(pin, JSON.parse(readFileSync(join(root, "package.json"), "utf8")));
+  const manifest = coreInstallManifest(JSON.parse(readFileSync(join(root, "package.json"), "utf8")));
   writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "ci-core", private: true, ...manifest }), { flag: "wx" });
   console.log(`Installing core ${pin}: ${directory}`);
-  // The shared Bun cache may already contain in-place SDK patches from older tools.
+  // The shared Bun cache may contain SDK files that older tools patched in place.
   const downloadEnv = { ...env, BUN_INSTALL_CACHE_DIR: join(directory, "..", "bun-download") };
   await run(["bun", "install", "--backend=copyfile"], directory, downloadEnv, signal);
   if (!reusableCore(directory, pin)) throw new Error(`Core ${pin} or ${nativePackage} is missing: ${directory}`);
 }
 
-export function obsoleteCorePins(entries, ...protectedPins) {
+/** Cache entries to delete: all but the active pin and the most recently installed other one. */
+export function obsoleteCorePins(entries, activePin) {
   const prefix = `${process.platform}-${process.arch}-`;
-  const protectedNames = new Set(protectedPins);
-  return entries.filter(({ name }) => !protectedNames.has(name) && name.startsWith(prefix) && coreVersion.test(name.slice(prefix.length)))
+  return entries.filter(({ name }) => name !== activePin && name.startsWith(prefix) && coreVersion.test(name.slice(prefix.length)))
     .sort((a, b) => b.installedAt - a.installedAt || a.name.localeCompare(b.name))
-    .slice(Math.max(0, 2 - protectedNames.size))
+    .slice(1)
     .map(({ name }) => name);
 }
 
-export async function copyHarnessCores(version, baselineVersion, needsCoreTests, copy) {
-  const historical = baselineVersion && baselineVersion !== version;
-  // Last npm release supported by the text patcher. Fork releases carry their changes in source.
-  const patcherVersion = forkPin.test(version) ? "19.4.9" : undefined;
-  const protectedPins = [...new Set([version, baselineVersion, patcherVersion].filter(Boolean))].map(pin => coreCacheKey(pin));
-  await copy("core", version, protectedPins);
-  if (historical && needsCoreTests) await copy("memory-baseline", baselineVersion, protectedPins);
-  if (patcherVersion && needsCoreTests) await copy("patcher-pristine", patcherVersion, protectedPins);
-}
-
-async function copyPristineCore(cache, scratch, checkout, version, env, signal, protectedPins) {
+async function copyPristineCore(cache, scratch, checkout, version, env, signal) {
   const parent = join(cache, "pristine");
   mkdirSync(parent, { recursive: true });
   const lock = openSync(join(parent, ".lock"), "a");
@@ -248,7 +237,7 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal, 
       const entries = readdirSync(parent, { withFileTypes: true }).filter((entry) => entry.isDirectory());
       for (const name of obsoleteCorePins(entries.map(({ name }) => ({
         name, installedAt: statSync(join(parent, name)).mtimeMs,
-      })), ...protectedPins)) {
+      })), installedPin)) {
         rmSync(join(parent, name), { recursive: true, force: true });
       }
     }
@@ -260,7 +249,7 @@ async function copyPristineCore(cache, scratch, checkout, version, env, signal, 
   }
 }
 
-async function prepareHarness(env, signal, coreDir, needsCoreTests) {
+async function prepareHarness(env, signal, coreDir) {
   await run(["bash", "-ec", "command -v bash; command -v pwsh"], harness, env, signal);
   const appManifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const version = harnessCorePin(appManifest);
@@ -270,48 +259,13 @@ async function prepareHarness(env, signal, coreDir, needsCoreTests) {
   const scratch = makeCoreRunDir(explicitDir || join(cache, "runs"));
   let prepared = false;
   try {
-    const baseline = needsCoreTests || !explicitDir
-      ? (await import(pathToFileURL(join(harness, "patches/core-memory-baseline.mjs")).href)).readMemoryBaseline(root)
-      : undefined;
     const checkout = join(scratch, "core");
-    let baselineStart;
-    await copyHarnessCores(version, baseline?.version, needsCoreTests, async (name, pin, protectedPins) => {
-      if (name === "memory-baseline") baselineStart = performance.now();
-      const dest = join(scratch, name);
-      if (explicitDir) await installCore(dest, pin, env, signal);
-      else await copyPristineCore(cache, scratch, dest, pin, env, signal, protectedPins);
-    });
+    if (explicitDir) await installCore(checkout, version, env, signal);
+    else await copyPristineCore(cache, scratch, checkout, version, env, signal);
     linkHarness(checkout);
-    const target = coreTarget(checkout);
-    const testEnv = { ...env, OMP_CORE_PATCH_TARGET: target };
-    if (needsCoreTests) {
-      // A private snapshot survives cache eviction and includes files touched only by older patches.
-      const pristineScope = join(scratch, "pristine");
-      cpSync(dirname(target), pristineScope, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
-      testEnv.CUELO_CI_CORE_PRISTINE = join(pristineScope, basename(target));
-      testEnv.OMP_CORE_PATCH_BACKUP = testEnv.CUELO_CI_CORE_PRISTINE;
-      if (forkPin.test(version)) testEnv.CUELO_CI_PATCHER_PRISTINE = coreTarget(join(scratch, "patcher-pristine"));
-      testEnv.CUELO_CI_LOCAL = "true";
-      if (baselineStart !== undefined) {
-        const baselineTarget = coreTarget(join(scratch, "memory-baseline"));
-        const baselineHome = join(scratch, "memory-baseline-home");
-        const baselineEnv = { ...env, HOME: baselineHome, USERPROFILE: baselineHome, OMP_CORE_PATCH_TARGET: baselineTarget };
-        await run(patchCommand, harness, baselineEnv, signal);
-        await run([...patchCommand, "--check"], harness, baselineEnv, signal);
-        testEnv.CUELO_MEMORY_BASELINE_SCOPE = dirname(baselineTarget);
-        console.log(`Prepared memory baseline core ${baseline.version} (${((performance.now() - baselineStart) / 1000).toFixed(1)}s)`);
-      }
-    }
-    if (forkPin.test(version)) {
-      verifyForkCore(checkout, coreFork);
-      console.log(`Verified scratch fork core ${version}`);
-    } else {
-      const patchEnv = { ...testEnv, HOME: scratch, USERPROFILE: scratch };
-      const start = performance.now();
-      await run(patchCommand, harness, patchEnv, signal);
-      await run([...patchCommand, "--check"], harness, patchEnv, signal);
-      console.log(`Patched and verified scratch core (${((performance.now() - start) / 1000).toFixed(1)}s)`);
-    }
+    verifyForkCore(checkout, coreFork);
+    console.log(`Verified scratch fork core ${version}`);
+    const testEnv = { ...env, OMP_CORE_PATCH_TARGET: coreTarget(checkout) };
     prepared = true;
     return { env: testEnv, scratch };
   } finally {
@@ -339,7 +293,7 @@ export const runsFixedExtensionSteps = (shard) => !shard || shard.index === 1;
 
 export function setupTestCommands(privateCheckout) {
   return privateCheckout ? [
-    [process.execPath, "--test", "files/set-release-version.test.js", "files/core-bump-pins.test.js"],
+    [process.execPath, "--test", "files/set-release-version.test.js"],
     ["bun", "test", "--timeout=30000", "./cloud/parity/parity.test.mjs", "./cloud/root-action/root-action.test.mjs"],
   ] : [];
 }
@@ -378,8 +332,7 @@ async function coreTest(file, log, env, signal) {
   }
 }
 
-// Core tests write ~33 GB of short-lived fixture files per run (12-06 measurement: the CLI parts rewrite 238 patched
-// files and their backups about 100 times each). On a local disk that saturates the NVMe and slows every concurrent
+// Core tests write many short-lived fixture files. On a local disk that saturates the NVMe and slows every concurrent
 // check, so local runs give each test a private directory in the RAM-backed /dev/shm. The runner removes that directory
 // however the test ends, because a killed or timed-out test skips its own cleanup and RAM leaks until reboot. The sandbox
 // tests keep /tmp: the sandbox binds only /tmp, so a command file elsewhere is refused. GitHub runners keep their temp.
@@ -420,15 +373,12 @@ export async function withPrivateCache(env, body, parent = tmpdir()) {
   }
 }
 
-// Rank only the selected shard. Preserve the CLI-first order on small pools
-// and leave the original array in report order.
+// The longest files first, measured on a 12-core host (2026-12-25). Rank only the selected shard and leave
+// the original array in report order.
+const longCoreTests = ["core-patch-test.ts", "core-relay-regression-test.ts", "core-async-success-summary-test.ts"];
 function coreRank(name, parallel) {
-  if (parallel >= 3) {
-    if (name === "core-memory-hypothesis-recall-test.ts") return 0;
-    if (name === "core-patch-test.ts") return 1;
-    if (name === "core-relay-regression-test.ts" || name === "core-sealed-seat-rows-test.ts") return 3;
-  }
-  return name.startsWith("apply-core-patch-cli-part-") ? 2 : 4;
+  const rank = parallel >= 3 ? longCoreTests.indexOf(name) : -1;
+  return rank === -1 ? longCoreTests.length : rank;
 }
 
 export async function runCoreQueue(queue, parallel, signal, first, execute) {
@@ -455,10 +405,6 @@ export async function runCoreQueue(queue, parallel, signal, first, execute) {
 
 async function runCore(env, signal, shard) {
   const all = globSync("patches/core-*-test.ts", { cwd: harness }).sort();
-  // apply-core-patch-cli-test.ts runs these parts together; here each part is its own file so the width limit and shards apply.
-  const cliParts = globSync("patches/apply-core-patch-cli-part-*.ts", { cwd: harness }).sort();
-  if (!cliParts.length) throw new Error("patches/apply-core-patch-cli-part-*.ts missing");
-  all.push(...cliParts);
   const files = shardFiles(all, shard);
   if (shard) console.log(`Core shard ${shard.index}/${shard.count}: ${files.length} of ${all.length} test files`);
   // A local run shares the PC with the user's sessions; at full width timing-sensitive core tests starve
@@ -530,8 +476,8 @@ export async function runApp(env, signal, host = localHost()) {
   await phase("test", "app tests", () => run(["bun", "run", "test", ...flags, ...localTimeout], cwd, env, signal));
 }
 
-// prepare:source patches SDK files in node_modules. Copying keeps those writes out of the Bun
-// cache, so this install may use the cache git_finalize keeps between candidates.
+// Copying keeps later writes to node_modules out of the Bun cache, so this install may use the
+// cache git_finalize keeps between candidates.
 async function installDependencies(env, signal, installCache) {
   const installEnv = installCache ? { ...env, BUN_INSTALL_CACHE_DIR: installCache } : env;
   await run(["bun", "install", "--frozen-lockfile", "--backend=copyfile"], root, installEnv, signal);
@@ -786,7 +732,7 @@ async function main(args) {
           if (harnessPreparationError) throw harnessPreparationError;
           if (!preparedHarness) {
             try {
-              preparedHarness = await phase("setup", "harness core", () => prepareHarness(env, signal, coreDir, selected.includes("harness-core")));
+              preparedHarness = await phase("setup", "harness core", () => prepareHarness(env, signal, coreDir));
             } catch (error) {
               harnessPreparationError = error;
               throw error;

@@ -5,12 +5,10 @@
 // [복구] 같은 identity 재로그인은 같은 credential id·자리로 돌아오고 그 id의 block은 그대로다. 같은 org 다른 email은 되살리지 않는다.
 // [반납] 로그아웃(deleted by user)한 계정은 자리를 반납한다.
 // [표시] omp usage는 같은 org 다른 email의 인증 실패를 보여 주고, 같은 identity가 다시 활성이면 숨긴다.
-// patch는 임시 source fixture에만 적용한다. AUTH_RECOVERY_BASELINE=1 이면 target 설치본 원본을 읽는다(수정 전 RED 확인용).
 // 실제 credential·네트워크 호출은 없다: fixture SQLite에 가짜 OAuth 행만 쓴다.
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 if (!process.env.OMP_AUTH_RECOVERY_ROOT) {
 	const root = mkdtempSync(join(tmpdir(), "omp-auth-recovery-"));
@@ -42,13 +40,9 @@ if (!process.env.OMP_AUTH_RECOVERY_ROOT) {
 
 const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
 const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(process.env.CUELO_REAL_HOME ?? homedir(), "cuelo-run/node_modules/@oh-my-pi/pi-coding-agent"), join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent")].find(dir => existsSync(dir)) ?? join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent");
-const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const temp = process.env.OMP_AUTH_RECOVERY_ROOT;
-const fixture = join(temp, "target");
-const patchHome = join(temp, "patch-home");
 const toUrl = (path: string) => path.replace(/\\/g, "/");
 const aiRoot = join(dirname(core), "pi-ai/src");
-const baseline = process.env.AUTH_RECOVERY_BASELINE === "1";
 let passes = 0;
 let failures = 0;
 function check(label: string, ok: boolean, detail: unknown): void {
@@ -56,39 +50,7 @@ function check(label: string, ok: boolean, detail: unknown): void {
 	ok ? passes++ : failures++;
 }
 
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
-
 if (!existsSync(join(aiRoot, "auth-storage.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${aiRoot}`);
-const pristine = process.env.OMP_CORE_PATCH_BACKUP;
-for (const path of ["package.json", ...corePatchTargetFiles()]) {
-	const backup = pristine ? join(pristine, path) : undefined;
-	const original = backup && existsSync(backup) ? backup : join(core, path);
-	if (!existsSync(original)) continue;
-	const target = join(fixture, path);
-	mkdirSync(dirname(target), { recursive: true });
-	copyFileSync(original, target);
-}
-mkdirSync(patchHome, { recursive: true });
-const applied = spawnSync("node", [script], {
-	encoding: "utf8",
-	env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: patchHome, USERPROFILE: patchHome },
-});
-if (applied.status !== 0) throw new Error(`격리 패치 실패 (${applied.status}):\n${applied.stdout}\n${applied.stderr}`);
-console.log(`격리 패치 exit ${applied.status}${baseline ? " (기준선: 설치본 원본을 읽는다)" : ""}`);
-
-const corePackage = basename(core);
-Bun.plugin({
-	name: "auth-recovery-fixture",
-	setup(build) {
-		build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {
-			const [pkg, ...rest] = toUrl(args.path).split("/@oh-my-pi/").at(-1)!.split("/");
-			const patched = pkg === corePackage ? join(fixture, ...rest) : join(fixture, "..", pkg!, ...rest);
-			const contents = readFileSync(baseline || !existsSync(patched) ? args.path : patched, "utf8");
-			if (args.path.endsWith(".d.ts")) return { exports: { default: contents }, loader: "object" };
-			return { contents, loader: "ts" };
-		});
-	},
-});
 // Module roots are runtime-selected by OMP_CORE_PATCH_TARGET, so these cannot be static imports.
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));

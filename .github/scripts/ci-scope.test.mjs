@@ -42,7 +42,7 @@ describe("classifyChanges", () => {
       ".github/workflows/ci.yml",
       ".github/scripts/ci-scope.mjs",
       "lib/services/sidechat-service.mjs",
-      `${H}/patches/apply-core-patch.mjs`,
+      `${H}/patches/apply-notices.mjs`,
       `${H}/patches/core-patch-test.ts`,
       `${H}/notices/workflow.md`, // prepare:source appends these into the SDK
       `${H}/agent/rules/harness-policy.json`,

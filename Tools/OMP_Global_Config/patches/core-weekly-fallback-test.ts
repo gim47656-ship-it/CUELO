@@ -3,13 +3,10 @@
 // reset 뒤에는 OAuth 로 돌아온다. 키 출처는 그 파일 하나뿐이라 env·config fallback 키가 있어도 파일이 없으면 upstream 그대로다.
 // 키는 env 에 들어가지 않고, 폴백 중인 세션은 OAuth account 귀속에서 빠진다. 5h 단독 소진·파일 없음/빈 파일/못 읽는 파일·
 // exact summon(캐릭터 pin)·한 좌석만 소진은 오늘 동작 그대로다. 429 lastChance 재시도도 같은 판정을 낸다.
-// patch는 임시 source fixture에만 적용하고, Bun은 fixture에 있는 patched .ts 만 설치본 대신 읽는다.
-// WEEKLY_FALLBACK_BASELINE=1 이면 target 설치본 파일을 그대로 읽는다(수정 전 RED 확인용).
 // 실제 credential·네트워크·과금 호출은 없다: fixture SQLite, usage resolver fixture, 격리 HOME 의 가짜 키 파일.
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { scheduler } from "node:timers/promises";
 
 // HOME·TEMP 를 격리한 자식 프로세스에서 돈다. 실제 키가 env 나 ~/.env 로 새어 들어오지 않게 Anthropic 키 변수를 지운다.
@@ -49,16 +46,10 @@ if (!process.env.OMP_WEEKLY_FALLBACK_ROOT) {
 }
 
 const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
-
 const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(process.env.CUELO_REAL_HOME ?? homedir(), "cuelo-run/node_modules/@oh-my-pi/pi-coding-agent"), join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent")].find(dir => existsSync(dir)) ?? join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent");
-const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const temp = process.env.OMP_WEEKLY_FALLBACK_ROOT;
-const fixture = join(temp, "target");
-const patchHome = join(temp, "patch-home");
 const toUrl = (path: string) => path.replace(/\\/g, "/");
 const aiRoot = join(dirname(core), "pi-ai/src");
-const baseline = process.env.WEEKLY_FALLBACK_BASELINE === "1";
 let passes = 0;
 let failures = 0;
 function check(label: string, ok: boolean, detail: string): void {
@@ -67,38 +58,6 @@ function check(label: string, ok: boolean, detail: string): void {
 }
 
 if (!existsSync(join(aiRoot, "auth-storage.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${aiRoot}`);
-// Copy only declared patch targets. The source install and its credentials stay untouched.
-const pristine = process.env.OMP_CORE_PATCH_BACKUP;
-for (const path of ["package.json", ...corePatchTargetFiles()]) {
-	const backup = pristine ? join(pristine, path) : undefined;
-	const original = backup && existsSync(backup) ? backup : join(core, path);
-	if (!existsSync(original)) continue;
-	const target = join(fixture, path);
-	mkdirSync(dirname(target), { recursive: true });
-	copyFileSync(original, target);
-}
-mkdirSync(patchHome, { recursive: true });
-const applied = spawnSync("node", [script], {
-	encoding: "utf8",
-	env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: patchHome, USERPROFILE: patchHome },
-});
-if (applied.status !== 0) throw new Error(`격리 패치 실패 (${applied.status}):\n${applied.stdout}\n${applied.stderr}`);
-console.log(`격리 패치 exit ${applied.status}${baseline ? " (기준선: 설치본 원본을 읽는다)" : ""}`);
-
-const corePackage = basename(core);
-Bun.plugin({
-	name: "weekly-fallback-fixture",
-	setup(build) {
-		build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {
-			const [pkg, ...rest] = toUrl(args.path).split("/@oh-my-pi/").at(-1)!.split("/");
-			const patched = pkg === corePackage ? join(fixture, ...rest) : join(fixture, "..", pkg!, ...rest);
-			const useOriginal = baseline || !existsSync(patched);
-			const contents = readFileSync(useOriginal ? args.path : patched, "utf8");
-			if (args.path.endsWith(".d.ts")) return { exports: { default: contents }, loader: "object" };
-			return { contents, loader: "ts" };
-		});
-	},
-});
 
 // Blocks, usage-cache expiry and report freshness all read Date.now(); a clock offset stands in for "the reset passed".
 const realNow = Date.now.bind(Date);

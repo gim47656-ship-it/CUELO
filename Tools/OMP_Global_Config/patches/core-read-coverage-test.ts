@@ -4,11 +4,9 @@
 // [보존] :raw 의 첫 줄 preview 크기 보고, 첫 줄 미전달 시 재개 offset 미제공, 전달 단계 재잘림(spill)에서 재개 offset이
 //        실제 마지막 전달 행 다음이고 전달한 범위를 안내가 그대로 밝힌다(18.12.3 부터 upstream 은 중간 생략 대신 줄 경계에서 멈춘다).
 // [안내] 2026-10-17: 'file:1484:1545' 같은 범위 문법 실수의 not-found 오류에 바른 범위 형태(:N-M, :N+K)를 덧붙인다.
-// patch는 임시 source fixture에만 적용한다. READ_COVERAGE_BASELINE=1 이면 target 설치본 원본을 읽는다(수정 전 RED 확인용).
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 if (!process.env.OMP_READ_COVERAGE_ROOT) {
 	const root = mkdtempSync(join(tmpdir(), "omp-read-coverage-"));
@@ -40,12 +38,8 @@ if (!process.env.OMP_READ_COVERAGE_ROOT) {
 
 const root = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
 const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(process.env.CUELO_REAL_HOME ?? homedir(), "cuelo-run/node_modules/@oh-my-pi/pi-coding-agent"), join(root, "omp-web/node_modules/@oh-my-pi/pi-coding-agent")].find(dir => existsSync(dir)) ?? join(root, "cuelo/node_modules/@oh-my-pi/pi-coding-agent");
-const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const temp = process.env.OMP_READ_COVERAGE_ROOT;
-const fixture = join(temp, "target");
-const patchHome = join(temp, "patch-home");
 const toUrl = (path: string) => path.replace(/\\/g, "/");
-const baseline = process.env.READ_COVERAGE_BASELINE === "1";
 let passes = 0;
 let failures = 0;
 function check(label: string, ok: boolean, detail: string): void {
@@ -53,39 +47,7 @@ function check(label: string, ok: boolean, detail: string): void {
 	ok ? passes++ : failures++;
 }
 
-import { corePatchTargetFiles } from "./apply-core-patch.mjs";
-
 if (!existsSync(join(core, "src/tools/read.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${core}`);
-const pristine = process.env.OMP_CORE_PATCH_BACKUP;
-for (const path of ["package.json", ...corePatchTargetFiles()]) {
-	const backup = pristine ? join(pristine, path) : undefined;
-	const original = backup && existsSync(backup) ? backup : join(core, path);
-	if (!existsSync(original)) continue;
-	const target = join(fixture, path);
-	mkdirSync(dirname(target), { recursive: true });
-	copyFileSync(original, target);
-}
-mkdirSync(patchHome, { recursive: true });
-const applied = spawnSync("node", [script], {
-	encoding: "utf8",
-	env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: patchHome, USERPROFILE: patchHome },
-});
-if (applied.status !== 0) throw new Error(`격리 패치 실패 (${applied.status}):\n${applied.stdout}\n${applied.stderr}`);
-console.log(`격리 패치 exit ${applied.status}${baseline ? " (기준선: 설치본 원본을 읽는다)" : ""}`);
-
-const corePackage = basename(core);
-Bun.plugin({
-	name: "read-coverage-fixture",
-	setup(build) {
-		build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {
-			const [pkg, ...rest] = toUrl(args.path).split("/@oh-my-pi/").at(-1)!.split("/");
-			const patched = pkg === corePackage ? join(fixture, ...rest) : join(fixture, "..", pkg!, ...rest);
-			const contents = readFileSync(baseline || !existsSync(patched) ? args.path : patched, "utf8");
-			if (args.path.endsWith(".d.ts")) return { exports: { default: contents }, loader: "object" };
-			return { contents, loader: "ts" };
-		});
-	},
-});
 // Module roots are runtime-selected by OMP_CORE_PATCH_TARGET, so these cannot be static imports.
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));

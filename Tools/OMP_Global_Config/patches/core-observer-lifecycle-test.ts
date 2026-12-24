@@ -2,29 +2,19 @@
 //
 // Contract: a Maker (child) lifecycle event is evidence for Main's review, never Main's acceptance, so the
 // observer UI flush must not call `#reconcileTodosWithSubagents()` (it would complete TODOs behind Main's back).
-// 18.13.1 rewrote `#flushObserverUiSync()` (badgeChanged/todoChanged/hudChanged redraw optimization), so the
-// protection must resolve on both 18.13.0 and 18.13.1 without overwriting upstream's optimization.
 //
-// [1] every `src/modes/interactive-mode.ts` EDITS entry resolves to exactly one candidate (not anchor-lost / ambiguous),
-//     and after applying it re-resolves to `applied` with no second candidate also matching.
-// [2] the patched source has no `#reconcileTodosWithSubagents()` call and still carries upstream's redraw gating.
-// [3] the real patched `#scheduleObserverUiSync` + `#flushObserverUiSync` text is executed against a fake `this`:
+// [1] the source has no `#reconcileTodosWithSubagents()` call and still carries upstream's redraw gating.
+// [2] the real `#scheduleObserverUiSync` + `#flushObserverUiSync` text is executed against a fake `this`:
 //     lifecycle never reconciles; badge/todo/HUD flags still gate the redraw; progress-only ticks do not re-sync the HUD.
 //
-// Source: `OMP_CORE_PATCH_BACKUP/src/modes/interactive-mode.ts` (pristine) when given, else the target's file
-// (pristine or already patched; both resolve). The target is never written. Nothing here touches a real session.
+// The target is only read. Nothing here touches a real session.
 //   OMP_CORE_PATCH_TARGET=<core> bun run patches/core-observer-lifecycle-test.ts
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required; never test the live core");
-const FILE = "src/modes/interactive-mode.ts";
-const pristineDir = process.env.OMP_CORE_PATCH_BACKUP;
-const sourcePath = pristineDir && existsSync(join(pristineDir, FILE)) ? join(pristineDir, FILE) : join(target, FILE);
-const original = readFileSync(sourcePath, "utf8");
+const patched = readFileSync(join(target, "src/modes/interactive-mode.ts"), "utf8");
 
 let pass = 0;
 let fail = 0;
@@ -33,52 +23,16 @@ function check(name: string, ok: boolean, detail = ""): void {
 	ok ? pass++ : fail++;
 }
 
-// The patch script has no exports; read its EDITS/resolveEdit through a temp copy (import is side-effect free).
-const scratch = mkdtempSync(join(tmpdir(), "omp-observer-lifecycle-"));
 let exitCode = 1;
-try {
-	const script = readFileSync(resolve(import.meta.dirname, "apply-core-patch.mjs"), "utf8");
-	const copy = join(scratch, "apply-core-patch.mjs");
-	writeFileSync(copy, `${script}\nexport { EDITS, resolveEdit };\n`);
-	const { EDITS, resolveEdit } = (await import(pathToFileURL(copy).href)) as {
-		EDITS: Array<{ file: string; alternates?: unknown[] }>;
-		resolveEdit: (entry: unknown, root: string) => { status: string; anchor: string; patched: string; file: string };
-	};
+{
 
-	// Apply entry by entry against an in-memory interactive-mode.ts so the real resolver (file reads) sees each step.
-	const root = join(scratch, "pkg");
-	const filePath = join(root, FILE);
-	const mk = (text: string) => {
-		mkdirSync(join(root, "src/modes"), { recursive: true });
-		writeFileSync(filePath, text);
-	};
-	const entries = EDITS.filter(entry => entry.file === FILE);
-	console.log(`\n[1] interactive-mode.ts 항목 ${entries.length}개 후보 유일성 (${sourcePath})`);
-	mk(original);
-	const lost: number[] = [];
-	for (const [i, entry] of entries.entries()) {
-		const resolved = resolveEdit(entry, root);
-		if (resolved.status === "anchor-lost" || resolved.status === "ambiguous") {
-			lost.push(i);
-			continue;
-		}
-		if (resolved.status === "appliable") {
-			const text = readFileSync(filePath, "utf8");
-			mk(text.replace(resolved.anchor, () => resolved.patched));
-		}
-	}
-	check("원본에서 모든 interactive-mode.ts 항목이 하나의 후보로 결정된다(anchor-lost/ambiguous 없음)", lost.length === 0, `lost/ambiguous 항목 인덱스: ${lost.join(",")}`);
-	const bad = entries.map(entry => resolveEdit(entry, root).status).filter(status => status !== "applied");
-	check("적용 후 모든 항목이 정확히 한 후보로 applied 다(두 후보가 함께 성립하지 않는다)", bad.length === 0, `status: ${bad.join(",")}`);
-	const patched = readFileSync(filePath, "utf8");
-
-	console.log("\n[2] 패치된 소스");
+	console.log("\n[1] 코어 소스");
 	check("lifecycle 경로에 #reconcileTodosWithSubagents() 호출이 없다", !/this\.#reconcileTodosWithSubagents\(/.test(patched));
 	const upstreamOwnsTodos = !patched.includes("#observerUiSyncNeedsTodoReconcile");
 	const optimized = patched.includes("const badgeChanged = this.syncRunningSubagentBadge(");
 	const reactiveTodoHud = patched.includes("todo.descriptions.set(descriptions);");
 
-	console.log("\n[3] 패치된 flush·schedule 본문 실행");
+	console.log("\n[2] flush·schedule 본문 실행");
 	const method = (name: string): string => {
 		const start = patched.indexOf(`\t${name}(`);
 		if (start < 0) throw new Error(`${name} 본문을 찾지 못했다`);
@@ -171,7 +125,5 @@ try {
 	}
 	console.log(`\nRESULT: ${pass} pass, ${fail} fail`);
 	exitCode = fail === 0 ? 0 : 1;
-} finally {
-	rmSync(scratch, { recursive: true, force: true });
 }
 process.exit(exitCode);

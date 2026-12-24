@@ -69,6 +69,8 @@ interface UiEvent {
   timeout?: number;
   expiresAt: number;
   background?: boolean;
+  options?: unknown;
+  optionDetails?: unknown;
   form: { cards: { name: string }[]; fields: { name: string }[]; hidden?: unknown };
 }
 
@@ -77,6 +79,7 @@ interface UiContext {
   askDialog(questions: unknown, options?: Record<string, unknown>): Promise<unknown>;
   formDialog(html: string, options?: Record<string, unknown>): Promise<{ timedOut?: boolean } | undefined>;
   confirm(title: string, message: string): Promise<unknown>;
+  select(title: string, options: (string | { label: string; description?: string })[]): Promise<string | undefined>;
   postInboxForm(html: string, name: string, format: (args: { data: unknown }) => unknown): Promise<unknown>;
 }
 
@@ -783,6 +786,23 @@ test("inbox forms stay answerable beside blocking dialogs without keeping the mo
   await wrapper.send({ type: "extension_ui_response", id: replay[2].id, confirmed: true });
   assert.equal(await blocking, true);
   turn.resolve(true);
+});
+
+test("a select with described options reaches clients as labels and is answered by label", async () => {
+  const wrapper = new AgentSessionWrapper(makeInner({}), makeEventBus());
+  const ui = uiContextOf(wrapper);
+  const requests: UiEvent[] = [];
+  wrapper.onEvent(event => requests.push(event as unknown as UiEvent));
+  const described = ui.select("Allow text tool calls?", [{ label: "Keep off", description: "Refuse such calls." }, "Enable"]);
+  assert.deepEqual(requests[0].options, ["Keep off", "Enable"]);
+  assert.deepEqual(requests[0].optionDetails, [{ description: "Refuse such calls." }, {}]);
+  await wrapper.send({ type: "extension_ui_response", id: requests[0].id, value: "Keep off" });
+  assert.equal(await described, "Keep off");
+  const plain = ui.select("Pick", ["A"]);
+  const second = must(requests.at(-1));
+  assert.equal("optionDetails" in second, false);
+  await wrapper.send({ type: "extension_ui_response", id: second.id, value: "A" });
+  assert.equal(await plain, "A");
 });
 
 test("formDialog shows the form as data and resolves the validated answers", async () => {

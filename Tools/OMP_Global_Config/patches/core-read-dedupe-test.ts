@@ -1,5 +1,5 @@
 // 재읽기 참조화(2026-11-29, 믹스독 비교 ③) 회귀. 실제 ReadTool 출력, 실제 SessionManager 브랜치, 실제 pruner·compaction 으로
-// extensions/read-dedupe.ts 와 apply-core-patch.mjs 의 pruning.ts 항목을 함께 본다. 실행:
+// extensions/read-dedupe.ts 와 코어 포크의 pruning.ts 변경을 함께 본다. 실행:
 //   OMP_CORE_PATCH_TARGET=<patched-core copy> bun run patches/core-read-dedupe-test.ts
 // [참조] 바뀌지 않은 파일의 같은 경로 재읽기는 hashline 머리줄 + 짧은 참조가 된다.
 // [본문] 내용이 바뀌거나 앞 범위에 포함되지 않거나 compaction 뒤면, 오류면, 코어 반복 안내가 붙으면 본문 그대로다.

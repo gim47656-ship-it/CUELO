@@ -6,13 +6,13 @@
 
 ## 구현 파일
 
-OMP 하네스는 코딩 에이전트가 요구를 작업으로 나누고, 변경을 검증하고, 증거로 검수하는 작업 규칙·SOP·확장·core 패치의 묶음입니다. 공개 트리는 [`Tools/OMP_Global_Config/agent/`](../Tools/OMP_Global_Config/agent/)와 [`Tools/OMP_Global_Config/patches/`](../Tools/OMP_Global_Config/patches/)에 있습니다. CUELO 앱과 구분되는 omp 작업 환경용 자료입니다.
+OMP 하네스는 코딩 에이전트가 요구를 작업으로 나누고, 변경을 검증하고, 증거로 검수하는 작업 규칙·SOP·확장의 묶음입니다. 공개 트리는 [`Tools/OMP_Global_Config/agent/`](../Tools/OMP_Global_Config/agent/)와 [`Tools/OMP_Global_Config/patches/`](../Tools/OMP_Global_Config/patches/)에 있습니다. CUELO 앱과 구분되는 omp 작업 환경용 자료입니다.
 
 ## 설치와 공개 범위
 
 공개된 `agent/`는 [설치 안내](installation.md)의 `setup`이 사용자의 `~/.omp/agent`에 복사합니다. 이미 있는 파일은 바꾸거나 지우지 않고, 없는 파일만 추가합니다. `config.yml`이 없는 프로필에는 기본 운영 설정(학습·메모리·요청 예산)으로 새 파일을 만들고, 제공자 요청을 스스로 쓰는 자동 기능은 꺼 둡니다. 이 저장소에는 사용자별 모델 설정이 없으므로 `modelRoles`는 사용자가 정합니다. 설치 때 `--model`(core `default`)과 `--role <이름>=<provider/model>`을 직접 넘기면 그 새 파일에 그 값만 적고, 나중에는 CUELO 설정의 Model roles 화면에서 바꿉니다. 기존 `config.yml`은 보존되어 플래그를 다시 줘도 역할·Jev 설정이 채워지지 않습니다. [기존 프로필 보완 절차](installation.md#기존-프로필의-역할과-jev-보완)를 따르세요. CUELO 앱 자체는 이 하네스를 설치하지 않아도 기본 대화가 가능합니다.
 
-공개 저장소에는 역할·검수 절차와 런타임 확장, 정책 규칙, core 패치가 포함됩니다. 반면 계정이나 모델 선택 정보를 담는 `config.yml`·`models.yml`, 개인 skills, 작업 기록은 공개하지 않습니다. npm 패키지도 해당 개인 파일과 제공자 API 키, 독립 `omp` CLI를 동봉하지 않습니다. 설치에 필요한 Node/Bun/Git과 기능별 CLI·메모리 모델의 경계는 [설치 안내](installation.md#새-linux-pc에서-먼저-준비할-것)를 따릅니다.
+공개 저장소에는 역할·검수 절차와 런타임 확장, 정책 규칙, core 회귀 검사가 포함됩니다. 반면 계정이나 모델 선택 정보를 담는 `config.yml`·`models.yml`, 개인 skills, 작업 기록은 공개하지 않습니다. npm 패키지도 해당 개인 파일과 제공자 API 키, 독립 `omp` CLI를 동봉하지 않습니다. 설치에 필요한 Node/Bun/Git과 기능별 CLI·메모리 모델의 경계는 [설치 안내](installation.md#새-linux-pc에서-먼저-준비할-것)를 따릅니다.
 
 공개 설치기의 `--role` 옵션과 CUELO 모델 역할 화면에서 Maker 후보뿐 아니라 검토·도구·판정 역할도 지정합니다. 역할별 제공자 조건과 설정 방법은 [설치 안내](installation.md#하네스-도구검토판정-역할)를 따르세요. CUELO 패키지의 SDK 패치는 CUELO 런타임에만 적용되며 사용자가 별도로 설치한 `omp` CLI에는 적용되지 않습니다. 0.10.473부터 CUELO는 이 패치를 담아 미리 빌드한 SDK 패키지 여섯 개를 [oh-my-pi-cuelo 릴리스](https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases)에서 받고, 실행 준비 때 그 커밋과 파일 요약값이 `package.json`의 `cueloBuild.coreFork`와 같은지 확인합니다. 그래서 설치에는 GitHub 릴리스 주소 접속이 필요합니다.
 
@@ -1033,13 +1033,11 @@ Main과 자식 에이전트가 원래 공유하던 artifact 저장소는 함께 
 
 검색 결과가 없거나 일부만 보인다고 오류가 없다는 뜻은 아닙니다. 표현이 다른 오류나 키워드 밖의 문맥을 놓칠 수 있으므로 기존 `read`·범위 읽기·`grep`으로 돌아갈 수 있습니다. 정확한 문자열을 이미 알고 있으면 `grep`이 적합하며, 검색 결과가 짧아진 것은 더 적은 구간을 보여준 결과일 수도 있습니다. 최초 색인과 원문 재조회에도 시간이 들며, 토큰·비용·완료 시간의 고정 절감률을 보장하지 않습니다.
 
-## omp core 패치
+## omp core 포크
 
-[`Tools/OMP_Global_Config/patches/`](../Tools/OMP_Global_Config/patches/)에는 이 하네스의 동작을 omp core에 맞춰 적용하는 패치와 적용·검증 도구가 있습니다. 앱의 SDK는 `package.json`이 고정한 oh-my-pi-cuelo 포크의 GitHub Release 묶음이라 이 변경을 이미 담고 있습니다. 소스 `setup`과 npm의 `postinstall`은 설치된 SDK가 선언된 커밋·파일 지문과 같은지 확인하고, 검증된 포크의 `pi-coding-agent`에는 `apply-core-patch.mjs`를 실행하지 않습니다. 순정 npm core에 적용하는 경로는 패치 도구 시험과 구버전 호환을 위해 남겨 둡니다. **사용자가 별도 설치한 standalone `omp.exe`는 이 패치의 대상이 아닙니다.** `apply-core-patch.mjs`, `validate-harness-policy.mjs`, `core-*-test.ts`가 관련 도구·회귀 검사를 담습니다. 이 공개 저장소의 CI는 앱 빌드·테스트를 `Verify build (Linux)`(Ubuntu)에서 돌립니다. 하네스 검사는 확장 테스트를 셋으로 나눈 `Verify harness (Linux, extensions 1/3)`~`3/3`과 core 회귀 검사를 둘로 나눈 `Verify harness (Linux, core 1/2)`와 `2/2`, 다섯 러너가 동시에 맡습니다. 모든 러너가 앱이 고정한 core 버전을 새로 설치·패치한 뒤, 앞의 것은 확장·가드·finalizer 테스트를, 뒤의 것은 core 회귀 검사를 돌립니다. core 회귀 검사는 파일마다 별도 프로세스와 임시 HOME을 쓰므로 CPU 수만큼 동시에 실행하고, 로그는 끝난 뒤 파일 순서대로 출력합니다. Windows CI 작업과 Windows 네이티브 릴리스 빌드는 실행하지 않습니다. 확장 테스트는 하네스가 등록하는 모든 도구의 입력 스키마를 코어의 전송 변환에 넣어, JSON Schema 키워드 자리(`properties`·`required`·`enum`·`type`)에 잘못된 값이 생기지 않는지 확인합니다. 패치된 변환기는 실제 하위 스키마만 정규화하여, `properties`처럼 키워드와 같은 파라미터 이름의 빈 속성 맵과 `default`·`const`·`enum`·`examples`의 데이터를 보존합니다. 기존 boolean 스키마 의미와 공개 도구 인자 이름은 바꾸지 않습니다. core 러너는 사용자 셸 PTY 경로 검사가 실제로 돌아 통과해야 성공합니다. 정책·생성 에이전트 일치, eval 분석, setup·WSL 배포 도구 테스트는 공개 미러에 없는 파일을 읽으므로 원본 저장소에서만 Linux로 실행합니다. 남아 있는 Windows PowerShell 도우미와 과거 수동 검사 기록은 현재 Windows 지원 보장이 아닙니다.
+앱의 SDK는 `package.json`이 고정한 oh-my-pi-cuelo 포크의 GitHub Release 묶음입니다. 하네스에 필요한 core 변경은 이 포크의 소스에 들어 있으며, 설치한 뒤 core 소스를 고쳐 쓰는 단계는 없습니다. 소스 `setup`과 npm의 `postinstall`은 설치된 SDK가 선언된 커밋·파일 지문과 같은지 확인하고, 다르거나 순정 npm core이면 준비를 멈춥니다. 확인이 끝나면 `apply-notices.mjs`가 매직 키워드 알림 문구만 덧붙입니다. **사용자가 별도 설치한 standalone `omp.exe`에는 이 변경이 들어 있지 않습니다.** [`Tools/OMP_Global_Config/patches/`](../Tools/OMP_Global_Config/patches/)에는 `apply-notices.mjs`, `validate-harness-policy.mjs`와 core 회귀 검사인 `core-*-test.ts`가 있습니다.
 
-core 러너는 저장소 전체 이력을 받아 `core-upgrade-path-test.ts`를 돌립니다. 이 검사는 같은 core 버전으로 나간 이전 릴리스의 패치를 순정 core에 먼저 적용한 뒤 현재 패치로 올리고, 결과가 순정 core에 현재 패치를 바로 적용한 것과 바이트까지 같은지, 다시 실행하면 건너뛰는지, 되돌리면 순정으로 돌아오는지 확인합니다. 순정 core에만 적용하는 검사로는 이미 패치된 설치본을 올리는 배포 경로가 깨지는 것을 잡지 못했습니다.
-
-Gemini 스키마 변환과 Vertex 재시도처럼 Google 전용이던 패치는 새로 설치하는 코어에 더는 적용하지 않습니다. 이미 패치된 설치는 읽기 전용 `--check`를 그대로 통과하고 `--revert`로 되돌릴 수 있으며, 쓰지 않는 Google 전용 옛 코드는 제자리에서 옮기지 않고 지원하는 설치 경로로 코어를 바꿀 때 사라집니다.
+이 공개 저장소의 CI는 앱 빌드·테스트를 `Verify build (Linux)`(Ubuntu)에서 돌립니다. 하네스 검사는 확장 테스트를 셋으로 나눈 `Verify harness (Linux, extensions 1/3)`~`3/3`과 core 회귀 검사를 둘로 나눈 `Verify harness (Linux, core 1/2)`와 `2/2`, 다섯 러너가 동시에 맡습니다. 모든 러너가 앱이 고정한 core를 새로 설치하고 지문을 확인한 뒤, 앞의 것은 확장·가드·finalizer 테스트를, 뒤의 것은 core 회귀 검사를 돌립니다. core 회귀 검사는 파일마다 별도 프로세스와 임시 HOME을 쓰므로 CPU 수만큼 동시에 실행하고, 로그는 끝난 뒤 파일 순서대로 출력합니다. Windows CI 작업과 Windows 네이티브 릴리스 빌드는 실행하지 않습니다. 확장 테스트는 하네스가 등록하는 모든 도구의 입력 스키마를 코어의 전송 변환에 넣어, JSON Schema 키워드 자리(`properties`·`required`·`enum`·`type`)에 잘못된 값이 생기지 않는지 확인합니다. 포크의 변환기는 실제 하위 스키마만 정규화하여, `properties`처럼 키워드와 같은 파라미터 이름의 빈 속성 맵과 `default`·`const`·`enum`·`examples`의 데이터를 보존합니다. 기존 boolean 스키마 의미와 공개 도구 인자 이름은 바꾸지 않습니다. core 러너는 사용자 셸 PTY 경로 검사가 실제로 돌아 통과해야 성공합니다. 정책·생성 에이전트 일치, eval 분석, setup·WSL 배포 도구 테스트는 공개 미러에 없는 파일을 읽으므로 원본 저장소에서만 Linux로 실행합니다. 남아 있는 Windows PowerShell 도우미와 과거 수동 검사 기록은 현재 Windows 지원 보장이 아닙니다.
 
 Codex WebSocket에서 실행 중 끼어든 메시지(live steering)를 서버가 `unsupported_native_inflight_message`로 거절하면, 코어 18.5.1부터는 upstream 복구를 따릅니다. 그 세션에서는 이후 끼어들기를 보내지 않고, 거절된 연결을 닫은 뒤 새 연결에서 현재 요청을 다시 시도합니다. 거절된 끼어들기 입력은 유실되지 않고 되돌려집니다. 패치된 내장 코어는 사용자가 직접 보낸 Steer가 도구 호출 인자를 쓰는 도중에 거절된 경우도 오류로 끝내지 않습니다. 이미 보인 본문은 남기고, 인자가 끝나지 않아 실행되지 않은 도구 호출은 버린 뒤, 같은 실행에서 Steer를 한 번 실어 다시 요청합니다. 도구 호출이 완성된 뒤에 거절되면 그 도구를 먼저 실행하고 Steer는 결과 뒤에 싣습니다. 실제 서비스에서의 거절 순서는 로컬 WebSocket fixture(`core-native-inflight-test.ts`·`core-steer-stream-test.ts`)로만 확인했습니다.
 

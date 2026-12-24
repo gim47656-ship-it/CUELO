@@ -29,10 +29,7 @@ const NOTICES = [
 
 const MirrorRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
-/**
- * 전역 npm 설치 위치는 PC마다 다르다(기본 prefix, nvm, 사용자 지정 prefix). apply-core-patch.mjs 와 같은 순서로 찾는다.
- * 같은 패키지를 두 스크립트가 다르게 고르면 한쪽만 반영돼 원인 찾기가 어려워진다.
- */
+/** 전역 npm 설치 위치는 PC마다 다르다(기본 prefix, nvm, 사용자 지정 prefix). */
 function resolveTarget() {
 	if (process.env.OMP_CORE_PATCH_TARGET) return process.env.OMP_CORE_PATCH_TARGET;
 	try {

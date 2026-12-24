@@ -4,11 +4,6 @@
       "count": 3
     }
   },
-  "Tools/CUELO_Setup/files/core-bump-pins.test.js": {
-    "@typescript-eslint/no-require-imports": {
-      "count": 7
-    }
-  },
   "Tools/CUELO_Setup/files/media-runtime-helper.js": {
     "@typescript-eslint/no-require-imports": {
       "count": 4

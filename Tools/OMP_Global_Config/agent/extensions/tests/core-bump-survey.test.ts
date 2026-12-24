@@ -4,29 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { diffExports, diffSettings, exportSurfaces, parseHunks, readImports, readSettings, resolveExport, selectHunks, staleSettingReferences } from "../../../patches/core-bump-survey";
-
-test("selects overlapping and nearest upstream hunks in old-source coordinates", () => {
-  const hunks = parseHunks(`--- a/src/example.ts
-+++ b/src/example.ts
-@@ -3,2 +3,3 @@ function first()
- old start
--old line
-+new line
-+new next
-@@ -20,0 +22,1 @@ function next()
-+inserted here
-@@ -35 +37 @@
--before
-+after
-`);
-  expect(hunks.map(({ oldStart, oldCount, newStart, newCount }) => [oldStart, oldCount, newStart, newCount])).toEqual([[3, 2, 3, 3], [20, 0, 22, 1], [35, 1, 37, 1]]);
-  expect(selectHunks(hunks, [{ start: 4, end: 21 }])).toEqual(hunks.slice(0, 2));
-  expect(selectHunks(hunks, [{ start: 29, end: 30 }])).toEqual(hunks.slice(2));
-  expect(selectHunks(hunks, [{ start: 3, end: 3 }, { start: 34, end: 34 }])).toEqual([hunks[0], hunks[2]]);
-  expect(selectHunks(hunks, [])).toEqual([]);
-  expect(hunks[0].text).toContain("-old line\n+new line");
-});
+import { diffExports, diffSettings, exportSurfaces, readImports, readSettings, resolveExport, staleSettingReferences } from "../../../patches/core-bump-survey";
 
 test("diffs setting IDs and defaults without executing upstream modules", () => {
   const before = readSettings("src/tools/settings.ts", `import { register as define } from "../config/registry";
@@ -172,29 +150,23 @@ if (process.argv[2] === "pack") {
 `, { mode: 0o755 });
     const invoke = (args: string[], bad = "") => Bun.spawnSync([process.execPath, cli, ...args], { env: { ...process.env, PATH: `${root}:${process.env.PATH}`, CUELO_CORE_CACHE: cache, TEST_BAD_DIST: bad } });
     const fetch = () => invoke(["fetch", version]);
-    const survey = ["survey", "--old", version, "--new", version, "--patch", join(root, "missing-patch.mjs"), "--json", join(root, "report.json")];
+    const survey = ["survey", "--old", version, "--new", version, "--json", join(root, "report.json")];
     const pristine = join(cache, version, "pristine");
     const offline = invoke(["run", "--old", version, "--new", version]);
     expect(offline.exitCode).toBe(1);
-    expect(offline.stdout.toString()).toContain("STATE BLOCKED:");
-    expect(offline.stdout.toString().trim().split("\n").at(-1)).toBe("NEXT none");
     expect(offline.stderr.toString()).toContain("Pristine cache missing or incomplete");
     expect(existsSync(pristine)).toBe(false);
     const rejected = invoke(survey, `@oh-my-pi/pi-coding-agent@${version}`);
     expect(rejected.exitCode).toBe(1);
     expect(rejected.stderr.toString()).toContain("npm dist.integrity mismatch for @oh-my-pi/pi-coding-agent");
-    expect(rejected.stdout.toString()).toContain("STATE BLOCKED:");
-    expect(JSON.parse(readFileSync(join(root, "report.json"), "utf8"))).toMatchObject({
-      // The fixture's patch file does not exist, so there is no content to fingerprint; autoport then reports STALE.
-      state: "BLOCKED", next: { command: null }, inputs: { versions: [version, version], patch: null },
-    });
-    rmSync(join(root, "report.json"));
+    expect(existsSync(join(root, "report.json"))).toBe(false);
     expect(existsSync(pristine)).toBe(false);
     expect(fetch().stdout.toString()).toContain("fetched and verified (12 packages)");
     expect(fetch().stdout.toString()).toContain("cached (12 packages)");
     const warm = invoke(survey);
     expect(warm.stdout.toString().trim()).toBe(`${version}: cached (12 packages)`);
-    expect(warm.stderr.toString()).toContain(join(root, "missing-patch.mjs"));
+    // The fixture packages carry no CHANGELOG.md: a failed comparison exits 1 and leaves no report.
+    expect(warm.stderr.toString()).toContain("CHANGELOG.md");
     expect(warm.exitCode).toBe(1);
     expect(existsSync(join(root, "report.json"))).toBe(false);
     const cached = join(pristine, "node_modules", "@oh-my-pi", "pi-coding-agent");

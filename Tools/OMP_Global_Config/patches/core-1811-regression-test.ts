@@ -65,7 +65,7 @@ function importBase(directory: string): string {
 	return directory.replace(/\\/g, "/");
 }
 
-/** 전역 npm 위치는 PC 마다 다르다. apply-core-patch.mjs 와 같은 순서로 찾는다. */
+/** 전역 npm 위치는 PC마다 다르다. OMP_CORE_PATCH_TARGET이 없으면 알려진 설치 위치를 차례로 본다. */
 function resolveCorePackage(): string | undefined {
 	const override = process.env.OMP_CORE_PATCH_TARGET;
 	const candidates = override

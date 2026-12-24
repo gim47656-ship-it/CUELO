@@ -1,122 +1,11 @@
-// Run against an isolated patched core: OMP_CORE_PATCH_TARGET=<copy> bun run patches/core-memory-hypothesis-recall-test.ts
-// The default run checks fresh Node application and, when available, a Bun upgrade from the pre-V2 patch.
+// Run against an isolated core: OMP_CORE_PATCH_TARGET=<copy> bun run patches/core-memory-hypothesis-recall-test.ts
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { Database } from "bun:sqlite";
-import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
-import { memoryBaselineRevision, readMemoryBaseline } from "./core-memory-baseline.mjs";
 import { settingsLike } from "./core-test-settings";
 import { closeFixtureStores, fixtureStore, loadMnemopiModules } from "./core-test-mnemopi";
-
-if (process.argv[2] === "--roundtrip") {
-	roundtrip(process.argv[3] ?? "HEAD", process.argv[4] === "--recall-only");
-	process.exit(0);
-}
-
-// Same isolated HOME and previous Git patch blob as core-upgrade-path-test.ts.
-function roundtrip(base: string, recallOnly: boolean): void {
-	const repo = resolve(import.meta.dirname, "../../..");
-	const patch = join(import.meta.dirname, "apply-core-patch.mjs");
-	const modules = join(repo, "node_modules");
-	const scope = join(modules, "@oh-my-pi");
-	const temp = realpathSync(tmpdir());
-	for (let path = temp; ; path = dirname(path)) {
-		assert.ok(!existsSync(join(path, ".git")), `Roundtrip temp directory must be outside Git checkouts: ${temp}`);
-		if (path === dirname(path)) break;
-	}
-	const scratch = mkdtempSync(join(temp, "cuelo-hypothesis-roundtrip-"));
-	const home = join(scratch, "home");
-	const fresh = join(scratch, "fresh/node_modules/@oh-my-pi");
-	const upgrade = join(scratch, "upgrade/node_modules/@oh-my-pi");
-	const previous = join(scratch, "previous.mjs");
-	const legacyTranscript = join(scratch, "legacy-transcript.json");
-	const envFor = (packages: string) => ({
-		...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".omp/agent"),
-		OMP_CORE_PATCH_TARGET: join(packages, "pi-coding-agent"),
-	});
-	const run = (packages: string, command: string, args: string[]) =>
-		execFileSync(command, args, { cwd: repo, env: envFor(packages), encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
-	const copy = (from: string, to: string) => cpSync(from, to, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE });
-	const files = corePatchTargetFiles() as string[];
-	const bytes = (packages: string) => files.map(path => {
-		const file = join(packages, "pi-coding-agent", path);
-		return existsSync(file) ? readFileSync(file) : null;
-	});
-	try {
-		mkdirSync(home, { recursive: true });
-		mkdirSync(join(scratch, "node_modules"));
-		// Patched packages in each copy take precedence; ordinary dependencies are only read.
-		for (const entry of readdirSync(modules).filter(name => name !== "@oh-my-pi" && !name.startsWith("."))) {
-			symlinkSync(join(modules, entry), join(scratch, "node_modules", entry));
-		}
-		const baseline = readMemoryBaseline(repo, base);
-		// A fork build has no pristine core to revert to. This roundtrip tests the patcher, so it then starts from the
-		// last patchable npm packages, independently of the installed runtime under test.
-		if (forkBuild(join(scope, "pi-coding-agent"))) {
-			const pristine = process.env.CUELO_CI_PATCHER_PRISTINE || process.env.CUELO_CI_CORE_PRISTINE || process.env.OMP_CORE_PATCH_BACKUP;
-			assert.ok(pristine && !forkBuild(pristine), "CUELO_CI_PATCHER_PRISTINE must name the patchable npm core for a fork build");
-			copy(dirname(pristine), fresh);
-		} else {
-			copy(scope, fresh);
-			assert.match(run(fresh, "node", [patch, "--revert"]), /^복원 완료/m);
-		}
-		const freshVersion = JSON.parse(readFileSync(join(fresh, "pi-coding-agent/package.json"), "utf8")).version;
-		const baselineVersion = baseline?.version ?? freshVersion;
-		const crossCore = baselineVersion !== freshVersion;
-		const baselineScope = crossCore ? process.env.CUELO_MEMORY_BASELINE_SCOPE : undefined;
-		const paths = [["fresh", fresh]];
-		if (baseline === undefined) {
-			console.log(`SKIP upgrade roundtrip: baseline ${base.slice(0, 8)} is unavailable in this checkout`);
-		} else if (crossCore && !baselineScope) {
-			throw new Error(`OMP ${baselineVersion} fixture unavailable; set CUELO_MEMORY_BASELINE_SCOPE to the corresponding patched packages`);
-		} else {
-			writeFileSync(previous, baseline.patch);
-			if (baselineScope) {
-				assert.equal(JSON.parse(readFileSync(join(baselineScope, "pi-coding-agent/package.json"), "utf8")).version, baselineVersion);
-			}
-			copy(baselineScope ?? fresh, upgrade);
-			if (baselineScope) assert.match(run(upgrade, "node", [patch, "--revert"]), /^복원 완료/m);
-			assert.match(run(upgrade, "node", [previous]), /^적용 완료/m);
-			if (recallOnly) console.log(run(upgrade, process.execPath, [import.meta.path, "--write-citation-transcript", legacyTranscript]).trimEnd());
-			else assert.match(run(upgrade, process.execPath, [import.meta.path, "--write-transcript", legacyTranscript]), /^PASS wrote unlabeled recall/m);
-			paths.push(["upgrade", upgrade]);
-		}
-		for (const [label, packages] of paths) {
-			const patchRuntime = label === "fresh" ? "node" : process.execPath;
-			assert.match(run(packages, patchRuntime, [patch]), /^적용 완료/m);
-			assert.match(run(packages, patchRuntime, [patch, "--check"]), /^APPLIED/m);
-			const before = bytes(packages);
-			assert.match(run(packages, patchRuntime, [patch]), /^SKIP/m);
-			assert.deepEqual(bytes(packages), before, `${label} re-apply retains identical module bytes`);
-			assert.match(run(packages, patchRuntime, [patch, "--check"]), /^APPLIED/m);
-			console.log(`PASS ${label} (${label === "fresh" ? "Node" : "Bun"}): apply, --check APPLIED, SKIP re-apply, unchanged bytes`);
-			console.log(run(packages, process.execPath, [import.meta.path, "--recall-only"]).trimEnd());
-			if (crossCore && label === "fresh" && baselineScope) {
-				console.log(run(packages, process.execPath, [import.meta.path,
-					recallOnly ? "--read-citation-transcript" : "--read-transcript", legacyTranscript]).trimEnd());
-			}
-			if (label === "upgrade") {
-				console.log(run(packages, process.execPath, [import.meta.path,
-					recallOnly ? "--read-citation-transcript" : "--read-transcript", legacyTranscript]).trimEnd());
-			}
-		}
-		if (paths.length > 1) {
-			assert.deepEqual(bytes(upgrade), bytes(baselineScope ?? fresh), "all fresh and upgraded patch target bytes match on the baseline core");
-			console.log("PASS all fresh and upgraded patch target bytes match");
-		}
-		if (recallOnly) return;
-		for (const file of readdirSync(import.meta.dirname)) {
-			if (!/^core-memory-.*-test\.ts$/.test(file) || file === "core-memory-hypothesis-recall-test.ts") continue;
-			run(fresh, process.execPath, [join(import.meta.dirname, file)]);
-			console.log(`PASS ${file} (exit 0)`);
-		}
-	} finally {
-		rmSync(scratch, { recursive: true, force: true });
-	}
-}
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 assert.ok(target, "OMP_CORE_PATCH_TARGET must name an isolated patched core");
@@ -130,8 +19,7 @@ const { MemoryRecallTool } = await import(`${core}/tools/memory-recall.ts`);
 const { MemoryReflectTool } = await import(`${core}/tools/memory-reflect.ts`);
 await loadMnemopiModules(target);
 
-const transcriptPath = process.argv[3];
-const root = transcriptPath ? dirname(resolve(transcriptPath)) : mkdtempSync(join(tmpdir(), "cuelo-hypothesis-recall-"));
+const root = mkdtempSync(join(tmpdir(), "cuelo-hypothesis-recall-"));
 const config = {
 	dbPath: join(root, "m.db"), baseBank: "shared", bank: "project", globalBank: "shared", retainBank: "project", recallBanks: ["project", "shared"],
 	scoping: "per-project-tagged", autoRecall: true, autoRetain: false, polyphonicRecall: false, enhancedRecall: true,
@@ -162,82 +50,6 @@ const check = (name: string, ok: boolean, detail = "") => {
 const resultLine = (text: string, query: string) => text.split("\n").find(line => line.startsWith("- ") && line.includes(query)) ?? "";
 const manual = async (query: string) => String((await recall.execute("test-recall", { query })).content[0]?.text);
 const auto = async (query: string): Promise<string> => (await mnemopiBackend.beforeAgentStartPrompt(session, query))?.context ?? "";
-if (transcriptPath && ["--write-citation-transcript", "--read-citation-transcript"].includes(process.argv[2] ?? "")) {
-	try {
-		const sourceQuery = "Prechangedirectquartz";
-		const summaryQuery = "Prechangesummaryquartz";
-		const citation = "근거 후보: record.md";
-		const directLines = async () => [
-			resultLine(await auto(sourceQuery), sourceQuery),
-			resultLine(await manual(sourceQuery), sourceQuery),
-		];
-		if (process.argv[2] === "--write-citation-transcript") {
-			writeFileSync(join(root, "record.md"), "# Pre-change timing evidence\n");
-			const learned = await learn.execute("pre-change-citation", {
-				memory: `${sourceQuery} valve timing`, kind: "evidence", citations: [{ path: "record.md" }],
-			});
-			const sourceId = /id: ([^,)]+)/.exec(learned.content[0]?.text ?? "")?.[1];
-			assert.ok(sourceId, learned.content[0]?.text);
-			const direct = await directLines();
-			assert.ok(direct.every(line => line.includes(citation)), JSON.stringify(direct));
-			(await fixtureStore(state.memory, config.retainBank, config.providerOptions)).beam.consolidateToEpisodic(`${summaryQuery} valve timing`, [sourceId]);
-			const staged = await mnemopiBackend.beforeAgentStartPrompt(session, summaryQuery);
-			const line = resultLine(staged?.context ?? "", summaryQuery);
-			assert.ok(line && !line.includes(citation) && staged?.commit(), line);
-			entries.push({ type: "message", message: { role: "user", content: summaryQuery } });
-			writeFileSync(transcriptPath, JSON.stringify({ entries, context: staged.context, direct }));
-			console.log("PASS pre-V2 delivered the cited summary without a citation and captured both direct lines");
-		} else {
-			const saved: { entries: unknown[]; context: string; direct: string[] } = JSON.parse(readFileSync(transcriptPath, "utf8"));
-			assert.deepEqual(await directLines(), saved.direct, "direct recall line bytes match pre-V2 for both surfaces");
-			console.log("PASS direct auto and manual recall lines are byte-identical across the V2 upgrade");
-			entries.push(...saved.entries);
-			const resumed = await mnemopiBackend.beforeAgentStartPrompt(session, "Different query after citation upgrade");
-			assert.equal(resumed?.context, saved.context);
-			assert.equal(resumed?.notice, undefined);
-			console.log("PASS pre-V2 delivered summary recall is byte-identical after resume");
-			const freshState = new stateMod.MnemopiSessionState({ sessionId: session.sessionId, config, session });
-			const wasDelivered = entries.splice(0);
-			try {
-				stateMod.setMnemopiSessionState(session, freshState);
-				for (const render of [auto, manual]) {
-					const line = resultLine(await render(summaryQuery), summaryQuery);
-					assert.ok(line.includes(citation), line);
-				}
-				console.log("PASS fresh auto and manual recall of the same summary show record.md after upgrade");
-			} finally {
-				entries.push(...wasDelivered);
-				await freshState.dispose({ consolidate: false });
-			}
-		}
-	} finally {
-		await state.dispose({ consolidate: false });
-	}
-	process.exit(0);
-}
-if (transcriptPath && ["--write-transcript", "--read-transcript"].includes(process.argv[2] ?? "")) {
-	try {
-		const query = "Preupgradequartz";
-		if (process.argv[2] === "--write-transcript") {
-			await learn.execute("legacy-learn", { memory: query + " tuning", kind: "hypothesis" });
-			const staged = await mnemopiBackend.beforeAgentStartPrompt(session, query);
-			assert.ok(staged?.context?.includes(`- ${query}`) && staged.commit());
-			entries.push({ type: "message", message: { role: "user", content: query } });
-			writeFileSync(transcriptPath, JSON.stringify({ entries, context: staged.context }));
-			console.log("PASS wrote unlabeled recall before upgrade");
-		} else {
-			const saved: { entries: unknown[]; context: string } = JSON.parse(readFileSync(transcriptPath, "utf8"));
-			entries.push(...saved.entries);
-			const resumed = await mnemopiBackend.beforeAgentStartPrompt(session, "Different query after upgrade");
-			assert.equal(resumed?.context, saved.context);
-			assert.equal(resumed?.notice, undefined);
-			console.log("PASS old transcript bytes survive upgrade without a spurious notice");
-		}
-	} finally {
-		await state.dispose({ consolidate: false });
-	}
-	process.exit(0);
-}
 try {
 	const saved = await learn.execute("test-learn", { memory: "Zephyrcurrent valve timing drifts", kind: "hypothesis" });
 	const id = /id: ([^,)]+)/.exec(saved.content[0]?.text ?? "")?.[1];
@@ -670,4 +482,3 @@ try {
 	rmSync(root, { recursive: true, force: true });
 }
 assert.deepEqual(failures, []);
-if (process.argv[2] === undefined) roundtrip(memoryBaselineRevision, true);

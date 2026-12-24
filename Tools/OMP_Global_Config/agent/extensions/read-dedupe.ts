@@ -8,7 +8,7 @@ import { isReadTruncationNotice } from "@oh-my-pi/pi-coding-agent/tools/hashline
 // prune 되지 않고 내용이 같아야 한다. rewind는 브랜치를 자르므로 getBranch가 그대로 반영한다.
 // 참조는 본문을 details.readReferenceBody 에 보관한다(details는 모델에 가지 않는다). 나중에 어떤 pruner나 compaction이 대상을
 // 지우면 context 훅이 보내는 사본에서 참조를 본문으로 되돌려, 참조가 대상보다 오래 남지 않는다.
-// 짝 패치: apply-core-patch.mjs 의 pruning.ts 항목이 readReference 결과를 supersede 판정에서 뺀다.
+// 짝 변경: 코어 포크의 pruning.ts가 readReference 결과를 supersede 판정에서 뺀다.
 // 근거: doc/history/2026/11/29-mixdog-import/light-path/maker-light-path.md
 // 2026-12-22 Phase 1: 같은 파일(라인 셀렉터 제외)의 앞 read 결과 안에 지금 읽은 본문 줄이 그대로 연속으로 들어 있으면
 // 그 위치를 가리키는 참조로 바꾼다. hashline 머리줄(스냅샷 태그)이 같아야 하고, 사이에 읽기 전용이 아닌 도구 호출이나

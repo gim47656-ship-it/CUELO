@@ -62,7 +62,6 @@
     "!.next/**/*.js.map",
     "public",
     "install.mjs",
-    "Tools/OMP_Global_Config/patches/apply-core-patch.mjs",
     "Tools/OMP_Global_Config/patches/apply-notices.mjs",
     "Tools/OMP_Global_Config/effort-judge/",
     "!Tools/OMP_Global_Config/effort-judge/*.test.*",

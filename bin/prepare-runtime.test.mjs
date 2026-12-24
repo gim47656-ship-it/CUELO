@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,9 +18,9 @@ afterEach(() => {
 
 /**
  * An installed-package layout around a copy of the real script (it finds its package from its own
- * location). The two patch scripts are stand-ins that append their name and arguments to calls.log,
- * so a test sees whether preparation reached them. Unless coreFork names its own trees, they are the
- * digests of the installed packages that carry a cueloFork manifest, taken right after installation.
+ * location). apply-notices.mjs is a stand-in that appends its name and arguments to calls.log, so a
+ * test sees whether preparation reached it. Unless coreFork names its own trees, they are the digests
+ * of the installed packages that carry a cueloFork manifest, taken right after installation.
  */
 function packageDir({ coreFork, dependencies, overrides, installed }) {
   const dir = mkdtempSync(join(tmpdir(), "cuelo-prepare-runtime-"));
@@ -45,10 +45,8 @@ function packageDir({ coreFork, dependencies, overrides, installed }) {
   }));
   const patches = join(dir, "Tools", "OMP_Global_Config", "patches");
   mkdirSync(patches, { recursive: true });
-  for (const name of ["apply-core-patch.mjs", "apply-notices.mjs"]) {
-    writeFileSync(join(patches, name),
-      `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(join(dir, "calls.log"))}, [${JSON.stringify(name)}, ...process.argv.slice(2)].join(" ") + "\\n");\n`);
-  }
+  writeFileSync(join(patches, "apply-notices.mjs"),
+    `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(join(dir, "calls.log"))}, ["apply-notices.mjs", ...process.argv.slice(2)].join(" ") + "\\n");\n`);
   return dir;
 }
 
@@ -66,37 +64,57 @@ const forkDependencies = {
 const fork = { cueloFork: { commit } };
 const forkInstalled = { "pi-coding-agent": fork, "pi-agent-core": fork, "pi-ai": fork, "pi-tui": {} };
 
-test("without cueloBuild.coreFork the patches run as before", () => {
+test("a package that declares no fork is refused before anything runs", () => {
   const dir = packageDir({
     dependencies: { "@oh-my-pi/pi-coding-agent": "19.4.9", "@oh-my-pi/pi-agent-core": "19.4.9", "@oh-my-pi/pi-ai": "19.4.9", "@oh-my-pi/pi-tui": "19.4.9" },
     installed: { "pi-coding-agent": {}, "pi-agent-core": {}, "pi-ai": {}, "pi-tui": {} },
   });
-  const applied = prepare(dir);
-  assert.equal(applied.status, 0, applied.stderr);
-  assert.deepEqual(applied.calls, ["apply-core-patch.mjs", "apply-notices.mjs"]);
-  const checked = prepare(dir, "--check");
-  assert.equal(checked.status, 0, checked.stderr);
-  assert.deepEqual(checked.calls.slice(2), ["apply-core-patch.mjs --check", "apply-notices.mjs --check"]);
+  for (const args of [[], ["--source"], ["--check"]]) {
+    const result = prepare(dir, ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /cueloBuild\.coreFork\.commit is missing/);
+    assert.match(result.stderr, /@oh-my-pi\/pi-coding-agent: must be the fork build; the stock npm core is not supported/);
+    assert.deepEqual(result.calls, []);
+  }
 });
 
 test("a verified agent fork needs only notices for package, source and check", () => {
   for (const args of [[], ["--source"], ["--check"]]) {
     const dir = packageDir({ coreFork: { commit }, dependencies: forkDependencies, installed: forkInstalled });
-    rmSync(join(dir, "Tools", "OMP_Global_Config", "patches", "apply-core-patch.mjs"));
     const result = prepare(dir, ...args);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.calls, [args[0] === "--check" ? "apply-notices.mjs --check" : "apply-notices.mjs"]);
   }
 });
 
-test("a fork of another package does not skip the stock agent patch", () => {
+test("--source detaches a verified SDK from Bun's linked cache, and leaves a refused one untouched", () => {
+  const linkedFile = (dir) => {
+    const file = join(dir, "node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "index.js");
+    linkSync(file, join(dir, "cached.js"));
+    return file;
+  };
+  const refused = packageDir({ coreFork: { commit }, dependencies: forkDependencies, installed: { ...forkInstalled, "pi-ai": {} } });
+  const kept = linkedFile(refused);
+  const inode = statSync(kept).ino;
+  assert.equal(prepare(refused, "--source").status, 1);
+  assert.deepEqual([statSync(kept).ino, statSync(kept).nlink], [inode, 2]);
+
+  const verified = packageDir({ coreFork: { commit }, dependencies: forkDependencies, installed: forkInstalled });
+  const detached = linkedFile(verified);
+  assert.equal(prepare(verified, "--source").status, 0);
+  assert.equal(statSync(detached).nlink, 1);
+  assert.equal(readFileSync(detached, "utf8"), readFileSync(join(verified, "cached.js"), "utf8"));
+});
+
+test("a stock agent package is refused even when the other packages are the fork", () => {
   const dir = packageDir({
     coreFork: { commit }, dependencies: { ...forkDependencies, "@oh-my-pi/pi-coding-agent": "19.4.9" },
     installed: { ...forkInstalled, "pi-coding-agent": {} },
   });
   const result = prepare(dir, "--source");
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.calls, ["apply-core-patch.mjs", "apply-notices.mjs"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /@oh-my-pi\/pi-coding-agent: must be the fork build; the stock npm core is not supported/);
+  assert.deepEqual(result.calls, []);
 });
 
 test("an npm build where the fork is declared stops before any patch runs", () => {

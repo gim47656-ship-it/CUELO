@@ -18,7 +18,7 @@ CUELO는 공개 저장소 `gim47656-ship-it/CUELO`의 GitHub Releases로 웹 소
 1. 그 커밋이 여전히 공개 `main`의 최신 커밋인지, CI가 성공했는지 확인합니다.
 2. `package.json` 버전으로 `v<version>` 태그를 정합니다. 그 태그가 이미 다른 커밋에 있으면 버전을 올리지 않은 커밋으로 보고 아무것도 게시하지 않습니다. 기존 태그를 옮기거나 기존 릴리스 내용을 덮어쓰지 않습니다.
 3. `CHANGELOG.md`의 같은 버전 항목으로 GitHub 릴리스를 만듭니다. GitHub의 Source code 다운로드가 릴리스 소스입니다. 변경 기록과 README는 사용자에게 보이는 변화만 적고, 공개 미러 게시 때 내부 구현 흔적·개발용 모델 배정·계정 운영 방식이 들어 있으면 게시가 막힙니다(로컬 확인: `python .github/scripts/public-notes-scan.py .`).
-4. CI와 같은 Linux 환경에서 production 빌드를 만들고 native/core/notices 패치를 적용·검증한 뒤 `npm publish`로 `cuelo`를 게시합니다. 그 버전이 이미 npm에 있으면 건너뜁니다.
+4. CI와 같은 Linux 환경에서 production 빌드를 만들고, 고정한 포크 SDK의 지문을 확인해 notices를 적용한 뒤 `npm publish`로 `cuelo`를 게시합니다. 그 버전이 이미 npm에 있으면 건너뜁니다.
 
 npm 게시는 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers)(OIDC)을 씁니다. 저장소에 npm 토큰을 두지 않습니다. 처음 한 번 npmjs.com의 `cuelo` 패키지 **Settings → Trusted Publisher**에 GitHub Actions, 저장소 `gim47656-ship-it/CUELO`, workflow `release.yml`을 등록해야 합니다.
 
@@ -30,15 +30,15 @@ gh workflow run release.yml --repo gim47656-ship-it/CUELO --ref main -f target_s
 
 ## npm `cuelo` 준비 경계
 
-GitHub의 소스 릴리스는 npm 설치형 패키지가 아닙니다. npm tarball에는 격리된 production 빌드의 `.next/BUILD_ID`, 서버·정적 산출물, `public/`, `bin/` 및 설치 시 쓰는 공개 호환 패치 원본이 들어가야 합니다. 개발용 `.next/dev`, 캐시, 소스맵과 개인 설정·인증 정보·작업 기록은 넣지 않습니다. production `.next/trace`와 `.next/diagnostics/`는 tarball에 포함될 수 있습니다.
+GitHub의 소스 릴리스는 npm 설치형 패키지가 아닙니다. npm tarball에는 격리된 production 빌드의 `.next/BUILD_ID`, 서버·정적 산출물, `public/`, `bin/` 및 설치 시 쓰는 notices 원본이 들어가야 합니다. 개발용 `.next/dev`, 캐시, 소스맵과 개인 설정·인증 정보·작업 기록은 넣지 않습니다. production `.next/trace`와 `.next/diagnostics/`는 tarball에 포함될 수 있습니다.
 
 서버는 **Bun 1.4.4 이상**이 필수입니다. `cuelo` 실행기는 Node 22.19.0 이상에서도 시작할 수 있지만 실제 Next 서버는 Bun으로 실행합니다. Bun이 설치되지 않았다면 먼저 설치해야 합니다. 소스 체크아웃은 README와 [설치 안내](installation.md)의 `node install.mjs setup` → `node install.mjs start` 경로를 따릅니다. 앱만 따로 실행할 때는 `bun bin/cuelo.js`를 사용할 수 있습니다. `bun run start`와 `bun run start:lan`도 같은 런처를 브라우저 자동 열기 없이 사용합니다.
 
-npm global 설치에서는 SDK가 `cuelo` 패키지 **자체의** `node_modules/@oh-my-pi/` 아래에 놓여야 합니다. 설치 뒤 `postinstall`은 같은 패키지 내부의 `.next`를 확인하고, SDK가 `package.json`에 고정한 포크 빌드와 같은지 커밋과 파일 지문으로 검사한 뒤 notices를 적용합니다. `pi-coding-agent`가 순정 npm 빌드인 구성에서만 코어 패치도 적용합니다. 사용자 `~/.omp`, 다른 전역 `omp`, hoisted 또는 공유 SDK는 건드리지 않으며 그런 해석 구조라면 설치를 실패시킵니다. `--ignore-scripts`나 npm의 script 정책으로 이 준비가 생략됐다면 설치된 `cuelo` 디렉터리에서 `npm run prepare:runtime`을 명시적으로 실행해야 합니다. 준비되지 않은 npm 패키지의 서버 기동은 준비 검사에서 멈추고 안내합니다. 소스 체크아웃의 `bun install`은 이 준비를 자동으로 하지 않습니다.
+npm global 설치에서는 SDK가 `cuelo` 패키지 **자체의** `node_modules/@oh-my-pi/` 아래에 놓여야 합니다. 설치 뒤 `postinstall`은 같은 패키지 내부의 `.next`를 확인하고, SDK가 `package.json`에 고정한 포크 빌드와 같은지 커밋과 파일 지문으로 검사한 뒤 notices를 적용합니다. 순정 npm 빌드이거나 지문이 다르면 설치를 실패시킵니다. 사용자 `~/.omp`, 다른 전역 `omp`, hoisted 또는 공유 SDK는 건드리지 않으며 그런 해석 구조라면 설치를 실패시킵니다. `--ignore-scripts`나 npm의 script 정책으로 이 준비가 생략됐다면 설치된 `cuelo` 디렉터리에서 `npm run prepare:runtime`을 명시적으로 실행해야 합니다. 준비되지 않은 npm 패키지의 서버 기동은 준비 검사에서 멈추고 안내합니다. 소스 체크아웃의 `bun install`은 이 준비를 자동으로 하지 않습니다.
 
-`cuelo [options]`는 앱만 실행합니다. `cuelo setup [--home <dir>] [--model <provider/model>] [--role <name>=<provider/model[:effort]>]`은 사용자가 명시했을 때 공개 하네스를 자신의 프로필에 새 파일만 복사하며, 기존 설정·계정·스킬은 덮어쓰지 않습니다. npm 설치본은 이미 준비된 빌드와 SDK를 검사한 뒤 복사하고 소스 체크아웃은 빌드·패치를 수행합니다. `cuelo start [--home <dir>] [--port-base <n>] [--hostname <address>]`는 앱을 전경에서 실행하고 Ctrl+C로 종료합니다. 사용량, 사이드채팅, Subagent 기록도 같은 프로세스가 제공합니다. `cuelo health [--port-base <n>]`는 localhost의 앱만 조회하며 provider를 호출하지 않습니다.
+`cuelo [options]`는 앱만 실행합니다. `cuelo setup [--home <dir>] [--model <provider/model>] [--role <name>=<provider/model[:effort]>]`은 사용자가 명시했을 때 공개 하네스를 자신의 프로필에 새 파일만 복사하며, 기존 설정·계정·스킬은 덮어쓰지 않습니다. npm 설치본은 이미 준비된 빌드와 SDK를 검사한 뒤 복사하고 소스 체크아웃은 빌드와 SDK 준비를 수행합니다. `cuelo start [--home <dir>] [--port-base <n>] [--hostname <address>]`는 앱을 전경에서 실행하고 Ctrl+C로 종료합니다. 사용량, 사이드채팅, Subagent 기록도 같은 프로세스가 제공합니다. `cuelo health [--port-base <n>]`는 localhost의 앱만 조회하며 provider를 호출하지 않습니다.
 
-게시 전에 확인하려면 별도 production 빌드 트리에서 기존 native/core/notices 패치를 적용·검증하고 `npm pack --dry-run --json --ignore-scripts`로 포함 파일을 살핍니다. 실제 `npm pack --ignore-scripts` tarball을 격리된 global prefix에 `npm install --global --prefix <isolated-prefix> --omit=dev --foreground-scripts <tarball>`로 설치합니다. 설치된 `cuelo --help`, `cuelo --no-open -H 127.0.0.1 -p <unused-port>` 및 HTTP 응답을 확인하고, 설치된 OMP SDK의 패치와 모듈 해석도 검증합니다. npm registry에서 이름 조회의 404만으로 등록 가능 여부나 게시 권한을 확인했다고 주장하지 않습니다.
+게시 전에 확인하려면 별도 production 빌드 트리에서 `node bin/prepare-runtime.js --source`와 `--check`로 SDK 지문과 notices를 확인하고 `npm pack --dry-run --json --ignore-scripts`로 포함 파일을 살핍니다. 실제 `npm pack --ignore-scripts` tarball을 격리된 global prefix에 `npm install --global --prefix <isolated-prefix> --omit=dev --foreground-scripts <tarball>`로 설치합니다. 설치된 `cuelo --help`, `cuelo --no-open -H 127.0.0.1 -p <unused-port>` 및 HTTP 응답을 확인하고, 설치된 OMP SDK의 지문과 모듈 해석도 검증합니다. npm registry에서 이름 조회의 404만으로 등록 가능 여부나 게시 권한을 확인했다고 주장하지 않습니다.
 
 ## 소개 페이지 게시
 

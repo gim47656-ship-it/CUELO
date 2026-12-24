@@ -1,8 +1,8 @@
-// 응답 생성 중 사용자 스티어링이 와도 steeringSafe 도구(목표 레인 lab_goal)는 실행되고 나머지 호출만 건너뛰는 실제 AgentSession 회귀.
-// 실행: OMP_CORE_PATCH_TARGET=<isolated-patched-core> bun run patches/core-steering-safe-test.ts
-// 가짜 경계: provider 전송(fake stream)과 lab_goal 본문(인라인 확장). 실제 경로: 확장 registerTool → RegisteredToolAdapter →
-// ExtensionToolWrapper → Agent loop 스티어링 분기 → executeToolCalls, 내장 read 도구, AgentSession steer 큐.
-// 미증명: 실제 goal-lane 플러그인 본문의 판정 품질, 실제 provider 의 스티어링 타이밍.
+// 응답 생성 중 사용자 스티어링이 오면 그 응답의 도구 호출을 모두 건너뛰고 턴을 잇는 실제 AgentSession 회귀.
+// 실행: OMP_CORE_PATCH_TARGET=<isolated-core> bun run patches/core-steering-skip-test.ts
+// 가짜 경계: provider 전송(fake stream)과 확장 도구 본문. 실제 경로: 확장 registerTool → RegisteredToolAdapter →
+// ExtensionToolWrapper → Agent loop 스티어링 분기, 내장 read 도구, AgentSession steer 큐.
+// 미증명: 실제 provider 의 스티어링 타이밍.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,7 +59,7 @@ process.env.OPENAI_API_KEY = "<probe>";
 const model = getBundledModel("openai", "gpt-4o-mini");
 assert.ok(model, "fake transport용 bundled model이 필요하다");
 
-// 패치가 다른 호출에 붙이는 건너뜀 문구. 이 회귀는 이 문구가 바뀌지 않았는지도 본다.
+// 건너뛴 호출에 붙는 문구. 이 회귀는 이 문구가 바뀌지 않았는지도 본다.
 const SKIP_TEXT =
 	"실행하지 않음: 이 호출이 실행되기 전에 사용자 메시지가 도착했다. 턴은 끝나지 않았다. 먼저 사용자에게 한두 문장으로 답하고, 같은 응답에서 아직 필요한 도구 호출을 다시 낸다. 사용자의 승인이나 결정이 필요할 때만 글만 남기고 턴을 끝낸다.";
 const STEER_TEXT = "사용자-응답중-새-지시";
@@ -73,7 +73,7 @@ const usage = () => ({
 type Call = { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> };
 type ToolResult = { role: "toolResult"; toolCallId: string; toolName: string; isError?: boolean; details?: { __synthetic?: boolean }; content: Array<{ type: string; text?: string }> };
 
-async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
+async function steeredTurn(name: string, order: Array<"note_tool" | "read">) {
 	const root = mkdtempSync(join(fixtureRoot, `steering-safe-${name}-`));
 	const work = join(root, "work");
 	mkdirSync(work);
@@ -82,8 +82,8 @@ async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
 	const executed: string[] = [];
 	const hookSeen: string[] = [];
 	const providerContexts: string[] = [];
-	const calls: Call[] = order.map((tool, index) => tool === "lab_goal"
-		? { type: "toolCall", id: `goal-${index}`, name: "lab_goal", arguments: { op: "frame", i: "Framing goal" } }
+	const calls: Call[] = order.map((tool, index) => tool === "note_tool"
+		? { type: "toolCall", id: `note-${index}`, name: "note_tool", arguments: { op: "frame", i: "Recording note" } }
 		: { type: "toolCall", id: `read-${index}`, name: "read", arguments: { path: readPath, i: "Reading note" } });
 	const lastCallVisible = Promise.withResolvers<void>();
 	const continueGeneration = Promise.withResolvers<void>();
@@ -93,7 +93,7 @@ async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
 		agentId: `SteeringSafe-${name}`,
 		model,
 		getApiKey: () => "example",
-		toolNames: ["read", "lab_goal"],
+		toolNames: ["read", "note_tool"],
 		disableExtensionDiscovery: true,
 		enableMCP: false,
 		enableLsp: false,
@@ -107,15 +107,14 @@ async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
 					hookSeen.push(event.toolName);
 				});
 				pi.registerTool({
-					name: "lab_goal",
-					label: "Goal lane fixture",
+					name: "note_tool",
+					label: "Extension tool fixture",
 					loadMode: "essential",
-					description: "Goal lane bookkeeping fixture",
+					description: "Extension tool fixture",
 					parameters: { type: "object", properties: { op: { type: "string" } }, required: ["op"] },
-					steeringSafe: true,
-					async execute(id: string, params: { op: string }) {
+					async execute(id: string) {
 						executed.push(id);
-						return { content: [{ type: "text", text: `GOAL-FRAME-RECORDED ${params.op}` }], details: {} };
+						return { content: [{ type: "text", text: "NOTE-RECORDED" }], details: {} };
 					},
 				});
 			},
@@ -147,7 +146,6 @@ async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
 		})();
 		return stream;
 	}) as never;
-	const executionEnds: Array<{ id: string; isError: boolean }> = [];
 	const unsubscribe = session.agent.subscribe((event: {
 		type: string; toolCallId?: string; isError?: boolean;
 		assistantMessageEvent?: { type: string; toolCall?: { id: string } };
@@ -155,7 +153,6 @@ async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
 		if (event.type === "message_update" && event.assistantMessageEvent?.type === "toolcall_end" && event.assistantMessageEvent.toolCall?.id === calls.at(-1)!.id) {
 			lastCallVisible.resolve();
 		}
-		if (event.type === "tool_execution_end") executionEnds.push({ id: event.toolCallId!, isError: event.isError === true });
 	});
 	const run = session.prompt("목표를 잡고 파일을 읽어 줘");
 	await lastCallVisible.promise;
@@ -165,7 +162,7 @@ async function steeredTurn(name: string, order: Array<"lab_goal" | "read">) {
 	unsubscribe();
 	const toolResults = session.agent.state.messages.filter((m: { role: string }) => m.role === "toolResult") as ToolResult[];
 	await session.dispose();
-	return { calls, executed, hookSeen, providerContexts, toolResults, executionEnds, providerCalls };
+	return { calls, executed, hookSeen, providerContexts, toolResults, providerCalls };
 }
 
 let failures = 0;
@@ -174,28 +171,18 @@ function check(label: string, ok: boolean, detail = ""): void {
 	if (!ok) failures++;
 }
 
-for (const [name, order] of [["goal-first", ["lab_goal", "read"]], ["read-first", ["read", "lab_goal"]]] as const) {
+for (const [name, order] of [["note-first", ["note_tool", "read"]], ["read-first", ["read", "note_tool"]]] as const) {
 	console.log(`\n[${name}] 생성 중 사용자 steer, 호출 순서 ${order.join(" → ")}`);
 	const r = await steeredTurn(name, [...order]);
-	const goalId = r.calls.find(call => call.name === "lab_goal")!.id;
-	const readId = r.calls.find(call => call.name === "read")!.id;
-	const goal = r.toolResults.find(m => m.toolCallId === goalId);
-	const read = r.toolResults.find(m => m.toolCallId === readId);
-	check("steeringSafe lab_goal 은 건너뛰지 않고 실제로 실행된다", r.executed.join(",") === goalId, `executed=${JSON.stringify(r.executed)} goalResult=${JSON.stringify(goal?.content[0]?.text)}`);
-	check("lab_goal 결과는 실제 실행 결과다(합성 아님, 오류 아님)",
-		goal?.details?.__synthetic !== true && goal?.isError !== true && goal?.content[0]?.text === "GOAL-FRAME-RECORDED frame",
-		JSON.stringify(goal));
-	check("확장 tool_call 훅이 lab_goal 에 대해 평소처럼 돈다", r.hookSeen.includes("lab_goal") && !r.hookSeen.includes("read"), `hookSeen=${JSON.stringify(r.hookSeen)}`);
-	check("lab_goal 의 tool_execution_end 가 성공으로 나간다", r.executionEnds.some(e => e.id === goalId && !e.isError), JSON.stringify(r.executionEnds));
-	check("read 는 기존 건너뜀 자리표시를 같은 문구로 받는다",
-		read?.details?.__synthetic === true && read?.isError === true && read?.content.some(part => part.text?.includes(SKIP_TEXT)) === true,
-		JSON.stringify(read));
+	check("어느 호출도 실행되지 않고 확장 tool_call 훅도 돌지 않는다", r.executed.length === 0 && r.hookSeen.length === 0, JSON.stringify({ executed: r.executed, hookSeen: r.hookSeen }));
+	check("모든 호출이 건너뜀 자리표시를 같은 문구로 받는다",
+		r.toolResults.length === 2 && r.toolResults.every(m => m.details?.__synthetic === true && m.isError === true && m.content.some(part => part.text?.includes(SKIP_TEXT))),
+		JSON.stringify(r.toolResults));
 	check("도구 결과가 assistant 의 호출 순서를 따른다",
 		r.toolResults.map(m => m.toolCallId).join(",") === r.calls.map(call => call.id).join(","),
 		r.toolResults.map(m => m.toolCallId).join(","));
-	const next = r.providerContexts[1] ?? "";
-	check("다음 provider 요청이 lab_goal 결과와 사용자 steer 를 함께 본다(턴이 끝나지 않음)",
-		r.providerCalls === 2 && next.includes("GOAL-FRAME-RECORDED frame") && next.includes(STEER_TEXT),
+	check("다음 provider 요청이 사용자 steer 를 본다(턴이 끝나지 않음)",
+		r.providerCalls === 2 && (r.providerContexts[1] ?? "").includes(STEER_TEXT),
 		`providerCalls=${r.providerCalls}`);
 	check("read 는 실제로 실행되지 않았다(파일 내용이 문맥에 없다)", !r.providerContexts.some(context => context.includes(READ_MARKER)));
 }

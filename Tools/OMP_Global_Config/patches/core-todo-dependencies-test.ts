@@ -1,56 +1,22 @@
-// Run the real TodoTool and TodoTracker with patched source loaded from an isolated fixture.
+// Run the real TodoTool and TodoTracker of the core under test.
 // No installed SDK file or user session is modified.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { TodoPhase } from "../../../lib/todo-state";
 
 const core = process.env.OMP_CORE_PATCH_TARGET ?? resolve(import.meta.dirname, "../../../node_modules/@oh-my-pi/pi-coding-agent");
-const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const root = mkdtempSync(join(tmpdir(), "cuelo-todo-dependencies-"));
-const fixture = join(root, "target");
 const home = join(root, "home");
-const baseline = process.env.TODO_DEPENDENCIES_BASELINE === "1";
 const originalHome = homedir();
-import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
 
 try {
   mkdirSync(home);
-  for (const file of corePatchTargetFiles()) {
-    const original = join(core, file);
-    if (!existsSync(original)) continue;
-    const dest = join(fixture, file);
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(original, dest);
-  }
-  // A fork build already carries the changes; with its package.json beside the copy the patcher sees the fork record and does nothing.
-  if (forkBuild(core)) copyFileSync(join(core, "package.json"), join(fixture, "package.json"));
-  for (const args of [[], ["--check"], []]) {
-    const result = spawnSync("node", [script, ...args], {
-      encoding: "utf8",
-      env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: home, USERPROFILE: home },
-    });
-    assert.equal(result.status, 0, `isolated patch ${args.join(" ")}:\n${result.stdout}\n${result.stderr}`);
-    console.log(`patch ${args.length ? args.join(" ") : "apply/reapply"}: exit ${result.status}`);
-  }
-  // Resolve every import through the installed dependency graph, substituting only isolated patched source.
-  Bun.plugin({
-    name: "todo-dependencies-fixture",
-    setup(build) {
-      build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {
-        const [pkg, ...rest] = args.path.replaceAll("\\", "/").split("/@oh-my-pi/").at(-1)!.split("/");
-        const patched = pkg === "pi-coding-agent" ? join(fixture, ...rest) : join(fixture, "..", pkg!, ...rest);
-        const contents = readFileSync(baseline || !existsSync(patched) ? args.path : patched, "utf8");
-        return args.path.endsWith(".d.ts") ? { exports: { default: contents }, loader: "object" } : { contents, loader: "ts" };
-      });
-    },
-  });
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   process.env.PI_CODING_AGENT_DIR = join(home, ".omp", "agent");
-  // Imports are runtime-selected by OMP_CORE_PATCH_TARGET and intercepted only after the fixture is ready.
+  // Imports are runtime-selected by OMP_CORE_PATCH_TARGET, after HOME is isolated.
   const { setAgentDir } = await import(join(dirname(core), "pi-utils/src/dirs.ts"));
   setAgentDir(join(home, ".omp", "agent"));
   const { TodoTool, getLatestTodoPhasesFromEntries, phasesToMarkdown, markdownToPhases, nextActionableTask, unmetTodoDependencies } = await import(join(core, "src/tools/todo.ts"));

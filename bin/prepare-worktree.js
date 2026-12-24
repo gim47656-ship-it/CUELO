@@ -2,7 +2,7 @@
 "use strict";
 
 // Prepares a fresh git worktree of this repository so tests and typechecks run: dependencies and
-// the core patch are not carried by git. lib/session-worktree starts this
+// the notices added to the SDK are not carried by git. lib/session-worktree starts this
 // in the background after it creates an automatic worktree (package.json "prepare:worktree").
 // Steps run in order and the first failure stops the run with that step's name and exit code.
 // When CUELO_WORKTREE_PREPARE_STATUS names a file, the state (running|done|failed, step, finish

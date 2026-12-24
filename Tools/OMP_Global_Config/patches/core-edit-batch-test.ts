@@ -4,11 +4,9 @@
 // [보존] 한 파일 배치의 거부 문구(=native 원문의 한국어화)와 재전송 성공, 모두 본 여러 파일 배치의 성공 출력(=native 원문).
 // [고정] 쓰기 거부 probe 는 임시 store 에서 돌아 세션 store 의 byte-identical no-op 횟수에 들지 않는다: no-op 파일이 낀 배치도
 // probe 없던 때처럼 세 번째 재전송에 STOP(0.10.26 은 두 번째). 세션 store 에 남는 본 줄은 0.10.26(세션 store 에서 probe)과 같다.
-// patch는 임시 source fixture에만 적용한다. EDIT_BATCH_BASELINE=1 이면 target 설치본을 그대로 읽는다(수정 전 RED 확인용).
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 if (!process.env.OMP_EDIT_BATCH_ROOT) {
 	const root = mkdtempSync(join(tmpdir(), "omp-edit-batch-"));
@@ -40,12 +38,8 @@ if (!process.env.OMP_EDIT_BATCH_ROOT) {
 
 const npmRoot = join(process.env.APPDATA ?? join(homedir(), "AppData/Roaming"), "npm/node_modules");
 const core = process.env.OMP_CORE_PATCH_TARGET ?? [join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent"), join(process.env.CUELO_REAL_HOME ?? homedir(), "cuelo-run/node_modules/@oh-my-pi/pi-coding-agent"), join(npmRoot, "omp-web/node_modules/@oh-my-pi/pi-coding-agent")].find(dir => existsSync(dir)) ?? join(npmRoot, "cuelo/node_modules/@oh-my-pi/pi-coding-agent");
-const script = resolve(import.meta.dirname, "apply-core-patch.mjs");
 const temp = process.env.OMP_EDIT_BATCH_ROOT;
-const fixture = join(temp, "target");
-const patchHome = join(temp, "patch-home");
 const toUrl = (path: string) => path.replace(/\\/g, "/");
-const baseline = process.env.EDIT_BATCH_BASELINE === "1";
 let passes = 0;
 let failures = 0;
 function check(label: string, ok: boolean, detail: string): void {
@@ -53,39 +47,7 @@ function check(label: string, ok: boolean, detail: string): void {
 	ok ? passes++ : failures++;
 }
 
-import { corePatchTargetFiles, forkBuild } from "./apply-core-patch.mjs";
-
 if (!existsSync(join(core, "src/edit/index.ts"))) throw new Error(`코어 원본을 찾지 못했다: ${core}`);
-for (const path of corePatchTargetFiles()) {
-	const original = join(core, path);
-	if (!existsSync(original)) continue;
-	const target = join(fixture, path);
-	mkdirSync(dirname(target), { recursive: true });
-	copyFileSync(original, target);
-}
-// 포크 빌드의 소스는 이미 변경을 담고 있다. package.json 을 함께 두면 패치 도구가 포크 기록을 보고 할 일 없음으로 끝난다.
-if (forkBuild(core)) copyFileSync(join(core, "package.json"), join(fixture, "package.json"));
-mkdirSync(patchHome, { recursive: true });
-const applied = spawnSync("node", [script], {
-	encoding: "utf8",
-	env: { ...process.env, OMP_CORE_PATCH_TARGET: fixture, HOME: patchHome, USERPROFILE: patchHome },
-});
-if (applied.status !== 0) throw new Error(`격리 패치 실패 (${applied.status}):\n${applied.stdout}\n${applied.stderr}`);
-console.log(`격리 패치 exit ${applied.status}${baseline ? " (기준선: 설치본을 그대로 읽는다)" : ""}`);
-
-const corePackage = basename(core);
-Bun.plugin({
-	name: "edit-batch-fixture",
-	setup(build) {
-		build.onLoad({ filter: /[/\\]@oh-my-pi[/\\][\w-]+[/\\].+\.ts$/ }, args => {
-			const [pkg, ...rest] = toUrl(args.path).split("/@oh-my-pi/").at(-1)!.split("/");
-			const patched = pkg === corePackage ? join(fixture, ...rest) : join(fixture, "..", pkg!, ...rest);
-			const contents = readFileSync(baseline || !existsSync(patched) ? args.path : patched, "utf8");
-			if (args.path.endsWith(".d.ts")) return { exports: { default: contents }, loader: "object" };
-			return { contents, loader: "ts" };
-		});
-	},
-});
 // Module roots are runtime-selected by OMP_CORE_PATCH_TARGET, so these cannot be static imports.
 const { setAgentDir } = await import(toUrl(join(dirname(core), "pi-utils/src/dirs.ts")));
 setAgentDir(join(process.env.HOME!, ".omp", "agent"));

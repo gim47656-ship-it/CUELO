@@ -352,11 +352,6 @@
       "count": 1
     }
   },
-  "Tools/OMP_Global_Config/patches/core-bump-survey.ts": {
-    "TS2322": {
-      "count": 1
-    }
-  },
   "Tools/OMP_Global_Config/patches/core-character-affinity-test.ts": {
     "TS7006": {
       "count": 1
