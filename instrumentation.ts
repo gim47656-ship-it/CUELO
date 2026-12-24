@@ -11,6 +11,9 @@ export async function register() {
     ensureAttachmentCleanupScheduler();
     const { ensureSessionBusyStateWriter } = await import("./lib/session-busy-state");
     await ensureSessionBusyStateWriter().catch((error) => console.error("[session-busy-state] startup failed", error));
+    void import("./lib/push-wakes")
+      .then(({ ensurePushWakes }) => ensurePushWakes())
+      .catch((error) => console.error("[push-wakes] startup failed", error));
     // The usage reset-expiry sweep, the models warmup and the side chat idle sweep have one owner: this
     // server process. Both starters are globalThis-guarded against reloads.
     void Promise.all([

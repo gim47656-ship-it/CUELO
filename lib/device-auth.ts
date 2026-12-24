@@ -12,6 +12,9 @@ import { processGlobal } from "./process-globals";
  * needs no salt or slow hash at that entropy. Every check reads the file again, so a revoked token stops
  * working on the next request. Pairing codes and failure counts live in process memory only.
  *
+ * A device's push registration sits in the same record, so revoking the device removes it in the same write.
+ * It has to be kept as is, because the push service needs the token itself.
+ *
  * Every read-modify-write here is synchronous, so requests of this process cannot interleave inside one.
  */
 
@@ -27,9 +30,18 @@ export interface DeviceInfo {
   lastUsedAt: number | null;
 }
 
+/** Where to wake a device that is not connected. */
+export interface DevicePush {
+  provider: "fcm";
+  token: string;
+  /** The app's own name for this server, sent back with every wake. */
+  hostId: string;
+}
+
 interface StoredDevice extends DeviceInfo {
   /** SHA-256 of the token, hex. */
   tokenHash: string;
+  push?: DevicePush;
 }
 
 export interface DeviceAuthOptions {
@@ -58,6 +70,8 @@ export const BEARER_FAILURE_BUDGET = 10;
 export const BEARER_FAILURE_WINDOW_MS = 60_000;
 export const LAST_USED_WRITE_INTERVAL_MS = 5 * 60_000;
 const MAX_DEVICE_NAME_LENGTH = 80;
+const MAX_PUSH_TOKEN_LENGTH = 4096;
+const MAX_PUSH_HOST_ID_LENGTH = 200;
 const TOKEN_PATTERN = /^cuelo_dev_[A-Za-z0-9_-]{43,}$/;
 
 /** Times of the latest failures, oldest first; at most one budget's worth. */
@@ -173,6 +187,36 @@ export function revokeDevice(id: string, options: DeviceAuthOptions = {}): boole
   revocations.get(id)?.abort();
   revocations.delete(id);
   return true;
+}
+
+/** The registration to store, or null when a field is missing, too long or carries characters it cannot have. */
+export function parseDevicePush(value: unknown): DevicePush | null {
+  if (!value || typeof value !== "object") return null;
+  const { provider, token, hostId } = value as Record<string, unknown>;
+  if (provider !== "fcm" || typeof token !== "string" || typeof hostId !== "string") return null;
+  if (token.length > MAX_PUSH_TOKEN_LENGTH || !/^[\x21-\x7e]+$/.test(token)) return null;
+  if (!hostId || hostId.length > MAX_PUSH_HOST_ID_LENGTH || /\p{Cc}/u.test(hostId)) return null;
+  return { provider, token, hostId };
+}
+
+/** Save or, with null, remove the device's push registration. False when no such device exists. */
+export function setDevicePush(id: string, push: DevicePush | null, options: DeviceAuthOptions = {}): boolean {
+  const file = options.file ?? resolveDeviceTokenFile();
+  const devices = readDevices(file);
+  const device = devices.find((item) => item.id === id);
+  if (!device) return false;
+  if (!push && !device.push) return true;
+  if (push) device.push = push;
+  else delete device.push;
+  writeDevices(file, devices);
+  return true;
+}
+
+export function listDevicePushes(options: DeviceAuthOptions = {}): { deviceId: string; push: DevicePush }[] {
+  return readDevices(options.file ?? resolveDeviceTokenFile()).flatMap((device) => {
+    const push = parseDevicePush(device.push);
+    return push ? [{ deviceId: device.id, push }] : [];
+  });
 }
 
 /** The credential of a `Bearer` header, "" when it has none, or null for another scheme or no header. */

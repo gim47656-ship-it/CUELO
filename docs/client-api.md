@@ -14,7 +14,7 @@
 
 비밀번호 잠금이 꺼진 서버에서는 접속할 수 있는 누구나 장치를 연결할 수 있습니다. 나중에 잠금을 켜도 그 장치는 계속 접속되므로, 잠금을 켤 때 장치 목록을 확인하세요.
 
-장치 정보는 `cuelo-auth.json`과 같은 폴더의 `device-tokens.json`에 저장합니다. 파일에는 토큰의 SHA-256 해시만 있습니다.
+장치 정보는 `cuelo-auth.json`과 같은 폴더의 `device-tokens.json`에 저장합니다. 이 파일은 서버를 실행하는 사용자만 읽을 수 있습니다. 장치 토큰은 SHA-256 해시만 저장하고, [푸시 토큰](#휴대폰-깨우기)은 보낼 때 필요하므로 그대로 저장합니다.
 
 | 상태 | 뜻 | 앱이 할 일 |
 |---|---|---|
@@ -43,3 +43,26 @@
 | `maintenance` | `active`, `phase`, `ts`. `phase`는 `DRAINING`, `QUIESCENT`, `CUTOVER`, `RESTARTING` 중 하나이고 끝나면 `null` |
 
 `RESTARTING`은 서버가 정상 종료하면서 연결을 닫기 직전에 보냅니다. 앱은 `maintenance.active`가 `true`인 동안 끊긴 연결을 오류로 보이지 말고 다시 연결하세요. 끊긴 동안의 이벤트는 다시 보내지 않습니다. 새 `snapshot`이 현재 상태 전체이므로 그것으로 바꾸고, 목록이 필요하면 `GET /api/inbox`를 다시 부르세요.
+
+## 휴대폰 깨우기
+
+`capabilities`에 `fcm-wake-v1`이 있으면 연결이 끊긴 Android 앱을 FCM(Firebase Cloud Messaging)으로 깨울 수 있습니다.
+
+| 요청 | 내용 |
+|---|---|
+| `PUT /api/auth/devices/<id>/push` | `{ "provider": "fcm", "token": "…", "hostId": "…" }`를 저장합니다. 다시 보내면 바뀝니다 |
+| `DELETE /api/auth/devices/<id>/push` | 저장한 토큰을 지웁니다. 저장한 토큰이 없어도 성공합니다 |
+
+둘 다 성공하면 `{ "ok": true }`를 돌려줍니다. 장치 토큰으로는 자기 장치만 바꿀 수 있고 다른 장치는 `403`입니다. 로그인한 웹 화면은 모든 장치를 바꿀 수 있습니다. 없는 장치는 `404`, 잘못된 값은 `400`입니다. 장치를 폐기하면 푸시 토큰도 함께 지워집니다.
+
+서버는 다음 데이터만 우선순위 `HIGH`로 보냅니다. 대화 내용과 세션 이름은 넣지 않으므로 앱이 신호를 받은 뒤 `GET /api/inbox`로 확인해야 합니다. `hostId`는 앱이 등록한 값 그대로입니다.
+
+```json
+{ "type": "cuelo_wake", "hostId": "…", "sessionId": "…", "kind": "waiting" }
+```
+
+`kind`는 `waiting`(답변 대기), `finished`(작업 끝), `error`(오류) 중 하나입니다. 상태가 2초 동안 유지될 때만 보내고, 같은 세션의 신호는 15초 이상 간격을 둡니다. 그사이 상태가 바뀌면 마지막 상태만 알립니다. FCM이 더는 쓸 수 없다고 답한 토큰은 서버가 지웁니다.
+
+### 서버 준비
+
+Firebase 콘솔의 **프로젝트 설정 → 서비스 계정**에서 비공개 키를 만들어 `<agentDir>/cuelo-fcm-service-account.json`(기본 `~/.omp/agent`)에 두고 권한을 `0600`으로 바꾸세요. 앱의 `google-services.json`과 같은 Firebase 프로젝트의 키여야 합니다. 다른 위치에 두려면 `CUELO_FCM_SERVICE_ACCOUNT`에 경로를 넣습니다. 파일을 넣거나 바꾼 뒤 서버를 다시 시작할 필요는 없습니다. 파일이 없으면 등록은 받지만 신호는 보내지 않습니다.

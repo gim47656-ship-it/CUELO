@@ -40,6 +40,40 @@ function changeKinds(before: LiveSessionState, after: LiveSessionState): Session
   return kinds;
 }
 
+export interface SessionChange {
+  sessionId: string;
+  kind: SessionChangeKind;
+  before: LiveSessionState;
+  after: LiveSessionState;
+}
+
+/**
+ * Calls `onChanges` with what changed whenever any session starts, stops, waits, stops waiting or fails.
+ * `states` is the state the first change is measured from.
+ */
+export function watchSessionChanges(
+  onChanges: (changes: SessionChange[], states: Map<string, LiveSessionState>) => void,
+): { states: Map<string, LiveSessionState>; stop: () => void } {
+  const initial = liveSessionStates();
+  let states = initial;
+  const stop = subscribeRunningChange((failedSessionId) => {
+    const previous = states;
+    states = liveSessionStates();
+    const changes: SessionChange[] = [];
+    for (const sessionId of new Set([...previous.keys(), ...states.keys()])) {
+      const before = previous.get(sessionId) ?? IDLE;
+      const after = states.get(sessionId) ?? IDLE;
+      for (const kind of changeKinds(before, after)) changes.push({ sessionId, kind, before, after });
+    }
+    if (failedSessionId) {
+      const after = states.get(failedSessionId) ?? IDLE;
+      changes.push({ sessionId: failedSessionId, kind: "error", before: previous.get(failedSessionId) ?? IDLE, after });
+    }
+    if (changes.length > 0) onChanges(changes, states);
+  });
+  return { states: initial, stop };
+}
+
 function liveIds(states: Map<string, LiveSessionState>): LiveSessionIds {
   const runningSessionIds: string[] = [];
   const waitingSessionIds: string[] = [];
@@ -56,31 +90,23 @@ export function createGlobalEventStream(signal: AbortSignal): ReadableStream<Uin
     start(sse) {
       const send = (event: string, data: unknown) => sse.send(data, `event: ${event}\n`);
       // The snapshot and both subscriptions happen in one synchronous step, so no change falls between them.
-      let states = liveSessionStates();
+      const sessions = watchSessionChanges((changes, states) => {
+        const ids = liveIds(states);
+        for (const { sessionId, kind, after } of changes) {
+          send("session_changed", {
+            sessionId, kind, running: after.running, waiting: after.pendingUiCount > 0, pendingUiCount: after.pendingUiCount, ...ids,
+          } satisfies SessionChangedEvent);
+        }
+      });
+      sse.onClose(sessions.stop);
       let maintenance = maintenanceState();
       send("snapshot", {
         protocolVersion: PROTOCOL_VERSION,
         serverVersion: serverVersion(),
         maintenance,
         host: hostInfo(),
-        ...liveIds(states),
+        ...liveIds(sessions.states),
       } satisfies GlobalSnapshotEvent);
-
-      const changed = (sessionId: string, kind: SessionChangeKind, ids: LiveSessionIds) => {
-        const state = states.get(sessionId) ?? IDLE;
-        send("session_changed", {
-          sessionId, kind, running: state.running, waiting: state.pendingUiCount > 0, pendingUiCount: state.pendingUiCount, ...ids,
-        } satisfies SessionChangedEvent);
-      };
-      sse.onClose(subscribeRunningChange((failedSessionId) => {
-        const before = states;
-        states = liveSessionStates();
-        const ids = liveIds(states);
-        for (const id of new Set([...before.keys(), ...states.keys()])) {
-          for (const kind of changeKinds(before.get(id) ?? IDLE, states.get(id) ?? IDLE)) changed(id, kind, ids);
-        }
-        if (failedSessionId) changed(failedSessionId, "error", ids);
-      }));
 
       const setMaintenance = (next: MaintenanceState) => {
         if (next.active === maintenance.active && next.phase === maintenance.phase) return;
