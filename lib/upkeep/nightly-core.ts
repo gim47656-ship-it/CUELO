@@ -81,7 +81,7 @@ export function nightlyCoreUpdateBlock(lookup: CoreUpdateLookup): string {
     "# OMP 코어 갱신 작업",
     "",
     `작업 소스의 고정 코어 ${lookup.current}보다 공식 npm 정식 버전 ${lookup.latest}이 새 버전입니다. 기준 커밋은 ${lookup.sourceSha}입니다. 이 세션의 기존 worktree 안에서만 ${lookup.current} → ${lookup.latest} 통합을 검토하고 검증합니다. 별도 세션이나 갱신 큐는 만들지 않습니다.`,
-    "1. 먼저 `cuelo-omp-core-bump`, `omp-core-upstream-rebase` 스킬과 `rule://omp-harness`를 읽습니다. 작업 사본의 package.json 고정값과 공식 release/changelog를 다시 확인하고, 이미 반영되었거나 다른 작업에서 진행 중이면 중복 작업하지 않습니다.",
+    "1. 먼저 `cuelo-omp-core-bump` 스킬과 `rule://omp-harness`를 읽습니다. 작업 사본의 package.json 고정값과 공식 release/changelog를 다시 확인하고, 이미 반영되었거나 다른 작업에서 진행 중이면 중복 작업하지 않습니다.",
     "2. 현재 Known-Good와 runtime 계약을 기준으로 실제 upstream source diff, breaking change, 설정 기본값과 호출부를 조사합니다. 각 독립 포크 변경 목적마다 KEEP / ADAPT / RETIRE / BLOCK을 근거와 함께 판정합니다. 새 버전이라는 이유나 병합 충돌이 없다는 이유만으로 갱신하지 않습니다.",
     "3. 이식 시험은 포크 저장소를 바꾸지 않는 격리 사본과 별도 HOME에서 합니다. 병합 결과의 포크 시험, 관련 코어 회귀와 하네스 정책, Agent 생성물, FAST Eval, 실제 smoke를 검증합니다. 포크 릴리스는 사용자가 요청해야 게시할 수 있으므로, 새 버전의 포크 릴리스가 아직 없으면 HOLD로 기록합니다. 릴리스가 있으면 버전 핀, lock, runtime manifest와 관련 호출부를 기존 코어 갱신 절차로 함께 맞춥니다.",
     "4. 의미 충돌이나 검증 실패가 남으면 BLOCK 또는 HOLD로 기록하고 Known-Good를 유지합니다. 실패를 감추거나 검사를 완화하지 않습니다. 검증된 통합만 위의 기존 버전 상승, cross_review, git_integrate와 공개 CI 경로로 넘깁니다.",

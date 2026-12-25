@@ -645,14 +645,14 @@ function isNewInput(entry: Entry): boolean {
   return entry.type === "custom" && entry.customType === "session_exit";
 }
 
-type AdvisoryWakes = { replies: number; cuts: number; wakes: number; goal: number; turnGuard: number; chartGuard: number };
+type AdvisoryWakes = { replies: number; cuts: number; wakes: number; chartGuard: number };
 const quietKinds = new Set(["user-input-translation", "korean-reply-translation", "korean-reply-guard",
   "todo-nudge", "preflight-advice", "jev-runtime-advisory", "autolearn-saved"]);
 
 // Match the quiet-delivery baseline: deduplicate copied replies and waits by timestamp,
 // but replay the sequence within each file so a fork keeps its own predecessor.
 function advisoryObserver() {
-  const counts: AdvisoryWakes = { replies: 0, cuts: 0, wakes: 0, goal: 0, turnGuard: 0, chartGuard: 0 };
+  const counts: AdvisoryWakes = { replies: 0, cuts: 0, wakes: 0, chartGuard: 0 };
   const replies = new Set<string>(), waits = new Set<string>();
   function session() {
     let stopped = false, interrupted = false;
@@ -673,8 +673,6 @@ function advisoryObserver() {
           counts.replies++;
           for (const kind of between) {
             if (quietKinds.has(kind)) counts.wakes++;
-            else if (kind === "goal-lane") counts.goal++;
-            else if (kind === "turn-end-guard") counts.turnGuard++;
             else if (kind === "report-chart-guard") counts.chartGuard++;
           }
         }
@@ -1390,7 +1388,6 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             if (makers && !childSession) {
               makers.mainCalls++;
               if (block.name === "maker_route") makers.routes++;
-              if (block.name === "lab_goal") makers.directGoals++;
               if (block.name === "task") {
                 makers.tasks++;
                 pendingTasks.add(block.id);
@@ -1467,9 +1464,6 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             if (call.name === "task" && pendingTasks.delete(m.toolCallId) && typeof m.isError === "boolean") {
               makers.results++;
               if (nonSuccess) makers.errors++;
-            }
-            if (call.name === "bash" && Array.isArray(m.details?.toolCommands)) {
-              for (const command of m.details.toolCommands) if (command?.tool === "lab_goal" && command.mode === "execute") makers.shellGoals++;
             }
           }
           if (call.name === "task" && nonSuccess === "refused" && (m.details as { refused?: { by?: unknown } } | undefined)?.refused?.by === "command-guard") signals.onTaskRefused(m.toolCallId, call.targets);

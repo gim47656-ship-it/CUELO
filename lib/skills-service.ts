@@ -47,7 +47,8 @@ export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResp
 function readDisableModelInvocation(filePath: string): boolean {
   try {
     const { frontmatter } = parseFrontmatter(readFileSync(filePath, "utf8"));
-    return Boolean(frontmatter["disable-model-invocation"]);
+    // parseFrontmatter camel-cases keys, so `disable-model-invocation` arrives under this name.
+    return Boolean(frontmatter.disableModelInvocation);
   } catch {
     return false;
   }

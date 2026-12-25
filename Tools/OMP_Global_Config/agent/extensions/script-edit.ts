@@ -26,7 +26,7 @@ export function createScriptEdit(now: () => number = Date.now) {
       const last = ctx.sessionManager.getBranch().findLast((e) => e.type === "custom_message" && e.customType === CUSTOM_TYPE);
       remindedAt = last ? Date.parse(last.timestamp) : Number.NEGATIVE_INFINITY;
     } });
-    // Main only: Makers are in a prompt comparison until 2026-12-28 (doc/history/2026/12/21-freehand-harness).
+    // Main only: the measured habit is Main's (doc/history/2026/12/23-speed).
     pi.on("tool_result", (event, ctx) => {
       if (ctx.agent?.kind !== "main" || ctx.model?.id !== "claude-opus-5-6") return;
       const code = event.toolName === "bash" ? event.input.command : event.toolName === "eval" ? event.input.code : undefined;

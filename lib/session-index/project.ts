@@ -15,7 +15,7 @@ const copy = (from: Obj, to: Obj, keys: readonly string[]) => {
 const ENTRY_KEYS = ["type", "id", "timestamp", "customType", "purpose", "provider", "usage", "cwd"] as const;
 const MESSAGE_KEYS = ["role", "attribution", "timestamp", "usage", "model", "provider", "toolCallId", "credentialId", "toolName", "isError"] as const;
 const DATA_TYPES = new Set(["mnemopi-recall", "mnemopi-recall-gated", "system-prompt-digest"]);
-const COMMAND_TOOLS = new Set(["recall", "git_finalize", "git_integrate", "lab_goal"]);
+const COMMAND_TOOLS = new Set(["recall", "git_finalize", "git_integrate"]);
 const RESULT_TEXT_TOOLS = new Set(["wait", "hub", "git_finalize"]);
 
 const refusedBy = (v: unknown) => isObject(v) && typeof v.by === "string";

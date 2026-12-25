@@ -10,6 +10,7 @@ const home = join(root, "home");
 const agentDir = join(root, "agent");
 mock.module("os", () => ({ ...realOs, default: { ...realOs, homedir: () => home }, homedir: () => home }));
 const { PATCH } = await import("./route");
+const { loadSkillsWithInstallInfo } = await import("@/lib/skills-service");
 const previousAgentDir = getAgentDir();
 beforeAll(() => {
   mkdirSync(home, { recursive: true });
@@ -84,6 +85,14 @@ test("disabling a skill whose file says false overwrites that line instead of ad
   const file = skill(join(agentDir, "skills", "explicit"), "---\nname: demo\ndisable-model-invocation: false\n---\nbody\n");
   expect((await patch({ filePath: file, disableModelInvocation: true })).status).toBe(200);
   expect(readFileSync(file, "utf8")).toBe("---\nname: demo\ndisable-model-invocation: true\n---\nbody\n");
+});
+
+test("the skill list reports a skill the model may not invoke as disabled", async () => {
+  skill(join(agentDir, "skills", "hidden"), "---\nname: hidden\ndescription: d\ndisable-model-invocation: true\n---\nbody\n");
+  skill(join(agentDir, "skills", "open"), "---\nname: open\ndescription: d\n---\nbody\n");
+  const { skills } = await loadSkillsWithInstallInfo(root);
+  const flags = Object.fromEntries(skills.map((entry) => [entry.name, entry.disableModelInvocation]));
+  expect([flags.hidden, flags.open]).toEqual([true, false]);
 });
 
 test("a file without frontmatter gets one created", async () => {

@@ -11,6 +11,7 @@ import { AuthStorage, createAssistantMessageEventStream, type AssistantMessage }
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry, Settings } from "@oh-my-pi/pi-coding-agent";
 import type { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
+import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import type { ExtensionUiContextLike } from "../omp-types";
 import { startNewRpcSession, startRpcSession, type AgentSessionWrapper } from "../rpc-manager";
 import { handleInterruptRequest, resumeInterruptedSessions } from "../update-interrupt";
@@ -21,7 +22,12 @@ const model = getBundledModel("anthropic", "claude-sonnet-5-5")!;
 const cleanups: Array<() => unknown> = [];
 
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  // 하나가 실패해도 나머지를 끝까지 되돌린다. 남기면 다음 시험이 이 시험의 agent 폴더를 쓴다.
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    try { await cleanup(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw errors[0];
 });
 
 function user(text: string, image = false): AgentMessage {
@@ -53,7 +59,10 @@ async function openServer() {
   const cwd = join(root, "project");
   for (const path of [agentDir, cwd, join(root, "interrupts"), join(root, "requests"), join(root, "results"), join(root, "maintenance", requestId)]) mkdirSync(path, { recursive: true });
   setEnv("CUELO_EXTERNAL_UPDATE_ROOT", root);
-  setEnv("PI_CODING_AGENT_DIR", agentDir);
+  // 코어는 agent 폴더를 시작할 때 한 번 정한다. 환경 변수만 바꾸면 시험 세션이 실제 `~/.omp/agent/sessions`에 쌓인다.
+  const previousAgentDir = getAgentDir();
+  setAgentDir(agentDir);
+  cleanups.push(() => setAgentDir(previousAgentDir));
   const authStorage = await AuthStorage.create(join(agentDir, "agent.db"));
   authStorage.keys.setRuntime("anthropic", "fixture-key-no-network");
   const settings = Settings.isolated({ "memory.backend": "off", "tools.commands": false, "skills.enabled": false, "includeWorkspaceTree": false });

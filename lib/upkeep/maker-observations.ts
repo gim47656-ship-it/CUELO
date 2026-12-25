@@ -2,7 +2,7 @@ import { toolNonSuccess } from "../tool-outcome";
 
 export function makerCounts() {
   return {
-    mainCalls: 0, routes: 0, directGoals: 0, shellGoals: 0, tasks: 0, results: 0, errors: 0,
+    mainCalls: 0, routes: 0, tasks: 0, results: 0, errors: 0,
     astra: 0, sol: 0, opus: 0, sonnet: 0, fable: 0, flash: 0, other: 0, unknown: 0,
     childRequests: 0, promptRewrites: 0, wakes: 0, compared: 0, mismatch: 0,
   };
@@ -15,7 +15,7 @@ export function parseMakerObservations(value: unknown): MakerObservations | unde
   if (Object.keys(value).length !== keys.length || !keys.every(k => Object.hasOwn(value, k))) return;
   const o = value as MakerObservations;
   if (!Object.values(o).every(n => Number.isSafeInteger(n) && n >= 0)) return;
-  if (o.routes + o.directGoals + o.tasks > o.mainCalls || o.errors > o.results || o.results > o.tasks ||
+  if (o.routes + o.tasks > o.mainCalls || o.errors > o.results || o.results > o.tasks ||
       o.promptRewrites > o.childRequests || o.mismatch > o.compared || o.compared > o.wakes) return;
   return o;
 }
@@ -66,7 +66,7 @@ export function childObserver(o: MakerObservations) {
 export function makerObservationBlock(o: MakerObservations | undefined, covered: boolean) {
   if (!o) return "담당자 발주와 재개 미측정";
   return [
-    o.mainCalls ? `14일 Main 도구 ${o.mainCalls}회, maker_route ${o.routes}회, lab_goal 직접 ${o.directGoals}회와 bash 실행 ${o.shellGoals}회, task 호출 ${o.tasks}회, ${o.results ? `발주 판정 ${o.results}회 중 오류 ${o.errors}회(거절 포함, 실행 후 작업 성패 제외)` : "오류 미측정"}.` : "14일 Main 호출 미측정",
+    o.mainCalls ? `14일 Main 도구 ${o.mainCalls}회, maker_route ${o.routes}회, task 호출 ${o.tasks}회, ${o.results ? `발주 판정 ${o.results}회 중 오류 ${o.errors}회(거절 포함, 실행 후 작업 성패 제외)` : "오류 미측정"}.` : "14일 Main 호출 미측정",
     o.astra + o.sol + o.opus + o.sonnet + o.fable + o.flash + o.other + o.unknown ? `14일 Maker 첫 설정: Astra ${o.astra}, Sol ${o.sol}, Opus ${o.opus}, Sonnet ${o.sonnet}, Fable ${o.fable}, Flash ${o.flash}, 기타 ${o.other}, 미상 ${o.unknown}.` : "14일 Maker 모델 미측정",
     `7일 Maker 제출 후 IRC 응답 ${o.wakes ? `${o.wakes}건` : "미측정"}, ${o.compared ? `회상 비교 ${o.compared}건 중 불일치 ${o.mismatch}건` : "회상 비교 미측정"}.`,
     covered && o.childRequests ? `7일 하위 요청 ${o.childRequests}건 중 배포 외 시스템 프롬프트 변경으로 다시 쓰기 ${o.promptRewrites}건.` : "7일 하위 요청의 배포 외 다시 쓰기 미측정",

@@ -576,10 +576,10 @@ export function exportDeployBudget(scan: ScanResult, coveredFrom: number | null,
 function parseObservations(raw: Record<string, unknown>) {
   if (raw.version !== 2) return {};
   const a = rows([raw.advisoryWakes])[0], b = rows([raw.deployBudget])[0], v = rows([raw.smallVerifier])[0];
-  const advisoryWakes = a && Object.keys(a).sort().join() === "chartGuard,cuts,goal,replies,turnGuard,wakes" &&
-    isCount(a.replies) && a.replies > 0 && isCount(a.cuts) && isCount(a.wakes) && isCount(a.goal) &&
-    isCount(a.turnGuard) && isCount(a.chartGuard) && Math.max(a.goal, a.turnGuard, a.chartGuard) <= a.replies && a.wakes <= 7 * a.replies
-    ? { replies: a.replies, cuts: a.cuts, wakes: a.wakes, goal: a.goal, turnGuard: a.turnGuard, chartGuard: a.chartGuard } : undefined;
+  const advisoryWakes = a && Object.keys(a).sort().join() === "chartGuard,cuts,replies,wakes" &&
+    isCount(a.replies) && a.replies > 0 && isCount(a.cuts) && isCount(a.wakes) &&
+    isCount(a.chartGuard) && a.chartGuard <= a.replies && a.wakes <= 7 * a.replies
+    ? { replies: a.replies, cuts: a.cuts, wakes: a.wakes, chartGuard: a.chartGuard } : undefined;
   const deployBudget = b && Object.keys(b).sort().join() === "cents,count,covered" && typeof b.covered === "boolean" &&
     isCount(b.count) && isCount(b.cents) && (b.count || !b.cents)
     ? { covered: b.covered, count: b.count, cents: b.cents } : undefined;
@@ -1554,7 +1554,7 @@ export function planInboxRun(
     block.push("", helperLimitBlock(bundle.source, bundle.helperLimits));
     const { advisoryWakes: a, deployBudget: b, smallVerifier: v } = bundle;
     block.push("", `## ${bundle.source} 인계 관찰 (묶음 생성 직전 7일)`,
-      a ? `Main 응답 ${a.replies}건. 대상 안내의 wait 끊김 ${a.cuts}건, 턴 재개 ${a.wakes}건(종류별 합계). goal-lane ${a.goal}건, turn-end-guard ${a.turnGuard}건, report-chart-guard ${a.chartGuard}건 재개.` : "안내 깨움 미측정",
+      a ? `Main 응답 ${a.replies}건. 대상 안내의 wait 끊김 ${a.cuts}건, 턴 재개 ${a.wakes}건(종류별 합계). report-chart-guard ${a.chartGuard}건 재개.` : "안내 깨움 미측정",
       b ? `배포 로그 7일 포함: ${b.covered ? "예" : "아니요"}. 배포 직후 예산 제외 ${b.count}건 $${(b.cents / 100).toFixed(2)}.` : "배포 직후 예산 제외 미측정",
       v ? `SMALL 요청 중 Maker 사용: Verifier 있음 ${v.withVerifier}건, 없음 ${v.withoutVerifier}건.` : "SMALL 검증자 미측정");
     block.push("", workspaceAgeBlock(bundle.source, bundle.workspaceAge));
