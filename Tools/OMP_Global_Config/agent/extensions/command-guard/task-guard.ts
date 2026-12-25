@@ -871,12 +871,8 @@ export function taskGuardLockOf(sessionId: string): { workClass: string; primary
   return state.lock ? { workClass: state.lock.workClass, primaryDeliverable: state.lock.deliverable } : null;
 }
 
-// 2026-09-18 사용자 결정: Main이 최종 판정 직전에 던지는 stateless `completion()`은 허용한다.
-// child가 아니라 도구도 세션도 없는 1회 질의이므로 TaskBudget이 세는 대상(child 레인)이
-// 아니고, 판정 권한은 그대로 Main에 남는다. 사용 계약(revision당 1회, 입력은 판정 패킷만,
-// raw diff 금지, 상담 결과는 판정이 아니라 이견 목록)은 harness-policy.json의
-// `mainLane.workerReview.finalVerdictConsult`가 정본이다. child를 만드는 나머지 경로
-// (agent()/workpool()/tool.task())는 계속 막아 budget 우회를 차단한다.
+// stateless `completion()`은 child가 아니라 도구도 세션도 없는 1회 질의이므로 막지 않는다.
+// child를 만드는 나머지 경로(agent()/workpool()/tool.task())는 계속 막아 budget 우회를 차단한다.
 const EVAL_MODEL_BRIDGE_PATTERNS = [
   /\bagent\s*\(/i,
   /\bworkpool\s*\(/i,

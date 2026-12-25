@@ -54,19 +54,6 @@ const switchedTo = (assignment: string, model = ASTRA, effort = "high") =>
   dispatch(assignment, { chosenModel: model, chosenEffort: effort, routingReason: true });
 
 describe("routing ledger 파일", () => {
-  test("verdict presence is scoped to an exact attempt, including legacy rows without chosenProfile", () => {
-    for (const decision of ["held", "accepted", "rework"] as const) {
-      const restored = scopedAttempts([
-        dispatch("A"), outcome("A", "completed"), verdict("A", decision),
-        dispatch("A", ids("A", 2)), outcome("A", "completed", ids("A", 2)),
-        verdict("A", decision, { ...ids("A", 2), sessionId: OTHER_SESSION }),
-        outcome("Legacy", "completed", { attemptId: "" }),
-      ], SESSION);
-      expect(restored.map(row => [row.identity.attemptId, !!row.hasVerdict])).toEqual([
-        ["s1#A#a1", true], ["s1#A#a2", false],
-      ]);
-    }
-  });
   test("append한 기록을 순서대로 읽고 깨진 줄은 건너뛴다", () => {
     const dir = mkdtempSync(join(tmpdir(), "routing-ledger-"));
     try {

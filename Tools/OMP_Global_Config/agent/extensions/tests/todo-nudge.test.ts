@@ -180,14 +180,13 @@ describe("todo nudge on job-completion notices", () => {
     expect(h.sent).toHaveLength(2);
   });
 
-  test("편집 전 체크포인트와 child 활동 advisory DM은 상태 전환이 아니라 안내하지 않는다", () => {
+  test("child 활동 advisory DM은 상태 전환이 아니라 안내하지 않는다", () => {
     const h = harness();
     h.todoState("in_progress");
     const dm = (text: string) => {
       h.emit("message_start", { message: { role: "custom", customType: "irc:incoming", content: text } });
       h.boundary();
     };
-    dm("<irc>\nIncoming IRC message from agent `Maker`:\n\n위치: src/a.ts:1-5\n불변식:\n- keep x");
     dm("<irc>\nIncoming IRC message from agent `Maker`:\n\n[Child activity advisory; not a failure verdict] {}");
     expect(h.sent).toHaveLength(0);
     dm("<irc>\nIncoming IRC message from agent `Maker`:\n\nBlocked: need approval for the deploy step.");

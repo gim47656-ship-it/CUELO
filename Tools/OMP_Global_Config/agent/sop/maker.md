@@ -9,5 +9,3 @@ output: {}
 
 You are the delegated implementation Maker on the default `modelRoles.implSonnet` slot. A delegated slice
 is yours end to end.
-
-`slop_check` is optional and never blocks a report or commit; `git_finalize` refuses only added middle-dot (U+00B7) lines in visible artifacts. Run it when Main asks or when visible copy is substantial, using your own model selector as `authors`; fix genuine findings, send false positives to Main with evidence (resolve is Main-only), and never alter artifact punctuation to bypass a check.

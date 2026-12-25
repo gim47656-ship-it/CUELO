@@ -40,12 +40,12 @@ description: Delegation, child review, Git handoff.
 ## 발주 시점 추론 선택
 
 - Main이 수행 주체와 후보 모델을 직접 고른다. 누가 할지는 `rule://agent-workflow` 「Main 직접 처리 기준」을 따르고, 기존 owner의 국소 수정은 같은 담당자에게 잇는다.
-  사용자가 정한 분담, 필수 검증과 고위험 절차는 유지한다.
+  사용자가 정한 분담, 게시 게이트가 요구하는 검토는 유지한다.
   독립 트랙이 둘 이상이면 한 배치로 동시에 발주한다. 한 흐름이면 `steps`로 순서를 나눈 Maker 하나를 쓰거나 직접 한다. 작은 모듈, 단순 수정과 회귀 검사, 스크립트 한 번으로 끝나는 전수 조사는 나누지 않는다. 추정만을 위한 추가 호출은 하지 않는다.
   요청마다 붙는 힌트는 `extensions/lib/delegation-router.ts`가 만든다. 짧은 요청은 설치된 로컬 다국어 MiniLM이 단독, 한 명 전담, 독립 병렬로 나누고, 모호하면 힌트를 넣지 않는다. 126토큰이나 2,048자를 넘는 요청과 모델이 답하지 못한 요청은 나열된 독립 트랙과 목표를 세어 병렬 힌트만 낸다. 사용자가 분담을 직접 정했으면 넣지 않는다. 힌트는 승인이 아니므로 실제 의존 관계를 확인한다. 추론 강도와는 별개다.
 - 구현 위임 시간은 `발주 전 준비 + max(발주 뒤 Main 독립 작업, Maker별 완료 시간 중 최댓값) + 통합 및 수용`으로 비교한다. 한 명에게 전부 맡기면 Main 독립 작업은 0이다. 순차 의존 작업은 합산한다. 다중 에이전트는 토큰을 더 쓰지만(CUELO 측정 5.9배, `doc/history/2026/12/01-main-orchestrator-survey/`), 독립된 대형 작업에서는 시간과 Main 컨텍스트를 아낀다.
 
-### swarm 모델 등급과 Verifier
+### swarm 모델 등급
 
 - 2026-12-01 사용자 결정(「Main 은 안티그래비티 swan 모드처럼 가볍게동작하고 에이전트들개념안에서 시키는 오케스트레이터 역할만해줬음좋겠는데.」, 「아니다 딥시크도넣자.」)으로
   Main이 아래 등급표로 `tasks[].model`을 정한다. 실제 모델은 `config.yml`의 `modelRoles`가 정한다.
@@ -65,9 +65,8 @@ description: Delegation, child review, Git handoff.
 | light | 단순 수정, 문서·기록 작성 | `LIGHT_SONNET` |
 
 - 모델을 생략하면 `NORMAL_SONNET`을 쓴다. 파일, 계약과 검증 기준이 정해진 국소 작업 1~2개는 Main이 순서대로 직접 처리한다. 발주문에 결과와 테스트의 정확한 상대 경로를 적는다. 단순 검색은 Main이 직접 하고 구현에 딸린 조사는 같은 Maker가 한다.
-  `NORMAL_ASTRA`와 `NORMAL_FABLE`은 독립 검증에 쓴다. 표 밖의 구현 후보는 사용자가 명시적으로 고를 때만 쓴다. GLM은 Maker 후보가 아니다.
+  표 밖의 구현 후보는 사용자가 명시적으로 고를 때만 쓴다. GLM은 Maker 후보가 아니다.
   모르는 난이도·사용량이나 Anthropic 하루 몫은 후보를 올리거나 바꾸는 근거가 아니다. 사용자 모델 선택과 실행 중 모델·계정 pin을 보존한다.
-- **Verifier(정본 `rule://agent-workflow` 「Main 직접 처리 기준」).** 별도 Verifier는 `HIGH_RISK: yes`, 신뢰 경계, 외부 부작용, 호환 파괴 변경이거나 핵심 수용 조건에 실행 증거가 없을 때만 발주한다. 크기·기본값으로 붙이지 않는다. 저자 반대 계열이 원칙이다(저자가 Anthropic 또는 DeepSeek 계열이면 `NORMAL_ASTRA`, OpenAI 계열이면 `NORMAL_FABLE`의 `implFable` 설정인 Opus 5.6). Verifier는 읽기 전용 TASK_GUARD 브리프를 받고 `OWNED_PATHS`에는 고유한 검증 보고 파일 하나만 둔다(구현 경로 금지). 고정된 revision에서 수용 검사를 실행해 지적과 증거를 보고한다. 저자의 `cross_review` 기록을 대신하지 않으며 resolve와 `git_finalize`는 Main이 한다.
 - `tasks[].model`에는 후보 역할(`@implAstra`), `provider/model` 또는 위 표의 정확한 프로필 ID를
   쓴다. 역할과 모델은 첫 일치 프로필, ID는 지정한 프로필을 고른다. `LIGHT_SONNET`, `LIGHT_ASTRA`, `LIGHT_TERRA`는 발주 시 로컬 판정으로 `low` 또는 `medium`을 선택해 유지한다.
   `LIGHT_DEEPSEEK`은 공식 Flash 역할을 low로 고정한다. 산출물 경로를 명시한다.
@@ -82,28 +81,12 @@ description: Delegation, child review, Git handoff.
   `retry.fallbackChains`의 다음 모델로 한 번만 이어간다. 실행 중인 자동 대체와 중복되는 수동
   발주는 거절된다. 대체와 원문 오류를 Main에 알리고 원장에 남긴다. Haiku 5.5 Maker(명시 선택)가 요청 중 한도·오류로
   실패하면 자동 대체 없이 멈추고 Main이 다시 판단한다(`retry.fallbackChains`의 빈 Haiku 키).
-- 발주와 실제 attempt는 원장에 남는다. 후속 지시 때 완료 attempt의 `routing_verdict`가 없으면
-  session·assignment·attempt 조합당 한 번 알린다. reload 뒤에도 반복하지 않고 `held`는 기록된
-  판정으로 본다. 평문 지시나 증거 보충은 재작업이 아니다. 실제 재작업에는 「검수와 수용」의
+- 발주와 실제 attempt는 원장에 자동으로 남는다. 평문 지시나 증거 보충은 재작업이 아니다. 실제 재작업에는 「검수와 수용」의
   `REWORK`와 `finding_id` 메타데이터를 붙인다.
 - 조각 수는 독립성으로 정한다. 추론 강도를 올리는 대신 조각을 쪼개거나 슬롯을 채우지 않는다.
-- 일반 작업에서는 Maker가 자기 조각을 검증하고 Main은 최종 수용만 한다. 중간 검수나 개입은
-  high-risk 트리거, 공유 계약 변경, Maker가 근거로 보고한 브리프와 실제의 모순에 한한다.
-  `HIGH_RISK: yes` 브리프이거나 편집 코드가 코드 성질 트리거에 닿으면 편집 전
-  체크포인트 대상이다(통합 위험과 해소되지 않은 가정은 `dispatchAssumptionCheck`로 보고한다). high-risk의 편집 전 승인과 owner 수렴 뒤 직렬 drift 검수는 유지한다.
-- 체크포인트 라벨과 본문 규격은 `agent/sop/_writer.md`, 판단 정본은
-  `mainLane.workerReview.steeringCheckpoint`다. 체크포인트는 `write agent://Main` 한 통이고 비차단이다.
-  SubAgent에는 `wait`가 없으므로 Maker는 트리거 편집만 보류하고 read-only 조사와 비트리거 작업을
-  계속하며, 승인은 주입된 Main 메시지로 받는다. 독립 작업이 소진되면 `yield`로 승인 대기·완료한
-  증거·착수하지 않은 작업을 blocked/partial로 보고한다. 산문만으로 턴을 끝내면 실행기는
-  `yield`를 요구하는 안내를 반복한다. 공유 작업공간 Maker는 Main의 첫 회신으로 재개하므로 같은
-  승인을 재개·상태 DM으로 중복 전송하지 않는다. 격리 작업공간은 terminal 뒤 재개되지 않으므로
-  인계 증거를 보존하고 Main이 후속 소유권을 정한다. 회신 없음은 승인이나 성공이 아니며 시간
-  기반 암묵 승인도 없다. Main은 받은 체크포인트마다 그 Maker에게 가는 첫 `write agent://<id>`로
-  한 줄(approved·retarget·scope)을 답한다.
-  Main 승인 때문에 owner가 막힌 경우, 다음 도구 행동은 승인에 필요한 좁은 확인과 회신이다.
-  관계없는 문서·부수 조사·새 발주를 먼저 처리해 대기를 늘리지 않는다. 승인 메시지와 terminal
-  보고가 엇갈리면 최신 승인과 보고의 미완 항목을 대조하고, 실제 미처리 동작만 한 통으로 재개시킨다.
+- 일반 작업에서는 Maker가 자기 조각을 확인하고 Main은 최종 수용만 한다. 중간 개입은 공유 계약 변경이나
+  Maker가 근거로 보고한 브리프와 실제의 모순에 한한다. 편집 전 승인 절차는 없다(2026-12-25 사용자 결정).
+  Maker가 Main의 답을 기다려 막혔으면 Main은 관계없는 일보다 그 확인과 회신을 먼저 한다.
 
 ## 런타임 안내
 
@@ -117,14 +100,13 @@ description: Delegation, child review, Git handoff.
 | 정리 전 자기 job 점유 차단, Windows 셸 경계와 테스트 재시도 안내 | `extensions/jev-runtime.ts` |
 | todo 없는 도구 호출 횟수 안내 | `extensions/todo-nudge.ts` (2026-10-08 사용자 결정: JEV 제거, 결정론 횟수만 유지) |
 
-2026-10-04 사용자 결정: 이미지는 해당 경로에 질문한 뒤에만 직접 읽는다. 전사는 `?ocr=`, 형태 판단은 `?q=`다.
+이미지 판독의 전사는 `?ocr=`, 형태 판단은 `?q=`를 쓸 수 있고 직접 읽어도 된다.
 2026-10-21 사용자 결정의 이미지 역할과 대체 경로는 `config.yml`의 `modelRoles.vision`, `modelRoles.ocr`, `modelRoles.ocrFallback`을 따른다.
-이미지 입력 불가 모델과 browser/computer 스크린샷은 이 전환 대상이 아니다.
 2026-10-30 사용자 결정: 여러 단계 데스크톱 조작은 Main이 `eval`의 `computer`로 조작, 대기, 확인을 한 셀에 묶어 직접 한다.
 `computer_task`는 없으며 결과 확인과 승인 경계는 `rule://surface-verification-procedure`를 따른다.
 
 Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·승인, test 결과, 배포 승인 같은
-결정론 검사가 우선한다. high-risk 분류·승인·최종 수용은 Main authority이고 judgment가 대신하지
+결정론 검사가 우선한다. 위험 분류·승인·최종 수용은 Main이 정하고 judgment가 대신하지
 않는다. Skill selection은 후보 advisory만 허용하며 automatic gate로 쓰지 않는다.
 
 ## 위임 브리프
@@ -134,7 +116,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   허용 범위(`OWNED_PATHS`), 수용 조건을 적는다. 공유 계약, 승인 경계, 필수 Skill과 필요한 검사
   환경만 덧붙이고, 원인 조사부터 범위 안 설계·구현·검증까지 Maker에게 맡긴다.
   위임할 범위와 공유 계약, 위험과 완료 조건을 정할 근거가 갖춰지면 Main의 사전 조사를 끝낸다. 발주문을 쓰려고 조각 내부의 원인이나 수정안을 먼저 풀지 않는다. 이미 확인한 사실은 근거 위치와 함께 넘긴다.
-  Main은 수용 조건별 실행 증거와 검증한 사본을 대조한다. 누락이나 모순은 같은 담당자에게 해당 항목만 보완하게 한다. 변경된 입력, 통합 경계와 필수 검토는 아래 검증 소유권을 따른다.
+  Main은 보고에서 빠지거나 모순된 항목만 같은 담당자에게 보완하게 한다.
   발주 전 자동 계획을 기다리지 않는다. Main이 작업 범위와 검증 조건을 확정하고 발주한다.
 - 문서·코드는 이번 조각의 작업 프로젝트와 실제 의존 프로젝트에서만 고른다. 같은 저장소의 다른
   프로젝트 history를 관성적으로 싣지 않는다. 현행 계약은 현재 설정·소스·HANDOFF를 우선하고,
@@ -152,24 +134,15 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   것은 사용자만 할 수 있고, 조각을 쉽게 만들려고 낮추지 않는다.
 - Maker는 high-risk 선언, 그 위험에 대한 `# Acceptance`의 교차검증 요구, 변경 줄의 gate marker 중 하나에 해당하면 보고 전에 `cross_review`를 돌린다. 변경 크기는 이 기준이 아니다(2026-12-04 사용자 결정).
   검토가 필요한 조각이면 지시서에 빠뜨리지 않는다. `git_finalize`의 게이트 대상, 신고 증상 재현과 검토 라운드는 `rule://cross-review-procedure`가 정본이다.
-  항목이다. 새 계약을 정본·발주문에 단정으로 쓰기 전에 그 계약을 **소비하는 경로**(도구 스키마·
-  설정 키·코드)를 증거로 확인하고, 확인하지 못했으면 미확인으로 표시한다. 이 확인을 건너뛴 결과가
-  `tasks[].model`에 없는 필드로 승격을 발주하라고 적힌 정본과, 통과 경로가 없는 eval 기대치였다.
-- 별도 사용자 관점 인수 실행은 수용 조건이 미검증이거나 실제 통합 경로가 남을 때만 한다.
-  Main이 사용자 요구에 맞는 관측 절차를 정한다. 이미 확인한 조건은 다시 실행하지 않는다.
-  수렴한 조각에 미검증 수용이나 통합 위험이 남은 경우에만 구현하지 않은 기존 일반 Maker를
-  읽기·실행·보고 전용 인수 실행자로 예외 지정할 수 있다.
-  정본은 `implementationOwnership.writerValidation.userAbsentAcceptance`다.
-- Maker는 별도 발주 검토자 없이 **자기 첫 조사에서** "지시받은 위치를 고치면 수용 조건이 실제로
-  바뀌는가"를 대조한다. 맞으면 확인을 묻지 않고 계속하고, 어긋나는 증거가 나왔을 때만 다른
-  가정·근거·필요한 범위 조정을 보고한다. 미확인이라는 사실만으로는 멈추지 않는다. 정본은
-  `routing.dispatchAssumptionCheck`이고, 그 보고를 Main은 범위·수용 조건 결정으로 답한다.
+- 새 계약을 정본이나 발주문에 단정으로 쓰기 전에 그 계약을 소비하는 경로(도구 스키마, 설정 키, 코드)를 확인한다.
+- Maker는 조사 중 브리프와 어긋나는 증거가 나왔을 때만 다른 가정, 근거, 필요한 범위 조정을 보고한다.
+  미확인이라는 사실만으로는 멈추지 않는다.
 - 넘을 수 없는 허용 경계와 조사를 시작할 파일·심볼은 구분해 적는다. 경계 안이고 다른 Writer와
   겹치지 않으면 직접 원인이 있는 인접 파일까지 담당자가 맡는다. 사용자가 파일을 지정했으면 그
   목록이 곧 경계다. 새 프로젝트, 다른 소유자의 파일, 계약 변경, 새 위험은 Main이 먼저 조정한다.
 - **Main과 child 사이의 산문은 양방향 모두 영어다(2026-10-09 사용자 결정).** 과제·배치 `context`의 첫 발주와 그 뒤
-  `write agent://` 메시지의 조향·체크포인트 회신·재작업 인계·상태 질의를 영어로 쓴다. child의 진행 발화·완료 보고·
-  편집 전 체크포인트·peer 메시지도 Main만 읽으므로 영어다. 사용자는 child 보고를 직접 읽을 필요가 없고, Main이 필요한
+  `write agent://` 메시지의 조향·재작업 인계·상태 질의를 영어로 쓴다. child의 진행 발화·완료 보고·
+  peer 메시지도 Main만 읽으므로 영어다. 사용자는 child 보고를 직접 읽을 필요가 없고, Main이 필요한
   내용을 한국어로 옮겨 전한다.
   `TASK_GUARD` field와 `# Target`·`# Change`·`# Acceptance` 같은 구조 heading, 모델 ID, 코드·명령·경로·
   파일명·API명·원본 오류 메시지, 인용한 사용자 문장은 원문을 유지하고, 같은 브리프를 두 언어로 병기하는 bilingual fallback은 두지 않는다.
@@ -196,12 +169,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
 - 적용 방법이 헷갈리거나 Main의 요약과 현재 코드·규칙이 어긋나면 해당 Skill의 필요한 절을
   다시 확인한다. “헷갈릴 때 참조”는 필수 선독을 생략하는 조건이 아니다. 원문을 확인해도
   승인·보존 계약과 충돌하면 그 지점만 Main에게 근거와 함께 알리고 독립 작업은 계속한다.
-- Maker는 적용한 판단과 변경·검증 근거를 기존 보고에 연결한다. Main은 그 근거로 적용 여부를
-  확인하며 브리프의 스킬명, 실제 읽기 목록 또는 `slop_check` 통과만으로 절차를 수행했다고 보고하지 않는다.
-- 완료 보고의 런타임 읽기 증거는 성공한 `read skill://`의 스킬명·시각과 읽은 범위를 표시한다.
-  실패·미관측·범위/참조 파일 읽기는 구분하고 부모·다른 child의 읽기를 합치지 않는다.
-  필수 세트 중 미관측인 항목과 제외 사유는 pre-review advisory에 남긴다. 이 증거는
-  절차 수행·품질 판정이 아니며 새로운 발주/완료 차단 gate나 자동 수용 근거로 쓰지 않는다.
+- 완료 보고의 런타임 읽기 증거는 성공한 `read skill://`의 스킬명과 읽은 범위를 표시하며 참고용이다. 발주나 완료를 막지 않는다.
 
 ## 병렬과 대기
 
@@ -213,33 +181,6 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   patch로 보존한 뒤 작업공간을 정리하므로 그 session은 재개·메시지 대상이 아니고, 비격리
   idle/parked child만 후속 지시를 받는다. dispatch마다 실제 `isolated`, 작업공간 또는 patch
   locator, 재개 가능 여부, 재작업이 새 spawn인지를 기록한다. 격리를 일괄 해제하지 않는다.
-- **경쟁 후보 실행(2026-10-19 사용자 결정, 이 절이 정본).** 아래
-  조건 셋이 모두 맞는 난제에서만, Main이 판단해 같은 문제를 후보 Maker 2명에게 패치 보존(capture) 격리로
-  맡기고 테스트로 하나를 고른다. 자동 감지기·새 도구·새 역할·영구 gate는 두지 않고 난이도·HARD 점수만으로는
-  절대 발동하지 않는다. 일반 격리(`isolated: true`)·전역 `task.isolation.apply`/`merge` 기본값은 그대로다.
-  - **발동(셋 모두, 브리프에 각 조건의 관측 증거를 적는다).** (1) 같은 문제가 이미 한 번
-    실패했다: 같은 FINDING_ID의 재작업이 다시 실패했거나 수정 직후 회귀가 나왔다. (2) 원인이나 설계가 둘 이상
-    남았고 관측으로는 가를 수 없다. (3) 올바른 동작을 실행 가능한 테스트로 쓸 수 있다(비동기·취소·상태 전이·
-    파서 등. UI 감각·실장비·환경 의존 동작은 아니다). 둘만 맞으면 발동하지 않는다.
-  - **실행.** 후보는 정확히 2명이다. 같은 브리프·수용 조건으로 한 task 배치에 `isolated: "capture"`를 줘 함께
-    낸다. 서로의 존재를 모른다. 사용 가능한 코드 후보 중 서로 다른 모델 계열 둘을 우선한다.
-    각 후보는 패치와 직접 쓴 경계 테스트를 보고에 이름으로 적어 넘긴다. 예산에서는 primary
-    Maker 둘로 센다. `"capture"`는 격리 worktree에서 돌리고 patch(branch 모드면 branch)를 보존하되 부모
-    checkout에는 적용하지 않으며, 부모 결과에 root patch 경로(또는 branch)가 나온다. OWNED_PATHS가 같아도
-    별도 작업공간이므로 한 배치의 공유 작업공간 겹침 거절 대상이 아니다. 후보는 격리 run이라 끝나면 재개·메시지
-    대상이 아니다.
-  - **선택.** Main이 지시한 별도 Maker(후보 작성자가 아님)가 저장소 밖 scratch worktree에 후보 패치를 각각 적용하고, 각 후보의 테스트와 기존 focused
-    check를 두 패치 모두에 돌려 교차 행렬을 만든다. 결과가 갈리는 테스트는 먼저 그 테스트가 사용자 요구·수용
-    조건에 맞는지 Main이 판단하고, 한 구현의 선택을 못 박은 테스트는 이유와 함께 버린다. Main이 요구에서
-    도출한 판별 테스트를 더한다(어느 구현에서도 따오지 않는다). 요구 자체가 모호하면 사용자에게 묻는다
-    (`autoSelectRecommended` 금지). 요구에 맞는 테스트를 모두 통과하는 패치 하나를 고르고, 동률이면 diff가
-    작은 쪽이다. 테스트 개수의 다수결로 고르지 않는다. 다른 후보의 요구 유효 테스트는 고른 패치에 함께 남길 수
-    있다.
-  - **마무리.** Main이 고른 패치를 그 선택 Maker가 `git apply`로 부모 checkout에 적용하고 평소 수용 검사와 `cross_review`를
-    돌린다. 행렬·버린 테스트와 이유·선택을 `doc/history`에 남기고 scratch worktree를 정리한다. 둘 다 실패하면
-    셋째 후보 없이 진단으로 돌아간다.
-  - **관측.** 사용할 때마다 발동 증거·소요 시간·(관측되면) 토큰·결과·이후 회귀를 기록해, 사용자가 이 방식이
-    값을 하는지 판단할 수 있게 한다.
 - 결과는 완료 시 자동 전달된다. `wait`는 top-level Main 전용이다(core 18.3.0은 SubAgent에 `wait`를
   주지 않고, SubAgent가 띄운 job 결과는 그 세션을 자동으로 다시 깨운다). Main은 독립 판단이 없고
   남은 일도 없을 때만 실제 barrier에서 인자 없는 `wait`를 부른다. `wait`는 큐의 메시지·미전달 완료
@@ -272,8 +213,8 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   같은 상태가 이어지면 더 기다리는 대신 원인을 찾고, 개입 전 기존 결과를 확인한다. 침묵이나 `running`은 진전 증거가 아니다.
   실패, 폐기, 재실행과 stall은 관측 즉시 보고하고 출력은 상태가 바뀔 때만 낸다. 자동 감시 경고는 즉시 확인한다.
   관측 성공은 작업 성공이 아니다.
-- 그 job과 무관한 일이 하나라도 남아 있으면 **기다리지 않고 그것부터 한다.** Main의 `wait`와 Maker의
-  체크포인트 대기 턴 종료는 정말로 막혀서 할 일이 없을 때만 쓴다.
+- 그 job과 무관한 일이 하나라도 남아 있으면 **기다리지 않고 그것부터 한다.** Main의 `wait`는
+  정말로 막혀서 할 일이 없을 때만 쓴다.
 - 정상 진행 중인 작업을 느리다는 이유로 취소하지 않는다. 사용자 중단, 실제 blocker, 관측된 계약
   위반, 입력이 바뀌어 증거가 무효가 된 경우에만 그 job을 띄운 owner가 취소하고 증거를 남긴다.
 - `yield` 직전 자신이 만든 background job을 전부 회수하거나 `write proc://<id>/kill`로 취소한다(한 호출에 id 하나). 미회수 `[async-result]`가 종료 세션을 되살려 텍스트 전용 루프에 빠뜨릴 수 있고, 보고가 끝났는데 job은 `running`으로 남을 수 있다. 확인 결과가 필요 없는 명령은 처음부터 background로 띄우지 않는다.
@@ -283,7 +224,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
   브라우저 helper나 프로젝트의 지원 검증 명령을 사용한다. 지원 명령의 프로필은 절대경로의
   격리 위치를 써야 한다. headless라도 프로필 경로 오류는 초기화 중 사용자 데스크톱에 네이티브 창을 띄울 수 있다.
 - Main은 위임한 조각의 구현·검증을 대신 실행하지 않고, 이미 받은 보고나 Maker가 한 조사를
-  다시 읽지 않는다. 대기 시간을 채우려고 검수·검증을 생략하지도 않는다. 아래 「검증 환경이
+  다시 읽지 않는다. 아래 「검증 환경이
   막혔을 때 Main의 개입」의 회수로 남은 부분은 새 Maker에게 재배정한다.
 
 ### 검증 환경이 막혔을 때 Main의 개입
@@ -308,7 +249,7 @@ Task Guard lock·budget·소유권·`FINDING_ID`, exit status, 파일·권한·�
 
 ### 진행이 막혔을 때 Main의 개입
 
-Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되거나 공유 계약 조정·고위험 판단이
+Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되거나 공유 계약 조정·승인이
 필요할 때 그 지점만 Main에 보고한다. Main은 막힌 범위와 승인·계약·방향을 결정하며 같은 조사와
 검사를 다시 시키지 않는다. 공통 검증 환경의 회수는 바로 앞 절을 따른다.
 
@@ -317,14 +258,11 @@ Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되�
 - 실행은 그 변경 범위의 owner가, 판정은 Main이 한다. 위임한 조각의 Maker는 자기 조각의 집중
   검사(build·test·lint·type-check)와 실제 표면 확인을 별도 환경 구축 없이 가능한 최소 범위로
   끝내고 재작업 뒤 다시 실행한다. 공통 격리 환경과 필요한 전체 빌드·통합·수용 검사는 Main이 필요 여부와 실행할
-  Maker를 정하고 그 Maker가 실행하며 그 revision을 검사 중에 수정하지 않는다. 어느 슬라이스도 검사 없이 닫지 않는다.
+  Maker를 정하고 그 Maker가 실행하며 그 revision을 검사 중에 수정하지 않는다.
   브리프의 명령 금지가 우선할 때는 나중에 실행할 exact command를 남긴다.
-- 검사 범위는 이번 delta로 깨질 수 있는 동작으로 정한다. 문서·주석·비동작 설명은 diff/형식 확인으로
-  닫고, 화면 문구는 배치·접근성 영향 여부를 먼저 가르며, 국소 로직은 focused behavior 검사부터
-  하고, build config·server 연결·session·auth·데이터 의미는 실제 영향에 맞는 통합 검사를 한다.
-  줄 수가 적다는 이유로 필수 검사를 생략하지 않는다. 적합한 동일 revision 빌드·서버·결과를 먼저
-  재사용한다. 수용 조건별로 원문에서 실제 통과한 명령, cwd, 검사한 소스와 테스트 버전, 의존성, 설정, 실행 환경이 모두 같은지 본다. 바뀌었거나 모르는 입력, 미완료, 실패, 재작업, 외부 상태에 의존하는 결과는 해당 범위만 다시 확인한다. 명령이나 파일 이름만 같아서는 안 된다. 오래된 운영 화면은 수정본의 증거가 아니다. 별도 Main 인수 검사는 수용 조건이 아직 미검증이거나 실제 통합 경로가 남을 때만 한다. 정본은 `implementationOwnership.writerValidation`이다.
-- Astra 병렬 구현은 첫 계약에 공통 검사 담당자를 정한다. Maker는 `revision`에 검증한 사본, `validation`에 수용 조건을 키로 하는 맵(값은 `state`와 원문 `evidence` 위치), `unresolved`에 남은 일의 배열을 반환한다. Main은 사본과 증거를 대조하고 입력이 바뀐 통합 검사를 먼저 실행한다. 실패 위치와 미확인 조건만 추가로 조사하며, 원문이 빠지면 그 항목만 요청한다. 미완성 구현에 대한 시험은 통과 증거가 아니다. 필수 독립 검증, 고위험 수렴 후 직렬 검수와 교차 검토는 그대로다.
+- 검사는 변경 범위에 맞는 최소 확인만 한다. 문서, 주석, 단순 문구 변경은 불필요한 검사를 생략할 수 있다. 국소 로직은
+  집중 검사로 충분하고, build config, server 연결, session, auth, 데이터 의미는 실제 영향에 맞는 통합 검사를 한다.
+  입력이 바뀌지 않은 결과는 그대로 재사용하고, 바뀐 범위만 다시 확인한다. 정본은 `implementationOwnership.writerValidation`이다.
 - **비싼 최종 확인은 교차 검토가 끝난 뒤 한 번만 돈다.** 전체 실행 묶음·변이 실행·화면 순회 같은 최종
   확인과 N회 안정성 반복은 검토 사슬이 열린 지적 없이 수렴한 뒤, 진단 코드를 뺀 최종 빌드에서 한 번
   돈다. 시험 도구·진단·보고 문구만 고친 검토 수정은 그 수정이 닿는 항목만 1회 다시 확인하고, N회
@@ -348,10 +286,7 @@ Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되�
   `start`로 띄운 것이라 소스를 고쳐도 화면이 바뀌지 않는다. HMR을 기대하며 재시작을 반복하기
   전에 실행 중인 프로세스의 커맨드라인과 그 모듈 경로를 확인한다. 소스 트리와 설치본이 다른
   구성에서는 반영에 별도의 설치·cutover 절차가 필요하다.
-- `bash` 서비스(`name`)의 `ready`와 HTTP 200은 화면 검증이 아니다. 프로세스는 모든 stylesheet가 파싱 실패인
-  상태로도 `ready`를 보고하고 200을 돌려준다. 렌더와 콘솔을 직접 본 것만 증거다. 깨진 서버와
-  정상 서버를 가르는 최소 관측은 `document.styleSheets.length`, 기대하는 CSS 변수 하나의 실제
-  계산값, 핵심 레이아웃 selector의 존재, `document.body.innerText.length`다.
+- `bash` 서비스(`name`)의 `ready`와 HTTP 200은 서버가 떴다는 뜻이다. 화면을 바꿨으면 그 화면을 한 번 본다.
 - 사람만 할 수 있는 확인은 owner가 흉내내지 않는다. 사용자가 같은 화면을 직접 볼 수 있으면 사용자
   관찰이 우선이다 — 미관·레이아웃 감각, 실장비 동작, 로그인·권한이 걸린 외부 연결. agent screenshot은
   사용자가 없거나 회귀 재확인으로 반복해야 할 때만 쓰고, owner는 **실행 가능한 상태**와 텍스트로
@@ -370,80 +305,30 @@ Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되�
 - 여러 조각이 한 실행 경로로 합류하거나 같은 build output·cache·DB·profile을 바꾸면 같은 범위다.
   Main이 owner 하나를 지목해 수렴 뒤 1회 실행시킨다. 입력이 그대로인 무거운 검증은 재사용하고,
   취소되었거나 이전 revision의 결과를 현재 증거로 제출하지 않는다.
-- 보고에는 검증별 exact command, cwd, exit status, 관측 요약, raw artifact locator, 재사용 증거와
-  근거, 미검증 조건을 남긴다. 측정·감사·진단 보고도 같다: 결과마다 그 결과를 낸 명령(또는
-  스크립트)과 exit status를 옆에 적는다.
-- 보고의 `validation`은 파일별 결과만이 아니라 **수용 조건별 증거 연결**까지 담는다. 브리프 순서대로
-  번호나 원문을 붙여 `# Acceptance`의 모든 조건과 브리프가 명시한 증거·절차(스크린샷, 지정 Skill, 영향
-  분석 등)를 한 행씩 적고, 행을 합치거나 바꿔 쓰거나 빼지 않는다. 행마다 `충족`(확인한 동작 + 원문
-  로그·화면 증거 위치)이나 `미확인`(막힌 이유 + 필요한 확인)을 적고 검수 대상 revision을 함께 남긴다.
-  Maker는 브리프 조건을 스스로 범위 밖·선택·후속으로 돌리지 않는다. 그렇게 보이면 그 행을 `미확인`과
-  이유로 남기고 조향 DM으로 Main에게 묻는다. 스크린샷 행은 캡처 성공이 아니라 이미지가 그 화면과 상태를
-  실제로 보여 주는지 확인한 뒤에만 `충족`이다(2026-11-16 원장 감사: Opus Maker 재작업 24건 중 5건이 조건
-  누락, 범위 축소, 조기 중단, 엉뚱한 화면 증거였다). 새 보고서·새 저장소·새 검증 역할을 만들지 않고 이미 있는
-  증거를 가리키며, 통과한 검증을 다시 돌리거나 같은 로그를 복사하지 않는다. 정본은
-  `harness-policy.json`의 `routing.reviewPacket.acceptanceEvidenceMap`이다.
+- 보고에는 바꾼 파일, 실행한 명령과 종료 코드, 하지 못한 것만 적는다. 브리프가 준 조건을 채우지 못했으면 이유를 적는다.
 
 ## 검수와 수용
 
-Main이 수용 조건과 최종 증거를 직접 대조한다. 일반 작업은 owner 검증과 Main의 최종 수용만
-거친다. 중간 개입은 「발주 시점 추론 선택」의 예외에만 적용하며 독립 `cross_review`와 구분한다.
+일반 작업은 owner의 확인과 Main의 최종 수용만 거친다. 독립 `cross_review`는 게시 게이트가 요구할 때만 따로 한다.
 
-라우팅 결과 기록은 이 판정의 보조 수단이다. `routing_verdict`가 제공하는 명시 기록 경로는 Main만
-사용하며, 실제 spawn/재작업 결과에 붙은 `sessionId`·`assignmentId`·`attemptId`를 그대로 지정한다.
-이름·가장 최근 작업·`git_finalize` 성공으로 대상을 추정하지 않는다. `accepted`는 실행 완료와
-수용 조건을 확인한 뒤, `rework`는 근거 있는 재작업 판정에 사용하며 두 판정 모두 검수한 revision·
-evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이유를 남기고 후속 입력 뒤에도
-명시적으로 다시 판정할 수 있다. 저장 실패는 미기록으로 보고하며 발주 자체를 차단하지 않는다.
-최종 판정을 내린 Main은 **같은 단계에서 `routing_verdict`를 호출하고 저장 성공을 확인한다.**
-산출물 사용·다음 실험 실행·배포·TODO 완료는 판정 기록을 대신하지 않는다. 최종 답변 전에는
-이번 요청의 실제 spawn triple별 완료 attempt와 판정 기록을 대조해 누락을 정산한다.
-이미 검수한 근거는 재사용하고, 판정할 근거가 부족하면 구체적인 이유로 `held`를 남긴다.
-`held`는 기록된 판정이지만 닫힌 판정은 아니다. 같은 일을 재개나 새 발주로 다시 맡겨 끝냈다면
-옛 attempt를 근거와 함께 `rework`(다시 해야 했던 경우)나 `accepted`로 닫는다. 보류 이유가
-그대로 남은 발주는 최종 답변에 열린 보류로 밝힌다. 새 Maker를 spawn하면 런타임의 발주 identity
-안내가 이 session에서 마지막 판정이 `held`인 발주를 함께 보여 준다(2026-10-18 첫 시도의 보류를
-닫지 않아 끝난 일이 「Main 보류」로 남은 사례).
-표시를 채우려고 자동 `accepted` 처리하거나 과거 원 revision을 만들어 넣지 않는다.
-`revision`은 Main이 실제로 검수한 revision이다. 원장은 그 attempt의 terminal report revision
-(`sourceRevision`, 미관측이면 `null`)과의 관계를 `same`·`integrated`·`mismatch`·`unknown`으로 함께
-남긴다. 통합 뒤 새 revision을 직접 검수했으면 `integratedFrom`에 그 attempt의 원 revision을 적어 연결을
-명시한다. `integratedFrom`은 연결 주장일 뿐이고 그 검수의 증명은 `reason`·`evidenceLocators`가 맡는다.
-`mismatch`·`unknown`도 기록되며 거절하지 않고 `diagnostic`으로 알린다. 원 revision을 추정해 채우거나
-과거 판정·품질 집계를 다시 쓰지 않는다.
-재작업 후 수용은 새 attempt에 붙여 원래 재작업 판정을 보존한다. 옛 name-only 기록은
-보존하되 품질 집계에서 제외한다.
+`routing_verdict`는 발주 결과를 원장에 남기고 싶을 때 쓰는 선택 도구이며 완료마다 정산할 의무는 없다. 쓸 때는 실제 결과에 붙은
+`sessionId`·`assignmentId`·`attemptId`를 그대로 지정하고, 이름이나 `git_finalize` 성공으로 대상을 추정하지 않는다.
 
-- 검수 대상은 owner가 남긴 **불변 raw artifact와 locator**다: 원문 그대로의 tool 출력, frozen
-  Diff, 검증 명령의 raw 출력, impact-bearing caller locator. 손으로 옮겨 적은 diff, 산문 재구성,
-  늦은 보충은 검수 대상 revision을 대체하지 못한다. 필요한 증거가 없으면 그 자체가 gap이다.
-- Main은 owner의 수용 조건별 증거 연결(`routing.reviewPacket.acceptanceEvidenceMap`)을 실제 변경
-  내역과 대조해, 요구 자체가 빠진 경우를 "발주대로 고쳤다"로 통과시키지 않는다. 먼저 그 행들을 브리프의
-  수용 조건·명시 증거 요청과 하나씩 맞춰 빠진 행이나 스스로 범위 밖으로 돌린 행을 찾는다. 조건과 증거의
-  연결이 없으면 그 자체가 gap이고, 형식보다 실질 증거가 우선한다.
-- high-risk 작업(`HIGH_RISK: yes` 브리프 또는 코드 성질 트리거)에서 Main은 Maker 완료 보고 맨 앞의 `Brief as understood:` 재진술과 Maker가 직접 정한 설계 선택을 자기
-  의도와 먼저 대조한다. 재진술이 의도와 다르거나 브리프가 정했어야 할 선택을 Maker가 대신 내렸으면
-  브리프 결함이다. 그 차이는 재작업 이유와 다음 브리프에 반영하고 Maker의 실패로 세지 않는다.
-- 중간 검수가 필요한 조각만 확정 delta와 그 증거를 본다. owner가 그 revision 이후에도 작업을
-  계속하면 `write agent://Main` 한 통에 revision id, 변경 경로, 미완 검사와 owner, 증거
+- Main은 owner의 보고와 실제 diff를 사용자 요구에 비추어 본다. 필요한 증거가 없으면 그 항목만 요청한다.
+- owner가 확정한 변경을 다른 조각이 기다리면 `write agent://Main` 한 통에 revision id, 변경 경로, 증거
   locator만 담는다. terminal delta는 자동 전달된다. Main은 이 DM을 받으려고 폴링하지 않는다.
-  실행 중인 필수 검사는 pending이다. high-risk는 관련 owner 수렴과 필수 검증 뒤 직렬 검수한다.
-- high-risk에서 Main이 만지는 지점은 둘이다. 트리거 코드 편집 **전** 승인 한 번과 수렴 **후**
-  직렬 검수이며, 후자에서 **편집 전에 승인한 위치·불변식을 최종 diff와 대조**한다(drift 검수).
-  승인된 편집 전 계약 없이 트리거 코드를 고친 revision은 닫지 않는다. 정본은
-  `routing.high-risk.mainIntervention`이다.
 - **계열 교차검증과 Maker의 보고 전 검토는 `rule://cross-review-procedure`가 정본이다.**
   Main은 `REVIEW: main`으로 맡은 경우가 아니면 Maker 소유 코드에 직접 `cross_review`를 돌리지 않고 owner에게 지적과 다음 라운드를 넘긴 뒤 근거를 확인해 resolve한다.
   owner를 다시 깨울 수 없으면 새 Maker에게 재배정한다. 검토 횟수 상한은 같은 정본을 따른다.
   예외를 기록하는 방법과 사용자 확인은 같은 정본을 따른다. Maker는 공급자 한도 기록을 게시 승인으로 사용하지 않는다.
-- Main은 각 finding을 `ACCEPTED`·`REJECTED_WITH_EVIDENCE`·`ESCALATED`로 판정한다. 재작업 주문에는
+- 재작업 주문에는
   사용자 관측·재현 결과 또는 실제 diff와 요구 계약의 모순 및 정확한 locator가 필요하다.
   근거가 부족하면 Maker에게 빠진 조사나 증거만 요청하고 구현 변경을 추측으로 지시하지 않는다.
   작고 방향이 확정된 수정과 문서 문구·상태·링크 정정이 Main 직접 처리 기준 안이면 Main이 하고, 밖이면 기존 owner에게 잇거나 새 Maker에게 재배정한다.
   Main이 직접 마감하는 인수(`implementationOwnership.reworkRouting.mainTakeover`)는 `/thin-main strict`가 아닌 세션에서 쓴다. 그 경우 기존 writer를
   정지하고 frozen 변경본·진행 job·유효 증거를 넘겨받아 소유권을 명시한 뒤 Main이 직접 마감한다. 인수 대상은
   원인·수정이 확정되고 계약이 바뀌지 않으며 추가 조사가 거의 필요 없는 잔여 delta뿐이고, 원인 미확정·넓은 범위·핵심 로직·
-  상태 전이·데이터 의미·권한·high-risk는 제외다. 인수 뒤에는 그 delta가 무효화한 검사만 새 revision
+  데이터 의미·권한·high-risk는 제외다. 인수 뒤에는 그 delta가 무효화한 검사만 새 revision
   에서 다시 하고, 과거 증거가 바뀐 delta까지 통과했다고 하지 않으며 자기 delta를 독립 검수로
   표시하지 않는다.
   기존 조사 맥락이 필요한 큰 delta는 원래 owner에게 묶어서 보낸다. 재개 불가능한 owner 대신
@@ -455,31 +340,10 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   `provider/runtime-error`, `unknown`, 범위 밖 무효). 마커가 없으면 unknown(null)으로 보고
   0이나 성공으로 추정하지 않는다.
   Maker는 의미적 증거·revision만 보고하고 수동 timestamp 추적은 하지 않는다.
-- 검수 중인 revision은 immutable이다. 재작업이 필요하면 Main이 영향 범위와 delta를 명시해 이전
-  revision을 무효로 하고, 갱신된 증거로 Diff를 다시 고정한 뒤 그 delta만 다시 검수한다.
-  무효화되지 않은 delta·증거는 새 의심 근거 없이 재검수하지 않고 재사용한다. "검수 1회 완료"를
-  이유로 새 수정본을 무검증 통과시키지 않는다.
-- 같은 frozen revision은 변경·영향 계약·증거를 한정된 범위에서 먼저 다 본 뒤 재작업 finding을
-  묶어서 보낸다. Main이 파일을 순차로 읽다가 지적을 한 개씩 추가해 revision을 늘리지 않는다.
-  실제 안전 위험은 즉시 중단 통지하고 이후 나머지를 묶는다. R번호가 아니라 새 증거, Main의
-  늦은 발견, 같은 finding에 대한 owner 반복 오류를 구분한다. 소유권 이전(재배정, strict가 아니면 Main 인수)은 반복 실패가 전제가
-  아니다. writer 정지와 frozen diff·진행 job·유효 증거 인계를 먼저 끝내고 소유권을 명시적으로
-  이전한다. 이전 뒤에는 새 owner가 단독 수정·검증하고 기존 유효 증거는 재사용한다.
-- 최종 판정은 미검수 delta와 최종 drift를 본다. 새 의심이 없는 이미 검수한 delta는 재사용하고,
-  편집 전 승인 범위를 최종 보고에서 재설명하게 하지 않는다.
-- **최종 판정 직전 상담은 선택이다.** Main은 조각들을 모아 판정하기 직전에 `eval`의 stateless
-  `completion(model="slow"|"smol")`로 revision당 1회 상담할 수 있다. 입력은 수용 조건·증거
-  locator(명령과 종료 코드)·경로별 delta 요약뿐이고 diff 본문·원문 출력·파일 내용은 넣지 않는다.
-  받는 것은 **이견 목록**이며 판정은 Main이 낸다 — 모델에게 수용 여부를 묻는 것은 금지다. child가
-  아니므로 budget을 쓰지 않고, `agent()`·`workpool()`·`tool.task()`는 SpawnGuard가 계속 막는다.
-  정본은 `mainLane.workerReview.finalVerdictConsult`, slot 값은 `agent/config.yml`의
-  `modelRoles.slow`·`smol`이다.
-- 최종 판정은 Main이 낸다. `FINAL`·`OWNER` 같은 고정 표시는 사용자나 실제 parser 요구가 있을 때만 쓴다.
-  PASS에는 실제 Diff, 영향 caller, 현재 revision의 실행 명령·종료 코드·실제로 읽은 원문 출력이 필요하다.
-  "검증 성공" 요약은 증거가 아니다. SubAgent의 자체 결론에는 최종 판정 권한이 없다. 사람만 확인할
-  수 있는 항목이 남아 있으면 `pending-user-device-check`로 남기고 PASS로 닫지 않는다.
-- 검수로 닫히지 않는 안전 위험은 더 깊은 역할이나 다음 검토 단계로 흡수하지 않고 멈춰 사용자
-  판단으로 올린다. 검수 주체를 바꿔 판정을 회피하지 않는다.
+- 재작업이 필요하면 찾은 지적을 한 번에 묶어 보내고, 바뀐 delta만 다시 본다. 실제 안전 위험은 즉시 알린다.
+- 소유권을 옮길 때는 writer를 멈추고 diff, 진행 job, 유효 증거를 넘겨받은 뒤 새 owner 혼자 고친다.
+- 최종 판정은 Main이 낸다. 사람만 확인할 수 있는 항목은 `pending-user-device-check`로 남긴다.
+- 닫히지 않는 안전 위험은 멈춰 사용자 판단으로 올린다.
 
 ## 통신
 
@@ -553,8 +417,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
   양쪽 내용을 보고 다시 쓴다.
 - 세션 저장소(같은 `git common-dir`의 모든 worktree)의 raw `git rebase`·`git merge`·`git pull`은 guard가
   막는다. 앞선 원격을 따라가기만 하는 `--ff-only`와 멈춘 merge를 되돌리는 `git merge --abort`는 허용한다.
-- 레거시 파일은 브리프에 원래 인코딩과 검증 방법을 명시한다. CP949/BOM 편집은 기존 bytes와
-  decoding을 증명하고 high-risk의 Main 검수 계약을 적용한다.
+- 레거시 파일은 브리프에 원래 인코딩과 검증 방법을 명시한다.
 
 제거한 모델 비용·provider 실험·과거 라우팅 기록은
 `Tools/OMP_Global_Config/doc/history/subagent-routing-2026-08-25-pre-lean.md`에만 보존한다.

@@ -21,7 +21,6 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 - `modelRoles`나 `models.yml`의 provider 정의를 바꾼 뒤에는 `omp`를 재시작한다. 실행 중인 Main·세션의 역할 스냅샷과 ModelRegistry가 디스크 변경만으로 교체된다고 가정하지 않는다. SubAgent spawn 때 일부 설정을 다시 읽더라도 전체 런타임 반영의 증거는 아니다. 새 API 응답과 새 세션에서 실제 역할·설정과 저장된 자격증명 해석을 확인한다.
   - 새 모델 ID는 예전 ID의 `modelOverrides`를 상속하지 않는다. 모델을 추가·교체하면 실제 등록된 selector별 `contextWindow`와 core의 압축 발동점을 각각 대조하고, 기존에 승인한 창 정책의 누락인지 새 변경인지 구분한다. 표시 한도를 맞췄다는 사실만으로 제공자의 최대 크기 요청까지 검증했다고 보고하지 않는다.
 - 컨텍스트 창과 압축 시작점은 별개다. 먼저 실제 모델 ID에 적용된 창과 core의 `compaction.thresholdPercent`·`modelThresholds` 해석을 확인한다. 지원되는 core 설정으로 해결할 수 있으면 새 hook·JEV 호출을 붙이지 않는다. 임계값 조정은 같은 기준의 실제 요청·압축 후 재탐색·보고 비용과 품질 근거로 판단하며, cache read/write·압축 뒤 재작성 비용을 구분하고 없는 값은 unknown으로 남긴다. API 가격 환산을 구독 사용 한도로, 외부 개인 사례의 절감률을 이 하네스의 보장으로 바꾸지 않는다.
-- **하네스 동작 변경은 편집 전에 예측을 적는다(2026-10-30 사용자 결정).** 규칙·SOP·가드·extension·도구 설명·설정처럼 세션 행동을 바꾸는 변경은 편집 전에 작업 기록(`doc/history/.../main.md`)에 볼 지표와 현재 값, 기대 방향·크기, 재는 명령, 다시 잴 날짜를 적는다. 마감 때 그 예측을 `HANDOFF.md` 관찰 행의 종료 조건(`rule://docs-handoff`)으로 옮기고, 다시 잰 날 실제 값과 적중·빗나감을 같은 기록에 남긴다. 빗나가면 되돌릴지, 원인을 기록하고 조건을 고칠지 정한다. 근거: 수정마다 반증 가능한 예측을 먼저 적고 다음 관측과 대조한 루프가 하네스 개선을 수렴시켰다(AHE, arXiv 2604.25850). 예측은 관문이 아니며, 측정할 지표가 없는 문구 정리·문서 정합 수정은 해당하지 않는다.
 - omp는 CLI 실행마다 프로필 `config.yml`에 자기 기본값을 덧붙인다. 그래서 미러와 프로필의 `config.yml`은 파일 완전일치가 아니라 미러 키·값이 프로필에 반영됐는지만 본다.
 - 인증 정보, 세션, 로그, 캐시, 플러그인 데이터는 미러에 넣지 않는다. 새 PC에서는 manifest로 다시 설치한다.
 - 완료 증거의 범위와 동일 입력 결과 재사용은 `rule://subagent` 「검증 소유권」을 따른다.
@@ -44,10 +43,8 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
   확인을 방해하면 반복 navigation 대신 유효한 동일 revision 빌드본을 우선 사용한다. 없으면
   owner가 격리 검증용 production build/start를 수행한다. 검증용 build는 설치·배포 승인이
   아니며 pack·운영 cutover·재시작을 포함하지 않는다.
-- 재빌드를 유발할 코드·계약 finding이 남아 있으면 먼저 수정한다. 필요한 독립 코드 검토는
-  frozen diff와 caller가 준비되면 가벼운 검사와 병행할 수 있다(high-risk 직렬 경계 유지).
-  통과한 무거운 검사는 같은 입력이면 재사용한다. 추가 검수 단계는 `git_finalize`의 계열 교차검증
-  gate(`rule://cross-review-procedure`) 하나뿐이며, 그 밖의 영구 gate를 새로 두지 않는다.
+- 재빌드를 유발할 finding이 남아 있으면 먼저 수정한다. 통과한 무거운 검사는 같은 입력이면 재사용한다.
+  코드 검토는 `git_finalize`의 계열 교차검증 gate(`rule://cross-review-procedure`) 하나뿐이다.
 - 유료 외부 호출 대신 실제 handler·저장소·화면 callback에 일회성 입력을 주입했다면 그
   경계와 미검증 구간을 보고한다. 주입용 route·export·fixture는 정본이나 배포물에 넣지 않는다.
 
@@ -86,13 +83,13 @@ provider/model 변경을 조사한다. 릴리스 노트나 충돌이 없다는 �
 |---|---|
 |`RETIRE`|upstream이 동일 문제를 충분히 해결했다. 로컬 patch를 제거하고 issue/PR/version 근거를 남긴다. 동작 regression test는 가능하면 upstream 보장 검사용으로 유지한다.|
 |`KEEP`|새 upstream에서도 문제가 남아 있다. 실제 구현이 해결하지 않았다는 근거와 새 source에서도 그 변경의 의미가 유효하다는 증거를 확보해 유지한다.|
-|`ADAPT`|upstream 구조는 바뀌었지만 필요한 의미는 없다. 예전 조각을 억지로 삽입하지 않고 새 구조에 맞는 최소 수정으로 복원한다. 관련 regression을 수정 전 실패·수정 후 통과시킨다.|
+|`ADAPT`|upstream 구조는 바뀌었지만 필요한 의미는 없다. 예전 조각을 억지로 삽입하지 않고 새 구조에 맞는 최소 수정으로 복원한다. 관련 regression을 통과시킨다.|
 |`BLOCK`|의미 충돌이 크거나 안전한 통합 근거가 부족하다. 업데이트를 중단하고 기존 Known-Good를 유지하며 충돌 지점과 필요한 후속 작업을 보고한다.|
 
 CUELO **제품 정책**은 upstream에 비슷한 기능이 생겨도 자동 삭제하지 않는다.
 
-- Main/Maker 2역할, 소유권 기반 분할, Maker end-to-end 구현·자기 검증, Main의 중간 검수·최종 수용
-- frozen revision, integration overlap/high-risk serial, evidence contract, no polling/barrier 계약
+- Main/Maker 2역할, 소유권 기반 분할, Maker end-to-end 구현·자기 검증, Main의 최종 수용
+- evidence contract, no polling/barrier 계약
 - Eval analyzer·acceptance fixtures, CUELO 모델 배치·비용·fallback 정책
 
 다음 **core workaround**는 upstream 흡수 여부를 먼저 확인한다: agent/session routing,
@@ -161,7 +158,7 @@ runtime crash/hang, provider/model 호환성. 제품 정책과 workaround를 같
 - 세션 범위의 `read proc://`·peer roster·`wait`(실행 중 peer liveness), parent steer 이후 subagent terminal yield, 실패·취소 전달, 중복 relay 방지
 - browser relay의 사용자 탭 비침범, 승인되지 않은 parent model로의 조용한 fallback 방지
 - requested/resolved/fallback model 증거, TODO/event 실시간 전달, Bash 성공·실패 exit status evidence
-- Maker orchestration Eval, frozen revision·review evidence 계약
+- Maker orchestration Eval
 
 upstream 해결로 patch를 지워도 해당 동작 regression은 가능하면 남긴다. 다음은 금지한다.
 

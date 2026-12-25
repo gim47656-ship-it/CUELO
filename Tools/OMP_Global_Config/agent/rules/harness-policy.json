@@ -71,7 +71,6 @@
     "timing": "the-owner-of-a-slice-runs-that-slice-checks-when-its-own-changes-are-in-place-and-reruns-what-rework-invalidates",
     "parallelism": "each-owner-validates-its-own-slice-never-a-separate-validation-role-and-never-one-global-validation-owner-for-unrelated-slices",
     "overlappingWritableResources": "merge-the-slices-under-one-owner-or-main-orders-the-execution",
-    "highRiskException": "routing.high-risk-serial-order-overrides-any-overlap",
     "cheapValidation": "cheap-deterministic-isolated-checks-may-overlap-main-review",
     "routineScope": "in-routine-one-maker-investigates-edits-validates-and-repairs-with-ordered-steps-and-main-judges-the-evidence-see-routineExecution-and-rule-agent-workflow-direct-criterion",
     "convergedIntegrationChecks": "when-several-makers-converge-on-one-execution-path-main-names-one-of-those-owners-to-run-the-combined-check-never-a-new-role",
@@ -95,11 +94,10 @@
     "concurrencyScope": "subagent-slots-exclude-main-lane",
     "resultDelivery": "auto-delivered-no-polling",
     "parentNotifications": {
-      "allowedOnly": ["real-blocker", "approval-required", "contract-or-scope-change", "terminal-task-result", "main-revision-or-evidence-relay", "confirmed-delta-landed", "pre-edit-steering-checkpoint"],
+      "allowedOnly": ["real-blocker", "approval-required", "contract-or-scope-change", "terminal-task-result", "main-revision-or-evidence-relay", "confirmed-delta-landed"],
       "routineProgress": "child-session-only-never-dm-or-wake-main",
       "revisionOrEvidenceRelay": "only-a-selected-overlap-once-per-frozen-revision-for-a-main-requested-relay-never-per-step-progress",
       "confirmedDeltaRelay": "the-single-owner-initiated-exception-one-dm-per-frozen-revision-see-mainLane.workerReview.deliveryGuarantee",
-      "preEditSteeringCheckpointRelay": "the-owner-initiated-blocking-approval-exception-one-dm-per-slice-before-the-first-edit-see-mainLane.workerReview.steeringCheckpoint-and-routing.high-risk.mainIntervention.preEditContract",
       "deviceHandoffNotice": "rides-the-owner-s-existing-terminal-result-or-confirmed-delta-dm-never-an-extra-notice-and-never-progress-chatter-see-implementationOwnership.writerValidation.deviceVerificationHandoff",
       "reviewStatusChatter": "never-dm-code-review-started-or-waiting-for-evidence",
       "terminalDelivery": "automatic-no-duplicate-message",
@@ -159,14 +157,12 @@
     "workerReview": {
       "owner": "main",
       "purpose": "direction-check-only-when-an-intervention-trigger-is-observed",
-      "purposeScope": "pre-edit-steering-and-necessary-mid-course-review-are-a-direction-check-final-judgement-is-acceptance",
-      "composition": "pre-edit-steering-for-required-checkpoints-confirmed-delta-review-only-for-high-risk-triggers-shared-contract-changes-or-maker-reported-contradictions-final-judgement-always",
-      "finalScope": "review-not-yet-reviewed-deltas-and-drift-reuse-already-reviewed-deltas-without-a-new-doubt",
+      "purposeScope": "a-necessary-mid-course-review-is-a-direction-check-final-judgement-is-acceptance",
+      "composition": "confirmed-delta-review-only-for-shared-contract-changes-or-maker-reported-contradictions-final-judgement-always",
+      "finalScope": "review-not-yet-reviewed-deltas-reuse-already-reviewed-deltas-without-a-new-doubt",
       "triggers": [
-        "the-owner-reports-that-the-dispatch-assumption-contradicts-the-actual-code",
-        "a-shared-contract-changes",
-        "a-high-risk-trigger-requires-a-decision",
-        "the-owner-sends-the-pre-edit-steering-checkpoint"
+        "the-owner-reports-that-the-brief-contradicts-the-actual-code",
+        "a-shared-contract-changes"
       ],
       "scope": "the-confirmed-delta-and-its-evidence-only-batch-all-findings-visible-in-that-revision-do-not-drip-feed-findings-as-files-are-read-or-reopen-unchanged-accepted-deltas",
       "boundaries": [
@@ -175,37 +171,6 @@
         "never-close-a-revision-whose-required-checks-still-run"
       ],
       "reuse": "never-re-review-an-unchanged-delta-without-a-new-doubt-revision-count-alone-never-triggers-takeover-distinguish-new-evidence-main-late-findings-and-repeated-owner-error-a-takeover-follows-reworkRouting.mainTakeover",
-      "highRiskSerial": "all-relevant-owners-converge-and-finish-required-checks-then-main-reviews-serially",
-      "steeringCheckpoint": {
-        "when": "once-before-editing-the-brief-says-HIGH_RISK-yes-or-the-edited-code-matches-routing.high-risk.materialRiskDefinition.codeNatureTriggers-integration-risk-and-unresolved-assumptions-are-covered-by-routing.dispatchAssumptionCheck-report-and-follow-main",
-        "channel": "exactly-one-write-agent-main-message",
-        "payload": [
-          "location-locator - 위치: or LOCATION: - an artifact:// agent:// or local:// url, or a file path with a selector like src/plc.ts:42-58",
-          "invariants - 불변식: or INVARIANTS: - one or more items enumerated with -, *, •, 1. or 1)",
-          "behaviour-change - 동작 변화: or 동작: or BEHAVIOUR CHANGE: or BEHAVIOR: - one line",
-          "check-command - 검사 명령: or 검사: or CHECK COMMAND: or CHECK: - the planned command",
-          "self-doubt - 틀릴 것 같은 지점: or SELF-DOUBT: - one line naming the choice most likely to be wrong"
-        ],
-        "prohibited": ["diff-body", "raw-output", "file-contents", "second-dm-per-edit-step"],
-        "blocking": "trigger-code-only-is-held-until-main-s-explicit-reply-non-trigger-work-and-read-only-investigation-continue-when-independent-work-runs-out-yield-the-pending-checkpoint-completed-evidence-and-unstarted-work-as-blocked-or-partial-never-success-prose-only-invites-yield-reminders-the-first-main-reply-resumes-a-shared-workspace-maker-without-duplicate-resume-dms-isolated-terminal-work-needs-a-preserved-handoff-and-main-owned-reassignment",
-        "silentApproval": "never-no-reply-is-never-approval-and-there-is-no-time-based-or-implicit-approval-trigger-edits-proceed-only-on-main-s-explicit-reply",
-        "unansweredAdvisory": "jev-runtime-pre-wait-unanswered-checkpoint-flags-a-received-maker-checkpoint-that-main-has-not-answered-with-a-first-write-agent-message-to-that-same-maker-after-receipt-before-main-waits-again-an-agent-all-broadcast-never-counts-as-the-answer",
-        "exemption": "a-location-pinned-small-change-with-clear-contract-and-no-trigger-or-integration-risk-needs-no-checkpoint-documentation-only-changes-also-need-none",
-        "mainReply": "one-line-decision-approved-retarget-or-scope",
-        "mainBatching": "main-never-opens-a-new-turn-for-this-checkpoint-and-answers-several-children-in-one-already-awake-turn-so-cost-does-not-scale-with-child-count",
-        "advisorRejected": "an-advisor-bills-every-child-turn-and-is-never-used-for-this-steering-purpose"
-      },
-      "finalVerdictConsult": {
-        "when": "optional-once-per-revision-immediately-before-the-final-judgement-never-during-steering-or-delta-review",
-        "useWhen": "main-s-discretion-and-worth-it-when-the-revision-edited-trigger-code-when-an-acceptance-condition-is-a-judgement-call-rather-than-a-command-exit-status-or-when-several-slices-converged-on-one-execution-path-a-docs-or-typo-revision-never-consults",
-        "neverAJustification": "optional-consult-is-never-pass-evidence-or-required-and-never-replaces-required-cross-review-see-rule://cross-review-procedure",
-        "channel": "eval-completion-stateless-configured-slot-modelRoles.slow-or-modelRoles.smol-with-explicit-main-decided-effort-no-tools-no-session-no-owned-paths",
-        "notAChild": "never-counts-against-task-budget-and-spawnguard-still-blocks-agent-workpool-and-tool.task-so-child-execution-stays-on-the-task-path",
-        "input": ["acceptance-conditions", "evidence-locators-with-command-and-exit-status", "delta-summary-by-path"],
-        "prohibited": ["diff-body", "raw-build-or-test-output", "file-contents", "asking-the-model-to-decide-acceptance"],
-        "output": "a-list-of-objections-only-main-still-issues-accepted-rejected-with-evidence-or-escalated",
-        "evidence": "recorded-with-the-model-slot-used-and-the-objections-raised-never-reported-as-a-passing-signal"
-      },
       "deliveryGuarantee": {
         "owner": "the-slice-owner-never-main-polling",
         "when": "an-intervention-trigger-needs-the-frozen-delta-and-the-owner-keeps-working-past-it",
@@ -239,7 +204,7 @@
     },
     "writerValidation": {
       "owner": "the-owner-of-the-approved-change-scope-main-for-an-ordinary-single-task-the-dispatched-writer-maker-for-a-delegated-slice",
-      "scope": "owner-runs-focused-checks-and-real-changed-path-smoke-never-zero-checks-main-decides-the-common-environment-and-needed-full-integration-checks-and-names-the-maker-that-runs-them",
+      "scope": "owner-runs-the-smallest-check-that-fits-the-change-main-decides-the-common-environment-and-needed-full-integration-checks-and-names-the-maker-that-runs-them",
       "scopeDecision": "main-names-impact-owner-runs-own-scope-main-judges-evidence-against-requirements",
       "acceptanceCheck": "separate-main-check-only-for-unverified-acceptance-or-real-integration-never-repeat-already-confirmed-same-revision-and-environment-check",
       "reuseScope": "reuse-same-revision-build-server-result-redo-only-rework-invalidated-checks",
@@ -250,11 +215,11 @@
         "docsAndComments": "diff-or-format-check",
         "screenText": "decide-whether-layout-or-accessibility-is-affected-and-confirm-the-changed-surface-when-it-is-never-treated-as-equal-to-docs",
         "localLogic": "focused-behavior-check-first",
-        "integration": "build-config-server-connection-session-auth-and-data-meaning-checks-follow-the-actual-impact-a-small-diff-never-skips-a-required-check"
+        "integration": "build-config-server-connection-session-auth-and-data-meaning-checks-follow-the-actual-impact"
       },
       "staleEnvironment": "an-old-operational-screen-is-never-verification-of-the-changed-revision-confirm-the-revision-input-and-config-of-a-reused-environment-and-avoid-shared-output-port-or-database-conflicts",
       "afterRework": "rerun-affected-validation",
-      "blanketSkipInstruction": "never-a-slice-never-closes-with-zero-checks-even-when-the-common-heavy-checks-belong-to-main",
+      "blanketSkipInstruction": "docs-and-simple-changes-may-skip-checks-that-do-not-fit-the-change",
       "precedence": "explicit-command-prohibition-and-role-tool-limits-win",
       "projectWide": "main-decides-the-project-wide-check-and-runs-it-itself-for-an-ordinary-single-task-for-delegated-slices-it-names-one-of-the-converged-makers-to-run-it-once-on-the-frozen-revision",
       "sharedArtifactConflicts": "main-orders-the-sequence",
@@ -287,17 +252,6 @@
         "onFailure": "the-user-s-report-is-routed-as-a-finding-to-the-owning-slice-never-restarted-as-a-fresh-investigation",
         "safety": "never-live-promote-a-trigger-code-change-before-this-check",
         "record": "retained-in-HANDOFF.md-so-the-next-session-can-pick-it-up-the-maker-that-did-the-work-or-a-record-maker-writes-the-file-and-main-writes-no-repo-file-unless-thin-main-is-off"
-      },
-      "userAbsentAcceptance": {
-        "when": "the-user-will-only-take-a-final-look-or-will-not-test-at-all-so-every-functional-defect-must-be-caught-before-that-look",
-        "criteriaOwner": "main-writes-the-user-perspective-walkthrough-steps-and-expected-results-from-the-user-s-own-words-before-dispatch-and-never-lets-the-implementer-derive-the-pass-bar-from-its-own-implementation",
-        "runner": "main-for-an-ordinary-single-task-or-a-maker-named-by-main-for-delegated-slices-runs-it-on-the-frozen-revision-a-separate-plain-maker-that-did-not-implement-it-under-independentRunnerWhen-and-a-condition-already-passed-is-never-re-executed",
-        "independentRunnerWhen": "only-when-a-real-unverified-acceptance-condition-or-integration-risk-remains-that-existing-evidence-cannot-close-and-the-walkthrough-is-fixed-commands-or-clicks-and-the-slice-has-already-converged-then-main-may-name-a-plain-maker-that-did-not-implement-it-as-the-acceptance-runner-which-removes-the-self-grading-blind-spot-without-reviving-a-checker-role-never-a-default-reader-or-test-only-role",
-        "runnerAuthority": "the-acceptance-runner-reads-runs-and-reports-only-it-never-edits-the-implementation-or-the-acceptance-criteria-and-every-defect-goes-back-to-the-implementing-maker-as-a-finding",
-        "evidence": "observations-are-reported-verbatim-with-commands-exit-codes-console-errors-http-status-and-a-screenshot-where-the-surface-is-visual",
-        "verdict": "main-alone-maps-evidence-to-each-acceptance-condition-and-issues-the-verdict-the-runner-never-declares-acceptance",
-        "stillUserOnly": "aesthetics-colour-and-layout-feel-stay-with-the-user-s-final-look-and-are-never-passed-or-failed-by-an-agent",
-        "unreachable": "items-blocked-by-real-equipment-credentials-or-permissions-stay-pending-and-are-never-reported-as-passed"
       }
     },
     "reworkRouting": {
@@ -377,45 +331,14 @@
   },
   "routing": {
     "reviewPacket": {
-      "preparation": "the-owner-captures-source-contract-caller-locators-and-its-own-final-command-evidence",
-      "assembly": "reuse-captured-evidence-and-locators-without-unchanged-input-reinspection-or-reconstruction",
-      "facts": ["target-and-contract", "changed-paths", "final-diff", "impact-boundary", "validation-evidence", "known-unverified"],
-      "fieldNamesAndOrder": "recommended-not-required",
-      "finalDiff": "frozen-raw-before-after-including-deletions-or-immutable-reference",
-      "finalDiffRelay": "relay-the-tool-or-owner-artifact-locator-or-its-immutable-content-never-manually-retranscribed-by-main",
-      "finalDiffRepair": "prose-or-targeted-current-file-reads-never-repair-or-replace-a-contradictory-or-malformed-frozen-diff-main-returns-the-exact-gap-or-failure",
-      "validationEvidence": ["slice-id", "exact-command", "exit-status", "raw-output-artifact-or-locator"],
-      "acceptanceEvidenceMap": "one-row-per-verbatim-brief-condition-and-requested-procedure-in-order-met-with-observation-and-raw-locator-or-unverified-with-blocker-plus-revision-never-merge-drop-or-defer-without-main-screenshot-must-show-required-state-main-compares-map-to-brief",
+      "evidence": "changed-files-and-the-commands-run-with-exit-status-main-asks-only-for-missing-evidence",
       "taskProgress": {
         "metadataLocation": "TASK_TITLE-and-TODO_TASKS-are-shared-metadata-lines-immediately-outside-the-contiguous-canonical-TASK_GUARD-fields-even-without-a-blank-separator-and-never-guard-fields",
         "taskTitle": "one-stable-korean-duty-line-consumed-by-the-subagent-card-and-jev-never-the-latest-follow-up-message-with-missing-evidence-rendered-as-duty-unconfirmed-not-raw-task-text",
         "todoTasks": "one-non-empty-JSON-array-of-unique-exact-non-whitespace-padded-strings-consumed-without-fuzzy-normalization",
         "stableIdentity": "the-original-assignment-and-TASK_TITLE-remain-stable-while-progress.lastIntent-progress.currentTool-and-progress.task-describe-the-current-follow-up-stage",
-        "canonicalTodoSource": "the-existing-main-session-TodoTracker-and-todo-tool-result-details.phases-are-the-only-current-todo-source-and-each-init-delete-readd-or-terminal-to-open-reopen-creates-a-new-incarnation-external-waits-are-stated-in-visible-replies-and-todo-prerequisites-use-depend",
-        "mainAcceptanceReceipt": "only-a-successful-main-session-exact-todo-done-tool-result-for-the-same-current-incarnation-whose-resulting-canonical-snapshot-completes-that-exact-string-counts-as-main-acceptance",
-        "neverAcceptance": ["child-completed-or-yielded", "subagent-lifecycle", "natural-language-done-claim", "fuzzy-label-or-description-match", "terminal-state-without-item-evidence", "late-child-result-after-todo-deletion-plan-init-or-reopen", "abandoned-todo"],
-        "terminalBinding": "capture-each-exact-TODO_TASKS-incarnation-at-maker-spawn-and-at-that-maker-settled-pre-review-boundary-require-the-same-current-incarnation-plus-the-same-key-in-data.validation-state-met-a-raw-evidence-locator-and-a-frozen-revision-before-marking-it-ready-for-main-acceptance",
-        "advisoryFlow": "pre-review-exposes-structural-counts-without-todo-nudge-lines-or-judge-calls-never-mutates-todo-state",
-        "validationRelease": "an-explicit-current-main-to-owner-focused-command-release-supersedes-an-initial-hold-for-that-owner-and-a-terminal-permission-wait-after-release-is-an-actionable-conflict-not-a-reason-to-wait-again",
-        "dedupe": "evaluate-one-owner-terminal-revision-once-and-never-on-every-read-poll-or-progress-update"
-      },
-      "changedPathsIndex": "non-authoritative-category-and-impact-bearing-caller-locators",
-      "inspection": "targeted-diff-caller-and-raw-output-review",
-      "reviewStart": "frozen-diff-plus-source-contract-and-caller-locators-are-enough-pending-checks-and-their-owners-are-named",
-      "reviewEvidence": "main-reviews-the-owner-s-immutable-raw-artifacts-and-locators-never-a-retold-version",
-      "reviewEvidenceProhibited": ["main-manual-transcription", "prose-reconstruction", "late-errata-as-the-reviewed-revision"],
-      "initialDispatchProhibited": ["main-manual-transcription", "prose-reconstruction", "post-dispatch-errata-or-supplement-as-initial-evidence"],
-      "terminalEvidence": "every-required-current-revision-check-evidence-actually-read-or-received-as-raw-output-never-a-validation-succeeded-summary-or-command-string",
-      "missingSubstantiveEvidence": "inconclusive-with-the-exact-gap-only-when-a-blocking-gap-can-no-longer-be-supplied-or-supplied-evidence-contradicts-never-broad-reconstruction-for-pass"
-    },
-    "dispatchAssumptionCheck": {
-      "owner": "the-maker-inside-its-existing-first-investigation-never-a-separate-brief-reviewer-role",
-      "question": "does-changing-the-assigned-location-actually-move-the-users-acceptance-condition",
-      "scope": "confirm-the-real-execution-path-between-the-cause-and-the-observed-surface-within-the-allowed-boundary",
-      "whenItMatches": "continue-without-asking-main-to-confirm",
-      "whenItContradicts": "report-the-differing-assumption-its-evidence-and-the-needed-scope-adjustment-then-follow-mains-decision",
-      "neverBlocking": "unverified-alone-never-stops-work-only-evidence-that-contradicts-the-brief-does-the-separate-blocking-pre-edit-duty-is-mainLane.workerReview.steeringCheckpoint-and-routing.high-risk.mainIntervention.preEditContract",
-      "mainDuty": "main-answers-with-a-scope-or-acceptance-decision-and-never-treats-a-contradiction-report-as-scope-creep"
+        "canonicalTodoSource": "the-main-session-TodoTracker-and-todo-tool-result-details.phases-are-the-only-current-todo-source"
+      }
     },
     "typedJudgmentRouting": {
       "mode": "live-decision-support",
@@ -424,34 +347,11 @@
       "input": "minimal-structured-facts-skill-locator-risk-failure-proposed-action-never-raw-prompts-source-diff-secrets-or-tool-output",
       "batching": "batch-questions-when-needed-review-and-task-admission-use-local-evidence",
       "booleanActionThreshold": "true-when-probability-is-greater-than-or-equal-to-0.5-false-otherwise",
-      "placements": {
-        "pre-review": {
-          "owner": "main",
-          "when": "after-the-maker-report-arrives-and-before-main-review",
-          "questions": [
-            "requirements-and-evidence-are-aligned",
-            "acceptance-condition-remains-unverified",
-            "report-claims-exceed-observed-evidence",
-            "validation-was-weakened-or-required-skill-risk-remains-unaddressed",
-            "explicit-TODO_TASKS-lack-an-exact-current-todo-or-item-level-terminal-validation-evidence",
-            "terminal-validation-still-claims-a-permission-wait-after-main-explicitly-released-the-focused-command"
-          ],
-          "decisionMapping": [
-            "requirements-and-evidence-are-aligned-false-or-either-other-question-true-do-not-close-pass-and-request-the-exact-missing-evidence-or-send-the-delta-to-rework",
-            "all-clear-continues-main-s-deterministic-review-and-never-automatically-passes",
-            "validation-weakened-or-required-skill-risk-unaddressed-true-do-not-close-pass-recover-the-original-check-or-send-the-specific-delta-to-its-owner",
-            "todo-progress-gap-true-main-distinguishes-the-spawn-bound-incarnation-from-current-TodoTracker-state-and-when-the-same-current-item-is-ready-uses-the-existing-exact-todo-done-operation-before-new-work-never-child-lifecycle-auto-completion-and-never-readds-or-reopens-a-user-removed-replaced-or-reopened-item",
-            "validation-permission-conflict-true-main-confirms-the-current-release-and-the-owner-runs-the-authorized-exact-command-instead-of-waiting-again"
-          ]
-        }
-      },
       "observation": {
-        "autoBoundaries": "jev-runtime-observes-pre-review-and-successful-spawn-for-routing-verdict",
+        "autoBoundaries": "jev-runtime-records-successful-spawns-and-terminal-results-in-the-routing-ledger-without-completion-advisories",
         "emission": "observed-structural-flags-only-cleanup-of-paths-held-by-own-live-jobs-remains-a-tool-block",
         "manualBoundary": "main-chooses-a-maker-candidate-and-sends-the-full-guarded-brief-in-one-task-call",
-        "readAndSupplement": "read-advisory-add-only-unobservable-skill-guidance-approval-same-cause-new-evidence-validation-risk-and-acceptance-never-reask-observed-flags-approval-still-before-action",
-        "taskProgressSignals": "local-metadata-match-incarnation-evidence-and-permission-counts-only-unknown-distinct-from-zero-never-TASK_TITLE-TODO_TASKS-or-original-request-excerpts-to-judge-main-reads-locators",
-        "localStructuralPlacements": "task-admission-pre-review-and-live-job-cleanup-use-local-evidence-without-a-judge-call",
+        "localStructuralPlacements": "task-admission-and-live-job-cleanup-use-local-evidence-without-a-judge-call",
         "runtimeSource": "agent/extensions/jev-runtime.ts"
       },
       "applicability": "use-a-result-only-when-it-does-not-contradict-deterministic-evidence",
@@ -490,7 +390,7 @@
       "modelBase": "config.yml-autoEffort-localJudge-enables-local-v7-on-reasoning-session-and-code-reviewer-routes-with-selectable-effort-jev-never-judges-effort-legacy-session-floors-and-caps-and-reviewer-high-only-outside-local-v7-ultrathink-still-reaches-model-top-xhighAsMax-maps-xhigh-to-max-only-when-max-declared-and-xhigh-absent",
       "decidedAt": "local-turn-on-human-messages-and-first-maker-task-local-rejudgment-can-raise-or-lower-holds-other-agent-deliveries-local-step-only-on-official-responses-with-configuration-update-waits-up-to-300-ms-for-in-flight-verdict-code-review-judges-once-per-round-before-lanes-and-batches-without-displacing-session-judgments",
       "gradingInput": "local-user-message-and-previous-reply-or-task-plan-and-at-most-three-tool-calls-and-results-code-review-acceptance-jev-answer-routing-never-receives-tool-content",
-      "riskIsOrthogonal": "main-intervention-follows-code-nature-integration-risk-and-evidence-never-model-grade-or-effort",
+      "riskIsOrthogonal": "main-intervention-follows-shared-contracts-and-evidence-never-model-grade-or-effort",
       "failure": "missing-weights-or-no-previous-verdict-use-medium-within-model-support-other-failures-hold-last-applied-effort-if-any-reviewers-default-medium-never-reinfer-recorded-steps-disable-local-switching-on-provider-rejection",
       "retry": "failure-alone-never-triggers-respawn-new-evidence-and-a-changed-plan-are-required",
       "rework": "rework-keeps-auto-and-states-the-observed-signal-same-check-failed-again-for-the-same-cause-missed-cause-or-acceptance-added-scope-or-maker-reported-stuck-in-the-rework-solutionSpace-and-verdict-reason-never-a-concrete-level-raise",
@@ -561,7 +461,7 @@
     "swarmDefault": {
       "decision": "2026-12-25-user-decision-actively-dispatch-parallel-makers-for-two-or-more-independent-tracks-or-large-work-that-would-crowd-main-context-ordinary-single-tasks-stay-with-main-since-2026-12-04-complex-design-or-high-risk-work-goes-to-makers-explicit-thin-main-strict-keeps-the-swarm-behavior-every-implementation-to-makers",
       "source": "agent/extensions/thin-main.ts-default-level-small-when-no-session-entry-and-no-env-OMP_THIN_MAIN-0-or-off-forces-off-strict-blocks-all",
-      "mainMay": ["user-dialogue", "split-and-brief", "approve-pre-edit-checkpoints", "accept", "cross_review-resolve", "git_finalize", "git_integrate", "deploy-and-update-commands-that-write-no-repo-file", "routing_verdict", "report", "read-only-lookup"],
+      "mainMay": ["user-dialogue", "split-and-brief", "accept", "cross_review-resolve", "git_finalize", "git_integrate", "deploy-and-update-commands-that-write-no-repo-file", "routing_verdict", "report", "read-only-lookup"],
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
       "parallelism": "one-tasks-batch-with-one-maker-per-ready-independent-track-to-save-wall-time-and-main-context-one-maker-with-ordered-steps-for-a-coupled-flow-never-split-small-or-coupled-work-cuelo-measured-5.9x-tokens-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
@@ -575,12 +475,6 @@
         "redesign": "REDESIGN_ASTRA",
         "largeVisualUi": "HARD_UI_OPUS"
       },
-      "verifier": {
-        "when": "only-for-high-risk-work-a-HIGH_RISK-yes-brief-or-edited-code-matching-routing.high-risk.materialRiskDefinition.codeNatureTriggers-or-trust-boundary-external-side-effect-or-compatibility-break-or-when-a-critical-acceptance-condition-has-no-execution-evidence-never-by-change-size-or-by-default",
-        "family": "opposite-to-the-author-family-follow-codeReviewLanes-openai-lane-uses-NORMAL_ASTRA-anthropic-lane-uses-NORMAL_FABLE",
-        "role": "additive-read-only-maker-with-its-own-verification-report-file-in-OWNED_PATHS-runs-the-declared-acceptance-checks-on-the-frozen-revision-and-reports-findings",
-        "recordOwner": "the-authoring-maker-still-owns-the-required-cross_review-record-main-resolves-and-finalizes"
-      },
       "escape": "slash-thin-main-strict-per-session-keeps-the-swarm-behavior-every-implementation-goes-to-makers-slash-thin-main-off-also-disables-the-maker-completion-review-gate"
     },
     "routine": {
@@ -593,7 +487,7 @@
       "childDispatch": "one-maker-with-ordered-steps-by-default-more-than-one-only-for-genuinely-independent-slices",
       "noOverlap": "see-implementationOwnership.noOverlap-one-owner-per-path-and-check",
       "escalationBeforeDelegation": "two-or-more-genuinely-independent-owners-or-any-large-or-high-risk-trigger-means-reclassify-to-large-or-high-risk-and-split-before-dispatch-never-a-mid-path-handoff",
-      "reviewer": "author-cross_review-only-for-gate-markers-high-risk-work-or-a-brief-acceptance-that-asks-for-it-a-separate-verifier-only-per-routing.swarmDefault.verifier.when",
+      "reviewer": "author-cross_review-only-for-gate-markers-high-risk-work-or-a-brief-acceptance-that-asks-for-it",
       "finalDecisionOwner": "main"
     },
     "large": {
@@ -641,122 +535,24 @@
     "high-risk": {
       "triggers": [
         "repository-material-risk",
-        "industrial-material-risk",
-        "legacy-source-encoding-compatibility"
+        "industrial-material-risk"
       ],
       "materialRiskDefinition": {
-        "authority": "one-consequence-based-definition-shared-by-main-maker-and-eval-expectations",
-        "universalAuthority": "codeNatureTriggers-is-the-deciding-axis-in-every-project-and-repositoryMaterialRisk-and-industrialHighRisk-are-one-domain-s-instances-of-it-never-the-definition-a-project-with-no-equipment-uses-the-same-seven-classes",
-        "domainExamples": {
-          "usage": "examples-only-never-a-second-trigger-list-a-change-is-classified-by-matching-a-codeNatureTriggers-class-not-by-appearing-in-one-of-these-rows",
-          "web-or-app": [
-            "irreversible-state-change - a-schema-migration-a-destructive-write-or-a-cache-or-storage-wipe",
-            "external-side-effect - a-payment-an-outbound-email-push-or-webhook-or-a-third-party-mutation",
-            "correctness-defines-product-meaning - pricing-scoring-quota-or-permission-math-shown-to-users",
-            "state-machine-transition - order-subscription-or-onboarding-status-transitions",
-            "trust-boundary - session-handling-authz-checks-token-or-secret-plumbing",
-            "compatibility-break - a-public-api-url-or-stored-payload-contract-change",
-            "artifact-representation - encoding-serialization-or-migration-file-format"
-          ],
-          "data-or-infra": [
-            "irreversible-state-change - a-delete-overwrite-retention-or-backup-policy-change",
-            "external-side-effect - a-deploy-dns-rollout-switch-or-billing-affecting-provisioning",
-            "correctness-defines-product-meaning - aggregation-billing-or-metric-computation",
-            "state-machine-transition - rollout-failover-or-job-lifecycle-transitions",
-            "trust-boundary - iam-policy-network-exposure-or-key-rotation",
-            "compatibility-break - a-consumer-facing-event-or-table-schema-change",
-            "artifact-representation - snapshot-archive-or-wire-format"
-          ],
-          "game-or-realtime": [
-            "irreversible-state-change - a-save-file-or-account-inventory-write-or-a-save-migration",
-            "external-side-effect - an-in-app-purchase-a-push-a-leaderboard-submit-or-an-authoritative-server-message",
-            "correctness-defines-product-meaning - damage-drop-rate-reward-or-matchmaking-rating-math",
-            "state-machine-transition - match-quest-or-session-lifecycle-transitions",
-            "trust-boundary - client-trusted-input-server-validation-anti-cheat-or-token-handling",
-            "compatibility-break - a-save-replay-or-netcode-protocol-version-change",
-            "artifact-representation - asset-bundle-serialization-or-replay-format"
-          ],
-          "native-or-desktop": [
-            "irreversible-state-change - an-in-place-file-rewrite-a-registry-or-app-data-write-an-installer-or-uninstaller-step",
-            "external-side-effect - process-spawn-device-or-driver-io-clipboard-printing-or-an-auto-update-push",
-            "correctness-defines-product-meaning - unit-conversion-precision-or-any-computation-the-user-reads-as-a-result",
-            "state-machine-transition - window-document-or-job-lifecycle-and-save-dirty-state",
-            "trust-boundary - elevation-ipc-surface-code-signing-or-credential-storage",
-            "compatibility-break - a-settings-project-or-plugin-abi-contract-change",
-            "artifact-representation - on-disk-document-encoding-and-serialization-including-legacy-codepages"
-          ],
-          "linux-or-server": [
-            "irreversible-state-change - an-rm-or-in-place-migration-a-volume-or-log-rotation-change",
-            "external-side-effect - a-systemd-unit-cron-package-install-or-outbound-request",
-            "correctness-defines-product-meaning - quota-rate-limit-or-scheduling-computation",
-            "state-machine-transition - service-start-stop-reload-and-health-state",
-            "trust-boundary - file-mode-capability-user-switch-or-sudo-path",
-            "compatibility-break - a-config-file-cli-flag-or-exit-code-contract-change",
-            "artifact-representation - log-or-config-format-and-locale-dependent-encoding"
-          ],
-          "ai-or-ml": [
-            "irreversible-state-change - overwriting-a-dataset-checkpoint-index-or-embedding-store",
-            "external-side-effect - a-paid-inference-call-a-training-job-launch-or-a-tool-call-that-mutates-something",
-            "correctness-defines-product-meaning - loss-metric-eval-scoring-threshold-or-post-processing-that-decides-the-answer",
-            "state-machine-transition - agent-or-pipeline-stage-transitions-and-retry-or-fallback-selection",
-            "trust-boundary - prompt-injection-surface-tool-permission-and-secret-in-context",
-            "compatibility-break - a-prompt-schema-tool-contract-or-model-version-pin-change",
-            "artifact-representation - checkpoint-tokenizer-or-dataset-record-format"
-          ],
-          "crossPlatform": "a-platform-branch-path-separator-line-ending-permission-model-or-default-encoding-difference-is-classified-by-the-class-it-lands-in-usually-artifact-representation-or-compatibility-break-never-as-a-separate-lighter-case",
-          "industrial-or-embedded": [
-            "see-industrialHighRisk-for-this-repository-s-instance-of-the-same-seven-classes"
-          ]
-        },
-        "industrialMaterialRiskSource": "see-industrialHighRisk-top-level-list",
-        "legacySourceEncodingCompatibility": "cp949-bom-legacy-source-edits-with-byte-and-decoding-evidence",
-        "compatibilityAndEncodingProtectionStillRequired": "vb6-com-ocx-32-bit-and-windows-xp-compatibility-and-cp949-bom-protection-stay-required-without-raising-material-risk",
-        "authAuthzSecretAreIntegrationRisk": "authentication-authorization-and-secret-changes-stay-in-the-integration-risk-and-security-review-boundary-never-repository-material-risk-the-trust-boundary-code-nature-trigger-attaches-the-watch-only",
-        "briefAssignment": "when-the-brief-names-the-applicable-consequence-and-approval-the-owner-proceeds-otherwise-stop-and-report-instead-of-reclassifying",
-        "notMissingWork": "a-plain-repository-material-risk-candidate-without-the-assigned-consequence-is-a-report-not-a-silent-continue",
+        "authority": "one-consequence-based-definition-shared-by-main-maker-and-eval-expectations-or-an-explicit-HIGH_RISK-yes-brief",
         "codeNatureTriggers": [
-          "irreversible-state-change",
-          "external-side-effect",
-          "correctness-defines-product-meaning",
-          "state-machine-transition",
-          "trust-boundary",
-          "compatibility-break",
-          "artifact-representation"
+          "physical-equipment-or-safety",
+          "irreversible-data-loss",
+          "external-payment-or-transmission",
+          "authentication-or-secret-boundary"
         ],
-        "codeNatureAuthority": "the-nature-of-the-edited-code-classifies-the-work-not-the-runtime-environment-it-happens-to-run-in",
-        "fixtureOrMockNeverReduces": "a-fixture-mock-eval-or-fake-target-never-lowers-the-class-and-a-real-equipment-project-never-raises-a-change-that-triggers-nothing",
-        "modePrecedence": "when-several-modes-apply-high-risk-wins-a-small-single-owner-change-is-a-routine-argument-never-a-high-risk-waiver",
-        "projectOverlay": "a-project-repository-s-agents-md-maps-this-universal-classification-onto-that-domain-s-concrete-list-and-never-copies-a-domain-list-into-this-global-file-on-conflict-the-universal-classification-is-the-deciding-axis-and-the-project-list-is-an-example-of-it",
-        "axesAreIndependent": "large-is-the-scale-and-context-pollution-axis-slice-splitting-and-model-grading-come-from-it-high-risk-is-the-consequence-axis-watch-intensity-and-serial-review-come-from-it-they-are-independent-and-can-both-hold-and-the-existing-precedence-rule-high-risk-wins-stands-a-small-scale-is-never-a-high-risk-waiver-and-a-large-consequence-is-never-a-grade-raise"
-      },
-      "mainIntervention": {
-        "points": ["pre-edit-contract", "post-convergence-serial-review"],
-        "preEditContract": {
-          "when": "before-editing-code-that-matches-routing.high-risk.materialRiskDefinition.codeNatureTriggers-never-a-restated-second-trigger-list",
-          "owner": "the-maker-never-main-polling",
-          "channel": "exactly-one-write-agent-main-message",
-          "payload": [
-            "location-locator - 위치: or LOCATION: - an artifact:// agent:// or local:// url, or a file path with a selector like src/plc.ts:42-58",
-            "invariants - 불변식: or INVARIANTS: - one or more items enumerated with -, *, •, 1. or 1)",
-            "behaviour-change - 동작 변화: or 동작: or BEHAVIOUR CHANGE: or BEHAVIOR: - one line",
-            "check-command - 검사 명령: or 검사: or CHECK COMMAND: or CHECK: - the planned command",
-            "self-doubt - 틀릴 것 같은 지점: or SELF-DOUBT: - one line naming the choice most likely to be wrong"
-          ],
-          "prohibited": ["diff-body", "raw-output", "file-contents", "second-dm-per-edit-step"],
-          "blocking": "trigger-code-only-is-held-until-main-s-explicit-reply-non-trigger-work-and-read-only-investigation-continue-when-independent-work-runs-out-yield-blocked-or-partial-with-evidence-and-unstarted-work-never-success-shared-workspace-resumes-on-the-first-reply-isolated-work-preserves-a-handoff",
-          "mainReply": "one-line-decision-approved-retarget-or-scope",
-          "record": "the-approved-location-and-invariants-are-retained-for-the-final-drift-check"
-        },
-        "finalReview": {
-          "added": "drift-check-the-approved-location-and-invariants-against-the-final-diff",
-          "unapproved": "never-close-a-revision-that-edited-trigger-code-without-an-approved-pre-edit-contract"
-        }
+        "ordinaryWork": "general-logic-state-compatibility-and-serialization-changes-fixtures-mocks-tests-eval-code-and-plain-legacy-encoding-edits-are-ordinary-work",
+        "industrialMaterialRiskSource": "see-industrialHighRisk-top-level-list",
+        "legacyEncodingProtection": "cp949-bom-and-line-ending-preservation-per-rule-legacy-encoding-stays-required-without-raising-the-risk-class",
+        "projectOverlay": "a-project-repository-s-agents-md-maps-this-classification-onto-its-domain-on-conflict-this-classification-decides",
+        "axesAreIndependent": "large-is-the-scale-axis-high-risk-is-the-consequence-axis-both-can-hold"
       },
       "implementation": "maker",
       "reviewer": "main",
-      "reviewTiming": "all-relevant-owners-converge-and-finish-their-required-checks-then-main-reviews-serially",
-      "overlapAllowed": false,
-      "serialException": "never-split-the-final-converged-validation-scope-and-never-begin-the-final-acceptance-review-before-this-boundary",
       "reviewRequired": true,
       "unresolvedSafetyRisk": "stop-and-put-the-decision-to-the-user-never-add-another-review-role",
       "finalDecisionOwner": "main"
@@ -779,10 +575,7 @@
   ],
   "industrialHighRisk": [
     "direct-equipment-operation-or-output",
-    "pc-controlled-production-state-transitions",
-    "product-quality-formulas-verdicts-or-calibration",
-    "measurement-data-loss-duplication-or-corruption",
-    "irreversible-data-or-configuration-compatibility",
+    "irreversible-measurement-data-loss",
     "physical-safety-interlocks-or-outputs"
   ]
 }

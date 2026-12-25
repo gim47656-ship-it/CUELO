@@ -807,7 +807,6 @@ export interface ScopedAttempt {
   identity: AttemptIdentity;
   name: string;
   status: OutcomeRecord["status"] | "running";
-  hasVerdict?: true;
   /** 그 attempt dispatch의 소유 계약. dispatch가 없거나 과거 형식이면 null(미상). */
   ownership: DispatchOwnership | null;
   /** 최신 outcome이 남긴 Maker 원 revision. 없거나 과거 형식이면 null(미상)이며 추정으로 채우지 않는다. */
@@ -842,8 +841,6 @@ export function scopedAttempts(records: readonly LedgerRecord[], sessionId: stri
     } else if (record.type === "outcome") {
       entry.status = record.status;
       entry.sourceRevision = typeof record.sourceRevision === "string" && record.sourceRevision.trim() ? record.sourceRevision.trim() : null;
-    } else if (record.type === "verdict") {
-      entry.hasVerdict = true;
     }
     if (!byAttempt.has(key)) order.push(key);
     byAttempt.set(key, entry);

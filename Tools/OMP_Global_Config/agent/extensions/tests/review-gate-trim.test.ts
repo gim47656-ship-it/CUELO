@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 
 import { CrossReviewRefusal, detectMarkers, MAX_INPUT_BYTES, ReviewerCallError, runGate, runResolve, runReview, spawnExec, type Lane, type ReviewDeps } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
-import { appendSlopRecord, MAX_REPORT_CSV_BYTES, pendingArtifacts, rawDataReason, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
+import { appendSlopRecord, MAX_REPORT_CSV_BYTES, rawDataReason, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { buildReviewRequest, commaOnlyRule, reviewFiles, type Complete, type SlopDeps } from "../slop-gate/review";
 
 const OPUS = "anthropic/claude-opus-5-5";
@@ -352,14 +352,6 @@ describe("400000바이트를 넘는 csv는 원자료로 보고 슬롭 검사를 
     const out = await reviewFiles([log], undefined, slopDeps(scratch(), async (family) => { asked.push(family); return { model: "m", text: "{}" }; }), signal);
     expect(out.files).toEqual([{ file: log, status: "internal", reason: expect.stringContaining("raw data file") }]);
     expect(asked).toEqual([]);
-  });
-
-  test("턴 끝 게이트는 cwd 밖에서 바뀐 큰 csv를 묻지 않고, 작은 csv 산출물은 여전히 묻는다", () => {
-    const dir = outside();
-    writeFileSync(join(dir, "big.csv"), rows(MAX_REPORT_CSV_BYTES + 1));
-    writeFileSync(join(dir, "small.csv"), "이름,값\n전력,12\n");
-    const pending = pendingArtifacts({ files: [join(dir, "big.csv"), join(dir, "small.csv")], dirs: [] }, scratch(), 0, []);
-    expect(pending.map((item) => item.path)).toEqual([join(dir, "small.csv")]);
   });
 
   test("커밋 게이트: 큰 csv는 검사 없이 지나가되 결과와 거절 문구에 이유와 함께 남는다", async () => {

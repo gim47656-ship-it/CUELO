@@ -10,7 +10,7 @@ import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
 /**
  * 밖에 보이는 산출물의 AI 슬롭 게이트(사용자 결정 2026-10-26: "소스코드 안에 내장된 내부 말고 바깥에 보이는 모든 것은
  * AI슬롭 게이트를 통과해야 한다"). 이 파일은 세 곳이 함께 쓰는 결정론 부분이다: 무엇이 보이는 산출물인가(classify),
- * 어떤 내용이 통과했는가(원장·sha256), 커밋을 막는 게이트(runSlopGate)와 한 턴에서 쓴 산출물을 찾는 일(턴 끝 추적).
+ * 어떤 내용이 통과했는가(원장·sha256), 커밋을 막는 게이트(runSlopGate).
  * 모델 심사는 extensions/slop-gate/review.ts가 한다. 통과 키는 파일 바이트의 sha256이라 한 바이트만 바뀌어도 통과가 없다.
  */
 
@@ -447,35 +447,6 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
   return { checked: true, artifacts, ...dataNote, gateBlobs };
 }
 
-/** After a direct edit, suggest checking visible bytes that would need a pass if included in a commit. */
-export async function pendingGitArtifacts(paths: readonly string[], cwd: string, ledgerPath: string, signal: AbortSignal): Promise<string[]> {
-  const exec = spawnExec(signal);
-  let records: SlopRecord[] | undefined;
-  const configs = new Map<string, SlopConfig>();
-  const pending: string[] = [];
-  for (const path of paths) {
-    if (signal.aborted) break;
-    const root = gitRootOf(path);
-    if (!root) continue;
-    const repoPath = relative(root, path).split(sep).join("/");
-    let config = configs.get(root);
-    if (!config) configs.set(root, config = loadSlopConfig(root));
-    if (!classify(repoPath, config).visible) continue;
-    // Do not read through a symlink or advise on ignored/untracked artifacts. Use ls-files, not
-    // the publication gate's diff/worktree hashing: this advisory must not invoke Git clean filters.
-    try {
-      if (realpathSync(path) !== path) continue;
-      const info = statSync(path);
-      if (!info.isFile() || rawDataReason(repoPath, info.size)) continue;
-      const listed = await exec("git", ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", repoPath], { cwd: root });
-      if (listed.code !== 0 || !listed.stdout.split("\0").includes(repoPath) || realpathSync(path) !== path) continue;
-      records ??= readSlopRecords(ledgerPath);
-      if (!passFor(records, sha256(readFileSync(path)))) pending.push(relative(cwd, path).split(sep).join("/"));
-    } catch { /* An unavailable path is not a reason to interrupt the edit. */ }
-  }
-  return pending;
-}
-
 /**
  * cross-review가 만든 gateBlobs에 slop-gate의 blob을 합친다. cross-review가 본 항목은 절대 덮어쓰지 않는다(코드 파일의 검토 blob이
  * 기준이다). slop-gate는 cross-review 기준이 없는 경로를 채우기만 하고, 두 게이트가 모두 본 보이는 산출물(언어 팩 ts 등)의 blob이
@@ -492,16 +463,10 @@ export function mergeGateBlobs(crossReview: Record<string, string> | undefined, 
   return { ...slop.gateBlobs, ...crossReview };
 }
 
-// ── 턴 끝 추적(저장소 밖 산출물) ─────────────────────────────────────────────
+// ── 저장소 밖 산출물 경로 ─────────────────────────────────────────────
 
-const TRACK_EXT = "md|mdx|html?|pptx|docx|xlsx|csv|pdf|hwpx";
 // 시스템 영역(실행 파일·라이브러리·장치·로그): 산출물을 내보내는 곳이 아니다. 그 밖의 절대 경로(홈·/mnt·/srv·/opt·/data·/var/www·/usr/share 등)는 cwd 밖이어도 받는다.
 const SYSTEM_ROOT = /^\/(?:proc|sys|dev|run|etc|bin|sbin|lib|lib32|lib64|boot|snap|usr\/(?:bin|sbin|lib|lib32|lib64|libexec|include)|var\/(?:log|lib|cache|run))(?:\/|$)/;
-// 따옴표 안 경로(공백 포함 가능) 또는 공백·따옴표·셸 기호 없는 토큰 중 보이는 확장자로 끝나는 것.
-const PATH_TOKEN = new RegExp(`"([^"\\n]+?\\.(?:${TRACK_EXT}))"|'([^'\\n]+?\\.(?:${TRACK_EXT}))'|([^\\s"'\`<>|;&()=,]+\\.(?:${TRACK_EXT}))(?![\\w.])`, "gi");
-const TRACK_FILE = new RegExp(`\\.(?:${TRACK_EXT})$`, "i");
-const DIR_TOKEN = /(?:\/mnt\/[a-z]\/Users\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'`<>|;&()=,]*/g;
-
 /** `C:\Users\x\a.pptx`처럼 쓴 Windows 경로를 WSL 경로로 바꾼다. 다른 경로는 그대로다. */
 export function wslPath(path: string): string {
   const drive = /^([A-Za-z]):[\\/](.*)$/.exec(path);
@@ -517,112 +482,4 @@ export function trackable(abs: string, cwd: string): boolean {
   if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return true;
   const p = norm(abs);
   return p.startsWith("/") && !SYSTEM_ROOT.test(p) && externalExcluded(p) === undefined;
-}
-
-function expand(token: string, cwd: string): string {
-  const path = wslPath(token.trim());
-  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
-  return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
-}
-
-/**
- * 한 도구 호출이 쓴 것으로 보이는 후보. write·edit·draft는 인자에서, bash·eval은 명령·코드에 적힌 경로와 폴더에서 읽는다.
- * 후보는 단서일 뿐이다: 턴 끝에서 존재와 mtime(턴 시작 이후)을 확인해 실제로 쓴 것만 남긴다.
- */
-export function candidatesOf(toolName: string, input: Record<string, unknown>, cwd: string): { files: string[]; dirs: string[] } {
-  const files = new Set<string>();
-  const dirs = new Set<string>();
-  const add = (token: string) => {
-    const abs = expand(token, cwd);
-    if (trackable(abs, cwd)) files.add(abs);
-  };
-  if (toolName === "write" && typeof input.path === "string") add(input.path);
-  else if (toolName === "draft" && typeof input.output === "string") add(input.output);
-  else if (toolName === "edit") {
-    if (typeof input.path === "string") add(input.path);
-    const body = typeof input.input === "string" ? input.input : "";
-    for (const match of body.matchAll(/^\[(.+?)#[0-9A-F]{4}\]/gm)) add(match[1]!);
-  } else if (toolName === "bash" || toolName === "eval") {
-    const text = typeof input.command === "string" ? input.command : typeof input.code === "string" ? input.code : "";
-    for (const match of text.matchAll(PATH_TOKEN)) add(match[1] ?? match[2] ?? match[3]!);
-    for (const match of text.matchAll(DIR_TOKEN)) {
-      const abs = expand(match[0].replace(/[\\/]+$/, ""), cwd);
-      if (trackable(abs, cwd)) dirs.add(abs);
-    }
-  }
-  return { files: [...files], dirs: [...dirs] };
-}
-
-const SKIP_WALK: Record<string, true> = { ...GENERATED_SEGMENT };
-
-/** dir 아래(깊이·개수 제한)에서 since 이후 바뀐 보이는 형식 파일. */
-export function recentVisibleFiles(dir: string, since: number, limit = 2_000, depth = 3): string[] {
-  const out: string[] = [];
-  let seen = 0;
-  const walk = (current: string, level: number) => {
-    let entries;
-    try { entries = readdirSync(current, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (seen >= limit) return;
-      seen += 1;
-      const abs = join(current, entry.name);
-      if (entry.isDirectory()) { if (level < depth && !SKIP_WALK[entry.name] && !entry.name.startsWith(".")) walk(abs, level + 1); continue; }
-      if (!entry.isFile() || !TRACK_FILE.test(entry.name)) continue;
-      try { if (statSync(abs).mtimeMs >= since) out.push(abs); } catch { /* 사라진 파일 */ }
-    }
-  };
-  walk(dir, 0);
-  return out;
-}
-
-/** 조상 폴더에 `.git`(폴더 또는 worktree 파일)이 있으면 git 저장소 안이다. 이 경우 커밋 게이트가 맡는다. */
-export function insideGit(path: string): boolean {
-  let current = dirname(path);
-  for (;;) {
-    if (existsSync(join(current, ".git"))) return true;
-    const parent = dirname(current);
-    if (parent === current) return false;
-    current = parent;
-  }
-}
-
-export interface PendingArtifact { path: string; sha256: string; reason: string }
-
-/**
- * 턴 끝 판정. 후보 중 존재하고, 턴 시작 이후 바뀌었고, git 밖이고, 보이는 산출물(classifyExternal)이며, 현재 내용의 통과가 없는 것.
- * 공개 선언은 필요 없다. since는 mtime 시계 차이(Windows 드라이브)를 감안해 2초 일찍 잡는다.
- */
-export function pendingArtifacts(
-  tracked: { files: Iterable<string>; dirs: Iterable<string> }, cwd: string, since: number, records: readonly SlopRecord[],
-): PendingArtifact[] {
-  const found = new Set<string>(tracked.files);
-  const floor = since - 2_000;
-  for (const dir of tracked.dirs) {
-    try { if (!statSync(dir).isDirectory()) continue; } catch { continue; }
-    for (const file of recentVisibleFiles(dir, floor)) found.add(file);
-  }
-  if (!insideGit(cwd) && !cwd.startsWith("/mnt/")) for (const file of recentVisibleFiles(cwd, floor)) found.add(file);
-  const root = configRootOf(cwd);
-  const config = loadSlopConfig(root);
-  let base = cwd;
-  try { base = realpathSync(cwd); } catch { /* cwd를 읽지 못하면 적힌 대로 */ }
-  const out: PendingArtifact[] = [];
-  for (const path of [...found].sort()) {
-    // 링크는 실제 경로로만 판정하고 읽는다: 별칭 이름이 산출물처럼 보여도 대상의 저장소·분류를 따른다.
-    let real: string;
-    try { real = realpathSync(path); } catch { continue; }
-    if (insideGit(real)) continue;
-    const kind = classifyExternal(real, base, root, config);
-    if (!kind.visible) continue;
-    let bytes: Buffer;
-    try {
-      const stat = statSync(real);
-      // 원자료 csv(rawDataReason)는 턴 끝에 묻지 않는다: 10-27 에이전트는 읽기만 하고 로거가 계속 쓰던 59 MB 센서 로그가 이어 가기를 띄웠다. slop_check와 커밋 게이트는 이유를 남긴다.
-      if (!stat.isFile() || stat.mtimeMs < floor || rawDataReason(real, stat.size)) continue;
-      bytes = readFileSync(real);
-    } catch { continue; }
-    const hash = sha256(bytes);
-    if (!passFor(records, hash)) out.push({ path, sha256: hash, reason: kind.reason });
-  }
-  return out;
 }

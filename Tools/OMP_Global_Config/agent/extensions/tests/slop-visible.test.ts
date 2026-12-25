@@ -3,9 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as zod from "@oh-my-pi/omptype/zod";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import slopGate, { WARNING_TYPE } from "../slop-gate";
 import { classify, runSlopGate, SlopGateRefusal } from "../lib/slop-gate";
 import { reviewFiles, type Complete, type SlopDeps } from "../slop-gate/review";
 
@@ -79,26 +76,6 @@ describe("S3 슬롭 게이트 대상은 보이는 산출물 전부(공개 선언
     put(cwd, "private/고객2.docx", `${KO_PLAIN}설치 방법은 아래에 있다.\n`);
     const outcome = await runSlopGate({ cwd, files: ["private/고객2.docx"], ledgerPath: join(cwd, "ledger.jsonl") });
     expect(outcome.artifacts.map((artifact) => artifact.path)).toEqual(["private/고객2.docx"]);
-  });
-
-  test("(c) 이번 턴에 git 밖에 쓴 선언 없는 보이는 산출물은 턴 끝 게이트를 깨운다", () => {
-    const cwd = scratch();
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const handlers: Record<string, ((event: Record<string, unknown>, ctx: unknown) => void)[]> = {};
-    const sent: { customType: string; content: string }[] = [];
-    slopGate({
-      zod, registerTool: () => {}, getActiveTools: () => ["slop_check"],
-      on: (name: string, handler: (event: Record<string, unknown>, ctx: unknown) => void) => { (handlers[name] ??= []).push(handler); },
-      sendMessage: (message: (typeof sent)[number]) => { sent.push(message); },
-    } as unknown as ExtensionAPI);
-    const emit = (name: string, event: Record<string, unknown>) => { for (const handler of handlers[name] ?? []) handler(event, { cwd, agent: { kind: "main" } }); };
-    emit("input", { source: "interactive", text: "고객 발표 자료 만들어줘" });
-    writeFileSync(join(cwd, "고객발표.pptx"), "PK-fake-deck");
-    emit("tool_result", { toolName: "bash", input: { command: "python build.py --out 고객발표.pptx" }, isError: false, content: [] });
-    emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ customType: WARNING_TYPE });
-    expect(sent[0]!.content).toContain(join(cwd, "고객발표.pptx"));
   });
 
   test("(d) HANDOFF.md·doc/history·코드·테스트는 여전히 모델 호출 없이 빠지고, 이유는 분류 이유다", async () => {

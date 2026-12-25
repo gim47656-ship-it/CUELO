@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createQuietDelivery } from "./lib/quiet-delivery";
 import { onSessionLifecycle } from "./lib/session-identity";
-import { readPersistedTodoProgress, readTodoSnapshot, type TodoSnapshotItem } from "./lib/task-progress";
+import { readPersistedTodos, readTodoSnapshot, type TodoSnapshotItem } from "./lib/task-progress";
 import { didNotSucceed } from "./lib/tool-outcome";
 
 // 2026-11-22 사용자 결정(절차 턴 줄이기): "3단계 이상"은 작업 단계이지 도구 호출 수가 아니다. 관측 신호는 이번 요청에서 읽기 전용이 아닌
@@ -36,8 +36,8 @@ const REMINDER =
 // 2026-10-10 실측(Main 세션 기록 ~2주): 작업 종료·Maker 보고·DM 알림이 와도 활성 todo 가 있는 경우 같은 요청 안에
 // todo 호출이 없던 비율이 task 25%·bash/eval 39%·DM 36%였고, 호출이 있어도 중앙값이 92~171초였다. 알림은 상태 전환이
 // 일어난 시점이므로 그때 한 번 갱신을 일깨운다. todo 를 부르면 다음 알림에서 다시 안내한다(알림마다 반복하지 않는다).
-// 2026-10-28 표본: 편집 전 체크포인트(`위치:`/`LOCATION:`)와 child 활동 advisory DM은 승인·관측 요청이라 todo 상태 전환이 아니다.
-const NON_TRANSITION_DM = /(?:^|\n)\s*(?:위치|LOCATION)\s*:|\[Child activity advisory/;
+// 2026-10-28 표본: child 활동 advisory DM은 관측 요청이라 todo 상태 전환이 아니다.
+const NON_TRANSITION_DM = /\[Child activity advisory/;
 const NOTICE_REMINDER =
   "작업 종료·Maker 보고·DM 알림이 도착했다. 이 알림으로 todo 항목의 상태가 바뀌었으면(착수·완료·재개·실패) 사용자에게 보고하거나 다음 도구를 부르기 전에 `todo` 로 바로 갱신하라. 외부 대기는 답변 문장에 적는다. todo 메모에 적힌 외부 job 상태는 적은 시각의 값이므로 사실처럼 옮기지 말고 현재 상태를 다시 읽는다.";
 // 2026-10-30 사용자 결정(B5): 코어의 mid-run todo 알림이 2분 안에 이미 왔으면 같은 일깨움이라 도착 알림을 내지 않는다
@@ -82,11 +82,11 @@ export function createTodoNudge(now: () => number = Date.now) {
       request = undefined;
       noticeNudged = false;
       coreNudgedAt = Number.NEGATIVE_INFINITY;
-      todos = readPersistedTodoProgress(ctx.sessionManager.getBranch()).currentTodos;
+      todos = readPersistedTodos(ctx.sessionManager.getBranch());
     },
     // 같은 세션을 다시 읽는 reload: 요청 단위 상태는 두고 durable todo만 다시 읽는다.
     reload: (ctx) => {
-      todos = readPersistedTodoProgress(ctx.sessionManager.getBranch()).currentTodos;
+      todos = readPersistedTodos(ctx.sessionManager.getBranch());
     },
   });
   pi.on("session_shutdown", () => {

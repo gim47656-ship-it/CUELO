@@ -5,24 +5,10 @@ import { CLAUDE_HIGH_MAKER_WARN_ABOVE, EXPENSIVE_MAKER_WARN_ABOVE, expensiveMake
 import { createQuietDelivery } from "./lib/quiet-delivery";
 import { registerStartRejectFallback } from "./lib/start-reject-fallback";
 import { onSessionLifecycle } from "./lib/session-identity";
-import { readSpawnBrief, readSpawnSteps } from "./lib/spawn-brief.mjs";
+import { readSpawnBrief } from "./lib/spawn-brief.mjs";
 import { LiveServices } from "./lib/turn-jobs";
 import { didNotSucceed } from "./lib/tool-outcome";
 import { assignTaskResultBlocks, createRoutingLedger, DEFAULT_LEDGER_PATH, deriveRevisionRelation, openHeldVerdicts, pickReportRevision, revisionRelationDiagnostic, scopedAttempts, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type OutcomeRecord, type RevisionRelation, type VerdictRecord } from "./lib/routing-ledger";
-import {
-  advanceTodoProgressState,
-  assessTodoProgress,
-  captureTodoBindings,
-  createTodoProgressState,
-  readPersistedTodoProgress,
-  readTaskProgressMetadata,
-  readTerminalValidation,
-  readTodoSnapshot,
-  type BoundTodoSnapshotItem,
-  type TaskProgressMetadata,
-  type TerminalValidationItem,
-  type TodoProgressState,
-} from "./lib/task-progress";
 
 // Task admission is deterministic. This extension also observes execution,
 // records attempts and verdicts, and delivers existing lifecycle advisories.
@@ -47,39 +33,19 @@ export interface JevRuntimeDeps {
 
 const ADVISORY_CUSTOM_TYPE = "jev-runtime-advisory";
 
-
-
-
 // ---------------------------------------------------------------------------
 // TASK_GUARD 메타데이터 추출 — 본문은 judge에 보내지 않고 필드만 읽는다.
 // ---------------------------------------------------------------------------
 
 interface TaskGuardMeta {
-  purpose?: string;
   ownedPaths: string[];
-  progress: TaskProgressMetadata;
 }
 
 function extractTaskGuardMeta(task: string): TaskGuardMeta {
   const block = extractGuardBlock(task)?.block ?? "";
   return {
-    purpose: readGuardField(block, "PURPOSE")?.toLowerCase(),
     ownedPaths: parseOwnedPaths(readGuardField(block, "OWNED_PATHS")),
-    progress: readTaskProgressMetadata(task),
   };
-}
-
-/** 원 요청·명시 조향의 대화 위치. 발췌는 싣지 않는다(2026-10-28: pre-review 알림 588K자 중 발췌가 337K자였다). */
-interface ReviewRequest {
-  original: string;
-  steering: string[];
-  omittedSteering: number;
-}
-
-interface ReviewOrigin {
-  request?: ReviewRequest;
-  conversationSource?: string;
-  briefSource: string;
 }
 
 interface SpawnedTaskMeta {
@@ -88,8 +54,6 @@ interface SpawnedTaskMeta {
   name?: string;
   agent?: string;
   guard: TaskGuardMeta;
-  /** Spawn 시점의 exact TodoTracker incarnation. 늦은 결과는 이 identity로 구별한다. */
-  todoBindings: ReadonlyMap<string, number>;
   /** Spawn 시점에 캡처한 발주 identity. settle outcome은 name 조회가 아니라 이 값으로 잇는다. */
   identity?: AttemptIdentity;
   /** spawn progress row의 canonical child id(= agent:// target). */
@@ -98,12 +62,10 @@ interface SpawnedTaskMeta {
   jobId?: string;
   /** core spawn의 격리 요청(항목 값 우선, 없으면 상위 값). */
   workspace: DispatchOwnership["workspace"];
-  reviewOrigin?: ReviewOrigin;
 }
 
 function extractSpawnedTasks(
   input: Record<string, unknown>,
-  currentTodos: readonly BoundTodoSnapshotItem[],
 ): SpawnedTaskMeta[] {
   const items: unknown[] = Array.isArray(input.tasks) ? input.tasks : [input];
   const tasks: SpawnedTaskMeta[] = [];
@@ -119,7 +81,6 @@ function extractSpawnedTasks(
         ? { agent: item.agent.trim().toLowerCase() }
         : {}),
       guard,
-      todoBindings: captureTodoBindings(guard.progress, currentTodos),
       workspace: workspaceOf(input, item),
     });
   }
@@ -185,7 +146,6 @@ function jobMentionsTarget(command: string, target: string): boolean {
 // settled task job 추출 — async-result와 `wait`·`read proc://`의 details jobs[] 공통.
 // ---------------------------------------------------------------------------
 
-
 interface SettledJobMeta {
   jobId: string;
   /** canonical child id(= agent:// target). settled job이 싣지 않으면 undefined이며 추측으로 채우지 않는다. */
@@ -194,67 +154,14 @@ interface SettledJobMeta {
   durationMs?: number;
   /** 실제 async job terminal 상태. 관측한 값이 completed|failed|cancelled일 때만 있고, 없으면 미상이다(성공으로 추정하지 않는다). */
   status?: OutcomeRecord["status"];
-  schemaStatus?: string;
-  hasData: boolean;
-  /** data.validation 맵에서 state가 unverified/pending 계열인 항목 수. */
-  unverifiedCount?: number;
-  /** data.unresolved 배열 길이. */
-  unresolvedCount?: number;
-  validationRows?: number;
-  unresolvedNote?: boolean;
   hasError: boolean;
   terminalRevision?: string;
   /** 정산 job 행(core job snapshot)의 resolvedModel. 실행 끝에 실제로 응답한 모델이며 없으면 미관측이다. */
   resolvedModel?: string;
-  validation: Record<string, TerminalValidationItem>;
 }
 
-interface TerminalReportMeta {
-  revision?: string;
-  validation: Record<string, TerminalValidationItem>;
-  validationRows?: number;
-  unresolvedNote?: boolean;
-  /** 보고의 unresolved 배열 길이. schema.data든 완결된 본문 JSON이든 같은 규칙으로 읽는다. */
-  unresolvedCount?: number;
-}
-
-interface ReviewStructuralReport {
-  jobId: string;
-  evidenceLocators: string[];
-  validationRows?: number;
-  unresolvedNote?: boolean;
-  schemaStatus: string | null;
-  hasData: boolean;
-  unverifiedCount: number | null;
-  unresolvedCount: number | null;
-  hasError: boolean;
-  terminalRevisionPresent: boolean;
-  todoCoverageObserved: boolean;
-  todoMetadataValid: boolean | null;
-  todoTaskTitleValid: boolean | null;
-  todoExpectedCount: number | null;
-  todoCurrentMissingCount: number | null;
-  todoDuplicateCurrentCount: number | null;
-  todoStaleBindingCount: number | null;
-  todoUnboundBindingCount: number | null;
-  todoValidationCoveredCount: number | null;
-  todoValidationMetCount: number | null;
-  todoValidationEvidenceMissingCount: number | null;
-  todoValidationWaitingCount: number | null;
-  todoReadyForMainAcceptanceCount: number | null;
-  todoMainAcceptedCount: number | null;
-  todoUnattributedCompletedCount: number | null;
-  todoPartialCompletion: boolean | null;
-  todoReworkLinked: boolean | null;
-}
-
-interface StructuralCountObservation {
-  locator: string;
-  value: number | null;
-}
-
-
-function readTerminalReport(data: unknown, resultText: string): TerminalReportMeta {
+/** 완료 보고가 실제로 낸 revision. 없으면 미관측이며 추정하지 않는다. */
+function readTerminalRevision(data: unknown, resultText: string): string | undefined {
   let record: Record<string, unknown> | undefined;
   let trimmed = "";
   if (data && typeof data === "object" && !Array.isArray(data)) {
@@ -273,31 +180,16 @@ function readTerminalReport(data: unknown, resultText: string): TerminalReportMe
     }
   }
   // schema.data든 완결된 본문 JSON이든 같은 규칙으로 읽는다(#21).
-  if (record) {
-    return {
-      ...(pickReportRevision(record) ? { revision: pickReportRevision(record) } : {}),
-      validation: readTerminalValidation(record),
-      // A list has no exact acceptance keys. Point to the original rows for
-      // inspection without inventing bindings or marking TODOs as verified.
-      ...(Array.isArray(record.validation) && record.validation.length ? { validationRows: record.validation.length } : {}),
-      ...(Array.isArray(record.unresolved) ? { unresolvedCount: record.unresolved.length }
-        : typeof record.unresolved === "string" && record.unresolved.trim() ? { unresolvedNote: true } : {}),
-    };
-  }
+  if (record) return pickReportRevision(record);
   const revisionMatch = /"revision"\s*:\s*("(?:\\.|[^"\\])*")/.exec(trimmed);
-  let revision: string | undefined;
-  if (revisionMatch?.[1]) {
-    try {
-      const parsed = JSON.parse(revisionMatch[1]);
-      if (typeof parsed === "string" && parsed.trim()) revision = parsed.trim();
-    } catch {
-      // 잘린 JSON string은 revision 증거로 쓰지 않는다.
-    }
+  if (!revisionMatch?.[1]) return undefined;
+  try {
+    const parsed = JSON.parse(revisionMatch[1]);
+    return typeof parsed === "string" && parsed.trim() ? parsed.trim() : undefined;
+  } catch {
+    // 잘린 JSON string은 revision 증거로 쓰지 않는다.
+    return undefined;
   }
-  return {
-    ...(revision ? { revision } : {}),
-    validation: {},
-  };
 }
 
 function readSettledTaskJobs(
@@ -331,7 +223,6 @@ function readSettledTaskJobs(
           : undefined;
     if (!jobId) continue;
     const schema = (record.schema ?? record.structured) as Record<string, unknown> | undefined;
-    const data = schema?.data;
     const resultText =
       typeof record.resultText === "string"
         ? record.resultText
@@ -339,30 +230,17 @@ function readSettledTaskJobs(
     resultBlockIndex += 1;
     const completion = completionFor?.(jobId, record.completion);
     if (completion?.ignore) continue;
-    const terminal = readTerminalReport(data, completion?.output ?? resultText);
-    const meta: SettledJobMeta = {
+    const terminalRevision = readTerminalRevision(schema?.data, completion?.output ?? resultText);
+    settled.push({
       jobId,
       ...(completion?.agentId ? { agentId: completion.agentId } : typeof record.agentId === "string" && record.agentId ? { agentId: record.agentId } : {}),
       ...(typeof record.label === "string" ? { label: record.label } : {}),
       ...(typeof record.durationMs === "number" ? { durationMs: record.durationMs } : {}),
       ...(record.status === "completed" || record.status === "failed" || record.status === "cancelled" ? { status: record.status } : {}),
-      ...(typeof schema?.status === "string" ? { schemaStatus: schema.status } : {}),
-      hasData: data !== undefined,
       hasError: typeof schema?.error === "string" || record.status === "failed",
-      ...(terminal.revision ? { terminalRevision: terminal.revision } : {}),
+      ...(terminalRevision ? { terminalRevision } : {}),
       ...(typeof record.resolvedModel === "string" && record.resolvedModel.trim() ? { resolvedModel: record.resolvedModel.trim() } : {}),
-      validation: terminal.validation,
-      validationRows: terminal.validationRows,
-      unresolvedNote: terminal.unresolvedNote,
-    };
-    const validationEntries = Object.values(terminal.validation);
-    if (validationEntries.length > 0) {
-      meta.unverifiedCount = validationEntries.filter(
-        (entry) => entry.state !== "met" || !entry.evidencePresent,
-      ).length;
-    }
-    if (terminal.unresolvedCount !== undefined) meta.unresolvedCount = terminal.unresolvedCount;
-    settled.push(meta);
+    });
   }
   return settled;
 }
@@ -395,110 +273,18 @@ function readInlineResults(results: unknown): Map<number, InlineTaskResult> {
       ? record.structuredOutput as { data?: unknown; error?: unknown }
       : undefined;
     const failed = record.aborted === true || record.exitCode !== 0 || typeof record.error === "string" || typeof structured?.error === "string";
-    const terminal = readTerminalReport(structured?.data, typeof record.output === "string" ? record.output : "");
+    const terminalRevision = readTerminalRevision(structured?.data, typeof record.output === "string" ? record.output : "");
     inline.set(typeof record.index === "number" ? record.index : position, {
       agentId: record.id,
       status: failed ? "failed" : "completed",
       ...(typeof record.durationMs === "number" ? { durationMs: record.durationMs } : {}),
-      ...(terminal.revision ? { terminalRevision: terminal.revision } : {}),
+      ...(terminalRevision ? { terminalRevision } : {}),
       ...(typeof record.resolvedModel === "string" && record.resolvedModel.trim() ? { resolvedModel: record.resolvedModel.trim() } : {}),
       ...(typeof record.resolvedModelIsFallback === "boolean" ? { resolvedModelIsFallback: record.resolvedModelIsFallback } : {}),
     });
   }
   return inline;
 }
-function renderStructuralCount(
-  label: string,
-  observations: StructuralCountObservation[],
-): string {
-  if (observations.length === 0) return `${label}=해당 없음`;
-  const observed = observations.filter((entry) => entry.value !== null);
-  const unobserved = observations.filter((entry) => entry.value === null);
-  if (observed.length === 0) {
-    return `${label}=미관측(${unobserved.length}건:${unobserved.map((entry) => entry.locator).join(",")})`;
-  }
-  const total = observed.reduce((sum, entry) => sum + (entry.value ?? 0), 0);
-  const unobservedSuffix = unobserved.length > 0
-    ? `+미관측(${unobserved.length}건:${unobserved.map((entry) => entry.locator).join(",")})`
-    : "";
-  return `${label}=${total}${unobservedSuffix}`;
-}
-
-function summarizeStructuralReports(reports: ReviewStructuralReport[]) {
-  return {
-    details: reports.map((report) => {
-      let normalCount = 0;
-      const problem: Record<string, unknown> = {};
-      const unobserved: string[] = [];
-      const recordCount = (key: string, value: number | null, positiveIsProblem: boolean): void => {
-        if (value === null) {
-          unobserved.push(key);
-        } else if (positiveIsProblem && value > 0) {
-          problem[key] = value;
-        } else {
-          normalCount += 1;
-        }
-      };
-
-      if (report.schemaStatus === null) unobserved.push("schemaStatus");
-      else if (report.schemaStatus === "valid") normalCount += 1;
-      else problem.schemaStatus = report.schemaStatus;
-      if (report.hasData) normalCount += 1;
-      else problem.hasData = false;
-      if (report.hasError) problem.hasError = true;
-      else normalCount += 1;
-      if (report.terminalRevisionPresent) normalCount += 1;
-      else problem.terminalRevisionPresent = false;
-      recordCount("unverifiedCount", report.unverifiedCount, true);
-      recordCount("unresolvedCount", report.unresolvedCount, true);
-      normalCount += 1;
-
-      if (report.todoCoverageObserved) {
-        if (report.todoMetadataValid === null) unobserved.push("todoMetadataValid");
-        else if (report.todoMetadataValid) normalCount += 1;
-        else problem.todoMetadataValid = false;
-        if (report.todoTaskTitleValid === null) unobserved.push("todoTaskTitleValid");
-        else if (report.todoTaskTitleValid) normalCount += 1;
-        else problem.todoTaskTitleValid = false;
-        const todoIssueCountKeys = [
-          "todoCurrentMissingCount",
-          "todoDuplicateCurrentCount",
-          "todoStaleBindingCount",
-          "todoUnboundBindingCount",
-          "todoValidationEvidenceMissingCount",
-          "todoValidationWaitingCount",
-          "todoUnattributedCompletedCount",
-        ] as const;
-        for (const key of todoIssueCountKeys) recordCount(key, report[key], true);
-        const todoInformationalCountKeys = [
-          "todoExpectedCount",
-          "todoValidationCoveredCount",
-          "todoValidationMetCount",
-          "todoReadyForMainAcceptanceCount",
-          "todoMainAcceptedCount",
-        ] as const;
-        for (const key of todoInformationalCountKeys) recordCount(key, report[key], false);
-        if (report.todoPartialCompletion === null) unobserved.push("todoPartialCompletion");
-        else if (report.todoPartialCompletion) problem.todoPartialCompletion = true;
-        else normalCount += 1;
-        if (report.todoReworkLinked === null) unobserved.push("todoReworkLinked");
-        else normalCount += 1;
-      }
-
-      // 빈 칸은 싣지 않는다: 문제·미관측·증거가 없는 보고는 locator와 normalCount만 남는다.
-      return {
-        locator: report.jobId,
-        normalCount,
-        ...(report.validationRows ? { inspect: `validation[0..${report.validationRows - 1}] (unmapped)` } : {}),
-        ...(report.unresolvedNote ? { inspectUnresolved: "unresolved (text, count unknown)" } : {}),
-        ...(Object.keys(problem).length > 0 ? { problem } : {}),
-        ...(unobserved.length > 0 ? { unobserved } : {}),
-        ...(report.evidenceLocators.length > 0 ? { evidenceLocators: report.evidenceLocators } : {}),
-      };
-    }),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // advisory 렌더링
 // ---------------------------------------------------------------------------
@@ -507,37 +293,8 @@ function renderAdvisory(placement: string, note: string): string {
   return `[JevRuntime:${placement}] ${note}`;
 }
 
-/** 원 요청 위치 한 줄. 이 session을 가리키는 접두는 한 번만 적는다. */
-function renderReviewSources(rows: readonly string[], sessionId: string): string {
-  const prefix = `session:${sessionId}/`;
-  const text = rows.join("; ");
-  return sessionId && text.includes(prefix) ? `원 요청 위치(session:${sessionId}): ${text.replaceAll(prefix, "")}` : `원 요청 위치: ${text}`;
-}
-
-// ---------------------------------------------------------------------------
-// 미회신 조향 체크포인트 — known maker의 편집 전 체크포인트(`irc:incoming` 관측)를 받은 뒤
-// Main이 그 Maker에게 `write agent://<id>`로 답하지 않은 채 다시
-// wait하면 알린다. Maker는 답이 올 때까지 트리거 편집만 보류하고 독립 작업을 계속한다.
-// 18.3.0 `write agent://`는 replyTo를 싣지 못하므로 수신 뒤 같은 Maker로 가는 첫 DM을 답으로 본다.
-// 2026-09-24 실측: 대규모 위임에서 미회신 체크포인트 2통이 Maker를 합계 510초 멈췄다.
-// ---------------------------------------------------------------------------
-
-const CHECKPOINT_LOCATION = /(?:^|\n)\s*(?:위치|LOCATION)\s*:/;
-const CHECKPOINT_INVARIANTS = /(?:^|\n)\s*(?:불변식|INVARIANTS)\s*:/;
 const AGENT_URL = /^agent:\/\/([^/?#]+)$/;
 const PROC_KILL_URL = /^proc:\/\/([^/?#]+)\/kill$/;
-
-/**
- * IRC의 `irc:incoming` 관측(details.message)이 체크포인트 형식이면 {id, from}을 돌려준다.
- * 코어 18.19.0은 wait 결과가 아니라 별도 user turn으로 전달한다. wake relay는 Maker의 DM이 아니라 제외한다.
- */
-function readIncomingCheckpoint(record: unknown): { id: string; from: string } | undefined {
-  if (!record || typeof record !== "object") return undefined;
-  const { id, from, message, wakeRelay } = record as Record<string, unknown>;
-  if (wakeRelay === true || typeof id !== "string" || typeof from !== "string") return undefined;
-  const text = typeof message === "string" ? message : "";
-  return CHECKPOINT_LOCATION.test(text) && CHECKPOINT_INVARIANTS.test(text) ? { id, from } : undefined;
-}
 
 /** 모양을 모르는 레코드의 한 필드. 값 검증은 호출부가 한다. */
 function fieldOf(value: unknown, key: string): unknown {
@@ -557,15 +314,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     const knownMakers = new Map<string, SpawnedTaskMeta>();
     /** 이미 판정한 경계. */
     const judgedReviews = new Set<string>();
-    /** Session-scoped attempt notices survive same-session reloads independently of settlement. */
-    const advisedReviews = new Set<string>();
-    /** 같은 실행의 startTime이 확인된 경우 session 복귀 후에도 재전달을 구분한다. */
-    const advisedReviewRuns = new Set<string>();
-    /** 수신했지만 그 뒤 같은 Maker에게 아직 답하지 않은 체크포인트: sender → messageId. */
-    const pendingCheckpoints = new Map<string, string>();
-    /** 미회신 advisory를 이미 낸 체크포인트 id. */
-    const advisedCheckpoints = new Set<string>();
-
     /** canonical agentId가 정확히 같은 child가 우선이다. 일치하는 agentId가 없을 때만 표시 이름으로 가장 최근 child를 찾는다. */
     function knownMakerForTarget(target: string): SpawnedTaskMeta | undefined {
       let byName: SpawnedTaskMeta | undefined;
@@ -576,16 +324,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       return byName;
     }
 
-    function noteCheckpoint(record: unknown): void {
-      const checkpoint = readIncomingCheckpoint(record);
-      if (checkpoint && knownMakerForTarget(checkpoint.from)) {
-        pendingCheckpoints.set(checkpoint.from, checkpoint.id);
-      }
-    }
-    /** TASK_TITLE/TODO_TASKS consumer state: TodoTracker incarnation과 explicit Main `done` receipt. */
-    let todoProgressState: TodoProgressState = createTodoProgressState();
-    /** 같은 owner+frozen revision의 TODO coverage는 한 번만 판정한다. */
-    const reviewedTodoRevisions = new Set<string>();
     /** 원래 bash tool_call 명령과 성공한 비동기 결과 id 또는 서비스 이름의 연결. */
     const pendingBashCommands = new Map<string, string>();
     const bashJobs = new Map<string, string>();
@@ -596,25 +334,9 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       return () => clearTimeout(timer);
     });
 
-    // Local session context only: never persist private prompts in the routing ledger.
-    let currentReviewRequest: ReviewRequest | undefined;
-    let reviewMessageSequence = 0;
-    const pendingReviewOrigins = new Map<string, ReviewOrigin>();
     // task 호출이 시작된 시각. inline child의 실제 시작 시각의 상한이다.
     const taskCallStarts = new Map<string, number>();
 
-    function captureReviewRequest(message: { timestamp?: number; steering?: boolean }, ctx: ExtensionContext): void {
-      const item = `session:${ctx.sessionManager.getSessionId()}/message:${message.timestamp ?? `observed-${++reviewMessageSequence}`}`;
-      if (message.steering && currentReviewRequest) {
-        currentReviewRequest.steering.push(item);
-        if (currentReviewRequest.steering.length > 4) {
-          currentReviewRequest.steering.shift();
-          currentReviewRequest.omittedSteering += 1;
-        }
-      } else {
-        currentReviewRequest = { original: item, steering: [], omittedSteering: 0 };
-      }
-    }
     const baseLedger = createRoutingLedger(deps.ledgerPath ?? DEFAULT_LEDGER_PATH, (error) => {
       pi.logger.warn("jev-runtime: routing ledger 기록 실패(발주는 계속)", {
         error: error instanceof Error ? error.message : String(error),
@@ -634,8 +356,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       ownership: DispatchOwnership | null;
       restored: boolean;
       sourceRevision: string | null;
-      hasVerdict?: true;
-      verdictReminded?: true;
     };
     const observedAttempts = new Map<string, ObservedAttempt>();
     /** outcome을 이미 기록한 attempt. 같은 attempt를 두 번 소비하지 않는다. */
@@ -709,7 +429,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       if (!observed || observed.sessionId !== sessionId || observed.assignmentId !== assignmentId) {
         return {
           ok: false,
-          error: "이 session에서 spawn으로 관측된 attempt가 아닙니다(stale identity이거나 아직 spawn되지 않은 prepared attempt). spawn/pre-review advisory의 실제 attemptId를 쓰세요.",
+          error: "이 session에서 spawn으로 관측된 attempt가 아닙니다(stale identity이거나 아직 spawn되지 않은 prepared attempt). spawn advisory의 실제 attemptId를 쓰세요.",
           knownAttemptIds: [...observedAttempts.values()].map((entry) => entry.attemptId),
         };
       }
@@ -749,7 +469,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       if (!baseLedger.append(record)) {
         return { ok: false, error: "원장 기록에 실패했습니다(저장 오류). 판정은 남지 않았습니다.", knownAttemptIds: [] };
       }
-      observed.hasVerdict = true;
       return { ok: true, record, ...(diagnostic ? { diagnostic } : {}) };
     }
     const routing = registerMakerRouting({
@@ -828,7 +547,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       pi.registerTool({
         // 수용 기록 때만 쓰므로 시작 프롬프트에는 명령 목록으로만 제공한다.
         name: "routing_verdict", label: "Routing Verdict", loadMode: "discoverable", approval: "read",
-        description: "Main 전용 발주 수용 판정 기록(advisory). 실행 상태와 분리해 accepted, rework, held만 남기며 gate도 LLM 호출도 아니다. identity는 task의 spawn/pre-review advisory에 있는 실제 attemptId다. sessionId와 assignmentId는 생략할 수 있고, 주면 현재 session과 그 attempt의 값과 같아야 한다. accepted와 rework는 비어 있지 않은 revision과 evidenceLocators 최소 1개, reason이 필요하고 held는 revision과 evidence를 생략할 수 있다. accepted는 완료가 관측된 attempt에만 쓸 수 있다. revision은 Main이 실제로 검수한 revision이다. 원장은 그 attempt의 terminal report revision(sourceRevision, 미관측이면 null)과의 관계를 same, integrated, mismatch, unknown으로 함께 남기고, mismatch와 unknown이면 기록한 뒤 diagnostic으로 알린다. 통합 뒤 새 revision을 검수했다면 선택 integratedFrom에 이 attempt의 원 revision을 적어 연결을 명시한다. integratedFrom은 연결 주장일 뿐이며 검수 근거는 reason과 evidenceLocators가 담당한다. 선택 appliedLessons에는 그 attempt가 실제로 적용한 교훈의 기억 id(`<memories>`, recall, learn 결과의 `id:`)를 넣으며, 적용 근거는 evidenceLocators로 남긴다. spawn으로 관측되지 않은 attempt, stale identity, 현재 session이 아닌 identity는 기록하지 않고 오류와 알려진 attemptId 목록으로 알린다.",
+        description: "Main 전용 발주 수용 판정 기록(advisory). 실행 상태와 분리해 accepted, rework, held만 남기며 gate도 LLM 호출도 아니다. identity는 task의 spawn advisory에 있는 실제 attemptId다. sessionId와 assignmentId는 생략할 수 있고, 주면 현재 session과 그 attempt의 값과 같아야 한다. accepted와 rework는 비어 있지 않은 revision과 evidenceLocators 최소 1개, reason이 필요하고 held는 revision과 evidence를 생략할 수 있다. accepted는 완료가 관측된 attempt에만 쓸 수 있다. revision은 Main이 실제로 검수한 revision이다. 원장은 그 attempt의 terminal report revision(sourceRevision, 미관측이면 null)과의 관계를 same, integrated, mismatch, unknown으로 함께 남기고, mismatch와 unknown이면 기록한 뒤 diagnostic으로 알린다. 통합 뒤 새 revision을 검수했다면 선택 integratedFrom에 이 attempt의 원 revision을 적어 연결을 명시한다. integratedFrom은 연결 주장일 뿐이며 검수 근거는 reason과 evidenceLocators가 담당한다. 선택 appliedLessons에는 그 attempt가 실제로 적용한 교훈의 기억 id(`<memories>`, recall, learn 결과의 `id:`)를 넣으며, 적용 근거는 evidenceLocators로 남긴다. spawn으로 관측되지 않은 attempt, stale identity, 현재 session이 아닌 identity는 기록하지 않고 오류와 알려진 attemptId 목록으로 알린다.",
         parameters: z.object({
           sessionId: z.string().optional(),
           assignmentId: z.string().optional(),
@@ -849,13 +568,9 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     }
 
     // wait를 끊거나 끝난 턴을 다시 열지 않는다(2026-11-16, 7일 표본에서 wait 끊김 16). 다음 모델 호출 전에는 닿는다.
-    // The unanswered checkpoint can interrupt wait so the Maker receives a decision.
     const quiet = createQuietDelivery(pi);
-    const WAIT_ENDING_PLACEMENT = "pre-wait-unanswered-checkpoint";
-    function sendAdvisory(placement: string, content: string): void {
-      const message = { customType: ADVISORY_CUSTOM_TYPE, content, display: false, attribution: "agent" as const };
-      if (placement === WAIT_ENDING_PLACEMENT) pi.sendMessage(message, { deliverAs: "aside" });
-      else quiet(message);
+    function sendAdvisory(content: string): void {
+      quiet({ customType: ADVISORY_CUSTOM_TYPE, content, display: false, attribution: "agent" });
     }
 
     /** settled job의 child만 live 목록에서 닫는다. 같은 call의 sibling은 유지한다. */
@@ -1051,7 +766,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     }
     /**
      * 처음 보는 jobId이거나, 재사용 jobId라도 아직 검수하지 않은 재개 실행이면 검수 대상이다.
-     * status 미상으로 정산을 보류한 job은 권위 status 관측이 오면 한 번 더 통과시킨다. 어느 실행의 관측인지는 runPreReview가 가린다.
+     * status 미상으로 정산을 보류한 job은 권위 status 관측이 오면 한 번 더 통과시킨다. 어느 실행의 관측인지는 settleJobs가 가린다.
      */
     function takeUnjudged(jobs: SettledJobMeta[], ctx: ExtensionContext): SettledJobMeta[] {
       return jobs.filter((job) => {
@@ -1078,19 +793,13 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         return pending !== undefined && settledStatus(job, ctx, pending.runStart) !== undefined;
       });
     }
-    async function runPreReview(
-      ctx: ExtensionContext,
-      via: "async-result" | "wait" | "read proc://",
-      settled: SettledJobMeta[],
-    ): Promise<void> {
-      const identityNotes: string[] = [];
-      const reviewSources: string[] = [];
-      const reports = settled.map((job): ReviewStructuralReport | null => {
+    /** 끝난 job의 outcome을 원장에 한 번 남기고 그 child만 live 목록에서 닫는다. Main에게 알리지 않는다(2026-12-25 사용자 결정). */
+    function settleJobs(ctx: ExtensionContext, settled: readonly SettledJobMeta[]): void {
+      for (const job of settled) {
         const ref = jobIndex.get(job.jobId);
         const spawned = ref
           ? liveMakers.get(ref.callId)?.find((task) => task.index === ref.taskIndex)
           : undefined;
-        const todoMetadata = spawned?.guard.progress;
         // 재개 바인딩은 그 전송 직후 관측한 정확한 새 jobId에만 소비된다. 다른 job(늦은 원 실행·stale)은 소비하지 않는다.
         // 이미 소비한 jobId의 재사용은 전송 뒤 시작된 snapshot row(resumeKey)일 때만 새 실행으로 본다.
         const run = settledRun(job, ctx);
@@ -1162,13 +871,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           : spawned?.identity ?? [...observedAttempts.values()].find((entry) =>
             entry.status === "running" && entry.jobId === job.jobId && entry.agentId === agentId
             && entry.attemptId !== pendingEntry?.attemptId);
-        const owner = spawned ?? (identity ? knownMakers.get(identity.assignmentId) : undefined);
-        const origin = owner?.reviewOrigin;
-        const request = origin?.request;
-        const steering = request && request.steering.length > 0
-          ? ` steering=${request.steering.join(",")}${request.omittedSteering > 0 ? `(+${request.omittedSteering} 생략)` : ""}`
-          : "";
-        const identityNoteCount = identityNotes.length;
         // 이 jobId의 다른 실행 row가 보이면 옛 보류는 더는 정산할 수 없다. 그 attempt의 outcome은 미상으로 남는다.
         if (pendingEntry && !deferred && rowStart !== undefined && rowStart !== pendingEntry.runStart) statusPending.delete(job.jobId);
         // 채널과 무관하게 이미 소비한 jobId는 다시 처리하지 않고, 같은 attempt도 한 번만 소비한다.
@@ -1187,122 +889,16 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           if (!status) {
             statusPending.set(job.jobId, { attemptId: identity.attemptId, ...(runStart !== undefined ? { runStart } : {}), terminalRevision, durationMs, ...(resolvedModel ? { resolvedModel } : {}) });
             unobservedEnds.add(identity.attemptId);
-            identityNotes.push(`${spawned?.name ?? job.label ?? job.jobId} attemptId=${identity.attemptId} terminal status 미관측: outcome 보류(완료로 추정하지 않음), 같은 실행으로 확인된 wait·read proc:// 관측으로만 정산`);
           } else {
-            const observed = appendOutcome(identity, job.jobId, status, durationMs, terminalRevision, { model: resolvedModel });
-            identityNotes.push(`${spawned?.name ?? observed?.name ?? job.label ?? job.jobId} attemptId=${identity.attemptId}`);
+            appendOutcome(identity, job.jobId, status, durationMs, terminalRevision, { model: resolvedModel });
           }
         }
-        const reviewKey = identity ? JSON.stringify([identity.sessionId, identity.attemptId]) : undefined;
-        const runKey = rowStart === undefined ? undefined : JSON.stringify([ctx.sessionManager?.getSessionId?.(), job.jobId, rowStart]);
-        if ((reviewKey && advisedReviews.has(reviewKey)) || (runKey && advisedReviewRuns.has(runKey))) {
-          identityNotes.length = identityNoteCount;
-          return null;
-        }
-        if (reviewKey) advisedReviews.add(reviewKey);
-        if (identity && runKey) advisedReviewRuns.add(runKey);
-        reviewSources.push(`${job.jobId} request=${request?.original ?? "미관측"}${steering} brief=${origin?.briefSource ?? "미관측"}${origin?.conversationSource ? ` conversation=${origin.conversationSource}` : ""}`);
-        const todoRevisionKey = spawned && job.terminalRevision
-          ? `${spawned.name ?? job.jobId}:${job.terminalRevision}`
-          : undefined;
-        const todoCoverageObserved = Boolean(
-          todoMetadata &&
-          (todoMetadata.taskTitleFieldPresent || todoMetadata.todoTasksFieldPresent) &&
-          (!todoRevisionKey || !reviewedTodoRevisions.has(todoRevisionKey))
-        );
-        if (todoCoverageObserved && todoRevisionKey) reviewedTodoRevisions.add(todoRevisionKey);
-        const todoAssessment = todoCoverageObserved && todoMetadata
-          ? assessTodoProgress({
-              metadata: todoMetadata,
-              currentTodos: todoProgressState.currentTodos,
-              todoBindings: spawned?.todoBindings ?? new Map<string, number>(),
-              validation: job.validation,
-              acceptedTodoBindingIds: todoProgressState.acceptedTodoBindingIds,
-              revision: job.terminalRevision,
-              terminalError: job.hasError,
-              unresolvedCount: job.unresolvedCount,
-              purpose: spawned?.guard.purpose,
-            })
-          : undefined;
-        return {
-          jobId: job.jobId,
-          validationRows: job.validationRows,
-          unresolvedNote: job.unresolvedNote,
-          evidenceLocators: [...new Set(
-            Object.values(job.validation).flatMap((item) => item.evidenceLocators),
-          )],
-          schemaStatus: job.schemaStatus ?? null,
-          hasData: job.hasData,
-          unverifiedCount: job.unverifiedCount ?? null,
-          unresolvedCount: job.unresolvedCount ?? null,
-          hasError: job.hasError,
-          terminalRevisionPresent: Boolean(job.terminalRevision),
-          todoCoverageObserved,
-          todoMetadataValid: todoAssessment?.metadataValid ?? null,
-          todoTaskTitleValid: todoMetadata?.taskTitleValid ?? null,
-          todoExpectedCount: todoAssessment?.expectedCount ?? null,
-          todoCurrentMissingCount: todoAssessment?.currentMissingCount ?? null,
-          todoDuplicateCurrentCount: todoAssessment?.duplicateCurrentCount ?? null,
-          todoStaleBindingCount: todoAssessment?.staleBindingCount ?? null,
-          todoUnboundBindingCount: todoAssessment?.unboundBindingCount ?? null,
-          todoValidationCoveredCount: todoAssessment?.validationCoveredCount ?? null,
-          todoValidationMetCount: todoAssessment?.validationMetCount ?? null,
-          todoValidationEvidenceMissingCount: todoAssessment?.validationEvidenceMissingCount ?? null,
-          todoValidationWaitingCount: todoAssessment?.validationWaitingCount ?? null,
-          todoReadyForMainAcceptanceCount: todoAssessment?.readyForMainAcceptanceCount ?? null,
-          todoMainAcceptedCount: todoAssessment?.mainAcceptedCount ?? null,
-          todoUnattributedCompletedCount: todoAssessment?.unattributedCompletedCount ?? null,
-          todoPartialCompletion: todoAssessment?.partialCompletion ?? null,
-          todoReworkLinked: todoAssessment?.reworkLinked ?? null,
-        };
-      }).filter((report): report is ReviewStructuralReport => report !== null);
+      }
       closeSettledMakers(settled.map((job) => job.jobId));
-      if (reports.length === 0) return;
-      const todoGapObservations = reports.flatMap((report): StructuralCountObservation[] => {
-        if (!report.todoCoverageObserved) return [];
-        const issueCounts = [
-          report.todoCurrentMissingCount,
-          report.todoDuplicateCurrentCount,
-          report.todoStaleBindingCount,
-          report.todoUnboundBindingCount,
-          report.todoValidationEvidenceMissingCount,
-          report.todoValidationWaitingCount,
-          report.todoUnattributedCompletedCount,
-        ];
-        const value = report.todoMetadataValid === null || issueCounts.some((count) => count === null)
-          ? null
-          : (report.todoMetadataValid ? 0 : 1) +
-            issueCounts.reduce((sum, count) => sum + (count as number), 0);
-        return [{ locator: report.jobId, value }];
-      });
-      const todoReadyObservations = reports.flatMap((report): StructuralCountObservation[] =>
-        report.todoCoverageObserved
-          ? [{ locator: report.jobId, value: report.todoReadyForMainAcceptanceCount }]
-          : []
-      );
-      const unverifiedObservations = reports.map((report) => ({
-        locator: report.jobId,
-        value: report.unverifiedCount,
-      }));
-      const unresolvedObservations = reports.map((report) => ({
-        locator: report.jobId,
-        value: report.unresolvedCount,
-      }));
-      const structuralSummary = summarizeStructuralReports(reports);
-      sendAdvisory(
-        "pre-review",
-        renderAdvisory(
-          "pre-review",
-          `via=${via}, reports=${reports.length}, ${renderStructuralCount("unverified", unverifiedObservations)}, ${renderStructuralCount("unresolved", unresolvedObservations)}, ${renderStructuralCount("TODO gap", todoGapObservations)}, ${renderStructuralCount("Main 수용 후보", todoReadyObservations)}; JEV 판정 없음(자동 수용·TODO 완료 아님): 수용·의미 대조는 Main이 원 요청 원문으로 한다.${identityNotes.length > 0 ? ` identity: ${identityNotes.join("; ")}.` : ""} ${renderReviewSources(reviewSources, ctx.sessionManager?.getSessionId?.() ?? "")}. structuralSummary=${JSON.stringify(structuralSummary)}`,
-        ),
-      );
     }
 
-
-    // Reload keeps live owners and cancellation polling while restoring the durable TODO snapshot.
-    onSessionLifecycle(pi, { reload: (ctx) => {
-      todoProgressState = readPersistedTodoProgress(ctx.sessionManager.getBranch());
-    }, start: (ctx) => {
+    // Reload keeps live owners and cancellation polling.
+    onSessionLifecycle(pi, { start: (ctx) => {
       const sessionId = ctx.sessionManager?.getSessionId?.();
       // 이 session의 durable scoped dispatch·outcome·verdict로 관측 목록을 복원한다.
       // reload 뒤에도 held→입력→명시수용과 재개 후 수용이 이어진다. name-only 기록은 identity가 없어 빠진다.
@@ -1318,7 +914,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       pendingResume.clear();
       const sessionRecords = typeof sessionId === "string" ? baseLedger.read(sessionId) : [];
       for (const entry of scopedAttempts(sessionRecords, typeof sessionId === "string" ? sessionId : "")) {
-        observedAttempts.set(entry.identity.attemptId, { ...entry.identity, name: entry.name, status: entry.status, ownership: entry.ownership, restored: true, sourceRevision: entry.sourceRevision, hasVerdict: entry.hasVerdict });
+        observedAttempts.set(entry.identity.attemptId, { ...entry.identity, name: entry.name, status: entry.status, ownership: entry.ownership, restored: true, sourceRevision: entry.sourceRevision });
         if (entry.status !== "running") settledAttempts.add(entry.identity.attemptId);
       }
       // Restore job deduplication from durable outcomes.
@@ -1331,17 +927,10 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       routing.reset();
       judgedReviews.clear();
       judgedResumeRuns.clear();
-      pendingCheckpoints.clear();
-      advisedCheckpoints.clear();
       pendingBashCommands.clear();
       bashJobs.clear();
       bashServices.clear();
-      todoProgressState = readPersistedTodoProgress(ctx.sessionManager.getBranch());
-      reviewedTodoRevisions.clear();
       resetCancelPoll();
-      currentReviewRequest = undefined;
-      reviewMessageSequence = 0;
-      pendingReviewOrigins.clear();
       taskCallStarts.clear();
     } });
     pi.on("session_shutdown", resetCancelPoll);
@@ -1366,29 +955,13 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       // A human steering message clears the inherited Task Guard deliverable.
       if (message.role === "user") {
         if (message.attribution === "agent") return;
-        captureReviewRequest(message, ctx);
         if (message.steering === true) routing.releaseContractLock();
         return;
       }
-      if (message.role === "custom" && message.customType === "collab-prompt" && message.attribution === "user") {
-        captureReviewRequest({ ...message, steering: true }, ctx);
-        return;
-      }
-      // Maker가 `write agent://Main`으로 보낸 DM은 `irc:incoming` custom 메시지로 주입된다.
-      if (message.role === "custom" && message.customType === "irc:incoming") {
-        noteCheckpoint(message.details);
-        return;
-      }
-      // pre-review: async-result 자동 전달이 Main에 도착하는 가장 이른 경계.
+      // async-result 자동 전달이 Main에 도착하는 가장 이른 경계.
       // async-result는 attribution:"agent"로 오므로 attribution 필터보다 먼저 본다.
       if (message.role !== "custom" || message.customType !== "async-result") return;
-      const settled = takeUnjudged(readReviewJobs(message.details, message.content, ctx), ctx);
-      if (settled.length === 0) return;
-      await runPreReview(
-        ctx,
-        "async-result",
-        settled,
-      );
+      settleJobs(ctx, takeUnjudged(readReviewJobs(message.details, message.content, ctx), ctx));
     });
 
     /** Do not manually redispatch while the same child is replaying with a fallback model. */
@@ -1410,46 +983,11 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
 
     pi.on("tool_call", async (event, ctx) => {
       if (event.toolName === "task") taskCallStarts.set(event.toolCallId, Date.now());
-      if (event.toolName === "git_finalize" || (event.toolName === "cross_review" && event.input.action === "resolve")) {
-        const sessionId = ctx.sessionManager.getSessionId();
-        const missing = [...observedAttempts.values()].filter((entry) =>
-          entry.sessionId === sessionId && entry.status === "completed" && !entry.hasVerdict && !entry.verdictReminded);
-        if (missing.length) {
-          const ids = missing.map((entry) => `attemptId=${entry.attemptId}`).join("; ");
-          sendAdvisory("pending-verdict", renderAdvisory("pending-verdict",
-            `완료 후 판정이 없는 작업 ${missing.length}건: ${ids}. Main이 검수한 뒤 routing_verdict로 accepted, rework, held 중 하나를 기록한다.`));
-          for (const entry of missing) entry.verdictReminded = true;
-        }
-      }
       if (event.toolName === "task") {
         const input = event.input as Record<string, unknown>;
         const duplicate = replayingDuplicate(input);
         if (duplicate) return { block: true, reason: duplicate };
-        pendingReviewOrigins.set(event.toolCallId, {
-          request: currentReviewRequest,
-          conversationSource: ctx.sessionManager.getSessionFile?.(),
-          briefSource: `session:${ctx.sessionManager.getSessionId()}/tool-call:${event.toolCallId}`,
-        });
-        const result = await routing.beforeTask(input, ctx, event.toolCallId);
-        if (result?.block) {
-          pendingReviewOrigins.delete(event.toolCallId);
-          return result;
-        }
-        return result;
-      }
-
-      if (event.toolName === "wait") {
-        const unadvised = [...pendingCheckpoints].filter(([, id]) => !advisedCheckpoints.has(id));
-        if (unadvised.length > 0) {
-          for (const [, id] of unadvised) advisedCheckpoints.add(id);
-          sendAdvisory(
-            "pre-wait-unanswered-checkpoint",
-            renderAdvisory(
-              "pre-wait-unanswered-checkpoint",
-              `미회신 편집 전 체크포인트 ${unadvised.length}건: ${unadvised.map(([from, id]) => `${from}(id=${id})`).join(", ")}. 해당 Maker는 답이 올 때까지 트리거 편집을 보류한다. 다시 기다리기 전에 각 Maker에게 write agent://<Maker>로 한 줄(approved·retarget·scope)을 답한다.`,
-            ),
-          );
-        }
+        return routing.beforeTask(input, ctx, event.toolCallId);
       }
 
       if (event.toolName === "bash") {
@@ -1495,7 +1033,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           }
           preWriteJobs.set(event.toolCallId, { known, sentAt: Date.now() });
         }
-        if (target) pendingCheckpoints.delete(target);
       }
     });
 
@@ -1606,7 +1143,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           // 바인딩에 전송 직후 관측한 정확한 새 jobId를 둔다. 다른 job이 먼저 정산돼도 이 attempt를 소비하지 않는다.
           resumeByAgent.set(targetAgentId, { attemptId: identity.attemptId, jobId: fresh[0]!, sentAt });
           sendAdvisory(
-            "rework-attempt",
             renderAdvisory(
               "rework-attempt",
               `REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=${targetAgentId} jobId=${fresh[0]!} attemptId=${identity.attemptId}. 그 실행의 settle이 이 attempt에 연결된다.`,
@@ -1623,8 +1159,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
       if (event.toolName === "task") {
         const callStart = taskCallStarts.get(event.toolCallId);
         taskCallStarts.delete(event.toolCallId);
-        const reviewOrigin = pendingReviewOrigins.get(event.toolCallId);
-        pendingReviewOrigins.delete(event.toolCallId);
         const details = event.details as { progress?: unknown; async?: { jobId?: unknown }; results?: unknown } | undefined;
         // 이 호출 안에서 실행을 마친 child(SingleResult). 실행 뒤 단계에서 실패한 child는 core가 error를 채운 결과를 isError와 함께 싣는다.
         const inlineResults = readInlineResults(details?.results);
@@ -1650,14 +1184,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             if (record.status === "failed") failedRows.add(index);
           }
         }
-        const spawned = extractSpawnedTasks(event.input, todoProgressState.currentTodos);
-        for (const task of spawned) {
-          if (reviewOrigin) {
-            const input = event.input;
-            const itemPath = Array.isArray(input.tasks) ? `tasks/${task.index}` : readSpawnSteps(input) ? "steps" : "task";
-            task.reviewOrigin = { ...reviewOrigin, briefSource: `${reviewOrigin.briefSource}/${itemPath}` };
-          }
-        }
+        const spawned = extractSpawnedTasks(event.input);
         // 실제 wire: 각 spawn의 jobId는 ctx snapshot의 exact agentId 대응에서만 얻는다(없으면 미관측).
         const snapshot = ctx.getAsyncJobSnapshot?.();
         const jobByAgent = new Map<string, string>();
@@ -1756,7 +1283,6 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
               ? `Astra ${expensive.astra}회(상한 ${EXPENSIVE_MAKER_WARN_ABOVE}회)`
               : `Opus·Fable ${expensive.claude}회(상한 ${CLAUDE_HIGH_MAKER_WARN_ABOVE}회)`).join(", ")}. 막지 않지만 이번 답변에서 사용자에게 횟수와 이유를 알리고, 남은 일은 Main이 직접 처리하거나 NORMAL_SONNET, LIGHT_SONNET 등 더 가벼운 후보로 발주한다.`;
           sendAdvisory(
-            "spawn-identity",
             renderAdvisory(
               "spawn-identity",
               `발주 identity(agentId·jobId는 이름과 다를 때만 표기): ${identities.join("; ")}. routing_verdict에는 이 attemptId를 쓴다.${effortNote}${heldNote}${expensiveNote}`,
@@ -1773,40 +1299,19 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
         return;
       }
 
-      if (event.toolName === "todo" && !unsuccessful) {
-        const snapshot = readTodoSnapshot(event.details);
-        if (snapshot) {
-          todoProgressState = advanceTodoProgressState(
-            todoProgressState,
-            snapshot,
-            event.input,
-            event.details,
-          );
-        }
-      }
-
-      // pre-review: `wait`·`read proc://`가 auto-delivery보다 먼저 settled 결과를 보여 준 경계.
+      // `wait`·`read proc://`가 auto-delivery보다 먼저 settled 결과를 보여 준 경계.
       if (unsuccessful) return;
-      let via: "wait" | "read proc://";
       let jobDetails: unknown;
       if (event.toolName === "wait") {
-        via = "wait";
         jobDetails = event.details;
       } else if (event.toolName === "read" && /^proc:\/\//.test(String(fieldOf(event.input, "path") ?? ""))) {
         const proc = fieldOf(event.details, "proc");
         const job = fieldOf(proc, "job");
-        via = "read proc://";
         jobDetails = job ? { jobs: [job] } : proc;
       } else {
         return;
       }
-      const settled = takeUnjudged(readReviewJobs(jobDetails, event.content, ctx), ctx);
-      if (settled.length === 0) return;
-      await runPreReview(
-        ctx,
-        via,
-        settled,
-      );
+      settleJobs(ctx, takeUnjudged(readReviewJobs(jobDetails, event.content, ctx), ctx));
     });
   };
 }

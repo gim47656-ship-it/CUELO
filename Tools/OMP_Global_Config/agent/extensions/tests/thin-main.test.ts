@@ -502,13 +502,13 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect((await main.call("edit"))?.block).toBe(true);
     const note = main.start() ?? "";
     expect(note.length).toBeLessThan(1500);
-    for (const term of ["STRICT", "ordered steps", "LIGHT_SONNET", "NORMAL_SONNET", "HARD_CODE_OPUS", "HARD_CODE_ASTRA", "REDESIGN_ASTRA", "HARD_UI_OPUS", "NORMAL_FABLE (Opus 5.6) for OpenAI authors", "NORMAL_ASTRA for Anthropic authors", "authoring Maker"]) {
+    for (const term of ["STRICT", "ordered steps", "LIGHT_SONNET", "NORMAL_SONNET", "HARD_CODE_OPUS", "HARD_CODE_ASTRA", "REDESIGN_ASTRA", "HARD_UI_OPUS", "authoring Maker"]) {
       expect(note).toContain(term);
     }
     expect(harness(dir, manager, true).start()).toBeUndefined();
     await main.command("on");
     expect(main.start()).toContain("do ordinary single tasks yourself");
-    expect(note).not.toContain("Also dispatch a separate Verifier");
+    expect(note).not.toContain("Verifier");
     await main.command("off");
     expect(main.start()).toBeUndefined();
     expect(await main.call("edit")).toBeUndefined();
@@ -518,7 +518,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect(small).toContain("do ordinary single tasks yourself");
     expect(small).toContain("publication and final acceptance stay with Main");
     expect(small).not.toContain("coordinate only");
-    expect(small).toContain("Dispatch Makers in parallel");
+    expect(small).toContain("only when independent parallel work clearly helps");
     expect(small.length).toBeLessThan(3200);
     // A brief that follows the shown block, with its placeholders filled, passes the real guard.
     const block = /TASK_GUARD:\nOWNED_PATHS: <[^>]+>\n\nTASK_TITLE: <[^>]+>/.exec(small)?.[0] ?? "";

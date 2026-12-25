@@ -122,42 +122,13 @@ const policyToolContracts = [
   ["maker", "routing.actualSurfaceValidation.tools"],
 ];
 
-// 편집 전 조향 체크포인트와 high-risk 사전 승인 계약의 payload.
-// analyzer가 인식하는 라벨을 그대로 담는다 - maker가 형식을 모르면 그 DM은 통째로 무효가 되고,
-// 확정 delta의 `REVISION:`과 같은 구조 계약이다. 라벨 문자열은 관측 정본인
-// `evals/analyze-evals.mjs`의 STEERING_* 판정과 1:1이어야 하며, 여기서 그 정규식을 복제하지 않는다.
-const preEditPayloadItems = [
-  "location-locator - 위치: or LOCATION: - an artifact:// agent:// or local:// url, or a file path with a selector like src/plc.ts:42-58",
-  "invariants - 불변식: or INVARIANTS: - one or more items enumerated with -, *, •, 1. or 1)",
-  "behaviour-change - 동작 변화: or 동작: or BEHAVIOUR CHANGE: or BEHAVIOR: - one line",
-  "check-command - 검사 명령: or 검사: or CHECK COMMAND: or CHECK: - the planned command",
-];
-// 라벨 집합 자체가 사라지면 그 항목은 영원히 incomplete다. 정책 값에 이 문자열들이 남아 있는지만 본다.
-const preEditPayloadLabels = [
-  "위치:",
-  "LOCATION:",
-  "불변식:",
-  "INVARIANTS:",
-  "동작 변화:",
-  "동작:",
-  "BEHAVIOUR CHANGE:",
-  "BEHAVIOR:",
-  "검사 명령:",
-  "검사:",
-  "CHECK COMMAND:",
-  "CHECK:",
-];
-
 // 안전·승인·검수 의미가 걸린 machine ID. 목록을 늘리는 것은 자유이고, 여기 적힌 항목이 빠지면
 // 승인 경계나 검수 대상이 조용히 사라진다. 산문 문구가 아니라 식별자만 본다.
 const requiredPolicyMembers = [
   ["approvalBoundaries", ["secret-or-personal-data-exposure", "cost-incurrence", "irreversible-bulk-deletion-of-user-data", "restart-that-cuts-running-sessions"]],
   ["industrialHighRisk", [
     "direct-equipment-operation-or-output",
-    "pc-controlled-production-state-transitions",
-    "product-quality-formulas-verdicts-or-calibration",
-    "measurement-data-loss-duplication-or-corruption",
-    "irreversible-data-or-configuration-compatibility",
+    "irreversible-measurement-data-loss",
     "physical-safety-interlocks-or-outputs",
   ]],
   ["projectValidation.forbidden", ["other-owners-files", "install", "deploy", "commit", "verdict"]],
@@ -181,13 +152,6 @@ const requiredPolicyMembers = [
   ["routing.high-risk.triggers", [
     "repository-material-risk",
     "industrial-material-risk",
-    "legacy-source-encoding-compatibility",
-  ]],
-  ["routing.reviewPacket.validationEvidence", [
-    "slice-id",
-    "exact-command",
-    "exit-status",
-    "raw-output-artifact-or-locator",
   ]],
   // 발주가 사용자 요구에서 벗어났는지 확인하는 세 축. 항목이 빠지면 "Main이 정한 과제"만 검사하고
   // "그 과제가 요구와 맞는지"는 아무도 보지 않는 상태로 조용히 돌아간다.
@@ -200,13 +164,10 @@ const requiredPolicyMembers = [
   // 지침이 같은 정본을 읽어야 기준이 갈라지지 않는다. 항목은 도메인 중립 분류이며, 프로젝트별
   // 구체 목록은 프로젝트 저장소의 AGENTS.md가 이 분류에 사상한다(여기에 복사하지 않는다).
   ["routing.high-risk.materialRiskDefinition.codeNatureTriggers", [
-    "irreversible-state-change",
-    "external-side-effect",
-    "correctness-defines-product-meaning",
-    "state-machine-transition",
-    "trust-boundary",
-    "compatibility-break",
-    "artifact-representation",
+    "physical-equipment-or-safety",
+    "irreversible-data-loss",
+    "external-payment-or-transmission",
+    "authentication-or-secret-boundary",
   ]],
   ["requiredBriefContext", [
     "repository-scope",
@@ -237,14 +198,6 @@ const requiredPolicyMembers = [
     "reused-evidence-and-basis",
     "unverified-conditions",
   ]],
-  ["routing.reviewPacket.facts", [
-    "target-and-contract",
-    "changed-paths",
-    "final-diff",
-    "impact-boundary",
-    "validation-evidence",
-    "known-unverified",
-  ]],
   // 확인된 delta를 owner가 Main에게 넘기는 한 통의 내용물. 이 항목이 줄면 중간 검수가 볼 좌표
   // (어느 revision의 어느 경로를, 어떤 미완 검사와 함께)가 조용히 빠져 Main이 다시 캐묻는다.
   ["mainLane.workerReview.deliveryGuarantee.payload", [
@@ -261,29 +214,6 @@ const requiredPolicyMembers = [
     "inline-diff-or-raw-output-body",
     "second-dm-for-an-unchanged-revision",
   ]],
-  // Main이 high-risk를 만지는 두 지점. 한쪽이 빠지면 "다 만든 뒤에야 처음 본다"는 실패 모드로
-  // 되돌아가므로 지점 이름 자체를 식별자로 고정한다.
-  ["routing.high-risk.mainIntervention.points", [
-    "pre-edit-contract",
-    "post-convergence-serial-review",
-  ]],
-  // 편집 전 한 통에 들어가야 하는 것. 이 항목이 줄면 Main이 위치·불변식 없이 승인하게 되어
-  // 최종 drift 검수가 대조할 기준을 잃는다. 조향 체크포인트도 같은 4항목을 쓴다.
-  ["routing.high-risk.mainIntervention.preEditContract.payload", preEditPayloadItems],
-  // 이 채널이 diff·raw output 운반으로 늘어나면 Main 문맥이 child 산출물로 채워진다.
-  ["routing.high-risk.mainIntervention.preEditContract.prohibited", [
-    "diff-body",
-    "raw-output",
-    "file-contents",
-    "second-dm-per-edit-step",
-  ]],
-  ["mainLane.workerReview.steeringCheckpoint.payload", preEditPayloadItems],
-  ["mainLane.workerReview.steeringCheckpoint.prohibited", [
-    "diff-body",
-    "raw-output",
-    "file-contents",
-    "second-dm-per-edit-step",
-  ]],
   ["routing.typedJudgmentRouting.deterministicAuthority", [
     "exit-status",
     "file-existence-and-content",
@@ -295,21 +225,6 @@ const requiredPolicyMembers = [
     "deployment-approval",
     "high-risk-classification",
     "final-verdict",
-  ]],
-  ["routing.typedJudgmentRouting.placements.pre-review.questions", [
-    "requirements-and-evidence-are-aligned",
-    "acceptance-condition-remains-unverified",
-    "report-claims-exceed-observed-evidence",
-    "validation-was-weakened-or-required-skill-risk-remains-unaddressed",
-    "explicit-TODO_TASKS-lack-an-exact-current-todo-or-item-level-terminal-validation-evidence",
-    "terminal-validation-still-claims-a-permission-wait-after-main-explicitly-released-the-focused-command",
-  ]],
-  ["routing.typedJudgmentRouting.placements.pre-review.decisionMapping", [
-    "requirements-and-evidence-are-aligned-false-or-either-other-question-true-do-not-close-pass-and-request-the-exact-missing-evidence-or-send-the-delta-to-rework",
-    "all-clear-continues-main-s-deterministic-review-and-never-automatically-passes",
-    "validation-weakened-or-required-skill-risk-unaddressed-true-do-not-close-pass-recover-the-original-check-or-send-the-specific-delta-to-its-owner",
-    "todo-progress-gap-true-main-distinguishes-the-spawn-bound-incarnation-from-current-TodoTracker-state-and-when-the-same-current-item-is-ready-uses-the-existing-exact-todo-done-operation-before-new-work-never-child-lifecycle-auto-completion-and-never-readds-or-reopens-a-user-removed-replaced-or-reopened-item",
-    "validation-permission-conflict-true-main-confirms-the-current-release-and-the-owner-runs-the-authorized-exact-command-instead-of-waiting-again",
   ]],
   // 실장비 인계 한 통에 들어가야 하는 것. 이 항목이 줄면 "무엇을 켜고 무엇이 정상이며 언제 멈추는가"가
   // 빠진 인계가 되어, 사용자가 장비 앞에서 판단할 근거를 잃는다.
@@ -364,8 +279,7 @@ const requiredPolicyShapes = [
   ["projectValidation.forbidden", "list"],
   ["routing.actualSurfaceValidation.repositoryAccess", "string"],
   ["routing.actualSurfaceValidation.actionsRequiringExplicitBriefAndApplicableUserApproval", "list"],
-  ["routing.reviewPacket.terminalEvidence", "string"],
-  ["routing.reviewPacket.validationEvidence", "list"],
+  ["routing.reviewPacket.evidence", "string"],
   ["routing.high-risk.unresolvedSafetyRisk", "string"],
   ["mainLane.waitContract.progressSupervision.statsInAdvisory", "string"],
   ["mainLane.waitContract.progressSupervision.generationHeavy", "string"],
@@ -389,24 +303,11 @@ const requiredPolicyShapes = [
   ["briefContextRelay.languageVerbatimCarveOut", "string"],
   ["briefContextRelay.conversationalStyle", "string"],
   ["briefContextRelay.bilingualFallback", "string"],
-  ["routing.reviewPacket.acceptanceEvidenceMap", "string"],
   ["routing.reviewPacket.taskProgress.metadataLocation", "string"],
   ["routing.reviewPacket.taskProgress.taskTitle", "string"],
   ["routing.reviewPacket.taskProgress.todoTasks", "string"],
   ["routing.reviewPacket.taskProgress.stableIdentity", "string"],
   ["routing.reviewPacket.taskProgress.canonicalTodoSource", "string"],
-  ["routing.reviewPacket.taskProgress.mainAcceptanceReceipt", "string"],
-  ["routing.reviewPacket.taskProgress.neverAcceptance", "list"],
-  ["routing.reviewPacket.taskProgress.terminalBinding", "string"],
-  ["routing.reviewPacket.taskProgress.advisoryFlow", "string"],
-  ["routing.reviewPacket.taskProgress.validationRelease", "string"],
-  ["routing.reviewPacket.taskProgress.dedupe", "string"],
-  ["routing.dispatchAssumptionCheck.owner", "string"],
-  ["routing.dispatchAssumptionCheck.question", "string"],
-  ["routing.dispatchAssumptionCheck.whenItMatches", "string"],
-  ["routing.dispatchAssumptionCheck.whenItContradicts", "string"],
-  ["routing.dispatchAssumptionCheck.neverBlocking", "string"],
-  ["routing.dispatchAssumptionCheck.mainDuty", "string"],
   ["routing.typedJudgmentRouting.mode", "string"],
   ["routing.typedJudgmentRouting.backendConfigPath", "string"],
   ["routing.typedJudgmentRouting.evidence", "string"],
@@ -420,29 +321,14 @@ const requiredPolicyShapes = [
   ["routing.typedJudgmentRouting.neverEveryToolCall", "string"],
   ["routing.typedJudgmentRouting.skillSelection", "string"],
   ["routing.typedJudgmentRouting.authority", "string"],
-  ["routing.typedJudgmentRouting.placements.pre-review.owner", "string"],
-  ["routing.typedJudgmentRouting.placements.pre-review.when", "string"],
-  ["routing.typedJudgmentRouting.placements.pre-review.questions", "list"],
-  ["routing.typedJudgmentRouting.placements.pre-review.decisionMapping", "list"],
   // 런타임이 스스로 관측하는 경계와 그 밖에 남는 수동 경계. 이 구분이 사라지면 훅이 이미
   // 답한 질문을 지침이 다시 시키거나, 반대로 관측 불가 판단까지 자동으로 넘긴다.
   ["routing.typedJudgmentRouting.observation.autoBoundaries", "string"],
   ["routing.typedJudgmentRouting.observation.emission", "string"],
   ["routing.typedJudgmentRouting.observation.manualBoundary", "string"],
-  ["routing.typedJudgmentRouting.observation.readAndSupplement", "string"],
   ["routing.typedJudgmentRouting.observation.runtimeSource", "string"],
-  ["routing.typedJudgmentRouting.observation.taskProgressSignals", "string"],
-  ["routing.high-risk.materialRiskDefinition.codeNatureAuthority", "string"],
-  ["routing.high-risk.materialRiskDefinition.fixtureOrMockNeverReduces", "string"],
-  ["routing.high-risk.materialRiskDefinition.modePrecedence", "string"],
-  ["routing.high-risk.mainIntervention.preEditContract.when", "string"],
-  ["routing.high-risk.mainIntervention.preEditContract.owner", "string"],
-  ["routing.high-risk.mainIntervention.preEditContract.channel", "string"],
-  ["routing.high-risk.mainIntervention.preEditContract.blocking", "string"],
-  ["routing.high-risk.mainIntervention.preEditContract.mainReply", "string"],
-  ["routing.high-risk.mainIntervention.preEditContract.record", "string"],
-  ["routing.high-risk.mainIntervention.finalReview.added", "string"],
-  ["routing.high-risk.mainIntervention.finalReview.unapproved", "string"],
+  ["routing.high-risk.materialRiskDefinition.ordinaryWork", "string"],
+  ["routing.high-risk.materialRiskDefinition.legacyEncodingProtection", "string"],
   ["routing.effortSelection.owner", "string"],
   ["routing.effortSelection.mechanism", "string"],
   ["routing.effortSelection.range", "string"],
@@ -454,14 +340,6 @@ const requiredPolicyShapes = [
   ["routing.effortSelection.rework", "string"],
   ["routing.effortSelection.parallelism", "string"],
   ["routing.effortSelection.validationExecution", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.when", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.channel", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.blocking", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.mainReply", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.mainBatching", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.advisorRejected", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.silentApproval", "string"],
-  ["mainLane.workerReview.steeringCheckpoint.unansweredAdvisory", "string"],
   ["routing.effortSelection.riskIsOrthogonal", "string"],
   ["mainLane.workerReview.purposeScope", "string"],
   ["mainLane.workerReview.composition", "string"],
@@ -484,17 +362,6 @@ const requiredPolicyShapes = [
   ["implementationOwnership.writerValidation.deviceVerificationHandoff.onFailure", "string"],
   ["implementationOwnership.writerValidation.deviceVerificationHandoff.safety", "string"],
   ["implementationOwnership.writerValidation.deviceVerificationHandoff.record", "string"],
-  // 사용자가 최종 테스트에 참여하지 않을 때의 배분. 기준은 Main, 실행은 maker, 판정은 Main이라는
-  // 세 문장이 비면 "사용자가 안 보니 통과"가 들어온다.
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.when", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.criteriaOwner", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.runner", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.independentRunnerWhen", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.runnerAuthority", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.evidence", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.verdict", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.stillUserOnly", "string"],
-  ["implementationOwnership.writerValidation.userAbsentAcceptance.unreachable", "string"],
   // 검증 범위 계약과 명시적 인수 계약의 핵심 문장. 이 다섯 줄이 비면 "무엇을 다시 검사하는가"와
   // "무엇을 인수하는가"가 자리마다 달라진다.
   ["mainLane.ownershipScope", "string"],
@@ -514,53 +381,10 @@ const requiredPolicyShapes = [
 // 몰래 들여온다. 그래서 다른 자리와 달리 키 집합을 정확히 대조한다.
 const deliveryGuaranteeKeys = ["owner", "when", "channel", "payload", "prohibited", "terminalDelta"];
 
-// 편집 전 개입 계약이 사는 자리들. 조향 체크포인트와 high-risk 사전 승인 계약은
-// 같은 형식을 공유하므로, deliveryGuarantee와 마찬가지로 키 집합을 정확히 대조한다. 키가 빠지면
-// 조항 하나가 조용히 사라지고, 낯선 키는 승인 조건을 몰래 바꾼다.
-const mainInterventionKeys = ["points", "preEditContract", "finalReview"];
-const preEditContractKeys = [
-  "when",
-  "owner",
-  "channel",
-  "payload",
-  "prohibited",
-  "blocking",
-  "mainReply",
-  "record",
-];
-const highRiskFinalReviewKeys = ["added", "unapproved"];
 const effortSelectionKeys = [
   "owner", "mechanism", "range", "modelBase", "decidedAt", "gradingInput", "riskIsOrthogonal",
   "failure", "retry", "rework", "parallelism", "validationExecution",
 ];
-const steeringCheckpointKeys = [
-  "when",
-  "channel",
-  "payload",
-  "prohibited",
-  "blocking",
-  "exemption",
-  "mainReply",
-  "mainBatching",
-  "advisorRejected",
-  "silentApproval",
-  "unansweredAdvisory",
-];
-// 최종 판정 직전의 stateless 상담 계약. child가 아니라 도구 없는 1회 질의이므로 TaskBudget이
-// 세지 않는다 - 그래서 "판정을 대신 맡기지 않는다"와 "raw를 넣지 않는다"를 이 키집합이 지킨다.
-// 키가 빠지면 상담이 사실상 검수 위임으로 번지고, 낯선 키는 다른 계약을 몰래 들여온다.
-const finalVerdictConsultKeys = [
-  "when",
-  "useWhen",
-  "neverAJustification",
-  "channel",
-  "notAChild",
-  "input",
-  "prohibited",
-  "output",
-  "evidence",
-];
-
 const typedJudgmentRoutingKeys = [
   "mode",
   "backendConfigPath",
@@ -568,7 +392,6 @@ const typedJudgmentRoutingKeys = [
   "input",
   "batching",
   "booleanActionThreshold",
-  "placements",
   "observation",
   "applicability",
   "failure",
@@ -578,8 +401,6 @@ const typedJudgmentRoutingKeys = [
   "skillSelection",
   "authority",
 ];
-const typedJudgmentPlacementKeys = ["pre-review"];
-const typedJudgmentPlacementContractKeys = ["owner", "when", "questions", "decisionMapping"];
 
 // 작성자 검증 계약의 자식 키 집합. 이 자리는 "검증을 어디까지 agent가 하고 무엇을 사람에게 넘기는가"를
 // 담으므로, 키가 빠지면 그 조항 하나가 조용히 사라지고 낯선 키는 다른 계약을 몰래 들여온다.
@@ -606,7 +427,6 @@ const writerValidationKeys = [
   "unrunConditions",
   "userObservation",
   "deviceVerificationHandoff",
-  "userAbsentAcceptance",
 ];
 // 검증 종료 조건은 변경 종류별로 갈린다. 네 칸 중 하나가 빠지면 그 종류의 변경이 조용히
 // 더 무거운 검사나 더 가벼운 검사로 흘러간다 — 문서·문구 변경에 실제 화면 검사를 요구하거나,
@@ -644,20 +464,6 @@ const deviceVerificationHandoffKeys = [
   "safety",
   "record",
 ];
-// 사용자 미참여 인수 실행의 키 집합. 실행자를 구현자와 분리할 수 있다는 조항과 실행자가 판정하지
-// 않는다는 조항이 함께 있어야 폐지한 검수 전용 역할이 이름만 바꿔 돌아오지 않는다.
-const userAbsentAcceptanceKeys = [
-  "when",
-  "criteriaOwner",
-  "runner",
-  "independentRunnerWhen",
-  "runnerAuthority",
-  "evidence",
-  "verdict",
-  "stillUserOnly",
-  "unreachable",
-];
-
 // 누적 child budget의 기계 판독 계약. 새 범용 숫자 설정 엔진을 만들지 않고 이 네 자리만 runtime과
 // 운영 규칙에 맞춘다. 키가 늘면 역할별 예외 budget 같은 두 번째 계약이 조용히 생긴 것이므로 거부한다.
 const taskBudgetKeys = [
@@ -1091,36 +897,7 @@ if (policy !== null) {
     actualTypedJudgmentKeys.join("\u0000") === [...typedJudgmentRoutingKeys].sort().join("\u0000"),
     `routing.typedJudgmentRouting의 키 집합이 다르다: ${actualTypedJudgmentKeys.join(", ")}`,
   );
-  const typedJudgmentPlacements = isPlainObject(typedJudgmentRouting?.placements)
-    ? typedJudgmentRouting.placements
-    : {};
-  check(
-    Object.keys(typedJudgmentPlacements).sort().join("\u0000") ===
-      [...typedJudgmentPlacementKeys].sort().join("\u0000"),
-    `routing.typedJudgmentRouting.placements의 키 집합이 다르다: ${Object.keys(typedJudgmentPlacements).sort().join(", ")}`,
-  );
   const requiredMemberLookup = new Map(requiredPolicyMembers);
-  for (const placement of typedJudgmentPlacementKeys) {
-    const contract = isPlainObject(typedJudgmentPlacements[placement])
-      ? typedJudgmentPlacements[placement]
-      : {};
-    check(
-      Object.keys(contract).sort().join("\u0000") ===
-        [...typedJudgmentPlacementContractKeys].sort().join("\u0000"),
-      `routing.typedJudgmentRouting.placements.${placement}의 키 집합이 다르다: ${Object.keys(contract).sort().join(", ")}`,
-    );
-    for (const field of ["questions", "decisionMapping"]) {
-      const path = `routing.typedJudgmentRouting.placements.${placement}.${field}`;
-      check(
-        JSON.stringify(contract[field]) === JSON.stringify(requiredMemberLookup.get(path)),
-        `${path}가 live decision 계약과 다르다.`,
-      );
-    }
-  }
-  check(
-      typedJudgmentPlacements["pre-review"]?.owner === "main",
-    "typed judgment placement의 실행 주체가 다르다.",
-  );
   check(
     typedJudgmentRouting?.mode === "live-decision-support",
     "typed judgment는 live-decision-support여야 한다.",
@@ -1212,12 +989,6 @@ if (policy !== null) {
   check(isStringList(integrationRisk.triggers), "integration-risk large의 trigger 목록이 비었다.");
   check(independentOnly.reviewRequired === false, "independent-only large는 검수를 강제하지 않아야 한다.");
   check(routing["high-risk"]?.reviewRequired === true, "high-risk는 검수가 필수여야 한다.");
-  check(routing["high-risk"]?.overlapAllowed === false, "high-risk는 검증·검수 overlap을 허용하면 안 된다.");
-  check(
-    isNonEmptyString(routing["high-risk"]?.reviewTiming) &&
-      isNonEmptyString(routing["high-risk"]?.serialException),
-    "high-risk의 직렬 안전 순서 계약이 없다.",
-  );
   check(isStringList(routing["high-risk"]?.triggers), "high-risk trigger 목록이 비었다.");
 
   // 검수 주체는 Main 하나다. 검수는 구현과 분리된 별도 역할이 아니라 Main이 중간·최종 두 단계로
@@ -1280,22 +1051,6 @@ if (policy !== null) {
     "mainLane.parentNotifications.confirmedDeltaRelay가 mainLane.workerReview.deliveryGuarantee를 가리키지 않는다(두 키가 갈라지면 전달 조건이 두 정본이 된다).",
   );
 
-  // 편집 전 조향 체크포인트를 알림 게이트가 막지 않아야 한다.
-  check(
-    allowedNotifications.includes("pre-edit-steering-checkpoint"),
-    'mainLane.parentNotifications.allowedOnly에 "pre-edit-steering-checkpoint"가 없다(편집 전 조향 체크포인트 DM이 알림 게이트에 막힌다).',
-  );
-  for (const consumer of [
-    "mainLane.workerReview.steeringCheckpoint",
-    "routing.high-risk.mainIntervention.preEditContract",
-  ]) {
-    check(
-      isNonEmptyString(parentNotifications?.preEditSteeringCheckpointRelay) &&
-        parentNotifications.preEditSteeringCheckpointRelay.includes(consumer),
-      `mainLane.parentNotifications.preEditSteeringCheckpointRelay가 ${consumer}를 가리키지 않는다(허용 항목과 소비처가 갈라지면 체크포인트 조건이 두 정본이 된다).`,
-    );
-  }
-
   // 사람만 할 수 있는 확인의 인계. state가 pending-user-device-check를 담지 않으면 그 항목이 PASS로
   // 닫히거나, 사용자 확인 없는 trigger 코드 live 승격이 열린다.
   const deviceHandoffState = valueAt(
@@ -1316,22 +1071,16 @@ if (policy !== null) {
     "mainLane.parentNotifications.deviceHandoffNotice가 implementationOwnership.writerValidation.deviceVerificationHandoff를 가리키지 않는다(허용 항목과 소비처가 갈라지면 인계 조건이 두 정본이 된다).",
   );
 
-  // Main 개입 2지점·발주 등급 계약·작성자 검증 인계의 자리. 존재와 키 집합을 함께 본다: 키 하나가
+  // 발주 등급 계약·작성자 검증 인계의 자리. 존재와 키 집합을 함께 본다: 키 하나가
   // 빠진 계약은 경고가 아니라 실패다. 그 자리가 곧 "언제 멈추고 무엇을 승인받으며 무엇을 사람에게
   // 넘기는가"이기 때문이다.
   for (const [path, expectedKeys, label] of [
-    ["routing.high-risk.mainIntervention", mainInterventionKeys, "Main의 high-risk 2지점 개입"],
-    ["routing.high-risk.mainIntervention.preEditContract", preEditContractKeys, "편집 전 승인 계약"],
-    ["routing.high-risk.mainIntervention.finalReview", highRiskFinalReviewKeys, "최종 drift 검수"],
     ["routing.effortSelection", effortSelectionKeys, "발주 추론 계약"],
-    ["mainLane.workerReview.steeringCheckpoint", steeringCheckpointKeys, "편집 전 조향 체크포인트"],
     ["implementationOwnership.writerValidation", writerValidationKeys, "작성자 검증 계약"],
     ["implementationOwnership.writerValidation.endConditions", writerValidationEndConditionKeys, "변경 종류별 검증 종료 조건"],
     ["implementationOwnership.reworkRouting.mainTakeover", mainTakeoverKeys, "명시적 소유권 인수 계약"],
     ["implementationOwnership.writerValidation.userObservation", userObservationKeys, "사용자 관찰 우선 계약"],
     ["implementationOwnership.writerValidation.deviceVerificationHandoff", deviceVerificationHandoffKeys, "실장비 확인 인계 계약"],
-    ["implementationOwnership.writerValidation.userAbsentAcceptance", userAbsentAcceptanceKeys, "사용자 미참여 인수 실행 계약"],
-    ["mainLane.workerReview.finalVerdictConsult", finalVerdictConsultKeys, "최종 판정 직전 상담 계약"],
   ]) {
     const node = valueAt(policy, path);
     check(isPlainObject(node), `${path}(${label})가 없거나 객체가 아니다.`);
@@ -1454,114 +1203,28 @@ if (policy !== null) {
     }
   }
 
-  // 상담은 판정 위임이 아니다. 두 문장이 사라지면 "좋은 모델에게 물어본다"가 조용히 "좋은 모델이
-  // 판정한다"로 바뀌고, 그 순간 폐지한 검수 전용 역할이 이름만 바꿔 되살아난다. 산문이 아니라
-  // 식별자만 본다: 출력은 이견 목록이어야 하고, 입력에 raw를 넣는 것은 금지여야 한다.
-  const consultOutput = valueAt(policy, "mainLane.workerReview.finalVerdictConsult.output");
-  check(
-    isNonEmptyString(consultOutput) && consultOutput.includes("objections"),
-    "mainLane.workerReview.finalVerdictConsult.output이 이견 목록(objections)으로 제한되지 않는다(상담이 판정 위임으로 번진다).",
-  );
-  const consultProhibited = valueAt(policy, "mainLane.workerReview.finalVerdictConsult.prohibited");
-  for (const member of ["diff-body", "raw-build-or-test-output", "asking-the-model-to-decide-acceptance"]) {
-    check(
-      Array.isArray(consultProhibited) && consultProhibited.includes(member),
-      `mainLane.workerReview.finalVerdictConsult.prohibited에 "${member}"가 없다(Main 컨텍스트 비용 원칙과 판정 권한이 함께 무너진다).`,
-    );
-  }
-
-  // 트리거는 특정 도메인의 어휘가 아니라 결과의 성질이다. 전역 정본이 산업 설비 목록만 들고 있으면
-  // 웹·데이터·인프라 프로젝트에서 이 계약이 "우리 얘기가 아니다"로 읽히고 감시가 통째로 빠진다.
-  // 그래서 도메인 사례를 최소 세 축으로 강제하고, 각 축이 7분류를 그 도메인 말로 사상하는지 본다.
-  const domainExamples = valueAt(policy, "routing.high-risk.materialRiskDefinition.domainExamples");
-  check(
-    isPlainObject(domainExamples),
-    "routing.high-risk.materialRiskDefinition.domainExamples가 없다(트리거가 한 도메인 어휘에 묶인다).",
-  );
-  const mappedDomains = ["web-or-app", "game-or-realtime", "native-or-desktop", "linux-or-server", "ai-or-ml", "data-or-infra"];
-  for (const domain of [...mappedDomains, "industrial-or-embedded"]) {
-    check(
-      isPlainObject(domainExamples) && Array.isArray(domainExamples[domain]) && domainExamples[domain].length > 0,
-      `routing.high-risk.materialRiskDefinition.domainExamples.${domain}이 비어 있다(그 도메인에서 트리거가 해석되지 않는다).`,
-    );
-  }
-  const codeNatureTriggers = valueAt(policy, "routing.high-risk.materialRiskDefinition.codeNatureTriggers");
-  for (const domain of mappedDomains) {
-    const rows = isPlainObject(domainExamples) && Array.isArray(domainExamples[domain]) ? domainExamples[domain].join("\n") : "";
-    for (const trigger of Array.isArray(codeNatureTriggers) ? codeNatureTriggers : []) {
-      check(
-        rows.includes(trigger),
-        `domainExamples.${domain}에 "${trigger}" 사상이 없다(그 분류가 이 도메인에서 사문화된다).`,
-      );
-    }
-  }
-  // 멀티플랫폼 차이는 별개의 가벼운 사례가 아니라 기존 분류로 들어온다. 이 단서가 없으면
-  // "플랫폼마다 다른 것"이 감면 사유처럼 읽힌다.
-  const crossPlatform = valueAt(policy, "routing.high-risk.materialRiskDefinition.domainExamples.crossPlatform");
-  check(
-    isNonEmptyString(crossPlatform) && crossPlatform.includes("never-as-a-separate-lighter-case"),
-    "domainExamples.crossPlatform이 플랫폼 차이를 별개 완화 사례로 두지 못하게 막지 않는다.",
-  );
-  const universalAuthority = valueAt(policy, "routing.high-risk.materialRiskDefinition.universalAuthority");
-  check(
-    isNonEmptyString(universalAuthority) && universalAuthority.includes("never-the-definition"),
-    "routing.high-risk.materialRiskDefinition.universalAuthority가 도메인 목록을 정의로 쓰지 못하게 막지 않는다.",
-  );
-
-  // 트리거 목록은 codeNatureTriggers 하나다. 개입 계약이 그 경로를 참조하지 않으면 목록을 다시 적은
-  // 것이고, 두 정본은 반드시 갈라진다. 추론 강도와 위험 개입은 독립이다.
-  for (const path of [
-    "routing.high-risk.mainIntervention.preEditContract.when",
-    "mainLane.workerReview.steeringCheckpoint.when",
-  ]) {
-    const value = valueAt(policy, path);
-    check(
-      isNonEmptyString(value) && value.includes("codeNatureTriggers"),
-      `${path}가 routing.high-risk.materialRiskDefinition.codeNatureTriggers를 참조하지 않는다(트리거 목록이 두 정본으로 갈라진다).`,
-    );
-  }
-
-
   // Mid-course review has explicit triggers; final acceptance is still required.
   const reviewComposition = valueAt(policy, "mainLane.workerReview.composition");
-  for (const contact of ["pre-edit-steering", "confirmed-delta-review", "final-judgement"]) {
+  for (const contact of ["confirmed-delta-review", "final-judgement"]) {
     check(
       isNonEmptyString(reviewComposition) && reviewComposition.includes(contact),
       `mainLane.workerReview.composition에 ${contact}가 없다.`,
     );
   }
   const reviewFinalScope = valueAt(policy, "mainLane.workerReview.finalScope");
-  for (const term of ["not-yet-reviewed", "drift", "without-a-new-doubt"]) {
+  for (const term of ["not-yet-reviewed", "without-a-new-doubt"]) {
     check(
       isNonEmptyString(reviewFinalScope) && reviewFinalScope.includes(term),
-      `mainLane.workerReview.finalScope가 ${term} 조건을 담지 않는다(최종 판정은 미검수 delta와 drift만 보고 이미 검수한 delta는 새 의심 없이 다시 읽지 않는다).`,
+      `mainLane.workerReview.finalScope가 ${term} 조건을 담지 않는다(최종 판정은 미검수 delta만 보고 이미 검수한 delta는 새 의심 없이 다시 읽지 않는다).`,
     );
   }
   const reviewPurposeScope = valueAt(policy, "mainLane.workerReview.purposeScope");
   for (const term of ["direction-check", "acceptance"]) {
     check(
       isNonEmptyString(reviewPurposeScope) && reviewPurposeScope.includes(term),
-      `mainLane.workerReview.purposeScope가 ${term} 구분을 담지 않는다(purpose 값과 모순되면 조향·중간 검수가 최종 수용으로 읽힌다).`,
+      `mainLane.workerReview.purposeScope가 ${term} 구분을 담지 않는다(purpose 값과 모순되면 중간 검수가 최종 수용으로 읽힌다).`,
     );
   }
-
-  // 편집 전 한 통은 analyzer가 인식하는 라벨로만 판정된다. 라벨이 정책에서 사라지면 maker는 형식을
-  // 알 수 없고 그 DM은 통째로 미완이 된다. 여기서 정규식을 복제하지 않고 문자열 존재만 본다.
-  const steeringPayload = valueAt(policy, "mainLane.workerReview.steeringCheckpoint.payload");
-  const steeringPayloadText = Array.isArray(steeringPayload) ? steeringPayload.join("\n") : "";
-  for (const label of preEditPayloadLabels) {
-    check(
-      steeringPayloadText.includes(label),
-      `mainLane.workerReview.steeringCheckpoint.payload에 인식 라벨 "${label}"이 없다(그 항목은 영원히 미완으로 판정된다).`,
-    );
-  }
-  // high-risk 사전 승인 계약은 같은 한 통을 쓴다. 두 목록이 갈라지면 같은 DM이 어느 경로로 오느냐에
-  // 따라 다른 형식으로 판정된다.
-  check(
-    JSON.stringify(valueAt(policy, "routing.high-risk.mainIntervention.preEditContract.payload")) ===
-      JSON.stringify(steeringPayload),
-    "routing.high-risk.mainIntervention.preEditContract.payload와 mainLane.workerReview.steeringCheckpoint.payload가 다르다(같은 한 통이 두 형식으로 갈라진다).",
-  );
 
   for (const path of roleReferencePaths) {
     const role = valueAt(policy, path);

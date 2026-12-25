@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,7 +46,6 @@ interface HarnessOptions {
    * exact row를 `jobs`로 돌려준다. 주지 않으면 미패치 host처럼 `jobs`가 없다.
    */
   retainedJobs?: Array<Record<string, unknown>>;
-  sessionEntries?: unknown[];
   ledgerPath?: string;
   /** ctx.sessionManager.getSessionFile() 값. child transcript는 core 규칙대로 이 파일 옆 artifacts 폴더에서 읽힌다. */
   sessionFile?: string;
@@ -61,35 +60,6 @@ interface HarnessOptions {
   session?: { current: string };
 }
 
-
-function structuralReports(sent: SentMessage[]): Array<Record<string, unknown>> {
-  const content = String(sent.at(-1)?.message.content ?? "");
-  const startMarker = "structuralSummary=";
-  const start = content.indexOf(startMarker);
-  const lineEnd = content.indexOf("\n", start);
-  const end = lineEnd < 0 ? content.length : lineEnd;
-  if (start < 0) throw new Error("pre-review structuralSummary가 없습니다.");
-  // 빈 problem·unobserved·evidenceLocators는 advisory에 싣지 않는다.
-  const summary = JSON.parse(content.slice(start + startMarker.length, end)) as {
-    details: Array<{
-      locator: string;
-      normalCount: number;
-      problem?: Record<string, unknown>;
-      unobserved?: string[];
-      evidenceLocators?: string[];
-    }>;
-  };
-  return summary.details.map((detail) => {
-    const report: Record<string, unknown> = {
-      jobId: detail.locator,
-      normalCount: detail.normalCount,
-      evidenceLocators: detail.evidenceLocators ?? [],
-      ...detail.problem,
-    };
-    for (const key of detail.unobserved ?? []) report[key] = null;
-    return report;
-  });
-}
 function createHarness(options: HarnessOptions = {}) {
   const handlers: Record<string, Handler[]> = {};
   const sent: SentMessage[] = [];
@@ -133,7 +103,7 @@ function createHarness(options: HarnessOptions = {}) {
     sessionManager: {
       getSessionId: () => options.session?.current ?? "session-1",
       getSessionFile: () => options.sessionFile ?? "/fixture/session-1.jsonl",
-      getBranch: () => options.sessionEntries ?? [],
+      getBranch: () => [],
     },
     getAsyncJobSnapshot: (request?: { jobIds?: readonly string[] }) => {
       const jobIds = request?.jobIds;
@@ -255,17 +225,6 @@ PRIMARY_DELIVERABLE: x
 OWNED_PATHS: a.ts,b.ts
 
 본문 내용은 judge에내면 안 된다.`;
-
-const PROGRESS_TASK = `TASK_GUARD:
-WORK_CLASS: feature
-PURPOSE: primary
-BLOCKS_PRIMARY: yes
-PRIMARY_DELIVERABLE: 카드가 실제 담당업무를 표시한다
-OWNED_PATHS: a.ts
-TASK_TITLE: 진행 상태와 실제 담당업무 분리
-TODO_TASKS: ["stable title 구현","focused 검증"]
-초기 formatter/lint/build/tests 모두 건너뛴다. Main이 frozen delta를 확인한 뒤 focused 검증을 해제한다.`;
-
 
 describe("jev-runtime pre-dispatch", () => {
   test("direct dispatch normalizes a candidate and spawns without invoking Jev", async () => {
@@ -391,28 +350,13 @@ describe("jev-runtime pre-dispatch", () => {
     });
   }
 
-  test("resolve and finalize quietly remind once per completed attempt without recording a verdict", async () => {
+  test("resolve and finalize send no reminder for an unjudged completed attempt", async () => {
     const harness = createHarness();
-    await spawnAndSettle(harness, "Closed", "closed", "closed-agent");
-    expect((await harness.verdict({ attemptId: "session-1#closed#0#a1", verdict: "held", reason: "waiting" })).details.ok).toBe(true);
     await spawnAndSettle(harness, "Open", "open", "open-agent");
-    const restored = createHarness({ ledgerPath: harness.ledgerPath });
-    await restored.emit("session_start", {});
-    const reminders = () => restored.sent.map(row => String(row.message.content)).filter(text => text.includes("[JevRuntime:pending-verdict]"));
-    const finalize = () => restored.emit("tool_call", { toolName: "git_finalize", input: {} });
-    const before = readFileSync(restored.ledgerPath, "utf8");
-    expect(await restored.emit("tool_call", { toolName: "cross_review", input: { action: "resolve" } })).toBeUndefined();
-    expect(reminders()).toHaveLength(1);
-    expect(reminders()[0]).toContain("attemptId=session-1#open#0#a1");
-    expect(reminders()[0]).not.toContain("#closed#");
-    expect(await finalize()).toBeUndefined();
-    expect(reminders()).toHaveLength(1);
-    expect(readFileSync(restored.ledgerPath, "utf8")).toBe(before);
-    await spawnAndSettle(restored, "Next", "next", "next-agent");
-    await finalize();
-    expect(reminders()).toHaveLength(2);
-    expect(reminders()[1]).toContain("attemptId=session-1#next#0#a1");
-    expect(reminders()[1]).not.toContain("#open#");
+    harness.sent.length = 0;
+    expect(await harness.emit("tool_call", { toolName: "cross_review", input: { action: "resolve" } })).toBeUndefined();
+    expect(await harness.emit("tool_call", { toolName: "git_finalize", input: {} })).toBeUndefined();
+    expect(harness.sent).toEqual([]);
   });
 
   for (const mode of ["restart", "spawn-rework", "spawn-rework-lower", "spawn-rework-spaced", "immediate-dm", "delayed-dm"] as const) {
@@ -770,7 +714,6 @@ describe("jev-runtime pre-dispatch", () => {
     // 원 row evict 뒤 wake job이 같은 id로 등록·완료된다.
     settleRow(Date.now() + 1);
     await deliver();
-    expect(harness.sent.filter((entry) => String(entry.message.content).includes("[JevRuntime:pre-review]") && String(entry.message.content).includes(`${assignmentId}#a2`))).toHaveLength(1);
     expect(of("dispatch").at(-1)).toMatchObject({ assignmentId, attempt: 2, attemptId: `${assignmentId}#a2`, agentId: "agent-r", jobId: "agent-r", name: "Fix" });
     expect(of("outcome").map((record) => record.attemptId)).toEqual([`${assignmentId}#a1`, `${assignmentId}#a2`]);
     expect((await harness.verdict({
@@ -1521,12 +1464,11 @@ describe("jev-runtime pre-dispatch", () => {
         recent.push(coreRow("completed", 1_000));
         await harness.emit("tool_result", proc("job-alpha", "completed"));
         await harness.emit("tool_result", wait("job-alpha", "completed"));
-        expect(harness.sent.filter((entry) => String(entry.message.content).includes("[JevRuntime:pre-review]"))).toHaveLength(1);
         expect(outcomes(harness.ledgerPath)).toEqual(["completed"]);
         expect((await accept(harness)).details).toMatchObject({ ok: true });
       });
 
-      test("session 왕복 뒤 같은 attempt의 완료는 다시 알리지 않는다", async () => {
+      test("session 왕복 뒤 같은 attempt의 완료는 다시 정산하지 않는다", async () => {
         const session = { current: "session-1" };
         const recent: Array<Record<string, unknown>> = [];
         const harness = await spawnAlpha([], recent, session);
@@ -1538,7 +1480,6 @@ describe("jev-runtime pre-dispatch", () => {
         session.current = "session-1";
         await harness.emit("session_switch", {});
         await harness.emit("tool_result", proc("job-alpha", "completed"));
-        expect(harness.sent.filter((entry) => String(entry.message.content).includes("[JevRuntime:pre-review]"))).toHaveLength(1);
         expect(outcomes(harness.ledgerPath)).toEqual(["completed"]);
       });
 
@@ -1699,13 +1640,6 @@ describe("jev-runtime 기존 Maker 자연어 추가 지시", () => {
     toolName: "write",
     input: { path: `agent://${to}`, content: message },
   });
-  // 18.19.0은 모델에 user turn으로 전달하되 extension에는 irc:incoming 관측(details.message)을 유지한다.
-  const incomingDm = (id: string, from: string, message: string) => ({
-    type: "message_start",
-    message: { role: "custom", customType: "irc:incoming", attribution: "agent", details: { id, from, message } },
-  });
-  const waitCall = (id: string) => ({ type: "tool_call", toolCallId: id, toolName: "wait", input: {} });
-  const CHECKPOINT = "위치: src/a.ts:1-40\n불변식:\n- 계약 유지\n동작 변화: 추가";
   test("writing and delivering a scope-changing instruction to a known owner does not call Jev", async () => {
     const harness = createHarness();
     await registerLiveMaker(harness);
@@ -1717,38 +1651,17 @@ describe("jev-runtime 기존 Maker 자연어 추가 지시", () => {
     await tick.promise;
     expect(harness.sent).toHaveLength(0);
   });
-
-  test("미회신 maker 체크포인트는 다음 wait 전에 한 번 알리고, 수신 뒤 같은 Maker로 간 첫 DM만 답으로 본다", async () => {
+  test("Maker의 DM에 답하지 않고 wait해도 알림을 내지 않는다", async () => {
     const harness = createHarness();
     await registerLiveMaker(harness, "Parser");
-    await registerLiveMaker(harness, "Sheet");
-    // 수신 전에 보낸 DM과 agent://all 브로드캐스트는 답이 아니다.
-    await harness.emit("tool_call", ownerMessage("approved", "Parser"));
-    await harness.emit("message_start", incomingDm("158c0220f80b33f6", "Parser", CHECKPOINT));
-    await harness.emit("message_start", incomingDm("158c02646acb33f7", "Sheet", CHECKPOINT));
-    await harness.emit("message_start", incomingDm("158c0269a84b33f8", "Stranger", CHECKPOINT));
+    harness.sent.length = 0;
     await harness.emit("message_start", {
       type: "message_start",
-      message: {
-        role: "custom", customType: "irc:incoming", attribution: "agent",
-        details: { id: "158c0269a84b33f9", from: "Parser", message: CHECKPOINT, wakeRelay: true },
-      },
+      message: { role: "custom", customType: "irc:incoming", attribution: "agent", details: { id: "dm1", from: "Parser", message: "위치: src/a.ts:1-40" } },
     });
-    await harness.emit("tool_call", ownerMessage("approved", "all"));
-    await harness.emit("tool_call", ownerMessage("approved", "Sheet"));
-    harness.sent.length = 0;
-    await harness.emit("tool_call", waitCall("w2"));
-    await harness.emit("tool_call", waitCall("w3"));
-
-    expect(harness.sent).toHaveLength(1);
-    const advisory = String(harness.sent[0]!.message.content);
-    expect(advisory).toContain("[JevRuntime:pre-wait-unanswered-checkpoint]");
-    expect(advisory).toContain("Parser(id=158c0220f80b33f6)");
-    expect(advisory).toContain("write agent://");
-    expect(advisory).not.toContain("Sheet(");
-    expect(advisory).not.toContain("Stranger");
+    await harness.emit("tool_call", { type: "tool_call", toolCallId: "w2", toolName: "wait", input: {} });
+    expect(harness.sent).toEqual([]);
   });
-
 });
 
 describe("Jev live-resource cleanup guard", () => {
@@ -1887,530 +1800,77 @@ describe("Jev live-resource cleanup guard", () => {
   });
 });
 
-describe("jev-runtime pre-review", () => {
-  const asyncResult = (jobId: string, extra: Record<string, unknown> = {}) => ({
+// 2026-12-25 사용자 결정: 완료 알림(pre-review)은 없앴고 원장 정산만 남았다.
+describe("jev-runtime 완료 정산", () => {
+  const outcomes = (harness: { ledgerPath: string }) => existsSync(harness.ledgerPath)
+    ? readFileSync(harness.ledgerPath, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.type === "outcome")
+    : [];
+  const asyncResult = (job: Record<string, unknown>) => ({
     type: "message_start",
-    message: {
-      role: "custom",
-      customType: "async-result",
-      attribution: "agent",
-      details: {
-        jobs: [
-          {
-            jobId,
-            type: "task",
-            status: "completed",
-            label: "Maker",
-            schema: { status: "valid", data: { validation: {}, changed_paths: [] } },
-            ...extra,
-          },
-        ],
-      },
-    },
+    message: { role: "custom", customType: "async-result", attribution: "agent", details: { jobs: [{ type: "task", status: "completed", ...job }] } },
   });
-
-  const todoResult = (
-    input: Record<string, unknown>,
-    tasks: Array<{ content: string; status: string }>,
-  ) => ({
-    type: "tool_result",
-    toolCallId: "todo-result",
-    toolName: "todo",
-    input,
-    content: [{ type: "text", text: "todo updated" }],
-    isError: false,
-    details: { phases: [{ name: "구현", tasks }] },
-  });
-
-  test("async-result의 settled task job에서 한 번 판정한다", async () => {
-    const harness = createHarness();
-    await harness.emit("message_start", asyncResult("job-1"));
-    expect(String(harness.sent[0]!.message.content)).toContain("[JevRuntime:pre-review]");
-    const report = structuralReports(harness.sent)[0]!;
-    expect(report.jobId).toBe("job-1");
-    expect(report.normalCount).toBe(4);
-    expect(report.terminalRevisionPresent).toBe(false);
-    expect(report).not.toHaveProperty("dataKeys");
-    // validation 맵이 비어 있으면 미관측이므로 null이다.
-    expect(report.unverifiedCount).toBeNull();
-    expect(report.unresolvedCount).toBeNull();
-  });
-
-  test("list-shaped evidence points to the original rows without granting acceptance", async () => {
-    const harness = createHarness();
-    await harness.emit("message_start", asyncResult("contract", {
-      schema: { status: "valid", data: {
-        revision: "r1",
-        validation: [{ acceptance: 1, state: "met", evidence: "not a verified locator" }, { acceptance: 2, state: "met" }],
-        unresolved: "Run the completed implementation against the contract.",
-      } },
-    }));
-    const report = structuralReports(harness.sent)[0]!;
-    expect(report.unverifiedCount).toBeNull();
-    expect(report.unresolvedCount).toBeNull();
-    expect(String(harness.sent[0]!.message.content)).toContain("unresolved (text, count unknown)");
-    expect(report.evidenceLocators).toEqual([]);
-    expect(String(harness.sent[0]!.message.content)).toContain("validation[0..1] (unmapped)");
-    expect(String(harness.sent[0]!.message.content)).not.toContain("not a verified locator");
-  });
-
-  test("free-form absence is neither an open issue nor evidence of zero issues", async () => {
-    const harness = createHarness();
-    await harness.emit("message_start", asyncResult("note", {
-      schema: { status: "valid", data: { unresolved: "none" } },
-    }));
-    expect(structuralReports(harness.sent)[0]!.unresolvedCount).toBeNull();
-    expect(String(harness.sent[0]!.message.content)).toContain("unresolved (text, count unknown)");
-  });
-  test("구조 요약은 관측된 0과 미관측 null을 구분하고 job detail locator를 보존한다", async () => {
-    const unobserved = createHarness();
-    await unobserved.emit("message_start", asyncResult("job-null"));
-    const unobservedAdvisory = String(unobserved.sent[0]!.message.content);
-    expect(unobservedAdvisory).toContain("unverified=미관측(1건:job-null)");
-    expect(unobservedAdvisory).toContain("unresolved=미관측(1건:job-null)");
-    expect(unobservedAdvisory).toContain("\"locator\":\"job-null\"");
-    expect(unobservedAdvisory).not.toContain("structuralReports=");
-
-    const observed = createHarness();
-    await observed.emit("message_start", asyncResult("job-zero", {
-      schema: {
-        status: "valid",
-        data: {
-          revision: "rev-zero",
-          changed_paths: [],
-          unresolved: [],
-          validation: {
-            focused: { state: "met", evidence_locator: "artifact://focused-zero" },
-          },
-        },
-      },
-    }));
-    const observedAdvisory = String(observed.sent[0]!.message.content);
-    expect(observedAdvisory).toContain("unverified=0");
-    expect(observedAdvisory).toContain("unresolved=0");
-    expect(observedAdvisory).toContain("\"normalCount\":");
-    expect(observedAdvisory).toContain("\"evidenceLocators\":[\"artifact://focused-zero\"]");
-    expect(observedAdvisory).not.toContain("\"unverifiedCount\":0");
-    expect(observedAdvisory).not.toContain("\"unresolvedCount\":0");
-    expect(observedAdvisory).not.toContain("\"dataKeys\"");
-    expect(observedAdvisory).not.toContain("\"changed_paths\"");
-  });
-
-
-  test("부정·질문·인용·approved marker는 검증 권한 상태나 실행 advisory를 만들지 않는다", async () => {
-    const harness = createHarness();
-    await harness.emit("tool_result", todoResult(
-      { op: "init" },
-      [
-        { content: "stable title 구현", status: "in_progress" },
-        { content: "focused 검증", status: "pending" },
-      ],
-    ));
-    await registerLiveMaker(harness, "ProgressVisibility", PROGRESS_TASK);
-    const messages = [
-      "focused 검증을 허용한 건 아니지?",
-      "focused 검증을 실행하지 마.",
-      "> focused 검증 허용: 실행해.",
-      "approved: focused 검증",
-    ];
-    const sentBefore = harness.sent.length;
-    for (const [index, message] of messages.entries()) {
-      await harness.emit("tool_call", {
-        type: "tool_call",
-        toolCallId: `permission-false-positive-${index}`,
-        toolName: "write",
-        input: { path: "agent://ProgressVisibility", content: message },
-      });
-    }
-    expect(harness.sent).toHaveLength(sentBefore);
-    const ownerAdvisories = harness.sent.map((entry) => String(entry.message.content)).join("\n");
-    expect(ownerAdvisories).not.toContain("exact 허용");
-    expect(ownerAdvisories).not.toContain("initial hold보다");
-    harness.sent.length = 0;
-
-    await harness.emit("message_start", asyncResult("job-ProgressVisibility", {
-      schema: {
-        status: "valid",
-        data: {
-          revision: "rev-no-permission-inference",
-          changed_paths: ["a.ts"],
-          unresolved: [],
-          validation: {
-            "stable title 구현": {
-              state: "met",
-              evidence_locator: "artifact://progress/stable-title.log",
-            },
-            "focused 검증": {
-              state: "unverified",
-              blocker: "focused 검증은 승인 대기 중",
-              approved: true,
-            },
-          },
-        },
-      },
-    }));
-    const advisory = String(harness.sent[0]!.message.content);
-    expect(advisory).not.toContain("검증 허용 충돌");
-    expect(advisory).not.toContain("todoPermissionConflictCount");
-    expect(advisory).toContain("artifact://progress/stable-title.log");
-    expect(structuralReports(harness.sent)[0]?.todoValidationWaitingCount).toBe(1);
-  });
-
-  test("Main 직접 DM은 원문 write agent:// call을 차단하지 않고 자동 허용 상태도 만들지 않는다", async () => {
-    const harness = createHarness();
-    await registerLiveMaker(harness, "ProgressVisibility", PROGRESS_TASK);
-    const result = await harness.emit("tool_call", {
-      type: "tool_call",
-      toolCallId: "main-exact-focused-command",
-      toolName: "write",
-      input: {
-        path: "agent://ProgressVisibility",
-        content: "focused 검증 명령 `bun test agent/extensions/tests/task-progress.test.ts`을 실행하세요.",
-      },
-    });
-    expect(result).toBeUndefined();
-    expect(harness.sent).toHaveLength(0);
-    const advisory = harness.sent.map((entry) => String(entry.message.content)).join("\n");
-    expect(advisory).not.toContain("exact 허용");
-    expect(advisory).not.toContain("initial hold보다");
-  });
-
-  test("child 완료 상태만으로 Main 수용하지 않고 성공한 exact todo done receipt만 센다", async () => {
-    const terminal = {
-      schema: {
-        status: "valid",
-        data: {
-          revision: "rev-accept-1",
-          changed_paths: ["a.ts"],
-          unresolved: [],
-          validation: {
-            "stable title 구현": {
-              state: "met",
-              evidence: "artifact://progress/stable-title.log",
-            },
-            "focused 검증": {
-              state: "met",
-              evidence: "artifact://progress/focused.log",
-            },
-          },
-        },
-      },
-    };
-
-    const lifecycleOnly = createHarness();
-    await lifecycleOnly.emit("tool_result", todoResult(
-      { op: "init" },
-      [
-        { content: "stable title 구현", status: "in_progress" },
-        { content: "focused 검증", status: "in_progress" },
-      ],
-    ));
-    await registerLiveMaker(lifecycleOnly, "ProgressVisibility", [PROGRESS_TASK, 'TODO_TASKS: ["does not bind"]\nVerify the first stage.']);
-    await lifecycleOnly.emit("tool_result", todoResult(
-      { op: "view" },
-      [
-        { content: "stable title 구현", status: "completed" },
-        { content: "focused 검증", status: "in_progress" },
-      ],
-    ));
-    await lifecycleOnly.emit("message_start", asyncResult("job-ProgressVisibility", terminal));
-    const lifecycleReport = structuralReports(lifecycleOnly.sent)[0]!;
-    expect(lifecycleReport).not.toHaveProperty("todoMainAcceptedCount");
-    expect(lifecycleReport).not.toHaveProperty("todoReadyForMainAcceptanceCount");
-    expect(lifecycleReport.todoUnattributedCompletedCount).toBe(1);
-    expect(String(lifecycleOnly.sent[0]!.message.content)).toContain("Main 수용 후보=1");
-
-    const explicitDone = createHarness();
-    await explicitDone.emit("tool_result", todoResult(
-      { op: "init" },
-      [
-        { content: "stable title 구현", status: "in_progress" },
-        { content: "focused 검증", status: "in_progress" },
-      ],
-    ));
-    await registerLiveMaker(explicitDone, "ProgressVisibility", PROGRESS_TASK);
-    await explicitDone.emit("tool_result", todoResult(
-      { op: "done", task: "stable title 구현" },
-      [
-        { content: "stable title 구현", status: "completed" },
-        { content: "focused 검증", status: "in_progress" },
-      ],
-    ));
-    await explicitDone.emit("message_start", asyncResult("job-ProgressVisibility", terminal));
-    const acceptedReport = structuralReports(explicitDone.sent)[0]!;
-    expect(acceptedReport).not.toHaveProperty("todoMainAcceptedCount");
-    expect(acceptedReport).not.toHaveProperty("todoUnattributedCompletedCount");
-  });
-
-  test("같은 문구 init 계획교체 뒤 늦은 child 결과를 새 TODO에 연결하지 않는다", async () => {
-    const harness = createHarness();
-    const tasks = [
-      { content: "stable title 구현", status: "in_progress" },
-      { content: "focused 검증", status: "pending" },
-    ];
-    await harness.emit("tool_result", todoResult({ op: "init" }, tasks));
-    await registerLiveMaker(harness, "ProgressVisibility", [PROGRESS_TASK, 'TODO_TASKS: ["does not bind"]\nVerify the first stage.']);
-    await harness.emit("tool_result", todoResult({ op: "init" }, tasks));
-    await harness.emit("message_start", asyncResult("job-ProgressVisibility", {
-      schema: {
-        status: "valid",
-        data: {
-          revision: "rev-late-1",
-          changed_paths: ["a.ts"],
-          unresolved: [],
-          validation: {
-            "stable title 구현": { state: "met", evidence: "artifact://old-child/stable" },
-            "focused 검증": { state: "met", evidence: "artifact://old-child/focused" },
-          },
-        },
-      },
-    }));
-    const report = structuralReports(harness.sent)[0]!;
-    expect(report.todoStaleBindingCount).toBe(2);
-    expect(report).not.toHaveProperty("todoReadyForMainAcceptanceCount");
-    expect(String(harness.sent[0]!.message.content)).toContain("Main 수용 후보=0");
-  });
-
-  test("state 없는 validation 항목은 미확인으로 보존한다", async () => {
-    const harness = createHarness();
-    await harness.emit("message_start", {
-      type: "message_start",
-      message: {
-        role: "custom",
-        customType: "async-result",
-        attribution: "agent",
-        details: {
-          jobs: [
-            {
-              jobId: "job-x",
-              type: "task",
-              status: "completed",
-              schema: {
-                status: "valid",
-                data: {
-                  validation: { build: { state: "met" }, lint: { note: "ran" } },
-                  unresolved: ["a"],
-                },
-              },
-            },
-          ],
-        },
-      },
-    });
-    const report = structuralReports(harness.sent)[0]!;
-    // state:"met"만 있고 evidence locator가 없는 항목과 형식 불명 항목 모두 미확인이다.
-    expect(report.unverifiedCount).toBe(2);
-    expect(report.unresolvedCount).toBe(1);
-  });
-
-  test("같은 jobId는 async-result와 read proc:// 경로에서 중복 판정하지 않는다", async () => {
-    const harness = createHarness();
-    const procRead = (id: string, path: string, proc: Record<string, unknown>) => ({
-      type: "tool_result",
-      toolCallId: id,
-      toolName: "read",
-      input: { path },
-      content: [{ type: "text", text: "done" }],
-      isError: false,
-      details: { proc },
-    });
-    await harness.emit("message_start", asyncResult("job-1"));
-    await harness.emit("tool_result", procRead("r1", "proc://", {
-      jobs: [{ id: "job-1", type: "task", status: "completed", label: "Maker" }],
-    }));
-    expect(harness.sent).toHaveLength(1);
-    // 단건 read proc://<id>는 details.proc.job 하나로 온다.
-    await harness.emit("tool_result", procRead("r2", "proc://job-2", {
-      job: { id: "job-2", type: "task", status: "completed", label: "Maker" },
-    }));
-    expect(harness.sent).toHaveLength(2);
-    expect(String(harness.sent[1]!.message.content)).toContain("via=read proc://");
-    // proc://가 아닌 read는 같은 모양의 details가 있어도 경계가 아니다.
-    await harness.emit("tool_result", procRead("r3", "notes/proc.md", {
-      job: { id: "job-3", type: "task", status: "completed", label: "Maker" },
-    }));
-    expect(harness.sent).toHaveLength(2);
-  });
-
-  test("wait가 먼저 settled 결과를 회수해도 같은 dedupe로 판정한다", async () => {
-    const harness = createHarness();
+  const settled = (via: "async-result" | "wait" | "read proc://", job: Record<string, unknown>): [string, unknown] => via === "async-result"
+    ? ["message_start", asyncResult(job)]
+    : ["tool_result", {
+      type: "tool_result", toolName: via === "wait" ? "wait" : "read", toolCallId: "settle", isError: false, content: [],
+      input: { path: `proc://${String(job.id)}` }, details: via === "wait" ? { jobs: [job] } : { proc: { job } },
+    }];
+  async function spawnChild(harness: EventHarness, name: string) {
+    const call = taskCall(`spawn-${name}`, GUARDED_TASK, { name, model: "test/local:auto" });
+    expect(await harness.emit("tool_call", call)).toBeUndefined();
     await harness.emit("tool_result", {
-      type: "tool_result",
-      toolCallId: "h1",
-      toolName: "wait",
-      input: {},
-      content: [{ type: "text", text: "done" }],
-      isError: false,
-      details: {
-        jobs: [
-          {
-            id: "job-9",
-            type: "task",
-            status: "completed",
-            label: "Maker",
-            structured: { status: "invalid", error: "schema mismatch" },
-          },
-        ],
-      },
-    });
-    expect(harness.sent).toHaveLength(1);
-    const report = structuralReports(harness.sent)[0]!;
-    expect(report.jobId).toBe("job-9");
-    expect(report.schemaStatus).toBe("invalid");
-    expect(report.hasError).toBe(true);
-    await harness.emit("tool_result", {
-      type: "tool_result", toolCallId: "proc-dup", toolName: "read", input: { path: "proc://job-9" },
-      content: [{ type: "text", text: "done" }], isError: false,
-      details: { proc: { job: { id: "job-9", type: "task", status: "completed", label: "Maker" } } },
-    });
-    expect(harness.sent).toHaveLength(1);
-    await harness.emit("message_start", asyncResult("job-9"));
-    expect(harness.sent).toHaveLength(1);
-  });
-
-  test("running job과 task가 아닌 job은 판정하지 않는다", async () => {
-    const harness = createHarness();
-    await harness.emit("message_start", {
-      type: "message_start",
-      message: {
-        role: "custom",
-        customType: "async-result",
-        attribution: "agent",
-        details: {
-          jobs: [
-            { jobId: "j1", type: "task", status: "running" },
-            { jobId: "j2", type: "bash", status: "completed" },
-          ],
-        },
-      },
-    });
-    expect(harness.sent).toHaveLength(0);
-  });
-
-  test("자기 advisory 메시지는 재귀하지 않는다", async () => {
-    const harness = createHarness();
-    await harness.emit("message_start", {
-      type: "message_start",
-      message: {
-        role: "custom",
-        customType: "jev-runtime-advisory",
-        content: "[JevRuntime:pre-review] ...",
-      },
-    });
-    expect(harness.sent).toHaveLength(0);
-  });
-
-  test("본문 JSON으로 온 보고의 unresolved도 TODO 수용 후보를 막는다(#21)", async () => {
-    const harness = createHarness();
-    const names = ["stable title 구현", "focused 검증"];
-    await harness.emit("tool_result", todoResult(
-      { op: "init" },
-      names.map((content) => ({ content, status: "in_progress" })),
-    ));
-    await registerLiveMaker(harness, "ProgressVisibility", PROGRESS_TASK);
-    const report = {
-      revision: "fixture-rev-1",
-      validation: Object.fromEntries(names.map((name) => [name, { state: "met", evidence: `fixture://logs/${name}` }])),
-      unresolved: ["fixture: regression still open"],
-    };
-    await harness.emit("message_start", {
-      type: "message_start",
-      message: {
-        role: "custom", customType: "async-result", attribution: "agent",
-        details: { jobs: [{ jobId: "job-ProgressVisibility", type: "task", status: "completed" }] },
-        content: `<task-result id="agent-ProgressVisibility"><output>${JSON.stringify(report)}</output></task-result>`,
-      },
-    });
-    const advisory = String(harness.sent.at(-1)?.message.content);
-    expect(advisory).toContain("Main 수용 후보=0");
-    expect(advisory).toContain("unresolved=1");
-  });
-
-  const createReviewHarness = createHarness;
-
-  async function finishReviewSpawn(harness: EventHarness, name: string, task: string) {
-    await harness.emit("tool_result", {
-      ...taskCall(`spawn-${name}`, task, { name, model: "test/local:auto" }),
-      type: "tool_result", isError: false, content: [],
+      ...call, type: "tool_result", isError: false, content: [],
       details: { async: { jobId: `job-${name}` }, progress: [{ index: 0, id: `agent-${name}`, status: "running" }] },
     });
   }
 
-  for (const via of ["async-result", "wait", "read proc://"] as const) {
-    test(`full completion preserves late evidence beyond preview through ${via}`, async () => {
-      const harness = createReviewHarness({ asyncJobs: [{ id: "job-Full", agentId: "agent-Full", startTime: 100 }] });
-      const task = await beginReviewTask(harness, "Full");
-      await finishReviewSpawn(harness, "Full", task);
-      const output = JSON.stringify({
-        revision: "rev-full",
-        summary: "long report ".repeat(800),
-        validation: { requestedBehavior: { state: "met", evidence: "artifact://full-proof" } },
-        unresolved: [],
-      });
-      const job = {
-        id: "job-Full", jobId: "job-Full", type: "task", status: "completed",
-        resultText: `<preview>${output.slice(0, 5000)}</preview>`,
-        completion: { agentId: "agent-Full", startTime: 100, output },
-      };
-      if (via === "async-result") {
-        await harness.emit("message_start", { message: { role: "custom", customType: "async-result", details: { jobs: [job] } } });
-      } else {
-        await harness.emit("tool_result", {
-          toolName: via === "wait" ? "wait" : "read", toolCallId: "settle", input: { path: "proc://job-Full" },
-          isError: false, content: [],
-          details: via === "wait" ? { jobs: [job] } : { proc: { job } },
-        });
-      }
-      expect(structuralReports(harness.sent)[0]!.evidenceLocators).toEqual(["artifact://full-proof"]);
-      expect(String(harness.sent.at(-1)?.message.content)).toContain("unverified=0");
-      expect(String(harness.sent.at(-1)?.message.content)).toContain("unresolved=0");
-    });
-  }
-
-  test("absent full output and unbound run keep evidence unknown", async () => {
-    for (const knownStart of [100, undefined]) {
-      const harness = createReviewHarness({ asyncJobs: [{ id: "job-Missing", agentId: "agent-Missing", startTime: knownStart }] });
-      const task = await beginReviewTask(harness, "Missing");
-      await finishReviewSpawn(harness, "Missing", task);
-      await harness.emit("message_start", asyncResult("job-Missing", {
-        schema: undefined,
-        resultText: '{"revision":"rev-missing","summary":"' + "x".repeat(5000),
-        ...(knownStart === undefined ? { completion: { agentId: "agent-Missing", startTime: 100, output: '{"validation":{"x":{"state":"met","evidence":"wrong"}},"unresolved":[]}' } } : {}),
-      }));
-      const report = structuralReports(harness.sent)[0]!;
-      expect(report.unverifiedCount).toBeNull();
-      expect(report.unresolvedCount).toBeNull();
-      expect(report.evidenceLocators).toEqual([]);
-    }
+  const CHANNELS = ["async-result", "wait", "read proc://"] as const;
+  for (const via of CHANNELS) test(`${via}로 온 완료를 알림 없이 한 번 기록하고 preview에서 잘린 revision도 읽는다`, async () => {
+    const harness = createHarness({ asyncJobs: [{ id: "job-Full", agentId: "agent-Full", startTime: 100 }] });
+    await spawnChild(harness, "Full");
+    harness.sent.length = 0;
+    const output = JSON.stringify({ summary: "long report ".repeat(800), revision: "rev-full" });
+    const job = {
+      id: "job-Full", jobId: "job-Full", type: "task", status: "completed",
+      resultText: `<preview>${output.slice(0, 5000)}</preview>`,
+      completion: { agentId: "agent-Full", startTime: 100, output },
+    };
+    for (const channel of [via, ...CHANNELS]) await harness.emit(...settled(channel, job));
+    expect(harness.sent).toEqual([]);
+    expect(outcomes(harness)).toEqual([expect.objectContaining({ attemptId: "session-1#spawn-Full#0#a1", status: "completed", sourceRevision: "rev-full" })]);
   });
 
-  test("mismatched agent and reused run cannot consume current attempt evidence or review slot", async () => {
-    const harness = createReviewHarness({ asyncJobs: [{ id: "job-Reused", agentId: "agent-Reused", startTime: 200 }] });
-    const task = await beginReviewTask(harness, "Reused");
-    await finishReviewSpawn(harness, "Reused", task);
-    const before = harness.sent.length;
-    const output = JSON.stringify({ revision: "new", validation: { behavior: { state: "met", evidence: "artifact://new" } }, unresolved: [] });
+  test("다른 agent나 옛 실행의 완료는 현재 attempt를 정산하지 않는다", async () => {
+    const harness = createHarness({ asyncJobs: [{ id: "job-Reused", agentId: "agent-Reused", startTime: 200 }] });
+    await spawnChild(harness, "Reused");
+    const output = JSON.stringify({ revision: "new" });
     for (const completion of [
       { agentId: "other-agent", startTime: 200, output },
       { agentId: "agent-Reused", startTime: 100, output },
-    ]) await harness.emit("message_start", asyncResult("job-Reused", { schema: undefined, completion }));
-    expect(harness.sent).toHaveLength(before);
-    expect(readFileSync(harness.ledgerPath, "utf8")).not.toContain('"type":"outcome"');
-    await harness.emit("message_start", asyncResult("job-Reused", {
-      schema: undefined, completion: { agentId: "agent-Reused", startTime: 200, output },
-    }));
-    expect(structuralReports(harness.sent)[0]!.evidenceLocators).toEqual(["artifact://new"]);
+    ]) await harness.emit("message_start", asyncResult({ jobId: "job-Reused", completion }));
+    expect(outcomes(harness)).toEqual([]);
+    await harness.emit("message_start", asyncResult({ jobId: "job-Reused", completion: { agentId: "agent-Reused", startTime: 200, output } }));
+    expect(outcomes(harness)).toEqual([expect.objectContaining({ sourceRevision: "new" })]);
   });
 
-  test("pending rework recovers only the newly observed run and retains its original request", async () => {
+  test("실행 중인 job, task가 아닌 job, proc://가 아닌 read는 정산하지 않는다", async () => {
+    const harness = createHarness();
+    await spawnChild(harness, "Live");
+    await harness.emit("message_start", asyncResult({ jobId: "job-Live", status: "running" }));
+    await harness.emit("message_start", asyncResult({ jobId: "job-Live", type: "bash" }));
+    await harness.emit("tool_result", {
+      type: "tool_result", toolCallId: "r", toolName: "read", input: { path: "notes/proc.md" }, isError: false, content: [],
+      details: { proc: { job: { id: "job-Live", type: "task", status: "completed" } } },
+    });
+    expect(outcomes(harness)).toEqual([]);
+  });
+
+  test("pending rework settles only the newly observed run as the next attempt", async () => {
     const jobs = [{ id: "job-Resume", agentId: "agent-Resume", startTime: 100 }];
-    const harness = createReviewHarness({ asyncJobs: jobs });
-    await harness.emit("message_start", { message: { role: "user", content: "Original full scope", timestamp: 501 } });
-    const task = await beginReviewTask(harness, "Resume");
-    await finishReviewSpawn(harness, "Resume", task);
-    await harness.emit("message_start", asyncResult("job-Resume", { agentId: "agent-Resume" }));
+    const harness = createHarness({ asyncJobs: jobs });
+    await spawnChild(harness, "Resume");
+    await harness.emit("message_start", asyncResult({ jobId: "job-Resume", agentId: "agent-Resume" }));
     jobs.splice(0);
-    await harness.emit("message_start", { message: { role: "user", content: "A different request", timestamp: 502 } });
     const write = {
       toolName: "write", toolCallId: "rework-write",
       input: { path: "agent://agent-Resume", content: "REWORK task_id=Resume role=maker previous_revision=r1 next_revision=r2\nKeep original scope." },
@@ -2419,88 +1879,11 @@ describe("jev-runtime pre-review", () => {
     await harness.emit("tool_result", { ...write, isError: false, content: [] });
     const startTime = Date.now() + 10;
     jobs.push({ id: "job-Resume", agentId: "agent-Resume", startTime });
-    const output = JSON.stringify({ revision: "r2", summary: "x".repeat(6000), validation: { A: { state: "met", evidence: "artifact://resume-full" } }, unresolved: [] });
-    const before = harness.sent.length;
-    await harness.emit("message_start", asyncResult("job-Resume", { schema: undefined, completion: { agentId: "agent-Resume", startTime: 100, output } }));
-    expect(harness.sent).toHaveLength(before);
-    await harness.emit("message_start", asyncResult("job-Resume", { schema: undefined, completion: { agentId: "agent-Resume", startTime, output } }));
-    expect(structuralReports(harness.sent)[0]!.evidenceLocators).toEqual(["artifact://resume-full"]);
-    expect(reviewSources(harness)).toBe("원 요청 위치(session:session-1): job-Resume request=message:501 brief=tool-call:spawn-Resume/task conversation=/fixture/session-1.jsonl");
-    expect(String(harness.sent.at(-1)?.message.content)).toContain("session-1#spawn-Resume#0#a2");
-  });
-
-  /** pre-review 한 줄의 "원 요청 위치" 부분. 2026-10-28부터 발췌 없이 위치만 싣고, 이 session 접두는 한 번만 적는다. */
-  function reviewSources(harness: { sent: SentMessage[] }): string {
-    const text = String(harness.sent.at(-1)?.message.content);
-    return text.slice(text.indexOf("원 요청 위치"), text.indexOf(". structuralSummary="));
-  }
-
-  async function beginReviewTask(harness: EventHarness, name: string, task = `${GUARDED_TASK}\n# Acceptance\nDeliver all three requested behaviors.`) {
-    const result = await harness.emit("tool_call", taskCall(`spawn-${name}`, task, { name, model: "test/local:auto" }));
-    expect(result).toBeUndefined();
-    return task;
-  }
-
-  test("review origin survives new request during spawn and late concurrent completion", async () => {
-    const harness = createReviewHarness();
-    await harness.emit("message_start", { message: { role: "user", content: "Do all three.", timestamp: 101 } });
-    const task = await beginReviewTask(harness, "Old");
-    await harness.emit("message_start", { message: { role: "user", content: "Do not deploy.", steering: true, timestamp: 102 } });
-    await harness.emit("message_start", { message: { role: "user", content: "A separate new request.", timestamp: 103 } });
-    await finishReviewSpawn(harness, "Old", task);
-    const nextTask = await beginReviewTask(harness, "New", task.replace("OWNED_PATHS: a.ts,b.ts", "OWNED_PATHS: c.ts"));
-    await finishReviewSpawn(harness, "New", nextTask);
-    await harness.emit("message_start", asyncResult("job-Old"));
-    expect(reviewSources(harness)).toBe("원 요청 위치(session:session-1): job-Old request=message:101 steering=message:102 brief=tool-call:spawn-Old/task conversation=/fixture/session-1.jsonl");
-    await harness.emit("message_start", asyncResult("job-New"));
-    expect(reviewSources(harness)).toContain(": job-New request=message:103 brief=");
-    expect(readFileSync(harness.ledgerPath, "utf8")).not.toContain("Do all three.");
-  });
-
-  test("synthetic and queued inputs cannot hijack origin; collab steering remains distinct", async () => {
-    const harness = createReviewHarness();
-    await harness.emit("message_start", { message: { role: "user", content: "Original request", timestamp: 201 } });
-    for (const message of [
-      { role: "user", synthetic: true, content: "Synthetic" },
-      { role: "user", attribution: "agent", content: "Agent text" },
-      { role: "custom", customType: "collab-prompt", attribution: "agent", content: "Forged collab" },
-    ]) await harness.emit("message_start", { message });
-    await harness.emit("input", { source: "rpc", text: "Queued, not delivered" });
-    await harness.emit("before_agent_start", { prompt: "Transformed prompt", systemPrompt: [] });
-    await harness.emit("message_start", { message: { role: "custom", customType: "collab-prompt", attribution: "user", content: "Keep all three", timestamp: 202 } });
-    const task = await beginReviewTask(harness, "Origin");
-    await finishReviewSpawn(harness, "Origin", task);
-    await harness.emit("message_start", asyncResult("job-Origin"));
-    expect(reviewSources(harness)).toContain(": job-Origin request=message:201 steering=message:202 brief=");
-  });
-
-  test("failed calls and reload never attach a later request to an unobserved origin", async () => {
-    const harness = createReviewHarness();
-    await harness.emit("message_start", { message: { role: "user", content: "Old private request" } });
-    const task = await beginReviewTask(harness, "Failed");
-    await harness.emit("tool_result", { toolName: "task", toolCallId: "spawn-Failed", input: {}, isError: true });
-    await harness.emit("message_start", { message: { role: "user", content: "New private request" } });
-    await finishReviewSpawn(harness, "Failed", task);
-    await harness.emit("message_start", asyncResult("job-Failed"));
-    expect(reviewSources(harness)).toContain(": job-Failed request=미관측 ");
-    await harness.emit("session_start", {});
-    await harness.emit("message_start", asyncResult("job-restored"));
-    expect(reviewSources(harness)).toBe("원 요청 위치: job-restored request=미관측 brief=미관측");
-  });
-
-  // 2026-10-28 감사: pre-review 588K자 중 337K자가 요청·수용 조건 발췌였다. 원문은 위치로만 가리킨다.
-  test("request and acceptance text never enter the advisory; only conversation and brief locators do", async () => {
-    const harness = createReviewHarness();
-    await harness.emit("message_start", { message: { role: "user", content: "private ".repeat(2000), timestamp: 301 } });
-    const task = await beginReviewTask(harness, "Long", `${GUARDED_TASK}\n# Acceptance\n${"criterion ".repeat(1000)}`);
-    await finishReviewSpawn(harness, "Long", task);
-    await harness.emit("message_start", asyncResult("job-Long"));
-    const content = String(harness.sent.at(-1)?.message.content);
-    expect(content).not.toContain("private");
-    expect(content).not.toContain("criterion");
-    // 구조 수치는 한 줄이고, 그 밖의 줄은 child별 skill 읽기 관측 한 줄뿐이다(원문 발췌 없음).
-    expect(content.split("\n").filter((line) => !line.startsWith("[skill-read] "))).toHaveLength(1);
-    expect(reviewSources(harness)).toBe("원 요청 위치(session:session-1): job-Long request=message:301 brief=tool-call:spawn-Long/task conversation=/fixture/session-1.jsonl");
+    const output = JSON.stringify({ revision: "r2" });
+    await harness.emit("message_start", asyncResult({ jobId: "job-Resume", completion: { agentId: "agent-Resume", startTime: 100, output } }));
+    expect(outcomes(harness)).toHaveLength(1);
+    await harness.emit("message_start", asyncResult({ jobId: "job-Resume", completion: { agentId: "agent-Resume", startTime, output } }));
+    expect(outcomes(harness).map((record) => record.attemptId)).toEqual(["session-1#spawn-Resume#0#a1", "session-1#spawn-Resume#0#a2"]);
   });
 
   test("a REWORK attempt keeps the legacy source attempt's required skills", async () => {
@@ -2746,46 +2129,6 @@ describe("Jev cancellation observation and session transitions", () => {
       expect(outcomes(harness.ledgerPath)).toEqual(["agent-alpha:cancelled"]);
     });
   });
-
-    test("같은 세션 reload는 durable TODO 정본을 다시 읽어 그 정본에 묶인 Maker 결과를 점검하고, 이미 낸 점검은 되풀이하지 않는다", async () => {
-      const entries: unknown[] = [];
-      const harness = createHarness({ sessionEntries: entries });
-      await harness.emit("session_start", { type: "session_start" });
-      // reload 사이 durable branch에 TODO 정본이 생겼다. live 상태는 이를 아직 모른다.
-      entries.push({
-        type: "message",
-        message: {
-          role: "toolResult",
-          toolName: "todo",
-          isError: false,
-          details: { phases: [{ name: "구현", tasks: [{ content: "stable title 구현", status: "in_progress" }, { content: "focused 검증", status: "pending" }] }] },
-        },
-      });
-      await harness.emit("session_switch", { type: "session_switch", reason: "resume" });
-      await registerLiveMaker(harness, "ProgressReload", PROGRESS_TASK);
-      const finished = (revision: string) => ({
-        type: "message_start",
-        message: {
-          role: "custom",
-          customType: "async-result",
-          attribution: "agent",
-          details: {
-            jobs: [{
-              jobId: "job-ProgressReload", type: "task", status: "completed", label: "Maker",
-              schema: { status: "valid", data: { revision, changed_paths: ["a.ts"], unresolved: [], validation: { "stable title 구현": { state: "met", evidence_locator: "artifact://reload/stable.log" } } } },
-            }],
-          },
-        },
-      });
-      await harness.emit("message_start", finished("rev-reload"));
-      expect(structuralReports(harness.sent)[0]?.evidenceLocators).toContain("artifact://reload/stable.log");
-      expect(String(harness.sent[0]?.message.content)).toContain("Main 수용 후보=1");
-      // 같은 reload를 한 번 더 해도 같은 revision의 TODO 점검은 다시 나오지 않는다.
-      const before = harness.sent.length;
-      await harness.emit("session_switch", { type: "session_switch", reason: "resume" });
-      await harness.emit("message_start", finished("rev-reload"));
-      expect(harness.sent).toHaveLength(before);
-    });
 });
 
 describe("시작 거절 Maker 자동 재발주(2026-11-18)", () => {

@@ -2168,7 +2168,7 @@ export interface ReviewPart { path: string; kind: "diff" | "new-file" | "delta" 
  * 2026-12-06 교차검수 경량화: 검토자는 결함을 많이 찾는 사람이 아니라 사용자의 작업을 안전하게 끝내게 하는 사람이다.
  * 예전 7항목 체크리스트("apply each")와 "adversarial" 문구는 6.2 Astra에서 1회차 차단 지적을 1.8건에서 5~6건으로 늘렸고
  * 무지적 통과를 38%에서 0~4%로 떨어뜨렸다(doc/history/2026/12/06-xr-lean).
- * 2026-12-07 사용자 결정: 교차검수는 독립적인 게시 차단 검증이다. 일반 결함 탐색은 1차 검토(고위험 Sol 1차 자문)와 Main의 실행 확인이 맡고,
+ * 2026-12-07 사용자 결정: 교차검수는 독립적인 게시 차단 검증이다. 일반 결함 탐색은 Main의 실행 확인이 맡고,
  * 여기서 막는 기준은 아래 셋뿐이며 차단 지적은 근거 칸을 채워야 한다(narrowFinding이 새 답을 그 기준으로 분류한다).
  */
 const BLOCKING = [
@@ -2397,7 +2397,7 @@ export function buildReviewPrompt(input: { acceptance: string; acceptedLimits?: 
     ...(!probeRound ? [
       ...BLOCKING, NOT_BLOCKING, BASIS_RULE, scopeRule(inputs.length > 0, references.length > 0),
       ...(input.codeGate && input.round === 1 ? [
-        'Maintenance check: look for new duplicated decisions, tangled branches, needless layers, unjustified casts or error wrapping that drops diagnostic context without changing the outcome. Hiding failure as success or a misleading default is BLOCKING safety, never maintenance. If one makes a specific change harder or a failure harder to diagnose, cite the lines, concrete cost and smallest remedy in a minor finding (basis="defect"). Skip taste and speculation. Report actual BLOCKING defects under the rules above instead.',
+        "Hiding failure as success or a misleading default is BLOCKING safety. Do not go looking for maintenance or structure issues.",
       ] : []),
       ...(input.round > 1 ? [DELTA_FOCUS, FIX_SCOPE] : []),
       input.codeGate ? CHECKS_ITEM : SYMPTOM_ITEM,

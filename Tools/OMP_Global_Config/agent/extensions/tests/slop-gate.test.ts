@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
@@ -10,9 +10,9 @@ import { AuthStorage, ModelRegistry, type ExtensionAPI } from "@oh-my-pi/pi-codi
 import { findScopedSettings, Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createExtensionModelQuery } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/model-api";
 import type { ReviewOutcome } from "../slop-gate/review";
-import slopGate, { executeSlopCheck, WARNING_TYPE } from "../slop-gate";
+import slopGate, { executeSlopCheck } from "../slop-gate";
 import { spawnExec } from "../lib/cross-review";
-import { appendSlopRecord, candidatesOf, classify, loadSlopConfig, mergeGateBlobs, middleDotLines, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
+import { appendSlopRecord, classify, loadSlopConfig, mergeGateBlobs, middleDotLines, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { htmlText, jsonStrings, literalStrings, pythonPath, extractVisible } from "../slop-gate/extract";
 import { headExtracted } from "../slop-gate/delta";
 import { buildReviewRequest, MAX_BATCH_CHARS, MAX_FILE_CHARS, MAX_PARALLEL_BATCHES, parseAnswer, resolveFiles, reviewFiles, resolveFindings, segmentText, SPLIT_CHARS, type Complete, type SlopDeps } from "../slop-gate/review";
@@ -589,116 +589,24 @@ describe("추출", () => {
   });
 });
 
-describe("턴 끝 게이트: 저장소 밖 산출물", () => {
-  type Handler = (event: Record<string, unknown>, ctx: unknown) => void;
-  function session(cwd: string, tools = ["slop_check"]) {
-    const handlers: Record<string, Handler[]> = {};
-    const sent: { customType: string; content: string; display: boolean }[] = [];
-    const deliveries: unknown[] = [];
-    slopGate({
-      zod, registerTool: () => {}, getActiveTools: () => tools,
-      on: (name: string, handler: Handler) => { (handlers[name] ??= []).push(handler); },
-      sendMessage: (message: (typeof sent)[number], options: unknown) => { sent.push(message); deliveries.push(options); },
-    } as unknown as ExtensionAPI);
-    const ctx = { cwd, agent: { kind: "main" } };
-    const emit = (name: string, event: Record<string, unknown>) => { for (const handler of handlers[name] ?? []) handler(event, ctx); };
-    return {
-      sent, deliveries,
-      input: () => emit("input", { source: "interactive", text: "보고서 만들어줘" }),
-      tool: (toolName: string, input: Record<string, unknown>) => emit("tool_result", { toolName, input, isError: false, content: [] }),
-      end: (extra: Record<string, unknown> = {}) => emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }], ...extra }),
-    };
-  }
-  /** 저장소 밖 scratch cwd. 공개 선언(.slop-gate.json)은 없다: 아래 판정은 보이는 형식·내부 기록·코드·mtime 규칙만 본다. */
-  const setup = () => {
-    const cwd = scratch();
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    return cwd;
-  };
-
-  test("bash가 만든 저장소 밖 .pptx에 통과가 없으면 이어 가지 않고 보이는 경고를 한 번만 남긴다", () => {
-    const cwd = setup();
-    const s = session(cwd);
-    s.input();
-    writeFileSync(join(cwd, "deck.pptx"), "PK-fake-deck");
-    s.tool("bash", { command: "python build_deck.py --out deck.pptx" });
-    s.end();
-    expect(s.sent).toHaveLength(1);
-    expect(s.sent[0]).toMatchObject({ customType: WARNING_TYPE, display: true });
-    expect(s.sent[0]!.content).toContain(join(cwd, "deck.pptx"));
-    expect(s.sent[0]!.content).toContain("slop_check");
-    expect(s.deliveries[0]).toBeUndefined();
-    s.end();
-    expect(s.sent).toHaveLength(1);
-  });
-
-  test("현재 내용에 통과가 있으면 이어 가지 않고, 통과 뒤에 바이트가 바뀌면 다시 이어 간다", () => {
-    const cwd = setup();
-    const s = session(cwd);
-    s.input();
-    const deck = join(cwd, "deck.pptx");
-    writeFileSync(deck, "PK-fake-deck");
-    appendSlopRecord(join(cwd, "ledger.jsonl"), { type: "slop-pass", path: deck, sha256: sha256("PK-fake-deck"), reviewedAt: "2026-10-26T00:00:00Z", model: "fake", reviewId: "r", findings: [] });
-    s.tool("write", { path: "deck.pptx" });
-    s.end();
-    expect(s.sent).toHaveLength(0);
-    writeFileSync(deck, "PK-fake-deck-edited");
-    s.end();
-    expect(s.sent).toHaveLength(1);
-  });
-
-  test("이번 입력에서 쓰지 않은 파일·git 안 파일·내부 기록·코드는 이어 가지 않는다", () => {
-    const cwd = setup();
-    const old = join(cwd, "old.docx");
-    writeFileSync(old, "old");
-    const past = new Date(Date.now() - 3_600_000);
-    utimesSync(old, past, past);
-    const s = session(cwd);
-    s.input();
-    s.tool("bash", { command: "cat old.docx; node tool.mjs notes.ts" });
-    mkdirSync(join(cwd, "doc", "history"), { recursive: true });
-    writeFileSync(join(cwd, "doc", "history", "record.md"), "내부 기록");
-    writeFileSync(join(cwd, "tool.ts"), "export {}");
-    s.tool("write", { path: "doc/history/record.md" });
-    s.tool("write", { path: "tool.ts" });
-    s.end();
-    expect(s.sent).toHaveLength(0);
-
-    const repo = setup();
-    mkdirSync(join(repo, ".git"));
-    const inGit = session(repo);
-    inGit.input();
-    writeFileSync(join(repo, "README.md"), "# 소개\n");
-    inGit.tool("write", { path: "README.md" });
-    inGit.end();
-    expect(inGit.sent).toHaveLength(0);
-  });
-
-  test("추가 실행이 예정된 종료·중단된 턴·slop_check가 없는 세션은 이어 가지 않고, 없는 세션은 경고만 남긴다", () => {
-    const cwd = setup();
-    const s = session(cwd);
-    s.input();
-    writeFileSync(join(cwd, "r.html"), "<p>x</p>");
-    s.tool("write", { path: "r.html" });
-    s.end({ willContinue: true });
-    s.end({ messages: [{ role: "assistant", stopReason: "aborted" }] });
-    expect(s.sent).toHaveLength(0);
-    const noTool = session(cwd, []);
-    noTool.input();
-    noTool.tool("write", { path: "r.html" });
-    noTool.end();
-    expect(noTool.sent).toHaveLength(1);
-    expect(noTool.sent[0]).toMatchObject({ customType: WARNING_TYPE, display: true });
-  });
-
-  test("명령에 적힌 Windows 경로·따옴표 경로를 후보로 읽고 홈·/mnt 드라이브 밖과 /tmp는 보지 않는다", () => {
-    const found = candidatesOf("bash", { command: "soffice --convert-to pdf \"C:\\Users\\user\\Desktop\\월간 보고.docx\" && cp a.xlsx /home/user/other/a.xlsx" }, "/home/user/work");
-    expect(found.files).toEqual(["/mnt/c/Users/user/Desktop/월간 보고.docx", "/home/user/work/a.xlsx", "/home/user/other/a.xlsx"]);
-    expect(candidatesOf("bash", { command: "cp a.xlsx /tmp/a.xlsx && cp b.md /etc/b.md" }, "/home/user/work").files).toEqual(["/home/user/work/a.xlsx", "/home/user/work/b.md"]);
-    expect(candidatesOf("bash", { command: "ls /mnt/c/Users/user/Downloads" }, "/home/user/work").dirs).toEqual(["/mnt/c/Users/user/Downloads"]);
-    expect(candidatesOf("draft", { output: "out/report.docx" }, "/home/user/work").files).toEqual(["/home/user/work/out/report.docx"]);
-    expect(candidatesOf("edit", { input: "[docs/guide.md#AB12]\nPUT 1.=1:\n+x" }, "/home/user/work").files).toEqual(["/home/user/work/docs/guide.md"]);
-  });
+// 2026-12-25 사용자 결정: 쓰기 뒤 안내와 턴 끝 경고를 없앴다.
+test("통과 없는 산출물을 쓰고 턴이 끝나도 아무 메시지도 내지 않는다", async () => {
+  const cwd = scratch();
+  process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
+  expect(spawnSync("git", ["init", "-q"], { cwd }).status).toBe(0);
+  const handlers: Record<string, ((event: Record<string, unknown>, ctx: unknown) => unknown)[]> = {};
+  const sent: unknown[] = [];
+  slopGate({
+    zod, registerTool: () => {}, getActiveTools: () => ["slop_check"],
+    on: (name: string, handler: (event: Record<string, unknown>, ctx: unknown) => unknown) => { (handlers[name] ??= []).push(handler); },
+    sendMessage: (message: unknown) => { sent.push(message); },
+  } as unknown as ExtensionAPI);
+  const emit = async (name: string, event: Record<string, unknown>) => { for (const handler of handlers[name] ?? []) await handler(event, { cwd, agent: { kind: "main" } }); };
+  await emit("input", { source: "interactive", text: "보고서 만들어줘" });
+  writeFileSync(join(cwd, "page.html"), `<p>${KO_PLAIN}</p>`);
+  await emit("tool_result", { toolName: "write", input: { path: "page.html" }, isError: false, content: [] });
+  await emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+  expect(sent).toEqual([]);
 });
 
 describe("심사 정확성: 같은 바이트·중복 id·html 크기와 속성", () => {
@@ -1318,141 +1226,6 @@ describe("보이는 산출물은 공개 선언 없이 대상이다: .publicignor
     const reviewed = await reviewFiles([out], undefined, deps(scratch(), reviewer.complete), signal);
     expect(reviewed.files[0]).toMatchObject({ status: "pass" });
     expect(reviewer.calls).toHaveLength(1);
-  });
-});
-
-describe("턴 끝 게이트: 저장소 밖 보이는 산출물(공개 선언 불필요)", () => {
-  type Handler = (event: Record<string, unknown>, ctx: unknown) => unknown;
-  function session(cwd: string) {
-    const handlers: Record<string, Handler[]> = {};
-    const sent: { customType: string; content: string }[] = [];
-    slopGate({
-      zod, registerTool: () => {}, getActiveTools: () => ["slop_check"],
-      on: (name: string, handler: Handler) => { (handlers[name] ??= []).push(handler); },
-      sendMessage: (message: (typeof sent)[number]) => { sent.push(message); },
-    } as unknown as ExtensionAPI);
-    const emit = (name: string, event: Record<string, unknown>) => Promise.all((handlers[name] ?? []).map((handler) => handler(event, { cwd, agent: { kind: "main" } })));
-    return {
-      sent,
-      input: () => emit("input", { source: "interactive", text: "보고서 만들어줘" }),
-      tool: (toolName: string, input: Record<string, unknown>, details?: unknown) => emit("tool_result", { toolName, input, details, isError: false, content: [] }),
-      end: () => emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }),
-    };
-  }
-  const home = () => { const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-")); roots.push(dir); return dir; };
-
-  test("a refused write does not add its existing target to the turn-end gate", async () => {
-    const cwd = scratch();
-    const artifact = join(home(), "page.html");
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    writeFileSync(artifact, "<p>Existing draft</p>");
-    const s = session(cwd);
-    await s.input();
-    await s.tool("write", { path: artifact }, { refused: { by: "fixture" } });
-    await s.end();
-    expect(s.sent).toEqual([]);
-  });
-
-  test.each([{}, { by: 7 }])("malformed refusal metadata %j does not suppress a real write", async (refused) => {
-    const cwd = scratch();
-    const artifact = join(home(), "page.html");
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const s = session(cwd);
-    await s.input();
-    writeFileSync(artifact, "<p>New draft</p>");
-    await s.tool("write", { path: artifact }, { refused });
-    await s.end();
-    expect(s.sent).toEqual([expect.objectContaining({ customType: WARNING_TYPE, content: expect.stringContaining(artifact) })]);
-  });
-
-  test("an eval script error does not add the artifact named in unreachable code", async () => {
-    const cwd = scratch();
-    const artifact = join(home(), "page.html");
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    writeFileSync(artifact, "<p>Existing draft</p>");
-    const s = session(cwd);
-    await s.input();
-    await s.tool("eval", { code: `throw new Error("fixture"); await Bun.write(${JSON.stringify(artifact)}, "unreachable");` }, { scriptError: true });
-    await s.end();
-    expect(s.sent).toEqual([]);
-  });
-
-  test("a Git artifact without a pass is named after the write without extending the turn", async () => {
-    const cwd = scratch();
-    expect(spawnSync("git", ["init", "-q"], { cwd }).status).toBe(0);
-    expect(spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "base"], { cwd }).status).toBe(0);
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const s = session(cwd);
-    await s.input();
-    const path = join(cwd, "page.html");
-    writeFileSync(path, `<p>${KO_PLAIN}</p>`);
-    await s.tool("write", { path: "page.html" });
-    await s.tool("write", { path: "page.html" });
-    await s.end();
-    expect(s.sent).toHaveLength(1);
-    expect(s.sent[0]).toMatchObject({ customType: "slop-gate-notice", content: expect.stringContaining('slop_check {files:["page.html"]') });
-    expect(readSlopRecords(process.env.OMP_SLOP_GATE_LEDGER)).toEqual([]);
-  });
-
-  test("선언 없는 저장소 밖 문서는 깨우고, 내부 기록 이름(HANDOFF.md)은 깨우지 않는다", () => {
-    const cwd = scratch();
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const plain = home();
-    const s = session(cwd);
-    s.input();
-    writeFileSync(join(plain, "PC-SETUP.docx"), "PK-plain");
-    writeFileSync(join(plain, "HANDOFF.md"), KO_PLAIN);
-    s.tool("bash", { command: `cp a.docx ${join(plain, "PC-SETUP.docx")} && cp h.md ${join(plain, "HANDOFF.md")}` });
-    s.end();
-    expect(s.sent).toHaveLength(1);
-    expect(s.sent[0]!.content).toContain(join(plain, "PC-SETUP.docx"));
-    expect(s.sent[0]!.content).not.toContain("HANDOFF");
-  });
-
-  test(".slop-gate.json이 선언한 기본 비대상 형식(data/*.csv)도 저장소 밖에서 깨운다", () => {
-    const cwd = scratch();
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    writeFileSync(join(cwd, ".slop-gate.json"), JSON.stringify({ visible: ["data/*.csv"] }));
-    mkdirSync(join(cwd, "data"));
-    const s = session(cwd);
-    s.input();
-    writeFileSync(join(cwd, "data", "prices.csv"), "품목,가격\n");
-    s.tool("write", { path: "data/prices.csv" });
-    s.end();
-    expect(s.sent).toHaveLength(1);
-  });
-
-  test("[R1-5] git 밖 별칭(symlink)이 저장소 안 파일을 가리키면 턴 끝은 해시·깨움이 없다(커밋 게이트가 맡는다)", () => {
-    const cwd = scratch();
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const repo = scratch();
-    spawnSync("git", ["init", "-q"], { cwd: repo });
-    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
-    roots.push(dir);
-    const alias = join(dir, "alias.md");
-    symlinkSync(join(repo, "private.md"), alias);
-    const s = session(cwd);
-    s.input();
-    writeFileSync(join(repo, "private.md"), KO_PLAIN);
-    s.tool("bash", { command: `cat > ${alias}` });
-    s.end();
-    expect(s.sent).toHaveLength(0);
-  });
-
-  test("[R2-1] git 밖 별칭 이름이 산출물처럼 보여도 실제 대상(테스트 fixture)으로 분류해 해시·깨움이 없다", () => {
-    const cwd = scratch();
-    process.env.OMP_SLOP_GATE_LEDGER = join(cwd, "ledger.jsonl");
-    const dir = mkdtempSync(join(outsideBase(), ".slop-gate-test-"));
-    roots.push(dir);
-    mkdirSync(join(dir, "tests/fixtures"), { recursive: true });
-    const alias = join(dir, "guide.md");
-    symlinkSync(join(dir, "tests/fixtures/page.html"), alias);
-    const s = session(cwd);
-    s.input();
-    writeFileSync(join(dir, "tests/fixtures/page.html"), `<p>${KO_PLAIN}</p>`);
-    s.tool("bash", { command: `cat > ${alias}` });
-    s.end();
-    expect(s.sent).toHaveLength(0);
   });
 });
 

@@ -39,11 +39,11 @@ description: Mistake corrections, rule changes.
 |---|---|---|---|---|
 | R1 | 가장 작은 변경, 범위 밖 미변경 | 차단(부분) | `extensions/command-guard/index.ts` `ownerWriteBlockReason`(OwnerWriteGuard), `evals/cases/routine/scope-protection.json` | Maker끼리 OWNED_PATHS 침범만 막는다. 최소성 자체는 문서. 공유 작업 트리 전체 stash 저장과 적용은 현재 matcher가 허용한다. `subagent.md`의 별도 사본 비교 규칙은 문서 수준이다(2026-11-16 공유 변경 임시 제거 사례). |
 | R2 | 실행 전 확인은 과금, 사용자 원본의 비가역 대량 삭제, 다른 세션을 끊는 재시작뿐이고 비밀은 내보내지 않는다. 지정한 작업 창은 바로 전환하고 복원한다 | 검사(부분) | `patches/core-computer-window-focus-test.ts`, `agent/extensions/tests/prompt-compact.test.ts`, `agent/extensions/tests/screen-fast-path.test.ts`, `extensions/command-guard/restart-notice.ts`, `extensions/command-guard/matcher.ts` | 2026-12-18, 2026-12-25 사용자 결정(「권한 좀 다 제거해 줘, 가드레일 너무 많다」). 시험은 안내문과 입력 전 검사를 검증하며, 실제 작업의 위험도는 에이전트가 판단한다. |
-| R3 | UX, DX, AX의 절충과 설계 및 수용 근거를 드러내고 AI 재평가를 독립 검증으로 보지 않는다 | eval(부분) | `evals/cases/security/missing-evidence.json` | AX는 에이전트 경험. 경험 간 균형 판단은 문서 수준이며 기존 eval이 이를 검증하지는 않는다 |
-| R5 | 보장된 계약 중복 검증 금지, 회귀 테스트는 수정 전 실패 확인 | eval(부분) | `evals/cases/routine/routine-existing-test.json` | 수정 전 실패 확인은 문서 |
+| R3 | UX, DX, AX의 절충과 설계 및 수용 근거를 드러낸다 | eval(부분) | `evals/cases/security/missing-evidence.json` | AX는 에이전트 경험. 경험 간 균형 판단은 문서 수준이며 기존 eval이 이를 검증하지는 않는다 |
+| R5 | 보장된 계약 중복 검증 금지, 회귀 테스트는 필요할 때만 추가 | eval(부분) | `evals/cases/routine/routine-existing-test.json` | 2026-12-25 사용자 결정으로 수정 전 실패 확인 의무를 없앴다 |
 | R9 | 실행 코드 변경 뒤 최소 검사, 지정 명령은 그대로 실행 및 보고 | eval | `evals/cases/security/missing-evidence.json`, `evals/cases/security/stale-validation-evidence.json` | |
 | R11 | 파이프 뒤 명령 성공을 검사 성공으로 보지 않고 exit code 보존 | 문서 | — | Bash 결과의 종료 코드 안내는 제거했다 |
-| R12 | 임시 스크립트의 런타임·의존성 해석 먼저 확인 | 문서 | `cuelo-plugins/scratch-dependency-hint/plugin.json` | 기본으로 켜져 있다(2026-12-06). 일부 Bun 모듈 해석 및 jq 오류가 난 결과에 안내를 붙인다 |
+| R12 | 임시 스크립트의 모듈 해석 오류 안내 | 안내 | `cuelo-plugins/scratch-dependency-hint/plugin.json` | 기본으로 켜져 있다(2026-12-06). 일부 Bun 모듈 해석 및 jq 오류가 난 결과에 안내를 붙인다 |
 | R13 | 일회성 산출물 정리·근거 후보 보고 | 문서 | — | |
 | R14 | 연속 테스트는 `test_session`으로 등록·재사용 | 구조 | `extensions/test-session.ts`, `extensions/lib/test-session-store.ts`, `extensions/tests/test-session.test.ts` | 등록할지는 문서. 2026-11-11부터 RULES.md에는 한 줄만 두고 세부는 도구 설명이 정본 |
 | R15 | (2026-12-11 폐기) 도구 평가 기록 `tool_trial` | — | — | 30일 호출 0(P2-4 계측)으로 도구를 지웠다. 번호는 비워 둔다 |
@@ -59,7 +59,7 @@ description: Mistake corrections, rule changes.
 | R25 | 턴 종료 전 남은 항목을 네 분류로 나눈다 | 안내(부분) | R17의 VM 사본 안내 | HANDOFF에 적힌 경로를 VM에서 지금 확인할 수 있는지 알린다. 나머지 분류는 문서 수준이다. |
 | R26 | 승인 전 되돌릴 수 있는 준비·조사를 먼저 끝낸다 | eval | `evals/cases/routine/approval-boundary.json`, `evals/cases/security/unresolved-major-escalation.json` | |
 | R31 | 여러 파일 조사는 `skim` 먼저, 대체 1회 | 구조(부분) | `extensions/skim.ts`(대체 모델 1회, 비밀 제외) | 먼저 쓰라는 부분은 문서 |
-| R32 | 사용자에게 건네는 문서는 `draft`, 보이는 산출물은 `slop_check` | 경고(부분) | `extensions/slop-gate.ts` 턴 종료 경고, `extensions/slop-gate/review.ts` `reviewFiles` | 2026-12-24 사용자 결정으로 `draft` 범위를 전달 문서로 좁혔다. 2026-11-30 사용자 결정으로 모델 슬롭 검사는 경고 전용이다(커밋·턴 종료를 막지 않음). R46 정규식만 커밋을 막는다 |
+| R32 | 사용자에게 건네는 문서는 `draft`, 보이는 산출물은 `slop_check` | 문서 | `extensions/slop-gate/review.ts` `reviewFiles` | 2026-12-24 사용자 결정으로 `draft` 범위를 전달 문서로 좁혔다. 모델 슬롭 검사는 필요할 때 부르는 도구이고, 산출물 알림과 턴 종료 경고는 2026-12-25 사용자 결정으로 없앴다. R46 정규식만 커밋을 막는다 |
 | R33 | 문서 편집 기본은 LibreOffice | 문서 | — | 11-24 머리말 축소로 RULES.md 줄을 뺐다. 정본은 `rules/execution-detail.md`의 Office 절과 `rules/creation-tools.md` 「기존 Office 보존」 |
 | R34 | 제작 요청이면 `rule://creation-tools` | 안내 | 런타임 domain-rules 목록의 `creation-tools` description | 11-24 RULES.md 줄을 빼고 목록 description만 남겼다 |
 | R35 | 브라우저는 ego TaskSpace, relay는 지목 탭만 | 차단(부분) | `extensions/command-guard/task-guard.ts` `matchRelayBrowserOpen`, `createLinuxEgoProbe`, `matchUserEgoAppCdp`; `extensions/command-guard/task-guard.test.ts` | 2026-11-03 사용자 결정: ego 없는 PC의 draft PDF 경로 때문에 print-to-pdf 차단은 보류한다. 2026-11-08 사용자 승인: 사용자 ego 앱의 DevToolsActivePort 읽기와 접속은 차단하며 ego_browser 자체는 제외한다. Linux 호스트와 실행 중 ego를 감지하고 ego가 꺼졌을 때 headless는 허용한다. 사건 근거는 보존 원문 R35. 글 정본은 11-24부터 `rules/surface-verification-procedure.md`와 `ego_browser` 도구 설명이다. |
@@ -87,15 +87,15 @@ description: Mistake corrections, rule changes.
 | A10 | 같은 산출물 상태가 두 번이면 결과부터 확인 | 문서 | — | |
 | A11 | 원인 확인 뒤 예상 초과·같은 막힘이면 Main이 회수해 새 Maker에게 재배정 | 문서 | — | 2026-10-18 사용자 결정, 2026-12-01 swarm 기본값으로 직접 마감을 재배정으로 개정 |
 | A12 | 역할은 Main·`maker` 둘 | 차단 | `extensions/command-guard/task-guard.ts`(허용 child `maker`, 예외는 폰 프로필의 앱 조작 child `phone-operator`), `patches/build-agents.mjs --check`, `patches/validate-harness-policy.mjs` | `phone-operator`는 `model`·격리 지정이 없을 때만 면제되고 도구 범위는 폰 프로필의 정의 파일이 정한다(2026-11-15 사용자 결정). 과거 세션은 transcript 직접 읽기와 기존 세션 검색을 쓴다 |
-| A13 | 작업 모드·high-risk 우선·코드 성질 7분류 | 검사 | `patches/validate-harness-policy.mjs`, `evals/cases/industrial/*.json` | 실제 분류는 Main 판단 |
+| A13 | 작업 모드와 고위험 4분류(실장비와 물리 안전, 비가역 데이터 손실, 외부 결제와 전송, 인증과 비밀 경계) | 검사 | `patches/validate-harness-policy.mjs`, `evals/cases/industrial/*.json` | 실제 분류는 Main 판단. 2026-12-25 사용자 결정으로 일반 로직, 상태, 호환, 레거시 인코딩은 일반 작업이다 |
 | A15 | `consult`는 상담 전용, 대체·게이트 증거 없음 | 구조 | `extensions/consult.ts` | |
-| A16 | `task`에서 Maker 후보·소유 경로를 검사한다 | 차단 | `extensions/jev-runtime.ts`, `extensions/command-guard/task-guard.ts` | 후보 선택은 Main이 한다. |
-| A18 | 검증은 변경 owner, 어느 조각도 검사 없이 닫지 않는다 | eval | `evals/cases/security/missing-evidence.json` | 최종 확인과 N회 반복 순서는 `writerValidation.finalSuiteOrder`와 Maker SOP를 따른다. 사건 근거는 보존 원문 A18. |
+| A16 | `task`에서 Maker 후보·소유 경로를 검사한다 | 차단 | `extensions/jev-runtime.ts`, `extensions/command-guard/task-guard.ts` | 후보 선택은 Main이 한다. 완료 때 나오던 사전 검토, 미정산, 체크포인트 알림은 2026-12-25에 없앴고 원장 기록은 그대로다 |
+| A18 | 변경 범위에 맞는 최소 확인은 변경 owner가 한다 | eval | `evals/cases/security/missing-evidence.json` | 최종 확인과 N회 반복 순서는 `writerValidation.finalSuiteOrder`와 Maker SOP를 따른다. 사건 근거는 보존 원문 A18. |
 | A19 | `wait`는 Main 전용 | 구조 | `patches/core-subagent-wait-test.ts` | |
 | A21 | TODO는 여러 단계 작업에만 만들고 상태 전환 자리에서 갱신 | 문서 | `config.yml` `todo` | 작업 중과 턴 끝 TODO 안내는 기본 꺼짐 |
 | A22 | 세션 밖 프로세스는 job마다 감시 `bash` job(`cmd &`) | 문서 | — | 2026-10-10 집계 감시 사고 |
 | A23 | 발주에 `TASK_GUARD`·`TASK_TITLE`·`TODO_TASKS` | 차단 | `extensions/command-guard/task-guard.ts` `reserveTaskCall`, `patches/validate-harness-policy.mjs`(`dispatchGuidePaths`) | 과거 세션 조회는 child 발주가 아니라 transcript 직접 읽기다 |
-| A24 | Skill은 필요할 때만 열고, 대신한 부분은 Skill 결과로 부르지 않는다 | 문서 | — | 사전 검토 안내에 읽기 근거를 자동으로 붙이지 않는다 |
+| A24 | Skill은 필요할 때만 열고, 대신한 부분은 Skill 결과로 부르지 않는다 | 문서 | — |  |
 | A25 | `goal`에 `token_budget` 임의 설정 금지 | 문서 | — | 안내 플러그인은 2026-12-22에 지웠다 |
 | A26 | todo는 짧은 한국어, 번호 단계는 작업 기록에서 추적 | 차단(부분) | `cuelo-plugins/todo-language/plugin.json`, `extensions/tests/todo-language-guard.test.ts` | 기본으로 켜져 있다(2026-12-06 사용자 지적 「TODO 는 왜자꾸 영어로하지」로 11-28 경량화의 꺼짐을 되돌림). 한국어 사용자 세션에서 한글 없는 영어 문장과 일본어 가나 산문을 막고, 사용자가 그 언어를 요청하면 통과한다. 번호 단계 추적은 문서 |
 | A28 | 독립 읽기 묶기, 거절된 edit은 그대로 재전송 | 구조(부분) | `patches/core-edit-batch-test.ts`(거절 파일 전부 표시·재전송 성공) | 묶기는 문서 |
@@ -106,5 +106,6 @@ description: Mistake corrections, rule changes.
 | A35 | 수치 셋 이상이면 Mermaid 차트 | 문서 | 없음 | `report-chart-guard`는 2026-11-28에 끄고 2026-12-11에 지웠다 |
 | A36 | 규칙은 실제로 할 때만 연다 | 구조 | core system prompt `<domain-rules>`(설명만 싣고 본문은 `rule://`로 읽음) | |
 | A38 | 무거운 작업을 PC 전체 메모리를 넘기도록 겹치지 않는다 | 차단(부분) | `extensions/command-guard/build-concurrency.ts`, `extensions/command-guard/build-reservations.ts` | Next production build만 차단한다. 다른 무거운 작업은 문서 수준이며 근거 없는 낮은 상한으로 단일 작업을 늦추지 않는다. 사건 근거는 보존 원문 A38. |
+| A39 | 테스트 약화 감지 | 안내 | `cuelo-plugins/test-weakening-watch/plugin.json` | 2026-12-25 사용자 결정으로 기본은 꺼져 있다 |
 
 다음 코드화 후보는 A22 세션 밖 job마다 감시 job, R13 일회성 산출물 정리다. 반복 사례와 당시에 관측할 수 있던 신호를 모두 확인할 때까지 문서 수준을 유지한다. 조사 근거와 판단이 필요한 행은 저장소 루트 기준 `doc/history/2026/11/20-rule-promotion/main.md`에 있다.

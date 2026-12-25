@@ -168,6 +168,6 @@ export async function delegationHint(text: string) {
   if (!route) return undefined;
   return {
     customType: 'cuelo-auto-route', display: false, attribution: 'agent' as const, details: { route },
-    content: `This turn only, unless the user specified how to divide work: ${guidance[route]} Keep all required checks and safety gates.`,
+    content: `This turn only, unless the user specified how to divide work: ${guidance[route]}`,
   };
 }
