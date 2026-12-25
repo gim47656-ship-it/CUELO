@@ -1,0 +1,12 @@
+diff --git a/lib/cli.mjs b/lib/cli.mjs
+--- a/lib/cli.mjs
++++ b/lib/cli.mjs
+@@ -21970,7 +21970,7 @@
+     this.features = features;
+   }
+   update(kind, diagnostics) {
+-    if (this.diagnosticsPerKind.get(kind)?.length === 0 && diagnostics.length === 0) {
++    if (kind !== DiagnosticKind.Suggestion && this.diagnosticsPerKind.get(kind)?.length === 0 && diagnostics.length === 0) {
+       return;
+     }
+     this.diagnosticsPerKind.set(kind, diagnostics);

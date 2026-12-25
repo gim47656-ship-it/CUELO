@@ -1,6 +1,6 @@
 {
   "name": "cuelo",
-  "version": "0.10.685",
+  "version": "0.10.686",
   "description": "CUELO — open-source AI coding agent workspace and harness for omp (oh-my-pi)",
   "homepage": "https://github.com/gim47656-ship-it/CUELO#readme",
   "repository": {
@@ -158,6 +158,9 @@
     "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.1/oh-my-pi-pi-mnemopi-19.8.14.tgz",
     "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.1/oh-my-pi-pi-utils-19.8.14.tgz"
   },
+  "patchedDependencies": {
+    "typescript-language-server@6.0.1": "bin/patches/typescript-language-server-6.0.1.patch"
+  },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
     "@types/bun": "^1.4.0",
@@ -172,6 +175,6 @@
     "postcss": "^8.5.26",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
-    "typescript-language-server": "^6.0.1"
+    "typescript-language-server": "6.0.1"
   }
 }

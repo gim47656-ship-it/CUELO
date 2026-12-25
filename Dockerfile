@@ -15,6 +15,7 @@ RUN apt-get update \
 FROM base AS prod-deps
 WORKDIR /app
 COPY package.json bun.lock ./
+COPY bin/patches ./bin/patches
 RUN bun install --frozen-lockfile --production --ignore-scripts --backend=copyfile
 COPY bin ./bin
 COPY Tools/OMP_Global_Config/patches ./Tools/OMP_Global_Config/patches
@@ -24,6 +25,7 @@ RUN bun bin/prepare-runtime.js --source
 FROM base AS build
 WORKDIR /app
 COPY package.json bun.lock ./
+COPY bin/patches ./bin/patches
 RUN bun install --frozen-lockfile --ignore-scripts --backend=copyfile
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
