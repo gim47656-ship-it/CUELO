@@ -171,7 +171,8 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         addNotice({ type: "error", message: (event.errorMessage as string | undefined) ?? "Command failed" });
         break;
       case "extension_error":
-        completionOutcomeRef.current = "failed";
+        // An extension that breaks around an answer does not undo it. A command that breaks leaves no answer.
+        if (completionOutcomeRef.current === "unknown") completionOutcomeRef.current = "failed";
         addNotice({
           type: "error",
           message: (event.error as string | undefined) ?? "Extension command failed",

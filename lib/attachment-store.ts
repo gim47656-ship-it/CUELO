@@ -22,6 +22,8 @@ const MANAGED_DIR_NAME = ".cuelo-managed";
 const UNSENT_SESSION_FOLDER = "new";
 const SESSION_FOLDER_RE = /^(?:new|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const MAX_FILE_NAME_CHARS = 150;
+/** The name limit of ext4 and most Unix filesystems is in bytes: a Hangul syllable takes 3, a decomposed (macOS) one 6-9. */
+const MAX_FILE_NAME_BYTES = 255;
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/i;
 export const MAX_DRAFT_ATTACHMENTS = 256;
 const STAGING_SUFFIX = ".part";
@@ -34,18 +36,23 @@ const DELETION_WAIT_POLL_MS = 50;
 
 /**
  * A Windows-safe name for a basename that already passed `validateUploadFileNames`: reserved
- * characters become `_`, trailing dots and spaces go, device names get a `_` prefix, and long
- * names keep their extension.
+ * characters become `_`, trailing dots and spaces go, device names get a `_` prefix, and names
+ * over the character or byte limit are cut before their extension.
  */
 export function toSafeAttachmentFileName(name: string): string {
   let safe = name.replace(/[<>:"|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "");
   if (!safe) return "attachment";
+  // A device-name prefix adds one more character and byte.
+  const prefix = WINDOWS_RESERVED_NAME.test(safe) ? "_" : "";
   const characters = Array.from(safe);
-  if (characters.length > MAX_FILE_NAME_CHARS) {
-    const extension = Array.from(path.extname(safe)).slice(0, 20).join("");
-    safe = characters.slice(0, MAX_FILE_NAME_CHARS - extension.length).join("") + extension;
+  if (characters.length > MAX_FILE_NAME_CHARS || Buffer.byteLength(prefix + safe) > MAX_FILE_NAME_BYTES) {
+    const extension = path.extname(safe);
+    const kept = Array.from(extension).slice(0, 20);
+    const stem = Array.from(safe.slice(0, safe.length - extension.length)).slice(0, MAX_FILE_NAME_CHARS - kept.length);
+    while (Buffer.byteLength(prefix + stem.join("") + kept.join("")) > MAX_FILE_NAME_BYTES) stem.pop();
+    safe = stem.join("") + kept.join("");
   }
-  return WINDOWS_RESERVED_NAME.test(safe) ? `_${safe}` : safe;
+  return prefix + safe;
 }
 
 function errorCode(error: unknown): string | undefined {

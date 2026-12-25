@@ -113,8 +113,8 @@ function bodyTag(json: string): string {
   return `W/"${createHash("sha256").update(json).digest("base64url")}"`;
 }
 
-/** Answer for a stopped session that is not kept: the client's own copy is still confirmed when the body is the same. */
-export function stoppedSessionResponse(req: Request, json: string): Response {
+/** Answer with a body built for this request and not kept: the client's own copy is still confirmed when it is the same. */
+export function taggedJson(req: Request, json: string): Response {
   const etag = bodyTag(json);
   return holds(req, etag) ? notModified(etag) : encodedJson(req, json, { headers: tagHeaders(etag) });
 }

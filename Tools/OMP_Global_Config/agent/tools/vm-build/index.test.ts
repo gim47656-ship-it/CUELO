@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCommandArgs, buildOnVm, quoteWindowsArg, resolveVmProject, summarizeTests } from "./build";
 import { parseCliArgs, parseConfig, runVmBuild, withLock } from "./index";
 import { readVmBuildRecords } from "./ledger";
-import { encodeRemoteScript, parseRemoteResult, RESULT_MARKER, runProcess, type RunOptions, type RunResult, type Runner } from "./remote";
-import { Blocked, decideSync, findMapping, scpRemotePath, type VmState } from "./sync";
+import { encodeRemoteScript, parseRemoteResult, RESULT_MARKER, runProcess, winboatRoute, type RunOptions, type RunResult, type Runner } from "./remote";
+import { Blocked, decideSync, findMapping, scpRemotePath, syncToVm, type VmState } from "./sync";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -580,4 +580,68 @@ describe("cancellation (#82)", () => {
     expect((await pending).killed).toBe(true);
     expect(Date.now() - started).toBeLessThan(5000);
   });
+});
+
+test("a snapshot keeps a same-size edit made in the same second as the last index write", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "vm-build-racy-")));
+  const git = (...args: string[]) => {
+    const out = Bun.spawnSync({ cmd: ["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], cwd: dir });
+    if (out.exitCode !== 0) throw new Error(out.stderr.toString());
+    return out.stdout.toString().trim();
+  };
+  try {
+    git("init", "-q", "--initial-branch=main");
+    // ctime cannot be pinned from a test, so leave the decision to mtime and size.
+    git("config", "core.trustctime", "false");
+    const file = join(dir, "f");
+    const second = 1_700_000_000;
+    writeFileSync(file, "old\n");
+    utimesSync(file, second, second);
+    git("add", "f");
+    git("commit", "-q", "-m", "base");
+    utimesSync(join(dir, ".git", "index"), second, second);
+    writeFileSync(file, "new\n");
+    utimesSync(file, second, second);
+    let snapshot = "";
+    let clock = 0;
+    const run: Runner = async (command, args, options) => {
+      if (command === "ssh") throw new Error("stop at the VM");
+      const result = await runProcess(command, args, options);
+      if (args.includes("commit-tree")) snapshot = result.stdout.trim();
+      return result;
+    };
+    const sync = () => syncToVm({ run, host: "vm", now: () => clock += 60_000 }, dir, { linux: dir, vm: "D:\\r" }, "snapshot");
+    await expect(sync()).rejects.toThrow("stop at the VM");
+    expect(git("show", `${snapshot}:f`)).toBe("new");
+    // The same uncommitted state is the same commit later, so a VM already on it needs no second transfer.
+    const first = snapshot;
+    await expect(sync()).rejects.toThrow("stop at the VM");
+    expect(snapshot).toBe(first);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("only an sg-wrapped winboat is reached directly; other hosts and a user's own ProxyCommand are left alone", () => {
+  const direct = ["-o", "ProxyCommand=docker exec -i WinBoat nc -q 0 -w 90 %h %p"];
+  const transfer = [...direct, "-o", "ServerAliveInterval=30"];
+  const yes = () => true;
+  expect(winboatRoute("ssh", ["-o", "BatchMode=yes", "winboat", "x"], yes)).toEqual([...direct, "-o", "BatchMode=yes", "winboat", "x"]);
+  expect(winboatRoute("scp", ["-q", "a", "winboat:b"], yes)).toEqual([...transfer, "-q", "a", "winboat:b"]);
+  expect(winboatRoute("/usr/bin/ionice", ["-c", "3", "nice", "-n", "10", "scp", "-q", "a", "winboat:b"], yes))
+    .toEqual(["-c", "3", "nice", "-n", "10", "scp", ...transfer, "-q", "a", "winboat:b"]);
+  const other = ["-o", "BatchMode=yes", "buildhost", "x"];
+  expect(winboatRoute("ssh", other, yes)).toBe(other);
+  const git = ["log", "winboat"];
+  expect(winboatRoute("git", git, yes)).toBe(git);
+  const own = ["winboat", "x"];
+  expect(winboatRoute("ssh", own, () => false)).toBe(own);
+  const explicit = ["-o", "ProxyCommand=local-dispatch %h", "winboat", "x"];
+  expect(winboatRoute("ssh", explicit, yes)).toBe(explicit);
+  const local = ["-q", "winboat", "buildhost:b"];
+  const remote = ["buildhost", "winboat"];
+  expect(winboatRoute("scp", local, yes)).toBe(local);
+  expect(winboatRoute("ssh", remote, yes)).toBe(remote);
+  const forward = ["-o", "ExitOnForwardFailure=yes", "-L", "127.0.0.1:7777:127.0.0.1:80", "winboat", "x"];
+  expect(winboatRoute("ssh", forward, yes)).toEqual([...direct, ...forward]);
 });

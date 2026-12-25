@@ -515,6 +515,19 @@ try {
     const onnx = await open('onnx', true, 'ready');
     if (!onnx.decisions.some(entry => entry.phase === 'local-turn' && entry.raw)) assert.fail(await startup.failure());
     assert.ok(onnx.decisions.some(entry => entry.phase === 'local-step' && entry.raw));
+    const background = '작업 목록은 창 왼편에 있고 오른편에는 선택한 항목의 세부 정보가 보입니다. '.repeat(50);
+    for (const [name, instruction] of [
+      ['typo', '제목의 오타 한 글자만 고쳐 주세요.'],
+      ['concurrency', '동시 쓰기 경쟁 조건을 재현하고 데이터 손실 없이 트랜잭션 구조를 재설계하고 검증해 주세요.'],
+    ] as const) {
+      const text = background + instruction;
+      const run = await open(name, true, 'ready', { text });
+      const turn = run.decisions.find(entry => entry.phase === 'local-turn');
+      assert.ok(turn?.raw && turn.applied, `missing local v7 verdict for ${name}`);
+      assert.equal(turn.applied === 'low', name === 'typo');
+      assert.equal(wireEfforts(run.payloads)[0]![0], turn.applied);
+      assert.ok(JSON.stringify(run.payloads[0]!.input).includes(text), 'classification must not trim provider input');
+    }
     const hot = await open('hot-onnx', true, 'ready');
     const steps = hot.decisions.filter(entry => entry.phase === 'local-step');
     assert.equal(steps.length, 8, 'every hot tool batch must have a receipt');

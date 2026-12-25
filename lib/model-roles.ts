@@ -4,12 +4,13 @@ import {
   getKnownRoleIds,
   getRoleInfo,
   isKindRole,
+  LEGACY_MODEL_ROLE_ALIAS_PREFIX,
   MODEL_ROLES,
   MODEL_ROLE_IDS,
   roleCandidatePool,
   type ModelRole,
 } from "@oh-my-pi/pi-coding-agent/config/model-roles";
-import { resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { normalizeModelPatternList, resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { parseModelString } from "@oh-my-pi/pi-coding-agent/config/model-selector";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import type { ModelRoleAssignment, ModelRoleModelRef, ModelRoleScope } from "./api-types";
@@ -37,16 +38,6 @@ function toModelRef(model: Model<Api>, thinkingLevel?: string): ModelRoleModelRe
   };
 }
 
-/** Parse a role selector into a plain reference, dropping any `:thinkingLevel` suffix. */
-function parseModelRoleSelector(selector: string | undefined): { provider: string; modelId: string } | undefined {
-  if (!selector) return undefined;
-  const slash = selector.indexOf("/");
-  if (slash <= 0) return undefined;
-  const modelId = selector.slice(slash + 1).split(":")[0];
-  if (!modelId) return undefined;
-  return { provider: selector.slice(0, slash), modelId };
-}
-
 /**
  * The `default` role as a plain model reference plus its selector effort.
  *
@@ -60,7 +51,7 @@ function parseModelRoleSelector(selector: string | undefined): { provider: strin
 export function readDefaultModelRole(
   settings: Settings,
 ): { provider: string; modelId: string; thinkingLevel?: ThinkingLevel } | undefined {
-  const parsed = parseModelString(settings.getModelRole("default") ?? "");
+  const parsed = parseModelString(settings.getModelRole("default") ?? "", { allowAutoAlias: true });
   if (!parsed) return undefined;
   const thinkingLevel = parsed.thinkingLevel === undefined || parsed.thinkingLevel === "auto" ? undefined : parsed.thinkingLevel;
   return {
@@ -75,18 +66,25 @@ export function readDefaultModelRole(
  *
  * Session startup checks these against the registry before the session can
  * spawn children on them, so a role whose model is missing from the process
- * catalog is repaired instead of silently resolved to something else.
+ * catalog is repaired instead of silently resolved to something else. A ref the
+ * registry can never hold would instead pay a discovery pass on every check, so
+ * a role value is read the way the core reads it: a comma-separated fallback
+ * list, ids that keep their own `:` (`qwen3:8b`), and no `pi/<role>` alias or
+ * `agy/<model>` headless slot.
  */
 export function readConfiguredModelRoleRefs(settings: Settings): { provider: string; modelId: string }[] {
   const seen = new Set<string>();
   const refs: { provider: string; modelId: string }[] = [];
   for (const role of getKnownRoleIds(settings)) {
-    const ref = parseModelRoleSelector(settings.getModelRole(role));
-    if (!ref) continue;
-    const key = `${ref.provider}/${ref.modelId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    refs.push(ref);
+    for (const selector of normalizeModelPatternList(settings.getModelRole(role))) {
+      if (selector.startsWith(LEGACY_MODEL_ROLE_ALIAS_PREFIX) || selector.startsWith("agy/")) continue;
+      const parsed = parseModelString(selector, { allowAutoAlias: true });
+      if (!parsed) continue;
+      const key = `${parsed.provider}/${parsed.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      refs.push({ provider: parsed.provider, modelId: parsed.id });
+    }
   }
   return refs;
 }

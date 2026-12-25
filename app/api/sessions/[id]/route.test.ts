@@ -202,6 +202,7 @@ test("deleting a session drops its cached detail", async () => {
 test("a live session's detail always comes from its in-memory manager", async () => {
   const { id, filePath } = await writeLargeSession("cuelo-detail-live-");
   let reads = 0;
+  let name = "First";
   const inner = {
     sessionId: id,
     sessionFile: filePath,
@@ -218,8 +219,8 @@ test("a live session's detail always comes from its in-memory manager", async ()
       },
       getLeafId: () => null,
       getTree: () => [],
-      getHeader: () => undefined,
-      getSessionName: () => undefined,
+      getHeader: () => ({ type: "session", id, cwd: path.dirname(filePath), timestamp: "2026-09-12T00:00:00.000Z" }),
+      getSessionName: () => name,
       getSessionFile: () => filePath,
     },
     agent: { state: {} },
@@ -232,11 +233,15 @@ test("a live session's detail always comes from its in-memory manager", async ()
   try {
     const live = await get(id);
     expect(live.status).toBe(200);
-    expect(live.headers.get("etag")).toBeNull();
-    // Even a tag that names this exact body is not honoured while the session is live.
-    const tag = `W/"${new Bun.CryptoHasher("sha256").update(await live.text()).digest("base64url")}"`;
-    expect((await get(id, "", { "if-none-match": tag })).status).toBe(200);
+    const tag = live.headers.get("etag")!;
+    // The tag is only confirmed against a body built from memory again, and memory can change before the file does.
+    expect((await get(id, "", { "if-none-match": tag })).status).toBe(304);
     expect(reads).toBe(2);
+    name = "Renamed in memory";
+    const changed = await get(id, "", { "if-none-match": tag });
+    expect(changed.status).toBe(200);
+    expect((await changed.json() as { info: { name: string } }).info.name).toBe(name);
+    expect(reads).toBe(3);
     expect(sessionResponseCache.size).toBe(0);
   } finally {
     wrapper.destroy("test");

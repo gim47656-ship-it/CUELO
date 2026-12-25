@@ -334,6 +334,16 @@ test("the window a cell looks up is the target, not a word in the cell or the wi
     expect(await cell(h,look)).toBe("screenshot");
     expect(await cell(h,xid("77","click(1,2)"))).toBe("click");
   }
+  // The dialog that reports the lost input stays readable: its words are content, not a failed read.
+  const dialog=harness("OBJ 도지금"), worded="await w.screenshot();console.log('Connection timed out - partial delivery')";
+  expect(await cell(dialog,shot)).toBe("screenshot");
+  await cell(dialog,click,remote,"timed out");
+  expect(await cell(dialog,open+worded)).toBe("screenshot");
+  expect(await cell(dialog,click)).toBe("click");
+  const vmDialog=harness("윈보트"), vm=(cmd:string)=>vmDialog.call("bash",{command:"vm-desktop.sh "+cmd})?.block===true;
+  vm("snapshot --window-id w-7");
+  vmDialog.result('button "Request timed out" @snap:e1');
+  expect(vm("click @snap:e1")).toBe(false);
   // Resolving another window without reading it lifts nothing.
   const h=harness("OBJ 도지금");
   await cell(h,"const rdp=await computer.window({app:'anydesk'});await rdp.screenshot()");

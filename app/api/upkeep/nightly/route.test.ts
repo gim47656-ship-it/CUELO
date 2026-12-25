@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import * as rpc from "@/lib/rpc-manager";
+import { NIGHTLY_WEEKLY_SECTION } from "@/lib/upkeep/nightly";
+import * as worktrees from "@/lib/worktree";
 import { POST } from "./route";
 
 const now = new Date("2026-11-01T19:30:00.000Z");
@@ -69,6 +72,70 @@ test("nightly dry run logs future timestamps for the operator and still plans wo
   } finally {
     fetch.mockRestore();
     log.mockRestore();
+    setSystemTime();
+    setAgentDir(previousAgentDir);
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a nightly run that ended in a model error is picked up again after a restart, a completed one is not", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cuelo-nightly-recovery-"));
+  const inbox = join(root, "inbox");
+  const agentDir = join(root, "agent");
+  const repo = join(root, "repo");
+  const env = { CUELO_NIGHTLY_INBOX_DIR: inbox, CUELO_NIGHTLY_OUTBOX_DIR: join(root, "outbox"), CUELO_NIGHTLY_REPO: repo };
+  const previousEnv = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
+  const previousAgentDir = getAgentDir();
+  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline in route smoke"));
+  // No provider: the session only records the prompt it was handed.
+  const prompts: string[] = [];
+  const ids = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
+  const start = spyOn(rpc, "startNewRpcSession").mockImplementation(async () => ({
+    realSessionId: ids[prompts.length]!,
+    session: { send: async ({ message }: { message: string }) => { prompts.push(message); }, shutdown: async () => {} },
+  }) as never);
+  const add = spyOn(worktrees, "addWorktree").mockImplementation(async () => ({ path: join(root, `wt${prompts.length}`) }) as never);
+  const night = async (day: number, stopReason: string) => {
+    const at = new Date(now.getTime() + day * 86_400_000);
+    setSystemTime(at);
+    writeFileSync(join(inbox, "pc.json"), JSON.stringify({
+      version: 2, source: "pc", generatedAt: at.toISOString(), toolFailures: [], problems: [], skillUsage: { rows: [], unused: [] }, failureExcerpts: [],
+      // Only the first night's bundle range contains this candidate; later bundles repeat it, as a PC export does.
+      skillCandidates: [{ timestamp: new Date(now.getTime() - 3_600_000).toISOString(), memory: "candidate-from-night-one", sessionId: "s" }],
+    }));
+    const response = await POST(new Request("http://127.0.0.1:30141/api/upkeep/nightly?mode=inbox", { method: "POST", headers: { host: "127.0.0.1:30141" } }));
+    const { sessionId } = await response.json();
+    const dir = join(agentDir, "sessions", "-w-");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${at.toISOString().replace(/[:.]/g, "-")}_${sessionId}.jsonl`), [
+      { type: "session", version: 3, id: sessionId, cwd: "/w", timestamp: at.toISOString() },
+      { type: "message", id: "a", parentId: null, timestamp: at.toISOString(), message: { role: "assistant", content: [], stopReason } },
+    ].map((row) => JSON.stringify(row)).join("\n") + "\n");
+    return prompts.at(-1)!;
+  };
+  try {
+    for (const dir of [inbox, agentDir, repo]) mkdirSync(dir);
+    Object.assign(process.env, env);
+    setAgentDir(agentDir);
+    const weekly = NIGHTLY_WEEKLY_SECTION.split("\n")[0]!;
+    const first = await night(0, "error");
+    const second = await night(1, "stop");
+    const third = await night(2, "stop");
+    expect(prompts).toHaveLength(3);
+    for (const prompt of [first, second]) {
+      expect(prompt).toContain("candidate-from-night-one");
+      expect(prompt).toContain(weekly);
+    }
+    expect(third).not.toContain("candidate-from-night-one");
+    expect(third).not.toContain(weekly);
+  } finally {
+    start.mockRestore();
+    add.mockRestore();
+    fetch.mockRestore();
     setSystemTime();
     setAgentDir(previousAgentDir);
     for (const [key, value] of previousEnv) {

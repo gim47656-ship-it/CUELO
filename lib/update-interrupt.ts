@@ -459,9 +459,8 @@ async function runResumePass(): Promise<string[]> {
         // 시한까지 돌아오지 않은 abort가 아직 도는 중이다. 지금 깨우면 그 abort가 끊으므로 다음 시도로 미룬다.
         if (session.drainAbortPending) throw new Error("the update's abort has not finished yet");
         restoreQueueOnce(session, state);
-        if (state?.goal) {
-          await session.resumeDrainedGoal().catch((error: unknown) => console.error(`[update-interrupt] goal resume failed ${sessionId}:`, error));
-        }
+        // A failed goal restore must retain the restart record. Sending a normal prompt instead would silently end the goal.
+        if (state?.goal) await session.resumeDrainedGoal();
       }
       if (failedUpdate && initiator) {
         // 주도 세션은 실패 통지가 재개를 겸한다. 대기 화면 탭과 같은 claim을 써서 한 번만 보낸다.

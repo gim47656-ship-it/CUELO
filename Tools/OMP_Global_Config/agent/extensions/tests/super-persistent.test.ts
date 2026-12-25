@@ -45,7 +45,12 @@ function harness(kind = "main", selected = model) {
   return { emit, notices, start(text = marked, source = "rpc") {
     emit("input", { text, source });
     emit("before_agent_start", { prompt: text, reason: "prompt" });
-  }, send(fields = {}) { return emit("before_provider_request", { payload: { ...base, ...fields } }); } };
+  }, request(fields = {}) { return emit("before_provider_request", { payload: { ...base, ...fields } }); },
+  send(fields = {}) {
+    const payload = this.request(fields);
+    if (payload) handlers.get("message_end")?.({ message: { role: "assistant", stopReason: "toolUse" } }, ctx);
+    return payload;
+  } };
 }
 
 test("the direct API extension leaves Codex requests untouched with or without a clock", () => {
@@ -99,6 +104,29 @@ test("cancel, new request, session switch and real steering clear the selection"
     h.emit(event, { source: "rpc", text: "next", message: { role: "user", steering: true } });
     expect(h.send({ ...hosted, previous_response_id: "resp_1" })).toBeUndefined();
   }
+});
+
+test("a provider failure the session retries by itself keeps the selection; the run's end does not", () => {
+  const failed = { message: { role: "assistant", stopReason: "error" } };
+  const persistent = ["reasoning.experimental.persistent.deadline", "24h"] as const;
+  const h = harness("main", direct);
+  h.start(apiRequest);
+  expect(h.request(hosted)).toHaveProperty(...persistent);
+  h.emit("message_end", failed);
+  h.emit("agent_end", { willContinue: true });
+  expect(h.send(hosted)).toHaveProperty(...persistent); // Nothing was answered yet, so there is no deadline to carry over.
+  const linked = { ...hosted, previous_response_id: "resp_1" };
+  expect(h.request(linked)).toHaveProperty(...persistent);
+  h.emit("message_end", failed);
+  h.emit("agent_end", { willContinue: true });
+  expect(h.send(linked)).toHaveProperty(...persistent);
+  expect(h.notices).toEqual([]);
+  h.emit("agent_end");
+  expect(h.send(linked)).toBeUndefined();
+  h.start(apiRequest);
+  h.send(hosted);
+  h.emit("agent_end", { willContinue: true, awaitingAsyncWork: true });
+  expect(h.send(linked)).toBeUndefined();
 });
 
 test("direct API requires its own explicit selection on the official endpoint", () => {

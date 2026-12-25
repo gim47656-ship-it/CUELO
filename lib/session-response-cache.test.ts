@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Stats } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { fileVersion, SessionResponseCache, stoppedSessionResponse } from "./session-response-cache";
+import { fileVersion, SessionResponseCache, taggedJson } from "./session-response-cache";
 
 const gzipReq = () => new Request("http://127.0.0.1/api/sessions/s", { headers: { "accept-encoding": "gzip, br" } });
 const plainReq = () => new Request("http://127.0.0.1/api/sessions/s", { headers: { "accept-encoding": "identity" } });
@@ -44,16 +44,16 @@ test("a body that is not kept is gzipped only for a client that takes it, and co
     }
   };
   try {
-    const plain = stoppedSessionResponse(plainReq(), json);
+    const plain = taggedJson(plainReq(), json);
     const etag = plain.headers.get("etag")!;
     expect(plain.headers.get("content-encoding")).toBeNull();
     expect(await plain.text()).toBe(json);
-    const same = stoppedSessionResponse(new Request("http://127.0.0.1/", { headers: { "accept-encoding": "gzip", "if-none-match": etag } }), json);
+    const same = taggedJson(new Request("http://127.0.0.1/", { headers: { "accept-encoding": "gzip", "if-none-match": etag } }), json);
     expect(same.status).toBe(304);
     expect(await same.text()).toBe("");
     expect(compressions).toBe(0);
 
-    const zipped = stoppedSessionResponse(gzipReq(), json);
+    const zipped = taggedJson(gzipReq(), json);
     expect(compressions).toBe(1);
     expect(zipped.headers.get("content-encoding")).toBe("gzip");
     expect(gunzipSync(new Uint8Array(await zipped.arrayBuffer())).toString("utf8")).toBe(json);

@@ -1,19 +1,31 @@
 import type { AgentStateResponse, SessionData } from "./types";
 
 // Only client event handlers and effects populate this cache. Never cache live agent state.
-const recent = new Map<string, SessionData>();
-const capacity = 6;
+const recent = new Map<string, { data: SessionData; cost: number }>();
+/** JSON characters kept in total. Only the newest transcript, which is on screen anyway, may exceed it alone. */
+const budget = 32 * 1024 * 1024;
+/** Charged for even the smallest transcript, so the budget also bounds their number (128). */
+const minimumCost = 256 * 1024;
+let kept = 0;
 
 export function forgetSession(id: string) {
+  kept -= recent.get(id)?.cost ?? 0;
   recent.delete(id);
 }
 
 export function rememberSession(seed: SessionSeed) {
   const data = seed.preload ? { ...seed } : seed;
   if (data.preload) delete data.preload;
-  recent.delete(data.sessionId);
-  recent.set(data.sessionId, data);
-  if (recent.size > capacity) recent.delete(recent.keys().next().value!);
+  forgetSession(data.sessionId);
+  const cost = Math.max(minimumCost, data.chars ?? JSON.stringify(data).length);
+  recent.set(data.sessionId, { data, cost });
+  kept += cost;
+  while (kept > budget && recent.size > 1) {
+    // Going around one more conversation than fits, the oldest is always the next one needed.
+    // Any of the older half spares most of them, and conversations no longer visited still leave.
+    const older = [...recent.keys()].slice(0, Math.ceil((recent.size - 1) / 2));
+    forgetSession(older[Math.floor(Math.random() * older.length)]);
+  }
 }
 
 /** Chat never shows a finished command's bash trace, about half of a tool-heavy session. */
@@ -32,15 +44,16 @@ export async function fetchAgentState(id: string, signal?: AbortSignal) {
 
 async function readTranscript(response: Response, id: string): Promise<SessionData> {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const data: SessionData = await response.json();
+  const text = await response.text();
+  const data: SessionData = JSON.parse(text);
   if (data.sessionId !== id) throw new Error("Session response returned the wrong session");
   const etag = response.headers.get("etag");
-  return etag ? { ...data, etag } : data;
+  return { ...data, chars: text.length, ...(etag ? { etag } : {}) };
 }
 
 /** The full transcript, or null when the session is gone. An unchanged recent one is confirmed instead of downloaded. */
 export async function fetchTranscript(id: string, signal?: AbortSignal): Promise<SessionData | null> {
-  const held = recent.get(id);
+  const held = recent.get(id)?.data;
   const response = await fetch(`/api/sessions/${encodeURIComponent(id)}?${TRANSCRIPT_QUERY}`, {
     signal,
     ...(held?.etag ? { headers: { "If-None-Match": held.etag } } : {}),
@@ -69,7 +82,7 @@ export function preloadSession(id: string, signal?: AbortSignal): SessionSeed | 
   // A failed speculative read is retried by the normal mount path. Attach the
   // rejection handler now, even if the user abandons this selection.
   const state = fetchAgentState(id, signal).catch(() => null);
-  const cached = recent.get(id);
+  const cached = recent.get(id)?.data;
   if (cached) {
     rememberSession(cached);
     return { ...cached, preload: { state, stale: true } };

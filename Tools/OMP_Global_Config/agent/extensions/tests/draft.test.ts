@@ -7,6 +7,7 @@ import { inflateRawSync } from "node:zlib";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { draftDocument, type DraftCompletion } from "../draft";
+import { parseMarkdown, toHtml } from "../draft/markdown";
 import { DRAFT_FALLBACK, ROLE_PRIMARY as PRIMARY_ROLE, HelperCallError, type HelperAnswer } from "../skim";
 
 const TEST_MODEL = "openai-codex/gpt-6.1-terra";
@@ -508,5 +509,26 @@ test("xlsx는 숫자·문자·불리언 셀과 고친 시트 이름을 담은 �
     expect(document).toMatch(/<w:numPr><w:ilvl w:val="1"\/><w:numId w:val="1"\/><\/w:numPr>/);
     expect(document).toContain("<w:tbl>");
     expect(parts.get("word/numbering.xml")).toContain('w:numFmt w:val="decimal"');
+  });
+
+  test("PDF HTML은 긴 토큰에 글자 변화 없는 줄바꿈 자리를 주고 짧은 낱말은 그대로 둔다", () => {
+    const url = "https://example.invalid/a&b/" + "segment".repeat(8);
+    const html = toHtml(parseMarkdown(`| 주소 | 설비 |\n|---|---|\n| ${url} | 펌프1 <끝> |`), "표");
+    const cell = /<td>(.*?)<\/td>/.exec(html)![1]!;
+    expect(cell).toContain("<wbr>");
+    expect(cell.replace(/<[^>]+>/g, "")).toBe(url.replace("&", "&amp;"));
+    expect(html).toContain("<td>펌프1 &lt;끝&gt;</td>");
+  });
+
+  test("PDF HTML은 쪽 폭에 안 들어가는 표를 첫 열과 머리글을 되풀이한 열 묶음으로 나눠 모든 칸을 차례로 싣는다", () => {
+    const table = (columns: number) => toHtml(parseMarkdown(
+      [["키", ...Array.from({ length: columns - 1 }, (_, c) => `h${c}`)], Array(columns).fill("---"), ["r1", ...Array.from({ length: columns - 1 }, (_, c) => `ABCD1234EF_${c}`)]]
+        .map((row) => `| ${row.join(" | ")} |`).join("\n")), "표");
+    expect(table(3).match(/<table>/g)).toHaveLength(1);
+    const tables = table(24).match(/<table>.*?<\/table>/g)!;
+    expect(tables.length).toBeGreaterThan(1);
+    for (const part of tables) expect(part).toMatch(/^<table><thead><tr><th>키<\/th>.*<tbody><tr><td>r1<\/td><td>/);
+    const cells = tables.flatMap((part) => [...part.matchAll(/<td>(.*?)<\/td>/g)].slice(1).map((match) => match[1]!));
+    expect(cells).toEqual(Array.from({ length: 23 }, (_, c) => `ABCD1234EF_${c}`));
   });
 });

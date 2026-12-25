@@ -150,7 +150,7 @@ const CHECK_RUN_TIMEOUT_MS = 30 * 60_000;
 const MAX_CHECK_OUTPUT = 64 * 1024;
 
 /** Runs a declared check like `git_integrate` runs its checks: screened by the command guard, in its own process group. */
-export async function runDeclaredCheck({ command, cwd }: DeclaredCheck, signal: AbortSignal, timeoutMs = CHECK_RUN_TIMEOUT_MS): Promise<SessionRun | undefined> {
+export async function runDeclaredCheck({ command, cwd, checkBinding }: DeclaredCheck, signal: AbortSignal, timeoutMs = CHECK_RUN_TIMEOUT_MS): Promise<SessionRun | undefined> {
   const dirs = commandDirs(command, cwd);
   // The guard also admits these per call (one build at a time, a notice before the live server stops): leave them to the Bash tool.
   if (process.platform === "win32" || !dirs || liveRestartTarget(command) !== undefined || isHeavyBuildCommand(command)
@@ -172,7 +172,7 @@ export async function runDeclaredCheck({ command, cwd }: DeclaredCheck, signal: 
     // The shell may have exited 0 while a child it left behind held the output open until the limit.
     if (timedOut) output += `\nTimed out after ${timeoutMs / 1000} s.`;
     const exitCode = timedOut ? 124 : code ?? 1;
-    return { tool: "bash", command, output, exitCode, isError: exitCode !== 0, startedAt, endedAt: Date.now(), dirs };
+    return { tool: "bash", command, output, exitCode, isError: exitCode !== 0, startedAt, endedAt: Date.now(), dirs, checkBinding };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", kill);
@@ -670,7 +670,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
     // 요청마다 실리는 정의라 짧게 둔다(2026-12-11: 0.10.462의 3,027B가 0.10.475에서 4,527B로 늘었다). 필드별 규칙과 한도의 정본은 rule://cross-review-procedure다.
-    description: "Read rule://cross-review-procedure first: it defines every field, the rounds and the caps. action: review|resolve. Omit unused options or use null where allowed, not false or an empty capExtension. review: cwd-relative files, acceptance, authors and a declared Bash check run after the last edit (editable tests in files, contracts in inputs, context in references); previousReviewId continues or retries a chain. Sends code to the required reviewer providers. resolve is Main-only: reviewId and resolutions[{id,status:fixed|refuted|limit|preexisting|platform,evidence}]. A refusal names the next step.",
+    description: "Read rule://cross-review-procedure first. review sends cwd-relative files to reviewers: give acceptance, authors, checks run in Bash after edits; tests in files, contracts in inputs, context in references. Continue via previousReviewId. Main-only resolve: reviewId and resolutions[{id,status,evidence}]. Omit unused options. Follow refusal guidance.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),

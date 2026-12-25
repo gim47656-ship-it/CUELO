@@ -284,3 +284,23 @@ test("removes only staging files that are old and that no running upload owns", 
   expect(existsSync(running.stagingPath)).toBe(true);
   await running.release();
 });
+
+test("long Korean file names, composed or decomposed, are stored within the filesystem's byte limit", async () => {
+  const { store } = createStore();
+  const title = "2026년도 하반기 설비 정기점검 결과보고서 및 후속조치 계획".repeat(3);
+  for (const name of [`${title}.xlsx`, `${title.normalize("NFD")}.xlsx`, `con.${"가".repeat(100)}`]) {
+    const upload = await store.beginUpload();
+    writeFileSync(upload.stagingPath, "bytes");
+    const record = await store.commitUpload({
+      id: upload.id, stagingPath: upload.stagingPath, sessionId: null,
+      draftId: "11111111-1111-4111-8111-111111111111", fileName: name, size: 5, mimeType: "application/octet-stream",
+    });
+    await upload.release();
+    expect(readFileSync(record.path, "utf8")).toBe("bytes");
+    expect(Buffer.byteLength(record.name)).toBeLessThanOrEqual(255);
+    if (name.endsWith(".xlsx")) {
+      expect(record.name.endsWith(".xlsx")).toBe(true);
+      expect(name.startsWith(record.name.slice(0, -5))).toBe(true);
+    }
+  }
+});

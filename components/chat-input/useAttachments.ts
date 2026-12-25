@@ -79,6 +79,14 @@ function toTranscriptionPlan(body: Record<string, unknown>): AudioTranscriptionP
   };
 }
 
+/** Whether a chip with this text and byte size stays within the limits shared by all chips. */
+function fitsBesideAttached(documents: readonly ComposerDocument[], id: number, textLength: number, bytes: number): boolean {
+  const others = documents.filter((document) => document.id !== id);
+  return textLength <= MAX_ATTACHED_DOCUMENT_TEXT_CHARS
+    && others.reduce((total, document) => total + document.text.length, 0) + textLength <= MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS
+    && others.reduce((total, document) => total + document.size, 0) + bytes <= MAX_TOTAL_ATTACHED_DOCUMENT_BYTES;
+}
+
 /**
  * The composer's images and document chips and everything that fills or empties them: reading,
  * extracting, uploading, transcribing and removing. Refs mirror the lists for async work.
@@ -160,91 +168,6 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
       });
     } finally {
       pendingImageCountRef.current -= imageFiles.length;
-    }
-  }, [t]);
-
-  const processDocumentFiles = useCallback(async (files: File[]) => {
-    for (const file of files) {
-      const kind = getSupportedDocumentKind(file);
-      if (!kind) continue;
-      if (attachedDocumentsRef.current.length >= MAX_ATTACHED_DOCUMENTS) {
-        setAttachmentError(t("chat.attachLimit", { count: MAX_ATTACHED_DOCUMENTS }));
-        continue;
-      }
-      if (file.size > MAX_ATTACHED_DOCUMENT_BYTES) {
-        setAttachmentError(t("chat.attachTooLarge", {
-          name: file.name,
-          limit: formatAttachmentSize(MAX_ATTACHED_DOCUMENT_BYTES),
-        }));
-        continue;
-      }
-      const currentBytes = attachedDocumentsRef.current.reduce((total, document) => total + document.size, 0);
-      if (currentBytes + file.size > MAX_TOTAL_ATTACHED_DOCUMENT_BYTES) {
-        setAttachmentError(t("chat.attachTotalTooLarge", {
-          limit: formatAttachmentSize(MAX_TOTAL_ATTACHED_DOCUMENT_BYTES),
-        }));
-        continue;
-      }
-
-      const pending: ComposerDocument = {
-        id: nextDocumentId(),
-        name: file.name,
-        mimeType: DOCUMENT_MIME_BY_KIND[kind],
-        size: file.size,
-        text: "",
-        status: "extracting",
-      };
-      const withPending = [...attachedDocumentsRef.current, pending];
-      attachedDocumentsRef.current = withPending;
-      setAttachedDocuments(withPending);
-
-      try {
-        const extracted = await extractAttachedDocument(file);
-        const currentTextChars = attachedDocumentsRef.current.reduce(
-          (total, document) => total + (document.id === pending.id ? 0 : document.text.length),
-          0,
-        );
-        if (currentTextChars + extracted.text.length > MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS) {
-          throw new DocumentAttachmentError(
-            "text_too_large",
-            `Total extracted text exceeds ${MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS} characters`,
-          );
-        }
-        const next = attachedDocumentsRef.current.map((document) => (
-          document.id === pending.id
-            ? { ...extracted, id: document.id, status: "ready" as const }
-            : document
-        ));
-        attachedDocumentsRef.current = next;
-        setAttachedDocuments(next);
-      } catch (error) {
-        const stillAttached = attachedDocumentsRef.current.some((document) => document.id === pending.id);
-        const next = attachedDocumentsRef.current.filter((document) => document.id !== pending.id);
-        attachedDocumentsRef.current = next;
-        setAttachedDocuments(next);
-        if (!stillAttached) continue;
-        if (error instanceof DocumentAttachmentError) {
-          if (error.code === "text_too_large") {
-            setAttachmentError(t("chat.attachTextTooLarge", {
-              name: file.name,
-              limit: MAX_ATTACHED_DOCUMENT_TEXT_CHARS.toLocaleString(),
-            }));
-          } else if (error.code === "too_many_pages") {
-            setAttachmentError(t("chat.attachTooManyPages", {
-              name: file.name,
-              limit: MAX_ATTACHED_PDF_PAGES,
-            }));
-          } else if (error.code === "no_extractable_text") {
-            setAttachmentError(t("chat.attachNoPdfText", { name: file.name }));
-          } else if (error.code === "password_protected") {
-            setAttachmentError(t("chat.attachPasswordProtected", { name: file.name }));
-          } else {
-            setAttachmentError(t("chat.attachExtractFailed", { name: file.name }));
-          }
-        } else {
-          setAttachmentError(t("chat.attachExtractFailed", { name: file.name }));
-        }
-      }
     }
   }, [t]);
 
@@ -399,12 +322,83 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
   }, [updateByAttachment]);
 
   /**
+   * Saves the file behind a pending chip on the server, byte for byte, and turns the chip into a
+   * reference to its path. A failure removes the chip and says why.
+   */
+  const storeFileAttachment = useCallback(async (file: File, kind: "audio" | "file", pending: ComposerDocument) => {
+    const uploadLimitBytes = attachmentUploadLimitBytes(await fetchAttachmentSettings().catch(() => DEFAULT_ATTACHMENT_SETTINGS));
+    if (file.size > uploadLimitBytes) {
+      if (replaceComposerDocument(pending.id, null)) {
+        setAttachmentError(t("chat.attachStoredTooLarge", { name: file.name, limit: formatAttachmentSize(uploadLimitBytes) }));
+      }
+      return;
+    }
+    const storing: ComposerDocument = { ...pending, mimeType: "text/plain", stored: kind, status: "uploading", size: 0, sourceSize: file.size };
+    if (!replaceComposerDocument(pending.id, storing)) return;
+    const key = draftKeyRef.current ?? UNKEYED_DRAFT_KEY;
+    const upload = await beginDraftUpload(key);
+    let adoptedId: string | null = null;
+    const controller = new AbortController();
+    uploadControllersRef.current.set(pending.id, controller);
+    try {
+      if (removedDocumentIdsRef.current.has(pending.id)) return;
+      const stored = await uploadChatAttachment(file, { sessionId, draftId: upload.draftId, signal: controller.signal });
+      const othersText = attachedDocumentsRef.current
+        .filter((document) => document.id !== pending.id)
+        .reduce((total, document) => total + document.text.length, 0);
+      const text = describeStoredAttachment(
+        { path: stored.path, size: stored.size, mimeType: stored.mimeType },
+        Math.min(MAX_ATTACHED_DOCUMENT_TEXT_CHARS, MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS - othersText),
+      );
+      const size = new TextEncoder().encode(text).byteLength;
+      if (!fitsBesideAttached(attachedDocumentsRef.current, pending.id, text.length, size)) {
+        if (replaceComposerDocument(pending.id, null)) {
+          setAttachmentError(t("chat.attachTotalTooLarge", {
+            limit: formatAttachmentSize(MAX_TOTAL_ATTACHED_DOCUMENT_BYTES),
+          }));
+        }
+        return;
+      }
+      const ready: ComposerDocument = {
+        ...storing,
+        attachmentId: stored.id,
+        text,
+        size,
+        status: "ready",
+        storedInfo: { path: stored.path, size: stored.size, mimeType: stored.mimeType },
+        ...(kind === "audio" ? { transcription: { state: "planning" as const } } : {}),
+      };
+      if (replaceComposerDocument(pending.id, ready)) {
+        adoptedId = stored.id;
+      } else if (!removedDocumentIdsRef.current.has(pending.id) && key !== draftKeyRef.current) {
+        // The conversation changed while saving; the chip belongs to the draft it was added to.
+        const draft = getDraft(key) ?? { value: "", images: [], documents: [] };
+        setDraft(key, { ...draft, documents: [...draft.documents, toDraftDocument(ready)] });
+        adoptedId = stored.id;
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (replaceComposerDocument(pending.id, null)) {
+        setAttachmentError(t("chat.attachUploadFailed", {
+          name: file.name,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      }
+    } finally {
+      uploadControllersRef.current.delete(pending.id);
+      upload.end(adoptedId);
+    }
+    if (adoptedId && kind === "audio" && attachedDocumentsRef.current.some((document) => document.attachmentId === adoptedId)) {
+      void requestTranscriptionPlan(adoptedId);
+    }
+  }, [draftKeyRef, replaceComposerDocument, requestTranscriptionPlan, sessionId, t]);
+
+  /**
    * Audio and every other file: text that decodes and fits is inlined like a document; the rest is
    * saved on the server (never read whole into the page) and attached as its path. Audio then gets
    * its transcription plan.
    */
   const processFileAttachments = useCallback(async (files: File[], kind: "audio" | "file") => {
-    let uploadLimitBytes: number | null = null;
     for (const file of files) {
       if (attachedDocumentsRef.current.length >= MAX_ATTACHED_DOCUMENTS) {
         setAttachmentError(t("chat.attachLimit", { count: MAX_ATTACHED_DOCUMENTS }));
@@ -424,89 +418,107 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
       const withPending = [...attachedDocumentsRef.current, pending];
       attachedDocumentsRef.current = withPending;
       setAttachedDocuments(withPending);
-      const fitsBesideOthers = (textLength: number, bytes: number) => {
-        const others = attachedDocumentsRef.current.filter((document) => document.id !== pending.id);
-        return textLength <= MAX_ATTACHED_DOCUMENT_TEXT_CHARS
-          && others.reduce((total, document) => total + document.text.length, 0) + textLength <= MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS
-          && others.reduce((total, document) => total + document.size, 0) + bytes <= MAX_TOTAL_ATTACHED_DOCUMENT_BYTES;
-      };
 
       if (inlineCandidate) {
         const text = await file.arrayBuffer().then((buffer) => decodeTextAttachment(new Uint8Array(buffer)), () => null);
-        if (text !== null && fitsBesideOthers(text.length, file.size)) {
+        if (text !== null && fitsBesideAttached(attachedDocumentsRef.current, pending.id, text.length, file.size)) {
           replaceComposerDocument(pending.id, { ...pending, text, status: "ready" });
           continue;
         }
       }
-      if (uploadLimitBytes === null) {
-        uploadLimitBytes = attachmentUploadLimitBytes(await fetchAttachmentSettings().catch(() => DEFAULT_ATTACHMENT_SETTINGS));
-      }
-      if (file.size > uploadLimitBytes) {
-        if (replaceComposerDocument(pending.id, null)) {
-          setAttachmentError(t("chat.attachStoredTooLarge", { name: file.name, limit: formatAttachmentSize(uploadLimitBytes) }));
-        }
+      await storeFileAttachment(file, kind, pending);
+    }
+  }, [replaceComposerDocument, storeFileAttachment, t]);
+
+  const processDocumentFiles = useCallback(async (files: File[]) => {
+    for (const file of files) {
+      const kind = getSupportedDocumentKind(file);
+      if (!kind) continue;
+      if (attachedDocumentsRef.current.length >= MAX_ATTACHED_DOCUMENTS) {
+        setAttachmentError(t("chat.attachLimit", { count: MAX_ATTACHED_DOCUMENTS }));
         continue;
       }
-      const storing: ComposerDocument = { ...pending, stored: kind, status: "uploading", size: 0 };
-      if (!replaceComposerDocument(pending.id, storing)) continue;
-      const key = draftKeyRef.current ?? UNKEYED_DRAFT_KEY;
-      const upload = await beginDraftUpload(key);
-      let adoptedId: string | null = null;
-      const controller = new AbortController();
-      uploadControllersRef.current.set(pending.id, controller);
+      if (file.size > MAX_ATTACHED_DOCUMENT_BYTES) {
+        setAttachmentError(t("chat.attachTooLarge", {
+          name: file.name,
+          limit: formatAttachmentSize(MAX_ATTACHED_DOCUMENT_BYTES),
+        }));
+        continue;
+      }
+      const currentBytes = attachedDocumentsRef.current.reduce((total, document) => total + document.size, 0);
+      if (currentBytes + file.size > MAX_TOTAL_ATTACHED_DOCUMENT_BYTES) {
+        setAttachmentError(t("chat.attachTotalTooLarge", {
+          limit: formatAttachmentSize(MAX_TOTAL_ATTACHED_DOCUMENT_BYTES),
+        }));
+        continue;
+      }
+
+      const pending: ComposerDocument = {
+        id: nextDocumentId(),
+        name: file.name,
+        mimeType: DOCUMENT_MIME_BY_KIND[kind],
+        size: file.size,
+        text: "",
+        status: "extracting",
+      };
+      const withPending = [...attachedDocumentsRef.current, pending];
+      attachedDocumentsRef.current = withPending;
+      setAttachedDocuments(withPending);
+
       try {
-        if (removedDocumentIdsRef.current.has(pending.id)) continue;
-        const stored = await uploadChatAttachment(file, { sessionId, draftId: upload.draftId, signal: controller.signal });
-        const othersText = attachedDocumentsRef.current
-          .filter((document) => document.id !== pending.id)
-          .reduce((total, document) => total + document.text.length, 0);
-        const text = describeStoredAttachment(
-          { path: stored.path, size: stored.size, mimeType: stored.mimeType },
-          Math.min(MAX_ATTACHED_DOCUMENT_TEXT_CHARS, MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS - othersText),
+        const extracted = await extractAttachedDocument(file);
+        const currentTextChars = attachedDocumentsRef.current.reduce(
+          (total, document) => total + (document.id === pending.id ? 0 : document.text.length),
+          0,
         );
-        const size = new TextEncoder().encode(text).byteLength;
-        if (!fitsBesideOthers(text.length, size)) {
-          if (replaceComposerDocument(pending.id, null)) {
-            setAttachmentError(t("chat.attachTotalTooLarge", {
-              limit: formatAttachmentSize(MAX_TOTAL_ATTACHED_DOCUMENT_BYTES),
-            }));
-          }
+        if (currentTextChars + extracted.text.length > MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS) {
+          throw new DocumentAttachmentError(
+            "text_too_large",
+            `Total extracted text exceeds ${MAX_TOTAL_ATTACHED_DOCUMENT_TEXT_CHARS} characters`,
+          );
+        }
+        const next = attachedDocumentsRef.current.map((document) => (
+          document.id === pending.id
+            ? { ...extracted, id: document.id, status: "ready" as const }
+            : document
+        ));
+        attachedDocumentsRef.current = next;
+        setAttachedDocuments(next);
+      } catch (error) {
+        const stillAttached = attachedDocumentsRef.current.some((document) => document.id === pending.id);
+        // Text that cannot go inline is still attachable: it is saved as it is and sent by path.
+        if (stillAttached && kind !== "pdf" && error instanceof DocumentAttachmentError && (error.code === "text_too_large" || error.code === "not_text")) {
+          await storeFileAttachment(file, "file", pending);
           continue;
         }
-        const ready: ComposerDocument = {
-          ...storing,
-          attachmentId: stored.id,
-          text,
-          size,
-          status: "ready",
-          storedInfo: { path: stored.path, size: stored.size, mimeType: stored.mimeType },
-          ...(kind === "audio" ? { transcription: { state: "planning" as const } } : {}),
-        };
-        if (replaceComposerDocument(pending.id, ready)) {
-          adoptedId = stored.id;
-        } else if (!removedDocumentIdsRef.current.has(pending.id) && key !== draftKeyRef.current) {
-          // The conversation changed while saving; the chip belongs to the draft it was added to.
-          const draft = getDraft(key) ?? { value: "", images: [], documents: [] };
-          setDraft(key, { ...draft, documents: [...draft.documents, toDraftDocument(ready)] });
-          adoptedId = stored.id;
+        const next = attachedDocumentsRef.current.filter((document) => document.id !== pending.id);
+        attachedDocumentsRef.current = next;
+        setAttachedDocuments(next);
+        if (!stillAttached) continue;
+        if (error instanceof DocumentAttachmentError) {
+          if (error.code === "text_too_large") {
+            setAttachmentError(t("chat.attachTextTooLarge", {
+              name: file.name,
+              limit: MAX_ATTACHED_DOCUMENT_TEXT_CHARS.toLocaleString(),
+            }));
+          } else if (error.code === "too_many_pages") {
+            setAttachmentError(t("chat.attachTooManyPages", {
+              name: file.name,
+              limit: MAX_ATTACHED_PDF_PAGES,
+            }));
+          } else if (error.code === "no_extractable_text") {
+            setAttachmentError(t("chat.attachNoPdfText", { name: file.name }));
+          } else if (error.code === "password_protected") {
+            setAttachmentError(t("chat.attachPasswordProtected", { name: file.name }));
+          } else {
+            setAttachmentError(t("chat.attachExtractFailed", { name: file.name }));
+          }
+        } else {
+          setAttachmentError(t("chat.attachExtractFailed", { name: file.name }));
         }
-      } catch (error) {
-        if (controller.signal.aborted) continue;
-        if (replaceComposerDocument(pending.id, null)) {
-          setAttachmentError(t("chat.attachUploadFailed", {
-            name: file.name,
-            error: error instanceof Error ? error.message : String(error),
-          }));
-        }
-      } finally {
-        uploadControllersRef.current.delete(pending.id);
-        upload.end(adoptedId);
-      }
-      if (adoptedId && kind === "audio" && attachedDocumentsRef.current.some((document) => document.attachmentId === adoptedId)) {
-        void requestTranscriptionPlan(adoptedId);
       }
     }
-  }, [draftKeyRef, replaceComposerDocument, requestTranscriptionPlan, sessionId, t]);
+  }, [storeFileAttachment, t]);
 
   const processAttachmentFiles = useCallback(async (files: File[]) => {
     setAttachmentError(null);

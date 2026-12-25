@@ -38,7 +38,8 @@ export type TaskCostResult = {
 
 type Outcome = { time: number; jobId: string | null; durationSec: number | null; status: string; resolvedModel: string };
 type Dispatch = { attemptId: string; sessionId: string; agentId: string; time: number; model: string; startedAt: number | null; jobId: string | null; outcome?: Outcome; start: number };
-type Usage = { time: number; cost: number | null };
+/** `reply`는 어시스턴트 응답. 압축·판정 같은 보조 호출(`model_usage`)은 비용만 더하고 응답이 있었다는 근거로 보지 않는다. */
+type Usage = { time: number; cost: number | null; reply: boolean };
 
 const empty = (): TaskCostCounts => ({ attempts: 0, accepted: 0, rework: 0, held: 0, cost: 0, missingCost: false });
 
@@ -68,12 +69,13 @@ async function childDirs(sessionsDir: string, wanted: ReadonlySet<string>): Prom
 async function readUsages(index: SessionIndex, path: string): Promise<Usage[] | null> {
   const out: Usage[] = [];
   try {
-    for await (const entry of index.entries<{ type?: string; timestamp?: string; message?: { role?: string; usage?: { cost?: { total?: unknown } } } }>(path)) {
-      const usage = entry.message?.usage;
+    for await (const entry of index.entries<{ type?: string; timestamp?: string; usage?: { cost?: { total?: unknown } }; message?: { role?: string; usage?: { cost?: { total?: unknown } } } }>(path)) {
+      const reply = entry.type === "message" && entry.message?.role === "assistant";
       const time = Date.parse(entry.timestamp ?? "");
-      if (entry.type !== "message" || entry.message?.role !== "assistant" || !Number.isFinite(time)) continue;
+      if (!(reply || (entry.type === "model_usage" && entry.usage)) || !Number.isFinite(time)) continue;
+      const usage = reply ? entry.message?.usage : entry.usage;
       // usage가 없는 응답도 0원이 아니라 비용 미기록이다.
-      out.push({ time, cost: typeof usage?.cost?.total === "number" ? usage.cost.total : null });
+      out.push({ time, cost: typeof usage?.cost?.total === "number" ? usage.cost.total : null, reply });
     }
   } catch {
     return null;
@@ -164,9 +166,9 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
         if (i >= 0) matched[i].push(u);
         else leftovers.push(u);
       }
-      // 첫 시도에 outcome도 없고 구간에 응답이 하나도 없으면 그 앞의 응답을 첫 시도 것으로 본다.
-      if (matched[0] && matched[0].length === 0 && !list[0].outcome && leftovers.length > 0) {
-        matched[0] = leftovers.splice(0, leftovers.length);
+      // 첫 시도에 outcome도 없고 구간에 응답이 하나도 없으면 그 앞의 기록을 첫 시도 것으로 본다.
+      if (matched[0] && !matched[0].some((u) => u.reply) && !list[0].outcome && leftovers.length > 0) {
+        matched[0].push(...leftovers.splice(0, leftovers.length));
       }
       for (const [i, d] of list.entries()) {
         const window = inWindow(d.time);
@@ -177,7 +179,8 @@ export async function collectTaskCost(agentDir: string, sessionsDir: string, now
         if (!usages) {
           unlinked[window]++;
           row.missingCost = true;
-        } else if (matched[i].length === 0 && (leftovers.length > 0 || verdict === "accepted" || d.outcome?.status === "completed")) {
+        } else if (!matched[i].some((u) => u.reply) && (matched[i].length > 0 || leftovers.some((u) => u.reply) || verdict === "accepted" || d.outcome?.status === "completed")) {
+          // 보조 호출만 남은 시도는 돌긴 했으나 응답 비용을 모른다. 기록이 아예 없는 취소·거부 시도는 판정·완료가 있을 때만 미기록이다.
           row.missingCost = true;
         }
         row.attempts++;

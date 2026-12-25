@@ -1145,6 +1145,37 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
   assert.equal(hook.agentRunning, false);
   assert.equal(mainStreams(SESSION).length, 0);
   renderer.unmount();
+
+  // 7) 프로젝트를 바꿨다 돌아오면 미리 읽은 값 없이 열린다. 보관한 대화는 바로 보이고 다시 내려받지 않는다.
+  sources.length = 0;
+  server.states.set(SESSION, { running: false });
+  const plainFetch = globalThis.fetch;
+  const reads: (string | null)[] = [];
+  let served = history;
+  globalThis.fetch = (async (input: URL | RequestInfo, init: RequestInit = {}) => {
+    if (!String(input).startsWith(`/api/sessions/${SESSION}?`)) return plainFetch(input, init);
+    const etag = `W/"${served.length}"`;
+    const asked = new Headers(init.headers).get("if-none-match");
+    reads.push(asked);
+    return asked === etag ? new Response(null, { status: 304 }) : new Response(JSON.stringify(sessionData(SESSION, served)), { headers: { etag } });
+  }) as unknown as typeof fetch;
+  const reopen = async () => {
+    reads.length = 0;
+    props = { ...sessionProps(SESSION, history), initialData: null };
+    renderer.mount(() => {
+      hook = harnessedAgentSession(props);
+    });
+    await settle();
+    renderer.unmount();
+  };
+  await reopen();
+  await reopen();
+  assert.deepEqual(reads, ['W/"2"'], "보관한 대화는 확인 요청 한 번으로 끝난다");
+  assert.deepEqual(hook.messages, history);
+  served = [...history, followPrompt];
+  await reopen();
+  assert.deepEqual(reads, ['W/"2"']);
+  assert.deepEqual(hook.messages, served, "그사이 바뀐 답은 새로 받아 보인다");
 });
 
 // 2026-09-26: 마지막 응답의 message_end를 놓친 턴은 prompt_done·agent_settled가 세션 재로드를 기다리지

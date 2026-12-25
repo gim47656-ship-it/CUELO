@@ -1,7 +1,7 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 import { configPath, parseConfig } from "../vm-build/index";
-import { runProcess, runRemote, vmHintRunner, type Runner } from "../vm-build/remote";
+import { runProcess, runRemote, type Runner } from "../vm-build/remote";
 import { findMapping, type VmBuildConfig } from "../vm-build/sync";
 
 type Git = (args: string[], signal: AbortSignal) => Promise<{ code: number; stdout: string }>;
@@ -67,7 +67,7 @@ export async function vmHandoffNote(root: string, commit: string, files: string[
         }
       }
       if (paths.size === 0 || signal.aborted) return;
-      const reply = await runRemote<{ paths?: unknown }>(vmHintRunner(run, config.host), config.host, CHECK, { repo: mapping.vm, paths: [...paths] }, 3_000);
+      const reply = await runRemote<{ paths?: unknown }>(run, config.host, CHECK, { repo: mapping.vm, paths: [...paths] }, 3_000);
       if (!Array.isArray(reply?.paths)) return;
       const found = [...paths].filter((name) => reply.paths instanceof Array && reply.paths.includes(name));
       if (found.length) return ['경로 표기를 바탕으로 찾은 후보이므로 남긴 과제인지는 확인이 필요하다.',

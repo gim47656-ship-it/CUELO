@@ -1,12 +1,12 @@
-import { FAILURE_SIGNAL, HASHLINE_HEADER, sensitiveSpans } from "./compact-tool-output";
+import { FAILURE_SIGNAL, HASHLINE_HEADER, hasSensitiveAssignment, sensitiveSpans } from "./compact-tool-output";
 
 // 2026-12-25: 병렬 호출은 결과마다 상한(50KB) 아래라도 한꺼번에 돌아오면 컨텍스트를 크게 쓴다. 최근 7일의 2만 자 이상 묶음
 // 978개에서 글자의 약 60%가 `bash`로 쏟아 낸 파일 본문이었다. 한 응답이 부른 도구 결과의 합이 TURN_BUDGET을 넘으면 그 뒤의
 // `bash` 파일 본문·검색 출력만 줄이고 원문은 세션 spill에 둔다. `read`는 범위를 고른 읽기이자 편집의 근거라 줄이지 않는다.
 export const TURN_BUDGET = 20_000;
 /** 이보다 짧은 결과는 줄여도 다시 읽는 왕복이 더 비싸다. */
-export const MIN_SHORTEN = 4_000;
-/** 예산이 다 찼어도 보이는 앞부분 */
+export const MIN_SHORTEN = 512;
+/** 큰 결과는 예산이 다 차도 앞 2천 자를 남긴다. 작은 조각은 앞 1/4만 남겨 안내를 포함해 절반 이상 줄인다. */
 const MIN_HEAD = 2_000;
 const MAX_OUTLINE = 2_000;
 const NOT_STORED = "[line kept in the tool result, not stored here]";
@@ -33,6 +33,11 @@ const ERROR_LINE = /^(?:fatal|error|warning): |^(?:[\w./-]+: ){1,3}.*(?:No such 
 const OUTLINE = /^\s{0,2}(?:export\b|import type\b|(?:async )?function\b|class\b|interface\b|type \w+|(?:const|let) \w+ = (?:async )?(?:\(|new\b|function\b)|(?:async )?def\b|(?:pub )?(?:fn|struct|impl|enum)\b|#{1,4} |(?:test|describe|it)\(|={3,}|-{3} |diff --git |commit [0-9a-f]{7})/;
 const EXIT_NOTICE = /^Command exited with code 0\n*$/;
 const ELISION = /^\[…\d+ln elided…\]$/;
+
+// 작은 출력까지 범위를 넓히는 것은 단순 조회만. 셸 조합, 실행 가능한 필터, 실패나 기밀로 보이는 조각은 통째로 둔다.
+const SIMPLE_READ = /^\s*(?:cat|head|tail|nl|grep|rg)\s+[^|;&<>`$\n]+$/;
+const PRINT_RANGE = /^\s*sed\s+-n\s+['"]?\d+(?:,(?:\+?\d+|\$))?p['"]?\s+(?:--\s+)?['"]?(?!-)[^'"\s|;&<>`$]+['"]?\s*$/;
+const DIAGNOSTIC = /\b(?:fail(?:ed|ure|ing)?|errors?|fatal|warnings?|panic|exception|denied|not found|no such file)\b/i;
 
 /** 셸이 출력 뒤에 붙인 안내(걸린 시간, 다음 호출의 cwd, 종료 코드)가 시작하는 자리. */
 function noticeStart(text: string): number {
@@ -88,15 +93,18 @@ export type Shortened = { render(url: string): string; stored: string };
  */
 export function shortenSource(text: string, command: string, room: number, spill?: CoreSpill): Shortened | undefined {
   if (text.length < MIN_SHORTEN || HASHLINE_HEADER.test(text) || !readsSourceOnly(command)) return;
-  if (RUN_OUTPUT.test(text) || (LOG_SOURCE.test(command.replace(GIT_LOG, "git")) && FAILURE_SIGNAL.test(text))) return;
+  const small = text.length < MIN_HEAD * 2;
+  if (RUN_OUTPUT.test(text) || ((small || LOG_SOURCE.test(command.replace(GIT_LOG, "git"))) && FAILURE_SIGNAL.test(text))) return;
   if (INDENTED_ERROR.test(text) && !CODE_FILE.test(command)) return;
+  if (small && (spill || !(SIMPLE_READ.test(command) || PRINT_RANGE.test(command)) || command.includes("--pre") ||
+      DIAGNOSTIC.test(text) || hasSensitiveAssignment(command) || hasSensitiveAssignment(text))) return;
   const notice = text.slice(noticeStart(text));
   const lines = text.slice(0, text.length - notice.length).split("\n");
   const middle = spill?.middle;
   if (middle && !ELISION.test(lines[middle.head] ?? "")) return;
   const lineNumber = (i: number) => middle && i > middle.head ? i - middle.head - 1 + middle.tail : i + 1;
   const total = middle?.total ?? lines.length;
-  const headRoom = Math.max(MIN_HEAD, room);
+  const headRoom = Math.max(small ? text.length / 4 : MIN_HEAD, room);
   let cut = 0;
   for (let size = 0; cut < lines.length; cut++) {
     size += lines[cut]!.length + 1;
@@ -105,12 +113,14 @@ export function shortenSource(text: string, command: string, room: number, spill
   if (cut === 0 || cut >= lines.length) return;
 
   const sensitive = new Set<number>();
-  const starts: number[] = [];
-  for (let i = 0, offset = 0; i < lines.length; i++) { starts.push(offset); offset += lines[i]!.length + 1; }
-  let line = 0;
-  if (!spill) for (const [from, to] of sensitiveSpans(text)) {
-    while (line + 1 < starts.length && starts[line + 1]! <= from) line++;
-    for (let i = line; i < lines.length && starts[i]! <= to; i++) sensitive.add(i);
+  if (!small && !spill) {
+    const starts: number[] = [];
+    for (let i = 0, offset = 0; i < lines.length; i++) { starts.push(offset); offset += lines[i]!.length + 1; }
+    let line = 0;
+    for (const [from, to] of sensitiveSpans(text)) {
+      while (line + 1 < starts.length && starts[line + 1]! <= from) line++;
+      for (let i = line; i < lines.length && starts[i]! <= to; i++) sensitive.add(i);
+    }
   }
 
   const kept: string[] = [], outline: string[] = [];
@@ -121,6 +131,7 @@ export function shortenSource(text: string, command: string, room: number, spill
     const file = /^((?:[^\s:]*[/.])[^\s:]*):\d+[:-]/.exec(row)?.[1];
     if (file) files.set(file, (files.get(file) ?? 0) + 1);
     if (sensitive.has(i) || ERROR_LINE.test(row) || INDENTED_ERROR.test(row)) {
+      if (small) return;
       kept.push(`${lineNumber(i)}: ${row}`);
     } else if (outlineSize < MAX_OUTLINE && OUTLINE.test(row)) {
       const short = `${lineNumber(i)}: ${row.slice(0, 120)}`;
@@ -129,13 +140,15 @@ export function shortenSource(text: string, command: string, room: number, spill
     }
   }
   const next = lineNumber(cut);
+  const range = (url: string) => `${url}:${next}-${Math.min(total, next + 199)}`;
   const hits = [...files].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([file, n]) => `${String(n).padStart(6)}  ${file}`);
   const render = (url: string) => [
     ...lines.slice(0, cut),
-    `[compact-tool-output: tool output in this turn passed ${TURN_BUDGET.toLocaleString("en-US")} characters; lines ${next}-${total} are not shown. Read only the range you need, e.g. ${url}:${next}-${Math.min(total, next + 199)}]`,
+    small ? `[compact-tool-output: lines ${next}-${total} omitted. Read ${range(url)}]`
+      : `[compact-tool-output: tool output in this turn passed ${TURN_BUDGET.toLocaleString("en-US")} characters; lines ${next}-${total} are not shown. Read only the range you need, e.g. ${range(url)}]`,
     ...(kept.length ? ["Lines kept from the hidden part:", ...kept] : []),
     ...(hits.length ? ["Hidden matches per file:", ...hits] : []),
     ...(outline.length ? ["Outline of the hidden part:", ...outline] : []),
   ].join("\n") + notice + (spill?.columnNotice ?? "");
-  return { render, stored: lines.map((row, i) => sensitive.has(i) ? NOT_STORED : row).join("\n") + notice };
+  return { render, stored: sensitive.size ? lines.map((row, i) => sensitive.has(i) ? NOT_STORED : row).join("\n") + notice : text };
 }

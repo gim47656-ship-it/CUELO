@@ -42,6 +42,50 @@ test('turns preserve markup and clip UTF-16; steps use code points and at most t
   expect(judgeText({step:3, request:'🧪'.repeat(301), plan:'  go  ', calls:Array(4).fill(call)})).toBe(`step 3\nrequest: ${'🧪'.repeat(300)}\nplan: go` + '\ncall: t 1234567\nresult: [code] \nend'.repeat(3));
 });
 
+test('long turns keep instructions across the request, not quoted code or the previous reply', () => {
+  const background = '왼쪽에는 목록, 오른쪽에는 상세 정보가 보입니다. '.repeat(100);
+  const action = '누락된 자료의 원인을 추적하고 복구 방안을 검증해 주세요.';
+  const code = '```이 설명을 번역해 주세요.```';
+  for (const n of [0, 900, background.length]) {
+    const task = code + '\n' + background.slice(0, n) + '\n' + action + '\n' + background.slice(n);
+    const { message } = prepareSuperModeSubmission(task, true, 'openai-codex');
+    const text = judgeText({ request: message, prev: '기존 답변' });
+    expect(text).toContain(action);
+    expect(text).not.toContain('번역');
+    expect(text).toEndWith('previous reply: 기존 답변');
+  }
+});
+
+test('a Korean action adjoining the next sentence keeps its own window', () => {
+  const background = '화면에 날짜와 장소가 표시됩니다. '.repeat(40);
+  for (const action of ['결제 요청의 중복과 유실 원인을 분석하고 트랜잭션을 재설계해라.', '맞춤법만 고쳐줘.']) {
+    for (const request of [action + background + background, background + action + background]) {
+      expect(judgeText({ request })).toBe(judgeText({ request: request.replace(action, action + ' ') }));
+    }
+  }
+});
+
+test('dense Hangul and unpunctuated requests retain the action before token clipping', () => {
+  const action = '접속이 간헐적으로 끊기는 근본 원인을 찾아서 재현하고 수정해줘';
+  for (const background of ['한국어 현황판은 주로 주간에 사용합니다. '.repeat(20), '작업 기록 '.repeat(150)]) {
+    const text = judgeText({ request: `${background}${action} ${background}` });
+    expect(text.slice(0, 260)).toContain(action);
+    expect(judgeText({ request: background + action }).slice(0, 260)).toContain(action);
+  }
+});
+
+test('normal and compact steps prioritize a late failure over successful calls and a long plan', () => {
+  const results = ['first', 'ok', 'ok', '처리 완료\n'.repeat(600) + '오류: 원본 읽기 실패\n' + '재시도\n'.repeat(300), 'ok']
+    .map((content, i) => ({ toolCallId: String(i), toolName: 'read', content: [{ type: 'text', text: content }], isError: i === 0 || i === 3 }));
+  const calls = results.map(item => ({ type: 'toolCall' as const, id: item.toolCallId, name: item.toolName, arguments: {} }));
+  for (const compact of [false, true]) {
+    const input = stepInput(request, 2, [{ type: 'text', text: 'plan '.repeat(500) }, ...calls], results, compact);
+    expect(judgeText(input)).toContain('원본 읽기 실패');
+    expect(judgeText(input)).not.toContain('first');
+    expect(judgeText(stepInput(request, 3, calls, results.slice(-1), compact))).not.toContain('Error:');
+  }
+});
+
 test('the local judge sees the same task before and after tools regardless of super mode', () => {
   const task = '확인할 대상은 ' + '가'.repeat(120) + ' 두 번째 파일입니다. ' + '나'.repeat(1600);
   const prev = prepareSuperModeSubmission('previous', true).message;
@@ -71,6 +115,14 @@ test('a quoted header, standalone directive and edited example are still user te
   const empty = prepareSuperModeSubmission('', true).message;
   expect(judgeText({ request: empty })).toBe(judgeText({ request: '' }));
   expect(visibleText(empty, 600)).toBe('');
+});
+
+test('a long edited header stays literal and leaves room for the actual request', () => {
+  const { message } = prepareSuperModeSubmission('배경 설명입니다. '.repeat(140) + '중복 저장을 재현하고 수정해라.', true);
+  const literal = message.replace('ask', 'ASK');
+  const text = judgeText({ request: literal });
+  expect(text).toContain(literal.slice(0, 40));
+  expect(text).toContain('중복 저장을 재현하고 수정해라.');
 });
 
 test('incomplete downloads never publish; a corrupt local set stays unavailable', async () => {

@@ -652,7 +652,7 @@ export function taskCostMetrics(result: TaskCostResult): UpkeepMetric[] {
   const shown = (c: Counts) => `시도 ${c.attempts}건, 수용 ${c.accepted}건, rework ${c.rework}건, held ${c.held}건, 비용 ${usd(c.cost)}`;
   return [...merged].filter(([, [a]]) => a.attempts > 0).sort(([, [x]], [, [y]]) => y.cost - x.cost).map(([model, [a, b]]) => {
     const m = metric(`task-cost:${model}`, `작업당 비용 ${model} (수용된 Maker 시도당)`, "usd", per(a), per(b), "ok",
-      "참고용(판정 안 함). 모델별로 최근 7일 Maker 시도 전체의 추정 비용을 수용(accepted)된 시도 수로 나눈 값입니다. "
+      "참고용(판정 안 함). 모델별로 최근 7일 Maker 시도 전체의 추정 비용을 수용(accepted)된 시도 수로 나눈 값입니다. 구독(OAuth) 사용분까지 넣은 환산액이며 실청구액이 아닙니다. "
       + `수용 시도가 ${MIN_SAMPLE}건 미만이면 건수만 보고 해석하지 않습니다`);
     const notes = [`최근 7일 ${shown(a)}. 직전 7일 ${shown(b)}.`];
     if (a.missingCost || b.missingCost) notes.push("일부 사용량 기록에 비용이 없어 그 기간 값은 비웁니다.");

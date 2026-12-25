@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { fetchTranscript, forgetSession, preloadSession, primeSession, rememberSession } from "./session-preload";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { fetchTranscript, forgetSession, preloadSession, primeSession, rememberSession, type SessionSeed } from "./session-preload";
 
 const original = globalThis.fetch;
 const ids = Array.from({ length: 7 }, (_, i) => `fixture-${i}`);
@@ -8,7 +8,7 @@ afterEach(() => {
   ids.forEach(forgetSession);
 });
 
-test("cold reads overlap; recent displays are synchronous, not reused state; eviction and invalidation refetch", async () => {
+test("cold reads overlap; recent displays are synchronous, not reused state; invalidation refetches", async () => {
   const paths: string[] = [];
   let stateCalls = 0;
   const pending = Promise.withResolvers<Response>();
@@ -29,11 +29,74 @@ test("cold reads overlap; recent displays are synchronous, not reused state; evi
   const hit = open(ids[0]);
   expect(hit).not.toBeInstanceOf(Promise);
   expect(await (await hit).preload?.state).toEqual({ running: true });
-  rememberSession(await open(ids[6]));
-  expect((await open(ids[1])).preload?.stale).toBe(false);
   expect((await open(ids[0])).preload?.stale).toBe(true);
   forgetSession(ids[0]);
   expect((await open(ids[0])).preload?.stale).toBe(false);
+});
+
+describe("what stays within the budget", () => {
+  const MiB = 1024 * 1024;
+  const opened = new Set<string>();
+  let random: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    let seed = 1;
+    random = spyOn(Math, "random").mockImplementation(() => (seed = (seed * 48271) % 2147483647) / 2147483647);
+    globalThis.fetch = (async () => Response.json({ running: false })) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    random.mockRestore();
+    opened.forEach(forgetSession);
+    opened.clear();
+  });
+  const visit = (id: string, chars?: number) => {
+    opened.add(id);
+    rememberSession({ sessionId: id, chars, context: { messages: [] } } as unknown as SessionSeed);
+  };
+  const isKept = (id: string) => {
+    const seed = preloadSession(id);
+    if (seed instanceof Promise) seed.catch(() => {});
+    return !(seed instanceof Promise);
+  };
+  const names = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}${i}`);
+  /** Visits every id in order, `rounds` times, and counts the ones that had to be downloaded. */
+  const cycle = (group: string[], rounds: number, chars: number) => {
+    let misses = 0;
+    for (let round = 0; round < rounds; round++) for (const id of group) {
+      if (!isKept(id)) misses++;
+      visit(id, chars);
+    }
+    return misses;
+  };
+
+  test("everything that fits is kept, and one conversation too many does not empty the cache", () => {
+    const six = names("large", 6);
+    cycle(six, 1, 5 * MiB);
+    expect(cycle(six, 3, 5 * MiB)).toBe(0);
+    const seven = names("large", 7);
+    cycle(seven, 1, 5 * MiB);
+    expect(cycle(seven, 20, 5 * MiB)).toBeLessThan(0.6 * 140);
+  });
+
+  test("a new group of work replaces the old one", () => {
+    cycle(names("old", 6), 5, 5 * MiB);
+    const next = names("new", 5);
+    cycle(next, 3, 5 * MiB);
+    expect(cycle(next, 2, 5 * MiB)).toBe(0);
+  });
+
+  test("tiny and unmeasured transcripts are bounded, and an oversized one stays only as the newest", () => {
+    const tiny = names("tiny", 200);
+    tiny.forEach((id, index) => visit(id, index % 2 ? 1 : undefined));
+    expect(isKept(tiny[199])).toBe(true);
+    expect(tiny.filter(isKept).length).toBe(128);
+    visit("unmeasured");
+    rememberSession({ sessionId: "unmeasured", context: { messages: ["x".repeat(40 * MiB)] } } as unknown as SessionSeed);
+    expect(isKept("unmeasured")).toBe(true);
+    expect(tiny.some(isKept)).toBe(false);
+    visit("after", MiB);
+    expect(isKept("unmeasured")).toBe(false);
+    expect(isKept("after")).toBe(true);
+  });
 });
 
 test("a recent transcript is confirmed by its tag instead of downloaded, and a changed or forgotten one is read again", async () => {

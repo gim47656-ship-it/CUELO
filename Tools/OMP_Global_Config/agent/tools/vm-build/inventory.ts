@@ -1,7 +1,7 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { configPath, parseConfig } from "./index";
-import { runProcess, runRemote, vmHintRunner, type Runner } from "./remote";
+import { runProcess, runRemote, type Runner } from "./remote";
 import { findMapping, resolveLinuxRoot, type VmBuildConfig } from "./sync";
 
 const TIMEOUT_MS = 10_000;
@@ -52,7 +52,7 @@ async function scan(cwd: string, deps: InventoryDeps, signal: AbortSignal, offli
   if (isAbsolute(scope) || scope === ".." || scope.startsWith("../")) return;
   const mapping = await findMapping(config, root, run);
   const prefix = scope ? `${scope}/` : "";
-  const response = await runRemote<{ paths?: unknown; truncated?: boolean }>(vmHintRunner(run, config.host), config.host, LIST, {
+  const response = await runRemote<{ paths?: unknown; truncated?: boolean }>(run, config.host, LIST, {
     repo: mapping.vm, safe: mapping.vm.replace(/\\/g, "/"), scope: prefix || ".", limit: SCAN_LIMIT,
   }, TIMEOUT_MS);
   if (!Array.isArray(response?.paths)) return;

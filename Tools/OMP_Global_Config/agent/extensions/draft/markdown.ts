@@ -172,9 +172,24 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// 띄어쓰기 없는 긴 토큰(URL·식별자)은 인쇄 때 표의 다른 열을 눌러 쪽수를 늘리거나 쪽 밖으로 잘린다.
+// <wbr>은 글자를 바꾸지 않고 줄바꿈 자리만 주며, 짧은 낱말은 그대로라 좁은 열이 글자 단위로 쪼개지지 않는다.
+const LONG_TOKEN = /\S{17,}/gu;
+const TOKEN_CHUNK = /.{8}(?=.)/gu;
+
+function htmlText(text: string): string {
+  let html = "";
+  let last = 0;
+  for (const match of text.matchAll(LONG_TOKEN)) {
+    html += escapeHtml(text.slice(last, match.index)) + `<span class="long">${match[0].replace(TOKEN_CHUNK, "$&\0").split("\0").map(escapeHtml).join("<wbr>")}</span>`;
+    last = match.index + match[0].length;
+  }
+  return (html + escapeHtml(text.slice(last))).replace(/\n/g, "<br>");
+}
+
 function htmlRuns(runs: readonly Run[]): string {
   return runs.map((run) => {
-    let html = escapeHtml(run.text).replace(/\n/g, "<br>");
+    let html = htmlText(run.text);
     if (run.code) html = `<code>${html}</code>`;
     if (run.italic) html = `<em>${html}</em>`;
     if (run.bold) html = `<strong>${html}</strong>`;
@@ -199,12 +214,63 @@ function htmlList(items: readonly ListItem[]): string {
   return html;
 }
 
+// A4 본문 폭(178mm에서 body 여백을 뺀 약 657px, 본문 14px 기준 약 47em)보다 여유를 둔 값.
+const PAGE_EM = 44;
+
+/** 줄바꿈 없이 차지하는 폭(em)의 어림값. 모자라게 잡으면 잘리므로 넉넉하게 잡는다. */
+function textEm(text: string): number {
+  let em = 0;
+  for (const ch of text) em += ch > "\u00ff" ? 1 : /[A-Z_@%&#mw]/.test(ch) ? 0.8 : 0.6;
+  return em;
+}
+
+/** 열이 읽히려면 필요한 폭: 가장 긴 낱말(긴 토큰은 8자 조각)이 들어가고, 긴 내용은 최소 4em을 얻는다. 여백 1em 포함. */
+function columnEm(cells: readonly (readonly Run[])[]): number {
+  let widest = 0;
+  for (const cell of cells) {
+    const text = plainText(cell);
+    widest = Math.max(widest, Math.min(textEm(text), 4));
+    for (const word of text.split(/\s+/)) {
+      for (const piece of word.length > 16 ? word.match(/.{1,8}/gu)! : [word]) widest = Math.max(widest, textEm(piece));
+    }
+  }
+  return widest + 1;
+}
+
+/**
+ * 한 쪽 폭에 안 들어가는 표는 글자를 줄이거나 열을 누르지 않고 열 묶음으로 나눠 차례로 싣는다.
+ * 묶음마다 첫 열(행의 키)과 머리글을 되풀이한다. 낱말 조각이 16자 이하라 두 열은 언제나 들어간다.
+ */
+function columnGroups(rows: readonly (readonly Run[][])[]): number[][] {
+  const widths = rows[0]!.map((_, column) => columnEm(rows.map((row) => row[column]!)));
+  const groups: number[][] = [[0]];
+  let used = widths[0]!;
+  for (let column = 1; column < widths.length; column++) {
+    let group = groups[groups.length - 1]!;
+    if (group.length > 1 && used + widths[column]! > PAGE_EM) {
+      groups.push(group = [0]);
+      used = widths[0]!;
+    }
+    group.push(column);
+    used += widths[column]!;
+  }
+  return groups;
+}
+
+function htmlTable(header: readonly Run[][], rows: readonly (readonly Run[][])[]): string {
+  return columnGroups([header, ...rows]).map((columns) => {
+    const line = (row: readonly Run[][], tag: "th" | "td") => `<tr>${columns.map((column) => `<${tag}>${htmlRuns(row[column]!)}</${tag}>`).join("")}</tr>`;
+    return `<table><thead>${line(header, "th")}</thead><tbody>${rows.map((row) => line(row, "td")).join("")}</tbody></table>`;
+  }).join("\n");
+}
+
 const CSS = `@page { size: A4; margin: 18mm 16mm; }
 body { font-family: "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; font-size: 10.5pt; line-height: 1.6; color: #111; }
 h1 { font-size: 20pt; border-bottom: 1px solid #999; padding-bottom: 4px; } h2 { font-size: 15pt; } h3 { font-size: 12.5pt; } h4, h5, h6 { font-size: 11pt; }
 h1, h2, h3, h4, h5, h6 { margin: 1.1em 0 0.4em; page-break-after: avoid; }
 table { border-collapse: collapse; width: 100%; margin: 0.6em 0; page-break-inside: auto; } tr { page-break-inside: avoid; }
-th, td { border: 1px solid #888; padding: 4px 6px; text-align: left; vertical-align: top; } th { background: #eee; }
+th, td { border: 1px solid #888; padding: 4px 6px; text-align: left; vertical-align: top; word-break: keep-all; } th { background: #eee; }
+td .long, th .long { display: inline-block; max-width: 90mm; }
 pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; word-break: break-all; font-size: 9pt; }
 code { font-family: Consolas, "D2Coding", monospace; } blockquote { margin: 0.6em 0; padding-left: 10px; border-left: 3px solid #bbb; color: #444; }
 hr { border: 0; border-top: 1px solid #aaa; }`;
@@ -215,8 +281,7 @@ export function toHtml(blocks: readonly Block[], title: string): string {
       case "heading": return `<h${block.level}>${htmlRuns(block.runs)}</h${block.level}>`;
       case "paragraph": return `<p>${htmlRuns(block.runs)}</p>`;
       case "list": return htmlList(block.items);
-      case "table": return `<table><thead><tr>${block.header.map((cell) => `<th>${htmlRuns(cell)}</th>`).join("")}</tr></thead><tbody>${
-        block.rows.map((row) => `<tr>${row.map((cell) => `<td>${htmlRuns(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      case "table": return htmlTable(block.header, block.rows);
       case "code": return `<pre><code>${escapeHtml(block.lines.join("\n"))}</code></pre>`;
       case "quote": return `<blockquote>${htmlRuns(block.runs)}</blockquote>`;
       case "rule": return "<hr>";

@@ -79,3 +79,21 @@ test("a failed global install is reported as an error, not a refreshed list", as
   expect(body).toEqual({ error: "bun install exited with code 1" });
   expect(list).not.toHaveBeenCalled();
 });
+
+test("overlapping changes run one at a time and a failed one does not block the next", async () => {
+  const first = Promise.withResolvers<never>();
+  const started: string[] = [];
+  install.mockImplementation((async (source: string) => {
+    started.push(source);
+    if (source === "first") await first.promise;
+    return plugin;
+  }) as never);
+  const failing = postInstall({ source: "first" });
+  const queued = postInstall({ source: "second" });
+  await Bun.sleep(20);
+  expect(started).toEqual(["first"]);
+  first.reject(new Error("first failed"));
+  expect((await failing).status).toBe(500);
+  expect((await queued).status).toBe(200);
+  expect(started).toEqual(["first", "second"]);
+});

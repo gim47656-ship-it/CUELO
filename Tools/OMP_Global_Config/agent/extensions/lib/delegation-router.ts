@@ -48,6 +48,8 @@ const labelled = /^\s{0,3}(?:#{1,6}\s+|[-*]\s+)?(?:\*\*)?(?:(?:트랙|영역|모
 const goalSection = /목표|구현|작업|할\s*일|요구|요청|개선|goals?|tasks?|requirements?|implementation|to-?do/iu;
 const sideSection = /배경|원인|재현|검증|제약|주의|참고|조건|순서|절차|단계|로그|릴리즈|릴리스|배포|background|cause|reproduc|verif|constraint|note|acceptance|procedure|steps|logs?|release|deploy/iu;
 const processItem = /^(?:먼저|그\s*다음|마지막으로|이후)|(?:재현|원인|로그|테스트|시험|검증|확인|커밋|푸시|배포|보고)(?:을|를|만)?\s*(?:하|해|한|찾|파악|분석|실행|통과|돌|$)|^(?:first|then|next|finally|reproduce|find|check|verify|test|run|commit|push|deploy|report)\b/iu;
+// A pasted error line reports a symptom of one request.
+const errorLine = /^(?:[\w.]*(?:Error|Exception|Rejection|Warning)|E[A-Z]{3,})(?:\s*:|\s+(?:in|at)\s+\S+:\d+)/u;
 const independent = /서로\s*(?:독립|무관)|(?:독립적인|독립된|별개의|무관한)\s*(?:[^\s.]+\s+){0,2}(?:작업|기능|모듈|트랙|영역|조각|과제|프로젝트)|의존\s*(?:관계|성)?[가이은는]?\s*없|\bindependent\s+(?:\w+\s+){0,2}(?:tracks?|features?|modules?|tasks?|areas?|workstreams?|projects?)\b|\bunrelated\s+(?:\w+\s+)?(?:tasks?|features?|modules?|areas?)\b/iu;
 const serial = /순서대로|순차(?:적으로)?|차례대로|한\s*번에\s*하나씩|서로\s*(?:의존|얽힌)|\b(?:in order|one at a time|sequentially|step by step)\b/iu;
 const readingOnly = /(?:요약|번역|설명|교정)\s*(?:해|좀|부탁)|\b(?:summari[sz]e|translate|explain|proofread)\b/iu;
@@ -63,7 +65,8 @@ function listsParallelTracks(text: string) {
   if (text.length < STRUCTURE_MIN) return false;
   const lines = text.replace(material, ' ').split('\n');
   if (readingOnly.test(lines.find(line => line.trim()) ?? '')) return false;
-  let side = false, ordered = false, declared = false, items = 0;
+  let side = false, ordered = false, declared = false;
+  const items: string[] = [];
   const labels = new Set<string>();
   for (const line of lines) {
     const title = heading.exec(line)?.[1];
@@ -78,9 +81,11 @@ function listsParallelTracks(text: string) {
     const item = numbered.exec(title ?? line)?.[1];
     // A line that asks for an order makes the list under it steps, not tracks.
     if (!item) ordered ||= serial.test(line);
-    else if (!ordered && !processItem.test(item)) items++;
+    else if (!ordered && !errorLine.test(item)) items.push(item);
   }
-  return declared || labels.size >= 2 || items >= 3;
+  // A list that both opens and closes on a process step ("reproduce ... run the tests") is one procedure.
+  const procedure = items.length > 1 && processItem.test(items[0]!) && processItem.test(items.at(-1)!);
+  return declared || labels.size >= 2 || (!procedure && items.filter(item => !processItem.test(item)).length >= 3);
 }
 
 let child: ChildProcess | undefined;

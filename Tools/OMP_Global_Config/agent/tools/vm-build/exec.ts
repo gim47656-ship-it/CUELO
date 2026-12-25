@@ -16,7 +16,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { encodeRemoteScript, RESULT_MARKER, runRemote, type Runner } from "./remote";
+import { encodeRemoteScript, RESULT_MARKER, runRemote, winboatRoute, type Runner } from "./remote";
 import { Blocked, blocked, type VmBuildConfig } from "./sync";
 
 export const LINE_MARKER = "__CUELO_VM_LINE__";
@@ -79,7 +79,7 @@ export type StreamRunner = (command: string, args: string[], events: StreamEvent
 
 export const streamProcess: StreamRunner = (command, args, events) => {
   const { promise, resolve: done, reject } = Promise.withResolvers<{ code: number; stderr: string }>();
-  const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(command, winboatRoute(command, args), { stdio: ["ignore", "pipe", "pipe"] });
   let pending = "";
   let stderr = "";
   const stop = () => { if (child.exitCode === null) child.kill("SIGTERM"); };

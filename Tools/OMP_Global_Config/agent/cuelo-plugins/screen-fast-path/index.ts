@@ -167,7 +167,7 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       label: "Screen find (local OCR / icons)",
       loadMode: "discoverable",
       description:
-        "Linux X11 local OCR and templates. Live actions: supply window title regex + numeric xid and pid from computer.windows(); steps end in verify or verifyTemplate. find is one plain substring, not a regex; omit find to list all text in the window at once. roi window pixels; nth 1-based. type requires verify + step roi and next verification. No secrets. png read-only. summary:true returns automation counts.",
+        "Linux X11 local OCR and templates. Live actions: supply window title regex + numeric xid and pid from computer.windows(); steps end in verify or verifyTemplate. After an input step, find/verify steps keep looking up to 5s for the repaint (timeoutMs overrides); put a verify before a click on something the input opens. find is one plain substring, not a regex; omit find to list all text in the window at once. roi window pixels; nth 1-based. type requires verify + step roi and next verification. No secrets. png read-only. summary:true returns automation counts.",
       parameters,
       async execute(callId, rawParams, signal, _onUpdate, ctx) {
         const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });

@@ -15,6 +15,9 @@ from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 
+# How long a step that only looks keeps looking after input, unless it names timeoutMs.
+REPAINT_S = 5
+
 
 class Stop(RuntimeError):
     pass
@@ -214,8 +217,11 @@ class Reader:
             self.engine = RapidOCR(
                 rec_model_path=str(self.models / 'korean_PP-OCRv5_rec_mobile.onnx'),
                 rec_keys_path=str(self.models / 'ppocrv5_korean_dict.txt'),
-                intra_op_num_threads=2, inter_op_num_threads=1)
-        result, _ = self.engine(pixels)
+                # The default floor of 736 blows a one-line region up to thousands of pixels wide: slow, and it misread
+                # half of them. 320 only enlarges frames that are really small.
+                intra_op_num_threads=2, inter_op_num_threads=1, det_limit_side_len=320)
+        # A screen is never upside down, and the angle classifier turned upright Korean lines over ("반영 완료" read as "궁").
+        result, _ = self.engine(pixels, use_cls=False)
         boxes = []
         for points, text, score in result or []:
             cx = x + int(sum(p[0] for p in points) / 4)
@@ -497,6 +503,7 @@ class Reader:
                 raise Stop('no window matches title, xid and pid')
             raise ValueError('no visible window matches')
         with Screen(xid, clicking) as screen:
+            sent = False
             for i, step in enumerate(steps):
                 progress['failedStep'] = i
                 screen.check()
@@ -525,6 +532,10 @@ class Reader:
                     screen.check()
                 cache = {}
                 deadline = start + step['timeoutMs']/1000 if 'timeoutMs' in step else None
+                # A window repaints some time after input, so one look right after it misses what is coming.
+                until = deadline
+                if until is None and sent and not click and 'type' not in step:
+                    until = start + REPAINT_S
                 while True:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
@@ -533,9 +544,9 @@ class Reader:
                     hold()
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
-                    if hits or deadline is None:
+                    if hits or until is None or time.monotonic() >= until:
                         break
-                    time.sleep(max(0, min(0.04, deadline - time.monotonic())))
+                    time.sleep(max(0, min(0.04, until - time.monotonic())))
                     screen.check()
                 gx, gy, width, height = screen.geometry()
                 if 'steps' in request:
@@ -570,6 +581,7 @@ class Reader:
                     except RuntimeError as exc:
                         raise Stop(str(exc)) from exc
                     lines.append(f'clicked {tx} {ty}')
+                sent = sent or click or 'type' in step
                 del frame
             screen.check()
             hold()

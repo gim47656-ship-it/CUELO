@@ -1,6 +1,7 @@
 import { sendFcmWakes, type WakeKind } from "./fcm-push";
 import { watchSessionChanges, type SessionChange } from "./global-events";
 import { processGlobal } from "./process-globals";
+import { getRpcSession } from "./rpc/registry";
 
 /** A state must hold this long before it wakes a phone: a turn that goes on by itself, or a question answered at once, does not. */
 export const SETTLE_MS = 2_000;
@@ -9,10 +10,8 @@ export const MIN_INTERVAL_MS = 15_000;
 
 interface SessionWake {
   ended: "finished" | "error" | null;
-  /** A question came in that no wake has reported yet. */
-  asked: boolean;
-  /** The current run failed. Its end is no news after that. */
-  failed: boolean;
+  /** Open questions a wake has already reported. */
+  reported: Set<string>;
   running: boolean;
   sentAt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -20,28 +19,31 @@ interface SessionWake {
   sending?: { kind: WakeKind; cancel: AbortController };
 }
 
-/** The app shows one notification per session, so only the most pressing news is sent. */
-function dueKind({ ended, asked }: SessionWake): WakeKind | null {
-  if (ended === "error") return "error";
-  return asked ? "waiting" : ended;
+function openQuestions(sessionId: string): string[] {
+  return getRpcSession(sessionId)?.getPendingUiRequests().map(({ id }) => id) ?? [];
 }
 
-function apply(wake: SessionWake, { kind, before, after }: SessionChange): void {
+/** The app shows one notification per session, so only the most pressing news is sent. */
+function dueKind(sessionId: string, { ended, reported }: SessionWake): WakeKind | null {
+  if (ended === "error") return "error";
+  return openQuestions(sessionId).some((id) => !reported.has(id)) ? "waiting" : ended;
+}
+
+function apply(wake: SessionWake, { sessionId, kind, after }: SessionChange): void {
   wake.running = after.running;
   if (kind === "started") {
     wake.ended = null;
-    wake.failed = false;
     if (wake.sending?.kind !== "waiting") wake.sending?.cancel.abort();
   } else if (kind === "error") {
     wake.ended = "error";
-    wake.failed = true;
   } else if (kind === "stopped") {
     // A turn that ends on an open question is still waiting, and that wake must stay on the phone.
-    if (!wake.failed && after.pendingUiCount === 0) wake.ended = "finished";
-  } else if (kind === "waiting_cleared") {
-    wake.asked = false;
-    if (wake.sending?.kind === "waiting") wake.sending.cancel.abort();
-  } else if (after.pendingUiCount > before.pendingUiCount) wake.asked = true;
+    // A run that failed or was stopped, or whose session was closed, did not finish.
+    if (after.pendingUiCount === 0 && getRpcSession(sessionId)?.runEnding === null) wake.ended = "finished";
+  } else {
+    wake.reported = wake.reported.intersection(new Set(openQuestions(sessionId)));
+    if (kind === "waiting_cleared" && wake.sending?.kind === "waiting") wake.sending.cancel.abort();
+  }
 }
 
 /** Wake phones when a session waits for the user, finishes or fails. Returns the function that stops it. */
@@ -52,14 +54,14 @@ export function startPushWakes(
 ): () => void {
   const wakes = new Map<string, SessionWake>();
   const flush = (sessionId: string, wake: SessionWake) => {
-    const kind = dueKind(wake);
+    const kind = dueKind(sessionId, wake);
     if (!kind) {
-      if (!wake.running && !wake.sending) wakes.delete(sessionId);
+      if (!wake.running && !wake.sending && wake.reported.size === 0) wakes.delete(sessionId);
       return;
     }
     wake.sending?.cancel.abort();
     const sending = { kind, cancel: new AbortController() };
-    Object.assign(wake, { ended: null, asked: false, sentAt: Date.now(), sending });
+    Object.assign(wake, { ended: null, reported: new Set(openQuestions(sessionId)), sentAt: Date.now(), sending });
     void send(sessionId, kind, sending.cancel.signal).finally(() => {
       if (wake.sending !== sending) return;
       wake.sending = undefined;
@@ -70,13 +72,13 @@ export function startPushWakes(
   const schedule = (sessionId: string, wake: SessionWake) => {
     if (wakes.get(sessionId) !== wake) return;
     clearTimeout(wake.timer);
-    wake.timer = setTimeout(flush, Math.max(dueKind(wake) ? settleMs : 0, wake.sentAt + intervalMs - Date.now()), sessionId, wake);
+    wake.timer = setTimeout(flush, Math.max(dueKind(sessionId, wake) ? settleMs : 0, wake.sentAt + intervalMs - Date.now()), sessionId, wake);
     wake.timer.unref();
   };
   const { stop } = watchSessionChanges((changes) => {
     for (const change of changes) {
       const { sessionId } = change;
-      const wake: SessionWake = wakes.get(sessionId) ?? { ended: null, asked: false, failed: false, running: false, sentAt: 0 };
+      const wake: SessionWake = wakes.get(sessionId) ?? { ended: null, reported: new Set(), running: false, sentAt: 0 };
       wakes.set(sessionId, wake);
       apply(wake, change);
       schedule(sessionId, wake);

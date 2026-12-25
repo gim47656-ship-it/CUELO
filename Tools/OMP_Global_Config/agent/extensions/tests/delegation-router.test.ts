@@ -98,6 +98,11 @@ test('a long request is judged by the independent tracks it lists, and a user-se
     principleOnly: [principle + '로그인 버그 하나를 고쳐줘.\n' + pad, null],
     reproduction: ['버그를 고쳐줘\n## 재현 절차\n1. 앱을 연다\n2. 버튼을 누른다\n3. 화면이 하얘진다\n' + pad, null],
     ordered: ['다음을 순서대로 해줘\n1. 스키마 변경\n2. 서버 수정\n3. 화면 연결\n' + pad, null],
+    // Steps of one fix and pasted error lines are one piece of work, not tracks.
+    procedure: ['Fix the flaky restore test.\n1. Reproduce it in a loop\n2. Bisect the commit\n3. Patch the race\n4. Add a regression test\n5. Run the suite twice\n' + pad, null],
+    errorLines: ['아래 오류를 고쳐줘.\n1. TypeError: Cannot read properties of undefined\n2. UnhandledPromiseRejection in rpc-manager.ts:120\n3. ENOENT: no such file\n4. Error: socket hang up\n' + pad, null],
+    errorHandling: ['세 가지를 해줘\n1. Error handling 개선\n2. 백업 예약 추가\n3. 검색 색인 속도 개선\n' + pad, 'parallel'],
+    investigationFirst: ['세 가지를 해줘\n1. 로그인 지연 원인 분석\n2. 백업 예약 추가\n3. 검색 색인 속도 개선\n4. 설정 화면 개편\n' + pad, 'parallel'],
     reading: ['이 문서를 요약해줘\n1. 로그인\n2. 결제\n3. 백업\n' + pad, null],
     solo: [goals + pad + '서브에이전트 쓰지 말고 혼자 처리해줘.', null],
     conditionalBan: [goals + pad + '필요하면 물어보고 서브에이전트는 쓰지 마.', null],

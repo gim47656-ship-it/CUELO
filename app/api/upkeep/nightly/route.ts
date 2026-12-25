@@ -7,7 +7,7 @@ import { invalidateSessionListCache, readFirstUserMessage, readSessionHeader, re
 import { readLastAssistant } from "@/lib/upkeep/nightly-result";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
 import { collectUpkeep } from "@/lib/upkeep/collect";
-import { NIGHTLY_PREAMBLE, NIGHTLY_PROBLEM_SECTION, type NightlyJobs, type NightlySourcePlan, nightlyBranch, nightlyStateBranch, nightlyStateAfterRun, planNightlyRun, readNightlyState, REGRESSION_RUNNER, skillScanSince, writeNightlyState } from "@/lib/upkeep/nightly";
+import { NIGHTLY_PREAMBLE, NIGHTLY_PROBLEM_SECTION, type NightlyJobs, type NightlySourcePlan, nightlyBranch, nightlyStateBranch, nightlyStateAfterRun, planNightlyRun, readNightlyState, REGRESSION_RUNNER, rewindFailedRun, skillScanSince, writeNightlyState } from "@/lib/upkeep/nightly";
 import { createNightlyBranch, planInboxRun, pruneMergedNightlyBranches, pruneNightlyWorktrees, readCloudHandoffs, readNightlyInbox, writeNightlyEvidence } from "@/lib/upkeep/nightly-inbox";
 import { collectNightlyCoreUpdate, type CoreUpdateLookup } from "@/lib/upkeep/nightly-core";
 import { collectOpenIssues } from "@/lib/upkeep/nightly-issues";
@@ -83,6 +83,9 @@ async function planAndRun(dryRun: boolean, recovery: string | null) {
   let coreUpdate: CoreUpdateLookup | undefined;
   try {
     state = readNightlyState(agentDir);
+    // 지난 실행이 모델 오류로 끝났으면 그때 맡긴 절차 후보와 점검을 다시 잡는다.
+    const lastRun = state?.before ? await resolveSessionPath(state.sessionId) : null;
+    if (state && lastRun) state = rewindFailedRun(state, readLastAssistant(lastRun)?.stopReason);
     const regressionAvailable = await access(REGRESSION_RUNNER).then(() => true, () => false);
     const now = new Date();
     const repoOverride = process.env.CUELO_NIGHTLY_REPO || null;

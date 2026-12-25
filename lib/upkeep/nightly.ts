@@ -22,16 +22,22 @@ export interface NightlySourceState {
   performanceReviewDate?: string;
 }
 
-export interface NightlyState extends NightlySourceState {
+/** 실행이 옮기는 기록: 절차 후보 상한과 점검 날짜 */
+export interface NightlyWatermarks extends NightlySourceState {
+  /** 받은편지함 모드의 출처별 기록. 위 두 칸(skillsScannedAt·performanceReviewDate)은 이 PC 자신의 기록이다. */
+  sources?: Record<string, NightlySourceState>;
+  regressionReviewDate?: string;
+}
+
+export interface NightlyState extends NightlyWatermarks {
   /** 실행한 날(KST, YYYY-MM-DD) */
   date: string;
   sessionId: string;
   worktree: string;
   /** ISO 시각 */
   startedAt: string;
-  /** 받은편지함 모드의 출처별 기록. 위 두 칸(skillsScannedAt·performanceReviewDate)은 이 PC 자신의 기록이다. */
-  sources?: Record<string, NightlySourceState>;
-  regressionReviewDate?: string;
+  /** 이 실행이 옮기기 전 값. 실행이 모델 오류로 끝나면 이 값으로 되돌린다. */
+  before?: NightlyWatermarks;
 }
 
 export type NightlySkipReason = "nothing-to-do" | "no-repo" | "already-ran-today" | "previous-still-running";
@@ -111,15 +117,39 @@ export function readNightlyState(agentDir: string): NightlyState | null {
     || typeof parsed.date !== "string" || typeof parsed.sessionId !== "string"
     || typeof parsed.worktree !== "string" || typeof parsed.startedAt !== "string"
     || !isSourceState(parsed) || !isSourceMap(parsed.sources)
-    || (parsed.regressionReviewDate !== undefined && typeof parsed.regressionReviewDate !== "string")) {
+    || (parsed.regressionReviewDate !== undefined && typeof parsed.regressionReviewDate !== "string")
+    || (parsed.before !== undefined && !isWatermarks(parsed.before))) {
     throw new Error(`${NIGHTLY_STATE_FILE} is not a nightly run record`);
   }
   return {
     date: parsed.date, sessionId: parsed.sessionId, worktree: parsed.worktree, startedAt: parsed.startedAt,
-    ...sourceState(parsed),
-    ...(parsed.regressionReviewDate ? { regressionReviewDate: parsed.regressionReviewDate } : {}),
-    ...(parsed.sources ? { sources: Object.fromEntries(Object.entries(parsed.sources).map(([name, value]) => [name, sourceState(value)])) } : {}),
+    ...watermarks(parsed),
+    ...(parsed.before ? { before: watermarks(parsed.before) } : {}),
   };
+}
+
+function isWatermarks(value: unknown): value is NightlyWatermarks {
+  if (!isSourceState(value)) return false;
+  const { regressionReviewDate, sources } = value as Record<string, unknown>;
+  return (regressionReviewDate === undefined || typeof regressionReviewDate === "string") && isSourceMap(sources);
+}
+
+function watermarks(value: NightlyWatermarks): NightlyWatermarks {
+  return {
+    ...sourceState(value),
+    ...(value.regressionReviewDate ? { regressionReviewDate: value.regressionReviewDate } : {}),
+    ...(value.sources ? { sources: Object.fromEntries(Object.entries(value.sources).map(([name, source]) => [name, sourceState(source)])) } : {}),
+  };
+}
+
+/**
+ * 지난 실행이 모델 오류로 끝났으면 그 실행이 옮긴 기록을 되돌려, 맡겼던 절차 후보와 주간 점검을 다음 실행이 다시 잡게 한다.
+ * 날짜와 세션 id는 남아 하루 한 번 제한은 그대로다. 그 밖의 끝(정상 답, 사용자 중단, 기록 없음)은 그대로 둔다.
+ */
+export function rewindFailedRun(state: NightlyState, stopReason: string | null | undefined): NightlyState {
+  if (stopReason !== "error" || !state.before) return state;
+  const { date, sessionId, worktree, startedAt, before } = state;
+  return { date, sessionId, worktree, startedAt, ...before };
 }
 
 function isSourceState(value: unknown): value is NightlySourceState {
@@ -149,11 +179,14 @@ type RunPlan = Extract<NightlyPlan, { action: "run" }>;
 
 /**
  * 세션이 프롬프트를 받은 뒤 남길 기록. 후보 스캔 상한은 이번 계획의 값으로 옮기고, 주간 점검 날짜는 점검을 맡긴 실행만
- * 바꾸며 그 밖에는 지난 기록의 날짜를 이어 둔다.
+ * 바꾸며 그 밖에는 지난 기록의 날짜를 이어 둔다. 옮기기 전 값은 `before`에 둔다({@link rewindFailedRun}).
  */
 export function nightlyStateAfterRun(plan: RunPlan, previous: NightlyState | null, sessionId: string, worktree: string, startedAt: string): NightlyState {
   const regressionReviewDate = plan.jobs.regressionReview ? plan.date : previous?.regressionReviewDate;
-  const base = { date: plan.date, sessionId, worktree, startedAt, ...(regressionReviewDate ? { regressionReviewDate } : {}) };
+  const base = {
+    date: plan.date, sessionId, worktree, startedAt, before: previous ? watermarks(previous) : {},
+    ...(regressionReviewDate ? { regressionReviewDate } : {}),
+  };
   if (plan.sources) {
     // 받은편지함 모드: 이 PC 자신의 기록은 그대로 두고, 이번에 읽은 출처만 그 출처 기록을 옮긴다.
     const sources = { ...previous?.sources };

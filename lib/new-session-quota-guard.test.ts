@@ -82,11 +82,21 @@ test("5h avoidance, then weekly pace slack, weekly used, 5h used and seat order"
   expect(choice(seat(0, meter("7d", 60), scoped("opus")), claude(50, 1))).toBe(1);
   const opusExhausted: UsageLimit = { id: "opus", scope: { tier: "opus", windowId: "7d" }, status: "exhausted" };
   expect(choice(seat(0, meter("7d", 90), opusExhausted), claude(50, 1))).toBe(1);
-  expect(choice(seat(0, meter("7d", 90), opusExhausted))).toBe(0);
+  expect(choice(seat(0, meter("7d", 90), opusExhausted))).toBeUndefined();
   expect(choice(seat(0, meter("7d", 60), scoped("fable")), claude(50, 1))).toBe(0);
   expect(check(codex(10), seat(0, meter("7d", 60), scoped("opus")), claude(50, 1))).toMatchObject({
     left: 50, preset: { alias: "Claude 2", provider: "anthropic", modelId: "claude-opus-5-6", oauthPosition: 1 },
   });
+});
+
+test("a target seat must clear the weekly threshold for the model, and becomes eligible again after a reset", () => {
+  const offer = (left: number) => check(codex(0), seat("anthropic", 0, meter("7d", 90), scopedTo({ tier: "opus" }, left)));
+  for (const left of [0, 1, 29]) expect(offer(left)).toBeNull();
+  expect(offer(30)).toMatchObject({ left: 30, preset: { alias: "Claude 1" } });
+  expect(offer(100)).toMatchObject({ left: 90, preset: { alias: "Claude 1" } });
+  const explicit = { ...scopedTo({ modelId: "claude-opus-5-6" }, 90), status: "exhausted" } as const;
+  expect(check(codex(0), seat("anthropic", 0, meter("7d", 90), explicit))).toBeNull();
+  expect(check(codex(0), seat("anthropic", 0, meter("7d", 90), explicit), claude(40, 1))?.preset.alias).toBe("Claude 2");
 });
 
 const seat = (provider: string, oauthPosition: number, ...limits: UsageLimit[]): UsageReport => ({ provider, oauthPosition, limits });

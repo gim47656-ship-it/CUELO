@@ -1,4 +1,6 @@
 import { open } from "node:fs/promises";
+import { collectBranchPath, collectDisplayEntries, type DisplayLink } from "./session-reader";
+import { fileVersion } from "./session-response-cache";
 
 /**
  * Bounded full-text search over saved session transcripts.
@@ -7,8 +9,10 @@ import { open } from "node:fs/promises";
  * a query scans newest-first and stops at a time, byte or result budget; the
  * caller reports which budget cut the scan short. Only user text and assistant
  * text blocks are searched - thinking, tool calls and tool output are the work
- * log, not the conversation. Hits inside history the latest compaction replaced
- * are left out: the chat window cannot show them, so a jump would land nowhere.
+ * log, not the conversation. Hits inside history the current branch's latest
+ * compaction replaced are left out: the chat window cannot show them, so a jump
+ * would land nowhere. Other branches' hits are returned only for a session with
+ * no hit on the current one.
  */
 
 export interface TranscriptSearchSession {
@@ -60,10 +64,6 @@ const READ_CHUNK_BYTES = 1024 * 1024;
 const SNIPPET_BEFORE = 50;
 const SNIPPET_AFTER = 90;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /** The searchable text of a user or assistant message: user strings and `text` blocks only. */
 export function textOf(content: unknown, role: "user" | "assistant"): string {
   if (typeof content === "string") return role === "user" ? content : "";
@@ -89,183 +89,200 @@ export function buildSnippet(text: string, needle: string): { snippet: string; m
 }
 
 interface FileScan {
-  hits: (TranscriptSearchHit & { line: number })[];
+  hits: TranscriptSearchHit[];
   stoppedBy: "time" | "bytes" | null;
-  /** Line of the entry the latest compaction kept first; earlier hits are hidden history. */
-  keptFromLine: number | null;
-  /** Matches the final latest compaction replaced that this scan had already collected. */
-  prunedHits: number;
+  /** Matches the latest compaction on the current branch replaced. */
+  compactedHits: number;
 }
 
-const ID_PATTERN = /"id":"([^"]+)"/;
-const ID_PREFIX_CHARS = 200;
-const ID_PREFIX_BYTES = 3 * ID_PREFIX_CHARS; // At most three UTF-8 bytes per UTF-16 code unit.
-const MESSAGE_START = Buffer.from('{"type":"message"');
-const USER_ROLE = '"role":"user"';
-const ASSISTANT_ROLE = '"role":"assistant"';
-type Entry = { type?: string; id?: unknown; timestamp?: unknown; message?: { role?: unknown; content?: unknown } };
+// During a search burst keep just the speech on each branch, never whole tool results.
+// Account for the small object, id and timestamp even when a message is very short.
+const CACHE_CHARS = 2 * 1024 * 1024;
+const CACHE_FILES = 256;
+const DEADLINE_CHECK_RECORDS = 256;
+type Scope = "current" | "hidden" | "other";
+type SearchLine = Pick<TranscriptSearchHit, "entryId" | "role" | "timestamp"> & { text: string; scope: Scope };
+type Projection = { version: string; rows: SearchLine[]; size: number };
+type Admission = { files: number; chars: number };
+const projections = new Map<string, Projection>();
+let cachedChars = 0;
 
-/** The searchable hit on one raw JSONL line, or null when the line is not a matching user/assistant message. */
-function parseHit(
-  raw: string,
-  lineNo: number,
-  sessionId: string,
-  needle: string,
-  pattern: RegExp,
-): (TranscriptSearchHit & { line: number }) | null {
-  if (!raw.includes('"type":"message"')) return null;
-  if (!raw.includes(USER_ROLE) && !raw.includes(ASSISTANT_ROLE)) return null;
-  if (!pattern.test(raw)) return null;
-  let entry: Entry;
+function forget(path: string) {
+  const old = projections.get(path);
+  if (old) cachedChars -= old.size;
+  projections.delete(path);
+}
+
+// Give the newest sessions first choice. Otherwise every later miss can evict
+// the very next file in the next newest-first pass through a large archive.
+function remember(path: string, view: Projection, remaining: Admission) {
+  if (!remaining.files || view.size > remaining.chars) return;
+  remaining.files--;
+  remaining.chars -= view.size;
+  forget(path);
+  projections.set(path, view);
+  cachedChars += view.size;
+  for (const key of projections.keys()) {
+    if (cachedChars <= CACHE_CHARS && projections.size <= CACHE_FILES) break;
+    forget(key);
+  }
+}
+
+type Link = DisplayLink & { activeLeafId?: string | null };
+
+/** The tree link of one record; null for the session header and damaged lines. */
+function linkOf(raw: string, onText: (row: SearchLine) => void): Link | null {
+  let entry: unknown;
   try {
     entry = JSON.parse(raw);
   } catch {
+    // A torn line is skipped like the session reader skips it.
     return null;
   }
-  const role = entry.message?.role;
-  if (entry.type !== "message" || typeof entry.id !== "string" || (role !== "user" && role !== "assistant")) return null;
-  const excerpt = buildSnippet(textOf(entry.message?.content, role), needle);
-  if (!excerpt) return null;
-  return {
-    sessionId,
-    entryId: entry.id,
-    role,
-    snippet: excerpt.snippet,
-    matchStart: excerpt.matchStart,
-    ...(typeof entry.timestamp === "string" ? { timestamp: entry.timestamp } : {}),
-    line: lineNo,
-  };
+  if (!entry || typeof entry !== "object" || !("type" in entry) || !("id" in entry)) return null;
+  const { type, id } = entry;
+  if (typeof type !== "string" || type === "session" || typeof id !== "string") return null;
+  const parentId = "parentId" in entry && typeof entry.parentId === "string" ? entry.parentId : null;
+  const link: Link = { type, id, parentId };
+  if ("firstKeptEntryId" in entry && typeof entry.firstKeptEntryId === "string") link.firstKeptEntryId = entry.firstKeptEntryId;
+  if ("activeLeafId" in entry && (entry.activeLeafId === null || typeof entry.activeLeafId === "string")) {
+    link.activeLeafId = entry.activeLeafId;
+  }
+  if (type !== "message") return link;
+  if (!("message" in entry)) return null;
+  const message = entry.message;
+  if (!message || typeof message !== "object" || !("role" in message) || typeof message.role !== "string" || !message.role) return null;
+  const role = message.role;
+  // Other SDK message kinds, such as bashExecution, need not have content.
+  if (role !== "user" && role !== "assistant" && role !== "toolResult") return link;
+  if (!("content" in message) || (typeof message.content !== "string" && !Array.isArray(message.content))) return null;
+  if (role === "toolResult") return link;
+  const text = textOf(message.content, role);
+  if (text) onText({
+    entryId: id, role, text, scope: "other",
+    ...("timestamp" in entry && typeof entry.timestamp === "string" ? { timestamp: entry.timestamp } : {}),
+  });
+  return link;
+}
+
+function branchScopes(links: Link[]) {
+  const branch = collectBranchPath(links, new Map(links.map((link) => [link.id, link])), links.at(-1)?.activeLeafId);
+  const { displayed, hidden } = collectDisplayEntries(branch);
+  const scopes = new Map<string, Scope>();
+  for (const { id } of hidden) scopes.set(id, "hidden");
+  for (const { id } of displayed) scopes.set(id, "current");
+  return scopes;
 }
 
 async function scanFile(
   session: TranscriptSearchSession,
   needle: string,
-  pattern: RegExp,
   limits: TranscriptSearchLimits,
   deadline: number,
   result: TranscriptSearchResult,
+  admission: Admission,
   now: () => number,
 ): Promise<FileScan> {
-  const scan: FileScan = { hits: [], stoppedBy: null, keptFromLine: null, prunedHits: 0 };
+  const unchecked: FileScan = { hits: [], stoppedBy: "time", compactedHits: 0 };
+  const matches: (TranscriptSearchHit & { scope: Scope })[] = [];
+  const match = ({ entryId, role, text, timestamp, scope }: SearchLine) => {
+    const excerpt = buildSnippet(text, needle);
+    if (excerpt) matches.push({ sessionId: session.id, entryId, role, scope, ...excerpt, ...(timestamp !== undefined ? { timestamp } : {}) });
+  };
+  let stoppedBy: FileScan["stoppedBy"] = null;
+  const finish = (): FileScan => {
+    if (now() >= deadline) return unchecked;
+    const current: TranscriptSearchHit[] = [], other: TranscriptSearchHit[] = [];
+    let compactedHits = 0;
+    for (let i = 0; i < matches.length; i++) {
+      if (i % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
+      const { scope, ...hit } = matches[i];
+      if (scope === "hidden") compactedHits++;
+      else {
+        const list = scope === "current" ? current : other;
+        if (list.length < limits.maxHitsPerSession) list.push(hit);
+      }
+    }
+    return { hits: current.length ? current : other, stoppedBy, compactedHits };
+  };
   const handle = await open(session.path, "r");
   try {
-    const buffer = Buffer.alloc(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
-    // Both passes seek by file bytes. Decoding can strip a BOM or replace damaged UTF-8.
-    const readLines = async (position: number, visit: (raw: string, offset: number) => boolean | void) => {
-      const decoder = new TextDecoder();
-      let offset = position;
-      let pending = "";
-      for (;;) {
-        if (now() >= deadline) {
-          scan.stoppedBy = "time";
-          return;
-        }
-        const remaining = limits.maxBytes - result.scannedBytes;
-        if (remaining <= 0) {
-          if (position < (await handle.stat()).size) {
-            scan.stoppedBy = "bytes";
-            return;
-          }
-          break;
-        }
-        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, remaining), position);
-        if (!bytesRead) break;
-        result.scannedBytes += bytesRead;
-        const chunk = buffer.subarray(0, bytesRead);
-        let start = 0;
-        for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
-          let bytes = chunk.subarray(start, end);
-          // A complete message without either ASCII role marker only needs its
-          // ID for compaction. Leave split lines to the streaming decoder.
-          if (
-            bytes.length > ID_PREFIX_BYTES && offset === position + start &&
-            bytes.indexOf(MESSAGE_START) === 0 && !bytes.includes(USER_ROLE) && !bytes.includes(ASSISTANT_ROLE)
-          ) {
-            bytes = bytes.subarray(0, ID_PREFIX_BYTES);
-          }
-          const raw = pending + decoder.decode(bytes);
-          if (visit(raw, offset) === false) return;
-          pending = "";
-          start = end + 1;
-          offset = position + start;
-        }
-        if (start < bytesRead) pending += decoder.decode(chunk.subarray(start), { stream: true });
-        position += bytesRead;
+    const before = await handle.stat();
+    const version = fileVersion(before);
+    const cached = projections.get(session.path);
+    if (cached && cached.version !== version) forget(session.path);
+    if (cached?.version === version && before.size <= limits.maxBytes - result.scannedBytes) {
+      // Charge the same logical bytes as a cold scan. A smaller budget must
+      // still get the same complete-line prefix as a first visit.
+      result.scannedBytes += before.size;
+      remember(session.path, cached, admission);
+      for (let i = 0; i < cached.rows.length; i++) {
+        if (i % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
+        match(cached.rows[i]);
       }
-      pending += decoder.decode();
-      if (pending) visit(pending, offset);
-    };
-    const entryById = new Map<string, { line: number; offset: number }>();
-    let latestFirstKept: string | null = null;
-    let line = 0;
-    // Quota is spent on visible hits only: a compaction marker frees what the
-    // history it replaced had taken. A match skipped while the quota was full,
-    // or pruned by an earlier marker that the final one does not cover, may sit
-    // in the retained range: that range is read once more at the end.
-    let firstSkippedLine = -1;
-    let lastSkippedLine = -1;
-    let maxPrunedLine = -1;
-    const prunedLines: number[] = [];
-    await readLines(0, (raw, offset) => {
-      const lineNo = line++;
-      if (raw.startsWith('{"type":"compaction"') || (raw.includes('"type":"compaction"') && !raw.includes('"type":"message"'))) {
-        try {
-          const entry = JSON.parse(raw) as { type?: string; firstKeptEntryId?: unknown };
-          if (entry.type === "compaction" && typeof entry.firstKeptEntryId === "string") latestFirstKept = entry.firstKeptEntryId;
-        } catch {
-          // A torn line is skipped like the session reader skips it.
-        }
-        const keptLine = latestFirstKept === null ? undefined : entryById.get(latestFirstKept)?.line;
-        if (keptLine !== undefined) {
-          const visible = scan.hits.filter((hit) => hit.line >= keptLine);
-          for (const hit of scan.hits) if (hit.line < keptLine) prunedLines.push(hit.line);
-          if (visible.length !== scan.hits.length) maxPrunedLine = Math.max(maxPrunedLine, keptLine);
-          scan.hits = visible;
-        }
-        return;
-      }
-      if (!raw.includes('"type":"message"')) return;
-      const id = ID_PATTERN.exec(raw.slice(0, ID_PREFIX_CHARS))?.[1];
-      if (id) entryById.set(id, { line: lineNo, offset });
-      const hit = parseHit(raw, lineNo, session.id, needle, pattern);
-      if (!hit) return;
-      if (scan.hits.length >= limits.maxHitsPerSession) {
-        if (firstSkippedLine < 0) firstSkippedLine = lineNo;
-        lastSkippedLine = lineNo;
-        return;
-      }
-      scan.hits.push(hit);
-    });
-    const kept = latestFirstKept === null ? undefined : entryById.get(latestFirstKept);
-    if (kept) scan.keptFromLine = kept.line;
-    const finalKeptLine = scan.keptFromLine ?? 0;
-    scan.prunedHits = prunedLines.filter((prunedLine) => prunedLine < finalKeptLine).length;
-    // Without a marker the first hits are the visible ones. After one, a hit
-    // skipped earlier in the retained range can rank before hits stored later.
-    const cap = limits.maxHitsPerSession;
-    const lastStored = scan.hits.length > 0 ? scan.hits[scan.hits.length - 1].line : -1;
-    const skippedRetained =
-      maxPrunedLine >= 0 && lastSkippedLine >= finalKeptLine && (scan.hits.length < cap || lastStored > firstSkippedLine);
-    const needsReread = scan.stoppedBy === null && (skippedRetained || maxPrunedLine > finalKeptLine);
-    if (needsReread) {
-      const from = kept ?? { line: 0, offset: 0 };
-      const hits: FileScan["hits"] = [];
-      // Start at the first retained entry, even when it spans multiple chunks.
-      let rereadLine = from.line;
-      await readLines(from.offset, (raw) => {
-        const hit = parseHit(raw, rereadLine++, session.id, needle, pattern);
-        if (hit) hits.push(hit);
-        return hits.length < cap;
-      });
-      // An interrupted re-read keeps what it recovered next to the first pass.
-      const merged = new Map<number, FileScan["hits"][number]>();
-      for (const hit of [...scan.hits, ...hits]) if (hit.line >= finalKeptLine) merged.set(hit.line, hit);
-      scan.hits = [...merged.values()].sort((a, b) => a.line - b.line).slice(0, cap);
+      return finish();
     }
+    const links: Link[] = [];
+    const rows: SearchLine[] = [];
+    let size = session.path.length;
+    const capacity = admission.files ? admission.chars : 0;
+    const capture = (row: SearchLine) => {
+      match(row);
+      if (size > capacity) return;
+      size += 96 + row.text.length + row.entryId.length + (row.timestamp?.length ?? 0);
+      if (size <= capacity) rows.push(row);
+      else rows.length = 0;
+    };
+    const visit = (line: string) => {
+      const link = linkOf(line, capture);
+      if (link) links.push(link);
+    };
+    const buffer = Buffer.alloc(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
+    const decoder = new TextDecoder();
+    let lines = 0;
+    let position = 0;
+    let pending = "";
+    for (;;) {
+      if (now() >= deadline) {
+        stoppedBy = "time";
+        break;
+      }
+      const remaining = limits.maxBytes - result.scannedBytes;
+      if (remaining <= 0 && position < (await handle.stat()).size) {
+        stoppedBy = "bytes";
+        break;
+      }
+      const { bytesRead } = remaining > 0
+        ? await handle.read(buffer, 0, Math.min(buffer.length, remaining), position)
+        : { bytesRead: 0 };
+      if (!bytesRead) {
+        pending += decoder.decode();
+        if (pending) visit(pending);
+        break;
+      }
+      result.scannedBytes += bytesRead;
+      const chunk = pending + decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
+      let start = 0;
+      for (let end = chunk.indexOf("\n", pending.length); end >= 0; end = chunk.indexOf("\n", start)) {
+        if (lines++ % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
+        visit(chunk.slice(start, end));
+        start = end + 1;
+      }
+      pending = chunk.slice(start);
+      position += bytesRead;
+    }
+    if (stoppedBy === "time" || now() >= deadline) return unchecked;
+    const scopes = branchScopes(links);
+    if (now() >= deadline) return unchecked;
+    for (const hit of matches) hit.scope = scopes.get(hit.entryId) ?? "other";
+    if (!stoppedBy && size <= capacity && position === before.size && fileVersion(await handle.stat()) === version) {
+      for (const row of rows) row.scope = scopes.get(row.entryId) ?? "other";
+      remember(session.path, { version, size, rows }, admission);
+    }
+    return finish();
   } finally {
     await handle.close();
   }
-  return scan;
 }
 
 export async function searchTranscripts(
@@ -285,11 +302,8 @@ export async function searchTranscripts(
     truncated: null,
   };
   if (needle.length < TRANSCRIPT_SEARCH_MIN_QUERY) return result;
-  // JSON escapes quotes, backslashes and control characters, so those needles
-  // cannot pre-filter raw lines; they are matched against the parsed text only.
-  const rawSafe = !/["\\\u0000-\u001f]/.test(needle);
-  const pattern = rawSafe ? new RegExp(escapeRegExp(needle), "i") : /"role":"(?:user|assistant)"/;
   const deadline = now() + limits.maxMs;
+  const admission = { files: CACHE_FILES, chars: CACHE_CHARS };
   const ordered = [...sessions].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
   for (const session of ordered) {
     if (result.hits.length >= limits.maxHits) {
@@ -308,17 +322,13 @@ export async function searchTranscripts(
     result.scannedSessions += 1;
     let scan: FileScan;
     try {
-      scan = await scanFile(session, needle, pattern, limits, deadline, result, now);
+      scan = await scanFile(session, needle, limits, deadline, result, admission, now);
     } catch {
       result.failedSessions += 1;
       continue;
     }
-    result.compactedHits += scan.prunedHits;
-    for (const { line, ...hit } of scan.hits) {
-      if (scan.keptFromLine !== null && line < scan.keptFromLine) {
-        result.compactedHits += 1;
-        continue;
-      }
+    result.compactedHits += scan.compactedHits;
+    for (const hit of scan.hits) {
       if (result.hits.length >= limits.maxHits) {
         result.truncated = "results";
         break;

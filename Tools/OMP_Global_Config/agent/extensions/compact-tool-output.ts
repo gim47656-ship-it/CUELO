@@ -3,20 +3,20 @@ import type { BashToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/ba
 import { formatOutputNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
 import { dumpsEnvironment, foldRepeatedLines, HASHLINE_HEADER, hasSensitiveAssignment, maskEnvironment, parseCommand, planCompaction,
   readsFileBody } from "./lib/compact-tool-output";
-import { type CoreSpill, shortenSource, TURN_BUDGET } from "./lib/output-budget";
-import { SECRET_CONTENT } from "./skim";
+import { type CoreSpill, MIN_SHORTEN, shortenSource, TURN_BUDGET } from "./lib/output-budget";
+import { SECRET_CONTENT, SECRET_EXTENSION, SECRET_NAME } from "./skim";
 
 const MIN_BYTES = 2048;
 const MIN_SAVED_CHARS = 2000;
 const MAX_UNSPILLED_BYTES = 50 * 1024;
 // Measure savings with a recovery URL at least as long as any real one.
 const PLACEHOLDER_URL = `local://${"9".repeat(12)}.log`;
-const RECOVERY_REFERENCE = /original: local:\/\/\d+\.log|Read local:\/\/\d+\.log for full output\]/;
+const RECOVERY_REFERENCE = /original: local:\/\/\d+\.log|Read local:\/\/\d+\.log for full output\]|\[compact-tool-output: (?:lines \d+-|tool output in this turn passed )/;
 
 // Native remote compaction reads the recorded tool result, not the context hook's outgoing copy, so every
 // rewrite happens here once, deterministically, before the result enters the transcript or a prompt cache.
-// Two lossless paths: shorten a fresh SDK preview that has its own complete spill, or store an unspilled
-// 2-50KB output as a session spill first and only then shorten it. Environment dumps are masked, never stored.
+// Shorten a fresh SDK preview that has its own complete spill, or store an unspilled output as a session
+// spill first and only then shorten it. Environment dumps are masked, never stored.
 // A third path budgets one turn: parallel results that each fit still add up, so once a turn passes TURN_BUDGET its
 // later `bash` file dumps and searches keep a head, an outline and a recovery URL (lib/output-budget.ts). A result the
 // core already spilled or column-cut is budgeted too: the core's own artifact is its recovery, so nothing is stored.
@@ -75,7 +75,7 @@ export default function compactToolOutput(pi: ExtensionAPI): void {
       spent.set(session, (spent.get(session) ?? 0) + folded.content[0]!.text.length - size);
       return folded;
     }
-    if (before + size <= TURN_BUDGET) return;
+    if (size < MIN_SHORTEN || before + size <= TURN_BUDGET) return;
     const shortened = await shorten(event, ctx, TURN_BUDGET - before);
     if (shortened) spent.set(session, (spent.get(session) ?? 0) + shortened.content[0]!.text.length - size);
     return shortened;
@@ -93,15 +93,18 @@ async function shorten(event: ToolResultEvent, ctx: ExtensionContext, room: numb
   const block = event.content[0];
   const command = event.input.command;
   if (!finished(event, details) || block?.type !== "text" || event.content.length !== 1 || typeof command !== "string" || command.includes(":raw") ||
-      dumpsEnvironment(parseCommand(command)) || SECRET_CONTENT.test(block.text) || SECRET_CONTENT.test(command) ||
-      !ctx.sessionManager.getArtifactsDir()) return;
+      SECRET_CONTENT.test(block.text) || SECRET_CONTENT.test(command) || !ctx.sessionManager.getArtifactsDir()) return;
+  const shape = parseCommand(command);
+  if (dumpsEnvironment(shape)) return;
+  if (block.text.length < MIN_SAVED_CHARS * 2 && shape.tokens.some(token => SECRET_NAME.test(token) || SECRET_EXTENSION.test(token))) return;
   const cut = details.meta?.truncation || details.meta?.limits?.columnTruncated;
   const spill = cut ? coreSpill(details, block.text) : undefined;
   if (cut && !spill) return;
   const text = spill?.text ?? block.text;
   if (RECOVERY_REFERENCE.test(text)) return;
   const plan = shortenSource(text, command, room, spill);
-  if (!plan || block.text.length - plan.render(PLACEHOLDER_URL).length < MIN_SAVED_CHARS) return;
+  // Small fragments must save at least half their length, including the recovery reference.
+  if (!plan || block.text.length - plan.render(PLACEHOLDER_URL).length < Math.min(MIN_SAVED_CHARS, block.text.length / 2)) return;
   const url = spill?.url ?? await store(ctx, plan.stored);
   return url ? { content: [{ ...block, text: plan.render(url) }] } : undefined;
 }

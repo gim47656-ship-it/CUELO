@@ -527,7 +527,8 @@ export class Automation {
     }
     if (!error && p.route === "ego-lite" && d?.automation) return this.finish(d.automation.status);
     if ((p.route === "bound" || p.route === "clipboard") && error && /step \d+: verification timeout\b/.test(text) && !/uncertain/i.test(text)) return this.finish("miss");
-    if (failed || /AxUnconfirmed|partial delivery|\[aborted\]|timed out|delivery uncertain/i.test(text)) return this.finish(p.input ? "uncertain" : "miss");
+    // Those words in what a successful read shows ("Connection timed out" in a dialog) are content, like a denial above.
+    if (failed || p.input && /AxUnconfirmed|partial delivery|\[aborted\]|timed out|delivery uncertain/i.test(text)) return this.finish(p.input ? "uncertain" : "miss");
     if (p.guard) {
       const window = text.match(new RegExp(`${p.guard.marker}:(\\d+):(\\d+)(?::(remote|winboat))?`));
       if (window?.[3]) this.env = window[3] as Environment;

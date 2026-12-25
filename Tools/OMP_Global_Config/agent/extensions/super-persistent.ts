@@ -24,15 +24,16 @@ function record(value: unknown): value is Record<string, unknown> {
 export default function superPersistent(pi: ExtensionAPI): void {
   let selected: ReturnType<typeof requested>;
   let expires = 0;
-  let sent = false;
+  let answered = false;
   function reset() {
     selected = undefined;
     expires = 0;
-    sent = false;
+    answered = false;
   }
   onSessionLifecycle(pi, { start: reset });
   pi.on("session_shutdown", reset);
-  pi.on("agent_end", reset);
+  // A retry or compaction the session continues by itself is still the same request.
+  pi.on("agent_end", (event) => { if (!event.willContinue || event.awaitingAsyncWork) reset(); });
   pi.on("input", (event, ctx) => {
     if (event.source === "extension") return;
     reset();
@@ -50,6 +51,10 @@ export default function superPersistent(pi: ExtensionAPI): void {
   });
   pi.on("message_start", ({ message }) => {
     if (selected && message.role === "user" && message.steering && !message.synthetic && message.attribution !== "agent") reset();
+  });
+  // Only an answered request leaves a deadline to carry over. A failed one is dropped from the retry.
+  pi.on("message_end", ({ message }) => {
+    if (expires && message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") answered = true;
   });
   pi.on("before_provider_request", ({ payload }, ctx) => {
     if (!expires || ctx.agent.kind !== "main") return;
@@ -79,8 +84,8 @@ export default function superPersistent(pi: ExtensionAPI): void {
         replayDeadline = typeof item.deadline === "string" ? Date.parse(item.deadline) : NaN;
       }
     }
-    if (sent && replayDeadline !== undefined) expires = Math.min(expires, replayDeadline);
-    if (sent && (!(expires > Date.now()) || (!linked && replayDeadline === undefined))) {
+    if (answered && replayDeadline !== undefined) expires = Math.min(expires, replayDeadline);
+    if (answered && (!(expires > Date.now()) || (!linked && replayDeadline === undefined))) {
       return stop("기존 마감 시각을 이어받을 수 없습니다.");
     }
     const reasoning = record(payload.reasoning) ? { ...payload.reasoning } : {};
@@ -91,7 +96,6 @@ export default function superPersistent(pi: ExtensionAPI): void {
     const include = Array.isArray(payload.include) ? payload.include : [];
     const replay = payload.store === false && !include.includes("reasoning.encrypted_content")
       ? { include: [...include, "reasoning.encrypted_content"] } : {};
-    sent = true;
     return { ...payload, ...replay, tools: hasClock ? tools : [...tools, { type: "clock" }], reasoning };
   });
 }

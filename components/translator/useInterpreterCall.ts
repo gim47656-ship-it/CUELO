@@ -93,6 +93,16 @@ const ECHO_CHECK_MS = 50;
  */
 const SUPPRESSOR_SETUP_TIMEOUT_MS = 3_000;
 
+function microphoneConstraints(browserDenoise: boolean): MediaTrackConstraints {
+  return {
+    echoCancellation: true,
+    noiseSuppression: browserDenoise,
+    autoGainControl: true,
+    // A preference only. Headsets and phones with a mono input must still connect.
+    ...(!browserDenoise && { channelCount: { ideal: 2 } }),
+  };
+}
+
 /**
  * RNNoise is trained on raw noisy audio, and the browser's own suppression ahead of it would process
  * the signal twice, so the browser's is off while RNNoise carries the call and on otherwise. A
@@ -102,7 +112,7 @@ async function setBrowserNoiseSuppression(raw: MediaStreamTrack | null, on: bool
   const current = raw?.getSettings().noiseSuppression;
   if (!raw || typeof current !== "boolean" || current === on) return;
   try {
-    await raw.applyConstraints({ echoCancellation: true, noiseSuppression: on, autoGainControl: true });
+    await raw.applyConstraints(microphoneConstraints(on));
   } catch (error) {
     console.warn("[interpreter] cannot change the browser noise suppression:", error instanceof Error ? error.message : String(error));
   }
@@ -429,6 +439,9 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
       suppressAbortRef.current = abort;
       const timer = window.setTimeout(() => abort.abort(), SUPPRESSOR_SETUP_TIMEOUT_MS);
       try {
+        // On a mid-call toggle the browser may switch channels here. Build the graph
+        // for the resulting track, not the one used before the toggle.
+        await setBrowserNoiseSuppression(raw, false);
         suppressorRef.current = await createNoiseSuppressor(stream, (reason) => {
           if (streamRef.current !== stream) return;
           console.warn("[interpreter] noise suppression stopped, using the raw microphone:", reason);
@@ -459,7 +472,8 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
       const track = await chooseTrack(stream);
       if (genRef.current !== gen || senderRef.current !== sender) return;
       const raw = stream.getAudioTracks()[0] ?? null;
-      await setBrowserNoiseSuppression(raw, track === raw);
+      if (track === raw) await setBrowserNoiseSuppression(raw, true);
+      if (genRef.current !== gen || senderRef.current !== sender) return;
       try {
         await sender.replaceTrack(track);
       } catch (error) {
@@ -469,6 +483,7 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
         suppressFailedRef.current = stream;
         closeSuppressor();
         await setBrowserNoiseSuppression(raw, true);
+        if (genRef.current !== gen || senderRef.current !== sender) return;
         await sender.replaceTrack(raw);
         setSendTrack(raw);
         return;
@@ -704,7 +719,7 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: !suppressRef.current, autoGainControl: true },
+        audio: microphoneConstraints(!suppressRef.current),
       });
     } catch (error) {
       const name = error instanceof DOMException ? error.name : "";

@@ -18,6 +18,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 
@@ -130,13 +131,17 @@ def swap(path, expected, source):
 
 def commit(changes):
     """Replaces every (path, expected bytes, new bytes) or none of them. Everything a rollback needs is on disk before the first replacement."""
-    temporaries, staged, replaced = [], [], []
+    temporaries, staged, replaced, stopped = [], [], [], []
+    # A tool timeout sends SIGTERM, which would skip the rollback below. Only note it and check between files.
+    previous = signal.signal(signal.SIGTERM, lambda *_: stopped.append(True))
     try:
         for path, raw, data in changes:
             for content in (data, raw):
                 temporaries.append(stage(path, content))
             staged.append((path, raw, data, *temporaries[-2:]))
         for path, raw, data, new, backup in staged:
+            if stopped:
+                raise Refused("stopped by SIGTERM before every file was replaced")
             swap(path, raw, new)
             replaced.append((path, data, backup))
     except BaseException:
@@ -155,6 +160,7 @@ def commit(changes):
                 pass  # moved into place
             except OSError as error:
                 print(f"cp949_edit: leftover {temporary} ({error})", file=sys.stderr)
+        signal.signal(signal.SIGTERM, previous)
 
 
 def endings_of(parts):

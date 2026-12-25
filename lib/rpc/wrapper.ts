@@ -159,6 +159,8 @@ export class AgentSessionWrapper {
   private drainAbort: Promise<void> | null = null;
   /** 업데이트가 스스로 열려던 턴을 막았고 그 뒤로 새 턴이 없었다. */
   private refusedTurn = false;
+  /** How the current or last run was cut short: it failed, or `abort` stopped it. Null once a run starts or goes on. */
+  runEnding: "failed" | "stopped" | null = null;
   private _alive = true;
   // 삭제 경로가 건 닫힘 예약. 세션 파일을 건드리기 전에 세워지고, 이후
   // 도착한 새 작업 명령은 거부된다.
@@ -427,6 +429,7 @@ export class AgentSessionWrapper {
         invalidateSessionListCache();
       }
       if (IDLE_RESET_EVENT_TYPES.has(event.type)) this.resetIdleTimer();
+      if (event.type === "agent_start") this.runEnding = null;
       if (event.type === "auto_compaction_start" || event.type === "compaction_start") {
         const reason = typeof event.reason === "string" ? event.reason : null;
         this.compactionStarted = {
@@ -596,7 +599,8 @@ export class AgentSessionWrapper {
     if (maintenance) {
       this.refusedTurn = true;
       const error = new UpdateTurnAdmissionError(maintenance);
-      this.emit({ type: "prompt_error", errorMessage: error.message });
+      // The update, or its failure, wakes this session again.
+      this.emit({ type: "prompt_error", errorMessage: error.message, runContinues: true });
       throw error;
     }
     this.promptRunning = true;
@@ -744,7 +748,10 @@ export class AgentSessionWrapper {
     for (const listener of this.listeners.slice()) {
       try { listener(event); } catch (error) { console.error("[pi-web] event listener failed", error); }
     }
-    if (isRunFailure(event)) notifySessionFailed(this.sessionId);
+    if (isRunFailure(event)) {
+      this.runEnding = "failed";
+      notifySessionFailed(this.sessionId);
+    }
   }
 
   private resetIdleTimer(): void {
@@ -950,6 +957,9 @@ export class AgentSessionWrapper {
       if (imageError) throw new Error(imageError);
     }
 
+    if (type === "bash" || type === "compact" || type === "handoff" || type === "continue_work"
+      || (type === "prompt" && !command.streamingBehavior)) this.runEnding = null;
+
     switch (type) {
       case "prompt": {
         if (this.inner.isBashRunning) {
@@ -1042,6 +1052,7 @@ export class AgentSessionWrapper {
 
       case "abort":
         this.goalMode.onAbort();
+        if (this.isRunning()) this.runEnding = "stopped";
         // Without this reason the core treats the stop as internal, and a notice or background result
         // that lands while the run stops opens a new turn. They wait for the next prompt instead.
         await this.withFinalRunningNotification(() => this.inner.abort({ reason: USER_INTERRUPT_LABEL }));

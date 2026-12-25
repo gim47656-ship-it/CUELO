@@ -103,6 +103,25 @@ c.swap = swap`, block(first, "A", "B") + block(second, "A", "B"));
   expect(readFileSync(kept)).toEqual(bytes(HANGUL, "\nA\n"));
 });
 
+test.skipIf(process.platform === "win32")("a SIGTERM between two replacements, as a tool timeout sends, leaves every file as it was", () => {
+  const first = file("first.vb", bytes(HANGUL, "\nA\n"));
+  const second = file("second.vb", bytes(HANGUL, "\nA\n"));
+  const { code, err } = applyPatched(`
+import signal
+real, done = c.swap, []
+def swap(path, expected, source):
+    real(path, expected, source)
+    if not done:
+        done.append(path)
+        os.kill(os.getpid(), signal.SIGTERM)
+c.swap = swap`, block(first, "A", "B") + block(second, "A", "B"));
+  expect(code).toBe(1);
+  expect(err).toContain("SIGTERM");
+  expect(readFileSync(first)).toEqual(bytes(HANGUL, "\nA\n"));
+  expect(readFileSync(second)).toEqual(bytes(HANGUL, "\nA\n"));
+  expect(readdirSync(dir).sort()).toEqual(["first.vb", "second.vb"]);
+});
+
 test("a temporary file that cannot be removed does not turn a finished edit into a failure", () => {
   const path = file("a.vb", bytes(HANGUL, "\nA\n"));
   const { code, err } = applyPatched(`

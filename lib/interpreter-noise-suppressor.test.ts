@@ -16,6 +16,44 @@ describe("RNNoise assets", () => {
   });
 });
 
+test("the stereo worklet reduces asymmetric overlap without cutting quiet speech, silence or mono recovery", () => {
+  type Processor = { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
+  let processor: Processor;
+  const source = publicFile("/interpreter-noise/foreground.js").toString();
+  new Function("AudioWorkletProcessor", "registerProcessor", "sampleRate", source)(
+    class {}, (name: string, ctor: new () => Processor) => {
+      expect(name).toBe("interpreter-foreground");
+      processor = new ctor();
+    }, 48000,
+  );
+  const output = new Float32Array(128);
+  function mix(...input: Float32Array[]) {
+    processor.process([input], [[output]]);
+    return output;
+  }
+  const quiet = Float32Array.from(output, (_, i) => 0.001 * Math.sin(i / 20));
+  expect(mix(quiet, quiet)).toEqual(quiet);
+  for (const reverse of [false, true]) {
+    let before = 0, after = 0;
+    for (let block = 0; block < 300; block++) {
+      const common = Float32Array.from(output, (_, i) => 0.1 * Math.sin((128 * block + i) / 39));
+      const side = common.map((sample, i) => sample + 0.08 * Math.sin((128 * block + i) / 67));
+      if (reverse) mix(common, side);
+      else mix(side, common);
+      for (let i = 0; i < output.length; i++) {
+        before += ((side[i] - common[i]) / 2) ** 2;
+        after += (output[i] - common[i]) ** 2;
+      }
+    }
+    expect(after).toBeLessThan(before * 0.8);
+    const silence = new Float32Array(128);
+    expect(mix(silence, silence)).toEqual(silence);
+    expect(mix(quiet, quiet.map(x => x / 2))).toEqual(quiet.map(x => x * 0.75));
+    expect(mix()).toEqual(silence);
+    expect(mix(quiet)).toEqual(quiet);
+  }
+});
+
 describe("createNoiseSuppressor", () => {
   test("rejects without AudioWorklet so the caller keeps the raw microphone", async () => {
     expect(typeof AudioWorkletNode).toBe("undefined");
@@ -58,12 +96,19 @@ interface FakeContext {
 interface FakeNode {
   destroyed: number;
   disconnected: number;
+  onprocessorerror: (() => void) | null;
+  output?: unknown;
 }
 
 /** Records what the helper did to the audio graph, and stalls `addModule` or `resume` on request. */
 function installNoiseFakes() {
   const contexts: FakeContext[] = [];
   const nodes: FakeNode[] = [];
+  const mic = {
+    output: undefined as unknown,
+    connect(target: unknown) { this.output = target; },
+    disconnect() { this.output = undefined; },
+  };
   let resumeGate: Deferred<void> | null = null;
 
   class Context {
@@ -84,7 +129,7 @@ function installNoiseFakes() {
       this.state = "closed";
     }
     createMediaStreamSource() {
-      return { connect: () => {}, disconnect: () => {} };
+      return mic;
     }
     createGain() {
       return { connect: () => {}, disconnect: () => {}, gain: { setTargetAtTime: () => {} } };
@@ -101,7 +146,8 @@ function installNoiseFakes() {
     constructor() {
       nodes.push(this);
     }
-    connect() {}
+    output?: unknown;
+    connect(target: unknown) { this.output = target; }
     disconnect() {
       this.disconnected += 1;
     }
@@ -120,6 +166,7 @@ function installNoiseFakes() {
   return {
     contexts,
     nodes,
+    mic,
     stallResume: () => {
       resumeGate = deferred<void>();
       return resumeGate;
@@ -127,7 +174,10 @@ function installNoiseFakes() {
   };
 }
 
-const audioStream = { getAudioTracks: () => [{ kind: "audio" }] } as unknown as MediaStream;
+const microphone = (channelCount: number) => ({
+  getAudioTracks: () => [{ kind: "audio", getSettings: () => ({ channelCount }) }],
+}) as unknown as MediaStream;
+const audioStream = microphone(1);
 
 afterEach(() => {
   for (const key of Object.keys(originals) as (keyof typeof originals)[]) {
@@ -240,6 +290,26 @@ describe("createNoiseSuppressor cancellation", () => {
 
     expect(fakes.contexts).toHaveLength(0);
     expect(fakes.nodes).toHaveLength(0);
+  });
+
+  test("a stereo processor failure restores input to RNNoise without replacing the sender", async () => {
+    const fakes = installNoiseFakes();
+    const broken = mock(() => {});
+    const setup = createNoiseSuppressor(microphone(2), broken);
+    await flush();
+    fakes.contexts[0].moduleGate.resolve();
+    const suppressor = await setup;
+    const [mix, denoiser] = fakes.nodes;
+    expect(fakes.mic.output).toBe(mix);
+    expect(mix.output).toBe(denoiser);
+    mix.onprocessorerror?.();
+    expect(fakes.mic.output).toBe(denoiser);
+    expect(mix.disconnected).toBe(1);
+    expect(broken).not.toHaveBeenCalled();
+    denoiser.onprocessorerror?.();
+    expect(broken).toHaveBeenCalledWith("the RNNoise processor failed");
+    suppressor.close();
+    expect(fakes.mic.output).toBeUndefined();
   });
 
   test("a setup that completes keeps the denoised track and closes idempotently", async () => {

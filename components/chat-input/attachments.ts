@@ -85,15 +85,17 @@ export const TRANSCRIPT_SECTION = "\n\nTranscript of the audio ";
 export function draftDocumentsToComposerDocuments(documents: ChatDraftDocument[] | undefined): ComposerDocument[] {
   return normalizeAttachedDocuments(documents).map((document) => {
     const kind = attachedDocumentKind(document);
-    const reference = kind === "audio" && document.attachmentId && !document.text.includes(TRANSCRIPT_SECTION)
-      ? STORED_REFERENCE_PATTERN.exec(document.text)
-      : null;
+    const reference = kind === "audio" || kind === "file" ? STORED_REFERENCE_PATTERN.exec(document.text) : null;
+    const source = reference && Number.isSafeInteger(Number(reference[3]))
+      ? { path: reference[1], mimeType: reference[2], size: Number(reference[3]) } : undefined;
+    const canTranscribe = kind === "audio" && document.attachmentId && !document.text.includes(TRANSCRIPT_SECTION);
     return {
       ...document,
       id: nextDocumentId(),
       status: "ready",
       ...(kind === "audio" || kind === "file" ? { stored: kind } : {}),
-      ...(reference ? { storedInfo: { path: reference[1], mimeType: reference[2], size: Number(reference[3]) } } : {}),
+      ...(source ? { sourceSize: source.size } : {}),
+      ...(canTranscribe && source ? { storedInfo: source } : {}),
     };
   });
 }
@@ -119,7 +121,7 @@ export function carryComposerState(rebuilt: ComposerDocument[], current: readonl
       return {
         ...document,
         id: previous.id,
-        sourceSize: previous.sourceSize,
+        sourceSize: previous.sourceSize ?? document.sourceSize,
         storedInfo: previous.storedInfo ?? document.storedInfo,
         transcription: previous.transcription,
       };

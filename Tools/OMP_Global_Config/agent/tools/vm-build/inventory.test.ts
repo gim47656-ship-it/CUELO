@@ -32,7 +32,6 @@ test("linked worktree inventory is scoped, capped, cached and fails quietly", as
     const run: Runner = (cmd, args, opts) => {
       if (cmd !== "ssh") return runProcess(cmd, args, opts);
       calls++;
-      expect(args).toContain("ProxyCommand=docker exec -i WinBoat nc %h %p");
       const script = Buffer.from(args.at(-1)!.split(" ").at(-1)!, "base64").toString("utf16le");
       const params = JSON.parse(Buffer.from(script.match(/FromBase64String\('([^']+)'\)/)![1], "base64").toString());
       expect(params.scope).toBe(`${project}/`);

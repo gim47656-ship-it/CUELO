@@ -558,6 +558,23 @@ test.each([true, "small", "strict"] as const)("restores stored mode %s and ignor
   }
 });
 
+test("mode switches and restored branches take effect even within an active Main turn", async () => {
+  const manager = SessionManager.inMemory(testAgentDir);
+  const main = harness(testAgentDir, manager);
+  const small = manager.appendCustomEntry("thin-main-mode", "small");
+  main.start();
+  expect(await main.call("edit")).toBeUndefined();
+  await main.command("strict");
+  expect(await main.call("edit")).toMatchObject({ block: true });
+  main.start();
+  manager.branch(small);
+  main.sessionEvent("session_tree");
+  expect(await main.call("edit")).toBeUndefined();
+  await main.command("off");
+  expect(main.start()).toBeUndefined();
+  expect(await main.call("edit")).toBeUndefined();
+});
+
 test.each(["0", "off"])("environment %s opts an unconfigured Main out of strict", async (mode) => {
   process.env.OMP_THIN_MAIN = mode;
   const manager = await SessionManager.open(join(testAgentDir, "main.jsonl"), testAgentDir);

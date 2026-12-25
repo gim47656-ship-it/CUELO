@@ -225,6 +225,7 @@ export function maskSecrets(text: string): { text: string; count: number } {
 interface StoredEntry extends EntryView {
   parentId?: string | null;
   firstKeptEntryId?: string;
+  activeLeafId?: string | null;
 }
 
 /** What both a stored record and a live branch entry offer. */
@@ -262,6 +263,8 @@ interface IndexNode {
   parentId: string | null;
   type: string;
   firstKeptEntryId?: string;
+  /** Set by an off-branch append: the leaf it left in place. */
+  activeLeafId?: string | null;
 }
 
 // Validate the SDK's decoded record in place. Most entries are tool results;
@@ -271,6 +274,7 @@ function isStoredEntry(raw: unknown): raw is StoredEntry {
     && (raw.parentId == null || typeof raw.parentId === "string")
     && (raw.timestamp === undefined || typeof raw.timestamp === "string")
     && (raw.firstKeptEntryId === undefined || typeof raw.firstKeptEntryId === "string")
+    && (raw.activeLeafId == null || typeof raw.activeLeafId === "string")
     && (raw.message === undefined || isRecord(raw.message));
 }
 
@@ -375,6 +379,7 @@ async function indexSessionFile(
         parentId: entry.parentId ?? null,
         type: entry.type,
         firstKeptEntryId: entry.type === "compaction" && entry.firstKeptEntryId ? entry.firstKeptEntryId : undefined,
+        activeLeafId: entry.activeLeafId,
       });
       visit?.(entry, size);
     },
@@ -454,18 +459,22 @@ interface BranchView {
   onBranch: Set<string>;
   /** Branch entries the latest compaction replaced. */
   compacted: Set<string>;
+  /** A lost or damaged record cuts the branch off from its older history. */
+  broken: boolean;
 }
 
 function branchView(index: FileIndex): BranchView {
   // Defer the lookup table and branch walk until a search has a candidate to verify.
   const byId = new Map<string, IndexNode>();
   for (const node of index.nodes) byId.set(node.id, node);
-  const branch = collectBranchPath(index.nodes, byId);
+  const branch = collectBranchPath(index.nodes, byId, index.nodes.at(-1)?.activeLeafId);
+  const rootParent = branch[0]?.parentId;
   return {
     branch,
     byId,
     onBranch: new Set(branch.map((node) => node.id)),
     compacted: new Set(collectDisplayEntries(branch).hidden.map((node) => node.id)),
+    broken: !!rootParent && !byId.has(rootParent),
   };
 }
 
@@ -477,7 +486,7 @@ function branchView(index: FileIndex): BranchView {
  * Why a result may be missing something. `time`/`bytes`: a budget stopped the call;
  * `results`/`per_session`: matches beyond the hit limits; `output`: items dropped to
  * fit the response; `changed`: a session moved under the read, so it was withheld;
- * `unreadable`: a session could not be read at all; `offset`: earlier sessions were skipped.
+ * `unreadable`: a session, or history behind a damaged record, could not be read; `offset`: earlier sessions were skipped.
  */
 export type RecallGap = "time" | "bytes" | "results" | "per_session" | "output" | "changed" | "unreadable" | "offset";
 
@@ -980,6 +989,8 @@ export async function recallSearch(
     const onBranch = candidates.filter((candidate) => {
       if (view.onBranch.has(candidate.hit.entryId)) return true;
       result.offBranchHits++;
+      // Past a break the current history cannot be told from an abandoned branch.
+      if (view.broken) markGap(result, "unreadable");
       return false;
     });
     for (const candidate of onBranch) candidate.hit.compacted = view.compacted.has(candidate.hit.entryId);

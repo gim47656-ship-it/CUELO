@@ -362,6 +362,24 @@ test("parallel file dumps past the turn budget keep a head, an outline and an ex
   expect(await run("cat src/a.ts", texts[0]!)).toBeUndefined();
 });
 
+test("short parallel reads share the turn budget; the visible head and recovered range rebuild each fragment", async () => {
+  await startTurn();
+  const texts = Array.from({ length: 24 }, (_, i) => source(`slice${i}`, 40) + exit0);
+  const shown = await Promise.all(texts.map(async (text, i) => textOf(await emit(`sed -n '1,40p' src/${i}.ts`, text), text)));
+  expect(shown[0]).toBe(texts[0]!);
+  expect(shown.join("").length).toBeLessThan(texts.join("").length * 0.8);
+  for (const [i, preview] of shown.entries()) {
+    if (preview === texts[i]) continue;
+    const match = /local:\/\/(\d+)\.log:(\d+)-(\d+)\]/.exec(preview)!;
+    const stored = await readFile((await manager.getArtifactPath(match[1]!))!, "utf8");
+    expect(stored).toBe(texts[i]!);
+    const missing = stored.split("\n").slice(Number(match[2]) - 1, Number(match[3])).join("\n");
+    expect(preview.replace(/\[compact-tool-output: .+\]/, missing)).toBe(stored);
+    expect(await emit("cat src/a.ts", preview)).toBeUndefined();
+  }
+  expect(await run("cat src/a.ts", texts[0]!)).toBeUndefined();
+});
+
 test("a hidden search reports its matches per file, and a partial failure inside it stays visible", async () => {
   await startTurn();
   await emit("ignored", "x".repeat(20_000), { toolName: "read", input: { path: "a.ts" }, details: {} });
@@ -422,6 +440,20 @@ const overBudget = async (command: string, text: string, extra: Record<string, u
   await emit("cat src/first.ts", "y".repeat(20_000));
   return emit(command, text, extra);
 };
+
+test("short fragments keep uncertain commands, diagnostics, credentials and edit evidence unspilled", async () => {
+  const text = source("piece", 40);
+  const before = await spills();
+  for (const [command, body, extra] of [
+    ["cat data", text, { isError: true }], ["cat data", text, { details: { exitCode: 1 } }],
+    ["cat data", text, { toolName: "read", input: { path: "src/a.ts" } }], ["cat data", `[a.ts#AB12]\n${text}`, {}],
+    ["cat data", `${text}\n{"status":"error"}`, {}], ["cat data", `${text}\n  dbToken: example`, {}],
+    ["cat .env", text, {}], ["head -40 private.pem", text, {}], ["rg --pre helper term data", text, {}],
+    ["cat data", `${text}\n2 checks failed`, {}], ["cat local://1.log", text, {}], ["sed -n '1,40e' data", text, {}],
+    ["cat data; bun test", text, {}], ["cat data", "short\n".repeat(60), {}], ["cat data", "x".repeat(2000), {}],
+  ] as const) expect(await overBudget(command, body, extra)).toBeUndefined();
+  expect(await spills()).toBe(before);
+});
 
 test("source that only looks like a failure or a credential list is budgeted, and shell notices stay", async () => {
   const plain = source("body");

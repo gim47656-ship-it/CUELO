@@ -14,7 +14,7 @@
  * 그대로 남고, Linux에서 지우거나 옮긴 추적 파일만 VM에서도 지워지거나 옮겨진다.
  * VM 사본이 dirty이거나 Linux에 없는 커밋을 갖고 있으면(이력 분기) 아무것도 바꾸지 않고 멈춘다.
  */
-import { copyFile, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Cancelled, lowPriority, runRemote, type RunResult, type Runner } from "./remote";
@@ -238,17 +238,26 @@ Emit @{ head = (G @('rev-parse','HEAD')).out; branch = $(if ($b.code -eq 0) { $b
 interface ApplyResult { head?: string; branch?: string; status?: string; steps?: string[]; blocked?: string; failed?: string; fatal?: string }
 
 /** Linux 작업 트리를 인덱스 사본으로 묶어 HEAD를 부모로 하는 커밋 객체를 만든다. 트리가 HEAD와 같으면 undefined. */
-async function createSnapshot(run: Runner, root: string, head: string, branch: string, now: number): Promise<string | undefined> {
+async function createSnapshot(run: Runner, root: string, head: string, branch: string): Promise<string | undefined> {
   const dir = await mkdtemp(join(tmpdir(), "cuelo-vm-snapshot-"));
   try {
     const realIndex = resolve(root, await linuxGit(run, root, ["rev-parse", "--git-path", "index"], "인덱스 경로 확인"));
     const index = join(dir, "index");
-    await copyFile(realIndex, index).catch(() => undefined);
+    // git은 인덱스 파일의 mtime보다 이르지 않은 항목만 내용을 다시 비교한다. 새 시각의 사본은 커밋 직후 같은 초에 크기가 같게
+    // 고친 파일을 안 바뀐 것으로 보고 스냅샷에서 빠뜨린다. 원본 시각을 초 단위로 내려 옮긴다(이르면 더 비교할 뿐이다).
+    const stamped = await stat(realIndex).catch(() => undefined);
+    if (stamped) {
+      await copyFile(realIndex, index);
+      const seconds = Math.floor(stamped.mtimeMs / 1000);
+      await utimes(index, seconds, seconds);
+    }
     const env = { GIT_INDEX_FILE: index };
     await linuxGit(run, root, ["add", "-A"], "스냅샷 인덱스 작성", { low: true, env });
     const tree = await linuxGit(run, root, ["write-tree"], "스냅샷 트리 작성", { env });
-    if (tree === await linuxGit(run, root, ["rev-parse", "HEAD^{tree}"], "HEAD 트리 확인")) return undefined;
-    const stamp = `${Math.floor(now / 1000)} +0000`;
+    const [headTree, headTime] = (await linuxGit(run, root, ["log", "--no-show-signature", "-1", "--format=%T %ct", head], "HEAD 트리 확인")).split(" ");
+    if (tree === headTree) return undefined;
+    // 시각을 HEAD에서 가져와 같은 변경은 같은 스냅샷 커밋이 된다. VM이 이미 그 커밋이면 다시 보내거나 반영하지 않는다.
+    const stamp = `${headTime} +0000`;
     // 새 스냅샷은 "(marked)"를 붙여, 표시 ref가 없을 때 쓰는 옛 스냅샷 제목 해석에 걸리지 않게 한다.
     return await linuxGit(run, root, ["commit-tree", tree, "-p", head, "-m", `CUELO vm_build snapshot (marked) of ${branch}@${head}`], "스냅샷 커밋 작성", {
       env: {
@@ -320,7 +329,7 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
   if (targetBranch !== undefined) await requireReachable(run, root, commit, targetBranch);
   const statusText = revision !== undefined ? "" : await linuxGit(run, root, ["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=normal"], "Linux 상태 확인", { low: true });
   const linuxChanges = statusText.split("\n").filter((line) => line.trim());
-  const snapshot = mode === "snapshot" && linuxChanges.length > 0 ? await createSnapshot(run, root, commit, branch, deps.now()) : undefined;
+  const snapshot = mode === "snapshot" && linuxChanges.length > 0 ? await createSnapshot(run, root, commit, branch) : undefined;
 
   const base = { repo: mapping.vm, safe: vmSafeDirectory(mapping.vm), exclude: excludePathspecs(mapping) };
   const vm = await runRemote<VmState & { fatal?: string }>(run, host, INSPECT, { ...base, branch, want: [commit, snapshot].filter(Boolean) }, 5 * 60 * 1000);
@@ -350,7 +359,10 @@ export async function syncToVm(deps: SyncDeps, root: string, mapping: RepoMappin
       for (const have of new Set([vm.branchTip, vm.head].filter(Boolean))) {
         if ((await run("git", ["cat-file", "-e", `${have}^{commit}`], { cwd: root, env: { ...process.env, ...GIT_ENV } })).code === 0) known.push(have);
       }
-      const revs = `${target}\n${known.map((have) => `^${have}\n`).join("")}`;
+      // Sibling snapshots share a parent, not an ancestry path. Exclude the VM's tree explicitly so Git
+      // also omits uncommitted assets that were already transferred with the previous snapshot.
+      const revs = `${target}\n${known.map(have =>
+        !vm.branch && have === vm.head ? `^${have}\n^${have}^{tree}\n` : `^${have}\n`).join("")}`;
       await linuxGit(run, root, ["pack-objects", "--revs", "--thin", "--stdout", "-q"], "pack 작성", { low: true, input: revs, stdoutFile: local });
       packBytes = (await stat(local)).size;
       const name = `cuelo-vm-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.pack`;

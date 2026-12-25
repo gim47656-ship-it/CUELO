@@ -17,6 +17,18 @@ export const dynamic = "force-dynamic";
 
 type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
 
+/**
+ * One plugin change at a time. PluginManager rewrites the shared package.json and runtime config from
+ * its own snapshot, so overlapping requests all report success while one of the changes is lost.
+ */
+let mutations: Promise<unknown> = Promise.resolve();
+
+function serializeMutation(run: () => Promise<void>): Promise<void> {
+  const next = mutations.then(run);
+  mutations = next.catch(() => undefined);
+  return next;
+}
+
 function emptyCounts(): PluginResourceCounts {
   return { extensions: 0, skills: 0, prompts: 0, themes: 0 };
 }
@@ -181,25 +193,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    const manager = new PluginManager(body.cwd);
-    const source = body.source?.trim();
-
-    if (body.action === "install") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      await manager.install(source);
-    } else if (body.action === "remove") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      await manager.uninstall(source);
-    } else if (body.action === "update") {
-      // omp has no in-place update: reinstalling the same spec re-resolves it.
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      await manager.install(source, { force: true });
-    } else if (body.action === "disable" || body.action === "enable") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      await manager.setEnabled(source, body.action === "enable");
-    } else {
-      return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });
+    const { action, cwd } = body;
+    if (!["install", "remove", "update", "disable", "enable"].includes(action)) {
+      return NextResponse.json({ error: `Unsupported action: ${action}` }, { status: 400 });
     }
+    const source = body.source?.trim();
+    if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
+
+    await serializeMutation(async () => {
+      const manager = new PluginManager(cwd);
+      if (action === "install") await manager.install(source);
+      else if (action === "remove") await manager.uninstall(source);
+      // omp has no in-place update: reinstalling the same spec re-resolves it.
+      else if (action === "update") await manager.install(source, { force: true });
+      else await manager.setEnabled(source, action === "enable");
+    });
 
     return NextResponse.json(await readPlugins(body.cwd));
   } catch (error) {

@@ -1907,7 +1907,7 @@ export class CrossReviewRefusal extends Error {
 }
 
 /** A declared check to run here: its exact text and the directory it was declared from. */
-export interface DeclaredCheck { command: string; cwd: string }
+export interface DeclaredCheck { command: string; cwd: string; checkBinding?: string }
 /** Runs a declared check and returns the run, or undefined when it must not be run here. */
 export type RunDeclaredCheck = (check: DeclaredCheck) => Promise<SessionRun | undefined>;
 
@@ -2810,7 +2810,12 @@ export function prepareUserRequest({ messages }: ReviewUserRequest): { userReque
 
 /** 세션 branch의 bash·eval 실행 한 건(명령, 종료 코드, 출력, 시작 시각 ms). */
 /** dirs: 하네스가 bash 실행을 시작할 때 잡은 실제 디렉터리(시작 cwd와 cd·-C 대상, commandDirs). 없으면 실행 위치를 모르는 것이다. */
-export interface SessionRun { tool: "bash" | "eval"; command: string; exitCode?: number; isError: boolean; output: string; startedAt?: number; endedAt?: number; cancelled?: boolean; dirs?: string[]; checkouts?: RunCheckouts }
+export interface SessionRun {
+  tool: "bash" | "eval"; command: string; exitCode?: number; isError: boolean; output: string;
+  startedAt?: number; endedAt?: number; cancelled?: boolean; dirs?: string[]; checkouts?: RunCheckouts;
+  /** Files and inputs at the start of an automatic check. Timestamps alone cannot detect same-tick edits. */
+  checkBinding?: string;
+}
 /** 실행 디렉터리 하나의 HEAD와 추적 파일 변경 여부. */
 export interface RunCheckout { head: string; clean: boolean }
 /**
@@ -3489,13 +3494,14 @@ function matchingCheckDirs(check: string, run: SessionRun, dirs: string[], root:
 }
 
 /** Only a completed bash execution with known provenance can prove a declared check. */
-function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], after: number, root: string, failureAfter = after, checkCwds?: CheckCwds): CheckOutcome[] {
+function checkOutcomes(runs: readonly SessionRun[], checks: readonly string[], after: number, root: string, failureAfter = after, checkCwds?: CheckCwds, checkBinding?: string): CheckOutcome[] {
   const top = realOf(root);
   if (top === undefined) return [];
   const outcomes: CheckOutcome[] = [];
   for (const run of runs) {
     const { startedAt, endedAt, dirs } = run;
     const passed = run.exitCode === 0 && !run.isError;
+    if (passed && run.checkBinding !== undefined && run.checkBinding !== checkBinding) continue;
     const evidenceAfter = passed ? after : failureAfter;
     if (run.tool !== "bash" || run.cancelled || !Number.isInteger(run.exitCode)
       || !dirs?.length || !dirs.every(isAbsolute) || !(enteringCd(run.command, dirs[0]!, top) ? dirs.slice(1) : dirs).every((dir) => within(top, dir))
@@ -6045,15 +6051,16 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   // Every still-open blocking finding of the earlier rounds gets an explicit verdict in a later code round (2026-12-06).
   const verdictFindings = previous && !probeRound && !verifyFixes
     ? chainFindings.filter((finding) => potentialBlockerOf(allPaths, root)(finding) && !standing.has(finding.id)).map(({ id }) => id) : [];
+  const checkBinding = digest(acceptanceBinding({ files: reviewedFiles, inputs: inputEntries }));
   const outcomes = !probeRound && checks.length > 0 && input.sessionRuns?.length
-    ? checkOutcomes(input.sessionRuns, checks, latestChange(root, [...allPaths, ...inputEntries.map(({ path }) => path)]), root, undefined, checkCwds)
+    ? checkOutcomes(input.sessionRuns, checks, latestChange(root, [...allPaths, ...inputEntries.map(({ path }) => path)]), root, undefined, checkCwds, checkBinding)
     : [];
   const acceptanceRuns = survivingChecks(root, outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
   const mtimeOf = (path: string): number | undefined => { try { return statSync(join(root, ...path.split("/"))).mtimeMs; } catch { return undefined; } };
   if (verifyFixes && !acceptanceRuns.length) {
     const refusal = `Run a declared check successfully on the current code and inputs before verifyFixes. Run it in bash exactly as declared${checks.length ? ` (${checks.map((check) => `\`${check}\``).join(" or ")})` : ""}: a pipe, redirect, timeout or trailing echo makes it a different command, and its exit code does not count.`;
     const again = outcomes.length ? undefined : uncountedCheck(checks, input.sessionRuns ?? [], root, checkCwds);
-    throw again ? new UncountedCheck(refusal, again) : new CrossReviewRefusal(refusal);
+    throw again ? new UncountedCheck(refusal, { ...again, checkBinding }) : new CrossReviewRefusal(refusal);
   }
   // Later code rounds see the runs made since the previous round, and declared checks whenever they ran (2026-12-06). A declared
   // check is recognised the way acceptance recognises it, so `cd sub && ./verify` run as `./verify` in sub counts.
@@ -6821,6 +6828,8 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const newestInputEdit = testInputPaths.length ? latestChange(root, testInputPaths) : -Infinity;
   const inputBinding = fileBinding(candidateInputs);
   const staleInputs = changedInputs(candidateInputs, currentInputs).length > 0;
+  const binding = acceptanceBinding({ files, inputs: candidateInputs });
+  const checkBinding = digest(binding);
   let own: CheckOutcome[] = [];
   const outcomes: ScopedOutcome[] = [];
   const legacy: AcceptedOutcome[] = [];
@@ -6856,11 +6865,10 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       for (const run of row.checkOutcomes ?? []) if (checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) addOutcome(run, "resolve-session");
     }
     const after = latestChange(root, [...paths, ...inputPaths]);
-    own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy), checkCwds);
+    own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy), checkCwds, checkBinding);
     for (const run of own) addOutcome(run, "resolve-session");
   }
   const localSurviving = survivingChecks(root, outcomes, legacy);
-  const binding = acceptanceBinding({ files, inputs: candidateInputs });
   const recorded = localSurviving.outcomes.length || localSurviving.legacy.length
     ? recordedFailuresInRoot(records, reviewRoots(records), pathKey(root), binding).get(binding)
     : undefined;
@@ -7109,12 +7117,18 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       ? `No passing run of a declared check covers the current content of the reviewed files: no pass is recorded. Run \`${checks[0]}\`${checks.length > 1 ? ` (or another declared check: ${checks.slice(1).map((check) => `\`${check}\``).join(", ")})` : ""} in this session after the last edit; it must exit 0. Only that exact command string counts: a run piped or filtered (\`| tail\`, \`2>&1 | grep\`) or prefixed differently is not recorded. Let it finish before calling resolve, not in the same tool batch. Then resolve again.`
       : slot.hold ? "No review round declared an acceptance check and no further review can run. Hold publication."
       : "This chain requires acceptance evidence but no review round declared an acceptance check, so it can never pass. Start a new review with checks:[\"<the command that proves the acceptance criteria: test, tolerance check or execution>\"], run that command after the last edit, then resolve.";
-  // Only the check is missing and none of its recorded runs failed: run it now instead of asking for the same call twice.
-  if (acceptanceMissing && deps.runCheck && !staleInputs && !unusable && !open.length && !blocking.length && !rejected.length && !recorded && outcomes.every(({ passed }) => passed)) {
+  // Only a passing check is missing, for the chain or for the submitted fixes, and none of its recorded runs failed: run it now
+  // instead of asking for the same call twice. The second pass judges every resolution again on the run and the current content.
+  if (deps.runCheck && (acceptanceMissing || open.length) && !staleInputs && !unusable && !blocking.length
+    && open.every((id) => checkNeeded.has(id)) && rejected.every(({ id }) => checkNeeded.has(id)) && !recorded && outcomes.every(({ passed }) => passed)) {
     const again = uncountedCheck(checks, input.sessionRuns ?? [], root, checkCwds);
-    const run = again && await deps.runCheck(again);
+    const run = again && await deps.runCheck({ ...again, checkBinding });
     if (run?.exitCode === 0) return runResolve({ ...input, sessionRuns: [...(input.sessionRuns ?? []), run] }, { ...deps, runCheck: undefined });
-    if (run) acceptanceMissing += failedCheckNote(again, run);
+    if (run) {
+      const note = failedCheckNote(again, run);
+      if (acceptanceMissing) acceptanceMissing += note;
+      else for (const item of rejected) item.reason += note;
+    }
   }
   const pass = !unusable && open.length === 0 && blocking.length === 0 && !acceptanceMissing;
   // Main acceptance binds what it records: a reviewed test file changed since the last round needs its acknowledgement like code.

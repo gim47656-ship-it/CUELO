@@ -22,11 +22,10 @@ Makers return concise results and artifact paths. Accept those without re-readin
 type Level = "off" | "small" | "strict";
 const FINISH = "Don't repeat a passing check on unchanged inputs. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
-const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself, including small fixes and tightly coupled changes.
-Work autonomously until the whole request is finished. Make reversible decisions without asking, including local setup. Preserve compatibility and report key choices. Ask only for external disclosure of private data, real charges, irreversible bulk deletion, disruptive restarts, or a hard-to-reverse core decision the request and code cannot settle.
-Locate with \`rg -n\`; read relevant ranges, not bulk dumps. Run the smallest useful check after the last edit. ${FINISH}
-Split only when independent parallel work clearly helps: settle shared contracts, send ready tracks in one \`task\` call, then do your part. Respect explicit assignments.
-Each tasks[] item needs name, model, solutionSpace (open questions) and steps. Begin steps[0] as below, then give goal, constraints and acceptance:
+const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself. Work autonomously until the whole request is finished. Decide reversible choices including setup; keep user choices and approval boundaries.
+Run the smallest useful check after the last edit. ${FINISH}
+Split only when independent parallel work clearly helps. Respect assignments. Set contracts, dispatch ready tracks together, then do your part.
+Each task needs name, model, solutionSpace (open questions) and steps. Start steps[0] with this block, then goal, constraints and acceptance:
 TASK_GUARD:
 OWNED_PATHS: <cwd-relative paths, comma-separated, no overlap between Makers>
 
@@ -54,11 +53,14 @@ function envLevel(): Level | undefined {
   }
 }
 
-function mainLevel(manager: Manager): Level {
-  const entry = entryData(manager, MODE);
+function storedLevel(entry: unknown): Level {
   if (entry === "strict") return "strict";
   if (entry === "small" || entry === true) return "small";
   return entry == null ? envLevel() ?? "small" : "off";
+}
+
+function mainLevel(manager: Manager): Level {
+  return storedLevel(entryData(manager, MODE));
 }
 
 async function makerEnabled(manager: Manager): Promise<boolean> {
@@ -146,7 +148,8 @@ async function isolatedFromParent(manager: Manager, tree: Worktree): Promise<boo
   if (!parentFile || !isAbsolute(parentFile)) return false;
   try {
     const { SessionManager } = await import("@oh-my-pi/pi-coding-agent");
-    const parentCwd = (await SessionManager.open(parentFile, undefined, undefined, { throwIfMissing: true })).getHeader()?.cwd;
+    const parent = await SessionManager.open(parentFile, undefined, undefined, { throwIfMissing: true });
+    const parentCwd = parent.getHeader()?.cwd;
     if (!parentCwd || !isAbsolute(parentCwd)) return false;
     const gitOut = async (cwd: string, ...args: string[]) => {
       const result = await tree.exec(tree.git, args, { cwd });
@@ -532,6 +535,8 @@ async function missingReview(tree: Worktree, baseline: Baseline, manager: Manage
 }
 
 export default function thinMain(pi: ExtensionAPI): void {
+  // A turn can issue hundreds of calls. Only the mode command or a branch/session change can change this choice mid-turn.
+  const turnLevels = new WeakMap<Manager, Level>();
   const makerModes = new WeakMap<Manager, Promise<boolean>>();
   const baselines = new WeakMap<Manager, Promise<Baseline>>();
   const lastReviewRefusal = new WeakMap<Manager, string>();
@@ -551,8 +556,12 @@ export default function thinMain(pi: ExtensionAPI): void {
     // Keep a refused call non-terminal even if native yield returns success in a future core.
     if (reason) return { content: [{ type: "text", text: reason }], details: {}, isError: true };
   });
-  pi.on("agent_end", () => { rejectedYields.clear(); });
+  pi.on("agent_end", (_event, ctx) => {
+    rejectedYields.clear();
+    turnLevels.delete(ctx.sessionManager);
+  });
   const clearBaseline = (_event: unknown, { sessionManager }: ExtensionContext) => {
+    turnLevels.delete(sessionManager);
     baselines.delete(sessionManager);
     makerModes.delete(sessionManager);
     lastReviewRefusal.delete(sessionManager);
@@ -565,6 +574,7 @@ export default function thinMain(pi: ExtensionAPI): void {
     const value = args.trim();
     if (value === "on" || value === "off" || value === "strict" || value === "small") {
       pi.appendEntry(MODE, value === "off" ? false : value === "on" ? "small" : value);
+      turnLevels.delete(ctx.sessionManager);
       await ctx.sessionManager.ensureOnDisk();
     } else if (value !== "status" && value !== "") {
       ctx.ui.notify("Usage: /thin-main small|on|off|strict|status", "warning");
@@ -591,9 +601,11 @@ export default function thinMain(pi: ExtensionAPI): void {
   });
   pi.on("before_agent_start", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    const level = mainLevel(ctx.sessionManager);
+    const entry = entryData(ctx.sessionManager, MODE);
+    const level = storedLevel(entry);
+    turnLevels.set(ctx.sessionManager, level);
     if (level === "off") return;
-    if (entryData(ctx.sessionManager, MODE) === undefined) pi.appendEntry(MODE, level);
+    if (entry === undefined) pi.appendEntry(MODE, level);
     const systemPrompt = [...event.systemPrompt, level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE];
     if (level !== "small" || event.reason !== "prompt" || !event.prompt.trim()) return { systemPrompt };
     return delegationHint(event.prompt).then(message => ({ systemPrompt, message }));
@@ -607,7 +619,7 @@ export default function thinMain(pi: ExtensionAPI): void {
     try {
       const manager = ctx.sessionManager;
       if (main) {
-        if (mainLevel(manager) !== "strict") return;
+        if ((turnLevels.get(manager) ?? mainLevel(manager)) !== "strict") return;
         if (writes(await tempExempt(event, ctx), true)) return { block: true, reason: `[Thin Main STRICT] Main cannot make filesystem changes. ${GUIDANCE}` };
         return;
       }

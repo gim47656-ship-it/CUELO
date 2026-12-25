@@ -15,9 +15,11 @@ import {
   spawnExec,
   type Lane,
   type ReviewDeps,
+  type RunDeclaredCheck,
+  type SessionRun,
 } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords, type CrossReviewRecord } from "../lib/routing-ledger";
-import { executeCrossReview } from "../cross-review";
+import { executeCrossReview, runDeclaredCheck } from "../cross-review";
 
 const OPUS = "anthropic/claude-opus-5-5";
 const ASTRA = "openai-codex/gpt-6-astra";
@@ -667,5 +669,108 @@ describe("round 2 finding R1-OAI-1: the extension grant quotes the user after th
       supersedes: supersedes(r2.reviewId), capExtension: grant() }, ctx, signal, () => s1)).rejects.toThrow("the quote was not found verbatim in any user-authored message");
     expect(readCrossReviewRecords(env.ledger)).toHaveLength(rows);
     expect(env.calls).toHaveLength(3);
+  });
+});
+
+describe("a fix that only waits for its check", () => {
+  const TEST = "bash check.sh";
+  /** The session's own Bash call: the check really runs, but its exit code is hidden behind a pipe, so it never counts. */
+  const piped = async (env: Env): Promise<SessionRun> => (await runDeclaredCheck({ command: `${TEST} | tail -5`, cwd: env.work }, signal))!;
+  /** R1 raises a blocker, the author fixes it, R2 reads the fix without a new finding. Nothing but a counted run is missing. */
+  async function fixed(env: Env, script: string, extra: object[] = []) {
+    put(env, "check.sh", script);
+    put(env, "a.ts", body("v1"));
+    const calls: string[] = [];
+    const runCheck: RunDeclaredCheck = (declared) => { calls.push(declared.command); return runDeclaredCheck(declared, signal); };
+    const s1 = { ...deps(env, "s1"), runCheck };
+    env.answer = () => JSON.stringify({ findings: [...JSON.parse(BLOCKER).findings, ...extra], summary: "s" });
+    const r1 = await runReview(low({ checks: [TEST], sessionRuns: [] }), s1, signal);
+    put(env, "a.ts", `${body("v1")}export const guarded = true;\n`);
+    env.answer = () => CLEAN;
+    const r2 = await runReview(low({ previousReviewId: r1.reviewId, files: [], checks: undefined, sessionRuns: [] }), s1, signal);
+    const resolutions = [{ id: r1.findings[0]!.id, status: "fixed", evidence: "wipe is guarded in a.ts" }];
+    return { s1, r2, calls, resolutions, resolve: async (...runs: SessionRun[]) => runResolve({ reviewId: r2.reviewId, resolutions, sessionRuns: runs }, s1) };
+  }
+
+  test("one resolve runs the check and closes the fix with the record a second call would have left", async () => {
+    const env = repo();
+    const { s1, r2, calls, resolutions, resolve } = await fixed(env, "test -f a.ts\n");
+    const run = await piped(env);
+    // Without a runner the same call is refused only for the check, as the author would have to run it and call again.
+    const refused = await runResolve({ reviewId: r2.reviewId, resolutions, sessionRuns: [run] }, { ...s1, runCheck: undefined, append: () => true });
+    expect(refused).toMatchObject({ action: "RESOLVE", pass: false, open: [resolutions[0]!.id], rejected: [{ reason: expect.stringContaining("no declared check passed") }] });
+    expect(await resolve(run)).toMatchObject({ pass: true, open: [], rejected: [], acceptanceRun: { command: TEST } });
+    expect(calls).toEqual([TEST]);
+    expect(readCrossReviewRecords(env.ledger).findLast((row) => row.type === "cross-review-resolve")).toMatchObject({ pass: true, resolutions, checkOutcomes: [{ command: TEST, passed: true }] });
+  });
+
+  test("a failing check keeps the finding open, shows its output, and passes only after a new edit", async () => {
+    const env = repo();
+    const { calls, resolutions, resolve } = await fixed(env, "test -f ready || { echo not ready; exit 3; }\n");
+    const run = await piped(env);
+    expect(await resolve(run)).toMatchObject({ pass: false, open: [resolutions[0]!.id], acceptanceMissing: expect.stringMatching(/run here now and exited 3[\s\S]*not ready/) });
+    put(env, "ready", "");
+    expect(await resolve(run)).toMatchObject({ pass: true, open: [] });
+    expect(calls).toEqual([TEST, TEST]);
+  });
+
+  test("a check that changes the reviewed file proves nothing", async () => {
+    const env = repo();
+    const { calls, resolutions, s1, r2 } = await fixed(env, "test -f armed && echo '// late' >> a.ts; true\n");
+    const run = await piped(env);
+    put(env, "armed", "");
+    let receipt: SessionRun | undefined;
+    const result = await runResolve({ reviewId: r2.reviewId, resolutions, sessionRuns: [run] }, {
+      ...s1,
+      runCheck: async (check) => {
+        const actual = (await s1.runCheck!(check))!;
+        // Model a filesystem where a write by the check precedes the recorded start tick.
+        receipt = { ...actual, startedAt: RUN.startedAt, endedAt: RUN.endedAt };
+        return receipt;
+      },
+    });
+    expect(result).toMatchObject({ pass: false, open: [resolutions[0]!.id], unreviewedBlocking: ["a.ts"] });
+    const replay = await runResolve({ reviewId: r2.reviewId, resolutions, sessionRuns: [receipt!] }, { ...s1, runCheck: undefined });
+    expect(replay.acceptanceRun).toBeUndefined();
+    expect(replay.open).toEqual([resolutions[0]!.id]);
+    expect(calls).toEqual([TEST]);
+  });
+
+  test("the check is not spent while another finding needs a decision or the session never ran it", async () => {
+    const env = repo();
+    const second = { ...JSON.parse(BLOCKER).findings[0], line: 3, claim: "v0 is wrong", trigger: "v0 is read" };
+    const { calls, resolve } = await fixed(env, "test -f a.ts\n", [second]);
+    expect(await resolve(await piped(env))).toMatchObject({ pass: false, open: ["R1-OAI-1", "R1-OAI-2"] });
+    const other = repo();
+    const unran = await fixed(other, "test -f a.ts\n");
+    expect(await unran.resolve()).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
+    expect([...calls, ...unran.calls]).toEqual([]);
+  });
+
+  test("a fixes-only answer without evidence gets its later run in the same call, and a failing one stays open", async () => {
+    for (const passes of [true, false]) {
+      const env = repo();
+      put(env, "check.sh", passes ? "true\n" : "test ! -f broken\n");
+      put(env, "a.ts", body("v1"));
+      const calls: string[] = [];
+      const s1: ReviewDeps = { ...deps(env, "s1"), now: () => new Date(), runCheck: (declared) => { calls.push(declared.command); return runDeclaredCheck(declared, signal); } };
+      env.answer = () => BLOCKER;
+      const r1 = await runReview(low({ checks: [TEST], sessionRuns: [] }), s1, signal);
+      put(env, "a.ts", `${body("v1")}export const guarded = 1;\n`);
+      env.answer = () => JSON.stringify({ findings: [], verdicts: [{ id: "R1-OAI-1", verdict: "unresolved", why: "not shown" }], summary: "s" });
+      const r2 = await runReview(low({ previousReviewId: r1.reviewId, files: [], checks: undefined, sessionRuns: [] }), s1, signal);
+      put(env, "a.ts", `${body("v1")}export const guarded = 2;\n`);
+      // This scenario needs an already counted run, not an ambiguous run in the edit's millisecond.
+      await Bun.sleep(5);
+      const earlier = (await runDeclaredCheck({ command: TEST, cwd: env.work }, signal))!;
+      const resolutions = [{ id: "R1-OAI-1", status: "fixed", evidence: "wipe is guarded in a.ts" }];
+      const r3 = await runReview(low({ previousReviewId: r2.reviewId, files: [], checks: undefined, sessionRuns: [earlier], verifyFixes: true, resolutions }), s1, signal);
+      expect(calls).toEqual([]);
+      if (!passes) put(env, "broken", "");
+      const result = await runResolve({ reviewId: r3.reviewId, resolutions, sessionRuns: [earlier] }, s1);
+      expect(calls).toEqual([TEST]);
+      expect(result).toMatchObject(passes ? { pass: true, open: [] }
+        : { pass: false, open: ["R1-OAI-1"], rejected: [{ reason: expect.stringMatching(/unresolved \(insufficient evidence\)[\s\S]*exited 1/) }] });
+    }
   });
 });

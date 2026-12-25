@@ -49,7 +49,9 @@ export type DocumentAttachmentErrorCode =
   | "no_extractable_text"
   | "password_protected"
   | "invalid_pdf"
-  | "read_failed";
+  | "read_failed"
+  /** A text document whose bytes are not UTF-8, UTF-16 or CP949 text. */
+  | "not_text";
 
 function isDocumentAttachmentErrorCode(value: string): value is DocumentAttachmentErrorCode {
   return value === "unsupported"
@@ -161,7 +163,7 @@ function decodeStrict(label: string, bytes: Uint8Array): string | null {
 }
 
 /**
- * Text for a code or config file, or null when the bytes are binary. A UTF-16 BOM selects UTF-16;
+ * Text for a code, config or text-document file, or null when the bytes are binary. A UTF-16 BOM selects UTF-16;
  * otherwise strict UTF-8 (BOM dropped), then EUC-KR/CP949 for legacy Korean sources. NUL bytes
  * mark binary formats (zip-based office files, executables).
  */
@@ -241,12 +243,17 @@ export async function extractAttachedDocument(file: File): Promise<AttachedDocum
   if (kind === "pdf") {
     text = await extractPdfText(file);
   } else {
+    let bytes: Uint8Array;
     try {
-      text = await file.text();
+      bytes = new Uint8Array(await file.arrayBuffer());
     } catch (error) {
       throw new DocumentAttachmentError("read_failed", error instanceof Error ? error.message : String(error));
     }
-    assertTextWithinLimit(text);
+    // Excel saves CSV as CP949 and "Unicode text" as UTF-16; a UTF-8 read would replace every Korean character.
+    const decoded = decodeTextAttachment(bytes);
+    if (decoded === null) throw new DocumentAttachmentError("not_text", `${file.name} is not decodable text`);
+    assertTextWithinLimit(decoded);
+    text = decoded;
   }
 
   return {

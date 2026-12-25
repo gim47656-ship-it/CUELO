@@ -69,7 +69,11 @@ export function useSessionLoading(ctx: SessionStateApi) {
       if (!prefetchedData && showLoading && includeState) {
         prefetchedData = await Promise.resolve(preloadSession(sid, signal)).catch(() => null);
         if (!load.isCurrent()) return null;
-        if (prefetchedData?.preload?.stale && load.isLatest()) applyTranscript(prefetchedData, true);
+        if (prefetchedData?.preload?.stale && load.isLatest()) {
+          applyTranscript(prefetchedData, true);
+          // Showing it dropped the kept copy; without that the full read below downloads it again.
+          if (!prefetchedData.context.brief) rememberSession(prefetchedData);
+        }
       }
       const preload = prefetchedData?.preload;
       const originalMessages = messagesRef.current;

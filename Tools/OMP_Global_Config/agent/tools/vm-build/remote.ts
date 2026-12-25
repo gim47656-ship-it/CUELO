@@ -5,8 +5,8 @@
  * 코드페이지를 거치지 않게 하려는 것이다. 결과도 UTF-8 JSON을 base64로 한 줄에 담아 돌려받는다. sshd 기본 셸(바깥
  * PowerShell)이 안쪽 PowerShell 출력을 OEM 코드페이지로 다시 읽어도 ASCII만 지나가므로 한글이 깨지지 않는다.
  */
-import { spawn } from "node:child_process";
-import { createWriteStream, existsSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { accessSync, constants, createWriteStream, existsSync } from "node:fs";
 
 export interface RunOptions {
   cwd?: string;
@@ -21,13 +21,49 @@ export interface RunOptions {
 export interface RunResult { code: number; stdout: string; stderr: string; killed: boolean }
 export type Runner = (command: string, args: string[], options?: RunOptions) => Promise<RunResult>;
 
+const SG_PROXY = "proxycommand /usr/bin/sg docker -c 'docker exec -i WinBoat nc %h %p'";
+// OpenBSD nc otherwise keeps the socket alive after ssh exits. Orphan sessions eventually stall the VM's SSH banner.
+const DIRECT_PROXY = "ProxyCommand=docker exec -i WinBoat nc -q 0 -w 90 %h %p";
+
+/** Re-read the effective profile for each connection. An Include or Match can change even when ~/.ssh/config did not. */
+function sgWrapperUnneeded(): boolean {
+  try {
+    accessSync("/var/run/docker.sock", constants.W_OK);
+    return execFileSync("ssh", ["-G", "winboat"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).split("\n").includes(SG_PROXY);
+  } catch { return false; }
+}
+
+/**
+ * `winboat`로 가는 ssh·scp(낮은 우선순위로 감싼 것 포함)의 인자. setgid가 막힌 세션에서는 설정의 `sg docker` 감싸기가
+ * exit 255로 끝나므로, 소켓 권한이 이미 있으면 처음부터 감싸기 없이 붙는다. 다른 host와 다르게 정한 ProxyCommand는 그대로 둔다.
+ */
+export function winboatRoute(command: string, args: string[], unneeded: () => boolean = sgWrapperUnneeded): string[] {
+  const wrapped = command === "/usr/bin/ionice" || command === "nice";
+  const at = wrapped ? args.indexOf("scp") + 1 : 0;
+  if (at === 0 && command !== "ssh" && command !== "scp") return args;
+  // The VM tools pass just two operands: ssh host + one command, or scp local + host:destination.
+  // Don't guess which operand is the host for any other invocation.
+  let operand = at;
+  while (operand < args.length - 2) {
+    const option = args[operand++];
+    if (option === "-q") continue;
+    if (option !== "-o" && option !== "-L") return args;
+    if (/^(?:proxycommand|proxyjump)[= ]/i.test(args[operand++] ?? "")) return args;
+  }
+  if (operand !== args.length - 2) return args;
+  const target = command === "ssh" ? args[operand] === "winboat" : args[operand + 1]?.startsWith("winboat:");
+  if (!target || !unneeded()) return args;
+  const keepalive = command === "ssh" ? [] : ["-o", "ServerAliveInterval=30"];
+  return [...args.slice(0, at), "-o", DIRECT_PROXY, ...keepalive, ...args.slice(at)];
+}
+
 const MAX_CAPTURE = 64 * 1024 * 1024;
 
 export const runProcess: Runner = (command, args, options = {}) => {
   // 이미 취소된 신호에는 abort 이벤트가 다시 오지 않으므로 띄우기 전에 거른다.
   if (options.signal?.aborted) return Promise.resolve({ code: 128, stdout: "", stderr: "", killed: true });
   const { promise, resolve, reject } = Promise.withResolvers<RunResult>();
-  const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(command, winboatRoute(command, args), { cwd: options.cwd, env: options.env ?? process.env, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
   let killed = false;
@@ -158,13 +194,6 @@ export function sshArgs(host: string, encoded: string): string[] {
     "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=30",
     host, `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encoded}`,
   ];
-}
-
-/** WinBoat hints use the direct Docker proxy; the profile's sg wrapper can fail in a restricted session. */
-export function vmHintRunner(run: Runner, host: string): Runner {
-  if (host !== "winboat") return run;
-  return (command, args, options) => run(command,
-    command === "ssh" ? ["-o", "ProxyCommand=docker exec -i WinBoat nc %h %p", ...args] : args, options);
 }
 
 /** `run`은 취소 신호가 붙은 runner다(`cancellable`). */

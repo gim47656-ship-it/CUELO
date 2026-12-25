@@ -67,15 +67,22 @@ function argumentPrefix(value: unknown): string {
 type ToolCall = { type: 'toolCall'; id: string; name: string; arguments: unknown };
 type ToolResult = { toolCallId: string; toolName: string; content: Content; isError?: boolean };
 export function stepInput(request: string, step: number, content: readonly (Block | ToolCall)[], results: readonly ToolResult[], compact = host.compact): Input {
-  if (compact) {
-    // A batch can contain more than three calls. Prefer the latest failure
-    // over a later successful result, without serializing any arguments.
-    const result = results.findLast(item => item.isError) ?? results.at(-1);
-    if (result) {
-      const head = boundedText(result.content, 600);
-      const text = head.length < 600 ? head : head.slice(0, 300) + ' … ' + boundedText(result.content, 300, true);
-      return { request, step, plan: '', calls: [{ name: result.toolName, args: '', result: result.isError ? `Error: ${text}` : text }] };
+  // A failed tool can follow any number of successes. Give it the same
+  // reserved token budget on every CPU, without serializing unrelated calls.
+  const failure = results.findLast(item => item.isError);
+  const result = failure ?? (compact ? results.at(-1) : undefined);
+  if (result) {
+    const front = boundedText(result.content, failure ? 8192 : 600);
+    const diagnostic = failure && /(?:\berror\b|\bfatal\b|exception|오류|실패)/iu.exec(front);
+    let text = front;
+    if (diagnostic && front.length > 240) {
+      const start = Math.max(front.lastIndexOf('\n', diagnostic.index) + 1, diagnostic.index - 40);
+      text = front.slice(start, diagnostic.index + 200).split('\n', 2).join('\n');
+    } else if (front.length >= 600) {
+      text = front.slice(0, 300) + ' … ' + boundedText(result.content, 300, true);
     }
+    const call = { name: result.toolName, args: '', result: failure ? `Error: ${text}` : text };
+    return { request, step, plan: '', calls: [call], ...(failure ? { failed: true } : {}) };
   }
   const calls = [];
   for (const block of content) {

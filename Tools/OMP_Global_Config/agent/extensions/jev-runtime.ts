@@ -1242,6 +1242,9 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
             ? ` 요청한 강도(${droppedEfforts.join("; ")})는 설계대로 :auto로 바뀌어 발주됐다(강도는 판별기가 고른다). 오류가 아니니 같은 일을 다시 발주하지 않는다.`
             : ` 요청한 강도(${droppedEfforts.join("; ")})는 프로필 계약대로 확정 강도로 보정되어 발주됐다. 오류가 아니니 같은 일을 다시 발주하지 않는다.`;
         const identities: string[] = [];
+        // Batch ids share the long provider call id. Rework can point to older calls, so verify the actual prefix.
+        const prefix = `${sessionId}#${event.toolCallId}#`;
+        const grouped = started.length > 1 && started.every(task => dispatched.get(task.index)?.identity.attemptId.startsWith(prefix));
         const live: SpawnedTaskMeta[] = [];
         for (const task of started) {
           const inline = inlineResults.get(task.index);
@@ -1264,7 +1267,8 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           const label = task.name ?? "<unnamed>";
           const agentNote = identity.agentId === label ? "" : ` agentId=${identity.agentId || "<unobserved>"}`;
           const jobNote = identity.jobId === label ? "" : ` jobId=${identity.jobId || "<unobserved>"}`;
-          identities.push(`${label}${agentNote}${jobNote} attemptId=${identity.attemptId}${inline ? ` inline=${inline.status}` : ""}`);
+          const key = grouped ? `suffix=${identity.attemptId.slice(prefix.length)}` : `attemptId=${identity.attemptId}`;
+          identities.push(`${label}${agentNote}${jobNote} ${key}${inline ? ` inline=${inline.status}` : ""}`);
         }
         if (identities.length > 0) {
           // 보류(held)도 기록된 판정이라 최종 정산을 통과한다. 같은 일을 새 발주로 다시 맡기면 옛 보류가 끝난 일 위에 남는다
@@ -1285,7 +1289,10 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
           sendAdvisory(
             renderAdvisory(
               "spawn-identity",
-              `발주 identity(agentId·jobId는 이름과 다를 때만 표기): ${identities.join("; ")}. routing_verdict에는 이 attemptId를 쓴다.${effortNote}${heldNote}${expensiveNote}`,
+              (grouped
+                ? `routing_verdict attemptId = prefix + suffix. prefix=${prefix} ; ${identities.join("; ")}.`
+                : `발주 identity(agentId·jobId는 이름과 다를 때만 표기): ${identities.join("; ")}. routing_verdict에는 이 attemptId를 쓴다.`)
+                + effortNote + heldNote + expensiveNote,
             ),
           );
         }

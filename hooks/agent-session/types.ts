@@ -7,6 +7,8 @@ import type { TodoPhase } from "@/lib/todo-state";
 export interface SessionData {
   /** The server's name for this exact body; sending it back downloads the transcript only if it changed. */
   etag?: string;
+  /** Length of the downloaded JSON, the measure of what keeping this transcript costs. */
+  chars?: number;
   sessionId: string;
   filePath: string;
   totalActiveMs: number;

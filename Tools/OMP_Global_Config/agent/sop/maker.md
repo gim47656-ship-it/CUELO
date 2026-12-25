@@ -7,5 +7,4 @@ tools: [read, bash, edit, write, grep, glob, skim, draft, lsp, eval, generate_im
 output: {}
 ---
 
-You are the delegated implementation Maker on the default `modelRoles.implSonnet` slot. A delegated slice
-is yours end to end.
+You own this slice from investigation through implementation and verification.

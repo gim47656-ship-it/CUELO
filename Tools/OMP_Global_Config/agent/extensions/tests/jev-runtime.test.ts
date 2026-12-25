@@ -800,8 +800,12 @@ describe("jev-runtime pre-dispatch", () => {
         { jobId: "job-left", agentId: "agent-left", label: "Fix", type: "task", status: "completed" },
       ] } },
     });
+    const receipt = harness.sent.map(entry => String(entry.message.content)).find(text => text.startsWith("[JevRuntime:spawn-identity]"));
+    const prefix = receipt?.match(/prefix=(\S+)/)?.[1];
+    const suffix = receipt?.match(/Right [^;]*suffix=(\d+#a\d+)/)?.[1];
+    if (!prefix || !suffix) throw new Error("Missing identity for the right-hand job");
     expect((await harness.verdict({
-      sessionId: fixtureSession, assignmentId: "session-1#batch#1", attemptId: "session-1#batch#1#a1",
+      sessionId: fixtureSession, assignmentId: "session-1#batch#1", attemptId: prefix + suffix,
       verdict: "accepted", revision: "right-r1", evidenceLocators: ["artifact://right"], reason: "검수",
     })).details).toMatchObject({ ok: true });
     const records = readFileSync(harness.ledgerPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));

@@ -384,6 +384,73 @@ test("only a failure of the run itself wakes phones as an error, not a rejected 
   }), ["error"]);
 });
 
+test("a run the user stopped is not reported as finished, but the run a queued input opens after it is", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cuelo-run-ending-"));
+  const previousRoot = process.env.CUELO_EXTERNAL_UPDATE_ROOT;
+  const previousSessions = globalThis.__ompSessions;
+  process.env.CUELO_EXTERNAL_UPDATE_ROOT = root;
+  let turn = Promise.withResolvers<boolean>();
+  let listener: (event: AgentSessionEvent) => void = () => {};
+  const emit = (event: object) => listener(event as AgentSessionEvent);
+  const end = (stopReason: string) => emit({ type: "agent_end", messages: [{ role: "assistant", stopReason }] });
+  const inner = makeInner({
+    sessionManager: { getEntries: () => [], getSessionFile: () => undefined },
+    subscribe: (next: typeof listener) => { listener = next; return () => {}; },
+    prompt: () => turn.promise,
+    abort: async () => { end("aborted"); turn.resolve(true); },
+    executeBash: async () => {
+      Object.assign(inner, { isBashRunning: true });
+      await delay(1);
+      Object.assign(inner, { isBashRunning: false });
+      return {};
+    },
+  });
+  const wrapper = new AgentSessionWrapper(inner, makeEventBus());
+  globalThis.__ompSessions = new Map([["old-session", wrapper]]);
+  wrapper.start();
+  const wakes: string[] = [];
+  const stop = startPushWakes({ settleMs: 5, intervalMs: 0, send: async (_, kind) => { wakes.push(kind); } });
+  t.after(() => {
+    stop();
+    wrapper.destroy("run-ending-test");
+    globalThis.__ompSessions = previousSessions;
+    if (previousRoot === undefined) delete process.env.CUELO_EXTERNAL_UPDATE_ROOT;
+    else process.env.CUELO_EXTERNAL_UPDATE_ROOT = previousRoot;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const wakesAfter = async (step: () => unknown) => {
+    await step();
+    await delay(25);
+    return wakes.splice(0);
+  };
+  const start = async () => {
+    turn = Promise.withResolvers<boolean>();
+    await wrapper.send({ type: "prompt", message: "main" });
+    emit({ type: "agent_start" });
+  };
+  const finish = () => { end("stop"); turn.resolve(true); };
+
+  await start();
+  assert.deepEqual(await wakesAfter(() => wrapper.send({ type: "abort" })), []);
+  assert.deepEqual(await wakesAfter(() => wrapper.send({ type: "bash", command: "true" })), ["finished"]);
+  await start();
+  assert.deepEqual(await wakesAfter(finish), ["finished"]);
+
+  // The core delivers a queued input as soon as the stopped loop ends, so the session never looks idle.
+  await start();
+  Object.assign(inner, { isStreaming: true });
+  assert.deepEqual(await wakesAfter(async () => { await wrapper.send({ type: "abort" }); emit({ type: "agent_start" }); }), []);
+  Object.assign(inner, { isStreaming: false });
+  assert.deepEqual(await wakesAfter(finish), ["finished"]);
+
+  // A session closed under its run did not finish it.
+  await start();
+  assert.deepEqual(await wakesAfter(() => {
+    globalThis.__ompSessions!.delete("old-session");
+    wrapper.destroy("run-ending-test");
+  }), []);
+});
+
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {
   const prompts: { message: unknown; options: unknown }[] = [];
   const events: string[] = [];

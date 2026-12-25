@@ -517,6 +517,30 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
     expect(readPendingFile()).toBeNull();
   },
 
+  "목표 복원이 실패하면 해당 세션의 대기열을 보존하고 다음 복원 때 한 번만 전달한다": async (mod) => {
+    const [retry, other] = [SID(150), SID(151)];
+    seedPending([retry, other]);
+    const queued = [{ role: "user" as const, content: "keep order", timestamp: 1 }];
+    const drain = { [retry]: { goal: true, followUp: queued } };
+    writeFileSync(pendingPath(), JSON.stringify({ ...readPendingFile(), drain }), "utf8");
+    control.alive.add(retry);
+    const session = sessionFor(retry);
+    const resume = session.resumeDrainedGoal;
+    session.resumeDrainedGoal = async () => { throw new Error("temporary goal store failure"); };
+    expect(await mod.resumeInterruptedSessions()).toEqual([other]);
+    expect(readPendingFile()).toMatchObject({ sessionIds: [retry], drain });
+    expect(failureIds()).toEqual([retry]);
+    expect(control.prompts).toHaveLength(1);
+
+    session.resumeDrainedGoal = resume;
+    expect(await mod.resumeInterruptedSessions()).toEqual([retry]);
+    expect(control.goalResumes).toEqual([`${retry}@1`]);
+    expect(control.states.get(retry)?.followUp).toEqual(queued);
+    expect(readPendingFile()).toBeNull();
+    expect(await mod.resumeInterruptedSessions()).toEqual([]);
+    expect(control.prompts).toHaveLength(2);
+  },
+
   "업데이트가 실패해 같은 서버가 이을 때는 메모리에 남은 대기열을 다시 넣지 않고, 늦은 abort가 끝난 뒤에 깨운다": async (mod) => {
     const requestId = "a".repeat(32);
     const sessionId = SID(142);

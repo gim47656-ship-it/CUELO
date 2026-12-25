@@ -20,8 +20,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 import { projectTreeForResponse } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { getDocumentPromptUserMessage } from "@/lib/document-attachments";
-import { compressedJson } from "@/lib/compressed-json";
-import { fileVersion, LARGE_SESSION_FILE_BYTES, sessionResponseCache, stoppedSessionResponse } from "@/lib/session-response-cache";
+import { fileVersion, LARGE_SESSION_FILE_BYTES, sessionResponseCache, taggedJson } from "@/lib/session-response-cache";
 
 export async function GET(
   req: Request,
@@ -105,7 +104,6 @@ export async function GET(
       totalActiveMs,
       ...(contextUsage ? { contextUsage } : {}),
     };
-    if (liveRpc) return readColdTransiently(() => compressedJson(req, body));
     const json = readColdTransiently(() => JSON.stringify(body));
     // Usage left out by an unreadable model catalog, or metadata from a failed stat,
     // would otherwise stay in the response until the file changes.
@@ -116,7 +114,7 @@ export async function GET(
         return await sessionResponseCache.store(req, cacheKey, { sessionId: id, filePath: resolvedPath!, version }, json);
       }
     }
-    return stoppedSessionResponse(req, json);
+    return taggedJson(req, json);
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   } finally {

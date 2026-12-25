@@ -52,10 +52,12 @@ export function readArchivedIdsReadOnly(): Set<string> {
 }
 
 export function setSessionArchived(id: string, archived: boolean): void {
-  const ids = readArchivedIds();
+  const file = join(getAgentDir(), REGISTRY_FILE);
+  adoptLegacyStateFile(file, LEGACY_REGISTRY_FILE);
+  // Rewriting an unreadable or corrupt registry as empty would drop every other mark.
+  const ids = readArchivedIdsReadOnly();
   if (archived) ids.add(id);
   else ids.delete(id);
-  const file = join(getAgentDir(), REGISTRY_FILE);
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ archived: [...ids].sort() }, null, 2));

@@ -60,7 +60,7 @@ export function createJudge(root = cache) {
     const deadline = performance.now() + timeoutMs;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || !child || !ready || pending) return;
     if (!packable(input)) return;
-    const text = liveStep && compact && 'step' in input ? compactStep(input) : judgeText(input);
+    const text = liveStep && 'step' in input && (compact || input.failed) ? compactStep(input) : judgeText(input);
     const remaining = deadline - performance.now();
     if (remaining <= 0) return;
     const result = new Promise<Verdict | null>(resolve => {

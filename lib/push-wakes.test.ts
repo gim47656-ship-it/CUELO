@@ -255,14 +255,20 @@ test("tries a busy or signed-out FCM once more", async () => {
 function sessions(settleMs = 20, intervalMs = 20, deliver?: typeof sendFcmWakes) {
   const sent: string[] = [];
   const stop = startPushWakes({ settleMs, intervalMs, send: deliver ?? (async (sessionId, kind) => { sent.push(`${sessionId} ${kind}`); }) });
-  const set = (id: string, running: boolean, questions = 0) => {
+  /** `questions` is how many are open, or the ids of the open ones. */
+  const set = (id: string, running: boolean, questions: number | string[] = 0, runEnding: "failed" | null = null) => {
+    const open = typeof questions === "number" ? Array.from({ length: questions }, (_, index) => `q${index}`) : questions;
     globalThis.__ompSessions!.set(id, {
-      sessionId: id, isAlive: () => true, isRunning: () => running, isWaitingForUser: () => questions > 0,
-      getPendingUiRequests: () => Array.from({ length: questions }, () => ({})),
+      sessionId: id, isAlive: () => true, isRunning: () => running, isWaitingForUser: () => open.length > 0, runEnding,
+      getPendingUiRequests: () => open.map((question) => ({ id: question })),
     } as never);
     notifyRunningChange();
   };
-  return { sent, set, settle: () => Bun.sleep(settleMs + intervalMs + 40), [Symbol.dispose]: stop };
+  const fail = (id: string) => {
+    set(id, true, 0, "failed");
+    notifySessionFailed(id);
+  };
+  return { sent, set, fail, settle: () => Bun.sleep(settleMs + intervalMs + 40), [Symbol.dispose]: stop };
 }
 
 test("wakes for a question, a finished run and a failure", async () => {
@@ -276,8 +282,8 @@ test("wakes for a question, a finished run and a failure", async () => {
   run.set("s1", false);
   await run.settle();
   run.set("s1", true);
-  notifySessionFailed("s1");
-  run.set("s1", false);
+  run.fail("s1");
+  run.set("s1", false, 0, "failed");
   await run.settle();
   expect(run.sent).toEqual(["s1 waiting", "s1 finished", "s1 error"]);
 });
@@ -300,12 +306,30 @@ test("does not wake for a state that passes at once or was already reported", as
   expect(run.sent).toEqual(["two waiting"]);
 });
 
+test("a question is reported once, whatever opens and closes beside it", async () => {
+  using run = sessions();
+  run.set("s1", true, ["a"]);
+  await run.settle();
+  run.set("s1", true, ["a", "b"]);
+  run.set("s1", true, ["a"]); // The newer one was answered at once.
+  await run.settle();
+  run.set("s1", false, ["a"]);
+  await run.settle();
+  run.set("s1", true, ["a"]); // The next run starts with the old one still open.
+  await run.settle();
+  expect(run.sent).toEqual(["s1 waiting"]);
+  run.set("s1", true, ["a", "c"]);
+  run.set("s1", true, ["c"]); // The reported one was answered, the new one was not.
+  await run.settle();
+  expect(run.sent).toEqual(["s1 waiting", "s1 waiting"]);
+});
+
 test("the end of a failed run is not reported as finished", async () => {
   using run = sessions();
   run.set("s1", true);
-  notifySessionFailed("s1");
+  run.fail("s1");
   await run.settle();
-  run.set("s1", false);
+  run.set("s1", false, 0, "failed");
   await run.settle();
   expect(run.sent).toEqual(["s1 error"]);
   run.set("s1", true);
@@ -316,20 +340,30 @@ test("the end of a failed run is not reported as finished", async () => {
 
 test("a delayed retry is dropped once the session has moved on, and kept while it has not", async () => {
   registeredPhone();
-  using fcm = google((attempt) => attempt <= 2 ? refusal(503, "UNAVAILABLE", "busy", { "retry-after": "0.3" }) : Response.json({}));
-  using run = sessions(10, 50, sendFcmWakes);
+  const refused = Promise.withResolvers<void>();
+  const settled = Promise.withResolvers<void>();
+  using fcm = google((attempt) => {
+    if (attempt === 2) refused.resolve();
+    return attempt <= 2 ? refusal(503, "UNAVAILABLE", "busy", { "retry-after": "0.3" }) : Response.json({});
+  });
+  let completed = 0;
+  using run = sessions(10, 50, async (...args) => {
+    await sendFcmWakes(...args);
+    if (++completed === 3) settled.resolve();
+  });
   run.set("answered", true, 1);
   run.set("open", true, 2);
-  await Bun.sleep(100);
+  await refused.promise;
   run.set("answered", true, 0);
   run.set("answered", false);
   run.set("open", true, 1);
   run.set("open", false, 1);
-  await Bun.sleep(400);
+  await settled.promise;
   const wakes = fcm.sent.map(({ body }) => (body as { message: { data: { sessionId: string; kind: string } } }).message.data);
-  expect(wakes.map(({ sessionId, kind }) => `${sessionId} ${kind}`)).toEqual([
-    "answered waiting", "open waiting", "answered finished", "open waiting",
-  ]);
+  // The two sessions can finish signing in in either order. Each must preserve its own sequence.
+  expect(wakes).toHaveLength(4);
+  expect(wakes.filter(w => w.sessionId === "answered").map(w => w.kind)).toEqual(["waiting", "finished"]);
+  expect(wakes.filter(w => w.sessionId === "open").map(w => w.kind)).toEqual(["waiting", "waiting"]);
 });
 
 test("spaces out one session's wakes without losing the last state or holding up another session", async () => {

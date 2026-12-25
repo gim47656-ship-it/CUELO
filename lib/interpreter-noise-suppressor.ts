@@ -49,7 +49,8 @@ export async function createNoiseSuppressor(
   if (typeof AudioContext !== "function" || typeof AudioWorkletNode !== "function" || typeof WebAssembly !== "object") {
     throw new Error("AudioWorklet or WebAssembly is not available");
   }
-  if (stream.getAudioTracks().length === 0) throw new Error("the stream has no audio track");
+  const input = stream.getAudioTracks()[0];
+  if (!input) throw new Error("the stream has no audio track");
 
   // Imported here: the package extends `AudioWorkletNode` when it loads, which a server render lacks.
   // The chunk request can stall too, so the cancel signal races it.
@@ -66,6 +67,7 @@ export async function createNoiseSuppressor(
   let context: AudioContext | null = null;
   let closed = false;
   let source: MediaStreamAudioSourceNode | null = null;
+  let foreground: AudioWorkletNode | null = null;
   let node: RnnoiseWorkletNode | null = null;
   let gate: GainNode | null = null;
   let track: MediaStreamTrack | null = null;
@@ -81,6 +83,10 @@ export async function createNoiseSuppressor(
       node.destroy();
       node.disconnect();
     }
+    if (foreground) {
+      foreground.onprocessorerror = null;
+      foreground.disconnect();
+    }
     source?.disconnect();
     gate?.disconnect();
     track?.stop();
@@ -95,10 +101,18 @@ export async function createNoiseSuppressor(
     const { RnnoiseWorkletNode, loadRnnoise } = pkg;
     const created = new AudioContext({ sampleRate: RNNOISE_SAMPLE_RATE, latencyHint: "interactive" });
     context = created;
-    const [wasmBinary] = await Promise.all([
+    const stereo = input.getSettings().channelCount === 2;
+    const [wasmBinary, , mix] = await Promise.all([
       settled(loadRnnoise({ url: assets.wasm, simdUrl: assets.simdWasm }, signal ? { signal } : undefined)),
       settled(created.audioWorklet.addModule(assets.worklet)),
+      stereo && settled(created.audioWorklet.addModule("/interpreter-noise/foreground.js").then(
+        () => closed ? null : new AudioWorkletNode(created, "interpreter-foreground", { outputChannelCount: [1] }),
+      ).catch((error) => {
+        if (!closed) console.warn("[interpreter] stereo mix unavailable, keeping RNNoise:", error);
+        return null;
+      })),
     ]);
+    foreground = mix || null;
     if (closed) throw new Error("setup cancelled");
     // `loadRnnoise` hands back whatever the server answered, a 404 page included.
     if (!hasWasmMagic(wasmBinary)) throw new Error("the RNNoise wasm did not load");
@@ -107,11 +121,28 @@ export async function createNoiseSuppressor(
     await settled(created.resume());
     if (created.state !== "running" || closed) throw new Error(`the audio context is ${created.state}`);
 
-    source = created.createMediaStreamSource(stream);
-    node = new RnnoiseWorkletNode(created, { maxChannels: 2, wasmBinary });
+    const mic = created.createMediaStreamSource(stream);
+    source = mic;
+    const denoiser = new RnnoiseWorkletNode(created, { maxChannels: foreground ? 1 : 2, wasmBinary });
+    node = denoiser;
     gate = created.createGain();
     const destination = created.createMediaStreamDestination();
-    source.connect(node);
+    if (foreground) {
+      // A failed worklet outputs silence. Fall back to the browser's mono
+      // downmix on the same RNNoise state, sender and echo gate.
+      denoiser.channelCount = 1;
+      denoiser.channelCountMode = "explicit";
+      foreground.onprocessorerror = () => {
+        if (closed || !foreground) return;
+        mic.disconnect();
+        foreground.disconnect();
+        foreground.onprocessorerror = null;
+        foreground = null;
+        mic.connect(denoiser);
+      };
+      mic.connect(foreground);
+      foreground.connect(denoiser);
+    } else mic.connect(denoiser);
     node.connect(gate);
     gate.connect(destination);
     track = destination.stream.getAudioTracks()[0] ?? null;

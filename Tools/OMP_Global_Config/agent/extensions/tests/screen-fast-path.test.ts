@@ -523,6 +523,77 @@ with Screen(int(sys.argv[1]), False) as screen:
   }
 }, 30_000);
 
+test.skipIf(!native)("isolated X11: a late Korean repaint verifies in one call, intervention stops it and a read resumes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screen-repaint-"));
+  scratch.push(dir);
+  const server = spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1024x768x24", "-nolisten", "tcp"]);
+  try {
+    const display = String((await once(server.stdout, "data"))[0]).trim();
+    const env = { ...process.env, DISPLAY: `:${display}`, XDG_SESSION_TYPE: "x11", GDK_BACKEND: "x11", TMPDIR: dir };
+    const run = (...args: string[]) => execFileSync("xdotool", args, { env, encoding: "utf8" }).trim();
+    const app = spawn("/usr/bin/python3", ["-u", "-c", `
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+w = Gtk.Window(title="KoreanRepaint")
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30)
+w.add(box)
+def label(text):
+    item = Gtk.Label()
+    item.set_markup('<span font="Sans Bold 24">' + text + '</span>')
+    item.set_size_request(420, 90)
+    return item
+button = Gtk.Button()
+button.add(label("설정 적용"))
+status = label("대기 중")
+box.add(button)
+box.add(status)
+def done():
+    status.get_parent().remove(status)
+    box.add(label("반영 완료"))
+    box.show_all()
+def hit(_):
+    with open("hits", "a") as f:
+        f.write("1")
+    if status.get_parent():
+        GLib.timeout_add(600, done)
+button.connect("clicked", hit)
+w.show_all()
+GLib.timeout_add(150, lambda: print("ready"))
+Gtk.main()
+`], { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"] });
+    const h = harness({ live: true, env, prepare: async () => ({ python, modelsDir, steps: [] }) });
+    try {
+      await once(app.stdout, "data");
+      const xid = Number(run("search", "--onlyvisible", "--name", "^KoreanRepaint$"));
+      run("windowfocus", String(xid));
+      run("mousemove", "900", "700");
+      const bound = { window: "^KoreanRepaint$", xid, pid: app.pid };
+      const hits = () => existsSync(join(dir, "hits")) ? readFileSync(join(dir, "hits"), "utf8") : "";
+      // GTK repaints after the click is delivered, so one immediate look cannot see the result.
+      const applied = await h.find({ ...bound, steps: [{ click: "적용" }, { verify: "반영 완료" }] });
+      expect(applied).toContain("clicked ");
+      expect(applied).toContain("반영 완료");
+      expect(hits()).toBe("1");
+      const waiting = h.find({ ...bound, steps: [{ click: "적용" }, { verify: "없는 글자" }] });
+      while (hits().length < 2) await Bun.sleep(10);
+      await Bun.sleep(200);
+      run("mousemove", "42", "510");
+      expect(await waiting).toContain("intervention");
+      expect(await h.find({ ...bound, steps: [{ click: "적용" }, { verify: "반영 완료" }] })).toContain("interrupted or its delivery is uncertain");
+      expect(hits()).toBe("11");
+      expect(await h.find(bound)).toContain("반영 완료");
+      expect(await h.find({ ...bound, steps: [{ click: "적용" }, { verify: "반영 완료" }] })).toContain("clicked ");
+      expect(hits()).toBe("111");
+    } finally {
+      h.shutdown();
+      app.kill();
+    }
+  } finally {
+    server.kill();
+  }
+}, 60_000);
+
 describe("lab_screen_find without a screen", () => {
   test("says there is no screen path on a display-less or Wayland PC and unlocks coordinate reads", async () => {
     const h = harness({ env: {} });
