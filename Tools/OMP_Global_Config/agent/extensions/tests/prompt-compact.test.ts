@@ -3,6 +3,9 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { createAssistantMessageEventStream, type AssistantMessage, type Message } from "@oh-my-pi/pi-ai";
+import { AuthStorage, createAgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
+import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import promptCompact, {
   BLANKET_RAISE_BAN,
   DESIGNATED_WINDOW_RAISE_RULE,
@@ -284,6 +287,75 @@ describe("prompt-compact", () => {
     expect(maker.length).toBeLessThan(main.length);
     expect(maker).toContain("# Global Rules");
     expect(main).toContain("# Global Rules");
+  });
+
+  test("reading the advertised catalog address in a real session returns the skills the prompt left out", async () => {
+    const root = mkdtempSync(join(tmpdir(), "prompt-catalog-session-"));
+    const auth = await AuthStorage.create(join(root, "agent.db"));
+    try {
+      const registry = new ModelRegistry(auth, join(root, "models.yml"));
+      registry.registerProvider("catalog-test", {
+        api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", apiKey: "local",
+        models: [{ id: "m", name: "m", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1024 }],
+      });
+      const model = registry.find("catalog-test", "m")!;
+      const skill = (name: string, description: string) => ({ name, description, filePath: join(root, name, "SKILL.md"), baseDir: join(root, name), source: "test" });
+      const { session } = await createAgentSession({
+        cwd: root, agentDir: root, model, modelRegistry: registry, sessionManager: SessionManager.inMemory(root),
+        settings: Settings.isolated({ "compaction.enabled": false }), disableExtensionDiscovery: true,
+        preloadedExtensionPaths: [join(fixtureRoot, "extensions/prompt-compact.ts")], bindProcessState: false,
+        enableMCP: false, enableLsp: false, skipPythonPreflight: true, rules: [], contextFiles: [], toolNames: ["read"],
+        skills: [skill("hwpx", "Reading Korean HWP"), skill("adaptive", `Android UI: ${"가".repeat(300)}`), skill("docx", "Word documents")],
+      });
+      const fail = (error: unknown) => { throw error; };
+      await initializeExtensions(session, { reportSendError: (_action, error) => fail(error), reportRuntimeError: fail });
+      const results = new Map<string, { text: string; isError: boolean }>();
+      let requests = 0;
+      session.agent.streamFn = ((_model: unknown, context: { messages: Message[] }) => {
+        for (const message of context.messages) if (message.role === "toolResult") {
+          results.set(message.toolCallId, { text: message.content.map((part) => part.type === "text" ? part.text : "").join(""), isError: message.isError });
+        }
+        const first = requests++ === 0;
+        const call = (id: string, path: string) => ({ type: "toolCall" as const, id, name: "read", arguments: { path, i: "Reading" } });
+        const message: AssistantMessage = {
+          role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: first ? "toolUse" : "stop",
+          content: first ? [call("catalog", "skill://__catalog__"), call("typo", "skill://adaptve")] : [{ type: "text", text: "done" }],
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        };
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => { stream.push({ type: "done", reason: first ? "toolUse" : "stop", message }); stream.end(); });
+        return stream;
+      }) as never;
+      try { await session.prompt("Which skill fits?"); } finally { await session.dispose(); }
+      const catalog = results.get("catalog")!;
+      expect(catalog.isError).toBe(false);
+      expect(catalog.text).toContain("- docx: Word documents");
+      expect(catalog.text).toMatch(/^- adaptive: Android UI: 가+…$/m);
+      expect(catalog.text).not.toContain("- hwpx:");
+      expect(results.get("typo")).toMatchObject({ isError: true, text: expect.stringContaining("Unknown skill: adaptve") });
+    } finally {
+      auth.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("the catalog covers every compacted block, ignores bullets outside the skills list and keeps other failures", () => {
+    type Result = { content: Array<{ type: string; text: string }>; isError: boolean } | undefined;
+    const handlers: Record<string, (event: unknown, ctx?: unknown) => unknown> = {};
+    registerFixture({ on: (name: string, fn: never) => { handlers[name] = fn; } } as never);
+    const read = (text: string, path = "skill://__catalog__") =>
+      handlers.tool_result!({ toolName: "read", input: { path }, isError: true, content: [{ type: "text", text }] }) as Result;
+    const missing = "Unknown skill: __catalog__\nAvailable: hwpx";
+    const start = (...systemPrompt: string[]) => handlers.before_agent_start!({ systemPrompt }, { agent: { kind: "main", name: "main" }, cwd: fixtureRoot });
+    start("Formats:\n- docx: Word format\n<skills>\n- hwpx: H\n- docx: Create documents\n</skills>", "<skills>\n- web-perf: W\n- adaptive: A\n</skills>");
+    expect(read(missing)?.content[0]!.text.split("\n").slice(1)).toEqual(["- docx: Create documents", "- adaptive: A"]);
+    expect(read("Permission denied")).toBeUndefined();
+    expect(read("Unknown skill: nope\nAvailable: hwpx", "skill://nope")).toBeUndefined();
+    start("<skills>\n- hwpx: H\n</skills>");
+    expect(read(missing)).toMatchObject({ isError: false, content: [{ text: expect.stringMatching(/\n\(none\)$/) }] });
+    // An uncompacted prompt does not advertise the catalog, so the core's own failure stands.
+    start("<skills>\n- unmapped: U\n</skills>");
+    expect(read(missing)).toBeUndefined();
   });
 
   test("main-only markers vanish for Main and take their span for a Maker", () => {

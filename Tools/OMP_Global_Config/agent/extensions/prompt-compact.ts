@@ -67,7 +67,10 @@ export function applyMainOnly(body: string, maker: boolean): string {
 
 const SKILLS_OPEN = "<skills>\n";
 const SKILLS_CLOSE = "\n</skills>";
-export const SKILL_CATALOG_POINTER = "Unlisted skills: `skill://__catalog__`.";
+export const SKILL_CATALOG_URL = "skill://__catalog__";
+export const SKILL_CATALOG_POINTER = `Unlisted skills: \`${SKILL_CATALOG_URL}\`.`;
+const UNKNOWN_CATALOG = "Unknown skill: __catalog__\n";
+const CATALOG_DESCRIPTION_CHARS = 90;
 
 // Fork 19.8.0 computer-use guide keeps the blanket ban in one sentence. Replace only that sentence, only in the
 // actual "# Computer Use" guide block, so unrelated prompt text and the explicit refusal/intervention/safety gates stay byte for byte.
@@ -155,6 +158,24 @@ function skillTriggers(cwd: string, catalog: SkillCatalog): SkillTriggers {
   }
 }
 
+/** The `- name: description` lines of a block's skills section. */
+function skillLines(block: string): Array<{ name: string; description: string }> {
+  const from = block.indexOf(SKILLS_OPEN) + SKILLS_OPEN.length;
+  return block.slice(from, block.indexOf(SKILLS_CLOSE, from)).split("\n").flatMap((line) => {
+    const [, name, description] = /^- ([^:\s][^:]*):\s*(.*)$/.exec(line) ?? [];
+    return name ? [{ name, description: description! }] : [];
+  });
+}
+
+/** The skills a compacted block leaves out, one shortened line each. */
+export function unlistedSkills(block: string, compacted: string): string[] {
+  const listed = new Set(skillLines(compacted).map(({ name }) => name));
+  return skillLines(block).filter(({ name }) => !listed.has(name)).map(({ name, description }) => {
+    const chars = Array.from(description);
+    return `- ${name}: ${chars.length > CATALOG_DESCRIPTION_CHARS ? `${chars.slice(0, CATALOG_DESCRIPTION_CHARS).join("").trimEnd()}…` : description}`;
+  });
+}
+
 /** Display-only filtering: session.skills and skill:// resolution are unchanged. */
 export function compactSkills(block: string, triggers?: SkillTriggers): string {
   if (!triggers) return block;
@@ -180,16 +201,28 @@ export default function promptCompact(pi: ExtensionAPI): void {
   const { catalog, makerPromptMode } = loadPromptConfig();
   const copy = loadMakerCopy();
   let lastObservation: string | undefined;
+  // Undefined until a block is compacted: only then does the prompt advertise the catalog.
+  let unlisted: string[] | undefined;
+  // The core has no skill with the catalog's name, so the list replaces that one failure; a denied or cancelled read stays one.
+  pi.on("tool_result", (event) => {
+    if (event.toolName !== "read" || !event.isError || event.input.path !== SKILL_CATALOG_URL || !unlisted) return;
+    const [error] = event.content;
+    if (error?.type !== "text" || !error.text.startsWith(UNKNOWN_CATALOG)) return;
+    return { content: [{ type: "text", text: `Skills not listed in the prompt. Read one with skill://<name>.\n${unlisted.join("\n") || "(none)"}` }], isError: false };
+  });
   pi.on("before_agent_start", (event, ctx) => {
     // Every role gets short triggers; only Maker loses main-only instructions.
     const maker = ctx?.agent?.kind === "sub" && ctx.agent.name === "maker";
     // Resolve only for a skills block, once per turn. A repaired package can change the next turn's project.
     let triggers: SkillTriggers | undefined;
     const bodies = maker ? makerBodies : mainBodies;
+    unlisted = undefined;
     const systemPrompt = event.systemPrompt.map((block) => {
       const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
       if (catalog && !triggers && swapped.includes(SKILLS_OPEN)) triggers = skillTriggers(ctx?.cwd ?? process.cwd(), catalog);
-      return applyComputerWindowRule(compactSkills(swapped, triggers));
+      const compacted = compactSkills(swapped, triggers);
+      if (compacted !== swapped) (unlisted ??= []).push(...unlistedSkills(swapped, compacted));
+      return applyComputerWindowRule(compacted);
     });
     const searchBlock = systemPrompt.findIndex(block => block.includes(FIND_FIRST));
     if (searchBlock >= 0) {
