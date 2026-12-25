@@ -832,26 +832,41 @@ section[aria-label="Subagent 기록"] .subagent-task-line {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
   background: var(--bg);
 }
 .server-restart-card {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
+  gap: 24px;
+  inline-size: min(100%, 400px);
   color: var(--text);
-  font-size: 14px;
-  text-align: center;
 }
-.server-restart-card span { color: var(--text-muted); font-size: 13px; }
-/* Waiting for the server: the brand lamp breathes; no ring spinner. */
-.server-restart-spinner {
-  width: 12px;
-  height: 12px;
+.server-restart-card strong { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.35; }
+.server-restart-card p { margin: 8px 0 0; color: var(--text-muted); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.server-restart-elapsed { color: var(--text-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+/* Waiting for the server: no known fraction, so a segment travels along the track. */
+.server-restart-progress,
+.update-stage::before {
+  display: block;
+  block-size: 3px;
   border-radius: 2px;
-  background: var(--brand-lamp);
-  animation: lamp-breathe 1.2s ease-in-out infinite;
+  background: var(--metric-track);
 }
-@keyframes lamp-breathe { 50% { opacity: 0.3; } }
-@media (prefers-reduced-motion: reduce) { .server-restart-spinner { animation: none; } }
+.server-restart-progress,
+.update-stage[data-state="current"]::before {
+  background: linear-gradient(var(--brand-lamp), var(--brand-lamp)) 0 0 / 40% 100% no-repeat var(--metric-track);
+  animation: progress-travel 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes progress-travel { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+/* Stages of an update started from the app (OmpUpdateIndicator). */
+.update-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin: 12px 0 8px; padding: 0; list-style: none; }
+.update-stage { color: var(--text-dim); font-size: 11px; }
+.update-stage::before { content: ""; margin-block-end: 6px; }
+.update-stage[data-state="done"]::before { background: var(--text); }
+.update-stage[data-state="current"] { color: var(--text); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) {
+  .server-restart-progress,
+  .update-stage[data-state="current"]::before { animation: none; background: var(--brand-lamp); }
+}
 

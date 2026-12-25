@@ -5,8 +5,9 @@ const CACHE_PREFIX = "pi-web";
 // SEED surface cutover rewrote /offline.html and /manifest.webmanifest; r3
 // added the offline page's automatic return to the original address; r4
 // replaced the precached app icons with the spiral-lamp logo; r5 made the
-// offline page follow the saved interface language.
-const SHELL_REVISION = "5";
+// offline page follow the saved interface language; r6 redrew the logo and
+// the offline page.
+const SHELL_REVISION = "6";
 const CACHE_VERSION = `${new URL(self.location.href).searchParams.get("v") || "dev"}-r${SHELL_REVISION}`;
 const STATIC_CACHE = `${CACHE_PREFIX}-static-${CACHE_VERSION}`;
 const OFFLINE_URL = "/offline.html";

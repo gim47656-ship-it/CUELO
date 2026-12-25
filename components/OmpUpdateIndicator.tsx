@@ -8,6 +8,7 @@ import { copyText } from "@/lib/clipboard";
 import type { CueloUpdateApplyState, CueloUpdateJob, CueloUpdateResponse } from "@/lib/api-types";
 import { computePopupPlacement, preferredPopupHeight } from "@/lib/popup-placement";
 import { MarkdownBody } from "./MarkdownBody";
+import { CueloMark } from "./workspace/WorkbenchIcon";
 
 /** 소스 체크아웃에서 수동으로 갱신할 때 안내하는 명령. */
 const SOURCE_UPDATE_COMMAND = "git pull --ff-only && node install.mjs setup";
@@ -17,6 +18,17 @@ const TERMINAL_PHASE: Record<string, true> = {
   "handed-off": true,
   "restart-required": true,
   failed: true,
+};
+/** Stages shown while the app updates itself, and how far each reported phase has got. Phases without a known position show no stages. */
+const STAGES = ["fetch", "install", "build", "restart"] as const;
+const STAGE_OF_PHASE: Partial<Record<CueloUpdateJob["phase"], number>> = {
+  starting: -1,
+  fetching: 0,
+  installing: 1,
+  building: 2,
+  restarting: 3,
+  "restart-required": 3,
+  done: 4,
 };
 /** 서버가 내려간 동안에도 진행 상황을 놓치지 않도록 계속 묻는다. 실패하면 간격을 늘린다. */
 const APPLY_POLL_MS = 2000;
@@ -275,6 +287,7 @@ export function OmpUpdateIndicator() {
     : null;
   const changelog = release.body.trim() || release.name;
   const job: CueloUpdateJob | null = applyState?.job ?? null;
+  const stage = job ? STAGE_OF_PHASE[job.phase] : undefined;
   const busy = starting || Boolean(applyingFrom) || Boolean(applyState?.running);
   const copyCommand = async (command: string) => {
     try {
@@ -308,21 +321,20 @@ export function OmpUpdateIndicator() {
           gap: 8,
           padding: "7px 10px",
           borderRadius: "var(--radius-surface)",
-          background: "color-mix(in srgb, var(--warning) 16%, var(--bg-panel))",
-          color: "var(--warning)",
+          background: "var(--bg-hover)",
+          color: "var(--text-muted)",
           cursor: "pointer",
-          fontSize: 11,
-          fontFamily: "var(--font-mono)",
+          fontSize: 12,
           transition: "background 0.12s",
         }}
         onMouseEnter={(event) => {
-          event.currentTarget.style.background = "color-mix(in srgb, var(--warning) 26%, var(--bg-panel))";
+          event.currentTarget.style.background = "var(--bg-selected)";
         }}
         onMouseLeave={(event) => {
-          event.currentTarget.style.background = "color-mix(in srgb, var(--warning) 16%, var(--bg-panel))";
+          event.currentTarget.style.background = "var(--bg-hover)";
         }}
       >
-        <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--warning)" }} />
+        <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--brand-lamp)" }} />
         <span>{t("updates.available")}</span>
         <span style={{ color: "var(--text)", fontVariantNumeric: "tabular-nums" }}>{displayVersion(release.version)}</span>
       </button>
@@ -349,17 +361,16 @@ export function OmpUpdateIndicator() {
             boxShadow: "var(--shadow-float)",
           }}
         >
-          <div style={{ padding: "13px 14px 11px", background: "color-mix(in srgb, var(--warning) 12%, var(--bg))" }}>
-            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div style={{ color: "var(--text-dim)", fontSize: 10 }}>{t("updates.dialogEyebrow")}</div>
-                <div style={{ marginTop: 3, color: "var(--text)", fontSize: 15, fontWeight: 650 }}>{t("updates.dialogTitle")}</div>
+          <div style={{ padding: "16px 16px 12px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+              <CueloMark size={26} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ color: "var(--text)", fontSize: 15, fontWeight: 650 }}>{t("updates.dialogTitle")}</div>
+                <div style={{ marginTop: 2, color: "var(--text-muted)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+                  {displayVersion(status.currentAppVersion)} → <span style={{ color: "var(--text)", fontWeight: 600 }}>{displayVersion(release.version)}</span>
+                </div>
               </div>
-              <div style={{ color: "var(--warning)", fontFamily: "var(--font-mono)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>{displayVersion(release.version)}</div>
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", marginTop: 9, color: "var(--text-muted)", fontSize: 11, fontFamily: "var(--font-mono)" }}>
-              <span>{t("updates.current", { version: displayVersion(status.currentAppVersion) })}</span>
-              {releaseDate && <span>{releaseDate}</span>}
+              {releaseDate && <span style={{ marginInlineStart: "auto", color: "var(--text-dim)", fontSize: 11, whiteSpace: "nowrap" }}>{releaseDate}</span>}
             </div>
           </div>
 
@@ -406,7 +417,15 @@ export function OmpUpdateIndicator() {
                 </button>
                 {job && (
                   <div style={{ marginTop: 8, fontSize: 11, lineHeight: 1.45 }}>
-                    <div role="status" aria-live="polite" style={{ color: job.phase === "failed" ? "var(--danger)" : "var(--text)", fontFamily: "var(--font-mono)" }}>
+                    {stage !== undefined && (
+                      <ol className="update-stages" aria-label={t("updates.stages")}>
+                        {STAGES.map((name, index) => {
+                          const state = index < stage ? "done" : index === stage && job.phase !== "restart-required" ? "current" : "pending";
+                          return <li key={name} className="update-stage" data-state={state} aria-current={state === "current" ? "step" : undefined}>{t(`updates.stage.${name}`)}</li>;
+                        })}
+                      </ol>
+                    )}
+                    <div role="status" aria-live="polite" style={{ color: job.phase === "failed" ? "var(--danger)" : "var(--text)" }}>
                       {/* The phase is a fixed key set; an unknown value still falls back to the raw name. */}
                       {t(`updates.phase.${job.phase}`)}
                       {job.targetRef ? ` · ${job.targetRef}` : ""}
@@ -418,7 +437,7 @@ export function OmpUpdateIndicator() {
                       <div style={{ marginTop: 4, color: "var(--text-muted)" }}>{t("updates.handedOff")}</div>
                     )}
                     {applyingFrom && (
-                      <div style={{ marginTop: 4, color: pollFailing ? "var(--warning)" : "var(--text-muted)" }}>
+                      <div style={{ marginTop: 4, color: pollFailing ? "var(--text)" : "var(--text-muted)" }}>
                         {t("updates.waitingForRestart")}
                       </div>
                     )}

@@ -1889,7 +1889,7 @@ test("교체(CUTOVER)를 읽기 전에 서버가 내려가도 대기 화면은 �
   // WSL 갱신(update.sh)은 drain이 QUIESCENT를 쓴 직후 cutover가 CUTOVER를 쓰고 곧바로 서비스를 멈춘다. 탭은 QUIESCENT를
   // 본 뒤 5초 간격으로 확인하므로 CUTOVER를 읽기 전에 서버가 사라진다. 2026-10-07 실제 갱신에서는 이때 단계가 모두 '대기'로 돌아갔다.
   const cases = [
-    { observed: "DRAINING", title: "실행 중인 세션을 정리하고 있습니다", steps: ["current", "pending", "pending", "pending"] },
+    { observed: "DRAINING", title: "실행 중인 세션을 정리하고 있습니다", steps: ["done", "current", "pending", "pending"] },
     { observed: "QUIESCENT", title: "교체 준비를 마무리하고 있습니다", steps: ["done", "current", "pending", "pending"] },
   ];
   for (const { observed, title, steps } of cases) {

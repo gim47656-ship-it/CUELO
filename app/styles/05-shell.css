@@ -58,9 +58,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--seed-dimension-x1) var(--seed-dimension-x2);
+  gap: var(--seed-dimension-x1) var(--seed-dimension-x3);
   min-inline-size: 0;
-  padding: var(--seed-dimension-x1_5) var(--seed-dimension-x3);
+  padding: var(--seed-dimension-x2) var(--seed-dimension-x4);
   border: 0;
   background: var(--bg-subtle);
   color: var(--text);
@@ -69,12 +69,8 @@
   overflow-wrap: anywhere;
 }
 
-.workspace-update-banner[data-tone="positive"] {
-  background: var(--success-soft);
-}
-
-.workspace-update-banner[data-tone="warning"] {
-  background: var(--warning-soft);
+.workspace-update-banner[data-tone="warning"] .workspace-update-banner-title {
+  color: var(--danger);
 }
 
 .workspace-update-banner-title {
@@ -86,8 +82,8 @@
   flex: 1 1 240px;
   min-inline-size: 0;
   color: var(--text-muted);
-  font-family: var(--font-mono);
   font-size: var(--seed-font-size-t2-static);
+  font-variant-numeric: tabular-nums;
 }
 
 .workspace-update-banner-dismiss {

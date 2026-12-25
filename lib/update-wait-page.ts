@@ -11,7 +11,8 @@ export type UpdateWaitPageInput = {
  * 보여야 하므로 외부 CSS·폰트·이미지·스크립트를 하나도 참조하지 않고 스타일·로고·동작을
  * 모두 inline으로 둔다. 로고 path와 색은 `components/workspace/WorkbenchIcon.tsx`의 `CueloMark`,
  * `public/icons/cuelo-icon.svg`와 같다.
- * 진행 표시는 단계 네 개의 가로 구간이다. 끝난 구간은 글자색, 현재 구간은 강조색으로 표시한다. 서버가
+ * 진행 표시는 빌드, 점검, 교체, 재연결 네 구간이다. 빌드는 이 화면이 뜨기 전에 끝나고(update.sh의 prebuild 뒤에
+ * DRAINING을 쓴다), 세션 정지와 교체 준비는 점검에 묶는다. 끝난 구간은 글자색, 현재 구간은 강조색으로 표시한다. 서버가
  * 응답하고 진행 단계를 관측한 동안에만 현재 구간 안에서 선이 움직인다. 서버 무응답이면 색을 빼고 멈추고,
  * 실패면 중단 구간을 붉게 고정하며, 상태를 모르면 움직이지 않는다. 동작 줄이기 설정에서는 애니메이션과
  * 전환을 끈다. 모두 스크립트가 이미 쓰는 `#state`·`#link`의 tone과 단계의 `data-state`를 CSS로 읽을 뿐
@@ -49,13 +50,42 @@ export function renderUpdateWaitPage(input: UpdateWaitPageInput): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#101315">
 <title>CUELO 업데이트</title>
+<script data-theme-init>
+/* 앱과 같은 선택: 저장된 pi-theme, 없으면 시스템 설정. */
+(function(){
+  let saved=null;
+  try{saved=localStorage.getItem("pi-theme");}catch{saved=null;}
+  const dark=saved==="dark"||(saved!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme=dark?"dark":"light";
+  document.querySelector('meta[name="theme-color"]').content=dark?"#101315":"#fbfcfc";
+})();
+</script>
 <style>
 :root{
+  color-scheme:light;
+  /* 앱 팔레트(app/styles/02-workbench-palette.css) 계열. 이 구간에서는 외부 CSS를 받을 수 없어 값을 직접 쓴다. */
+  --bg:#fbfcfc;
+  --panel:#eff2f3;
+  --track:#d3dadd;
+  --text:#151d22;
+  --text-dim:#3d4a52;
+  --text-faint:#5c6a72;
+  --accent:#2f737d;
+  --mark-teal:#458f98;
+  --mark-deep:#356f7c;
+  --button-hover:#2b363d;
+  --stop:#ae2f28;
+  --font:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard Variable",Pretendard,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
+  --wordmark:"Plus Jakarta Sans",Geist,ui-sans-serif,system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono","Fira Code","Cascadia Code","Noto Sans Mono","DejaVu Sans Mono",Consolas,"Liberation Mono","PingFang SC","Microsoft YaHei",monospace;
+  --surface-radius:10px;
+  --control-radius:6px;
+}
+:root[data-theme="dark"]{
   color-scheme:dark;
-  /* 앱 다크 팔레트(app/styles/02-workbench-palette.css) 계열. 이 구간에서는 외부 CSS를 받을 수 없어 값을 직접 쓴다. */
   --bg:#101315;
   --panel:#191e21;
   --track:#2b3338;
@@ -63,12 +93,10 @@ export function renderUpdateWaitPage(input: UpdateWaitPageInput): string {
   --text-dim:#b0bac0;
   --text-faint:#87939a;
   --accent:#7fb7bd;
+  --mark-teal:#7fb7bd;
+  --mark-deep:#5c929d;
+  --button-hover:#ffffff;
   --stop:#ef7c72;
-  --font:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard Variable",Pretendard,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
-  --wordmark:"Plus Jakarta Sans",Geist,ui-sans-serif,system-ui,sans-serif;
-  --mono:ui-monospace,"SF Mono","JetBrains Mono","Fira Code","Cascadia Code","Noto Sans Mono","DejaVu Sans Mono",Consolas,"Liberation Mono","PingFang SC","Microsoft YaHei",monospace;
-  --surface-radius:10px;
-  --control-radius:6px;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -94,9 +122,9 @@ body{
   justify-content:center;
   gap:28px;
 }
-.brand{display:flex;align-items:center;gap:10px;margin:0 0 20px}
-.mark{width:26px;height:26px;display:block;fill:none;stroke-width:16}
-.brand-name{font-family:var(--wordmark);font-size:16px;font-weight:700;letter-spacing:-0.02em}
+.brand{display:flex;align-items:center;gap:12px;margin:0 0 28px}
+.mark{width:36px;height:36px;display:block}
+.brand-name{font-family:var(--wordmark);font-size:22px;font-weight:700;letter-spacing:-0.03em}
 .state{margin:0 0 8px;font-size:14px;font-weight:500}
 .state[data-tone="neutral"]{color:var(--text-faint)}
 .state[data-tone="info"]{color:var(--accent)}
@@ -139,6 +167,8 @@ h1{
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none!important}
 }
+.return-note{margin:-16px 0 0;font-size:13px;color:var(--text-dim)}
+.shell:has(#state[data-tone="stop"]) .return-note{display:none}
 .meta{display:flex;flex-wrap:wrap;gap:6px 28px;min-width:0}
 .meta-item{display:flex;align-items:baseline;gap:8px;min-width:0}
 .meta-label{font-size:13px;color:var(--text-faint)}
@@ -169,7 +199,7 @@ h1{
   padding:10px 18px;
   cursor:pointer;
 }
-.actions button:hover{background:#ffffff}
+.actions button:hover{background:var(--button-hover)}
 .actions button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .actions .hint{margin:0;font-size:13px;line-height:1.6;color:var(--text-dim)}
 .foot{margin:0;display:flex;align-items:baseline;gap:8px;font-size:12px;color:var(--text-faint)}
@@ -186,8 +216,12 @@ h1{
 <main class="shell">
 <p class="brand">
 <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
-<path d="M76.75 25.91 A36 36 0 1 0 33.1 81.79" stroke="var(--text)"></path>
-<path d="M40.08 84.61 A36 36 0 0 0 76.75 74.09" stroke="var(--accent)"></path>
+<defs>
+<linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="70" y1="12" x2="22" y2="80"><stop offset=".4" stop-color="currentColor"></stop><stop offset="1" stop-color="currentColor" stop-opacity=".62"></stop></linearGradient>
+<linearGradient id="teal" gradientUnits="userSpaceOnUse" x1="26" y1="80" x2="80" y2="76"><stop style="stop-color:var(--mark-deep)"></stop><stop offset="1" style="stop-color:var(--mark-teal)"></stop></linearGradient>
+</defs>
+<path d="M81.11 18.89A44 44 0 0 0 18.89 81.11L31.62 68.38A26 26 0 0 1 68.38 31.62Z" fill="url(#silver)"></path>
+<path d="M24.23 85.67A44 44 0 0 0 81.11 81.11L68.38 68.38A26 26 0 0 1 37.24 72.66Z" fill="url(#teal)"></path>
 </svg>
 <span class="brand-name">CUELO</span>
 </p>
@@ -201,15 +235,16 @@ h1{
 <p class="hint" id="failure-hint" hidden></p>
 </div>
 <ol class="steps" id="steps" aria-label="업데이트 단계">
-<li class="step" data-state="pending"><span class="step-name">세션 정지</span><span class="step-state">대기</span></li>
-<li class="step" data-state="pending"><span class="step-name">교체 준비</span><span class="step-state">대기</span></li>
-<li class="step" data-state="pending"><span class="step-name">패키지 교체</span><span class="step-state">대기</span></li>
-<li class="step" data-state="pending"><span class="step-name">새 버전 확인</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">빌드</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">점검</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">교체</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">재연결</span><span class="step-state">대기</span></li>
 </ol>
 <div class="meta">
 <span class="meta-item"><span class="meta-label">화면 경과</span><span class="meta-value" id="elapsed">0초</span></span>
 <span class="meta-item"><span class="meta-label">연결</span><span class="meta-value" id="link" data-tone="neutral">확인 중</span></span>
 </div>
+<p class="return-note">업데이트가 끝나면 이 탭이 원래 작업 화면으로 자동으로 돌아갑니다.</p>
 <section class="cleanup" id="cleanup" aria-labelledby="cleanup-title" hidden>
 <div class="cleanup-head"><h2 id="cleanup-title">임시 산출물 정리</h2><span class="cleanup-phase" id="cleanup-phase" data-tone="neutral">대기</span></div>
 <dl class="cleanup-rows">
@@ -233,7 +268,7 @@ const failureActionsEl=el("failure-actions"),returnButtonEl=el("return-button"),
 
 /* 실제 phase 계약(DRAINING→QUIESCENT→CUTOVER→SERVICE_READY)만 단계로 쓴다. */
 const STAGES=[
-  {title:"실행 중인 세션을 정리하고 있습니다",detail:"업데이트를 시작해 실행 중인 세션을 멈추는 중입니다. 이 탭은 업데이트가 끝나면 같은 작업 화면으로 자동 복귀합니다."},
+  {title:"실행 중인 세션을 정리하고 있습니다",detail:"새 버전 빌드를 마치고 실행 중인 세션을 멈추는 중입니다."},
   {title:"교체 준비를 마무리하고 있습니다",detail:"모든 세션이 멈춘 것을 확인했습니다. 새 버전 패키지를 교체할 준비를 하고 있습니다."},
   {title:"새 버전으로 교체하고 있습니다",detail:"패키지 파일을 새 버전으로 바꾸는 중입니다. 이 구간에서는 화면 응답이 잠시 끊길 수 있습니다."},
   {title:"새 버전이 응답하는지 확인하고 있습니다",detail:"새 버전 서비스가 이 업데이트의 요청과 단계로 응답하는지 확인하고 있습니다."}
@@ -257,10 +292,13 @@ const startedAt=performance.now();
 
 function setState(text,tone){stateEl.textContent=text;stateEl.dataset.tone=tone;}
 function renderSteps(reached,stoppedAt){
+  /* 0번 구간(빌드)은 서버가 DRAINING을 쓰기 전에 끝나 있다. 세션 정지와 교체 준비는 1번(점검)에 함께 표시한다. */
+  const now=reached<0?-1:Math.max(1,reached);
+  const halted=stoppedAt<0?-1:Math.max(1,stoppedAt);
   const items=stepsEl.children;
   for(let i=0;i<items.length;i++){
     const item=items[i];
-    const value=i===stoppedAt?"stopped":(i<reached?"done":(i===reached?"current":"pending"));
+    const value=i===halted?"stopped":(i<now?"done":(i===now?"current":"pending"));
     item.dataset.state=value;
     item.lastElementChild.textContent=value==="done"?"완료":(value==="current"?"진행 중":(value==="stopped"?"중단":"대기"));
     if(value==="current")item.setAttribute("aria-current","step");else item.removeAttribute("aria-current");

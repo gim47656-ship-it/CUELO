@@ -169,6 +169,7 @@ async function loadIndicator(directory: string) {
     .replace('from "@/hooks/useI18n";', `from ${href(i18nPath)};`)
     .replace('from "@/hooks/useIsMobile";', `from ${href(mobilePath)};`)
     .replace('from "./MarkdownBody";', `from ${href(markdownPath)};`)
+    .replace('from "./workspace/WorkbenchIcon";', `from ${JSON.stringify(new URL("components/workspace/WorkbenchIcon", sourceRoot).href)};`)
     .replace(/from "@\/([^"]+)";/g, (_match: string, path: string) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
   // A fresh copy per test: the directory is new, so the module is evaluated again with this test's fake React.
   const { OmpUpdateIndicator } = (await import(subjectPath)) as typeof import("./OmpUpdateIndicator");

@@ -5,26 +5,44 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <!-- This page is precached by the service worker and served without the app
-         bundle, so it cannot read @seed-design/css. The literals below are the
-         resolved SEED values for each color mode: bg.layer-default (gray-00 /
-         gray-100), fg.neutral (gray-1000), fg.neutral-muted (gray-800),
-         bg.neutral-weak (gray-200 / gray-300) and stroke.neutral-muted. -->
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#16171b" />
+         bundle, so it cannot read the app styles. The literals below are the
+         light and dark values of app/styles/02-workbench-palette.css. -->
+    <meta name="theme-color" content="#101315" />
     <title>CUELO에 연결할 수 없음</title>
+    <script data-theme-init>
+      // Same choice as the app: the saved "pi-theme", else the system setting.
+      (function () {
+        var saved = null;
+        try { saved = localStorage.getItem("pi-theme"); } catch (error) { saved = null; }
+        var dark = saved === "dark" || (saved !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#101315" : "#fbfcfc";
+      })();
+    </script>
     <style>
       :root {
-        color-scheme: light dark;
+        color-scheme: light;
+        --bg: #fbfcfc;
+        --track: #d3dadd;
+        --text: #151d22;
+        --muted: #3d4a52;
+        --faint: #5c6a72;
+        --accent: #458f98;
+        --accent-deep: #356f7c;
+        --button-hover: #2b363d;
         font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
-        background: #ffffff;
-        color: #1a1c20;
       }
 
-      @media (prefers-color-scheme: dark) {
-        :root {
-          background: #16171b;
-          color: #f3f4f5;
-        }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #101315;
+        --track: #2b3338;
+        --text: #e4e9eb;
+        --muted: #b0bac0;
+        --faint: #87939a;
+        --accent: #7fb7bd;
+        --accent-deep: #5c929d;
+        --button-hover: #ffffff;
       }
 
       * {
@@ -36,82 +54,110 @@
         margin: 0;
         display: grid;
         place-items: center;
-        padding: 32px;
+        padding: 32px 24px;
+        background: var(--bg);
+        color: var(--text);
+        word-break: keep-all;
       }
 
       main {
-        width: min(100%, 420px);
-        text-align: center;
-      }
-
-      img {
-        width: 88px;
-        height: 88px;
-        margin-bottom: 24px;
-      }
-
-      h1 {
-        margin: 0 0 10px;
-        font-size: 22px;
-        font-weight: 700;
-        letter-spacing: 0;
+        width: min(100%, 400px);
       }
 
       p {
         margin: 0;
-        color: #555d6d;
+        color: var(--muted);
         font-size: 14px;
-        line-height: 1.6;
+        line-height: 1.65;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        margin-bottom: 32px;
+        color: var(--text);
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+      }
+
+      h1 {
+        margin: 0 0 10px;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        line-height: 1.35;
+      }
+
+      .progress {
+        height: 3px;
+        margin: 28px 0 12px;
+        border-radius: 2px;
+        background: linear-gradient(var(--accent), var(--accent)) 0 0 / 40% 100% no-repeat var(--track);
+        animation: travel 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+
+      @keyframes travel {
+        from { background-position: -70% 0; }
+        to { background-position: 170% 0; }
+      }
+
+      .elapsed {
+        color: var(--faint);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
       }
 
       button {
-        margin-top: 24px;
-        min-height: 40px;
+        margin-top: 28px;
+        min-height: 44px;
         padding: 0 18px;
-        border: 1px solid #00000010;
-        border-radius: 8px;
-        background: #f3f4f5;
-        color: #1a1c20;
+        border: 0;
+        border-radius: 6px;
+        background: var(--text);
+        color: var(--bg);
         font: inherit;
+        font-size: 14px;
+        font-weight: 600;
         cursor: pointer;
       }
 
       button:hover {
-        background: #eeeff1;
+        background: var(--button-hover);
       }
 
       button:focus-visible {
-        outline: 2px solid #1a1c20;
+        outline: 2px solid var(--accent);
         outline-offset: 3px;
       }
 
-      @media (prefers-color-scheme: dark) {
-        p {
-          color: #dcdee3;
-        }
-
-        button {
-          border-color: #ffffff17;
-          background: #2b2e35;
-          color: #f3f4f5;
-        }
-
-        button:hover {
-          background: #393d46;
-        }
-
-        button:focus-visible {
-          outline-color: #f3f4f5;
+      @media (prefers-reduced-motion: reduce) {
+        .progress {
+          animation: none;
+          background: var(--track);
         }
       }
     </style>
   </head>
   <body>
     <main>
-      <img src="/icons/icon-192.png" alt="" />
+      <p class="brand">
+        <svg viewBox="0 0 100 100" width="32" height="32" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="70" y1="12" x2="22" y2="80"><stop offset=".4" stop-color="currentColor" /><stop offset="1" stop-color="currentColor" stop-opacity=".62" /></linearGradient>
+            <linearGradient id="teal" gradientUnits="userSpaceOnUse" x1="26" y1="80" x2="80" y2="76"><stop style="stop-color: var(--accent-deep)" /><stop offset="1" style="stop-color: var(--accent)" /></linearGradient>
+          </defs>
+          <path d="M81.11 18.89A44 44 0 0 0 18.89 81.11L31.62 68.38A26 26 0 0 1 68.38 31.62Z" fill="url(#silver)" />
+          <path d="M24.23 85.67A44 44 0 0 0 81.11 81.11L68.38 68.38A26 26 0 0 1 37.24 72.66Z" fill="url(#teal)" />
+        </svg>
+        CUELO
+      </p>
       <h1 data-i18n="heading">CUELO에 연결할 수 없음</h1>
       <p data-i18n="body">로컬 CUELO 서버에 다시 연결한 뒤 다시 시도하세요.</p>
       <p id="offline-status" role="status" aria-live="polite" data-i18n="waiting">서버가 응답하면 이 페이지가 같은 주소를 자동으로 다시 엽니다.</p>
+      <div class="progress" aria-hidden="true"></div>
+      <p class="elapsed"><span data-i18n="elapsed">경과</span> <span id="offline-elapsed">0:00</span></p>
       <button type="button" onclick="location.reload()" data-i18n="retry">다시 시도</button>
     </main>
     <script>
@@ -129,6 +175,7 @@
             body: "로컬 CUELO 서버에 다시 연결한 뒤 다시 시도하세요.",
             waiting: "서버가 응답하면 이 페이지가 같은 주소를 자동으로 다시 엽니다.",
             retry: "다시 시도",
+            elapsed: "경과",
             back: "서버가 돌아왔습니다. 다시 여는 중...",
             updating: "CUELO를 업데이트하고 있습니다. 업데이트가 끝나면 이 페이지를 다시 엽니다."
           },
@@ -138,6 +185,7 @@
             body: "Reconnect to the local CUELO server, then try again.",
             waiting: "This page reopens the same address automatically when the server answers.",
             retry: "Try again",
+            elapsed: "Elapsed",
             back: "The server is back. Reopening...",
             updating: "CUELO is updating. This page reopens when the update finishes."
           }
@@ -179,6 +227,13 @@
             .catch(function () { setTimeout(check, 3000); })
             .finally(function () { clearTimeout(timer); });
         }
+        var startedAt = Date.now();
+        function tick() {
+          var seconds = Math.floor((Date.now() - startedAt) / 1000);
+          document.getElementById("offline-elapsed").textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+          setTimeout(tick, 1000);
+        }
+        setTimeout(tick, 1000);
         setTimeout(check, 3000);
       })();
     </script>

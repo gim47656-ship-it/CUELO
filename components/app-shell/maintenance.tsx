@@ -18,6 +18,7 @@ import {
   type UpdateReturnStatus,
 } from "@/lib/update-maintenance-client";
 import type { SessionInfo } from "@/lib/types";
+import { OmpWordmark } from "../OmpWordmark";
 import type { SetState, Translate } from "./types";
 
 /**
@@ -240,18 +241,31 @@ export function ServerRestartOverlay({
   maintenance: ShellMaintenance;
   translate: Translate;
 }) {
+  return serverRestarting ? <ServerRestartScreen body={translate(serverRestartSlow ? "restart.slow" : "restart.body")} translate={translate} /> : null;
+}
+
+/** Mounted only while the server is away, so the elapsed time starts at zero on each restart. */
+function ServerRestartScreen({ body, translate }: { body: string; translate: Translate }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   return (
-    <>
-      {serverRestarting ? (
-        <div className="server-restart-overlay" role="status" aria-live="polite">
-          <div className="server-restart-card">
-            <div className="server-restart-spinner" aria-hidden="true" />
-            <strong>{translate("restart.title")}</strong>
-            <span>{translate(serverRestartSlow ? "restart.slow" : "restart.body")}</span>
-          </div>
+    <div className="server-restart-overlay">
+      <div className="server-restart-card">
+        <OmpWordmark markSize={32} gap={11} labelStyle={{ fontSize: 20 }} />
+        <div role="status" aria-live="polite">
+          <strong>{translate("restart.title")}</strong>
+          <p>{body}</p>
         </div>
-      ) : null}
-    </>
+        <div className="server-restart-progress" aria-hidden="true" />
+        <span className="server-restart-elapsed">
+          {translate("restart.elapsed", { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` })}
+        </span>
+      </div>
+    </div>
   );
 }
 

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 /**
  * The redesign's one icon set: Lucide path data (lucide-react 0.469.0, ISC), copied rather than
@@ -62,13 +62,27 @@ export function WorkbenchIcon({ name, size = 16 }: { name: WorkbenchIconName; si
   );
 }
 
-/** The CUELO mark: one open ring cut by a slanted gap. Same paths as public/icons/cuelo-icon.svg. */
+/**
+ * The CUELO mark: a half ring and a quarter ring, both cut on one 45 degree line. Same paths as
+ * public/icons/cuelo-icon.svg. Gradient ids are per instance: a shared id breaks once its first owner is hidden.
+ */
 export function CueloMark({ size = 22 }: { size?: number }) {
+  const id = useId().replace(/\W/g, "");
   return (
     // deslop-ignore-next-line 24 -- the real CUELO logo path copied from public/icons/cuelo-icon.svg, not drawn
-    <svg width={size} height={size} viewBox="0 0 100 100" fill="none" strokeWidth="16" style={{ flexShrink: 0 }} aria-hidden="true" focusable="false">
-      <path d="M76.75 25.91 A36 36 0 1 0 33.1 81.79" stroke="currentColor" />
-      <path d="M40.08 84.61 A36 36 0 0 0 76.75 74.09" stroke="var(--brand-lamp)" />
+    <svg width={size} height={size} viewBox="0 0 100 100" style={{ flexShrink: 0 }} aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id={`${id}a`} gradientUnits="userSpaceOnUse" x1="70" y1="12" x2="22" y2="80">
+          <stop offset="0.4" stopColor="currentColor" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0.62" />
+        </linearGradient>
+        <linearGradient id={`${id}b`} gradientUnits="userSpaceOnUse" x1="26" y1="80" x2="80" y2="76">
+          <stop style={{ stopColor: "color-mix(in srgb, var(--brand-lamp) 78%, #1d4a5c)" }} />
+          <stop offset="1" style={{ stopColor: "var(--brand-lamp)" }} />
+        </linearGradient>
+      </defs>
+      <path d="M81.11 18.89A44 44 0 0 0 18.89 81.11L31.62 68.38A26 26 0 0 1 68.38 31.62Z" fill={`url(#${id}a)`} />
+      <path d="M24.23 85.67A44 44 0 0 0 81.11 81.11L68.38 68.38A26 26 0 0 1 37.24 72.66Z" fill={`url(#${id}b)`} />
     </svg>
   );
 }

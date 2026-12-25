@@ -30,7 +30,7 @@ test("the offline page is Korean unless English is saved or preferred", () => {
   const english = openOffline({ languages: ["en-US", "ko-KR"] });
   assert.equal(english.lang, "en");
   assert.equal(english.title, "CUELO is offline");
-  assert.deepEqual(Object.keys(english.text).sort(), ["body", "heading", "retry", "waiting"]);
+  assert.deepEqual(Object.keys(english.text).sort(), ["body", "elapsed", "heading", "retry", "waiting"]);
   assert.equal(english.text.retry, "Try again");
 
   assert.equal(openOffline({ stored: "en", languages: ["ko-KR"] }).lang, "en");
