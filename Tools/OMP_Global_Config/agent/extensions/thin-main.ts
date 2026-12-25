@@ -25,6 +25,7 @@ const FINISH = "Don't repeat a passing check on unchanged inputs. Report blocker
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
 const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself. Work autonomously until the whole request is finished. Decide reversible choices including setup; keep user choices and approval boundaries.
 Run the smallest useful check after the last edit. ${FINISH}
+Report a small change in at most five short lines: the cause or result, the check, and what remains open.
 Split only when independent parallel work clearly helps. Respect assignments. Set contracts, dispatch ready tracks together, then do your part.
 Each task needs name, model, solutionSpace (open questions) and steps. Start steps[0] with this block, then goal, constraints and acceptance:
 TASK_GUARD:
