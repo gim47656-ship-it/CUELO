@@ -518,6 +518,7 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect(small).toContain("do ordinary single tasks yourself");
     expect(small).toContain("publication and final acceptance stay with Main");
     expect(small).not.toContain("coordinate only");
+    expect(small).toContain("Work autonomously until the whole request is finished");
     expect(small).toContain("only when independent parallel work clearly helps");
     expect(small.length).toBeLessThan(3200);
     // A brief that follows the shown block, with its placeholders filled, passes the real guard.

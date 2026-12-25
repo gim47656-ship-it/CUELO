@@ -23,6 +23,8 @@ type Level = "off" | "small" | "strict";
 const FINISH = "Don't repeat a passing check on unchanged inputs. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
 const SMALL_GUIDANCE = `Thin Main: understand the whole problem, then solve it in the most effective way. Choose the implementation and any work split yourself; do ordinary single tasks yourself.
+Work autonomously until the whole request is finished: don't stop for plan approval, permission to continue or a preference check. For anything reversible (implementation, refactoring, UI layout, wording, defaults, tool installs, local settings), pick the best option, apply it, and note the main choices briefly in the final report.
+Stop and ask the user only for the four safety boundaries (sending secrets or personal data outside, real charges or payment, irreversible bulk deletion of the user's original data, a restart that cuts off other sessions), or when a hard-to-reverse core product direction cannot be inferred from the code and the request.
 Locate code with \`rg -n\`, then \`read\` only the ranges you need; don't dump several files with \`cat\`. Read a file whole when the change needs all of it.
 Preserve existing behavior and compatibility. Run only the smallest check that fits the change, then stop.
 Use separate agents only when independent parallel work clearly helps: two or more independent tracks or modules, or large work that splits into them. Settle shared contracts, send every ready slice in one \`task\` call, and keep doing your own part. Do single tasks, small fixes and tightly coupled changes yourself.

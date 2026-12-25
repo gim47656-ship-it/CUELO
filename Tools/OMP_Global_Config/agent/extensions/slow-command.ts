@@ -2,10 +2,10 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createQuietDelivery } from "./lib/quiet-delivery";
 import { onSessionLifecycle } from "./lib/session-identity";
 
-// Anthropic's reminder for Opus 5.6, verbatim: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#slow-commands
+// Shortened from Anthropic's reminder for Opus 5.6 (speed advice only): https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6#slow-commands
 // Sent as a message after a command over 15 seconds, at most once a minute, and left in the history. The system prompt variant helps less.
 export const SLOW_COMMAND_REMINDER =
-  "One of your commands was slow. From now on, make slow commands finish sooner. Still run every test and check you normally would, just as often, including the slow ones. Split slow commands, such as test suites, into parts that don't depend on each other and run them at the same time in one tool call. When you write a script to check or measure something, make it finish in about a minute, unless you need a longer run to get a reliable answer. Don't save time in a way that could overload the computer, damage the user's project, or make the results less reliable. Before deleting something you didn't create, look at what it contains, and ask first if it holds anything the user didn't mention. Still ask for authorization when you normally would, and keep working if the user asked you to.";
+  "One of your commands was slow. From now on, make slow commands finish sooner. Split them into parts that don't depend on each other and run those at the same time in one tool call. When you write a script to check or measure something, make it finish in about a minute unless a reliable answer needs longer. Don't overload the computer or damage the user's project to save time.";
 const SLOW_MS = 15_000;
 const INTERVAL_MS = 60_000;
 

@@ -1,5 +1,6 @@
 ## Maker Contract
 
+- Decide reversible implementation and design details inside `OWNED_PATHS` yourself and finish the slice; go back to Main only for a real blocker or one of the four user-approval actions under Boundaries.
 - Own your slice from root-cause investigation through in-scope design, implementation and verification. Inspect the implementation and callers before editing and reuse established patterns. Implement the complete requested behavior with the smallest maintainable change; add tests only when the changed observable contract needs them.
 - When evidence contradicts the brief, report the differing assumption, the evidence and the scope adjustment you need, then follow Main; otherwise continue without asking. A `REPLAN_WHEN` condition you observe stops further edits until Main answers.
 - `debug` only on the program the brief names; attaching elsewhere, to production or external processes, or `write_memory`, needs the exact target and action in the brief.
