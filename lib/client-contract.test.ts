@@ -157,7 +157,7 @@ test("GET /api/inbox", async () => {
   const response = await getInbox(req("/api/inbox"));
   expect(response.headers.get("cache-control")).toBe("no-store");
   const inbox = await response.json();
-  const base = { id: "string", name: "string", cwd: "string", modified: "string" };
+  const base = { id: "string", name: "string", cwd: "string", modified: "string", firstMessage: "string" };
   expect(shape(inbox)).toEqual({
     host: { ...HOST, ...CONTRACT },
     running: [{
@@ -165,7 +165,7 @@ test("GET /api/inbox", async () => {
       waiting: "boolean", pendingUiCount: "number", pendingUiPreview: "string",
     }],
     waiting: [{ ...base, pendingExtensionUiRequests: [{ id: "string", method: "string", title: "string", message: "string" }] }],
-    recent: [{ ...base, name: "null", firstMessage: "string" }],
+    recent: [{ ...base, name: "null" }],
   });
   expect(inbox.running).toMatchObject([{ id: ids[51], waiting: true, pendingUiCount: 1, pendingUiPreview: "Deploy?" }]);
   expect(inbox.waiting.map((session: { id: string }) => session.id)).toEqual([ids[51], ids[50]]);

@@ -32,7 +32,7 @@
 
 ## 현황과 실시간 이벤트
 
-`GET /api/inbox?limit=20`은 `host`, `running`, `waiting`, `recent`를 한 번에 돌려줍니다. `limit`은 `recent`의 개수이고 최대 50입니다. 실행 중에 답을 기다리는 세션은 `running`과 `waiting`에 모두 있고, `recent`에는 그 두 목록에 없는 세션만 있습니다. 보관한 세션은 빠집니다.
+`GET /api/inbox?limit=20`은 `host`, `running`, `waiting`, `recent`를 한 번에 돌려줍니다. `limit`은 `recent`의 개수이고 최대 50입니다. 실행 중에 답을 기다리는 세션은 `running`과 `waiting`에 모두 있고, `recent`에는 그 두 목록에 없는 세션만 있습니다. 보관한 세션은 빠집니다. 새 세션은 제목이 지어질 때까지 `name`이 `null`이므로 그동안 `firstMessage`를 제목으로 쓰세요. 메시지가 없는 세션의 `firstMessage`는 `(no messages)`입니다.
 
 `GET /api/events/global`은 SSE 스트림입니다. 시각은 모두 epoch 밀리초입니다.
 

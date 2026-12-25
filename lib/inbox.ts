@@ -32,6 +32,8 @@ export interface InboxRunningSession {
   /** One line of the first pending request, or null when nothing is pending. */
   pendingUiPreview: string | null;
   modified: string;
+  /** Names the session until it gets a name of its own. */
+  firstMessage: string;
 }
 
 export interface InboxWaitingSession {
@@ -39,6 +41,7 @@ export interface InboxWaitingSession {
   name: string | null;
   cwd: string;
   modified: string;
+  firstMessage: string;
   pendingExtensionUiRequests: PendingUiSummary[];
 }
 
@@ -135,7 +138,7 @@ export async function buildInbox(limit: string | null = null): Promise<Inbox> {
   for (const [id, state] of live) {
     const session = wrappers.get(id)!;
     const info = byId.get(id);
-    const base = { id, name: info?.name ?? null, cwd: session.cwd, modified: info?.modified ?? new Date().toISOString() };
+    const base = { id, name: info?.name ?? null, cwd: session.cwd, modified: info?.modified ?? new Date().toISOString(), firstMessage: firstMessageText(info?.firstMessage ?? "") };
     const pending = session.getPendingUiRequests().map(summarizePendingUi);
     if (state.running) {
       const model = session.inner.model;
