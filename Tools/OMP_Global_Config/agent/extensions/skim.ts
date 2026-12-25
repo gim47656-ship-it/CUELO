@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { agyAccountSetting, AGY_MODEL, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
+import { AFTER_CHANGES } from "./lib/call-order";
 import { helperAttemptRecorder } from "./lib/helper-usage";
 import { helperAuthSessionId } from "./lib/helper-auth";
 import { judgeLocalEffort } from "./lib/local-effort";
@@ -618,7 +619,7 @@ export async function skimQuestion(input: SkimInput, ctx: ExtensionContext, sign
 export default function skim(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
-    name: "skim", label: "Skim", loadMode: "discoverable", approval: "read",
+    name: "skim", label: "Skim", loadMode: "discoverable", approval: "read", ...AFTER_CHANGES,
     description: "Survey filtered text files/directories/globs with skim; sent to model provider. paths: cwd-relative, absolute or ~/, not cwd itself; directory/glob scans skip node_modules/dist, named files do not. Read exact lines before editing.",
     parameters: z.object({
       paths: z.array(z.string()), question: z.string(),

@@ -8,6 +8,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Effort, Model } from "@oh-my-pi/pi-ai";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { isDirectMaker } from "./lib/maker-grant";
+import { AFTER_CHANGES } from "./lib/call-order";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 아래에서 지연 import한다.
 import {
   authorFamily,
@@ -676,7 +677,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   });
   const z = pi.zod;
   pi.registerTool({
-    name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read",
+    name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read", ...AFTER_CHANGES,
     // 요청마다 실리는 정의라 짧게 둔다(2026-12-11: 0.10.462의 3,027B가 0.10.475에서 4,527B로 늘었다). 필드별 규칙과 한도의 정본은 rule://cross-review-procedure다.
     description: "Read rule://cross-review-procedure first. review sends cwd-relative files to reviewers: give acceptance, authors, checks run in Bash after edits; tests in files, contracts in inputs, context in references. Continue via previousReviewId. Main-only resolve: reviewId and resolutions[{id,status,evidence}]. Omit unused options. Follow refusal guidance.",
     parameters: z.object({

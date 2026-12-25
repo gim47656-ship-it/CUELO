@@ -89,6 +89,11 @@ export function applyComputerWindowRule(block: string): string {
 export const FIND_FIRST = "- Unknown behavior/location: first use descriptive `find`. Do not guess `grep`/`glob` targets.";
 export const SEARCH_FIRST = "- Unknown behavior/location: search likely words and filenames with `rg` first; use descriptive `find` only when that misses.";
 
+// `recall` is a bash command here, listed by name only. Without its form, 43 of 52 sessions that used it first spent a turn on `recall --help` (2026-12-26).
+const COMMAND_CATALOG = "## More commands (help on demand)\n";
+export const RECALL_HINT = "- Use `recall` proactively before history/preferences;";
+export const RECALL_USAGE = "- Run `recall \"<question>\"` in bash (no `--help` needed) proactively before history/preferences;";
+
 type SkillTriggers = Record<string, string>;
 interface SkillCatalog {
   global: SkillTriggers;
@@ -190,6 +195,14 @@ export default function promptCompact(pi: ExtensionAPI): void {
     if (searchBlock >= 0) {
       const hasLocalRule = systemPrompt.some(block => block.includes("<generic-rules>") && block.includes("- Locate code with local search first"));
       systemPrompt[searchBlock] = systemPrompt[searchBlock]!.replace(FIND_FIRST, hasLocalRule ? "" : SEARCH_FIRST);
+    }
+    const listsRecall = (block: string) => {
+      const at = block.indexOf(COMMAND_CATALOG);
+      return at >= 0 && block.slice(at + COMMAND_CATALOG.length).split("\n\n", 1)[0]!.split("\n").includes("- `recall`");
+    };
+    if (systemPrompt.some(listsRecall)) {
+      const memoryBlock = systemPrompt.findIndex(block => block.includes(RECALL_HINT));
+      if (memoryBlock >= 0) systemPrompt[memoryBlock] = systemPrompt[memoryBlock]!.replace(RECALL_HINT, RECALL_USAGE);
     }
     if (maker) {
       const modelId = ctx.model?.id;

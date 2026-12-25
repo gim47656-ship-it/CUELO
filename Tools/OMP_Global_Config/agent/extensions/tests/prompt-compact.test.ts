@@ -7,6 +7,7 @@ import promptCompact, {
   BLANKET_RAISE_BAN,
   DESIGNATED_WINDOW_RAISE_RULE,
   FIND_FIRST,
+  RECALL_USAGE,
   SEARCH_FIRST,
   SKILL_CATALOG_POINTER,
   TARGETS,
@@ -202,6 +203,15 @@ describe("prompt-compact", () => {
     expect(prompt).toContain("Locate code with local search first");
     expect(prompt).not.toContain(FIND_FIRST);
     expect(prompt).not.toContain(SEARCH_FIRST);
+  });
+
+  test("the installed core's memory line shows how to run recall, only where recall is a bash command", () => {
+    const memory = readFileSync(join(import.meta.dir, "../../../../../node_modules/@oh-my-pi/pi-coding-agent/src/prompts/system/mnemopi-instructions.md"), "utf8");
+    const commands = "## More commands (help on demand)\n- `retain`\n- `recall`\n- `reflect`\n";
+    expect(register(promptCompact)!({ systemPrompt: [commands, memory] })!.systemPrompt[1]).toContain(RECALL_USAGE);
+    for (const other of ["no commands", "## Disabled tools\n- `recall`\n", "## More commands (help on demand)\n- `retain`\n\nOther\n- `recall`\n"]) {
+      expect(register(promptCompact)!({ systemPrompt: [other, memory] })!.systemPrompt[1]).toBe(memory);
+    }
   });
 
   test("rendered fork computer-use block replaces only the blanket raise ban", async () => {

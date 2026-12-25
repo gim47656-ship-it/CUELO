@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
+import { AFTER_ALL } from "../../extensions/lib/call-order";
 import { CrossReviewRefusal, currentBlobs, ledgerPath, resolveRepoTargets, runGate, spawnExec } from "../../extensions/lib/cross-review";
 import { FinalizeChecksRefusal, finalizeChecksNote, publicationBase, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
@@ -213,6 +214,7 @@ export const finalizeTool = (pi: ToolApi): CustomTool<any, any> => ({
   name: "git_finalize",
   label: "Git Finalize",
   loadMode: "essential",
+  ...AFTER_ALL,
   description:
     "Main commits and pushes exact cwd-relative files in one repo (no globs/directories) with message. For verified CUELO wt/ → main only, publishTarget:'main' also runs git_integrate; otherwise omit or ''. " +
     "Behind-only syncs first. Resolve cross_review and slop_check on current gated files; crossReviewHighRisk is a files subset. Matching .finalize-checks.json checks run before commit. Waivers need ledger reasons, no dialog; not allowed with main integration. " +

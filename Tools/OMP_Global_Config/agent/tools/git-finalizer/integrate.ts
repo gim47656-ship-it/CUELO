@@ -19,6 +19,7 @@ import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
+import { AFTER_ALL } from "../../extensions/lib/call-order";
 import { isCheckCommand } from "../../extensions/command-guard/check-output-hint";
 import { matchBlockedCommand } from "../../extensions/command-guard/matcher";
 import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec, type SessionRun } from "../../extensions/lib/cross-review";
@@ -1197,6 +1198,7 @@ async function abort(repo: Repo) {
 export const integrateTool = (pi: ToolApi, session?: SessionPush): CustomTool<any, any> => ({
   name: "git_integrate",
   label: "Git Integrate",
+  ...AFTER_ALL,
   description:
     "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
     + " Publishing wt/nightly-* never touches the main checkout. Other branches only fast-forward a clean, idle main checkout on the target branch; a warning does not undo the push."

@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { completeReviewer } from "./cross-review";
 import { agyAccountSetting, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
+import { AFTER_CHANGES } from "./lib/call-order";
 import { ReviewerCallError } from "./lib/cross-review";
 import { modelRoleSelector } from "./lib/model-routes";
 import { slopLedgerPath } from "./lib/slop-gate";
@@ -105,7 +106,7 @@ async function checkSlop(params: SlopCheckParams, ctx: Pick<ExtensionContext, "a
 export default function slopGate(pi: ExtensionAPI): void {
   const z = pi.zod;
   pi.registerTool({
-    name: "slop_check", label: "Slop Check", loadMode: "discoverable", approval: "read",
+    name: "slop_check", label: "Slop Check", loadMode: "discoverable", approval: "read", ...AFTER_CHANGES,
     description: "Review visible artifacts, not source/internal files or undeclared Markdown (.slop-gate.json visible adds targets). files + authors; text goes to one reviewer selected by author family (Anthropic author → OpenAI slot, else Anthropic slot). Only when modelRoles.slopJudge is agy/<model> does the agy judge (Google) go first, with that reviewer as fallback. Only detected Korean/English gets style passes. Re-review changed bytes. Main-only resolve: reviewId + resolutions[{id,status:\"refuted\",evidence}]. Advisory on-demand review: it never blocks commit or turn end (only the deterministic middle-dot rule blocks git_finalize); never bypass errors.",
     parameters: z.object({
       action: z.string().optional().describe("review(default) or resolve"),

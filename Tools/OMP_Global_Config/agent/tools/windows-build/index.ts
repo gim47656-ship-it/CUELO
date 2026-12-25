@@ -1,6 +1,7 @@
 import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
 import { access, mkdir, readFile } from "node:fs/promises";
 import { posix, win32 } from "node:path";
+import { AFTER_CHANGES } from "../../extensions/lib/call-order";
 import { selectGitExecutor } from "../git-finalizer/wsl-git";
 
 /**
@@ -355,6 +356,7 @@ const factory: CustomToolFactory = (pi) => ({
   name: "windows_build",
   label: "Windows Build",
   loadMode: "essential",
+  ...AFTER_CHANGES,
   description:
     "Build a Windows-only project (.sln/.slnx/*proj, e.g. VB.NET or C# WinForms on a /mnt/<drive> or X:\\ path) with Windows MSBuild from WSL. "
     + "Locates MSBuild through vswhere.exe, converts paths with wslpath, runs `MSBuild -nologo -m` with a UTF-8 file logger, and returns exit code, MSBuild path/version, error/warning counts, the first error lines, the log path and the built source (repository HEAD SHA plus uncommitted changes under the project folder, read just before the build). "

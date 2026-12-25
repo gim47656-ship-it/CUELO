@@ -4,6 +4,7 @@ import { mkdir, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AFTER_CHANGES } from "../../extensions/lib/call-order";
 import { buildOnVm, clampCpu, type BuildAction, type BuildEngine, type VmBuildOptions, type VmBuildRun } from "./build";
 import { cancellable, Cancelled, runProcess, type Runner } from "./remote";
 import { appendVmBuildRecord, vmBuildLedgerPath, type VmBuildRecord } from "./ledger";
@@ -264,6 +265,7 @@ const vmBuildTool: CustomToolFactory = (pi) => ({
   label: "VM Build",
   // VM 빌드 때만 쓰므로 시작 프롬프트에는 명령 목록으로만 제공한다.
   loadMode: "discoverable",
+  ...AFTER_CHANGES,
   description:
     "Push the Linux source of truth one way to its Windows VM copy over SSH (mapping in ~/.omp/agent/vm-build.json, e.g. `ssh winboat`), then optionally build or test it there. "
     + "mode commit fast-forwards the VM branch to the Linux branch HEAD; mode snapshot also sends uncommitted Linux changes as a detached snapshot commit (Linux index, refs and files stay untouched). "
