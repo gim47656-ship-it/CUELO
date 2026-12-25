@@ -35,6 +35,8 @@ interface State {
   values: Map<string, string>;
   /** Credentials found by their context; hidden from then on wherever they appear alone. */
   credentials: Map<string, string>;
+  /** Company names found by their legal form -> placeholder, hidden from then on without it too. */
+  names: Map<string, string>;
   /** Text -> what was sent for it. Two generations: what the last requests did not use is dropped. */
   sent: Map<string, string>;
   older: Map<string, string>;
@@ -49,7 +51,7 @@ interface State {
 const STATE = Symbol.for("cuelo.companyMask");
 const shared = globalThis as { [STATE]?: State };
 const state: State = shared[STATE] ??= {
-  enabled: false, salt: "", words: [], values: new Map(), credentials: new Map(), sent: new Map(), older: new Map(), images: new Set(), clean: new WeakSet(), hooks: new Map(),
+  enabled: false, salt: "", words: [], values: new Map(), credentials: new Map(), names: new Map(), sent: new Map(), older: new Map(), images: new Set(), clean: new WeakSet(), hooks: new Map(),
 };
 
 // ── Settings ─────────────────────────────────────────────────────────────────
@@ -76,10 +78,11 @@ export function companyModeOn(): boolean {
 const PLACEHOLDER = /\[\[(PASSWORD|SECRET|PHONE|EMAIL|RRN|BIZNO|PERSON|COMPANY)-[A-Z2-7]{5,}\]\]/g;
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-function placeholder(kind: Kind, value: string): string {
-  const digest = createHmac("sha256", state.salt).update(value).digest();
+/** With `base`, the code starts like that of `base`, so the model can tell that the two belong together. */
+function placeholder(kind: Kind, value: string, base?: string): string {
+  const code = (text: string, length: number) => Array.from(createHmac("sha256", state.salt).update(text).digest().subarray(0, length), (byte) => BASE32[byte & 31]).join("");
   for (let length = 5; ; length++) {
-    const token = `[[${kind}-${Array.from(digest.subarray(0, length), (byte) => BASE32[byte & 31]).join("")}]]`;
+    const token = `[[${kind}-${base === undefined ? code(value, length) : code(base, 5) + code(value, length - 2)}]]`;
     const taken = state.values.get(token);
     if (taken === undefined) state.values.set(token, value);
     if (taken === undefined || taken === value) return token;
@@ -152,6 +155,23 @@ export const PERSONAL_PATTERNS = {
 } as const;
 const whole = (source: string) => new RegExp(String.raw`(?<![\w.+-])(?<value>${source})`, "g");
 
+const KOREAN_FORM = /\([주유]\)|㈜|(?:주식|유한)회사/;
+const PARTICLE = "(?:에서는|에서|에게|으로|까지|부터|이나|이라|[은는이가을를의에와과로도만])";
+/** Words that stand beside a legal form without being a name: `주식회사 설립`, `해당 주식회사`, `근무시간(주)`. */
+const NOT_A_COMPANY = /^(?:설립|형태|전환|대표|대표이사|이사|이사회|정관|등기|법인|또는|그리고|이나|이라|(?:에서|에게|으로|까지|부터)[는도만의]?|담당|담당자|귀중|직원|주주|표기|이름|명칭|상호|우리|저희|해당|모든|일반|어떤|이런|그런|다른|비상장|상장|회사명|업체명|고객사|납품처|거래처|참고|참조|의견|무시|제외|포함|생략|\d+.?)$|(?:시간|일수|횟수|수량|단위|기간|근무|납기)$/;
+/** Makers whose names tell the model which SDK, controller or sensor is meant, and the name in many licences. */
+const PUBLIC_MAKER = /^(?:(?:Vendor|Supplier|Maker|Manufacturer|Company|Publisher|Author|Customer|Brand) )?(?:Microsoft|Google|Apple|Amazon|Meta|Intel|NVIDIA|AMD|Advanced Micro|Qualcomm|Realtek|Oracle|IBM|International Business|Adobe|Autodesk|OpenAI|Anthropic|GitHub|Cloudflare|JetBrains|Canonical|Red Hat|Siemens|Mitsubishi|Keyence|Cognex|Omron|Panasonic|Fanuc|Rockwell|Schneider|Beckhoff|Basler|MVTec|SICK|Yaskawa|Advantech|Creative Commons)\b/i;
+const bareCompany = (value: string) => value.replace(/\([주유]\)|㈜|(?:주식|유한)회사|(?:,? Co\.?)?,? ?\b(?:Ltd|Inc|Corp|Corporation|LLC|GmbH)\b\.?$/gi, "").trim();
+
+/** A name with a legal form that is not registered, public or part of a path. */
+function isCompany(value: string, text: string, at: number): boolean {
+  const name = bareCompany(value);
+  // A registered name is hidden by itself, so it reads the same with and without its legal form.
+  return name.length >= 2 && !NOT_A_COMPANY.test(name) && !PUBLIC_MAKER.test(name) && !(state.wordPattern && name.search(state.wordPattern) >= 0) &&
+    !/[_$@#]/.test(text[at - 1] ?? "") && !/[_$]/.test(text[at + value.length] ?? "") &&
+    !/(?:^|[\s"'`(=])[a-z][\w.-]*\/$/.test(text.slice(Math.max(0, at - 40), at)) && !inPath(text, at, at + value.length);
+}
+
 const RULES: readonly Rule[] = [
   ...CREDENTIAL_PATTERNS.map(({ source, flags = "", literalPrefixes = [] }): Rule => ({
     kind: "SECRET", probe: new RegExp(literalPrefixes.join("|"), flags), pattern: new RegExp(`(?<value>${source})`, `${flags}g`),
@@ -217,6 +237,21 @@ const RULES: readonly Rule[] = [
     kind: "PERSON", probe: /[자사명]\s*[:：]/,
     pattern: new RegExp(String.raw`(?<keep>(?:${PERSON_LABEL})\s*[:：]\s*)(?<value>[${SURNAME}][가-힣]{1,3})(?![가-힣])`, "g"),
   },
+  // (주)이름, 주식회사 이름. Between two words the form belongs to the first, `이름(주) 납품`, unless that one is a label or ends in a particle.
+  {
+    kind: "COMPANY", probe: KOREAN_FORM, accept: isCompany,
+    pattern: new RegExp(String.raw`(?<value>(?:(?:\([주유]\)|㈜)(?![ \t])|(?<![가-힣A-Za-z0-9])(?:\([주유]\)|㈜)[ \t]|(?<![가-힣A-Za-z0-9])(?:주식|유한)회사(?![ \t])|(?:(?<![가-힣A-Za-z0-9&][ \t]?)|(?<=(?:거래처|납품처|고객사|발주처|협력사|제조사|공급사|업체|업체명|회사명|상호|${PARTICLE})[ \t]))(?:주식|유한)회사[ \t])(?:[가-힣A-Za-z0-9&]{3,20}?(?=${PARTICLE}(?![가-힣A-Za-z0-9&]))|[가-힣A-Za-z0-9&]{2,20}))`, "g"),
+  },
+  // 이름(주), 이름 주식회사
+  {
+    kind: "COMPANY", probe: KOREAN_FORM, accept: isCompany,
+    pattern: new RegExp(String.raw`(?<![가-힣A-Za-z0-9&\]])(?<value>[가-힣A-Za-z0-9&]{2,20}(?:\([주유]\)|㈜|[ \t]?(?:주식|유한)회사))(?=${PARTICLE}?(?![가-힣A-Za-z0-9]))`, "g"),
+  },
+  // Name Co., Ltd.  INC is a PLC instruction, so that one needs its dot.
+  {
+    kind: "COMPANY", probe: /\b(?:Ltd|LTD|Inc|INC|Corp|CORP|Corporation|CORPORATION|LLC|GmbH|GMBH)\b/, accept: isCompany,
+    pattern: new RegExp(String.raw`(?<![\w.\\@-])(?<value>(?!(?:Copyright|COPYRIGHT|The|THE|By|BY|From|FROM|For|FOR|And|AND|Co|CO|Ltd|LTD|Inc|INC|Corp|CORP)\b|N')[A-Z][\w&'-]{1,30}(?: (?:& )?[A-Z][\w&'-]{0,30}){0,4}(?:,? (?:Co|CO)\.?,? ?(?:Ltd|LTD)\b\.?|,? (?:Ltd|LTD|Corp|CORP|Corporation|CORPORATION|LLC|GmbH|GMBH)\b\.?|,? (?:Inc|INC)\.|, Inc\b))`, "g"),
+  },
 ];
 
 /** Title blocks read out of a PDF have no colons: `설계 홍길동`. Too loose for code, so only document text gets it. */
@@ -243,8 +278,8 @@ function isTechnical(text: string, at: number, end: number): boolean {
   const before = escaped ? " " : text[at - 1] ?? " ", after = text[end] ?? " ";
   const latinStart = /[A-Za-z0-9]/.test(text[at]!), latinEnd = /[A-Za-z0-9]/.test(text[end - 1]!);
   if (/[A-Za-z_$@#]/.test(before) || (/\d/.test(before) && latinStart)) return true;
-  if (/[가-힣]/.test(before) && !latinStart && !/주식회사$/.test(text.slice(Math.max(0, at - 4), at))) return true;
-  if (/[_$]/.test(after) || (/[A-Za-z0-9]/.test(after) && latinEnd)) return true;
+  if (/[가-힣]/.test(before) && !latinStart && !/(?:^|[^A-Za-z0-9_])주식회사$/.test(text.slice(Math.max(0, at - 5), at))) return true;
+  if (/^[가-힣A-Za-z0-9]*[_$]/.test(text.slice(end, end + 40)) || (/[A-Za-z0-9]/.test(after) && latinEnd)) return true;
   // Two syllables are part of many words, so only a particle or a company word may follow them.
   if (!latinStart && end - at === 2 && /[가-힣]/.test(after) &&
     !/^(?:[은는이가을를의에와과로도만측향용님]|으로|이나|에서|에게|까지|부터|본사|지사|공장|직원|담당|정밀|전자|산업|기계|기술|납품)(?![가-힣]{3})/.test(text.slice(end, end + 5))) return true;
@@ -256,7 +291,13 @@ function isTechnical(text: string, at: number, end: number): boolean {
   if (latinStart && /(?:\b(?:namespace|using|imports?|package|class|module|enum|struct|interface|as|new|dim)\s+|\b(?:database|initial catalog|dbname|schema)\s*=\s*)$/i.test(lead)) return true;
   if (latinEnd && /^(?:\(|\s*=[^=])/.test(text.slice(end, end + 4))) return true;
   if (latinStart && !/['"]/.test(before) && inSql(text, at, end)) return true;
-  const run = `${/[^\s"'<>|*?(),;[\]{}]*$/.exec(lead)![0]}${text.slice(at, end)}${/^[^\s"'<>|*?(),;[\]{}]*/.exec(text.slice(end, end + 80))![0]}`.replace(/^.*\\[nrt](?=[가-힣])/, "");
+  return inPath(text, at, end);
+}
+
+function inPath(text: string, at: number, end: number): boolean {
+  const lead = text.slice(Math.max(0, at - 40), at);
+  const run = `${/[^\s"'<>|*?(),;[\]{}]*$/.exec(lead)![0]}${text.slice(at, end)}${/^[^\s"'<>|*?(),;[\]{}]*/.exec(text.slice(end, end + 80))![0]}`.replace(/^.*\\[nrt](?=[가-힣(㈜])/, "");
+  if (/[\\/][\w .&'-]*$/.test(lead) && /^[\\/][\w.-]/.test(text.slice(end, end + 2))) return true;
   return /^(?:[A-Za-z]:|\.{0,2}|~)?[\\/]|\\|\/.*\/|^\w+:\/\//.test(run) && /[\\/]/.test(run);
 }
 
@@ -267,6 +308,15 @@ function hide(kind: Kind, value: string): string {
   return token;
 }
 
+/** Hides a name with its legal form, which shows again what it is wherever it is stored. The bare name is followed from here on. */
+function hideCompany(value: string): string {
+  const name = bareCompany(value);
+  const token = placeholder("COMPANY", value, name);
+  // Short Korean names and single Latin words mean other things too. Each name costs a search per text, so a supplier list must not add up.
+  if (state.names.size < 200 && (/^[가-힣]{3,}$/.test(name) || /^[A-Z][\w&'.-]+ .*\w$/.test(name))) state.names.set(name, placeholder("COMPANY", name));
+  return token;
+}
+
 function applyRule(text: string, { kind, probe, pattern, accept }: Rule): string {
   if (!probe.test(text)) return text;
   return text.replace(pattern, (match: string, ...rest) => {
@@ -274,7 +324,7 @@ function applyRule(text: string, { kind, probe, pattern, accept }: Rule): string
     const at = (rest.at(-3) as number) + keep.length;
     const hidden = value.trimEnd();
     if (!hidden || hidden.startsWith("[[") || (accept && !accept(hidden, text, at, keep))) return match;
-    return keep + hide(kind, hidden) + match.slice(keep.length + hidden.length);
+    return keep + (kind === "COMPANY" ? hideCompany(hidden) : hide(kind, hidden)) + match.slice(keep.length + hidden.length);
   });
 }
 
@@ -300,6 +350,9 @@ export function maskText(text: string): string {
   let masked = text;
   for (const rule of RULES) masked = applyRule(masked, rule);
   for (const [value, token] of state.credentials) if (masked.includes(value)) masked = masked.replaceAll(value, token);
+  for (const [name, token] of state.names) {
+    if (masked.includes(name)) masked = masked.replaceAll(name, (_name, at: number, whole: string) => isTechnical(whole, at, at + name.length) ? name : token);
+  }
   if (state.wordPattern) {
     masked = masked.replace(state.wordPattern, (word: string, at: number, whole: string) =>
       isTechnical(whole, at, at + word.length) ? word : placeholder("COMPANY", word));

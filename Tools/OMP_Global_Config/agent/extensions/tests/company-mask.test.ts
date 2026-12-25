@@ -64,6 +64,23 @@ describe("hidden", () => {
     ["password in Korean", `<Password>가상암호7788!</Password>`, "가상암호"],
     ["quoted in a connection string", `Server=db;User Id=sa;Password="Blue Moon; 7799!";Database=Plant;`, "Moon"],
     ["quoted in a VB literal", `cn = "Server=db;Password=""Red Moon 1"";Database=Plant"`, "Moon"],
+    ["company with a prefix", "(주)한결테크에서 받은 도면", "한결테크"],
+    ["company behind a label", "납품처 (주)한결테크, 발주 ㈜누리기공", "누리기공"],
+    ["company after 주식회사", "거래처 주식회사 다온산업 도면", "다온산업"],
+    ["company before 주식회사", "미르정공 주식회사는 확인함", "미르정공"],
+    ["company with a suffix", "솔빛전자(주) 귀중", "솔빛전자"],
+    ["two companies", "라온금속(주)와 (주)하늘기계", "하늘기계"],
+    ["company in Latin", "Copyright 2026 HANGYEOL TECH CO., LTD.", "HANGYEOL"],
+    ["company in a C# attribute", `[assembly: AssemblyCompany("Nuri Works Inc.")]`, "Nuri"],
+    ["company in a SQL literal", `SET NAME = N'NURI WORKS LTD.'`, "NURI"],
+    ["suffix in front of a word", "도담정밀(주) 납품 완료", "도담정밀"],
+    ["주식회사 in front of a word", "보람기전 주식회사 납품 완료", "보람기전"],
+    ["주식회사 after a particle", "도면은 주식회사 청솔산기에서 받음", "청솔산기"],
+    ["companies joined by a slash", "Blue Lake Inc./Stone Hill Ltd. 비교", "Stone"],
+    ["주식회사 attached behind a word", "신규 주식회사해솔산업", "해솔산업"],
+    ["주식회사 with a long particle", "늘봄기공 주식회사에서는 확인함", "늘봄기공"],
+    ["a maker's word inside another name", "Big Apple Logistics LLC", "Logistics"],
+    ["a name that begins like a particle", "(주)이나텍", "이나텍"],
   ];
   test.each(cases)("%s", (_name, text, secret) => {
     const masked = maskText(text);
@@ -80,6 +97,12 @@ describe("hidden", () => {
     expect(text).not.toMatch(/홍길동|김철수/);
     expect(text).toContain("재질 SUS304 검토 요청");
   });
+  test("a company found by its legal form is hidden without it afterwards, and the two read alike", () => {
+    const [, whole] = /^\[\[COMPANY-(\w+)\]\]에서 요청$/.exec(maskText("(주)새벽산업에서 요청"))!;
+    const [, bare] = /^\[\[COMPANY-(\w+)\]\]는 급함$/.exec(maskText("새벽산업는 급함"))!;
+    expect(whole!.slice(0, 5)).toBe(bare!.slice(0, 5));
+    expect(maskText("class 새벽산업_Form")).toBe("class 새벽산업_Form");
+  });
 });
 
 describe("kept", () => {
@@ -95,6 +118,9 @@ describe("kept", () => {
     `SELECT * FROM GAON AS customer WHERE customer.id = 1`, `SELECT * FROM GAON customer WHERE customer.id = 1`, `12:FROM GAON`, `SELECT a FROM T GROUP BY GAON`,
     `string password="", host="192.168.0.31", database="";`, `cn = "Server=db;Password='" & txtPw.Text & "';Database=Plant"`,
     `cn = "Server=db;Password=" + pw.Trim() + ";Database=Plant"`, `cn = "Server=db;Password="+pw+";Database=Plant"`,
+    `주식회사 설립 절차`, `해당 주식회사는 상장사`, `주식회사의 대표`, `근무시간(주) 40`, `D:\\도면\\(주)한결테크\\베이스.dwg`, `INC D100`, `LD M0 INC D0`,
+    `Copyright (c) Microsoft Corporation. All rights reserved.`, `KEYENCE CORPORATION IL-100`, `Mitsubishi Electric Corporation FX5U`, `ADD, SUB, MUL, DIV, INC, DEC`, `(주) 무시`,
+    `Vendor Microsoft Corporation`, `class 도담정밀주식회사_Form {}`, `src/Blue River Inc./main.cs`, `src/Acme Inc.`, `class My주식회사다온산업 {}`,
   ])("%s", (text) => { expect(maskText(text)).toBe(text); });
 });
 
