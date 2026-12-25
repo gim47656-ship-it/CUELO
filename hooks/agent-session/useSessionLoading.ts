@@ -7,15 +7,16 @@ import { rememberWorktreeNotice, type SessionWorktreeNotice } from "@/lib/sessio
 import type { ContextUsage, SlashCommandInfo } from "@/lib/omp-types";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
 import { mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
-import { withLocalCommandOutputs } from "@/lib/transcript-plan";
+import { isLocalCommandEntryId, withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { SessionData, AgentStateResponse, ThinkingLevelOption, SelectedModel, SlashCommandsResponse } from "./types";
 import { normalizeQueuedMessages, createClientId } from "./helpers";
 import type { SessionStateApi } from "./useSessionState";
 import { fetchAgentState, fetchTranscript, preloadSession, rememberSession, type SessionSeed } from "./session-preload";
+import { messagesAddedDuringRead, transcriptIncludesEntry } from "./session-snapshot";
 
 export function useSessionLoading(ctx: SessionStateApi) {
   const {
-    newSessionCwd, onSessionCreated, isNew, setData, setLoading, setError, setActiveLeafId, setCompactedWork, messagesRef,
+    newSessionCwd, onSessionCreated, isNew, setData, setLoading, setError, setActiveLeafId, setCompactedWork, messagesRef, entryIdsRef,
     setNewSessionDefaultModel, toolPreset, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     contextGenRef, setContextUsage, setSystemPrompt, setCurrentModelOverride, setPendingModel,
     setSlashCommands, setSlashCommandsLoading, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages,
@@ -33,6 +34,8 @@ export function useSessionLoading(ctx: SessionStateApi) {
   const openAbortRef = useRef<AbortController | null>(null);
   /** The newest transcript read failed; the next proof that the server answers reads it again. */
   const transcriptMissedRef = useRef(false);
+  /** Counts branch views put on screen, so a transcript asked for before one does not take the view back. */
+  const contextShownRef = useRef(0);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, prefetchedData?: SessionSeed | null) => {
     if (sessionIdRef.current !== sid) return null;
@@ -40,15 +43,36 @@ export function useSessionLoading(ctx: SessionStateApi) {
     const signal = openAbortRef.current?.signal;
     const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid, loadSeqRef);
     const stateLoad = includeState ? beginSessionLoad(sessionIdRef, sessionGenRef, sid, stateSeqRef) : null;
-    const applyTranscript = (d: SessionData, applyThinking: boolean) => {
+    const contextShown = contextShownRef.current;
+    const branchShown = () => contextShownRef.current !== contextShown;
+    // The rows and entry on screen when the read began. A snapshot event replaces both while a phone still downloads.
+    let shownBefore = messagesRef.current;
+    let entryBefore = sessionSnapshotEntryIdRef.current;
+    const isOutdated = (d: SessionData) => sessionSnapshotEntryIdRef.current !== entryBefore
+      && !transcriptIncludesEntry(d, sessionSnapshotEntryIdRef.current);
+    // What the reader sent or a run delivered during the read is newer than the answer and stays below it.
+    const addedDuringRead = (d: SessionData): AgentMessage[] => {
+      const local = new Set<AgentMessage>(localCommandOutputsRef.current.outputs.map((output) => output.message));
+      const recorded = (messages: AgentMessage[]) => local.size ? messages.filter((message) => !local.has(message)) : messages;
+      const now = recorded(messagesRef.current);
+      const added = sessionSnapshotEntryIdRef.current === entryBefore
+        ? messagesAddedDuringRead(d.context.messages, recorded(shownBefore), now) : null;
+      if (added) return added;
+      // The rows were replaced, not extended: only those past the recorded ones are still live.
+      const tracked = entryIdsRef.current.filter((id) => !isLocalCommandEntryId(id)).length;
+      return messagesAddedDuringRead(d.context.messages, now.slice(0, tracked), now) ?? [];
+    };
+    const applyTranscript = (d: SessionData, applyThinking: boolean, added: AgentMessage[]) => {
       setData(d);
       setActiveLeafId(d.leafId);
       sessionSnapshotEntryIdRef.current = d.leafId ?? null;
       const transcript = withLocalCommandOutputs(
-        d.context.messages,
+        added.length ? [...d.context.messages, ...added] : d.context.messages,
         d.context.entryIds ?? [],
         localCommandOutputsRef.current.sessionId === sid ? localCommandOutputsRef.current.outputs : [],
       );
+      entryBefore = sessionSnapshotEntryIdRef.current;
+      shownBefore = added.length ? transcript.messages.filter((message) => !added.includes(message)) : transcript.messages;
       updateMessages(transcript.messages);
       updateEntryIds(transcript.entryIds);
       setCompactedWork(d.context.compactedWork ?? null);
@@ -69,21 +93,26 @@ export function useSessionLoading(ctx: SessionStateApi) {
       if (!prefetchedData && showLoading && includeState) {
         prefetchedData = await Promise.resolve(preloadSession(sid, signal)).catch(() => null);
         if (!load.isCurrent()) return null;
-        if (prefetchedData?.preload?.stale && load.isLatest()) {
-          applyTranscript(prefetchedData, true);
+        if (prefetchedData?.preload?.stale && load.isLatest() && !branchShown() && !isOutdated(prefetchedData)) {
+          const added = addedDuringRead(prefetchedData);
+          applyTranscript(prefetchedData, true, added);
           // Showing it dropped the kept copy; without that the full read below downloads it again.
-          if (!prefetchedData.context.brief) rememberSession(prefetchedData);
+          if (!prefetchedData.context.brief && !added.length) rememberSession(prefetchedData);
         }
       }
       const preload = prefetchedData?.preload;
-      const originalMessages = messagesRef.current;
       let d: SessionData | null = preload?.stale ? null : prefetchedData ?? null;
-      if (!d) {
+      while (!d || (load.isLatest() && !branchShown() && isOutdated(d))) {
+        if (d) {
+          // Older than a snapshot shown meanwhile. The next read starts after that snapshot, so it is the newer one.
+          shownBefore = messagesRef.current.slice(0, entryIdsRef.current.length);
+          entryBefore = sessionSnapshotEntryIdRef.current;
+        }
         d = await fetchTranscript(sid, signal);
         if (!load.isCurrent()) return null;
         if (!d) {
           if (load.isLatest()) transcriptMissedRef.current = false;
-          if ((showLoading || preload?.stale) && load.isLatest() && messagesRef.current === originalMessages) {
+          if ((showLoading || preload?.stale) && load.isLatest() && messagesRef.current === shownBefore) {
             setData(null);
             setActiveLeafId(null);
             updateMessages([]);
@@ -96,12 +125,13 @@ export function useSessionLoading(ctx: SessionStateApi) {
       }
       if (load.isLatest()) transcriptMissedRef.current = false;
       // 같은 세션에서 더 늦게 시작한 호출이 있으면 이 응답은 옛 스냅샷이라 화면에 쓰지 않는다. 상태 조회는 그대로 이어 간다.
-      const applyData = load.isLatest() && (!preload?.stale || messagesRef.current === originalMessages);
+      const applyData = load.isLatest() && !branchShown();
       // includeState는 아래에서 live 상태를 직접 읽으므로 이전 관측값에 기대지 않는다.
       const liveThinking = !includeState && liveThinkingSessionRef.current === sid;
       if (applyData) {
-        applyTranscript(d, !liveThinking);
-        rememberSession(d);
+        const added = addedDuringRead(d);
+        applyTranscript(d, !liveThinking, added);
+        if (!added.length) rememberSession(d);
       }
       if (!stateLoad) {
         if (!applyData) return null;
@@ -173,7 +203,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
     } finally {
       if (!messagesLoaded && load.isLatest()) setLoading(false);
     }
-  }, [applyTodoSnapshot, updateEntryIds, updateMessages, liveThinkingSessionRef, localCommandOutputsRef, messagesRef, modelSwitchPendingRef, sessionIdRef, sessionGenRef, loadSeqRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage, setCurrentModelOverride, setData, setEffectiveThinkingLevel, setError, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setLoading, setQueuedMessages, setSubagents, setSystemPrompt, setThinkingCeiling, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
+  }, [applyTodoSnapshot, updateEntryIds, updateMessages, entryIdsRef, liveThinkingSessionRef, localCommandOutputsRef, messagesRef, modelSwitchPendingRef, sessionIdRef, sessionGenRef, loadSeqRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage, setCurrentModelOverride, setData, setEffectiveThinkingLevel, setError, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setLoading, setQueuedMessages, setSubagents, setSystemPrompt, setThinkingCeiling, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
 
   /**
    * Final live turns arrive only after their session append is flushed. Keep
@@ -205,7 +235,10 @@ export function useSessionLoading(ctx: SessionStateApi) {
         contextUsage?: ContextUsage;
       };
       if (contextGenRef.current !== gen || !load.isCurrent()) return;
+      contextShownRef.current += 1;
       sessionSnapshotEntryIdRef.current = leafId;
+      // A transcript that landed during this read named its own leaf.
+      setActiveLeafId(leafId);
       const transcript = withLocalCommandOutputs(
         d.context.messages,
         d.context.entryIds ?? [],
@@ -219,7 +252,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
     } catch (e) {
       console.error("Failed to load context:", e);
     }
-  }, [updateEntryIds, updateMessages, contextGenRef, localCommandOutputsRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setCompactedWork, setContextUsage]);
+  }, [updateEntryIds, updateMessages, contextGenRef, localCommandOutputsRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setActiveLeafId, setCompactedWork, setContextUsage]);
 
   const toolSeq = useRef(0);
   const [observedTools, setObservedTools] = useState<{ sid: string; preset: ReturnType<typeof getPresetFromTools> | "unknown" }>();

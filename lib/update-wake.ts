@@ -18,6 +18,8 @@ import { getSessionEntries, resolveSessionPath } from "./session-reader";
 import { UPDATE_FAILURE_HEADLINE, UPDATE_WAKE_HEADLINE } from "./harness-notices";
 
 declare global {
+  // update-maintenance 라우트가 시작한 중단 감시자. 요청과 주도 세션이 모두 맞을 때만 탭이 양보한다.
+  var __ompwebInterruptWatcher: ((sessionId: string, requestId: string) => Promise<void> | undefined) | undefined;
   // 같은 request·세션으로 준비 중인 Wake 발화. settle되면 바로 지운다 — 결과를 남기지 않는다.
   var __ompUpdateWakeDispatches: Map<string, Promise<void>> | undefined;
 }
@@ -50,10 +52,8 @@ function wakeMessage(requestId: string, stageHash: string): string {
  * 실패해도 복귀 자체는 성공이다. 자동 재개는 부가 기능이고, 안 되면 사용자가 직접
  * 이어가는 오늘까지의 동작으로 떨어진다.
  *
- * 이 응답이 돌아올 때 대상 세션은 Wake prompt를 실행 중이거나 이미 끝냈다. 성공 발화는
- * `sendInternalPrompt`가 prompt를 실행 중으로 세운 뒤에 돌아오고, claim을 놓친 탭은 먼저
- * claim한 탭의 발화 준비가 settle될 때까지 기다렸다 답한다. 복귀 화면은 이 시점에 한 번만
- * 확인해도 그 run을 놓치지 않는다.
+ * 발화한 탭은 `sendInternalPrompt`가 prompt를 실행 중으로 세운 뒤에 돌아온다. 다른 탭이나
+ * 중단 재개가 이미 맡았으면 그 발화 준비가 끝날 때까지 기다려, 복귀 화면이 run을 놓치지 않게 한다.
  */
 export async function wakeUpdateInitiatorSession(input: {
   requestId: string;
@@ -66,16 +66,20 @@ export async function wakeUpdateInitiatorSession(input: {
   const sessionId = input.sessionId?.trim().toLowerCase() || null;
   const initiator = getUpdateInitiatorSessionId(input.requestId);
   const live = initiator ? getRpcSession(initiator) : undefined;
+  const interrupt = initiator && input.alreadyContinued === undefined
+    ? globalThis.__ompwebInterruptWatcher?.(initiator, input.requestId)
+    : undefined;
   const decision = claimUpdateWake({
     requestId: input.requestId,
     stageHash: input.stageHash,
     clientId: input.clientId,
     sessionId,
-    sessionBusy: input.alreadyContinued === true || (live?.isAlive() === true && live.isRunning()),
+    sessionBusy: input.alreadyContinued === true || !!interrupt || (live?.isAlive() === true && live.isRunning()),
   });
   const dispatches = getWakeDispatches();
   const dispatchKey = `${input.requestId}:${sessionId}`;
   if (!decision.wake) {
+    if (interrupt && decision.reason === "user-already-active") await interrupt;
     // claim을 먼저 가져간 탭이 아직 세션을 되살리거나 확장 바인딩을 기다리는 중이면, 그 준비가
     // settle된 뒤에 답한다. 먼저 답하면 이 탭은 아직 시작되지 않은 run을 확인하고 놓친다.
     // 실패는 그 탭이 기록·반납하고 그대로 던지므로 여기서는 끝나기만 기다린다.
@@ -207,18 +211,24 @@ export async function notifyUpdateFailureToInitiator(input: {
   stageHash: string;
   clientId: string;
   sessionId: string | null;
-}): Promise<UpdateFailureNoticeDecision> {
+}, source: "tab" | "interrupt-resume" = "tab"): Promise<UpdateFailureNoticeDecision> {
   const sessionId = input.sessionId?.trim().toLowerCase() || null;
   const initiator = getUpdateInitiatorSessionId(input.requestId);
   const live = initiator ? getRpcSession(initiator) : undefined;
+  // abort·목표 복원이 끝나기 전에 탭이 claim하면, 재개가 미완료 발화를 성공으로 보고 대기열을 지운다.
+  // clientId는 탭이 보낸 값이므로 중단 재개 호출인지 판정하는 데 쓰지 않는다.
+  const interrupt = initiator && source === "tab" ? globalThis.__ompwebInterruptWatcher?.(initiator, input.requestId) : undefined;
   const decision = claimUpdateFailureNotice({
     requestId: input.requestId,
     stageHash: input.stageHash,
     clientId: input.clientId,
     sessionId,
-    sessionBusy: live?.isAlive() === true && live.isRunning(),
+    sessionBusy: !!interrupt || (live?.isAlive() === true && live.isRunning()),
   });
-  if (!decision.notice) return decision;
+  if (!decision.notice) {
+    if (interrupt && decision.reason === "user-already-active") await interrupt;
+    return decision;
+  }
 
   let stage: "resume" | "prompt" = "resume";
   try {

@@ -100,9 +100,14 @@ function matchesQuantity(expected: number | undefined, part: ReturnType<typeof p
 
 function heat(text: string) {
   if (/맵지\s*않|안\s*(?:맵|매워|매운)|맵게\s*(?:하지|만들지)\s*[마말]|순한\s*맛|辛く(?:しない|しません(?!か)|せず|ない|なく|ならない|ありません)|辛さ控えめ/iu.test(text)) return "mild";
-  if (/(?:không|đừng)\s+(?:làm\s+)?(?:quá\s+)?cay|not\s+(?:too\s+)?spicy|non[- ]?spicy|\bmild\b|no\s+spice|(?:do not|don['’]t) make (?:[\p{L}-]+ ){0,5}spicy/iu.test(text)) return "mild";
+  if (/(?<!\p{L})(?:không|đừng)\s+(?:(?:làm|cho|bỏ|thêm)\s+)?(?:(?:quá\s+)?cay|ớt(?!\s+chuông))(?!\p{L})|not\s+(?:too\s+)?spicy|non[- ]?spicy|\bmild\b|no\s+spice|(?:do not|don['’]t) make (?:[\p{L}-]+ ){0,5}spicy/iu.test(text)) return "mild";
   if (/맵게|매운|매워|辛く|辛い|(?<!\p{L})(?:spicy|cay)(?!\p{L})/iu.test(text)) return "spicy";
 }
+
+// "Not too spicy", or no chili followed by a request for heat, does not satisfy a plain "not spicy".
+const notTooSpicy = /(?<!\p{L})(?:không|đừng)\s+(?:(?:làm|cho)\s+)?quá\s+cay(?!\p{L})/iu;
+const asksForHeat = /(?<!(?<!\p{L})(?:không|đừng)\s+(?:(?:làm|cho|bỏ)\s+)?)(?<!\p{L})(?:làm|cho|thêm)\s+(?:(?:thật|hơi|rất)\s+)?(?:cay|ớt(?!\s+chuông))(?!\p{L})/iu;
+const negatedHeat = /맵지\s*않|안\s*(?:맵|매워|매운)|맵게\s*(?:하지|만들지)\s*[마말]/gu;
 
 function orderCheck(original: string, comparePrices: boolean) {
   const ingredients = ingredientCheck(original);
@@ -116,8 +121,11 @@ function orderCheck(original: string, comparePrices: boolean) {
     ingredient: parts.length > 1 && ingredientCheck(part.clause),
   })).filter(order => order.item === stew || order.count !== undefined || order.spice || order.price || order.ingredient);
   if (!ingredients && !mild && !orders.length) return;
+  const hedged = /너무|あまり|(?<!\p{L})(?:quá|too)(?!\p{L})/iu.test(original);
+  const alsoSpicy = /맵|매운|매워|辛|spicy|(?<!\p{L})cay(?!\p{L})/iu.test(original.replace(negatedHeat, ""));
   return (text: string) => {
-    if (ingredients?.(text) || (mild && heat(text) !== "mild")) return true;
+    if (ingredients?.(text) || (mild && (heat(text) !== "mild" ||
+        (!hedged && notTooSpicy.test(text)) || (!alsoSpicy && asksForHeat.test(text))))) return true;
     const translated = portions(text, comparePrices);
     for (const order of orders) {
       const index = translated.findIndex(part => part.item === order.item &&

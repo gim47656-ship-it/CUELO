@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readOpenRequest } from "../lib/answer-status/open-request";
+import { clearDraft, getDraft } from "../lib/draft-store";
 import { summarizeFinishedTurns } from "../lib/answer-status/turn-summary";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "../lib/transcript-plan";
 import { confirmUpdateResume } from "../lib/update-maintenance-client";
@@ -26,7 +27,9 @@ type Updater = (value: unknown) => unknown;
 type SessionData = NonNullable<AgentSessionOptions["initialData"]>;
 type FixtureOptions = Omit<AgentSessionOptions, "session" | "chatInputRef"> & {
   session: Pick<SessionInfo, "id" | "name" | "cwd"> | null;
-  chatInputRef?: AgentSessionOptions["chatInputRef"] | { current: { restoreSubmission: () => void } };
+  chatInputRef?: AgentSessionOptions["chatInputRef"] | {
+    current: { restoreSubmission: (text: string, images?: unknown, documents?: unknown, key?: string) => void } | null;
+  };
 };
 
 /**
@@ -1473,6 +1476,11 @@ interface NewSessionFixture {
   errors: string[];
   created: number;
   restores: number;
+  /** 각 복원이 돌아간 초안 키. */
+  restoreKeys: (string | undefined)[];
+  closeComposer: () => void;
+  /** 모델 외 세션 명령의 응답을 바꾼다. 없으면 성공. */
+  commandHook: (body: NewSessionCall) => Promise<Response | undefined>;
   ceilingHook: (ceiling?: unknown) => Promise<unknown>;
   createdModel: { provider: string; modelId: string } | null;
   createHook: (body: NewSessionCall) => Promise<unknown>;
@@ -1515,6 +1523,9 @@ function createNewSessionFixture(t: TestContext, options: Partial<Omit<AgentSess
     errors,
     created: 0,
     restores: 0,
+    restoreKeys: [],
+    closeComposer: () => { chatInputRef.current = null; },
+    commandHook: async () => undefined,
     // 기본은 즉시 성공. 지연은 promise를 돌려주고 실패는 throw한다.
     ceilingHook: async () => {},
     // 생성 응답이 돌려주는 모델과 생성·set_model 응답은 시험이 바꾼다. 기본은 모델 없는 즉시 성공.
@@ -1540,9 +1551,15 @@ function createNewSessionFixture(t: TestContext, options: Partial<Omit<AgentSess
     }
     if (body.type === "set_model") await fixture.modelHook({ url: String(input), ...body });
     if (body.type === "set_thinking_ceiling") await fixture.ceilingHook(body.ceiling);
+    const replaced = await fixture.commandHook({ url: String(input), ...body });
+    if (replaced) return replaced;
     return json({ success: true, data: body.type === "get_tools" ? [] : null });
   }) as unknown as typeof fetch;
-  const chatInputRef = { current: { restoreSubmission: () => { fixture.restores += 1; } } };
+  const composer = { restoreSubmission: (_text: string, _images?: unknown, _documents?: unknown, key?: string) => {
+    fixture.restores += 1;
+    fixture.restoreKeys.push(key);
+  } };
+  const chatInputRef: { current: typeof composer | null } = { current: composer };
   function Harness({ capture }: { capture: (value: AgentSessionHook) => void }) {
     capture(useAgentSession(fixtureOptions({
       session: null,
@@ -1568,6 +1585,68 @@ function deferred() {
   return { promise, resolve };
 }
 const connectionFailure = () => { throw new TypeError("connection failed before reaching server"); };
+
+const rejectedPrompt = () => new Response(
+  JSON.stringify({ error: "busy", code: "update_draining", accepted: false }),
+  { status: 503, headers: { "Content-Type": "application/json" } },
+);
+
+test("a new chat's unsent first message returns to that chat's draft, not to the hidden session id", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.commandHook = async (body) => body.type === "prompt" ? rejectedPrompt() : undefined;
+  assert.equal(await f.hook.handleSend("first"), "returned");
+  assert.equal(f.created, 1);
+  assert.deepEqual(f.restoreKeys, ["new:/tmp/new-project"]);
+});
+
+test("a failed session creation returns the message to the new chat's draft, not whichever chat is open", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createHook = async () => connectionFailure();
+  assert.equal(await f.hook.handleSend("first"), "returned");
+  assert.deepEqual(f.restoreKeys, ["new:/tmp/new-project"]);
+});
+
+test("an unsent message is kept in its draft when no composer is on screen", async (t) => {
+  const f = createNewSessionFixture(t);
+  f.createHook = async () => connectionFailure();
+  clearDraft("new:/tmp/new-project");
+  t.after(() => clearDraft("new:/tmp/new-project"));
+  f.closeComposer();
+  assert.equal(await f.hook.handleSend("first"), "returned");
+  assert.equal(getDraft("new:/tmp/new-project")?.value, "first");
+});
+
+test("a rejected shell command goes back only into its own empty draft", async (t) => {
+  const key = "new:/tmp/new-project";
+  const f = createNewSessionFixture(t);
+  f.commandHook = async (body) => body.type === "bash" ? rejectedPrompt() : undefined;
+  clearDraft(key);
+  t.after(() => clearDraft(key));
+  f.closeComposer();
+  await f.hook.handleSend("!ls");
+  assert.equal(getDraft(key)?.value, "!ls");
+  await f.hook.handleSend("!!pwd");
+  assert.equal(getDraft(key)?.value, "!ls", "unsent text is not merged or replaced");
+  assert.deepEqual(f.kinds().filter((kind) => kind === "bash"), ["bash", "bash"], "nothing is sent again");
+});
+
+test("a rejected follow-up returns to the draft shown when the rejection arrives", async (t) => {
+  const f = createNewSessionFixture(t, { onSessionCreated: () => {} });
+  const gate = deferred();
+  f.commandHook = async (body) => {
+    if (body.type !== "follow_up") return undefined;
+    if (body.message === "late") await gate.promise;
+    return rejectedPrompt();
+  };
+  await f.hook.ensureNewSession();
+  // Not promoted yet: the composer still shows the new-chat draft.
+  assert.equal(await f.hook.handleFollowUp("early"), "returned");
+  const late = f.hook.handleFollowUp("late");
+  assert.equal(await f.hook.handleSend("first"), "accepted");
+  gate.resolve();
+  assert.equal(await late, "returned");
+  assert.deepEqual(f.restoreKeys, ["new:/tmp/new-project", "made"]);
+});
 
 test("a failed session creation keeps the tool choice made while waiting", async (t) => {
   const selections: string[] = [];

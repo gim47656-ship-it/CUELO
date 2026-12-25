@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 const CASES = [
   "left-during-start", "abort-then-cancel", "cancel-only", "same-entry", "changed-entry", "retry-entry", "sync-failure",
   "delayed-failure", "pending", "chat", "passive-same", "passive-changed", "passive-missing", "passive-maintenance",
-  "passive-read-failure", "passive-undelivered",
+  "passive-read-failure", "passive-undelivered", "slow-reader",
 ] as const;
 
 if (process.env.EVENTS_ROUTE_CASE) {
@@ -85,7 +85,7 @@ if (process.env.EVENTS_ROUTE_CASE) {
   const { GET } = await import("./route");
   const client = new AbortController();
   const known = scenario === "changed-entry" ? "previous" : "current";
-  const entries = scenario === "delayed-failure" || scenario === "left-during-start" || dialogs.length ? "0" : "1";
+  const entries = ["delayed-failure", "left-during-start", "slow-reader"].includes(scenario) || dialogs.length ? "0" : "1";
   const req = new Request(`http://127.0.0.1/api/agent/s1/events?entries=${entries}&knownEntry=${known}&view=${scenario}`, {
     signal: client.signal,
     headers: scenario === "retry-entry" ? { "Last-Event-ID": "newer" } : {},
@@ -153,6 +153,25 @@ if (process.env.EVENTS_ROUTE_CASE) {
     if (!snapshot.includes("id: after-run\n")) throw new Error(snapshot);
     await reader.cancel();
     if (state.unsubscribed !== 1 || state.watchers !== 0) throw new Error(`cleanup: unsubscribed ${state.unsubscribed}, watchers ${state.watchers}`);
+  } else if (scenario === "slow-reader") {
+    const res = await GET(req, ctx);
+    // Nobody reads yet, and the cumulative copies together exceed the stream's 16 MiB limit.
+    const text = "x".repeat(8 * 1024 * 1024);
+    for (let n = 1; n <= 4; n++) {
+      forward!({ type: "message_update", message: { n, text } });
+      await Bun.sleep(50);
+    }
+    if (state.unsubscribed) throw new Error("A slow reader lost its stream to superseded updates");
+    const reader = res.body!.getReader();
+    if (!decode(await reader.read()).includes('"type":"connected"')) throw new Error("Missing connected frame");
+    const latest = decode(await reader.read());
+    if (!latest.includes('"message":{"n":4,')) throw new Error(`Stale update: ${latest.slice(0, 80)}`);
+    forward!({ type: "message_end", message: { n: 5 } });
+    const end = decode(await reader.read());
+    if (!end.includes('"type":"message_end","message":{"n":5}')) throw new Error(end.slice(0, 80));
+    forward!({ type: "message_update", message: { n: 6 } });
+    await reader.cancel();
+    if (state.unsubscribed !== 1) throw new Error("Slow stream leaked its subscription");
   } else if (scenario.endsWith("-failure")) {
     const intervals = spyOn(globalThis, "setInterval");
     const cleared = spyOn(globalThis, "clearInterval");

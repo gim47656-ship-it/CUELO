@@ -821,6 +821,79 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
     expect(control.fullPrompts.length).toBe(1);
   },
 
+  "복귀 탭이 중단 재개보다 먼저 오거나 재개가 끝난 뒤 와도 대기열 복원을 앞지르거나 두 번 깨우지 않는다": async (mod) => {
+    const requestId = "5".repeat(32);
+    const stageHash = "c".repeat(64);
+    const sid = SID(154);
+    seedPending([sid], { requestId: `update-${requestId}` });
+    const queued = [{ role: "user" as const, content: "keep this", timestamp: 1 }];
+    const drain = { [sid]: { goal: true, followUp: queued } };
+    writeFileSync(pendingPath(), JSON.stringify({ ...readPendingFile(), drain }));
+    seedUpdate(requestId, { initiator: sid, aborted: [sid] });
+    mkdirSync(join(root, "transactions"));
+    writeFileSync(join(root, "transactions", `${requestId}.json`), JSON.stringify({
+      schemaVersion: 2, kind: "ompweb-runtime-transaction", requestId, stageHash, phase: "RESUME_CONFIRMED", success: true,
+      deployment: {
+        completionContractVersion: 1, completed: true, writeSafe: true, completedAtUtc: new Date().toISOString(), requestId, stageHash,
+        service: { ready: true, exact: true, requestId, stageHash },
+        resume: { status: "confirmed", targetCount: 1, confirmedCount: 1 },
+        rollback: { kind: "git-revision", revision: "a".repeat(40), transactionRecorded: true },
+      },
+    }));
+    const { wakeUpdateInitiatorSession } = await import("./update-wake");
+    mod.ensureInterruptWatcher();
+    const tab = (clientId: string) => wakeUpdateInitiatorSession({ requestId, stageHash, clientId, sessionId: SID(155) });
+    const first = tab("returning_tab_first").then((decision) => ({ decision, prompts: control.prompts.length }));
+    expect(control.startCalls).toEqual([]);
+    expect(control.prompts).toEqual([]);
+    expect(await mod.resumeInterruptedSessions()).toEqual([sid]);
+    expect(await first).toEqual({ decision: { wake: false, reason: "user-already-active" }, prompts: 1 });
+    expect(control.states.get(sid)?.followUp).toEqual(queued);
+    expect(control.goalResumes).toEqual([`${sid}@0`]);
+    expect(readPendingFile()).toBeNull();
+    expect(await tab("returning_tab_late")).toEqual({ wake: false, reason: "user-already-active" });
+    expect(control.prompts).toHaveLength(1);
+
+    // 같은 세션에서 시작한 다음 업데이트는 앞 세대의 완료 기억 때문에 건너뛰면 안 된다.
+    const next = "7".repeat(32);
+    seedUpdate(next, { initiator: sid });
+    failUpdate(next);
+    const { notifyUpdateFailureToInitiator } = await import("./update-wake");
+    expect(await notifyUpdateFailureToInitiator({ requestId: next, stageHash, clientId: "returning_tab_next", sessionId: null }))
+      .toMatchObject({ notice: true, sessionId: sid });
+  },
+
+  "실패를 본 탭은 아직 끝나지 않은 abort를 앞지르지 않고 실패 통지 재시도를 중단 재개에 맡긴다": async (mod) => {
+    const requestId = "6".repeat(32);
+    const sid = SID(156);
+    seedPending([sid], { writerPid: process.pid, requestId: `update-${requestId}` });
+    seedUpdate(requestId, { initiator: sid, aborted: [sid] });
+    failUpdate(requestId);
+    control.alive.add(sid);
+    control.abortPending.add(sid);
+    const { notifyUpdateFailureToInitiator } = await import("./update-wake");
+    mod.ensureInterruptWatcher();
+    const tab = () => notifyUpdateFailureToInitiator({ requestId, stageHash: "c".repeat(64), clientId: "returning_tab_failure", sessionId: null });
+    const first = tab();
+    expect(await mod.resumeInterruptedSessions()).toEqual([]);
+    expect(await first).toEqual({ notice: false, reason: "user-already-active" });
+    expect(readPendingFile()?.sessionIds).toEqual([sid]);
+    expect(control.prompts).toEqual([]);
+    control.abortPending.clear();
+    const session = sessionFor(sid);
+    const send = session.sendInternalPrompt;
+    session.sendInternalPrompt = async () => { throw new Error("prompt admission failed"); };
+    expect(await mod.resumeInterruptedSessions()).toEqual([]);
+    expect(failureIds()).toEqual([sid]);
+    const retry = tab();
+    session.sendInternalPrompt = send;
+    expect(await mod.resumeInterruptedSessions()).toEqual([sid]);
+    expect(await retry).toEqual({ notice: false, reason: "user-already-active" });
+    expect(readPendingFile()).toBeNull();
+    expect(control.fullPrompts).toHaveLength(1);
+    expect(control.fullPrompts[0]).toContain(UPDATE_FAILURE_HEADLINE);
+  },
+
   "실패한 업데이트의 주도 세션은 실패 통지로, 나머지는 실패 재개 문구로 한 번씩 잇는다": async (mod) => {
     const requestId = "b".repeat(32);
     seedPending([SID(92), SID(93)], { writerPid: process.pid, requestId: `update-${requestId}` });

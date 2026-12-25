@@ -3,7 +3,8 @@ import type { AgentMessage } from "@/lib/types";
 import { AgentCommandError, isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
 import type { RestoredQueuedMessage } from "@/lib/omp-types";
 import { composeDocumentPrompt, type AttachedDocument } from "@/lib/document-attachments";
-import { mergeRestoredQueuedMessages, type SubmissionOutcome } from "@/lib/draft-store";
+import { mergeRestoredQueuedMessages, insertDraftIfEmpty, restoreDraftSubmission, type ChatDraftImage, type SubmissionOutcome } from "@/lib/draft-store";
+import { stripSuperModeHeader } from "@/lib/harness-contracts/super-mode";
 import type { QueuedMessages, AttachedImage } from "./types";
 import { toDraftImages } from "./helpers";
 import { userMessageKey } from "./session-snapshot";
@@ -16,12 +17,32 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
   const {
     session, newSessionCwd, onSessionForked, isNew, setActiveLeafId, dispatch, setAgentRunning,
     setBashRunning, setPendingBash, setForkingEntryId, setPendingModel, setAgentPhase, setQueuedMessages,
-    dispatchDelivery, nextDeliveryIdRef, sessionIdRef, agentRunningRef, rpcPromptPendingRef,
+    dispatchDelivery, nextDeliveryIdRef, sessionIdRef, agentRunningRef, rpcPromptPendingRef, newSessionPromotedRef,
     completionOutcomeRef, bashRunningRef, executeBashRef, setAutoFollowRef, newSessionModelOverrideRef,
     promptRunIdRef, optimisticUserMessageKeyRef, modelSwitchPendingRef, updateMessages, opts, loadSession,
     loadContext, promoteNewSession, ensureNewSession, syncNewSessionModel, addNotice, cancelEventStreamGrace,
     closeEvents, ensureEventsConnected, resetCompletion, waitForPromptSettlement,
   } = ctx;
+
+  /**
+   * The draft of this conversation, decided when a failure arrives: a new chat keeps its
+   * `new:<cwd>` draft until it is promoted, even once it has an id.
+   */
+  const unsentDraftKey = useCallback((sid: string | null) => session?.id
+    ?? (isNew && newSessionCwd && !newSessionPromotedRef.current ? `new:${newSessionCwd}` : sid ?? undefined),
+  [session, isNew, newSessionCwd, newSessionPromotedRef]);
+
+  const restoreUnsent = useCallback((
+    sid: string | null,
+    text: string,
+    images?: ChatDraftImage[],
+    documents?: AttachedDocument[],
+  ) => {
+    const key = unsentDraftKey(sid);
+    const composer = opts.chatInputRef?.current;
+    if (composer) composer.restoreSubmission?.(text, images, documents, key);
+    else if (key) restoreDraftSubmission(key, stripSuperModeHeader(text).text, images, documents);
+  }, [unsentDraftKey, opts.chatInputRef]);
 
   const handleSend = useCallback(async (
     message: string,
@@ -138,11 +159,11 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
       // The prompt never reached the agent, so restore the user's text and
       // attachments into the input instead of losing them. restoreSubmission
       // avoids clobbering anything typed since.
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        sentSessionId,
         message,
         toDraftImages(images),
         documents,
-        session?.id ?? sentSessionId ?? undefined,
       );
       optimisticUserMessageKeyRef.current = null;
       setAgentRunning(false);
@@ -150,7 +171,7 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
       dispatch({ type: "end" });
       return "returned";
     }
-  }, [isNew, newSessionCwd, session, ensureNewSession, syncNewSessionModel, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, opts.chatInputRef, resetCompletion, updateMessages, agentRunningRef, bashRunningRef, dispatch, executeBashRef, modelSwitchPendingRef, newSessionModelOverrideRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, setAgentPhase, setAgentRunning, setAutoFollowRef, setPendingModel]);
+  }, [isNew, newSessionCwd, session, ensureNewSession, syncNewSessionModel, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, restoreUnsent, resetCompletion, updateMessages, agentRunningRef, bashRunningRef, dispatch, executeBashRef, modelSwitchPendingRef, newSessionModelOverrideRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, setAgentPhase, setAgentRunning, setAutoFollowRef, setPendingModel]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -172,13 +193,16 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
     } catch (e) {
       console.error("Failed to execute shell command:", e);
       addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
-      opts.chatInputRef?.current?.insertIfEmpty(inputText);
+      const key = unsentDraftKey(sessionIdRef.current);
+      const composer = opts.chatInputRef?.current;
+      if (composer) composer.insertIfEmpty(inputText, key);
+      else if (key) insertDraftIfEmpty(key, inputText);
     } finally {
       bashRunningRef.current = false;
       setPendingBash(null);
       setBashRunning(false);
     }
-  }, [addNotice, ensureNewSession, loadSession, opts.chatInputRef, promoteNewSession, session, agentRunningRef, bashRunningRef, sessionIdRef, setAutoFollowRef, setBashRunning, setPendingBash]);
+  }, [addNotice, ensureNewSession, loadSession, opts.chatInputRef, unsentDraftKey, promoteNewSession, session, agentRunningRef, bashRunningRef, sessionIdRef, setAutoFollowRef, setBashRunning, setPendingBash]);
   executeBashRef.current = executeBash;
 
   const handleAbort = useCallback(async () => {
@@ -262,7 +286,8 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
     const sid = sessionIdRef.current;
     if (!sid) {
       addNotice({ type: "error", message: "The session is not ready yet, so the message was returned to the composer." });
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        null,
         message,
         toDraftImages(images),
         documents,
@@ -285,15 +310,15 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
       dispatchDelivery({ type: "fail", id: deliveryId });
       console.error("Failed to steer:", e);
       addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        sid,
         message,
         toDraftImages(images),
         documents,
-        sid,
       );
       return "returned";
     }
-  }, [addNotice, opts.chatInputRef, dispatchDelivery, nextDeliveryIdRef, sessionIdRef]);
+  }, [addNotice, restoreUnsent, dispatchDelivery, nextDeliveryIdRef, sessionIdRef]);
 
   const handlePromptWithStreamingBehavior = useCallback(async (
     message: string,
@@ -304,7 +329,8 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
     const sid = sessionIdRef.current;
     if (!sid) {
       addNotice({ type: "error", message: "The session is not ready yet, so the message was returned to the composer." });
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        null,
         message,
         toDraftImages(images),
         documents,
@@ -328,15 +354,15 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
       dispatchDelivery({ type: "fail", id: deliveryId });
       console.error("Failed to queue prompt:", e);
       addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        sid,
         message,
         toDraftImages(images),
         documents,
-        sid,
       );
       return "returned";
     }
-  }, [addNotice, opts.chatInputRef, dispatchDelivery, nextDeliveryIdRef, sessionIdRef]);
+  }, [addNotice, restoreUnsent, dispatchDelivery, nextDeliveryIdRef, sessionIdRef]);
 
   const handleFollowUp = useCallback(async (
     message: string,
@@ -346,7 +372,8 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
     const sid = sessionIdRef.current;
     if (!sid) {
       addNotice({ type: "error", message: "The session is not ready yet, so the message was returned to the composer." });
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        null,
         message,
         toDraftImages(images),
         documents,
@@ -369,15 +396,15 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
       dispatchDelivery({ type: "fail", id: deliveryId });
       console.error("Failed to follow up:", e);
       addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
-      opts.chatInputRef?.current?.restoreSubmission?.(
+      restoreUnsent(
+        sid,
         message,
         toDraftImages(images),
         documents,
-        sid,
       );
       return "returned";
     }
-  }, [addNotice, opts.chatInputRef, dispatchDelivery, nextDeliveryIdRef, sessionIdRef]);
+  }, [addNotice, restoreUnsent, dispatchDelivery, nextDeliveryIdRef, sessionIdRef]);
 
   const handleAbortCompaction = useCallback(async () => {
     const sid = sessionIdRef.current;
@@ -405,17 +432,12 @@ export function useSessionControls(ctx: SessionStateApi & SessionLoadingApi & Se
         ...(result?.steering ?? []),
         ...(result?.followUp ?? []),
       ]);
-      opts.chatInputRef?.current?.restoreSubmission?.(
-        recalled.text,
-        recalled.images.length ? recalled.images : undefined,
-        undefined,
-        sid,
-      );
+      restoreUnsent(sid, recalled.text, recalled.images.length ? recalled.images : undefined);
     } catch (e) {
       console.error("Failed to recall queued messages:", e);
       addNotice({ type: "error", message: "Failed to recall queued messages" });
     }
-  }, [opts.chatInputRef, addNotice, dispatchDelivery, sessionIdRef, setQueuedMessages]);
+  }, [restoreUnsent, addNotice, dispatchDelivery, sessionIdRef, setQueuedMessages]);
 
   const handleRemoveQueuedMessage = useCallback(async (queue: keyof QueuedMessages, text: string) => {
     const sid = sessionIdRef.current;

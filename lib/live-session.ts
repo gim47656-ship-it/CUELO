@@ -79,7 +79,7 @@ const SIDEBAND_CONNECT_TIMEOUT_MS = 15_000;
  * navigates away cannot send its DELETE, and an orphaned call would otherwise
  * hold a live upstream socket open forever.
  */
-const ORPHAN_GRACE_MS = 60_000;
+export const ORPHAN_GRACE_MS = 60_000;
 /** Session history handed to the live model at call start; each entry is clipped first. */
 const HISTORY_DIGEST_CHARS = 2_400;
 const HISTORY_ENTRY_CHARS = 400;
@@ -95,6 +95,15 @@ export class LiveError extends Error {
   }
 }
 
+export interface LiveReplay {
+  lastId: number;
+  /** `sent` is set once any reader got the event; a reader without a `Last-Event-ID` gets the rest. */
+  events: { id: number; event: LiveEvent; sent: boolean }[];
+}
+
+/** One reader. Returns `false` when its stream is dead and the event was not written. */
+export type LiveListener = (event: LiveEvent, id?: number) => boolean | void;
+
 /**
  * The part of a live call the shared signaling, sideband and event helpers
  * touch. Session calls extend it below; the sessionless interpreter call
@@ -105,14 +114,14 @@ export interface LiveCallCore {
   sideband: WebSocket;
   state: LiveState;
   /** `id` is set only for events a reconnecting reader can ask for again. */
-  listeners: Set<(event: LiveEvent, id?: number) => void>;
+  listeners: Set<LiveListener>;
   sendTail: Promise<void>;
   transcripts: Record<LiveTranscriptRole, LiveTranscriptTurn>;
   lastTranscript: Extract<LiveEvent, { type: "transcript" }> | undefined;
   orphanTimer: NodeJS.Timeout | undefined;
   closed: boolean;
   /** Recent transcript events, kept when the call replays what a dropped reader missed. */
-  replay?: { lastId: number; events: { id: number; event: LiveEvent }[] };
+  replay?: LiveReplay;
 }
 
 interface LiveCall extends LiveCallCore {
@@ -270,15 +279,15 @@ const REPLAY_EVENTS = 1_000;
 
 function emit(call: LiveCallCore, event: LiveEvent): void {
   if (event.type === "transcript") call.lastTranscript = event;
-  let id: number | undefined;
+  let entry: LiveReplay["events"][number] | undefined;
   if (call.replay && (event.type === "transcript" || event.type === "generation-stopped")) {
-    id = ++call.replay.lastId;
-    call.replay.events.push({ id, event });
+    entry = { id: ++call.replay.lastId, event, sent: false };
+    call.replay.events.push(entry);
     if (call.replay.events.length > REPLAY_EVENTS) call.replay.events.shift();
   }
   for (const listener of call.listeners) {
     try {
-      listener(event, id);
+      if (listener(event, entry?.id) !== false && entry) entry.sent = true;
     } catch {
       // A dead SSE writer must not stop the call or the other readers.
     }
@@ -777,7 +786,7 @@ export function armLiveOrphanTimer(call: LiveCallCore, close: () => void): void 
  * Attach one SSE reader and replay the current state to it. The returned
  * detach re-arms the orphan timer once the last reader is gone.
  */
-export function attachLiveListener(call: LiveCallCore, listener: (event: LiveEvent, id?: number) => void, close: () => void): () => void {
+export function attachLiveListener(call: LiveCallCore, listener: LiveListener, close: () => void): () => void {
   if (call.orphanTimer) {
     clearTimeout(call.orphanTimer);
     call.orphanTimer = undefined;

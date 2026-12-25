@@ -210,7 +210,7 @@ export interface SessionSnapshotPayload {
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
-  insertIfEmpty: (content: string) => void;
+  insertIfEmpty: (content: string, targetDraftKey?: string) => void;
   addAttachments: (files: File[]) => void;
   restoreSubmission: (
     text: string,

@@ -84,7 +84,11 @@ export function toToolProgressEvent(event: AgentEvent): AgentEvent | null {
   } : null;
 }
 
-export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: () => void): MessageUpdateCoalescer {
+/**
+ * `isBacklogged` reports that earlier frames are still unread. Updates are cumulative, so on a slow
+ * link only the newest one waits here instead of every superseded copy filling the stream's queue.
+ */
+export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: () => void, isBacklogged?: () => boolean): MessageUpdateCoalescer {
   let pendingUpdate: AgentEvent | null = null;
   // 도구마다 마지막 진행만 남긴다. 다른 이벤트(tool_execution_end 포함) 앞에서 먼저 내보내 순서를 지킨다.
   const pendingTools = new Map<string, AgentEvent>();
@@ -114,6 +118,14 @@ export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: ()
     for (const tool of tools) deliver(tool);
   };
 
+  const schedule = () => {
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (isBacklogged?.()) schedule();
+      else flush();
+    }, MESSAGE_UPDATE_FRAME_MS);
+  };
+
   const push = (event: AgentEvent) => {
     if (closed) return;
     if (event.type === "message_update" || (event.type === "tool_execution_update" && typeof event.toolCallId === "string")) {
@@ -122,12 +134,7 @@ export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: ()
         pendingTools.delete(event.toolCallId as string);
         pendingTools.set(event.toolCallId as string, event);
       }
-      if (!timer) {
-        timer = setTimeout(() => {
-          timer = undefined;
-          flush();
-        }, MESSAGE_UPDATE_FRAME_MS);
-      }
+      if (!timer) schedule();
       return;
     }
     flush();

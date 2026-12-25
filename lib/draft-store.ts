@@ -73,7 +73,10 @@ function restoreDraftsAfterReload(): void {
     const raw = sessionStorage.getItem(RELOAD_DRAFTS_KEY);
     if (!raw) return;
     sessionStorage.removeItem(RELOAD_DRAFTS_KEY);
-    const entries = JSON.parse(raw) as [string, ChatDraft & { draftId?: unknown }][];
+    const stored = JSON.parse(raw) as unknown;
+    // An array is the app's own save before it restarts or replaces the page. A page-hide snapshot
+    // cannot tell a reload from a close or a link, so only a reload of the same entry takes it.
+    const entries = (Array.isArray(stored) ? stored : reloadedDrafts(stored)) as [string, ChatDraft & { draftId?: unknown }][] | null;
     if (!Array.isArray(entries)) return;
     for (const entry of entries) {
       if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") continue;
@@ -98,22 +101,63 @@ function restoreDraftsAfterReload(): void {
   }
 }
 
+/** The history entry this document shows. A reload keeps it; a link, a new tab or another visit does not. */
+function historyEntryKey(): string | null {
+  return (globalThis as { navigation?: { currentEntry?: { key?: string } | null } }).navigation?.currentEntry?.key || null;
+}
+
+function reloadedDrafts(snapshot: unknown): unknown {
+  const { entry, path, drafts: entries } = (snapshot ?? {}) as { entry?: unknown; path?: unknown; drafts?: unknown };
+  const load = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (load?.type !== "reload" || !entry || entry !== historyEntryKey()) return null;
+  const url = new URL(load.name);
+  return path === url.pathname + url.search ? entries : null;
+}
+
+function serializedDrafts() {
+  return [...drafts.entries()].map(([key, draft]) => {
+    const draftId = draftIds.get(key);
+    return [key, draftId ? { ...cloneDraft(draft), draftId } : cloneDraft(draft)];
+  });
+}
+
 export function persistDraftsForReload(): { ok: true } | { ok: false; error: string } {
+  // A save not yet read back must be in memory before it is written over.
+  restoreDraftsAfterReload();
   try {
     if (typeof sessionStorage === "undefined") return { ok: false, error: "sessionStorage unavailable" };
-    sessionStorage.setItem(
-      RELOAD_DRAFTS_KEY,
-      JSON.stringify([...drafts.entries()].map(([key, draft]) => {
-        const draftId = draftIds.get(key);
-        return [key, draftId ? { ...cloneDraft(draft), draftId } : cloneDraft(draft)];
-      })),
-    );
+    sessionStorage.setItem(RELOAD_DRAFTS_KEY, JSON.stringify(serializedDrafts()));
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
+
+/**
+ * For a page leaving for good: keeps the drafts for one reload of this history entry, so the
+ * browser's reload button does not lose them. Skipped where the entry cannot be identified.
+ */
+export function persistDraftsOnPageHide(): void {
+  try {
+    const appSave = sessionStorage.getItem(RELOAD_DRAFTS_KEY)?.startsWith("[");
+    // A page that never read the app's save leaves it for the page that will.
+    if (appSave && !reloadDraftsRestored) return;
+    restoreDraftsAfterReload();
+    if (appSave) {
+      persistDraftsForReload();
+      return;
+    }
+    const entry = historyEntryKey();
+    if (!entry || !drafts.size) return;
+    sessionStorage.setItem(
+      RELOAD_DRAFTS_KEY,
+      JSON.stringify({ entry, path: location.pathname + location.search, drafts: serializedDrafts() }),
+    );
+  } catch {
+    // Blocked or full storage: no snapshot, and the earlier one was already consumed.
+  }
+}
 
 function cloneDraft(draft: ChatDraft): ChatDraft {
   return {
@@ -141,6 +185,12 @@ export function setDraft(key: string, draft: ChatDraft): void {
     drafts.set(key, cloneDraft(draft));
   }
   noteReferenceChange(key);
+}
+
+/** Puts text back into a draft that has none; a draft with text of its own stays as it is. */
+export function insertDraftIfEmpty(key: string, text: string): void {
+  const draft = getDraft(key) ?? { value: "", images: [], documents: [] };
+  if (!draft.value.trim()) setDraft(key, { ...draft, value: text });
 }
 
 export function clearDraft(key: string): void {

@@ -13,6 +13,7 @@ const { createAssistantMessageEventStream } = await import("@oh-my-pi/pi-ai");
 const { AuthStorage, createAgentSession, ModelRegistry, SessionManager, Settings } = await import("@oh-my-pi/pi-coding-agent");
 const { daemonClient } = await import("@oh-my-pi/pi-coding-agent/daemon/client");
 const { IrcBus } = await import("@oh-my-pi/pi-coding-agent/irc/bus");
+const { AgentRegistry } = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry");
 const { initializeExtensions } = await import("@oh-my-pi/pi-coding-agent/modes/runtime-init");
 const { createServiceWait } = await import(process.env.SW_EXTENSION);
 const root = process.env.SW_ROOT;
@@ -47,7 +48,7 @@ async function run(name, { extension, services, before = { command: "sleep 0.3; 
     if (event.type === "tool_execution_end" && event.toolName === "bash" && batches.length === 0) { started = Date.now(); timer = setTimeout(() => { aborted = true; session.abort(); }, limitMs); }
     if (event.type === "tool_execution_end" && event.toolName === "wait") { ms = Date.now() - started; clearTimeout(timer); }
   });
-  prepare?.(session);
+  await prepare?.(session);
   await session.prompt("go");
   await session.waitForIdle();
   const messages = session.messages;
@@ -61,6 +62,21 @@ const guard = createServiceWait({ capMs: 60000 });
 const switches = [];
 const switching = (pi) => guard({ on: (name, handler) => { if (name === "session_switch") switches.push(handler); pi.on(name, handler); }, sendMessage: (...args) => pi.sendMessage(...args) });
 const visitOther = (session) => { for (const id of ["other", session.sessionManager.getSessionId()]) for (const handler of switches) handler({}, { sessionManager: { getSessionId: () => id }, clearTimer: clearTimeout }); };
+// A subagent this session really messages. It streams until stopAt ms after that and never answers.
+const peers = AgentRegistry.global();
+const askPeer = (stopAt, progress) => async (session) => {
+  const from = session.getAgentId(), peer = { isStreaming: true, hasPendingWake: false, hasQueuedIrcFrom: () => false, waitForIrcReplies: async () => {}, deliverIrcMessage: async () => "injected" };
+  peers.unregister("Peer");
+  peers.register({ id: "Peer", displayName: "Peer", kind: "sub", parentId: from, session: peer, status: "running" });
+  const stop = () => { peer.isStreaming = false; peers.setStatus("Peer", "idle"); };
+  // Sent once the run is open, as the model does.
+  const off = session.subscribe((event) => { if (event.type !== "tool_execution_end" || event.toolName !== "bash") return; off();
+    void (async () => { const receipt = await IrcBus.global().send({ from, to: "Peer", body: "?" });
+      if (receipt.outcome === "failed") errors.push("send: " + receipt.error);
+      if (progress) await IrcBus.global().send({ from: "Peer", to: from, body: "later", progress: true });
+      if (IrcBus.global().unansweredSends(from, 0).length !== 1) errors.push("no open question");
+      if (stopAt !== undefined) setTimeout(stop, stopAt); })(); });
+};
 const client = await daemonClient(), request = client.request;
 // Only the guard's own lookup is slow: core passes a signal, and a real request obeys it.
 const slowList = () => { client.request = async (op, signal) => { if (op.op === "list" && !signal) await new Promise((done) => setTimeout(done, 4000)); return request.call(client, op, signal); }; };
@@ -71,14 +87,16 @@ try {
     build: { extension: guard, services: [SERVER, { name: "build", command: "sleep 4" }] },
     notify: { extension: switching, beforeWait: visitOther, services: [{ name: "login", command: "echo up; sleep 4", ready: { log: "up", timeout: 20 }, notify: "Logged in" }] },
     job: { extension: guard, services: [SERVER], before: { command: "(sleep 4; echo JOB-DONE) &" } },
-    reply: { extension: guard, services: [SERVER], limitMs: 4000, prepare: () => { const bus = IrcBus.global(), real = bus.unansweredSends.bind(bus);
-      bus.unansweredSends = (from, since) => real(from, since).concat({ to: "Peer", sentAt: Date.now(), promised: false, ask: "?" }); } },
+    reply: { extension: guard, services: [SERVER], limitMs: 4000, prepare: askPeer() },
+    peerGone: { extension: guard, services: [SERVER], prepare: askPeer(0) },
+    promiserGone: { extension: guard, services: [SERVER], prepare: askPeer(0, true) },
+    peerEnds: { extension: guard, services: [SERVER], prepare: askPeer(4000) },
+    cappedPeerEnds: { extension: createServiceWait({ capMs: 1500 }), services: [{ name: "build", command: "sleep 300" }], prepare: askPeer(4000) },
     capped: { extension: createServiceWait({ capMs: 1500 }), services: [{ name: "build", command: "sleep 300" }] },
     slowDaemon: { extension: createServiceWait({ capMs: 1500 }), services: [{ name: "build", command: "sleep 300" }], beforeWait: slowList },
   };
   const obs = {};
-  const bus = IrcBus.global(), original = bus.unansweredSends;
-  for (const [name, options] of Object.entries(cases)) { obs[name] = await run(name, options); bus.unansweredSends = original; client.request = request; }
+  for (const [name, options] of Object.entries(cases)) { obs[name] = await run(name, options); client.request = request; }
   console.log("OBS " + JSON.stringify({ ...obs, errors }));
 } finally {
   await (await daemonClient()).request({ op: "shutdown" }).catch(() => {});
@@ -113,6 +131,13 @@ test("a wait held only by a ready server ends at once; builds, notify services, 
     expect(obs.job).toMatchObject({ aborted: false, note: "" });
     expect(obs.job.wait).toContain("JOB-DONE");
     expect(obs.reply).toMatchObject({ aborted: true, note: "" });
+    // A peer that ended its turn without answering no longer holds the wait, whether it stopped before or during it.
+    for (const name of ["peerGone", "promiserGone", "peerEnds", "cappedPeerEnds"]) {
+      expect(obs[name]).toMatchObject({ aborted: false, wait: "Wait interrupted by message.", last: "end" });
+      expect(obs[name].note).toContain("No reply can come yet from `Peer`");
+    }
+    for (const name of ["peerGone", "promiserGone"]) expect(obs[name].ms).toBeLessThan(2500);
+    for (const name of ["peerEnds", "cappedPeerEnds"]) expect(obs[name].ms).toBeGreaterThan(3500);
     for (const name of ["capped", "slowDaemon"]) {
       expect(obs[name]).toMatchObject({ aborted: false, last: "end" });
       expect(obs[name].note).toContain("No service you started finished");

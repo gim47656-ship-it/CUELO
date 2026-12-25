@@ -78,14 +78,19 @@ export function createJudge(root = cache) {
   async function judge(input: Input, bounds: Bounds, timeoutMs?: number): Promise<Verdict | null> {
     if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647)) return null;
     if (!ready) {
+      const deadline = performance.now() + 4000;
       const startup = warmup();
       // Session turns include prev even on the first message. Stateless
       // reviewers omit it and must never wait behind a session or cold start.
       if (!('prev' in input) || queued) return null;
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) return null;
       let limit: ReturnType<typeof setTimeout> | undefined;
       try {
-        const expired = new Promise<false>(resolve => { limit = setTimeout(() => resolve(false), 4000); });
-        if (!await Promise.race([startup, expired])) return null;
+        const expired = new Promise<false>(resolve => { limit = setTimeout(() => resolve(false), remaining); });
+        // After a stall, ready IPC can beat an overdue timer. Don't let an
+        // expired turn take the only inference slot from a newer waiter.
+        if (!await Promise.race([startup, expired]) || performance.now() >= deadline) return null;
       } finally {
         clearTimeout(limit);
       }

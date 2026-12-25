@@ -325,3 +325,102 @@ test("an upload whose chip was removed is not kept", async () => {
 });
 
 test.after(() => setDraftReferenceSender(null));
+
+type Store = typeof import("./draft-store");
+
+/** One browser tab: each `load` is a new document with a fresh module, sharing the tab's sessionStorage. */
+function fakeTab(t: { after: (fn: () => void) => void }) {
+  const names = ["sessionStorage", "navigation", "location", "performance"] as const;
+  const previous = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  t.after(() => {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  const items = new Map<string, string>();
+  const tab = { full: false };
+  const define = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { configurable: true, value });
+  define("sessionStorage", {
+    getItem: (key: string) => items.get(key) ?? null,
+    removeItem: (key: string) => items.delete(key),
+    setItem: (key: string, value: string) => {
+      if (tab.full) throw new Error("full");
+      items.set(key, value);
+    },
+  });
+  let documents = 0;
+  return Object.assign(tab, {
+    items,
+    async load(type: string, { entry = "entry-a" as string | null, path = "/?session=a" } = {}): Promise<Store> {
+      define("navigation", entry ? { currentEntry: { key: entry } } : undefined);
+      define("location", new URL(path, "http://localhost"));
+      define("performance", { getEntriesByType: () => [{ type, name: `http://localhost${path}` }] });
+      return await import(`./draft-store.ts?tab=${crypto.randomUUID()}-${documents++}`) as Store;
+    },
+  });
+}
+
+const typed = { value: "not sent yet", images: [], documents: [] };
+
+test("a browser reload brings back every chat's draft once, and nothing else does", async (t) => {
+  const tab = fakeTab(t);
+  const leave = async () => {
+    const page = await tab.load("navigate");
+    page.setDraft("a", typed);
+    page.setDraft("b", { ...typed, value: "other chat" });
+    page.persistDraftsOnPageHide();
+  };
+
+  await leave();
+  let next = await tab.load("reload");
+  assert.equal(next.getDraft("a")?.value, "not sent yet");
+  assert.equal(next.getDraft("b")?.value, "other chat");
+  assert.equal(tab.items.size, 0, "consumed on first read");
+
+  for (const [type, identity] of [
+    ["navigate", {}],
+    ["back_forward", {}],
+    ["reload", { entry: "entry-b" }],
+    ["reload", { path: "/?session=other" }],
+    ["reload", { entry: null }],
+  ] as const) {
+    await leave();
+    next = await tab.load(type, identity);
+    assert.equal(next.getDraft("a"), null, `${type} ${JSON.stringify(identity)}`);
+    assert.equal(tab.items.size, 0);
+  }
+});
+
+test("a page hide without an entry key or room in storage leaves no snapshot", async (t) => {
+  const tab = fakeTab(t);
+  let page = await tab.load("navigate", { entry: null });
+  page.setDraft("a", typed);
+  page.persistDraftsOnPageHide();
+  assert.equal(tab.items.size, 0);
+
+  page = await tab.load("navigate");
+  page.setDraft("a", typed);
+  page.persistDraftsOnPageHide();
+  page = await tab.load("reload");
+  assert.equal(page.getDraft("a")?.value, "not sent yet");
+  tab.full = true;
+  page.persistDraftsOnPageHide();
+  assert.equal(tab.items.size, 0);
+});
+
+test("the app's own save survives page hides and still restores after a replaced page", async (t) => {
+  const tab = fakeTab(t);
+  let page = await tab.load("navigate");
+  page.setDraft("a", typed);
+  page.persistDraftsForReload();
+  page.persistDraftsOnPageHide();
+
+  // A page that leaves before reading any draft keeps the save as it is.
+  page = await tab.load("navigate", { entry: "wait" });
+  page.persistDraftsOnPageHide();
+  page = await tab.load("navigate", { entry: "back-from-wait" });
+  assert.deepEqual(page.persistDraftsForReload(), { ok: true });
+  page = await tab.load("navigate", { entry: "again" });
+  assert.equal(page.getDraft("a")?.value, "not sent yet");
+});

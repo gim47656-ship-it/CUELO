@@ -5,14 +5,17 @@ import {
   configuredLiveVoice,
   emitLiveEvent,
   finishLiveCall,
+  ORPHAN_GRACE_MS,
   openLiveSideband,
   setLiveState,
   signalLiveCall,
   updateLiveCallTranscript,
   type LiveCallCore,
+  type LiveListener,
+  type LiveReplay,
 } from "./live-session";
 import { livePaceInstructions, readLivePace } from "./live-pace";
-import type { LiveEvent, LivePace, LiveTranscriptRole } from "./live-types";
+import type { LivePace, LiveTranscriptRole } from "./live-types";
 import {
   EMPTY_INTERPRETER_CONTEXT,
   type InterpreterContext,
@@ -56,6 +59,13 @@ export interface InterpreterCall extends LiveCallCore {
 
 declare global {
   var __interpreterCalls: Map<string, InterpreterCall> | undefined;
+  var __endedInterpreterReplays: Map<string, LiveReplay> | undefined;
+}
+
+/** Captions of calls that ended by themselves, so a reader that was away then still gets the last utterance. */
+function endedReplays(): Map<string, LiveReplay> {
+  globalThis.__endedInterpreterReplays ??= new Map();
+  return globalThis.__endedInterpreterReplays;
 }
 
 function interpreterCalls(): Map<string, InterpreterCall> {
@@ -352,7 +362,7 @@ export function handleInterpreterEvent(
       // reader can subscribe to a half-dead call that still holds a peer.
       emitLiveEvent(call, { type: "error", message: event.message });
       setLiveState(call, "error");
-      void closeInterpreterCall(call.callId);
+      endInterpreterCall(call.callId, true);
       return;
     case "unknown":
       if (frame?.type === "turn.created") handleTurnCreated(call, frame);
@@ -426,31 +436,49 @@ export async function startSessionlessCall(sdp: string, instructions: string, ho
     (reason) => {
       if (call.closed) return;
       emitLiveEvent(call, { type: "error", message: reason });
-      void closeInterpreterCall(callId);
+      endInterpreterCall(callId, true);
     },
   );
 
   interpreterCalls().set(callId, call);
   // Nothing is reading yet: the browser subscribes right after this response.
-  armLiveOrphanTimer(call, () => void closeInterpreterCall(callId));
+  armLiveOrphanTimer(call, () => endInterpreterCall(callId, true));
   return { callId, sdp: answer };
 }
 
-/**
- * Attach an SSE reader. Returns `null` when no interpreter call has this id. `after` is the last
- * event id a reconnecting reader already has; the later ones are sent again.
- */
-export function subscribeInterpreterCall(callId: string, listener: (event: LiveEvent, id?: number) => void, after?: number): (() => void) | null {
-  const call = interpreterCalls().get(callId);
-  if (!call || call.closed) return null;
-  const detach = attachLiveListener(call, listener, () => void closeInterpreterCall(callId));
-  if (after !== undefined) {
-    for (const { id, event } of call.replay?.events ?? []) if (id > after) listener(event, id);
+/** Send again what the reader misses: everything after its last id, or what no reader got when it names none. */
+function replayMissed(replay: LiveReplay, listener: LiveListener, after: number | undefined): void {
+  for (const entry of replay.events) {
+    const missed = after === undefined ? !entry.sent : entry.id > after;
+    if (missed && listener(entry.event, entry.id) !== false) entry.sent = true;
   }
+}
+
+/**
+ * Attach an SSE reader. `after` is the last event id a reconnecting reader already has; the later
+ * ones are sent again. Returns `null` when no interpreter call with this id is open; if it ended
+ * by itself within the last {@link ORPHAN_GRACE_MS}, the captions the reader missed are still sent first.
+ */
+export function subscribeInterpreterCall(callId: string, listener: LiveListener, after?: number): (() => void) | null {
+  const call = interpreterCall(callId);
+  if (!call) {
+    const ended = endedReplays().get(callId);
+    if (ended) replayMissed(ended, listener, after);
+    return null;
+  }
+  const detach = attachLiveListener(call, listener, () => endInterpreterCall(callId, true));
+  if (call.replay) replayMissed(call.replay, listener, after);
   return detach;
 }
 
+/** Hang up on request: the user is done, so nothing said is kept, also when the call had already ended by itself. */
 export async function closeInterpreterCall(callId: string): Promise<boolean> {
+  endedReplays().delete(callId);
+  return endInterpreterCall(callId, false);
+}
+
+/** `keepReplay` when nobody asked for the end: upstream closed or failed, or every reader was away too long. */
+function endInterpreterCall(callId: string, keepReplay: boolean): boolean {
   const call = interpreterCalls().get(callId);
   if (!call) return false;
   interpreterCalls().delete(callId);
@@ -458,6 +486,10 @@ export async function closeInterpreterCall(callId: string): Promise<boolean> {
   call.closed = true;
   clearTimeout(call.orphanTimer);
   call.hooks?.closed();
+  if (keepReplay && call.replay?.events.length) {
+    endedReplays().set(callId, call.replay);
+    setTimeout(() => endedReplays().delete(callId), ORPHAN_GRACE_MS).unref();
+  }
   finishLiveCall(call);
   return true;
 }

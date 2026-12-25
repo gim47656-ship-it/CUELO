@@ -1,5 +1,5 @@
 import type { AgentMessage, CompactedWork } from "@/lib/types";
-import type { AgentEvent, SessionSnapshotPayload } from "./types";
+import type { AgentEvent, SessionData, SessionSnapshotPayload } from "./types";
 
 export function extractMessageText(message: Partial<AgentMessage>): string {
   const content = (message as { content?: unknown }).content;
@@ -125,4 +125,60 @@ export function mergeSessionSnapshotEvent(
     entryIds: [...payload.context.entryIds],
     compactedWork: payload.context.compactedWork ?? null,
   };
+}
+
+/**
+ * Whether a transcript answer was read after `entryId` was recorded. Entries are only appended and the tree lists
+ * all of them, also those that compaction or another branch keeps out of the messages.
+ */
+export function transcriptIncludesEntry(data: Pick<SessionData, "tree" | "leafId">, entryId: string | null): boolean {
+  if (entryId === null || data.leafId === entryId) return true;
+  const pending = [...data.tree];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.entry.id === entryId || node.compressedEntryIds?.includes(entryId)) return true;
+    for (const child of node.children) pending.push(child);
+  }
+  return false;
+}
+
+/**
+ * Messages this view gained while a transcript read was in flight and which that answer does not contain yet.
+ * Events and sends only append, so anything but an extension of `before` is a different view: null.
+ */
+export function messagesAddedDuringRead(
+  read: readonly AgentMessage[],
+  before: readonly AgentMessage[],
+  now: readonly AgentMessage[],
+): AgentMessage[] | null {
+  if (now === before) return [];
+  if (now.length < before.length || before.some((message, index) => now[index] !== message)) return null;
+  const added = now.slice(before.length);
+  if (added.length === 0) return added;
+  // An optimistic prompt has this device's clock and may differ in its images. Other recorded copies may defer
+  // thinking and images, but keep the time the event carried.
+  const keyOf = (message: AgentMessage) => message.role === "user" ? `user:${extractMessageText(message)}`
+    : message.timestamp === undefined ? null
+    : `${message.role}:${message.timestamp}:${message.role === "toolResult" ? message.toolCallId : ""}`;
+  // Short prompts repeat, so only copies beyond those already shown stand for an added message.
+  const unclaimed = new Map<string, number>();
+  const keys = added.map(keyOf);
+  for (const key of keys) if (key !== null) unclaimed.set(key, 0);
+  const count = (messages: readonly AgentMessage[], by: number) => {
+    for (const message of messages) {
+      const key = keyOf(message);
+      const seen = key === null ? undefined : unclaimed.get(key);
+      if (key !== null && seen !== undefined) unclaimed.set(key, seen + by);
+    }
+  };
+  count(read, 1);
+  count(before, -1);
+  // Entries are recorded in order: one that was read means everything before it was too.
+  let firstUnread = 0;
+  keys.forEach((key, index) => {
+    if (key === null) return;
+    const left = (unclaimed.get(key) ?? 0) - 1;
+    unclaimed.set(key, left);
+    if (left >= 0) firstUnread = index + 1;
+  });
+  return added.slice(firstUnread);
 }

@@ -1,6 +1,7 @@
-import { useEffect, useImperativeHandle, type Dispatch, type ForwardedRef, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useImperativeHandle, type Dispatch, type ForwardedRef, type RefObject, type SetStateAction } from "react";
 import {
   getDraft,
+  insertDraftIfEmpty,
   mergeRestoredSubmissionDraft,
   rekeyDraft as rekeyStoredDraft,
   setDraft,
@@ -27,7 +28,7 @@ import { stripSuperModeHeader } from "../../lib/harness-contracts/super-mode";
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
-  insertIfEmpty: (text: string) => void;
+  insertIfEmpty: (text: string, targetDraftKey?: string) => void;
   replaceMessage: (message: UserMessage) => void;
   addAttachments: (files: File[]) => void;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
@@ -37,6 +38,14 @@ export interface ChatInputHandle {
     documents?: ChatDraftDocument[],
     targetDraftKey?: string,
   ) => void;
+}
+
+/**
+ * One composer instance goes from `new:<cwd>` to a session id only when that new chat gets its id
+ * (every other switch remounts the chat), so this key change is still the same conversation.
+ */
+export function isDraftPromotion(previousKey: string | undefined, nextKey: string | undefined): boolean {
+  return Boolean(previousKey?.startsWith("new:") && nextKey && !nextKey.startsWith("new:"));
 }
 
 /**
@@ -63,8 +72,67 @@ export function useComposerDraft({
     attachedImages, setAttachedImages, attachedImagesRef, pendingImageCountRef,
     setAttachedDocuments, attachedDocumentsRef, readyDocuments, processAttachmentFiles, rekeyPendingImages,
   } = attachments;
+
+  /** Moves a draft to its new key; a composer showing it keeps what is typed, attached and still loading. */
+  const rekeyDraft = useCallback((previousKey: string, nextKey: string) => {
+    if (previousKey === nextKey) return;
+    rekeyPendingImages(previousKey, nextKey);
+    if (draftKeyRef.current !== previousKey) {
+      rekeyStoredDraft(previousKey, nextKey);
+      return;
+    }
+
+    const currentDraft = {
+      value: valueRef.current,
+      images: attachedImagesRef.current.map(imageToDraftImage),
+      documents: attachedDocumentsRef.current
+        .filter((document) => document.status === "ready")
+        .map(toDraftDocument),
+    };
+    const moved = rekeyStoredDraft(previousKey, nextKey, currentDraft)
+      ?? { value: "", images: [], documents: [] };
+    const unchanged = moved.value === currentDraft.value
+      && moved.images.length === currentDraft.images.length
+      && moved.images.every((image, index) => (
+        image.data === currentDraft.images[index]?.data
+        && image.mimeType === currentDraft.images[index]?.mimeType
+      ))
+      && moved.documents.length === currentDraft.documents.length
+      && moved.documents.every((document, index) => (
+        document.name === currentDraft.documents[index]?.name
+        && document.mimeType === currentDraft.documents[index]?.mimeType
+        && document.size === currentDraft.documents[index]?.size
+        && document.text === currentDraft.documents[index]?.text
+        && document.attachmentId === currentDraft.documents[index]?.attachmentId
+      ));
+    draftKeyRef.current = nextKey;
+    if (unchanged) return;
+    const movedImages = draftImagesToAttachedImages(moved.images);
+    const movedDocuments = carryComposerState(
+      draftDocumentsToComposerDocuments(moved.documents),
+      attachedDocumentsRef.current,
+    );
+
+    const movedValue = moved.value;
+    valueRef.current = movedValue;
+    attachedImagesRef.current = movedImages;
+    attachedDocumentsRef.current = movedDocuments;
+    setValue(movedValue);
+    setAttachedImages((current) => {
+      current.forEach(revokeImagePreview);
+      return movedImages;
+    });
+    setAttachedDocuments(movedDocuments);
+    setAtQuery(null);
+    setHistoryMenuOpen(false);
+  }, [attachedDocumentsRef, attachedImagesRef, draftKeyRef, rekeyPendingImages, setAtQuery, setAttachedDocuments, setAttachedImages, setHistoryMenuOpen, setValue, valueRef]);
+
   useImperativeHandle(ref, () => ({
-    insertIfEmpty(text: string) {
+    insertIfEmpty(text: string, targetDraftKey?: string) {
+      if (targetDraftKey && targetDraftKey !== draftKeyRef.current) {
+        insertDraftIfEmpty(targetDraftKey, text);
+        return;
+      }
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
       if (current.trim()) return;
@@ -111,58 +179,7 @@ export function useComposerDraft({
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
-    rekeyDraft(previousKey: string, nextKey: string) {
-      if (previousKey === nextKey) return;
-      rekeyPendingImages(previousKey, nextKey);
-      if (draftKeyRef.current !== previousKey) {
-        rekeyStoredDraft(previousKey, nextKey);
-        return;
-      }
-
-      const currentDraft = {
-        value: valueRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-        documents: attachedDocumentsRef.current
-          .filter((document) => document.status === "ready")
-          .map(toDraftDocument),
-      };
-      const moved = rekeyStoredDraft(previousKey, nextKey, currentDraft)
-        ?? { value: "", images: [], documents: [] };
-      const unchanged = moved.value === currentDraft.value
-        && moved.images.length === currentDraft.images.length
-        && moved.images.every((image, index) => (
-          image.data === currentDraft.images[index]?.data
-          && image.mimeType === currentDraft.images[index]?.mimeType
-        ))
-        && moved.documents.length === currentDraft.documents.length
-        && moved.documents.every((document, index) => (
-          document.name === currentDraft.documents[index]?.name
-          && document.mimeType === currentDraft.documents[index]?.mimeType
-          && document.size === currentDraft.documents[index]?.size
-          && document.text === currentDraft.documents[index]?.text
-          && document.attachmentId === currentDraft.documents[index]?.attachmentId
-        ));
-      draftKeyRef.current = nextKey;
-      if (unchanged) return;
-      const movedImages = draftImagesToAttachedImages(moved.images);
-      const movedDocuments = carryComposerState(
-        draftDocumentsToComposerDocuments(moved.documents),
-        attachedDocumentsRef.current,
-      );
-
-      const movedValue = moved.value;
-      valueRef.current = movedValue;
-      attachedImagesRef.current = movedImages;
-      attachedDocumentsRef.current = movedDocuments;
-      setValue(movedValue);
-      setAttachedImages((current) => {
-        current.forEach(revokeImagePreview);
-        return movedImages;
-      });
-      setAttachedDocuments(movedDocuments);
-      setAtQuery(null);
-      setHistoryMenuOpen(false);
-    },
+    rekeyDraft,
     restoreSubmission(
       submittedText: string,
       images?: ChatDraftImage[],
@@ -286,6 +303,12 @@ export function useComposerDraft({
     const previousDraftKey = draftKeyRef.current;
     if (previousDraftKey === draftKey) return;
 
+    // What was typed while a new chat was getting its id belongs to it.
+    if (previousDraftKey && draftKey && isDraftPromotion(previousDraftKey, draftKey)) {
+      rekeyDraft(previousDraftKey, draftKey);
+      return;
+    }
+
     if (previousDraftKey) {
       setDraft(previousDraftKey, {
         value: valueRef.current,
@@ -312,5 +335,5 @@ export function useComposerDraft({
       return nextImages;
     });
     setAttachedDocuments(nextDocuments);
-  }, [attachedDocumentsRef, attachedImagesRef, draftKey, draftKeyRef, setAtQuery, setAttachedDocuments, setAttachedImages, setHistoryMenuOpen, setValue, valueRef]);
+  }, [attachedDocumentsRef, attachedImagesRef, draftKey, draftKeyRef, rekeyDraft, setAtQuery, setAttachedDocuments, setAttachedImages, setHistoryMenuOpen, setValue, valueRef]);
 }

@@ -2,6 +2,8 @@ import { processGlobal } from "../process-globals";
 
 interface SseWriter {
   readonly closed: boolean;
+  /** The client has not yet taken every frame already sent. */
+  readonly backlogged: boolean;
   send(data: unknown, prefix?: string): boolean;
   /** An SSE comment line; `comment` is what follows the colon. */
   heartbeat(comment?: string): void;
@@ -94,6 +96,7 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
       try {
         const started = source.start({
           get closed() { return closed; },
+          get backlogged() { return !closed && controller.desiredSize !== null && controller.desiredSize < MAX_QUEUED_BYTES; },
           send: write,
           heartbeat: (comment) => write(undefined, comment),
           end,

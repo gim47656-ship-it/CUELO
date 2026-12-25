@@ -20,7 +20,9 @@ function lastEventId(req: Request): number | undefined {
  * GET /api/live/events?callId=rtc_... - SSE stream of live call state.
  *
  * Interpreter events carry an `id:` line; a reader that reconnects with `Last-Event-ID` gets the
- * ones it missed. Session calls send no ids and replay their latest transcript instead.
+ * ones it missed, also for a minute after the call ended by itself (then `not-found` as for any
+ * ended call). A hang-up keeps nothing. Without the header it gets the ones no reader received.
+ * Session calls send no ids and replay their latest transcript instead.
  */
 export function GET(req: Request) {
   if (!isApiRequestAllowed(req)) {
@@ -33,9 +35,10 @@ export function GET(req: Request) {
   const stream = createSseStream(deviceRequestSignal(req), {
     start(sse) {
       const forward = (event: LiveEvent, id?: number) => {
-        sse.send(event, id === undefined ? "" : `id: ${id}\n`);
+        const written = sse.send(event, id === undefined ? "" : `id: ${id}\n`);
         // Nothing follows a closed call; a stream kept alive here would look like a working call.
         if (event.type === "state" && event.state === "closed") sse.end();
+        return written;
       };
       // Session calls first; an interpreter call is looked up only when no session call has the id.
       const detach = subscribeLiveCall(callId, forward) ?? subscribeInterpreterCall(callId, forward, lastEventId(req));

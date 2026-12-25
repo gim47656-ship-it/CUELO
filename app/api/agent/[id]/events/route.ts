@@ -129,7 +129,7 @@ export async function GET(
         }));
       };
 
-      const coalescer = createMessageUpdateCoalescer(encode, sse.end);
+      const coalescer = createMessageUpdateCoalescer(encode, sse.end, () => sse.backlogged);
       sse.onClose(coalescer.close);
       let replaying = true;
       let replayedDialog: AgentEvent | undefined;

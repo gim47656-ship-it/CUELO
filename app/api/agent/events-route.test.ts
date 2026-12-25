@@ -29,6 +29,32 @@ test("agent SSE coalesces cumulative message updates and flushes before ordered 
   assert.equal(emitted.length, 3);
 });
 
+test("agent SSE holds only the newest updates while the client is behind, and never holds ordered events", async () => {
+  const emitted: AgentEvent[] = [];
+  let backlogged = true;
+  const coalescer = createMessageUpdateCoalescer((event) => emitted.push(event), undefined, () => backlogged);
+  const update = (id: string): AgentEvent => ({ type: "message_update", message: { id } });
+
+  coalescer.push(update("stale"));
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  coalescer.push(update("newest"));
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(emitted, []);
+  backlogged = false;
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(emitted, [update("newest")]);
+
+  backlogged = true;
+  coalescer.push(update("before-end"));
+  coalescer.push({ type: "message_end" });
+  assert.deepEqual(emitted.slice(1), [update("before-end"), { type: "message_end" }]);
+  coalescer.push(update("closed"));
+  coalescer.close();
+  backlogged = false;
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(emitted.length, 3);
+});
+
 
 test("tool progress reaches the client as one compact line without args or cumulative output", () => {
   const output = Array.from({ length: 2000 }, (_, index) => `line ${index}`).join("\n");

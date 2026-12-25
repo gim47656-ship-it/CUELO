@@ -63,3 +63,27 @@ test("addresses, unsupported amounts, ranges and partial UI facts stay unchecked
   assert.equal(priceMismatch("500원, 600원", "600 won"), false);
   assert.equal(priceMismatch("500원", "500 yesterday"), false);
 });
+
+test("spoken Vietnamese millions with decimals or a half compare by value", () => {
+  const reject = check("150만 동입니다.");
+  for (const vi of ["1,5 triệu đồng.", "1.5 triệu đồng.", "Một triệu rưỡi đồng.", "1 triệu rưởi đồng."]) {
+    assert.equal(reject?.(vi), false, vi);
+    const reverse = voicePriceCheck(vi, "vi", "ko");
+    assert.equal(reverse?.("150만 동입니다."), false, vi);
+    assert.equal(reverse?.("15만 동입니다."), true, vi);
+  }
+  assert.equal(check("15만 동")?.("một trăm rưỡi nghìn đồng"), false);
+  assert.equal(check("115만 동")?.("1,15 triệu đồng"), false);
+  assert.equal(reject?.("1,05 triệu đồng"), true);
+  assert.equal(reject?.("1.500 triệu đồng"), true);
+});
+
+test("a stated zero is not an omitted one", () => {
+  const reject = check("100만 동");
+  for (const vi of ["0,0 triệu đồng", "0 triệu đồng", "không trăm nghìn đồng"]) {
+    assert.equal(reject?.(vi), true, vi);
+    assert.equal(voicePriceCheck(vi, "vi", "ko")?.("100만 동"), true, vi);
+  }
+  assert.equal(check("만 원")?.("10.000 won"), false);
+  assert.equal(check("10만 동")?.("trăm nghìn đồng"), false);
+});

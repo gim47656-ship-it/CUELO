@@ -270,6 +270,7 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
   });
   const originalTimer = globalThis.setTimeout;
   const originalClear = globalThis.clearTimeout;
+  const clock = spyOn(performance, 'now');
   const idle = new Map<ReturnType<typeof setTimeout>, () => void>();
   let latestIdle: ReturnType<typeof setTimeout> | undefined;
   const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay: number) => {
@@ -330,6 +331,11 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
     expire();
     expect(host.killed).toBe(true);
     const rewarm = j.warmup();
+    // Both turns see the same ready message before timers run, but only
+    // the second is still within its own cold-start deadline.
+    clock.mockReturnValue(1000);
+    const expired = j.judge({ request: 'expired turn', prev: '' }, full);
+    clock.mockReturnValue(5000);
     const turn = j.judge({ request, prev: '' }, full);
     expect(await j.judge({ request }, full)).toBeNull();
     expect(hosts).toHaveLength(2);
@@ -339,6 +345,7 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
     await Promise.resolve();
     expect(slow.sent).toEqual([judgeText({ request, prev: '' })]);
     slow.emit('message', [0, 0, 1, 0]);
+    expect(await expired).toBeNull();
     expect((await turn)?.effort).toBe('high');
 
     const results = ['early failure', 'ok', 'ok', 'syntax: ' + 'x'.repeat(2000) + ' line 42', 'success'].map((content, i) =>
@@ -352,6 +359,7 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
     slow.emit('message', [0, 1, 0, 0]);
     expect((await next)?.effort).toBe('medium');
   } finally {
+    clock.mockRestore();
     j.dispose();
     for (const handle of idle.keys()) originalClear(handle);
     clear.mockRestore(); timers.mockRestore(); fork.mockRestore();

@@ -26,26 +26,41 @@ function value(raw: string) {
   if (/^\d{1,3}(?: \d{3})+$/u.test(raw)) raw = raw.replace(/ /g, "");
   let total = 0, section = 0, pending: number | undefined;
   let lastLarge = Infinity, lastSmall = Infinity;
-  for (const [token] of raw.matchAll(/\d+(?:[.,]\d+)*|[가-힣]|\p{Script=Latin}+/gu)) {
+  let counted = false; // An omitted multiplier (만 원) is one; a stated zero stays zero.
+  let half = 0; // What a following "rưỡi" is worth: triệu rưỡi = 1,500,000.
+  const tokens = raw.match(/\d+(?:[.,]\d+)*|[가-힣]|\p{Script=Latin}+/gu) ?? [];
+  for (const [index, token] of tokens.entries()) {
     if (token === "lẻ" || token === "linh") continue;
+    if (token === "rưỡi" || token === "rưởi") {
+      if (pending !== undefined || !half) return;
+      if (half >= 500) total += half;
+      else section += half;
+      half = 0;
+      continue;
+    }
     const scale = scales[token];
+    half = /^(?:trăm|nghìn|ngàn|triệu)$/u.test(token) ? scale / 2 : 0;
     if (!scale) {
       if (pending !== undefined) return;
       if (digits.has(token)) pending = digits.get(token);
       else if (/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3})+)$/u.test(token)) pending = Number(token.replace(/[.,]/g, ""));
+      // "1,5 triệu" is one and a half million; three digits after the mark is grouping.
+      else if (tokens[index + 1] === "triệu" && /^\d+[.,]\d{1,2}$/u.test(token)) pending = Number(token.replace(",", "."));
       else return;
       continue;
     }
     if (scale >= 10000 || token === "nghìn" || token === "ngàn") {
       if (scale >= lastLarge) return;
-      total += (section + (pending ?? 0) || 1) * scale;
+      total += Math.round((pending === undefined && !counted ? 1 : section + (pending ?? 0)) * scale);
       lastLarge = scale;
       lastSmall = Infinity;
       section = 0;
+      counted = false;
     } else {
       if (scale >= lastSmall) return;
       section += (pending ?? 1) * scale;
       lastSmall = scale;
+      counted = true;
     }
     pending = undefined;
   }
@@ -53,7 +68,7 @@ function value(raw: string) {
   if (Number.isSafeInteger(amount)) return amount;
 }
 
-const word = String.raw`(?:[\d영일이삼사오육칠팔구십백천만억]+(?:[.,]\d+)*|(?:không|một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|lẻ|linh)(?!\p{L}))`;
+const word = String.raw`(?:[\d영일이삼사오육칠팔구십백천만억]+(?:[.,]\d+)*|(?:không|một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|triệu|rưỡi|rưởi|lẻ|linh)(?!\p{L}))`;
 const units = [...currencies.keys()].sort((a, b) => b.length - a.length).join("|");
 const price = new RegExp(String.raw`(?<![\p{L}\d])(?:(krw|vnd|usd|eur|jpy|cny|₩|₫|€) *)?(${word}(?: ${word}){0,19}) *((?:${units})(?!\p{Script=Latin}))?`, "gu");
 const particle = /^(?:입|이|인|일|은|는|을|를|에|으|짜리|씩|만|과|와|도|정도|요|밖에|보다|부터|까지)/u;

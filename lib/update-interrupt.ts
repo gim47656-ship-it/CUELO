@@ -348,9 +348,25 @@ let resumedGeneration = "";
 
 let resumeInFlight: Promise<string[]> | null = null;
 
-/** 중단 재개가 맡았거나 이미 이은 세션인지. 서버 대체 Wake가 같은 세션에 통지를 겹쳐 넣지 않게 한다. */
+/** 서버 대체 Wake가 중단 재개를 맡았거나 끝낸 세션을 다시 깨우지 않게 한다. */
 function continuedByInterruptResume(sessionId: string): boolean {
   return resumedHere.has(sessionId) || readPending()?.sessionIds.includes(sessionId) === true;
+}
+
+// 복귀 화면은 응답 직후 한 번만 실행 여부를 확인한다. 같은 업데이트를 기다리는 탭은 감시자의
+// 이번 재개 시도까지만 기다린다. 탭이 재개를 앞당기거나 실패 후 재시도까지 붙잡지는 않는다.
+const returningTabs = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+
+function observeInterruptResume(sessionId: string, requestId: string): Promise<void> | undefined {
+  const generation = `update-${requestId}`;
+  if (resumedGeneration === generation && resumedHere.has(sessionId)) return Promise.resolve();
+  const pending = readPending();
+  if (pending?.requestId !== generation || !pending.sessionIds.includes(sessionId)) return;
+  const existing = returningTabs.get(sessionId);
+  if (existing) return existing.promise;
+  const waiting = Promise.withResolvers<void>();
+  returningTabs.set(sessionId, waiting);
+  return waiting.promise;
 }
 
 /**
@@ -362,6 +378,9 @@ export async function resumeInterruptedSessions(): Promise<string[]> {
   if (resumeInFlight) return resumeInFlight;
   const pass = runResumePass().finally(() => {
     resumeInFlight = null;
+    // 새 drain이 막거나 목록이 교체되어 이번에 시도하지 않은 세션도 탭을 붙잡지 않는다.
+    for (const waiting of returningTabs.values()) waiting.resolve();
+    returningTabs.clear();
   });
   resumeInFlight = pass;
   return pass;
@@ -474,7 +493,7 @@ async function runResumePass(): Promise<string[]> {
           stageHash: failedUpdate.stageHash,
           clientId: SERVER_FAILURE_CLIENT_ID,
           sessionId,
-        });
+        }, "interrupt-resume");
         if (notice.notice) resumed.push(sessionId);
         // 그 밖의 건너뜀(결과를 다시 읽지 못함 등)은 이어진 것이 아니다. 실패로 남겨 다음 시도가 다시 본다.
         else if (notice.reason !== "already-claimed" && notice.reason !== "user-already-active") throw new Error(`failure notice skipped: ${notice.reason}`);
@@ -505,6 +524,9 @@ async function runResumePass(): Promise<string[]> {
     } catch (error) {
       failures.set(sessionId, { sessionId, error: minimalError(error), atUtc: new Date().toISOString() });
       console.error(`[update-interrupt] resume failed ${sessionId}:`, error);
+    } finally {
+      returningTabs.get(sessionId)?.resolve();
+      returningTabs.delete(sessionId);
     }
   }
   // 성공이 하나도 없어도 실패 원인을 남긴다.
@@ -514,9 +536,9 @@ async function runResumePass(): Promise<string[]> {
 
 /** 프로세스당 한 번 감시를 켠다. heartbeat 라우트가 첫 요청에서 부른다. */
 export function ensureInterruptWatcher(): void {
-  const state = globalThis as typeof globalThis & { __ompwebInterruptWatcher?: boolean };
-  if (state.__ompwebInterruptWatcher) return;
-  state.__ompwebInterruptWatcher = true;
+  if (globalThis.__ompwebInterruptWatcher) return;
+  // instrumentation과 탭 라우트가 서로 다른 모듈 사본이어도, 감시 중인 사본의 완료 기억을 함께 본다.
+  globalThis.__ompwebInterruptWatcher = observeInterruptResume;
   const handled = new Set<string>();
   const inFlight = new Set<string>();
   let resuming = false;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { persistDraftsOnPageHide } from "@/lib/draft-store";
 import {
   describeUpdateCleanup,
   dismissUpdateReturn,
@@ -57,6 +58,12 @@ export function useShellMaintenance({
   updateReturnRef.current = updateReturn;
   useEffect(() => {
     setUpdateReturn(readUpdateReturn());
+  }, []);
+  useEffect(() => {
+    // persisted: the page goes to the back/forward cache with its drafts still in memory.
+    const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) persistDraftsOnPageHide(); };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
   }, []);
   useEffect(() => {
     let disposed = false;

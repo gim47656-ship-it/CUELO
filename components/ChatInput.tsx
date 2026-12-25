@@ -18,7 +18,7 @@ import { MAIN_PRESETS, type MainPresetSelection } from "@/lib/hanse-resource-cli
 import { UNKEYED_DRAFT_KEY, prepareQueuedSubmission, type AttachedImage } from "./chat-input/attachments";
 import { dispatchSlashSubmission } from "./chat-input/slash-commands";
 import { useAttachments } from "./chat-input/useAttachments";
-import { useComposerDraft, type ChatInputHandle } from "./chat-input/useComposerDraft";
+import { isDraftPromotion, useComposerDraft, type ChatInputHandle } from "./chat-input/useComposerDraft";
 import { useCompletion } from "./chat-input/useCompletion";
 import { ModelPicker, compareModelOptions, useModelPickerState, type ModelOption } from "./chat-input/ModelPicker";
 import { AttachButton, CompactChip, FastChip, PresetChip, StopButton, StreamActions, SuperModeChip, ThinkingChip, ToolPresetChip } from "./chat-input/ComposerChips";
@@ -202,7 +202,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [superModeDraftKey, setSuperModeDraftKey] = useState(draftKey);
   if (superModeDraftKey !== draftKey) {
     setSuperModeDraftKey(draftKey);
-    setSuperMode(false);
+    // A new chat getting its id keeps the choice for the next request; the paid option is picked again.
+    if (!isDraftPromotion(superModeDraftKey, draftKey)) setSuperMode(false);
+    setPersistent(undefined);
   }
   const restoreSuperMode = useCallback(() => setSuperMode(true), []);
   const superModeNoticeId = useId();
