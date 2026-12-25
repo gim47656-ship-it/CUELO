@@ -85,6 +85,18 @@
 
 오류 응답의 `error`는 사용자에게 보일 문장입니다. 이 경로의 오류에는 대부분 `code`도 있습니다: `invalid_request`, `invalid_scope`, `approval_required`(이상 `400`), `access_denied`(`403`), `project_not_found`, `audit_not_found`, `finding_not_found`(이상 `404`), `scope_conflict`, `audit_busy`, `audit_not_running`(이상 `409`), `internal`(`500`).
 
+## 회사 모드
+
+`capabilities`에 `company-mode-v1`이 있으면 외부 모델로 보내는 회사 정보를 가리는 설정을 쓸 수 있습니다.
+
+| 요청 | 내용 |
+|---|---|
+| `GET /api/company-mode` | `{ enabled, words }`를 돌려줍니다. `words`는 가릴 회사와 고객사 이름입니다 |
+| `PATCH /api/company-mode` | `enabled`와 `words` 중 바꿀 것만 보냅니다. 이름은 2~60자, 최대 100개입니다 |
+| `POST /api/company-mode/image` | `{ data, mimeType }`(base64)을 보내면 가린 그림과 `masked`(가린 곳 수), `review`를 돌려줍니다 |
+
+켜져 있을 때는 붙인 이미지를 `image`로 먼저 보내고, 받은 그림을 보여 준 뒤 그것을 메시지에 넣으세요. `review`가 `true`면 회사 정보가 남았을 수 있으니 그 그림에 확인 안내를 붙입니다. 가리지 않은 그림을 메시지에 넣어도 서버가 보내기 전에 가립니다. 그때 그림을 확인하지 못하면 첫 전송은 실패하고, 다시 보내면 그대로 전송됩니다.
+
 ## 휴대폰 깨우기
 
 `capabilities`에 `fcm-wake-v1`이 있으면 연결이 끊긴 Android 앱을 FCM(Firebase Cloud Messaging)으로 깨울 수 있습니다.

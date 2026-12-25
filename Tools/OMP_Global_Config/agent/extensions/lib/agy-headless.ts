@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import type {} from "@oh-my-pi/pi-coding-agent/tools/context";
+import { companyModeOn, maskText, unmaskAll, unmaskText } from "./company-mask";
 import { JUDGED_EFFORTS, judgeLocalEffort } from "./local-effort";
 
 /**
@@ -521,7 +522,9 @@ export const runAgy: AgyRun = async (options) => {
     const waited = await waitTurn(turn, options);
     if (options.timing) options.timing.queueMs = Math.max(0, Date.now() - started);
     if (waited !== "go") return fail(waited, `${waited === "timeout" ? "timed out" : "cancelled"} before agy started`);
-    return await execute(options, started, fail, (gone) => { held.gone.push(gone); });
+    if (!companyModeOn()) return await execute(options, started, fail, (gone) => { held.gone.push(gone); });
+    const result = await execute({ ...options, prompt: maskText(options.prompt) }, started, fail, (gone) => { held.gone.push(gone); });
+    return result.ok ? { ...result, text: unmaskText(result.text).text, json: unmaskAll(result.json).value } : result;
   } catch (error) {
     return fail("protocol", error instanceof Error ? error.message : String(error));
   } finally {

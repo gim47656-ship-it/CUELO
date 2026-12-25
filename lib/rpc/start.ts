@@ -13,6 +13,7 @@ import { createSessionRecallTool } from "../session-recall";
 import { labExtensionEntries, recordLabLoadResults, type LabExtensionEntry } from "../plugin-lab";
 import { canonicalProjectKey, isPathWithinRoots } from "../path-security";
 import { resolveSessionSystemPrompts } from "../session-system-prompt";
+import { companyMode } from "../harness-contracts/company-mask";
 import { workContext } from "./work-card";
 import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
@@ -185,7 +186,11 @@ export async function startRpcSession(
         ...(initial.model ? { model: initial.model } : {}),
         ...(initial.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
         ...(initial.scopedModels.length > 0 ? { scopedModels: initial.scopedModels } : {}),
-        ...(toolsOption !== undefined ? { toolNames: toolsOption, restrictToolNames: true } : {}),
+        // A restricted session discovers no extensions, so company mode comes with it.
+        ...(toolsOption !== undefined ? {
+          toolNames: toolsOption, restrictToolNames: true,
+          preloadedPreparedExtensions: [{ path: "<company-mode>", resolvedPath: "<company-mode>", factory: companyMode, error: null }],
+        } : {}),
         // Read-only recall of earlier transcripts for this top-level session. The SDK
         // drops explicit custom tools when the tool list is restricted (tools off), and
         // subagents and revived children never inherit them.

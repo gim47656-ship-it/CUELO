@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import { createAgentSession, getAgentDir, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { createAgentSession, type CreateAgentSessionOptions, getAgentDir, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { companyMode, unmaskText } from "../harness-contracts/company-mask";
 import { getRpcSession } from "../rpc-manager";
 import { createSidechatService } from "./sidechat-service.mjs";
 
@@ -25,9 +26,14 @@ export async function readLiveSessionModel(sessionId: string): Promise<{ provide
 /** One service per server process; kept on globalThis so dev reloads reuse its session cache. */
 export function getSidechatService(): SidechatService {
   globalThis.__cueloSidechatService ??= createSidechatService({
-    sdk: { createAgentSession, SessionManager, AgentRegistry },
+    sdk: {
+      // Side chat loads no extensions of its own; company mode has to cover it too.
+      createAgentSession: (options: CreateAgentSessionOptions) => createAgentSession({ ...options, extensions: [companyMode] }),
+      SessionManager, AgentRegistry,
+    },
     sessionsRoot: join(process.env.PI_CODING_AGENT_DIR?.trim() || getAgentDir(), "sessions"),
     readLiveModel: readLiveSessionModel,
+    restoreText: (text: string) => unmaskText(text).text,
   });
   return globalThis.__cueloSidechatService;
 }

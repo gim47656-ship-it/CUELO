@@ -22,6 +22,7 @@ import { useComposerDraft, type ChatInputHandle } from "./chat-input/useComposer
 import { useCompletion } from "./chat-input/useCompletion";
 import { ModelPicker, compareModelOptions, useModelPickerState, type ModelOption } from "./chat-input/ModelPicker";
 import { AttachButton, CompactChip, FastChip, PresetChip, StopButton, StreamActions, SuperModeChip, ThinkingChip, ToolPresetChip } from "./chat-input/ComposerChips";
+import { CompanyModeIndicator } from "./CompanyModeIndicator";
 import { escapeLiteralMarker, isSuperModeEligible, prepareSuperModeSubmission } from "./chat-input/super-mode";
 import { CompletionMenus } from "./chat-input/CompletionMenus";
 import { ComposerNotices } from "./chat-input/ComposerNotices";
@@ -685,6 +686,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         />
         <AttachmentTray
           attachedImages={attachedImages}
+          maskingImages={attachments.maskingImages}
           attachedDocuments={attachedDocuments}
           transcriptionDocuments={transcriptionDocuments}
           removeImage={attachments.removeImage}
@@ -891,6 +893,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               줄에 남고 왼쪽 버튼들이 서로 겹쳐 그려졌다(통화 중 라벨이 붙으면 거의 0까지 눌렸다). */}
           <div style={{ flex: isMobile ? "1 1 0%" : "0 0 auto", minWidth: isMobile ? "min-content" : 0, display: "flex", alignItems: "center", gap: 2 }}>
             {(!isMobile || !isStreaming) && attachButton}
+            <CompanyModeIndicator />
             {/* Main 프리셋 — [프리셋][모델][추론] 묶음의 첫 칩. roster의 Main 후보를 한 번에 적용한다.
                 라벨을 접은 모바일에서는 첨부·음성과 같은 정사각 아이콘 버튼이 된다. */}
             {!isMobile && presetControl}

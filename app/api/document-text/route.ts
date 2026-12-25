@@ -5,6 +5,7 @@ import {
   MAX_ATTACHED_DOCUMENT_TEXT_CHARS,
   MAX_ATTACHED_PDF_PAGES,
 } from "@/lib/document-attachments";
+import { companyModeOn, maskTitleBlock } from "@/lib/harness-contracts/company-mask";
 
 export const runtime = "nodejs";
 
@@ -38,7 +39,7 @@ export async function POST(request: Request): Promise<Response> {
     if (text.length > MAX_ATTACHED_DOCUMENT_TEXT_CHARS) {
       return errorResponse(413, "text_too_large", "PDF에서 추출된 텍스트가 120,000자 제한을 초과했습니다.");
     }
-    return Response.json({ text });
+    return Response.json({ text: companyModeOn() ? maskTitleBlock(text) : text });
   } catch (error) {
     const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
     if (name === "PasswordException") {

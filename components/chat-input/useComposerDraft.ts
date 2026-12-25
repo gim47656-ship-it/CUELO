@@ -61,7 +61,7 @@ export function useComposerDraft({
 }) {
   const {
     attachedImages, setAttachedImages, attachedImagesRef, pendingImageCountRef,
-    setAttachedDocuments, attachedDocumentsRef, readyDocuments, processAttachmentFiles,
+    setAttachedDocuments, attachedDocumentsRef, readyDocuments, processAttachmentFiles, rekeyPendingImages,
   } = attachments;
   useImperativeHandle(ref, () => ({
     insertIfEmpty(text: string) {
@@ -113,6 +113,7 @@ export function useComposerDraft({
     },
     rekeyDraft(previousKey: string, nextKey: string) {
       if (previousKey === nextKey) return;
+      rekeyPendingImages(previousKey, nextKey);
       if (draftKeyRef.current !== previousKey) {
         rekeyStoredDraft(previousKey, nextKey);
         return;

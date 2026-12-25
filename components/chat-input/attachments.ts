@@ -9,6 +9,7 @@ export interface AttachedImage {
   data: string;   // base64, no prefix
   mimeType: string;
   previewUrl: string; // object URL for display
+  review?: boolean; // company mode could not rule out that details still show
 }
 
 export function prepareQueuedSubmission(

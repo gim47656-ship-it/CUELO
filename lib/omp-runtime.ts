@@ -6,6 +6,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { coverProviders } from "./harness-contracts/company-mask";
 import {
   createMissingModelRecovery,
   type MissingModelRecovery,
@@ -44,6 +45,7 @@ async function createRuntime(): Promise<OmpRuntime> {
   // events flowing to the same instance the routes read from.
   const modelRegistry = new ModelRegistry(authStorage);
   await modelRegistry.refresh("online-if-uncached");
+  coverProviders(modelRegistry);
   return { agentDir, settings, authStorage, modelRegistry };
 }
 

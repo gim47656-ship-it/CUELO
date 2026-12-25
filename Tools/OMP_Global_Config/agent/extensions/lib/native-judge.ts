@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { companyModeOn, maskPayload } from "./company-mask";
 
 /**
  * core의 native JEV를 확장에서 쓰는 공통 틀.
@@ -93,7 +94,7 @@ export async function resolveNativeJudge(ctx: ExtensionContext, loadCore: () => 
     judge: (request, options) =>
       chain.withCandidate(
         (candidate, kind) =>
-          kind === "native" ? candidate.judge(request, options) : Promise.reject(new Error(`native가 아닌 judge 후보(${kind})`)),
+          kind === "native" ? candidate.judge(companyModeOn() ? maskPayload(request) : request, options) : Promise.reject(new Error(`native가 아닌 judge 후보(${kind})`)),
         options,
       ),
   };

@@ -34,6 +34,8 @@ import { AgentSessionLike, ExtensionFormDialogResultLike, ExtensionInputResultLi
 import { ExtensionAskDialogResult, ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem, SessionContext, SubagentSnapshot } from "../types";
 import { createHeadlessCustomUi, CUSTOM_UI_THEME } from "../custom-ui-terminal";
 import { requiresBlockingAsk } from "../harness-contracts/ask-autoselect-guard";
+import { companyModeOn } from "../harness-contracts/company-mask";
+import { prepareCompanyImages } from "../company-mode-server";
 import { archiveFormHtml, finishArchivedQuestion, updateUnansweredQuestions, type UnansweredReason } from "../unanswered-questions";
 import { InvalidAskDeckError, parseAskFormActivity, parseAskFormSnapshot, type PreparedAskForm, prepareAskForm, timedOutAskFormData, validateAskFormSubmission } from "../ask-form/server";
 import { ASK_FORM_ACTIVITY_PREFIX } from "../ask-form/types";
@@ -955,6 +957,11 @@ export class AgentSessionWrapper {
     if (type === "prompt" || type === "steer" || type === "follow_up") {
       const imageError = validateAgentImages(command.images);
       if (imageError) throw new Error(imageError);
+      const images = command.images as OmpImageContent[] | undefined;
+      if (images?.length && companyModeOn()) {
+        command = { ...command, images: await prepareCompanyImages(images) };
+        if (this.refusesNewWork || !this._alive) throw new Error("Session is closing");
+      }
     }
 
     if (type === "bash" || type === "compact" || type === "handoff" || type === "continue_work"
@@ -1966,6 +1973,7 @@ export class AgentSessionWrapper {
   async admitQuestionAnswer(text: string, images: OmpImageContent[] = []): Promise<void> {
     if (!this._alive || this.closing || this.handoffRunning) throw new Error("Session unavailable for a question answer.");
     assertUpdateTurnAdmission(this.sessionId);
+    if (images.length && companyModeOn()) images = await prepareCompanyImages(images);
     const receipt = Promise.withResolvers<void>();
     let admitted = false;
     void this.inner.prompt(text, {

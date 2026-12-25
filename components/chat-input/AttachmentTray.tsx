@@ -20,10 +20,12 @@ function formatAudioDuration(seconds: number): string {
 
 /** Image thumbnails and document chips, and the transcription row under each saved audio file. */
 export function AttachmentTray({
-  attachedImages, attachedDocuments, transcriptionDocuments, removeImage, removeDocument,
+  attachedImages, maskingImages, attachedDocuments, transcriptionDocuments, removeImage, removeDocument,
   runTranscription, cancelTranscription, requestTranscriptionPlan,
 }: {
   attachedImages: AttachedImage[];
+  /** Images company mode is still masking; they join the list when done. */
+  maskingImages: number;
   attachedDocuments: ComposerDocument[];
   transcriptionDocuments: ComposerDocument[];
   removeImage: (index: number) => void;
@@ -35,38 +37,52 @@ export function AttachmentTray({
   const { t } = useI18n();
   return (
     <>
-        {(attachedImages.length > 0 || attachedDocuments.length > 0) && (
+        {(attachedImages.length > 0 || maskingImages > 0 || attachedDocuments.length > 0) && (
           <div
             role="list"
             aria-label={t("chat.attachments")}
             style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, flexWrap: "wrap" }}
           >
             {attachedImages.map((img, i) => (
-              <div role="listitem" key={`image-${i}`} style={{ position: "relative", flexShrink: 0 }}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={img.previewUrl}
-                  alt=""
-                  style={{ width: 56, height: 56, objectFit: "cover", borderRadius: "var(--radius-control)", display: "block" }}
-                />
-                <button
-                  type="button"
-                  aria-label={t("chat.removeImage", { index: i + 1 })}
-                  onClick={() => removeImage(i)}
-                  style={{
-                    position: "absolute", top: -4, right: -4,
-                    width: 16, height: 16, borderRadius: "50%",
-                    background: "var(--bg-raised)", border: 0, boxShadow: "var(--shadow-float)",
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    cursor: "pointer", padding: 0, color: "var(--text-muted)",
-                  }}
-                >
-                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
-                </button>
+              <div role="listitem" key={`image-${i}`} style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, minWidth: 0 }}>
+                <div style={{ position: "relative", flexShrink: 0 }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={img.previewUrl}
+                    alt=""
+                    style={{ width: 56, height: 56, objectFit: "cover", borderRadius: "var(--radius-control)", display: "block" }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={t("chat.removeImage", { index: i + 1 })}
+                    onClick={() => removeImage(i)}
+                    style={{
+                      position: "absolute", top: -4, right: -4,
+                      width: 16, height: 16, borderRadius: "50%",
+                      background: "var(--bg-raised)", border: 0, boxShadow: "var(--shadow-float)",
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                      cursor: "pointer", padding: 0, color: "var(--text-muted)",
+                    }}
+                  >
+                    <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                      <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
+                    </svg>
+                  </button>
+                </div>
+                {img.review && (
+                  <span role="status" style={{ maxWidth: 150, fontSize: 11, lineHeight: 1.3, color: "var(--text-muted)" }}>
+                    <strong style={{ display: "block", color: "var(--text)" }}>{t("company.review")}</strong>
+                    {t("company.reviewReason")}
+                  </span>
+                )}
               </div>
             ))}
+            {maskingImages > 0 && (
+              <div className="composer-chip" role="listitem" aria-busy="true" style={{ display: "flex", alignItems: "center", gap: 7, height: 32, padding: "0 9px", fontSize: 12 }}>
+                <span aria-hidden="true" className="workbench-lamp" style={{ animation: "lamp-breathe 1.2s ease-in-out infinite" }} />
+                {t("company.masking", { count: maskingImages })}
+              </div>
+            )}
             {attachedDocuments.map((document) => (
               <div
                 className="composer-chip"

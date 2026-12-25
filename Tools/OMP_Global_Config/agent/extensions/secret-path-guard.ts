@@ -8,7 +8,7 @@ import { secretPaths, SANDBOX_HINT, within } from "./lib/sandbox-policy";
 const FILE_TOOLS: Record<string, true> = { read: true, grep: true, find: true, glob: true, edit: true, write: true, ast_grep: true, ast_edit: true, lsp: true };
 const PATH_KEYS: Record<string, true> = { path: true, paths: true, file: true, files: true, directory: true, cwd: true, new_name: true, newUri: true, oldUri: true, uri: true };
 const separator = sep === "\\" ? /[\\/]/ : /\//;
-const credential = /\.omp[\\/]agent[\\/](?:[^/]*-api-key|aistudio2api-key|agent\.db|mcp\.json|cuelo-api-credits|\.env)/;
+const credential = /\.omp[\\/]agent[\\/](?:[^/]*-api-key|aistudio2api-key|agent\.db|mcp\.json|cuelo-api-credits|cuelo-company-mode|\.env)/;
 
 // Follow each component before consuming "..", including links whose target does not exist yet.
 function canonical(file: string, cwd: string): string | undefined {

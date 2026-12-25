@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { useI18n } from "@/hooks/useI18n";
+import { isCompanyModeOn, isCompanyModeSurelyOff } from "@/hooks/useCompanyMode";
+import { maskCompanyImage } from "@/lib/company-mode";
 import { beginDraftUpload, getDraft, releaseUploadedAttachment, setDraft } from "@/lib/draft-store";
 import { DEFAULT_ATTACHMENT_SETTINGS, attachmentUploadLimitBytes, fetchAttachmentSettings } from "@/lib/attachment-settings";
 import type { AudioTranscriptionPlan } from "@/lib/attachment-audio-types";
@@ -25,7 +27,9 @@ import {
   TRANSCRIPT_SECTION,
   UNKEYED_DRAFT_KEY,
   draftDocumentsToComposerDocuments,
+  draftImageToAttachedImage,
   draftImagesToAttachedImages,
+  imageToDraftImage,
   isTranscriptionBusy,
   nextDocumentId,
   revokeImagePreview,
@@ -108,8 +112,12 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
     () => attachedDocuments.filter((document) => document.status === "ready"),
     [attachedDocuments],
   );
-  // A transcription still deciding or running holds the message like an extraction does.
-  const isExtractingDocument = attachedDocuments.some((document) => document.status !== "ready" || isTranscriptionBusy(document));
+  const [maskingImages, setMaskingImages] = useState(0);
+  // Images waiting on company mode, whether for the setting or for the masked copy.
+  const [heldImages, setHeldImages] = useState(0);
+  // A transcription still deciding or running holds the message like an extraction does, and so
+  // does an image waiting on company mode.
+  const isExtractingDocument = heldImages > 0 || attachedDocuments.some((document) => document.status !== "ready" || isTranscriptionBusy(document));
   // Saved audio that still has no transcript gets a row under the chips: its plan, progress or choice.
   const transcriptionDocuments = attachedDocuments.filter((document) => (
     document.stored === "audio"
@@ -122,6 +130,13 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
   const attachedDocumentsRef = useRef(attachedDocuments);
   attachedImagesRef.current = attachedImages;
   attachedDocumentsRef.current = attachedDocuments;
+
+  // The draft each image still being masked belongs to; the user may switch conversations meanwhile.
+  const imageTargetsRef = useRef(new Set<{ key: string | undefined }>());
+  const mountedRef = useRef(true);
+  const rekeyPendingImages = useCallback((previousKey: string, nextKey: string) => {
+    imageTargetsRef.current.forEach((target) => { if (target.key === previousKey) target.key = nextKey; });
+  }, []);
 
   const processImageFiles = useCallback(async (files: File[]) => {
     const remaining = Math.max(
@@ -142,23 +157,51 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
     }
     if (!imageFiles.length) return;
     pendingImageCountRef.current += imageFiles.length;
+    const target = { key: draftKeyRef.current };
+    imageTargetsRef.current.add(target);
+    const held = !isCompanyModeSurelyOff();
+    if (held) setHeldImages((count) => count + imageFiles.length);
+    let masking = false;
     try {
-      const newImages = await Promise.all(
-        imageFiles.map(
-          (file) =>
-            new Promise<AttachedImage>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                const result = reader.result as string;
-                // result is "data:<mime>;base64,<data>"
-                const base64 = result.split(",")[1];
-                resolve({ data: base64, mimeType: file.type, previewUrl: URL.createObjectURL(file) });
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            })
-        )
-      );
+      const companyMode = await isCompanyModeOn();
+      if (companyMode === null) {
+        // Unknown is not off: the image stays out until the setting can be read.
+        setAttachmentError(t("company.checkFailed"));
+        return;
+      }
+      masking = companyMode;
+      if (masking) setMaskingImages((count) => count + imageFiles.length);
+      const failed: string[] = [];
+      const newImages = (await Promise.all(
+        imageFiles.map(async (file): Promise<AttachedImage | null> => {
+          const data = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            // result is "data:<mime>;base64,<data>"
+            reader.onload = () => resolve((reader.result as string).split(",")[1]);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          if (!masking) return { data, mimeType: file.type, previewUrl: URL.createObjectURL(file) };
+          try {
+            const masked = await maskCompanyImage({ data, mimeType: file.type });
+            // The preview is built from the masked bytes, so it shows exactly what will be sent.
+            return { ...draftImageToAttachedImage({ data: masked.data, mimeType: masked.mimeType }), review: masked.review };
+          } catch {
+            failed.push(file.name);
+            return null;
+          }
+        })
+      )).filter((image) => image !== null);
+      // Reported even after a switch to another conversation: the image will not be in its draft.
+      if (failed.length && mountedRef.current) setAttachmentError(t("company.maskFailed", { name: failed.join(", ") }));
+      if (!mountedRef.current || target.key !== draftKeyRef.current) {
+        newImages.forEach(revokeImagePreview);
+        if (target.key && newImages.length) {
+          const draft = getDraft(target.key) ?? { value: "", images: [], documents: [] };
+          setDraft(target.key, { ...draft, images: [...draft.images, ...newImages.map(imageToDraftImage)].slice(0, MAX_ATTACHED_IMAGES) });
+        }
+        return;
+      }
       setAttachedImages((prev) => {
         const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
         newImages.slice(accepted.length).forEach(revokeImagePreview);
@@ -167,9 +210,12 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
         return next;
       });
     } finally {
+      imageTargetsRef.current.delete(target);
       pendingImageCountRef.current -= imageFiles.length;
+      if (masking) setMaskingImages((count) => count - imageFiles.length);
+      if (held) setHeldImages((count) => count - imageFiles.length);
     }
-  }, [t]);
+  }, [draftKeyRef, t]);
 
   const replaceComposerDocument = useCallback((id: number, next: ComposerDocument | null): boolean => {
     if (!attachedDocumentsRef.current.some((document) => document.id === id)) return false;
@@ -571,13 +617,15 @@ export function useAttachments({ draftKey, draftKeyRef, sessionId, t }: {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       attachedImagesRef.current.forEach(revokeImagePreview);
     };
   }, []);
 
   return {
-    attachedImages, setAttachedImages, attachedImagesRef, pendingImageCountRef,
+    attachedImages, setAttachedImages, attachedImagesRef, pendingImageCountRef, maskingImages, rekeyPendingImages,
     attachedDocuments, setAttachedDocuments, attachedDocumentsRef,
     readyDocuments, isExtractingDocument, transcriptionDocuments,
     attachmentError, setAttachmentError,
