@@ -867,8 +867,9 @@ test("hides extracted document text from persisted session listings", async (t) 
 
 // 2026-09-28: opening an old session in the browser started an AgentSession whose idle
 // dispose appended `session_exit`. The mtime moved to today, so 9/23 sessions were listed
-// under "today" although nothing was said in them.
-test("session_exit diagnostics do not move a session's listed activity time", async (t) => {
+// under "today" although nothing was said in them. 2026-12-25: the same dispose also appended
+// `prompt-prefix-snapshot` before the exit, so every session rose again 10 minutes after its last answer.
+test("records written after the conversation ended do not move a session's listed activity time", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "cuelo-session-activity-"));
   const header = { type: "session", version: 3, id: "x", timestamp: "2026-09-23T00:00:00.000Z", cwd: "" };
   const exit = (at: string) => ({ type: "custom", customType: "session_exit", timestamp: at, data: { reason: "dispose" } });
@@ -893,10 +894,25 @@ test("session_exit diagnostics do not move a session's listed activity time", as
     header,
     userEntry("u1", null, "new question", "2026-09-28T05:00:00.000Z"),
   ]);
+  const at = (time: string) => `2026-09-28T${time}.000Z`;
+  const custom = (customType: string, time: string) => ({ type: "custom", customType, timestamp: at(time), data: {} });
+  const answered = [header, userEntry("u1", null, "q", at("05:00:00")), assistantEntry("a1", "u1", "done", at("05:10:00"))];
+  const closedIdle = write("closed-idle.jsonl", [...answered,
+    custom("prompt-prefix-snapshot", "05:20:07"), custom("session_exit", "05:20:08")]);
+  const learned = write("learned.jsonl", [...answered,
+    { type: "custom_message", customType: "autolearn-saved", content: "saved", display: true, timestamp: at("05:12:00") },
+    { type: "model_usage", timestamp: at("05:12:01") },
+    { type: "message", id: "d1", parentId: "a1", timestamp: at("05:13:00"), message: { role: "developer", content: "reminder" } },
+    custom("prompt-prefix-snapshot", "05:20:07"), custom("session_exit", "05:20:08"), custom("prompt-prefix-snapshot", "06:30:00")]);
+  const working = write("working.jsonl", [...answered, userEntry("u2", "a1", "more", at("05:30:00")),
+    { type: "message", id: "t1", parentId: "u2", timestamp: at("05:40:00"), message: { role: "toolResult", toolCallId: "t", content: [] } }]);
+  const spoken = write("spoken.jsonl", [...answered,
+    { type: "custom_message", customType: LIVE_TRANSCRIPT_MESSAGE_TYPE, content: "voice", display: true, timestamp: at("05:50:00") }]);
+  const fork = write("fork.jsonl", answered);
   const mtime = new Date("2026-09-28T07:00:00.000Z");
   const originalListAll = SessionManager.listAll;
-  stubListAll(() => [disposedOnly, largeBeforeExit, active].map((path, index) => ({
-    path, id: `activity-${index}`, cwd: "", created: new Date("2026-09-23T00:00:00.000Z"),
+  stubListAll(() => [disposedOnly, largeBeforeExit, active, closedIdle, learned, working, spoken, fork, join(dir, "missing.jsonl")].map((path, index) => ({
+    path, id: `activity-${index}`, cwd: "", created: new Date(path === fork ? at("06:00:00") : "2026-09-23T00:00:00.000Z"),
     modified: mtime, size: index, messageCount: 1, firstMessage: "q",
   })));
   resetSessionListState();
@@ -906,10 +922,21 @@ test("session_exit diagnostics do not move a session's listed activity time", as
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const byId = new Map((await listAllSessions({ force: true })).map((session) => [session.id, session.modified]));
-  assert.equal(byId.get("activity-0"), "2026-09-23T04:52:00.000Z");
-  assert.equal(byId.get("activity-1"), "2026-09-23T02:17:00.000Z");
-  assert.equal(byId.get("activity-2"), mtime.toISOString());
+  const sessions = await listAllSessions({ force: true });
+  const listed = new Map(sessions.map((session) => [session.id, session.modified]));
+  assert.deepEqual([...listed.keys()].sort().map((id) => listed.get(id)), [
+    "2026-09-23T04:52:00.000Z",
+    "2026-09-23T02:17:00.000Z",
+    at("05:00:00"),
+    at("05:10:00"),
+    at("05:10:00"),
+    at("05:40:00"),
+    at("05:50:00"),
+    at("06:00:00"), // a fork copies old entries but is itself new
+    mtime.toISOString(), // unreadable file: the listing's own time
+  ]);
+  assert.deepEqual(mergeSessionLists(sessions, []).map((session) => session.id),
+    [8, 7, 6, 5, 3, 4, 2, 0, 1].map((index) => `activity-${index}`));
 });
 
 for (const shape of ["eval-after-exit", "prefix-before-exit"]) {
@@ -962,7 +989,7 @@ for (const shape of ["eval-after-exit", "prefix-before-exit"]) {
       assert.equal(rows.length, 1, `${lifecycle}: disk and revived RPC identity must be one conversation`);
       assert.equal(isResultToCheck(rows[0], new Set(), restored), false, `${lifecycle}: no duplicate delivery of the same result`);
       assert.equal(rows[0].conversationModified, answered);
-      assert.equal(rows[0].modified, metadataAt, "side-chat retention and other modified consumers retain the existing timestamp");
+      assert.equal(rows[0].modified, answered, `${lifecycle}: metadata does not reorder the list`);
     }
     const nextAnswer = "2026-11-17T00:50:00.000Z";
     appendFileSync(path, JSON.stringify(assistantEntry("a2", "a1", "a genuinely new result", nextAnswer)) + "\n");

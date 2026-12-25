@@ -4,6 +4,7 @@ import { existsSync } from "fs";
 import { getDocumentPromptUserMessage } from "../document-attachments";
 import { canonicalProjectKey, isPathWithinRoots } from "../path-security";
 import { processGlobal } from "../process-globals";
+import { sessionEntryActivityMs } from "../session-activity";
 import { recordRuntimeActivity } from "../update-maintenance";
 import { SessionInfo, SessionMessageEntry } from "../types";
 import type { EventListener } from "./events";
@@ -169,13 +170,6 @@ function runtimeMessageText(entry: SessionMessageEntry): string {
   return getDocumentPromptUserMessage(text);
 }
 
-function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefined {
-  if (entry.message.role !== "user" && entry.message.role !== "assistant") return undefined;
-  if (typeof entry.message.timestamp === "number") return entry.message.timestamp;
-  const timestamp = new Date(entry.timestamp).getTime();
-  return Number.isNaN(timestamp) ? undefined : timestamp;
-}
-
 /**
  * Return live sessions that should be visible in the session list. Pi delays
  * the first JSONL flush until an assistant message exists, so an accepted new
@@ -204,11 +198,9 @@ export function getRpcSessionInfos(): SessionInfo[] {
       ?? entries[0]?.timestamp
       ?? new Date().toISOString();
     const headerTimestamp = new Date(created).getTime();
-    let lastActivityMs = Number.isNaN(headerTimestamp) ? Date.now() : headerTimestamp;
-    for (const message of messages) {
-      const activityMs = runtimeMessageActivityMs(message);
-      if (activityMs !== undefined) lastActivityMs = Math.max(lastActivityMs, activityMs);
-    }
+    // Same rule as the disk listing: the last appended activity, never before the session's creation.
+    const lastEntry = entries.findLast((entry) => sessionEntryActivityMs(entry) !== null);
+    const lastActivityMs = Math.max(Number.isNaN(headerTimestamp) ? 0 : headerTimestamp, (lastEntry && sessionEntryActivityMs(lastEntry)) ?? 0) || Date.now();
 
     sessions.push({
       path: sessionFile ?? "",

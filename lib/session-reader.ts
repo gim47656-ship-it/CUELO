@@ -16,12 +16,12 @@ import { readOpenRequest, type RequestItem } from "./answer-status/open-request"
 import type { ContextUsage } from "./omp-types";
 import type { SessionEntry as OmpSessionEntry, SessionInfo as OmpSessionInfo } from "@oh-my-pi/pi-coding-agent";
 import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
-import { SESSION_EXIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
 import { getLatestTodoPhasesFromEntries, getLatestTodoSnapshotIdentity, USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { getOmpRuntime } from "./omp-runtime";
 import { normalizeToolCalls } from "./normalize";
 import { deferredToolImageText, getAssistantErrorMessage, isToolImageBlock } from "./message-display";
 import { sessionPathKey } from "./session-path";
+import { sessionEntryActivityMs } from "./session-activity";
 import { peekSessionProject, rememberPlainSessionProject, resolveProject, type SessionProjectGrouping } from "./worktree";
 import { getDocumentPromptUserMessage } from "./document-attachments";
 import { LIVE_TRANSCRIPT_MESSAGE_TYPE, parseLiveTranscriptContent, parseLiveTranscriptSpeaker } from "./live-types";
@@ -137,16 +137,17 @@ export function mergeSessionLists(
 }
 
 const ACTIVITY_TAIL_CHUNK_BYTES = 64 * 1024;
-const ACTIVITY_TAIL_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface SessionActivityTimes {
-  beforeExit: string | null;
+  /** Newest entry that `sessionEntryActivityMs` counts, or the session's creation. Orders the session lists. */
+  last: string | null;
+  /** Newest result shown in the main transcript. Decides whether there is a result to check. */
   conversation: string | null;
 }
 
-/** Read both the legacy list time and the latest conversation result in one backward scan. */
+/** Read both times in one backward scan. */
 export async function readSessionActivity(filePath: string): Promise<SessionActivityTimes> {
-  const activity: SessionActivityTimes = { beforeExit: null, conversation: null };
+  const activity: SessionActivityTimes = { last: null, conversation: null };
   const messages: AgentMessage[] = [];
   const timestamps: string[] = [];
   const finish = () => {
@@ -175,20 +176,15 @@ export async function readSessionActivity(filePath: string): Promise<SessionActi
     let position = (await file.stat()).size;
     let tail = Buffer.alloc(0);
     let end = 0;
-    let skippedExit = false;
-    let beforeExitResolved = false;
-    let bytesRead = 0;
     for (;;) {
       const newline = end > 0 ? tail.lastIndexOf(0x0a, end - 1) : -1;
       if (newline < 0 && position > 0) {
-        if (bytesRead >= ACTIVITY_TAIL_MAX_BYTES) beforeExitResolved = true;
         const length = Math.min(Math.max(ACTIVITY_TAIL_CHUNK_BYTES, end), position);
         const chunk = Buffer.alloc(length);
         position -= length;
         await file.read(chunk, 0, length, position);
         tail = Buffer.concat([chunk, tail.subarray(0, end)]);
         end += length;
-        bytesRead += length;
         continue;
       }
       const line = tail.toString("utf8", newline + 1, end).trim();
@@ -199,22 +195,18 @@ export async function readSessionActivity(filePath: string): Promise<SessionActi
           entry = JSON.parse(line) as SessionEntry | SessionHeader;
         } catch {
           // A torn trailing append must not hide the complete result before it.
-          beforeExitResolved = true;
           continue;
         }
         if (!entry || typeof entry !== "object") continue;
-        if (!beforeExitResolved) {
-          if (entry.type === "custom" && entry.customType === SESSION_EXIT_CUSTOM_TYPE) {
-            skippedExit = true;
-          } else {
-            beforeExitResolved = true;
-            if (skippedExit && Number.isFinite(Date.parse(entry.timestamp))) {
-              activity.beforeExit = new Date(entry.timestamp).toISOString();
-            }
-          }
+        if (activity.last === null) {
+          const at = sessionEntryActivityMs(entry);
+          if (at !== null) activity.last = new Date(at).toISOString();
         }
         if (entry.type === "session") {
-          if (Number.isFinite(Date.parse(entry.timestamp))) activity.conversation = new Date(entry.timestamp).toISOString();
+          if (Number.isFinite(Date.parse(entry.timestamp))) {
+            activity.conversation = new Date(entry.timestamp).toISOString();
+            activity.last ??= activity.conversation;
+          }
           return finish();
         }
         const message = entryToUiMessage(entry, { deferThinking: true, deferToolResultImages: true });
@@ -341,8 +333,10 @@ async function sessionActivityTimes(session: OmpSessionInfo): Promise<Pick<Sessi
     activity = await readSessionActivity(session.path);
     cache.set(key, { mtimeMs: mtime.getTime(), size: session.size, activity });
   }
+  // A fork copies its parent's entries with their old times, so the session's own creation is the floor.
+  const lastActivity = activity.last === null ? NaN : Math.max(Date.parse(activity.last), new Date(session.created).getTime() || 0);
   return {
-    modified: activity.beforeExit ?? fallback,
+    modified: Number.isFinite(lastActivity) ? new Date(lastActivity).toISOString() : fallback,
     ...(activity.conversation ? { conversationModified: activity.conversation } : {}),
   };
 }
