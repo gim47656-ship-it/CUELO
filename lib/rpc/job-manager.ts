@@ -11,6 +11,8 @@ interface DrainableJobManager {
 }
 
 export const DRAIN_SETTLE_POLL_MS = 100;
+/** 실행이 모두 멈춘 뒤, 배달·기록 중인 결과를 더 기다리는 상한. */
+export const DRAIN_DELIVERY_GRACE_MS = 1000;
 
 export function drainJobManagerOf(inner: object): DrainableJobManager | undefined {
   const manager = "asyncJobManager" in inner ? inner.asyncJobManager : undefined;
@@ -42,15 +44,4 @@ export function delay(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
   return promise;
-}
-
-/** `work`가 `deadline` 전에 끝나면 true. 늦으면 기다리지 않고 false다. */
-export async function settlesBefore(work: Promise<unknown>, deadline: number): Promise<boolean> {
-  const { promise: expired, resolve } = Promise.withResolvers<boolean>();
-  const timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
-  try {
-    return await Promise.race([work.then(() => true), expired]);
-  } finally {
-    clearTimeout(timer);
-  }
 }

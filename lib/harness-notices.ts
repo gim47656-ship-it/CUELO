@@ -18,7 +18,8 @@ export const INTERRUPT_RESUME_MESSAGE =
   + "중단 직전에 돌던 명령·도구 결과는 사라졌을 수 있으니 파일·프로세스 상태를 먼저 확인하고, 하던 작업을 이어서 진행한다. "
   + EXTERNAL_ACTION_RECHECK
   + "그때 돌던 SubAgent(task child)도 멈췄지만 기록은 남아 있다. 결과를 받지 못한 child에는 먼저 `write agent://<id>`로 이어서 하라고 보내 되살리고, "
-  + "되살아나지 않으면(isolated 작업 공간 등) 남은 파일 상태를 확인한 뒤 새로 맡긴다.";
+  + "되살아나지 않으면(isolated 작업 공간 등) 남은 파일 상태를 확인한 뒤 새로 맡긴다. "
+  + "이름을 붙여 띄운 서비스(`bash`의 `name`)도 서버와 함께 끝났으니 아직 필요하면 다시 띄운다.";
 
 /** 서버가 갑자기 죽어(전원·강제 종료·크래시) abort 없이 끊긴 부모 세션용. 명령을 다시 실행하라고 하지 않는다. */
 export const ABRUPT_RESUME_MESSAGE =
@@ -36,8 +37,15 @@ export const UPDATE_FAILED_RESUME_MESSAGE =
   + "그때 돌던 SubAgent(task child)도 멈췄지만 기록은 남아 있다. 결과를 받지 못한 child에는 먼저 `write agent://<id>`로 이어서 하라고 보내 되살리고, "
   + "되살아나지 않으면(isolated 작업 공간 등) 남은 파일 상태를 확인한 뒤 새로 맡긴다.";
 
-/** 2026-11-02 이전 재개 지시 문구. 이미 저장된 세션 기록의 재개 안내를 계속 이어짐으로 읽으려고 남긴다. */
+/** 예전 재개 지시 문구. 이미 저장된 세션 기록의 재개 안내를 계속 이어짐으로 읽으려고 남긴다. */
 const PREVIOUS_RESUME_MESSAGES: ReadonlySet<string> = new Set([
+  // 2026-12-25 이전
+  "[자동 재개] CUELO 업데이트·재시작 때문에 이 세션의 진행 중 작업이 중단(abort)됐다. 서버가 새 버전으로 다시 떴다. "
+  + "중단 직전에 돌던 명령·도구 결과는 사라졌을 수 있으니 파일·프로세스 상태를 먼저 확인하고, 하던 작업을 이어서 진행한다. "
+  + EXTERNAL_ACTION_RECHECK
+  + "그때 돌던 SubAgent(task child)도 멈췄지만 기록은 남아 있다. 결과를 받지 못한 child에는 먼저 `write agent://<id>`로 이어서 하라고 보내 되살리고, "
+  + "되살아나지 않으면(isolated 작업 공간 등) 남은 파일 상태를 확인한 뒤 새로 맡긴다.",
+  // 2026-11-02 이전
   "[자동 재개] CUELO 업데이트·재시작 때문에 이 세션의 진행 중 작업이 중단(abort)됐다. 서버가 새 버전으로 다시 떴다. "
   + "중단 직전에 돌던 명령·도구 결과는 사라졌을 수 있으니 파일·프로세스 상태를 먼저 확인하고, 하던 작업을 이어서 진행한다. "
   + "그때 돌던 SubAgent(task child)도 멈췄지만 기록은 남아 있다. 결과를 받지 못한 child에는 먼저 `write agent://<id>`로 이어서 하라고 보내 되살리고, "

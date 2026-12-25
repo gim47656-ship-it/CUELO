@@ -871,19 +871,37 @@ class UpdateTurnAdmissionErrorImpl extends Error {
 export const UpdateTurnAdmissionError = (globalThis.__cueloUpdateTurnAdmissionError ??= UpdateTurnAdmissionErrorImpl);
 export type UpdateTurnAdmissionError = InstanceType<typeof UpdateTurnAdmissionErrorImpl>;
 
+/**
+ * drain이 세션을 멈추기 시작할 때 부른다. ack는 다 멈춘 뒤에야 쓰이므로, 그 사이 abort된 세션이 대기 메시지로 새 턴을 열지 못하게
+ * 이 서버의 모든 세션을 막는다. 그 업데이트의 결과가 나오면 저절로 풀린다.
+ */
+export function fenceTurnsForUpdateDrain(interruptId: string, excluded: ReadonlySet<string>): void {
+  globalThis.__cueloUpdateTurnFence = { interruptId, excluded };
+}
+
 export function getUpdateTurnAdmissionBlock(sessionId: string): UpdateMutationBlock | null {
   const block = getUpdateMutationBlock();
   if (!block) return null;
-  // Match the updater's settled-ack contract. An unsettled ack cannot lead to
-  // cutover, and must not stop its queued work from finishing on this server.
   const interruptId = `update-${block.requestId}`;
-  const ack = readJson(join(externalUpdateRoot(), "interrupts", `${interruptId}.ack.json`));
-  if (ack?.schemaVersion !== 1 || ack.id !== interruptId
+  const fence = globalThis.__cueloUpdateTurnFence;
+  if (fence?.interruptId === interruptId) return fence.excluded.has(sessionId) ? null : block;
+  const interrupts = join(externalUpdateRoot(), "interrupts");
+  const ack = readJson(join(interrupts, `${interruptId}.ack.json`));
+  if (!ack) {
+    // The request is written but this server has not read it yet. A turn opened now would only be cut a moment later.
+    const request = readJson(join(interrupts, "request.json"));
+    if (request?.id !== interruptId) return null;
+    return Array.isArray(request.excludeSessionIds) && request.excludeSessionIds.some((id) => String(id).toLowerCase() === sessionId) ? null : block;
+  }
+  // The replacement server has no fence of its own. A settled ack keeps every session fenced there until the
+  // update's result, so no turn starts that a rollback would cut. An unsettled ack cannot lead to cutover, and
+  // must not stop queued work from finishing on this server.
+  if (ack.schemaVersion !== 1 || ack.id !== interruptId
     || !Array.isArray(ack.unsettled) || ack.unsettled.length !== 0
     || !Array.isArray(ack.aborted) || !ack.aborted.every((id) => typeof id === "string")
     || (ack.settled !== undefined
       && (!Array.isArray(ack.settled) || !ack.settled.every((id) => typeof id === "string")))) return null;
-  return ack.aborted.includes(sessionId) || ack.settled?.includes(sessionId) ? block : null;
+  return block;
 }
 
 /**

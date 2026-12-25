@@ -49,7 +49,8 @@ import { snapshotProviderAccount, pinProviderAccount, rollbackModelTransaction, 
 import type { ProviderAccountSnapshot } from "./model-account";
 import { TOOL_SELECTION_ENTRY_TYPE, withExtensionTools, listTools } from "./tools";
 import type { RestoredRpcTools } from "./tools";
-import { DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay, settlesBefore } from "./job-manager";
+import { DRAIN_DELIVERY_GRACE_MS, DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay } from "./job-manager";
+import { captureQueue, type DrainQueueAgent, type DrainState } from "./drain";
 import { getListenerHandovers, notifyRunningChange, notifySessionFailed, scheduleRunningChange } from "./registry";
 import { startRpcSession } from "./start";
 import { workCard, continueWork } from "./work-card";
@@ -110,6 +111,9 @@ Reflect.set(globalThis, Symbol.for("cuelo.webAutoMax"), (provider: string, id: s
     cfgProvidersAutoThinkingMaxEffort.get(session.settings) === "max";
 });
 
+/** Child agents whose turns already go through the update fence. */
+const fencedChildAgents = new WeakSet<object>();
+
 export class AgentSessionWrapper {
   private listeners: EventListener[] = [];
   private pendingUiResponses = new Map<string, PendingUiResponse>();
@@ -152,6 +156,9 @@ export class AgentSessionWrapper {
   // Keep a bounded per-session copy so state requests can still expose history.
   private readonly subagentHistory = new Map<string, SubagentSnapshot>();
   private goalModeController: GoalModeController | null = null;
+  private drainAbort: Promise<void> | null = null;
+  /** 업데이트가 스스로 열려던 턴을 막았고 그 뒤로 새 턴이 없었다. */
+  private refusedTurn = false;
   private _alive = true;
   // 삭제 경로가 건 닫힘 예약. 세션 파일을 건드리기 전에 세워지고, 이후
   // 도착한 새 작업 명령은 거부된다.
@@ -205,10 +212,11 @@ export class AgentSessionWrapper {
             this.pendingSdkSubmissions += 1;
             const settled = () => { this.pendingSdkSubmissions -= 1; };
             void operation.then(settled, settled);
-          }
+          } else this.refusedTurn = false;
           return operation;
         } catch (error) {
           if (error instanceof UpdateTurnAdmissionError) {
+            this.refusedTurn = true;
             // The SDK can consume a detached send/continuation's rejection.
             console.warn(`[update-drain] ${this.sessionId}: ${error.message} — SDK turn rejected`);
           }
@@ -586,6 +594,7 @@ export class AgentSessionWrapper {
   private async runGoalContinuation(prompt: string): Promise<void> {
     const maintenance = getUpdateTurnAdmissionBlock(this.sessionId);
     if (maintenance) {
+      this.refusedTurn = true;
       const error = new UpdateTurnAdmissionError(maintenance);
       this.emit({ type: "prompt_error", errorMessage: error.message });
       throw error;
@@ -1664,30 +1673,142 @@ export class AgentSessionWrapper {
     return this.shutdownPromise;
   }
 
-  /**
-   * 업데이트 drain 전용. 턴 `abort`만으로는 이 세션이 띄운 background task child와 bash가
-   * 계속 돈다(2026-09-28 사무실 배포: drain 뒤에도 child가 bash를 새로 띄웠고 cutover가 설치
-   * 폴더 잠금으로 실패했다). async job(task child·bash·eval)을 모두 취소하고, job이 아닌 child
-   * 턴(IRC wake)은 child 세션을 직접 abort한다. 취소된 job은 결과를 배달하지 않으므로 이
-   * 세션의 턴을 다시 깨우지 않는다. 시간 안에 job과 child가 모두 끝났으면 true.
-   */
-  async stopBackgroundWorkForDrain(timeoutMs: number): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs;
-    const manager = drainJobManagerOf(this.inner);
-    // 재시작 drain은 kill이 아니다. 코어는 이 이유로 끊긴 task child를 tombstone 없이 park하므로
-    // 새 서버에서 `write agent://<id>`로 되살릴 수 있다(lib/subagent-revive.ts). 이유 없이 취소하면
-    // "signal"로 분류돼 영구 종료 표시가 남는다.
-    manager?.cancelAll(undefined, ASYNC_JOB_MANAGER_SHUTDOWN_REASON);
-    for (const child of this.subagents.getSubagents()) {
-      void AgentRegistry.global().get(child.id)?.session?.abort().catch(() => {});
-    }
-    const jobsSettled = manager ? await settlesBefore(manager.waitForAll(), deadline) : true;
-    while (this.subagents.getSubagents().length > 0 && Date.now() < deadline) {
-      await delay(DRAIN_SETTLE_POLL_MS);
-    }
-    return jobsSettled && this.subagents.getSubagents().length === 0;
+  /** 업데이트 drain이 보낸 abort가 아직 돌아오지 않았다. 업데이트가 실패하면 재개는 이것이 끝난 뒤에 깨운다. */
+  get drainAbortPending(): boolean {
+    return this.drainAbort !== null;
   }
 
+  /** 업데이트가 막은 턴이 남아 멈춰 있다. 그 업데이트가 교체 없이 끝났으면 다시 깨워야 이어진다. */
+  get awaitsRefusedTurn(): boolean {
+    return this._alive && this.refusedTurn && !this.isRunning();
+  }
+
+  /**
+   * 지금은 턴이 없지만 곧 스스로 턴을 연다(목표 이어 가기 대기, 확장이 보낸 턴의 준비). drain은 실행 중으로 다룬다.
+   * 업데이트가 막은 턴도 센다. 세지 않으면 그 세션은 새 서버에서 이어지지 않는다.
+   */
+  willContinue(): boolean {
+    return this._alive && (this.pendingSdkSubmissions > 0 || this.goalModeController?.continuationScheduled === true || this.refusedTurn);
+  }
+
+  /** 답을 기다리는 대화상자나 확장 화면이 떠 있다. 보관함에 남는 질문은 세지 않는다. */
+  hasOpenDialog(): boolean {
+    return this._alive && (this.isWaitingForUser() || this.activeCustomUis.size > 0);
+  }
+
+  /** drain이 새 서버로 넘길 대기열과 목표. */
+  drainState(): DrainState {
+    const agent = this.inner.agent as Partial<DrainQueueAgent> | undefined;
+    const goal = this.inner.getGoalModeState?.();
+    return {
+      ...(typeof agent?.peekDeliveringMessages === "function" ? captureQueue(agent as DrainQueueAgent) : {}),
+      ...(goal?.enabled && goal.goal.status === "active" ? { goal: true } : {}),
+    };
+  }
+
+  /** drain이 적어 둔 대기열을 되돌린다. 먼저 받은 메시지이므로 그 사이 쌓인 메시지 앞에 둔다. 넣기만 하고 턴은 열지 않는다. */
+  restoreDrainQueue(state: DrainState): void {
+    const agent = this.inner.agent as unknown as DrainQueueAgent;
+    if (state.steering) agent.replaceQueue("steering", [...state.steering, ...agent.peekSteeringQueue()]);
+    if (state.followUp) agent.replaceQueue("followUp", [...state.followUp, ...agent.peekFollowUpQueue()]);
+  }
+
+  /** drain이 멈춘 목표를 다시 켠다. 그 사이 끝났거나 지운 목표면 아무 일도 없다. */
+  async resumeDrainedGoal(): Promise<void> {
+    await this.goalMode.handleCommand("resume");
+  }
+
+  /** 아직 서버를 붙잡고 있는 실행. 대기열·목표·보관된 질문·named service는 실행이 아니므로 세지 않는다. */
+  private drainHolds(): string[] {
+    if (!this._alive) return [];
+    return [
+      ...(this.drainAbort ? ["abort"] : []),
+      ...(this.turnActive ? ["turn"] : []),
+      ...(this.inner.isBashRunning ? ["bash"] : []),
+      ...(this.subagents.getSubagents().length > 0 ? ["children"] : []),
+      ...((backgroundJobManagerOf(this.inner)?.getRunningJobs().length ?? 0) > 0 ? ["jobs"] : []),
+      ...(this.hasOpenDialog() ? ["dialog"] : []),
+    ];
+  }
+
+  private get turnActive(): boolean {
+    return this.promptRunning || this.pendingInputAdmissions > 0 || this.handoffRunning
+      || this.inner.isStreaming || this.inner.isRunActive || this.inner.isCompacting;
+  }
+
+  /**
+   * 업데이트 drain 전용. 이 세션의 실행(턴·압축·bash·task child·background job)을 모두 멈추고, `deadline`까지 남은
+   * 실행의 이름을 돌려준다(비어 있으면 다 멈췄다). 한 번 보고 끝내지 않고 다 멈출 때까지 다시 멈춘다: abort 직후 대기 메시지가
+   * 새 턴을 열거나, 멈추던 child가 새 job을 띄울 수 있다. `isClosed`가 true면(업데이트가 먼저 끝남) 더 건드리지 않는다.
+   *
+   * job은 재시작 이유로 취소한다. 코어는 이 이유로 끊긴 task child를 tombstone 없이 park하므로 새 서버에서
+   * `write agent://<id>`로 되살릴 수 있다(lib/subagent-revive.ts). 커밋·push 중이라 취소를 거절하는 job은 끝나기를 기다린다.
+   * named service는 서버와 같은 cgroup이라 교체 때 함께 끝난다. 업데이트가 실패하면 그대로 살아 있도록 여기서 멈추지 않는다.
+   */
+  async stopForDrain(deadline: number, isClosed: () => boolean = () => false): Promise<{ held: string[]; error?: string }> {
+    const manager = drainJobManagerOf(this.inner);
+    const abortingChildren = new Set<string>();
+    let error: string | undefined;
+    let jobsSettled = manager === undefined;
+    let settling: Promise<void> | null = null;
+    let quietSince = 0;
+    for (let round = 0; this._alive && !isClosed(); round += 1) {
+      if (!this.drainAbort && (this.turnActive || this.inner.isBashRunning)) {
+        this.drainAbort = this.send({ type: "abort" }).then(
+          () => undefined,
+          (reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); },
+        ).finally(() => { this.drainAbort = null; });
+      }
+      // abort 신호를 받는 대화상자는 스스로 닫힌다. 그다음에도 남아 턴을 붙잡는 것만 닫는다. 보관함 질문은 새 서버에 남으므로 둔다.
+      if (round > 0) this.closeBlockingUi();
+      if (manager) {
+        manager.cancelAll(undefined, ASYNC_JOB_MANAGER_SHUTDOWN_REASON);
+        if (!settling) {
+          jobsSettled = false;
+          settling = manager.waitForAll().catch(() => {}).then(() => { jobsSettled = true; settling = null; });
+        }
+      }
+      for (const { id } of this.subagents.getSubagents()) {
+        const child = AgentRegistry.global().get(id)?.session;
+        if (!child || abortingChildren.has(id)) continue;
+        this.fenceChildTurns(child);
+        abortingChildren.add(id);
+        void child.abort().catch(() => {}).finally(() => abortingChildren.delete(id));
+      }
+      // 취소가 바로 끝난 job을 한 간격 더 기다리지 않게 먼저 양보한다.
+      await delay(0);
+      const now = Date.now();
+      if (this.drainHolds().length === 0 && jobsSettled) {
+        // 배달·기록 중인 결과는 잠깐만 기다린다. 새 턴은 열리지 않으므로 이것 때문에 정지를 미루지는 않는다.
+        quietSince ||= now;
+        const delivering = this.pendingSdkSubmissions > 0
+          || ("hasAdmittedSubmission" in this.inner && this.inner.hasAdmittedSubmission === true)
+          || backgroundJobManagerOf(this.inner)?.hasPendingDeliveries() === true;
+        if (!delivering || now - quietSince >= DRAIN_DELIVERY_GRACE_MS) break;
+      } else quietSince = 0;
+      if (now >= deadline) break;
+      await delay(Math.min(DRAIN_SETTLE_POLL_MS, deadline - now));
+    }
+    const held = this.drainHolds();
+    if (this._alive && !jobsSettled && !held.includes("jobs")) held.push("jobs");
+    return { held, ...(error ? { error } : {}) };
+  }
+
+  private closeBlockingUi(): void {
+    for (const [id, pending] of this.pendingUiResponses) {
+      if (this.pendingUiRequests.get(id)?.background !== true) pending.cancel();
+    }
+    for (const custom of this.activeCustomUis.values()) custom.close();
+  }
+
+  /** 멈춘 child가 대기 메시지로 새 턴을 열지 못하게 부모와 같은 업데이트 차단을 건다. 차단이 풀리면 그대로 통과한다. */
+  private fenceChildTurns(child: object): void {
+    const agent = "agent" in child ? child.agent as Partial<Pick<AgentSession["agent"], "prompt" | "continue">> | undefined : undefined;
+    if (!agent || fencedChildAgents.has(agent)) return;
+    fencedChildAgents.add(agent);
+    if (agent.prompt) agent.prompt = this.fenceSdkDispatch(agent.prompt);
+    if (agent.continue) agent.continue = this.fenceSdkDispatch(agent.continue);
+  }
 
   private getExtensionStatuses(): Array<{ key: string; text: string }> {
     return Array.from(this.extensionStatuses, ([key, text]) => ({ key, text }));

@@ -49,6 +49,8 @@ declare global {
   // Next 번들이 모듈을 나눠 읽어도 한 서버 프로세스는 하나의 식별만 갖는다.
   var __cueloRuntimeServer: { origin: string; startedAtMs: number } | undefined;
   var __cueloUpdateTurnAdmissionError: (new (maintenance: UpdateMutationBlock) => Error & { readonly maintenance: UpdateMutationBlock }) | undefined;
+  // The update drain that is stopping this process's sessions; no new turn opens until that update ends.
+  var __cueloUpdateTurnFence: { interruptId: string; excluded: ReadonlySet<string> } | undefined;
   var __cueloRuntimeLinuxIdentity: { bootId: string; startTicks: number } | null | undefined;
 }
 

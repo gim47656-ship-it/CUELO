@@ -3,12 +3,20 @@
  *
  * 흐름(파일 계약, 모두 `<externalUpdateRoot>/interrupts/` 아래):
  * - `request.json` {id, reason}: 외부(업데이트 worker의 drain 시간 초과)가 쓴다.
- * - 이 프로세스가 처음 보는 id면 돌고 있는 세션 id를 `pending-resume.json`에 합쳐 적고,
- *   각 세션에 `abort`를 보내고 background task child·bash까지 멈춘 뒤 `<id>.ack.json`을 쓴다.
+ * - 이 프로세스가 처음 보는 id면 새 턴을 막고(`fenceTurnsForUpdateDrain`) 돌고 있는 세션을 `pending-resume.json`에 합쳐 적은 뒤,
+ *   세션마다 턴·bash·task child·job이 모두 멈출 때까지 기다려 `<id>.ack.json`을 쓴다.
  *   감시 전에 턴이 끝난 요청 대상은 남은 작업만 정리해 `settled`로 적는다.
  * - 다른 프로세스가 쓴 `pending-resume.json`은 새 서버가 읽어 세션마다 재개 prompt를 넣는다.
  *
  * 목록을 abort보다 먼저 적는다. abort 뒤 서버가 바로 죽어도 재개 대상은 남는다.
+ *
+ * 정지는 거절되지 않는다(2026-12-25):
+ * - 세션을 끊기 시작했으면 끝까지 멈춘다. 대기 메시지·활성 목표·보관함 질문·named service는 실행이 아니라 넘길 상태이므로
+ *   정지를 막지 않는다. 0.10.329~0.10.652는 "잃을 것이 없는 상태"(`isSafelyIdle`)를 요구해, 이런 세션이 하나라도 있으면 모두
+ *   끊어 놓고 배포를 실패시켰다.
+ * - 대기열과 목표는 wrapper 메모리에만 있어 `drain`에 적고, 재개가 prompt보다 먼저 되돌린다.
+ * - 시한까지 멈추지 않는 실행은 `forced`로 알리고 통과시킨다. 서버 교체가 cgroup째 끝낸다. `unsettled`는 정리 도중 업데이트가
+ *   먼저 끝났을 때만 채운다.
  *
  * 재개 실패 보존(2026-09-25):
  * - 재개에 성공했거나 이미 돌고 있는 세션만 목록에서 뺀다. 실패한 세션은 최소 원인과 함께 남겨
@@ -32,12 +40,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { getRpcSession, getRunningRpcSessionIds, startRpcSession } from "./rpc-manager";
+import { getDialogRpcSessionIds, getDrainableRpcSessionIds, getRpcSession, startRpcSession } from "./rpc-manager";
+import { isEmptyDrainState, parseDrainState, type DrainState } from "./rpc/drain";
 import { buildSessionContext, getSessionEntries, resolveSessionPath } from "./session-reader";
 import { isRunInterrupted } from "./run-interruption";
 import { restoreReleasedChildren } from "./subagent-revive";
 import type { AgentMessage } from "./types";
-import { getFailedUpdateForInterrupt, isUpdateInterruptClosed, markPriorGenerationConsumed, markRuntimeActivityServer, readPriorGenerationActivity, type PriorGenerationActivity, type ProcessIdentity } from "./update-maintenance";
+import { fenceTurnsForUpdateDrain, getFailedUpdateForInterrupt, getUpdateTurnAdmissionBlock, isUpdateInterruptClosed, markPriorGenerationConsumed, markRuntimeActivityServer, readPriorGenerationActivity, type PriorGenerationActivity, type ProcessIdentity } from "./update-maintenance";
 import { ABRUPT_RESUME_MESSAGE, INTERRUPT_RESUME_MESSAGE, UPDATE_FAILED_RESUME_MESSAGE } from "./harness-notices";
 import { notifyUpdateFailureToInitiator, SERVER_FAILURE_CLIENT_ID, wakeInitiatorWithoutReturningTab } from "./update-wake";
 
@@ -51,14 +60,13 @@ const SERVER_WAKE_GIVE_UP_MS = 10 * 60_000;
 const ID_PATTERN = /^[A-Za-z0-9_.-]{1,80}$/;
 const SESSION_ID_PATTERN = /^[0-9a-f-]{36}$/;
 const MAX_ERROR_CHARS = 200;
-// drain ack 전에 child 작업이 끝나기를 기다리는 상한. worker는 interrupt request 뒤 10초만 ack를
-// 기다리고, 이 감시는 1초 간격이라 그 안에 들어가야 한다.
-const CHILD_SETTLE_MS = 5000;
-/**
- * 세션 하나의 abort를 기다리는 상한. 2026-11-15 집 PC: 한 세션의 abort가 돌아오지 않아 이 처리가 ack를 쓰지 못하고
- * 멈췄고, 요청 처리가 한 번에 하나라 그 뒤 배포 요청을 서버가 아예 받지 못해 매번 drain 시간 초과로 실패했다.
- */
-const ABORT_WAIT_MS = 5000;
+// 요청에 `ackWaitMs`가 없는 옛 갱신 실행은 ack를 10초만 기다린다.
+const DEFAULT_ACK_WAIT_MS = 10_000;
+// 세션 정지를 ack 시한보다 이만큼 먼저 끝내, 기록을 쓰고 갱신 실행이 읽을 시간을 남긴다.
+const ACK_MARGIN_MS = 2000;
+// 요청을 늦게 봤어도 정지에 주는 최소 시간.
+const MIN_STOP_MS = 1000;
+const MIN_ACK_MARGIN_MS = 500;
 
 interface PendingFailure {
   sessionId: string;
@@ -82,6 +90,8 @@ interface PendingResume {
    * 새 서버가 재개로 콜드 기동할 때 이 기록이 없으면 제한 없이 다시 떠 `bash`·`write` 같은 도구가 열린다.
    */
   restrictTools?: Record<string, string[]>;
+  /** 세션별 대기열과 목표(선택, 새 필드). 메모리에만 있던 것이라 재개가 prompt보다 먼저 되돌린다. */
+  drain?: Record<string, DrainState>;
 }
 
 function interruptsRoot(): string {
@@ -102,11 +112,11 @@ function readJson(path: string): Record<string, unknown> | null {
   }
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
+function writeJsonAtomic(path: string, value: unknown, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", ...(mode === undefined ? {} : { mode }) });
     renameSync(temporary, path);
   } catch (error) {
     // 재시도가 반복되는 경로라 실패한 임시 파일을 남기지 않는다. 원래 오류는 그대로 올린다.
@@ -117,6 +127,11 @@ function writeJsonAtomic(path: string, value: unknown): void {
     }
     throw error;
   }
+}
+
+/** 대기열에 든 사용자 메시지 원문을 담으므로 본인만 읽게 한다. */
+function writePending(value: PendingResume): void {
+  writeJsonAtomic(pendingPath(), value, 0o600);
 }
 
 function minimalError(error: unknown): string {
@@ -148,6 +163,13 @@ function readPending(): PendingResume | null {
       if (sessionIds.includes(sessionId) && Array.isArray(names) && names.every((name) => typeof name === "string")) restrictTools[sessionId] = names;
     }
   }
+  const drain: Record<string, DrainState> = {};
+  if (raw.drain && typeof raw.drain === "object" && !Array.isArray(raw.drain)) {
+    for (const [sessionId, value] of Object.entries(raw.drain)) {
+      const state = sessionIds.includes(sessionId) ? parseDrainState(value) : null;
+      if (state) drain[sessionId] = state;
+    }
+  }
   return {
     schemaVersion: 1,
     writerPid: Number(raw.writerPid),
@@ -157,13 +179,29 @@ function readPending(): PendingResume | null {
     ...(failures.length > 0 ? { failures } : {}),
     ...(abruptSessionIds.length > 0 ? { abruptSessionIds } : {}),
     ...(Object.keys(restrictTools).length > 0 ? { restrictTools } : {}),
+    ...(Object.keys(drain).length > 0 ? { drain } : {}),
   };
 }
 
-/** 남는 세션의 도구 제한만 돌려준다. 하나도 없으면 undefined라 파일에 필드를 쓰지 않는다. */
-function restrictionsKept(restrictTools: Record<string, string[]> | undefined, sessionIds: readonly string[]): Record<string, string[]> | undefined {
-  const kept = Object.entries(restrictTools ?? {}).filter(([sessionId]) => sessionIds.includes(sessionId));
+/** 남는 세션의 기록만 돌려준다. 하나도 없으면 undefined라 파일에 필드를 쓰지 않는다. */
+function keptFor<T>(records: Record<string, T> | undefined, sessionIds: readonly string[]): Record<string, T> | undefined {
+  const kept = Object.entries(records ?? {}).filter(([sessionId]) => sessionIds.includes(sessionId));
   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
+type LiveSession = NonNullable<ReturnType<typeof getRpcSession>>;
+
+/** 적어 둔 대기열을 이미 메모리에 가진 wrapper. 재시도나 실패한 업데이트의 재개가 같은 메시지를 두 번 넣지 않게 한다. */
+const holdsDrainQueue = new WeakSet<LiveSession>();
+
+function restoreQueueOnce(session: LiveSession, state: DrainState | undefined): void {
+  if (state && !holdsDrainQueue.has(session)) session.restoreDrainQueue(state);
+  holdsDrainQueue.add(session);
+}
+
+function aliveSession(sessionId: string): LiveSession | undefined {
+  const session = getRpcSession(sessionId);
+  return session?.isAlive() ? session : undefined;
 }
 
 /**
@@ -171,7 +209,7 @@ function restrictionsKept(restrictTools: Record<string, string[]> | undefined, s
  * `inFlight`는 지금 처리 중인 id다. ack 저장 전 실패하면 다음 tick에 다시 시도하고, 이미 결과가 난
  * 업데이트는 다시 시도하지 않는다.
  */
-export async function handleInterruptRequest(handled: Set<string>, inFlight: Set<string>, abortWaitMs = ABORT_WAIT_MS): Promise<boolean> {
+export async function handleInterruptRequest(handled: Set<string>, inFlight: Set<string>): Promise<boolean> {
   const root = interruptsRoot();
   const request = readJson(join(root, "request.json"));
   const id = typeof request?.id === "string" ? request.id : "";
@@ -183,109 +221,115 @@ export async function handleInterruptRequest(handled: Set<string>, inFlight: Set
     const processStartedAt = Date.now() - process.uptime() * 1000;
     if (!Number.isFinite(requestedAt) || requestedAt < processStartedAt) return false;
     const excluded = new Set(Array.isArray(request?.excludeSessionIds) ? request.excludeSessionIds.map((value) => String(value).toLowerCase()) : []);
-    const running = getRunningRpcSessionIds().filter((sessionId) => SESSION_ID_PATTERN.test(sessionId) && !excluded.has(sessionId));
-    // 새 작업을 받아들인 뒤라면 그 수락에 쓰인 결과 영수증이 실행 목록을 읽은 이 시점에도 있다.
+    const running = getDrainableRpcSessionIds().filter((sessionId) => SESSION_ID_PATTERN.test(sessionId) && !excluded.has(sessionId));
+    const runningSet = new Set(running);
+    // 실행 중은 아니지만 정리할 것이 있는 세션: 요청을 쓴 뒤 턴이 끝난 대상과, 턴 없이 대화상자만 떠 있는 세션.
+    const recorded: unknown[] = request?.reason === "update-drain-timeout" && Array.isArray(request.targetSessionIds) ? request.targetSessionIds : [];
+    const finishedTargets = [...new Set([...recorded, ...getDialogRpcSessionIds()].filter((sessionId): sessionId is string =>
+      typeof sessionId === "string" && SESSION_ID_PATTERN.test(sessionId) && !excluded.has(sessionId) && !runningSet.has(sessionId)))];
+    // 빈 `unsettled`는 정리됐다는 뜻이다. 멈출 세션이 없었어도 이미 끝난 업데이트에는 그렇게 읽히지 않게 요청 id를 적는다.
+    const targets = [...running, ...finishedTargets].sort();
+    const unsettledTargets = targets.length > 0 ? targets : [id];
+    // 새 작업을 받아들인 뒤라면 그 수락에 쓰인 결과 영수증이 실행 목록을 읽은 이 시점에도 있다. 아무것도 멈추지 않았다고 적는다.
     if (isUpdateInterruptClosed(id)) {
+      writeJsonAtomic(join(root, `${id}.ack.json`), {
+        schemaVersion: 1, id, processId: process.pid, aborted: [], failed: [],
+        unsettled: unsettledTargets, atUtc: new Date().toISOString(),
+      });
       handled.add(id);
+      // 요청을 쓴 뒤 이 서버가 읽기 전에 막힌 턴은 재개 목록에 없다. 업데이트가 끝났으니 여기서 깨운다.
+      for (const sessionId of running) {
+        const session = aliveSession(sessionId);
+        if (session?.awaitsRefusedTurn) {
+          void session.sendInternalPrompt(UPDATE_FAILED_RESUME_MESSAGE)
+            .catch((error) => console.error(`[update-interrupt] could not wake ${sessionId}: ${minimalError(error)}`));
+        }
+      }
       return false;
     }
-    const runningSet = new Set(running);
-    const isUpdateDrain = request?.reason === "update-drain-timeout";
-    const finishedTargets = isUpdateDrain && Array.isArray(request.targetSessionIds)
-      ? [...new Set(request.targetSessionIds.filter((sessionId): sessionId is string =>
-          typeof sessionId === "string" && SESSION_ID_PATTERN.test(sessionId) && !excluded.has(sessionId) && !runningSet.has(sessionId)))]
-      : [];
+    // 실행 목록을 읽은 같은 동기 구간에서 막는다. 이 뒤로는 목록에 없는 세션이 턴을 열 수 없다.
+    fenceTurnsForUpdateDrain(id, excluded);
     const previous = readPending();
-    const merged = [...new Set([...(previous?.sessionIds ?? []), ...running])].sort();
-    const carried = (previous?.failures ?? []).filter((failure) => merged.includes(failure.sessionId));
-    const carriedAbrupt = (previous?.abruptSessionIds ?? []).filter((sessionId) => merged.includes(sessionId));
-    // 이 서버가 아직 쥐고 있는 제한은 지금만 읽을 수 있다. 새 서버의 콜드 재개가 같은 제한으로 띄우도록 목록과 함께 적는다.
-    // 실행 중인 세션은 지금 wrapper가 정본이다: 제한이 없으면 앞 요청이 적은 옛 기록을 지우고, 실행 중이 아닌 세션의 기록은 둔다.
-    const restricted: Record<string, string[]> = { ...previous?.restrictTools };
-    for (const sessionId of running) {
-      const tools = getRpcSession(sessionId)?.restrictTools;
-      if (tools === undefined) delete restricted[sessionId];
-      else restricted[sessionId] = [...tools];
+    const carriedStates: Record<string, DrainState> = { ...previous?.drain };
+    for (const sessionId of [...running, ...finishedTargets]) {
+      const session = aliveSession(sessionId);
+      if (!session) continue;
+      // 앞 재개가 아직 되돌리지 못한 대기열은 지금 되돌려, 한 번에 읽은 것이 그 세션의 전부가 되게 한다.
+      const earlier = carriedStates[sessionId];
+      restoreQueueOnce(session, earlier);
+      carriedStates[sessionId] = { ...session.drainState(), ...(earlier?.goal ? { goal: true } : {}) };
     }
-    const restrictTools = restrictionsKept(restricted, merged);
-    writeJsonAtomic(pendingPath(), {
-      schemaVersion: 1,
-      writerPid: process.pid,
-      requestId: id,
-      sessionIds: merged,
-      updatedAtUtc: new Date().toISOString(),
-      ...(carried.length > 0 ? { failures: carried } : {}),
-      ...(carriedAbrupt.length > 0 ? { abruptSessionIds: carriedAbrupt } : {}),
-      ...(restrictTools ? { restrictTools } : {}),
-    } satisfies PendingResume);
+    // 이 서버가 아직 쥐고 있는 제한은 지금만 읽을 수 있다. 새 서버의 콜드 재개가 같은 제한으로 띄우도록 목록과 함께 적는다.
+    // 떠 있는 세션은 지금 wrapper가 정본이다: 제한이 없으면 앞 요청이 적은 옛 기록을 지우고, 떠 있지 않은 세션의 기록은 둔다.
+    const restricted: Record<string, string[]> = { ...previous?.restrictTools };
+    for (const sessionId of [...running, ...finishedTargets]) {
+      const session = getRpcSession(sessionId);
+      if (!session) continue;
+      if (session.restrictTools === undefined) delete restricted[sessionId];
+      else restricted[sessionId] = [...session.restrictTools];
+    }
+    const save = (): void => {
+      // 요청과 감시 사이에 턴이 끝난 세션도 대기 메시지나 목표가 남았으면 새 서버가 이어 가야 한다. 멈추는 동안 늦게 배달된
+      // 메시지도 놓치지 않게 저장할 때마다 고른다.
+      const states = Object.fromEntries(Object.entries(carriedStates).filter(([, state]) => !isEmptyDrainState(state)));
+      const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...running, ...finishedTargets.filter((sessionId) => states[sessionId])])].sort();
+      const failures = (previous?.failures ?? []).filter((failure) => sessionIds.includes(failure.sessionId));
+      const abruptSessionIds = (previous?.abruptSessionIds ?? []).filter((sessionId) => sessionIds.includes(sessionId));
+      const restrictTools = keptFor(restricted, sessionIds);
+      const drain = keptFor(states, sessionIds);
+      writePending({
+        schemaVersion: 1,
+        writerPid: process.pid,
+        requestId: id,
+        sessionIds,
+        updatedAtUtc: new Date().toISOString(),
+        ...(failures.length > 0 ? { failures } : {}),
+        ...(abruptSessionIds.length > 0 ? { abruptSessionIds } : {}),
+        ...(restrictTools ? { restrictTools } : {}),
+        ...(drain ? { drain } : {}),
+      });
+    };
+    save();
 
-    const aborted: string[] = [];
+    const ackWaitMs = typeof request?.ackWaitMs === "number" && request.ackWaitMs > 0 ? request.ackWaitMs : DEFAULT_ACK_WAIT_MS;
+    // 요청을 늦게 봤으면 최소 시간을 주되, 갱신 실행이 포기하기 전에 ack를 쓸 틈은 남긴다.
+    const deadline = Math.min(requestedAt + ackWaitMs - MIN_ACK_MARGIN_MS, Math.max(Date.now() + MIN_STOP_MS, requestedAt + ackWaitMs - ACK_MARGIN_MS));
+    const isClosed = () => isUpdateInterruptClosed(id);
     const failed: Array<{ sessionId: string; error: string }> = [];
-    const unsettled: string[] = [];
-    // 세션마다 동시에 보내고 상한까지만 기다린다. 상한을 넘긴 abort는 뒤에서 계속 돌게 두고, 그 세션은 실패와
-    // unsettled로 알린다. worker는 그 세션을 통과시키지 않으므로 이번 배포는 실패하지만 다음 요청은 받는다.
-    await Promise.all(running.map(async (sessionId) => {
-      const { promise: expired, resolve: expire } = Promise.withResolvers<"timeout">();
-      const timer = setTimeout(() => expire("timeout"), abortWaitMs);
+    const forced: string[] = [];
+    // 한 세션이 멈추지 않아도 나머지와 ack는 시한 안에 끝난다(2026-11-15 집 PC: 돌아오지 않는 abort 하나가 이후 배포를 모두 막았다).
+    await Promise.all([...running, ...finishedTargets].map(async (sessionId) => {
       try {
-        const outcome = await Promise.race([getRpcSession(sessionId)?.send({ type: "abort" }).then(() => "done" as const) ?? "done" as const, expired]);
-        if (outcome === "done") aborted.push(sessionId);
-        else {
-          failed.push({ sessionId, error: `abort did not finish within ${abortWaitMs} ms` });
-          unsettled.push(sessionId);
-        }
+        // 그 사이 닫힌 세션은 멈출 것이 없다. 다시 띄우는 것도 위 차단이 막는다.
+        const outcome = await aliveSession(sessionId)?.stopForDrain(deadline, isClosed);
+        if (outcome?.error) failed.push({ sessionId, error: minimalError(outcome.error) });
+        if (!outcome?.held.length) return;
+        forced.push(sessionId);
+        failed.push({ sessionId, error: `still running at the deadline: ${outcome.held.join(", ")}` });
       } catch (error) {
+        forced.push(sessionId);
         failed.push({ sessionId, error: minimalError(error) });
-      } finally {
-        clearTimeout(timer);
       }
     }));
-    aborted.sort();
-    // 턴 abort는 부모만 멈춘다. background task child와 bash는 계속 돌아 cutover 중에 설치 폴더를
-    // 잡는다(2026-09-28). 세션마다 그것까지 멈추고 실제로 끝났는지 본 뒤에 ack를 쓴다. 시간 안에
-    // 끝나지 않은 세션은 `unsettled`로 알려 worker가 그 세션을 통과시키지 않게 한다.
-    const settled: string[] = [];
-    if (isUpdateInterruptClosed(id)) {
-      // abort를 기다리는 사이 쓰기가 풀렸으면 같은 세션에 들어온 새 child를 건드리지 않는다.
-      unsettled.push(...running, ...finishedTargets);
-    } else {
-      await Promise.all([...running, ...finishedTargets].map(async (sessionId) => {
-        const wasRunning = runningSet.has(sessionId);
-        try {
-          const session = getRpcSession(sessionId);
-          if (!wasRunning && (!session || session.isRunning())) {
-            unsettled.push(sessionId);
-          } else if (session && !await session.stopBackgroundWorkForDrain(CHILD_SETTLE_MS)) {
-            unsettled.push(sessionId);
-          } else if (!wasRunning) {
-            settled.push(sessionId);
-          }
-        } catch (error) {
-          unsettled.push(sessionId);
-          failed.push({ sessionId, error: minimalError(error) });
-        }
-      }));
-    }
-    // 다른 세션의 정리를 기다리는 동안 새 턴이 시작됐다 끝났어도 job이 남을 수 있다.
-    if (isUpdateDrain) {
-      for (const sessionId of aborted) {
-        if (!getRpcSession(sessionId)?.isSafelyIdle()) unsettled.push(sessionId);
+    const closed = isClosed();
+    if (!closed) {
+      // 멈추는 동안 코어가 되돌린 메시지와 이미 기록에 남은 메시지를 반영한다. 목표는 abort가 일시 정지했으므로 끊기 전 값을 쓴다.
+      for (const sessionId of [...running, ...finishedTargets]) {
+        const session = aliveSession(sessionId);
+        if (session) carriedStates[sessionId] = { ...session.drainState(), ...(carriedStates[sessionId]?.goal ? { goal: true } : {}) };
       }
+      save();
     }
-    const stillSettled = settled.filter((sessionId) => {
-      if (getRpcSession(sessionId)?.isSafelyIdle()) return true;
-      unsettled.push(sessionId);
-      return false;
-    });
     writeJsonAtomic(join(root, `${id}.ack.json`), {
       schemaVersion: 1,
       id,
       processId: process.pid,
-      aborted,
-      ...(stillSettled.length > 0 ? { settled: stillSettled.sort() } : {}),
+      aborted: [...running].sort(),
+      ...(finishedTargets.length > 0 ? { settled: [...finishedTargets].sort() } : {}),
+      ...(forced.length > 0 ? { forced: forced.sort() } : {}),
       failed,
-      // abort 상한을 넘긴 세션이 child 정지에서도 남으면 두 번 들어간다.
-      unsettled: [...new Set(unsettled)].sort(),
+      // 정리 도중 업데이트가 끝나 쓰기가 풀렸으면 더 멈추지 않았으므로 정리됐다고 하지 않는다.
+      unsettled: closed ? unsettledTargets : [],
       atUtc: new Date().toISOString(),
     });
     // 여기까지 왔을 때만 완료로 표시한다. 앞에서 표시하면 pending 쓰기 실패가 재처리를 막는다.
@@ -357,9 +401,11 @@ function commitResumeProgress(snapshot: PendingResume, failures: Map<string, Pen
   if (kept.size > 0) next.failures = [...kept.values()];
   const abrupt = (current.abruptSessionIds ?? []).filter((sessionId) => remaining.includes(sessionId));
   if (abrupt.length > 0) next.abruptSessionIds = abrupt;
-  const restrictTools = restrictionsKept(current.restrictTools, remaining);
+  const restrictTools = keptFor(current.restrictTools, remaining);
   if (restrictTools) next.restrictTools = restrictTools;
-  writeJsonAtomic(pendingPath(), next);
+  const drain = keptFor(current.drain, remaining);
+  if (drain) next.drain = drain;
+  writePending(next);
 }
 
 async function runResumePass(): Promise<string[]> {
@@ -386,6 +432,8 @@ async function runResumePass(): Promise<string[]> {
   };
   for (const sessionId of snapshot.sessionIds) {
     if (resumedHere.has(sessionId)) continue;
+    // 새 업데이트가 세션을 멈추는 중이면 이 목록은 그 요청이 합쳐 갔다. 여기서 더 깨우지 않는다.
+    if (getUpdateTurnAdmissionBlock(sessionId)) break;
     try {
       if (failedUpdate) {
         // 서버가 그대로라 drain이 내린 task child를 core가 다시 찾지 못한다. 세션을 깨우기 전에 올려 둬야
@@ -397,7 +445,25 @@ async function runResumePass(): Promise<string[]> {
           console.error(`[update-interrupt] child restore failed ${sessionId}:`, error);
         }
       }
-      if (failedUpdate && sessionId === failedUpdate.initiatorSessionId) {
+      const initiator = failedUpdate !== null && sessionId === failedUpdate.initiatorSessionId;
+      const state = snapshot.drain?.[sessionId];
+      // 주도 세션은 아래 실패 통지가 필요할 때 스스로 띄운다. 되돌릴 상태가 있을 때만 여기서 먼저 띄운다.
+      const session = aliveSession(sessionId) ?? (initiator && !state ? undefined : await (async () => {
+        const filePath = await resolveSessionPath(sessionId);
+        if (!filePath) throw new Error(`session record not found: ${sessionId}`);
+        // 제한 세션은 drain 때 적어 둔 허용 도구로 다시 띄운다. 옵션 없이 띄우면 wrapper가 제한 없는 도구 묶음으로 열린다.
+        const restrictTools = snapshot.restrictTools?.[sessionId];
+        return (await startRpcSession(sessionId, filePath, undefined, restrictTools === undefined ? undefined : { restrictTools: [...restrictTools] })).session;
+      })());
+      if (session) {
+        // 시한까지 돌아오지 않은 abort가 아직 도는 중이다. 지금 깨우면 그 abort가 끊으므로 다음 시도로 미룬다.
+        if (session.drainAbortPending) throw new Error("the update's abort has not finished yet");
+        restoreQueueOnce(session, state);
+        if (state?.goal) {
+          await session.resumeDrainedGoal().catch((error: unknown) => console.error(`[update-interrupt] goal resume failed ${sessionId}:`, error));
+        }
+      }
+      if (failedUpdate && initiator) {
         // 주도 세션은 실패 통지가 재개를 겸한다. 대기 화면 탭과 같은 claim을 써서 한 번만 보낸다.
         // 탭이 먼저 알렸거나(already-claimed) 세션이 이미 돌고 있으면(user-already-active) 이어진 것으로 본다.
         const notice = await notifyUpdateFailureToInitiator({
@@ -413,16 +479,7 @@ async function runResumePass(): Promise<string[]> {
         commit();
         continue;
       }
-      const live = getRpcSession(sessionId);
-      const session = live?.isAlive()
-        ? live
-        : await (async () => {
-          const filePath = await resolveSessionPath(sessionId);
-          if (!filePath) throw new Error(`session record not found: ${sessionId}`);
-          // 제한 세션은 drain 때 적어 둔 허용 도구로 다시 띄운다. 옵션 없이 띄우면 wrapper가 제한 없는 도구 묶음으로 열린다.
-          const restrictTools = snapshot.restrictTools?.[sessionId];
-          return (await startRpcSession(sessionId, filePath, undefined, restrictTools === undefined ? undefined : { restrictTools: [...restrictTools] })).session;
-        })();
+      if (!session) continue;
       if (session.isRunning()) {
         // 사용자가 직접 이어 갔거나 앞선 prompt가 처리 중이다. 다시 보내지 않고 목록에서만 뺀다.
         resumedHere.add(sessionId);
@@ -459,7 +516,7 @@ export function ensureInterruptWatcher(): void {
   state.__ompwebInterruptWatcher = true;
   const handled = new Set<string>();
   const inFlight = new Set<string>();
-  let busy = false;
+  let resuming = false;
   // 시작 시각을 재개 시도 시각으로 둔다. 초기 지연 동안 tick이 앞질러 시도하지 않게 한다.
   let lastResumeAt = Date.now();
   const watcherStartedAt = lastResumeAt;
@@ -490,26 +547,19 @@ export function ensureInterruptWatcher(): void {
       serverWakeInFlight = false;
     }
   };
-  // 요청 처리와 재개를 한 번에 하나만 돌린다. 새 요청이 목록을 합치는 동안 옛 snapshot으로 저장하지 않는다.
+  // 요청 처리는 재개를 기다리지 않는다. 세션을 하나씩 띄우는 재개가 길어지면 ack 시한을 넘긴다. 목록이 겹치면
+  // `commitResumeProgress`가 요청 세대를 보고 옛 snapshot을 저장하지 않는다. 같은 요청의 중복 처리는 `inFlight`가 막는다.
   const tick = async () => {
-    if (busy) return;
-    busy = true;
+    void handleInterruptRequest(handled, inFlight).catch((error) => console.error("[update-interrupt] request failed:", error));
+    // 재시도 대상은 실패한 세션 재개뿐이다. 요청 재처리는 위 1초 tick이 담당한다.
+    if (resuming || Date.now() - lastResumeAt < RESUME_DELAY_MS) return;
+    resuming = true;
     try {
-      try {
-        await handleInterruptRequest(handled, inFlight);
-      } catch (error) {
-        console.error("[update-interrupt] request failed:", error);
-      }
-      // 재시도 대상은 실패한 세션 재개뿐이다. 요청 재처리는 위 1초 tick이 담당한다.
-      if (Date.now() - lastResumeAt >= RESUME_DELAY_MS) {
-        try {
-          await attemptResume();
-        } catch (error) {
-          console.error("[update-interrupt] resume failed:", error);
-        }
-      }
+      await attemptResume();
+    } catch (error) {
+      console.error("[update-interrupt] resume failed:", error);
     } finally {
-      busy = false;
+      resuming = false;
     }
   };
   setInterval(() => {
@@ -551,8 +601,8 @@ function queueAbruptResume(sessionIds: string[], prior: PriorGenerationActivity)
     if (tools === undefined) delete restricted[sessionId];
     else restricted[sessionId] = tools;
   }
-  const restrictTools = restrictionsKept(restricted, merged);
-  writeJsonAtomic(pendingPath(), {
+  const restrictTools = keptFor(restricted, merged);
+  writePending({
     schemaVersion: 1,
     // `runResumePass`는 이 프로세스가 쓴 목록을 건너뛴다. 옛 세대 pid가 우연히 같아도 건너뛰지 않게 한다.
     writerPid: previous?.writerPid ?? (prior.processId === process.pid ? 0 : prior.processId),
@@ -561,8 +611,9 @@ function queueAbruptResume(sessionIds: string[], prior: PriorGenerationActivity)
     updatedAtUtc: new Date().toISOString(),
     ...(failures.length > 0 ? { failures } : {}),
     ...(restrictTools ? { restrictTools } : {}),
+    ...(previous?.drain ? { drain: previous.drain } : {}),
     abruptSessionIds: abrupt,
-  } satisfies PendingResume);
+  });
 }
 
 /**

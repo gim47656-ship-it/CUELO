@@ -1,5 +1,5 @@
 // Facade: the RPC session core lives in lib/rpc/*; every consumer keeps importing from here.
-export { beginGuardedSessionDeletion, reserveWorktreeRemoval, getRpcSession, watchRpcSessionStart, getRpcSessionInfos, getRunningRpcSessionIds, getLiveSessionWorktreeUses, getWaitingRpcSessionIds, notifyRunningChange } from "./rpc/registry";
+export { beginGuardedSessionDeletion, reserveWorktreeRemoval, getRpcSession, watchRpcSessionStart, getRpcSessionInfos, getRunningRpcSessionIds, getDrainableRpcSessionIds, getDialogRpcSessionIds, getLiveSessionWorktreeUses, getWaitingRpcSessionIds, notifyRunningChange } from "./rpc/registry";
 export { AgentSessionWrapper } from "./rpc/wrapper";
 export { toToolProgressEvent, createMessageUpdateCoalescer } from "./rpc/events";
 export type { AgentEvent, MessageUpdateCoalescer, SessionSnapshotEvent, EventSubscriptionOptions } from "./rpc/events";

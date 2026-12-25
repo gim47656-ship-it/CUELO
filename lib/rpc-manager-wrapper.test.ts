@@ -8,6 +8,7 @@ import { Settings } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { CompactionCancelledError } from "@oh-my-pi/pi-agent-core/compaction";
 import { AsyncJobManager, ASYNC_JOB_MANAGER_SHUTDOWN_REASON } from "@oh-my-pi/pi-coding-agent/async/job-manager";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { GET } from "../app/api/agent/[id]/events/route";
@@ -1056,7 +1057,7 @@ test("drain stop cancels a running background task job as a shutdown, waits for 
   await started.promise;
   const wrapper = new AgentSessionWrapper(makeInner({ asyncJobManager: manager }), makeEventBus());
 
-  assert.equal(await wrapper.stopBackgroundWorkForDrain(5_000), true);
+  assert.deepEqual(await wrapper.stopForDrain(Date.now() + 5_000), { held: [] });
   assert.equal(must(manager.getJob(jobId)).status, "cancelled");
   // 이 이유여야 코어 실행기가 task child를 tombstone 없이 park해 재시작 뒤 되살릴 수 있다.
   assert.equal(abortReason, ASYNC_JOB_MANAGER_SHUTDOWN_REASON);
@@ -1070,19 +1071,42 @@ test("drain stop cancels a running background task job as a shutdown, waits for 
   await manager.dispose({ timeoutMs: 1_000 });
 });
 
-test("drain stop reports a job that ignores cancellation as unsettled within the deadline", async () => {
+test("drain stop names a job that ignores cancellation at the deadline", async () => {
   const manager = new AsyncJobManager({ maxRunningJobs: 4 });
   const stuck = Promise.withResolvers<string>();
   manager.register("task", "stuck-child", () => stuck.promise);
   const wrapper = new AgentSessionWrapper(makeInner({ asyncJobManager: manager }), makeEventBus());
 
   const startedAt = Date.now();
-  assert.equal(await wrapper.stopBackgroundWorkForDrain(200), false);
+  assert.deepEqual(await wrapper.stopForDrain(Date.now() + 200), { held: ["jobs"] });
   assert.ok(Date.now() - startedAt < 2_000);
 
   stuck.resolve("late");
   wrapper.destroy();
   await manager.dispose({ timeoutMs: 1_000 });
+});
+
+test("drain stop aborts a subagent again when it is still running after its first abort, and leaves nothing behind", async () => {
+  const bus = new EventBus();
+  const wrapper = new AgentSessionWrapper(makeInner(), bus);
+  const frame = { id: "DrainMaker", index: 0, agent: "maker", agentSource: "bundled", description: "측정" };
+  bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, { ...frame, status: "started" });
+  let aborts = 0;
+  // The first abort ends a turn whose queued message has already started the next one.
+  const session = { agent: {}, abort: async () => {
+    if (++aborts === 2) bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, { ...frame, status: "aborted" });
+  } };
+  const registry = AgentRegistry.global();
+  registry.register({ id: frame.id, displayName: "maker", kind: "sub", session } as unknown as Parameters<typeof registry.register>[0]);
+  try {
+    assert.equal(wrapper.isRunning(), true);
+    assert.deepEqual(await wrapper.stopForDrain(Date.now() + 5_000), { held: [] });
+    assert.equal(aborts, 2);
+    assert.equal(wrapper.isRunning(), false);
+  } finally {
+    registry.unregister(frame.id);
+    wrapper.destroy();
+  }
 });
 
 test("get_subagents keeps a parked Maker's card identity when a cold revive wakes it in the same process", async () => {

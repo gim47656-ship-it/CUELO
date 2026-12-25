@@ -13,22 +13,25 @@
  */
 import { expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UPDATE_FAILED_RESUME_MESSAGE, UPDATE_FAILURE_HEADLINE } from "./harness-notices";
-import { getUpdateMutationBlock } from "./update-maintenance";
+import type { DrainState } from "./rpc/drain";
+import { getUpdateMutationBlock, getUpdateTurnAdmissionBlock } from "./update-maintenance";
 
 const SID = (n: number): string => `a0000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 
 type FakeSession = {
   isAlive: () => boolean;
   isRunning: () => boolean;
-  isSafelyIdle: () => boolean;
-  send: (message: unknown) => Promise<void>;
+  drainAbortPending: boolean;
   sendInternalPrompt: (message: string) => Promise<void>;
   inner: { messages: unknown[] };
-  stopBackgroundWorkForDrain: (timeoutMs: number) => Promise<boolean>;
+  stopForDrain: (deadline: number, isClosed: () => boolean) => Promise<{ held: string[]; error?: string }>;
+  drainState: () => DrainState;
+  restoreDrainQueue: (state: DrainState) => void;
+  resumeDrainedGoal: () => Promise<void>;
   /** 도구 제한(`restrictTools`)을 쥔 wrapper만 갖는다. 제한 없는 세션은 undefined. */
   restrictTools?: readonly string[];
 };
@@ -37,16 +40,20 @@ const control = {
   running: [] as string[],
   runningSessions: new Set<string>(),
   failStart: new Set<string>(),
+  /** 멈추는 중 오류가 난 세션. */
   failAbort: new Set<string>(),
-  /** abort가 끝나지 않는 세션(2026-11-15 집 PC: 한 세션의 abort가 돌아오지 않아 서버가 이후 배포 요청을 못 받았다). */
-  hangAbort: new Set<string>(),
   alive: new Set<string>(),
-  /** child 작업이 시간 안에 끝나지 않는 세션. */
-  unsettledChildren: new Set<string>(),
-  backgroundJobs: new Set<string>(),
+  /** 시한까지 멈추지 않는 세션. */
+  stuck: new Set<string>(),
+  /** 시한을 넘긴 abort가 아직 돌아오지 않은 세션. */
+  abortPending: new Set<string>(),
+  /** 세션이 지금 메모리에 쥔 대기열과 목표. 콜드 기동(`startRpcSession`)은 비운다. */
+  states: new Map<string, DrainState>(),
+  goalResumes: [] as string[],
   onStop: null as ((sessionId: string) => Promise<void> | void) | null,
-  /** 세션별 drain 호출 순서(`abort:<id>`·`stop:<id>`). */
+  /** 정지를 요청받은 세션과 그때 받은 시한. */
   drainCalls: [] as string[],
+  deadlines: [] as number[],
   prompts: [] as string[],
   /** 전송된 prompt 원문. 문구 변형(정상 중단·갑작스러운 종료)을 가른다. */
   fullPrompts: [] as string[],
@@ -61,36 +68,50 @@ const control = {
   restores: [] as string[],
   failRestore: new Set<string>(),
   gate: null as Promise<void> | null,
-  abortGate: null as Promise<void> | null,
   releaseGate: null as (() => void) | null,
   /** `startRpcSession` 진입 직후 호출된다. 중간 저장 상태를 관측하는 테스트 훅. */
   onStart: null as ((sessionId: string) => void) | null,
 };
 
+const sessions = new Map<string, FakeSession>();
+
+/** 같은 wrapper는 늘 같은 객체다. 대기열을 이미 쥔 wrapper인지 앱이 객체로 가린다. */
 function sessionFor(sessionId: string): FakeSession {
-  return {
+  const existing = sessions.get(sessionId);
+  if (existing) return existing;
+  const session: FakeSession = {
     isAlive: () => control.alive.has(sessionId),
     isRunning: () => control.runningSessions.has(sessionId),
-    isSafelyIdle: () => !control.runningSessions.has(sessionId) && !control.backgroundJobs.has(sessionId),
-    send: async () => {
-      control.drainCalls.push(`abort:${sessionId}`);
-      if (control.failAbort.has(sessionId)) throw new Error(`abort failed: ${sessionId}`);
-      if (control.hangAbort.has(sessionId)) await Promise.withResolvers<void>().promise;
-      if (control.abortGate) await control.abortGate;
-    },
+    get drainAbortPending() { return control.abortPending.has(sessionId); },
     sendInternalPrompt: async (message: string) => {
       control.prompts.push(`${sessionId}:${message.slice(0, 4)}`);
       control.fullPrompts.push(message);
     },
     inner: { messages: control.transcripts.get(sessionId) ?? [] },
     restrictTools: control.restricted.get(sessionId),
-    stopBackgroundWorkForDrain: async () => {
-      control.drainCalls.push(`stop:${sessionId}`);
+    stopForDrain: async (deadline) => {
+      control.drainCalls.push(sessionId);
+      control.deadlines.push(deadline);
       const wait = control.onStop?.(sessionId);
       if (wait) await wait;
-      return !control.unsettledChildren.has(sessionId);
+      return {
+        held: control.stuck.has(sessionId) ? ["turn"] : [],
+        ...(control.failAbort.has(sessionId) ? { error: `abort failed: ${sessionId}` } : {}),
+      };
     },
+    drainState: () => control.states.get(sessionId) ?? {},
+    restoreDrainQueue: (state) => {
+      const held = control.states.get(sessionId);
+      control.states.set(sessionId, {
+        ...held,
+        steering: [...(state.steering ?? []), ...(held?.steering ?? [])],
+        followUp: [...(state.followUp ?? []), ...(held?.followUp ?? [])],
+      });
+    },
+    resumeDrainedGoal: async () => { control.goalResumes.push(`${sessionId}@${control.prompts.length}`); },
   };
+  sessions.set(sessionId, session);
+  return session;
 }
 
 let root = "";
@@ -423,94 +444,112 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
     expect(readPendingFile()?.sessionIds).toEqual([SID(13)]);
   },
 
-  "G1: 감시 전에 끝난 턴은 abort나 재개 없이 남은 child만 정리한다": async (mod) => {
+  "G1: 감시 전에 끝난 턴은 재개 없이 남은 작업만 정리하고, 멈추지 않는 세션이 있어도 정지를 거절하지 않는다": async (mod) => {
     const id = `update-${"f".repeat(32)}`;
-    const [settled, stuck, unknown] = [SID(128), SID(129), SID(130)];
-    seedDrainRequest(id, [settled, stuck, unknown]);
-    control.alive.add(settled);
+    const [finished, stuck, closed] = [SID(128), SID(129), SID(130)];
+    seedDrainRequest(id, [finished, stuck, closed]);
+    control.alive.add(finished);
     control.alive.add(stuck);
-    control.unsettledChildren.add(stuck);
+    control.stuck.add(stuck);
     expect(await mod.handleInterruptRequest(new Set(), new Set())).toBe(true);
-    expect(control.drainCalls).toEqual([`stop:${settled}`, `stop:${stuck}`]);
+    expect(control.drainCalls).toEqual([finished, stuck]);
     expect(readPendingFile()?.sessionIds ?? []).toEqual([]);
     const ack = JSON.parse(readFileSync(ackPath(id), "utf8"));
-    expect(ack.aborted).toEqual([]);
-    expect(ack.settled).toEqual([settled]);
-    expect(ack.unsettled).toEqual([stuck, unknown]);
+    expect(ack).toMatchObject({ aborted: [], settled: [finished, stuck, closed], forced: [stuck], unsettled: [] });
   },
 
-  "G1: 감시 때 끝났던 턴이 정리 전에 다시 실행되면 settled로 세지 않는다": async (mod) => {
-    const id = `update-${"f".repeat(32)}`;
-    const [finished, running] = [SID(128), SID(129)];
-    seedDrainRequest(id, [finished, running]);
-    control.alive.add(finished);
-    control.alive.add(running);
+  "정지를 시작하면 ack 전에도 이 서버의 모든 세션이 새 턴을 열지 못하고, 업데이트가 끝나면 풀린다": async (mod) => {
+    const requestId = "f".repeat(32);
+    const [running, idle] = [SID(128), SID(129)];
+    seedUpdate(requestId);
+    writeFileSync(join(root, "active.json"), JSON.stringify({ schemaVersion: 2, requestId }));
     control.running = [running];
-    const gate = Promise.withResolvers<void>();
-    control.abortGate = gate.promise;
-    const handling = mod.handleInterruptRequest(new Set(), new Set());
-    expect(control.drainCalls).toEqual([`abort:${running}`]);
-
-    control.runningSessions.add(finished);
-    gate.resolve();
-    await handling;
-
-    const ack = JSON.parse(readFileSync(ackPath(id), "utf8"));
-    expect(control.drainCalls).toEqual([`abort:${running}`, `stop:${running}`]);
-    expect(ack.settled ?? []).toEqual([]);
-    expect(ack.unsettled).toEqual([finished]);
+    control.alive.add(running);
+    expect(getUpdateTurnAdmissionBlock(running)).toBeNull();
+    seedDrainRequest(`update-${requestId}`, [running]);
+    expect([getUpdateTurnAdmissionBlock(running)?.phase, getUpdateTurnAdmissionBlock(idle)?.phase]).toEqual(["DRAINING", "DRAINING"]);
+    let during: unknown[] = [];
+    control.onStop = () => { during = [getUpdateTurnAdmissionBlock(running)?.phase, getUpdateTurnAdmissionBlock(idle)?.phase]; };
+    await mod.handleInterruptRequest(new Set(), new Set());
+    expect(during).toEqual(["DRAINING", "DRAINING"]);
+    // 교체된 새 서버에는 이 프로세스의 차단이 없다. ack만으로도 결과가 나올 때까지 모두 막는다.
+    globalThis.__cueloUpdateTurnFence = undefined;
+    expect([getUpdateTurnAdmissionBlock(running)?.phase, getUpdateTurnAdmissionBlock(idle)?.phase]).toEqual(["DRAINING", "DRAINING"]);
+    failUpdate(requestId);
+    expect(getUpdateTurnAdmissionBlock(running)).toBeNull();
   },
 
-  "G1: 정리 뒤 턴을 끝냈어도 새 background job이 남으면 settled로 세지 않는다": async (mod) => {
-    const id = `update-${"f".repeat(32)}`;
-    const [finished, slow] = [SID(128), SID(129)];
-    seedDrainRequest(id, [finished, slow]);
+  "대기 메시지와 목표가 남은 세션도 정지하고, 새 서버가 prompt 전에 순서대로 되돌린다": async (mod) => {
+    const [busy, finished] = [SID(140), SID(141)];
+    const message = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 1 });
+    seedDrainRequest(`update-${"f".repeat(32)}`, [busy, finished]);
+    control.running = [busy];
+    control.alive.add(busy);
     control.alive.add(finished);
-    control.alive.add(slow);
-    const slowStarted = Promise.withResolvers<void>();
-    const slowEnds = Promise.withResolvers<void>();
+    control.states.set(busy, { steering: [message("taken")], goal: true });
+    control.states.set(finished, { followUp: [message("next")] });
+    // abort가 받아 간 메시지를 되돌리고 목표를 일시 정지한다. 적는 값은 멈춘 뒤의 대기열과 멈추기 전의 목표다.
     control.onStop = (sessionId) => {
-      if (sessionId !== slow) return;
-      slowStarted.resolve();
-      return slowEnds.promise;
+      if (sessionId === busy) control.states.set(busy, { steering: [message("taken"), message("late")], followUp: [message("after")] });
     };
-    const handling = mod.handleInterruptRequest(new Set(), new Set());
-    await slowStarted.promise;
+    expect(await mod.handleInterruptRequest(new Set(), new Set())).toBe(true);
+    const pending = readPendingFile();
+    expect(pending?.sessionIds).toEqual([busy, finished]);
+    expect(pending?.drain).toEqual({
+      [busy]: { steering: [message("taken"), message("late")], followUp: [message("after")], goal: true },
+      [finished]: { followUp: [message("next")] },
+    });
+    if (process.platform !== "win32") expect(statSync(pendingPath()).mode & 0o777).toBe(0o600);
 
-    control.runningSessions.add(finished);
-    control.backgroundJobs.add(finished);
-    control.runningSessions.delete(finished);
-    slowEnds.resolve();
-    await handling;
-
-    const ack = JSON.parse(readFileSync(ackPath(id), "utf8"));
-    expect(ack.settled).toEqual([slow]);
-    expect(ack.unsettled).toEqual([finished]);
+    // 새 서버: 첫 시도에서 finished의 기동이 실패해도 기록이 남아 다음 시도가 되돌린다.
+    writeFileSync(pendingPath(), JSON.stringify({ ...pending, writerPid: 999999 }), "utf8");
+    sessions.clear();
+    control.alive.clear();
+    control.states.clear();
+    control.failStart.add(finished);
+    expect(await mod.resumeInterruptedSessions()).toEqual([busy]);
+    expect(control.states.get(busy)).toEqual({ steering: [message("taken"), message("late")], followUp: [message("after")] });
+    expect(control.goalResumes).toEqual([`${busy}@0`]);
+    expect(readPendingFile()?.drain).toEqual({ [finished]: { followUp: [message("next")] } });
+    control.failStart.delete(finished);
+    expect(await mod.resumeInterruptedSessions()).toEqual([finished]);
+    expect(control.states.get(finished)?.followUp).toEqual([message("next")]);
+    expect(readPendingFile()).toBeNull();
   },
 
-  "G1: abort 뒤 ack 전에 새 턴이 돌면 그 ID의 정리가 끝나지 않았다": async (mod) => {
-    const id = `update-${"f".repeat(32)}`;
-    const sessionId = SID(128);
-    seedDrainRequest(id, [sessionId]);
-    control.alive.add(sessionId);
+  "업데이트가 실패해 같은 서버가 이을 때는 메모리에 남은 대기열을 다시 넣지 않고, 늦은 abort가 끝난 뒤에 깨운다": async (mod) => {
+    const requestId = "a".repeat(32);
+    const sessionId = SID(142);
+    const queue = { steering: [{ role: "user" as const, content: "queued", timestamp: 1 }] };
+    seedDrainRequest(`update-${requestId}`, [sessionId]);
+    seedUpdate(requestId);
     control.running = [sessionId];
-    const cleanupStarted = Promise.withResolvers<void>();
-    const cleanupEnds = Promise.withResolvers<void>();
-    control.onStop = () => {
-      cleanupStarted.resolve();
-      return cleanupEnds.promise;
-    };
-    const handling = mod.handleInterruptRequest(new Set(), new Set());
-    await cleanupStarted.promise;
-    expect(control.drainCalls).toEqual([`abort:${sessionId}`, `stop:${sessionId}`]);
-
+    control.alive.add(sessionId);
+    control.states.set(sessionId, queue);
+    await mod.handleInterruptRequest(new Set(), new Set());
+    failUpdate(requestId);
+    control.abortPending.add(sessionId);
     control.runningSessions.add(sessionId);
-    cleanupEnds.resolve();
-    await handling;
+    expect(await mod.resumeInterruptedSessions()).toEqual([]);
+    expect(readPendingFile()?.sessionIds).toEqual([sessionId]);
+    control.abortPending.clear();
+    control.runningSessions.clear();
+    expect(await mod.resumeInterruptedSessions()).toEqual([sessionId]);
+    expect(control.states.get(sessionId)).toEqual(queue);
+    expect(control.fullPrompts).toEqual([UPDATE_FAILED_RESUME_MESSAGE]);
+  },
 
-    const ack = JSON.parse(readFileSync(ackPath(id), "utf8"));
-    expect(ack.aborted).toEqual([sessionId]);
-    expect(ack.unsettled).toEqual([sessionId]);
+  "정지 시한은 갱신 실행이 적은 ack 대기 시간보다 먼저 끝나고, 값이 없는 옛 요청은 10초를 기준으로 한다": async (mod) => {
+    control.running = [SID(143)];
+    control.alive.add(SID(143));
+    const at = Date.now();
+    seedRequest("probe-old", new Date(at).toISOString());
+    await mod.handleInterruptRequest(new Set(), new Set());
+    seedRequest("probe-new", new Date(at).toISOString());
+    const path = join(interruptDir(), "request.json");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ackWaitMs: 60_000 }));
+    await mod.handleInterruptRequest(new Set(), new Set());
+    expect(control.deadlines).toEqual([at + 8000, at + 58_000]);
   },
 
   "G2: 잠금 해제 뒤에 처음 읽은 interrupt가 새 작업을 끊지 않는다": async (mod) => {
@@ -531,32 +570,39 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
     expect(control.drainCalls).toEqual([]);
     expect(handled).toBe(false);
     expect(readPendingFile()).toBeNull();
-    expect(existsSync(ackPath(id))).toBe(false);
+    expect(JSON.parse(readFileSync(ackPath(id), "utf8"))).toMatchObject({ aborted: [], unsettled: [sessionId] });
   },
 
-  "G2: 먼저 보낸 abort가 끝나도 잠금 해제 뒤 같은 세션의 새 child를 멈추지 않는다": async (mod) => {
+  "G2: 멈출 세션이 없어도 이미 끝난 업데이트의 ack는 정리됐다고 읽히지 않는다": async (mod) => {
+    const requestId = "f".repeat(32);
+    const id = `update-${requestId}`;
+    seedDrainRequest(id, []);
+    seedUpdate(requestId);
+    failUpdate(requestId);
+    expect(await mod.handleInterruptRequest(new Set(), new Set())).toBe(false);
+    expect(JSON.parse(readFileSync(ackPath(id), "utf8"))).toMatchObject({ aborted: [], failed: [], unsettled: [id] });
+  },
+
+  "G2: 정리 도중 업데이트가 먼저 끝나면 정리됐다고 알리지 않고 재개 목록을 되살리지 않는다": async (mod) => {
     const requestId = "f".repeat(32);
     const id = `update-${requestId}`;
     const sessionId = SID(128);
     const gate = Promise.withResolvers<void>();
-    control.abortGate = gate.promise;
+    control.onStop = () => gate.promise;
     seedRequest(id);
     seedUpdate(requestId);
     writeFileSync(join(root, "active.json"), JSON.stringify({ schemaVersion: 2, requestId }));
-    expect(getUpdateMutationBlock()?.requestId).toBe(requestId);
     control.running = [sessionId];
     control.alive.add(sessionId);
     const handling = mod.handleInterruptRequest(new Set(), new Set());
-    expect(control.drainCalls).toEqual([`abort:${sessionId}`]);
+    expect(control.drainCalls).toEqual([sessionId]);
 
     failUpdate(requestId);
-    expect(getUpdateMutationBlock()).toBeNull();
-    control.runningSessions.add(sessionId);
+    expect(await mod.resumeInterruptedSessions()).toEqual([sessionId]);
     gate.resolve();
     await handling;
 
-    expect(control.drainCalls).toEqual([`abort:${sessionId}`]);
-    expect(readPendingFile()?.sessionIds).toEqual([sessionId]);
+    expect(readPendingFile()).toBeNull();
     const ack = JSON.parse(readFileSync(ackPath(id), "utf8"));
     expect(ack.aborted).toEqual([sessionId]);
     expect(ack.unsettled).toEqual([sessionId]);
@@ -576,51 +622,26 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
       aborted: string[];
       failed: Array<{ sessionId: string; error: string }>;
     };
-    expect(ack.aborted).toEqual([]);
-    expect(ack.failed.length).toBe(1);
-    expect(ack.failed[0].sessionId).toBe(SID(15));
+    // 오류가 났어도 실제로 멈췄으면 정지된 것이다. 제외한 세션은 건드리지도 적지도 않는다.
+    expect(ack.aborted).toEqual([SID(15)]);
+    expect(ack.failed).toEqual([{ sessionId: SID(15), error: `abort failed: ${SID(15)}` }]);
     expect(readPendingFile()?.sessionIds).toEqual([SID(15)]);
   },
 
-  "abort 뒤 child 작업까지 멈춘 다음 ack를 쓰고, 멈추지 못한 세션은 unsettled로 남긴다": async (mod) => {
-    seedPending([]);
-    control.running = [SID(18), SID(19)];
-    control.alive.add(SID(18));
-    control.alive.add(SID(19));
-    control.unsettledChildren.add(SID(19));
-    seedRequest("probe-children");
-
-    expect(await mod.handleInterruptRequest(new Set(), new Set())).toBe(true);
-
-    // 두 세션 모두 abort가 먼저, child 정지가 그 뒤다.
-    expect(control.drainCalls.slice(0, 2)).toEqual([`abort:${SID(18)}`, `abort:${SID(19)}`]);
-    expect(control.drainCalls.slice(2).sort()).toEqual([`stop:${SID(18)}`, `stop:${SID(19)}`]);
-    const ack = JSON.parse(readFileSync(ackPath("probe-children"), "utf8")) as { aborted: string[]; unsettled: string[] };
-    expect(ack.aborted).toEqual([SID(18), SID(19)]);
-    expect(ack.unsettled).toEqual([SID(19)]);
-  },
-
-  "abort가 돌아오지 않는 세션이 있어도 상한 뒤 ack를 쓰고 그 세션만 실패로 남긴다": async (mod) => {
+  "시한까지 멈추지 않는 세션이 있어도 ack를 쓰고 그 세션만 forced로 알린다": async (mod) => {
     seedPending([]);
     control.running = [SID(20), SID(21)];
     control.alive.add(SID(20));
     control.alive.add(SID(21));
-    control.hangAbort.add(SID(20));
+    control.stuck.add(SID(20));
     seedRequest("probe-hang");
 
-    // 상한 50 ms는 코드가 쓰는 실제 대기 상한이다. 고치기 전에는 여기서 돌아오지 않아 시험 시간 제한에 걸린다.
-    expect(await mod.handleInterruptRequest(new Set(), new Set(), 50)).toBe(true);
+    expect(await mod.handleInterruptRequest(new Set(), new Set())).toBe(true);
 
-    const ack = JSON.parse(readFileSync(ackPath("probe-hang"), "utf8")) as {
-      aborted: string[];
-      failed: Array<{ sessionId: string; error: string }>;
-      unsettled: string[];
-    };
-    expect(ack.aborted).toEqual([SID(21)]);
-    expect(ack.failed.map((f) => f.sessionId)).toEqual([SID(20)]);
-    expect(ack.unsettled).toEqual([SID(20)]);
-    // 멈춘 세션도 child 작업 정지는 받는다(abort를 붙잡은 bash·child가 그것일 수 있다).
-    expect(control.drainCalls).toContain(`stop:${SID(20)}`);
+    const ack = JSON.parse(readFileSync(ackPath("probe-hang"), "utf8"));
+    expect(ack).toMatchObject({ aborted: [SID(20), SID(21)], forced: [SID(20)], unsettled: [] });
+    expect(ack.failed).toEqual([{ sessionId: SID(20), error: "still running at the deadline: turn" }]);
+    expect(readPendingFile()?.sessionIds).toEqual([SID(20), SID(21)]);
   },
 
   "직전 서버 세대 영수증의 running 중 기록이 끊긴 세션만 복구 대기열에 올리고 영수증을 소비한다": async (mod) => {
@@ -885,7 +906,8 @@ if (process.env.UPDATE_INTERRUPT_CASE) {
   // 자식 프로세스: mock을 먼저 등록해야 rpc-manager/session-reader가 대체되고 무거운 실제
   // 의존성이 딸려 오지 않는다(정적 import로는 불가능한 지점).
   mock.module("./rpc-manager", () => ({
-    getRunningRpcSessionIds: () => [...control.running],
+    getDrainableRpcSessionIds: () => [...control.running],
+    getDialogRpcSessionIds: () => [],
     getRpcSession: (sessionId: string) => (control.alive.has(sessionId) ? sessionFor(sessionId) : undefined),
     startRpcSession: async (sessionId: string, _file?: string, _cwd?: string, options?: unknown) => {
       control.startOptions.push({ sessionId, options });

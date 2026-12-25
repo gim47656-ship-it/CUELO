@@ -233,6 +233,24 @@ export function getRunningRpcSessionIds(): string[] {
   return [...ids];
 }
 
+/** Sessions an update drain must stop: running ones and those about to open their next turn on their own. */
+export function getDrainableRpcSessionIds(): string[] {
+  const ids = new Set<string>();
+  for (const [sessionId, session] of getRegistry()) {
+    if (session.isRunning() || session.willContinue()) ids.add(session.sessionId || sessionId);
+  }
+  return [...ids];
+}
+
+/** Sessions with an open dialog, running or not. An update drain closes these dialogs before its ack. */
+export function getDialogRpcSessionIds(): string[] {
+  const ids = new Set<string>();
+  for (const [sessionId, session] of getRegistry()) {
+    if (session.hasOpenDialog()) ids.add(session.sessionId || sessionId);
+  }
+  return [...ids];
+}
+
 /** Read-only checkout use, including idle live conversations and actual worker/job directories. */
 export function getLiveSessionWorktreeUses(): Array<{ id: string; cwd: string }> {
   const uses: Array<{ id: string; cwd: string }> = [];

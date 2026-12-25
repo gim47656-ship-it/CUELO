@@ -181,6 +181,11 @@ export class GoalModeController {
     return this.#session.getGoalModeState?.()?.enabled === true;
   }
 
+  /** The next continuation turn is waiting out its grace period. */
+  get continuationScheduled(): boolean {
+    return this.#continuationTimer !== undefined;
+  }
+
   dispose(): void {
     this.#disposed = true;
     this.#cancelContinuation();

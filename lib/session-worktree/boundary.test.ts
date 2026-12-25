@@ -149,7 +149,7 @@ if (!mode) {
       }
     } else if (mode === "queue") {
       mock.module("../rpc-manager", () => ({
-        getRunningRpcSessionIds: () => [id], getRpcSession: () => ({ send: async () => {}, stopBackgroundWorkForDrain: async () => true }), startRpcSession() {},
+        getDrainableRpcSessionIds: () => [id], getDialogRpcSessionIds: () => [], getRpcSession: () => ({ isAlive: () => true, drainState: () => ({}), stopForDrain: async () => ({ held: [] }) }), startRpcSession() {},
       }));
       mock.module("../session-reader", () => ({ buildSessionContext() {}, getSessionEntries() {}, resolveSessionPath() {} }));
       mock.module("../subagent-revive", () => ({ restoreReleasedChildren() {} }));

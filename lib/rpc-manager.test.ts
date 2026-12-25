@@ -182,22 +182,21 @@ test("G5: an SDK continuation scheduled before ack cannot consume steering or fo
   });
 });
 
-test("G5: an idle agent with an accepted queued message does not get a settled ack", async () => {
+test("G5: a queued message does not refuse the stop; it stays queued under the fence and runs after a failed update", async () => {
   await withDrain(async ({ sessionId, agent, ack, fail }) => {
     const pending = user("already queued");
     agent.followUp(pending);
-    expect(await ack()).toMatchObject({ unsettled: [sessionId] });
+    expect(await ack()).toMatchObject({ settled: [sessionId], unsettled: [] });
+    await expect(agent.continue()).rejects.toThrow(blocked);
     expect(agent.peekFollowUpQueue()).toEqual([pending]);
-    // This ack cannot lead to cutover. Let the SDK finish the work without
-    // waiting for terminal failure, including for an already-finished target.
+    fail();
     await agent.continue();
     expect(agent.state.messages).toContainEqual(pending);
-    fail();
   });
 });
 
-test("G5: a detached extension send is visibly rejected only for the acked ID", async () => {
-  await withDrain(async ({ agent, wrapper, ack }) => {
+test("G5: a detached extension send is visibly rejected, and every session stays fenced until the update ends", async () => {
+  await withDrain(async ({ agent, wrapper, ack, fail }) => {
     await ack();
     const warn = console.warn;
     const warnings: string[] = [];
@@ -218,6 +217,10 @@ test("G5: a detached extension send is visibly rejected only for the acked ID", 
       agent: unrelatedAgent,
     } as never, { on: () => () => {} } as never);
     try {
+      // Not in the ack: it was idle when the stop began, and must not start a turn the restart would cut.
+      await expect(unrelatedAgent.continue()).rejects.toThrow(blocked);
+      expect(allowed).toBe(false);
+      fail();
       await unrelatedAgent.continue();
       expect(allowed).toBe(true);
     } finally {
@@ -247,24 +250,24 @@ test("G5: POST admitted before ack retains the 503 maintenance response if dispa
   }, { startUnlocked: true });
 });
 
-test("G5: the drain cannot settle an ID whose old wrapper dies while replacement is starting", async () => {
-  await withDrain(async ({ sessionId, wrapper, ack }) => {
-    const cleanupStarted = Promise.withResolvers<void>();
-    const cleanupFinished = Promise.withResolvers<void>();
-    wrapper.stopBackgroundWorkForDrain = async () => {
-      cleanupStarted.resolve();
-      await cleanupFinished.promise;
-      return true;
+test("G5: a session closed during the stop is settled, and nothing can start its replacement's turn", async () => {
+  await withDrain(async ({ root, sessionId, manager, wrapper, ack }) => {
+    const stopping = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    wrapper.stopForDrain = async () => {
+      stopping.resolve();
+      await finish.promise;
+      return { held: [] };
     };
     const receipt = ack();
-    await cleanupStarted.promise;
-    // Cold startup cannot expose a replacement in the wrapper registry yet;
-    // keep the old dead wrapper indexed to exercise the harder stale lookup.
+    await stopping.promise;
     wrapper.destroy();
-    cleanupFinished.resolve();
-    expect(await receipt).toMatchObject({ unsettled: [sessionId] });
-    expect((await receipt).settled).toBeUndefined();
-  });
+    globalThis.__ompSessions!.delete(sessionId);
+    // The ack is not written yet; the fence alone refuses the replacement.
+    await expect(startRpcSession(sessionId, manager?.getSessionFile() ?? join(root, "missing.jsonl"), undefined)).rejects.toThrow(blocked);
+    finish.resolve();
+    expect(await receipt).toMatchObject({ settled: [sessionId], unsettled: [] });
+  }, { cold: true });
 });
 
 test("G5: cold SSE retries for an acked ID, then watches the saved session without starting it", async () => {
