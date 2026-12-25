@@ -1,4 +1,5 @@
 import { DEFAULT_USAGE_PROVIDERS } from "@oh-my-pi/pi-ai/usage/registry";
+import { consumeClaudeResetCredit } from "@oh-my-pi/pi-ai/usage/claude-reset";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { invalidateModelsCache } from "../models-cache";
 import { getOmpRuntime, invalidateOmpRuntime } from "../omp-runtime";
@@ -19,6 +20,7 @@ async function controlFromRuntime() {
     defaultUsageProviders: DEFAULT_USAGE_PROVIDERS,
     agentDir: runtime.agentDir,
     withFileLock,
+    consumeClaudeReset: consumeClaudeResetCredit,
   };
 }
 

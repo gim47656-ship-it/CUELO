@@ -1,3 +1,4 @@
+import { redactSecrets } from "@/lib/redact-secrets.mjs";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const SIDECAR_MAX_REQUEST_BODY_BYTES = 256 * 1024;
@@ -258,8 +259,12 @@ export async function handleSidecarRequest(
       contentType: target.body === "json" ? "application/json" : null,
       body: bodyBytes.byteLength ? [Buffer.from(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength)] : [],
     }));
-  } catch {
-    if (isReset) return resetOutcomeUnknown();
+  } catch (error) {
+    if (isReset) {
+      const reason = redactSecrets(error instanceof Error ? error.message : String(error));
+      console.error(`[reset] sidecar request failed provider=unknown credentialId=${segments[1]} code=reset_outcome_unknown reason=${reason}`);
+      return resetOutcomeUnknown();
+    }
     if (target.service === "resource") return serviceResponse(handlers.resourceInternalError());
     return jsonError(502, "Service unavailable");
   }

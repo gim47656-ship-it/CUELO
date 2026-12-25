@@ -91,6 +91,14 @@ export function resetErrorFeedback(error: unknown): CredentialFeedback {
         return { tone: "error", message: "리셋 사용 실패: 리셋 목록 조회가 요청 한도에 걸렸습니다. 1분쯤 뒤 다시 시도하세요. 리셋은 쓰지 않았습니다." };
       case "credit_list_failed":
         return { tone: "error", message: "리셋 사용 실패: 저장된 리셋 목록을 확인하지 못했습니다." };
+      case "credit_unavailable":
+        return { tone: "error", message: "리셋 사용 실패: 지금 쓸 수 있는 리셋이 아닙니다. 새로고침으로 목록을 확인하세요." };
+      case "attempt_unresolved":
+        return { tone: "error", message: "리셋 사용 실패: 같은 리셋의 이전 요청 결과가 확인되지 않아 중복 사용을 막았습니다. 남은 개수를 확인하세요." };
+      case "attempt_record_unavailable":
+        return { tone: "error", message: "리셋 사용 실패: 서버의 리셋 사용 기록을 읽거나 쓰지 못했습니다. 리셋은 쓰지 않았습니다." };
+      case "management_unavailable":
+        return { tone: "error", message: "리셋 사용 실패: 서버의 계정 관리 기능에 연결하지 못했습니다." };
       default:
         return { tone: "error", message: `리셋 사용 실패: ${error.message}` };
     }
