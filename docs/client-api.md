@@ -97,6 +97,17 @@
 
 켜져 있을 때는 붙인 이미지를 `image`로 먼저 보내고, 받은 그림을 보여 준 뒤 그것을 메시지에 넣으세요. `review`가 `true`면 회사 정보가 남았을 수 있으니 그 그림에 확인 안내를 붙입니다. 가리지 않은 그림을 메시지에 넣어도 서버가 보내기 전에 가립니다. 그때 그림을 확인하지 못하면 첫 전송은 실패하고, 다시 보내면 그대로 전송됩니다.
 
+## 계정별 로그아웃
+
+`capabilities`에 `account-logout-v1`이 있으면 한 공급자에 로그인한 여러 계정 가운데 하나만 로그아웃할 수 있습니다.
+
+| 요청 | 내용 |
+|---|---|
+| `GET /api/auth/accounts/<provider>` | `{ accounts: [{ credentialId, label }] }`를 돌려줍니다. `label`은 이메일이나 계정 ID입니다 |
+| `DELETE /api/auth/accounts/<provider>/<credentialId>` | 그 계정만 로그아웃하고 `{ "ok": true }`를 돌려줍니다. 이미 없는 계정은 `404`입니다 |
+
+응답에 `signOutFailed: true`가 있으면 서버에서는 계정을 지웠지만 공급자 쪽 로그아웃은 실패한 것입니다. `POST /api/auth/logout/<provider>`는 지금처럼 그 공급자의 모든 계정을 로그아웃합니다.
+
 ## 휴대폰 깨우기
 
 `capabilities`에 `fcm-wake-v1`이 있으면 연결이 끊긴 Android 앱을 FCM(Firebase Cloud Messaging)으로 깨울 수 있습니다.

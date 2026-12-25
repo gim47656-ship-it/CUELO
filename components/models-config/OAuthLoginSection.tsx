@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { renderMessageSlots } from "@/lib/i18n/slots";
 import { openExternal } from "@/lib/open-external";
+import { DisconnectAccounts } from "./DisconnectAccounts";
 import { ProviderIcon } from "./LazyProviderIcon";
 import shared from "../SettingsConfig.module.css";
 import { SectionTitle } from "./fields";
@@ -46,6 +47,8 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
   const [loginState, setLoginState] = useState<OAuthLoginState>({ phase: "idle" });
   const { t } = useI18n();
   const [inputValue, setInputValue] = useState("");
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectNotice, setDisconnectNotice] = useState<{ text: string; failed: boolean } | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   // 같은 로그인의 성공을 SSE 와 붙여넣기 응답이 둘 다 알릴 수 있다. 한 번만 마무리한다.
   const loginSettledRef = useRef(false);
@@ -70,6 +73,9 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
     setLoginProviderId(provider.id);
     setLoginState({ phase: "idle" });
     setInputValue("");
+    // 앞 공급자의 계정 목록이 남으면 그 목록을 보며 다른 공급자를 해제하게 된다.
+    setDisconnecting(false);
+    setDisconnectNotice(null);
   }
   useEffect(() => {
     eventSourceRef.current?.close();
@@ -96,6 +102,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
     loginSettledRef.current = false;
     setLoginState({ phase: "connecting" });
     setInputValue("");
+    setDisconnectNotice(null);
 
     const device = loginId !== undefined;
     const query = device ? `?login=${encodeURIComponent(loginId)}` : "";
@@ -151,11 +158,12 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
     };
   }, [provider.id, finishLoginSuccess, t]);
 
-  const handleLogout = useCallback(async () => {
-    await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, { method: "POST" });
+  const handleDisconnected = useCallback((notice: { text: string; failed: boolean }) => {
+    setDisconnecting(false);
+    setDisconnectNotice(notice);
     setLoginState({ phase: "idle" });
     onRefresh();
-  }, [provider.id, onRefresh]);
+  }, [onRefresh]);
 
   /** 붙여 넣은 값·선택을 보내고, 서버가 돌려준 그다음 결과로 화면을 정한다. */
   const submitLoginInput = useCallback(async (token: string, value: string, progressMessage: string) => {
@@ -366,8 +374,14 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
         )}
       </div>
 
+      {disconnectNotice && (
+        <p role="status" style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: disconnectNotice.failed ? "var(--danger)" : "var(--success)", overflowWrap: "anywhere" }}>{disconnectNotice.text}</p>
+      )}
+
       {/* Actions */}
-      <div style={{ display: "flex", gap: 8 }}>
+      {disconnecting ? (
+        <DisconnectAccounts provider={provider} onDone={handleDisconnected} onCancel={() => setDisconnecting(false)} />
+      ) : <div style={{ display: "flex", gap: 8 }}>
         {isWorking ? (
           <button
             onClick={() => { eventSourceRef.current?.close(); setLoginState({ phase: "idle" }); }}
@@ -394,7 +408,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
             )}
             {provider.loggedIn && !relogin && (
               <button
-                onClick={handleLogout}
+                onClick={() => { setDisconnectNotice(null); setDisconnecting(true); }}
                 className={shared.btnDanger}
               >
                  {t("i18n.disconnect")}
@@ -402,7 +416,7 @@ export function OAuthDetail({ provider, onRefresh, relogin }: { provider: OAuthP
             )}
           </>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
