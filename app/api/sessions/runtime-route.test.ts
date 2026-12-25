@@ -38,7 +38,7 @@ function createTestWrapper({ dir, id, filePath, prompts, onShutdownEmit }: TestW
     isBashRunning: false,
     autoCompactionEnabled: false,
     autoRetryEnabled: false,
-    sessionManager: { getCwd: () => dir, getEntries: () => [] },
+    sessionManager: { getCwd: () => dir, getEntries: () => [], seal() {}, close: async () => {} },
     agent: { state: {} },
     prompt: async (message: string) => {
       prompts.push(message);

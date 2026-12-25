@@ -53,7 +53,7 @@ import { TOOL_SELECTION_ENTRY_TYPE, withExtensionTools, listTools } from "./tool
 import type { RestoredRpcTools } from "./tools";
 import { DRAIN_DELIVERY_GRACE_MS, DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay } from "./job-manager";
 import { captureQueue, type DrainQueueAgent, type DrainState } from "./drain";
-import { getListenerHandovers, notifyRunningChange, notifySessionFailed, scheduleRunningChange } from "./registry";
+import { getListenerHandovers, notifyRunningChange, notifySessionFailed, scheduleRunningChange, trackSessionTeardown } from "./registry";
 import { startRpcSession } from "./start";
 import { workCard, continueWork } from "./work-card";
 
@@ -1652,7 +1652,7 @@ export class AgentSessionWrapper {
     this.pendingUiResponses.clear();
     this.pendingUiRequests.clear();
     try {
-      void this.inner.dispose?.();
+      trackSessionTeardown(this.sessionId, this.inner.sessionManager, this.inner.dispose?.());
     } finally {
       try {
         this.onDestroyCallback?.();

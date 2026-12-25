@@ -1,4 +1,5 @@
 import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
+import type { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { existsSync } from "fs";
 import { getDocumentPromptUserMessage } from "../document-attachments";
@@ -39,7 +40,8 @@ export function getClosingSessionIds(): Set<string> {
 /**
  * 보호된 세션 삭제의 시작점. 살아 있는 래퍼에는 닫힘을 예약해 새 명령을 막고,
  * 동시에 같은 id의 재기동(startRpcSession)도 막는다. 삭제 중에 이미 시작 중이던
- * 기동은 등록 직전에 다시 검사되어 취소되므로, 삭제된 파일 위에 세션이 남지 않는다.
+ * 기동은 closeSessionForDeletion()이 기다리는 동안 등록 직전에 다시 검사되어 취소되므로,
+ * 삭제된 파일 위에 세션이 남지 않는다.
  *
  * 예약은 한 번에 한 주인만 가진다. 이미 다른 삭제가 이 id를 잡고 있으면
  * reserved:false다. 그러지 않으면 먼저 끝난 쪽의 release가 아직 파일을 지우는
@@ -72,6 +74,41 @@ export function beginGuardedSessionDeletion(
       session?.cancelClose();
     },
   };
+}
+
+/** Transcript managers of closed sessions whose SDK teardown is still running, with their session ids. */
+function getClosingTranscripts(): Map<SessionManager, string> {
+  return processGlobal("__ompClosingTranscripts", () => new Map());
+}
+
+/**
+ * Closing a wrapper does not wait for the SDK teardown, which can take seconds and still writes the
+ * transcript. Remember its manager until the teardown settles, so a deletion can stop those writes.
+ */
+export function trackSessionTeardown(sessionId: string, manager: SessionManager, teardown: unknown): void {
+  const closing = getClosingTranscripts();
+  closing.set(manager, sessionId);
+  void Promise.resolve(teardown).finally(() => closing.delete(manager));
+}
+
+/**
+ * Closes a session reserved by beginGuardedSessionDeletion() so that its file can be removed for good.
+ * The SDK takes a missing transcript for an outside deletion and writes the whole file again, so every
+ * manager that could still write it is sealed first: later writes are dropped, running ones are awaited.
+ */
+export async function closeSessionForDeletion(sessionId: string): Promise<void> {
+  // A start already under way sees the reservation when it registers, and then closes what it opened.
+  await getLocks().get(sessionId)?.catch(() => {});
+  await getRegistry().get(sessionId)?.shutdown("session-deleted");
+  for (const [manager, id] of getClosingTranscripts()) {
+    if (id !== sessionId) continue;
+    manager.seal();
+    // close() finishes its work and then reports an earlier failed write. That must not block the deletion:
+    // a full disk is when transcripts get deleted, and this one's last lines go away with it.
+    await manager.close().catch((error) => {
+      console.error(`[cuelo] transcript of deleted session ${sessionId} had an unsaved write:`, error);
+    });
+  }
 }
 
 function getStartingSessionCwds(): Map<string, number> {

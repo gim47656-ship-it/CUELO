@@ -1,7 +1,7 @@
 import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import { NextResponse } from "next/server";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
-import { access, open, readdir, readFile, stat, unlink } from "fs/promises";
+import { access, open, readdir, readFile, rm, stat } from "fs/promises";
 import { dirname, join } from "path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import {
@@ -14,7 +14,7 @@ import {
 } from "@/lib/session-reader";
 import { publishSessionRewrite } from "@/lib/session-rewrite";
 import { sessionPathKey } from "@/lib/session-path";
-import { beginGuardedSessionDeletion, getRpcSession } from "@/lib/rpc-manager";
+import { beginGuardedSessionDeletion, closeSessionForDeletion, getRpcSession } from "@/lib/rpc-manager";
 import { setSessionArchived } from "@/lib/session-archive";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { projectTreeForResponse } from "@/lib/project-tree";
@@ -266,8 +266,9 @@ export async function DELETE(
           await reparentChild(path, target, parent, buffer);
         }
       });
-      await getRpcSession(id)?.shutdown("session-deleted");
-      await unlink(filePath);
+      await closeSessionForDeletion(id);
+      // Closing a session that only ever held a draft already removes its file.
+      await rm(filePath, { force: true });
       invalidateSessionPathCache(id);
       sessionResponseCache.invalidate({ sessionId: id, filePath });
       invalidateSessionListCache();

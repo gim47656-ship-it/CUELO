@@ -3,6 +3,7 @@
  * Declarations for the session, session-reader, sidechat, usage and update-maintenance modules live here;
  * the modules keep their lazy creation logic through `processGlobal`.
  */
+import type { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import type { ListenerHandover, NewSessionRequestEntry } from "./rpc/registry";
 import type { AgentSessionWrapper } from "./rpc/wrapper";
 import type { SessionActivityTimes } from "./session-reader";
@@ -18,6 +19,8 @@ declare global {
   // 삭제가 진행 중인 세션 id. 프로세스 메모리에만 존재하고 삭제가 끝나거나
   // 실패하면 즉시 비워진다(영속 tombstone이 아니다).
   var __ompClosingSessionIds: Set<string> | undefined;
+  // Transcript managers of closed sessions whose SDK teardown can still write, with their session ids.
+  var __ompClosingTranscripts: Map<SessionManager, string> | undefined;
   // 새 세션 생성 요청의 멱등 키(createRequestId) → 그 요청이 시작한 세션.
   var __ompNewSessionRequests: Map<string, NewSessionRequestEntry> | undefined;
   // 삭제 중인 worktree의 canonical 경로. 그 아래 cwd로는 새 세션을 띄우지 않는다.
