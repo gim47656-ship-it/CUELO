@@ -2,9 +2,7 @@ import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-stor
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { existsSync } from "fs";
 import { getDocumentPromptUserMessage } from "../document-attachments";
-import { canonicalProjectKey } from "../project-trust";
-import { isPathWithinRoots } from "../path-security";
-import { reconcileProjectTrust, type ProjectTrustHost } from "../project-trust-lifecycle";
+import { canonicalProjectKey, isPathWithinRoots } from "../path-security";
 import { processGlobal } from "../process-globals";
 import { recordRuntimeActivity } from "../update-maintenance";
 import { SessionInfo, SessionMessageEntry } from "../types";
@@ -227,15 +225,6 @@ export function getRpcSessionInfos(): SessionInfo[] {
   return sessions;
 }
 
-/**
- * 프로젝트 신뢰 변경이 보는 세션 집합. 등록된 wrapper와, 신뢰를 읽은 뒤 아직 등록되지 않은
- * 시작 중 세션(같은 canonical key)을 그대로 넘긴다.
- */
-export const projectTrustHost: ProjectTrustHost = {
-  sessions: () => getRegistry().values(),
-  isStarting: (key) => getStartingSessionCwds().has(key),
-};
-
 export function getRunningRpcSessionIds(): string[] {
   const ids = new Set<string>();
   for (const [sessionId, session] of getRegistry()) {
@@ -322,8 +311,6 @@ export function notifyRunningChange(): void {
     if (tools !== undefined) restrictTools[sessionId] = tools;
   }
   recordRuntimeActivity(running, getWaitingRpcSessionIds(), restrictTools);
-  // 보류된 신뢰 변경이 없으면 map 크기만 보고 돌아온다.
-  reconcileProjectTrust(projectTrustHost);
 }
 
 /**

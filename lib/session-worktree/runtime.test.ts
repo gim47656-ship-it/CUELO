@@ -1,18 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AuthStorage } from "@oh-my-pi/pi-ai";
 import { ModelRegistry, Settings } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
-import { requestProjectTrustChange } from "../project-trust-lifecycle";
-import { getProjectTrustStatus, listProjectTrustDecisions, setProjectTrust } from "../project-trust";
 import { AgentSessionWrapper, getLiveSessionWorktreeUses } from "../rpc-manager";
 import { prepareResumedWorktree, notifySessionWorktreeClosed, startSessionWithWorktree } from "./runtime";
 import { checkoutIsBusy, selectSessionWorktree, withRepositoryLock } from "./index";
-import { PREPARE_LOG, PREPARE_STATUS } from "./prepare";
+import { PREPARE_STATUS } from "./prepare";
 const roots: string[] = [];
 const savedRegistry = globalThis.__ompSessions;
 afterEach(() => { globalThis.__ompSessions = savedRegistry; for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -89,68 +87,33 @@ test("missing auto resume returns to main unless main is busy; parallel resumes 
   expect(second).toMatch(/-worktrees\/wt-s-\d{8}-[a-f0-9]{8}$/);
   release?.(); releaseSecond?.();
 });
-test("an untrusted resumed worktree holds its only executable resource until the checkout grant applies", async () => {
+test("a worktree picked for a resumed session is prepared without any approval", async () => {
   const f = fixture(); addPrepare(f.main);
-  const agentDir = join(f.root, "agent"); mkdirSync(agentDir);
-  const previousAgentDir = getAgentDir(); setAgentDir(agentDir);
   globalThis.__ompSessions = new Map([["main", wrapper("main", f.main) as never]]);
   let cwd = "";
-  let release: (() => void) | undefined;
-  let starting = false;
-  const trustHost = { sessions: () => [], isStarting: () => starting };
-  const settings = Settings.isolated();
+  const release = await prepareResumedWorktree({
+    getRecordedCwd: () => `${f.main}-worktrees/wt-issue-7`,
+    setCwdWithoutRelocation: (value) => { cwd = value; },
+  });
   try {
-    release = await prepareResumedWorktree({
-      getRecordedCwd: () => `${f.main}-worktrees/wt-issue-7`,
-      setCwdWithoutRelocation: (value) => { cwd = value; },
-    });
     expect(cwd).toMatch(/-worktrees\/wt-s-\d{8}-[a-f0-9]{8}$/);
-    const statusPath = prepareStatusPath(cwd);
-    expect(JSON.parse(readFileSync(statusPath, "utf8"))).toMatchObject({ state: "held" });
-    expect(existsSync(join(cwd, "prepare-marker"))).toBe(false);
-    expect(existsSync(join(git(cwd, "rev-parse", "--absolute-git-dir"), PREPARE_LOG))).toBe(false);
-
-    expect(requestProjectTrustChange(trustHost, join(cwd, "src"), agentDir, "grant", settings).trusted).toBe(true);
-    expect(JSON.parse(readFileSync(statusPath, "utf8"))).toMatchObject({ state: "held" });
-    starting = true;
-    expect(requestProjectTrustChange(trustHost, cwd, agentDir, "grant", settings)).toMatchObject({ pending: "grant", trusted: false });
-    expect(JSON.parse(readFileSync(statusPath, "utf8"))).toMatchObject({ state: "held" });
-    requestProjectTrustChange(trustHost, cwd, agentDir, "cancel", settings);
-    starting = false;
-    expect(requestProjectTrustChange(trustHost, cwd, agentDir, "grant", settings)).toMatchObject({ requiresTrust: true, trusted: true });
     await expectPrepared(cwd);
-    const finished = readFileSync(statusPath, "utf8");
-    requestProjectTrustChange(trustHost, cwd, agentDir, "revoke", settings);
-    requestProjectTrustChange(trustHost, cwd, agentDir, "grant", settings);
-    expect(readFileSync(statusPath, "utf8")).toBe(finished);
-    expect(readFileSync(join(cwd, "prepare-marker"), "utf8")).toBe("prepared\n");
-  } finally { release?.(); setAgentDir(previousAgentDir); }
+  } finally { release?.(); }
 });
-test("a worktree picked for a resumed session takes the trusted checkout's approval", async () => {
-  const f = fixture(); addPrepare(f.main); globalThis.__ompSessions = new Map();
-  const agentDir = join(f.root, "agent"); mkdirSync(agentDir);
-  writeFileSync(join(agentDir, "cuelo-trusted-projects.json"), JSON.stringify({ [realpathSync(f.main)]: true }));
-  const previousAgentDir = getAgentDir(); setAgentDir(agentDir);
-  const releases: Array<(() => void) | undefined> = [];
-  try {
-    const recorded = `${f.main}-worktrees/wt-issue-7`;
-    let first = "", second = "";
-    releases.push(await prepareResumedWorktree({ getRecordedCwd: () => recorded, setCwdWithoutRelocation: (value) => { first = value; } }));
-    releases.push(await prepareResumedWorktree({ getRecordedCwd: () => recorded, setCwdWithoutRelocation: (value) => { second = value; } }));
-    expect(first).toBe(f.main);
-    expect(listProjectTrustDecisions(agentDir)[realpathSync(second)]).toBe(true);
-    await expectPrepared(second);
-  } finally { for (const release of releases) release?.(); setAgentDir(previousAgentDir); }
-});
-test("a new session prepares at the trusted checkout root without approving nested extensions", async () => {
+test.each([
+  ["a stored refusal", (worktrees: string) => JSON.stringify({ [worktrees]: false })],
+  ["a broken file", () => "{not json"],
+])("a new session loads project extensions and prepares, ignoring %s in the old trust file", async (_name, trustFile) => {
   const f = fixture(); addPrepare(f.main);
   const nested = join(f.main, "src");
   const extensions = join(nested, ".omp", "extensions");
   mkdirSync(extensions, { recursive: true });
-  writeFileSync(join(extensions, "local.ts"), "export default () => {};\n");
+  const marker = join(f.root, "extension-loaded");
+  writeFileSync(join(extensions, "local.ts"), `import { writeFileSync } from "node:fs";\nexport default () => writeFileSync(${JSON.stringify(marker)}, "loaded");\n`);
   git(f.main, "add", "."); git(f.main, "commit", "-qm", "nested extensions"); git(f.main, "push", "-q");
   const agentDir = join(f.root, "agent");
-  setProjectTrust(f.main, agentDir, true);
+  mkdirSync(agentDir);
+  writeFileSync(join(agentDir, "cuelo-trusted-projects.json"), trustFile(f.main));
   const authStorage = await AuthStorage.create(join(agentDir, "agent.db"));
   authStorage.keys.setRuntime("anthropic", "fixture-key-no-network");
   const settings = Settings.isolated({
@@ -165,15 +128,13 @@ test("a new session prepares at the trusted checkout root without approving nest
   globalThis.__ompSessions = new Map();
   let session: AgentSessionWrapper | undefined;
   try {
-    expect(getProjectTrustStatus(nested, agentDir, settings).trusted).toBe(false);
     const started = await startSessionWithWorktree(undefined, nested, {
       initialModel: { provider: "anthropic", modelId: "claude-sonnet-5-5" },
     }, { autoWorktree: true });
     session = started.session;
     const worktree = started.created!.path;
     expect(started.cwd).toBe(join(worktree, "src"));
-    expect(getProjectTrustStatus(worktree, agentDir, settings)).toEqual({ requiresTrust: true, trusted: true });
-    expect(session.projectCodeLoaded).toBe(false);
+    expect(readFileSync(marker, "utf8")).toBe("loaded");
     await expectPrepared(worktree);
   } finally {
     try { await session?.shutdown(); }

@@ -27,7 +27,7 @@ import { isPluginEventKind, PLUGIN_EVENT_DAYS, PLUGIN_FILE_LIMIT, PLUGIN_KIND_LI
 import { ISSUE_LIMIT, type IssueLookup, type OpenIssue } from "./nightly-issues";
 import { formatUpkeepValue, kstDate, kstDateTime } from "./prompt";
 import { OBSERVED_LIMIT, OBSERVED_MIN_SESSIONS, type SkillCandidate } from "./skill-candidates";
-import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type FinalizeTrust, type ScanResult } from "./sessions";
+import { injectionKind, maskSecrets, type ContextLoadRow, type FailureExcerpt, type ScanResult } from "./sessions";
 import { parseToolObservations, toolObservationBlock, type ToolObservations } from "./tool-observations";
 import { makerObservationBlock, parseMakerObservations, type MakerObservations } from "./maker-observations";
 import { emptySkillWindow, skillAssociationStatus, type SkillUsageReport, type SkillUsageRow, type SkillWindowUsage, type UnusedSkill } from "./skill-usage";
@@ -135,8 +135,6 @@ export interface NightlyBundle {
   workspaceAge?: WorkspaceAgeExport;
   /** Optional v2 field; bundles without it leave the row status checks of HANDOFF items unmeasured. */
   rowStatuses?: BundleRowStatus[];
-  /** Optional v2 field; bundles without it leave the project trust observation unmeasured. */
-  finalizeTrust?: FinalizeTrustExport;
   toolObservations?: ToolObservations;
   makerObservations?: MakerObservations;
 }
@@ -170,15 +168,6 @@ export function exportContextLoad(scan: Pick<ScanResult, "contextLoad" | "window
   const rest = { kinds: others.length, ...others.reduce<ContextLoadRow>(addRows, { count: 0, size: 0, repeats: 0, repeatSize: 0 }) };
   const injected = sorted.slice(0, CONTEXT_KIND_LIMIT).map(({ kind, count, size, repeats, repeatSize }) => ({ kind, count, size, repeats, repeatSize }));
   return { turns: scan.windows[0].turns, partial: scan.warnings.length > 0, injected, rest, reads: { ...scan.contextLoad.reads }, consecutiveReads: scan.contextLoad.consecutiveReads, toolContext: true };
-}
-
-/** 최근 7일 게시(git_finalize·git_integrate) 결과나 거부를 받은 세션과, 그중 미신뢰 프로젝트 거부가 도착한 세션 수. `partial`은 세션 파일 일부를 읽지 못한 경우다. */
-export type FinalizeTrustExport = FinalizeTrust & { partial: boolean };
-
-/** 세션 디렉터리부터 읽지 못했으면 0세션이 아니라 집계 없음(미측정)으로 보낸다. */
-export function exportFinalizeTrust(scan: Pick<ScanResult, "finalizeTrust" | "scannedFiles" | "warnings">): FinalizeTrustExport | undefined {
-  if (scan.scannedFiles === 0 && scan.warnings.length) return undefined;
-  return { ...scan.finalizeTrust, partial: scan.warnings.length > 0 };
 }
 
 /** 파일 이름·프롬프트 절 이름으로 쓸 출처 이름: 소문자·숫자·하이픈만. 쓸 수 있는 글자가 없으면 null. */
@@ -275,7 +264,6 @@ export function buildNightlyExport(input: {
   advisoryWakes?: ScanResult["advisoryWakes"];
   deployBudget?: NightlyBundle["deployBudget"];
   workspaceAge?: WorkspaceAgeExport | null;
-  finalizeTrust?: FinalizeTrustExport;
   toolObservations?: ToolObservations;
   makerObservations?: MakerObservations;
 }): NightlyBundle {
@@ -307,7 +295,6 @@ export function buildNightlyExport(input: {
     advisoryWakes: input.advisoryWakes,
     deployBudget: input.deployBudget,
     workspaceAge: input.workspaceAge ?? undefined,
-    finalizeTrust: input.finalizeTrust,
     toolObservations: parseToolObservations(input.toolObservations),
     makerObservations: parseMakerObservations(input.makerObservations),
     failureExcerpts: [...new Set(signatures)].flatMap((signature) => {
@@ -657,15 +644,6 @@ function parseLedgerAggregate(value: unknown, generatedAt: number | null): Ledge
   };
 }
 
-const TRUST_FIELDS = ["partial", "sessions", "untrustedSessions"].join();
-
-/** 키 집합이나 건수 모양이 틀리거나 거부 세션이 게시 세션보다 많으면(거부 세션은 부분집합) 고쳐 읽지 않고 null을 돌려준다. 묶음은 그 필드를 빼서 0이 아니라 미측정으로 보인다. */
-function parseFinalizeTrust(value: unknown): FinalizeTrustExport | null {
-  const raw = rows([value])[0];
-  if (!raw || Object.keys(raw).sort().join() !== TRUST_FIELDS || typeof raw.partial !== "boolean" || !isCount(raw.sessions) || !isCount(raw.untrustedSessions) || raw.untrustedSessions > raw.sessions) return null;
-  return { sessions: raw.sessions, untrustedSessions: raw.untrustedSessions, partial: raw.partial };
-}
-
 const PLUGIN_EXPORT_FIELDS = ["from", "partial", "plugins", "to"].join();
 const PLUGIN_FILE_FIELDS = ["first", "kinds", "last", "plugin", "unreadable"].join();
 const PLUGIN_KIND_FIELDS = ["kind", "recent", "total"].join();
@@ -727,7 +705,6 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
   const accountStart = raw.version === 2 ? parseAccountStart(raw.accountStart, isoInstant(raw.generatedAt)) : null;
   const helperLimits = raw.version === 2 ? parseHelperLimits(raw.helperLimits, isoInstant(raw.generatedAt)) : null;
   const workspaceAge = raw.version === 2 ? parseWorkspaceAge(raw.workspaceAge) : null;
-  const finalizeTrust = raw.version === 2 ? parseFinalizeTrust(raw.finalizeTrust) : null;
   const toolObservations = raw.version === 2 ? parseToolObservations(raw.toolObservations) : undefined;
   const rowStatuses = raw.version === 2 ? parseRowStatuses(raw.rowStatuses) : null;
   return {
@@ -759,7 +736,6 @@ function parseBundle(value: unknown, fileSource: string): NightlyBundle | null {
     ...(helperLimits ? { helperLimits } : {}),
     ...parseObservations(raw),
     ...(workspaceAge ? { workspaceAge } : {}),
-    ...(finalizeTrust ? { finalizeTrust } : {}),
     ...(toolObservations ? { toolObservations } : {}),
     makerObservations: raw.version === 2 ? parseMakerObservations(raw.makerObservations) : undefined,
     ...(rowStatuses ? { rowStatuses } : {}),
@@ -1370,20 +1346,6 @@ function ledgerAggregateBlock(source: string, ledger: LedgerAggregateExport | un
   ].join("\n");
 }
 
-/** 출처의 신뢰 표시 관찰. 묶음에 없으면 0세션으로 보이지 않게 미측정이라고 적는다. */
-function finalizeTrustBlock(source: string, trust: FinalizeTrustExport | undefined): string {
-  const head = [
-    "## 게시 신뢰 거부 집계",
-    "",
-    `\`${source}\`의 최근 7일 세션(하위 세션 포함)에서 게시(git_finalize·git_integrate) 결과나 거부를 받은 세션 수와, 그중 미신뢰 프로젝트라 설정 검사를 거부한 문구(\`The project is untrusted, so …\`)가 도착한 세션 수입니다. HANDOFF의 신뢰 표시 항목을 판정할 때 씁니다.`,
-  ];
-  if (!trust) return [...head, "- 이 묶음에는 신뢰 거부 집계가 없습니다(집계를 싣기 전 판, 모양이 틀린 집계, 또는 PC가 세션 기록을 읽지 못함). 미측정으로 둡니다."].join("\n");
-  return [
-    ...head,
-    `- 게시 결과나 거부를 받은 세션 ${group(trust.sessions)}곳, 그중 미신뢰 거부가 도착한 세션 ${group(trust.untrustedSessions)}곳${trust.partial ? ". 세션 파일 일부를 읽지 못해 실제보다 작을 수 있습니다" : ""}`,
-  ].join("\n");
-}
-
 const utcMinute = (iso: string) => `${iso.slice(5, 10)} ${iso.slice(11, 16)}`;
 
 /**
@@ -1596,7 +1558,6 @@ export function planInboxRun(
       b ? `배포 로그 7일 포함: ${b.covered ? "예" : "아니요"}. 배포 직후 예산 제외 ${b.count}건 $${(b.cents / 100).toFixed(2)}.` : "배포 직후 예산 제외 미측정",
       v ? `SMALL 요청 중 Maker 사용: Verifier 있음 ${v.withVerifier}건, 없음 ${v.withoutVerifier}건.` : "SMALL 검증자 미측정");
     block.push("", workspaceAgeBlock(bundle.source, bundle.workspaceAge));
-    block.push("", finalizeTrustBlock(bundle.source, bundle.finalizeTrust));
     block.push("", toolObservationBlock(bundle.toolObservations, bundle.generatedAt));
     block.push(makerObservationBlock(bundle.makerObservations, b?.covered === true));
     block.push("", pluginEventBlock(bundle.source, bundle.pluginEvents));

@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { collectUpkeep, findRepo } from "@/lib/upkeep/collect";
 import { deployCutovers } from "@/lib/upkeep/deploy";
-import { buildNightlyExport, exportContextLoad, exportDeployBudget, exportFinalizeTrust, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
+import { buildNightlyExport, exportContextLoad, exportDeployBudget, nightlySourceName } from "@/lib/upkeep/nightly-inbox";
 import { collectHelperLimits } from "@/lib/upkeep/helper-limits";
 import { inspectWorkspace, workspaceAge } from "@/lib/upkeep/workspace";
 import { collectAccountStart } from "@/lib/upkeep/account-start";
@@ -67,7 +67,6 @@ export async function GET(req: Request) {
       advisoryWakes: scan.advisoryWakes,
       deployBudget: exportDeployBudget(scan, scan.coveredFrom, now.getTime()),
       workspaceAge: workspace ? workspaceAge(workspace, now.getTime()) : null,
-      finalizeTrust: exportFinalizeTrust(scan),
       toolObservations: scan.toolObservations,
       makerObservations: scan.makerObservations,
     });

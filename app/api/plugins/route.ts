@@ -131,7 +131,7 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
     // Health checks are advisory; a doctor failure must not empty the list.
   }
 
-  return { packages, totals, diagnostics, projectResourcesLoaded: true, installDir: getPluginsDir() };
+  return { packages, totals, diagnostics, installDir: getPluginsDir() };
 }
 
 export async function GET(req: Request) {

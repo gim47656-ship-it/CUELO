@@ -14,7 +14,6 @@ import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { SessionInfo, SubagentSnapshot } from "@/lib/types";
 import type { NavigatorPresentation } from "@/lib/workspace-layout";
 import { LAYOUT_PRESETS, type LayoutPreset } from "./inspector-sizing";
-import type { useProjectTrust } from "./project-trust";
 import type { SetState, Translate, WorkspaceLayoutDispatch } from "./types";
 
 type AutoNameStatus =
@@ -234,7 +233,6 @@ export function WorkspaceHeader({
   sessionActivity,
   autoName: { autoNameStatus, handleAutoName, autoNameDisabledReason, autoNameLabel, autoNameHint },
   showChat,
-  trust: { projectTrust, setProjectTrustError, setProjectTrustDialogOpen, setProjectTrustRefreshKey },
   setActiveTopPanel,
   dispatchWorkspaceLayout,
   selectedSession,
@@ -275,7 +273,6 @@ export function WorkspaceHeader({
   sessionActivity: SessionActivity;
   autoName: ReturnType<typeof useAutoName>;
   showChat: boolean;
-  trust: ReturnType<typeof useProjectTrust>;
   setActiveTopPanel: SetState<"branches" | "system" | "session" | null>;
   dispatchWorkspaceLayout: WorkspaceLayoutDispatch;
   selectedSession: SessionInfo | null;
@@ -346,32 +343,6 @@ export function WorkspaceHeader({
       <span className="sr-only" role="status">
         {autoNameStatus.kind === "error" ? autoNameStatus.message : ""}
       </span>
-      {showChat && projectTrust?.requiresTrust && !projectTrust.trusted && (
-        <ActionButton
-          className="workspace-header-action"
-          variant="ghost"
-          size="small"
-          color="fg.warning"
-          type="button"
-          onClick={() => {
-            setProjectTrustError(projectTrust.error ? translate("trust.applyFailed", { error: projectTrust.error }) : null);
-            setActiveTopPanel(null);
-            dispatchWorkspaceLayout({ type: "close-layer" });
-            setProjectTrustDialogOpen(true);
-            // 예약은 다른 탭·외부 실행이 끝날 때 적용될 수 있어, 열 때 한 번 다시 읽는다.
-            if (projectTrust.pending) setProjectTrustRefreshKey((key) => key + 1);
-          }}
-          title={translate(projectTrust.pending === "grant" ? "trust.pendingBadge" : "trust.resourcesNotLoaded")}
-          aria-label={translate(projectTrust.pending === "grant" ? "trust.pendingBadge" : "trust.resourcesNotLoaded")}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-            <path d="M12 8v4" />
-            <path d="M12 16h.01" />
-          </svg>
-          {!isCompactWorkspace && <span>{translate("trust.resourcesNotLoaded")}</span>}
-        </ActionButton>
-      )}
       {showChat && selectedSessionId && (
         <ComputerTakeoverControl sessionId={selectedSessionId} refreshKey={String(sessionBusy)} compact={isCompactWorkspace} />
       )}

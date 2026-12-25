@@ -156,18 +156,12 @@ export class AgentSessionWrapper {
   // 삭제 경로가 건 닫힘 예약. 세션 파일을 건드리기 전에 세워지고, 이후
   // 도착한 새 작업 명령은 거부된다.
   private closing = false;
-  /**
-   * 이 세션이 시작할 때 프로젝트 자체 코드(`.omp/extensions`·tools·MCP)를 실었는지.
-   * 신뢰 저장소는 시작 때 한 번만 읽히므로, 저장된 승인과 실제 실행 상태를 가르는 값이다.
-   */
-  projectCodeLoaded = false;
   /** True when this session uses the runtime's shared Settings instance (cwd equals the server's cwd). */
   sharesRuntimeSettings = false;
   /** Plugin Lab extension set this session loaded (`labSignatureOf`); `reload` restarts the session when it changed. */
   labSignature = "";
   /** The wrapper that took over this one's event listeners on a Plugin Lab restart. */
   private handedOverTo: AgentSessionWrapper | null = null;
-  private backgroundSettleWatch: Promise<void> | null = null;
 
   constructor(
     public readonly inner: AgentSessionLike,
@@ -372,23 +366,6 @@ export class AgentSessionWrapper {
     if (this.inner.wakeSources !== undefined) return false;
     const goal = this.inner.getGoalModeState?.();
     return !(goal?.enabled && goal.goal.status === "active");
-  }
-
-  /**
-   * 실행 중 job이 모두 끝나면 실행 상태 알림을 한 번 다시 보낸다. 배달이 억제된 job은
-   * 끝나도 턴을 깨우지 않아 다른 전이 이벤트가 없으므로, 보류된 신뢰 변경이 그 끝을
-   * 놓치지 않게 한다. 타이머 없이 job promise에만 걸며 한 번에 하나만 둔다.
-   */
-  watchBackgroundWork(): void {
-    if (this.backgroundSettleWatch || !this._alive) return;
-    const manager = backgroundJobManagerOf(this.inner);
-    if (!manager || manager.getRunningJobs().length === 0) return;
-    this.backgroundSettleWatch = manager.waitForAll()
-      .catch(() => {})
-      .finally(() => {
-        this.backgroundSettleWatch = null;
-        if (this._alive) notifyRunningChange();
-      });
   }
 
   /**

@@ -203,8 +203,6 @@ export type ScanResult = {
   advisoryWakes?: AdvisoryWakes;
   /** 14일 안에 실패 뒤 같은 턴에서 같은 도구가 성공한 기록 */
   recoveries: Recovery[];
-  /** 최근 7일 게시(git_finalize·git_integrate) 결과나 미신뢰 거부를 받은 세션과, 그중 미신뢰 거부가 도착한 세션 수(fork 사본 제외, 하위 세션 포함) */
-  finalizeTrust: FinalizeTrust;
   toolObservations?: ToolObservations;
   makerObservations?: MakerObservations;
   /** Included only for the PC export. */
@@ -257,17 +255,6 @@ export function developerInjections(text: string): { kind: string; text: string 
   }
   return out;
 }
-
-/**
- * 세션 수만 센다. `untrustedSessions`는 `sessions`의 부분집합이다. 백그라운드 게시의 거부는 호출 결과가 아니라 뒤에 오는
- * 작업 결과(`async-result`·`wait`·`hub`)로 도착하므로, 거부가 도착한 세션도 게시 결과를 받은 세션으로 센다.
- */
-export type FinalizeTrust = { sessions: number; untrustedSessions: number };
-
-/** finalize-checks.ts가 미신뢰 프로젝트에서 설정 검사를 거부할 때 쓰는 문구의 머리. */
-const UNTRUSTED_REFUSAL = "The project is untrusted, so ";
-const PUBLISH_TOOLS = new Set(["git_finalize", "git_integrate"]);
-const REFUSAL_CARRIERS = new Set([...PUBLISH_TOOLS, "wait", "hub"]);
 
 function emptyLoadRow(): ContextLoadRow {
   return { count: 0, size: 0, repeats: 0, repeatSize: 0 };
@@ -981,12 +968,11 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   // 모델 오류 집계의 분모: 오늘을 포함한 UTC 14일 안 날짜별 assistant 응답과 그중 Codex 응답(fork 사본 제외, 하위 세션 포함).
   const assistantDays: AssistantDays = {};
   const modelFrom = modelErrorFrom(now);
-  const finalizeTrust: FinalizeTrust = { sessions: 0, untrustedSessions: 0 };
   const observer = includeDreaming ? new ToolObserver() : undefined;
   const makers = includeDreaming ? makerCounts() : undefined;
   const pendingTasks = new Set<string>();
   const advisories = includeDreaming ? advisoryObserver() : undefined;
-  const finish = () => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad, finalizeTrust,
+  const finish = () => ({ skills: skillResult(skillAgg, sessionTotals), failureExcerpts, recoveries, contextLoad,
     ...(makers && files?.length && !warnings.length ? { makerObservations: makers } : {}),
     ...(advisories?.counts.replies && !warnings.length ? { advisoryWakes: advisories.counts } : {}),
     ...(observer && files?.length && !warnings.length ? { toolObservations: observer.counts } : {}) });
@@ -1035,7 +1021,6 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     let pendingRead: string | undefined;
     let previousRead: { path: string; print: string } | undefined;
     const pendingFinalizes = new Set<string>();
-    let finalizeSeen = false, untrustedSeen = false;
     const rememberPendingFinalize = (details: FinalizeDetails | undefined): void => {
       if (details?.stage === "pending" && typeof details.jobId === "string") pendingFinalizes.add(details.jobId);
     };
@@ -1149,28 +1134,18 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             if (counted && time >= now - 7 * DAY_MS) addLoad((contextLoad.injected[part.kind] ??= emptyLoadRow()), part.text.length, repeat);
           }
         }
-        // 신뢰 표시 관찰: 게시 결과를 받은 세션과 미신뢰 거부가 도착한 세션을 센다.
         const recentEntry = counted && time >= now - 7 * DAY_MS;
         if (recentEntry && observer) {
           if (entry.type === "custom" && entry.customType === "prompt-prefix-ledger") observer.counts.followup.prefixRecords++;
           if (entry.type === "message" && entry.message?.role === "assistant" && entry.message.provider === "anthropic") observer.counts.followup.anthropicReplies++;
         }
-        if (recentEntry && !untrustedSeen && (entry.type === "custom" || entry.type === "custom_message") && entry.customType === "async-result") {
-          untrustedSeen = textOf(entry.content).includes(UNTRUSTED_REFUSAL);
-        }
         // read 결과는 결과 쪽 `toolName`으로 알아보고 결과 시각으로 기간을 정한다. 경로는 반복 판정에만 쓴다.
         const lm = entry.type === "message" ? entry.message : undefined;
         if (lm?.role === "toolResult") {
-          if (PUBLISH_TOOLS.has(String(lm.toolName))) finalizeSeen ||= recentEntry;
-          if (recentEntry && !untrustedSeen && REFUSAL_CARRIERS.has(String(lm.toolName))) untrustedSeen = textOf(lm.content).includes(UNTRUSTED_REFUSAL);
           if (lm.toolName === "git_finalize" && !toolNonSuccess(lm)) rememberPendingFinalize(lm.details);
           if (lm.toolName === "bash" && Array.isArray(lm.details?.toolCommands)) {
             for (const command of lm.details.toolCommands) {
-              if (!PUBLISH_TOOLS.has(String(command?.tool))) continue;
-              finalizeSeen ||= recentEntry;
-              // 실행한 게시가 바로 돌려준 거부는 bash 결과 본문에 실린다. 문구를 인용만 한 bash 결과에는 게시 명령이 없다.
-              if (recentEntry && !untrustedSeen && command.mode === "execute") untrustedSeen = textOf(lm.content).includes(UNTRUSTED_REFUSAL);
-              if (command.tool === "git_finalize" && command.mode === "execute" && command.exitCode === 0 && !toolNonSuccess({ details: command.inner })) {
+              if (command?.tool === "git_finalize" && command.mode === "execute" && command.exitCode === 0 && !toolNonSuccess({ details: command.inner })) {
                 rememberPendingFinalize(command.inner);
               }
             }
@@ -1563,8 +1538,6 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     abortedGap?.();
     closeRequest();
     await signals.finish(path);
-    if (finalizeSeen || untrustedSeen) finalizeTrust.sessions++;
-    if (untrustedSeen) finalizeTrust.untrustedSessions++;
   }
   index.close();
 

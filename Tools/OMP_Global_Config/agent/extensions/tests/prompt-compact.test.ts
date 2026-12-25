@@ -180,13 +180,15 @@ describe("prompt-compact", () => {
     expect(out[2]).toBe(system[2]);
   });
 
-  test("rendered rules keep system-wide approval gates and allow isolated hash-verified temporary runs", () => {
+  test("rendered rules ask only for the kept safety lines and let installs and local settings proceed", () => {
     const handler = register(promptCompact);
     const out = handler!({ systemPrompt: ["<generic-rules>\n# 한국어 전역 규칙\n</generic-rules>"] })!.systemPrompt[0]!;
-    expect(out).toContain("Get user approval before deletion, deployment, cost, compatibility breaks, MCP install/auth, permission changes");
-    expect(out).toContain("system-wide installs (`apt`, etc.)");
-    expect(out).toContain("silence, UAC and advice are not approval.");
-    expect(out).toContain("A one-off run in an isolated temporary folder (`/tmp`, etc.) that downloads a hash-verified official distribution, tests it and cleans up needs no approval.");
+    expect(out).toContain("Never send secrets, API keys or personal data to a public repository or outside.");
+    for (const kept of ["real charges or payment", "irreversible bulk deletion of the user's original data or repositories", "restarting `cuelo-30141` while other sessions run"]) {
+      expect(out).toContain(kept);
+    }
+    expect(out).toContain("silence is not approval");
+    expect(out).toContain("without asking (tool and package installs, MCP/skill/plugin setup, local permissions, services, network settings)");
   });
 
   test("the installed core's find-first line becomes local search first", () => {

@@ -7,7 +7,6 @@ import type { SessionActivity } from "./SessionSidebar";
 import { ChatWindow, type ChatJumpRequest } from "./ChatWindow";
 import { UnansweredQuestionsDialog } from "./UnansweredQuestionsDialog";
 import { NotificationPermission, useNotificationPermission } from "./NotificationPermission";
-import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import type { AuxiliaryDeckView } from "./workspace/AuxiliaryDeck";
 import type { NavigatorMode } from "@/lib/navigator-modes";
 import { createProcessLogStore } from "./chat-window/process-log-store";
@@ -50,7 +49,6 @@ import { useMakerSelection } from "./app-shell/maker-focus";
 import { ServerRestartOverlay, ShellStatusBanners, useShellMaintenance } from "./app-shell/maintenance";
 import { useNavigator } from "./app-shell/navigator";
 import { useFullScreenPlaces } from "./app-shell/places";
-import { useProjectTrust } from "./app-shell/project-trust";
 import { useRelogin } from "./app-shell/relogin";
 import { SidebarContent } from "./app-shell/SidebarContent";
 import { useInspectorOpen, useShellWidth, useWideChat } from "./app-shell/shell-preferences";
@@ -331,25 +329,8 @@ export function AppShell({
   });
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
-  const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
+  const projectCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   const maintenance = useShellMaintenance({ selectedSession, setRefreshKey, setGitRefreshKey });
-  const projectTrustState = useProjectTrust({
-    projectTrustCwd,
-    translate,
-    requestComposerFocus,
-    setModelsRefreshKey,
-    remountMainPane,
-  });
-  const {
-    projectTrust,
-    projectTrustRef,
-    projectTrustDialogOpen,
-    setProjectTrustDialogOpen,
-    projectTrustBusy,
-    projectTrustError,
-    setProjectTrustRefreshKey,
-    sendProjectTrustAction,
-  } = projectTrustState;
 
   const { expandFocusPendingRef, toggleDeckExpanded } = useDeckExpansion(workspaceLayout.deckExpanded, dispatchWorkspaceLayout);
 
@@ -404,9 +385,6 @@ export function AppShell({
   });
 
   const closeTopWorkspaceLayer = useCloseTopLayer({
-    projectTrustDialogOpen,
-    projectTrustBusy,
-    setProjectTrustDialogOpen,
     reloginTarget,
     closeRelogin,
     settingsConfigOpen,
@@ -536,7 +514,7 @@ export function AppShell({
       requestComposerFocus();
       return true;
     },
-    enabled: !settingsConfigOpen && !projectTrustDialogOpen && reloginTarget === null,
+    enabled: !settingsConfigOpen && reloginTarget === null,
     activeCwd,
   });
 
@@ -545,9 +523,7 @@ export function AppShell({
     translate,
     handleSelectSession,
     hydrateSelectedSession,
-    projectTrustRef,
     setRefreshKey,
-    setProjectTrustRefreshKey,
     setGitRefreshKey,
   });
 
@@ -919,7 +895,6 @@ export function AppShell({
             sessionActivity={sessionActivity}
             autoName={autoName}
             showChat={showChat}
-            trust={projectTrustState}
             setActiveTopPanel={setActiveTopPanel}
             dispatchWorkspaceLayout={dispatchWorkspaceLayout}
             selectedSession={selectedSession}
@@ -1136,7 +1111,7 @@ export function AppShell({
         open={securityOpen}
         onClose={() => setSecurityActive(false)}
         sessions={fullSessions}
-        currentCwd={selectedSession?.projectRoot ?? projectTrustCwd}
+        currentCwd={selectedSession?.projectRoot ?? projectCwd}
       />
     ) : null}
     {upkeepVisited ? (
@@ -1149,19 +1124,16 @@ export function AppShell({
           label: viewLabels[view],
           open: () => {
             setSettingsConfigOpen(false);
-            setProjectTrustRefreshKey(key => key + 1);
             if (translatorOpen) setTranslatorActive(false);
             if (upkeepOpen) setUpkeepActive(false);
             if (securityOpen) setSecurityActive(false);
             selectWorkspaceView(view);
           },
         }))}
-        cwd={projectTrustCwd}
+        cwd={projectCwd}
         sessionId={selectedSession?.id ?? null}
         onClose={() => {
           setSettingsConfigOpen(false);
-          // 설정에서 신뢰를 바꿨을 수 있으니 열린 프로젝트의 상태를 다시 읽는다.
-          setProjectTrustRefreshKey((key) => key + 1);
           requestComposerFocus();
         }}
         onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
@@ -1170,25 +1142,10 @@ export function AppShell({
     )}
     {reloginTarget !== null && (
       <ModelsConfig
-        cwd={projectTrustCwd}
+        cwd={projectCwd}
         onClose={closeRelogin}
         onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
         relogin={{ target: reloginTarget, outcome: reloginStatus, onLoginSucceeded: handleReloginSucceeded }}
-      />
-    )}
-    {projectTrustDialogOpen && projectTrustCwd && (
-      <ProjectTrustDialog
-        cwd={projectTrustCwd}
-        busy={projectTrustBusy}
-        scheduled={projectTrust?.pending === "grant"}
-        error={projectTrustError}
-        onCancel={() => {
-          if (projectTrustBusy) return;
-          setProjectTrustDialogOpen(false);
-          requestComposerFocus();
-        }}
-        onConfirm={() => void sendProjectTrustAction("grant")}
-        onCancelSchedule={() => void sendProjectTrustAction("cancel")}
       />
     )}
     </ComposerAttachContext.Provider>

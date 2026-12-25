@@ -146,18 +146,6 @@ test("a project TITLE_SYSTEM.md wins over the user-level one, and only for its o
   assert.equal((await resolveSessionSystemPrompts(withoutOverride)).titlePrompt, "user level\n");
 });
 
-test("an untrusted project's prompt files still load — they are data, not code", async (t) => {
-  const { cwd } = await createFixture(t);
-  // `.omp/extensions` is what makes a project require trust; a prompt file is
-  // deliberately outside that gate (see docs/project-trust.md).
-  await mkdir(join(cwd, ".omp", "extensions"), { recursive: true });
-  await writeProjectFile(cwd, ".omp/APPEND_SYSTEM.md", "untrusted but loaded\n");
-
-  const resolved = await resolveSessionSystemPrompts(cwd);
-
-  assert.equal(resolved.appendPrompt, "untrusted but loaded\n");
-});
-
 test("the resolved append prompt is folded into the rendered system prompt", async (t) => {
   const { cwd } = await createFixture(t);
   await writeProjectFile(cwd, ".omp/APPEND_SYSTEM.md", "Ship notes go in CHANGELOG.md.\n");

@@ -17,7 +17,6 @@ import { defaultExec as egoBrowserExec, linuxHostPath, usesLinuxApp } from "../.
 import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, type WranglerPathUse } from "./matcher";
 import { pythonEnvHint } from "./python-env-hint";
 import { createRestartNoticeGate, RESTART_NOTICE_TYPE } from "./restart-notice";
-import { hostSystemChangeHint } from "./host-change-hint";
 import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
@@ -1122,10 +1121,8 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       if (outcome === "refused" || outcome === "scriptError") return;
       const command = typeof event.input.command === "string" ? event.input.command : "";
       const output = event.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-      const hints = [pythonEnvHint(command, output, managedPythonPath()), hostSystemChangeHint(command)].filter(
-        (hint): hint is string => hint !== undefined,
-      );
-      return hints.length > 0 ? { content: [...event.content, { type: "text", text: hints.join("\n") }] } : undefined;
+      const hint = pythonEnvHint(command, output, managedPythonPath());
+      return hint === undefined ? undefined : { content: [...event.content, { type: "text", text: hint }] };
     }
     if (unsuccessful) return;
     const path = typeof event.input.path === "string" ? event.input.path.trim() : "";

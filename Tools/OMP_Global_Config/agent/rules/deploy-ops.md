@@ -10,8 +10,8 @@ description: After publication: CI, deploy, restart, Windows sync.
   포크와 승인 파일 모두 검토 상한 뒤 Main이 근거와 검사로 종결한 PASS도 인정한다. 포크 티켓의 `review`에는 통과한 회차 ID를 적고, 부모 커밋은 그 체인의 첫 검토와 대조한다. 상한 도달이나 검토 면제만으로는 게시하지 않는다.
   파일을 나눠 검토했다면 `review`에 서로 다른 고위험 PASS 회차 ID 2~8개를 배열로 적고 `data`는 비운다. 모든 검토는 같은 포크와 부모 커밋에서 시작해야 한다. 변경 파일마다 정확히 한 검토가 해당 파일의 최종 내용을 승인해야 한다.
 - 배포 확인(사용자, 2026-09-26, 2026-09-29, 2026-09-30): 집과 사무실은 현재 네이티브 Linux Mint이며 같은 절차를 따른다.
-  실제 hostname과 런타임을 확인하고 검증, 커밋과 push 뒤 해당 CI 결과를 보고해 배포 승인을 받는다.
-  예약 작업의 commit/push 승인은 배포나 재시작 승인이 아니다. stage/rollback 삭제, 다른 PC 배포, CLI 갱신과 비용은 별도 승인이다.
+  실제 hostname과 런타임을 확인하고, 검증, 커밋, push 뒤 해당 CI가 통과한 것을 보고 배포한다. 배포 시점은 저장소 `AGENTS.md`를 따른다.
+  예약 작업은 스스로 배포하거나 재시작하지 않는다. 비용이 드는 일, stage와 rollback 삭제, 실행 중인 세션이 있는 다른 PC의 재시작은 먼저 확인받는다. CLI 갱신은 묻지 않는다.
   폰과 클라우드 런타임은 이 규칙에서 확인하지 못했으므로 unknown이다. 경로나 옛 READY를 다른 PC의 증거로 쓰지 않는다.
 - Linux 배포(사용자, 2026-10-07, 2026-11-01): 시점은 저장소 `AGENTS.md`를 따른다. CUELO는 급한 장애 수정과 사용자 요청만 바로 배포하고 나머지는 12시간 간격으로 묶는다(2026-12-23). 배포할 때는
   `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh --after-ci <비공개 main 전체 SHA> "$PI_SESSION_ID"`를 쓴다. 재시작 알림은 가드가 화면에 띄운다.

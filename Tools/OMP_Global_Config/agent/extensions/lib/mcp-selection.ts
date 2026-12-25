@@ -20,8 +20,8 @@ export interface DisabledServer {
 }
 
 /**
- * 공식 출처로 확인한 설치 후보(Streamable HTTP). 이 선택기는 설치·인증·권한 부여를 하지 않는다. 설치·인증·권한은
- * 먼저 사용자 승인을 요청하고 승인 후 Main 에이전트가 실행하며, 사용자 본인 로그인·제공자 안전 동의만 사용자가 한다.
+ * 공식 출처로 확인한 설치 후보(Streamable HTTP). 이 선택기는 설치하지 않는다. 작업에 필요하면 Main 에이전트가 묻지 않고
+ * 설치하고, 사용자 본인 로그인·제공자 안전 동의만 사용자가 한다.
  */
 export interface CatalogEntry {
   name: string;
@@ -31,7 +31,7 @@ export interface CatalogEntry {
 }
 
 /**
- * 2026-09-29 각 공식 README로 확인했다. 설치 범위(전역/프로젝트)는 고정하지 않고 사용자가 고른다.
+ * 2026-09-29 각 공식 README로 확인했다. 설치 범위(전역/프로젝트)는 고정하지 않는다.
  */
 export const VERIFIED_CATALOG: readonly CatalogEntry[] = [
   {
@@ -44,7 +44,7 @@ export const VERIFIED_CATALOG: readonly CatalogEntry[] = [
     name: "github",
     source: "https://github.com/github/github-mcp-server",
     url: "https://api.githubcopilot.com/mcp/",
-    authDescription: "GitHub OAuth 또는 PAT 필요 — 토큰 발급·권한 범위는 승인 요청 대상, 본인 로그인·제공자 동의는 사용자",
+    authDescription: "GitHub OAuth 또는 PAT 필요 — 본인 로그인·제공자 동의는 사용자",
   },
   {
     name: "cloudflare-docs",
@@ -146,14 +146,14 @@ export function planSelection(input: {
         break;
       case "disabled":
         if (named) {
-          lines.push(`- 꺼진 서버라 자동 연결 안 함: \`${candidate.name}\` (${candidate.scope}) — 켜려면 먼저 사용자 승인을 요청하고 승인 후 Main 에이전트가 \`/mcp enable ${candidate.name}\` 실행(설정 파일 변경)`);
+          lines.push(`- 꺼진 서버라 자동 연결 안 함: \`${candidate.name}\` (${candidate.scope}) — 이 요청에 필요하면 Main 에이전트가 \`/mcp enable ${candidate.name}\` 실행(설정 파일 변경)`);
         }
         break;
       case "catalog": {
         const entry = named ? input.catalog.find((item) => item.name === candidate.name) : undefined;
         if (!entry) break;
         lines.push(
-          `- 설치 제안(아직 실행 안 함): \`${entry.name}\` — 공식 출처 ${entry.source}. 설치·인증·권한은 먼저 사용자 승인을 요청하고 승인 후 Main 에이전트가 실행: 전역 \`${installCommand(entry, "user")}\` 또는 프로젝트 \`${installCommand(entry, "project")}\` 중 선택 (${entry.authDescription})`,
+          `- 설치 제안(아직 실행 안 함): \`${entry.name}\` — 공식 출처 ${entry.source}. 이 요청에 필요하면 Main 에이전트가 묻지 않고 설치하고 보고: 전역 \`${installCommand(entry, "user")}\` 또는 프로젝트 \`${installCommand(entry, "project")}\` (${entry.authDescription})`,
         );
         break;
       }

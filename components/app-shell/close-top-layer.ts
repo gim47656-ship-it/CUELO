@@ -5,14 +5,11 @@ import type { WorkspaceLayoutState, WorkspacePinDecision } from "@/lib/workspace
 import type { WorkspaceLayoutDispatch } from "./types";
 
 /**
- * Escape closes one layer per press, topmost first: project trust dialog, relogin, settings, the header's
+ * Escape closes one layer per press, topmost first: relogin, settings, the header's
  * more menu, the top panel, the transient layer (palette or drawer), an expanded deck, then a panel view back
  * to the chat. The order is the contract; returning false lets Escape fall through to the page.
  */
 export function useCloseTopLayer({
-  projectTrustDialogOpen,
-  projectTrustBusy,
-  setProjectTrustDialogOpen,
   reloginTarget,
   closeRelogin,
   settingsConfigOpen,
@@ -28,9 +25,6 @@ export function useCloseTopLayer({
   requestComposerFocus,
   expandFocusPendingRef,
 }: {
-  projectTrustDialogOpen: boolean;
-  projectTrustBusy: boolean;
-  setProjectTrustDialogOpen: (open: boolean) => void;
   reloginTarget: unknown;
   closeRelogin: () => void;
   settingsConfigOpen: boolean;
@@ -47,13 +41,6 @@ export function useCloseTopLayer({
   expandFocusPendingRef: MutableRefObject<boolean>;
 }) {
   return useCallback((): boolean => {
-    if (projectTrustDialogOpen) {
-      if (!projectTrustBusy) {
-        setProjectTrustDialogOpen(false);
-        requestComposerFocus();
-      }
-      return true;
-    }
     if (reloginTarget !== null) {
       closeRelogin();
       return true;
@@ -102,13 +89,10 @@ export function useCloseTopLayer({
     expandFocusPendingRef,
     moreMenuOpen,
     pinDecision.deck,
-    projectTrustBusy,
-    projectTrustDialogOpen,
     reloginTarget,
     requestComposerFocus,
     setCompactDrawerOpen,
     setMoreMenuOpen,
-    setProjectTrustDialogOpen,
     setSettingsConfigOpen,
     settingsConfigOpen,
     workspaceLayout.activeView,

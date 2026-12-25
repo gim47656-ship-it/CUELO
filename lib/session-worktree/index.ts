@@ -4,10 +4,9 @@ import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, rea
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, userInfo } from "node:os";
 import { promisify } from "node:util";
-import { hasExplicitProjectTrust, inheritCheckoutTrust } from "../project-trust";
 import { syncSessionSource } from "../repo-sync/service";
 import { addWorktree, listWorktrees, removeWorktree, type WorktreeInfo } from "../worktree";
-import { hasPrepareScript, holdWorktreePrepare, isWorktreePrepareHeld, startWorktreePrepare } from "./prepare";
+import { hasPrepareScript, isWorktreePrepareHeld, startWorktreePrepare } from "./prepare";
 
 const exec = promisify(execFile);
 async function git(cwd: string, args: string[], timeout = 10_000): Promise<string> {
@@ -155,7 +154,7 @@ async function clearMissingRegistration(root: string, tree: WorktreeInfo, host: 
 }
 
 // Git records both directions of the link when it creates the checkout. Verify both before writing metadata.
-function linkedWorktreeGitDir(worktree: string, expectedCommon?: string): string | undefined {
+function linkedWorktreeGitDir(worktree: string, expectedCommon: string): string | undefined {
   const gitFile = join(worktree, ".git");
   try {
     if (!lstatSync(gitFile).isFile()) return undefined;
@@ -163,7 +162,7 @@ function linkedWorktreeGitDir(worktree: string, expectedCommon?: string): string
     if (!link.startsWith("gitdir: ")) return undefined;
     const gitDir = realpathSync(resolve(worktree, link.slice("gitdir: ".length)));
     const common = realpathSync(resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trimEnd()));
-    if (dirname(gitDir) !== join(common, "worktrees") || (expectedCommon && common !== expectedCommon)) return undefined;
+    if (dirname(gitDir) !== join(common, "worktrees") || common !== expectedCommon) return undefined;
     const backlink = readFileSync(join(gitDir, "gitdir"), "utf8").trimEnd();
     if (realpathSync(resolve(gitDir, backlink)) !== realpathSync(gitFile)) return undefined;
     return gitDir;
@@ -173,15 +172,14 @@ function linkedWorktreeGitDir(worktree: string, expectedCommon?: string): string
   }
 }
 
-/** A grant for a nested project must never start the checkout root's script. */
-export async function resumeHeldWorktreePrepare(worktree: string, agentDir: string): Promise<void> {
+/** Never fails the selection: a session starts even when its preparation cannot. */
+async function prepareCheckout(root: string, common: string, fresh: boolean, host: WorktreeHost): Promise<void> {
+  if (!hasPrepareScript(root)) return;
   try {
-    const gitDir = linkedWorktreeGitDir(worktree);
-    if (!gitDir || !isWorktreePrepareHeld(gitDir)) return;
-    if (hasExplicitProjectTrust(worktree, agentDir)) {
-      await startWorktreePrepare(worktree, gitDir);
-    }
-  } catch (error) { console.error("[session-worktree] held prepare:worktree not started:", error); }
+    const gitDir = linkedWorktreeGitDir(root, common);
+    if (!gitDir) throw new Error(`Cannot locate private Git directory for ${root}`);
+    if (fresh || isWorktreePrepareHeld(gitDir)) await (host.prepare ?? startWorktreePrepare)(root, gitDir);
+  } catch (error) { console.error("[session-worktree] prepare:worktree not started:", error); }
 }
 
 /** Caller holds the repo lock through runtime registration, not just checkout creation. */
@@ -189,12 +187,13 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
   const repo = await repository(cwd);
   if (!repo || repo.linked) {
     if (options.issue !== undefined && options.issue !== "") throw new Error("Issue starts require a main Git checkout with automatic worktrees enabled");
+    if (repo) await prepareCheckout(repo.top, repo.common, false, host);
     return { cwd };
   }
   const busy = checkoutIsBusy(repo.top, host.live());
   const syncSource = async (fetched?: { target: string; base: string }) => {
-    // Updating the parent could remove the requested directory or change its trust boundary.
-    if (busy || canonical(cwd) !== repo.main || !options.agentDir || !hasExplicitProjectTrust(repo.main, options.agentDir)) return;
+    // Updating the parent could remove the requested directory.
+    if (busy || canonical(cwd) !== repo.main) return;
     try {
       const result = await syncSessionSource(repo.main, fetched);
       if (result?.outcome === "skipped") console.warn("[session-worktree] source sync skipped", repo.main, result.reason);
@@ -222,30 +221,8 @@ export async function selectSessionWorktree(cwd: string, host: WorktreeHost, opt
     return { ...selected, worktree: selected.worktree ? { ...selected.worktree, missingSubdirectory: subdirectory } : undefined };
   };
   const finishSelection = async (selection: Selection, fresh = false): Promise<Selection> => {
-    const root = selection.cwd;
-    const selected = inRequestedDirectory(selection);
-    const { agentDir } = options;
-    let gitDir: string | undefined;
-    if (fresh && hasPrepareScript(root)) {
-      try {
-        gitDir = linkedWorktreeGitDir(root, repo.common);
-        if (!gitDir) throw new Error(`Cannot locate private Git directory for ${root}`);
-        holdWorktreePrepare(gitDir);
-      } catch (error) {
-        gitDir = undefined;
-        console.error("[session-worktree] prepare:worktree status not recorded:", error);
-      }
-    }
-    if (agentDir) {
-      if (selected.cwd !== root) inheritCheckoutTrust(cwd, selected.cwd, agentDir, "exact");
-      const inherited = inheritCheckoutTrust(cwd, root, agentDir, "checkout");
-      if (!fresh && inherited && hasPrepareScript(root)) await resumeHeldWorktreePrepare(canonical(root), agentDir);
-    }
-    if (gitDir && agentDir && hasExplicitProjectTrust(root, agentDir)) {
-      try { await (host.prepare ?? startWorktreePrepare)(root, gitDir); }
-      catch (error) { console.error("[session-worktree] prepare:worktree not started:", error); }
-    }
-    return selected;
+    await prepareCheckout(selection.cwd, repo.common, fresh, host);
+    return inRequestedDirectory(selection);
   };
   const short = () => randomUUID().replaceAll("-", "").slice(0, 8);
   let branch = issue ? `wt/issue-${issue}` : `wt/s-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${short()}`;

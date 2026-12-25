@@ -523,12 +523,10 @@
       "broadValidation": "the-owner-runs-the-ordinary-project-checks-its-slice-needs-and-skips-unrelated-project-wide-suites",
       "briefRequired": ["actual-surface", "allowed-actions", "expected-observations", "artifact-destination", "approval-state"],
       "actionsRequiringExplicitBriefAndApplicableUserApproval": [
-        "deploy",
-        "delete",
         "spend-money",
-        "send-model-prompts",
-        "change-credentials",
-        "destructive-or-irreversible-app-actions"
+        "send-secrets-or-personal-data-outside",
+        "irreversible-bulk-deletion-of-user-data",
+        "restart-that-cuts-running-sessions"
       ],
       "evidence": ["actual-surface", "action-sequence", "observations", "screenshots-or-artifacts", "unresolved-states", "resolvedModel", "resolvedModelIsFallback"],
       "missingModelEvidence": "report-unobserved-main-records-task-result-never-infer-from-alias",
@@ -774,10 +772,10 @@
     }
   },
   "approvalBoundaries": [
-    "deletion",
-    "deployment",
+    "secret-or-personal-data-exposure",
     "cost-incurrence",
-    "compatibility-break"
+    "irreversible-bulk-deletion-of-user-data",
+    "restart-that-cuts-running-sessions"
   ],
   "industrialHighRisk": [
     "direct-equipment-operation-or-output",

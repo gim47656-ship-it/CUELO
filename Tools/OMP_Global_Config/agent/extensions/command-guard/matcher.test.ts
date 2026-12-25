@@ -857,6 +857,39 @@ describe("CUELO 밖 프로젝트의 wrangler 배포 (2026-11-04 사용자 결정
   }
 });
 
+describe("CUELO 밖 프로젝트의 배포 스크립트 러너 (2026-12-25 사용자 결정)", () => {
+  const CUELO = "/srv/CUELO";
+  const PROJECT = "/srv/olympics-score";
+  const isOutsideCuelo = (path: string) => path !== CUELO && !path.startsWith(`${CUELO}/`) && !path.includes("missing");
+  const at = (cwd: string): GuardContext => ({ cwd, isOutsideCuelo });
+
+  const allowed = [
+    ["npm run deploy", "npm run deploy", PROJECT],
+    ["yarn deploy", "yarn deploy", PROJECT],
+    ["make release", "make release", PROJECT],
+    ["cd into the project first", `cd ${PROJECT} && npm run deploy`, CUELO],
+    ["script options after --", "npm run deploy -- --env prod", PROJECT],
+  ] as const;
+  for (const [name, command, cwd] of allowed) {
+    test(`allows ${name}`, () => expect(matchBlockedCommand(command, at(cwd))).toBeUndefined());
+  }
+
+  const blocked = [
+    ["npm run deploy inside CUELO", "npm run deploy", CUELO],
+    ["make release inside CUELO", "make release", `${CUELO}/Tools`],
+    ["--prefix into CUELO", `npm --prefix ${CUELO} run deploy`, PROJECT],
+    ["make -C into CUELO", `make -C ${CUELO} deploy`, PROJECT],
+    ["folder from a variable", "make -C $DIR deploy", PROJECT],
+    ["working folder that does not exist", "npm run deploy", "/srv/missing"],
+    ["cd that may fail before deploy", `cd ${PROJECT}; npm run deploy`, CUELO],
+    ["npm publish stays blocked", "npm publish", PROJECT],
+    ["gh release stays blocked", "gh release create v1", PROJECT],
+  ] as const;
+  for (const [name, command, cwd] of blocked) {
+    test(`blocks ${name}`, () => expect(matchBlockedCommand(command, at(cwd))).toBeDefined());
+  }
+});
+
 describe("psql 묶음 짧은 옵션의 -c", () => {
   const blocked = [
     ["-Atc", 'psql -Atc "DROP TABLE x"'],

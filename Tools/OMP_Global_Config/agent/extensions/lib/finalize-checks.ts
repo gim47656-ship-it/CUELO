@@ -650,11 +650,6 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     .filter(check => selectBy.some(file => selectsCheck(check.paths, file)));
   if (!selected.length) return noChecks;
   const waiver = options.waiver?.trim();
-  const trust = options.sessionManager && Reflect.get(options.sessionManager, Symbol.for("cuelo.finalizeChecksProjectTrust"));
-  const inCuelo = Reflect.get(globalThis, Symbol.for("cuelo.finalizeChecksBrowser")) === true;
-  if ((inCuelo || trust !== undefined) && (typeof trust !== "function" || trust(options.root) !== true)) {
-    throw new FinalizeChecksRefusal(`The project is untrusted, so ${configPath} was not executed. Trust the project in CUELO before running or waiving its configured checks.`);
-  }
   if (waiver && !options.authorizeWaiver) throw new FinalizeChecksRefusal("The configured-check waiver needs the publication tool's waiver handler.");
   await options.authorize?.();
 

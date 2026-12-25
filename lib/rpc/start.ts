@@ -10,10 +10,8 @@ import { resolveVisibleModels } from "../model-scope";
 import { selectNewSessionModel } from "../new-session-model";
 import { cacheSessionPath } from "../session-reader";
 import { createSessionRecallTool } from "../session-recall";
-import { bindFinalizeChecksTrust, canonicalProjectKey, discoverCodeWithoutProjectSettingsExtensions, isInsideProject, untrustedProjectSessionOptions } from "../project-trust";
 import { labExtensionEntries, recordLabLoadResults, type LabExtensionEntry } from "../plugin-lab";
-import { isPathWithinRoots } from "../path-security";
-import { isProjectTrustRevokedFor } from "../project-trust-lifecycle";
+import { canonicalProjectKey, isPathWithinRoots } from "../path-security";
 import { resolveSessionSystemPrompts } from "../session-system-prompt";
 import { workContext } from "./work-card";
 import { deferTerminalCompaction } from "./terminal-compaction";
@@ -137,35 +135,13 @@ export async function startRpcSession(
       }
       if (restrictTools !== undefined) toolsOption = restrictTools;
 
-      // Gate untrusted project code so opening a repository in a browser tab does
-      // not run its `.omp/extensions`, `.omp/tools`, `.mcp.json` servers, or the
-      // extension roots its settings files configure, nor let its settings switch
-      // off user-level extensions (see lib/project-trust.ts). Only a gated
-      // project pays for the extra discovery, which runs without those roots and
-      // drops project-local entries, so user-level extensions keep working;
-      // trusted and clean projects take omp's own load path.
-      const untrusted = await untrustedProjectSessionOptions(sessionCwd, agentDir, settings, (gatedSettings) =>
-        discoverCodeWithoutProjectSettingsExtensions(gatedSettings, sessionCwd),
-      );
-      // An untrusted project whose settings change `disabledExtensions` gets a private
-      // copy without that change; revived children below must read the same copy.
-      const sessionSettings = untrusted?.settings ?? settings;
-
       // Plugin Lab extensions are user-level code like `~/.omp/agent/extensions`: they load for
-      // every project. A gated project's preloaded list wins over `additionalExtensionPaths`
-      // inside omp, so they join that list there, with the same project-path filter.
+      // every project.
       const labEntries = await labExtensionEntries(agentDir).catch((error: unknown) => {
         console.error("[plugin-lab] failed to list lab extensions:", error instanceof Error ? error.message : error);
         return [] as LabExtensionEntry[];
       });
       const labPaths = labEntries.map((entry) => entry.path);
-      if (untrusted && labPaths.length > 0) {
-        const kept = new Set(untrusted.preloadedExtensionPaths);
-        untrusted.preloadedExtensionPaths = [
-          ...untrusted.preloadedExtensionPaths,
-          ...labPaths.filter((path) => !kept.has(path) && !isInsideProject(path, sessionCwd)),
-        ];
-      }
 
       // `SYSTEM.md` / `APPEND_SYSTEM.md` / `TITLE_SYSTEM.md`, resolved against this session's cwd the
       // way the CLI resolves them against its own (lib/session-system-prompt.ts).
@@ -196,16 +172,13 @@ export async function startRpcSession(
         ...(thinkingLevel ? { thinkingLevel } : {}),
         ...(roleThinkingLevel ? { defaultThinkingLevel: roleThinkingLevel } : {}),
       });
-      bindFinalizeChecksTrust(sessionManager, sessionCwd, agentDir, untrusted === undefined);
-      // A browser-runtime tool context without a bound manager is not a plain CLI call.
-      Reflect.set(globalThis, Symbol.for("cuelo.finalizeChecksBrowser"), true);
       const sessionOptions: CreateAgentSessionOptions = {
         // Opening a finished session (SSE, history, cold resume) must not call the model; the
         // wrapper starts hint compression on the first real turn instead.
         deferHintCompression: true,
         cwd: sessionCwd,
         agentDir,
-        settings: sessionSettings,
+        settings,
         sessionManager,
         modelRegistry,
         hasUI: true,
@@ -218,8 +191,7 @@ export async function startRpcSession(
         // subagents and revived children never inherit them.
         customTools: [createSessionRecallTool()],
         ...(toolsOption === undefined ? { topLevelExtensions: [workContext(sessionManager)] } : {}),
-        ...(untrusted ?? {}),
-        ...(!untrusted && labPaths.length > 0 ? { additionalExtensionPaths: labPaths } : {}),
+        ...(labPaths.length > 0 ? { additionalExtensionPaths: labPaths } : {}),
         // Keep the SDK's templates; the operator's prompt files go in as options.
         customSystemPrompt: systemPrompts.systemPrompt,
         appendSystemPrompt: systemPrompts.appendPrompt,
@@ -271,9 +243,8 @@ export async function startRpcSession(
       }
 
       const wrapper = new AgentSessionWrapper(session, eventBus, stopResumeToolReplay, restrictTools, agentDir);
-      wrapper.projectCodeLoaded = untrusted === undefined;
       // The runtime's shared Settings instance must never carry a per-session takeover override.
-      wrapper.sharesRuntimeSettings = sessionSettings === runtime.settings;
+      wrapper.sharesRuntimeSettings = settings === runtime.settings;
       wrapper.labSignature = labSignatureOf(labEntries);
       wrapper.bindToolUiContext(
         setToolUIContext as unknown as (uiContext: ExtensionUiContextLike, hasUI: boolean) => void,
@@ -310,12 +281,6 @@ export async function startRpcSession(
         wrapper.destroy("start-aborted");
         throw new Error("Session is closing");
       }
-      // 이 세션이 신뢰를 읽은 뒤 해제가 저장됐다면 프로젝트 코드를 실은 채로 등록하지 않는다.
-      // 해제 직후의 변경 기록이 있을 때만 저장소를 다시 읽는다.
-      if (wrapper.projectCodeLoaded && isProjectTrustRevokedFor(sessionCwd)) {
-        wrapper.destroy("start-aborted");
-        throw new Error("Project trust was revoked while this session was starting. Please try again.");
-      }
       wrapper.start(() => inner.startHintCompression());
 
       const realSessionFile = inner.sessionFile as string | undefined;
@@ -331,7 +296,7 @@ export async function startRpcSession(
             session: inner,
             authStorage: runtime.authStorage,
             modelRegistry,
-            settings: sessionSettings,
+            settings,
             enableLsp: toolsOption === undefined,
             eventBus,
             subagentEventBus,

@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useRef } from "react";
 import type { AgentCompletionResult } from "@/hooks/useAgentSession";
-import type { ProjectTrustState } from "@/lib/api-types";
 import { firstAskFormQuestion } from "@/lib/ask-form/answers";
 import {
   claimExtensionAttentionNotification,
@@ -18,18 +17,14 @@ export function useMainRunEvents({
   translate,
   handleSelectSession,
   hydrateSelectedSession,
-  projectTrustRef,
   setRefreshKey,
-  setProjectTrustRefreshKey,
   setGitRefreshKey,
 }: {
   selectedSession: SessionInfo | null;
   translate: Translate;
   handleSelectSession: (session: SessionInfo, isRestore?: boolean) => void;
   hydrateSelectedSession: (sessionId: string) => void;
-  projectTrustRef: RefObject<ProjectTrustState | null>;
   setRefreshKey: SetState<number>;
-  setProjectTrustRefreshKey: SetState<number>;
   setGitRefreshKey: SetState<number>;
 }) {
   const notifiedAttentionRequestIdsRef = useRef(new Set<string>());
@@ -65,7 +60,6 @@ export function useMainRunEvents({
 
   const handleAgentEnd = useCallback((completion: AgentCompletionResult) => {
     setRefreshKey((k) => k + 1);
-    if (projectTrustRef.current?.pending) setProjectTrustRefreshKey((k) => k + 1);
     setGitRefreshKey((k) => k + 1);
     if (selectedSession) hydrateSelectedSession(selectedSession.id);
 
@@ -76,7 +70,7 @@ export function useMainRunEvents({
       title: targetSession?.name ?? translate("i18n.sessionComplete"),
       body: translate("i18n.taskFinished"),
     });
-  }, [deliverSessionNotification, hydrateSelectedSession, projectTrustRef, selectedSession, setGitRefreshKey, setProjectTrustRefreshKey, setRefreshKey, translate]);
+  }, [deliverSessionNotification, hydrateSelectedSession, selectedSession, setGitRefreshKey, setRefreshKey, translate]);
 
   const handleAttentionNeeded = useCallback((request: BlockingExtensionUiRequest) => {
     if (!shouldShowBrowserNotification()) return;

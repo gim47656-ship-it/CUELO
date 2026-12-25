@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hasExplicitProjectTrust, setProjectTrust } from "../project-trust";
 import { checkoutIsBusy, parseIssue, removedAutoWorktreeRoot, rollbackUnstartedWorktree, selectSessionWorktree, sweepSessionWorktrees, withRepositoryLock, type LiveUse, type WorktreeHost } from "./index";
 import { addWorktree, removeWorktree } from "../worktree";
 import { PREPARE_LOG, PREPARE_STATUS, startWorktreePrepare } from "./prepare";
@@ -443,10 +442,9 @@ describe("prepare:worktree convention on selection", () => {
     writeFileSync(join(f.main, "package.json"), JSON.stringify({ scripts }));
     git(f.main, "add", "."); git(f.main, "commit", "-qm", "pkg"); git(f.main, "push", "-q");
     const agentDir = join(f.root, "agent");
-    setProjectTrust(f.main, agentDir, true);
-    const calls: { worktree: string; gitDir: string | undefined; trusted: boolean }[] = [];
+    const calls: { worktree: string; gitDir: string | undefined }[] = [];
     const host: WorktreeHost = { ...f.host, prepare: async (worktree, gitDir) => {
-      calls.push({ worktree, gitDir, trusted: hasExplicitProjectTrust(worktree, agentDir) });
+      calls.push({ worktree, gitDir });
       await startWorktreePrepare(worktree, gitDir, () => ({ once() {}, unref() {} }));
     } };
     return { host, calls, agentDir };
@@ -454,7 +452,7 @@ describe("prepare:worktree convention on selection", () => {
   test("a new auto worktree requests the preparation once, with its private git dir", async () => {
     const f = fixture(); const p = withPrepare(f, { "prepare:worktree": "echo" });
     const tree = await selectSessionWorktree(f.main, p.host, { autoWorktree: true, agentDir: p.agentDir });
-    expect(p.calls).toEqual([{ worktree: tree.cwd, gitDir: git(tree.cwd, "rev-parse", "--absolute-git-dir"), trusted: true }]);
+    expect(p.calls).toEqual([{ worktree: tree.cwd, gitDir: git(tree.cwd, "rev-parse", "--absolute-git-dir") }]);
   });
   test("a reused issue worktree and a plain checkout request nothing", async () => {
     const f = fixture(); const p = withPrepare(f, { "prepare:worktree": "echo" });
@@ -466,34 +464,39 @@ describe("prepare:worktree convention on selection", () => {
     await selectSessionWorktree(f.main, p.host);
     expect(p.calls).toHaveLength(1);
   });
-  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a new checkout for an existing issue branch holds prepare if inherited trust cannot be written", async () => {
+  test("a reused worktree an older version left held is prepared", async () => {
     const f = fixture(); const p = withPrepare(f, { "prepare:worktree": "echo" });
-    git(f.main, "branch", "wt/issue-7");
-    chmodSync(p.agentDir, 0o500);
-    try {
-      await expect(selectSessionWorktree(f.main, p.host, { issue: "#7", agentDir: p.agentDir })).rejects.toThrow(/EACCES/);
-    } finally { chmodSync(p.agentDir, 0o700); }
-    const root = `${f.main}-worktrees/wt-issue-7`;
-    const gitDir = git(root, "rev-parse", "--absolute-git-dir");
-    expect(p.calls).toHaveLength(0);
-    expect(existsSync(join(gitDir, PREPARE_LOG))).toBe(false);
-    expect(JSON.parse(readFileSync(join(gitDir, PREPARE_STATUS), "utf8"))).toMatchObject({ state: "held" });
+    const first = await selectSessionWorktree(f.main, { ...f.host, prepare: async () => {} }, { issue: "#5" });
+    const gitDir = git(first.cwd, "rev-parse", "--absolute-git-dir");
+    writeFileSync(join(gitDir, PREPARE_STATUS), JSON.stringify({ state: "held", reason: "project-trust" }));
+    await selectSessionWorktree(f.main, p.host, { issue: "#5" });
+    await selectSessionWorktree(f.main, p.host, { issue: "#5" });
+    expect(p.calls).toEqual([{ worktree: first.cwd, gitDir }]);
   });
-  test.skipIf(process.platform === "win32")("a fresh worktree records held status without a separate Git directory query", async () => {
-    const f = fixture();
-    writeFileSync(join(f.main, "package.json"), '{"scripts":{"prepare:worktree":"echo prepare"}}');
-    git(f.main, "add", "."); git(f.main, "commit", "-qm", "pkg"); git(f.main, "push", "-q");
+  test("a held worktree opened directly by its path is prepared once", async () => {
+    const f = fixture(); const p = withPrepare(f, { "prepare:worktree": "echo" });
+    const first = await selectSessionWorktree(f.main, { ...f.host, prepare: async () => {} }, { autoWorktree: true });
+    const gitDir = git(first.cwd, "rev-parse", "--absolute-git-dir");
+    expect(await selectSessionWorktree(first.cwd, p.host)).toEqual({ cwd: first.cwd });
+    expect(p.calls).toEqual([]);
+    writeFileSync(join(gitDir, PREPARE_STATUS), JSON.stringify({ state: "held", reason: "project-trust" }));
+    expect(await selectSessionWorktree(first.cwd, p.host)).toEqual({ cwd: first.cwd });
+    await selectSessionWorktree(first.cwd, p.host);
+    expect(p.calls).toEqual([{ worktree: first.cwd, gitDir }]);
+  });
+  test.skipIf(process.platform === "win32")("a fresh worktree finds its Git directory without a separate Git query", async () => {
+    const f = fixture(); const p = withPrepare(f, { "prepare:worktree": "echo prepare" });
     const bin = join(f.root, "bin"); mkdirSync(bin);
     symlinkSync(Bun.which("git")!, join(bin, "real-git"));
     writeFileSync(join(bin, "git"), '#!/bin/sh\nif [ "$1:$2" = "rev-parse:--absolute-git-dir" ]; then exit 73; fi\nexec "$(dirname "$0")/real-git" "$@"\n', { mode: 0o700 });
     const savedPath = process.env.PATH;
     let selected;
     process.env.PATH = `${bin}:${savedPath}`;
-    try { selected = await selectSessionWorktree(f.main, f.host, { autoWorktree: true }); }
+    try { selected = await selectSessionWorktree(f.main, p.host, { autoWorktree: true }); }
     finally { process.env.PATH = savedPath; }
     const gitDir = git(selected.cwd, "rev-parse", "--absolute-git-dir");
-    expect(JSON.parse(readFileSync(join(gitDir, PREPARE_STATUS), "utf8"))).toMatchObject({ state: "held" });
-    expect(existsSync(join(gitDir, PREPARE_LOG))).toBe(false);
+    expect(p.calls).toEqual([{ worktree: selected.cwd, gitDir }]);
+    expect(existsSync(join(gitDir, PREPARE_LOG))).toBe(true);
   });
   test("without the script the real default starts no process and the session start succeeds", async () => {
     const f = fixture(); const tree = await selectSessionWorktree(f.main, f.host, { autoWorktree: true });

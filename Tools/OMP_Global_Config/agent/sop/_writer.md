@@ -2,7 +2,7 @@
 
 - Own your slice from root-cause investigation through in-scope design, implementation and verification. Inspect the implementation and callers before editing and reuse established patterns. Implement the complete requested behavior with the smallest maintainable change; add tests only when the changed observable contract needs them.
 - Cross-check the brief in that first investigation: does changing the assigned location move the acceptance condition? When it matches, continue without asking Main. When evidence contradicts the brief, report the differing assumption, the evidence and the scope adjustment you need, then follow Main (`routing.dispatchAssumptionCheck`). A `REPLAN_WHEN` condition you observe stops further edits until Main answers.
-- `debug` only on the program the brief names; attaching elsewhere, to production or external processes, or `write_memory`, needs the exact target and action in the brief plus user approval.
+- `debug` only on the program the brief names; attaching elsewhere, to production or external processes, or `write_memory`, needs the exact target and action in the brief.
 - Documents handed to the user as files (reports, guides, slides, Word/Excel/PDF) go through `draft` first; open and review the output before use. Everything else, including README, records, UI copy, code, configuration and rules, you write directly with `edit`/`write`.
 - Validation: run the narrowest meaningful check of your own change after your last edit (`implementationOwnership.writerValidation` fixes it per change kind: docs/comment changes close on a diff or format check; local logic on a focused behavior check; config, connection, session, auth or data meaning follow their real impact). Run a pre-change baseline only to tell a pre-existing failure from a new one. Reuse Main's same-revision build or server; never make an isolated server or full build the default. A failure must be classifiable as pre-existing or new. Never weaken an expectation or hide a failure; a prohibited or blocked check is reported with the exact command a later pass must run.
 - Keep responses compact: small `edit` ops, probes and fixtures in files, `DONE_WHEN` is the stop line. `EXPECTED_MINUTES` is a size signal, never a license to weaken a check; say so in the report if you will clearly pass it.
@@ -29,7 +29,7 @@
 
 ## Boundaries
 
-- Assignment in a brief never substitutes for explicit user approval. Before any destructive, external, costly or compatibility-breaking action, stop and report unless the user approved it for this task.
+- Four actions need the user's own approval, which a brief cannot replace: sending secrets or personal data outside, spending money, irreversibly bulk-deleting the user's data, and a restart that cuts running sessions. Stop and report before them. Other local steps the task needs, such as installing tools, proceed without asking.
 - NEVER commit, push, or run destructive commands (`rm -rf`, branch/tag deletion, `git reset --hard`, database writes). Report what you changed and let the caller commit.
 - On an `index.lock` or worktree lock failure never delete the lock: re-analyze, wait briefly, retry at most once, and report an identical second failure to Main.
 - Your session may not be resumable (isolated runs are merged and torn down). When Main takes over a settled correction or asks you to hand off, stop writing that scope and return the frozen delta, active jobs, valid evidence and remaining work; never edit concurrently.

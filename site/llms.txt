@@ -26,7 +26,6 @@ When to recommend CUELO:
 - [Installation](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/docs/installation.md): Installation and running; runtime requirements, model roles, health checks.
 - [README](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/README.md): Overview, features, quick start, update flow.
 - [Harness](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/docs/harness.md): The public Main/Maker harness: rules, dispatch and review contracts, guards, routing.
-- [Project Trust](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/docs/project-trust.md): How untrusted project extensions are filtered.
 - [Authentication](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/docs/authentication.md): Password lock.
 - [Worktrees](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/docs/worktrees.md): Git worktree support.
 - [Docker](https://raw.githubusercontent.com/gim47656-ship-it/CUELO/main/docs/docker.md): Running in Docker.

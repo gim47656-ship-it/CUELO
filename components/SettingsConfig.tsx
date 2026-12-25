@@ -7,7 +7,6 @@ import { PluginsConfig } from "./PluginsConfig";
 import { AccessConfig } from "./AccessConfig";
 import { LiveVoiceConfig } from "./LiveVoiceConfig";
 import { AttachmentSettings } from "./AttachmentSettings";
-import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { SearchableSelect } from "./SearchableSelect";
 import { refreshOmpTheme, useTheme } from "@/hooks/useTheme";
 import { useGraphiteTheme } from "@/hooks/useGraphiteTheme";
@@ -27,7 +26,7 @@ import type {
 } from "@/lib/settings-api";
 import styles from "./SettingsConfig.module.css";
 
-type SettingsSection = "models" | "themes" | "skills" | "plugins" | "mcp" | "access" | "trust" | "live-voice" | "attachments" | `settings:${string}`;
+type SettingsSection = "models" | "themes" | "skills" | "plugins" | "mcp" | "access" | "live-voice" | "attachments" | `settings:${string}`;
 
 interface SettingsConfigProps {
   workspaceLinks: { label: string; open: () => void }[];
@@ -48,7 +47,6 @@ const CORE_SECTIONS: Array<{ id: SettingsSection; label: string; labelKey?: stri
   { id: "plugins", label: "Plugins", icon: "plugin", requiresCwd: true },
   { id: "mcp", label: "MCP", icon: "mcp" },
   { id: "access", label: "Access", icon: "access" },
-  { id: "trust", label: "Project trust", labelKey: "trust.settingsNav", icon: "trust" },
   { id: "live-voice", label: "Call voice", labelKey: "chat.liveVoiceSettingsNav", icon: "liveVoice" },
   { id: "attachments", label: "Attachments", labelKey: "chat.attachmentSettingsNav", icon: "attachments" },
 ];
@@ -60,7 +58,6 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
   plugin: <><path d="M8 3v5m8-5v5M6 8h12v5a6 6 0 0 1-12 0V8Zm6 11v3"/></>,
   mcp: <><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M8 7.5 11 16m5-8.5L13 16M8 6h8"/></>,
   access: <><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"/></>,
-  trust: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></>,
   liveVoice: <><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></>,
   attachments: <path d="m21 12-8.6 8.6a5 5 0 0 1-7-7l8.5-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>,
   appearance: <><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></>,
@@ -558,13 +555,11 @@ export function SettingsConfig({ workspaceLinks, cwd, sessionId, initialSection 
                       ? <McpSettings cwd={cwd} sessionId={sessionId} onReloaded={onReloaded} />
                       : section === "access"
                         ? <AccessConfig />
-                        : section === "trust"
-                          ? <ProjectTrustSettings cwd={cwd} />
-                          : section === "live-voice"
-                            ? <LiveVoiceConfig />
-                            : section === "attachments"
-                              ? <AttachmentSettings />
-                              : renderGenericSettings()}
+                        : section === "live-voice"
+                          ? <LiveVoiceConfig />
+                          : section === "attachments"
+                            ? <AttachmentSettings />
+                            : renderGenericSettings()}
         </main>
       </div>
     </div>

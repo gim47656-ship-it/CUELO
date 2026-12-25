@@ -7,6 +7,16 @@ function isWindowsAbsolutePath(filePath: string): boolean {
   return WINDOWS_ABSOLUTE_RE.test(filePath) || filePath.startsWith("\\\\") || filePath.startsWith("//");
 }
 
+/** The one key for a project directory: its real path, or the resolved path while it does not exist. */
+export function canonicalProjectKey(cwd: string): string {
+  const resolved = path.resolve(cwd);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 function isPathWithinRoot(target: string, root: string): boolean {
   const useWindowsRules = isWindowsAbsolutePath(target) || isWindowsAbsolutePath(root);
   const resolver = useWindowsRules ? path.win32 : path;

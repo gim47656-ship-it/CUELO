@@ -4,7 +4,6 @@ import { cfgSkills } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import { parseFrontmatter } from "@oh-my-pi/pi-utils";
 import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
-import { getProjectTrustStatus } from "@/lib/project-trust";
 import { getSettingsForCwd } from "@/lib/omp-runtime";
 
 /**
@@ -38,7 +37,6 @@ export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResp
       message: warning.message,
       path: warning.skillPath,
     })),
-    projectResourcesLoaded: getProjectTrustStatus(cwd, agentDir, settings).trusted,
   };
 }
 

@@ -12,7 +12,6 @@ import { spawnExec } from "../lib/cross-review";
 // default 5 s limit killed it. Cases with their own limit below keep it.
 setDefaultTimeout(30_000);
 const roots: string[] = [];
-const appTrust = Symbol.for("cuelo.finalizeChecksProjectTrust");
 const bun = (script: string, ...args: string[]) => [process.execPath, "-e", script, ...args];
 
 afterEach(async () => {
@@ -769,28 +768,20 @@ test.skipIf(process.platform === "win32")("a check ignoring SIGTERM is killed af
   expect(performance.now() - started).toBeGreaterThanOrEqual(10_000);
 }, 16_000);
 
-test("waiver confirmation does not replace project trust; matching trusted execution still runs", async () => {
+test("checks run without project trust, also under an app version that still marks the project untrusted", async () => {
   const f = await fixture();
   const marker = join(f.scratch, "ran.txt");
-  let trusted = false;
   const browser = Symbol.for("cuelo.finalizeChecksBrowser");
   Reflect.set(globalThis, browser, true);
+  Object.defineProperty(f.sessionManager, Symbol.for("cuelo.finalizeChecksProjectTrust"), { value: () => false });
   try {
     await f.config([{ name: "protected", paths: ["src/"], command: bun("require('node:fs').writeFileSync(process.argv[1], 'ran')", marker) }]);
-    await expect(f.run()).rejects.toThrow(/project is untrusted.*was not executed/);
-    expect(await Bun.file(marker).exists()).toBe(false);
+    expect(await f.run({ files: ["peer.txt"] })).toBeUndefined();
+    expect((await f.run())?.checks[0]).toMatchObject({ name: "protected", reused: false });
+    expect(await readFile(marker, "utf8")).toBe("ran");
   } finally {
     Reflect.deleteProperty(globalThis, browser);
   }
-  Object.defineProperty(f.sessionManager, appTrust, { value: (root: string) => root === f.root && trusted });
-  await expect(f.run()).rejects.toThrow(/project is untrusted.*was not executed/);
-  expect(await Bun.file(marker).exists()).toBe(false);
-  expect(await f.run({ files: ["peer.txt"] })).toBeUndefined();
-  await expect(f.run({ waiver: "fixture", authorizeWaiver: async () => { throw new Error("must not ask"); } })).rejects.toThrow(/project is untrusted/);
-  expect(await Bun.file(marker).exists()).toBe(false);
-  trusted = true;
-  expect((await f.run())?.checks[0]).toMatchObject({ name: "protected", reused: false });
-  expect(await readFile(marker, "utf8")).toBe("ran");
 });
 
 test.each(["publication", "integration"])("waiver confirmation: %s denial binds candidate files and both definitions", async (kind) => {

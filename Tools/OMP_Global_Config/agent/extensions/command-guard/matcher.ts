@@ -2197,7 +2197,7 @@ function wranglerOutsideCuelo(args: string[], context: SegmentContext | undefine
 
 /**
  * 배포 스크립트(`./deploy.sh`, `bash ~/proj/deploy.sh`)와 셸 작업 폴더가 모두 지금 있고 CUELO 소스·설치본 밖임이 증명되는가.
- * 스크립트 내용은 읽지 않는다: CUELO 밖 개인 프로젝트의 배포는 사용자 승인을 받는다는 규칙에 맡긴다(2026-11-05 사용자 결정).
+ * 스크립트 내용은 읽지 않는다: CUELO 밖 개인 프로젝트의 배포는 지시받은 대로 한다(2026-11-05, 2026-12-25 사용자 결정).
  * 맨 앞 `~/`만 홈 폴더로 풀고, 그 밖의 셸 확장(앞서 대입한 변수 포함)·같은 명령이 링크·이동·복사한 곳은 증명하지 못한 것이다.
  * 직접 실행(`direct`)은 셸이 `/` 없는 이름을 PATH에서 찾으므로 `/`가 있는 경로만 본다. PowerShell·cmd 스크립트는 늘 막는다.
  */
@@ -2215,6 +2215,25 @@ function deployScriptOutsideCuelo(value: string, context: SegmentContext | undef
   const relinked = context.effects?.relinked ?? [];
   try {
     return !withinAny(script, relinked) && check(resolve(cwd), "directory") && check(script, "file");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 배포 스크립트를 부르는 러너(`npm run deploy`, `make release`)가 CUELO 소스·설치본 밖의 작업 폴더에서 도는가. `./deploy.sh`와
+ * 같은 기준이다. `--` 앞에 옵션·경로·셸 확장이 있으면 다른 폴더를 고를 수 있어 증명하지 못한 것으로 본다.
+ */
+function deployRunnerOutsideCuelo(args: string[], context: SegmentContext | undefined): boolean {
+  const check = context?.isOutsideCuelo;
+  const cwd = context?.cwd;
+  if (!check || !cwd || context.locationOverridden) return false;
+  const end = args.indexOf("--");
+  const own = end < 0 ? args : args.slice(0, end);
+  if (own.some((value) => value.startsWith("-") || value.includes("/") || hasShellExpansion(value))) return false;
+  const directory = resolve(cwd);
+  try {
+    return !withinAny(directory, context.effects?.relinked ?? []) && check(directory, "directory");
   } catch {
     return false;
   }
@@ -2254,12 +2273,9 @@ function matchDeployment(tokens: ShellToken[], invocation: Invocation, context: 
       return REASONS.deploy;
     }
 
-    if ((action === "run" || action === "run-script") && isDeployScriptLabel(positionals[1] ?? "")) {
-      return REASONS.deploy;
-    }
-
-    if (invocation.name === "yarn" && action && isDeployScriptLabel(action)) {
-      return REASONS.deploy;
+    const script = action === "run" || action === "run-script" ? positionals[1] : invocation.name === "yarn" ? action : undefined;
+    if (script && isDeployScriptLabel(script)) {
+      return deployRunnerOutsideCuelo(args, context) ? undefined : REASONS.deploy;
     }
   }
 
@@ -2285,7 +2301,7 @@ function matchDeployment(tokens: ShellToken[], invocation: Invocation, context: 
   }
 
   if (DEPLOY_TARGET_RUNNERS[invocation.name] && positionals.some(isDeployScriptLabel)) {
-    return REASONS.deploy;
+    return deployRunnerOutsideCuelo(args, context) ? undefined : REASONS.deploy;
   }
 
   if (isDeployScriptName(tokens[invocation.index].value)) {

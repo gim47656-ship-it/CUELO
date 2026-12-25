@@ -27,7 +27,7 @@ const repo = resolve(import.meta.dirname, "../../..");
 		assert.match(append, /60-second foreground wait/);
 		assert.match(append, /already-open AnyDesk\/VM\/test windows need no fresh confirmation form/);
 		assert.match(append, /Explicit `refuse`, physical intervention \(`UserIntervened`\) and hard safety gates remain/);
-		for (const risk of ["deletion", "production server stop/restart", "payment", "external transmission", "account/security/system-settings changes", "sensitive screens to external models"]) {
+		for (const risk of ["irreversible deletion of user data", "production server stop/restart", "payment", "secrets or sensitive screens outside"]) {
 			assert.ok(append.includes(risk), `APPEND_SYSTEM keeps hard gate: ${risk}`);
 		}
 	}
@@ -45,7 +45,7 @@ const repo = resolve(import.meta.dirname, "../../..");
 	assert.match(surface, /명시적 `refuse` 설정, 물리적/);
 	assert.match(surface, /요청 세션의 이미 열린 창은 매번 사전 확인하지 않는다/);
 	assert.match(surface, /무해 입력·테스트를 매번 사전 확인 폼 없이 바로 실행/);
-	for (const risk of ["삭제", "운영 서버 정지·재시작", "결제", "외부", "계정·보안·시스템 설정 변경", "민감 화면의 외부 모델 전송"]) {
+	for (const risk of ["사용자 데이터의 비가역 삭제", "운영 서버 정지·재시작", "결제", "비밀이나 민감 화면의 외부 전송"]) {
 		assert.ok(surface.includes(risk), `surface rule keeps hard gate: ${risk}`);
 	}
 	assert.ok(surface.includes("이 절차는 권고이며 승인 경계를 낮추지 않는다"), "surface rule still does not lower approval boundaries");

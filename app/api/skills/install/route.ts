@@ -1,9 +1,7 @@
 import { NextResponse } from "next/server";
-import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import type { SkillScanConfirmation } from "@/lib/api-types";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { loadProjectTrustStatus } from "@/lib/project-trust";
 import { parseConfirmedScan, runSkillGate } from "@/lib/skill-scan";
 
 export const dynamic = "force-dynamic";
@@ -41,12 +39,6 @@ export async function POST(req: Request) {
       const allowedRoots = await getAllowedFileRoots();
       if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
         return NextResponse.json({ error: "Access denied" }, { status: 403 });
-      }
-      if (!(await loadProjectTrustStatus(cwd, getAgentDir())).trusted) {
-        return NextResponse.json(
-          { error: "Project resources must be trusted before installing project skills" },
-          { status: 403 },
-        );
       }
     }
     const confirmedScan = parseConfirmedScan(body.confirmed, body.scanned);

@@ -313,7 +313,7 @@ check(
 	out4,
 );
 
-// [5] 신뢰하지 않은 프로젝트(CUELO는 enableMCP:false로 연다): eval에 mcp 자체가 없다.
+// [5] MCP를 끈 세션(enableMCP:false): eval에 mcp 자체가 없다.
 const untrusted = await open({ enableMCP: false });
 const spawnsBefore = logLines().filter(line => line.startsWith("spawn")).length;
 const [, untrustedAfter] = await evalTurn(untrusted.session, "확인만", "js", `console.log("TYPE=" + JSON.stringify(typeof mcp));`);

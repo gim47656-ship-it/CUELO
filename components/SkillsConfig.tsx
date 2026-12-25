@@ -402,12 +402,10 @@ function SkillDetail({
 function AddSkillPanel({
   cwd,
   installedPackages,
-  projectResourcesLoaded,
   onInstalled,
 }: {
   cwd: string;
   installedPackages: Record<SkillInstallScope, ReadonlySet<string>>;
-  projectResourcesLoaded: boolean;
   onInstalled: () => void;
 }) {
   const { t } = useI18n();
@@ -554,14 +552,8 @@ function AddSkillPanel({
                 key={s}
                 type="button"
                 aria-pressed={scope === s}
-                onClick={() => {
-                  if (s === "global" || projectResourcesLoaded) setScope(s);
-                }}
-                disabled={s === "project" && !projectResourcesLoaded}
-                title={s === "project" && !projectResourcesLoaded ? t("trust.projectScopeUnavailable") : undefined}
-                style={{
-                  cursor: s === "project" && !projectResourcesLoaded ? "not-allowed" : "pointer",
-                }}
+                onClick={() => setScope(s)}
+                style={{ cursor: "pointer" }}
               >
                 {s}
               </button>
@@ -753,7 +745,6 @@ export function SkillsConfig({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateScanning, setUpdateScanning] = useState(false);
   const [updateConfirm, setUpdateConfirm] = useState<{ key: string; scanned: string; scan: SkillScanSummary } | null>(null);
-  const [projectResourcesLoaded, setProjectResourcesLoaded] = useState(true);
   const [dormantGroupsOpen, setDormantGroupsOpen] = useState<Record<string, boolean>>({});
 
   const loadSkills = useCallback(async () => {
@@ -765,7 +756,6 @@ export function SkillsConfig({
       if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`);
       const list = d.skills ?? [];
       setSkills(list);
-      setProjectResourcesLoaded(d.projectResourcesLoaded ?? true);
       if (list.length > 0 && !selected) {
         const initialSkill = list.find((skill) => !skill.disableModelInvocation) ?? list[0];
         setSelected(initialSkill.filePath);
@@ -1004,20 +994,6 @@ export function SkillsConfig({
             ×
           </button>
         </div>
-
-        {!projectResourcesLoaded && (
-          <div
-            role="status"
-            style={{
-              padding: "8px 18px",
-              background: "var(--bg-panel)",
-              color: "var(--text-muted)",
-              fontSize: 12,
-            }}
-          >
-            {t("trust.skillsNotLoaded")}
-          </div>
-        )}
 
         {/* Body */}
         <div style={{ flex: 1, display: "flex", flexDirection: isMobile ? "column" : "row", overflow: "hidden" }}>
@@ -1300,7 +1276,6 @@ export function SkillsConfig({
             {addMode ? (
               <AddSkillPanel
                 cwd={cwd}
-                projectResourcesLoaded={projectResourcesLoaded}
                 installedPackages={{
                   global: new Set(
                     skills

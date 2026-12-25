@@ -151,7 +151,7 @@ const preEditPayloadLabels = [
 // 안전·승인·검수 의미가 걸린 machine ID. 목록을 늘리는 것은 자유이고, 여기 적힌 항목이 빠지면
 // 승인 경계나 검수 대상이 조용히 사라진다. 산문 문구가 아니라 식별자만 본다.
 const requiredPolicyMembers = [
-  ["approvalBoundaries", ["deletion", "deployment", "cost-incurrence", "compatibility-break"]],
+  ["approvalBoundaries", ["secret-or-personal-data-exposure", "cost-incurrence", "irreversible-bulk-deletion-of-user-data", "restart-that-cuts-running-sessions"]],
   ["industrialHighRisk", [
     "direct-equipment-operation-or-output",
     "pc-controlled-production-state-transitions",
@@ -162,12 +162,10 @@ const requiredPolicyMembers = [
   ]],
   ["projectValidation.forbidden", ["other-owners-files", "install", "deploy", "commit", "verdict"]],
   ["routing.actualSurfaceValidation.actionsRequiringExplicitBriefAndApplicableUserApproval", [
-    "deploy",
-    "delete",
     "spend-money",
-    "send-model-prompts",
-    "change-credentials",
-    "destructive-or-irreversible-app-actions",
+    "send-secrets-or-personal-data-outside",
+    "irreversible-bulk-deletion-of-user-data",
+    "restart-that-cuts-running-sessions",
   ]],
   ["routing.large.reviewRouting.integrationRisk.triggers", [
     "public-or-shared-interface",

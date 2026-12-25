@@ -18,12 +18,7 @@ import { discoverTitleSystemPromptFile, resolvePromptInput } from "@oh-my-pi/pi-
  * - The CLI resolves against `getProjectDir()`, i.e. the directory `omp` was
  *   started in. Here every lookup is bound to the session's own cwd.
  * - Project-local prompt files come from whatever repository the browser
- *   opened, so `lib/project-trust.ts` is in scope. They load for untrusted
- *   projects too, deliberately: they are data folded into the model's prompts —
- *   the same category as skills, rules and `AGENTS.md`, which the trust gate
- *   leaves alone — and the gate exists for code omp *imports and executes*.
- *   They are a prompt-injection surface exactly as they are in the CLI; see
- *   `docs/project-trust.md`.
+ *   opened. They are a prompt-injection surface exactly as they are in the CLI.
  */
 
 export interface ResolvedSessionSystemPrompts {
