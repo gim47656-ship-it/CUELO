@@ -72,6 +72,7 @@ const LIVE_PROVIDER = "openai-codex";
 const LIVE_ORIGINATOR = "Codex Desktop";
 const LIVE_CALL_ID_PATTERN = /^rtc_[\w-]+$/;
 const MAX_ERROR_BODY_LENGTH = 2_048;
+const SIGNALING_TIMEOUT_MS = 20_000;
 const SIDEBAND_CONNECT_TIMEOUT_MS = 15_000;
 /**
  * How long a call may stay open with no SSE reader attached. A browser that
@@ -103,12 +104,15 @@ export interface LiveCallCore {
   callId: string;
   sideband: WebSocket;
   state: LiveState;
-  listeners: Set<(event: LiveEvent) => void>;
+  /** `id` is set only for events a reconnecting reader can ask for again. */
+  listeners: Set<(event: LiveEvent, id?: number) => void>;
   sendTail: Promise<void>;
   transcripts: Record<LiveTranscriptRole, LiveTranscriptTurn>;
   lastTranscript: Extract<LiveEvent, { type: "transcript" }> | undefined;
   orphanTimer: NodeJS.Timeout | undefined;
   closed: boolean;
+  /** Recent transcript events, kept when the call replays what a dropped reader missed. */
+  replay?: { lastId: number; events: { id: number; event: LiveEvent }[] };
 }
 
 interface LiveCall extends LiveCallCore {
@@ -261,11 +265,20 @@ function assistantText(content: unknown): string {
   return parts.join("\n");
 }
 
+/** Partial transcripts included, this covers well over a minute of speech: longer than an orphaned call lives. */
+const REPLAY_EVENTS = 1_000;
+
 function emit(call: LiveCallCore, event: LiveEvent): void {
   if (event.type === "transcript") call.lastTranscript = event;
+  let id: number | undefined;
+  if (call.replay && (event.type === "transcript" || event.type === "generation-stopped")) {
+    id = ++call.replay.lastId;
+    call.replay.events.push({ id, event });
+    if (call.replay.events.length > REPLAY_EVENTS) call.replay.events.shift();
+  }
   for (const listener of call.listeners) {
     try {
-      listener(event);
+      listener(event, id);
     } catch {
       // A dead SSE writer must not stop the call or the other readers.
     }
@@ -654,6 +667,8 @@ export async function signalLiveCall(request: LiveSignalingRequest): Promise<Liv
         method: "POST",
         headers: { ...headers, Accept: "*/*", "Content-Type": "application/json" },
         body: JSON.stringify({ sdp: request.sdp, session: liveSessionPayload(request) }),
+        // A hung exchange must fail while the caller can still try its other server.
+        signal: AbortSignal.timeout(SIGNALING_TIMEOUT_MS),
       });
       const body = await response.text();
       if (!response.ok) {
@@ -762,7 +777,7 @@ export function armLiveOrphanTimer(call: LiveCallCore, close: () => void): void 
  * Attach one SSE reader and replay the current state to it. The returned
  * detach re-arms the orphan timer once the last reader is gone.
  */
-export function attachLiveListener(call: LiveCallCore, listener: (event: LiveEvent) => void, close: () => void): () => void {
+export function attachLiveListener(call: LiveCallCore, listener: (event: LiveEvent, id?: number) => void, close: () => void): () => void {
   if (call.orphanTimer) {
     clearTimeout(call.orphanTimer);
     call.orphanTimer = undefined;

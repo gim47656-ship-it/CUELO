@@ -47,7 +47,15 @@ export interface InterpreterLine {
 export interface InterpreterContext {
   profile: InterpreterProfile;
   history: InterpreterLine[];
+  /** 사용자가 적은 상황 설명. Codex 라이브 통화만 쓴다. */
+  scenario?: string;
+  /** 개인 사전: `[내 말, 상대 말]`. Codex 라이브 통화만 쓴다. */
+  terms?: [string, string][];
 }
+
+export const SCENARIO_MAX_CHARS = 500;
+export const TERMS_MAX = 40;
+export const TERM_MAX_CHARS = 60;
 
 /** 새 통화에 넘기는 앞선 대화의 최대 줄 수. 오래된 것부터 버린다. */
 export const HISTORY_MAX_LINES = 24;
@@ -118,6 +126,29 @@ function cleanLineText(value: unknown): string {
   return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, LINE_MAX_CHARS);
 }
 
+/**
+ * 사용자가 적은 글도 지시문에 들어간다. 꺾쇠·따옴표와 보이지 않는 제어 문자를 빼서 따옴표로 감싼
+ * 한 줄 자료로만 남게 한다.
+ */
+function cleanNote(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.normalize("NFC").replace(/[<>"“”`]/g, "").replace(/[\s\p{C}]+/gu, " ").trim();
+}
+
+/** 잘린 낱말은 틀린 번역이 되므로 긴 항목은 자르지 않고 버린다. */
+function parseTerms(value: unknown): [string, string][] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const terms: [string, string][] = [];
+  for (const [key, raw] of Object.entries(value)) {
+    const mine = cleanNote(key);
+    const theirs = cleanNote(raw);
+    if (!mine || !theirs || mine.length > TERM_MAX_CHARS || theirs.length > TERM_MAX_CHARS) continue;
+    terms.push([mine, theirs]);
+    if (terms.length === TERMS_MAX) break;
+  }
+  return terms;
+}
+
 export function parseInterpreterProfile(value: unknown): InterpreterProfile {
   if (!value || typeof value !== "object") return {};
   const raw = value as Record<string, unknown>;
@@ -159,5 +190,12 @@ export function parseInterpreterContext(value: unknown): InterpreterContext {
       }
     }
   }
-  return { profile: parseInterpreterProfile(raw.profile), history: history.slice(-HISTORY_MAX_LINES) };
+  const scenario = (cleanNote(raw.scenario) || cleanNote(raw.guidance)).slice(0, SCENARIO_MAX_CHARS).trim();
+  const terms = parseTerms(raw.terms);
+  return {
+    profile: parseInterpreterProfile(raw.profile),
+    history: history.slice(-HISTORY_MAX_LINES),
+    ...(scenario ? { scenario } : {}),
+    ...(terms.length > 0 ? { terms } : {}),
+  };
 }

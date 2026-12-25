@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { LiveError } from "@/lib/live-session";
-import { createInterpreterCall } from "@/lib/translator-live";
+import { closeInterpreterCall, createInterpreterCall } from "@/lib/translator-live";
 import { findTranslatorLanguage } from "@/lib/translator-languages";
 import { parseInterpreterContext } from "@/lib/translator-context";
 
@@ -12,7 +12,9 @@ export const dynamic = "force-dynamic";
  *
  * Body `{ sdp, mine, theirs, context? }`; the two language codes must be distinct
  * entries of `lib/translator-languages.ts`. `context` (mood, the user's
- * profile, earlier turns) is filtered by `parseInterpreterContext`; unknown
+ * profile, earlier turns, and the optional `scenario` (or `guidance`) note and
+ * `terms` map of the user's words to the other language) is filtered by
+ * `parseInterpreterContext`; unknown
  * values are dropped, not rejected. The answer SDP comes back with the
  * call id, and the call is then read and ended through `/api/live/events` and
  * `/api/live/call/[callId]` like a session call.
@@ -48,6 +50,11 @@ export async function POST(req: Request) {
 
   try {
     const result = await createInterpreterCall({ sdp, mine, theirs, context: parseInterpreterContext(contextValue) });
+    // The app gave up (failover to the other server, lost network): nobody will read this call.
+    if (req.signal.aborted) {
+      await closeInterpreterCall(result.callId);
+      return new Response(null, { status: 204 });
+    }
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof LiveError) {
