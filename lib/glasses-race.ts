@@ -1,5 +1,5 @@
 import type { Api, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import { interpreterModel } from "./interpreter-travel";
+import { InterpreterTextError, interpreterModel } from "./interpreter-travel";
 import { getOmpRuntime } from "./omp-runtime";
 
 /**
@@ -35,10 +35,19 @@ async function claude(id: string) {
   return { model, options: { apiKey: auth.apiKey, headers: auth.headers, disableReasoning: true } };
 }
 
-/** Every signed-in helper model. Throws the Codex reason when there is none. */
-export async function helperModels(): Promise<{ model: Model<Api>; options: SimpleStreamOptions }[]> {
-  const [codex, rival] = await Promise.allSettled([interpreterModel("assist"), claude(RIVAL_HELPER)]);
-  const ready = [codex, rival].flatMap((found) => found.status === "fulfilled" && found.value ? [found.value] : []);
+/** The configured image model at low effort, or with reasoning off where it has none: here waiting costs more than depth. A model that can only think longer stays out. */
+async function quickScanModel() {
+  const { model, options: { apiKey, headers } } = await interpreterModel("scan");
+  const effort = model.thinking?.efforts.find((level) => level === "low");
+  if (!effort && model.thinking?.requiresEffort) throw new InterpreterTextError("No low-effort image model", "live-upstream", 502);
+  return { model, options: { apiKey, headers, ...(effort ? { reasoning: effort } : { disableReasoning: true }) } };
+}
+
+/** Every signed-in helper model; "scan" asks for ones that read images. Throws the Codex reason when there is none. */
+export async function helperModels(task: "assist" | "scan" = "assist"): Promise<{ model: Model<Api>; options: SimpleStreamOptions }[]> {
+  const [codex, rival] = await Promise.allSettled([task === "scan" ? quickScanModel() : interpreterModel("assist"), claude(RIVAL_HELPER)]);
+  const ready = [codex, rival].flatMap((found) => found.status === "fulfilled" && found.value ? [found.value] : [])
+    .filter(({ model }) => task !== "scan" || model.input.includes("image"));
   if (ready.length === 0 && codex.status === "rejected") throw codex.reason;
   return ready;
 }

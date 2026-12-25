@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,7 +124,7 @@ test("the app's answer reaches the action that waits for it, once", async () => 
  * With `rival`, a Claude sign-in exists too and that model always gives this reply first. With `quick`, so does the
  * official DeepSeek one; `sent` is everything that model was given. `stuck` makes its sign-in or its reply never come.
  */
-async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { ok: boolean; text: string }, rival?: AssistantMessage["content"], quick?: AssistantMessage["content"], request = "부탁", said: string[] = [], stuck?: "sign-in" | "reply", supported: ConstructorParameters<typeof GlassesSession>[0] = ["set_timer", "volume"]) {
+async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { ok: boolean; text: string }, rival?: AssistantMessage["content"], quick?: AssistantMessage["content"], request = "부탁", said: string[] = [], stuck?: "sign-in" | "reply", supported: ConstructorParameters<typeof GlassesSession>[0] = ["set_timer", "volume"], sawScreen = false) {
   const saved = globalThis.__ompRuntimePromise;
   const api = "glasses-helper-unit";
   let rounds = 0;
@@ -158,6 +158,7 @@ async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { o
       Promise.resolve({ ok: true, apiKey: provider === "anthropic" ? "sk-ant-oat01-unit" : "unit-test" }),
   } } as never);
   const session = new GlassesSession(supported);
+  session.sawScreen = sawScreen;
   for (const text of said) session.turn("user", text);
   session.turn("assistant", "비서가 읽은 기억");
   const phone: unknown[] = [];
@@ -173,7 +174,7 @@ async function delegate(replies: AssistantMessage["content"][], phoneAnswer: { o
   } as unknown as InterpreterCall;
   try {
     session.delegation(call, "del", request);
-    return { voice: await promise, phone, rounds, sent };
+    return { voice: await promise, phone, rounds, sent, sawScreen: session.sawScreen };
   } finally {
     globalThis.__ompRuntimePromise = saved;
     unregisterCustomApis(api);
@@ -261,6 +262,47 @@ test("saved memories never reach the quick helper", async () => {
     expect((await run(request, [said])).sent).toHaveLength(0);
   }
   expect((await run("Email Dan", ["email Dan, please"])).sent).toHaveLength(1);
+});
+
+test("phone_agent gets the exact arguments of the contract and a longer limit than any other action", async () => {
+  const timeouts = spyOn(AbortSignal, "timeout");
+  const timers = spyOn(globalThis, "setTimeout");
+  const limits = () => timers.mock.calls.map(([, ms]) => ms ?? 0).filter((ms) => ms > 60_000);
+  try {
+    const agent = [toolUse("phone_agent", { goal: " 쿠팡 배송 조회 ", readOnly: true, finished: true })];
+    const done = await delegate([agent], { ok: true, text: "내일 도착" }, undefined, undefined, "부탁", [], undefined, ["phone_agent", "volume"]);
+    expect([done.phone, done.voice]).toEqual([[["phone_agent", { goal: "쿠팡 배송 조회", app: "", readOnly: true }]], "<result>\n내일 도착\n</result>"]);
+    expect(timeouts.mock.calls).toContainEqual([110_000]);
+    expect(limits()[0]).toBe(90_000);
+    expect(limits()[1]).toBeGreaterThan(125_000);
+    expect(limits()[1]).toBeLessThanOrEqual(130_000);
+    timeouts.mockClear();
+    timers.mockClear();
+    await delegate([[toolUse("volume", { steps: 1, finished: true })]], { ok: true, text: "됐다" });
+    expect(timeouts.mock.calls).toEqual([[30_000]]);
+    expect(limits()).toEqual([90_000]);
+  } finally {
+    timeouts.mockRestore();
+    timers.mockRestore();
+  }
+});
+
+test("phone_agent is offered only to an app that has it, and neither it nor what it read reaches the quick helper", async () => {
+  const memory = await readGlassesMemory();
+  expect(glassesInstructions(memory, ["open_app"])).not.toContain("phone_agent");
+  expect(glassesInstructions(memory, ["open_app", "phone_agent"])).toContain("phone_agent");
+  const open = () => [toolUse("open_app", { name: "지도", finished: true, parts: 1 })];
+  const run = (request: string, sawScreen = false) => delegate([open()], { ok: true, text: "됐다" }, undefined, open(), request, ["지도 켜"], undefined, ["open_app", "phone_agent"], sawScreen);
+  const [context] = (await run("지도 켜")).sent;
+  expect(context).toContain('"open_app"');
+  expect(context).not.toContain('"phone_agent"');
+  expect((await run("phone_agent: 지도 켜")).sent).toHaveLength(0);
+  const after = await run("B구역 4번 지도 켜", true);
+  expect([after.sent.length, after.phone.length]).toEqual([0, 1]);
+  // Even picked by name, the quick helper cannot start it; once it ran, the call counts as having seen a screen.
+  const agent = (goal: string) => [toolUse("phone_agent", { goal, readOnly: false, finished: true, parts: 1 })];
+  const raced = await delegate([agent("구독")], { ok: true, text: "됐다" }, undefined, agent("유료"), "부탁", [], undefined, ["phone_agent"]);
+  expect([raced.phone, raced.sawScreen]).toEqual([[["phone_agent", { goal: "구독", app: "", readOnly: false }]], true]);
 });
 
 test("hanging up releases a waiting action and keeps the talk for the next call", async () => {
