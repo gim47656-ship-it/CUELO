@@ -24,7 +24,7 @@
   --accent-text: var(--seed-color-fg-neutral-inverted);
   /* --scrim and --shadow-float fallbacks stay in the 「Surface language」 :root block */
   --lamp-size: 8px;
-  /* ink on a lamp-coloured badge; the lamp is amber in every theme */
+  /* ink on a lamp-coloured badge, in both the light and the dark palette */
   --lamp-ink: #151D22;
   --w-rail: 60px;
   --w-inspector: 372px;
@@ -61,7 +61,7 @@ html:not(.dark)[data-seed-color-mode] {
   --danger: #AE2F28;
   --metric: #3D5866;
   --metric-track: #C3CCD0;
-  --brand-lamp: #E08C00;
+  --brand-lamp: #458F98;
   --scrim: rgb(21 29 34 / 0.32);
   --shadow-float: 0 12px 32px rgb(21 29 34 / 0.18), 0 2px 6px rgb(21 29 34 / 0.10);
 }
@@ -92,7 +92,7 @@ html.dark:not([data-omp-theme-name="dark-nord"]):not([data-omp-theme-name="anthr
   --danger: #EF7C72;
   --metric: #8FB0C0;
   --metric-track: #3A454B;
-  --brand-lamp: #F5A524;
+  --brand-lamp: #7FB7BD;
   --scrim: rgb(0 0 0 / 0.5);
   --shadow-float: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.4);
 }

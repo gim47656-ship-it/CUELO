@@ -73,7 +73,7 @@ export function WorkspaceRail({
   );
   return (
     <nav className="workspace-rail" aria-label={translate("workbench.places")}>
-      <span className="workspace-rail-logo" title="CUELO"><CueloMark size={30} /></span>
+      <span className="workspace-rail-logo" title="CUELO"><CueloMark /></span>
       {railItem("projects", "folder", translate("sidebar.projects"), !sidePlaceOpen && navigatorMode === "projects", () => openListPlace("projects"))}
       {railItem(
         "priority",

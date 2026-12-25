@@ -26,10 +26,10 @@ html.dark[data-cuelo-look="graphite"] {
   /* primary at 18% over surfaceContainer, resolved so it reads the same on
      every surface it lands on */
   --gt-selected: #3c3e41;
-  /* the one brand colour (logo lamp), spent on the send action only */
-  --gt-amber: #e08c00;
-  --gt-amber-hover: #f5a524;
-  --gt-on-amber: #1b1b1d;
+  /* the one brand colour (logo), spent on the send action only */
+  --gt-brand: #7fb7bd;
+  --gt-brand-hover: #98c9ce;
+  --gt-on-brand: #1b1b1d;
   --gt-wall: var(--gt-surface);
 
   --seed-color-bg-layer-basement: var(--gt-surface);
@@ -216,15 +216,15 @@ html.dark[data-cuelo-look="graphite"] .seed-menu__content {
   border-radius: var(--seed-radius-r4);
 }
 
-/* --- the one amber: send, only while it can send ---------------------------- */
+/* --- the one brand colour: send, only while it can send --------------------- */
 html.dark[data-cuelo-look="graphite"] .chat-composer-send:not(:disabled) {
-  background: var(--gt-amber) !important;
-  color: var(--gt-on-amber) !important;
+  background: var(--gt-brand) !important;
+  color: var(--gt-on-brand) !important;
 }
 
 html.dark[data-cuelo-look="graphite"] .chat-composer-send:hover:not(:disabled) {
-  background: var(--gt-amber-hover) !important;
-  color: var(--gt-on-amber) !important;
+  background: var(--gt-brand-hover) !important;
+  color: var(--gt-on-brand) !important;
 }
 
 /* --- upkeep page: list and inspector as panels, the table on the chat surface --- */

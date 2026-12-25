@@ -1,5 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
+import { CueloMark } from "./workspace/WorkbenchIcon";
+
 type OmpWordmarkProps = {
   label?: ReactNode;
   markSize?: number;
@@ -26,23 +28,7 @@ export function OmpWordmark({
         ...style,
       }}
     >
-      {/* 나선 램프: 관측한 일이 돌아와 한가운데 켜진 큐 신호가 된다. 고리는 글자색, 램프만 색을 쓴다. */}
-      <svg
-        viewBox="0 0 100 100"
-        width={markSize}
-        height={markSize}
-        aria-hidden="true"
-        style={{ flexShrink: 0 }}
-      >
-        <path
-          d="M77.9 30.5 A34 34 0 0 0 16 50 A26 26 0 0 0 68 50"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="10"
-          strokeLinecap="round"
-        />
-        <circle cx="42" cy="50" r="8.5" fill="var(--brand-lamp)" />
-      </svg>
+      <CueloMark size={markSize} />
       <span
         style={{
           minWidth: 0,

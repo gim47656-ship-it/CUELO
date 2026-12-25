@@ -9,14 +9,13 @@ export type UpdateWaitPageInput = {
 /**
  * 업데이트 대기 탭이 그리는 화면 전체. 이 화면은 서버가 새 버전으로 바뀌는 동안에도
  * 보여야 하므로 외부 CSS·폰트·이미지·스크립트를 하나도 참조하지 않고 스타일·로고·동작을
- * 모두 inline으로 둔다. 색은 `@seed-design/css` 다크 역할 토큰과 앱 아이콘의 실제 리터럴이고,
- * 나선 고리 path와 램프 색은 `components/OmpWordmark.tsx`·`public/icons/cuelo-icon.svg`와 같다.
- * 큰 심볼이 이 화면의 진행 표시다. 고리는 관측한 완료 단계만큼만 채우고, 현재 단계가 차지하는
- * 고리 4분의 1 구간만 램프색으로 표시한다. 서버가 응답하고 진행 단계를 관측한 동안에만 그 구간 안을
- * 주행선이 돌고 램프에서 파문이 퍼진다. 서버 무응답이면 마지막 단계 구간과 램프를 경고색으로 멈춰 두고,
- * 실패면 중단 구간과 램프를 붉게 고정하며, 상태를 모르면 움직이지 않는다. 동작 줄이기 설정에서는 모든
- * 애니메이션·전환을 끄고 같은 색 구간으로만 상태를 보인다. 모두 스크립트가 이미 쓰는 `#state`·`#link`의
- * tone과 단계의 `data-state`를 CSS `:has()`로 읽을 뿐 판정은 더하지 않는다.
+ * 모두 inline으로 둔다. 로고 path와 색은 `components/workspace/WorkbenchIcon.tsx`의 `CueloMark`,
+ * `public/icons/cuelo-icon.svg`와 같다.
+ * 진행 표시는 단계 네 개의 가로 구간이다. 끝난 구간은 글자색, 현재 구간은 강조색으로 표시한다. 서버가
+ * 응답하고 진행 단계를 관측한 동안에만 현재 구간 안에서 선이 움직인다. 서버 무응답이면 색을 빼고 멈추고,
+ * 실패면 중단 구간을 붉게 고정하며, 상태를 모르면 움직이지 않는다. 동작 줄이기 설정에서는 애니메이션과
+ * 전환을 끈다. 모두 스크립트가 이미 쓰는 `#state`·`#link`의 tone과 단계의 `data-state`를 CSS로 읽을 뿐
+ * 판정은 더하지 않는다.
  *
  * 표시 규칙:
  * - 화면에 쓰는 진행 정보는 `/api/update-maintenance` 응답에서 실제로 관측한 값뿐이다.
@@ -51,24 +50,20 @@ export function renderUpdateWaitPage(input: UpdateWaitPageInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#16171b">
+<meta name="theme-color" content="#101315">
 <title>CUELO 업데이트</title>
 <style>
 :root{
   color-scheme:dark;
-  /* SEED 다크 역할 토큰과 CUELO 앱 아이콘의 리터럴. 이 구간에서는 외부 CSS를 받을 수 없어 값을 직접 쓴다. */
-  --bg:#16171b;
-  --panel:#1b1d22;
-  --line:#2a2d34;
-  --line-strong:#393d46;
-  --text:#eceef2;
-  --text-muted:#dcdee3;
-  --text-dim:#b0b3ba;
-  --text-faint:#868b94;
-  --lamp:#f5a524;
-  --ok:#22b27f;
-  --warn:#ca901c;
-  --stop:#ff6e60;
+  /* 앱 다크 팔레트(app/styles/02-workbench-palette.css) 계열. 이 구간에서는 외부 CSS를 받을 수 없어 값을 직접 쓴다. */
+  --bg:#101315;
+  --panel:#191e21;
+  --track:#2b3338;
+  --text:#e4e9eb;
+  --text-dim:#b0bac0;
+  --text-faint:#87939a;
+  --accent:#7fb7bd;
+  --stop:#ef7c72;
   --font:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard Variable",Pretendard,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";
   --wordmark:"Plus Jakarta Sans",Geist,ui-sans-serif,system-ui,sans-serif;
   --mono:ui-monospace,"SF Mono","JetBrains Mono","Fira Code","Cascadia Code","Noto Sans Mono","DejaVu Sans Mono",Consolas,"Liberation Mono","PingFang SC","Microsoft YaHei",monospace;
@@ -90,7 +85,7 @@ body{
 }
 .shell{
   width:100%;
-  max-width:600px;
+  max-width:640px;
   min-height:100vh;
   margin:0 auto;
   padding:64px 24px 48px;
@@ -99,147 +94,69 @@ body{
   justify-content:center;
   gap:28px;
 }
-.hero{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:24px;align-items:center}
-.mark{width:120px;height:120px;display:block;overflow:visible}
-.ring{fill:none;stroke-width:10;stroke-linecap:round}
-.ring-base{stroke:var(--line-strong)}
-.ring-fill{
-  stroke:var(--text);
-  stroke-dasharray:100;
-  stroke-dashoffset:100;
-  opacity:0;
-  transition:stroke-dashoffset .7s cubic-bezier(0,0,.15,1),opacity .2s,stroke .3s;
-}
-/* 현재(또는 중단된) 단계가 차지하는 고리 4분의 1 구간. --q는 그 구간의 시작 위치다. 이 구간과
-   그 안을 도는 주행선은 "지금 이 단계에 있다"만 뜻하고, 채움(완료)은 위 .ring-fill만 맡는다.
-   대시 주기를 경로 길이(100)보다 길게 잡아 다음 대시가 경로 끝점에 둥근 점으로 새지 않게 한다. */
-.ring-zone,.ring-run{opacity:0;stroke:var(--lamp);stroke-dashoffset:calc(var(--q,0) * -1)}
-.ring-zone{stroke-dasharray:25 175}
-.ring-run{stroke-dasharray:7 193}
-.lamp{fill:var(--lamp);opacity:.35;transition:fill .3s,opacity .3s}
-.ripple{fill:none;stroke:var(--lamp);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
-/* 고리는 관측한 완료 단계만큼만 채운다(4단계 = 25씩). 없는 퍼센트를 만들지 않는다. */
-.shell:has(.step:nth-child(1)[data-state="done"]) .ring-fill{opacity:1;stroke-dashoffset:75}
-.shell:has(.step:nth-child(2)[data-state="done"]) .ring-fill{stroke-dashoffset:50}
-.shell:has(.step:nth-child(3)[data-state="done"]) .ring-fill{stroke-dashoffset:25}
-.shell:has(.step:nth-child(4)[data-state="done"]) .ring-fill{stroke-dashoffset:0}
-.shell:has(.step:nth-child(2):is([data-state="current"],[data-state="stopped"])){--q:25}
-.shell:has(.step:nth-child(3):is([data-state="current"],[data-state="stopped"])){--q:50}
-.shell:has(.step:nth-child(4):is([data-state="current"],[data-state="stopped"])){--q:75}
-.shell:has(.step[data-state="current"]) .ring-zone{opacity:.5}
-.shell:has(.step[data-state="stopped"]) .ring-zone{opacity:.8;stroke:var(--stop)}
-.shell:has(#state[data-tone="info"]) .lamp,
-.shell:has(#state[data-tone="warn"]) .lamp{opacity:1}
-.shell:has(#state[data-tone="stop"]) .lamp{fill:var(--stop);opacity:1}
-.shell:has(#state[data-tone="stop"]) .ring-fill{stroke:var(--text-dim)}
-/* 서버 무응답: 마지막으로 본 단계를 그대로 두고 램프·구간을 경고색으로 고정한다. 움직임은 없다. */
-.shell:has(#link[data-tone="warn"]) .lamp{fill:var(--warn)}
-.shell:has(#link[data-tone="warn"]) .ring-zone{stroke:var(--warn)}
-@media (prefers-reduced-motion:no-preference){
-  /* 모든 움직임(반복·1회 모두)은 서버가 응답하고 있고 진행 중 단계를 실제로 관측한 동안에만 돈다.
-     무응답(#link warn)·실패(stop)·상태 미확인(neutral)에서는 아무것도 움직이지 않는다. */
-  .shell:has(#state[data-tone="info"]):not(:has(#link[data-tone="warn"])):not(:has(#link[data-tone="stop"])) .ripple{animation:cue-ripple 2.4s cubic-bezier(0,0,.15,1) infinite}
-  .shell:has(#state[data-tone="info"]):not(:has(#link[data-tone="warn"])):not(:has(#link[data-tone="stop"])) .ripple+.ripple{animation-delay:1.2s}
-  .shell:has(#state[data-tone="info"]):not(:has(#link[data-tone="warn"])):not(:has(#link[data-tone="stop"])):has(.step[data-state="current"]) .ring-zone{opacity:.22}
-  .shell:has(#state[data-tone="info"]):not(:has(#link[data-tone="warn"])):not(:has(#link[data-tone="stop"])):has(.step[data-state="current"]) .ring-run{animation:cue-run 1.8s cubic-bezier(.35,0,.35,1) infinite}
-  /* 단계가 바뀌는 순간에만 한 번: 새 진행 단계의 표시선이 내려오고, 끝난 단계의 번호가 자리 잡는다. */
-  .shell:has(#state[data-tone="info"]):not(:has(#link[data-tone="warn"])):not(:has(#link[data-tone="stop"])) .step[data-state="current"]::before{animation:cue-bar .3s cubic-bezier(0,0,.15,1)}
-  .shell:has(#state[data-tone="info"]):not(:has(#link[data-tone="warn"])):not(:has(#link[data-tone="stop"])) .step[data-state="done"] :is(.cue,.step-state){animation:cue-settle .45s cubic-bezier(0,0,.15,1)}
-  @keyframes cue-ripple{
-    0%{opacity:.55;transform:scale(1)}
-    100%{opacity:0;transform:scale(3.2)}
-  }
-  @keyframes cue-run{
-    0%{opacity:0;stroke-dashoffset:calc(var(--q,0) * -1)}
-    20%,80%{opacity:1}
-    100%{opacity:0;stroke-dashoffset:calc(var(--q,0) * -1 - 18)}
-  }
-  @keyframes cue-bar{from{transform:scaleY(0)}to{transform:scaleY(1)}}
-  @keyframes cue-settle{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:none}}
-}
-@media (prefers-reduced-motion:reduce){
-  /* 동작 줄이기: 반복·공간 움직임과 전환을 모두 끄고, 현재 단계 구간과 램프 색으로만 상태를 보인다. */
-  *,*::before,*::after{animation:none!important;transition:none!important}
-}
-.brand-line{display:flex;align-items:baseline;gap:8px;margin:0 0 14px;min-width:0}
-.brand-name{
-  font-family:var(--wordmark);
-  font-size:15px;
-  font-weight:800;
-  letter-spacing:-0.025em;
-  white-space:nowrap;
-}
-.brand-tag{font-size:12px;color:var(--text-faint);white-space:nowrap}
-.state{margin:0 0 4px;font-size:13px;font-weight:600}
+.brand{display:flex;align-items:center;gap:10px;margin:0 0 20px}
+.mark{width:26px;height:26px;display:block;fill:none;stroke-width:16}
+.brand-name{font-family:var(--wordmark);font-size:16px;font-weight:700;letter-spacing:-0.02em}
+.state{margin:0 0 8px;font-size:14px;font-weight:500}
 .state[data-tone="neutral"]{color:var(--text-faint)}
-.state[data-tone="info"]{color:var(--lamp)}
-.state[data-tone="warn"]{color:var(--warn)}
+.state[data-tone="info"]{color:var(--accent)}
 .state[data-tone="stop"]{color:var(--stop)}
 h1{
   margin:0;
   font-family:var(--wordmark),var(--font);
-  font-size:25px;
-  font-weight:700;
+  font-size:30px;
+  font-weight:600;
   line-height:1.3;
-  letter-spacing:-0.02em;
+  letter-spacing:-0.025em;
   text-wrap:balance;
 }
-.status{margin:0;max-width:52ch;font-size:14px;line-height:1.7;color:var(--text-dim)}
-.sheet{background:var(--panel);border:1px solid var(--line);border-radius:var(--surface-radius);overflow:hidden}
-.steps{list-style:none;margin:0;padding:0}
-.step{
-  position:relative;
-  display:grid;
-  grid-template-columns:32px minmax(0,1fr) auto;
-  column-gap:12px;
-  align-items:center;
-  padding:12px 20px;
-  transition:background .3s;
-}
-.step+.step{border-top:1px solid var(--line)}
-.step::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:transparent;transform-origin:top}
-.cue{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--text-faint);font-variant-numeric:tabular-nums}
-.step-name{min-width:0;font-size:14px;font-weight:500;color:var(--text-faint)}
-.step-state{font-size:12px;font-weight:500;color:var(--text-faint);white-space:nowrap}
-.step[data-state="done"] .cue{color:var(--text-dim)}
-.step[data-state="done"] .step-name{color:var(--text-muted)}
-.step[data-state="done"] .step-state{color:var(--text-dim)}
-.step[data-state="current"]{background:color-mix(in srgb,var(--lamp) 7%,transparent)}
-.step[data-state="current"]::before{background:var(--lamp)}
-.step[data-state="current"] .cue,
-.step[data-state="current"] .step-state{color:var(--lamp)}
+.status{margin:0;max-width:52ch;font-size:15px;line-height:1.7;color:var(--text-dim)}
+/* 진행 표시. 관측한 단계 네 구간뿐이며 구간 안의 비율은 뜻이 없다. */
+.steps{list-style:none;margin:8px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:6px}
+.step{position:relative;display:flex;flex-direction:column;gap:2px;padding:16px 8px 0 0;overflow:hidden}
+.step::before,.step::after{content:"";position:absolute;top:0;left:0;height:3px;border-radius:2px}
+.step::before{width:100%;background:var(--track);transition:background .3s}
+.step::after{width:40%;background:var(--accent);opacity:0}
+.step-name{font-size:14px;font-weight:500;line-height:1.45;color:var(--text-faint)}
+.step-state{font-size:12px;color:var(--text-faint)}
+.step[data-state="done"]::before{background:var(--text)}
+.step[data-state="done"] .step-name{color:var(--text-dim)}
+.step[data-state="current"]::before{background:var(--accent)}
 .step[data-state="current"] .step-name{color:var(--text)}
-.step[data-state="stopped"]{background:color-mix(in srgb,var(--stop) 8%,transparent)}
+.step[data-state="current"] .step-state{color:var(--accent)}
 .step[data-state="stopped"]::before{background:var(--stop)}
-.step[data-state="stopped"] .cue,
-.step[data-state="stopped"] .step-state{color:var(--stop)}
 .step[data-state="stopped"] .step-name{color:var(--text)}
-.meta{display:flex;flex-wrap:wrap;gap:6px 24px;min-width:0;margin-top:-12px;padding:0 4px}
-.meta-item{display:flex;align-items:baseline;gap:8px;min-width:0}
-.meta-label{font-size:12px;color:var(--text-faint)}
-.meta-value{font-size:13px;color:var(--text-dim);font-variant-numeric:tabular-nums}
-.meta-value[data-tone="warn"]{color:var(--warn)}
-.meta-value[data-tone="stop"]{color:var(--stop)}
-.cleanup{padding:18px 20px 16px}
-.cleanup-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.cleanup h2{margin:0;font-size:14px;font-weight:600}
-.chip{
-  border:1px solid var(--line-strong);
-  border-radius:999px;
-  padding:1px 10px;
-  font-size:12px;
-  font-weight:600;
-  color:var(--text-dim);
-  white-space:nowrap;
+.step[data-state="stopped"] .step-state{color:var(--stop)}
+/* 서버 무응답: 마지막으로 본 단계를 색 없이 멈춰 둔다. */
+.shell:has(#link[data-tone="warn"]) .step[data-state="current"]::before{background:var(--text-faint)}
+.shell:has(#link[data-tone="warn"]) :is(.state,.step-state){color:var(--text-dim)}
+@media (prefers-reduced-motion:no-preference){
+  /* 서버가 응답하고 진행 중 단계를 관측한 동안에만 움직인다. */
+  .shell:has(#state[data-tone="info"]):not(:has(#link:is([data-tone="warn"],[data-tone="stop"]))) .step[data-state="current"]::before{background:var(--track)}
+  .shell:has(#state[data-tone="info"]):not(:has(#link:is([data-tone="warn"],[data-tone="stop"]))) .step[data-state="current"]::after{opacity:1;animation:step-run 1.8s cubic-bezier(.4,0,.2,1) infinite}
+  @keyframes step-run{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 }
-.chip[data-tone="ok"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--line))}
-.chip[data-tone="warn"]{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
-.cleanup-rows{margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
-.cleanup-rows>div{display:grid;grid-template-columns:88px minmax(0,1fr);gap:12px;align-items:baseline}
-.cleanup-rows dt{margin:0;font-size:12px;color:var(--text-faint)}
-.cleanup-rows dd{margin:0;min-width:0;font-size:13px;color:var(--text-muted)}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition:none!important}
+}
+.meta{display:flex;flex-wrap:wrap;gap:6px 28px;min-width:0}
+.meta-item{display:flex;align-items:baseline;gap:8px;min-width:0}
+.meta-label{font-size:13px;color:var(--text-faint)}
+.meta-value{font-size:13px;color:var(--text-dim);font-variant-numeric:tabular-nums}
+.meta-value[data-tone="warn"]{color:var(--text)}
+.meta-value[data-tone="stop"]{color:var(--stop)}
+.cleanup{padding:20px;background:var(--panel);border-radius:var(--surface-radius)}
+.cleanup-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+.cleanup h2{margin:0;font-size:14px;font-weight:600}
+.cleanup-phase{font-size:13px;color:var(--text-dim)}
+.cleanup-phase[data-tone="ok"]{color:var(--accent)}
+.cleanup-phase[data-tone="warn"]{color:var(--stop)}
+.cleanup-rows{margin:14px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.cleanup-rows>div{display:grid;grid-template-columns:80px minmax(0,1fr);gap:12px;align-items:baseline}
+.cleanup-rows dt{margin:0;font-size:13px;color:var(--text-faint)}
+.cleanup-rows dd{margin:0;min-width:0;color:var(--text-dim)}
 .mono{font-family:var(--mono);font-size:12px}
-.actions{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:-8px 0 0}
+.actions{display:flex;flex-direction:column;align-items:flex-start;gap:12px}
 .actions button{
   font:inherit;
   font-size:14px;
@@ -248,62 +165,53 @@ h1{
   background:var(--text);
   border:0;
   border-radius:var(--control-radius);
+  min-height:44px;
   padding:10px 18px;
   cursor:pointer;
 }
 .actions button:hover{background:#ffffff}
-.actions button:focus-visible{outline:2px solid var(--lamp);outline-offset:3px}
+.actions button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .actions .hint{margin:0;font-size:13px;line-height:1.6;color:var(--text-dim)}
-.foot{margin:0;padding:0 4px;display:flex;gap:6px;font-size:11px;color:var(--text-faint)}
-.foot .mono{font-size:11px}
+.foot{margin:0;display:flex;align-items:baseline;gap:8px;font-size:12px;color:var(--text-faint)}
 @media (max-width:480px){
-  .shell{padding:36px 20px 24px;gap:22px}
-  .hero{column-gap:16px}
-  .mark{width:76px;height:76px}
-  .brand-line{margin-bottom:8px}
-  h1{font-size:20px}
-  .step{padding:11px 16px;grid-template-columns:28px minmax(0,1fr) auto}
-  .cleanup{padding:16px}
+  .shell{padding:32px 20px 24px;gap:24px}
+  h1{font-size:23px}
+  .steps{column-gap:4px}
+  .step{padding-right:4px}
+  .step-name{font-size:12px}
 }
 </style>
 </head>
 <body>
 <main class="shell">
-<header class="hero">
+<p class="brand">
 <svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
-<path class="ring ring-base" pathLength="100" d="M77.9 30.5 A34 34 0 0 0 16 50 A26 26 0 0 0 68 50"></path>
-<path class="ring ring-fill" pathLength="100" d="M77.9 30.5 A34 34 0 0 0 16 50 A26 26 0 0 0 68 50"></path>
-<path class="ring ring-zone" pathLength="100" d="M77.9 30.5 A34 34 0 0 0 16 50 A26 26 0 0 0 68 50"></path>
-<path class="ring ring-run" pathLength="100" d="M77.9 30.5 A34 34 0 0 0 16 50 A26 26 0 0 0 68 50"></path>
-<circle class="ripple" cx="42" cy="50" r="9" vector-effect="non-scaling-stroke"></circle>
-<circle class="ripple" cx="42" cy="50" r="9" vector-effect="non-scaling-stroke"></circle>
-<circle class="lamp" cx="42" cy="50" r="8.5"></circle>
+<path d="M76.75 25.91 A36 36 0 1 0 33.1 81.79" stroke="var(--text)"></path>
+<path d="M40.08 84.61 A36 36 0 0 0 76.75 74.09" stroke="var(--accent)"></path>
 </svg>
-<div>
-<p class="brand-line"><span class="brand-name">CUELO</span><span class="brand-tag">업데이트</span></p>
+<span class="brand-name">CUELO</span>
+</p>
+<header>
 <p class="state" id="state" data-tone="neutral">상태 확인 중</p>
 <h1 id="task-title">업데이트 상태를 확인하고 있습니다</h1>
-</div>
 </header>
 <p class="status" id="status" role="status" aria-live="polite">이 탭은 업데이트가 끝나면 같은 작업 화면으로 자동 복귀합니다.</p>
 <div class="actions" id="failure-actions" hidden>
 <button type="button" id="return-button">작업 화면으로 돌아가기</button>
 <p class="hint" id="failure-hint" hidden></p>
 </div>
-<section class="sheet" aria-label="업데이트 단계">
-<ol class="steps" id="steps">
-<li class="step" data-state="pending"><span class="cue" aria-hidden="true">Q1</span><span class="step-name">세션 정지</span><span class="step-state">대기</span></li>
-<li class="step" data-state="pending"><span class="cue" aria-hidden="true">Q2</span><span class="step-name">교체 준비</span><span class="step-state">대기</span></li>
-<li class="step" data-state="pending"><span class="cue" aria-hidden="true">Q3</span><span class="step-name">패키지 교체</span><span class="step-state">대기</span></li>
-<li class="step" data-state="pending"><span class="cue" aria-hidden="true">Q4</span><span class="step-name">새 버전 확인</span><span class="step-state">대기</span></li>
+<ol class="steps" id="steps" aria-label="업데이트 단계">
+<li class="step" data-state="pending"><span class="step-name">세션 정지</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">교체 준비</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">패키지 교체</span><span class="step-state">대기</span></li>
+<li class="step" data-state="pending"><span class="step-name">새 버전 확인</span><span class="step-state">대기</span></li>
 </ol>
-</section>
 <div class="meta">
 <span class="meta-item"><span class="meta-label">화면 경과</span><span class="meta-value" id="elapsed">0초</span></span>
 <span class="meta-item"><span class="meta-label">연결</span><span class="meta-value" id="link" data-tone="neutral">확인 중</span></span>
 </div>
-<section class="sheet cleanup" id="cleanup" aria-labelledby="cleanup-title" hidden>
-<div class="cleanup-head"><h2 id="cleanup-title">임시 산출물 정리</h2><span class="chip" id="cleanup-phase" data-tone="neutral">대기</span></div>
+<section class="cleanup" id="cleanup" aria-labelledby="cleanup-title" hidden>
+<div class="cleanup-head"><h2 id="cleanup-title">임시 산출물 정리</h2><span class="cleanup-phase" id="cleanup-phase" data-tone="neutral">대기</span></div>
 <dl class="cleanup-rows">
 <div><dt>현재 대상</dt><dd class="mono" id="cleanup-target">대상 선택 중</dd></div>
 <div><dt>완료</dt><dd class="mono" id="cleanup-count">0 / 0</dd></div>

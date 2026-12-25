@@ -62,15 +62,13 @@ export function WorkbenchIcon({ name, size = 16 }: { name: WorkbenchIconName; si
   );
 }
 
-/** The CUELO spiral mark, path from public/icons/cuelo-icon.svg; the dot is the brand lamp. */
-export function CueloMark({ size = 28 }: { size?: number }) {
+/** The CUELO mark: one open ring cut by a slanted gap. Same paths as public/icons/cuelo-icon.svg. */
+export function CueloMark({ size = 22 }: { size?: number }) {
   return (
     // deslop-ignore-next-line 24 -- the real CUELO logo path copied from public/icons/cuelo-icon.svg, not drawn
-    <svg className="workbench-mark" width={size} height={size} viewBox="0 0 100 100" aria-hidden="true" focusable="false">
-      <g transform="translate(15 15) scale(0.7)">
-        <path d="M77.9 30.5 A34 34 0 0 0 16 50 A26 26 0 0 0 68 50" fill="none" stroke="currentColor" strokeWidth="10" strokeLinecap="round" />
-        <circle cx="42" cy="50" r="8.5" fill="var(--brand-lamp)" />
-      </g>
+    <svg width={size} height={size} viewBox="0 0 100 100" fill="none" strokeWidth="16" style={{ flexShrink: 0 }} aria-hidden="true" focusable="false">
+      <path d="M76.75 25.91 A36 36 0 1 0 33.1 81.79" stroke="currentColor" />
+      <path d="M40.08 84.61 A36 36 0 0 0 76.75 74.09" stroke="var(--brand-lamp)" />
     </svg>
   );
 }
