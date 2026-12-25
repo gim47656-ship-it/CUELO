@@ -27,7 +27,7 @@ function harness(behavior: Behavior, winDir = "") {
     makeWork: async () => {
       dir = mkdtempSync(join(tmpdir(), "draft-pdf-test-"));
       dirs.push(dir);
-      return { dir, winDir: winDir || dir };
+      return { dir, winDir: winDir || undefined };
     },
     remove: async (path) => rmSync(path, { recursive: true, force: true }),
     renderEdge: async (html) => { edge.push(html); return { pdf: Buffer.from("%PDF-edge"), warnings: [] }; },
@@ -175,7 +175,7 @@ describe("draft PDF 백엔드", () => {
 });
 
 const wsl = process.platform === "linux" && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(readFileSync("/proc/version", "utf8")));
-describe.skipIf(!wsl)("draft PDF 사전 확인(WSL)", () => {
+describe.skipIf(process.platform !== "linux")("draft PDF 사전 확인", () => {
   test("ego-browser --version이 성공하면 ego, 다른 실패는 ego lite 확인 실패 오류로 끝난다", async () => {
     const seen: string[][] = [];
     const exec: Exec = async (args) => { seen.push(args); return ok(); };
@@ -185,6 +185,26 @@ describe.skipIf(!wsl)("draft PDF 사전 확인(WSL)", () => {
     await expect(findPdfBackend(signal, broken)).rejects.toThrow(/ego lite 확인 실패: ego-browser --version exit 3/);
     const thrown: Exec = async () => { throw new Error("spawn EACCES"); };
     await expect(findPdfBackend(signal, thrown)).rejects.toThrow(/^ego lite 확인 실패: spawn EACCES/);
+  });
+
+  test("WSL_DISTRO_NAME alone retains the Windows fallback after an unavailable ego", async () => {
+    const previous = process.env.WSL_DISTRO_NAME;
+    process.env.WSL_DISTRO_NAME = "custom-kernel";
+    try {
+      const unavailable: Exec = async () => ({ code: 127, stdout: "", stderr: "missing", killed: false });
+      const result = await findPdfBackend(signal, unavailable).catch((e: Error) => e.message);
+      expect(result).toMatch(/^(?:edge$|ego lite가 없고.*Windows Edge)/);
+    } finally {
+      if (previous === undefined) delete process.env.WSL_DISTRO_NAME;
+      else process.env.WSL_DISTRO_NAME = previous;
+    }
+  });
+
+  test.skipIf(wsl)("공식 ego가 없으면 Windows 백엔드로 넘기지 않고 임시 파일을 정리한다", async () => {
+    const h = harness(() => ({ code: 127, stdout: "", stderr: "missing", killed: false }));
+    await expect(findPdfBackend(signal, h.deps.exec)).rejects.toThrow(/공식 ego lite/);
+    await expect(renderPdf("<p>x</p>", signal, { exec: h.deps.exec, makeWork: h.deps.makeWork })).rejects.toThrow(/공식 ego lite/);
+    expect(existsSync(h.dirOf())).toBe(false);
   });
 });
 

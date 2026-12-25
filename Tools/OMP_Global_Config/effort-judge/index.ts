@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { cache, names, release } from './release';
-import { judgeText, packable, type Input } from './input';
+import { compactStep, judgeText, packable, type Input } from './input';
 import { decide, type Bounds, type Verdict } from './ladder';
 export type { Input, Step, Turn } from './input';
 export type { Bounds, Effort, Verdict } from './ladder';
@@ -11,6 +11,7 @@ export type { Bounds, Effort, Verdict } from './ladder';
  * Call warmup() in the background ahead of the first request, dispose() on close. */
 export function createJudge(root = cache) {
   let child: ChildProcess | undefined, ready = false, closed = false, retryAt = 0;
+  let compact = false;
   const dir = join(root, release);
   const installed = () => names.every(name => existsSync(join(dir, name)));
   let active: Promise<Verdict | null> | undefined;
@@ -43,7 +44,8 @@ export function createJudge(root = cache) {
       proc.on('message', msg => {
         if (proc !== child) return;
         clearTimeout(timer);
-        if (!ready && msg === 'ready') {
+        if (!ready && (msg === 'ready' || msg === 'compact')) {
+          compact = msg === 'compact';
           ready = true; loaded?.(true); loaded = undefined; warming = undefined;
         } else if (ready && pending) {
           const finish = pending; pending = undefined;
@@ -54,11 +56,11 @@ export function createJudge(root = cache) {
     } catch { stop(true); }
     return promise;
   }
-  function infer(input: Input, bounds: Bounds, timeoutMs: number): Promise<Verdict | null> | undefined {
+  function infer(input: Input, bounds: Bounds, timeoutMs: number, liveStep = false): Promise<Verdict | null> | undefined {
     const deadline = performance.now() + timeoutMs;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || !child || !ready || pending) return;
     if (!packable(input)) return;
-    const text = judgeText(input);
+    const text = liveStep && compact && 'step' in input ? compactStep(input) : judgeText(input);
     const remaining = deadline - performance.now();
     if (remaining <= 0) return;
     const result = new Promise<Verdict | null>(resolve => {
@@ -73,8 +75,8 @@ export function createJudge(root = cache) {
     void result.then(() => { if (active === result) active = undefined; });
     return result;
   }
-  async function judge(input: Input, bounds: Bounds, timeoutMs = 500): Promise<Verdict | null> {
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) return null;
+  async function judge(input: Input, bounds: Bounds, timeoutMs?: number): Promise<Verdict | null> {
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647)) return null;
     if (!ready) {
       const startup = warmup();
       // Session turns include prev even on the first message. Stateless
@@ -82,14 +84,16 @@ export function createJudge(root = cache) {
       if (!('prev' in input) || queued) return null;
       let limit: ReturnType<typeof setTimeout> | undefined;
       try {
-        const expired = new Promise<false>(resolve => { limit = setTimeout(() => resolve(false), 2000); });
+        const expired = new Promise<false>(resolve => { limit = setTimeout(() => resolve(false), 4000); });
         if (!await Promise.race([startup, expired])) return null;
       } finally {
         clearTimeout(limit);
       }
     }
     if (queued) return null;
-    return infer(input, bounds, timeoutMs) ?? null;
+    // Keep full context for session turns. A slow CPU can need more than
+    // 500 ms for all 256 tokens; explicit deadlines and reviewers never widen.
+    return infer(input, bounds, timeoutMs ?? (compact && 'prev' in input ? 1000 : 500)) ?? null;
   }
 
   /**
@@ -100,7 +104,8 @@ export function createJudge(root = cache) {
   function startStep(build: () => Input, bounds: Bounds, signal: AbortSignal): Promise<Verdict | null> | undefined {
     if (closed || signal.aborted || performance.now() < retryAt || (!child && !installed())) return;
     queued?.abort();
-    if (ready && !active) return infer(build(), bounds, 500)?.then(verdict => signal.aborted ? null : verdict);
+    const run = () => infer(build(), bounds, 500, true)?.then(verdict => signal.aborted ? null : verdict);
+    if (ready && !active) return run();
     const slot = queued = new AbortController();
     const canceled = AbortSignal.any([signal, slot.signal]);
     const work = ready ? active! : warmup();
@@ -114,11 +119,12 @@ export function createJudge(root = cache) {
         canceled.removeEventListener('abort', abort);
         if (canceled.aborted || queued !== slot) return;
         queued = undefined;
-        try { resolve(ready ? infer(build(), bounds, 500)?.then(verdict => signal.aborted ? null : verdict) ?? null : null); }
+        try { resolve(ready ? run() ?? null : null); }
         catch { resolve(null); }
       });
     });
   }
 
-  return { warmup, judge, startStep, hasWeights: installed, dispose() { closed = true; queued?.abort(); stop(false); } };
+  return { warmup, judge, startStep, hasWeights: installed, get compact() { return compact; },
+    dispose() { closed = true; queued?.abort(); stop(false); } };
 }

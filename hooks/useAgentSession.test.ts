@@ -1407,6 +1407,20 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
   await settle();
   assert.deepEqual(completions, [{ outcome: "unknown", sessionId: SESSION }], "세션 전환");
   renderer.unmount();
+
+  // 8) 마지막 응답 뒤 거절된 추가 입력은 알리되 이어진 run의 정상 완료를 실패로 바꾸지 않는다. 실제 실패는 그대로 실패다.
+  for (const [error, outcome] of [[{ runContinues: true }, "completed"], [{ runContinues: false }, "failed"], [{}, "failed"]] as const) {
+    await adoptAndStreamWithoutEnd(running({ isStreaming: true, isPromptRunning: true }));
+    openMainStream().emit({ type: "message_end", message: finalReply });
+    openMainStream().emit({ type: "prompt_error", errorMessage: "input rejected", ...error });
+    server.transcript = [user, toolTurn, toolResult, finalReply];
+    server.state = { running: false };
+    for (const type of ["agent_end", "agent_settled", "prompt_done"]) openMainStream().emit({ type });
+    await settle();
+    assert.deepEqual(completions, [{ ...MIO_DONE, outcome }], JSON.stringify(error));
+    assert.ok(hook.notices.some((notice) => notice.message === "input rejected"), "오류 알림은 항상 보인다");
+    renderer.unmount();
+  }
 });
 
 // 새 세션(session=null)에서 실제 훅을 렌더하고 fetch/EventSource만 대역으로 쓴다. provider·서버 호출 없음.
@@ -1935,6 +1949,111 @@ test("분기 전환 중 늦게 도착한 이전 분기 context는 현재 분기 
   assert.deepEqual(hook.messages, branch("B").messages, "본문은 마지막으로 고른 분기 것이다");
   assert.deepEqual(hook.compactedWork, branch("B").compactedWork, "압축 이전 작업도 같은 분기 것이다");
   renderer.unmount();
+});
+
+test("대화 복귀 중 전체본 읽기가 실패해도 보이던 대화를 지우지 않고, 서버가 다시 답하면 읽으며, 떠나면 받던 것을 끊는다", { timeout: 30_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cuelo-hook-return-"));
+  const rendererKey = "__ompUseAgentSessionEffectRenderer";
+  const fakeReactPath = join(directory, "react.mjs");
+  await writeFile(fakeReactPath, [
+    `const react = () => globalThis.${rendererKey}.react;`,
+    ...["useState", "useReducer", "useRef", "useCallback", "useMemo", "useEffect"]
+      .map((name) => `export const ${name} = (...args) => react().${name}(...args);`),
+    "export const useLayoutEffect = (...args) => react().useEffect(...args);",
+  ].join("\n"));
+  const sourceRoot = new URL("../", import.meta.url);
+  const subjectPath = join(directory, "useAgentSession.ts");
+  await writeHarnessSubject(subjectPath, (text) => text
+    .replace('from "react";', `from ${JSON.stringify(pathToFileURL(fakeReactPath).href)};`)
+    .replace(/from "@\/([^"]+)";/g, (_match: string, path: string) => `from ${JSON.stringify(new URL(path, sourceRoot).href)};`));
+  const { useAgentSession: harnessedAgentSession } = await import(subjectPath) as UseAgentSessionModule;
+
+  const globalKeys = ["window", "document", "sessionStorage", "EventSource", "fetch", rendererKey];
+  const originals: Record<string, unknown> = Object.fromEntries(globalKeys.map((key) => [key, Reflect.get(globalThis, key)]));
+  t.after(async () => {
+    for (const key of globalKeys) {
+      if (originals[key] === undefined) Reflect.deleteProperty(globalThis, key);
+      else Reflect.set(globalThis, key, originals[key]);
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  const sources: IdleEventSource[] = [];
+  class IdleEventSource {
+    readyState = 0;
+    onmessage: ((message: { data: string }) => void) | null = null;
+    constructor() { sources.push(this); }
+    close() { this.readyState = 2; }
+  }
+  globalThis.EventSource = IdleEventSource as unknown as typeof EventSource;
+  globalThis.window = Object.assign(new EventTarget(), { location: { pathname: "/", search: "", hash: "" } }) as unknown as Window & typeof globalThis;
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible", title: "" }) as unknown as Document;
+  globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} } as unknown as Storage;
+
+  const transcript = (text: string, brief?: boolean): SessionData => ({
+    sessionId: "s1", filePath: "/tmp/s1.jsonl", totalActiveMs: 0, tree: [], leafId: "e1",
+    context: { messages: [{ role: "user", content: text, timestamp: 1 }], entryIds: ["e1"], thinkingLevel: "off", model: null, ...(brief ? { brief } : {}) },
+  });
+  let online = false;
+  let hold = false;
+  const signals: (AbortSignal | null | undefined)[] = [];
+  globalThis.fetch = (async (input: URL | RequestInfo, init: RequestInit = {}) => {
+    const url = String(input);
+    if (url.startsWith("/api/sessions/s1?")) {
+      signals.push(init.signal);
+      if (hold) return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+      return online ? Response.json(transcript("full")) : new Response(null, { status: 503 });
+    }
+    if (/\/state$|^\/api\/agent\//.test(url)) return Response.json({ running: false });
+    return Response.json({ success: true, data: null });
+  }) as unknown as typeof fetch;
+
+  const renderer = createEffectRenderer();
+  Reflect.set(globalThis, rendererKey, renderer);
+  const settle = async () => {
+    for (let round = 0; round < 30; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  let hook!: AgentSessionHook;
+  const open = async (initialData: AgentSessionOptions["initialData"]) => {
+    sources.length = 0;
+    const props = fixtureOptions({ session: { id: "s1", name: "Test", cwd: "/tmp" }, newSessionCwd: null, initialData });
+    renderer.mount(() => { hook = harnessedAgentSession(props); });
+    await settle();
+  };
+  const connect = async () => {
+    sources[0].onmessage?.({ data: JSON.stringify({ type: "connected", sessionId: "s1" }) });
+    await settle();
+  };
+  const seed = { ...transcript("shown", true), preload: { state: Promise.resolve({ running: false }), stale: true } };
+
+  await open(null);
+  assert.match(hook.error ?? "", /503/, "보여 줄 것이 없을 때만 오류 화면이다");
+  online = true;
+  await connect();
+  assert.equal(hook.error, null, "새로고침 없이 오류 화면에서 돌아온다");
+  assert.deepEqual(hook.messages, transcript("full").context.messages);
+  renderer.unmount();
+
+  online = false;
+  await open(seed);
+  assert.equal(hook.error, null, "보이던 대화와 입력창을 오류 화면으로 바꾸지 않는다");
+  assert.deepEqual(hook.messages, transcript("shown").context.messages);
+  await connect();
+  assert.deepEqual(hook.messages, transcript("shown").context.messages, "다시 실패해도 그대로 둔다");
+  online = true;
+  const reads = signals.length + 1;
+  await connect();
+  assert.deepEqual(hook.messages, transcript("full").context.messages, "서버가 답하면 전체본으로 바꾼다");
+  await connect();
+  assert.equal(signals.length, reads, "복구는 한 번만 받고, 다 읽은 뒤의 재연결은 다시 받지 않는다");
+  renderer.unmount();
+
+  hold = true;
+  await open(seed);
+  const leaving = signals.at(-1);
+  assert.equal(leaving?.aborted, false);
+  renderer.unmount();
+  assert.equal(leaving?.aborted, true, "떠난 대화의 전체본은 더 받지 않는다");
+  await settle();
 });
 
 // 실제 사고: 세션 파일에는 Auto가 처음 해석되기 전까지 thinking_level_change가 없어 context가 기본 "off"를 준다.

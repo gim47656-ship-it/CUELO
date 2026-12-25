@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Stats } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { fileVersion, SessionResponseCache } from "./session-response-cache";
+import { fileVersion, SessionResponseCache, stoppedSessionResponse } from "./session-response-cache";
 
 const gzipReq = () => new Request("http://127.0.0.1/api/sessions/s", { headers: { "accept-encoding": "gzip, br" } });
 const plainReq = () => new Request("http://127.0.0.1/api/sessions/s", { headers: { "accept-encoding": "identity" } });
@@ -31,6 +31,40 @@ test("a hit serves the stored body only for the same file version, with compress
   expect(cache.lookup(gzipReq(), key, "v2")).toBeNull();
   expect(cache.size).toBe(0);
   expect(cache.totalBytes).toBe(0);
+});
+
+test("a body that is not kept is gzipped only for a client that takes it, and confirmed without one", async () => {
+  const json = JSON.stringify({ text: "대화 ".repeat(1000) });
+  const original = globalThis.CompressionStream;
+  let compressions = 0;
+  globalThis.CompressionStream = class extends original {
+    constructor(format: CompressionFormat) {
+      super(format);
+      compressions += 1;
+    }
+  };
+  try {
+    const plain = stoppedSessionResponse(plainReq(), json);
+    const etag = plain.headers.get("etag")!;
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect(await plain.text()).toBe(json);
+    const same = stoppedSessionResponse(new Request("http://127.0.0.1/", { headers: { "accept-encoding": "gzip", "if-none-match": etag } }), json);
+    expect(same.status).toBe(304);
+    expect(await same.text()).toBe("");
+    expect(compressions).toBe(0);
+
+    const zipped = stoppedSessionResponse(gzipReq(), json);
+    expect(compressions).toBe(1);
+    expect(zipped.headers.get("content-encoding")).toBe("gzip");
+    expect(gunzipSync(new Uint8Array(await zipped.arrayBuffer())).toString("utf8")).toBe(json);
+    for (const response of [plain, same, zipped]) {
+      expect(response.headers.get("etag")).toBe(etag);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("vary")).toBe("Accept-Encoding");
+    }
+  } finally {
+    globalThis.CompressionStream = original;
+  }
 });
 
 test("every response flag and the session alias separate keys", () => {

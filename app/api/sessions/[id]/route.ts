@@ -21,7 +21,7 @@ import { projectTreeForResponse } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { getDocumentPromptUserMessage } from "@/lib/document-attachments";
 import { compressedJson } from "@/lib/compressed-json";
-import { fileVersion, LARGE_SESSION_FILE_BYTES, sessionResponseCache } from "@/lib/session-response-cache";
+import { fileVersion, LARGE_SESSION_FILE_BYTES, sessionResponseCache, stoppedSessionResponse } from "@/lib/session-response-cache";
 
 export async function GET(
   req: Request,
@@ -105,17 +105,18 @@ export async function GET(
       totalActiveMs,
       ...(contextUsage ? { contextUsage } : {}),
     };
+    if (liveRpc) return readColdTransiently(() => compressedJson(req, body));
+    const json = readColdTransiently(() => JSON.stringify(body));
     // Usage left out by an unreadable model catalog, or metadata from a failed stat,
     // would otherwise stay in the response until the file changes.
     if (cacheKey && after && !catalogFailed) {
-      const json = readColdTransiently(() => JSON.stringify(body));
       // A write that landed while this was built would make the body older than the file it is keyed to.
       const settled = await stat(resolvedPath!).catch(() => null);
       if (settled && fileVersion(settled) === version) {
         return await sessionResponseCache.store(req, cacheKey, { sessionId: id, filePath: resolvedPath!, version }, json);
       }
     }
-    return readColdTransiently(() => compressedJson(req, body));
+    return stoppedSessionResponse(req, json);
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   } finally {

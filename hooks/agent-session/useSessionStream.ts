@@ -166,7 +166,8 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         }
         break;
       case "prompt_error":
-        completionOutcomeRef.current = "failed";
+        // An input rejected while its run goes on is reported, but the run's own ending still decides the outcome.
+        if (event.runContinues !== true) completionOutcomeRef.current = "failed";
         addNotice({ type: "error", message: (event.errorMessage as string | undefined) ?? "Command failed" });
         break;
       case "extension_error":

@@ -1,8 +1,9 @@
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import type { BashToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/bash";
+import { formatOutputNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
 import { dumpsEnvironment, foldRepeatedLines, HASHLINE_HEADER, hasSensitiveAssignment, maskEnvironment, parseCommand, planCompaction,
   readsFileBody } from "./lib/compact-tool-output";
-import { shortenSource, TURN_BUDGET } from "./lib/output-budget";
+import { type CoreSpill, shortenSource, TURN_BUDGET } from "./lib/output-budget";
 import { SECRET_CONTENT } from "./skim";
 
 const MIN_BYTES = 2048;
@@ -17,7 +18,8 @@ const RECOVERY_REFERENCE = /original: local:\/\/\d+\.log|Read local:\/\/\d+\.log
 // Two lossless paths: shorten a fresh SDK preview that has its own complete spill, or store an unspilled
 // 2-50KB output as a session spill first and only then shorten it. Environment dumps are masked, never stored.
 // A third path budgets one turn: parallel results that each fit still add up, so once a turn passes TURN_BUDGET its
-// later `bash` file dumps and searches keep a head, an outline and a recovery URL (lib/output-budget.ts).
+// later `bash` file dumps and searches keep a head, an outline and a recovery URL (lib/output-budget.ts). A result the
+// core already spilled or column-cut is budgeted too: the core's own artifact is its recovery, so nothing is stored.
 export default function compactToolOutput(pi: ExtensionAPI): void {
   const spent = new WeakMap<object, number>();
   const fold = async (event: ToolResultEvent, ctx: ExtensionContext) => {
@@ -90,17 +92,41 @@ async function shorten(event: ToolResultEvent, ctx: ExtensionContext, room: numb
   const details = event.details as BashToolDetails | undefined;
   const block = event.content[0];
   const command = event.input.command;
-  if (!settled(event, details) || block?.type !== "text" || event.content.length !== 1 || typeof command !== "string" || command.includes(":raw") ||
-      details.meta?.truncation || dumpsEnvironment(parseCommand(command)) || SECRET_CONTENT.test(block.text) || SECRET_CONTENT.test(command) ||
-      RECOVERY_REFERENCE.test(block.text) || !ctx.sessionManager.getArtifactsDir()) return;
-  const plan = shortenSource(block.text, command, room);
+  if (!finished(event, details) || block?.type !== "text" || event.content.length !== 1 || typeof command !== "string" || command.includes(":raw") ||
+      dumpsEnvironment(parseCommand(command)) || SECRET_CONTENT.test(block.text) || SECRET_CONTENT.test(command) ||
+      !ctx.sessionManager.getArtifactsDir()) return;
+  const cut = details.meta?.truncation || details.meta?.limits?.columnTruncated;
+  const spill = cut ? coreSpill(details, block.text) : undefined;
+  if (cut && !spill) return;
+  const text = spill?.text ?? block.text;
+  if (RECOVERY_REFERENCE.test(text)) return;
+  const plan = shortenSource(text, command, room, spill);
   if (!plan || block.text.length - plan.render(PLACEHOLDER_URL).length < MIN_SAVED_CHARS) return;
-  const url = await store(ctx, plan.stored);
+  const url = spill?.url ?? await store(ctx, plan.stored);
   return url ? { content: [{ ...block, text: plan.render(url) }] } : undefined;
+}
+
+/** The core's complete artifact behind a middle-elided or column-cut result; undefined when it cannot stand in for the original. */
+function coreSpill(details: BashToolDetails, text: string): CoreSpill | undefined {
+  const { truncation, limits, minimized } = details.meta ?? {};
+  const column = limits?.columnTruncated;
+  const id = truncation ? truncation.artifactId : column?.artifactId;
+  if (!id || !/^\d+$/.test(id) || truncation?.artifactElidedBytes || column?.artifactElidedBytes || truncation?.partialLine || minimized) return;
+  const footer = formatOutputNotice(details.meta);
+  if (!footer || !text.endsWith(footer)) return;
+  const spill: CoreSpill = { text: text.slice(0, -footer.length), url: `local://${id}.log`, columnNotice: column ? formatOutputNotice({ limits: { columnTruncated: column } }) : "" };
+  if (!truncation) return spill;
+  const { headRange, tailRange, totalLines } = truncation;
+  return headRange && tailRange ? { ...spill, middle: { head: headRange.end, tail: tailRange.start, total: totalLines } } : undefined;
 }
 
 /** A `bash` call that finished on its own with exit code 0 and whose whole output is in the result. */
 function settled(event: ToolResultEvent, details: BashToolDetails | undefined): details is BashToolDetails {
+  return finished(event, details) && !details.meta?.limits?.columnTruncated;
+}
+
+/** A `bash` call that finished on its own with exit code 0; the core may have cut what the result shows. */
+function finished(event: ToolResultEvent, details: BashToolDetails | undefined): details is BashToolDetails {
   return event.toolName === "bash" && !event.isError && details?.exitCode === 0 && !details.timedOut && !details.outputIncomplete && !details.async &&
-    !details.service && !details.backgroundJobs && !details.toolCommands && !details.meta?.artifactError && !details.meta?.limits?.columnTruncated;
+    !details.service && !details.backgroundJobs && !details.toolCommands && !details.meta?.artifactError;
 }

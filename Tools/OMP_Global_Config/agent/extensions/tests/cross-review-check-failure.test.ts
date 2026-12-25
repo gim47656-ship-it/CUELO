@@ -958,6 +958,25 @@ test.each(["command args", "execution directory", "bound input"] as const)("equi
   expect(await r.gate()).toMatchObject({ decision: { uncovered: [] } });
 });
 
+test("replaying a check across review and resolve stores it once without losing another completion or a failure", async () => {
+  const r = repo();
+  const first = r.run(0, 10, 11);
+  const second = r.run(0, 10, 13);
+  const { reviewId } = await r.review([first]);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await r.resolve(reviewId, [first, second])).toMatchObject({ pass: true, acceptanceRun: { from: reviewId } });
+    expect(readCrossReviewRecords(r.ledger).at(-1)).toMatchObject({
+      acceptedOutcomes: [{ endedAt: first.endedAt }, { endedAt: second.endedAt }],
+    });
+  }
+  const failure = r.run(1, 12, 13);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await r.resolve(reviewId, [first, second, failure])).toMatchObject({ pass: false });
+    expect(readCrossReviewRecords(r.ledger).at(-1)).toMatchObject({ failedOutcomes: [{ passed: false, endedAt: failure.endedAt }] });
+  }
+  await expect(r.gate()).rejects.toThrow("no passed review");
+});
+
 test("an unresolved chain's review-round failure already revokes a matching pass", async () => {
   const r = repo();
   const a = await r.review([r.run(0, 10)]);
@@ -1265,7 +1284,13 @@ test("a declared check that moved to the background counts once its job delivery
   const delivery = (jobId: string, exitCode: number, status = "completed", extra: Record<string, unknown> = {}) => ({ type: "custom_message", customType: "async-result", timestamp: new Date(startedAt + 200_000).toISOString(), details: { jobs: [null, { jobId, type: "bash", status, exitCode, ...extra }] } });
   const waitSnapshot = (jobId: string, exitCode: number, extra: Record<string, unknown> = { settledAtMs: startedAt + 205_000 }) => ({ type: "message", timestamp: new Date(startedAt + 210_000).toISOString(), message: { role: "toolResult", toolName: "wait", toolCallId: "w1", details: { jobs: [{ id: jobId, type: "bash", status: "completed", exitCode, ...extra }] } } });
 
-  expect(collectSessionRuns(backgrounded("b0", "job-0"))[0]?.exitCode).toBeUndefined();
+  const pending = collectSessionRuns(backgrounded("b0", "job-0"));
+  expect(pending[0]?.exitCode).toBeUndefined();
+  let launches = 0;
+  const deps = { ...r.deps, runCheck: async () => { launches++; return r.run(0, 120_001); } };
+  const piped = r.run(0, 10, 11, `${check} | tail`);
+  expect(await runResolve({ reviewId, resolutions: [], sessionRuns: [piped, ...pending] }, deps)).toMatchObject({ pass: false });
+  expect(launches).toBe(0);
   // A delivery finishes when it is delivered, even if a row carries some other settledAtMs; a null row is skipped.
   expect(collectSessionRuns([...backgrounded("b1", "job-1"), delivery("job-1", 1, "completed", { settledAtMs: startedAt + 150_000 })])[0]).toMatchObject({ exitCode: 1, isError: true, endedAt: startedAt + 200_000 });
   expect(collectSessionRuns([...backgrounded("b2", "job-2"), delivery("job-2", 0, "failed")])[0]?.exitCode).toBeUndefined();

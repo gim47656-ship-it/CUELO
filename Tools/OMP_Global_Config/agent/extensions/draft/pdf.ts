@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCleanup, buildScript, defaultExec, isUnavailable, type Exec } from "../../tools/ego-browser/index";
+import { pathToFileURL } from "node:url";
+import { buildCleanup, buildScript, defaultExec, isNativeLinux, isUnavailable, usesLinuxApp, type Exec } from "../../tools/ego-browser/index";
 
-// draft의 PDF 변환. ego lite가 있는 PC에서는 HTML을 ego lite TaskSpace에서 Page.printToPDF로 인쇄한다(기본 브라우저 경로).
-// ego lite가 없는 PC(래퍼가 127로 끝남)에서만 기존 Windows Edge headless의 --print-to-pdf로 인쇄한다.
-// ego 쪽의 다른 실패는 오류로 끝내고 Edge로 몰래 바꾸지 않는다. 맑은 고딕은 Windows 글꼴이라 Linux Chromium으로는
-// 같은 결과가 나오지 않는다. 다른 환경이면 다른 형식으로 몰래 바꾸지 않고 오류로 끝낸다.
+// 공식 ego lite가 있는 Linux와 WSL에서 같은 TaskSpace 인쇄 경로를 쓴다.
+// Edge는 WSL에서 ego lite가 설치되지 않았을 때만 쓴다. 인쇄 오류는 다른 백엔드로 숨기지 않는다.
 
 const EDGE_CANDIDATES = [
   "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
@@ -23,17 +23,19 @@ async function run(command: string[], cwd: string, signal: AbortSignal): Promise
   return out;
 }
 
-async function isWsl(): Promise<boolean> {
-  if (process.platform !== "linux") return false;
-  if (process.env.WSL_DISTRO_NAME) return true;
-  try { return /microsoft/i.test(await readFile("/proc/version", "utf8")); } catch { return false; }
+const LINUX_EGO_REQUIRED = "Linux에서 PDF를 만들려면 Page.printToPDF를 지원하는 공식 ego lite가 필요합니다.";
+// Custom WSL kernels may omit the Microsoft marker from /proc/version.
+const nativePdfHost = () => !process.env.WSL_DISTRO_NAME && isNativeLinux();
+
+async function makeLocalWork() {
+  return { dir: await mkdtemp(join(tmpdir(), "cuelo-draft-")) };
 }
 
 /** 테스트에서 바꿔 끼우는 바깥 의존: ego 실행기, 작업 폴더, 폴더 삭제, Edge 인쇄. */
 export interface PdfDeps {
   exec: Exec;
-  /** 임시 작업 폴더. Linux 경로와, ego(Windows Node)가 보는 같은 폴더의 Windows 경로. */
-  makeWork: (signal: AbortSignal) => Promise<{ dir: string; winDir: string }>;
+  /** Windows에서 브라우저가 실행되는 WSL만 같은 폴더의 Windows 경로도 필요하다. */
+  makeWork: (signal: AbortSignal) => Promise<{ dir: string; winDir?: string }>;
   /** 작업 폴더 삭제. 실패하면 던진다(호출 쪽이 경고로 바꾼다). */
   remove: (dir: string) => Promise<void>;
   renderEdge: (html: string, signal: AbortSignal) => Promise<PdfResult>;
@@ -72,11 +74,14 @@ async function findEdge(): Promise<string> {
 
 /**
  * PDF 인쇄 수단을 확인한다. draft는 모델을 부르기 전에 이것으로 PDF 가능 여부를 먼저 본다.
- * ego lite가 있으면 "ego", 없을 때만 Windows Edge를 찾아 "edge"를 돌려준다.
+ * 자체 빌드 Linux 앱에는 Page.printToPDF가 없다.
  */
 export async function findPdfBackend(signal: AbortSignal = new AbortController().signal, exec: Exec = defaultExec): Promise<PdfBackend> {
-  if (!(await isWsl())) throw new Error("PDF 변환은 WSL에서 ego lite TaskSpace나 Windows Edge(headless 인쇄)로만 지원합니다. 이 환경에서는 .md나 .docx로 저장하세요.");
+  if (process.platform !== "linux") throw new Error("PDF 변환은 Linux와 WSL에서 지원합니다.");
+  const native = nativePdfHost();
+  if (native && exec === defaultExec && usesLinuxApp()) throw new Error(LINUX_EGO_REQUIRED);
   if (await probeEgo(exec, signal)) return "ego";
+  if (native) throw new Error(LINUX_EGO_REQUIRED);
   try { await findEdge(); } catch (error) {
     throw new Error(`ego lite가 없고(ego-browser 래퍼가 127로 끝남) ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -105,10 +110,10 @@ async function makeWindowsWork(signal: AbortSignal): Promise<{ dir: string; winD
 /** 작업 폴더를 지운다. 브라우저 하위 프로세스가 파일을 잠시 붙잡을 수 있어 몇 번 재시도한다. */
 const removeDir = (dir: string): Promise<void> => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
 
-/** 지우지 못하면 조용히 넘기지 않고 남은 Windows 경로를 이름 붙인 경고로 돌려준다. */
-async function removeWork(dir: string, winDir: string, remove: PdfDeps["remove"]): Promise<string[]> {
+/** 지우지 못하면 사용자가 직접 지울 수 있는 경로를 돌려준다. */
+async function removeWork(dir: string, displayPath: string, remove: PdfDeps["remove"]): Promise<string[]> {
   try { await remove(dir); return []; } catch (error) {
-    return [`임시 폴더를 지우지 못했습니다. 직접 지워도 됩니다: ${winDir} (${errorText(error)})`];
+    return [`임시 폴더를 지우지 못했습니다. 직접 지워도 됩니다: ${displayPath} (${errorText(error)})`];
   }
 }
 
@@ -117,9 +122,9 @@ function pdfOrThrow(pdf: Buffer, who: string): Buffer {
   return pdf;
 }
 
-async function renderEdge(html: string, signal: AbortSignal, makeWork: PdfDeps["makeWork"], remove: PdfDeps["remove"]): Promise<PdfResult> {
+async function renderEdge(html: string, signal: AbortSignal, remove: PdfDeps["remove"]): Promise<PdfResult> {
   const edge = await findEdge();
-  const { dir, winDir } = await makeWork(signal);
+  const { dir, winDir } = await makeWindowsWork(signal);
   let pdf: Buffer | undefined;
   let failure: unknown;
   try {
@@ -139,7 +144,7 @@ async function renderEdge(html: string, signal: AbortSignal, makeWork: PdfDeps["
 }
 
 /**
- * ego Node(Windows)에서 도는 본문. 사용자 기본 프로필의 공간이라 로그인 쿠키가 외부로 나가지 않게 막은 뒤 로컬 HTML 파일만 열어 인쇄한다.
+ * ego에서 도는 본문. 사용자 기본 프로필의 공간이라 로그인 쿠키가 외부로 나가지 않게 막은 뒤 로컬 HTML 파일만 열어 인쇄한다.
  * 1) Network.setBlockedURLs로 http·https·ws·wss 요청을 막는다(HTML이 가져오는 이미지·CSS·fetch).
  * 2) 그러나 WebSocket은 setBlockedURLs로 막히지 않는다(10-26 실측: 차단 중에도 로컬 서버에 `/ws` 핸드셰이크가 도착했다).
  *    그래서 페이지 스크립트 실행을 끈다. draft의 HTML은 `toHtml`이 만든 정적 문서(스크립트 없음, 본문은 이스케이프)라 인쇄 결과는 같다.
@@ -188,8 +193,11 @@ async function renderEgo(html: string, signal: AbortSignal, deps: PdfDeps): Prom
   let failure: unknown;
   try {
     await writeFile(join(dir, "page.html"), html, "utf8");
-    const url = `file:///${encodeURI(`${winDir}\\page.html`.replaceAll("\\", "/"))}`;
-    const script = buildScript(name, "user", egoBody(url, `${winDir}\\out.pdf`), true);
+    const url = winDir
+      ? pathToFileURL(`${winDir}\\page.html`, { windows: true }).href
+      : pathToFileURL(join(dir, "page.html")).href;
+    const output = winDir ? `${winDir}\\out.pdf` : join(dir, "out.pdf");
+    const script = buildScript(name, "user", egoBody(url, output), true);
     let result;
     try {
       result = await deps.exec(["nodejs"], script, { timeoutMs: EGO_TIMEOUT_MS, signal });
@@ -207,7 +215,7 @@ async function renderEgo(html: string, signal: AbortSignal, deps: PdfDeps): Prom
       pdf = pdfOrThrow(bytes, "ego lite");
     }
   } catch (error) { failure = error; }
-  const warnings = await removeWork(dir, winDir, deps.remove);
+  const warnings = await removeWork(dir, winDir ?? dir, deps.remove);
   if (failure !== undefined) throw withWarnings(failure, warnings);
   return { pdf, warnings };
 }
@@ -222,19 +230,21 @@ function withWarnings(error: unknown, warnings: string[]): unknown {
   return new Error([errorText(error), ...warnings.map((warning) => `경고: ${warning}`)].join("\n"), { cause: error });
 }
 
-/** HTML을 PDF로 인쇄한다(A4 등 용지는 HTML의 CSS). 임시 HTML·PDF는 Windows %TEMP% 아래 전용 폴더에 두고 끝나면 지운다. 지우지 못하면 warnings에 남은 경로를 적는다(실패할 때는 오류 문구에 붙는다). */
+/** HTML을 PDF로 인쇄하고 작업 폴더를 지운다. 정리 실패는 인쇄 결과나 오류에 덧붙인다. */
 export async function renderPdf(html: string, signal: AbortSignal, deps: Partial<PdfDeps> = {}): Promise<PdfResult> {
-  if (!deps.exec && !(await isWsl())) throw new Error("PDF 변환은 WSL에서 ego lite TaskSpace나 Windows Edge(headless 인쇄)로만 지원합니다. 이 환경에서는 .md나 .docx로 저장하세요.");
-  const makeWork = deps.makeWork ?? makeWindowsWork;
+  if (process.platform !== "linux" && !deps.makeWork) throw new Error("PDF 변환은 Linux와 WSL에서 지원합니다.");
+  const native = nativePdfHost();
+  const makeWork = deps.makeWork ?? (native ? makeLocalWork : makeWindowsWork);
   const remove = deps.remove ?? removeDir;
   const full: PdfDeps = {
     exec: deps.exec ?? defaultExec,
     makeWork,
     remove,
-    renderEdge: deps.renderEdge ?? ((page, abort) => renderEdge(page, abort, makeWork, remove)),
+    renderEdge: deps.renderEdge ?? ((page, abort) => renderEdge(page, abort, remove)),
   };
   const ego = await renderEgo(html, signal, full);
   if (ego.pdf) return { pdf: ego.pdf, warnings: ego.warnings };
+  if (native && !deps.renderEdge) throw withWarnings(new Error(LINUX_EGO_REQUIRED), ego.warnings);
   // ego lite가 없을 때만 Edge로 넘어간다. ego 쪽에서 생긴 경고는 Edge 결과(또는 Edge 실패 오류)에 이어 붙인다.
   try {
     const edge = await full.renderEdge(html, signal);

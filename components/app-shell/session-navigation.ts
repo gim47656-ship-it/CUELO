@@ -88,6 +88,16 @@ export function useSessionNavigation({
   const initialCwdError = cwdChecked?.error ?? null;
   const [sessionKey, setSessionKey] = useState(0);
   const paneKeySequenceRef = useRef(0);
+  const shownPaneKeyRef = useRef(sessionKey);
+  useLayoutEffect(() => {
+    shownPaneKeyRef.current = sessionKey;
+  }, [sessionKey]);
+  // A first send or fork can answer after the reader opened (or started opening) something else. Each pane's handlers
+  // hold the key they were made for, so a late answer only refreshes the list instead of taking the view back.
+  const readerMovedOn = useCallback(
+    () => shownPaneKeyRef.current !== sessionKey || sessionPreloadAbortRef.current !== null,
+    [sessionKey],
+  );
   // 옆 창: a second session laid beside the selected one. The pane being typed in is always the
   // selected session; using the other pane makes the two trade roles without remounting either chat.
   const [besideSession, setBesideSession] = useState<SessionInfo | null>(null);
@@ -501,6 +511,10 @@ export function useSessionNavigation({
 
   // Called by ChatWindow when a new session gets its real id from omp
   const handleSessionCreated = useCallback((session: SessionInfo) => {
+    if (readerMovedOn()) {
+      setRefreshKey((k) => k + 1);
+      return;
+    }
     invalidateWorkspaceRestore();
     setNewSessionCwd(null);
     setNewSessionAutoWorktree(undefined);
@@ -508,9 +522,13 @@ export function useSessionNavigation({
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id);
     replaceSessionUrl(session.id);
-  }, [hydrateSelectedSession, invalidateWorkspaceRestore, setRefreshKey]);
+  }, [hydrateSelectedSession, invalidateWorkspaceRestore, readerMovedOn, setRefreshKey]);
 
   const handleSessionForked = useCallback((newSessionId: string) => {
+    if (readerMovedOn()) {
+      setRefreshKey((k) => k + 1);
+      return;
+    }
     invalidateWorkspaceRestore();
     if (activeSessionIdRef.current) forgetSession(activeSessionIdRef.current);
     setPreloadedSessionData(null);
@@ -525,7 +543,7 @@ export function useSessionNavigation({
     }));
     hydrateSelectedSession(newSessionId);
     replaceSessionUrl(newSessionId);
-  }, [hydrateSelectedSession, invalidateWorkspaceRestore, setRefreshKey]);
+  }, [hydrateSelectedSession, invalidateWorkspaceRestore, readerMovedOn, setRefreshKey]);
 
   const handleInitialRestoreDone = useCallback(() => {
     setInitialSessionRestored(true);
@@ -539,6 +557,8 @@ export function useSessionNavigation({
       sessionPreloadAbortRef.current?.abort();
       sessionPreloadAbortRef.current = null;
       setPendingSession(null);
+      // The open that marked its project was called off; the shown session's project is current again.
+      if (selectedSession) activeProjectRootRef.current = selectedSession.projectRoot ?? selectedSession.cwd;
     }
     setRefreshKey((k) => k + 1);
     setBesideSession((current) => (current?.id === sessionId ? null : current));

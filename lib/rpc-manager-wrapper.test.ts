@@ -16,6 +16,7 @@ import { GET as getAgentState } from "../app/api/agent/[id]/route";
 import { prepareSuperModeSubmission } from "../components/chat-input/super-mode";
 import type { ExtensionAskDialogQuestion } from "./types";
 import { updateUnansweredQuestions } from "./unanswered-questions";
+import { startPushWakes } from "./push-wakes";
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 
 type SkillArg = Parameters<typeof buildSkillPromptMessage>[0];
@@ -305,6 +306,82 @@ test("queued success and failure leave the main turn busy, even if a listener di
   await turn.promise;
   assert.equal((await getState(wrapper)).isPromptRunning, false);
   assert.deepEqual(events, ["prompt_error", "prompt_done"]);
+});
+
+test("only a failure of the run itself wakes phones as an error, not a rejected side input", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cuelo-side-input-"));
+  const previousRoot = process.env.CUELO_EXTERNAL_UPDATE_ROOT;
+  const previousSessions = globalThis.__ompSessions;
+  process.env.CUELO_EXTERNAL_UPDATE_ROOT = root;
+  let turn = Promise.withResolvers<boolean>();
+  let aside = Promise.withResolvers<boolean>();
+  let emit: (event: AgentSessionEvent) => void = () => {};
+  const missing = join(root, "gone");
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionManager: { getEntries: () => [] },
+    skillsSettings: { enableSkillCommands: true },
+    skills: [{ name: "gone", description: "Removed after it was listed", filePath: join(missing, "SKILL.md"), baseDir: missing }],
+    buildUserSkillPrompt: async (skill: SkillArg, input: SkillInput) => buildSkillPromptMessage(skill, input, "user"),
+    subscribe: (listener: typeof emit) => { emit = listener; return () => {}; },
+    prompt: (_message: string, options?: PromptOpts) => {
+      if (options?.streamingBehavior === "aside") { admit(options); return aside.promise; }
+      if (options?.streamingBehavior) return Promise.reject(new Error("queue rejected"));
+      return turn.promise;
+    },
+  }), makeEventBus());
+  globalThis.__ompSessions = new Map([["old-session", wrapper]]);
+  wrapper.start();
+  const wakes: string[] = [];
+  const stop = startPushWakes({ settleMs: 5, intervalMs: 0, send: async (_, kind) => { wakes.push(kind); } });
+  t.after(() => {
+    stop();
+    wrapper.destroy("side-input-test");
+    globalThis.__ompSessions = previousSessions;
+    if (previousRoot === undefined) delete process.env.CUELO_EXTERNAL_UPDATE_ROOT;
+    else process.env.CUELO_EXTERNAL_UPDATE_ROOT = previousRoot;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const errors: unknown[] = [];
+  wrapper.onEvent(event => { if (event.type === "prompt_error") errors.push(event.errorMessage); });
+  const wakesAfter = async (step: () => unknown) => {
+    await step();
+    await delay(25);
+    return wakes.splice(0);
+  };
+
+  // The second input is a skill whose file is gone, so the core's own loader rejects it.
+  for (const [streamingBehavior, message] of [["steer", "queued"], ["followUp", "/skill:gone"]]) {
+    assert.deepEqual(await wakesAfter(() => wrapper.send({ type: "prompt", message: "main" })), []);
+    assert.deepEqual(await wakesAfter(() => wrapper.send({ type: "prompt", message, streamingBehavior })), []);
+    assert.deepEqual(await wakesAfter(() => turn.resolve(true)), ["finished"]);
+    turn = Promise.withResolvers<boolean>();
+  }
+  await wrapper.send({ type: "prompt", message: "main" });
+  await wrapper.admitQuestionAnswer("answer");
+  assert.deepEqual(await wakesAfter(() => aside.reject(new Error("answer lost"))), []);
+  assert.deepEqual(await wakesAfter(() => turn.resolve(true)), ["finished"]);
+  assert.equal(errors.length, 3);
+  assert.equal(errors[0], "queue rejected");
+  assert.match(String(errors[1]), /ENOENT/);
+  assert.equal(errors[2], "answer lost");
+
+  // With no run to carry on, the rejected input is all that was asked for.
+  assert.deepEqual(await wakesAfter(() => wrapper.send({ type: "prompt", message: "late", streamingBehavior: "steer" })), ["error"]);
+  aside = Promise.withResolvers<boolean>();
+  await wrapper.admitQuestionAnswer("answer");
+  assert.deepEqual(await wakesAfter(() => aside.reject(new Error("answer failed"))), ["error"]);
+
+  turn = Promise.withResolvers<boolean>();
+  await wrapper.send({ type: "prompt", message: "main" });
+  assert.deepEqual(await wakesAfter(() => turn.reject(new Error("prompt failed"))), ["error"]);
+  turn = Promise.withResolvers<boolean>();
+  await wrapper.send({ type: "prompt", message: "main" });
+  const failedAnswer = [{ role: "assistant", stopReason: "error" }];
+  assert.deepEqual(await wakesAfter(() => emit({ type: "agent_end", isTerminal: false, messages: failedAnswer } as unknown as AgentSessionEvent)), []);
+  assert.deepEqual(await wakesAfter(() => {
+    emit({ type: "agent_end", messages: failedAnswer } as unknown as AgentSessionEvent);
+    turn.resolve(true);
+  }), ["error"]);
 });
 
 test("a corrupted image rejection leaves the next text prompt dispatchable", async () => {

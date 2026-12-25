@@ -196,11 +196,11 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
   const root = await mkdtemp(join(tmpdir(), 'effort-step-queue-'));
   const shell = join(root, release);
   const j = createJudge(root);
-  const hosts: Array<EventEmitter & { killed: boolean; sent: string[] }> = [];
+  const hosts: Array<EventEmitter & { killed: boolean; sent: unknown[] }> = [];
   const fork = spyOn(childProcesses, 'fork').mockImplementation(() => {
     const host = Object.assign(new EventEmitter(), {
-      killed: false, sent: [] as string[], unref() {},
-      send(text: string) { this.sent.push(text); return true; },
+      killed: false, sent: [] as unknown[], unref() {},
+      send(text: unknown) { this.sent.push(text); return true; },
       kill() { host.killed = true; host.emit('exit'); return true; },
     });
     hosts.push(host);
@@ -238,6 +238,7 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
     const warmIdle = latestIdle;
     await Promise.resolve();
     expect(host.sent).toHaveLength(1);
+    expect(host.sent[0]).toBe(judgeText(step));
     expect(warmIdle).toBeDefined();
     expect(idle.size).toBe(0);
     let staleBuilt = false;
@@ -267,9 +268,27 @@ test('partial install skips synchronously; latest waiter reuses child and re-arm
     expire();
     expect(host.killed).toBe(true);
     const rewarm = j.warmup();
+    const turn = j.judge({ request, prev: '' }, full);
+    expect(await j.judge({ request }, full)).toBeNull();
     expect(hosts).toHaveLength(2);
-    hosts[1]!.emit('message', 'ready');
+    const slow = hosts[1]!;
+    slow.emit('message', 'compact');
     expect(await rewarm).toBe(true);
+    await Promise.resolve();
+    expect(slow.sent).toEqual([judgeText({ request, prev: '' })]);
+    slow.emit('message', [0, 0, 1, 0]);
+    expect((await turn)?.effort).toBe('high');
+
+    const results = ['early failure', 'ok', 'ok', 'syntax: ' + 'x'.repeat(2000) + ' line 42', 'success'].map((content, i) =>
+      ({ toolCallId: String(i), toolName: 'read', content, isError: i === 0 || i === 3 }));
+    const compact = j.startStep(() => stepInput(request, 4, [], results, j.compact), full, new AbortController().signal);
+    expect(slow.sent[1]).toEqual({ request: `step 4\nrequest: ${request}`, result: expect.stringMatching(/^\nresult: Error: syntax: x+ … x+ line 42$/) });
+    slow.emit('message', [0, 0, 0, 1]);
+    expect((await compact)?.effort).toBe('xhigh');
+    const next = j.startStep(() => stepInput(request, 5, [], results.slice(-1), j.compact), full, new AbortController().signal);
+    expect(slow.sent[2]).toEqual({ request: `step 5\nrequest: ${request}`, result: '\nresult: success' });
+    slow.emit('message', [0, 1, 0, 0]);
+    expect((await next)?.effort).toBe('medium');
   } finally {
     j.dispose();
     for (const handle of idle.keys()) originalClear(handle);

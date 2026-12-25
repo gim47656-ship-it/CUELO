@@ -43,14 +43,12 @@ export function loadRoutingPolicy(): RoutingPolicy {
   return JSON.parse(readFileSync(policyUrl, "utf8")).routing;
 }
 
-export interface DispatchContract {
-  workClass: string;
-  primaryDeliverable: string;
+type DispatchContractLock = NonNullable<ReturnType<typeof taskGuardLockOf>>;
+
+export interface DispatchContract extends DispatchContractLock {
   ownedPaths: string[];
   findingId: string | null;
 }
-
-type DispatchContractLock = Pick<DispatchContract, "workClass" | "primaryDeliverable">;
 
 /** SpawnGuard and dispatch read the same Task Guard block and fields. */
 function guardFields(task: string): ((name: string) => string) | null {
@@ -65,19 +63,21 @@ function dispatchContract(task: string, lock: DispatchContractLock | undefined, 
   const explicitWorkClass = field("WORK_CLASS").toLowerCase();
   if (explicitWorkClass && !normalizeWorkClass(explicitWorkClass)) return null;
   const workClass = normalizeWorkClass(explicitWorkClass) || lock?.workClass || "feature";
-  const primaryDeliverable = field("PRIMARY_DELIVERABLE") || lock?.primaryDeliverable || defaultPrimaryDeliverable(task, name);
+  const explicitDeliverable = field("PRIMARY_DELIVERABLE");
+  const primaryDeliverable = explicitDeliverable || defaultPrimaryDeliverable(task, name, lock);
   const ownedPaths = parseOwnedPaths(field("OWNED_PATHS"));
   if (!workClass || !primaryDeliverable || ownedPaths.length === 0) return null;
   return {
     workClass,
     primaryDeliverable,
+    inferred: !explicitDeliverable,
     ownedPaths,
     findingId: field("FINDING_ID") || null,
   };
 }
 
 const GUARD_TEMPLATE =
-  `복사한 뒤 <...>를 실제 판단값으로 채우세요(경로는 자동으로 정하지 않습니다):\nTASK_GUARD:\nOWNED_PATHS: <cwd 상대경로, 콤마 구분>\n\nWORK_CLASS는 생략 시 lock 또는 feature, PRIMARY_DELIVERABLE은 생략 시 lock 또는 TASK_TITLE과 task name입니다. TASK_TITLE과 TODO_TASKS는 guard 뒤에 둡니다. 정본 rule://task-guard.`;
+  `복사한 뒤 <...>를 실제 판단값으로 채우세요(경로는 자동으로 정하지 않습니다):\nTASK_GUARD:\nOWNED_PATHS: <cwd 상대경로, 콤마 구분>\n\nWORK_CLASS는 생략 시 lock 또는 feature입니다. 완료물을 따로 적지 않으면 첫 발주에 명시한 완료물 또는 각 작업의 TASK_TITLE을 따릅니다. TASK_TITLE과 TODO_TASKS는 guard 뒤에 둡니다. 정본 rule://task-guard.`;
 
 /** 계약을 완성하지 못한 이유를 필드 단위로 짚는다. 브리프 본문은 싣지 않고, 채워 쓸 틀은 호출부가 한 번만 붙인다. */
 export function contractGapReason(task: string, lock: DispatchContractLock | undefined, name: string): string {
@@ -90,7 +90,7 @@ export function contractGapReason(task: string, lock: DispatchContractLock | und
     return `task ${label}: WORK_CLASS는 ${WORK_CLASSES.join("|")} 중 하나여야 합니다(받은 값 '${explicitWorkClass.slice(0, 40)}').`;
   }
   if (parseOwnedPaths(field("OWNED_PATHS")).length === 0) missing.push("OWNED_PATHS(모든 child 필수)");
-  if (!field("PRIMARY_DELIVERABLE") && !lock?.primaryDeliverable && !defaultPrimaryDeliverable(task, name)) {
+  if (!field("PRIMARY_DELIVERABLE") && !defaultPrimaryDeliverable(task, name, lock)) {
     missing.push("PRIMARY_DELIVERABLE(TASK_TITLE 또는 task name도 없음)");
   }
   const detail = missing.length > 0
@@ -108,8 +108,9 @@ function canonicalOwnedPaths(paths: readonly string[]): string[] {
 }
 
 function briefKey(name: string, contract: DispatchContract) {
-  // Match the admitted contract to the spawn receipt; path order does not change ownership.
-  return JSON.stringify([name.trim(), { ...contract, ownedPaths: canonicalOwnedPaths(contract.ownedPaths) }]);
+  // Guard normalization spells out inferred values on the receipt. Compare the values, not their origin.
+  const { workClass, primaryDeliverable, ownedPaths, findingId } = contract;
+  return JSON.stringify([name.trim(), workClass, primaryDeliverable, canonicalOwnedPaths(ownedPaths), findingId]);
 }
 
 /** 거절 진단에 싣는 사용자 입력 유래 값(이름·경로·식별자)의 상한. 본문·secret 후보는 싣지 않는다. */
@@ -248,7 +249,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
       if (isPhoneOperatorCall(item, input)) return null;
       const contract = dispatchContract(task, candidateLock, String(item.name ?? ""));
       if (!contract) return null;
-      candidateLock ??= { workClass: contract.workClass, primaryDeliverable: contract.primaryDeliverable };
+      candidateLock ??= contract;
       return contract;
     });
     const drafts: [number, DispatchDraft][] = [];
@@ -464,7 +465,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
       const task = readSpawnBrief(item) ?? "";
       const contract = dispatchContract(task, candidateLock, String(item.name ?? ""));
       if (!contract) continue;
-      candidateLock ??= { workClass: contract.workClass, primaryDeliverable: contract.primaryDeliverable };
+      candidateLock ??= contract;
       const name = String(item.name ?? "").trim();
       // 이 호출이 admission에서 받은 그 항목의 초안만 소비한다. 같은 이름·같은 계약의 다른 호출 초안은 그 호출의 것이다.
       const draft = reserved.find((entry) => entry.itemIndex === index && entry.key === briefKey(name, contract))?.draft;

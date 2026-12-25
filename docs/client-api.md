@@ -34,6 +34,8 @@
 
 `GET /api/inbox?limit=20`은 `host`, `running`, `waiting`, `recent`를 한 번에 돌려줍니다. `limit`은 `recent`의 개수이고 최대 50입니다. 실행 중에 답을 기다리는 세션은 `running`과 `waiting`에 모두 있고, `recent`에는 그 두 목록에 없는 세션만 있습니다. 보관한 세션은 빠집니다. 새 세션은 제목이 지어질 때까지 `name`이 `null`이므로 그동안 `firstMessage`를 제목으로 쓰세요. 메시지가 없는 세션의 `firstMessage`는 `(no messages)`입니다.
 
+`GET /api/sessions/<id>`에서 서버가 메모리에 열어 두지 않은 대화에는 `ETag`가 붙습니다. 같은 요청에 대한 본문을 보관 중이라면 그 값을 `If-None-Match`로 보내세요. 내용이 같으면 본문 없이 `304`가 옵니다. 세션, 본문 옵션이나 응답이 바뀌면 새 본문을 사용하세요. `Cache-Control: no-store`를 따르고 대화 내용을 디스크 캐시에 저장하지 마세요.
+
 `GET /api/events/global`은 SSE 스트림입니다. 시각은 모두 epoch 밀리초입니다.
 
 | 이벤트 | 내용 |
@@ -99,6 +101,8 @@
 ```
 
 `kind`는 `waiting`(답변 대기), `finished`(작업 끝), `error`(오류) 중 하나입니다. 상태가 2초 동안 유지될 때만 보내고, 같은 세션의 신호는 15초 이상 간격을 둡니다. 그사이 상태가 바뀌면 마지막 상태만 알립니다. FCM이 더는 쓸 수 없다고 답한 토큰은 서버가 지웁니다.
+
+진행 중인 작업에 지시를 덧붙이거나 질문에 답할 때 그 입력만 실패하면 `prompt_error`에 `runContinues: true`가 붙습니다. 입력 오류는 표시하되 작업의 최종 결과를 실패로 바꾸지 마세요. 이때는 `error` 깨우기 신호를 보내지 않습니다.
 
 ### 서버 준비
 

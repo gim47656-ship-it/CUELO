@@ -34,7 +34,8 @@ type Usage = {
 
 type Lock = {
   workClass: WorkClass;
-  deliverable: string;
+  primaryDeliverable: string;
+  inferred: boolean;
 };
 
 type Delta = Usage;
@@ -182,8 +183,11 @@ export function normalizeWorkClass(value: string): WorkClass | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function defaultPrimaryDeliverable(task: string, name: string): string {
-  return /^[ \t]*TASK_TITLE:[ \t]*(.+)$/m.exec(task)?.[1]?.trim() || name.trim();
+/** Only an explicit shared deliverable takes precedence over a sibling's own title. */
+export function defaultPrimaryDeliverable(task: string, name: string, lock?: Pick<Lock, "primaryDeliverable" | "inferred">): string {
+  if (lock && !lock.inferred) return lock.primaryDeliverable;
+  const title = /^[ \t]*TASK_TITLE:[ \t]*(.+)$/m.exec(task)?.[1]?.trim();
+  return title || lock?.primaryDeliverable || name.trim();
 }
 
 
@@ -296,14 +300,14 @@ function parseGuardMetadata(task: string): RawGuardMetadata | string {
   };
 }
 
-/** Complete omitted fields from the request lock, then first-dispatch defaults. */
+/** A derived title is a fallback, not a shared goal for unrelated Makers. */
 function resolveGuardMetadata(
   raw: RawGuardMetadata,
   lock: Lock | undefined,
-  fallbackDeliverable: string,
+  item: SpawnItem,
 ): GuardMetadata | string {
   const workClass = raw.workClass ?? lock?.workClass ?? "feature";
-  const primaryDeliverable = raw.primaryDeliverable ?? lock?.deliverable ?? fallbackDeliverable;
+  const primaryDeliverable = raw.primaryDeliverable ?? defaultPrimaryDeliverable(item.task, item.name ?? "", lock);
   if (!primaryDeliverable) return "[SpawnGuard] PRIMARY_DELIVERABLE이 비어 있습니다.";
 
   const purpose: Purpose = raw.purpose ?? (raw.findingId ? "rework" : "primary");
@@ -415,7 +419,7 @@ function validateItem(
   metadata: GuardMetadata,
 ): Delta | string {
   if (!isMakerAgent(item.agent)) {
-    return `[SpawnGuard] 허용 child는 maker뿐입니다: ${item.agent || "<empty>"}\n일반 구현 발주라면 해당 task 항목의 agent를 아래 값으로 바꾸고 나머지 계약을 유지하세요:\n"agent": "maker"\n캐릭터 호출은 agent 별칭으로 바꾸지 말고 rule://subagent의 호출 절차를 따르세요.`;
+    return `[SpawnGuard] 허용 child는 maker뿐입니다: ${item.agent || "<empty>"}\n일반 구현 발주라면 해당 task 항목의 agent를 아래 값으로 바꾸고 나머지 계약을 유지하세요:\n"agent": "maker"`;
   }
 
   if (!metadata.blocksPrimary) {
@@ -508,13 +512,14 @@ export function reserveTaskCall(
     const raw = parseGuardMetadata(item.task);
     if (typeof raw === "string") return { ok: false, reason: raw };
 
-    const metadata = resolveGuardMetadata(raw, candidateLock, defaultPrimaryDeliverable(item.task, item.name ?? ""));
+    const metadata = resolveGuardMetadata(raw, candidateLock, item);
     if (typeof metadata === "string") return { ok: false, reason: metadata };
 
-    // 같은 호출의 첫 항목이 확립한 lock을 2번째 이후 항목이 상속한다.
+    // Keep the first lock for untitled follow-ups and explicit shared work.
     candidateLock ??= {
       workClass: metadata.workClass,
-      deliverable: metadata.primaryDeliverable,
+      primaryDeliverable: metadata.primaryDeliverable,
+      inferred: !raw.primaryDeliverable,
     };
     const itemDelta = validateItem(item, metadata);
     if (typeof itemDelta === "string") return { ok: false, reason: itemDelta };
@@ -865,10 +870,10 @@ export function unbindTaskGuardSession(sessionId: string, state: TaskGuardState)
 }
 
 /** 연결된 session이 없으면 undefined(호출자가 자기 사본으로 대체), 연결됐지만 lock이 없으면 null. */
-export function taskGuardLockOf(sessionId: string): { workClass: string; primaryDeliverable: string } | null | undefined {
+export function taskGuardLockOf(sessionId: string): Lock | null | undefined {
   const state = boundSessions.get(sessionId.trim())?.state;
   if (!state) return undefined;
-  return state.lock ? { workClass: state.lock.workClass, primaryDeliverable: state.lock.deliverable } : null;
+  return state.lock ? { ...state.lock } : null;
 }
 
 // stateless `completion()`은 child가 아니라 도구도 세션도 없는 1회 질의이므로 막지 않는다.

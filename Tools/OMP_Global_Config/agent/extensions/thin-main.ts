@@ -22,20 +22,17 @@ Makers return concise results and artifact paths. Accept those without re-readin
 type Level = "off" | "small" | "strict";
 const FINISH = "Don't repeat a passing check on unchanged inputs. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
-const SMALL_GUIDANCE = `Thin Main: understand the whole problem, then solve it in the most effective way. Choose the implementation and any work split yourself; do ordinary single tasks yourself.
-Work autonomously until the whole request is finished: don't stop for plan approval, permission to continue or a preference check. For anything reversible (implementation, refactoring, UI layout, wording, defaults, tool installs, local settings), pick the best option, apply it, and note the main choices briefly in the final report.
-Stop and ask the user only for the four safety boundaries (sending secrets or personal data outside, real charges or payment, irreversible bulk deletion of the user's original data, a restart that cuts off other sessions), or when a hard-to-reverse core product direction cannot be inferred from the code and the request.
-Locate code with \`rg -n\`, then \`read\` only the ranges you need; don't dump several files with \`cat\`. Read a file whole when the change needs all of it.
-Preserve existing behavior and compatibility. Run only the smallest check that fits the change, then stop.
-Use separate agents only when independent parallel work clearly helps: two or more independent tracks or modules, or large work that splits into them. Settle shared contracts, send every ready slice in one \`task\` call, and keep doing your own part. Do single tasks, small fixes and tightly coupled changes yourself.
-Each tasks[] item needs name, model (a profile below), solutionSpace (one line: what is still open) and steps. Start steps[0] with this block, then give the goal, constraints and acceptance, not a worked solution:
+const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself, including small fixes and tightly coupled changes.
+Work autonomously until the whole request is finished. Make reversible decisions without asking, including local setup. Preserve compatibility and report key choices. Ask only for external disclosure of private data, real charges, irreversible bulk deletion, disruptive restarts, or a hard-to-reverse core decision the request and code cannot settle.
+Locate with \`rg -n\`; read relevant ranges, not bulk dumps. Run the smallest useful check after the last edit. ${FINISH}
+Split only when independent parallel work clearly helps: settle shared contracts, send ready tracks in one \`task\` call, then do your part. Respect explicit assignments.
+Each tasks[] item needs name, model, solutionSpace (open questions) and steps. Begin steps[0] as below, then give goal, constraints and acceptance:
 TASK_GUARD:
 OWNED_PATHS: <cwd-relative paths, comma-separated, no overlap between Makers>
 
 TASK_TITLE: <one line in Korean>
 ${TIERS}
-Open rule://subagent only for high-risk or isolated work. Keep explicit user assignments. Approvals, review resolution, publication and final acceptance stay with Main.
-Don't repeat a passing check on unchanged inputs.`;
+For high-risk or isolated work read rule://subagent. Approvals, review resolution, publication and final acceptance stay with Main.`;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };
 type Call = { toolName: string; input: unknown };

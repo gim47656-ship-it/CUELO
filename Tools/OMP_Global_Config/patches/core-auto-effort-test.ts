@@ -288,7 +288,7 @@ function traceJudgeStartup() {
     try {
       const child = fork(file, args, { ...options, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
       child.stderr?.setEncoding('utf8').on('data', (text: string) => { diagnostic += text.slice(0, 4096 - diagnostic.length); });
-      child.once('message', message => { if (message === 'ready') child.stderr?.destroy(); });
+      child.once('message', message => { if (message === 'ready' || message === 'compact') child.stderr?.destroy(); });
       child.on('error', error => events.push(`spawn error: ${error.message}`));
       child.on('disconnect', () => events.push('IPC disconnected'));
       child.on('exit', (code, signal) => events.push(`exit=${code} signal=${signal}`));

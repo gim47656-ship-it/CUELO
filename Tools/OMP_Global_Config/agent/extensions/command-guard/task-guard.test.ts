@@ -1338,6 +1338,20 @@ function rewrittenTask(decision: TaskGuardDecision, index = 0): string | undefin
 }
 
 describe("TASK_GUARD 파생", () => {
+  test("제목으로 채운 완료물은 다른 작업의 제목을 덮지 않고 명시한 공통 완료물만 물려준다", () => {
+    const state = createTaskGuardState();
+    const task = (title: string, path: string) => `TASK_GUARD:\nOWNED_PATHS: ${path}\n\nTASK_TITLE: ${title}`;
+    const first = task("추론 판정", "a.ts");
+    const second = task("알림 확인", "b.ts");
+    const batch = reserveTaskCall(state, "batch", { tasks: [{ task: first }, { task: second }] });
+    expect(rewrittenTask(batch, 0)).toContain("PRIMARY_DELIVERABLE: 추론 판정");
+    expect(rewrittenTask(batch, 1)).toContain("PRIMARY_DELIVERABLE: 알림 확인");
+    const followup = reserveTaskCall(state, "next", flat("maker", task("대화 복귀", "c.ts")));
+    expect(rewrittenTask(followup)).toContain("PRIMARY_DELIVERABLE: 대화 복귀");
+    const shared = reserveTaskCall(lockedState(), "next", flat("maker", second));
+    expect(rewrittenTask(shared)).toContain("PRIMARY_DELIVERABLE: Arena에서 A/B 토론을 실행할 수 있다");
+  });
+
   test("lock 아래 maker는 OWNED_PATHS만 적어도 통과하고 나머지를 파생한다", () => {
     const state = lockedState();
     const decision = reserveTaskCall(state, "2", {

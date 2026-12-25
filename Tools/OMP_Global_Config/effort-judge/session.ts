@@ -65,8 +65,18 @@ function argumentPrefix(value: unknown): string {
 }
 
 type ToolCall = { type: 'toolCall'; id: string; name: string; arguments: unknown };
-type ToolResult = { toolCallId: string; toolName: string; content: Content };
-export function stepInput(request: string, step: number, content: readonly (Block | ToolCall)[], results: readonly ToolResult[]): Input {
+type ToolResult = { toolCallId: string; toolName: string; content: Content; isError?: boolean };
+export function stepInput(request: string, step: number, content: readonly (Block | ToolCall)[], results: readonly ToolResult[], compact = host.compact): Input {
+  if (compact) {
+    // A batch can contain more than three calls. Prefer the latest failure
+    // over a later successful result, without serializing any arguments.
+    const result = results.findLast(item => item.isError) ?? results.at(-1);
+    if (result) {
+      const head = boundedText(result.content, 600);
+      const text = head.length < 600 ? head : head.slice(0, 300) + ' … ' + boundedText(result.content, 300, true);
+      return { request, step, plan: '', calls: [{ name: result.toolName, args: '', result: result.isError ? `Error: ${text}` : text }] };
+    }
+  }
   const calls = [];
   for (const block of content) {
     if (block.type !== 'toolCall' || !('id' in block)) continue;

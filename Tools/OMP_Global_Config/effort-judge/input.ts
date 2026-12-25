@@ -28,6 +28,15 @@ function clean(s: string) {
 export const MAX_TOOL_NAME = 1024;
 export const packable = (input: Input) =>
   !('step' in input) || input.calls.slice(0, 3).every(call => call.name.length <= MAX_TOOL_NAME);
+export type CompactStep = { request: string; result: string };
+export function compactStep(input: Step): CompactStep {
+  const call = input.calls.at(-1);
+  return {
+    request: `step ${input.step}\nrequest: ${clean(input.request.slice(0, 600))}`,
+    result: call ? `\nresult: ${clean(window(call.result))}` : `\nplan: ${clean(tail(input.plan, 300))}`,
+  };
+}
+
 export function judgeText(input: Input): string {
   if (!('step' in input)) {
     const request = superModeTask(input.request.slice(0, 1500 + REQUEST_OVERHEAD));

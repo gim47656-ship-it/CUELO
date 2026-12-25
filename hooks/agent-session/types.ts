@@ -5,6 +5,8 @@ import type { AttachedDocument } from "@/lib/document-attachments";
 import type { TodoPhase } from "@/lib/todo-state";
 
 export interface SessionData {
+  /** The server's name for this exact body; sending it back downloads the transcript only if it changed. */
+  etag?: string;
   sessionId: string;
   filePath: string;
   totalActiveMs: number;

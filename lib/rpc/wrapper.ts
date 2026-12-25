@@ -1032,6 +1032,7 @@ export class AgentSessionWrapper {
           this.emit({
             type: "prompt_error",
             errorMessage: error instanceof Error ? error.message : String(error),
+            runContinues: Boolean(streamingBehavior) && this.isRunning(),
           });
           if (!streamingBehavior) this.emit({ type: "prompt_done" });
           notifyRunningChange();
@@ -1961,7 +1962,7 @@ export class AgentSessionWrapper {
       onPromptAdmitted: () => { admitted = true; receipt.resolve(); },
     }).then(() => receipt.resolve(), error => {
       if (!admitted) receipt.reject(error);
-      else this.emit({ type: "prompt_error", errorMessage: error instanceof Error ? error.message : String(error) });
+      else this.emit({ type: "prompt_error", errorMessage: error instanceof Error ? error.message : String(error), runContinues: this.isRunning() });
     });
     await receipt.promise;
   }

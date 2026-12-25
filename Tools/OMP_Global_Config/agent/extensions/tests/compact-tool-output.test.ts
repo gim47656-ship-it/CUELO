@@ -416,3 +416,81 @@ test("errors, test and build output, logs with failures, instructions and other 
   }
   expect(await spills()).toBe(before);
 });
+
+const overBudget = async (command: string, text: string, extra: Record<string, unknown> = {}) => {
+  await startTurn();
+  await emit("cat src/first.ts", "y".repeat(20_000));
+  return emit(command, text, extra);
+};
+
+test("source that only looks like a failure or a credential list is budgeted, and shell notices stay", async () => {
+  const plain = source("body");
+  const notices = `\n\n[took 6.10s]\n[next call: cwd → /tmp/elsewhere]${exit0}`;
+  const failing = plain.replace("bodyValue7 ", "failed ");
+  const secrets = plain.split("\n").map((line, i) => i % 5 === 1 ? `  key: item.id, // field ${i} ${"-".repeat(60)}` : line).join("\n");
+  for (const [command, text] of [
+    ["cat src/types.ts", `${plain}\n  error: string | null;\n    error: { code: 1 },`], ["git -C . log --oneline -3; cat src/a.ts", failing],
+    ["cat src/a.ts", secrets], ["cat $(rg -l 'body' src)", plain], ["command cat src/a.ts", plain], ["cat app/api/skills/route.ts", plain], ["pwd; cat src/a.ts", plain],
+  ] as const) {
+    const shown = textOf(await overBudget(command, text + notices), text + notices);
+    expect({ command, shorter: shown.length < text.length - 2_000 }).toEqual({ command, shorter: true });
+    expect(shown).toEndWith(notices);
+  }
+  for (const [command, text] of [
+    ["cat captured", `${plain}\n  error: connection refused`], ["cat captured", `${plain}\n    TypeError: x is not a function`], ["cat captured", `${plain}\nerror: bad,`],
+    ["cat $(bun test)", plain], ["$(echo bun) test", plain], ["command bun test", plain], ["cat rules/{a.ts,verdict.md}", plain], ["cat rules/a.ts; cat rules/verdict.md", plain],
+    ["cat run.log; git log -3", failing],
+  ] as const) expect({ command, changed: (await overBudget(command, text)) !== undefined }).toEqual({ command, changed: false });
+});
+
+test("an indented error line is never hidden, whatever punctuation ends it", async () => {
+  for (const line of ["  error: file not found;", "  error: Bad input,", "  TypeError: value must be one of [", "    error: string | null;"]) {
+    const text = "plain source\n".repeat(2400) + `${line}\n` + "plain source\n".repeat(1500) + exit0;
+    // Not a code file: it may be a captured run, so everything stays.
+    expect({ line, changed: (await overBudget("cat captured", text)) !== undefined }).toEqual({ line, changed: false });
+    const shown = textOf(await overBudget("cat source.ts", text), text);
+    expect(shown.length).toBeLessThan(5_000);
+    expect(shown).toContain(`\n2401: ${line}\n`);
+  }
+});
+
+test("a result the core already spilled or column-cut points into the core's artifact with its line numbers", async () => {
+  const cut = async (raw: string, options: Record<string, unknown>, override: Record<string, unknown> = {}) => {
+    const path = join(sessionRoot, "9.log");
+    const sink = new OutputSink({ allocateArtifact: async () => ({ id: "9", path }), ...options });
+    sink.push(raw);
+    const summary = await sink.dump();
+    const meta = { ...outputMeta().truncationFromSummary(summary, { direction: "tail" }).get(), ...override };
+    const built = await postProcessToolResult({ content: content(summary.output + exit0), details: { exitCode: 0, meta } }, "bash");
+    const block = built.content[0]!;
+    if (block.type !== "text") throw new Error("Missing SDK text");
+    return { text: block.text, details: built.details, stored: (await readFile(path, "utf8")).split("\n") };
+  };
+  const before = await spills();
+  const raw = source("big", 3000);
+  const middle = await cut(raw, { headBytes: 20_000 });
+  expect(middle.text).toContain("ln elided…]");
+  const shown = textOf(await overBudget("cat src/*.ts", middle.text, { details: middle.details }), middle.text);
+  expect(shown.length).toBeLessThan(6_000);
+  expect(shown).toMatch(/lines \d+-3000 are not shown\. Read only the range you need, e\.g\. local:\/\/9\.log:/);
+  const next = Number(/local:\/\/9\.log:(\d+)-/.exec(shown)![1]);
+  expect(shown).toContain(`${middle.stored[next - 2]}\n[compact-tool-output: `);
+  const outline = [...shown.matchAll(/^(\d+): (.*)$/gm)];
+  expect(outline.some(row => Number(row[1]) > 2000)).toBe(true);
+  for (const row of outline) expect(middle.stored[Number(row[1]) - 1]).toBe(row[2]!);
+  expect(shown).not.toContain("Showing lines");
+
+  const lines = source("wide").split("\n");
+  lines[3] = `const wide = "${"w".repeat(2000)}";`;
+  const wide = await cut(lines.join("\n"), { maxColumns: 768 });
+  const wideShown = textOf(await overBudget("cat src/wide.ts", wide.text, { details: wide.details }), wide.text);
+  expect(wideShown.length).toBeLessThan(wide.text.length - 2_000);
+  expect(wideShown).toContain("local://9.log:raw:4-4 to read line 4 whole");
+
+  // An artifact that is not the whole original cannot replace it.
+  const truncation = (middle.details as { meta: { truncation: object } }).meta.truncation;
+  for (const meta of [{ truncation: { ...truncation, artifactElidedBytes: 1 } }, { truncation: { ...truncation, artifactId: undefined } }, { truncation, minimized: {} }]) {
+    expect(await overBudget("cat src/*.ts", middle.text, { details: { exitCode: 0, meta } })).toBeUndefined();
+  }
+  expect(await spills()).toBe(before);
+});

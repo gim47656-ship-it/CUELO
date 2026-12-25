@@ -5,12 +5,12 @@ import { load } from './model';
 if (import.meta.main && process.send) {
   process.on('disconnect', () => process.exit(0));
   try {
-    const infer = await load(process.argv[2]);
+    const { infer, compact } = await load(process.argv[2]);
     Bun.gc(true);
-    process.on('message', async (text: string) => {
+    process.on('message', async (text: Parameters<typeof infer>[0]) => {
       try { process.send!(await infer(text)); }
       catch { process.send!(null); }
     });
-    process.send!('ready');
+    process.send!(compact ? 'compact' : 'ready');
   } catch { process.exit(1); }
 }

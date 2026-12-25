@@ -105,6 +105,47 @@ test("a stopped large session's detail is rebuilt only when its file or flags ch
   }
 });
 
+test("an unchanged stopped session is confirmed without a body, and any real difference is sent in full", async () => {
+  const query = "?deferThinking=1&deferMedia=1&omitBashTrace=1";
+  const thinking = (parentId: string, text: string) => `${JSON.stringify({
+    type: "message", id: "think", parentId, timestamp: "2026-09-12T00:00:03.000Z",
+    message: { role: "assistant", content: [{ type: "thinking", thinking: text }, { type: "text", text: "done" }], provider: "p", model: "m", stopReason: "stop", timestamp: 3 },
+  })}\n`;
+  const large = await writeLargeSession("cuelo-detail-tag-");
+  const small = { id: `cuelo-detail-tag-small-${process.pid}`, filePath: `${large.filePath}.small.jsonl`, lastId: "u0" };
+  await fs.promises.writeFile(small.filePath, `${JSON.stringify({ type: "session", version: 3, id: small.id, cwd: "/tmp", timestamp: "2026-09-12T00:00:00.000Z" })}\n${userLine("u0", null, "short")}\n`);
+  cacheSessionPath(small.id, small.filePath);
+  for (const { id, filePath, lastId } of [large, small]) {
+    await fs.promises.appendFile(filePath, thinking(lastId, "x".repeat(4000)));
+    const ask = (etag: string | null, q = query) => get(id, q, { "accept-encoding": "gzip", ...(etag ? { "if-none-match": etag } : {}) });
+    const first = await ask(null);
+    const tag = first.headers.get("etag");
+    expect(first.status).toBe(200);
+    expect(tag).toBeTruthy();
+    expect(first.headers.get("cache-control")).toBe("no-store");
+
+    const same = await ask(tag);
+    expect(same.status).toBe(304);
+    expect((await same.arrayBuffer()).byteLength).toBe(0);
+    // Losing the server's memory (restart, eviction) rebuilds the same body, which still matches.
+    sessionResponseCache.clear();
+    expect((await ask(tag)).status).toBe(304);
+    // Another projection and an unknown tag are different bodies.
+    expect((await ask(tag, "?deferMedia=1&omitBashTrace=1")).status).toBe(200);
+    expect((await ask('W/"other"')).status).toBe(200);
+
+    // A same-size rewrite in place, then an append.
+    const text = await fs.promises.readFile(filePath, "utf8");
+    await fs.promises.writeFile(filePath, text.replace('"text":"done"', '"text":"gone"'));
+    const rewritten = await ask(tag);
+    expect(rewritten.status).toBe(200);
+    const nextTag = rewritten.headers.get("etag");
+    expect(nextTag).not.toBe(tag);
+    await fs.promises.appendFile(filePath, `${userLine("tail", "think", "appended")}\n`);
+    expect((await ask(nextTag)).status).toBe(200);
+  }
+});
+
 test("a body missing usage because the model catalog failed is not kept", async () => {
   const { id, filePath, lastId } = await writeLargeSession("cuelo-detail-catalog-");
   await fs.promises.appendFile(filePath, `${JSON.stringify({ type: "model_change", id: "m1", parentId: lastId, timestamp: "2026-09-12T00:00:02.000Z", model: "anthropic/main-model" })}\n`);
@@ -189,8 +230,12 @@ test("a live session's detail always comes from its in-memory manager", async ()
   );
   globalThis.__ompSessions = new Map([[id, wrapper]]) as unknown as SessionsRegistry;
   try {
-    expect((await get(id)).status).toBe(200);
-    expect((await get(id)).status).toBe(200);
+    const live = await get(id);
+    expect(live.status).toBe(200);
+    expect(live.headers.get("etag")).toBeNull();
+    // Even a tag that names this exact body is not honoured while the session is live.
+    const tag = `W/"${new Bun.CryptoHasher("sha256").update(await live.text()).digest("base64url")}"`;
+    expect((await get(id, "", { "if-none-match": tag })).status).toBe(200);
     expect(reads).toBe(2);
     expect(sessionResponseCache.size).toBe(0);
   } finally {

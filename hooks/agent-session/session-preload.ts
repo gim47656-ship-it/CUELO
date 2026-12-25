@@ -30,12 +30,27 @@ export async function fetchAgentState(id: string, signal?: AbortSignal) {
   return await response.json() as { running: boolean; state?: AgentStateResponse };
 }
 
-async function fetchBriefTranscript(id: string, signal?: AbortSignal): Promise<SessionData> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(id)}?${TRANSCRIPT_QUERY}&brief=1`, { cache: "no-store", signal });
+async function readTranscript(response: Response, id: string): Promise<SessionData> {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data: SessionData = await response.json();
-  if (data.sessionId !== id) throw new Error("Session preload returned the wrong session");
-  return data;
+  if (data.sessionId !== id) throw new Error("Session response returned the wrong session");
+  const etag = response.headers.get("etag");
+  return etag ? { ...data, etag } : data;
+}
+
+/** The full transcript, or null when the session is gone. An unchanged recent one is confirmed instead of downloaded. */
+export async function fetchTranscript(id: string, signal?: AbortSignal): Promise<SessionData | null> {
+  const held = recent.get(id);
+  const response = await fetch(`/api/sessions/${encodeURIComponent(id)}?${TRANSCRIPT_QUERY}`, {
+    signal,
+    ...(held?.etag ? { headers: { "If-None-Match": held.etag } } : {}),
+  });
+  if (held && response.status === 304) return held;
+  return response.status === 404 ? null : readTranscript(response, id);
+}
+
+async function fetchBriefTranscript(id: string, signal?: AbortSignal): Promise<SessionData> {
+  return readTranscript(await fetch(`/api/sessions/${encodeURIComponent(id)}?${TRANSCRIPT_QUERY}&brief=1`, { cache: "no-store", signal }), id);
 }
 
 let primed: { id: string; transcript: Promise<SessionData> } | null = null;

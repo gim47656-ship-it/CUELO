@@ -1934,6 +1934,8 @@ function uncountedCheck(checks: readonly string[], runs: readonly SessionRun[], 
   });
   for (const run of runs.toReversed()) {
     const command = run.tool === "bash" && !run.cancelled ? runnable.find((check) => ran(run.command, check)) : undefined;
+    // An unfinished background job has no exit code yet. Wait for its delivery, not a second launch or an older match.
+    if (command && !Number.isInteger(run.exitCode)) return;
     if (command) return { command, cwd: resolve(root, checkCwds && Object.hasOwn(checkCwds, command) ? checkCwds[command]! : "") };
   }
 }
@@ -6823,6 +6825,14 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
   const outcomes: ScopedOutcome[] = [];
   const legacy: AcceptedOutcome[] = [];
   if (checks.length && !staleInputs) {
+    // A single Bash receipt can appear in the review, previous resolves and this session. Keep its first source.
+    const receipts = new Set<string>();
+    const addOutcome = (run: CheckOutcome, from: string) => {
+      const key = JSON.stringify(run);
+      if (receipts.has(key)) return;
+      receipts.add(key);
+      outcomes.push({ ...run, from });
+    };
     const binding = fileBinding(files);
     const seen = new Map<string, string>();
     for (const item of chain as CheckedRecord[]) {
@@ -6833,7 +6843,7 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       // Cumulative review coverage does not establish all of those blobs were present during a failed round.
       const sameFailureBinding = runs.some(run => !run.passed) && fileBinding(item.files) === binding;
       for (const run of runs) {
-        if ((run.passed || sameFailureBinding) && checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) outcomes.push({ ...run, from: item.reviewId });
+        if ((run.passed || sameFailureBinding) && checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) addOutcome(run, item.reviewId);
       }
       for (const run of item.acceptanceRuns ?? []) if (checks.includes(run.command) && !leadingCd(run.command, root)) legacy.push({ ...run, from: item.reviewId });
     }
@@ -6843,11 +6853,11 @@ export async function runResolve(input: ResolveInput, deps: ResolveDeps): Promis
       if (fileBinding(row.checkInputs ?? row.inputs ?? []) !== inputBinding) continue;
       if (!row.checkOutcomes && !row.acceptedOutcomes && !row.acceptedLegacy && row.pass === true && row.acceptanceRun
           && checks.includes(row.acceptanceRun.command) && !leadingCd(row.acceptanceRun.command, root)) legacy.push(row.acceptanceRun);
-      for (const run of row.checkOutcomes ?? []) if (checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) outcomes.push({ ...run, from: "resolve-session" });
+      for (const run of row.checkOutcomes ?? []) if (checks.includes(run.command) && matchesDeclaredOrigin(run.command, run.dirs, root)) addOutcome(run, "resolve-session");
     }
     const after = latestChange(root, [...paths, ...inputPaths]);
     own = checkOutcomes(input.sessionRuns ?? [], checks, after, root, matchingFailureCutoff(after, outcomes, legacy), checkCwds);
-    for (const run of own) outcomes.push({ ...run, from: "resolve-session" });
+    for (const run of own) addOutcome(run, "resolve-session");
   }
   const localSurviving = survivingChecks(root, outcomes, legacy);
   const binding = acceptanceBinding({ files, inputs: candidateInputs });

@@ -20,7 +20,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     completionOutcomeRef, completionAssistantRef, completionBaselineRef, completionGenerationRef,
     bashRunningRef, bashRecoveryIdRef, handleAgentEventRef, serverRunStartRef, serverRunAdoptRef,
     promptRunIdRef, contextUsageRequestIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoSnapshot,
-    loadSession, clearExtensionDialog,
+    loadSession, transcriptMissedRef, clearExtensionDialog,
   } = ctx;
 
   const cancelEventStreamGrace = useCallback(() => {
@@ -56,11 +56,13 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
         const event = JSON.parse(message.data) as AgentEvent;
         if (event.type === "session_snapshot") handleAgentEventRef.current?.(event);
         else if (event.type === "agent_start" || (event.type === "connected" && event.streaming)) serverRunStartRef.current?.(sid);
+        // The server just answered, so a transcript read that failed is repeated, once per (re)connection.
+        else if (event.type === "connected" && transcriptMissedRef.current && !agentRunningRef.current) void loadSession(sid, false, true);
       } catch {
         // EventSource reconnect와 다음 persisted snapshot이 복구를 맡는다.
       }
     };
-  }, [closeSessionSnapshots, handleAgentEventRef, serverRunStartRef, sessionSnapshotEntryIdRef, sessionSnapshotSourceRef]);
+  }, [agentRunningRef, closeSessionSnapshots, handleAgentEventRef, loadSession, serverRunStartRef, sessionSnapshotEntryIdRef, sessionSnapshotSourceRef, transcriptMissedRef]);
 
   const connectEvents = useCallback((sid: string): Promise<EventStreamConnectionResult> => {
     closeEvents();

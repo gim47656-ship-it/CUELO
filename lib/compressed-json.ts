@@ -6,7 +6,11 @@
  * 같은 PC 루프백에서는 차이가 작고 폰·원격 접속에서 로딩 시간을 줄인다.
  */
 export function compressedJson(req: Request, body: unknown, init: ResponseInit = {}): Response {
-  const json = JSON.stringify(body);
+  return encodedJson(req, JSON.stringify(body), init);
+}
+
+/** `compressedJson` for a body that is already serialized. */
+export function encodedJson(req: Request, json: string, init: ResponseInit = {}): Response {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
   headers.append("Vary", "Accept-Encoding");

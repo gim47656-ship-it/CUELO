@@ -11,7 +11,7 @@ import { withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { SessionData, AgentStateResponse, ThinkingLevelOption, SelectedModel, SlashCommandsResponse } from "./types";
 import { normalizeQueuedMessages, createClientId } from "./helpers";
 import type { SessionStateApi } from "./useSessionState";
-import { fetchAgentState, preloadSession, rememberSession, TRANSCRIPT_QUERY, type SessionSeed } from "./session-preload";
+import { fetchAgentState, fetchTranscript, preloadSession, rememberSession, type SessionSeed } from "./session-preload";
 
 export function useSessionLoading(ctx: SessionStateApi) {
   const {
@@ -29,10 +29,15 @@ export function useSessionLoading(ctx: SessionStateApi) {
 
   const loadSeqRef = useRef(0);
   const stateSeqRef = useRef(0);
+  /** Aborted when the view leaves the session, so an unwanted transcript stops downloading. */
+  const openAbortRef = useRef<AbortController | null>(null);
+  /** The newest transcript read failed; the next proof that the server answers reads it again. */
+  const transcriptMissedRef = useRef(false);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, prefetchedData?: SessionSeed | null) => {
     if (sessionIdRef.current !== sid) return null;
     let messagesLoaded = false;
+    const signal = openAbortRef.current?.signal;
     const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid, loadSeqRef);
     const stateLoad = includeState ? beginSessionLoad(sessionIdRef, sessionGenRef, sid, stateSeqRef) : null;
     const applyTranscript = (d: SessionData, applyThinking: boolean) => {
@@ -62,7 +67,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
       if (showLoading) setLoading(true);
       // Opened without a preload (app start, restored session): show the brief transcript first here too.
       if (!prefetchedData && showLoading && includeState) {
-        prefetchedData = await Promise.resolve(preloadSession(sid)).catch(() => null);
+        prefetchedData = await Promise.resolve(preloadSession(sid, signal)).catch(() => null);
         if (!load.isCurrent()) return null;
         if (prefetchedData?.preload?.stale && load.isLatest()) applyTranscript(prefetchedData, true);
       }
@@ -70,9 +75,10 @@ export function useSessionLoading(ctx: SessionStateApi) {
       const originalMessages = messagesRef.current;
       let d: SessionData | null = preload?.stale ? null : prefetchedData ?? null;
       if (!d) {
-        const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${TRANSCRIPT_QUERY}`);
+        d = await fetchTranscript(sid, signal);
         if (!load.isCurrent()) return null;
-        if (res.status === 404) {
+        if (!d) {
+          if (load.isLatest()) transcriptMissedRef.current = false;
           if ((showLoading || preload?.stale) && load.isLatest() && messagesRef.current === originalMessages) {
             setData(null);
             setActiveLeafId(null);
@@ -83,18 +89,15 @@ export function useSessionLoading(ctx: SessionStateApi) {
           }
           return null;
         }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        d = await res.json() as SessionData;
-        if (d.sessionId !== sid) throw new Error("Session response ID mismatch");
       }
-      if (!load.isCurrent()) return null;
+      if (load.isLatest()) transcriptMissedRef.current = false;
       // 같은 세션에서 더 늦게 시작한 호출이 있으면 이 응답은 옛 스냅샷이라 화면에 쓰지 않는다. 상태 조회는 그대로 이어 간다.
       const applyData = load.isLatest() && (!preload?.stale || messagesRef.current === originalMessages);
       // includeState는 아래에서 live 상태를 직접 읽으므로 이전 관측값에 기대지 않는다.
       const liveThinking = !includeState && liveThinkingSessionRef.current === sid;
       if (applyData) {
         applyTranscript(d, !liveThinking);
-        if (includeState) rememberSession(d);
+        rememberSession(d);
       }
       if (!stateLoad) {
         if (!applyData) return null;
@@ -129,7 +132,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
         if (!stateLoad.isLatest()) return null;
         const stateToken = todoSeqRef.current;
         const statusSeq = statusEventSeqRef.current;
-        const agentState = await preload?.state ?? await fetchAgentState(sid);
+        const agentState = await preload?.state ?? await fetchAgentState(sid, signal);
         if (!stateLoad.isLatest()) return null;
 
         const liveState = agentState.state;
@@ -152,11 +155,16 @@ export function useSessionLoading(ctx: SessionStateApi) {
         }
         return agentState;
       } catch (e) {
-        console.error("Failed to load agent state:", e);
+        if (stateLoad.isCurrent()) console.error("Failed to load agent state:", e);
         return null;
       }
     } catch (e) {
-      if (load.isLatest()) setError(String(e));
+      if (load.isLatest()) {
+        transcriptMissedRef.current = true;
+        // Only an open with nothing to show becomes an error screen. A failed refresh keeps the transcript and composer.
+        if (showLoading && includeState && !prefetchedData) setError(String(e));
+        else console.warn("Failed to refresh transcript, retrying when the server answers:", e);
+      }
       return null;
     } finally {
       if (!messagesLoaded && load.isLatest()) setLoading(false);
@@ -388,7 +396,7 @@ export function useSessionLoading(ctx: SessionStateApi) {
 
   return {
     loadSession, refreshLiveTranscript, loadContext, loadTools, observedTools, promoteNewSession, ensureNewSession,
-    syncNewSessionModel, loadSlashCommands,
+    syncNewSessionModel, loadSlashCommands, openAbortRef, transcriptMissedRef,
   };
 }
 

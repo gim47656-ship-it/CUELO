@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
-import { acceptsGzip } from "./compressed-json";
+import { acceptsGzip, encodedJson } from "./compressed-json";
 import { sessionPathKey } from "./session-path";
 
 const gzipAsync = promisify(gzip);
@@ -22,6 +23,7 @@ interface CachedResponse {
   sessionId: string;
   pathKey: string;
   version: string;
+  etag: string;
   gzip: Uint8Array<ArrayBuffer>;
 }
 
@@ -58,7 +60,7 @@ export class SessionResponseCache {
     this.delete(key, entry);
     if (entry.version !== version) return null;
     this.insert(key, entry);
-    return respond(req, entry.gzip);
+    return respond(req, entry.etag, entry.gzip);
   }
 
   /** Compress `json`, keep it under `key` for `version`, and answer `req` with it. */
@@ -68,13 +70,14 @@ export class SessionResponseCache {
     target: { sessionId: string; filePath: string; version: string },
     json: string,
   ): Promise<Response> {
+    const etag = bodyTag(json);
     const compressed = Uint8Array.from(await gzipAsync(json));
     const previous = this.entries.get(key);
     if (previous) this.delete(key, previous);
     if (compressed.byteLength <= this.maxBytes) {
-      this.insert(key, { sessionId: target.sessionId, pathKey: sessionPathKey(target.filePath), version: target.version, gzip: compressed });
+      this.insert(key, { sessionId: target.sessionId, pathKey: sessionPathKey(target.filePath), version: target.version, etag, gzip: compressed });
     }
-    return respond(req, compressed, json);
+    return respond(req, etag, compressed, json);
   }
 
   /** Drop every body cached for this session id or file. */
@@ -105,10 +108,32 @@ export class SessionResponseCache {
   }
 }
 
-/** Same headers as `compressedJson`, from an already compressed body. */
-async function respond(req: Request, compressed: Uint8Array<ArrayBuffer>, json?: string): Promise<Response> {
-  const headers = new Headers({ "Content-Type": "application/json" });
-  headers.append("Vary", "Accept-Encoding");
+/** Names the exact body, so a restart, an eviction, a rewritten file or another projection can never match by accident. */
+function bodyTag(json: string): string {
+  return `W/"${createHash("sha256").update(json).digest("base64url")}"`;
+}
+
+/** Answer for a stopped session that is not kept: the client's own copy is still confirmed when the body is the same. */
+export function stoppedSessionResponse(req: Request, json: string): Response {
+  const etag = bodyTag(json);
+  return holds(req, etag) ? notModified(etag) : encodedJson(req, json, { headers: tagHeaders(etag) });
+}
+
+function holds(req: Request, etag: string): boolean {
+  return (req.headers.get("if-none-match") ?? "").split(",").some((tag) => tag.trim() === etag);
+}
+
+// no-store: the page keeps recent transcripts in memory; the browser must not write conversations to its disk cache.
+const tagHeaders = (etag: string) => ({ ETag: etag, "Cache-Control": "no-store" });
+
+function notModified(etag: string): Response {
+  return new Response(null, { status: 304, headers: { ...tagHeaders(etag), Vary: "Accept-Encoding" } });
+}
+
+/** Same encoding headers as `compressedJson`, from an already compressed body; no body when the client holds it. */
+async function respond(req: Request, etag: string, compressed: Uint8Array<ArrayBuffer>, json?: string): Promise<Response> {
+  if (holds(req, etag)) return notModified(etag);
+  const headers = new Headers({ "Content-Type": "application/json", Vary: "Accept-Encoding", ...tagHeaders(etag) });
   if (acceptsGzip(req.headers.get("accept-encoding"))) {
     headers.set("Content-Encoding", "gzip");
     return new Response(compressed, { headers });

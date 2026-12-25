@@ -173,6 +173,21 @@ describe("task candidate and reservation admission", () => {
     expect(await harness().beforeTask(item("Unknown", "a.ts", "HARD_UNKNOWN_SOL"), "unknown")).toMatchObject({ block: true, reason: expect.stringContaining("NORMAL_SONNET") });
   });
 
+  test("inferred goals follow each title, including when the guard spells them out before spawn", async () => {
+    const h = harness();
+    const titles = ["추론 강도 판정", "알림 상태 확인"];
+    const tasks = titles.map((title, index) => ({
+      ...item(`Track${index}`, `${index}.ts`),
+      task: `TASK_GUARD:\nOWNED_PATHS: ${index}.ts\n\nTASK_TITLE: ${title}`,
+    }));
+    expect(await h.beforeTask({ tasks }, "batch")).toBeUndefined();
+    const normalized = tasks.map((task, index) => ({
+      ...task, task: task.task.replace("OWNED_PATHS:", `PRIMARY_DELIVERABLE: ${titles[index]}\nOWNED_PATHS:`),
+    }));
+    const spawned = h.routing.noteSpawned({ tasks: normalized }, "dispatch-test", "batch", new Map());
+    expect([...spawned.values()].map(row => row.ownership.primaryDeliverable)).toEqual(titles);
+  });
+
   test("registry discovery is limited to selected candidates, at most once per provider per call", async () => {
     const refreshed: string[] = [];
     const h = harness({

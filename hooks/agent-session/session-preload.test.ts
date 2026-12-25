@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { forgetSession, preloadSession, primeSession, rememberSession } from "./session-preload";
+import { fetchTranscript, forgetSession, preloadSession, primeSession, rememberSession } from "./session-preload";
 
 const original = globalThis.fetch;
 const ids = Array.from({ length: 7 }, (_, i) => `fixture-${i}`);
@@ -34,6 +34,30 @@ test("cold reads overlap; recent displays are synchronous, not reused state; evi
   expect((await open(ids[0])).preload?.stale).toBe(true);
   forgetSession(ids[0]);
   expect((await open(ids[0])).preload?.stale).toBe(false);
+});
+
+test("a recent transcript is confirmed by its tag instead of downloaded, and a changed or forgotten one is read again", async () => {
+  let version = 1;
+  const sent: (string | null)[] = [];
+  globalThis.fetch = (async (_input, init) => {
+    const asked = new Headers(init?.headers).get("if-none-match");
+    const etag = `W/"${version}"`;
+    sent.push(asked);
+    if (asked === etag) return new Response(null, { status: 304 });
+    return Response.json({ sessionId: ids[0], leafId: `v${version}`, context: { messages: [] } }, { headers: { etag } });
+  }) as typeof fetch;
+  const first = (await fetchTranscript(ids[0]))!;
+  rememberSession(first);
+  expect(await fetchTranscript(ids[0])).toBe(first);
+  version = 2;
+  const changed = (await fetchTranscript(ids[0]))!;
+  expect(changed.leafId).toBe("v2");
+  rememberSession(changed);
+  forgetSession(ids[0]);
+  expect((await fetchTranscript(ids[0]))!.leafId).toBe("v2");
+  expect(sent).toEqual([null, 'W/"1"', 'W/"1"', null]);
+  globalThis.fetch = (async () => new Response(null, { status: 404 })) as unknown as typeof fetch;
+  expect(await fetchTranscript(ids[0])).toBeNull();
 });
 
 test("a brief transcript is shown at once but still has to be replaced by the full one", async () => {

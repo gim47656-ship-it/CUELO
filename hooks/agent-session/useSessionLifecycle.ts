@@ -18,7 +18,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     setAgentRunning, setBashRunning, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     setContextUsage, systemPrompt, setSystemPrompt, setIsCompacting, setCompaction, setRunStateKnown,
     setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
-    setExtensionWidgets, setQueuedMessages, setSubagents, ensuringNewSessionRef, setLoading, setSlashCommandsLoading, sessionIdRef, sessionGenRef, setCreatedSessionId, localCommandOutputsRef,
+    setExtensionWidgets, setQueuedMessages, setSubagents, ensuringNewSessionRef, setLoading, setSlashCommandsLoading, openAbortRef, transcriptMissedRef, sessionIdRef, sessionGenRef, setCreatedSessionId, localCommandOutputsRef,
     agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, bashRunningRef,
     bashRecoveryIdRef, setGoalStatus, liveThinkingSessionRef, loadSession, loadTools, clearExtensionDialog,
     cancelEventStreamGrace, closeEvents, closeSessionSnapshots, connectSessionSnapshots, connectEvents,
@@ -29,6 +29,9 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
   useEffect(() => {
     sessionIdRef.current = session?.id ?? null;
     const generation = ++sessionGenRef.current;
+    const opened = new AbortController();
+    openAbortRef.current = opened;
+    transcriptMissedRef.current = false;
     setCreatedSessionId(null);
     // 이전 세션의 대기 요청은 완료 때 플래그를 내리지 못하므로 전환 때 내린다.
     setLoading(false);
@@ -93,6 +96,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     }
     return () => {
       sessionGenRef.current += 1;
+      opened.abort();
       bashRecoveryIdRef.current += 1;
       cancelEventStreamGrace();
       deferredExtensionDialogRef.current = null;

@@ -5,9 +5,12 @@ export interface AgentEvent {
   [key: string]: unknown;
 }
 
-/** A prompt that could not run, or a run whose last answer is a provider error with no retry following. */
+/**
+ * A prompt that could not run, or a run whose last answer is a provider error with no retry following.
+ * A rejected input added to a run that goes on (`runContinues`) is not the run's failure.
+ */
 export function isRunFailure(event: AgentEvent): boolean {
-  if (event.type === "prompt_error") return true;
+  if (event.type === "prompt_error") return event.runContinues !== true;
   if (event.type !== "agent_end" || event.isTerminal === false || !Array.isArray(event.messages)) return false;
   return (event.messages.at(-1) as { stopReason?: unknown } | undefined)?.stopReason === "error";
 }
