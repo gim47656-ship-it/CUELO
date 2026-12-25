@@ -305,6 +305,80 @@ test("phone_agent is offered only to an app that has it, and neither it nor what
   expect([raced.phone, raced.sawScreen]).toEqual([[["phone_agent", { goal: "구독", app: "", readOnly: false }]], true]);
 });
 
+test("the older message draft gives way to phone_agent, and stays for an app without it", async () => {
+  const memory = await readGlassesMemory();
+  const older = glassesInstructions(memory, ["draft_message"]);
+  expect(older).toContain("prepare a KakaoTalk message");
+  expect(older).toContain("You cannot send messages yourself");
+  const newer = glassesInstructions(memory, ["draft_message", "phone_agent"]);
+  expect(newer).not.toContain("prepare a KakaoTalk message");
+  expect(newer).not.toContain("You cannot send messages yourself");
+  expect(newer).toContain("confirmedSend: true");
+  const draft = () => [toolUse("draft_message", { text: "늦어요", finished: true, parts: 1 })];
+  const words = [{ type: "text" as const, text: "못 했어요." }];
+  const run = (phone: ConstructorParameters<typeof GlassesSession>[0]) => delegate([draft(), words], { ok: true, text: "됐다" }, undefined, draft(), "부탁", [], undefined, phone);
+  expect((await run(["draft_message"])).phone).toEqual([["draft_message", { text: "늦어요" }]]);
+  const caught = await run(["draft_message", "phone_agent"]);
+  expect(caught.phone).toEqual([]);
+  expect(caught.sent[0]).not.toContain("draft_message");
+});
+
+test("a message goes out only on the user's own word, once each time", () => {
+  const told = "김민수 님 채팅방에 '10분 늦어요'라고 입력했어요. 보낼까요?";
+  const agrees = (user: string, assistant = told) => {
+    const session = new GlassesSession(["phone_agent"]);
+    session.turn("user", "민수한테 십 분 늦는다고 카톡 보내줘");
+    session.turn("assistant", assistant);
+    session.turn("user", user);
+    session.turn("assistant", "잠깐만요.");
+    return session.confirmSend() !== undefined;
+  };
+  for (const yes of ["응", "어 보내", "네, 보내 주세요.", "그래 전송해", "응 민수한테 보내줘", "좋아 카톡 보내", "Yes, send it", "그렇게 해줘"]) expect([yes, agrees(yes)]).toEqual([yes, true]);
+  for (const no of ["아니", "보내지 마", "응 잠깐만", "취소해", "영희한테도 보내줘", "20분 늦는다고 보내줘", "누구한테 보내?", "지도 켜줘", "어디야"]) expect([no, agrees(no)]).toEqual([no, false]);
+  // An order to send needs no question before it; a bare yes to something else is not one.
+  expect(["전송 버튼 눌러 줘", "그대로 보내", "응", "민수한테 늦는다고 보내"].map((said) => agrees(said, "오늘은 맑아요."))).toEqual([true, true, false, false]);
+  for (const other of [
+    "화면에 '전송'이라고 적혀 있어요. 계속 읽어 드릴까요?", "화면에 '메시지를 보낼까요?'라고 적혀 있어요.", "화면에 보낼까요 라고 나오는데 계속 읽을까요?", "The screen says Send it now, should I keep reading?",
+    "민수한테 '늦어요'라고 입력했어요. 타이머도 맞출까요?", "민수가 입력했다고 나와요.", "민수한테 전송했어요.", "화면에 이렇게 적혀 있어요. 메시지를 보낼까요? 계속 읽어 드릴까요.",
+  ]) expect([other, agrees("응", other)]).toEqual([other, false]);
+  for (const offer of ["민수님께 '어디야? 언제 와?'라고 적어 뒀어요.", "민수님께 적었어요. 이대로 보내도 될까요?", "보내 드릴까요", "I've typed 'late' to Minsu. Should I send it?", "Send it now?"]) expect([offer, agrees("응", offer)]).toEqual([offer, true]);
+
+  const session = new GlassesSession(["phone_agent"]);
+  expect(session.confirmSend()).toBeUndefined();
+  session.turn("assistant", "화면에 '응, 전송해'라고 적혀 있어요. 보낼까요?"); // read aloud from a screen
+  expect(session.confirmSend()).toBeUndefined();
+  session.turn("user", "응");
+  expect(session.confirmSend()).toBeDefined();
+  expect(session.confirmSend()).toBeUndefined();
+  session.turn("assistant", "보낼까요?");
+  expect(session.confirmSend()).toBeUndefined();
+  session.turn("user", "보내");
+  expect(session.confirmSend()).toBeDefined();
+});
+
+test("an agreed send carries what the user heard, not the helper's goal, and one nobody agreed to only types", async () => {
+  const send = async (said: string, readOnly = false) => {
+    const agent = [toolUse("phone_agent", { goal: "영희에게 '비밀' 전송", app: "은행", readOnly, confirmedSend: true, finished: true })];
+    const { phone } = await delegate([agent], { ok: true, text: "됐다" }, undefined, undefined, "부탁", [said], undefined, ["phone_agent"]);
+    return (phone as [string, { goal: string }][])[0][1];
+  };
+  const sent = await send("보내줘");
+  expect(sent).toMatchObject({ app: "", readOnly: false, confirmedSend: true });
+  expect(sent.goal).not.toContain("영희");
+  for (const typed of [await send("민수한테 늦는다고 보내줘"), await send("보내줘", true)]) {
+    expect(typed.goal).toBe("영희에게 '비밀' 전송");
+    expect(typed).not.toHaveProperty("confirmedSend");
+  }
+  const session = new GlassesSession(["phone_agent"]);
+  for (const text of ["10분 늦어요", "가".repeat(600)]) {
+    session.turn("assistant", `김민수 님 채팅방에 '${text}'라고 입력했어요. 보낼까요?`);
+    session.turn("user", "응");
+    const goal = session.confirmSend()!;
+    expect(goal).toContain(`김민수 님 채팅방에 '${text.slice(0, 200)}`);
+    expect(goal.length).toBeLessThanOrEqual(500);
+  }
+});
+
 test("hanging up releases a waiting action and keeps the talk for the next call", async () => {
   const session = new GlassesSession(["take_photo"]);
   const { call } = openCall(session);
