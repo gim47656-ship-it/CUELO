@@ -1,0 +1,280 @@
+/* ---------------------------------------------------------------------------
+   보안점검(security). 보수 화면(16-upkeep.css)의 세 칸과 버튼, 표를 그대로 쓰고 여기서는 왼쪽 칸을
+   머리(프로젝트)와 점검 기록 두 조각으로 나눈 배치와 입력 폼만 더한다.
+   --------------------------------------------------------------------------- */
+.security-view {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.security-list-head {
+  grid-area: 1 / 1;
+  overflow: visible;
+  padding-block-end: var(--seed-dimension-x3);
+}
+
+/* 채운 주 버튼도 아직 누를 수 없으면 흐리게 보인다. */
+.security-view .upkeep-button[data-variant]:disabled {
+  opacity: 0.45;
+}
+
+.security-history {
+  grid-area: 2 / 1;
+  gap: 0;
+  padding-block-start: 0;
+}
+
+.security-history .upkeep-group-title {
+  margin-block-start: var(--seed-dimension-x4);
+}
+
+.security-history .upkeep-section-item {
+  flex: 0 0 auto;
+}
+
+.security-view > .upkeep-main {
+  grid-area: 1 / 2 / span 2;
+}
+
+.security-view > .upkeep-inspector {
+  grid-area: 1 / 3 / span 2;
+}
+
+.security-pad {
+  padding-inline: var(--seed-dimension-x2);
+}
+
+.security-form,
+.security-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x4);
+}
+
+.security-form {
+  max-inline-size: 720px;
+  margin-block-start: var(--seed-dimension-x2);
+}
+
+.security-group h4,
+.security-subtitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.security-subtitle {
+  margin-block-start: var(--seed-dimension-x6);
+}
+
+.security-form details .security-group {
+  margin-block-start: var(--seed-dimension-x3);
+}
+
+.security-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.security-field-label {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.security-field :is(input, select, textarea) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.security-list-head .security-field select {
+  background: var(--bg);
+}
+
+.security-field textarea {
+  font-family: var(--font-mono);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.security-field input[type="number"] {
+  max-inline-size: 120px;
+}
+
+.security-modes,
+.security-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.security-modes legend,
+.security-checks legend {
+  margin-block-end: 6px;
+}
+
+.security-mode {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.security-mode:hover {
+  background: var(--bg-hover);
+}
+
+.security-mode[data-selected] {
+  background: var(--bg-selected);
+}
+
+.security-mode strong {
+  display: block;
+  margin-block-end: 2px;
+  font-weight: 650;
+}
+
+.security-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-block-size: 28px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.security-check input {
+  margin-block-start: 3px;
+}
+
+.security-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.security-copy code,
+.security-requests code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.security-requests {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.security-progress progress {
+  inline-size: 100%;
+  block-size: 6px;
+  accent-color: var(--seed-color-bg-neutral-inverted);
+}
+
+.security-progress p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.security-cell-target,
+.security-target {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.security-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.security-check-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) auto;
+  justify-content: start;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+
+.security-check-list .upkeep-note {
+  grid-column: 1 / -1;
+}
+
+.security-remediation {
+  font-size: 13px;
+}
+
+.security-report {
+  margin-block-start: var(--seed-dimension-x3);
+}
+
+@media (max-width: 1231px) {
+  .security-view {
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .security-list-head,
+  .security-history {
+    position: static;
+    block-size: auto;
+  }
+
+  .security-history {
+    grid-area: 2 / 1 / span 2;
+    overflow: visible;
+  }
+
+  .security-view > .upkeep-main {
+    grid-area: 1 / 2 / span 2;
+  }
+
+  .security-view > .upkeep-inspector {
+    grid-area: 3 / 2;
+    align-self: start;
+  }
+}
+
+@media (max-width: 859px) {
+  .security-view .upkeep-table .security-cell-target {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 640px) {
+  .security-field :is(input, select, textarea) {
+    min-block-size: 44px;
+    /* 16px 아래에서는 iOS가 입력할 때 화면을 확대한다. */
+    font-size: 16px;
+  }
+
+  .security-check {
+    min-block-size: 44px;
+    align-items: center;
+  }
+
+  .security-check input {
+    margin-block-start: 0;
+  }
+}

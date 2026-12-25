@@ -72,6 +72,7 @@ const ModelsConfig = lazyView(async () => (await import("./ModelsConfig")).Model
 const SettingsConfig = lazyView(async () => (await import("./SettingsConfig")).SettingsConfig);
 const TranslatorView = lazyView(async () => (await import("./translator/TranslatorView")).TranslatorView);
 const UpkeepView = lazyView(async () => (await import("./upkeep/UpkeepView")).UpkeepView);
+const SecurityAuditView = lazyView(async () => (await import("./security/SecurityAuditView")).SecurityAuditView);
 
 export interface AppShellProps {
   /** Optional auxiliary override; native AuxiliaryDeck is the default. */
@@ -154,6 +155,9 @@ export function AppShell({
     translatorOpen,
     translatorVisited,
     setTranslatorActive,
+    securityOpen,
+    securityVisited,
+    setSecurityActive,
     upkeepOpen,
     setUpkeepOpen,
     upkeepVisited,
@@ -524,7 +528,7 @@ export function AppShell({
     onCycleView: cycleWorkspaceView,
     onNavigateSession: navigateProjectSession,
     dockActions: showDock && !workspaceLayout.transientLayer && !activeTopPanel && !moreMenuOpen
-      && !unansweredOpen && !upkeepOpen ? dockActions : undefined,
+      && !unansweredOpen && !upkeepOpen && !securityOpen ? dockActions : undefined,
     onEscape: () => {
       if (closeTopWorkspaceLayer()) return true;
       if (!logBelow) return false;
@@ -805,7 +809,7 @@ export function AppShell({
     />
   );
 
-  // The rail names places: the list column's 프로젝트 / 우선순위, the 통역 screen, and the 보수
+  // The rail names places: the list column's 프로젝트 / 우선순위, the 통역 screen, and the 보안점검, 보수
   // and 설정 places at its foot. It stays on screen when Ctrl B hides the list; in the drawer it rides
   // along with the list.
   const sidePlaceOpen = translatorOpen;
@@ -824,6 +828,8 @@ export function AppShell({
       translatorTabLabel={translatorTabLabel}
       translatorOpen={translatorOpen}
       setTranslatorActive={setTranslatorActive}
+      securityOpen={securityOpen}
+      setSecurityActive={setSecurityActive}
       upkeepOpen={upkeepOpen}
       setUpkeepActive={setUpkeepActive}
       settingsConfigOpen={settingsConfigOpen}
@@ -1125,6 +1131,14 @@ export function AppShell({
       )}
     </div>
     {unansweredOpen && <UnansweredQuestionsDialog onClose={() => setUnansweredOpen(false)} />}
+    {securityVisited ? (
+      <SecurityAuditView
+        open={securityOpen}
+        onClose={() => setSecurityActive(false)}
+        sessions={fullSessions}
+        currentCwd={selectedSession?.projectRoot ?? projectTrustCwd}
+      />
+    ) : null}
     {upkeepVisited ? (
       <UpkeepView open={upkeepOpen} onClose={() => setUpkeepActive(false)} onStartSession={startUpkeepSession} />
     ) : null}
@@ -1138,6 +1152,7 @@ export function AppShell({
             setProjectTrustRefreshKey(key => key + 1);
             if (translatorOpen) setTranslatorActive(false);
             if (upkeepOpen) setUpkeepActive(false);
+            if (securityOpen) setSecurityActive(false);
             selectWorkspaceView(view);
           },
         }))}

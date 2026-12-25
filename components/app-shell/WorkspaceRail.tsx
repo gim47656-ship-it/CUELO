@@ -8,7 +8,7 @@ import { CueloMark, WorkbenchIcon, type WorkbenchIconName } from "../workspace/W
 import type { SetState, Translate, WorkspaceLayoutDispatch } from "./types";
 
 /**
- * The rail names places: the list column's 프로젝트 / 우선순위, the 통역 screen, and the 보수
+ * The rail names places: the list column's 프로젝트 / 우선순위, the 통역 screen, and the 보안점검, 보수
  * and 설정 places at its foot.
  */
 export function WorkspaceRail({
@@ -20,6 +20,8 @@ export function WorkspaceRail({
   translatorTabLabel,
   translatorOpen,
   setTranslatorActive,
+  securityOpen,
+  setSecurityActive,
   upkeepOpen,
   setUpkeepActive,
   settingsConfigOpen,
@@ -37,6 +39,8 @@ export function WorkspaceRail({
   translatorTabLabel: string;
   translatorOpen: boolean;
   setTranslatorActive: (active: boolean) => void;
+  securityOpen: boolean;
+  setSecurityActive: (active: boolean) => void;
   upkeepOpen: boolean;
   setUpkeepActive: (active: boolean) => void;
   settingsConfigOpen: boolean;
@@ -85,6 +89,10 @@ export function WorkspaceRail({
       )}
       <span className="workspace-rail-spacer" />
       {railItem("translator", "languages", translatorTabLabel, translatorOpen, () => setTranslatorActive(!translatorOpen))}
+      {railItem("security", "shield-check", "보안점검", securityOpen, () => {
+        if (isCompactWorkspace) setCompactDrawerOpen(false);
+        setSecurityActive(true);
+      })}
       {railItem("upkeep", "activity", UPKEEP_TEXT.menu, upkeepOpen, () => {
         if (isCompactWorkspace) setCompactDrawerOpen(false);
         setUpkeepActive(true);

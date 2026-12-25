@@ -20,6 +20,7 @@ import {
   windowRanges,
 } from "@/lib/upkeep/prompt";
 import type { UpkeepDueItem, UpkeepMetric, UpkeepReport, UpkeepSection, UpkeepStatus, UpkeepVerdict } from "@/lib/upkeep/types";
+import { useDialogFocus } from "../app-shell/dialog-focus";
 import { UPKEEP_TEXT as T } from "./text";
 
 // 섹션 안에서는 섹션 판정을 정하는 점검 안 한 문제·주의·미확인 행을 먼저 보여 준다. 점검 완료 표시한 행은 섹션 판정에서
@@ -46,8 +47,6 @@ type LoadState =
   | { phase: "idle" | "loading" }
   | { phase: "error"; error: string }
   | { phase: "ready" };
-
-const FOCUSABLES = "a[href], button:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
 
 function StatusLabel({ status, text }: { status: string; text: string }) {
   return <span className="upkeep-status" data-status={status}>{text}</span>;
@@ -421,31 +420,7 @@ export function UpkeepView({ open, onClose, onStartSession }: Props) {
     if (open && !report && load.phase === "idle") void fetchReport(false);
   }, [fetchReport, load.phase, open, report]);
 
-  // 화면을 열면 초점을 안으로 옮기고, 닫을 때까지 Tab이 밖으로 새지 않게 한다.
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!open || !root) return;
-    const visible = () => Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLES))
-      .filter((element) => element.getClientRects().length > 0);
-    (visible()[0] ?? root).focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") return;
-      const items = visible();
-      if (!items.length) return;
-      const active = document.activeElement;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (event.shiftKey && (active === first || !root.contains(active))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (active === last || !root.contains(active))) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    root.addEventListener("keydown", onKeyDown);
-    return () => root.removeEventListener("keydown", onKeyDown);
-  }, [open]);
+  useDialogFocus(rootRef, open);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
